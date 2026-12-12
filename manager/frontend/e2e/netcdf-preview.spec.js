@@ -157,13 +157,14 @@ async function openGlobeFixture(page, depth = [400, 400.010009765625]) {
         const width = curtain ? curtain.columns.length : selection.width
         const height = curtain ? curtain.depth_indices.length : selection.height
         const valueForLayer = layer => layer ? '0.042215000838041306' : '0.04221000149846077'
-        if (!strides && !curtain) lastPoint = selection
+        const profile = !strides && !curtain && selection.axes[0] === '/z'
+        if (!strides && !curtain && !profile) lastPoint = selection
         const values = Array.from({ length: height }, (_, row) => Array(width).fill(
-          valueForLayer(curtain ? curtain.depth_indices[row] : selection.indices[0])
+          valueForLayer(curtain ? curtain.depth_indices[row] : profile ? selection.y + row : selection.indices[0])
         ))
         const valid = Array.from({ length: height }, () => Array(width).fill(true))
         return send({ preview_type: 'object', data: { mode: 'object', object: { content: { kind: 'grid_slice', json: {
-          selection, values, valid, value_mode: 'raw_storage', ...(strides ? { globe } : {})
+          selection, values, valid, source_version: 'sha256:' + '1'.repeat(64), value_mode: 'raw_storage', ...(strides ? { globe } : {})
         } } } } })
       }
       return send({ preview_type: 'object', data: { mode: 'object', object: {
@@ -176,6 +177,44 @@ async function openGlobeFixture(page, depth = [400, 400.010009765625]) {
   await page.goto('/data-explorer?locator=' + encodeURIComponent(locator))
   return { selections, shaderErrors, get state() { return state }, get lastPoint() { return lastPoint } }
 }
+
+test('depth profile uses the exact grid column, updates the globe on click and follows the original layers', async ({ page }) => {
+  const fixture = await openGlobeFixture(page)
+  await page.getByRole('button', { name: '3D globe' }).click()
+  const host = page.locator('.netcdf-globe')
+  const chart = host.getByRole('slider', { name: 'Depth profile' })
+  const point = page.getByTestId('netcdf-globe-point')
+  const readout = host.locator('.profile-readout')
+  const columns = () => fixture.selections.filter(s => !s.strides && s.axes?.[0] === '/z')
+  await host.getByRole('button', { name: 'Read point' }).click()
+  await expect(chart).toHaveAttribute('aria-valuenow', '400')
+  expect(columns()).toEqual([{ variable: '/vs', axes: ['/z', '/lon'], indices: [2], x: 0, y: 0, width: 1, height: 2 }])
+  const box = await chart.boundingBox()
+  const nearBottom = { position: { x: box.width / 2, y: box.height - 4 } }
+  await chart.hover(nearBottom)
+  await expect(readout).toContainText('400.01 km')
+  await expect(readout).toContainText('0.042215000838041306 %')
+  await expect(point).toHaveText('0.04221000149846077 %')
+  await chart.click(nearBottom)
+  await expect(point).toHaveText('0.042215000838041306 %')
+  await expect(host.locator('.depth-slider')).toHaveValue('1')
+  await chart.press('ArrowUp')
+  await expect(point).toHaveText('0.04221000149846077 %')
+  await host.getByRole('button', { name: 'Play' }).click()
+  await expect(chart).toHaveAttribute('aria-valuenow', '400.010009765625')
+  await expect(point).toHaveText('0.042215000838041306 %')
+  expect(columns()).toHaveLength(1)
+  const lon = host.getByRole('spinbutton', { name: 'Longitude', exact: true })
+  await lon.fill('180')
+  await lon.press('Tab')
+  await expect(chart).toHaveCount(0)
+  await host.getByRole('button', { name: 'Read point' }).click()
+  await expect(chart).toBeVisible()
+  expect(columns().at(-1)).toMatchObject({ x: 2, indices: [2] })
+  await page.reload()
+  await expect(chart).toHaveAttribute('aria-valuenow', '400.010009765625')
+  expect(columns()).toHaveLength(3)
+})
 
 test('globe fullscreen, depth scrubbing and serial playback preserve the displayed layer and exact point', async ({ page }) => {
   const fixture = await openGlobeFixture(page)
