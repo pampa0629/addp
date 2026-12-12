@@ -19455,6 +19455,7 @@
                         "BearerAuth": []
                     }
                 ],
+                "description": "高风险角色自我分配要求增强认证。仅已完成 simple 初始化的部署允许本租户内置管理员使用第一方密码会话办理。 | High-risk self-assignment requires step-up, except for a current built-in tenant administrator using a first-party password session on a fully initialized simple deployment.",
                 "consumes": [
                     "application/json"
                 ],
