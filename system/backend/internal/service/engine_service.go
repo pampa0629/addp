@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
@@ -364,6 +365,7 @@ func (s *EngineService) GetRuntimeDescriptor(id, tenantID uint) (*models.EngineR
 		return nil, err
 	}
 	descriptor.Version = engine.Version
+	descriptor.ConnectionVersion = engine.ConnectionVersion
 	return descriptor, nil
 }
 
@@ -562,6 +564,10 @@ func (s *EngineService) Update(id, tenantID uint, req *models.EngineUpdateReques
 		}
 
 		poolChange = engineplugin.OnlySharedSQLPoolSettingsChanged(engineplugin.ConnectionInfo(plainConnInfo), engineplugin.ConnectionInfo(mergedConnInfo))
+		// Compare before encryption. Re-encrypting the same credential must not invalidate approval.
+		if !poolChange && !reflect.DeepEqual(plainConnInfo, mergedConnInfo) {
+			engine.ConnectionVersion = engine.Version + 1
+		}
 		// 加密敏感字段
 		encryptedConnInfo, err := s.encryptConnectionInfoForStorage(engine.EngineType, mergedConnInfo)
 		if err != nil {
@@ -928,6 +934,7 @@ func (s *EngineService) Restore(id, tenantID, actorID uint, req *models.EngineRe
 	engine.DeletionScanTaskID = nil
 	engine.DeletionExecuteTaskID = nil
 	engine.DeletionError = ""
+	engine.ConnectionVersion = engine.Version + 1
 	engine.RestoredAt = &now
 	engine.RestoredBy = &actorID
 	if err := s.persistEngine(engine); err != nil {
