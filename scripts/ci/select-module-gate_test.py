@@ -187,7 +187,7 @@ class SelectModuleGateTest(unittest.TestCase):
                     f"{stamp} ADDP_CI_GATE_RESULT {json.dumps(record)}\r\n")
             tested = {"tree": {"sha": tested_tree}, "parents": [{"sha": self.base}, {"sha": branch}]}
             api = [json.dumps({"workflow_runs": [run]}), json.dumps({"jobs": [job]}), logs, json.dumps(tested)]
-            with patch.object(MODULE, "release_api", side_effect=api):
+            with patch.object(MODULE, "actions_api", side_effect=api):
                 return MODULE.spark_pr_job(self.repository, env, gate)
 
         for gate in MODULE.SPARK_PR_STEPS:
@@ -197,7 +197,7 @@ class SelectModuleGateTest(unittest.TestCase):
                         {"summary_attempt": "2"}, {"repository": "fork/test"}):
             with self.subTest(options=options):
                 self.assertIsNone(run_evidence(gate, **options))
-        with patch.object(MODULE, "release_api", side_effect=subprocess.TimeoutExpired("gh", 8)) as api:
+        with patch.object(MODULE, "actions_api", side_effect=subprocess.TimeoutExpired("gh", 8)) as api:
             self.assertIsNone(MODULE.spark_pr_job(self.repository, env | {"ADDP_CI_EVENT": "schedule"}, gate))
             self.assertIsNone(MODULE.spark_pr_job(self.repository, env | {"ADDP_CI_BEFORE": branch}, gate))
             api.assert_not_called()
