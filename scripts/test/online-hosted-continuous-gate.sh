@@ -202,7 +202,11 @@ if [[ "$compose_case" == 1 ]]; then
       ADDP_ONLINE_CDC_CONTROL_ID=$(docker inspect --format '{{.Id}}' "$cid")
       export ADDP_ONLINE_CDC_CONTROL_ID
     fi
-    if [[ "$continuous_case" == pg-source-system-outage && "$service" == system-backend ]]; then
+    if [[ "$continuous_case" == mysql-target && "$service" == transfer-continuous-worker ]]; then
+      ADDP_ONLINE_CDC_WORKER_ID=$(docker inspect --format '{{.Id}}' "$cid")
+      export ADDP_ONLINE_CDC_WORKER_ID
+    fi
+    if [[ ( "$continuous_case" == pg-source-system-outage || "$continuous_case" == mysql-target ) && "$service" == system-backend ]]; then
       ADDP_ONLINE_CDC_SYSTEM_ID=$(docker inspect --format '{{.Id}}' "$cid")
       export ADDP_ONLINE_CDC_SYSTEM_ID
     fi
@@ -228,6 +232,10 @@ for kind in "${engines[@]}"; do
   export "ADDP_ONLINE_CONTINUOUS_${kind_upper}_ENGINE_ID"
 done
 unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN
+if [[ "$continuous_case" == mysql-target ]]; then
+  # Recreate only the two credential consumers from this exact deployed configuration.
+  export ADDP_ONLINE_CDC_COMPOSE_FILE="$(IFS=:; echo "${platform_files[*]}")"
+fi
 run_logged make test-online "ONLINE_SUITE=$ONLINE_SUITE"
 if [[ "$continuous_case" != infra-broker-providers ]]; then
   run_logged bash business/scripts/online-continuous-fixture.sh verify-clean
