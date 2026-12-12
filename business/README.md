@@ -259,7 +259,18 @@ bash business/scripts/restart.sh -highgo
 
 ## 快速开始
 
-### 默认启动（PostgreSQL + MinIO，可选 Polaris）
+### 容器重启策略
+
+Business 的常驻服务通常使用 `restart: unless-stopped`。Docker 重启时恢复此前运行的容器。用 `stop.sh` 显式停止后，按需执行相应的 `start.sh` 命令重新启用。修改 Compose 后，已有容器在下一次由标准入口重建时采用新策略。Docker 自动恢复沿用原容器配置，服务就绪以健康检查和实际读取为准。
+
+| 服务 | 策略与依据 |
+| --- | --- |
+| Polaris 和专用 PostgreSQL、StarRocks、GaussDB | `unless-stopped`。首次部署使用独立 profile，后续沿用持久卷。StarRocks 和 GaussDB 的容器入口会校验已有卷的初始化标记及账号。 |
+| Polaris Bootstrap、HDFS 样例初始化 | `no`。一次性任务，成功后退出。 |
+| Trino、瀚高 | `no`。Trino 在宿主启动脚本中检查部署批准地址、配置和证书。瀚高对已有卷的普通账号权限校验及样例初始化也由宿主脚本执行。 |
+| 金仓、达梦 | `no`。无持久卷的临时测试实例，由各自脚本创建、初始化和清理。 |
+
+### 默认启动（PostgreSQL + MinIO）
 
 ```bash
 # 1. 配置环境变量
@@ -768,7 +779,7 @@ Graph 中的“工作关系示例（Neo4j）”和“工作关系示例（Falkor
 
 ## Apache Polaris（Iceberg REST Catalog）
 
-在 `business/.env` 中设置 `POLARIS_AUTO_START=true` 后，执行 `bash business/scripts/start.sh` 或 `bash business/scripts/start.sh -all` 会在 MinIO 就绪后启动 Polaris，并等待健康检查通过。缺少必填凭据或启动失败时命令返回非零。开关默认关闭，已有部署也需显式开启。设回 `false` 可恢复按需启动。单独选择其他引擎时不会启动 Polaris。
+默认启动和 `-all` 都不选择 Polaris。首次请先启动 Business MinIO，再单独启动 Polaris。后续由 Docker 按[容器重启策略](#容器重启策略)恢复已运行的服务。
 
 独立 profile 使用 Apache Polaris 1.9.1，数据库容器仅在 Business 网络中提供 Polaris 元数据持久化。仓库数据使用 Business MinIO 的专用 bucket/prefix，Catalog 和计算端必须能够到达同一个对象存储。先准备该范围的专用存储账号，在 Business 环境文件中配置 `POLARIS_STORAGE_ACCESS_KEY` 与 `POLARIS_STORAGE_SECRET_KEY`，另设 `POLARIS_DB_PASSWORD`、`POLARIS_BOOTSTRAP_SECRET`。通过 `bash business/scripts/start.sh -polaris` 启动目录服务，默认回环端口 18181。使用 `bash business/scripts/stop.sh -polaris` 停止服务并保留卷。首次引导的 root 仅用于 Catalog 管理，System 登记时使用有读取权限的独立 principal。
 
