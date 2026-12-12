@@ -552,6 +552,40 @@ def select_go_workspace(repository: Path, environment: dict[str, str]) -> None:
             print(f"{key}={str(selected).lower()}", file=output)
 
 
+def frontend_platform_only(files: list[str]) -> bool:
+    # Local browser specs are distinct from Online scenarios, support modules
+    # and discovery fixtures read by test-online-runner.
+    preview_doc = "manager/docs/数据预览与资源树实现规范.md"
+    if preview_doc in files and not any(path.startswith("manager/frontend/") for path in files):
+        return False
+    for path in files:
+        if path in {
+            preview_doc,
+            "common-frontend/basic/src/index.js",
+            "common-frontend/basic/src/api/resourceTree.js",
+            "common-frontend/basic/src/components/ResourceTreePicker.vue",
+            "common-frontend/basic/src/utils/engineApprovalInitialization.mjs",
+            "common-frontend/basic/tests/engineApprovalInitialization.test.mjs",
+        }:
+            continue
+        owner, sep, relative = path.partition("/frontend/")
+        if not sep or owner not in {"console", "manager", "system", "develop"}:
+            return False
+        if relative.startswith(("src/components/", "src/views/")) and relative.endswith(".vue"):
+            continue
+        if relative.startswith(("src/api/", "src/utils/")) and relative.endswith((".js", ".mjs")):
+            continue
+        if owner in {"manager", "system"} and relative in {"src/i18n/en.json", "src/i18n/zh-cn.json"}:
+            continue
+        if re.fullmatch(r"e2e/[^/]+\.(?:spec|e2e)\.m?js", relative) and relative != "e2e/catalog-domain-overview.spec.js":
+            continue
+        if (relative.startswith("tests/") and relative.endswith((".test.js", ".test.mjs"))
+                and relative != "tests/previewGeometryWire.test.js"):
+            continue
+        return False
+    return bool(files)
+
+
 def select_platform_scope(repository: Path, environment: dict[str, str]) -> None:
     head = environment["ADDP_CI_HEAD"]
     base = ci_change_base(repository, environment)
@@ -577,10 +611,15 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
             ):
                 # Keep scope=full for Go workspace and the independent product selectors.
                 platform_checks = "preflight"
+            elif frontend_platform_only(files):
+                platform_checks = "frontend"
     else:
         subprocess.run(["git", "show", "--check", "--format=", head], cwd=repository, check=True)
     with Path(environment["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
         output.write(f"scope={scope}\nbase={base}\nplatform_checks={platform_checks}\n")
+        if platform_checks == "frontend":
+            manager_labels = any(path.startswith("manager/frontend/src/i18n/") for path in files)
+            output.write(f"manager_labels={str(manager_labels).lower()}\n")
     print(f"Platform consistency scope: {platform_checks}.")
 
 

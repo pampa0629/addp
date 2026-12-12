@@ -383,6 +383,46 @@ class ChangedGateTest(unittest.TestCase):
         MODULE.select_platform_scope(self.repository, env | {"ADDP_CI_EVENT": "workflow_dispatch"})
         self.assertIn("platform_checks=full", output.read_text())
 
+    def test_frontend_platform_checks_preserve_direct_gates_and_label_consumers(self):
+        def git(*args):
+            return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                                            *args], cwd=self.repository, text=True).strip()
+
+        base = git("rev-parse", "HEAD")
+        output = self.repository / "output"
+        env = {"ADDP_CI_PR_BASE": base, "ADDP_CI_BEFORE": base, "ADDP_CI_HEAD": "HEAD", "GITHUB_OUTPUT": str(output)}
+        for files, expected in (
+            (("manager/frontend/e2e/netcdf-preview.spec.js",
+              "manager/frontend/src/components/explorer/NetCDFGlobePreview.vue"), "frontend\nmanager_labels=false"),
+            (("manager/docs/数据预览与资源树实现规范.md", "manager/frontend/src/i18n/en.json",
+              "manager/frontend/tests/explorer/netcdfGlobe.test.js"), "frontend\nmanager_labels=true"),
+            (("manager/backend/main.go",), "full"),
+        ):
+            for name in files:
+                path = self.repository / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("fixture\n")
+                git("add", name)
+            git("commit", "-qm", files[0])
+            for event in ("pull_request", "push"):
+                output.write_text("")
+                MODULE.select_platform_scope(self.repository, env | {"ADDP_CI_EVENT": event})
+                self.assertEqual(f"scope=full\nbase={base}\nplatform_checks={expected}\n", output.read_text())
+
+    def test_frontend_platform_scope_excludes_online_discovery_and_mixed_inputs(self):
+        approval = ["common-frontend/basic/src/utils/engineApprovalInitialization.mjs",
+                    "common-frontend/basic/tests/engineApprovalInitialization.test.mjs",
+                    "system/frontend/e2e/engine-data-authorization.e2e.js"]
+        self.assertTrue(MODULE.frontend_platform_only(approval))
+        for name in ("console/frontend/e2e/online/compose-public-origin.spec.js",
+                     "console/frontend/e2e/catalog-domain-overview.spec.js",
+                     "manager/frontend/e2e/geometry-preview-support.js", "manager/frontend/tests/previewGeometryWire.test.js",
+                     "common-frontend/basic/src/utils/executionFailure.mjs", "common-frontend/basic/src/i18n/en.json",
+                     "system/frontend/package-lock.json", "system/frontend/src/router/index.js",
+                     "system/backend/internal/api/access_test.go", ".github/workflows/platform-ci.yml"):
+            with self.subTest(path=name):
+                self.assertFalse(MODULE.frontend_platform_only([*approval, name]))
+
     def test_external_format_pr_uses_only_format_platform_checks(self):
         base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
         paths = ["common/format/external/table.go", "docs/spec/addp外部格式插件协议.md"]
