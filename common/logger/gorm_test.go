@@ -108,3 +108,27 @@ func TestORMTraceDoesNotEchoPrivateDatabaseErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestRuntimeSQLDiagnostics(t *testing.T) {
+	var buf bytes.Buffer
+	l := RuntimeSQLLogger()
+	delegate := l.(sqlValueFilteredLogger).Interface.(*gormSlogLogger)
+	delegate.logger = buildLogger(Options{Level: "info"}, &buf)
+	calls := 0
+	query := func() (string, int64) { calls++; return "SELECT ?", 1 }
+	l.Trace(t.Context(), time.Now(), query, nil)
+	l.Trace(t.Context(), time.Now(), query, gorm.ErrRecordNotFound)
+	if calls != 0 || buf.Len() != 0 {
+		t.Fatal("routine poll formatted or logged SQL")
+	}
+	l.Trace(t.Context(), time.Now().Add(-time.Second), query, nil)
+	l.Trace(t.Context(), time.Now(), query, &traceSQLStateError{})
+	debug := l.LogMode(gormlogger.Info)
+	_, args := debug.(gorm.ParamsFilter).ParamsFilter(t.Context(), "SELECT ?", "secret")
+	debug.Trace(t.Context(), time.Now(), query, nil)
+	l.Trace(t.Context(), time.Now(), query, nil)
+	got := buf.String()
+	if calls != 3 || len(args) != 0 || !strings.Contains(got, "WARN") || !strings.Contains(got, "ERROR") || !strings.Contains(got, "INFO") || !strings.Contains(got, "22001") || strings.Contains(got, "private-error-sentinel") {
+		t.Fatalf("diagnostics: %s", got)
+	}
+}

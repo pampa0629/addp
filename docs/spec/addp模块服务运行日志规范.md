@@ -36,7 +36,7 @@ Go/Python 应用统一向 stdout 输出 JSON，取消应用文件 Handler 与固
 
 共享 Go 日志初始化忽略 SIGPIPE，接收器退出不能直接终止业务，写入仍可能返回 EPIPE。EOF 后释放段文件；容器结束或 SIGKILL 前尚未刷新的输出不保证保留。
 
-Python HTTPX 的成功例行请求仅在 DEBUG 输出：范围限于 POST 模块心跳、POST OAuth 令牌获取和 GET 健康检查的 2xx。失败、重定向、异常、业务请求及注册/恢复/注销事件保留。Uvicorn 的 error/access logger 传播到共享 JSON Handler，不另装文本 Handler；应用显式日志级别继续控制阈值，异常堆栈保持一个事件。System GORM 默认 Warn，保留错误与慢查询，避免成功认证 SQL 淹没队列。降噪在生产端执行，不回写历史或在查询层隐藏记录。
+Python HTTPX 的成功例行请求仅在 DEBUG 输出：范围限于 POST 模块心跳、POST OAuth 令牌获取和 GET 健康检查的 2xx。失败、重定向、异常、业务请求及注册/恢复/注销事件保留。Uvicorn 的 error/access logger 传播到共享 JSON Handler，不另装文本 Handler；应用显式日志级别继续控制阈值，异常堆栈保持一个事件。System、Meta 和 Develop 的平台库 GORM 默认只记录错误和慢查询。Meta Backend、Meta Worker 与 Develop 共用脱敏日志器，跳过正常查无记录，超过 200 毫秒记录慢查询。显式对会话使用 GORM Debug 时记录成功 SQL 结构，仍过滤绑定值和错误原文。降噪在生产端执行，不回写历史或在查询层隐藏记录。
 
 ### 2.3 字段与索引
 
