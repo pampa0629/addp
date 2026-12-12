@@ -666,7 +666,7 @@ def select_owner_go_runners(repository: Path, environment: dict[str, str]) -> No
     head = required_environment(environment, "ADDP_CI_HEAD")
     base = (environment.get("ADDP_CI_SCHEDULE_BASE") if event == "schedule"
             else changed_gate.ci_change_base(repository, environment))
-    files = changed_gate.runtime_paths_between(repository, base, head) if base else []
+    files = changed_gate.changed_files_between(repository, base, head) if base else []
     go_roots = set()
     if files:
         base = subprocess.check_output(["git", "merge-base", base, head], cwd=repository, text=True).strip()
@@ -677,15 +677,21 @@ def select_owner_go_runners(repository: Path, environment: dict[str, str]) -> No
     shared = {path for path in files if path in {"Makefile", ".node-version", "go.work", "go.work.sum"}
               or path.startswith(("common/", ".github/", "scripts/ci/", "scripts/test/module-gate",
                                   "scripts/test/changed-gate.py"))}
+    shared.difference_update(changed_gate.COMMON_GUIDES)
     shared.difference_update(frontend_and_evidence_paths(repository, base, head, files))
     unchanged = unchanged_platform_jobs(repository, base, head) if PLATFORM_WORKFLOW in shared else set()
     iam_inputs = {path for path in SYSTEM_IAM_CATALOGS.intersection(files)
                   if system_iam_vocabulary_changed(repository, base, head, path)}
     with Path(required_environment(environment, "GITHUB_OUTPUT")).open("a", encoding="utf-8") as output:
         inputs = [path for path in files if not (path.startswith("docs/") and path.endswith(".md"))]
-        internal = bool(inputs) and all(private_backend_go(repository, base, head, path) for path in inputs)
+        internal = bool(inputs) and all(
+            path in changed_gate.COMMON_GUIDES
+            or (path.endswith(".go") and path.startswith(changed_gate.FRONTEND_PRIVATE_STORAGE_INPUTS))
+            or private_backend_go(repository, base, head, path)
+            for path in inputs
+        )
         print(f"frontend_scope={'backend-only' if internal else 'standard'}", file=output)
-        print(f"Frontend registration: {'skipped (backend implementation only)' if internal else 'selected'}")
+        print(f"Frontend registration: {'skipped (no frontend inputs)' if internal else 'selected'}")
         for owner, fixtures in OWNER_GO_FIXTURES.items():
             roots = tuple(root for root in go_roots if root.startswith(owner + "/"))
             matches = shared | fixtures.intersection(files) | {path for path in files if path.startswith(roots)}

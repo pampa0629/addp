@@ -12,7 +12,7 @@ Platform 和 Release/T2 保留每轮提交的选路和运行证据。仅 Platfor
 
 Push 按 `before...sha`。GitHub PR 验证合成树时，以本次合成提交的第一父提交为比较基线，按实际进入测试树的差异选路。显式给出分支提交及比较基线的本地回放仍使用两者的 merge-base。`changed-gate.py` 扩散共享依赖和 Owner 输入。文档未命中只跳过该轮，前序代码验收继续。`make test-platform` 的选择及登记回归覆盖连续相关提交、共享依赖、无关文档、重命名、错误基线和失败或取消。保留超时、清理、零残留及必需状态汇总。
 
-Platform 在已有的构建与测试选路中先核对完整差异。仅含 Common Go、模块内部仓储实现、私有服务方法及其测试的变更，可伴随 docs 下的 Markdown 说明，跳过前端登记和全部模块前端作业。仓储与服务按实际变更块判断，新增接口、返回字段、授权入口或不能确定范围时保留所属模块验证。混合改动按其余输入选择。前端登记作业按差异生成矩阵，所有模块前端（含 Model、Quality）统一在申请 Runner 前选择，保留各自的 Make 入口、浏览器夹具和运行预算。专用 Online T4 工作流、Transfer 内部 CDC 捕获实现，以及 Asset、Graph、Meta、Service 的后端仓储和 Model、Quality 的私有迁移代码由对应的后端与验收入口验证。实际改变前端、接口契约或共享前端输入时仍选择对应消费者。手工全量及无成功基线的首次夜间运行覆盖完整矩阵。
+Platform 在已有的构建与测试选路中先核对完整差异。仅含 Common Go、模块内部仓储实现、私有服务方法及其测试的变更，可伴随 docs 下的 Markdown 说明，跳过前端登记和全部模块前端作业。已登记为前端不消费的私有存储目录，其 Go 文件新增和删除也跳过登记。其他仓储与服务按实际变更块判断，新增接口、返回字段、授权入口或不能确定范围时保留所属模块验证。混合改动按其余输入选择。前端登记作业按差异生成矩阵，所有模块前端（含 Model、Quality）统一在申请 Runner 前选择，保留各自的 Make 入口、浏览器夹具和运行预算。专用 Online T4 工作流、Transfer 内部 CDC 捕获实现，以及 Asset、Graph、Meta、Service 的后端仓储和 Model、Quality 的私有迁移代码由对应的后端与验收入口验证。实际改变前端、接口契约或共享前端输入时仍选择对应消费者。手工全量及无成功基线的首次夜间运行覆盖完整矩阵。
 
 `make test-changed` 与 Platform consistency 共用文档范围选择。非空差异仅含根 `AGENTS.md` 或 `docs/plan/`、`docs/spec/testing/scenarios/`、`docs/spec/testing/evidence/` 下的 Markdown 时，检查 Git 空白、改动文档中的仓库相对链接及 Markdown 锚点，以及本仓库 Actions 证据链接的格式。根 `AGENTS.md` 记录人工及开发代理的协作约定，现有产品、构建和测试入口不读取其正文；如新增实际消费者，须同步调整影响选择。证据链接检查在本地完成，已记录的运行结果仍以原始作业为准。技术栈、内置格式等由产品或测试消费的文档及手工／无比较基线的定时运行走原平台门禁。路径判定考虑重命名前后两端。
 
@@ -44,7 +44,7 @@ System、Develop、Transfer 的独立 Go T1 作业按各自 Go 模块、Common�
 
 `system/CLAUDE.md` 记录模块开发约定，进入同一说明范围的空白、相对链接和锚点检查。前端代码、IAM 源码和实际验收夹具继续独立选路。SuperMap SDX 表会话的两个 Go 文件由 Go workspace、SuperMap 协议门禁和原 PostgreSQL 作业验证。仅命中 SDX 时，PostgreSQL 作业执行已有的目录用例和实际通过断言；其他 Common 输入命中时执行原完整作业。通用模块路径或 T2 的 `common/` 目录声明不据此启动其他 Provider 和数据库。PR、主线推送与有基线的定时共用规则。
 
-`common/CLAUDE.md` 和 `common/README.md` 只改说明时执行文档 T0。两份说明不参与前端矩阵、Go、实库、Online 和产品镜像的依赖选择。混合变更逐路径保留其余输入，未登记的子目录说明和无基线的完整验证保持原规则。
+`common/CLAUDE.md` 和 `common/README.md` 只改说明时执行文档 T0。两份说明不触发前端登记，也不参与前端矩阵、Go、实库、Online 和产品镜像的依赖选择。混合变更逐路径保留其余输入，未登记的子目录说明和无基线的完整验证保持原规则。
 
 Service 实库作业在 Release/T2 选路阶段按 Service 和 System 后端、Common 运行时 Go 输入、Go 工作区及 PostgreSQL／MySQL 安装和实库夹具申请 Runner。Release/T2 YAML 差异只计入 Service 作业、自身与共享选择配置及工作流公共配置的变化。Service、Console 的纯前端改动沿现有前端门禁验证。全量手工和首次无定时基线时保留 Service 实库。
 

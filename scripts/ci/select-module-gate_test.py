@@ -84,7 +84,10 @@ class SelectModuleGateTest(unittest.TestCase):
 
     def test_common_guides_do_not_expand_mixed_frontend_or_release_inputs(self):
         self.commit("common/CLAUDE.md")
-        self.commit("common/README.md")
+        guides = self.commit("common/README.md")
+        output = self.repository / ".git" / "owner-output"
+        MODULE.select_owner_go_runners(self.repository, guides | {"GITHUB_OUTPUT": str(output)})
+        self.assertIn("frontend_scope=backend-only", output.read_text().splitlines())
         event = self.commit("other/frontend/src/main.js")
         changed = MODULE.load_changed_gate(self.repository)
         for env in (event, event | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": self.base},
@@ -125,7 +128,11 @@ class SelectModuleGateTest(unittest.TestCase):
         worker = "package service\n\nfunc (w *Worker) claimOne() {\n\tw.lock()\n}\n"
         queue = "package repository\n\nfunc Claim() {\n\tlock()\n}\n"
         self.commit(service, worker)
+        logger = "meta/backend/internal/repository/gorm_logger.go"
+        self.commit(logger, "package repository\n")
         self.base = self.commit(repo, queue)["ADDP_CI_HEAD"]
+        (self.repository / logger).unlink()
+        self.commit("common/CLAUDE.md")
         self.commit(service, worker.replace("w.lock()", "w.next()"))
         self.commit(repo, queue.replace("lock()", "next()"))
         self.commit("sample/backend/internal/service/worker_test.go")
