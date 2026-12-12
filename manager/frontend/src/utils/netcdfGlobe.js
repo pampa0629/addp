@@ -158,3 +158,27 @@ export function globePosition(lon, lat, radius = 1) {
 export function globeCoordinate(vector) {
   return [Math.atan2(-vector.z, vector.x) / radians, Math.asin(Math.min(1, Math.max(-1, vector.y))) / radians]
 }
+
+// Slots keep their colour and label when another point is removed.
+export const profileSlots = { A: 'primary', B: 'success', C: 'danger' }
+
+export function profilePins(saved, globe) {
+  if (!Array.isArray(saved)) return []
+  const pins = []
+  for (const entry of saved) {
+    const { x, y, slot, hidden } = entry ?? {}
+    if (typeof slot !== 'string' || !Object.hasOwn(profileSlots, slot) ||
+        !Number.isInteger(x) || x < 0 || x >= globe.longitude.length ||
+        !Number.isInteger(y) || y < 0 || y >= globe.latitude.length ||
+        pins.some(pin => pin.slot === slot || (pin.x === x && pin.y === y))) continue
+    pins.push({ x, y, slot, hidden: hidden === true })
+    if (pins.length === Object.keys(profileSlots).length) break
+  }
+  return pins
+}
+
+export function profileDifference(fixed, current) {
+  if (fixed == null || current == null) return '—'
+  const delta = Number(fixed) - Number(current)
+  return (delta > 0 ? '+' : '') + Number(delta.toPrecision(6))
+}
