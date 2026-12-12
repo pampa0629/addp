@@ -164,6 +164,25 @@ Meta 先登记 Iceberg 表，System 对该 UUID 对应的 DataItem 签发精确 
 
 同轮 RustFS 注册与改绑冲突断言通过。DuckDB 和 Spark 在撤权前各读回 41 行，撤权后两者的新查询以及 Manager 原游标请求均被拒绝。快照过期与同名表重建使用 DuckDB。浏览器用例 1 项通过，退出回执为 `result=passed`、`cleanup=passed`、`infra_cleanup=zero_residuals`。官方 ZIP 的 SHA-256 和 CRC 已核对。[浏览器及清理回执](https://github.com/pampa0629/addp/actions/runs/48702865084/artifacts/16485392255)
 
+#### Delta Lake 与 Hudi 误识别调查（本机，待处理）
+
+**适用限制**　ADDP 当前支持普通 Parquet 数据集和通过 REST Catalog 接入的 Iceberg v2 表。Delta Lake 和 Hudi 目录的 Parquet 文件可能包含已被替换的旧版本。请将此类表与普通文件扫描范围分开，勿将其物理目录或分片作为当前表授权和消费。
+
+2026-12-12 在 `9e4b00515` 分别用 `deltalake 1.7.0` 和 Spark 3.5.0 + Hudi 1.0.2（Copy-on-Write）写入 ID 1、2、3，其中 1 和 2 在同一天、3 在另一天。按 `dt` 做 Hive 风格分区，另建平铺 Delta 表。各表提交删除 ID 2，保留历史文件。用各自原生读取器复读，三张表当前记录均为 `[1, 3]`。参见 [Delta Lake 删除语义](https://delta.io/blog/2022-12-07-delete-rows-from-delta-lake-table/) 和 [Hudi 表类型](https://hudi.apache.org/docs/1.0.2/table_types/)。
+
+初测使用模拟对象清单。下表记录隔离 MinIO 复测结果。上传完整表目录（排除本地 Hadoop 的 `.crc` 文件），用临时 Go 测试调用 Meta 的 `ObjectStorageCatalogRuntime.ScanPaths` 整桶基础扫描，元数据写入内存 SQLite。将实际登记属性交给 Manager 的整表和单文件预览 Provider，核对 Common 读取结果，按 ID 排序。未经过 System 授权、Gateway 或浏览器，不能据此认定用户越权。
+
+| 样本 | Meta 登记的 Parquet 数据项 | 预览读取结果 |
+| --- | --- | --- |
+| Delta 分区表 | 1 个 `whole` | `[1, 1, 2, 3]` |
+| Delta 平铺表 | 1 个 `whole` | `[1, 1, 2, 3, 3]` |
+| Hudi 分区表 | 3 个 `single` | 各文件分别读出 `[1, 2]`、`[1]`、`[3]` |
+| 普通分区 Parquet 对照，只含当前数据 | 1 个 `whole` | `[1, 3]` |
+
+逐个表根深扫时，平铺 Delta 表仍被当作普通整表。分区 Delta 表描述失败（`content not found`），Hudi 有两个空的提交请求文件读取范围出错。这两次扫描均返回失败，但库中各留有 3 个单文件 Parquet 数据项。单扫包含旧文件的 Delta 分区时，基础和深度扫描都登记了两个单文件。普通 Parquet 对照在两种扫描深度下都只登记一项。
+
+**原因及建议**　Meta 按分区和文件名组合候选。Common 初次识别会检查 `IncompleteSubtree`，Meta 的 `resolveTableFileDataItem` 再次识别时未传递该约束。普通 Parquet 读取器不解释 Delta 事务日志或 Hudi 时间线。仅过滤日志文件无法区分有效分片。建议在判定普通 Parquet 前核实表根归属，整桶、局部扫描和刷新采用一致规则。对已登记、已授权的冲突项先报告管理员处理。识别规则与存量授权的处置方式待确认，本轮未更改运行行为。
+
 #### Parquet 扫描联验
 
 沿用手工 Hosted 场景 `iceberg-table-read`。同一专用 MinIO 桶内的样本包括两个同结构的独立文件、跨两个 Hive 分区的两个数据集分片，以及写入原生 Iceberg 表生成的真实数据分片。先确认物理对象存在，再通过 Gateway 发起 MinIO 整桶 deep 扫描。由同租户授权管理员读取两个引擎的完整 DataItem 清单，核对独立文件、整个分区根和 Iceberg 逻辑表的身份。合计应为 MinIO 三个 DataItem、Iceberg Catalog 一个 DataItem。
