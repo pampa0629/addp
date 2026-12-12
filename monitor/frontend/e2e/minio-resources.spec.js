@@ -16,7 +16,11 @@ for(const locale of ['zh-cn','en'])test(`MinIO uses exact groups, local tips and
  await expect(page.getByTestId('engine-value-minioTotal')).toHaveText('1.00 GiB')
  await page.getByRole('tab',{name:en?'Requests and traffic':'请求与流量',exact:true}).click()
  await expect(page.getByTestId('engine-metrics').locator('article')).toHaveCount(7)
+ // The seven cards mount before their first observation and trend finish.
+ await expect(page.locator('.engine-resources')).toHaveAttribute('aria-busy','false')
+ await expect(page.getByTestId('engine-value-minioInflight')).not.toHaveText('—')
  state.setMode('minio-unpublished');await page.getByRole('button',{name:en?'Refresh':'刷新',exact:true}).click()
+ await expect(page.locator('.engine-resources')).toHaveAttribute('aria-busy','false')
  for(const name of ['minioInflight','minio4xx','minio5xx','minioErrorPercent'])await expect(page.getByTestId('engine-value-'+name)).toHaveText('—')
  await expect(page.getByTestId('engine-value-minioRequests')).not.toHaveText('—')
  expect(requests.every(keys=>keys.length<=12&&keys.every(key=>key.startsWith('minio.')))).toBe(true)
