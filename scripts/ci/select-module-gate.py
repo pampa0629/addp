@@ -28,6 +28,31 @@ SPARK_PR_STEPS = {
 
 
 def actions_api(endpoint: str, environment: dict[str, str]) -> str:
+    if endpoint.endswith("/logs"):
+        # The log endpoint redirects to signed storage. Keep credentials out of
+        # argv and let curl strip Authorization when the destination host changes.
+        job_id = int(endpoint.split("/")[-2])
+        token = environment.get("ADDP_CI_GH_TOKEN")
+        if not token:
+            print(f"PR job {job_id}: missing log credential, running the gate.", file=sys.stderr)
+            return ""
+        result = subprocess.run(
+            ["curl", "--disable", "--silent", "--location", "--proto", "=https", "--max-time", "15",
+             "--header", "@-", "--write-out", "%{stderr}%{response_code} %{num_redirects}",
+             f"https://api.github.com/{endpoint}"],
+            input=f"Authorization: Bearer {token}\n", capture_output=True, text=True, errors="replace",
+        )
+        status = re.fullmatch(r"([0-9]{3}) ([0-9]+)", result.stderr)
+        if result.returncode == 0 and status and status[1] == "200" and result.stdout.strip():
+            return result.stdout
+        phase = code = "unknown"
+        if status:
+            phase = "storage" if status[2] != "0" else "api"
+            code = status[1]
+        print(f"PR job {job_id}: log unavailable ({phase}, HTTP {code}, curl {result.returncode}), "
+              "running the gate.", file=sys.stderr)
+        return ""
+
     env = {**os.environ}
     if token := environment.get("ADDP_CI_GH_TOKEN"):
         env["GH_TOKEN"] = token
@@ -53,6 +78,7 @@ def same_tree_pr_jobs(repository: Path, environment: dict[str, str], workflow: s
     tree = subprocess.check_output(["git", "rev-parse", f"{head}^{{tree}}"], cwd=repository, text=True).strip()
     root = f"repos/{repository_name}"
     runs_url = f"{root}/actions/workflows/{workflow}/runs?event=pull_request&head_sha={parents[1]}&per_page={run_limit}"
+    stage = "runs"
     try:
         for run in json.loads(actions_api(runs_url, environment))["workflow_runs"]:
             if (run["head_sha"] != parents[1] or run["event"] != "pull_request"
@@ -60,6 +86,7 @@ def same_tree_pr_jobs(repository: Path, environment: dict[str, str], workflow: s
                 continue
             run_id, attempt = run["id"], run["run_attempt"]
             jobs_url = f"{root}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"
+            stage = "jobs"
             jobs = [job for job in json.loads(actions_api(jobs_url, environment))["jobs"]
                     if job["name"] in gates and job["status"] == "completed" and job["conclusion"] == "success"
                     and (job.get("runner_id") or 0) > 0
@@ -71,8 +98,9 @@ def same_tree_pr_jobs(repository: Path, environment: dict[str, str], workflow: s
             def job_log(job):
                 try:
                     return actions_api(f"{root}/actions/jobs/{job['id']}/logs", environment)
-                except (OSError, subprocess.SubprocessError):
-                    print(f"{job['name']}: PR log unavailable, running the gate.", file=sys.stderr)
+                except (OSError, subprocess.SubprocessError) as error:
+                    print(f"PR job {job['id']}: log unavailable ({type(error).__name__}), running the gate.",
+                          file=sys.stderr)
                     return ""
 
             # Only the selected matrix entries need logs. Fetch them together before allocating runners.
@@ -80,6 +108,7 @@ def same_tree_pr_jobs(repository: Path, environment: dict[str, str], workflow: s
                 logs_by_job = list(pool.map(job_log, jobs))
             verified_sha = None
             for job, logs in zip(jobs, logs_by_job):
+                stage = "log record"
                 gate_name, _ = gates[job["name"]]
                 records = re.findall(r"(?m)^\S+Z ADDP_CI_GATE_RESULT (\{[^\r\n]+\})\r?$", logs)
                 if len(records) != 1:
@@ -95,6 +124,7 @@ def same_tree_pr_jobs(repository: Path, environment: dict[str, str], workflow: s
                 if checked_out != [tested_sha]:
                     continue
                 if verified_sha is None:
+                    stage = "commit"
                     tested = json.loads(actions_api(f"{root}/git/commits/{tested_sha}", environment))
                     if tested["tree"]["sha"] != tree or [parent["sha"] for parent in tested["parents"]] != parents:
                         break
@@ -102,8 +132,9 @@ def same_tree_pr_jobs(repository: Path, environment: dict[str, str], workflow: s
                 if tested_sha == verified_sha:
                     url = f"https://github.com/{repository_name}/actions/runs/{run_id}/job/{job['id']}"
                     yield job, record, logs, url
-    except (AttributeError, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
-        print(f"{job_id}: PR evidence unavailable, running unverified gates.", file=sys.stderr)
+    except (AttributeError, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as error:
+        print(f"{job_id}: PR evidence unavailable ({stage}, {type(error).__name__}), running unverified gates.",
+              file=sys.stderr)
 
 
 def spark_pr_job(repository: Path, environment: dict[str, str], gate: str) -> str | None:

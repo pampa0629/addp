@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import os
 import shlex
@@ -206,6 +207,32 @@ class SelectModuleGateTest(unittest.TestCase):
             self.assertEqual(covered, MODULE.release_schedule_base(self.repository, environment))
             runs.clear()
             self.assertEqual("", MODULE.release_schedule_base(self.repository, environment))
+
+    def test_pr_log_download_keeps_credentials_and_redirects_private(self) -> None:
+        endpoint = "repos/addp/test/actions/jobs/900/logs"
+        env = {"ADDP_CI_GH_TOKEN": "test-credential"}
+        with patch.object(MODULE.subprocess, "run") as run:
+            run.return_value = subprocess.CompletedProcess([], 0, "test body", "200 1")
+            self.assertEqual("test body", MODULE.actions_api(endpoint, env))
+            args, kwargs = run.call_args
+            self.assertEqual("15", args[0][args[0].index("--max-time") + 1])
+            self.assertIn("--location", args[0])
+            self.assertNotIn("--location-trusted", args[0])
+            self.assertEqual("=https", args[0][args[0].index("--proto") + 1])
+            self.assertNotIn("test-credential", str(args))
+            self.assertEqual("Authorization: Bearer test-credential\n", kwargs["input"])
+            run.reset_mock()
+            with patch("sys.stderr", new_callable=io.StringIO) as errors:
+                self.assertEqual("", MODULE.actions_api(endpoint, {}))
+                run.assert_not_called()
+                for code, info, expected in (
+                    (0, "403 0", "api, HTTP 403"), (0, "404 1", "storage, HTTP 404"),
+                    (28, "200 1", "curl 28"), (0, "200 1 https://storage.invalid/?sig=test-credential", "unknown"),
+                ):
+                    run.return_value = subprocess.CompletedProcess([], code, "private response", info)
+                    self.assertEqual("", MODULE.actions_api(endpoint, env))
+                    self.assertIn(expected, errors.getvalue())
+                self.assertNotRegex(errors.getvalue(), "test-credential|storage.invalid|private response")
 
     def test_main_spark_reuse_requires_the_same_tested_tree_and_successful_job(self) -> None:
         def git(*args):
