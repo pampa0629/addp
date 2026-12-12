@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/addp/common/engine/plugin"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,10 +11,48 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/addp/common/datatype"
+	"github.com/addp/common/engine/plugin"
 	"github.com/google/uuid"
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
 )
+
+func TestTableInfoPreservesNativeDeclarations(t *testing.T) {
+	var table Table
+	const schema = `{"fields":[{"id":23,"name":"number","type":"long","write-default":9223372036854775807}],"schema-id":0,"type":"struct"}`
+	const partition = `{"fields":[],"spec-id":0}`
+	table.Metadata.Schemas = []json.RawMessage{json.RawMessage(schema)}
+	table.Metadata.Specs = []json.RawMessage{json.RawMessage(partition)}
+	info, err := table.tableInfo("numbers")
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(datatype.TableInfoPayload(info))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored struct {
+		Native struct {
+			Schema struct {
+				Fields []struct {
+					ID      int   `json:"id"`
+					Default int64 `json:"write-default"`
+				} `json:"fields"`
+			} `json:"schema"`
+			Partition struct {
+				Fields []any `json:"fields"`
+			} `json:"partition_spec"`
+		} `json:"native"`
+	}
+	if err := json.Unmarshal(payload, &stored); err != nil {
+		t.Fatal(err)
+	}
+	fields, parts := stored.Native.Schema.Fields, stored.Native.Partition.Fields
+	if len(fields) != 1 || fields[0].ID != 23 || fields[0].Default != 9223372036854775807 || parts == nil || len(parts) != 0 {
+		t.Fatalf("declarations did not survive serialization: %s", payload)
+	}
+}
 
 func TestDiscovery(t *testing.T) {
 	const parent = "a.b"

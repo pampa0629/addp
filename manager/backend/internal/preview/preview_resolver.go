@@ -19,6 +19,7 @@ import (
 	"github.com/addp/common/federatedquery"
 	"github.com/addp/common/format"
 	"github.com/addp/common/format/external"
+	"github.com/addp/common/format/plugins/iceberg"
 	commonJSON "github.com/addp/common/jsonmap"
 	"github.com/addp/common/logger"
 	commonModels "github.com/addp/common/models"
@@ -1224,13 +1225,17 @@ func (r *PreviewResolver) attachItemMeta(preview *models.TablePreview, req *Prev
 		itemType = req.Metadata.NodeType
 	}
 
+	attrs := req.Metadata.Attributes
+	if req.Engine != nil && req.Engine.EngineType == "iceberg_rest" && itemType == "table" {
+		attrs = iceberg.StructuralAttributes(attrs)
+	}
 	meta := &models.EngineCatalogFacts{
 		Fingerprint:     strings.TrimSpace(req.ItemFingerprint),
 		ItemType:        itemType,
 		ItemTypeI18nKey: "engine.term." + itemType,
 		FullName:        req.Metadata.FullName,
 		RowCount:        req.ItemRowCount,
-		Attributes:      mapToMetaAttributes(req.Metadata.Attributes),
+		Attributes:      mapToMetaAttributes(attrs),
 		ScannedAt:       req.Metadata.LastScanAt,
 		ScannedDepth:    req.scannedDepth(),
 	}
