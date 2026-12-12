@@ -42,7 +42,12 @@ class FrontendCIRegistrationTest(unittest.TestCase):
         self.workflow = self.repository / ".github/workflows/platform-ci.yml"
         self.workflow.write_text(
             "jobs:\n"
+            "  platform-build-scope:\n"
+            "    outputs:\n"
+            "      frontend_scope: ${{ steps.selection.outputs.frontend_scope }}\n"
             "  frontend-ci-registration:\n"
+            "    needs: platform-build-scope\n"
+            "    if: needs.platform-build-scope.outputs.frontend_scope != 'backend-only'\n"
             "    outputs:\n"
             "      frontend_matrix: ${{ steps.frontends.outputs.matrix }}\n"
             "      frontend_selected: ${{ steps.frontends.outputs.selected }}\n"
@@ -582,6 +587,26 @@ class FrontendCIRegistrationTest(unittest.TestCase):
 
 
 class FrontendJobBudgetTest(unittest.TestCase):
+    def test_only_automatic_pr_frontends_supersede_the_same_job(self) -> None:
+        repository = SCRIPT.parents[2]
+        workflow = (repository / ".github/workflows/platform-ci.yml").read_text()
+        self.assertNotRegex(workflow, r"(?m)^concurrency:")
+        groups = {
+            "frontend-ci-registration": "platform-frontend-registration",
+            "frontend-deterministic": "platform-frontend-module-${{ matrix.module }}",
+        }
+        automatic = "github.event_name == 'pull_request' && github.run_attempt == 1"
+        for job in MODULE.workflow_jobs(repository):
+            name = job.split(":", 1)[0].strip()
+            if name in groups:
+                self.assertIn("    concurrency:\n      group: " + groups.pop(name)
+                              + "-${{ " + automatic + " && github.ref || github.run_id }}\n"
+                              + "      cancel-in-progress: ${{ " + automatic + " }}\n", job)
+            else:
+                self.assertNotIn("platform-frontend-", job.split("    steps:", 1)[0])
+        self.assertFalse(groups)
+
+
     def test_preserves_per_frontend_budgets(self) -> None:
         entries = MODULE.frontend_matrix_entries(SCRIPT.parents[2])
         self.assertEqual({"monitor": 40, "console": 30, "model": 25, "quality": 25}, {
@@ -663,7 +688,7 @@ class ConsoleBrowserPreparationTest(unittest.TestCase):
 class IndependentFrontendJobsTest(unittest.TestCase):
     def jobs(self) -> list[str]:
         return [job for job in MODULE.workflow_jobs(SCRIPT.parents[2])
-                if job.startswith("  frontend-ci-registration:\n")]
+                if job.startswith(("  frontend-ci-registration:\n", "  platform-build-scope:\n"))]
 
     def test_real_workflow_registers_independent_frontend_registration(self) -> None:
         self.assertEqual([], MODULE.validate_independent_frontend_jobs(self.jobs()))
@@ -676,6 +701,13 @@ class IndependentFrontendJobsTest(unittest.TestCase):
         jobs = self.jobs()
         self.assertTrue(MODULE.validate_independent_frontend_jobs([]))
         self.assertTrue(MODULE.validate_independent_frontend_jobs(jobs + jobs))
+
+    def test_registration_requires_the_upstream_decision(self) -> None:
+        for field in ("frontend_scope: ", "steps.selection.outputs.frontend_scope",
+                      "needs: platform-build-scope", "outputs.frontend_scope != 'backend-only'", "--owner-go-runners"):
+            with self.subTest(field=field):
+                jobs = [job.replace(field, "missing") for job in self.jobs()]
+                self.assertTrue(MODULE.validate_independent_frontend_jobs(jobs))
 
     def test_rejects_platform_dependencies_and_skips(self) -> None:
         for field in ['needs: platform-consistency', "if: false", 'services: {}',

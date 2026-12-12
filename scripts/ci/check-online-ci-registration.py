@@ -127,7 +127,7 @@ def select_execution_runner(repository: Path, environment: dict[str, str]) -> No
     event = environment["ADDP_CI_EVENT"]
     head = environment["ADDP_CI_HEAD"]
     base = environment.get("ADDP_CI_SCHEDULE_BASE") if event == "schedule" else selection["ci_change_base"](repository, environment)
-    files = selection["changed_files_between"](repository, base, head) if base else []
+    files = selection["runtime_paths_between"](repository, base, head) if base else []
     make_changes = selection["scoped_make_changes"](repository, base, head) if "Makefile" in files else frozenset()
     if make_changes and not selection["make_targets_read_changes"](
         repository, ("check-node-runtime", "test-execution-online-ci-runner"), make_changes,
