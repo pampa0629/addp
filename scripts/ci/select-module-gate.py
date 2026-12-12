@@ -234,9 +234,53 @@ FRONTEND_OTHER_CI_FILES = frozenset({
 MODULE_SELECTOR = "scripts/ci/select-module-gate.py"
 RELEASE_OTHER_CI_FILES = frozenset({
     PLATFORM_WORKFLOW, "scripts/ci/select-module-gate_test.py",
+    "scripts/ci/check-frontend-ci-registration.py", "scripts/ci/check-frontend-ci-registration_test.py",
+    "scripts/ci/check-t2-ci-registration_test.py",
     "scripts/test/changed-gate_test.py", "scripts/test/module-gate_test.py",
 })
 RELEASE_PATH_JOBS = {"cli-product-macos-verification", "duckdb-postgres-scanner", "service-postgres"}
+
+
+def release_consumers_unchanged(snapshots: list[dict | None], module: str, gate: str | None) -> bool:
+    """A module output can feed several jobs. Keep all of them, including shared jobs."""
+    before, after = snapshots
+    if not before or not after:
+        return False
+    old, new = before.get("jobs", {}), after.get("jobs", {})
+    if old.keys() != new.keys() or {**before, "jobs": new} != after:
+        return False
+    selection = old.get("selection")
+    if not selection or selection != new["selection"]:
+        return False
+    command = f"python3 scripts/ci/select-module-gate.py --module {module}"
+    if gate:
+        command += f" --t2-gate {gate}"
+    outputs = set()
+    for step in selection.get("steps", []):
+        run = step.get("run", "")
+        if run == command or (gate and run.startswith(command + " ")):
+            name = step.get("id")
+            if not name or selection.get("outputs", {}).get(name) != "${{ steps." + name + ".outputs.run }}":
+                return False
+            outputs.add(name)
+    if not outputs:
+        return False
+    for name, job in old.items():
+        if job == new[name]:
+            continue
+        if (job.get("needs") != "selection" or new[name].get("needs") != "selection"
+                or job.get("if") != new[name].get("if")):
+            return False
+        condition = str(job.get("if"))
+        if not re.search(r"needs\.selection\.outputs\.\w+", condition):
+            return False
+        for definition in (job, new[name]):
+            body = json.dumps({key: value for key, value in definition.items() if key != "needs"})
+            if re.search(r"\bneeds\b(?!\.selection\.outputs\.\w+)", body):
+                return False
+            if outputs.intersection(re.findall(r"needs\.selection\.outputs\.(\w+)", body)):
+                return False
+    return True
 
 
 def independent_job_inputs(workflow: dict, gate: str, *, execution_inputs: bool = False) -> dict | None:
@@ -408,39 +452,59 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
                 node.body = [ast.Pass()]
         return tree
 
-    if path == CHANGE_SELECTOR:
-        functions = [node for node in tree.body if isinstance(node, ast.FunctionDef)
-                     and node.name == "affected_modules"]
-        if len(functions) != 1:
-            return None
-        function = functions[0]
-        blocks = [statement for statement in function.body if isinstance(statement, ast.If)
-                  and isinstance(statement.test, ast.Name) and statement.test.id == "frontend"]
-        if len(blocks) != 1 or blocks[0].orelse:
-            return None
-        function.body.remove(blocks[0])
-        excluded = {"FRONTEND_PRIVATE_STORAGE_INPUTS"}
+    # Only the frontend command enters these blocks. Keep the shared code
+    # around them, including the argument defaults and Release path filtering.
+    change = path == CHANGE_SELECTOR
+    target = "affected_modules" if change else "select_module"
+    functions = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == target]
+    if len(functions) != 1:
+        return None
+    function = functions[0]
+    blocks = [statement for statement in function.body if isinstance(statement, ast.If)
+              and isinstance(statement.test, ast.Name) and statement.test.id == "frontend"]
+    if len(blocks) != 1 or blocks[0].orelse:
+        return None
+    function.body.remove(blocks[0])
+
+    if change:
+        excluded = {"FRONTEND_PRIVATE_STORAGE_INPUTS", "unchanged_platform_consumers",
+                    "select_go_workspace", "select_runtime_jobs"}
+        commands = {"go_workspace": "select_go_workspace", "runtime_jobs": "select_runtime_jobs"}
+        tree.body = [node for node in tree.body if not (isinstance(node, ast.Import)
+                     and ast.unparse(node) == "import runpy")]
     else:
+        # The comparison helpers only classify the two selector files. Their
+        # callers and the paths they may filter remain part of the comparison.
         excluded = {"OWNER_GO_FIXTURES", "SYSTEM_IAM_CATALOGS", "system_iam_vocabulary_changed",
-                    "select_owner_go_runners"}
-        entry = ast.dump(ast.parse(
-            "if args.owner_go_runners:\n    select_owner_go_runners(repository, dict(os.environ))\n    return 0"
-        ).body[0])
-        argument = ast.dump(ast.parse('operation.add_argument("--owner-go-runners", action="store_true")').body[0])
-        for node in tree.body:
-            if isinstance(node, ast.FunctionDef) and node.name == "main":
-                for body in ast.walk(node):
-                    if isinstance(body, ast.Try):
-                        body.body = [statement for statement in body.body if ast.dump(statement) != entry]
-            if isinstance(node, ast.FunctionDef) and node.name == "parse_args":
-                node.body = [statement for statement in node.body if ast.dump(statement) != argument]
+                    "select_owner_go_runners", "unchanged_platform_jobs", "frontend_and_evidence_paths",
+                    "scoped_selector_tree", "scoped_selector_unchanged"}
+        commands = {"owner_go_runners": "select_owner_go_runners"}
+    entries = {ast.dump(ast.parse(
+        f"if args.{flag}:\n    {name}(repository, dict(os.environ))\n    return 0"
+    ).body[0]) for flag, name in commands.items()}
+    for node in tree.body:
+        if not isinstance(node, ast.FunctionDef):
+            continue
+        if node.name == "main":
+            for body in node.body:
+                if isinstance(body, ast.Try):
+                    body.body = [statement for statement in body.body if ast.dump(statement) not in entries]
+        if not change and node.name == "parse_args":
+            argument = ast.dump(ast.parse('operation.add_argument("--owner-go-runners", action="store_true")').body[0])
+            node.body = [statement for statement in node.body if ast.dump(statement) != argument]
     tree.body = [node for node in tree.body
                  if not (isinstance(node, ast.FunctionDef) and node.name in excluded)
                  and not (isinstance(node, ast.Assign) and len(node.targets) == 1
                           and isinstance(node.targets[0], ast.Name) and node.targets[0].id in excluded)]
-    if any((isinstance(node, ast.Name) and node.id in excluded)
-           or (isinstance(node, ast.Attribute) and node.attr == "owner_go_runners") for node in ast.walk(tree)):
-        return None
+    if change:
+        excluded.add("runpy")
+    for root in tree.body:
+        forbidden = excluded
+        if isinstance(root, ast.FunctionDef) and root.name == "release_changed_paths":
+            forbidden = excluded - {"scoped_selector_unchanged"}
+        if any((isinstance(node, ast.Name) and node.id in forbidden)
+               or (isinstance(node, ast.Attribute) and node.attr in commands) for node in ast.walk(root)):
+            return None
     return tree
 
 
@@ -464,10 +528,12 @@ def scoped_selector_unchanged(repository: Path, base: str, head: str, path: str,
 def release_changed_paths(changed_gate, repository: Path, base: str, head: str,
                           declared_inputs: tuple[str, ...] = ()) -> list[str]:
     files = changed_gate.changed_files_between(repository, base, head)
-    ignored = set(RELEASE_OTHER_CI_FILES) | changed_gate.backend_gate_exclusions(declared_inputs)
+    ignored = set(RELEASE_OTHER_CI_FILES)
     for path in (CHANGE_SELECTOR, MODULE_SELECTOR):
         if path in files and scoped_selector_unchanged(repository, base, head, path):
             ignored.add(path)
+    ignored = {path for path in ignored if not changed_gate.MODULE_GATE.gate_input_covers(declared_inputs, path)}
+    ignored.update(changed_gate.backend_gate_exclusions(declared_inputs))
     return [path for path in files if path not in ignored]
 
 
@@ -867,9 +933,12 @@ def select_module(
         # Registration tests are exercised by the platform preflight. Explicitly
         # declared runtime inputs have already been selected above.
         files = [path for path in files if path != "scripts/ci/check-t2-ci-registration_test.py"]
-        if RELEASE_WORKFLOW in files and release_job_unchanged(
-            repository, base, head, t2_gate, execution_inputs=t2_execution_inputs,
+    if RELEASE_WORKFLOW in files:
+        if release_selection and release_consumers_unchanged(
+            workflow_snapshots(repository, base, head, RELEASE_WORKFLOW), module_name, t2_gate,
         ):
+            files.remove(RELEASE_WORKFLOW)
+        elif t2_gate and release_job_unchanged(repository, base, head, t2_gate, execution_inputs=t2_execution_inputs):
             files.remove(RELEASE_WORKFLOW)
     if t2_execution_inputs:
         selected = ("Makefile" in files or RELEASE_WORKFLOW in files

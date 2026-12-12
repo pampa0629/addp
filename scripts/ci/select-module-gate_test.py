@@ -318,6 +318,58 @@ class SelectModuleGateTest(unittest.TestCase):
                                                self.base, event["ADDP_CI_HEAD"])
         self.assertIn(path, changed)
 
+    def test_release_ignores_only_platform_entrypoints(self) -> None:
+        self.base = self.commit(MODULE.MODULE_SELECTOR, SCRIPT.read_text())["ADDP_CI_HEAD"]
+        path = MODULE.CHANGE_SELECTOR
+        source = (self.repository / path).read_text()
+        for function in ("select_go_workspace", "select_runtime_jobs"):
+            marker = f"def {function}(repository: Path, environment: dict[str, str]) -> None:"
+            self.assertIn(marker, source)
+            source = source.replace(marker, marker + "\n    print('platform only')")
+        self.commit(path, source)
+        selector = SCRIPT.read_text().replace("    if frontend:\n        files =",
+                                              "    if frontend:\n        print('frontend')\n        files =")
+        self.assertNotEqual(selector, SCRIPT.read_text())
+        self.commit(MODULE.MODULE_SELECTOR, selector)
+        self.commit("scripts/ci/check-frontend-ci-registration.py")
+        self.commit("scripts/ci/check-frontend-ci-registration_test.py")
+        registration = "scripts/ci/check-t2-ci-registration_test.py"
+        event = self.commit(registration) | {"ADDP_CI_RELEASE_SELECTION": "true"}
+        for kind in ("pull_request", "push", "schedule"):
+            env = event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base}
+            self.assertFalse(MODULE.select_module(self.repository, "sample", env)[0])
+        changed = MODULE.load_changed_gate(self.repository)
+        self.assertEqual([registration], MODULE.release_changed_paths(
+            changed, self.repository, self.base, event["ADDP_CI_HEAD"], (registration,)))
+        mixed = self.commit("sample/backend/migrate.go") | {"ADDP_CI_RELEASE_SELECTION": "true"}
+        self.assertTrue(MODULE.select_module(self.repository, "sample", mixed)[0])
+        self.assertFalse(MODULE.select_module(self.repository, "agent", mixed)[0])
+        for change in (source + "\nshared = select_go_workspace\n", source + "\ninvalid !\n",
+                       source.replace("if args.go_workspace:", "if not args.go_workspace:")):
+            event = self.commit(path, change) | {"ADDP_CI_RELEASE_SELECTION": "true"}
+            self.assertIn(path, MODULE.release_changed_paths(changed, self.repository, self.base, event["ADDP_CI_HEAD"]))
+
+    def test_release_module_keeps_every_consumer_and_shared_settings(self) -> None:
+        path = MODULE.RELEASE_WORKFLOW
+        source = (SCRIPT.parents[2] / path).read_text()
+        self.commit("ontology/backend/go.mod", "module example.com/ontology\n")
+        self.base = self.commit(path, source)["ADDP_CI_HEAD"]
+        for marker, expected in (
+            ("run: make test-agent-postgres", (True, False)),
+            ("run: make test-ontology-postgres", (False, True)),
+            ("run: make test-ontology-falkor", (False, True)),
+            ("- name: Check out repository", (True, True)),
+        ):
+            with self.subTest(marker=marker):
+                self.assertIn(marker, source)
+                event = self.commit(path, source.replace(marker, marker + " updated", 1))
+                event["ADDP_CI_RELEASE_SELECTION"] = "true"
+                self.assertEqual(expected, tuple(MODULE.select_module(self.repository, module, event)[0]
+                                                 for module in ("agent", "ontology")))
+        self.commit(path, source.replace("run: make test-agent-postgres", "run: make test-agent-postgres EXTRA=1"))
+        event = self.commit("ontology/backend/handler.go") | {"ADDP_CI_RELEASE_SELECTION": "true"}
+        self.assertTrue(MODULE.select_module(self.repository, "ontology", event)[0])
+
     def test_release_path_selectors_ignore_only_unrelated_workflow_jobs(self) -> None:
         path = MODULE.RELEASE_WORKFLOW
         workflow = textwrap.dedent("""\
