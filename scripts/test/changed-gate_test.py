@@ -357,6 +357,32 @@ class ChangedGateTest(unittest.TestCase):
         MODULE.select_platform_scope(self.repository, env | {"ADDP_CI_EVENT": "push"})
         self.assertEqual(f"scope=full\nbase={base}\nplatform_checks=full\n", output.read_text())
 
+    def test_go_package_tests_keep_workspace_but_only_preflight_platform(self):
+        def git(*args):
+            return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                                            *args], cwd=self.repository, text=True).strip()
+
+        base = git("rev-parse", "HEAD")
+        output = self.repository / "output"
+        env = {"ADDP_CI_PR_BASE": base, "ADDP_CI_BEFORE": base, "ADDP_CI_HEAD": "HEAD", "GITHUB_OUTPUT": str(output)}
+        for name, expected in (("system/backend/internal/api/cdc_source_replication_test.go", "preflight"),
+                               ("common/client/reader_test.go", "preflight"),
+                               ("common/execution/state_test.go", "preflight"),
+                               ("common/engine/plugin/http_runtime_test.go", "preflight"),
+                               ("common/client/reader.go", "full")):
+            path = self.repository / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("package fixture\n")
+            git("add", name)
+            git("commit", "-qm", name)
+            for event in ("pull_request", "push"):
+                output.write_text("")
+                MODULE.select_platform_scope(self.repository, env | {"ADDP_CI_EVENT": event})
+                self.assertEqual(f"scope=full\nbase={base}\nplatform_checks={expected}\n", output.read_text())
+        output.write_text("")
+        MODULE.select_platform_scope(self.repository, env | {"ADDP_CI_EVENT": "workflow_dispatch"})
+        self.assertIn("platform_checks=full", output.read_text())
+
     def test_external_format_pr_uses_only_format_platform_checks(self):
         base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
         paths = ["common/format/external/table.go", "docs/spec/addp外部格式插件协议.md"]

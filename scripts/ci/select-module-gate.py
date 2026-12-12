@@ -228,9 +228,10 @@ def independent_job_inputs(workflow: dict, gate: str, *, execution_inputs: bool 
             r"always\(\) && \(\(github\.event_name == 'workflow_dispatch' && inputs\.release_suite == 'ftp-admission'\) \|\| "
             + output_condition + r"\)", expression,
         )
-    if not condition and gate in {"common-elasticsearch", "common-mysql-data-protection"}:
-        count = 4 if gate == "common-mysql-data-protection" else 2
-        condition = re.fullmatch(r" \|\| ".join([output_condition] * count), expression)
+    if gate == "common-elasticsearch" and not condition:
+        condition = re.fullmatch(output_condition + r" \|\| " + output_condition, expression)
+    if gate == "common-mysql-data-protection":
+        condition = re.fullmatch(r"needs\.selection\.outputs\.(mysql_cases) != '\[\]'", expression)
     if job.get("needs") != "selection" or selection.get("needs") or not condition:
         return None
     consumer_outputs = condition.groups()
@@ -246,11 +247,19 @@ def independent_job_inputs(workflow: dict, gate: str, *, execution_inputs: bool 
     ):
         return None
     steps = selection["steps"]
+
+    def direct_output(name: str) -> bool:
+        field = "cases" if name == "mysql_cases" else "run"
+        return outputs.get(name) == "${{ steps." + name + ".outputs." + field + " }}"
+
     for output in consumer_outputs:
-        if outputs.get(output) != "${{ steps." + output + ".outputs.run }}":
+        if not direct_output(output):
             return None
         source = next((step for step in steps if step.get("id") == output), {})
-        if not re.search(rf"(?:^| )--t2-gate {re.escape(gate)}(?: |$)", source.get("run", "")):
+        if output == "mysql_cases":
+            if source.get("run") != "python3 scripts/ci/select-module-gate.py --mysql-cases":
+                return None
+        elif not re.search(rf"(?:^| )--t2-gate {re.escape(gate)}(?: |$)", source.get("run", "")):
             return None
     expressions = json.dumps(steps)
     if re.search(r"\bsteps\b(?!\.[\w-]+\.)", expressions):
@@ -274,7 +283,7 @@ def independent_job_inputs(workflow: dict, gate: str, *, execution_inputs: bool 
                 and all(key.startswith("ADDP_CI_") for key in step.get("env", {}))
                 and ordinary_selector
                 and f"steps.{step_id}." not in expressions
-                and outputs.get(step_id) == "${{ steps." + step_id + ".outputs.run }}"):
+                and direct_output(step_id)):
             retained_outputs.pop(step_id)
         else:
             retained_steps.append(step)
@@ -518,7 +527,8 @@ def select_owner_go_runners(repository: Path, environment: dict[str, str]) -> No
                 repository, ["ls-tree", "-r", "-z", "--name-only", revision],
             ) if re.fullmatch(r"[^/]+/(?:[^/]+/)?go\.mod", path))
     shared = {path for path in files if path in {"Makefile", ".node-version", "go.work", "go.work.sum"}
-              or path.startswith(("common/", ".github/", "scripts/ci/", "scripts/test/module-gate",
+              or (path.startswith("common/") and suite_input(path, set()))
+              or path.startswith((".github/", "scripts/ci/", "scripts/test/module-gate",
                                   "scripts/test/changed-gate.py"))}
     iam_inputs = {path for path in SYSTEM_IAM_CATALOGS.intersection(files)
                   if system_iam_vocabulary_changed(repository, base, head, path)}
@@ -704,6 +714,103 @@ def engine_approval_consumers(repository: Path, base: str, head: str) -> frozens
     return frozenset(consumers)
 
 
+def selection_range(changed_gate, repository: Path, environment: dict[str, str]) -> tuple[str | None, str]:
+    """Return base and head, or no base and the reason to run everything."""
+    if environment.get("ADDP_CI_FORCE", "false").lower() == "true":
+        return None, "forced by caller"
+    event = required_environment(environment, "ADDP_CI_EVENT")
+    if event == "workflow_dispatch" or (event == "schedule" and not environment.get("ADDP_CI_SCHEDULE_BASE")):
+        return None, f"{event} event"
+
+    head = required_environment(environment, "ADDP_CI_HEAD")
+    if event == "pull_request":
+        try:
+            base = changed_gate.pull_request_base(repository, head, environment)
+        except changed_gate.MODULE_GATE.ModuleGateError as error:
+            raise SelectionError(str(error)) from error
+    else:
+        base = push_or_parent_base(repository, event, head, environment)
+    if base is None:
+        return None, "no parent revision is available"
+    return base, head
+
+
+# go test compiles tests in the named packages, not in their dependencies.
+RUSTFS_TEST_PACKAGES = {
+    "common/infra/objectstore/s3", "common/infra/objectstore/bootstrap", "common/exportartifact",
+    "common/engine/plugins/rustfs", "standard/backend/internal/service", "system/backend/internal/service",
+    "meta/backend/internal/service", "manager/backend/internal/preview", "manager/backend/internal/api",
+    "transfer/backend/internal/planner",
+}
+MYSQL_TEST_PACKAGES = {
+    "platform-execution": {
+        "common/schema", "common/execution", "manager/backend/internal/repository",
+        "manager/backend/internal/service", "security/backend/internal/repository", "security/backend/internal/service",
+    },
+    "platform-common-install": {"system/backend/internal/repository"},
+    "platform-inference-install": {"inference/backend/internal/repository"},
+    "platform-system-install": {
+        "common/infra/bootstrap", "gateway/internal/router", "system/backend/internal/api",
+        "system/backend/internal/iam", "system/backend/internal/iam/oauth", "system/backend/internal/infraconfig",
+        "system/backend/internal/migration", "system/backend/internal/repository", "system/backend/internal/service",
+    },
+    "platform-system-iam-foundation": {"system/backend/internal/migration", "system/backend/internal/service"},
+    "platform-system-registry": {"system/backend/internal/repository"},
+    "platform-system-request": {"system/backend/internal/engineaccess"},
+    "platform-source-grant-boundary": {"system/backend/internal/engineaccess"},
+    "platform-meta-scan": {
+        "common/infra/bootstrap", "meta/backend/internal/service", "meta/backend/internal/scanruntime",
+        "system/backend/internal/service",
+    },
+    "platform-projection-store": {"common/dataprotection/projectionstore"},
+    "platform-cleanup-results": {"common/cleanup"},
+    "platform-manager-storage": {"manager/backend/internal/repository", "manager/backend/internal/service"},
+    "platform-export-store": {"common/exportartifact"},
+    "platform-database": {"common/infra/database/mysql", "common/domainreference", "common/schema",
+                          "gateway/internal/middleware"},
+    "data-protection": {
+        "common/engine/plugins/mysql", "manager/backend/internal/api", "manager/backend/internal/protection",
+        "develop/backend/internal/protection", "service/backend/internal/protection", "service/backend/internal/service",
+        "transfer/backend/internal/protection", "transfer/backend/internal/executor", "transfer/backend/internal/service",
+    },
+    "model-mysql": {"model/backend/internal/service"},
+}
+
+
+def suite_input(path: str, test_packages: set[str]) -> bool:
+    if path.endswith("_test.go"):
+        return path.rpartition("/")[0] in test_packages
+    # Standalone commands are not imported by the backend packages.
+    return not path.startswith(("common/cmd/runtime-log/", "common/authorization/cmd/manifest/"))
+
+
+def select_mysql_cases(repository: Path, environment: dict[str, str]) -> list[str]:
+    gate = "common-mysql-data-protection"
+    inputs = {case: registered_t2_inputs(repository, "common", gate, case) for case in MYSQL_TEST_PACKAGES}
+    changed_gate = load_changed_gate(repository)
+    base, head = selection_range(changed_gate, repository, environment)
+    if not base:
+        return list(inputs)
+    files = release_changed_paths(changed_gate, repository, base, head)
+    if any(path.startswith(".github/actions/ci-gate-summary/") for path in files) or (
+        RELEASE_WORKFLOW in files and not release_job_unchanged(repository, base, head, gate, execution_inputs=True)
+    ):
+        return list(inputs)
+    selected = set()
+    if "Makefile" in files:
+        changes = changed_gate.scoped_make_changes(repository, base, head)
+        if not changes:
+            return list(inputs)
+        if changed_gate.make_targets_read_changes(repository, (f"test-{gate}",), changes):
+            selected.update(inputs.keys() - {"model-mysql"})
+        if changed_gate.make_targets_read_changes(repository, ("test-model-mysql",), changes):
+            selected.add("model-mysql")
+    return [case for case, paths in inputs.items() if case in selected or any(
+        suite_input(path, MYSQL_TEST_PACKAGES[case]) and changed_gate.MODULE_GATE.gate_input_covers(paths, path)
+        for path in files
+    )]
+
+
 def select_module(
     repository: Path,
     module_name: str,
@@ -725,22 +832,9 @@ def select_module(
     if (isolated_plugin_inputs or t2_inputs_only or t2_execution_inputs or t2_case or runtime_engine_messages is not None) and not inputs:
         raise SelectionError("scoped T2 selection requires a registered T2 gate")
 
-    if environment.get("ADDP_CI_FORCE", "false").lower() == "true":
-        return True, "forced by caller"
-    event = required_environment(environment, "ADDP_CI_EVENT")
-    if event == "workflow_dispatch" or (event == "schedule" and not environment.get("ADDP_CI_SCHEDULE_BASE")):
-        return True, f"{event} event"
-
-    head = required_environment(environment, "ADDP_CI_HEAD")
-    if event == "pull_request":
-        try:
-            base = changed_gate.pull_request_base(repository, head, environment)
-        except changed_gate.MODULE_GATE.ModuleGateError as error:
-            raise SelectionError(str(error)) from error
-    else:
-        base = push_or_parent_base(repository, event, head, environment)
-    if base is None:
-        return True, "no parent revision is available"
+    base, head = selection_range(changed_gate, repository, environment)
+    if not base:
+        return True, head
     release_selection = environment.get("ADDP_CI_RELEASE_SELECTION") == "true"
     backend_selection = release_selection or environment.get("ADDP_CI_BACKEND_SELECTION") == "true"
     files = (release_changed_paths(changed_gate, repository, base, head, inputs) if release_selection
@@ -760,8 +854,6 @@ def select_module(
         make_changes = changed_gate.scoped_make_changes(repository, base, head)
         target = f"test-{module_name}-frontend" if frontend else f"test-{t2_gate}"
         targets = (target,)
-        if t2_gate == "common-mysql-data-protection" and not t2_case:
-            targets += ("test-model-mysql",)
         if make_changes and not changed_gate.make_targets_read_changes(repository, targets, make_changes):
             files.remove("Makefile")
     frontend_owners = frozenset()
@@ -798,6 +890,8 @@ def select_module(
         files = [path for path in files if not only_adds_unrelated_engine_messages(
             repository, diff_base, head, path, runtime_engine_messages or (),
         )]
+    if t2_execution_inputs and t2_gate == "common-rustfs":
+        files = [path for path in files if suite_input(path, RUSTFS_TEST_PACKAGES)]
     if any(changed_gate.MODULE_GATE.gate_input_covers(inputs, path) for path in files):
         return True, f"{t2_gate}: matched its registered inputs"
     if t2_gate:
@@ -840,6 +934,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--repository", type=Path, default=Path.cwd())
     operation = parser.add_mutually_exclusive_group(required=True)
     operation.add_argument("--module")
+    operation.add_argument("--mysql-cases", action="store_true")
     operation.add_argument("--release-schedule-base", action="store_true")
     operation.add_argument("--platform-schedule-base", action="store_true")
     operation.add_argument("--owner-go-runners", action="store_true")
@@ -864,6 +959,12 @@ def main() -> int:
     args = parse_args()
     repository = args.repository.resolve()
     try:
+        if args.mysql_cases:
+            cases = select_mysql_cases(repository, dict(os.environ))
+            with Path(required_environment(os.environ, "GITHUB_OUTPUT")).open("a", encoding="utf-8") as handle:
+                print(f"cases={json.dumps(cases)}", file=handle)
+            print("Common MySQL cases:", ", ".join(cases) or "skipped")
+            return 0
         if args.owner_go_runners:
             select_owner_go_runners(repository, dict(os.environ))
             return 0

@@ -378,11 +378,13 @@ jobs:
           CHECKS: ${{ steps.changed-whitespace.outputs.platform_checks }}
           DOCUMENTATION: ${{ steps.documentation-gate.outcome }}
           FORMAT: ${{ steps.external-format-gate.outcome }}
+          PREFLIGHT: ${{ steps.platform-preflight.outcome }}
           FULL: ${{ steps.image_control.outputs.only == 'true' && steps.platform-preflight.outcome || steps.platform-gate.outcome }}
         run: |
           case "$CHECKS" in
             documentation|book) result=$DOCUMENTATION ;;
             external-format) result=$FORMAT ;;
+            preflight) result=$PREFLIGHT ;;
             full) result=$FULL ;;
             *) echo "::error::Invalid platform checks selection '$CHECKS'"; exit 1 ;;
           esac
@@ -397,7 +399,7 @@ jobs:
         with:
           gate: Platform consistency
           status: ${{ job.status }}
-          gate-outcome: ${{ steps.changed-whitespace.outputs.scope == 'documentation' && steps.documentation-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'external-format' && steps.external-format-gate.outcome || steps.image_control.outputs.only == 'true' && steps.platform-preflight.outcome || steps.platform-gate.outcome }}
+          gate-outcome: ${{ steps.changed-whitespace.outputs.scope == 'documentation' && steps.documentation-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'external-format' && steps.external-format-gate.outcome || (steps.changed-whitespace.outputs.platform_checks == 'preflight' || steps.image_control.outputs.only == 'true') && steps.platform-preflight.outcome || steps.platform-gate.outcome }}
           failure-stage: >-
             ${{ steps.changed-whitespace.outcome == 'failure' && 'whitespace'
                 || steps.documentation-gate.outcome == 'failure' && 'documentation'

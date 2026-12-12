@@ -746,10 +746,10 @@ class SelectModuleGateTest(unittest.TestCase):
 
         def selected(env):
             env = env | {"ADDP_CI_RELEASE_SELECTION": "true"}
-            cases = (None, "platform-manager-storage", "platform-system-install", "platform-source-grant-boundary")
-            return {gate for gate, groups in ((mysql, cases), (rustfs, (None,)))
-                    if any(MODULE.select_module(self.repository, "common", env, t2_gate=gate,
-                                                t2_case=case, t2_execution_inputs=True)[0] for case in groups)}
+            result = {mysql} if MODULE.select_mysql_cases(self.repository, env) else set()
+            if MODULE.select_module(self.repository, "common", env, t2_gate=rustfs, t2_execution_inputs=True)[0]:
+                result.add(rustfs)
+            return result
 
         for path in ("scripts/test/transfer-continuous-events-online.py", "manager/docs/preview.md",
                      "manager/frontend/src/Preview.vue", "business/trino/Dockerfile",
@@ -761,6 +761,15 @@ class SelectModuleGateTest(unittest.TestCase):
         self.assertEqual({mysql, rustfs}, selected(self.commit("manager/backend/internal/preview/rustfs_integration_test.go")))
         for path, expected in (
             ("system/backend/internal/api/cdc_source_replication_test.go", {mysql}),
+            ("manager/backend/internal/preview/rustfs_provider_test.go", {rustfs}),
+            ("common/engine/plugins/rustfs/client_test.go", {rustfs}),
+            ("common/infra/objectstore/bootstrap/area_test.go", {rustfs}),
+            ("common/engine/plugins/mysql/fixture_test.go", {mysql}),
+            ("common/exportartifact/session_test.go", {mysql, rustfs}),
+            ("common/engine/plugin/http_runtime_test.go", set()),
+            ("common/client/system_preview_read_test.go", set()),
+            ("common/authorization/cmd/manifest/main.go", set()),
+            ("common/cmd/runtime-log/observe.go", set()),
             ("manager/backend/internal/preview/worker.go", {mysql, rustfs}),
             ("model/backend/internal/service/metric_plan_mysql_integration_test.go", {mysql}),
             ("scripts/test/model-mysql-gate.sh", {mysql}),
@@ -782,11 +791,12 @@ class SelectModuleGateTest(unittest.TestCase):
         self.commit("Makefile", "test-model-mysql:\n\t@bash scripts/test/model-mysql-gate.sh\n")
         model = self.push("Makefile", "test-model-mysql:\n\t@bash scripts/test/model-new-gate.sh\n")
         self.assertEqual({mysql}, selected(model))
+        self.assertEqual(["model-mysql"], MODULE.select_mysql_cases(self.repository, model))
         self.base = model["ADDP_CI_HEAD"]
         for marker, expected in (
             ("- name: Run RustFS gate", {rustfs}),
             ("- name: Run Model MySQL metric gate", {mysql}),
-            ("- name: Select MySQL System startup inputs", {mysql}),
+            ("- name: Select MySQL protection and Model metric inputs", {mysql}),
             ("- name: Select Redis core cache inputs", set()),
             ("  contents: read", {mysql, rustfs}),
         ):
@@ -798,10 +808,49 @@ class SelectModuleGateTest(unittest.TestCase):
         for env in ({"ADDP_CI_EVENT": "schedule"}, {"ADDP_CI_EVENT": "workflow_dispatch"}, {"ADDP_CI_FORCE": "true"}):
             self.assertEqual({mysql, rustfs}, selected(env))
 
-    def test_mysql_system_cases_and_redis_gates_track_execution_inputs(self) -> None:
+    def test_mysql_step_selection_and_full_events(self) -> None:
+        script = "scripts/test/common-mysql-data-protection-gate.sh"
+        self.base = self.commit(script, (SCRIPT.parents[2] / script).read_text())["ADDP_CI_HEAD"]
+        for path, expected in (
+            ("system/backend/internal/api/cdc_source_replication_test.go", {"platform-system-install"}),
+            ("common/execution/retention_test.go", {"platform-execution"}),
+            ("common/schema/schema_test.go", {"platform-execution", "platform-database"}),
+            ("system/backend/internal/engineaccess/grant_test.go",
+             {"platform-system-request", "platform-source-grant-boundary"}),
+            ("scripts/test/mysql-system-startup.py", {"platform-system-install"}),
+            ("scripts/test/mysql-source-grant-boundary.sh", {"platform-source-grant-boundary"}),
+            ("scripts/test/model-mysql-gate.sh", {"model-mysql"}),
+            ("meta/backend/internal/service/meta.go", {"platform-meta-scan"}),
+            ("common/domainreference/reference_test.go", {"platform-database"}),
+            ("common/dataprotection/projectionstore/store_test.go", {"platform-projection-store"}),
+            ("common/cleanup/result_mysql_test.go", {"platform-cleanup-results"}),
+            ("common/exportartifact/session_test.go", {"platform-export-store"}),
+            ("model/backend/internal/service/metric_test.go", {"model-mysql"}),
+            ("develop/backend/internal/protection/gate.go", {"data-protection"}),
+            ("scripts/test/mysql-manager-install-contract.sh", {"platform-execution"}),
+            ("inference/backend/internal/repository/db.go", {"platform-inference-install"}),
+            ("docker-compose.infra.yml", {"platform-manager-storage"}),
+            ("common/go.sum", set(MODULE.MYSQL_TEST_PACKAGES)),
+        ):
+            with self.subTest(path=path):
+                event = self.push(path)
+                self.assertEqual(expected, set(MODULE.select_mysql_cases(self.repository, event)))
+        self.base = event["ADDP_CI_HEAD"]
+        self.commit("common/client/reader_test.go")
+        self.commit("common/cleanup/cleanup_test.go")
+        event = self.commit("scripts/test/mysql-source-grant-boundary.sh", "updated")
+        for env in (event, event | {"ADDP_CI_EVENT": "schedule", "ADDP_CI_SCHEDULE_BASE": self.base}):
+            self.assertEqual({"platform-cleanup-results", "platform-source-grant-boundary"},
+                             set(MODULE.select_mysql_cases(self.repository, env)))
+        declared = [line.split("[", 1)[1].split("]", 1)[0] for line in (self.repository / script).read_text().splitlines()
+                    if line.startswith("# ADDP_T2_CASE_INPUT_FILES[")]
+        for env in ({"ADDP_CI_EVENT": "schedule"}, {"ADDP_CI_EVENT": "workflow_dispatch"}, {"ADDP_CI_FORCE": "true"}):
+            self.assertCountEqual(declared, MODULE.select_mysql_cases(self.repository, env))
+        with self.assertRaises(MODULE.SelectionError):
+            MODULE.select_mysql_cases(self.repository, event | {"ADDP_CI_PR_BASE": ""})
+
+    def test_redis_gates_track_execution_inputs(self) -> None:
         selectors = {
-            "system_install": ("common-mysql-data-protection", "platform-system-install"),
-            "source_grant": ("common-mysql-data-protection", "platform-source-grant-boundary"),
             "redis_keys": ("common-redis", None),
             "redis_core": ("common-redis-core", None),
         }
@@ -817,8 +866,6 @@ class SelectModuleGateTest(unittest.TestCase):
         for path, expected in (
             ("develop/backend/internal/trino/coordinator.go", set()),
             ("system/backend/cmd/online-test-fixture/main.go", set()),
-            ("scripts/test/mysql-source-grant-boundary.sh", {"source_grant"}),
-            ("scripts/test/mysql-system-startup.py", {"system_install"}),
             ("scripts/test/redis-core-identity.patch", {"redis_core"}),
             ("scripts/test/docker-compose.redis-t2.yml", {"redis_keys", "redis_core"}),
             ("system/backend/internal/middleware/auth.go", set(selectors)),
@@ -873,9 +920,11 @@ class SelectModuleGateTest(unittest.TestCase):
         go_jobs = keys - {"connect"}
         cases = (
             ("common/engine/plugin/workflow_input_diagnostic.go", go_jobs),
-            ("common/engine/plugin/workflow_input_diagnostic_test.go", go_jobs),
+            ("common/engine/plugin/workflow_input_diagnostic_test.go", set()),
             ("common/execution/failure_diagnostic.go", go_jobs),
-            ("common/execution/failure_diagnostic_test.go", go_jobs),
+            ("common/execution/failure_diagnostic_test.go", set()),
+            ("common/cmd/runtime-log/main.go", {"connect"}),
+            ("common/client/system_preview_read_test.go", {"connect"}),
             ("common/execution/failure_diagnostic_neighbors.go", keys),
             ("system/backend/internal/api/cdc_source_replication_test.go", {"system", "connect"}),
             ("system/backend/internal/api/cdc_source_signer.go", {"system", "connect"}),

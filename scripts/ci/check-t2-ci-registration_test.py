@@ -886,7 +886,6 @@ class SparkT2FrontendSelectionRegistrationTest(unittest.TestCase):
             ("system_backend", "--module system", "system-audit-archive"),
             ("system_cleanup", "--module system --t2-gate system-cleanup", "system-cleanup-postgres"),
             ("rustfs_inputs", "--module common --t2-gate common-rustfs --t2-execution-inputs", "common-rustfs"),
-            ("mysql_inputs", "--module common --t2-gate common-mysql-data-protection --t2-execution-inputs", "common-mysql-data-protection"),
             ("trace_inputs", "--module monitor --t2-gate monitor-traces", "monitor-traces"),
             ("redis_native_keys", "--module common --t2-gate common-redis --t2-execution-inputs", "common-redis"),
             ("redis_core_cache", "--module common --t2-gate common-redis-core --t2-execution-inputs", "common-redis-core"),
@@ -946,23 +945,22 @@ class SparkT2FrontendSelectionRegistrationTest(unittest.TestCase):
             step = next(step for step in steps if f"\n        id: {output}\n" in step)
             self.assertIn("ADDP_CI_FORCE: ${{ startsWith(github.ref, 'refs/tags/v') }}", step)
         mysql_job = jobs["common-mysql-data-protection"]
-        mysql_condition = next(line for line in mysql_job.splitlines() if line.startswith("    if: "))
-        self.assertEqual(mysql_condition, "    if: needs.selection.outputs.mysql_inputs == 'true' || "
-                         "needs.selection.outputs.mysql_manager_storage == 'true' || "
-                         "needs.selection.outputs.mysql_system_install == 'true' || "
-                         "needs.selection.outputs.mysql_source_grant == 'true'")
-        for output, case in (("mysql_manager_storage", "platform-manager-storage"),
-                             ("mysql_system_install", "platform-system-install"),
-                             ("mysql_source_grant", "platform-source-grant-boundary")):
-            with self.subTest(case=case):
-                step = next(step for step in steps if f"\n        id: {output}\n" in step)
-                self.assertIn(f"--t2-gate common-mysql-data-protection --t2-case {case} --t2-execution-inputs", step)
-                self.assertIn("ADDP_CI_FORCE: ${{ startsWith(github.ref, 'refs/tags/v') }}", step)
-                self.assertIn(f"{output}: ${{{{ steps.{output}.outputs.run }}}}", selection)
-                self.assertIn(f"|| needs.selection.outputs.{output} == 'true'", mysql_condition)
-                self.assertIn(f"\n        if: needs.selection.outputs.{output} == 'true'\n"
-                              f"        run: make test-common-mysql-data-protection COMMON_MYSQL_TEST_ARGS='--local-disposable --test {case}'\n",
-                              mysql_job)
+        self.assertIn("\n    if: needs.selection.outputs.mysql_cases != '[]'\n", mysql_job)
+        self.assertIn("mysql_cases: ${{ steps.mysql_cases.outputs.cases }}", selection)
+        selector = next(step for step in steps if "\n        id: mysql_cases\n" in step)
+        self.assertIn("run: python3 scripts/ci/select-module-gate.py --mysql-cases", selector)
+        self.assertIn("ADDP_CI_FORCE: ${{ startsWith(github.ref, 'refs/tags/v') }}", selector)
+        cases = []
+        for step in mysql_job.split("      - name: "):
+            if "run: make test-" not in step:
+                continue
+            match = re.search(r"--test ([a-z-]+)'", step)
+            case = match[1] if match else "model-mysql" if "make test-model-mysql" in step else "data-protection"
+            cases.append(case)
+            self.assertIn(f"\n        if: contains(fromJSON(needs.selection.outputs.mysql_cases), '{case}')\n", step)
+        self.assertEqual(len(cases), 16)
+        runner = path.parents[2] / "scripts/test/common-mysql-data-protection-gate.sh"
+        self.assertCountEqual(cases, re.findall(r"(?m)^# ADDP_T2_CASE_INPUT_FILES\[([a-z-]+)\]=", runner.read_text()))
 
 
 class CommonPostgresExecutionSelectionTest(unittest.TestCase):

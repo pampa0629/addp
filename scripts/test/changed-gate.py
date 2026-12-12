@@ -570,6 +570,13 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
             subprocess.run(["git", "diff", "--check", f"{base}...{head}"], cwd=repository, check=True)
             if environment["ADDP_CI_EVENT"] == "pull_request" and external_table_format_only(files):
                 platform_checks = "external-format"
+            elif files and all(
+                path.endswith("_test.go") and path.rpartition("/")[0] in {
+                    "common/client", "common/execution", "common/engine/plugin", "system/backend/internal/api",
+                } for path in files
+            ):
+                # Keep scope=full for Go workspace and the independent product selectors.
+                platform_checks = "preflight"
     else:
         subprocess.run(["git", "show", "--check", "--format=", head], cwd=repository, check=True)
     with Path(environment["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
