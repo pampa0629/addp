@@ -848,7 +848,7 @@ def online(action):
             raise ValueError("Trino coordinator registration changed")
         for source in expected["sources"]:
             current = operator.request("GET", f"/api/v1/system/engines/{source['engine_id']}", (200,)).payload
-            if (current["id"] != source["engine_id"] or current["version"] != source["version"]
+            if (current["id"] != source["engine_id"] or current["connection_version"] != source["version"]
                     or current["engine_type"] != source["engine_type"]
                     or any(current["connection_info"].get(key) != source[key]
                            for key in ("host", "port", "database", "user"))):
@@ -892,7 +892,7 @@ def online(action):
             descriptor = {"name": name, "engine_type": kind, "engine_origin": "general", "connection_info": info}
             engine = registration.register_engine(operator.base_url, operator.token, descriptor)
             registered = operator.request("GET", f"/api/v1/system/engines/{engine}", (200,)).payload
-            version = int(registered["version"])
+            version = int(registered["connection_version"])
             sources.append({"engine_id": engine, "version": version, "engine_type": kind, "catalog": catalog,
                             "host": address, "port": port, "database": "addp_test", "user": info["user"],
                             "jdbc_host": address, "jdbc_user": "reader"})
@@ -1021,13 +1021,23 @@ def online(action):
         grants_sha256 = hashlib.sha256(grants_file.read_bytes()).hexdigest()
         if action == "advance-source-version":
             verify_registration(expected, approval)
-            current = operator.request("PUT", path, (200,), {"version": pg["version"],
-                                       "description": "Isolated Trino binding version acceptance"}).payload
-            if current["version"] <= pg["version"]:
-                raise ValueError("the isolated PostgreSQL registration did not advance")
-            next_version = current["version"]
+            before = operator.request("GET", path, (200,)).payload
+            metadata = operator.request("PUT", path, (200,), {"version": before["version"],
+                                        "description": "Isolated Trino binding version acceptance"}).payload
+            if metadata["version"] <= before["version"] or metadata["connection_version"] != pg["version"]:
+                raise ValueError("metadata edit invalidated the approved source")
+            verify_registration(expected, approval)
+            # Change only the isolated registration credential. The JDBC reader and grants stay fixed.
+            rotated = REGISTRATION_READER + "-rotated"
+            probe.sql(PG_SQL, f"ALTER ROLE registration_reader PASSWORD '{rotated}';")
+            current = operator.request("PUT", path, (200,), {"version": metadata["version"],
+                                       "connection_info": {"password": rotated}}).payload
+            next_version = current["connection_version"]
+            if next_version <= metadata["version"] or next_version != current["version"]:
+                raise ValueError("registration credential rotation did not advance the source binding")
             evidence = {"source_engine_id": pg["engine_id"], "catalog": pg["catalog"],
                         "approved_version": pg["version"], "current_version": next_version,
+                        "metadata_edit_version": metadata["version"], "unchanged_connection_version": metadata["connection_version"],
                         "before_manifest_sha256": hashlib.sha256(original).hexdigest(),
                         "grants_sha256": grants_sha256}
             pg["version"] = next_version

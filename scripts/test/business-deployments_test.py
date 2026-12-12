@@ -42,7 +42,8 @@ class BusinessTrinoDeploymentTest(unittest.TestCase):
         coordinator = {"endpoint": "https://localhost:8443", "certificate_sha256": CID}
         for failure, expected in (
             ("", ""),
-            ("version", "pg_source（来源引擎 2）：来源绑定过期，批准版本 779，当前登记版本 787"),
+            ("version", "pg_source（来源引擎 2）：来源绑定过期，批准版本 779，当前连接版本 787"),
+            ("missing", "当前登记缺少有效连接版本"),
             ("database", "pg_source（来源引擎 2）：当前登记的连接身份与批准来源不一致"),
             ("bytes", "Business 和 Develop 的 Trino 来源清单字节不一致"),
             ("certificate", "Business 和 Develop 的 Trino 协调器批准不一致"),
@@ -68,11 +69,13 @@ class BusinessTrinoDeploymentTest(unittest.TestCase):
                 for source in sources:
                     rows[source["engine_id"]] = {
                         "id": source["engine_id"], "engine_type": source["engine_type"],
-                        "version": source["version"], "lifecycle_state": "active",
+                        "version": source["version"] + 8, "connection_version": source["version"], "lifecycle_state": "active",
                         "connection_info": {key: source[key] for key in ("host", "database", "user")},
                     }
                 if failure in ("version", "database"):
-                    rows[2]["version"] = 787
+                    rows[2]["connection_version"] = 787
+                if failure == "missing":
+                    del rows[2]["connection_version"]
                 if failure == "database":
                     rows[2]["connection_info"]["database"] = "private_database_name"
                 client = SimpleNamespace(get_engine=AsyncMock(side_effect=rows.__getitem__))

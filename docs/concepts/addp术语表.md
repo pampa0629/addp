@@ -60,6 +60,7 @@
 | Microsoft Access Database | Microsoft Access 数据库 | Microsoft Jet / Access `.mdb` 承载的通用数据库容器格式；ADDP 使用 `format=access + layout=single + data_type=container` 表达。 | `.mdb` 后缀和 `application/x-msaccess` MIME 只证明 Access 容器候选，不能证明它是 ArcGIS Personal Geodatabase。 |
 | Personal Geodatabase | 个人地理数据库 | Microsoft Access `.mdb` 承载、且经 ArcGIS PGeo 驱动确定性识别的旧 ArcGIS 地理数据库容器格式；ADDP 使用 `format=pgeo + layout=single + data_type=container` 表达。 | Meta 深度扫描从 `access` 候选精化为 `pgeo`；内置开源数据面只允许作为只读 source，通过 GDAL PGeo + unixODBC / MDB Tools 抽取，不提供 `.mdb` 写回。 |
 | engine registration group | 引擎注册展示分组 | 引擎类型描述中用于注册界面导航的 `registration_group`，由插件声明，未单独声明时使用其主引擎族。 | 仅控制展示，不参与能力判断、目录模型、扫描或授权；Business Spark 使用 `compute` 分组；是否进入存储消费链路只取决于真实能力声明，不能由展示分组推断。 |
+| Engine Connection Version | 引擎连接版本 | System 记录本次连接配置生效时的引擎登记版本，字段为 `connection_version`。 | 连接地址、数据库、登录身份、凭据或其他连接参数变化及恢复登记时更新。名称、描述、能力和连接池策略变化保留原值。当前人员授权独立核验。 |
 | Engine Instance | 引擎实例 | System 中一条代表同一实际引擎、具有永久平台 ID 的登记事实。 | `engine_id` 单调分配、永久保留且不得复用；同一实际引擎搬迁时，有 `system.engine.update` 权限的用户可确认后更新连接地址并保留 ID 与已有引用。不同实际引擎必须创建新实例，不得借编辑改挂旧引用。连接地址键只用于当前非删除实例去重。 |
 | Engine Server Version | 引擎实例原生产品版本 | 插件在真实只读连接探测中返回的产品版本。 | System 将其与独立探测时间保存为只读 `server_version` / `server_version_checked_at`，不属于能力声明，不等同于聚合根 `version`。探测失败保留最后一次成功结果。 |
 | Workflow storage access | 工作流直接存储接入能力 | 计算引擎在 `compute.workflow.storage_access` 中声明自身直接连接的存储引擎类型与读写方向。 | 不是存储引擎自身能力，也不是算子名单；仅约束直接使用执行期 `connection_info` 的接入路径。受控 access-plan 路径按对应 Provider 能力校验。 |
