@@ -14,7 +14,7 @@ on:
 permissions:
   contents: read
 
-# Path-selected gates must retain every run, including jobs queued for runners.
+# Only PR frontend registration and matching matrix jobs supersede previous work.
 # Hosted jobs own isolated resources; later skipped runs cannot replace them.
 
 jobs:
@@ -199,6 +199,11 @@ jobs:
 
   frontend-ci-registration:
     name: Frontend CI registration
+    needs: platform-build-scope
+    if: needs.platform-build-scope.outputs.frontend_scope != 'backend-only'
+    concurrency:
+      group: platform-frontend-registration-${{ github.event_name == 'pull_request' && github.run_attempt == 1 && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -419,6 +424,7 @@ jobs:
       images: ${{ steps.images.outputs.services }}
       image_plan: ${{ steps.images.outputs.plan }}
       image_control: ${{ steps.image_control.outputs.only }}
+      frontend_scope: ${{ steps.selection.outputs.frontend_scope }}
       system: ${{ steps.selection.outputs.system }}
       develop: ${{ steps.selection.outputs.develop }}
       transfer: ${{ steps.selection.outputs.transfer }}
@@ -1239,6 +1245,9 @@ jobs:
     name: ${{ matrix.name }} frontend (test, build)
     needs: frontend-ci-registration
     if: needs.frontend-ci-registration.outputs.frontend_selected == 'true'
+    concurrency:
+      group: platform-frontend-module-${{ matrix.module }}-${{ github.event_name == 'pull_request' && github.run_attempt == 1 && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ matrix.timeout_minutes || 20 }}
     strategy:
