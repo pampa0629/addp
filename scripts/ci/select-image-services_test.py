@@ -102,6 +102,48 @@ class SelectImageServicesTest(unittest.TestCase):
     def test_unrelated_paths_select_no_images(self) -> None:
         self.assertEqual([], self._select("docs/README.md"))
 
+    def test_test_files_do_not_expand_product_images(self):
+        self._write("meta/backend/go.mod", "module example/meta\n")
+        self.registrations.extend([
+            ("manager-backend", "manager/backend"), ("duckdb-engine", "engines/duckdb"),
+        ])
+        self._write("manager/backend/go.mod", "module example/manager\n")
+        tests = (
+            "console/frontend/e2e/online/compose-public-origin.spec.js",
+            "meta/frontend/tests/table.test.js",
+            "common-frontend/basic/tests/authSessionLogout.test.mjs",
+            "common-python/tests/test_auth.py",
+            "common/execution/cleanup_postgres_test.go",
+            "meta/backend/internal/service/cleanup_service_test.go",
+            "gateway/internal/router/router_test.go",
+            "engines/duckdb/internal/duckdb/engine_test.go",
+        )
+        self.assertEqual([], self._select(*tests))
+        self.assertEqual(["meta-backend", "meta-worker"], self._select(*tests, "meta/backend/main.go"))
+        for path in (
+            "common/client/system.go", "common/go.mod", "common-frontend/basic/src/index.js",
+            "common-python/addp_common/client.py", "console/frontend/src/main.js",
+            "meta/frontend/Dockerfile", "meta/frontend/package-lock.json", ".dockerignore",
+            "manager/backend/plugins/example_test.go", "agent/backend/tests/data_test.go",
+            "engines/model3d-workflow/tests/fixtures/max/example.max",
+        ):
+            with self.subTest(path=path):
+                expected = self._select(path)
+                self.assertTrue(expected)
+                self.assertEqual(expected, self._select(*tests, path))
+
+    def test_image_history_retains_production_changes_across_test_only_commits(self):
+        before = self.init_history()
+        product = self.commit("meta/frontend/src/main.js", "export default 1\n")
+        head = self.commit("common/client/system_test.go", "package client\n")
+        for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
+            with self.subTest(event=event), patch.dict(os.environ, {
+                "ADDP_CI_EVENT": event, "ADDP_CI_HEAD": head, "ADDP_CI_PR_BASE": product,
+                "GITHUB_REF": "refs/pull/223/head" if event == "pull_request" else "refs/heads/main",
+            }, clear=True):
+                changed = MODULE.changed_paths_from_git(self.repository, before)
+                self.assertEqual([] if event == "pull_request" else ["meta-frontend"], self._select(*changed))
+
     def test_infra_images_follow_their_build_inputs(self) -> None:
         self.registrations.extend((name, "scripts/infra") for name in
                                   ("infra-minio", "infra-postgres", "runtime-log"))
