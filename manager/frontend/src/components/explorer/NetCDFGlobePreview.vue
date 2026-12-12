@@ -635,7 +635,7 @@ function drawReference(scene, colour) {
   return group
 }
 
-onMounted(() => {
+onMounted(async () => {
   try {
     renderer = new WebGLRenderer({ antialias: true, alpha: true })
   } catch {
@@ -702,7 +702,10 @@ onMounted(() => {
     longitude.value = Number(lon.toFixed(2))
     readPoint()
   }
-  load()
+  await load()
+  if (!cut.active && initial.layer != null && initial.latitude != null && initial.longitude != null) {
+    await readPoint()
+  }
 })
 
 onBeforeUnmount(() => {
