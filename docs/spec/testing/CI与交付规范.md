@@ -32,9 +32,11 @@ Infra MinIO、Infra PostgreSQL 和 Runtime Log 共用 `scripts/infra/` 下的部
 
 根 Makefile 中已登记的独立测试命令及其专用参数按实际调用目标选路。平台预检继续校验 Makefile 与门禁登记。共享变量、依赖声明及无法确定归属的语法沿原有覆盖。同一差异中其他文件逐项判断。该规则同时适用于 PR、主线推送和具备成功基线的定时选路。
 
-Go workspace 按跟踪的 Go 模块及其测试输入选择。CDC JVM 验证按实际 Java 与 Go 输入独立决定，在同一作业内按适用范围执行。Execution online 按其确定性 Make 入口、源码与夹具选择。仅归属某个 Online 浏览器验收的 spec 由其实际入口和平台 Online 登记验证。Kafka、ClickHouse 与 Oracle 的 Release/T2 作业按各自登记的运行输入、Make 入口和工作流配置选择。
+Go workspace 按跟踪的 Go 模块及其测试输入选择。CDC JVM 验证按实际 Java 与 Go 输入独立决定，在同一作业内按适用范围执行。Execution online 按其确定性 Make 入口、源码与夹具选择。Manager 前端文件按该入口实际引用的脚本与夹具选择，Manager 和 Console 的前端检查继续独立选路。仅归属某个 Online 浏览器验收的 spec 由其实际入口和平台 Online 登记验证。Kafka、ClickHouse 与 Oracle 的 Release/T2 作业按各自登记的运行输入、Make 入口和工作流配置选择。
 
 CI 选路维护按 Platform 和 Release/T2 实际执行的入口验证。仅修改独立 Release 作业的工作流比较时，前端矩阵对照两版源码确认前端路径不受影响。仅修改独立 Go 入口或前端专属路径时，Release/T2 同样核对其实际调用的源码，再按真实输入选择。选择器回归由标准平台预检执行。共享逻辑变化、无法比较或存在混合业务输入时继续按受影响范围执行。
+
+Platform 的独立 Go T1 和 Runtime 作业比较两版工作流公共配置、完整的 `platform-build-scope` 和各自的消费作业。只改前端矩阵或登记时，其他作业按其余输入选择。SuperMap 门禁直接扫描工作流文件，保留验证。前端登记及其单测、模块选择器单测和独立 PR 证据复用函数由相应的登记与预检验证，单独变化不展开三个 Go T1。共享选择、作业依赖或公共配置无法确认等价时保留验证。
 
 System、Develop、Transfer 的独立 Go T1 作业按各自 Go 模块、Common、执行配置和实际读取的夹具选择。System 角色词汇测试只读取双语目录中的 IAM actions 与 resources，按该部分的差异选择，目录缺失或无法解析时运行验证。Develop 的 Console 执行导航夹具及 Transfer 的在线写入失败夹具保留对应 Go 验证。有比较基线的 PR、主线推送和夜间运行共用选路。
 
@@ -77,6 +79,8 @@ Platform consistency 在检出及空白检查后运行 `make test-platform-prefl
 完整 Platform consistency 通过 `make test-platform-checks` 首先执行 `make test-common-frontend`，使用根 Node 版本，失败即终止该作业。本地可用同一入口单独验证共享前端契约。纯文档快检按已有选路执行。Frontend CI registration 继续独立校验前端登记。System Cleanup PG实际消费Hosted唯一观察器，须经 `ADDP_T2_INPUT_FILES` 登记观察器／支持／机器契约；改名同步真消费者，无旧别名。
 
 `Frontend CI registration` 在同一 Runner 上按已有共享影响选择生成前端矩阵，并记录本轮选中及跳过的模块。矩阵仅为选中的模块申请 Runner。模块来自 Git 跟踪的前端包，浏览器需求来自已有 `test:e2e` 声明。空选择跳过矩阵，登记或选路失败、取消时保留上游终态，矩阵随依赖阻断。选中作业沿原 Make 入口、浏览器证据和时限执行。
+
+`main` 单次合并推送时，在路径选中后、展开矩阵前，仅 Asset、Catalog、Graph、Meta、Service 的无浏览器前端测试与构建可沿用同仓 PR 的成功结果。核对最新一轮实际 Runner、准备与测试步骤、锁定安装、Node 主版本、Make 目标和成功摘要，并验证实际检出提交与主线合并提交的双亲及源码树一致，覆盖工作流、构建入口和依赖锁文件。摘要逐项列出来源作业。缺证据的模块照常执行，浏览器、PR、定时和手工验证沿用原规则。
 
 Platform 工作流差异按前端登记、矩阵作业及工作流公共设置比较。仅变更其他作业，或仅修改共享选择器中的独立 Runtime 入口时，前端继续按同一差异中的实际输入选路。Python 登记及通用选路测试由平台预检验证。前端选路、公共编排、前端准备或消费者输入变化仍扩大到适用矩阵。PR、主线推送及有基线的定时沿同一规则。
 

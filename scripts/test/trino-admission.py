@@ -444,6 +444,14 @@ class Probe:
         aggregate = self.query("SELECT count(*) FROM pg_source.public.orders")[1]
         assert aggregate == [[2]], aggregate
         assert self.query(JOIN)[1] == ROWS
+        self.sql(PG_SQL, "REVOKE SELECT ON orders FROM reader;")
+        try:
+            _, denied_rows = self.query(statement, "JDBC_ERROR", "ADDP_SOURCE_READ_DENIED")
+            assert not denied_rows
+        finally:
+            self.sql(PG_SQL, "GRANT SELECT ON orders TO reader;")
+        assert self.query(JOIN)[1] == ROWS
+
         def source_reads():
             log = self.sql(PG_SQL, "SELECT pg_read_file(pg_current_logfile('jsonlog'));")
             messages = [record["message"] for line in log.splitlines() if line.strip()

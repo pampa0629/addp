@@ -200,6 +200,8 @@ Backend 与查询执行进程共用的数据库连接必须使用 `common/logger
 
 保护拒绝使用 `error_details.diagnostic` 与共享 `ExecutionFailure`，稳定码保持 `develop.query.protection_required`。Owner 保留原始类型化错误链，准备和结果阶段分别记录 `preparation`、`result`；细分事实与双语建议统一见[诊断规范](../docs/spec/tasks/执行监控.md#租户执行诊断)，无法可靠细分时才用 `data_protection_required`。不从自由文本或引擎类型猜原因，不向通用响应投影敏感正文。`permission_denied` 与 `authorization_invalid` 分别描述已证明的读写权限不足和执行授权失效，不混同保护拒绝；历史通用原因不反推、不补写，工作台、历史与 Monitor 共用同一组建议。
 
+Trino 模板与即时查询共用来源诊断。来源 JDBC 账号被拒绝、来源连接失败返回 502，来源关系未通过普通表检查或查询类型不匹配返回 422。仅识别受控 JDBC 标记和协调器明确的错误码。表不可见不能推断缺权，当前用户读取授权拒绝仍返回 403。执行后的错误使用同一组受控原因，不向用户返回 JDBC 原文。
+
 Trino 即时查询在创建执行前，若协调器明确报告等待结束时活跃 Worker 为零，则提交接口返回 HTTP 503 和 `trino_no_available_worker`。工作台在原结果面板显示本地化提示。协调器原始错误只在内部用于识别情况。
 
 ### 固定目标写入契约
