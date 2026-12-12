@@ -4887,12 +4887,14 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
             "test-execution-online-ci-runner:\n"
             "\t@python3 scripts/test/cleanup-native-effects-online.py\n"
             "\t@node --check console/frontend/e2e/online/cleanup-execution.spec.js\n"
-            "\t@node --check manager/frontend/e2e/geometry-preview-support.js\n")
+            "\t@node --check manager/frontend/e2e/geometry-preview-support.js\n"
+            "\t@cat manager/docs/验收夹具.md\n")
         git("add", "."); git("commit", "-qm", "baseline")
         cases = []
         for relative in ("Makefile", ".node-version", ".github/actions/ci-gate-summary/action.yml",
                          "scripts/test/cleanup-native-effects-online.py", "business/scripts/online-continuous-fixture.sh",
                          "console/frontend/e2e/online/cleanup-execution.spec.js", "engines/geopython-workflow/test_online_vector_zonal_percentile_fixture.py",
+                         "manager/docs/验收夹具.md", "manager/docs/docs.go",
                          "graph/frontend/Dockerfile", "manager/frontend/e2e/geometry-preview-support.js",
                          "system/backend/cmd/online-test-fixture/main.go", "transfer/backend/internal/planner/online_write_failure_contract_test.go",
                          "common/httptrace/execution.go", "develop/backend/internal/repository/execution_trace.go",
@@ -4911,6 +4913,7 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
         for relative in ("docs/books/unrelated.md", "docs/plan/unrelated.md",
                          "manager/frontend/e2e/netcdf-preview.spec.js",
                          "manager/frontend/src/components/explorer/NetCDFGlobePreview.vue",
+                         "manager/docs/数据预览与资源树实现规范.md",
                          "console/frontend/e2e/online/compose-public-origin.spec.js",
                          "scripts/test/iceberg-table-read-online.py", "business/trino/config.py"):
             before = git("rev-parse", "HEAD")
