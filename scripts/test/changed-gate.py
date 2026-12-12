@@ -602,6 +602,7 @@ FRONTEND_PRIVATE_STORAGE_INPUTS = (
 
 def affected_modules(
     repository: Path, files: list[str], *, frontend: bool = False, include_t2_inputs: bool = True,
+    release_selection: bool = False,
 ) -> list[str]:
     files = [path for path in files if path not in MODULE_DOCUMENTATION]
     registered = MODULE_GATE.discover_modules(repository)
@@ -631,9 +632,15 @@ def affected_modules(
     ):
         return sorted(registered)
 
+    # Keep the original files for declared T2 consumers. These paths alone
+    # do not select the entire backend group through directory ownership.
+    owner_files = files
+    if release_selection:
+        owner_files = [path for path in files if not path.startswith("business/trino/")
+                       and not (path.startswith("manager/docs/") and path.endswith(".md"))]
     affected = {
         path.split("/", 1)[0]
-        for path in files
+        for path in owner_files
         if "/" in path and path.split("/", 1)[0] in registered
     }
     roots = {path.split("/", 1)[0] for path in files if "/" in path}
@@ -655,8 +662,11 @@ def affected_modules(
 
     # Owned disposable service definitions are gate inputs, regardless of their
     # filename. Resolve their owner from the gate declaration, not a DB list.
+    separate_gate = "scripts/test/system-cleanup-gate.sh" if release_selection else None
     if include_t2_inputs:
         for script in MODULE_GATE.repository_files(repository, "scripts/test/*-gate.sh"):
+            if script == separate_gate:
+                continue  # Its own Release output reads the same declaration.
             content = (repository / script).read_text(encoding="utf-8")
             compose = re.search(r"(?m)^# ADDP_T2_COMPOSE_FILE=(\S+)\s*$", content)
             if compose and compose.group(1) in files:
@@ -752,7 +762,7 @@ def affected_modules(
         evaluation_match = re.fullmatch(r"evals/([a-z][a-z0-9-]*)-scenarios(?:/.*)?", path)
         if evaluation_match:
             affected.add(evaluation_match.group(1))
-        if include_t2_inputs:
+        if include_t2_inputs and path != separate_gate:
             for module in registered:
                 if re.fullmatch(
                     rf"scripts/test/{re.escape(module)}-.+-gate\.sh",

@@ -60,6 +60,8 @@ HDFS／Spark 实库同样使用独立选路输出。按 HDFS 插件和 WebHDFS �
 
 FTP 双架构、Iceberg REST、Neo4j 和 FalkorDB 各用独立输出，根据门禁实际读取的插件、协议、客户端、Go 依赖、服务与验收夹具申请 Runner。业务模块的其他路径由其原有业务门禁验证。PR、主线推送及有基线的定时使用同一组输入；发布标签、全量手工和首次无定时基线保留原作业。FTP 专项仍双架构执行并分别归档证据。
 
+Release/T2 按实际消费方处理模块内的专属输入。System Cleanup 的 PostgreSQL 作业用独立输出选择，读取原脚本登记的观察器和契约，保留 System 后端、迁移及 Common 共享输入的验证。仅改 Cleanup 登记的观察器不再触发整个 System 后端组。Manager 的 `manager/docs/` 下 Markdown 不触发 Manager 实库组；`business/trino/` 由 Trino 双架构验收覆盖，不触发整个 Business 组。其他门禁显式登记的输入、混合改动中的其余文件照常参与选择。本地 `test-changed`、前端和 Online 入口保持原规则。
+
 ### 独立作业与构建登记
 
 独立 Job 无聚合依赖。登记核实际入口、环境与摘要，路径门禁核 `selected`、命令及终态。独立成功、聚合提前失败和文档跳过分别认定。

@@ -823,7 +823,9 @@ def select_module(
         files = [path for path in files if not path.startswith(frontends)]
     if isolated_plugin_inputs:
         files = [path for path in files if not path.startswith("common/engine/plugins/")]
-    affected = changed_gate.affected_modules(repository, files, frontend=frontend, include_t2_inputs=t2_gate is None)
+    affected = changed_gate.affected_modules(
+        repository, files, frontend=frontend, include_t2_inputs=t2_gate is None, release_selection=release_selection,
+    )
     if module_name in frontend_owners:
         return True, f"{module_name} consumes the new connection field labels"
     if module_name in route_owners:
