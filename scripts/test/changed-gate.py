@@ -54,6 +54,10 @@ REGISTRATION_ONLY_FILES = {
 }
 NARRATIVE_DOCUMENTATION = ("docs/plan/", "docs/spec/testing/scenarios/", "docs/spec/testing/evidence/")
 MODULE_README_GATES = {"business/README.md": "test-business-readme"}
+DOCUMENTATION_GATES = {
+    **MODULE_README_GATES,
+    "docs/guide/addp部署和开发步骤.md": "test-dev-environment",
+}
 MODULE_DOCUMENTATION = frozenset({
     *MODULE_README_GATES,
     "system/CLAUDE.md",
@@ -221,6 +225,8 @@ def make_targets_read_changes(repository: Path, targets: tuple[str, ...], change
 
 
 def documentation_only(files: list[str]) -> bool:
+    if len(files) == 1 and files[0] in DOCUMENTATION_GATES:
+        return True
     return bool(files) and all(
         path == "AGENTS.md" or path in MODULE_DOCUMENTATION
         or (path.startswith(NARRATIVE_DOCUMENTATION) and path.endswith(".md"))
@@ -282,7 +288,7 @@ def external_table_format_only(files: list[str]) -> bool:
     }
     return bool(code_inputs.intersection(files)) and all(
         path in code_inputs or path in documentation
-        or (path not in MODULE_README_GATES and documentation_only([path])) for path in files
+        or (path not in DOCUMENTATION_GATES and documentation_only([path])) for path in files
     )
 
 
@@ -859,8 +865,8 @@ def main() -> int:
             if not args.dry_run:
                 validate_documentation(repository, args.base_ref or "HEAD", files)
             MODULE_GATE.run_steps(
-                [MODULE_GATE.Step(f"{path} T0", ("make", MODULE_README_GATES[path]), repository)
-                 for path in files if path in MODULE_README_GATES],
+                [MODULE_GATE.Step(f"{path} T0", ("make", DOCUMENTATION_GATES[path]), repository)
+                 for path in files if path in DOCUMENTATION_GATES],
                 args.dry_run,
             )
             return 0

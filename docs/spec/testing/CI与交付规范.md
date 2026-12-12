@@ -40,6 +40,8 @@ Platform 的独立 Go T1 和 Runtime 作业比较两版工作流公共配置、�
 
 System、Develop、Transfer 的独立 Go T1 作业按各自 Go 模块、Common、执行配置和实际读取的夹具选择。System 角色词汇测试只读取双语目录中的 IAM actions 与 resources，按该部分的差异选择，目录缺失或无法解析时运行验证。Develop 的 Console 执行导航夹具及 Transfer 的在线写入失败夹具保留对应 Go 验证。有比较基线的 PR、主线推送和夜间运行共用选路。
 
+单独修改 `docs/guide/addp部署和开发步骤.md` 时，PR、main 推送和本地 `make test-changed` 共用文档 T0，检查空白、链接、锚点和 Actions 证据引用，并执行 `make test-dev-environment` 验证指南先运行 `make dev-doctor` 再启动 Infra。指南与部署脚本一同改动时保留完整平台检查。其他指南沿原规则选路。
+
 已核实只由文本检查消费的模块说明文件在 `changed-gate.py` 按具体路径登记。当前 `business/README.md` 在纯说明变更时执行空白、链接、锚点和 `make test-business-readme`，该 Make 目标也是 `test-business-config` 的前置条件。PR 与 main push 共用文档范围及运行时路径排除规则。混合改动继续按其他输入选择相应作业。未登记的 Markdown 沿原属主路径选路，累计镜像验证仍按自己的基线补齐。
 
 `system/CLAUDE.md` 记录模块开发约定，进入同一说明范围的空白、相对链接和锚点检查。前端代码、IAM 源码和实际验收夹具继续独立选路。SuperMap SDX 表会话的两个 Go 文件由 Go workspace、SuperMap 协议门禁和原 PostgreSQL 作业验证。仅命中 SDX 时，PostgreSQL 作业执行已有的目录用例和实际通过断言；其他 Common 输入命中时执行原完整作业。通用模块路径或 T2 的 `common/` 目录声明不据此启动其他 Provider 和数据库。PR、主线推送与有基线的定时共用规则。
