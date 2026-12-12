@@ -32,3 +32,22 @@ it('leaves pixels transparent when their interpolation depends on a missing valu
   expect(pixels.slice(-4)).toEqual([0, 0, 0, 0])
   expect(pixels.slice(12, 16)).toEqual([247, 247, 247, 255])
 })
+
+it('interpolates to the actual last depth between regular stride positions', () => {
+  let pixels
+  const canvas = {
+    getContext: () => ({
+      createImageData: (width, height) => ({ data: new Uint8ClampedArray(width * height * 4) }),
+      putImageData: image => { pixels = image.data }
+    })
+  }
+  const result = renderGlobeSlice({
+    globe: { depth: [0, 1, 2, 4], latitude: [-90, 90] },
+    selection: { x: 0, y: 0, strides: [2, 1] },
+    values: [[0, 0], [0, 0]], valid: [[true, true], [true, true]],
+    lastRow: { selection: { y: 3 }, values: [[4, 4]], valid: [[true, true]] }
+  }, ['depth', 'latitude'], 'blueRed', 4, canvas, [1, 2])
+  expect(result.rowRange).toEqual([0, 4])
+  // Pixel centres are at depths 1 and 3. Only the second blends with the last row.
+  expect([...pixels]).toEqual([247, 247, 247, 255, 212, 136, 145, 255])
+})
