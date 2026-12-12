@@ -2,10 +2,13 @@
 package s3
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
+	"time"
 
 	"github.com/addp/common/contentio"
 	"github.com/addp/common/infra/objectstore"
@@ -45,8 +48,76 @@ func Bind(ctx context.Context, area, bucket string, cfg Config) (objectstore.Con
 }
 
 func (s *areaStore) Put(ctx context.Context, key string, body io.Reader, size int64, mediaType string) error {
-	_, err := s.client.PutObject(ctx, s.bucket, key, body, size, sdk.PutObjectOptions{ContentType: mediaType})
+	opts := sdk.PutObjectOptions{ContentType: mediaType}
+	if size < 0 {
+		return s.putStream(ctx, key, body, opts)
+	}
+	_, err := s.client.PutObject(ctx, s.bucket, key, body, size, opts)
 	return err
+}
+
+// Grow parts only for long streams. At 10,000 parts the cumulative capacity
+// exceeds 5 TiB without reserving the SDK's 528 MiB for every unknown length.
+func streamPartSize(index int) int {
+	return min((8<<20)<<min(index/512, 7), 768<<20)
+}
+
+func (s *areaStore) putStream(ctx context.Context, key string, body io.Reader, opts sdk.PutObjectOptions) (err error) {
+	const maxSize int64 = 5 << 40
+	core := sdk.Core{Client: s.client}
+	var buf bytes.Buffer
+	var parts []sdk.CompletePart
+	var uploadID string
+	var written int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		limit := int(min(int64(streamPartSize(len(parts))), maxSize-written))
+		// Keep a single lookahead byte. Only EOF terminates a successful read,
+		// including for a short final part. In particular propagate ErrUnexpectedEOF.
+		if _, err := io.Copy(&buf, io.LimitReader(body, int64(limit+1-buf.Len()))); err != nil {
+			return err
+		}
+		last := buf.Len() <= limit
+		if uploadID == "" {
+			if last {
+				_, err = s.client.PutObject(ctx, s.bucket, key, bytes.NewReader(buf.Bytes()), int64(buf.Len()), opts)
+				return err
+			}
+			uploadID, err = core.NewMultipartUpload(ctx, s.bucket, key, opts)
+			if err != nil {
+				return err
+			}
+			defer func() {
+				if err != nil {
+					cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+					defer cancel()
+					if abortErr := core.AbortMultipartUpload(cleanup, s.bucket, key, uploadID); abortErr != nil {
+						err = errors.Join(err, fmt.Errorf("abort multipart upload: %w", abortErr))
+					}
+				}
+			}()
+		}
+		n := min(limit, buf.Len())
+		if !last && written+int64(n) == maxSize {
+			return fmt.Errorf("object exceeds 5 TiB")
+		}
+		id := len(parts) + 1
+		part, err := core.PutObjectPart(ctx, s.bucket, key, uploadID, id, bytes.NewReader(buf.Bytes()[:n]), int64(n), sdk.PutObjectPartOptions{})
+		if err != nil {
+			return err
+		}
+		parts = append(parts, sdk.CompletePart{PartNumber: id, ETag: part.ETag})
+		written += int64(n)
+		if last {
+			_, err = core.CompleteMultipartUpload(ctx, s.bucket, key, uploadID, parts, opts)
+			return err
+		}
+		next := buf.Bytes()[n]
+		buf.Reset()
+		buf.WriteByte(next)
+	}
 }
 
 func (s *areaStore) Stat(ctx context.Context, key string) (*contentio.Stat, error) {
