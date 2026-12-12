@@ -34,6 +34,111 @@ class Client:
 
 
 class ContinuousRunnerTest(unittest.TestCase):
+    def test_worker_disable_requires_revocation_stop_and_same_position_recovery(self):
+        new = 'bbbbbbbb-1111-4111-8111-111111111111'
+        first = {'apply': UUID, 'generation': 1, 'topic': 'topic', 'owner': 'one', 'fencing': 1,
+                 'source': 'source', 'connector': 'connector', 'group': 'group',
+                 'updated_execution': UUID, 'active_execution': UUID, 'type': 'kafka_offset',
+                 'partition': '0', 'version': 'v1'}
+        def position(n):
+            return {'partition': '0', 'type': 'kafka_offset', 'version': 'v1',
+                    'values': {'initial_snapshot_completed': 'true', 'next_offset': str(n)}}
+        for fault in ('', 'late', 'lease', 'issued', 'reason', 'advanced', 'reused', 'generation'):
+            stopped = {'denied': fault != 'reason', 'released': fault != 'lease', 'issued': fault == 'issued',
+                       'elapsed_ms': 30001 if fault == 'late' else 30000}
+            offline = dict(first, active_execution=None, position=position(7 if fault == 'advanced' else 6))
+            after = dict(first, updated_execution=new, active_execution=new, position=position(7),
+                         fencing=1 if fault == 'reused' else 2, generation=2 if fault == 'generation' else 1)
+            platform = Mock()
+            platform.sql.return_value = json.dumps(stopped)
+            with self.subTest(fault=fault), patch.dict(os.environ, {'ADDP_ONLINE_SCAN_POSTGRES_ID': 'db'}), \
+                    patch.object(M.subprocess, 'run') as run, patch.multiple(M,
+                    import_module=Mock(return_value=platform),
+                    platform_state=Mock(return_value=('one', {'StartedAt': 'original'})),
+                    cdc_capture_binding=Mock(return_value={'topic': 'topic'}),
+                    cdc_apply_facts=Mock(side_effect=[dict(first, position=position(6)), offline, after]),
+                    cdc_broker_partition=Mock(side_effect=[{'high_watermark': 6}, {'high_watermark': 7}]),
+                    read_cdc_transaction=Mock(return_value=[1])):
+                report, claimed = {'checks': []}, Mock(return_value=True)
+                args = (7, 9, 1, UUID, {'target': {'apply_identity': UUID}}, Mock(return_value=True),
+                        claimed, report, Mock())
+                if fault:
+                    with self.assertRaises(M.SuiteError):
+                        M.verify_worker_disable(*args)
+                    continue
+                self.assertEqual(M.verify_worker_disable(*args), new)
+                claimed.assert_called_once_with(new)
+                self.assertEqual([c.args[0][-1] for c in run.call_args_list], ['disable', 'restore'])
+                self.assertEqual(report['worker_disable']['next_offset'], 7)
+
+    def test_worker_outage_holds_lease_rows_and_positions_until_fresh_authorization(self):
+        new = 'bbbbbbbb-1111-4111-8111-111111111111'
+        def facts(offset, execution=UUID, fence=1):
+            position = dict(partition='0', type='kafka_offset', version='v1')
+            return dict(**position, apply=UUID, generation=1, topic='topic', connector='connector', group='group',
+                        source='source', fencing=fence, active_execution=execution, updated_execution=execution,
+                        position=dict(**position, values=dict(initial_snapshot_completed='true', next_offset=str(offset))))
+
+        env = dict(ADDP_ONLINE_HOSTED='1', ADDP_ONLINE_CONTINUOUS_CASE='mysql-target',
+                   ADDP_ONLINE_SCAN_POSTGRES_ID='db', ADDP_ONLINE_CDC_LINK_ID='proxy')
+        for fault in ('', 'late', 'heartbeat', 'response', 'early', 'renewal', 'ack', 'issued',
+                      'advanced', 'rows', 'target', 'fencing', 'generation', 'offset', 'restart'):
+            lease = dict(now=101000, heartbeat=100000, deadline=130001 if fault == 'late' else 130000,
+                         fencing=1, renewed=True, stopped=None, issued=False, retry_denied=False)
+            grace = dict(lease, now=112000, stopped=111000 if fault == 'early' else None,
+                         heartbeat=110000 if fault == 'renewal' else 100000)
+            cutoff = dict(lease, now=130100, stopped=136000 if fault == 'ack' else 130010)
+            retry = dict(cutoff, deadline=None, now=134000, retry_denied=True, issued=fault == 'issued')
+            platform = Mock()
+            platform.sql.side_effect = map(json.dumps, [lease, grace, cutoff, cutoff, cutoff, retry])
+            blocked = dict(facts(8 if fault == 'advanced' else 7), active_execution=None)
+            after = dict(facts(9 if fault == 'offset' else 8, new, 1 if fault == 'fencing' else 3),
+                         generation=2 if fault == 'generation' else 1)
+            responses = iter(['100 200', '100 200\n110 444',
+                              '100 200\n110 444\n120 ' + ('200' if fault == 'response' else '444'),
+                              '100 200\n110 444\n120 444\n133 444', '140 200'])
+            def proxy(cmd, **kwargs):
+                self.assertEqual(cmd[:3], ['docker', 'exec', 'proxy'])
+                if cmd[3] == 'cat':
+                    result = next(responses)
+                    return result.replace('120 444','110 444') if fault == 'heartbeat' else result
+
+            seen = []
+            def verify(action, *args):
+                seen.append(action)
+                if len(seen) > 6 and fault in ('target', 'rows'):
+                    return action != ('verify-mysql-position' if fault == 'target' else 'verify-mysql-grace')
+                return True
+
+            states = [('one', {'StartedAt': 'running'})]*6
+            if fault == 'restart':
+                states[-2] = ('one', {'StartedAt': 'restarted'})
+            with self.subTest(fault=fault), patch.dict(os.environ, env), \
+                    patch.object(M.subprocess, 'check_output', side_effect=proxy) as run, patch.multiple(M,
+                    import_module=Mock(return_value=platform), platform_state=Mock(side_effect=states),
+                    cdc_capture_binding=Mock(return_value={'topic': 'topic'}),
+                    cdc_apply_facts=Mock(side_effect=[facts(6), facts(7), blocked, after]),
+                    cdc_broker_partition=Mock(side_effect=[{'high_watermark': n} for n in (6, 7, 9 if fault == 'offset' else 8)]),
+                    read_cdc_transaction=Mock(return_value=[1])):
+                report, claimed = {'checks': []}, Mock(return_value=True)
+                args = (7, 9, 1, UUID, {'target': {'apply_identity': UUID}}, verify, claimed, report, Mock())
+                if fault:
+                    with self.assertRaises(M.SuiteError):
+                        M.verify_worker_system_outage(*args)
+                else:
+                    self.assertEqual(M.verify_worker_system_outage(*args), new)
+                    claimed.assert_called_once_with(new)
+                    self.assertEqual(report['worker_system_outage']['next_offset'], 8)
+                if fault != 'late':
+                    self.assertIn(['docker', 'exec', 'proxy', 'rm', '-f', '/tmp/offline', '/tmp/no-check'],
+                                  [call.args[0] for call in run.call_args_list])
+
+    def test_worker_outage_rejects_shared_deployment_before_touching_link(self):
+        with patch.dict(os.environ, {'ADDP_ONLINE_HOSTED': '0'}), patch.object(M.subprocess, 'check_output') as run:
+            with self.assertRaises(M.SuiteError):
+                M.verify_worker_system_outage(*([None]*9))
+            run.assert_not_called()
+
     def test_rotation_requires_this_runs_containers_before_any_stop(self):
         worker = '1' * 64
         data = {'Id': worker, 'State': {'Running': True, 'Paused': False},
