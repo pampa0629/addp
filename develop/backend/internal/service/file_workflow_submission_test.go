@@ -55,6 +55,14 @@ func TestPublicGeoPackageWorkflowSubmission(t *testing.T) {
 		{"dual TIFF save", false, true, 201, "pending", 1},
 		{"dual TIFF save denied", false, true, 403, "rejected", 1},
 		{"dual TIFF save overwrite", false, true, 0, "", 0},
+		{"single TIFF save COG direct create", false, true, 201, "pending", 1},
+		{"single TIFF save COG aliased filename", false, true, 201, "pending", 1},
+		{"single TIFF save COG mismatched metadata", false, true, 0, "", 0},
+		{"single TIFF save COG revoked", false, true, 201, "pending", 1},
+		{"dual TIFF save COG", false, true, 201, "pending", 1},
+		{"dual TIFF save COG mixed targets", false, true, 0, "", 0},
+		{"dual TIFF save COG replace", false, true, 0, "", 0},
+		{"dual TIFF save COG wrong extension", false, true, 0, "", 0},
 		{"save task", true, true, 201, "pending", 1},
 		{"save denied", false, true, 403, "rejected", 1},
 		{"save unknown", true, true, 503, "pending", 1},
@@ -93,6 +101,9 @@ func TestPublicGeoPackageWorkflowSubmission(t *testing.T) {
 			path := "sources/ordinary.bin"
 			if tiff {
 				path = "sources/reference.tif"
+				if scenario.name == "single TIFF save COG aliased filename" {
+					path = "sources/reference.bin"
+				}
 			} else if scenario.name == "metadata mismatch" {
 				path = "sources/snapshot.gpkg"
 			} else if scenario.name == "other format" {
@@ -104,8 +115,14 @@ func TestPublicGeoPackageWorkflowSubmission(t *testing.T) {
 				wantSources["weights"] = weightsPath
 			}
 
+			cog := strings.Contains(scenario.name, "save COG")
+			directCreate := scenario.name == "single TIFF save COG direct create"
+			revokedCreate := scenario.name == "single TIFF save COG revoked"
+			approvalIDs := []string{uuid.NewString()}
+			if cog && dualTIFF {
+				approvalIDs = append(approvalIDs, uuid.NewString())
+			}
 			var eaCalls, genericCalls, notifications, admissionCalls atomic.Int32
-			approvalID := uuid.NewString()
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/api/v1/meta/items/by-catalog-path":
@@ -120,7 +137,7 @@ func TestPublicGeoPackageWorkflowSubmission(t *testing.T) {
 					switch scenario.name {
 					case "wrong layout":
 						layout = "multi"
-					case "unknown format":
+					case "unknown format", "single TIFF save COG mismatched metadata":
 						format = "unknown"
 					case "metadata mismatch", "other format":
 						format, kind = "geojson", "table"
@@ -168,10 +185,24 @@ func TestPublicGeoPackageWorkflowSubmission(t *testing.T) {
 					}
 					var targetVersion []string
 					if scenario.saving {
-						if pending.Intent.Targets[0].NodeID != "save_result" || pending.Intent.Targets[0].Target.EngineID != 12 || pending.Intent.Targets[0].Target.StringPath() != "outputs/result.gpkg" || pending.Intent.Targets[0].Mode != "fail" {
-							t.Error("target was not frozen exactly")
+						names := []string{"result.gpkg"}
+						if cog {
+							names = []string{"direction.tif"}
+							if dualTIFF {
+								names = append(names, "accumulation.tif")
+							}
 						}
-						targetVersion = []string{"4"}
+						if len(pending.Intent.Targets) != len(names) {
+							t.Error("wrong number of frozen targets")
+						}
+						for index, target := range pending.Intent.Targets {
+							if index >= len(names) || target.Target.EngineID != 12 ||
+								target.Target.StringPath() != "outputs/"+names[index] || target.Mode != "fail" ||
+								target.NodeID != []string{"save_result", "second_save"}[index] {
+								t.Error("target was not frozen exactly")
+							}
+							targetVersion = append(targetVersion, "4")
+						}
 					}
 					format := "geopackage"
 					if tiff {
@@ -209,13 +240,23 @@ func TestPublicGeoPackageWorkflowSubmission(t *testing.T) {
 					if json.NewDecoder(r.Body).Decode(&request) != nil {
 						t.Error("invalid observation request")
 					}
-					state := "awaiting_approval"
-					var approvals []string
-					if admissionCalls.Add(1) > 1 {
-						state, approvals = "ready", []string{approvalID}
+					now := time.Now().UTC()
+					reply := map[string]any{"authorization_id": "9", "execution_id": request.ExecutionID,
+						"expected_attempt": request.ExpectedAttempt, "scope_digest": request.ScopeDigest,
+						"observed_at": now, "expires_at": now.Add(time.Minute)}
+					check := admissionCalls.Add(1)
+					switch {
+					case check == 1 && !directCreate:
+						reply["state"] = "awaiting_approval"
+						reply["approved_count"] = len(approvalIDs) - 1
+						reply["pending_target_indices"] = []int{len(approvalIDs) - 1}
+						reply["approval_deadline"] = now.Add(10 * time.Minute)
+					case revokedCreate:
+						reply["state"] = "rejected"
+					default:
+						reply["state"], reply["approval_ids"] = "ready", approvalIDs
 					}
-					now := time.Now()
-					_ = json.NewEncoder(w).Encode(client.DevelopFileAdmissionObservation{AuthorizationID: "9", ExecutionID: request.ExecutionID, ExpectedAttempt: request.ExpectedAttempt, ScopeDigest: request.ScopeDigest, State: state, ApprovalIDs: approvals, ObservedAt: now, ExpiresAt: now.Add(time.Minute)})
+					_ = json.NewEncoder(w).Encode(reply)
 				case "/api/v1/system/auth/execution-authorizations":
 					genericCalls.Add(1)
 					var req client.IssueExecutionAuthorizationRequest
@@ -285,7 +326,32 @@ func TestPublicGeoPackageWorkflowSubmission(t *testing.T) {
 				case "save external effect":
 					nodes = append(nodes, map[string]interface{}{"id": "external", "operator": "external", "params": map[string]interface{}{}, "depends_on": []interface{}{}})
 				}
-				nodes = append(nodes, map[string]interface{}{"id": "save_result", "operator": "save", "params": params, "depends_on": []interface{}{"a"}})
+				operator := "save"
+				if cog {
+					operator = "raster_save"
+					delete(params, "input_df")
+					delete(params, "mode")
+					params["input_raster"] = map[string]interface{}{"$ref": "a"}
+					params["profile"], params["write_mode"], params["target_name"] = "cog", "create", "direction.tif"
+					if scenario.name == "dual TIFF save COG replace" {
+						params["write_mode"] = "replace"
+					}
+					if scenario.name == "dual TIFF save COG wrong extension" {
+						params["target_name"] = "direction.png"
+					}
+				}
+				nodes = append(nodes, map[string]interface{}{"id": "save_result", "operator": operator, "params": params, "depends_on": []interface{}{"a"}})
+				if cog && dualTIFF {
+					second := map[string]interface{}{"input_raster": map[string]interface{}{"$ref": "weights"}, "profile": "cog",
+						"write_mode": "create", "target_name": "accumulation.tif", "target_parent_locator": params["target_parent_locator"]}
+					secondOperator := "raster_save"
+					if scenario.name == "dual TIFF save COG mixed targets" {
+						secondOperator = "save"
+						second = map[string]interface{}{"input_df": map[string]interface{}{"$ref": "weights"}, "mode": "fail",
+							"target_name": "mixed.gpkg", "target_parent_locator": params["target_parent_locator"]}
+					}
+					nodes = append(nodes, map[string]interface{}{"id": "second_save", "operator": secondOperator, "params": second, "depends_on": []interface{}{"weights"}})
+				}
 				if scenario.name == "save multiple" {
 					nodes = append(nodes, map[string]interface{}{"id": "second_save", "operator": "save", "params": params, "depends_on": []interface{}{"a"}})
 				}
@@ -396,15 +462,30 @@ func TestPublicGeoPackageWorkflowSubmission(t *testing.T) {
 				if recoverErr := service.RecoverPrivateFiles(ctx); recoverErr != nil {
 					t.Fatal(recoverErr)
 				}
-				pending, readErr := fileRepo.Read(ctx, 3, id)
-				if readErr != nil || pending.AdmissionState != "pending" {
-					t.Fatal("approval wait activated execution", readErr)
+				expectedChecks := int32(1)
+				if !directCreate {
+					pending, readErr := fileRepo.Read(ctx, 3, id)
+					if readErr != nil || pending.AdmissionState != "pending" {
+						t.Fatal("approval wait activated execution", readErr)
+					}
+					if _, lease, claimErr := repository.NewExecutionRepository(db).ClaimNext("workflow", ctx, "fixture", time.Now(), time.Minute, nil); claimErr != nil || lease != nil {
+						t.Fatal("unapproved save was claimable", claimErr)
+					}
+					if recoverErr := service.RecoverPrivateFiles(ctx); recoverErr != nil {
+						t.Fatal(recoverErr)
+					}
+					expectedChecks++
 				}
-				if _, lease, claimErr := repository.NewExecutionRepository(db).ClaimNext("workflow", ctx, "fixture", time.Now(), time.Minute, nil); claimErr != nil || lease != nil {
-					t.Fatal("unapproved save was claimable", claimErr)
-				}
-				if recoverErr := service.RecoverPrivateFiles(ctx); recoverErr != nil {
-					t.Fatal(recoverErr)
+				if revokedCreate {
+					facts, readErr := fileRepo.Read(ctx, 3, id)
+					if readErr != nil || facts.AdmissionState != "rejected" ||
+						facts.AuthorizationID != "9" || eaCalls.Load() != 1 || genericCalls.Load() != 0 {
+						t.Fatalf("revocation changed the original EA or admitted a fallback: %#v, %v", facts, readErr)
+					}
+					if _, lease, claimErr := repository.NewExecutionRepository(db).ClaimNext("workflow", ctx, "fixture", time.Now(), time.Minute, nil); claimErr != nil || lease != nil {
+						t.Fatal("revoked save was claimable", claimErr)
+					}
+					return
 				}
 				ready, readErr := fileRepo.Read(ctx, 3, id)
 				if readErr != nil || ready.AdmissionState != "ready" || ready.AuthorizationID != "9" || ready.BoundScope.Targets[0].EngineVersion != "4" {
@@ -413,7 +494,7 @@ func TestPublicGeoPackageWorkflowSubmission(t *testing.T) {
 				if _, lease, claimErr := repository.NewExecutionRepository(db).ClaimNext("workflow", ctx, "fixture", time.Now(), time.Minute, nil); claimErr != nil || lease == nil || lease.ExecutionID != id || lease.Attempt != 1 {
 					t.Fatal("approved original save was not claimable", claimErr)
 				}
-				if eaCalls.Load() != 1 || genericCalls.Load() != 0 || admissionCalls.Load() != 2 {
+				if eaCalls.Load() != 1 || genericCalls.Load() != 0 || admissionCalls.Load() != expectedChecks {
 					t.Fatal("save reissued or used generic authorization")
 				}
 			}
@@ -484,6 +565,8 @@ func fileSubmissionDiscovery(t *testing.T) *OperatorDiscoveryService {
 					Parameters: []commonModels.ParameterDescriptor{{Name: "connection_info"}, {Name: "schema"}, {Name: "table"}, {Name: "path"}}},
 				{ID: "raster_load", Name: "raster_load", EngineType: "geopython_workflow", ExecutionModes: []string{"workflow"}, Effects: []string{"read"},
 					Parameters: []commonModels.ParameterDescriptor{{Name: "access_plan"}}},
+				{ID: "raster_save", Name: "raster_save", EngineType: "geopython_workflow", ExecutionModes: []string{"workflow"}, Effects: []string{"write"},
+					Parameters: []commonModels.ParameterDescriptor{{Name: "access_plan"}, {Name: "input_raster"}, {Name: "profile"}}},
 				{ID: "save", Name: "save", EngineType: "geopython_workflow", ExecutionModes: []string{"workflow"}, Effects: []string{"write"},
 					Parameters: []commonModels.ParameterDescriptor{{Name: "input_df"}, {Name: "connection_info"}, {Name: "schema"}, {Name: "table"}, {Name: "path"}, {Name: "mode"}}},
 			}, nil

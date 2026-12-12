@@ -118,11 +118,12 @@ func TestTrinoSourceSelectorUsesApprovedAliasesAndCurrentSourceVersions(t *testi
 		}
 		caps := commonModels.JSONString(raw)
 		return commonModels.EngineRuntimeDescriptor{
-			ID: id, Version: version, EngineType: kind, Name: name,
+			ID: id, Version: version, ConnectionVersion: version, EngineType: kind, Name: name,
 			LifecycleState: "active", ConnectionStatus: "online", Capabilities: &caps,
 		}
 	}
 	pg := makeDescriptor(11, "postgresql", "Business PostgreSQL", 2)
+	pg.Version += 10 // A capabilities refresh does not change the approved connection.
 	mysql := makeDescriptor(12, "mysql", "Business MySQL", 4)
 	target := makeDescriptor(21, "trino", "Business Trino", 1)
 	host, port, err := net.SplitHostPort(coordinator.Listener.Addr().String())
@@ -161,12 +162,12 @@ func TestTrinoSourceSelectorUsesApprovedAliasesAndCurrentSourceVersions(t *testi
 		t.Fatal(err)
 	}
 	unversioned := pg
-	unversioned.Version = 0
+	unversioned.Version, unversioned.ConnectionVersion = 0, 0
 	if name, ok := selectSource(&unversioned); !ok || name != "orders_pg" {
 		t.Fatalf("approved source alias = %q, eligible = %t", name, ok)
 	}
 	unversioned = mysql
-	unversioned.Version = 0
+	unversioned.Version, unversioned.ConnectionVersion = 0, 0
 	if _, ok := selectSource(&unversioned); ok {
 		t.Fatal("a newer MySQL registration inherited the previous catalog binding")
 	}

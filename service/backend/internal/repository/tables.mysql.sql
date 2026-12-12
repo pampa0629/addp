@@ -213,3 +213,11 @@ CREATE TABLE IF NOT EXISTS map_access_rules (
     revoked_at      datetime(6) NULL,
     PRIMARY KEY (tenant_id, map_service_id, membership_id)
 );
+
+CREATE TABLE IF NOT EXISTS application_managers (
+    tenant_id bigint unsigned NOT NULL,
+    service_type varchar(16) NOT NULL,
+    service_id bigint unsigned NOT NULL,
+    membership_id bigint unsigned NOT NULL,
+    PRIMARY KEY (tenant_id, service_type, service_id, membership_id)
+);

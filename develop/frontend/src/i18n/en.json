@@ -422,6 +422,8 @@
       "loadFailed": "Failed to load engine list"
     },
     "operatorParams": {
+      "createDirectories": "Directories where I can create files",
+      "createDirectoriesFailed": "Could not load directories where you can create files",
       "writeMode": "Write mode",
       "writeModes": {
         "create": "Create",
@@ -628,6 +630,9 @@
       }
     },
     "executionDetail": {
+      "awaitingFileApproval": "Awaiting file approval",
+      "fileApprovalProgress": "Approved targets: {approved}. Approval deadline: {deadline}.",
+      "fileApprovalTarget": "Target {index} · {node}",
       "recentVisitTitle": "Development execution results",
       "title": "Execution results",
       "back": "Back",

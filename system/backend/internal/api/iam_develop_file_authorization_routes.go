@@ -86,7 +86,7 @@ func RegisterIAMDevelopFileAuthorizationRoutes(api *gin.RouterGroup, runtime *IA
 }
 
 // ReadCreateApprovalContext godoc
-// @Summary 读取 GeoPackage 单次保存审批上下文 | Read GeoPackage creation approval context
+// @Summary 读取 工作流文件 单次保存审批上下文 | Read workflow file creation approval context
 // @Description 同租户独立批准人，复核专用批准资格与目标管理范围。仅返回原执行和精确目标的最小审批信息，不返回配置、来源清单、连接、凭据或租约；不创建批准、Grant或运行体，不激活执行。 | Independent approver in the same tenant with the approval permission and target management scope. Returns only original execution and exact target context, excluding configuration, source lists, connections, credentials and leases. Creates no approval, Grant or runtime and does not activate execution.
 // @Tags 执行授权 | Execution Authorization
 // @Produce json
@@ -120,7 +120,7 @@ func (h *IAMDevelopFileAuthorizationHandler) ReadCreateApprovalContext(c *gin.Co
 }
 
 // PublicationHistory godoc
-// @Summary 核清原 GeoPackage 操作历史 | Read original GeoPackage operation history
+// @Summary 核清原 工作流文件 操作历史 | Read original workflow file operation history
 // @Description 固定同租户 addp-develop Tenant Service，只返回原操作已提交的准入及放行历史，无连接、无正文、无查询参数。 | Fixed same-tenant addp-develop Tenant Service. Returns only committed admission and release history for the original operation, without a connection, request body or query parameters.
 // @Tags 执行授权 | Execution Authorization
 // @Produce json
@@ -153,7 +153,7 @@ func (h *IAMDevelopFileAuthorizationHandler) PublicationHistory(c *gin.Context) 
 }
 
 // Publication godoc
-// @Summary 授权原 GeoPackage 操作的一个发布阶段 | Authorize one phase of the original GeoPackage operation
+// @Summary 授权原 工作流文件 操作的一个发布阶段 | Authorize one phase of the original workflow file operation
 // @Description 仅固定 addp-develop Tenant Service。prepare 仅一次返回同版本目标暂存连接。release 只认同一操作的已确认回执，不返回连接。 | Fixed addp-develop Tenant Service only. Prepare returns the version-bound staging connection once. Release requires the same operation's confirmed receipt and returns no connection.
 // @Tags 执行授权 | Execution Authorization
 // @Accept json
@@ -192,7 +192,7 @@ func (h *IAMDevelopFileAuthorizationHandler) Publication(c *gin.Context) {
 }
 
 // ApproveCreate godoc
-// @Summary 批准本次执行新建 GeoPackage | Approve one GeoPackage creation for this execution
+// @Summary 批准本次执行新建 工作流文件 | Approve one workflow file creation for this execution
 // @Description 同租户当前 User，须有专用权限及目标引擎管理范围，不得为原发起人。只登记原执行的单次批准，不返回连接或激活执行。 | Current User in the same tenant with the approval permission and target engine management scope. The requester cannot self-approve. This records one approval without returning a connection or activating execution.
 // @Tags 执行授权 | Execution Authorization
 // @Accept json
@@ -286,7 +286,7 @@ func (h *IAMDevelopFileAuthorizationHandler) issue(c *gin.Context) {
 
 // Admission godoc
 // @Summary 观察 Develop 文件执行当前准入资格 | Observe current Develop file execution eligibility
-// @Description 固定 addp-develop Tenant Service；复核原 EA、Scope、pending、主体和当前源规则。保存范围须有当前有效的原批准。本观察不返回连接或发布放行。 | Fixed addp-develop Tenant Service. Checks original EA, scope, pending execution, actor and current source rules. A save scope requires the original approval to remain valid. This observation returns no connection or publication release.
+// @Description 固定 addp-develop Tenant Service；复核原 EA、Scope、pending、主体和当前源规则。逐目标绑定目录新建权或原单次批准，待批返回已准数、待批下标和绝对截止。不返回连接或发布放行。 | Fixed addp-develop Tenant Service. Checks original EA, scope, pending execution, actor and current source rules. Binds each target to a directory create Grant or individual approval. Pending responses contain a count, pending indices and absolute deadline. This observation returns no connection or publication release.
 // @Tags 执行授权 | Execution Authorization
 // @Accept json
 // @Produce json

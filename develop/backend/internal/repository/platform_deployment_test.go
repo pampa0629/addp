@@ -164,11 +164,14 @@ func checkDualTargetWorkerClaim(t *testing.T, db *gorm.DB) {
 		}
 	}
 	obs := fileAdmissionFixture(facts)
-	obs.AuthorizationID, obs.State = issued.Authorization.ID, "awaiting_approval"
+	obs.AuthorizationID = issued.Authorization.ID
+	obs = fileWaitingFixture(t, obs, 0, []int{0, 1}, obs.ExpiresAt.UTC().Add(time.Minute))
 	if err := files.ApplyAdmission(ctx, 7, item.ExecutionID, obs); err != nil {
 		t.Fatal(err)
 	}
-	obs.State, obs.ApprovalIDs = "ready", []string{uuid.NewString()}
+	obs = fileAdmissionFixture(facts)
+	obs.AuthorizationID = issued.Authorization.ID
+	obs.ApprovalIDs = []string{uuid.NewString()}
 	if err := files.ApplyAdmission(ctx, 7, item.ExecutionID, obs); err == nil {
 		t.Fatal("ready receipt accepted with only one approval for two targets")
 	}

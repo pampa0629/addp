@@ -129,6 +129,28 @@ class HostedContinuousGateTest(unittest.TestCase):
         self.assertIn('export ADDP_ONLINE_CDC_CONNECT_ID', SCRIPT.read_text())
         self.assertIn('playwright install --with-deps chromium', trace)
 
+    def test_mysql_worker_fixture_uses_owned_postgres_mapping(self):
+        setup = SCRIPT.read_text().split('export ADDP_ONLINE_SCAN_POSTGRES_ID\n', 1)[1].split(
+            'if [[ "$continuous_case" != full ]]', 1)[0]
+        for mapping in ('127.0.0.1:24017', ''):
+            with self.subTest(mapping=mapping):
+                result = subprocess.run(['bash', '-euc', """
+source scripts/infra/ports.sh
+docker() {
+  [[ "$*" == "port $ADDP_ONLINE_SCAN_POSTGRES_ID 5432/tcp" ]] || exit 1
+  echo "$MAPPING"
+}
+""" + setup + """bash -uc 'echo "$POSTGRES_HOST:$POSTGRES_PORT"'"""],
+                    cwd=SCRIPT.resolve().parents[2],
+                    env={**os.environ, 'continuous_case': 'mysql-target', 'MAPPING': mapping,
+                         'ADDP_ONLINE_SCAN_POSTGRES_ID': 'a' * 64, 'POSTGRES_HOST': 'localhost',
+                         'POSTGRES_PORT': '15432'}, capture_output=True, text=True, timeout=5)
+                if mapping:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.strip(), mapping)
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+
     def test_broker_case_requires_the_exact_retention_receipt_before_deployment_destruction(self):
         postflight = SCRIPT.read_text().split('run_logged make test-online "ONLINE_SUITE=$ONLINE_SUITE"\n', 1)[1]
         receipt_path = self.host.artifacts / 'transfer-continuous-events.json'

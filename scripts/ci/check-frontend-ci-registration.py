@@ -400,8 +400,14 @@ def validate_independent_frontend_jobs(jobs: list[str]) -> list[str]:
         return [f"{target}: exactly one independent Linux CI job is required"]
     errors = []
     job = matching[0]
-    if re.search(r"(?m)^    (?:needs|if|services|strategy):", job) or "continue-on-error:" in job:
-        errors.append(f"{target}: independent CI job must run without dependencies or skip conditions")
+    scope = next((item for item in jobs if item.startswith("  platform-build-scope:\n")), "")
+    conditions = re.findall(r"(?m)^    (?:needs|if|services|strategy):.*$", job)
+    if (conditions != ["    needs: platform-build-scope",
+                       "    if: needs.platform-build-scope.outputs.frontend_scope != 'backend-only'"]
+            or "continue-on-error:" in job
+            or "      frontend_scope: ${{ steps.selection.outputs.frontend_scope }}" not in scope.splitlines()
+            or not re.search(r"(?ms)^        id: selection\n(?:(?!^      - ).)*?^          python3 scripts/ci/select-module-gate.py --owner-go-runners$", scope)):
+        errors.append(f"{target}: only the platform selection may skip backend-only registration")
     if not re.search(r"(?m)^    runs-on: ubuntu-24\.04$", job) or not re.search(
         r"(?m)^    timeout-minutes: 10$", job
     ):

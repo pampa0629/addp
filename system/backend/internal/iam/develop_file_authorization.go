@@ -264,7 +264,13 @@ func (s *DevelopFileAuthorizationService) Check(ctx context.Context, input Check
 			activeApprovals = approvals[index : index+1]
 		}
 		for _, approval := range activeApprovals {
-			if approval.ScopeDigest != input.ScopeDigest || approval.ApproverPrincipalID == row.ActorPrincipalID {
+			if approval.ScopeDigest != input.ScopeDigest {
+				return ErrExecutionAuthorizationPermissionDenied
+			}
+			if approval.CreateGrantRequestID != nil {
+				continue
+			}
+			if approval.ApproverPrincipalID == row.ActorPrincipalID {
 				return ErrExecutionAuthorizationPermissionDenied
 			}
 			principals = append(principals, approval.ApproverPrincipalID)
@@ -281,6 +287,9 @@ func (s *DevelopFileAuthorizationService) Check(ctx context.Context, input Check
 		}
 		memberships := make([]*TenantMembership, len(activeApprovals))
 		for i, approval := range activeApprovals {
+			if approval.CreateGrantRequestID != nil {
+				continue
+			}
 			approver, approverMember, _, err := tx.LockUserAuthorizationSource(ctx, approval.ApproverPrincipalID, approval.ApproverMembershipID, row.TenantID)
 			if err != nil {
 				return err
@@ -306,6 +315,32 @@ func (s *DevelopFileAuthorizationService) Check(ctx context.Context, input Check
 		if !reflect.DeepEqual(currentApprovals, approvals) {
 			return ErrExecutionAuthorizationUnavailable
 		}
+		// Serialize binding with manual approval using the same EA lock and
+		// unique (authorization_id, target_index). An existing binding wins.
+		var additions []developFileCreateApproval
+		if !complete && len(prepared.CreateGrants) > 0 {
+			now, err := tx.internalTaskDatabaseTime(ctx)
+			if err != nil {
+				return err
+			}
+			for index := range row.DevelopFileScope.Targets {
+				grant, ok := prepared.CreateGrants[index]
+				if !ok || slices.ContainsFunc(approvals, func(a developFileCreateApproval) bool { return a.TargetIndex == index }) {
+					continue
+				}
+				id, err := uuid.NewRandom()
+				if err != nil {
+					return err
+				}
+				expiry := grant.ExpiresAt
+				if row.ExpiresAt.Before(expiry) {
+					expiry = row.ExpiresAt
+				}
+				additions = append(additions, developFileCreateApproval{ID: id, AuthorizationID: row.ID, ScopeDigest: input.ScopeDigest, TargetIndex: index, CreateGrantRequestID: &grant.RequestID, ApproverPrincipalID: grant.OperatorPrincipalID, ApproverMembershipID: grant.OperatorMembershipID, ApproverAuthorizationVersion: grant.OperatorAuthorizationVersion, ApprovedAt: now, ExpiresAt: expiry})
+			}
+			activeApprovals = append(activeApprovals, additions...)
+			complete = len(activeApprovals) == len(row.DevelopFileScope.Targets)
+		}
 		var observation *DevelopFileReadObservation
 		var expires, observedAt, businessDeadline time.Time
 		var approvalIDs []string
@@ -316,6 +351,9 @@ func (s *DevelopFileAuthorizationService) Check(ctx context.Context, input Check
 		checks := make([]func(time.Time) (time.Time, error), len(activeApprovals))
 		preparationErrors := make([]error, len(activeApprovals))
 		for i := range activeApprovals {
+			if activeApprovals[i].CreateGrantRequestID != nil {
+				continue
+			}
 			checks[i], preparationErrors[i] = s.prepareCurrentCreateApproval(ctx, tx, row, &activeApprovals[i], memberships[i])
 		}
 		check := func() error {
@@ -353,10 +391,19 @@ func (s *DevelopFileAuthorizationService) Check(ctx context.Context, input Check
 				expires = window.LeaseExpiresAt
 			}
 			approvalIDs = nil
+			if state == "ready" {
+				approvalIDs = make([]string, len(activeApprovals))
+			}
 			for i, approval := range activeApprovals {
 				approvalErr := preparationErrors[i]
 				var approvalExpiry time.Time
-				if approvalErr == nil {
+				if requestID := approval.CreateGrantRequestID; requestID != nil {
+					grant, ok := prepared.CreateGrants[approval.TargetIndex]
+					if !ok || grant.RequestID != *requestID || !observation.CurrentCreateGrants[*requestID] || !approval.ExpiresAt.After(observedAt) || approval.ExpiresAt.After(grant.ExpiresAt) {
+						approvalErr = ErrExecutionAuthorizationPermissionDenied
+					}
+					approvalExpiry = approval.ExpiresAt
+				} else if approvalErr == nil {
 					approvalExpiry, approvalErr = checks[i](observedAt)
 				}
 				if approvalErr != nil {
@@ -367,7 +414,11 @@ func (s *DevelopFileAuthorizationService) Check(ctx context.Context, input Check
 					return approvalErr
 				}
 				if state == "ready" {
-					approvalIDs = append(approvalIDs, approval.ID.String())
+					index := approval.TargetIndex
+					if input.publication != nil {
+						index = 0
+					}
+					approvalIDs[index] = approval.ID.String()
 				}
 				if approvalExpiry.Before(expires) {
 					expires = approvalExpiry
@@ -443,6 +494,17 @@ func (s *DevelopFileAuthorizationService) Check(ctx context.Context, input Check
 		if err := check(); err != nil {
 			return err
 		}
+		if state != "rejected" {
+			for i := range additions {
+				record := &additions[i]
+				if err := insertDevelopFileDecision(tx.db.WithContext(ctx), record); err != nil {
+					return err
+				}
+				if err := NewAuditWriter(tx).Write(ctx, AuditEvent{Metadata: input.Audit, EventName: "iam.develop_file_create_approval.created", Result: AuditResultSucceeded, RiskLevel: AuditRiskHigh, ModuleName: "system", EntityType: "develop_file_create_approval", EntityID: record.ID.String(), Details: map[string]any{"origin": "create_grant", "request_id": record.CreateGrantRequestID.String(), "execution_id": row.ExecutionID.String(), "scope_digest": input.ScopeDigest, "target_index": record.TargetIndex}}); err != nil {
+					return err
+				}
+			}
+		}
 		if input.publication != nil {
 			if err := input.publication.audit(ctx, tx, input.Audit); err != nil {
 				return err
@@ -458,6 +520,22 @@ func (s *DevelopFileAuthorizationService) Check(ctx context.Context, input Check
 		}
 		if input.Source == nil {
 			admission = &client.DevelopFileAdmissionObservation{AuthorizationID: strconv.FormatInt(row.ID, 10), ExecutionID: row.ExecutionID.String(), ExpectedAttempt: input.ExpectedAttempt, ScopeDigest: input.ScopeDigest, State: state, ApprovalIDs: approvalIDs, ObservedAt: observedAt, ExpiresAt: expires}
+			if state == "awaiting_approval" {
+				slices.SortFunc(activeApprovals, func(a, b developFileCreateApproval) int { return a.TargetIndex - b.TargetIndex })
+				count := len(activeApprovals)
+				admission.ApprovedCount = &count
+				admission.ApprovalDeadline = row.ExpiresAt.UTC()
+				for index := range row.DevelopFileScope.Targets {
+					if len(activeApprovals) == 0 || activeApprovals[0].TargetIndex != index {
+						admission.PendingTargetIndices = append(admission.PendingTargetIndices, index)
+						continue
+					}
+					if expiry := activeApprovals[0].ExpiresAt; expiry.Before(admission.ApprovalDeadline) {
+						admission.ApprovalDeadline = expiry.UTC()
+					}
+					activeApprovals = activeApprovals[1:]
+				}
+			}
 		} else {
 			access = &client.DevelopFileSourceAccessObservation{AuthorizationID: strconv.FormatInt(row.ID, 10), ExecutionID: row.ExecutionID.String(), Attempt: input.ExpectedAttempt, ScopeDigest: input.ScopeDigest, Source: *input.Source, ObservedAt: observedAt, ExpiresAt: expires, BusinessDeadline: businessDeadline, Engine: observation.Engine}
 			if access.Engine == nil {

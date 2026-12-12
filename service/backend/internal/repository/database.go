@@ -21,6 +21,7 @@ func AutoMigrate(db *gorm.DB) error {
 		// 瓦片服务
 		&models.MapService{},
 		&models.MapAccessRule{},
+		&models.ApplicationManager{},
 		&models.TileService{},
 		&models.TileServiceLayer{},
 		&models.RuntimePolicy{},

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"path"
-	"slices"
 	"strings"
 
 	"github.com/addp/common/client"
@@ -84,34 +83,28 @@ func (e *DevExecutor) privateTIFFSource(ctx context.Context, tenant uint, node, 
 		return nil, &ExecutionParametersError{Cause: errFileWorkflowInputs}
 	}
 	descriptor := dataitem.DescriptorFromAttributes(item.Attributes)
-	if descriptor.Layout != format.LayoutSingle || descriptor.DataType != datatype.Media || descriptor.Format != string(format.FormatTIFF) {
+	if descriptor.Format != string(format.FormatTIFF) {
+		if descriptor.Format == "" || descriptor.Format == string(format.FormatUnknown) ||
+			format.DetectFormat(target.StringPath(), nil) == format.FormatTIFF {
+			return nil, &ExecutionParametersError{Cause: errFileWorkflowInputs}
+		}
+		return nil, nil
+	}
+	if descriptor.Layout != format.LayoutSingle || descriptor.DataType != datatype.Media {
 		return nil, &ExecutionParametersError{Cause: errFileWorkflowInputs}
 	}
 	return &execution.DevelopFileSourceIntent{NodeID: node, Target: target}, nil
 }
 
-// Select the private route for TIFF files and one GeoPackage save on NFS.
-// The filenames select the route; Meta and System still establish the actual
-// TIFF identity, composition and authorization before any input is read.
-func (e *DevExecutor) isPrivateTIFFSave(ctx context.Context, tenant uint, loads []map[string]interface{}, save map[string]interface{}) (bool, error) {
-	saveParams, _ := save["params"].(map[string]interface{})
-	parent, err := resourcetree.ParseURI(stringParam(saveParams, "target_parent_locator"))
-	if err != nil || (parent.Type != resourcetree.TypeRoot && parent.Type != resourcetree.TypeDirectory && parent.Type != resourcetree.TypeDir) {
-		return false, nil
-	}
-	ids := []uint{parent.EngineID}
-	for _, load := range loads {
-		params, _ := load["params"].(map[string]interface{})
-		source, err := resourcetree.ParseURI(stringParam(params, "locator"))
-		if err != nil || source.Type != resourcetree.TypeFile || len(source.Path) == 0 ||
-			format.DetectFormat(source.Path[len(source.Path)-1], nil) != format.FormatTIFF {
-			return false, nil
+// A native NFS GeoPackage or COG save with an external NFS TIFF is a
+// private workflow. Classify TIFF through Meta before considering the
+// ordinary route, even when the source name has an unexpected suffix.
+func (e *DevExecutor) privateTIFFSaveSources(ctx context.Context, tenant uint, loads, saves []map[string]interface{}, resourceOperators int) ([]execution.DevelopFileSourceIntent, error) {
+	isNFS := map[uint]bool{}
+	checkNFS := func(engineID uint) (bool, error) {
+		if nfs, known := isNFS[engineID]; known {
+			return nfs, nil
 		}
-		if !slices.Contains(ids, source.EngineID) {
-			ids = append(ids, source.EngineID)
-		}
-	}
-	for _, engineID := range ids {
 		descriptor, err := e.operatorDiscovery.getRuntimeDescriptor(ctx, tenant, engineID)
 		if err != nil {
 			return false, err
@@ -119,11 +112,75 @@ func (e *DevExecutor) isPrivateTIFFSave(ctx context.Context, tenant uint, loads 
 		if descriptor == nil || descriptor.ID != engineID {
 			return false, &ExecutionParametersError{Cause: errFileWorkflowInputs}
 		}
-		if descriptor.EngineType != "nfs" {
-			return false, nil
+		isNFS[engineID] = descriptor.EngineType == "nfs"
+		return isNFS[engineID], nil
+	}
+	nfsSave := false
+	for _, task := range saves {
+		params, _ := task["params"].(map[string]interface{})
+		operator := stringParam(task, "operator")
+		if operator == "save" && !strings.EqualFold(path.Ext(stringParam(params, "target_name")), ".gpkg") ||
+			operator == "raster_save" && stringParam(params, "profile") != "cog" {
+			continue
+		}
+		parent, err := resourcetree.ParseURI(stringParam(params, "target_parent_locator"))
+		if err != nil {
+			return nil, &ExecutionParametersError{Cause: errFileWorkflowInputs}
+		}
+		nfs, err := checkNFS(parent.EngineID)
+		if err != nil {
+			return nil, err
+		}
+		nfsSave = nfsSave || nfs
+	}
+	if !nfsSave {
+		return nil, nil
+	}
+	var sources []execution.DevelopFileSourceIntent
+	for _, task := range loads {
+		params, _ := task["params"].(map[string]interface{})
+		locator := stringParam(params, "locator")
+		loc, err := resourcetree.ParseURI(locator)
+		if err != nil {
+			return nil, &ExecutionParametersError{Cause: errFileWorkflowInputs}
+		}
+		nfs, err := checkNFS(loc.EngineID)
+		if err != nil {
+			return nil, err
+		}
+		if !nfs {
+			continue
+		}
+		source, err := e.privateTIFFSource(ctx, tenant, stringParam(task, "id"), locator)
+		if err != nil {
+			return nil, err
+		}
+		if source != nil {
+			sources = append(sources, *source)
 		}
 	}
-	return true, nil
+	if len(sources) == 0 {
+		return nil, nil
+	}
+	if len(sources) > 2 || len(sources) != len(loads) || resourceOperators != len(loads)+len(saves) {
+		return nil, &ExecutionParametersError{Cause: errFileWorkflowInputs}
+	}
+	for _, task := range saves {
+		params, _ := task["params"].(map[string]interface{})
+		operator := stringParam(task, "operator")
+		target, err := fileWorkflowSaveTarget(operator, stringParam(task, "id"), params)
+		if err != nil || (len(saves) > 1 && operator != "raster_save") {
+			return nil, &ExecutionParametersError{Cause: errFileWorkflowInputs}
+		}
+		nfs, err := checkNFS(target.Target.EngineID)
+		if err != nil {
+			return nil, err
+		}
+		if !nfs {
+			return nil, &ExecutionParametersError{Cause: errFileWorkflowInputs}
+		}
+	}
+	return sources, nil
 }
 
 func (e *DevExecutor) submitPrivateFileWorkflow(ctx context.Context, item *execution.TaskExecution, sources []execution.DevelopFileSourceIntent, credential string) error {

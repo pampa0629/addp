@@ -1362,6 +1362,9 @@ func TestUpdateSharedSQLPoolSettingsPreservesEngineIdentity(t *testing.T) {
 				stored.ConnectionInfo["pool_max_lifetime_seconds"] != float64(0) {
 				t.Fatal("pool update changed the instance identity or lost the configured limits")
 			}
+			if created.ConnectionVersion != created.Version || stored.ConnectionVersion != created.Version {
+				t.Fatal("pool-only edit changed the source approval")
+			}
 			if stored.PoolOnlySinceVersion == nil || *stored.PoolOnlySinceVersion != created.Version {
 				t.Fatalf("first pool edit lost original revision: %+v", stored.PoolOnlySinceVersion)
 			}
@@ -1382,6 +1385,9 @@ func TestUpdateSharedSQLPoolSettingsPreservesEngineIdentity(t *testing.T) {
 					t.Fatal(err)
 				}
 				var since int64
+				if edit.want == 0 && stored.ConnectionVersion != stored.Version {
+					t.Fatal("changing the account or changing it back must require approval")
+				}
 				if stored.PoolOnlySinceVersion != nil {
 					since = *stored.PoolOnlySinceVersion
 				}
@@ -1721,6 +1727,49 @@ func TestRuntimeReregistrationRefreshesCapabilitiesWithoutReplacingManagedFacts(
 	}
 	if err := repo.UpdateCapabilities(&stale); !errors.Is(err, repository.ErrEngineVersionConflict) {
 		t.Fatalf("stale write accepted: %v", err)
+	}
+}
+
+func TestSourceConnectionVersionTracksCredentialChanges(t *testing.T) {
+	repo := newEngineServiceTestRepository(t)
+	service := NewEngineService(repo, nil, nil)
+	const tenant = 7
+	created, _, err := service.Create(&models.EngineCreateRequest{
+		Name: "Version test", EngineType: "custom_runtime", EngineOrigin: "extension", Capabilities: customRuntimeCapabilities(),
+		ConnectionInfo: models.ConnectionInfo{"protocol": "http", "host": "runtime.internal", "port": 8080, "user": "reader", "password": "original"},
+	}, 42, tenant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := repo.GetByID(created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.UpdateCapabilities(stored); err != nil {
+		t.Fatal(err)
+	}
+	name := "Renamed"
+	desc := "metadata"
+	version := stored.Version
+	for _, edit := range []struct {
+		password string
+		want     int64
+	}{
+		{"original", created.Version}, {"rotated", version + 2}, {"rotated", version + 2}, {"original", version + 4},
+	} {
+		patch := models.ConnectionInfo{"password": edit.password}
+		current, err := service.Update(created.ID, tenant, &models.EngineUpdateRequest{Version: version, Name: &name, Description: &desc, ConnectionInfo: &patch})
+		if err != nil {
+			t.Fatal(err)
+		}
+		descriptor, err := service.GetRuntimeDescriptor(created.ID, tenant)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if current.Version != version+1 || current.ConnectionVersion != edit.want || descriptor.ConnectionVersion != edit.want {
+			t.Fatalf("registration %d connection %d descriptor %d want %d", current.Version, current.ConnectionVersion, descriptor.ConnectionVersion, edit.want)
+		}
+		version = current.Version
 	}
 }
 
