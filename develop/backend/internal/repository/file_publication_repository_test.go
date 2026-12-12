@@ -16,6 +16,7 @@ import (
 	"github.com/addp/common/execution"
 	"github.com/addp/common/infra/bootstrap"
 	"github.com/addp/common/infra/database"
+	"github.com/addp/common/infra/database/databasetest"
 	commonmodels "github.com/addp/common/models"
 	"github.com/addp/common/production"
 	"github.com/addp/common/schema"
@@ -583,4 +584,18 @@ func runOriginalFileCutover(t *testing.T, db *gorm.DB) {
 	if err := db.First(&after, "execution_id=?", unknown.ExecutionID).Error; err != nil || !reflect.DeepEqual(before, after) {
 		t.Fatal("cutover altered the original evidence", err)
 	}
+}
+
+func TestFileProductionDeliverySkipsBusyStringKeys(t *testing.T) {
+	db, _, _, _ := filePendingFixture(t)
+	var busy []any
+	for range 32 {
+		row := models.FileExecution{ExecutionID: uuid.NewString(), TenantID: 7, ActorPrincipalID: 31, ActorMembershipID: 41, AuthorizationVersion: 1, AdmissionState: "ready", ConfigJSON: json.RawMessage("{}"), IntentJSON: json.RawMessage("{}"), PublicationJSON: json.RawMessage(`[{"initial_authorization":{"status":"pending","next_attempt_unix":1}}]`), Version: 1}
+		if err := db.Create(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+		busy = append(busy, row.ExecutionID)
+	}
+	databasetest.SimulateOceanBaseLocks(t, db, busy...)
+	runFileProductionDelivery(t, db)
 }

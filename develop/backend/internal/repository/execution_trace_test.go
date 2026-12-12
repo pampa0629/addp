@@ -217,9 +217,14 @@ func runQueryTraceCases(t *testing.T, database func(*testing.T) *gorm.DB) {
 				if result.Error != nil || result.RowsAffected != 1 {
 					t.Fatalf("expire exact query fixture: rows=%d err=%v", result.RowsAffected, result.Error)
 				}
-				expired, err := execution.FindExpiredForUpdate(t.Context(), db, execution.ExpiredOptions{Module: "develop", TaskType: "query", Limit: 1})
-				if err != nil || len(expired) != 1 || expired[0].ExecutionID != item.ExecutionID {
-					t.Fatalf("recovery fixture must be genuinely expired: count=%d err=%v", len(expired), err)
+				if err := db.Transaction(func(tx *gorm.DB) error {
+					expired, err := execution.FindExpiredForUpdate(t.Context(), tx, execution.ExpiredOptions{Module: "develop", TaskType: "query", Limit: 1})
+					if err != nil || len(expired) != 1 || expired[0].ExecutionID != item.ExecutionID {
+						t.Fatalf("recovery fixture must be genuinely expired: count=%d err=%v", len(expired), err)
+					}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
 				}
 			}
 			callback := "trace:event-reject:" + uuid.NewString()

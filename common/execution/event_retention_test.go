@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/addp/common/execution"
+	"github.com/addp/common/infra/database/databasetest"
 	"github.com/addp/common/models"
 	"github.com/google/uuid"
 	"gorm.io/driver/postgres"
@@ -24,6 +25,57 @@ func TestExecutionEventRetention(t *testing.T) {
 		t.Cleanup(func() { _ = sqlDB.Close() })
 		return db
 	})
+}
+
+func TestEventRetentionWithOceanBasePaging(t *testing.T) {
+	eventRetentionCases(t, func(t *testing.T, _ []string) *gorm.DB {
+		db := newLeaseTestDB(t)
+		databasetest.SimulateOceanBaseLocks(t, db)
+		return db
+	})
+}
+
+func TestPruneEventsSkipsBusyPageAndFillsOnlyRemainingBudget(t *testing.T) {
+	db := newLeaseTestDB(t)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	cutoff := now.Add(-execution.EventRetention)
+	events := make([]execution.Event, 37)
+	for i := range events {
+		events[i] = execution.Event{
+			ExecutionID: "prune", TenantID: 7, Module: "meta", TaskType: "scan", Attempt: 1,
+			OccurredAt: cutoff.Add(-time.Second), Kind: "progress", Counters: models.JSONMap{},
+		}
+	}
+	events[36].OccurredAt = cutoff
+	if err := db.Create(&events).Error; err != nil {
+		t.Fatal(err)
+	}
+	var busy []any
+	var retained []int64
+	for _, event := range events[:32] {
+		busy = append(busy, event.ID)
+		retained = append(retained, event.ID)
+	}
+	busy = append(busy, events[33].ID)
+	databasetest.SimulateOceanBaseLocks(t, db, busy...)
+	for _, want := range []int64{2, 1, 0} {
+		result, err := execution.PruneEvents(t.Context(), db, now, 2)
+		if err != nil || result.Deleted != want {
+			t.Fatalf("pruned %+v, want %d: %v", result, want, err)
+		}
+		var left []int64
+		if err := db.Model(&execution.Event{}).Order("id").Pluck("id", &left).Error; err != nil {
+			t.Fatal(err)
+		}
+		expected := append(retained, events[33].ID)
+		if want == 2 {
+			expected = append(expected, events[35].ID)
+		}
+		expected = append(expected, events[36].ID)
+		if !reflect.DeepEqual(left, expected) {
+			t.Fatalf("remaining IDs %v, want %v", left, expected)
+		}
+	}
 }
 
 func TestExecutionEventRetentionAgainstPostgres(t *testing.T) {

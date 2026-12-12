@@ -3,9 +3,9 @@ package repository
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"time"
 
+	"github.com/addp/common/infra/database"
 	"github.com/addp/common/production"
 	"github.com/addp/develop/backend/internal/models"
 	"gorm.io/gorm"
@@ -39,8 +39,9 @@ func (r *FileExecutionRepository) ClaimProductionAuthorization(ctx context.Conte
 				state VARCHAR(16) PATH '$.initial_authorization.status', next_attempt BIGINT PATH '$.initial_authorization.next_attempt_unix')) p
 				WHERE JSON_TYPE(publication_json)='ARRAY' AND p.state='pending')`
 		}
-		query := tx.Where(due + " IS NOT NULL").Order(due + ",execution_id")
-		if err := query.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).Take(&row).Error; err != nil {
+		query := tx.Where(due + " IS NOT NULL")
+		order := database.QueueOrder[string, int64]{Key: "execution_id", Position: due}
+		if found, err := database.LockFirstQueued(query, order, &row); err != nil || !found {
 			return err
 		}
 		records, err := privateFilePublications(&row)
@@ -74,9 +75,6 @@ func (r *FileExecutionRepository) ClaimProductionAuthorization(ctx context.Conte
 		claim = &ProductionAuthorizationClaim{TenantID: row.TenantID, Reference: production.Reference{Owner: "develop", ExecutionID: row.ExecutionID, ResultID: record.Facts.Request.OperationID}, State: *state}
 		return nil
 	})
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, time.Time{}, nil
-	}
 	return claim, next, err
 }
 

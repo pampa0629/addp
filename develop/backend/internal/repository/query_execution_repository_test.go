@@ -7,6 +7,7 @@ import (
 
 	commonExecution "github.com/addp/common/execution"
 	"github.com/addp/common/execution/executiontest"
+	"github.com/addp/common/infra/database/databasetest"
 	commonModels "github.com/addp/common/models"
 	"github.com/addp/develop/backend/internal/models"
 	"github.com/google/uuid"
@@ -171,6 +172,37 @@ func TestExecutionRepositoryFailsUnleasedRunningQuery(t *testing.T) {
 		t.Fatalf("recovered execution = %#v", stored)
 	}
 	assertExecutionEvents(t, db, commonExecution.TaskTypeQuery, execution.ExecutionID)
+}
+
+func TestDevelopRecoverySkipsBusyQueryAndPreservesLease(t *testing.T) {
+	db := newQueryExecutionTestDB(t)
+	now := time.Now().UTC()
+	started := now.Add(-time.Minute)
+	token, worker, expires := uuid.NewString(), "worker", now.Add(time.Minute)
+	rows := make([]commonExecution.TaskExecution, 4)
+	for i := range rows {
+		rows[i] = commonExecution.TaskExecution{
+			TenantID: 7, ExecutionID: uuid.NewString(), Module: commonExecution.ModuleDevelop,
+			TaskType: commonExecution.TaskTypeQuery, Source: commonExecution.ModuleDevelop,
+			Status: commonExecution.ExecutionStatusRunning, ExecutionBoundary: commonExecution.ExecutionBoundaryBounded,
+			TriggerType: commonExecution.TriggerTypeManual, StartedAt: &started, CreatedAt: started,
+		}
+	}
+	rows[1].Attempt, rows[1].LeaseToken, rows[1].LeaseOwner, rows[1].LeaseExpiresAt = 1, &token, &worker, &expires
+	if err := db.Create(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	databasetest.SimulateOceanBaseLocks(t, db, rows[0].ID)
+	if n, err := NewExecutionRepository(db).RecoverUnleased(t.Context(), now, 1); err != nil || n != 1 {
+		t.Fatalf("recovered=%d: %v", n, err)
+	}
+	for i, want := range []string{"running", "running", "failed", "running"} {
+		var got commonExecution.TaskExecution
+		if err := db.First(&got, rows[i].ID).Error; err != nil || got.Status != want {
+			t.Fatalf("row %d status=%s: %v", i, got.Status, err)
+		}
+		assertExecutionEvents(t, db, got.TaskType, got.ExecutionID)
+	}
 }
 
 func newQueryExecutionTestDB(t *testing.T) *gorm.DB {

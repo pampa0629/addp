@@ -10,9 +10,56 @@ import (
 	commonapi "github.com/addp/common/api"
 	execution "github.com/addp/common/execution"
 	"github.com/addp/common/execution/executiontest"
+	"github.com/addp/common/infra/database/databasetest"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
+
+func TestLockNextPendingRechecksEligibilityAtLockTime(t *testing.T) {
+	db := newLeaseTestDB(t)
+	databasetest.SimulateOceanBaseLocks(t, db)
+	const module, kind = execution.ModuleMeta, execution.TaskTypeScan
+	if _, err := execution.LockNextPending(t.Context(), db, module, kind); !errors.Is(err, gorm.ErrInvalidTransaction) {
+		t.Fatalf("outside transaction: %v", err)
+	}
+	for _, id := range []string{"claimed", "excluded", "eligible"} {
+		row := execution.TaskExecution{
+			ExecutionID: id, TenantID: 7, Module: module, TaskType: kind, Source: "manual",
+			ExecutionBoundary: execution.ExecutionBoundaryBounded, Status: execution.ExecutionStatusPending,
+			TriggerType: execution.TriggerTypeManual,
+		}
+		if err := db.Create(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Change both queue membership and the owner's predicate after the key
+	// scan. Neither stale key may be returned by the locking read.
+	changed := false
+	if err := db.Callback().Query().Before("gorm:query").Register("test:change_candidates", func(q *gorm.DB) {
+		lock, _ := q.Statement.Clauses["FOR"].Expression.(clause.Locking)
+		if changed || lock.Options != "SKIP LOCKED" {
+			return
+		}
+		changed = true
+		tx := q.Session(&gorm.Session{NewDB: true})
+		if err := tx.Exec("UPDATE common.task_executions SET status='running' WHERE execution_id='claimed'").Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Exec("UPDATE common.task_executions SET source='other' WHERE execution_id='excluded'").Error; err != nil {
+			t.Fatal(err)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tx := db.Begin()
+	defer tx.Rollback()
+	got, err := execution.LockNextPending(t.Context(), tx.Where("source = ?", "manual"), module, kind)
+	want := execution.PendingIdentity{ExecutionID: "eligible", TenantID: 7, Module: module, TaskType: kind, Source: "manual"}
+	if err != nil || got == nil || *got != want || !changed {
+		t.Fatalf("got %+v, err=%v, changed=%t", got, err, changed)
+	}
+}
 
 func TestClaimNextUsesAttemptScopedLeaseToken(t *testing.T) {
 	db := newLeaseTestDB(t)
@@ -140,9 +187,14 @@ func TestExpiredAttemptResetsStartTimeAndFencesOldLease(t *testing.T) {
 	if err := db.Model(&item).Update("lease_expires_at", now.Add(-time.Second)).Error; err != nil {
 		t.Fatal(err)
 	}
-	items, err := execution.FindExpiredForUpdate(ctx, db, execution.ExpiredOptions{Module: execution.ModuleMeta, TaskType: execution.TaskTypeScan})
-	if err != nil || len(items) != 1 {
-		t.Fatalf("expired=%v err=%v", items, err)
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		items, err := execution.FindExpiredForUpdate(ctx, tx, execution.ExpiredOptions{Module: execution.ModuleMeta, TaskType: execution.TaskTypeScan})
+		if err != nil || len(items) != 1 {
+			t.Fatalf("expired=%v err=%v", items, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 	wrong := *lease
 	wrong.Token = "00000000-0000-0000-0000-000000000000"

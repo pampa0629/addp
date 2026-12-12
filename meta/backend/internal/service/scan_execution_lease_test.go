@@ -3,15 +3,103 @@ package service
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	commonapi "github.com/addp/common/api"
 	commonExecution "github.com/addp/common/execution"
+	"github.com/addp/common/infra/database/databasetest"
 	commonmodels "github.com/addp/common/models"
 	"github.com/addp/meta/internal/models"
 	"github.com/addp/meta/internal/scantask"
 )
+
+func TestScanClaimSkipsBusyPageAndRespectsBasicDependency(t *testing.T) {
+	db := openObjectCatalogScanTestDB(t)
+	createTaskExecutionTable(t, db)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	scan := func(depth string) *commonExecution.TaskExecution {
+		return scantask.NewManualExecution(7, 1, 9, 0, "nfs", nil, nil, nil, depth, false, "manager", now)
+	}
+	basic, deep, independent := scan("basic"), scan("deep"), scan("basic")
+	deep.ExecutionConfig["production_basic_execution_id"] = basic.ExecutionID
+	// Put deep first and tie all timestamps so pagination must use the ID too.
+	rows := []*commonExecution.TaskExecution{deep, basic}
+	for range 31 {
+		rows = append(rows, scan("basic"))
+	}
+	if err := db.Create(append(rows, independent)).Error; err != nil {
+		t.Fatal(err)
+	}
+	// SQLite has no row locks. Hide the busy rows only at lock time, never
+	// from the initial candidate page or the basic dependency subquery.
+	var busyIDs []any
+	for _, row := range rows[1:] {
+		busyIDs = append(busyIDs, row.ID)
+	}
+	locks := databasetest.SimulateOceanBaseLocks(t, db, busyIDs...)
+	svc := NewScanExecutionService(db, nil, nil, nil)
+	claim := func(want *commonExecution.TaskExecution) *commonExecution.Lease {
+		t.Helper()
+		got, lease, err := svc.ClaimNextBoundedExecution(t.Context(), "meta-worker", now, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want == nil {
+			if got != nil || lease != nil {
+				t.Fatal("claimed an ineligible scan")
+			}
+			return nil
+		}
+		if got == nil || got.ExecutionID != want.ExecutionID || lease == nil || lease.Attempt != 1 {
+			t.Fatalf("expected first attempt for %s, got %+v", want.ExecutionID, lease)
+		}
+		return lease
+	}
+	claim(independent)
+	claim(nil)
+	locks.Busy = locks.Busy[1:]
+	lease := claim(basic)
+	claim(nil)
+	if err := commonExecution.CompleteWithLease(t.Context(), db, *lease, commonExecution.ExecutionStatusSuccess, nil); err != nil {
+		t.Fatal(err)
+	}
+	claim(deep)
+}
+
+func TestScanClaimSummaryConflictRollsBackLeaseAndEvent(t *testing.T) {
+	db := openObjectCatalogScanTestDB(t)
+	createTaskExecutionTable(t, db)
+	createScanTaskTable(t, db)
+	databasetest.SimulateOceanBaseLocks(t, db)
+	now := time.Now().UTC()
+	task := &models.ScanTask{TenantID: 7, EngineID: 9, Name: "stale summary", CreatedAt: now, UpdatedAt: now}
+	if err := db.Create(task).Error; err != nil {
+		t.Fatal(err)
+	}
+	item := scantask.NewTaskManualExecution(task, 1, "s3", now)
+	if err := commonExecution.CreatePending(t.Context(), db, item); err != nil {
+		t.Fatal(err)
+	}
+	// The task still exists but its summary does not point at this execution.
+	svc := NewScanExecutionService(db, nil, nil, nil)
+	got, lease, err := svc.ClaimNextBoundedExecution(t.Context(), "meta-worker", now, time.Minute)
+	if err == nil || !strings.Contains(err.Error(), "summary no longer matches") || got != nil || lease != nil {
+		t.Fatalf("expected a task summary conflict, got %v", err)
+	}
+	var stored commonExecution.TaskExecution
+	if err := db.First(&stored, item.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if stored.Status != commonExecution.ExecutionStatusPending || stored.Attempt != 0 || stored.LeaseToken != nil || stored.StartedAt != nil {
+		t.Fatal("failed claim left running facts")
+	}
+	var events int64
+	if err := db.Model(&commonExecution.Event{}).Where("execution_id = ?", item.ExecutionID).Count(&events).Error; err != nil || events != 0 {
+		t.Fatalf("events after rollback = %d, err=%v", events, err)
+	}
+}
 
 func TestMetaBoundedClaimAndExpiredRecoveryAreLeaseFenced(t *testing.T) {
 	db := openObjectCatalogScanTestDB(t)
