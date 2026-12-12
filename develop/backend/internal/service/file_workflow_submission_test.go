@@ -56,6 +56,8 @@ func TestPublicGeoPackageWorkflowSubmission(t *testing.T) {
 		{"dual TIFF save denied", false, true, 403, "rejected", 1},
 		{"dual TIFF save overwrite", false, true, 0, "", 0},
 		{"single TIFF save COG direct create", false, true, 201, "pending", 1},
+		{"single TIFF save COG saved defaults", true, true, 201, "pending", 1},
+		{"single TIFF save COG invalid quality", true, true, 0, "", 0},
 		{"single TIFF save COG aliased filename", false, true, 201, "pending", 1},
 		{"single TIFF save COG mismatched metadata", false, true, 0, "", 0},
 		{"single TIFF save COG revoked", false, true, 201, "pending", 1},
@@ -333,6 +335,13 @@ func TestPublicGeoPackageWorkflowSubmission(t *testing.T) {
 					delete(params, "mode")
 					params["input_raster"] = map[string]interface{}{"$ref": "a"}
 					params["profile"], params["write_mode"], params["target_name"] = "cog", "create", "direction.tif"
+					if scenario.saved {
+						params["compression"], params["blocksize"], params["overview_resampling"] = "DEFLATE", 512, "nearest"
+						params["jpeg_quality"] = 90
+						if scenario.name == "single TIFF save COG invalid quality" {
+							params["jpeg_quality"] = map[string]interface{}{"$ref": "a"}
+						}
+					}
 					if scenario.name == "dual TIFF save COG replace" {
 						params["write_mode"] = "replace"
 					}
@@ -491,6 +500,14 @@ func TestPublicGeoPackageWorkflowSubmission(t *testing.T) {
 				if readErr != nil || ready.AdmissionState != "ready" || ready.AuthorizationID != "9" || ready.BoundScope.Targets[0].EngineVersion != "4" {
 					t.Fatal("original save scope did not activate", readErr)
 				}
+				if scenario.name == "single TIFF save COG saved defaults" {
+					projected, err := fileWorkflowRuntimeDefinition(ready)
+					if err != nil || !strings.Contains(string(ready.ConfigJSON), `"jpeg_quality":90`) ||
+						strings.Contains(projected, "jpeg_quality") || !strings.Contains(projected, `"compression":"DEFLATE"`) ||
+						!strings.Contains(projected, `"blocksize":512`) || !strings.Contains(projected, `"overview_resampling":"nearest"`) {
+						t.Fatalf("saved COG options not projected correctly: %s, %v", projected, err)
+					}
+				}
 				if _, lease, claimErr := repository.NewExecutionRepository(db).ClaimNext("workflow", ctx, "fixture", time.Now(), time.Minute, nil); claimErr != nil || lease == nil || lease.ExecutionID != id || lease.Attempt != 1 {
 					t.Fatal("approved original save was not claimable", claimErr)
 				}
@@ -566,7 +583,11 @@ func fileSubmissionDiscovery(t *testing.T) *OperatorDiscoveryService {
 				{ID: "raster_load", Name: "raster_load", EngineType: "geopython_workflow", ExecutionModes: []string{"workflow"}, Effects: []string{"read"},
 					Parameters: []commonModels.ParameterDescriptor{{Name: "access_plan"}}},
 				{ID: "raster_save", Name: "raster_save", EngineType: "geopython_workflow", ExecutionModes: []string{"workflow"}, Effects: []string{"write"},
-					Parameters: []commonModels.ParameterDescriptor{{Name: "access_plan"}, {Name: "input_raster"}, {Name: "profile"}}},
+					Parameters: []commonModels.ParameterDescriptor{
+						{Name: "access_plan"}, {Name: "input_raster"}, {Name: "profile"},
+						{Name: "compression", Type: "string"}, {Name: "blocksize", Type: "integer"},
+						{Name: "overview_resampling", Type: "string"}, {Name: "jpeg_quality", Type: "integer"},
+					}},
 				{ID: "save", Name: "save", EngineType: "geopython_workflow", ExecutionModes: []string{"workflow"}, Effects: []string{"write"},
 					Parameters: []commonModels.ParameterDescriptor{{Name: "input_df"}, {Name: "connection_info"}, {Name: "schema"}, {Name: "table"}, {Name: "path"}, {Name: "mode"}}},
 			}, nil
@@ -589,6 +610,14 @@ func TestPrivateMixedRasterFreezesExactInputsAndCOGTarget(t *testing.T) {
 	if err != nil || strings.Contains(projected, "addp://") || strings.Contains(projected, "write_mode") ||
 		!strings.Contains(projected, `"source_crs":"EPSG:3857"`) || !strings.Contains(projected, `"blocksize":128`) {
 		t.Fatalf("unexpected private projection: %s; %v", projected, err)
+	}
+	for _, quality := range []string{"1", "100", "0", "101", "90.5", `"90"`, "null"} {
+		facts.ConfigJSON = json.RawMessage(strings.Replace(string(raw), `"blocksize":128`, `"blocksize":128,"jpeg_quality":`+quality, 1))
+		got, err := fileWorkflowRuntimeDefinition(&facts)
+		valid := quality == "1" || quality == "100"
+		if (err == nil) != valid || valid && got != projected {
+			t.Fatalf("unexpected COG projection for jpeg_quality=%s: %s, %v", quality, got, err)
+		}
 	}
 	for _, changed := range []string{
 		strings.Replace(string(raw), "source/grid.tif", "source/elsewhere.tif", 1),
