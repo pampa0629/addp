@@ -259,7 +259,7 @@ bash business/scripts/restart.sh -highgo
 
 ## 快速开始
 
-### 默认启动（PostgreSQL + MinIO）
+### 默认启动（PostgreSQL + MinIO，可选 Polaris）
 
 ```bash
 # 1. 配置环境变量
@@ -767,6 +767,8 @@ Graph 中的“工作关系示例（Neo4j）”和“工作关系示例（Falkor
 协议准入与持久化使用 `make test-common-ftp` 的独占资源，不连接个人部署。初次创建与同卷重建统一等待真实 FTP `220` 欢迎响应，随后一次性严格核验 TLS、认证与目录；不能将容器 `Running` 当作服务就绪。启动阶段报告可公开，原始服务日志和外部命令 stderr 仅保存在私有临时目录，失败仍清理当次容器与卷；正式插件和跨模块页面支持以数据引擎扩展指南中的实际验收状态为准，不能从镜像已启动推导平台功能已经通过。
 
 ## Apache Polaris（Iceberg REST Catalog）
+
+在 `business/.env` 中设置 `POLARIS_AUTO_START=true` 后，执行 `bash business/scripts/start.sh` 或 `bash business/scripts/start.sh -all` 会在 MinIO 就绪后启动 Polaris，并等待健康检查通过。缺少必填凭据或启动失败时命令返回非零。开关默认关闭，已有部署也需显式开启。设回 `false` 可恢复按需启动。单独选择其他引擎时不会启动 Polaris。
 
 独立 profile 使用 Apache Polaris 1.9.1，数据库容器仅在 Business 网络中提供 Polaris 元数据持久化。仓库数据使用 Business MinIO 的专用 bucket/prefix，Catalog 和计算端必须能够到达同一个对象存储。先准备该范围的专用存储账号，在 Business 环境文件中配置 `POLARIS_STORAGE_ACCESS_KEY` 与 `POLARIS_STORAGE_SECRET_KEY`，另设 `POLARIS_DB_PASSWORD`、`POLARIS_BOOTSTRAP_SECRET`。通过 `bash business/scripts/start.sh -polaris` 启动目录服务，默认回环端口 18181。使用 `bash business/scripts/stop.sh -polaris` 停止服务并保留卷。首次引导的 root 仅用于 Catalog 管理，System 登记时使用有读取权限的独立 principal。
 
