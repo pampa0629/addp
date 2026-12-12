@@ -4,8 +4,8 @@ import (
 	"context"
 	"time"
 
+	"github.com/addp/common/infra/database"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 // claimNotificationDelivery returns the stored delivery after taking its lease.
@@ -20,10 +20,9 @@ func claimNotificationDelivery[T any](ctx context.Context, db *gorm.DB, now, exp
 			candidates = candidates.Where("channel IN ?", channels)
 		}
 		// An expired lease may have no next attempt. Preserve NULLS FIRST on both databases.
-		candidate := candidates.Select("id").Order("next_attempt_at IS NOT NULL, next_attempt_at, id").
-			Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).Limit(1).Find(&delivery)
-		if candidate.Error != nil || candidate.RowsAffected == 0 {
-			return candidate.Error
+		order := database.QueueOrder[int64, time.Time]{Key: "id", Position: "next_attempt_at", NullsFirst: true}
+		if found, err := database.LockFirstQueued(candidates.Select("id"), order, &delivery); err != nil || !found {
+			return err
 		}
 		leaseFields["status"] = "delivering"
 		leaseFields["lease_expires_at"] = expires

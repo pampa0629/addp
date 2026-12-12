@@ -10,7 +10,6 @@ import (
 	commonModels "github.com/addp/common/models"
 	"github.com/addp/manager/internal/models"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 var managerFileSourcePolicies = [...]struct{ taskType, configVersion string }{
@@ -255,10 +254,10 @@ func (r *BoundedExecutionQueueRepository) RecoverUnleased(ctx context.Context, t
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// A producer can disappear between inserting pending and binding System's
 		// response. Such rows are never claimable and must not pin the reuse key.
-		var abandoned []commonExecution.TaskExecution
-		unbound := tx.Where("module = ? AND source = ? AND task_type = ? AND execution_boundary = ? AND status = ? AND attempt = 0 AND execution_authorization_id IS NULL AND authorization_expires_at IS NULL AND created_at < ?", commonExecution.ModuleManager, commonExecution.ModuleManager, commonExecution.TaskTypeDataProfiling, commonExecution.ExecutionBoundaryBounded, commonExecution.ExecutionStatusPending, now.UTC().Add(-2*time.Minute)).Order("created_at ASC, id ASC").Limit(limit)
-		unbound = unbound.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"})
-		if err := unbound.Find(&abandoned).Error; err != nil {
+		before := now.UTC().Add(-2 * time.Minute)
+		unbound := tx.Where("source = ? AND execution_authorization_id IS NULL AND authorization_expires_at IS NULL", commonExecution.ModuleManager)
+		abandoned, err := commonExecution.FindUnstartedForUpdate(unbound, commonExecution.ModuleManager, commonExecution.TaskTypeDataProfiling, before, limit)
+		if err != nil {
 			return err
 		}
 		for _, item := range abandoned {
@@ -269,10 +268,10 @@ func (r *BoundedExecutionQueueRepository) RecoverUnleased(ctx context.Context, t
 			recovered++
 		}
 		for _, policy := range managerFileSourcePolicies {
-			var modelsPending []commonExecution.TaskExecution
-			modelUnbound := tx.Where("module = ? AND task_type = ? AND "+executionConfigVersionSQL(tx)+" = ? AND execution_boundary = ? AND status = ? AND attempt = 0 AND lease_token IS NULL AND lease_owner IS NULL AND lease_expires_at IS NULL AND created_at < ?", commonExecution.ModuleManager, policy.taskType, policy.configVersion, commonExecution.ExecutionBoundaryBounded, commonExecution.ExecutionStatusPending, now.UTC().Add(-2*time.Minute)).Where("(execution_authorization_id IS NULL OR authorization_expires_at IS NULL OR execution_authorization_id <= 0 OR authorization_expires_at <= ? OR source <> ? OR trigger_type <> ? OR parent_execution_id IS NOT NULL OR source_task_id IS NULL OR actor_principal_id IS NULL OR actor_principal_id <= 0 OR actor_tenant_membership_id IS NULL OR actor_tenant_membership_id <= 0 OR issued_authorization_version IS NULL OR issued_authorization_version <= 0 OR triggered_by IS NULL OR triggered_by <> actor_principal_id)", now.UTC(), commonExecution.ModuleManager, commonExecution.TriggerTypeManual).Order("created_at ASC, id ASC").Limit(limit)
-			modelUnbound = modelUnbound.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"})
-			if err := modelUnbound.Find(&modelsPending).Error; err != nil {
+			modelUnbound := tx.Where(executionConfigVersionSQL(tx)+" = ? AND lease_token IS NULL AND lease_owner IS NULL AND lease_expires_at IS NULL", policy.configVersion).
+				Where("(execution_authorization_id IS NULL OR authorization_expires_at IS NULL OR execution_authorization_id <= 0 OR authorization_expires_at <= ? OR source <> ? OR trigger_type <> ? OR parent_execution_id IS NOT NULL OR source_task_id IS NULL OR actor_principal_id IS NULL OR actor_principal_id <= 0 OR actor_tenant_membership_id IS NULL OR actor_tenant_membership_id <= 0 OR issued_authorization_version IS NULL OR issued_authorization_version <= 0 OR triggered_by IS NULL OR triggered_by <> actor_principal_id)", now.UTC(), commonExecution.ModuleManager, commonExecution.TriggerTypeManual)
+			modelsPending, err := commonExecution.FindUnstartedForUpdate(modelUnbound, commonExecution.ModuleManager, policy.taskType, before, limit)
+			if err != nil {
 				return err
 			}
 			for index := range modelsPending {
@@ -282,13 +281,8 @@ func (r *BoundedExecutionQueueRepository) RecoverUnleased(ctx context.Context, t
 				recovered++
 			}
 		}
-		query := tx.Where(
-			"module = ? AND task_type IN ? AND execution_boundary = ? AND status = ? AND (attempt <= 0 OR lease_token IS NULL OR lease_owner IS NULL OR lease_expires_at IS NULL)",
-			commonExecution.ModuleManager, taskTypes, commonExecution.ExecutionBoundaryBounded, commonExecution.ExecutionStatusRunning,
-		).Order("created_at ASC, id ASC").Limit(limit)
-		query = query.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"})
-		var items []commonExecution.TaskExecution
-		if err := query.Find(&items).Error; err != nil {
+		items, err := commonExecution.FindUnleasedForUpdate(tx, commonExecution.ModuleManager, taskTypes, limit)
+		if err != nil {
 			return err
 		}
 		for index := range items {

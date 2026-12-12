@@ -10,7 +10,6 @@ import (
 	commonModels "github.com/addp/common/models"
 	"github.com/addp/develop/backend/internal/models"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 // ExecutionRepository owns the single durable queue for bounded Develop tasks.
@@ -34,15 +33,8 @@ func (r *ExecutionRepository) RecoverUnleased(ctx context.Context, now time.Time
 	}
 	count := 0
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		query := tx.Where(
-			"module = ? AND task_type IN ? AND execution_boundary = ? AND status = ? AND (attempt <= 0 OR lease_token IS NULL OR lease_owner IS NULL OR lease_expires_at IS NULL)",
-			commonExecution.ModuleDevelop, executionTaskTypes, commonExecution.ExecutionBoundaryBounded, commonExecution.ExecutionStatusRunning,
-		).Order("created_at ASC, id ASC").Limit(limit)
-		if tx.Dialector.Name() != "sqlite" {
-			query = query.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"})
-		}
-		var items []commonExecution.TaskExecution
-		if err := query.Find(&items).Error; err != nil {
+		items, err := commonExecution.FindUnleasedForUpdate(tx, commonExecution.ModuleDevelop, executionTaskTypes, limit)
+		if err != nil {
 			return err
 		}
 		for index := range items {

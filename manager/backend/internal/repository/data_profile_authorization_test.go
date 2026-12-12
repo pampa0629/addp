@@ -14,7 +14,9 @@ import (
 	commonClient "github.com/addp/common/client"
 	"github.com/addp/common/engine/plugin"
 	commonExecution "github.com/addp/common/execution"
+	"github.com/addp/common/infra/database/databasetest"
 	commonModels "github.com/addp/common/models"
+	"github.com/addp/manager/internal/models"
 	"github.com/google/uuid"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
@@ -169,6 +171,40 @@ func TestManagerQueueRecoversOnlyAbandonedUnboundProfiles(t *testing.T) {
 		}
 		if err != nil || stored.Status != want || stored.Attempt != 0 {
 			t.Fatalf("recovery changed wrong execution: %#v %v", stored, err)
+		}
+	}
+}
+
+func TestManagerRecoverySkipsBusyProfileAndKeepsPerQueueLimits(t *testing.T) {
+	db := newTileCacheExecutionRepositoryTestDB(t)
+	repo, busy, _, _ := profileBindingFixture(t, db, 7)
+	_, next, _, _ := profileBindingFixture(t, db, 7)
+	_, running, _, _ := profileBindingFixture(t, db, 7)
+	if err := db.Model(running).Updates(map[string]any{"status": "running", "started_at": time.Now().UTC()}).Error; err != nil {
+		t.Fatal(err)
+	}
+	_, file := pendingGLBAuthorizationFixture(t, db, time.Now().UTC())
+	config := file.ExecutionConfig.Clone()
+	config["config_version"] = models.Model3DGLBFileConfigVersion
+	if err := db.Model(file).Update("execution_config", config).Error; err != nil {
+		t.Fatal(err)
+	}
+	databasetest.SimulateOceanBaseLocks(t, db, busy.ID)
+	queue := NewBoundedExecutionQueueRepository(db)
+	now := time.Now().UTC().Add(3 * time.Minute)
+	// One unbound profile, one file preparation and one unleased running attempt.
+	if n, err := queue.RecoverUnleased(t.Context(), ManagerBoundedTaskTypes(), now, 1); err != nil || n != 3 {
+		t.Fatalf("recovered=%d: %v", n, err)
+	}
+	assertGLBPreparationOwnerStatus(t, db, file, commonExecution.ExecutionStatusFailed)
+	stored, err := repo.GetByExecutionID(t.Context(), 7, running.ExecutionID)
+	if err != nil || stored.Status != "failed" || stored.ErrorDetails["code"] != managerLeaseMissingCode {
+		t.Fatalf("running profile: %+v, %v", stored, err)
+	}
+	for id, want := range map[string]string{busy.ExecutionID: "pending", next.ExecutionID: "failed"} {
+		got, err := repo.GetByExecutionID(t.Context(), 7, id)
+		if err != nil || got.Status != want || got.Attempt != 0 || got.StartedAt != nil {
+			t.Fatalf("profile %s: %+v, %v", id, got, err)
 		}
 	}
 }

@@ -8,11 +8,11 @@ import (
 	"github.com/addp/common/authorization"
 	"github.com/addp/common/client"
 	"github.com/addp/common/execution"
+	"github.com/addp/common/infra/database"
 	"github.com/addp/common/logger"
 	"github.com/addp/common/production"
 	"github.com/addp/transfer/internal/models"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 type initialGrantRuntime interface {
@@ -81,10 +81,15 @@ func (c *ProductionAuthorizationContinuation) runOne(ctx context.Context, now ti
 			due = "CAST(metadata->>'$.initial_authorization.next_attempt_unix' AS SIGNED)"
 		}
 
-		err := tx.Model(&execution.TaskExecution{}).Where("module=? AND task_type=? AND execution_boundary=?", execution.ModuleTransfer, execution.TaskTypeSync, execution.ExecutionBoundaryBounded).
-			Where(statusField+"='pending' AND "+due+"<=?", now.Unix()).Order(due + ",id").Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).Take(&item).Error
+		query := tx.Where("module=? AND task_type=? AND execution_boundary=?", execution.ModuleTransfer, execution.TaskTypeSync, execution.ExecutionBoundaryBounded).
+			Where(statusField+"='pending' AND "+due+"<=?", now.Unix())
+		order := database.QueueOrder[int64, int64]{Key: "id", Position: due}
+		found, err := database.LockFirstQueued(query, order, &item)
 		if err != nil {
 			return err
+		}
+		if !found {
+			return gorm.ErrRecordNotFound
 		}
 		state, err = models.DecodeProductionAuthorization(item.Metadata[models.ProductionAuthorizationMetadataKey])
 		if err != nil {

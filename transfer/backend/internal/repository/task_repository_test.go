@@ -14,6 +14,7 @@ import (
 	"github.com/addp/common/engine/plugin"
 	commonExecution "github.com/addp/common/execution"
 	"github.com/addp/common/execution/executiontest"
+	"github.com/addp/common/infra/database/databasetest"
 	commonModels "github.com/addp/common/models"
 	"github.com/addp/transfer/internal/models"
 	"github.com/google/uuid"
@@ -139,6 +140,48 @@ func TestBoundedExecutionClaimUsesDatabaseLeaseAndRecoveryFailsClosed(t *testing
 	}
 	if storedTask.Status != models.TaskStatusIdle || storedTask.LastExecutionStatus == nil || *storedTask.LastExecutionStatus != commonExecution.ExecutionStatusFailed {
 		t.Fatalf("recovered task = %#v", storedTask)
+	}
+}
+
+func TestTransferRecoverySkipsBusyPreparationWithinSharedBudget(t *testing.T) {
+	db := newTaskRepositoryTestDB(t)
+	repo := NewTaskRepository(db)
+	now := time.Now().UTC()
+	rows := make([]commonExecution.TaskExecution, 4)
+	for i := range rows {
+		rows[i] = commonExecution.TaskExecution{
+			ExecutionID: uuid.NewString(), TenantID: 7, Module: commonExecution.ModuleTransfer,
+			TaskType: commonExecution.TaskTypeSync, Source: commonExecution.ModuleManager,
+			Status: commonExecution.ExecutionStatusPending, ExecutionBoundary: commonExecution.ExecutionBoundaryBounded,
+			ExecutionConfig: commonModels.JSONMap{"filegdb_source": map[string]any{}},
+			TriggerType:     commonExecution.TriggerTypeManual, CreatedAt: now.Add(-3 * time.Minute),
+		}
+	}
+	task := createTaskRepositoryTestTask(t, db, 7, "abandoned object import")
+	rows[1].Source, rows[1].SourceTaskID = commonExecution.ModuleTransfer, commonExecution.NewSourceTaskIDFromUint(task.ID)
+	rows[1].ExecutionConfig = commonModels.JSONMap{"object_source": map[string]any{}}
+	if err := db.Model(&task).Updates(map[string]any{"last_execution_id": rows[1].ExecutionID, "last_execution_status": "pending"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	token, worker, expires := uuid.NewString(), "worker", now.Add(-time.Second)
+	rows[3].Status, rows[3].StartedAt, rows[3].Attempt = commonExecution.ExecutionStatusRunning, &rows[3].CreatedAt, 1
+	rows[3].LeaseToken, rows[3].LeaseOwner, rows[3].LeaseExpiresAt = &token, &worker, &expires
+	if err := db.Create(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	databasetest.SimulateOceanBaseLocks(t, db, rows[0].ID)
+	if n, err := repo.FailExpiredBoundedExecutions(t.Context(), 2); err != nil || n != 2 {
+		t.Fatalf("recovered=%d: %v", n, err)
+	}
+	if err := db.First(&task, task.ID).Error; err != nil || task.Status != models.TaskStatusIdle ||
+		task.LastExecutionStatus == nil || *task.LastExecutionStatus != commonExecution.ExecutionStatusFailed {
+		t.Fatalf("object task summary did not follow its failed preparation: %v", err)
+	}
+	for i, want := range []string{"pending", "failed", "pending", "failed"} {
+		var got commonExecution.TaskExecution
+		if err := db.First(&got, rows[i].ID).Error; err != nil || got.Status != want || got.Attempt != rows[i].Attempt {
+			t.Fatalf("row %d status=%s attempt=%d: %v", i, got.Status, got.Attempt, err)
+		}
 	}
 }
 

@@ -14,6 +14,7 @@ import (
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/engine/plugins/postgresql"
 	"github.com/addp/common/execution"
+	"github.com/addp/common/infra/database/databasetest"
 	commonmodels "github.com/addp/common/models"
 	"github.com/addp/common/production"
 	"github.com/addp/transfer/internal/models"
@@ -85,9 +86,13 @@ func initialAuthorizationFixture(t *testing.T, db *gorm.DB) (*ExecutionService, 
 }
 
 func TestInitialProductionAuthorizationContinuation(t *testing.T) {
-	for _, scenario := range []string{"transient", "scan", "unclassified503", "denied", "issued_history", "failed_parent", "cancelled_parent", "running_parent"} {
+	for _, scenario := range []string{"transient", "busy_head", "scan", "unclassified503", "denied", "issued_history", "failed_parent", "cancelled_parent", "running_parent"} {
 		t.Run(scenario, func(t *testing.T) {
 			db := newExecutionServiceTestDB(t)
+			if scenario == "busy_head" {
+				_, busy := initialAuthorizationFixture(t, db)
+				databasetest.SimulateOceanBaseLocks(t, db, busy.ID)
+			}
 			svc, item := initialAuthorizationFixture(t, db)
 			parentStatus := "success"
 			if scenario == "failed_parent" {
@@ -153,7 +158,7 @@ func TestInitialProductionAuthorizationContinuation(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := "pending"
-			if scenario == "denied" || scenario == "failed_parent" || scenario == "cancelled_parent" || scenario == "running_parent" {
+			if scenario == "busy_head" || scenario == "denied" || scenario == "failed_parent" || scenario == "cancelled_parent" || scenario == "running_parent" {
 				want = "denied"
 			}
 			if scenario == "issued_history" {
