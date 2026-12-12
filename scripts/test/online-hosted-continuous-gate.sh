@@ -81,6 +81,11 @@ hosted_start_platform_infra
 ADDP_ONLINE_SCAN_POSTGRES_ID=$(docker inspect --format '{{.Id}}' addp-postgres)
 [[ "$ADDP_ONLINE_SCAN_POSTGRES_ID" =~ ^[0-9a-f]{64}$ ]] || fail 'Hosted scan requires the exact Infra PostgreSQL container ID'
 export ADDP_ONLINE_SCAN_POSTGRES_ID
+if [[ "$continuous_case" == mysql-target ]]; then
+  # Use the same pinned loopback endpoint for identity setup and live credential changes.
+  POSTGRES_PORT=$(addp_infra_mapped_port "$ADDP_ONLINE_SCAN_POSTGRES_ID" 5432)
+  export POSTGRES_HOST=127.0.0.1 POSTGRES_PORT
+fi
 if [[ "$continuous_case" != full ]]; then
   selected=$ADDP_INFRA_MESSAGE_PROVIDER
   other=redpanda
