@@ -429,8 +429,14 @@ const docTemplate = `{
                             "additionalProperties": true
                         }
                     },
+                    "502": {
+                        "description": "来源连接或读取失败 | Source connection or read failed",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
                     "503": {
-                        "description": "授权服务不可用 | Authorization service unavailable",
+                        "description": "授权服务或 Trino Worker 不可用 | Authorization service or Trino workers unavailable",
                         "schema": {
                             "type": "object",
                             "additionalProperties": true
@@ -645,6 +651,18 @@ const docTemplate = `{
                         "description": "审批已过期 | Approval expired",
                         "schema": {
                             "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ToolApprovalErrorResponse"
+                        }
+                    },
+                    "422": {
+                        "description": "来源关系不支持或类型不匹配 | Unsupported source relation or type mismatch",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "502": {
+                        "description": "来源连接或读取失败 | Source connection or read failed",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
                         }
                     },
                     "503": {
