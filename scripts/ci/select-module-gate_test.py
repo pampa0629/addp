@@ -93,6 +93,51 @@ class SelectModuleGateTest(unittest.TestCase):
             MODULE.select_module(self.repository, "other", environment),
         )
 
+    def test_private_backend_go_skips_registration_and_preserves_contracts(self) -> None:
+        service = "sample/backend/internal/service/worker.go"
+        repo = "sample/backend/internal/repository/queue.go"
+        worker = "package service\n\nfunc (w *Worker) claimOne() {\n\tw.lock()\n}\n"
+        queue = "package repository\n\nfunc Claim() {\n\tlock()\n}\n"
+        self.commit(service, worker)
+        self.base = self.commit(repo, queue)["ADDP_CI_HEAD"]
+        self.commit(service, worker.replace("w.lock()", "w.next()"))
+        self.commit(repo, queue.replace("lock()", "next()"))
+        self.commit("sample/backend/internal/service/worker_test.go")
+        self.commit("common/infra/database/queue.go")
+        event = self.commit("docs/plan/queue.md")
+
+        def registration(env):
+            output = self.repository / ".git" / "owner-outputs"
+            output.write_text("")
+            MODULE.select_owner_go_runners(self.repository, env | {"GITHUB_OUTPUT": str(output)})
+            return dict(line.split("=", 1) for line in output.read_text().splitlines())["frontend_scope"]
+
+        for kind in ("pull_request", "push", "schedule"):
+            env = event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base}
+            self.assertEqual("backend-only", registration(env))
+            self.assertFalse(MODULE.select_module(self.repository, "sample", env, frontend=True)[0])
+            self.assertTrue(MODULE.select_module(self.repository, "sample", env)[0])
+        for kind in ("workflow_dispatch", "schedule"):
+            self.assertEqual("standard", registration(event | {"ADDP_CI_EVENT": kind}))
+
+        mixed = self.commit("other/frontend/src/view.js")
+        self.assertEqual("standard", registration(mixed))
+        self.assertTrue(MODULE.select_module(self.repository, "other", mixed, frontend=True)[0])
+        self.assertFalse(MODULE.select_module(self.repository, "sample", mixed, frontend=True)[0])
+        for path, content in (
+            (service, worker.replace("w.lock()", "w.CheckPermission()")),
+            (service, worker + 'type Result struct { ID int `json:"id"` }\n'),
+            (service, worker.replace("claimOne", "ClaimOne")),
+            ("sample/backend/internal/api/queue_handler.go", "package api\n"),
+            ("sample/backend/internal/iam/permission.go", "package iam\n"),
+            ("sample/backend/internal/models/queue.go", "package models\n"),
+        ):
+            with self.subTest(path=path, content=content):
+                self.base = mixed["ADDP_CI_HEAD"]
+                mixed = self.commit(path, content)
+                self.assertEqual("standard", registration(mixed))
+                self.assertTrue(MODULE.select_module(self.repository, "sample", mixed, frontend=True)[0])
+
     def test_platform_jobs_follow_their_own_workflow_and_shared_selection(self) -> None:
         workflow = (SCRIPT.parents[2] / MODULE.PLATFORM_WORKFLOW).read_text()
         source = SCRIPT.read_text()
@@ -841,6 +886,11 @@ class SelectModuleGateTest(unittest.TestCase):
                     text=True, capture_output=True, timeout=10,
                 )
 
+            def selected_outputs(*, registration=True):
+                outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                self.assertEqual(outputs.pop("frontend_scope"), "standard" if registration else "backend-only")
+                return outputs
+
             for relative_path, expected in cases:
                 event = self.push(relative_path)
                 event |= {"ADDP_CI_EVENT": "pull_request", "ADDP_CI_PR_BASE": event["ADDP_CI_BEFORE"],
@@ -848,7 +898,7 @@ class SelectModuleGateTest(unittest.TestCase):
                 with self.subTest(path=relative_path):
                     result = select(event)
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                    outputs = selected_outputs(registration=not relative_path.startswith("common/"))
                     self.assertEqual(outputs, {key: str(key in expected).lower() for key in keys})
 
             release_change = self.push("scripts/prod/release-images.py")
@@ -860,27 +910,27 @@ class SelectModuleGateTest(unittest.TestCase):
                     ref = "refs/pull/1/head" if event_name == "pull_request" else "refs/heads/main"
                     result = select(release_change | {"ADDP_CI_EVENT": event_name, "GITHUB_REF": ref})
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                    outputs = selected_outputs()
                     self.assertEqual(outputs, {key: str(key in expected).lower() for key in keys})
 
             image_change = self.push("scripts/ci/select-image-services.py")
             result = select(image_change, image_only=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            outputs = selected_outputs()
             self.assertEqual(outputs, dict.fromkeys(keys, "false"))
 
             for path in ("docs/books/数据治理100问/tools/validate.py", "business/README.md"):
                 with self.subTest(documentation_path=path):
                     result = select(self.push(path), documentation=True)
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                    outputs = selected_outputs()
                     self.assertEqual(outputs, dict.fromkeys(keys, "false"))
 
             self.commit("common/execution/failure_diagnostic.go", "diagnostic update\n")
             mixed = self.commit("scripts/prod/connect-access.py", "credential update\n")
             result = select(mixed | {"ADDP_CI_PR_BASE": release_change["ADDP_CI_HEAD"]})
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(dict(line.split("=", 1) for line in output.read_text().splitlines()),
+            self.assertEqual(selected_outputs(),
                              {key: "true" for key in keys})
 
             result = select(release_change | {"ADDP_CI_EVENT": "pull_request", "ADDP_CI_PR_BASE": "missing-base",

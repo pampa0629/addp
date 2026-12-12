@@ -8,11 +8,11 @@
 
 共享main续办遵循[统一发布入口](../../../AGENTS.md)的单写锁／快进规则；`make test-main-publication` 以隔离临时Git仓库／远端核显式续办、基线变化、命令失败及锁竞争，由 `make test-platform` 进入Platform CI。
 
-Platform 和 Release/T2 路径门禁各自独占Runner资源，不设workflow／job `concurrency` 分组：保留每轮提交范围与选择，由Runner配额排队，无关后续提交不得取消运行或替换pending。仅 `cancel-in-progress: false` 仍会替换同组pending，不能采用；专用T4继续用原Job资源锁。
+Platform 和 Release/T2 保留每轮提交的选路和运行证据。仅 Platform 的前端登记和同模块前端矩阵可按下文的同一 PR 规则替换旧作业。工作流整体和其余路径门禁禁止并发分组，关闭运行中取消仍可能替换同组排队作业。专用 T4 保留原作业资源锁。
 
 Push 按 `before...sha`。GitHub PR 验证合成树时，以本次合成提交的第一父提交为比较基线，按实际进入测试树的差异选路。显式给出分支提交及比较基线的本地回放仍使用两者的 merge-base。`changed-gate.py` 扩散共享依赖和 Owner 输入。文档未命中只跳过该轮，前序代码验收继续。`make test-platform` 的选择及登记回归覆盖连续相关提交、共享依赖、无关文档、重命名、错误基线和失败或取消。保留超时、清理、零残留及必需状态汇总。
 
-Platform 在前端登记作业中按差异生成矩阵，所有模块前端（含 Model、Quality）统一在申请 Runner 前选择，保留各自的 Make 入口、浏览器夹具和运行预算。专用 Online T4 工作流、Transfer 内部 CDC 捕获实现，以及 Asset、Graph、Meta、Service 的后端仓储和 Model、Quality 的私有迁移代码由对应的后端与验收入口验证。实际改变前端、接口契约或共享前端输入时仍选择对应消费者。手工全量及无成功基线的首次夜间运行覆盖完整矩阵。
+Platform 在已有的构建与测试选路中先核对完整差异。仅含 Common Go、模块内部仓储实现、私有服务方法及其测试的变更，可伴随 docs 下的 Markdown 说明，跳过前端登记和全部模块前端作业。仓储与服务按实际变更块判断，新增接口、返回字段、授权入口或不能确定范围时保留所属模块验证。混合改动按其余输入选择。前端登记作业按差异生成矩阵，所有模块前端（含 Model、Quality）统一在申请 Runner 前选择，保留各自的 Make 入口、浏览器夹具和运行预算。专用 Online T4 工作流、Transfer 内部 CDC 捕获实现，以及 Asset、Graph、Meta、Service 的后端仓储和 Model、Quality 的私有迁移代码由对应的后端与验收入口验证。实际改变前端、接口契约或共享前端输入时仍选择对应消费者。手工全量及无成功基线的首次夜间运行覆盖完整矩阵。
 
 `make test-changed` 与 Platform consistency 共用文档范围选择。非空差异仅含根 `AGENTS.md` 或 `docs/plan/`、`docs/spec/testing/scenarios/`、`docs/spec/testing/evidence/` 下的 Markdown 时，检查 Git 空白、改动文档中的仓库相对链接及 Markdown 锚点，以及本仓库 Actions 证据链接的格式。根 `AGENTS.md` 记录人工及开发代理的协作约定，现有产品、构建和测试入口不读取其正文；如新增实际消费者，须同步调整影响选择。证据链接检查在本地完成，已记录的运行结果仍以原始作业为准。技术栈、内置格式等由产品或测试消费的文档及手工／无比较基线的定时运行走原平台门禁。路径判定考虑重命名前后两端。
 
@@ -78,13 +78,13 @@ Platform consistency 在检出及空白检查后运行 `make test-platform-prefl
 
 完整 Platform consistency 通过 `make test-platform-checks` 首先执行 `make test-common-frontend`，使用根 Node 版本，失败即终止该作业。本地可用同一入口单独验证共享前端契约。纯文档快检按已有选路执行。Frontend CI registration 继续独立校验前端登记。System Cleanup PG实际消费Hosted唯一观察器，须经 `ADDP_T2_INPUT_FILES` 登记观察器／支持／机器契约；改名同步真消费者，无旧别名。
 
-每次 PR 自动触发时，前端登记按 PR 分组，前端矩阵按 PR 和模块分组。同组新作业到达时取消旧作业。新矩阵未选中的模块不会触发替换。手工重跑、主线推送、定时和手工派发按运行 ID 隔离，其他门禁保留各轮结果。
+PR 自动触发并选中前端登记时，登记按 PR 分组，前端矩阵按 PR 和模块分组。同组新作业到达时取消旧作业。新矩阵未选中的模块不会触发替换。手工重跑、主线推送、定时和手工派发按运行 ID 隔离，其他门禁保留各轮结果。
 
 `Frontend CI registration` 在同一 Runner 上按已有共享影响选择生成前端矩阵，并记录本轮选中及跳过的模块。矩阵仅为选中的模块申请 Runner。模块来自 Git 跟踪的前端包，浏览器需求来自已有 `test:e2e` 声明。空选择跳过矩阵，登记或选路失败、取消时保留上游终态，矩阵随依赖阻断。选中作业沿原 Make 入口、浏览器证据和时限执行。
 
 `main` 单次合并推送时，在路径选中后、展开矩阵前，仅 Asset、Catalog、Graph、Meta、Service 的无浏览器前端测试与构建可沿用同仓 PR 的成功结果。核对最新一轮实际 Runner、准备与测试步骤、锁定安装、Node 主版本、Make 目标和成功摘要，并验证实际检出提交与主线合并提交的双亲及源码树一致，覆盖工作流、构建入口和依赖锁文件。摘要逐项列出来源作业。缺证据的模块照常执行，浏览器、PR、定时和手工验证沿用原规则。
 
-Platform 工作流差异按前端登记、矩阵作业及工作流公共设置比较。仅变更其他作业，或仅修改共享选择器中的独立 Runtime 入口时，前端继续按同一差异中的实际输入选路。Python 登记及通用选路测试由平台预检验证。前端选路、公共编排、前端准备或消费者输入变化仍扩大到适用矩阵。PR、主线推送及有基线的定时沿同一规则。
+Platform 工作流差异按上游选路、前端登记、矩阵作业及工作流公共设置比较。仅变更其他作业，或仅修改共享选择器中的独立 Runtime 入口时，前端继续按同一差异中的实际输入选路。Python 登记及通用选路测试由平台预检验证。前端选路、公共编排、前端准备或消费者输入变化仍扩大到适用矩阵。PR、主线推送及有基线的定时沿同一规则。
 
 共享资源树 `ResourceTreePicker.vue` 按组件、`ResourceTreeSelect` 与 `ExecutionParameterForm` 的直接和包装调用选择前端。基线和候选合树的消费者都参与，Console 保留真实 iframe 页面用例。发现其他共享层引用时使用共享前端范围。共享组件契约继续由 Platform 的 `make test-common-frontend` 验证；同一差异中的其他共享组件照常参与选路。组件说明单独修改时走文档检查。
 
