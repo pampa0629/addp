@@ -615,6 +615,304 @@ const docTemplateservice = `{
                 "x-addp-auth-mode": "authenticated"
             }
         },
+        "/application-access/{kind}/{id}": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "tags": [
+                    "ServiceConsumer"
+                ],
+                "summary": "查看服务的应用调用权 | List application access",
+                "parameters": [
+                    {
+                        "enum": [
+                            "query",
+                            "map"
+                        ],
+                        "type": "string",
+                        "description": "服务类型 | Service type",
+                        "name": "kind",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "服务 ID | Service ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_service_internal_service.ApplicationAccessView"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "service.application_access.update"
+                ]
+            }
+        },
+        "/application-access/{kind}/{id}/{target}/{target_id}": {
+            "put": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "tags": [
+                    "ServiceConsumer"
+                ],
+                "summary": "授予应用调用权或指定管理者 | Grant invocation or designate a manager",
+                "parameters": [
+                    {
+                        "enum": [
+                            "query",
+                            "map"
+                        ],
+                        "type": "string",
+                        "description": "服务类型 | Service type",
+                        "name": "kind",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "服务 ID | Service ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "enum": [
+                            "consumers",
+                            "managers"
+                        ],
+                        "type": "string",
+                        "description": "操作对象 | Target",
+                        "name": "target",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "消费方或租户成员 ID | Consumer or tenant membership ID",
+                        "name": "target_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No Content"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "service.application_access.update"
+                ]
+            },
+            "delete": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "tags": [
+                    "ServiceConsumer"
+                ],
+                "summary": "撤销调用权或移除管理者 | Revoke invocation or remove a manager",
+                "parameters": [
+                    {
+                        "enum": [
+                            "query",
+                            "map"
+                        ],
+                        "type": "string",
+                        "description": "服务类型 | Service type",
+                        "name": "kind",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "服务 ID | Service ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "enum": [
+                            "consumers",
+                            "managers"
+                        ],
+                        "type": "string",
+                        "description": "操作对象 | Target",
+                        "name": "target",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "消费方或租户成员 ID | Consumer or tenant membership ID",
+                        "name": "target_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No Content"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "service.application_access.update"
+                ]
+            }
+        },
         "/catalog-resources/changes": {
             "get": {
                 "security": [
@@ -784,95 +1082,6 @@ const docTemplateservice = `{
                 "x-addp-required-permissions": [
                     "service.cleanup_result.read",
                     "system.cleanup.read"
-                ]
-            }
-        },
-        "/consumer/api-consumer-services": {
-            "get": {
-                "security": [
-                    {
-                        "BearerAuth": []
-                    }
-                ],
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "ServiceConsumer"
-                ],
-                "summary": "API 消费方可授权服务列表 | List services grantable to API consumers",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "description": "搜索词 | Search",
-                        "name": "search",
-                        "in": "query"
-                    },
-                    {
-                        "minimum": 1,
-                        "type": "integer",
-                        "default": 1,
-                        "description": "页码 | Page",
-                        "name": "page",
-                        "in": "query"
-                    },
-                    {
-                        "maximum": 100,
-                        "minimum": 1,
-                        "type": "integer",
-                        "default": 20,
-                        "description": "每页数量 | Page size",
-                        "name": "page_size",
-                        "in": "query"
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "$ref": "#/definitions/github_com_addp_service_internal_models.ConsumerServiceListResponse"
-                        }
-                    },
-                    "400": {
-                        "description": "Bad Request",
-                        "schema": {
-                            "type": "object",
-                            "additionalProperties": {
-                                "type": "string"
-                            }
-                        }
-                    },
-                    "401": {
-                        "description": "Unauthorized",
-                        "schema": {
-                            "type": "object",
-                            "additionalProperties": {
-                                "type": "string"
-                            }
-                        }
-                    },
-                    "403": {
-                        "description": "Forbidden",
-                        "schema": {
-                            "type": "object",
-                            "additionalProperties": {
-                                "type": "string"
-                            }
-                        }
-                    },
-                    "500": {
-                        "description": "Internal Server Error",
-                        "schema": {
-                            "type": "object",
-                            "additionalProperties": {
-                                "type": "string"
-                            }
-                        }
-                    }
-                },
-                "x-addp-auth-mode": "permission",
-                "x-addp-required-permissions": [
-                    "service.definition.read"
                 ]
             }
         },
@@ -5304,7 +5513,7 @@ const docTemplateservice = `{
         },
         "/wms/{serviceName}": {
             "get": {
-                "description": "按该地图能力文档声明的 SRS 与 BoundingBox 请求地图，支持超图本地平面坐标。 | GetMap uses the SRS and BoundingBox advertised for the map, including the SuperMap local planar SRS.",
+                "description": "使用第一方会话或具有该服务调用权的 X-API-Key。按该地图能力文档声明的 SRS 与 BoundingBox 请求地图，支持超图本地平面坐标。 | Use first-party Bearer or a granted X-API-Key. GetMap uses the SRS and BoundingBox advertised for the map, including the SuperMap local planar SRS.",
                 "tags": [
                     "MapService"
                 ],
@@ -5316,6 +5525,12 @@ const docTemplateservice = `{
                         "name": "serviceName",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "API 消费凭据，与 Bearer 互斥 | API consumer key, exclusive with Bearer",
+                        "name": "X-API-Key",
+                        "in": "header"
                     },
                     {
                         "enum": [
@@ -5558,6 +5773,24 @@ const docTemplateservice = `{
                 },
                 "summary": {
                     "$ref": "#/definitions/events.CleanupResultSummary"
+                }
+            }
+        },
+        "client.ApplicationOption": {
+            "type": "object",
+            "properties": {
+                "active": {
+                    "type": "boolean"
+                },
+                "granted": {
+                    "type": "boolean"
+                },
+                "id": {
+                    "type": "string",
+                    "example": "0"
+                },
+                "name": {
+                    "type": "string"
                 }
             }
         },
@@ -8254,6 +8487,29 @@ const docTemplateservice = `{
                 },
                 "title": {
                     "type": "string"
+                }
+            }
+        },
+        "github_com_addp_service_internal_service.ApplicationAccessView": {
+            "type": "object",
+            "properties": {
+                "applications": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/client.ApplicationOption"
+                    }
+                },
+                "can_manage": {
+                    "type": "boolean"
+                },
+                "managers": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "owner": {
+                    "type": "boolean"
                 }
             }
         },

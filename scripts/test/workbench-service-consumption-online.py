@@ -56,6 +56,7 @@ FILTERABLE_FIELDS = [
 PII_FIELDS = {"name", "email", "phone", "shipping_address"}
 REQUIRED_PERMISSIONS = {
     "service.data_read.execute",
+    "service.application_access.update",
     "service.definition.create",
     "service.definition.delete",
     "service.definition.read",
@@ -792,7 +793,6 @@ def run_suite(
                 {
                     "name": f"Workbench Online API consumer {run_id}",
                     "description": "Temporary API consumer for the Workbench Service Online acceptance suite",
-                    "service_grants": [{"service_type": "query", "service_id": service_id}],
                     "rate_limit_per_minute": 60,
                 },
             ).payload,
@@ -800,14 +800,17 @@ def run_suite(
         )
         api_consumer_id = positive_int(api_consumer.get("id"), "API consumer id")
         created += 1
-        grants = _array(api_consumer.get("service_grants"), "created API consumer service_grants")
-        grant_refs = {
-            (item.get("service_type"), item.get("service_id"))
-            for item in grants
-            if isinstance(item, dict)
-        }
-        if api_consumer.get("tenant_id") != tenant_id or grant_refs != {("query", service_id)}:
-            raise SuiteError("created API consumer did not preserve the exact Query Service grant")
+        if api_consumer.get("service_grants"):
+            raise SuiteError("New API consumer already has service grants")
+        client.request("PUT", f"/api/v1/service/application-access/query/{service_id}/consumers/{api_consumer_id}", (204,))
+        service_access = _object(client.request(
+            "GET", f"/api/v1/service/application-access/query/{service_id}", (200,),
+        ).payload, "Query Service application access")
+        apps = _array(service_access.get("applications"), "service applications")
+        if api_consumer.get("tenant_id") != tenant_id or not any(
+            row.get("id") == str(api_consumer_id) and row.get("granted") is True for row in apps
+        ):
+            raise SuiteError("Query Service did not grant invocation to the new API consumer")
 
         credential_record = _object(
             admin_client.request(

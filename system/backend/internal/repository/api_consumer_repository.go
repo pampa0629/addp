@@ -1,11 +1,16 @@
 package repository
 
 import (
+	"context"
+	"errors"
 	"time"
 
+	commonapi "github.com/addp/common/api"
+	"github.com/addp/common/client"
 	commonrepo "github.com/addp/common/repository"
 	"github.com/addp/system/internal/models"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type APIConsumerRepository struct {
@@ -17,23 +22,7 @@ func NewAPIConsumerRepository(db *gorm.DB) *APIConsumerRepository {
 }
 
 func (r *APIConsumerRepository) Create(consumer *models.APIConsumer) error {
-	return r.db.Transaction(func(tx *gorm.DB) error {
-		grants := consumer.ServiceGrants
-		consumer.ServiceGrants = nil
-		if err := tx.Create(consumer).Error; err != nil {
-			return err
-		}
-		for index := range grants {
-			grants[index].APIConsumerID = consumer.ID
-		}
-		if len(grants) > 0 {
-			if err := tx.Create(&grants).Error; err != nil {
-				return err
-			}
-		}
-		consumer.ServiceGrants = grants
-		return nil
-	})
+	return r.db.Omit("ServiceGrants").Create(consumer).Error
 }
 
 func (r *APIConsumerRepository) FindByIDAndTenant(id, tenantID uint) (*models.APIConsumer, error) {
@@ -57,32 +46,14 @@ func (r *APIConsumerRepository) FindByTenantID(tenantID uint) ([]models.APIConsu
 	return consumers, err
 }
 
-func (r *APIConsumerRepository) Update(consumer *models.APIConsumer, grants []models.APIConsumerServiceGrant) error {
-	return r.db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&models.APIConsumer{}).
-			Where("id = ? AND tenant_id = ?", consumer.ID, consumer.TenantID).
-			Updates(map[string]any{
-				"name": consumer.Name, "description": consumer.Description,
-				"rate_limit_per_minute": consumer.RateLimitPerMinute,
-				"status":                consumer.Status, "updated_at": time.Now().UTC(),
-			}).Error; err != nil {
-			return err
-		}
-		if grants == nil {
-			return nil
-		}
-		if err := tx.Where("api_consumer_id = ?", consumer.ID).
-			Delete(&models.APIConsumerServiceGrant{}).Error; err != nil {
-			return err
-		}
-		for index := range grants {
-			grants[index].APIConsumerID = consumer.ID
-		}
-		if len(grants) > 0 {
-			return tx.Create(&grants).Error
-		}
-		return nil
-	})
+func (r *APIConsumerRepository) Update(consumer *models.APIConsumer) error {
+	return r.db.Model(&models.APIConsumer{}).
+		Where("id = ? AND tenant_id = ?", consumer.ID, consumer.TenantID).
+		Updates(map[string]any{
+			"name": consumer.Name, "description": consumer.Description,
+			"rate_limit_per_minute": consumer.RateLimitPerMinute,
+			"status":                consumer.Status, "updated_at": time.Now().UTC(),
+		}).Error
 }
 
 func (r *APIConsumerRepository) Delete(id, tenantID uint) error {
@@ -146,4 +117,35 @@ func (r *APIConsumerRepository) FindCredentialWithConsumer(
 		return nil, nil, commonrepo.WrapDBError(err)
 	}
 	return &credential, &consumer, nil
+}
+
+func (r *APIConsumerRepository) ServiceApplications(ctx context.Context, tenant uint, ref client.APIConsumerServiceReference) ([]client.ApplicationOption, error) {
+	rows := make([]client.ApplicationOption, 0)
+	err := r.db.WithContext(ctx).Table("system.api_consumers AS a").
+		Select("a.id,a.name,a.status='active' AS active,g.id IS NOT NULL AS granted").
+		Joins("LEFT JOIN system.api_consumer_service_grants AS g ON g.api_consumer_id=a.id AND g.service_type=? AND g.service_id=?", ref.ServiceType, ref.ServiceID).
+		Where("a.tenant_id=? AND (a.status='active' OR g.id IS NOT NULL)", tenant).
+		Order("a.name,a.id").Scan(&rows).Error
+	return rows, err
+}
+
+func (r *APIConsumerRepository) SetApplicationGrant(ctx context.Context, tenant uint, ref client.APIConsumerServiceReference, id uint, allow bool) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var consumer models.APIConsumer
+		q := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Where("id=? AND tenant_id=?", id, tenant)
+		if allow {
+			q = q.Where("status='active'")
+		}
+		if err := q.Take(&consumer).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return commonapi.ErrForbidden
+			}
+			return err
+		}
+		rule := models.APIConsumerServiceGrant{APIConsumerID: id, ServiceType: ref.ServiceType, ServiceID: ref.ServiceID}
+		if allow {
+			return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&rule).Error
+		}
+		return tx.Where(&rule).Delete(&models.APIConsumerServiceGrant{}).Error
+	})
 }

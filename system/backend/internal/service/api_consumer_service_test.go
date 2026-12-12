@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"testing"
 
+	"github.com/addp/common/client"
 	"github.com/addp/system/internal/models"
 	"github.com/addp/system/internal/repository"
 	"gorm.io/gorm"
@@ -23,7 +24,7 @@ func TestAPIConsumerServiceEnforcesTenantOwnershipAndExactGrant(t *testing.T) {
 		)`,
 		`CREATE TABLE system.api_consumer_service_grants (
 			id INTEGER PRIMARY KEY AUTOINCREMENT, api_consumer_id INTEGER NOT NULL,
-			service_type TEXT NOT NULL, service_id INTEGER NOT NULL, created_at DATETIME
+			service_type TEXT NOT NULL, service_id INTEGER NOT NULL, created_at DATETIME, UNIQUE(api_consumer_id,service_type,service_id)
 		)`,
 		`CREATE TABLE system.api_consumer_credentials (
 			id INTEGER PRIMARY KEY AUTOINCREMENT, api_consumer_id INTEGER NOT NULL,
@@ -38,13 +39,39 @@ func TestAPIConsumerServiceEnforcesTenantOwnershipAndExactGrant(t *testing.T) {
 		}
 	}
 	service := NewAPIConsumerService(repository.NewAPIConsumerRepository(db))
-	created, err := service.Create(&models.CreateAPIConsumerRequest{
-		Name: "warehouse-client",
-		ServiceGrants: []models.APIConsumerServiceReference{{
-			ServiceType: models.APIConsumerServiceTypeQuery, ServiceID: 71,
-		}},
-	}, 1, 11)
+	app, err := service.Create(&models.CreateAPIConsumerRequest{Name: "maps-only"}, 1, 11)
+	if err != nil || len(app.ServiceGrants) != 0 {
+		t.Fatalf("consumer without query grants: %v", err)
+	}
+
+	created, err := service.Create(&models.CreateAPIConsumerRequest{Name: "warehouse-client"}, 1, 11)
 	if err != nil {
+		t.Fatal(err)
+	}
+	query := client.APIConsumerServiceReference{ServiceType: "query", ServiceID: 71}
+	wms := client.APIConsumerServiceReference{ServiceType: "map", ServiceID: 71}
+	if err := service.SetApplicationGrant(t.Context(), 2, wms, created.ID, true); err == nil {
+		t.Fatal("cross-tenant grant")
+	}
+	for _, ref := range []client.APIConsumerServiceReference{query, wms, wms} {
+		if err := service.SetApplicationGrant(t.Context(), 1, ref, created.ID, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := service.Update(created.ID, 1, &models.UpdateAPIConsumerRequest{Name: "renamed", Status: "suspended"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.SetApplicationGrant(t.Context(), 1, wms, created.ID, true); err == nil {
+		t.Fatal("grant to suspended consumer")
+	}
+	rows, err := service.ServiceApplications(t.Context(), 1, wms)
+	if err != nil || len(rows) != 2 || !rows[1].Granted || rows[1].Active {
+		t.Fatalf("suspended app must remain revocable: %v %v", rows, err)
+	}
+	if err := service.SetApplicationGrant(t.Context(), 1, wms, created.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Update(created.ID, 1, &models.UpdateAPIConsumerRequest{Status: "active"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := service.Get(created.ID, 2); err == nil {
@@ -75,7 +102,7 @@ func TestAPIConsumerServiceEnforcesTenantOwnershipAndExactGrant(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !validation.Valid || validation.TenantID != 1 || validation.APIConsumerID != created.ID ||
-		len(validation.ServiceGrants) != 1 || validation.ServiceGrants[0].ServiceID != 71 {
+		len(validation.ServiceGrants) != 1 || validation.ServiceGrants[0].ServiceID != 71 || validation.ServiceGrants[0].ServiceType != "query" {
 		t.Fatalf("validation = %#v", validation)
 	}
 	waitForLastUsed()

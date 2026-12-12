@@ -1,5 +1,20 @@
 {
   "service": {
+    "access": {
+      "title": "应用调用权",
+      "consumer": "选择 API 消费方",
+      "grant": "授予调用权",
+      "empty": "暂无已授权应用",
+      "suspended": "已暂停",
+      "revoke": "撤销",
+      "confirm": "撤销 {name} 对此服务的调用权？",
+      "managers": "调用授权管理者",
+      "hint": "仅限本服务。成员还需具备管理应用调用权的权限，移除管理者会保留已授予的调用权。",
+      "member": "租户成员 ID",
+      "assign": "指定管理者",
+      "remove": "移除",
+      "failed": "无法读取或更改授权，请核对服务、成员和权限。"
+    },
     "map": {
       "delegation": "自动只读授权",
       "delegationReady": "已就绪",

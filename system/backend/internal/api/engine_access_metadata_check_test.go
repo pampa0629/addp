@@ -230,7 +230,11 @@ func TestMetadataCheckRouteContract(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := RegisterIAMMigratedBusinessRoutes(router.Group("/api/v1/system"), &IAMRuntime{Authentication: authenticate, UserAccessCredential: credential, BusinessCredential: businessCredential}, &EngineHandler{}, &APIConsumerHandler{}, &CleanupHandler{}); err != nil {
+				serviceCredential, err := middleware.NewIAMCredentialGuard(middleware.IAMTokenTypeServiceAccess)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := RegisterIAMMigratedBusinessRoutes(router.Group("/api/v1/system"), &IAMRuntime{Authentication: authenticate, UserAccessCredential: credential, BusinessCredential: businessCredential, ServiceCredential: serviceCredential}, &EngineHandler{}, &APIConsumerHandler{}, &CleanupHandler{}); err != nil {
 					t.Fatal(err)
 				}
 				adjacent := httptest.NewRecorder()
