@@ -8,6 +8,8 @@ export const listEngines = () => {
   return client.get('/develop/engines')
 }
 
+export const listMyCreateDirectories = () => client.get('/system/engine-access/my-create-directories')
+
 export const listSourceEngines = targetEngineId => client.get('/develop/source-engines', { params: { target_engine_id: targetEngineId } })
 
 /**

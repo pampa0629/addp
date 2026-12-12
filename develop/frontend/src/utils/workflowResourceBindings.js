@@ -1,4 +1,5 @@
 import { parseEngineCapabilities } from '../../../../common-frontend/basic/src/utils/engineCapabilities.mjs'
+import { buildLocator } from '../../../../common-frontend/basic/src/types/resourceLocator.js'
 
 export function getResourceBinding(parameter) {
   return parameter?.ui_config?.resource_binding || null
@@ -118,4 +119,26 @@ export function isResourceEngineSupported(parameter, engine) {
   if (operation === 'read') return store?.stream_read === true || store?.batch_read === true || store?.table_read_session === true || store?.record_read_session === true
   if (operation === 'write') return store?.stream_write === true || store?.batch_write === true || store?.table_write_session === true
   return false
+}
+
+export function createDirectoryChoices(response, now) {
+  if (!Array.isArray(response)) throw new TypeError('Invalid create directories')
+  return response.flatMap(entry => {
+    const { engine_id, engine_name, catalog_path, expires_at } = entry || {}
+    const segments = catalog_path?.segments
+    const expiry = Date.parse(expires_at)
+    if (catalog_path?.version !== 'catalog.path/v1' || catalog_path.engine_id !== engine_id ||
+      !Number.isSafeInteger(engine_id) || engine_id <= 0 || typeof engine_name !== 'string' || !engine_name ||
+      !Array.isArray(segments) || segments.length < 2 || segments[0]?.term !== 'root' ||
+      !Number.isFinite(expiry) || expiry <= now) return []
+    const directories = segments.slice(1)
+    if (!directories.every(segment => segment?.term === 'directory' && segment.kind === 'directory' &&
+      typeof segment.name === 'string' && segment.name && !['.', '..'].includes(segment.name) &&
+      !segment.name.includes('/') && !segment.name.includes('\\') && !segment.name.includes('\0'))) return []
+    const path = directories.map(segment => segment.name)
+    return [{
+      locator: buildLocator({ engineId: engine_id, type: 'directory', path }),
+      label: engine_name + ' / ' + path.join('/')
+    }]
+  })
 }

@@ -3,6 +3,7 @@ package models
 import (
 	"database/sql/driver"
 	"encoding/json"
+	"time"
 
 	commonExecution "github.com/addp/common/execution"
 	commonModels "github.com/addp/common/models"
@@ -90,10 +91,23 @@ type ListExecutionsRequest struct {
 // ExecutionWithDevTask 执行记录和开发任务关联
 type ExecutionWithDevTask struct {
 	*commonExecution.Observation
-	ExecutionConfig commonModels.JSONMap `json:"execution_config,omitempty"`
-	DevTask         *DevTask             `json:"dev_task,omitempty"`
-	Outputs         commonModels.JSONMap `json:"outputs,omitempty"`
-	WorkflowProcess *WorkflowProcess     `json:"workflow_process,omitempty"`
+	ExecutionConfig     commonModels.JSONMap `json:"execution_config,omitempty"`
+	DevTask             *DevTask             `json:"dev_task,omitempty"`
+	Outputs             commonModels.JSONMap `json:"outputs,omitempty"`
+	WorkflowProcess     *WorkflowProcess     `json:"workflow_process,omitempty"`
+	FileApprovalPending *FileApprovalPending `json:"file_approval_pending,omitempty"`
+}
+
+// FileApprovalPending is the original actor's view of a current pending observation.
+type FileApprovalPending struct {
+	ApprovedCount    int                         `json:"approved_count"`
+	PendingTargets   []FileApprovalPendingTarget `json:"pending_targets"`
+	ApprovalDeadline time.Time                   `json:"approval_deadline"`
+}
+
+type FileApprovalPendingTarget struct {
+	TargetIndex int    `json:"target_index"`
+	NodeID      string `json:"node_id"`
 }
 
 // WorkflowProcess separates frozen data references from observed node status.
