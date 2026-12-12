@@ -135,7 +135,7 @@ Manager 按同一计划执行并施加 Security；读取历史结果须复核生
 
 ### 5.2.4 Develop GeoPackage 工作流的精确读写
 
-同一受控执行支持 NFS GeoPackage 与自包含 NFS TIFF 混合读取。手工根 DAG 也可以一份或两份不同的自包含 NFS TIFF 为全部外部来源，经独立批准精确新建一个 NFS GeoPackage。System 对每个完整 DataItem 独立核验原 read Grant，按节点与规范路径封存全部源。TIFF 要求可信的 `media/tiff/single` 及唯一主 `image` 引用。纯 TIFF 路径仅适用于上述新建 GeoPackage 的 DAG。双源时，每份 TIFF 绑定独立读取节点及真实 DataItem，整组通过当前核验后才能开始读取；成果初始读取期限按所有实际源中的最早有效截止计算。其他普通栅格流程沿原准入。根手动执行可按原独立批准新建精确 GeoPackage 或 COG 目标。两类成果共享原 Prepare、Release、Provider 无覆盖提交、结果扫描和初始使用权。子执行保持只读。
+同一受控执行支持 NFS GeoPackage 与自包含 NFS TIFF 混合读取。手工根 DAG 也可以一份或两份不同的自包含 NFS TIFF 为全部外部来源，逐目标核准后精确新建一个 NFS GeoPackage 或一至多个全为 COG 的 NFS 文件（目标格式 `tiff`）。System 对每个完整 DataItem 独立核验原 read Grant，按节点与规范路径封存全部源。TIFF 要求可信的 `media/tiff/single` 及唯一主 `image` 引用。纯 TIFF 不允许无输出、多个 GeoPackage 或 GeoPackage 与 COG 混合输出。双源时，每份 TIFF 绑定独立读取节点及真实 DataItem，整组通过当前核验后才能开始读取；成果初始读取期限按所有实际源中的最早有效截止计算。其他普通栅格流程沿原准入。根手动执行可按逐目标授权新建精确 GeoPackage 或 COG 目标。两类成果共享原 Prepare、Release、Provider 无覆盖提交、结果扫描和初始使用权。子执行保持只读。
 
 #### 用户与编排身份
 
@@ -151,7 +151,7 @@ Manager 按同一计划执行并施加 Security；读取历史结果须复核生
 | 来源 | 封存范围与操作 |
 | --- | --- |
 | NFS GeoPackage | `format=geopackage/layout=single/data_type=container`，同一 NFS 引擎的精确 file 叶子，唯一必需主 `container` ref 与 Grant 目标完全一致。仅原 NFS 来源的手工根执行可申请精确新建。 |
-| 自包含 NFS TIFF | `format=tiff/layout=single/data_type=media`，唯一必需主 `image` ref 指向精确 file 叶子。可与已识别 GeoPackage 同读，也可单独作为上述精确新建 GeoPackage 的外部来源，每次最多两份。 |
+| 自包含 NFS TIFF | `format=tiff/layout=single/data_type=media`，唯一必需主 `image` ref 指向精确 file 叶子。可与已识别 GeoPackage 同读，也可单独作为上述精确新建 GeoPackage 或全 COG 的外部来源，每次最多两份。 |
 | MinIO GeoJSON | `format=geojson/layout=single/data_type=table`，唯一必需主 `data` ref 与 object DataItem 完全一致。可与已识别 GeoPackage 组合为只读 DAG。 |
 
 basic 已确认的 GeoPackage 单项身份独立于 deep 完整性观察。实际读取核源稳定性、事务文件与格式安全，失败只影响本次消费；发布前须提交、关闭写入器，再无覆盖交付，不修复事务文件。[GeoPackage 单文件完整性观察](addp元数据扫描机制规范.md#geopackage-单文件完整性观察) · [Develop 受控输入与执行](workflow/Develop资源与执行.md#受控文件输入与执行私有意图)。
@@ -171,17 +171,27 @@ basic 已确认的 GeoPackage 单项身份独立于 deep 完整性观察。实�
 
 几何差集的限定场景为同一非默认 Tenant 普通 User、原十一项功能权限、五份 basic 已识别的 NFS 源及 `outputs/difference.gpkg` 一次新建。四条负例各保留两次 load 和一次 difference，核验算子自身拒绝。实际读取依赖 SQLite 事务文件、引用越界／链接或无法取得一致字节时拒绝本次 I/O，原 Grant 保留。
 
-#### 单次保存批准
+#### 逐目标新建授权与单次保存批准
 
-**谁能批准。** 批准人是同 Tenant 的当前 User，与原发起人不同，具有当前同版目标引擎的管理范围和不可委托的 `system.develop_file_create_approval.create`。System 从已绑定的未领取 EA／Scope 取得 Tenant、原发起人、Engine 版本、唯一目标叶子、create、execution 与预期 attempt；批准不得超过 EA 的绝对期限。同名冲突、改名、相邻路径或迟到 attempt 均不得借用；目录 `outputs` 仅参与定位。
+**目录新建。** 按 §5.5.5 的 System 直接授权资格办理。沿用节点 Grant，`action=create` 仅限同租户有效普通个人账号、Meta 已登记的 NFS 普通非根目录、`recursive=false` 和 `expiry_mode=at_time`，须明确未来截止。排除部门、项目组、整引擎、后代、whole 和内部节点。仅能在原目录下新建直属文件，不授予列举、元数据查看、读取、覆盖、修改、删除或建目录权限。PG 和 MySQL 同时约束授权形态，签发和撤销沿用原管理资格、幂等、审计和历史。
+
+**本人候选。** `GET /api/v1/system/engine-access/my-create-directories` 使用当前租户普通 User 与 `develop.data_write.execute`，不接受代查参数。返回 JSON 数组，每项仅含 `engine_id`、`engine_name`、完整类型化 `catalog_path` 和 UTC `expires_at`。仅投影本人仍有效且经 Meta 确认的获权目录，无候选返回 `[]`。不要求读取 Grant，不列同级路径、目录内容或连接。响应禁止缓存，候选不作授权凭据。
+
+**逐目标凭据。** 对已封存的手工根执行，System 按冻结顺序核对每个目标的引擎版本和完整类型化父路径。有效 `create` 命中时按该 Grant 为该次执行及目标登记唯一凭据，未命中且允许人工批准时等候原独立单次批准。两种来源可在一次多目标执行中混用。禁止、事实未知或安全条件不满足时不得放行或改走人工批准。沿用 `approval_id` 表示逐目标 UUID，绑定原 EA、execution、attempt、Scope 摘要和从零起算的 `target_index`。System 记录来源 `create_grant` 及原 Grant 的 `request_id`，或 `manual` 及原批准人事实。Grant 编号不得充当凭据，原凭据不可替换、续期或跨目标复用。
+
+**待批观察。** 仅 `ready` 按冻结顺序返回完整的 `approval_ids`。机器准入观察在 `awaiting_approval` 时返回 `approved_count`、升序且无重复的 `pending_target_indices` 和 UTC 绝对截止 `approval_deadline`，已准数加待批数等于目标数。截止取 EA 和已绑定各凭据期限的最早值，观察有效期 `expires_at` 不作批准截止。Develop 仅向原发起人展示本人执行的进度、待批目标和截止，不公开内部凭据或其他主体事实。
+
+**当前核验。** 领取前须全部源和目标同时获准。实际读取及 Prepare、Release 仍按原阶段核验源、主体、权限、版本和所用目标凭据。目录来源重核原 Grant、目录事实及直属关系，人工来源重核原批准资格。撤销或到期不切换来源。两者都受相同的安全策略、逐文件无覆盖提交、正式扫描、初始授权、血缘及审计约束。仅新建权不产生读取权。成果初始 Grant 独立按全部源计算期限，已有及后来依法授予的目录、祖先或整引擎 `metadata_read`／`read` 仍按原规则覆盖新增成果，包括发起人本人的独立来源。初始 Grant 到期不撤销其他来源。
+
+**谁能单次批准。** 批准人是同 Tenant 的当前 User，与原发起人不同，具有当前同版目标引擎的管理范围和不可委托的 `system.develop_file_create_approval.create`。System 从已绑定的未领取 EA／Scope 取得 Tenant、原发起人、Engine 版本、唯一目标叶子、create、execution 与预期 attempt；批准不得超过 EA 的绝对期限。同名冲突、改名、相邻路径或迟到 attempt 均不得借用；目录 `outputs` 仅参与定位。
 
 | System 操作 | 检查与结果 |
 | --- | --- |
 | `GET /api/v1/system/execution-authorizations/develop-file-workflows/{execution_id}/create-approval-context?target_index=N` | 指定从零起算的冻结目标序号，不附正文；响应回显序号。以批准人资格读取原 EA 编号、执行／租户／发起人、attempt、Scope 摘要、精确目标／版本／模式、EA 期限、观察时刻及可缺的原批准。未知及跨租户均不披露。无配置、源清单、连接、lease 或 Provider 状态；不创建业务审计、批准、Grant 或运行体。approved 仅表示该原批准尚未到期。 |
 | `POST /api/v1/system/execution-authorizations/{id}/develop-geopackage-create-approvals` | 请求只含冻结目标序号 `target_index`、预期 Scope 摘要和明确到期时间。重查批准人、可信目标及未领取绑定，同一事务登记该 EA 及目标序号的唯一批准和审计。重复请求不替换、续期或重开批准；此 Permission 不自动分配角色，批准不发连接、不激活领取。 |
-| 监督器领取观察 | 保存执行返回 `awaiting_approval`、带原批准编号的 `ready` 或 `rejected`。观察不消费批准、不读源、不做目标 I/O。实际源读取仍核原发起人权限与源规则、批准人原 Membership／授权版本、批准资格与管理范围；撤销 EA 或取消执行阻断。纯只读执行不读批准记录。 |
+| 监督器领取观察 | 保存执行返回 `awaiting_approval`、带原批准编号的 `ready` 或 `rejected`。观察可幂等登记目录来源凭据，不消费批准、不读源、不做目标 I/O。实际源读取仍核原发起人权限与源规则、对应目标凭据（人工时含批准人原 Membership／授权版本、批准资格与管理范围）；撤销 EA 或取消执行阻断。纯只读执行不读批准记录。 |
 
-**暂存与放行。** `POST /api/v1/system/execution-authorizations/{id}/develop-geopackage-publications` 仅限同 Tenant 的 `addp-develop` 及 `system.execution_authorization.execute`。两个阶段均提交原 execution／attempt、当前 lease、Scope 摘要、目标序号、该文件的批准与 operation；System 反查可信登记，复核 running、业务截止、源规则和当前批准资格。
+**暂存与放行。** `POST /api/v1/system/execution-authorizations/{id}/develop-geopackage-publications` 仅限同 Tenant 的 `addp-develop` 及 `system.execution_authorization.execute`。两个阶段均提交原 execution／attempt、当前 lease、Scope 摘要、目标序号、该文件的批准与 operation；System 反查可信登记，复核 running、业务截止、源规则和当前目标凭据。
 
 - `prepare` 前，Develop 在现有私有执行行按当前 lease 首次记录 operation、批准、精确目标与 Runtime 产物大小／摘要。System 原子登记这些绑定、请求摘要及 lease 摘要，仅向 Develop 返回本次私有暂存所需的同版 NFS 连接和窗口。此时批准尚未消费，不可写正式叶子。Owner 投影只给出原操作绑定与已确认准备回执的摘要；暂存位置、连接和原生句柄留在私有记录。
 - `release` 须匹配同一登记、成果请求摘要和可信 Provider 准备回执。System 在事务内一次性将批准消费到该 operation，只返回实时放行回执。批准、领取观察、放行分别留痕；两个阶段各限一次，竞争或响应未知只核清原操作。无确认的 Prepare 不当作已准备。
@@ -407,7 +417,7 @@ PG 的 `query-read-set` 门禁验证管理员维护的索引存在时普通来�
 - “当前授权”合并账号的个人与当前组织来源；“全部记录”含有效、已撤销和已到期记录，撤销优先分类。历史账号条件仅匹配直接接收方。表／路径、接收方类型及身份先取交集，再计数分页；文字与精确资源筛选互斥，条件变化隔离旧响应，仅展示有权查看的名称。
 - 节点记录投影路径、递归、动作及期限，数据项可说明覆盖来源。无有效来源不生成拒绝记录；查询只读、不可缓存，`rule_covered` 仅表示规则覆盖。收权见[撤销规则](#553-责任变化与访问规则生命周期)。
 
-**持续节点范围。** 整引擎须显式授予递归根，旧非递归根不得升级。直属及递归节点均覆盖各自范围内后续识别的合法项；whole 容器按精确项。节点记录绑定同 Tenant、Engine、完整类型化路径及 `recursive`，逐段比对 kind、term、name；node ID 只作定位，相邻同名前缀及跨 bucket、引擎、租户不命中。
+**持续节点范围。** 目录新建仅适用[逐目标新建授权](#逐目标新建授权与单次保存批准)。以下读取范围仅适用 `metadata_read` 和 `read`。 整引擎须显式授予递归根，旧非递归根不得升级。直属及递归节点均覆盖各自范围内后续识别的合法项；whole 容器按精确项。节点记录绑定同 Tenant、Engine、完整类型化路径及 `recursive`，逐段比对 kind、term、name；node ID 只作定位，相邻同名前缀及跨 bucket、引擎、租户不命中。
 
 分引擎、按真实消费验收精确项、获权空节点、未来项、撤根保留独立项与到期。预览、查询和下载在读前核规则，任一实际依赖无权须拒绝，清理独立留证。
 

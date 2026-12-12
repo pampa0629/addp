@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"path"
 	"sort"
 	"strconv"
 	"strings"
@@ -144,7 +143,7 @@ func (e *DevExecutor) buildWorkflowExecutionAuthorizationPlan(
 	allEffects := make(map[string]struct{})
 	var fileSources []commonExecution.DevelopFileSourceIntent
 	var rasterSources []map[string]interface{}
-	var geoPackageSave map[string]interface{}
+	var fileSaves []map[string]interface{}
 	resourceOperators := 0
 	fileEffectsAllowed := true
 	for index, task := range tasks {
@@ -172,9 +171,8 @@ func (e *DevExecutor) buildWorkflowExecutionAuthorizationPlan(
 		if operator.EngineType == "geopython_workflow" && operator.ID == "raster_load" {
 			rasterSources = append(rasterSources, task)
 		}
-		if operator.EngineType == "geopython_workflow" && operator.ID == "save" &&
-			strings.EqualFold(path.Ext(stringParam(params, "target_name")), ".gpkg") {
-			geoPackageSave = task
+		if operator.EngineType == "geopython_workflow" && (operator.ID == "save" || operator.ID == "raster_save") {
+			fileSaves = append(fileSaves, task)
 		}
 		adapter, hasAdapter := workflowOperatorAdapterSpecFor(operator.EngineType, operator.ID)
 		if !hasAdapter {
@@ -236,29 +234,31 @@ func (e *DevExecutor) buildWorkflowExecutionAuthorizationPlan(
 	if len(allEffects) == 0 {
 		return nil, fmt.Errorf("工作流未声明任何执行效果")
 	}
-	tiffSave := false
-	if len(fileSources) == 0 && len(rasterSources) >= 1 && len(rasterSources) <= 2 &&
-		geoPackageSave != nil && resourceOperators == len(rasterSources)+1 {
+	if len(fileSources) == 0 && len(rasterSources) != 0 && len(fileSaves) != 0 {
 		var err error
-		tiffSave, err = e.isPrivateTIFFSave(ctx, tenantID, rasterSources, geoPackageSave)
+		fileSources, err = e.privateTIFFSaveSources(ctx, tenantID, rasterSources, fileSaves, resourceOperators)
 		if err != nil {
 			return nil, err
 		}
-	}
-	if len(fileSources) != 0 || tiffSave {
-		if !fileEffectsAllowed {
-			return nil, &ExecutionParametersError{Cause: errFileWorkflowInputs}
-		}
-		if _, readOnly := allEffects["read"]; !readOnly {
-			return nil, &ExecutionParametersError{Cause: errFileWorkflowInputs}
-		}
+	} else if len(fileSources) != 0 {
 		for _, task := range rasterSources {
 			params, _ := task["params"].(map[string]interface{})
 			source, err := e.privateTIFFSource(ctx, tenantID, stringParam(task, "id"), stringParam(params, "locator"))
 			if err != nil {
 				return nil, err
 			}
+			if source == nil {
+				return nil, &ExecutionParametersError{Cause: errFileWorkflowInputs}
+			}
 			fileSources = append(fileSources, *source)
+		}
+	}
+	if len(fileSources) != 0 {
+		if !fileEffectsAllowed {
+			return nil, &ExecutionParametersError{Cause: errFileWorkflowInputs}
+		}
+		if _, hasRead := allEffects["read"]; !hasRead {
+			return nil, &ExecutionParametersError{Cause: errFileWorkflowInputs}
 		}
 		return &workflowExecutionAuthorizationPlan{fileSources: fileSources}, nil
 	}

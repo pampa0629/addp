@@ -7,6 +7,7 @@ import argparse
 import importlib.util
 import os
 import re
+import runpy
 import subprocess
 import sys
 from fnmatch import fnmatchcase
@@ -446,7 +447,12 @@ def select_runtime_jobs(repository: Path, environment: dict[str, str]) -> None:
     base = (environment.get("ADDP_CI_SCHEDULE_BASE") if environment["ADDP_CI_EVENT"] == "schedule"
             else ci_change_base(repository, environment))
     files = changed_files_between(repository, base, environment["ADDP_CI_HEAD"]) if base else []
-    shared = ("Makefile", ".github/workflows/platform-ci.yml", ".github/actions/ci-gate-summary/*",
+    platform = ".github/workflows/platform-ci.yml"
+    unchanged = set()
+    if platform in files:
+        selector = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
+        unchanged = selector["unchanged_platform_jobs"](repository, base, environment["ADDP_CI_HEAD"])
+    shared = ("Makefile", platform, ".github/actions/ci-gate-summary/*",
               "scripts/test/changed-gate.py", "scripts/test/module-gate.py")
     python_setup = (".github/actions/prepare-python-gate/*", "scripts/ci/check-python-ci-registration.py")
     extra_inputs = {
@@ -492,6 +498,10 @@ def select_runtime_jobs(repository: Path, environment: dict[str, str]) -> None:
             patterns = (*shared, *inputs)
             matches = [path for path in files if any(fnmatchcase(path, pattern) for pattern in patterns)
                        or (runtime == "geopython-workflow" and geopython_fixture_input(path))]
+            # SuperMap checks the text of every workflow, even unrelated jobs.
+            job = "jupyter-runtime-tests" if runtime == "jupyter" else f"{runtime}-tests"
+            if runtime != "supermap-workflow" and job in unchanged:
+                matches.remove(platform)
             if make_changes and not make_targets_read_changes(repository, targets, make_changes):
                 matches = [path for path in matches if path != "Makefile"]
             selected = bool(matches) or not base

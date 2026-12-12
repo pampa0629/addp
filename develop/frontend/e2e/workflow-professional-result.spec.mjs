@@ -26,6 +26,28 @@ async function fixture(page, locale = 'zh-cn', resultHandler, executionHandler =
   })
 }
 
+test('file approval details clear when the execution can start', async ({ page }) => {
+  let awaiting = true
+  const deadline = new Date(Date.now() + 1000 * 60 * 10).toISOString()
+  await fixture(page, 'zh-cn', () => { throw new Error('approval wait must not read result rows') }, (route, id) =>
+    json(route, awaiting ? {
+      ...history(id), status: 'pending', progress: 0, metadata: {},
+      file_approval_pending: {
+        approved_count: 1, approval_deadline: deadline,
+        pending_targets: [{ target_index: 1, node_id: 'save-accumulation' }]
+      }
+    } : { ...history(id), status: 'running', metadata: {} }))
+  await page.goto('/executions/' + ID)
+  const pending = page.locator('.file-approval-pending')
+  await expect(pending).toContainText('等待文件新建批准')
+  await expect(pending).toContainText('已获准 1 项')
+  await expect(pending).toContainText('目标 2 · save-accumulation')
+  await expect(pending).not.toContainText('目标 1')
+  awaiting = false
+  await page.getByRole('button', { name: '刷新', exact: true }).click()
+  await expect(pending).toHaveCount(0)
+})
+
 test('workflow processing restores its tab and separates frozen references from node observations', async ({ page }) => {
   const queryId = '22222222-2222-4222-8222-222222222222'
   const deniedId = '33333333-3333-4333-8333-333333333333'

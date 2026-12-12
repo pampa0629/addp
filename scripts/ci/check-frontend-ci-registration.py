@@ -69,6 +69,30 @@ def frontend_matrix_entries(repository: Path) -> list[dict]:
     return entries
 
 
+def reused_frontends(repository: Path, environment: dict[str, str], selected: list[dict], selector: dict) -> dict[str, str]:
+    if not selected or environment.get("ADDP_CI_EVENT") != "push":
+        return {}
+    candidates = {f"{e['name']} frontend (test, build)": e for e in selected
+                  if e["module"] in {"asset", "catalog", "graph", "meta", "service"} and not e.get("playwright")
+                  and (repository / e["module"] / "frontend/package-lock.json").is_file()}
+    gates = {title: (f"{e['name']} frontend", f"Run {e['name']} frontend gate") for title, e in candidates.items()}
+    if not candidates or not (repository / ".node-version").is_file():
+        return {}
+    node = (repository / ".node-version").read_text().strip()
+    reused = {}
+    for job, record, logs, url in selector["same_tree_pr_jobs"](
+            repository, environment, "platform-ci.yml", "frontend-deterministic", gates):
+        entry = candidates[job["name"]]
+        if (job.get("labels") == ["ubuntu-24.04"] and record.get("gate_outcome") == "success"
+                and any(step.get("name") == f"Prepare {entry['name']} frontend environment" and step.get("conclusion") == "success"
+                        for step in job["steps"])
+                and re.findall(r"(?m)^\S+Z node: v(\d+)\.\d+\.\d+\r?$", logs) == [node]
+                and re.search(r"(?m)^\S+Z ##\[group\]Run npm ci\r?$", logs)
+                and re.search(rf"(?m)^\S+Z ##\[group\]Run make {entry['target']}\r?$", logs)):
+            reused[entry["module"]] = url
+    return reused
+
+
 def select_frontend_matrix(repository: Path, environment: dict[str, str]) -> None:
     output = environment.get("GITHUB_OUTPUT")
     if not output:
@@ -86,11 +110,17 @@ def select_frontend_matrix(repository: Path, environment: dict[str, str]) -> Non
             selected.append(entry)
         else:
             skipped.append(module)
+    reused = reused_frontends(repository, environment, selected, selector)
+    for module, url in reused.items():
+        print(f"{module} frontend reused successful same-tree PR job {url}", flush=True)
+    selected = [entry for entry in selected if entry["module"] not in reused]
     if summary := environment.get("GITHUB_STEP_SUMMARY"):
         with Path(summary).open("a", encoding="utf-8") as handle:
             handle.write("## Frontend matrix selection\n\n")
             handle.write(f"- Selected: {', '.join(entry['module'] for entry in selected) or 'none'}\n")
             handle.write(f"- Skipped by path selection: {', '.join(skipped) or 'none'}\n")
+            for module, url in reused.items():
+                handle.write(f"- Reused same-tree PR job: [{module}]({url})\n")
     matrix = json.dumps({"include": selected}, separators=(",", ":"))
     with Path(output).open("a", encoding="utf-8") as handle:
         handle.write(f"matrix={matrix}\nselected={'true' if selected else 'false'}\n")

@@ -109,6 +109,7 @@ export {
   getResourceTreeAncestors,
   getResourceTreeNode,
   listResourceTreeEngines,
+  listSourceEngines,
   refreshResourceTreeNode,
   searchResourceTree
 } from './api/resourceTree'

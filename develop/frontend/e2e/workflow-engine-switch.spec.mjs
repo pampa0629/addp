@@ -499,6 +499,44 @@ test('target picker intersects runtime connector range and instance write capabi
   }
 })
 
+test('selects a create-only NFS directory without browsing its contents', async ({ page }) => {
+  const requests = []
+  page.on('request', request => requests.push(new URL(request.url()).pathname))
+  await installMockBackend(page, {
+    includeResourcePicker: true,
+    resourceEngines: [],
+    validationErrors: [{ code: 'REQUIRED_PARAMETER', path: 'tasks[0].params.target_parent_locator', message: 'target_parent_locator' }],
+    resourcePickerConfig: {
+      engine_families: ['file'], engine_types: ['nfs'], storage_operation: 'write',
+      selectable_parent_node_types: ['directory'], create_directory_params: {},
+      resource_binding: { mode: 'target', parent_locator_param: 'target_parent_locator', name_param: 'target_name' }
+    }
+  })
+  await page.route('**/api/v1/system/engine-access/my-create-directories', route => fulfillJSON(route, [{
+    engine_id: 31,
+    engine_name: 'NFS fixture',
+    catalog_path: { version: 'catalog.path/v1', engine_id: 31, segments: [
+      { term: 'root', kind: 'root', name: '' },
+      { term: 'directory', kind: 'directory', name: 'create-only-output' }
+    ] },
+    expires_at: new Date(Date.now() + 600_000).toISOString()
+  }]))
+  await openSavedWorkflow(page)
+  await primaryExecuteButton(page).click()
+  const validation = page.locator('.header-validation')
+  await expect(validation).toContainText('target_parent_locator')
+  await validation.getByRole('button').click()
+  await page.locator('.validation-item').filter({ hasText: 'target_parent_locator' }).click()
+  const resourceCard = page.locator('.resource-selection-card')
+  await resourceCard.getByRole('button').click()
+  const dialog = page.locator('.workflow-resource-picker-dialog:visible')
+  await dialog.locator('.create-directory-picker .el-select__wrapper').click()
+  await page.getByRole('option', { name: 'NFS fixture / create-only-output' }).click()
+  await dialog.getByRole('button', { name: '确定', exact: true }).click()
+  await expect(resourceCard).toContainText('create-only-output')
+  expect(requests.filter(path => path.startsWith('/api/v1/meta/resource-tree/31'))).toEqual([])
+})
+
 test('restoring a saved locator cannot select an engine excluded by runtime access', async ({ page }) => {
   const validationError = {
     code: 'REQUIRED_PARAMETER', path: 'tasks[0].params.source_locator', message: 'Source locator is required'

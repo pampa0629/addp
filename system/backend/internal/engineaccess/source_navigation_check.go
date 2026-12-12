@@ -67,7 +67,11 @@ type navigationSubject struct {
 type navigationSubjectResolver func(*Repository) (navigationSubject, error)
 
 func (s *Service) checkNavigation(ctx context.Context, credential string, q shared.SourceNavigationCheckRequest, nodesOnly bool, qualify func(shared.AuthContext) error) (*shared.SourceMetadataCheck, error) {
-	return s.observeNavigation(ctx, q, nodesOnly, func(tx *Repository) (navigationSubject, error) {
+	return s.observeNavigation(ctx, q, nodesOnly, currentNavigationSubject(ctx, credential, qualify))
+}
+
+func currentNavigationSubject(ctx context.Context, credential string, qualify func(shared.AuthContext) error) navigationSubjectResolver {
+	return func(tx *Repository) (navigationSubject, error) {
 		auth, err := iam.NewAuthContextService(tx.identity())
 		if err != nil {
 			return navigationSubject{}, err
@@ -90,7 +94,7 @@ func (s *Service) checkNavigation(ctx context.Context, credential string, q shar
 			}
 		}
 		return navigationSubject{tenant: ids[0], source: userProvenance{PrincipalID: ids[1], MembershipID: ids[2], AuthorizationVersion: ids[3]}, expiresAt: current.Token.ExpiresAt}, nil
-	})
+	}
 }
 
 // CheckNotebookNavigation observes only the original user already verified by IAM.

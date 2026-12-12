@@ -156,7 +156,8 @@ type TestConnectionRequest struct {
 // @Failure 409 {object} map[string]interface{} "授权状态冲突或 trino_source_binding_stale | Authorization conflict or trino_source_binding_stale"
 // @Failure 422 {object} map[string]interface{} "所选数据项为空或无法生成可执行模板 | The selected data item is empty or has no executable template"
 // @Failure 500 {object} map[string]interface{}
-// @Failure 503 {object} map[string]interface{} "授权服务不可用 | Authorization service unavailable"
+// @Failure 502 {object} models.ErrorResponse "来源连接或读取失败 | Source connection or read failed"
+// @Failure 503 {object} map[string]interface{} "授权服务或 Trino Worker 不可用 | Authorization service or Trino workers unavailable"
 // @Failure 504 {object} map[string]interface{} "查询运行时准备超时 | Query runtime preparation timed out"
 // @x-addp-auth-mode "permission"
 // @x-addp-required-permissions ["develop.task.execute","develop.data_read.execute"]
@@ -341,13 +342,35 @@ func (h *QueryHandler) writeConnectionTestError(c *gin.Context, err error) {
 	})
 }
 
+func writeTrinoQueryError(c *gin.Context, err error) bool {
+	var status int
+	var code, key string
+	switch {
+	case errors.Is(err, trino.ErrNoAvailableWorker):
+		status, code, key = http.StatusServiceUnavailable, "trino_no_available_worker", developi18n.MsgTrinoNoAvailableWorker
+	case errors.Is(err, trino.ErrSourceTableUnavailable):
+		status, code, key = http.StatusBadRequest, string(plugin.QueryErrorCodeTableNotFound), developi18n.MsgSampleQueryTableUnavailable
+	case errors.Is(err, trino.SourceReadDenied):
+		status, code, key = http.StatusBadGateway, string(trino.SourceReadDenied), developi18n.MsgTrinoSourceReadDenied
+	case errors.Is(err, trino.SourceConnectionFailed):
+		status, code, key = http.StatusBadGateway, string(trino.SourceConnectionFailed), developi18n.MsgTrinoSourceConnectionFailed
+	case errors.Is(err, trino.SourceRelationUnsupported):
+		status, code, key = http.StatusUnprocessableEntity, string(trino.SourceRelationUnsupported), developi18n.MsgTrinoSourceRelationUnsupported
+	case errors.Is(err, trino.TypeMismatch):
+		status, code, key = http.StatusUnprocessableEntity, string(trino.TypeMismatch), developi18n.MsgTrinoTypeMismatch
+	default:
+		return false
+	}
+	c.JSON(status, models.ErrorResponse{Error: commoni18n.T(c, key), ErrorCode: code})
+	return true
+}
+
 func (h *QueryHandler) writeSQLExecutionError(c *gin.Context, err error) {
 	if errors.Is(err, commonClient.ErrTrinoSourceBindingStale) {
 		c.JSON(http.StatusConflict, gin.H{"error": commoni18n.T(c, developi18n.MsgTrinoSourceBindingStale), "error_code": commonClient.TrinoSourceBindingStaleCode})
 		return
 	}
-	if errors.Is(err, trino.ErrSourceTableUnavailable) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": commoni18n.T(c, developi18n.MsgSampleQueryTableUnavailable), "error_code": plugin.QueryErrorCodeTableNotFound})
+	if writeTrinoQueryError(c, err) {
 		return
 	}
 	switch plugin.QueryErrorCodeOf(err) {

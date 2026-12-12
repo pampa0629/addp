@@ -1,6 +1,16 @@
 {
   "manager": {
     "netcdfGlobe": {
+      "profile": "Depth profile",
+      "profileValue": "Shear velocity perturbation (%)",
+      "profileFailed": "Incomplete depth profile",
+      "profileRetry": "Retry",
+      "fullscreen": "Fullscreen",
+      "exitFullscreen": "Exit fullscreen",
+      "fullscreenFailed": "Unable to toggle fullscreen. Check your browser permissions.",
+      "depthSlider": "Depth layer",
+      "play": "Play",
+      "pause": "Pause",
       "region": {
         "open": "Surface region",
         "leave": "Back to coordinate sections",
