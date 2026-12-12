@@ -1,6 +1,12 @@
 {
   "manager": {
     "netcdfGlobe": {
+      "fullscreen": "Fullscreen",
+      "exitFullscreen": "Exit fullscreen",
+      "fullscreenFailed": "Unable to toggle fullscreen. Check your browser permissions.",
+      "depthSlider": "Depth layer",
+      "play": "Play",
+      "pause": "Pause",
       "region": {
         "open": "Surface region",
         "leave": "Back to coordinate sections",
