@@ -9,6 +9,8 @@ Source Engine ID 从 System 获取短期连接信息。当前可挂载 PostgreSQ
 
 Manager 和 Develop 通过 `POST /api/v1/iceberg/pages` 读取固定快照，每页最多 2,000 行。请求包含执行引用、偏移量和页大小。运行时向 System 兑换该表的临时凭据，在独立数据库连接上读取。DuckDB 1.4.5 至少需要两个线程才能正确覆盖同时包含等值删除和位置删除的快照。
 
+运行时先从该页固定的元数据文件核对表 UUID 和当前快照 ID，再用同一文件执行 `iceberg_scan`。同一快照上可以有多次字段演进。显式传 `snapshot_from_id` 会选择写入快照时的旧结构，无法反映之后仅修改结构的提交。每个结果列按精确列名与标准类型绑定该文件当前结构中的原生字段 ID 和可空性，交由 Manager 核验保护投影。身份或结构无法核实时不交付该页。
+
 ## 扩展生命周期
 
 固定依赖 `httpfs`、`postgres_scanner`、`mysql_scanner`、`spatial`、`avro` 和 `iceberg`。开发环境由

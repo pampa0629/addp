@@ -45,6 +45,17 @@ func TestPolarisMetaScan(t *testing.T) {
 		}
 		native := commonJSON.Section(item.Attributes, "type_info.table.native")
 		uuid := commonJSON.String(item.Attributes, "type_info.table.native", "table_uuid")
+		if depth == "deep" {
+			fields := commonJSON.InterfaceSlice(commonJSON.Section(item.Attributes, "type_info.table")["fields"])
+			if len(fields) != 1 {
+				t.Fatalf("expected one persisted Iceberg field, got %d", len(fields))
+			}
+			field := commonJSON.InterfaceMap(fields[0])
+			identity := commonJSON.Section(field, "iceberg")
+			if field["name"] != "station" || identity["table_uuid"] != uuid || commonJSON.InterfaceInt64(identity["field_id"]) != 1 {
+				t.Fatal("deep scan lost the protection identity of station")
+			}
+		}
 		if uuid == "" || native["snapshot_id"] != nil || native["metadata_location"] == nil {
 			t.Fatalf("wrong empty table facts: %+v", native)
 		}

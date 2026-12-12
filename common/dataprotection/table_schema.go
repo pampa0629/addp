@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/addp/common/datatype"
+	"github.com/google/uuid"
 )
 
 const (
@@ -24,15 +25,16 @@ type canonicalTableSchema struct {
 }
 
 type canonicalTableField struct {
-	Path        []string           `json:"path"`
-	Type        datatype.FieldType `json:"type"`
-	ElementType datatype.FieldType `json:"element_type,omitempty"`
-	Nullable    bool               `json:"nullable"`
+	Path        []string                       `json:"path"`
+	Type        datatype.FieldType             `json:"type"`
+	ElementType datatype.FieldType             `json:"element_type,omitempty"`
+	Nullable    bool                           `json:"nullable"`
+	Iceberg     *datatype.IcebergFieldIdentity `json:"iceberg,omitempty"`
 }
 
 // TableSchemaSnapshotHash returns the stable structure snapshot shared by
-// Security and table-data owners. Display and engine-native facts are
-// deliberately excluded from the checksum payload.
+// Security and table-data owners. Native field identities participate in
+// protection, while display facts and engine type spellings do not.
 func TableSchemaSnapshotHash(fields []datatype.FieldInfo) (string, error) {
 	canonical, _, err := canonicalizeTableFields(fields)
 	if err != nil {
@@ -135,13 +137,38 @@ func ValidateTableProjection(projection Projection, action string, fields []data
 	return rules, nil
 }
 
+// RequireIcebergTable checks the expected table at a trusted owner boundary.
+// The canonicalizer checks the entire field set, including mixed identities.
+func RequireIcebergTable(fields []datatype.FieldInfo, tableUUID string) error {
+	if tableUUID == "" || len(fields) == 0 || fields[0].Iceberg == nil || fields[0].Iceberg.TableUUID != tableUUID {
+		return fmt.Errorf("%w: Iceberg field identity unavailable or table changed", ErrSchemaMismatch)
+	}
+	return nil
+}
+
 func canonicalizeTableFields(fields []datatype.FieldInfo) ([]canonicalTableField, map[string]canonicalTableField, error) {
 	if len(fields) == 0 {
 		return nil, nil, errors.New("table schema fields are required")
 	}
 	canonical := make([]canonicalTableField, 0, len(fields))
 	byPath := make(map[string]canonicalTableField, len(fields))
+	var ids map[int]bool
+	var tableUUID string
+	if first := fields[0].Iceberg; first != nil {
+		parsed, err := uuid.Parse(first.TableUUID)
+		if err != nil || parsed == uuid.Nil || parsed.String() != first.TableUUID {
+			return nil, nil, fmt.Errorf("%w: invalid Iceberg table UUID", ErrSchemaMismatch)
+		}
+		tableUUID = first.TableUUID
+		ids = make(map[int]bool, len(fields))
+	}
 	for _, field := range fields {
+		if id := field.Iceberg; id != nil || ids != nil {
+			if id == nil || ids == nil || id.TableUUID != tableUUID || id.FieldID <= 0 || ids[id.FieldID] {
+				return nil, nil, fmt.Errorf("%w: inconsistent Iceberg field identity", ErrSchemaMismatch)
+			}
+			ids[id.FieldID] = true
+		}
 		path := append([]string(nil), field.Path...)
 		if len(path) == 0 {
 			path = []string{field.Name}
@@ -159,7 +186,7 @@ func canonicalizeTableFields(fields []datatype.FieldInfo) ([]canonicalTableField
 			return nil, nil, fmt.Errorf("table field path %q has an invalid element type", strings.Join(path, "."))
 		}
 		item := canonicalTableField{
-			Path: path, Type: field.Type, ElementType: field.ElementType, Nullable: field.Nullable,
+			Path: path, Type: field.Type, ElementType: field.ElementType, Nullable: field.Nullable, Iceberg: field.Iceberg,
 		}
 		key := pathIdentity(path)
 		if _, exists := byPath[key]; exists {

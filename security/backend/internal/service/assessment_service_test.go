@@ -335,6 +335,16 @@ func prepareReviewablePhoneFinding(t *testing.T) (*gorm.DB, *EnrollmentService, 
 
 func prepareReviewablePhoneFindingOnDB(t *testing.T, db *gorm.DB) (*gorm.DB, *EnrollmentService, models.SensitiveFinding, *models.SensitiveDataType, *models.SecurityGrade) {
 	t.Helper()
+	enrollments, created, dataType, grade := preparePhoneEnrollment(t, db, resourcetree.TypeCollection)
+	fields := []datatype.FieldInfo{
+		{Name: "userInfo", Path: []string{"userInfo"}, Type: datatype.FieldTypeJSON, Nullable: true},
+		{Name: "userInfo.phone", Path: []string{"userInfo", "phone"}, Type: datatype.FieldTypeString, Nullable: true},
+	}
+	return db, enrollments, discoverPhoneFinding(t, db, created, fields), dataType, grade
+}
+
+func preparePhoneEnrollment(t *testing.T, db *gorm.DB, itemType resourcetree.ResourceType) (*EnrollmentService, *models.ProtectionEnrollmentResponse, *models.SensitiveDataType, *models.SecurityGrade) {
+	t.Helper()
 	definitions := newTestDefinitionService(db)
 	classification, err := definitions.CreateClassification(models.DefinitionRequest{Code: "personal", Name: "个人信息"}, 7, 11)
 	if err != nil {
@@ -355,7 +365,7 @@ func prepareReviewablePhoneFindingOnDB(t *testing.T, db *gorm.DB) (*gorm.DB, *En
 		t.Fatal(err)
 	}
 	enrollments := NewEnrollmentService(db, testEnrollmentIdentity)
-	created, err := enrollments.Create(context.Background(), 7, 11, testDataItemEnrollmentRequest(11, resourcetree.TypeCollection, "Outdoor.Persons"))
+	created, err := enrollments.Create(context.Background(), 7, 11, testDataItemEnrollmentRequest(11, itemType, "Outdoor.Persons"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -368,26 +378,154 @@ func prepareReviewablePhoneFindingOnDB(t *testing.T, db *gorm.DB) (*gorm.DB, *En
 			t.Fatal(err)
 		}
 	}
-	fields := []datatype.FieldInfo{
-		{Name: "userInfo", Path: []string{"userInfo"}, Type: datatype.FieldTypeJSON, Nullable: true},
-		{Name: "userInfo.phone", Path: []string{"userInfo", "phone"}, Type: datatype.FieldTypeString, Nullable: true},
+	return enrollments, created, dataType, grade
+}
+
+func discoverPhoneFinding(t *testing.T, db *gorm.DB, created *models.ProtectionEnrollmentResponse, fields []datatype.FieldInfo) models.SensitiveFinding {
+	t.Helper()
+	findings, err := runPhoneDiscovery(t, db, created, fields)
+	if err != nil || len(findings) != 1 {
+		t.Fatalf("findings = %#v, err=%v", findings, err)
 	}
+	return findings[0].SensitiveFinding
+}
+
+func runPhoneDiscovery(t *testing.T, db *gorm.DB, created *models.ProtectionEnrollmentResponse, fields []datatype.FieldInfo) ([]models.SensitiveFindingResponse, error) {
+	t.Helper()
 	hash, err := dataprotection.TableSchemaSnapshotHash(fields)
 	if err != nil {
 		t.Fatal(err)
 	}
-	facts := &dataprotection.DataItemSecurityFacts{SchemaVersion: dataprotection.DataItemSecurityFactsSchemaV1, ItemFingerprint: created.Target.ResourceIdentity, ItemType: "collection", Fields: fields, SourceSnapshotHash: hash, ObservedAt: time.Now().UTC()}
+	facts := &dataprotection.DataItemSecurityFacts{SchemaVersion: dataprotection.DataItemSecurityFactsSchemaV1, ItemFingerprint: created.Target.ResourceIdentity, ItemType: created.TargetSnapshot.ItemType, Fields: fields, SourceSnapshotHash: hash, ObservedAt: time.Now().UTC()}
 	discoveries := NewDiscoveryService(db, func(uint) SecurityFactsReader { return staticSecurityFactsReader{facts: facts} })
 	execution, lease, err := discoveries.ClaimNext(context.Background(), "security-review-test", time.Minute)
 	if err != nil || execution == nil || lease == nil {
 		t.Fatalf("claim = %#v/%#v, err=%v", execution, lease, err)
 	}
 	if err := discoveries.Execute(context.Background(), execution, *lease); err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	findings, err := discoveries.ListFindings(context.Background(), 7, FindingListFilter{EnrollmentID: created.ID, SourceSnapshotHash: hash, DiscoveryExecutionID: execution.ExecutionID}, 1, 20)
-	if err != nil || findings.Total != 1 {
-		t.Fatalf("findings = %#v, err=%v", findings, err)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return db, enrollments, findings.Data[0].SensitiveFinding, dataType, grade
+	return findings.Data, nil
+}
+
+func assertIcebergRediscoveryRequiresReview(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	const table = "03c792ad-0641-4f86-9591-96412c90a35e"
+	field := func(name string, id int) datatype.FieldInfo {
+		return datatype.FieldInfo{Name: name, Type: datatype.FieldTypeString, Iceberg: &datatype.IcebergFieldIdentity{TableUUID: table, FieldID: id}}
+	}
+	enrollments, created, _, _ := preparePhoneEnrollment(t, db, resourcetree.TypeTable)
+	first := []datatype.FieldInfo{field("phone", 1)}
+	discoverPhoneFinding(t, db, created, first)
+	enqueue := func() string {
+		t.Helper()
+		current, err := enrollments.Get(t.Context(), 7, created.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		execution, err := enrollments.CreateDiscoveryExecution(t.Context(), 7, 11, created.ID, models.CreateProtectionDiscoveryExecutionRequest{Version: current.Version})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return execution.ExecutionID
+	}
+	preview := func() *dataprotection.Projection {
+		t.Helper()
+		changes, err := enrollments.ListChanges(t.Context(), 7, managerProtectionOwner, "", 30)
+		if err != nil || len(changes.Changes) == 0 {
+			t.Fatalf("preview changes: %v", err)
+		}
+		return changes.Changes[len(changes.Changes)-1].Projection
+	}
+	// Adding an unrelated column leaves the provisional rule intact.
+	enqueue()
+	fields := []datatype.FieldInfo{field("note", 2), field("phone", 1)}
+	discoverPhoneFinding(t, db, created, fields)
+	original := preview()
+	otherTable := field("phone", 1)
+	otherTable.Iceberg.TableUUID = "ada78de7-6a29-4ad7-b7b1-abfccaf13387"
+	replaced := []datatype.FieldInfo{field("note", 2), field("phone", 3)}
+	for _, changed := range [][]datatype.FieldInfo{replaced, {otherTable}, {field("note", 2)}, {field("mobile", 1), field("phone", 2)}} {
+		execution := enqueue()
+		if _, err := runPhoneDiscovery(t, db, created, changed); err == nil {
+			t.Fatal("unexpected replacement of an unreviewed protected field")
+		}
+		if result := storedDiscoveryEventExecution(t, db, execution); result.ErrorDetails["error_code"] != "iceberg_previous_finding_review_required" {
+			t.Fatalf("rediscovery failure: %v", result.ErrorDetails)
+		}
+		if got := preview(); got.Revision != original.Revision {
+			t.Fatal("blocked discovery replaced the current protection projection")
+		}
+	}
+	assessments := NewAssessmentService(db, nil)
+	confirm := func(finding models.SensitiveFinding) *models.ResourceSecurityAssessmentResponse {
+		t.Helper()
+		result, err := assessments.ReviewFinding(t.Context(), 7, 21, finding.ID, models.FindingReviewRequest{Decision: models.FindingReviewDecisionConfirm, Rationale: "确认当前版本的敏感字段"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result.Assessment
+	}
+	// A formal decision on one changed component must not discard a
+	// different component's pending review, even when it has disappeared.
+	enqueue()
+	fields = append(fields, field("mobile", 4))
+	findings, err := runPhoneDiscovery(t, db, created, fields)
+	if err != nil || len(findings) != 2 {
+		t.Fatalf("expected both provisional findings, got %v, %v", findings, err)
+	}
+	byKey := make(map[string]models.SensitiveFinding)
+	for _, finding := range findings {
+		byKey[finding.ComponentKey] = finding.SensitiveFinding
+	}
+	assessment := confirm(byKey["phone"])
+	execution := enqueue()
+	if _, err := runPhoneDiscovery(t, db, created, replaced); err == nil || storedDiscoveryEventExecution(t, db, execution).ErrorDetails["error_code"] != "iceberg_previous_finding_review_required" {
+		t.Fatalf("missing review of the other provisional field: %v", err)
+	}
+	if _, err := assessments.ReviewFinding(t.Context(), 7, 21, byKey["mobile"].ID, models.FindingReviewRequest{Decision: models.FindingReviewDecisionReject, Rationale: "复核后确认不是敏感字段"}); err != nil {
+		t.Fatal(err)
+	}
+	requests := NewAccessRequestService(db, testAccessActorResolver)
+	until := time.Now().UTC().Truncate(time.Microsecond).Add(time.Hour)
+	request, err := requests.Create(t.Context(), 7, 41, models.CreateProtectionAccessRequest{AssessmentID: assessment.ID, Scopes: []models.ProtectionAccessScope{{ConsumerOwner: managerProtectionOwner, Action: managerPreviewAction}}, RequestedExpiresAt: until, Rationale: "核对当前字段"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	approved, err := requests.Decide(t.Context(), 7, 42, request.ID, models.DecideProtectionAccessRequest{Version: request.Version, Decision: "approve", ExpiresAt: until, Rationale: "仅原字段"})
+	if err != nil || len(approved.Authorizations) != 1 {
+		t.Fatalf("approve preview: %v", err)
+	}
+	subject := dataprotection.SubjectReference{Type: "user", ID: "41"}
+	check := func(fields []datatype.FieldInfo, want string) {
+		t.Helper()
+		rules, err := dataprotection.ValidateTableProjection(*preview(), managerPreviewAction, fields, time.Now())
+		if want == "" {
+			if !errors.Is(err, dataprotection.ErrSchemaMismatch) {
+				t.Fatalf("expected identity mismatch, got %v", err)
+			}
+			return
+		}
+		if err != nil || len(rules) != 1 || rules[0].EffectiveDecision(subject, time.Now()).Effect != want {
+			t.Fatalf("preview decision, want %s, got %#v, %v", want, rules, err)
+		}
+	}
+	check(fields, dataprotection.EffectAllow)
+	check(replaced, "")
+	enqueue()
+	latest := discoverPhoneFinding(t, db, created, replaced)
+	check(replaced, "")
+	reviewed := confirm(latest)
+	if reviewed.ID != assessment.ID || reviewed.CurrentRevision != assessment.CurrentRevision+1 {
+		t.Fatal("new identity must have a new formal revision")
+	}
+	check(replaced, dataprotection.EffectMask)
+	grant, err := NewExemptionService(db).Get(t.Context(), 7, approved.Authorizations[0].ExemptionID)
+	if err != nil || grant.EffectiveState != models.ProtectionExemptionStateSuperseded {
+		t.Fatalf("old plaintext exemption survived review: %#v, %v", grant, err)
+	}
 }
