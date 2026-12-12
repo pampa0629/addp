@@ -523,6 +523,12 @@ COMMIT;""", expected_suite=SUITE, postgres_id=os.environ['ADDP_ONLINE_SCAN_POSTG
     return recovered
 
 
+def worker_checks():
+    proxy = os.environ['ADDP_ONLINE_CDC_LINK_ID']
+    log = subprocess.check_output(['docker', 'exec', proxy, 'cat', '/tmp/check.log'], timeout=5, text=True)
+    return [(round(float(ts)*1000), int(status)) for ts, status in (line.split() for line in log.splitlines())]
+
+
 def verify_worker_system_outage(tenant, task, pg, original, approved, verify, claimed, report, checkpoint):
     require(os.environ.get('ADDP_ONLINE_HOSTED') == '1'
             and os.environ.get('ADDP_ONLINE_CONTINUOUS_CASE') == 'mysql-target',
@@ -544,10 +550,6 @@ def verify_worker_system_outage(tenant, task, pg, original, approved, verify, cl
 
     def link(*args):
         return subprocess.check_output(['docker', 'exec', proxy, *args], timeout=5, text=True)
-
-    def checks():
-        return [(round(float(ts)*1000), int(status)) for ts, status in
-                (line.split() for line in link('cat', '/tmp/check.log').splitlines())]
 
     def observe():
         raw = platform.sql("""BEGIN READ ONLY;
@@ -593,7 +595,7 @@ COMMIT;""", expected_suite=SUITE, postgres_id=os.environ['ADDP_ONLINE_SCAN_POSTG
 
     lease = until(fresh, timeout=32)
     heartbeat, deadline = lease['heartbeat'], lease['deadline']
-    prior = checks()
+    prior = worker_checks()
     require(lease['fencing'] == before['fencing'] and 29000 <= deadline-heartbeat <= 30000
             and prior[-1][1] == 200 and abs(heartbeat-prior[-1][0]) < 1000,
             'missing 30 second Worker authorization renewal')
@@ -602,7 +604,7 @@ COMMIT;""", expected_suite=SUITE, postgres_id=os.environ['ADDP_ONLINE_SCAN_POSTG
     checkpoint()
 
     def disconnected():
-        failures = checks()[len(prior):]
+        failures = worker_checks()[len(prior):]
         require(all(status == 444 for _, status in failures), 'Worker received a response while disconnected')
         return [ts-heartbeat for ts, _ in failures]
 
@@ -661,7 +663,7 @@ COMMIT;""", expected_suite=SUITE, postgres_id=os.environ['ADDP_ONLINE_SCAN_POSTG
     require(recovered != original and after['fencing'] > before['fencing'] and kafka_checkpoint_offset(after) == start+2
             and all(after[k] == before[k] for k in ('generation', 'topic', 'group', 'connector', 'source', 'apply'))
             and cdc_capture_binding(tenant, task, pg, 1) == binding and processes() == started
-            and checks()[-1][1] == 200, 'Worker did not recover the original CDC stream')
+            and worker_checks()[-1][1] == 200, 'Worker did not recover the original CDC stream')
     until(lambda: claimed(recovered), timeout=20)
     evidence.update(stage='passed', recovered_execution=recovered, recovered_fencing=after['fencing'],
                     next_offset=start+2, same_processes=True)
@@ -758,6 +760,20 @@ def check_inflight_position(current, baseline, physical, marker, count, advance)
                 and current['fencing'] > baseline['fencing'], 'missing fresh CDC execution or fence')
 
 
+def check_inflight_stops(evidence):
+    # Check all reasons after collecting both databases' rollback and replay evidence.
+    # A lease timeout is not evidence that the Worker received an explicit denial.
+    for kind in evidence['tasks']:
+        disabled = evidence['disable'][kind]['stop']
+        require(disabled['disabled'] and disabled['code'] == 'cdc_worker_authorization_denied'
+                and 0 <= disabled['elapsed_ms'] <= 30000, 'missing live Worker denial')
+        expiry = evidence['expiry'][kind]['stop']
+        require(expiry['expired'] and expiry['apply_failure'] and 0 <= expiry['elapsed_ms'] <= 5000,
+                'approval did not cancel blocked apply')
+        revoked = evidence['revoke'][kind]['stop']
+        require(revoked['revoked'] and revoked['apply_failure'], 'post-revocation write was not rejected')
+
+
 def verify_inflight_targets(tenant, pg, mysql_task, mysql_engine, pg_task, approver, fixture, report, checkpoint):
     require(os.environ.get('ADDP_ONLINE_HOSTED') == '1' and os.environ.get('ADDP_ONLINE_CDC_INFLIGHT') == '1'
             and os.environ.get('ADDP_ONLINE_CONTINUOUS_CASE') == 'mysql-target',
@@ -791,10 +807,25 @@ def verify_inflight_targets(tenant, pg, mysql_task, mysql_engine, pg_task, appro
         return approve_cdc_target(approver, tenant, tasks[kind], mysql_engine if kind == 'mysql' else pg,
                                   'continuous_cdc_target', lifetime=lifetime, **scope)
 
+    def lock_snapshot():
+        # Only counts and database timestamps leave the isolated deployment. The
+        # approval handler uses tenant + id, Renew starts with a primary key lookup.
+        return json.loads(observe("""SELECT jsonb_build_object(
+ 'at_ms',round(extract(epoch FROM clock_timestamp())*1000),
+ 'approval_waiters',count(*) FILTER (WHERE query ILIKE '%WHERE%tenant_id = % AND id = %'),
+ 'other_task_waiters',count(*) FILTER (WHERE query NOT ILIKE '%WHERE%tenant_id = % AND id = %'),
+ 'leases', (SELECT jsonb_object_agg(task_id,round(extract(epoch FROM lease_until)*1000))
+   FROM transfer.runtime_leases WHERE task_id IN (:'pg'::bigint, :'mysql'::bigint)))
+FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'
+ AND query ILIKE '%transfer_tasks%FOR UPDATE%' AND cardinality(pg_blocking_pids(pid))>0;""",
+                                  pg=pg_task, mysql=mysql_task))
+
     def stopped(kind):
         raw = observe("""SELECT jsonb_build_object('code',e.error_details->>'code',
  'apply_failure',e.error_details->>'message' LIKE 'apply continuous partition %',
  'disabled',c.status='disabled','revoked',a.revoked_at IS NOT NULL,
+ 'stopped_ms',round(extract(epoch FROM s.stopped_at)*1000),
+ 'disabled_ms',CASE WHEN c.status='disabled' THEN round(extract(epoch FROM c.updated_at)*1000) END,
  'expired',a.expires_at<=clock_timestamp(),
  'elapsed_ms',round(extract(epoch FROM (s.stopped_at-CASE WHEN c.status='disabled' THEN c.updated_at
       WHEN a.revoked_at IS NOT NULL THEN a.revoked_at ELSE a.expires_at END))*1000))
@@ -853,26 +884,38 @@ WHERE s.tenant_id=:'tenant'::bigint AND s.task_id=:'task'::bigint AND s.executio
                     report['uncertain_mutation'] = True
                     checkpoint()
                     requests = {k: pool.submit(revoke, k) for k in tasks}
-                    until(lambda: int(observe("""SELECT count(*) FROM pg_stat_activity WHERE datname=current_database()
-                      AND wait_event_type='Lock' AND query ILIKE '%transfer_tasks%FOR UPDATE%'
-                      AND cardinality(pg_blocking_pids(pid))>0;""")) >= 2, timeout=6)
+
+                    def both_revocations_waiting():
+                        item['waiting'] = lock_snapshot()
+                        checkpoint()
+                        return item['waiting']['approval_waiters'] == 2
+
+                    until(both_revocations_waiting, timeout=6)
                     require(not any(req.done() for req in requests.values()), 'revocation overtook admitted write')
                 else:
+                    item['before'] = lock_snapshot()
                     if mode == 'disable':
                         change_worker_credential('disable', item, checkpoint)
-                    for k in tasks:
-                        decision = until(lambda: stopped(k), timeout=32)
-                        item[k]['stop'] = decision
-                        remaining = physical_state('waiting', k)
-                        require(remaining in (['0'], ['1']), 'unexpected target waiter count')
-                        item[k]['server_wait_after_ack'] = remaining == ['1']
-                        checkpoint()
-                        if mode == 'disable':
-                            require(decision['disabled'] and decision['code'] == 'cdc_worker_authorization_denied'
-                                    and 0 <= decision['elapsed_ms'] <= 30000, 'missing live Worker denial')
-                        else:
-                            require(decision['expired'] and decision['apply_failure']
-                                    and 0 <= decision['elapsed_ms'] <= 5000, 'approval did not cancel blocked apply')
+                    item['locks'] = []
+
+                    def collect_stops():
+                        snapshot = lock_snapshot()
+                        locks = item['locks']
+                        if not locks or snapshot['other_task_waiters'] != locks[-1]['other_task_waiters']:
+                            locks.append(snapshot)
+                            checkpoint()
+                        for k in tasks:
+                            if 'stop' not in item[k] and (decision := stopped(k)):
+                                item[k]['stop'] = decision
+                                remaining = physical_state('waiting', k)
+                                require(remaining in (['0'], ['1']), 'unexpected target waiter count')
+                                item[k]['server_wait_after_ack'] = remaining == ['1']
+                                checkpoint()
+                        return all('stop' in item[k] for k in tasks)
+
+                    until(collect_stops, timeout=32)
+                    item['auth_checks_ms_status'] = [(ts, status) for ts, status in worker_checks()
+                                                     if ts >= item['before']['at_ms'] - 10000]
                     item['stopped_while_locked'] = True
             if mode == 'revoke':
                 for k, request in requests.items():
@@ -891,7 +934,6 @@ WHERE s.tenant_id=:'tenant'::bigint AND s.task_id=:'task'::bigint AND s.executio
                 physical_state('emit', 'held')
                 for k in tasks:
                     decision = until(lambda: stopped(k), timeout=32)
-                    require(decision['revoked'] and decision['apply_failure'], 'post-revocation write was not rejected')
                     item[k]['stop'] = decision
 
         item['stage'] = 'check_uncommitted'
@@ -922,9 +964,12 @@ WHERE s.tenant_id=:'tenant'::bigint AND s.task_id=:'task'::bigint AND s.executio
                                           ('transfer-continuous-worker', 'ADDP_ONLINE_CDC_WORKER_ID', worker)]:
             require(platform_state(service, selector)[1]['StartedAt'] == prior[1]['StartedAt'],
                     'CDC process restarted during in-flight transaction verification')
-        item['stage'] = 'passed'
-        report['checks'].append('cdc_target_inflight_' + mode + '_postgres_and_mysql')
+        item['stage'] = 'replay_verified'
         checkpoint()
+    check_inflight_stops(evidence)
+    for mode in ('disable', 'expiry', 'revoke'):
+        report['checks'].append('cdc_target_inflight_' + mode + '_postgres_and_mysql')
+    checkpoint()
 
 
 def mysql_target_lifecycle(client, peer, preparer, tenant, run_id, pg, tasks, mutate, launch, report, checkpoint, revoke_source, grant_source, create):

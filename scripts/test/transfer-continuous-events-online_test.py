@@ -34,6 +34,23 @@ class Client:
 
 
 class ContinuousRunnerTest(unittest.TestCase):
+    def test_inflight_stops_require_both_explicit_denials_and_apply_failures(self):
+        tasks = {'postgresql': 2, 'mysql': 1}
+        evidence = {'tasks': tasks}
+        for mode, stop in [('disable', dict(disabled=True, code='cdc_worker_authorization_denied', elapsed_ms=30000)),
+                           ('expiry', dict(expired=True, apply_failure=True, elapsed_ms=5000)),
+                           ('revoke', dict(revoked=True, apply_failure=True))]:
+            evidence[mode] = {kind: {'stop': stop.copy()} for kind in tasks}
+        M.check_inflight_stops(evidence)
+        for kind in tasks:
+            for mode, change in [('disable', dict(code='lease_expired')), ('disable', dict(elapsed_ms=30001)),
+                                 ('expiry', dict(elapsed_ms=5001)), ('expiry', dict(apply_failure=False)),
+                                 ('revoke', dict(revoked=False)), ('revoke', dict(apply_failure=False))]:
+                bad = deepcopy(evidence)
+                bad[mode][kind]['stop'].update(change)
+                with self.subTest(kind=kind, mode=mode, change=change), self.assertRaises(M.SuiteError):
+                    M.check_inflight_stops(bad)
+
     def test_inflight_requires_rollback_then_exactly_one_commit_in_the_original_stream(self):
         def current(offset, execution, fence):
             key = dict(partition='0', type='kafka_offset', version='v1')
