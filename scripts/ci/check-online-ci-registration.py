@@ -140,7 +140,7 @@ def select_execution_runner(repository: Path, environment: dict[str, str]) -> No
         "nginx/", "monitor/", "orchestrator/",
     )
     focused = (
-        "scripts/test/", "console/frontend/e2e/online/", "business/trino/",
+        "scripts/test/", "console/frontend/e2e/online/", "manager/frontend/", "business/trino/",
         "business/scripts/trino.sh", "business/README.md",
     )
     matches = [path for path in files if path in {"Makefile", ".node-version"} or
