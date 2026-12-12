@@ -753,6 +753,8 @@ test('loads only current Trino source trees while switching targets and refreshi
   const mysqlRoot = tree.getByRole('treeitem', { name: mysql.name, exact: true })
   await expect(pgRoot).toBeVisible()
   await expect(mysqlRoot).toBeVisible()
+  await expect(pgRoot.getByText('pg_source', { exact: true })).toBeVisible()
+  await expect(mysqlRoot.getByText('mysql_source', { exact: true })).toBeVisible()
   expect(paths).not.toContain('/api/v1/meta/engines')
   const switchTo = async name => {
     await page.locator('.engine-select').click()
@@ -761,6 +763,7 @@ test('loads only current Trino source trees while switching targets and refreshi
   }
   await switchTo(DUCKDB_RUNTIME.name)
   await expect(pgRoot).toBeVisible()
+  await expect(tree.getByText('pg_source', { exact: true })).toHaveCount(0)
   await expect(mysqlRoot).toHaveCount(0)
 
   let releaseTrino
@@ -789,6 +792,7 @@ test('loads only current Trino source trees while switching targets and refreshi
   await page.getByRole('button', { name: '数据资源', exact: true }).click()
   const drawer = page.locator('.el-drawer')
   await expect(drawer.getByRole('treeitem', { name: pg.name, exact: true })).toBeVisible()
+  await expect(drawer.getByText('pg_source', { exact: true })).toBeVisible()
   await expect(drawer.getByRole('treeitem', { name: mysql.name, exact: true })).toHaveCount(0)
   expect(paths).not.toContain('/api/v1/meta/engines')
 })
