@@ -23464,6 +23464,9 @@ const docTemplate = `{
                     "description": "最近连接检测结果缓存（优化扫描性能，不代表持续保持的物理连接）",
                     "type": "string"
                 },
+                "connection_version": {
+                    "type": "integer"
+                },
                 "created_at": {
                     "description": "时间戳字段",
                     "type": "string"
@@ -24898,6 +24901,9 @@ const docTemplate = `{
                     "description": "最近连接检测结果缓存（优化扫描性能，不代表持续保持的物理连接）",
                     "type": "string"
                 },
+                "connection_version": {
+                    "type": "integer"
+                },
                 "created_at": {
                     "description": "时间戳字段",
                     "type": "string"
@@ -25604,6 +25610,9 @@ const docTemplate = `{
                 "connection_status": {
                     "description": "最近连接检测结果缓存（优化扫描性能，不代表持续保持的物理连接）",
                     "type": "string"
+                },
+                "connection_version": {
+                    "type": "integer"
                 },
                 "created_at": {
                     "description": "时间戳字段",

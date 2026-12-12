@@ -4886,7 +4886,8 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
         (self.repository / "Makefile").write_text(
             "test-execution-online-ci-runner:\n"
             "\t@python3 scripts/test/cleanup-native-effects-online.py\n"
-            "\t@node --check console/frontend/e2e/online/cleanup-execution.spec.js\n")
+            "\t@node --check console/frontend/e2e/online/cleanup-execution.spec.js\n"
+            "\t@node --check manager/frontend/e2e/geometry-preview-support.js\n")
         git("add", "."); git("commit", "-qm", "baseline")
         cases = []
         for relative in ("Makefile", ".node-version", ".github/actions/ci-gate-summary/action.yml",
@@ -4908,6 +4909,8 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
         # The workflow projects a verified image-only round onto an empty range.
         cases.append(("push", code_sha, code_sha, False))
         for relative in ("docs/books/unrelated.md", "docs/plan/unrelated.md",
+                         "manager/frontend/e2e/netcdf-preview.spec.js",
+                         "manager/frontend/src/components/explorer/NetCDFGlobePreview.vue",
                          "console/frontend/e2e/online/compose-public-origin.spec.js",
                          "scripts/test/iceberg-table-read-online.py", "business/trino/config.py"):
             before = git("rev-parse", "HEAD")
@@ -4916,7 +4919,14 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
             git("add", "."); git("commit", "-qm", "unrelated docs")
             docs_sha = git("rev-parse", "HEAD")
             cases.extend((("push", before, docs_sha, False), ("pull_request", before, docs_sha, False)))
-        cases.extend((("schedule", code_sha, docs_sha, True), ("workflow_dispatch", code_sha, docs_sha, True)))
+        cases.append(("schedule", code_sha, docs_sha, False))
+        manager = self.repository / "manager/frontend/e2e/geometry-preview-support.js"
+        manager.unlink()
+        git("add", "-A")
+        git("commit", "-qm", "remove consumed Manager input")
+        mixed = git("rev-parse", "HEAD")
+        cases.extend((event, code_sha, mixed, True) for event in ("pull_request", "push", "schedule"))
+        cases.extend((("schedule", "", docs_sha, True), ("workflow_dispatch", code_sha, docs_sha, True)))
         for event, before, head, selected in cases:
             with self.subTest(event=event, head=head):
                 output = self.repository / "selection-output"
@@ -4925,6 +4935,8 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
                 env.pop("GITHUB_REF", None)  # These fixtures compare direct commits, not the enclosing CI merge ref.
                 env.update(ADDP_CI_EVENT=event, ADDP_CI_BEFORE=before, ADDP_CI_HEAD=head,
                            ADDP_CI_PR_BASE=before, GITHUB_OUTPUT=str(output))
+                if event == "schedule":
+                    env["ADDP_CI_SCHEDULE_BASE"] = before
                 result = subprocess.run([arguments[0], str(script), *arguments[2:]], cwd=self.repository,
                                         env=env, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)

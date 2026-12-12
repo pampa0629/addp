@@ -42,7 +42,8 @@ class BusinessTrinoDeploymentTest(unittest.TestCase):
         coordinator = {"endpoint": "https://localhost:8443", "certificate_sha256": CID}
         for failure, expected in (
             ("", ""),
-            ("version", "pg_source（来源引擎 2）：来源绑定过期，批准版本 779，当前登记版本 787"),
+            ("version", "pg_source（来源引擎 2）：来源绑定过期，批准版本 779，当前连接版本 787"),
+            ("missing", "当前登记缺少有效连接版本"),
             ("database", "pg_source（来源引擎 2）：当前登记的连接身份与批准来源不一致"),
             ("bytes", "Business 和 Develop 的 Trino 来源清单字节不一致"),
             ("certificate", "Business 和 Develop 的 Trino 协调器批准不一致"),
@@ -68,11 +69,13 @@ class BusinessTrinoDeploymentTest(unittest.TestCase):
                 for source in sources:
                     rows[source["engine_id"]] = {
                         "id": source["engine_id"], "engine_type": source["engine_type"],
-                        "version": source["version"], "lifecycle_state": "active",
+                        "version": source["version"] + 8, "connection_version": source["version"], "lifecycle_state": "active",
                         "connection_info": {key: source[key] for key in ("host", "database", "user")},
                     }
                 if failure in ("version", "database"):
-                    rows[2]["version"] = 787
+                    rows[2]["connection_version"] = 787
+                if failure == "missing":
+                    del rows[2]["connection_version"]
                 if failure == "database":
                     rows[2]["connection_info"]["database"] = "private_database_name"
                 client = SimpleNamespace(get_engine=AsyncMock(side_effect=rows.__getitem__))
@@ -140,6 +143,88 @@ class BusinessTrinoDeploymentTest(unittest.TestCase):
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn('Trino 配置校验失败', result.stderr)
                     self.assertFalse(marker.exists())
+
+
+class BusinessPolarisStartupTest(unittest.TestCase):
+    def setUp(self):
+        workspace = tempfile.TemporaryDirectory()
+        self.addCleanup(workspace.cleanup)
+        self.root = Path(workspace.name)
+        scripts = self.root / 'scripts'
+        scripts.mkdir()
+        for name in ('start.sh', 'polaris.sh'):
+            (scripts / name).write_bytes((ROOT / 'business/scripts' / name).read_bytes())
+        (scripts / 'ports.sh').write_text("""
+addp_business_resolve_ports() { :; }
+addp_business_save_actual_ports() { :; }
+addp_business_ensure_network() { :; }
+addp_business_use_network_override() { :; }
+addp_business_network_override() { echo unused; }
+""")
+        for command, body in {
+            'python3': 'exit 0',
+            'sleep': 'exit 0',
+            'curl': 'echo minio >> calls; exit "$MINIO_RESULT"',
+            'docker': """
+case "$1" in
+    ps) echo Up ;;
+    exec) echo t ;;
+    compose) echo "$*" >> calls; exit "$POLARIS_RESULT" ;;
+    *) exit 1 ;;
+esac
+""",
+        }.items():
+            path = self.root / command
+            path.write_text('#!/bin/sh\n' + body)
+            path.chmod(0o700)
+
+    def start(self, config, *args, minio=0, polaris=0):
+        (self.root / '.env').write_text(config)
+        calls = self.root / 'calls'
+        calls.write_text('')
+        env = dict(PATH=f'{self.root}:{os.environ["PATH"]}', MINIO_RESULT=str(minio),
+                   POLARIS_RESULT=str(polaris), POLARIS_AUTO_START='true')
+        result = subprocess.run(['bash', str(self.root / 'scripts/start.sh'), *args],
+                                capture_output=True, text=True, env=env)
+        return result, calls.read_text().splitlines()
+
+    credentials = ('POLARIS_DB_PASSWORD=test\nPOLARIS_BOOTSTRAP_SECRET=test\n'
+                   'POLARIS_STORAGE_ACCESS_KEY=test\nPOLARIS_STORAGE_SECRET_KEY=test\n')
+    enabled = 'POLARIS_AUTO_START=true\n' + credentials
+
+    def test_only_enabled_default_start_follows_minio(self):
+        for config, args in [('', []), (self.credentials, []),
+                             ('POLARIS_AUTO_START=false\n' + self.credentials, []),
+                             (self.enabled, ['-minio']), (self.enabled, ['-postgres', '-minio'])]:
+            with self.subTest(config=config, args=args):
+                result, calls = self.start(config, *args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(calls, ['minio'])
+        result, calls = self.start(self.enabled)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0], 'minio')
+        self.assertIn('--profile polaris up -d --wait --wait-timeout 150 polaris', calls[1])
+        manual, manual_calls = self.start(self.credentials, '-polaris')
+        self.assertEqual(manual.returncode, 0, manual.stderr)
+        self.assertEqual(manual_calls, calls[1:])
+
+    def test_startup_failures_are_visible(self):
+        for args in ([], ['-all']):
+            result, calls = self.start('POLARIS_AUTO_START=invalid\n', *args)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('POLARIS_AUTO_START', result.stderr)
+            self.assertEqual(calls, [])
+        result, calls = self.start('POLARIS_AUTO_START=true\n')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('POLARIS_DB_PASSWORD', result.stderr)
+        self.assertEqual(calls, ['minio'])
+        result, calls = self.start(self.enabled, minio=1)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(set(calls), {'minio'})
+        result, calls = self.start(self.enabled, polaris=7)
+        self.assertEqual(result.returncode, 7)
+        self.assertNotIn('业务库启动完成', result.stdout)
 
 
 class BusinessPostgresReadinessTest(unittest.TestCase):

@@ -8,6 +8,7 @@ import (
 	"github.com/addp/common/engine/plugin"
 	commonquery "github.com/addp/common/query"
 	"github.com/addp/develop/backend/internal/protection"
+	"github.com/addp/develop/backend/internal/trino"
 	"testing"
 
 	commonExecution "github.com/addp/common/execution"
@@ -187,5 +188,16 @@ func TestCypherScopeFailureHasControlledDiagnostic(t *testing.T) {
 	diagnostic := queryFailureDiagnostic(queryErrorCode(cause), cause.Error(), cause)
 	if diagnostic == nil || diagnostic.Stage != "preparation" || diagnostic.Reason != "local_read_unsupported" {
 		t.Fatalf("diagnostic=%+v", diagnostic)
+	}
+}
+
+func TestTrinoSourceDiagnostics(t *testing.T) {
+	for _, reason := range []trino.SourceError{trino.SourceReadDenied, trino.SourceConnectionFailed, trino.SourceRelationUnsupported, trino.TypeMismatch} {
+		err := fmt.Errorf("private: %w", reason)
+		code := queryErrorCode(err)
+		d := queryFailureDiagnostic(code, err.Error(), err)
+		if code != string(reason) || d == nil || d.Reason != code || d.Stage != "execution" {
+			t.Fatalf("unexpected %s diagnostic %#v", code, d)
+		}
 	}
 }
