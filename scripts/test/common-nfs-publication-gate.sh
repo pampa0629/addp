@@ -49,6 +49,6 @@ export ADDP_NFS_TEST_EXPORT ADDP_NFS_PUBLICATION_INTEGRATION=1
 export ADDP_NFS_PUBLICATION_ARTIFACT_DIR="$ARTIFACT_DIR"
 (cd common && GOWORK=off go test ./engine/plugins/nfs -run '^TestIntegrationNFSPublication' -count=1 -v) 2>&1 | tee "$ARTIFACT_DIR/provider.log"
 ! grep -q -- '--- SKIP:' "$ARTIFACT_DIR/provider.log"
-for test_name in CompleteFileAndPrivateNamespace LostReplyRecovery ConcurrentNoOverwrite PreparationUnknownRetainsResidue; do
+for test_name in CompleteFileAndPrivateNamespace LostReplyRecovery ConcurrentNoOverwrite PreparationUnknownRetainsResidue SiblingVisibility; do
     grep -q -- "--- PASS: TestIntegrationNFSPublication${test_name} " "$ARTIFACT_DIR/provider.log"
 done
