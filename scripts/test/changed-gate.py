@@ -481,7 +481,7 @@ def select_runtime_jobs(repository: Path, environment: dict[str, str]) -> None:
         "manager/raster-mosaic-runtime/*", "manager/backend/internal/service/raster_mosaic_*",
         "manager/backend/internal/api/raster_mosaic_*", "manager/backend/internal/models/raster_mosaic.go",
         "manager/backend/internal/config/config.go", "manager/backend/internal/api/router.go",
-        "manager/backend/cmd/server/main.go", "scripts/dev/raster-mosaic-runtime.sh",
+        "manager/backend/cmd/server/main.go", "manager/backend/cmd/app/main.go", "scripts/dev/raster-mosaic-runtime.sh",
         "scripts/dev/gdal-env.sh", "scripts/dev/gdal-arrow.py", "scripts/dev/lifecycle-lock.sh",
     )
     runtime_inputs["spark-workflow"] = ("engines/spark-workflow/*", "common-python/*")

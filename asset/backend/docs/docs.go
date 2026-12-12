@@ -3,7 +3,7 @@ package docs
 
 import "github.com/swaggo/swag"
 
-const docTemplate = `{
+const docTemplateasset = `{
     "schemes": {{ marshal .Schemes }},
     "swagger": "2.0",
     "info": {
@@ -2679,20 +2679,20 @@ const docTemplate = `{
     }
 }`
 
-// SwaggerInfo holds exported Swagger Info so clients can modify it
-var SwaggerInfo = &swag.Spec{
+// SwaggerInfoasset holds exported Swagger Info so clients can modify it
+var SwaggerInfoasset = &swag.Spec{
 	Version:          "1.0",
 	Host:             "",
 	BasePath:         "/api/v1/asset",
 	Schemes:          []string{},
 	Title:            "ADDP Asset API",
 	Description:      "ADDP 资产目录、发布、申请、授权和评价 API | ADDP asset directory, publishing, application, authorization and rating API",
-	InfoInstanceName: "swagger",
-	SwaggerTemplate:  docTemplate,
+	InfoInstanceName: "asset",
+	SwaggerTemplate:  docTemplateasset,
 	LeftDelim:        "{{",
 	RightDelim:       "}}",
 }
 
 func init() {
-	swag.Register(SwaggerInfo.InstanceName(), SwaggerInfo)
+	swag.Register(SwaggerInfoasset.InstanceName(), SwaggerInfoasset)
 }

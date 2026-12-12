@@ -242,7 +242,10 @@ compile_service() {
     fi
 }
 
-if [ "$SELECTED_SERVICES" != all ]; then
+# The prototype is opt-in and is never expanded by the product release registry.
+if [ "$SELECTED_SERVICES" = monolith ]; then
+    SERVICES=("monolith:monolith")
+elif [ "$SELECTED_SERVICES" != all ]; then
     IFS=',' read -ra selected <<< "$SELECTED_SERVICES"
     [ "${#selected[@]}" -gt 0 ] || { echo "--services must name at least one service" >&2; exit 1; }
     filtered=()

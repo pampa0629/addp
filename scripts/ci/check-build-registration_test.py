@@ -325,6 +325,16 @@ class BuildRegistrationTest(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
 
+    def test_monolith_requires_an_explicit_target_outside_product_release(self):
+        self._write("monolith/go.mod", "module github.com/addp/monolith\n")
+        self._write("monolith/cmd/server/main.go", "package main\n")
+        self.assertIn("monolith: explicit compiler target is missing", MODULE.validate_registration(self.repository))
+        script = self.repository / "scripts/build/compile.sh"
+        script.write_text(script.read_text() + 'if [ "$SELECTED_SERVICES" = monolith ]; then\n    SERVICES=("monolith:monolith")\nfi\n')
+        self.assertEqual([], MODULE.validate_registration(self.repository))
+        script.write_text(script.read_text().replace("SERVICES=(\n", 'SERVICES=(\n    "monolith:monolith"\n'))
+        self.assertIn("monolith: prototype must stay out of the default release", MODULE.validate_registration(self.repository))
+
     def test_cmake_tests_require_root_and_ci_registration(self):
         self._write("engines/native/CMakeLists.txt", "project(native LANGUAGES CXX)\n")
         errors = MODULE.validate_registration(self.repository)

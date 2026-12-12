@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/addp/model/cmd/app"
 	"net/url"
 	"os"
 	"os/exec"
@@ -80,7 +81,7 @@ func TestPostgresModelDatabaseStartup(t *testing.T) {
 	t.Setenv("MODEL_SERVICE_CLIENT_SECRET", "")
 	t.Setenv("TZ", "")
 	t.Setenv("ADDP_INFRA_DATABASE_PROVIDER", "")
-	db, err := openDatabase()
+	db, err := app.OpenDatabase()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +156,7 @@ func TestPostgresModelDatabaseStartup(t *testing.T) {
 		requireModelStartupExit(t, serviceIdentity)
 	}
 
-	explicit, err := openDatabase()
+	explicit, err := app.OpenDatabase()
 	if err != nil {
 		t.Fatal(err)
 	}

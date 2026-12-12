@@ -731,6 +731,15 @@ def validate_registration(repository: Path) -> list[str]:
                 f"seed_base_images target uses floating latest tag: {target}"
             )
 
+    # This composition is an explicit build target only, never a release service.
+    if (repository / "monolith").is_dir():
+        if not (repository / "monolith/cmd/server/main.go").is_file() or not (repository / "monolith/go.mod").is_file():
+            errors.append("monolith: missing Go composition entry point")
+        if not re.search(r'if \[ "\$SELECTED_SERVICES" = monolith \]; then\s+SERVICES=\("monolith:monolith"\)', compile_script):
+            errors.append("monolith: explicit compiler target is missing")
+        if "monolith" in compiled or "monolith" in images:
+            errors.append("monolith: prototype must stay out of the default release")
+
     for name, directory in sorted(expected_compiled.items()):
         if name not in compiled:
             errors.append(f"{name}: scripts/build/compile.sh registration is missing")

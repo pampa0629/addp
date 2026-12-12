@@ -49,7 +49,8 @@ func SetupRouter(
 	router.Use(i18nmiddleware.I18nMiddleware())
 
 	// Swagger 文档
-	router.GET("/swagger/*any", ginSwagger.WrapHandler(swaggerFiles.Handler))
+	swaggerHandler := *swaggerFiles.Handler
+	router.GET("/swagger/*any", ginSwagger.WrapHandler(&swaggerHandler, ginSwagger.InstanceName("model")))
 	lifecycle.RegisterHealthRoutes(router)
 	router.Use(lifecycle.RequireReady())
 
