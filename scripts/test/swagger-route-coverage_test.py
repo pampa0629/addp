@@ -228,8 +228,8 @@ class SwaggerToolVersionTest(unittest.TestCase):
                 "if sys.argv[1:] == ['--version']:\n print('swag version v1.16.4');sys.exit(0)\n"
                 "root=Path.cwd().parents[1]\n"
                 "with (root/'generated-by').open('a') as out:out.write(str(Path(sys.argv[0]))+'\\n')\n"
-                "Path('docs').mkdir(exist_ok=True)\n"
-                "for name in ('docs.go','swagger.json','swagger.yaml'):Path('docs',sys.argv[sys.argv.index('--instanceName')+1]+'_'+name).write_text('canonical')\n"
+                "output=Path(sys.argv[sys.argv.index('-o')+1]);output.mkdir(exist_ok=True)\n"
+                "for name in ('docs.go','swagger.json','swagger.yaml'):Path(output,sys.argv[sys.argv.index('--instanceName')+1]+'_'+name).write_text('canonical')\n"
             )
             if version is not None:
                 binary = tools / 'swag'
