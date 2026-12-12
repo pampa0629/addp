@@ -2,14 +2,14 @@
   <section ref="host" class="netcdf-globe">
     <el-form v-if="!cut.active" inline size="small" class="controls" @submit.prevent="readPoint">
       <el-form-item :label="t('gridPreview.globeDepth')">
-        <select :value="layer" :aria-label="t('gridPreview.globeDepth')" :disabled="!overview" @change="seek">
+        <select :value="layer" :aria-label="t('gridPreview.globeDepth')" :disabled="!overview" @change="seek(Number($event.target.value))">
           <option v-for="(depth, index) in overview?.globe.depth" :key="index" :value="index">
             {{ depthLabel(depth) }} km
           </option>
         </select>
         <input v-if="lastLayer > 0" class="depth-slider" type="range" min="0" :max="lastLayer" step="1"
           :value="layer" :aria-label="t('manager.netcdfGlobe.depthSlider')" :aria-valuetext="depthLabel(overview.globe.depth[layer]) + ' km'"
-          @input="scrub" @change="seek" />
+          @input="scrub" @change="seek(Number($event.target.value))" />
         <el-button v-if="lastLayer > 0" native-type="button" :disabled="loading && !playing" @click="playing ? pause() : play()">
           {{ t(playing ? 'manager.netcdfGlobe.pause' : 'manager.netcdfGlobe.play') }}
         </el-button>
@@ -95,12 +95,16 @@
       </div>
     </div>
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
-    <div class="surface" v-loading="(loading && !playing) || cut.loading">
-      <div ref="surface" class="viewport" :class="{ drawing: cut.active && !cut.closed }" :aria-label="t('gridPreview.globe')" />
-      <output v-if="point && !cut.active" class="point">
-        {{ point.latitude }}°, {{ point.longitude }}° · {{ depthLabel(point.depth) }} km ·
-        <strong data-testid="netcdf-globe-point">{{ point.value === null ? t('gridPreview.missing') : point.value + ' %' }}</strong>
-      </output>
+    <div class="globe-workspace">
+      <div class="surface" v-loading="(loading && !playing) || cut.loading">
+        <div ref="surface" class="viewport" :class="{ drawing: cut.active && !cut.closed }" :aria-label="t('gridPreview.globe')" />
+        <output v-if="point && !cut.active" class="point">
+          {{ point.latitude }}°, {{ point.longitude }}° · {{ depthLabel(point.depth) }} km ·
+          <strong data-testid="netcdf-globe-point">{{ point.value === null ? t('gridPreview.missing') : point.value + ' %' }}</strong>
+        </output>
+      </div>
+      <NetCDFDepthProfile v-if="profile && !cut.active" :key="sectionIndices" :target="profile"
+        :layer="overview.selection.indices[0]" :depth-label="depthLabel" :load-slice="loadSlice" @select="seek" />
     </div>
     <div v-if="overview" class="legend">
       <span>{{ -limit }}%</span><span class="scale" :style="{ background: legendGradient }" /><span>{{ limit }}%</span>
@@ -143,6 +147,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { globeCoordinate, globeGradient, globePosition as position, globeSliceSelection, nearestCoordinate, renderGlobeSlice } from '@/utils/netcdfGlobe'
 import { globeRegion, globeRegionLine, globeRegionMesh, maxRegionVertices, regionCurtain } from '@/utils/netcdfGlobeRegion'
 import coastlines from './netcdf-coastlines.json'
+import NetCDFDepthProfile from './NetCDFDepthProfile.vue'
 
 const props = defineProps({
   variable: { type: Object, required: true },
@@ -172,6 +177,7 @@ const depthScale = ref(initial.depth_scale ?? 100)
 const showSections = ref(initial.sections === true)
 const legendGradient = computed(() => globeGradient(palette.value))
 const point = shallowRef(null)
+const profile = shallowRef(null)
 const error = ref('')
 const loading = ref(false)
 const reading = ref(false)
@@ -286,9 +292,10 @@ function scrub(event) {
   layer.value = Number(event.target.value)
 }
 
-async function seek(event) {
-  scrub(event)
-  if (await load(layer.value) && trackPoint) await readPoint()
+async function seek(index) {
+  stopPlayback()
+  layer.value = index
+  if (await load(index) && trackPoint) await readPoint()
 }
 
 async function load(index) {
@@ -319,6 +326,7 @@ async function load(index) {
   } catch (failure) {
     if (!request.signal.aborted) {
       if (overview.value) layer.value = overview.value.selection.indices[0]
+      profile.value = null
       stopPlayback()
       report(failure)
     }
@@ -374,10 +382,14 @@ async function readPoint() {
     const cell = await props.loadSlice({ ...plane, x, y, width: 1, height: 1 }, request.signal)
     if (!request.signal.aborted) {
       point.value = { latitude: globe.latitude[y], longitude: globe.longitude[x], depth, value: cell.valid[0][0] ? cell.values[0][0] : null }
+      if (!profile.value) profile.value = { globe, x, y, variable: props.variable, version: overview.value.source_version }
       updatePresentation()
     }
   } catch (failure) {
-    if (!request.signal.aborted) report(failure)
+    if (!request.signal.aborted) {
+      profile.value = null
+      report(failure)
+    }
   } finally {
     if (!request.signal.aborted) reading.value = false
   }
@@ -424,6 +436,13 @@ const sectionIndices = computed(() => {
   if (!axes || latitude.value == null || longitude.value == null) return ''
   return [nearestCoordinate(axes.latitude, latitude.value), nearestCoordinate(axes.longitude, longitude.value, true)].join(',')
 })
+
+watch(sectionIndices, () => {
+  pointRequest?.abort()
+  reading.value = false
+  point.value = null
+  profile.value = null
+}, { flush: 'sync' })
 
 async function loadSection({ axis, column }, fixed, signal) {
   const selection = globeSliceSelection(props.variable, fixed, ['depth', column])
@@ -827,7 +846,7 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.netcdf-globe { margin-block: 12px; background: var(--el-bg-color); color: var(--el-text-color-primary); }
+.netcdf-globe { container-type: inline-size; margin-block: 12px; background: var(--el-bg-color); color: var(--el-text-color-primary); }
 .netcdf-globe:fullscreen {
   display: flex;
   flex-direction: column;
@@ -836,8 +855,12 @@ onBeforeUnmount(() => {
   overflow: auto;
 }
 .netcdf-globe:fullscreen > * { flex-shrink: 0; }
-.netcdf-globe:fullscreen .surface { flex: 1 0 16rem; height: auto; }
-.netcdf-globe:fullscreen .viewport { position: absolute; inset: 0; }
+.netcdf-globe:fullscreen .globe-workspace { flex: 1 0 20rem; height: auto; }
+.globe-workspace { display: flex; gap: .75rem; height: clamp(320px, 56vh, 700px); }
+@container (max-width: 44rem) {
+  .globe-workspace:has(.depth-profile) { flex-direction: column; height: auto; min-height: 42rem; }
+  .globe-workspace .depth-profile { flex-basis: 20rem; }
+}
 .depth-slider { width: clamp(6rem, 14vw, 15rem); margin-inline: .6rem; accent-color: var(--el-color-primary); }
 .controls, .display-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; margin-bottom: .75rem; }
 .controls .el-form-item, .display-controls .el-button { margin: 0; }
@@ -847,13 +870,14 @@ onBeforeUnmount(() => {
 .display-controls output { min-width: 3.2ch; }
 .surface {
   position: relative;
-  height: clamp(320px, 56vh, 700px);
+  flex: 1;
+  min-width: 0;
   background: radial-gradient(ellipse at 50% 40%, var(--el-fill-color), var(--el-bg-color));
   border: 1px solid var(--el-border-color-lighter);
   border-radius: var(--el-border-radius-base);
   overflow: hidden;
 }
-.viewport { height: 100%; color: var(--el-text-color-regular); }
+.viewport { position: absolute; inset: 0; color: var(--el-text-color-regular); }
 .viewport.drawing { cursor: crosshair; }
 .region-controls { margin-bottom: .75rem; }
 .region-controls .display-controls:last-child { margin-bottom: 0; }

@@ -1,5 +1,52 @@
 import { expect, it } from 'vitest'
-import { renderGlobeSlice } from '../../src/utils/netcdfGlobe.js'
+import { readDepthProfile, renderGlobeSlice } from '../../src/utils/netcdfGlobe.js'
+
+const target = {
+  variable: {
+    name: '/vs', preview: { axis_roles: ['longitude', 'latitude', 'depth'] },
+    dimensions: [{ name: '/lon', size: '360' }, { name: '/lat', size: '181' }, { name: '/z', size: '303' }]
+  },
+  x: 225, y: 120, version: 'original',
+  globe: { depth: Array.from({ length: 303 }, (_, i) => 302 - i) }
+}
+
+function column({ height, y }) {
+  return {
+    source_version: target.version,
+    values: Array.from({ length: height }, (_, i) => [String(y + i)]),
+    valid: Array.from({ length: height }, (_, i) => [y + i !== 128])
+  }
+}
+
+it('loads one raw source column in exact bounded windows including missing data and the final layer', async () => {
+  const requests = []
+  const samples = await readDepthProfile(target, selection => {
+    requests.push(selection)
+    return column(selection)
+  }, new AbortController().signal)
+  expect(requests).toEqual([[0, 128], [128, 128], [256, 47]].map(([y, height]) => ({
+    variable: '/vs', axes: ['/z', '/lon'], indices: [120], x: 225, width: 1, y, height
+  })))
+  expect(samples).toHaveLength(303)
+  expect(samples[128]).toEqual({ depth: 174, value: null })
+  expect(samples.at(-1)).toEqual({ depth: 0, value: '302' })
+})
+
+it('discards a partial profile if the source changes, a window is incomplete or the user moves', async () => {
+  const controller = new AbortController()
+  for (const changed of [{ source_version: 'other' }, { valid: [] }, { values: [] }]) {
+    await expect(readDepthProfile(target, selection => ({
+      ...column(selection), ...(selection.y ? changed : {})
+    }), controller.signal)).rejects.toThrow()
+  }
+  let calls = 0
+  await expect(readDepthProfile(target, selection => {
+    calls++
+    controller.abort()
+    return column(selection)
+  }, controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
+  expect(calls).toBe(1)
+})
 
 function raster(values, valid) {
   let data
