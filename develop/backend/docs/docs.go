@@ -4589,6 +4589,9 @@ const docTemplate = `{
                 "generation_expression": {
                     "type": "string"
                 },
+                "iceberg": {
+                    "$ref": "#/definitions/datatype.IcebergFieldIdentity"
+                },
                 "map_value": {
                     "$ref": "#/definitions/datatype.FieldInfo"
                 },
@@ -4679,6 +4682,17 @@ const docTemplate = `{
                 },
                 "size": {
                     "type": "integer"
+                }
+            }
+        },
+        "datatype.IcebergFieldIdentity": {
+            "type": "object",
+            "properties": {
+                "field_id": {
+                    "type": "integer"
+                },
+                "table_uuid": {
+                    "type": "string"
                 }
             }
         },

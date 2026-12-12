@@ -72,6 +72,9 @@ func TestDiscoveryExecutionEventsAgainstPostgres(t *testing.T) {
 }
 
 func discoveryExecutionEventCases(t *testing.T, open func(*testing.T) *gorm.DB) {
+	t.Run("iceberg_field_identity_requires_review", func(t *testing.T) {
+		assertIcebergRediscoveryRequiresReview(t, open(t))
+	})
 	t.Run("empty_queue_has_no_events", func(t *testing.T) {
 		db := open(t)
 		item, lease, err := NewDiscoveryService(db, nil).ClaimNext(t.Context(), "events-worker", time.Minute)

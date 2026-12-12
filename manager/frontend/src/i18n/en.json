@@ -1670,7 +1670,7 @@
         },
         "protected": {
           "title": "Preview blocked by data protection",
-          "description": "Current data protection requirements are not met. Check the protection rules, synchronization status, and validity period."
+          "description": "Current data protection requirements are not met. Check the protection rules, synchronization status, and validity period. If the table or column identity has changed, ask an administrator to review the protection rules."
         },
         "forbidden": {
           "title": "No permission to read this data item",

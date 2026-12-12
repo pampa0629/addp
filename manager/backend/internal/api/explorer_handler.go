@@ -21,6 +21,7 @@ import (
 	"github.com/addp/common/dataprotection"
 	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
+	commonjson "github.com/addp/common/jsonmap"
 	"github.com/addp/common/logger"
 	commonauth "github.com/addp/common/middleware/auth"
 	commoni18n "github.com/addp/common/middleware/i18n"
@@ -246,14 +247,22 @@ func (h *ExplorerHandler) Preview(c *gin.Context) {
 		now := time.Now().UTC()
 		gate := managerprotection.DataItemGate(h.protectionStore, *tenantID, req.ItemFingerprint, now)
 		protectionProjections = gate.Projections
-		protectionRules, err = managerprotection.TableRules(req.ItemFingerprint, req.TableFields(), gate, managerprotection.ActionPreview, now)
+		checkRules := func(fields []datatype.FieldInfo, at time.Time) ([]dataprotection.Rule, error) {
+			if gate.Managed && req.Engine != nil && req.Engine.EngineType == "iceberg_rest" {
+				if dataprotection.RequireIcebergTable(fields, commonjson.String(req.MetadataAttributes(), "type_info.table.native", "table_uuid")) != nil {
+					return nil, managerprotection.ErrRequired
+				}
+			}
+			return managerprotection.TableRules(req.ItemFingerprint, fields, gate, managerprotection.ActionPreview, at)
+		}
+		protectionRules, err = checkRules(req.TableFields(), now)
 		if err != nil {
 			protectionRequired(c)
 			return
 		}
 		if gate.Managed {
 			req.CheckTableSchema = func(fields []datatype.FieldInfo) error {
-				_, err := managerprotection.TableRules(req.ItemFingerprint, fields, gate, managerprotection.ActionPreview, time.Now().UTC())
+				_, err := checkRules(fields, time.Now().UTC())
 				return err
 			}
 		}

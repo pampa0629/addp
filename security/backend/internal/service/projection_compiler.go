@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/addp/common/dataprotection"
+	"github.com/addp/common/datatype"
 	"github.com/addp/security/internal/models"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -26,7 +27,7 @@ type protectionCandidate struct {
 
 // compileProtectionProjections is the only Security path that turns provisional
 // Findings or formal Assessment revisions into executable owner changes.
-func compileProtectionProjections(tx *gorm.DB, enrollment models.ProtectionEnrollment, sourceSnapshotHash string, now time.Time, consumerOwners []string) error {
+func compileProtectionProjections(tx *gorm.DB, enrollment models.ProtectionEnrollment, sourceSnapshotHash string, now time.Time, consumerOwners []string, discoveredFields ...datatype.FieldInfo) error {
 	current, err := lockProtectionEnrollment(tx, enrollment.TenantID, enrollment.ID)
 	if err != nil {
 		return err
@@ -166,8 +167,44 @@ func compileProtectionProjections(tx *gorm.DB, enrollment models.ProtectionEnrol
 		default:
 			return errors.New("unsupported field-level protection consumer owner")
 		}
-		if err := publishProtectionProjection(tx, enrollment, consumerOwner, sourceSnapshotHash, rules, now); err != nil {
+		var record models.ProtectionProjectionRecord
+		query := tx.Clauses(clause.Locking{Strength: "UPDATE"})
+		if err := query.Where("tenant_id = ? AND enrollment_id = ? AND consumer_owner = ?", enrollment.TenantID, enrollment.ID, consumerOwner).First(&record).Error; err != nil {
 			return err
+		}
+		if consumerOwner == managerProtectionOwner && record.State == dataprotection.ProjectionStateActive &&
+			len(discoveredFields) > 0 && discoveredFields[0].Iceberg != nil && current.LatestSourceSnapshotHash != sourceSnapshotHash {
+			if err := checkIcebergRediscovery(record, candidates, discoveredFields); err != nil {
+				return err
+			}
+		}
+		if err := publishProtectionProjection(tx, enrollment, record, sourceSnapshotHash, rules, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+var errIcebergPreviousFindingReview = errors.New("iceberg_previous_finding_review_required")
+
+// Manager preview covers every protected table component. A formal revision
+// retains its frozen fingerprint. In contrast, replacing a provisional rule
+// would also make its unreviewed Finding historical and impossible to review.
+func checkIcebergRediscovery(record models.ProtectionProjectionRecord, candidates map[string]protectionCandidate, fields []datatype.FieldInfo) error {
+	var previous dataprotection.Projection
+	if err := json.Unmarshal([]byte(record.ProjectionPayload), &previous); err != nil {
+		return err
+	}
+	for _, rule := range previous.Rules {
+		if rule.Action != managerPreviewAction {
+			continue
+		}
+		if current := candidates[rule.Component.Key]; current.Formal && current.Component.SchemaFingerprint == rule.Component.SchemaFingerprint {
+			continue
+		}
+		fingerprint, err := dataprotection.ComponentSchemaFingerprint(fields, rule.Component)
+		if err != nil || fingerprint != rule.Component.SchemaFingerprint {
+			return errIcebergPreviousFindingReview
 		}
 	}
 	return nil
@@ -361,15 +398,11 @@ func protectionEffectRank(effect string) int {
 	}
 }
 
-func publishProtectionProjection(tx *gorm.DB, enrollment models.ProtectionEnrollment, consumerOwner, sourceSnapshotHash string, rules []dataprotection.Rule, now time.Time) error {
+func publishProtectionProjection(tx *gorm.DB, enrollment models.ProtectionEnrollment, record models.ProtectionProjectionRecord, sourceSnapshotHash string, rules []dataprotection.Rule, now time.Time) error {
 	if err := dataprotection.VerifyTargetEngine(enrollment.Target(), enrollment.TargetEngineID, enrollment.TargetFullName); err != nil {
 		return err
 	}
-	var record models.ProtectionProjectionRecord
-	query := tx.Clauses(clause.Locking{Strength: "UPDATE"})
-	if err := query.Where("tenant_id = ? AND enrollment_id = ? AND consumer_owner = ?", enrollment.TenantID, enrollment.ID, consumerOwner).First(&record).Error; err != nil {
-		return err
-	}
+	consumerOwner := record.ConsumerOwner
 	revision, err := nextRevision(record.Revision)
 	if err != nil {
 		return err

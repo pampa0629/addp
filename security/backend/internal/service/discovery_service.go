@@ -189,7 +189,7 @@ func (s *DiscoveryService) Execute(ctx context.Context, item *commonexecution.Ta
 		}
 		enrollment.LatestSourceSnapshotHash = sourceSnapshotHash
 		enrollment.LatestDiscoveryExecutionID = item.ExecutionID
-		if err := compileProtectionProjections(tx, enrollment, sourceSnapshotHash, now, allRequiredProtectionOwners()); err != nil {
+		if err := compileProtectionProjections(tx, enrollment, sourceSnapshotHash, now, allRequiredProtectionOwners(), facts.Fields...); err != nil {
 			return err
 		}
 		if err := tx.Model(&models.ProtectionEnrollment{}).Where("tenant_id = ? AND id = ?", enrollment.TenantID, enrollment.ID).Updates(map[string]interface{}{
@@ -207,6 +207,9 @@ func (s *DiscoveryService) Execute(ctx context.Context, item *commonexecution.Ta
 			"metadata": commonmodels.JSONMap{"finding_count": len(findings), "source_snapshot_hash": sourceSnapshotHash, "observed_at": observedAt},
 		})
 	})
+	if errors.Is(err, errIcebergPreviousFindingReview) {
+		return s.completeFailure(ctx, lease, errIcebergPreviousFindingReview.Error())
+	}
 	if err != nil {
 		return s.completeFailure(ctx, lease, "persistence_or_compile_failed")
 	}
