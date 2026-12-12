@@ -4,9 +4,11 @@ import (
 	"net/http"
 
 	commonapi "github.com/addp/common/api"
+	"github.com/addp/common/client"
 	"github.com/addp/system/internal/models"
 	"github.com/addp/system/internal/service"
 	"github.com/gin-gonic/gin"
+	"github.com/gin-gonic/gin/binding"
 )
 
 type APIConsumerHandler struct {
@@ -31,7 +33,11 @@ func NewAPIConsumerHandler(service *service.APIConsumerService) *APIConsumerHand
 // @Router /tenant/api-consumers [post]
 func (h *APIConsumerHandler) Create(c *gin.Context) {
 	var req models.CreateAPIConsumerRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if err := commonapi.BindOptionalJSONStrict(c, &req); err != nil {
+		commonapi.RespondError(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := binding.Validator.ValidateStruct(&req); err != nil {
 		commonapi.RespondError(c, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -119,7 +125,11 @@ func (h *APIConsumerHandler) Update(c *gin.Context) {
 		return
 	}
 	var req models.UpdateAPIConsumerRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
+	if err := commonapi.BindOptionalJSONStrict(c, &req); err != nil {
+		commonapi.RespondError(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := binding.Validator.ValidateStruct(&req); err != nil {
 		commonapi.RespondError(c, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -250,6 +260,76 @@ func (h *APIConsumerHandler) RevokeCredential(c *gin.Context) {
 	}
 	if err := h.service.RevokeCredential(consumerID, credentialID, tenantID, principalID); err != nil {
 		commonapi.RespondError(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+// @Summary 列出服务应用授权 | List service applications
+// @Tags API 消费方 | API Consumers
+// @Security BearerAuth
+// @Param kind path string true "服务类型 | Service type" Enums(query,map)
+// @Param id path string true "服务 ID | Service ID"
+// @Success 200 {array} client.ApplicationOption
+// @Failure 400,401,403,500 {object} IAMErrorResponse
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["system.service_application_access.execute"]
+// @Router /service-applications/{kind}/{id} [get]
+func (h *APIConsumerHandler) Applications(c *gin.Context) { h.applicationAccess(c) }
+
+// @Summary 添加服务应用授权 | Grant application access
+// @Tags API 消费方 | API Consumers
+// @Security BearerAuth
+// @Param kind path string true "服务类型 | Service type" Enums(query,map)
+// @Param id path string true "服务 ID | Service ID"
+// @Param consumer_id path string true "消费方 ID | Consumer ID"
+// @Success 204
+// @Failure 400,401,403,500 {object} IAMErrorResponse
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["system.service_application_access.execute"]
+// @Router /service-applications/{kind}/{id}/{consumer_id} [put]
+func (h *APIConsumerHandler) Grant(c *gin.Context) { h.applicationAccess(c) }
+
+// @Summary 撤销服务应用授权 | Revoke application access
+// @Tags API 消费方 | API Consumers
+// @Security BearerAuth
+// @Param kind path string true "服务类型 | Service type" Enums(query,map)
+// @Param id path string true "服务 ID | Service ID"
+// @Param consumer_id path string true "消费方 ID | Consumer ID"
+// @Success 204
+// @Failure 400,401,403,500 {object} IAMErrorResponse
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["system.service_application_access.execute"]
+// @Router /service-applications/{kind}/{id}/{consumer_id} [delete]
+func (h *APIConsumerHandler) Revoke(c *gin.Context) { h.applicationAccess(c) }
+
+func (h *APIConsumerHandler) applicationAccess(c *gin.Context) {
+	_, tenant, _, err := iamTenantActor(c)
+	if err != nil {
+		respondIAMError(c, err)
+		return
+	}
+	id, err := commonapi.BindIDParam(c, "id")
+	if err != nil {
+		return
+	}
+	ref := client.APIConsumerServiceReference{ServiceType: c.Param("kind"), ServiceID: id}
+	commonapi.NoStore(c)
+	if c.Request.Method == http.MethodGet {
+		rows, err := h.service.ServiceApplications(c.Request.Context(), tenant, ref)
+		if err != nil {
+			respondIAMError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, rows)
+		return
+	}
+	consumer, err := commonapi.BindIDParam(c, "consumer_id")
+	if err != nil {
+		return
+	}
+	if err = h.service.SetApplicationGrant(c.Request.Context(), tenant, ref, consumer, c.Request.Method == http.MethodPut); err != nil {
+		respondIAMError(c, err)
 		return
 	}
 	c.Status(http.StatusNoContent)

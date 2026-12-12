@@ -366,7 +366,7 @@ frontend/src/
 
 **system.api_consumers / system.api_consumer_service_grants / system.api_consumer_credentials**:
 - API Consumer 只表达外部系统对已发布数据面 API 的机器调用，不生成 Principal 或 AuthContext；
-- Service Grant 使用 `(service_type, service_id)` 精确引用 owner 服务，首期只允许 `query`；
+- Service Grant 使用 `(service_type, service_id)` 精确引用 owner 服务，支持 `query` 和 `map`，由 Service 按单个服务核验管理范围后维护；
 - Credential 以 `addp_api_` 开头，System 只保存 SHA256 hash，明文仅在创建时返回一次；
 - Gateway 只在正式数据面入口识别该凭据，`/api/v1/*` 控制面必须显式拒绝；Service owner 再按 Tenant 与精确服务引用完成最终授权。
 
@@ -527,7 +527,7 @@ Module Name 必须与 OAuth Client `addp-<module>` 一致；Principal、Context 
 Engine Runtime Descriptor 不包含 `connection_info`。只有工作流或脚本 Runtime 可投影非密密的 `protocol/host/port`；数据引擎连接信息必须继续通过 Execution Authorization 或已明确授权的详情路由获取。
 
 ### API 消费方（Tenant User + 精确 Permission）
-- `POST /api/v1/system/tenant/api-consumers` - 创建 API 消费方并绑定精确服务引用
+- `POST /api/v1/system/tenant/api-consumers` - 创建 API 消费方，应用调用权在对应服务详情管理
 - `GET /api/v1/system/tenant/api-consumers` - 获取当前 Tenant 的 API 消费方列表
 - `GET /api/v1/system/tenant/api-consumers/:id` - 获取 API 消费方详情
 - `PUT /api/v1/system/tenant/api-consumers/:id` - 更新名称、说明、服务授权和速率限制
