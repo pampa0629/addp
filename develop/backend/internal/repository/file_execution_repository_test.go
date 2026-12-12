@@ -2,6 +2,7 @@ package repository
 
 import (
 	"bytes"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -97,6 +98,91 @@ func TestFileExecutionPendingPrivateFactsAndOriginalActorBinding(t *testing.T) {
 	ready, err := repo.Read(t.Context(), 7, item.ExecutionID)
 	if err != nil || ready.AdmissionState != "ready" || len(ready.Intent.Targets) != 0 {
 		t.Fatalf("read-only admission failed: %v", err)
+	}
+}
+
+func fileWaitingFixture(t *testing.T, observation commonclient.DevelopFileAdmissionObservation, approved int, pending []int, deadline time.Time) commonclient.DevelopFileAdmissionObservation {
+	t.Helper()
+	observation.State = "awaiting_approval"
+	fields, err := json.Marshal(map[string]any{"approved_count": approved,
+		"pending_target_indices": pending, "approval_deadline": deadline})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(fields, &observation); err != nil {
+		t.Fatal(err)
+	}
+	return observation
+}
+
+func TestFileApprovalWaiting(t *testing.T) {
+	db := newQueryExecutionTestDB(t)
+	runFileApprovalWaiting(t, db)
+}
+
+func runFileApprovalWaiting(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	ctx := t.Context()
+	repo := NewFileExecutionRepository(db)
+	item, sources := newFilePendingValues()
+	targets := []commonexecution.DevelopFileTargetIntent{
+		{NodeID: "first", Target: plugin.FileItemPath(12, "outputs/first.gpkg"), Mode: "fail"},
+		{NodeID: "second", Target: plugin.FileItemPath(12, "outputs/second.gpkg"), Mode: "fail"},
+	}
+	facts, err := repo.CreatePending(ctx, item, sources, targets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issued := fileIssuedFixture(t, facts)
+	issued.Authorization.ID = "113"
+	if err := repo.BindAuthorization(ctx, 7, item.ExecutionID, issued); err != nil {
+		t.Fatal(err)
+	}
+	var pending commonexecution.TaskExecution
+	if err := db.Where("execution_id = ?", item.ExecutionID).Take(&pending).Error; err != nil {
+		t.Fatal(err)
+	}
+	facts, err = repo.Read(ctx, 7, item.ExecutionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observed := fileAdmissionFixture(facts)
+	observed.AuthorizationID = issued.Authorization.ID
+	deadline := observed.ObservedAt.UTC().Truncate(time.Second).Add(5 * time.Minute)
+	observed = fileWaitingFixture(t, observed, 1, []int{1}, deadline)
+	if err := repo.ApplyAdmission(ctx, 7, item.ExecutionID, observed); err != nil {
+		t.Fatal(err)
+	}
+	details, err := repo.PendingApproval(ctx, &pending)
+	if err != nil || details == nil || details.ApprovedCount != 1 || !details.ApprovalDeadline.Equal(deadline) ||
+		len(details.PendingTargets) != 1 || details.PendingTargets[0] != (models.FileApprovalPendingTarget{TargetIndex: 1, NodeID: "second"}) {
+		t.Fatalf("wrong approval summary: %#v, %v", details, err)
+	}
+	other := pending
+	otherActor := int64(99)
+	other.ActorPrincipalID = &otherActor
+	if details, err := repo.PendingApproval(ctx, &other); err != nil || details != nil {
+		t.Fatalf("different actor received pending detail: %#v, %v", details, err)
+	}
+	queue := NewExecutionRepository(db)
+	if claimed, lease, err := queue.ClaimNext("workflow", ctx, "worker", time.Now(), time.Minute, nil); err != nil || claimed != nil || lease != nil {
+		t.Fatalf("waiting row was claimable: %#v, %#v, %v", claimed, lease, err)
+	}
+	ready := fileAdmissionFixture(facts)
+	ready.AuthorizationID = issued.Authorization.ID
+	ready.ObservedAt = time.Now().UTC()
+	ready.ApprovalIDs = []string{uuid.NewString(), uuid.NewString()}
+	if err := repo.ApplyAdmission(ctx, 7, item.ExecutionID, ready); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.ApplyAdmission(ctx, 7, item.ExecutionID, observed); err == nil {
+		t.Fatal("a stale waiting observation replaced ready")
+	}
+	if details, err := repo.PendingApproval(ctx, &pending); err != nil || details != nil {
+		t.Fatalf("ready execution still reported pending: %#v, %v", details, err)
+	}
+	if claimed, lease, err := queue.ClaimNext("workflow", ctx, "worker", time.Now(), time.Minute, nil); err != nil || claimed == nil || lease == nil || claimed.ExecutionID != item.ExecutionID {
+		t.Fatalf("ready row was not claimed: %#v, %#v, %v", claimed, lease, err)
 	}
 }
 

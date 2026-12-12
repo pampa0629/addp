@@ -1,5 +1,4 @@
 """Actual GPKG oracle and accurate rejection tests; no Hosted claims."""
-import copy
 import hashlib
 import io
 import importlib
@@ -111,12 +110,34 @@ def test_private_tiff_classified_geopackage(variant, tmp_path):
         'workflow_json': json.dumps(dag), 'outputs': ['save'],
         'inputs': inputs,
     }
-    cog = copy.deepcopy(dag)
-    cog['tasks'][-1].update(operator='raster_save', params={'input_raster': {'$ref': 'values'}, 'profile': 'cog'})
+    # TIFF-only inputs can produce COGs, but cannot mix them with the GeoPackage.
+    cog = {'id': 'surface', 'operator': 'raster_save', 'depends_on': ['values'],
+           'params': {'input_raster': {'$ref': 'values'}, 'profile': 'cog'}}
+    cog_tasks = [*dag['tasks'][:-1], cog]
+
+    def manifest(tasks, outputs):
+        return FileManifest.parse({**raw, 'workflow_json': json.dumps({'tasks': tasks}), 'outputs': outputs})
+
+    assert manifest(cog_tasks, ['surface']).output_formats == ('tiff',)
+    if len(inputs) == 2:
+        third = {'id': 'extra', 'operator': 'raster_load', 'params': {}, 'depends_on': []}
+        with pytest.raises(PrivateFileError, match='WORKFLOW_MISMATCH'):
+            FileManifest.parse({**raw, 'inputs': [*inputs, {**inputs[0], 'node_id': 'extra'}],
+                                'workflow_json': json.dumps({'tasks': [third, *cog_tasks]}),
+                                'outputs': ['surface']})
     with pytest.raises(PrivateFileError, match='WORKFLOW_MISMATCH'):
-        FileManifest.parse({**raw, 'workflow_json': json.dumps(cog)})
+        manifest(cog_tasks, ['save'])
     with pytest.raises(PrivateFileError, match='WORKFLOW_MISMATCH'):
-        FileManifest.parse({**raw, 'workflow_json': json.dumps({'tasks': dag['tasks'][:-1]}), 'outputs': []})
+        manifest([*dag['tasks'], cog], ['save', 'surface'])
+    with pytest.raises(PrivateFileError, match='WORKFLOW_MISMATCH'):
+        manifest([*dag['tasks'], {**dag['tasks'][-1], 'id': 'other'}], ['save', 'other'])
+    for forbidden in ({'write_mode': 'overwrite'}, {'target_name': 'external.tif'},
+                      {'access_plan': {}}, {'profile': 'geotiff'}):
+        invalid = {**cog, 'params': {**cog['params'], **forbidden}}
+        with pytest.raises(PrivateFileError, match='WORKFLOW_MISMATCH'):
+            manifest([*cog_tasks[:-1], invalid], ['surface'])
+    with pytest.raises(PrivateFileError, match='WORKFLOW_MISMATCH'):
+        manifest(dag['tasks'][:-1], [])
 
     creator = ('develop-service-principal', '2')
     files = PrivateFiles(FileManifest.parse(raw), creator, parent=tmp_path)

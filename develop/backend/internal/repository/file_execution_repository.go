@@ -263,19 +263,31 @@ func (r *FileExecutionRepository) ApplyAdmission(ctx context.Context, tenant uin
 		if err != nil || !reflect.DeepEqual(current, &facts.Intent) {
 			return commonapi.ErrConflict
 		}
-		state := observation.State
-		if state == "awaiting_approval" {
-			return nil
+		if !observation.ValidApprovals(len(facts.Intent.Targets)) {
+			return commonapi.ErrConflict
 		}
-		if state != "ready" && state != "rejected" {
+		if len(row.AdmissionJSON) != 0 {
+			var previous commonclient.DevelopFileAdmissionObservation
+			if err := json.Unmarshal(row.AdmissionJSON, &previous); err != nil {
+				return err
+			}
+			if observation.ObservedAt.Before(previous.ObservedAt) {
+				return commonapi.ErrConflict
+			}
+		}
+		state := observation.State
+		switch state {
+		case "awaiting_approval":
+			// This observation is visible to the original actor, but the row
+			// remains in the original non-claimable pending state.
+			state = "pending"
+		case "ready", "rejected":
+		default:
 			return commonapi.ErrConflict
 		}
 		encoded, err := json.Marshal(observation)
 		if err != nil {
 			return err
-		}
-		if !observation.ValidApprovals(len(facts.Intent.Targets)) {
-			return commonapi.ErrConflict
 		}
 		if state == "rejected" {
 			if err := commonexecution.RejectUnstarted(ctx, tx, commonexecution.PendingIdentity{ExecutionID: executionID,
@@ -287,6 +299,56 @@ func (r *FileExecutionRepository) ApplyAdmission(ctx context.Context, tenant uin
 		return tx.Model(&row).Updates(map[string]any{"admission_state": state, "admission_json": encoded,
 			"admission_expires_at": observation.ExpiresAt.UTC(), "version": row.Version + 1}).Error
 	})
+}
+
+// PendingApproval reads the latest current observation alongside the still
+// pending public execution. The caller already checked current user access.
+func (r *FileExecutionRepository) PendingApproval(ctx context.Context, execution *commonexecution.TaskExecution) (*models.FileApprovalPending, error) {
+	if execution.Status != commonexecution.ExecutionStatusPending || execution.TaskType != commonexecution.TaskTypeWorkflow ||
+		execution.ExecutionAuthorizationID == nil || execution.ActorPrincipalID == nil ||
+		execution.ActorTenantMembershipID == nil || execution.IssuedAuthorizationVersion == nil {
+		return nil, nil
+	}
+	db := r.db.WithContext(ctx)
+	clock := fileAdmissionClock(db)
+	unstarted := db.Model(&commonexecution.TaskExecution{}).Select("1").Where(
+		"execution_id = ? AND tenant_id = ? AND module = ? AND status = ? AND attempt = 0 AND started_at IS NULL AND lease_token IS NULL AND authorization_expires_at > "+clock,
+		execution.ExecutionID, execution.TenantID, commonexecution.ModuleDevelop, commonexecution.ExecutionStatusPending)
+	var row models.FileExecution
+	err := db.Where("execution_id = ? AND tenant_id = ? AND actor_principal_id = ? AND actor_membership_id = ? AND authorization_version = ? "+
+		"AND admission_state = 'pending' AND admission_expires_at > "+clock,
+		execution.ExecutionID, execution.TenantID, *execution.ActorPrincipalID, *execution.ActorTenantMembershipID, *execution.IssuedAuthorizationVersion).
+		Where("EXISTS (?)", unstarted).Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	facts, err := privateFileFacts(&row)
+	if err != nil {
+		return nil, err
+	}
+	var observation commonclient.DevelopFileAdmissionObservation
+	if err := json.Unmarshal(row.AdmissionJSON, &observation); err != nil {
+		return nil, err
+	}
+	if observation.State != "awaiting_approval" || observation.AuthorizationID != facts.AuthorizationID ||
+		observation.ExecutionID != facts.ExecutionID || observation.ExpectedAttempt != facts.Intent.ExpectedAttempt ||
+		observation.ScopeDigest != facts.ScopeDigest || !observation.ValidApprovals(len(facts.Intent.Targets)) {
+		return nil, nil
+	}
+	pending := &models.FileApprovalPending{
+		ApprovedCount:    *observation.ApprovedCount,
+		ApprovalDeadline: observation.ApprovalDeadline,
+		PendingTargets:   make([]models.FileApprovalPendingTarget, 0, len(observation.PendingTargetIndices)),
+	}
+	for _, index := range observation.PendingTargetIndices {
+		pending.PendingTargets = append(pending.PendingTargets, models.FileApprovalPendingTarget{
+			TargetIndex: index, NodeID: facts.Intent.Targets[index].NodeID,
+		})
+	}
+	return pending, nil
 }
 
 // PendingAdmissions contains only original, bound, still-unstarted executions.
