@@ -668,3 +668,13 @@ other = "Grant or revoke access to map services you published."
 other = "Verify WMS source access"
 [permissions.system.service_map_access.execute.description]
 other = "Verify publication source reads and local tenant recipients for the Service runtime."
+
+[permissions.service.application_access.update.name]
+other = "Manage application access"
+[permissions.service.application_access.update.description]
+other = "Manage API consumers for owned or assigned query and map services."
+
+[permissions.system.service_application_access.execute.name]
+other = "Maintain application grants"
+[permissions.system.service_application_access.execute.description]
+other = "Allow Service to read and change application grants for a single service in this tenant."

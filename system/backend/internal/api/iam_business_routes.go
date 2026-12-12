@@ -16,7 +16,7 @@ func RegisterIAMMigratedBusinessRoutes(
 	cleanupHandler *CleanupHandler,
 ) error {
 	if api == nil || runtime == nil || runtime.Authentication == nil ||
-		runtime.UserAccessCredential == nil || runtime.BusinessCredential == nil ||
+		runtime.ServiceCredential == nil || runtime.UserAccessCredential == nil || runtime.BusinessCredential == nil ||
 		engineHandler == nil || apiConsumerHandler == nil || cleanupHandler == nil {
 		return errors.New("IAM 业务路由依赖不完整")
 	}
@@ -118,6 +118,24 @@ func RegisterIAMMigratedBusinessRoutes(
 		apiConsumers.GET("/:id/credentials", apiConsumerPermissions["iam.api_consumer_credential.read"], apiConsumerHandler.ListCredentials)
 		apiConsumers.DELETE("/:id/credentials/:credential_id", apiConsumerPermissions["iam.api_consumer_credential.revoke"], apiConsumerHandler.RevokeCredential)
 	}
+
+	serviceContext, err := middleware.NewIAMServiceContextGuard("tenant")
+	if err != nil {
+		return err
+	}
+	serviceClient, err := middleware.NewIAMClientGuard("addp-service")
+	if err != nil {
+		return err
+	}
+	applicationPermission, err := permission("system.service_application_access.execute")
+	if err != nil {
+		return err
+	}
+	applications := api.Group("/service-applications/:kind/:id")
+	applications.Use(runtime.Authentication, runtime.ServiceCredential, serviceContext, serviceClient, applicationPermission)
+	applications.GET("", apiConsumerHandler.Applications)
+	applications.PUT("/:consumer_id", apiConsumerHandler.Grant)
+	applications.DELETE("/:consumer_id", apiConsumerHandler.Revoke)
 
 	cleanupRead, err := permission("system.cleanup.read")
 	if err != nil {

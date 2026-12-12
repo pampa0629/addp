@@ -139,6 +139,40 @@ func TestQueryServiceRouteProxiesCanonicalPostOnly(t *testing.T) {
 	}
 }
 
+func TestPublishedConsumerMiddlewareCoversQueryAndWMS(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	router := newPublishedRouter(func(c *gin.Context) {
+		c.Status(http.StatusNoContent)
+	}, func(c *gin.Context) {
+		c.Next()
+	}, func(c *gin.Context) {
+		if c.GetHeader("X-API-Key") != "" {
+			c.AbortWithStatus(http.StatusTooManyRequests)
+		}
+	})
+	for _, test := range []struct {
+		method string
+		path   string
+		key    string
+		status int
+	}{
+		{http.MethodPost, "/api/query/example/query", "addp_api_fixture", http.StatusTooManyRequests},
+		{http.MethodGet, "/wms/example?SERVICE=WMS&REQUEST=GetMap", "addp_api_fixture", http.StatusTooManyRequests},
+		{http.MethodGet, "/wms/example?SERVICE=WMS&REQUEST=GetMap", "", http.StatusNoContent},
+		{http.MethodGet, "/wmts/example", "addp_api_fixture", http.StatusNoContent},
+	} {
+		req := httptest.NewRequest(test.method, test.path, nil)
+		if test.key != "" {
+			req.Header.Set("X-API-Key", test.key)
+		}
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, req)
+		if response.Code != test.status {
+			t.Errorf("%s %s returned %d, want %d", test.method, test.path, response.Code, test.status)
+		}
+	}
+}
+
 func TestCatalogReadSwitchesOnlyBeforeDispatch(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	const entries = "/api/v1/catalog/entries"

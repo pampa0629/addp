@@ -1,6 +1,16 @@
 {
   "manager": {
     "netcdfGlobe": {
+      "profile": "交点深度曲线",
+      "profileValue": "剪切波速扰动（%）",
+      "profileFailed": "深度曲线读取不完整",
+      "profileRetry": "重新读取",
+      "fullscreen": "全屏",
+      "exitFullscreen": "退出全屏",
+      "fullscreenFailed": "无法切换全屏，请检查浏览器权限。",
+      "depthSlider": "深度层位",
+      "play": "播放",
+      "pause": "暂停",
       "region": {
         "open": "地表选区",
         "leave": "返回经纬剖面",

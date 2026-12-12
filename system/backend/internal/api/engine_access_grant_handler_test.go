@@ -128,3 +128,33 @@ func TestEngineGrantRevocationHTTPContract(t *testing.T) {
 		}
 	}
 }
+func (grantServiceFunc) MyCreateDirectories(context.Context, string) ([]engineaccess.CreateDirectoryCandidate, error) {
+	panic("unexpected candidate query")
+}
+
+type ownDirectoryFixture struct {
+	grantServiceFunc
+	calls int
+}
+
+func (f *ownDirectoryFixture) MyCreateDirectories(_ context.Context, bearer string) ([]engineaccess.CreateDirectoryCandidate, error) {
+	if bearer != "addp_at_fixture" {
+		panic("unexpected credential")
+	}
+	f.calls++
+	return []engineaccess.CreateDirectoryCandidate{}, nil
+}
+
+func TestOwnCreateDirectoriesHTTPContract(t *testing.T) {
+	const path = "/api/v1/system/engine-access/my-create-directories"
+	service := &ownDirectoryFixture{}
+	projection := testIAMActorContext("tenant")
+	engineDelegationTestRequest(t, grantTestRouter(t, &projection, service), "GET", path, nil, 403)
+	projection.Authorization.RoleAssignments = []shared.RoleAssignment{{AssignmentID: "1", RoleKey: "custom.writer", SourceType: "manual", ValidFrom: time.Now().Add(-time.Minute), Scope: shared.AssignmentScope{Type: "tenant", TenantID: projection.Context.TenantID}, Permissions: []string{"develop.data_write.execute"}}}
+	router := grantTestRouter(t, &projection, service)
+	engineDelegationTestRequest(t, router, "GET", path+"?principal_id=17", nil, 400)
+	response := engineDelegationTestRequest(t, router, "GET", path, nil, 200)
+	if response.Header().Get("Cache-Control") != "no-store" || response.Body.String() != "[]" || service.calls != 1 {
+		t.Fatal("not an uncached caller-only array")
+	}
+}

@@ -2,8 +2,6 @@ package models
 
 import "time"
 
-const APIConsumerServiceTypeQuery = "query"
-
 // APIConsumer 是 Tenant 为外部系统登记的数据面 API 调用方，不是 Principal。
 type APIConsumer struct {
 	ID                   uint                      `gorm:"primaryKey" json:"id"`
@@ -54,23 +52,21 @@ func (APIConsumerCredential) TableName() string {
 }
 
 type APIConsumerServiceReference struct {
-	ServiceType string `json:"service_type" binding:"required,oneof=query"`
+	ServiceType string `json:"service_type" binding:"required,oneof=query map"`
 	ServiceID   uint   `json:"service_id" binding:"required"`
 }
 
 type CreateAPIConsumerRequest struct {
-	Name               string                        `json:"name" binding:"required,max=120"`
-	Description        string                        `json:"description" binding:"max=500"`
-	ServiceGrants      []APIConsumerServiceReference `json:"service_grants" binding:"required,min=1,dive"`
-	RateLimitPerMinute int                           `json:"rate_limit_per_minute" binding:"omitempty,min=1,max=100000"`
+	Name               string `json:"name" binding:"required,max=120"`
+	Description        string `json:"description" binding:"max=500"`
+	RateLimitPerMinute int    `json:"rate_limit_per_minute" binding:"omitempty,min=1,max=100000"`
 }
 
 type UpdateAPIConsumerRequest struct {
-	Name               string                        `json:"name" binding:"omitempty,max=120"`
-	Description        *string                       `json:"description" binding:"omitempty,max=500"`
-	ServiceGrants      []APIConsumerServiceReference `json:"service_grants" binding:"omitempty,min=1,dive"`
-	RateLimitPerMinute int                           `json:"rate_limit_per_minute" binding:"omitempty,min=1,max=100000"`
-	Status             string                        `json:"status" binding:"omitempty,oneof=active suspended"`
+	Name               string  `json:"name" binding:"omitempty,max=120"`
+	Description        *string `json:"description" binding:"omitempty,max=500"`
+	RateLimitPerMinute int     `json:"rate_limit_per_minute" binding:"omitempty,min=1,max=100000"`
+	Status             string  `json:"status" binding:"omitempty,oneof=active suspended"`
 }
 
 type CreateAPIConsumerCredentialRequest struct {

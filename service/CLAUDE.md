@@ -54,7 +54,7 @@ Service 是 `service.definition.*`、`service.external_registration.*` 和 `serv
 管理路由前缀：`/api/v1/service`。
 
 - Portal 不通过旧资产来源引用读取 Service 端点；服务消费入口由后续 Service Catalog owner 接入和 Asset 授权结果统一表达。
-- 服务消费目录：`GET /consumer/services` 以 `service.data_read.execute` 返回当前用户可执行服务摘要，`GET /consumer/services/:service_type/:service_id` 返回 `addp.service_consumer/v1` Consumer Descriptor；`GET /consumer/api-consumer-services` 以 `service.definition.read` 向 API Consumer 管理员返回同一 owner 过滤后的可授权摘要，但不授予数据执行权。所有目录都不得投影 SQL、Engine、schema、table 或管理 DTO。
+- 服务消费目录：`GET /consumer/services` 以 `service.data_read.execute` 返回当前用户可执行服务摘要，`GET /consumer/services/:service_type/:service_id` 返回 `addp.service_consumer/v1` Consumer Descriptor。应用调用权仅由服务负责人或指定管理者持 `service.application_access.update` 在服务详情中管理。所有目录都不得投影 SQL、Engine、schema、table 或管理 DTO。
 - 企业目录来源：`GET /catalog-resources/changes` 返回 QueryService 最小摘要变化；`POST /runtime/catalog-references/resolve` 动态返回当前最小摘要。两个路由只接受 `addp-catalog` 和 `service.catalog.read`，不得返回 SQL、协议、输出契约或 Consumer Descriptor。
 - 查询服务管理：`POST/GET /query`、`GET/PUT/DELETE /query/:id`；公开执行端点：`POST /api/query/:serviceName/query`。 列表可同时传入正整数 `metric_implementation_id` 与 `metric_revision_id`，仅返回当前租户内绑定该确切修订的 analytical 服务（包括停用服务）；两项必须同时提供，不完整、重复或非法值返回 400。筛选与 search、分页共同作用，total 为筛选后总数。
 - 管理 API：查询服务、图查询服务、注册服务、瓦片服务与图层按 ID 读取或写入时，必须以 AuthContext 的当前 Tenant 限定资源；`/tile-layers/:serviceId/:layerId` 还须校验图层所属服务与路径一致，跨租户或不匹配返回 404。注册服务的公开代理端点属于单独的外部消费边界。

@@ -854,6 +854,8 @@
           "execution_authorization": "Execution Authorization",
           "external_identity": "External Identity",
           "external_registration": "External Service Registration",
+          "application_access": "Service application access",
+          "service_application_access": "Application grant administration",
           "map_access": "WMS Access",
           "service_map_access": "WMS Access Verification",
           "finding": "Security Finding",
@@ -1198,6 +1200,7 @@
         "selectAction": "Select permission type",
         "action": "Access type",
         "actions": {
+          "create": "Create files directly in this directory (no read access)",
           "metadata_read": "Metadata only",
           "read": "Read data (including metadata)"
         },
@@ -1432,6 +1435,15 @@
         "script": "Script",
         "none": "None"
       },
+      "trinoSources": {
+        "title": "Federated sources",
+        "scope": "Only visible sources matching the deployment approval are shown. Use catalog.schema.table in SQL. Table access is checked at query time.",
+        "failed": "Could not verify federated sources. Check Trino status, deployment approval and your permissions.",
+        "empty": "No visible sources match the deployment approval",
+        "catalog": "SQL catalog",
+        "binding": "Deployment approval",
+        "matched": "Matched"
+      },
       "instanceOverview": {
         "title": "Instance overview",
         "queriedAt": "Queried at",
@@ -1518,6 +1530,7 @@
           "scan": "Scan Config"
         },
         "basicInfo": {
+          "connectionVersion": "Connection version",
           "serverVersion": "Server version",
           "serverVersionCheckedAt": "Version observed at",
           "id": "ID",
@@ -1998,14 +2011,12 @@
       "title": "API Consumers",
       "create": "Create Consumer",
       "boundaryTitle": "Only for calling explicitly granted data-service APIs",
-      "boundaryDescription": "API consumer credentials cannot sign in or access any /api/v1 control-plane endpoint. Phase 1 supports published query services only.",
-      "noServices": "No service grants",
+      "boundaryDescription": "Register applications, credentials and rate limits here. Grant access in query or map service details. API keys cannot sign in or access management APIs.",
       "ratePerMin": "{rate} req/min",
       "columns": {
         "id": "ID",
         "name": "Consumer Name",
         "description": "Description",
-        "allowedServices": "Service Grants",
         "rateLimit": "Rate Limit",
         "status": "Status",
         "createdAt": "Created At",
@@ -2031,22 +2042,14 @@
         "namePlaceholder": "For example: External reporting",
         "description": "Description",
         "descPlaceholder": "Describe the calling system and purpose",
-        "allowedServices": "Service Grants",
-        "allowedServicesPlaceholder": "Select at least one published query service",
         "rateLimit": "Rate Limit",
         "rateLimitTip": "Maximum requests per minute",
         "status": "Status",
         "active": "Active",
         "suspended": "Suspended"
       },
-      "services": {
-        "public": "Public",
-        "private": "Tenant",
-        "fallback": "Query service #{id}"
-      },
       "rules": {
         "nameRequired": "Please enter a consumer name",
-        "serviceRequired": "Select at least one service grant",
         "rateLimitRequired": "Please set rate limit"
       },
       "credentials": {
@@ -2090,7 +2093,6 @@
       },
       "msg": {
         "loadFailed": "Failed to load API consumers",
-        "servicesLoadFailed": "Failed to load grantable services",
         "createSuccess": "Created successfully",
         "updateSuccess": "Updated successfully",
         "opFailed": "Operation failed",

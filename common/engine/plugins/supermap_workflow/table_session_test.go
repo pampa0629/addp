@@ -260,3 +260,50 @@ func runtimeConnectionInfo(t *testing.T, rawURL string) plugin.ConnectionInfo {
 	}
 	return plugin.ConnectionInfo{"protocol": parsed.Scheme, "host": parsed.Hostname(), "port": port}
 }
+
+func TestSDXBatchBigintThroughRuntime(t *testing.T) {
+	for _, tc := range []struct {
+		raw     string
+		want    any
+		invalid bool
+	}{
+		{"7", int64(7), false},
+		{"9007199254740993", int64(9007199254740993), false},
+		{"-9223372036854775808", int64(-9223372036854775808), false},
+		{"9223372036854775807", int64(9223372036854775807), false},
+		{"null", nil, false},
+		{"9223372036854775808", nil, true},
+		{"1.5", nil, true},
+		{"7.0", nil, true},
+		{`"7"`, nil, true},
+	} {
+		t.Run(tc.raw, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(`{"status":"success","batch":{"fields":[{"name":"key","type":"bigint"},{"name":"length","type":"double"}],"rows":[{"key":` + tc.raw + `,"length":2.25}]}}`))
+			}))
+			defer server.Close()
+			provider, err := NewSDXPostgreSQLTableProvider(plugin.NewHTTPWorkflowRuntimeProvider("supermap_workflow", "SuperMap Workflow"), runtimeConnectionInfo(t, server.URL))
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := sdxPostgreSQLReadSession{provider: provider, sessionID: "read-1"}
+			batch, err := s.ReadBatch(context.Background(), 1)
+			if tc.invalid {
+				if err == nil || batch != nil {
+					t.Fatalf("invalid bigint returned batch %#v, err %v", batch, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := batch.Rows[0]["key"]; got != tc.want || batch.Rows[0]["length"] != 2.25 {
+				t.Fatalf("unexpected native row %#v, key type %T", batch.Rows[0], got)
+			}
+			rows, err := datatype.RowsForJSON(batch.Fields, batch.Rows)
+			if err != nil || (tc.want != nil && rows[0]["key"] != tc.raw) || (tc.want == nil && rows[0]["key"] != nil) {
+				t.Fatalf("unexpected public rows %#v, err %v", rows, err)
+			}
+		})
+	}
+}

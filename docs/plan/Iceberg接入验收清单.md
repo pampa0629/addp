@@ -55,15 +55,24 @@
 - `docker inspect` 确认数据目录 `/var/lib/postgresql/data` 挂载迁移后的 `business_polaris_arm64_20261211`。启动日志显示使用已有数据库目录并跳过初始化。Compose 提示旧卷标签仍存在，原回退卷 `business_polaris_data` 保留。
 - 通过本机 Polaris REST Catalog 加载原 warehouse，用夹具存储身份从 Business MinIO 读回原 `science.observations` 的 `station-001` 至 `station-041`。表 UUID 仍为 `c49115b7-9523-410a-b92a-405b4910d4c9`，快照仍为 `8540610258537798545`。该表与两个 `survey` 表的 UUID、快照及元数据位置与迁移后首次读取的回执一致。本次复验覆盖服务恢复和原表持久性，普通用户授权及 Manager 撤权沿用上方实测。
 
-#### Business 默认启动自动恢复 Polaris
+#### Business 容器重启策略
 
-2026-12-12（北京时间），在本机 `business/.env` 设置 `POLARIS_AUTO_START=true`。共享工作区提供既有配置、容器和数据卷。在其 `business/scripts` 目录用 Bash 无参数执行本次候选 `start.sh` 全文（SHA-256 `e7259e8941d714bbd5117a97349340d5598aa279d3a77a028c983f26c8a94291`）。首次通过标准输入试跑在停用 PostgreSQL 采集来源后提前结束。改用 `bash -c` 完整执行，既有 Polaris 和数据库保持运行，PostgreSQL 与 MinIO 采集来源均重新应用成功。
+2026-12-12（北京时间），Business 取消 Polaris 专属启动开关。首次启用或显式停止后使用 `bash business/scripts/start.sh -polaris`。全部 profile 的 Compose 配置共 35 个服务，29 个使用 `unless-stopped`，6 个保留 `no`，依据见 [Business 容器重启策略](../../business/README.md#容器重启策略)。
+
+- 本机对已运行的 Polaris 和专用 PostgreSQL 原地更新重启策略。`docker inspect` 确认二者均为 `unless-stopped`、健康，容器 ID 和启动时间（10:42:24、10:42:18）保持不变。引导容器仍为 `no`，退出码 0。PostgreSQL 15.20 仍为 `aarch64`，挂载 `business_polaris_arm64_20261211`。
+- 通过本机 Polaris 和 Business MinIO 用夹具身份读回 `science.observations` 的 41 个预期站点。三张表的 UUID、快照、元数据位置及样表行数回执与迁移后记录逐字节一致。
+- `make test-common-iceberg-rest` 在隔离 MinIO 环境通过。显式停止并重新启动 Polaris 及其专用数据库后，原表 UUID 和元数据位置保持一致。Meta 扫描、表级只读凭据、System 委托、DuckDB 和 Spark 固定快照读取均通过，独占容器、卷和网络已清理。
+- 本轮未重启 Docker Desktop。待下次计划内重启后，核对原先运行的两个容器自动恢复、一次性引导未重跑、显式停止的服务保持停止，并复读样表。
+
+#### 历史实测：Business 默认启动恢复 Polaris（已停用）
+
+2026-12-12（北京时间），[PR #191](https://github.com/pampa0629/addp/pull/191) 曾通过 Business 专属开关恢复 Polaris。共享工作区提供既有配置、容器和数据卷。在其 `business/scripts` 目录用 Bash 无参数执行当时的候选 `start.sh` 全文（SHA-256 `e7259e8941d714bbd5117a97349340d5598aa279d3a77a028c983f26c8a94291`）。首次通过标准输入试跑在停用 PostgreSQL 采集来源后提前结束。改用 `bash -c` 完整执行，既有 Polaris 和数据库保持运行，PostgreSQL 与 MinIO 采集来源均重新应用成功。
 
 10:42:08 执行 `bash business/scripts/stop.sh -polaris` 后确认 Catalog 和专用数据库均已停止。再次执行无参数启动，日志先确认 MinIO 就绪，随后专用 PostgreSQL 于 10:42:18 启动，引导容器退出码为 0，Polaris 于 10:42:24 启动。两项健康检查均通过，启动命令返回 0。Business PostgreSQL 和 MinIO 的启动时间均保持在 09:38。
 
 专用 PostgreSQL 15.20 运行在 `aarch64`，挂载 `business_polaris_arm64_20261211`。通过 Polaris 和 Business MinIO 读回 `science.observations` 的 41 个预期站点。包含两张 `survey` 表在内的三表 UUID、快照、元数据位置及样表行数回执与迁移后回执逐字节一致。
 
-`make test-business-config` 的隔离脚本测试覆盖未配置、仅填凭据、显式关闭、单独选择其他引擎、显式 `-polaris`、MinIO 未就绪及 Catalog 启动失败。全量 `-all` 验证了开关非法值的拒绝路径，本机实际启动范围为默认服务与 Polaris。
+当时的 `make test-business-config` 覆盖开关、凭据、MinIO 就绪与 Catalog 启动失败。现行部署已取消该开关，按 [Business 容器重启策略](../../business/README.md#容器重启策略)管理。
 
 ### AWS S3 准入核查
 

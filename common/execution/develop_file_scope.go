@@ -234,7 +234,7 @@ func (s *DevelopBoundFileScope) Validate() error {
 		hasGeoJSON = hasGeoJSON || source.Format == "geojson"
 	}
 	standaloneTIFF := hasTIFF && !hasGeoPackage
-	if (hasTIFF && hasGeoJSON) || (standaloneTIFF && (len(s.Sources) > 2 || len(s.Targets) != 1)) {
+	if (hasTIFF && hasGeoJSON) || (standaloneTIFF && (len(s.Sources) > 2 || len(s.Targets) == 0)) {
 		return errDevelopFileScope
 	}
 	targetPaths := make(map[string]bool, len(s.Targets))
@@ -242,7 +242,7 @@ func (s *DevelopBoundFileScope) Validate() error {
 		key := developFilePathKey(target.Target)
 		targetFormat := DevelopFileTargetFormat(target.Target)
 		if targetPaths[key] || targetFormat == "" ||
-			(targetFormat == "tiff" && !hasTIFF) || (standaloneTIFF && targetFormat != "geopackage") ||
+			(targetFormat == "tiff" && !hasTIFF) || (standaloneTIFF && len(s.Targets) > 1 && targetFormat != "tiff") ||
 			target.Mode != "fail" || !developFileVersion(target.EngineVersion) {
 			return errDevelopFileScope
 		}

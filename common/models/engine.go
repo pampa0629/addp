@@ -126,6 +126,7 @@ type Engine struct {
 	Description          string         `gorm:"column:description;type:text" json:"description"`
 	IdentityKey          JSONString     `gorm:"column:identity_key;type:jsonb;not null" json:"-"`
 	PoolOnlySinceVersion *int64         `gorm:"column:pool_only_since_version" json:"-"`
+	ConnectionVersion    int64          `gorm:"column:connection_version;not null;default:1" json:"connection_version"`
 	Version              int64          `gorm:"column:version;not null;default:1" json:"version"`
 	LifecycleState       string         `gorm:"column:lifecycle_state;size:20;not null;default:'active';index" json:"lifecycle_state"`
 	CreatedBy            *uint          `gorm:"column:created_by" json:"created_by,omitempty"`
@@ -180,6 +181,7 @@ func (e *Engine) BeforeCreate(_ *gorm.DB) error {
 	if e.Version < 1 {
 		e.Version = 1
 	}
+	e.ConnectionVersion = e.Version
 	if e.IdentityKey != "" {
 		return nil
 	}
@@ -202,6 +204,7 @@ type EngineRuntimeEndpoint struct {
 // EngineRuntimeDescriptor is System's masked control-plane projection for
 // runtime discovery. It intentionally has no connection_info field.
 type EngineRuntimeDescriptor struct {
+	ConnectionVersion int64 `json:"connection_version,omitempty" swaggerignore:"true"`
 	// Version is the System record revision. Only the single-engine response includes it.
 	Version          int64                  `json:"version,omitempty" swaggerignore:"true"`
 	ID               uint                   `json:"id"`

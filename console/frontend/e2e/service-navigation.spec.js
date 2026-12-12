@@ -19,9 +19,18 @@ const registered = {
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('addp-lang', 'zh-cn'))
   page.on('pageerror', error => { throw error })
+  let appGranted = false
   await page.route(url => url.pathname.startsWith('/api/'), async route => {
     const request = route.request()
     const path = new URL(request.url()).pathname
+    if (path === '/api/v1/service/application-access/map/1') {
+      return route.fulfill({ json: { owner: true, can_manage: true, applications: [{ id: '2', name: '山行', active: true, granted: appGranted }] } })
+    }
+    if (path === '/api/v1/service/application-access/map/1/consumers/2') {
+      expect(['PUT', 'DELETE']).toContain(request.method())
+      appGranted = request.method() === 'PUT'
+      return route.fulfill({ status: 204 })
+    }
     if (request.method() === 'GET') {
       if (path === '/api/v1/service/registered/49') return route.fulfill({ json: registered })
       if (['query', 'maps', 'tile', 'graph', 'registered'].some(kind => path === `/api/v1/service/${kind}`)) {
@@ -542,6 +551,16 @@ for (const [name, type] of [['GeoServer', 'geoserver'], ['MapServer', 'mapserver
     await expect(detail.getByRole('row').filter({ hasText: '数据引擎名称' })).toContainText('Business PostgreSQL')
     await expect(detail.getByRole('row').filter({ hasText: '数据引擎 ID' }).getByText('2', { exact: true })).toBeVisible()
     await expect(detail.getByRole('textbox', { name: 'WMS 地址' })).toHaveValue(wmsURL)
+    if (type === 'mapserver') {
+      await expect(detail.getByText('暂无已授权应用')).toBeVisible()
+      await detail.getByText('选择 API 消费方', { exact: true }).click()
+      await page.getByRole('option', { name: '山行 · 2' }).click()
+      await detail.getByRole('button', { name: '授予调用权' }).click()
+      await expect(detail.getByText('山行 · 2', { exact: true })).toBeVisible()
+      await detail.getByRole('button', { name: '撤销' }).click()
+      await page.getByRole('button', { name: '确定', exact: true }).click()
+      await expect(detail.getByText('暂无已授权应用')).toBeVisible()
+    }
     await page.keyboard.press('Escape')
     await expect(detail).toHaveCount(0)
 

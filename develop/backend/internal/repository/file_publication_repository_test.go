@@ -55,7 +55,8 @@ func runPrivatePublicationCase(t *testing.T, db *gorm.DB, repo *FileExecutionRep
 		t.Fatal(err)
 	}
 	waiting := fileAdmissionFixture(facts)
-	waiting.AuthorizationID, waiting.State = issued.Authorization.ID, "awaiting_approval"
+	waiting.AuthorizationID = issued.Authorization.ID
+	waiting = fileWaitingFixture(t, waiting, 0, []int{0}, waiting.ExpiresAt.UTC().Add(time.Minute))
 	if err := repo.ApplyAdmission(ctx, 7, item.ExecutionID, waiting); err != nil {
 		t.Fatal(err)
 	}

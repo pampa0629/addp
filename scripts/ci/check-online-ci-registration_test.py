@@ -4886,13 +4886,16 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
         (self.repository / "Makefile").write_text(
             "test-execution-online-ci-runner:\n"
             "\t@python3 scripts/test/cleanup-native-effects-online.py\n"
-            "\t@node --check console/frontend/e2e/online/cleanup-execution.spec.js\n")
+            "\t@node --check console/frontend/e2e/online/cleanup-execution.spec.js\n"
+            "\t@node --check manager/frontend/e2e/geometry-preview-support.js\n")
         git("add", "."); git("commit", "-qm", "baseline")
         cases = []
         for relative in ("Makefile", ".node-version", ".github/actions/ci-gate-summary/action.yml",
                          "scripts/test/cleanup-native-effects-online.py", "business/scripts/online-continuous-fixture.sh",
                          "console/frontend/e2e/online/cleanup-execution.spec.js", "engines/geopython-workflow/test_online_vector_zonal_percentile_fixture.py",
                          "graph/frontend/Dockerfile", "manager/frontend/e2e/geometry-preview-support.js",
+                         "common-frontend/basic/src/components/MonitorExecutionsButton.vue",
+                         "system/backend/internal/api/cdc_source_replication_test.go",
                          "system/backend/cmd/online-test-fixture/main.go", "transfer/backend/internal/planner/online_write_failure_contract_test.go",
                          "common/httptrace/execution.go", "develop/backend/internal/repository/execution_trace.go",
                          "nginx/nginx.conf", "orchestrator/backend/internal/service/execution_trace.go"):
@@ -4908,6 +4911,11 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
         # The workflow projects a verified image-only round onto an empty range.
         cases.append(("push", code_sha, code_sha, False))
         for relative in ("docs/books/unrelated.md", "docs/plan/unrelated.md",
+                         "common-frontend/basic/src/utils/engineApprovalInitialization.mjs",
+                         "common-frontend/basic/tests/engineApprovalInitialization.test.mjs",
+                         "system/frontend/e2e/engine-data-authorization.e2e.js",
+                         "manager/frontend/e2e/netcdf-preview.spec.js",
+                         "manager/frontend/src/components/explorer/NetCDFGlobePreview.vue",
                          "console/frontend/e2e/online/compose-public-origin.spec.js",
                          "scripts/test/iceberg-table-read-online.py", "business/trino/config.py"):
             before = git("rev-parse", "HEAD")
@@ -4916,7 +4924,31 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
             git("add", "."); git("commit", "-qm", "unrelated docs")
             docs_sha = git("rev-parse", "HEAD")
             cases.extend((("push", before, docs_sha, False), ("pull_request", before, docs_sha, False)))
-        cases.extend((("schedule", code_sha, docs_sha, True), ("workflow_dispatch", code_sha, docs_sha, True)))
+        cases.append(("schedule", code_sha, docs_sha, False))
+        frontend = self.original.replace("id: frontends\n        env:", "id: frontends\n        env:\n          ONLY_FRONTEND: yes")
+        self.assertNotEqual(self.original, frontend)
+        self.workflow.write_text(frontend)
+        ci_dir = self.repository / "scripts/ci"
+        ci_dir.mkdir(parents=True, exist_ok=True)
+        (ci_dir / "check-frontend-ci-registration.py").write_text("# frontend only\n")
+        git("add", ".")
+        git("commit", "-qm", "independent frontend selection")
+        frontend_head = git("rev-parse", "HEAD")
+        cases.extend((event, code_sha, frontend_head, False) for event in ("pull_request", "push", "schedule"))
+        for old in ("name: Run execution online CI runner", "name: Select affected jobs", "contents: read"):
+            self.assertIn(old, frontend)
+            self.workflow.write_text(frontend.replace(old, old + " updated"))
+            git("add", ".")
+            git("commit", "-qm", "direct or shared configuration")
+            cases.append(("pull_request", code_sha, git("rev-parse", "HEAD"), True))
+        self.workflow.write_text(frontend)
+        manager = self.repository / "manager/frontend/e2e/geometry-preview-support.js"
+        manager.unlink()
+        git("add", "-A")
+        git("commit", "-qm", "remove consumed Manager input")
+        mixed = git("rev-parse", "HEAD")
+        cases.extend((event, code_sha, mixed, True) for event in ("pull_request", "push", "schedule"))
+        cases.extend((("schedule", "", docs_sha, True), ("workflow_dispatch", code_sha, docs_sha, True)))
         for event, before, head, selected in cases:
             with self.subTest(event=event, head=head):
                 output = self.repository / "selection-output"
@@ -4925,6 +4957,8 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
                 env.pop("GITHUB_REF", None)  # These fixtures compare direct commits, not the enclosing CI merge ref.
                 env.update(ADDP_CI_EVENT=event, ADDP_CI_BEFORE=before, ADDP_CI_HEAD=head,
                            ADDP_CI_PR_BASE=before, GITHUB_OUTPUT=str(output))
+                if event == "schedule":
+                    env["ADDP_CI_SCHEDULE_BASE"] = before
                 result = subprocess.run([arguments[0], str(script), *arguments[2:]], cwd=self.repository,
                                         env=env, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
