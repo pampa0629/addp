@@ -32,11 +32,11 @@ Infra MinIO、Infra PostgreSQL 和 Runtime Log 共用 `scripts/infra/` 下的部
 
 根 Makefile 中已登记的独立测试命令及其专用参数按实际调用目标选路。平台预检继续校验 Makefile 与门禁登记。共享变量、依赖声明及无法确定归属的语法沿原有覆盖。同一差异中其他文件逐项判断。该规则同时适用于 PR、主线推送和具备成功基线的定时选路。
 
-Go workspace 按跟踪的 Go 模块及其测试输入选择。CDC JVM 验证按实际 Java 与 Go 输入独立决定，在同一作业内按适用范围执行。Execution online 按其确定性 Make 入口、源码与夹具选择。Manager 前端文件按该入口实际引用的脚本与夹具选择，Manager 和 Console 的前端检查继续独立选路。仅归属某个 Online 浏览器验收的 spec 由其实际入口和平台 Online 登记验证。Kafka、ClickHouse 与 Oracle 的 Release/T2 作业按各自登记的运行输入、Make 入口和工作流配置选择。
+Go workspace 按跟踪的 Go 模块及其测试输入选择。仓库规范文档按内置格式测试实际读取的概念图、规范和专题目录以及 Go 测试引用的文件选择。CDC JVM 验证按实际 Java 与 Go 输入独立决定，在同一作业内按适用范围执行。Execution online 按其确定性 Make 入口、源码与夹具选择。Manager 前端、System 浏览器用例和共享引擎授权表单初始化文件按该入口实际引用的脚本与夹具选择。前端测试、构建与 System IAM 门禁继续独立选路。仅归属某个 Online 浏览器验收的 spec 由其实际入口和平台 Online 登记验证。Kafka、ClickHouse 与 Oracle 的 Release/T2 作业按各自登记的运行输入、Make 入口和工作流配置选择。
 
-CI 选路维护按 Platform 和 Release/T2 实际执行的入口验证。仅修改独立 Release 作业的工作流比较时，前端矩阵对照两版源码确认前端路径不受影响。仅修改独立 Go 入口或前端专属路径时，Release/T2 同样核对其实际调用的源码，再按真实输入选择。选择器回归由标准平台预检执行。共享逻辑变化、无法比较或存在混合业务输入时继续按受影响范围执行。
+CI 选路维护按 Platform 和 Release/T2 实际执行的入口验证。仅修改独立 Release 作业的工作流比较时，前端矩阵对照两版源码确认前端路径不受影响。Release/T2 比较两版源码时排除独立的 Platform Go、Runtime、前端选择分支和这些入口专用的辅助函数。只负责比较两个选路脚本的函数由标准平台预检验证。前端登记和 T2 登记单测不触发整个模块矩阵，显式登记的消费者仍执行，例如 Neo4j 对 T2 登记单测的验证。共享逻辑变化、无法比较或存在混合业务输入时继续按受影响范围执行。
 
-Platform 的独立 Go T1 和 Runtime 作业比较两版工作流公共配置、完整的 `platform-build-scope` 和各自的消费作业。只改前端矩阵或登记时，其他作业按其余输入选择。SuperMap 门禁直接扫描工作流文件，保留验证。前端登记及其单测、模块选择器单测和独立 PR 证据复用函数由相应的登记与预检验证，单独变化不展开三个 Go T1。共享选择、作业依赖或公共配置无法确认等价时保留验证。
+Platform 的独立 Go T1、Runtime、Go workspace（含 CDC JVM）和 Execution online 作业比较两版工作流公共配置、完整的 `platform-build-scope` 和各自的消费作业。只改前端矩阵或登记时，其他作业按其余输入选择。SuperMap 门禁直接扫描工作流文件，保留验证。Go workspace 还核对 Production Owner 作业，独立的生产者登记继续检查工作流契约。前端登记及其单测、模块选择器单测和独立 PR 证据复用函数由相应的登记与预检验证，单独变化不展开三个 Go T1。Execution online 对这些文件仍检查实际 Make 输入。共享选择、作业依赖或公共配置无法确认等价时保留验证。
 
 System、Develop、Transfer 的独立 Go T1 作业按各自 Go 模块、Common、执行配置和实际读取的夹具选择。System 角色词汇测试只读取双语目录中的 IAM actions 与 resources，按该部分的差异选择，目录缺失或无法解析时运行验证。Develop 的 Console 执行导航夹具及 Transfer 的在线写入失败夹具保留对应 Go 验证。有比较基线的 PR、主线推送和夜间运行共用选路。
 
@@ -52,7 +52,7 @@ Document、Jupyter、Math、Model3D、PointCloud、GeoPython 和 Raster Mosaic �
 
 MinIO 缓存工作流和其登记测试由专用的构建、复用作业及平台契约测试验证。引擎启动隔离检查器及其测试由平台的 `test-engine-startup-isolation` 验证。这些文件单独变更时，模块选路只考虑显式登记的消费方；同一 PR 的其他文件仍按各自影响范围选路。生产者登记按自身工作流、选路脚本与业务输入触发。
 
-Release/T2 的独立作业按实际消费的工作流配置选路。共享工作流仅调整其他门禁的标准选择步骤、对应输出或独立作业时，已有门禁继续按该 PR 的其余文件判断。事件、权限、公共准备步骤、本门禁的选择或执行定义变化时保留验证。模块前端选择忽略 Release/T2 工作流和 T2 登记单测，混合改动仍按其余输入选择前端。T2 登记单测由 `make test-t2-ci-registration` 执行。
+Release/T2 的独立作业按实际消费的工作流配置选路。仅调整已有作业内容时，依据选择步骤、输出及其全部消费作业核对模块范围。共享选择配置、依赖关系或输出绑定变化时保留原有验证。共享工作流仅调整其他门禁的标准选择步骤、对应输出或独立作业时，已有门禁继续按该 PR 的其余文件判断。事件、权限、公共准备步骤、本门禁的选择或执行定义变化时保留验证。模块前端选择忽略 Release/T2 工作流和 T2 登记单测，混合改动仍按其余输入选择前端。T2 登记单测由 `make test-t2-ci-registration` 执行。
 
 CLI 产品和 DuckDB 扫描器只在本作业、共享选择作业或工作流公共配置发生变化时，把 Release/T2 工作流变更计入各自的输入。单独修改 Service 的 PostgreSQL 或 PostGIS 测试配置仍验证 Service 实库。
 
