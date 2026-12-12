@@ -227,13 +227,7 @@ Manager 绘制、NFS 客户端写、HTTP Range、业务 DELETE、覆盖冲突、
 
 **夹具修正。** `9ea83d4e7` 只排除已核 NFS 根，仍拒其他残留并保 worker 原异常。本地 Native 76 项、标准 Runner、[Linux 全量 22,112 项](https://github.com/pampa0629/addp/actions/runs/45848850507/job/140009569817)通过。[修复提交](https://github.com/pampa0629/addp/commit/9ea83d4e7c7387cb12949f56e346ca9c05d24337) `27c65e1d8` 定时修复过[自然 Execution Runner](https://github.com/pampa0629/addp/actions/runs/45851111994/job/140017398948)。目标取唯一 `CASES`，方窗／多百分位归档期望并核原字节，保原 600 秒及校验。
 
-**共享门禁。** 方窗测试桩重复删已隐藏 `tenant_id`；两轮 Runner 各报 4 个 `KeyError`。`74616a50` 删重复动作、保身份断言，本地共享准备 42 项与隔离身份 Go T1 通过。三轮 Linux 均以 Ubuntu 24.04／GDAL 3.8.4 跑 `make test-geopython-workflow`，22,112 通过、141 警告、零失败／跳过／筛除，NetCDF 另过 109。
-
-| 固定源码 | Runner 与平台 | Linux 全量 |
-| --- | --- | --- |
-| `e9719887f` | [邻域 Runner](https://github.com/pampa0629/addp/actions/runs/45865714108/job/140067882991)和[平台一致性](https://github.com/pampa0629/addp/actions/runs/45865714108/job/140067884764)失败 | [2763.57 秒](https://github.com/pampa0629/addp/actions/runs/45865714108/job/140067883950) |
-| `3540ac7a` | [IDW／密度 Runner](https://github.com/pampa0629/addp/actions/runs/45866912268/job/140071976880)和[平台一致性](https://github.com/pampa0629/addp/actions/runs/45866912268/job/140071977071)失败 | [1590.32 秒](https://github.com/pampa0629/addp/actions/runs/45866912268/job/140071977521) |
-| `390b035a` | [修复后 Runner](https://github.com/pampa0629/addp/actions/runs/45867435547/job/140073777627)过 42 项共享准备、160 项登记及隔离身份 Go T1，[平台预检与一致性](https://github.com/pampa0629/addp/actions/runs/45867435547/job/140073777844)通过 | [1569.77 秒](https://github.com/pampa0629/addp/actions/runs/45867435547/job/140073778039) |
+方窗测试桩重复删除已隐藏的 `tenant_id`，两轮 Runner 各 4 个 KeyError。`74616a50` 去掉重复动作并保留身份核验，本地共享准备 42 项与隔离身份 Go T1 通过。[分版本 Runner、平台与 Linux 实跑](https://github.com/pampa0629/addp/blob/9e4b005158a83cae8251650719bddb7ba9d59ed2/docs/spec/testing/scenarios/%E9%82%BB%E5%9F%9F%E7%BB%9F%E8%AE%A1%E4%B8%8EIDW.md#L230-L237)
 
 ## 米制圆形邻域统计独立验收
 
@@ -280,16 +274,7 @@ Manager 绘制、NFS 客户端写、HTTP Range、业务 DELETE、覆盖冲突、
 
 - `a552b2136` 首扫止于 System 元数据刷新范围校验 403（224 毫秒），业务链／节点拒绝／全检／COG 均为 0，清理通过、Infra 零残留。[首跑 Job](https://github.com/pampa0629/addp/actions/runs/45631920757/job/139267131715) · [归档](https://github.com/pampa0629/addp/actions/runs/45631920757/artifacts/15035787643)
 
-**Linux 证据。** 前 3 轮用 Ubuntu 24.04.5，末轮用 Ubuntu 24.04，均为 x86_64／GDAL 3.8.4，无筛选的 `make test-geopython-workflow`，141 警告、失败／跳过／筛除为 0，NetCDF 独立通过 109。
-
-| 源码 | 通过项／耗时 | 独立证据 |
-| --- | --- | --- |
-| `6da5e10aa` | 22,110／1933.23 秒 | [Linux 全量](https://github.com/pampa0629/addp/actions/runs/45768411547/job/139734881639)，完整日志 SHA-256 `87fc06972198cd38b016ff0a178e295deca0150d26261f6f7247385ea70a590b` |
-| `85a14d5ea` | 22,110／1576.08 秒 | [Linux 全量](https://github.com/pampa0629/addp/actions/runs/45748586268/job/139670567863) |
-| `b15fd1cbf` | 22,110／1576.55 秒 | [Linux 全量](https://github.com/pampa0629/addp/actions/runs/45753331656/job/139686025616)，补标量／一维权重和小数波段拒绝 |
-| `d6d689292` | 22,109／1574.45 秒 | [修后 Linux](https://github.com/pampa0629/addp/actions/runs/45648191072/job/139324816601) |
-
-更早的[实现版 Linux](https://github.com/pampa0629/addp/actions/runs/45630922450/job/139263576757)及[验收版 Linux](https://github.com/pampa0629/addp/actions/runs/45631571311/job/139265868233)均为 22,108 通过、1 失败，元数据仍断言 5×5。改验 7×7 后本地专项 9 项通过。
+**Linux 门禁。** 早期实现与验收版均为 22,108 过、1 失败，元数据仍断言 5×5。改验 7×7 后本地 9 项通过。Ubuntu 24.04／GDAL 3.8.4 的四版全量为 22,109 至 22,110 项通过。`6da5e10aa` [Job 139734881639](https://github.com/pampa0629/addp/actions/runs/45768411547/job/139734881639) · [分版本门禁](https://github.com/pampa0629/addp/blob/9e4b005158a83cae8251650719bddb7ba9d59ed2/docs/spec/testing/scenarios/%E9%82%BB%E5%9F%9F%E7%BB%9F%E8%AE%A1%E4%B8%8EIDW.md#L283-L293)
 
 ## 点数据IDW插值独立 Hosted 验收
 
@@ -324,11 +309,7 @@ Manager 绘制、NFS 客户端写、HTTP Range、业务 DELETE、覆盖冲突、
 | 最近 N 点 | 410.833 秒，16 成功／78 双语准确拒绝（入口 32、节点 46）／1,384 全检／95 物理调用，49 笔撤权。 | [Job](https://github.com/pampa0629/addp/actions/runs/47317229389/job/144987283546) · [ZIP](https://github.com/pampa0629/addp/actions/runs/47317229389/artifacts/15836257308)，SHA-256 `6067a010456f4ad39ff60a6d22bc62f7351b7390ad2d5a0f76139115390d9013`。 |
 | 距离幂次 | 476.608 秒，24 成功／80 双语准确拒绝（入口 14、节点 66）／2,220 全检／105 物理调用，41 笔撤权。 | [Job](https://github.com/pampa0629/addp/actions/runs/47318017172/job/144989971926) · [ZIP](https://github.com/pampa0629/addp/actions/runs/47318017172/artifacts/15835268184)，SHA-256 `06f9a617ef4b0d1181414b17ccdbff7611e92c51ac06aeaf7357c69bf7ea5dbf`。 |
 
-四套 IDW 的后续受控夹具以 `5dac2a3f0` 完成 Linux 全量，22,164 项通过。四套专用 Runner 有本地证据，四套固定 Hosted 均已核实际资源条件。[同版 CI 与覆盖范围](点线密度.md#点线密度专项共同要求)
-
-修复版本地已通过观察器 56 项和基础 IDW Runner 29 项。`6dcd4b350` 将观察器回归接到 Execution Runner 的语法预检之后，Linux 实际通过该回归 56 项、Online 登记 160 项及完整标准 Make 步骤。汇总阶段达到原 10 分钟作业上限，GitHub 整体终态为取消。原始 Job 日志 SHA-256 `f7d4e4669ba1d8d3b0acc9f973bd473b478a71e0400f012f2c49469d24a36758`。[执行步骤与汇总终态](https://github.com/pampa0629/addp/actions/runs/47112675561/job/144275280070) · [此前共享 Runner 取消原件](https://github.com/pampa0629/addp/actions/runs/47107735129/job/144257911375)
-
-`7466b578a` 的 Linux Native 全量 22,163 项通过、141 条警告、1,605.56 秒，无失败、跳过或筛除。独立 NetCDF 门禁另有 109 项通过。原始 Job 日志 SHA-256 `5a27c2b826a60f00fcb14567356632d3f18469da1ab41c2123adaab04e8156d9`。[GeoPython GDAL 日志](https://github.com/pampa0629/addp/actions/runs/47107735129/job/144257911613)
+四套固定 Hosted 均单独核对资源条件。本地观察器 56 项、基础 Runner 29 项通过。`6dcd4b350` 的 Linux 观察器、登记与 Make 步骤通过，汇总达到 10 分钟上限，作业取消。后续 `7466b578a` 和 `5dac2a3f0` 的 Native 分别通过 22,163 和 22,164 项。[实际执行、取消与原件](https://github.com/pampa0629/addp/blob/9e4b005158a83cae8251650719bddb7ba9d59ed2/docs/spec/testing/scenarios/%E9%82%BB%E5%9F%9F%E7%BB%9F%E8%AE%A1%E4%B8%8EIDW.md#L327-L332)
 
 ## IDW最少支撑点数独立 Hosted 验收
 

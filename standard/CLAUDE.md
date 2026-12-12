@@ -868,7 +868,7 @@ Model 可引用的 Domain、Element 和 Metric 使用独立 `lifecycle_state=act
 
 ### 文档候选治理验证范围
 
-以下为现有断言索引，不是运行结果；按[标准测试入口与范围](#标准测试入口与范围)分别执行 Go T1、PostgreSQL T2 与前端验证。[PostgreSQL 标准脚本](../scripts/test/standard-postgres-gate.sh)已选择候选聚合、比对、族裁决和正式化用例，并拒绝跳过；缺少依赖的单独用例跳过不能计为通过。
+按[标准测试入口与范围](#标准测试入口与范围)选门禁。[PostgreSQL 标准脚本](../scripts/test/standard-postgres-gate.sh)覆盖候选聚合、比对、族裁决和正式化，跳过即失败。下表列出已有断言，实跑结论须另查对应报告。
 
 | 主题 | 现有用例 | 断言与证明边界 |
 | --- | --- | --- |
@@ -877,7 +877,7 @@ Model 可引用的 Domain、Element 和 Metric 使用独立 `lifecycle_state=act
 | [正式化](#正式化权限与历史保护) | [服务 T1](backend/internal/service/document_candidate_formalization_service_test.go)、[仓储 T2](backend/internal/repository/document_candidate_formalization_postgres_integration_test.go) | 受控权限条件、创建／关联分支、代表与目标并发冲突、版本及历史约束；按具体候选类型和动作认定覆盖 |
 | [前端契约与页面](#候选聚合与族分页) | [契约 T1](frontend/tests/documentCandidateContract.test.js)、[变体差异 T1](frontend/tests/documentCandidateVariants.test.js)、[浏览器用例](frontend/e2e/standard-smoke.spec.js) | T1 包含源码契约断言和差异计算；T3 使用受控 API，页面覆盖按具体场景认定，不代替真实后端与权限裁决 |
 
-保留候选不等于正式化，正式化不等于审核发布；上述测试不自动证明真实 Copilot、OAuth 和完整浏览器链路。实际验收须以固定版本的真实请求、产物、失败与清理证据分别认定，不把契约描述、夹具或某层结果计为全部通过。
+保留候选、正式化、审核发布分别验收。真实 Copilot、OAuth 和完整浏览器链路须另核固定版本的请求、产物、失败与清理。
 
 ### 文本类型与责任字段迁移
 

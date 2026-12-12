@@ -411,25 +411,9 @@ continuous 双用户审批验收沿用现有 Hosted suite 和同租户 peer：�
 
 #### 创建落点与历史栈验证
 
-2026-11-01，提交 `9fe8d9cac00f782db53c70e7c352abe75197c2c0` 同步修订正式路由规范与向导，按当前读取权限决定创建成功落点；编辑保存、取消及列表创建助手分别保留自身行为，不修改 Backend API、Permission Manifest 或共享导航桥。旧实现先复现创建后实际为列表、期望新 ID 详情的断言失败，再由[导航回归](frontend/e2e/task-navigation.spec.js)验证修复；正式行为以[前端公开路由](#前端公开路由)及其规范引用为准。
-
-本地共享工作区通过标准浏览器入口 `node ../../scripts/test/frontend-browser-gate.mjs task-navigation.spec.js`（从 `transfer/frontend` 执行，14／14）、`make test-transfer-frontend`（131 项单元、50 项浏览器及构建）、`make test-module MODULE=transfer GO_ONLY=1`、`make test-transfer-postgres`（19 个主测试，零失败／跳过）和 `make test-frontend-ci-registration`（27 项、21 个前端登记）。五个自有文件的 SHA-256 与提交逐一一致；这是共享工作区验证，不是清洁提交隔离验证。原始证据清单与日志保存在临时目录 `/tmp/addp-transfer-route-20261101/`，非长期归档。
-
-T3 使用真实 Transfer 页面、Router 和共享导航桥，但权限会话与 API 响应为合成夹具，iframe 父层为受控 Console 协议夹具。覆盖可读无 update、仅创建、保存失败、取消／撤销确认、启动失败、历史项数量、单 iframe／无同步重载及深链／刷新／前进后退；不计真实账号、完整 Console 产品或 Hosted T4／T5 通过。完整 `make test-module MODULE=transfer` 在平台 T0 的 scoped-restart `restart.sh -asset -asset` 夹具 30 秒超时，尚未进入 owner 步骤，不计完整聚合通过；独立 owner 门禁结果不能抹去该失败。未启动或重启个人开发服务。
-
-2026-11-02 补核同一提交的 [Platform CI run 41319279732](https://github.com/pampa0629/addp/actions/runs/41319279732)（attempt 1）：已完成，整轮结果为失败。以下 Job 已实际选中并执行，不以跳过步骤或汇总标记认定通过：
-
-| 提交级 CI 证据 | 结果与适用范围 |
-| --- | --- |
-| [Transfer frontend](https://github.com/pampa0629/addp/actions/runs/41319279732/job/124885844534) | `make test-transfer-frontend` 通过：131 项单元，零失败／跳过；50 项浏览器包含本次 14 项路由回归，Vite 构建通过。仍沿上述受控 T3 夹具边界。 |
-| [Execution online CI runner](https://github.com/pampa0629/addp/actions/runs/41319279732/job/124885844391) | `make test-execution-online-ci-runner` 两组确定性测试分别为 100、167 项，通过；这是验收入口与编排回归，不是 Hosted T4 实跑。 |
-| [Platform consistency](https://github.com/pampa0629/addp/actions/runs/41319279732/job/124885844463) | `ModuleGateTest.test_manager_postgres_source_checkout_rejects_before_database_access` 失败：`--source-root` 指向 Runner checkout 时，预期 `MANAGER_POSTGRES_TEST_DSN must reference`，实际为 `Manager CI requires its repository-built owned PostgreSQL`。该失败与上述本地生命周期夹具超时分别保留，不能计整轮 CI 或完整模块聚合通过。 |
-
-上述 CI 元数据与三份 Job 日志也保存在同一临时证据目录，API `head_sha` 与修复提交一致；这些 CI 结果不覆盖真实账号和完整 Console，后续日常服务观察见下文，Hosted T4／T5 仍未验收。
+创建后按读取权限落点，编辑、取消与列表助手规则见[前端公开路由](#前端公开路由)。`9fe8d9cac00f782db53c70e7c352abe75197c2c0` 修复创建后误回列表，[受控导航回归](frontend/e2e/task-navigation.spec.js)与[提交级门禁](https://github.com/pampa0629/addp/blob/9e4b005158a83cae8251650719bddb7ba9d59ed2/transfer/CLAUDE.md#L414-L429)不覆盖真实账号。
 
 ##### 日常 Console 路由复验（2026-11-02）
-
-专项会话回传的最终报告为 `/tmp/addp-transfer-route-20261101/console-real-20261102/report.json`（SHA-256：`130172bbf38d02ceae037045ac03f7f61adc38f71d0c5e33fc463ee72dd213c6`），`final-sha256.json` 列出 31 份文件。本会话校验全部哈希，并核对关键截图、AX 快照和创建日志；当次核对时，规范、向导及对应回归共五个文件逐字节匹配 `9fe8d9cac00f782db53c70e7c352abe75197c2c0`，不作为后续提示文案修正后的源码身份。这是日常现有服务的手工证据，本会话未重跑页面；可读分支记录的跟进 checkout 为 `d5f2ab734ba8973719f811abf870949636b13b0c`，当时 System／Gateway／Meta／Transfer 构建为 `c43dceaf87453ca8acf678388b1ae22f79376e40`，仅创建复验发生在用户重启服务之后，不据此声称同 SHA 隔离部署。
 
 | 分支 | 实际结果与适用范围 |
 | --- | --- |
@@ -437,42 +421,15 @@ T3 使用真实 Transfer 页面、Router 和共享导航桥，但权限会话与
 | 仅创建 User | 用户本人在独立 Safari 无痕会话登录，仅有 `transfer.task.create` 与 `meta.catalog.read`。独立复验任务 `51` 于当日 `15:32:46 +08:00` 创建，POST 返回 201；页面显示“任务创建成功”，向导重置为空白 Step 1、下一步禁用。Console 保持 `/transfer/tasks/create`，iframe 为 `/module-ui/transfer/tasks/create`；刷新后仍为空白创建页，一次后退到原首页 `/`、一次前进恢复创建页，未落到列表或详情。Owner 页面核对同名任务仅一条，状态 idle／手动执行、执行记录为空。 |
 | 原任务的观察限制 | 任务 `18` 在当日 `12:15:31 +08:00` 已创建并返回 201，但原 Safari 会话锁屏后未观察成功落点，不能补记该次 UI 通过。服务恢复后 Owner 确认任务名唯一、idle／手动执行且执行记录为空；完整路由复验使用独立任务 `51`，没有重复创建任务 `18`。 |
 
-可读分支创建窗口有完整网络记录，仅见一次创建、零次启动；刷新与历史窗口的记录截断，Safari 复验也没有完整网络捕获，不能声称全部窗口 API 读取／写入计数为零。额外直接访问详情的拒绝检查未运行。报告的 `acceptance_complete=true` 仅表示本次要求的两类账号创建落点、刷新及一次后退／前进已完成；不扩展为全部权限组合、完整产品、隔离 T4／Hosted 或 T5 通过，原有模块聚合与 CI 失败记录保持。
-
-临时原角色到期已由 IAM 页面核实；用户确认仅原两项权限、最多 30 分钟的复验重授后，验收结束已撤销临时角色并结束该账号租户访问，页面显示零个生效角色、已结束。未修改共享角色定义、其他账号或资源授权，未增授 `transfer.task.read`／`transfer.task.execute`，也未删除用户或共享角色。任务 `17`、`18`、`51` 的定义保留审阅，没有任务／数据删除；未探测物理目标表是否存在，不能宣称零残留。用户自行恢复服务，专项会话和本会话均未执行 restart／keepalive。证据仍位于临时目录，不作为长期归档保证。
+[现场网络记录、授权到期与观察限制](https://github.com/pampa0629/addp/blob/9e4b005158a83cae8251650719bddb7ba9d59ed2/transfer/CLAUDE.md#L432-L443)
 
 ##### 创建提示文案修正与证据（2026-11-02）
 
-上述日常观察曾记录仅创建且无 execute 的账号看到“立即执行一次”（`create-only-recheck-review.png`），实际任务 `51` 为手动且执行记录为空。修复提交 `90fbcfc16bac188ebfc72f6b1629c9940d7ae8d8` 仅含本文件、向导两个步骤与状态、中英词条和导航回归，共七个文件；未改 Backend／API、权限清单或账号授权。调度选项、确认摘要及警告与创建后实际启动分支共用响应式 `transfer.task.execute` 事实：无执行权或编辑保存显示“仅保存任务／本次仅保存任务，不会自动执行”；有执行权且无 Cron 的新建保持立即执行，Cron 保留表达式且不在创建后立即启动。创建落点及历史栈规则保持原分支。
+任务 51 曾向无执行权的仅创建账号提示立即执行，实际无执行记录。修复后中文 Console 验证有执行权新建、仅创建无 Cron 两分支。Safari 仅创建分支无网络拦截，英文、编辑及 Cron 仅有自动化证据。
 
-修复与 CI 原件持久归档于 `/Users/pampa/.codex/artifacts/addp/transfer-execution-hint-20261102/fix-ci/`：`evidence.json` 的 SHA-256 为 `dfe356254c292e44468e30a8a88f2ac13b93e4a8157e570c16701ed1a77263cd`，`sha256.json` 覆盖 18 份日志及元数据。本会话校验全部哈希、七个提交文件及代码分支，并核对下列归档结果，没有重跑门禁或查询其他 CI。`red.log` 保留修正前 8 项失败复现，与修正后的通过结果分开认定。
+复验后已撤销临时角色并结束租户访问。任务 52、53 及前者的一次执行和 3 条 PG 写入保留审阅，未查 MySQL 物理表，不认定零残留。任务 17、18、51 仅反映修复前页面。
 
-本地 `make test-transfer-frontend` 通过 131 项单元、60 项浏览器及构建；导航回归 24 项，新增 10 项覆盖中英文、standalone／iframe、有无执行权和 Cron，并强化有执行权的编辑保存断言。回归核对实际 POST 与 `/start` 是否出现，继续拒绝仅创建账号的任务读取。`make test-module MODULE=transfer GO_ONLY=1`、`make test-transfer-postgres`（19 个主测试，零失败／跳过）及 `make test-frontend-ci-registration`（27 项、21 个前端）通过。
-
-以下四个相关 Job 均为修复提交、attempt 1 的已完成记录；归档检查时整轮 Platform 仍为 in_progress，未跟踪其余 Job，不据此认定整轮成功：
-
-| 固定源码 CI 证据 | 实际执行及边界 |
-| --- | --- |
-| [Transfer frontend](https://github.com/pampa0629/addp/actions/runs/41419073194/job/125189982120) | selected／success；实际执行 `make test-transfer-frontend`，131 项单元、60 项浏览器及构建通过，仍为合成权限／API 的受控 T3。 |
-| [Execution online CI runner](https://github.com/pampa0629/addp/actions/runs/41419073194/job/125189981998) | selected／success；实际执行 `make test-execution-online-ci-runner`，两组 114、170 项确定性测试通过，不是 Hosted 实跑。 |
-| [Transfer PostgreSQL](https://github.com/pampa0629/addp/actions/runs/41419073237/job/125190786181) | success；实际执行标准 PostgreSQL 门禁，19 个主测试，零失败／跳过，仅计 T2。 |
-| [Platform consistency](https://github.com/pampa0629/addp/actions/runs/41419073194/job/125189981750) | failure；`TestTransferReviewSourceDrift/config` 因配置文档冻结哈希不符失败，不能以其他 Job 成功抵销。 |
-
-本地完整 `make test-module MODULE=transfer` 同样在上述平台 T0 失败，未进入 Owner 步骤，不计完整模块聚合通过。`transfer/docs/transfer-基本概念及配置说明.md` 在修复提交及其父提交中逐字节一致，SHA-256 为 `a6cf6796d32eaff2cde1499e892057e90189ca862f16e5d2f4becb87af77c060`，与审查冻结值 `762d8458eb59b2c10a4d5bb623840fde9c96e19ff09ee8bc80261895f75c0f85` 不符；该文档不在本次七个改动中，未修改 Ontology 审查基线或扩范围修复。
-
-**新文案日常 Console 验收（2026-11-02）**：现有管理员账号的真实 AuthContext 具备创建、读取、执行与 `meta.catalog.read`，未调整权限。Step 4 选项、Step 5 摘要与警告均显示立即执行一次；北京时间 17:52:31 一次提交创建任务 `52`，创建返回 201，随后唯一一次 `/task-definitions/52/start` 返回 200。未截断的创建窗口记录为一次创建、一次启动；唯一 execution `2e78bcc4-fdd7-4f24-9309-ecbbdcff4cd1` 于 17:52:32 成功，Owner 记录读取／写入各 3 行、`trigger_type=manual`、`trigger_by=31`，执行列表总数为 1。源为既有 `public.test_pk_source`，仅映射 `id/name`，独立新目标为 `public.hint_execute_20261102_c83f7e`；本轮没有独立源目标逐行物理对账，不由执行计数扩展为完整数据一致性验收。
-
-仅创建分支使用用户自行注册的新临时账号（Principal `45`）；用户明确确认仅 `transfer.task.create`、`meta.catalog.read` 两项权限和最多 30 分钟访问，18:23 左右分配的既有临时角色截止 18:52。真实 IAM 详情核对角色仍且仅含这两项权限，未修改共享角色定义、未增加读取或执行权。Safari 无痕真实 Console 的 Step 4、Step 5 摘要均为“仅保存任务”，警告为“未配置调度计划，本次仅保存任务，不会自动执行。”；18:26:12 一次提交创建任务 `53` 返回 201，成功提示后重置同一创建页，刷新仍为空白向导。管理员随后核对 `created_by=45`、idle／stopped、空 schedule，执行列表 total=0；访问结束后再次读取仍为 0。
-
-仅创建分支没有 Safari 网络拦截。服务端投影日志的本次窗口仅一条创建 POST、零条任务启动 POST，日志采集器 dropped／parse_failures／truncated 均为 0；不将其表述为 Safari 浏览器全量网络捕获。收尾管理员 reload 的 CDP 缓冲已截断，不能据该缓冲证明零请求；保留的实际 executions 响应仍为 total=0。
-
-结束时已正常撤销临时角色并结束租户访问，零个生效角色、状态已结束，Safari 刷新回登录页。原已结束账号没有重新启用；未修改其他账号、共享角色或资源授权，未重启服务。任务 `52`／`53`、任务 `52` 的一次执行及新 PG 目标的 3 条写入均保留审阅，未删除业务任务或数据；仅创建分支的 MySQL 目标只是定义，未独立查询物理表是否存在，不宣称零残留。前述任务 `17`／`18`／`51` 对应修正前页面，不能套作本轮新文案证据。
-
-最终原件持久归档于 `/Users/pampa/.codex/artifacts/addp/transfer-execution-hint-20261102/console-real/`：18:28 检查点 `report.json` 的 SHA-256 为 `676d0aaa4ea3235203f99797ac2754c68ec3aebebf7f9587beaded6fd3b69417`，`sha256sums.txt` 覆盖 36 份原件，本会话逐项校验并核对页面、权限、网络／日志、执行和访问结束事实。此前 17:54 部分检查点（SHA-256 `c4a05c691935d6d97b90d1041cdcd5bb515671515e2e5bb67085c971c83d0405`）的 12 份冻结原件在同一归档根目录的 `console-owner-checkpoint/` 按当时范围保留；修复阶段 `evidence.json` 的 `real_console_hint_retested:false` 也只表示当时状态，由最终报告补充，不改写旧时间点事实。
-
-本轮沿用仓库外本机持久归档方式，66 份证据原件和两份原始清单复制后逐字节及 SHA-256 校验一致；根清单 `sha256.json` 登记 68 份文件，SHA-256 为 `1206443ba51c315438a1b09214aa3d2678507c0c1b193da7506e09f5daaa2267`，目录权限 0700、文件权限 0600。未新增长期文档或脚本，未归档凭据目录或浏览器会话状态；后续复核不依赖 `/tmp` 原件。
-
-五个产品前端文件最终逐字节匹配修复提交 `90fbcfc16bac188ebfc72f6b1629c9940d7ae8d8`；System／Gateway／Meta／Transfer 的 Ready 报告均为 `39059d2ed2d711b992947c1debee6872a0d60578`，前后端不是同一构建版本。最终 `acceptance_complete=true` 仅指本轮中文日常 Console 中“有执行权的新建”与“仅创建且无 Cron”两分支；英文、编辑和 Cron 仍依赖上述自动化证据，不计这些分支的实机通过，也不计同 SHA 隔离 T4／Hosted 或完整产品通过。未重跑 CI；上述 Platform consistency 和模块聚合失败保持原判定。本机持久归档不是 GitHub Artifact 或跨主机备份，不扩展原验收范围。
+前端文件匹配 `90fbcfc16bac188ebfc72f6b1629c9940d7ae8d8`，后端 Ready 为 `39059d2ed2d711b992947c1debee6872a0d60578`。不认定同版 Hosted T4。本地模块聚合因来源审查漂移在 T0 失败，定向 Job 单独判定。[各 Job、现场回执及缺口](https://github.com/pampa0629/addp/blob/9e4b005158a83cae8251650719bddb7ba9d59ed2/transfer/CLAUDE.md#L446-L476)
 
 ##### 编辑保真修复与定向 CI（2026-11-04 补录）
 
@@ -482,11 +439,9 @@ T3 使用真实 Transfer 页面、Router 和共享导航桥，但权限会话与
 
 ##### Task55 后续本机现场验收（2026-11-04）
 
-**旧审批拒绝**：Session `58` 的审批绑定批大小 1000；Task `55` 经正式编辑仅将 `batch_size` 改为 500，其余完整可写配置不变。保留的原响应为 HTTP 409／`approval_request_mismatch`，独立 PostgreSQL 快照确认旧审批仍为 pending、未获批未消费，该轮零新增 execution。两个观察 tab 共记录四个 409，其中三份原始响应正文已保存，一份正文缺失；不能据请求数认定点击次数或自动重试。更早 Session `56` 缺原始 decision body，不追认通过。负向回执 `/tmp/addp-task55-round2-final-receipt-20261104.json` 的 SHA-256 为 `301ba1dc8227967565d093230c9ffb4e9e5562a72bb7c3d26155f4c612f7c85f`，所列 22 份原件逐项核验一致。
+Task 55 批大小由 1000 改为 500 后，Session 58 的旧审批返回 409／`approval_request_mismatch`，仍 pending、未消费、零新增执行。四个 409 只保留三份正文，不推断点击或重试。Session 56 缺原始决定正文。
 
-**当前配置的新审批执行**：原 owner 在用户另行授权下完成 Session `59` 的新审批；审批仅消费一次，唯一新增 execution `dcc73e0c-2486-45ef-9712-e1f81d5b4295` 为 success，读写各 2188 条。执行事件为四批 500 加尾批 188，Agent 的正式 `transfer.execution.get` 报告与独立 PostgreSQL 结果一致。正向回执 `/tmp/addp-task55-normal-final-receipt-20261104.json` 的 SHA-256 为 `906fc41bf5a6b89cf2c8e8d89e9a5b7be2619a031a2b6c4654f088753c5e9f38`，所列 12 份原件逐项核验一致。收尾 Task 保持批大小 500、原完整可写配置不变，idle／stopped／disabled、`auto_scan_metadata=false`、无调度；任务、写入数据和本次成功执行保留，不宣称业务零残留。
-
-**验收边界**：两轮本机运行事实与前述修复源码的定向 CI 分开认定，不据重复的 409 请求推定自动重试；本次文档补录没有修改权限或代码，也没有再执行审批、启动、扫描、重启、自动重试或 CI。正向任务页 reload 的资源事件缓冲截断保留为缺口，后续执行详情事件完整；不宣称逐行逐字段数据等价、Hosted、同 SHA 全链路或平台全绿。上述回执位于本机临时目录，不代表持久归档、GitHub Artifact 或跨主机备份。
+原 Owner 另行批准 Session 59 后仅消费一次，执行 `dcc73e0c-2486-45ef-9712-e1f81d5b4295` 成功，四批 500 加尾批 188，读写各 2188。Agent 读取与 PG 一致。任务页重载事件截断，详情事件完整。[本机回执记录](https://github.com/pampa0629/addp/blob/9e4b005158a83cae8251650719bddb7ba9d59ed2/transfer/CLAUDE.md#L485-L490)不证明逐字段相等、同版 Hosted 或全链路通过。
 
 ## 相关文档
 

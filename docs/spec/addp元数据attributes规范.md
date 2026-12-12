@@ -590,14 +590,12 @@ GeoTIFF 的整体 CRS 必须与其像元坐标对应。[OGC GeoTIFF 1.1 的模�
 
 ## 消费规则
 
-`manager`、`transfer`、`asset`、`search` 等模块必须遵循：
+Manager、Transfer、Asset 和搜索等消费者按[分区职责](#分区职责)读取。平台行为只依赖 `storage`、`item`、`type_info`、`format_info` 和平台标准 `capabilities`。
 
-- 平台级行为只依赖 `storage`、`item`、`type_info`、`format_info` 和平台标准 `capabilities`。
-- 私有格式信息默认只用于展示、诊断或插件自身能力。
-- Manager 内容路由不得依赖任意 custom key。
-- 搜索索引可以选择性索引私有格式信息和横切能力，但应记录来源和字段命名空间。
+- 私有格式信息默认只供展示、诊断或插件自身使用。Manager 不能按任意自定义键选择内容路由。
+- 搜索可索引私有格式信息和横切能力，应记录来源及字段命名空间。
 
-空间能力消费规则：
+**空间能力消费**
 
 - `capabilities.spatial.srid`、`geometry_columns[].srid`、`crs_ref`、`crs_definitions`、`extent` 是空间事实，不表示 ADDP 核心后端具备通用 CRS transform 能力。
 - `capabilities.spatial.extent` 必须与当前空间对象或 primary geometry column 的原生 CRS 一致；平台标准 attributes 不支持在 `capabilities.spatial` 内记录与源 CRS 不一致的派生 extent。

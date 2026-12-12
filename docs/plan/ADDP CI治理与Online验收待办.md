@@ -7,7 +7,7 @@
 ### 待核查事项
 
 - 具备仓库管理员只读权限后，核对 Actions 默认权限、fork PR 审批、Action 来源限制及 Secret 隔离。
-- 核对 main 当前 Ruleset、required check 与实际 Job 名称、bypass 主体；不能把历史 PR 设置覆盖当前直接在 main 开发的已确认工作规则。
+- 核对 main 的 Ruleset、required check、实际 Job 名称和 bypass 主体。任务分支 PR 与共享区续办分别遵循[仓库协作规则](../../AGENTS.md)。
 - 核对 Artifact/日志保留、Actions 用量、Runner Group/标签/并发、Environment 保护及 Secret 元数据。
 - 核对失败通知接收者及策略；没有明确价值不增加外部通知或历史统计系统。
 - 仅对现行 workflow 仍分派给专用宿主的 suite 准备隔离 Runner；GitHub Hosted disposable suite 按其现有 profile 执行，不套用旧的“全部 T4 依赖 macOS”说法。

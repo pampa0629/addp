@@ -295,9 +295,9 @@ Workbench Backend 在草稿保存和发布时必须使用已读取的 Consumer D
 
 **Application Refresh Policy / 应用刷新策略** 随 `addp.workbench_data_application/v1` 发布。`page.refresh_interval_seconds` 只允许 0（关闭）、30、60 或 300；desktop 必须为 0。既有快照缺失按 0 读取，新建、更新和发布校验显式整数。
 
-- **首次查询**　见[运行恢复](#813-运行恢复与异步生命周期)。首次自动查询完成后开始计时。
-- **等待与恢复**　手工查询、选择联动或组件查询仍在执行时跳过本轮并等待完整间隔。页面隐藏时停表，恢复可见立即刷新，离开时销毁定时器。
-- **结果与失败**　每轮用当前参数读取有界结果，沿用运行状态与请求失效规则。局部失败保留参数、其他成功结果及后续刷新。
+- **首次查询**　按[运行恢复](#813-运行恢复与异步生命周期)完成首查后开始计时。
+- **等待与恢复**　手工查询、联动或组件查询未完成时跳过该轮，重等完整间隔。隐藏停表，恢复可见立即刷新，离开销毁定时器。
+- **局部失败**　按当前参数有界读取，保留参数、其他成功结果及后续刷新。请求失效和旧结果处理见[运行状态](#813-运行恢复与异步生命周期)。
 
 刷新只在前台浏览器运行，无服务端轮询、任务、缓存或新增运行 API。物化、昂贵统计及告警归上游；页面轮播、自定义 cron、秒级刷新、失败通知和跨终端同步未纳入。
 
@@ -836,6 +836,7 @@ Workbench 规则使用 Asset Authorization ID 作为 `source_identity`，主体�
 个人草稿不进入资产链路。首次发布后 CatalogEntry 标识应用聚合根；后续草稿与修订复用同一目录身份。Asset 的 `application` 资产只允许一个 primary Component，通过 `catalog_entry_id` 动态解析为 `workbench/data_application`。禁止平行资产类型、专业模块直接写资产草稿、supporting Component、手工链接、iframe URL、API Key 和自定义 Token。多应用组合需先定义独立的聚合与运行语义。
 
 Portal 负责展示、申请和打开。画布、参数及运行配置归 Workbench，按[运行契约](#813-运行恢复与异步生命周期)读取。Portal 与 Asset 均不保存运行配置或服务凭据。履约见[Asset 授权](#93-asset-授权)。Service 可独立编目，组件仍由 ServiceReference 定位。
+
 ## 十二、验证入口与维护
 
 验证以[测试与验收规范](addp测试与验收规范.md)为准，已留存证据和未验场景见[后续专题](../plan/ADDP%20Workbench数据服务消费与数据应用专题.md)。按变更选用 `make test-module MODULE=workbench`，共享 renderer、Service 或 Console 的改动按真实依赖扩散。

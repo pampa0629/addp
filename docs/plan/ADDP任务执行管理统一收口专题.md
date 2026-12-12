@@ -178,17 +178,15 @@ Common 首轮只认直接阻塞者导致超时，改核真实阻塞链。System 
 
 Graph 本地使用 `make test-module MODULE=graph GO_ONLY=1` 及 `make test-common-postgres COMMON_POSTGRES_TEST_ARGS="--test graph"`，由既有 `BuildInputRuntime` 和 `CleanupRuntime` 必需 PASS 入口覆盖。基础批九个 Graph 主用例，G8 后十个，各批新增及已登记前序子组均通过、零跳过。G8 六项记本地结果。下表为实际运行的 Linux 证据。
 
-| 固定源码及项 | 已通过的 Job |
+| PG 专项 | 代表性实跑 |
 | --- | --- |
-| `cc0de098b` · 基础事务 | [Common PG 128958459086](https://github.com/pampa0629/addp/actions/runs/42554724259/job/128958459086)、[Execution runner 128957781489](https://github.com/pampa0629/addp/actions/runs/42554724132/job/128957781489)（414 项）。 |
-| `1ff28df73c8985b104a2b2888f34153bdf9323c3` · 审核与关闭 6 项 | [Go 130997042017](https://github.com/pampa0629/addp/actions/runs/43162604533/job/130997042017)、[PG 131000500767](https://github.com/pampa0629/addp/actions/runs/43162604574/job/131000500767)。 |
-| `b66672161a8204eed1bf5e01235733008bb21c7d` · 同项审核 9 项 | [Go 131060229760](https://github.com/pampa0629/addp/actions/runs/43182072933/job/131060229760)、[PG 131060542355](https://github.com/pampa0629/addp/actions/runs/43182072938/job/131060542355)。 |
-| `01cdea4fc4d649bcaa70fb18d11f4ce0fbb6fbe9` · 入队 4 项 | [Go 131079841459](https://github.com/pampa0629/addp/actions/runs/43187972475/job/131079841459)、[PG 131080229635](https://github.com/pampa0629/addp/actions/runs/43187972310/job/131080229635)。 |
-| `cab93eb9459f6a93ef1c35ed9351d45846ef21a4` · 任务／材料删除 8 项 | [Go 131116961476](https://github.com/pampa0629/addp/actions/runs/43198933395/job/131116961476)、[PG 131117339862](https://github.com/pampa0629/addp/actions/runs/43198933411/job/131117339862)。 |
-| `54e93321ad424604c0132cf97da1bedc6c342cd0` · 图配置删除 8 项 | [Go 131126328636](https://github.com/pampa0629/addp/actions/runs/43201655069/job/131126328636)、[PG 131126972608](https://github.com/pampa0629/addp/actions/runs/43201654477/job/131126972608)。 |
-| `a46d5adf297175268f730b5919984d98aee9e098` · 已领取子与父关闭 4 项 | [Go 131136411182](https://github.com/pampa0629/addp/actions/runs/43204588316/job/131136411182)、[PG 131152181228](https://github.com/pampa0629/addp/actions/runs/43204588232/job/131152181228)。 |
-| `c0f1f785281cff5c58fd719e09a4fee586e9a8fa` · 子最终终态回滚 2 项 | [Go 131221609597](https://github.com/pampa0629/addp/actions/runs/43229751083/job/131221609597)、[PG 131259464039](https://github.com/pampa0629/addp/actions/runs/43229751019/job/131259464039)。 |
-| `c05f2292cb361674d38d1898870431caee8f12a9` · 原 scan 基线修复 | [Go 131642870339](https://github.com/pampa0629/addp/actions/runs/43351341678/job/131642870339)、[完整 Common PG 131643546461](https://github.com/pampa0629/addp/actions/runs/43351341944/job/131643546461)。Common 基线 14 项，Graph 10 个主用例、原 6／9／4／8／8／4／2 项及新增 6／2 项均实际通过，零跳过。 |
+| 基础事务及执行 | `cc0de098b` [Job 128958459086](https://github.com/pampa0629/addp/actions/runs/42554724259/job/128958459086) |
+| 审核关闭、同项竞争与入队 | `1ff28df73c` [Job 130997042017](https://github.com/pampa0629/addp/actions/runs/43162604533/job/130997042017)、`b66672161a` [Job 131060229760](https://github.com/pampa0629/addp/actions/runs/43182072933/job/131060229760)、`01cdea4fc4` [Job 131079841459](https://github.com/pampa0629/addp/actions/runs/43187972475/job/131079841459) |
+| 任务、材料与图配置删除 | `cab93eb945` [Job 131116961476](https://github.com/pampa0629/addp/actions/runs/43198933395/job/131116961476)、`54e93321ad` [Job 131126328636](https://github.com/pampa0629/addp/actions/runs/43201655069/job/131126328636) |
+| 已领取子、父关闭与最终终态回滚 | `a46d5adf29` [Job 131136411182](https://github.com/pampa0629/addp/actions/runs/43204588316/job/131136411182)、`c0f1f78528` [Job 131221609597](https://github.com/pampa0629/addp/actions/runs/43229751083/job/131221609597) |
+| 原 scan 基线修复 | `c05f2292cb` [Job 131642870339](https://github.com/pampa0629/addp/actions/runs/43351341678/job/131642870339) |
+
+[固定版本、Go 与 PG 各 Job](https://github.com/pampa0629/addp/blob/9e4b005158a83cae8251650719bddb7ba9d59ed2/docs/plan/ADDP%E4%BB%BB%E5%8A%A1%E6%89%A7%E8%A1%8C%E7%AE%A1%E7%90%86%E7%BB%9F%E4%B8%80%E6%94%B6%E5%8F%A3%E4%B8%93%E9%A2%98.md#L181-L192)
 
 G8、审核与关闭、入队批次的登记 85＋9 项通过。任务／材料删除至父关闭之间的批次沿相同登记输入，未重复执行登记。子终态回滚批次的登记首阶段 85 项中有 8 项因 HighGo SharedSQLPool 的既有新必需项与旧夹具不符而失败，后续未执行。原 scan 修复批次本地 Common／Graph Go、两组 PG 及登记 86＋9 项通过。以上证据限真实 PG 事务与受控外部效果，Graph 高级恢复、真实业务图／对象存储和 Hosted 另行验收。
 
@@ -301,18 +299,20 @@ G8、审核与关闭、入队批次的登记 85＋9 项通过。任务／材料�
 
 Manager 初始化、代理、两阶段读取各通过 31 项 PG 门禁。真实运行见 §8.2。
 
-| 范围 | 固定源码与作业 | 结果 |
+| 范围 | 代表性实跑 | 结果与限制 |
 | --- | --- | --- |
-| 恢复时间 | `cc293ab89547744a646ae7c9eae531eb7d83b594`；[Platform](https://github.com/pampa0629/addp/actions/runs/40645503241)、[Release/T2](https://github.com/pampa0629/addp/actions/runs/40645503267) | 7 项 CI 通过，恢复 pending 清空 started_at |
-| 首期接线 | `138ef83ba657f5554576aed9594e17f88949336a`；[Owner／Common／System Cleanup T2](https://github.com/pampa0629/addp/actions/runs/40877071516) | 提交十 Owner、持久隔离、迟到写入阻断与专业结果。IAM／Monitor 当轮失败，后续分别修正 |
-| IAM／Monitor 修正 | `af28a3fc750287d20ee9620ce2e0088b033b4db1` [完整 IAM PG](https://github.com/pampa0629/addp/actions/runs/40885300963/job/123487644831)；[Monitor PG](https://github.com/pampa0629/addp/actions/runs/40880761833/job/123475011425) | 通过权限目录、迁移及 Cleanup 只读快照核验。真实故障未覆盖 |
-| Manager GLB | `0fc6299d8150ec5e5cf3ae4cd72657cd759ea969` [Manager PG](https://github.com/pampa0629/addp/actions/runs/40889932763/job/123503994261) | 新增审计／竞争／锁序 9 项通过，外部删除用受控回调 |
-| Engine 删除用途分离 | `1abab579ce140636aafd6fca4a4aac832db1dd84` [IAM PG](https://github.com/pampa0629/addp/actions/runs/41217708095/job/124593738613)、[Cleanup PG](https://github.com/pampa0629/addp/actions/runs/41217708095/job/124593738618) | 六权限身份、两用途隔离、当前权限到期和真实评估受理实际通过 |
-| Manager 初始化 | `9c64c571541bf086556d9b5f03c0778689c46633` [Manager PG](https://github.com/pampa0629/addp/actions/runs/41317682955/job/124881638812)；`1d15c0b44a9314783ab3efaeecd59009ade818b7` [夹具复验](https://github.com/pampa0629/addp/actions/runs/41319301973/job/124885911941) | 生产全量初始化 PostgreSQL 15.19／PostGIS 3.7.0／pgvector 0.8.0，零残留。Linux 夹具复验通过 |
-| Manager 代理 | `9591622eaf1e391f5f2d755ce1028797ec7d1eed` [Runner](https://github.com/pampa0629/addp/actions/runs/41331263958/job/124921686220)、[Manager PG](https://github.com/pampa0629/addp/actions/runs/41331263940/job/124921864453) | 真实 SDK chunked 请求体修复前失败、修复后通过。runner 102＋168 通过 |
-| Manager 两阶段读取／摘要 | `2f83f41b85167aa001b676ed4e9f53e56161141e` [Manager PG](https://github.com/pampa0629/addp/actions/runs/41396663330/job/125119851418)、[Runner](https://github.com/pampa0629/addp/actions/runs/41396663333/job/125119346932) | runner 114＋169 通过。System 输入未变，复用 `3f281d49c` 独立门禁 |
-| Transfer 窄连接用途 | `8ceefc5b0300dfb2fbdff0244bb90e07bbec0cef`；[独立 Go／runner](https://github.com/pampa0629/addp/actions/runs/41427877937)、[PG](https://github.com/pampa0629/addp/actions/runs/41427877912) | System／Transfer Go、Execution115＋171、Common67／Transfer19／Manager31／Cleanup6／IAM177 顶层 PG 全过，无失败或跳过。聚合失败 |
-| Kafka group 精确缺失 | `c63ce20610ba5c5aec8983a4610036131814c485` [Transfer Go](https://github.com/pampa0629/addp/actions/runs/41465288530/job/125344420897)、[runner](https://github.com/pampa0629/addp/actions/runs/41465288530/job/125344421494)、[Transfer PG](https://github.com/pampa0629/addp/actions/runs/41465288396/job/125344986466) | Go、runner 115＋173、PG 19 项通过。精确无矛盾的 Dead 缺失描述可判 absent，错身份拒绝 |
+| 恢复时间 | `cc293ab895` [Run 40645503241](https://github.com/pampa0629/addp/actions/runs/40645503241) | 7 项 CI 通过，恢复 pending 清空 started_at |
+| 首期接线 | `138ef83ba6` [Run 40877071516](https://github.com/pampa0629/addp/actions/runs/40877071516) | 提交十 Owner、持久隔离、迟到写入阻断与专业结果。IAM／Monitor 当轮失败，后续分别修正 |
+| IAM／Monitor 修正 | `af28a3fc75` [Job 123487644831](https://github.com/pampa0629/addp/actions/runs/40885300963/job/123487644831) | 通过权限目录、迁移及 Cleanup 只读快照核验。真实故障未覆盖 |
+| Manager GLB | `0fc6299d81` [Job 123503994261](https://github.com/pampa0629/addp/actions/runs/40889932763/job/123503994261) | 新增审计／竞争／锁序 9 项通过，外部删除用受控回调 |
+| Engine 删除用途分离 | `1abab579ce` [Job 124593738613](https://github.com/pampa0629/addp/actions/runs/41217708095/job/124593738613) | 六权限身份、两用途隔离、当前权限到期和真实评估受理实际通过 |
+| Manager 初始化 | `9c64c57154` [Job 124881638812](https://github.com/pampa0629/addp/actions/runs/41317682955/job/124881638812) | 生产全量初始化 PostgreSQL 15.19／PostGIS 3.7.0／pgvector 0.8.0，零残留。Linux 夹具复验通过 |
+| Manager 代理 | `9591622eaf` [Job 124921686220](https://github.com/pampa0629/addp/actions/runs/41331263958/job/124921686220) | 真实 SDK chunked 请求体修复前失败、修复后通过。runner 102＋168 通过 |
+| Manager 两阶段读取／摘要 | `2f83f41b85` [Job 125119851418](https://github.com/pampa0629/addp/actions/runs/41396663330/job/125119851418) | runner 114＋169 通过。System 输入未变，复用 `3f281d49c` 独立门禁 |
+| Transfer 窄连接用途 | `8ceefc5b03` [Run 41427877937](https://github.com/pampa0629/addp/actions/runs/41427877937) | System／Transfer Go、Execution115＋171、Common67／Transfer19／Manager31／Cleanup6／IAM177 顶层 PG 全过，无失败或跳过。聚合失败 |
+| Kafka group 精确缺失 | `c63ce20610` [Job 125344420897](https://github.com/pampa0629/addp/actions/runs/41465288530/job/125344420897) | Go、runner 115＋173、PG 19 项通过。精确无矛盾的 Dead 缺失描述可判 absent，错身份拒绝 |
+
+[各版本完整门禁与跳过项](https://github.com/pampa0629/addp/blob/9e4b005158a83cae8251650719bddb7ba9d59ed2/docs/plan/ADDP%E4%BB%BB%E5%8A%A1%E6%89%A7%E8%A1%8C%E7%AE%A1%E7%90%86%E7%BB%9F%E4%B8%80%E6%94%B6%E5%8F%A3%E4%B8%93%E9%A2%98.md#L304-L316)。真实运行见下节。
 
 ### 8.2 已取得的真实运行证据
 
@@ -529,13 +529,7 @@ Graph 仍校验准确 Tenant／Graph、`engine_id`、完整 `catalog_path` 及�
 | <a id="910-携带诊断的单次实跑首个产品镜像-apt-失败2026-11-15"></a>§9.10 · 2026-11-15 · `f4f8d0fb1a123b06d98029f290386f948ab5794e` · `addp-trace-local-1215186d58704e9fbfa85d5d3c4c36ad` | 独占依赖就绪、原生编译及缓存回收完成。首个镜像以 `product_image_system_backend`／`command_failed_2` 停止。BuildKit 定位到 `system/backend/Dockerfile.prebuilt:3` 的 APT 步骤，记录 `index_download`、`signature/download`、`unsigned_repository`，RUN 退出 100。缺 HTTP 状态与确切端点，原始构建输出已随退出清理，深层根因未知。未部署产品、登录或执行样本，503 与新增请求诊断未复验。 |
 | <a id="912-携带-apt-诊断的单次实跑编译阶段资源采样截止2026-11-16"></a>§9.12 · 2026-11-16 · `2b3489cbada164b62433a3f6722468e99a9a037a` · `addp-trace-local-cadddb1d55804d6fad103f0f0db3e46f` | 独占依赖就绪。首败 `product_compile/resource_sample_deadline_exceeded`，样本耗时 4.004501 秒，截止 4 秒。`measure_private_bindings` 开始前已耗 3.902259 秒，余 0.097741 秒，输出未完整读取。该位置耗尽预算，CLI、daemon、存储与调度各自耗时仍未知。编译未过，未进入 APT 及新增分类器、正式登录与业务样本。归因对账见 §9.13。 |
 
-| 窗口 | 完整样本 | CPU／内存硬限峰值 | 已计量占用峰值 |
-| --- | ---: | --- | ---: |
-| HTTP 503 | 313 | 7.825 CPU／10016 MiB | 3,637,534,720 字节 |
-| APT 失败 | 111 | 7.45 CPU／8576 MiB | 3,642,957,824 字节 |
-| 采样超时 | 40 | 7.45 CPU／8576 MiB | 1,290,924,032 字节 |
-
-峰值仅取完整样本，硬限是配置额度。前两轮未触发资源守卫，第三轮失败样本的私有目录未完成测量。
+HTTP 503、APT 失败和采样超时三轮分别取得 313、111、40 个完整样本。前两轮资源守卫未触发，第三轮失败样本缺私有目录测量。硬限只代表配置额度。[原始峰值与测量范围](https://github.com/pampa0629/addp/blob/9e4b005158a83cae8251650719bddb7ba9d59ed2/docs/plan/ADDP%E4%BB%BB%E5%8A%A1%E6%89%A7%E8%A1%8C%E7%AE%A1%E7%90%86%E7%BB%9F%E4%B8%80%E6%94%B6%E5%8F%A3%E4%B8%93%E9%A2%98.md#L532-L539)
 
 **清理与证据边界。** 三轮均独立复核外层零残留，涵盖当轮容器、网络、卷、builder 及状态卷、产品镜像标签和运行目录。仅首轮记录 `formal_definitions_deleted=true` 与 `logout_old_session_denied=true`，实际删除数缺失。后两轮未进入业务，总报告缺输入表，65 项输入由独立清单核对。
 

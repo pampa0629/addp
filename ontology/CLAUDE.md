@@ -1,40 +1,6 @@
-2026-11-12 Transfer 创建修订 73 补审实际来源引擎版本冻结。仅更新 planner 来源至提交 `a48cadaafd45d0edd68cb44adde802f1403fad48` 的真实整文件摘要和双语用途；原 59 项来源的其他条目、绑定、覆盖、权限、条件与执行效果保持，运行修订 13、执行读取修订 9 不变。共享成果回执、Develop 文件初始 Grant 和后台续办属于各 owner 的统一机制，不扩大此原生创建能力。验证使用本轮隔离检出的 `make test-platform-review` 与 `make test-go`；不包含发布激活、服务重启、模型或真实跨模块验收。
-
-平台关系库由根发布入口准备。运行时按模块版本核验租户修订、平台修订、投影、事件和激活约束；发布修订的摘要以原文 UTF-8 字节计算。图投影仍由 FalkorDB 承载。
-
-
-2026-11-12 Transfer 创建修订 72／运行修订 13 补审 CDC 列表筛选提交 `879ba19cb545ec99c04fd51d7212815a2fdfe397`。逐项对照此前冻结的 Handler、Service、Repository 整文件差异，仅 `listTasks`、`ListTasks`、`List` 增加 `change_detection=cdc` 查询参数、非法组合拒绝及计数／分页前过滤；其余 27／38／23 个函数逐字相同，包含原委托创建、idle/stopped 创建及 `ClaimExecutionWithReview` 的任务锁、审批消费与原子执行语义。仅更新创建依据的 handler／service 和运行依据的 claim 三项真实提交、SHA-256 与双语用途，原锚点、其余来源、绑定及覆盖保留；两份定义除 revision 外逐字段相同，执行读取修订 9 不变。此次来源补审不扩大平台能力或用户权限，不改产品实现、Schema、发布／投影内核，不激活运行态或代替真实任务验收。验证沿既有 `make test-platform-review`、Ontology Go owner 及自然 Go／Platform CI；没有新入口或依赖。
-
-本轮 `make test-platform-review` 先复现三项来源漂移，更新后通过；`make test-module MODULE=ontology GO_ONLY=1` 与 `make test-agent-eval` 通过，后者为 21 项离线场景契约及 Agent／共享 Python 确定性检查，不含真实模型或 Online。独立不变量核对确认创建／运行定义仅 revision 改变，原 59／21 项来源、全部 bindings／coverage 及执行读取定义保留；三项被审文件的当前字节等于引用提交字节。证据 `/tmp/addp-cdc-ci-repair-20261112/`，自然 CI 与运行激活分别记录。
-
-2026-11-12 Transfer 创建修订 71 仅复核目标引擎版本随原规划传递及 System 独立成果初始授权的同文件变化；仅冻结 planner 来源到 d326857b59c24b50729546344abf892e6c5ed02d。原定义除 revision 外、绑定和覆盖逐字段相同，运行 12／执行读取 9 不变，不扩大任务创建、执行或用户权限。当前全量 Go／平台来源门禁另有 handler、service、claim 三项由已提交 CDC 列表筛选改动造成的来源漂移，本会话不更新这些依据，不计为通过；本轮模块 T1 与 System／Transfer PostgreSQL T2 的通过不替代该门禁或真实跨模块验收。
-
-2026-11-08 Transfer创建69／运行12／执行读取9前向复核检索续查消费来源 `a4005807a565ce1d685698310256ba68b606c79a`：data.search 2.0.0在原委托ToolCall内消费空批，零召回由exhausted证明，依据变化终止。仅更新实际变更来源的提交、摘要和用途；定义除revision外、原覆盖与绑定保持，不扩张条件、权限或效果。`make test-platform-review`、Ontology Go owner、`make test-ontology-postgres`及`make test-ontology-falkor`全部通过，含真实PG／图投影与标准入口自动清理；定义除revision外及原覆盖／绑定逐字段相同。未提交、未推送，原103项暂存树保持；不激活运行态，不代表真实模型或Hosted验收。
-
-2026-11-08 平台 Transfer 创建修订 68 前向复核 `34e19346fe84fccc77c5f5c25c52b91d54520faf` 的 execution／attempt 恢复导航，仅更新 config 文档来源；不扩张停止态 bounded/snapshot 创建、运行、权限或效果，运行修订 11／执行读取修订 8 不变。其余来源、绑定、覆盖与发布预算保持，审查不等于真实恢复验收。
-
-本批场景夹具正式目录回归、平台来源审查、Ontology Go owner、PG → 独占 FalkorDB（含真实 PG/图投影）及 System IAM migration 通过。System 前端 175 单测和构建通过；完整浏览器 267 通过／13 失败，两份 IAM 浏览器 4 通过／1 失败，未把整套门禁计为通过；本次资源译名相关的角色编辑／本地化权限选择用例通过。Hosted `42382793838` 在场景前因把不可自定义的配置管理权限放入角色而失败；修正后复用隔离环境已有管理员，仅配置模型及 Agent 绑定，业务准备与普通读取身份不变，不改权限目录或新增角色。端到端 matched／unknown 仍待新 Hosted 回执，不记通过。证据 `/tmp/addp-ontology-{fixture-customizable-green,r68-review-green,r68-owner-pg-falkor-20261108,system-iam-20261108,system-frontend-20261108,system-iam-frontend-scoped-20261108,system-build-20261108}.log`。
-
-2026-11-07 平台 Transfer 创建修订 67／运行修订 11 复核 Agent `4eef6be488c1d929bc8939001bf0e230da663869` 的有界历史分页和旧引用定位；新增实际 `services/history.py` 历史交互投影及其测试依据，已完成交互按当前 User、Tenant、Session 重建，不重发创建、批准或执行。定义除 revision 外不变，执行读取修订 8 保持；来源冻结须在平台审查、Ontology owner T1 及 PG → 独占 FalkorDB 门禁通过后同批发布。来源审查不是运行激活或业务验收。
-
 # Ontology 模块
 
-2026-11-04 创建修订 61 仅前向冻结 Agent 稳定提交 `660ffa3a0` 的评测来源。更新 `parameter_model_test`、`parameter_model_runner`、`parameter_model_facts`，独立登记多候选暂停、长历史精确选稿、当前目标优先三个场景契约，共 53 项来源；原 47 项、既有覆盖及绑定全部保留。创建定义除 revision 外逐字段相同，运行 7／读取 5 及全部来源未变，不增加能力、权限、输入条件或业务效果。
-
-只读复核确认：模型 Runner 使用生产消息／摘要预算，等待场景按正式候选及 v2 严格报告校验；SQLite 回归不证明 PostgreSQL 并发锁，合成摘要不证明压缩模型质量。主责的 18 场景离线报告通过，33/33 受控事实模型报告通过严格校验，冻结前全部场景摘要匹配当前输入；274 项运行输入前后不变的原记录保留，随后仅 Agent 状态文档更新，不升级为干净发布基线或当前业务／Hosted 通过。首轮两个模型失败及不完整报告继续保留。本轮 `GOFLAGS=-count=1 make test-platform-review` 先准确复现三项漂移，冻结后通过；`GOFLAGS=-count=1 make test-module MODULE=ontology GO_ONLY=1` 通过，53／19／8 项当前字节、真实固定提交、摘要和锚点全部一致。证据 `/tmp/addp-ontology-r61-{review-red.log,review-green.log,t1.log,source-audit.json}`。没有发布／投影内核、Schema、服务或依赖变化，未重复模型、PG／FalkorDB T2、页面或 Hosted 验收，不自行重启或宣称修订已激活；完整模块及自然 CI 由 Agent 主责另行收口。
-
-2026-11-04 平台 Transfer 创建修订 60 明确默认类型与多源确认：新草稿的多个搜索候选由 Agent Runtime 立即暂停并保存候选集合；恢复后的构建源必须匹配唯一用户确认。字段默认只提交 path/target，Transfer 从正式结构推导类型与可空性，保留数组默认使用 JSON；显式转换仍保持原参数与预检契约。普通完整用户配置及历史原稿继续原来源绑定，不新增授权、审批、API 或执行能力。创建冻结 50 项来源，运行修订 7／执行读取修订 5 仅前向审查同文件变化，分别为 19／8 项。
-
-本轮 `make test-agent-eval`、Transfer Backend、Ontology Go T1、`make test-platform-review` 通过，标准 Ontology PG → 独占 FalkorDB 门禁顺序通过。真实模型受控事实回归最终 8/8；首轮旧搜索夹具 items 被新边界拒绝，已纠正为正式 results，失败保留，不以重复运行抹除。真实共享 Tool 的独立 Owner 验证生成 Outdoor.Persons 的 16 字段，原 5 个 TEXT[] 反证改为默认 JSON，unsupported 为零，正式预检仍为 unknown，不证明可执行。没有创建／运行任务或业务写入。新 Runtime 的重启后聊天／浏览器验收、自然 CI 仍未完成；完整 Agent 模块既有共享 T0 OpenSSL 失败未在本轮修复或复跑，不计通过。证据 `/tmp/addp-r60-{agent-eval-current.log,transfer-t1.log,ontology-t1.log,review-green.log,pg.log,falkor.log,model-final.json,owner-acceptance.json,source-audit.json}`。标准入口和既有 CI 自动发现覆盖，无新增依赖或门禁路线。
-
-2026-11-04 平台 Transfer 创建修订 59 冻结 Runtime 参数来源绑定：正式构建步骤、同身份绑定的历史原稿、当前用户明确附上的唯一完整 JSON 配置。预检与创建使用原始参数，拒绝模型改写；多份、不完整或损坏的配置先澄清，不从嵌套片段猜选。当前新建 MongoDB → PostgreSQL 切片由 Skill／同版本依赖投影提供构建 Tool，Runtime 据此约束来源；不宣称任意裁剪 Tool 集的私有调用都具有相同准入范围。恢复读取精确 Run／User／Tenant／Session 的已完成证据，不取最新结果兜底。Transfer 同时逐段核对源 URI 与 Owner 物理祖先路径，拒绝点号拼接造成的身份碰撞，并保留合法含点集合名。创建来源 49 项；运行修订 6／执行读取修订 4 仅前向复核同文件来源，分别保留 19／8 项。
-
-本轮 `make test-platform-review`、Ontology Go T1、Transfer Backend、`make test-agent-eval`、Agent PG 与 Agent Swagger 覆盖检查通过，Ontology PG 和独占 FalkorDB 联动依次通过。共享 Python 测试仍有 1 项跳过，不计通过。真实模型回归最终 8/8 通过，含简短输入后的正式构建与原参数预检，但采用受控 Tool 事实且报告标记工作区有改动，不代表浏览器、真实 Owner 或业务运行验收。前两次模型失败报告保留：一次确认缺少夹具根 locator；另一次仅记录参数变化，未保存确切字段，不将后续 nullable 夹具修正认作已证明的历史根因。完整 `make test-module MODULE=agent` 在共享 T0 的节点指标证书夹具 OpenSSL 命令失败（7 个错误），尚未全通过；不修复其他 owner 的范围。日志 `/tmp/addp-parameter-{review,ontology-t1,transfer-t1,eval,agent-postgres,swagger,ontology-pg-final,falkor-final,agent-module}.log`，模型报告 `/tmp/addp-parameter-model-20261104-final.json`，来源核对 `/tmp/addp-parameter-source-audit-final.json`。现有标准入口与 CI 自动发现覆盖，无新依赖或入口；自然 CI、部署激活、真实页面及多轮澄清验收仍待完成，不自行重启或运行个人业务任务。
-
-平台 Transfer 创建修订 58 接入 Owner 只读构建入口。`confirmed_row_grain_and_fields → draft_construction → transfer.task.draft.build` 由同版 FalkorDB 依赖投影返回，取代此切片的可选 Copilot 构建入口。Transfer 持有 MongoDB → PostgreSQL 的查询和映射编译，Agent 仅提交确认选择并原样使用返回参数。新入口要求创建、Meta 目录、System 引擎及 Manager 数据项读取四项 Permission，使用 Transfer audience 与精确 Tool Scope；服务身份读取 System/Meta，保留原主体和 Tenant 边界，不转发委托令牌。普通任务创建、独立预检和运行审批仍分别核验，不把构建当作运行授权。
-
-实现来源为 `5416461d7`，创建增加 7 项构建来源共 43 项，运行修订 5 与执行读取修订 3 仅前向复核同文件 Manifest/SDK/配置文档变化。`make test-platform-review`、Transfer/Ontology Go T1、`make test-common-python`（558 通过、1 跳过）、`make test-agent-eval`、`make test-authorization` 及 Transfer 42 路由 Swagger 校验通过。按顺序执行的 `make test-ontology-postgres` 与独占 `make test-ontology-falkor` 通过，包含真实 PG/图发布及清理。篡改夹具改为真实新入口并拒绝零行改动，避免旧入口删除后测试空跑。自然 CI、部署激活、真实模型和业务任务本轮未验收。证据位于 `/tmp/addp-draft-{review,pg,falkor,ontology-t1,api-test,common-python,agent-eval,authorization}.log`。
-
+平台关系库由根发布入口准备。运行时按模块版本核验租户修订、平台修订、投影、事件和激活约束；发布修订的摘要以原文 UTF-8 字节计算。图投影仍由 FalkorDB 承载。
 
 Ontology 管理租户领域本体的形式化语义，不接管 Standard、Model、Catalog 的事实所有权，也不读取业务数据库。总体边界见 [本体定义与发布规范](../docs/spec/addp本体定义与发布规范.md)。
 
@@ -48,83 +14,13 @@ Ontology 自身 PG 和 FalkorDB 构成 HTTP Ready 前置；除 System 外，不�
 
 ## 当前交付范围
 
-平台 Transfer 创建修订 57／运行修订 4 复核 Agent `a65676926` 的决定失败提示。仅公开 `409 + approval_request_mismatch`、`410 + approval_expired` 显示安全双语原因；未知码、状态与码不符及非法响应保持通用提示，不显示任意 Owner 正文。成功响应核验后才恢复的原路径保持，失败不新增检查、恢复、重试、审批或启动，不改变 Interaction 状态或隐藏卡片；共享 401 认证流程保持。仅前向更新创建的 `chat_renderer`／`chat_renderer_test` 和运行的 `approval_ui`／`expiry_ui_test`，其他来源、绑定、覆盖及能力定义语义保持，执行查询修订 2 不变。原任务 55 的决定请求虽已证实返回 409 且零新增执行，但原拒绝码缺失；受控反例不能补写配置漂移现场验收通过。本轮沿已有来源审查及 Ontology Go T1，无新入口、依赖或 CI 编排，不重放原卡或自行重启。
+### Transfer 能力与来源审查
 
-修订 57／4 本地验证：`GOFLAGS=-count=1 make test-platform-review` 先准确复现四项漂移，冻结后通过；`GOFLAGS=-count=1 make test-module MODULE=ontology GO_ONLY=1` 通过。36／19／8 项来源的当前字节、真实提交字节、摘要及锚点逐项一致，四项更新、其余 59 项及全部绑定／覆盖保持。证据 `/tmp/addp-ontology-r57-{review-red.log,review-green.log,t1.log,source-audit.json}`。已有 Platform／Go CI 入口覆盖；完整模块 T0–T3、PG／FalkorDB T2、自然 CI、发布激活及真实页面本轮未运行，不计通过。
+创建、启动、执行读取各自按 [平台定义与审查记录](backend/internal/platform/) 中的修订、来源、覆盖和摘要判定。创建任务不授予执行权。启动必须核对任务定义和审批绑定，审批消费与执行关联在同一事务完成。等待中若能力修订或摘要变化，以 `run_review_changed` 结束，须重新请求。服务端裁决到期，过期审批不产生执行。等待结束后刷新不再显示决策按钮。禁止按客户端时钟推断、自动续期、重提或重试。
 
-平台 Transfer 创建修订 56／运行修订 3 复核 Agent `426de5f38` 的历史说明职责调整。Runtime 从已校验历史快照固定解释状态、策略、执行结束条件及与授权的区别；只问这些主题不调用正文模型，混合问题只把明确选中的已有映射／查询片段交给无工具的正文流，删除完整请求加整份快照的自由说明路径。私有解释范围必须与 inspect 匹配，缺失、混用、重复或未知字段拒绝，不保留旧解析路径；历史引用仍由原路由选择并由服务端核验。创建复核、当前授权、运行审批及执行语义不扩张。创建仅更新五项依据，运行仅因 i18n 整文件变化更新一项依据；其余来源、绑定／覆盖和定义语义保持，读取修订 2 不变。Agent 的 14 个真实模型结构样本不代表人工语义或真实业务页面通过。本次只沿已有来源审查与 Ontology Go T1，不重复模型、PG／FalkorDB 或 Hosted，不自行重启或改动业务任务。
+来源变更逐文件核对语义、权限和效果，再用 `make test-platform-review` 验证。文档链接调整也可能触发整文件漂移，禁止绕过或批量更新。历史 [修订与首次失败](https://github.com/pampa0629/addp/blob/9e4b005158a83cae8251650719bddb7ba9d59ed2/ontology/CLAUDE.md#L51-L128) 中 `ddc408b95` 的 [Go workspace](https://github.com/pampa0629/addp/actions/runs/41258924545/job/124707931647) 实跑通过只证明当版检查，不证明真实模型对话或现网激活。
 
-修订 56／3 本地验证：`GOFLAGS=-count=1 make test-platform-review` 先准确复现上述六项来源漂移，冻结后通过；`GOFLAGS=-count=1 make test-module MODULE=ontology GO_ONLY=1` 通过。36／19／8 项来源的当前字节与真实提交、摘要、锚点全匹配；创建保留另外 31 项、运行保留另外 18 项、读取 8 项全部不变，全部绑定／覆盖保持。AST 复核证明 i18n 非历史说明函数及原快照恢复／参数校验未改，创建与批准路径无扩张。证据 `/tmp/addp-ontology-r56-{review-red.log,review-green.log,t1.log,source-audit.json,semantic-review.json}`。已有 Platform／Go CI 自动发现覆盖，无新入口、依赖或编排；完整 T0–T3、PG／FalkorDB T2、自然 CI、激活及真实页面本轮未运行，不计通过。
-
-平台 Transfer 创建修订 55 复核并冻结 Agent `0cee1d0da` 的 `draft_routing`／`draft_state` 两项来源。当前轮明确“不创建、只预检”不能被“按原参数”解释为创建历史草稿；当前附带配置的预检仍走平台目录及正式预检，历史解释保持只读，历史原参数创建仍要求明确创建意图、当前事实复核及新确认。提示和 Schema 描述变化不新增路由字段、权限、Tool、审批或执行效果；定义除 revision 外不变，其余 34 项来源及全部绑定／覆盖保留。Agent 交接的真实模型四场景两轮通过使用受控 Owner 事实，且报告标记运行时工作区为 dirty，不能视为新提交的真实业务页面验收。此次来源冻结沿已有 `make test-platform-review` 与 `GOFLAGS=-count=1 make test-module MODULE=ontology GO_ONLY=1`；无新入口或依赖，不重复模型、PG／FalkorDB 或 Hosted 验收，不自行重启或创建业务任务。
-
-修订 55 本地验证：非缓存来源审查先复现且仅有上述两项漂移，更新后同一入口及 Ontology Go T1 通过；逐项核对 36 项真实提交字节、SHA-256 与锚点，定义仅修订号变化，其余来源、绑定与覆盖保持。临时证据 `/tmp/addp-ontology-r55-{review-red.log,review-green.log,t1.log,source-audit.json,source-semantic-review.json}`。已有 Platform／Go CI 自动发现覆盖，无需更改编排；完整模块 T0–T3、PG／FalkorDB T2、自然 CI、发布激活与真实页面复验本轮未运行，不计通过。
-
-运行修订 2 增补正式过期的无执行收尾：用户检查状态时，Agent 以原 User 身份查询 Transfer 并核对原身份和指纹；正式 expired 完成原 Interaction，由 Runtime 固定显示未启动并结束等待，刷新不保留决策按钮。不从客户端时钟推断、不自动续期、重新申请或重试。创建修订 54／读取修订 2 仅更新共享来源冻结，原条件、权限和效果不扩张。
-
-本次过期收尾修复的本地门禁：Agent eval、前端 T1／29 项受控浏览器与构建、Agent PG、来源审查、Ontology Go T1、PG 与独占 FalkorDB 联动均通过，PG 和图测试沿标准入口退出清理。完整 `make test-module MODULE=agent` 在公共 test-platform 前置的执行 Runner 来源登记检查失败，未进入 Agent 自有步骤，不计为通过，未修复无关门禁。既有测试自动发现覆盖本轮改动，无新入口或依赖；新构建的真实过期页面收尾、Hosted/T4 和完整 CI 尚未验收。
-
-平台 Transfer 创建修订 54 保留显式可选后续运行／结果依赖，创建效果仍只保存停止态定义；运行 `transfer.task.start` 修订 2 和结果 `transfer.execution.get` 修订 2 独立发布。运行条件为已保存的首期支持任务、Transfer 持有且用户在 Agent 内手动决定的一次性审批、当前执行授权；本体不保存审批、execution 或业务数据。Runtime 只主动读取本次选中能力，再按操作与 requirements 收窄 Skill Tool 白名单；运行审批恢复由 Runtime 确定性提交，受理不当作成功，失败或结果不明不重试。缺少明确能力身份的旧 Run 拒绝恢复，使用新会话验收。审批绑定完整保存配置和身份版本，不证明实时结构、业务值或实际写入资格已通过检查。
-
-运行能力 `transfer.task.start` 修订 16 复核任务调度与 CDC 复用任务定义摘要后的源码。调度摘要的输入和编码与修订 15 相同。修订 14 已复核 PG 与 MySQL 对同一任务审批的消费。用户在 Transfer 确认审批后，任务与审批在同一事务内关联执行。恢复等待中的 Agent 操作时，若当前能力修订或摘要已变化，以 `run_review_changed` 结束本次恢复，用户可发起新的启动请求。
-
-发布来源为创建 36 项、运行 19 项、读取 8 项，逐项冻结已提交字节、整文件 SHA-256、锚点与用途。共享 UI 的分页收敛及测试计时器清理按已提交交接单独核对；创建的完整参数／预检／确认／提交屏障保持。三个发布入口仅用于部署，运行读取仍以 PG 激活记录选择同版 FalkorDB 依赖，无 JSON 回退；标准 PG 与独占 FalkorDB 门禁新增真实三项发布及读取断言，不放宽原漂移、字节、隔离和清理限制。验证状态以本轮实际门禁和运行验收分别记录，不能复用以下旧修订的证据作为新功能通过。
-
-运行首期（创建 52／运行 1／读取 1）的历史本地验证通过：`make test-platform-review`、`GOFLAGS=-count=1 make test-module MODULE=ontology GO_ONLY=1`、串行 `make test-ontology-postgres`／`make test-ontology-falkor`、Transfer Go T1／PG T2、System IAM `--package migration --test transfer-run`、`make test-system-iam-runner`、`make test-agent-eval`、Agent PG、共享前端及 Agent 前端 T1/T3。运行与读取均拒绝未知本体条件；批准恢复不请求模型，不确定结果不重发。全局授权／Swagger 检查和 System 全包 T1 因并行 System／Meta 的停用权限旧引用及未同步路由文档未通过，已交对应 owner 协调，本轮不修改其实现。运行态激活、自由模型端到端、用户手动批准后的真实业务执行、Hosted/T4 尚未验证；本轮未运行或写入个人 Business 库。
-
-平台 Transfer 修订 51 复核并冻结 config `3307ff4b5` 与 policy_spec `1c7217925` 两项正文来源。全文差异涉及测试／验收导航、既有 bounded／continuous Worker 分工、encoded 格式声明与 raw copy 继承区分、continuous 提交／租约／恢复／观测、Oracle／CDC 及扫描／清理的权威正文归属；旧的只支持 bounded 摘要纠正为已实现的分 Worker 契约。任务核心对象与授权、五项预检章节、Agent 三态后果段、完整支持矩阵和 bounded 执行语义均逐项确认不变；当前停止态 bounded/snapshot/native 创建、replace/append、权限交集、原参数复核和效果不扩张。没有将 raw copy、encoded、continuous 运行能力纳入创建切片，也不将观测、配置或历史记录当作当前运行通过。仅更新两项真实提交／整文件 SHA-256／锚点用途及修订断言；其余 30 项、全部 32 来源、原 bindings／coverage、字节上限与拒绝测试保持，定义除 revision 外逐字段相同。新 revision／digest 仍使旧确认需重新复核。已有来源门禁、Ontology Go T1 及自然 Go／Platform CI 自动发现覆盖，无新入口或依赖；不改正文 owner、Query／Agent／Transfer 产品或裁剪／差集实现，不做激活、服务重启、模型、PG／FalkorDB 或 Hosted。
-
-修订 51 验证：`make test-platform-review` 非缓存先准确复现 config／policy_spec 两项漂移，审核冻结后同一入口通过；已有 Node 24.11.1 下 `GOFLAGS=-count=1 make test-module MODULE=ontology GO_ONLY=1` 全通过。测试后全部 32 项来源的真实提交字节、当前文件、摘要和锚点匹配，只有两项来源变化、其余 30 项及原绑定／覆盖和拒绝断言保持。证据 `/tmp/addp-ontology-r51-{review-red.log,review-green.log,t1.log,semantic-audit.json,source-audit.json}`，两份全文差异 `/tmp/addp-ontology-r51-{config,policy_spec}.diff`。既有 CI 自动发现覆盖原入口，无新增 Job。完整平台 T0、PG／FalkorDB T2、前端 T3、模型、Hosted、裁剪／差集复验、发布激活与服务重启本轮均未运行；当前自然 Linux CI 后续按新精确提交与实际步骤核对，不拿旧 r50 通过或其它领域失败代替本轮证据。
-
-平台 Transfer 修订 50 复核并冻结 `4f4959db8` 的三项历史草稿路由来源：draft_routing、draft_snapshot_test 与 draft_state。提示词及 Schema 的字段说明先区分 inspect／原参数 create，再做普通领域分类，与既有互斥拒绝校验对齐；不自动修正矛盾路由或重试。inspect 只按同身份读取历史快照并流式解释，不读取平台目录、不装配业务 Tool；create 仍按原参数重读当前本体、事实、预检与新确认。独立 AST 核对确认：原路由拒绝分支、下游 stream_agent_response／平台选择未变，RouteDecision 只改 description；factory 的 answer_ready／预算、完整条件与 checkpoint 文件未变。原 17 个草稿测试函数保留，新增历史首段先交付且无业务 Tool、矛盾路由及封闭安全日志两个反例。仅更新三项真实来源身份、摘要、用途和精确修订断言；其余 29 项、全部 32 来源、原 bindings／coverage、字节上限与拒绝校验保留，定义除 revision 外相同。没有新增权限、条件、创建效果或模型预算；新 revision／digest 仍使旧确认需要重新复核。沿既有非缓存来源审查、Ontology Go T1 与自然 Go／Platform CI，不新增入口或依赖。Agent 本人的真实复验单独保留，本轮不重跑或升级为 Linux／Hosted 通过，不执行激活、服务重启、PG／FalkorDB、拓扑、模型或业务运行。
-
-修订 50 验证：`make test-platform-review` 非缓存先准确复现 draft_routing／draft_snapshot_test／draft_state 三项漂移，冻结后同一入口通过；Node 24.11.1 下 `GOFLAGS=-count=1 make test-module MODULE=ontology GO_ONLY=1` 通过。全部 32 项真实提交字节、当前文件、摘要与锚点相符；仅三项来源变更、其余 29 项及覆盖绑定不变。独立审查保留 17 个旧测试函数 AST、新增两个反例，未重跑 Agent 已有效的模型／本地验收，也未据此声称新源码 Linux 已通过。证据 `/tmp/addp-ontology-r50-{review-red.log,review-green.log,t1.log,source-audit.json}`、独立审查 `/tmp/addp-ontology-late-agent-three-source-review.json`、Agent 本人交接 `/tmp/addp-agent-draft-route-source-handoff-20261101.json`。完整 T0、PG／FalkorDB T2、前端 T3、拓扑、模型、Hosted、发布激活与服务操作本轮均未运行；自然 CI 单独按固定提交与实际步骤核实，不复用旧修订结果。
-
-平台 Transfer 修订 49 在已提交的修订 48 上联合冻结剩余九项来源：保留 Agent 正文增量的九项已审来源，纳入 Query 七项 `89f0ddd80`、config 完整正文及导航整理 `7feee9333` 与 Oracle policy `43d424f7f`。已独立核对三组 owner 交接、真实提交字节、摘要与锚点；全部 32 项来源和原 bindings／coverage、拒绝测试及字节上限保留。Query 的 Owner 事实 v3 与可选 draft v4 改用精确 `query_references.parts`，拒绝旧平面字段；源 Engine 身份不被 Query Runtime 替代，create v3 与正式预检整条 Tool 字典保持。完整事实与本体 revision／digest 进入确认指纹，刷新引用或新修订后旧确认必须重新复核，不能概括为确认完全无影响。Agent 私有 answer_ready 在原预算内独占进入无工具回答，固定预检、复核和单次原参数创建、失败屏障保持；增量正文事务持久化、未完成正文排除上下文的语义按已提交交接保留，不扩业务权限。config／Oracle 文档重组、导航及类型、空间、恢复限制不扩当前 bounded/snapshot/native 停止态创建、replace/append 或执行效果。定义除 revision 外逐字段不变，未改发布／投影内核、schema、前端或产品实现；仅来源联合冻结及修订测试，沿原来源门禁、Ontology Go T1 和自然 Go／Platform CI 自动发现，无新入口或依赖。运行时激活、用户重启、真实模型、PG／FalkorDB、拓扑与 Hosted 均不在本次范围。
-
-修订 49 验证：联合冻结前 `make test-platform-review` 非缓存复现剩余九项来源漂移；冻结后同一入口通过，Node 24.11.1 下 `GOFLAGS=-count=1 make test-module MODULE=ontology GO_ONLY=1` 通过。测试后逐项复核全部 32 项当前文件与真实提交字节、摘要及锚点相符，Agent 已冻结九项及其余未变化来源逐项保留，定义除 revision 外相同，原 bindings／coverage 和拒绝测试未改。首次落笔前检查曾拦截 config 新导航提交，冻结三文件未写入；补审并经 CI 更新窗口后才纳入 `7feee9333`，不以旧审核覆盖新字节。仅验证来源与 Ontology Go T1；未运行完整 T0、PG／FalkorDB T2、前端 T3、拓扑、真实模型或 Hosted T4，不声明新修订已激活。证据 `/tmp/addp-ontology-r49-{review-red.log,review-green.log,t1.log,joint-source-audit.json}`，Query 独立核验 `/tmp/addp-ontology-query-handoff-independent-audit.json`，config 完整审核 `/tmp/addp-ontology-config-source-review.json`、Oracle `/tmp/addp-ontology-oracle-policy-audit.json`、Agent 原件 `/tmp/addp-agent-streaming-r48-semantic-handoff-20261101.{md,json}`；原失败和默认缓存结果保留，不作为新输入通过。自然 Linux Go／Platform 结果另按精确源码与实际步骤核对。
-
-平台 Transfer 修订 48 仅复核正文增量实现 `2d6036a32` 涉及的九项 Agent 来源，保留全部 32 项来源、绑定与覆盖。路由不再生成正文，私有 answer_ready 在原预算内进入无工具回答阶段；安全正文与同消息投影事务提交后发送，未完成正文可回看但不进入未来上下文，完成与取消互斥。原参数创建、正式确认、固定预检收尾、权限与业务效果保持，不增加平台 Tool 或任务执行能力。其余九项既有来源漂移不在本次冻结范围，整套来源审查须按实际失败记录，不将本次项的更新计作整套通过；不声称修订已激活或真实模型已验收。
-
-平台 Transfer 修订 47 复核三项已提交规范来源：config 的 `bb3dabccb` 与 policy_spec 的 `ef280bb86` 将预检、调度授权、checkpoint／安全响应、continuous 恢复退避与 DLQ 诊断按正文归属组织并补充验收边界；batch_contract 的 `dd25826ef` 补充工作流调用身份导航和标准门禁覆盖。当前创建切片仍只保存停止态 bounded/snapshot/native table，预检三态、replace/append、权限交集、原参数确认、同批模型顺序及失败阻断不变；调度、运行恢复、encoded 读取和工作流身份守卫缺口不成为创建效果或通过声明。仅更新这三项来源的真实提交、摘要、用途和修订绑定；保留全部 32 项来源、完整覆盖与来源拒绝测试，定义除 revision 外不变。既有 `make test-platform-review` 和 Ontology Go T1、CI Go／Platform 自动发现覆盖本次修改，无新入口、依赖或权限。未改发布／投影内核、schema、前端或业务产品，不运行 Hosted、重启或切换环境，静态冻结不表示修订已激活。
-
-修订 47 验证：`make test-platform-review` 先准确复现 config／policy_spec／batch_contract 三个漂移子例，审查冻结后非缓存通过；现有 Node 24.11.1 下 `make test-module MODULE=ontology GO_ONLY=1` 通过。32 项来源与真实已提交字节、当前文件、摘要和锚点全匹配，只有三项来源变更，覆盖绑定与原拒绝测试未改。原 Platform Run `41256543143` 的 Go／Platform 失败保留；本地恢复不冒充该旧 Run 转绿。未运行完整 T0、PG／FalkorDB T2、前端 T3、拓扑专项或 Hosted T4，来源与修订更新不改变其运行内核。日志 `/tmp/addp-ontology-r47-{review-red.log,review-green.log,t1.log,source-audit.json}`，原失败证据 `/tmp/addp-line-trim-ci-41256543143/`；实际自然 CI 另按精确源码与步骤核验。
-
-修订 47 的自然 Linux CI 已按固定源码 `ddc408b95d80b8739e07da108b55dfbc46c1b51f`、push／attempt 1 独立核对：[Go workspace Job 124707931647](https://github.com/pampa0629/addp/actions/runs/41258924545/job/124707931647) completed/success，实际执行全部 tracked Go 模块，原日志 730 行本体来源包通过（0.508s），919 行 selected:true；[Platform Job 124707931650](https://github.com/pampa0629/addp/actions/runs/41258924545/job/124707931650) 的来源包也实际通过（2331 行，0.237s），原三项漂移未再出现。该 Platform 聚合 Job 后续因共享前端旧组件契约测试失败，整体仍为 failure，由对应 owner 处理，不归因于或阻塞本次来源修复；不声称完整 Platform 通过。证据 `/tmp/addp-ci-20261101-100359/{ontology-go-pass.log,job-124707931650.log}`、独立核验 `/tmp/addp-ontology-r47-ci-proof.json` 及同目录 job 元数据。这里只补录既有证据，不重跑本地、PG／FalkorDB、拓扑或 Hosted，不声明运行时激活或真实模型验收。
-
-平台 Transfer 修订 46 复核 `85fc6d47e`：Agent 将当前不可提交状态传给共享 A2UI，归档、权限不足或提交期间禁用 Interaction 提交按钮，恢复后原位可用；保留只读详情及 owner 页面导航，不改协议、候选、确认、预检或服务端准入。仅前向更新 chat_renderer 的提交与哈希，保留全部 32 项来源和既有能力范围。共享及 Agent 前端门禁覆盖三种提交卡片与归档刷新恢复，平台来源审查和 Ontology Go 门禁覆盖静态来源；不据此声称修订 46 已在运行时激活。
-
-平台 Transfer 修订 45 复核 `39cdb2376`：Agent 首页在单次文字草稿领取完成前暂停输入、发送与会话切换，避免异步返回覆盖用户编辑；空结果或明确失败后解除等待。仍复用既有 NavigationDraft，不增加缓存、继承范围或自动发送。仅前向更新 chat_renderer 来源和修订号，保留全部 32 项来源、语义与覆盖断言；创建条件、确认、权限及发布／投影机制不变。既有 Agent 前端门禁自动发现延迟领取回归；来源审查与 Ontology Go 门禁覆盖本次来源变更，不以本地代码／门禁通过声称修订 45 已在运行时激活。
-
-平台 Transfer 修订 44 复核 `560caff55`：修复 Agent 配置入口的导航来源及跨 Console iframe 重载丢失文字草稿，复用既有 addp-module 白名单和 4 KiB／60 秒单次 NavigationDraft；不扩大桥接来源、不保存草稿正文或继承原批准、预检、资源事实。仅更新 chat_renderer 来源与当前修订，保留 32 项来源及所有语义／覆盖断言。真实管理员页面已验证配置跳转与文字保留，未保存配置、发送消息或创建运行；不代替新后端偏好的真实模型验收。
-
-平台 Transfer 修订 43 复核 `96fb59007`：Agent 工作区布局、现有配置直达、浏览器 User/Tenant 使用偏好及文字复制／导出／另开会话落地；新 Run 的表达偏好冻结到既有 checkpoint，仅影响模型行文，固定报告、复核、确认、原参数及权限不变。另开会话仅填文字草稿，不继承 Interaction、批准、预检、草稿引用或资源事实。同步十项既有来源；保留所选创建切片的全部 32 项来源、覆盖断言与固定上限。新增表达偏好和文字／资源展示投影由 Agent 模块专项及受控浏览器门禁验证，不作为新平台能力或创建效果。Transfer 创建仍限停止态 native table；无新增创建、执行或样本权限，不把受控门禁记为真实模型／Hosted 验收。
-
-平台 Transfer 修订 42 复核 `4d970f632`：普通工作流引擎/算子查询的既有 Skill 路由边界补足，不以平台目录存在对应定义为前置条件，也不增加目录失败回退；原参数创建、条件、复核、权限和效果不变。共享草稿长名称换行及侧栏按钮样式只修复窄屏展示。四项来源和绑定修订同步；仍区分受控门禁、真实只读会话与 Hosted 验收。
-
-平台 Transfer 修订 41 复核并冻结 `77442db24` 的 Agent 计划投影修复：一次回复使用稳定 Activity 身份，流式与持久消息只替换当前计划，安全事件及历史回复保留原快照。正式草稿、预检、确认、创建权限和业务效果均不变；仅更新三项 Agent 来源、用途和修订绑定，不修改发布／投影内核或新增验收入口。真实会话暴露的重复卡片保留原始证据；修复后的真实复验仍须加载新 Agent 代码，不能用静态冻结冒充运行时激活。
-
-平台 Transfer 修订 40 复核并冻结 `151e6a263` 的持久 Cleanup 围栏错误分类：人工启动／恢复被未核清的外部清理操作拒绝时返回 409、稳定 `transfer_cleanup_unresolved` 和双语安全消息；删除清理失败仍优先返回 503，不暴露底层包装错误。已逐项对照旧 handler：委托创建、租户权限、bounded/snapshot/native table、idle/stopped、无计划／扫描／执行的条件与效果均不变；人工运行与 Cleanup 仍不纳入当前创建能力。本轮只更新 handler 来源身份、摘要、用途和修订绑定，保留全部来源、覆盖与拒绝校验；既有来源审查、Ontology Go T1 及 CI Go／Platform 自动发现覆盖，不新增入口或依赖。未修改发布／投影内核、schema 或前端，不以来源冻结宣称运行时已激活、真实模型或 Hosted 验收通过。
-
-修订 40 验证：非缓存 `make test-platform-review` 先准确复现 handler 漂移，冻结后通过；选用现有 Node 24.11.1 后 `make test-module MODULE=ontology GO_ONLY=1` 通过。默认 PATH 的 Node 25 曾被标准运行时前置检查拒绝，未执行模块测试；未放宽该检查。32 项来源逐一核对当前文件、真实提交字节和锚点全部匹配，只有 handler 来源变化，定义除 revision 外逐字段相同，来源拒绝测试和覆盖绑定未改。未运行完整 T0、PG／FalkorDB T2、前端 T3 或 Hosted T4；本轮未变更其对应运行内核，既有自动发现入口继续覆盖。证据 `/tmp/addp-ontology-r40-review-red.log`、`/tmp/addp-ontology-r40-review-green.log`、`/tmp/addp-ontology-r40-t1-node24.log`、`/tmp/addp-ontology-r40-source-audit.json`。
-
-平台 Transfer 修订 39 复核并冻结 Agent 对话工作区实现 `da8794a89`：归档只控制新请求接纳，计划只展示模型报告的处理进度，成果与运行记录复用现有受限投影。审批状态在会话锁前只读预取，锁内重读 Interaction 并核对当前绑定；原配置预检、最终确认与唯一创建 Tool 路径不变。创建仍只保存未运行任务，不新增执行、扫描、写入或业务授权。该修订仅更新 Agent 来源审核与摘要，不改 Ontology 发布/图投影机制；来源审查、Ontology Go T1 与 Agent 既有门禁覆盖，未作运行时激活或真实模型验收声明。
-
-平台 Transfer 修订 32 复核 `d01c5772f` 的角色专用脱敏接入：Planner 仅增加可选的来源字段选择；没有选择的委托创建仍保存 idle/stopped 的 bounded/snapshot/native table 定义，无 execution、调度、扫描或业务写入。角色方式只允许当前第一方 Tenant User，不能借用委托人或服务身份；新增 Owner 回归确认 Delegated 带角色选择返回 409 且不读取本人角色、不增加定义／执行。手动执行的 EA／当前角色核验与 Develop 文件交付均不属于当前创建能力，覆盖说明显式标记角色专用方式尚未建模。创建 Tool／权限、确认、条件、效果和排除效果不变，不新增角色配置或运行能力。来源冻结到已提交的 Owner 代码／回归与共享本人角色客户端，新修订不是运行时已激活的证明。门禁沿现有 `make test-platform-review`（强制 count=1）、Transfer／Ontology Go T1；发布／投影实现、schema、前端和依赖未变，已有 Ontology PG／FalkorDB 自动发现继续覆盖，无新 Makefile 或 CI 入口。
-
-修订 32 验证：`make test-platform-review` 非缓存执行通过（`-count=1`），`make test-module MODULE=ontology GO_ONLY=1` 和 `make test-module MODULE=transfer GO_ONLY=1` 通过；来源先提交为 `6a188526a` 再冻结，审查同时核对所引提交的真实字节与当前文件。初轮新增 Owner 断言误用不存在的错误码，按既有 `transfer_protection_roles_unavailable` 精确契约修正后完整复验；未改产品错误码或放宽断言。影响矩阵实际选中 ontology、transfer。此次没有改存储／发布运行内核，未重跑 PG／FalkorDB T2、前端 T3 或 Hosted T4，不将来源复核计为正式激活或 CSV 撤销验收。日志 `/tmp/p145-transfer-semantic-{review-final,owner-t1-final,ontology-t1}.log`。
-
-平台 Transfer 修订 31 复核 `c0153c89a` 的原生表执行保护：已纳管源在读取和目标变更前，以同一保护投影核验实时完整字段；未纳管不新增 Catalog 读取。来源文档仅新增该运行阶段说明，当前选定能力仍只创建停止态 native table 定义，不执行、调度或扫描；参数、权限、确认、效果、排除效果及未建模范围均不变。本次同步 config 的已提交来源、审核说明和修订号，未修改发布／投影机制或 schema；静态编译和来源门禁通过不表示修订已在运行时激活。
-
-平台 Transfer 修订 30 复核 `543e2accd` 的动态 encoded reader 写前字段核验：reader 尚无字段时通过同格式 Describe 验证当前源，复用本次已有结果，不跳过字段校验；已有 Meta 声明时增加一次源读取。该执行行为仍在选定创建能力范围之外，停止态 native 创建的参数、权限、确认、效果与排除效果不变。本轮只更新 config 来源冻结，未改变发布／投影实现或 schema；使用来源审查与 Ontology Go T1 验证，不据此声明运行时已激活。
-
-平台 Transfer 修订 28 复核 `699503341` 的 CSV/TSV 表头及字段一致性说明和 `477199916` 的 Planner 表头继承实现，更新 config/planner 来源冻结。有效任务 `header` 优先于 Meta `native.has_header`，encoded 单资源字段冲突在目标 IO 前拒绝并保留 Meta 类型；这些读取行为仍在创建能力选定范围之外。创建能力继续只保存停止态 native table 定义，不执行、调度或扫描，原权限、确认条件、replace/append 约束与 encoded 未建模声明不变。本次静态来源刷新使用平台来源审查与 Ontology Go T1 核验编译和恢复；发布/投影实现及 schema 未变，现有 PostgreSQL/FalkorDB CI 门禁保持覆盖，不据此声明运行时已激活。无新增入口或依赖。
-
-平台 Transfer 修订 25 复核 `7b337b9c4` 的结构审批补扫来源：handler 独立固化当前审批用户，Transfer 发布已应用审批事实，Meta 核对事实、有效领取与精确目标表后创建独立扫描。这里只更新 handler 来源冻结；创建仍只保存停止态定义，条件、权限及选定覆盖范围不变。沿用平台来源审查、Ontology Go 与 PostgreSQL/FalkorDB 门禁，无新增入口或依赖。
-
-平台 Transfer 修订 24 复核 `ebe4ebb99` 的当前用户来源固化与产物扫描归属变更，更新 handler/service 的已提交来源及摘要。人工启动、恢复和重放使用当前用户，创建能力仍只保存停止态定义，不创建执行或扫描；选定覆盖、权限及确认条件不变。沿用平台来源审查、Ontology Go 与 PostgreSQL/FalkorDB 发布门禁，无新增入口或依赖。
-
-平台 Transfer 修订 23 复核 `001b0a4db` 的运行后扫描范围修正：bounded、continuous 和结构变更后的扫描只提交目标表 locator，不扩大到 schema／database。这里只更新两份规范来源冻结；创建能力仍禁止自动扫描，不改变条件、权限、确认或选定覆盖范围。现有平台来源审查、Ontology Go、PG／FalkorDB 发布门禁覆盖修订，无新增入口或依赖。
+### 目录、发布与语义消费
 
 平台 User 的 Console `/ontology/platform/definitions` 与 `/:capability` 只读核实当前 active 定义，展示概念关系、条件/效果/排除效果、事实入口、选定覆盖范围及逐项冻结依据。目录/详情 API 为 `GET /platform/definitions` 与 `/{capability}`，详情从一次 PG active 读取恢复同一快照的 context/review，不读仓库文件或业务实例。独立 `ontology.platform_definition.read` 仅 Platform Scope、不可委托，System 向前迁移 000203 默认组合进平台系统管理员；不扩张 Tenant 或机器 Runtime。原 Agent 精简消费契约及权限不变。前端直接复用 common-frontend 的 OntologyView 和锁定的 G6 4.8.24，模块仅适配已发布成员；无在线编辑或任意图查询。已有 Go、IAM PostgreSQL、Ontology PostgreSQL、共享前端、Console 和 Ontology 前端标准入口覆盖 API/迁移/鉴权及确定性浏览器；CI 自动发现覆盖同一入口，无新增 Job。个人环境须由用户重启 System/Ontology 才加载权限及 API，不把受控 T3 当作正式 T4。
 
@@ -132,7 +28,8 @@ Ontology 自身 PG 和 FalkorDB 构成 HTTP Ready 前置；除 System 外，不�
 
 平台能力的 PG 内部记录使用独立的 `platform_capabilities`、`platform_revisions`、`platform_revision_events`，迁移 004。严格比较最后修订基线，允许代码部署跳过修订号；完整规范化 TEXT 快照、摘要和平台主体审计同事务存入，修订/审计不可更新或删除。记录本身不是授权或发布入口，不使用 Tenant Actor。迁移 005 增加同步平台发布投影及审计、机器发布 generation fencing 和 active 指针；迁移 006/schema 6 要求新记录使用包含来源证据的 v2 快照，保留旧字节但不支持旧格式消费。测试复用现有 PostgreSQL 门禁及 from 1/2/3/4/5 升级测试，详见[本体定义与发布规范的来源、编译和平台发布](../docs/spec/addp本体定义与发布规范.md#六平台定义来源与编译)。
 
-`internal/platform` 唯一管理代码发布的 Transfer 能力定义，包含概念、关系、前置条件、效果、修订与摘要。2026-10-08 确认先不提供平台管理员在线修订。人工整理的 `transfer.json` 与仅供溯源的 `transfer.review.json` 经唯一 `Compile` 路径严格校验，形成绑定 `addp.platform-definition/v2` 与编译器版本的不可变快照；`Restore` 拒绝损坏、非规范及旧版本内容，不自动升级或退回源文件。Transfer 当前修订 34 的摘要同时绑定定义、来源与覆盖声明；修订 33 复核 KML 的格式固定 CRS 规划与 CRS84 的 XY 等价处理，仅影响未建模的 encoded 执行，不扩展停止态 native 创建条件、权限或效果；修订 31 复核已纳管原生源运行前实时结构保护且不扩大停止态创建能力；修订 30 复核动态 encoded reader 的写前 Describe 字段核验，仍不将 encoded 执行纳入创建能力；修订 29 复核组织范围功能角色退役后的认证拒绝测试。业务创建条件与效果不变。每个成员均须关联依据，来源 owner/类别/路径/锚点/提交/文件 SHA-256 固定，标准 T1 检测漂移。修订 6 捕获创建 Tool v3 的标准目标类型与快照 replace/append 约束，并引入 Transfer 正式支持矩阵和 Planner 依据；删除快照 upsert 及 keys 的错误路径。输入枚举只由 Manifest 声明，不在 Ontology 复制；配置通过不证明实际值转换或执行成功。覆盖只声明当前创建切片及选定未建模范围，不宣称全模块完整。来源和覆盖保存在同一个 PG payload；FalkorDB 确定性投影概念及能力、条件、入口组、Tool、效果依赖，完整定义仍以 PG 为权威。Agent 上下文 v1 不携带来源全文。快照不是平台发布授权、PG published 或图 ready 凭证。`platform.capability.context` 通过 `GET /platform/capabilities/transfer.task.create` 返回 `knowledge_kind=platform_definition`；不伪造 Tenant 本体或运行可用性，不查询业务数据。现有 `ontology.semantic.read` 与精确 Tool scope 控制读取。定义中的 Tool/Skill 引用由 Manifest 和根 Skill 校验，不复制权限、HTTP 地址或凭据。
+平台能力由 `internal/platform` 随代码发布，无在线修订入口。定义与溯源记录经唯一 `Compile` 路径严格校验，形成绑定 `addp.platform-definition/v2`、编译器版本、定义、来源和覆盖声明的不可变快照。`Restore` 拒绝损坏、非规范或旧版内容，不自动升级或回退。
+
 
 `skills/transfer-generation` 先消费平台语义，再经事实 owner 确认引擎、源结构与目标父节点，信息不足要求澄清。新增 `transfer.task.create` 仅创建 bounded/snapshot/native table、无计划、未启用且不自动扫描的任务定义，返回 idle/stopped；不能运行任务。System 迁移 181 只开放已有创建权限的委托标志，不给角色增加权限。确定性 Agent 场景 `platform-transfer-create`、Common Python HTTP 契约、Transfer owner 拒绝与零 execution 断言沿现有标准门禁执行；真实用户/LLM 对话验收待新服务加载后进行。
 
@@ -157,13 +54,7 @@ Console `/ontology/ontologies/:ontology_id/trial` 提供当前激活规则试算
 
 试算页不再把令牌轮换时短暂的 AuthContext 空值当作重载定义：重取期间隐藏内容、取消在途试算并清除结果，同一 User/Tenant/Membership 且语义读取权限仍有效时保留内存输入；身份变化、退出、失权或重取失败则清空。继续使用共享认证实现，页面不解析 Token、不保存凭据、不自动重发试算，也不解除已有版本冲突锁。T3 使用真实共享 Auth Store 与受控轮换令牌夹具验证刷新保留、身份隔离、失权/失败清空和迟到响应；沿现有前端与模块 CI 自动发现执行。
 
-平台 Transfer 修订 7 在已有概念关系中显式区分 `reads_via`（条件到读取入口组）、`configured_by`（配置）与 `confirmed_by`（用户确认）。编译校验条件和入口身份；图从 PG 选定 generation 查询固定三跳“能力 → 条件 → 入口组 → Tool”，全量比较后补全同版上下文的取证关系。入口不是充分事实或执行计划；搜索候选不能代替正式结构，草稿辅助不充当事实来源，Runtime 条件裁决和确认指纹不变。复用上下文 v1、快照 v2 和现有前端图，无新增迁移、接口或 CI Job，详见[本体定义与发布规范的条件取证路径](../docs/spec/addp本体定义与发布规范.md#条件取证路径)。部署新修订的真实消费须重启后另验，不把 T1/T2/T3 当作正式 T4。
-
-修订 13 审核并冻结 Agent 对正式预检拒绝的反馈改进：unsupported 仍阻断复核和创建，但 owner 的范围及字段诊断进入当前模型 ToolMessage，修正草稿后重新预检与复核；服务故障仍终止。仅更新来源依据及发布修订，不改变操作条件、效果、图结构或 Provider 支持范围，不将 MongoDB 查询输出的纯检查声明为已实现。
-
-修订 14 复核并冻结已提交的 `a049fc71d` 配置预检说明与 Handler 双语注释：可选 Provider 纯查询定义分析只消费已保存结构快照，不执行查询；源输出仍未知时继续校验显式目标约束及常量，unsupported 优先于 unknown。完整覆盖、实时结构、业务数据、Security、源读取 Grant 和逐值转换仍须运行时验证。创建切片的条件、效果、权限与选定覆盖不扩张；只有配置与 Handler 两项来源的依据、提交和摘要改变，形成新的不可变发布修订，不覆盖旧快照。该来源审阅不代替真实查询、写入或部署后平台语义消费验收。
-
-修订 15 明确行粒度与字段保留范围分开确认，不展开数组不授权删除数组字段；草稿明确要求检查时使用已有正式只读预检入口，不进入创建复核或批准创建。Skill、Runtime 指导及受控 Harness 回归冻结到 `ac57feb3f`，不新增操作条件、效果、权限或 Provider 规则。这是语义与交互指导，不声称自然语言意图被确定性解析；部署后的自由模型复验需重启 Agent/Ontology，仍只检查草稿、不创建、不运行。
+Transfer 参数确认、预检和字段范围的[早期审查记录](https://github.com/pampa0629/addp/blob/9e4b005158a83cae8251650719bddb7ba9d59ed2/ontology/CLAUDE.md#L160-L167)仅解释当版来源。当前绑定见[能力与来源审查](#transfer-能力与来源审查)。
 
 ## PG 修订与发布
 
@@ -310,29 +201,11 @@ Outdoor 合成示例用于测试夹具及用户显式创建的本地演示本体
 2026-10-28 修订35的来源漂移修复已有实际CI恢复证据：`79fa05e7b9907b0ad978ce8716ac050b56314a80` 的 Go workspace run40521342460/job122248960679 的 `Run all tracked Go module tests` 实际成功，平台来源包0.676s通过；包含修复的后继 `7ebf98370ebc965e09cb5744983dbf8ee7fbbbce` 的完整 Platform consistency run40523616999/job122257071998 的 `Run platform consistency gate` 实际成功，同包0.176s通过。专门CI会话确认终态，本会话只核对保存的原始日志摘要、Job元数据/来源/attempt及实际非跳过步骤，没有查询或重跑CI。审计 `/tmp/addp-ci-20261027-160029/Transfer_79fa_review_source_actual_CI_recovery_audit.json`，独立复核 `/tmp/p145-export-source-ci-return-independent-audit.json`，链接与范围详见 security/CLAUDE.md 本日记录。旧失败保留，仅收口该来源漂移；不等于修订35已激活或真实CSV验收通过，后者仍未收到已有脚本的运行证据。仅归档证据，无产品/规范/发布内核变化，复用既有门禁不重复执行。
 
 
-### Transfer 创建来源复核（2026-11-13）
+<a id="transfer-rustfs-预检来源复核2026-11-18"></a>
+<a id="transfer-创建来源复核2026-11-13"></a>
+<a id="transfer-验收导航来源复核2026-11-17"></a>
+<a id="平台对象解耦来源复核2026-11-14"></a>
 
-复核 `f585f46a0` 的 basic 身份／初始授权与 deep 增强职责说明，以及已提交 `d12e8279b3dacb87f9fc196aa3f2ddb79598e0dd` 的写后 basic→deep 串接：`metadata_scan.execution_id` 指 deep，`basic_execution_id` 指基础识别，submitted 仅表示受理。该变化发生在后续成功写入，创建入口仍要求 auto_scan_metadata=false、bounded/snapshot/native table 且未启动，不增加扫描、执行或授权效果。
+### 来源变更复核
 
-创建来源仅 `config` 文档变化；前向修订 74 只更新该已提交文件的来源身份、摘要和中英文用途，保持全部 59 项来源、72 项绑定、6 项覆盖以及定义中除 revision 外的字段。运行／执行读取切片不变。现有 `make test-platform-review`、Ontology Go T1 和自然 Go／Platform 门禁覆盖本次元数据修复；源码冻结不表示运行时已激活或真实 Hosted 通过。
-
-
-### Transfer 验收导航来源复核（2026-11-17）
-
-创建修订 77 补审 `5f6141faf8ae2d70ec09d5caff82253b75a1b367`：配置说明与任务语义文档各仅替换一处 Continuous 场景链接，统一指向[独立验收专题](../docs/spec/testing/scenarios/Continuous与CDC验收.md#transfer-continuous-events)。产品规则没有变化，创建仍为停止态 bounded/snapshot 原生表任务；不授予权限、不启动扫描或执行，不扩张 continuous 覆盖。
-
-仅更新 `config`、`policy_spec` 的真实来源提交、整文件摘要及双语用途，保留原锚点、另外 57 项来源、全部 72 项绑定和 6 项覆盖；定义除 revision 外保持，运行修订 13、执行读取修订 9 不变。整文件来源变化仍须经人工补审并前向修订，不能自动重生成或放宽漂移断言。标准验证沿 `make test-platform-review`、`make test-module MODULE=ontology GO_ONLY=1` 及自然 Go／Platform CI；本项不证明运行激活或真实 T4。
-
-### 平台对象解耦来源复核（2026-11-14）
-
-Transfer 创建前向修订 76 复核已提交 `fe84ae5e0639da971a4e486b137ad07c82269bf0` 的 Planner 内容 Provider 注入。同文件只增加 `EngineBinding.BoundProvider`、统一 Provider 取得及能力查询转接；普通业务 Engine 未注入时仍使用相同的 `effectiveEngineType` 和插件注册表。`validateTableTransferSpec`、原生源／目标构建、查询与字段规则不变。仅更新 planner 一项真实提交、整文件 SHA-256 及双语用途，创建定义除 revision 外逐字段保持，59 项来源、72 项绑定、6 项覆盖不变；运行修订 13、执行读取修订 9 保持。对象暂存私有链路的改造不扩张该原生创建切片，不改 Schema、发布／投影内核或运行激活。沿现有 `make test-platform-review` 与 Ontology Go owner 验证，不以源码冻结代替 T4。
-
-本轮 `make test-platform-review` 和 `make test-module MODULE=ontology GO_ONLY=1` 通过。独立 JSON 核对确认创建定义仅 revision 改变，review 仅 planner 的提交、摘要和用途改变，全部其他来源／绑定／覆盖保持；原有 512 字节用途上限保留。未执行发布激活、服务重启或真实模型／T4 验收。
-
-### Transfer RustFS 预检来源复核（2026-11-18）
-
-创建修订 78 复核 RustFS 精确对象导入及正式预检的六项来源。Transfer 在手动执行阶段为单个 RustFS Parquet 对象绑定精确读取授权，Planner 解析服务端冻结范围。正式预检依据已登记的流式读取能力和深扫结构核对 PostgreSQL 字段定义与映射，权限交集、三态和运行时复核保留。平台创建能力仍限定停止态 bounded/snapshot 原生表任务，encoded 仍为未建模覆盖项。
-
-创建定义仅前向递增 revision，保留来源锚点、绑定与覆盖。验证使用 `make test-platform-review` 和 `make test-module MODULE=ontology GO_ONLY=1`。
-
-Transfer 创建修订 79 补审 Agent 评测入口 `evals/agent-scenarios/model_runner.py`，来源提交为 `1b81cf858f9140f69644aaaf37a8ab0b454ec0ee`。此次修改集中在 `main` 和 `run_suite`。评测按部署选定的数据库核验 Agent 版本并释放连接池。负责多引擎候选及零命中澄清的 `fixture_executor` 与修订 78 的依据一致。发布后，绑定旧修订的创建草案继续操作时需重新确认。
+平台对象解耦、RustFS 预检与导航调整都曾触发来源审查。仅在确认变化不扩展权限、条件和执行效果后更新对应记录。见[逐项差异与当时门禁](https://github.com/pampa0629/addp/blob/9e4b005158a83cae8251650719bddb7ba9d59ed2/ontology/CLAUDE.md#L313-L338)。
