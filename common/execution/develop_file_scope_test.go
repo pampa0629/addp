@@ -250,8 +250,8 @@ func TestDevelopMixedRasterScopeBindsBothSourcesAndExactOutput(t *testing.T) {
 			changed.Sources = append(changed.Sources, source)
 		}
 	}
-	if changed.Validate() == nil {
-		t.Fatal("raster-only protected scope was accepted")
+	if changed.ValidateAgainstIntent(*intent) == nil {
+		t.Fatal("missing vector input accepted against mixed intent")
 	}
 	changed = scope.Clone()
 	changed.Targets[0].Target = plugin.FileItemPath(12, "outputs/other.tiff")
@@ -260,5 +260,36 @@ func TestDevelopMixedRasterScopeBindsBothSourcesAndExactOutput(t *testing.T) {
 	}
 	if DevelopFileTargetFormat(plugin.FileItemPath(12, "outputs/result.png")) != "" {
 		t.Fatal("unadmitted result format")
+	}
+}
+
+func TestDevelopStandaloneTIFFOutputs(t *testing.T) {
+	for _, count := range []int{1, 2} {
+		for _, tc := range []struct {
+			files []string
+			valid bool
+		}{
+			{nil, false}, {[]string{"a.gpkg"}, true}, {[]string{"a.tif"}, true}, {[]string{"a.tif", "b.TIFF"}, true},
+			{[]string{"a.tif", "b.gpkg"}, false}, {[]string{"a.gpkg", "b.tif"}, false},
+			{[]string{"a.gpkg", "b.gpkg"}, false}, {[]string{"a.tif", "a.tif"}, false},
+		} {
+			intent := developIntentFixture(t, false)
+			refs := developReferences()[:count]
+			intent.Sources = intent.Sources[:count]
+			for i := range refs {
+				refs[i].Target = plugin.FileItemPath(11, fmt.Sprintf("sources/%d.tif", i))
+				refs[i].Format = "tiff"
+				intent.Sources[i].Target = refs[i].Target
+			}
+			var versions []string
+			for i, file := range tc.files {
+				intent.Targets = append(intent.Targets, DevelopFileTargetIntent{NodeID: fmt.Sprintf("save_%d", i), Target: plugin.FileItemPath(12, "outputs/"+file), Mode: "fail"})
+				versions = append(versions, "3")
+			}
+			scope, err := NewDevelopBoundFileScope(*intent, refs, versions)
+			if (err == nil) != tc.valid || err == nil && scope.ValidateAgainstIntent(*intent) != nil {
+				t.Fatalf("%d TIFF %v: %v", count, tc.files, err)
+			}
+		}
 	}
 }

@@ -8,6 +8,8 @@ export const listEngines = () => {
   return client.get('/develop/engines')
 }
 
+export const listMyCreateDirectories = () => client.get('/system/engine-access/my-create-directories')
+
 /**
  * 获取工作流引擎列表
  * @returns {Promise}

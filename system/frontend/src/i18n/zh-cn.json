@@ -1198,6 +1198,7 @@
         "selectAction": "请选择权限类型",
         "action": "权限类型",
         "actions": {
+          "create": "新建文件（仅直属目录，不含读取）",
           "metadata_read": "仅查看元数据",
           "read": "读取数据（含元数据）"
         },

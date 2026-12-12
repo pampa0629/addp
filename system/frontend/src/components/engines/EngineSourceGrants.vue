@@ -12,17 +12,17 @@
         <div :inert="saving || !!attempt || undefined">
           <el-form-item :label="t('system.engine.sourceGrants.action')" required>
             <el-select v-model="form.action" data-testid="source-grant-action" :placeholder="t('system.engine.sourceGrants.selectAction')">
-              <el-option v-for="action in ['metadata_read', 'read']" :key="action" :value="action" :label="actionLabel(action)" :disabled="action === 'read' && requirements.some(row => row.metadata_only)" />
+              <el-option v-for="action in availableActions" :key="action" :value="action" :label="actionLabel(action)" :disabled="action === 'read' && requirements.some(row => row.metadata_only)" />
             </el-select>
           </el-form-item>
           <el-form-item :label="t('system.engine.sourceGrants.recipientType')" required>
-            <el-select ref="recipientTypeSelect" v-model="form.recipientType" data-testid="source-grant-recipient-type" @change="loadCandidates"><el-option v-for="kind in ['user','department','project_group']" :key="kind" :value="kind" :label="t(`system.engine.sourceGrants.types.${kind}`)" /></el-select>
+            <el-select ref="recipientTypeSelect" v-model="form.recipientType" data-testid="source-grant-recipient-type" @change="loadCandidates"><el-option v-for="kind in form.action === 'create' ? ['user'] : ['user','department','project_group']" :key="kind" :value="kind" :label="t(`system.engine.sourceGrants.types.${kind}`)" /></el-select>
           </el-form-item>
           <el-form-item :label="t('system.engine.sourceGrants.recipient')" required>
             <TenantMemberSelect v-if="form.recipientType === 'user'" v-model="form.recipientID" :members="members" principal-type="user" active-only value-field="principal_id" stringify-value :loading="candidateLoading" :disabled="!canReadCandidates" :current-membership-id="auth.authContext?.context?.tenant_membership_id" />
             <el-select v-else v-model="form.recipientID" filterable clearable :loading="candidateLoading" :disabled="!canReadCandidates"><el-option v-for="item in candidates" :key="item.id" :value="item.id" :label="`${item.name} · ${item.id}`" /></el-select>
           </el-form-item>
-          <el-form-item :label="t('system.engine.sourceGrants.expiry')" required><el-select v-model="form.expiryMode" data-testid="source-grant-expiry"><el-option v-for="mode in ['at_time','until_revoked']" :key="mode" :value="mode" :label="t(`system.engine.sourceGrants.${mode}`)" /></el-select></el-form-item>
+          <el-form-item :label="t('system.engine.sourceGrants.expiry')" required><el-select v-model="form.expiryMode" data-testid="source-grant-expiry"><el-option v-for="mode in form.action === 'create' ? ['at_time'] : ['at_time','until_revoked']" :key="mode" :value="mode" :label="t(`system.engine.sourceGrants.${mode}`)" /></el-select></el-form-item>
           <el-form-item v-if="form.expiryMode === 'at_time'" :label="t('system.engine.sourceGrants.at_time')" required><el-date-picker v-model="form.expiresAt" type="datetime" /></el-form-item>
           <el-form-item :label="t('system.engine.sourceGrants.reason')" required><el-input v-model="form.reason" data-testid="source-grant-reason" type="textarea" maxlength="2000" show-word-limit /></el-form-item>
         </div>
@@ -128,7 +128,7 @@ import { enginesAPI } from '../../api/engines'
 import { iamAPI } from '../../api/iam'
 import { useAuthStore } from '../../store/auth'
 import { approvalPathLabel, approvalTargetsEqual, approvalTargetFromSelection, isApprovalTarget } from '../../utils/engineApprovalCatalog'
-import { captureIndependentGrant } from '../../utils/independentGrant'
+import { captureIndependentGrant, supportsDirectoryCreate } from '../../utils/independentGrant'
 import { readNativeApprovalFacts } from '@common-ui'
 import TenantMemberSelect from '../iam/TenantMemberSelect.vue'
 import EngineGrantRecipient from './EngineGrantRecipient.vue'
@@ -170,7 +170,17 @@ let generation = 0, readSequence = 0, candidateSequence = 0
 let filterTimer = null
 const message = e => e?.response?.data?.error || t('system.engine.sourceGrants.failed')
 const formatTime = value => new Date(value).toLocaleString(locale.value)
-const actionLabel = action => ['metadata_read', 'read'].includes(action) ? t(`system.engine.sourceGrants.actions.${action}`) : '—'
+const availableActions = computed(() => props.requirements.length && props.requirements.every(row => supportsDirectoryCreate(props.engine.engine_type, row))
+  ? ['metadata_read', 'read', 'create'] : ['metadata_read', 'read'])
+watch(() => form.action, action => {
+  if (action !== 'create') return
+  if (form.recipientType !== 'user') {
+    form.recipientType = 'user'
+    loadCandidates()
+  }
+  form.expiryMode = 'at_time'
+})
+const actionLabel = action => ['metadata_read', 'read', 'create'].includes(action) ? t(`system.engine.sourceGrants.actions.${action}`) : '—'
 const expiryLabel = row => row.expiry_mode === 'until_revoked' ? t('system.engine.sourceGrants.until_revoked') : row.expires_at ? formatTime(row.expires_at) : '—'
 const state = row => row.revocation ? 'revoked' : row.expires_at && new Date(row.expires_at).getTime() <= Date.now() ? 'expired' : 'issued'
 function recipientPresentation(row, cache = recipientNames.value) {
@@ -295,7 +305,7 @@ async function create() {
         if (observed.state !== 'complete') throw new Error('invalidDataItemBoundary')
         binding = form.action === 'read' && props.engine.engine_type === 'minio' && observed.readBinding ? observed.readBinding : observed.binding
       }
-      return captureIndependentGrant(props.engine.id, { ...requirement, binding }, form, candidates.value)
+      return captureIndependentGrant(props.engine.id, { ...requirement, binding, engine_type: props.engine.engine_type }, form, candidates.value)
     }))
     if (epoch !== generation || !props.authorizationReady || !canCreate.value) return
     const first = captured[0]
@@ -365,6 +375,7 @@ watch(() => JSON.stringify(props.requirements), (value, previous) => {
     approvalTargetsEqual(row.catalog_path, current[index].catalog_path) && (!row.source || JSON.stringify(row) === JSON.stringify(current[index])))
   generation++; attempt.value = null; outcomes.value = []; saving.value = false; formError.value = ''
   ElMessageBox.close()
+  if (form.action === 'create' && !availableActions.value.includes('create')) form.action = ''
   if (form.action === 'read' && current.some(row => row.metadata_only)) form.action = ''
   if (!completedObservation) { form.action = ''; form.recipientType = 'user'; form.recipientID = ''; form.expiryMode = ''; form.expiresAt = null; form.reason = '' }
   loadCandidates({ preserveSelection: completedObservation }); load()

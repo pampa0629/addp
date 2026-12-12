@@ -168,6 +168,8 @@ func exerciseDevelopFileAuthorization(t *testing.T, ctx context.Context, db *gor
 	owner := developFileOwnerFixture{}
 	allowed := true
 	targetSnapshots := 0
+	var createGrants map[int]DevelopFileCreateGrant
+	var currentGrants map[uuid.UUID]bool
 	var sourceExpiresAt *time.Time // Explicit source-rule double; never a real GPKG Grant.
 	prepare := func(ctx context.Context, auth *ExecutionAuthorization, intent execution.DevelopFileIntent) (*DevelopFileReadPreparation, error) {
 		refs := make([]execution.DevelopFileSourceReference, 0, len(intent.Sources))
@@ -190,7 +192,7 @@ func exerciseDevelopFileAuthorization(t *testing.T, ctx context.Context, db *gor
 		if err != nil {
 			return nil, err
 		}
-		return &DevelopFileReadPreparation{Scope: *scope, Verify: func(ctx context.Context, tx *gorm.DB, current *ExecutionAuthorization, source *plugin.EngineCatalogPath) (*DevelopFileReadObservation, error) {
+		return &DevelopFileReadPreparation{Scope: *scope, CreateGrants: createGrants, Verify: func(ctx context.Context, tx *gorm.DB, current *ExecutionAuthorization, source *plugin.EngineCatalogPath) (*DevelopFileReadObservation, error) {
 			if !allowed || !reflect.DeepEqual(current.DevelopFileScope, scope) {
 				return nil, commonapi.ErrForbidden
 			}
@@ -198,7 +200,7 @@ func exerciseDevelopFileAuthorization(t *testing.T, ctx context.Context, db *gor
 			if err != nil {
 				return nil, err
 			}
-			out := &DevelopFileReadObservation{ObservedAt: stamp, ExpiresAt: sourceExpiresAt}
+			out := &DevelopFileReadObservation{ObservedAt: stamp, CurrentCreateGrants: currentGrants, ExpiresAt: sourceExpiresAt}
 			if source != nil {
 				if !slices.ContainsFunc(refs, func(ref execution.DevelopFileSourceReference) bool { return reflect.DeepEqual(*source, ref.Target) }) {
 					return nil, commonapi.ErrForbidden
@@ -241,30 +243,38 @@ func exerciseDevelopFileAuthorization(t *testing.T, ctx context.Context, db *gor
 		return facts, id
 	}
 	for _, sourceCount := range []int{1, 2} {
-		t.Run("manual "+strconv.Itoa(sourceCount)+" TIFF sources seal their exact new GeoPackage", func(t *testing.T) {
-			facts, id := newPending(t, true)
-			facts.Intent.Sources[0].Target = tiffPath
-			if sourceCount == 2 {
-				facts.Intent.Sources = append(facts.Intent.Sources, execution.DevelopFileSourceIntent{NodeID: "weights", Target: weightsPath})
-			}
-			digest, err := facts.Intent.Digest()
-			if err != nil {
-				t.Fatal(err)
-			}
-			issued, err := svc.Issue(ctx, IssueDevelopFileAuthorizationInput{SourceAccessToken: userToken, ExecutionID: id, IntentDigest: digest, Audit: audit})
-			if err != nil {
-				t.Fatal("TIFF issuance", err)
-			}
-			var stored ExecutionAuthorization
-			if err := db.First(&stored, issued.Authorization.ID).Error; err != nil {
-				t.Fatal("read sealed authorization", err)
-			}
-			scope := stored.DevelopFileScope
-			if scope == nil || scope.ValidateAgainstIntent(facts.Intent) != nil || len(scope.Sources) != sourceCount ||
-				slices.ContainsFunc(scope.Sources, func(ref execution.DevelopFileSourceReference) bool { return ref.Format != "tiff" }) || stored.SealedAt == nil {
-				t.Fatal("stored scope does not seal the TIFF sources and exact output", scope)
-			}
-		})
+		for _, output := range []string{"GeoPackage", "COG", "two COGs"} {
+			t.Run("manual "+strconv.Itoa(sourceCount)+" TIFF sources seal their exact new "+output, func(t *testing.T) {
+				facts, id := newPending(t, true)
+				facts.Intent.Sources[0].Target = tiffPath
+				if output != "GeoPackage" {
+					facts.Intent.Targets[0].Target = plugin.FileItemPath(uint(engineID), "outputs/result.tif")
+				}
+				if output == "two COGs" {
+					facts.Intent.Targets = append(facts.Intent.Targets, execution.DevelopFileTargetIntent{NodeID: "save_two", Target: plugin.FileItemPath(uint(engineID), "outputs/second.tiff"), Mode: "fail"})
+				}
+				if sourceCount == 2 {
+					facts.Intent.Sources = append(facts.Intent.Sources, execution.DevelopFileSourceIntent{NodeID: "weights", Target: weightsPath})
+				}
+				digest, err := facts.Intent.Digest()
+				if err != nil {
+					t.Fatal(err)
+				}
+				issued, err := svc.Issue(ctx, IssueDevelopFileAuthorizationInput{SourceAccessToken: userToken, ExecutionID: id, IntentDigest: digest, Audit: audit})
+				if err != nil {
+					t.Fatal("TIFF issuance", err)
+				}
+				var stored ExecutionAuthorization
+				if err := db.First(&stored, issued.Authorization.ID).Error; err != nil {
+					t.Fatal("read sealed authorization", err)
+				}
+				scope := stored.DevelopFileScope
+				if scope == nil || scope.ValidateAgainstIntent(facts.Intent) != nil || len(scope.Sources) != sourceCount ||
+					slices.ContainsFunc(scope.Sources, func(ref execution.DevelopFileSourceReference) bool { return ref.Format != "tiff" }) || stored.SealedAt == nil {
+					t.Fatal("stored scope does not seal the TIFF sources and exact output", scope)
+				}
+			})
+		}
 	}
 	issue := func(t *testing.T, save bool, extra ...execution.DevelopFileTargetIntent) (*client.DevelopFileExecutionFacts, *client.IssuedDevelopFileAuthorization, IssueDevelopFileAuthorizationInput) {
 		t.Helper()
@@ -410,6 +420,90 @@ func exerciseDevelopFileAuthorization(t *testing.T, ctx context.Context, db *gor
 		}
 		return approverCredential(t, person.PrincipalID), m.Membership.ID
 	}
+	t.Run("D8 TIFF to COG directory grant and manual approval stay bound", func(t *testing.T) {
+		old := svc.prepareCreateApprover
+		t.Cleanup(func() { svc.SetCreateApproverPreparer(old); createGrants = nil; currentGrants = nil; allowed = true })
+		approver, memberID := newApprover(t, "d8-create-approver", true)
+		svc.SetCreateApproverPreparer(func(_ context.Context, _ *gorm.DB, tid, mid int64, target execution.DevelopBoundFileTarget) (func(time.Time) (*time.Time, error), error) {
+			if tid != tenant.ID || mid != memberID {
+				return nil, commonapi.ErrForbidden
+			}
+			return func(time.Time) (*time.Time, error) { return nil, nil }, nil
+		})
+		for _, mixed := range []bool{false, true} {
+			createGrants = nil
+			facts, id := newPending(t, true)
+			facts.Intent.Sources[0].Target = tiffPath
+			facts.Intent.Targets[0].Target = plugin.FileItemPath(uint(engineID), "outputs/d8.tif")
+			if mixed {
+				facts.Intent.Targets = append(facts.Intent.Targets, execution.DevelopFileTargetIntent{NodeID: "save_two", Target: plugin.FileItemPath(uint(engineID), "other/length.tif"), Mode: "fail"})
+			}
+			digest, err := facts.Intent.Digest()
+			if err != nil {
+				t.Fatal(err)
+			}
+			issued, err := svc.Issue(ctx, IssueDevelopFileAuthorizationInput{SourceAccessToken: userToken, ExecutionID: id, IntentDigest: digest, Audit: audit})
+			if err != nil {
+				t.Fatal(err)
+			}
+			facts.AuthorizationID = issued.Authorization.ID
+			facts.BoundScope = issued.Scope.Clone()
+			facts.ScopeDigest = issued.ScopeDigest
+			authID, _ := strconv.ParseInt(facts.AuthorizationID, 10, 64)
+			if err := db.Table("common.task_executions").Where("execution_id=?", id.String()).Updates(map[string]any{"execution_authorization_id": authID, "authorization_expires_at": issued.Authorization.ExpiresAt}).Error; err != nil {
+				t.Fatal(err)
+			}
+			check := CheckDevelopFileInput{ServiceAccessToken: serviceToken, AuthorizationID: authID, ExecutionID: id, TenantID: tenant.ID, ExpectedAttempt: 1, ScopeDigest: issued.ScopeDigest, Audit: serviceAudit}
+			n := len(facts.Intent.Targets)
+			observe := func(want string) *client.DevelopFileAdmissionObservation {
+				t.Helper()
+				got, access, err := svc.Check(ctx, check)
+				if err != nil || access != nil || got == nil || got.State != want || !got.ValidApprovals(n) {
+					t.Fatalf("want %s got %+v %v", want, got, err)
+				}
+				return got
+			}
+			if *observe("awaiting_approval").ApprovedCount != 0 {
+				t.Fatal("ungranted targets admitted")
+			}
+			grant := DevelopFileCreateGrant{RequestID: uuid.New(), OperatorPrincipalID: user.PrincipalID, OperatorMembershipID: member.Membership.ID, OperatorAuthorizationVersion: principal.AuthorizationVersion, ExpiresAt: issued.Authorization.ExpiresAt.Add(-2 * time.Second)}
+			createGrants = map[int]DevelopFileCreateGrant{0: grant}
+			currentGrants = map[uuid.UUID]bool{grant.RequestID: true}
+			allowed = false
+			if got, _, err := svc.Check(ctx, check); err == nil || got != nil {
+				t.Fatal("create bypassed missing source read")
+			}
+			allowed = true
+			manual := ApproveDevelopFileCreateInput{UserAccessToken: approver, AuthorizationID: authID, ScopeDigest: issued.ScopeDigest, ExpiresAt: issued.Authorization.ExpiresAt.Add(-time.Second), Audit: audit}
+			var manualID string
+			if mixed {
+				partial := observe("awaiting_approval")
+				if !slices.Equal(partial.PendingTargetIndices, []int{1}) || !partial.ApprovalDeadline.Equal(grant.ExpiresAt) {
+					t.Fatal("incorrect partial state", partial)
+				}
+				manual.TargetIndex = 1
+				receipt, err := svc.ApproveCreate(ctx, manual)
+				if err != nil {
+					t.Fatal(err)
+				}
+				manualID = receipt.ApprovalID
+			}
+			ids := observe("ready").ApprovalIDs
+			if ids[0] == grant.RequestID.String() || mixed && ids[1] != manualID || !slices.Equal(ids, observe("ready").ApprovalIDs) {
+				t.Fatal("unstable ordered bindings", ids)
+			}
+			currentGrants = nil
+			observe("rejected")
+			grant.RequestID = uuid.New()
+			createGrants[0] = grant
+			currentGrants = map[uuid.UUID]bool{grant.RequestID: true}
+			observe("rejected")
+			manual.TargetIndex = 0
+			if receipt, err := svc.ApproveCreate(ctx, manual); err == nil || receipt != nil {
+				t.Fatal("replaced revoked grant with manual approval")
+			}
+		}
+	})
 	t.Run("every frozen target must be independently approved before claim", func(t *testing.T) {
 		first, firstMember := newApprover(t, "dual-target-first", true)
 		second, secondMember := newApprover(t, "dual-target-second", true)
@@ -448,7 +542,7 @@ func exerciseDevelopFileAuthorization(t *testing.T, ctx context.Context, db *gor
 			return errors.New("notification unavailable")
 		})
 		t.Cleanup(func() { svc.SetCreateApprovalNotifier(nil) })
-		if obs, access, err := svc.Check(ctx, check); err != nil || access != nil || obs == nil || obs.State != "awaiting_approval" || notices != 0 {
+		if obs, access, err := svc.Check(ctx, check); err != nil || access != nil || obs == nil || obs.State != "awaiting_approval" || !obs.ValidApprovals(2) || !slices.Equal(obs.PendingTargetIndices, []int{0, 1}) || notices != 0 {
 			t.Fatal("pre-approval admission", obs, access, err, notices)
 		}
 		approve.TargetIndex = 1
@@ -460,7 +554,7 @@ func exerciseDevelopFileAuthorization(t *testing.T, ctx context.Context, db *gor
 		if err != nil {
 			t.Fatal(err)
 		}
-		if obs, access, err := svc.Check(ctx, check); err != nil || access != nil || obs == nil || obs.State != "awaiting_approval" || len(obs.ApprovalIDs) != 0 {
+		if obs, access, err := svc.Check(ctx, check); err != nil || access != nil || obs == nil || obs.State != "awaiting_approval" || !obs.ValidApprovals(2) || !slices.Equal(obs.PendingTargetIndices, []int{0}) || !obs.ApprovalDeadline.Equal(secondReceipt.ExpiresAt) {
 			t.Fatal(obs, access, err)
 		}
 		if _, err := svc.ApproveCreate(ctx, approve); !errors.Is(err, ErrExecutionAuthorizationConflict) {

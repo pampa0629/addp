@@ -481,6 +481,7 @@ func writeToolApprovalError(c *gin.Context, err error) {
 // @Description 查询失败的 error_details.diagnostic 使用 schema_version=addp.execution-failure/v3、stage 和 reason 闭合码；可选 sql.object(kind/name) 与 sql.position(line/column) 仅含 Provider 确认的对象名及原查询位置，不返回原始错误正文。| Query failure error_details.diagnostic uses schema_version=addp.execution-failure/v3 and closed stage/reason codes; optional sql.object(kind/name) and sql.position(line/column) contain only provider-confirmed identifiers and original-source positions, without raw error text.
 // @Description 工作流类型化参数错误使用同一受控诊断及operator上下文，仅含经冻结定义确认的节点序号、登记算子/参数和固定冲突字段；不回显原始Runtime错误。| Typed workflow input failures use the same controlled diagnostic with an operator context containing only a frozen-definition node index, registered operator/parameter and fixed conflicting field, without raw runtime errors.
 // @Description 工作流详情的 workflow_process 分别返回冻结端口引用及有证据的节点状态；无快照时省略。| Workflow details may include workflow_process with separate frozen port references and observed node states. Omitted when the snapshot is unavailable.
+// @Description 工作流详情仅向原发起人返回有效的 file_approval_pending，包含已准数、待批节点和绝对审批截止。| Workflow details expose current file_approval_pending only to the original actor, with an approved count, pending nodes and absolute approval deadline.
 // @Tags Execution
 // @Produce json
 // @Param execution_id path string true "执行ID（UUID）| Execution ID (UUID)"

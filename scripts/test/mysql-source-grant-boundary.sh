@@ -108,7 +108,7 @@ for revision in 4 5 6 7 8 9 10; do
     done
     test "$result" = 0
     test "$(admin <<<"$guard_count")" = 0
-    test "$(admin <<<"SELECT version FROM startup_schema_revision WHERE owner='system_source_grant_catalog' AND pending_version=0")" = 11
+    test "$(admin <<<"SELECT version FROM startup_schema_revision WHERE owner='system_source_grant_catalog' AND pending_version=0")" = 12
     "$work/system-server" prepare-database system > "$work/node-replay.sql"
     test ! -s "$work/node-replay.sql"
 done
@@ -195,10 +195,10 @@ table_path="JSON_OBJECT('version','catalog.path/v1','engine_id',12,'segments',JS
 file_path="JSON_OBJECT('version','catalog.path/v1','engine_id',99,'segments',JSON_ARRAY(JSON_OBJECT('term','root','kind','root','name',''),JSON_OBJECT('term','file','kind','file','name','upload.geojson')))"
 # Use the installed procedure with the same restricted caller for every node target.
 node_call() {
-    local engine=$1 path=$2 recursive=$3
+    local engine=$1 path=$2 recursive=$3 action=${4:-read} expiry="${5:-'until_revoked',NULL}"
     cat <<SQL
 CALL system.persist_source_grant('independent',$(uuid 120),7,$engine,$path,NULL,$recursive,
-    '','',NULL,NULL,NULL,'user',40001,'read','until_revoked',NULL,40001,50001,$human_version,'node fixture',
+    '','',NULL,NULL,NULL,'user',40001,'$action',$expiry,40001,50001,$human_version,'node fixture',
     NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL)
 SQL
 }
@@ -209,6 +209,15 @@ directory="JSON_ARRAY_APPEND($nfs_root,'$.segments',JSON_OBJECT('kind','director
 bucket="JSON_ARRAY_APPEND($service_root,'$.segments',JSON_OBJECT('kind','bucket','term','bucket','name','reports'))"
 prefix="JSON_ARRAY_APPEND($bucket,'$.segments',JSON_OBJECT('kind','prefix','term','prefix','name','quarter'))"
 database_node="JSON_SET($schema_node,'$.engine_id',84,'$.segments[1].term','database')"
+create_expiry="'at_time',CURRENT_TIMESTAMP(6)+INTERVAL 1 HOUR"
+actual=$(caller system_gate <<<"START TRANSACTION; $(node_call 99 "$directory" 0 create "$create_expiry");
+    SELECT COUNT(*) FROM system.engine_access_grants WHERE request_id=$(uuid 120) AND action='create'; ROLLBACK;")
+test "$actual" = 1
+for input in "99 $directory 1" "99 $nfs_root 0" "12 $schema_node 0"; do
+    read -r engine path recursive <<<"$input"
+    expect_error system_gate 3819 "START TRANSACTION; $(node_call "$engine" "$path" "$recursive" create "$create_expiry"); ROLLBACK;"
+done
+expect_error system_gate 3819 "START TRANSACTION; $(node_call 99 "$directory" 0 create); ROLLBACK;"
 for input in "84 $database_node 0" "12 $schema_node 0" "99 $directory 1" "98 $service_root 1" "98 $prefix 0" \
     "81 JSON_SET($schema_node,'$.engine_id',81) 0" "82 JSON_SET($directory,'$.engine_id',82) 1" \
     "83 JSON_SET($service_root,'$.engine_id',83) 1" "83 JSON_SET($prefix,'$.engine_id',83) 0"; do

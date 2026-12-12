@@ -316,6 +316,14 @@ func publicOperatorParameters(engine *commonModels.Engine, operator commonModels
 			operation := "read"
 			if binding["mode"] == "target" {
 				operation = "write"
+				if engine.EngineType == "geopython_workflow" {
+					switch operator.ID {
+					case "save":
+						config["create_directory_params"] = map[string]string{"mode": "fail"}
+					case "raster_save":
+						config["create_directory_params"] = map[string]string{"profile": "cog", "write_mode": "create"}
+					}
+				}
 			}
 			if adapterSpec.AccessPlan == nil {
 				config["engine_types"] = workflowStorageAccess(engine).EngineTypes(operation)
