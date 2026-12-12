@@ -106,6 +106,8 @@ Common PostgreSQL／MySQL T2 验证饱和、配置切换、旧连接释放与迟
 
 条目以 `Role=branch/leaf` 与原生 `Term` 表达，既非 Meta DataItem，也不使用 is_item／is_container。
 
+`DirectoryMarkerProvider.HasDirectoryMarker` 供 Meta 对局部 Parquet 目标核实归属。输入仅限同一引擎根、同一桶内目标各级祖先下的 `_delta_log` 或 `.hoodie` 目录路径。只判定该目录或前缀是否存在，不列父目录或兄弟、不打开文件、不返回条目。对象存储请求以标记目录末尾的 `/` 限定前缀，最多取一个结果。文件系统按原生类型检查。仅明确不存在时给出否定，权限不足、协议无法区分不可访问与不存在或不支持核实时返回错误。该核验不增加用户的浏览、读取或采集权限。
+
 #### 列表摘要与详情边界
 
 ListChildren／ResolvePath 返回单层低成本的 `EngineCatalogEntry`。

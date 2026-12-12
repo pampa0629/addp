@@ -369,6 +369,8 @@ basic 建目录及可供授权和读取引用的 DataItem 身份与组成。默�
 
 basic／deep 共用基础识别。完整清单足以确认的 multi／whole 直接登记；需 manifest 时按格式上限读取。不能借结构识别补齐未提交 refs 或提前做内容增强。组成需重识别时显式扫描必要目录或提供完整 refs。[组件收敛](addp数据项探测器规范.md)。
 
+普通 Parquet 识别前先执行[事务表根隔离](builtin-formats/列式文件与数据容器.md#parquet--orc--avro--iceberg)。完整清单直接识别，子目录、精确叶子、引用组及刷新缺失的祖先事实只经 [DirectoryMarkerProvider](addp引擎插件接口规范.md#enginecatalogprovider) 核实，不得扩展普通枚举范围。核验失败时该目标不能登记、更新或缺失对账。隔离范围不参与目录表合并。已有 DataItem 的隔离范围报告扫描冲突，保留原项与授权，由管理员在 System 核实并处理 Grant 后处置旧项。Meta 不枚举授权，也不把发现存量项等同于已有 Grant。
+
 镶嵌 basic／deep 共用入口，仅对本次清单观察到的 `mosaic.addp.json` 原生 Range 读取，限 1 MiB。缺 Range 或超限明确失败，不顺序读取，也不开 index／overview／leaf COG。识别为 whole 后，内部对象和 prefix 归根范围，不另登记。
 
 各格式须明确入口、字节／数量预算、引用范围和失败语义并逐项验收。超限、缺失、不支持或边界未知均报告识别未完成，不退回独立叶子并声称整体可授权。已扫 basic 及清单识别成功只证明各自事实。

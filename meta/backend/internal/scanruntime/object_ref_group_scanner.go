@@ -86,6 +86,9 @@ func scanObjectRefGroups(
 		}
 
 		for j, ref := range resources {
+			if err := scanresource.VerifyParquetLeaf(ctx, resource, catalogProvider, bucket, ref.Path); err != nil {
+				return result, err
+			}
 			entry, err := resolveRefGroupSource(ctx, catalogProvider, connInfo, ref.EngineCatalogPath)
 			if err != nil {
 				return result, err

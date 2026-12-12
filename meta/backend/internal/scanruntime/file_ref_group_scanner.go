@@ -59,6 +59,9 @@ func scanFileRefGroups(
 			if err := scanresource.CheckRefreshContent(ctx, file.EngineCatalogPath); err != nil {
 				return result, err
 			}
+			if err := scanresource.VerifyParquetLeaf(ctx, resource, catalogProvider, "", file.Path); err != nil {
+				return result, err
+			}
 			entry, err := resolveRefGroupSource(ctx, catalogProvider, connInfo, file.EngineCatalogPath)
 			if err != nil {
 				return result, err
@@ -74,6 +77,11 @@ func scanFileRefGroups(
 			recursiveFiles, recursiveSubdirs, err := runtime.listDirectoryRecursive(ctx, resource, catalogProvider, connInfo, scope.Path)
 			if err != nil {
 				return result, fmt.Errorf("failed to list file ref group scope %s: %w", scope.Path, err)
+			}
+			for _, file := range recursiveFiles {
+				if err := scanresource.VerifyParquetLeaf(ctx, resource, catalogProvider, "", file.Path); err != nil {
+					return result, err
+				}
 			}
 			candidates.DirPath = scope.Path
 			candidates.Files = append(candidates.Files, recursiveFiles...)

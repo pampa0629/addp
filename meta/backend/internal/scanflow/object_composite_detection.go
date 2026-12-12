@@ -26,6 +26,7 @@ func DetectObjectCatalogCompositeItems(
 	resources []scanresource.StorageResource,
 	scanPrefix string,
 	deepScan bool,
+	excludedParents map[string]bool,
 ) (map[string]bool, []scanresource.ObjectCompositeItem, []ObjectCatalogCompositeDetectionError) {
 	skipPaths := map[string]bool{}
 	// Manifest validation establishes the whole boundary at both depths. Keep
@@ -99,7 +100,7 @@ func DetectObjectCatalogCompositeItems(
 			EngineCatalogPathFor: plugin.ObjectItemPathForBucket(engineID, bucket),
 		}
 		resolve := ResolveContentCandidates
-		if prefix == "" {
+		if prefix == "" || excludedParents[bucket+"/"+prefix] {
 			resolve = ResolveNonExclusiveContentCandidates
 		}
 		detection, err := resolve(ctx, contentReader, connInfo, engineID, candidates)

@@ -17,6 +17,7 @@ import (
 	"github.com/addp/meta/internal/models"
 	metaRepo "github.com/addp/meta/internal/repository"
 	"github.com/addp/meta/internal/scanflow"
+	"github.com/addp/meta/internal/scanresource"
 	"gorm.io/gorm"
 )
 
@@ -603,6 +604,15 @@ type filesystemScanTestProvider struct {
 	contentErr         error
 	contentByPath      map[string]string
 	contentErrByPath   map[string]error
+}
+
+func (p filesystemScanTestProvider) HasDirectoryMarker(_ context.Context, _ plugin.ConnectionInfo, marker plugin.EngineCatalogPath) (bool, error) {
+	for _, entry := range p.entriesByPath[scanresource.ParentDirectory(marker.StringPath())] {
+		if entry.Role == plugin.EngineCatalogRoleBranch && entry.Path.StringPath() == marker.StringPath() {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (p filesystemScanTestProvider) Type() string         { return "filesystem-scan-test" }

@@ -192,6 +192,21 @@ MinIO 引擎的完整清单共 3 项，Iceberg Catalog 共 1 项。完整 Hosted
 
 普通用户经 Console 和 Gateway 在 Manager 打开同一项，首屏 HTTP 200，两个分片分别贡献 12 行和 8 行。第二页 HTTP 200，返回第二分片剩余 4 行。浏览器核对两页合计 24 条不同样本及分区值。返回首屏后，管理员撤销该精确 Grant，System 当前读取裁决返回 HTTP 403。原页面重发相同第二页请求也返回 HTTP 403，响应没有数据行。同轮 GeoParquet 仅元数据和 Iceberg 撤权回归通过。退出回执为 `result=passed`、`cleanup=passed`、`infra_cleanup=zero_residuals`。[浏览器及清理回执](https://github.com/pampa0629/addp/actions/runs/47488517967/artifacts/15920851333)
 
+#### Delta Lake 与 Hudi 表根隔离复验（本机）
+
+2026-12-13，复用本机删除 ID 2 后保留历史文件的 Delta 分区表、Delta 平铺表、Hudi Copy-on-Write 分区表。向独占 MinIO 分别上传 5、4、12 个对象。临时 Go 测试调用 Meta 扫描和刷新运行时，以 SQLite 保存扫描结果，将实际登记属性交给 Manager 的预览 Provider。原样本和已有服务未改动，测试容器已清理。
+
+| 范围 | 实测结果 |
+| --- | --- |
+| 整桶及三个表根逐个扫描 | basic、deep 均未登记三张表的文件或整表。整桶只登记两个普通 Parquet 对照数据集，各一个 `whole`。 |
+| 单独扫描 Delta 的 `dt=2026-12-01` | 两种深度均因上级表根归属被拒绝，新增数据项为 0。 |
+| 普通 Parquet 与移除事务标记的物理文件对照 | Manager 分别读出 `[1, 3]` 与 `[1, 1, 2, 3]`。缺少标记的副本无法还原删除语义，不能当作当前湖表使用。 |
+| 先登记并深刷普通单文件，再在父目录加入 `_delta_log/` | 精确叶子、引用组、已知项刷新和整桶扫描在 basic、deep 均报告冲突。原项 ID 为 1，指纹前缀 `2a003a3d3c74` 保持不变，未生成索引删除操作，相邻目录仍登记。无扩展名的同内容文件在深扫识别为 Parquet 后也未登记。 |
+
+确定性测试另覆盖文件系统、空分区、原整表内新增事务目录、受限目标、标记核实失败、相近名称与跨租户／引擎隔离。标准入口为 `make test-module MODULE=common GO_ONLY=1` 和 `make test-module MODULE=meta GO_ONLY=1`。局部扫描只核实同一来源各级祖先下两个保留目录，FTP 的 MLST 550 无法区分缺失与拒绝访问，此时须改用完整清单扫描。
+
+**管理员处置**　Meta 报告既有 DataItem 冲突。管理员须在 System 核对相应 Grant，显式处理授权后再处置旧项。扫描不会代为撤权，也未证明旧项不能继续读取。本次没有创建实际 System Grant，未经过 Gateway、Console 或 Hosted，没有验证原生 Delta Lake 或 Hudi 表读取。
+
 #### 整表 Parquet 新增分片联验
 
 同一数据集先以两个分片建立可读和分页基线。原 Grant 有效时，在根内第三个 Hive 分区上传同结构的 Parquet 分片。不重新扫描或签发数据集 Grant，从既有 Console 会话翻到新增页，核对 Meta DataItem ID、指纹及原 Grant，首二页加新页合计为 44 条独立样本。相邻文件使用与数据集根相似的名称并单独登记，在仅有数据集 Grant 时内容不可读，显式签发该文件的独立 Grant 后才可读取。

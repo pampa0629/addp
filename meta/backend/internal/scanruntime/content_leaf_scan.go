@@ -8,7 +8,6 @@ import (
 
 	"github.com/addp/common/dataitem"
 	"github.com/addp/common/engine/plugin"
-	commonjson "github.com/addp/common/jsonmap"
 	commonModels "github.com/addp/common/models"
 	"github.com/addp/meta/internal/metaenrich"
 	metaRepo "github.com/addp/meta/internal/repository"
@@ -28,11 +27,11 @@ func checkParquetScanScope(repo *metaRepo.ScanRepository, tenantID, engineID uin
 	if bucket != "" {
 		fullName = bucket + "/" + root
 	}
-	item, found, err := repo.FindItemByFullName(tenantID, engineID, fullName)
+	whole, err := repo.IsWholeParquet(tenantID, engineID, fullName)
 	if err != nil {
 		return err
 	}
-	if found && commonjson.String(item.Attributes, "item", "layout") == "whole" && commonjson.String(item.Attributes, "item", "format") == "parquet" {
+	if whole {
 		return fmt.Errorf("partial scan inside a Parquet table requires scanning the table root")
 	}
 	return nil
@@ -60,6 +59,9 @@ func (s *ObjectStorageCatalogRuntime) ScanLeaf(ctx context.Context, resource *co
 	}
 	enginePlugin, err := plugin.Get(resource.EngineType)
 	if err != nil {
+		return scanflow.DispatchResult{}, err
+	}
+	if err := scanresource.VerifyParquetLeaf(ctx, resource, enginePlugin, bucket, key); err != nil {
 		return scanflow.DispatchResult{}, err
 	}
 	metaenrich.RegisterItemResolvers()
@@ -95,6 +97,9 @@ func (s *FilesystemCatalogRuntime) ScanLeaf(ctx context.Context, resource *commo
 	}
 	enginePlugin, err := plugin.Get(resource.EngineType)
 	if err != nil {
+		return scanflow.DispatchResult{}, err
+	}
+	if err := scanresource.VerifyParquetLeaf(ctx, resource, enginePlugin, "", file.Path); err != nil {
 		return scanflow.DispatchResult{}, err
 	}
 	contentReader, ok := enginePlugin.(plugin.ContentReadableProvider)

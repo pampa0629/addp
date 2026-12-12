@@ -90,3 +90,12 @@ other = "读取节点身份事实"
 
 [permissions.meta.node_identity.read.description]
 other = "读取最小节点存在事实及直接子节点身份"
+
+[meta.scan.lake_conflict]
+other = "该湖表范围已有 DataItem，已保留原项。请管理员到 System 核对并处理 Grant，再处置冲突项。"
+
+[meta.scan.lake_excluded]
+other = "目标属于 Delta Lake 或 Hudi 表，不能作为普通 Parquet 登记或刷新。已有项请管理员到 System 核对 Grant。"
+
+[meta.scan.lake_unknown]
+other = "无法核实 Parquet 的表根归属，已停止本次登记。请核实标记目录访问权限或扫描完整范围。"
