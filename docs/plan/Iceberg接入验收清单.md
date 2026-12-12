@@ -74,6 +74,24 @@
 
 当时的 `make test-business-config` 覆盖开关、凭据、MinIO 就绪与 Catalog 启动失败。现行部署已取消该开关，按 [Business 容器重启策略](../../business/README.md#容器重启策略)管理。
 
+### Iceberg 字段演进与 Security 保护审查
+
+**2026-12-12，主线 `9e4b00515`，本地 T1。** 字段身份变化后的保护连续性尚未通过验收。DuckDB 和 Spark 按字段 ID 读取数据的既有实测，不能替代对字段保护和临时原值授权的核验。
+
+[Iceberg 插件](../../common/engine/plugins/icebergrest/facts.go)在 `native.schema` 中保留原生字段 ID。[Meta 提供给 Security 的事实](../../meta/backend/internal/service/metadata_query_items.go)使用标准字段。[公共校验](../../common/dataprotection/table_schema.go)按路径、标准类型、元素类型和可空性计算整表快照与组件指纹，排除顺序和原生 ID。[Manager](../../manager/backend/internal/api/explorer_handler.go)先核 Meta 字段，再由[预览入口](../../manager/backend/internal/preview/preview_provider_database.go)核当前页字段，交付前应用[输出保护](../../manager/backend/internal/api/preview_protection.go)。
+
+对同一表 UUID 和 DataItem，固定有效的预览保护投影，分别核对普通主体和拥有未过期临时原值授权的主体。每个结构都验证了更新后的 Meta 字段校验，以及 Meta 仍保留旧结构时的页面字段复核与输出。
+
+| 场景 | 本地组件结果 |
+| --- | --- |
+| 原始结构、仅重排 | 整表快照与组件指纹保持一致。普通主体看到掩码，原值获准主体看到预期原值。 |
+| 单列改名、删除受保护列 | 更新后的 Meta 结构未通过旧投影校验。保留旧 Meta 时，两个主体均在页面字段复核时被拒绝。 |
+| 删除后同名重建、原生字段与路径的对应关系变化 | 发现原生身份发生变化但标准结构仍匹配的情况。旧掩码或临时原值授权可能作用于不同字段，须复核。 |
+
+**证据范围。** 临时 Go 测试通过 `-overlay` 挂入 `make test-module MODULE=manager GO_ONLY=1`，共 6 组结构、每组 2 个主体。测试使用实际插件、表结构序列化、Manager 投影校验、预览和输出保护代码。REST Catalog、页面数据、源读取许可和已安装投影为隔离夹具。未连接现场数据，未走完整授权审批、Polaris 实库或 Hosted 浏览器。Develop 的 Iceberg 查询走[联邦执行准备](../../develop/backend/internal/service/federated_query_service.go)，[本地保护门禁](../../develop/backend/internal/protection/gate.go)对命中已纳管来源的查询直接拒绝，不能把 Manager 结果外推到 Develop。
+
+**待确认。** 建议在保护判定中核对 Iceberg 表 UUID、原生字段 ID 与路径的对应关系。无法证明一致时拒绝交付并要求复核，禁止将原值授权自动沿用到新字段。该建议涉及 Meta、Security 与消费端的共享契约。本轮未修改保护判定、既有投影或授权。
+
 ### AWS S3 准入核查
 
 2026-12-11 核对仓库主线 `2ade36ea4` 和当前可用环境。本机未发现 AWS 凭据配置，可见的 GitHub 仓库及 Environment 配置未发现这次 AWS S3 联验的角色或 warehouse 登记。现有 Iceberg Hosted 入口只提供 MinIO 和 RustFS 两套夹具。AWS S3 的凭据签发、Meta 扫描、System 授权和 Manager 预览撤权均待实测。
