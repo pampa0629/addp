@@ -59,10 +59,15 @@ function coordinateLookup(coordinates, circular) {
   }
 }
 
-export function renderGlobeSlice({ globe, selection, values, valid }, roles, palette, limit, canvas, size) {
+export function renderGlobeSlice({ globe, selection, values, valid, lastRow }, roles, palette, limit, canvas, size) {
   const [rowRole, columnRole] = roles
   const [rowStride, colStride] = selection.strides
   const rows = values.map((_, i) => globe[rowRole][selection.y + i * rowStride])
+  if (lastRow) {
+    rows.push(globe[rowRole][lastRow.selection.y])
+    values = values.concat(lastRow.values)
+    valid = valid.concat(lastRow.valid)
+  }
   const columns = values[0].map((_, i) => globe[columnRole][selection.x + i * colStride])
   const geographic = columnRole === 'longitude'
   const columnRange = geographic ? [-180, 180] : [-90, 90]
