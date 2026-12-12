@@ -113,6 +113,17 @@ class HostedContinuousGateTest(unittest.TestCase):
         self.assertEqual(continuous.count(selected), 3)
         self.assertIn(selected + """ && '["redpanda","kafka"]' || '["redpanda"]'""", continuous)
 
+    def test_inflight_reuses_only_the_dedicated_mysql_deployment(self):
+        script = SCRIPT.read_text()
+        setup = script[script.index('continuous_case='):script.index('compose_continuous()')]
+        for case, profile, enabled in [('cdc-target-inflight', 'mysql-target', 1), ('mysql-target', 'mysql-target', 0),
+                                       ('full', 'full', 0), ('pg-source-system-outage', 'pg-source-system-outage', 0)]:
+            result = subprocess.check_output(['bash', '-euc', 'HOSTED_FIXTURE_CONTAINERS=()\n' + setup +
+                    'echo "$ADDP_ONLINE_CONTINUOUS_CASE $ADDP_ONLINE_CDC_INFLIGHT"'],
+                    env=dict(os.environ, ADDP_ONLINE_CONTINUOUS_CASE=case, GITHUB_RUN_ID='1', GITHUB_RUN_ATTEMPT='1',
+                             SCRIPT_DIR='/scripts', ROOT_DIR='/repo'), text=True)
+            self.assertEqual(result.strip(), f'{profile} {enabled}')
+
     def test_formal_start_identity_two_engines_gate_truth_and_cleanup(self):
         result = self.gate()
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
@@ -128,6 +139,28 @@ class HostedContinuousGateTest(unittest.TestCase):
         self.assertIn("docker inspect --format '{{.Id}}' addp-kafka-connect", SCRIPT.read_text())
         self.assertIn('export ADDP_ONLINE_CDC_CONNECT_ID', SCRIPT.read_text())
         self.assertIn('playwright install --with-deps chromium', trace)
+
+    def test_mysql_worker_fixture_uses_owned_postgres_mapping(self):
+        setup = SCRIPT.read_text().split('export ADDP_ONLINE_SCAN_POSTGRES_ID\n', 1)[1].split(
+            'if [[ "$continuous_case" != full ]]', 1)[0]
+        for mapping in ('127.0.0.1:24017', ''):
+            with self.subTest(mapping=mapping):
+                result = subprocess.run(['bash', '-euc', """
+source scripts/infra/ports.sh
+docker() {
+  [[ "$*" == "port $ADDP_ONLINE_SCAN_POSTGRES_ID 5432/tcp" ]] || exit 1
+  echo "$MAPPING"
+}
+""" + setup + """bash -uc 'echo "$POSTGRES_HOST:$POSTGRES_PORT"'"""],
+                    cwd=SCRIPT.resolve().parents[2],
+                    env={**os.environ, 'continuous_case': 'mysql-target', 'MAPPING': mapping,
+                         'ADDP_ONLINE_SCAN_POSTGRES_ID': 'a' * 64, 'POSTGRES_HOST': 'localhost',
+                         'POSTGRES_PORT': '15432'}, capture_output=True, text=True, timeout=5)
+                if mapping:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.strip(), mapping)
+                else:
+                    self.assertNotEqual(result.returncode, 0)
 
     def test_broker_case_requires_the_exact_retention_receipt_before_deployment_destruction(self):
         postflight = SCRIPT.read_text().split('run_logged make test-online "ONLINE_SUITE=$ONLINE_SUITE"\n', 1)[1]
@@ -161,16 +194,17 @@ class HostedContinuousGateTest(unittest.TestCase):
         compose_files = script[script.index('  platform_args=()'):script.index('  stop_online_application()')]
         services = next(line for line in script.splitlines() if line.startswith('  services=('))
         modules = ['system', 'security', 'gateway', 'meta', 'monitor', 'transfer']
-        for fail_publish in (False, True):
-            with self.subTest(fail_publish=fail_publish):
+        for case, fail_publish in [('pg-source-grant-expiry', False), ('mysql-target', False), ('mysql-target', True)]:
+            with self.subTest(case=case, fail_publish=fail_publish):
                 result = subprocess.run(['bash', '-euc', """
 ROOT_DIR=/repo SCRIPT_DIR=/repo/scripts/test
+compose_continuous() { [[ "$*" == "ps -q worker-system-link" ]] && echo fixture; }
 platform_files=(/repo/docker-compose.yml /repo/scripts/test/docker-compose.continuous-t4.yml /repo/scripts/prod/connect-platform.yml)
 run_logged() {
     printf '%s\n' "$*"
     if [[ "$1" = python3 && "$*" != *--provision* ]]; then return "$FAIL_PUBLISH"; fi
 }
-""" + services + '\n' + compose_files + startup], env={**os.environ, 'FAIL_PUBLISH': str(int(fail_publish))},
+""" + services + '\n' + compose_files + startup], env={**os.environ, 'continuous_case': case, 'FAIL_PUBLISH': str(int(fail_publish))},
                                         capture_output=True, text=True, timeout=10)
                 calls = result.stdout.splitlines()
                 self.assertEqual(result.returncode, int(fail_publish), result.stderr)
@@ -182,6 +216,10 @@ run_logged() {
                 self.assertEqual(calls[3:] == [], fail_publish)
                 if not fail_publish:
                     self.assertTrue(any(c.endswith(' transfer-continuous-worker') for c in calls[3:]))
+                    link = 'compose_continuous up -d --no-deps --wait worker-system-link'
+                    self.assertEqual(link in calls, case == 'mysql-target')
+                    if case == 'mysql-target':
+                        self.assertEqual(calls[3], link)
 
     def test_suite_failure_still_destroys_owned_application_business_and_infra(self):
         result = self.gate(ADDP_TEST_SUITE_FAIL='1')

@@ -105,6 +105,17 @@ elif args[0]=='exec' and 'produce' in args:
         return subprocess.run(['bash', str(SCRIPT), action, *arguments], env={**self.environment, **env},
                               capture_output=True, text=True, timeout=45)
 
+    def test_transaction_fixture_requires_dedicated_case_and_owned_targets(self):
+        env = dict(ONLINE_SUITE='transfer-continuous-events', ADDP_ONLINE_CONTINUOUS_CASE='mysql-target')
+        self.assertNotEqual(self.run_fixture('install-mysql-inflight', **env).returncode, 0)
+        self.assertFalse(self.trace.exists())
+        env.update(ADDP_ONLINE_CDC_INFLIGHT='1', BAD_OWNER='1')
+        for target in ('postgresql', 'mysql'):
+            result = self.run_fixture('hold-mysql-inflight', target, **env)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('ownership mismatch', result.stderr)
+        self.assertTrue(all(json.loads(line)[0] == 'inspect' for line in self.trace.read_text().splitlines()))
+
     def test_scheduled_rowset_verification_rejects_missing_or_wrong_rows(self):
         self.assertEqual(self.run_fixture('start').returncode, 0)
         correct = '1|business-value-sentinel-sibling\n2|business-value-sentinel-sibling'
