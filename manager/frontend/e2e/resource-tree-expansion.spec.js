@@ -454,3 +454,24 @@ test('authorized catalog keeps an empty node and removes the last visible engine
   await expect.poll(() => new URL(page.url()).searchParams.get('locator')).toBe(null)
   expect(backend.writes).toEqual([])
 })
+
+test('engine polling does not restart a slow route reveal', async ({ page }) => {
+  await page.clock.install()
+  const backend = await installBackend(page)
+  const gate = {}
+  backend.ancestorGates.set(25, gate)
+  let ancestors = 0
+  page.on('request', request => {
+    if (new URL(request.url()).pathname.endsWith('/ancestors')) ancestors++
+  })
+  await page.goto(`/data-explorer?locator=${encodeURIComponent(branchKey(25))}`)
+  await expect.poll(() => typeof gate.release).toBe('function')
+  backend.ancestorGates.delete(25)
+  const poll = page.waitForResponse('**/manager/engines*')
+  await page.clock.fastForward(15_001)
+  await (await poll).finished()
+  gate.release()
+  await expect(row(page, 'schema 25')).toBeVisible()
+  await expect.poll(() => backend.nodeRequests).toContain(rootKey(25))
+  expect(ancestors).toBe(1)
+})

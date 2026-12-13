@@ -480,11 +480,11 @@ func (w *tableWriter) WriteRows(ctx context.Context, rows []map[string]interface
 	if w.closed {
 		return fmt.Errorf("csv table writer is closed")
 	}
+	record := make([]string, len(w.fields))
 	for _, row := range rows {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		record := make([]string, len(w.fields))
 		for i, field := range w.fields {
 			record[i] = csvValue(row[field])
 		}
@@ -541,10 +541,16 @@ func tableInfoFields(tableInfo *datatype.TableInfo) []string {
 }
 
 func csvValue(value interface{}) string {
-	if value == nil {
+	switch v := value.(type) {
+	case nil:
 		return ""
+	case string:
+		return v
+	case int64:
+		return strconv.FormatInt(v, 10)
+	default:
+		return fmt.Sprint(value)
 	}
-	return fmt.Sprint(value)
 }
 
 // configureReader 配置 CSV reader（使用默认 options）
