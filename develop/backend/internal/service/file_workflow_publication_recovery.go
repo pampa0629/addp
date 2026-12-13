@@ -85,6 +85,11 @@ func (f *privateFileWorkflowExecutor) recoverPrivatePublication(ctx context.Cont
 		return errPrivatePublication
 	}
 	connection := plugin.ConnectionInfo(access.Engine.ConnectionInfo)
+	// A terminal execution with a confirmed preparation but no durable
+	// dispatch could never have invoked LINK. Do not infer this from lookup.
+	if outcome == nil && original.DispatchState == plugin.NewFileNotPublished {
+		outcome = &plugin.NewFilePublicationOutcome{State: plugin.NewFileNotPublished, CleanupPending: true}
+	}
 	if outcome == nil {
 		if original.DispatchState != plugin.NewFileUnknown {
 			return errPrivatePublication

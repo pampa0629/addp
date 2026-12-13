@@ -258,12 +258,9 @@ def verify(root, names):
     from osgeo_utils.samples.validate_cloud_optimized_geotiff import validate
     # NFSExport.owned_root validates this lifecycle marker against the run ID
     # before invoking the worker. It is required inventory, never a sidecar.
-    if sorted(p.name for p in root.iterdir())!=sorted([*SOURCES,'outputs','.addp-online-owner','.addp-publication']):
+    if sorted(p.name for p in root.iterdir())!=sorted([*SOURCES,'outputs','.addp-online-owner']):
         raise FixtureError('unexpected source sidecar or temporary file')
     outputs = root/'outputs'
-    stage = root/'.addp-publication'
-    if stage.is_symlink() or not stage.is_dir() or any(stage.iterdir()):
-        raise FixtureError('unexpected publication staging state')
     if outputs.is_symlink() or (outputs/'nested').is_symlink() or not (outputs/'nested').is_dir():
         raise FixtureError('unexpected output directory')
     if digest(outputs/'sibling.tif')!=digest(root/'directions.tif'):
@@ -318,7 +315,7 @@ def runtime_worker(action, root, names=()):
 def main(action):
     secret=guard()
     if action in {'start','stop'}:
-        return NFSExport(PREFIX,command,publication_staging=True).lifecycle(action,secret,os.environ['ADDP_ONLINE_TEST_RUN_ID'])
+        return NFSExport(PREFIX,command,publication=True).lifecycle(action,secret,os.environ['ADDP_ONLINE_TEST_RUN_ID'])
     root=owned_root(secret)
     if action=='seed':
         result=runtime_worker('seed',root);(secret/'flow-length-d8-source.json').write_text(json.dumps(result));return result

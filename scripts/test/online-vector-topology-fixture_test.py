@@ -344,7 +344,7 @@ class TopologyFixtureTest(unittest.TestCase):
             with self.assertRaises(m.FixtureError): m.NFSExport('topology', command).guard({})
             command.assert_not_called()
 
-    def test_difference_nfs_descriptor_has_owned_private_staging_and_cleanup(self):
+    def test_difference_nfs_descriptor_has_owned_output_directory_and_cleanup(self):
         import shutil
         nfs=importlib.import_module('scripts.utils.online_nfs_fixture')
         with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory(prefix='addp-topology-',dir='/tmp') as source:
@@ -357,20 +357,20 @@ class TopologyFixtureTest(unittest.TestCase):
                 if args[:3]==['sudo','rm','-f']:exports.clear()
                 if args[:4]==['sudo','rm','-rf','--']:shutil.rmtree(args[4])
                 return ''
-            export=nfs.NFSExport('topology',command,publication_staging=True)
+            export=nfs.NFSExport('topology',command,publication=True)
             with patch.object(nfs.tempfile,'mkdtemp',return_value=str(root)):
                 export.lifecycle('start',secret,'topology-42-1')
             descriptor=json.loads((secret/'topology-nfs-engine.json').read_text())
-            self.assertEqual(descriptor['connection_info'],dict(server='127.0.0.1',export_path=str(root),publication_staging_path='.addp-publication'))
-            stage=root/'.addp-publication'
-            self.assertEqual(stage.stat().st_mode & 0o777,0o700);self.assertEqual(stage.stat().st_uid,os.getuid())
+            self.assertEqual(descriptor['connection_info'],dict(server='127.0.0.1',export_path=str(root)))
+            stage=root/'outputs'
+            self.assertEqual(stage.stat().st_mode & 0o777,0o755);self.assertEqual(stage.stat().st_uid,os.getuid())
             self.assertEqual(list(stage.iterdir()),[])
             export.lifecycle('stop',secret,'topology-42-1')
             self.assertFalse(root.exists());self.assertFalse(exports)
             self.assertFalse((secret/'topology-nfs-engine.json').exists())
 
-    def test_private_staging_rejects_readonly_export(self):
-        with self.assertRaises(m.FixtureError):m.NFSExport('topology',None,access_mode='ro',publication_staging=True)
+    def test_publication_rejects_readonly_export(self):
+        with self.assertRaises(m.FixtureError):m.NFSExport('topology',None,access_mode='ro',publication=True)
 
     def test_topology_scope_cannot_clean_a_contour_or_foreign_root(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -383,7 +383,7 @@ class TopologyFixtureTest(unittest.TestCase):
         for case in m.FILE_PUBLICATION_CASES:
             with self.subTest(case=case),tempfile.TemporaryDirectory()as directory:
                 root=Path(directory);(root/'outputs').mkdir();(root/'.addp-online-owner').touch()
-                stage=root/'.addp-publication';stage.mkdir(mode=0o700)
+                stage=root/'outputs'
                 profile=m.mixed_fixture_profile(case)
                 for name in profile['sources']:(root/name).write_bytes(b'synthetic source')
                 (root/'outputs'/profile['target']).write_bytes(b'synthetic result')
@@ -394,18 +394,18 @@ class TopologyFixtureTest(unittest.TestCase):
                 self.assertEqual(result['publication_staging']['publisher_uid'],publisher_uid)
                 self.assertEqual(result['publication_staging']['observer_uid'],observer_uid)
                 self.assertEqual(result['publication_staging']['staging_uid'],publisher_uid)
-                self.assertEqual(stage.stat().st_mode & 0o777,0o700)
-                self.assertEqual(list(stage.iterdir()),[])
+                self.assertEqual(stage.stat().st_mode & 0o777,0o755)
+                self.assertEqual(list(stage.iterdir()),[stage/profile['target']])
 
     def test_file_staging_still_refuses_wrong_owner_mode_residual_missing_file_and_link(self):
         for case in m.FILE_PUBLICATION_CASES:
             for problem in ['owner','permissions','special_mode','residual','missing','file','symlink']:
                 with self.subTest(case=case,problem=problem),tempfile.TemporaryDirectory()as directory:
-                    root=Path(directory);stage=root/'.addp-publication';stage.mkdir(mode=0o700)
+                    root=Path(directory);stage=root/'outputs';stage.mkdir(mode=0o755)
                     publisher_uid=root.stat().st_uid;observer_uid=publisher_uid+1
-                    if problem=='permissions':stage.chmod(0o755)
+                    if problem=='permissions':stage.chmod(0o777)
                     elif problem=='special_mode':stage.chmod(0o1700)
-                    elif problem=='residual':(stage/'pending.tmp').write_bytes(b'not published')
+                    elif problem=='residual':(stage/'.addp-publish-1348d183-6964-4685-9fb6-f33e20de9e80.tmp').write_bytes(b'not published')
                     elif problem in ['missing','file','symlink']:
                         stage.rmdir()
                         if problem=='file':stage.write_bytes(b'not a directory')
@@ -927,8 +927,8 @@ class VerticesFixtureTest(unittest.TestCase):
     def test_vertices_case_dispatch_uses_only_owned_fixture_and_inventory(self):
         self.assertEqual(m.topology_case({'ADDP_ONLINE_TOPOLOGY_CASE':m.VERTICES_CASE}),m.VERTICES_CASE)
         with patch.object(m,'vertices_worker',return_value={'owned':True}) as worker,patch.object(m,'seed_snap',side_effect=AssertionError('old scenario')):
-            self.assertEqual(m.worker('seed',Path('/unused'),m.VERTICES_CASE,publication_staging=True),{'owned':True})
-            worker.assert_called_once_with('seed',Path('/unused'),publication_staging=True)
+            self.assertEqual(m.worker('seed',Path('/unused'),m.VERTICES_CASE),{'owned':True})
+            worker.assert_called_once_with('seed',Path('/unused'))
 
 
 class AdjacencyFixtureTest(unittest.TestCase):
@@ -956,10 +956,10 @@ class TopologySeedBindingTest(unittest.TestCase):
 
 
 class TopologyPublicationCaseTest(unittest.TestCase):
-    def test_only_approved_file_cases_share_private_staging(self):
+    def test_only_approved_file_cases_share_publication_checks(self):
         import inspect
         self.assertEqual(m.FILE_PUBLICATION_CASES,(m.DIFFERENCE_CASE,m.ADJACENCY_CASE,m.COMPONENTS_CASE,m.OVERLAY_CASE))
-        self.assertIn('publication_staging=capture_enabled(os.environ, case)',inspect.getsource(m.main))
+        self.assertIn('publication=capture_enabled(os.environ, case)',inspect.getsource(m.main))
         self.assertIn('if case in FILE_PUBLICATION_CASES:',inspect.getsource(m.mixed_overlay_worker))
         for case in m.FILE_PUBLICATION_CASES:
             with self.subTest(case=case):self.assertEqual(len(m.network_profile(case)['targets']),1)
