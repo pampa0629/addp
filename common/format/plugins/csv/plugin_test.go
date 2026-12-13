@@ -338,6 +338,7 @@ func TestCSVPlugin_OpenTableWriter(t *testing.T) {
 	err = writer.WriteRows(context.Background(), []map[string]interface{}{
 		{"id": int64(1), "name": "Alice", "note": "hello, csv"},
 		{"id": int64(2), "name": "Bob", "note": nil},
+		{"id": int64(-3), "note": true},
 	})
 	if err != nil {
 		t.Fatalf("WriteRows failed: %v", err)
@@ -346,7 +347,7 @@ func TestCSVPlugin_OpenTableWriter(t *testing.T) {
 		t.Fatalf("Close failed: %v", err)
 	}
 
-	want := "id,name,note\n1,Alice,\"hello, csv\"\n2,Bob,\n"
+	want := "id,name,note\n1,Alice,\"hello, csv\"\n2,Bob,\n-3,,true\n"
 	if buf.String() != want {
 		t.Fatalf("csv output = %q, want %q", buf.String(), want)
 	}
@@ -1032,5 +1033,32 @@ func TestLateWideIntegerAfterInferenceSample(t *testing.T) {
 				t.Fatalf("late row=%v, fields=%v, err=%v", rows, r.Fields(), err)
 			}
 		})
+	}
+}
+
+func BenchmarkWriteRows(b *testing.B) {
+	info := &datatype.TableInfo{Fields: []datatype.FieldInfo{
+		{Name: "id", Type: datatype.FieldTypeInt},
+		{Name: "name", Type: datatype.FieldTypeString},
+		{Name: "date", Type: datatype.FieldTypeString},
+		{Name: "amount", Type: datatype.FieldTypeString},
+	}}
+	rows := make([]map[string]any, 1000)
+	for i := range rows {
+		rows[i] = map[string]any{"id": int64(i + 100000), "name": "演示客户-123", "date": "2025-01-01", "amount": "123.45"}
+	}
+	ctx := context.Background()
+	writer, err := NewPlugin(nil).OpenTableWriter(ctx, io.Discard, info, nil)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := writer.WriteRows(ctx, rows); err != nil {
+			b.Fatal(err)
+		}
+	}
+	if err := writer.Close(ctx); err != nil {
+		b.Fatal(err)
 	}
 }
