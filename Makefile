@@ -88,6 +88,26 @@ dev-stop: ## 停止所有开发模式服务
 build: ## 编译全部正式 Go 服务与 Worker；附加参数使用 BUILD_ARGS="..."
 	@bash scripts/build/compile.sh $(BUILD_ARGS)
 
+.PHONY: package-monolith-site
+package-monolith-site: package-monolith ## 组合独占站点首次安装与同版本回切所需的离线镜像及工具
+	@python3 monolith/deployment.py package
+
+.PHONY: package-monolith
+package-monolith: ## 将已编译的本机架构 Linux 单体打包为独立的离线运行包
+	@set -eu; \
+	arch=$$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/'); \
+	test -s "dist/release-linux-$$arch/monolith" || { echo 'Run make build BUILD_ARGS="--services monolith" first' >&2; exit 1; }; \
+	tmp=$$(mktemp -d dist/.monolith.XXXXXXXX); trap 'rm -rf "$$tmp"' EXIT; \
+	docker build --platform "linux/$$arch" --network none --iidfile "$$tmp/id" -f monolith/Dockerfile.prebuilt .; \
+	id=$$(cat "$$tmp/id"); tag="addp-monolith:$${id#sha256:}"; \
+	docker image tag "$$id" "$$tag"; \
+	docker compose --env-file /dev/null -f docker-compose.yml config --no-interpolate --no-env-resolution --format json > "$$tmp/template"; \
+	docker run --rm --network none -i "$$id" compose "$$tag" < "$$tmp/template" > "$$tmp/compose.json"; \
+	docker image save -o "$$tmp/image.tar" "$$tag"; \
+	(cd "$$tmp" && shasum -a 256 compose.json image.tar > SHA256SUMS); \
+	tar -czf "$$tmp/package.tgz" -C "$$tmp" SHA256SUMS compose.json image.tar; \
+	dest="dist/addp-monolith-linux-$$arch.tgz"; mv "$$tmp/package.tgz" "$$dest"; echo "$$dest"
+
 build-images: ## 构建全部正式 ADDP 镜像；附加参数使用 IMAGE_BUILD_ARGS="..."
 	@bash scripts/build/build-images.sh $(IMAGE_BUILD_ARGS)
 
@@ -794,7 +814,7 @@ test-raster-drainage-basins-d8-online-runner: test-gate-selection-unit test-onli
 	@python3 -m unittest scripts/test/raster-drainage-basins-d8-persistence-online_test.py scripts/test/online-raster-drainage-basins-d8-fixture_test.py scripts/test/online-hosted-raster-drainage-basins-d8-gate_test.py
 
 .PHONY: test-raster-flow-length-d8-online-runner
-test-raster-flow-length-d8-online-runner: test-gate-selection-unit test-online-dispatcher-unit test-online-registration-unit ## 验证D8 下游流长独立 T4、完整 COG 与隔离生命周期
+test-raster-flow-length-d8-online-runner: test-gate-selection-unit test-raster-lineage-observer-unit test-online-dispatcher-unit test-online-registration-unit ## 验证D8 下游流长独立 T4、完整 COG 与隔离生命周期
 	@bash -n scripts/test/online-hosted-raster-flow-length-d8-gate.sh
 	@python3 -m unittest scripts/test/raster-flow-length-d8-persistence-online_test.py scripts/test/online-raster-flow-length-d8-fixture_test.py scripts/test/online-hosted-raster-flow-length-d8-gate_test.py
 

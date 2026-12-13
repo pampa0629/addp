@@ -365,6 +365,74 @@ func fileAdmissionClock(db *gorm.DB) string {
 	return "CURRENT_TIMESTAMP"
 }
 
+// RejectExpiredFileSaves runs independently of System availability. A missing
+// or stale observation alone is never evidence that the execution authorization expired.
+func (r *FileExecutionRepository) RejectExpiredFileSaves(ctx context.Context, limit int) error {
+	db := r.db.WithContext(ctx)
+	expired := func(tx *gorm.DB) *gorm.DB {
+		return tx.Model(&commonexecution.TaskExecution{}).
+			Where("module = ? AND source = ? AND task_type = ? AND trigger_type = ? AND parent_execution_id IS NULL",
+				commonexecution.ModuleDevelop, commonexecution.ModuleDevelop, commonexecution.TaskTypeWorkflow, commonexecution.TriggerTypeManual).
+			Where("status = ? AND attempt = 0 AND progress = 0 AND started_at IS NULL AND completed_at IS NULL AND lease_token IS NULL AND lease_owner IS NULL AND lease_expires_at IS NULL", commonexecution.ExecutionStatusPending).
+			Where("execution_authorization_id IS NOT NULL AND authorization_expires_at <= " + fileAdmissionClock(tx))
+	}
+	hasTarget := "JSON_EXTRACT(intent_json, '$.targets[0]') IS NOT NULL"
+	if db.Dialector.Name() == "postgres" {
+		hasTarget = "intent_json->'targets'->0 IS NOT NULL"
+	}
+	var rows []models.FileExecution
+	if err := db.Select("execution_id", "tenant_id", "version", "issued_authorization_json").
+		Where("execution_id IN (?)", expired(db).Select("execution_id")).
+		Where("admission_state IN ? AND issued_authorization_json IS NOT NULL", []string{"pending", "ready"}).
+		Where(hasTarget).
+		Where("runtime_execution_id IS NULL AND runtime_manifest_json IS NULL AND source_read_proofs_json IS NULL AND publication_json IS NULL").
+		Where("COALESCE(input_owner_instance_id, '') = '' AND COALESCE(input_directory, '') = ''").
+		Order("updated_at, execution_id").Limit(limit).Find(&rows).Error; err != nil {
+		return err
+	}
+	var failures []error
+	for _, row := range rows {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var issued commonclient.IssuedDevelopFileAuthorization
+		if err := json.Unmarshal(row.IssuedAuthorizationJSON, &issued); err != nil {
+			failures = append(failures, err)
+			continue
+		}
+		err := db.Transaction(func(tx *gorm.DB) error {
+			// Lock in the same order as ApplyAdmission. The version fences
+			// concurrent observations and a second supervisor's recovery.
+			var original models.FileExecution
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("execution_id").
+				Where("execution_id = ? AND tenant_id = ? AND version = ?", row.ExecutionID, row.TenantID, row.Version).Take(&original).Error; err != nil {
+				return err
+			}
+			var item commonexecution.TaskExecution
+			if err := expired(tx).Clauses(clause.Locking{Strength: "UPDATE"}).Select("execution_id").
+				Where("execution_id = ? AND tenant_id = ? AND execution_authorization_id = ? AND authorization_expires_at = ?",
+					row.ExecutionID, row.TenantID, issued.Authorization.ID, issued.Authorization.ExpiresAt.UTC()).Take(&item).Error; err != nil {
+				return err
+			}
+			identity := commonexecution.PendingIdentity{ExecutionID: row.ExecutionID, TenantID: int(row.TenantID),
+				Module: commonexecution.ModuleDevelop, Source: commonexecution.ModuleDevelop, TaskType: commonexecution.TaskTypeWorkflow}
+			if err := commonexecution.RejectUnstarted(ctx, tx, identity, map[string]interface{}{
+				"error_details": commonmodels.JSONMap{
+					"code":       "develop.workflow.file_authorization_expired",
+					"diagnostic": commonexecution.NewFailureDiagnostic("authorization", "authorization_invalid"),
+				},
+			}); err != nil {
+				return err
+			}
+			return tx.Model(&row).Updates(map[string]any{"admission_state": "rejected", "version": row.Version + 1}).Error
+		})
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			failures = append(failures, err)
+		}
+	}
+	return errors.Join(failures...)
+}
+
 func (r *FileExecutionRepository) PendingAdmissions(ctx context.Context, limit int, target *events.DevelopFileAdmissionHint) ([]PendingFileAdmission, error) {
 	var rows []models.FileExecution
 	clock := fileAdmissionClock(r.db)

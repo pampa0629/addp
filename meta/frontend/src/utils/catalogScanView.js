@@ -47,6 +47,11 @@ export function selectScannedCatalogTopEntries(tree, resource) {
     }))
 }
 
+export function selectScannedIcebergTables(items) {
+  return items.filter(item => item.item_type === 'table' &&
+    item.attributes?.item?.format === 'iceberg' && item.attributes?.type_info?.table?.native?.table_uuid)
+}
+
 function findCatalogRootNode(tree) {
   const roots = Array.isArray(tree?.top_nodes) ? tree.top_nodes : []
   return roots.find(node => String(node?.full_name || '').trim() === '')

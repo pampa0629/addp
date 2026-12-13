@@ -67,11 +67,18 @@
             :loading="loadingSampleQuery"
             :disabled="!selectedTarget || executing || switchingQueryTarget || savingForEngineSwitch"
             :aria-label="t('develop.query.generateQueryTemplate')"
-            @click="generateQueryTemplate"
+            @click="generateQueryTemplate()"
           >
             <el-icon><DocumentAdd /></el-icon>
           </el-button>
         </el-tooltip>
+        <el-button
+          v-if="canExecuteReadQuery && selectedTarget?.engine?.engine_type === 'trino'"
+          :disabled="loadingSampleQuery || executing || switchingQueryTarget || savingForEngineSwitch"
+          @click="generateQueryTemplate(true)"
+        >
+          {{ t('develop.query.join.title') }}
+        </el-button>
         <el-tooltip :content="t('develop.query.format')">
           <el-button
             circle
@@ -113,7 +120,7 @@
               size="small"
               :disabled="!selectedTarget || loadingSampleQuery || executing || switchingQueryTarget || savingForEngineSwitch"
               :aria-label="t('develop.query.generateQueryTemplate')"
-              @click="generateQueryTemplate"
+              @click="generateQueryTemplate()"
             >
               <el-icon><DocumentAdd /></el-icon>
             </el-button>
@@ -433,7 +440,7 @@
         <el-button
           type="primary"
           :disabled="!selectedTarget || loadingSampleQuery || executing || switchingQueryTarget || savingForEngineSwitch"
-          @click="generateQueryTemplate"
+          @click="generateQueryTemplate()"
         >
           <el-icon><DocumentAdd /></el-icon>
           {{ t('develop.query.generateQueryTemplate') }}
@@ -683,6 +690,15 @@
       </template>
     </el-dialog>
 
+    <TrinoJoinDialog
+      v-if="joinVisible && canExecuteReadQuery && catalogSelection?.identity?.locator"
+      :left-locator="catalogSelection.identity.locator"
+      :engines="catalogSourceEngines"
+      :engine-ids="catalogTreeEngineIds"
+      :busy="loadingSampleQuery"
+      @close="joinVisible = false"
+      @generate="join => loadSampleQuery({ locator: catalogSelection.identity.locator, join })"
+    />
     <SaveQueryDialog
       v-model="showSaveDialog"
       :engine-id="selectedEngineId"
@@ -818,6 +834,7 @@ import {
 import { GraphResultView } from '@addp/common-frontend/graph'
 import MonacoEditor from '../components/MonacoEditor.vue'
 import QueryResult from '../components/QueryResult.vue'
+import TrinoJoinDialog from '../components/TrinoJoinDialog.vue'
 import SaveQueryDialog from '../components/SaveQueryDialog.vue'
 import { getSampleQuery, getQueryProtectionOptions, getExportProtectionOptions, preflightQuery, saveQueryTask, testConnection, updateQueryTask } from '../api/query.js'
 import { createExecution, createQueryExport, getQueryResult, getQueryExport } from '../api/execution.js'
@@ -903,6 +920,7 @@ const savingForEngineSwitch = ref(false)
 const saveForEngineSwitch = ref(false)
 const resultViewMode = ref('table')
 const catalogSelection = ref(null)
+const joinVisible = ref(false)
 const targetLocator = ref('')
 const protectionChoices = ref([])
 const exportProtectionChoices = ref([])
@@ -1351,7 +1369,8 @@ const handleTestConnection = async () => {
   }
 }
 
-const loadSampleQuery = async ({ replace = false, locator = '' } = {}) => {
+const loadSampleQuery = async ({ replace = false, locator = '', join } = {}) => {
+  const target = selectedQueryTarget.value
   if (!selectedTarget.value || loadingSampleQuery.value) return
   if ((queryContent.value.trim() || queryParameters.value.length > 0) && !replace) {
     try {
@@ -1369,11 +1388,13 @@ const loadSampleQuery = async ({ replace = false, locator = '' } = {}) => {
       return
     }
   }
+  if (target !== selectedQueryTarget.value || locator !== catalogSelection.value?.identity?.locator || !canExecuteReadQuery.value) return
   const request = sampleRequests.begin(`${selectedQueryTarget.value}:${locator}`)
   loadingSampleQuery.value = true
   try {
-    const sample = await getSampleQuery(selectedEngineId.value, locator)
+    const sample = await getSampleQuery(selectedEngineId.value, locator, join)
     if (!sampleRequests.isCurrent(request, `${selectedQueryTarget.value}:${locator}`)) return
+    joinVisible.value = false
     queryContent.value = sample.query
     queryParameters.value = []
     executionParameterOverrides.value = {}
@@ -2114,14 +2135,15 @@ const insertCatalogItemAtCursor = async (selection) => {
   editorRef.value?.insertText(text)
 }
 
-const generateQueryTemplate = async () => {
+const generateQueryTemplate = async (join = false) => {
   const locator = catalogSelection.value?.identity?.locator || ''
   if (!locator || !parseLocatorSafe(locator)?.itemId) {
     ElMessage.warning(t('develop.query.selectResourceForQueryTemplate'))
     return
   }
   catalogDrawerVisible.value = false
-  await loadSampleQuery({ locator })
+  if (join) joinVisible.value = true
+  else await loadSampleQuery({ locator })
 }
 
 const toggleQueryAiPanel = async () => {
@@ -2601,7 +2623,8 @@ watch(currentQueryLanguage, () => {
   }))
 })
 
-watch(() => catalogSelection.value?.identity?.locator, () => {
+watch([selectedEngineId, canExecuteReadQuery, () => catalogSelection.value?.identity?.locator], () => {
+  joinVisible.value = false
   sampleRequests.invalidate()
   loadingSampleQuery.value = false
 })

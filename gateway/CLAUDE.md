@@ -4,9 +4,9 @@ Gateway 是 ADDP 的统一网络入口，负责模块动态路由、正式数据
 
 ## 强制边界
 
-- 默认 8000 承载平台管理路由，默认 8046 承载查询、图查询、OGC Features、瓦片与注册代理。部署地址与各协议身份见[路由平面](docs/gateway架构说明.md#2-路由平面)。
+- 默认 8000 承载平台管理路由，默认 8046 承载查询、图查询、OGC Features、地图 WMS、瓦片与注册代理。部署地址与各协议身份见[路由平面](docs/gateway架构说明.md#2-路由平面)。
 - `/api/v1/:module/*` 是控制面和 owner 管理 API，只接受各 owner 声明的 Bearer Credential；携带 `X-API-Key` 必须直接拒绝。
-- `/api/query/:serviceName/query` 是首期 API Consumer 数据面入口。未携带 `X-API-Key` 时保留公开访问或 User Bearer 主路径；携带时只接受 `addp_api_` 消费凭据。
+- `/api/query/:serviceName/query` 和 `/wms/:serviceName` 接受 `addp_api_` 消费凭据。未携带 `X-API-Key` 时沿用各协议的用户或公开访问规则。
 - API Consumer 不生成 Principal、Role Assignment 或 AuthContext，不得模拟 User、Service Principal 或 OAuth Client。
 - Gateway 只认证消费方、执行消费方级限流并记录访问；Service 必须再次校验凭据，并按 Tenant 与精确 `(service_type, service_id)` Grant 最终授权。
 - 同一请求不得同时携带 `Authorization` 与 `X-API-Key`。
@@ -22,8 +22,8 @@ X-API-Key
   -> 记录 api_consumer_id 与不可认证的短前缀
   -> 转发到 Service
   -> Service 再次调用 System 验证
-  -> 校验 Consumer Tenant == Query Service Tenant
-  -> 校验精确 query Service ID Grant
+  -> 校验 Consumer Tenant == 服务所属 Tenant
+  -> 校验精确 Service Type 与 Service ID Grant
 ```
 
 凭据撤销最多受 Gateway 30 秒正缓存影响；Service 当前逐请求验证，因此 owner 最终授权不会依赖 Gateway 缓存。

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"reflect"
 	"strings"
 	"sync"
@@ -376,5 +377,19 @@ func TestNFSConcurrentReadAtPreservesSequentialCursor(t *testing.T) {
 	wg.Wait()
 	if position, err := reader.Seek(0, io.SeekCurrent); position != 3 || err != nil {
 		t.Fatalf("cursor=%d,%v", position, err)
+	}
+}
+
+func TestNFSDirectoryMarkerLookupOnly(t *testing.T) {
+	for _, tc := range []struct {
+		kind         uint32
+		lookupErr    error
+		exists, fail bool
+	}{{gonfs.NF3Dir, nil, true, false}, {gonfs.NF3Reg, nil, false, false}, {gonfs.NF3Lnk, nil, false, true}, {0, os.ErrNotExist, false, false}, {0, os.ErrPermission, false, true}} {
+		reader := &testNFSReadTarget{types: map[string]uint32{".hoodie": tc.kind}, lookupErr: tc.lookupErr}
+		exists, err := hasNFSDirectoryMarker(t.Context(), reader, plugin.FileDirectoryPath(7, ".hoodie"))
+		if exists != tc.exists || (err != nil) != tc.fail || reader.lookups != 1 || len(reader.readHandles) != 0 {
+			t.Errorf("case=%+v exists=%v err=%v", tc, exists, err)
+		}
 	}
 }

@@ -204,7 +204,7 @@ Python 实现的 Workflow Runtime 应共享 `common-python` 中的协议执行�
 
 涉及受保护 GeoPackage 的栅矢混合 DAG 将自包含 NFS TIFF 一并冻结进原私有意图。纯 TIFF 手工根 DAG 的全部外部来源限一份或两份不同、经 Meta 证明自包含的 NFS TIFF，输出限一个新建 NFS GeoPackage，或一至多个全为 COG 的新建 NFS 文件。纯 TIFF 无输出不进入私有保存，多 GeoPackage 或 GeoPackage 与 COG 混合不准入。原栅矢混合组合继续按原契约。冻结每个读取节点、实际 DataItem 和每个保存节点的有序精确叶子，每次打开源前均核验完整来源集合。已识别为受控保存的 DAG 缺证、效果或目标不合规时拒绝，不能改用通用连接。
 
-`raster_load` 只从当次私有目录读取绑定的 TIFF，`raster_save` 的 `profile=cog` 与 `write_mode=create` 投影为当前保存节点的私有输出。Develop 分别核验 Runtime 回执和已封存的新建目标，逐件沿同一授权、无覆盖提交、Basic 扫描、成果初始授权和实际来源端口血缘办理。D8 的中间数据沿 DAG 引用传递，每件持久成果须对应显式保存节点。已提交前件的事实独立保留，原操作未知时只核清原件。
+`raster_load` 只从当次私有目录读取绑定的 TIFF，`raster_save` 的 `profile=cog` 与 `write_mode=create` 投影为当前保存节点的私有输出。公开保存参数可含 JPEG 专用的 `jpeg_quality`（1–100 的整数，默认 90）。COG 节点保留原执行配置中的该值，Develop 校验后在私有 DAG 投影中省略该字段，仅传递 COG 适用的编码参数。Develop 分别核验 Runtime 回执和已封存的新建目标，逐件沿同一授权、无覆盖提交、Basic 扫描、成果初始授权和实际来源端口血缘办理。D8 的中间数据沿 DAG 引用传递，每件持久成果须对应显式保存节点。已提交前件的事实独立保留，原操作未知时只核清原件。
 
 [授权上下文](../addp授权上下文规范.md#524-develop-geopackage-工作流的精确读写)统一定义当前 User 与固定 Develop Service 的签发入口、各自 Guard 和共享 Intent／Scope。
 
@@ -225,6 +225,8 @@ GeoJSON 保留原 8 MiB 上限、WGS84 FeatureCollection 内容约束及读取�
 `config_json` 是数据库实际存下的完整 `common.task_executions.execution_config` JSON 原值，不从 JSONMap 浮点往返还原、不只截取 DAG、不添加 Runtime 私有路径。Intent 与配置由同一共享工厂冻结；签发回包必须与原 Actor、Tenant、execution、预期 attempt 精确一致。目标缺失仍是同一只读路径，不生成虚拟批准或发布操作。
 
 Owner 唯一事实接口为 `GET /api/v1/develop/runtime/file-executions/{execution_id}`，只供持 `develop.file_execution.read` 的同 Tenant `addp-system` Service；该权限由前向迁移仅发布给既有 `tenant.system_runtime`，新租户复用原角色初始化，普通用户和其他服务不补权。旧机器凭据按授权版本及 Token Family 失效，System 重新取得当前服务凭据后消费同一接口。返回 Common `DevelopFileExecutionFacts`，含原配置和 Intent 及可缺的原 EA／Scope；不复制公共 execution 生命周期或 lease secret。System 自行读取 common 权威行核状态、真实 claim 和期限。未签发即明确拒绝允许 `admission_state=rejected` 且无 Scope，未知签发不能伪造明确拒绝。私有记录只对本 purpose 关联原 pending 做领取过滤。领取和待观察查询使用所选平台数据库的时钟，按期限字段的存储精度比较有效期。普通非受控工作流及查询不走此协议；上述手动或定时 Orchestrator 受控文件子执行使用同一协议。 pending 准入观察到期后只能用新的 System 观察刷新资格，不能据旧回包领取，刷新也不改变原 EA、预期 attempt 或开始运行后的固定业务预算。已知签发拒绝可原子关闭未开始的原执行；丢失回包、超时或依赖不可用不能被写成明确拒绝。
+
+对已绑定执行授权、含保存目标的手动根文件工作流，Develop 在启动及周期恢复时，按平台数据库时钟检查原执行授权的整体期限。授权已到期且原执行仍为从未领取、无操作事实的 pending 时，在同一事务内将原执行记为 failed、私有准入记为 rejected，记录完成时间、错误码 `develop.workflow.file_authorization_expired` 和既有安全诊断 `authorization / authorization_invalid`。保留原授权、目标、已有准入观察和零次尝试，不补造观察、开始时间或耗时，不重新签发、审批或执行。是否保存过待批观察不影响此判断。仅短期观察过期或依赖暂不可用时，原授权仍有效的执行继续走原准入核验。已领取或终态执行沿原生命周期处理。
 
 NFS 保存目标参数沿现有 `mode=target` 资源绑定。Develop 在保存节点同一选择流程展示 System `my-create-directories` 返回的本人有效目录，凭类型化路径选择直属新文件的父目录。普通 Meta 资源浏览继续按原读取授权，创建候选本身只展示目录身份、名称及期限，不展开目录或返回子项。已有可见目标仍可按原入口选择并申请独立单次批准。前端提交原父 locator 和文件名，候选和界面不参与实际授权裁决。
 

@@ -28,7 +28,7 @@ import (
 
 func TestParquetWholeScopeDeepScanAndRefresh(t *testing.T) {
 	for _, storage := range []string{"object", "file"} {
-		for _, operation := range []string{"deep_scan", "shallow_scan", "refresh", "corrupt_part", "precision_conflict", "scale_conflict", "listing_error"} {
+		for _, operation := range []string{"deep_scan", "shallow_scan", "refresh", "corrupt_part", "precision_conflict", "scale_conflict", "listing_error", "nested_lake"} {
 			t.Run(storage+"/"+operation, func(t *testing.T) {
 				db := openObjectCatalogProcessorTestDB(t)
 				repo := metaRepo.NewScanRepository(db)
@@ -64,6 +64,9 @@ func TestParquetWholeScopeDeepScanAndRefresh(t *testing.T) {
 					root + "/dt=2026-10-12/part-000.parquet": first,
 					root + "/dt=2026-10-13/part-001.parquet": second,
 				}}
+				if operation == "nested_lake" {
+					reader.files[root+"/dt=2026-10-13/_delta_log/commit.json"] = []byte("commit")
+				}
 				if operation == "listing_error" {
 					reader.listErr = fmt.Errorf("scope listing failed")
 				}
@@ -102,6 +105,9 @@ func TestParquetWholeScopeDeepScanAndRefresh(t *testing.T) {
 				}
 				result, err := New(repo, nil, nil).Process(context.Background(), in)
 				if old != nil && operation != "refresh" {
+					if operation == "nested_lake" && (err == nil || !strings.Contains(err.Error(), "Grant")) {
+						t.Fatalf("nested lake refresh returned %v", err)
+					}
 					if err == nil {
 						t.Fatal("invalid scope refresh must fail")
 					}

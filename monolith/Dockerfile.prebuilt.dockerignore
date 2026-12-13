@@ -1,0 +1,3 @@
+**
+!dist/release-linux-*/monolith
+!manager/backend/plugins/*.json

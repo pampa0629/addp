@@ -2392,9 +2392,11 @@ root = Path.cwd().parents[1]
 with (root / 'calls').open('a') as stream:
     stream.write(Path.cwd().parent.name + '\\n')
 time.sleep(float(os.environ.get('SWAG_DELAY', '0')))
-Path('docs').mkdir(exist_ok=True)
+output = Path(sys.argv[sys.argv.index('-o')+1])
+output.mkdir(exist_ok=True)
+prefix = sys.argv[sys.argv.index('--instanceName')+1] + '_' if '--instanceName' in sys.argv else ''
 for name in ('docs.go', 'swagger.json', 'swagger.yaml'):
-    Path('docs', name).write_text('generated ' + name)
+    (output / (prefix + name)).write_text('generated ' + name)
 if os.environ.get('SWAG_MUTATE'):
     Path('cmd/server/main.go').write_text('changed while generating')
 if os.environ.get('SWAG_FAIL'):
@@ -2455,6 +2457,7 @@ for malformed in ('{', '[]', '{"system": 7}'):
 # Failed/interrupted generation never publishes a valid record.
 (fixture / 'system/backend/docs/docs.go').unlink()
 run('system', success=False, SWAG_FAIL='1')
+assert not list((fixture / 'system/backend/docs').glob('system_*'))
 assert 'system' not in json.loads(manifest.read_text())
 previous = calls()
 run('system')
