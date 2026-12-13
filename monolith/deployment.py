@@ -15,9 +15,15 @@ import tarfile
 import tempfile
 
 INFRA = ("postgres", "redis", "manager-search-redis", "minio", "meilisearch", "falkordb")
-INDEPENDENT = ("security-backend", "security-worker", "meta-worker", "quality-worker",
-               "transfer-bounded-worker", "transfer-continuous-worker",
-               "inference-backend", "copilot-backend", "agent-backend", "raster-mosaic-runtime")
+CORE = ("security-backend", "security-worker", "meta-worker", "quality-worker",
+        "transfer-bounded-worker", "transfer-continuous-worker")
+COMPONENTS = {
+    "ai": ("inference-backend", "copilot-backend", "agent-backend"),
+    "raster": ("raster-mosaic-runtime",),
+    "cdc": ("redpanda", "redpanda-init", "kafka-connect"),
+}
+PRESETS = {"basic": (), "standard": ("ai", "raster")}
+INDEPENDENT = (*CORE, *COMPONENTS["ai"], *COMPONENTS["raster"])
 LABEL = "com.addp.monolith.site"
 STATE = Path("state")
 STACK = STATE / "stack.json"
@@ -27,6 +33,7 @@ INPUTS = (
     "monolith/deployment.py", "scripts/utils/disposable-compose.py",
     "scripts/prod/setup-env.sh", "scripts/prod/publish-module-declarations.py",
     "scripts/prod/prepare-module-databases.sh", "scripts/infra/platform-database.sh",
+    "scripts/infra/init-redpanda.sh", "scripts/infra/cdc-jolokia-access.xml",
     "scripts/infra/init-postgresql.sql", "scripts/infra/infra-postgresql.conf",
     "scripts/infra/manager-search-redis.yml", "scripts/infra/manager-search-redis.sh",
     "scripts/infra/redis-authentication.sh", "scripts/infra/init-minio.sh",
@@ -40,6 +47,39 @@ INPUTS = (
 def require(condition, message):
     if not condition:
         raise SystemExit(message)
+
+
+def select_components(profile, requested):
+    if profile in PRESETS:
+        require(requested is None, "--components requires --profile custom")
+        return PRESETS[profile]
+    require(profile == "custom" and requested, "Select at least one custom component")
+    require(len(requested) == len(set(requested)), "Duplicate component")
+    require(not set(requested).difference(COMPONENTS), "Unknown component")
+    return tuple(name for name in COMPONENTS if name in requested)
+
+
+def image_groups(images):
+    optional = {service for names in COMPONENTS.values() for service in names}
+    return {"core": sorted(set(images) - optional), **COMPONENTS}
+
+
+def load_images(groups):
+    files = {"images-" + group + ".tar" for group in groups}
+    checksums = {path: checksum for checksum, path in
+                 (line.split("  ", 1) for line in Path("SHA256SUMS").read_text().splitlines())}
+    require(files.union({"images.json"}).issubset(checksums), "Missing component checksums")
+    for filename, checksum in checksums.items():
+        if not filename.endswith(".tar") or filename in files:
+            require(Path(filename).is_file(), f"Missing site file: {filename}")
+            require(digest(Path(filename)) == checksum, f"Checksum mismatch: {filename}")
+    images = json.loads(Path("images.json").read_text())
+    archives = image_groups(images)
+    selected = {name: images[name] for group in groups for name in archives[group]}
+    for filename in sorted(files):
+        run("docker", "image", "load", "-i", filename, stdout=subprocess.DEVNULL)
+    run("docker", "image", "inspect", *sorted(set(selected.values())), stdout=subprocess.DEVNULL)
+    return images
 
 
 def run(*args, **options):
@@ -77,12 +117,12 @@ def templates(envfile, env, paths=("docker-compose.infra.yml", "docker-compose.y
 def members(service):
     names = service["networks"]["site"]["aliases"]
     require("system-backend" in names and "gateway" in names and len(names) == len(set(names))
-            and not set(names).intersection(INDEPENDENT), "Invalid monolith module list")
+            and not set(names).intersection((*INDEPENDENT, *COMPONENTS["cdc"])), "Invalid monolith module list")
     return names
 
 
 def site_members(services):
-    selected = (*INFRA, *INDEPENDENT, *members(services["monolith"]), "monolith")
+    selected = (*INFRA, *INDEPENDENT, *COMPONENTS["cdc"], *members(services["monolith"]), "monolith")
     required = {name.removesuffix("-frontend") + "-backend" for name in services if name.endswith("-frontend")}
     required.update(name for name in services if name.endswith("-backend"))
     missing = required.difference(selected)
@@ -154,8 +194,10 @@ def package(env):
             images["nginx"] = web_image(services, Path(staging), arch)
         (root / "images.json").write_text(json.dumps(images, indent=2))
         paths = sorted(p for p in root.rglob("*") if p.is_file())
-        run("docker", "image", "save", "-o", root / "images.tar", *sorted(set(images.values())))
-        paths.append(root / "images.tar")
+        for group, names in image_groups(images).items():
+            path = root / f"images-{group}.tar"
+            run("docker", "image", "save", "-o", path, *sorted({images[name] for name in names}))
+            paths.append(path)
         sums = root / "SHA256SUMS"
         sums.write_text("".join(f"{digest(p)}  {p.relative_to(root)}\n" for p in paths))
         with tarfile.open(root / "site.tar", "w") as tar:
@@ -165,14 +207,25 @@ def package(env):
     print(archive)
 
 
-def render(services, images, project, port):
+def render(services, images, project, port, components):
     isolate = importlib.import_module("scripts.utils.disposable-compose").isolate_compose
     aliases = members(services["monolith"])
-    stack = isolate({"services": services}, [*INFRA, *INDEPENDENT, *aliases, "monolith", "nginx"], project, images, label=LABEL)
+    extras = [name for group in components for name in COMPONENTS[group]]
+    selected = [*INFRA, *CORE, *aliases, "monolith", "nginx", *extras]
+    stack = isolate({"services": services}, selected, project, images, label=LABEL)
+    stack["x-addp-components"] = list(components)
     stack["networks"]["isolated"]["name"] = project + "-site"
     app = stack["services"]
     app["postgres"]["command"] += ["-c", "cluster_name=" + project]
-    for name in ("postgres", "redis", "manager-search-redis"):
+    if "ai" not in components:
+        # Mask the two static entry points in the shared, immutable Web image.
+        app["nginx"]["tmpfs"] = [f"/srv/ui/module-ui/{name}:ro" for name in ("agent", "inference")]
+    if "cdc" in components:
+        app["redpanda"]["networks"]["isolated"]["aliases"].append("platform-broker")
+        app["kafka-connect"].pop("extra_hosts", None)
+    for name in ("postgres", "redis", "manager-search-redis", "redpanda-init", "kafka-connect"):
+        if name not in app:
+            continue
         for index, mount in enumerate(services[name]["volumes"]):
             if mount["type"] != "bind":
                 continue
@@ -198,21 +251,26 @@ def render(services, images, project, port):
     return stack
 
 
-def prepare_database(env, services):
+def prepare_database(env, services, compose, *, initial):
     # Obtain the schema names from the same registry as the release installers.
     schemas = output("bash", "-ec", """
 source scripts/infra/platform-database.sh
 schema_name() { if [[ $1 == system ]]; then echo "$4"; else echo "$1"; fi; }
-addp_prepare_module_database system schema_name
+if [[ "$2" == initial ]]; then addp_prepare_module_database system schema_name; fi
 addp_prepare_selected_databases schema_name "$1"
-""", "_", "\n".join(services)).splitlines()
-    password = secrets.token_hex(32)
-    sql = Path("scripts/infra/init-postgresql.sql").read_text() + f"""
+""", "_", "\n".join(services), "initial" if initial else "add").splitlines()
+    deploy = STATE / "deploy.env"
+    if initial:
+        password = secrets.token_hex(32)
+        deploy.write_text("ADDP_DATABASE_DEPLOY_USER=platform_deploy\nADDP_DATABASE_DEPLOY_PASSWORD=" + password + "\n")
+        sql = Path("scripts/infra/init-postgresql.sql").read_text() + f"""
 BEGIN;
 CREATE ROLE platform_deploy LOGIN PASSWORD '{password}';
 CREATE ROLE platform_runtime LOGIN PASSWORD '{env["ADDP_DATABASE_RUNTIME_PASSWORD"]}';
 GRANT CREATE ON DATABASE :"db" TO platform_deploy;
 """
+    else:
+        sql = "BEGIN;\n"
     for name in schemas:
         require(re.fullmatch("[a-z]+", name), "Invalid module schema")
         sql += f"""
@@ -224,30 +282,28 @@ ALTER DEFAULT PRIVILEGES FOR ROLE platform_deploy IN SCHEMA "{name}"
 ALTER DEFAULT PRIVILEGES FOR ROLE platform_deploy IN SCHEMA "{name}"
     GRANT USAGE, SELECT ON SEQUENCES TO platform_runtime;
 """
-    (STATE / "deploy.env").write_text("ADDP_DATABASE_DEPLOY_USER=platform_deploy\nADDP_DATABASE_DEPLOY_PASSWORD=" + password + "\n")
-    run(*COMPOSE, "exec", "-T", "postgres", "sh", "-ec",
+    run(*compose, "exec", "-T", "postgres", "sh", "-ec",
         'exec psql -Xq -v ON_ERROR_STOP=1 -v db="$POSTGRES_DB" -U "$POSTGRES_USER" -d "$POSTGRES_DB"',
         input=(sql + "COMMIT;\n").encode())
-    for phase in ("system", "selected"):
-        run("bash", "scripts/prod/prepare-module-databases.sh", phase, *COMPOSE[2:],
-            env={**env, "ADDP_DATABASE_DEPLOY_USER": "platform_deploy", "ADDP_DATABASE_DEPLOY_PASSWORD": password})
+    credentials = dict(line.split("=", 1) for line in deploy.read_text().splitlines())
+    phases = ("system", "selected") if initial else ("selected",)
+    for phase in phases:
+        run("bash", "scripts/prod/prepare-module-databases.sh", phase, *compose[2:], env={**env, **credentials})
 
 
 def up(*services):
-    run(*COMPOSE, "up", "-d", "--no-recreate", "--wait", "--wait-timeout", "120", *services)
+    # The web container may need to drop its AI masks after a stopped-site addition.
+    flags = [] if "nginx" in services else ["--no-recreate"]
+    run(*COMPOSE, "up", "-d", *flags, "--wait", "--wait-timeout", "120", *services)
 
 
 def install(args, env, daemon):
+    components = select_components(args.profile, args.components)
     require(re.fullmatch("[a-z][a-z0-9-]{1,62}", args.project) and 1024 <= args.port <= 65535, "Invalid project or port")
     require(not STATE.exists(), "Existing site state. Use monolith or microservices to start it.")
     require(not output("docker", "ps", "-aq") and not output("docker", "volume", "ls", "-q"),
             "Installation requires a dedicated empty Docker engine")
-    for line in Path("SHA256SUMS").read_text().splitlines():
-        checksum, filename = line.split("  ", 1)
-        require(digest(Path(filename)) == checksum, f"Checksum mismatch: {filename}")
-    images = json.loads(Path("images.json").read_text())
-    run("docker", "image", "load", "-i", "images.tar", stdout=subprocess.DEVNULL)
-    run("docker", "image", "inspect", *sorted(set(images.values())), stdout=subprocess.DEVNULL)
+    images = load_images(("core", *components))
     STATE.mkdir(mode=0o700)
     template = Path(".env.example").read_text()
     (STATE / ".env.example").write_text(template.replace(
@@ -259,7 +315,7 @@ def install(args, env, daemon):
                ADDP_PUBLIC_ORIGIN=origin, ALLOWED_ORIGINS=origin, ADDP_MONOLITH_NETWORK=args.project + "-site",
                ADDP_OBSERVABILITY_LOGS_ENABLED="false", ADDP_OBSERVABILITY_METRICS_ENABLED="false")
     services = templates(STATE / ".env", env)
-    stack = render(services, images, args.project, args.port)
+    stack = render(services, images, args.project, args.port, components)
     STACK.write_text(json.dumps(stack))
     up(*INFRA)
     run("bash", "scripts/infra/init-minio.sh", "--compose-file", STACK.absolute(),
@@ -272,29 +328,96 @@ def install(args, env, daemon):
     for line in (STATE / "search.env").read_text().splitlines():
         key, value = line.removeprefix("export ").split("=", 1)
         env[key] = value
-    stack = render(templates(STATE / ".env", env), images, args.project, args.port)
+    stack = render(templates(STATE / ".env", env), images, args.project, args.port, components)
+    stack["x-addp-package"] = digest(Path("SHA256SUMS"))
     STACK.write_text(json.dumps(stack))
     for name in ("system-backend", "monolith"):
         require(stack["services"][name]["environment"]["ADDP_PLATFORM_ADMIN_MODE"] == args.platform_admin_mode,
                 f"Incorrect platform administrator mode for {name}")
-    prepare_database(env, stack["services"])
+    if "cdc" in components:
+        initialize_cdc(COMPOSE)
+    prepare_database(env, stack["services"], COMPOSE, initial=True)
+    publish_modules(env, COMPOSE)
+    (STATE / "engine").write_text(daemon)
+
+
+def publish_modules(env, compose):
     try:
         run(sys.executable, "scripts/prod/publish-module-declarations.py", "--bootstrap-compose",
-            "--credential-dir", STATE / "publishers", "--compose-file", STACK.absolute(), env=env)
+            "--credential-dir", STATE / "publishers", "--compose-file", compose[-1], env=env)
     finally:
-        run(*COMPOSE, "stop", "-t", "45", "system-backend")
-    (STATE / "engine").write_text(daemon)
+        run(*compose, "stop", "-t", "45", "system-backend")
+
+
+def add_components(stack, requested, env):
+    added = select_components("custom", requested)
+    installed = stack["x-addp-components"]
+    require(not set(added).intersection(installed), "Component already installed")
+    require(stack["x-addp-package"] == digest(Path("SHA256SUMS")), "Use the original site package")
+    require(not output(*COMPOSE, "ps", "-q", "--status", "running"), "Stop the site before adding components")
+    images = load_images(added)
+    services = stack["services"]
+    runtime = services["system-backend"]["environment"]
+    env.update({key: runtime[key] for key in ("POSTGRES_DB", "ADDP_DATABASE_RUNTIME_USER",
+                                              "ADDP_DATABASE_RUNTIME_PASSWORD")})
+    origin = services["monolith"]["environment"]["PUBLIC_API_URL"]
+    env.update(ADDP_PUBLIC_ORIGIN=origin, ALLOWED_ORIGINS=origin,
+               MINIO_ROOT_USER=services["minio"]["environment"]["MINIO_ROOT_USER"],
+               ADDP_MONOLITH_NETWORK=stack["name"] + "-site",
+               ADDP_OBSERVABILITY_LOGS_ENABLED="false", ADDP_OBSERVABILITY_METRICS_ENABLED="false")
+    port = services["nginx"]["ports"][0]["published"]
+    expansion = render(templates(STATE / ".env", env), images, stack["name"], port, added)
+    names = [name for group in added for name in COMPONENTS[group]]
+    for name in names:
+        service = expansion["services"][name]
+        services[name] = service
+        for mount in service["volumes"]:
+            if mount["type"] == "volume":
+                key = mount["source"]
+                stack["volumes"][key] = expansion["volumes"][key]
+
+    # Expose only the new modules to the existing schema and declaration installers.
+    # Keep the installed stack untouched until initialization and shutdown succeed.
+    with tempfile.TemporaryDirectory(dir=STATE) as tmp:
+        pending = Path(tmp, "stack.json").absolute()
+        compose = [*COMPOSE[:-1], str(pending)]
+        subset = {name: services[name] for name in [*INFRA, "system-backend", *names]}
+        pending.write_text(json.dumps({**stack, "services": subset}))
+        try:
+            if "cdc" in added:
+                initialize_cdc(compose)
+            if "ai" in added:
+                run(*compose, "up", "-d", "--no-recreate", "--wait", "--wait-timeout", "120", *INFRA)
+                prepare_database(env, subset, compose, initial=False)
+                publish_modules(env, compose)
+                services["nginx"].pop("tmpfs")
+        finally:
+            run(*compose, "stop", "-t", "45")
+        stack["x-addp-components"] = [key for key in COMPONENTS if key in installed or key in added]
+        pending.write_text(json.dumps(stack))
+        pending.replace(STACK)
+    print("Installed:", *added, "Site remains stopped.")
+
+
+def initialize_cdc(compose):
+    run(*compose, "up", "-d", "--wait", "--wait-timeout", "180", "redpanda")
+    run(*compose, "run", "--rm", "-T", "--no-deps", "redpanda-init")
+    run(*compose, "up", "-d", "--wait", "--wait-timeout", "150", "kafka-connect")
 
 
 def switch(stack, mode):
     services = stack["services"]
     aliases = services["monolith"]["networks"]["isolated"]["aliases"]
+    independent = [name for name in INDEPENDENT if name in services]
+    infra = [*INFRA]
+    if "redpanda" in services:
+        infra.extend(("redpanda", "kafka-connect"))
     # Never stop shared dependencies when changing the API processes.
     if mode == "stop":
-        run(*COMPOSE, "stop", "-t", "45", "nginx", *INDEPENDENT)
+        run(*COMPOSE, "stop", "-t", "45", "nginx", *independent)
     if mode == "microservices":
         run(*COMPOSE, "stop", "-t", "45", "monolith")
-        up(*INFRA)
+        up(*infra)
         up("system-backend")
         up(*[name for name in aliases if name != "system-backend"])
     else:
@@ -302,11 +425,12 @@ def switch(stack, mode):
         run(*COMPOSE, "stop", "-t", "45", "system-backend")
         if mode == "stop":
             run(*COMPOSE, "stop", "-t", "45", "monolith")
-            run(*COMPOSE, "stop", "-t", "45", *INFRA)
+            run(*COMPOSE, "stop", "-t", "45", *infra)
             return
-        up(*INFRA)
+        up(*infra)
         up("monolith")
-    up(*INDEPENDENT, "nginx")
+    up(*independent)
+    up("nginx")
     print(mode, services["monolith"]["environment"]["PUBLIC_API_URL"])
 
 
@@ -314,10 +438,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     setup = commands.add_parser("install")
+    setup.add_argument("--profile", choices=(*PRESETS, "custom"), default="standard")
+    setup.add_argument("--components", choices=tuple(COMPONENTS), nargs="+")
     setup.add_argument("--project", default="addp-mono-" + secrets.token_hex(8))
     setup.add_argument("--port", type=int, required=True)
     setup.add_argument("--platform-admin-mode", choices=("standard", "simple"), default="standard")
     setup.add_argument("--database", choices=("addp", "addp_test"), default="addp")
+    add = commands.add_parser("add", help="Add components to a stopped site")
+    add.add_argument("components", choices=tuple(COMPONENTS), nargs="+")
     commands.add_parser("iam-prepare")
     apply = commands.add_parser("iam-apply")
     apply.add_argument("--manifest", required=True, type=Path)
@@ -345,7 +473,9 @@ def main():
         owner = output("docker", "network", "inspect", stack["name"] + "-site",
                        "--format", '{{index .Labels "' + LABEL + '"}}')
         require(owner == stack["name"], "Wrong site network")
-        if args.command in ("iam-prepare", "iam-apply"):
+        if args.command == "add":
+            add_components(stack, args.components, env)
+        elif args.command in ("iam-prepare", "iam-apply"):
             require(sys.stdin.isatty() and sys.stdout.isatty(), "IAM bootstrap requires an interactive terminal")
             system = stack["services"]["system-backend"]
             settings = system["environment"]
@@ -361,6 +491,7 @@ def main():
                 command.extend([system["image"], "prepare"])
             run(*command, env={**env, **settings})
         elif args.command == "status":
+            print("Components:", "core", *stack["x-addp-components"], flush=True)
             run(*COMPOSE, "ps", "-a")
         else:
             switch(stack, args.command)

@@ -166,9 +166,40 @@ Develop 向 NFS 输出 UDBX 时，仍在执行期向 Runtime 传入所选 NFS �
 
 ### 第四步: 本地 Docker Compose 模式
 
-独占 Linux 单体站点使用 `make package-monolith-site` 组装。整站包还需备齐与目标架构一致的 `inference-backend`、`agent-backend`、`copilot-backend` 和 `raster-mosaic-runtime` 镜像。前三项沿用平台的数据库准备和模块声明发布流程。栅格镶嵌由 Manager 使用，单体和站点内回切后的 Manager 都通过站点内网访问。四项均随站点启停，切换后端形态时不重建，不对宿主发布新端口。默认微服务部署不读取单体站点配置。
+#### 独占 Linux 单体站点
 
-站点仅提供隔离内网。安装后须分别检查服务就绪、Gateway 业务接口和 Manager 栅格渲染。AI 服务上线不代表已接入模型，模型部署和场景绑定仍按 Inference、Agent、Copilot 现有流程配置。独立计算引擎和 Business 不在此包内。
+用 `make package-monolith-site` 组装同架构离线包。制包端备齐核心、回切用微服务、前端和下表全部可选镜像。总包中 `images-core.tar` 包含核心及回切镜像和统一 Web 镜像，另有 `images-ai.tar`、`images-raster.tar`、`images-cdc.tar`。安装端保留公共文件、原始 `SHA256SUMS` 和所选镜像包即可。安装器仅校验并导入所需组。整包传输时仍包含全部组。
+
+| 安装方式 | 包含内容 | 单体正常运行时的常驻容器数 |
+| --- | --- | --- |
+| 基础 `basic` | Go 单体、Nginx、Security 服务与 Worker、Meta 和 Quality Worker、Transfer 两类 Worker，以及 PostgreSQL、Redis、Manager 搜索 Redis、MinIO、Meilisearch、FalkorDB | 14 |
+| 标准 `standard`（默认） | 基础加 `ai` 和 `raster` | 18 |
+| 自定义 `custom` | 基础加显式选择的一个或多个组件，不能重复 | 依选择增加 |
+
+- `ai` 增加 Inference、Copilot 和 Agent 三个后端，沿用平台的数据库准备和模块声明发布流程。没有选择时，站点屏蔽 Agent 和 Inference 静态入口。模型部署和场景绑定仍由部署方完成。
+- `raster` 增加栅格镶嵌服务。两种后端形态的 Manager 都通过站点内网使用该服务。
+- `cdc` 增加单节点 Redpanda 和 Kafka Connect。初次启用时执行一次 Redpanda 初始化。只提供站点内的消息和连接器基础设施，不自动接入外部源库或创建同步任务。
+
+在解包目录执行。先设定独占、无容器和数据卷的本地 Linux Docker 引擎的 `DOCKER_HOST=unix://...` 并取消 `DOCKER_CONTEXT`。以下三条安装命令任选一条。安装方式与 `--platform-admin-mode standard|simple` 独立，租户管理员沿用原有授权。
+
+```bash
+python3 monolith/deployment.py install --port 18543 --profile basic
+python3 monolith/deployment.py install --port 18543 --profile standard
+python3 monolith/deployment.py install --port 18543 --profile custom --components raster cdc
+```
+
+例如基础安装后需要 AI 和 CDC，补齐同一包的对应镜像归档，在维护窗口执行以下命令。增装完毕站点保持停止，按需启动单体或使用 `microservices` 在站点内回切。增装不重建站点和已有数据库角色，不支持移除组件。增装前备份站点状态和数据卷，失败时保留原站点清单，已写入的数据卷和数据库变更不会自动撤销。
+
+```bash
+python3 monolith/deployment.py stop
+python3 monolith/deployment.py add ai cdc
+python3 monolith/deployment.py monolith
+python3 monolith/deployment.py status
+```
+
+独立组件随站点启停，切换后端形态时保持运行，不新增宿主端口。站点仅提供隔离内网和回环 HTTP 入口。启动后检查服务就绪、Gateway 业务接口和所选组件的实际功能。独立计算引擎、Business 和完整观测链路不随包安装。集中指标的证书和 HTTPS 接入要求见[指标中心与来源](../../scripts/infra/docs/指标中心与来源.md)。
+
+#### 常规微服务部署
 
 本地和生产容器部署使用 `addp-infra`、`addp-platform`、`addp-runtimes` 三个 ADDP Compose project；业务数据引擎保留独立 `business` project。平台模块共用 `addp-platform` 生命周期，计算和 Notebook Runtime 由 `docker-compose.runtimes.yml` 独立启动，并与平台和 Infra 通过外部 `addp-network` 互访。SuperMap iServer 和 GeoServer 属于 `addp-runtimes` 的可选服务，分别显式启动和登记。本机通过各自回环端点接入 Service，平台启动不依赖这些容器。Docker Desktop 中看到的 project 分组不等于 System 模块或引擎注册表。
 

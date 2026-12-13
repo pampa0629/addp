@@ -39,6 +39,48 @@ class MonolithSiteTest(unittest.TestCase):
             self.assertTrue((SCRIPT.parents[2] / name).is_file(), name)
             self.assertFalse(set(Path(name).parts) & {".env", ".dev-state", "state"})
 
+    def test_component_selection_is_explicit(self):
+        site = self.site
+        self.assertEqual(site.select_components("basic", None), ())
+        self.assertEqual(site.select_components("standard", None), ("ai", "raster"))
+        self.assertEqual(site.select_components("custom", ["cdc", "ai"]), ("ai", "cdc"))
+        for profile, names in (("custom", None), ("custom", ["other"]), ("custom", ["ai", "ai"]),
+                               ("basic", ["cdc"]), ("standard", ["raster"])):
+            with self.subTest(profile=profile, names=names), self.assertRaises(SystemExit):
+                site.select_components(profile, names)
+
+    def test_optional_groups_have_isolated_mounts_and_no_unselected_services(self):
+        import sys
+        from unittest.mock import patch
+        site = self.site
+        aliases = ["gateway", "system-backend", "manager-backend"]
+        services = {name: {"image": name, "volumes": [], "command": [],
+                           "environment": {"POSTGRES_DB": "addp"}}
+                    for name in (*site.INFRA, *site.INDEPENDENT, *aliases, "monolith", "nginx",
+                                 *site.COMPONENTS["cdc"])}
+        services["monolith"]["networks"] = {"site": {"aliases": aliases}}
+        services["kafka-connect"]["extra_hosts"] = ["host.docker.internal:host-gateway"]
+        for name, file in [("redpanda-init", "init-redpanda.sh"), ("kafka-connect", "cdc-jolokia-access.xml")]:
+            services[name]["volumes"] = [{"type": "bind", "read_only": True,
+                                         "source": str(Path("scripts/infra", file).resolve()), "target": "/config"}]
+        with patch.object(sys, "path", [str(SCRIPT.parents[2]), *sys.path]):
+            for groups in ((), ("ai",), ("raster",), ("cdc",), ("ai", "raster", "cdc")):
+                stack = site.render(services, {}, "fresh", 28000, groups)
+                app = stack["services"]
+                for group, names in site.COMPONENTS.items():
+                    for name in names:
+                        self.assertEqual(name in app, group in groups, name)
+                        if name in app:
+                            self.assertNotIn("ports", app[name])
+                            self.assertEqual(set(app[name]["networks"]), {"isolated"})
+                self.assertEqual("tmpfs" in app["nginx"], "ai" not in groups)
+                if "cdc" in groups:
+                    self.assertIn("platform-broker", app["redpanda"]["networks"]["isolated"]["aliases"])
+                    self.assertNotIn("extra_hosts", app["kafka-connect"])
+                    for name in ("kafka-connect", "redpanda-init"):
+                        self.assertEqual(app[name]["volumes"], services[name]["volumes"])
+        self.assertIn("extra_hosts", services["kafka-connect"])
+
     def test_site_publishes_one_browser_origin_and_keeps_both_backends_internal(self):
         import sys
         from unittest.mock import patch
@@ -49,7 +91,7 @@ class MonolithSiteTest(unittest.TestCase):
                            "environment": {"POSTGRES_DB": "addp"}} for name in names}
         services["monolith"]["networks"] = {"site": {"aliases": aliases}}
         with patch.object(sys, "path", [str(SCRIPT.parents[2]), *sys.path]):
-            app = site.render(services, {}, "fresh", 28000)["services"]
+            app = site.render(services, {}, "fresh", 28000, site.PRESETS["standard"])["services"]
         self.assertEqual(app["nginx"]["ports"], [{"target": 80, "host_ip": "127.0.0.1", "published": "28000"}])
         for name in ("system-backend", "monolith", "gateway", "postgres"):
             self.assertNotIn("ports", app[name])
@@ -83,6 +125,89 @@ class MonolithSiteTest(unittest.TestCase):
         for missing in ("reports-frontend", "helper-backend"):
             with self.subTest(missing=missing), self.assertRaisesRegex(SystemExit, missing.split("-")[0]):
                 site.site_members({**services, missing: {}})
+
+    def test_offline_load_verifies_only_selected_archives_before_import(self):
+        from contextlib import chdir
+        from unittest.mock import patch
+        site = self.site
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            images = {"monolith": "base-id", **{k: "cdc-id" for k in site.COMPONENTS["cdc"]}}
+            Path("images.json").write_text(json.dumps(images))
+            paths = [Path("images.json")]
+            for group in ("core", *site.COMPONENTS):
+                paths.append(Path(f"images-{group}.tar"))
+                paths[-1].write_text(group)
+            Path("SHA256SUMS").write_text("".join(f"{site.digest(p)}  {p}\n" for p in paths))
+            Path("images-ai.tar").unlink()
+            with patch.object(site, "run") as run:
+                site.load_images(("core", "cdc"))
+                self.assertEqual([c.args[-1] for c in run.call_args_list[:-1]],
+                                 ["images-cdc.tar", "images-core.tar"])
+                self.assertEqual(run.call_args.args[-2:], ("base-id", "cdc-id"))
+                run.reset_mock()
+                with self.assertRaisesRegex(SystemExit, "Missing site file: images-ai.tar"):
+                    site.load_images(("core", "ai"))
+                run.assert_not_called()
+                Path("images-core.tar").write_text("corrupt")
+                with self.assertRaisesRegex(SystemExit, "Checksum mismatch"):
+                    site.load_images(("core", "cdc"))
+                run.assert_not_called()
+
+    def test_add_requires_same_package_stopped_site_and_new_selection(self):
+        from unittest.mock import patch
+        site = self.site
+        stack = {"x-addp-components": ["ai"], "x-addp-package": "original"}
+        with patch.object(site, "load_images") as load, patch.object(site, "digest") as checksum, \
+                patch.object(site, "output", return_value="running-container"):
+            with self.assertRaisesRegex(SystemExit, "already installed"):
+                site.add_components(stack, ["ai", "raster"], {})
+            with self.assertRaisesRegex(SystemExit, "original site package"):
+                site.add_components(stack, ["cdc"], {})
+            checksum.return_value = "original"
+            with self.assertRaisesRegex(SystemExit, "Stop the site"):
+                site.add_components(stack, ["raster"], {})
+            load.assert_not_called()
+
+    def test_failed_add_stops_subset_and_preserves_original_stack(self):
+        from contextlib import chdir
+        from unittest.mock import patch
+        site = self.site
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            site.STATE.mkdir()
+            services = {name: {} for name in site.INFRA}
+            services["minio"] = {"environment": {"MINIO_ROOT_USER": "local"}}
+            services["system-backend"] = {"environment": {"POSTGRES_DB": "addp_test",
+                                          "ADDP_DATABASE_RUNTIME_USER": "runtime",
+                                          "ADDP_DATABASE_RUNTIME_PASSWORD": "test-only"}}
+            services["monolith"] = {"environment": {"PUBLIC_API_URL": "http://localhost:18543"}}
+            services["nginx"] = {"ports": [{"published": "18543"}], "tmpfs": ["mask"]}
+            stack = {"name": "test", "x-addp-components": [], "x-addp-package": "original", "services": services}
+            site.STACK.write_text(json.dumps(stack))
+            optional = {name: {"volumes": []} for name in site.COMPONENTS["ai"]}
+            with patch.object(site, "digest", return_value="original"), patch.object(site, "output", return_value=""), \
+                    patch.object(site, "load_images"), patch.object(site, "templates"), \
+                    patch.object(site, "render", return_value={"services": optional}), patch.object(site, "run") as run, \
+                    patch.object(site, "prepare_database") as prepare, \
+                    patch.object(site, "publish_modules", side_effect=subprocess.CalledProcessError(1, "publish")):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    site.add_components(json.loads(site.STACK.read_text()), ["ai"], {})
+                self.assertFalse(prepare.call_args.kwargs["initial"])
+                self.assertEqual(set(prepare.call_args.args[1]), {*site.INFRA, "system-backend", *optional})
+                self.assertEqual(run.call_args.args[-3:], ("stop", "-t", "45"))
+                self.assertEqual(json.loads(site.STACK.read_text()), stack)
+                self.assertEqual(list(site.STATE.iterdir()), [site.STACK])
+
+    def test_cdc_init_is_one_shot_and_failure_stops_connect(self):
+        from unittest.mock import patch
+        site = self.site
+        with patch.object(site, "run", side_effect=[None, subprocess.CalledProcessError(1, "init")]) as run:
+            with self.assertRaises(subprocess.CalledProcessError):
+                site.initialize_cdc(["compose"])
+            self.assertEqual([call.args[-1] for call in run.call_args_list], ["redpanda", "redpanda-init"])
+        with patch.object(site, "run") as run:
+            site.initialize_cdc(["compose"])
+            self.assertIn("--rm", run.call_args_list[1].args)
+            self.assertEqual(run.call_args.args[-1], "kafka-connect")
 
     def test_iam_uses_installed_mode_and_never_runs_without_a_terminal(self):
         import sys
@@ -129,17 +254,37 @@ class MonolithSiteTest(unittest.TestCase):
         names = ["gateway", "system-backend", "manager-backend"]
         stack = {"services": {"monolith": {"networks": {"isolated": {"aliases": names}},
                                              "environment": {"PUBLIC_API_URL": "http://localhost"}}}}
+        stack["services"].update({name: {} for name in site.INDEPENDENT})
         for mode, expected in [
             ("monolith", [("stop", "gateway", "manager-backend"), ("stop", "system-backend"),
-                          ("up", *site.INFRA), ("up", "monolith"), ("up", *site.INDEPENDENT, "nginx")]),
+                          ("up", *site.INFRA), ("up", "monolith"), ("up", *site.INDEPENDENT), ("up", "nginx")]),
             ("microservices", [("stop", "monolith"), ("up", *site.INFRA), ("up", "system-backend"),
-                               ("up", "gateway", "manager-backend"), ("up", *site.INDEPENDENT, "nginx")]),
+                               ("up", "gateway", "manager-backend"), ("up", *site.INDEPENDENT), ("up", "nginx")]),
         ]:
             calls = []
             with patch.object(site, "run", lambda *args: calls.append(("stop", *args[len(site.COMPOSE)+3:]))), \
                     patch.object(site, "up", lambda *args: calls.append(("up", *args))):
                 site.switch(stack, mode)
             self.assertEqual(calls, expected)
+
+    def test_cdc_restart_does_not_repeat_init_or_enable_other_groups(self):
+        from unittest.mock import patch
+        site = self.site
+        stack = {"services": {"monolith": {"networks": {"isolated": {"aliases": ["gateway", "system-backend"]}},
+                                            "environment": {"PUBLIC_API_URL": "http://localhost"}}}}
+        stack["services"].update({name: {} for name in (*site.CORE, *site.COMPONENTS["cdc"])})
+        with patch.object(site, "run") as run:
+            site.switch(stack, "monolith")
+            starts = [c.args for c in run.call_args_list if "up" in c.args]
+            self.assertEqual(starts[0][-2:], ("redpanda", "kafka-connect"))
+            self.assertIn("--no-recreate", starts[-2])
+            self.assertEqual(starts[-1][-1], "nginx")
+            self.assertNotIn("--no-recreate", starts[-1])
+            site.switch(stack, "stop")
+            self.assertEqual(run.call_args.args[-2:], ("redpanda", "kafka-connect"))
+            for call in run.call_args_list:
+                for name in ("redpanda-init", *site.COMPONENTS["ai"], *site.COMPONENTS["raster"]):
+                    self.assertNotIn(name, call.args)
 
     def test_refuse_worker_alias_and_partial_stop(self):
         from unittest.mock import patch
