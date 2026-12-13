@@ -88,7 +88,7 @@ class MonolithSiteTest(unittest.TestCase):
             for name in site.EXTENSIONS:
                 path = Path(tmp, "extensions", name, "stack.json")
                 path.parent.mkdir(parents=True)
-                path.write_text("{}")
+                path.write_text(json.dumps({"services": {"business-mysql": {}}}))
                 args = Namespace(name=name, action="stop")
                 if name == "jupyter":
                     with self.assertRaisesRegex(SystemExit, "active Notebook"):
@@ -100,6 +100,12 @@ class MonolithSiteTest(unittest.TestCase):
                     self.assertNotIn(site.COMPOSE[-1], run.call_args.args)
                     self.assertIn("stop", run.call_args.args)
                     run.reset_mock()
+            path = Path(tmp, "extensions", "business", "stack.json")
+            path.write_text(json.dumps({"services": {"business-minio": {}}}))
+            site.extension({"name": "test"}, Namespace(name="business", action="start"), {})
+            self.assertEqual(run.call_count, 1)
+            run.reset_mock()
+            path.write_text(json.dumps({"services": {"business-mysql": {}}}))
             site.extension({"name": "test"}, Namespace(name="business", action="start"), {})
             self.assertEqual(run.call_args_list[0].args[-1], "business-mysql")
             self.assertEqual(run.call_count, 2)
@@ -113,14 +119,14 @@ class MonolithSiteTest(unittest.TestCase):
             root.mkdir(parents=True)
             (root / "SHA256SUMS").write_text("")
             with self.assertRaisesRegex(SystemExit, "Invalid extension file"):
-                site.install_extension({}, "geopython", Path("state/stack.json"), {})
+                site.check_extension("geopython", {})
             run.assert_not_called()
             self.assertFalse(Path("state").exists())
 
     def test_wizard_decline_and_invalid_selections_never_import(self):
         from unittest.mock import patch
         site = self.site
-        for inputs in (["q"], ["2", "1", "18543", ""], ["3", "ai ai", "q"]):
+        for inputs in (["q"], ["2", "", "1", "18543", ""], ["3", "ai ai", "q"]):
             with patch("builtins.input", side_effect=inputs), patch("builtins.print"), \
                     patch.object(site, "output", return_value="4 8589934592"), \
                     patch.object(site, "load_images") as load, self.assertRaises(SystemExit) as error:
@@ -136,13 +142,57 @@ class MonolithSiteTest(unittest.TestCase):
     def test_wizard_plan_uses_existing_profiles_and_admin_modes(self):
         from unittest.mock import patch
         site = self.site
-        for inputs, groups, mode in [(["1", "2", "18543"], (), "simple"),
-                                     (["2", "1", "18543"], ("ai", "raster"), "standard"),
-                                     (["3", "bad", "cdc raster", "2", "1", "18543"], ("raster", "cdc"), "simple")]:
+        for inputs, groups, mode in [(["1", "", "2", "18543"], (), "simple"),
+                                     (["2", "", "1", "18543"], ("ai", "raster"), "standard"),
+                                     (["3", "bad", "cdc raster", "", "2", "1", "18543"], ("raster", "cdc"), "simple")]:
             args = self.wizard_args()
             with patch("builtins.input", side_effect=inputs), patch("builtins.print"):
                 self.assertEqual(site.wizard(args), groups)
             self.assertEqual((args.port, args.platform_admin_mode), (18543, mode))
+
+            self.assertEqual(args.extensions, ())
+
+    def test_wizard_selects_independent_projects_and_business_subset(self):
+        from unittest.mock import patch
+        for choice, expected in [("", ("postgres", "mysql", "minio")), ("minio postgres", ("postgres", "minio"))]:
+            args = self.wizard_args()
+            answers = ["1", "ai", "business business", "business jupyter geopython", "bad", choice, "2", ""]
+            with patch("builtins.input", side_effect=answers), patch("builtins.print"):
+                self.assertEqual(self.site.wizard(args), ())
+            self.assertEqual(args.extensions, ("geopython", "jupyter", "business"))
+            self.assertEqual(args.business, expected)
+
+    def test_wizard_missing_last_extension_does_not_import_any_images(self):
+        from contextlib import chdir
+        from unittest.mock import patch
+        site = self.site
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp), patch("builtins.print"), \
+                patch("builtins.input", side_effect=["1", "jupyter business", "", "2", "", "y"]), \
+                patch.object(site, "output", side_effect=["4 8589934592", "", ""]), \
+                patch.object(site.socket, "socket"), patch.object(site, "run") as run, \
+                patch.object(site, "check_extension", side_effect=[{}, SystemExit("Missing extension package")]), \
+                patch.object(site, "load_images") as load:
+            with self.assertRaisesRegex(SystemExit, "Missing extension package"):
+                site.install(self.wizard_args(), {}, "engine")
+            load.assert_not_called()
+            run.assert_not_called()
+            self.assertFalse(Path("state").exists())
+
+    def test_archive_architecture_checked_for_each_image(self):
+        import io
+        import tarfile
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "images.tar"
+            with tarfile.open(path, "w") as archive:
+                for key, data in {"manifest.json": [{"Config": "a"}, {"Config": "b"}],
+                                  "a": {"os": "linux", "architecture": "arm64"},
+                                  "b": {"os": "linux", "architecture": "amd64"}}.items():
+                    info = tarfile.TarInfo(key)
+                    raw = json.dumps(data).encode()
+                    info.size = len(raw)
+                    archive.addfile(info, io.BytesIO(raw))
+            with self.assertRaisesRegex(SystemExit, "架构不匹配"):
+                self.site.check_archive(path, "arm64")
 
     def test_diagnosis_distinguishes_stopped_mixed_and_unhealthy(self):
         from unittest.mock import patch
@@ -320,7 +370,8 @@ class MonolithSiteTest(unittest.TestCase):
                 paths[-1].write_text(group)
             Path("SHA256SUMS").write_text("".join(f"{site.digest(p)}  {p}\n" for p in paths))
             Path("images-ai.tar").unlink()
-            with patch.object(site, "run") as run:
+            with patch.object(site, "run") as run, patch.object(site, "output", return_value="arm64"), \
+                    patch.object(site, "check_archive"):
                 site.load_images(("core", "cdc"))
                 self.assertEqual([c.args[-1] for c in run.call_args_list[:-1]],
                                  ["images-cdc.tar", "images-core.tar"])

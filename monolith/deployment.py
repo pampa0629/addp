@@ -66,6 +66,17 @@ def image_groups(images):
     return {"core": sorted(set(images) - optional), **COMPONENTS}
 
 
+def check_archive(path, arch):
+    # Read only image configs from the docker save archive, without importing layers.
+    with tarfile.open(path) as archive:
+        entries = json.load(archive.extractfile("manifest.json"))
+        require(entries, f"空镜像归档 {path}")
+        for entry in entries:
+            config = json.load(archive.extractfile(entry["Config"]))
+            require(config["os"] == "linux" and config["architecture"] == arch,
+                    f"镜像架构不匹配，{path} 需要 linux/{arch}")
+
+
 def load_images(groups):
     files = {"images-" + group + ".tar" for group in groups}
     checksums = {path: checksum for checksum, path in
@@ -78,6 +89,9 @@ def load_images(groups):
     images = json.loads(Path("images.json").read_text())
     archives = image_groups(images)
     selected = {name: images[name] for group in groups for name in archives[group]}
+    arch = output("docker", "version", "--format", "{{.Server.Arch}}")
+    for filename in sorted(files):
+        check_archive(filename, arch)
     for filename in sorted(files):
         run("docker", "image", "load", "-i", filename, stdout=subprocess.DEVNULL)
     run("docker", "image", "inspect", *sorted(set(selected.values())), stdout=subprocess.DEVNULL)
@@ -293,9 +307,8 @@ def extension_stack(name, project, network, services, images):
     return result
 
 
-def install_extension(stack, name, path, env):
+def check_extension(name, env):
     root = Path("extensions") / name
-    require(not path.exists(), "Already installed. Use start.")
     require((root / "SHA256SUMS").is_file(), f"Missing extension package: {root}")
     checksums = {item: checksum for checksum, item in
                  (line.split("  ", 1) for line in (root / "SHA256SUMS").read_text().splitlines())}
@@ -308,6 +321,12 @@ def install_extension(stack, name, path, env):
         require(env["DOCKER_HOST"] == "unix:///var/run/docker.sock" and
                 int(output("docker", "version", "--format", "{{.Server.Version}}").split(".")[0]) >= 28,
                 "Jupyter requires the dedicated local Docker Engine 28+ on /var/run/docker.sock")
+    check_archive(root / "images.tar", output("docker", "version", "--format", "{{.Server.Arch}}"))
+    return images
+
+
+def install_extension(stack, name, path, env, images):
+    root = Path("extensions") / name
     run("docker", "image", "load", "-i", root / "images.tar", stdout=subprocess.DEVNULL)
     run("docker", "image", "inspect", *sorted(set(images.values())), stdout=subprocess.DEVNULL)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -320,9 +339,10 @@ def install_extension(stack, name, path, env):
                 values[key] = secrets.token_hex(32)
             credentials.write_text("".join(f"{k}={v}\n" for k, v in values.items()))
         env.update(line.split("=", 1) for line in credentials.read_text().splitlines())
-        env["ADDP_POSTGRES_AUTH_STATE_DIR"] = str((path.parent / "postgres-auth").absolute())
-        env["ADDP_BUSINESS_POSTGRES_AUTH_DIR"] = output(
-            sys.executable, root / AUTHENTICATION, "prepare-business", env=env)
+        if "postgres" in images:
+            env["ADDP_POSTGRES_AUTH_STATE_DIR"] = str((path.parent / "postgres-auth").absolute())
+            env["ADDP_BUSINESS_POSTGRES_AUTH_DIR"] = output(
+                sys.executable, root / AUTHENTICATION, "prepare-business", env=env)
     elif name == "geopython":
         key = "GEOPYTHON_WORKFLOW_SERVICE_CLIENT_SECRET"
         env[key] = stack["services"]["system-backend"]["environment"][key]
@@ -332,17 +352,21 @@ def install_extension(stack, name, path, env):
         for key in ("MINIO_ROOT_USER", "MINIO_ROOT_PASSWORD", "ADDP_INFRA_OBJECTSTORE_PROVIDER",
                     "ADDP_INFRA_OBJECTSTORE_BINDINGS"):
             env[key] = develop[key]
-    services = extension_template(name, root, env)
+    template = extension_template(name, root, env)
+    services = {key: template[key] for key in images}
     config = extension_stack(name, stack["name"] + "-" + name, stack["name"] + "-site", services, images)
     path.write_text(json.dumps(config))
 
 
-def extension(stack, args, env):
+def extension(stack, args, env, images=None):
     name = args.name
     path = STATE / "extensions" / name / "stack.json"
     compose = [*COMPOSE[:-1], str(path.absolute())]
     if args.action == "install":
-        install_extension(stack, name, path, env)
+        require(not path.exists(), "Already installed. Use start.")
+        if images is None:
+            images = check_extension(name, env)
+        install_extension(stack, name, path, env.copy(), images)
     require(path.is_file(), f"Not installed: {name}")
     if args.action == "stop":
         if name == "jupyter":
@@ -353,7 +377,7 @@ def extension(stack, args, env):
         run(*compose, "ps", "-a")
     else:
         start = [*compose, "up", "-d", "--no-recreate", "--wait", "--wait-timeout", "240"]
-        if name == "business":
+        if name == "business" and "business-mysql" in json.loads(path.read_text())["services"]:
             # Do not run two database initializations concurrently on the site.
             run(*start, "business-mysql")
         run(*start)
@@ -462,6 +486,16 @@ def ask(prompt):
     return answer
 
 
+def choose_items(prompt, choices, default=()):
+    while True:
+        selected = ask(prompt).split()
+        if not selected:
+            return default
+        if len(selected) == len(set(selected)) and set(selected).issubset(choices):
+            return tuple(key for key in choices if key in selected)
+        print("请输入列表中的名称，用空格分隔，不要重复。")
+
+
 def wizard(args):
     print("ADDP 单体安装 · 输入 q 退出\n"
           "1 基础（核心平台和基础设施）\n2 标准（基础 + AI 和栅格）\n3 自定义（基础 + 自选组件）")
@@ -480,6 +514,11 @@ def wizard(args):
             break
         except SystemExit as error:
             print(f"请选择至少一个有效组件且不要重复。{error}")
+    args.extensions = choose_items(
+        "独立扩展 geopython（Python 工作流）、jupyter（Notebook）、business（业务环境），回车跳过：", EXTENSIONS)
+    if "business" in args.extensions:
+        args.business = choose_items("业务存储 postgres（PostGIS）、mysql、minio，回车全选：",
+                                     EXTENSIONS["business"], EXTENSIONS["business"])
     while True:
         choice = ask("平台管理员 1 标准三员 / 2 简单单管理员 [1/2]：")
         if choice in ("1", "2"):
@@ -497,10 +536,15 @@ def wizard(args):
 def confirm_install(args, components):
     cpus, memory = output("docker", "info", "--format", "{{.NCPU}} {{.MemTotal}}").split()
     files = " ".join(f"images-{name}.tar" for name in ("core", *components))
+    for name in args.extensions:
+        files += f" extensions/{name}/images.tar"
     print(f"\n站点 {args.project} · {args.profile} · 管理员 {args.platform_admin_mode}\n"
           f"入口 http://127.0.0.1:{args.port} · 数据库 {args.database}\n"
           f"Docker 可用资源 {cpus} 核 / {int(memory) / 2**30:.1f} GiB · 仅限独占空引擎\n"
+          f"站点目录 {Path.cwd()} · 所在磁盘可用 {shutil.disk_usage('.').free / 2**30:.1f} GiB\n"
           f"所需镜像归档 {files}")
+    if "business" in args.extensions:
+        print("将启动的业务存储", *args.business)
     if ask("确认安装？[y/N] ") != "y":
         print("已取消安装。")
         raise SystemExit(0)
@@ -520,8 +564,14 @@ def install(args, env, daemon):
             probe.bind(("127.0.0.1", args.port))
         except OSError as error:
             raise SystemExit(f"无法绑定回环端口 {args.port}，请选择其他端口。{error}") from None
+    extensions = {}
     if interactive:
         print("正在校验并导入镜像…", flush=True)
+        for name in args.extensions:
+            images = check_extension(name, env)
+            if name == "business":
+                images = {key: images[key] for key in args.business}
+            extensions[name] = images
     images = load_images(("core", *components))
     STATE.mkdir(mode=0o700)
     template = Path(".env.example").read_text()
@@ -562,6 +612,7 @@ def install(args, env, daemon):
     prepare_database(env, stack["services"], COMPOSE, initial=True)
     publish_modules(env, COMPOSE)
     (STATE / "engine").write_text(daemon)
+    return extensions
 
 
 def publish_modules(env, compose):
@@ -810,7 +861,7 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         daemon = output("docker", "info", "--format", "{{.ID}}")
         if args.command in ("install", "wizard"):
-            install(args, env, daemon)
+            extensions = install(args, env, daemon)
         require((STATE / "engine").is_file() and (STATE / "engine").read_text() == daemon, "Wrong or uninitialized engine")
         stack = json.loads(STACK.read_text())
         owner = output("docker", "network", "inspect", stack["name"] + "-site",
@@ -830,6 +881,9 @@ def main():
         else:
             switch(stack, "monolith" if args.command in ("wizard", "install") else args.command)
             if args.command == "wizard":
+                for name, images in extensions.items():
+                    print(f"正在安装独立扩展 {name}…", flush=True)
+                    extension(stack, argparse.Namespace(name=name, action="install"), env, images)
                 diagnose(stack, False)
                 print("站点已就绪。管理员清单格式见 docs/guide/addp IAM三员初始化操作指南.md。")
                 path = input("管理员清单文件路径（回车稍后初始化）：").strip()
