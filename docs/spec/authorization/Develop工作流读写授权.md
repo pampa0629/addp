@@ -64,7 +64,7 @@ basic 已确认的 GeoPackage 单项身份独立于 deep 完整性观察。实�
 
 **暂存与放行。** `POST /api/v1/system/execution-authorizations/{id}/develop-geopackage-publications` 仅限同 Tenant 的 `addp-develop` 及 `system.execution_authorization.execute`。两个阶段均提交原 execution／attempt、当前 lease、Scope 摘要、目标序号、该文件的批准与 operation；System 反查可信登记，复核 running、业务截止、源规则和当前目标凭据。
 
-- `prepare` 前，Develop 在现有私有执行行按当前 lease 首次记录 operation、批准、精确目标与 Runtime 产物大小／摘要。System 原子登记这些绑定、请求摘要及 lease 摘要，仅向 Develop 返回本次私有暂存所需的同版 NFS 连接和窗口。此时批准尚未消费，不可写正式叶子。Owner 投影只给出原操作绑定与已确认准备回执的摘要；暂存位置、连接和原生句柄留在私有记录。
+- `prepare` 前，Develop 在现有私有执行行按当前 lease 首次记录 operation、批准、精确目标与 Runtime 产物大小／摘要。System 原子登记这些绑定、请求摘要及 lease 摘要，仅向 Develop 返回本次同目录短期文件准备所需的同版 NFS 连接和窗口。此时批准尚未消费，不可写正式叶子。Owner 投影只给出原操作绑定与已确认准备回执的摘要；暂存位置、连接和原生句柄留在私有记录。
 - `release` 须匹配同一登记、成果请求摘要和可信 Provider 准备回执。System 在事务内一次性将批准消费到该 operation，只返回实时放行回执。批准、领取观察、放行分别留痕；两个阶段各限一次，竞争或响应未知只核清原操作。无确认的 Prepare 不当作已准备。
 - 历史核清用 `GET /api/v1/system/execution-authorizations/{id}/develop-geopackage-publications/{operation_id}`，无 query／正文，沿同租户服务与机器权限按原 EA、批准和 operation 查已提交登记。返回执行、attempt、Scope／成果请求摘要、批准和操作编号、暂存准入及可缺的放行时间／准备回执摘要。历史可在人员资格、批准、EA 或 lease 过期后读取；不返回连接、不重新放行，也不能证明物理暂存、发布或清理。
 

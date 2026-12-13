@@ -115,7 +115,7 @@ common/
 - `projectionstore.CaptureVersion/CommitVersion` 是数据库内派生提交的唯一保护版本边界；复用持久 checkpoint 锁，在同一锁下读取版本和事实、核验版本并执行 Owner 事务回调。采样和外部 I/O 不进入事务；Owner 仍负责提交时的有效期校验、结果保护和 lease 核验，版本不产生资源授权。真实 PostgreSQL 锁竞争及首次并发初始化由既有 `make test-common-postgres` 自动发现。
 - 修改 `common/` 后通常需要 `./scripts/dev/restart.sh -all` 验证受影响模块。
 
-`NewFilePublicationProvider` 独占完整单文件的新建发布，普通 `CreateContent` 不提供原子命名发布承诺。NFS 通过显式的同文件系统私有 `publication_staging_path` 准备完整字节，执行 owner 保存私有回执及原派发状态后才能消费无覆盖 LINK。准备未知、发布未知和独立清理分别表达；句柄不作授权身份。确定性门禁沿 `make test-common-nfs-unit`；原生协议沿独占 Hosted Linux 的 `make test-common-nfs-publication`，不启动个人服务、不以夹具整体销毁替代业务清理事实。System 放行、发起人权限、Runtime 限时及成果初始 Grant 的接线按授权规范另行验证，不能以 Provider 通过代替全链路验收。
+`NewFilePublicationProvider` 独占完整单文件的新建发布，普通 `CreateContent` 不提供原子命名发布承诺。NFS 通过目标同目录的操作专属短期文件 准备完整字节，执行 owner 保存私有回执及原派发状态后才能消费无覆盖 LINK。准备未知、发布未知和独立清理分别表达；句柄不作授权身份。确定性门禁沿 `make test-common-nfs-unit`；原生协议沿独占 Hosted Linux 的 `make test-common-nfs-publication`，不启动个人服务、不以夹具整体销毁替代业务清理事实。System 放行、发起人权限、Runtime 限时及成果初始 Grant 的接线按授权规范另行验证，不能以 Provider 通过代替全链路验收。
 
 NFS `OpenContent` 的实际读取器通过可选 `ReadSessionEvidence` 返回同一会话的规范 file leaf 来源集合：首次 I/O 前冻结 typed target，成功打开原句柄后才附带，返回深拷贝且关闭后保留。内部字符串读取与 range 不产生此证明；来源闭包不等于字节消费完成、内容快照或许可，不改变 Meta/System 授权边界。沿上述 NFS T1 与原生 T2 门禁验证。
 
