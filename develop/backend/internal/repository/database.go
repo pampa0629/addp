@@ -27,6 +27,9 @@ func InitDatabase(cfg *config.Config) (*gorm.DB, error) {
 	if err := schema.Require(db, "develop", SchemaVersion); err != nil {
 		return nil, err
 	}
+	if err := bootstrap.ReuseBackgroundConnections(db); err != nil {
+		return nil, err
+	}
 	return db, nil
 }
 
