@@ -3,8 +3,10 @@ package s3
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"testing"
 
 	"github.com/addp/common/contentio"
@@ -44,6 +46,47 @@ func TestPlatformAreaAgainstRustFS(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// A tiny stream must not allocate the SDK's default half-GiB part.
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	if err := areas[0].Put(ctx, "tiny", bytes.NewReader(contents[0]), -1, "text/plain"); err != nil {
+		t.Fatal(err)
+	}
+	runtime.ReadMemStats(&after)
+	allocated := after.TotalAlloc - before.TotalAlloc
+	t.Logf("tiny unknown-size upload allocated %d bytes", allocated)
+	if allocated >= 32<<20 {
+		t.Errorf("tiny upload allocated %d bytes", allocated)
+	}
+	if err := areas[0].Delete(ctx, "tiny"); err != nil {
+		t.Fatal(err)
+	}
+	// Exercise both single PUT and genuine multipart uploads via the site SDK.
+	t.Run("concurrent streams", func(t *testing.T) {
+		for _, n := range []int{137, 8 << 20, (17 << 20) + 31} {
+			t.Run(fmt.Sprint(n), func(t *testing.T) {
+				t.Parallel()
+				key := fmt.Sprintf("streams/%d", n)
+				payload := make([]byte, n)
+				for i := range payload {
+					payload[i] = byte(i*31 + i/257)
+				}
+				if err := areas[0].Put(t.Context(), key, bytes.NewReader(payload), -1, "application/octet-stream"); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					if err := areas[0].Delete(ctx, key); err != nil {
+						t.Error(err)
+					}
+				})
+				stream, err := areas[0].Open(t.Context(), key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				assertBytes(t, stream, payload)
+			})
+		}
+	})
 	for i, area := range areas {
 		expected := contents[i]
 		stat, err := area.Stat(ctx, key)

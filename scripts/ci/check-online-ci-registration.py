@@ -140,6 +140,7 @@ def select_execution_runner(repository: Path, environment: dict[str, str]) -> No
     if platform in files and "execution-online-ci-runner" in registration["unchanged_platform_jobs"](repository, base, head):
         files.remove(platform)
     focused_ci = registration["frontend_and_evidence_paths"](repository, base, head, files)
+    focused_ci.update(selection["BUILD_REGISTRATION_TESTS"])
     focused_ci.update(registration["ENGINE_APPROVAL_PATHS"])
     focused_ci.update(registration["CSV_PLUGIN_FILES"])
     focused_ci.update(registration["RELEASE_REGISTRATION"])

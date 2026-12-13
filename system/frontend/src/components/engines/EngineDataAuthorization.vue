@@ -36,6 +36,7 @@
             <el-table-column :label="t('system.engine.dataAuthorization.basis.title')" min-width="260"><template #default="{ row }">
               <div class="basis-status" data-testid="approval-basis-status">
                 <el-tag :type="basisTag(row)">{{ t(`system.engine.dataAuthorization.basis.${basisState(row)}`) }}</el-tag>
+                <el-tag v-if="isMetadataOnly(row)" type="warning">{{ t('system.engine.dataAuthorization.basis.metadataOnly') }}</el-tag>
                 <el-button data-testid="approval-basis-refresh" link type="primary" :loading="basisState(row) === 'checking'" :disabled="busy || !canReadGrants" @click="inspectTargets([row])">{{ t('system.engine.dataAuthorization.basis.refresh') }}</el-button>
               </div>
             </template></el-table-column>
@@ -102,7 +103,8 @@ const isOverlapping = path => targets.value.some(other => !approvalTargetsEqual(
   (isNodePath(other) && approvalScopeContains(other, path, !!nodeRecursions.value[basisKey(other)], isNodePath(path))) ||
   (isNodePath(path) && approvalScopeContains(path, other, !!nodeRecursions.value[basisKey(path)], isNodePath(other)))
 ))
-const directRequirementCandidates = computed(() => targets.value.map(path => ({ engine_id: String(props.engine.id), engine_name: props.engine.name, catalog_path: path, metadata_only: !!basisBindings.value[basisKey(path)]?.metadata_target, ...(isNodePath(path) ? { node_recursive: !!nodeRecursions.value[basisKey(path)] } : {}) })))
+const isMetadataOnly = path => !!basisBindings.value[basisKey(path)]?.metadata_target
+const directRequirementCandidates = computed(() => targets.value.map(path => ({ engine_id: String(props.engine.id), engine_name: props.engine.name, catalog_path: path, metadata_only: isMetadataOnly(path), ...(isNodePath(path) ? { node_recursive: !!nodeRecursions.value[basisKey(path)] } : {}) })))
 const directRequirements = ref([])
 watch([() => props.authorizationReady, directRequirementCandidates], ([isReady, requirements]) => {
   if (isReady) directRequirements.value = requirements
