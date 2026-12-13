@@ -640,6 +640,26 @@ class SelectModuleGateTest(unittest.TestCase):
         event = self.commit("ontology/backend/handler.go") | {"ADDP_CI_RELEASE_SELECTION": "true"}
         self.assertTrue(MODULE.select_module(self.repository, "ontology", event)[0])
 
+    def test_release_module_compares_its_own_selection_and_every_dependency(self):
+        path = MODULE.RELEASE_WORKFLOW
+        workflow = (SCRIPT.parents[2] / path).read_text()
+        self.base = self.commit(path, workflow)["ADDP_CI_HEAD"]
+        command = "--module monitor --t2-gate monitor-minio-observation"
+        switch = "needs.selection.outputs.monitor_minio == 'true'"
+        for old, new, expected in (
+            (command, "--module monitor", False),
+            (switch, "needs.selection.outputs.monitor == 'true'", False),
+            (switch, "needs.selection.outputs.agent == 'true'", True),
+            (switch, "needs.selection.outputs[inputs.gate] == 'true'", True),
+            ("--module agent", "--module agent --t2-gate agent-postgres", True),
+            (command, "--module monitor\n          echo unknown", True),
+        ):
+            with self.subTest(new=new):
+                self.assertIn(old, workflow)
+                event = self.commit(path, workflow.replace(old, new, 1))
+                event["ADDP_CI_RELEASE_SELECTION"] = "true"
+                self.assertEqual(expected, MODULE.select_module(self.repository, "agent", event)[0])
+
     def test_release_path_selectors_ignore_only_unrelated_workflow_jobs(self) -> None:
         path = MODULE.RELEASE_WORKFLOW
         workflow = textwrap.dedent("""\
