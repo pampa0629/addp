@@ -206,6 +206,29 @@ describe('explorer revealLocator', () => {
     expect(store.nodeChildrenCache[doc].children[0].locator).toBe(file)
   })
 
+  it('loads sibling lists concurrently and keeps a completed child when the parent arrives last', async () => {
+    const store = useExplorerStore()
+    const root = 'addp://engine/14/path/?type=server&node_id=11'
+    const folder = 'addp://engine/14/path/data?type=directory&node_id=12'
+    const file = 'addp://engine/14/path/data/test.nc?type=file&item_id=13'
+    const other = 'addp://engine/14/path/data/other.nc?type=file&item_id=14'
+    const node = (locator, type) => ({ id: locator, locator, type, children: [], hasChildren: type !== 'file' })
+    store.engineTrees[14] = node(root, 'server')
+    mocks.getTreeAncestors.mockResolvedValue({
+      ancestors: [node(root, 'server'), node(folder, 'directory'), node(file, 'file')], target_locator: file
+    })
+    let release
+    const parent = new Promise(resolve => { release = resolve })
+    mocks.getNodeChildren.mockImplementation(async (_, locator) => locator === root
+      ? parent : { children: [node(other, 'file'), node(file, 'file')] })
+    const pending = store.revealLocator(file)
+    await vi.waitFor(() => expect(store.nodeChildrenCache[folder]?.children).toHaveLength(2))
+    expect(store.selectedLocator).toBeFalsy()
+    release({ children: [node(folder, 'directory')] })
+    expect((await pending).locator).toBe(file)
+    expect(store.engineTrees[14].children[0].children.map(n => n.locator)).toEqual([other, file])
+  })
+
   it.each([true, false])('loads authoritative ancestors before preparing the tree, with engine listed=%s', async listed => {
     const rootLocator = 'addp://engine/2/path/?type=server&node_id=10'
     const schemaLocator = 'addp://engine/2/path/outdoor?type=schema&node_id=11'

@@ -1,6 +1,7 @@
 """Independent classic-CDF bytes, not a GDAL round-trip fixture."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import struct
 from unittest.mock import patch
@@ -186,6 +187,22 @@ def classic_fixture(path, version=1, values=None):
         [dict(name='temperature',type=kind,dims=[0,1,2],values=values,attrs=[('_FillValue',kind,[-9999]),('units',2,'K')])],
         version,[('title',2,'synthetic classic grid')])
     return np.array(values).reshape(2,3,4)
+
+
+def test_classic_native_slice_works_without_unrelated_operators(tmp_path, monkeypatch):
+    # Only the isolated process sees this guard. A package-wide registration
+    # would load the unrelated table and geometry operators on every read.
+    path = tmp_path / "source.nc"
+    classic_fixture(path)
+    (tmp_path / "pandas.py").write_text("raise ImportError('not part of NetCDF slicing')\n")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path) + os.pathsep + os.environ.get("PYTHONPATH", ""))
+    result = netcdf.OPERATORS["netcdf.read_slice"]["function"](
+        access_plan=source_plan(path, "netcdf"),
+        source_version="sha256:" + hashlib.sha256(path.read_bytes()).hexdigest(),
+        selection=dict(variable="/temperature", indices=[1], x=0, y=0, width=1, height=1),
+    )
+    assert result["values"] == [["12"]]
+    assert result["valid"] == [[True]]
 
 
 @pytest.mark.parametrize('version',[1,2,5])

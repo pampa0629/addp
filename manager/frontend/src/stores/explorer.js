@@ -21,6 +21,7 @@ const SUCCESS_SCAN_STATUSES = new Set(['success'])
 const FAILED_SCAN_STATUSES = new Set(['failed', 'timeout', 'cancelled', 'canceled'])
 const engineLoadRequests = new WeakMap()
 const nodeLoadRequests = new WeakMap()
+const REVEAL_BATCH_SIZE = 3
 
 /**
  * explorerStore - 数据探查状态管理
@@ -906,14 +907,12 @@ export const useExplorerStore = defineStore('explorer', {
         }
         this.expandedLocators = expanded
 
-        // 浅层树不包含叶子 item，ancestors 也只返回路径事实。
-        // 补拉所有展开容器（含 catalog root）的直接子资源，保留同级 item。
-        for (const ancestor of merged.path.slice(0, -1)) {
-          const ancestorLocator = ancestor?.locator || ancestor?.id || ''
-          if (ancestorLocator) {
-            await this.loadNodeChildren(ancestorLocator)
-            if (!current()) return null
-          }
+        // 祖先链已合入树，各级直接子资源可独立补齐。分批限制深路径的并发量。
+        const parents = merged.path.slice(0, -1).map(node => node.locator || node.id).filter(Boolean)
+        for (let i = 0; i < parents.length; i += REVEAL_BATCH_SIZE) {
+          const batch = parents.slice(i, i + REVEAL_BATCH_SIZE)
+          await Promise.all(batch.map(parent => this.loadNodeChildren(parent)))
+          if (!current()) return null
         }
 
         const mergedTarget = merged.target || chain[chain.length - 1]
