@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 
 	"github.com/addp/common/engine/plugin"
 	gonfs "github.com/vmware/go-nfs-client/nfs"
@@ -30,7 +31,7 @@ func nativePublicationFixture(t *testing.T) (plugin.ConnectionInfo, string) {
 	if _, e := os.Stat(filepath.Join(root, ".addp-online-owner")); e != nil {
 		t.Fatal("export ownership marker missing", e)
 	}
-	return plugin.ConnectionInfo{"server": "127.0.0.1", "export_path": root, "access_mode": "rw", publicationStagingKey: "private"}, root
+	return plugin.ConnectionInfo{"server": "127.0.0.1", "export_path": root, "access_mode": "rw"}, root
 }
 func TestIntegrationNFSPublicationCompleteFileAndPrivateNamespace(t *testing.T) {
 	info, root := nativePublicationFixture(t)
@@ -45,9 +46,25 @@ func TestIntegrationNFSPublicationCompleteFileAndPrivateNamespace(t *testing.T) 
 	if _, e = os.Stat(final); !errors.Is(e, os.ErrNotExist) {
 		t.Fatal("prepare exposed final", e)
 	}
+	entries, e := p.ListChildren(ctx, info, plugin.FileDirectoryPath(14, "outputs"), plugin.ListOptions{})
+	if e != nil {
+		t.Fatal(e)
+	}
+	stage := publicationName(request.OperationID)
+	if _, e = os.Stat(filepath.Join(root, "outputs", stage)); e != nil {
+		t.Fatal("missing physical sibling", e)
+	}
+	for _, entry := range entries {
+		if entry.Name == stage {
+			t.Fatal("temporary file entered catalog")
+		}
+	}
+	if _, e = p.OpenContent(ctx, info, plugin.FileItemPath(14, "outputs/"+stage), plugin.ReadOptions{}); !errors.Is(e, errNFSPrivatePublicationResource) {
+		t.Fatal("temporary file read", e)
+	}
 	// Simulate durable owner storage before dispatch; the private recovery data
 	// stays separate from the public request/outputs.
-	journal := filepath.Join(root, "private", request.OperationID+".receipt")
+	journal := filepath.Join(t.TempDir(), "owner.receipt")
 	if e = os.WriteFile(journal, prepared.ProviderState, 0600); e != nil {
 		t.Fatal(e)
 	}
@@ -62,7 +79,7 @@ func TestIntegrationNFSPublicationCompleteFileAndPrivateNamespace(t *testing.T) 
 	if e = p.CleanupNewFile(ctx, info, prepared, out.State); e != nil {
 		t.Fatal(e)
 	}
-	if _, e = os.Stat(filepath.Join(root, "private", request.OperationID)); !errors.Is(e, os.ErrNotExist) {
+	if _, e = os.Stat(filepath.Join(root, "outputs", publicationName(request.OperationID))); !errors.Is(e, os.ErrNotExist) {
 		t.Fatal("private stage remains", e)
 	}
 	reader, e := p.OpenContent(ctx, info, request.Target, plugin.ReadOptions{})
@@ -77,18 +94,6 @@ func TestIntegrationNFSPublicationCompleteFileAndPrivateNamespace(t *testing.T) 
 		t.Fatal("wrong final bytes", e)
 	}
 	requireNFSReadSource(t, reader, request.Target)
-	entries, e := p.ListChildren(ctx, info, plugin.FileRootPath(14), plugin.ListOptions{})
-	if e != nil {
-		t.Fatal(e)
-	}
-	for _, entry := range entries {
-		if entry.Name == "private" {
-			t.Fatal("private stage entered catalog")
-		}
-	}
-	if _, e = p.OpenContent(ctx, info, plugin.FileItemPath(14, "private/"+request.OperationID+".receipt"), plugin.ReadOptions{}); !errors.Is(e, errNFSPrivatePublicationResource) {
-		t.Fatal("private receipt read", e)
-	}
 	// Ordinary exact-leaf deletion remains usable and is separate from cleanup.
 	if e = p.DeleteResource(ctx, info, request.Target); e != nil {
 		t.Fatal("ordinary delete", e)
@@ -98,6 +103,21 @@ func TestIntegrationNFSPublicationCompleteFileAndPrivateNamespace(t *testing.T) 
 	}
 	if e = os.Remove(journal); e != nil {
 		t.Fatal(e)
+	}
+}
+
+func TestIntegrationNFSPublicationInterruptedCopy(t *testing.T) {
+	info, root := nativePublicationFixture(t)
+	p := &NFSPlugin{}
+	req := publicationRequest("complete")
+	partial := io.MultiReader(strings.NewReader("part"), iotest.ErrReader(io.ErrUnexpectedEOF))
+	if _, err := p.PrepareNewFile(t.Context(), info, req, partial); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatal("interrupted copy did not report the source failure", err)
+	}
+	for _, name := range []string{"difference.gpkg", publicationName(req.OperationID)} {
+		if _, err := os.Lstat(filepath.Join(root, "outputs", name)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("interrupted copy left a file", name, err)
+		}
 	}
 }
 
@@ -131,29 +151,29 @@ func TestIntegrationNFSPublicationLostReplyRecovery(t *testing.T) {
 	protocol, closeProtocol := nativePublicationProtocol(t, info)
 	defer closeProtocol()
 	request := publicationRequest("response loss keeps original bytes")
-	prepared, e := prepareNFSFile(t.Context(), protocol, "private", request, strings.NewReader("response loss keeps original bytes"))
+	prepared, e := prepareNFSFile(t.Context(), protocol, request, strings.NewReader("response loss keeps original bytes"))
 	if e != nil {
 		t.Fatal(e)
 	}
 	fault := &lostNFSLinkReply{nfsPublicationProtocol: protocol}
-	out, e := publishNFSFile(t.Context(), fault, "private", prepared, plugin.NewFileNotPublished)
+	out, e := publishNFSFile(t.Context(), fault, prepared, plugin.NewFileNotPublished)
 	if e == nil || out.State != plugin.NewFileUnknown || fault.calls != 1 {
 		t.Fatal(out, e)
 	}
-	if e = cleanupNFSFile(t.Context(), fault, "private", prepared, plugin.NewFileUnknown); e == nil {
+	if e = cleanupNFSFile(t.Context(), fault, prepared, plugin.NewFileUnknown); e == nil {
 		t.Fatal("unknown stage removed")
 	}
-	if _, e = os.Stat(filepath.Join(root, "private", request.OperationID)); e != nil {
+	if _, e = os.Stat(filepath.Join(root, "outputs", publicationName(request.OperationID))); e != nil {
 		t.Fatal("recovery ownership lost", e)
 	}
 	// A new protocol transport recovers only the original operation.
 	recovered, closeRecovered := nativePublicationProtocol(t, info)
 	defer closeRecovered()
-	out, e = resolveNFSFile(context.Background(), recovered, "private", prepared)
+	out, e = resolveNFSFile(context.Background(), recovered, prepared)
 	if e != nil || out.Validate(prepared) != nil || out.State != plugin.NewFilePublished || fault.calls != 1 {
 		t.Fatal(out, e)
 	}
-	if e = cleanupNFSFile(t.Context(), recovered, "private", prepared, out.State); e != nil {
+	if e = cleanupNFSFile(t.Context(), recovered, prepared, out.State); e != nil {
 		t.Fatal(e)
 	}
 	if data, e := os.ReadFile(filepath.Join(root, "outputs", "difference.gpkg")); e != nil || string(data) != "response loss keeps original bytes" {
@@ -184,11 +204,11 @@ func TestIntegrationNFSPublicationConcurrentNoOverwrite(t *testing.T) {
 	defer closeA()
 	b, closeB := nativePublicationProtocol(t, info)
 	defer closeB()
-	rA, e := prepareNFSFile(t.Context(), a, "private", publicationRequest("first complete content"), strings.NewReader("first complete content"))
+	rA, e := prepareNFSFile(t.Context(), a, publicationRequest("first complete content"), strings.NewReader("first complete content"))
 	if e != nil {
 		t.Fatal(e)
 	}
-	rB, e := prepareNFSFile(t.Context(), b, "private", publicationRequest("second complete content"), strings.NewReader("second complete content"))
+	rB, e := prepareNFSFile(t.Context(), b, publicationRequest("second complete content"), strings.NewReader("second complete content"))
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -208,7 +228,7 @@ func TestIntegrationNFSPublicationConcurrentNoOverwrite(t *testing.T) {
 	}{{rA, a}, {rB, b}} {
 		go func(r plugin.PreparedNewFile, protocol nfsPublicationProtocol) {
 			wrapped := &racingNativeNFS{nfsPublicationProtocol: protocol, ready: &ready, lookups: &lookups}
-			out, e := publishNFSFile(t.Context(), wrapped, "private", r, plugin.NewFileNotPublished)
+			out, e := publishNFSFile(t.Context(), wrapped, r, plugin.NewFileNotPublished)
 			results <- result{r, protocol, out, e}
 		}(work.prepared, work.protocol)
 	}
@@ -222,7 +242,7 @@ func TestIntegrationNFSPublicationConcurrentNoOverwrite(t *testing.T) {
 		} else {
 			t.Fatal("not a definite competing result", r.out, r.err)
 		}
-		if e := cleanupNFSFile(t.Context(), r.protocol, "private", r.prepared, r.out.State); e != nil {
+		if e := cleanupNFSFile(t.Context(), r.protocol, r.prepared, r.out.State); e != nil {
 			t.Fatal(e)
 		}
 	}
@@ -260,23 +280,23 @@ func TestIntegrationNFSPublicationPreparationUnknownRetainsResidue(t *testing.T)
 	defer closeProtocol()
 	fault := &unavailableCreatedIdentity{nfsPublicationProtocol: protocol}
 	request := publicationRequest("not uploaded")
-	prepared, e := prepareNFSFile(t.Context(), fault, "private", request, strings.NewReader("not uploaded"))
+	prepared, e := prepareNFSFile(t.Context(), fault, request, strings.NewReader("not uploaded"))
 	var pending *plugin.NewFilePreparationError
 	if !errors.As(e, &pending) || !pending.CleanupPending || pending.OperationID != request.OperationID || len(prepared.ProviderState) == 0 {
 		t.Fatal("preparation uncertainty omitted", e)
 	}
-	if _, e = os.Stat(filepath.Join(root, "private", request.OperationID)); e != nil {
+	if _, e = os.Stat(filepath.Join(root, "outputs", publicationName(request.OperationID))); e != nil {
 		t.Fatal("actual private creation not retained", e)
 	}
 	if _, e = os.Stat(filepath.Join(root, "outputs", "difference.gpkg")); !errors.Is(e, os.ErrNotExist) {
 		t.Fatal("incomplete content exposed", e)
 	}
-	if e = cleanupNFSFile(t.Context(), fault, "private", prepared, plugin.NewFileNotPublished); e == nil {
+	if e = cleanupNFSFile(t.Context(), fault, prepared, plugin.NewFileNotPublished); e == nil {
 		t.Fatal("identity guessed from staged name")
 	}
 	// Test fixture teardown is the administrator of its whole disposable export;
 	// this does NOT turn the business operation into a confirmed cleanup result.
-	report := map[string]any{"operation_id": request.OperationID, "preparation": "unknown", "cleanup_pending": true, "original_handle_retained": len(fault.created) > 0, "private_residue_retained_until_fixture_destroy": true, "final_exposed": false}
+	report := map[string]any{"operation_id": request.OperationID, "preparation": "unknown", "cleanup_pending": true, "original_handle_retained": len(fault.created) > 0, "temporary_file_retained_until_fixture_destroy": true, "final_exposed": false}
 	if evidenceDir := os.Getenv("ADDP_NFS_PUBLICATION_ARTIFACT_DIR"); evidenceDir != "" {
 		raw, e := json.MarshalIndent(report, "", "  ")
 		if e != nil {
@@ -288,12 +308,9 @@ func TestIntegrationNFSPublicationPreparationUnknownRetainsResidue(t *testing.T)
 	}
 }
 
-// A sibling dotfile is an ordinary business file, not the private namespace.
-// Probe only the disposable export, below IAM, with synthetic bytes. Exercise
-// raw protocol operations without accepting a public directory in Prepare.
+// Ordinary dotfiles outside the reserved pattern are still visible.
 func TestIntegrationNFSPublicationSiblingVisibility(t *testing.T) {
 	info, root := nativePublicationFixture(t)
-	delete(info, publicationStagingKey)
 	protocol, closeProtocol := nativePublicationProtocol(t, info)
 	defer closeProtocol()
 	ctx := t.Context()
@@ -311,10 +328,6 @@ func TestIntegrationNFSPublicationSiblingVisibility(t *testing.T) {
 	staged := filepath.Join(dir, stage)
 	target := filepath.Join(dir, final)
 	p := &NFSPlugin{}
-	if _, err = p.PrepareNewFile(ctx, info, req, strings.NewReader(prefix+suffix)); err == nil {
-		t.Fatal("missing private staging accepted")
-	}
-
 	fh, err := protocol.CreateGuarded(parent, stage)
 	if err != nil {
 		t.Fatal(err)
