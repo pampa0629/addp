@@ -225,6 +225,47 @@ def run_agent(client, ontology_id, expected, binding):
             "persisted_completed": True, "raw_values_absent": True}
 
 
+def wait_source_protection_options(client, locator, deadline, report, checkpoint):
+    state = {"status": "pending", "observations": 0}
+    report["source_protection_options"] = state
+    while time.monotonic() < deadline:
+        response = client.request("POST", "/api/v1/service/query-protection-options", (200, 403),
+                                  {"config_type": "table", "target_locator": locator})
+        state["observations"] += 1
+        payload = response.payload
+        require(isinstance(payload, dict), "Service source protection options must be an object")
+        if response.status == 200:
+            require(payload.get("fields") == [], "fresh source must have empty protection options")
+            state.update(status="ready", field_count=0)
+            checkpoint()
+            return
+        require(payload.get("error_code") == "data_protection_required"
+                and isinstance(payload.get("error"), str), "Service source configuration was refused")
+        state.setdefault("first_refusal", {
+            "error_code": payload["error_code"],
+            "message_sha256": hashlib.sha256(payload["error"].encode()).hexdigest(),
+        })
+        checkpoint()
+        time.sleep(0.5)
+    raise API.SuiteError("Service source protection options did not become ready")
+
+
+def read_initial_fact(client, path, request, report, checkpoint):
+    response = client.request("POST", path, (200, 403), request)
+    if response.status == 403:
+        payload = response.payload
+        require(isinstance(payload, dict) and isinstance(payload.get("error_code"), str)
+                and re.fullmatch("[a-z0-9_]+", payload["error_code"])
+                and isinstance(payload.get("error"), str), "Service fact refusal has an invalid contract")
+        report["unprotected_fact_refusal"] = {
+            "http_status": 403, "error_code": payload["error_code"],
+            "message_sha256": hashlib.sha256(payload["error"].encode()).hexdigest(),
+        }
+        checkpoint()
+        raise API.SuiteError(f'POST {path} returned HTTP 403 ({payload["error_code"]})')
+    return response.payload
+
+
 def create_service(client, engine_id, source, name):
     fields = source["attributes"]["type_info"]["table"]["fields"]
     output = []
@@ -309,6 +350,9 @@ def run_suite(preparer, reader, authorizer, tenant_id, engine_id, run_id, report
                                         time.monotonic() + 180)
     source = SECURITY.find_item(preparer, engine_id, SOURCE, "table")
     locator = SECURITY.build_item_locator(engine_id, source)
+    report["stage"] = "source_protection_configuration"
+    checkpoint()
+    wait_source_protection_options(preparer, locator, time.monotonic() + 120, report, checkpoint)
     service = create_service(preparer, engine_id, source, "ontology-protected-" + suffix)
     policy_id = None
     model = ControlledModel(ontology_id)
@@ -321,7 +365,7 @@ def run_suite(preparer, reader, authorizer, tenant_id, engine_id, run_id, report
         path = "/api/query/" + service["service_name"] + "/query"
         request = {"parameters": {"record_id": OBJECT_ID}, "select": ["record_id", "status"],
                    "format": "json", "page": {"limit": 2}}
-        original = reader.request("POST", path, (200,), request).payload
+        original = read_initial_fact(reader, path, request, report, checkpoint)
         require(original["data"] == [{"record_id": OBJECT_ID, "status": OBJECT_ID}]
                 and original["page"]["has_more"] is False, "synthetic source is not unique and unprotected")
         version = original["service_version"]
@@ -401,6 +445,9 @@ def validate_report(report, run_id):
             and report.get("suite") == SUITE and report.get("run_id") == run_id
             and report.get("result") == "passed"
             and report.get("model_mode") == "controlled_openai_compatible"
+            and report.get("source_protection_options", {}).get("status") == "ready"
+            and report.get("source_protection_options", {}).get("field_count") == 0
+            and "unprotected_fact_refusal" not in report
             and report.get("typed_mask_observed") is True
             and report.get("unknown_fact_read_empty") is True
             and report.get("owned_resources_retired") is True,

@@ -56,6 +56,72 @@ def trace(outcome="unknown"):
     ]
 
 
+class SourceProtectionOptionsTests(unittest.TestCase):
+    def test_initial_fact_refusal_is_recorded_and_never_retried(self):
+        client = Mock()
+        refusal = {"error_code": "data_protection_required", "error": "safe localized reason"}
+        client.request.side_effect = [ONLINE.API.Response(403, refusal), ONLINE.API.Response(200, {"data": []})]
+        report, checkpoint = {}, Mock()
+        with self.assertRaisesRegex(ONLINE.API.SuiteError, "returned HTTP 403"):
+            ONLINE.read_initial_fact(client, "/api/query/fixed/query", {"parameters": {}}, report, checkpoint)
+        client.request.assert_called_once_with("POST", "/api/query/fixed/query", (200, 403), {"parameters": {}})
+        self.assertEqual(report["unprotected_fact_refusal"]["error_code"], "data_protection_required")
+        self.assertEqual(len(report["unprotected_fact_refusal"]["message_sha256"]), 64)
+        self.assertNotIn(refusal["error"], json.dumps(report))
+        checkpoint.assert_called_once()
+
+    def test_initial_fact_success_is_returned_after_one_request(self):
+        client = Mock()
+        data = {"data": [{"record_id": "synthetic", "status": "published"}], "page": {"has_more": False}}
+        client.request.return_value = ONLINE.API.Response(200, data)
+        report = {}
+        self.assertIs(ONLINE.read_initial_fact(client, "/api/query/fixed/query", {}, report, lambda: None), data)
+        self.assertEqual(client.request.call_count, 1)
+        self.assertNotIn("unprotected_fact_refusal", report)
+
+    def test_waits_on_configuration_only_and_records_safe_first_refusal(self):
+        client = Mock()
+        error = {"error_code": "data_protection_required", "error": "projection not ready"}
+        client.request.side_effect = [ONLINE.API.Response(403, error), ONLINE.API.Response(200, {"fields": []})]
+        report, snapshots = {}, []
+        with patch.object(ONLINE.time, "monotonic", return_value=0), patch.object(ONLINE.time, "sleep"):
+            ONLINE.wait_source_protection_options(client, "exact-locator", 1, report,
+                                                  lambda: snapshots.append(copy.deepcopy(report)))
+        expected = call("POST", "/api/v1/service/query-protection-options", (200, 403),
+                        {"config_type": "table", "target_locator": "exact-locator"})
+        self.assertEqual(client.request.call_args_list, [expected, expected])
+        self.assertEqual(snapshots[0]["source_protection_options"]["status"], "pending")
+        observed = report["source_protection_options"]
+        self.assertEqual(observed["status"], "ready")
+        self.assertEqual(observed["field_count"], 0)
+        self.assertEqual(observed["observations"], 2)
+        self.assertEqual(len(observed["first_refusal"]["message_sha256"]), 64)
+        self.assertNotIn(error["error"], json.dumps(report))
+
+    def test_unready_deadline_never_becomes_a_ready_report(self):
+        client = Mock()
+        client.request.return_value = ONLINE.API.Response(403, {"error_code": "data_protection_required", "error": "pending"})
+        report = {}
+        with patch.object(ONLINE.time, "monotonic", side_effect=[0, 2]), patch.object(ONLINE.time, "sleep"):
+            with self.assertRaisesRegex(ONLINE.API.SuiteError, "did not become ready"):
+                ONLINE.wait_source_protection_options(client, "exact-locator", 1, report, lambda: None)
+        self.assertEqual(report["source_protection_options"]["status"], "pending")
+        self.assertEqual(client.request.call_count, 1)
+
+    def test_permission_refusals_and_nonempty_or_missing_options_fail_without_polling(self):
+        for response in (ONLINE.API.Response(403, {"error_code": "permission_denied", "error": "denied"}),
+                         ONLINE.API.Response(200, {"fields": [{"component_key": "private"}]}),
+                         ONLINE.API.Response(200, {})):
+            with self.subTest(status=response.status, payload=response.payload):
+                client = Mock()
+                client.request.return_value = response
+                with patch.object(ONLINE.time, "monotonic", return_value=0), patch.object(ONLINE.time, "sleep") as sleep:
+                    with self.assertRaises(ONLINE.API.SuiteError):
+                        ONLINE.wait_source_protection_options(client, "exact-locator", 1, {}, lambda: None)
+                sleep.assert_not_called()
+                self.assertEqual(client.request.call_count, 1)
+
+
 class SourcePreparationTests(unittest.TestCase):
     def test_exact_grant_and_deep_refresh_precede_service_contract(self):
         preparer, reader, authorizer, configuration = (Mock() for _ in range(4))
@@ -70,15 +136,17 @@ class SourcePreparationTests(unittest.TestCase):
                 patch.object(ONLINE.SECURITY, "wait_for_scan") as scan, \
                 patch.object(ONLINE.SECURITY, "find_item", side_effect=[basic, deep]) as find, \
                 patch.object(ONLINE.SECURITY, "build_item_locator", return_value="exact-locator"), \
+                patch.object(ONLINE, "wait_source_protection_options") as options, \
                 patch.object(ONLINE, "create_service", side_effect=RuntimeError("stop at service contract")) as create:
             for name, action in (("participants", participants), ("grant", grant), ("scan", scan),
-                                 ("find", find), ("create", create)):
+                                 ("find", find), ("options", options), ("create", create)):
                 events.attach_mock(action, name)
             with self.assertRaisesRegex(RuntimeError, "stop at service contract"):
                 ONLINE.run_suite(preparer, reader, authorizer, 2, 3, "fixture", {}, lambda: None,
                                  configuration=configuration)
         self.assertEqual([event[0] for event in events.mock_calls],
-                         ["participants", "scan", "grant", "find", "scan", "find", "create"])
+                         ["participants", "scan", "grant", "find", "scan", "find", "options", "create"])
+        self.assertEqual(options.call_args.args[:2], (preparer, "exact-locator"))
         self.assertEqual(scan.call_args_list[0].args[:2], (authorizer, 3))
         self.assertEqual(scan.call_args_list[0].kwargs, {"scan_depth": "basic"})
         self.assertEqual(scan.call_args_list[1].args[:2], (preparer, 3))
@@ -102,6 +170,24 @@ class SourcePreparationTests(unittest.TestCase):
                 patch.object(ONLINE, "create_service") as create, \
                 patch.object(ONLINE, "model_server") as model:
             with self.assertRaisesRegex(ONLINE.API.SuiteError, "exact deep refresh failed"):
+                ONLINE.run_suite(preparer, reader, authorizer, 2, 3, "fixture", {}, lambda: None,
+                                 configuration=configuration)
+        create.assert_not_called()
+        model.assert_not_called()
+
+    def test_configuration_not_ready_stops_service_and_model_creation(self):
+        preparer, reader, authorizer, configuration = (Mock() for _ in range(4))
+        source = {"id": 17, "full_name": ONLINE.SOURCE, "item_type": "table"}
+        with patch.object(ONLINE.SECURITY.REGISTRATION, "source_grant_participants"), \
+                patch.object(ONLINE.SECURITY.REGISTRATION, "initialize_exact_record_read_grants"), \
+                patch.object(ONLINE.SECURITY, "wait_for_scan"), \
+                patch.object(ONLINE.SECURITY, "find_item", return_value=source), \
+                patch.object(ONLINE.SECURITY, "build_item_locator", return_value="exact-locator"), \
+                patch.object(ONLINE, "wait_source_protection_options",
+                             side_effect=ONLINE.API.SuiteError("configuration not ready")), \
+                patch.object(ONLINE, "create_service") as create, \
+                patch.object(ONLINE, "model_server") as model:
+            with self.assertRaisesRegex(ONLINE.API.SuiteError, "configuration not ready"):
                 ONLINE.run_suite(preparer, reader, authorizer, 2, 3, "fixture", {}, lambda: None,
                                  configuration=configuration)
         create.assert_not_called()
@@ -174,11 +260,16 @@ class AgentEvidenceTests(unittest.TestCase):
         report = {"schema_version": "addp.ontology-agent-protection/v1", "suite": ONLINE.SUITE,
                   "run_id": "test-run", "result": "passed", "model_mode": "controlled_openai_compatible",
                   "typed_mask_observed": True, "unknown_fact_read_empty": True,
+                  "source_protection_options": {"status": "ready", "field_count": 0},
                   "owned_resources_retired": True, "cases": cases,
                   "model_calls": ["ontology__rule__evaluate"] * 2,
                   "service_binding": {"service_id": 42, "service_name": "private-fixture", "service_version": "a" * 64}}
         ONLINE.validate_report(report, "test-run")
-        for defect in ("run_id", "typed_mask_observed", "unknown_fact_read_empty", "owned_resources_retired",
+        refused = copy.deepcopy(report)
+        refused["unprotected_fact_refusal"] = {"error_code": "data_protection_required"}
+        with self.assertRaises(ONLINE.API.SuiteError):
+            ONLINE.validate_report(refused, "test-run")
+        for defect in ("run_id", "typed_mask_observed", "unknown_fact_read_empty", "owned_resources_retired", "source_protection_options",
                        "session_id", "agent_run_id", "revision", "digest", "tools", "model_calls", "service_binding"):
             with self.subTest(defect=defect):
                 invalid = copy.deepcopy(report)
