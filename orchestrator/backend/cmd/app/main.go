@@ -87,7 +87,7 @@ func Run(parent context.Context) error {
 	log.Println("✅ TaskProvider 动态解析器已初始化")
 
 	// 设置路由（传递 taskProviderResolver、systemURL、redisClient 和 systemClient）
-	lifecycleController := modulelifecycle.NewBusiness("orchestrator", commonClient.ModuleRuntimeRoleBackend)
+	lifecycleController := newRuntimeLifecycle(runtimeContext)
 	router := api.SetupRouter(
 		orchRepo, executionService, taskProviderResolver,
 		cfg.SystemServiceURL, redisClient, systemServiceClient, taskAuthorizationClient, serviceTokenSource, lifecycleController,
@@ -109,22 +109,20 @@ func Run(parent context.Context) error {
 		lifecycleController.AttachRegistration(registration)
 		modulelifecycle.CancelRuntimeOnFatal(registration, stopRuntime)
 	}
-	scheduler.SetClaimGate(func() bool { return registration != nil && registration.IsRegistered() })
-	if err := scheduler.Start(runtimeContext); err != nil {
-		return fmt.Errorf("调度器启动失败: %w", err)
-	}
-	defer scheduler.Stop()
-	log.Println("✅ 调度器启动成功")
 	supervisor, err := service.NewExecutionSupervisor(executionService, executor, service.DefaultExecutionSupervisorConfig())
 	if err != nil {
 		return fmt.Errorf("执行监管器配置无效: %w", err)
 	}
+	canClaim := func() bool { return registration != nil && registration.IsRegistered() }
+	scheduler.SetClaimGate(canClaim)
+	if err := scheduler.Start(runtimeContext); err != nil {
+		return fmt.Errorf("调度器启动失败: %w", err)
+	}
+	log.Println("✅ 调度器启动成功")
 	supervisorDone := make(chan struct{})
 	go func() {
 		defer close(supervisorDone)
-		supervisor.Run(runtimeContext, func() bool { return registration != nil && registration.IsRegistered() })
-		// A failed renewal stops the runtime rather than leaving an unowned executor ready.
-		stopRuntime()
+		supervisor.Run(runtimeContext, stopRuntime, canClaim)
 	}()
 
 	// 启动服务器
@@ -144,11 +142,21 @@ func Run(parent context.Context) error {
 		_ = server.Close()
 	}
 	cancelShutdown()
-	scheduler.Stop()
+	scheduler.Wait()
 	<-supervisorDone
 	<-serverDone
 	if registration != nil {
 		<-registration.Done()
 	}
 	return nil
+}
+
+// Close admission immediately, including requests arriving before Server.Shutdown closes the listener.
+func newRuntimeLifecycle(runtimeContext context.Context) *modulelifecycle.Controller {
+	return modulelifecycle.NewBusiness("orchestrator", commonClient.ModuleRuntimeRoleBackend, func(context.Context) modulelifecycle.CheckResult {
+		if runtimeContext.Err() != nil {
+			return modulelifecycle.CheckResult{Name: "local_dependencies", Status: modulelifecycle.CheckNotReady, ErrorCode: "module_stopping"}
+		}
+		return modulelifecycle.CheckResult{Name: "local_dependencies", Status: modulelifecycle.CheckReady}
+	})
 }

@@ -38,11 +38,11 @@ bash scripts/dev/start.sh -system
 
 本地容器部署见[Local 快速启动](../scripts/local/README.md#快速启动)，服务器部署见[Prod 首次部署](../scripts/prod/README.md#首次部署)。从仓库根目录使用对应标准入口，并按指南准备匹配平台、Registry 和版本的镜像及部署配置。
 
-System 随根 `docker-compose.yml` 的 `addp-platform` 管理，平台仅发布 Nginx 统一入口；按启动输出中的公开访问地址进入 Console。容器内部端口、宿主机映射、公开 origin 与模块单独部署的区别见[端口规范](../docs/spec/addp端口分配.md#前端-docker-端口规则)。容器健康及 Nginx `/health` 就绪不替代 IAM 登录、授权与业务功能验收。
+System 随根 `docker-compose.yml` 的 `addp-platform` 管理，System 经 Nginx 平台入口访问；按启动输出中的公开访问地址进入 Console。容器内部端口、宿主机映射、公开 origin 与模块单独部署的区别见[端口规范](../docs/spec/addp端口分配.md#前端-docker-端口规则)。容器健康及 Nginx `/health` 就绪不替代 IAM 登录、授权与业务功能验收。
 
 ### IAM 首次初始化
 
-System 不创建默认全权管理员、默认租户或共享弱密码账号。首次平台系统管理员、安全管理员和审计管理员只能通过一次性离线 Bootstrap 建立；平台三员相互独立、角色互斥。
+System 不创建默认全权管理员、默认租户或共享弱密码账号。[首次离线 Bootstrap](docs/IAM数据模型与迁移规范.md#71-首批平台管理员-bootstrap) 锁定管理员模式。默认 `standard` 三员互斥，全新站点可选 `simple` 单管理员。
 
 租户内权限由 Tenant Membership、Role Assignment 和 owner 模块资源授权共同决定，不使用旧的三级 `user_type` 分支。
 

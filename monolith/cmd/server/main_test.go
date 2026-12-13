@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -97,5 +98,33 @@ func TestSystemFailurePreventsClientStartup(t *testing.T) {
 	})
 	if !errors.Is(err, sentinel) {
 		t.Fatalf("lost System failure: %v", err)
+	}
+}
+
+// A lease failure cancels the Orchestrator runtime locally. After cleanup its
+// Run returns nil, even though the process has not received a stop signal.
+func TestOrchestratorLocalStopDrainsClientsBeforeSystem(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	drained := make(chan struct{})
+	err := serve(ctx, func(ctx context.Context, listening func()) error {
+		listening()
+		<-ctx.Done()
+		select {
+		case <-drained:
+		default:
+			t.Error("System stopped before client cleanup")
+		}
+		return nil
+	}, map[string]func(context.Context) error{
+		"orchestrator": func(context.Context) error { return nil },
+		"gateway": func(ctx context.Context) error {
+			<-ctx.Done()
+			close(drained)
+			return nil
+		},
+	})
+	if ctx.Err() != nil || err == nil || !strings.Contains(err.Error(), "orchestrator: module stopped unexpectedly") {
+		t.Fatalf("local stop lost or misclassified: parent=%v err=%v", ctx.Err(), err)
 	}
 }

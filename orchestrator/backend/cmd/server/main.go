@@ -40,7 +40,11 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := app.Run(ctx); err != nil {
+	err := app.Run(ctx)
+	if ctx.Err() != nil {
+		log.Println("收到停止信号，Orchestrator 正在退出")
+	}
+	if err != nil {
 		log.Fatal(err)
 	}
 }

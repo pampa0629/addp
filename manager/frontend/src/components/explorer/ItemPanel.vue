@@ -174,8 +174,12 @@
             {{ t('manager.explorer.dynamicSchemaNotice') }}
           </div>
 
+          <IcebergTableStructure
+            v-if="itemAttributesMap.item?.format === 'iceberg' && itemAttributesMap.type_info?.table?.native?.table_uuid"
+            :table="itemAttributesMap.type_info.table"
+          />
           <el-empty
-            v-if="attributeSections.length === 0"
+            v-else-if="attributeSections.length === 0"
             :description="t('manager.explorer.noAdditionalAttributes')"
           />
 
@@ -363,7 +367,7 @@ import { getCatalogEntryBySourceIdentity } from '@/api/catalog'
 import { useAuthStore } from '@/store/auth'
 import { buildSecurityProtectionRoute } from '@/utils/securityNavigation'
 import { normalizeMetaItemMetadata } from '@/utils/itemMetadata'
-import { ProtectionAccessRequestDialog } from '@addp/common-frontend'
+import { IcebergTableStructure, ProtectionAccessRequestDialog } from '@addp/common-frontend'
 import { hasAccessGrantSynchronized, isAccessGrantSynchronized, isAccessGrantSynchronizing } from '@/utils/plaintextAccess'
 import { LineageViewer, createLineageApi, normalizeLineageGraph } from '@addp/common-frontend/graph'
 

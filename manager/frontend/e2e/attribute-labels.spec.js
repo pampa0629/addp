@@ -366,9 +366,11 @@ for (const locale of ['zh-cn', 'en']) {
   })
 }
 
-async function openAttributes(page, locale, attributes, respondMetadata = json) {
-  const locator = 'addp://engine/12/path/sample?type=file&item_id=1201'
-  const node = { id: locator, locator, label: 'sample', type: 'file', metadata: { item_id: 1201 } }
+async function openAttributes(page, locale, attributes, respondMetadata = json, tab = 'attributes') {
+  const iceberg = attributes.item?.format === 'iceberg'
+  const itemType = iceberg ? 'table' : 'file'
+  const locator = `addp://engine/12/path/${iceberg ? 'science/' : ''}sample?type=${itemType}&item_id=1201`
+  const node = { id: locator, locator, label: 'sample', type: itemType, metadata: { item_id: 1201 } }
   await page.addInitScript(lang => localStorage.setItem('addp-lang', lang), locale)
   await page.route('**/plugins/manifest.json', route => json(route, { scripts: [] }))
   await page.route('**/api/v1/**', route => {
@@ -376,12 +378,13 @@ async function openAttributes(page, locale, attributes, respondMetadata = json) 
     if (path.endsWith('/system/refresh')) return json(route, { access_token: 'attributes-e2e-token', expires_in: 3600 })
     if (path.endsWith('/system/users/me')) return json(route, { id: '1', display_name: 'attributes-e2e', local_account: { username: 'attributes-e2e' } })
     if (path.endsWith('/system/auth/context')) return json(route, managerAuthContext)
-    if (path.endsWith('/manager/engines')) return json(route, { data: [{ id: 12, name: 'Business NFS', engine_type: 'nfs', lifecycle_state: 'active', connection_status: 'online' }] })
+    if (path.endsWith('/manager/engines')) return json(route, { data: [{ id: 12, name: iceberg ? 'Polaris' : 'Business NFS', engine_type: iceberg ? 'iceberg_rest' : 'nfs', lifecycle_state: 'active', connection_status: 'online' }] })
     if (path.endsWith('/ancestors')) return json(route, { target_locator: locator, ancestors: [node] })
-    if (path.endsWith('/meta/items/1201')) return respondMetadata(route, { id: 1201, item_type: 'file', full_name: 'sample', attributes })
+    if (iceberg && path.endsWith('/manager/preview')) return route.fulfill({ status: 403, json: { error_code: 'permission_denied' } })
+    if (path.endsWith('/meta/items/1201')) return respondMetadata(route, { id: 1201, item_type: itemType, full_name: iceberg ? 'science.sample' : 'sample', attributes })
     return json(route, {})
   })
-  await page.goto(`/data-explorer?locator=${encodeURIComponent(locator)}&tab=attributes`)
+  await page.goto(`/data-explorer?locator=${encodeURIComponent(locator)}&tab=${tab}`)
 }
 
 function json(route, body) {
@@ -403,3 +406,73 @@ for (const locale of ['zh-cn', 'en']) {
     expect(attrs.type_info.table.fields[0].fields).toBeUndefined()
   })
 }
+
+for (const locale of ['zh-cn', 'en']) {
+  test(`shows Iceberg scan facts and stable field IDs in ${locale}`, async ({ page }) => {
+    const table = {
+      native: {
+        table_uuid: 'c49115b7-9523-410a-b92a-405b4910d4c9', snapshot_id: '8540610258537798545',
+        format_version: 2, schema_id: 1, spec_id: 0,
+        schema: { fields: [{ name: 'a.b', id: 14 }, { name: 'id', id: 7 }] },
+        partition_spec: { fields: [{ 'source-id': 14, transform: 'day' }] }
+      },
+      fields: [{ name: 'id', native_type: 'int', nullable: true }, { name: 'a.b', native_type: 'timestamp', nullable: false }]
+    }
+    await openAttributes(page, locale, { item: { format: 'iceberg', data_type: 'table', layout: 'single' }, type_info: { table } })
+    const panel = page.getByTestId('iceberg-structure')
+    await expect(panel.getByText(table.native.table_uuid)).toBeVisible()
+    await expect(panel.getByText(locale === 'en' ? 'Snapshot ID at scan time' : '扫描时快照 ID')).toBeVisible()
+    await expect(panel.getByText(table.native.snapshot_id, { exact: true })).toBeVisible()
+    await expect(panel.getByText('day(a.b)', { exact: true })).toBeVisible()
+    const row = panel.getByRole('row').filter({ hasText: 'timestamp' })
+    await expect(row).toContainText('14')
+    await expect(row).toContainText(locale === 'en' ? 'Yes' : '是')
+    await page.setViewportSize({ width: 780, height: 820 })
+    expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+  })
+}
+
+test('Iceberg basic scan does not claim there is no current snapshot', async ({ page }) => {
+  await openAttributes(page, 'en', {
+    item: { format: 'iceberg', data_type: 'table', layout: 'single' },
+    type_info: { table: { native: { table_uuid: 'c49115b7-9523-410a-b92a-405b4910d4c9' } } }
+  })
+  const panel = page.getByTestId('iceberg-structure')
+  await expect(panel.getByText(/Basic scans/)).toBeVisible()
+  await expect(panel.getByText('No snapshot yet')).toHaveCount(0)
+})
+
+test('Iceberg standard fields remain visible without native declarations', async ({ page }) => {
+  await openAttributes(page, 'en', {
+    item: { format: 'iceberg', data_type: 'table', layout: 'single' },
+    type_info: { table: {
+      native: { table_uuid: 'c49115b7-9523-410a-b92a-405b4910d4c9' },
+      fields: [{ name: 'station', native_type: 'string', nullable: false }]
+    } }
+  })
+  const panel = page.getByTestId('iceberg-structure')
+  await expect(panel.getByText('station', { exact: true })).toBeVisible()
+  await expect(panel.getByText('Field ID', { exact: true })).toHaveCount(0)
+  await expect(panel.getByText(/Run a deep scan again/)).toBeVisible()
+  await expect(panel.getByText('No snapshot yet')).toHaveCount(0)
+})
+
+test('Iceberg metadata remains visible after a denied preview and distinguishes an empty table', async ({ page }) => {
+  const preview = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/manager/preview')
+  await openAttributes(page, 'en', {
+    item: { format: 'iceberg', data_type: 'table', layout: 'single' },
+    type_info: { table: {
+      native: {
+        table_uuid: 'c49115b7-9523-410a-b92a-405b4910d4c9', format_version: 2, schema_id: 0, spec_id: 0,
+        schema: { fields: [{ id: 7, name: 'station' }] }, partition_spec: { fields: [] }
+      },
+      fields: [{ name: 'station', native_type: 'string', nullable: true }]
+    } }
+  }, json, 'preview')
+  expect((await preview).status()).toBe(403)
+  await page.getByRole('tab', { name: 'Attributes' }).click()
+  const panel = page.getByTestId('iceberg-structure')
+  await expect(panel.getByText('No snapshot yet')).toBeVisible()
+  await expect(panel.getByText('Unpartitioned')).toBeVisible()
+  await expect(panel.getByRole('row').filter({ hasText: 'station' })).toContainText('7')
+})
