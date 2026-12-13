@@ -166,6 +166,10 @@ Develop 向 NFS 输出 UDBX 时，仍在执行期向 Runtime 传入所选 NFS �
 
 ### 第四步: 本地 Docker Compose 模式
 
+独占 Linux 单体站点使用 `make package-monolith-site` 组装。整站包还需备齐与目标架构一致的 `inference-backend`、`agent-backend`、`copilot-backend` 和 `raster-mosaic-runtime` 镜像。前三项沿用平台的数据库准备和模块声明发布流程。栅格镶嵌由 Manager 使用，单体和站点内回切后的 Manager 都通过站点内网访问。四项均随站点启停，切换后端形态时不重建，不对宿主发布新端口。默认微服务部署不读取单体站点配置。
+
+站点仅提供隔离内网。安装后须分别检查服务就绪、Gateway 业务接口和 Manager 栅格渲染。AI 服务上线不代表已接入模型，模型部署和场景绑定仍按 Inference、Agent、Copilot 现有流程配置。独立计算引擎和 Business 不在此包内。
+
 本地和生产容器部署使用 `addp-infra`、`addp-platform`、`addp-runtimes` 三个 ADDP Compose project；业务数据引擎保留独立 `business` project。平台模块共用 `addp-platform` 生命周期，计算和 Notebook Runtime 由 `docker-compose.runtimes.yml` 独立启动，并与平台和 Infra 通过外部 `addp-network` 互访。SuperMap iServer 和 GeoServer 属于 `addp-runtimes` 的可选服务，分别显式启动和登记。本机通过各自回环端点接入 Service，平台启动不依赖这些容器。Docker Desktop 中看到的 project 分组不等于 System 模块或引擎注册表。
 
 启停前核对容器的 Compose project 与工作区归属；固定 `container_name` 不能由多个 project 同时占用。平台与 Runtime 的标准停止入口保留数据卷，不删除 `addp-infra` 或 `business` 的数据卷；Infra 卷删除边界见[部署与项目隔离](../../scripts/infra/docs/部署与项目隔离.md#数据持久化)。

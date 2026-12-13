@@ -16,7 +16,8 @@ import tempfile
 
 INFRA = ("postgres", "redis", "manager-search-redis", "minio", "meilisearch", "falkordb")
 INDEPENDENT = ("security-backend", "security-worker", "meta-worker", "quality-worker",
-               "transfer-bounded-worker", "transfer-continuous-worker")
+               "transfer-bounded-worker", "transfer-continuous-worker",
+               "inference-backend", "copilot-backend", "agent-backend", "raster-mosaic-runtime")
 LABEL = "com.addp.monolith.site"
 STATE = Path("state")
 STACK = STATE / "stack.json"
@@ -59,6 +60,17 @@ def templates(envfile, env, paths=("docker-compose.infra.yml", "docker-compose.y
     for path in paths:
         doc = output("docker", "compose", "--env-file", envfile, "-f", path, "config", "--format", "json", env=env)
         merged.update(json.loads(doc)["services"])
+    # Manager owns this runtime. It already has a release image but no platform
+    # Compose service. The installer pins its image ID like every other service.
+    merged["raster-mosaic-runtime"] = {
+        "image": f"{env.get('REGISTRY', 'localhost:5001')}/addp-raster-mosaic-runtime:{env.get('IMAGE_TAG', 'latest')}",
+        "environment": {"SYSTEM_URL": merged["manager-backend"]["environment"]["SYSTEM_URL"]},
+        "healthcheck": {
+            "test": ["CMD", "python", "-c",
+                     "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8291/health', timeout=3)"],
+            "interval": "10s", "timeout": "5s", "retries": 6,
+        },
+    }
     return merged
 
 
@@ -67,6 +79,15 @@ def members(service):
     require("system-backend" in names and "gateway" in names and len(names) == len(set(names))
             and not set(names).intersection(INDEPENDENT), "Invalid monolith module list")
     return names
+
+
+def site_members(services):
+    selected = (*INFRA, *INDEPENDENT, *members(services["monolith"]), "monolith")
+    required = {name.removesuffix("-frontend") + "-backend" for name in services if name.endswith("-frontend")}
+    required.update(name for name in services if name.endswith("-backend"))
+    missing = required.difference(selected)
+    require(not missing, f"Unpackaged site backends: {sorted(missing)}")
+    return selected
 
 
 def web_image(services, root, arch):
@@ -123,7 +144,7 @@ def package(env):
         services = templates(".env.example", {**env, **build}, ("docker-compose.infra.yml", "docker-compose.yml"))
         services.update(json.loads((root / "compose.json").read_text())["services"])
         images = {}
-        for name in (*INFRA, *INDEPENDENT, *members(services["monolith"]), "monolith"):
+        for name in site_members(services):
             ref = services[name]["image"]
             image, platform = output("docker", "image", "inspect", "--format",
                                      "{{.Id}} {{.Os}}/{{.Architecture}}", ref.split("@")[-1]).split()
@@ -161,6 +182,8 @@ def render(services, images, project, port):
             del stack["volumes"][app[name]["volumes"][index]["source"]]
             app[name]["volumes"][index] = mount
     app["monolith"]["networks"]["isolated"]["aliases"] = aliases
+    for name in ("monolith", "manager-backend"):
+        app[name]["environment"]["RASTER_MOSAIC_RUNTIME_URL"] = "http://raster-mosaic-runtime:8291"
     for name, target, published in (("nginx", 80, port), ("meilisearch", 7700, 0)):
         app[name]["networks"]["ingress"] = {}
         app[name]["ports"] = [{"target": target, "host_ip": "127.0.0.1", "published": str(published)}]

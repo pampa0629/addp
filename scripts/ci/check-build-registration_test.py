@@ -43,7 +43,7 @@ class MonolithSiteTest(unittest.TestCase):
         import sys
         from unittest.mock import patch
         site = self.site
-        aliases = ["gateway", "system-backend"]
+        aliases = ["gateway", "system-backend", "manager-backend"]
         names = (*site.INFRA, *site.INDEPENDENT, *aliases, "monolith", "nginx")
         services = {name: {"image": name, "volumes": [], "command": [],
                            "environment": {"POSTGRES_DB": "addp"}} for name in names}
@@ -55,6 +55,34 @@ class MonolithSiteTest(unittest.TestCase):
             self.assertNotIn("ports", app[name])
             self.assertNotIn("ingress", app[name]["networks"])
         self.assertIn("gateway", app["monolith"]["networks"]["isolated"]["aliases"])
+        for name in ("inference-backend", "agent-backend", "copilot-backend", "raster-mosaic-runtime"):
+            self.assertNotIn("ports", app[name])
+            self.assertEqual(set(app[name]["networks"]), {"isolated"})
+            self.assertEqual(app[name]["pull_policy"], "never")
+        for name in ("monolith", "manager-backend"):
+            self.assertEqual(app[name]["environment"]["RASTER_MOSAIC_RUNTIME_URL"],
+                             "http://raster-mosaic-runtime:8291")
+        self.assertNotIn("RASTER_MOSAIC_RUNTIME_URL", services["manager-backend"]["environment"])
+
+    def test_site_uses_manager_system_address_and_selected_raster_image(self):
+        from unittest.mock import patch
+        site = self.site
+        doc = {"services": {"manager-backend": {"environment": {"SYSTEM_URL": "http://site-system:8180"}}}}
+        with patch.object(site, "output", return_value=json.dumps(doc)):
+            services = site.templates(".env", {"REGISTRY": "local/test", "IMAGE_TAG": "arm64"}, ["compose"])
+        runtime = services["raster-mosaic-runtime"]
+        self.assertEqual(runtime["image"], "local/test/addp-raster-mosaic-runtime:arm64")
+        self.assertEqual(runtime["environment"], {"SYSTEM_URL": "http://site-system:8180"})
+        self.assertIn("http://127.0.0.1:8291/health", runtime["healthcheck"]["test"][-1])
+
+    def test_site_rejects_orphaned_frontends_and_embedded_module_dependencies(self):
+        site = self.site
+        services = {"monolith": {"networks": {"site": {"aliases": ["gateway", "system-backend"]}}},
+                    "system-frontend": {}, "agent-frontend": {}, "agent-backend": {}, "copilot-backend": {}}
+        self.assertIn("agent-backend", site.site_members(services))
+        for missing in ("reports-frontend", "helper-backend"):
+            with self.subTest(missing=missing), self.assertRaisesRegex(SystemExit, missing.split("-")[0]):
+                site.site_members({**services, missing: {}})
 
     def test_iam_uses_installed_mode_and_never_runs_without_a_terminal(self):
         import sys
