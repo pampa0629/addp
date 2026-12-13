@@ -820,6 +820,20 @@ FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock
  AND query ILIKE '%transfer_tasks%FOR UPDATE%' AND cardinality(pg_blocking_pids(pid))>0;""",
                                   pg=pg_task, mysql=mysql_task))
 
+    def renewals_during_write():
+        rows = json.loads(observe("""SELECT coalesce(jsonb_object_agg(task_id, jsonb_build_object(
+ 'heartbeat_ms',round(extract(epoch FROM heartbeat_at)*1000),
+ 'deadline_ms',round(extract(epoch FROM lease_until)*1000))), '{}'::jsonb)
+FROM transfer.runtime_leases
+WHERE ((task_id=:'pg'::bigint AND execution_id=:'pg_exec' AND fencing_token=:'pg_fence'::bigint)
+ OR (task_id=:'mysql'::bigint AND execution_id=:'mysql_exec' AND fencing_token=:'mysql_fence'::bigint))
+ AND heartbeat_at>to_timestamp(:'after_ms'::double precision/1000) AND lease_until>clock_timestamp();""",
+            pg=pg_task, mysql=mysql_task, after_ms=item['before']['at_ms'],
+            pg_exec=item['postgresql']['execution'], pg_fence=item['postgresql']['fencing'],
+            mysql_exec=item['mysql']['execution'], mysql_fence=item['mysql']['fencing']))
+        if len(rows) == 2 and all(rows[k]['deadline_ms'] > item['before']['leases'][k] for k in rows):
+            return rows
+
     def stopped(kind):
         raw = observe("""SELECT jsonb_build_object('code',e.error_details->>'code',
  'apply_failure',e.error_details->>'message' LIKE 'apply continuous partition %',
@@ -895,6 +909,11 @@ WHERE s.tenant_id=:'tenant'::bigint AND s.task_id=:'task'::bigint AND s.executio
                 else:
                     item['before'] = lock_snapshot()
                     if mode == 'disable':
+                        item['renewed_while_locked'] = until(renewals_during_write, timeout=15,
+                            timeout_message='original CDC claims did not renew during blocked target writes')
+                        require(all(physical_state('waiting', k) == ['1'] for k in tasks),
+                                'target transaction left lock wait before disable')
+                        checkpoint()
                         change_worker_credential('disable', item, checkpoint)
                     item['locks'] = []
 
