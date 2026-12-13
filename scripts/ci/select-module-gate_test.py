@@ -760,6 +760,33 @@ class SelectModuleGateTest(unittest.TestCase):
                                                self.base, event["ADDP_CI_HEAD"])
         self.assertIn(path, changed)
 
+    def test_runtime_retains_shared_inputs_and_ignores_only_other_commands(self):
+        self.base = self.commit(MODULE.MODULE_SELECTOR, SCRIPT.read_text())["ADDP_CI_HEAD"]
+        path = MODULE.CHANGE_SELECTOR
+        source = (self.repository / path).read_text()
+        changed = MODULE.load_changed_gate(self.repository)
+        output = self.repository / ".git" / "runtime"
+
+        def selected(event):
+            output.write_text("")
+            changed.select_runtime_jobs(self.repository, event | {"GITHUB_OUTPUT": str(output)})
+            return {line.split("=")[0] for line in output.read_text().splitlines() if line.endswith("=true")}
+
+        def edit(function):
+            marker = f"def {function}(repository: Path, environment: dict[str, str]) -> None:"
+            self.assertIn(marker, source)
+            return self.commit(path, source.replace(marker, marker + "\n    print('test')"))
+
+        for function in ("select_go_workspace", "select_platform_scope"):
+            event = edit(function)
+            for kind in ("pull_request", "push", "schedule"):
+                self.assertEqual(set(), selected(event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base,
+                                                         "ADDP_CI_SCHEDULE_BASE": self.base}))
+        self.assertEqual({"math_workflow"}, selected(self.commit("engines/math-workflow/api_server.py")))
+        self.assertEqual(9, len(selected(edit("select_runtime_jobs"))))
+        self.assertEqual(9, len(selected(self.commit(path, source.replace("if args.runtime_jobs:", "if not args.runtime_jobs:")))))
+        self.assertEqual(9, len(selected(self.commit(path, source + "\nshared = True\n"))))
+
     def test_release_ignores_only_platform_entrypoints(self) -> None:
         self.base = self.commit(MODULE.MODULE_SELECTOR, SCRIPT.read_text())["ADDP_CI_HEAD"]
         path = MODULE.CHANGE_SELECTOR

@@ -662,6 +662,20 @@ def frontend_workflow_unchanged(repository: Path, base: str, head: str) -> bool:
 
 def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | None:
     tree = ast.parse(source)
+    if consumer == "runtime":
+        # Keep the entire runtime command and shared helpers. Only mask bodies
+        # called exclusively by the two independent CLI branches.
+        main = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main"), None)
+        for flag, name in (("go_workspace", "select_go_workspace"), ("platform_ci", "select_platform_scope")):
+            dispatch = next((n for n in ast.walk(main) if isinstance(n, ast.If)
+                             and ast.unparse(n.test) == f"args.{flag}"), None) if main else None
+            refs = [n for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id == name]
+            if len(refs) != 1 or not dispatch or refs[0] not in ast.walk(dispatch):
+                return None
+            for node in tree.body:
+                if isinstance(node, ast.FunctionDef) and node.name == name:
+                    node.body = [ast.Pass()]
+        return tree
     if path == FRONTEND_REGISTRATION:
         # Registration and matrix generation always run. Evidence lookup and
         # its reporting do not change which frontend tests consume the diff.

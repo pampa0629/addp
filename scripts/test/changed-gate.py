@@ -468,6 +468,11 @@ def select_runtime_jobs(repository: Path, environment: dict[str, str]) -> None:
     files = changed_files_between(repository, base, environment["ADDP_CI_HEAD"]) if base else []
     platform = ".github/workflows/platform-ci.yml"
     unchanged = unchanged_platform_consumers(repository, base, environment["ADDP_CI_HEAD"], files)
+    if "scripts/test/changed-gate.py" in files:
+        selector = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
+        if selector["scoped_selector_unchanged"](repository, base, environment["ADDP_CI_HEAD"],
+                                                "scripts/test/changed-gate.py", consumer="runtime"):
+            files.remove("scripts/test/changed-gate.py")
     shared = ("Makefile", platform, ".github/actions/ci-gate-summary/*",
               "scripts/test/changed-gate.py", "scripts/test/module-gate.py")
     python_setup = (".github/actions/prepare-python-gate/*", "scripts/ci/check-python-ci-registration.py")
