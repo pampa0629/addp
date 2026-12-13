@@ -68,6 +68,8 @@ Elasticsearch／Spark 与 Catalog 搜索实库分别按脚本登记的实际输�
 
 HDFS／Spark 实库同样使用独立选路输出。按 HDFS 插件和 WebHDFS 初始化、CSV／JSON／Parquet 读取、Spark 分布式执行、PostgreSQL／MinIO 发布、相关生产入口与独占夹具选择。PR、有比较基线的主线推送和定时运行共享这组输入。发布标签、手工全量和首次无定时基线运行原完整门禁。
 
+TiDB 与 MongoDB 数据保护实库作业各自按登记输入选路。TiDB 验证插件、Model、Service、Meta、Transfer 及独占 Compose 和消费夹具。MongoDB 验证插件、Manager API 和 Transfer 导出保护。两者保留共享生产依赖，Go 测试文件只选各自实际编译的测试包。PR、主线推送和有基线的定时使用同一规则，发布标签、全量手工和无基线定时保留实跑。
+
 FTP 双架构、Iceberg REST、Neo4j 和 FalkorDB 各用独立输出，根据门禁实际读取的插件、协议、客户端、Go 依赖、服务与验收夹具申请 Runner。业务模块的其他路径由其原有业务门禁验证。PR、主线推送及有基线的定时使用同一组输入；发布标签、全量手工和首次无定时基线保留原作业。FTP 专项仍双架构执行并分别归档证据。
 
 Release/T2 按实际消费方处理模块内的专属输入。System Cleanup 的 PostgreSQL 作业用独立输出选择，读取原脚本登记的观察器和契约，保留 System 后端、迁移及 Common 共享输入的验证。仅改 Cleanup 登记的观察器不再触发整个 System 后端组。Manager 的 `manager/docs/` 下 Markdown 不触发 Manager 实库组；`business/trino/` 由 Trino 双架构验收覆盖，不触发整个 Business 组。其他门禁显式登记的输入、混合改动中的其余文件照常参与选择。本地 `test-changed`、前端和 Online 入口保持原规则。
@@ -96,7 +98,7 @@ PR 自动触发并选中前端登记时，登记按 PR 分组，前端矩阵按 
 
 `main` 单次合并推送时，在路径选中后、展开矩阵前，仅 Asset、Catalog、Graph、Meta、Service 的无浏览器前端测试与构建可沿用同仓 PR 的成功结果。核对最新一轮实际 Runner、准备与测试步骤、锁定安装、Node 主版本、Make 目标和成功摘要，并验证实际检出提交与主线合并提交的双亲及源码树一致，覆盖工作流、构建入口和依赖锁文件。摘要逐项列出来源作业。前端与 Spark 共用的 PR 作业日志下载只跟随 HTTPS 跳转，跨主机不转发令牌。下载失败只报告作业编号、阶段、状态码或错误类别，不输出令牌、签名地址和响应内容。缺证据的模块照常执行，浏览器、PR、定时和手工验证沿用原规则。
 
-Platform 工作流差异按上游选路、前端登记、矩阵作业及工作流公共设置比较。仅变更其他作业，或仅修改共享选择器中的独立 Runtime 入口时，前端继续按同一差异中的实际输入选路。Python 登记及通用选路测试由平台预检验证。前端选路、公共编排、前端准备或消费者输入变化仍扩大到适用矩阵。PR、主线推送及有基线的定时沿同一规则。
+Platform 工作流差异按消费者读取的上游输出、前端登记、矩阵作业及工作流公共设置比较。独立选择步骤的变化只影响消费其输出的作业。与 Go 共用步骤的 Connect 开关单独比较，保留 Connect 实库验证和读取工作流全文的 SuperMap 协议检查。共享准备、未知依赖和无法识别的命令按原范围验证。仅变更其他作业，或仅修改共享选择器中的独立 Runtime 入口时，前端继续按同一差异中的实际输入选路。Python 登记及通用选路测试由平台预检验证。前端选路、公共编排、前端准备或消费者输入变化仍扩大到适用矩阵。PR、主线推送及有基线的定时沿同一规则。
 
 共享资源树 `ResourceTreePicker.vue` 按组件、`ResourceTreeSelect` 与 `ExecutionParameterForm` 的直接和包装调用选择前端。基线和候选合树的消费者都参与，Console 保留真实 iframe 页面用例。发现其他共享层引用时使用共享前端范围。共享组件契约继续由 Platform 的 `make test-common-frontend` 验证；同一差异中的其他共享组件照常参与选路。组件说明单独修改时走文档检查。
 
@@ -134,7 +136,7 @@ GeoPython使用现有公开 `ubuntu-24.04` 四CPU Runner（[规格](https://docs
 
 ### 按作业输入选路
 
-- Platform 复用 Go 全仓与产品构建的选路作业，同时选择 System、Develop、Transfer 的 Go T1 和 Connect CDC 鉴权作业，随后并行运行选中的门禁。三个 Go 作业沿用各自的 Owner 和共享输入。Connect 实库门禁在 PR 中检查 Connect 构建上下文、凭据准备、System 与 Transfer 后台、Common 和门禁自身输入。工作流输入诊断与执行失败诊断的四个专用源码及测试文件仍由 Go 工作区和模块门禁验证。混合改动继续按其余输入选择 Connect。主线 push、定时和手工事件执行完整 Connect 验证。
+- Platform 复用 Go 全仓与产品构建的选路作业，同时选择 System、Develop、Transfer 的 Go T1 和 Connect CDC 鉴权作业，随后并行运行选中的门禁。三个 Go 作业沿用各自的 Owner 和共享输入。Connect 实库门禁在 PR 和主线 push 中按相同路径检查 Connect 构建上下文、凭据准备、System 与 Transfer 后台、Common 和门禁自身输入。工作流输入诊断与执行失败诊断的四个专用源码及测试文件仍由 Go 工作区和模块门禁验证。混合改动继续按其余输入选择 Connect。主线 push 比较推送前后两端的完整差异，不只检查最后一次提交。推送前提交缺失、全零或不属于当前提交的祖先时保留完整 Connect 验证，差异解析失败须显式报错。定时和手工事件仍执行完整 Connect 验证。
 - Execution online、生产者登记、Common Python、Agent 和 Copilot 在同一 Platform 选路作业内按各自输入选择。Copilot 的 PostgreSQL service 随其作业选择。Runtime 作业分别使用共享选择步骤的独立输出。Spark 确定性测试读取 Spark Runtime 和 Common Python，SuperMap 协议测试读取自身 C++ 源码和无 SDK 的 SGM 准入测试输入。其他引擎的改动各走自身门禁。有基线的定时与 PR、推送共用输入规则，无基线和手工全量保留全部 Runtime。选择器失败或缺少合法布尔值时，上游作业失败。纯说明文档仍走文档 T0。
 
 - Release/T2 的后台选择排除前端专属路径。实际跨界消费沿 gate 的 `ADDP_T2_INPUT_FILES` 回接：System IAM 编译并验证 Workbench／Portal 浏览器登录和授权，Monitor Trace 使用 Console 取证夹具。RustFS 按原生 Provider、持久化、Notebook 和各后端消费入口验证。共享引擎审批初始化的行为由共享前端单测及授权浏览器门禁验证。混合变更对各路径分别判断，保留实际影响。

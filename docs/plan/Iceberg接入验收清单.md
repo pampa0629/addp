@@ -18,6 +18,8 @@
 | Catalog 能扫描但无法签发表级凭据 | 允许注册、采集元数据。产品内容读取要求仅限该表的短时只读凭据 | 隔离 Polaris、MinIO 已验证本表读取、跨表 403、本表写入 403；Spark 和 DuckDB 已使用表级凭据读取。Manager 预览和 Develop 单表查询已接入 System 委托，完整部署已验证普通用户在两个页面的实际读取，见下方回执 |
 | System 平台数据库使用 MySQL | 通过标准部署入口升级授权触发器，保留原有授权记录 | 独占 MySQL 已覆盖第 4、5、6 版触发器升级、重放、含中文和斜线的路径写入及同名重建后的读判定 |
 | 选择其他计算引擎 | 按运行时、原生连接器和凭据能力逐一验收 | 当前原生读取覆盖 Spark 3.5.0、DuckDB 1.4.5 和 Iceberg v2，其他计算引擎尚无本轮读取证据 |
+| Iceberg 正常追加 | 已开始的预览读取原快照，新预览和新查询读取最新快照。表 UUID、DataItem 和原 Grant 保持不变 | MinIO 实测原游标 41 行，重新预览和两套引擎各 61 行，见[追加与仅元数据授权](#iceberg-追加与仅元数据授权) |
+| 仅保留 Iceberg 元数据授权 | 目录与结构可见，Manager 和 Develop 拒绝内容读取 | 同轮实测原游标和新预览均为 403，两种新查询均因权限不足失败，未请求临时存储凭据 |
 | 撤销用户 Grant | 后续分页和新执行重新核验用户授权。存储临时凭据只在授权的服务端执行中使用 | System PostgreSQL 已用真实用户会话覆盖 Manager、Develop→DuckDB 和 Develop→Spark，各自验证授权前拒绝、授权后允许、同名重建拒绝和撤销后拒绝。Manager 回归覆盖每页重新核验，Develop 回归覆盖交付前撤权时丢弃结果；完整部署已验证撤权后原游标和两次新查询均被拒绝 |
 | Develop 希望做筛选、投影或跨表 JOIN | 当前执行已选单表的全列查询，可以指定 LIMIT。超出范围的语句在准备阶段拒绝。每个引擎使用自身的标识符引用方式 | 分段名、SQL 完整匹配及跨页快照固定由 Develop 回归覆盖 |
 | DuckDB 只配置一个执行线程 | DuckDB 1.4.5 在同时存在位置删除和等值删除的实测快照中遗漏有效行。该配置下关闭 Iceberg 内容读取，管理员可配置至少两个线程 | 同表对照中，一个线程返回零行，两个和四个线程均正确返回一行 |
@@ -74,6 +76,24 @@
 
 当时的 `make test-business-config` 覆盖开关、凭据、MinIO 就绪与 Catalog 启动失败。现行部署已取消该开关，按 [Business 容器重启策略](../../business/README.md#容器重启策略)管理。
 
+### Iceberg 字段演进与 Security 保护审查
+
+**2026-12-12，主线 `9e4b00515`，本地 T1。** 字段身份变化后的保护连续性尚未通过验收。DuckDB 和 Spark 按字段 ID 读取数据的既有实测，不能替代对字段保护和临时原值授权的核验。
+
+[Iceberg 插件](../../common/engine/plugins/icebergrest/facts.go)在 `native.schema` 中保留原生字段 ID。[Meta 提供给 Security 的事实](../../meta/backend/internal/service/metadata_query_items.go)使用标准字段。[公共校验](../../common/dataprotection/table_schema.go)按路径、标准类型、元素类型和可空性计算整表快照与组件指纹，排除顺序和原生 ID。[Manager](../../manager/backend/internal/api/explorer_handler.go)先核 Meta 字段，再由[预览入口](../../manager/backend/internal/preview/preview_provider_database.go)核当前页字段，交付前应用[输出保护](../../manager/backend/internal/api/preview_protection.go)。
+
+对同一表 UUID 和 DataItem，固定有效的预览保护投影，分别核对普通主体和拥有未过期临时原值授权的主体。每个结构都验证了更新后的 Meta 字段校验，以及 Meta 仍保留旧结构时的页面字段复核与输出。
+
+| 场景 | 本地组件结果 |
+| --- | --- |
+| 原始结构、仅重排 | 整表快照与组件指纹保持一致。普通主体看到掩码，原值获准主体看到预期原值。 |
+| 单列改名、删除受保护列 | 更新后的 Meta 结构未通过旧投影校验。保留旧 Meta 时，两个主体均在页面字段复核时被拒绝。 |
+| 删除后同名重建、原生字段与路径的对应关系变化 | 发现原生身份发生变化但标准结构仍匹配的情况。旧掩码或临时原值授权可能作用于不同字段，须复核。 |
+
+**证据范围。** 临时 Go 测试通过 `-overlay` 挂入 `make test-module MODULE=manager GO_ONLY=1`，共 6 组结构、每组 2 个主体。测试使用实际插件、表结构序列化、Manager 投影校验、预览和输出保护代码。REST Catalog、页面数据、源读取许可和已安装投影为隔离夹具。未连接现场数据，未走完整授权审批、Polaris 实库或 Hosted 浏览器。Develop 的 Iceberg 查询走[联邦执行准备](../../develop/backend/internal/service/federated_query_service.go)，[本地保护门禁](../../develop/backend/internal/protection/gate.go)对命中已纳管来源的查询直接拒绝，不能把 Manager 结果外推到 Develop。
+
+**待确认。** 建议在保护判定中核对 Iceberg 表 UUID、原生字段 ID 与路径的对应关系。无法证明一致时拒绝交付并要求复核，禁止将原值授权自动沿用到新字段。该建议涉及 Meta、Security 与消费端的共享契约。本轮未修改保护判定、既有投影或授权。
+
 ### AWS S3 准入核查
 
 2026-12-11 核对仓库主线 `2ade36ea4` 和当前可用环境。本机未发现 AWS 凭据配置，可见的 GitHub 仓库及 Environment 配置未发现这次 AWS S3 联验的角色或 warehouse 登记。现有 Iceberg Hosted 入口只提供 MinIO 和 RustFS 两套夹具。AWS S3 的凭据签发、Meta 扫描、System 授权和 Manager 预览撤权均待实测。
@@ -117,6 +137,22 @@
 | Develop 选择 Spark | 返回相同的 41 个站点值，执行 `b984036c-7b1d-45ba-9e9f-17208a454898`，独占集群应用 `app-20261203041424-0000` 已完成 | 新执行 `42aa8741-3314-4594-8d0c-9036a228ca69` 因 `permission_denied` 失败，无结果行 |
 
 Develop 两次撤权后的结果接口均返回 HTTP 200，响应中的执行状态为 `failed`，诊断阶段为 `authorization`。浏览器末次核对仍为原用户和原租户。Hosted 汇总为 `result=passed`、`cleanup=passed`、`infra_cleanup=zero_residuals`。同一夹具版本的[独占协议与双引擎门禁](https://github.com/pampa0629/addp/actions/runs/47020141089/job/143967198787)也已通过。
+
+#### Iceberg 追加与仅元数据授权
+
+2026-12-13（北京时间），[MinIO Hosted](https://github.com/pampa0629/addp/actions/runs/48991814643/job/150687906568) 在 `7bd95e81a` 上通过。Meta 深扫 `a1fb468e-3d04-428b-998f-24c2eb1cf66f` 将 `science.observations` 登记为 DataItem `4`，表 UUID 为 `0c35cb5a-41c3-426d-b70a-ad7ae7e23e4f`。System 在同一数据项上向同一普通用户分别签发 `metadata_read` 和 `read`。普通用户通过 Console 和 Gateway 读表，写入由隔离的 Spark 夹具完成。
+
+首屏取得游标后，夹具从 41 行追加至 61 行。Polaris 确认新快照的父快照仍存在。没有重新扫描或发放新的读权，DataItem ID、指纹、扫描时间和表 UUID 均保持不变。各次读取核对全部站点值。
+
+| 读取入口 | 原快照 `3153749585866652595` | 追加后的快照 `4161323951782999224` |
+| --- | --- | --- |
+| Manager | 追加前首屏 20 行，追加后沿原游标读到 20、1 行，共 41 行 | 新预览依次读到 20、20、20、1 行，共 61 行 |
+| Develop DuckDB | 初次查询 41 行 | 新执行 `b7c7b87c-8b71-41dc-80ea-7598e7c78e9f` 返回 61 行 |
+| Develop Spark | `app-20261212163644-0000` 返回 41 行 | `app-20261212163716-0001` 返回 61 行 |
+
+仅撤销 `read` 请求 `4a483056-8e02-4c2c-aa93-fa1c436051e7`，核实 `metadata_read` 请求 `fc75bc4e-bcd2-4e63-ac49-08040d88f54c` 仍有效。原用户会话通过资源树和 Meta 详情接口继续看到该表及 `station` 字段。System 读权核验、Manager 原游标翻页及重新预览均返回 403。Develop DuckDB 和 Spark 的结果接口均返回 HTTP 200，执行状态为 `failed`，授权阶段报 `permission_denied`，无结果行。该阶段 Catalog 代理观察到的本表临时凭据请求为 0。
+
+[官方回执](https://github.com/pampa0629/addp/actions/runs/48991814643/artifacts/16626263808) 的 SHA-256 和 ZIP 完整性已核对，`result=passed`、`cleanup=passed`、`infra_cleanup=zero_residuals`。本轮验证 Manager 追加期间的旧游标和 Develop 追加前后的独立执行。未在运行中的 Develop 查询中途追加，也未用该提交验收后续新增的结构展示组件。
 
 #### RustFS 完整部署读取与撤权
 
@@ -163,6 +199,25 @@ Meta 先登记 Iceberg 表，System 对该 UUID 对应的 DataItem 签发精确 
 - **同名表更换 UUID。** Meta 重扫 `3ba672f3-4440-4254-9153-ac7bc105598d`，将原表名下的 UUID 从 `80470c91-8a40-4c9a-a75a-6f22dede7196` 更新为 `c5138a5a-46c1-4acc-b665-aeab795c2b82`。旧 Grant `2a3e9f0f-8b7f-4c39-885f-71ce204d8a54` 仍有效时，System 当前读权和 Manager 预览均返回 HTTP 403，Develop 的新执行 `fc2dccfe-2945-4146-aff9-f341617501ed` 因 `permission_denied` 失败，无结果行。管理员显式撤销旧 Grant 后，System 继续返回 HTTP 403。新 Grant `def02c2e-7dd5-48c9-b477-68b928756a15` 签发后，Manager 和 Develop 各读到新表唯一的 `new-table-only` 对照行。
 
 同轮 RustFS 注册与改绑冲突断言通过。DuckDB 和 Spark 在撤权前各读回 41 行，撤权后两者的新查询以及 Manager 原游标请求均被拒绝。快照过期与同名表重建使用 DuckDB。浏览器用例 1 项通过，退出回执为 `result=passed`、`cleanup=passed`、`infra_cleanup=zero_residuals`。官方 ZIP 的 SHA-256 和 CRC 已核对。[浏览器及清理回执](https://github.com/pampa0629/addp/actions/runs/48702865084/artifacts/16485392255)
+
+#### Delta Lake 与 Hudi 误识别调查（本机，待处理）
+
+**适用限制**　ADDP 当前支持普通 Parquet 数据集和通过 REST Catalog 接入的 Iceberg v2 表。Delta Lake 和 Hudi 目录的 Parquet 文件可能包含已被替换的旧版本。请将此类表与普通文件扫描范围分开，勿将其物理目录或分片作为当前表授权和消费。
+
+2026-12-12 在 `9e4b00515` 分别用 `deltalake 1.7.0` 和 Spark 3.5.0 + Hudi 1.0.2（Copy-on-Write）写入 ID 1、2、3，其中 1 和 2 在同一天、3 在另一天。按 `dt` 做 Hive 风格分区，另建平铺 Delta 表。各表提交删除 ID 2，保留历史文件。用各自原生读取器复读，三张表当前记录均为 `[1, 3]`。参见 [Delta Lake 删除语义](https://delta.io/blog/2022-12-07-delete-rows-from-delta-lake-table/) 和 [Hudi 表类型](https://hudi.apache.org/docs/1.0.2/table_types/)。
+
+初测使用模拟对象清单。下表记录隔离 MinIO 复测结果。上传完整表目录（排除本地 Hadoop 的 `.crc` 文件），用临时 Go 测试调用 Meta 的 `ObjectStorageCatalogRuntime.ScanPaths` 整桶基础扫描，元数据写入内存 SQLite。将实际登记属性交给 Manager 的整表和单文件预览 Provider，核对 Common 读取结果，按 ID 排序。未经过 System 授权、Gateway 或浏览器，不能据此认定用户越权。
+
+| 样本 | Meta 登记的 Parquet 数据项 | 预览读取结果 |
+| --- | --- | --- |
+| Delta 分区表 | 1 个 `whole` | `[1, 1, 2, 3]` |
+| Delta 平铺表 | 1 个 `whole` | `[1, 1, 2, 3, 3]` |
+| Hudi 分区表 | 3 个 `single` | 各文件分别读出 `[1, 2]`、`[1]`、`[3]` |
+| 普通分区 Parquet 对照，只含当前数据 | 1 个 `whole` | `[1, 3]` |
+
+逐个表根深扫时，平铺 Delta 表仍被当作普通整表。分区 Delta 表描述失败（`content not found`），Hudi 有两个空的提交请求文件读取范围出错。这两次扫描均返回失败，但库中各留有 3 个单文件 Parquet 数据项。单扫包含旧文件的 Delta 分区时，基础和深度扫描都登记了两个单文件。普通 Parquet 对照在两种扫描深度下都只登记一项。
+
+**原因及建议**　Meta 按分区和文件名组合候选。Common 初次识别会检查 `IncompleteSubtree`，Meta 的 `resolveTableFileDataItem` 再次识别时未传递该约束。普通 Parquet 读取器不解释 Delta 事务日志或 Hudi 时间线。仅过滤日志文件无法区分有效分片。建议在判定普通 Parquet 前核实表根归属，整桶、局部扫描和刷新采用一致规则。对已登记、已授权的冲突项先报告管理员处理。识别规则与存量授权的处置方式待确认，本轮未更改运行行为。
 
 #### Parquet 扫描联验
 

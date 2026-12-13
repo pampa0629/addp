@@ -424,18 +424,89 @@ def workflow_snapshots(repository: Path, base: str, head: str, path: str) -> lis
     return json.loads(decoded)
 
 
+def connect_switch_inputs(command: str) -> tuple[str, str] | None:
+    # The owner selector writes frontend_scope and Go outputs before the
+    # Connect-only flag. Keep the prefix and the complete path selector.
+    if not command.startswith("[4,"):
+        return None
+    _, body = json.loads(command)
+    before, call, paths = body.partition('ADDP_CI_OUTPUT_KEY=connect ADDP_CI_FORCE=')
+    prefix, marker, flags = before.rpartition(")'\n")
+    flag, _, paths = paths.partition("\n")
+    if not marker or not call or not paths.lstrip().startswith('bash scripts/ci/select-gate-by-paths.sh "Connect CDC authorization"'):
+        return None
+    for line in flags.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or line in {"connect_force=true", "connect_force=false", "fi"}:
+            continue
+        if line == 'git merge-base --is-ancestor "$ADDP_CI_BEFORE" "$ADDP_CI_HEAD"; then':
+            continue
+        if not re.fullmatch(r'(?:el)?if \[\[ [ "$A-Z_a-z0-9!=&-]+ \]\](?:; then| &&)', line):
+            return None
+    if not re.fullmatch(r'''"(?:\$connect_force|\$\{\{ [\w. !=&'|-]+ \}\})" \\''', flag):
+        return None
+    return prefix, paths
+
+
+def changed_platform_outputs(old: dict, new: dict) -> set[str] | None:
+    """Return isolated output changes, or None for a shared or unknown change."""
+    if not old or not new or old.get("needs"):
+        return None
+    previous, current = dict(old), dict(new)
+    steps, updates = previous.pop("steps", []), current.pop("steps", [])
+    outputs, revised = previous.pop("outputs", {}), current.pop("outputs", {})
+    if previous != current or len(steps) != len(updates) or outputs.keys() != revised.keys():
+        return None
+    changed = {key for key in outputs if outputs[key] != revised[key]}
+    for left, right in zip(steps, updates):
+        if left == right:
+            continue
+        producer = left.get("id")
+        if producer != right.get("id"):
+            return None
+        if producer == "selection" and (left | {"run": right.get("run")}) == right:
+            original = connect_switch_inputs(left.get("run", ""))
+            if (original and original == connect_switch_inputs(right["run"])
+                    and outputs.get("connect") == "${{ steps.selection.outputs.connect }}"
+                    and "steps.selection.outputs.connect" not in json.dumps(steps + updates)):
+                changed.add("connect")
+                continue
+        if producer not in {"runtimes", "go_workspace", "execution_online", "common_python", "agent", "copilot"}:
+            return None
+        # Only plain selector invocations are isolated. Shell blocks, shared
+        # environment writes or forwarding an output to another step are not.
+        if (left.get("run") != right.get("run") or not left.get("run", "").startswith("python3 scripts/")
+                or (left.keys() | right.keys()) - {"id", "name", "run", "env"}
+                or f"steps.{producer}." in json.dumps(steps + updates)):
+            return None
+        changed.update(key for key, value in outputs.items() if f"steps.{producer}." in value)
+    return changed
+
+
 def unchanged_platform_jobs(repository: Path, base: str, head: str) -> set[str]:
-    """Compare direct consumers, keeping the entire shared selection job in scope."""
     before, after = workflow_snapshots(repository, base, head, PLATFORM_WORKFLOW)
     if not before or not after:
         return set()
     old = before.pop("jobs", {})
     new = after.pop("jobs", {})
     scope = "platform-build-scope"
-    if before != after or not old.get(scope) or old[scope] != new.get(scope) or old[scope].get("needs"):
+    changed = changed_platform_outputs(old.get(scope, {}), new.get(scope, {}))
+    if before != after or changed is None:
         return set()
-    return {name for name, job in old.items()
-            if job.get("needs") == scope and job == new.get(name)}
+    unchanged = set()
+    for name, job in old.items():
+        if job.get("needs") != scope or job != new.get(name):
+            continue
+        body = json.dumps({key: value for key, value in job.items() if key != "needs"})
+        ref = r"\bneeds\.platform-build-scope\.outputs\.(\w+)\b"
+        if changed and (re.search(r"\bneeds\b", re.sub(ref, "", body)) or changed.intersection(re.findall(ref, body))):
+            continue
+        unchanged.add(name)
+    if old.get("frontend-deterministic") != new.get("frontend-deterministic") or (
+        old.get("frontend-deterministic", {}).get("needs") != "frontend-ci-registration"
+    ):
+        unchanged.discard("frontend-ci-registration")
+    return unchanged
 
 
 def release_job_unchanged(repository: Path, base: str, head: str, gate: str, *, execution_inputs: bool = False) -> bool:
@@ -457,18 +528,7 @@ def release_job_unchanged(repository: Path, base: str, head: str, gate: str, *, 
 
 @lru_cache(maxsize=16)
 def frontend_workflow_unchanged(repository: Path, base: str, head: str) -> bool:
-    scopes = []
-    for workflow in workflow_snapshots(repository, base, head, PLATFORM_WORKFLOW):
-        jobs = workflow.get("jobs", {}) if workflow else {}
-        registration = jobs.get("frontend-ci-registration")
-        matrix = jobs.get("frontend-deterministic", {})
-        scope = jobs.get("platform-build-scope")
-        if (not scope or not registration or registration.get("needs") != "platform-build-scope"
-                or matrix.get("needs") != "frontend-ci-registration"):
-            return False
-        scopes.append({**workflow, "jobs": {"platform-build-scope": scope, "frontend-ci-registration": registration,
-                                           "frontend-deterministic": matrix}})
-    return scopes[0] == scopes[1]
+    return "frontend-ci-registration" in unchanged_platform_jobs(repository, base, head)
 
 
 def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | None:
@@ -526,6 +586,7 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
         # callers and the paths they may filter remain part of the comparison.
         excluded = {"OWNER_GO_FIXTURES", "SYSTEM_IAM_CATALOGS", "system_iam_vocabulary_changed",
                     "select_owner_go_runners", "unchanged_platform_jobs", "frontend_and_evidence_paths",
+                    "frontend_workflow_unchanged", "changed_platform_outputs", "connect_switch_inputs",
                     "scoped_selector_tree", "scoped_selector_unchanged"}
         commands = {"owner_go_runners": "select_owner_go_runners"}
     entries = {ast.dump(ast.parse(
@@ -944,11 +1005,21 @@ def selection_range(changed_gate, repository: Path, environment: dict[str, str])
 
 
 # go test compiles tests in the named packages, not in their dependencies.
-RUSTFS_TEST_PACKAGES = {
-    "common/infra/objectstore/s3", "common/infra/objectstore/bootstrap", "common/exportartifact",
-    "common/engine/plugins/rustfs", "standard/backend/internal/service", "system/backend/internal/service",
-    "meta/backend/internal/service", "manager/backend/internal/preview", "manager/backend/internal/api",
-    "transfer/backend/internal/planner",
+EXECUTION_TEST_PACKAGES = {
+    "common-rustfs": {
+        "common/infra/objectstore/s3", "common/infra/objectstore/bootstrap", "common/exportartifact",
+        "common/engine/plugins/rustfs", "standard/backend/internal/service", "system/backend/internal/service",
+        "meta/backend/internal/service", "manager/backend/internal/preview", "manager/backend/internal/api",
+        "transfer/backend/internal/planner",
+    },
+    "common-tidb": {
+        "common/engine/plugins/tidb", "model/backend/internal/service", "service/backend/internal/service",
+        "meta/backend/internal/scanadapter", "transfer/backend/internal/executor",
+    },
+    "manager-mongodb-security": {
+        "common/engine/plugins/mongodb", "manager/backend/internal/api",
+        "transfer/backend/internal/protection", "transfer/backend/internal/service",
+    },
 }
 MYSQL_TEST_PACKAGES = {
     "platform-execution": {
@@ -1099,8 +1170,8 @@ def select_module(
         files = [path for path in files if not only_adds_unrelated_engine_messages(
             repository, diff_base, head, path, runtime_engine_messages or (),
         )]
-    if t2_execution_inputs and t2_gate == "common-rustfs":
-        files = [path for path in files if suite_input(path, RUSTFS_TEST_PACKAGES)]
+    if t2_execution_inputs and t2_gate in EXECUTION_TEST_PACKAGES:
+        files = [path for path in files if suite_input(path, EXECUTION_TEST_PACKAGES[t2_gate])]
     if any(changed_gate.MODULE_GATE.gate_input_covers(inputs, path) for path in files):
         return True, f"{t2_gate}: matched its registered inputs"
     if t2_gate:
