@@ -84,10 +84,10 @@ class ModuleGateTest(unittest.TestCase):
                 self.assertIn('common/go.sum', block)
                 self.assertIn('status: ${{ job.status }}', block)
 
-    def test_connect_cdc_runs_for_its_pr_inputs_and_on_main(self) -> None:
+    def test_connect_cdc_uses_registered_inputs_for_pr_and_main_push(self) -> None:
         workflow = (SCRIPT.resolve().parents[2] / '.github/workflows/platform-ci.yml').read_text()
         selector = workflow.split('      - name: Select affected jobs\n', 1)[1].split('\n      - name:', 1)[0]
-        self.assertIn("github.event_name != 'pull_request'", selector)
+        self.assertIn('git merge-base --is-ancestor "$ADDP_CI_BEFORE" "$ADDP_CI_HEAD"', selector)
         connect = selector.split('ADDP_CI_OUTPUT_KEY=connect', 1)[1]
         self.assertIn('"$connect_common_inputs"', connect)
         for path in ('transfer/connect/*', 'system/backend/*', 'transfer/backend/*',
