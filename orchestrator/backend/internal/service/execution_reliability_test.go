@@ -1,11 +1,13 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -339,7 +341,7 @@ func TestSupervisorShutdownCancelsLocalWaitAndKeepsChildFact(t *testing.T) {
 	supervisor.owner = lease.Owner
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
-	go func() { supervisor.Run(ctx, nil); close(done) }()
+	go func() { supervisor.Run(ctx, cancel, nil); close(done) }()
 	select {
 	case <-waiting:
 	case <-time.After(3 * time.Second):
@@ -398,11 +400,13 @@ func TestRenewalFailureStopsLocalAdvance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var logs bytes.Buffer
+	supervisor.logger = slog.New(slog.NewTextHandler(&logs, nil))
 	supervisor.owner = lease.Owner
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan struct{})
-	go func() { supervisor.Run(ctx, nil); close(done) }()
+	go func() { supervisor.Run(ctx, cancel, nil); close(done) }()
 	select {
 	case <-waiting:
 	case <-time.After(3 * time.Second):
@@ -418,9 +422,142 @@ func TestRenewalFailureStopsLocalAdvance(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("request outlived ownership failure")
 	}
+	if ctx.Err() != context.Canceled || !strings.Contains(logs.String(), "reason=lease_renewal_failed") {
+		t.Fatalf("runtime=%v logs=%s", ctx.Err(), logs.String())
+	}
 	stored, _ := s.GetExecution(t.Context(), uint(item.ID), 7)
 	if stored.Status != "failed" || stored.ErrorDetails["code"] != "orchestrator.execution.coordinator_stopped" {
 		t.Fatalf("renewal failure left active execution: %+v", stored)
+	}
+}
+
+func TestLeaseQueueReadFailureStopsIdleRuntimeWithClosedClaimGate(t *testing.T) {
+	s := NewExecutionService(newOrchestratorExecutionServiceTestDB(t))
+	cfg := DefaultExecutionSupervisorConfig()
+	cfg.HeartbeatInterval = 10 * time.Millisecond
+	supervisor, err := NewExecutionSupervisor(s, &Executor{}, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	if err := s.db.Callback().Query().Before("gorm:query").Register("test:idle-queue-outage", func(tx *gorm.DB) {
+		if ctx.Err() == nil {
+			tx.AddError(errors.New("queue unavailable"))
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	supervisor.Run(ctx, cancel, func() bool { return false })
+	if ctx.Err() != context.Canceled {
+		t.Fatalf("idle runtime did not stop on failed heartbeat: %v", ctx.Err())
+	}
+}
+
+func TestLeaseQueueOutageStopsRuntimeBeforeFailedCleanup(t *testing.T) {
+	for _, phase := range []string{"waiting", "dispatching"} {
+		t.Run(phase, func(t *testing.T) {
+			s, item, lease := reliabilityFixture(t, testSteps())
+			var unavailable atomic.Bool
+			var failedQueries, posts atomic.Int32
+			cancelled := make(chan struct{}, 1)
+			e := reliabilityExecutor(t, s, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					if posts.Add(1) > 1 {
+						http.Error(w, "duplicate", 409)
+						return
+					}
+					_, _ = io.Copy(io.Discard, r.Body)
+					if phase == "waiting" {
+						w.WriteHeader(202)
+						fmt.Fprint(w, `{"execution_id":"child"}`)
+						return
+					}
+				}
+				unavailable.Store(true)
+				select {
+				case <-r.Context().Done():
+					cancelled <- struct{}{}
+				case <-time.After(3 * time.Second):
+					t.Error("provider context remained live")
+				}
+			})
+			if phase == "waiting" {
+				if err := e.Advance(t.Context(), lease); err != nil {
+					t.Fatal(err)
+				}
+			}
+			runtimeCtx, stopRuntime := context.WithTimeout(t.Context(), 3*time.Second)
+			defer stopRuntime()
+			if err := s.db.Callback().Query().Before("gorm:query").Register("test:queue-offline", func(tx *gorm.DB) {
+				// The provider is blocked. Only the heartbeat and shutdown scan read the queue.
+				if !unavailable.Load() {
+					return
+				}
+				if failedQueries.Add(1) == 2 && (runtimeCtx.Err() == nil || tx.Statement.Context.Err() != nil) {
+					t.Error("cleanup must use a live context after runtime cancellation")
+				}
+				tx.AddError(errors.New("queue unavailable"))
+			}); err != nil {
+				t.Fatal(err)
+			}
+			cfg := DefaultExecutionSupervisorConfig()
+			cfg.HeartbeatInterval = 30 * time.Millisecond
+			sup, err := NewExecutionSupervisor(s, e, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sup.owner = lease.Owner
+			var logs bytes.Buffer
+			sup.logger = slog.New(slog.NewTextHandler(&logs, nil))
+			sup.Run(runtimeCtx, stopRuntime, nil)
+			if runtimeCtx.Err() != context.Canceled || !strings.Contains(logs.String(), "reason=lease_queue_read_failed") || !strings.Contains(logs.String(), "reason=cleanup_queue_read_failed") {
+				t.Fatalf("runtime=%v, logs=%s", runtimeCtx.Err(), logs.String())
+			}
+			select {
+			case <-cancelled:
+			case <-time.After(time.Second):
+				t.Fatal("request stayed alive")
+			}
+			if failedQueries.Load() != 2 {
+				t.Fatalf("failed queries=%d", failedQueries.Load())
+			}
+			unavailable.Store(false)
+			next, err := NewExecutionSupervisor(s, e, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			next.pass(t.Context())
+			before, err := s.GetExecution(t.Context(), uint(item.ID), 7)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if before.Status != "running" || before.LeaseOwner == nil || *before.LeaseOwner != lease.Owner {
+				t.Fatal("unexpired lease taken over")
+			}
+			if err := s.db.Model(&execution.TaskExecution{}).Where("id=?", item.ID).Update("lease_expires_at", time.Now().UTC().Add(-time.Second)).Error; err != nil {
+				t.Fatal(err)
+			}
+			next.pass(t.Context())
+			next.pass(t.Context())
+			stored, err := s.GetExecution(t.Context(), uint(item.ID), 7)
+			if err != nil {
+				t.Fatal(err)
+			}
+			results, err := readStepResults(stored.Metadata)
+			if err != nil {
+				t.Fatal(err)
+			}
+			expected := "orchestrator.execution.lease_expired"
+			if phase == "dispatching" {
+				expected = "orchestrator.execution.dispatch_uncertain"
+			} else if extractProviderExecutionID(results["first"].Result) != "child" {
+				t.Fatal("child fact lost")
+			}
+			if posts.Load() != 1 || stored.Attempt != 1 || stored.Status != "failed" || stored.ErrorDetails["code"] != expected || results["first"].Phase != phase {
+				t.Fatalf("posts=%d attempt=%d status=%s code=%v step phase=%s", posts.Load(), stored.Attempt, stored.Status, stored.ErrorDetails["code"], results["first"].Phase)
+			}
+		})
 	}
 }
 

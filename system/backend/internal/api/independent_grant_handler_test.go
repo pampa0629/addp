@@ -184,3 +184,6 @@ func TestIndependentGrantHTTPContract(t *testing.T) {
 		engineDelegationTestRequest(t, grantTestRouter(t, &projection, s), http.MethodPost, path, body(), failure.status)
 	}
 }
+func (independentGrantTestService) MyCreateDirectories(context.Context, string) ([]engineaccess.CreateDirectoryCandidate, error) {
+	panic("unexpected candidate query")
+}

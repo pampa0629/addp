@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	commonapi "github.com/addp/common/api"
+	"github.com/addp/common/client"
 	"github.com/addp/system/internal/models"
 	"github.com/addp/system/internal/repository"
 )
@@ -26,10 +29,6 @@ func (s *APIConsumerService) Create(
 	req *models.CreateAPIConsumerRequest,
 	tenantID, principalID uint,
 ) (*models.APIConsumer, error) {
-	grants, err := normalizeAPIConsumerGrants(req.ServiceGrants)
-	if err != nil {
-		return nil, err
-	}
 	rateLimit := req.RateLimitPerMinute
 	if rateLimit == 0 {
 		rateLimit = 60
@@ -37,7 +36,7 @@ func (s *APIConsumerService) Create(
 	consumer := &models.APIConsumer{
 		Name: strings.TrimSpace(req.Name), Description: strings.TrimSpace(req.Description),
 		TenantID: tenantID, RateLimitPerMinute: rateLimit, Status: "active",
-		CreatedByPrincipalID: principalID, ServiceGrants: grants,
+		CreatedByPrincipalID: principalID,
 	}
 	if consumer.Name == "" {
 		return nil, errors.New("API consumer name is required")
@@ -80,14 +79,7 @@ func (s *APIConsumerService) Update(
 	if req.Status != "" {
 		consumer.Status = req.Status
 	}
-	var grants []models.APIConsumerServiceGrant
-	if req.ServiceGrants != nil {
-		grants, err = normalizeAPIConsumerGrants(req.ServiceGrants)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if err := s.repo.Update(consumer, grants); err != nil {
+	if err := s.repo.Update(consumer); err != nil {
 		return nil, fmt.Errorf("update API consumer: %w", err)
 	}
 	return s.repo.FindByIDAndTenant(id, tenantID)
@@ -167,26 +159,16 @@ func (s *APIConsumerService) ValidateCredential(
 	}, nil
 }
 
-func normalizeAPIConsumerGrants(
-	references []models.APIConsumerServiceReference,
-) ([]models.APIConsumerServiceGrant, error) {
-	if len(references) == 0 {
-		return nil, errors.New("at least one service grant is required")
+func (s *APIConsumerService) ServiceApplications(ctx context.Context, tenant uint, ref client.APIConsumerServiceReference) ([]client.ApplicationOption, error) {
+	if !ref.Valid() {
+		return nil, commonapi.ErrBadRequest
 	}
-	seen := make(map[string]struct{}, len(references))
-	grants := make([]models.APIConsumerServiceGrant, 0, len(references))
-	for _, reference := range references {
-		if reference.ServiceType != models.APIConsumerServiceTypeQuery || reference.ServiceID == 0 {
-			return nil, errors.New("invalid API consumer service reference")
-		}
-		key := fmt.Sprintf("%s:%d", reference.ServiceType, reference.ServiceID)
-		if _, exists := seen[key]; exists {
-			continue
-		}
-		seen[key] = struct{}{}
-		grants = append(grants, models.APIConsumerServiceGrant{
-			ServiceType: reference.ServiceType, ServiceID: reference.ServiceID,
-		})
+	return s.repo.ServiceApplications(ctx, tenant, ref)
+}
+
+func (s *APIConsumerService) SetApplicationGrant(ctx context.Context, tenant uint, ref client.APIConsumerServiceReference, id uint, allow bool) error {
+	if !ref.Valid() || id == 0 {
+		return commonapi.ErrBadRequest
 	}
-	return grants, nil
+	return s.repo.SetApplicationGrant(ctx, tenant, ref, id, allow)
 }

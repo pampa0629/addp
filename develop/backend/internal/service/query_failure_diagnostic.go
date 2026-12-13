@@ -13,6 +13,7 @@ import (
 	commonExecution "github.com/addp/common/execution"
 	commonModels "github.com/addp/common/models"
 	"github.com/addp/develop/backend/internal/protection"
+	"github.com/addp/develop/backend/internal/trino"
 )
 
 type querySnapshotError struct {
@@ -32,6 +33,10 @@ func queryErrorCode(err error) string {
 	case "":
 	default:
 		return string(code)
+	}
+	var source trino.SourceError
+	if errors.As(err, &source) {
+		return string(source)
 	}
 	var state interface{ SQLState() string }
 	if errors.As(err, &state) && querySQLStatePattern.MatchString(state.SQLState()) {
@@ -129,7 +134,7 @@ func queryFailureDiagnostic(code, message string, cause error) *commonExecution.
 			case plugin.QueryErrorCodeConnectionAcquisitionTimeout, plugin.QueryErrorCodeSQLExecutionTimeout:
 				reason = string(timeout)
 			}
-		case "cancelled", "connection_failed":
+		case "cancelled", "connection_failed", string(trino.SourceReadDenied), string(trino.SourceConnectionFailed), string(trino.SourceRelationUnsupported), string(trino.TypeMismatch):
 			reason = code
 		case "mongodb_database_required":
 			stage, reason = "preparation", "database_required"

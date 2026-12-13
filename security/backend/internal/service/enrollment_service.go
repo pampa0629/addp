@@ -794,7 +794,7 @@ func (s *EnrollmentService) UpdateValidity(ctx context.Context, tenantID, userID
 		}
 		// No source facts yet: retain the initial resource-level deny barrier.
 		var records []models.ProtectionProjectionRecord
-		if err := tx.Where("tenant_id = ? AND enrollment_id = ?", tenantID, id).Order("consumer_owner ASC").Find(&records).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ? AND enrollment_id = ?", tenantID, id).Order("consumer_owner ASC").Find(&records).Error; err != nil {
 			return err
 		}
 		if len(records) != len(allRequiredProtectionOwners()) {
@@ -808,7 +808,7 @@ func (s *EnrollmentService) UpdateValidity(ctx context.Context, tenantID, userID
 			if err := current.Validate(time.Time{}); err != nil {
 				return err
 			}
-			if err := publishProtectionProjection(tx, row, record.ConsumerOwner, current.SourceSnapshotHash, current.Rules, now); err != nil {
+			if err := publishProtectionProjection(tx, row, record, current.SourceSnapshotHash, current.Rules, now); err != nil {
 				return err
 			}
 		}

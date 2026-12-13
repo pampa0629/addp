@@ -77,6 +77,7 @@ func TestInstalledDevelopTask(t *testing.T) {
 		t.Log("expired admission returned for observation; refreshed admission permitted exactly one claim")
 	})
 	t.Run("dual target worker admission", func(t *testing.T) { checkDualTargetWorkerClaim(t, db) })
+	t.Run("file approval waiting", func(t *testing.T) { runFileApprovalWaiting(t, db) })
 	t.Logf("task %d: tags and query definition read in tenant; catalog upsert observed", task.ID)
 }
 
@@ -164,11 +165,14 @@ func checkDualTargetWorkerClaim(t *testing.T, db *gorm.DB) {
 		}
 	}
 	obs := fileAdmissionFixture(facts)
-	obs.AuthorizationID, obs.State = issued.Authorization.ID, "awaiting_approval"
+	obs.AuthorizationID = issued.Authorization.ID
+	obs = fileWaitingFixture(t, obs, 0, []int{0, 1}, obs.ExpiresAt.UTC().Add(time.Minute))
 	if err := files.ApplyAdmission(ctx, 7, item.ExecutionID, obs); err != nil {
 		t.Fatal(err)
 	}
-	obs.State, obs.ApprovalIDs = "ready", []string{uuid.NewString()}
+	obs = fileAdmissionFixture(facts)
+	obs.AuthorizationID = issued.Authorization.ID
+	obs.ApprovalIDs = []string{uuid.NewString()}
 	if err := files.ApplyAdmission(ctx, 7, item.ExecutionID, obs); err == nil {
 		t.Fatal("ready receipt accepted with only one approval for two targets")
 	}

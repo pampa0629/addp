@@ -2,19 +2,12 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"log"
-	"net"
 	"os"
 	"os/signal"
 	"syscall"
 
-	commonClient "github.com/addp/common/client"
-	commonConfig "github.com/addp/common/config"
-	"github.com/addp/common/modulelifecycle"
-	"github.com/addp/portal/internal/api"
-	"github.com/addp/portal/internal/config"
-	"github.com/redis/go-redis/v9"
+	"github.com/addp/portal/cmd/app"
 )
 
 // @title           ADDP Portal API
@@ -26,48 +19,10 @@ import (
 // @name Authorization
 
 func main() {
-	cfg := config.LoadConfig()
-	runtimeContext, stopRuntime := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stopRuntime()
-	tokenSource, err := commonClient.NewOAuthServiceTokenSource(
-		cfg.SystemURL, "addp-portal", cfg.ServiceClientSecret, nil,
-	)
-	if err != nil {
-		log.Fatalf("Portal Service Token Source 初始化失败: %v", err)
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := app.Run(ctx); err != nil {
+		log.Fatal(err)
 	}
-	assetClient := commonClient.NewAssetClient(cfg.AssetURL)
-	systemClient := commonClient.NewSystemServiceClient(cfg.SystemURL, tokenSource, nil)
-
-	var redisClient *redis.Client
-	if cfg.RedisHost != "" {
-		redisClient = redis.NewClient(&redis.Options{
-			Addr:     fmt.Sprintf("%s:%s", cfg.RedisHost, cfg.RedisPort),
-			Password: cfg.RedisPassword,
-			DB:       cfg.RedisDB,
-		})
-	}
-
-	lifecycleController := modulelifecycle.NewBusiness("portal", commonClient.ModuleRuntimeRoleBackend)
-	router := api.SetupRouter(cfg, redisClient, assetClient, lifecycleController)
-
-	addr := ":" + cfg.Port
-	log.Printf("Portal BFF service starting on %s", addr)
-	listener, err := net.Listen("tcp", addr)
-	if err != nil {
-		log.Fatalf("Failed to bind Portal listener: %v", err)
-	}
-
-	go func() {
-		if err := router.RunListener(listener); err != nil {
-			log.Printf("Failed to start server: %v", err)
-			stopRuntime()
-		}
-	}()
-
-	serviceURL := commonConfig.BuildServiceURL(commonConfig.GetServiceHost(), cfg.Port)
-	registration := systemClient.RegisterAndHeartbeatWithMetadata(runtimeContext, "portal", serviceURL, nil)
-	lifecycleController.AttachRegistration(registration)
-	modulelifecycle.CancelRuntimeOnFatal(registration, stopRuntime)
-	<-runtimeContext.Done()
-	<-registration.Done()
 }

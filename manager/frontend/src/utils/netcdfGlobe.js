@@ -14,6 +14,31 @@ export function globeSliceSelection(variable, index, roles = ['latitude', 'longi
   }
 }
 
+// Read a single source column in bounded windows, without globe display strides.
+export async function readDepthProfile({ variable, globe, x, y, version }, loadSlice, signal) {
+  const { axes } = globeSliceSelection(variable, y, ['depth', 'longitude'])
+  const samples = []
+  const windowSize = 128
+  for (let offset = 0; offset < globe.depth.length; offset += windowSize) {
+    signal.throwIfAborted()
+    const height = Math.min(windowSize, globe.depth.length - offset)
+    const slice = await loadSlice({ variable: variable.name, axes, indices: [y], x, y: offset, width: 1, height }, signal)
+    signal.throwIfAborted()
+    if (!version || slice.source_version !== version || slice.values.length !== height || slice.valid.length !== height) {
+      throw new Error('Incomplete NetCDF profile')
+    }
+    for (let row = 0; row < height; row++) {
+      const raw = slice.values[row][0]
+      const valid = slice.valid[row][0]
+      if (typeof valid !== 'boolean' || (valid && (typeof raw !== 'string' || !raw.trim() || !Number.isFinite(Number(raw))))) {
+        throw new Error('Invalid NetCDF profile sample')
+      }
+      samples.push({ depth: globe.depth[offset + row], value: valid ? raw : null })
+    }
+  }
+  return samples
+}
+
 export function nearestCoordinate(axis, value, circular = false) {
   let closest = 0
   let distance = Infinity
@@ -59,10 +84,15 @@ function coordinateLookup(coordinates, circular) {
   }
 }
 
-export function renderGlobeSlice({ globe, selection, values, valid }, roles, palette, limit, canvas, size) {
+export function renderGlobeSlice({ globe, selection, values, valid, lastRow }, roles, palette, limit, canvas, size) {
   const [rowRole, columnRole] = roles
   const [rowStride, colStride] = selection.strides
   const rows = values.map((_, i) => globe[rowRole][selection.y + i * rowStride])
+  if (lastRow) {
+    rows.push(globe[rowRole][lastRow.selection.y])
+    values = values.concat(lastRow.values)
+    valid = valid.concat(lastRow.valid)
+  }
   const columns = values[0].map((_, i) => globe[columnRole][selection.x + i * colStride])
   const geographic = columnRole === 'longitude'
   const columnRange = geographic ? [-180, 180] : [-90, 90]
@@ -127,4 +157,28 @@ export function globePosition(lon, lat, radius = 1) {
 
 export function globeCoordinate(vector) {
   return [Math.atan2(-vector.z, vector.x) / radians, Math.asin(Math.min(1, Math.max(-1, vector.y))) / radians]
+}
+
+// Slots keep their colour and label when another point is removed.
+export const profileSlots = { A: 'primary', B: 'success', C: 'danger' }
+
+export function profilePins(saved, globe) {
+  if (!Array.isArray(saved)) return []
+  const pins = []
+  for (const entry of saved) {
+    const { x, y, slot, hidden } = entry ?? {}
+    if (typeof slot !== 'string' || !Object.hasOwn(profileSlots, slot) ||
+        !Number.isInteger(x) || x < 0 || x >= globe.longitude.length ||
+        !Number.isInteger(y) || y < 0 || y >= globe.latitude.length ||
+        pins.some(pin => pin.slot === slot || (pin.x === x && pin.y === y))) continue
+    pins.push({ x, y, slot, hidden: hidden === true })
+    if (pins.length === Object.keys(profileSlots).length) break
+  }
+  return pins
+}
+
+export function profileDifference(fixed, current) {
+  if (fixed == null || current == null) return '—'
+  const delta = Number(fixed) - Number(current)
+  return (delta > 0 ? '+' : '') + Number(delta.toPrecision(6))
 }

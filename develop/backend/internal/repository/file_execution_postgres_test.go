@@ -74,6 +74,7 @@ func TestFileExecutionAgainstPostgres(t *testing.T) {
 			t.Fatalf("atomic rollback failed: %d %v", count, err)
 		}
 	}
+	t.Run("file approval waiting", func(t *testing.T) { runFileApprovalWaiting(t, tx) })
 	rejected, rejectedSources := newFilePendingValues()
 	if _, err := repo.CreatePending(t.Context(), rejected, rejectedSources, nil); err != nil {
 		t.Fatal(err)

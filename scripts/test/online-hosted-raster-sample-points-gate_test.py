@@ -8,9 +8,7 @@ class HostedSamplePointsGateTest(base.HostedContourGateTest):
 
     def setUp(self):
         super().setUp()
-        fixture=self.host.repository/'business/scripts/online-raster-sample-points-fixture.py'
-        fixture.write_text(fixture.read_text().replace("root/'sample-points-","root/'raster-sample-points-"))
-        make=self.host.bin/'make';make.write_text(make.read_text().replace('ADDP_ONLINE_SAMPLE_POINTS_','ADDP_ONLINE_RASTER_SAMPLE_POINTS_'))
+        self.configure_fixture()
         self.host._write_repository_script('scripts/utils/online_raster_lineage.py', """
             import os,sys
             assert sys.argv[1:]==['prepare']
@@ -21,6 +19,11 @@ class HostedSamplePointsGateTest(base.HostedContourGateTest):
         import subprocess
         subprocess.run(['git','add','.'],cwd=self.host.repository,check=True)
         subprocess.run(['git','commit','-qm','owned lineage observer fixture'],cwd=self.host.repository,check=True)
+
+    def configure_fixture(self):
+        fixture=self.host.repository/'business/scripts/online-raster-sample-points-fixture.py'
+        fixture.write_text(fixture.read_text().replace("root/'sample-points-","root/'raster-sample-points-"))
+        make=self.host.bin/'make';make.write_text(make.read_text().replace('ADDP_ONLINE_SAMPLE_POINTS_','ADDP_ONLINE_RASTER_SAMPLE_POINTS_'))
 
     def test_observer_prepare_failure_cleans_before_business(self):
         result=self.run_gate(ADDP_TEST_OBSERVER_FAIL='1')

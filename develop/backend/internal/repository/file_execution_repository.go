@@ -263,19 +263,31 @@ func (r *FileExecutionRepository) ApplyAdmission(ctx context.Context, tenant uin
 		if err != nil || !reflect.DeepEqual(current, &facts.Intent) {
 			return commonapi.ErrConflict
 		}
-		state := observation.State
-		if state == "awaiting_approval" {
-			return nil
+		if !observation.ValidApprovals(len(facts.Intent.Targets)) {
+			return commonapi.ErrConflict
 		}
-		if state != "ready" && state != "rejected" {
+		if len(row.AdmissionJSON) != 0 {
+			var previous commonclient.DevelopFileAdmissionObservation
+			if err := json.Unmarshal(row.AdmissionJSON, &previous); err != nil {
+				return err
+			}
+			if observation.ObservedAt.Before(previous.ObservedAt) {
+				return commonapi.ErrConflict
+			}
+		}
+		state := observation.State
+		switch state {
+		case "awaiting_approval":
+			// This observation is visible to the original actor, but the row
+			// remains in the original non-claimable pending state.
+			state = "pending"
+		case "ready", "rejected":
+		default:
 			return commonapi.ErrConflict
 		}
 		encoded, err := json.Marshal(observation)
 		if err != nil {
 			return err
-		}
-		if !observation.ValidApprovals(len(facts.Intent.Targets)) {
-			return commonapi.ErrConflict
 		}
 		if state == "rejected" {
 			if err := commonexecution.RejectUnstarted(ctx, tx, commonexecution.PendingIdentity{ExecutionID: executionID,
@@ -287,6 +299,56 @@ func (r *FileExecutionRepository) ApplyAdmission(ctx context.Context, tenant uin
 		return tx.Model(&row).Updates(map[string]any{"admission_state": state, "admission_json": encoded,
 			"admission_expires_at": observation.ExpiresAt.UTC(), "version": row.Version + 1}).Error
 	})
+}
+
+// PendingApproval reads the latest current observation alongside the still
+// pending public execution. The caller already checked current user access.
+func (r *FileExecutionRepository) PendingApproval(ctx context.Context, execution *commonexecution.TaskExecution) (*models.FileApprovalPending, error) {
+	if execution.Status != commonexecution.ExecutionStatusPending || execution.TaskType != commonexecution.TaskTypeWorkflow ||
+		execution.ExecutionAuthorizationID == nil || execution.ActorPrincipalID == nil ||
+		execution.ActorTenantMembershipID == nil || execution.IssuedAuthorizationVersion == nil {
+		return nil, nil
+	}
+	db := r.db.WithContext(ctx)
+	clock := fileAdmissionClock(db)
+	unstarted := db.Model(&commonexecution.TaskExecution{}).Select("1").Where(
+		"execution_id = ? AND tenant_id = ? AND module = ? AND status = ? AND attempt = 0 AND started_at IS NULL AND lease_token IS NULL AND authorization_expires_at > "+clock,
+		execution.ExecutionID, execution.TenantID, commonexecution.ModuleDevelop, commonexecution.ExecutionStatusPending)
+	var row models.FileExecution
+	err := db.Where("execution_id = ? AND tenant_id = ? AND actor_principal_id = ? AND actor_membership_id = ? AND authorization_version = ? "+
+		"AND admission_state = 'pending' AND admission_expires_at > "+clock,
+		execution.ExecutionID, execution.TenantID, *execution.ActorPrincipalID, *execution.ActorTenantMembershipID, *execution.IssuedAuthorizationVersion).
+		Where("EXISTS (?)", unstarted).Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	facts, err := privateFileFacts(&row)
+	if err != nil {
+		return nil, err
+	}
+	var observation commonclient.DevelopFileAdmissionObservation
+	if err := json.Unmarshal(row.AdmissionJSON, &observation); err != nil {
+		return nil, err
+	}
+	if observation.State != "awaiting_approval" || observation.AuthorizationID != facts.AuthorizationID ||
+		observation.ExecutionID != facts.ExecutionID || observation.ExpectedAttempt != facts.Intent.ExpectedAttempt ||
+		observation.ScopeDigest != facts.ScopeDigest || !observation.ValidApprovals(len(facts.Intent.Targets)) {
+		return nil, nil
+	}
+	pending := &models.FileApprovalPending{
+		ApprovedCount:    *observation.ApprovedCount,
+		ApprovalDeadline: observation.ApprovalDeadline,
+		PendingTargets:   make([]models.FileApprovalPendingTarget, 0, len(observation.PendingTargetIndices)),
+	}
+	for _, index := range observation.PendingTargetIndices {
+		pending.PendingTargets = append(pending.PendingTargets, models.FileApprovalPendingTarget{
+			TargetIndex: index, NodeID: facts.Intent.Targets[index].NodeID,
+		})
+	}
+	return pending, nil
 }
 
 // PendingAdmissions contains only original, bound, still-unstarted executions.
@@ -301,6 +363,74 @@ func fileAdmissionClock(db *gorm.DB) string {
 		return "CURRENT_TIMESTAMP(6)"
 	}
 	return "CURRENT_TIMESTAMP"
+}
+
+// RejectExpiredFileSaves runs independently of System availability. A missing
+// or stale observation alone is never evidence that the execution authorization expired.
+func (r *FileExecutionRepository) RejectExpiredFileSaves(ctx context.Context, limit int) error {
+	db := r.db.WithContext(ctx)
+	expired := func(tx *gorm.DB) *gorm.DB {
+		return tx.Model(&commonexecution.TaskExecution{}).
+			Where("module = ? AND source = ? AND task_type = ? AND trigger_type = ? AND parent_execution_id IS NULL",
+				commonexecution.ModuleDevelop, commonexecution.ModuleDevelop, commonexecution.TaskTypeWorkflow, commonexecution.TriggerTypeManual).
+			Where("status = ? AND attempt = 0 AND progress = 0 AND started_at IS NULL AND completed_at IS NULL AND lease_token IS NULL AND lease_owner IS NULL AND lease_expires_at IS NULL", commonexecution.ExecutionStatusPending).
+			Where("execution_authorization_id IS NOT NULL AND authorization_expires_at <= " + fileAdmissionClock(tx))
+	}
+	hasTarget := "JSON_EXTRACT(intent_json, '$.targets[0]') IS NOT NULL"
+	if db.Dialector.Name() == "postgres" {
+		hasTarget = "intent_json->'targets'->0 IS NOT NULL"
+	}
+	var rows []models.FileExecution
+	if err := db.Select("execution_id", "tenant_id", "version", "issued_authorization_json").
+		Where("execution_id IN (?)", expired(db).Select("execution_id")).
+		Where("admission_state IN ? AND issued_authorization_json IS NOT NULL", []string{"pending", "ready"}).
+		Where(hasTarget).
+		Where("runtime_execution_id IS NULL AND runtime_manifest_json IS NULL AND source_read_proofs_json IS NULL AND publication_json IS NULL").
+		Where("COALESCE(input_owner_instance_id, '') = '' AND COALESCE(input_directory, '') = ''").
+		Order("updated_at, execution_id").Limit(limit).Find(&rows).Error; err != nil {
+		return err
+	}
+	var failures []error
+	for _, row := range rows {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var issued commonclient.IssuedDevelopFileAuthorization
+		if err := json.Unmarshal(row.IssuedAuthorizationJSON, &issued); err != nil {
+			failures = append(failures, err)
+			continue
+		}
+		err := db.Transaction(func(tx *gorm.DB) error {
+			// Lock in the same order as ApplyAdmission. The version fences
+			// concurrent observations and a second supervisor's recovery.
+			var original models.FileExecution
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("execution_id").
+				Where("execution_id = ? AND tenant_id = ? AND version = ?", row.ExecutionID, row.TenantID, row.Version).Take(&original).Error; err != nil {
+				return err
+			}
+			var item commonexecution.TaskExecution
+			if err := expired(tx).Clauses(clause.Locking{Strength: "UPDATE"}).Select("execution_id").
+				Where("execution_id = ? AND tenant_id = ? AND execution_authorization_id = ? AND authorization_expires_at = ?",
+					row.ExecutionID, row.TenantID, issued.Authorization.ID, issued.Authorization.ExpiresAt.UTC()).Take(&item).Error; err != nil {
+				return err
+			}
+			identity := commonexecution.PendingIdentity{ExecutionID: row.ExecutionID, TenantID: int(row.TenantID),
+				Module: commonexecution.ModuleDevelop, Source: commonexecution.ModuleDevelop, TaskType: commonexecution.TaskTypeWorkflow}
+			if err := commonexecution.RejectUnstarted(ctx, tx, identity, map[string]interface{}{
+				"error_details": commonmodels.JSONMap{
+					"code":       "develop.workflow.file_authorization_expired",
+					"diagnostic": commonexecution.NewFailureDiagnostic("authorization", "authorization_invalid"),
+				},
+			}); err != nil {
+				return err
+			}
+			return tx.Model(&row).Updates(map[string]any{"admission_state": "rejected", "version": row.Version + 1}).Error
+		})
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			failures = append(failures, err)
+		}
+	}
+	return errors.Join(failures...)
 }
 
 func (r *FileExecutionRepository) PendingAdmissions(ctx context.Context, limit int, target *events.DevelopFileAdmissionHint) ([]PendingFileAdmission, error) {

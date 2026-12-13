@@ -311,7 +311,17 @@ class T2CIRegistrationTest(unittest.TestCase):
         )
         self.assertEqual([], MODULE.validate_registration(self.repository))
 
-    def test_repository_path_selected_workflows_preserve_every_run(self) -> None:
+    def test_frontend_groups_cannot_supersede_unrelated_runs(self) -> None:
+        platform = self.workflow.with_name("platform-ci.yml")
+        original = (SCRIPT.parents[2] / ".github/workflows/platform-ci.yml").read_text()
+        for before, after in (("matrix.module", "matrix.name"), ("github.ref || github.run_id", "github.ref"),
+                              ("github.run_attempt == 1", "true"), ("  frontend-ci-registration:", "  hosted:"),
+                              ("jobs:\n", "concurrency: all\njobs:\n")):
+            with self.subTest(before=before):
+                platform.write_text(original.replace(before, after))
+                self.assertTrue(MODULE.validate_path_selected_scheduling(self.repository))
+
+    def test_repository_path_selected_workflows_preserve_hosted_runs(self) -> None:
         self.assertEqual([], MODULE.validate_path_selected_scheduling(Path(__file__).parents[2]))
 
     def test_rejects_missing_required_gate_environment_in_workflow(self) -> None:
@@ -877,15 +887,17 @@ class SparkT2FrontendSelectionRegistrationTest(unittest.TestCase):
                 self.assertIn("ADDP_CI_GH_TOKEN: ${{ github.token }}", step)
                 self.assertIn(f"{output}: ${{{{ steps.{output}.outputs.run }}}}", selection)
                 self.assertIn(f"\n    if: needs.selection.outputs.{output} == 'true'\n", jobs[gate])
-        self.assertIn("needs.selection.outputs.common == 'true'", jobs["common-rustfs"])
         rustfs_gate = path.parents[2] / "scripts/test/common-rustfs-gate.sh"
-        inputs = next(line for line in rustfs_gate.read_text().splitlines() if line.startswith("# ADDP_T2_INPUT_FILES="))
+        inputs = " ".join(line for line in rustfs_gate.read_text().splitlines() if line.startswith("# ADDP_T2_"))
         self.assertNotIn("common-frontend/", inputs)
         self.assertIn('ADDP_CI_RELEASE_SELECTION: "true"', selection)
         for output, arguments, consumer in (
             ("system", "--module system --t2-gate system-iam-postgres", "system-iam-postgres-verification"),
-            ("system_backend", "--module system", "system-cleanup-postgres"),
-            ("rustfs_inputs", "--module common --t2-gate common-rustfs", "common-rustfs"),
+            ("system_backend", "--module system", "system-audit-archive"),
+            ("system_cleanup", "--module system --t2-gate system-cleanup", "system-cleanup-postgres"),
+            ("rustfs_inputs", "--module common --t2-gate common-rustfs --t2-execution-inputs", "common-rustfs"),
+            ("monitor", "--module monitor --t2-gate monitor-postgres", "monitor-postgres"),
+            ("monitor_minio", "--module monitor --t2-gate monitor-minio-observation", "monitor-minio-observation"),
             ("trace_inputs", "--module monitor --t2-gate monitor-traces", "monitor-traces"),
             ("redis_native_keys", "--module common --t2-gate common-redis --t2-execution-inputs", "common-redis"),
             ("redis_core_cache", "--module common --t2-gate common-redis-core --t2-execution-inputs", "common-redis-core"),
@@ -903,6 +915,8 @@ class SparkT2FrontendSelectionRegistrationTest(unittest.TestCase):
             ("catalog_search", "--module common --t2-gate common-elasticsearch --t2-case platform-catalog --t2-execution-inputs", "common-elasticsearch"),
             ("hdfs", "--module common --t2-gate common-hdfs --t2-execution-inputs", "common-hdfs"),
             ("ftp", "--module common --t2-gate common-ftp --t2-execution-inputs", "common-ftp"),
+            ("tidb", "--module common --t2-gate common-tidb --t2-execution-inputs", "common-tidb"),
+            ("mongodb_security", "--module manager --t2-gate manager-mongodb-security --t2-execution-inputs", "manager-mongodb-security"),
             ("iceberg_rest", "--module common --t2-gate common-iceberg-rest --t2-execution-inputs", "common-iceberg-rest"),
             ("neo4j", "--module common --t2-gate common-neo4j --t2-execution-inputs", "common-neo4j"),
             ("falkordb", "--module common --t2-gate common-falkordb --t2-execution-inputs", "common-falkordb"),
@@ -916,6 +930,10 @@ class SparkT2FrontendSelectionRegistrationTest(unittest.TestCase):
         for gate in ("common-ftp", "common-iceberg-rest", "common-neo4j", "common-falkordb"):
             self.assertNotIn("needs.selection.outputs.common ==", jobs[gate])
             self.assertNotIn("needs.selection.outputs.meta ==", jobs[gate])
+        for gate, output in (("common-tidb", "tidb"), ("manager-mongodb-security", "mongodb_security")):
+            self.assertIn(f"\n    if: needs.selection.outputs.{output} == 'true'\n", jobs[gate])
+            step = next(step for step in steps if f"\n        id: {output}\n" in step)
+            self.assertIn("ADDP_CI_FORCE: ${{ startsWith(github.ref, 'refs/tags/v') }}", step)
         ftp = jobs["common-ftp"]
         self.assertIn("inputs.release_suite == 'ftp-admission'", ftp)
         self.assertIn("arch: amd64", ftp)
@@ -938,25 +956,29 @@ class SparkT2FrontendSelectionRegistrationTest(unittest.TestCase):
         for output in ("elasticsearch", "catalog_search"):
             step = next(step for step in steps if f"\n        id: {output}\n" in step)
             self.assertIn("ADDP_CI_FORCE: ${{ startsWith(github.ref, 'refs/tags/v') }}", step)
-        for output, job in (("hdfs", "common-hdfs"),
+        for output, job in (("rustfs_inputs", "common-rustfs"), ("hdfs", "common-hdfs"),
                             ("monitor_redis_source", "monitor-redis-source"),
                             ("redis_native_keys", "common-redis"), ("redis_core_cache", "common-redis-core")):
             self.assertIn(f"\n    if: needs.selection.outputs.{output} == 'true'\n", jobs[job])
             step = next(step for step in steps if f"\n        id: {output}\n" in step)
             self.assertIn("ADDP_CI_FORCE: ${{ startsWith(github.ref, 'refs/tags/v') }}", step)
         mysql_job = jobs["common-mysql-data-protection"]
-        mysql_condition = next(line for line in mysql_job.splitlines() if line.startswith("    if: "))
-        for output, case in (("mysql_system_install", "platform-system-install"),
-                             ("mysql_source_grant", "platform-source-grant-boundary")):
-            with self.subTest(case=case):
-                step = next(step for step in steps if f"\n        id: {output}\n" in step)
-                self.assertIn(f"--t2-gate common-mysql-data-protection --t2-case {case} --t2-execution-inputs", step)
-                self.assertIn("ADDP_CI_FORCE: ${{ startsWith(github.ref, 'refs/tags/v') }}", step)
-                self.assertIn(f"{output}: ${{{{ steps.{output}.outputs.run }}}}", selection)
-                self.assertIn(f"|| needs.selection.outputs.{output} == 'true'", mysql_condition)
-                self.assertIn(f"\n        if: needs.selection.outputs.{output} == 'true'\n"
-                              f"        run: make test-common-mysql-data-protection COMMON_MYSQL_TEST_ARGS='--local-disposable --test {case}'\n",
-                              mysql_job)
+        self.assertIn("\n    if: needs.selection.outputs.mysql_cases != '[]'\n", mysql_job)
+        self.assertIn("mysql_cases: ${{ steps.mysql_cases.outputs.cases }}", selection)
+        selector = next(step for step in steps if "\n        id: mysql_cases\n" in step)
+        self.assertIn("run: python3 scripts/ci/select-module-gate.py --mysql-cases", selector)
+        self.assertIn("ADDP_CI_FORCE: ${{ startsWith(github.ref, 'refs/tags/v') }}", selector)
+        cases = []
+        for step in mysql_job.split("      - name: "):
+            if "run: make test-" not in step:
+                continue
+            match = re.search(r"--test ([a-z-]+)'", step)
+            case = match[1] if match else "model-mysql" if "make test-model-mysql" in step else "data-protection"
+            cases.append(case)
+            self.assertIn(f"\n        if: contains(fromJSON(needs.selection.outputs.mysql_cases), '{case}')\n", step)
+        self.assertEqual(len(cases), 16)
+        runner = path.parents[2] / "scripts/test/common-mysql-data-protection-gate.sh"
+        self.assertCountEqual(cases, re.findall(r"(?m)^# ADDP_T2_CASE_INPUT_FILES\[([a-z-]+)\]=", runner.read_text()))
 
 
 class CommonPostgresExecutionSelectionTest(unittest.TestCase):
