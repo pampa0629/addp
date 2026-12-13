@@ -156,11 +156,11 @@ async function openGlobeFixture(page, depth = [400, 400.010009765625], compare =
         const { curtain, strides } = selection
         const width = curtain ? curtain.columns.length : selection.width
         const height = curtain ? curtain.depth_indices.length : selection.height
-        const valueForLayer = layer => compare ? String(selection.x + layer / 10) : layer ? '0.042215000838041306' : '0.04221000149846077'
+        const valueForLayer = (layer, col) => compare ? String((curtain ? curtain.columns[col][1] : selection.x) + layer / 10) : layer ? '0.042215000838041306' : '0.04221000149846077'
         const profile = !strides && !curtain && selection.axes[0] === '/z'
         if (!strides && !curtain && !profile) lastPoint = selection
-        const values = Array.from({ length: height }, (_, row) => Array(width).fill(
-          valueForLayer(curtain ? curtain.depth_indices[row] : profile ? selection.y + row : selection.indices[0])
+        const values = Array.from({ length: height }, (_, row) => Array.from({ length: width }, (_, col) =>
+          valueForLayer(curtain ? curtain.depth_indices[row] : profile ? selection.y + row : selection.indices[0], col)
         ))
         const valid = Array.from({ length: height }, () => Array(width).fill(true))
         return send({ preview_type: 'object', data: { mode: 'object', object: { content: { kind: 'grid_slice', json: {
@@ -254,7 +254,10 @@ test('pinned grid cells share a depth axis, deduplicate, hide, restore and reloc
   ])
   await page.reload()
   await expect(values.locator('span')).toHaveText(['0.1 %', '2.1 %'])
-  expect(columns().slice(4)).toEqual([3, 0, 2])
+  expect(columns()).toHaveLength(4)
+  expect(fixture.selections.filter(s => s.curtain).map(s => s.curtain)).toEqual([
+    { columns: [[2, 3], [2, 0], [2, 2]], depth_indices: [0, 1] }
+  ])
   await host.getByRole('checkbox', { name: 'Show point B' }).check()
   await expect(curves).toHaveCount(4)
   await button('Remove point A').click()
@@ -268,7 +271,7 @@ test('pinned grid cells share a depth axis, deduplicate, hide, restore and reloc
   await expect(host.getByTestId('netcdf-globe-point')).toHaveText('1.1 %')
   await expect(values.locator('b')).toHaveText(['+1'])
   await expect(curves).toHaveCount(2)
-  expect(columns().slice(4)).toEqual([3, 0, 2, 1])
+  expect(columns().slice(4)).toEqual([1])
   expect(fixture.shaderErrors).toEqual([])
 })
 
