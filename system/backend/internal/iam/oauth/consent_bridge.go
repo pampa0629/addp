@@ -499,7 +499,7 @@ func (b *ConsentBridge) sessionFromAuthContext(
 	if err != nil {
 		return nil, approvedIdentity{}, fmt.Errorf("lock authorization principal: %w", err)
 	}
-	if principal.Status != iam.PrincipalStatusActive || principal.AuthorizationVersion != authorizationVersion {
+	if !principal.CanAuthenticate() || principal.AuthorizationVersion != authorizationVersion {
 		return nil, approvedIdentity{}, fmt.Errorf("validate authorization principal state: %w", commonapi.ErrUnauthorized)
 	}
 	identity := approvedIdentity{

@@ -16,7 +16,7 @@ import (
 )
 
 const mysqlIAMFoundationOwner = "system_iam_foundation"
-const mysqlIAMFoundationVersion int64 = 42
+const mysqlIAMFoundationVersion int64 = 43
 
 //go:embed mysql_iam/*.sql mysql_module_registry/*.sql mysql_engine_catalog/*.sql mysql_target_locks/*.sql mysql_source_grant_catalog/*.sql mysql_engine_delegations/*.sql mysql_cleanup/*.sql mysql_execution_authorization/*.sql mysql_search_authorization/*.sql oceanbase_iam/*.sql
 var mysqlIAMFoundationSQL embed.FS
@@ -234,6 +234,11 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 			}
 		}
 		if owner == mysqlIAMFoundationOwner {
+			if version >= 43 && !conn.Migrator().HasColumn("principals", "security_locked") {
+				if err := conn.Exec("ALTER TABLE principals ADD COLUMN security_locked BOOLEAN NOT NULL DEFAULT false, ADD CONSTRAINT security_lock_user_only CHECK (NOT security_locked OR principal_type = 'user')").Error; err != nil {
+					return err
+				}
+			}
 			if err := installMySQLAdministratorMode(conn, triggers, retiredAdministratorModeTriggers); err != nil {
 				return err
 			}

@@ -114,6 +114,8 @@ IAM 权威表位于 PostgreSQL `system` schema，只允许 `system/backend/inter
 
 `system.principals` 是 User 和 Service Principal 的统一授权主体，保存主体类型、状态和授权版本。业务模块跨服务只引用 Principal ID，不复制用户名、邮箱、密码或 Role。
 
+`system.principals.security_locked` 默认为 false，独立于 status，仅普通 User 可切换。按 ID 顺序锁住操作者和目标，重核权限及目标版本。每次切换只推进一次授权版本，锁定时撤销所有 Token Family，消费未完成的 MFA 挑战、登记和上下文选择票据。高风险审计 `iam.user.security_locked` / `iam.user.security_unlocked` 与状态原子提交，记录操作者、目标、原因、版本及撤销数量，不记录凭据。登录证明在签发时复核认证时的授权版本。见[认证要求](../../docs/spec/addp登录认证的统一要求.md#用户级安全锁)。
+
 ### 3.2 User 与 Local Account
 
 `system.users` 保存自然人资料，不保存 Tenant 归属、Role 或密码。`system.local_accounts` 保存本地登录标识和 Password Hash。

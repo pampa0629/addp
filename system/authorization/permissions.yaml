@@ -1,6 +1,6 @@
 schema_version: addp.permission_manifest/v1
 owner_module: system
-manifest_version: 54
+manifest_version: 55
 permissions:
   - key: audit.event.create
     allowed_scope_types: [platform]
@@ -842,6 +842,22 @@ permissions:
     status: active
     name_i18n_key: permissions.iam.user.update.name
     description_i18n_key: permissions.iam.user.update.description
+  - key: iam.user_security_lock.create
+    allowed_scope_types: [platform]
+    risk_level: high
+    tenant_customizable: false
+    delegable: false
+    status: active
+    name_i18n_key: permissions.iam.user_security_lock.create.name
+    description_i18n_key: permissions.iam.user_security_lock.create.description
+  - key: iam.user_security_lock.release
+    allowed_scope_types: [platform]
+    risk_level: high
+    tenant_customizable: false
+    delegable: false
+    status: active
+    name_i18n_key: permissions.iam.user_security_lock.release.name
+    description_i18n_key: permissions.iam.user_security_lock.release.description
   - key: platform.backup.execute
     allowed_scope_types: [platform]
     risk_level: medium

@@ -175,6 +175,15 @@ describe('IAM management API contract', () => {
     expect(client.post).toHaveBeenCalledWith('/system/tenant/service_accounts/41/rotate-secret', { version: 5, reason: 'scheduled rotation' })
   })
 
+  it('binds security decisions to the observed user version without token replay', () => {
+    const payload = { reason: 'incident', authorization_version: '19' }
+    iamAPI.platformUsers.securityLock('4', payload)
+    iamAPI.platformUsers.securityUnlock('4', payload)
+    expect(explicitWriteClient.post).toHaveBeenCalledWith('/system/platform/users/4/security-lock', payload)
+    expect(explicitWriteClient.post).toHaveBeenCalledWith('/system/platform/users/4/security-unlock', payload)
+    expect(client.post).not.toHaveBeenCalled()
+  })
+
   it('resets an ordinary local account through the governed platform path', () => {
     const request = { new_password: 'new-secret', reason: 'user lost password' }
 

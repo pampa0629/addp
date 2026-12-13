@@ -156,7 +156,7 @@ func (r *Repository) availableAdministratorPeerCount(ctx context.Context, roleID
 func (r *Repository) listAdministratorChangeCandidates(ctx context.Context, page, size int, search string) ([]AdministratorChangeCandidate, int64, error) {
 	var rows []AdministratorChangeCandidate
 	var total int64
-	q := r.db.WithContext(ctx).Table("system.principals p").Joins("JOIN system.users u ON u.id=p.id").Where("p.principal_type='user' AND p.status IN ('active','suspended')")
+	q := r.db.WithContext(ctx).Table("system.principals p").Joins("JOIN system.users u ON u.id=p.id").Where("p.principal_type='user' AND NOT p.security_locked AND p.status IN ('active','suspended')")
 	if search != "" {
 		q = q.Where("LOWER(u.display_name) LIKE LOWER(?)", "%"+search+"%")
 	}

@@ -10,6 +10,7 @@ import (
 )
 
 type SessionCredentialAuthSnapshot struct {
+	SecurityLocked                bool
 	CredentialID                  int64
 	CredentialFamilyID            int64
 	CredentialExpiresAt           time.Time
@@ -137,6 +138,7 @@ func (r *Repository) getAccessTokenAuthSnapshot(
 			family.revoked_at AS family_revoked_at,
 			principal.principal_type,
 			principal.status AS principal_status,
+			principal.security_locked,
 			principal.authorization_version AS principal_authorization_version,
 			membership.id AS tenant_membership_id,
 			membership.tenant_id,
@@ -217,6 +219,7 @@ func (r *Repository) GetResourceAccessTicketAuthSnapshot(
 			family.revoked_at AS family_revoked_at,
 			principal.principal_type,
 			principal.status AS principal_status,
+			principal.security_locked,
 			principal.authorization_version AS principal_authorization_version,
 			membership.id AS tenant_membership_id,
 			membership.tenant_id,
@@ -277,6 +280,7 @@ func (r *Repository) GetDelegatedAccessTokenAuthSnapshot(
 			family.revoked_at AS family_revoked_at,
 			principal.principal_type,
 			principal.status AS principal_status,
+			principal.security_locked,
 			principal.authorization_version AS principal_authorization_version,
 			membership.id AS tenant_membership_id,
 			membership.tenant_id,

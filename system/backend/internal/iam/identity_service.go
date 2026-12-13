@@ -199,7 +199,7 @@ func (s *IdentityService) AuthenticateLocalAccount(
 		if lockedAccount.NormalizedUsername != normalizedUsername ||
 			!passwordutils.CheckPassword(password, lockedAccount.PasswordHash) {
 			failureCode = "invalid_credentials"
-		} else if principal.Status != PrincipalStatusActive || lockedAccount.Status != LocalAccountStatusActive {
+		} else if !principal.CanAuthenticate() || lockedAccount.Status != LocalAccountStatusActive {
 			failureCode = "account_unavailable"
 		}
 		if failureCode != "" {
@@ -355,7 +355,7 @@ func (s *IdentityService) rotatePasswordTx(
 		return nil, nil, err
 	}
 	metadata := auditMetadataWithPrincipalFallback(input.Audit, principal.ID)
-	if principal.Status != PrincipalStatusActive || account.Status != LocalAccountStatusActive {
+	if !principal.CanAuthenticate() || account.Status != LocalAccountStatusActive {
 		outcomeErr := commonapi.ErrForbidden
 		auditErr := NewAuditWriter(tx).Write(ctx, passwordRotationAuditEvent(
 			metadata, account.ID, AuditResultDenied, "account_unavailable", nil,

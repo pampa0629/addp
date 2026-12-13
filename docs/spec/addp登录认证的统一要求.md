@@ -394,6 +394,14 @@ Refresh Cookie。Console 必须把 Access Token 交给共享 Browser AuthSession
 `localStorage`、`sessionStorage`、日志或自建 Cookie。邀请缺失或格式无效时页面
 必须 fail-closed，不得回退到普通登录或默认 Tenant。
 
+### 用户级安全锁
+
+平台安全管理员在第一方平台会话下对普通 User 手动锁定或解锁，必须填写原因。禁止操作本人、有效平台角色持有人、服务身份及已停用身份；锁定期间不能任命为平台管理员。无定时解锁。仅改变该 User 的安全锁，保留凭据、角色、租户成员资格和生命周期状态。暂停和安全锁可并存，重新激活、密码或 MFA 重置均不解除安全锁。
+
+平台用户列表和详情返回独立的 `security_locked`。在 `/platform/users/{id}` 下 POST `security-lock` 或 `security-unlock`，提交 `reason` 和所见 `authorization_version`（十进制字符串）。重复或过时操作返回冲突。锁定提交后拒绝该身份所有租户的登录、刷新、上下文选择和既有访问。解锁不恢复任何旧会话或待认证证明；仍暂停者继续拒绝，其他用户须重新登录并完成通常的 MFA。
+
+验收须覆盖其他岗位和租户拒绝、多会话撤销、旧证明无法跨锁定再解锁使用、暂停交叉、并发版本冲突、审计失败原子回滚与重新登录。
+
 ## 七、前端共享能力要求
 
 所有模块必须使用：
