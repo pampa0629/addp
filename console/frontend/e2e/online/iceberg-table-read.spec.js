@@ -206,6 +206,48 @@ async function query(page, engine, sql, allowed, stations = expectedRows) {
   return { rows: stations.length, execution: path(reply).split('/').at(-2) }
 }
 
+async function verifySnapshotPages(api, locator, expected, first) {
+  const stations = []
+  const sizes = []
+  let cursor
+  for (let page = 1; page <= Math.ceil(expected.length / 20); page++) {
+    const params = { locator, page, page_size: 20 }
+    if (page > 1) params.page_cursor = cursor
+    const result = page === 1 && first ? first
+      : (await json(await api.get('/api/v1/manager/preview', { params }), 'Iceberg snapshot page ' + page)).data
+    expect(result.rows).toHaveLength(Math.min(20, expected.length - stations.length))
+    sizes.push(result.rows.length)
+    stations.push(...result.rows.map(row => row.station))
+    expect(result.has_more).toBe(stations.length < expected.length)
+    cursor = result.next_page_cursor
+    if (result.has_more) expect(typeof cursor === 'string' && cursor.length > 0).toBe(true)
+  }
+  expect(stations.sort()).toEqual(expected)
+  return sizes
+}
+
+async function verifyMetadataOnly(api, sample) {
+  const tree = await json(await api.get(`/api/v1/meta/resource-tree/${sample.engine}/ancestors`,
+    { params: { locator: sample.locator } }), 'Iceberg metadata-only directory')
+  expect(tree).toMatchObject({ engine_id: sample.engine, target_kind: 'item' })
+  const leaf = tree.ancestors.at(-1)
+  expect(leaf).toMatchObject({ label: 'observations', type: 'table', metadata: { item_id: sample.item_id } })
+  const detail = await json(await api.get(`/api/v1/meta/items/${sample.item_id}`), 'Iceberg metadata-only fields')
+  expect(detail).toMatchObject({ id: sample.item_id, fingerprint: sample.item_fingerprint, full_name: 'science/observations',
+    attributes: { item: { format: 'iceberg' } } })
+  const table = detail.attributes.type_info.table
+  const fields = table.fields.map(field => field.name)
+  expect(fields).toEqual(['station'])
+  expect(table.native?.metadata_location).toBeUndefined()
+  expect(table.row_count).toBeUndefined()
+  expect(detail.row_count).toBeUndefined()
+  expect(detail.size_bytes).toBeUndefined()
+  const denied = await api.get('/api/v1/manager/preview', { params: { locator: sample.locator, page: 1, page_size: 20 } })
+  expect(denied.status()).toBe(403)
+  expect((await denied.json()).data?.rows).toBeUndefined()
+  return { item_id: leaf.metadata.item_id, fields, new_preview_http: denied.status() }
+}
+
 async function observeSnapshotLifecycle(page, duck, api, sample, dir, checkpoint) {
   const report = name => JSON.parse(readFileSync(resolve(dir, name)))
   fixtureCommand(dir, 'stage-lifecycle')
@@ -634,9 +676,26 @@ test('普通用户按 DataItem Grant 读取 Iceberg，撤权后拒绝后续读�
     const duckRead = await query(duck, sample.duck, duckSQL, true)
     await openQuery(spark, 'IcebergSpark', sparkSQL)
     const sparkRead = await query(spark, sample.cluster, sparkSQL, true)
+    fixtureCommand(dir, 'append-iceberg')
+    const versions = JSON.parse(readFileSync(resolve(dir, 'append-versions.json')))
+    expect(versions.table_uuid).toBe(sample.uuid)
+    expect(versions.appended).not.toBe(versions.original)
+    const latest = Array.from({ length: 61 }, (_, i) => 'station-' + String(i + 1).padStart(3, '0'))
+    const append = {
+      ...versions, item_id: sample.item_id, scanned_at: sample.scanned_at, grant: sample.grant,
+      original_pages: await verifySnapshotPages(api, sample.locator, expectedRows, rows),
+      fresh_pages: await verifySnapshotPages(api, sample.locator, latest),
+      duckdb: await query(duck, sample.duck, duckSQL, true, latest),
+      spark: await query(spark, sample.cluster, sparkSQL, true, latest)
+    }
+    expect(append.duckdb.execution).not.toBe(duckRead.execution)
+    expect(append.spark.execution).not.toBe(sparkRead.execution)
+    append.result = 'passed'
+    console.log('Iceberg original cursor delivered 41 stations, fresh Manager, DuckDB and Spark delivered all 61')
+    writeFileSync(evidence, JSON.stringify({ commit: process.env.GITHUB_SHA, warehouse_binding: warehouseBinding, append }, null, 2))
     fixtureCommand(dir, 'revoke')
     const revocation = JSON.parse(readFileSync(resolve(dir, 'table-revocation.json')))
-    expect(revocation).toEqual({ system_after_revoke_http: 403 })
+    expect(revocation).toEqual({ metadata_grant: sample.metadata_grant, revoked_grant: sample.grant, system_after_revoke_http: 403 })
     const next = page.waitForResponse(r => path(r) === '/api/v1/manager/preview' && new URL(r.url()).searchParams.get('page') === '2')
     await frame(page).getByRole('button', { name: /下一页|Next page/i }).click()
     const denied = await next
@@ -645,11 +704,14 @@ test('普通用户按 DataItem Grant 读取 Iceberg，撤权后拒绝后续读�
     expect((await denied.json()).data?.rows).toBeUndefined()
     const duckDenied = await query(duck, sample.duck, duckSQL, false)
     const sparkDenied = await query(spark, sample.cluster, sparkSQL, false)
+    const structural = await verifyMetadataOnly(api, sample)
+    fixtureCommand(dir, 'finish-metadata-only')
     const current = await json(await api.get('/api/v1/system/auth/context'), 'ordinary user still signed in')
     expect(current.principal.id).toBe(sample.principal)
     expect(current.context.tenant_id).toBe(sample.tenant)
     const receipt = {
-      result: 'passed', warehouse_binding: warehouseBinding,
+      result: 'passed', warehouse_binding: warehouseBinding, append,
+      metadata_only: { result: 'passed', ...structural, ...revocation, catalog_vending_requests: 0 },
       commit: process.env.GITHUB_SHA, table_uuid: sample.uuid, scan: sample.scan, first_page_http: first.status(),
       first_page_rows: rows.rows.length, item_id: sample.item_id, item_fingerprint: sample.item_fingerprint,
       grant_boundary_hash: sample.boundary_hash, duckdb: duckRead, spark: sparkRead, grant_request_id: sample.grant,

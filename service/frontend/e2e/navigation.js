@@ -30,7 +30,7 @@ authStore.authContext = {
     scope: { type: 'tenant', tenant_id: '7' },
     permissions: [
       'service.definition.read', 'service.definition.create', 'service.definition.update',
-      'service.definition.publish', 'service.definition.offline', 'service.data_read.execute',
+      'service.definition.publish', 'service.definition.offline', 'service.application_access.update', 'service.data_read.execute',
       'meta.catalog.read', 'system.engine_catalog.read',
       'service.external_registration.read', 'service.external_registration.create',
       'service.external_registration.update', 'service.external_registration.delete'

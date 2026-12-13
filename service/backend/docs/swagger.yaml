@@ -69,6 +69,18 @@ definitions:
       summary:
         $ref: '#/definitions/events.CleanupResultSummary'
     type: object
+  client.ApplicationOption:
+    properties:
+      active:
+        type: boolean
+      granted:
+        type: boolean
+      id:
+        example: "0"
+        type: string
+      name:
+        type: string
+    type: object
   dataitem.ItemDescriptor:
     properties:
       dataType:
@@ -1923,6 +1935,21 @@ definitions:
       title:
         type: string
     type: object
+  github_com_addp_service_internal_service.ApplicationAccessView:
+    properties:
+      applications:
+        items:
+          $ref: '#/definitions/client.ApplicationOption'
+        type: array
+      can_manage:
+        type: boolean
+      managers:
+        items:
+          type: string
+        type: array
+      owner:
+        type: boolean
+    type: object
   github_com_addp_service_internal_service.RuntimePolicyResponse:
     properties:
       health_check_cron:
@@ -2949,6 +2976,204 @@ paths:
       tags:
       - RegisteredService
       x-addp-auth-mode: authenticated
+  /application-access/{kind}/{id}:
+    get:
+      parameters:
+      - description: 服务类型 | Service type
+        enum:
+        - query
+        - map
+        in: path
+        name: kind
+        required: true
+        type: string
+      - description: 服务 ID | Service ID
+        in: path
+        name: id
+        required: true
+        type: string
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/github_com_addp_service_internal_service.ApplicationAccessView'
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "401":
+          description: Unauthorized
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "403":
+          description: Forbidden
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "503":
+          description: Service Unavailable
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      security:
+      - BearerAuth: []
+      summary: 查看服务的应用调用权 | List application access
+      tags:
+      - ServiceConsumer
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - service.application_access.update
+  /application-access/{kind}/{id}/{target}/{target_id}:
+    delete:
+      parameters:
+      - description: 服务类型 | Service type
+        enum:
+        - query
+        - map
+        in: path
+        name: kind
+        required: true
+        type: string
+      - description: 服务 ID | Service ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 操作对象 | Target
+        enum:
+        - consumers
+        - managers
+        in: path
+        name: target
+        required: true
+        type: string
+      - description: 消费方或租户成员 ID | Consumer or tenant membership ID
+        in: path
+        name: target_id
+        required: true
+        type: string
+      responses:
+        "204":
+          description: No Content
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "401":
+          description: Unauthorized
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "403":
+          description: Forbidden
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "503":
+          description: Service Unavailable
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      security:
+      - BearerAuth: []
+      summary: 撤销调用权或移除管理者 | Revoke invocation or remove a manager
+      tags:
+      - ServiceConsumer
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - service.application_access.update
+    put:
+      parameters:
+      - description: 服务类型 | Service type
+        enum:
+        - query
+        - map
+        in: path
+        name: kind
+        required: true
+        type: string
+      - description: 服务 ID | Service ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 操作对象 | Target
+        enum:
+        - consumers
+        - managers
+        in: path
+        name: target
+        required: true
+        type: string
+      - description: 消费方或租户成员 ID | Consumer or tenant membership ID
+        in: path
+        name: target_id
+        required: true
+        type: string
+      responses:
+        "204":
+          description: No Content
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "401":
+          description: Unauthorized
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "403":
+          description: Forbidden
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "503":
+          description: Service Unavailable
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      security:
+      - BearerAuth: []
+      summary: 授予应用调用权或指定管理者 | Grant invocation or designate a manager
+      tags:
+      - ServiceConsumer
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - service.application_access.update
   /catalog-resources/changes:
     get:
       description: 按不透明游标返回 QueryService 的最小检索摘要变化，仅供 Catalog 服务消费 | Return QueryService
@@ -3066,65 +3291,6 @@ paths:
       x-addp-required-permissions:
       - service.cleanup_result.read
       - system.cleanup.read
-  /consumer/api-consumer-services:
-    get:
-      parameters:
-      - description: 搜索词 | Search
-        in: query
-        name: search
-        type: string
-      - default: 1
-        description: 页码 | Page
-        in: query
-        minimum: 1
-        name: page
-        type: integer
-      - default: 20
-        description: 每页数量 | Page size
-        in: query
-        maximum: 100
-        minimum: 1
-        name: page_size
-        type: integer
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/github_com_addp_service_internal_models.ConsumerServiceListResponse'
-        "400":
-          description: Bad Request
-          schema:
-            additionalProperties:
-              type: string
-            type: object
-        "401":
-          description: Unauthorized
-          schema:
-            additionalProperties:
-              type: string
-            type: object
-        "403":
-          description: Forbidden
-          schema:
-            additionalProperties:
-              type: string
-            type: object
-        "500":
-          description: Internal Server Error
-          schema:
-            additionalProperties:
-              type: string
-            type: object
-      security:
-      - BearerAuth: []
-      summary: API 消费方可授权服务列表 | List services grantable to API consumers
-      tags:
-      - ServiceConsumer
-      x-addp-auth-mode: permission
-      x-addp-required-permissions:
-      - service.definition.read
   /consumer/services:
     get:
       parameters:
@@ -6076,14 +6242,18 @@ paths:
       x-addp-auth-mode: authenticated
   /wms/{serviceName}:
     get:
-      description: 按该地图能力文档声明的 SRS 与 BoundingBox 请求地图，支持超图本地平面坐标。 | GetMap uses the
-        SRS and BoundingBox advertised for the map, including the SuperMap local planar
-        SRS.
+      description: 使用第一方会话或具有该服务调用权的 X-API-Key。按该地图能力文档声明的 SRS 与 BoundingBox 请求地图，支持超图本地平面坐标。
+        | Use first-party Bearer or a granted X-API-Key. GetMap uses the SRS and BoundingBox
+        advertised for the map, including the SuperMap local planar SRS.
       parameters:
       - description: 地图服务名 | Map service name
         in: path
         name: serviceName
         required: true
+        type: string
+      - description: API 消费凭据，与 Bearer 互斥 | API consumer key, exclusive with Bearer
+        in: header
+        name: X-API-Key
         type: string
       - description: WMS 操作 | WMS operation
         enum:

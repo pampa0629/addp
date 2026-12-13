@@ -1,5 +1,11 @@
 {
   "meta": {
+    "iceberg": {
+      "tables": "Scanned tables",
+      "select": "Select a scanned table",
+      "empty": "No visible Iceberg tables",
+      "error": "Unable to load scanned tables"
+    },
     "executionResult": {
       "title": "Scan result",
       "engine": "Engine ID",

@@ -262,3 +262,42 @@ func TestTrinoSourceFailureDoesNotExposeDriverDetail(t *testing.T) {
 		}
 	}
 }
+
+func TestSampleJoinRequiresCompleteFieldsAndFiniteDistance(t *testing.T) {
+	const locator = "addp://engine/12/path/fake?type=table&item_id=7"
+	for _, test := range []struct {
+		params string
+		valid  bool
+	}{
+		{"join_kind=equal", true}, {"join_kind=contains", true}, {"join_kind=intersects", true}, {"join_kind=distance&distance=2.5", true},
+		{"join_kind=equal&distance=2", false}, {"join_kind=distance", false}, {"join_kind=distance&distance=NaN", false}, {"join_kind=distance&distance=Inf", false},
+		{"join_kind=distance&distance=-1", false}, {"join_kind=distance&distance=0", false}, {"join_kind=distance&distance=1%20OR%201", false},
+		{"join_kind=unknown", false}, {"join_kind=equal&join_kind=contains", false}, {"", false},
+	} {
+		c := &gin.Context{Request: httptest.NewRequest("GET", "/?join_locator="+url.QueryEscape(locator)+"&left_field=a&right_field=b&left_result=id&right_result=id&"+test.params, nil)}
+		join, valid := parseSampleJoin(c)
+		if valid != test.valid || (join != nil) != test.valid {
+			t.Fatalf("%s: join=%+v valid=%v", test.params, join, valid)
+		}
+	}
+	for _, params := range []string{"left_field=id", "join_kind=equal", "join_locator=" + url.QueryEscape(locator), "distance=1"} {
+		c := &gin.Context{Request: httptest.NewRequest("GET", "/?"+params, nil)}
+		if _, ok := parseSampleJoin(c); ok {
+			t.Fatalf("partial join treated as single: %s", params)
+		}
+	}
+}
+
+func TestSampleJoinCannotFallBackToANativeTemplate(t *testing.T) {
+	left := "addp://engine/12/path/public/orders?type=table&item_id=7"
+	for _, right := range []string{left, "addp://engine/11/path/business/customers?type=table&item_id=8"} {
+		params := url.Values{
+			"locator": {left}, "join_locator": {right}, "join_kind": {"equal"},
+			"left_field": {"customer_id"}, "right_field": {"id"}, "left_result": {"id"}, "right_result": {"id"},
+		}
+		response := sampleQueryRequestForTest(&QueryHandler{}, "/engines/12/sample-query?"+params.Encode())
+		if response.Code != http.StatusBadRequest || response.Header().Get("Cache-Control") != "no-store" || !strings.Contains(response.Body.String(), "query_template_resource_invalid") {
+			t.Fatalf("right=%s status=%d body=%s", right, response.Code, response.Body.String())
+		}
+	}
+}

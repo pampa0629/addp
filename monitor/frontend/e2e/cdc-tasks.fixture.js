@@ -2,7 +2,7 @@ import { identity } from './monitoring-targets.fixture'
 const executionID = '10000000-0000-4000-8000-000000000001'
 export function task(id=7) { return { id, name: `Orders CDC ${id}`, task_type:'sync', status:'running', desired_state:'running', last_execution_id: executionID, config:{runtime:{boundary:'continuous'},load:{change_detection:{type:'cdc'}},source:{locator:`addp://engine/2/path/public/orders_${id}?type=table`},target:{parent_locator:'addp://engine/3/path/sales?type=schema',name:`orders_copy_${id}`}},capture:{generation:1,status:'running',buffer_observation:null,source_type:'postgresql',postgresql_observation:null,delay_observation:null,connector_status:'RUNNING',source_status:'ONLINE',last_observed_at:'2026-11-12T02:00:00Z'} } }
 export async function cdcTaskBackend(page,{locale='zh-cn',permissions=['transfer.task.read','monitor.execution.read'],alerts=[],rules=[],targets=[]}={}) {
- let mode='',held=null,release
+ let mode='',held=null,release,historyFaultStart
  const calls=[]
  await page.addInitScript(lang=>localStorage.setItem('addp-lang',lang),locale)
  await page.route('**/module-health/**',r=>r.fulfill({json:{status:'ready'}}))
@@ -31,8 +31,13 @@ export async function cdcTaskBackend(page,{locale='zh-cn',permissions=['transfer
       Object.assign(points[0],{recorded_at:at,consumption_state:'paused',buffer_observation:{status:'available',sampled_at:at,expires_at:expires,earliest_offset:'0',latest_offset:mode==='history-large'?'9007199254740993':'10',committed_offset:'0',lag_offsets:mode==='history-large'?'9007199254740993':'10',recovery_state:'available'}})
      }
      if(mode==='history-fault') {
-      for (const [index, lag] of [[5,'300'],[6,null],[7,'0']]) {
-       const at=new Date(start+index*60000+5000).toISOString(),expires=new Date(start+index*60000+35000).toISOString()
+      // A refresh can move the window by a minute. Keep the recorded events at their original times.
+      historyFaultStart ??= start
+      for (const [minute, lag] of [[5,'300'],[6,null],[7,'0']]) {
+       const timestamp=historyFaultStart+minute*60000
+       const index=(timestamp-start)/(step*1000)
+       if(!points[index])continue
+       const at=new Date(timestamp+5000).toISOString(),expires=new Date(timestamp+35000).toISOString()
        Object.assign(points[index],{recorded_at:at,consumption_state:'running',buffer_observation:lag===null?null:{status:'available',sampled_at:at,expires_at:expires,earliest_offset:'0',latest_offset:lag,committed_offset:'0',lag_offsets:lag,recovery_state:'available'}})
       }
      }
