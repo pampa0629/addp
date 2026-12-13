@@ -752,7 +752,7 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
         return tree
     if consumer == "module":
         # Plain module selection runs neither the Go owner command nor a Release job comparator.
-        releases = {"independent_job_inputs", "release_job_unchanged"}
+        releases = {"independent_job_inputs", "release_job_unchanged", "schedule_push_coverage"}
         other_nodes = [node for node in tree.body
                        if not isinstance(node, ast.FunctionDef) or node.name not in releases]
         if any(isinstance(node, ast.Name) and node.id == "independent_job_inputs"
