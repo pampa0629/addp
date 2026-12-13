@@ -116,6 +116,8 @@ func assertInstalledMachineCatalog(t *testing.T, db *sql.DB) {
 			r.Permissions = []string{"meta.catalog.read", "standard.domain.read", "standard.element.read", "system.cleanup_authorization.execute", "system.engine_catalog.read", "system.engine_descriptor.read", "system.execution_authorization.execute"}
 		}
 		switch r.Key {
+		case "platform.security_administrator":
+			r.Permissions = append(r.Permissions, "iam.user_security_lock.create", "iam.user_security_lock.release")
 		case "platform.system_administrator":
 			r.Permissions = append(r.Permissions, "system.format_release.update")
 		case "tenant.administrator":

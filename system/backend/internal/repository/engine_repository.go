@@ -55,6 +55,15 @@ func (r *EngineRepository) List(offset, limit int, engineType string) ([]models.
 	return engines, total, err
 }
 
+// ListHealthCheckIDs leaves connection details to the individual probe so
+// queued engines use their current configuration when a slot becomes free.
+func (r *EngineRepository) ListHealthCheckIDs(ctx context.Context) ([]uint, error) {
+	var ids []uint
+	err := r.db.WithContext(ctx).Model(&models.Engine{}).Where("lifecycle_state = ?", models.EngineLifecycleActive).
+		Order("id ASC").Limit(9999).Pluck("id", &ids).Error
+	return ids, err
+}
+
 func (r *EngineRepository) ListAll() ([]models.Engine, error) {
 	var engines []models.Engine
 	err := r.db.Where("lifecycle_state <> ?", models.EngineLifecycleDeleted).Find(&engines).Error
@@ -108,7 +117,7 @@ func (r *EngineRepository) ListVisibleByTenant(tenantID uint, engineType string,
 
 func (r *EngineRepository) ListDeleting(ctx context.Context, after uint) ([]models.Engine, error) {
 	var engines []models.Engine
-	err := r.db.WithContext(ctx).Where("lifecycle_state = ? AND id > ? AND deletion_error = ?", models.EngineLifecycleDeleting, after, "").Order("id ASC").Limit(64).Find(&engines).Error
+	err := r.db.WithContext(ctx).Select("id", "deletion_scan_task_id").Where("lifecycle_state = ? AND id > ? AND deletion_error = ?", models.EngineLifecycleDeleting, after, "").Order("id ASC").Limit(64).Find(&engines).Error
 	return engines, err
 }
 

@@ -61,6 +61,8 @@ export const iamAPI = {
     update: (id, data) => client.put(`/system/platform/users/${id}`, data),
     resetPassword: (id, data) => client.post(`/system/platform/users/${id}/reset-password`, data),
     resetMFA: (id, data) => client.post(`/system/platform/users/${id}/reset-mfa`, data),
+    securityLock: (id, data) => explicitWriteClient.post(`/system/platform/users/${id}/security-lock`, data),
+    securityUnlock: (id, data) => explicitWriteClient.post(`/system/platform/users/${id}/security-unlock`, data),
     suspend: (id, data) => client.post(`/system/platform/users/${id}/suspend`, data),
     reactivate: (id, data) => client.post(`/system/platform/users/${id}/reactivate`, data)
   },

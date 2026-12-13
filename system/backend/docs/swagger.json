@@ -12505,6 +12505,134 @@
                 ]
             }
         },
+        "/platform/users/{id}/security-lock": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "平台用户 | Platform Users"
+                ],
+                "summary": "安全锁定普通用户 | Lock user across tenants",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "用户 ID | User ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "原因与已读版本 | Reason and observed version",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMUserSecurityLockRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMManagedUserStatusResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "参数错误 | Invalid request"
+                    },
+                    "401": {
+                        "description": "未认证 | Unauthorized"
+                    },
+                    "403": {
+                        "description": "无权限 | Forbidden"
+                    },
+                    "404": {
+                        "description": "用户不存在 | User not found"
+                    },
+                    "409": {
+                        "description": "版本或状态冲突 | Version or state conflict"
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "iam.user_security_lock.create"
+                ]
+            }
+        },
+        "/platform/users/{id}/security-unlock": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "平台用户 | Platform Users"
+                ],
+                "summary": "解除普通用户安全锁 | Unlock user without restoring sessions",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "用户 ID | User ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "原因与已读版本 | Reason and observed version",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMUserSecurityLockRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMManagedUserStatusResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "参数错误 | Invalid request"
+                    },
+                    "401": {
+                        "description": "未认证 | Unauthorized"
+                    },
+                    "403": {
+                        "description": "无权限 | Forbidden"
+                    },
+                    "404": {
+                        "description": "用户不存在 | User not found"
+                    },
+                    "409": {
+                        "description": "版本或状态冲突 | Version or state conflict"
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "iam.user_security_lock.release"
+                ]
+            }
+        },
         "/platform/users/{id}/suspend": {
             "post": {
                 "security": [
@@ -28847,6 +28975,9 @@
                 "primary_email": {
                     "type": "string"
                 },
+                "security_locked": {
+                    "type": "boolean"
+                },
                 "status": {
                     "$ref": "#/definitions/github_com_addp_system_internal_iam.PrincipalStatus"
                 },
@@ -29921,6 +30052,22 @@
                 },
                 "name": {
                     "type": "string"
+                }
+            }
+        },
+        "internal_api.IAMUserSecurityLockRequest": {
+            "type": "object",
+            "required": [
+                "authorization_version",
+                "reason"
+            ],
+            "properties": {
+                "authorization_version": {
+                    "type": "string"
+                },
+                "reason": {
+                    "type": "string",
+                    "maxLength": 500
                 }
             }
         },

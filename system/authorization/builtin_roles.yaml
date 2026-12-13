@@ -1,5 +1,5 @@
 schema_version: addp.builtin_roles/v1
-manifest_version: 166
+manifest_version: 167
 roles:
   - key: platform.agent_runtime
     role_type: platform_builtin
@@ -256,6 +256,8 @@ roles:
       - iam.user.read
       - iam.user.suspend
       - iam.user.update
+      - iam.user_security_lock.create
+      - iam.user_security_lock.release
   - key: platform.security_runtime
     role_type: platform_builtin
     name_i18n_key: roles.platform.security_runtime.name

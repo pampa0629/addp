@@ -5512,6 +5512,8 @@ definitions:
         type: string
       primary_email:
         type: string
+      security_locked:
+        type: boolean
       status:
         $ref: '#/definitions/github_com_addp_system_internal_iam.PrincipalStatus'
       updated_at:
@@ -6214,6 +6216,17 @@ definitions:
         type: string
       name:
         type: string
+    type: object
+  internal_api.IAMUserSecurityLockRequest:
+    properties:
+      authorization_version:
+        type: string
+      reason:
+        maxLength: 500
+        type: string
+    required:
+    - authorization_version
+    - reason
     type: object
   internal_api.IAMVersionedLifecycleRequest:
     properties:
@@ -15983,6 +15996,88 @@ paths:
       x-addp-auth-mode: permission
       x-addp-required-permissions:
       - iam.local_account.reset
+  /platform/users/{id}/security-lock:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 用户 ID | User ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 原因与已读版本 | Reason and observed version
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_api.IAMUserSecurityLockRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_api.IAMManagedUserStatusResponse'
+        "400":
+          description: 参数错误 | Invalid request
+        "401":
+          description: 未认证 | Unauthorized
+        "403":
+          description: 无权限 | Forbidden
+        "404":
+          description: 用户不存在 | User not found
+        "409":
+          description: 版本或状态冲突 | Version or state conflict
+      security:
+      - BearerAuth: []
+      summary: 安全锁定普通用户 | Lock user across tenants
+      tags:
+      - 平台用户 | Platform Users
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - iam.user_security_lock.create
+  /platform/users/{id}/security-unlock:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 用户 ID | User ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 原因与已读版本 | Reason and observed version
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_api.IAMUserSecurityLockRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_api.IAMManagedUserStatusResponse'
+        "400":
+          description: 参数错误 | Invalid request
+        "401":
+          description: 未认证 | Unauthorized
+        "403":
+          description: 无权限 | Forbidden
+        "404":
+          description: 用户不存在 | User not found
+        "409":
+          description: 版本或状态冲突 | Version or state conflict
+      security:
+      - BearerAuth: []
+      summary: 解除普通用户安全锁 | Unlock user without restoring sessions
+      tags:
+      - 平台用户 | Platform Users
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - iam.user_security_lock.release
   /platform/users/{id}/suspend:
     post:
       consumes:

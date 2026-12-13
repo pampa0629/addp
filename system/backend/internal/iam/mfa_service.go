@@ -100,7 +100,7 @@ func (s *MFAService) BeginChallenge(
 		if err != nil {
 			return err
 		}
-		if principal.PrincipalType != PrincipalTypeUser || principal.Status != PrincipalStatusActive ||
+		if principal.PrincipalType != PrincipalTypeUser || !principal.CanAuthenticate() ||
 			principal.AuthorizationVersion != authenticated.AuthorizationVersion {
 			return commonapi.ErrUnauthorized
 		}
@@ -176,7 +176,7 @@ func (s *MFAService) VerifyChallenge(
 		if challenge.ID != snapshot.ID || challenge.PrincipalID != principal.ID || challenge.Purpose != "login" ||
 			challenge.SourceFamilyID != nil || challenge.ConsumedAt != nil ||
 			!challenge.ExpiresAt.After(now) || challenge.FailedAttempts >= maxMFAFailedAttempts ||
-			principal.PrincipalType != PrincipalTypeUser || principal.Status != PrincipalStatusActive ||
+			principal.PrincipalType != PrincipalTypeUser || !principal.CanAuthenticate() ||
 			principal.AuthorizationVersion != challenge.IssuedAuthorizationVersion {
 			return commonapi.ErrUnauthorized
 		}
@@ -219,7 +219,8 @@ func (s *MFAService) VerifyChallenge(
 		}
 		stepUpExpiresAt := now.Add(s.config.StepUpTTL)
 		result = &BeginContextSelectionInput{
-			PrincipalID: principal.ID,
+			authenticatedVersion: principal.AuthorizationVersion,
+			PrincipalID:          principal.ID,
 			Authentication: SessionAuthentication{
 				Methods: []string{"password", "totp"}, AssuranceLevel: AssuranceLevelAAL2,
 				AuthenticatedAt: now, StepUpExpiresAt: &stepUpExpiresAt,

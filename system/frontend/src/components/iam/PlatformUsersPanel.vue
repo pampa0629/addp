@@ -18,8 +18,11 @@
         </template>
       </el-table-column>
       <el-table-column prop="primary_email" :label="t('system.iam.users.email')" min-width="210" />
-      <el-table-column :label="t('system.iam.common.status')" width="120">
-        <template #default="{ row }"><el-tag :type="statusType(row.status)">{{ statusLabel(row.status) }}</el-tag></template>
+      <el-table-column :label="t('system.iam.common.status')" width="175">
+        <template #default="{ row }">
+          <el-tag :type="statusType(row.status)">{{ statusLabel(row.status) }}</el-tag>
+          <el-tag v-if="row.security_locked" type="danger">{{ t('system.iam.users.locked') }}</el-tag>
+        </template>
       </el-table-column>
       <el-table-column prop="authorization_version" :label="t('system.iam.users.authVersion')" width="130" />
       <el-table-column :label="t('system.iam.common.updatedAt')" width="180"><template #default="{ row }">{{ formatDate(row.updated_at) }}</template></el-table-column>
@@ -29,6 +32,10 @@
           <el-button v-if="can('iam.user.update') && row.status !== 'deactivated'" link type="primary" :icon="Edit" @click="openEdit(row)">{{ t('system.iam.common.edit') }}</el-button>
           <el-button v-if="canResetPassword(row)" link type="primary" :icon="Key" @click="openPasswordReset(row)">{{ t('system.iam.users.resetPassword') }}</el-button>
           <el-button v-if="canResetMFA(row)" link type="warning" :icon="Iphone" @click="openMFAReset(row)">{{ t('system.iam.users.resetMFA') }}</el-button>
+          <template v-if="!row.has_effective_platform_role && ['active', 'suspended'].includes(row.status)">
+            <el-button v-if="row.security_locked === false && can('iam.user_security_lock.create')" link type="danger" :icon="Lock" @click="openLifecycle(row, 'securityLock')">{{ t('system.iam.common.securityLock') }}</el-button>
+            <el-button v-if="row.security_locked && can('iam.user_security_lock.release')" link type="primary" :icon="Unlock" @click="openLifecycle(row, 'securityUnlock')">{{ t('system.iam.common.securityUnlock') }}</el-button>
+          </template>
           <el-button v-if="!row.has_effective_platform_role && can('iam.user.suspend') && row.status === 'active'" link type="warning" :icon="VideoPause" @click="openLifecycle(row, 'suspend')">{{ t('system.iam.common.suspend') }}</el-button>
           <el-button v-if="!row.has_effective_platform_role && can('iam.user.reactivate') && row.status === 'suspended'" link type="success" :icon="RefreshLeft" @click="openLifecycle(row, 'reactivate')">{{ t('system.iam.common.reactivate') }}</el-button>
         </template>
@@ -87,7 +94,11 @@
 
     <el-dialog v-model="lifecycleVisible" :title="t(`system.iam.common.${lifecycle.action}`)" width="520px">
       <el-form label-position="top">
-        <el-form-item :label="t('system.iam.common.reason')" required><el-input v-model="lifecycle.reason" type="textarea" :rows="3" /></el-form-item>
+        <template v-if="isSecurityAction">
+          <el-form-item :label="t('system.iam.users.account')">{{ lifecycle.row.display_name }} · ID {{ lifecycle.row.id }}</el-form-item>
+          <el-alert :closable="false" type="warning" :title="t(`system.iam.users.${lifecycle.action}Hint`)" />
+        </template>
+        <el-form-item :label="t('system.iam.common.reason')" required><el-input v-model="lifecycle.reason" type="textarea" :maxlength="isSecurityAction ? 500 : undefined" :rows="3" /></el-form-item>
       </el-form>
       <template #footer><el-button @click="lifecycleVisible = false">{{ t('system.iam.common.cancel') }}</el-button><el-button type="primary" :loading="submitting" :disabled="!lifecycle.reason.trim()" @click="submitLifecycle">{{ t('system.iam.common.confirm') }}</el-button></template>
     </el-dialog>
@@ -97,7 +108,7 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { Edit, Iphone, Key, Plus, Refresh, RefreshLeft, Search, VideoPause } from '@element-plus/icons-vue'
+import { Edit, Iphone, Key, Lock, Unlock, Plus, Refresh, RefreshLeft, Search, VideoPause } from '@element-plus/icons-vue'
 import { useI18n } from 'vue-i18n'
 import { iamAPI } from '../../api/iam'
 import { useAuthStore } from '../../store/auth'
@@ -125,6 +136,7 @@ const mfaResetFormRef = ref()
 const mfaReset = reactive({ row: null, reason: '' })
 const lifecycleVisible = ref(false)
 const lifecycle = reactive({ row: null, action: 'suspend', reason: '' })
+const isSecurityAction = computed(() => ['securityLock', 'securityUnlock'].includes(lifecycle.action))
 const rules = computed(() => ({
   display_name: [{ required: true, message: t('system.iam.validation.required'), trigger: 'blur' }],
   username: [{ required: !editing.value, message: t('system.iam.validation.required'), trigger: 'blur' }],
@@ -225,13 +237,21 @@ async function submit() {
 }
 function openLifecycle(row, action) { Object.assign(lifecycle, { row, action, reason: '' }); lifecycleVisible.value = true }
 async function submitLifecycle() {
+  if (submitting.value || !lifecycle.reason.trim()) return
   submitting.value = true
   try {
     await iamAPI.platformUsers[lifecycle.action](lifecycle.row.id, {
-      reason: lifecycle.reason.trim()
+      reason: lifecycle.reason.trim(),
+      ...(isSecurityAction.value ? { authorization_version: lifecycle.row.authorization_version } : {})
     })
     ElMessage.success(t('system.iam.common.updated')); lifecycleVisible.value = false; await load()
-  } catch (error) { ElMessage.error(error.response?.data?.error || t('system.iam.common.updateFailed')) }
+  } catch (error) {
+    if (isSecurityAction.value && error.response?.status === 409) {
+      lifecycleVisible.value = false
+      ElMessage.warning(t('system.iam.users.lockConflict'))
+      await load()
+    } else ElMessage.error(error.response?.data?.error || t('system.iam.common.updateFailed'))
+  }
   finally { submitting.value = false }
 }
 onMounted(load)

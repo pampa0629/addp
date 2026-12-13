@@ -704,7 +704,7 @@ func validateSessionCredentialSnapshot(snapshot *SessionCredentialAuthSnapshot) 
 	if !snapshot.FamilyExpiresAt.After(now) {
 		return invalidCredential(CredentialInvalidFamilyExpired)
 	}
-	if snapshot.PrincipalStatus != PrincipalStatusActive {
+	if snapshot.SecurityLocked || snapshot.PrincipalStatus != PrincipalStatusActive {
 		return invalidCredential(CredentialInvalidPrincipalInactive)
 	}
 	if snapshot.FamilyAuthorizationVersion != snapshot.PrincipalAuthorizationVersion {

@@ -1492,7 +1492,11 @@ func TestBeginDeletionWaitsForCleanupBeforeDeletingEngine(t *testing.T) {
 		t.Fatalf("assessment contexts = %#v", cleanup.assessmentContexts)
 	}
 
-	service.continueDeletion(context.Background(), engine.ID, "validation-1")
+	pending, err := repo.ListDeleting(context.Background(), 0)
+	if err != nil || len(pending) != 1 || pending[0].ID != engine.ID || pending[0].DeletionScanTaskID == nil || *pending[0].DeletionScanTaskID != "validation-1" {
+		t.Fatalf("incorrect deletion scan projection: count=%d error=%v", len(pending), err)
+	}
+	service.continueDeletion(context.Background(), pending[0].ID, *pending[0].DeletionScanTaskID)
 	stored, err = repo.GetByID(engine.ID)
 	if err != nil || stored.LifecycleState != models.EngineLifecycleDeleted {
 		t.Fatalf("deletion tombstone was not persisted: engine=%#v err=%v", stored, err)
@@ -1535,6 +1539,9 @@ func TestBeginDeletionKeepsEngineWhenCleanupFails(t *testing.T) {
 	}
 	if stored.DeletionError != "cleanup_scan_incomplete_or_failed" || stored.LifecycleState != models.EngineLifecycleDeleting {
 		t.Fatalf("cleanup failure was not persisted: %#v", stored)
+	}
+	if pending, err := repo.ListDeleting(context.Background(), 0); err != nil || len(pending) != 0 {
+		t.Fatalf("failed cleanup should not be resumed: count=%d error=%v", len(pending), err)
 	}
 }
 

@@ -13,8 +13,14 @@ from contextlib import contextmanager
 import numpy as np
 from osgeo import gdal, gdal_array, osr
 from addp_common.workflow_access import require_source_plan, stage_source_file
-from . import _native_process
-from .base import OperatorCategory, OperatorMetadata, OperatorParam, OperatorType, register_operator
+
+# The isolated child executes this file directly. Importing the operators
+# package here would register all GIS and table operators for every window.
+if __name__ == "__main__":
+    import _native_process
+else:
+    from . import _native_process
+    from .base import OperatorCategory, OperatorMetadata, OperatorParam, OperatorType, register_operator
 
 SCHEMA = "gdal.netcdf.inspect/v1"
 SLICE_SCHEMA = "gdal.netcdf.slice/v1"
@@ -538,7 +544,7 @@ def _register(name, function, params):
         overview="受控NetCDF单文件只读", use_cases=["变量和维度查看", "有界原始值切片"],
         notes=["CDF-1/2/5 and validated NetCDF-4 root numeric profile", "No implicit coordinate system or time conversion"], workflow_example={})
     def invoke(**kwargs):
-        completed = _native_process.run([sys.executable, "-c", "from operators.netcdf import _native_main; _native_main()"],
+        completed = _native_process.run([sys.executable, str(Path(__file__).resolve())],
             input=json.dumps({"operation": function.__name__, "params": kwargs}, allow_nan=False), env=_native_environment(), capture_output=True, text=True, timeout=120)
         if completed.returncode != 0:
             raise RuntimeError("NetCDF native process failed")
@@ -551,10 +557,13 @@ def _register(name, function, params):
     return register_operator(metadata, invoke)
 
 
-OPERATORS = dict([
-    _register("netcdf.inspect", inspect, []),
-    _register("netcdf.read_slice", read_slice, [
-        OperatorParam(name="source_version", type="param", data_type="string", description="Scanned source content SHA256", required=True),
-        OperatorParam(name="selection", type="param", data_type="object", description="Variable, leading indices and bounded XY window", required=True),
-    ]),
-])
+if __name__ == "__main__":
+    _native_main()
+else:
+    OPERATORS = dict([
+        _register("netcdf.inspect", inspect, []),
+        _register("netcdf.read_slice", read_slice, [
+            OperatorParam(name="source_version", type="param", data_type="string", description="Scanned source content SHA256", required=True),
+            OperatorParam(name="selection", type="param", data_type="object", description="Variable, leading indices and bounded XY window", required=True),
+        ]),
+    ])

@@ -454,6 +454,15 @@ func (s *Storage) createOAuthFamily(
 	if err != nil {
 		return nil, err
 	}
+	// Serialize authorization-code redemption with a user lock. A code
+	// granted before lock/unlock cannot issue a new family afterwards.
+	principal, err := repository.LockPrincipal(ctx, session.PrincipalID)
+	if err != nil {
+		return nil, repositoryErrorToFosite(err)
+	}
+	if !principal.CanAuthenticate() || principal.AuthorizationVersion != session.IssuedAuthorizationVersion {
+		return nil, fosite.ErrInvalidGrant
+	}
 	family := &iam.RefreshTokenFamily{
 		ProtocolRequestID:          &requestID,
 		PrincipalID:                session.PrincipalID,
@@ -532,7 +541,7 @@ func (s *Storage) familyAuthorizationIsCurrent(ctx context.Context, family *iam.
 		return false
 	}
 	principal, err := iam.NewRepository(s.dbFromContext(ctx)).GetPrincipal(ctx, family.PrincipalID)
-	return err == nil && principal.Status == iam.PrincipalStatusActive &&
+	return err == nil && principal.CanAuthenticate() &&
 		principal.AuthorizationVersion == family.IssuedAuthorizationVersion
 }
 

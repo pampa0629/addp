@@ -137,7 +137,7 @@ func (s *EmergencySessionService) Create(ctx context.Context, in CreateEmergency
 		if err := tx.db.WithContext(ctx).Create(row).Error; err != nil {
 			return wrapRepositoryError(err)
 		}
-		if err := writeEmergencyAudit(ctx, tx, emergencyAuditActor(in.Audit, current), "created", row); err != nil {
+		if err := writeEmergencyAudit(ctx, tx, sessionAuditActor(in.Audit, current), "created", row); err != nil {
 			return err
 		}
 		finished, err := tx.emergencyTime(ctx)
@@ -443,7 +443,7 @@ func (s *EmergencySessionService) Mutate(ctx context.Context, in MutateEmergency
 		if err != nil {
 			return err
 		}
-		if err := writeEmergencyAudit(ctx, tx, emergencyAuditActor(in.Audit, current), action, updated); err != nil {
+		if err := writeEmergencyAudit(ctx, tx, sessionAuditActor(in.Audit, current), action, updated); err != nil {
 			return err
 		}
 		// Audit/lock waits may cross an expiry. Such a transaction must roll back.
@@ -499,13 +499,6 @@ func emergencyRequestScope(row *EmergencySessionRequest, actor *SessionCredentia
 		return commonapi.ErrNotFound
 	}
 	return nil
-}
-
-func emergencyAuditActor(metadata AuditMetadata, actor *SessionCredentialAuthSnapshot) AuditMetadata {
-	pid, kind, scope := actor.FamilyPrincipalID, PrincipalTypeUser, actor.FamilyContextType
-	metadata.PrincipalID, metadata.PrincipalType, metadata.ContextType = &pid, &kind, &scope
-	metadata.TenantID = actor.TenantID
-	return metadata
 }
 
 func writeEmergencyAudit(ctx context.Context, r *Repository, metadata AuditMetadata, action string, row *EmergencySessionRequest) error {

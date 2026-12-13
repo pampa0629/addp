@@ -24,6 +24,9 @@ for (const locale of ['zh-cn', 'en']) test(`uptime axis and hover use one durati
   await page.goto(`/node-resources/${node}?metric=node.uptime_seconds&range=5m&refresh=off`)
   await expect(page.getByTestId('resource-chart').locator('canvas')).toBeVisible()
   const refresh = () => page.getByRole('button', { name: locale === 'en' ? 'Refresh' : '刷新', exact: true }).click()
+  // Keep the evidence open across refreshes. Collapsing it shifts the chart during pointer input.
+  await page.getByText(locale === 'en' ? 'View sample details' : '查看采样明细', { exact: true }).click()
+  const evidence = page.getByTestId('resource-evidence')
   let zoom = 0
   for (const [raw, divisor, zhUnit, enUnit, zhElapsed, enElapsed, display] of [
     [30, 1, '秒', 'seconds', '30秒钟', '30 seconds', '30.00'],
@@ -42,9 +45,9 @@ for (const locale of ['zh-cn', 'en']) test(`uptime axis and hover use one durati
     expect(props.rows.at(-1).uptime).toBe(raw / divisor)
     expect(props.config.field_presentations.at(-1).precision).toBe(2)
     expect((await resourceChartState(page)).start).toBeCloseTo(zoom, 2)
-    await page.getByText(locale === 'en' ? 'View sample details' : '查看采样明细', { exact: true }).click()
-    await page.getByTestId('resource-evidence').scrollIntoViewIfNeeded()
-    await expect(page.getByTestId('resource-evidence')).toContainText(locale === 'en' ? enElapsed : zhElapsed)
+    await expect(evidence).toBeVisible()
+    await evidence.scrollIntoViewIfNeeded()
+    await expect(evidence).toContainText(locale === 'en' ? enElapsed : zhElapsed)
     await expect(page.getByTestId('resource-uptime').locator('strong')).toHaveText(locale === 'en' ? '1 hour' : '1小时')
     const count = state.reads.length, url = page.url()
     if (!zoom) {

@@ -46,6 +46,31 @@ type machineCatalog struct {
 var platformAdministratorRoles = []string{"platform.system_administrator", "platform.security_administrator", "platform.audit_administrator"}
 
 func installMySQLIAMCatalog(tx *gorm.DB, from int64) error {
+	if err := installMySQLIAMCatalogThrough42(tx, from); err != nil {
+		return err
+	}
+	if from < 43 {
+		if err := tx.Exec(`INSERT INTO permissions (
+    permission_key, owner_module, action, risk_level, allowed_scope_types,
+    tenant_customizable, delegable, status, name_i18n_key, description_i18n_key
+) VALUES
+    ('iam.user_security_lock.create', 'system', 'create', 'high', JSON_ARRAY('platform'), false, false,
+     'active', 'permissions.iam.user_security_lock.create.name', 'permissions.iam.user_security_lock.create.description'),
+    ('iam.user_security_lock.release', 'system', 'release', 'high', JSON_ARRAY('platform'), false, false,
+     'active', 'permissions.iam.user_security_lock.release.name', 'permissions.iam.user_security_lock.release.description')`).Error; err != nil {
+			return err
+		}
+		return tx.Exec(`INSERT INTO role_permissions (role_id, permission_id, source_type)
+SELECT r.id, p.id, 'product'
+FROM roles r JOIN permissions p
+    ON p.permission_key IN ('iam.user_security_lock.create', 'iam.user_security_lock.release')
+WHERE r.role_key = 'platform.security_administrator' AND r.role_type = 'platform_builtin'
+  AND r.tenant_id IS NULL AND r.status = 'active'`).Error
+	}
+	return nil
+}
+
+func installMySQLIAMCatalogThrough42(tx *gorm.DB, from int64) error {
 	if err := installMySQLIAMCatalogThrough41(tx, from); err != nil {
 		return err
 	}
