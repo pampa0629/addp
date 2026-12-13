@@ -324,7 +324,7 @@ class BuildRegistrationTest(unittest.TestCase):
             "      - id: changed-whitespace\n        run: python3 scripts/test/changed-gate.py --platform-ci\n"
             "      - id: documentation-gate\n        if: steps.changed-whitespace.outputs.scope == 'documentation'\n"
             "        env:\n          BASE_REF: ${{ steps.changed-whitespace.outputs.base }}\n        run: make test-changed\n"
-            "      - id: platform-preflight\n        if: steps.changed-whitespace.outputs.scope == 'full'\n"
+            "      - id: platform-preflight\n        if: steps.changed-whitespace.outputs.scope == 'full' && steps.changed-whitespace.outputs.platform_checks != 'build-registration'\n"
             "        run: make test-platform-preflight\n"
             "      - uses: actions/setup-go@sha\n        if: steps.changed-whitespace.outputs.platform_checks == 'full'\n"
             "      - run: |\n          sudo apt-get install -y --no-install-recommends ripgrep\n"
@@ -652,12 +652,13 @@ class BuildRegistrationTest(unittest.TestCase):
     def test_platform_preflight_is_required_before_toolchain_preparation(self) -> None:
         workflow = self.repository / ".github/workflows/platform-ci.yml"
         original = workflow.read_text()
-        scope = "        if: steps.changed-whitespace.outputs.scope == 'full'\n"
+        scope = "        if: steps.changed-whitespace.outputs.scope == 'full' && steps.changed-whitespace.outputs.platform_checks != 'build-registration'\n"
         step = "      - id: platform-preflight\n" + scope + "        run: make test-platform-preflight\n"
-        go_setup = "      - uses: actions/setup-go@sha\n" + scope.replace(".scope", ".platform_checks")
+        go_setup = "      - uses: actions/setup-go@sha\n        if: steps.changed-whitespace.outputs.platform_checks == 'full'\n"
         for changed in (
             original.replace(step, ""),
             original.replace(step + go_setup, go_setup + step),
+            original.replace(scope, scope.replace("build-registration", "frontend")),
             original.replace(step, step.replace("        run:", "        if: false\n        run:")),
             original.replace(step, step + "        continue-on-error: true\n"),
         ):
