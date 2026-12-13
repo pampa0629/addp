@@ -203,7 +203,7 @@ func TestMinIOBasicObjectCompositionAtBucketRootAndPrefix(t *testing.T) {
 						expectedRefs++
 					}
 					resources = append(resources, objectResourceForTest(9, "addp", prefix+"unrelated.PNG", 10, ""))
-					claims, items, warnings := scanflow.DetectObjectCatalogCompositeItems(t.Context(), reader, reader, nil, 9, resources, "", false)
+					claims, items, warnings := scanflow.DetectObjectCatalogCompositeItems(t.Context(), reader, reader, nil, 9, resources, "", false, nil)
 					if len(warnings) != 0 || len(items) != 1 || reader.ranges == 0 || reader.contentCalls != 0 {
 						t.Fatalf("items=%v warnings=%v ranges=%d", items, warnings, reader.ranges)
 					}
@@ -241,7 +241,7 @@ func TestMinIOBasicDAEDoesNotClaimTexturesFromIncompleteXML(t *testing.T) {
 	} {
 		reader := &objectModelStructureSpy{primary: plugin.ObjectItemPath(9, "addp", "broken/model.dae"), data: []byte(raw)}
 		resources := []scanresource.StorageResource{objectResourceForTest(9, "addp", "broken/model.dae", int64(len(raw)), ""), objectResourceForTest(9, "addp", "broken/texture.png", 73, "")}
-		claims, items, warnings := scanflow.DetectObjectCatalogCompositeItems(t.Context(), reader, reader, nil, 9, resources, "", false)
+		claims, items, warnings := scanflow.DetectObjectCatalogCompositeItems(t.Context(), reader, reader, nil, 9, resources, "", false, nil)
 		if len(warnings) != 0 || len(items) != 1 || reader.contentCalls != 0 {
 			t.Fatalf("incomplete observation: items=%v warnings=%v", items, warnings)
 		}
@@ -431,7 +431,7 @@ func TestMinIOBasicOBJMatchesOnlyDeclaredNestedImagesInObservedBucket(t *testing
 					resources = append(resources, objectResourceForTest(9, bucket, prefix+name, int64(len(raw)), ""))
 					reader.contentByPath[bucket+"/"+prefix+name] = raw
 				}
-				claims, items, warnings := scanflow.DetectObjectCatalogCompositeItems(t.Context(), reader, reader, nil, 9, resources, "", false)
+				claims, items, warnings := scanflow.DetectObjectCatalogCompositeItems(t.Context(), reader, reader, nil, 9, resources, "", false, nil)
 				if len(warnings) != 0 || len(items) != 1 {
 					t.Fatalf("items=%v warnings=%v", items, warnings)
 				}
@@ -489,7 +489,7 @@ func TestMinIOBasicGLBCompositionAtBucketRootAndPrefix(t *testing.T) {
 				primary := prefix + " 原名 %.GLB"
 				reader := &objectModelStructureSpy{primary: plugin.ObjectItemPath(9, "addp", primary), data: raw}
 				resources := []scanresource.StorageResource{objectResourceForTest(9, "addp", primary, int64(len(raw)), ""), objectResourceForTest(9, "addp", prefix+"unrelated.PNG", 10, "")}
-				claims, items, warnings := scanflow.DetectObjectCatalogCompositeItems(t.Context(), reader, reader, nil, 9, resources, "", false)
+				claims, items, warnings := scanflow.DetectObjectCatalogCompositeItems(t.Context(), reader, reader, nil, 9, resources, "", false, nil)
 				if len(warnings) != 0 || len(items) != 1 || reader.ranges == 0 || reader.contentCalls != 0 {
 					t.Fatalf("GLB composition absent: %+v %+v", items, warnings)
 				}

@@ -205,7 +205,7 @@ Meta 先登记 Iceberg 表，System 对该 UUID 对应的 DataItem 签发精确 
 
 ## 物理分片与逻辑表授权
 
-### Delta Lake 与 Hudi 误识别调查（本机，待处理）
+### Delta Lake 与 Hudi 误识别调查（本机，修复前）
 
 **适用限制**　ADDP 当前支持普通 Parquet 数据集和通过 REST Catalog 接入的 Iceberg v2 表。Delta Lake 和 Hudi 目录的 Parquet 文件可能包含已被替换的旧版本。请将此类表与普通文件扫描范围分开，勿将其物理目录或分片作为当前表授权和消费。
 
@@ -222,7 +222,22 @@ Meta 先登记 Iceberg 表，System 对该 UUID 对应的 DataItem 签发精确 
 
 逐个表根深扫时，平铺 Delta 表仍被当作普通整表。分区 Delta 表描述失败（`content not found`），Hudi 有两个空的提交请求文件读取范围出错。这两次扫描均返回失败，但库中各留有 3 个单文件 Parquet 数据项。单扫包含旧文件的 Delta 分区时，基础和深度扫描都登记了两个单文件。普通 Parquet 对照在两种扫描深度下都只登记一项。
 
-**原因及建议**　Meta 按分区和文件名组合候选。Common 初次识别会检查 `IncompleteSubtree`，Meta 的 `resolveTableFileDataItem` 再次识别时未传递该约束。普通 Parquet 读取器不解释 Delta 事务日志或 Hudi 时间线。仅过滤日志文件无法区分有效分片。建议在判定普通 Parquet 前核实表根归属，整桶、局部扫描和刷新采用一致规则。对已登记、已授权的冲突项先报告管理员处理。识别规则与存量授权的处置方式待确认，本轮未更改运行行为。
+**原因及建议**　Meta 按分区和文件名组合候选。Common 初次识别会检查 `IncompleteSubtree`，Meta 的 `resolveTableFileDataItem` 再次识别时未传递该约束。普通 Parquet 读取器不解释 Delta 事务日志或 Hudi 时间线。仅过滤日志文件无法区分有效分片。建议在判定普通 Parquet 前核实表根归属，整桶、局部扫描和刷新采用一致规则。对已登记、已授权的冲突项先报告管理员处理。本轮调查未更改运行行为。后续已按下方规则隔离表根并保留存量项，实际 Grant 仍由管理员核查。
+
+#### Delta Lake 与 Hudi 表根隔离复验（本机）
+
+2026-12-13，复用本机删除 ID 2 后保留历史文件的 Delta 分区表、Delta 平铺表、Hudi Copy-on-Write 分区表。向独占 MinIO 分别上传 5、4、12 个对象。临时 Go 测试调用 Meta 扫描和刷新运行时，以 SQLite 保存扫描结果，将实际登记属性交给 Manager 的预览 Provider。原样本和已有服务未改动，测试容器已清理。
+
+| 范围 | 实测结果 |
+| --- | --- |
+| 整桶及三个表根逐个扫描 | basic、deep 均未登记三张表的文件或整表。整桶只登记两个普通 Parquet 对照数据集，各一个 `whole`。 |
+| 单独扫描 Delta 的 `dt=2026-12-01` | 两种深度均因上级表根归属被拒绝，新增数据项为 0。 |
+| 普通 Parquet 与移除事务标记的物理文件对照 | Manager 分别读出 `[1, 3]` 与 `[1, 1, 2, 3]`。缺少标记的副本无法还原删除语义，不能当作当前湖表使用。 |
+| 先登记并深刷普通单文件，再在父目录加入 `_delta_log/` | 精确叶子、引用组、已知项刷新和整桶扫描在 basic、deep 均报告冲突。原项 ID 为 1，指纹前缀 `2a003a3d3c74` 保持不变，未生成索引删除操作，相邻目录仍登记。无扩展名的同内容文件在深扫识别为 Parquet 后也未登记。 |
+
+确定性测试另覆盖文件系统、空分区、原整表内新增事务目录、受限目标、标记核实失败、相近名称与跨租户／引擎隔离。标准入口为 `make test-module MODULE=common GO_ONLY=1` 和 `make test-module MODULE=meta GO_ONLY=1`。局部扫描只核实同一来源各级祖先下两个保留目录，FTP 的 MLST 550 无法区分缺失与拒绝访问，此时须改用完整清单扫描。
+
+**管理员处置**　Meta 报告既有 DataItem 冲突。管理员须在 System 核对相应 Grant，显式处理授权后再处置旧项。扫描不会代为撤权，也未证明旧项不能继续读取。本次没有创建实际 System Grant，未经过 Gateway、Console 或 Hosted，没有验证原生 Delta Lake 或 Hudi 表读取。
 
 ### Parquet 扫描联验
 
