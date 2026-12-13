@@ -351,7 +351,7 @@ class FrontendCIRegistrationTest(unittest.TestCase):
                 if "/workflows/platform-ci.yml/runs?" in endpoint:
                     return json.dumps({"workflow_runs": [run]})
                 if "/runs/100/attempts/1/jobs?" in endpoint:
-                    return json.dumps({"jobs": jobs})
+                    return json.dumps({"total_count": len(jobs), "jobs": jobs})
                 if endpoint.endswith("/jobs/1/logs"):
                     return log
                 if endpoint.endswith("/jobs/2/logs"):

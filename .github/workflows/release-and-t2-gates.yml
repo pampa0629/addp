@@ -128,6 +128,15 @@ jobs:
           echo "Release and T2 schedule base: ${base:-initial validation}"
           echo "ADDP_CI_SCHEDULE_BASE=$base" >> "$GITHUB_ENV"
 
+      - name: Check same-tree PR evidence for independent Release gates
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.image_control.outputs.only != 'true'
+        env:
+          ADDP_CI_GH_TOKEN: ${{ github.token }}
+          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_BEFORE: ${{ github.event.before }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+        run: python3 scripts/ci/select-module-gate.py --release-pr-coverage
+
       - name: Select Business Trino connector
         id: trino
         env:
@@ -449,23 +458,21 @@ jobs:
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         id: spark_table
         env:
-          ADDP_CI_GH_TOKEN: ${{ github.token }}
           ADDP_CI_BEFORE: ${{ steps.image_control.outputs.only == 'true' && github.sha || github.event.before }}
           ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-spark-table --t2-execution-inputs --runtime-engine-messages spark mysql doris --reuse-spark-pr
+        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-spark-table --t2-execution-inputs --runtime-engine-messages spark mysql doris
 
       - name: Select Spark native federation
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         id: spark_federation
         env:
-          ADDP_CI_GH_TOKEN: ${{ github.token }}
           ADDP_CI_BEFORE: ${{ steps.image_control.outputs.only == 'true' && github.sha || github.event.before }}
           ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-spark-federation --t2-execution-inputs --runtime-engine-messages spark mysql doris --reuse-spark-pr
+        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-spark-federation --t2-execution-inputs --runtime-engine-messages spark mysql doris
 
       - name: Select Monitor PostgreSQL gate
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
@@ -3406,3 +3413,9 @@ jobs:
         env:
           MONITOR_TRACES_PYTHON: python
         run: make test-monitor-traces
+      - name: Summarize Monitor trace gate
+        if: always()
+        uses: ./.github/actions/ci-gate-summary
+        with:
+          gate: Monitor HTTP trace infrastructure
+          status: ${{ job.status }}
