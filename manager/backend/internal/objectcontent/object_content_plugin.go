@@ -25,6 +25,7 @@ import (
 
 // ObjectContentRequest 描述对象内容的上下文信息。
 type ObjectContentRequest struct {
+	EngineType  string
 	Locator     string
 	Bucket      string
 	Path        string // 目录路径（以 / 结尾），不含文件名
@@ -606,7 +607,8 @@ type rawDocumentContentHandler struct {
 func (h *rawDocumentContentHandler) Handle(ctx context.Context, req *ObjectContentRequest, fetcher ObjectContentProvider) (*models.ObjectPreviewContent, bool, error) {
 	limit := h.maxBytes
 	metadata := buildPreviewMetadata(req, limit)
-	if req != nil && strings.TrimSpace(req.PreviewURL) != "" {
+	textOnly := req != nil && req.EngineType == "rustfs" && h.contentKind == models.ObjectPreviewKindPPTX
+	if !textOnly && req != nil && strings.TrimSpace(req.PreviewURL) != "" {
 		content := &models.ObjectPreviewContent{
 			Kind:            h.contentKind,
 			URL:             strings.TrimSpace(req.PreviewURL),
@@ -628,6 +630,17 @@ func (h *rawDocumentContentHandler) Handle(ctx context.Context, req *ObjectConte
 			Truncated: true,
 			Metadata:  metadata,
 		}), true, nil
+	}
+	if textOnly {
+		reader, err := format.GetDocumentTextReader(format.FormatPPTX)
+		if err != nil {
+			return nil, false, err
+		}
+		text, cut, err := reader.ReadDocumentText(ctx, bytes.NewReader(data), maxTextPreviewBytes, nil)
+		if err != nil {
+			return nil, false, err
+		}
+		return decoratePreviewContent(&models.ObjectPreviewContent{Kind: models.ObjectPreviewKindText, Text: text, Truncated: cut, Metadata: metadata}), cut, nil
 	}
 	if len(data) == 0 {
 		message := h.emptyTip

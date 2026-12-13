@@ -113,6 +113,17 @@ class HostedContinuousGateTest(unittest.TestCase):
         self.assertEqual(continuous.count(selected), 3)
         self.assertIn(selected + """ && '["redpanda","kafka"]' || '["redpanda"]'""", continuous)
 
+    def test_inflight_reuses_only_the_dedicated_mysql_deployment(self):
+        script = SCRIPT.read_text()
+        setup = script[script.index('continuous_case='):script.index('compose_continuous()')]
+        for case, profile, enabled in [('cdc-target-inflight', 'mysql-target', 1), ('mysql-target', 'mysql-target', 0),
+                                       ('full', 'full', 0), ('pg-source-system-outage', 'pg-source-system-outage', 0)]:
+            result = subprocess.check_output(['bash', '-euc', 'HOSTED_FIXTURE_CONTAINERS=()\n' + setup +
+                    'echo "$ADDP_ONLINE_CONTINUOUS_CASE $ADDP_ONLINE_CDC_INFLIGHT"'],
+                    env=dict(os.environ, ADDP_ONLINE_CONTINUOUS_CASE=case, GITHUB_RUN_ID='1', GITHUB_RUN_ATTEMPT='1',
+                             SCRIPT_DIR='/scripts', ROOT_DIR='/repo'), text=True)
+            self.assertEqual(result.strip(), f'{profile} {enabled}')
+
     def test_formal_start_identity_two_engines_gate_truth_and_cleanup(self):
         result = self.gate()
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)

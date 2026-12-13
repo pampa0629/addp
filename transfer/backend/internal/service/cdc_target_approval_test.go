@@ -138,7 +138,7 @@ func checkCDCTargetApprovalAndClaim(t *testing.T, db *gorm.DB) {
 		ExecutionID: claim.ExecutionID, TenantID: int(task.TenantID), Module: execution.ModuleTransfer,
 		TaskType: execution.TaskTypeSync, SourceTaskID: execution.NewSourceTaskIDFromUint(task.ID),
 		ExecutionBoundary: execution.ExecutionBoundaryContinuous, Status: execution.ExecutionStatusRunning,
-		TriggerType: "manual", Source: execution.ModuleTransfer,
+		TriggerType: "manual", Source: execution.ModuleTransfer, Attempt: 1, StartedAt: &started,
 	}
 	if err := db.Create(&item).Error; err != nil {
 		t.Fatal(err)
@@ -148,6 +148,30 @@ func checkCDCTargetApprovalAndClaim(t *testing.T, db *gorm.DB) {
 		LeaseUntil: until, HeartbeatAt: started, ClaimedAt: started, FencingToken: 1, ClaimProofHash: &hash}
 	if err := db.Create(&lease).Error; err != nil {
 		t.Fatal(err)
+	}
+	if db.Dialector.Name() == "postgres" {
+		t.Run("renew_while_approved_target_write_is_in_flight", func(t *testing.T) {
+			leases := repository.NewRuntimeLeaseRepository(db, repository.ContinuousRecoveryPolicy{})
+			// The write callback holds the real task and approval locks. Renew must
+			// finish on another connection before this callback returns.
+			err := repo.WithCDCTargetWrite(t.Context(), &task, 20, func(ctx context.Context, _ int64) error {
+				renewCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+				defer cancel()
+				return leases.Renew(renewCtx, task.ID, lease.OwnerInstanceID, lease.FencingToken, 30*time.Second)
+			})
+			if err != nil {
+				t.Fatalf("renew during target write: %v", err)
+			}
+			var current models.RuntimeLease
+			if err := db.Where("task_id = ?", task.ID).First(&current).Error; err != nil {
+				t.Fatal(err)
+			}
+			if current.ExecutionID != lease.ExecutionID || current.OwnerInstanceID != lease.OwnerInstanceID ||
+				current.FencingToken != lease.FencingToken || !current.HeartbeatAt.After(lease.HeartbeatAt) ||
+				!current.LeaseUntil.After(current.HeartbeatAt) || current.LeaseUntil.After(current.HeartbeatAt.Add(30*time.Second)) {
+				t.Fatal("renewal did not advance the current claim heartbeat within its authorization deadline")
+			}
+		})
 	}
 	claimRead := func(input client.CDCApplyClaim, want bool) {
 		t.Helper()
