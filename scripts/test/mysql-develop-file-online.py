@@ -128,7 +128,6 @@ def run(nfs, secret, run_id, artifacts):
 
     export = nfs.lifecycle('start', secret, run_id, compose_bridge=(network, infra))
     root = nfs.owned_root(secret, run_id)
-    staging = root / '.addp-publication'
     outputs = root / 'outputs'
     initial = physical(runtime['Image'], root, 'seed')
     command(['sudo', 'chown', f'{uid}:{gid}', str(outputs)])
@@ -184,7 +183,7 @@ def run(nfs, secret, run_id, artifacts):
             require(len(candidates) == 0 and time.monotonic() < deadline, 'expected one online GeoPython Runtime')
             time.sleep(2)
         run_approval_scenario(actor, approver, grants, mysql, tenant, engine, runtime_id, uid, gid,
-                              source_locator, staging, outputs, runtime['Image'], initial, record)
+                              source_locator, outputs, runtime['Image'], initial, record)
     except BaseException:
         try:
             record({'stage': 'source_grant_cleanup', **grants.cleanup()})
@@ -198,7 +197,7 @@ def run(nfs, secret, run_id, artifacts):
 
 
 def run_approval_scenario(actor, approver, grants, mysql, tenant, engine, runtime_id, uid, gid,
-                          source, staging, outputs, image, initial, record):
+                          source, outputs, image, initial, record):
     parent = f'addp://engine/{engine}/path/outputs?type=directory'
     approver_binding = {}
 
@@ -221,27 +220,26 @@ def run_approval_scenario(actor, approver, grants, mysql, tenant, engine, runtim
         return raster.wait_execution(actor, 'develop', execution, 180, expected=expected, on_observation=record_terminal)
 
     wrong_uid = 65533 if uid != 65533 else 65532
-    command(['sudo', 'chown', f'{wrong_uid}:{gid}', str(staging)])
-    require(staging.stat().st_uid == wrong_uid and staging.stat().st_mode & 0o7777 == 0o700, 'wrong-owner control is invalid')
+    command(['sudo', 'chown', f'{wrong_uid}:{gid}', str(outputs)])
+    require(outputs.stat().st_uid == wrong_uid and outputs.stat().st_mode & 0o7777 == 0o755, 'wrong-owner control is invalid')
     definition = topology.normalize_definition(source, parent)
     definition['tasks'].pop()  # A distinct single target for the wrong-owner execution.
     definition['tasks'][-1]['params']['target_name'] = WRONG_OWNER_TARGET
     wrong = raster.submit(actor, runtime_id, definition)
-    record({'stage': 'wrong_owner_submitted', 'staging_uid': wrong_uid, 'staging_mode': '0700', 'execution_id': wrong})
+    record({'stage': 'wrong_owner_submitted', 'output_uid': wrong_uid, 'output_mode': '0755', 'execution_id': wrong})
     wrong_approval = approve(wrong, WRONG_OWNER_TARGET, 0)
     failed = wait_execution(wrong, 'failed')
     failed_row = file_snapshot(mysql, tenant, wrong)
     verify_worker_result(failed_row, 'failed', [wrong_approval['approval_id']])
     require(failed.get('error_details', {}).get('code') == 'develop.workflow.execution_failed'
-            and not failed.get('outputs') and not list(outputs.iterdir())
-            and not command(['sudo', 'find', str(staging), '-mindepth', '1', '-maxdepth', '1', '-print', '-quit']),
-            'wrong-owner execution left a public file or private staging residue')
+            and not failed.get('outputs') and not list(outputs.iterdir()),
+            'wrong-owner execution left a public file or temporary file')
     record({'stage': 'wrong_owner_failed', 'execution_id': wrong, 'worker': failed_row,
             'error_details': failed.get('error_details'), 'physical_outputs': []})
 
-    command(['sudo', 'chown', f'{uid}:{gid}', str(staging)])
-    require((staging.stat().st_uid, staging.stat().st_gid, staging.stat().st_mode & 0o7777) == (uid, gid, 0o700),
-            'positive execution requires exact Develop owner and mode 0700')
+    command(['sudo', 'chown', f'{uid}:{gid}', str(outputs)])
+    require((outputs.stat().st_uid, outputs.stat().st_gid, outputs.stat().st_mode & 0o7777) == (uid, gid, 0o755),
+            'positive execution requires exact Develop owner and mode 0755')
     execution = raster.submit(actor, runtime_id, topology.normalize_definition(source, parent))
     require(execution != wrong, 'wrong-owner and positive cases must use separate executions')
     record({'stage': 'dual_target_submitted', 'execution_id': execution})
@@ -297,7 +295,7 @@ def run_approval_scenario(actor, approver, grants, mysql, tenant, engine, runtim
 
 
 if __name__ == '__main__':
-    nfs_fixture = NFSExport('develop-file', command, publication_staging=True)
+    nfs_fixture = NFSExport('develop-file', command, publication=True)
     secret_dir = nfs_fixture.guard(os.environ)
     fixture_run_id = os.environ['ADDP_ONLINE_TEST_RUN_ID']
     if sys.argv[1:] == ['stop-nfs']:
