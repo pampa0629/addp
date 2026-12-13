@@ -946,6 +946,57 @@ class SelectModuleGateTest(unittest.TestCase):
                 self.base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
                 self.assertTrue(selected(self.commit(path)))
 
+    def test_tidb_and_mongodb_select_only_their_suite_inputs(self) -> None:
+        tidb, mongo = "common-tidb", "manager-mongodb-security"
+        gates = {tidb, mongo}
+        self.commit("manager/backend/go.mod", "module example.com/manager\n")
+        for gate in sorted(gates):
+            path = f"scripts/test/{gate}-gate.sh"
+            self.commit(path, (SCRIPT.parents[2] / path).read_text())
+        path = MODULE.RELEASE_WORKFLOW
+        workflow = (SCRIPT.parents[2] / path).read_text()
+        self.base = self.commit(path, workflow)["ADDP_CI_HEAD"]
+
+        def selected(env):
+            return {gate for gate in gates if MODULE.select_module(
+                self.repository, gate.split("-")[0], env | {"ADDP_CI_RELEASE_SELECTION": "true"},
+                t2_gate=gate, t2_execution_inputs=True,
+            )[0]}
+
+        for name, expected in (
+            ("develop/backend/internal/service/federated_query_service.go", set()),
+            ("scripts/test/iceberg-table-seed.py", set()),
+            ("scripts/test/polaris-catalog.py", set()),
+            ("common/engine/plugins/iceberg/reader_test.go", set()),
+            ("manager/frontend/src/Preview.vue", set()),
+            ("scripts/test/docker-compose.tidb-t2.yml", {tidb}),
+            ("business/scripts/online-tidb-consumer-fixture.sh", {tidb}),
+            ("common/engine/plugins/tidb/integration_test.go", {tidb}),
+            ("transfer/backend/internal/executor/tidb_watermark_integration_test.go", {tidb}),
+            ("model/backend/internal/service/metric_plan_tidb_integration_test.go", {tidb}),
+            ("meta/backend/internal/scanadapter/tidb_authorization_facts_integration_test.go", {tidb}),
+            ("service/backend/internal/service/query_analytical_tidb_test.go", {tidb}),
+            ("manager/backend/internal/api/preview_protection_mongodb_integration_test.go", {mongo}),
+            ("common/engine/plugins/mongodb/nosql_test.go", {mongo}),
+            ("transfer/backend/internal/protection/gate_mongodb_integration_test.go", {mongo}),
+            ("transfer/backend/internal/service/execution_engine_service_test.go", {mongo}),
+            ("common/dataprotection/policy.go", gates),
+            ("transfer/backend/go.sum", gates),
+        ):
+            event = self.push(name)
+            with self.subTest(path=name):
+                self.assertEqual(expected, selected(event))
+                self.assertEqual(expected, selected(event | {"ADDP_CI_EVENT": "schedule",
+                                                             "ADDP_CI_SCHEDULE_BASE": event["ADDP_CI_BEFORE"]}))
+        self.assertEqual(gates, selected(event | {"ADDP_CI_EVENT": "workflow_dispatch"}))
+        self.assertEqual(gates, selected(event | {"ADDP_CI_EVENT": "schedule"}))
+        self.base = event["ADDP_CI_HEAD"]
+        self.commit("scripts/test/iceberg-table-read-online.py")
+        mixed = self.commit("manager/backend/internal/api/preview.go")
+        self.assertEqual({mongo}, selected(mixed))
+        self.base = mixed["ADDP_CI_HEAD"]
+        self.assertEqual({tidb}, selected(self.commit(path, workflow.replace("Run Common TiDB gate", "Run TiDB"))))
+
     def test_mysql_and_rustfs_select_execution_inputs_without_module_fanout(self) -> None:
         mysql = "common-mysql-data-protection"
         rustfs = "common-rustfs"
