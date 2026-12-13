@@ -125,7 +125,7 @@ Tempo 使用独立 `TEMPO_BUCKET/TEMPO_S3_ACCESS_KEY/TEMPO_S3_SECRET_KEY`，不�
 
 Monitor 查询通过独立 `MONITOR_TEMPO_URL` HTTPS origin 和 `MONITOR_TRACE_TLS_DIR` 三文件客户端目录访问只读代理，不能复用来源证书。原生开发显式使用 Infra 实际回环映射；容器部署由唯一生产入口将 SDK 数组与私有目录投影为每服务独立只读挂载，查询目录仅挂 Monitor。改变部署输入由用户按标准生命周期重启相应进程；配置失败或中心故障不影响业务 Ready，接受导出不等于采样保留回执。
 
-标准 Infra 由查询代理在 `addp-network` 承接宿主回环发布，并经内部 `trace-backend` 读取 Tempo。Tempo 仅连接内部网络，不发布宿主端口。Trace 部署及状态检查须核对当前工作区的 Tempo、查询代理与共享 Alloy、查询代理健康、Alloy 的 Trace 配置和实际 OTLP／查询端口映射。端口缺失报告 Trace 不可用，显式启用失败沿原日志生命周期继续保留日志能力。开发重启预检只读取核心 Infra 的实际映射；可选设施的状态由启动入口独立检查并提示，不能因 Trace 缺映射阻断开发服务。中心 Ready 只证明设施及端口就绪，真实采样与授权查询须另验。
+标准 Infra 由查询代理在 `addp-network` 承接宿主回环发布，并经内部 `trace-backend` 读取 Tempo。Tempo 仅连接内部网络，不发布宿主端口。查询与回环健康检查共用同一个通过 Docker DNS 动态解析的 Tempo 上游。Tempo 重建并更换地址后，原代理应自行恢复；恢复期间查询可暂时失败。Trace 部署及状态检查须核对当前工作区的 Tempo、查询代理与共享 Alloy、查询代理健康、Alloy 的 Trace 配置和实际 OTLP／查询端口映射。端口缺失报告 Trace 不可用，显式启用失败沿原日志生命周期继续保留日志能力。开发重启预检只读取核心 Infra 的实际映射；可选设施的状态由启动入口独立检查并提示，不能因 Trace 缺映射阻断开发服务。中心 Ready 只证明设施及端口就绪，真实采样与授权查询须另验。
 
 本轮只使用 `make test-monitor-traces` 的当次隔离设施验证，不接管个人服务，不扩展或运行 Hosted。
 

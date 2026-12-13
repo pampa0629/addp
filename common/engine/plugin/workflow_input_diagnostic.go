@@ -370,6 +370,16 @@ func (o *WorkflowOperatorFailure) Valid(reason string) bool {
 			ok = true
 		}
 
+	case "raster_flow_length_d8":
+		switch reason {
+		case "operator_raster_d8_length_band":
+			parameter, ok = "band", true
+		case "operator_raster_d8_length_code", "operator_raster_d8_length_terminal",
+			"operator_raster_d8_length_outside", "operator_raster_d8_length_invalid",
+			"operator_raster_d8_length_cycle", "operator_raster_d8_length_grid":
+			parameter, ok = "input_raster", true
+		}
+
 	case "raster_interpolate_idw":
 		switch reason {
 		case "operator_raster_idw_power":

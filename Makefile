@@ -794,7 +794,7 @@ test-raster-drainage-basins-d8-online-runner: test-gate-selection-unit test-onli
 	@python3 -m unittest scripts/test/raster-drainage-basins-d8-persistence-online_test.py scripts/test/online-raster-drainage-basins-d8-fixture_test.py scripts/test/online-hosted-raster-drainage-basins-d8-gate_test.py
 
 .PHONY: test-raster-flow-length-d8-online-runner
-test-raster-flow-length-d8-online-runner: test-gate-selection-unit test-online-dispatcher-unit test-online-registration-unit ## 验证D8 下游流长独立 T4、完整 COG 与隔离生命周期
+test-raster-flow-length-d8-online-runner: test-gate-selection-unit test-raster-lineage-observer-unit test-online-dispatcher-unit test-online-registration-unit ## 验证D8 下游流长独立 T4、完整 COG 与隔离生命周期
 	@bash -n scripts/test/online-hosted-raster-flow-length-d8-gate.sh
 	@python3 -m unittest scripts/test/raster-flow-length-d8-persistence-online_test.py scripts/test/online-raster-flow-length-d8-fixture_test.py scripts/test/online-hosted-raster-flow-length-d8-gate_test.py
 
