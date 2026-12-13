@@ -127,7 +127,7 @@ def select_execution_runner(repository: Path, environment: dict[str, str]) -> No
     event = environment["ADDP_CI_EVENT"]
     head = environment["ADDP_CI_HEAD"]
     base = environment.get("ADDP_CI_SCHEDULE_BASE") if event == "schedule" else selection["ci_change_base"](repository, environment)
-    files = selection["changed_files_between"](repository, base, head) if base else []
+    files = selection["runtime_paths_between"](repository, base, head) if base else []
     make_changes = selection["scoped_make_changes"](repository, base, head) if "Makefile" in files else frozenset()
     if make_changes and not selection["make_targets_read_changes"](
         repository, ("check-node-runtime", "test-execution-online-ci-runner"), make_changes,
@@ -141,6 +141,9 @@ def select_execution_runner(repository: Path, environment: dict[str, str]) -> No
         files.remove(platform)
     focused_ci = registration["frontend_and_evidence_paths"](repository, base, head, files)
     focused_ci.update(registration["ENGINE_APPROVAL_PATHS"])
+    focused_ci.update(registration["CSV_PLUGIN_FILES"])
+    focused_ci.update(registration["RELEASE_REGISTRATION"])
+    focused_ci.add(registration["MODULE_SELECTOR"])
     # Go package dependencies and dynamically provisioned services stay covered at their owners.
     shared = (
         ".github/", "scripts/", "business/", "console/", "engines/", "graph/",
@@ -155,6 +158,8 @@ def select_execution_runner(repository: Path, environment: dict[str, str]) -> No
     matches = [path for path in files if path in {"Makefile", ".node-version"} or
                (path.startswith(shared) and path not in focused_ci and not path.startswith(focused))]
     matches.extend(path for path in files if path.startswith(("scripts/test/fixtures/", "scripts/test/docker-compose.")))
+    # Manager guides still participate in the canonical input scan below.
+    matches = [path for path in matches if not (path.startswith("manager/docs/") and path.endswith(".md"))]
     if files and not matches and not selection["documentation_only"](files):
         inputs = execution_runner_ci_inputs(repository, tuple(files))
         matches = sorted(inputs.intersection(files))
@@ -3433,16 +3438,19 @@ def validate_raster_flow_length_d8_profile(repository: Path, registered: set[str
         raise RegistrationError('D8 downstream flow length requires a manual isolated Hosted NFS job')
     required = {
         'scripts/test/online-hosted-raster-flow-length-d8-gate.sh': (
-            'source "$ROOT_DIR/scripts/utils/hosted-online.sh"', 'start_online_geopython_runtime', '--mount',
-            '--suite raster-workflow', '--wait-protection-owners develop,manager',
+            'source "$ROOT_DIR/scripts/utils/hosted-online.sh"', 'start_online_geopython_runtime "$RUNTIME_TAG"\n',
+            'online_raster_lineage.py prepare', 'MANAGER_SERVICE_CLIENT_SECRET=', '"$RUNTIME_CONTAINER-oracle"',
+            '--suite raster-sample-points-persistence', '--wait-protection-owners develop,manager',
             'online-raster-flow-length-d8-fixture.py stop', 'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN',
             'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600'),
         'scripts/test/raster-flow-length-d8-persistence-online.py': (
-            'raster.validate_identity', 'raster.EDITOR_PERMISSIONS', 'fixture.SOURCES', 'scan_identity',
-            'raster.strict_sizes', 'raster.validate_target_item', 'fixture.artifact_expectation(name)', 'raster.wait_lineage', 'scan_ids(client)!=before_scans',
-            'rasterize.check_physical(native,previous)', 'validate_scan(scanned,scan,identifier', 'source_edges(client', 'for name in fixture.TARGETS', "for problem in FAILURES", 'full_pixel_and_mask_verification', 'metre_unit_verified', 'terminals_zero', 'centre_steps_verified', 'SubmittedLanguageClient', "for language in ('zh-cn','en')", 'invalid_diagnostic', 'elevation_unit', "'operator':'raster_flow_length_d8'", "'method':'downstream'"),
+            'raster.validate_identity', 'raster.EDITOR_PERMISSIONS', 'fixture.SOURCES', 'budget == 600', 'pub.revoke(key)', 'pub.manual_second',
+            'pub.close()', 'lineage.read_d8_admission', 'localized_message_matches', 'lineage.collect',
+            'lineage.verify_archive', 'lineage.check_execution_inventory', 'pub.observe_production', 'scan_identity',
+            'raster.strict_sizes', 'raster.validate_target_item', 'fixture.artifact_expectation(case)', 'raster.wait_lineage', 'pub.check_scan_inventory',
+            'rasterize.check_physical(native, previous)', 'validate_scan(scanned, output_scan, identifier', 'source_edges(client', 'for name in fixture.TARGETS', "for problem in FAILURES", 'full_pixel_and_mask_verification', 'metre_unit_verified', 'terminals_zero', 'centre_steps_verified', 'SubmittedLanguageClient', "for language in ('zh-cn','en')", 'invalid_diagnostic', 'elevation_unit', "'operator':'raster_flow_length_d8'", "'method':'downstream'"),
         'business/scripts/online-raster-flow-length-d8-fixture.py': (
-            'NFSExport', 'owned_root', 'expected_pixels', 'distance_evidence', 'empty-length.cog.tif', 'feet-length.cog.tif', 'survey-feet-length.cog.tif', 'SOURCE_UNITS', 'np.allclose(actual,expected,rtol=RTOL,atol=ATOL,equal_nan=True)', 'GDAL_TIFF_INTERNAL_MASK',
+            'NFSExport', 'run_private_publication_oracle', 'publication_staging=True', 'owned_root', 'expected_pixels', 'distance_evidence', 'empty-length.cog.tif', 'feet-length.cog.tif', 'survey-feet-length.cog.tif', 'SOURCE_UNITS', 'np.allclose(actual,expected,rtol=RTOL,atol=ATOL,equal_nan=True)', 'GDAL_TIFF_INTERNAL_MASK',
             'runtime_workspaces_removed', 'source file changed', 'full_check=True'),
         'scripts/utils/online_nfs_fixture.py': ('root_squash', 'nfs_export_removed', 'owned_root'),
         'engines/geopython-workflow/test_online_flow_length_d8_fixture.py': (
@@ -3457,6 +3465,8 @@ def validate_raster_flow_length_d8_profile(repository: Path, registered: set[str
     }
     for relative, fragments in required.items():
         path = repository / relative
+        if relative.endswith('.sh') and path.is_file() and '--mount' in path.read_text():
+            raise RegistrationError('D8 private Runtime must have no business mount')
         if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
             raise RegistrationError(f'D8 downstream flow length persistence contract is incomplete: {relative}')
 

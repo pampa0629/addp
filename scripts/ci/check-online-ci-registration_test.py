@@ -378,15 +378,22 @@ class OnlineCIRegistrationTest(unittest.TestCase):
         CHECK.validate_raster_flow_length_d8_profile(self.repository,registered)
         for relative,fragment in self.contract_mutations(((paths[0],"inputs.suite != 'raster-flow-length-d8-persistence'"),
                 (paths[0],'nfs-kernel-server nfs-common'),(paths[2],'test-raster-flow-length-d8-online-runner'),(paths[2],'test_online_flow_length_d8_fixture.py'),
-                (paths[3],'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600'),(paths[3],'--mount'),
-                (paths[3],'--wait-protection-owners develop,manager'),(paths[4],'validate_scan(scanned,scan,identifier'),
-                (paths[4],"'operator':'raster_flow_length_d8'"),(paths[4],"'method':'downstream'"),(paths[4],'raster.strict_sizes'),(paths[4],'full_pixel_and_mask_verification'),(paths[4],'scan_ids(client)!=before_scans'),
-                (paths[5],'expected_pixels'),(paths[5],'distance_evidence'),(paths[5],'np.allclose(actual,expected,rtol=RTOL,atol=ATOL,equal_nan=True)'),(paths[4],'metre_unit_verified'),(paths[4],'source_edges(client'),(paths[4],'centre_steps_verified'),(paths[4],'invalid_diagnostic'),(paths[4],'elevation_unit'),(paths[4],'SubmittedLanguageClient'),(paths[4],"for language in ('zh-cn','en')"),(paths[4],'terminals_zero'),(paths[5],'empty-length.cog.tif'),(paths[5],'feet-length.cog.tif'),(paths[5],'survey-feet-length.cog.tif'),(paths[5],'SOURCE_UNITS'),(paths[4],'fixture.artifact_expectation(name)'),(paths[6],'root_squash'),(paths[7],'test_flow_length_d8_persistence_oracle_rejects_corruption'))):
+                (paths[3],'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600'),(paths[3],'online_raster_lineage.py prepare'),(paths[3],'--suite raster-sample-points-persistence'),
+                (paths[4],'pub.revoke(key)'),(paths[4],'pub.manual_second'),(paths[4],'pub.close()'),
+                (paths[4],'lineage.read_d8_admission'),(paths[4],'localized_message_matches'),
+                (paths[5],'run_private_publication_oracle'),(paths[5],'publication_staging=True'),
+                (paths[3],'--wait-protection-owners develop,manager'),(paths[4],'validate_scan(scanned, output_scan, identifier'),
+                (paths[4],"'operator':'raster_flow_length_d8'"),(paths[4],"'method':'downstream'"),(paths[4],'raster.strict_sizes'),(paths[4],'full_pixel_and_mask_verification'),(paths[4],'pub.check_scan_inventory'),
+                (paths[5],'expected_pixels'),(paths[5],'distance_evidence'),(paths[5],'np.allclose(actual,expected,rtol=RTOL,atol=ATOL,equal_nan=True)'),(paths[4],'metre_unit_verified'),(paths[4],'source_edges(client'),(paths[4],'centre_steps_verified'),(paths[4],'invalid_diagnostic'),(paths[4],'elevation_unit'),(paths[4],'SubmittedLanguageClient'),(paths[4],"for language in ('zh-cn','en')"),(paths[4],'terminals_zero'),(paths[5],'empty-length.cog.tif'),(paths[5],'feet-length.cog.tif'),(paths[5],'survey-feet-length.cog.tif'),(paths[5],'SOURCE_UNITS'),(paths[4],'fixture.artifact_expectation(case)'),(paths[6],'root_squash'),(paths[7],'test_flow_length_d8_persistence_oracle_rejects_corruption'))):
             target=self.repository/relative;original=target.read_text();target.write_text(original.replace(fragment,'omitted'))
             with self.subTest(fragment=fragment),self.assertRaises(CHECK.RegistrationError):
                 CHECK.validate_raster_flow_length_d8_profile(self.repository,registered)
             target.write_text(original)
 
+        gate=self.repository/paths[3]
+        gate.write_text(gate.read_text()+'\n--mount private\n')
+        with self.assertRaises(CHECK.RegistrationError):
+            CHECK.validate_raster_flow_length_d8_profile(self.repository,registered)
 
     def test_flow_accumulation_area_d8_requires_manual_nfs_full_pixels_and_regressions(self):
         source=SCRIPT.parents[2]
@@ -4887,12 +4894,14 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
             "test-execution-online-ci-runner:\n"
             "\t@python3 scripts/test/cleanup-native-effects-online.py\n"
             "\t@node --check console/frontend/e2e/online/cleanup-execution.spec.js\n"
-            "\t@node --check manager/frontend/e2e/geometry-preview-support.js\n")
+            "\t@node --check manager/frontend/e2e/geometry-preview-support.js\n"
+            "\t@cat manager/docs/验收夹具.md\n")
         git("add", "."); git("commit", "-qm", "baseline")
         cases = []
         for relative in ("Makefile", ".node-version", ".github/actions/ci-gate-summary/action.yml",
                          "scripts/test/cleanup-native-effects-online.py", "business/scripts/online-continuous-fixture.sh",
                          "console/frontend/e2e/online/cleanup-execution.spec.js", "engines/geopython-workflow/test_online_vector_zonal_percentile_fixture.py",
+                         "manager/docs/验收夹具.md", "manager/docs/docs.go",
                          "graph/frontend/Dockerfile", "manager/frontend/e2e/geometry-preview-support.js",
                          "common-frontend/basic/src/components/MonitorExecutionsButton.vue",
                          "system/backend/internal/api/cdc_source_replication_test.go",
@@ -4911,12 +4920,17 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
         # The workflow projects a verified image-only round onto an empty range.
         cases.append(("push", code_sha, code_sha, False))
         for relative in ("docs/books/unrelated.md", "docs/plan/unrelated.md",
+                         "common/CLAUDE.md", "common/README.md",
                          "common-frontend/basic/src/utils/engineApprovalInitialization.mjs",
                          "common-frontend/basic/tests/engineApprovalInitialization.test.mjs",
                          "system/frontend/e2e/engine-data-authorization.e2e.js",
                          "manager/frontend/e2e/netcdf-preview.spec.js",
                          "manager/frontend/src/components/explorer/NetCDFGlobePreview.vue",
+                         "manager/docs/数据预览与资源树实现规范.md",
                          "console/frontend/e2e/online/compose-public-origin.spec.js",
+                         "common/format/plugins/csv/plugin.go", "common/format/plugins/csv/plugin_test.go",
+                         ".github/workflows/release-and-t2-gates.yml", "scripts/ci/check-t2-ci-registration_test.py",
+                         "scripts/ci/select-module-gate.py",
                          "scripts/test/iceberg-table-read-online.py", "business/trino/config.py"):
             before = git("rev-parse", "HEAD")
             doc = self.repository / relative

@@ -70,6 +70,10 @@ def frontend_matrix_entries(repository: Path) -> list[dict]:
 
 
 def reused_frontends(repository: Path, environment: dict[str, str], selected: list[dict], selector: dict) -> dict[str, str]:
+    if environment.get("ADDP_CI_EVENT") == "schedule" and environment.get("ADDP_CI_SCHEDULE_BASE"):
+        return {entry["module"]: source for entry in selected
+                if (source := environment.get("ADDP_CI_PUSH_" + entry["module"].replace("-", "_")
+                                             + ("_browser" if entry.get("playwright") else "")))}
     if not selected or environment.get("ADDP_CI_EVENT") != "push":
         return {}
     candidates = {f"{e['name']} frontend (test, build)": e for e in selected
@@ -111,8 +115,9 @@ def select_frontend_matrix(repository: Path, environment: dict[str, str]) -> Non
         else:
             skipped.append(module)
     reused = reused_frontends(repository, environment, selected, selector)
+    source_kind = "main push" if environment.get("ADDP_CI_EVENT") == "schedule" else "same-tree PR"
     for module, url in reused.items():
-        print(f"{module} frontend reused successful same-tree PR job {url}", flush=True)
+        print(f"{module} frontend reused successful {source_kind} job {url}", flush=True)
     selected = [entry for entry in selected if entry["module"] not in reused]
     if summary := environment.get("GITHUB_STEP_SUMMARY"):
         with Path(summary).open("a", encoding="utf-8") as handle:
@@ -120,7 +125,7 @@ def select_frontend_matrix(repository: Path, environment: dict[str, str]) -> Non
             handle.write(f"- Selected: {', '.join(entry['module'] for entry in selected) or 'none'}\n")
             handle.write(f"- Skipped by path selection: {', '.join(skipped) or 'none'}\n")
             for module, url in reused.items():
-                handle.write(f"- Reused same-tree PR job: [{module}]({url})\n")
+                handle.write(f"- Reused {source_kind} job: [{module}]({url})\n")
     matrix = json.dumps({"include": selected}, separators=(",", ":"))
     with Path(output).open("a", encoding="utf-8") as handle:
         handle.write(f"matrix={matrix}\nselected={'true' if selected else 'false'}\n")
@@ -400,8 +405,14 @@ def validate_independent_frontend_jobs(jobs: list[str]) -> list[str]:
         return [f"{target}: exactly one independent Linux CI job is required"]
     errors = []
     job = matching[0]
-    if re.search(r"(?m)^    (?:needs|if|services|strategy):", job) or "continue-on-error:" in job:
-        errors.append(f"{target}: independent CI job must run without dependencies or skip conditions")
+    scope = next((item for item in jobs if item.startswith("  platform-build-scope:\n")), "")
+    conditions = re.findall(r"(?m)^    (?:needs|if|services|strategy):.*$", job)
+    if (conditions != ["    needs: platform-build-scope",
+                       "    if: needs.platform-build-scope.outputs.frontend_scope != 'backend-only'"]
+            or "continue-on-error:" in job
+            or "      frontend_scope: ${{ steps.selection.outputs.frontend_scope }}" not in scope.splitlines()
+            or not re.search(r"(?ms)^        id: selection\n(?:(?!^      - ).)*?^          python3 scripts/ci/select-module-gate.py --owner-go-runners$", scope)):
+        errors.append(f"{target}: only the platform selection may skip backend-only registration")
     if not re.search(r"(?m)^    runs-on: ubuntu-24\.04$", job) or not re.search(
         r"(?m)^    timeout-minutes: 10$", job
     ):

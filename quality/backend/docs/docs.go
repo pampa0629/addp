@@ -3,7 +3,7 @@ package docs
 
 import "github.com/swaggo/swag"
 
-const docTemplate = `{
+const docTemplatequality = `{
     "schemes": {{ marshal .Schemes }},
     "swagger": "2.0",
     "info": {
@@ -3722,20 +3722,20 @@ const docTemplate = `{
     }
 }`
 
-// SwaggerInfo holds exported Swagger Info so clients can modify it
-var SwaggerInfo = &swag.Spec{
+// SwaggerInfoquality holds exported Swagger Info so clients can modify it
+var SwaggerInfoquality = &swag.Spec{
 	Version:          "1.0",
 	Host:             "localhost:8182",
 	BasePath:         "/api/v1/quality",
 	Schemes:          []string{},
 	Title:            "ADDP Quality API",
 	Description:      "",
-	InfoInstanceName: "swagger",
-	SwaggerTemplate:  docTemplate,
+	InfoInstanceName: "quality",
+	SwaggerTemplate:  docTemplatequality,
 	LeftDelim:        "{{",
 	RightDelim:       "}}",
 }
 
 func init() {
-	swag.Register(SwaggerInfo.InstanceName(), SwaggerInfo)
+	swag.Register(SwaggerInfoquality.InstanceName(), SwaggerInfoquality)
 }

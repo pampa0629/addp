@@ -11,6 +11,7 @@ import sys
 import tempfile
 
 SUITE = 'raster-flow-length-d8-persistence'
+PREFIX = 'flow-length-d8'
 RUNTIME = 'addp-raster-flow-length-d8-runtime'
 CASES = {'length.cog.tif':('directions.tif',2,'direct'),
          'feet-length.cog.tif':('feet.tif',2,'direct'),
@@ -20,6 +21,8 @@ CASES = {'length.cog.tif':('directions.tif',2,'direct'),
          'empty-length.cog.tif':('directions.tif',3,'direct')}
 TARGETS = tuple(CASES)
 SOURCES = ('directions.tif','feet.tif','survey-feet.tif','direct.tif','bowl.tif','code.tif','terminal.tif','outside.tif','invalid.tif','cycle.tif','rotated.tif')
+RASTERS = SOURCES
+PAIRS = (('auto-a.cog.tif', 'auto-b.cog.tif'), ('mixed.cog.tif', 'nested/manual.cog.tif'))
 TRANSFORM = (500000., 2., 0., 3000000., 0., -3.)
 WIDTH, HEIGHT = 519, 515
 # Independent fixture facts, not obtained from the operator under test.
@@ -58,7 +61,7 @@ def command(args, **kwargs):
 
 if sys.argv[1:2] != ['--worker']:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-    from scripts.utils.online_nfs_fixture import NFSExport, FixtureError, run_runtime_worker
+    from scripts.utils.online_nfs_fixture import NFSExport, FixtureError, run_private_publication_oracle
 
 
 def guard(env=os.environ):
@@ -105,6 +108,7 @@ def seed(root):
     from osgeo import gdal,osr
     if any((root/name).exists() for name in SOURCES) or list((root/'outputs').iterdir()):
         raise FixtureError('refusing to overwrite existing fixture data')
+    (root/'outputs'/'nested').mkdir()
     for name in SOURCES:
         crs=source_crs(name)
         values,alpha,mask=source_arrays(name)
@@ -135,6 +139,8 @@ def seed(root):
         dataset.GetRasterBand(1).GetMaskBand().WriteArray(mask)
         if dataset.GetFileList()!=[str(root/name)]:raise FixtureError('source must be self-contained')
         dataset=None
+    import shutil
+    shutil.copyfile(root/'directions.tif',root/'outputs'/'sibling.tif')
     return {'sources':{name:digest(root/name) for name in SOURCES}}
 
 
@@ -168,9 +174,10 @@ def expected_directions(name):
     if name=='filled-length.cog.tif':values[1:-1,1:MAIN_WIDTH-1]=10.
     expected[:,:MAIN_WIDTH]=32.
     expected[1:-1,1]=64.;expected[1,3:MAIN_WIDTH-1]=16.
-    for row,col in np.argwhere(np.isfinite(values)):
-        if col>=MAIN_WIDTH or row in (0,HEIGHT-1) or col in (0,MAIN_WIDTH-1):
-            expected[row,col]=local_direction(values,row,col)
+    boundary = np.isfinite(values)
+    boundary[1:-1,1:MAIN_WIDTH-1] = False
+    for row,col in np.argwhere(boundary):
+        expected[row,col]=local_direction(values,row,col)
     expected.flags.writeable=False
     return expected
 
@@ -180,6 +187,21 @@ def expected_pixels(name):
     import math
     import numpy as np
     directions=expected_directions(name)
+    counts=step_counts(directions.tobytes())
+    factor=metres_per_unit(name)
+    dx=2*factor
+    dy=3*factor
+    distance=counts[0]*dx+counts[1]*dy+counts[2]*math.hypot(dx,dy)
+    result=np.where(np.isfinite(directions),distance.reshape(directions.shape),np.nan)
+    result.flags.writeable=False
+    return result
+
+
+@lru_cache(maxsize=6)
+def step_counts(encoded):
+    # Identical direction grids use the same integer walk, including feet variants.
+    import numpy as np
+    directions=np.frombuffer(encoded,dtype=np.float64).reshape(HEIGHT,WIDTH)
     valid=np.isfinite(directions)
     destination=np.full(directions.shape,-1,np.int64)
     kind=np.zeros(directions.shape,np.uint8)
@@ -198,11 +220,8 @@ def expected_pixels(name):
         counts[kind.ravel()[active],origins]+=1
         active=next_pixel[moving]
     else:raise FixtureError('fixture direction cycle')
-    factor=metres_per_unit(name);dx=2*factor;dy=3*factor
-    distance=counts[0]*dx+counts[1]*dy+counts[2]*math.hypot(dx,dy)
-    result=np.where(valid,distance.reshape(directions.shape),np.nan)
-    result.flags.writeable=False
-    return result
+    counts.flags.writeable=False
+    return counts
 
 
 def distance_evidence(actual,name):
@@ -231,21 +250,31 @@ def artifact_expectation(name):
 
 
 def verify(root, names):
+    extra = {name for pair in PAIRS for name in pair}
+    if len(set(names))!=len(names) or any(name not in TARGETS and name not in extra for name in names):
+        raise FixtureError('invalid exact D8 downstream flow length target inventory')
     import numpy as np
     from osgeo import gdal, osr
     from osgeo_utils.samples.validate_cloud_optimized_geotiff import validate
-    if len(set(names))!=len(names) or any(name not in TARGETS for name in names):
-        raise FixtureError('invalid exact D8 downstream flow length target inventory')
     # NFSExport.owned_root validates this lifecycle marker against the run ID
     # before invoking the worker. It is required inventory, never a sidecar.
-    if sorted(p.name for p in root.iterdir())!=sorted([*SOURCES,'outputs','.addp-online-owner']):
+    if sorted(p.name for p in root.iterdir())!=sorted([*SOURCES,'outputs','.addp-online-owner','.addp-publication']):
         raise FixtureError('unexpected source sidecar or temporary file')
-    if sorted(p.name for p in (root/'outputs').iterdir())!=sorted(names):
+    outputs = root/'outputs'
+    stage = root/'.addp-publication'
+    if stage.is_symlink() or not stage.is_dir() or any(stage.iterdir()):
+        raise FixtureError('unexpected publication staging state')
+    if outputs.is_symlink() or (outputs/'nested').is_symlink() or not (outputs/'nested').is_dir():
+        raise FixtureError('unexpected output directory')
+    if digest(outputs/'sibling.tif')!=digest(root/'directions.tif'):
+        raise FixtureError('sibling file changed')
+    if {p.relative_to(outputs).as_posix() for p in outputs.rglob('*')} != {'nested','sibling.tif',*names}:
         raise FixtureError('unexpected output, sidecar or temporary file')
     result={'sources':{name:digest(root/name) for name in SOURCES},'targets':{}}
-    for name in names:
+    for leaf in names:
+        name = 'length.cog.tif' if leaf in extra else leaf
         crs=source_crs(CASES[name][0])
-        path=root/'outputs'/name;fact=digest(path);dataset=gdal.Open(str(path))
+        path=root/'outputs'/leaf;fact=digest(path);dataset=gdal.Open(str(path))
         if dataset is None or dataset.GetDriver().ShortName!='GTiff' or dataset.RasterCount!=1:
             raise FixtureError('expected one-band GeoTIFF')
         if (dataset.RasterXSize,dataset.RasterYSize,dataset.GetGeoTransform())!=(WIDTH,HEIGHT,TRANSFORM):
@@ -268,7 +297,7 @@ def verify(root, names):
         if band.GetScale() is not None or band.GetOffset() is not None:raise FixtureError('source scale/offset leaked into output')
         valid=np.isfinite(expected)
         routing=distance_evidence(actual,name)
-        result['targets'][name]={**fact,'cog_valid':True,'has_overviews':band.GetOverviewCount()>0,
+        result['targets'][leaf]={**fact,'cog_valid':True,'has_overviews':band.GetOverviewCount()>0,
             'valid_pixels':int(valid.sum()),'full_pixel_and_mask_verification':True,
             'metre_unit_verified':True,**routing}
         band=dataset=None
@@ -283,13 +312,13 @@ def worker(action, root, names):
 
 
 def runtime_worker(action, root, names=()):
-    return run_runtime_worker(command,RUNTIME,SUITE,Path(__file__),action,root,names)
+    return run_private_publication_oracle(command,RUNTIME,SUITE,Path(__file__),action,root,names)
 
 
 def main(action):
     secret=guard()
     if action in {'start','stop'}:
-        return NFSExport('flow-length-d8',command).lifecycle(action,secret,os.environ['ADDP_ONLINE_TEST_RUN_ID'])
+        return NFSExport(PREFIX,command,publication_staging=True).lifecycle(action,secret,os.environ['ADDP_ONLINE_TEST_RUN_ID'])
     root=owned_root(secret)
     if action=='seed':
         result=runtime_worker('seed',root);(secret/'flow-length-d8-source.json').write_text(json.dumps(result));return result

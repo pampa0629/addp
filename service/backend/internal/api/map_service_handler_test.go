@@ -94,7 +94,7 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 		workspace_path TEXT DEFAULT '', targets JSON, published BOOLEAN DEFAULT FALSE, offline BOOLEAN NOT NULL DEFAULT FALSE, upstream_store TEXT NOT NULL DEFAULT '')`).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AutoMigrate(&models.MapAccessRule{}); err != nil {
+	if err := db.AutoMigrate(&models.MapAccessRule{}, &models.ApplicationManager{}); err != nil {
 		t.Fatal(err)
 	}
 	store, err := projectionstore.Migrate(db, "service", "service", nil)
@@ -134,11 +134,13 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 	}, mapServerConfig)
 	cfg := &config.Config{}
 	cfg.SystemServiceURL = system.URL
-	router := SetupRouter(cfg, db, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, maps, modulelifecycle.NewStandalone("service"))
+	router := SetupRouter(cfg, db, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, tenantClient, nil, nil, maps, modulelifecycle.NewStandalone("service"))
 	call := func(method, path, token, body string, want int) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
-		if token != "" {
+		if strings.HasPrefix(token, "addp_api_") {
+			req.Header.Set("X-API-Key", token)
+		} else if token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
 		}
 		req.Header.Set("Content-Type", "application/json")
@@ -250,6 +252,51 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 		t.Fatal(err)
 	}
 	call("GET", "/wms/separate-map"+query, "addp_at_viewer", "", 403)
+	const consumerRule = "/api/v1/service/application-access/map/1/consumers/4"
+	const key = "addp_api_example"
+	const caps = "?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetCapabilities"
+	call("GET", endpoint+query, key, "", 403)
+	call("GET", endpoint+caps, key, "", 403)
+	call("PUT", consumerRule, "addp_at_other_publisher", "", 403)
+	call("PUT", consumerRule, "addp_at_viewer", "", 403)
+	call("PUT", "/api/v1/service/application-access/map/1/consumers/5", publisherToken, "", 403)
+	if err := db.Exec("CREATE TABLE service.query_services (id INTEGER PRIMARY KEY, tenant_id INTEGER, created_by INTEGER)").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("INSERT INTO service.query_services VALUES (1,7,1),(2,8,1)").Error; err != nil {
+		t.Fatal(err)
+	}
+	const manager = "/api/v1/service/application-access/map/1/managers/4"
+	call("PUT", manager, "addp_at_other_publisher", "", 403)
+	call("PUT", manager, publisherToken, "", 204)
+	const queryManager = "/api/v1/service/application-access/query/1/managers/4"
+	const queryApp = "/api/v1/service/application-access/query/1/consumers/4"
+	call("PUT", queryApp, "addp_at_other_publisher", "", 403)
+	call("PUT", "/api/v1/service/application-access/query/2/consumers/4", publisherToken, "", 404)
+	call("PUT", queryManager, publisherToken, "", 204)
+	call("PUT", queryApp, "addp_at_other_publisher", "", 204)
+	call("DELETE", queryManager, publisherToken, "", 204)
+	call("DELETE", queryApp, "addp_at_other_publisher", "", 403)
+	call("GET", endpoint+query, key, "", 403)
+	call("PUT", consumerRule, "addp_at_viewer", "", 403)
+	call("PUT", "/api/v1/service/application-access/map/2/consumers/4", "addp_at_other_publisher", "", 403)
+	call("PUT", "/api/v1/service/application-access/map/1/managers/5", "addp_at_other_publisher", "", 403)
+	call("PUT", consumerRule, "addp_at_other_publisher", "", 204)
+	call("GET", "/api/v1/service/application-access/map/1", "addp_at_other_publisher", "", 200)
+	call("DELETE", manager, publisherToken, "", 204)
+	call("GET", endpoint+caps, key, "", 200)
+	call("GET", "/wms/separate-map"+query, key, "", 403)
+	pngResponse := call("GET", endpoint+query, key, "", 200)
+	if pngResponse.Header().Get("Content-Type") != "image/png" || !bytes.Equal(pngResponse.Body.Bytes(), before) {
+		t.Fatal("wrong consumer output")
+	}
+	grant.Store(false)
+	call("GET", endpoint+query, key, "", 403)
+	grant.Store(true)
+	call("DELETE", consumerRule, "addp_at_other_publisher", "", 403)
+	call("DELETE", consumerRule, publisherToken, "", 204)
+	call("GET", endpoint+query, key, "", 403)
+	call("GET", endpoint+caps, key, "", 403)
 	call("GET", endpoint+query, "addp_at_publisher_no_execute", "", 403)
 	shared := call("GET", endpoint+query, "addp_at_viewer", "", 200)
 	if shared.Header().Get("Content-Type") != "image/png" || !bytes.Equal(shared.Body.Bytes(), before) {
@@ -302,6 +349,7 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 
 func mapAuthorityFixture(t *testing.T, engineType string, connection plugin.ConnectionInfo, grant *atomic.Bool, checked *atomic.Int32) *httptest.Server {
 	t.Helper()
+	var applicationGranted atomic.Bool
 	spatialTable := engineType != "supermap_iserver"
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -312,12 +360,14 @@ func mapAuthorityFixture(t *testing.T, engineType string, connection plugin.Conn
 			permissions := []string{"service.definition.read", "service.definition.create", "service.data_read.execute"}
 			switch r.Header.Get("Authorization") {
 			case "Bearer addp_at_publisher":
-				permissions = append(permissions, "service.definition.publish", "service.definition.offline", "service.map_access.update")
+				permissions = append(permissions, "service.definition.publish", "service.definition.offline", "service.map_access.update", "service.application_access.update")
 			case "Bearer addp_at_publisher_no_execute":
 				permissions = []string{"service.definition.publish", "service.map_access.update"}
 			case "Bearer addp_at_other_publisher":
+				membership := "4"
+				facts.Context.TenantMembershipID = &membership
 				facts.Principal.ID = "2"
-				permissions = append(permissions, "service.definition.publish", "service.definition.offline", "service.map_access.update")
+				permissions = append(permissions, "service.definition.publish", "service.definition.offline", "service.map_access.update", "service.application_access.update")
 			case "Bearer addp_at_viewer":
 				facts.Principal.ID = "2"
 				membership := "4"
@@ -361,6 +411,26 @@ func mapAuthorityFixture(t *testing.T, engineType string, connection plugin.Conn
 					}},
 				}}}},
 			}})
+		case "/api/v1/system/runtime/api-consumer-credentials/validate":
+			grants := []client.APIConsumerServiceReference{{ServiceType: "query", ServiceID: 1}}
+			if applicationGranted.Load() {
+				grants = append(grants, client.APIConsumerServiceReference{ServiceType: "map", ServiceID: 1})
+			}
+			write(client.APIConsumerCredentialValidationResponse{Valid: true, APIConsumerID: 4, TenantID: 7, ServiceGrants: grants})
+		case "/api/v1/system/service-applications/query/1/4":
+			w.WriteHeader(204)
+		case "/api/v1/system/service-applications/map/1/5":
+			w.WriteHeader(403)
+		case "/api/v1/system/service-applications/map/1/4":
+			if r.Header.Get("Authorization") != "Bearer addp_at_owner" {
+				t.Error("expected service identity")
+				w.WriteHeader(403)
+				return
+			}
+			applicationGranted.Store(r.Method == http.MethodPut)
+			w.WriteHeader(204)
+		case "/api/v1/system/service-applications/map/1":
+			write([]client.ApplicationOption{{ID: 4, Name: "test", Active: true, Granted: applicationGranted.Load()}})
 		case "/api/v1/system/engine-access/read-checks/service-map-recipient/4":
 			if r.Header.Get("Authorization") != "Bearer addp_at_owner" {
 				t.Error("grant recipient verification used a user credential")

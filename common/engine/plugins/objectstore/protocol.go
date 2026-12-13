@@ -30,6 +30,35 @@ func (p Protocol) objectCatalogCallbacks() plugin.ObjectCatalogCallbacks {
 	}
 }
 
+// HasDirectoryMarker uses a bounded prefix query. Neither a synthetic
+// ResolvePath result nor a missing zero-byte directory object proves absence.
+func HasDirectoryMarker(ctx context.Context, client *miniogo.Client, marker plugin.EngineCatalogPath) (bool, error) {
+	if err := plugin.ValidateDirectoryMarker(marker, true); err != nil {
+		return false, err
+	}
+	bucket, prefix := SplitBucketDirectory(marker.StringPath())
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	for entry := range client.ListObjectsIter(ctx, bucket, miniogo.ListObjectsOptions{Prefix: prefix, Recursive: true, MaxKeys: 1}) {
+		if entry.Err != nil {
+			return false, entry.Err
+		}
+		if !strings.HasPrefix(entry.Key, prefix) {
+			return false, fmt.Errorf("unexpected directory marker response")
+		}
+		return true, nil
+	}
+	return false, ctx.Err()
+}
+
+func (p Protocol) HasDirectoryMarker(ctx context.Context, info plugin.ConnectionInfo, marker plugin.EngineCatalogPath) (bool, error) {
+	client, err := p.createClient(info)
+	if err != nil {
+		return false, err
+	}
+	return HasDirectoryMarker(ctx, client, marker)
+}
+
 func (p Protocol) ListChildren(ctx context.Context, connInfo plugin.ConnectionInfo, parent plugin.EngineCatalogPath, opts plugin.ListOptions) ([]plugin.EngineCatalogEntry, error) {
 	return plugin.ListObjectCatalogChildren(ctx, p.objectCatalogCallbacks(), connInfo, parent.EngineID, parent, opts)
 }

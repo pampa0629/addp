@@ -5,10 +5,13 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/addp/common/client"
+	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
+	"github.com/addp/common/engine/plugins/icebergrest"
 )
 
 // The caller owns a fresh in-memory database for this execution. Credentials
@@ -29,8 +32,8 @@ func mountIcebergReadLease(ctx context.Context, conn *sql.Conn, lease *client.Ic
 	return nil
 }
 
-// ReadIcebergPage keeps storage credentials in a fresh database. The only statement
-// accepted by this connection reads the version selected and authenticated by System.
+// ReadIcebergPage keeps storage credentials in a fresh database. Both reads use
+// the same immutable metadata file selected and authenticated by System.
 func ReadIcebergPage(ctx context.Context, lease *client.IcebergRuntimeRead, offset, limit int, options FederatedSessionOptions) (*client.IcebergPage, error) {
 	if lease == nil || limit < 1 || limit > 2000 || offset < 0 {
 		return nil, errors.New("invalid Iceberg page")
@@ -54,19 +57,52 @@ func ReadIcebergPage(ctx context.Context, lease *client.IcebergRuntimeRead, offs
 	if err := mountIcebergReadLease(ctx, conn, lease); err != nil {
 		return nil, err
 	}
-	scan := "iceberg_scan(?)"
-	args := []any{lease.Version.MetadataLocation}
-	if lease.Version.SnapshotID != -1 {
-		scan = "iceberg_scan(?,snapshot_from_id=?)"
-		args = append(args, lease.Version.SnapshotID)
+	location := lease.Version.MetadataLocation
+	if strings.ContainsAny(location, "*?[") { // read_blob accepts glob patterns.
+		return nil, client.ErrIcebergReadChanged
 	}
-	result, err := ExecuteQuery(ctx, conn, "SELECT * FROM "+scan+" ORDER BY ALL LIMIT ? OFFSET ?", append(args, limit+1, offset)...)
+	var metadata []byte
+	if err := conn.QueryRowContext(ctx, "SELECT content FROM read_blob(?)", location).Scan(&metadata); err != nil {
+		return nil, errors.New("could not load the authorized Iceberg metadata")
+	}
+	fields, err := icebergrest.PinnedFields(metadata, lease.TableUUID, lease.Version.SnapshotID)
+	if err != nil {
+		return nil, client.ErrIcebergReadChanged
+	}
+	// PinnedFields verified this file's current snapshot. snapshot_from_id
+	// would use its original schema, ignoring subsequent schema-only commits.
+	result, err := ExecuteQuery(ctx, conn, "SELECT * FROM iceberg_scan(?) ORDER BY ALL LIMIT ? OFFSET ?", location, limit+1, offset)
 	if err != nil {
 		return nil, errors.New("could not read the authorized Iceberg snapshot")
+	}
+	if err := bindIcebergFields(result.Fields, fields); err != nil {
+		return nil, err
 	}
 	page := &client.IcebergPage{TableUUID: lease.TableUUID, Version: lease.Version, HasMore: len(result.Rows) > limit, Query: plugin.QueryResult{Columns: result.Columns, Fields: result.Fields, Rows: result.Rows}}
 	if page.HasMore {
 		page.Query.Rows = page.Query.Rows[:limit]
 	}
 	return page, nil
+}
+
+// Bind by exact output name, never position. Keep DuckDB's result descriptors
+// for serializing nested values, but use the source's required/optional flag.
+func bindIcebergFields(output, pinned []datatype.FieldInfo) error {
+	if len(output) != len(pinned) {
+		return client.ErrIcebergReadChanged
+	}
+	byName := make(map[string]datatype.FieldInfo, len(pinned))
+	for _, field := range pinned {
+		byName[field.Name] = field
+	}
+	for i, column := range output {
+		field, ok := byName[column.Name]
+		if !ok || field.Type != column.Type {
+			return client.ErrIcebergReadChanged
+		}
+		output[i].Iceberg = field.Iceberg
+		output[i].Nullable = field.Nullable
+		delete(byName, column.Name)
+	}
+	return nil
 }
