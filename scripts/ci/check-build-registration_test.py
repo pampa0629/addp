@@ -39,6 +39,109 @@ class MonolithSiteTest(unittest.TestCase):
             self.assertTrue((SCRIPT.parents[2] / name).is_file(), name)
             self.assertFalse(set(Path(name).parts) & {".env", ".dev-state", "state"})
 
+    def test_wizard_decline_and_invalid_selections_never_import(self):
+        from unittest.mock import patch
+        site = self.site
+        for inputs in (["q"], ["2", "1", "18543", ""], ["3", "ai ai", "q"]):
+            with patch("builtins.input", side_effect=inputs), patch("builtins.print"), \
+                    patch.object(site, "output", return_value="4 8589934592"), \
+                    patch.object(site, "load_images") as load, self.assertRaises(SystemExit) as error:
+                site.install(self.wizard_args(), {}, "engine")
+            self.assertEqual(error.exception.code, 0)
+            load.assert_not_called()
+
+    @staticmethod
+    def wizard_args():
+        import argparse
+        return argparse.Namespace(command="wizard", project="test-site", database="addp_test")
+
+    def test_wizard_plan_uses_existing_profiles_and_admin_modes(self):
+        from unittest.mock import patch
+        site = self.site
+        for inputs, groups, mode in [(["1", "2", "18543"], (), "simple"),
+                                     (["2", "1", "18543"], ("ai", "raster"), "standard"),
+                                     (["3", "bad", "cdc raster", "2", "1", "18543"], ("raster", "cdc"), "simple")]:
+            args = self.wizard_args()
+            with patch("builtins.input", side_effect=inputs), patch("builtins.print"):
+                self.assertEqual(site.wizard(args), groups)
+            self.assertEqual((args.port, args.platform_admin_mode), (18543, mode))
+
+    def test_diagnosis_distinguishes_stopped_mixed_and_unhealthy(self):
+        from unittest.mock import patch
+        site = self.site
+        aliases = ["gateway", "system-backend"]
+        services = {k: {"image": k} for k in ("monolith", "nginx", "postgres", *aliases, "redpanda-init")}
+        services["monolith"]["networks"] = {"isolated": {"aliases": aliases}}
+        services["nginx"]["ports"] = [{"published": "18543"}]
+        stack = {"name": "test", "services": services, "x-addp-components": []}
+        def service(name):
+            return {"name": name, "image": name, "status": "running", "health": "healthy", "restarts": 0,
+                    "oom": False, "exit": 0, "ports": {"80/tcp": [{"HostIp": "127.0.0.1", "HostPort": "18543"}]}}
+        with patch.object(site, "ready", return_value=True) as probe:
+            for names, mode, ok in [((), "stopped", False), (("monolith",), "monolith", True),
+                                    (aliases, "microservices", True), (("gateway",), "microservices", False),
+                                    (("gateway", "monolith"), "mixed", False)]:
+                rows = [service(k) for k in ["nginx", "postgres", *names]] if names else []
+                report = site.diagnosis(stack, rows)
+                self.assertEqual((report["mode"], report["ok"]), (mode, ok))
+                self.assertNotIn("redpanda-init", report["services"])
+            for change in ({"health": "unhealthy"}, {"status": "paused"}, {"image": "wrong"},
+                           {"oom": True}, {"ports": {}}):
+                rows = [service(k) for k in ("nginx", "postgres", "monolith")]
+                rows[0].update(change)
+                self.assertFalse(site.diagnosis(stack, rows)["ok"])
+            probe.return_value = False
+            self.assertFalse(site.diagnosis(stack, [service(k) for k in ("nginx", "postgres", "monolith")])["ok"])
+
+    def test_wizard_refuses_redirected_input_before_docker(self):
+        import sys
+        from unittest.mock import patch
+        with patch.object(sys, "argv", ["deployment.py", "wizard"]), \
+                patch.object(sys, "stdin") as stdin, patch.object(self.site, "output") as output:
+            stdin.isatty.return_value = False
+            with self.assertRaisesRegex(SystemExit, "交互式终端"):
+                self.site.main()
+            output.assert_not_called()
+
+    def test_ready_uses_only_local_gateway_and_requires_ready_json(self):
+        from unittest.mock import patch
+        site = self.site
+        for status, body, expected in [(200, b'{"status":"ready"}', True), (200, b'{"status":"starting"}', False),
+                                       (200, b"not json", False), (302, b"", False), (503, b"", False)]:
+            with patch.object(site.http.client, "HTTPConnection") as connection:
+                client = connection.return_value
+                response = client.getresponse.return_value
+                response.status, response.read.return_value = status, body
+                self.assertEqual(site.ready(18543), expected)
+                connection.assert_called_once_with("127.0.0.1", 18543, timeout=5)
+                client.request.assert_called_once_with("GET", "/health/ready")
+                client.close.assert_called_once()
+        with patch.object(site.http.client, "HTTPConnection") as connection:
+            connection.return_value.request.side_effect = TimeoutError()
+            self.assertFalse(site.ready(18543))
+
+    def test_diagnose_json_never_exports_container_or_site_secrets(self):
+        import io
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+        site = self.site
+        services = {"monolith": {"image": "m", "networks": {"isolated": {"aliases": ["gateway"]}},
+                                 "environment": {"PASSWORD": "sensitive"}},
+                    "nginx": {"image": "n", "ports": [{"published": "18543"}]}}
+        stack = {"name": "test", "services": services, "x-addp-components": []}
+        row = {"name": "monolith", "image": "m", "status": "exited", "health": "none", "oom": True,
+               "exit": 137, "restarts": 2, "log": "sensitive"}
+        with patch.object(site, "output", side_effect=["abc", json.dumps(row)]) as inspect, \
+                patch.object(site, "ready") as probe, patch.object(site, "run") as run, \
+                redirect_stdout(io.StringIO()) as report, self.assertRaises(SystemExit) as error:
+            site.diagnose(stack, True)
+        self.assertEqual(error.exception.code, 1)
+        self.assertIn(f"label={site.LABEL}=test", inspect.call_args_list[0].args)
+        self.assertNotIn("sensitive", report.getvalue())
+        self.assertTrue(json.loads(report.getvalue())["services"]["monolith"]["oom"])
+        probe.assert_not_called()
+        run.assert_not_called()
+
     def test_component_selection_is_explicit(self):
         site = self.site
         self.assertEqual(site.select_components("basic", None), ())

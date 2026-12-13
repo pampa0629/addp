@@ -2,6 +2,7 @@
 import argparse
 import fcntl
 import hashlib
+import http.client
 import importlib
 import json
 import os
@@ -9,6 +10,7 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import socket
 import subprocess
 import sys
 import tarfile
@@ -297,12 +299,77 @@ def up(*services):
     run(*COMPOSE, "up", "-d", *flags, "--wait", "--wait-timeout", "120", *services)
 
 
+def ask(prompt):
+    try:
+        answer = input(prompt).strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        answer = "q"
+    if answer == "q":
+        print("已取消安装。")
+        raise SystemExit(0)
+    return answer
+
+
+def wizard(args):
+    print("ADDP 单体安装 · 输入 q 退出\n"
+          "1 基础（核心平台和基础设施）\n2 标准（基础 + AI 和栅格）\n3 自定义（基础 + 自选组件）")
+    while True:
+        choice = ask("安装方式 [1/2/3]：")
+        if choice in ("1", "2", "3"):
+            break
+        print("请选择 1、2 或 3。")
+    args.profile = ("basic", "standard", "custom")[int(choice) - 1]
+    args.components = None
+    while True:
+        if args.profile == "custom":
+            args.components = ask("组件 ai（智能服务）、raster（栅格）、cdc（实时同步设施），用空格分隔：").split()
+        try:
+            groups = select_components(args.profile, args.components)
+            break
+        except SystemExit as error:
+            print(f"请选择至少一个有效组件且不要重复。{error}")
+    while True:
+        choice = ask("平台管理员 1 标准三员 / 2 简单单管理员 [1/2]：")
+        if choice in ("1", "2"):
+            args.platform_admin_mode = "standard" if choice == "1" else "simple"
+            break
+        print("请选择 1 或 2。")
+    while True:
+        port = ask("回环 HTTP 端口 [18543]：") or "18543"
+        if re.fullmatch("[0-9]{1,5}", port) and 1024 <= int(port) <= 65535:
+            args.port = int(port)
+            return groups
+        print("请输入 1024 到 65535 之间的端口。")
+
+
+def confirm_install(args, components):
+    cpus, memory = output("docker", "info", "--format", "{{.NCPU}} {{.MemTotal}}").split()
+    files = " ".join(f"images-{name}.tar" for name in ("core", *components))
+    print(f"\n站点 {args.project} · {args.profile} · 管理员 {args.platform_admin_mode}\n"
+          f"入口 http://127.0.0.1:{args.port} · 数据库 {args.database}\n"
+          f"Docker 可用资源 {cpus} 核 / {int(memory) / 2**30:.1f} GiB · 仅限独占空引擎\n"
+          f"所需镜像归档 {files}")
+    if ask("确认安装？[y/N] ") != "y":
+        print("已取消安装。")
+        raise SystemExit(0)
+
+
 def install(args, env, daemon):
-    components = select_components(args.profile, args.components)
+    interactive = args.command == "wizard"
+    components = wizard(args) if interactive else select_components(args.profile, args.components)
+    if interactive:
+        confirm_install(args, components)
     require(re.fullmatch("[a-z][a-z0-9-]{1,62}", args.project) and 1024 <= args.port <= 65535, "Invalid project or port")
     require(not STATE.exists(), "Existing site state. Use monolith or microservices to start it.")
     require(not output("docker", "ps", "-aq") and not output("docker", "volume", "ls", "-q"),
             "Installation requires a dedicated empty Docker engine")
+    with socket.socket() as probe:
+        try:
+            probe.bind(("127.0.0.1", args.port))
+        except OSError as error:
+            raise SystemExit(f"无法绑定回环端口 {args.port}，请选择其他端口。{error}") from None
+    if interactive:
+        print("正在校验并导入镜像…", flush=True)
     images = load_images(("core", *components))
     STATE.mkdir(mode=0o700)
     template = Path(".env.example").read_text()
@@ -317,6 +384,8 @@ def install(args, env, daemon):
     services = templates(STATE / ".env", env)
     stack = render(services, images, args.project, args.port, components)
     STACK.write_text(json.dumps(stack))
+    if interactive:
+        print("正在启动基础设施…", flush=True)
     up(*INFRA)
     run("bash", "scripts/infra/init-minio.sh", "--compose-file", STACK.absolute(),
         env={**env, **services["minio"]["environment"], "ADDP_INFRA_RESOLVED": "1"}, stdout=subprocess.DEVNULL)
@@ -336,6 +405,8 @@ def install(args, env, daemon):
                 f"Incorrect platform administrator mode for {name}")
     if "cdc" in components:
         initialize_cdc(COMPOSE)
+    if interactive:
+        print("正在准备数据库并发布模块声明…", flush=True)
     prepare_database(env, stack["services"], COMPOSE, initial=True)
     publish_modules(env, COMPOSE)
     (STATE / "engine").write_text(daemon)
@@ -434,16 +505,125 @@ def switch(stack, mode):
     print(mode, services["monolith"]["environment"]["PUBLIC_API_URL"])
 
 
+def ready(port):
+    # Do not follow redirects, use a proxy, or print a response body.
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        connection.request("GET", "/health/ready")
+        response = connection.getresponse()
+        if response.status != 200:
+            return False
+        body = json.loads(response.read(65536))
+        return isinstance(body, dict) and body.get("status") == "ready"
+    except (OSError, http.client.HTTPException, ValueError):
+        return False
+    finally:
+        connection.close()
+
+
+def diagnosis(stack, rows):
+    services = stack["services"]
+    actual = {row["name"]: row for row in rows}
+    aliases = set(services["monolith"]["networks"]["isolated"]["aliases"])
+    active = {name for name, row in actual.items() if row["status"] in ("running", "paused", "restarting")}
+    mono = "monolith" in active
+    split = bool(aliases & active)
+    if mono and split:
+        mode = "mixed"
+    elif mono or split:
+        mode = "monolith" if mono else "microservices"
+    else:
+        mode = "partial" if active else "stopped"
+    expected = set(services) - {"redpanda-init"}
+    if not split:
+        expected -= aliases
+    if split and not mono:
+        expected.remove("monolith")
+    details = {}
+    for name in sorted(expected):
+        row = actual.get(name)
+        if not row:
+            details[name] = {"ok": False, "status": "missing"}
+            continue
+        matches = row["image"] == services[name]["image"]
+        ok = row["status"] == "running" and row["health"] in ("healthy", "none") and matches and not row["oom"]
+        details[name] = {key: row[key] for key in ("status", "health", "restarts", "oom", "exit")}
+        details[name].update(ok=ok, image_matches=matches)
+    port = services["nginx"]["ports"][0]["published"]
+    bindings = (actual.get("nginx", {}).get("ports") or {}).get("80/tcp")
+    bound = bindings == [{"HostIp": "127.0.0.1", "HostPort": port}]
+    reachable = bound and details["nginx"]["ok"] and ready(int(port))
+    ok = mode in ("monolith", "microservices") and reachable and all(r["ok"] for r in details.values())
+    return {"site": stack["name"], "mode": mode, "components": ["core", *stack["x-addp-components"]],
+            "port": port, "bound": bound, "ready": reachable, "services": details, "ok": ok}
+
+
+def diagnose(stack, as_json):
+    ids = output("docker", "ps", "-aq", "--no-trunc", "--filter", f"label={LABEL}={stack['name']}").split()
+    # Only request operational fields. Neither configuration nor probe logs belong in a report.
+    template = ('{"name":{{json (index .Config.Labels "com.docker.compose.service")}},'
+                '"image":{{json .Image}},"status":{{json .State.Status}},'
+                '"health":{{if .State.Health}}{{json .State.Health.Status}}{{else}}"none"{{end}},'
+                '"restarts":{{.RestartCount}},"oom":{{.State.OOMKilled}},"exit":{{.State.ExitCode}},'
+                '"ports":{{json .NetworkSettings.Ports}}}')
+    rows = output("docker", "inspect", "--type", "container", "--format", template, *ids) if ids else ""
+    report = diagnosis(stack, [json.loads(line) for line in rows.splitlines()])
+    if as_json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        print(f"站点 {report['site']} · {report['mode']} · {' '.join(report['components'])}")
+        for name, item in report["services"].items():
+            summary = item["status"]
+            if "health" in item:
+                summary += f" / {item['health']} · 重启 {item['restarts']} · 退出码 {item['exit']}"
+                if item["oom"]:
+                    summary += " · 内存不足退出"
+                if not item["image_matches"]:
+                    summary += " · 镜像不符"
+            print(f"{'正常' if item['ok'] else '异常'}  {name:30} {summary}")
+        print(f"回环端口 {report['port']} · {'绑定正确' if report['bound'] else '绑定异常'} · "
+              f"Gateway {'已就绪' if report['ready'] else '未就绪'}")
+        if report["mode"] == "stopped":
+            print("站点已停止。需要启动时执行 python3 monolith/deployment.py monolith 或 microservices。")
+        elif report["mode"] == "mixed":
+            print("两种后端同时运行，请先核查站点切换状态。")
+        elif not report["ok"]:
+            print("请核对异常服务及其本地日志。不要重新安装或删除数据卷。")
+    if not report["ok"]:
+        raise SystemExit(1)
+
+
+def bootstrap(stack, env, manifest=None):
+    require(sys.stdin.isatty() and sys.stdout.isatty(), "IAM bootstrap requires an interactive terminal")
+    system = stack["services"]["system-backend"]
+    settings = system["environment"]
+    command = ["docker", "run", "--pull=never", "--rm", "-it", "--log-driver", "none",
+               "--network", stack["name"] + "-site", "--entrypoint", "/bootstrap",
+               "-v", f"{Path('addp-iam-bootstrap').absolute()}:/bootstrap:ro"]
+    for key in settings:
+        command.extend(["-e", key])
+    if manifest is not None:
+        command.extend(["-v", f"{manifest.resolve(strict=True)}:/admin.json:ro",
+                        system["image"], "apply", "--manifest", "/admin.json"])
+    else:
+        command.extend([system["image"], "prepare"])
+    run(*command, env={**env, **settings})
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     setup = commands.add_parser("install")
     setup.add_argument("--profile", choices=(*PRESETS, "custom"), default="standard")
     setup.add_argument("--components", choices=tuple(COMPONENTS), nargs="+")
-    setup.add_argument("--project", default="addp-mono-" + secrets.token_hex(8))
     setup.add_argument("--port", type=int, required=True)
     setup.add_argument("--platform-admin-mode", choices=("standard", "simple"), default="standard")
-    setup.add_argument("--database", choices=("addp", "addp_test"), default="addp")
+    guided = commands.add_parser("wizard", help="交互式安装单体站点")
+    for command in (setup, guided):
+        command.add_argument("--project", default="addp-mono-" + secrets.token_hex(8))
+        command.add_argument("--database", choices=("addp", "addp_test"), default="addp")
+    diag = commands.add_parser("diagnose", help="只读检查站点和回环入口")
+    diag.add_argument("--json", action="store_true", help="输出结构化诊断结果")
     add = commands.add_parser("add", help="Add components to a stopped site")
     add.add_argument("components", choices=tuple(COMPONENTS), nargs="+")
     commands.add_parser("iam-prepare")
@@ -452,6 +632,8 @@ def main():
     for name in ("package", "monolith", "microservices", "stop", "status"):
         commands.add_parser(name)
     args = parser.parse_args()
+    if args.command == "wizard":
+        require(sys.stdin.isatty() and sys.stdout.isatty(), "安装向导需要交互式终端，自动部署请使用 install。")
     os.umask(0o077)
     require(os.environ.get("DOCKER_HOST", "").startswith("unix://") and not os.getenv("DOCKER_CONTEXT"),
             "Set DOCKER_HOST to the dedicated local Unix socket and unset DOCKER_CONTEXT")
@@ -463,10 +645,11 @@ def main():
     os.environ.clear()
     os.environ.update(env)
     sys.path.insert(0, str(Path.cwd()))
+    require(Path("images.json").is_file(), "请从解包后的站点目录执行，缺少 images.json。")
     with Path("images.json").open() as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         daemon = output("docker", "info", "--format", "{{.ID}}")
-        if args.command == "install":
+        if args.command in ("install", "wizard"):
             install(args, env, daemon)
         require((STATE / "engine").is_file() and (STATE / "engine").read_text() == daemon, "Wrong or uninitialized engine")
         stack = json.loads(STACK.read_text())
@@ -476,25 +659,25 @@ def main():
         if args.command == "add":
             add_components(stack, args.components, env)
         elif args.command in ("iam-prepare", "iam-apply"):
-            require(sys.stdin.isatty() and sys.stdout.isatty(), "IAM bootstrap requires an interactive terminal")
-            system = stack["services"]["system-backend"]
-            settings = system["environment"]
-            command = ["docker", "run", "--pull=never", "--rm", "-it", "--log-driver", "none",
-                       "--network", stack["name"] + "-site", "--entrypoint", "/bootstrap",
-                       "-v", f"{Path('addp-iam-bootstrap').absolute()}:/bootstrap:ro"]
-            for key in settings:
-                command.extend(["-e", key])
-            if args.command == "iam-apply":
-                command.extend(["-v", f"{args.manifest.resolve(strict=True)}:/admin.json:ro",
-                                system["image"], "apply", "--manifest", "/admin.json"])
-            else:
-                command.extend([system["image"], "prepare"])
-            run(*command, env={**env, **settings})
+            bootstrap(stack, env, getattr(args, "manifest", None))
+        elif args.command == "diagnose":
+            diagnose(stack, args.json)
         elif args.command == "status":
             print("Components:", "core", *stack["x-addp-components"], flush=True)
             run(*COMPOSE, "ps", "-a")
         else:
-            switch(stack, args.command)
+            switch(stack, "monolith" if args.command in ("wizard", "install") else args.command)
+            if args.command == "wizard":
+                diagnose(stack, False)
+                print("站点已就绪。管理员清单格式见 docs/guide/addp IAM三员初始化操作指南.md。")
+                path = input("管理员清单文件路径（回车稍后初始化）：").strip()
+                if not path:
+                    print("尚未初始化管理员。稍后执行 iam-prepare 和 iam-apply --manifest <清单路径>。")
+                    return
+                manifest = Path(path).expanduser()
+                require(manifest.is_file(), "清单文件不存在。站点已安装，请使用 iam-prepare 和 iam-apply 初始化。")
+                bootstrap(stack, env)
+                bootstrap(stack, env, manifest)
 
 
 if __name__ == "__main__":
