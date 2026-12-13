@@ -59,7 +59,17 @@
 
 <a id="历史实测business-默认启动恢复-polaris已停用"></a>
 
-首次启用或显式停止后执行 `bash business/scripts/start.sh -polaris`。Polaris 与专用 PostgreSQL 使用 `unless-stopped`。本机原地应用后容器身份和启动时间未变，健康且可回读。旧默认启动恢复路径已停用。尚未通过 Docker Desktop 实际重启验证自动恢复。[本机状态与旧路径证据](https://github.com/pampa0629/addp/blob/9e4b005158a83cae8251650719bddb7ba9d59ed2/docs/plan/Iceberg%E6%8E%A5%E5%85%A5%E9%AA%8C%E6%94%B6%E6%B8%85%E5%8D%95.md#L60-L76)
+首次启用或显式停止后执行 `bash business/scripts/start.sh -polaris`。Polaris 与专用 PostgreSQL 使用 `unless-stopped`。本机原地应用后容器身份和启动时间未变，健康且可回读。旧默认启动恢复路径已停用。[本机状态与旧路径证据](https://github.com/pampa0629/addp/blob/9e4b005158a83cae8251650719bddb7ba9d59ed2/docs/plan/Iceberg%E6%8E%A5%E5%85%A5%E9%AA%8C%E6%94%B6%E6%B8%85%E5%8D%95.md#L60-L76)
+
+#### Docker Desktop 重启后的自动恢复复验
+
+2026-12-13（北京时间），本机共享主线 `2a605f254`。Docker Desktop 重启后直接取证，未执行 Business 启动、重启或容器重建命令。
+
+- **自动恢复。** Business MinIO、Polaris 和专用 PostgreSQL 均在 10:39:19 启动，重启策略为 `unless-stopped`，复查均为 `healthy`。PostgreSQL 15.20 镜像为 `arm64`，容器内为 `aarch64`，数据目录仍挂载 `business_polaris_arm64_20261211`。日志确认跳过初始化，并于 10:39:22 就绪。
+- **保持停止。** Polaris Bootstrap 仍是 12 月 12 日 10:42:24 退出的同一次执行，退出码 0。采用 `unless-stopped` 的 FalkorDB 和 Elasticsearch 仍保持重启前的停止状态。Trino 按[既有策略](../../business/README.md#容器重启策略)不自动启动。本次未启动其他按需引擎。
+- **数据复读。** 通过 Polaris REST Catalog 加载三张原表，使用原夹具存储身份从 Business MinIO 读回 `science.observations` 的 `station-001` 至 `station-041`，无缺漏或重复。表 UUID 仍为 `c49115b7-9523-410a-b92a-405b4910d4c9`，快照为 `8540610258537798545`。含两张 `survey` 表的身份、快照、元数据位置及样表行数回执，与 ARM64 迁移后及上次手工重启后回执逐字节一致，SHA-256 为 `f10229024fbea06861ded213fe13f549c852334a1975590cbb798e757ad3a7e6`。
+
+本次只验证既有服务恢复和表持久性。未变更 Grant，未重跑普通用户预览、撤权或 Hosted。
 
 ## 公有云准入与来源验证
 
