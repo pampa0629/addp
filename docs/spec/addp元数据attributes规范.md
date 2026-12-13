@@ -71,7 +71,7 @@ attributes 分区统一采用以下概念：
 
 | 分区 | 回答的问题 | 示例 |
 |---|---|---|
-| `storage` | 这个 item 在引擎侧的存储和访问属性是什么 | physical_path、bucket、path、etag、content_type、last_modified_at、total_size |
+| `storage` | 这个 item 在引擎侧的存储和访问属性是什么 | engine_type、physical_path、bucket、path、etag、content_type、last_modified_at、total_size |
 | `item` | 这个 data item 的核心语义是什么 | layout、data_type、format、refs、file_count、scope_exclusive |
 | `type_info` | 对应数据类型的通用元数据是什么 | table fields、media width/height、document page_count、container children、cad layer_count、model_3d mesh_count、point_cloud point_count、gaussian_splat splat_count |
 | `format_info` | 对应文件、容器或格式解析层面的私有信息是什么 | csv encoding、shapefile refs、sqlite version |
