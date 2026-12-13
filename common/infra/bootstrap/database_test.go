@@ -7,8 +7,42 @@ import (
 
 	"github.com/addp/common/infra/database"
 	"github.com/lib/pq"
+	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
+
+func TestBackgroundConnectionsReuseBurstsWithoutLimitingActiveWork(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { pool.Close() })
+	if err := ReuseBackgroundConnections(db); err != nil {
+		t.Fatal(err)
+	}
+	if pool.Stats().MaxOpenConnections != 0 {
+		t.Fatal("active connection limit changed")
+	}
+	var conns [5]*sql.Conn
+	for i := range conns {
+		conns[i], err = pool.Conn(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, conn := range conns {
+		if err := conn.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if stats := pool.Stats(); stats.Idle != 4 || stats.MaxIdleClosed != 1 {
+		t.Fatalf("unexpected pool reuse: %+v", stats)
+	}
+}
 
 func TestDatabaseSelection(t *testing.T) {
 	for _, name := range []string{"", "postgres", "mysql"} {

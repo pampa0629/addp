@@ -10,5 +10,12 @@ import (
 func InitDB(cfg *config.Config) (*gorm.DB, error) {
 	connection := cfg.PlatformDatabase()
 	connection.Schema = "system"
-	return bootstrap.OpenPlatformRuntime(connection, "system", &gorm.Config{Logger: logger.Default.LogMode(logger.Warn)})
+	db, err := bootstrap.OpenPlatformRuntime(connection, "system", &gorm.Config{Logger: logger.Default.LogMode(logger.Warn)})
+	if err != nil {
+		return nil, err
+	}
+	if err := bootstrap.ReuseBackgroundConnections(db); err != nil {
+		return nil, err
+	}
+	return db, nil
 }
