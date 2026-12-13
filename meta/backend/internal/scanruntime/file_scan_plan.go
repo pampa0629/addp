@@ -15,12 +15,13 @@ import (
 )
 
 type fileDirectoryPlan struct {
-	files        []metaitem.StorageFileRef
-	subdirs      []metaitem.StorageDirectoryRef
-	ignored      []plugin.EngineCatalogEntry
-	listingErr   error
-	detection    *metaitem.DetectionResult
-	detectionErr error
+	lakeRoot, containsLake, containsParquet bool
+	files                                   []metaitem.StorageFileRef
+	subdirs                                 []metaitem.StorageDirectoryRef
+	ignored                                 []plugin.EngineCatalogEntry
+	listingErr                              error
+	detection                               *metaitem.DetectionResult
+	detectionErr                            error
 }
 
 type fileScanPlan struct {
@@ -52,6 +53,18 @@ func (s *FilesystemCatalogRuntime) prepareFileScan(ctx context.Context, reader p
 		defer delete(visiting, path)
 		plan.progress.Operation("listing", path)
 		files, dirs, ignored, err := s.listDirectoryWithIgnored(ctx, resource, provider, conn, path)
+		for _, dir := range dirs {
+			if plugin.IsLakeDirectoryMarker(dir.Name) {
+				plan.directories[path] = &fileDirectoryPlan{lakeRoot: true, containsLake: true}
+				return nil
+			}
+		}
+		for _, entry := range ignored {
+			if entry.Role == plugin.EngineCatalogRoleBranch && plugin.IsLakeDirectoryMarker(entry.Name) {
+				plan.directories[path] = &fileDirectoryPlan{lakeRoot: true, containsLake: true}
+				return nil
+			}
+		}
 		if scanresource.DirectDirectoryRefresh(ctx) {
 			dirs = nil
 		}
@@ -62,16 +75,31 @@ func (s *FilesystemCatalogRuntime) prepareFileScan(ctx context.Context, reader p
 			return nil
 		}
 		plan.progress.Update(func(p *models.ScanProgress) { p.FilesDiscovered += int64(len(files)); p.DirectoriesDiscovered++ })
+		for _, f := range files {
+			if scanresource.ParquetPath(f.Path) {
+				d.containsParquet = true
+				break
+			}
+		}
 		for _, dir := range dirs {
 			if err := discover(dir.Path); err != nil {
 				return err
 			}
+			child := plan.directories[dir.Path]
+			d.containsLake = d.containsLake || child.containsLake
+			d.containsParquet = d.containsParquet || child.containsParquet
 		}
 		return nil
 	}
 	for _, path := range roots {
 		if err := discover(path); err != nil {
 			return nil, err
+		}
+		if d := plan.directories[path]; path != "" && d.containsParquet {
+			if err := scanresource.VerifyLakeAncestors(ctx, resource, provider, "", scanresource.ParentDirectory(path)); err != nil {
+				d.listingErr = err
+				plan.complete = false
+			}
 		}
 	}
 	plan.progress.Update(func(p *models.ScanProgress) { p.FilesTotalKnown = plan.complete; p.Phase = "identifying" })
@@ -81,14 +109,14 @@ func (s *FilesystemCatalogRuntime) prepareFileScan(ctx context.Context, reader p
 			return err
 		}
 		d := plan.directories[path]
-		if d == nil || d.listingErr != nil {
+		if d == nil || d.listingErr != nil || d.lakeRoot {
 			return nil
 		}
 		plan.order = append(plan.order, path)
 		plan.progress.Operation("identifying", path)
 		detectionReader := scanflow.ContentReaderForDepth(reader, depth)
 		structureReader := modelStructureReader(resource, reader, depth)
-		if isRoot {
+		if isRoot || d.containsLake {
 			candidates := scanflow.FileCatalogNonExclusiveCandidateSet(resource.ID, path, d.files, d.subdirs)
 			candidates.StructureReader = structureReader
 			d.detection, d.detectionErr = scanflow.ResolveNonExclusiveContentCandidates(ctx, detectionReader, conn, resource.ID, candidates)

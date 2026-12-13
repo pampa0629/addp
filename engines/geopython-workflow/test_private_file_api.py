@@ -25,7 +25,7 @@ from test_private_files import _manifest
 @pytest.fixture
 def private_api(tmp_path, monkeypatch):
     app = Flask("private-file-test")
-    api = PrivateFileAPI(app, parent=tmp_path)
+    api = PrivateFileAPI(app, parent=tmp_path, raster_resources=api_server.raster_resources)
     monkeypatch.setattr(api_server, "private_file_api", api)
     monkeypatch.setattr(api_server, "executions", ExecutionRegistry())
     app.add_url_rule("/api/workflow", view_func=api_server.execute_workflow_api, methods=["POST"])
@@ -103,6 +103,85 @@ def test_private_files_api_real_bytes_canonical_execute_and_private_status(priva
     assert client.put(path, json=raw, headers=headers).status_code == 409
     assert client.post("/api/workflow", json=_runtime(path), headers=headers).status_code == 409
     assert len(state["tokens"]) >= 10 and set(state["tokens"]) == {"current-service-token"}
+
+
+@pytest.mark.parametrize("outputs", [["length_cog"], ["direction_cog", "length_cog"]])
+def test_private_d8_tiff_to_cog_publication_bytes(private_api, tmp_path, outputs):
+    import numpy as np
+    from osgeo import gdal, osr
+
+    client, api, _, headers = private_api
+    # Two independent eastward slopes, separated by an invalid row.
+    source = tmp_path / "dem.tif"
+    transform = (400000, 30, 0, 3000000, 0, -30)
+    crs = osr.SpatialReference()
+    crs.ImportFromEPSG(32650)
+    dem = gdal.GetDriverByName("GTiff").Create(str(source), 4, 3, 1, gdal.GDT_Int16)
+    dem.SetGeoTransform(transform)
+    dem.SetSpatialRef(crs)
+    dem.GetRasterBand(1).SetNoDataValue(-999)
+    dem.GetRasterBand(1).WriteArray(np.array([[4, 3, 2, 1], [-999] * 4, [12, 8, 5, 0]], dtype=np.int16))
+    dem = None
+    payload = source.read_bytes()
+    tasks = [
+        {"id": "dem", "operator": "raster_load", "depends_on": [], "params": {}},
+        {"id": "direction", "operator": "raster_flow_direction_d8", "depends_on": ["dem"],
+         "params": {"input_raster": {"$ref": "dem"}, "band": 1, "elevation_unit": "metre"}},
+        {"id": "length", "operator": "raster_flow_length_d8", "depends_on": ["direction"],
+         "params": {"input_raster": {"$ref": "direction"}, "band": 1, "method": "downstream"}},
+    ]
+    for node in outputs:
+        upstream = node.removesuffix("_cog")
+        tasks.append({"id": node, "operator": "raster_save", "depends_on": [upstream],
+                      "params": {"input_raster": {"$ref": upstream}, "profile": "cog", "blocksize": 128}})
+    raw = {
+        "schema_version": "addp.workflow.private-files/v2", "tenant_id": "2",
+        "execution_id": str(uuid4()), "attempt": 1, "authorization_id": "101", "scope_digest": "b" * 64,
+        "deadline": (datetime.now(timezone.utc) + timedelta(seconds=60)).isoformat(),
+        "inputs": [{"node_id": "dem", "format": "tiff", "size_bytes": str(len(payload)),
+                    "sha256": hashlib.sha256(payload).hexdigest()}],
+        "workflow_json": json.dumps({"tasks": tasks}), "outputs": outputs,
+    }
+    identifier = str(uuid4())
+    path = "/api/private-files/" + identifier
+    created = client.put(path, json=raw, headers=headers)
+    assert created.status_code == 201, created.get_json()
+    files = api.lookup(identifier, ("71", "2"))
+    assert client.put(path + "/inputs/0", data=payload, content_type="application/octet-stream",
+                      headers=headers).status_code == 200
+    response = client.post("/api/workflow", json=_runtime(path), headers=headers)
+    assert response.status_code == 202, response.get_json()
+    assert files.worker.wait(50) and files.worker.stopped()
+    status = client.get(path, headers=headers).get_json()
+    assert status["execution"]["status"] == "success", status
+    assert status["execution_id"] == raw["execution_id"] and status["scope_digest"] == raw["scope_digest"]
+    assert [item["node_id"] for item in status["outputs"]] == outputs
+    expected = {"direction_cog": [1, 1, 1, 0], "length_cog": [90, 60, 30, 0]}
+    for index, node in enumerate(outputs):
+        with client.get(path + f"/outputs/{index}", headers=headers) as result:
+            assert result.status_code == 200 and result.mimetype == "image/tiff"
+            data = result.get_data()
+            assert result.content_length == len(data) > 0
+        assert status["outputs"][index] == {
+            "node_id": node, "size_bytes": str(len(data)), "sha256": hashlib.sha256(data).hexdigest()}
+        artifact = status["execution"]["all_results"][node]
+        assert artifact["profile"] == "cog"
+        assert type(artifact["size_bytes"]) is int and artifact["size_bytes"] == len(data)
+        assert str(tmp_path) not in json.dumps(artifact)
+        received = tmp_path / f"{node}.tif"
+        received.write_bytes(data)
+        ds = gdal.Open(str(received))
+        assert ds.GetMetadataItem("LAYOUT", "IMAGE_STRUCTURE") == "COG"
+        assert ds.GetGeoTransform() == transform and ds.GetSpatialRef().IsSame(crs)
+        assert ds.RasterCount == 1 and ds.GetRasterBand(1).DataType == gdal.GDT_Float64
+        assert np.isnan(ds.GetRasterBand(1).GetNoDataValue())
+        row = expected[node]
+        np.testing.assert_array_equal(ds.ReadAsArray(), [row, [np.nan] * 4, row])
+        np.testing.assert_array_equal(ds.GetRasterBand(1).GetMaskBand().ReadAsArray(), [[255] * 4, [0] * 4, [255] * 4])
+        ds = None
+    assert client.get(path + f"/outputs/{len(outputs)}", headers=headers).status_code == 404
+    assert client.delete(path, headers=headers).get_json() == {"cleanup": "passed"}
+    assert not files.directory.exists() and source.read_bytes() == payload
 
 
 def test_private_files_api_read_only_negative_uses_same_runner_diagnostic(private_api, tmp_path):
@@ -247,6 +326,8 @@ def test_private_files_api_openapi_covers_all_owned_routes_and_machine_permissio
         assert op["security"] == [{"ServiceBearer": []}]
         assert op["x-addp-required-permissions"] == ["system.workflow_private_files.execute"]
     manifest = spec["components"]["schemas"]["Manifest"]
+    for schema in ("Manifest", "PrivateStatus"):
+        assert "maxItems" not in spec["components"]["schemas"][schema]["properties"]["outputs"]
     assert manifest["additionalProperties"] is False
     assert set(manifest["required"]) == set(manifest["properties"])
     assert spec["components"]["schemas"]["PrivateWorkflowRequest"]["additionalProperties"] is False

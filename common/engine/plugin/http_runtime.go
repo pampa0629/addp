@@ -196,14 +196,16 @@ func HTTPInvokeOperator(ctx context.Context, connInfo ConnectionInfo, operatorNa
 		return nil, err
 	}
 	defer resp.Body.Close()
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
+	var raw map[string]interface{}
+	decoder := json.NewDecoder(resp.Body)
+	if req.UseNumber {
+		decoder.UseNumber()
+	}
+	if err := decoder.Decode(&raw); err != nil {
 		return nil, err
 	}
-
-	var raw map[string]interface{}
-	if err := json.Unmarshal(respBody, &raw); err != nil {
-		return nil, err
+	if decoder.Decode(new(any)) != io.EOF {
+		return nil, fmt.Errorf("unexpected trailing operator response data")
 	}
 	result := &OperatorInvokeResult{
 		Result: map[string]interface{}{},

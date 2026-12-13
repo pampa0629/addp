@@ -1,6 +1,6 @@
 schema_version: addp.permission_manifest/v1
 owner_module: system
-manifest_version: 53
+manifest_version: 54
 permissions:
   - key: audit.event.create
     allowed_scope_types: [platform]
@@ -1426,6 +1426,14 @@ permissions:
     status: active
     name_i18n_key: permissions.system.runtime_registry.update.name
     description_i18n_key: permissions.system.runtime_registry.update.description
+  - key: system.service_application_access.execute
+    allowed_scope_types: [tenant]
+    risk_level: high
+    tenant_customizable: false
+    delegable: false
+    status: active
+    name_i18n_key: permissions.system.service_application_access.execute.name
+    description_i18n_key: permissions.system.service_application_access.execute.description
   - key: system.service_map_access.execute
     allowed_scope_types: [tenant]
     risk_level: low

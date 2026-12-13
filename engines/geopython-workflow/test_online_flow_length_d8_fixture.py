@@ -113,7 +113,13 @@ def test_flow_length_d8_persistence_invalid_parameters_fail_without_publication(
     from addp_common.workflow_runtime.errors import WorkflowExecutionError
     with pytest.raises(WorkflowExecutionError) as caught:
         GeoPythonWorkflowRunner(language=language).execute(definition)
-    assert caught.value.error_code=='EXECUTION_FAILED'
+    assert caught.value.error_code == 'INVALID_PARAMS'
+    assert caught.value.diagnostic == {
+        'schema_version': 'addp.execution-failure/v3', 'stage': 'execution',
+        'reason': 'operator_raster_d8_length_' + problem,
+        'operator': {'node_index': 2, 'operator_id': 'raster_flow_length_d8',
+                     'parameter': 'band' if problem == 'band' else 'input_raster'},
+    }
     assert str(caught.value)=='任务 length 执行失败: '+scene.MESSAGES[problem][language=='en']
     assert not target.exists()
     assert module.verify(root,list(module.TARGETS))['sources']==initial['sources']

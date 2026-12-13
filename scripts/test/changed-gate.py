@@ -7,6 +7,7 @@ import argparse
 import importlib.util
 import os
 import re
+import runpy
 import subprocess
 import sys
 from fnmatch import fnmatchcase
@@ -52,8 +53,14 @@ REGISTRATION_ONLY_FILES = {
     "common/authorization/cmd/manifest/production_owners_test.go",
 }
 NARRATIVE_DOCUMENTATION = ("docs/plan/", "docs/spec/testing/scenarios/", "docs/spec/testing/evidence/")
+COMMON_GUIDES = frozenset({"common/CLAUDE.md", "common/README.md"})
 MODULE_README_GATES = {"business/README.md": "test-business-readme"}
+DOCUMENTATION_GATES = {
+    **MODULE_README_GATES,
+    "docs/guide/addp部署和开发步骤.md": "test-dev-environment",
+}
 MODULE_DOCUMENTATION = frozenset({
+    *COMMON_GUIDES,
     *MODULE_README_GATES,
     "system/CLAUDE.md",
     "common-frontend/docs/components/资源定位与树组件.md",
@@ -98,6 +105,10 @@ def changed_files_between(repository: Path, base_ref: str, head_ref: str) -> lis
             )
         )
     )
+
+
+def runtime_paths_between(repository: Path, base_ref: str, head_ref: str) -> list[str]:
+    return [path for path in changed_files_between(repository, base_ref, head_ref) if path not in COMMON_GUIDES]
 
 
 def backend_gate_exclusions(declared_inputs: tuple[str, ...] = ()) -> frozenset[str]:
@@ -220,6 +231,8 @@ def make_targets_read_changes(repository: Path, targets: tuple[str, ...], change
 
 
 def documentation_only(files: list[str]) -> bool:
+    if len(files) == 1 and files[0] in DOCUMENTATION_GATES:
+        return True
     return bool(files) and all(
         path == "AGENTS.md" or path in MODULE_DOCUMENTATION
         or (path.startswith(NARRATIVE_DOCUMENTATION) and path.endswith(".md"))
@@ -281,7 +294,7 @@ def external_table_format_only(files: list[str]) -> bool:
     }
     return bool(code_inputs.intersection(files)) and all(
         path in code_inputs or path in documentation
-        or (path not in MODULE_README_GATES and documentation_only([path])) for path in files
+        or (path not in DOCUMENTATION_GATES and documentation_only([path])) for path in files
     )
 
 
@@ -442,11 +455,20 @@ def geopython_fixture_input(path: str) -> bool:
     }
 
 
+def unchanged_platform_consumers(repository: Path, base: str, head: str, files: list[str]) -> set[str]:
+    if ".github/workflows/platform-ci.yml" not in files:
+        return set()
+    selector = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
+    return selector["unchanged_platform_jobs"](repository, base, head)
+
+
 def select_runtime_jobs(repository: Path, environment: dict[str, str]) -> None:
     base = (environment.get("ADDP_CI_SCHEDULE_BASE") if environment["ADDP_CI_EVENT"] == "schedule"
             else ci_change_base(repository, environment))
     files = changed_files_between(repository, base, environment["ADDP_CI_HEAD"]) if base else []
-    shared = ("Makefile", ".github/workflows/platform-ci.yml", ".github/actions/ci-gate-summary/*",
+    platform = ".github/workflows/platform-ci.yml"
+    unchanged = unchanged_platform_consumers(repository, base, environment["ADDP_CI_HEAD"], files)
+    shared = ("Makefile", platform, ".github/actions/ci-gate-summary/*",
               "scripts/test/changed-gate.py", "scripts/test/module-gate.py")
     python_setup = (".github/actions/prepare-python-gate/*", "scripts/ci/check-python-ci-registration.py")
     extra_inputs = {
@@ -471,7 +493,7 @@ def select_runtime_jobs(repository: Path, environment: dict[str, str]) -> None:
         "manager/raster-mosaic-runtime/*", "manager/backend/internal/service/raster_mosaic_*",
         "manager/backend/internal/api/raster_mosaic_*", "manager/backend/internal/models/raster_mosaic.go",
         "manager/backend/internal/config/config.go", "manager/backend/internal/api/router.go",
-        "manager/backend/cmd/server/main.go", "scripts/dev/raster-mosaic-runtime.sh",
+        "manager/backend/cmd/server/main.go", "manager/backend/cmd/app/main.go", "scripts/dev/raster-mosaic-runtime.sh",
         "scripts/dev/gdal-env.sh", "scripts/dev/gdal-arrow.py", "scripts/dev/lifecycle-lock.sh",
     )
     runtime_inputs["spark-workflow"] = ("engines/spark-workflow/*", "common-python/*")
@@ -492,6 +514,10 @@ def select_runtime_jobs(repository: Path, environment: dict[str, str]) -> None:
             patterns = (*shared, *inputs)
             matches = [path for path in files if any(fnmatchcase(path, pattern) for pattern in patterns)
                        or (runtime == "geopython-workflow" and geopython_fixture_input(path))]
+            # SuperMap checks the text of every workflow, even unrelated jobs.
+            job = "jupyter-runtime-tests" if runtime == "jupyter" else f"{runtime}-tests"
+            if runtime != "supermap-workflow" and job in unchanged:
+                matches.remove(platform)
             if make_changes and not make_targets_read_changes(repository, targets, make_changes):
                 matches = [path for path in matches if path != "Makefile"]
             selected = bool(matches) or not base
@@ -503,7 +529,8 @@ def select_go_workspace(repository: Path, environment: dict[str, str]) -> None:
     event = environment["ADDP_CI_EVENT"]
     head = environment["ADDP_CI_HEAD"]
     base = environment.get("ADDP_CI_SCHEDULE_BASE") if event == "schedule" else ci_change_base(repository, environment)
-    files = changed_files_between(repository, base, head) if base else []
+    files = runtime_paths_between(repository, base, head) if base else []
+    unchanged = unchanged_platform_consumers(repository, base, head, files)
     modules = set()
     if files:
         for revision in (base, head):
@@ -516,7 +543,9 @@ def select_go_workspace(repository: Path, environment: dict[str, str]) -> None:
     )
     go_inputs = (
         # Go tests also read shared fixtures and configuration outside their module.
-        "scripts/test/fixtures/", "business/fixtures/", "scripts/dev/", "scripts/infra/", "nginx/", "docs/spec/",
+        "scripts/test/fixtures/", "business/fixtures/", "scripts/dev/", "scripts/infra/", "nginx/",
+        "docs/concepts/addp数据类型和格式体系图.md", "docs/spec/addp内置数据类型与文件格式规范.md",
+        "docs/spec/builtin-formats/",
     )
     cdc_inputs = (
         "transfer/connect/src/io/addp/cdc/", "transfer/connect/test/SourceLeaseProbe.java",
@@ -530,11 +559,14 @@ def select_go_workspace(repository: Path, environment: dict[str, str]) -> None:
     with Path(environment["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
         for key, (target, inputs) in choices.items():
             matches = [path for path in files if path.startswith((*controls, *inputs))]
+            # Only the Go manifest tests also read the production owner job.
+            if "go-tests" in unchanged and (key == "cdc" or "production-owner-registration" in unchanged):
+                matches.remove(".github/workflows/platform-ci.yml")
             if key == "go" and not matches:
-                # Standard Go fixtures also reference repo scripts by name.
-                scripts = [path for path in files if path.startswith("scripts/test/")]
-                if scripts:
-                    args = [argument for path in scripts for argument in ("-e", Path(path).name)]
+                # Go tests also reference individual scripts and documents by name.
+                fixtures = [path for path in files if path.startswith(("scripts/test/", "docs/spec/"))]
+                if fixtures:
+                    args = [argument for path in fixtures for argument in ("-e", Path(path).name)]
                     reads = subprocess.run(
                         ["git", "grep", "-lF", *args, base, head, "--", "*_test.go"],
                         cwd=repository, capture_output=True, text=True,
@@ -542,14 +574,54 @@ def select_go_workspace(repository: Path, environment: dict[str, str]) -> None:
                     if reads.returncode not in {0, 1}:
                         raise subprocess.CalledProcessError(reads.returncode, reads.args, stderr=reads.stderr)
                     if reads.stdout:
-                        matches.extend(scripts)
+                        matches.extend(fixtures)
             if "Makefile" in files and (
                 not make_changes or make_targets_read_changes(repository, (target,), make_changes)
             ):
                 matches.append("Makefile")
             selected = not base or bool(matches)
+            if (selected and event == "schedule" and base and (source := environment.get(f"ADDP_CI_PUSH_{key}"))):
+                selected = False
+                matches = [f"reused successful main push {source}"]
+                if summary := environment.get("GITHUB_STEP_SUMMARY"):
+                    with Path(summary).open("a") as stream:
+                        print(f"- Go workspace {key}: {matches[0]}", file=stream)
             print(f"Go workspace {key}: {', '.join(matches) if matches else ('full run' if selected else 'skipped')}")
             print(f"{key}={str(selected).lower()}", file=output)
+
+
+def frontend_platform_only(files: list[str]) -> bool:
+    # Local browser specs are distinct from Online scenarios, support modules
+    # and discovery fixtures read by test-online-runner.
+    preview_doc = "manager/docs/数据预览与资源树实现规范.md"
+    if preview_doc in files and not any(path.startswith("manager/frontend/") for path in files):
+        return False
+    for path in files:
+        if path in {
+            preview_doc,
+            "common-frontend/basic/src/index.js",
+            "common-frontend/basic/src/api/resourceTree.js",
+            "common-frontend/basic/src/components/ResourceTreePicker.vue",
+            "common-frontend/basic/src/utils/engineApprovalInitialization.mjs",
+            "common-frontend/basic/tests/engineApprovalInitialization.test.mjs",
+        }:
+            continue
+        owner, sep, relative = path.partition("/frontend/")
+        if not sep or owner not in {"console", "manager", "system", "develop"}:
+            return False
+        if relative.startswith(("src/components/", "src/views/")) and relative.endswith(".vue"):
+            continue
+        if relative.startswith(("src/api/", "src/utils/")) and relative.endswith((".js", ".mjs")):
+            continue
+        if owner in {"manager", "system"} and relative in {"src/i18n/en.json", "src/i18n/zh-cn.json"}:
+            continue
+        if re.fullmatch(r"e2e/[^/]+\.(?:spec|e2e)\.m?js", relative) and relative != "e2e/catalog-domain-overview.spec.js":
+            continue
+        if (relative.startswith("tests/") and relative.endswith((".test.js", ".test.mjs"))
+                and relative != "tests/previewGeometryWire.test.js"):
+            continue
+        return False
+    return bool(files)
 
 
 def select_platform_scope(repository: Path, environment: dict[str, str]) -> None:
@@ -570,10 +642,22 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
             subprocess.run(["git", "diff", "--check", f"{base}...{head}"], cwd=repository, check=True)
             if environment["ADDP_CI_EVENT"] == "pull_request" and external_table_format_only(files):
                 platform_checks = "external-format"
+            elif files and all(
+                path.endswith("_test.go") and path.rpartition("/")[0] in {
+                    "common/client", "common/execution", "common/engine/plugin", "system/backend/internal/api",
+                } for path in files
+            ):
+                # Keep scope=full for Go workspace and the independent product selectors.
+                platform_checks = "preflight"
+            elif frontend_platform_only(files):
+                platform_checks = "frontend"
     else:
         subprocess.run(["git", "show", "--check", "--format=", head], cwd=repository, check=True)
     with Path(environment["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
         output.write(f"scope={scope}\nbase={base}\nplatform_checks={platform_checks}\n")
+        if platform_checks == "frontend":
+            manager_labels = any(path.startswith("manager/frontend/src/i18n/") for path in files)
+            output.write(f"manager_labels={str(manager_labels).lower()}\n")
     print(f"Platform consistency scope: {platform_checks}.")
 
 
@@ -602,6 +686,7 @@ FRONTEND_PRIVATE_STORAGE_INPUTS = (
 
 def affected_modules(
     repository: Path, files: list[str], *, frontend: bool = False, include_t2_inputs: bool = True,
+    release_selection: bool = False,
 ) -> list[str]:
     files = [path for path in files if path not in MODULE_DOCUMENTATION]
     registered = MODULE_GATE.discover_modules(repository)
@@ -618,6 +703,8 @@ def affected_modules(
                 "scripts/ci/check-t2-ci-registration_test.py",
                 "model/backend/internal/service/platform_deployment_test.go",
             }
+            # A backend go.mod dependency does not make its frontend a Go source consumer.
+            and not (path.startswith("common/") and path.endswith(".go"))
             and not path.startswith((
                 "common/engine/plugins/", "common/middleware/i18n/locales/",
                 "transfer/backend/internal/capture/", *FRONTEND_PRIVATE_STORAGE_INPUTS,
@@ -631,9 +718,15 @@ def affected_modules(
     ):
         return sorted(registered)
 
+    # Keep the original files for declared T2 consumers. These paths alone
+    # do not select the entire backend group through directory ownership.
+    owner_files = files
+    if release_selection:
+        owner_files = [path for path in files if not path.startswith("business/trino/")
+                       and not (path.startswith("manager/docs/") and path.endswith(".md"))]
     affected = {
         path.split("/", 1)[0]
-        for path in files
+        for path in owner_files
         if "/" in path and path.split("/", 1)[0] in registered
     }
     roots = {path.split("/", 1)[0] for path in files if "/" in path}
@@ -655,8 +748,11 @@ def affected_modules(
 
     # Owned disposable service definitions are gate inputs, regardless of their
     # filename. Resolve their owner from the gate declaration, not a DB list.
+    separate_gate = "scripts/test/system-cleanup-gate.sh" if release_selection else None
     if include_t2_inputs:
         for script in MODULE_GATE.repository_files(repository, "scripts/test/*-gate.sh"):
+            if script == separate_gate:
+                continue  # Its own Release output reads the same declaration.
             content = (repository / script).read_text(encoding="utf-8")
             compose = re.search(r"(?m)^# ADDP_T2_COMPOSE_FILE=(\S+)\s*$", content)
             if compose and compose.group(1) in files:
@@ -752,7 +848,7 @@ def affected_modules(
         evaluation_match = re.fullmatch(r"evals/([a-z][a-z0-9-]*)-scenarios(?:/.*)?", path)
         if evaluation_match:
             affected.add(evaluation_match.group(1))
-        if include_t2_inputs:
+        if include_t2_inputs and path != separate_gate:
             for module in registered:
                 if re.fullmatch(
                     rf"scripts/test/{re.escape(module)}-.+-gate\.sh",
@@ -809,6 +905,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--base-ref")
     parser.add_argument("--dry-run", action="store_true")
     ci = parser.add_mutually_exclusive_group()
+    ci.add_argument("--runtime-paths", nargs=2, metavar=("BASE", "HEAD"))
     ci.add_argument("--runtime-jobs", action="store_true")
     ci.add_argument("--go-workspace", action="store_true")
     ci.add_argument("--platform-ci", action="store_true")
@@ -820,6 +917,10 @@ def main() -> int:
     args = parse_args()
     repository = args.repository.resolve()
     try:
+        if args.runtime_paths:
+            for path in runtime_paths_between(repository, *args.runtime_paths):
+                print(path, end="\0")
+            return 0
         if args.runtime_jobs:
             select_runtime_jobs(repository, dict(os.environ))
             return 0
@@ -849,8 +950,8 @@ def main() -> int:
             if not args.dry_run:
                 validate_documentation(repository, args.base_ref or "HEAD", files)
             MODULE_GATE.run_steps(
-                [MODULE_GATE.Step(f"{path} T0", ("make", MODULE_README_GATES[path]), repository)
-                 for path in files if path in MODULE_README_GATES],
+                [MODULE_GATE.Step(f"{path} T0", ("make", DOCUMENTATION_GATES[path]), repository)
+                 for path in files if path in DOCUMENTATION_GATES],
                 args.dry_run,
             )
             return 0

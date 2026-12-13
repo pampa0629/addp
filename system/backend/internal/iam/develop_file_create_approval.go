@@ -165,7 +165,8 @@ func (s *DevelopFileAuthorizationService) ReadCreateApprovalContext(ctx context.
 }
 
 type developFileCreateApproval struct {
-	ID                           uuid.UUID `gorm:"type:uuid;primaryKey"`
+	CreateGrantRequestID         *uuid.UUID `gorm:"type:uuid"`
+	ID                           uuid.UUID  `gorm:"type:uuid;primaryKey"`
 	AuthorizationID              int64
 	ScopeDigest                  string
 	TargetIndex                  int
@@ -363,7 +364,7 @@ func (s *DevelopFileAuthorizationService) ApproveCreate(ctx context.Context, inp
 		audit.PrincipalID, audit.PrincipalType, audit.ContextType, audit.TenantID = &record.ApproverPrincipalID, &user, &tenant, &row.TenantID
 		if err := NewAuditWriter(tx).Write(ctx, AuditEvent{Metadata: audit, EventName: "iam.develop_file_create_approval.created", Result: AuditResultSucceeded,
 			RiskLevel: AuditRiskHigh, ModuleName: "system", EntityType: "develop_file_create_approval", EntityID: id.String(),
-			Details: map[string]any{"execution_id": row.ExecutionID.String(), "scope_digest": input.ScopeDigest, "target_index": input.TargetIndex}}); err != nil {
+			Details: map[string]any{"origin": "manual", "execution_id": row.ExecutionID.String(), "scope_digest": input.ScopeDigest, "target_index": input.TargetIndex}}); err != nil {
 			return err
 		}
 		final, credential, err := tx.developFileUser(ctx, input.UserAccessToken, true, permission)

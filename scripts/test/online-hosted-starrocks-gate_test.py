@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+from unittest.mock import patch
 
 HIGHGO=import_module('scripts.test.online-hosted-highgo-gate_test')
 ROOT=Path(__file__).resolve().parents[2]
@@ -193,6 +194,18 @@ class HostedStarRocksTest(HIGHGO.HostedHighGoTest):
         self.assertNotIn('ports', definition)
         self.assertTrue(all(mount.endswith(':ro') for mount in definition['volumes']))
         self.assertFalse(any('coordinator.p12' in mount for mount in definition['volumes']))
+
+    def test_trino_worker_lifecycle_waits_for_coordinator_observation(self):
+        trino = import_module('scripts.test.trino-admission')
+        probe = trino.Probe(self.host.repository, self.host.artifacts)
+        with patch.object(trino.subprocess, 'check_output', side_effect=['1', '1', '0', '0', '1']) as read:
+            for expected, calls in [(1, 1), (0, 3), (1, 5)]:
+                observation = trino.wait_for_active_workers(probe, 'coordinator-id', expected)
+                self.assertEqual(observation['count'], expected)
+                self.assertEqual(read.call_count, calls)
+        with patch.object(trino.subprocess, 'check_output', return_value=''):
+            with self.assertRaises(ValueError):
+                trino.wait_for_active_workers(probe, 'coordinator-id', 0)
 
     def test_trino_browser_uses_only_consumer_after_prepare_and_revocation(self):
         self.host._write_repository_script('scripts/test/trino-admission.py', """

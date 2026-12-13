@@ -75,8 +75,8 @@ if sys.argv[1:2]!=['--worker']:
     from scripts.utils.online_nfs_fixture import NFSExport,FixtureError,run_private_publication_oracle
     archive_files=importlib.import_module('business.scripts.online-raster-zonal-percentile-fixture').archive_files
 
-def guard(env=os.environ):return NFSExport(PREFIX,command,publication_staging=True).guard(env)
-def owned_root(secret):return NFSExport(PREFIX,command,publication_staging=True).owned_root(secret,os.environ['ADDP_ONLINE_TEST_RUN_ID'])
+def guard(env=os.environ):return NFSExport(PREFIX,command,publication=True).guard(env)
+def owned_root(secret):return NFSExport(PREFIX,command,publication=True).owned_root(secret,os.environ['ADDP_ONLINE_TEST_RUN_ID'])
 def encoded(value):return(json.dumps(value,allow_nan=False,sort_keys=True)+'\n').encode()
 def digest(path):
     if path.is_symlink()or not path.is_file()or path.stat().st_size<=0:raise FixtureError('expected a positive ordinary file')
@@ -375,10 +375,7 @@ def verify(root,names,expectations):
     from osgeo import gdal
     if root.is_symlink()or(root/'outputs').is_symlink()or not(root/'outputs').is_dir():raise FixtureError('physical directory symlink or invalid output directory')
     if len(set(names))!=len(names)or any(n not in CASES for n in names):raise FixtureError('unexpected target names')
-    if set(p.name for p in root.iterdir())!={*SOURCES,'outputs','.addp-online-owner','.addp-publication',ORACLE}:raise FixtureError('unexpected source sidecar/private file')
-    stage = root/'.addp-publication'
-    if stage.is_symlink() or not stage.is_dir() or any(stage.iterdir()):
-        raise FixtureError('file publication staging leaked a private entry')
+    if set(p.name for p in root.iterdir())!={*SOURCES,'outputs','.addp-online-owner',ORACLE}:raise FixtureError('unexpected source sidecar/private file')
     if set(p.name for p in(root/'outputs').iterdir())!=set(names):raise FixtureError('unexpected output or failed target')
     result={'sources':{},'targets':{},'full_gpkg_checks':len(names),'full_source_pixels_verified':True,'full_source_vectors_verified':True};records={}
     for name in RASTERS:
@@ -433,7 +430,7 @@ def runtime_worker(action, root, names=()): return run_private_publication_oracl
 
 def main(action):
     secret = guard()
-    if action in {'start', 'stop'}: return NFSExport(PREFIX, command, publication_staging=True).lifecycle(action, secret, os.environ['ADDP_ONLINE_TEST_RUN_ID'])
+    if action in {'start', 'stop'}: return NFSExport(PREFIX, command, publication=True).lifecycle(action, secret, os.environ['ADDP_ONLINE_TEST_RUN_ID'])
     root = owned_root(secret); state = secret/(PREFIX+'-source.json')
     args = sys.argv[2:]
     if action == 'verify': args = [os.environ['ADDP_ONLINE_VECTOR_ZONAL_AREA_WEIGHTED_STDDEV_ORACLE_SHA256'], *args]

@@ -56,6 +56,7 @@ pg -c "SELECT version,dirty FROM system.schema_migrations"
 PGOPTIONS='-c default_transaction_read_only=on' addp_dev_prepare_database system
 # Manager has a useful keyword-only configuration on the stock PostgreSQL image.
 (cd "$repo/manager/backend" && GOWORK=off go build -o "$work/.dev-bins/addp-manager" ./cmd/server)
+(cd "$repo/manager/backend" && GOWORK=off go test -c -o "$work/manager.test" ./internal/repository)
 ADDP_DATABASE_RUNTIME_PASSWORD=$(openssl rand -hex 24)
 export ADDP_DATABASE_RUNTIME_USER=platform_run_gate ADDP_DATABASE_RUNTIME_PASSWORD
 pg <<SQL
@@ -69,8 +70,10 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA manager,security GRANT USAGE,SELECT ON SEQUEN
 SQL
 check_manager() (
   unset POSTGRES_USER POSTGRES_PASSWORD ADDP_DATABASE_DEPLOY_USER ADDP_DATABASE_DEPLOY_PASSWORD
-  cd "$repo/manager/backend"
-  ADDP_TEST_MANAGER_PREPARED_RUNTIME="$1" GOWORK=off go test ./internal/repository -run '^TestManagerPreparedRuntime$' -count=1 -v
+  cd "$repo/manager/backend/internal/repository"
+  ADDP_TEST_MANAGER_PREPARED_RUNTIME="$1" GOWORK=off "$work/manager.test" \
+    -test.run '^TestManagerPreparedRuntime$' -test.count=1 -test.timeout=10m -test.v | tee "$work/manager.log"
+  grep -q '^--- PASS: TestManagerPreparedRuntime ' "$work/manager.log"
 )
 check_manager missing
 addp_dev_prepare_database manager
@@ -78,16 +81,21 @@ check_manager "$capability"
 PGOPTIONS='-c default_transaction_read_only=on' addp_dev_prepare_database manager
 check_manager "$capability"
 if [[ "$capability" = vector ]]; then
-  (cd "$repo/manager/backend" && ADDP_POSTGRES_INTEGRATION=1 \
+  (cd "$repo/manager/backend/internal/repository" && ADDP_POSTGRES_INTEGRATION=1 \
     MANAGER_POSTGRES_TEST_DSN="postgres://$POSTGRES_USER:$POSTGRES_PASSWORD@127.0.0.1:$POSTGRES_PORT/$POSTGRES_DB?sslmode=disable&search_path=manager,public" \
-    GOWORK=off go test ./internal/repository -run '^TestIntegrationPostgresManagerSearchSchemaAndVectorBatches$' -count=1 -v)
+    GOWORK=off "$work/manager.test" -test.run '^TestIntegrationPostgresManagerSearchSchemaAndVectorBatches$' \
+      -test.count=1 -test.timeout=10m -test.v | tee "$work/vector.log")
+  grep -q '^--- PASS: TestIntegrationPostgresManagerSearchSchemaAndVectorBatches ' "$work/vector.log"
 fi
 echo 'Manager native database preparation and two restricted runtime openings passed.'
 (cd "$repo/security/backend" && GOWORK=off go build -o "$work/.dev-bins/addp-security" ./cmd/server)
+(cd "$repo/security/backend" && GOWORK=off go test -c -o "$work/security.test" ./internal/repository)
 check_security() (
   unset POSTGRES_USER POSTGRES_PASSWORD ADDP_DATABASE_DEPLOY_USER ADDP_DATABASE_DEPLOY_PASSWORD
-  cd "$repo/security/backend"
-  ADDP_TEST_SECURITY_PREPARED_RUNTIME="$1" GOWORK=off go test ./internal/repository -run '^TestSecurityPreparedRuntime$' -count=1 -v
+  cd "$repo/security/backend/internal/repository"
+  ADDP_TEST_SECURITY_PREPARED_RUNTIME="$1" GOWORK=off "$work/security.test" \
+    -test.run '^TestSecurityPreparedRuntime$' -test.count=1 -test.timeout=10m -test.v | tee "$work/security.log"
+  grep -q '^--- PASS: TestSecurityPreparedRuntime ' "$work/security.log"
 )
 check_security missing
 addp_dev_prepare_database security

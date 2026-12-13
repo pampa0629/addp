@@ -4,7 +4,7 @@
 # ADDP_T2_INPUT_FILES=common-python/addp_common/httpmetrics/ common-python/addp_common/http_observation.py nginx/ scripts/test/monitor-traces-local-gate.py scripts/test/monitor-traces-local-gate_test.py scripts/test/monitor-traces-local-online.py scripts/test/monitor-traces-local-online_test.py console/frontend/e2e/online/execution-trace-local.spec.js console/frontend/e2e/online/execution-trace-local-support.mjs common-python/ agent/backend/main.py copilot/backend/main.py scripts/test/trace-python-source.py scripts/test/trace-capacity.py scripts/test/trace-capacity_test.py monitor/backend/internal/service/traces_capacity_test.go common/httptrace/ common/execution/ common/logger/ common/runtimelog/ common/modulelifecycle/ common/middleware/ common/client/ common/models/module_runtime_query.go monitor/backend/internal/tracequery/ monitor/backend/internal/service/traces.go monitor/backend/internal/service/traces_test.go monitor/backend/internal/service/traces_integration_test.go monitor/backend/internal/service/traces_execution_integration_test.go scripts/test/trace-deployment-fixture.py scripts/prod/generate-trace-platform.py scripts/prod/start.sh scripts/test/trace-deployment-config_test.py scripts/infra/up.sh scripts/infra/down.sh scripts/infra/ports.sh scripts/infra/status.sh scripts/utils/observability-env.sh docker-compose.infra.yml .env.example scripts/infra/traces.yml scripts/infra/traces-platform.yml scripts/infra/traces.alloy scripts/infra/tempo.yml scripts/infra/trace-query.conf scripts/infra/init-trace-store.sh scripts/infra/generate-trace-config.py scripts/infra/runtime-logs.yml scripts/infra/runtime-logs.alloy scripts/infra/loki.yml scripts/infra/init-runtime-log-store.sh scripts/infra/runtime-log-api.conf.template scripts/test/docker-compose.system-runtime-log-t2.yml scripts/infra/Dockerfile.minio scripts/infra/minio-observation/
 # Own disposable Compose startup, real native producers and zero-residue cleanup.
 set -euo pipefail
-[[ $# == 0 || ( $# == 1 && $1 == --capacity ) ]] || { echo "usage: $0 [--capacity]" >&2; exit 2; }
+[[ $# == 0 || ( $# == 1 && ( $1 == --capacity || $1 == --query-dns ) ) ]] || { echo "usage: $0 [--capacity|--query-dns]" >&2; exit 2; }
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/addp-traces-t2.XXXXXX")
 COMPOSE_PROJECT="addp-traces-t2-$(python3 -c 'import uuid;print(uuid.uuid4().hex)')"
@@ -74,6 +74,56 @@ if [[ ${1:-} == --capacity ]]; then
  python3 "$ROOT_DIR/scripts/test/trace-capacity.py" "$WORK_DIR"
  exit $?
 fi
+# Keep the original proxy and its mTLS listener. A second internal subnet
+# makes the address change deterministic even when Docker reuses freed IPs.
+query_search(){
+ python3 - "$WORK_DIR/query-tls" "$(compose port trace-query 8443)" <<'PYSEARCH'
+import http.client, json, pathlib, ssl, sys
+tls = pathlib.Path(sys.argv[1])
+ctx = ssl.create_default_context(cafile=str(tls/'ca.crt'))
+ctx.load_cert_chain(tls/'client.crt', tls/'client.key')
+conn = http.client.HTTPSConnection(sys.argv[2], context=ctx, timeout=8)
+conn.request('GET', '/api/search?limit=1')
+response = conn.getresponse()
+if response.status != 200 or not isinstance(json.load(response).get('traces'), list):
+    raise SystemExit(f'Tempo search failed: HTTP {response.status}')
+PYSEARCH
+}
+verify_query_dns(){
+ local proxy before old new address replacement deadline
+ proxy=$(compose ps -q trace-query)
+ before=$(docker inspect -f '{{.State.StartedAt}}' "$proxy")
+ old=$(compose ps -q tempo)
+ address=$(docker inspect -f "{{(index .NetworkSettings.Networks \"${COMPOSE_PROJECT}_backend\").IPAddress}}" "$old")
+ query_search
+ # Switch only Tempo. Keep both the proxy and its network attachments untouched.
+ echo 'services: {tempo: {networks: !override [replacement]}}' >"$WORK_DIR/replace.yml"
+ compose -f "$WORK_DIR/replace.yml" up -d --no-deps --force-recreate tempo
+ new=$(compose ps -q tempo)
+ replacement=$(docker inspect -f "{{(index .NetworkSettings.Networks \"${COMPOSE_PROJECT}_replacement\").IPAddress}}" "$new")
+ [[ "$old" != "$new" && -n "$address" && -n "$replacement" && "$address" != "$replacement" ]]
+ echo "Trace T2: Tempo moved $address -> $replacement"
+ deadline=$((SECONDS+90))
+ until docker exec "$proxy" wget -q -T 2 -O /dev/null http://tempo:3200/ready; do
+  if (( SECONDS >= deadline )); then echo "Recreated Tempo not ready"; return 1; fi
+  sleep 2
+ done
+ echo "Trace T2: new Tempo ready by name, checking unchanged proxy"
+ deadline=$((SECONDS+15))
+ until docker exec "$proxy" wget -q -T 3 -O /dev/null http://127.0.0.1:9080/ready; do
+  if (( SECONDS >= deadline )); then echo "Trace proxy did not recover after Tempo address change"; return 1; fi
+  sleep 1
+ done
+ query_search
+ [[ "$(compose ps -q trace-query)" == "$proxy" && "$(docker inspect -f '{{.State.StartedAt}}' "$proxy")" == "$before" ]]
+ echo "Trace T2: Tempo recreated $address -> $replacement, same proxy /ready and mTLS search passed"
+}
+if [[ ${1:-} == --query-dns ]]; then
+ compose build minio trace-store-init >"$WORK_DIR/build.log" 2>&1
+ compose up -d --wait --wait-timeout 180 trace-query >"$WORK_DIR/start.log" 2>&1
+ verify_query_dns
+ exit 0
+fi
 # The standard functional chain now crosses the shared Python implementation;
 # the separately selected capacity model remains its approved three-Go chain.
 export TRACE_T2_PYTHON="${MONITOR_TRACES_PYTHON:-$ROOT_DIR/agent/backend/venv/bin/python}"
@@ -91,3 +141,4 @@ export TRACE_T2_OTLP_PUBLISH_PORT="$(compose port alloy 4318 | sed 's/.*://')"
 export TRACE_T2_OTLP="https://127.0.0.1:${TRACE_T2_OTLP_PUBLISH_PORT}/v1/traces" TRACE_T2_QUERY="https://$(compose port trace-query 8443)" TRACE_T2_LOKI="http://$(compose port runtime-log-api 3100)"
 if ! (cd "$ROOT_DIR/monitor/backend"; go test ./internal/service -run '^TestOwnedTrace(Process|Pipeline)$' -count=1 -v -timeout=9m) >"$WORK_DIR/integration.log" 2>&1; then exit 1; fi
 cat "$WORK_DIR/integration.log"
+verify_query_dns

@@ -13,7 +13,7 @@ fixture = importlib.import_module('business.scripts.online-raster-sample-points-
 class SamplePointsFixtureTest(base.PolygonizeFixtureTest):
     fixture = fixture
 
-    def test_start_prepares_private_publication_staging_before_seed(self):
+    def test_start_prepares_only_output_directory_before_seed(self):
         fixture = self.fixture
         run_id = fixture.PREFIX + '-123-1'
         env = {'GITHUB_ACTIONS': 'true', 'RUNNER_OS': 'Linux', 'ADDP_ONLINE_HOST': '1',
@@ -57,11 +57,10 @@ class SamplePointsFixtureTest(base.PolygonizeFixtureTest):
                         with patch.object(fixture.sys, 'argv', [fixture.__file__, 'seed']):
                             self.assertEqual(fixture.main('seed'), {'sources': {}})
                         self.assertEqual(json.loads(descriptor.read_bytes())['connection_info'],
-                                         {'server': '127.0.0.1', 'export_path': str(root),
-                                          'publication_staging_path': '.addp-publication'})
-                        stage = root / '.addp-publication'
+                                         {'server': '127.0.0.1', 'export_path': str(root)})
+                        stage = root / 'outputs'
                         self.assertEqual(stage.stat().st_uid, os.getuid())
-                        self.assertEqual(stage.stat().st_mode & 0o7777, 0o700)
+                        self.assertEqual(stage.stat().st_mode & 0o7777, 0o755)
                         self.assertEqual(list(stage.iterdir()), [])
                         self.assertIn('root_squash', exports[0])
                     finally:
@@ -77,7 +76,7 @@ class SamplePointsFixtureTest(base.PolygonizeFixtureTest):
                    'State': {'Running': True}, 'Mounts': [], 'Image': 'sha256:'+'a'*64}
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, ADDP_ONLINE_TEST_RUN_ID=run_id):
             root = Path(directory)
-            (root/'.addp-publication').mkdir(mode=0o700)
+            (root/'outputs').mkdir(mode=0o755)
             with patch.object(fixture,'command',side_effect=[json.dumps([runtime]),'','{"verified":true}']) as command:
                 result = fixture.runtime_worker('verify',root)
                 self.assertEqual(result, {'verified':True,'publication_staging_empty':True,'runtime_business_mounts':0})
@@ -93,7 +92,7 @@ class SamplePointsFixtureTest(base.PolygonizeFixtureTest):
                     with self.assertRaisesRegex(fixture.FixtureError,'without business mounts'):
                         fixture.runtime_worker('seed',root)
                     self.assertEqual(command.call_count,1)
-            (root/'.addp-publication/leftover').write_text('unexpected')
+            (root/'outputs/.addp-publish-1348d183-6964-4685-9fb6-f33e20de9e80.tmp').write_text('unexpected')
             with patch.object(fixture,'command',return_value=json.dumps([runtime])) as command:
                 with self.assertRaisesRegex(fixture.FixtureError,'staging leaked'):
                     fixture.runtime_worker('verify',root)

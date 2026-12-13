@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -129,6 +130,17 @@ func newOAuthRateLimitMiddleware(client redisv9.Scripter, limit int64, keyGetter
 }
 
 func oauthRequestClientID(c *gin.Context) string {
+	switch c.FullPath() {
+	case "/api/v1/system/oauth/token", "/api/v1/system/oauth/revoke":
+		// Match Fosite's client ID precedence and form decoding without authenticating here.
+		if username, _, ok := c.Request.BasicAuth(); ok {
+			clientID, err := url.QueryUnescape(username)
+			if err != nil {
+				return ""
+			}
+			return strings.TrimSpace(clientID)
+		}
+	}
 	if clientID := strings.TrimSpace(c.PostForm("client_id")); clientID != "" {
 		return clientID
 	}

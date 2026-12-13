@@ -11,6 +11,9 @@ var localeFS embed.FS
 
 // Meta 模块消息 key 常量
 const (
+	MsgLakeConflict                  = "meta.scan.lake_conflict"
+	MsgLakeExcluded                  = "meta.scan.lake_excluded"
+	MsgLakeUnknown                   = "meta.scan.lake_unknown"
 	MsgScanManagementFailed          = "meta.scan.management_failed"
 	MsgScanExecutionChanged          = "meta.scan.execution_changed"
 	MsgAuthorizationFactsInvalid     = "meta.authorization_facts.invalid"

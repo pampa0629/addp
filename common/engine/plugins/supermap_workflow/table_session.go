@@ -1,6 +1,7 @@
 package supermap_workflow
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -509,7 +510,7 @@ func (p *SDXPostgreSQLTableProvider) tableParams(connInfo plugin.ConnectionInfo,
 }
 
 func (p *SDXPostgreSQLTableProvider) invoke(ctx context.Context, operator string, params map[string]interface{}) (*plugin.OperatorInvokeResult, error) {
-	result, err := p.runtime.InvokeOperator(ctx, p.runtimeConn, operator, plugin.OperatorInvokeRequest{Params: params})
+	result, err := p.runtime.InvokeOperator(ctx, p.runtimeConn, operator, plugin.OperatorInvokeRequest{Params: params, UseNumber: operator == operatorTableReadBatch})
 	if err != nil {
 		return result, fmt.Errorf("invoke SuperMap operator %s: %w", operator, err)
 	}
@@ -544,8 +545,8 @@ func (s *sdxPostgreSQLReadSession) ReadBatch(ctx context.Context, limit int) (*p
 	if err := decodeResultValue(result.Result["batch"], &batch); err != nil {
 		return nil, fmt.Errorf("decode SuperMap table batch: %w", err)
 	}
-	if err := decodeBatchBinaryFields(&batch); err != nil {
-		return nil, fmt.Errorf("decode SuperMap table batch binary fields: %w", err)
+	if err := decodeBatchFields(&batch); err != nil {
+		return nil, fmt.Errorf("decode SuperMap table batch fields: %w", err)
 	}
 	return &batch, nil
 }
@@ -650,15 +651,19 @@ func decodeResultValue(value interface{}, target interface{}) error {
 	if err != nil {
 		return err
 	}
-	return json.Unmarshal(data, target)
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	return decoder.Decode(target)
 }
 
-func decodeBatchBinaryFields(batch *plugin.BatchData) error {
+func decodeBatchFields(batch *plugin.BatchData) error {
 	if batch == nil || len(batch.Rows) == 0 {
 		return nil
 	}
 	for _, field := range batch.Fields {
-		if field.Type != datatype.FieldTypeBytes && field.Type != datatype.FieldTypeGeometry {
+		switch field.Type {
+		case datatype.FieldTypeBytes, datatype.FieldTypeGeometry, datatype.FieldTypeBigInt, datatype.FieldTypeInt, datatype.FieldTypeFloat, datatype.FieldTypeDouble:
+		default:
 			continue
 		}
 		for rowIndex, row := range batch.Rows {
@@ -666,15 +671,28 @@ func decodeBatchBinaryFields(batch *plugin.BatchData) error {
 			if !exists || value == nil {
 				continue
 			}
-			encoded, ok := value.(string)
-			if !ok {
-				return fmt.Errorf("row %d field %q must be base64 text, got %T", rowIndex, field.Name, value)
+			var err error
+			switch field.Type {
+			case datatype.FieldTypeBytes, datatype.FieldTypeGeometry:
+				encoded, ok := value.(string)
+				if !ok {
+					return fmt.Errorf("row %d field %q must be base64 text, got %T", rowIndex, field.Name, value)
+				}
+				row[field.Name], err = base64.StdEncoding.DecodeString(encoded)
+			default:
+				number, ok := value.(json.Number)
+				if !ok {
+					return fmt.Errorf("row %d field %q must be a number, got %T", rowIndex, field.Name, value)
+				}
+				if field.Type == datatype.FieldTypeBigInt {
+					row[field.Name], err = number.Int64()
+				} else {
+					row[field.Name], err = number.Float64()
+				}
 			}
-			decoded, err := base64.StdEncoding.DecodeString(encoded)
 			if err != nil {
 				return fmt.Errorf("row %d field %q: %w", rowIndex, field.Name, err)
 			}
-			row[field.Name] = decoded
 		}
 	}
 	return nil

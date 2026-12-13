@@ -530,13 +530,13 @@ def verify_vertices(path,kind):
     return {**digest(path),'feature_count':len(rows),'layer_name':layer.GetName(),'geometry_column':geom,'fid_column':layer.GetFIDColumn(),'features':rows,'source_crs':None if kind=='crs' else 'EPSG:3857'}
 
 
-def vertices_worker(action,root,*,publication_staging=False):
+def vertices_worker(action,root):
     if action=='seed':
         if any((root/n).exists() for n in VERTICES_SOURCES) or list((root/'outputs').iterdir()):raise FixtureError('refusing existing vertex data')
         for name,kind in zip(VERTICES_SOURCES,VERTICES_KINDS):seed_vertices(root/name,kind)
         return {'sources':{name:digest(root/name) for name in VERTICES_SOURCES}}
     if action!='verify':raise FixtureError('unknown vertex action')
-    if sorted(p.name for p in root.iterdir())!=sorted(['.addp-online-owner','outputs',*VERTICES_SOURCES,*(['.addp-publication'] if publication_staging else [])]) or sorted(p.name for p in (root/'outputs').iterdir())!=sorted(VERTICES_TARGETS):raise FixtureError('vertex exact three target inventory differs')
+    if sorted(p.name for p in root.iterdir())!=sorted(['.addp-online-owner','outputs',*VERTICES_SOURCES]) or sorted(p.name for p in (root/'outputs').iterdir())!=sorted(VERTICES_TARGETS):raise FixtureError('vertex exact three target inventory differs')
     return {'sources':{name:digest(root/name) for name in VERTICES_SOURCES},'source_tables':{name:verify_vertices(root/name,kind) for name,kind in zip(VERTICES_SOURCES,VERTICES_KINDS)},
             'targets':{name:verify_vertices(root/'outputs'/name,kind+'-result') for name,kind in zip(VERTICES_TARGETS,VERTICES_FAMILIES)},'exact_inventory_verified':True}
 
@@ -651,13 +651,13 @@ def verify_nodes(path,kind):
     return {**digest(path),'feature_count':len(rows),'layer_name':layer.GetName(),'geometry_column':geom.GetName(),'fid_column':layer.GetFIDColumn(),'features':rows,'source_crs':'EPSG:4326' if kind=='crs' else 'EPSG:3857'}
 
 
-def nodes_worker(action,root,*,publication_staging=False):
+def nodes_worker(action,root):
     if action=='seed':
         if any((root/n).exists() for n in NODES_SOURCES) or list((root/'outputs').iterdir()):raise FixtureError('refusing existing nodes data')
         for name,kind in zip(NODES_SOURCES,NODES_KINDS):seed_nodes(root/name,kind)
         return {'sources':{name:digest(root/name) for name in NODES_SOURCES}}
     if action!='verify':raise FixtureError('unknown nodes action')
-    if sorted(p.name for p in root.iterdir())!=sorted(['.addp-online-owner','outputs',*NODES_SOURCES,*(['.addp-publication'] if publication_staging else [])]) or sorted(p.name for p in (root/'outputs').iterdir())!=sorted(NODES_TARGETS):raise FixtureError('nodes exact source/dual target inventory differs')
+    if sorted(p.name for p in root.iterdir())!=sorted(['.addp-online-owner','outputs',*NODES_SOURCES]) or sorted(p.name for p in (root/'outputs').iterdir())!=sorted(NODES_TARGETS):raise FixtureError('nodes exact source/dual target inventory differs')
     return {'sources':{name:digest(root/name) for name in NODES_SOURCES},
             'source_tables':{name:verify_nodes(root/name,kind) for name,kind in zip(NODES_SOURCES,NODES_KINDS)},
             'targets':{name:verify_nodes(root/'outputs'/name,kind) for name,kind in zip(NODES_TARGETS,NODES_PORTS)},'exact_inventory_verified':True}
@@ -816,7 +816,7 @@ def overlay_worker(action,root):return mixed_overlay_worker(action,root,OVERLAY_
 
 
 def verify_publication_staging(root):
-    stage=root/'.addp-publication'
+    stage=root/'outputs'
     # The host entrance verified this root's publisher ownership. The
     # read-only OGR worker can run under a different container UID.
     staging_observation={'publisher_uid':root.stat().st_uid,'observer_uid':os.getuid(),
@@ -824,10 +824,10 @@ def verify_publication_staging(root):
     if not staging_observation['is_symlink'] and stage.is_dir():
         observed=stage.stat()
         staging_observation.update(is_directory=True,staging_uid=observed.st_uid,mode=observed.st_mode & 0o7777)
-        if observed.st_uid==staging_observation['publisher_uid'] and staging_observation['mode']==0o700:
-            staging_observation['empty']=not any(stage.iterdir())
+        if observed.st_uid==staging_observation['publisher_uid'] and staging_observation['mode']==0o755:
+            staging_observation['empty']=not any(stage.glob('.addp-publish-*.tmp'))
     if staging_observation['empty'] is not True:
-        raise FixtureError('file publication staging must be owned, 0700 and empty after publication: '+json.dumps(staging_observation,sort_keys=True))
+        raise FixtureError('output directory must be owned, 0755 and free of temporary files: '+json.dumps(staging_observation,sort_keys=True))
     return staging_observation
 
 
@@ -845,7 +845,6 @@ def mixed_overlay_worker(action,root,case):
     staging_observation=None
     if case in FILE_PUBLICATION_CASES:
         staging_observation=verify_publication_staging(root)
-        inventory.append('.addp-publication')
     if sorted(p.name for p in root.iterdir())!=sorted(inventory)or sorted(p.name for p in(root/'outputs').iterdir())!=[target]:raise FixtureError('mixed exact inventory differs')
     result={'sources':{name:digest(root/name)for name in names},'source_tables':{name:verify_mixed_overlay(root/name,kind,case)for name,kind in zip(names,profile['kinds'])},
         'targets':{target:verify_mixed_overlay(root/'outputs'/target,'result',case)},'exact_inventory_verified':True}
@@ -1116,7 +1115,7 @@ def verify_dissolve(path,kind):
     return {**digest(path),'feature_count':len(rows),'layer_name':layer.GetName(),'geometry_column':geom.GetName(),'fid_column':layer.GetFIDColumn(),'features':rows,'source_crs':'EPSG:4326'if kind=='crs'else'EPSG:3857'}
 
 
-def dissolve_worker(action,root,*,publication_staging=False):
+def dissolve_worker(action,root):
     if action=='seed':
         if any((root/n).exists()for n in DISSOLVE_SOURCES)or list((root/'outputs').iterdir()):raise FixtureError('refusing existing dissolve fixture')
         for name,kind in zip(DISSOLVE_SOURCES,DISSOLVE_KINDS):seed_dissolve(root/name,kind)
@@ -1124,7 +1123,7 @@ def dissolve_worker(action,root,*,publication_staging=False):
     if action!='verify':raise FixtureError('unknown dissolve worker action')
     # The first successful DAG has only two files; the final state has all four.
     names=sorted(p.name for p in(root/'outputs').iterdir());targets=DISSOLVE_TARGETS[:2]if names==sorted(DISSOLVE_TARGETS[:2])else DISSOLVE_TARGETS
-    if sorted(p.name for p in root.iterdir())!=sorted(['.addp-online-owner','outputs',*DISSOLVE_SOURCES,*(['.addp-publication'] if publication_staging else [])])or names!=sorted(targets):raise FixtureError('dissolve exact physical inventory differs')
+    if sorted(p.name for p in root.iterdir())!=sorted(['.addp-online-owner','outputs',*DISSOLVE_SOURCES])or names!=sorted(targets):raise FixtureError('dissolve exact physical inventory differs')
     return {'sources':{n:digest(root/n)for n in DISSOLVE_SOURCES},'source_tables':{n:verify_dissolve(root/n,k)for n,k in zip(DISSOLVE_SOURCES,DISSOLVE_KINDS)},
         'targets':{n:verify_dissolve(root/'outputs'/n,n.removesuffix('.gpkg'))for n in targets},'exact_inventory_verified':True}
 
@@ -2540,16 +2539,16 @@ def validate_features(name, features):
         raise FixtureError('output differs from the independent coordinate oracle')
 
 
-def worker(action, root, case=None, *, publication_staging=False):
+def worker(action, root, case=None):
     case=topology_case() if case is None else topology_case({"ADDP_ONLINE_TOPOLOGY_CASE":case})
     if case==COMPONENTS_CASE:return mixed_overlay_worker(action,root,case)
     if case==ADJACENCY_CASE:return adjacency_worker(action,root)
-    if case==VERTICES_CASE:return vertices_worker(action,root,publication_staging=publication_staging)
+    if case==VERTICES_CASE:return vertices_worker(action,root)
     if case==DIFFERENCE_CASE:return difference_worker(action,root)
     if case == PROCESS_CASE:return process_worker(action, root)
-    if case==DISSOLVE_CASE:return dissolve_worker(action,root,publication_staging=publication_staging)
+    if case==DISSOLVE_CASE:return dissolve_worker(action,root)
     if case==OVERLAY_CASE:return overlay_worker(action,root)
-    if case==NODES_CASE:return nodes_worker(action,root,publication_staging=publication_staging)
+    if case==NODES_CASE:return nodes_worker(action,root)
     if case==RINGS_DIAGNOSTIC_CASE:return rings_diagnostic_worker(action,root)
     if case==TRIM_CASE:return trim_worker(action,root)
     if case==RINGS_CASE:return rings_worker(action,root)
@@ -2683,8 +2682,6 @@ def runtime_worker(action, root):
     multipart = case in MULTIFILE_CAPTURE_CASES and capture_enabled(os.environ, case)
     staging = verify_publication_staging(root) if multipart and action == 'verify' else None
     args = ['docker', 'exec', '-i', RUNTIME, 'python', '-', '--worker', action, str(root), case]
-    if multipart:
-        args.append('--publication-staging')
     result = json.loads(command(args, input=Path(__file__).read_text(), evidence_directory=evidence_directory))
     if staging is not None:
         result['publication_staging'] = staging
@@ -2764,7 +2761,7 @@ def capture_publication(env, phase):
     case = topology_case(env)
     if not capture_enabled(env, case) or phase not in {'before_grant_cleanup','before_owned_root_cleanup'}:
         raise FixtureError('target capture case or exit phase differs')
-    export = NFSExport('topology', command, publication_staging=True)
+    export = NFSExport('topology', command, publication=True)
     secret = export.guard(env)
     run_id = env['ADDP_ONLINE_TEST_RUN_ID']
     root = export.owned_root(secret, run_id)
@@ -2802,7 +2799,7 @@ def archive_physical_evidence(root, directory, result, case=None, *, sources_onl
 
 def main(action):
     case=topology_case()
-    export = NFSExport('topology', command, publication_staging=capture_enabled(os.environ, case))
+    export = NFSExport('topology', command, publication=capture_enabled(os.environ, case))
     secret = export.guard(os.environ)
     run_id = os.environ['ADDP_ONLINE_TEST_RUN_ID']
     if action == 'stop' and capture_enabled(os.environ, case) and (secret/'topology-root').exists():
@@ -2836,8 +2833,7 @@ def main(action):
 
 if __name__ == '__main__':
     try:
-        result = worker(sys.argv[2], Path(sys.argv[3]), sys.argv[4] if len(sys.argv)>4 else 'full',
-                        publication_staging=sys.argv[5:]==['--publication-staging']) if sys.argv[1:2] == ['--worker'] else main(sys.argv[1])
+        result = worker(sys.argv[2], Path(sys.argv[3]), sys.argv[4] if len(sys.argv)>4 else 'full') if sys.argv[1:2] == ['--worker'] else main(sys.argv[1])
         print(json.dumps(result, sort_keys=True))
         if result.get('target_capture',{}).get('result') == 'failed':
             raise SystemExit(1)

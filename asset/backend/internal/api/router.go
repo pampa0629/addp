@@ -28,7 +28,8 @@ func SetupRouter(db *gorm.DB, systemURL string, redisClient *redis.Client, asset
 		c.Next()
 	})
 	router.Use(commoni18n.I18nMiddleware())
-	router.GET("/swagger/*any", ginSwagger.WrapHandler(swaggerFiles.Handler))
+	swaggerHandler := *swaggerFiles.Handler
+	router.GET("/swagger/*any", ginSwagger.WrapHandler(&swaggerHandler, ginSwagger.InstanceName("asset")))
 	lifecycle.RegisterHealthRoutes(router)
 	router.Use(lifecycle.RequireReady())
 

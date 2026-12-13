@@ -1,9 +1,11 @@
 package repository
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"time"
+	"unicode/utf8"
 
 	commonJSON "github.com/addp/common/jsonmap"
 	commonModels "github.com/addp/common/models"
@@ -333,4 +335,34 @@ func itemScanDepth(previous *models.MetaItem, attrs models.JSONMap, requested st
 		return mergeScannedDepth(models.ScannedDepthNone, requested)
 	}
 	return mergeScannedDepth(previous.ScannedDepth, requested)
+}
+
+// HasItemsWithin checks the exact root and descendants, never a LIKE pattern.
+// Root names containing SQL wildcards and similarly named siblings stay distinct.
+func (r *ScanRepository) HasItemsWithin(ctx context.Context, tenantID, engineID uint, root string, parquetOnly bool) (bool, error) {
+	q := r.db.WithContext(ctx).Model(&models.MetaItem{}).Where("tenant_id=? AND engine_id=?", tenantID, engineID)
+	if root != "" {
+		prefix := root + "/"
+		q = q.Where("(full_name=? OR substr(full_name,1,?)=?)", root, utf8.RuneCountInString(prefix), prefix)
+	}
+	if parquetOnly {
+		if q.Dialector.Name() == "mysql" {
+			q = q.Where("JSON_UNQUOTE(JSON_EXTRACT(attributes,'$.item.format'))=?", "parquet")
+		} else {
+			q = q.Where("attributes -> 'item' ->> 'format' = ?", "parquet")
+		}
+	}
+	var id uint
+	result := q.Limit(1).Select("id").Scan(&id)
+	return result.RowsAffected > 0, result.Error
+}
+
+// IsWholeParquet prevents a newly marked child from splitting an existing
+// whole DataItem into independently visible sibling partitions.
+func (r *ScanRepository) IsWholeParquet(tenantID, engineID uint, root string) (bool, error) {
+	item, found, err := r.FindItemByFullName(tenantID, engineID, root)
+	if err != nil || !found {
+		return false, err
+	}
+	return commonJSON.String(item.Attributes, "item", "layout") == "whole" && commonJSON.String(item.Attributes, "item", "format") == "parquet", nil
 }

@@ -7404,7 +7404,6 @@ def test_intersection_overlay_t4_fixture_full_mixed_and_four_refusals(tmp_path,p
     f=importlib.import_module('business.scripts.online-vector-topology-fixture')
     a=importlib.import_module('scripts.test.vector-topology-persistence-online')
     (tmp_path/'outputs').mkdir();(tmp_path/'.addp-online-owner').touch()
-    (tmp_path/'.addp-publication').mkdir(mode=0o700)
     seeded=f.worker('seed',tmp_path,f.OVERLAY_CASE)
     def definition(failure=None):
         result=a.overlay_definition(list(f.OVERLAY_SOURCES),'unused',failure)
@@ -8366,7 +8365,6 @@ def test_difference_t4_mixed_mask_and_four_refusals_independent_ogr(tmp_path,pro
     import importlib
     from osgeo import ogr
     f=importlib.import_module('business.scripts.online-vector-topology-fixture');a=importlib.import_module('scripts.test.vector-topology-persistence-online')
-    (tmp_path/'.addp-publication').mkdir(mode=0o700)
     (tmp_path/'outputs').mkdir();(tmp_path/'.addp-online-owner').touch();seed=f.worker('seed',tmp_path,f.DIFFERENCE_CASE)
     def definition(failure=None):
         value=a.difference_definition(list(f.DIFFERENCE_SOURCES),'unused',failure)
@@ -8402,8 +8400,8 @@ def test_difference_t4_mixed_mask_and_four_refusals_independent_ogr(tmp_path,pro
             assert f.worker('verify',tmp_path,f.DIFFERENCE_CASE)==native
         return
     if problem=='extra_output':(tmp_path/'outputs'/'unexpected.gpkg').write_bytes(b'x')
-    elif problem=='stage_permissions':(tmp_path/'.addp-publication').chmod(0o755)
-    elif problem=='stage_residual':(tmp_path/'.addp-publication'/'unpublished.tmp').write_bytes(b'residual')
+    elif problem=='stage_permissions':(tmp_path/'outputs').chmod(0o777)
+    elif problem=='stage_residual':(tmp_path/'outputs'/'unpublished.tmp').write_bytes(b'residual')
     else:
         path=tmp_path/'outputs'/f.DIFFERENCE_TARGET
         if problem=='source_changed':path=tmp_path/f.DIFFERENCE_SOURCES[0]
@@ -11194,7 +11192,6 @@ def test_adjacency_t4_one_save_four_readonly_refusals_independent_ogr(tmp_path,p
     import importlib
     from osgeo import ogr
     f=importlib.import_module('business.scripts.online-vector-topology-fixture');a=importlib.import_module('scripts.test.vector-topology-persistence-online')
-    (tmp_path/'.addp-publication').mkdir(mode=0o700)
     (tmp_path/'outputs').mkdir();(tmp_path/'.addp-online-owner').touch();seed=f.worker('seed',tmp_path,f.ADJACENCY_CASE)
     def definition(failure=None):
         value=a.adjacency_definition(list(f.ADJACENCY_SOURCES),'unused',failure)
@@ -11229,8 +11226,8 @@ def test_adjacency_t4_one_save_four_readonly_refusals_independent_ogr(tmp_path,p
         assert len(list((tmp_path.parent/'adjacency-archive'/'topology-physical').rglob('*.gpkg')))==6
         return
     if problem=='extra_output':(tmp_path/'outputs'/'unexpected.gpkg').write_bytes(b'x')
-    elif problem=='stage_permissions':(tmp_path/'.addp-publication').chmod(0o755)
-    elif problem=='stage_residual':(tmp_path/'.addp-publication'/'pending.tmp').write_bytes(b'not published')
+    elif problem=='stage_permissions':(tmp_path/'outputs').chmod(0o777)
+    elif problem=='stage_residual':(tmp_path/'outputs'/'.addp-publish-1348d183-6964-4685-9fb6-f33e20de9e80.tmp').write_bytes(b'not published')
     else:
         path=tmp_path/f.ADJACENCY_SOURCES[0]if problem=='source_changed'else tmp_path/'outputs'/f.ADJACENCY_TARGET
         ds=ogr.Open(str(path),1);layer=ds.GetLayer(0);row=layer.GetFeature(4 if problem=='missing_part'else 5 if problem=='tiny_edge'else 1)
@@ -11485,7 +11482,7 @@ def test_polygon_components_t4_one_save_six_readonly_refusals_independent_ogr(tm
     owner=importlib.import_module('scripts.test.vector-topology-persistence-online')
     case=fixture.COMPONENTS_CASE
     root=tmp_path/'owned'
-    root.mkdir();(root/'outputs').mkdir();(root/'.addp-publication').mkdir(mode=0o700)
+    root.mkdir();(root/'outputs').mkdir()
     (root/'.addp-online-owner').touch()
     seed=fixture.worker('seed',root,case)
 

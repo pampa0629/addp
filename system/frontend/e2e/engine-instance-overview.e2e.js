@@ -8,7 +8,7 @@ const profiles = {
   minio: [metric('account_buckets', 'account', '2')]
 }
 
-async function fixture(page, { language = 'zh-cn', metrics = profiles.pg, supported = true } = {}) {
+async function fixture(page, { language = 'zh-cn', metrics = profiles.pg, supported = true, trino = false, canReadSources = false } = {}) {
   const state = {
     requests: [], reads: 0, fail: false, version: 1, pending: null, delay: false,
     queriedAt: '2026-11-08T12:00:00Z', metrics
@@ -16,6 +16,7 @@ async function fixture(page, { language = 'zh-cn', metrics = profiles.pg, suppor
   const engine = { id: '71', name: 'Native overview fixture', version: 1, engine_type: 'future_native', engine_origin: 'general',
     lifecycle_state: 'active', connection_status: 'online', connection_info: {},
     capabilities: { schema_version: 'engine.capabilities/v1', engine_family: 'tabular', storage: {}, ...(supported ? { instance_overview: true } : {}) } }
+  if (trino) Object.assign(engine, { engine_type: 'trino', connection_version: 1 })
   state.engine = engine
   await page.addInitScript(language => localStorage.setItem('addp-lang', language), language)
   await page.route('**/module-health/**', route => route.fulfill({ json: { status: 'ready' } }))
@@ -31,7 +32,7 @@ async function fixture(page, { language = 'zh-cn', metrics = profiles.pg, suppor
     if (path.endsWith('/users/me')) return reply({ id: '1', display_name: 'Overview reader' })
     if (path.endsWith('/auth/context')) return reply({ principal: { id: '1', principal_type: 'user' },
       context: { type: 'tenant', tenant_id: '2', tenant_membership_id: '4' },
-      authorization: { role_assignments: [{ scope: { type: 'tenant', tenant_id: '2' }, permissions: ['system.engine.read'] }] } })
+      authorization: { role_assignments: [{ scope: { type: 'tenant', tenant_id: '2' }, permissions: canReadSources ? ['system.engine.read', 'develop.task.read'] : ['system.engine.read'] }] } })
     if (path.endsWith('/engine-types')) return reply([])
     if (path.endsWith('/engines')) return reply([engine])
     if (path.endsWith('/engines/71')) return reply(engine)
@@ -167,4 +168,46 @@ test('background health changes invalidate statistics without issuing source rea
   await panel.getByRole('button', { name: '刷新', exact: true }).click()
   await expect(panel.getByTestId('overview-metrics')).toBeVisible()
   expect(state.reads).toBe(2)
+})
+
+test('Trino detail reads only current visible catalog bindings on demand', async ({ page }) => {
+  let sources = [
+    { id: 11, engine_type: 'postgresql', name: 'Orders', catalog_name: 'pg_source' },
+    { id: 12, engine_type: 'mysql', name: 'Customers', catalog_name: 'mysql_source' }
+  ]
+  let reads = 0
+  await page.route('**/api/v1/develop/source-engines**', route => {
+    const request = route.request()
+    const headers = { 'access-control-allow-origin': request.headers().origin || browserTestOrigin('system'),
+      'access-control-allow-credentials': 'true', 'access-control-allow-headers': 'authorization,content-type',
+      'access-control-allow-methods': 'GET,OPTIONS' }
+    if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers })
+    expect(request.method()).toBe('GET')
+    expect(new URL(request.url()).searchParams.get('target_engine_id')).toBe('71')
+    reads++
+    return sources ? route.fulfill({ json: sources, headers }) : route.fulfill({ status: 503, json: { error: 'private' }, headers })
+  })
+  await fixture(page, { trino: true, supported: false, canReadSources: true })
+  expect(reads).toBe(0)
+  await expect(page.getByRole('dialog')).toContainText('连接版本')
+  await page.getByRole('tab', { name: '联邦数据源' }).click()
+  const panel = page.getByTestId('trino-sources')
+  await expect(panel).toContainText('pg_source')
+  await expect(panel).toContainText('mysql_source')
+  await expect(panel).toContainText('已匹配')
+  sources = sources.slice(1)
+  await panel.getByRole('button', { name: '刷新' }).click()
+  await expect(panel).not.toContainText('pg_source')
+  await expect(panel).toContainText('mysql_source')
+  sources = null
+  await panel.getByRole('button', { name: '刷新' }).click()
+  await expect(panel).toContainText('无法核验联邦数据源')
+  await expect(panel).not.toContainText('mysql_source')
+  await expect(panel).not.toContainText('private')
+  expect(reads).toBe(3)
+})
+
+test('Trino detail does not expose the source tab without Develop access', async ({ page }) => {
+  await fixture(page, { trino: true, supported: false })
+  await expect(page.getByRole('tab', { name: '联邦数据源' })).toHaveCount(0)
 })

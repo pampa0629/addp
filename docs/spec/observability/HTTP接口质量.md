@@ -92,6 +92,8 @@ confirmation 只保留原组清单读取的尝试／完整返回数、成员集�
 
 ### 目录失败的安全取证
 
+HTTP 质量与 mTLS 预检使用 PostgreSQL 数据卷内的默认 HBA，保留启动口令和只读挂载所需的空目录。仅在 PostgreSQL 目录认证探针重建专用实例时，才发布挂载版 HBA、归属记录和并发发布测试文件。资源采样仍覆盖完整私有目录。
+
 `du -sk` 失败立即保留首因，不忽略短命文件、缓存／临时目录或缩小范围。命令局部固定 C 语言，只解析已捕获 stderr ≤4 KiB，超限明确标记并留字节数，不存前缀／截断冒充完整；这是解析上限，不是原子进程输出捕获硬限。CLI 文本类别限路径消失、权限拒绝、I/O、混合、未知、空、超预算，不作为 errno 或唯一根因。
 
 `directory_objects` 在原 4 KiB 内另限八个非空诊断行，超限整组 over_budget；仅认严格 GNU／BSD 绝对路径，须属于当次私有根、无穿越／歧义引号／控制字符；只存位置类别和以 project 为域的相对路径 SHA256，不存路径／stderr／命令／环境／文件名／删除者。根为 root，第一层 go-cache／go-tmp／tmp／source／postgres-auth／tls／deployment／node-tls／control／query-tls 及任意深度后代依次归 go_cache／go_tmp／tmp／source／postgres_auth／tls／deployment／node_tls／control／query_tls，其他为 other；不按后代名称、近似前缀／临时命名推来源，不由旧 other 哈希回填新类。分类不增加文件系统读取或输入范围，不证明删除者／原子发布／根因，无法识别／越界／歧义／混合均明确记录。

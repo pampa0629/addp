@@ -278,6 +278,8 @@ definitions:
         type: boolean
       generation_expression:
         type: string
+      iceberg:
+        $ref: '#/definitions/datatype.IcebergFieldIdentity'
       map_value:
         $ref: '#/definitions/datatype.FieldInfo'
       name:
@@ -349,6 +351,13 @@ definitions:
         type: string
       size:
         type: integer
+    type: object
+  datatype.IcebergFieldIdentity:
+    properties:
+      field_id:
+        type: integer
+      table_uuid:
+        type: string
     type: object
   datatype.TemporalInfo:
     properties:
