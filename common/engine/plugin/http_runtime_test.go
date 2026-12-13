@@ -296,6 +296,9 @@ func TestHTTPInvokeOperatorUsesCanonicalRequestShape(t *testing.T) {
 	if _, ok := result.Result["execution_time_ms"]; ok {
 		t.Fatalf("execution_time_ms should be parsed as top-level standard field: %#v", result.Result)
 	}
+	if result.Result["result"].(map[string]any)["artifact_id"] != float64(7) {
+		t.Fatalf("unexpected default result number: %#v", result.Result)
+	}
 	if got["tenant_id"] != float64(7) {
 		t.Fatalf("tenant_id was not included at top level: %#v", got)
 	}

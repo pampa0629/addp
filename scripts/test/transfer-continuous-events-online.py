@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import signal
 import select
+import secrets
 import struct
 import subprocess
 import sys
@@ -316,6 +317,408 @@ def cdc_source_lease_probe(tenant, task):
     return check
 
 
+def platform_state(service, selector):
+    identifier = os.environ[selector]
+    require(re.fullmatch(r'[0-9a-f]{64}', identifier), 'Hosted CDC application identity mismatch')
+    data, = json.loads(subprocess.check_output(['docker', 'inspect', identifier], text=True, timeout=10))
+    labels = data['Config']['Labels']
+    require(data['Id'] == identifier and data['State']['Running']
+            and labels.get('com.docker.compose.project') == 'addp-platform'
+            and labels.get('com.docker.compose.service') == service
+            and labels.get('com.docker.compose.project.working_dir') == str(ROOT),
+            'Hosted CDC application identity mismatch')
+    if os.environ.get('ADDP_ONLINE_CONTINUOUS_CASE') == 'mysql-target':
+        expected = f"cdc-mysql-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
+        require(f'ADDP_ONLINE_TEST_RUN_ID={expected}' in data['Config']['Env'] and not data['State']['Paused'],
+                'rotation requires this run’s live containers')
+    return identifier, data['State']
+
+
+def cdc_apply_facts(tenant, task_id, engine_id):
+    platform = import_module('scripts.test.execution-retention-readonly-online')
+    pg_id = os.environ['ADDP_ONLINE_SCAN_POSTGRES_ID']
+    statement = """BEGIN READ ONLY;
+SET LOCAL statement_timeout='3s'; SET LOCAL lock_timeout='1s';
+SELECT jsonb_build_object('generation',r.generation,'topic',r.topic_name,'group',r.consumer_group,
+ 'connector',r.connector_name,'source',r.source_identity,'apply',t.apply_identity,
+ 'partition',s.partition,'type',s.position_type,'version',s.position_version,
+ 'position',s.position,'updated_execution',s.updated_execution_id,
+ 'active_execution',l.execution_id,'owner',l.owner_instance_id,'fencing',l.fencing_token)
+FROM transfer.transfer_tasks t
+JOIN transfer.capture_resources r ON r.task_id=t.id AND r.tenant_id=t.tenant_id
+JOIN transfer.sync_states s ON s.task_id=t.id AND s.source_identity=r.source_identity
+LEFT JOIN transfer.runtime_leases l ON l.task_id=t.id AND l.lease_until>clock_timestamp()
+WHERE t.id=:'task'::bigint AND t.tenant_id=:'tenant'::bigint AND t.deleted_at IS NULL
+  AND r.status='running' AND r.source_type='postgresql' AND r.source_engine_id=:'engine'::bigint
+  AND r.source_database='continuous_fixture' AND r.source_schema='public' AND r.source_table='continuous_source';
+COMMIT;
+"""
+    raw = platform.sql(statement, expected_suite=SUITE, postgres_id=pg_id,
+                       variables={'tenant': tenant, 'task': task_id, 'engine': engine_id})
+    return json.loads(raw) if raw else None
+
+
+def worker_oauth(system, tenant, secret, expected):
+    basic = base64.b64encode(f'addp-transfer-continuous-worker:{secret}'.encode()).decode()
+    return system.request('POST', '/api/v1/system/oauth/token', (expected,),
+                          encoded_body=urllib.parse.urlencode({'tenant_id': str(tenant), 'grant_type': 'client_credentials',
+                                                               'audience': 'addp.api', 'scope': 'addp.api'}).encode(),
+                          content_type='application/x-www-form-urlencoded', authorization_header='Basic ' + basic).payload
+
+
+def rotate_worker_identity(tenant, checkpoint):
+    require(os.environ.get('ADDP_ONLINE_HOSTED') == '1' and os.environ.get('ADDP_ONLINE_CONTINUOUS_CASE') == 'mysql-target'
+            and os.environ.get('SYSTEM_URL') == 'http://127.0.0.1:8180', 'rotation requires the isolated MySQL deployment')
+    worker = 'transfer-continuous-worker'
+    worker_id, _ = platform_state(worker, 'ADDP_ONLINE_CDC_WORKER_ID')
+    system_id, _ = platform_state('system-backend', 'ADDP_ONLINE_CDC_SYSTEM_ID')
+    key = 'TRANSFER_CONTINUOUS_WORKER_SERVICE_CLIENT_SECRET'
+    old = os.environ[key]
+    new = secrets.token_hex(32)
+    compose_env = dict(os.environ, COMPOSE_FILE=os.environ['ADDP_ONLINE_CDC_COMPOSE_FILE'])
+    compose_env[key] = new
+
+    def compose(*args):
+        return subprocess.run(['docker', 'compose', *args], env=compose_env, cwd=ROOT, timeout=120,
+                              check=True, text=True, capture_output=True).stdout.strip()
+
+    require(compose('ps', '-q', worker) == worker_id and compose('ps', '-q', 'system-backend') == system_id,
+            'rotation deployment changed before shutdown')
+    system = API.GatewayClient(os.environ['SYSTEM_URL'], '', 15)
+    started = time.monotonic()
+    issued = worker_oauth(system, tenant, old, 200)
+    token = issued['access_token']
+    lifetime = issued['expires_in']
+    require(token and type(lifetime) is int and 0 < lifetime <= 300, 'invalid Worker token lifetime')
+
+    def identity(bearer, status):
+        return system.request('GET', AUTH, (status,), authorization_header='Bearer ' + bearer).payload
+
+    before = identity(token, 200)
+    require(before['client']['client_id'] == 'addp-transfer-continuous-worker' and before['principal']['id']
+            and before['token']['type'] == 'service_access_token'
+            and before['principal']['type'] == 'service_principal' and before['context']['tenant_id'] == str(tenant),
+            'Worker identity does not match the isolated Tenant')
+    checkpoint('stop_worker')
+    subprocess.run(['docker', 'stop', '--time', '30', worker_id], check=True, capture_output=True, timeout=45)
+    checkpoint('replace_system')
+    compose('up', '-d', '--no-deps', '--force-recreate', '--wait', 'system-backend')
+    require(compose('ps', '-q', 'system-backend') not in ('', system_id), 'System was not replaced')
+    checkpoint('check_credentials')
+    rejected = worker_oauth(system, tenant, old, 401)
+    require(rejected.get('error') == 'invalid_client' and 'access_token' not in rejected,
+            'old Worker secret was not rejected')
+    denied = identity(token, 401)
+    elapsed = time.monotonic() - started
+    require(elapsed < lifetime and 'principal' not in denied, 'old Worker token rejection not proven before expiry')
+    fresh = worker_oauth(system, tenant, new, 200)['access_token']
+    after = identity(fresh, 200)
+    require(fresh and fresh != token and all(after[k] == before[k] for k in ('principal', 'context', 'client')),
+            'rotated Worker identity changed')
+    checkpoint('worker_offline', old_secret_http=401, old_token_http=401, old_token_lifetime_s=lifetime,
+               rejection_elapsed_ms=round(elapsed * 1000), new_identity_http=200)
+
+    def restart():
+        compose('up', '-d', '--no-deps', '--force-recreate', '--wait', worker)
+        require(compose('ps', '-q', worker) not in ('', worker_id), 'Worker was not replaced')
+    return restart
+
+
+def verify_worker_disable(tenant, task, pg, original, approved, verify, claimed, report, checkpoint):
+    platform = import_module('scripts.test.execution-retention-readonly-online')
+    binding = cdc_capture_binding(tenant, task, pg, 1)
+    topic = binding['topic']
+    apply_id = canonical_uuid(approved['target']['apply_identity'])
+    evidence = report['worker_disable'] = {'task_id': task, 'generation': 1, 'original_execution': original}
+    def processes():
+        return [platform_state(service, selector)[1]['StartedAt'] for service, selector in (
+            ('system-backend', 'ADDP_ONLINE_CDC_SYSTEM_ID'),
+            ('transfer-continuous-worker', 'ADDP_ONLINE_CDC_WORKER_ID'))]
+
+    started = processes()
+    def credential(action):
+        evidence['stage'] = action
+        checkpoint()
+        require(processes() == started, 'CDC deployment restarted during Worker disable')
+        try:
+            subprocess.run(['go', 'run', './cmd/online-test-fixture', '--suite', SUITE, '--cdc-worker-credential', action],
+                           cwd=ROOT / 'system/backend', check=True, capture_output=True, timeout=90)
+        except subprocess.CalledProcessError as exc:
+            # Expose only a fixed reason code. Fixture output can contain deployment details.
+            reasons = {b'CDC credential changes require': 'scope', b'unexpected worker fixture database': 'database',
+                       b'worker does not match': 'identity', b'other clients changed': 'other_clients',
+                       b'connect disposable PostgreSQL': 'connect'}
+            evidence['fixture_failure'] = next((code for key, code in reasons.items() if key in (exc.stderr or b'')),
+                                               'reconciliation')
+            checkpoint()
+            raise
+
+    def facts():
+        return cdc_apply_facts(tenant, task, pg)
+
+    def caught_up():
+        current = facts()
+        if current and current['active_execution'] == current['updated_execution'] and current['active_execution']:
+            pos = kafka_checkpoint_offset(current)
+            if (current['position']['values'].get('initial_snapshot_completed') == 'true'
+                    and cdc_broker_partition(topic)['high_watermark'] == pos
+                    and verify('verify-mysql-position', apply_id, pos)):
+                return current
+
+    before = until(caught_up)
+    require(before['active_execution'] == original and before['apply'] == apply_id and before['generation'] == 1
+            and verify('verify-mysql-initial'), 'unexpected Worker disable baseline')
+    start = evidence['initial_next_offset'] = kafka_checkpoint_offset(before)
+    credential('disable')
+    evidence['stage'] = 'stop'
+    checkpoint()
+    def stopped():
+        result = platform.sql("""BEGIN READ ONLY;
+SELECT jsonb_build_object('elapsed_ms',round(extract(epoch FROM (s.stopped_at-c.updated_at))*1000),
+ 'denied',e.error_details->>'code'='cdc_worker_authorization_denied',
+ 'released',NOT EXISTS(SELECT 1 FROM transfer.runtime_leases l WHERE l.task_id=s.task_id
+    AND l.execution_id=s.execution_id AND l.owner_instance_id<>'' AND l.lease_until>clock_timestamp()),
+ 'issued',EXISTS(SELECT 1 FROM system.audit_logs a WHERE a.principal_id=c.service_principal_id
+    AND a.tenant_id=s.tenant_id AND a.created_at>=c.updated_at AND a.resource_path=:'path' AND a.http_status=200))
+FROM transfer.runtime_sessions s JOIN common.task_executions e ON e.execution_id=s.execution_id
+ JOIN system.oauth_clients c ON c.client_id='addp-transfer-continuous-worker' AND c.status='disabled'
+WHERE s.task_id=:'task'::bigint AND s.tenant_id=:'tenant'::bigint AND s.execution_id=:'execution'
+ AND s.stopped_at IS NOT NULL AND e.status='failed';
+COMMIT;""", expected_suite=SUITE, postgres_id=os.environ['ADDP_ONLINE_SCAN_POSTGRES_ID'],
+                              variables={'task': task, 'tenant': tenant, 'execution': original,
+                                         'path': f'/api/v1/system/runtime/cdc-tasks/{task}/target-connection'})
+        return json.loads(result) if result else None
+
+    decision = until(stopped, timeout=32)
+    evidence.update(decision)
+    checkpoint()
+    require(decision['denied'] and decision['released'] and not decision['issued']
+            and 0 <= decision['elapsed_ms'] <= 30000, 'Worker did not stop after credential disable')
+    require(verify('emit-mysql-disabled'), 'failed to update source while Worker disabled')
+    evidence['broker_events'] = until(lambda: read_cdc_transaction(topic, start, [('u', 1)]))
+    blocked = facts()
+    require(blocked and blocked['updated_execution'] == original and blocked['position'] == before['position']
+            and verify('verify-mysql-initial') and verify('verify-mysql-position', apply_id, start)
+            and stopped() == decision, 'disabled Worker advanced rows, positions or target access')
+    evidence.update(disabled_next_offset=start, rows_unchanged=True)
+    credential('restore')
+    evidence['stage'] = 'recover'
+    checkpoint()
+    after = until(caught_up)
+    recovered = canonical_uuid(after['active_execution'])
+    require(recovered != original and after['fencing'] > before['fencing'] and kafka_checkpoint_offset(after) == start+1
+            and all(after[k] == before[k] for k in ('generation', 'topic', 'group', 'connector', 'source', 'apply'))
+            and cdc_capture_binding(tenant, task, pg, 1) == binding
+            and verify('verify-mysql-disabled') and processes() == started, 'Worker recovery did not replay original position')
+    until(lambda: claimed(recovered), timeout=20)
+    evidence.update(stage='passed', recovered_execution=recovered, next_offset=start+1, same_processes=True)
+    report['checks'].append('mysql_worker_disabled_in_place_stopped_then_recovered_original_position')
+    checkpoint()
+    return recovered
+
+
+def verify_worker_system_outage(tenant, task, pg, original, approved, verify, claimed, report, checkpoint):
+    require(os.environ.get('ADDP_ONLINE_HOSTED') == '1'
+            and os.environ.get('ADDP_ONLINE_CONTINUOUS_CASE') == 'mysql-target',
+            'Worker outage requires the isolated MySQL deployment')
+    platform = import_module('scripts.test.execution-retention-readonly-online')
+    binding = cdc_capture_binding(tenant, task, pg, 1)
+    topic = binding['topic']
+    apply_id = canonical_uuid(approved['target']['apply_identity'])
+    evidence = report['worker_system_outage'] = dict(task_id=task, generation=1, original_execution=original)
+
+    def processes():
+        return [platform_state(service, selector)[1]['StartedAt'] for service, selector in (
+            ('system-backend', 'ADDP_ONLINE_CDC_SYSTEM_ID'),
+            ('transfer-continuous-worker', 'ADDP_ONLINE_CDC_WORKER_ID'),
+            ('worker-system-link', 'ADDP_ONLINE_CDC_LINK_ID'))]
+
+    started = processes()
+    proxy = os.environ['ADDP_ONLINE_CDC_LINK_ID']
+
+    def link(*args):
+        return subprocess.check_output(['docker', 'exec', proxy, *args], timeout=5, text=True)
+
+    def checks():
+        return [(round(float(ts)*1000), int(status)) for ts, status in
+                (line.split() for line in link('cat', '/tmp/check.log').splitlines())]
+
+    def observe():
+        raw = platform.sql("""BEGIN READ ONLY;
+SET LOCAL statement_timeout='3s';
+SELECT jsonb_build_object('now',floor(extract(epoch FROM clock_timestamp())*1000),
+ 'heartbeat',round(extract(epoch FROM l.heartbeat_at)*1000),
+ 'deadline',round(extract(epoch FROM l.lease_until)*1000),
+ 'renewed',l.heartbeat_at>l.claimed_at, 'fencing',s.fencing_token,
+ 'stopped',round(extract(epoch FROM s.stopped_at)*1000),
+ 'retry_denied',EXISTS(SELECT 1 FROM transfer.runtime_sessions n JOIN common.task_executions e
+   ON e.execution_id=n.execution_id WHERE n.tenant_id=s.tenant_id AND n.task_id=s.task_id
+   AND n.fencing_token>s.fencing_token AND n.stopped_at IS NOT NULL AND e.status='failed'
+   AND e.error_details->>'code'='cdc_worker_authorization_unavailable'),
+ 'issued',EXISTS(SELECT 1 FROM system.audit_logs a JOIN system.oauth_clients c
+   ON c.service_principal_id=a.principal_id WHERE c.client_id='addp-transfer-continuous-worker'
+   AND a.tenant_id=s.tenant_id AND a.created_at>=s.stopped_at AND a.resource_path=:'path' AND a.http_status=200))
+FROM transfer.runtime_sessions s LEFT JOIN transfer.runtime_leases l ON l.task_id=s.task_id
+ AND l.execution_id=s.execution_id AND l.fencing_token=s.fencing_token AND l.owner_instance_id=s.owner_instance_id
+WHERE s.tenant_id=:'tenant'::bigint AND s.task_id=:'task'::bigint AND s.execution_id=:'execution';
+COMMIT;""", expected_suite=SUITE, postgres_id=os.environ['ADDP_ONLINE_SCAN_POSTGRES_ID'],
+                           variables={'task': task, 'tenant': tenant, 'execution': original,
+                                      'path': f'/api/v1/system/runtime/cdc-tasks/{task}/target-connection'})
+        return json.loads(raw)
+
+    def committed(rows):
+        current = cdc_apply_facts(tenant, task, pg)
+        if current and current['active_execution'] and current['active_execution'] == current['updated_execution']:
+            pos = kafka_checkpoint_offset(current)
+            if (current['position']['values'].get('initial_snapshot_completed') == 'true'
+                    and cdc_broker_partition(topic)['high_watermark'] == pos
+                    and verify('verify-mysql-position', apply_id, pos) and verify(rows)):
+                return current
+
+    before = until(lambda: committed('verify-mysql-disabled'))
+    start = kafka_checkpoint_offset(before)
+    require(before['active_execution'] == original and before['generation'] == 1 and before['apply'] == apply_id
+            and before['topic'] == topic, 'Worker outage baseline changed')
+
+    def fresh():
+        state = observe()
+        if state['renewed'] and state['deadline']-state['now'] > 25000:
+            return state
+
+    lease = until(fresh, timeout=32)
+    heartbeat, deadline = lease['heartbeat'], lease['deadline']
+    prior = checks()
+    require(lease['fencing'] == before['fencing'] and 29000 <= deadline-heartbeat <= 30000
+            and prior[-1][1] == 200 and abs(heartbeat-prior[-1][0]) < 1000,
+            'missing 30 second Worker authorization renewal')
+    evidence.update(stage='disconnect', initial_next_offset=start, heartbeat_ms=heartbeat,
+                    deadline_ms=deadline, original_fencing=lease['fencing'])
+    checkpoint()
+
+    def disconnected():
+        failures = checks()[len(prior):]
+        require(all(status == 444 for _, status in failures), 'Worker received a response while disconnected')
+        return [ts-heartbeat for ts, _ in failures]
+
+    def expired():
+        current = observe()
+        if current['deadline'] is not None:
+            require((current['heartbeat'], current['deadline']) == (heartbeat, deadline),
+                    'Worker renewed without authorization')
+        if current['now'] >= deadline:
+            return current
+        require(current['stopped'] is None and current['deadline'] == deadline,
+                'Worker lost its original lease before cutoff')
+
+    try:
+        link('touch', '/tmp/no-check')
+        first = until(disconnected, timeout=15)[0]
+        require(8000 <= first <= 12000 and verify('emit-mysql-grace'), 'missing first failed Worker heartbeat')
+        evidence['grace_events'] = until(lambda: read_cdc_transaction(topic, start, [('u', 1)]))
+        grace = until(lambda: committed('verify-mysql-grace'))
+        require(grace['active_execution'] == original and kafka_checkpoint_offset(grace) == start+1
+                and not expired(), 'original Worker did not apply within authorization window')
+        evidence.update(stage='cutoff', grace_next_offset=start+1)
+        checkpoint()
+        cutoff = until(expired, timeout=25)
+        failed = disconnected()
+        require(any(18000 <= ms <= 22000 for ms in failed), 'missing second failed Worker heartbeat')
+        evidence.update(stage='hold', failed_checks_ms=failed, observed_cutoff_ms=cutoff['now'])
+        checkpoint()
+        require(verify('emit-mysql-disabled'), 'failed to update source after authorization cutoff')
+        stopped = until(lambda: observe()['stopped'], timeout=6)
+        require(deadline <= stopped <= deadline+5000, 'unexpected original Worker stop acknowledgement')
+        link('touch', '/tmp/offline')
+        at_loss = observe()['now']
+        evidence['held_events'] = until(lambda: read_cdc_transaction(topic, start+1, [('u', 1)]))
+
+        def retry():
+            state = observe()
+            if state['retry_denied'] and any(heartbeat+ms >= at_loss for ms in disconnected()):
+                return state
+
+        decision = until(retry, timeout=35)
+        blocked = cdc_apply_facts(tenant, task, pg)
+        require(not decision['issued'] and (decision['deadline'] is None or decision['deadline'] == deadline)
+                and blocked and blocked['active_execution'] != original and blocked['updated_execution'] == original
+                and blocked['position'] == grace['position'] and verify('verify-mysql-grace')
+                and verify('verify-mysql-position', apply_id, start+1),
+                'Worker advanced rows, positions, lease or target access after cutoff')
+        evidence.update(stage='restore', stopped_ms=stopped, retry_denied=True, rows_unchanged=True,
+                        held_platform_next_offset=start+1, held_target_next_offset=start+1)
+        checkpoint()
+    finally:
+        link('rm', '-f', '/tmp/offline', '/tmp/no-check')
+
+    after = until(lambda: committed('verify-mysql-disabled'))
+    recovered = canonical_uuid(after['active_execution'])
+    require(recovered != original and after['fencing'] > before['fencing'] and kafka_checkpoint_offset(after) == start+2
+            and all(after[k] == before[k] for k in ('generation', 'topic', 'group', 'connector', 'source', 'apply'))
+            and cdc_capture_binding(tenant, task, pg, 1) == binding and processes() == started
+            and checks()[-1][1] == 200, 'Worker did not recover the original CDC stream')
+    until(lambda: claimed(recovered), timeout=20)
+    evidence.update(stage='passed', recovered_execution=recovered, recovered_fencing=after['fencing'],
+                    next_offset=start+2, same_processes=True)
+    report['checks'].append('mysql_worker_system_outage_no_renewal_cutoff_and_original_position_recovery')
+    checkpoint()
+    return recovered
+
+
+def verify_worker_rotation(client, tenant, task, pg, original, approved, verify, claimed, report, checkpoint):
+    evidence = report['worker_rotation'] = {'task_id': task, 'initial_execution': original}
+
+    def record(stage, **facts):
+        evidence.update(stage=stage, **facts)
+        checkpoint()
+
+    record('baseline')
+    binding = cdc_capture_binding(tenant, task, pg, 1)
+    topic = binding['topic']
+    apply_id = canonical_uuid(approved['target']['apply_identity'])
+
+    def committed(execution, rows):
+        facts = cdc_apply_facts(tenant, task, pg)
+        if not facts or facts['active_execution'] != execution or facts['updated_execution'] != execution:
+            return None
+        offset = kafka_checkpoint_offset(facts)
+        if (facts['position']['values'].get('initial_snapshot_completed') == 'true'
+                and cdc_broker_partition(topic)['high_watermark'] == offset
+                and verify('verify-mysql-position', apply_id, offset) and verify(rows)):
+            return facts, offset
+
+    before, start = until(lambda: committed(original, 'verify-mysql-disabled'))
+    require(before['topic'] == topic and before['generation'] == 1 and before['apply'] == apply_id
+            and start >= 2 and before['fencing'] > 0, 'unexpected original CDC binding')
+    record('authenticate', generation=1, initial_next_offset=start, topic_sha256=hashlib.sha256(topic.encode()).hexdigest())
+    restart = rotate_worker_identity(tenant, record)
+    stopped = wait_status(client, original, 'cancelled')
+    require(stopped['metadata'].get('stop_reason') == 'worker_shutdown', 'original Worker did not shut down cleanly')
+    require(physical('mutate-cdc'), 'failed to mutate owned source rows')
+    delivered = until(lambda: read_cdc_transaction(topic, start, [('u', 1), ('d', 2), ('c', 3)]))
+    offline = cdc_apply_facts(tenant, task, pg)
+    require(offline and offline['active_execution'] is None and offline['updated_execution'] == original
+            and offline['position'] == before['position'] and offline['apply'] == apply_id
+            and verify('verify-mysql-position', apply_id, start) and verify('verify-mysql-disabled'),
+            'offline Worker positions or rows changed')
+    record('replace_worker', offline_events=delivered, offline_platform_next_offset=start, offline_target_next_offset=start)
+    restart()
+    record('recovery')
+    recovery = until(lambda: next((item for item in history(client, task) if item['status'] == 'running'
+                                   and item['metadata'].get('recovered_from_execution_id') == original), None))
+    recovered = canonical_uuid(recovery['execution_id'])
+    require(recovered != original and recovery['metadata'].get('recovery_reason') == 'worker_shutdown',
+            'replacement Worker did not recover the original execution')
+    until(lambda: claimed(recovered), timeout=20)
+    record('replay', recovered_execution=recovered)
+    after, end = until(lambda: committed(recovered, 'verify-mysql-mutated'))
+    require(end == start + 3 and after['owner'] != before['owner'] and after['fencing'] > before['fencing']
+            and all(after[k] == before[k] for k in ('generation', 'topic', 'group', 'connector', 'source', 'apply'))
+            and cdc_capture_binding(tenant, task, pg, 1) == binding, 'rotation changed CDC binding or progress')
+    record('replayed', same_capture=True, new_fenced_owner=True, final_platform_next_offset=end, final_target_next_offset=end)
+    report['checks'].append('mysql_worker_rotation_rejects_old_credentials_and_resumes_from_checkpoint')
+    return recovered
+
+
 def mysql_target_lifecycle(client, peer, preparer, tenant, run_id, pg, tasks, mutate, launch, report, checkpoint, revoke_source, grant_source):
     engine = int(os.environ['ADDP_ONLINE_CONTINUOUS_MYSQL_ENGINE_ID'])
     require(engine > 0 and engine != pg, 'distinct MySQL target engine required')
@@ -351,7 +754,7 @@ def mysql_target_lifecycle(client, peer, preparer, tenant, run_id, pg, tasks, mu
     require_transfer_fixture(tenant, task)
     platform = import_module('scripts.test.execution-retention-readonly-online')
 
-    def dedicated_worker_claim():
+    def dedicated_worker_claim(execution):
         raw = platform.sql("""BEGIN READ ONLY;
 SET LOCAL statement_timeout='3s'; SET LOCAL lock_timeout='1s';
 SELECT EXISTS (
@@ -367,19 +770,36 @@ SELECT EXISTS (
   AND a.http_method='POST' AND a.resource_path=:'target_path' AND a.http_status=200
 );
 COMMIT;""", expected_suite=SUITE, postgres_id=os.environ['ADDP_ONLINE_SCAN_POSTGRES_ID'],
-            variables={'tenant': tenant, 'task': task, 'execution': original,
+            variables={'tenant': tenant, 'task': task, 'execution': execution,
                        'target_path': f'/api/v1/system/runtime/cdc-tasks/{task}/target-connection'})
         return raw == 't'
 
-    until(dedicated_worker_claim, timeout=20)
+    until(lambda: dedicated_worker_claim(original), timeout=20)
     report['checks'].append('mysql_target_connection_issued_to_dedicated_worker_with_active_claim')
     checkpoint()
-    require(physical('mutate-cdc'), 'failed to mutate owned source rows')
-    until(lambda: verify('verify-mysql-mutated'))
+    recovered = verify_worker_disable(tenant, task, pg, original, approved, verify,
+                                      dedicated_worker_claim, report, checkpoint)
+    recovered = verify_worker_system_outage(tenant, task, pg, recovered, approved, verify,
+                                            dedicated_worker_claim, report, checkpoint)
+    first = verify_worker_rotation(client, tenant, task, pg, recovered, approved, verify,
+                                   dedicated_worker_claim, report, checkpoint)
+    require(verify('verify-mysql-bound', tenant, task, engine, version, approved['approval']['revision']),
+            'rotated Worker changed the approved physical target')
+    report['worker_rotation']['stage'] = 'passed'
+    binding = cdc_capture_binding(tenant, task, pg, 1)
+    connect = cdc_connect_container()
+    offsets = report['mysql_connect_offsets'] = {}
+    def source_offset():
+        return cdc_connect_source_offset(connect, binding['connector'])
+
+    offsets['after_worker_recovery'] = source_offset()
+    checkpoint()
+    offsets['before_pause'] = offsets['after_worker_recovery'] or until(
+        source_offset, timeout_message='resumable Connect source offset was not persisted before Grant revocation')
+    checkpoint()
     path = f'{OWNER}/task-definitions/{task}'
     mutate(client, path + '/pause')
     wait_status(client, first, 'cancelled')
-    binding = cdc_capture_binding(tenant, task, pg, 1)
     state, original_session = cdc_source_session(binding)
     require(state == 'active', 'expected a live source replication session before revocation')
     check_lease = cdc_source_lease_probe(tenant, task)
@@ -408,6 +828,10 @@ COMMIT;""", expected_suite=SUITE, postgres_id=os.environ['ADDP_ONLINE_SCAN_POSTG
     grant_source()
     check_lease(200)
     report['checks'].append('cdc_source_lease_real_grant_renew_revoke_expire_restore')
+    current = offsets['before_resume'] = source_offset()
+    checkpoint()
+    require(current is not None and current['offset']['lsn'] >= offsets['before_pause']['offset']['lsn'],
+            'persisted CDC Connect source offset disappeared or regressed before resume')
     first = launch(task, 'resume')
     report['checks'].append('cdc_alternate_operator_denied_after_original_source_grant_revoked')
     require(physical('alter-cdc'), 'failed to change the owned source schema')
@@ -1658,11 +2082,16 @@ def cdc_connect_container():
 
 
 def cdc_connect_source_offset(container, connector):
-    endpoint = f'https://localhost:8083/connectors/{urllib.parse.quote(connector, safe="")}/offsets'
+    path = f'/connectors/{urllib.parse.quote(connector, safe="")}/offsets'
+    # The stock MySQL-target fixture uses Connect's container-local listener, like its readiness check.
+    if os.environ.get('ADDP_ONLINE_CONTINUOUS_CASE') == 'mysql-target':
+        request = ['http://127.0.0.1:8083' + path]
+    else:
+        request = ['--cacert', '/run/addp-connect/ca.pem', '--netrc-file', '/run/addp-connect/health.netrc',
+                   'https://localhost:8083' + path]
     try:
         result = subprocess.run(
-            ['docker', 'exec', container, 'curl', '-fsS', '--max-time', '8',
-             '--cacert', '/run/addp-connect/ca.pem', '--netrc-file', '/run/addp-connect/health.netrc', endpoint],
+            ['docker', 'exec', container, 'curl', '-fsS', '--max-time', '8', *request],
             check=True, capture_output=True, text=True, timeout=10)
         reply = json.loads(result.stdout)
     except (OSError, ValueError, subprocess.SubprocessError):
@@ -2816,33 +3245,10 @@ def selected_infra_broker_image():
 
 def verify_cdc_broker_resume(client, tenant, task_id, engine_id, initial, faults, compare, phase, record):
     require_transfer_fixture(tenant, task_id)
-    platform = import_module('scripts.test.execution-retention-readonly-online')
-    pg_id = os.environ['ADDP_ONLINE_SCAN_POSTGRES_ID']
     record(broker_image=selected_infra_broker_image())
 
-    def platform_facts():
-        statement = """BEGIN READ ONLY;
-SET LOCAL statement_timeout='3s'; SET LOCAL lock_timeout='1s';
-SELECT jsonb_build_object('generation',r.generation,'topic',r.topic_name,'group',r.consumer_group,
- 'connector',r.connector_name,'source',r.source_identity,'apply',t.apply_identity,
- 'partition',s.partition,'type',s.position_type,'version',s.position_version,
- 'position',s.position,'updated_execution',s.updated_execution_id,
- 'active_execution',l.execution_id,'owner',l.owner_instance_id,'fencing',l.fencing_token)
-FROM transfer.transfer_tasks t
-JOIN transfer.capture_resources r ON r.task_id=t.id AND r.tenant_id=t.tenant_id
-JOIN transfer.sync_states s ON s.task_id=t.id AND s.source_identity=r.source_identity
-LEFT JOIN transfer.runtime_leases l ON l.task_id=t.id AND l.lease_until>clock_timestamp()
-WHERE t.id=:'task'::bigint AND t.tenant_id=:'tenant'::bigint AND t.deleted_at IS NULL
-  AND r.status='running' AND r.source_type='postgresql' AND r.source_engine_id=:'engine'::bigint
-  AND r.source_database='continuous_fixture' AND r.source_schema='public' AND r.source_table='continuous_source';
-COMMIT;
-"""
-        raw = platform.sql(statement, expected_suite=SUITE, postgres_id=pg_id,
-                           variables={'tenant': tenant, 'task': task_id, 'engine': engine_id})
-        return json.loads(raw) if raw else None
-
     def completed(execution, expected_offset=None):
-        facts = platform_facts()
+        facts = cdc_apply_facts(tenant, task_id, engine_id)
         if not facts or facts['active_execution'] != execution or facts['updated_execution'] != execution:
             return None
         offset = kafka_checkpoint_offset(facts)
@@ -2869,7 +3275,7 @@ COMMIT;
     def commit_while_offline():
         require(physical('mutate-cdc'), 'exclusive PostgreSQL mutation failed')
         delivered = until(lambda: read_cdc_transaction(topic, initial_offset, [('u', 1), ('d', 2), ('c', 3)]))
-        stopped = platform_facts()
+        stopped = cdc_apply_facts(tenant, task_id, engine_id)
         require(stopped and stopped['apply'] == initial_facts['apply']
                 and stopped['updated_execution'] == initial and kafka_checkpoint_offset(stopped) == initial_offset
                 and kafka_target_offset(stopped, 'public.continuous_cdc_target') == initial_offset
@@ -2988,18 +3394,6 @@ COMMIT;""", expected_suite=SUITE, postgres_id=postgres_id,
         audit = json.loads(raw)
         require(all(audit.values()), 'successful System renewal did not audit its signed window')
         return {key: datetime.fromisoformat(value) for key, value in audit.items()}
-
-    def platform_state(service, selector):
-        identifier = os.environ[selector]
-        require(re.fullmatch(r'[0-9a-f]{64}', identifier), 'Hosted CDC application identity mismatch')
-        data, = json.loads(subprocess.check_output(['docker', 'inspect', identifier], text=True, timeout=10))
-        labels = data['Config']['Labels']
-        require(data['Id'] == identifier and data['State']['Running']
-                and labels.get('com.docker.compose.project') == 'addp-platform'
-                and labels.get('com.docker.compose.service') == service
-                and labels.get('com.docker.compose.project.working_dir') == str(ROOT),
-                'Hosted CDC application identity mismatch')
-        return identifier, data['State']
 
     def system_ready():
         result = subprocess.run(['curl', '-fsS', '--max-time', '2', os.environ['SYSTEM_URL'] + '/health/ready'],

@@ -23,11 +23,16 @@ function segmentsIntersect(a, b, c, d) {
     cdA === 0 && within(c, d, a) || cdB === 0 && within(c, d, b)
 }
 
-export function globeRegion(vertices) {
-  if (!Array.isArray(vertices) || vertices.length < 3 || vertices.length > maxRegionVertices) return null
+export function vertexDirections(vertices, minimum) {
+  if (!Array.isArray(vertices) || vertices.length < minimum || vertices.length > maxRegionVertices) return null
   if (vertices.some(point => !Array.isArray(point) || point.length !== 2 ||
     !point.every(Number.isFinite) || Math.abs(point[0]) > 180 || Math.abs(point[1]) > 90)) return null
-  const directions = vertices.map(([lon, lat]) => globePosition(lon, lat))
+  return vertices.map(([lon, lat]) => globePosition(lon, lat))
+}
+
+export function globeRegion(vertices) {
+  const directions = vertexDirections(vertices, 3)
+  if (!directions) return null
   const centre = directions.reduce((sum, vector) => sum.add(vector), new Vector3()).normalize()
   if (directions.some(vector => vector.dot(centre) <= 0.05)) return null
   const reference = Math.abs(centre.y) > 0.95 ? new Vector3(1, 0, 0) : new Vector3(0, 1, 0)
@@ -50,7 +55,7 @@ export function globeRegion(vertices) {
   return { directions, centre, east, north, plane }
 }
 
-function alongArc(a, b, fraction) {
+export function alongArc(a, b, fraction) {
   const angle = a.angleTo(b)
   if (angle < tolerance) return a.clone()
   return a.clone().multiplyScalar(Math.sin((1 - fraction) * angle) / Math.sin(angle))
@@ -141,13 +146,13 @@ function regionCap(region, slice, radius, keep, palette, limit, opacity) {
   return mesh
 }
 
-function regionWall({ stations, depths }, curtain, radiusAt, palette, limit, opacity) {
+export function curtainWall({ stations, depths }, curtain, radiusAt, palette, limit, opacity, closed) {
   const canvas = document.createElement('canvas')
   renderGlobeCurtain(curtain, palette, limit, canvas)
   const points = [], uv = [], triangles = []
-  const width = stations.length + 1
+  const width = stations.length + Number(closed)
   for (let row = 0; row < depths.length; row++) {
-    for (let column = 0; column <= stations.length; column++) {
+    for (let column = 0; column < width; column++) {
       points.push(...stations[column % stations.length].clone().multiplyScalar(radiusAt(depths[row])))
       uv.push((column + 0.5) / stations.length, 1 - (row + 0.5) / depths.length)
       if (row + 1 === depths.length || column + 1 === width) continue
@@ -168,7 +173,7 @@ export function globeRegionMesh(region, bundle, radiusAt, { keep, palette, limit
   const group = new Group()
   const top = regionCap(region, topSlice, radiusAt(plan.depths[0]), keep, palette, limit, opacity)
   const bottom = regionCap(region, bottomSlice, radiusAt(plan.depths.at(-1)), keep, palette, limit, opacity)
-  const wall = regionWall(plan, curtainSlice, radiusAt, palette, limit, opacity)
+  const wall = curtainWall(plan, curtainSlice, radiusAt, palette, limit, opacity, true)
   group.add(top, bottom, wall)
   return { group, top, bottom, wall }
 }

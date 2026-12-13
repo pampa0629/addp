@@ -90,3 +90,12 @@ other = "Read node identity facts"
 
 [permissions.meta.node_identity.read.description]
 other = "Read minimal node existence facts and immediate child node identities"
+
+[meta.scan.lake_conflict]
+other = "Existing DataItems were preserved. An administrator must review Grants in System before resolving the conflicting items."
+
+[meta.scan.lake_excluded]
+other = "The target is part of a Delta Lake or Hudi table. It cannot be registered or refreshed as ordinary Parquet. An administrator should review existing Grants in System."
+
+[meta.scan.lake_unknown]
+other = "Parquet ownership could not be verified. Check access to directory markers or scan the complete scope."

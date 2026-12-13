@@ -22,7 +22,6 @@ import (
 	"github.com/addp/develop/backend/internal/models"
 	"github.com/addp/develop/backend/internal/protection"
 	"github.com/addp/develop/backend/internal/service"
-	"github.com/addp/develop/backend/internal/trino"
 	"github.com/gin-gonic/gin"
 )
 
@@ -314,6 +313,8 @@ func (h *ExecutionHandler) ExecuteDevTask(c *gin.Context) {
 // @Failure 403 {object} models.ToolApprovalErrorResponse "审批身份无效 | Invalid approval identity"
 // @Failure 409 {object} models.ToolApprovalErrorResponse "审批状态冲突 | Approval state conflict"
 // @Failure 410 {object} models.ToolApprovalErrorResponse "审批已过期 | Approval expired"
+// @Failure 422 {object} models.ErrorResponse "来源关系不支持或类型不匹配 | Unsupported source relation or type mismatch"
+// @Failure 502 {object} models.ErrorResponse "来源连接或读取失败 | Source connection or read failed"
 // @Failure 503 {object} models.ErrorResponse "trino_no_available_worker：Trino 暂无可用 Worker | No Trino workers are currently available"
 // @x-addp-auth-mode "permission"
 // @x-addp-required-permissions ["develop.task.execute"]
@@ -427,11 +428,7 @@ func (h *ExecutionHandler) ExecuteContent(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": commoni18n.T(c, developi18n.MsgQueryConfirmationRequired), "error_code": "query_confirmation_required"})
 			return
 		}
-		if errors.Is(err, trino.ErrNoAvailableWorker) {
-			c.JSON(http.StatusServiceUnavailable, gin.H{
-				"error":      commoni18n.T(c, developi18n.MsgTrinoNoAvailableWorker),
-				"error_code": "trino_no_available_worker",
-			})
+		if writeTrinoQueryError(c, err) {
 			return
 		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -484,6 +481,7 @@ func writeToolApprovalError(c *gin.Context, err error) {
 // @Description 查询失败的 error_details.diagnostic 使用 schema_version=addp.execution-failure/v3、stage 和 reason 闭合码；可选 sql.object(kind/name) 与 sql.position(line/column) 仅含 Provider 确认的对象名及原查询位置，不返回原始错误正文。| Query failure error_details.diagnostic uses schema_version=addp.execution-failure/v3 and closed stage/reason codes; optional sql.object(kind/name) and sql.position(line/column) contain only provider-confirmed identifiers and original-source positions, without raw error text.
 // @Description 工作流类型化参数错误使用同一受控诊断及operator上下文，仅含经冻结定义确认的节点序号、登记算子/参数和固定冲突字段；不回显原始Runtime错误。| Typed workflow input failures use the same controlled diagnostic with an operator context containing only a frozen-definition node index, registered operator/parameter and fixed conflicting field, without raw runtime errors.
 // @Description 工作流详情的 workflow_process 分别返回冻结端口引用及有证据的节点状态；无快照时省略。| Workflow details may include workflow_process with separate frozen port references and observed node states. Omitted when the snapshot is unavailable.
+// @Description 工作流详情仅向原发起人返回有效的 file_approval_pending，包含已准数、待批节点和绝对审批截止。| Workflow details expose current file_approval_pending only to the original actor, with an approved count, pending nodes and absolute approval deadline.
 // @Tags Execution
 // @Produce json
 // @Param execution_id path string true "执行ID（UUID）| Execution ID (UUID)"

@@ -53,3 +53,16 @@ test('dynamic schema column logic has one non-map implementation', () => {
   assert.equal(existsSync(resolve(repositoryRoot, 'common-frontend/map/src/utils/dynamicSchemaColumns.js')), false)
   assert.equal(existsSync(resolve(repositoryRoot, 'common-frontend/basic/src/utils/dynamicSchemaColumns.js')), true)
 })
+
+test('Meta and Manager share the same Iceberg scan structure rendering', () => {
+  for (const path of [
+    'meta/frontend/src/components/ScannedIcebergTables.vue',
+    'manager/frontend/src/components/explorer/ItemPanel.vue'
+  ]) {
+    const component = source(path)
+    assert.match(component, /<IcebergTableStructure\s/)
+    assert.doesNotMatch(component, /\bpartition_spec\b|\bschema_id\b|\bsnapshot_id\b/)
+  }
+  const structure = source('common-frontend/basic/src/components/IcebergTableStructure.vue')
+  assert.doesNotMatch(structure, /metadata_location|\.preview\(|\bclient\b/)
+})

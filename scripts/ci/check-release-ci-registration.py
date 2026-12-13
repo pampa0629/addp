@@ -162,8 +162,16 @@ def validate_registration(repository: Path) -> list[str]:
     workflow_path = repository / ".github/workflows/release-and-t2-gates.yml"
     workflow = workflow_path.read_text(encoding="utf-8") if workflow_path.is_file() else ""
     iam_job = workflow_job(workflow, "system-iam-postgres-verification")
-    if not re.search(r"(?m)^\s*-\s*name: Audit release workflow\n\s+run: make test-workflow-security\s*$", iam_job):
-        errors.append("System IAM job must call the shared workflow security gate")
+    selection_job = workflow_job(workflow, "selection")
+    audit = selection_job.partition("      - name: Select release workflow audit\n")[2].split(
+        "      - name: Validate required gate selections", 1
+    )[0]
+    if (not all(fragment in audit for fragment in (
+        "id: audit\n", "ADDP_CI_FORCE: ${{ steps.system.outputs.run }}",
+        """run: bash scripts/ci/select-gate-by-paths.sh "Release audit" '.github/workflows/release-and-t2-gates.yml' 'scripts/test/workflow-security-gate.py'""",
+        "      - name: Audit release workflow\n        if: steps.audit.outputs.run != 'false'\n        run: make test-workflow-security\n",
+    )) or "continue-on-error:" in audit or audit.count("        if:") != 1):
+        errors.append("Release selection must call the shared workflow security gate")
     iam_browser_steps = (
         r"uses: \./\.github/actions/prepare-frontend-gate\n\s+with:\n\s+frontend-directory: workbench/frontend",
         r"working-directory: portal/frontend\n\s+run: npm ci\s*$",
@@ -219,7 +227,6 @@ def validate_registration(repository: Path) -> list[str]:
                 f"release suite {suite}: workflow must archive release evidence"
             )
 
-    selection_job = workflow_job(workflow, "selection")
     selection_when = re.search(r"(?m)^    if: (.+)$", selection_job)
     selection_guard = selection_job.partition("      - name: Validate required gate selections\n")[2]
     if not all(fragment in selection_guard for fragment in (

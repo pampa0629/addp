@@ -108,3 +108,60 @@ func performJSONRateLimitRequest(router http.Handler, body []byte) *httptest.Res
 	router.ServeHTTP(response, request)
 	return response
 }
+
+func TestOAuthRateLimitByClientAtSameIP(t *testing.T) {
+	store := miniredis.RunT(t)
+	client := redisv9.NewClient(&redisv9.Options{Addr: store.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	router := gin.New()
+	var audit OAuthSecurityAudit
+	router.Use(func(c *gin.Context) {
+		c.Next()
+		audit = ResolveOAuthSecurityAudit(c)
+		if strings.Contains(OAuthSecurityAuditJSON(c), "test-only") {
+			t.Error("unexpected credential in rate limit audit")
+		}
+	})
+	for _, endpoint := range []string{"token", "revoke", "device/code"} {
+		router.POST("/api/v1/system/oauth/"+endpoint, OAuthPublicRateLimitMiddleware(client, 1), func(c *gin.Context) {
+			c.Status(http.StatusNoContent)
+		})
+	}
+	for _, tt := range []struct {
+		endpoint, basicID, formID string
+		want                      int
+		limitedClient             string
+	}{
+		{"token", "addp-meta", "", 204, ""},
+		{"token", "addp-manager", "", 204, ""},
+		{"token", "addp%2Dmeta", "other", 429, "addp-meta"},
+		{"token", "addp-manager", "", 429, "addp-manager"},
+		{"token", "", "addp-cli", 204, ""},
+		{"token", "", "addp-cli", 429, "addp-cli"},
+		{"token", "", "", 204, ""},
+		{"token", "bad%zz", "", 429, ""},
+		{"revoke", "addp-meta", "", 204, ""},
+		{"revoke", "addp-manager", "", 204, ""},
+		{"revoke", "addp-meta", "", 429, "addp-meta"},
+		{"device/code", "", "addp-cli", 204, ""},
+		{"device/code", "addp-meta", "addp-cli", 429, "addp-cli"},
+	} {
+		body := ""
+		if tt.formID != "" {
+			body = "client_id=" + tt.formID
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/system/oauth/"+tt.endpoint, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if tt.basicID != "" {
+			req.SetBasicAuth(tt.basicID, "test-only")
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code != tt.want {
+			t.Errorf("%+v: got status %d", tt, w.Code)
+		}
+		if w.Code == http.StatusTooManyRequests && (audit.Event != "oauth.rate_limit.exceeded" || audit.ClientID != tt.limitedClient) {
+			t.Errorf("%+v: unexpected audit event %q for client %q", tt, audit.Event, audit.ClientID)
+		}
+	}
+}

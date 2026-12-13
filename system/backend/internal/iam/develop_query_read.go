@@ -193,7 +193,7 @@ func (r *Repository) qualifyDevelopQueryRead(ctx context.Context, tenantID int64
 			Where("id=? AND tenant_id=? AND lifecycle_state='active' AND deleted_at IS NULL", engineID, tenantID)
 		if source, bound := request.TrinoSources[id]; bound {
 			var registered commonmodels.Engine
-			err = engine.Select("engine_type", "connection_info", "version").Take(&registered).Error
+			err = engine.Select("engine_type", "connection_info", "connection_version").Take(&registered).Error
 			if err != nil {
 				return nil, ErrExecutionAuthorizationUnavailable
 			}
@@ -210,9 +210,9 @@ func (r *Repository) qualifyDevelopQueryRead(ctx context.Context, tenantID int64
 				port != int(source.Port) || plugin.GetString(info, "database") != source.Database || plugin.GetString(info, "user") != source.User {
 				return nil, ErrExecutionAuthorizationPermissionDenied
 			}
-			if strconv.FormatInt(registered.Version, 10) != version {
+			if strconv.FormatInt(registered.ConnectionVersion, 10) != version {
 				versionChanges = append(versionChanges, trinoSourceVersionChange{
-					engineID: engineID, catalog: source.Catalog, approved: version, current: registered.Version,
+					engineID: engineID, catalog: source.Catalog, approved: version, current: registered.ConnectionVersion,
 				})
 			}
 			kind = registered.EngineType

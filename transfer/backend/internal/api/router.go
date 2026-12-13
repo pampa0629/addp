@@ -35,7 +35,8 @@ func SetupRouter(
 	router := modulelifecycle.NewRouter()
 
 	// Swagger 文档
-	router.GET("/swagger/*any", ginSwagger.WrapHandler(swaggerFiles.Handler))
+	swaggerHandler := *swaggerFiles.Handler
+	router.GET("/swagger/*any", ginSwagger.WrapHandler(&swaggerHandler, ginSwagger.InstanceName("transfer")))
 
 	// 全局中间件
 	router.Use(commonCors.CORS())

@@ -612,7 +612,8 @@ capture supervisor 通过 Kafka Connect REST 和 Infra Kafka admin API 管理任
 
 当前 checkpoint 语义：
 
-- 每个成功写入 batch 后更新执行进度。
+- 每个成功写入 batch 后更新执行进度。有界表快照、raw copy 和动态记录原始导出在同一平台数据库事务中保存执行计数、checkpoint 和限额内的进度事件。达到事件上限后仍更新计数和 checkpoint。该事务不包含外部目标写入。
+- 同一次执行中，批次回调不重复写入任务定义上已保存的相同百分比。运行中多批显示 99% 时，执行记录仍逐批更新。
 - `checkpoint_offset` 等于累计 `records_read`；raw copy 第一版完成后为 `1`。
 - `checkpoint_state` 可包含 `batch_index`、`source_offset`、`records_read`、`records_written`、`resume_marker`、`commit_marker` 等。
 - marker 由 provider 生成并解释；Transfer 只保存和展示，不解析 marker 内部字段。

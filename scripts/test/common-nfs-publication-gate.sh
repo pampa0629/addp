@@ -26,9 +26,6 @@ def command(args,**kwargs):
 fixture=NFSExport('nfs-publication',command)
 secret=fixture.guard(os.environ)
 result=fixture.lifecycle(sys.argv[1],secret,os.environ['ADDP_ONLINE_TEST_RUN_ID'])
-if sys.argv[1]=='start':
-    root=fixture.owned_root(secret,os.environ['ADDP_ONLINE_TEST_RUN_ID'])
-    (root/'private').mkdir(mode=0o700)
 print(json.dumps(result))
 PY
 }
@@ -49,6 +46,6 @@ export ADDP_NFS_TEST_EXPORT ADDP_NFS_PUBLICATION_INTEGRATION=1
 export ADDP_NFS_PUBLICATION_ARTIFACT_DIR="$ARTIFACT_DIR"
 (cd common && GOWORK=off go test ./engine/plugins/nfs -run '^TestIntegrationNFSPublication' -count=1 -v) 2>&1 | tee "$ARTIFACT_DIR/provider.log"
 ! grep -q -- '--- SKIP:' "$ARTIFACT_DIR/provider.log"
-for test_name in CompleteFileAndPrivateNamespace LostReplyRecovery ConcurrentNoOverwrite PreparationUnknownRetainsResidue; do
+for test_name in CompleteFileAndPrivateNamespace InterruptedCopy LostReplyRecovery ConcurrentNoOverwrite PreparationUnknownRetainsResidue SiblingVisibility; do
     grep -q -- "--- PASS: TestIntegrationNFSPublication${test_name} " "$ARTIFACT_DIR/provider.log"
 done

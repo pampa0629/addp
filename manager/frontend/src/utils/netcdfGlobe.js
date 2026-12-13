@@ -14,6 +14,26 @@ export function globeSliceSelection(variable, index, roles = ['latitude', 'longi
   }
 }
 
+// Read a single source column in bounded windows, without globe display strides.
+export async function readDepthProfile({ variable, globe, x, y, version }, loadSlice, signal) {
+  const { axes } = globeSliceSelection(variable, y, ['depth', 'longitude'])
+  const samples = []
+  const windowSize = 128
+  for (let offset = 0; offset < globe.depth.length; offset += windowSize) {
+    signal.throwIfAborted()
+    const height = Math.min(windowSize, globe.depth.length - offset)
+    const slice = await loadSlice({ variable: variable.name, axes, indices: [y], x, y: offset, width: 1, height }, signal)
+    signal.throwIfAborted()
+    if (!version || slice.source_version !== version || slice.values.length !== height || slice.valid.length !== height) {
+      throw new Error('Incomplete NetCDF profile')
+    }
+    for (let row = 0; row < height; row++) {
+      samples.push(sampleAt(slice, row, 0, globe.depth[offset + row]))
+    }
+  }
+  return samples
+}
+
 export function nearestCoordinate(axis, value, circular = false) {
   let closest = 0
   let distance = Infinity
@@ -59,10 +79,15 @@ function coordinateLookup(coordinates, circular) {
   }
 }
 
-export function renderGlobeSlice({ globe, selection, values, valid }, roles, palette, limit, canvas, size) {
+export function renderGlobeSlice({ globe, selection, values, valid, lastRow }, roles, palette, limit, canvas, size) {
   const [rowRole, columnRole] = roles
   const [rowStride, colStride] = selection.strides
   const rows = values.map((_, i) => globe[rowRole][selection.y + i * rowStride])
+  if (lastRow) {
+    rows.push(globe[rowRole][lastRow.selection.y])
+    values = values.concat(lastRow.values)
+    valid = valid.concat(lastRow.valid)
+  }
   const columns = values[0].map((_, i) => globe[columnRole][selection.x + i * colStride])
   const geographic = columnRole === 'longitude'
   const columnRange = geographic ? [-180, 180] : [-90, 90]
@@ -127,4 +152,113 @@ export function globePosition(lon, lat, radius = 1) {
 
 export function globeCoordinate(vector) {
   return [Math.atan2(-vector.z, vector.x) / radians, Math.asin(Math.min(1, Math.max(-1, vector.y))) / radians]
+}
+
+// Slots keep their colour and label when another point is removed.
+export const profileSlots = { A: 'primary', B: 'success', C: 'danger' }
+
+export function profilePins(saved, globe) {
+  if (!Array.isArray(saved)) return []
+  const pins = []
+  for (const entry of saved) {
+    const { x, y, slot, hidden } = entry ?? {}
+    if (typeof slot !== 'string' || !Object.hasOwn(profileSlots, slot) ||
+        !Number.isInteger(x) || x < 0 || x >= globe.longitude.length ||
+        !Number.isInteger(y) || y < 0 || y >= globe.latitude.length ||
+        pins.some(pin => pin.slot === slot || (pin.x === x && pin.y === y))) continue
+    pins.push({ x, y, slot, hidden: hidden === true })
+    if (pins.length === Object.keys(profileSlots).length) break
+  }
+  return pins
+}
+
+export function profileDifference(fixed, current) {
+  if (fixed == null || current == null) return '—'
+  const delta = Number(fixed) - Number(current)
+  return (delta > 0 ? '+' : '') + Number(delta.toPrecision(6))
+}
+
+function sampleAt(slice, row, column, depth) {
+  const raw = slice.values[row][column]
+  const valid = slice.valid[row][column]
+  if (typeof valid !== 'boolean' || (valid && (typeof raw !== 'string' || !raw.trim() || !Number.isFinite(Number(raw))))) {
+    throw new Error('Invalid NetCDF profile sample')
+  }
+  return { depth, value: valid ? raw : null }
+}
+
+// Fill the widest physical gaps first. Preserve close neighbours by index.
+function firstBand(depth, layer, size) {
+  const indices = new Set([0, depth.length - 1, layer])
+  if (layer > 0) indices.add(layer - 1)
+  if (layer + 1 < depth.length) indices.add(layer + 1)
+  while (indices.size < size) {
+    const ordered = [...indices].sort((a, b) => a - b)
+    let gap = -1, next
+    for (let i = 1; i < ordered.length; i++) {
+      const a = ordered[i - 1], b = ordered[i]
+      const span = Math.abs(depth[b] - depth[a])
+      if (b - a <= 1 || span <= gap) continue
+      gap = span
+      const mid = (depth[a] + depth[b]) / 2
+      next = a + 1
+      for (let j = a + 2; j < b; j++) {
+        if (Math.abs(depth[j] - mid) < Math.abs(depth[next] - mid)) next = j
+      }
+    }
+    indices.add(next)
+  }
+  return indices
+}
+
+export function depthBands(depth, width, layer) {
+  const size = Math.min(128, Math.floor(4096 / width))
+  const bands = []
+  let rest = depth.map((_, i) => i)
+  if (layer != null && rest.length > size) {
+    const first = firstBand(depth, layer, rest.length === size + 1 ? size - 1 : size)
+    bands.push(rest.filter(i => first.has(i)))
+    rest = rest.filter(i => !first.has(i))
+  }
+  // Balance the tail so that no curtain contains just one depth index.
+  const count = Math.ceil(rest.length / size)
+  for (let n = 0; n < count; n++) {
+    bands.push(rest.slice(Math.floor(n * rest.length / count), Math.floor((n + 1) * rest.length / count)))
+  }
+  return bands
+}
+
+// Cells are distinct and in caller order. A curtain needs at least three columns.
+export async function readDepthColumns(target, cells, loadSlice, signal, progress) {
+  if (cells.length < 3) {
+    const profiles = []
+    for (const { x, y } of cells) profiles.push(await readDepthProfile({ ...target, x, y }, loadSlice, signal))
+    return profiles
+  }
+  const { variable, globe, version } = target
+  const columns = cells.map(({ x, y }) => [y, x])
+  const samples = columns.map(() => [])
+  const bands = depthBands(globe.depth, columns.length, progress?.layer)
+  for (const indices of bands) {
+    signal.throwIfAborted()
+    const selection = { variable: variable.name, curtain: { columns, depth_indices: indices } }
+    if (new TextEncoder().encode(JSON.stringify(selection)).length > 4096) throw new Error('Oversized NetCDF selection')
+    const slice = await loadSlice(selection, signal)
+    signal.throwIfAborted()
+    const returned = slice.selection?.curtain
+    if (!version || slice.source_version !== version || slice.selection?.variable !== variable.name ||
+        JSON.stringify(returned?.columns) !== JSON.stringify(columns) ||
+        JSON.stringify(returned?.depth_indices) !== JSON.stringify(indices) ||
+        slice.values.length !== indices.length || slice.valid.length !== indices.length) {
+      throw new Error('Mismatched NetCDF curtain')
+    }
+    indices.forEach((index, row) => {
+      if (slice.values[row].length !== columns.length || slice.valid[row].length !== columns.length) {
+        throw new Error('Incomplete NetCDF curtain')
+      }
+      samples.forEach((column, i) => { column[index] = sampleAt(slice, row, i, globe.depth[index]) })
+    })
+    if (progress && indices === bands[0] && bands.length > 1) progress.preview(samples, indices)
+  }
+  return samples
 }

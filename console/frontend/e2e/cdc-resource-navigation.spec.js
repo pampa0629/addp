@@ -94,11 +94,17 @@ for (const phase of ['cdc_initial', 'cdc_growth', 'cdc_resumed']) test(`CDC Host
 
 test('Hosted history assertion reads the actual canvas, growth, zero and interior missing interval', async ({ page }) => {
  await page.addInitScript(()=>performance.setResourceTimingBufferSize(5000))
+ // Cross a minute on refresh without replacing the resource timings used to inspect ECharts.
+ const refreshedAt=Date.now()
+ await page.addInitScript(at=>{if(window!==window.top)Date.now=()=>at},refreshedAt-60000)
  const state=await cdcTaskBackend(page);state.setMode('history-fault')
  await page.goto('/monitor/cdc-resources?view=tasks&task_id=7&refresh=off')
  const frame=page.frameLocator('iframe[data-testid="module-iframe"]')
  await expect(frame.getByTestId('cdc-task-history-chart')).toBeVisible()
  const request=state.calls.find(v=>v.path.endsWith('/cdc-metric-history'))
  const gap=new Date(Date.parse(request.params.start)+6*60000).toISOString()
+ await frame.getByTestId('cdc-task-history-chart').evaluate((_,at)=>{Date.now=()=>at},refreshedAt)
  expect(await assertCDCTaskHistory(page,frame,{task_id:7,generation:1,gap_timestamp:gap})).toContain('history_tooltips')
+ const bounds=state.calls.filter(v=>v.path.endsWith('/cdc-metric-history')).map(v=>v.params.start)
+ expect(Date.parse(bounds.at(-1))-Date.parse(bounds[0])).toBe(60000)
 })

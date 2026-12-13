@@ -76,6 +76,13 @@ func fileWorkflowRuntimeDefinition(facts *client.DevelopFileExecutionFacts) (str
 			for key, value := range params {
 				switch key {
 				case "target_parent_locator", "target_name", "target_resource", "write_mode":
+				case "jpeg_quality":
+					// Saved image settings can include this JPEG-only option. Private raster output is always COG.
+					number, ok := value.(json.Number)
+					quality, err := number.Int64()
+					if !ok || err != nil || quality < 1 || quality > 100 {
+						return "", errFileWorkflowInputs
+					}
 				default:
 					projected[key] = value
 				}
@@ -121,7 +128,7 @@ func fileWorkflowSaveTarget(operator, id string, params map[string]interface{}) 
 	case "raster_save":
 		if _, ok := params["input_raster"]; !ok || params["write_mode"] != "create" || params["profile"] != "cog" ||
 			(extension != ".tif" && extension != ".tiff") ||
-			!fileWorkflowOnlyKeys(params, "input_raster", "write_mode", "profile", "compression", "blocksize", "overview_resampling",
+			!fileWorkflowOnlyKeys(params, "input_raster", "write_mode", "profile", "compression", "blocksize", "overview_resampling", "jpeg_quality",
 				"target_parent_locator", "target_name", "target_resource") {
 			return nil, errFileWorkflowInputs
 		}

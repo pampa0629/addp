@@ -7,7 +7,7 @@
 # 特性: 幂等执行（可重复运行，已运行的服务会跳过）
 #
 # 使用方法:
-#   bash scripts/start.sh                    # 默认启动 PostgreSQL + MinIO，可选 Polaris
+#   bash scripts/start.sh                    # 默认启动 PostgreSQL + MinIO
 #   bash scripts/start.sh -all               # 启动所有服务
 #   bash scripts/start.sh -postgres          # 只启动 PostgreSQL
 #   bash scripts/start.sh -oracle            # 只启动 Oracle Free
@@ -189,7 +189,7 @@ for arg in "$@"; do
             ENABLE_NFS=true
             ;;
         -h|--help)
-            echo "  -polaris                                # 单独启动 Iceberg REST Catalog"
+            echo "  -polaris                                # 独立 Iceberg REST Catalog profile，不属于 -all"
             echo "  -rustfs                                 # 独立 RustFS profile，不属于 -all"
             echo "  -ftp                                    # 独立 FTP/显式FTPS profile，不属于 -all"
             echo "  -trino                                   # 独立 Trino profile，不属于 -all"
@@ -197,7 +197,6 @@ for arg in "$@"; do
             echo "  -gaussdb                                  # 独立 GaussDB profile，不属于 -all"
             echo "使用方法:"
             echo "  bash scripts/start.sh                       # 默认启动 PostgreSQL + MinIO"
-            echo "  在 business/.env 设置 POLARIS_AUTO_START=true 可随默认启动和 -all 启动 Polaris"
             echo "  bash scripts/start.sh -all                  # 启动所有服务"
             echo "  bash scripts/start.sh -postgres             # 只启动 PostgreSQL"
             echo "  bash scripts/start.sh -oracle               # 只启动 Oracle Free"
@@ -347,7 +346,6 @@ if [ ! -f .env ]; then
 fi
 
 # 2. 加载环境变量
-unset POLARIS_AUTO_START
 # Root Infra selection must never activate Business observation implicitly.
 unset ADDP_POSTGRES_METRICS_ENABLED ADDP_POSTGRES_METRICS_TLS_DIR ADDP_POSTGRES_METRICS_LISTEN ADDP_POSTGRES_METRICS_STATE_DIR
 unset ADDP_REDIS_METRICS_ENABLED ADDP_REDIS_METRICS_TLS_DIR ADDP_REDIS_METRICS_LISTEN ADDP_REDIS_METRICS_STATE_DIR
@@ -356,13 +354,6 @@ if [ -f .env ]; then
     set -a
     source .env
     set +a
-fi
-
-if [ "$START_DEFAULTS" = true ]; then
-    case "${POLARIS_AUTO_START:-false}" in
-        true|false) ;;
-        *) echo 'business/.env 中 POLARIS_AUTO_START 必须为 true 或 false' >&2; exit 1 ;;
-    esac
 fi
 
 if [ "$ENABLE_FALKORDB" = true ] && [ -z "${BUSINESS_FALKORDB_PASSWORD:-}" ]; then
@@ -1298,9 +1289,6 @@ if [ "$ENABLE_MINIO" = true ]; then observation_kinds+=(--kind minio); fi
 observation_result=0
 if [ ${#observation_kinds[@]} -gt 0 ]; then
     python3 "$PROJECT_ROOT/../scripts/infra/metrics-sources.py" up --resolved-env --scope business "${observation_kinds[@]}" || observation_result=1
-fi
-if [ "$START_DEFAULTS" = true ] && [ "${POLARIS_AUTO_START:-false}" = true ]; then
-    bash "$SCRIPT_DIR/polaris.sh" start
 fi
 
 echo -e "${GREEN}========================================${NC}"

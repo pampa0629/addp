@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # ADDP_T2_OWNED_SERVICES=tidb-pd,tidb-tikv,tidb
 # ADDP_T2_COMPOSE_FILE=scripts/test/docker-compose.tidb-t2.yml
+# ADDP_T2_INPUT_FILES=common/engine/plugins/tidb/
+# ADDP_T2_EXECUTION_INPUT_FILES=business/scripts/online-tidb-consumer-fixture.sh common/ go.work go.work.sum
+# ADDP_T2_EXECUTION_INPUT_FILES=model/backend/ service/backend/ meta/backend/ transfer/backend/
 # common-tidb-gate.sh - Run TiDB Engine Provider integration tests against a disposable database.
 
 set -euo pipefail
