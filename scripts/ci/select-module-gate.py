@@ -25,10 +25,10 @@ CSV_PLUGIN_FILES = {"common/format/plugins/csv/plugin.go", "common/format/plugin
 RELEASE_REGISTRATION = {".github/workflows/release-and-t2-gates.yml", "scripts/ci/check-t2-ci-registration_test.py"}
 
 
-SPARK_PR_STEPS = {
-    "common-spark-table": ("Spark staged publication (MySQL and Doris)", "Run Spark table publication gate"),
-    "common-spark-federation": ("Spark native federation admission", "Run Spark federation native admission"),
-}
+REUSABLE_RELEASE_GATES = (
+    "common-hdfs", "common-redis", "common-redis-core", "common-tidb", "common-neo4j",
+    "common-falkordb", "manager-mongodb-security", "common-rustfs", "monitor-traces",
+)
 
 
 def actions_api(endpoint: str, environment: dict[str, str]) -> str:
@@ -65,8 +65,8 @@ def actions_api(endpoint: str, environment: dict[str, str]) -> str:
 
 
 def same_tree_pr_jobs(repository: Path, environment: dict[str, str], workflow: str,
-                      job_id: str, gates: dict[str, tuple[str, str]], *, run_limit: int = 1):
-    """Match job title to (summary gate, test step) in one PR run, sharing the commit proof."""
+                      gates: dict[str, tuple[str, str, set[str]]]):
+    """Match job titles to workflow IDs, summary names and all required steps in one PR run."""
     if not gates:
         return
     if environment.get("ADDP_CI_EVENT") != "push" or environment.get("GITHUB_REF") != "refs/heads/main":
@@ -81,21 +81,26 @@ def same_tree_pr_jobs(repository: Path, environment: dict[str, str], workflow: s
         return
     tree = subprocess.check_output(["git", "rev-parse", f"{head}^{{tree}}"], cwd=repository, text=True).strip()
     root = f"repos/{repository_name}"
-    runs_url = f"{root}/actions/workflows/{workflow}/runs?event=pull_request&head_sha={parents[1]}&per_page={run_limit}"
+    runs_url = f"{root}/actions/workflows/{workflow}/runs?event=pull_request&head_sha={parents[1]}&per_page=1"
     stage = "runs"
     try:
-        for run in json.loads(actions_api(runs_url, environment))["workflow_runs"]:
+        for run in json.loads(actions_api(runs_url, environment))["workflow_runs"][:1]:
             if (run["head_sha"] != parents[1] or run["event"] != "pull_request"
                     or (run.get("head_repository") or {}).get("full_name") != repository_name):
                 continue
             run_id, attempt = run["id"], run["run_attempt"]
             jobs_url = f"{root}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"
             stage = "jobs"
-            jobs = [job for job in json.loads(actions_api(jobs_url, environment))["jobs"]
-                    if job["name"] in gates and job["status"] == "completed" and job["conclusion"] == "success"
-                    and (job.get("runner_id") or 0) > 0
-                    and any(step["name"] == gates[job["name"]][1] and step["conclusion"] == "success"
-                            for step in job.get("steps") or [])]
+            response = json.loads(actions_api(jobs_url, environment))
+            candidates = response["jobs"]
+            names = [job["name"] for job in candidates]
+            if response["total_count"] != len(candidates):
+                return
+            jobs = [job for job in candidates if job["name"] in gates and names.count(job["name"]) == 1
+                    and job["status"] == "completed" and job["conclusion"] == "success"
+                    and job.get("labels") == ["ubuntu-24.04"] and (job.get("runner_id") or 0) > 0
+                    and gates[job["name"]][2] <= {step["name"] for step in job.get("steps") or []
+                                                  if step["conclusion"] == "success"}]
             if not jobs:
                 continue
 
@@ -113,7 +118,7 @@ def same_tree_pr_jobs(repository: Path, environment: dict[str, str], workflow: s
             verified_sha = None
             for job, logs in zip(jobs, logs_by_job):
                 stage = "log record"
-                gate_name, _ = gates[job["name"]]
+                job_id, gate_name, _ = gates[job["name"]]
                 records = re.findall(r"(?m)^\S+Z ADDP_CI_GATE_RESULT (\{[^\r\n]+\})\r?$", logs)
                 if len(records) != 1:
                     continue
@@ -137,14 +142,38 @@ def same_tree_pr_jobs(repository: Path, environment: dict[str, str], workflow: s
                     url = f"https://github.com/{repository_name}/actions/runs/{run_id}/job/{job['id']}"
                     yield job, record, logs, url
     except (AttributeError, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as error:
-        print(f"{job_id}: PR evidence unavailable ({stage}, {type(error).__name__}), running unverified gates.",
+        print(f"{workflow}: PR evidence unavailable ({stage}, {type(error).__name__}), running unverified gates.",
               file=sys.stderr)
 
 
-def spark_pr_job(repository: Path, environment: dict[str, str], gate: str) -> str | None:
-    title, step = SPARK_PR_STEPS[gate]
-    jobs = same_tree_pr_jobs(repository, environment, "release-and-t2-gates.yml", gate, {title: (title, step)}, run_limit=3)
-    return next((url for _, _, _, url in jobs), None)
+def release_gate_steps(repository: Path, head: str, *, include_spark: bool) -> dict[str, tuple[str, str, set[str]]]:
+    workflow = workflow_snapshots(repository, head, head, RELEASE_WORKFLOW)[0]
+    gates = {}
+    if not workflow:
+        return gates
+    names = REUSABLE_RELEASE_GATES
+    if include_spark:
+        names += ("common-spark-table", "common-spark-federation")
+    for gate in names:
+        job = workflow["jobs"].get(gate, {})
+        if (not independent_job_inputs(workflow, gate) or "strategy" in job
+                or job.get("runs-on") != "ubuntu-24.04" or "github.event" in json.dumps(job)):
+            continue
+        commands = [step for step in job["steps"] if "run" in step]
+        if (any(step["run"] == f"make test-{gate}" for step in commands)
+                and all(step.get("name") for step in commands)):
+            gates[job["name"]] = (gate, job["name"], {step["name"] for step in commands})
+    return gates
+
+
+def record_release_pr_coverage(repository: Path, environment: dict[str, str]) -> None:
+    if environment.get("ADDP_CI_EVENT") != "push" or environment.get("GITHUB_REF") != "refs/heads/main":
+        return
+    gates = release_gate_steps(repository, environment["ADDP_CI_HEAD"], include_spark=True)
+    with Path(environment["GITHUB_ENV"]).open("a") as output:
+        for job, record, _, url in same_tree_pr_jobs(repository, environment, "release-and-t2-gates.yml", gates):
+            gate = record["job"]
+            print(f"ADDP_CI_PR_{gate.replace('-', '_')}={url}", file=output)
 
 
 def registered_t2_inputs(
@@ -258,19 +287,9 @@ def schedule_push_coverage(repository: Path, environment: dict[str, str], workfl
                 if f"Install Chromium for {name} Playwright tests" in steps:
                     coverage[name.lower() + "_browser"] = url
     elif workflow == "release-and-t2-gates.yml" and role == "selection":
-        current = workflow_snapshots(repository, head, head, RELEASE_WORKFLOW)[0]
-        if not current:
-            return {}
-        for gate in ("common-hdfs", "common-redis", "common-redis-core", "common-tidb", "common-neo4j",
-                     "common-falkordb", "manager-mongodb-security", "common-rustfs", "monitor-traces"):
-            job = current["jobs"].get(gate, {})
-            if (not independent_job_inputs(current, gate) or "strategy" in job
-                    or job.get("runs-on") != "ubuntu-24.04" or "github.event" in json.dumps(job)):
-                continue
-            steps, url = successes.get(job["name"], (set(), ""))
-            commands = [step for step in job["steps"] if "run" in step]
-            if (any(step["run"] == f"make test-{gate}" for step in commands)
-                    and all(step.get("name") in steps for step in commands)):
+        for title, (gate, _, required) in release_gate_steps(repository, head, include_spark=False).items():
+            steps, url = successes.get(title, (set(), ""))
+            if required <= steps:
                 coverage[gate] = url
     return coverage
 
@@ -480,7 +499,7 @@ def selection_inputs(selection: dict, consumer_outputs: set[str], *, execution_i
         ordinary_selector = re.fullmatch(
             r"python3 scripts/ci/select-module-gate\.py (?:--mysql-cases|--module [a-z0-9-]+"
             r"(?: --t2-gate [a-z0-9-]+(?: --(?:isolated-plugin-inputs|t2-execution-inputs|t2-inputs-only|t2-case [a-z0-9-]+))?"
-            r"(?: --runtime-engine-messages(?: [a-z0-9_-]+)*)?(?: --reuse-spark-pr)?)?)", command,
+            r"(?: --runtime-engine-messages(?: [a-z0-9_-]+)*)?)?)", command,
         )
         if execution_inputs and command.startswith("[4,") and step.get("env", {}).get("ADDP_CI_OUTPUT_KEY", "run") == "run":
             # Psych stores a literal block as [4, content]. A plain invocation
@@ -737,7 +756,7 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
         for node in tree.body:
             if isinstance(node, ast.FunctionDef) and node.name in {"private_backend_go", "scoped_selector_tree"}:
                 node.body = [ast.Pass()]
-        evidence = {"spark_pr_job", "same_tree_pr_jobs", "actions_api", "release_api",
+        evidence = {"release_gate_steps", "record_release_pr_coverage", "same_tree_pr_jobs", "actions_api", "release_api",
                     "schedule_push_coverage", "record_push_coverage"}
         tree.body = [node for node in tree.body
                      if not (isinstance(node, ast.FunctionDef) and node.name in evidence)
@@ -752,7 +771,7 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
         return tree
     if consumer == "module":
         # Plain module selection runs neither the Go owner command nor a Release job comparator.
-        releases = {"independent_job_inputs", "release_job_unchanged", "schedule_push_coverage"}
+        releases = {"independent_job_inputs", "release_job_unchanged", "release_gate_steps"}
         other_nodes = [node for node in tree.body
                        if not isinstance(node, ast.FunctionDef) or node.name not in releases]
         if any(isinstance(node, ast.Name) and node.id == "independent_job_inputs"
@@ -1488,7 +1507,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--t2-case", help="select the declared inputs for one T2 case")
     parser.add_argument("--runtime-engine-messages", nargs="*", default=None, metavar="ENGINE",
                         help="defer additive messages for other engines to workspace and nightly validation")
-    parser.add_argument("--reuse-spark-pr", action="store_true", help="reuse a successful same-tree Spark PR job on main")
+    operation.add_argument("--release-pr-coverage", action="store_true")
     return parser.parse_args()
 
 
@@ -1522,8 +1541,9 @@ def main() -> int:
             paths = release_changed_paths(load_changed_gate(repository), repository, *args.release_paths)
             sys.stdout.buffer.write(b"".join(os.fsencode(path) + b"\0" for path in paths))
             return 0
-        if args.reuse_spark_pr and args.t2_gate not in SPARK_PR_STEPS:
-            raise SelectionError("PR evidence reuse requires a registered Spark gate")
+        if args.release_pr_coverage:
+            record_release_pr_coverage(repository, dict(os.environ))
+            return 0
         environment = dict(os.environ)
         selected, reason = select_module(repository, args.module, environment, t2_gate=args.t2_gate,
                                          frontend=args.frontend, isolated_plugin_inputs=args.isolated_plugin_inputs,
@@ -1531,15 +1551,20 @@ def main() -> int:
                                          t2_case=args.t2_case,
                                          runtime_engine_messages=None if args.runtime_engine_messages is None else
                                          tuple(args.runtime_engine_messages))
-        if (selected and args.t2_gate and not args.t2_case and environment.get("ADDP_CI_EVENT") == "schedule"
-                and environment.get("ADDP_CI_SCHEDULE_BASE")
-                and (url := environment.get("ADDP_CI_PUSH_" + args.t2_gate.replace("-", "_")))):
-            selected, reason = False, f"reused successful main push {url}"
-            if summary := environment.get("GITHUB_STEP_SUMMARY"):
-                with Path(summary).open("a") as stream:
-                    print(f"- {args.t2_gate}: {reason}", file=stream)
-        if selected and args.reuse_spark_pr and (source := spark_pr_job(repository, environment, args.t2_gate)):
-            selected, reason = False, f"reused successful same-tree PR job {source}"
+        if selected and args.t2_gate and not args.t2_case:
+            key = args.t2_gate.replace("-", "_")
+            url = None
+            if environment.get("ADDP_CI_EVENT") == "schedule" and environment.get("ADDP_CI_SCHEDULE_BASE"):
+                url = environment.get("ADDP_CI_PUSH_" + key)
+                source = "main push"
+            elif environment.get("ADDP_CI_EVENT") == "push" and environment.get("GITHUB_REF") == "refs/heads/main":
+                url = environment.get("ADDP_CI_PR_" + key)
+                source = "same-tree PR job"
+            if url:
+                selected, reason = False, f"reused successful {source} {url}"
+                if summary := environment.get("GITHUB_STEP_SUMMARY"):
+                    with Path(summary).open("a") as stream:
+                        print(f"- {args.t2_gate}: {reason}", file=stream)
         output = required_environment(environment, "GITHUB_OUTPUT")
         with Path(output).open("a", encoding="utf-8") as handle:
             handle.write(f"run={'true' if selected else 'false'}\n")
