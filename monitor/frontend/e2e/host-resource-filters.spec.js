@@ -138,6 +138,7 @@ test('automatic host text filters retain selected owner filters and refresh the 
   await expect.poll(() => hostReads(state).length).toBe(2)
   expect(hostReads(state).at(-1).query).toEqual({ page: '1', page_size: '20', search: 'Node B', node_kind: 'physical', enabled: 'false' })
   await expect(page.getByTestId('resource-search')).toHaveValue('Node B')
+  await expect(page.getByTestId('node-resources')).toHaveAttribute('aria-busy', 'false')
   await page.clock.fastForward(15001)
   await expect.poll(() => hostReads(state).length).toBe(3)
   expect(hostReads(state).at(-1).query.search).toBe('Node B')
