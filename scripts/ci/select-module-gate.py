@@ -547,6 +547,46 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
         return None
     function = functions[0]
     if not change:
+        # Compare the code that selects product inputs, not the selector's
+        # decision to remove its own path. Never discard a general files filter.
+        test_path = "scripts/ci/select-module-gate_test.py"
+        for node in tree.body:
+            if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                    and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "FRONTEND_OTHER_CI_FILES"
+                    and isinstance(node.value, ast.Call) and len(node.value.args) == 1
+                    and isinstance(node.value.args[0], ast.Set)):
+                paths = node.value.args[0]
+                paths.elts = [x for x in paths.elts if not (isinstance(x, ast.Constant) and x.value == test_path)]
+
+        def self_filter(statement: ast.stmt) -> bool:
+            if not isinstance(statement, ast.If) or statement.orelse:
+                return False
+            return (re.fullmatch(
+                r"MODULE_SELECTOR in files and scoped_selector_unchanged\(repository, base, head, MODULE_SELECTOR, consumer='(?:module|frontend)'\)",
+                ast.unparse(statement.test),
+            ) is not None and len(statement.body) == 1 and ast.unparse(statement.body[0]) == "files.remove(MODULE_SELECTOR)")
+
+        for node in list(function.body):
+            if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                    and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "consumer"
+                    and isinstance(node.value, ast.IfExp)
+                    and all(isinstance(x, (ast.IfExp, ast.Compare, ast.Eq, ast.Load))
+                            or isinstance(x, ast.Name) and x.id in {"t2_gate", "isolated_plugin_inputs", "t2_execution_inputs"}
+                            or isinstance(x, ast.Constant) and x.value in {
+                                "iam", "system-iam-postgres", "release", "isolated_plugin_inputs", "t2_execution_inputs",
+                            } for x in ast.walk(node.value))):
+                # Only the comparison above uses this scope. Keep calls, argument
+                # defaults and the actual gate dispatch in the signature.
+                function.body.remove(node)
+            if not isinstance(node, ast.If) or node.orelse:
+                continue
+            if isinstance(node.test, ast.Name) and node.test.id == "frontend":
+                node.body = [part for part in node.body if not self_filter(part)]
+            if (ast.dump(node.test) == ast.dump(ast.parse("not release_selection and not t2_gate", mode="eval").body)
+                    and len(node.body) == 2 and self_filter(node.body[1])
+                    and ast.unparse(node.body[0]) == f"files = [path for path in files if path != '{test_path}']"):
+                function.body.remove(node)
+
         # These options are mutually exclusive. Strip only unreachable branches
         # without an else. A change to a default, dispatch or shared code remains visible.
         inactive = {"isolated_plugin_inputs", "t2_execution_inputs"} - {consumer}
@@ -606,7 +646,8 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
                for root in other_nodes for node in ast.walk(root)):
             return None
         for node in tree.body:
-            if isinstance(node, ast.FunctionDef) and node.name in {"independent_job_inputs", "select_owner_go_runners"}:
+            if isinstance(node, ast.FunctionDef) and node.name in {
+                    "independent_job_inputs", "select_owner_go_runners", "scoped_selector_tree", "scoped_selector_unchanged"}:
                 node.body = [ast.Pass()]
             if isinstance(node, ast.FunctionDef) and node.name == "main":
                 continue
@@ -631,7 +672,7 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
     else:
         # The comparison helpers only classify the two selector files. Their
         # callers and the paths they may filter remain part of the comparison.
-        excluded = {"OWNER_GO_FIXTURES", "SYSTEM_IAM_CATALOGS", "system_iam_vocabulary_changed",
+        excluded = {"OWNER_GO_FIXTURES", "SYSTEM_IAM_CATALOGS", "system_iam_vocabulary_changed", "private_backend_go",
                     "select_owner_go_runners", "unchanged_platform_jobs", "frontend_and_evidence_paths",
                     "frontend_workflow_unchanged", "changed_platform_outputs", "connect_switch_inputs",
                     "scoped_selector_tree", "scoped_selector_unchanged"}
@@ -767,7 +808,14 @@ def private_backend_go(repository: Path, base: str, head: str, path: str) -> boo
     if path.startswith("common/") and path.endswith(".go"):
         return True
     match = re.fullmatch(r"[a-z][a-z0-9-]*/backend/internal/(repository|service)/[^/]+\.go", path)
-    if not match:
+    runtime = path in {
+        "orchestrator/backend/cmd/server/main.go",
+        "orchestrator/backend/internal/service/execution_supervisor.go",
+        "orchestrator/backend/internal/service/scheduler.go",
+    }
+    if path == "orchestrator/backend/cmd/server/main_test.go":
+        return True
+    if not match and not runtime:
         return False
     if path.endswith("_test.go"):
         return True
@@ -779,13 +827,34 @@ def private_backend_go(repository: Path, base: str, head: str, path: str) -> boo
         f"{base}...{head}", "--", path,
     ], cwd=repository, text=True)
     sections = re.findall(r"(?m)^@@ .*? @@(.*)$", patch)
-    function = r" func (?:\([^)]*\) )?" + ("[a-z]" if match[1] == "service" else "[a-zA-Z]")
-    if not sections or any(section != " import (" and not re.match(function, section) for section in sections):
+    if not sections or "new file mode " in patch or "deleted file mode " in patch:
         return False
-    return not re.search(
-        r"(?m)^[+-](?:\S|.*(?:json:|binding:|gin\.H\b|\.JSON\(|[Pp]ermission|[Aa]uthorize|[Cc]heckAccess))",
-        "\n".join(line for line in patch.splitlines() if not line.startswith(("+++", "---"))),
-    )
+    lines = "\n".join(line[1:] for line in patch.splitlines()
+                      if line.startswith(("+", "-")) and not line.startswith(("+++", "---")))
+    if re.search(r"json:|binding:|gin\.|\.JSON\(|[Pp]ermission|[Aa]uthorize|[Cc]heckAccess|[Rr]oute|"
+                 r"\.(?:GET|POST|PUT|DELETE|PATCH|Handle|Use|Group)\(|@(?:Param|Success|Failure)", lines):
+        return False
+    if runtime:
+        # Scheduler and supervisor lifecycle methods are exported for main,
+        # not HTTP handlers. Reject new types, unrelated exports and API wiring.
+        return not re.search(
+            r"(?m)^(?!(?://|}|func (?:newRuntimeLifecycle|\(\w+ \*(?:ExecutionSupervisor|Scheduler)\) "
+            r"(?:Run|Stop|Wait))\())\S|\bapi\.", lines,
+        )
+    # A repository method can acquire a context without changing its inputs
+    # or result type. Require the same signature on both sides otherwise.
+    if path == "orchestrator/backend/internal/repository/repository.go":
+        declarations = [line for line in patch.splitlines() if line.startswith(("-func ", "+func "))]
+        if (len(declarations) == 2 and declarations[0].startswith("-func (")
+                and declarations[1].startswith("+func (")
+                and "Internal(ctx context.Context, " in declarations[1]
+                and declarations[0][1:] == declarations[1][1:].replace("(ctx context.Context, ", "(", 1)):
+            return not any(line and not line[0].isspace() and not line.startswith("func ")
+                           for line in lines.splitlines())
+    function = r" func (?:\([^)]*\) )?" + ("[a-z]" if match[1] == "service" else "[a-zA-Z]")
+    if any(section != " import (" and not re.match(function, section) for section in sections):
+        return False
+    return not re.search(r"(?m)^\S", lines)
 
 
 def system_iam_vocabulary_changed(repository: Path, base: str, head: str, path: str) -> bool:
