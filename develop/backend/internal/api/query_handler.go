@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -149,6 +150,13 @@ type TestConnectionRequest struct {
 // @Produce json
 // @Param id path int true "引擎ID | Engine ID"
 // @Param locator query string true "显式选中的数据项定位符；原生查询须属于当前引擎，联邦查询须属于受支持的来源引擎 | Selected data item locator; native queries require the selected engine, federated queries require a supported source engine"
+// @Param join_locator query string false "Trino 联查右表定位符，联查时须提供条件及两侧关联和结果字段 | Trino right table locator, requires the join kind, both keys and both output fields"
+// @Param join_kind query string false "联查条件，包含按左表包含右表计算 | Join condition, contains tests left containing right" Enums(equal,intersects,contains,distance)
+// @Param left_field query string false "左表关联字段 | Left join field"
+// @Param right_field query string false "右表关联字段 | Right join field"
+// @Param left_result query string false "左表结果字段 | Left output field"
+// @Param right_result query string false "右表结果字段 | Right output field"
+// @Param distance query number false "仅距离条件必填，正数，单位与坐标一致 | Positive threshold in coordinate units, required only for distance"
 // @Success 200 {object} map[string]interface{}
 // @Failure 400 {object} map[string]interface{} "数据项无效或所选表在查询连接中不可见（table_not_found） | Invalid data item or selected table not visible to the query connection (table_not_found)"
 // @Failure 401 {object} map[string]interface{} "需要登录 | Authentication required"
@@ -172,7 +180,8 @@ func (h *QueryHandler) GetSampleQuery(c *gin.Context) {
 		return
 	}
 	locator, err := resourcetree.ParseURI(strings.TrimSpace(c.Query("locator")))
-	if err != nil || locator.ItemID == nil {
+	join, valid := parseSampleJoin(c)
+	if err != nil || locator.ItemID == nil || !valid || (join != nil && *locator.ItemID == *join.Right.ItemID) {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"error":      commoni18n.T(c, developi18n.MsgQueryTemplateResourceInvalid),
 			"error_code": "query_template_resource_invalid",
@@ -189,10 +198,10 @@ func (h *QueryHandler) GetSampleQuery(c *gin.Context) {
 	}
 	tenantID := tenantIDValue(c)
 	if h.federated != nil && h.federated.IsRuntime(c.Request.Context(), tenantID, uint(engineID)) {
-		h.getFederatedSampleQuery(c, tenantID, uint(engineID), userAccessToken, locator)
+		h.getFederatedSampleQuery(c, tenantID, uint(engineID), userAccessToken, locator, join)
 		return
 	}
-	if locator.EngineID != uint(engineID) {
+	if join != nil || locator.EngineID != uint(engineID) {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"error": commoni18n.T(c, developi18n.MsgQueryTemplateResourceInvalid), "error_code": "query_template_resource_invalid",
 		})
@@ -235,8 +244,49 @@ func (h *QueryHandler) GetSampleQuery(c *gin.Context) {
 	})
 }
 
-func (h *QueryHandler) getFederatedSampleQuery(c *gin.Context, tenantID, runtimeEngineID uint, userAccessToken string, locator *resourcetree.ResourceLocator) {
-	sources, err := h.federated.GetSourceForItem(c.Request.Context(), tenantID, runtimeEngineID, locator)
+func parseSampleJoin(c *gin.Context) (*service.TrinoSampleJoin, bool) {
+	params := c.Request.URL.Query()
+	present := false
+	for _, name := range []string{"join_locator", "join_kind", "left_field", "right_field", "left_result", "right_result", "distance"} {
+		if len(params[name]) > 1 {
+			return nil, false
+		}
+		present = present || params.Has(name)
+	}
+	if !present {
+		return nil, true
+	}
+	right, err := resourcetree.ParseURI(params.Get("join_locator"))
+	if err != nil || right.ItemID == nil {
+		return nil, false
+	}
+	join := &service.TrinoSampleJoin{
+		Right: right, Kind: params.Get("join_kind"), LeftField: params.Get("left_field"), RightField: params.Get("right_field"),
+		LeftResult: params.Get("left_result"), RightResult: params.Get("right_result"),
+	}
+	for _, field := range []string{join.LeftField, join.RightField, join.LeftResult, join.RightResult} {
+		if strings.TrimSpace(field) == "" || strings.ContainsRune(field, 0) {
+			return nil, false
+		}
+	}
+	switch join.Kind {
+	case "equal", "contains", "intersects":
+		if params.Has("distance") {
+			return nil, false
+		}
+	case "distance":
+		join.Distance, err = strconv.ParseFloat(params.Get("distance"), 64)
+		if err != nil || !(join.Distance > 0) || math.IsInf(join.Distance, 1) {
+			return nil, false
+		}
+	default:
+		return nil, false
+	}
+	return join, true
+}
+
+func (h *QueryHandler) getFederatedSampleQuery(c *gin.Context, tenantID, runtimeEngineID uint, userAccessToken string, locator *resourcetree.ResourceLocator, join *service.TrinoSampleJoin) {
+	query, err := h.federated.SampleQuery(c.Request.Context(), tenantID, runtimeEngineID, locator, join)
 	if err != nil {
 		if errors.Is(err, service.ErrSampleQueryResourceInvalid) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": commoni18n.T(c, developi18n.MsgQueryTemplateResourceInvalid), "error_code": "query_template_resource_invalid"})
@@ -245,14 +295,7 @@ func (h *QueryHandler) getFederatedSampleQuery(c *gin.Context, tenantID, runtime
 		h.writeSQLExecutionError(c, err)
 		return
 	}
-	candidates, err := h.federated.CandidateQueries(c.Request.Context(), tenantID, runtimeEngineID, sources)
-	if err != nil {
-		h.writeSQLExecutionError(c, err)
-		return
-	}
-	// SourceForItem resolves exactly one selected data item.
-	candidate := candidates[0]
-	binding, err := h.federated.FreezeBinding(c.Request.Context(), tenantID, runtimeEngineID, candidate.Query)
+	binding, err := h.federated.FreezeBinding(c.Request.Context(), tenantID, runtimeEngineID, query)
 	if err != nil {
 		h.writeSQLExecutionError(c, err)
 		return
@@ -269,19 +312,19 @@ func (h *QueryHandler) getFederatedSampleQuery(c *gin.Context, tenantID, runtime
 	}
 	result, err := h.federated.ExecuteQuery(
 		c.Request.Context(), tenantID, binding, executionID,
-		authorization.AuthorizationID, candidate.Query, 30, 1, userAccessToken,
+		authorization.AuthorizationID, query, 30, 1, userAccessToken,
 	)
 	if err != nil {
 		h.writeSQLExecutionError(c, err)
 		return
 	}
-	if result == nil || result.RowCount == 0 {
+	if result == nil || (join == nil && result.RowCount == 0) {
 		c.JSON(http.StatusUnprocessableEntity, gin.H{
 			"error": commoni18n.T(c, developi18n.MsgSampleQueryResourceEmpty), "error_code": "sample_query_resource_empty",
 		})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"query": candidate.Query, "language": "sql"})
+	c.JSON(http.StatusOK, gin.H{"query": query, "language": "sql"})
 }
 
 // TestConnection 测试数据源连接
