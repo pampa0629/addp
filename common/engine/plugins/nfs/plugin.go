@@ -218,6 +218,46 @@ func (p *NFSPlugin) ListChildren(ctx context.Context, connInfo plugin.Connection
 	return plugin.ListFileCatalogChildren(ctx, p.fileCatalogCallbacks(), connInfo, parent.EngineID, parent, opts)
 }
 
+func (p *NFSPlugin) HasDirectoryMarker(ctx context.Context, info plugin.ConnectionInfo, marker plugin.EngineCatalogPath) (bool, error) {
+	if err := plugin.ValidateDirectoryMarker(marker, false); err != nil {
+		return false, err
+	}
+	if err := allowPublicNFSPath(info, marker.StringPath()); err != nil {
+		return false, err
+	}
+	server, exportPath, err := p.parseConnInfo(info)
+	if err != nil {
+		return false, err
+	}
+	entry, err := getOrCreateMount(server, exportPath)
+	if err != nil {
+		return false, err
+	}
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
+	return hasNFSDirectoryMarker(ctx, entry.reader, marker)
+}
+
+func hasNFSDirectoryMarker(ctx context.Context, reader nfsReadProtocol, marker plugin.EngineCatalogPath) (bool, error) {
+	parent := marker
+	parent.Segments = parent.Segments[:len(parent.Segments)-1]
+	_, handle, err := resolveNFSRead(ctx, reader, parent.StringPath(), gonfs.NF3Dir)
+	if err != nil {
+		return false, err
+	}
+	attr, _, err := reader.LookupAt(handle, marker.Segments[len(marker.Segments)-1].Name)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if attr == nil || (attr.Type != gonfs.NF3Dir && attr.Type != gonfs.NF3Reg) {
+		return false, fmt.Errorf("unsupported NFS marker type")
+	}
+	return attr.Type == gonfs.NF3Dir, nil
+}
+
 func (p *NFSPlugin) ResolvePath(ctx context.Context, connInfo plugin.ConnectionInfo, path plugin.EngineCatalogPath) (*plugin.EngineCatalogEntry, error) {
 	if err := allowPublicNFSPath(connInfo, path.StringPath()); err != nil {
 		return nil, err

@@ -80,6 +80,9 @@ attributes 分区统一采用以下概念：
 
 `schema` 不作为通用分区名。表格型数据的字段、主键、行数应进入 `type_info.table`；索引摘要进入 `capabilities.indexing`。
 
+Iceberg 深扫的 `type_info.table.fields[].iceberg` 记录保护所需的原生复合身份。
+`table_uuid` 必须等于本表的 UUID，`field_id` 取自同次 Catalog 响应中当前 schema 的顶层字段 ID，须为正数且表内唯一。不得从显示顺序、名称或其他版本推算身份。
+
 ## 唯一事实源
 
 | 信息 | 唯一事实源 / 规范存储点 | 说明 |

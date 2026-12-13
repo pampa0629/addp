@@ -68,6 +68,10 @@ func (p *RustFSPlugin) EngineCatalogModel() plugin.EngineCatalogModelSpec {
 	return (objectstore.Protocol{DefaultSSL: false}).EngineCatalogModel()
 }
 
+func (p *RustFSPlugin) HasDirectoryMarker(ctx context.Context, info plugin.ConnectionInfo, marker plugin.EngineCatalogPath) (bool, error) {
+	return (objectstore.Protocol{DefaultSSL: false}).HasDirectoryMarker(ctx, info, marker)
+}
+
 func (p *RustFSPlugin) ListChildren(ctx context.Context, connInfo plugin.ConnectionInfo, parent plugin.EngineCatalogPath, opts plugin.ListOptions) ([]plugin.EngineCatalogEntry, error) {
 	return (objectstore.Protocol{DefaultSSL: false}).ListChildren(ctx, connInfo, parent, opts)
 }
