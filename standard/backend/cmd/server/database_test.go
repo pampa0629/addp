@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/addp/standard/cmd/app"
 	"net/url"
 	"os"
 	"os/exec"
@@ -110,7 +111,7 @@ func TestDatabaseStartupAgainstPostgres(t *testing.T) {
 			t.Setenv("ADDP_INFRA_DATABASE_PROVIDER", tc.provider)
 			t.Setenv("TZ", tc.zone)
 			requireStartupExit(t, "service token source requires System URL, client ID and a 32-byte client secret")
-			db, err := openDatabase()
+			db, err := app.OpenDatabase()
 			if err != nil {
 				t.Fatal(err)
 			}

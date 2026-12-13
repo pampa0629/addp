@@ -22,7 +22,7 @@ class NativeCleanupRunnerTest(unittest.TestCase):
         import re
         declared = {'engine.deleting': [], 'tenant.deleted': []}
         constants = {'CleanupCauseEngineDeleting': 'engine.deleting', 'CleanupCauseTenantDeleted': 'tenant.deleted'}
-        for path in sorted(S.ROOT.glob('*/backend/cmd/server/main.go')):
+        for path in sorted([*S.ROOT.glob('*/backend/cmd/server/main.go'), *S.ROOT.glob('*/backend/cmd/app/main.go')]):
             owner, text = path.relative_to(S.ROOT).parts[0], path.read_text()
             blocks = re.findall(r'"cleanup_executor":\s*map\[string\]interface\{\}\{([^}]+?"causes":\s*\[\]string\{[^}]+\})', text)
             if not blocks:

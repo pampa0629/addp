@@ -44,11 +44,14 @@ type Config struct {
 	AdmissionRedisPassword string
 }
 
-func Load() *Config {
+func Load() (*Config, error) {
 	env := getEnv("ENV", "development")
 
 	// 加载加密密钥
-	encryptionKey := loadEncryptionKey()
+	encryptionKey, err := loadEncryptionKey()
+	if err != nil {
+		return nil, err
+	}
 
 	return &Config{
 		Env:        env,
@@ -81,7 +84,7 @@ func Load() *Config {
 		RedisHost:              getEnv("REDIS_HOST", "localhost"),
 		RedisPort:              getEnv("REDIS_PORT", "16379"),
 		AdmissionRedisPassword: os.Getenv("DEVELOP_ADMISSION_REDIS_PASSWORD"),
-	}
+	}, nil
 }
 
 func getEnv(key, defaultValue string) string {
@@ -114,25 +117,25 @@ func getEnvAsInt(key string, defaultValue int) int {
 }
 
 // loadEncryptionKey 加载加密密钥 (32字节 AES-256)
-func loadEncryptionKey() []byte {
+func loadEncryptionKey() ([]byte, error) {
 	keyStr := os.Getenv("ENCRYPTION_KEY")
 	if keyStr == "" {
 		// 开发环境使用默认密钥
 		log.Println("WARNING: ENCRYPTION_KEY not set, using default key (INSECURE for production!)")
-		return []byte("addp-dev-encryption-key-2025!!!!")
+		return []byte("addp-dev-encryption-key-2025!!!!"), nil
 	}
 
 	// 从 Base64 解码密钥
 	key, err := base64.StdEncoding.DecodeString(keyStr)
 	if err != nil {
-		log.Fatalf("Failed to decode ENCRYPTION_KEY: %v", err)
+		return nil, fmt.Errorf("Failed to decode ENCRYPTION_KEY: %w", err)
 	}
 
 	if len(key) != 32 {
-		log.Fatalf("ENCRYPTION_KEY must be 32 bytes (256 bits), got %d bytes", len(key))
+		return nil, fmt.Errorf("ENCRYPTION_KEY must be 32 bytes (256 bits), got %d bytes", len(key))
 	}
 
-	return key
+	return key, nil
 }
 
 func (c *Config) PlatformDatabase() database.Config {

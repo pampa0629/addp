@@ -23,7 +23,9 @@ func SetupRouter(cfg *config.Config, db *gorm.DB, engineService *service.EngineS
 	router.Use(i18nmiddleware.I18nMiddleware())
 
 	// Swagger 文档
-	router.GET("/swagger/*any", ginSwagger.WrapHandler(swaggerFiles.Handler))
+	// gin-swagger writes Prefix on first use. Each router owns its handler.
+	swaggerHandler := *swaggerFiles.Handler
+	router.GET("/swagger/*any", ginSwagger.WrapHandler(&swaggerHandler, ginSwagger.InstanceName("meta")))
 
 	// 注意：CORS 由 Gateway 统一处理，此处无需设置 CORS 中间件
 
