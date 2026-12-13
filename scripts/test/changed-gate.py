@@ -468,6 +468,11 @@ def select_runtime_jobs(repository: Path, environment: dict[str, str]) -> None:
     files = changed_files_between(repository, base, environment["ADDP_CI_HEAD"]) if base else []
     platform = ".github/workflows/platform-ci.yml"
     unchanged = unchanged_platform_consumers(repository, base, environment["ADDP_CI_HEAD"], files)
+    if "scripts/test/changed-gate.py" in files:
+        selector = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
+        if selector["scoped_selector_unchanged"](repository, base, environment["ADDP_CI_HEAD"],
+                                                "scripts/test/changed-gate.py", consumer="runtime"):
+            files.remove("scripts/test/changed-gate.py")
     shared = ("Makefile", platform, ".github/actions/ci-gate-summary/*",
               "scripts/test/changed-gate.py", "scripts/test/module-gate.py")
     python_setup = (".github/actions/prepare-python-gate/*", "scripts/ci/check-python-ci-registration.py")
@@ -558,7 +563,9 @@ def select_go_workspace(repository: Path, environment: dict[str, str]) -> None:
     }
     with Path(environment["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
         for key, (target, inputs) in choices.items():
-            matches = [path for path in files if path.startswith((*controls, *inputs))]
+            # The monolith Dockerfile packages an already compiled binary.
+            matches = [path for path in files if path != "monolith/Dockerfile.prebuilt"
+                       and path.startswith((*controls, *inputs))]
             # Only the Go manifest tests also read the production owner job.
             if "go-tests" in unchanged and (key == "cdc" or "production-owner-registration" in unchanged):
                 matches.remove(".github/workflows/platform-ci.yml")
@@ -624,6 +631,20 @@ def frontend_platform_only(files: list[str]) -> bool:
     return bool(files)
 
 
+def selector_checks_only(repository: Path, base: str, head: str, files: list[str]) -> bool:
+    selector = "scripts/ci/select-module-gate.py"
+    controls = {selector, "scripts/ci/select-module-gate_test.py"}
+    changed = set(files) - {"docs/spec/testing/CI与交付规范.md"}
+    if not changed or not changed <= controls:
+        return False
+    if selector not in changed:
+        return True
+    # The frontend registration tests run on the preflight runner only
+    # when the actual matrix selection logic is unchanged.
+    module = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
+    return module["scoped_selector_unchanged"](repository, base, head, selector, consumer="frontend")
+
+
 def select_platform_scope(repository: Path, environment: dict[str, str]) -> None:
     head = environment["ADDP_CI_HEAD"]
     base = ci_change_base(repository, environment)
@@ -649,6 +670,8 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
             ):
                 # Keep scope=full for Go workspace and the independent product selectors.
                 platform_checks = "preflight"
+            elif selector_checks_only(repository, base, head, files):
+                platform_checks = "selector"
             elif frontend_platform_only(files):
                 platform_checks = "frontend"
     else:

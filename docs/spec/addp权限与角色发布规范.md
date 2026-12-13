@@ -140,7 +140,7 @@ Quality 的租户机器角色通过 `system.engine_descriptor.read` 读取本租
 
 数据授权办理员（`tenant.source_data_authorizer`）只允许 Tenant Scope 的 User，统一组合直接 Grant 创建与业务批准后办理，以及 Grant 历史读取／撤销、Catalog 条目读取和页面所需的引擎、账号／部门／项目组候选读取。直接办理使用 `system.engine_access_grant.create`；业务办理使用 `system.engine_access_fulfillment.create`，由 Catalog 验证有效业务批准，再由 System 受理和签发。两项 Permission 保持独立校验，由同一内置角色组合；精确集合以 `system/authorization/builtin_roles.yaml` 为准。
 
-每项正式办理仍须具有当前租户授权管理员资格或目标引擎的有效管理委派。该角色不提供委派管理、业务共享确认、机器 execute、Explicit Deny 或数据内容读取／导出／写入，不自动创建委派或 Grant。角色扩展沿现有 IAM 发布机制推进已分配主体授权版本并撤销旧会话；不新增 Role Assignment，不扩张其他角色，不重写租户自定义角色及其历史。既有自定义角色仍按显式 Permission 集合判权，但产品完整办理职责只使用这个内置模板。具备角色分配权限的账号可以给自己分配该高风险角色，但须完成现有 MFA 增强认证；自我分配不豁免审计、会话失效或管理范围核验。小团队可由同一管理员兼任委派管理和授权办理，另一个账号仅作为数据接收方，无需增加专职账号。
+每项正式办理仍须具有当前租户授权管理员资格或目标引擎的有效管理委派。该角色不提供委派管理、业务共享确认、机器 execute、Explicit Deny 或数据内容读取／导出／写入，不自动创建委派或 Grant。角色扩展沿现有 IAM 发布机制推进已分配主体授权版本并撤销旧会话；不新增 Role Assignment，不扩张其他角色，不重写租户自定义角色及其历史。既有自定义角色仍按显式 Permission 集合判权，但产品完整办理职责只使用这个内置模板。具备角色分配权限的账号给自己分配该高风险角色须完成 MFA 增强认证，只有符合[登录认证规范](addp登录认证的统一要求.md)的 `simple` 租户管理员密码会话例外。自我分配仍须审计、使旧会话失效并核验管理范围。小团队可由同一管理员兼任委派管理和授权办理，另一个账号仅作为数据接收方，无需增加专职账号。
 
 普通 User 的本地密码和 MFA Credential 重置分别使用 `iam.local_account.reset` 与 `iam.mfa_credential.reset`，只授予 Platform Security Administrator。两者都不得作用于任何有效 Platform Role 持有人；平台三员通过独立的双人批准凭据恢复流程重新登记，不能形成合格治理组合时使用离线凭据恢复；不能扩大普通用户重置 Permission 绕过三员治理。
 

@@ -457,6 +457,54 @@ func TestTenantAdministrationClosureAgainstPostgres(t *testing.T) {
 		t.Fatal("tenant creation succeeded while audit write failed")
 	}
 	assertTenantCodeCount(t, db, "audit-rollback", 0)
+
+	t.Run("simple mode only permits current tenant administrators with first-party password sessions", func(t *testing.T) {
+		t.Setenv("ADDP_PLATFORM_ADMIN_MODE", "simple")
+		input := CreateTenantRoleAssignmentsInput{
+			TenantID: tenant.ID, MembershipID: membership.Membership.ID, ActorPrincipalID: infrastructureAdministrator.ID,
+			RoleIDs:            []int64{findTenantRoleByKey(t, roles, "tenant.source_data_authorizer").ID},
+			FirstPartyPassword: true, AssuranceLevel: AssuranceLevelAAL1, Reason: "demo", Audit: tenantAudit,
+		}
+		input.Audit.PrincipalID = &input.ActorPrincipalID
+		deny := func(service *TenantRoleService, label string, in CreateTenantRoleAssignmentsInput) {
+			t.Helper()
+			if _, err := service.CreateAssignments(ctx, in); !errors.Is(err, ErrStepUpRequired) {
+				t.Fatalf("%s: expected step-up, got %v", label, err)
+			}
+		}
+		deny(roleService, "uninitialized", input)
+		state := IAMBootstrapState{Singleton: true, Status: IAMBootstrapStatusCompleted,
+			AdministratorMode: PlatformAdministratorModeStandard, PreparedAt: currentTime,
+			ExpiresAt: currentTime.Add(time.Hour), CompletedAt: &currentTime}
+		standard := db.Begin()
+
+		if err := standard.Create(&state).Error; err != nil {
+			t.Fatal(err)
+		}
+		deny(NewTenantRoleService(NewRepository(standard), now), "persisted standard", input)
+		if err := standard.Rollback().Error; err != nil {
+			t.Fatal(err)
+		}
+		state.AdministratorMode = PlatformAdministratorModeSimple
+		if err := db.Create(&state).Error; err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("ADDP_PLATFORM_ADMIN_MODE", "standard")
+		deny(roleService, "configured standard", input)
+		t.Setenv("ADDP_PLATFORM_ADMIN_MODE", "simple")
+		other := input
+		other.FirstPartyPassword = false
+		deny(roleService, "other credentials", other)
+		other = input
+		other.ActorPrincipalID, other.MembershipID = initialAdministrator.ID, initialMembership.ID
+		deny(roleService, "revoked administrator", other)
+		if ok, err := repository.simpleTenantAdministrator(ctx, legacyTenant.ID, input.ActorPrincipalID, currentTime); err != nil || ok {
+			t.Fatalf("administrator in another tenant: allowed=%v err=%v", ok, err)
+		}
+		if got, err := roleService.CreateAssignments(ctx, input); err != nil || len(got) != 1 || got[0].RoleKey != "tenant.source_data_authorizer" {
+			t.Fatalf("simple administrator self-assignment: %v, %v", got, err)
+		}
+	})
 }
 
 func createTenantAdministrationUser(
