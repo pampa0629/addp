@@ -76,12 +76,13 @@ type CreateTenantRoleAssignmentsInput struct {
 	MembershipID int64
 	RoleIDs      []int64
 
-	ValidUntil       *time.Time
-	Reason           string
-	ActorPrincipalID int64
-	AssuranceLevel   AssuranceLevel
-	StepUpExpiresAt  *time.Time
-	Audit            AuditMetadata
+	ValidUntil         *time.Time
+	Reason             string
+	ActorPrincipalID   int64
+	AssuranceLevel     AssuranceLevel
+	StepUpExpiresAt    *time.Time
+	FirstPartyPassword bool
+	Audit              AuditMetadata
 }
 
 type RevokeTenantRoleAssignmentInput struct {
@@ -321,9 +322,19 @@ func (s *TenantRoleService) CreateAssignments(ctx context.Context, input CreateT
 			}
 			selectedRoles = append(selectedRoles, role)
 		}
+		simpleSelfGrant := false
 		if requiresStepUp && ((input.AssuranceLevel != AssuranceLevelAAL2 && input.AssuranceLevel != AssuranceLevelAAL3) ||
 			input.StepUpExpiresAt == nil || !input.StepUpExpiresAt.After(now)) {
-			return ErrStepUpRequired
+			if !input.FirstPartyPassword || input.AssuranceLevel != AssuranceLevelAAL1 {
+				return ErrStepUpRequired
+			}
+			simpleSelfGrant, err = tx.simpleTenantAdministrator(ctx, input.TenantID, input.ActorPrincipalID, now)
+			if err != nil {
+				return err
+			}
+			if !simpleSelfGrant {
+				return ErrStepUpRequired
+			}
 		}
 		tenantID := input.TenantID
 		for _, role := range selectedRoles {
@@ -338,7 +349,7 @@ func (s *TenantRoleService) CreateAssignments(ctx context.Context, input CreateT
 			if err := NewAuditWriter(tx).Write(ctx, AuditEvent{
 				Metadata: input.Audit, EventName: "iam.tenant_role_assignment.created", Result: AuditResultSucceeded,
 				RiskLevel: AuditRiskMedium, ModuleName: "system", EntityType: "role_assignment", EntityID: strconv.FormatInt(assignment.ID, 10),
-				Details: map[string]any{"tenant_id": input.TenantID, "membership_id": membership.ID, "principal_id": membership.PrincipalID, "role_key": role.RoleKey, "scope_type": "tenant", "reason": grantReason, "authorization_version_changed": true},
+				Details: map[string]any{"tenant_id": input.TenantID, "membership_id": membership.ID, "principal_id": membership.PrincipalID, "role_key": role.RoleKey, "scope_type": "tenant", "reason": grantReason, "simple_self_grant": simpleSelfGrant, "authorization_version_changed": true},
 			}); err != nil {
 				return err
 			}

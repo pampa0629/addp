@@ -116,7 +116,8 @@ func TestCDCSourceConnectReceiver(t *testing.T) {
 				if mode == "renew" {
 					deadline = renewedAt.Add(10 * time.Second)
 				}
-				assertion, err := signer.sign(binding, scanner.Text(), renewedAt, deadline)
+				checkedAt, signedDeadline = renewedAt, deadline
+				assertion, err := signer.sign(binding, scanner.Text(), checkedAt, signedDeadline)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -138,9 +139,21 @@ func TestCDCSourceConnectReceiver(t *testing.T) {
 				}
 			}
 			_ = in.Close()
-			if !scanner.Scan() || scanner.Text() != "passed" || time.Now().After(deadline) {
-				t.Fatal("socket expiry and restart checks missed the deadline")
+			t.Logf("checked=%s signed_deadline=%s effective_deadline=%s", checkedAt, signedDeadline, deadline)
+			if !scanner.Scan() {
+				if err := scanner.Err(); err != nil {
+					t.Fatalf("read JVM completion receipt: %v", err)
+				}
+				t.Fatal("JVM exited without a completion receipt")
 			}
+			received := time.Now().UTC()
+			if scanner.Text() != "passed" {
+				t.Fatal("unexpected JVM completion receipt")
+			}
+			if received.After(deadline) {
+				t.Fatalf("JVM completion receipt at %s missed effective deadline by %s", received, received.Sub(deadline))
+			}
+			t.Logf("JVM completion receipt at %s, %s before effective deadline", received, deadline.Sub(received))
 			if err := process.Wait(); err != nil {
 				t.Fatal(err)
 			}
