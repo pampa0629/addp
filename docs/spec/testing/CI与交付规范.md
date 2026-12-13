@@ -102,7 +102,7 @@ PR 自动触发并选中前端登记时，登记按 PR 分组，前端矩阵按 
 
 `main` 单次合并推送时，在路径选中后、展开矩阵前，仅 Asset、Catalog、Graph、Meta、Service 的无浏览器前端测试与构建可沿用同仓 PR 的成功结果。核对最新一轮实际 Runner、准备与测试步骤、锁定安装、Node 主版本、Make 目标和成功摘要，并验证实际检出提交与主线合并提交的双亲及源码树一致，覆盖工作流、构建入口和依赖锁文件。摘要逐项列出来源作业。前端与 Release 实库共用的 PR 作业日志下载只跟随 HTTPS 跳转，跨主机不转发令牌。下载失败只报告作业编号、阶段、状态码或错误类别，不输出令牌、签名地址和响应内容。缺证据的模块照常执行，浏览器、PR、定时和手工验证沿用原规则。
 
-Platform 工作流差异按消费者读取的上游输出、前端登记、矩阵作业及工作流公共设置比较。独立选择步骤的变化只影响消费其输出的作业。与 Go 共用步骤的 Connect 开关单独比较，保留 Connect 实库验证和读取工作流全文的 SuperMap 协议检查。共享准备、未知依赖和无法识别的命令按原范围验证。仅变更其他作业，或仅修改共享选择器中的独立 Runtime 入口时，前端继续按同一差异中的实际输入选路。Python 登记及通用选路测试由平台预检验证。前端选路、公共编排、前端准备或消费者输入变化仍扩大到适用矩阵。PR、主线推送及有基线的定时沿同一规则。
+Platform 工作流差异按消费者读取的上游输出、前端登记、矩阵作业及工作流公共设置比较。独立选择步骤的变化只影响消费其输出的作业。与 Go 共用步骤的 Connect 开关单独比较，保留 Connect 实库验证和读取工作流全文的 SuperMap 协议检查。共享准备、未知依赖和无法识别的命令按原范围验证。仅变更其他作业，或仅维护独立的 Runtime、Go 工作区、实库选择分支或结果复用逻辑时，前端继续按同一差异中的实际输入选路。Python 登记及通用选路测试由平台预检验证。前端登记仍执行实际选路和矩阵生成，复用取证和登记测试本身不展开业务矩阵。前端选路、公共编排、前端准备或消费者输入变化仍扩大到适用矩阵。PR、主线推送及有基线的定时沿同一规则。
 
 共享资源树 `ResourceTreePicker.vue` 按组件、`ResourceTreeSelect` 与 `ExecutionParameterForm` 的直接和包装调用选择前端。基线和候选合树的消费者都参与，Console 保留真实 iframe 页面用例。发现其他共享层引用时使用共享前端范围。共享组件契约继续由 Platform 的 `make test-common-frontend` 验证；同一差异中的其他共享组件照常参与选路。组件说明单独修改时走文档检查。
 
@@ -170,7 +170,7 @@ Workflow 管触发、选择、Runner／工具链／独占 Service、标准调用
 
 - T2：凡 `ADDP_T2_SERVICES` 声明（包括后续新增数据库），须同时根Make、`test-integration` 串行聚合、共享影响选择与带摘要Job；实际Service存在、版本tag及sha256固定，不按数据库种类分支登记。
 - Spark 暂存发布与原生联邦 T2 按各自的 `ADDP_T2_INPUT_FILES`、执行工作流和 Make 目标选择。联邦门禁保留隔离 Compose、原生探针、权限和结果契约。纯文档断言迁入独立 Make 前置目标时，沿该目标及原调用方选路。手工全量及无成功基线的定时入口保留全量覆盖。实际消费前端的 RustFS 和 System IAM 沿各自登记选中。DuckDB 扫描器在 Release/T2 选路时同时核对引擎范围与扫描器的实际输入，两者命中后才申请 Runner。
-- `main` 单次合并推送时，Release 选路作业一次查询同仓 PR 的最新运行，逐项复用独立实库验证。范围为 Spark 暂存发布与原生联邦、HDFS、Redis 键和核心缓存、TiDB、Neo4j、FalkorDB、Manager MongoDB、RustFS 和 Monitor Trace。要求相同 Ubuntu 环境、同轮成功作业及摘要、实际检出提交的源码树与有序双亲一致，并核实工作流的全部执行步骤成功。RustFS 包含 Notebook 存储，Trace 包含 Python 准备与隔离生命周期。只对已按路径选中的作业记录来源并免去重复执行。缺少证据、取消或失败时执行原门禁。PR、定时、手工、发布标签和必需状态不使用这份 PR 证据。
+- `main` 单次合并推送时，Release 选路作业一次查询同仓 PR 的最新运行，逐项复用独立实库验证。范围为 Spark 暂存发布与原生联邦、HDFS、Redis 键和核心缓存、TiDB、Neo4j、FalkorDB、Manager MongoDB、RustFS、Monitor Trace、openGauss、Doris 与 ClickHouse 定点数、OceanBase 和 Monitor Redis 数据源。要求相同 Ubuntu 环境、同轮成功作业及摘要、实际检出提交的源码树与有序双亲一致，并核实工作流的全部执行步骤成功。RustFS 包含 Notebook 存储，Trace 包含 Python 准备与隔离生命周期。只对已按路径选中的作业记录来源并免去重复执行。缺少证据、取消或失败时执行原门禁。PR、定时、手工、发布标签和必需状态不使用这份 PR 证据。
 - Common MySQL 与 RustFS 在分配 Runner 前按门禁登记、实际 Make 目标及自身和共享工作流配置选择。跨模块编译和夹具输入用门禁脚本内的 `ADDP_T2_EXECUTION_INPUT_FILES` 补充到该作业，不将它们重新归为整个 Common 模块的变更。MySQL 在同一次选路中生成 16 项测试的适用清单，非空才启动同一个作业，步骤按清单调用原 Make 入口。独占实例的 Compose 输入、System 和 Manager 编译输入、Model 指标和四个保护 Owner 分别归入实际消费步骤。MySQL 和 RustFS 只编译直接测试包的 `*_test.go`，不因依赖包的测试或 Common 独立命令触发。共享运行代码、模块依赖和门禁公共输入保留覆盖。RustFS 保留对象存储、持久化、导出、Notebook 和实际后端消费链。PR、主线推送和有基线的定时共用规则，首次无基线定时、手工全量和发布标签保留全量执行。
 - Monitor 指标矩阵在分配 Runner 前生成。节点恢复和目录发布在 Go 编译前转入各自的 Python、Compose 与真实容器验证，按 `ADDP_T2_CASE_INPUT_FILES` 选择。其余九个用例保留 Monitor 与已有门禁输入选择。Common 引擎和格式插件实现（`common/engine/plugins/`、`common/format/plugins/`）仅在门禁显式登记时触发指标用例，共享接口及其他输入仍按原规则选择。CDC 动态准入查询和 Gateway 指标控制面实际编译共享 Go 翻译。全量手工及首次无定时基线时选择全部 11 个用例。只有选择成功、明确未选中且矩阵已跳过时省去对应汇总 Runner，缺输出及选中矩阵异常仍阻断。
 - Monitor 的 Redis 专用采集 T2 只按自身 Go 编译输入、Redis 和 Valkey 夹具、采集生命周期及工作流编排选路。Monitor 数据库与 MinIO 观测分别按自身登记输入和模块共享依赖选择，MinIO 仍保留 Business 触发。仅其他观测门禁的脚本或夹具变化不触发这两项。发布标签、手工全量及首次无定时基线保留真实采集检查。
