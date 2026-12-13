@@ -166,6 +166,77 @@ Develop 向 NFS 输出 UDBX 时，仍在执行期向 Runtime 传入所选 NFS �
 
 ### 第四步: 本地 Docker Compose 模式
 
+#### 独占 Linux 单体站点
+
+用 `make package-monolith-site` 组装同架构离线包。制包端备齐核心、回切用微服务、前端和下表全部可选镜像。总包中 `images-core.tar` 包含核心及回切镜像和统一 Web 镜像，另有 `images-ai.tar`、`images-raster.tar`、`images-cdc.tar`。安装端保留公共文件、原始 `SHA256SUMS` 和所选镜像包即可。安装器仅校验并导入所需组。整包传输时仍包含全部组。
+
+| 安装方式 | 包含内容 | 单体正常运行时的常驻容器数 |
+| --- | --- | --- |
+| 基础 `basic` | Go 单体、Nginx、Security 服务与 Worker、Meta 和 Quality Worker、Transfer 两类 Worker，以及 PostgreSQL、Redis、Manager 搜索 Redis、MinIO、Meilisearch、FalkorDB | 14 |
+| 标准 `standard`（默认） | 基础加 `ai` 和 `raster` | 18 |
+| 自定义 `custom` | 基础加显式选择的一个或多个组件，不能重复 | 依选择增加 |
+
+- `ai` 增加 Inference、Copilot 和 Agent 三个后端，沿用平台的数据库准备和模块声明发布流程。没有选择时，站点屏蔽 Agent 和 Inference 静态入口。模型部署和场景绑定仍由部署方完成。
+- `raster` 增加栅格镶嵌服务。两种后端形态的 Manager 都通过站点内网使用该服务。
+- `cdc` 增加单节点 Redpanda 和 Kafka Connect。初次启用时执行一次 Redpanda 初始化。只提供站点内的消息和连接器基础设施，不自动接入外部源库或创建同步任务。
+
+在解包目录执行。先设定独占、无容器和数据卷的本地 Linux Docker 引擎的 `DOCKER_HOST=unix://...` 并取消 `DOCKER_CONTEXT`。安装方式与 `--platform-admin-mode standard|simple` 独立，租户管理员沿用原有授权。
+
+在 Linux 站点本机使用交互终端执行 `python3 monolith/deployment.py wizard`。按提示选择基础、标准或自定义安装、管理员模式和回环端口。自定义组件用空格分隔，例如 `raster cdc`。向导列出所选归档、Docker 引擎资源和站点计划，确认后才导入镜像并写入站点。确认前输入 `q` 或直接拒绝确认即可退出。端口占用、镜像缺失、校验不通过或引擎非空都会阻止安装。CPU 和内存只展示，不设固定门槛。
+
+服务就绪后可输入已准备好的管理员清单文件路径，依次进入原有 `iam-prepare` 和 `iam-apply` 终端流程。按[初始化指南](addp%20IAM三员初始化操作指南.md)处理一次性密钥、密码和验证码。留空则稍后单独初始化，此时平台服务已经启动，尚未创建管理员。管理员初始化中断后按指南恢复，不重复安装。
+
+脚本化部署沿用原命令，以下三条任选一条。
+
+```bash
+python3 monolith/deployment.py install --port 18543 --profile basic
+python3 monolith/deployment.py install --port 18543 --profile standard
+python3 monolith/deployment.py install --port 18543 --profile custom --components raster cdc
+```
+
+例如基础安装后需要 AI 和 CDC，补齐同一包的对应镜像归档，在维护窗口执行以下命令。增装完毕站点保持停止，按需启动单体或使用 `microservices` 在站点内回切。增装不重建站点和已有数据库角色，不支持移除组件。增装前备份站点状态和数据卷，失败时保留原站点清单，已写入的数据卷和数据库变更不会自动撤销。
+
+```bash
+python3 monolith/deployment.py stop
+python3 monolith/deployment.py add ai cdc
+python3 monolith/deployment.py monolith
+python3 monolith/deployment.py status
+```
+
+在站点目录执行 `python3 monolith/deployment.py diagnose` 查看基础诊断。加 `--json` 可将结构化结果输出到标准输出。诊断沿用站点引擎和网络归属检查，根据实际运行形态核对常驻容器、健康检查、镜像、重启和内存不足退出标记，并请求站点回环入口的 `/health/ready`。未配置容器探针的服务只能确认进程状态。停止、部分运行、两种形态冲突或入口未就绪时返回非零。诊断不启停容器，不采集日志正文、环境变量或凭据，不证明 IAM 已初始化或外部数据链路可用。
+
+独立组件随站点启停，切换后端形态时保持运行，不新增宿主端口。站点仅提供隔离内网和回环 HTTP 入口。启动后检查服务就绪、Gateway 业务接口和所选组件的实际功能。独立计算引擎、Business 和完整观测链路不随包安装。集中指标的证书和 HTTPS 接入要求见[指标中心与来源](../../scripts/infra/docs/指标中心与来源.md)。
+
+#### 按需安装独立运行时和 Business
+
+核心站点之外，`geopython`、`jupyter` 和 `business` 各使用自己的 Compose 项目、容器和卷，只接入已安装站点的内网，无新增宿主端口。它们不计入站点常驻容器，站点 `stop`、`monolith`、`microservices` 不接管其启停。停平台前先结束正在使用平台服务的任务。平台停止时依赖 System、Develop 或平台存储的功能可能不可用。
+
+制包机准备与站点同架构的镜像。沿用正式 Runtime 的 REGISTRY 和 IMAGE_TAG 及 Business Compose 的镜像引用，在仓库根目录按需执行以下命令，使用独占 Docker 引擎的本地 Unix socket。
+
+```bash
+python3 monolith/deployment.py package --extension geopython
+python3 monolith/deployment.py package --extension jupyter
+python3 monolith/deployment.py package --extension business
+```
+
+将所需的 `dist/extensions/<名称>` 整目录复制到已解包站点的 `extensions/<名称>`。保持站点路径不变，在站点目录操作。下列安装命令相互独立，安装会启动所选项目，后续用同一名称管理。Business 首次启动会先等待 MySQL 就绪，再启动 PostgreSQL 和 MinIO。建议在业务空闲时段完成初始化。
+
+```bash
+python3 monolith/deployment.py extension geopython install
+python3 monolith/deployment.py extension jupyter install
+python3 monolith/deployment.py extension business install
+python3 monolith/deployment.py extension jupyter status
+python3 monolith/deployment.py extension jupyter stop
+python3 monolith/deployment.py extension jupyter start
+```
+
+- GeoPython Workflow 通过 `geopython-workflow-engine:8099` 自注册到 System，服务健康与平台登记需要分别核对。
+- Jupyter 使用 `jupyter-engine:8097`。在 System 按 Jupyter 引擎登记，授权后从 Develop 打开交互 Notebook。要求站点专用 Docker Engine 28 及以上，仅无网络的 launcher 挂载该引擎的管理套接字。先关闭交互会话再停止。安装不会开放共享 Lab 或改变一次性脚本派发规则。
+- Business 基础环境包含 `business-postgres:5432`（PostGIS）、`business-mysql:3306` 和 `business-minio:9000`。用户名和独立随机初始化密码保存在仅部署用户可读的 `state/extensions/business/credentials.env`。由部署方按需准备最小权限业务账号，在 System 按实际租户登记连接并测试。MinIO 指定桶时需要检查桶是否存在。只读接入示例为对目标桶赋予 `s3:GetBucketLocation`、`s3:ListBucket`，对该桶的对象赋予 `s3:GetObject`。安装器不代建平台授权，不导入示例数据。单独备份业务卷和凭据，停止保留数据。
+- 运行状态用各项目的 `status` 查询，核心 `diagnose` 只诊断平台。保留安装目录和站点网络，安装中断先检查原项目状态和数据卷，不删除状态后重新生成凭据。
+
+#### 常规微服务部署
+
 本地和生产容器部署使用 `addp-infra`、`addp-platform`、`addp-runtimes` 三个 ADDP Compose project；业务数据引擎保留独立 `business` project。平台模块共用 `addp-platform` 生命周期，计算和 Notebook Runtime 由 `docker-compose.runtimes.yml` 独立启动，并与平台和 Infra 通过外部 `addp-network` 互访。SuperMap iServer 和 GeoServer 属于 `addp-runtimes` 的可选服务，分别显式启动和登记。本机通过各自回环端点接入 Service，平台启动不依赖这些容器。Docker Desktop 中看到的 project 分组不等于 System 模块或引擎注册表。
 
 启停前核对容器的 Compose project 与工作区归属；固定 `container_name` 不能由多个 project 同时占用。平台与 Runtime 的标准停止入口保留数据卷，不删除 `addp-infra` 或 `business` 的数据卷；Infra 卷删除边界见[部署与项目隔离](../../scripts/infra/docs/部署与项目隔离.md#数据持久化)。

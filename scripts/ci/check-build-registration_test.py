@@ -39,22 +39,356 @@ class MonolithSiteTest(unittest.TestCase):
             self.assertTrue((SCRIPT.parents[2] / name).is_file(), name)
             self.assertFalse(set(Path(name).parts) & {".env", ".dev-state", "state"})
 
+    def test_extension_inputs_and_projects_are_separate_from_core(self):
+        site = self.site
+        for name, names in site.EXTENSIONS.items():
+            self.assertTrue(set(names).isdisjoint(site.INDEPENDENT))
+            for item in site.extension_inputs(name):
+                self.assertTrue((SCRIPT.parents[2] / item).is_file(), item)
+                self.assertNotIn(item, site.INPUTS)
+        services = {key: {"ports": [1], "build": {}, "healthcheck": {"interval": "10s"},
+                          "volumes": [{"type": "volume", "source": key + "_data"}]}
+                    for key in site.EXTENSIONS["business"]}
+        images = {key: "id-" + key for key in services}
+        result = site.extension_stack("business", "test-business", "test-site", services, images)
+        self.assertEqual(result["networks"], {"site": {"external": True, "name": "test-site"}})
+        self.assertEqual(set(result["services"]), {"business-postgres", "business-minio", "business-mysql"})
+        self.assertEqual(set(result["volumes"]), {"postgres_data", "mysql_data", "minio_data"})
+        for key in images:
+            svc = result["services"]["business-" + key]
+            self.assertNotIn("ports", svc)
+            self.assertNotIn("build", svc)
+            self.assertEqual(svc["networks"], {"site": {}})
+            self.assertEqual(svc["image"], images[key])
+            self.assertEqual(svc["pull_policy"], "never")
+        self.assertEqual(result["services"]["business-mysql"]["healthcheck"]["start_period"], "3m0s")
+
+    def test_extension_launcher_keeps_private_socket_and_no_network(self):
+        site = self.site
+        socket = {"type": "bind", "source": "/var/run/docker.sock", "target": "/var/run/docker.sock", "read_only": True}
+        launcher = {"network_mode": "none", "volumes": [socket, {"type": "volume", "source": "control"}]}
+        api = {"volumes": [{"type": "volume", "source": "control", "read_only": True}]}
+        services = {"jupyter-engine": api, "jupyter-launcher": launcher}
+        images = {name: "same-image" for name in services}
+        cfg = site.extension_stack("jupyter", "test-jupyter", "test-site", services, images)
+        self.assertNotIn("networks", launcher)
+        self.assertEqual(launcher["network_mode"], "none")
+        self.assertTrue(api["volumes"][0]["read_only"])
+        self.assertEqual(cfg["volumes"], {"control": {}})
+        api["volumes"].append(socket)
+        with self.assertRaisesRegex(SystemExit, "Unexpected mount"):
+            site.extension_stack("jupyter", "test-jupyter", "test-site", services, images)
+
+    def test_extension_lifecycle_never_stops_the_platform_or_live_notebooks(self):
+        from argparse import Namespace
+        from unittest.mock import patch
+        site = self.site
+        with tempfile.TemporaryDirectory() as tmp, patch.object(site, "STATE", Path(tmp)), \
+                patch.object(site, "output", return_value="job"), patch.object(site, "run") as run:
+            for name in site.EXTENSIONS:
+                path = Path(tmp, "extensions", name, "stack.json")
+                path.parent.mkdir(parents=True)
+                path.write_text("{}")
+                args = Namespace(name=name, action="stop")
+                if name == "jupyter":
+                    with self.assertRaisesRegex(SystemExit, "active Notebook"):
+                        site.extension({"name": "test"}, args, {})
+                    run.assert_not_called()
+                else:
+                    site.extension({"name": "test"}, args, {})
+                    self.assertIn(str(path), run.call_args.args)
+                    self.assertNotIn(site.COMPOSE[-1], run.call_args.args)
+                    self.assertIn("stop", run.call_args.args)
+                    run.reset_mock()
+            site.extension({"name": "test"}, Namespace(name="business", action="start"), {})
+            self.assertEqual(run.call_args_list[0].args[-1], "business-mysql")
+            self.assertEqual(run.call_count, 2)
+
+    def test_extension_install_checks_complete_bundle_before_loading(self):
+        from contextlib import chdir
+        from unittest.mock import patch
+        site = self.site
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp), patch.object(site, "run") as run:
+            root = Path("extensions/geopython")
+            root.mkdir(parents=True)
+            (root / "SHA256SUMS").write_text("")
+            with self.assertRaisesRegex(SystemExit, "Invalid extension file"):
+                site.install_extension({}, "geopython", Path("state/stack.json"), {})
+            run.assert_not_called()
+            self.assertFalse(Path("state").exists())
+
+    def test_wizard_decline_and_invalid_selections_never_import(self):
+        from unittest.mock import patch
+        site = self.site
+        for inputs in (["q"], ["2", "1", "18543", ""], ["3", "ai ai", "q"]):
+            with patch("builtins.input", side_effect=inputs), patch("builtins.print"), \
+                    patch.object(site, "output", return_value="4 8589934592"), \
+                    patch.object(site, "load_images") as load, self.assertRaises(SystemExit) as error:
+                site.install(self.wizard_args(), {}, "engine")
+            self.assertEqual(error.exception.code, 0)
+            load.assert_not_called()
+
+    @staticmethod
+    def wizard_args():
+        import argparse
+        return argparse.Namespace(command="wizard", project="test-site", database="addp_test")
+
+    def test_wizard_plan_uses_existing_profiles_and_admin_modes(self):
+        from unittest.mock import patch
+        site = self.site
+        for inputs, groups, mode in [(["1", "2", "18543"], (), "simple"),
+                                     (["2", "1", "18543"], ("ai", "raster"), "standard"),
+                                     (["3", "bad", "cdc raster", "2", "1", "18543"], ("raster", "cdc"), "simple")]:
+            args = self.wizard_args()
+            with patch("builtins.input", side_effect=inputs), patch("builtins.print"):
+                self.assertEqual(site.wizard(args), groups)
+            self.assertEqual((args.port, args.platform_admin_mode), (18543, mode))
+
+    def test_diagnosis_distinguishes_stopped_mixed_and_unhealthy(self):
+        from unittest.mock import patch
+        site = self.site
+        aliases = ["gateway", "system-backend"]
+        services = {k: {"image": k} for k in ("monolith", "nginx", "postgres", *aliases, "redpanda-init")}
+        services["monolith"]["networks"] = {"isolated": {"aliases": aliases}}
+        services["nginx"]["ports"] = [{"published": "18543"}]
+        stack = {"name": "test", "services": services, "x-addp-components": []}
+        def service(name):
+            return {"name": name, "image": name, "status": "running", "health": "healthy", "restarts": 0,
+                    "oom": False, "exit": 0, "ports": {"80/tcp": [{"HostIp": "127.0.0.1", "HostPort": "18543"}]}}
+        with patch.object(site, "ready", return_value=True) as probe:
+            for names, mode, ok in [((), "stopped", False), (("monolith",), "monolith", True),
+                                    (aliases, "microservices", True), (("gateway",), "microservices", False),
+                                    (("gateway", "monolith"), "mixed", False)]:
+                rows = [service(k) for k in ["nginx", "postgres", *names]] if names else []
+                report = site.diagnosis(stack, rows)
+                self.assertEqual((report["mode"], report["ok"]), (mode, ok))
+                self.assertNotIn("redpanda-init", report["services"])
+            for change in ({"health": "unhealthy"}, {"status": "paused"}, {"image": "wrong"},
+                           {"oom": True}, {"ports": {}}):
+                rows = [service(k) for k in ("nginx", "postgres", "monolith")]
+                rows[0].update(change)
+                self.assertFalse(site.diagnosis(stack, rows)["ok"])
+            probe.return_value = False
+            self.assertFalse(site.diagnosis(stack, [service(k) for k in ("nginx", "postgres", "monolith")])["ok"])
+
+    def test_wizard_refuses_redirected_input_before_docker(self):
+        import sys
+        from unittest.mock import patch
+        with patch.object(sys, "argv", ["deployment.py", "wizard"]), \
+                patch.object(sys, "stdin") as stdin, patch.object(self.site, "output") as output:
+            stdin.isatty.return_value = False
+            with self.assertRaisesRegex(SystemExit, "交互式终端"):
+                self.site.main()
+            output.assert_not_called()
+
+    def test_ready_uses_only_local_gateway_and_requires_ready_json(self):
+        from unittest.mock import patch
+        site = self.site
+        for status, body, expected in [(200, b'{"status":"ready"}', True), (200, b'{"status":"starting"}', False),
+                                       (200, b"not json", False), (302, b"", False), (503, b"", False)]:
+            with patch.object(site.http.client, "HTTPConnection") as connection:
+                client = connection.return_value
+                response = client.getresponse.return_value
+                response.status, response.read.return_value = status, body
+                self.assertEqual(site.ready(18543), expected)
+                connection.assert_called_once_with("127.0.0.1", 18543, timeout=5)
+                client.request.assert_called_once_with("GET", "/health/ready")
+                client.close.assert_called_once()
+        with patch.object(site.http.client, "HTTPConnection") as connection:
+            connection.return_value.request.side_effect = TimeoutError()
+            self.assertFalse(site.ready(18543))
+
+    def test_diagnose_json_never_exports_container_or_site_secrets(self):
+        import io
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+        site = self.site
+        services = {"monolith": {"image": "m", "networks": {"isolated": {"aliases": ["gateway"]}},
+                                 "environment": {"PASSWORD": "sensitive"}},
+                    "nginx": {"image": "n", "ports": [{"published": "18543"}]}}
+        stack = {"name": "test", "services": services, "x-addp-components": []}
+        row = {"name": "monolith", "image": "m", "status": "exited", "health": "none", "oom": True,
+               "exit": 137, "restarts": 2, "log": "sensitive"}
+        with patch.object(site, "output", side_effect=["abc", json.dumps(row)]) as inspect, \
+                patch.object(site, "ready") as probe, patch.object(site, "run") as run, \
+                redirect_stdout(io.StringIO()) as report, self.assertRaises(SystemExit) as error:
+            site.diagnose(stack, True)
+        self.assertEqual(error.exception.code, 1)
+        self.assertIn(f"label={site.LABEL}=test", inspect.call_args_list[0].args)
+        self.assertNotIn("sensitive", report.getvalue())
+        self.assertTrue(json.loads(report.getvalue())["services"]["monolith"]["oom"])
+        probe.assert_not_called()
+        run.assert_not_called()
+
+    def test_component_selection_is_explicit(self):
+        site = self.site
+        self.assertEqual(site.select_components("basic", None), ())
+        self.assertEqual(site.select_components("standard", None), ("ai", "raster"))
+        self.assertEqual(site.select_components("custom", ["cdc", "ai"]), ("ai", "cdc"))
+        for profile, names in (("custom", None), ("custom", ["other"]), ("custom", ["ai", "ai"]),
+                               ("basic", ["cdc"]), ("standard", ["raster"])):
+            with self.subTest(profile=profile, names=names), self.assertRaises(SystemExit):
+                site.select_components(profile, names)
+
+    def test_optional_groups_have_isolated_mounts_and_no_unselected_services(self):
+        import sys
+        from unittest.mock import patch
+        site = self.site
+        aliases = ["gateway", "system-backend", "manager-backend"]
+        services = {name: {"image": name, "volumes": [], "command": [],
+                           "environment": {"POSTGRES_DB": "addp"}}
+                    for name in (*site.INFRA, *site.INDEPENDENT, *aliases, "monolith", "nginx",
+                                 *site.COMPONENTS["cdc"])}
+        services["monolith"]["networks"] = {"site": {"aliases": aliases}}
+        services["kafka-connect"]["extra_hosts"] = ["host.docker.internal:host-gateway"]
+        for name, file in [("redpanda-init", "init-redpanda.sh"), ("kafka-connect", "cdc-jolokia-access.xml")]:
+            services[name]["volumes"] = [{"type": "bind", "read_only": True,
+                                         "source": str(Path("scripts/infra", file).resolve()), "target": "/config"}]
+        with patch.object(sys, "path", [str(SCRIPT.parents[2]), *sys.path]):
+            for groups in ((), ("ai",), ("raster",), ("cdc",), ("ai", "raster", "cdc")):
+                stack = site.render(services, {}, "fresh", 28000, groups)
+                app = stack["services"]
+                for group, names in site.COMPONENTS.items():
+                    for name in names:
+                        self.assertEqual(name in app, group in groups, name)
+                        if name in app:
+                            self.assertNotIn("ports", app[name])
+                            self.assertEqual(set(app[name]["networks"]), {"isolated"})
+                self.assertEqual("tmpfs" in app["nginx"], "ai" not in groups)
+                if "cdc" in groups:
+                    self.assertIn("platform-broker", app["redpanda"]["networks"]["isolated"]["aliases"])
+                    self.assertNotIn("extra_hosts", app["kafka-connect"])
+                    for name in ("kafka-connect", "redpanda-init"):
+                        self.assertEqual(app[name]["volumes"], services[name]["volumes"])
+        self.assertIn("extra_hosts", services["kafka-connect"])
+
     def test_site_publishes_one_browser_origin_and_keeps_both_backends_internal(self):
         import sys
         from unittest.mock import patch
         site = self.site
-        aliases = ["gateway", "system-backend"]
+        aliases = ["gateway", "system-backend", "manager-backend"]
         names = (*site.INFRA, *site.INDEPENDENT, *aliases, "monolith", "nginx")
         services = {name: {"image": name, "volumes": [], "command": [],
                            "environment": {"POSTGRES_DB": "addp"}} for name in names}
         services["monolith"]["networks"] = {"site": {"aliases": aliases}}
         with patch.object(sys, "path", [str(SCRIPT.parents[2]), *sys.path]):
-            app = site.render(services, {}, "fresh", 28000)["services"]
+            app = site.render(services, {}, "fresh", 28000, site.PRESETS["standard"])["services"]
         self.assertEqual(app["nginx"]["ports"], [{"target": 80, "host_ip": "127.0.0.1", "published": "28000"}])
         for name in ("system-backend", "monolith", "gateway", "postgres"):
             self.assertNotIn("ports", app[name])
             self.assertNotIn("ingress", app[name]["networks"])
         self.assertIn("gateway", app["monolith"]["networks"]["isolated"]["aliases"])
+        for name in ("inference-backend", "agent-backend", "copilot-backend", "raster-mosaic-runtime"):
+            self.assertNotIn("ports", app[name])
+            self.assertEqual(set(app[name]["networks"]), {"isolated"})
+            self.assertEqual(app[name]["pull_policy"], "never")
+        for name in ("monolith", "manager-backend"):
+            self.assertEqual(app[name]["environment"]["RASTER_MOSAIC_RUNTIME_URL"],
+                             "http://raster-mosaic-runtime:8291")
+        self.assertNotIn("RASTER_MOSAIC_RUNTIME_URL", services["manager-backend"]["environment"])
+
+    def test_site_uses_manager_system_address_and_selected_raster_image(self):
+        from unittest.mock import patch
+        site = self.site
+        doc = {"services": {"manager-backend": {"environment": {"SYSTEM_URL": "http://site-system:8180"}}}}
+        with patch.object(site, "output", return_value=json.dumps(doc)):
+            services = site.templates(".env", {"REGISTRY": "local/test", "IMAGE_TAG": "arm64"}, ["compose"])
+        runtime = services["raster-mosaic-runtime"]
+        self.assertEqual(runtime["image"], "local/test/addp-raster-mosaic-runtime:arm64")
+        self.assertEqual(runtime["environment"], {"SYSTEM_URL": "http://site-system:8180"})
+        self.assertIn("http://127.0.0.1:8291/health", runtime["healthcheck"]["test"][-1])
+
+    def test_site_rejects_orphaned_frontends_and_embedded_module_dependencies(self):
+        site = self.site
+        services = {"monolith": {"networks": {"site": {"aliases": ["gateway", "system-backend"]}}},
+                    "system-frontend": {}, "agent-frontend": {}, "agent-backend": {}, "copilot-backend": {}}
+        self.assertIn("agent-backend", site.site_members(services))
+        for missing in ("reports-frontend", "helper-backend"):
+            with self.subTest(missing=missing), self.assertRaisesRegex(SystemExit, missing.split("-")[0]):
+                site.site_members({**services, missing: {}})
+
+    def test_offline_load_verifies_only_selected_archives_before_import(self):
+        from contextlib import chdir
+        from unittest.mock import patch
+        site = self.site
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            images = {"monolith": "base-id", **{k: "cdc-id" for k in site.COMPONENTS["cdc"]}}
+            Path("images.json").write_text(json.dumps(images))
+            paths = [Path("images.json")]
+            for group in ("core", *site.COMPONENTS):
+                paths.append(Path(f"images-{group}.tar"))
+                paths[-1].write_text(group)
+            Path("SHA256SUMS").write_text("".join(f"{site.digest(p)}  {p}\n" for p in paths))
+            Path("images-ai.tar").unlink()
+            with patch.object(site, "run") as run:
+                site.load_images(("core", "cdc"))
+                self.assertEqual([c.args[-1] for c in run.call_args_list[:-1]],
+                                 ["images-cdc.tar", "images-core.tar"])
+                self.assertEqual(run.call_args.args[-2:], ("base-id", "cdc-id"))
+                run.reset_mock()
+                with self.assertRaisesRegex(SystemExit, "Missing site file: images-ai.tar"):
+                    site.load_images(("core", "ai"))
+                run.assert_not_called()
+                Path("images-core.tar").write_text("corrupt")
+                with self.assertRaisesRegex(SystemExit, "Checksum mismatch"):
+                    site.load_images(("core", "cdc"))
+                run.assert_not_called()
+
+    def test_add_requires_same_package_stopped_site_and_new_selection(self):
+        from unittest.mock import patch
+        site = self.site
+        stack = {"x-addp-components": ["ai"], "x-addp-package": "original"}
+        with patch.object(site, "load_images") as load, patch.object(site, "digest") as checksum, \
+                patch.object(site, "output", return_value="running-container"):
+            with self.assertRaisesRegex(SystemExit, "already installed"):
+                site.add_components(stack, ["ai", "raster"], {})
+            with self.assertRaisesRegex(SystemExit, "original site package"):
+                site.add_components(stack, ["cdc"], {})
+            checksum.return_value = "original"
+            with self.assertRaisesRegex(SystemExit, "Stop the site"):
+                site.add_components(stack, ["raster"], {})
+            load.assert_not_called()
+
+    def test_failed_add_stops_subset_and_preserves_original_stack(self):
+        from contextlib import chdir
+        from unittest.mock import patch
+        site = self.site
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            site.STATE.mkdir()
+            services = {name: {} for name in site.INFRA}
+            services["minio"] = {"environment": {"MINIO_ROOT_USER": "local"}}
+            services["system-backend"] = {"environment": {"POSTGRES_DB": "addp_test",
+                                          "ADDP_DATABASE_RUNTIME_USER": "runtime",
+                                          "ADDP_DATABASE_RUNTIME_PASSWORD": "test-only"}}
+            services["monolith"] = {"environment": {"PUBLIC_API_URL": "http://localhost:18543"}}
+            services["nginx"] = {"ports": [{"published": "18543"}], "tmpfs": ["mask"]}
+            stack = {"name": "test", "x-addp-components": [], "x-addp-package": "original", "services": services}
+            site.STACK.write_text(json.dumps(stack))
+            optional = {name: {"volumes": []} for name in site.COMPONENTS["ai"]}
+            with patch.object(site, "digest", return_value="original"), patch.object(site, "output", return_value=""), \
+                    patch.object(site, "load_images"), patch.object(site, "templates"), \
+                    patch.object(site, "render", return_value={"services": optional}), patch.object(site, "run") as run, \
+                    patch.object(site, "prepare_database") as prepare, \
+                    patch.object(site, "publish_modules", side_effect=subprocess.CalledProcessError(1, "publish")):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    site.add_components(json.loads(site.STACK.read_text()), ["ai"], {})
+                self.assertFalse(prepare.call_args.kwargs["initial"])
+                self.assertEqual(set(prepare.call_args.args[1]), {*site.INFRA, "system-backend", *optional})
+                self.assertEqual(run.call_args.args[-3:], ("stop", "-t", "45"))
+                self.assertEqual(json.loads(site.STACK.read_text()), stack)
+                self.assertEqual(list(site.STATE.iterdir()), [site.STACK])
+
+    def test_cdc_init_is_one_shot_and_failure_stops_connect(self):
+        from unittest.mock import patch
+        site = self.site
+        with patch.object(site, "run", side_effect=[None, subprocess.CalledProcessError(1, "init")]) as run:
+            with self.assertRaises(subprocess.CalledProcessError):
+                site.initialize_cdc(["compose"])
+            self.assertEqual([call.args[-1] for call in run.call_args_list], ["redpanda", "redpanda-init"])
+        with patch.object(site, "run") as run:
+            site.initialize_cdc(["compose"])
+            self.assertIn("--rm", run.call_args_list[1].args)
+            self.assertEqual(run.call_args.args[-1], "kafka-connect")
 
     def test_iam_uses_installed_mode_and_never_runs_without_a_terminal(self):
         import sys
@@ -101,17 +435,37 @@ class MonolithSiteTest(unittest.TestCase):
         names = ["gateway", "system-backend", "manager-backend"]
         stack = {"services": {"monolith": {"networks": {"isolated": {"aliases": names}},
                                              "environment": {"PUBLIC_API_URL": "http://localhost"}}}}
+        stack["services"].update({name: {} for name in site.INDEPENDENT})
         for mode, expected in [
             ("monolith", [("stop", "gateway", "manager-backend"), ("stop", "system-backend"),
-                          ("up", *site.INFRA), ("up", "monolith"), ("up", *site.INDEPENDENT, "nginx")]),
+                          ("up", *site.INFRA), ("up", "monolith"), ("up", *site.INDEPENDENT), ("up", "nginx")]),
             ("microservices", [("stop", "monolith"), ("up", *site.INFRA), ("up", "system-backend"),
-                               ("up", "gateway", "manager-backend"), ("up", *site.INDEPENDENT, "nginx")]),
+                               ("up", "gateway", "manager-backend"), ("up", *site.INDEPENDENT), ("up", "nginx")]),
         ]:
             calls = []
             with patch.object(site, "run", lambda *args: calls.append(("stop", *args[len(site.COMPOSE)+3:]))), \
                     patch.object(site, "up", lambda *args: calls.append(("up", *args))):
                 site.switch(stack, mode)
             self.assertEqual(calls, expected)
+
+    def test_cdc_restart_does_not_repeat_init_or_enable_other_groups(self):
+        from unittest.mock import patch
+        site = self.site
+        stack = {"services": {"monolith": {"networks": {"isolated": {"aliases": ["gateway", "system-backend"]}},
+                                            "environment": {"PUBLIC_API_URL": "http://localhost"}}}}
+        stack["services"].update({name: {} for name in (*site.CORE, *site.COMPONENTS["cdc"])})
+        with patch.object(site, "run") as run:
+            site.switch(stack, "monolith")
+            starts = [c.args for c in run.call_args_list if "up" in c.args]
+            self.assertEqual(starts[0][-2:], ("redpanda", "kafka-connect"))
+            self.assertIn("--no-recreate", starts[-2])
+            self.assertEqual(starts[-1][-1], "nginx")
+            self.assertNotIn("--no-recreate", starts[-1])
+            site.switch(stack, "stop")
+            self.assertEqual(run.call_args.args[-2:], ("redpanda", "kafka-connect"))
+            for call in run.call_args_list:
+                for name in ("redpanda-init", *site.COMPONENTS["ai"], *site.COMPONENTS["raster"]):
+                    self.assertNotIn(name, call.args)
 
     def test_refuse_worker_alias_and_partial_stop(self):
         from unittest.mock import patch
