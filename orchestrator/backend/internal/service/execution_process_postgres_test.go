@@ -90,7 +90,7 @@ func TestIntegrationPostgresSupervisorProcess(t *testing.T) {
 			}
 		}
 	}()
-	supervisor.Run(ctx, nil)
+	supervisor.Run(ctx, cancel, nil)
 	cancel()
 	<-watchDone
 	stored, err := s.GetExecutionByExecutionID(t.Context(), id, processFixtureTenant)

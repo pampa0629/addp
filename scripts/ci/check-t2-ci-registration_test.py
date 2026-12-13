@@ -896,6 +896,8 @@ class SparkT2FrontendSelectionRegistrationTest(unittest.TestCase):
             ("system_backend", "--module system", "system-audit-archive"),
             ("system_cleanup", "--module system --t2-gate system-cleanup", "system-cleanup-postgres"),
             ("rustfs_inputs", "--module common --t2-gate common-rustfs --t2-execution-inputs", "common-rustfs"),
+            ("monitor", "--module monitor --t2-gate monitor-postgres", "monitor-postgres"),
+            ("monitor_minio", "--module monitor --t2-gate monitor-minio-observation", "monitor-minio-observation"),
             ("trace_inputs", "--module monitor --t2-gate monitor-traces", "monitor-traces"),
             ("redis_native_keys", "--module common --t2-gate common-redis --t2-execution-inputs", "common-redis"),
             ("redis_core_cache", "--module common --t2-gate common-redis-core --t2-execution-inputs", "common-redis-core"),

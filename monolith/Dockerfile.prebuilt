@@ -1,0 +1,13 @@
+# Both images are already used for the Linux Go release build.
+FROM golang:1.24 AS toolchain
+FROM localhost:5001/ubuntu:24.04
+ARG TARGETARCH
+WORKDIR /app
+COPY --from=toolchain /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+COPY --from=toolchain /usr/share/zoneinfo /usr/share/zoneinfo
+COPY manager/backend/plugins/*.json ./manager/backend/plugins/
+COPY --chmod=0555 dist/release-linux-${TARGETARCH}/monolith /app/monolith
+ENV PROJECT_ROOT=/app TZ=Asia/Shanghai
+USER 10001:10001
+EXPOSE 8000
+ENTRYPOINT ["/app/monolith"]

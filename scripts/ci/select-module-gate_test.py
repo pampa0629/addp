@@ -458,6 +458,74 @@ class SelectModuleGateTest(unittest.TestCase):
         self.commit("sample/backend/main.go")
         self.assertTrue(selected(self.commit("docs/plan/mixed.md") | {"ADDP_CI_RELEASE_SELECTION": "true"}))
 
+    def test_selector_self_filter_does_not_expand_business_inputs(self):
+        source = SCRIPT.read_text()
+        self.base = self.commit(MODULE.MODULE_SELECTOR, source)["ADDP_CI_HEAD"]
+        start = source.index("    if not release_selection and not t2_gate:")
+        end = source.index("    if frontend:", start)
+        changed = source[:start] + source[end:]
+        changed = changed.replace("    tree = ast.parse(source)\n", "    tree = ast.parse(source, mode='exec')\n", 1)
+        self.commit(MODULE.MODULE_SELECTOR, changed)
+        event = self.commit("scripts/ci/select-module-gate_test.py")
+        for kind in ("pull_request", "push", "schedule"):
+            env = event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base}
+            self.assertFalse(MODULE.select_module(self.repository, "other", env, frontend=True)[0])
+            self.assertFalse(MODULE.select_module(
+                self.repository, "sample", env | {"ADDP_CI_RELEASE_SELECTION": "true"})[0])
+        mixed = self.commit("other/frontend/src/App.vue")
+        self.assertTrue(MODULE.select_module(self.repository, "other", mixed, frontend=True)[0])
+        self.base = mixed["ADDP_CI_HEAD"]
+        unsafe = self.commit(MODULE.MODULE_SELECTOR, source.replace(
+            "files.remove(MODULE_SELECTOR)", "files.clear()"))
+        self.assertTrue(MODULE.select_module(self.repository, "other", unsafe, frontend=True)[0])
+
+    def test_orchestrator_lifecycle_changes_preserve_frontend_contract_checks(self):
+        server = "orchestrator/backend/cmd/server/main.go"
+        worker = "orchestrator/backend/internal/service/execution_supervisor.go"
+        repo = "orchestrator/backend/internal/repository/repository.go"
+        main = "package main\nfunc main() {\n\tstop()\n}\n"
+        supervisor = "package service\nfunc (s *ExecutionSupervisor) Run(ctx context.Context) {\n\twait()\n}\n"
+        query = "package repository\nfunc (r *OrchestrationRepository) GetByIDInternal(id uint) (*models.Orchestration, error) {\n}\n"
+        self.commit(server, main)
+        self.commit(worker, supervisor)
+        self.base = self.commit(repo, query)["ADDP_CI_HEAD"]
+        self.commit(server, main.replace("stop()", "stopRuntime()"))
+        self.commit(worker, supervisor.replace("ctx context.Context", "ctx context.Context, stop func()"))
+        event = self.commit(repo, query.replace("id uint", "ctx context.Context, id uint"))
+        for path in (server, worker, repo):
+            self.assertTrue(MODULE.private_backend_go(self.repository, self.base, event["ADDP_CI_HEAD"], path))
+        for code in ('router.GET("/new", list)', 'CheckPermission()', 'checkAccess()', 'api.RegisterRoutes()',
+                     'type DTO struct { ID int `json:"id"` }'):
+            with self.subTest(code=code):
+                event = self.commit(server, main.replace("stop()", code))
+                self.assertFalse(MODULE.private_backend_go(self.repository, self.base, event["ADDP_CI_HEAD"], server))
+
+    def test_monitor_database_and_minio_do_not_inherit_sibling_inputs(self):
+        self.commit("monitor/backend/go.mod", "module example.com/monitor\n")
+        gates = ("monitor-postgres", "monitor-minio-observation", "monitor-traces", "monitor-metrics")
+        for gate in gates:
+            path = f"scripts/test/{gate}-gate.sh"
+            self.base = self.commit(path, (SCRIPT.parents[2] / path).read_text())["ADDP_CI_HEAD"]
+
+        def selected(env):
+            return {gate for gate in gates if MODULE.select_module(
+                self.repository, "monitor", env | {"ADDP_CI_RELEASE_SELECTION": "true"}, t2_gate=gate,
+                isolated_plugin_inputs=gate == "monitor-metrics")[0]}
+
+        for path, expected in (
+            ("scripts/infra/trace-query.conf", {"monitor-traces"}),
+            ("scripts/test/metrics-deployment-config_test.py", {"monitor-metrics"}),
+            ("scripts/test/monitor-postgres-gate.sh", {"monitor-postgres"}),
+            ("scripts/test/minio-observation-probe.py", {"monitor-minio-observation"}),
+        ):
+            with self.subTest(path=path):
+                content = (SCRIPT.parents[2] / path).read_text() + "\n# fixture\n"
+                event = self.commit(path, content)
+                self.assertEqual(selected(event), expected)
+                self.base = event["ADDP_CI_HEAD"]
+        self.assertEqual(selected({"ADDP_CI_EVENT": "workflow_dispatch", "ADDP_CI_HEAD": self.base}), set(gates))
+        self.assertEqual(selected({"ADDP_CI_EVENT": "schedule", "ADDP_CI_HEAD": self.base}), set(gates))
+
     def test_selector_scope_preserves_shared_and_unknown_changes(self):
         source = SCRIPT.read_text()
         self.base = self.commit(MODULE.MODULE_SELECTOR, source)["ADDP_CI_HEAD"]
@@ -571,6 +639,26 @@ class SelectModuleGateTest(unittest.TestCase):
         self.commit(path, source.replace("run: make test-agent-postgres", "run: make test-agent-postgres EXTRA=1"))
         event = self.commit("ontology/backend/handler.go") | {"ADDP_CI_RELEASE_SELECTION": "true"}
         self.assertTrue(MODULE.select_module(self.repository, "ontology", event)[0])
+
+    def test_release_module_compares_its_own_selection_and_every_dependency(self):
+        path = MODULE.RELEASE_WORKFLOW
+        workflow = (SCRIPT.parents[2] / path).read_text()
+        self.base = self.commit(path, workflow)["ADDP_CI_HEAD"]
+        command = "--module monitor --t2-gate monitor-minio-observation"
+        switch = "needs.selection.outputs.monitor_minio == 'true'"
+        for old, new, expected in (
+            (command, "--module monitor", False),
+            (switch, "needs.selection.outputs.monitor == 'true'", False),
+            (switch, "needs.selection.outputs.agent == 'true'", True),
+            (switch, "needs.selection.outputs[inputs.gate] == 'true'", True),
+            ("--module agent", "--module agent --t2-gate agent-postgres", True),
+            (command, "--module monitor\n          echo unknown", True),
+        ):
+            with self.subTest(new=new):
+                self.assertIn(old, workflow)
+                event = self.commit(path, workflow.replace(old, new, 1))
+                event["ADDP_CI_RELEASE_SELECTION"] = "true"
+                self.assertEqual(expected, MODULE.select_module(self.repository, "agent", event)[0])
 
     def test_release_path_selectors_ignore_only_unrelated_workflow_jobs(self) -> None:
         path = MODULE.RELEASE_WORKFLOW

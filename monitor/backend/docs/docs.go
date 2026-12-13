@@ -3,7 +3,7 @@ package docs
 
 import "github.com/swaggo/swag"
 
-const docTemplate = `{
+const docTemplatemonitor = `{
     "schemes": {{ marshal .Schemes }},
     "swagger": "2.0",
     "info": {
@@ -13037,20 +13037,20 @@ const docTemplate = `{
     }
 }`
 
-// SwaggerInfo holds exported Swagger Info so clients can modify it
-var SwaggerInfo = &swag.Spec{
+// SwaggerInfomonitor holds exported Swagger Info so clients can modify it
+var SwaggerInfomonitor = &swag.Spec{
 	Version:          "1.0",
 	Host:             "localhost:8100",
 	BasePath:         "/api/v1/monitor",
 	Schemes:          []string{},
 	Title:            "ADDP Monitor API",
 	Description:      "",
-	InfoInstanceName: "swagger",
-	SwaggerTemplate:  docTemplate,
+	InfoInstanceName: "monitor",
+	SwaggerTemplate:  docTemplatemonitor,
 	LeftDelim:        "{{",
 	RightDelim:       "}}",
 }
 
 func init() {
-	swag.Register(SwaggerInfo.InstanceName(), SwaggerInfo)
+	swag.Register(SwaggerInfomonitor.InstanceName(), SwaggerInfomonitor)
 }
