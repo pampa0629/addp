@@ -690,7 +690,7 @@ class SelectModuleGateTest(unittest.TestCase):
         self.base = self.commit("docs/plan/prior.md")["ADDP_CI_HEAD"]
         self.commit("docs/guide/addp部署和开发步骤.md", "site installation guide")
         self.commit("scripts/ci/check-build-registration_test.py")
-        check(self.commit("monolith/deployment.py"), "full", "backend-only")
+        check(self.commit("monolith/deployment.py"), "build-registration", "backend-only")
         check(self.commit("other/frontend/src/App.vue"), "full", "standard")
 
     def test_reuse_and_workspace_maintenance_preserves_real_frontend_inputs(self):

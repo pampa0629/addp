@@ -61,9 +61,10 @@ REGISTRATION_ONLY_FILES = {
 NARRATIVE_DOCUMENTATION = ("docs/plan/", "docs/spec/testing/scenarios/", "docs/spec/testing/evidence/")
 COMMON_GUIDES = frozenset({"common/CLAUDE.md", "common/README.md"})
 MODULE_README_GATES = {"business/README.md": "test-business-readme"}
+DEPLOYMENT_GUIDE = "docs/guide/addp部署和开发步骤.md"
 DOCUMENTATION_GATES = {
     **MODULE_README_GATES,
-    "docs/guide/addp部署和开发步骤.md": "test-dev-environment",
+    DEPLOYMENT_GUIDE: "test-dev-environment",
 }
 MODULE_DOCUMENTATION = frozenset({
     *COMMON_GUIDES,
@@ -246,6 +247,11 @@ def documentation_only(files: list[str]) -> bool:
     )
 
 
+def build_registration_only(files: list[str]) -> bool:
+    inputs = BUILD_REGISTRATION_TESTS | {"monolith/deployment.py"}
+    return bool(inputs.intersection(files)) and set(files) <= inputs | {DEPLOYMENT_GUIDE}
+
+
 def book_only(files: list[str]) -> bool:
     return bool(files) and all(path.startswith(BOOKS_ROOT) for path in files)
 
@@ -321,6 +327,9 @@ def validate_whitespace(repository: Path, reference: str, files: list[str]) -> N
 
 def validate_documentation(repository: Path, reference: str, files: list[str]) -> None:
     validate_whitespace(repository, reference, files)
+    files = [path for path in files if path.endswith(".md")]
+    if not files:
+        return
     errors = []
     for relative_path in files:
         source = repository / relative_path
@@ -663,6 +672,8 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
         if documentation_only(files):
             scope = "documentation"
             platform_checks = "documentation"
+        elif build_registration_only(files):
+            scope = platform_checks = "build-registration"
         elif book_only(files):
             scope = "documentation"
             platform_checks = "book"
@@ -986,15 +997,17 @@ def main() -> int:
             if any(path.startswith(DATA_GOVERNANCE_BOOK_ROOT) for path in files):
                 MODULE_GATE.run_steps([MODULE_GATE.Step("book T0", ("make", "test-book"), repository)], args.dry_run)
             return 0
-        if documentation_only(files):
-            print("==> documentation T0", flush=True)
+        build = build_registration_only(files)
+        if build or documentation_only(files):
+            if not build or DEPLOYMENT_GUIDE in files:
+                print("==> documentation T0", flush=True)
             if not args.dry_run:
                 validate_documentation(repository, args.base_ref or "HEAD", files)
-            MODULE_GATE.run_steps(
-                [MODULE_GATE.Step(f"{path} T0", ("make", DOCUMENTATION_GATES[path]), repository)
-                 for path in files if path in DOCUMENTATION_GATES],
-                args.dry_run,
-            )
+            steps = [MODULE_GATE.Step(f"{path} T0", ("make", DOCUMENTATION_GATES[path]), repository)
+                     for path in files if path in DOCUMENTATION_GATES]
+            if build:
+                steps.append(MODULE_GATE.Step("build registration", ("make", "test-build-registration"), repository))
+            MODULE_GATE.run_steps(steps, args.dry_run)
             return 0
         if not args.dry_run:
             subprocess.run(["make", "check-node-runtime"], cwd=repository, check=True)
