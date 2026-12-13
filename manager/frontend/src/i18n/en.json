@@ -20,6 +20,18 @@
       "depthSlider": "Depth layer",
       "play": "Play",
       "pause": "Pause",
+      "path": {
+        "open": "Path section",
+        "title": "Along-path section",
+        "draw": "Click to add vertices. Drag to rotate.",
+        "build": "Build section",
+        "clear": "Clear path",
+        "invalid": "Adjacent vertices must be distinct and not antipodal. Add an intermediate point.",
+        "limit": "A path supports up to {count} vertices.",
+        "samples": "{count} stations · {layers}/{total} layers",
+        "distance": "Distance",
+        "failed": "Could not read the path section. Check the source and read access."
+      },
       "region": {
         "open": "Surface region",
         "leave": "Back to coordinate sections",
