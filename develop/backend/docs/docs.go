@@ -377,6 +377,54 @@ const docTemplate = `{
                         "name": "locator",
                         "in": "query",
                         "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Trino 联查右表定位符，联查时须提供条件及两侧关联和结果字段 | Trino right table locator, requires the join kind, both keys and both output fields",
+                        "name": "join_locator",
+                        "in": "query"
+                    },
+                    {
+                        "enum": [
+                            "equal",
+                            "intersects",
+                            "contains",
+                            "distance"
+                        ],
+                        "type": "string",
+                        "description": "联查条件，包含按左表包含右表计算 | Join condition, contains tests left containing right",
+                        "name": "join_kind",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "左表关联字段 | Left join field",
+                        "name": "left_field",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "右表关联字段 | Right join field",
+                        "name": "right_field",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "左表结果字段 | Left output field",
+                        "name": "left_result",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "右表结果字段 | Right output field",
+                        "name": "right_result",
+                        "in": "query"
+                    },
+                    {
+                        "type": "number",
+                        "description": "仅距离条件必填，正数，单位与坐标一致 | Positive threshold in coordinate units, required only for distance",
+                        "name": "distance",
+                        "in": "query"
                     }
                 ],
                 "responses": {

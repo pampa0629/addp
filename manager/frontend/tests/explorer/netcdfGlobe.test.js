@@ -1,5 +1,7 @@
-import { expect, it } from 'vitest'
-import { readDepthProfile, renderGlobeSlice } from '../../src/utils/netcdfGlobe.js'
+import { expect, it, vi } from 'vitest'
+import { effectScope, nextTick, shallowReactive } from 'vue'
+import { useNetCDFDepthColumns } from '../../src/components/explorer/useNetCDFDepthColumns.js'
+import { profileDifference, profilePins, readDepthProfile, renderGlobeSlice } from '../../src/utils/netcdfGlobe.js'
 
 const target = {
   variable: {
@@ -97,4 +99,60 @@ it('interpolates to the actual last depth between regular stride positions', () 
   expect(result.rowRange).toEqual([0, 4])
   // Pixel centres are at depths 1 and 3. Only the second blends with the last row.
   expect([...pixels]).toEqual([247, 247, 247, 255, 212, 136, 145, 255])
+})
+
+it('restores only unique comparison slots and in-bounds grid cells, without saved values', () => {
+  const globe = { latitude: [30, 31], longitude: [0, 90] }
+  const a = { slot: 'A', x: 0, y: 1 }
+  const b = { slot: 'B', x: 1, y: 0 }
+  expect(profilePins(null, globe)).toEqual([])
+  expect(profilePins([
+    null, { ...a, x: 2 }, { ...a, y: -1 }, { ...a, slot: 'constructor' }, { ...a, y: 0.5 },
+    { ...a, hidden: 'true', samples: ['99'] }, { ...a, slot: 'B' }, { ...b, slot: 'A' },
+    { ...b, hidden: true }, { slot: 'C', x: 0, y: 0 }, { slot: 'D', x: 1, y: 1 }
+  ], globe)).toEqual([{ ...a, hidden: false }, { ...b, hidden: true }, { slot: 'C', x: 0, y: 0, hidden: false }])
+})
+
+it('reports pinned minus current in percentage points without substituting zero for missing values', () => {
+  expect(profileDifference('0.042215000838041306', '0.04221000149846077')).toBe('+0.00000499934')
+  expect(profileDifference('-1', '0.5')).toBe('-1.5')
+  expect(profileDifference('0', '0')).toBe('0')
+  expect(profileDifference(null, '1')).toBe('—')
+  expect(profileDifference('1', undefined)).toBe('—')
+})
+
+it('cancels detached columns and isolates a stale pinned response from the active point', async () => {
+  const scope = effectScope()
+  const pending = []
+  const pin = { slot: 'A', x: 12, y: 3, hidden: false }
+  const props = shallowReactive({
+    target: { ...target, globe: { depth: [400, 400.01] } },
+    pins: [],
+    loadSlice: (selection, signal) => new Promise(resolve => pending.push({ selection, signal, resolve }))
+  })
+  try {
+    const { column: result, read } = scope.run(() => useNetCDFDepthColumns(props))
+    await vi.waitFor(() => expect(pending).toHaveLength(1))
+    props.target = { ...props.target, x: 5 }
+    props.pins = [pin]
+    await nextTick()
+    expect(pending[0].signal.aborted).toBe(true)
+    pending[0].resolve(column(pending[0].selection))
+    await vi.waitFor(() => expect(pending).toHaveLength(2))
+    pending[1].resolve(column(pending[1].selection))
+    await vi.waitFor(() => expect(pending).toHaveLength(3))
+    pending[2].resolve({ ...column(pending[2].selection), source_version: 'changed' })
+    await vi.waitFor(() => expect(result(pin)?.failed).toBe(true))
+    expect(result(target)).toBeUndefined()
+    expect(result(props.target).samples).toHaveLength(2)
+    read(pin)
+    await vi.waitFor(() => expect(pending).toHaveLength(4))
+    props.pins = []
+    await nextTick()
+    expect(pending[3].signal.aborted).toBe(true)
+    expect(result(pin)).toBeUndefined()
+    expect(result(props.target).samples).toHaveLength(2)
+  } finally {
+    scope.stop()
+  }
 })

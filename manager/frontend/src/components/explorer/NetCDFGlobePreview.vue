@@ -98,12 +98,15 @@
     <div class="globe-workspace">
       <div class="surface" v-loading="(loading && !playing) || cut.loading">
         <div ref="surface" class="viewport" :class="{ drawing: cut.active && !cut.closed }" :aria-label="t('gridPreview.globe')" />
+        <span v-for="badge in badges" :key="badge.slot" class="pin-badge" aria-hidden="true"
+          :style="{ left: badge.left, top: badge.top, backgroundColor: badge.color }">{{ badge.slot }}</span>
         <output v-if="point && !cut.active" class="point">
           {{ point.latitude }}°, {{ point.longitude }}° · {{ depthLabel(point.depth) }} km ·
           <strong data-testid="netcdf-globe-point">{{ point.value === null ? t('gridPreview.missing') : point.value + ' %' }}</strong>
         </output>
       </div>
-      <NetCDFDepthProfile v-if="profile && !cut.active" :key="sectionIndices" :target="profile"
+      <NetCDFDepthProfile v-if="overview && !cut.active" :target="profile" :pins="pins"
+        @update:pins="updatePins" @locate="locatePin"
         :layer="overview.selection.indices[0]" :depth-label="depthLabel" :load-slice="loadSlice" @select="seek" />
     </div>
     <div v-if="overview" class="legend">
@@ -144,7 +147,7 @@ import {
   Raycaster, RepeatWrapping, Scene, Sphere, SphereGeometry, SRGBColorSpace, Vector2, Vector3, WebGLRenderer
 } from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
-import { globeCoordinate, globeGradient, globePosition as position, globeSliceSelection, nearestCoordinate, renderGlobeSlice } from '@/utils/netcdfGlobe'
+import { globeCoordinate, globeGradient, globePosition as position, globeSliceSelection, nearestCoordinate, profilePins, profileSlots, renderGlobeSlice } from '@/utils/netcdfGlobe'
 import { globeRegion, globeRegionLine, globeRegionMesh, maxRegionVertices, regionCurtain } from '@/utils/netcdfGlobeRegion'
 import coastlines from './netcdf-coastlines.json'
 import NetCDFDepthProfile from './NetCDFDepthProfile.vue'
@@ -178,6 +181,8 @@ const showSections = ref(initial.sections === true)
 const legendGradient = computed(() => globeGradient(palette.value))
 const point = shallowRef(null)
 const profile = shallowRef(null)
+const pins = shallowRef([])
+const badges = shallowRef([])
 const error = ref('')
 const loading = ref(false)
 const reading = ref(false)
@@ -313,6 +318,7 @@ async function load(index) {
     const firstLayer = !overview.value
     layer.value = index
     overview.value = result
+    if (firstLayer && initial.pins?.length) pins.value = profilePins(initial.pins, result.globe)
     const shallowest = regionLayers.value[0], deepest = regionLayers.value.at(-1)
     if (!(regionDepth(cut.top) < regionDepth(cut.bottom))) {
       cut.top = regionDepth(layer.value) < deepest.depth ? layer.value : shallowest.index
@@ -395,6 +401,42 @@ async function readPoint() {
   }
 }
 
+function updatePins(next) {
+  pins.value = next
+  saveView()
+}
+
+function locatePin({ x, y }) {
+  stopPlayback()
+  latitude.value = overview.value.globe.latitude[y]
+  const lon = overview.value.globe.longitude[x]
+  longitude.value = lon > 180 ? lon - 360 : lon
+  camera.position.copy(position(lon, latitude.value, camera.position.length()))
+  controls.update()
+  render()
+  readPoint()
+}
+
+// Project after the camera matrices update. Hide labels behind the visible shell.
+function projectPins() {
+  if (!pins.value.length || !overview.value || cut.active || !profile.value) {
+    if (badges.value.length) badges.value = []
+    return
+  }
+  const { longitude, latitude } = overview.value.globe
+  const radius = radiusAt(selectedDepth.value)
+  const visible = []
+  for (const { x, y, slot, hidden } of pins.value) {
+    if (hidden) continue
+    const vertex = position(longitude[x], latitude[y], radius)
+    if (vertex.dot(camera.position) <= radius * radius) continue
+    vertex.project(camera)
+    visible.push({ slot, left: (vertex.x + 1) * 50 + '%', top: (1 - vertex.y) * 50 + '%',
+      color: 'var(--el-color-' + profileSlots[slot] + ')' })
+  }
+  badges.value = visible
+}
+
 function saveView() {
   if (!overview.value || latitude.value == null || longitude.value == null) return
   emit('change-view', {
@@ -406,12 +448,14 @@ function saveView() {
     opacity: opacity.value,
     depth_scale: depthScale.value,
     sections: showSections.value,
+    pins: pins.value,
     region: cut.closed ? { active: cut.active, vertices: cut.vertices, top: cut.top, bottom: cut.bottom,
       keep: cut.keep, faces: cut.faces } : (cut.active ? { active: true } : null)
   })
 }
 
 watch([latitude, longitude, palette, limit, opacity, depthScale, showSections], saveView)
+watch([pins, profile], projectPins)
 
 async function selectSection(event, index) {
   const section = sectionResults.value[index]
@@ -773,7 +817,10 @@ onMounted(async () => {
   controls.minDistance = 1.3
   controls.maxDistance = 7
   controls.enablePan = false
-  render = () => renderer.render(scene, camera)
+  render = () => {
+    renderer.render(scene, camera)
+    projectPins()
+  }
   controls.addEventListener('change', render)
   camera.position.copy(position(74, 28, 3.8))
   controls.update()
@@ -857,9 +904,12 @@ onBeforeUnmount(() => {
 .netcdf-globe:fullscreen > * { flex-shrink: 0; }
 .netcdf-globe:fullscreen .globe-workspace { flex: 1 0 20rem; height: auto; }
 .globe-workspace { display: flex; gap: .75rem; height: clamp(320px, 56vh, 700px); }
+.globe-workspace:has(.comparisons) { min-height: 31rem; }
 @container (max-width: 44rem) {
   .globe-workspace:has(.depth-profile) { flex-direction: column; height: auto; min-height: 42rem; }
-  .globe-workspace .depth-profile { flex-basis: 20rem; }
+  .globe-workspace .depth-profile { flex-basis: 22rem; }
+  .globe-workspace .depth-profile:has(.comparisons) { flex-basis: 32rem; }
+  .globe-workspace .surface { min-height: 18rem; }
 }
 .depth-slider { width: clamp(6rem, 14vw, 15rem); margin-inline: .6rem; accent-color: var(--el-color-primary); }
 .controls, .display-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; margin-bottom: .75rem; }
@@ -884,6 +934,19 @@ onBeforeUnmount(() => {
 .region-hint { color: var(--el-text-color-secondary); }
 .legend { display: flex; justify-content: center; gap: .6rem; align-items: center; margin: .75rem 0; font-variant-numeric: tabular-nums; }
 .scale { width: min(36%, 18rem); height: .6rem; border-radius: 2px; }
+.pin-badge {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: grid;
+  place-items: center;
+  width: 1.35rem;
+  height: 1.35rem;
+  border: 2px solid var(--el-bg-color);
+  border-radius: 50%;
+  color: var(--el-color-white);
+  font-weight: 700;
+  pointer-events: none;
+}
 .point {
   position: absolute;
   inset-inline-start: .7rem;

@@ -255,3 +255,19 @@ test('disposed export observation ignores an in-flight creation receipt', async 
   assert.deepEqual(h.calls, [])
   assert.deepEqual(h.notices, [])
 })
+
+test('Trino join defaults require unambiguous geometry and support tables without field lists', async () => {
+  const { joinDefaults, joinParams } = await import('../src/utils/trinoJoin.mjs')
+  const fields = [{ name: 'line', type: { name: 'geometry' } }, { name: 'fid', type: 'int', primary_key: true }]
+  assert.deepEqual(joinDefaults(fields, true), { key: 'line', result: 'fid' })
+  assert.equal(joinDefaults([...fields, { name: 'area', type: 'geometry' }], true).key, '')
+  assert.equal(joinDefaults(fields, false).key, '')
+  const left = { key: 'customer_id' }
+  const right = { key: 'id', locator: 'customers' }
+  assert.deepEqual(joinParams(left, right, 'equal', 50), {
+    join_locator: 'customers', join_kind: 'equal', left_field: 'customer_id', right_field: 'id',
+    left_result: 'customer_id', right_result: 'id'
+  })
+  assert.equal(joinParams(left, right, 'distance', 0), null)
+  assert.equal(joinParams(left, right, 'distance', 25).distance, 25)
+})

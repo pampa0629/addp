@@ -28,6 +28,31 @@ SPARK_PR_STEPS = {
 
 
 def actions_api(endpoint: str, environment: dict[str, str]) -> str:
+    if endpoint.endswith("/logs"):
+        # The log endpoint redirects to signed storage. Keep credentials out of
+        # argv and let curl strip Authorization when the destination host changes.
+        job_id = int(endpoint.split("/")[-2])
+        token = environment.get("ADDP_CI_GH_TOKEN")
+        if not token:
+            print(f"PR job {job_id}: missing log credential, running the gate.", file=sys.stderr)
+            return ""
+        result = subprocess.run(
+            ["curl", "--disable", "--silent", "--location", "--proto", "=https", "--max-time", "15",
+             "--header", "@-", "--write-out", "%{stderr}%{response_code} %{num_redirects}",
+             f"https://api.github.com/{endpoint}"],
+            input=f"Authorization: Bearer {token}\n", capture_output=True, text=True, errors="replace",
+        )
+        status = re.fullmatch(r"([0-9]{3}) ([0-9]+)", result.stderr)
+        if result.returncode == 0 and status and status[1] == "200" and result.stdout.strip():
+            return result.stdout
+        phase = code = "unknown"
+        if status:
+            phase = "storage" if status[2] != "0" else "api"
+            code = status[1]
+        print(f"PR job {job_id}: log unavailable ({phase}, HTTP {code}, curl {result.returncode}), "
+              "running the gate.", file=sys.stderr)
+        return ""
+
     env = {**os.environ}
     if token := environment.get("ADDP_CI_GH_TOKEN"):
         env["GH_TOKEN"] = token
@@ -53,6 +78,7 @@ def same_tree_pr_jobs(repository: Path, environment: dict[str, str], workflow: s
     tree = subprocess.check_output(["git", "rev-parse", f"{head}^{{tree}}"], cwd=repository, text=True).strip()
     root = f"repos/{repository_name}"
     runs_url = f"{root}/actions/workflows/{workflow}/runs?event=pull_request&head_sha={parents[1]}&per_page={run_limit}"
+    stage = "runs"
     try:
         for run in json.loads(actions_api(runs_url, environment))["workflow_runs"]:
             if (run["head_sha"] != parents[1] or run["event"] != "pull_request"
@@ -60,6 +86,7 @@ def same_tree_pr_jobs(repository: Path, environment: dict[str, str], workflow: s
                 continue
             run_id, attempt = run["id"], run["run_attempt"]
             jobs_url = f"{root}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"
+            stage = "jobs"
             jobs = [job for job in json.loads(actions_api(jobs_url, environment))["jobs"]
                     if job["name"] in gates and job["status"] == "completed" and job["conclusion"] == "success"
                     and (job.get("runner_id") or 0) > 0
@@ -71,8 +98,9 @@ def same_tree_pr_jobs(repository: Path, environment: dict[str, str], workflow: s
             def job_log(job):
                 try:
                     return actions_api(f"{root}/actions/jobs/{job['id']}/logs", environment)
-                except (OSError, subprocess.SubprocessError):
-                    print(f"{job['name']}: PR log unavailable, running the gate.", file=sys.stderr)
+                except (OSError, subprocess.SubprocessError) as error:
+                    print(f"PR job {job['id']}: log unavailable ({type(error).__name__}), running the gate.",
+                          file=sys.stderr)
                     return ""
 
             # Only the selected matrix entries need logs. Fetch them together before allocating runners.
@@ -80,6 +108,7 @@ def same_tree_pr_jobs(repository: Path, environment: dict[str, str], workflow: s
                 logs_by_job = list(pool.map(job_log, jobs))
             verified_sha = None
             for job, logs in zip(jobs, logs_by_job):
+                stage = "log record"
                 gate_name, _ = gates[job["name"]]
                 records = re.findall(r"(?m)^\S+Z ADDP_CI_GATE_RESULT (\{[^\r\n]+\})\r?$", logs)
                 if len(records) != 1:
@@ -95,6 +124,7 @@ def same_tree_pr_jobs(repository: Path, environment: dict[str, str], workflow: s
                 if checked_out != [tested_sha]:
                     continue
                 if verified_sha is None:
+                    stage = "commit"
                     tested = json.loads(actions_api(f"{root}/git/commits/{tested_sha}", environment))
                     if tested["tree"]["sha"] != tree or [parent["sha"] for parent in tested["parents"]] != parents:
                         break
@@ -102,8 +132,9 @@ def same_tree_pr_jobs(repository: Path, environment: dict[str, str], workflow: s
                 if tested_sha == verified_sha:
                     url = f"https://github.com/{repository_name}/actions/runs/{run_id}/job/{job['id']}"
                     yield job, record, logs, url
-    except (AttributeError, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
-        print(f"{job_id}: PR evidence unavailable, running unverified gates.", file=sys.stderr)
+    except (AttributeError, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as error:
+        print(f"{job_id}: PR evidence unavailable ({stage}, {type(error).__name__}), running unverified gates.",
+              file=sys.stderr)
 
 
 def spark_pr_job(repository: Path, environment: dict[str, str], gate: str) -> str | None:
@@ -124,6 +155,11 @@ def registered_t2_inputs(
     inputs = tuple(declaration[1].split()) if declaration else ()
     if not inputs:
         raise SelectionError(f"{gate}: registered inputs are required")
+    # Job-only dependencies must not make the whole Common owner consume
+    # each backend in the shared module matrix.
+    if case is None:
+        for extra in re.findall(r"(?m)^# ADDP_T2_EXECUTION_INPUT_FILES=(.+)$", content):
+            inputs += tuple(extra.split())
     compose = re.search(r"(?m)^# ADDP_T2_COMPOSE_FILE=(\S+)\s*$", content)
     if compose and case is None:
         inputs += (compose[1],)
@@ -296,8 +332,10 @@ def independent_job_inputs(workflow: dict, gate: str, *, execution_inputs: bool 
             r"always\(\) && \(\(github\.event_name == 'workflow_dispatch' && inputs\.release_suite == 'ftp-admission'\) \|\| "
             + output_condition + r"\)", expression,
         )
-    if not condition and gate == "common-elasticsearch":
+    if gate == "common-elasticsearch" and not condition:
         condition = re.fullmatch(output_condition + r" \|\| " + output_condition, expression)
+    if gate == "common-mysql-data-protection":
+        condition = re.fullmatch(r"needs\.selection\.outputs\.(mysql_cases) != '\[\]'", expression)
     if job.get("needs") != "selection" or selection.get("needs") or not condition:
         return None
     consumer_outputs = condition.groups()
@@ -313,11 +351,19 @@ def independent_job_inputs(workflow: dict, gate: str, *, execution_inputs: bool 
     ):
         return None
     steps = selection["steps"]
+
+    def direct_output(name: str) -> bool:
+        field = "cases" if name == "mysql_cases" else "run"
+        return outputs.get(name) == "${{ steps." + name + ".outputs." + field + " }}"
+
     for output in consumer_outputs:
-        if outputs.get(output) != "${{ steps." + output + ".outputs.run }}":
+        if not direct_output(output):
             return None
         source = next((step for step in steps if step.get("id") == output), {})
-        if not re.search(rf"(?:^| )--t2-gate {re.escape(gate)}(?: |$)", source.get("run", "")):
+        if output == "mysql_cases":
+            if source.get("run") != "python3 scripts/ci/select-module-gate.py --mysql-cases":
+                return None
+        elif not re.search(rf"(?:^| )--t2-gate {re.escape(gate)}(?: |$)", source.get("run", "")):
             return None
     expressions = json.dumps(steps)
     if re.search(r"\bsteps\b(?!\.[\w-]+\.)", expressions):
@@ -341,7 +387,7 @@ def independent_job_inputs(workflow: dict, gate: str, *, execution_inputs: bool 
                 and all(key.startswith("ADDP_CI_") for key in step.get("env", {}))
                 and ordinary_selector
                 and f"steps.{step_id}." not in expressions
-                and outputs.get(step_id) == "${{ steps." + step_id + ".outputs.run }}"):
+                and direct_output(step_id)):
             retained_outputs.pop(step_id)
         else:
             retained_steps.append(step)
@@ -378,18 +424,89 @@ def workflow_snapshots(repository: Path, base: str, head: str, path: str) -> lis
     return json.loads(decoded)
 
 
+def connect_switch_inputs(command: str) -> tuple[str, str] | None:
+    # The owner selector writes frontend_scope and Go outputs before the
+    # Connect-only flag. Keep the prefix and the complete path selector.
+    if not command.startswith("[4,"):
+        return None
+    _, body = json.loads(command)
+    before, call, paths = body.partition('ADDP_CI_OUTPUT_KEY=connect ADDP_CI_FORCE=')
+    prefix, marker, flags = before.rpartition(")'\n")
+    flag, _, paths = paths.partition("\n")
+    if not marker or not call or not paths.lstrip().startswith('bash scripts/ci/select-gate-by-paths.sh "Connect CDC authorization"'):
+        return None
+    for line in flags.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or line in {"connect_force=true", "connect_force=false", "fi"}:
+            continue
+        if line == 'git merge-base --is-ancestor "$ADDP_CI_BEFORE" "$ADDP_CI_HEAD"; then':
+            continue
+        if not re.fullmatch(r'(?:el)?if \[\[ [ "$A-Z_a-z0-9!=&-]+ \]\](?:; then| &&)', line):
+            return None
+    if not re.fullmatch(r'''"(?:\$connect_force|\$\{\{ [\w. !=&'|-]+ \}\})" \\''', flag):
+        return None
+    return prefix, paths
+
+
+def changed_platform_outputs(old: dict, new: dict) -> set[str] | None:
+    """Return isolated output changes, or None for a shared or unknown change."""
+    if not old or not new or old.get("needs"):
+        return None
+    previous, current = dict(old), dict(new)
+    steps, updates = previous.pop("steps", []), current.pop("steps", [])
+    outputs, revised = previous.pop("outputs", {}), current.pop("outputs", {})
+    if previous != current or len(steps) != len(updates) or outputs.keys() != revised.keys():
+        return None
+    changed = {key for key in outputs if outputs[key] != revised[key]}
+    for left, right in zip(steps, updates):
+        if left == right:
+            continue
+        producer = left.get("id")
+        if producer != right.get("id"):
+            return None
+        if producer == "selection" and (left | {"run": right.get("run")}) == right:
+            original = connect_switch_inputs(left.get("run", ""))
+            if (original and original == connect_switch_inputs(right["run"])
+                    and outputs.get("connect") == "${{ steps.selection.outputs.connect }}"
+                    and "steps.selection.outputs.connect" not in json.dumps(steps + updates)):
+                changed.add("connect")
+                continue
+        if producer not in {"runtimes", "go_workspace", "execution_online", "common_python", "agent", "copilot"}:
+            return None
+        # Only plain selector invocations are isolated. Shell blocks, shared
+        # environment writes or forwarding an output to another step are not.
+        if (left.get("run") != right.get("run") or not left.get("run", "").startswith("python3 scripts/")
+                or (left.keys() | right.keys()) - {"id", "name", "run", "env"}
+                or f"steps.{producer}." in json.dumps(steps + updates)):
+            return None
+        changed.update(key for key, value in outputs.items() if f"steps.{producer}." in value)
+    return changed
+
+
 def unchanged_platform_jobs(repository: Path, base: str, head: str) -> set[str]:
-    """Compare direct consumers, keeping the entire shared selection job in scope."""
     before, after = workflow_snapshots(repository, base, head, PLATFORM_WORKFLOW)
     if not before or not after:
         return set()
     old = before.pop("jobs", {})
     new = after.pop("jobs", {})
     scope = "platform-build-scope"
-    if before != after or not old.get(scope) or old[scope] != new.get(scope) or old[scope].get("needs"):
+    changed = changed_platform_outputs(old.get(scope, {}), new.get(scope, {}))
+    if before != after or changed is None:
         return set()
-    return {name for name, job in old.items()
-            if job.get("needs") == scope and job == new.get(name)}
+    unchanged = set()
+    for name, job in old.items():
+        if job.get("needs") != scope or job != new.get(name):
+            continue
+        body = json.dumps({key: value for key, value in job.items() if key != "needs"})
+        ref = r"\bneeds\.platform-build-scope\.outputs\.(\w+)\b"
+        if changed and (re.search(r"\bneeds\b", re.sub(ref, "", body)) or changed.intersection(re.findall(ref, body))):
+            continue
+        unchanged.add(name)
+    if old.get("frontend-deterministic") != new.get("frontend-deterministic") or (
+        old.get("frontend-deterministic", {}).get("needs") != "frontend-ci-registration"
+    ):
+        unchanged.discard("frontend-ci-registration")
+    return unchanged
 
 
 def release_job_unchanged(repository: Path, base: str, head: str, gate: str, *, execution_inputs: bool = False) -> bool:
@@ -411,15 +528,7 @@ def release_job_unchanged(repository: Path, base: str, head: str, gate: str, *, 
 
 @lru_cache(maxsize=16)
 def frontend_workflow_unchanged(repository: Path, base: str, head: str) -> bool:
-    scopes = []
-    for workflow in workflow_snapshots(repository, base, head, PLATFORM_WORKFLOW):
-        jobs = workflow.get("jobs", {}) if workflow else {}
-        registration = jobs.get("frontend-ci-registration")
-        matrix = jobs.get("frontend-deterministic", {})
-        if not registration or registration.get("needs") or matrix.get("needs") != "frontend-ci-registration":
-            return False
-        scopes.append({**workflow, "jobs": {"frontend-ci-registration": registration, "frontend-deterministic": matrix}})
-    return scopes[0] == scopes[1]
+    return "frontend-ci-registration" in unchanged_platform_jobs(repository, base, head)
 
 
 def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | None:
@@ -477,6 +586,7 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
         # callers and the paths they may filter remain part of the comparison.
         excluded = {"OWNER_GO_FIXTURES", "SYSTEM_IAM_CATALOGS", "system_iam_vocabulary_changed",
                     "select_owner_go_runners", "unchanged_platform_jobs", "frontend_and_evidence_paths",
+                    "frontend_workflow_unchanged", "changed_platform_outputs", "connect_switch_inputs",
                     "scoped_selector_tree", "scoped_selector_unchanged"}
         commands = {"owner_go_runners": "select_owner_go_runners"}
     entries = {ast.dump(ast.parse(
@@ -605,6 +715,32 @@ SYSTEM_IAM_CATALOGS = frozenset(
 )
 
 
+@lru_cache(maxsize=256)
+def private_backend_go(repository: Path, base: str, head: str, path: str) -> bool:
+    if path.startswith("common/") and path.endswith(".go"):
+        return True
+    match = re.fullmatch(r"[a-z][a-z0-9-]*/backend/internal/(repository|service)/[^/]+\.go", path)
+    if not match:
+        return False
+    if path.endswith("_test.go"):
+        return True
+
+    # One service file can contain both queue workers and public response structs.
+    # Only accept existing function bodies and their imports, never a whole directory.
+    patch = subprocess.check_output([
+        "git", "diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--unified=0",
+        f"{base}...{head}", "--", path,
+    ], cwd=repository, text=True)
+    sections = re.findall(r"(?m)^@@ .*? @@(.*)$", patch)
+    function = r" func (?:\([^)]*\) )?" + ("[a-z]" if match[1] == "service" else "[a-zA-Z]")
+    if not sections or any(section != " import (" and not re.match(function, section) for section in sections):
+        return False
+    return not re.search(
+        r"(?m)^[+-](?:\S|.*(?:json:|binding:|gin\.H\b|\.JSON\(|[Pp]ermission|[Aa]uthorize|[Cc]heckAccess))",
+        "\n".join(line for line in patch.splitlines() if not line.startswith(("+++", "---"))),
+    )
+
+
 def system_iam_vocabulary_changed(repository: Path, base: str, head: str, path: str) -> bool:
     scopes = []
     for revision in (base, head):
@@ -646,13 +782,24 @@ def select_owner_go_runners(repository: Path, environment: dict[str, str]) -> No
                 repository, ["ls-tree", "-r", "-z", "--name-only", revision],
             ) if re.fullmatch(r"[^/]+/(?:[^/]+/)?go\.mod", path))
     shared = {path for path in files if path in {"Makefile", ".node-version", "go.work", "go.work.sum"}
-              or path.startswith(("common/", ".github/", "scripts/ci/", "scripts/test/module-gate",
+              or (path.startswith("common/") and suite_input(path, set()))
+              or path.startswith((".github/", "scripts/ci/", "scripts/test/module-gate",
                                   "scripts/test/changed-gate.py"))}
+    shared.difference_update(changed_gate.COMMON_GUIDES)
     shared.difference_update(frontend_and_evidence_paths(repository, base, head, files))
     unchanged = unchanged_platform_jobs(repository, base, head) if PLATFORM_WORKFLOW in shared else set()
     iam_inputs = {path for path in SYSTEM_IAM_CATALOGS.intersection(files)
                   if system_iam_vocabulary_changed(repository, base, head, path)}
     with Path(required_environment(environment, "GITHUB_OUTPUT")).open("a", encoding="utf-8") as output:
+        inputs = [path for path in files if not (path.startswith("docs/") and path.endswith(".md"))]
+        internal = bool(inputs) and all(
+            path in changed_gate.COMMON_GUIDES
+            or (path.endswith(".go") and path.startswith(changed_gate.FRONTEND_PRIVATE_STORAGE_INPUTS))
+            or private_backend_go(repository, base, head, path)
+            for path in inputs
+        )
+        print(f"frontend_scope={'backend-only' if internal else 'standard'}", file=output)
+        print(f"Frontend registration: {'skipped (no frontend inputs)' if internal else 'selected'}")
         for owner, fixtures in OWNER_GO_FIXTURES.items():
             roots = tuple(root for root in go_roots if root.startswith(owner + "/"))
             matches = shared | fixtures.intersection(files) | {path for path in files if path.startswith(roots)}
@@ -836,6 +983,113 @@ def engine_approval_consumers(repository: Path, base: str, head: str) -> frozens
     return frozenset(consumers)
 
 
+def selection_range(changed_gate, repository: Path, environment: dict[str, str]) -> tuple[str | None, str]:
+    """Return base and head, or no base and the reason to run everything."""
+    if environment.get("ADDP_CI_FORCE", "false").lower() == "true":
+        return None, "forced by caller"
+    event = required_environment(environment, "ADDP_CI_EVENT")
+    if event == "workflow_dispatch" or (event == "schedule" and not environment.get("ADDP_CI_SCHEDULE_BASE")):
+        return None, f"{event} event"
+
+    head = required_environment(environment, "ADDP_CI_HEAD")
+    if event == "pull_request":
+        try:
+            base = changed_gate.pull_request_base(repository, head, environment)
+        except changed_gate.MODULE_GATE.ModuleGateError as error:
+            raise SelectionError(str(error)) from error
+    else:
+        base = push_or_parent_base(repository, event, head, environment)
+    if base is None:
+        return None, "no parent revision is available"
+    return base, head
+
+
+# go test compiles tests in the named packages, not in their dependencies.
+EXECUTION_TEST_PACKAGES = {
+    "common-rustfs": {
+        "common/infra/objectstore/s3", "common/infra/objectstore/bootstrap", "common/exportartifact",
+        "common/engine/plugins/rustfs", "standard/backend/internal/service", "system/backend/internal/service",
+        "meta/backend/internal/service", "manager/backend/internal/preview", "manager/backend/internal/api",
+        "transfer/backend/internal/planner",
+    },
+    "common-tidb": {
+        "common/engine/plugins/tidb", "model/backend/internal/service", "service/backend/internal/service",
+        "meta/backend/internal/scanadapter", "transfer/backend/internal/executor",
+    },
+    "manager-mongodb-security": {
+        "common/engine/plugins/mongodb", "manager/backend/internal/api",
+        "transfer/backend/internal/protection", "transfer/backend/internal/service",
+    },
+}
+MYSQL_TEST_PACKAGES = {
+    "platform-execution": {
+        "common/schema", "common/execution", "manager/backend/internal/repository",
+        "manager/backend/internal/service", "security/backend/internal/repository", "security/backend/internal/service",
+    },
+    "platform-common-install": {"system/backend/internal/repository"},
+    "platform-inference-install": {"inference/backend/internal/repository"},
+    "platform-system-install": {
+        "common/infra/bootstrap", "gateway/internal/router", "system/backend/internal/api",
+        "system/backend/internal/iam", "system/backend/internal/iam/oauth", "system/backend/internal/infraconfig",
+        "system/backend/internal/migration", "system/backend/internal/repository", "system/backend/internal/service",
+    },
+    "platform-system-iam-foundation": {"system/backend/internal/migration", "system/backend/internal/service"},
+    "platform-system-registry": {"system/backend/internal/repository"},
+    "platform-system-request": {"system/backend/internal/engineaccess"},
+    "platform-source-grant-boundary": {"system/backend/internal/engineaccess"},
+    "platform-meta-scan": {
+        "common/infra/bootstrap", "meta/backend/internal/service", "meta/backend/internal/scanruntime",
+        "system/backend/internal/service",
+    },
+    "platform-projection-store": {"common/dataprotection/projectionstore"},
+    "platform-cleanup-results": {"common/cleanup"},
+    "platform-manager-storage": {"manager/backend/internal/repository", "manager/backend/internal/service"},
+    "platform-export-store": {"common/exportartifact"},
+    "platform-database": {"common/infra/database/mysql", "common/domainreference", "common/schema",
+                          "gateway/internal/middleware"},
+    "data-protection": {
+        "common/engine/plugins/mysql", "manager/backend/internal/api", "manager/backend/internal/protection",
+        "develop/backend/internal/protection", "service/backend/internal/protection", "service/backend/internal/service",
+        "transfer/backend/internal/protection", "transfer/backend/internal/executor", "transfer/backend/internal/service",
+    },
+    "model-mysql": {"model/backend/internal/service"},
+}
+
+
+def suite_input(path: str, test_packages: set[str]) -> bool:
+    if path.endswith("_test.go"):
+        return path.rpartition("/")[0] in test_packages
+    # Standalone commands are not imported by the backend packages.
+    return not path.startswith(("common/cmd/runtime-log/", "common/authorization/cmd/manifest/"))
+
+
+def select_mysql_cases(repository: Path, environment: dict[str, str]) -> list[str]:
+    gate = "common-mysql-data-protection"
+    inputs = {case: registered_t2_inputs(repository, "common", gate, case) for case in MYSQL_TEST_PACKAGES}
+    changed_gate = load_changed_gate(repository)
+    base, head = selection_range(changed_gate, repository, environment)
+    if not base:
+        return list(inputs)
+    files = release_changed_paths(changed_gate, repository, base, head)
+    if any(path.startswith(".github/actions/ci-gate-summary/") for path in files) or (
+        RELEASE_WORKFLOW in files and not release_job_unchanged(repository, base, head, gate, execution_inputs=True)
+    ):
+        return list(inputs)
+    selected = set()
+    if "Makefile" in files:
+        changes = changed_gate.scoped_make_changes(repository, base, head)
+        if not changes:
+            return list(inputs)
+        if changed_gate.make_targets_read_changes(repository, (f"test-{gate}",), changes):
+            selected.update(inputs.keys() - {"model-mysql"})
+        if changed_gate.make_targets_read_changes(repository, ("test-model-mysql",), changes):
+            selected.add("model-mysql")
+    return [case for case, paths in inputs.items() if case in selected or any(
+        suite_input(path, MYSQL_TEST_PACKAGES[case]) and changed_gate.MODULE_GATE.gate_input_covers(paths, path)
+        for path in files
+    )]
+
+
 def select_module(
     repository: Path,
     module_name: str,
@@ -857,22 +1111,9 @@ def select_module(
     if (isolated_plugin_inputs or t2_inputs_only or t2_execution_inputs or t2_case or runtime_engine_messages is not None) and not inputs:
         raise SelectionError("scoped T2 selection requires a registered T2 gate")
 
-    if environment.get("ADDP_CI_FORCE", "false").lower() == "true":
-        return True, "forced by caller"
-    event = required_environment(environment, "ADDP_CI_EVENT")
-    if event == "workflow_dispatch" or (event == "schedule" and not environment.get("ADDP_CI_SCHEDULE_BASE")):
-        return True, f"{event} event"
-
-    head = required_environment(environment, "ADDP_CI_HEAD")
-    if event == "pull_request":
-        try:
-            base = changed_gate.pull_request_base(repository, head, environment)
-        except changed_gate.MODULE_GATE.ModuleGateError as error:
-            raise SelectionError(str(error)) from error
-    else:
-        base = push_or_parent_base(repository, event, head, environment)
-    if base is None:
-        return True, "no parent revision is available"
+    base, head = selection_range(changed_gate, repository, environment)
+    if not base:
+        return True, head
     release_selection = environment.get("ADDP_CI_RELEASE_SELECTION") == "true"
     backend_selection = release_selection or environment.get("ADDP_CI_BACKEND_SELECTION") == "true"
     files = (release_changed_paths(changed_gate, repository, base, head, inputs) if release_selection
@@ -881,7 +1122,8 @@ def select_module(
         excluded = changed_gate.backend_gate_exclusions(inputs)
         files = [path for path in files if path not in excluded]
     if frontend:
-        files = [path for path in files if path not in FRONTEND_OTHER_CI_FILES]
+        files = [path for path in files if path not in FRONTEND_OTHER_CI_FILES
+                 and not private_backend_go(repository, base, head, path)]
         if MODULE_SELECTOR in files and scoped_selector_unchanged(repository, base, head, MODULE_SELECTOR, consumer="frontend"):
             files.remove(MODULE_SELECTOR)
         if PLATFORM_WORKFLOW in files and frontend_workflow_unchanged(repository, base, head):
@@ -891,7 +1133,8 @@ def select_module(
     if "Makefile" in files and (frontend or t2_gate):
         make_changes = changed_gate.scoped_make_changes(repository, base, head)
         target = f"test-{module_name}-frontend" if frontend else f"test-{t2_gate}"
-        if make_changes and not changed_gate.make_targets_read_changes(repository, (target,), make_changes):
+        targets = (target,)
+        if make_changes and not changed_gate.make_targets_read_changes(repository, targets, make_changes):
             files.remove("Makefile")
     frontend_owners = frozenset()
     route_owners = frozenset()
@@ -927,6 +1170,8 @@ def select_module(
         files = [path for path in files if not only_adds_unrelated_engine_messages(
             repository, diff_base, head, path, runtime_engine_messages or (),
         )]
+    if t2_execution_inputs and t2_gate in EXECUTION_TEST_PACKAGES:
+        files = [path for path in files if suite_input(path, EXECUTION_TEST_PACKAGES[t2_gate])]
     if any(changed_gate.MODULE_GATE.gate_input_covers(inputs, path) for path in files):
         return True, f"{t2_gate}: matched its registered inputs"
     if t2_gate:
@@ -955,7 +1200,9 @@ def select_module(
         files = [path for path in files if not path.startswith(frontends)]
     if isolated_plugin_inputs:
         files = [path for path in files if not path.startswith("common/engine/plugins/")]
-    affected = changed_gate.affected_modules(repository, files, frontend=frontend, include_t2_inputs=t2_gate is None)
+    affected = changed_gate.affected_modules(
+        repository, files, frontend=frontend, include_t2_inputs=t2_gate is None, release_selection=release_selection,
+    )
     if module_name in frontend_owners:
         return True, f"{module_name} consumes the new connection field labels"
     if module_name in route_owners:
@@ -970,6 +1217,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--repository", type=Path, default=Path.cwd())
     operation = parser.add_mutually_exclusive_group(required=True)
     operation.add_argument("--module")
+    operation.add_argument("--mysql-cases", action="store_true")
     operation.add_argument("--release-schedule-base", action="store_true")
     operation.add_argument("--platform-schedule-base", action="store_true")
     operation.add_argument("--owner-go-runners", action="store_true")
@@ -994,6 +1242,12 @@ def main() -> int:
     args = parse_args()
     repository = args.repository.resolve()
     try:
+        if args.mysql_cases:
+            cases = select_mysql_cases(repository, dict(os.environ))
+            with Path(required_environment(os.environ, "GITHUB_OUTPUT")).open("a", encoding="utf-8") as handle:
+                print(f"cases={json.dumps(cases)}", file=handle)
+            print("Common MySQL cases:", ", ".join(cases) or "skipped")
+            return 0
         if args.owner_go_runners:
             select_owner_go_runners(repository, dict(os.environ))
             return 0
