@@ -69,6 +69,42 @@ def members(service):
     return names
 
 
+def web_image(services, root, arch):
+    # Copy only the published static output. Never start a source frontend or
+    # include its build context, dev configuration or node_modules.
+    web = root / "web"
+    web.mkdir()
+    shutil.copyfile("monolith/site.conf", web / "default.conf")
+    for name in ["console", *sorted(k for k in services if k.endswith("-frontend"))]:
+        module = name.removesuffix("-frontend")
+        dest = web / "ui"
+        if module == "portal":
+            dest /= "portal"
+        elif name != "console":
+            dest /= "module-ui/" + module
+        dest.mkdir(parents=True)
+        ref = services[name]["image"]
+        container = output("docker", "create", "--pull=never", "--network", "none",
+                           "--platform", "linux/" + arch, ref)
+        try:
+            run("docker", "cp", container + ":/usr/share/nginx/html/.", dest)
+        finally:
+            run("docker", "rm", container, stdout=subprocess.DEVNULL)
+        require((dest / "index.html").is_file() and (dest / "assets").is_dir(), f"Missing frontend: {name}")
+    (web / "Dockerfile").write_text("""FROM localhost:5001/nginx:alpine
+COPY default.conf /etc/nginx/conf.d/default.conf
+COPY ui/ /srv/ui/
+RUN chmod -R a+rX /srv/ui && nginx -t
+""")
+    run("docker", "build", "--network", "none", "--platform", "linux/" + arch,
+        "--iidfile", root / "web.id", web)
+    image = (root / "web.id").read_text().strip()
+    entries = ["/srv/" + str(p.relative_to(web)) for p in (web / "ui").rglob("index.html")]
+    run("docker", "run", "--rm", "--network", "none", "--user", "nginx", "--entrypoint", "sh",
+        image, "-ec", 'for page do test -r "$page"; done', "_", *entries)
+    return image
+
+
 def package(env):
     arch = output("docker", "version", "--format", "{{.Server.Arch}}")
     dist = Path("dist")
@@ -93,6 +129,8 @@ def package(env):
                                      "{{.Id}} {{.Os}}/{{.Architecture}}", ref.split("@")[-1]).split()
             require(platform == "linux/" + arch, f"Unexpected platform for {name}")
             images[name] = image
+        with tempfile.TemporaryDirectory(dir=dist) as staging:
+            images["nginx"] = web_image(services, Path(staging), arch)
         (root / "images.json").write_text(json.dumps(images, indent=2))
         paths = sorted(p for p in root.rglob("*") if p.is_file())
         run("docker", "image", "save", "-o", root / "images.tar", *sorted(set(images.values())))
@@ -109,7 +147,7 @@ def package(env):
 def render(services, images, project, port):
     isolate = importlib.import_module("scripts.utils.disposable-compose").isolate_compose
     aliases = members(services["monolith"])
-    stack = isolate({"services": services}, [*INFRA, *INDEPENDENT, *aliases, "monolith"], project, images, label=LABEL)
+    stack = isolate({"services": services}, [*INFRA, *INDEPENDENT, *aliases, "monolith", "nginx"], project, images, label=LABEL)
     stack["networks"]["isolated"]["name"] = project + "-site"
     app = stack["services"]
     app["postgres"]["command"] += ["-c", "cluster_name=" + project]
@@ -123,12 +161,12 @@ def render(services, images, project, port):
             del stack["volumes"][app[name]["volumes"][index]["source"]]
             app[name]["volumes"][index] = mount
     app["monolith"]["networks"]["isolated"]["aliases"] = aliases
-    for name, target, published in (("monolith", 8000, port), ("gateway", 8000, port), ("meilisearch", 7700, 0)):
+    for name, target, published in (("nginx", 80, port), ("meilisearch", 7700, 0)):
         app[name]["networks"]["ingress"] = {}
         app[name]["ports"] = [{"target": target, "host_ip": "127.0.0.1", "published": str(published)}]
-    # System is internal in both modes.
-    app["system-backend"].pop("ports")
-    app["system-backend"]["networks"].pop("ingress")
+    for name in ("system-backend", "gateway"):
+        app[name].pop("ports")
+        app[name]["networks"].pop("ingress")
     if app["postgres"]["environment"]["POSTGRES_DB"] != "addp_test":
         app["postgres"].pop("ports")
         app["postgres"]["networks"].pop("ingress")
@@ -188,7 +226,9 @@ def install(args, env, daemon):
     run("docker", "image", "load", "-i", "images.tar", stdout=subprocess.DEVNULL)
     run("docker", "image", "inspect", *sorted(set(images.values())), stdout=subprocess.DEVNULL)
     STATE.mkdir(mode=0o700)
-    shutil.copyfile(".env.example", STATE / ".env.example")
+    template = Path(".env.example").read_text()
+    (STATE / ".env.example").write_text(template.replace(
+        "ADDP_PLATFORM_ADMIN_MODE=standard", "ADDP_PLATFORM_ADMIN_MODE=" + args.platform_admin_mode))
     run("bash", Path("scripts/prod/setup-env.sh").absolute(), cwd=STATE, env=env)
     origin = f"http://127.0.0.1:{args.port}"
     env.update(POSTGRES_DB=args.database, ADDP_DATABASE_RUNTIME_USER="platform_runtime",
@@ -211,6 +251,9 @@ def install(args, env, daemon):
         env[key] = value
     stack = render(templates(STATE / ".env", env), images, args.project, args.port)
     STACK.write_text(json.dumps(stack))
+    for name in ("system-backend", "monolith"):
+        require(stack["services"][name]["environment"]["ADDP_PLATFORM_ADMIN_MODE"] == args.platform_admin_mode,
+                f"Incorrect platform administrator mode for {name}")
     prepare_database(env, stack["services"])
     try:
         run(sys.executable, "scripts/prod/publish-module-declarations.py", "--bootstrap-compose",
@@ -225,7 +268,7 @@ def switch(stack, mode):
     aliases = services["monolith"]["networks"]["isolated"]["aliases"]
     # Never stop shared dependencies when changing the API processes.
     if mode == "stop":
-        run(*COMPOSE, "stop", "-t", "45", *INDEPENDENT)
+        run(*COMPOSE, "stop", "-t", "45", "nginx", *INDEPENDENT)
     if mode == "microservices":
         run(*COMPOSE, "stop", "-t", "45", "monolith")
         up(*INFRA)
@@ -240,7 +283,7 @@ def switch(stack, mode):
             return
         up(*INFRA)
         up("monolith")
-    up(*INDEPENDENT)
+    up(*INDEPENDENT, "nginx")
     print(mode, services["monolith"]["environment"]["PUBLIC_API_URL"])
 
 
@@ -250,7 +293,11 @@ def main():
     setup = commands.add_parser("install")
     setup.add_argument("--project", default="addp-mono-" + secrets.token_hex(8))
     setup.add_argument("--port", type=int, required=True)
+    setup.add_argument("--platform-admin-mode", choices=("standard", "simple"), default="standard")
     setup.add_argument("--database", choices=("addp", "addp_test"), default="addp")
+    commands.add_parser("iam-prepare")
+    apply = commands.add_parser("iam-apply")
+    apply.add_argument("--manifest", required=True, type=Path)
     for name in ("package", "monolith", "microservices", "stop", "status"):
         commands.add_parser(name)
     args = parser.parse_args()
@@ -275,7 +322,22 @@ def main():
         owner = output("docker", "network", "inspect", stack["name"] + "-site",
                        "--format", '{{index .Labels "' + LABEL + '"}}')
         require(owner == stack["name"], "Wrong site network")
-        if args.command == "status":
+        if args.command in ("iam-prepare", "iam-apply"):
+            require(sys.stdin.isatty() and sys.stdout.isatty(), "IAM bootstrap requires an interactive terminal")
+            system = stack["services"]["system-backend"]
+            settings = system["environment"]
+            command = ["docker", "run", "--pull=never", "--rm", "-it", "--log-driver", "none",
+                       "--network", stack["name"] + "-site", "--entrypoint", "/bootstrap",
+                       "-v", f"{Path('addp-iam-bootstrap').absolute()}:/bootstrap:ro"]
+            for key in settings:
+                command.extend(["-e", key])
+            if args.command == "iam-apply":
+                command.extend(["-v", f"{args.manifest.resolve(strict=True)}:/admin.json:ro",
+                                system["image"], "apply", "--manifest", "/admin.json"])
+            else:
+                command.extend([system["image"], "prepare"])
+            run(*command, env={**env, **settings})
+        elif args.command == "status":
             run(*COMPOSE, "ps", "-a")
         else:
             switch(stack, args.command)

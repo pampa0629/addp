@@ -39,6 +39,62 @@ class MonolithSiteTest(unittest.TestCase):
             self.assertTrue((SCRIPT.parents[2] / name).is_file(), name)
             self.assertFalse(set(Path(name).parts) & {".env", ".dev-state", "state"})
 
+    def test_site_publishes_one_browser_origin_and_keeps_both_backends_internal(self):
+        import sys
+        from unittest.mock import patch
+        site = self.site
+        aliases = ["gateway", "system-backend"]
+        names = (*site.INFRA, *site.INDEPENDENT, *aliases, "monolith", "nginx")
+        services = {name: {"image": name, "volumes": [], "command": [],
+                           "environment": {"POSTGRES_DB": "addp"}} for name in names}
+        services["monolith"]["networks"] = {"site": {"aliases": aliases}}
+        with patch.object(sys, "path", [str(SCRIPT.parents[2]), *sys.path]):
+            app = site.render(services, {}, "fresh", 28000)["services"]
+        self.assertEqual(app["nginx"]["ports"], [{"target": 80, "host_ip": "127.0.0.1", "published": "28000"}])
+        for name in ("system-backend", "monolith", "gateway", "postgres"):
+            self.assertNotIn("ports", app[name])
+            self.assertNotIn("ingress", app[name]["networks"])
+        self.assertIn("gateway", app["monolith"]["networks"]["isolated"]["aliases"])
+
+    def test_iam_uses_installed_mode_and_never_runs_without_a_terminal(self):
+        import sys
+        from unittest.mock import patch
+        site = self.site
+        import contextlib
+        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
+            root = Path.cwd()
+            (root / "images.json").touch()
+            (root / "engine").write_text("local-engine")
+            manifest = root / "admin.json"
+            manifest.write_text("{}")
+            for mode, command in [("standard", "iam-prepare"), ("simple", "iam-apply")]:
+                system = {"image": "system-id", "environment": {
+                    "ADDP_PLATFORM_ADMIN_MODE": mode, "ADDP_DATABASE_RUNTIME_PASSWORD": "test-only"}}
+                stack = root / "stack.json"
+                stack.write_text(json.dumps({"name": "sample", "services": {"system-backend": system}}))
+                args = ["deployment.py", command]
+                if command == "iam-apply":
+                    args.extend(["--manifest", str(manifest)])
+                with patch.dict(os.environ, {"DOCKER_HOST": "unix:///test", "ADDP_PLATFORM_ADMIN_MODE": "external"}, clear=True), \
+                        patch.object(site, "STATE", root), patch.object(site, "STACK", stack), \
+                        patch.object(sys, "argv", args), patch.object(sys, "path", list(sys.path)), \
+                        patch.object(sys, "stdin") as stdin, patch.object(sys, "stdout") as stdout, \
+                        patch.object(site, "output", side_effect=["local-engine", "sample"] * 2), \
+                        patch.object(site, "run") as run:
+                    stdin.isatty.return_value = True
+                    stdout.isatty.return_value = False
+                    with self.assertRaisesRegex(SystemExit, "interactive terminal"):
+                        site.main()
+                    run.assert_not_called()
+                    stdout.isatty.return_value = True
+                    site.main()
+                    run.assert_called_once()
+                    argv = run.call_args.args
+                    self.assertIn(command.removeprefix("iam-"), argv)
+                    self.assertEqual(argv[argv.index("--log-driver") + 1], "none")
+                    self.assertEqual(run.call_args.kwargs["env"]["ADDP_PLATFORM_ADMIN_MODE"], mode)
+                    self.assertNotIn("test-only", " ".join(argv))
+
     def test_switch_excludes_independent_services_and_stops_system_last(self):
         from unittest.mock import patch
         site = self.site
@@ -47,9 +103,9 @@ class MonolithSiteTest(unittest.TestCase):
                                              "environment": {"PUBLIC_API_URL": "http://localhost"}}}}
         for mode, expected in [
             ("monolith", [("stop", "gateway", "manager-backend"), ("stop", "system-backend"),
-                          ("up", *site.INFRA), ("up", "monolith"), ("up", *site.INDEPENDENT)]),
+                          ("up", *site.INFRA), ("up", "monolith"), ("up", *site.INDEPENDENT, "nginx")]),
             ("microservices", [("stop", "monolith"), ("up", *site.INFRA), ("up", "system-backend"),
-                               ("up", "gateway", "manager-backend"), ("up", *site.INDEPENDENT)]),
+                               ("up", "gateway", "manager-backend"), ("up", *site.INDEPENDENT, "nginx")]),
         ]:
             calls = []
             with patch.object(site, "run", lambda *args: calls.append(("stop", *args[len(site.COMPOSE)+3:]))), \
@@ -380,6 +436,7 @@ class BuildRegistrationTest(unittest.TestCase):
         self.assertIn("monolith: missing dedicated runtime image", errors)
         self.assertIn("monolith: missing explicit site installer package", errors)
         self._write("monolith/deployment.py", "")
+        self._write("monolith/site.conf", "")
         self._write("monolith/Dockerfile.prebuilt", 'ENTRYPOINT ["/app/monolith"]\n')
         with (self.repository / "Makefile").open("a") as makefile:
             makefile.write("\npackage-monolith-site: package-monolith\n\tpython3 monolith/deployment.py package\n"
