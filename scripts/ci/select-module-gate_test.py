@@ -426,6 +426,59 @@ class SelectModuleGateTest(unittest.TestCase):
                 )
                 self.assertEqual(f"run={str(expected).lower()}\n", output.read_text(encoding="utf-8"))
 
+    def test_selector_maintenance_keeps_only_consumers_of_changed_options(self):
+        source = SCRIPT.read_text()
+        gate = "sample-metrics"
+        self.commit("scripts/test/sample-metrics-gate.sh",
+                    "# ADDP_T2_INPUT_FILES=sample/probe.py\n# ADDP_T2_CASE_INPUT_FILES[special]=sample/case.py\n")
+        self.base = self.commit(MODULE.MODULE_SELECTOR, source)["ADDP_CI_HEAD"]
+        plugin = source.replace('plugins += ("common/format/plugins/",)', 'plugins += ("common/format/plugins/test/",)')
+        self.assertNotEqual(plugin, source)
+        owner = plugin.replace("skip_registration = internal or", "skip_registration =")
+        self.assertNotEqual(owner, plugin)
+        self.commit(MODULE.MODULE_SELECTOR, owner.replace('help="select engine plugins', 'help="only select engine plugins'))
+        event = self.commit("scripts/ci/select-module-gate_test.py")
+
+        def selected(env, **kwargs):
+            return MODULE.select_module(self.repository, "sample", env, **kwargs)[0]
+
+        for kind in ("pull_request", "push", "schedule"):
+            env = event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base}
+            self.assertFalse(selected(env))
+            self.assertFalse(MODULE.select_module(self.repository, "other", env, frontend=True)[0])
+            release = env | {"ADDP_CI_RELEASE_SELECTION": "true"}
+            self.assertFalse(selected(release))
+            self.assertFalse(selected(release, t2_gate=gate, t2_case="special"))
+            self.assertTrue(selected(release, t2_gate=gate, isolated_plugin_inputs=True))
+        mixed = self.commit("sample/case.py") | {"ADDP_CI_RELEASE_SELECTION": "true"}
+        self.assertTrue(selected(mixed, t2_gate=gate, t2_case="special"))
+        self.assertEqual([MODULE.MODULE_SELECTOR], MODULE.release_changed_paths(
+            MODULE.load_changed_gate(self.repository), self.repository, self.base, event["ADDP_CI_HEAD"],
+            (MODULE.MODULE_SELECTOR,)))
+        self.commit("sample/backend/main.go")
+        self.assertTrue(selected(self.commit("docs/plan/mixed.md") | {"ADDP_CI_RELEASE_SELECTION": "true"}))
+
+    def test_selector_scope_preserves_shared_and_unknown_changes(self):
+        source = SCRIPT.read_text()
+        self.base = self.commit(MODULE.MODULE_SELECTOR, source)["ADDP_CI_HEAD"]
+        for old, new in (
+            ('"common/engine/plugins/tidb",', '"common/engine/plugins/tidb/new",'),
+            ('isolated_plugin_inputs: bool = False', 'isolated_plugin_inputs: bool = True'),
+            ('if isolated_plugin_inputs:', 'if isolated_plugin_inputs or frontend:'),
+            ('if isolated_plugin_inputs:', 'if isolated_plugin_inputs:\n        pass\n    else:'),
+            ('scope.add_argument("--isolated-plugin-inputs",', 'scope.add_argument("--other",'),
+            ('def selection_range(', 'def changed_range('),
+            ('def select_module(', 'broken syntax ('),
+        ):
+            with self.subTest(change=new):
+                changed = source.replace(old, new)
+                self.assertNotEqual(source, changed)
+                env = self.commit(MODULE.MODULE_SELECTOR, changed)
+                packages_only = "tidb/new" in new
+                for args in ({}, {"ADDP_CI_RELEASE_SELECTION": "true"}):
+                    self.assertEqual(not packages_only, MODULE.select_module(self.repository, "sample", env | args)[0])
+                self.assertEqual(not packages_only, MODULE.select_module(self.repository, "other", env, frontend=True)[0])
+
     def test_release_only_selector_maintenance_does_not_expand_frontend(self) -> None:
         source = SCRIPT.read_text(encoding="utf-8")
         self.base = self.commit(MODULE.MODULE_SELECTOR, source)["ADDP_CI_HEAD"]
