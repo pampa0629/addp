@@ -910,6 +910,53 @@ class SelectModuleGateTest(unittest.TestCase):
             with self.subTest(config=old):
                 self.assertTrue(selected(self.commit(file, source.replace(old, new, 1))))
 
+    def test_iam_keeps_its_own_controls_and_skips_independent_execution_packages(self) -> None:
+        gate = "system-iam-postgres"
+        runner = f"scripts/test/{gate}-gate.sh"
+        self.commit("system/backend/go.mod", "module example.com/system\nrequire github.com/addp/common v0.0.0\n")
+        self.commit(runner, (SCRIPT.parents[2] / runner).read_text())
+        selector = SCRIPT.read_text()
+        workflow = (SCRIPT.parents[2] / MODULE.RELEASE_WORKFLOW).read_text()
+        self.commit(MODULE.MODULE_SELECTOR, selector)
+        self.base = self.commit(MODULE.RELEASE_WORKFLOW, workflow)["ADDP_CI_HEAD"]
+
+        def selected(env):
+            return MODULE.select_module(self.repository, "system", env | {"ADDP_CI_RELEASE_SELECTION": "true"},
+                                        t2_gate=gate)[0]
+
+        # A sibling package list and selection step can change together.
+        sibling = workflow.replace("Select TiDB provider", "Select affected TiDB provider")
+        self.assertNotEqual(sibling, workflow)
+        self.commit(MODULE.RELEASE_WORKFLOW, sibling)
+        changed = selector.replace('"common-tidb": {', '"common-tidb": {"common/other",')
+        self.assertNotEqual(changed, selector)
+        self.commit(MODULE.MODULE_SELECTOR, changed)
+        self.commit("common/client/other_test.go")
+        event = self.commit("system/backend/internal/service/cdc_metrics_identity_test.go")
+        for env in (event, event | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": self.base},
+                    event | {"ADDP_CI_EVENT": "schedule", "ADDP_CI_SCHEDULE_BASE": self.base}):
+            self.assertFalse(selected(env))
+        for env in ({"ADDP_CI_EVENT": "workflow_dispatch"}, {"ADDP_CI_FORCE": "true"},
+                    {"ADDP_CI_EVENT": "schedule"}):
+            self.assertTrue(selected(env))
+
+        for old, new in (("make test-system-iam-postgres", "make test-other"),
+                         ("Select System IAM PostgreSQL gate", "Select changed IAM gate"),
+                         ("steps.system.outputs.run", "steps.other.outputs.run"),
+                         ("contents: read", "contents: write")):
+            with self.subTest(change=old):
+                self.assertTrue(selected(self.commit(MODULE.RELEASE_WORKFLOW, sibling.replace(old, new))))
+        self.commit(MODULE.RELEASE_WORKFLOW, sibling)
+        self.assertTrue(selected(self.commit(MODULE.MODULE_SELECTOR, changed.replace(
+            "t2_execution_inputs: bool = False", "t2_execution_inputs: bool = True"))))
+        self.commit(MODULE.MODULE_SELECTOR, changed)
+        for path in ("common/authorization/grant.go", "system/backend/internal/migration/iam.go",
+                     "system/backend/internal/service/cdc_metrics_identity.go", "system/backend/internal/api/iam_test.go",
+                     "scripts/test/dev-platform-database-gate.sh", "scripts/test/system-iam-browser-login.mjs"):
+            with self.subTest(path=path):
+                self.assertTrue(selected(self.commit(path)))
+                self.base = self.commit("docs/plan/notes.md", path)["ADDP_CI_HEAD"]
+
     def test_release_suites_use_own_contracts_and_preserve_explicit_full_runs(self) -> None:
         gate_paths = {
             "common-ftp": "business/ftp/admission.py",

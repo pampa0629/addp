@@ -766,6 +766,20 @@ jobs:
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: python3 scripts/ci/select-module-gate.py --module transfer
 
+      - name: Select release workflow audit
+        id: audit
+        env:
+          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_BEFORE: ${{ github.event.before }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+          ADDP_CI_FORCE: ${{ steps.system.outputs.run }}
+        run: bash scripts/ci/select-gate-by-paths.sh "Release audit" '.github/workflows/release-and-t2-gates.yml' 'scripts/test/workflow-security-gate.py'
+
+      - name: Audit release workflow
+        if: steps.audit.outputs.run != 'false'
+        run: make test-workflow-security
+
       - name: Validate required gate selections
         env:
           ADDP_CI_CLI_SELECTED: ${{ steps.cli.outputs.run }}
@@ -1005,9 +1019,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-
-      - name: Audit release workflow
-        run: make test-workflow-security
 
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
