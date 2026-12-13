@@ -4,6 +4,7 @@
 
 ## 目录
 
+- [单体运行包](#单体运行包)
 - [compile.sh](#compilesh) - Go 二进制编译
 - [build-images.sh](#build-imagessh) - 产品镜像构建
 - [build-supermap-workflow-base.sh](#build-supermap-workflow-basesh) - SuperMap 私有基础镜像
@@ -57,6 +58,32 @@ make build BUILD_ARGS="--arch both --services system-backend,gateway"
 缓存比较真实 Go 依赖图、共享代码、构建配置及工具链输入的指纹，不按文件修改时间判断。已有产物缺少指纹也须重编译。构建前后输入必须一致，成功后才替换正式二进制并记录指纹；失败清理本次临时产物。原子构建与身份规则见[生命周期规范](../../docs/spec/addp开发服务生命周期与构建身份规范.md#二原子构建)。
 
 保留 Go 模块和编译缓存；需要复验产物时使用 `make build BUILD_ARGS=--force`，不以定期删除缓存作为日常构建步骤。
+
+## 单体运行包
+
+用于已经完成安装、需要合并 18 个 Go 入口的独占验证环境。构建机在仓库根目录执行以下命令。第二条命令使用第一条生成的本机架构 Linux 文件，需准备 `golang:1.24`、`localhost:5001/ubuntu:24.04`、Docker BuildKit 和 Compose。
+
+```bash
+make build BUILD_ARGS="--services monolith"
+make package-monolith
+```
+
+输出 `dist/addp-monolith-linux-<arch>.tgz`。包含离线镜像、Compose JSON 和校验清单。镜像以非 root 用户运行。模板取自根 Compose 的未插值配置，打包时不会写入现场环境变量。模块共用的配置如果发生未处理的冲突，打包失败。构建不会推送镜像，也不会启动平台。
+
+使用前需要独立虚拟机或独占宿主机，单独的数据库、缓存、搜索、对象存储及应用身份。按原安装入口准备数据库并发布模块声明，保留 Security 和所需 Worker，停止将由单体承接的 18 个服务。不要连接仍在工作的微服务网络或共享 Infra。使用与安装时一致的专用运行配置文件，包含数据库运行账号、服务凭据、搜索密钥等，额外设置 `ADDP_MONOLITH_NETWORK` 指向该环境中已存在的专用网络。不要传入数据库部署账号。外部计算引擎按原方式部署。
+
+以下示例在目标机的空目录解压 ARM64 运行包，使用独立项目名和绝对路径的配置文件。镜像只从本地加载，Gateway 绑定回环随机端口，其他 API 仅在容器网络中可达。
+
+```bash
+tar -xzf /path/to/addp-monolith-linux-arm64.tgz
+shasum -a 256 -c SHA256SUMS && docker image load -i image.tar
+docker compose -p addp-monolith --env-file /path/to/site.env -f compose.json up -d --wait --wait-timeout 120
+docker compose -p addp-monolith --env-file /path/to/site.env -f compose.json port monolith 8000
+```
+
+使用同一组参数执行 `stop monolith` 停止，执行 `up -d --wait` 重新启动，执行 `down` 移除该项目的容器和独立入口网络。外部网络与基础设施由原部署维护。切回同版本的微服务之前先确认单体已退出。运行包不含前端、数据库安装程序、迁移回退、独立 Worker 和计算引擎。
+
+在短时间内连续启动单体的验证中，18 个就绪检查均成功后，仍有服务令牌请求被限流、元数据读取返回 500 的记录。重启验收须包含登录后的业务读取。该运行包仅用于隔离验证。
 
 ## build-images.sh
 

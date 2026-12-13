@@ -737,6 +737,14 @@ def validate_registration(repository: Path) -> list[str]:
             errors.append("monolith: missing Go composition entry point")
         if not re.search(r'if \[ "\$SELECTED_SERVICES" = monolith \]; then\s+SERVICES=\("monolith:monolith"\)', compile_script):
             errors.append("monolith: explicit compiler target is missing")
+        package = make_recipe(makefile, "package-monolith") or ""
+        dockerfile = repository / "monolith/Dockerfile.prebuilt"
+        registered_dockerfiles.add("monolith/Dockerfile.prebuilt")
+        if ("-f monolith/Dockerfile.prebuilt" not in package or "docker image save" not in package
+                or "--no-interpolate" not in package or "docker push" in package):
+            errors.append("monolith: missing isolated offline packaging target")
+        if not dockerfile.is_file() or 'ENTRYPOINT ["/app/monolith"]' not in dockerfile.read_text():
+            errors.append("monolith: missing dedicated runtime image")
         if "monolith" in compiled or "monolith" in images:
             errors.append("monolith: prototype must stay out of the default release")
 

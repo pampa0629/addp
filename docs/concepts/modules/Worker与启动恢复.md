@@ -12,6 +12,8 @@ System、Gateway、Meta、Manager、Asset、Catalog、Develop、Graph、Model、
 
 原型只用于隔离验证。单体进程不设置通用的 `DB_SCHEMA`，各模块沿用自己的 schema。`SERVICE_HOST` 指向该进程的可达地址，各模块按现有独立端口注册。一个进程启动身份对应不同模块定义下的运行记录。独立 Worker、Security、按需启用的 Inference 和计算引擎继续独立运行。原本内嵌在后端的执行监督器仍归所属模块。进程统一设置时区（部署时沿用 `TZ=Asia/Shanghai`）和日志，System 在其他模块退出后关闭共享数据源连接池。原型不启用进程级观测导出，日志按模块归属、指标和追踪隔离、完整安装升级与全模块验收是正式发布前提。微服务沿用独立命令与原发布清单。
 
+单体运行包使用专用 Docker 镜像。打包时从根 Compose 的未插值模板选择组合入口拥有的服务，保留服务名作为容器内网别名，复用每个入口的就绪检查。各模块沿用各自的端口和 schema 默认值。只向宿主机回环地址映射 Gateway，实例使用显式指定的独占网络和运行凭据。运行包不接管 Infra，不负责数据库安装或声明发布，不能与同一套微服务实例同时连接到同一个现场。详见[单体运行包](../../../scripts/build/README.md#单体运行包)。
+
 ## Worker 运行时
 
 ADDP 的 execution worker 是执行 owner 的运行时角色。Quality、Meta、Security 和 Transfer bounded 使用各模块附属的独立 Worker 进程，Transfer continuous 使用专用长期运行时 Worker；Develop query/workflow/script、Manager bounded、Orchestrator orchestration 与 Model logical table materialization 使用各自 Backend 内嵌的有界执行监督器。Manager 当前的受管快显任务由 Manager Backend 持有领域 execution 并把重型计算委托给独立专业 Workflow Runtime；`pptx_pdf_generation` 唯一调用 Document Workflow `document_to_pdf`，LibreOffice 不进入 Manager 进程。PostgreSQL/PostGIS 原生 MVT、MySQL/Oracle 临时 FlatGeobuf 到 GeoPython PMTiles、文件或对象到 GeoPython PMTiles，以及矢量物化视图仍按各自既有唯一执行路线运行。Manager 受管当前结果任务不启动 owner scheduler；Embedding 的逐 item 调度器独立保留。后续若统一引入 Manager Worker，必须整体迁移对应任务类型的 execution owner，不保留 Backend 与 Worker 双轨。

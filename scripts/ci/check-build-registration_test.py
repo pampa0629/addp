@@ -331,6 +331,13 @@ class BuildRegistrationTest(unittest.TestCase):
         self.assertIn("monolith: explicit compiler target is missing", MODULE.validate_registration(self.repository))
         script = self.repository / "scripts/build/compile.sh"
         script.write_text(script.read_text() + 'if [ "$SELECTED_SERVICES" = monolith ]; then\n    SERVICES=("monolith:monolith")\nfi\n')
+        errors = MODULE.validate_registration(self.repository)
+        self.assertIn("monolith: missing isolated offline packaging target", errors)
+        self.assertIn("monolith: missing dedicated runtime image", errors)
+        self._write("monolith/Dockerfile.prebuilt", 'ENTRYPOINT ["/app/monolith"]\n')
+        with (self.repository / "Makefile").open("a") as makefile:
+            makefile.write("\npackage-monolith:\n\tdocker build -f monolith/Dockerfile.prebuilt .\n"
+                           "\tdocker compose config --no-interpolate\n\tdocker image save image\n")
         self.assertEqual([], MODULE.validate_registration(self.repository))
         script.write_text(script.read_text().replace("SERVICES=(\n", 'SERVICES=(\n    "monolith:monolith"\n'))
         self.assertIn("monolith: prototype must stay out of the default release", MODULE.validate_registration(self.repository))

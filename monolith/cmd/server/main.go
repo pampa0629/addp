@@ -32,8 +32,15 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "compose" {
+		if err := writeCompose(os.Stdin, os.Stdout, os.Args[2]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) != 1 {
-		fmt.Fprintln(os.Stderr, "usage: monolith")
+		fmt.Fprintln(os.Stderr, "usage: monolith [compose IMAGE]")
 		os.Exit(2)
 	}
 	config.LoadEnv()
