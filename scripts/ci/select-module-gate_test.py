@@ -1361,12 +1361,23 @@ class SelectModuleGateTest(unittest.TestCase):
             outputs = selected_outputs()
             self.assertEqual(outputs, dict.fromkeys(keys, "false"))
 
-            for path in ("docs/books/数据治理100问/tools/validate.py", "business/README.md"):
-                with self.subTest(documentation_path=path):
-                    result = select(self.push(path))
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    outputs = selected_outputs()
-                    self.assertEqual(outputs, dict.fromkeys(keys, "false"))
+            for path in ("AGENTS.md", "docs/plan/receipt.md", "docs/books/数据治理100问/tools/validate.py",
+                         "business/README.md"):
+                event = self.push(path)
+                base = event["ADDP_CI_BEFORE"]
+                for kind in ("pull_request", "push", "schedule"):
+                    with self.subTest(documentation_path=path, event=kind):
+                        result = select(event | {"ADDP_CI_EVENT": kind, "ADDP_CI_PR_BASE": base,
+                                                 "ADDP_CI_SCHEDULE_BASE": base})
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        outputs = selected_outputs(registration=False)
+                        self.assertEqual(outputs, dict.fromkeys(keys, "false") | {"connect": str(kind == "schedule").lower()})
+
+            for path in ("other/frontend/src/view.js", ".github/workflows/platform-ci.yml"):
+                base = self.push("docs/plan/receipt.md", path)["ADDP_CI_BEFORE"]
+                result = select(self.push(path) | {"ADDP_CI_BEFORE": base})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                selected_outputs(registration=True)
 
             self.commit("common/execution/failure_diagnostic.go", "diagnostic update\n")
             mixed = self.commit("scripts/prod/connect-access.py", "credential update\n")
@@ -1483,6 +1494,38 @@ class SelectModuleGateTest(unittest.TestCase):
             self.repository, "common", kafka_compose, t2_gate="common-apache-kafka",
             isolated_plugin_inputs=True,
         )[0])
+
+    def test_monitor_metrics_excludes_only_undeclared_plugins(self):
+        script = "scripts/test/monitor-metrics-gate.sh"
+        self.commit("monitor/backend/go.mod", "module example.com/monitor\nrequire github.com/addp/common v0.0.0\n")
+        self.commit(script, (SCRIPT.parents[2] / script).read_text())
+
+        def metrics(event, case=None):
+            return MODULE.select_module(
+                self.repository, "monitor", event | {"ADDP_CI_RELEASE_SELECTION": "true"},
+                t2_gate="monitor-metrics", isolated_plugin_inputs=case is None, t2_case=case,
+            )[0]
+
+        before = self.push("common/engine/plugins/icebergrest/facts.go")["ADDP_CI_BEFORE"]
+        self.push("common/format/plugins/iceberg/structure.go")
+        event = self.push("monitor/frontend/e2e/host-resource-filters.spec.js")
+        for kind in ("pull_request", "push", "schedule"):
+            env = event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": before,
+                           "ADDP_CI_PR_BASE": before, "ADDP_CI_SCHEDULE_BASE": before}
+            for case in (None, "node-recovery", "directory-publication"):
+                self.assertFalse(metrics(env, case))
+            self.assertTrue(MODULE.select_module(self.repository, "monitor", env)[0])
+        for path in ("common/processmetrics/sample_linux.go", "common/engine/plugin/plugin.go",
+                     "scripts/test/docker-compose.monitor-metrics-t2.yml", "scripts/infra/node-recovery.py"):
+            change = self.push(path)
+            self.assertTrue(metrics(change))
+            self.assertTrue(metrics(change | {"ADDP_CI_BEFORE": before}))
+        self.assertTrue(metrics(change, "node-recovery"))
+        self.assertTrue(metrics(change, "directory-publication"))
+        self.push(script, "# ADDP_T2_INPUT_FILES=common/format/plugins/iceberg/\n")
+        self.assertTrue(metrics(self.push("common/format/plugins/iceberg/reader.go")))
+        for kind in ("workflow_dispatch", "schedule"):
+            self.assertTrue(metrics({"ADDP_CI_EVENT": kind}))
 
     def test_native_gates_use_their_own_input_declarations(self) -> None:
         providers = ("common-doris-decimal", "common-oceanbase", "common-opengauss", "common-gaussdb")

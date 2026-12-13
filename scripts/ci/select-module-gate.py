@@ -825,8 +825,9 @@ def select_owner_go_runners(repository: Path, environment: dict[str, str]) -> No
             or private_backend_go(repository, base, head, path)
             for path in inputs
         )
-        print(f"frontend_scope={'backend-only' if internal else 'standard'}", file=output)
-        print(f"Frontend registration: {'skipped (no frontend inputs)' if internal else 'selected'}")
+        skip_registration = internal or changed_gate.documentation_only(files) or changed_gate.book_only(files)
+        print(f"frontend_scope={'backend-only' if skip_registration else 'standard'}", file=output)
+        print(f"Frontend registration: {'skipped (no frontend inputs)' if skip_registration else 'selected'}")
         for owner, fixtures in OWNER_GO_FIXTURES.items():
             roots = tuple(root for root in go_roots if root.startswith(owner + "/"))
             matches = shared | fixtures.intersection(files) | {path for path in files if path.startswith(roots)}
@@ -1235,7 +1236,12 @@ def select_module(
         frontends = ("common-frontend/", *(f"{owner}/frontend/" for owner in registered))
         files = [path for path in files if not path.startswith(frontends)]
     if isolated_plugin_inputs:
-        files = [path for path in files if not path.startswith("common/engine/plugins/")]
+        # Directly declared inputs already matched above. Monitor's metrics
+        # probes compile neither the engine nor the format plugin registry.
+        plugins = ("common/engine/plugins/",)
+        if t2_gate == "monitor-metrics":
+            plugins += ("common/format/plugins/",)
+        files = [path for path in files if not path.startswith(plugins)]
     affected = changed_gate.affected_modules(
         repository, files, frontend=frontend, include_t2_inputs=t2_gate is None, release_selection=release_selection,
     )
@@ -1263,7 +1269,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--frontend", action="store_true", help="select inputs consumed by the frontend gate")
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument("--isolated-plugin-inputs", action="store_true",
-                       help="select engine plugin paths only through the gate's declared inputs")
+                       help="select engine plugins (also format plugins for Monitor metrics) via declared inputs")
     scope.add_argument("--t2-inputs-only", action="store_true", help="select only declared T2 inputs and CI controls")
     scope.add_argument("--t2-execution-inputs", action="store_true",
                        help="select declared T2 inputs and the execution workflow configuration")
