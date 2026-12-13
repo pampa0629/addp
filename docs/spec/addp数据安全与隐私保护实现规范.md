@@ -445,7 +445,7 @@ Manager 的 `downloads/file`、`storage-stream` 和 `storage-assets` 为原始�
 
 2026-10-17 固定 neo4j:5-community 的 EXPLAIN 将 MATCH 和远程 LOAD CSV 均标 READ_ONLY。只观察分类，两条均未执行。AccessMode 与读副本只管路由。[驱动事务文档](https://neo4j.com/docs/go-manual/current/transactions/)。
 
-**验收。** 见[同步、在途与生命周期](#十六测试与验收)，覆盖不相交、同引擎未纳管、命中、未知／外部／联邦、换绑和跨 Tenant。门禁为 `make test-changed` 及受影响模块，含 `make test-module MODULE=common GO_ONLY=1`、`make test-common-postgres`、`make test-security-postgres`、`make test-develop-postgres`。核 CI 自动发现和 Hosted 登记。
+**验收。** 见[同步、在途与生命周期](#十六测试与验收)，覆盖不相交、同引擎未纳管、命中、未知／外部／联邦、换绑和跨 Tenant。除[通用入口](#十六测试与验收)外，执行 `make test-module MODULE=common GO_ONLY=1`、`make test-common-postgres`、`make test-security-postgres`、`make test-develop-postgres`，核 CI 自动发现与 Hosted 登记。
 
 `make test-common-neo4j` 沿 test-integration 和 Release/T2 common-neo4j 登记。独占 Compose、固定镜像摘要、随机凭据、回环端口，核范围排除、同引擎拒绝、图／表、有界不可变计划、外部源拒绝及零容器／卷／网络残留。模板、正式图查询分验。个人 Console 由用户按标准生命周期重启 Common 消费模块。Hosted 实际部署 Security 并核网络，发消费身份前以 System `--wait-protection-owners` 只读查各 Owner 持久 initialized，不能以全局 Ready 代替或改投影、checkpoint、增权、重试业务拒绝。Hosted 核纳管拒绝和另一实例未纳管，同引擎其他图放行、属性脱敏未覆盖。[Graph 场景](testing/scenarios/数据保护.md#graph-protection)。
 

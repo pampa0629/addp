@@ -1,18 +1,14 @@
-直接授权简化（2026-10-31）：逐 DataItem 直接许可、许可 Tab 与部署默认退出。直接办理沿既有 Grant 创建权限及引擎管理范围，Catalog 业务批准始终保留；PG 新增授权在共享资源树混选精确 DataItem 与真实持续节点；逐节点设置递归、提示范围重叠，展开不隐式勾选子项，选择节点不枚举叶子；其他引擎的现有 DataItem 快照选择不变。实现与验证状态见 IAM 数据模型规范。
+# CLAUDE.md
+
+## System 准入与采集
 
 Graph 保护投影 Runtime（000218）：只向既有 `tenant.graph_runtime` 发布 `security.protection_projection.read/update`，向 `platform.graph_runtime` 发布 `platform.tenant.read` 以发现待同步租户；不新增用户授权或 Role Assignment，不调整源数据访问授权。绑定变更沿现有 IAM 触发器推进服务主体授权版本。验证使用 `make test-system-iam-postgres SYSTEM_IAM_POSTGRES_TEST_ARGS="--package migration --test graph-protection-runtime"`，完整迁移门禁与既有 System CI 自动发现。
 
-# CLAUDE.md
-
 当前已落地的 PG basic 集中扫描由当前采集功能权限与引擎管理范围共同控制，不再保存或消费逐任务采集批准。System 通过精确 `scan_create_scope / scan_update_scope / scan_delete_scope / scan_execute_scope / scan_cancel_scope` 人员入口核验当前 User；独立取消权限不自动分配。Meta Runtime 的 `system.meta_collection.execute` 只核验真实冻结计划、当前引擎和执行租约，不签发数据 Grant。旧审批页面、人员 API 与专用事实 DTO 已移除，259 迁移删除旧资格表和角色绑定；通用审计和数据授权不变。标准定向验证：`make test-system-iam-postgres SYSTEM_IAM_POSTGRES_TEST_ARGS="--package engineaccess --test meta-collection"` 及 `--package migration --test meta-collection`。本次新规则的 Hosted T4 尚未验证；旧审批结果仅是[历史证据](../docs/spec/testing/evidence/数据保护与执行血缘历史证据.md#meta-采集资格验收导读)。当前规则见[集中采集规范](../docs/spec/addp授权上下文规范.md#meta-集中采集权限与范围已确认)。
 
-2026-11-01 最新目标另包含：basic／deep 共用扫描权限、元数据查看与内容读取分别授权，以及新注册人的原租户成员关系取得持续有效且可显式撤销的初始引擎管理范围。范围不附带读取 Grant，撤销后不因重新登录恢复。其中元数据动作及 PG 用户结构／血缘查询核验已实现，跨服务 T4 待验证；注册人初始管理范围与 deep 新准入仍待实现，不能沿用 PG basic 前置证据宣称完成。目标与来源生命周期统一引用[授权上下文规范](../docs/spec/addp授权上下文规范.md#552-接入阶段与-catalog-独立性)。
-
+注册人管理范围、元数据可见性与内容读取独立。PG basic 的证据不覆盖 deep、注册人初始范围和跨服务 T4。现行准入与撤销见[接入阶段与 Catalog 独立性](../docs/spec/addp授权上下文规范.md#552-接入阶段与-catalog-独立性)。
 
 数据授权办理员统一角色：`tenant.source_data_authorizer` 组合直接 Grant 创建、Catalog 人类办理和必要候选读取。直接办理须当前功能 Permission 与引擎管理资格；Catalog 办理须有效业务依据，两者分别核验功能 Permission 与当前引擎管理资格。角色不授予业务批准、Deny、机器 execute 或数据内容读取。当前模板以 `system/authorization/builtin_roles.yaml` 为准。
-
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
-
 
 > IAM 概念与平台契约以 `docs/concepts/addp账号与权限体系图.md`、`docs/spec/addp授权上下文规范.md`、`docs/spec/addp权限与角色发布规范.md` 和 `docs/spec/addp OAuth授权规范.md` 为准；System 数据与协议实现以 `system/docs/IAM数据模型与迁移规范.md` 和 `system/docs/OAuth与Fosite实现说明.md` 为准。当前实现已切换为 Principal、Tenant Membership、Role/Permission、Token Family 和 `addp.auth_context/v1`，不得恢复旧账号分级或平行认证路径。
 
@@ -62,7 +58,8 @@ Hosted Security T4 的一次性 IAM 夹具复用 `backend/cmd/online-test-fixtur
 
 幂等 Grant 签发：`system.engine_access_grants` 是精确源规则的唯一不可变存储。`approval_mode` 仅记录 `catalog/independent/task_production` 签发来源，不是 DataItem 可切换的批准模式。Catalog 来源从 accepted 回执提取规则并核验原窗口，不读取直接许可；直接来源仅按独立 Grant 创建权限、当前引擎办理范围和完整 Meta 边界签发，不配置逐项许可。公开 `POST /api/v1/system/engines/:id/access_grants` 只在当前 User 具备 Grant 创建 Permission、引擎管理资格、有效接收方及完整 Meta 边界时签发，Grant 与审计原子提交。`GET` 同路径展示当前关系，`GET /access_grants/history` 查询历史；关系存在与否不替代实际读取裁决。原编号同参重试仅恢复原历史，不续期、不复活撤销、不因后续配置变化改写结果；不同新编号不得重复发放有效关系。读取与撤销只消费同一 Grant，不拼接受理回执或许可配置。
 
-直接授权不再提供逐项许可接口或配置。最小 DataItem 身份清单与精确授权事实接口继续用于目标选择和边界核验。
+直接授权按 Grant 创建权与当前引擎管理范围核验，保留 Catalog 业务批准。PG 支持混选精确 DataItem 与持续节点，递归逐节点指定，有重叠须提示。展开不隐式勾选，选择节点不枚举叶子。其他引擎沿原快照选择。精确身份与事实接口只用于选定目标和复核，不恢复逐项许可。
+
 
 2026-10-08：000198 将现有委派管理员模板完善为“引擎授权管理员”，显式组合初始化、Grant 创建／读取／撤销和候选读取权限。当前租户有效的 `system.engine_access_delegation.create` 表达管理员管理范围，管理员无需委托自己；具体功能仍逐项核验，不能仅凭角色名称放行。角色扩展不创建委托或读取 Grant；已分配账号的授权版本推进、旧会话撤销，需重新登录。000199 仅保存不可变初始化意图，不改变历史授权事实。
 

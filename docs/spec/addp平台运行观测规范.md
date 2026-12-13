@@ -505,7 +505,7 @@ Monitor 的 `/platform-alerts` 管平台事件、规则、通知目标与投递�
 | T4 | 正式 System/Gateway/User/Service 身份和真实 SDK/exporter/页面闭环 | 已登记 `platform-node-metrics` Hosted suite |
 | T5 | 生产安装/停用/升级、真实 OS 权限、资源预算与发布 | 对应 Release suite，不能以本地或 Hosted Linux 替代 |
 
-工作区默认 `make test-changed`，单 Owner 使用 `make test-module MODULE=<owner>`；部署选择/清单导出使用 `make test-dev-lifecycle`。本地数据库先执行 `bash scripts/infra/status.sh` 核实实际映射，仅通过标准入口使用 `addp_test/addp_iam_test`，不接管个人 Infra、不另建数据库。
+按[标准入口](addp测试与验收规范.md#三标准入口)选择工作区及 Owner 门禁。部署选择与清单导出用 `make test-dev-lifecycle`。本地先以 `bash scripts/infra/status.sh` 核映射，仅用 `addp_test`、`addp_iam_test`，不接管个人 Infra 或另建库。
 
 核心故障覆盖：未部署所有观测设施、仅部署部分、单来源故障、中心故障与恢复、配置/凭据错误、进程重启和地址变化、配额/窗口缺失、跨上下文越权、预算耗尽及退出零残留。生产 HA、规模和全平台容量必须另有证据，不能从设计默认值推断。
 

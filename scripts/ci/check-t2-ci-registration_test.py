@@ -913,6 +913,8 @@ class SparkT2FrontendSelectionRegistrationTest(unittest.TestCase):
             ("catalog_search", "--module common --t2-gate common-elasticsearch --t2-case platform-catalog --t2-execution-inputs", "common-elasticsearch"),
             ("hdfs", "--module common --t2-gate common-hdfs --t2-execution-inputs", "common-hdfs"),
             ("ftp", "--module common --t2-gate common-ftp --t2-execution-inputs", "common-ftp"),
+            ("tidb", "--module common --t2-gate common-tidb --t2-execution-inputs", "common-tidb"),
+            ("mongodb_security", "--module manager --t2-gate manager-mongodb-security --t2-execution-inputs", "manager-mongodb-security"),
             ("iceberg_rest", "--module common --t2-gate common-iceberg-rest --t2-execution-inputs", "common-iceberg-rest"),
             ("neo4j", "--module common --t2-gate common-neo4j --t2-execution-inputs", "common-neo4j"),
             ("falkordb", "--module common --t2-gate common-falkordb --t2-execution-inputs", "common-falkordb"),
@@ -926,6 +928,10 @@ class SparkT2FrontendSelectionRegistrationTest(unittest.TestCase):
         for gate in ("common-ftp", "common-iceberg-rest", "common-neo4j", "common-falkordb"):
             self.assertNotIn("needs.selection.outputs.common ==", jobs[gate])
             self.assertNotIn("needs.selection.outputs.meta ==", jobs[gate])
+        for gate, output in (("common-tidb", "tidb"), ("manager-mongodb-security", "mongodb_security")):
+            self.assertIn(f"\n    if: needs.selection.outputs.{output} == 'true'\n", jobs[gate])
+            step = next(step for step in steps if f"\n        id: {output}\n" in step)
+            self.assertIn("ADDP_CI_FORCE: ${{ startsWith(github.ref, 'refs/tags/v') }}", step)
         ftp = jobs["common-ftp"]
         self.assertIn("inputs.release_suite == 'ftp-admission'", ftp)
         self.assertIn("arch: amd64", ftp)

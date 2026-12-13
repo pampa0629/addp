@@ -47,7 +47,7 @@ ADDP (All Domain Data Platform / 全域数据平台) 是一个企业级数据平
 
 ```bash
 # 1. 克隆项目
-git clone https://github.com/addp/addp.git
+git clone https://github.com/pampa0629/addp.git
 cd addp
 
 # 2. 准备声明版本的 Node/npm 后执行只读诊断
@@ -62,21 +62,11 @@ bash scripts/infra/up.sh
 
 # 5. 先验证最小开发入口；其他模块按对应指南准备 Runtime
 bash scripts/dev/start.sh -system
-
-# 6. 日常重启按构建指纹增量编译，只启停指定模块
-bash scripts/dev/restart.sh -system
-bash scripts/dev/restart.sh -manager
-bash scripts/dev/restart.sh -meta -transfer
-# 全量环境准备完成后可使用 bash scripts/dev/restart.sh -all
-
-# 7. 停止所有服务
-bash scripts/dev/stop.sh
-
-# 访问服务
-# - Console: http://localhost:5170
-# - Gateway: http://localhost:8000
-# - System Backend: http://localhost:8180
 ```
+
+先从启动输出或 `.dev-state/ports.env` 取得 Console 地址，完成[首次平台管理员初始化](docs/guide/addp%20IAM三员初始化操作指南.md)后登录。开发首选端口见下表。
+
+按需执行 `bash scripts/dev/restart.sh -system` 局部重启。结束调试后用 `bash scripts/dev/stop.sh` 停止开发服务。全量与多模块操作见[开发脚本](scripts/dev/README.md)。
 
 **特点**：
 - ✅ 业务进程在本机运行，基础设施由 Docker Compose 管理
@@ -99,7 +89,7 @@ make test-changed BASE_REF=<ref>
 make test-module MODULE=<模块>
 ```
 
-GitHub Actions 会在代码推送到 `main` 后使用独立环境复验，并每日定时检查环境和依赖漂移。本地启动、`scripts/dev/restart.sh` 和 `git commit` 不会触发 CI。新增模块、测试入口、构建单元或外部服务依赖时，必须在同一次变更中补齐根 `Makefile`、CI 路径或自动发现、平台一致性检查和文档；详细要求见 [开发原则](docs/spec/addp开发原则.md)。
+Platform CI 对目标为 `main` 的 PR 和 `main` 推送按变更选路，并每日定时检查环境和依赖漂移。本地启动、`scripts/dev/restart.sh` 和 `git commit` 不会触发 CI。新增模块、测试入口、构建单元或外部服务依赖时，必须在同一次变更中补齐根 `Makefile`、CI 路径或自动发现、平台一致性检查和文档；详细要求见 [开发原则](docs/spec/addp开发原则.md)。
 
 #### 方式二：本地 Docker 部署 (推荐集成测试)
 
@@ -111,13 +101,11 @@ make build-images
 # 2. 启动完整平台
 bash scripts/local/start.sh
 
-# 访问服务
-# - Console (推荐): http://localhost:80
-# - Gateway: http://localhost:8000
+# 核对部署输出中的平台访问地址
 ```
 
 **特点**：
-- ✅ 完全容器化，与生产环境一致
+- ✅ 通过根 Compose 验证本地容器部署
 - ✅ 自动镜像验证和健康检查
 - ✅ 资源使用监控
 
@@ -135,10 +123,7 @@ bash scripts/prod/start.sh
 # 3. 健康检查
 bash scripts/prod/health-check.sh
 
-# 访问服务
-# - ✨ 统一入口: http://localhost （Nginx）
-# - Console: http://localhost:5170
-# - Gateway: http://localhost:8000
+# 分别验证平台入口与发布服务入口
 ```
 
 **特点**：
@@ -220,24 +205,16 @@ ADDP 提供完整的自动化脚本工具链，覆盖开发、构建、部署全
 
 ### 🔑 IAM 首次初始化
 
-ADDP 不创建默认全权管理员、默认租户或共享弱密码账号。首次平台系统管理员、安全管理员和审计管理员只能通过一次性离线 Bootstrap 建立；Bootstrap 完成后永久关闭。
+首次管理员只能通过一次性离线 Bootstrap 建立。默认 `standard` 三员分立，全新站点可选 `simple` 单管理员。准备后模式锁定，详见[初始化指南](docs/guide/addp%20IAM三员初始化操作指南.md)。
 
 ### 📊 服务端口
 
-| 服务 | 开发端口 | 生产端口 | 说明 |
-|------|---------|---------|------|
-| **Nginx Gateway** | - | **80** | **统一入口 (推荐)** |
-| **Console** | **5170** | **5170** | Console 前端 |
-| Gateway | 8000 | 8000 | API 网关 |
-| System Backend | 8180 | 8180 | 认证、用户管理 |
-| Manager Backend | 8081 | 8081 | 数据管理 |
-| Meta Backend | 8082 | 8082 | 元数据服务 |
-| Transfer Backend | 8083 | 8083 | 数据传输 |
-| Orchestrator Backend | 8084 | 8084 | 工作流编排 |
-| PostgreSQL | 5432 | 5432 | 系统数据库 |
-| Redis | 6379 | 6379 | 缓存、事件和分布式锁 |
-| MinIO API | 9000 | 9000 | 对象存储 |
-| MinIO Console | 9001 | 9001 | MinIO 管理界面 |
+| 模式 | 访问方式 |
+| --- | --- |
+| 原生开发 | Console、Gateway、System 后端首选 5170、8000、8180，实际值以开发启动输出为准。 |
+| Local / Prod 根 Compose | Nginx 平台入口 `ADDP_PUBLIC_ORIGIN`（默认监听 80）和服务调用入口 `ADDP_PUBLISHED_SERVICE_ORIGIN`（默认回环 8046）分别配置。模块端口仅供容器内部使用。 |
+
+见[端口规范](docs/spec/addp端口分配.md#前端-docker-端口规则)。公开 HTTPS、认证和业务结果须经实际入口验证。
 
 ### 📚 文档
 
@@ -290,20 +267,18 @@ ADDP (All Domain Data Platform) is an enterprise-level data platform built on mi
 
 ```bash
 # 1. Clone the repository
-git clone https://github.com/addp/addp.git
+git clone https://github.com/pampa0629/addp.git
 cd addp
 
 # 2. Configure environment
+make dev-doctor
 cp .env.example .env
-# Edit .env to update passwords
-
-# 3. Start complete dev environment
-bash scripts/dev/start.sh
-
-# Access services
-# - Console: http://localhost:5170
-# - Gateway: http://localhost:8000
+# Edit .env before startup
+bash scripts/infra/up.sh
+bash scripts/dev/start.sh -system
 ```
+
+Use the Console address from startup or `.dev-state/ports.env`. The preferred ports for Console, Gateway and System are 5170, 8000 and 8180. Complete [offline administrator setup](docs/guide/addp%20IAM三员初始化操作指南.md) before signing in. Run `bash scripts/dev/stop.sh` after testing.
 
 #### Option 2: Local Docker Deployment (Recommended for Testing)
 
@@ -316,8 +291,10 @@ make build-images
 bash scripts/local/start.sh
 
 # Access services
-# - Console (Recommended): http://localhost:80
+# Check the configured platform origin
 ```
+
+Local and production Compose expose separate Nginx listeners for the platform (`ADDP_PUBLIC_ORIGIN`) and published services (`ADDP_PUBLISHED_SERVICE_ORIGIN`). Verify HTTPS, authentication and application responses at the actual origins.
 
 #### Option 3: Production Deployment
 
