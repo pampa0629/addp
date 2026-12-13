@@ -42,7 +42,7 @@ func optionalAPIConsumerAuth(systemClient *commonclient.SystemServiceClient) gin
 			})
 			return
 		}
-		if !info.Valid {
+		if info == nil || !info.Valid || info.TenantID == 0 || info.APIConsumerID == 0 {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
 				"error":      "API consumer credential is invalid or revoked",
 				"error_code": "api_consumer_credential_invalid",
@@ -71,10 +71,8 @@ func apiConsumerServiceAccessStatus(
 	if info.TenantID != serviceTenantID {
 		return http.StatusForbidden, true
 	}
-	for _, grant := range info.ServiceGrants {
-		if grant.ServiceType == serviceType && grant.ServiceID == serviceID {
-			return 0, true
-		}
+	if info.Allows(commonclient.APIConsumerServiceReference{ServiceType: serviceType, ServiceID: serviceID}) {
+		return 0, true
 	}
 	return http.StatusForbidden, true
 }
