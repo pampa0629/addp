@@ -1151,7 +1151,7 @@ esac
                     return export
                 return ""
 
-            fixture = nfs.NFSExport("develop-file", run, publication_staging=True)
+            fixture = nfs.NFSExport("develop-file", run, publication=True)
             with self.assertRaisesRegex(nfs.FixtureError, "owned Compose fixture bridge"):
                 fixture.lifecycle("start", secret, "develop-file-1-1", compose_bridge=("fixture-bridge", "wrong"))
             with patch.object(nfs.tempfile, "mkdtemp", return_value=str(root)):
@@ -1162,7 +1162,7 @@ esac
             self.assertEqual(bridge, "172.28.0.0/16(rw,sync,no_subtree_check,insecure,root_squash)")
             descriptor = json.loads((secret / "develop-file-nfs-engine.json").read_text())
             self.assertEqual(descriptor["connection_info"]["server"], "172.28.0.1")
-            self.assertEqual((root / ".addp-publication").stat().st_mode & 0o7777, 0o700)
+            self.assertEqual((root / "outputs").stat().st_mode & 0o7777, 0o755)
 
 
 class FormatImageVerificationTest(unittest.TestCase):

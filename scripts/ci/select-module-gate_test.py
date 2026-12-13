@@ -422,9 +422,13 @@ class SelectModuleGateTest(unittest.TestCase):
 
         output = self.repository / "env"
         env["GITHUB_ENV"] = str(output)
-        gates = MODULE.release_gate_steps(self.repository, merge, include_spark=True)
-        self.assertEqual({entry[0] for entry in gates.values()},
-                         set(MODULE.REUSABLE_RELEASE_GATES) | {"common-spark-table", "common-spark-federation"})
+        gates = MODULE.release_gate_steps(self.repository, merge, for_pr=True)
+        extra = {"common-opengauss", "common-doris-decimal", "common-clickhouse-decimal",
+                 "common-oceanbase", "monitor-redis-source"}
+        self.assertEqual({entry[0] for entry in gates.values()}, set(MODULE.REUSABLE_RELEASE_GATES)
+                         | extra | {"common-spark-table", "common-spark-federation"})
+        scheduled = MODULE.release_gate_steps(self.repository, merge, for_pr=False)
+        self.assertEqual({entry[0] for entry in scheduled.values()}, set(MODULE.REUSABLE_RELEASE_GATES))
         runs = {"id": 100, "run_attempt": 1, "head_sha": branch, "event": "pull_request",
                 "head_repository": {"full_name": "addp/test"}}
         jobs, logs = {}, {}
@@ -475,7 +479,8 @@ class SelectModuleGateTest(unittest.TestCase):
                                ("common-spark-table", '"run_attempt": "1"', '"run_attempt": "2"')):
             index = jobs[gate]["id"]
             logs[index] = logs[index].replace(old, new, 1)
-        remaining = ("common-redis-core", "common-falkordb", "manager-mongodb-security")
+        jobs["common-oceanbase"]["steps"][0]["conclusion"] = "skipped"
+        remaining = {"common-redis-core", "common-falkordb", "manager-mongodb-security"} | (extra - {"common-oceanbase"})
         self.assertEqual(coverage(), {key(g): expected[key(g)] for g in remaining})
         output.write_text("")
         with patch.object(MODULE, "actions_api", side_effect=subprocess.TimeoutExpired("gh", 8)) as api:
@@ -653,6 +658,36 @@ class SelectModuleGateTest(unittest.TestCase):
                 for args in ({}, {"ADDP_CI_RELEASE_SELECTION": "true"}):
                     self.assertEqual(not packages_only, MODULE.select_module(self.repository, "sample", env | args)[0])
                 self.assertEqual(not packages_only, MODULE.select_module(self.repository, "other", env, frontend=True)[0])
+
+    def test_reuse_and_workspace_maintenance_preserves_real_frontend_inputs(self):
+        registration = (SCRIPT.parents[2] / MODULE.FRONTEND_REGISTRATION).read_text()
+        change = (self.repository / MODULE.CHANGE_SELECTOR).read_text()
+        source = SCRIPT.read_text()
+        self.commit(MODULE.FRONTEND_REGISTRATION, registration)
+        self.base = self.commit(MODULE.MODULE_SELECTOR, source)["ADDP_CI_HEAD"]
+        self.commit(MODULE.MODULE_SELECTOR, source.replace('"common-opengauss",', '"common-new",', 1))
+        self.commit(MODULE.FRONTEND_REGISTRATION, registration.replace(
+            '    gates = {title:', '    print("lookup")\n    gates = {title:', 1))
+        self.commit("scripts/ci/check-frontend-ci-registration_test.py")
+        marker = "def select_go_workspace(repository: Path, environment: dict[str, str]) -> None:"
+        event = self.commit(MODULE.CHANGE_SELECTOR, change.replace(marker, marker + "\n    print('workspace')"))
+        for kind in ("pull_request", "push", "schedule"):
+            env = event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base}
+            self.assertFalse(MODULE.select_module(self.repository, "sample", env, frontend=True)[0])
+            self.assertFalse(MODULE.select_module(self.repository, "sample", env | {"ADDP_CI_RELEASE_SELECTION": "true"})[0])
+        mixed = self.commit("other/frontend/src/App.vue")
+        self.assertFalse(MODULE.select_module(self.repository, "sample", mixed, frontend=True)[0])
+        self.assertTrue(MODULE.select_module(self.repository, "other", mixed, frontend=True)[0])
+        for path, content in (
+            (MODULE.FRONTEND_REGISTRATION, registration.replace("entries.append(entry)", "entries.clear()")),
+            (MODULE.CHANGE_SELECTOR, change + "\nother_entry = select_go_workspace\n"),
+            (MODULE.MODULE_SELECTOR, source + "\nother_entry = release_gate_steps\n"),
+        ):
+            with self.subTest(path=path):
+                changed = self.commit(path, content)
+                self.assertTrue(MODULE.select_module(self.repository, "sample", changed, frontend=True)[0])
+                self.commit(path, {MODULE.FRONTEND_REGISTRATION: registration, MODULE.CHANGE_SELECTOR: change,
+                                   MODULE.MODULE_SELECTOR: source}[path])
 
     def test_release_only_selector_maintenance_does_not_expand_frontend(self) -> None:
         source = SCRIPT.read_text(encoding="utf-8")

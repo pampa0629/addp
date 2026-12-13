@@ -381,7 +381,7 @@ class OnlineCIRegistrationTest(unittest.TestCase):
                 (paths[3],'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600'),(paths[3],'online_raster_lineage.py prepare'),(paths[3],'--suite raster-sample-points-persistence'),
                 (paths[4],'pub.revoke(key)'),(paths[4],'pub.manual_second'),(paths[4],'pub.close()'),
                 (paths[4],'lineage.read_d8_admission'),(paths[4],'localized_message_matches'),
-                (paths[5],'run_private_publication_oracle'),(paths[5],'publication_staging=True'),
+                (paths[5],'run_private_publication_oracle'),(paths[5],'publication=True'),
                 (paths[3],'--wait-protection-owners develop,manager'),(paths[4],'validate_scan(scanned, output_scan, identifier'),
                 (paths[4],"'operator':'raster_flow_length_d8'"),(paths[4],"'method':'downstream'"),(paths[4],'raster.strict_sizes'),(paths[4],'full_pixel_and_mask_verification'),(paths[4],'pub.check_scan_inventory'),
                 (paths[5],'expected_pixels'),(paths[5],'distance_evidence'),(paths[5],'np.allclose(actual,expected,rtol=RTOL,atol=ATOL,equal_nan=True)'),(paths[4],'metre_unit_verified'),(paths[4],'source_edges(client'),(paths[4],'centre_steps_verified'),(paths[4],'invalid_diagnostic'),(paths[4],'elevation_unit'),(paths[4],'SubmittedLanguageClient'),(paths[4],"for language in ('zh-cn','en')"),(paths[4],'terminals_zero'),(paths[5],'empty-length.cog.tif'),(paths[5],'feet-length.cog.tif'),(paths[5],'survey-feet-length.cog.tif'),(paths[5],'SOURCE_UNITS'),(paths[4],'fixture.artifact_expectation(case)'),(paths[6],'root_squash'),(paths[7],'test_flow_length_d8_persistence_oracle_rejects_corruption'))):
