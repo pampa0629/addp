@@ -12,7 +12,7 @@ class FixtureError(RuntimeError):
 
 
 class NFSExport:
-    def __init__(self, prefix, command, source_subdirectory="", access_mode="rw", *, publication_staging=False):
+    def __init__(self, prefix, command, source_subdirectory="", access_mode="rw", *, publication=False):
         if access_mode not in {"ro", "rw"}:
             raise FixtureError("invalid NFS fixture access mode")
         if source_subdirectory and not re.fullmatch(r"[a-z][a-z0-9_-]*", source_subdirectory):
@@ -20,9 +20,9 @@ class NFSExport:
         self.prefix, self.command = prefix, command
         self.source_subdirectory = source_subdirectory
         self.access_mode = access_mode
-        if type(publication_staging) is not bool or (publication_staging and access_mode != 'rw'):
-            raise FixtureError('private publication staging requires a writable export')
-        self.publication_staging = publication_staging
+        if type(publication) is not bool or (publication and access_mode != 'rw'):
+            raise FixtureError('file publication requires a writable export')
+        self.publication = publication
 
     def guard(self, env):
         if any(env.get(k) != v for k, v in {'GITHUB_ACTIONS': 'true', 'RUNNER_OS': 'Linux',
@@ -84,11 +84,8 @@ class NFSExport:
             source = root / self.source_subdirectory if self.source_subdirectory else root
             if source != root: source.mkdir(mode=0o755)
             connection = {'server': server, 'export_path': str(source)}
-            if self.publication_staging:
-                stage = source / '.addp-publication'
-                stage.mkdir(mode=0o700)
-                stage.chmod(0o700)
-                connection['publication_staging_path'] = stage.name
+            if self.publication:
+                (root / 'outputs').chmod(0o755)
             self.command(['sudo', 'mkdir', '-p', str(export.parent)])
             options = f'({self.access_mode},sync,no_subtree_check,insecure,root_squash)'
             self.command(['sudo', 'tee', str(export)], input=f"{source} {' '.join(client + options for client in clients)}\n")
@@ -154,12 +151,13 @@ def run_private_publication_oracle(command, runtime, suite, script, action, root
         or info['Config']['Cmd'] != ['sh', 'container_entrypoint.sh'] or not info['State']['Running']
         or info.get('Mounts') or not re.fullmatch(r'sha256:[0-9a-f]{64}', info['Image'])):
         raise FixtureError('requires the owned default-entry Runtime without business mounts')
-    stage = root / '.addp-publication'
-    if stage.is_symlink() or not stage.is_dir() or stage.stat().st_uid != os.getuid() or stage.stat().st_mode & 0o7777 != 0o700:
-        raise FixtureError('owned private publication staging missing')
+    outputs = root / 'outputs'
+    if (outputs.is_symlink() or not outputs.is_dir() or outputs.stat().st_uid != root.stat().st_uid
+            or outputs.stat().st_mode & 0o7777 != 0o755):
+        raise FixtureError('invalid owned publication output directory')
     if action in ('oracle', 'verify'):
-        if any(stage.iterdir()):
-            raise FixtureError('file publication staging leaked a private entry')
+        if any(outputs.rglob('.addp-publish-*.tmp')):
+            raise FixtureError('publication staging leaked a temporary file')
         workspace_check = ('from pathlib import Path; import tempfile,sys; '
                            'root=Path(tempfile.gettempdir()); '
                            'sys.exit(any(p.name.startswith(("addp-raster-", "addp-workflow-")) for p in root.iterdir()))')

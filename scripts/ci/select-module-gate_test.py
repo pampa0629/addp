@@ -284,6 +284,8 @@ class SelectModuleGateTest(unittest.TestCase):
             ("system/CLAUDE.md", "updated owner notes\n", set()),
             ("common/CLAUDE.md", "shared notes\n", set()),
             ("common/format/README.md", "format contract\n", set(owners)),
+            (MODULE.RELEASE_WORKFLOW, "jobs: {}\n", set()),
+            ("scripts/ci/check-t2-ci-registration_test.py", "# fixture\n", set()),
             ("develop/frontend/e2e/query-workbench.spec.mjs", "frontend only\n", set()),
             ("system/frontend/src/components/engines/EngineFilterBar.vue", "<template/>\n", set()),
             (locale, json.dumps(messages | {"engineFilter": "Filter by name"}), set()),
@@ -336,6 +338,50 @@ class SelectModuleGateTest(unittest.TestCase):
             runs.clear()
             self.assertEqual("", MODULE.release_schedule_base(self.repository, environment))
 
+    def test_schedule_reuses_only_the_exact_main_push_steps(self):
+        head = self.base
+        env = {"GITHUB_JOB": "platform-build-scope", "GITHUB_REF": "refs/heads/main",
+               "GITHUB_EVENT_NAME": "schedule", "GITHUB_REPOSITORY": "org/repo", "ADDP_CI_HEAD": head}
+        run = {"id": 52, "run_attempt": 2, "head_branch": "main", "head_sha": head, "event": "push",
+               "path": ".github/workflows/platform-ci.yml", "head_repository": {"full_name": "org/repo"}}
+        job = {"id": 53, "run_id": 52, "run_attempt": 2, "head_sha": head, "runner_id": 3,
+               "name": "Go workspace tests", "labels": ["ubuntu-24.04"], "status": "completed",
+               "conclusion": "success", "steps": [{"name": name, "conclusion": "success"} for name in (
+                   "Check out repository", "Set up Go", "Summarize Go workspace gate", "Run all tracked Go module tests")]}
+        job["steps"].append({"name": "Verify the CDC source lease with the JVM receiver", "conclusion": "skipped"})
+
+        def covered(push=run, candidate=job, role="platform-build-scope", workflow="platform-ci.yml"):
+            replies = [json.dumps({"workflow_runs": [push]}), json.dumps({"total_count": 1, "jobs": [candidate]})]
+            with patch.object(MODULE, "actions_api", side_effect=replies):
+                return MODULE.schedule_push_coverage(self.repository, env | {"GITHUB_JOB": role}, workflow)
+
+        self.assertEqual(covered(), {"go": "https://github.com/org/repo/actions/runs/52/job/53"})
+        for change in ({"head_sha": "f"*40}, {"event": "pull_request"}, {"head_branch": "preview"},
+                       {"head_repository": {"full_name": "fork/repo"}}, {"path": ".github/workflows/other.yml"}):
+            self.assertFalse(covered(push=run | change))
+        for change in ({"run_attempt": 1}, {"run_id": 42}, {"runner_id": 0}, {"labels": ["macos-15"]},
+                       {"steps": job["steps"][:3]}, {"head_sha": "a"*40}, {"status": "in_progress"},
+                       {"conclusion": "failure"}, {"conclusion": "cancelled"}):
+            self.assertFalse(covered(candidate=job | change))
+        frontend = job | {"name": "Manager frontend (test, build)", "steps": [
+            {"name": name, "conclusion": "success"} for name in ("Check out repository",
+                "Prepare Manager frontend environment", "Run Manager frontend gate", "Summarize Manager frontend gate")]}
+        self.assertEqual(set(covered(candidate=frontend, role="frontend-ci-registration")), {"manager"})
+        frontend["steps"].append({"name": "Install Chromium for Manager Playwright tests", "conclusion": "success"})
+        self.assertIn("manager_browser", covered(candidate=frontend, role="frontend-ci-registration"))
+        release = "release-and-t2-gates.yml"
+        inputs = self.commit(MODULE.RELEASE_WORKFLOW, (SCRIPT.parents[2] / MODULE.RELEASE_WORKFLOW).read_text())
+        env["ADDP_CI_HEAD"] = inputs["ADDP_CI_HEAD"]
+        push = run | {"path": MODULE.RELEASE_WORKFLOW, "head_sha": env["ADDP_CI_HEAD"]}
+        rust = MODULE.workflow_snapshots(self.repository, "HEAD", "HEAD", MODULE.RELEASE_WORKFLOW)[0]["jobs"]["common-rustfs"]
+        steps = [{"name": s["name"], "conclusion": "success"} for s in rust["steps"] if "run" in s]
+        gate = job | {"name": rust["name"], "head_sha": env["ADDP_CI_HEAD"], "steps": job["steps"][:1] + steps}
+        self.assertEqual(set(covered(push, gate, "selection", release)), {"common-rustfs"})
+        steps[-1]["conclusion"] = "skipped"
+        self.assertFalse(covered(push, gate, "selection", release))
+        with patch.object(MODULE, "actions_api", side_effect=OSError()):
+            MODULE.record_push_coverage(self.repository, env, "platform-ci.yml")
+
     def test_pr_log_download_keeps_credentials_and_redirects_private(self) -> None:
         endpoint = "repos/addp/test/actions/jobs/900/logs"
         env = {"ADDP_CI_GH_TOKEN": "test-credential"}
@@ -362,47 +408,108 @@ class SelectModuleGateTest(unittest.TestCase):
                     self.assertIn(expected, errors.getvalue())
                 self.assertNotRegex(errors.getvalue(), "test-credential|storage.invalid|private response")
 
-    def test_main_spark_reuse_requires_the_same_tested_tree_and_successful_job(self) -> None:
+    def test_release_pr_coverage_requires_same_tree_and_complete_job_evidence(self) -> None:
         def git(*args):
             return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", *args],
                                            cwd=self.repository, text=True).strip()
 
-        branch = self.commit("common/engine/plugins/spark/plugin.go")["ADDP_CI_HEAD"]
+        branch = self.commit(MODULE.RELEASE_WORKFLOW, (SCRIPT.parents[2] / MODULE.RELEASE_WORKFLOW).read_text())["ADDP_CI_HEAD"]
         tree = git("rev-parse", f"{branch}^{{tree}}")
         merge = git("commit-tree", tree, "-p", self.base, "-p", branch, "-m", "merged PR")
         tested_sha = "a" * 40
         env = {"ADDP_CI_EVENT": "push", "GITHUB_REF": "refs/heads/main", "GITHUB_REPOSITORY": "addp/test",
                "ADDP_CI_BEFORE": self.base, "ADDP_CI_HEAD": merge}
 
-        def run_evidence(gate, *, tested_tree=tree, conclusion="success", checkout=tested_sha,
-                         summary_attempt="1", repository="addp/test"):
-            title, step = MODULE.SPARK_PR_STEPS[gate]
-            run = {"id": 100, "run_attempt": 1, "head_sha": branch, "event": "pull_request",
-                   "head_repository": {"full_name": repository}}
-            job = {"id": 900, "name": title, "status": "completed", "conclusion": "success", "runner_id": 123,
-                   "steps": [{"name": step, "conclusion": conclusion}]}
-            record = {"schema_version": 1, "event": "pull_request", "run_id": "100", "run_attempt": summary_attempt,
+        output = self.repository / "env"
+        env["GITHUB_ENV"] = str(output)
+        gates = MODULE.release_gate_steps(self.repository, merge, for_pr=True)
+        extra = {"common-opengauss", "common-doris-decimal", "common-clickhouse-decimal",
+                 "common-oceanbase", "monitor-redis-source"}
+        self.assertEqual({entry[0] for entry in gates.values()}, set(MODULE.REUSABLE_RELEASE_GATES)
+                         | extra | {"common-spark-table", "common-spark-federation"})
+        scheduled = MODULE.release_gate_steps(self.repository, merge, for_pr=False)
+        self.assertEqual({entry[0] for entry in scheduled.values()}, set(MODULE.REUSABLE_RELEASE_GATES))
+        runs = {"id": 100, "run_attempt": 1, "head_sha": branch, "event": "pull_request",
+                "head_repository": {"full_name": "addp/test"}}
+        jobs, logs = {}, {}
+        for i, (gate, title, steps) in enumerate(gates.values()):
+            jobs[gate] = {"id": i, "name": title, "status": "completed", "conclusion": "success",
+                          "runner_id": 123, "labels": ["ubuntu-24.04"],
+                          "steps": [{"name": step, "conclusion": "success"} for step in steps]}
+            record = {"schema_version": 1, "event": "pull_request", "run_id": "100", "run_attempt": "1",
                       "job": gate, "gate": title, "selected": True, "job_status": "success", "workflow_sha": tested_sha}
             stamp = "2026-12-11T01:00:00.0000000Z"
-            logs = (f"{stamp} [command]/usr/bin/git log -1 --format=%H\r\n{stamp} {checkout}\r\n"
-                    f"{stamp} ADDP_CI_GATE_RESULT {json.dumps(record)}\r\n")
-            tested = {"tree": {"sha": tested_tree}, "parents": [{"sha": self.base}, {"sha": branch}]}
-            api = [json.dumps({"workflow_runs": [run]}), json.dumps({"jobs": [job]}), logs, json.dumps(tested)]
-            with patch.object(MODULE, "actions_api", side_effect=api):
-                return MODULE.spark_pr_job(self.repository, env, gate)
+            logs[i] = (f"{stamp} [command]/usr/bin/git log -1 --format=%H\r\n{stamp} {tested_sha}\r\n"
+                       f"{stamp} ADDP_CI_GATE_RESULT {json.dumps(record)}\r\n")
 
-        for gate in MODULE.SPARK_PR_STEPS:
-            self.assertEqual("https://github.com/addp/test/actions/runs/100/job/900", run_evidence(gate))
-        gate = "common-spark-federation"
-        for options in ({"tested_tree": "0" * 40}, {"conclusion": "skipped"}, {"checkout": "b" * 40},
-                        {"summary_attempt": "2"}, {"repository": "fork/test"}):
-            with self.subTest(options=options):
-                self.assertIsNone(run_evidence(gate, **options))
+        def coverage(*, tested_tree=tree, parents=(self.base, branch), run=runs):
+            output.write_text("")
+            def api(endpoint, environment):
+                if "/workflows/release-and-t2-gates.yml/runs?" in endpoint:
+                    return json.dumps({"workflow_runs": [run]})
+                if "/runs/100/attempts/1/jobs?" in endpoint:
+                    return json.dumps({"total_count": len(jobs), "jobs": list(jobs.values())})
+                if endpoint.endswith("/logs"):
+                    return logs[int(endpoint.split("/")[-2])]
+                if endpoint.endswith(f"/git/commits/{tested_sha}"):
+                    return json.dumps({"tree": {"sha": tested_tree}, "parents": [{"sha": sha} for sha in parents]})
+                self.fail(endpoint)
+            with patch.object(MODULE, "actions_api", side_effect=api) as requests:
+                MODULE.record_release_pr_coverage(self.repository, env)
+            self.assertLessEqual(requests.call_count, len(jobs) + 3)
+            return dict(line.split("=", 1) for line in output.read_text().splitlines())
+
+        def key(gate):
+            return "ADDP_CI_PR_" + gate.replace("-", "_")
+
+        expected = {key(gate): f"https://github.com/addp/test/actions/runs/100/job/{job['id']}"
+                    for gate, job in jobs.items()}
+        self.assertEqual(coverage(), expected)
+        self.assertFalse(coverage(tested_tree="0" * 40))
+        self.assertFalse(coverage(parents=(branch, self.base)))
+        self.assertFalse(coverage(run=runs | {"head_repository": {"full_name": "fork/test"}}))
+        notebook = next(step for step in jobs["common-rustfs"]["steps"] if "Notebook" in step["name"])
+        notebook["conclusion"] = "skipped"
+        jobs["common-redis"]["conclusion"] = "failure"
+        jobs["common-hdfs"]["conclusion"] = "cancelled"
+        jobs["common-neo4j"]["runner_id"] = 0
+        jobs["common-tidb"]["labels"] = ["macos-15"]
+        logs[jobs["monitor-traces"]["id"]] = ""
+        for gate, old, new in (("common-spark-federation", tested_sha, "b" * 40),
+                               ("common-spark-table", '"run_attempt": "1"', '"run_attempt": "2"')):
+            index = jobs[gate]["id"]
+            logs[index] = logs[index].replace(old, new, 1)
+        jobs["common-oceanbase"]["steps"][0]["conclusion"] = "skipped"
+        remaining = {"common-redis-core", "common-falkordb", "manager-mongodb-security"} | (extra - {"common-oceanbase"})
+        self.assertEqual(coverage(), {key(g): expected[key(g)] for g in remaining})
+        output.write_text("")
         with patch.object(MODULE, "actions_api", side_effect=subprocess.TimeoutExpired("gh", 8)) as api:
-            self.assertIsNone(MODULE.spark_pr_job(self.repository, env | {"ADDP_CI_EVENT": "schedule"}, gate))
-            self.assertIsNone(MODULE.spark_pr_job(self.repository, env | {"ADDP_CI_BEFORE": branch}, gate))
+            for change in ({"ADDP_CI_EVENT": "schedule"}, {"ADDP_CI_EVENT": "pull_request"},
+                           {"GITHUB_REF": "refs/tags/v1"}, {"ADDP_CI_BEFORE": branch}):
+                MODULE.record_release_pr_coverage(self.repository, env | change)
             api.assert_not_called()
-            self.assertIsNone(MODULE.spark_pr_job(self.repository, env, gate))
+            MODULE.record_release_pr_coverage(self.repository, env)
+            self.assertEqual(output.read_text(), "")
+
+    def test_release_pr_evidence_only_applies_to_selected_main_gate(self):
+        self.commit("scripts/test/common-redis-core-gate.sh", "# ADDP_T2_INPUT_FILES=common/cache.go\n")
+        event = self.commit("common/cache.go")
+        output, summary = self.repository / "out", self.repository / "summary"
+        source = "https://github.com/addp/test/actions/runs/100/job/900"
+        main = event | {"ADDP_CI_EVENT": "push", "GITHUB_REF": "refs/heads/main", "ADDP_CI_BEFORE": self.base}
+        args = [str(SCRIPT), "--repository", str(self.repository), "--module", "common",
+                "--t2-gate", "common-redis-core", "--t2-execution-inputs"]
+        for env, key, expected in ((event, "common_redis_core", "true"),
+                                   (main, "common_redis", "true"),
+                                   (main | {"GITHUB_REF": "refs/tags/v1"}, "common_redis_core", "true"),
+                                   (main, "common_redis_core", "false")):
+            output.write_text("")
+            summary.write_text("")
+            with patch.dict(os.environ, env | {"GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary),
+                                              "ADDP_CI_PR_" + key: source}, clear=True), patch.object(sys, "argv", args):
+                self.assertEqual(MODULE.main(), 0)
+            self.assertEqual(output.read_text(), f"run={expected}\n")
+            self.assertEqual(source in summary.read_text(), expected == "false")
 
     def test_schedule_selectors_reuse_push_paths_over_cumulative_inputs(self) -> None:
         self.commit("sample/backend/new.go")
@@ -523,6 +630,11 @@ class SelectModuleGateTest(unittest.TestCase):
                 event = self.commit(path, content)
                 self.assertEqual(selected(event), expected)
                 self.base = event["ADDP_CI_HEAD"]
+        self.commit("common/format/plugins/csv/plugin.go")
+        event = self.commit("common/format/plugins/csv/plugin_test.go")
+        self.assertFalse(selected(event))
+        self.assertFalse(selected(event | {"ADDP_CI_EVENT": "schedule", "ADDP_CI_SCHEDULE_BASE": self.base}))
+        self.assertEqual(selected(self.commit("scripts/infra/trace-query.conf", "# mixed")), {"monitor-traces"})
         self.assertEqual(selected({"ADDP_CI_EVENT": "workflow_dispatch", "ADDP_CI_HEAD": self.base}), set(gates))
         self.assertEqual(selected({"ADDP_CI_EVENT": "schedule", "ADDP_CI_HEAD": self.base}), set(gates))
 
@@ -546,6 +658,36 @@ class SelectModuleGateTest(unittest.TestCase):
                 for args in ({}, {"ADDP_CI_RELEASE_SELECTION": "true"}):
                     self.assertEqual(not packages_only, MODULE.select_module(self.repository, "sample", env | args)[0])
                 self.assertEqual(not packages_only, MODULE.select_module(self.repository, "other", env, frontend=True)[0])
+
+    def test_reuse_and_workspace_maintenance_preserves_real_frontend_inputs(self):
+        registration = (SCRIPT.parents[2] / MODULE.FRONTEND_REGISTRATION).read_text()
+        change = (self.repository / MODULE.CHANGE_SELECTOR).read_text()
+        source = SCRIPT.read_text()
+        self.commit(MODULE.FRONTEND_REGISTRATION, registration)
+        self.base = self.commit(MODULE.MODULE_SELECTOR, source)["ADDP_CI_HEAD"]
+        self.commit(MODULE.MODULE_SELECTOR, source.replace('"common-opengauss",', '"common-new",', 1))
+        self.commit(MODULE.FRONTEND_REGISTRATION, registration.replace(
+            '    gates = {title:', '    print("lookup")\n    gates = {title:', 1))
+        self.commit("scripts/ci/check-frontend-ci-registration_test.py")
+        marker = "def select_go_workspace(repository: Path, environment: dict[str, str]) -> None:"
+        event = self.commit(MODULE.CHANGE_SELECTOR, change.replace(marker, marker + "\n    print('workspace')"))
+        for kind in ("pull_request", "push", "schedule"):
+            env = event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base}
+            self.assertFalse(MODULE.select_module(self.repository, "sample", env, frontend=True)[0])
+            self.assertFalse(MODULE.select_module(self.repository, "sample", env | {"ADDP_CI_RELEASE_SELECTION": "true"})[0])
+        mixed = self.commit("other/frontend/src/App.vue")
+        self.assertFalse(MODULE.select_module(self.repository, "sample", mixed, frontend=True)[0])
+        self.assertTrue(MODULE.select_module(self.repository, "other", mixed, frontend=True)[0])
+        for path, content in (
+            (MODULE.FRONTEND_REGISTRATION, registration.replace("entries.append(entry)", "entries.clear()")),
+            (MODULE.CHANGE_SELECTOR, change + "\nother_entry = select_go_workspace\n"),
+            (MODULE.MODULE_SELECTOR, source + "\nother_entry = release_gate_steps\n"),
+        ):
+            with self.subTest(path=path):
+                changed = self.commit(path, content)
+                self.assertTrue(MODULE.select_module(self.repository, "sample", changed, frontend=True)[0])
+                self.commit(path, {MODULE.FRONTEND_REGISTRATION: registration, MODULE.CHANGE_SELECTOR: change,
+                                   MODULE.MODULE_SELECTOR: source}[path])
 
     def test_release_only_selector_maintenance_does_not_expand_frontend(self) -> None:
         source = SCRIPT.read_text(encoding="utf-8")

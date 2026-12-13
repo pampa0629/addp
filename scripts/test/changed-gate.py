@@ -580,6 +580,12 @@ def select_go_workspace(repository: Path, environment: dict[str, str]) -> None:
             ):
                 matches.append("Makefile")
             selected = not base or bool(matches)
+            if (selected and event == "schedule" and base and (source := environment.get(f"ADDP_CI_PUSH_{key}"))):
+                selected = False
+                matches = [f"reused successful main push {source}"]
+                if summary := environment.get("GITHUB_STEP_SUMMARY"):
+                    with Path(summary).open("a") as stream:
+                        print(f"- Go workspace {key}: {matches[0]}", file=stream)
             print(f"Go workspace {key}: {', '.join(matches) if matches else ('full run' if selected else 'skipped')}")
             print(f"{key}={str(selected).lower()}", file=output)
 

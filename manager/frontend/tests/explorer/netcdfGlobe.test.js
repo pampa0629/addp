@@ -156,3 +156,28 @@ it('cancels detached columns and isolates a stale pinned response from the activ
     scope.stop()
   }
 })
+
+it('restores four different columns in three requests and keeps their source indices and missing samples', async () => {
+  const requests = []
+  const pins = [1, 2, 3].map(x => ({ x, y: 4 }))
+  const scope = effectScope()
+  try {
+    const { column: result } = scope.run(() => useNetCDFDepthColumns({
+      target, pins, loadSlice: selection => {
+        requests.push(selection)
+        const { columns, depth_indices } = selection.curtain
+        return { selection, source_version: target.version,
+          values: depth_indices.map(z => columns.map(([, x]) => String(z * 1000 + x))),
+          valid: depth_indices.map(z => columns.map(([, x]) => x !== 2 || z !== 128)) }
+      }
+    }))
+    await vi.waitFor(() => expect(result(target)?.samples).toHaveLength(303))
+    expect(requests).toHaveLength(3)
+    expect(requests.flatMap(s => s.curtain.depth_indices)).toEqual(target.globe.depth.map((_, i) => i))
+    expect(requests[0].curtain.columns).toEqual([[120, 225], [4, 1], [4, 2], [4, 3]])
+    expect(result(pins[1]).samples[128]).toEqual({ depth: 174, value: null })
+    expect(result(pins[2]).samples[302].value).toBe('302003')
+  } finally {
+    scope.stop()
+  }
+})

@@ -149,6 +149,19 @@ class ChangedGateTest(unittest.TestCase):
         self.assertEqual(["go=true", "cdc=false"], outputs("monolith/go.mod"))
         self.assertEqual(["go=true", "cdc=false"], outputs("monolith/cmd/server/main.go"))
 
+    def test_schedule_go_push_cannot_cover_jvm_or_first_run(self):
+        output = self.repository / "selection.txt"
+        env = {"ADDP_CI_EVENT": "schedule", "ADDP_CI_HEAD": "HEAD", "ADDP_CI_PUSH_go": "source",
+               "GITHUB_OUTPUT": str(output)}
+        before = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+        (self.repository / "go.work").write_text("go 1.24.2")
+        subprocess.run(["git", "add", "go.work"], cwd=self.repository, check=True)
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                        "commit", "-qm", "shared workspace"], cwd=self.repository, check=True)
+        MODULE.select_go_workspace(self.repository, env)
+        MODULE.select_go_workspace(self.repository, env | {"ADDP_CI_SCHEDULE_BASE": before})
+        self.assertEqual(output.read_text().splitlines(), ["go=true", "cdc=true", "go=false", "cdc=true"])
+
     def test_python_runtime_inputs_and_full_events(self):
         def selected(paths, event="push", *, based_schedule=False):
             base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
