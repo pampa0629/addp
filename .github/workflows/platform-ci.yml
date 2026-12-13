@@ -287,7 +287,7 @@ jobs:
 
       - name: Run platform consistency preflight
         id: platform-preflight
-        if: steps.changed-whitespace.outputs.scope == 'full'
+        if: steps.changed-whitespace.outputs.scope == 'full' && steps.changed-whitespace.outputs.platform_checks != 'build-registration'
         run: make test-platform-preflight
 
       - name: Select image-only CI scope
@@ -367,6 +367,13 @@ jobs:
         # Includes Backend-owned schema startup, Worker ordering, Swagger cache invalidation and lifecycle concurrency tests.
         run: make test-platform-checks
 
+      - name: Check build registration and changed deployment documentation
+        id: build-registration-gate
+        if: steps.changed-whitespace.outputs.platform_checks == 'build-registration'
+        env:
+          BASE_REF: ${{ steps.changed-whitespace.outputs.base }}
+        run: make test-changed
+
       - name: Set up Node.js for frontend contracts
         if: steps.changed-whitespace.outputs.platform_checks == 'frontend'
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -408,6 +415,7 @@ jobs:
       - name: Require the selected platform checks
         env:
           CHECKS: ${{ steps.changed-whitespace.outputs.platform_checks }}
+          BUILD_REGISTRATION: ${{ steps.build-registration-gate.outcome }}
           DOCUMENTATION: ${{ steps.documentation-gate.outcome }}
           FORMAT: ${{ steps.external-format-gate.outcome }}
           FRONTEND: ${{ steps.frontend-gate.outcome }}
@@ -416,6 +424,7 @@ jobs:
           FULL: ${{ steps.image_control.outputs.only == 'true' && steps.platform-preflight.outcome || steps.platform-gate.outcome }}
         run: |
           case "$CHECKS" in
+            build-registration) result=$BUILD_REGISTRATION ;;
             documentation|book) result=$DOCUMENTATION ;;
             external-format) result=$FORMAT ;;
             frontend) result=$FRONTEND ;;
@@ -435,9 +444,10 @@ jobs:
         with:
           gate: Platform consistency
           status: ${{ job.status }}
-          gate-outcome: ${{ steps.changed-whitespace.outputs.scope == 'documentation' && steps.documentation-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'external-format' && steps.external-format-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'frontend' && steps.frontend-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'selector' && steps.selector-gate.outcome || (steps.changed-whitespace.outputs.platform_checks == 'preflight' || steps.image_control.outputs.only == 'true') && steps.platform-preflight.outcome || steps.platform-gate.outcome }}
+          gate-outcome: ${{ steps.changed-whitespace.outputs.platform_checks == 'build-registration' && steps.build-registration-gate.outcome || steps.changed-whitespace.outputs.scope == 'documentation' && steps.documentation-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'external-format' && steps.external-format-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'frontend' && steps.frontend-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'selector' && steps.selector-gate.outcome || (steps.changed-whitespace.outputs.platform_checks == 'preflight' || steps.image_control.outputs.only == 'true') && steps.platform-preflight.outcome || steps.platform-gate.outcome }}
           failure-stage: >-
             ${{ steps.changed-whitespace.outcome == 'failure' && 'whitespace'
+                || steps.build-registration-gate.outcome == 'failure' && 'build-registration'
                 || steps.documentation-gate.outcome == 'failure' && 'documentation'
                 || steps.platform-preflight.outcome == 'failure' && 'preflight'
                 || (steps.selector-gate.outcome == 'failure' || steps.platform-gate.outcome == 'failure' || steps.external-format-gate.outcome == 'failure' || steps.frontend-gate.outcome == 'failure') && 'gate'

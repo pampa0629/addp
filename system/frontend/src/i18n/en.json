@@ -1205,6 +1205,8 @@
       },
       "sourceGrants": {
         "selectAction": "Select permission type",
+        "metadataOnlySelection": "The scope of readable content has not been confirmed for the selected items. Only metadata access can be granted.",
+        "mixedReadLimit": "To grant read access to the other targets, first remove the items marked “Metadata grants only” ({count}).",
         "action": "Access type",
         "actions": {
           "create": "Create files directly in this directory (no read access)",
@@ -1309,6 +1311,7 @@
           "boundary": "Basic identification is not read permission. The DataItem and boundary are checked again when issuing a grant.",
           "checking": "Checking",
           "complete": "Basic identification complete",
+          "metadataOnly": "Metadata grants only",
           "incomplete": "Basic identification incomplete; run a basic scan first",
           "needs_refresh": "Boundary needs refresh; run a new basic scan first",
           "unsupported": "Authorization boundaries are not supported for this type yet",

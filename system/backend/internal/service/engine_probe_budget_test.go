@@ -45,7 +45,7 @@ func TestManualAndPeriodicEngineProbesShareBoundedBudget(t *testing.T) {
 	if err := NewStorageEngineService().TestConnection(engine); err != nil {
 		t.Fatal(err)
 	}
-	if !NewEngineService(repo, nil, nil).checkAndUpdateConnectionStatus(engine.ID, false) {
+	if online, runtimeOnline := NewEngineService(repo, nil, nil).probeAndRecordConnection(engine.ID, false); !online || runtimeOnline {
 		t.Fatal("periodic probe failed")
 	}
 	if len(fixture.budgets) != 2 {
@@ -99,7 +99,7 @@ func TestNativeVersionProbePersistenceAndFailureRetention(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc := NewEngineService(repo, nil, nil)
-	if !svc.checkAndUpdateConnectionStatus(engine.ID, false) {
+	if online, runtimeOnline := svc.probeAndRecordConnection(engine.ID, false); !online || runtimeOnline {
 		t.Fatal("successful periodic probe failed")
 	}
 	saved, err := repo.GetByID(engine.ID)
@@ -108,12 +108,12 @@ func TestNativeVersionProbePersistenceAndFailureRetention(t *testing.T) {
 	}
 	fixture.failure = errors.New("offline")
 	fixture.version = "failed result"
-	if svc.checkAndUpdateConnectionStatus(engine.ID, false) {
+	if online, runtimeOnline := svc.probeAndRecordConnection(engine.ID, false); online || runtimeOnline {
 		t.Fatal("failed probe reported online")
 	}
 	fixture.failure = nil
 	fixture.version = ""
-	if !svc.checkAndUpdateConnectionStatus(engine.ID, false) {
+	if online, runtimeOnline := svc.probeAndRecordConnection(engine.ID, false); !online || runtimeOnline {
 		t.Fatal("empty version probe failed")
 	}
 	latest, err := repo.GetByID(engine.ID)

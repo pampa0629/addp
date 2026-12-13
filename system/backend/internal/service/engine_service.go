@@ -23,6 +23,7 @@ import (
 	trinoplugin "github.com/addp/common/engine/plugins/trino"
 	engineselection "github.com/addp/common/engine/selection"
 	"github.com/addp/common/events"
+	"github.com/addp/common/logger"
 	secretcipher "github.com/addp/common/secretcipher"
 	"github.com/addp/system/internal/models"
 	"github.com/addp/system/internal/repository"
@@ -997,7 +998,7 @@ func (s *EngineService) RunDeletionSupervisor(ctx context.Context) {
 				if ctx.Err() != nil {
 					return
 				}
-				if e.DeletionScanTaskID != nil && e.DeletionError == "" {
+				if e.DeletionScanTaskID != nil {
 					s.continueDeletion(ctx, e.ID, *e.DeletionScanTaskID)
 				}
 			}
@@ -1519,27 +1520,30 @@ func (s *EngineService) shouldRefreshCapabilities(capabilities *models.JSONStrin
 // 返回true表示在线，false表示离线
 // 用于启动时的健康检查和用户手动测试连接
 func (s *EngineService) CheckAndUpdateConnectionStatus(engineID uint) bool {
-	return s.checkAndUpdateConnectionStatus(engineID, true)
+	online, runtimeOnline := s.probeAndRecordConnection(engineID, true)
+	if runtimeOnline {
+		if err := s.reconcileSpatialWorkspaceRuntimeBindings(context.Background()); err != nil {
+			logger.L().Error("协调空间工作区绑定失败", "error", err)
+		}
+	}
+	return online
 }
 
-func (s *EngineService) checkAndUpdateConnectionStatus(engineID uint, forceCapabilityRefresh bool) bool {
-	fmt.Printf("[ConnectionCheck] 🔍 开始检查引擎连接状态: ID=%d\n", engineID)
-
+// Only an accepted observation of a workflow runtime can trigger reconciliation.
+func (s *EngineService) probeAndRecordConnection(engineID uint, forceCapabilityRefresh bool) (online, runtimeOnline bool) {
 	// 1. 获取资源
 	engine, err := s.repo.GetByID(engineID)
 	if err != nil {
 		fmt.Printf("[ConnectionCheck] ❌ 获取资源失败: %v\n", err)
 		s.updateConnectionStatus(engineID, "unknown", fmt.Sprintf("获取资源失败: %v", err))
-		return false
+		return false, false
 	}
-	fmt.Printf("[ConnectionCheck] ✅ 获取引擎信息: type=%s, name=%s\n", engine.EngineType, engine.Name)
 
 	// 2. 跳过模块 API 类型资源（api.xxx）的连接检测。
 	// 这类记录不属于外部数据/计算引擎，不能通过 EnginePlugin 做连接检测。
 	if strings.HasPrefix(engine.EngineType, "api.") {
-		fmt.Printf("[ConnectionCheck] ⏭️  跳过API类型资源\n")
 		s.updateConnectionStatusForAddress(engineID, &engine.IdentityKey, "unknown", "API类型资源不支持自动连接检测", "")
-		return false
+		return false, false
 	}
 
 	// 3. 解密连接信息
@@ -1547,23 +1551,20 @@ func (s *EngineService) checkAndUpdateConnectionStatus(engineID uint, forceCapab
 	if err != nil {
 		fmt.Printf("[ConnectionCheck] ❌ 解密连接信息失败: %v\n", err)
 		s.updateConnectionStatusForAddress(engineID, &engine.IdentityKey, "unknown", fmt.Sprintf("解密连接信息失败: %v", err), "")
-		return false
+		return false, false
 	}
 	engine.ConnectionInfo = decryptedConnInfo
-	fmt.Printf("[ConnectionCheck] 连接信息解密成功\n")
 
 	// 4. 测试连接
-	fmt.Printf("[ConnectionCheck] ⏱️  开始连接测试 (超时: %s)...\n", engineConnectionProbeTimeout)
 	probe, err := probeStorageEngineConnection(engine)
 
 	// 5. 更新状态
 	if err != nil {
 		fmt.Printf("[ConnectionCheck] ❌ 连接测试失败: %v\n", err)
 		s.updateConnectionStatusForAddress(engineID, &engine.IdentityKey, "offline", err.Error(), "")
-		return false
+		return false, false
 	}
 
-	fmt.Printf("[ConnectionCheck] ✅ 连接测试成功\n")
 	checkMessage := "连接正常"
 	// 周期探测只在离线/未知 -> 在线的边沿刷新能力，避免每轮健康检查
 	// 都对同一引擎重复执行较重的能力探测。
@@ -1573,8 +1574,11 @@ func (s *EngineService) checkAndUpdateConnectionStatus(engineID uint, forceCapab
 			fmt.Printf("[ConnectionCheck] ⚠️  能力刷新失败，保留最后一次成功结果: %v\n", err)
 		}
 	}
-	s.updateConnectionStatusForAddress(engineID, &engine.IdentityKey, models.EngineConnectionOnline, checkMessage, probe.ServerVersion)
-	return true
+	runtimeOnline, err = s.recordConnectionObservation(engineID, &engine.IdentityKey, models.EngineConnectionOnline, checkMessage, probe.ServerVersion)
+	if err != nil {
+		logger.L().Error("记录引擎连接观测失败", "engine_id", engineID, "error", err)
+	}
+	return true, runtimeOnline
 }
 
 // refreshEngineCapabilities refreshes one Engine Instance after a successful connection probe.
@@ -1628,26 +1632,34 @@ func (s *EngineService) updateConnectionStatus(engineID uint, status, message st
 }
 
 func (s *EngineService) updateConnectionStatusForAddress(engineID uint, addressKey *models.JSONString, status, message, serverVersion string) error {
+	runtimeOnline, err := s.recordConnectionObservation(engineID, addressKey, status, message, serverVersion)
+	if err != nil || !runtimeOnline {
+		return err
+	}
+	return s.reconcileSpatialWorkspaceRuntimeBindings(context.Background())
+}
+
+func (s *EngineService) recordConnectionObservation(engineID uint, addressKey *models.JSONString, status, message, serverVersion string) (bool, error) {
 	now := time.Now()
 	applied, err := s.repo.UpdateConnectionObservation(engineID, status, now, message, addressKey, serverVersion)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !applied {
-		return nil
+		return false, nil
 	}
 
 	if !strings.EqualFold(strings.TrimSpace(status), "online") {
-		return nil
+		return false, nil
 	}
 	engine, err := s.repo.GetByID(engineID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if _, err := s.workflowRuntimeProbeEngine(engine); err != nil {
-		return nil
+		return false, nil
 	}
-	return s.reconcileSpatialWorkspaceRuntimeBindings(context.Background())
+	return true, nil
 }
 
 // reconcileSpatialWorkspaceRuntimeBindings 在 Workflow Runtime 可用后重算依赖它的空间工作区绑定。

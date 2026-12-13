@@ -1205,6 +1205,8 @@
       },
       "sourceGrants": {
         "selectAction": "请选择权限类型",
+        "metadataOnlySelection": "所选数据项尚未确认可读取的内容范围，当前只能授予“仅查看元数据”。",
+        "mixedReadLimit": "如需为其他目标授予“读取数据”，请先移除标记为“仅可授权查看元数据”的 {count} 项。",
         "action": "权限类型",
         "actions": {
           "create": "新建文件（仅直属目录，不含读取）",
@@ -1309,6 +1311,7 @@
           "boundary": "基础识别状态不等于读取权限；签发时仍会重新核验数据项及边界。",
           "checking": "正在核对",
           "complete": "基础识别完整",
+          "metadataOnly": "仅可授权查看元数据",
           "incomplete": "基础识别不完整，请先完成基础扫描",
           "needs_refresh": "边界需要刷新，请先重新基础扫描",
           "unsupported": "当前类型暂不支持授权边界识别",

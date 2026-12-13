@@ -65,6 +65,16 @@ func NewExecutionRepository(db *gorm.DB) *ExecutionRepository {
 	return &ExecutionRepository{db: db}
 }
 
+// HasPending is only an idle hint. A positive result grants no lease or
+// admission. ClaimNext still checks each candidate in its original transaction.
+func (r *ExecutionRepository) HasPending(ctx context.Context) (bool, error) {
+	var found int
+	result := r.scoped().WithContext(ctx).Model(&commonExecution.TaskExecution{}).
+		Where("execution_boundary = ? AND status = ?", commonExecution.ExecutionBoundaryBounded, commonExecution.ExecutionStatusPending).
+		Select("1").Limit(1).Find(&found)
+	return found == 1, result.Error
+}
+
 func (r *ExecutionRepository) ClaimNext(
 	taskType string,
 	ctx context.Context,

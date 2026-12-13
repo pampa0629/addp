@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/addp/common/logger"
-	commonModels "github.com/addp/common/models"
 )
 
 const (
@@ -74,13 +73,13 @@ func (h *HealthChecker) checkAllResources(ctx context.Context, retryOffline bool
 		"retry_offline", retryOffline)
 
 	// 获取所有资源列表
-	engines, _, err := h.resourceService.repo.List(0, 9999, "")
+	ids, err := h.resourceService.repo.ListHealthCheckIDs(ctx)
 	if err != nil {
 		h.log.Error("获取引擎列表失败", "error", err)
 		return
 	}
 
-	if len(engines) == 0 {
+	if len(ids) == 0 {
 		h.log.Info("没有资源需要检测")
 		return
 	}
@@ -91,10 +90,11 @@ func (h *HealthChecker) checkAllResources(ctx context.Context, retryOffline bool
 	var onlineCount atomic.Int32
 	var offlineCount atomic.Int32
 
-	for _, res := range engines {
+	var reconcile atomic.Bool
+	for _, id := range ids {
 		wg.Add(1)
 
-		go func(resource commonModels.Engine) {
+		go func(engineID uint) {
 			defer wg.Done()
 
 			// 信号量只包围实际探测，不包围重试等待，避免前面的慢资源阻塞后续资源首次检测。
@@ -105,7 +105,15 @@ func (h *HealthChecker) checkAllResources(ctx context.Context, retryOffline bool
 					return false
 				}
 				defer func() { <-semaphore }()
-				return h.resourceService.checkAndUpdateConnectionStatus(resource.ID, retryOffline)
+				if retryOffline {
+					// Startup retries can span a full minute. Do not hold a ready runtime behind them.
+					return h.resourceService.CheckAndUpdateConnectionStatus(engineID)
+				}
+				online, runtimeOnline := h.resourceService.probeAndRecordConnection(engineID, false)
+				if runtimeOnline {
+					reconcile.Store(true)
+				}
+				return online
 			}
 
 			if check() {
@@ -113,24 +121,34 @@ func (h *HealthChecker) checkAllResources(ctx context.Context, retryOffline bool
 				return
 			}
 
+			if !retryOffline || ctx.Err() != nil {
+				offlineCount.Add(1)
+				return
+			}
 			// unknown 不是连通失败（例如 api.* 资源不支持自动检测），不进入重试窗口。
-			current, err := h.resourceService.repo.GetByID(resource.ID)
+			current, err := h.resourceService.repo.GetByID(engineID)
 			if err != nil || !strings.EqualFold(strings.TrimSpace(current.ConnectionStatus), "offline") {
 				offlineCount.Add(1)
 				return
 			}
 
-			if retryOffline && retryConnectionCheckContext(ctx, check, h.retryWindow, h.retryInterval) {
+			if retryConnectionCheckContext(ctx, check, h.retryWindow, h.retryInterval) {
 				onlineCount.Add(1)
 			} else {
 				offlineCount.Add(1)
 			}
-		}(res)
+		}(id)
 	}
 
 	wg.Wait()
+	// Every runtime reconciles the same workspace set. Use this round's final observations once.
+	if reconcile.Load() {
+		if err := h.resourceService.reconcileSpatialWorkspaceRuntimeBindings(ctx); err != nil {
+			h.log.Error("协调空间工作区绑定失败", "error", err)
+		}
+	}
 	h.log.Info("资源健康检测完成",
-		"total", len(engines),
+		"total", len(ids),
 		"online", onlineCount.Load(),
 		"offline", offlineCount.Load())
 }
