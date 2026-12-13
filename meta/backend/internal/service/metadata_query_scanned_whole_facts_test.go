@@ -38,6 +38,15 @@ type wholeFactsProvider struct {
 	reads  int
 }
 
+func (p *wholeFactsProvider) HasDirectoryMarker(_ context.Context, _ plugin.ConnectionInfo, marker plugin.EngineCatalogPath) (bool, error) {
+	for name := range p.files {
+		if strings.HasPrefix(name, marker.StringPath()+"/") {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (p *wholeFactsProvider) Type() string { return p.kind }
 func (p *wholeFactsProvider) EngineCatalogModel() plugin.EngineCatalogModelSpec {
 	if p.object {
@@ -320,6 +329,19 @@ func exerciseScannedWholeAuthorizationFacts(t *testing.T, db *gorm.DB) {
 			search, err := treeService.Search(t.Context(), 7, p.id, "统计", nil, 10)
 			if err != nil || search.Total != 1 {
 				t.Fatalf("whole search duplicated scope: %+v %v", search, err)
+			}
+			// A transaction marker can appear after an ordinary dataset was registered.
+			// A refresh must stop before opening data or changing the binding.
+			for _, marker := range []string{"_delta_log/00000000000000000001.json", ".hoodie/hoodie.properties"} {
+				p.files[root+"/"+marker] = []byte("marker")
+				before := p.reads
+				for _, depth := range []string{"basic", "deep"} {
+					_, err := scanruntime.NewItemRefreshRuntime(repo, nil, logger).RefreshKnownItemByIDWithPlugin(t.Context(), p, engine, 7, originalID, "", nil, depth)
+					if err == nil || !strings.Contains(err.Error(), "Grant") || p.reads != before {
+						t.Fatalf("%s marker refresh read data or missed conflict: %v", depth, err)
+					}
+				}
+				delete(p.files, root+"/"+marker)
 			}
 			if err := db.Model(&models.MetaNode{}).Where("id=?", scopeID).Update("tenant_id", 8).Error; err != nil {
 				t.Fatal(err)

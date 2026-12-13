@@ -83,6 +83,19 @@ func scanFilePaths(
 			continue
 		}
 
+		// An empty partition can still contain previously registered items.
+		// Do not reconcile their absence until ancestor ownership is known.
+		if d := plan.directories[rootPath]; force && rootPath != "" && !d.containsParquet && !d.lakeRoot {
+			existing, err := repo.HasItemsWithin(ctx, tenantID, resource.ID, rootPath, true)
+			if err == nil && existing {
+				err = scanresource.VerifyLakeAncestors(ctx, resource, catalogProvider, "", scanresource.ParentDirectory(rootPath))
+			}
+			if err != nil {
+				failures.Add(rootPath, err)
+				continue
+			}
+		}
+
 		_, scanNode, err := runtime.ensureFilesystemScanRoot(tenantID, resource, enginePlugin, rootPath)
 		if err != nil {
 			failures.Add(rootPath, err)

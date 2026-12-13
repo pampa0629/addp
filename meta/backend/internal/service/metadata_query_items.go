@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	commonapi "github.com/addp/common/api"
+	commonjson "github.com/addp/common/jsonmap"
 	commonModels "github.com/addp/common/models"
 	"github.com/addp/common/resourcetree"
 	"slices"
@@ -31,6 +32,11 @@ func (s *MetadataQueryService) GetDataItemSecurityFacts(tenantID uint, fingerpri
 	fields, err := metaquery.FieldsFromMetaItem(item)
 	if err != nil {
 		return nil, err
+	}
+	if commonjson.String(item.Attributes, "item", "format") == "iceberg" {
+		if err := dataprotection.RequireIcebergTable(fields, commonjson.String(item.Attributes, "type_info.table.native", "table_uuid")); err != nil {
+			return nil, fmt.Errorf("DataItem security facts unavailable: %w", err)
+		}
 	}
 	hash := ""
 	if len(fields) > 0 {
