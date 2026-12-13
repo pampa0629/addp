@@ -83,7 +83,7 @@ docker compose -p addp-monolith --env-file /path/to/site.env -f compose.json por
 
 使用同一组参数执行 `stop monolith` 停止，执行 `up -d --wait` 重新启动，执行 `down` 移除该项目的容器和独立入口网络。外部网络与基础设施由原部署维护。切回同版本的微服务之前先确认单体已退出。运行包不含前端、数据库安装程序、迁移回退、独立 Worker 和计算引擎。
 
-在短时间内连续启动单体的验证中，18 个就绪检查均成功后，仍有服务令牌请求被限流、元数据读取返回 500 的记录。重启验收须包含登录后的业务读取。该运行包仅用于隔离验证。
+该运行包仅用于隔离验证。重启验收须保留 Redis 计数，在一分钟内连续启动同一单体容器，核对 18 个就绪入口，再登录并读取 Meta 数据条目、执行 Manager 预览和 Develop SQL，最后回切微服务复核同一数据。服务令牌按[OAuth 端点限流规则](../../docs/spec/addp%20OAuth授权规范.md#73-oauth-端点限流)区分同一 IP 下的不同模块。
 
 ## build-images.sh
 
