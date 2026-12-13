@@ -17,7 +17,10 @@ spark = (SparkSession.builder.master("local[2]").appName("Iceberg table fixture"
          .config(catalog + ".s3.endpoint", os.environ["POLARIS_TEST_STORAGE_ENDPOINT"])
          .config(catalog + ".s3.path-style-access", "true").getOrCreate())
 try:
-    if sys.argv[1:] == ["lifecycle"]:
+    if sys.argv[1:] == ["append"]:
+        spark.sql("INSERT INTO lake.science.observations SELECT concat('station-', lpad(cast(id AS STRING), 3, '0')) FROM range(42, 62, 1, 1)")
+        assert spark.table("lake.science.observations").count() == 61
+    elif sys.argv[1:] == ["lifecycle"]:
         spark.sql("INSERT OVERWRITE lake.science.observations SELECT concat('history-', CAST(id AS STRING)) FROM range(2001)")
         spark.sql("INSERT INTO lake.science.observations VALUES ('after-expiration')")
         spark.sql("CREATE TABLE lake.science.replacement (station STRING) USING iceberg TBLPROPERTIES ('format-version'='2')")

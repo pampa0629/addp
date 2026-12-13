@@ -20,6 +20,7 @@ import (
 	"github.com/addp/meta/internal/models"
 	metaRepo "github.com/addp/meta/internal/repository"
 	"github.com/addp/meta/internal/scanflow"
+	"github.com/addp/meta/internal/scanresource"
 )
 
 type AssetIndexer interface {
@@ -189,6 +190,23 @@ func (p Processor) Process(ctx context.Context, input input) (Result, error) {
 		}
 	}
 
+	// Content sniffing may identify a Parquet file that had no Parquet suffix.
+	if input.Detected.Layout == format.LayoutSingle && commonJSON.String(attrs, "item", "format") == "parquet" && !scanresource.ParquetPath(input.FullName) {
+		provider, err := plugin.Get(input.Resource.EngineType)
+		if err != nil {
+			return Result{}, err
+		}
+		bucket, key := "", input.FullName
+		if input.ItemType == plugin.EngineCatalogTermObject {
+			bucket, key, err = plugin.SplitObjectRefPath(input.FullName)
+			if err != nil {
+				return Result{}, err
+			}
+		}
+		if err := scanresource.VerifyLakeAncestors(ctx, input.Resource, provider, bucket, scanresource.ParentDirectory(key)); err != nil {
+			return Result{}, err
+		}
+	}
 	extraction, err := p.extractDeepContent(ctx, &input, attrs, isDeepScan)
 	if err != nil {
 		return Result{}, err

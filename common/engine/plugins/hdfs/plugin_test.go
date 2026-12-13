@@ -192,3 +192,17 @@ func mustURL(t *testing.T, value string) *url.URL {
 	}
 	return u
 }
+
+func TestDirectoryMarkerHDFS(t *testing.T) {
+	info, _ := fixture(t)
+	p := &HDFSPlugin{}
+	for _, tc := range []struct {
+		directory    string
+		exists, fail bool
+	}{{"orders/.hoodie", true, false}, {"missing/_delta_log", false, false}, {"link/.hoodie", false, true}, {"orders/other", false, true}} {
+		exists, err := p.HasDirectoryMarker(t.Context(), info, plugin.FileDirectoryPath(7, tc.directory))
+		if exists != tc.exists || (err != nil) != tc.fail {
+			t.Errorf("%s: exists=%v err=%v", tc.directory, exists, err)
+		}
+	}
+}

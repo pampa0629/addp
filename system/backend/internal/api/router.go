@@ -94,7 +94,9 @@ func SetupRouter(db *gorm.DB, cfg *config.Config, redisClient *redis.Client, mod
 		modulelifecycle.RedisCheck(redisClient),
 	)
 	lifecycle.RegisterHealthRoutes(router)
-	router.GET("/swagger/*any", ginSwagger.WrapHandler(swaggerFiles.Handler))
+	// gin-swagger writes Prefix on first use. Each router owns its handler.
+	swaggerHandler := *swaggerFiles.Handler
+	router.GET("/swagger/*any", ginSwagger.WrapHandler(&swaggerHandler, ginSwagger.InstanceName("system")))
 	router.Use(lifecycle.RequireReady())
 
 	router.GET("/", func(c *gin.Context) {

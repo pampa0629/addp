@@ -2,10 +2,14 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
+	"slices"
+	"strconv"
 	"time"
 
+	"github.com/addp/common/authorization"
 	commonmodels "github.com/addp/common/models"
 )
 
@@ -103,4 +107,39 @@ func (c *SystemServiceClient) PrepareCDCTarget(ctx context.Context, task uint, r
 		return fmt.Errorf("CDC target check did not confirm readiness")
 	}
 	return nil
+}
+
+// CheckCDCWorker reads fresh authorization facts without requesting a database secret.
+// A zero deadline with no transport error is an authoritative denial.
+func (c *SystemServiceClient) CheckCDCWorker(ctx context.Context) (time.Time, error) {
+	if c == nil || c.tenantID == nil || *c.tenantID == 0 {
+		return time.Time{}, fmt.Errorf("CDC worker requires immutable Tenant context")
+	}
+	transport := newTenantHTTPClient(c.baseURL, c.tenantTokens, c.httpClient).withTenantID(*c.tenantID)
+	var ac authorization.AuthContext
+	if err := transport.doStrictJSON(ctx, http.MethodGet, "/api/v1/system/auth/context", &ac, 256<<10); err != nil {
+		status, _ := TenantAPIStatusCode(err)
+		var tokenErr *ServiceTokenError
+		if errors.As(err, &tokenErr) {
+			status = tokenErr.StatusCode
+		}
+		if status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusBadRequest {
+			return time.Time{}, nil
+		}
+		return time.Time{}, err
+	}
+	const permission = "system.transfer_cdc_target_connection.read"
+	if authorization.ValidateAuthContext(ac) != nil || ac.Token.Type != "service_access_token" ||
+		ac.Principal.Type != "service_principal" || ac.Client.ClientID == nil || *ac.Client.ClientID != "addp-transfer-continuous-worker" ||
+		ac.Context.Type != "tenant" || ac.Context.TenantID == nil || *ac.Context.TenantID != strconv.FormatUint(uint64(*c.tenantID), 10) ||
+		!authorization.HasContextPermissions(ac, permission) {
+		return time.Time{}, nil
+	}
+	until := ac.Token.ExpiresAt
+	for _, assignment := range ac.Authorization.RoleAssignments {
+		if expiry := assignment.ValidUntil; expiry != nil && expiry.Before(until) && slices.Contains(assignment.Permissions, permission) {
+			until = *expiry
+		}
+	}
+	return until, nil
 }

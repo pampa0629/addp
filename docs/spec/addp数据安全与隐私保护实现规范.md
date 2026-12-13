@@ -309,8 +309,10 @@ Security 按下表定位受影响 Enrollment 并调用唯一投影编译器。�
 
 结构化表的快照与组件指纹统一由 `common/dataprotection` 以规范 JSON 的 SHA-256 生成，形式为 `sha256:<lowercase-hex>`。
 
-- `source_snapshot_hash` 使用 `addp.table_schema_snapshot/v1`，含按路径排序的全部字段。字段只含 `path`、标准 `type`、`element_type`、`nullable`，排除注释、原生类型、样本、统计和显示顺序。
+- `source_snapshot_hash` 使用 `addp.table_schema_snapshot/v1`，含按路径排序的全部字段。通用字段包含 `path`、标准 `type`、`element_type`、`nullable`，排除注释、原生类型、样本、统计和显示顺序。
 - `component.schema_fingerprint` 使用 `addp.table_component_schema/v1`，包含记录根至目标 scalar 的每级字段结构。普通字段缺 FieldInfo.path 用单段 FieldInfo.name，动态字段用 Meta 完整路径。
+- Iceberg 表在两项摘要中都纳入字段的 `iceberg.table_uuid` 和 `iceberg.field_id`。名称、结构及身份必须同时匹配。列重排或仅追加数据不改变摘要。其他格式的摘要输入不变。
+- Meta 深扫从 Catalog 当前 schema 提取身份。Manager 对纳管表先核 Meta 事实，交付每页前再核 DuckDB 按该页固定元数据文件解析的字段。缺少身份、同名换列、换表或字段与投影不符时拒绝交付。存量缺证项须重新深扫、发现和复核，禁止按同名继承原值例外。字段已有临时保护且尚未复核时，身份变化不得通过重发现自动替换原规则。发现执行记录 `iceberg_previous_finding_review_required`，保留原投影和待审 Finding。管理员先复核原 Finding，再重新发现并复核新字段。新正式修订不继承原修订的临时原值授权。
 - 路径重复／缺失、容器或目标类型不匹配均为结构冲突。读取前核当前 Meta 结构，序列化前按同一路径执行，不按名猜测或退回明文。
 
 值对象、checksum、遍历与算法见[共享包](#十三共享包边界)。
@@ -445,7 +447,7 @@ Manager 的 `downloads/file`、`storage-stream` 和 `storage-assets` 为原始�
 
 2026-10-17 固定 neo4j:5-community 的 EXPLAIN 将 MATCH 和远程 LOAD CSV 均标 READ_ONLY。只观察分类，两条均未执行。AccessMode 与读副本只管路由。[驱动事务文档](https://neo4j.com/docs/go-manual/current/transactions/)。
 
-**验收。** 见[同步、在途与生命周期](#十六测试与验收)，覆盖不相交、同引擎未纳管、命中、未知／外部／联邦、换绑和跨 Tenant。门禁为 `make test-changed` 及受影响模块，含 `make test-module MODULE=common GO_ONLY=1`、`make test-common-postgres`、`make test-security-postgres`、`make test-develop-postgres`。核 CI 自动发现和 Hosted 登记。
+**验收。** 见[同步、在途与生命周期](#十六测试与验收)，覆盖不相交、同引擎未纳管、命中、未知／外部／联邦、换绑和跨 Tenant。除[通用入口](#十六测试与验收)外，执行 `make test-module MODULE=common GO_ONLY=1`、`make test-common-postgres`、`make test-security-postgres`、`make test-develop-postgres`，核 CI 自动发现与 Hosted 登记。
 
 `make test-common-neo4j` 沿 test-integration 和 Release/T2 common-neo4j 登记。独占 Compose、固定镜像摘要、随机凭据、回环端口，核范围排除、同引擎拒绝、图／表、有界不可变计划、外部源拒绝及零容器／卷／网络残留。模板、正式图查询分验。个人 Console 由用户按标准生命周期重启 Common 消费模块。Hosted 实际部署 Security 并核网络，发消费身份前以 System `--wait-protection-owners` 只读查各 Owner 持久 initialized，不能以全局 Ready 代替或改投影、checkpoint、增权、重试业务拒绝。Hosted 核纳管拒绝和另一实例未纳管，同引擎其他图放行、属性脱敏未覆盖。[Graph 场景](testing/scenarios/数据保护.md#graph-protection)。
 

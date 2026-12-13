@@ -102,19 +102,25 @@ echo ""
 # 在所选服务内配置部署客户端的连接
 # 注意：容器内部使用 9000 端口
 echo -e "${YELLOW}▶ 配置 ${objectstore_service} 连接...${NC}"
-if alias_output=$(store_client alias set local "http://localhost:9000" "${MINIO_ACCESS_KEY}" "${MINIO_SECRET_KEY}" 2>&1); then
+alias_command=(alias set)
+if [[ $objectstore_client == rc ]]; then
+  # rc parses leading hyphens in positional credentials as options (including -h).
+  alias_command+=(--)
+fi
+if alias_output=$(store_client "${alias_command[@]}" local "http://localhost:9000" "${MINIO_ACCESS_KEY}" "${MINIO_SECRET_KEY}" 2>&1); then
   unset alias_output
 else
   alias_status=$?
   # Both the client and Compose can include credentials in their error text.
   case "$(printf '%s' "$alias_output" | LC_ALL=C tr '[:upper:]' '[:lower:]')" in
+    *'usage: rc alias set '*) alias_reason=invalid_arguments ;;
     *'service '*' is not running'*|*'container '*' is not running'*|*'no such service'*|*'no container found'*|*'executable file not found'*)
       alias_reason=compose_exec_unavailable ;;
     *'connection refused'*) alias_reason=connection_refused ;;
     *'no such host'*|*'name resolution'*) alias_reason=dns_resolution_failed ;;
     *'timeout'*|*'timed out'*|*'deadline exceeded'*) alias_reason=timeout ;;
     *'connection reset'*|*'unexpected eof'*|*'broken pipe'*) alias_reason=transport_interrupted ;;
-    *'access denied'*|*accessdenied*|*invalidaccesskeyid*|*signaturedoesnotmatch*|*'signature mismatch'*)
+    *'access denied'*|*accessdenied*|*invalidaccesskeyid*|*signaturedoesnotmatch*|*'signature mismatch'*|*'invalid access key or secret key'*)
       alias_reason=access_denied ;;
     *) alias_reason=unclassified ;;
   esac

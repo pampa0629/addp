@@ -160,6 +160,11 @@ class FakeClient:
                 return response(200)
             exists = service_id in self.services
             return response(200 if exists else 404, {"id": service_id, "version": 1} if exists else {})
+        if path == "/api/v1/service/application-access/query/23/consumers/71" and method == "PUT":
+            self.granted = True
+            return response(204)
+        if path == "/api/v1/service/application-access/query/23" and method == "GET":
+            return response(200, {"applications": [{"id": "71", "granted": self.granted}]})
         raise AssertionError(f"unexpected request {method} {path} body={body!r}")
 
     @staticmethod
@@ -238,7 +243,7 @@ class FakeAdminClient:
                 {
                     "id": 71,
                     "tenant_id": 42,
-                    "service_grants": body["service_grants"],
+                    "service_grants": [],
                 },
             )
         consumer_path = "/api/v1/system/tenant/api-consumers/71"

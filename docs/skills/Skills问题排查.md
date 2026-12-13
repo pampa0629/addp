@@ -1,5 +1,7 @@
 # Claude Code Skills 问题排查
 
+本页只涉及个人 Claude Code 环境。平台任务方法见 [ADDP Skill 规范](addp-Skill规范.md)及[运行时目录](../../skills/)。
+
 ## 当前状态
 
 先确认 `~/.claude/skills/` 中存在目标 Skill 的 `SKILL.md`。本节适用于文件存在但 VSCode 无法识别的情况。

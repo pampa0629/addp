@@ -122,6 +122,12 @@ func TestFileApprovalWaiting(t *testing.T) {
 
 func runFileApprovalWaiting(t *testing.T, db *gorm.DB) {
 	t.Helper()
+	t.Run("expires before claim", func(t *testing.T) { checkFileApprovalExpiry(t, db, false) })
+	t.Run("expires after claim", func(t *testing.T) { checkFileApprovalExpiry(t, db, true) })
+}
+
+func checkFileApprovalExpiry(t *testing.T, db *gorm.DB, claim bool) {
+	t.Helper()
 	ctx := t.Context()
 	repo := NewFileExecutionRepository(db)
 	item, sources := newFilePendingValues()
@@ -135,6 +141,9 @@ func runFileApprovalWaiting(t *testing.T, db *gorm.DB) {
 	}
 	issued := fileIssuedFixture(t, facts)
 	issued.Authorization.ID = "113"
+	if claim {
+		issued.Authorization.ID = "114"
+	}
 	if err := repo.BindAuthorization(ctx, 7, item.ExecutionID, issued); err != nil {
 		t.Fatal(err)
 	}
@@ -172,17 +181,79 @@ func runFileApprovalWaiting(t *testing.T, db *gorm.DB) {
 	ready.AuthorizationID = issued.Authorization.ID
 	ready.ObservedAt = time.Now().UTC()
 	ready.ApprovalIDs = []string{uuid.NewString(), uuid.NewString()}
-	if err := repo.ApplyAdmission(ctx, 7, item.ExecutionID, ready); err != nil {
+	// A short-lived admission observation can age out while the underlying
+	// authorization is live. Recovery must still permit the next response.
+	past := time.Now().UTC().Add(-time.Minute)
+	private := db.Model(&models.FileExecution{}).Where("execution_id = ?", item.ExecutionID)
+	if err := private.Update("admission_expires_at", past).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.ApplyAdmission(ctx, 7, item.ExecutionID, observed); err == nil {
-		t.Fatal("a stale waiting observation replaced ready")
+	if err := repo.RejectExpiredFileSaves(ctx, 100); err != nil {
+		t.Fatal(err)
 	}
-	if details, err := repo.PendingApproval(ctx, &pending); err != nil || details != nil {
-		t.Fatalf("ready execution still reported pending: %#v, %v", details, err)
+	if claim {
+		if err := repo.ApplyAdmission(ctx, 7, item.ExecutionID, ready); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.ApplyAdmission(ctx, 7, item.ExecutionID, observed); err == nil {
+			t.Fatal("a stale waiting observation replaced ready")
+		}
+		if details, err := repo.PendingApproval(ctx, &pending); err != nil || details != nil {
+			t.Fatalf("ready execution still reported pending: %#v, %v", details, err)
+		}
+		if claimed, lease, err := queue.ClaimNext("workflow", ctx, "worker", time.Now(), time.Minute, nil); err != nil || claimed == nil || lease == nil || claimed.ExecutionID != item.ExecutionID {
+			t.Fatalf("ready row was not claimed: %#v, %#v, %v", claimed, lease, err)
+		}
 	}
-	if claimed, lease, err := queue.ClaimNext("workflow", ctx, "worker", time.Now(), time.Minute, nil); err != nil || claimed == nil || lease == nil || claimed.ExecutionID != item.ExecutionID {
-		t.Fatalf("ready row was not claimed: %#v, %#v, %v", claimed, lease, err)
+
+	// Move the original binding into the past on both sides without
+	// sleeping or changing the database server's clock.
+	issued.Authorization.ExpiresAt = past
+	raw, err := json.Marshal(issued)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&models.FileExecution{}).Where("execution_id = ?", item.ExecutionID).Update("issued_authorization_json", raw).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(item).Updates(map[string]any{"created_at": past.Add(-15 * time.Minute), "authorization_expires_at": past}).Error; err != nil {
+		t.Fatal(err)
+	}
+	var before, after models.FileExecution
+	if err := db.Where("execution_id = ?", item.ExecutionID).Take(&before).Error; err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := repo.RejectExpiredFileSaves(ctx, 100); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := repo.ApplyAdmission(ctx, 7, item.ExecutionID, ready); err == nil {
+		t.Fatal("late ready accepted")
+	}
+	var current commonexecution.TaskExecution
+	if err := db.Where("execution_id = ?", item.ExecutionID).Take(&current).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Where("execution_id = ?", item.ExecutionID).Take(&after).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before.AdmissionJSON, after.AdmissionJSON) || !bytes.Equal(before.IssuedAuthorizationJSON, after.IssuedAuthorizationJSON) ||
+		!bytes.Equal(before.IntentJSON, after.IntentJSON) || current.ExecutionAuthorizationID == nil || *current.ExecutionAuthorizationID != *pending.ExecutionAuthorizationID {
+		t.Fatal("recovery changed original evidence")
+	}
+	if claim {
+		if current.Status != commonexecution.ExecutionStatusRunning || current.Attempt != 1 || current.LeaseToken == nil || current.CompletedAt != nil || after.Version != before.Version || after.AdmissionState != "ready" {
+			t.Fatal("recovery touched an already claimed execution")
+		}
+		return
+	}
+	if current.Status != commonexecution.ExecutionStatusFailed || current.Attempt != 0 || current.StartedAt != nil || current.ExecutionTimeMs != nil || current.CompletedAt == nil ||
+		current.ErrorDetails["code"] != "develop.workflow.file_authorization_expired" || after.AdmissionState != "rejected" || after.Version != before.Version+1 {
+		t.Fatalf("incorrect expiry outcome: %s attempt %d admission %s", current.Status, current.Attempt, after.AdmissionState)
+	}
+	if claimed, lease, err := queue.ClaimNext("workflow", ctx, "worker", time.Now(), time.Minute, nil); err != nil || claimed != nil || lease != nil {
+		t.Fatal("expired execution was replayed", err)
 	}
 }
 

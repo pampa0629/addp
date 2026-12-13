@@ -4,6 +4,7 @@
 
 ## 目录
 
+- [单体运行包](#单体运行包)
 - [compile.sh](#compilesh) - Go 二进制编译
 - [build-images.sh](#build-imagessh) - 产品镜像构建
 - [build-supermap-workflow-base.sh](#build-supermap-workflow-basesh) - SuperMap 私有基础镜像
@@ -26,6 +27,8 @@ make build BUILD_ARGS=--local
 # 编译所选服务的两种架构
 make build BUILD_ARGS="--arch both --services system-backend,gateway"
 ```
+
+如需单独编译单进程原型，执行 `make build BUILD_ARGS="--services monolith"`。产物为 `dist/release-linux-<arch>/monolith`。它不参与默认编译、产品镜像构建和发布。18 个 Go 入口共用进程，沿用各自端口。部署前仍由独立命令准备数据库和发布模块声明，Worker 和计算引擎独立运行。详见[启动与退出边界](../../docs/concepts/modules/Worker与启动恢复.md)。
 
 ### 参数说明
 
@@ -55,6 +58,91 @@ make build BUILD_ARGS="--arch both --services system-backend,gateway"
 缓存比较真实 Go 依赖图、共享代码、构建配置及工具链输入的指纹，不按文件修改时间判断。已有产物缺少指纹也须重编译。构建前后输入必须一致，成功后才替换正式二进制并记录指纹；失败清理本次临时产物。原子构建与身份规则见[生命周期规范](../../docs/spec/addp开发服务生命周期与构建身份规范.md#二原子构建)。
 
 保留 Go 模块和编译缓存；需要复验产物时使用 `make build BUILD_ARGS=--force`，不以定期删除缓存作为日常构建步骤。
+
+## 单体首次安装和同版本回切
+
+仅用于独占 Linux Docker 主机上的单体站点验证。Console、Portal 和模块静态资源由一个 Nginx 容器提供。浏览器始终使用同一回环地址，API 经过 Gateway，切换后端形态时前端容器保持运行。准备 Docker Compose v2、Python 3.11+、Bash 和 OpenSSL。构建机和安装机分别显式导出本机专用 Docker 的 `DOCKER_HOST=unix:///绝对路径/docker.sock`，取消 `DOCKER_CONTEXT`。不使用共享引擎。安装机起初应没有容器和卷，解包目录留足离线包、展开文件和 Docker 镜像的空间。
+
+同一台 Mac 上使用多台虚拟机时，检查虚拟机自动转发到宿主机的回环端口。不同虚拟机可能分配相同端口。安装前应核对转发归属，尤其是镜像仓库和测试库，发现冲突时仅处理自建临时环境。
+
+在同架构构建机上用同一提交准备微服务、单体、IAM 工具、前端镜像和以下服务的本地镜像。依照原有镜像构建要求准备 Node.js、Docker BuildKit、`localhost:5001/nginx:alpine` 和下节列出的单体基础镜像。Infra 镜像取自 `docker-compose.infra.yml`，需要 PostgreSQL、Redis、Manager 搜索 Redis、MinIO、Meilisearch 和 FalkorDB。微服务镜像来自指定的 `REGISTRY` 和 `IMAGE_TAG`。示例中的仓库应已在构建机上准备好。
+
+```bash
+export REGISTRY=127.0.0.1:5001 IMAGE_TAG=site
+make build
+make build BUILD_ARGS="--services monolith"
+make build-iam-bootstrap GOOS=linux
+services=system-backend,gateway,meta-backend,manager-backend,asset-backend,catalog-backend,develop-backend,graph-backend,model-backend,monitor-backend,ontology-backend,orchestrator-backend,portal-backend,quality-backend,service-backend,standard-backend,transfer-backend,workbench-backend,security-backend,security-worker,meta-worker,quality-worker,transfer-bounded-worker,transfer-continuous-worker
+make build-images IMAGE_BUILD_ARGS="--verify --registry $REGISTRY --tag $IMAGE_TAG --services $services"
+frontends=$(sed -n 's/^  \([a-z0-9-]*-frontend\):$/\1/p' docker-compose.yml | paste -sd, -)
+make build-images IMAGE_BUILD_ARGS="--verify --registry $REGISTRY --tag $IMAGE_TAG --services console,$frontends"
+make package-monolith-site
+```
+
+将 `dist/addp-monolith-site-linux-<arch>.tar` 放到安装机，在空目录解包。以下为 ARM64 示例。选择空闲的回环端口，切换前后沿用同一地址。操作期间有短暂停机。首次安装导入离线镜像，生成独立凭据并初始化平台数据库、对象存储及搜索。各模块镜像执行自身迁移，临时 System 发布模块声明后退出，随后启动单体、Security、独立 Worker 和前端入口。
+
+```bash
+tar xf /path/to/addp-monolith-site-linux-arm64.tar
+python3 monolith/deployment.py install --port 28000
+python3 monolith/deployment.py status
+```
+
+### 管理员初始化与浏览器验证
+
+上例默认平台正规模式 `standard`，使用三个不同的管理员和各自的 TOTP。仅在全新内部验证站点需要单管理员时，将上面的安装命令改为以下命令。两种安装命令只执行一种。选定的模式同时用于单体、独立 System 和离线 CLI，初始化后不能更改。
+
+```bash
+python3 monolith/deployment.py install --port 28000 --platform-admin-mode simple
+```
+
+按包内 [IAM 初始化指南](../../docs/guide/addp%20IAM三员初始化操作指南.md) 准备仅含非敏感资料的 JSON 清单。简化模式只填写一项，角色为 `platform.simple_administrator`。在站点目录的交互终端执行以下命令，确保 Docker 能挂载清单文件。站点不预置密码。不要将一次性口令、密码、二维码、TOTP 设置密钥或验证码写入文件、聊天、截图或日志。
+
+```bash
+python3 monolith/deployment.py iam-prepare
+python3 monolith/deployment.py iam-apply --manifest /absolute/admin.json
+```
+
+打开 `http://127.0.0.1:28000/login`，按所选模式完成密码或密码加 TOTP 登录。使用具有相应权限的平台管理员在系统管理中创建一名独立普通用户，再创建租户并将此用户指定为首位管理员。租户沿用 `tenant.administrator`，无需第二个部署开关。用该用户在独立浏览器会话中以密码登录，在组织管理中验证创建和读取部门。平台身份、租户身份和业务授权各自独立。
+
+Console 位于 `/`，Portal 位于 `/portal/`，模块入口位于 `/module-ui/<模块>/`，Workbench 发布应用位于 `/data-apps/<应用 ID>`。前端静态文件可访问不代表相应业务依赖已安装或账号已经获权。
+
+### 形态切换
+
+从同一解包目录切换形态或停站。两种形态共用站点数据和凭据，切换保留 Infra、Security 和 Worker。不要在同一站点手工执行全量 Compose up。登录后复核 Meta 条目、扫描、预览和 SQL，再确认服务就绪与数据一致。
+
+```bash
+python3 monolith/deployment.py microservices
+python3 monolith/deployment.py monolith
+python3 monolith/deployment.py stop
+```
+
+`stop` 停止整套站点并保留数据，使用所需形态的命令恢复。保护整个 `state/` 目录，其中包含明文运行配置、迁移账号及声明发布凭据。不要将其复制进离线包或提交到仓库。安装中断后保留现场，先核对失败步骤与数据状态，不能对已有站点重新执行安装。此入口只做同版本形态切换，不执行跨版本升级、数据回滚或正式生产发布。计算引擎、Python 后端、Inference 后端、Kafka 和 Kafka Connect 不在本包内，依赖它们的功能需另行部署及验收。
+
+## 单体运行包
+
+用于已经完成安装、需要合并 18 个 Go 入口的独占验证环境。构建机在仓库根目录执行以下命令。第二条命令使用第一条生成的本机架构 Linux 文件，需准备 `golang:1.24`、`localhost:5001/ubuntu:24.04`、Docker BuildKit 和 Compose。
+
+```bash
+make build BUILD_ARGS="--services monolith"
+make package-monolith
+```
+
+输出 `dist/addp-monolith-linux-<arch>.tgz`。包含离线镜像、Compose JSON 和校验清单。镜像以非 root 用户运行。模板取自根 Compose 的未插值配置，打包时不会写入现场环境变量。模块共用的配置如果发生未处理的冲突，打包失败。构建不会推送镜像，也不会启动平台。
+
+使用前需要独立虚拟机或独占宿主机，单独的数据库、缓存、搜索、对象存储及应用身份。按原安装入口准备数据库并发布模块声明，保留 Security 和所需 Worker，停止将由单体承接的 18 个服务。不要连接仍在工作的微服务网络或共享 Infra。使用与安装时一致的专用运行配置文件，包含数据库运行账号、服务凭据、搜索密钥等，额外设置 `ADDP_MONOLITH_NETWORK` 指向该环境中已存在的专用网络。不要传入数据库部署账号。外部计算引擎按原方式部署。
+
+以下示例在目标机的空目录解压 ARM64 运行包，使用独立项目名和绝对路径的配置文件。镜像只从本地加载，Gateway 绑定回环随机端口，其他 API 仅在容器网络中可达。
+
+```bash
+tar -xzf /path/to/addp-monolith-linux-arm64.tgz
+shasum -a 256 -c SHA256SUMS && docker image load -i image.tar
+docker compose -p addp-monolith --env-file /path/to/site.env -f compose.json up -d --wait --wait-timeout 120
+docker compose -p addp-monolith --env-file /path/to/site.env -f compose.json port monolith 8000
+```
+
+使用同一组参数执行 `stop monolith` 停止，执行 `up -d --wait` 重新启动，执行 `down` 移除该项目的容器和独立入口网络。外部网络与基础设施由原部署维护。切回同版本的微服务之前先确认单体已退出。运行包不含前端、数据库安装程序、迁移回退、独立 Worker 和计算引擎。
+
+该运行包仅用于隔离验证。重启验收须保留 Redis 计数，在一分钟内连续启动同一单体容器，核对 18 个就绪入口，再登录并读取 Meta 数据条目、执行 Manager 预览和 Develop SQL，最后回切微服务复核同一数据。服务令牌按[OAuth 端点限流规则](../../docs/spec/addp%20OAuth授权规范.md#73-oauth-端点限流)区分同一 IP 下的不同模块。
 
 ## build-images.sh
 

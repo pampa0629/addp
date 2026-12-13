@@ -104,6 +104,7 @@
         </el-descriptions-item>
       </el-descriptions>
       <el-alert v-else-if="!loading" type="warning" :closable="false" :title="error || t('service.map.notFound')" />
+      <ServiceApplicationAccess v-if="detail?.published && auth.hasPermission('service.application_access.update')" :key="detail.id" kind="map" :service-id="detail.id" />
     </el-dialog>
 
     <el-dialog v-model="previewOpen" :title="previewTitle" width="min(1000px, 96vw)">
@@ -120,6 +121,7 @@ import { useI18n } from 'vue-i18n'
 import { ResourceTreePicker } from '@common-ui'
 import { navigateServiceRoute } from '../utils/moduleNavigation'
 import { isNativeTableNode, isNativeTableVisibleNode } from '../utils/resourceSelection'
+import ServiceApplicationAccess from '../components/ServiceApplicationAccess.vue'
 import WmsPreview from '../components/WmsPreview.vue'
 import client from '../api/client'
 import { listServingEngines } from '../api/servingEngines'

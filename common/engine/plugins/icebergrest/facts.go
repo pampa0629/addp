@@ -1,6 +1,7 @@
 package icebergrest
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
+	"github.com/google/uuid"
 )
 
 func (p *Plugin) coordinates(path plugin.EngineCatalogPath) (ns []string, table string, err error) {
@@ -127,6 +129,16 @@ type field struct {
 	Doc      string          `json:"doc"`
 }
 
+// Store JSON objects, not RawMessage byte slices: TableInfoPayload projects
+// slices as arrays. Keep integers exact when preserving native declarations.
+func declaration(raw json.RawMessage) (map[string]any, error) {
+	var value map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	err := decoder.Decode(&value)
+	return value, err
+}
+
 func (t *Table) tableInfo(name string) (*datatype.TableInfo, error) {
 	m := t.Metadata
 	native := map[string]any{"table_uuid": m.UUID.String(), "format_version": m.Version, "metadata_location": t.MetadataLocation, "schema_id": m.SchemaID, "spec_id": m.SpecID}
@@ -146,14 +158,20 @@ func (t *Table) tableInfo(name string) (*datatype.TableInfo, error) {
 		if s.ID == nil || *s.ID != m.SchemaID {
 			continue
 		}
+		ids := make(map[int]bool, len(s.Fields))
 		if s.Type != "struct" || s.Fields == nil {
 			return nil, errors.New("invalid current Iceberg schema")
 		}
-		native["schema"] = raw
+		schema, err := declaration(raw)
+		if err != nil {
+			return nil, err
+		}
+		native["schema"] = schema
 		for i, f := range s.Fields {
-			if f.Name == "" || f.ID <= 0 {
+			if f.Name == "" || f.Name != strings.TrimSpace(f.Name) || f.ID <= 0 || ids[f.ID] {
 				return nil, errors.New("invalid Iceberg field")
 			}
+			ids[f.ID] = true
 			var typ string
 			if err := json.Unmarshal(f.Type, &typ); err != nil {
 				var nested struct{ Type string }
@@ -162,7 +180,8 @@ func (t *Table) tableInfo(name string) (*datatype.TableInfo, error) {
 				}
 				typ = nested.Type
 			}
-			out.Fields = append(out.Fields, datatype.FieldInfo{Name: f.Name, NativeType: typ, Type: fieldType(typ), Nullable: !f.Required, Comment: f.Doc, OrdinalPosition: i + 1})
+			out.Fields = append(out.Fields, datatype.FieldInfo{Name: f.Name, NativeType: typ, Type: fieldType(typ), Nullable: !f.Required, Comment: f.Doc, OrdinalPosition: i + 1,
+				Iceberg: &datatype.IcebergFieldIdentity{TableUUID: m.UUID.String(), FieldID: f.ID}})
 		}
 		break
 	}
@@ -174,7 +193,11 @@ func (t *Table) tableInfo(name string) (*datatype.TableInfo, error) {
 			return nil, err
 		}
 		if spec.ID != nil && *spec.ID == m.SpecID {
-			native["partition_spec"] = raw
+			partition, err := declaration(raw)
+			if err != nil {
+				return nil, err
+			}
+			native["partition_spec"] = partition
 			break
 		}
 	}
@@ -183,6 +206,29 @@ func (t *Table) tableInfo(name string) (*datatype.TableInfo, error) {
 	}
 	return out, nil
 }
+
+// PinnedFields describes the schema from the exact metadata file selected for
+// this page. A later LoadTable response may already describe another schema.
+func PinnedFields(metadata []byte, tableUUID string, snapshotID int64) ([]datatype.FieldInfo, error) {
+	var table Table
+	m := &table.Metadata
+	if json.Unmarshal(metadata, m) != nil || m.Version != 2 || m.UUID == uuid.Nil || m.UUID.String() != tableUUID {
+		return nil, ErrReadVersionChanged
+	}
+	current := int64(-1)
+	if m.Snapshot != nil {
+		current = *m.Snapshot
+	}
+	if current != snapshotID || (current != -1 && !slices.ContainsFunc(m.Snapshots, func(s snapshotRef) bool { return s.ID == current })) {
+		return nil, ErrReadVersionChanged
+	}
+	info, err := table.tableInfo("")
+	if err != nil {
+		return nil, err
+	}
+	return info.Fields, nil
+}
+
 func fieldType(name string) datatype.FieldType {
 	switch strings.SplitN(name, "(", 2)[0] {
 	case "boolean":

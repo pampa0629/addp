@@ -3,7 +3,7 @@ package docs
 
 import "github.com/swaggo/swag"
 
-const docTemplate = `{
+const docTemplateworkbench = `{
     "schemes": {{ marshal .Schemes }},
     "swagger": "2.0",
     "info": {
@@ -1697,20 +1697,20 @@ const docTemplate = `{
     }
 }`
 
-// SwaggerInfo holds exported Swagger Info so clients can modify it
-var SwaggerInfo = &swag.Spec{
+// SwaggerInfoworkbench holds exported Swagger Info so clients can modify it
+var SwaggerInfoworkbench = &swag.Spec{
 	Version:          "1.0",
 	Host:             "localhost:8193",
 	BasePath:         "/api/v1/workbench",
 	Schemes:          []string{},
 	Title:            "ADDP Workbench API",
 	Description:      "",
-	InfoInstanceName: "swagger",
-	SwaggerTemplate:  docTemplate,
+	InfoInstanceName: "workbench",
+	SwaggerTemplate:  docTemplateworkbench,
 	LeftDelim:        "{{",
 	RightDelim:       "}}",
 }
 
 func init() {
-	swag.Register(SwaggerInfo.InstanceName(), SwaggerInfo)
+	swag.Register(SwaggerInfoworkbench.InstanceName(), SwaggerInfoworkbench)
 }
