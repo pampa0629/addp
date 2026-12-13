@@ -67,6 +67,8 @@ first=rows(f"SELECT snapshot_id FROM {table}.snapshots")[0]
 first_metadata = spark._jvm.org.apache.iceberg.spark.Spark3Util.loadIcebergTable(
     spark._jsparkSession, table).operations().current().metadataFileLocation()
 spark.sql(f"ALTER TABLE {table} RENAME COLUMN station TO name")
+renamed_metadata = spark._jvm.org.apache.iceberg.spark.Spark3Util.loadIcebergTable(
+    spark._jsparkSession, table).operations().current().metadataFileLocation()
 spark.sql(f"INSERT INTO {table} VALUES ('C')")
 spark.sql(f"DELETE FROM {table} WHERE name='B'")
 assert values("name")==["A","C"]
@@ -93,7 +95,7 @@ assert values("name") == ["A"]
 assert sorted(rows(f"SELECT DISTINCT content FROM {table}.delete_files")) == [1, 2]
 assert values("station", f"VERSION AS OF {first}") == ["A", "B"]
 native.refresh()
-receipt = {"first_metadata": first_metadata, "first": first, "last": native.currentSnapshot().snapshotId(),
+receipt = {"first_metadata": first_metadata, "renamed_metadata": renamed_metadata, "first": first, "last": native.currentSnapshot().snapshotId(),
            "metadata": native.operations().current().metadataFileLocation()}
 print("ADDP_ICEBERG_READ_RECEIPT=" + json.dumps(receipt), flush=True)
 print("Verified Spark read of renamed field, position/equality deletes and original snapshot")

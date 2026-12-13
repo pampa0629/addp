@@ -3,6 +3,7 @@ services:
     cpus: 1
     mem_limit: 1g
     volumes: ["tempo_data:/capacity-tempo:ro", "loki_data:/capacity-loki:ro", "alloy_data:/capacity-alloy:ro"]
+    networks: [backend, replacement]
     extends:
       file: docker-compose.system-runtime-log-t2.yml
       service: minio
@@ -57,7 +58,7 @@ services:
       file: ../infra/traces.yml
       service: trace-query
     ports: ["127.0.0.1::8443"]
-    networks: [backend, frontend]
+    networks: [backend, replacement, frontend]
     depends_on: [tempo]
     restart: 'no'
   alloy:
@@ -108,4 +109,6 @@ volumes:
   alloy_data:
 networks:
   backend: {internal: true}
+  # A disjoint address for the same DNS name after Tempo recreation.
+  replacement: {internal: true}
   frontend:

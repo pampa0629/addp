@@ -102,7 +102,7 @@ func TestProductionWiringRejectsConsumerCopiesAndMissingSharedFactory(t *testing
 			sources := map[string]string{
 				"common/client/production_registry.go":  `package client; import "github.com/addp/common/production"; func factory(){production.NewRegistry()}`,
 				"system/backend/internal/api/router.go": `package api; import c "github.com/addp/common/client"; func setup(){c.NewProductionRegistry()}`,
-				"meta/backend/cmd/server/main.go":       `package main; import "github.com/addp/common/client"; func main(){client.NewProductionRegistry()}`,
+				"meta/backend/cmd/app/main.go":       `package main; import "github.com/addp/common/client"; func main(){client.NewProductionRegistry()}`,
 				"meta/backend/cmd/worker/main.go":       `package main; import c "github.com/addp/common/client"; func main(){c.NewProductionRegistry()}`,
 			}
 			if tc == "duplicate" {

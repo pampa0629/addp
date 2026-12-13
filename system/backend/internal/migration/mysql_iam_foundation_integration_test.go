@@ -816,6 +816,18 @@ func assertCDCWorkerUpgradeFromMySQL37(t *testing.T, db *gorm.DB) {
 		}
 	})
 	t.Run("revision 40 to 41 installs exactly the new WMS bindings", func(t *testing.T) {
+		if err := migrateSystemMySQL(db, mysqlIAMFoundationOwner, 41, "mysql_iam", installMySQLIAMCatalogThrough41); err != nil {
+			t.Fatal(err)
+		}
+		var count int
+		if err := db.Raw("SELECT count(*) FROM permissions WHERE permission_key IN ('service.application_access.update','system.service_application_access.execute')").Row().Scan(&count); err != nil || count != 0 {
+			t.Fatalf("revision 41 has application permissions=%d err=%v", count, err)
+		}
+		if err := db.Raw("SELECT count(*) FROM permissions WHERE permission_key IN ('service.map_access.update','system.service_map_access.execute')").Row().Scan(&count); err != nil || count != 2 {
+			t.Fatalf("revision 41 WMS permissions=%d err=%v", count, err)
+		}
+	})
+	t.Run("revision 41 to 42 preserves WMS and installs application bindings", func(t *testing.T) {
 		// Retry is expected to preserve the installed bindings.
 		for range 2 {
 			if err := MigrateMySQLIAMFoundation(db); err != nil {
@@ -830,9 +842,9 @@ func assertCDCWorkerUpgradeFromMySQL37(t *testing.T, db *gorm.DB) {
 			JOIN roles r ON r.id = rp.role_id AND r.tenant_id IS NULL
 			JOIN permissions p ON p.id = rp.permission_id
 			WHERE p.status='active' AND NOT p.delegable AND p.allowed_scope_types=JSON_ARRAY('tenant')
-			  AND ((r.role_key='tenant.service_publisher' AND p.permission_key='service.map_access.update')
-			       OR (r.role_key='tenant.service_runtime' AND p.permission_key='system.service_map_access.execute'))`).Row().Scan(&count); err != nil || count != 2 {
-			t.Fatalf("revision 41 WMS access bindings=%d err=%v", count, err)
+			  AND ((r.role_key='tenant.service_publisher' AND p.permission_key IN ('service.map_access.update','service.application_access.update'))
+			       OR (r.role_key='tenant.service_runtime' AND p.permission_key IN ('system.service_map_access.execute','system.service_application_access.execute')))`).Row().Scan(&count); err != nil || count != 4 {
+			t.Fatalf("revision 42 WMS and application access bindings=%d err=%v", count, err)
 		}
 	})
 	if got, changedAt := wmsPermission(); got != id || !changedAt.Equal(updatedAt) {

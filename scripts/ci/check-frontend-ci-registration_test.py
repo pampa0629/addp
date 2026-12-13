@@ -42,7 +42,12 @@ class FrontendCIRegistrationTest(unittest.TestCase):
         self.workflow = self.repository / ".github/workflows/platform-ci.yml"
         self.workflow.write_text(
             "jobs:\n"
+            "  platform-build-scope:\n"
+            "    outputs:\n"
+            "      frontend_scope: ${{ steps.selection.outputs.frontend_scope }}\n"
             "  frontend-ci-registration:\n"
+            "    needs: platform-build-scope\n"
+            "    if: needs.platform-build-scope.outputs.frontend_scope != 'backend-only'\n"
             "    outputs:\n"
             "      frontend_matrix: ${{ steps.frontends.outputs.matrix }}\n"
             "      frontend_selected: ${{ steps.frontends.outputs.selected }}\n"
@@ -286,6 +291,16 @@ class FrontendCIRegistrationTest(unittest.TestCase):
         self.workflow.write_text(self.workflow.read_text().replace("if: matrix.playwright == true", "if: false"))
         self.assertIn("sample: frontend CI matrix must enable Playwright installation", MODULE.validate_registration(self.repository))
 
+    def test_schedule_requires_push_browser_evidence_and_baseline(self):
+        selected = [{"module": "manager", "playwright": True}, {"module": "graph"}]
+        env = {"ADDP_CI_EVENT": "schedule", "ADDP_CI_PUSH_graph": "graph-link", "ADDP_CI_PUSH_manager": "manager-link"}
+        self.assertEqual(MODULE.reused_frontends(self.repository, env, selected, {}), {})
+        env["ADDP_CI_SCHEDULE_BASE"] = "base"
+        self.assertEqual(MODULE.reused_frontends(self.repository, env, selected, {}), {"graph": "graph-link"})
+        env["ADDP_CI_PUSH_manager_browser"] = "manager-link"
+        self.assertEqual(MODULE.reused_frontends(self.repository, env, selected, {}),
+                         {"graph": "graph-link", "manager": "manager-link"})
+
     def test_main_matrix_reuses_only_proven_deterministic_frontends(self) -> None:
         def git(*args):
             return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
@@ -336,7 +351,7 @@ class FrontendCIRegistrationTest(unittest.TestCase):
                 if "/workflows/platform-ci.yml/runs?" in endpoint:
                     return json.dumps({"workflow_runs": [run]})
                 if "/runs/100/attempts/1/jobs?" in endpoint:
-                    return json.dumps({"jobs": jobs})
+                    return json.dumps({"total_count": len(jobs), "jobs": jobs})
                 if endpoint.endswith("/jobs/1/logs"):
                     return log
                 if endpoint.endswith("/jobs/2/logs"):
@@ -364,6 +379,31 @@ class FrontendCIRegistrationTest(unittest.TestCase):
         self.assertEqual(["asset", "meta", "sample"], select())
         jobs[0]["runner_id"] = 0
         self.assertEqual(all_modules, select())
+
+    def test_agent_browser_reuse_requires_install_complete_suite_and_build(self):
+        (self.repository / ".node-version").write_text("24\n")
+        lock = self.repository / "agent/frontend/package-lock.json"
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        lock.write_text("{}")
+        env = {"ADDP_CI_EVENT": "push"}
+        agent = {"name": "Agent", "module": "agent", "target": "test-agent-frontend", "playwright": True}
+        title = "Agent frontend (test, build)"
+        logs = "\n".join(f"2026-12-13T11:44:56Z {line}" for line in (
+            "node: v24.22.3", "##[group]Run npm ci", "##[group]Run npx playwright install --with-deps chromium",
+            "##[group]Run make test-agent-frontend", "Running 45 tests using 1 worker", "  45 passed (2.0m)", "> vite build"))
+
+        def reuse(text):
+            def jobs(repo, environment, workflow, gates):
+                self.assertEqual(set(gates), {title})
+                self.assertEqual(gates[title][2], {"Install Chromium for Agent Playwright tests",
+                                                  "Prepare Agent frontend environment", "Run Agent frontend gate"})
+                yield {"name": title}, {"gate_outcome": "success"}, text, "pr-source"
+            return MODULE.reused_frontends(self.repository, env, [agent], {"same_tree_pr_jobs": jobs})
+
+        self.assertEqual(reuse(logs), {"agent": "pr-source"})
+        for marker in ("45 passed", "Running 45", "install --with-deps chromium", "vite build", "npm ci"):
+            with self.subTest(marker=marker):
+                self.assertEqual(reuse(logs.replace(marker, "44 passed")), {})
 
     def test_matrix_selection_preserves_shared_inputs_and_blocks_invalid_history(self) -> None:
         def git(*args):
@@ -582,6 +622,26 @@ class FrontendCIRegistrationTest(unittest.TestCase):
 
 
 class FrontendJobBudgetTest(unittest.TestCase):
+    def test_only_automatic_pr_frontends_supersede_the_same_job(self) -> None:
+        repository = SCRIPT.parents[2]
+        workflow = (repository / ".github/workflows/platform-ci.yml").read_text()
+        self.assertNotRegex(workflow, r"(?m)^concurrency:")
+        groups = {
+            "frontend-ci-registration": "platform-frontend-registration",
+            "frontend-deterministic": "platform-frontend-module-${{ matrix.module }}",
+        }
+        automatic = "github.event_name == 'pull_request' && github.run_attempt == 1"
+        for job in MODULE.workflow_jobs(repository):
+            name = job.split(":", 1)[0].strip()
+            if name in groups:
+                self.assertIn("    concurrency:\n      group: " + groups.pop(name)
+                              + "-${{ " + automatic + " && github.ref || github.run_id }}\n"
+                              + "      cancel-in-progress: ${{ " + automatic + " }}\n", job)
+            else:
+                self.assertNotIn("platform-frontend-", job.split("    steps:", 1)[0])
+        self.assertFalse(groups)
+
+
     def test_preserves_per_frontend_budgets(self) -> None:
         entries = MODULE.frontend_matrix_entries(SCRIPT.parents[2])
         self.assertEqual({"monitor": 40, "console": 30, "model": 25, "quality": 25}, {
@@ -663,7 +723,7 @@ class ConsoleBrowserPreparationTest(unittest.TestCase):
 class IndependentFrontendJobsTest(unittest.TestCase):
     def jobs(self) -> list[str]:
         return [job for job in MODULE.workflow_jobs(SCRIPT.parents[2])
-                if job.startswith("  frontend-ci-registration:\n")]
+                if job.startswith(("  frontend-ci-registration:\n", "  platform-build-scope:\n"))]
 
     def test_real_workflow_registers_independent_frontend_registration(self) -> None:
         self.assertEqual([], MODULE.validate_independent_frontend_jobs(self.jobs()))
@@ -676,6 +736,13 @@ class IndependentFrontendJobsTest(unittest.TestCase):
         jobs = self.jobs()
         self.assertTrue(MODULE.validate_independent_frontend_jobs([]))
         self.assertTrue(MODULE.validate_independent_frontend_jobs(jobs + jobs))
+
+    def test_registration_requires_the_upstream_decision(self) -> None:
+        for field in ("frontend_scope: ", "steps.selection.outputs.frontend_scope",
+                      "needs: platform-build-scope", "outputs.frontend_scope != 'backend-only'", "--owner-go-runners"):
+            with self.subTest(field=field):
+                jobs = [job.replace(field, "missing") for job in self.jobs()]
+                self.assertTrue(MODULE.validate_independent_frontend_jobs(jobs))
 
     def test_rejects_platform_dependencies_and_skips(self) -> None:
         for field in ['needs: platform-consistency', "if: false", 'services: {}',
@@ -708,14 +775,29 @@ class IndependentFrontendJobsTest(unittest.TestCase):
                 self.assertTrue(MODULE.validate_independent_frontend_jobs(
                     [job.replace(before, after) for job in self.jobs()]))
 
-    def test_common_frontend_contracts_run_once_in_full_platform_checks(self) -> None:
+    def test_common_frontend_contracts_run_once_in_full_or_frontend_scope(self) -> None:
         repository = SCRIPT.parents[2]
         makefile = (repository / 'Makefile').read_text()
         recipe = re.search(r'(?m)^test-platform-checks:[^\n]*\n((?:\t[^\n]*\n)+)', makefile)
         self.assertIsNotNone(recipe)
         self.assertEqual(1, recipe[1].splitlines().count('\t@$(MAKE) test-common-frontend'))
-        for job in MODULE.workflow_jobs(repository):
-            self.assertNotIn('run: make test-common-frontend\n', job)
+        jobs = [job for job in MODULE.workflow_jobs(repository) if 'make test-common-frontend' in job]
+        self.assertEqual(1, len(jobs))
+        job = jobs[0]
+        self.assertTrue(job.startswith('  platform-consistency:'))
+        self.assertEqual(1, job.count('make test-common-frontend'))
+        steps = [step for step in job.split('\n      - ')
+                 if "        if: steps.changed-whitespace.outputs.platform_checks == 'frontend'" in step.splitlines()]
+        self.assertEqual(2, len(steps))
+        self.assertIn('uses: actions/setup-node@', steps[0])
+        self.assertIn('node-version-file: .node-version', steps[0])
+        self.assertIn('id: frontend-gate', steps[1])
+        self.assertIn('          make test-common-frontend', steps[1].splitlines())
+        self.assertIn('steps.changed-whitespace.outputs.manager_labels', steps[1])
+        self.assertIn('scripts.test.manager-img-online_test.ManagerIMGTests.test_browser_locators_match_actual_chinese_and_english_labels', steps[1])
+        self.assertNotIn('continue-on-error:', ''.join(steps))
+        self.assertIn('FRONTEND: ${{ steps.frontend-gate.outcome }}', job)
+        self.assertIn('frontend) result=$FRONTEND ;;', job)
 
 
 if __name__ == "__main__":

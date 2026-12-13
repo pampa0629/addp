@@ -39,6 +39,18 @@ func (s *FilesystemCatalogRuntime) scanPreparedDirectory(
 	if d.listingErr != nil {
 		return 0, scanflow.ExtractionCounts{}, fmt.Errorf("failed to list directory %s: %w", dirPath, d.listingErr)
 	}
+	if d.containsLake && !d.lakeRoot {
+		whole, err := s.repo.IsWholeParquet(tenantID, resource.ID, dirPath)
+		if err != nil {
+			return 0, scanflow.ExtractionCounts{}, err
+		}
+		if whole {
+			return 0, scanflow.ExtractionCounts{}, lakeConflict(ctx, s.repo, tenantID, resource.ID, dirPath)
+		}
+	}
+	if d.lakeRoot {
+		return 0, scanflow.ExtractionCounts{}, lakeConflict(ctx, s.repo, tenantID, resource.ID, dirPath)
+	}
 	files, subdirs, ignoredEntries := d.files, d.subdirs, d.ignored
 
 	totalItems := 0

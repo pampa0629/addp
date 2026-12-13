@@ -200,9 +200,21 @@ def generate(module):
             raise RuntimeError(f"{module}: 模块 Python 环境缺失: {python}")
         executable = str(python)
         command = [executable, "-c", 'import json; from pathlib import Path; from main import app; Path("openapi.json").write_text(json.dumps(app.openapi(), ensure_ascii=False, indent=2, sort_keys=True) + "\\n", encoding="utf-8")']
+        subprocess.run(command, cwd=directory, check=True, pass_fds=(lock.fileno(),))
     else:
-        command = [swag, "init", "-g", "cmd/server/main.go", "-o", "docs", "--parseDependency", "--parseInternal", "-q"]
-    subprocess.run(command, cwd=directory, check=True, pass_fds=(lock.fileno(),))
+        command = [swag, "init", "-g", "cmd/server/main.go", "--parseDependency", "--parseInternal", "-q"]
+        docs = directory / "docs"
+        if module not in {"security", "inference"}:
+            # Never expose prefixed Go files to the compiler or the input digest.
+            with tempfile.TemporaryDirectory(dir=state) as staging:
+                output = Path(staging) / "docs"
+                subprocess.run([*command, "-o", str(output), "--instanceName", module],
+                               cwd=directory, check=True, pass_fds=(lock.fileno(),))
+                docs.mkdir(exist_ok=True)
+                for filename in ("docs.go", "swagger.json", "swagger.yaml"):
+                    (output / f"{module}_{filename}").replace(docs / filename)
+        else:
+            subprocess.run([*command, "-o", "docs"], cwd=directory, check=True, pass_fds=(lock.fileno(),))
     if module not in fastapi and output_digest(module) is None:
         raise RuntimeError(f"{module}: 生成产物不完整")
     print(f"  ✅ [{module}] 完成", flush=True)

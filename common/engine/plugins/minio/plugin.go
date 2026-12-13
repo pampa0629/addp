@@ -85,6 +85,14 @@ func (p *MinIOPlugin) objectCatalogCallbacks() plugin.ObjectCatalogCallbacks {
 	}
 }
 
+func (p *MinIOPlugin) HasDirectoryMarker(ctx context.Context, info plugin.ConnectionInfo, marker plugin.EngineCatalogPath) (bool, error) {
+	client, err := p.createClient(info)
+	if err != nil {
+		return false, err
+	}
+	return objectstore.HasDirectoryMarker(ctx, client, marker)
+}
+
 func (p *MinIOPlugin) ListChildren(ctx context.Context, connInfo plugin.ConnectionInfo, parent plugin.EngineCatalogPath, opts plugin.ListOptions) ([]plugin.EngineCatalogEntry, error) {
 	return plugin.ListObjectCatalogChildren(ctx, p.objectCatalogCallbacks(), connInfo, parent.EngineID, parent, opts)
 }

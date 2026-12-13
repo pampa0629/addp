@@ -637,15 +637,31 @@ test('new authorization tree fits a narrow viewport', async ({ page }) => {
   expect(box.x + box.width).toBeLessThanOrEqual(760)
   expect(writes).toEqual([])
 })
+// An opening popper can move between pointer down and up. Select only the
+// requested active option and verify the field before moving focus.
+async function selectGrantOption(page, field, label, selected = label) {
+  const input = field.getByRole('combobox')
+  await input.press('ArrowDown')
+  await expect(input).toHaveAttribute('aria-expanded', 'true')
+  const list = page.locator('#' + await input.getAttribute('aria-controls'))
+  const option = list.getByRole('option', { name: label, exact: true })
+  await expect(option).toBeVisible()
+  const id = await option.getAttribute('id')
+  for (let remaining = await list.getByRole('option').count(); remaining > 0; remaining--) {
+    await input.press('ArrowDown')
+    if (await input.getAttribute('aria-activedescendant') === id) break
+  }
+  await expect(input).toHaveAttribute('aria-activedescendant', id)
+  await input.press('Enter')
+  await expect(input).toHaveAttribute('aria-expanded', 'false')
+  await expect(field).toContainText(selected)
+}
 async function grantDraft(page, action = '读取数据（含元数据）') {
   const form = page.getByTestId('source-grant-form')
   await expect(form).toBeVisible()
-  await page.getByTestId('source-grant-action').click()
-  await page.getByRole('option', { name: action, exact: true }).click()
-  await form.locator('.iam-member-select__member').click()
-  await page.getByRole('option').filter({ hasText: 'Outdoor reader' }).click()
-  await page.getByTestId('source-grant-expiry').click()
-  await page.getByRole('option', { name: '长期有效，直到撤销', exact: true }).click()
+  await selectGrantOption(page, form.getByTestId('source-grant-action'), action)
+  await selectGrantOption(page, form.locator('.iam-member-select__member'), 'Outdoor reader 用户账号 outdoor', 'Outdoor reader (outdoor)')
+  await selectGrantOption(page, form.getByTestId('source-grant-expiry'), '长期有效，直到撤销')
   await page.getByTestId('source-grant-reason').fill('Explicit read permission')
 }
 test('native dataset can issue one exact Grant for the complete DataItem', async ({ page }) => {

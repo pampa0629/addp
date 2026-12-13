@@ -140,7 +140,7 @@ make test-changed BASE_REF=<ref>
 make test-module MODULE=<模块>
 ```
 
-共享 Go、前端和 Python 代码会根据仓库内真实依赖扩散到消费者。`make test-platform` 校验构建与测试登记完整性；新增模块的脚本、构建、测试及 CI 接入按[新模块指南](../spec/addp新模块开发指南.md#后端接入步骤)在同一次变更中完成。GitHub Actions 在 `main` push 后和每日定时任务中使用独立 Runner 复验；本地 `start.sh`、`restart.sh`、`git commit` 均不会触发 CI。
+共享 Go、前端和 Python 代码会根据仓库内真实依赖扩散到消费者。`make test-platform` 校验构建与测试登记完整性；新增模块的脚本、构建、测试及 CI 接入按[新模块指南](../spec/addp新模块开发指南.md#后端接入步骤)在同一次变更中完成。Platform CI 在面向 `main` 的 PR、主线推送和每日定时任务中使用独立 Runner 复验；本地 `start.sh`、`restart.sh`、`git commit` 均不会触发 CI。
 
 GeoPython、Spark、Model3D、PointCloud 和 Document Workflow 在开发模式下使用原生进程，便于调试和快速迭代；产品部署保留正式容器镜像。各引擎的平台支持和依赖要求见下文及模块 README。
 
@@ -243,13 +243,13 @@ bash scripts/prod/deploy.sh v1.0.0 --skip-deploy
 bash scripts/build/package.sh --mode images
 ```
 
-目标机接收发布包和独立站点配置，按包内 README 校验文件、导入镜像并配置站点。五项选型和新装、升级、普通启动所用命令见[Infra 交付核对](../../scripts/prod/README.md#全量-compose-的-infra-交付核对)。首次登录前用包内 IAM CLI 初始化三员。可访问内网 Registry 的部署也可使用 [Registry 模式](../../scripts/build/README.md#两种部署模式)。服务启动顺序见 Prod README 的[启动流程](../../scripts/prod/README.md#启动流程)。
+目标机接收发布包和独立站点配置，按包内 README 校验文件、导入镜像并配置站点。五项选型和新装、升级、普通启动所用命令见[Infra 交付核对](../../scripts/prod/README.md#全量-compose-的-infra-交付核对)。首次登录前用包内 IAM CLI 按[站点管理员模式](addp%20IAM三员初始化操作指南.md)初始化。可访问内网 Registry 的部署也可使用 [Registry 模式](../../scripts/build/README.md#两种部署模式)。服务启动顺序见 Prod README 的[启动流程](../../scripts/prod/README.md#启动流程)。
 
 需要监控生产主机时，按[主机采集](../../scripts/prod/README.md#主机采集)在每台纳管主机独立安装、接入并核对实际样本。
 
 容器状态、Nginx 回环 HTTP 探测及失败/覆盖边界统一见[健康检查正文](../../scripts/prod/README.md#health-checksh)，排查见[健康检查失败](../../scripts/prod/README.md#问题-3-健康检查失败)。公开 HTTPS、认证与业务数据结果须从实际消费入口独立验收；标准门禁见[测试与验收规范](../spec/addp测试与验收规范.md)。
 
-**访问地址**：公开 origin 和根 `.env` 配置见[配置规范的环境变量参考](../spec/configuration/环境变量参考.md#根目录-env)；默认访问地址、Nginx 端口及监听范围见[端口规范](../spec/addp端口分配.md)。Console、模块前端和 `/api/` 统一经 Nginx 访问，容器内仍使用稳定服务名和端口，不额外发布应用模块宿主机端口。域名、HTTPS 或上级反向代理部署须将 `ADDP_PUBLIC_ORIGIN` 设为用户实际访问的 origin；`NGINX_BIND_HOST` 单独控制宿主机监听范围，隔离验收限制为 `127.0.0.1`。
+**访问地址**：公开 origin 和根 `.env` 配置见[配置规范的环境变量参考](../spec/configuration/环境变量参考.md#根目录-env)；默认访问地址、Nginx 端口及监听范围见[端口规范](../spec/addp端口分配.md)。Console、模块前端和管理 API 经 Nginx 平台入口访问。已发布服务使用独立的 `ADDP_PUBLISHED_SERVICE_ORIGIN`，由 `NGINX_PUBLISHED_BIND_HOST` 与 `NGINX_PUBLISHED_PORT` 控制映射，容器内仍使用稳定服务名和端口，不额外发布应用模块宿主机端口。域名、HTTPS 或上级反向代理部署须将 `ADDP_PUBLIC_ORIGIN` 设为用户实际访问的 origin；`NGINX_BIND_HOST` 单独控制宿主机监听范围，隔离验收限制为 `127.0.0.1`。
 
 ### 构建和部署
 

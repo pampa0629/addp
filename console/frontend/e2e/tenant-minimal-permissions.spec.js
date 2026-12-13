@@ -148,6 +148,30 @@ test('a completed Meta scan read grant opens only its permitted entry', async ({
   expect(businessRequests).toEqual([])
 })
 
+test('Console logo restores the full home from API docs and groups already at /', async ({ page }) => {
+  await openAsTenant(page, '/', ['transfer.task.read', 'standard.domain.read'])
+  const home = page.locator('.home-view')
+  const groups = page.locator('.group-tabs')
+  const logo = page.locator('.logo-area')
+  await expect(home).toBeVisible()
+  const historyLength = await page.evaluate(() => history.length)
+
+  await groups.getByRole('button', { name: 'API 文档' }).click()
+  await expect(page.locator('.api-docs-view')).toBeVisible()
+  await logo.locator('h1').click()
+  await expect(home).toBeVisible()
+  await expect(groups.locator('.is-active')).toHaveCount(0)
+
+  await groups.getByRole('button', { name: '数据准备' }).click()
+  await expect(page.locator('.sidebar')).toBeVisible()
+  await logo.locator('img').click()
+  await expect(page.locator('.sidebar')).toHaveCount(0)
+  await expect(groups.locator('.is-active')).toHaveCount(0)
+  await expect(home).toBeVisible()
+  await expect(page).toHaveURL('/')
+  expect(await page.evaluate(() => history.length)).toBe(historyLength)
+})
+
 test('same-tenant AuthContext refresh updates the Console home status snapshot', async ({ page }) => {
   let permissions = []
   let engineReads = 0

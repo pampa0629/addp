@@ -157,6 +157,7 @@ func (r *RuntimeLeaseRepository) ClaimNext(ctx context.Context, owner string, du
 		}
 		var proof string
 		if planner.IsDatabaseCDCTaskConfig(task.Config) {
+			lease.LeaseUntil = now.Add(min(duration, 30*time.Second))
 			proof = uuid.NewString()
 			hash := RuntimeClaimProofHash(proof)
 			lease.ClaimProofHash = &hash
@@ -472,15 +473,17 @@ func executionSessionStartedAt(execution commonExecution.TaskExecution, fallback
 }
 
 func (r *RuntimeLeaseRepository) Renew(ctx context.Context, taskID uint, owner string, token uint64, duration time.Duration) error {
-	if owner == "" || token == 0 || duration <= 0 {
+	if taskID == 0 || owner == "" || token == 0 || duration <= 0 {
 		return ErrRuntimeLeaseLost
 	}
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var task models.TransferTask
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&task, taskID).Error; err != nil {
+		// Renewal only reads the task. SHARE still serializes pause, stop,
+		// approval changes and cleanup without blocking an in-flight batch.
+		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).First(&task, taskID).Error; err != nil {
 			return err
 		}
-		if task.DesiredState != models.TaskDesiredStateRunning {
+		if task.TenantID == 0 || task.DesiredState != models.TaskDesiredStateRunning {
 			return ErrRuntimeLeaseLost
 		}
 		var preview models.RuntimeLease
@@ -490,13 +493,19 @@ func (r *RuntimeLeaseRepository) Renew(ctx context.Context, taskID uint, owner s
 			}
 			return err
 		}
-		_, execution, lease, err := lockContinuousClaim(tx, RuntimeLeaseClaim{Task: task, Execution: commonExecution.TaskExecution{ExecutionID: preview.ExecutionID}, Lease: preview})
+		execution, lease, err := lockContinuousExecutionAndLease(tx, task, preview)
 		if err != nil {
 			return err
 		}
 		now, err := commonExecution.DatabaseNow(tx)
 		if err != nil {
 			return err
+		}
+		if limit, ok := ctx.Deadline(); ok && lease.ClaimProofHash != nil {
+			duration = min(duration, time.Until(limit))
+			if duration <= 0 {
+				return ErrRuntimeLeaseLost
+			}
 		}
 		leaseUntil := now.Add(duration)
 		query := tx.Model(&lease)

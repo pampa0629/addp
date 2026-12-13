@@ -24,10 +24,5 @@ export const apiConsumersAPI = {
   },
   revokeCredential(consumerId, credentialId) {
     return client.delete(`/system/tenant/api-consumers/${consumerId}/credentials/${credentialId}`)
-  },
-  listConsumableServices() {
-    return client.get('/service/consumer/api-consumer-services', {
-      params: { page: 1, page_size: 100 }
-    })
   }
 }

@@ -20,7 +20,11 @@ cleanup() {
     result=$?
     if [[ -s "$work/compose.json" ]]; then
         if (( result != 0 )); then
-            compose logs --no-color polaris-bootstrap polaris | sed -e "s/$POLARIS_BOOTSTRAP_SECRET/[redacted]/g" -e "s/$POLARIS_DB_PASSWORD/[redacted]/g" -e "s/$POLARIS_STORAGE_SECRET_KEY/[redacted]/g" >&2
+            compose logs --no-color polaris-db polaris-bootstrap polaris |
+                sed -e "s/$POLARIS_BOOTSTRAP_SECRET/[redacted]/g" \
+                    -e "s/$POLARIS_DB_PASSWORD/[redacted]/g" \
+                    -e "s/$POLARIS_STORAGE_SECRET_KEY/[redacted]/g" >&2 ||
+                echo "Could not collect Polaris logs" >&2
         fi
         compose down --volumes --remove-orphans || result=1
         for kind in container volume network; do
@@ -75,8 +79,16 @@ if [[ "$storage" == minio ]]; then
     metadata_key=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["metadata"].removeprefix("s3://"))' "$work/table.json")
     compose exec -T minio mc stat "local/$metadata_key" >/dev/null
 fi
+# Reopen the same named volume in a fresh database container. A reused
+# container reported as Running during shutdown can exit before the health check.
+previous_db=$(compose ps -q polaris-db)
 compose stop polaris polaris-bootstrap polaris-db
-compose up -d --wait --wait-timeout 150 polaris
+compose up -d --force-recreate --wait --wait-timeout 150 polaris-db polaris-bootstrap polaris
+current_db=$(compose ps -q polaris-db)
+if [[ -z "$previous_db" || -z "$current_db" || "$previous_db" == "$current_db" ]]; then
+    echo "Iceberg persistence check requires a new Polaris database container" >&2
+    exit 1
+fi
 export POLARIS_TEST_URI="http://$(compose port polaris 8181)"
 python3 scripts/test/polaris-catalog.py verify "$work/table.json"
 (cd common && go test -count=1 -v ./engine/plugins/icebergrest)

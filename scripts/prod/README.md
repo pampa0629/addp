@@ -317,14 +317,15 @@ docker compose -f docker-compose.yml ps -a system-backend
 
 ### 问题 2: 端口冲突
 
-平台容器只向宿主机发布 Nginx 入口。先核对启动报错中的绑定地址和部署配置的 `NGINX_PORT`；已创建的 Nginx 可查询实际映射，再对照宿主机监听者：
+先核对启动报错中的绑定地址及对应的 `NGINX_PORT` 或 `NGINX_PUBLISHED_PORT`；已创建的 Nginx 可查询实际映射，再对照宿主机监听者：
 
 ```bash
 docker compose -f docker-compose.yml port nginx 80
+docker compose -f docker-compose.yml port nginx 8046
 lsof -nP -iTCP -sTCP:LISTEN
 ```
 
-结合 Compose project、service 和工作区标签确认归属，由占用者所属的生命周期入口处理。需调整本部署入口时修改 `NGINX_PORT`，并同步实际对外 `ADDP_PUBLIC_ORIGIN` 后沿标准入口生效；生产入口冲突不会自动改选端口。Backend 的 8180 等端口属于容器内部通信，不能按开发直连地址处理。Infra 端口查询与归属规则见[端口规范](../../docs/spec/addp端口分配.md)。
+结合 Compose project、service 和工作区标签确认归属，由占用者所属的生命周期入口处理。需调整本部署入口时核对平台 `ADDP_PUBLIC_ORIGIN` 或服务调用 `ADDP_PUBLISHED_SERVICE_ORIGIN`，调整对应映射 后沿标准入口生效；生产入口冲突不会自动改选端口。Backend 的 8180 等端口属于容器内部通信，不能按开发直连地址处理。Infra 端口查询与归属规则见[端口规范](../../docs/spec/addp端口分配.md)。
 
 ### 问题 3: 健康检查失败
 
