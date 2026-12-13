@@ -5,7 +5,6 @@ import importlib.util
 import io
 import json
 import re
-import shlex
 import shutil
 import ssl
 import subprocess
@@ -194,16 +193,21 @@ include("@PORT@")
         compose = (ROOT / 'docker-compose.runtimes.yml').read_text()
         block = re.search(r'^  model3d-workflow-engine:\n(.*?)(?=^  [a-zA-Z]|\Z)', compose, re.M | re.S).group(1)
         command = json.loads(re.search(r'^\s+test: (\[.*\])$', block, re.M).group(1))
-        self.assertEqual(command[0], 'CMD-SHELL')
-        executable, flag, code = shlex.split(command[1])
-        self.assertEqual((executable, flag), ('python', '-c'))
+        self.assertEqual(command[:-1], ['CMD', 'python', '-I', '-S', '-c'])
         for body, expected in (({'status': 'healthy'}, 0),
                                ({'status': 'unhealthy'}, 1),
                                ({'status': 'degraded'}, 1),
                                ({}, 1)):
             with self.subTest(body=body):
-                setup = 'import io,json,urllib.request\nurllib.request.urlopen=lambda *a,**kw: io.StringIO(' + repr(json.dumps(body)) + ')\n'
-                checked = subprocess.run([sys.executable, '-c', setup + code], capture_output=True, text=True)
+                setup = (
+                    "import http.client, io\n"
+                    f"reply = io.StringIO({json.dumps(body)!r})\n"
+                    "reply.status = 200\n"
+                    "http.client.HTTPConnection.request = lambda *args: None\n"
+                    "http.client.HTTPConnection.getresponse = lambda self: reply\n"
+                )
+                checked = subprocess.run([sys.executable, *command[2:-1], setup + command[-1]],
+                                         capture_output=True, text=True)
                 self.assertEqual(checked.returncode, expected, checked.stderr)
 
     def test_linux_assimp_is_built_once_with_failed_stat_regression(self):

@@ -6,6 +6,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.security.*;
 import java.security.spec.X509EncodedKeySpec;
+import java.time.Instant;
 import java.util.Base64;
 
 /** Hosted drives the production receiver with an actual System decision. */
@@ -60,7 +61,11 @@ public final class SourceLeaseProbe {
                     }
                     if (!args[2].equals("verify")) {
                         if (peer.getInputStream().read() != -1) throw new AssertionError("Peer failed to observe close");
+                        // Hosted consumes stdout. Timestamp the actual peer observation before
+                        // any reconnect or replay checks, independently of the Go reader.
+                        System.err.println("CDC peer EOF at " + Instant.now());
                         rejected(factory::createSocket);
+                        System.err.println("CDC socket reopen rejected at " + Instant.now());
                     }
                 }
             }
@@ -71,6 +76,7 @@ public final class SourceLeaseProbe {
                 rejected(() -> fresh.accept(assertion));
                 rejected(fresh::socket);
             }
+            System.err.println("CDC restart replay and fresh socket rejected at " + Instant.now());
             System.out.println("passed");
         }
     }

@@ -34,7 +34,7 @@ case "${ADDP_ONLINE_CONTINUOUS_CASE:-}" in
   pg-source-grant-expiry|pg-source-system-outage|pg-source-grant-revocation) guarded_pg_case=1 ;;
 esac
 action=${1:-}
-if [[ "$action" == *-mysql || "$action" == verify-mysql-* || "$action" == emit-mysql-* ]]; then
+if [[ "$action" == *-mysql || "$action" == *-mysql-inflight || "$action" == verify-mysql-* || "$action" == emit-mysql-* ]]; then
   [[ "${ONLINE_SUITE:-}" == transfer-continuous-events && "${ADDP_ONLINE_CONTINUOUS_CASE:-}" == mysql-target ]] || fail 'isolated MySQL CDC case required'
   ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
   source "$ROOT_DIR/business/scripts/online-continuous-mysql-fixture.sh"

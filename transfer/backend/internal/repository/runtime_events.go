@@ -15,28 +15,43 @@ import (
 // and stop finalization. Admission uses persisted ownership, never claim metadata.
 func lockContinuousClaim(tx *gorm.DB, claim RuntimeLeaseClaim) (models.TransferTask, commonExecution.TaskExecution, models.RuntimeLease, error) {
 	var task models.TransferTask
+	if claim.Task.ID == 0 || claim.Task.TenantID == 0 || claim.Lease.ExecutionID != claim.Execution.ExecutionID {
+		return task, commonExecution.TaskExecution{}, models.RuntimeLease{}, ErrRuntimeLeaseLost
+	}
+	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("id = ? AND tenant_id = ?", claim.Task.ID, claim.Task.TenantID).First(&task).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			err = ErrRuntimeLeaseLost
+		}
+		return task, commonExecution.TaskExecution{}, models.RuntimeLease{}, err
+	}
+	execution, lease, err := lockContinuousExecutionAndLease(tx, task, claim.Lease)
+	return task, execution, lease, err
+}
+
+// The caller already holds the task lock. Never upgrade it here: heartbeats
+// must be able to proceed while an approved target write holds FOR SHARE.
+func lockContinuousExecutionAndLease(tx *gorm.DB, task models.TransferTask, expected models.RuntimeLease) (commonExecution.TaskExecution, models.RuntimeLease, error) {
 	var execution commonExecution.TaskExecution
 	var lease models.RuntimeLease
-	if claim.Task.ID == 0 || claim.Task.TenantID == 0 || claim.Execution.ExecutionID == "" ||
-		claim.Lease.TaskID != claim.Task.ID || claim.Lease.ExecutionID != claim.Execution.ExecutionID ||
-		claim.Lease.OwnerInstanceID == "" || claim.Lease.FencingToken == 0 {
-		return task, execution, lease, ErrRuntimeLeaseLost
+	if expected.TaskID != task.ID || expected.ExecutionID == "" || expected.OwnerInstanceID == "" || expected.FencingToken == 0 {
+		return execution, lease, ErrRuntimeLeaseLost
 	}
 	queries := []*gorm.DB{
-		tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND tenant_id = ?", claim.Task.ID, claim.Task.TenantID),
 		tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("execution_id = ? AND tenant_id = ? AND module = ? AND task_type = ? AND execution_boundary = ? AND source_task_id = ? AND status = ?",
-			claim.Execution.ExecutionID, claim.Task.TenantID, commonExecution.ModuleTransfer, commonExecution.TaskTypeSync, commonExecution.ExecutionBoundaryContinuous, fmt.Sprint(claim.Task.ID), commonExecution.ExecutionStatusRunning),
-		tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("task_id = ? AND execution_id = ? AND owner_instance_id = ? AND fencing_token = ?", claim.Task.ID, claim.Execution.ExecutionID, claim.Lease.OwnerInstanceID, claim.Lease.FencingToken),
+			expected.ExecutionID, task.TenantID, commonExecution.ModuleTransfer, commonExecution.TaskTypeSync, commonExecution.ExecutionBoundaryContinuous, fmt.Sprint(task.ID), commonExecution.ExecutionStatusRunning),
+		tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("task_id = ? AND execution_id = ? AND owner_instance_id = ? AND fencing_token = ?", task.ID, expected.ExecutionID, expected.OwnerInstanceID, expected.FencingToken),
 	}
-	for i, dest := range []interface{}{&task, &execution, &lease} {
+	for i, dest := range []interface{}{&execution, &lease} {
 		if err := queries[i].First(dest).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				err = ErrRuntimeLeaseLost
 			}
-			return task, execution, lease, err
+			return execution, lease, err
 		}
 	}
-	return task, execution, lease, nil
+	return execution, lease, nil
 }
 
 func continuousEventIdentity(task models.TransferTask, item commonExecution.TaskExecution) bool {

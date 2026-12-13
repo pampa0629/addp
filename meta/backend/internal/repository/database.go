@@ -4,8 +4,6 @@ import (
 	_ "embed"
 	"fmt"
 
-	"time"
-
 	"github.com/addp/common/cleanup"
 
 	"github.com/addp/common/infra/bootstrap"
@@ -37,14 +35,6 @@ func InitDatabase(cfg *config.Config) (*gorm.DB, error) {
 	sqlDB.SetMaxIdleConns(10)
 	sqlDB.SetMaxOpenConns(100)
 
-	// Apply custom logger (optional, overwrites common logger)
-	dbLogger := newGormLogger(logger.With("component", "gorm"), gormLogger.Config{
-		SlowThreshold:             200 * time.Millisecond,
-		LogLevel:                  gormLogger.Warn,
-		IgnoreRecordNotFoundError: true,
-	})
-	db.Logger = dbLogger
-
 	DB = db
 	logger.L().Info("数据库连接成功", "host", cfg.DBHost, "schema", cfg.DBSchema)
 	return db, nil
@@ -57,7 +47,7 @@ func OpenRuntimeDatabase(cfg *config.Config) (*gorm.DB, error) {
 		return nil, fmt.Errorf("meta module schema must be meta")
 	}
 	pg := database.Config{Host: cfg.DBHost, Port: cfg.DBPort, DBName: cfg.DBName, Schema: "meta", SSLMode: "disable"}
-	db, err := bootstrap.OpenPlatformRuntime(pg, "meta", &gorm.Config{Logger: gormLogger.Default.LogMode(gormLogger.Info)})
+	db, err := bootstrap.OpenPlatformRuntime(pg, "meta", &gorm.Config{Logger: logger.RuntimeSQLLogger()})
 	if err != nil {
 		return nil, err
 	}
