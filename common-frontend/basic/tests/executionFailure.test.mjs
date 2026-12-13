@@ -9,7 +9,7 @@ const read = path => fs.readFileSync(new URL(path, import.meta.url), 'utf8')
 test('failure diagnostics use only closed shared vocabulary in both languages', () => {
   const backend = read('../../../common/execution/failure_diagnostic.go')
   const backendStages = [...backend.split('var failureStages =')[1].split('var failureReasons =')[0].matchAll(/"([a-z_]+)":\s*true/g)].map(item => item[1])
-  const backendReasons = [...backend.split('var failureReasons =')[1].split('func NewFailureDiagnostic')[0].matchAll(/"([a-z_]+)":\s*true/g)].map(item => item[1])
+  const backendReasons = [...backend.split('var failureReasons =')[1].split('func NewFailureDiagnostic')[0].matchAll(/"([a-z0-9_]+)":\s*true/g)].map(item => item[1])
   assert.deepEqual([...failureStages].sort(), backendStages.sort())
   assert.deepEqual([...failureReasons].sort(), backendReasons.sort())
   for (const locale of ['zh-cn', 'en']) {
@@ -158,7 +158,7 @@ test('protection refusals remain distinct from data permissions without exposing
 test('operator input contract matches the canonical runtime tuples and rejects unproven fields', () => {
   const source = read('../../../common-python/addp_common/workflow_runtime/errors.py')
   const canonical = [...source.matchAll(/\('([^']+)', '([^']+)', '([^']*)'\): '([^']*)'/g)].map(match => [match[1],match[2],match[4],match[3]])
-  assert.equal(canonical.length, 300)
+  assert.equal(canonical.length, 307)
   const actual = operatorInputRules.map(rule => [...rule])
   assert.deepEqual(actual.sort(), canonical.sort())
   for (const [operator_id, reason, parameter, field] of canonical) {
