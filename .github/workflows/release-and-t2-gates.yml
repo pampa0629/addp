@@ -51,6 +51,7 @@ jobs:
       clickhouse_decimal: ${{ steps.clickhouse_decimal.outputs.run }}
       rustfs_inputs: ${{ steps.rustfs_inputs.outputs.run }}
       system_backend: ${{ steps.system_backend.outputs.run }}
+      system_cleanup: ${{ steps.system_cleanup.outputs.run }}
       agent: ${{ steps.agent.outputs.run }}
       business: ${{ steps.business.outputs.run }}
       trino: ${{ steps.trino.outputs.run }}
@@ -69,8 +70,7 @@ jobs:
       sdx_catalog: ${{ steps.sdx_catalog.outputs.run }}
       redis_native_keys: ${{ steps.redis_native_keys.outputs.run }}
       redis_core_cache: ${{ steps.redis_core_cache.outputs.run }}
-      mysql_system_install: ${{ steps.mysql_system_install.outputs.run }}
-      mysql_source_grant: ${{ steps.mysql_source_grant.outputs.run }}
+      mysql_cases: ${{ steps.mysql_cases.outputs.cases }}
       elasticsearch: ${{ steps.elasticsearch.outputs.run }}
       catalog_search: ${{ steps.catalog_search.outputs.run }}
       hdfs: ${{ steps.hdfs.outputs.run }}
@@ -282,25 +282,15 @@ jobs:
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-redis-core --t2-execution-inputs
 
-      - name: Select MySQL System startup inputs
-        id: mysql_system_install
+      - name: Select MySQL protection and Model metric inputs
+        id: mysql_cases
         env:
           ADDP_CI_BEFORE: ${{ steps.image_control.outputs.only == 'true' && github.sha || github.event.before }}
           ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
           ADDP_CI_FORCE: ${{ startsWith(github.ref, 'refs/tags/v') }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-mysql-data-protection --t2-case platform-system-install --t2-execution-inputs
-
-      - name: Select MySQL Source Grant inputs
-        id: mysql_source_grant
-        env:
-          ADDP_CI_BEFORE: ${{ steps.image_control.outputs.only == 'true' && github.sha || github.event.before }}
-          ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
-          ADDP_CI_FORCE: ${{ startsWith(github.ref, 'refs/tags/v') }}
-          ADDP_CI_HEAD: ${{ github.sha }}
-          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-mysql-data-protection --t2-case platform-source-grant-boundary --t2-execution-inputs
+        run: python3 scripts/ci/select-module-gate.py --mysql-cases
 
       - name: Select FTP protocol admission
         id: ftp
@@ -712,7 +702,7 @@ jobs:
           ADDP_CI_FORCE: ${{ startsWith(github.ref, 'refs/tags/v') }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-rustfs
+        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-rustfs --t2-execution-inputs
 
       - name: Select System backend integration
         id: system_backend
@@ -723,6 +713,16 @@ jobs:
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: python3 scripts/ci/select-module-gate.py --module system
+
+      - name: Select System Cleanup PostgreSQL gate
+        id: system_cleanup
+        env:
+          ADDP_CI_BEFORE: ${{ steps.image_control.outputs.only == 'true' && github.sha || github.event.before }}
+          ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
+          ADDP_CI_FORCE: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci/select-module-gate.py --module system --t2-gate system-cleanup
 
       - name: Select Standard PostgreSQL gate
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
@@ -1050,7 +1050,7 @@ jobs:
   system-cleanup-postgres:
     name: System Cleanup admission and coordination (PostgreSQL 15)
     needs: selection
-    if: needs.selection.outputs.system_backend == 'true'
+    if: needs.selection.outputs.system_cleanup == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     services:
@@ -1089,7 +1089,7 @@ jobs:
         uses: ./.github/actions/ci-gate-summary
         with:
           gate: System Cleanup admission and coordination (PostgreSQL 15)
-          selected: ${{ needs.selection.outputs.system_backend }}
+          selected: ${{ needs.selection.outputs.system_cleanup }}
           status: ${{ job.status }}
 
   meta-postgres:
@@ -2049,7 +2049,7 @@ jobs:
   common-rustfs:
     name: RustFS provider, persistence and PostgreSQL import (1.0.5)
     needs: selection
-    if: needs.selection.outputs.rustfs_inputs == 'true' || needs.selection.outputs.common == 'true' || needs.selection.outputs.business == 'true' || needs.selection.outputs.system_backend == 'true' || needs.selection.outputs.meta == 'true' || needs.selection.outputs.manager == 'true' || needs.selection.outputs.transfer == 'true' || needs.selection.outputs.standard == 'true' || needs.selection.outputs.develop == 'true'
+    if: needs.selection.outputs.rustfs_inputs == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     services:
@@ -2411,7 +2411,7 @@ jobs:
   common-mysql-data-protection:
     name: Common, Owner protection and Model metric contracts (MySQL 8)
     needs: selection
-    if: needs.selection.outputs.common == 'true' || needs.selection.outputs.manager == 'true' || needs.selection.outputs.develop == 'true' || needs.selection.outputs.service == 'true' || needs.selection.outputs.transfer == 'true' || needs.selection.outputs.model == 'true' || needs.selection.outputs.gateway == 'true' || needs.selection.outputs.system_backend == 'true' || needs.selection.outputs.meta == 'true' || needs.selection.outputs.inference == 'true' || needs.selection.outputs.security == 'true' || needs.selection.outputs.mysql_system_install == 'true' || needs.selection.outputs.mysql_source_grant == 'true'
+    if: needs.selection.outputs.mysql_cases != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     services:
@@ -2440,48 +2440,59 @@ jobs:
           cache: false
 
       - name: Verify MySQL execution lifecycle, Manager queue and Security approval storage
+        if: contains(fromJSON(needs.selection.outputs.mysql_cases), 'platform-execution')
         run: make test-common-mysql-data-protection COMMON_MYSQL_TEST_ARGS='--local-disposable --test platform-execution'
 
       - name: Verify Common deployment and cross-database readiness with one runtime identity
+        if: contains(fromJSON(needs.selection.outputs.mysql_cases), 'platform-common-install')
         run: make test-common-mysql-data-protection COMMON_MYSQL_TEST_ARGS='--local-disposable --test platform-common-install'
 
       - name: Verify Inference installation and tenant profile isolation on MySQL
+        if: contains(fromJSON(needs.selection.outputs.mysql_cases), 'platform-inference-install')
         run: make test-common-mysql-data-protection COMMON_MYSQL_TEST_ARGS='--local-disposable --test platform-inference-install'
 
       - name: Verify MySQL System startup, Gateway access logging and tenant login
-        if: needs.selection.outputs.mysql_system_install == 'true'
+        if: contains(fromJSON(needs.selection.outputs.mysql_cases), 'platform-system-install')
         run: make test-common-mysql-data-protection COMMON_MYSQL_TEST_ARGS='--local-disposable --test platform-system-install'
 
       - name: Run MySQL System IAM foundation and concurrent tenant administrator gate
+        if: contains(fromJSON(needs.selection.outputs.mysql_cases), 'platform-system-iam-foundation')
         run: make test-common-mysql-data-protection COMMON_MYSQL_TEST_ARGS='--local-disposable --test platform-system-iam-foundation'
 
       - name: Run MySQL System module registration and routing gate
+        if: contains(fromJSON(needs.selection.outputs.mysql_cases), 'platform-system-registry')
         run: make test-common-mysql-data-protection COMMON_MYSQL_TEST_ARGS='--local-disposable --test platform-system-registry'
 
       - name: Run MySQL System authorization request lock gate
+        if: contains(fromJSON(needs.selection.outputs.mysql_cases), 'platform-system-request')
         run: make test-common-mysql-data-protection COMMON_MYSQL_TEST_ARGS='--local-disposable --test platform-system-request'
 
       - name: Verify MySQL source Grant pairing, direct write denial and audit rollback
-        if: needs.selection.outputs.mysql_source_grant == 'true'
+        if: contains(fromJSON(needs.selection.outputs.mysql_cases), 'platform-source-grant-boundary')
         run: make test-common-mysql-data-protection COMMON_MYSQL_TEST_ARGS='--local-disposable --test platform-source-grant-boundary'
 
       - name: Run MySQL Meta claim and task summary gate
+        if: contains(fromJSON(needs.selection.outputs.mysql_cases), 'platform-meta-scan')
         run: make test-common-mysql-data-protection COMMON_MYSQL_TEST_ARGS='--local-disposable --test platform-meta-scan'
 
       - name: Verify MySQL owner protection projections and tenant checkpoints
+        if: contains(fromJSON(needs.selection.outputs.mysql_cases), 'platform-projection-store')
         run: make test-common-mysql-data-protection COMMON_MYSQL_TEST_ARGS='--local-disposable --test platform-projection-store'
 
       - name: Verify owner cleanup result immutability on MySQL
+        if: contains(fromJSON(needs.selection.outputs.mysql_cases), 'platform-cleanup-results')
         run: make test-common-mysql-data-protection COMMON_MYSQL_TEST_ARGS='--local-disposable --test platform-cleanup-results'
 
       - name: Verify Manager storage and search maintenance on MySQL and Meilisearch
-        if: needs.selection.outputs.manager == 'true' || needs.selection.outputs.common == 'true'
+        if: contains(fromJSON(needs.selection.outputs.mysql_cases), 'platform-manager-storage')
         run: make test-common-mysql-data-protection COMMON_MYSQL_TEST_ARGS='--local-disposable --test platform-manager-storage'
 
       - name: Verify MySQL export session ownership and retention
+        if: contains(fromJSON(needs.selection.outputs.mysql_cases), 'platform-export-store')
         run: make test-common-mysql-data-protection COMMON_MYSQL_TEST_ARGS='--local-disposable --test platform-export-store'
 
       - name: Run MySQL platform database session gate
+        if: contains(fromJSON(needs.selection.outputs.mysql_cases), 'platform-database')
         env:
           ADDP_TEST_MYSQL_HOST: 127.0.0.1
           ADDP_TEST_MYSQL_PORT: 3306
@@ -2491,6 +2502,7 @@ jobs:
         run: make test-common-mysql-data-protection COMMON_MYSQL_TEST_ARGS='--test platform-database'
 
       - name: Run MySQL data protection gate
+        if: contains(fromJSON(needs.selection.outputs.mysql_cases), 'data-protection')
         env:
           ADDP_TEST_MYSQL_HOST: 127.0.0.1
           ADDP_TEST_MYSQL_PORT: 3306
@@ -2499,6 +2511,7 @@ jobs:
         run: make test-common-mysql-data-protection
 
       - name: Run Model MySQL metric gate
+        if: contains(fromJSON(needs.selection.outputs.mysql_cases), 'model-mysql')
         env:
           ADDP_TEST_MYSQL_HOST: 127.0.0.1
           ADDP_TEST_MYSQL_PORT: 3306

@@ -4,6 +4,11 @@
 # ADDP_T2_OWNED_SERVICES=rustfs
 # ADDP_T2_COMPOSE_FILE=scripts/infra/rustfs-platform.yml
 # ADDP_T2_INPUT_FILES=.env.example docker-compose.infra.yml scripts/infra/rustfs-platform.yml scripts/infra/platform-objectstore.sh scripts/infra/init-minio.sh business/docker-compose.yml business/scripts/rustfs.sh business/.env.example common/execution/ common/client/ transfer/backend/internal/planner/ transfer/backend/internal/executor/ transfer/backend/internal/service/ transfer/backend/internal/repository/ common/infra/objectstore/ common/exportartifact/ standard/backend/internal/service/document_service_integration_test.go common-python/ engines/jupyter/interactive_sessions.py engines/jupyter/execution_container.py common/engine/plugins/rustfs/ common/engine/plugins/objectstore/ common/engine/plugins/s3/ common/engine/plugins/builtin/ common/dataitem/authorizationfacts/ meta/backend/internal/scanruntime/ meta/backend/internal/service/ manager/backend/internal/preview/ manager/backend/internal/api/ manager/backend/internal/service/storage_model_read.go system/backend/internal/service/ system/backend/internal/engineaccess/ system/backend/internal/migration/
+# ADDP_T2_EXECUTION_INPUT_FILES=scripts/infra/ports.sh scripts/utils/observability-env.sh common/
+# ADDP_T2_EXECUTION_INPUT_FILES=manager/backend/internal/ manager/backend/go.mod manager/backend/go.sum manager/backend/docs/ manager/backend/i18n/ manager/backend/migrations/ manager/backend/plugins/
+# ADDP_T2_EXECUTION_INPUT_FILES=meta/backend/internal/ meta/backend/go.mod meta/backend/go.sum meta/backend/migrations/ standard/backend/internal/ standard/backend/go.mod standard/backend/go.sum
+# ADDP_T2_EXECUTION_INPUT_FILES=system/backend/internal/authorization/ system/backend/internal/config/ system/backend/internal/iam/ system/backend/internal/kubernetesdiscovery/ system/backend/internal/models/ system/backend/internal/repository/ system/backend/pkg/ system/backend/go.mod system/backend/go.sum
+# ADDP_T2_EXECUTION_INPUT_FILES=transfer/backend/internal/testpg/ transfer/backend/go.mod transfer/backend/go.sum
 # Start a disposable RustFS using the deployed service definition and isolated resources.
 set -euo pipefail
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)

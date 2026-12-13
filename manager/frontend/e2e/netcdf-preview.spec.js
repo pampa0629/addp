@@ -109,7 +109,7 @@ for (const lang of ['zh-cn', 'en']) test(`NetCDF slices preserve exact values, i
   expect(errors).toEqual([])
 })
 
-async function openGlobeFixture(page, depth = [400, 400.010009765625]) {
+async function openGlobeFixture(page, depth = [400, 400.010009765625], compare = false) {
   const locator = 'addp://engine/14/path/mantle.nc?type=file&item_id=31'
   const rootLocator = 'addp://engine/14/path/?type=server&node_id=1'
   const item = { id: locator, locator, label: 'mantle.nc', type: 'file', hasChildren: false }
@@ -156,7 +156,7 @@ async function openGlobeFixture(page, depth = [400, 400.010009765625]) {
         const { curtain, strides } = selection
         const width = curtain ? curtain.columns.length : selection.width
         const height = curtain ? curtain.depth_indices.length : selection.height
-        const valueForLayer = layer => layer ? '0.042215000838041306' : '0.04221000149846077'
+        const valueForLayer = layer => compare ? String(selection.x + layer / 10) : layer ? '0.042215000838041306' : '0.04221000149846077'
         const profile = !strides && !curtain && selection.axes[0] === '/z'
         if (!strides && !curtain && !profile) lastPoint = selection
         const values = Array.from({ length: height }, (_, row) => Array(width).fill(
@@ -214,6 +214,62 @@ test('depth profile uses the exact grid column, updates the globe on click and f
   await page.reload()
   await expect(chart).toHaveAttribute('aria-valuenow', '400.010009765625')
   expect(columns()).toHaveLength(3)
+})
+
+test('pinned grid cells share a depth axis, deduplicate, hide, restore and relocate without reloading columns', async ({ page }) => {
+  const fixture = await openGlobeFixture(page, undefined, true)
+  await page.getByRole('button', { name: '3D globe' }).click()
+  const host = page.locator('.netcdf-globe')
+  const button = name => host.getByRole('button', { name, exact: true })
+  const columns = () => fixture.selections.filter(s => !s.strides && s.axes?.[0] === '/z').map(s => s.x)
+  const lon = host.getByRole('spinbutton', { name: 'Longitude', exact: true })
+  const curves = host.locator('.curve')
+  const values = host.locator('.comparison-value')
+  async function move(to) {
+    await lon.fill(String(to))
+    await lon.press('Tab')
+    await button('Read point').click()
+    await expect(host.locator('.profile-readout')).toBeVisible()
+  }
+  await move(0)
+  await button('Pin current point').click()
+  await move(360)
+  await expect(button('Pinned')).toBeDisabled()
+  await expect(curves).toHaveCount(1)
+  for (const to of [90, 180]) {
+    await move(to)
+    await button('Pin current point').click()
+  }
+  await move(270)
+  await expect(button('3 points pinned')).toBeDisabled()
+  await expect(curves).toHaveCount(4)
+  await expect(values.locator('b')).toHaveText(['-3', '-2', '-1'])
+  await host.getByRole('slider', { name: 'Depth profile' }).press('End')
+  await expect(values.locator('span')).toHaveText(['0.1 %', '1.1 %', '2.1 %'])
+  await host.getByRole('checkbox', { name: 'Show point B' }).uncheck()
+  await expect(curves).toHaveCount(3)
+  expect(columns()).toEqual([0, 1, 2, 3])
+  await expect.poll(() => fixture.state.basic_preview.grid.globe.pins).toEqual([
+    { x: 0, y: 2, slot: 'A', hidden: false }, { x: 1, y: 2, slot: 'B', hidden: true }, { x: 2, y: 2, slot: 'C', hidden: false }
+  ])
+  await page.reload()
+  await expect(values.locator('span')).toHaveText(['0.1 %', '2.1 %'])
+  expect(columns().slice(4)).toEqual([3, 0, 2])
+  await host.getByRole('checkbox', { name: 'Show point B' }).check()
+  await expect(curves).toHaveCount(4)
+  await button('Remove point A').click()
+  await host.getByRole('button', { name: 'Go to point B' }).click()
+  const centered = host.locator('.pin-badge').filter({ hasText: 'B' })
+  await expect(centered).toBeVisible()
+  const badge = await centered.boundingBox()
+  const viewport = await host.locator('.viewport').boundingBox()
+  expect(Math.abs(badge.x + badge.width / 2 - viewport.x - viewport.width / 2)).toBeLessThan(2)
+  expect(Math.abs(badge.y + badge.height / 2 - viewport.y - viewport.height / 2)).toBeLessThan(2)
+  await expect(host.getByTestId('netcdf-globe-point')).toHaveText('1.1 %')
+  await expect(values.locator('b')).toHaveText(['+1'])
+  await expect(curves).toHaveCount(2)
+  expect(columns().slice(4)).toEqual([3, 0, 2, 1])
+  expect(fixture.shaderErrors).toEqual([])
 })
 
 test('globe fullscreen, depth scrubbing and serial playback preserve the displayed layer and exact point', async ({ page }) => {
