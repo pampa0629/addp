@@ -282,34 +282,38 @@ def release_consumers_unchanged(snapshots: list[dict | None], module: str, gate:
     if not before or not after:
         return False
     old, new = before.get("jobs", {}), after.get("jobs", {})
-    if old.keys() != new.keys() or {**before, "jobs": new} != after:
-        return False
-    selection = old.get("selection")
-    if not selection or selection != new["selection"]:
+    if "selection" not in old or old.keys() != new.keys() or {**before, "jobs": new} != after:
         return False
     command = f"python3 scripts/ci/select-module-gate.py --module {module}"
     if gate:
         command += f" --t2-gate {gate}"
     outputs = set()
-    for step in selection.get("steps", []):
-        run = step.get("run", "")
-        if run == command or (gate and run.startswith(command + " ")):
-            name = step.get("id")
-            if not name or selection.get("outputs", {}).get(name) != "${{ steps." + name + ".outputs.run }}":
-                return False
-            outputs.add(name)
+    for jobs in (old, new):
+        selection = jobs.get("selection", {})
+        for step in selection.get("steps", []):
+            run = step.get("run", "")
+            if run == command or (gate and run.startswith(command + " ")):
+                name = step.get("id")
+                if not name or selection.get("outputs", {}).get(name) != "${{ steps." + name + ".outputs.run }}":
+                    return False
+                outputs.add(name)
     if not outputs:
         return False
+    if old["selection"] != new["selection"]:
+        previous = selection_inputs(old["selection"], outputs)
+        if previous is None or previous != selection_inputs(new["selection"], outputs):
+            return False
     for name, job in old.items():
-        if job == new[name]:
+        if name == "selection" or job == new[name]:
             continue
-        if (job.get("needs") != "selection" or new[name].get("needs") != "selection"
-                or job.get("if") != new[name].get("if")):
-            return False
-        condition = str(job.get("if"))
-        if not re.search(r"needs\.selection\.outputs\.\w+", condition):
-            return False
         for definition in (job, new[name]):
+            condition = str(definition.get("if"))
+            if definition.get("needs") != "selection" or not re.search(r"needs\.selection\.outputs\.\w+", condition):
+                return False
+            if job.get("if") != new[name].get("if") and not re.fullmatch(
+                r"needs\.selection\.outputs\.\w+ == 'true'(?: \|\| needs\.selection\.outputs\.\w+ == 'true')*", condition,
+            ):
+                return False
             body = json.dumps({key: value for key, value in definition.items() if key != "needs"})
             if re.search(r"\bneeds\b(?!\.selection\.outputs\.\w+)", body):
                 return False
@@ -372,6 +376,16 @@ def independent_job_inputs(workflow: dict, gate: str, *, execution_inputs: bool 
                 return None
         elif not re.search(rf"(?:^| )--t2-gate {re.escape(gate)}(?: |$)", source.get("run", "")):
             return None
+    scoped = selection_inputs(selection, set(consumer_outputs), execution_inputs=execution_inputs)
+    if scoped is None:
+        return None
+    return {**workflow, "jobs": {job_id: job, "selection": scoped}}
+
+
+def selection_inputs(selection: dict, consumer_outputs: set[str], *, execution_inputs: bool = False) -> dict | None:
+    """Keep shared setup and indirect inputs. Drop only independent run outputs."""
+    outputs = selection.get("outputs", {})
+    steps = selection.get("steps", [])
     expressions = json.dumps(steps)
     if re.search(r"\bsteps\b(?!\.[\w-]+\.)", expressions):
         return None
@@ -380,7 +394,11 @@ def independent_job_inputs(workflow: dict, gate: str, *, execution_inputs: bool 
     for step in steps:
         step_id = step.get("id")
         command = step.get("run", "")
-        ordinary_selector = re.fullmatch(r"python3 scripts/ci/select-module-gate\.py [a-zA-Z0-9_ -]+", command)
+        ordinary_selector = re.fullmatch(
+            r"python3 scripts/ci/select-module-gate\.py (?:--mysql-cases|--module [a-z0-9-]+"
+            r"(?: --t2-gate [a-z0-9-]+(?: --(?:isolated-plugin-inputs|t2-execution-inputs|t2-inputs-only|t2-case [a-z0-9-]+))?"
+            r"(?: --runtime-engine-messages(?: [a-z0-9_-]+)*)?(?: --reuse-spark-pr)?)?)", command,
+        )
         if execution_inputs and command.startswith("[4,") and step.get("env", {}).get("ADDP_CI_OUTPUT_KEY", "run") == "run":
             # Psych stores a literal block as [4, content]. A plain invocation
             # of the shared path selector writes only its own run output.
@@ -389,18 +407,17 @@ def independent_job_inputs(workflow: dict, gate: str, *, execution_inputs: bool 
                 r'''bash scripts/ci/select-gate-by-paths\.sh "[\w ./()-]+"(?:[ \t]+'[\w./?*-]+')+''',
                 literal.replace("\\\n", "").strip(),
             )
+        field = "cases" if step_id == "mysql_cases" else "run"
         if (step_id and step_id not in consumer_outputs
                 and set(step) <= {"name", "id", "if", "env", "run"}
                 and all(key.startswith("ADDP_CI_") for key in step.get("env", {}))
                 and ordinary_selector
                 and f"steps.{step_id}." not in expressions
-                and direct_output(step_id)):
+                and outputs.get(step_id) == "${{ steps." + step_id + ".outputs." + field + " }}"):
             retained_outputs.pop(step_id)
         else:
             retained_steps.append(step)
-    return {**workflow, "jobs": {job_id: job, "selection": {
-        **selection, "outputs": retained_outputs, "steps": retained_steps,
-    }}}
+    return {**selection, "outputs": retained_outputs, "steps": retained_steps}
 
 
 def workflow_snapshots(repository: Path, base: str, head: str, path: str) -> list[dict | None]:
@@ -547,6 +564,55 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
         return None
     function = functions[0]
     if not change:
+        # These helpers only compare CI wiring. The real workflow diff still
+        # goes through them below for each affected job.
+        tree.body = [node for node in tree.body
+                     if not (isinstance(node, ast.FunctionDef) and node.name == "selection_inputs")]
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef) and node.name in {"independent_job_inputs", "release_consumers_unchanged"}:
+                node.body = [ast.Pass()]
+            elif any(isinstance(ref, ast.Name) and ref.id == "selection_inputs" for ref in ast.walk(node)):
+                return None
+        # Compare the code that selects product inputs, not the selector's
+        # decision to remove its own path. Never discard a general files filter.
+        test_path = "scripts/ci/select-module-gate_test.py"
+        for node in tree.body:
+            if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                    and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "FRONTEND_OTHER_CI_FILES"
+                    and isinstance(node.value, ast.Call) and len(node.value.args) == 1
+                    and isinstance(node.value.args[0], ast.Set)):
+                paths = node.value.args[0]
+                paths.elts = [x for x in paths.elts if not (isinstance(x, ast.Constant) and x.value == test_path)]
+
+        def self_filter(statement: ast.stmt) -> bool:
+            if not isinstance(statement, ast.If) or statement.orelse:
+                return False
+            return (re.fullmatch(
+                r"MODULE_SELECTOR in files and scoped_selector_unchanged\(repository, base, head, MODULE_SELECTOR, consumer='(?:module|frontend)'\)",
+                ast.unparse(statement.test),
+            ) is not None and len(statement.body) == 1 and ast.unparse(statement.body[0]) == "files.remove(MODULE_SELECTOR)")
+
+        for node in list(function.body):
+            if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                    and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "consumer"
+                    and isinstance(node.value, ast.IfExp)
+                    and all(isinstance(x, (ast.IfExp, ast.Compare, ast.Eq, ast.Load))
+                            or isinstance(x, ast.Name) and x.id in {"t2_gate", "isolated_plugin_inputs", "t2_execution_inputs"}
+                            or isinstance(x, ast.Constant) and x.value in {
+                                "iam", "system-iam-postgres", "release", "isolated_plugin_inputs", "t2_execution_inputs",
+                            } for x in ast.walk(node.value))):
+                # Only the comparison above uses this scope. Keep calls, argument
+                # defaults and the actual gate dispatch in the signature.
+                function.body.remove(node)
+            if not isinstance(node, ast.If) or node.orelse:
+                continue
+            if isinstance(node.test, ast.Name) and node.test.id == "frontend":
+                node.body = [part for part in node.body if not self_filter(part)]
+            if (ast.dump(node.test) == ast.dump(ast.parse("not release_selection and not t2_gate", mode="eval").body)
+                    and len(node.body) == 2 and self_filter(node.body[1])
+                    and ast.unparse(node.body[0]) == f"files = [path for path in files if path != '{test_path}']"):
+                function.body.remove(node)
+
         # These options are mutually exclusive. Strip only unreachable branches
         # without an else. A change to a default, dispatch or shared code remains visible.
         inactive = {"isolated_plugin_inputs", "t2_execution_inputs"} - {consumer}
@@ -606,7 +672,8 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
                for root in other_nodes for node in ast.walk(root)):
             return None
         for node in tree.body:
-            if isinstance(node, ast.FunctionDef) and node.name in {"independent_job_inputs", "select_owner_go_runners"}:
+            if isinstance(node, ast.FunctionDef) and node.name in {
+                    "private_backend_go", "select_owner_go_runners", "scoped_selector_tree", "scoped_selector_unchanged"}:
                 node.body = [ast.Pass()]
             if isinstance(node, ast.FunctionDef) and node.name == "main":
                 continue
@@ -631,7 +698,7 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
     else:
         # The comparison helpers only classify the two selector files. Their
         # callers and the paths they may filter remain part of the comparison.
-        excluded = {"OWNER_GO_FIXTURES", "SYSTEM_IAM_CATALOGS", "system_iam_vocabulary_changed",
+        excluded = {"OWNER_GO_FIXTURES", "SYSTEM_IAM_CATALOGS", "system_iam_vocabulary_changed", "private_backend_go",
                     "select_owner_go_runners", "unchanged_platform_jobs", "frontend_and_evidence_paths",
                     "frontend_workflow_unchanged", "changed_platform_outputs", "connect_switch_inputs",
                     "scoped_selector_tree", "scoped_selector_unchanged"}
@@ -767,7 +834,14 @@ def private_backend_go(repository: Path, base: str, head: str, path: str) -> boo
     if path.startswith("common/") and path.endswith(".go"):
         return True
     match = re.fullmatch(r"[a-z][a-z0-9-]*/backend/internal/(repository|service)/[^/]+\.go", path)
-    if not match:
+    runtime = path in {
+        "orchestrator/backend/cmd/server/main.go",
+        "orchestrator/backend/internal/service/execution_supervisor.go",
+        "orchestrator/backend/internal/service/scheduler.go",
+    }
+    if path == "orchestrator/backend/cmd/server/main_test.go":
+        return True
+    if not match and not runtime:
         return False
     if path.endswith("_test.go"):
         return True
@@ -779,13 +853,34 @@ def private_backend_go(repository: Path, base: str, head: str, path: str) -> boo
         f"{base}...{head}", "--", path,
     ], cwd=repository, text=True)
     sections = re.findall(r"(?m)^@@ .*? @@(.*)$", patch)
-    function = r" func (?:\([^)]*\) )?" + ("[a-z]" if match[1] == "service" else "[a-zA-Z]")
-    if not sections or any(section != " import (" and not re.match(function, section) for section in sections):
+    if not sections or "new file mode " in patch or "deleted file mode " in patch:
         return False
-    return not re.search(
-        r"(?m)^[+-](?:\S|.*(?:json:|binding:|gin\.H\b|\.JSON\(|[Pp]ermission|[Aa]uthorize|[Cc]heckAccess))",
-        "\n".join(line for line in patch.splitlines() if not line.startswith(("+++", "---"))),
-    )
+    lines = "\n".join(line[1:] for line in patch.splitlines()
+                      if line.startswith(("+", "-")) and not line.startswith(("+++", "---")))
+    if re.search(r"json:|binding:|gin\.|\.JSON\(|[Pp]ermission|[Aa]uthorize|[Cc]heckAccess|[Rr]oute|"
+                 r"\.(?:GET|POST|PUT|DELETE|PATCH|Handle|Use|Group)\(|@(?:Param|Success|Failure)", lines):
+        return False
+    if runtime:
+        # Scheduler and supervisor lifecycle methods are exported for main,
+        # not HTTP handlers. Reject new types, unrelated exports and API wiring.
+        return not re.search(
+            r"(?m)^(?!(?://|}|func (?:newRuntimeLifecycle|\(\w+ \*(?:ExecutionSupervisor|Scheduler)\) "
+            r"(?:Run|Stop|Wait))\())\S|\bapi\.", lines,
+        )
+    # A repository method can acquire a context without changing its inputs
+    # or result type. Require the same signature on both sides otherwise.
+    if path == "orchestrator/backend/internal/repository/repository.go":
+        declarations = [line for line in patch.splitlines() if line.startswith(("-func ", "+func "))]
+        if (len(declarations) == 2 and declarations[0].startswith("-func (")
+                and declarations[1].startswith("+func (")
+                and "Internal(ctx context.Context, " in declarations[1]
+                and declarations[0][1:] == declarations[1][1:].replace("(ctx context.Context, ", "(", 1)):
+            return not any(line and not line[0].isspace() and not line.startswith("func ")
+                           for line in lines.splitlines())
+    function = r" func (?:\([^)]*\) )?" + ("[a-z]" if match[1] == "service" else "[a-zA-Z]")
+    if any(section != " import (" and not re.match(function, section) for section in sections):
+        return False
+    return not re.search(r"(?m)^\S", lines)
 
 
 def system_iam_vocabulary_changed(repository: Path, base: str, head: str, path: str) -> bool:
