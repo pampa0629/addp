@@ -2419,3 +2419,21 @@ func TestIcebergOnlineIdentity(t *testing.T) {
 		t.Fatal("browser login material missing")
 	}
 }
+
+func TestWorkerCredentialFixtureBoundToHostedRun(t *testing.T) {
+	v := map[string]string{"GITHUB_ACTIONS": "true", "RUNNER_OS": "Linux", "ADDP_ONLINE_HOSTED": "1", "ADDP_ONLINE_HOST": "1", "ADDP_ONLINE_TEST": "1", "ONLINE_SUITE": "transfer-continuous-events", "ADDP_ONLINE_CONTINUOUS_CASE": "mysql-target", "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1", "ADDP_ONLINE_TEST_RUN_ID": "cdc-mysql-123-1", "POSTGRES_DB": "addp_online", "POSTGRES_HOST": "127.0.0.1", "TRANSFER_CONTINUOUS_WORKER_SERVICE_CLIENT_SECRET": "disposable"}
+	if !workerFixtureScope("disable", v) || !workerFixtureScope("restore", v) || workerFixtureScope("rotate", v) {
+		t.Fatal("wrong credential action scope")
+	}
+	for k, value := range v {
+		delete(v, k)
+		if workerFixtureScope("disable", v) {
+			t.Fatalf("accepted missing %s", k)
+		}
+		v[k] = value
+	}
+	v["ADDP_ONLINE_OWNER_MANAGED"] = "1"
+	if workerFixtureScope("disable", v) {
+		t.Fatal("mixed profile accepted")
+	}
+}

@@ -381,3 +381,51 @@ func TestServiceMapReadRequiresQualifiedTenantService(t *testing.T) {
 func (f *sourceReadCheckFixture) CheckServiceMapPublishRead(ctx context.Context, credential string, request engineaccess.SourceReadCheckRequest) (*engineaccess.SourceReadCheck, error) {
 	return f.ObserveCurrentSourceRead(ctx, credential, request)
 }
+
+func TestApplicationGrantRejectsUnqualifiedWriters(t *testing.T) {
+	for _, scenario := range []string{"human", "other-client", "no-permission"} {
+		t.Run(scenario, func(t *testing.T) {
+			current := sourceReadCheckAuth()
+			current.Principal.Type = "service_principal"
+			current.Token.Type = middleware.IAMTokenTypeServiceAccess
+			clientID := "addp-service"
+			current.Client.ClientID = &clientID
+			current.Authorization.RoleAssignments[0].Permissions = []string{"system.service_application_access.execute"}
+			switch scenario {
+			case "human":
+				clientID = "addp-web"
+				current.Principal.Type, current.Token.Type = "user", middleware.IAMTokenTypeFirstPartyAccess
+			case "other-client":
+				clientID = "addp-meta"
+			case "no-permission":
+				current.Authorization.RoleAssignments[0].Permissions = []string{"system.service_map_access.execute"}
+			}
+			router := sourceReadCheckRouter(t, &sourceReadCheckFixture{}, current)
+			for _, method := range []string{"PUT", "DELETE"} {
+				req := httptest.NewRequest(method, "/api/v1/system/service-applications/query/1/4", nil)
+				req.Header.Set("Authorization", "Bearer addp_at_test")
+				resp := httptest.NewRecorder()
+				router.ServeHTTP(resp, req)
+				if resp.Code != http.StatusForbidden {
+					t.Fatalf("%s status %d", method, resp.Code)
+				}
+			}
+		})
+	}
+}
+
+func TestIAMConsumerAdministrationRejectsServiceGrants(t *testing.T) {
+	current := sourceReadCheckAuth()
+	current.Authorization.RoleAssignments[0].Permissions = []string{"iam.api_consumer.create", "iam.api_consumer.update"}
+	router := sourceReadCheckRouter(t, &sourceReadCheckFixture{}, current)
+	for method, path := range map[string]string{"POST": "/tenant/api-consumers", "PUT": "/tenant/api-consumers/4"} {
+		req := httptest.NewRequest(method, "/api/v1/system"+path, strings.NewReader(`{"name":"GIS","service_grants":[{"service_type":"query","service_id":1}]}`))
+		req.Header.Set("Authorization", "Bearer addp_at_test")
+		req.Header.Set("Content-Type", "application/json")
+		resp := httptest.NewRecorder()
+		router.ServeHTTP(resp, req)
+		if resp.Code != http.StatusBadRequest || !strings.Contains(resp.Body.String(), "service_grants") {
+			t.Fatalf("%s status %d body %s", method, resp.Code, resp.Body)
+		}
+	}
+}

@@ -157,6 +157,9 @@ func main() {
 		leaseRepo,
 		runner,
 		continuous.Config{
+			CheckCDCWorker: func(ctx context.Context, tenant uint) (time.Time, error) {
+				return cdcTargetClient.WithTenantID(tenant).CheckCDCWorker(ctx)
+			},
 			OwnerInstanceID:   owner,
 			Capacity:          cfg.ContinuousWorkerCapacity,
 			LeaseDuration:     cfg.ContinuousLeaseDuration,

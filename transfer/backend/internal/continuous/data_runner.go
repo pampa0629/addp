@@ -137,6 +137,9 @@ func (r *DataSessionRunner) Run(ctx context.Context, claim repository.RuntimeLea
 			if approvedVersion != plan.Target.EngineVersion {
 				return fmt.Errorf("target connection no longer matches the approved engine")
 			}
+			if err := writeCtx.Err(); err != nil {
+				return err
+			}
 			return operation(writeCtx)
 		})
 	}

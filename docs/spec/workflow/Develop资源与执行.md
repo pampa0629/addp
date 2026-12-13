@@ -204,7 +204,7 @@ Python 实现的 Workflow Runtime 应共享 `common-python` 中的协议执行�
 
 涉及受保护 GeoPackage 的栅矢混合 DAG 将自包含 NFS TIFF 一并冻结进原私有意图。纯 TIFF 手工根 DAG 的全部外部来源限一份或两份不同、经 Meta 证明自包含的 NFS TIFF，输出限一个新建 NFS GeoPackage，或一至多个全为 COG 的新建 NFS 文件。纯 TIFF 无输出不进入私有保存，多 GeoPackage 或 GeoPackage 与 COG 混合不准入。原栅矢混合组合继续按原契约。冻结每个读取节点、实际 DataItem 和每个保存节点的有序精确叶子，每次打开源前均核验完整来源集合。已识别为受控保存的 DAG 缺证、效果或目标不合规时拒绝，不能改用通用连接。
 
-`raster_load` 只从当次私有目录读取绑定的 TIFF，`raster_save` 的 `profile=cog` 与 `write_mode=create` 投影为当前保存节点的私有输出。Develop 分别核验 Runtime 回执和已封存的新建目标，逐件沿同一授权、无覆盖提交、Basic 扫描、成果初始授权和实际来源端口血缘办理。D8 的中间数据沿 DAG 引用传递，每件持久成果须对应显式保存节点。已提交前件的事实独立保留，原操作未知时只核清原件。
+`raster_load` 只从当次私有目录读取绑定的 TIFF，`raster_save` 的 `profile=cog` 与 `write_mode=create` 投影为当前保存节点的私有输出。公开保存参数可含 JPEG 专用的 `jpeg_quality`（1–100 的整数，默认 90）。COG 节点保留原执行配置中的该值，Develop 校验后在私有 DAG 投影中省略该字段，仅传递 COG 适用的编码参数。Develop 分别核验 Runtime 回执和已封存的新建目标，逐件沿同一授权、无覆盖提交、Basic 扫描、成果初始授权和实际来源端口血缘办理。D8 的中间数据沿 DAG 引用传递，每件持久成果须对应显式保存节点。已提交前件的事实独立保留，原操作未知时只核清原件。
 
 [授权上下文](../addp授权上下文规范.md#524-develop-geopackage-工作流的精确读写)统一定义当前 User 与固定 Develop Service 的签发入口、各自 Guard 和共享 Intent／Scope。
 
