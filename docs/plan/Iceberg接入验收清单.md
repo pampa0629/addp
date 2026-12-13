@@ -18,6 +18,8 @@
 | Catalog 能扫描但无法签发表级凭据 | 允许注册、采集元数据。产品内容读取要求仅限该表的短时只读凭据 | 隔离 Polaris、MinIO 已验证本表读取、跨表 403、本表写入 403；Spark 和 DuckDB 已使用表级凭据读取。Manager 预览和 Develop 单表查询已接入 System 委托，完整部署已验证普通用户在两个页面的实际读取，见下方回执 |
 | System 平台数据库使用 MySQL | 通过标准部署入口升级授权触发器，保留原有授权记录 | 独占 MySQL 已覆盖第 4、5、6 版触发器升级、重放、含中文和斜线的路径写入及同名重建后的读判定 |
 | 选择其他计算引擎 | 按运行时、原生连接器和凭据能力逐一验收 | 当前原生读取覆盖 Spark 3.5.0、DuckDB 1.4.5 和 Iceberg v2，其他计算引擎尚无本轮读取证据 |
+| Iceberg 正常追加 | 已开始的预览读取原快照，新预览和新查询读取最新快照。表 UUID、DataItem 和原 Grant 保持不变 | MinIO 实测原游标 41 行，重新预览和两套引擎各 61 行，见[追加与仅元数据授权](#iceberg-追加与仅元数据授权) |
+| 仅保留 Iceberg 元数据授权 | 目录与结构可见，Manager 和 Develop 拒绝内容读取 | 同轮实测原游标和新预览均为 403，两种新查询均因权限不足失败，未请求临时存储凭据 |
 | 撤销用户 Grant | 后续分页和新执行重新核验用户授权。存储临时凭据只在授权的服务端执行中使用 | System PostgreSQL 已用真实用户会话覆盖 Manager、Develop→DuckDB 和 Develop→Spark，各自验证授权前拒绝、授权后允许、同名重建拒绝和撤销后拒绝。Manager 回归覆盖每页重新核验，Develop 回归覆盖交付前撤权时丢弃结果；完整部署已验证撤权后原游标和两次新查询均被拒绝 |
 | Develop 希望做筛选、投影或跨表 JOIN | 当前执行已选单表的全列查询，可以指定 LIMIT。超出范围的语句在准备阶段拒绝。每个引擎使用自身的标识符引用方式 | 分段名、SQL 完整匹配及跨页快照固定由 Develop 回归覆盖 |
 | DuckDB 只配置一个执行线程 | DuckDB 1.4.5 在同时存在位置删除和等值删除的实测快照中遗漏有效行。该配置下关闭 Iceberg 内容读取，管理员可配置至少两个线程 | 同表对照中，一个线程返回零行，两个和四个线程均正确返回一行 |
@@ -117,6 +119,22 @@
 | Develop 选择 Spark | 返回相同的 41 个站点值，执行 `b984036c-7b1d-45ba-9e9f-17208a454898`，独占集群应用 `app-20261203041424-0000` 已完成 | 新执行 `42aa8741-3314-4594-8d0c-9036a228ca69` 因 `permission_denied` 失败，无结果行 |
 
 Develop 两次撤权后的结果接口均返回 HTTP 200，响应中的执行状态为 `failed`，诊断阶段为 `authorization`。浏览器末次核对仍为原用户和原租户。Hosted 汇总为 `result=passed`、`cleanup=passed`、`infra_cleanup=zero_residuals`。同一夹具版本的[独占协议与双引擎门禁](https://github.com/pampa0629/addp/actions/runs/47020141089/job/143967198787)也已通过。
+
+#### Iceberg 追加与仅元数据授权
+
+2026-12-13（北京时间），[MinIO Hosted](https://github.com/pampa0629/addp/actions/runs/48991814643/job/150687906568) 在 `7bd95e81a` 上通过。Meta 深扫 `a1fb468e-3d04-428b-998f-24c2eb1cf66f` 将 `science.observations` 登记为 DataItem `4`，表 UUID 为 `0c35cb5a-41c3-426d-b70a-ad7ae7e23e4f`。System 在同一数据项上向同一普通用户分别签发 `metadata_read` 和 `read`。普通用户通过 Console 和 Gateway 读表，写入由隔离的 Spark 夹具完成。
+
+首屏取得游标后，夹具从 41 行追加至 61 行。Polaris 确认新快照的父快照仍存在。没有重新扫描或发放新的读权，DataItem ID、指纹、扫描时间和表 UUID 均保持不变。各次读取核对全部站点值。
+
+| 读取入口 | 原快照 `3153749585866652595` | 追加后的快照 `4161323951782999224` |
+| --- | --- | --- |
+| Manager | 追加前首屏 20 行，追加后沿原游标读到 20、1 行，共 41 行 | 新预览依次读到 20、20、20、1 行，共 61 行 |
+| Develop DuckDB | 初次查询 41 行 | 新执行 `b7c7b87c-8b71-41dc-80ea-7598e7c78e9f` 返回 61 行 |
+| Develop Spark | `app-20261212163644-0000` 返回 41 行 | `app-20261212163716-0001` 返回 61 行 |
+
+仅撤销 `read` 请求 `4a483056-8e02-4c2c-aa93-fa1c436051e7`，核实 `metadata_read` 请求 `fc75bc4e-bcd2-4e63-ac49-08040d88f54c` 仍有效。原用户会话通过资源树和 Meta 详情接口继续看到该表及 `station` 字段。System 读权核验、Manager 原游标翻页及重新预览均返回 403。Develop DuckDB 和 Spark 的结果接口均返回 HTTP 200，执行状态为 `failed`，授权阶段报 `permission_denied`，无结果行。该阶段 Catalog 代理观察到的本表临时凭据请求为 0。
+
+[官方回执](https://github.com/pampa0629/addp/actions/runs/48991814643/artifacts/16626263808) 的 SHA-256 和 ZIP 完整性已核对，`result=passed`、`cleanup=passed`、`infra_cleanup=zero_residuals`。本轮验证 Manager 追加期间的旧游标和 Develop 追加前后的独立执行。未在运行中的 Develop 查询中途追加，也未用该提交验收后续新增的结构展示组件。
 
 #### RustFS 完整部署读取与撤权
 
