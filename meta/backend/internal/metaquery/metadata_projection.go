@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/addp/common/datatype"
+	"github.com/addp/common/format/plugins/iceberg"
 	commonJSON "github.com/addp/common/jsonmap"
 	"github.com/addp/meta/internal/models"
 )
@@ -16,6 +17,10 @@ func MetadataOnlyItem(item models.MetaItemLite) models.MetaItemLite {
 		ItemType: item.ItemType, Name: item.Name, FullName: item.FullName, Fingerprint: item.Fingerprint,
 		ScannedAt: item.ScannedAt, ScannedDepth: item.ScannedDepth,
 		Attributes: map[string]interface{}{"schema_version": 1}}
+	if item.ItemType == "table" && commonJSON.String(item.Attributes, "item", "format") == "iceberg" {
+		safe.Attributes = iceberg.StructuralAttributes(item.Attributes)
+		return safe
+	}
 	identity := map[string]interface{}{}
 	for _, key := range []string{"data_type", "format", "layout"} {
 		if value := commonJSON.String(item.Attributes, "item", key); value != "" {
