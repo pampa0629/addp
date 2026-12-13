@@ -1005,11 +1005,21 @@ def selection_range(changed_gate, repository: Path, environment: dict[str, str])
 
 
 # go test compiles tests in the named packages, not in their dependencies.
-RUSTFS_TEST_PACKAGES = {
-    "common/infra/objectstore/s3", "common/infra/objectstore/bootstrap", "common/exportartifact",
-    "common/engine/plugins/rustfs", "standard/backend/internal/service", "system/backend/internal/service",
-    "meta/backend/internal/service", "manager/backend/internal/preview", "manager/backend/internal/api",
-    "transfer/backend/internal/planner",
+EXECUTION_TEST_PACKAGES = {
+    "common-rustfs": {
+        "common/infra/objectstore/s3", "common/infra/objectstore/bootstrap", "common/exportartifact",
+        "common/engine/plugins/rustfs", "standard/backend/internal/service", "system/backend/internal/service",
+        "meta/backend/internal/service", "manager/backend/internal/preview", "manager/backend/internal/api",
+        "transfer/backend/internal/planner",
+    },
+    "common-tidb": {
+        "common/engine/plugins/tidb", "model/backend/internal/service", "service/backend/internal/service",
+        "meta/backend/internal/scanadapter", "transfer/backend/internal/executor",
+    },
+    "manager-mongodb-security": {
+        "common/engine/plugins/mongodb", "manager/backend/internal/api",
+        "transfer/backend/internal/protection", "transfer/backend/internal/service",
+    },
 }
 MYSQL_TEST_PACKAGES = {
     "platform-execution": {
@@ -1160,8 +1170,8 @@ def select_module(
         files = [path for path in files if not only_adds_unrelated_engine_messages(
             repository, diff_base, head, path, runtime_engine_messages or (),
         )]
-    if t2_execution_inputs and t2_gate == "common-rustfs":
-        files = [path for path in files if suite_input(path, RUSTFS_TEST_PACKAGES)]
+    if t2_execution_inputs and t2_gate in EXECUTION_TEST_PACKAGES:
+        files = [path for path in files if suite_input(path, EXECUTION_TEST_PACKAGES[t2_gate])]
     if any(changed_gate.MODULE_GATE.gate_input_covers(inputs, path) for path in files):
         return True, f"{t2_gate}: matched its registered inputs"
     if t2_gate:
