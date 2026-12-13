@@ -6,8 +6,11 @@ WORKDIR /app
 COPY --from=toolchain /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY --from=toolchain /usr/share/zoneinfo /usr/share/zoneinfo
 COPY manager/backend/plugins/*.json ./manager/backend/plugins/
+# COPY --chmod=0644 also removes traversal from newly created parent directories.
+RUN chmod 0644 manager/backend/plugins/*.json
 COPY --chmod=0555 dist/release-linux-${TARGETARCH}/monolith /app/monolith
 ENV PROJECT_ROOT=/app TZ=Asia/Shanghai
 USER 10001:10001
+RUN test -r manager/backend/plugins/content.json && test -r manager/backend/plugins/preview.json
 EXPOSE 8000
 ENTRYPOINT ["/app/monolith"]
