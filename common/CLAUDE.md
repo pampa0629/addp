@@ -12,7 +12,7 @@
 
 `client.TransferClient` 的当前用户保护核验仅按 HTTP 状态及已声明的稳定错误码保留原因：409/transfer_protection_roles_unavailable 为 ErrRoleOptionIneligible，409/transfer_protection_choice_invalid 为 ErrRoleOptionUnavailable；401/403仍为认证/功能权限拒绝。409必须是有界、无重复键、仅含非空 error/error_code 的严格JSON；未知码或异常协议仅表示核验暂不可用，不猜测角色或方式失效、不转发上游错误正文。Develop的保存与导出消费同一客户端，不缓存资格或借用Service身份。
 
-`common/logger.WithoutSQLValues` 是 ORM 查询日志的统一值过滤器。它保留委托日志器的级别、SQL 结构、耗时和影响行数，在 GORM 格式化前移除绑定参数，且只向日志器提供固定错误类别、错误类型或合法 SQLSTATE；不修改实际数据库错误或绑定值。当前由 Develop 数据库连接消费，覆盖执行记录与查询结果预览的所有写入；其他模块的连接配置不在本轮扩大。
+`common/logger.WithoutSQLValues` 是 ORM 查询日志的统一值过滤器。它保留委托日志器的级别、SQL 结构、耗时和影响行数，在 GORM 格式化前移除绑定参数，且只向日志器提供固定错误类别、错误类型或合法 SQLSTATE；不修改实际数据库错误或绑定值。Meta Backend、Meta Worker 和 Develop 通过 common/logger.RuntimeSQLLogger 统一使用这个过滤器，默认保留错误和慢查询。
 
 `common/exportartifact` 独占导出会话、请求摘要和发起用户来源核验实现。派发前保存绑定 execution UUID 与完整请求摘要；仅固定 Transfer 服务经过 owner 专用 Permission 核验后取得发起用户事实。`common/client` 通过 System 活动 Backend 注册信息调用来源接口，禁止客户端自报用户、回调 URL 或传递 User Token。来源只用于 `triggered_by` 与本人观测隔离，不派生执行或数据授权。
 
@@ -115,7 +115,7 @@ common/
 - `projectionstore.CaptureVersion/CommitVersion` 是数据库内派生提交的唯一保护版本边界；复用持久 checkpoint 锁，在同一锁下读取版本和事实、核验版本并执行 Owner 事务回调。采样和外部 I/O 不进入事务；Owner 仍负责提交时的有效期校验、结果保护和 lease 核验，版本不产生资源授权。真实 PostgreSQL 锁竞争及首次并发初始化由既有 `make test-common-postgres` 自动发现。
 - 修改 `common/` 后通常需要 `./scripts/dev/restart.sh -all` 验证受影响模块。
 
-`NewFilePublicationProvider` 独占完整单文件的新建发布，普通 `CreateContent` 不提供原子命名发布承诺。NFS 通过显式的同文件系统私有 `publication_staging_path` 准备完整字节，执行 owner 保存私有回执及原派发状态后才能消费无覆盖 LINK。准备未知、发布未知和独立清理分别表达；句柄不作授权身份。确定性门禁沿 `make test-common-nfs-unit`；原生协议沿独占 Hosted Linux 的 `make test-common-nfs-publication`，不启动个人服务、不以夹具整体销毁替代业务清理事实。System 放行、发起人权限、Runtime 限时及成果初始 Grant 的接线按授权规范另行验证，不能以 Provider 通过代替全链路验收。
+`NewFilePublicationProvider` 独占完整单文件的新建发布，普通 `CreateContent` 不提供原子命名发布承诺。NFS 通过目标同目录的操作专属短期文件 准备完整字节，执行 owner 保存私有回执及原派发状态后才能消费无覆盖 LINK。准备未知、发布未知和独立清理分别表达；句柄不作授权身份。确定性门禁沿 `make test-common-nfs-unit`；原生协议沿独占 Hosted Linux 的 `make test-common-nfs-publication`，不启动个人服务、不以夹具整体销毁替代业务清理事实。System 放行、发起人权限、Runtime 限时及成果初始 Grant 的接线按授权规范另行验证，不能以 Provider 通过代替全链路验收。
 
 NFS `OpenContent` 的实际读取器通过可选 `ReadSessionEvidence` 返回同一会话的规范 file leaf 来源集合：首次 I/O 前冻结 typed target，成功打开原句柄后才附带，返回深拷贝且关闭后保留。内部字符串读取与 range 不产生此证明；来源闭包不等于字节消费完成、内容快照或许可，不改变 Meta/System 授权边界。沿上述 NFS T1 与原生 T2 门禁验证。
 

@@ -294,13 +294,29 @@ func (r *ModuleRegistryRepository) UpdateEnabled(moduleName string, enabled bool
 
 func (r *ModuleRegistryRepository) UpdateHeartbeat(moduleName, instanceID string, leaseDuration time.Duration) (bool, error) {
 	now := time.Now()
+	instanceFor := func(db *gorm.DB) *gorm.DB {
+		return db.Model(&models.ModuleRuntimeInstance{}).
+			Where("instance_id = ? AND module_definition_id = (?)", instanceID,
+				db.Model(&models.ModuleDefinition{}).Select("id").Where("module_name = ?", moduleName))
+	}
+	renewal := map[string]interface{}{
+		"last_heartbeat": now, "lease_expires_at": now.Add(leaseDuration), "status": models.ModuleRuntimeStatusUp,
+		"stopped_at": nil, "stop_reason": "",
+	}
+	// A live lease cannot change topology. Check eligibility in the write itself.
+	result := instanceFor(r.db.Session(&gorm.Session{SkipDefaultTransaction: true})).
+		Where("status = ? AND lease_expires_at > ?", models.ModuleRuntimeStatusUp, now).
+		Updates(renewal)
+	if result.Error != nil || result.RowsAffected == 1 {
+		return false, result.Error
+	}
+
+	// Recheck under lock: another heartbeat may already have restored the lease.
 	changed := false
 	err := r.db.Transaction(func(tx *gorm.DB) error {
 		var instance models.ModuleRuntimeInstance
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("instance_id = ? AND module_definition_id = (?)", instanceID,
-				tx.Model(&models.ModuleDefinition{}).Select("id").Where("module_name = ?", moduleName)).
-			First(&instance).Error; err != nil {
+		if err := instanceFor(tx).Select("id", "module_definition_id", "role", "status", "lease_expires_at").
+			Clauses(clause.Locking{Strength: "UPDATE"}).First(&instance).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return commonapi.ErrNotFound
 			}
@@ -314,10 +330,7 @@ func (r *ModuleRegistryRepository) UpdateHeartbeat(moduleName, instanceID string
 			}
 			changed = definition.Enabled && instance.Role == models.ModuleRuntimeRoleBackend
 		}
-		if err := tx.Model(&instance).Updates(map[string]interface{}{
-			"last_heartbeat": now, "lease_expires_at": now.Add(leaseDuration), "status": models.ModuleRuntimeStatusUp,
-			"stopped_at": nil, "stop_reason": "",
-		}).Error; err != nil {
+		if err := tx.Model(&instance).Updates(renewal).Error; err != nil {
 			return err
 		}
 		if changed {
@@ -580,10 +593,8 @@ func (r *ModuleRegistryRepository) Deregister(moduleName, instanceID string) (bo
 
 func (r *ModuleRegistryRepository) GetRegistryRevision() (int64, error) {
 	var state models.ModuleRegistryState
-	if err := r.db.Where("id = ?", 1).First(&state).Error; err != nil {
-		return 0, err
-	}
-	return state.Revision, nil
+	err := r.db.Select("revision").Take(&state, 1).Error
+	return state.Revision, err
 }
 
 // RoutingSnapshot reads the cursor and eligible forwarding addresses from one database snapshot.

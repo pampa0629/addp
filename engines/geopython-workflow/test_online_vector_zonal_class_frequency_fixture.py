@@ -25,7 +25,7 @@ def localize(dag,root,target):
 
 @pytest.fixture(scope='module')
 def complete_sources(tmp_path_factory):
- root=tmp_path_factory.mktemp('vector-zonal-class-frequency');(root/'outputs').mkdir();(root/'.addp-publication').mkdir(mode=0o700);(root/'.addp-online-owner').write_text('vector-zonal-class-frequency-123-1')
+ root=tmp_path_factory.mktemp('vector-zonal-class-frequency');(root/'outputs').mkdir();(root/'.addp-online-owner').write_text('vector-zonal-class-frequency-123-1')
  initial=f.seed(root);expected=json.loads(f.encoded(f.oracle()));(root/f.ORACLE).write_bytes(f.encoded(expected));previews={}
  for name in f.CASES:
   dag=m.definition({n:n for n in f.SOURCES},'parent',name);localize(dag,root,root/'outputs'/name)
@@ -71,7 +71,7 @@ def test_real_physical_corruption_and_source_or_extra_files_are_rejected(complet
  from osgeo import ogr,gdal
  root,_,expected,_=complete_sources;dest=tmp_path/'mutated';shutil.copytree(root,dest);name='business-fid.gpkg';path=dest/'outputs'/name
  if fault=='sidecar':(dest/'outputs'/'unrequested.gpkg').write_bytes(b'extra')
- elif fault=='staging':(dest/'.addp-publication'/'leftover').write_bytes(b'extra')
+ elif fault=='staging':(dest/'outputs'/'leftover').write_bytes(b'extra')
  elif fault=='source':
   ds=gdal.Open(str(dest/'values.tif'),gdal.GA_Update);ds.GetRasterBand(2).Fill(999);ds=None
  else:
@@ -94,7 +94,7 @@ def test_archive_existing_bytes_are_not_repaired_or_overwritten(complete_sources
  assert p.read_bytes()==changed
 
 def test_worker_stdin_frozen_source_run_scope_poison_and_cleanup(tmp_path):
- script=Path(f.__file__).read_text();sha=hashlib.sha256(script.encode()).hexdigest();root=tmp_path/'owned';root.mkdir();(root/'outputs').mkdir();(root/'.addp-publication').mkdir(mode=0o700);(root/'.addp-online-owner').write_text(f.PREFIX+'-123-1');scratch=tmp_path/'scratch';scratch.mkdir();env={**os.environ,'TMPDIR':str(scratch)}
+ script=Path(f.__file__).read_text();sha=hashlib.sha256(script.encode()).hexdigest();root=tmp_path/'owned';root.mkdir();(root/'outputs').mkdir();(root/'.addp-online-owner').write_text(f.PREFIX+'-123-1');scratch=tmp_path/'scratch';scratch.mkdir();env={**os.environ,'TMPDIR':str(scratch)}
  def call(action,*names):return subprocess.run([sys.executable,'-','--worker',action,str(root),*names],input=script.encode(),cwd=tmp_path,env=env,capture_output=True)
  seeded=call('seed');assert seeded.returncode==0,seeded.stderr
  baseline=call('oracle',sha);assert baseline.returncode==0,baseline.stderr;anchor=json.loads(baseline.stdout)['oracle_sha256']

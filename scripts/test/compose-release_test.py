@@ -1151,7 +1151,7 @@ esac
                     return export
                 return ""
 
-            fixture = nfs.NFSExport("develop-file", run, publication_staging=True)
+            fixture = nfs.NFSExport("develop-file", run, publication=True)
             with self.assertRaisesRegex(nfs.FixtureError, "owned Compose fixture bridge"):
                 fixture.lifecycle("start", secret, "develop-file-1-1", compose_bridge=("fixture-bridge", "wrong"))
             with patch.object(nfs.tempfile, "mkdtemp", return_value=str(root)):
@@ -1162,7 +1162,7 @@ esac
             self.assertEqual(bridge, "172.28.0.0/16(rw,sync,no_subtree_check,insecure,root_squash)")
             descriptor = json.loads((secret / "develop-file-nfs-engine.json").read_text())
             self.assertEqual(descriptor["connection_info"]["server"], "172.28.0.1")
-            self.assertEqual((root / ".addp-publication").stat().st_mode & 0o7777, 0o700)
+            self.assertEqual((root / "outputs").stat().st_mode & 0o7777, 0o755)
 
 
 class FormatImageVerificationTest(unittest.TestCase):
@@ -1511,6 +1511,43 @@ class RuntimeSelectionTest(unittest.TestCase):
         env = release.release_environment(dict(os.environ, ADDP_SUPERMAP_WORKFLOW_ENABLED=enabled),
                                           "fixture", "registry.invalid", platform)
         return release.compose_model("runtimes", env), env
+
+    def test_runtime_probes_keep_health_status_and_model_catalog_gate(self):
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from threading import Thread
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(self.server.code if self.path == "/health" else 404)
+                self.end_headers()
+                self.wfile.write(self.server.body)
+
+            def log_message(self, *args):
+                pass
+
+        model, _ = self.runtime_model("false")
+        with HTTPServer(("127.0.0.1", 0), Handler) as server:
+            thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
+            thread.start()
+            try:
+                for engine, port in (("geopython", 8099), ("model3d", 8101), ("pointcloud", 8102), ("document", 8105)):
+                    kind, *probe = model[engine + "-workflow-engine"]["healthcheck"]["test"]
+                    self.assertIn(str(port), probe[-1])
+                    probe[-1] = probe[-1].replace(str(port), str(server.server_port))
+                    if kind == "CMD-SHELL":
+                        probe = ["sh", "-c", *probe]
+                    else:
+                        probe[0] = sys.executable
+                    cases = [(200, b'{"status":"healthy"}', True), (503, b'{"status":"healthy"}', False)]
+                    if engine == "model3d":
+                        cases += [(200, b'{"status":"unhealthy"}', False), (200, b'invalid', False)]
+                    for server.code, server.body, expected in cases:
+                        with self.subTest(engine=engine, status=server.code, body=server.body):
+                            result = subprocess.run(probe, capture_output=True, timeout=5)
+                            self.assertEqual(result.returncode == 0, expected, result.stderr)
+            finally:
+                server.shutdown()
+                thread.join()
 
     def test_full_mysql_preserves_formal_infra_application_and_runtime_selection(self):
         inherited = dict(os.environ, ADDP_DEPLOYMENT_SCOPE="full", ADDP_DEPLOYMENT_MODULES="",

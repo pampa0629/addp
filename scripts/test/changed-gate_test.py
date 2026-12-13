@@ -147,6 +147,9 @@ class ChangedGateTest(unittest.TestCase):
         self.assertEqual(["go=true", "cdc=false"], outputs("sample/backend/testdata/config.json"))
         self.assertEqual(["go=true", "cdc=false"], outputs("sample/backend/go.mod", remove=True))
         self.assertEqual(["go=true", "cdc=false"], outputs("monolith/go.mod"))
+        self.assertEqual(["go=false", "cdc=false"], outputs("monolith/Dockerfile.prebuilt"))
+        self.assertEqual(["go=false", "cdc=false"], outputs("monolith/deployment.py"))
+        self.assertEqual(["go=true", "cdc=false"], outputs("monolith/cmd/server/testdata/fixture.json"))
         self.assertEqual(["go=true", "cdc=false"], outputs("monolith/cmd/server/main.go"))
 
     def test_schedule_go_push_cannot_cover_jvm_or_first_run(self):
@@ -311,7 +314,10 @@ class ChangedGateTest(unittest.TestCase):
         guide = "docs/guide/addp部署和开发步骤.md"
         base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
         output = self.repository / ".git/scope-output"
-        for path, expected in ((guide, "documentation"), ("scripts/infra/up.sh", "full")):
+        for path, expected in ((guide, "documentation"),
+                               ("monolith/deployment.py", "build-registration"),
+                               ("scripts/ci/check-build-registration_test.py", "build-registration"),
+                               ("scripts/infra/up.sh", "full")):
             target = self.repository / path
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text("# GeoServer\n", encoding="utf-8")
@@ -324,14 +330,52 @@ class ChangedGateTest(unittest.TestCase):
                     "ADDP_CI_EVENT": event, "ADDP_CI_PR_BASE": base, "ADDP_CI_BEFORE": base,
                     "ADDP_CI_HEAD": "HEAD", "GITHUB_OUTPUT": str(output),
                 })
-                self.assertEqual(f"scope={expected}\nbase={base}\nplatform_checks={expected}\n", output.read_text())
+                scope = "documentation" if expected == "documentation" else "full"
+                self.assertEqual(f"scope={scope}\nbase={base}\nplatform_checks={expected}\n", output.read_text())
             plan = subprocess.check_output([sys.executable, str(SCRIPT), "--repository", str(self.repository),
                                             "--base-ref", base, "--dry-run"], text=True)
-            self.assertEqual(expected == "documentation", "make test-dev-environment" in plan)
+            self.assertEqual(expected != "full", "make test-dev-environment" in plan)
+            self.assertEqual(int(expected == "build-registration"), plan.count("make test-build-registration"))
             self.assertEqual(expected == "full", "make test-platform" in plan)
         self.assertFalse(MODULE.documentation_only([guide, "AGENTS.md"]))
         self.assertFalse(MODULE.documentation_only(["docs/guide/addp IAM三员初始化操作指南.md"]))
         self.assertFalse(MODULE.external_table_format_only(["common/format/external/table.go", guide]))
+
+    def test_build_registration_selects_only_consumed_inputs_and_propagates_failure(self):
+        site = "monolith/deployment.py"
+        for path in (site, *MODULE.BUILD_REGISTRATION_TESTS):
+            self.assertTrue(MODULE.build_registration_only([path]))
+        for path in ("Makefile", "scripts/ci/select-image-services.py", ".github/workflows/platform-ci.yml",
+                     "common/client/api.go", "monolith/Dockerfile.prebuilt", "docs/guide/other.md"):
+            self.assertFalse(MODULE.build_registration_only([site, path]), path)
+        target = self.repository / site
+        target.parent.mkdir()
+        target.write_text('# [not a Markdown link](missing.md)\n')
+        command = [sys.executable, str(SCRIPT), "--repository", str(self.repository)]
+        plan = subprocess.check_output(command + ["--dry-run"], text=True)
+        self.assertIn("make test-build-registration", plan)
+        self.assertNotIn("make test-dev-environment", plan)
+        self.assertNotIn("make test-platform", plan)
+        failed = subprocess.run(command, capture_output=True, text=True)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("test-build-registration", failed.stderr)
+        guide = self.repository / MODULE.DEPLOYMENT_GUIDE
+        guide.parent.mkdir(parents=True)
+        guide.write_text("[missing](missing.md)\n")
+        failed = subprocess.run(command, capture_output=True, text=True)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("missing repository link target", failed.stderr)
+
+    def test_build_registration_requires_the_selected_changed_gate(self):
+        workflow = (SCRIPT.parents[2] / ".github/workflows/platform-ci.yml").read_text()
+        job = workflow.split("  platform-consistency:\n", 1)[1].split("  platform-build-scope:\n", 1)[0]
+        step, = [s for s in job.split("      - name: ") if "        id: build-registration-gate\n" in s]
+        self.assertIn("if: steps.changed-whitespace.outputs.platform_checks == 'build-registration'", step)
+        self.assertIn("BASE_REF: ${{ steps.changed-whitespace.outputs.base }}", step)
+        self.assertIn("run: make test-changed", step)
+        self.assertNotIn("continue-on-error:", step)
+        self.assertIn("BUILD_REGISTRATION: ${{ steps.build-registration-gate.outcome }}", job)
+        self.assertIn("build-registration) result=$BUILD_REGISTRATION ;;", job)
 
     def test_book_changes_run_only_the_book_gate_until_product_inputs_are_present(self):
         def git(*args):
@@ -404,6 +448,23 @@ class ChangedGateTest(unittest.TestCase):
         output.write_text("")
         MODULE.select_platform_scope(self.repository, env | {"ADDP_CI_EVENT": "push"})
         self.assertEqual(f"scope=full\nbase={base}\nplatform_checks=full\n", output.read_text())
+
+    def test_selector_scope_runs_registration_and_requires_its_result(self):
+        workflow = (SCRIPT.parents[2] / ".github/workflows/platform-ci.yml").read_text()
+        job = workflow.split("  platform-consistency:\n", 1)[1].split("  platform-build-scope:\n", 1)[0]
+        steps = job.split("      - name: ")
+        checks = [step for step in steps if "        id: selector-gate\n" in step]
+        self.assertEqual(len(checks), 1)
+        self.assertEqual(checks[0].splitlines()[1:6], [
+            "        id: selector-gate",
+            "        if: steps.changed-whitespace.outputs.platform_checks == 'selector'",
+            "        run: |",
+            "          make test-frontend-ci-registration test-online-registration-unit test-t2-ci-registration",
+            "          python3 scripts/test/module-gate_test.py",
+        ])
+        self.assertNotIn("continue-on-error:", checks[0])
+        self.assertIn("SELECTOR: ${{ steps.selector-gate.outcome }}", job)
+        self.assertIn("selector) result=$SELECTOR ;;", job)
 
     def test_go_package_tests_keep_workspace_but_only_preflight_platform(self):
         def git(*args):
@@ -1081,6 +1142,7 @@ class ChangedGateTest(unittest.TestCase):
 
     def test_independent_ci_controls_do_not_expand_module_selection(self) -> None:
         paths = [
+            "scripts/ci/check-build-registration_test.py", "scripts/ci/select-image-services_test.py",
             ".github/workflows/infra-minio-cache.yml", "scripts/ci/minio-build-cache_test.py",
             "scripts/ci/check-engine-startup-isolation.py", "scripts/ci/check-engine-startup-isolation_test.py",
         ]
