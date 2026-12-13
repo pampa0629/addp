@@ -78,3 +78,28 @@ func (r *Repository) platformUserAssuranceAllowed(ctx context.Context, principal
 	`, principalID, at, PlatformSimpleAdministratorRole).Scan(&allowed).Error
 	return allowed, wrapRepositoryError(err)
 }
+
+// The caller holds the principal, membership and tenant locks for the self-assignment.
+func (r *Repository) simpleTenantAdministrator(ctx context.Context, tenantID, principalID int64, at time.Time) (bool, error) {
+	if os.Getenv("ADDP_PLATFORM_ADMIN_MODE") != string(PlatformAdministratorModeSimple) {
+		return false, nil
+	}
+	var allowed bool
+	err := r.db.WithContext(ctx).Raw(`
+        SELECT EXISTS (
+            SELECT 1
+            FROM system.iam_bootstrap_state state
+            JOIN system.role_assignments assignment ON assignment.tenant_id = ? AND assignment.principal_id = ?
+            JOIN system.roles role ON role.id = assignment.role_id
+            JOIN system.tenants tenant ON tenant.id = assignment.tenant_id
+            JOIN system.principals principal ON principal.id = assignment.principal_id
+            WHERE state.singleton = true AND state.status = 'completed' AND state.administrator_mode = 'simple'
+              AND tenant.status = 'active' AND principal.status = 'active' AND principal.principal_type = 'user'
+              AND assignment.scope_type = 'tenant' AND assignment.status = 'active'
+              AND assignment.valid_from <= ? AND assignment.valid_until IS NULL
+              AND role.status = 'active' AND role.role_type = 'tenant_builtin'
+              AND role.tenant_id IS NULL AND role.role_key = ?
+        )
+    `, tenantID, principalID, at, tenantAdministratorRoleKey).Scan(&allowed).Error
+	return allowed, wrapRepositoryError(err)
+}

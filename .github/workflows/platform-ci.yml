@@ -14,7 +14,7 @@ on:
 permissions:
   contents: read
 
-# Path-selected gates must retain every run, including jobs queued for runners.
+# Only PR frontend registration and matching matrix jobs supersede previous work.
 # Hosted jobs own isolated resources; later skipped runs cannot replace them.
 
 jobs:
@@ -199,6 +199,11 @@ jobs:
 
   frontend-ci-registration:
     name: Frontend CI registration
+    needs: platform-build-scope
+    if: needs.platform-build-scope.outputs.frontend_scope != 'backend-only'
+    concurrency:
+      group: platform-frontend-registration-${{ github.event_name == 'pull_request' && github.run_attempt == 1 && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -362,6 +367,25 @@ jobs:
         # Includes Backend-owned schema startup, Worker ordering, Swagger cache invalidation and lifecycle concurrency tests.
         run: make test-platform-checks
 
+      - name: Set up Node.js for frontend contracts
+        if: steps.changed-whitespace.outputs.platform_checks == 'frontend'
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
+
+      - name: Run frontend platform checks
+        id: frontend-gate
+        if: steps.changed-whitespace.outputs.platform_checks == 'frontend'
+        env:
+          MANAGER_LABELS: ${{ steps.changed-whitespace.outputs.manager_labels }}
+        run: |
+          make test-common-frontend
+          case "$MANAGER_LABELS" in
+            true) python3 -m unittest scripts.test.manager-img-online_test.ManagerIMGTests.test_browser_locators_match_actual_chinese_and_english_labels ;;
+            false) ;;
+            *) echo "::error::Invalid Manager label selection"; exit 1 ;;
+          esac
+
       - name: Set up Go for format documentation
         if: steps.changed-whitespace.outputs.platform_checks == 'external-format'
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
@@ -374,16 +398,29 @@ jobs:
         if: steps.changed-whitespace.outputs.platform_checks == 'external-format'
         run: make test-format-documentation
 
+      - name: Check selector consumers
+        id: selector-gate
+        if: steps.changed-whitespace.outputs.platform_checks == 'selector'
+        run: |
+          make test-frontend-ci-registration test-online-registration-unit test-t2-ci-registration
+          python3 scripts/test/module-gate_test.py
+
       - name: Require the selected platform checks
         env:
           CHECKS: ${{ steps.changed-whitespace.outputs.platform_checks }}
           DOCUMENTATION: ${{ steps.documentation-gate.outcome }}
           FORMAT: ${{ steps.external-format-gate.outcome }}
+          FRONTEND: ${{ steps.frontend-gate.outcome }}
+          SELECTOR: ${{ steps.selector-gate.outcome }}
+          PREFLIGHT: ${{ steps.platform-preflight.outcome }}
           FULL: ${{ steps.image_control.outputs.only == 'true' && steps.platform-preflight.outcome || steps.platform-gate.outcome }}
         run: |
           case "$CHECKS" in
             documentation|book) result=$DOCUMENTATION ;;
             external-format) result=$FORMAT ;;
+            frontend) result=$FRONTEND ;;
+            selector) result=$SELECTOR ;;
+            preflight) result=$PREFLIGHT ;;
             full) result=$FULL ;;
             *) echo "::error::Invalid platform checks selection '$CHECKS'"; exit 1 ;;
           esac
@@ -398,12 +435,12 @@ jobs:
         with:
           gate: Platform consistency
           status: ${{ job.status }}
-          gate-outcome: ${{ steps.changed-whitespace.outputs.scope == 'documentation' && steps.documentation-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'external-format' && steps.external-format-gate.outcome || steps.image_control.outputs.only == 'true' && steps.platform-preflight.outcome || steps.platform-gate.outcome }}
+          gate-outcome: ${{ steps.changed-whitespace.outputs.scope == 'documentation' && steps.documentation-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'external-format' && steps.external-format-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'frontend' && steps.frontend-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'selector' && steps.selector-gate.outcome || (steps.changed-whitespace.outputs.platform_checks == 'preflight' || steps.image_control.outputs.only == 'true') && steps.platform-preflight.outcome || steps.platform-gate.outcome }}
           failure-stage: >-
             ${{ steps.changed-whitespace.outcome == 'failure' && 'whitespace'
                 || steps.documentation-gate.outcome == 'failure' && 'documentation'
                 || steps.platform-preflight.outcome == 'failure' && 'preflight'
-                || (steps.platform-gate.outcome == 'failure' || steps.external-format-gate.outcome == 'failure') && 'gate'
+                || (steps.selector-gate.outcome == 'failure' || steps.platform-gate.outcome == 'failure' || steps.external-format-gate.outcome == 'failure' || steps.frontend-gate.outcome == 'failure') && 'gate'
                 || job.status == 'failure' && steps.platform-gate.outcome != 'success' && 'preparation'
                 || '' }}
 
@@ -419,6 +456,7 @@ jobs:
       images: ${{ steps.images.outputs.services }}
       image_plan: ${{ steps.images.outputs.plan }}
       image_control: ${{ steps.image_control.outputs.only }}
+      frontend_scope: ${{ steps.selection.outputs.frontend_scope }}
       system: ${{ steps.selection.outputs.system }}
       develop: ${{ steps.selection.outputs.develop }}
       transfer: ${{ steps.selection.outputs.transfer }}
@@ -507,7 +545,15 @@ jobs:
           connect_common_inputs='common/!('
           connect_common_inputs+='engine/plugin/workflow_input_diagnostic.go|engine/plugin/workflow_input_diagnostic_test.go|'
           connect_common_inputs+='execution/failure_diagnostic.go|execution/failure_diagnostic_test.go)'
-          ADDP_CI_OUTPUT_KEY=connect ADDP_CI_FORCE="${{ github.event_name != 'pull_request' && steps.image_control.outputs.only != 'true' && steps.scope.outputs.scope != 'documentation' }}" \
+          # Never fall back to HEAD^ for a push that may span multiple commits.
+          connect_force=true
+          if [[ "$ADDP_CI_EVENT" == pull_request ]]; then
+            connect_force=false
+          elif [[ "$ADDP_CI_EVENT" == push && -n "$ADDP_CI_BEFORE" && "$ADDP_CI_BEFORE" != 0000000000000000000000000000000000000000 ]] &&
+               git merge-base --is-ancestor "$ADDP_CI_BEFORE" "$ADDP_CI_HEAD"; then
+            connect_force=false
+          fi
+          ADDP_CI_OUTPUT_KEY=connect ADDP_CI_FORCE="$connect_force" \
             bash scripts/ci/select-gate-by-paths.sh "Connect CDC authorization" \
               'transfer/connect/*' 'system/backend/*' 'transfer/backend/*' "$connect_common_inputs" \
               'scripts/prod/connect-access.py' 'scripts/test/transfer-connect-management-gate.sh' \
@@ -1239,6 +1285,9 @@ jobs:
     name: ${{ matrix.name }} frontend (test, build)
     needs: frontend-ci-registration
     if: needs.frontend-ci-registration.outputs.frontend_selected == 'true'
+    concurrency:
+      group: platform-frontend-module-${{ matrix.module }}-${{ github.event_name == 'pull_request' && github.run_attempt == 1 && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ matrix.timeout_minutes || 20 }}
     strategy:

@@ -51,6 +51,16 @@ if sys.argv[1] == "create":
             "properties": {"format-version": "2"}})
 table = request("GET", tables + "/observations")
 metadata = table["metadata"]
+if sys.argv[1] == "observe-append":
+    current = metadata["current-snapshot-id"]
+    snapshots = {s["snapshot-id"]: s for s in metadata["snapshots"]}
+    parent = snapshots[current]["parent-snapshot-id"]
+    if (parent == current or parent not in snapshots or snapshots[current]["summary"]["operation"] != "append"
+            or snapshots[parent]["summary"]["total-records"] != "41" or snapshots[current]["summary"]["total-records"] != "61"):
+        raise RuntimeError("expected an append retaining the original 41-row snapshot")
+    Path(sys.argv[2]).write_text(json.dumps({"table_uuid": metadata["table-uuid"], "original": str(parent),
+                                           "appended": str(current)}))
+    sys.exit(0)
 if sys.argv[1] in ("stage-lifecycle", "expire-lifecycle", "replace-lifecycle"):
     operation = sys.argv[1]
     receipt = Path(sys.argv[2])

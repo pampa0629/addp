@@ -66,6 +66,7 @@ for (const locale of ['zh-cn', 'en']) {
       }
       if (status === 403 && code === 'security_protection_required') {
         await expect(failure).toContainText(locale === 'zh-cn' ? '保护规则、同步状态和有效期' : 'protection rules, synchronization status, and validity period')
+        await expect(failure).toContainText(locale === 'zh-cn' ? '请联系管理员复核保护规则' : 'ask an administrator to review the protection rules')
         await expect(failure).not.toContainText(locale === 'zh-cn' ? '联系授权管理员' : 'authorization administrator')
       } else if (status === 403) {
         await expect(failure).toContainText(locale === 'zh-cn' ? '核对功能权限和数据授权' : 'functional permissions and data grants')

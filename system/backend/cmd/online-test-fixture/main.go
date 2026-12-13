@@ -22,6 +22,7 @@ import (
 	"github.com/addp/system/internal/models"
 	"github.com/addp/system/internal/testsupport"
 	"github.com/pquerna/otp/totp"
+	"golang.org/x/crypto/bcrypt"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
@@ -608,10 +609,16 @@ func run(args []string, environment []string) error {
 	suite := flags.String("suite", "", "registered Online suite")
 	output := flags.String("output", "", "absolute path for the generated shell environment")
 	releaseCatalog := flags.String("catalog-local-release", "", "release preparer or all local Catalog memberships")
+	worker := flags.String("cdc-worker-credential", "", "disable or restore the disposable MySQL case credential")
 	observe := flags.String("observe-catalog-grant", "", "read-only Catalog issuance observation for the dedicated Online deployment")
 	waitOwners := flags.String("wait-protection-owners", "", "comma-separated Owner schemas whose protection initialization must complete before exporting identities")
 	if err := flags.Parse(args); err != nil {
 		return err
+	}
+	if *worker != "" {
+		if len(args) != 4 || *suite != "transfer-continuous-events" || runtime.GOOS != "linux" || !workerFixtureScope(*worker, observationEnvironment(environment)) {
+			return errors.New("CDC credential changes require the isolated Hosted MySQL case")
+		}
 	}
 	if *suite == k3sHATenantSuite {
 		if len(args) != 2 || args[0] != "--suite" || args[1] != k3sHATenantSuite {
@@ -637,7 +644,7 @@ func run(args []string, environment []string) error {
 		}
 		return observeCatalogGrant(*observe, environment, os.Stdout)
 	}
-	if flags.NArg() != 0 || strings.TrimSpace(*output) == "" {
+	if flags.NArg() != 0 || (*worker == "" && strings.TrimSpace(*output) == "") {
 		return errors.New("usage: online-test-fixture --suite <suite> --output <absolute-path>")
 	}
 	if *waitOwners != "" && *suite == executionTraceLocalSuite {
@@ -650,8 +657,10 @@ func run(args []string, environment []string) error {
 	if err != nil {
 		return err
 	}
-	if err := validateExternalEnvironment(environment, *output, *suite); err != nil {
-		return err
+	if *worker == "" {
+		if err := validateExternalEnvironment(environment, *output, *suite); err != nil {
+			return err
+		}
 	}
 
 	fixtureDatabase := onlineDatabase
@@ -693,6 +702,12 @@ func run(args []string, environment []string) error {
 	}
 	if err := iamcli.RequireCurrentMigration(db); err != nil {
 		return err
+	}
+	if *worker != "" {
+		if cfg.PostgresHost != "127.0.0.1" || database != onlineDatabase {
+			return errors.New("unexpected worker fixture database")
+		}
+		return changeWorkerCredential(db, cfg.ServiceClientSecrets, *worker)
 	}
 	var users int64
 	if err := db.Table("system.principals").Where("principal_type = ?", iam.PrincipalTypeUser).Count(&users).Error; err != nil {
@@ -1921,4 +1936,53 @@ func writeEnvironmentFile(path string, values map[string]string) error {
 		return fmt.Errorf("publish fixture environment: %w", err)
 	}
 	return nil
+}
+
+func workerFixtureScope(action string, v map[string]string) bool {
+	return (action == "disable" || action == "restore") && v["GITHUB_ACTIONS"] == "true" && v["RUNNER_OS"] == "Linux" &&
+		v["ADDP_ONLINE_HOSTED"] == "1" && v["ADDP_ONLINE_OWNER_MANAGED"] == "" && v["ADDP_ONLINE_HOST"] == "1" &&
+		v["ADDP_ONLINE_TEST"] == "1" && v["ONLINE_SUITE"] == "transfer-continuous-events" &&
+		v["ADDP_ONLINE_CONTINUOUS_CASE"] == "mysql-target" && v["GITHUB_RUN_ID"] != "" && v["GITHUB_RUN_ATTEMPT"] != "" &&
+		v["ADDP_ONLINE_TEST_RUN_ID"] == "cdc-mysql-"+v["GITHUB_RUN_ID"]+"-"+v["GITHUB_RUN_ATTEMPT"] &&
+		v["POSTGRES_DB"] == onlineDatabase && v["POSTGRES_HOST"] == "127.0.0.1" && v["TRANSFER_CONTINUOUS_WORKER_SERVICE_CLIENT_SECRET"] != ""
+}
+
+// Exercise the same reconciliation as System startup, without interrupting
+// System or Worker. Roll back if any other OAuth client would change.
+func changeWorkerCredential(db *gorm.DB, secrets map[string]string, action string) error {
+	const worker = "addp-transfer-continuous-worker"
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var row struct{ Status, ClientSecretHash string }
+		if err := tx.Raw("SELECT status,client_secret_hash FROM system.oauth_clients WHERE client_id=? FOR UPDATE", worker).Scan(&row).Error; err != nil {
+			return err
+		}
+		if bcrypt.CompareHashAndPassword([]byte(row.ClientSecretHash), []byte(secrets[worker])) != nil ||
+			(action == "disable" && row.Status != "active") || (action == "restore" && row.Status != "disabled") {
+			return errors.New("worker does not match the active deployment")
+		}
+		if action == "disable" {
+			secrets[worker] = ""
+		}
+		const others = "SELECT md5(jsonb_agg(to_jsonb(c) ORDER BY client_id)::text) FROM system.oauth_clients c WHERE client_id<>?"
+		var before, after string
+		if err := tx.Raw(others, worker).Scan(&before).Error; err != nil {
+			return err
+		}
+		p, err := iam.NewServiceCredentialProvisioner(iam.NewRepository(tx), nil)
+		if err != nil {
+			return err
+		}
+		if err = p.Apply(ctx, secrets); err != nil {
+			return err
+		}
+		if err = tx.Raw(others, worker).Scan(&after).Error; err != nil {
+			return err
+		}
+		if before == "" || before != after {
+			return errors.New("other clients changed during worker fixture")
+		}
+		return nil
+	})
 }

@@ -3,7 +3,7 @@ package docs
 
 import "github.com/swaggo/swag"
 
-const docTemplate = `{
+const docTemplatecatalog = `{
     "schemes": {{ marshal .Schemes }},
     "swagger": "2.0",
     "info": {
@@ -4524,6 +4524,9 @@ const docTemplate = `{
                 "generation_expression": {
                     "type": "string"
                 },
+                "iceberg": {
+                    "$ref": "#/definitions/datatype.IcebergFieldIdentity"
+                },
                 "map_value": {
                     "$ref": "#/definitions/datatype.FieldInfo"
                 },
@@ -4614,6 +4617,17 @@ const docTemplate = `{
                 },
                 "size": {
                     "type": "integer"
+                }
+            }
+        },
+        "datatype.IcebergFieldIdentity": {
+            "type": "object",
+            "properties": {
+                "field_id": {
+                    "type": "integer"
+                },
+                "table_uuid": {
+                    "type": "string"
                 }
             }
         },
@@ -6997,20 +7011,20 @@ const docTemplate = `{
     }
 }`
 
-// SwaggerInfo holds exported Swagger Info so clients can modify it
-var SwaggerInfo = &swag.Spec{
+// SwaggerInfocatalog holds exported Swagger Info so clients can modify it
+var SwaggerInfocatalog = &swag.Spec{
 	Version:          "1.0",
 	Host:             "localhost:8192",
 	BasePath:         "/api/v1/catalog",
 	Schemes:          []string{},
 	Title:            "ADDP Catalog API",
 	Description:      "",
-	InfoInstanceName: "swagger",
-	SwaggerTemplate:  docTemplate,
+	InfoInstanceName: "catalog",
+	SwaggerTemplate:  docTemplatecatalog,
 	LeftDelim:        "{{",
 	RightDelim:       "}}",
 }
 
 func init() {
-	swag.Register(SwaggerInfo.InstanceName(), SwaggerInfo)
+	swag.Register(SwaggerInfocatalog.InstanceName(), SwaggerInfocatalog)
 }

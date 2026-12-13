@@ -21,7 +21,8 @@ import (
 func SetupRouter(systemURL string, lifecycle *modulelifecycle.Controller, revisions RevisionCommands, platformDefinitions PlatformContextReader, issuer service.ExecutionAuthorizationIssuer) *gin.Engine {
 	router := modulelifecycle.NewRouter()
 	router.Use(commoni18n.I18nMiddleware())
-	router.GET("/swagger/*any", ginSwagger.WrapHandler(swaggerFiles.Handler))
+	swaggerHandler := *swaggerFiles.Handler
+	router.GET("/swagger/*any", ginSwagger.WrapHandler(&swaggerHandler, ginSwagger.InstanceName("ontology")))
 	lifecycle.RegisterHealthRoutes(router)
 	router.Use(lifecycle.RequireReady())
 	api := router.Group("/api/v1/ontology")

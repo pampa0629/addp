@@ -3,7 +3,7 @@ package docs
 
 import "github.com/swaggo/swag"
 
-const docTemplate = `{
+const docTemplatedevelop = `{
     "schemes": {{ marshal .Schemes }},
     "swagger": "2.0",
     "info": {
@@ -377,6 +377,54 @@ const docTemplate = `{
                         "name": "locator",
                         "in": "query",
                         "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Trino 联查右表定位符，联查时须提供条件及两侧关联和结果字段 | Trino right table locator, requires the join kind, both keys and both output fields",
+                        "name": "join_locator",
+                        "in": "query"
+                    },
+                    {
+                        "enum": [
+                            "equal",
+                            "intersects",
+                            "contains",
+                            "distance"
+                        ],
+                        "type": "string",
+                        "description": "联查条件，包含按左表包含右表计算 | Join condition, contains tests left containing right",
+                        "name": "join_kind",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "左表关联字段 | Left join field",
+                        "name": "left_field",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "右表关联字段 | Right join field",
+                        "name": "right_field",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "左表结果字段 | Left output field",
+                        "name": "left_result",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "右表结果字段 | Right output field",
+                        "name": "right_result",
+                        "in": "query"
+                    },
+                    {
+                        "type": "number",
+                        "description": "仅距离条件必填，正数，单位与坐标一致 | Positive threshold in coordinate units, required only for distance",
+                        "name": "distance",
+                        "in": "query"
                     }
                 ],
                 "responses": {
@@ -4589,6 +4637,9 @@ const docTemplate = `{
                 "generation_expression": {
                     "type": "string"
                 },
+                "iceberg": {
+                    "$ref": "#/definitions/datatype.IcebergFieldIdentity"
+                },
                 "map_value": {
                     "$ref": "#/definitions/datatype.FieldInfo"
                 },
@@ -4679,6 +4730,17 @@ const docTemplate = `{
                 },
                 "size": {
                     "type": "integer"
+                }
+            }
+        },
+        "datatype.IcebergFieldIdentity": {
+            "type": "object",
+            "properties": {
+                "field_id": {
+                    "type": "integer"
+                },
+                "table_uuid": {
+                    "type": "string"
                 }
             }
         },
@@ -7917,20 +7979,20 @@ const docTemplate = `{
     }
 }`
 
-// SwaggerInfo holds exported Swagger Info so clients can modify it
-var SwaggerInfo = &swag.Spec{
+// SwaggerInfodevelop holds exported Swagger Info so clients can modify it
+var SwaggerInfodevelop = &swag.Spec{
 	Version:          "1.0",
 	Host:             "localhost:8185",
 	BasePath:         "/api/v1/develop",
 	Schemes:          []string{},
 	Title:            "ADDP Develop API",
 	Description:      "",
-	InfoInstanceName: "swagger",
-	SwaggerTemplate:  docTemplate,
+	InfoInstanceName: "develop",
+	SwaggerTemplate:  docTemplatedevelop,
 	LeftDelim:        "{{",
 	RightDelim:       "}}",
 }
 
 func init() {
-	swag.Register(SwaggerInfo.InstanceName(), SwaggerInfo)
+	swag.Register(SwaggerInfodevelop.InstanceName(), SwaggerInfodevelop)
 }
