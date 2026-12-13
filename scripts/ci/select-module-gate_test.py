@@ -224,6 +224,48 @@ class SelectModuleGateTest(unittest.TestCase):
         event = self.commit(MODULE.MODULE_SELECTOR, source.replace("go_roots = set()", "go_roots = set([])"))
         self.assertEqual(supermap | {"math_workflow", "go", "system", "develop", "transfer"}, selected(event))
 
+    def test_platform_consumers_follow_their_selector_outputs(self) -> None:
+        path = MODULE.PLATFORM_WORKFLOW
+        workflow = (SCRIPT.parents[2] / path).read_text()
+        self.commit(MODULE.MODULE_SELECTOR, SCRIPT.read_text())
+        self.base = self.commit(path, workflow)["ADDP_CI_HEAD"]
+        changed = MODULE.load_changed_gate(self.repository)
+        output = self.repository / ".git" / "selection"
+        connect = workflow.replace("ADDP_CI_OUTPUT_KEY=connect", "connect_force=false\n          ADDP_CI_OUTPUT_KEY=connect")
+        event = self.commit(path, connect)
+        for kind in ("pull_request", "push", "schedule"):
+            env = event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base,
+                           "ADDP_CI_SCHEDULE_BASE": self.base, "GITHUB_OUTPUT": str(output)}
+            output.write_text("")
+            changed.select_runtime_jobs(self.repository, env)
+            self.assertEqual(["supermap_workflow=true"], [line for line in output.read_text().splitlines()
+                                                          if line.endswith("=true")])
+            self.assertFalse(MODULE.select_module(self.repository, "other", env, frontend=True)[0])
+            self.assertNotIn("connect-cdc-authorization", MODULE.unchanged_platform_jobs(
+                self.repository, self.base, event["ADDP_CI_HEAD"]))
+        for old, new, frontend, runtime in (
+            ("name: Select affected runtime jobs", "name: Select runtime inputs", True, False),
+            ("steps.selection.outputs.frontend_scope", "steps.selection.outputs.system", False, True),
+            ("--owner-go-runners", "--new-owners", False, False),
+            ("connect_force=false", 'echo data >> "$GITHUB_ENV"', False, False),
+            ("name: Find the last successful Platform schedule", "name: Resolve base", False, False),
+            ("name: Frontend CI registration", "name: Frontend registration", False, True),
+            ("name: Document Workflow tests", "name: Updated Document tests", True, False),
+        ):
+            with self.subTest(change=old):
+                self.assertIn(old, connect)
+                head = self.commit(path, connect.replace(old, new))["ADDP_CI_HEAD"]
+                self.assertEqual(frontend, MODULE.frontend_workflow_unchanged(self.repository, self.base, head))
+                self.assertEqual(runtime, "document-workflow-tests" in MODULE.unchanged_platform_jobs(
+                    self.repository, self.base, head))
+        self.commit(path, connect)
+        event = self.commit("other/frontend/src/main.js")
+        self.assertTrue(MODULE.select_module(self.repository, "other", event, frontend=True)[0])
+        event = self.commit("engines/math-workflow/api_server.py")
+        output.write_text("")
+        changed.select_runtime_jobs(self.repository, event | {"GITHUB_OUTPUT": str(output)})
+        self.assertIn("math_workflow=true", output.read_text())
+
     def test_owner_go_runners_use_go_inputs_and_consumed_fixtures(self) -> None:
         owners = ("system", "develop", "transfer")
         for owner in owners:
