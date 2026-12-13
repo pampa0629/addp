@@ -830,11 +830,11 @@ func assertCDCWorkerUpgradeFromMySQL37(t *testing.T, db *gorm.DB) {
 	t.Run("revision 41 to 42 preserves WMS and installs application bindings", func(t *testing.T) {
 		// Retry is expected to preserve the installed bindings.
 		for range 2 {
-			if err := MigrateMySQLIAMFoundation(db); err != nil {
+			if err := migrateSystemMySQL(db, mysqlIAMFoundationOwner, 42, "mysql_iam", installMySQLIAMCatalogThrough42); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if err := RequireMySQLIAMFoundation(db); err != nil {
+		if err := schema.RequireMySQL(db, mysqlIAMFoundationOwner, 42); err != nil {
 			t.Fatal(err)
 		}
 		var count int
@@ -845,6 +845,24 @@ func assertCDCWorkerUpgradeFromMySQL37(t *testing.T, db *gorm.DB) {
 			  AND ((r.role_key='tenant.service_publisher' AND p.permission_key IN ('service.map_access.update','service.application_access.update'))
 			       OR (r.role_key='tenant.service_runtime' AND p.permission_key IN ('system.service_map_access.execute','system.service_application_access.execute')))`).Row().Scan(&count); err != nil || count != 4 {
 			t.Fatalf("revision 42 WMS and application access bindings=%d err=%v", count, err)
+		}
+	})
+	t.Run("revision 42 to 43 preserves existing users and restricts security locks", func(t *testing.T) {
+		for range 2 {
+			if err := MigrateMySQLIAMFoundation(db); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := RequireMySQLIAMFoundation(db); err != nil {
+			t.Fatal(err)
+		}
+		var n int
+		if err := db.Raw("SELECT count(*) FROM principals WHERE security_locked OR security_locked IS NULL").Row().Scan(&n); err != nil || n != 0 {
+			t.Fatalf("unexpected locked principals %d: %v", n, err)
+		}
+		if err := db.Raw(`SELECT COUNT(*) FROM role_permissions rp JOIN roles r ON rp.role_id=r.id JOIN permissions p ON rp.permission_id=p.id
+            WHERE p.permission_key IN ('iam.user_security_lock.create','iam.user_security_lock.release') AND r.role_key='platform.security_administrator'`).Row().Scan(&n); err != nil || n != 2 {
+			t.Fatalf("security assignments %d: %v", n, err)
 		}
 	})
 	if got, changedAt := wmsPermission(); got != id || !changedAt.Equal(updatedAt) {

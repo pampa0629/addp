@@ -1,8 +1,15 @@
 package api
 
 import (
+	"context"
+	commonauth "github.com/addp/common/authorization"
+	sharedauth "github.com/addp/common/middleware/auth"
+	"github.com/addp/system/internal/iam"
+	"net/http/httptest"
 	"sort"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/driver/sqlite"
@@ -87,6 +94,8 @@ func TestRegisterIAMManagementRoutes(t *testing.T) {
 		"POST /api/v1/system/platform/users/:id/reset-password",
 		"POST /api/v1/system/platform/users/:id/reset-mfa",
 		"POST /api/v1/system/platform/users/:id/reactivate",
+		"POST /api/v1/system/platform/users/:id/security-lock",
+		"POST /api/v1/system/platform/users/:id/security-unlock",
 		"POST /api/v1/system/platform/users/:id/suspend",
 		"POST /api/v1/system/tenant/departments",
 		"POST /api/v1/system/tenant/departments/:id/disable",
@@ -134,6 +143,76 @@ func TestRegisterIAMManagementRoutes(t *testing.T) {
 	for index := range want {
 		if actual[index] != want[index] {
 			t.Fatalf("routes = %#v, want %#v", actual, want)
+		}
+	}
+}
+
+type securityLockFake struct {
+	iamPlatformUserService
+	calls int
+	input iam.ChangeUserSecurityLockInput
+}
+
+func (f *securityLockFake) ChangeSecurityLock(_ context.Context, in iam.ChangeUserSecurityLockInput) (*iam.ManagedUserStatusChangeResult, error) {
+	f.calls++
+	f.input = in
+	return &iam.ManagedUserStatusChangeResult{User: iam.ManagedUser{ID: in.UserID, SecurityLocked: in.Locked}}, nil
+}
+
+func TestSecurityLockRouteRequiresPlatformAndExactPermission(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := NewIAMRuntime(db, testIAMRuntimeConfig(), testIAMSecurityPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := &securityLockFake{}
+	runtime.PlatformUserHandler.service = fake
+	var scope, permission string
+	runtime.Authentication = func(c *gin.Context) {
+		auth := testIAMActorContext(scope)
+		auth.Authorization.RoleAssignments = []commonauth.RoleAssignment{{AssignmentID: "1", RoleKey: "platform.security_administrator", SourceType: "manual", ValidFrom: time.Now().Add(-time.Minute), Scope: commonauth.AssignmentScope{Type: scope, TenantID: auth.Context.TenantID}, Permissions: []string{permission}}}
+		if err := sharedauth.SetAuthContextForGin(c, auth); err != nil {
+			t.Fatal(err)
+		}
+		c.Next()
+	}
+	runtime.FirstPartyCredential = func(c *gin.Context) { c.Next() }
+	router := gin.New()
+	if err := RegisterIAMManagementRoutes(router.Group(""), runtime, NewModuleRegistryHandler(nil, []byte("test-key"))); err != nil {
+		t.Fatal(err)
+	}
+	const body = `{"authorization_version":"4","reason":"incident"}`
+	for _, tc := range []struct {
+		scope, permission, action, body string
+		status                          int
+	}{
+		{"platform", "iam.user.suspend", "lock", body, 403},
+		{"tenant", "iam.user_security_lock.create", "lock", body, 403},
+		{"platform", "iam.user_security_lock.create", "unlock", body, 403},
+		{"platform", "iam.user_security_lock.release", "lock", body, 403},
+		{"platform", "iam.user_security_lock.create", "lock", `{"reason":"missing version"}`, 400},
+		{"platform", "iam.user_security_lock.create", "lock", body, 200},
+		{"platform", "iam.user_security_lock.release", "unlock", body, 200},
+	} {
+		scope, permission = tc.scope, tc.permission
+		before := fake.calls
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest("POST", "/platform/users/8/security-"+tc.action, strings.NewReader(tc.body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer fixture")
+		router.ServeHTTP(w, req)
+		if w.Code != tc.status {
+			t.Fatalf("%s %s %s: got %d want %d", scope, permission, tc.action, w.Code, tc.status)
+		}
+		if tc.status != 200 {
+			if before != fake.calls {
+				t.Fatal("denied write reached service")
+			}
+		} else if fake.calls != before+1 || fake.input.Locked != (tc.action == "lock") || fake.input.ExpectedVersion != 4 || fake.input.UserID != 8 || fake.input.AccessToken != "fixture" || fake.input.Reason != "incident" {
+			t.Fatal("incorrect security lock binding")
 		}
 	}
 }

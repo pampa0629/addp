@@ -117,7 +117,7 @@
 
 | 词组 | 中文名与原名 |
 | --- | --- |
-| [身份域与成员关系](glossary/身份与凭据.md#身份域与成员关系) | 身份与访问管理 `IAM`、平台管理身份域 `Platform Realm`、租户 `Tenant`、用户 `User`、本地账号 `Local Account`、外部身份 `External Identity`、租户成员关系 `Tenant Membership`、授权主体 `Principal` |
+| [身份域与成员关系](glossary/身份与凭据.md#身份域与成员关系) | 身份与访问管理 `IAM`、平台管理身份域 `Platform Realm`、租户 `Tenant`、用户 `User`、用户级安全锁 `User Security Lock`、本地账号 `Local Account`、外部身份 `External Identity`、租户成员关系 `Tenant Membership`、授权主体 `Principal` |
 | [服务身份与认证](glossary/身份与凭据.md#服务身份与认证) | 服务主体 `Service Principal`、服务账号 `Service Account`、API 消费方 `API Consumer`、API 消费凭据 `API Consumer Credential`、认证方式 `Authentication Method`、认证保证等级 `Authentication Assurance Level (AAL)` |
 | [角色与组织](glossary/身份与凭据.md#角色与组织) | 权限 `Permission`、角色 `Role`、源数据授权办理员 `Source Data Authorizer`、数据架构师 `Data Architect`、引擎生命周期操作员 `Engine Lifecycle Operator`、角色分配 `Role Assignment`、部门 `Department`、项目组 `Project Group` |
 | [平台管理与应急](glossary/身份与凭据.md#平台管理与应急) | 平台三员 `Platform Three Administrators`、平台管理员模式 `Platform Administrator Mode`、平台管理员变更 `Platform Administrator Change`、管理员凭据恢复 `Administrator Credential Recovery`、紧急访问授权 `Break-glass Grant`、平台统计查看者 `Platform Statistics Viewer` |

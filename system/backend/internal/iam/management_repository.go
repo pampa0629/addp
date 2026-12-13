@@ -12,6 +12,7 @@ import (
 )
 
 type ManagedUser struct {
+	SecurityLocked           bool
 	ID                       int64
 	Status                   PrincipalStatus
 	AuthorizationVersion     int64
@@ -197,6 +198,7 @@ func (r *Repository) ListManagedUsers(
 	err := base.Select(`
 		principal.id,
 		principal.status,
+		principal.security_locked,
 		principal.authorization_version,
 		user_profile.display_name,
 		user_profile.primary_email,
@@ -238,6 +240,7 @@ func (r *Repository) GetManagedUser(ctx context.Context, userID int64) (*Managed
 		Select(`
 			principal.id,
 			principal.status,
+			principal.security_locked,
 			principal.authorization_version,
 			user_profile.display_name,
 			user_profile.primary_email,
@@ -293,6 +296,21 @@ func (r *Repository) UpdateUserProfile(
 	}
 	if result.RowsAffected != 1 {
 		return commonapi.ErrNotFound
+	}
+	return nil
+}
+
+// The caller holds the principal write lock. Only the security operation
+// writes this column. Lifecycle status and local account state are independent.
+func (r *Repository) setUserSecurityLock(ctx context.Context, userID, version int64, locked bool, at time.Time) error {
+	result := r.db.WithContext(ctx).Table("system.principals").
+		Where("id = ? AND principal_type = 'user' AND authorization_version = ? AND security_locked = ?", userID, version, !locked).
+		Updates(map[string]any{"security_locked": locked, "authorization_version": version + 1, "updated_at": at})
+	if result.Error != nil {
+		return wrapRepositoryError(result.Error)
+	}
+	if result.RowsAffected != 1 {
+		return commonapi.ErrConflict
 	}
 	return nil
 }

@@ -46,8 +46,8 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 		t.Fatalf("LoadRepositoryAuthorizationCatalog() error = %v", err)
 	}
 	descriptors := report.Permissions
-	if len(descriptors) != 570 {
-		t.Fatalf("descriptor count = %d, want 570", len(descriptors))
+	if len(descriptors) != 572 {
+		t.Fatalf("descriptor count = %d, want 572", len(descriptors))
 	}
 	for _, descriptor := range descriptors {
 		if strings.HasPrefix(descriptor.Key, "system.infra_configuration.") &&
@@ -91,9 +91,17 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 			continue
 		}
 		for _, permission := range role.Permissions {
-			if !strings.HasPrefix(permission, "iam.emergency_session_revocation.") &&
+			if !strings.HasPrefix(permission, "iam.user_security_lock.") &&
+				!strings.HasPrefix(permission, "iam.emergency_session_revocation.") &&
 				!strings.HasPrefix(permission, "iam.platform_administrator_change.") {
 				expectedSimplePermissions[permission] = true
+			}
+		}
+	}
+	for _, permission := range []string{"iam.user_security_lock.create", "iam.user_security_lock.release"} {
+		for _, role := range roles {
+			if slices.Contains(role.Permissions, permission) != (role.Key == "platform.security_administrator") {
+				t.Fatalf("unexpected %s binding for %s", permission, role.Key)
 			}
 		}
 	}

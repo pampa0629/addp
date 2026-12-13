@@ -80,8 +80,12 @@ func (s *AdministratorChangeService) Create(ctx context.Context, in CreateAdmini
 		if in.SuccessorPrincipalID != nil {
 			ids = append(ids, *in.SuccessorPrincipalID)
 		}
-		if _, err := tx.lockPrincipalsInOrder(ctx, ids...); err != nil {
+		locked, err := tx.lockPrincipalsInOrder(ctx, ids...)
+		if err != nil {
 			return err
+		}
+		if locked[in.TargetPrincipalID].SecurityLocked || (in.SuccessorPrincipalID != nil && locked[*in.SuccessorPrincipalID].SecurityLocked) {
+			return commonapi.ErrConflict
 		}
 		if roleAction {
 			roleID, err := tx.administratorRoleID(ctx, in.TargetRoleKey)
@@ -147,8 +151,13 @@ func (s *AdministratorChangeService) review(ctx context.Context, in ReviewAdmini
 			}
 			ids = append(ids, roleHolders...)
 		}
-		if _, err := tx.lockPrincipalsInOrder(ctx, ids...); err != nil {
+		locked, err := tx.lockPrincipalsInOrder(ctx, ids...)
+		if err != nil {
 			return err
+		}
+		if in.Decision == "approved" && (locked[source.TargetPrincipalID].SecurityLocked ||
+			(source.SuccessorPrincipalID != nil && locked[*source.SuccessorPrincipalID].SecurityLocked)) {
+			return commonapi.ErrConflict
 		}
 		if source.TargetRoleID != nil {
 			if err := tx.lockAdministratorRole(ctx, *source.TargetRoleID); err != nil {

@@ -448,7 +448,7 @@ func validateRefreshTokenForRotation(
 	if principal == nil || family == nil || token == nil || tokenSnapshot == nil {
 		return commonapi.ErrUnauthorized
 	}
-	if principal.ID != family.PrincipalID || principal.Status != PrincipalStatusActive ||
+	if principal.ID != family.PrincipalID || !principal.CanAuthenticate() ||
 		family.IssuedAuthorizationVersion > principal.AuthorizationVersion ||
 		family.AuthType != "first_party" || family.ClientID != "addp-web" ||
 		family.RevokedAt != nil || !family.ExpiresAt.After(now) ||
@@ -559,7 +559,7 @@ func (s *TokenFamilyService) createBrowserSessionTx(
 			input.Authentication.StepUpExpiresAt.After(familyExpiresAt)) {
 		return nil, fmt.Errorf("%w: step-up expiry is outside the session lifetime", commonapi.ErrBadRequest)
 	}
-	if input.Principal.Status != PrincipalStatusActive {
+	if !input.Principal.CanAuthenticate() {
 		return nil, fmt.Errorf("%w: principal must be active", commonapi.ErrConflict)
 	}
 	if input.Context.Type == ContextTypePlatform {

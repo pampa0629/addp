@@ -355,11 +355,27 @@ def main():
     print('Redis lifecycle T2: zero owned sources and configuration volumes; private temporary files removed')
 
 
+def failure_reason(error):
+    reason = str(error) if isinstance(error, (module.Error, module.private.PrivateStateError, AssertionError)) else type(error).__name__
+    # The Docker transport suppresses the original exception. Only report its
+    # category, never its command, arguments, paths or captured output.
+    if isinstance(error, module.Error) and error.__suppress_context__:
+        cause = error.__context__
+        if isinstance(cause, subprocess.TimeoutExpired):
+            reason += ' [cause=timeout]'
+        elif isinstance(cause, OSError):
+            reason += ' [cause=os-error]'
+        elif isinstance(cause, subprocess.SubprocessError):
+            reason += ' [cause=subprocess-error]'
+    if getattr(error, 'source_recovery_cleanup_failed', False):
+        reason += ' [source-cleanup=failed]'
+    return reason
+
+
 if __name__=='__main__':
     try:main()
     except (AssertionError,ValueError,OSError,KeyError,subprocess.SubprocessError) as error:
         # Raw command/TLS/Redis data and credentials are never printed.
         frames=traceback.extract_tb(error.__traceback__)
         stage=' > '.join(Path(frame.filename).name+':'+str(frame.lineno)+':'+frame.name for frame in frames[-7:])
-        reason=str(error) if isinstance(error,(module.Error,module.private.PrivateStateError,AssertionError)) else type(error).__name__
-        raise SystemExit('Redis lifecycle T2 failed ['+stage+']: '+reason)
+        raise SystemExit('Redis lifecycle T2 failed ['+stage+']: '+failure_reason(error))

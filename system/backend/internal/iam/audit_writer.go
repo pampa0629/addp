@@ -21,6 +21,13 @@ type AuditMetadata struct {
 	UserAgent     *string
 }
 
+func sessionAuditActor(metadata AuditMetadata, actor *SessionCredentialAuthSnapshot) AuditMetadata {
+	pid, kind, scope := actor.FamilyPrincipalID, PrincipalTypeUser, actor.FamilyContextType
+	metadata.PrincipalID, metadata.PrincipalType, metadata.ContextType = &pid, &kind, &scope
+	metadata.TenantID = actor.TenantID
+	return metadata
+}
+
 type AuditEvent struct {
 	Metadata   AuditMetadata
 	EventName  string

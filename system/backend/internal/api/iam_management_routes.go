@@ -38,6 +38,7 @@ func RegisterIAMManagementRoutes(api *gin.RouterGroup, runtime *IAMRuntime, modu
 	}
 	platformUserPermissions, err := permissionGuards(permission, []string{
 		"iam.local_account.reset", "iam.mfa_credential.reset", "iam.user.create", "iam.user.read",
+		"iam.user_security_lock.create", "iam.user_security_lock.release",
 		"iam.user.reactivate", "iam.user.suspend", "iam.user.update",
 	})
 	if err != nil {
@@ -115,6 +116,8 @@ func RegisterIAMManagementRoutes(api *gin.RouterGroup, runtime *IAMRuntime, modu
 			users.PUT("/:id", platformUserPermissions["iam.user.update"], runtime.PlatformUserHandler.Update)
 			users.POST("/:id/reset-password", platformUserPermissions["iam.local_account.reset"], runtime.PlatformUserHandler.ResetLocalAccountPassword)
 			users.POST("/:id/reset-mfa", platformUserPermissions["iam.mfa_credential.reset"], runtime.PlatformUserHandler.ResetMFACredential)
+			users.POST("/:id/security-lock", platformUserPermissions["iam.user_security_lock.create"], runtime.PlatformUserHandler.SecurityLock)
+			users.POST("/:id/security-unlock", platformUserPermissions["iam.user_security_lock.release"], runtime.PlatformUserHandler.SecurityUnlock)
 			users.POST("/:id/suspend", platformUserPermissions["iam.user.suspend"], runtime.PlatformUserHandler.Suspend)
 			users.POST("/:id/reactivate", platformUserPermissions["iam.user.reactivate"], runtime.PlatformUserHandler.Reactivate)
 		}
