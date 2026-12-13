@@ -15822,6 +15822,222 @@ const docTemplate = `{
                 ]
             }
         },
+        "/service-applications/{kind}/{id}": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "tags": [
+                    "API 消费方 | API Consumers"
+                ],
+                "summary": "列出服务应用授权 | List service applications",
+                "parameters": [
+                    {
+                        "enum": [
+                            "query",
+                            "map"
+                        ],
+                        "type": "string",
+                        "description": "服务类型 | Service type",
+                        "name": "kind",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "服务 ID | Service ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/client.ApplicationOption"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "system.service_application_access.execute"
+                ]
+            }
+        },
+        "/service-applications/{kind}/{id}/{consumer_id}": {
+            "put": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "tags": [
+                    "API 消费方 | API Consumers"
+                ],
+                "summary": "添加服务应用授权 | Grant application access",
+                "parameters": [
+                    {
+                        "enum": [
+                            "query",
+                            "map"
+                        ],
+                        "type": "string",
+                        "description": "服务类型 | Service type",
+                        "name": "kind",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "服务 ID | Service ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "消费方 ID | Consumer ID",
+                        "name": "consumer_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No Content"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "system.service_application_access.execute"
+                ]
+            },
+            "delete": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "tags": [
+                    "API 消费方 | API Consumers"
+                ],
+                "summary": "撤销服务应用授权 | Revoke application access",
+                "parameters": [
+                    {
+                        "enum": [
+                            "query",
+                            "map"
+                        ],
+                        "type": "string",
+                        "description": "服务类型 | Service type",
+                        "name": "kind",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "服务 ID | Service ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "消费方 ID | Consumer ID",
+                        "name": "consumer_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No Content"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "system.service_application_access.execute"
+                ]
+            }
+        },
         "/tenant/api-consumers": {
             "get": {
                 "security": [
@@ -21478,6 +21694,24 @@ const docTemplate = `{
                 }
             }
         },
+        "client.ApplicationOption": {
+            "type": "object",
+            "properties": {
+                "active": {
+                    "type": "boolean"
+                },
+                "granted": {
+                    "type": "boolean"
+                },
+                "id": {
+                    "type": "string",
+                    "example": "0"
+                },
+                "name": {
+                    "type": "string"
+                }
+            }
+        },
         "client.CDCApplyClaim": {
             "type": "object",
             "required": [
@@ -24600,7 +24834,8 @@ const docTemplate = `{
                 "service_type": {
                     "type": "string",
                     "enum": [
-                        "query"
+                        "query",
+                        "map"
                     ]
                 }
             }
@@ -24848,8 +25083,7 @@ const docTemplate = `{
         "github_com_addp_system_internal_models.CreateAPIConsumerRequest": {
             "type": "object",
             "required": [
-                "name",
-                "service_grants"
+                "name"
             ],
             "properties": {
                 "description": {
@@ -24864,13 +25098,6 @@ const docTemplate = `{
                     "type": "integer",
                     "maximum": 100000,
                     "minimum": 1
-                },
-                "service_grants": {
-                    "type": "array",
-                    "minItems": 1,
-                    "items": {
-                        "$ref": "#/definitions/github_com_addp_system_internal_models.APIConsumerServiceReference"
-                    }
                 }
             }
         },
@@ -26641,13 +26868,6 @@ const docTemplate = `{
                     "type": "integer",
                     "maximum": 100000,
                     "minimum": 1
-                },
-                "service_grants": {
-                    "type": "array",
-                    "minItems": 1,
-                    "items": {
-                        "$ref": "#/definitions/github_com_addp_system_internal_models.APIConsumerServiceReference"
-                    }
                 },
                 "status": {
                     "type": "string",

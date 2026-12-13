@@ -6,6 +6,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
+
+	"github.com/addp/common/authorization/authtest"
 )
 
 func TestClaimedCDCTargetDoesNotForwardProofOnRedirect(t *testing.T) {
@@ -33,5 +36,28 @@ func TestClaimedCDCTargetDoesNotForwardProofOnRedirect(t *testing.T) {
 		ReadClaimedCDCTarget(context.Background(), 2, 7, claim)
 	if status, ok := TenantAPIStatusCode(err); result != nil || !ok || status != http.StatusTemporaryRedirect {
 		t.Fatalf("redirect returned a binding or wrong error: %v %v", result, err)
+	}
+}
+
+func TestCheckCDCWorkerUsesLiveTenantPermission(t *testing.T) {
+	const worker = "addp-transfer-continuous-worker"
+	permission := []string{"system.transfer_cdc_target_connection.read"}
+	server := authtest.NewTenantServiceAuthContextServer(t, "7", map[string]authtest.TenantServiceIdentity{
+		"Bearer allowed":  {ClientID: worker, Permissions: permission},
+		"Bearer transfer": {ClientID: "addp-transfer", Permissions: permission},
+		"Bearer missing":  {ClientID: worker, Permissions: []string{"system.engine_descriptor.read"}},
+	})
+	defer server.Close()
+	for _, c := range []struct {
+		token   string
+		tenant  uint
+		allowed bool
+	}{
+		{"allowed", 7, true}, {"allowed", 8, false}, {"transfer", 7, false}, {"missing", 7, false}, {"revoked", 7, false},
+	} {
+		deadline, err := NewSystemServiceClient(server.URL, staticSystemServiceTokenSource(c.token), nil).WithTenantID(c.tenant).CheckCDCWorker(t.Context())
+		if err != nil || deadline.After(time.Now()) != c.allowed {
+			t.Errorf("%s tenant %d: deadline=%v err=%v", c.token, c.tenant, deadline, err)
+		}
 	}
 }
