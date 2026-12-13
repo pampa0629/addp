@@ -98,11 +98,11 @@ func newPlatformRouter(cfg *config.Config, moduleDiscovery *internal.ModuleDisco
 	return router
 }
 
-func newPublishedRouter(serviceHandler, ready gin.HandlerFunc, queryMiddleware ...gin.HandlerFunc) *gin.Engine {
+func newPublishedRouter(serviceHandler, ready gin.HandlerFunc, consumerMiddleware ...gin.HandlerFunc) *gin.Engine {
 	router := modulelifecycle.NewRouter()
 	routes := router.Group("", cors.CORS(), i18nmiddleware.I18nMiddleware(), ready)
-	query := routes.Group("/api/query", queryMiddleware...)
-	query.Match([]string{http.MethodPost, http.MethodOptions}, "/:serviceName/query", serviceHandler)
+	consumer := routes.Group("", consumerMiddleware...)
+	consumer.Match([]string{http.MethodPost, http.MethodOptions}, "/api/query/:serviceName/query", serviceHandler)
 	routes.Match([]string{http.MethodPost, http.MethodOptions}, "/api/gquery/:serviceName", serviceHandler)
 	routes.Any("/api/service/registered/proxy/:id/*path", serviceHandler)
 	methods := []string{http.MethodGet, http.MethodOptions}
@@ -115,7 +115,7 @@ func newPublishedRouter(serviceHandler, ready gin.HandlerFunc, queryMiddleware .
 		ogc.Match(methods, "/features/:serviceName/collections/:collectionId/items/:featureId", serviceHandler)
 	}
 
-	routes.Match(methods, "/wms/:serviceName", serviceHandler)
+	consumer.Match(methods, "/wms/:serviceName", serviceHandler)
 	routes.Match(methods, "/wmts/:serviceName", serviceHandler)
 
 	ogcTiles := routes.Group("/ogc/tiles")
