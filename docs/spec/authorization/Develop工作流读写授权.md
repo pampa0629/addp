@@ -100,6 +100,6 @@ Owner 输入准备仅消费原始持久 `config_json`、Intent 与已封存 Scop
 
 **终态后恢复。** 同 Tenant 的 `addp-develop` 以 `system.execution_authorization.execute` 调用 `POST /api/v1/system/execution-authorizations/{id}/develop-geopackage-publications/{operation_id}/recovery-accesses`（无正文或 query）。System 比对原 prepare 登记、批准、operation、成果摘要与同版目标引擎，在事务内复核当前服务资格；即使 EA、源 Grant 或业务租约已过期，也可返回至多 15 秒且不超过服务凭据期限的恢复窗口。不存在原登记、绑定矛盾或引擎换版即拒绝。
 
-监督器按 execution ID 游标每轮至多 100 条原终态记录、30 秒，轮尽重置，跳过已确认清理项。每次重取恢复窗口，未知派发只 Resolve，明确结果按原证据清理；归属或回执未知保留 pending。禁止重发 Prepare／Publish、持久化连接或改写公共终态。窗口内发起的清理可补记实际结果；未停 RPC 维持 unknown／cleanup_pending，迟到事实只追加到原 operation，不补造有效 lease 下的成功、扫描或 Grant。
+监督器按 execution ID 游标每轮至多 100 条原终态记录、30 秒，轮尽重置，跳过已确认清理项。每次重取恢复窗口。原准备回执已确认且终态记录证明从未登记派发时，只记未发布并清理原临时文件，不请求放行。已登记而结果未知的派发只 Resolve，明确结果按原证据清理；归属或回执未知保留 pending。禁止重发 Prepare／Publish、持久化连接或改写公共终态。窗口内发起的清理可补记实际结果；未停 RPC 维持 unknown／cleanup_pending，迟到事实只追加到原 operation，不补造有效 lease 下的成功、扫描或 Grant。
 
 **成果授权。** 有效租约内取得的真实读取及新建提交回执由 Develop 保存，Meta 限定识别该成果，System 按[任务产出数据与初始使用权](上传与任务产出初始授权.md#558-任务产出数据与初始使用权)向原发起人办理唯一精确 read。任务成功、授权待处理及拒绝分别表达；签发故障只续办原命令。扫描通知与初始 Grant 须独立验收，具备接线前保存入口保持关闭；其他算子、引擎和目录持续写入不在本场景。
