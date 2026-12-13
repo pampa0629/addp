@@ -1,0 +1,285 @@
+"""Offline, single-host ADDP Go deployment. Run from the unpacked directory."""
+import argparse
+import fcntl
+import hashlib
+import importlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+INFRA = ("postgres", "redis", "manager-search-redis", "minio", "meilisearch", "falkordb")
+INDEPENDENT = ("security-backend", "security-worker", "meta-worker", "quality-worker",
+               "transfer-bounded-worker", "transfer-continuous-worker")
+LABEL = "com.addp.monolith.site"
+STATE = Path("state")
+STACK = STATE / "stack.json"
+COMPOSE = ["docker", "compose", "--env-file", "/dev/null", "-f", str(STACK.absolute())]
+INPUTS = (
+    ".env.example", "docker-compose.infra.yml", "docker-compose.yml",
+    "monolith/deployment.py", "scripts/utils/disposable-compose.py",
+    "scripts/prod/setup-env.sh", "scripts/prod/publish-module-declarations.py",
+    "scripts/prod/prepare-module-databases.sh", "scripts/infra/platform-database.sh",
+    "scripts/infra/init-postgresql.sql", "scripts/infra/infra-postgresql.conf",
+    "scripts/infra/manager-search-redis.yml", "scripts/infra/manager-search-redis.sh",
+    "scripts/infra/redis-authentication.sh", "scripts/infra/init-minio.sh",
+    "scripts/infra/platform-objectstore.sh", "scripts/infra/falkordb.yml",
+    "scripts/infra/meilisearch-owner-keys.py", "scripts/infra/metrics.yml",
+    "scripts/infra/runtime-logs.yml", "scripts/infra/traces.yml",
+    "docs/guide/addp IAM三员初始化操作指南.md",
+)
+
+
+def require(condition, message):
+    if not condition:
+        raise SystemExit(message)
+
+
+def run(*args, **options):
+    subprocess.run(args, check=True, **options)
+
+
+def output(*args, **options):
+    return subprocess.check_output(args, text=True, **options).strip()
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def templates(envfile, env, paths=("docker-compose.infra.yml", "docker-compose.yml", "compose.json")):
+    merged = {}
+    for path in paths:
+        doc = output("docker", "compose", "--env-file", envfile, "-f", path, "config", "--format", "json", env=env)
+        merged.update(json.loads(doc)["services"])
+    return merged
+
+
+def members(service):
+    names = service["networks"]["site"]["aliases"]
+    require("system-backend" in names and "gateway" in names and len(names) == len(set(names))
+            and not set(names).intersection(INDEPENDENT), "Invalid monolith module list")
+    return names
+
+
+def package(env):
+    arch = output("docker", "version", "--format", "{{.Server.Arch}}")
+    dist = Path("dist")
+    archive = dist / f"addp-monolith-site-linux-{arch}.tar"
+    with tempfile.TemporaryDirectory(dir=dist) as tmp:
+        root = Path(tmp)
+        for item in INPUTS:
+            (root / item).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(item, root / item)
+            (root / item).chmod(0o644)
+        shutil.copyfile(dist / f"release-linux-{arch}/addp-iam-bootstrap", root / "addp-iam-bootstrap")
+        (root / "addp-iam-bootstrap").chmod(0o755)
+        with tarfile.open(dist / f"addp-monolith-linux-{arch}.tgz") as bundle:
+            (root / "compose.json").write_bytes(bundle.extractfile("compose.json").read())
+        build = {key: os.environ[key] for key in ("REGISTRY", "IMAGE_TAG", "POSTGRES_IMAGE") if key in os.environ}
+        services = templates(".env.example", {**env, **build}, ("docker-compose.infra.yml", "docker-compose.yml"))
+        services.update(json.loads((root / "compose.json").read_text())["services"])
+        images = {}
+        for name in (*INFRA, *INDEPENDENT, *members(services["monolith"]), "monolith"):
+            ref = services[name]["image"]
+            image, platform = output("docker", "image", "inspect", "--format",
+                                     "{{.Id}} {{.Os}}/{{.Architecture}}", ref.split("@")[-1]).split()
+            require(platform == "linux/" + arch, f"Unexpected platform for {name}")
+            images[name] = image
+        (root / "images.json").write_text(json.dumps(images, indent=2))
+        paths = sorted(p for p in root.rglob("*") if p.is_file())
+        run("docker", "image", "save", "-o", root / "images.tar", *sorted(set(images.values())))
+        paths.append(root / "images.tar")
+        sums = root / "SHA256SUMS"
+        sums.write_text("".join(f"{digest(p)}  {p.relative_to(root)}\n" for p in paths))
+        with tarfile.open(root / "site.tar", "w") as tar:
+            for path in [*paths, sums]:
+                tar.add(path, arcname=str(path.relative_to(root)))
+        (root / "site.tar").replace(archive)
+    print(archive)
+
+
+def render(services, images, project, port):
+    isolate = importlib.import_module("scripts.utils.disposable-compose").isolate_compose
+    aliases = members(services["monolith"])
+    stack = isolate({"services": services}, [*INFRA, *INDEPENDENT, *aliases, "monolith"], project, images, label=LABEL)
+    stack["networks"]["isolated"]["name"] = project + "-site"
+    app = stack["services"]
+    app["postgres"]["command"] += ["-c", "cluster_name=" + project]
+    for name in ("postgres", "redis", "manager-search-redis"):
+        for index, mount in enumerate(services[name]["volumes"]):
+            if mount["type"] != "bind":
+                continue
+            path = Path(mount["source"])
+            require(mount["read_only"] and path.resolve().is_relative_to(Path("scripts/infra").resolve())
+                    and path.is_file(), "Unexpected configuration mount")
+            del stack["volumes"][app[name]["volumes"][index]["source"]]
+            app[name]["volumes"][index] = mount
+    app["monolith"]["networks"]["isolated"]["aliases"] = aliases
+    for name, target, published in (("monolith", 8000, port), ("gateway", 8000, port), ("meilisearch", 7700, 0)):
+        app[name]["networks"]["ingress"] = {}
+        app[name]["ports"] = [{"target": target, "host_ip": "127.0.0.1", "published": str(published)}]
+    # System is internal in both modes.
+    app["system-backend"].pop("ports")
+    app["system-backend"]["networks"].pop("ingress")
+    if app["postgres"]["environment"]["POSTGRES_DB"] != "addp_test":
+        app["postgres"].pop("ports")
+        app["postgres"]["networks"].pop("ingress")
+    for service in app.values():
+        service["pull_policy"] = "never"
+    return stack
+
+
+def prepare_database(env, services):
+    # Obtain the schema names from the same registry as the release installers.
+    schemas = output("bash", "-ec", """
+source scripts/infra/platform-database.sh
+schema_name() { if [[ $1 == system ]]; then echo "$4"; else echo "$1"; fi; }
+addp_prepare_module_database system schema_name
+addp_prepare_selected_databases schema_name "$1"
+""", "_", "\n".join(services)).splitlines()
+    password = secrets.token_hex(32)
+    sql = Path("scripts/infra/init-postgresql.sql").read_text() + f"""
+BEGIN;
+CREATE ROLE platform_deploy LOGIN PASSWORD '{password}';
+CREATE ROLE platform_runtime LOGIN PASSWORD '{env["ADDP_DATABASE_RUNTIME_PASSWORD"]}';
+GRANT CREATE ON DATABASE :"db" TO platform_deploy;
+"""
+    for name in schemas:
+        require(re.fullmatch("[a-z]+", name), "Invalid module schema")
+        sql += f"""
+CREATE SCHEMA IF NOT EXISTS "{name}" AUTHORIZATION platform_deploy;
+ALTER SCHEMA "{name}" OWNER TO platform_deploy;
+GRANT USAGE ON SCHEMA "{name}" TO platform_runtime;
+ALTER DEFAULT PRIVILEGES FOR ROLE platform_deploy IN SCHEMA "{name}"
+    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO platform_runtime;
+ALTER DEFAULT PRIVILEGES FOR ROLE platform_deploy IN SCHEMA "{name}"
+    GRANT USAGE, SELECT ON SEQUENCES TO platform_runtime;
+"""
+    (STATE / "deploy.env").write_text("ADDP_DATABASE_DEPLOY_USER=platform_deploy\nADDP_DATABASE_DEPLOY_PASSWORD=" + password + "\n")
+    run(*COMPOSE, "exec", "-T", "postgres", "sh", "-ec",
+        'exec psql -Xq -v ON_ERROR_STOP=1 -v db="$POSTGRES_DB" -U "$POSTGRES_USER" -d "$POSTGRES_DB"',
+        input=(sql + "COMMIT;\n").encode())
+    for phase in ("system", "selected"):
+        run("bash", "scripts/prod/prepare-module-databases.sh", phase, *COMPOSE[2:],
+            env={**env, "ADDP_DATABASE_DEPLOY_USER": "platform_deploy", "ADDP_DATABASE_DEPLOY_PASSWORD": password})
+
+
+def up(*services):
+    run(*COMPOSE, "up", "-d", "--no-recreate", "--wait", "--wait-timeout", "120", *services)
+
+
+def install(args, env, daemon):
+    require(re.fullmatch("[a-z][a-z0-9-]{1,62}", args.project) and 1024 <= args.port <= 65535, "Invalid project or port")
+    require(not STATE.exists(), "Existing site state. Use monolith or microservices to start it.")
+    require(not output("docker", "ps", "-aq") and not output("docker", "volume", "ls", "-q"),
+            "Installation requires a dedicated empty Docker engine")
+    for line in Path("SHA256SUMS").read_text().splitlines():
+        checksum, filename = line.split("  ", 1)
+        require(digest(Path(filename)) == checksum, f"Checksum mismatch: {filename}")
+    images = json.loads(Path("images.json").read_text())
+    run("docker", "image", "load", "-i", "images.tar", stdout=subprocess.DEVNULL)
+    run("docker", "image", "inspect", *sorted(set(images.values())), stdout=subprocess.DEVNULL)
+    STATE.mkdir(mode=0o700)
+    shutil.copyfile(".env.example", STATE / ".env.example")
+    run("bash", Path("scripts/prod/setup-env.sh").absolute(), cwd=STATE, env=env)
+    origin = f"http://127.0.0.1:{args.port}"
+    env.update(POSTGRES_DB=args.database, ADDP_DATABASE_RUNTIME_USER="platform_runtime",
+               ADDP_DATABASE_RUNTIME_PASSWORD=secrets.token_hex(32), MINIO_ROOT_USER="addp" + secrets.token_hex(8),
+               ADDP_PUBLIC_ORIGIN=origin, ALLOWED_ORIGINS=origin, ADDP_MONOLITH_NETWORK=args.project + "-site",
+               ADDP_OBSERVABILITY_LOGS_ENABLED="false", ADDP_OBSERVABILITY_METRICS_ENABLED="false")
+    services = templates(STATE / ".env", env)
+    stack = render(services, images, args.project, args.port)
+    STACK.write_text(json.dumps(stack))
+    up(*INFRA)
+    run("bash", "scripts/infra/init-minio.sh", "--compose-file", STACK.absolute(),
+        env={**env, **services["minio"]["environment"], "ADDP_INFRA_RESOLVED": "1"}, stdout=subprocess.DEVNULL)
+    endpoint = output(*COMPOSE, "port", "meilisearch", "7700")
+    require(endpoint.startswith("127.0.0.1:"), "Unexpected search endpoint")
+    run(sys.executable, "scripts/infra/meilisearch-owner-keys.py", "--output", STATE / "search.env",
+        env={**env, "MEILISEARCH_URL_LOCAL": "http://" + endpoint,
+             "MEILISEARCH_MASTER_KEY": services["meilisearch"]["environment"]["MEILI_MASTER_KEY"]})
+    for line in (STATE / "search.env").read_text().splitlines():
+        key, value = line.removeprefix("export ").split("=", 1)
+        env[key] = value
+    stack = render(templates(STATE / ".env", env), images, args.project, args.port)
+    STACK.write_text(json.dumps(stack))
+    prepare_database(env, stack["services"])
+    try:
+        run(sys.executable, "scripts/prod/publish-module-declarations.py", "--bootstrap-compose",
+            "--credential-dir", STATE / "publishers", "--compose-file", STACK.absolute(), env=env)
+    finally:
+        run(*COMPOSE, "stop", "-t", "45", "system-backend")
+    (STATE / "engine").write_text(daemon)
+
+
+def switch(stack, mode):
+    services = stack["services"]
+    aliases = services["monolith"]["networks"]["isolated"]["aliases"]
+    # Never stop shared dependencies when changing the API processes.
+    if mode == "stop":
+        run(*COMPOSE, "stop", "-t", "45", *INDEPENDENT)
+    if mode == "microservices":
+        run(*COMPOSE, "stop", "-t", "45", "monolith")
+        up(*INFRA)
+        up("system-backend")
+        up(*[name for name in aliases if name != "system-backend"])
+    else:
+        run(*COMPOSE, "stop", "-t", "45", *[name for name in aliases if name != "system-backend"])
+        run(*COMPOSE, "stop", "-t", "45", "system-backend")
+        if mode == "stop":
+            run(*COMPOSE, "stop", "-t", "45", "monolith")
+            run(*COMPOSE, "stop", "-t", "45", *INFRA)
+            return
+        up(*INFRA)
+        up("monolith")
+    up(*INDEPENDENT)
+    print(mode, services["monolith"]["environment"]["PUBLIC_API_URL"])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    setup = commands.add_parser("install")
+    setup.add_argument("--project", default="addp-mono-" + secrets.token_hex(8))
+    setup.add_argument("--port", type=int, required=True)
+    setup.add_argument("--database", choices=("addp", "addp_test"), default="addp")
+    for name in ("package", "monolith", "microservices", "stop", "status"):
+        commands.add_parser(name)
+    args = parser.parse_args()
+    os.umask(0o077)
+    require(os.environ.get("DOCKER_HOST", "").startswith("unix://") and not os.getenv("DOCKER_CONTEXT"),
+            "Set DOCKER_HOST to the dedicated local Unix socket and unset DOCKER_CONTEXT")
+    env = {key: os.environ[key] for key in ("PATH", "HOME", "TMPDIR", "DOCKER_HOST", "DOCKER_CONFIG") if key in os.environ}
+    env["COMPOSE_DISABLE_ENV_FILE"] = "1"
+    if args.command == "package":
+        package(env)
+        return
+    os.environ.clear()
+    os.environ.update(env)
+    sys.path.insert(0, str(Path.cwd()))
+    with Path("images.json").open() as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        daemon = output("docker", "info", "--format", "{{.ID}}")
+        if args.command == "install":
+            install(args, env, daemon)
+        require((STATE / "engine").is_file() and (STATE / "engine").read_text() == daemon, "Wrong or uninitialized engine")
+        stack = json.loads(STACK.read_text())
+        owner = output("docker", "network", "inspect", stack["name"] + "-site",
+                       "--format", '{{index .Labels "' + LABEL + '"}}')
+        require(owner == stack["name"], "Wrong site network")
+        if args.command == "status":
+            run(*COMPOSE, "ps", "-a")
+        else:
+            switch(stack, args.command)
+
+
+if __name__ == "__main__":
+    main()

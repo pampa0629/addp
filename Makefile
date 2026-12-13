@@ -88,6 +88,10 @@ dev-stop: ## 停止所有开发模式服务
 build: ## 编译全部正式 Go 服务与 Worker；附加参数使用 BUILD_ARGS="..."
 	@bash scripts/build/compile.sh $(BUILD_ARGS)
 
+.PHONY: package-monolith-site
+package-monolith-site: package-monolith ## 组合独占站点首次安装与同版本回切所需的离线镜像及工具
+	@python3 monolith/deployment.py package
+
 .PHONY: package-monolith
 package-monolith: ## 将已编译的本机架构 Linux 单体打包为独立的离线运行包
 	@set -eu; \

@@ -26,6 +26,50 @@ assert SPEC.loader is not None
 SPEC.loader.exec_module(MODULE)
 
 
+class MonolithSiteTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        root = SCRIPT.parents[2]
+        spec = importlib.util.spec_from_file_location("deployment", root / "monolith/deployment.py")
+        cls.site = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.site)
+
+    def test_offline_inputs_are_present_and_do_not_include_live_state(self):
+        for name in self.site.INPUTS:
+            self.assertTrue((SCRIPT.parents[2] / name).is_file(), name)
+            self.assertFalse(set(Path(name).parts) & {".env", ".dev-state", "state"})
+
+    def test_switch_excludes_independent_services_and_stops_system_last(self):
+        from unittest.mock import patch
+        site = self.site
+        names = ["gateway", "system-backend", "manager-backend"]
+        stack = {"services": {"monolith": {"networks": {"isolated": {"aliases": names}},
+                                             "environment": {"PUBLIC_API_URL": "http://localhost"}}}}
+        for mode, expected in [
+            ("monolith", [("stop", "gateway", "manager-backend"), ("stop", "system-backend"),
+                          ("up", *site.INFRA), ("up", "monolith"), ("up", *site.INDEPENDENT)]),
+            ("microservices", [("stop", "monolith"), ("up", *site.INFRA), ("up", "system-backend"),
+                               ("up", "gateway", "manager-backend"), ("up", *site.INDEPENDENT)]),
+        ]:
+            calls = []
+            with patch.object(site, "run", lambda *args: calls.append(("stop", *args[len(site.COMPOSE)+3:]))), \
+                    patch.object(site, "up", lambda *args: calls.append(("up", *args))):
+                site.switch(stack, mode)
+            self.assertEqual(calls, expected)
+
+    def test_refuse_worker_alias_and_partial_stop(self):
+        from unittest.mock import patch
+        site = self.site
+        names = ["gateway", "system-backend", "meta-worker"]
+        with self.assertRaises(SystemExit):
+            site.members({"networks": {"site": {"aliases": names}}})
+        stack = {"services": {"monolith": {"networks": {"isolated": {"aliases": names[:2]}}}}}
+        with patch.object(site, "run", side_effect=subprocess.CalledProcessError(1, "stop")), \
+                patch.object(site, "up") as start, self.assertRaises(subprocess.CalledProcessError):
+            site.switch(stack, "microservices")
+        start.assert_not_called()
+
+
 class GateSummaryTest(unittest.TestCase):
     def test_log_keeps_job_status_and_gate_outcome_distinct(self):
         action = SCRIPT.parents[2] / ".github/actions/ci-gate-summary/action.yml"
@@ -334,9 +378,12 @@ class BuildRegistrationTest(unittest.TestCase):
         errors = MODULE.validate_registration(self.repository)
         self.assertIn("monolith: missing isolated offline packaging target", errors)
         self.assertIn("monolith: missing dedicated runtime image", errors)
+        self.assertIn("monolith: missing explicit site installer package", errors)
+        self._write("monolith/deployment.py", "")
         self._write("monolith/Dockerfile.prebuilt", 'ENTRYPOINT ["/app/monolith"]\n')
         with (self.repository / "Makefile").open("a") as makefile:
-            makefile.write("\npackage-monolith:\n\tdocker build -f monolith/Dockerfile.prebuilt .\n"
+            makefile.write("\npackage-monolith-site: package-monolith\n\tpython3 monolith/deployment.py package\n"
+                           "\npackage-monolith:\n\tdocker build -f monolith/Dockerfile.prebuilt .\n"
                            "\tdocker compose config --no-interpolate\n\tdocker image save image\n")
         self.assertEqual([], MODULE.validate_registration(self.repository))
         script.write_text(script.read_text().replace("SERVICES=(\n", 'SERVICES=(\n    "monolith:monolith"\n'))

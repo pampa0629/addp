@@ -745,6 +745,11 @@ def validate_registration(repository: Path) -> list[str]:
             errors.append("monolith: missing isolated offline packaging target")
         if not dockerfile.is_file() or 'ENTRYPOINT ["/app/monolith"]' not in dockerfile.read_text():
             errors.append("monolith: missing dedicated runtime image")
+        site = make_recipe(makefile, "package-monolith-site") or ""
+        if ("python3 monolith/deployment.py package" not in site
+                or not re.search(r"(?m)^package-monolith-site:\s+package-monolith\b", makefile)
+                or not (repository / "monolith/deployment.py").is_file()):
+            errors.append("monolith: missing explicit site installer package")
         if "monolith" in compiled or "monolith" in images:
             errors.append("monolith: prototype must stay out of the default release")
 
