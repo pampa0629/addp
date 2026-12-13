@@ -75,7 +75,7 @@
 
 ### Iceberg 字段演进与 Security 保护审查
 
-**2026-12-12，主线 `9e4b00515`，本地 T1。** 字段身份变化后的保护连续性尚未通过验收。DuckDB 和 Spark 按字段 ID 读取数据的既有实测，不能替代对字段保护和临时原值授权的核验。
+**2026-12-12，主线 `9e4b00515`，本地 T1。** 当时字段身份变化后的保护连续性尚未通过验收。DuckDB 和 Spark 按字段 ID 读取数据的既有实测，不能替代对字段保护和临时原值授权的核验。
 
 [Iceberg 插件](../../common/engine/plugins/icebergrest/facts.go)在 `native.schema` 中保留原生字段 ID。[Meta 提供给 Security 的事实](../../meta/backend/internal/service/metadata_query_items.go)使用标准字段。[公共校验](../../common/dataprotection/table_schema.go)按路径、标准类型、元素类型和可空性计算整表快照与组件指纹，排除顺序和原生 ID。[Manager](../../manager/backend/internal/api/explorer_handler.go)先核 Meta 字段，再由[预览入口](../../manager/backend/internal/preview/preview_provider_database.go)核当前页字段，交付前应用[输出保护](../../manager/backend/internal/api/preview_protection.go)。
 
@@ -89,7 +89,7 @@
 
 **证据范围。** 临时 Go 测试通过 `-overlay` 挂入 `make test-module MODULE=manager GO_ONLY=1`，共 6 组结构、每组 2 个主体。测试使用实际插件、表结构序列化、Manager 投影校验、预览和输出保护代码。REST Catalog、页面数据、源读取许可和已安装投影为隔离夹具。未连接现场数据，未走完整授权审批、Polaris 实库或 Hosted 浏览器。Develop 的 Iceberg 查询走[联邦执行准备](../../develop/backend/internal/service/federated_query_service.go)，[本地保护门禁](../../develop/backend/internal/protection/gate.go)对命中已纳管来源的查询直接拒绝，不能把 Manager 结果外推到 Develop。
 
-**待确认。** 建议在保护判定中核对 Iceberg 表 UUID、原生字段 ID 与路径的对应关系。无法证明一致时拒绝交付并要求复核，禁止将原值授权自动沿用到新字段。该建议涉及 Meta、Security 与消费端的共享契约。本轮未修改保护判定、既有投影或授权。
+**后续复验。** 原调查未修改保护判定、投影或授权。后续已将表 UUID 和原生字段 ID 纳入保护判定，详见[字段身份与保护复核](#iceberg-字段身份与保护复核)。
 
 ### AWS S3 准入核查
 
@@ -100,6 +100,20 @@
 **S3 Engine 连接边界。** ADDP 按指定桶执行 `HeadBucket`，S3 目录根也按该桶发现。AWS 最小权限联验须同时填写 `bucket` 和该桶的实际 `region`，连接测试使用目标桶的 `s3:ListBucket` 权限。省略 `region` 时，锁定版 SDK 可能先向同一桶发送 `GetBucketLocation`。System 通过现有引擎登记表单接收区域和 STS 会话令牌，令牌随凭据加密保存并在管理响应中脱敏。受控 HTTP 测试显式配置了 `region`，验证探测使用 `HeadBucket`，区域与会话令牌随探测、桶内列举和对象读取发送，目标桶返回 403 或 404 时探测失败。System 测试验证了凭据轮换与登记表单。真实 AWS 的登记、签发和读取仍待实测。[AWS S3 操作权限](https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-with-s3-policy-actions.html)
 
 **业务取证。** 准入后，先由 Meta 扫描登记表，记录同一 DataItem ID、指纹和 Iceberg 表 UUID。System 对该项为普通用户签发精确 `read` Grant。该用户经 Console 和 Gateway 在 Manager 取得首屏及下一页游标。管理员撤销同一 Grant 后，普通用户在原会话中沿用原游标请求下一页，确认 HTTP 403 且无数据。保留扫描、Grant、预览、撤销及清理回执。
+
+### Iceberg 字段身份与保护复核
+
+2026-12-13 在本地隔离环境验证顶层字段。表级 DataItem 和 Grant 仍按既有流程管理。字段保护另核表 UUID、原生字段 ID、路径、标准类型和可空性。存量纳管表缺字段身份时需要深扫、重新发现并复核，不按同名继承旧例外。
+
+| 层次 | 实测结果 |
+| --- | --- |
+| Meta 和 Manager Go 测试 | Meta 对仅有基础扫描、缺少字段身份或表 UUID 不一致的记录拒绝提供字段保护事实。Manager 同时测试普通用户和持有效临时原值授权的用户。原结构和仅调整列序时，前者看到掩码，后者可见原值。改名、删除、同名换 ID、交换两列名称、同名换表、身份缺失六种情况都拒绝返回预览页。已分别覆盖 Meta 已更新与 Meta 仍旧、实际页已变化。 |
+| Security 发现与复核 | SQLite 与 PostgreSQL 的 `iceberg_field_identity_requires_review` 均通过。首次测试复现了未复核的临时保护被重发现替换。修复后，无关列新增可以继续发现。受保护字段身份改变时，发现执行返回 `iceberg_previous_finding_review_required`，保留原待审 Finding 和投影。多字段只复核一项仍不能替换其余未审规则。已正式评估的字段重发现后仍按旧指纹拒绝。复核新字段后原值例外为 `superseded`，原获批主体只见掩码。 |
+| DuckDB 1.4.5 真实文件 | PyIceberg 生成同一快照的四版元数据。仅指定快照 ID 会继续返回旧列。使用租约固定的元数据文件并核实其当前快照和表 UUID 后，实读依次为 `station#3 / note#4`、`name#3 / note#4`、`name#4 / note#3`、`name#4 / note#5`。四次结构摘要不同，最后一版新列在原数据行上为 null。 |
+| Polaris、MinIO 和计算引擎 | 隔离实库 `TestPolarisMetaScan` 核实深扫落库的 `station#1` 及表 UUID。只读凭据读取本表成功，读相邻表、写本表均为 403。System 委托通过。DuckDB 以旧文件读取 `station#1`，以改名后文件读取 `name#1`，同一快照均分页得到 A、B。给当前文件配旧快照时拒绝返回页。追加、位置删除和等值删除后读到 A。首次下载 httpfs 时遇到 EOF，保留失败，后续使用本机 DuckDB 1.4.5 扩展缓存运行 `make test-common-iceberg-rest` 通过。Spark 只用 System 委托读取当前、历史和空表版本通过。独占容器、卷和网络已清理。 |
+| Manager 浏览器 | 模拟 `403/security_protection_required`，中英文提示均指向管理员复核。首次测试 Web 服务启动超时，保持原 30 秒上限和断言复验，`preview-failure.spec.js` 46 项通过，构建通过。 |
+
+管理员应先复核原临时保护，再重新发现、复核当前字段。如需查看原值，须为新修订重新申请。以上未对现场 Grant 或保护登记做任何修改，未运行完整部署 Hosted。
 
 ### Meta 命名空间快捷扫描复验
 

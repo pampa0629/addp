@@ -309,8 +309,10 @@ Security 按下表定位受影响 Enrollment 并调用唯一投影编译器。�
 
 结构化表的快照与组件指纹统一由 `common/dataprotection` 以规范 JSON 的 SHA-256 生成，形式为 `sha256:<lowercase-hex>`。
 
-- `source_snapshot_hash` 使用 `addp.table_schema_snapshot/v1`，含按路径排序的全部字段。字段只含 `path`、标准 `type`、`element_type`、`nullable`，排除注释、原生类型、样本、统计和显示顺序。
+- `source_snapshot_hash` 使用 `addp.table_schema_snapshot/v1`，含按路径排序的全部字段。通用字段包含 `path`、标准 `type`、`element_type`、`nullable`，排除注释、原生类型、样本、统计和显示顺序。
 - `component.schema_fingerprint` 使用 `addp.table_component_schema/v1`，包含记录根至目标 scalar 的每级字段结构。普通字段缺 FieldInfo.path 用单段 FieldInfo.name，动态字段用 Meta 完整路径。
+- Iceberg 表在两项摘要中都纳入字段的 `iceberg.table_uuid` 和 `iceberg.field_id`。名称、结构及身份必须同时匹配。列重排或仅追加数据不改变摘要。其他格式的摘要输入不变。
+- Meta 深扫从 Catalog 当前 schema 提取身份。Manager 对纳管表先核 Meta 事实，交付每页前再核 DuckDB 按该页固定元数据文件解析的字段。缺少身份、同名换列、换表或字段与投影不符时拒绝交付。存量缺证项须重新深扫、发现和复核，禁止按同名继承原值例外。字段已有临时保护且尚未复核时，身份变化不得通过重发现自动替换原规则。发现执行记录 `iceberg_previous_finding_review_required`，保留原投影和待审 Finding。管理员先复核原 Finding，再重新发现并复核新字段。新正式修订不继承原修订的临时原值授权。
 - 路径重复／缺失、容器或目标类型不匹配均为结构冲突。读取前核当前 Meta 结构，序列化前按同一路径执行，不按名猜测或退回明文。
 
 值对象、checksum、遍历与算法见[共享包](#十三共享包边界)。

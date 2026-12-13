@@ -32,6 +32,12 @@ type FixedInfo struct {
 	Size int    `json:"size"`
 }
 
+// IcebergFieldIdentity binds a column ID to the table that allocated it.
+type IcebergFieldIdentity struct {
+	TableUUID string `json:"table_uuid"`
+	FieldID   int    `json:"field_id"`
+}
+
 // FieldInfo describes a common field or property semantic model.
 type FieldInfo struct {
 	Name                 string      `json:"name,omitempty"`
@@ -53,9 +59,10 @@ type FieldInfo struct {
 	Generated            bool        `json:"generated,omitempty"`
 	GenerationExpression string      `json:"generation_expression,omitempty"`
 
-	Temporal *TemporalInfo `json:"temporal,omitempty"`
-	Enum     *EnumInfo     `json:"enum,omitempty"`
-	Fixed    *FixedInfo    `json:"fixed,omitempty"`
+	Iceberg  *IcebergFieldIdentity `json:"iceberg,omitempty"`
+	Temporal *TemporalInfo         `json:"temporal,omitempty"`
+	Enum     *EnumInfo             `json:"enum,omitempty"`
+	Fixed    *FixedInfo            `json:"fixed,omitempty"`
 }
 
 // Clone returns a deep copy of TableInfo.
@@ -99,6 +106,10 @@ func CloneFieldInfos(fields []FieldInfo) []FieldInfo {
 	for i := range result {
 		result[i].Path = append([]string(nil), fields[i].Path...)
 		result[i].Fields = CloneFieldInfos(fields[i].Fields)
+		if fields[i].Iceberg != nil {
+			identity := *fields[i].Iceberg
+			result[i].Iceberg = &identity
+		}
 		if fields[i].Fixed != nil {
 			fixed := *fields[i].Fixed
 			result[i].Fixed = &fixed
