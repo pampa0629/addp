@@ -659,6 +659,36 @@ class SelectModuleGateTest(unittest.TestCase):
                     self.assertEqual(not packages_only, MODULE.select_module(self.repository, "sample", env | args)[0])
                 self.assertEqual(not packages_only, MODULE.select_module(self.repository, "other", env, frontend=True)[0])
 
+    def test_selector_preflight_owns_registration_only_for_unchanged_frontend_inputs(self):
+        source = SCRIPT.read_text()
+        self.base = self.commit(MODULE.MODULE_SELECTOR, source)["ADDP_CI_HEAD"]
+        changed = MODULE.load_changed_gate(self.repository)
+        output = self.repository / ".git" / "selection"
+
+        def check(event, platform, frontend):
+            env = event | {"GITHUB_OUTPUT": str(output)}
+            output.write_text("")
+            changed.select_platform_scope(self.repository, env)
+            MODULE.select_owner_go_runners(self.repository, env)
+            self.assertIn("platform_checks=" + platform, output.read_text().splitlines())
+            self.assertIn("frontend_scope=" + frontend, output.read_text().splitlines())
+
+        self.commit("docs/spec/testing/CI与交付规范.md")
+        tests = self.commit("scripts/ci/select-module-gate_test.py")
+        check(tests, "selector", "backend-only")
+        maintenance = self.commit(MODULE.MODULE_SELECTOR, source.replace('"common-opengauss",', '"common-new",', 1))
+        check(maintenance, "selector", "backend-only")
+        check(maintenance | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": self.base}, "selector", "backend-only")
+        check(maintenance | {"ADDP_CI_EVENT": "workflow_dispatch"}, "full", "standard")
+        check(maintenance | {"ADDP_CI_EVENT": "schedule"}, "full", "standard")
+        check(self.commit(MODULE.MODULE_SELECTOR, source.replace("if frontend:", "if not frontend:")),
+              "full", "standard")
+        self.commit(MODULE.MODULE_SELECTOR, source)
+        check(self.commit("sample/frontend/src/main.js"), "full", "standard")
+        self.base = self.commit("docs/guide/addp部署和开发步骤.md")["ADDP_CI_HEAD"]
+        check(self.commit("monolith/Dockerfile.prebuilt"), "full", "backend-only")
+        check(self.commit("other/frontend/src/App.vue"), "full", "standard")
+
     def test_reuse_and_workspace_maintenance_preserves_real_frontend_inputs(self):
         registration = (SCRIPT.parents[2] / MODULE.FRONTEND_REGISTRATION).read_text()
         change = (self.repository / MODULE.CHANGE_SELECTOR).read_text()

@@ -878,8 +878,9 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
 
     if change:
         excluded = {"FRONTEND_PRIVATE_STORAGE_INPUTS", "unchanged_platform_consumers",
-                    "select_go_workspace", "select_runtime_jobs"}
-        commands = {"go_workspace": "select_go_workspace", "runtime_jobs": "select_runtime_jobs"}
+                    "select_go_workspace", "select_runtime_jobs", "select_platform_scope", "selector_checks_only"}
+        commands = {"go_workspace": "select_go_workspace", "runtime_jobs": "select_runtime_jobs",
+                    "platform_ci": "select_platform_scope"}
         tree.body = [node for node in tree.body if not (isinstance(node, ast.Import)
                      and ast.unparse(node) == "import runpy")]
     else:
@@ -968,7 +969,8 @@ def frontend_change_selector_unchanged(repository: Path, base: str, head: str) -
             return False
         runtime_names = {"select_python_runtime_jobs", "select_runtime_jobs"}
         main = next((node for node in source_tree.body if isinstance(node, ast.FunctionDef) and node.name == "main"), None)
-        for flag, names in (("runtime_jobs", runtime_names), ("go_workspace", {"select_go_workspace"})):
+        for flag, names in (("runtime_jobs", runtime_names), ("go_workspace", {"select_go_workspace"}),
+                            ("platform_ci", {"select_platform_scope"})):
             references = [node for node in ast.walk(source_tree) if isinstance(node, ast.Name) and node.id in names]
             dispatch = next((node for node in ast.walk(main) if isinstance(node, ast.If)
                              and ast.unparse(node.test) == f"args.{flag}"), None) if main else None
@@ -978,6 +980,10 @@ def frontend_change_selector_unchanged(repository: Path, base: str, head: str) -
                 if isinstance(definition, ast.FunctionDef) and definition.name in names:
                     definition.name = f"select_{flag}"
                     definition.body = []
+        source_tree.body = [node for node in source_tree.body
+                            if not (isinstance(node, ast.FunctionDef) and node.name == "selector_checks_only")]
+        if any(isinstance(ref, ast.Name) and ref.id == "selector_checks_only" for ref in ast.walk(source_tree)):
+            return False
         signatures.append(ast.dump(source_tree, include_attributes=False))
     return signatures[0] == signatures[1]
 
@@ -1123,12 +1129,14 @@ def select_owner_go_runners(repository: Path, environment: dict[str, str]) -> No
     with Path(required_environment(environment, "GITHUB_OUTPUT")).open("a", encoding="utf-8") as output:
         inputs = [path for path in files if not (path.startswith("docs/") and path.endswith(".md"))]
         internal = bool(inputs) and all(
-            path in changed_gate.COMMON_GUIDES
+            path in changed_gate.COMMON_GUIDES or path == "monolith/Dockerfile.prebuilt"
             or (path.endswith(".go") and path.startswith(changed_gate.FRONTEND_PRIVATE_STORAGE_INPUTS))
             or private_backend_go(repository, base, head, path)
             for path in inputs
         )
         skip_registration = internal or changed_gate.documentation_only(files) or changed_gate.book_only(files)
+        if not skip_registration:
+            skip_registration = changed_gate.selector_checks_only(repository, base, head, files)
         print(f"frontend_scope={'backend-only' if skip_registration else 'standard'}", file=output)
         print(f"Frontend registration: {'skipped (no frontend inputs)' if skip_registration else 'selected'}")
         for owner, fixtures in OWNER_GO_FIXTURES.items():
