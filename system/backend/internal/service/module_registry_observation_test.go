@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	commonapi "github.com/addp/common/api"
 	"github.com/addp/system/internal/models"
 	"github.com/addp/system/internal/repository"
 	"gorm.io/driver/sqlite"
@@ -389,5 +390,73 @@ func TestHostNodeIPsAreIndependentCanonicalRuntimeObservations(t *testing.T) {
 		if _, _, err := registry.ListModuleRuntimeInstances(models.ModuleRuntimeInstanceFilter{NodeIP: invalid, Page: 1, PageSize: 10}); !errors.Is(err, ErrInvalidModuleRuntimeInstanceQuery) {
 			t.Fatalf("invalid query %q: %v", invalid, err)
 		}
+	}
+}
+
+func TestHeartbeatRenewsLiveLeaseWithoutReadingInstanceAndRecoversAtomically(t *testing.T) {
+	registry, repo, db := newObservationRegistry(t)
+	publishForTest(t, registry, "manager")
+	if err := registry.Register(&models.ModuleRegistrationRequest{
+		ModuleName: "manager", InstanceID: "backend-a", Role: models.ModuleRuntimeRoleBackend,
+		ModuleURL: "http://manager-a:8081", ProcessStartedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	revision, err := repo.GetRegistryRevision()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reads, writes := 0, 0
+	if err := db.Callback().Query().Before("gorm:query").Register("count_reads", func(tx *gorm.DB) {
+		// GORM also builds the module-name subquery through the query callback.
+		if !tx.DryRun {
+			reads++
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Callback().Update().Before("gorm:update").Register("count_updates", func(*gorm.DB) { writes++ }); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	changed, err := repo.UpdateHeartbeat("manager", "backend-a", time.Minute)
+	if err != nil || changed || reads != 0 || writes != 1 {
+		t.Fatalf("live renewal: changed=%v reads=%d updates=%d err=%v", changed, reads, writes, err)
+	}
+	var instance models.ModuleRuntimeInstance
+	if err := db.First(&instance).Error; err != nil {
+		t.Fatal(err)
+	}
+	if instance.LastHeartbeat.Before(start) || !instance.LeaseExpiresAt.Equal(instance.LastHeartbeat.Add(time.Minute)) {
+		t.Fatalf("incorrect lease: %v -> %v", instance.LastHeartbeat, instance.LeaseExpiresAt)
+	}
+	if _, err := repo.UpdateHeartbeat("meta", "backend-a", time.Minute); !errors.Is(err, commonapi.ErrNotFound) {
+		t.Fatalf("wrong module: %v", err)
+	}
+
+	expired := start.Add(-time.Minute)
+	if err := db.Model(&instance).Update("lease_expires_at", expired).Error; err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := repo.UpdateHeartbeat("manager", "backend-a", time.Minute); err != nil || !changed {
+		t.Fatalf("expired lease: changed=%v err=%v", changed, err)
+	}
+	if got, err := repo.GetRegistryRevision(); err != nil || got != revision+1 {
+		t.Fatalf("revision=%d want %d err=%v", got, revision+1, err)
+	}
+
+	// A failed topology change must leave the previous lease intact.
+	if err := db.Model(&instance).Update("lease_expires_at", expired).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Delete(&models.ModuleRegistryState{}, 1).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.UpdateHeartbeat("manager", "backend-a", time.Minute); err == nil {
+		t.Fatal("renewed expired lease without revision")
+	}
+	if err := db.First(&instance).Error; err != nil || !instance.LeaseExpiresAt.Equal(expired) {
+		t.Fatalf("lease after rollback=%v err=%v", instance.LeaseExpiresAt, err)
 	}
 }
