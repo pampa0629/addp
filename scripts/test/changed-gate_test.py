@@ -147,6 +147,8 @@ class ChangedGateTest(unittest.TestCase):
         self.assertEqual(["go=true", "cdc=false"], outputs("sample/backend/testdata/config.json"))
         self.assertEqual(["go=true", "cdc=false"], outputs("sample/backend/go.mod", remove=True))
         self.assertEqual(["go=true", "cdc=false"], outputs("monolith/go.mod"))
+        self.assertEqual(["go=false", "cdc=false"], outputs("monolith/Dockerfile.prebuilt"))
+        self.assertEqual(["go=true", "cdc=false"], outputs("monolith/cmd/server/testdata/fixture.json"))
         self.assertEqual(["go=true", "cdc=false"], outputs("monolith/cmd/server/main.go"))
 
     def test_schedule_go_push_cannot_cover_jvm_or_first_run(self):
@@ -404,6 +406,23 @@ class ChangedGateTest(unittest.TestCase):
         output.write_text("")
         MODULE.select_platform_scope(self.repository, env | {"ADDP_CI_EVENT": "push"})
         self.assertEqual(f"scope=full\nbase={base}\nplatform_checks=full\n", output.read_text())
+
+    def test_selector_scope_runs_registration_and_requires_its_result(self):
+        workflow = (SCRIPT.parents[2] / ".github/workflows/platform-ci.yml").read_text()
+        job = workflow.split("  platform-consistency:\n", 1)[1].split("  platform-build-scope:\n", 1)[0]
+        steps = job.split("      - name: ")
+        checks = [step for step in steps if "        id: selector-gate\n" in step]
+        self.assertEqual(len(checks), 1)
+        self.assertEqual(checks[0].splitlines()[1:6], [
+            "        id: selector-gate",
+            "        if: steps.changed-whitespace.outputs.platform_checks == 'selector'",
+            "        run: |",
+            "          make test-frontend-ci-registration test-online-registration-unit test-t2-ci-registration",
+            "          python3 scripts/test/module-gate_test.py",
+        ])
+        self.assertNotIn("continue-on-error:", checks[0])
+        self.assertIn("SELECTOR: ${{ steps.selector-gate.outcome }}", job)
+        self.assertIn("selector) result=$SELECTOR ;;", job)
 
     def test_go_package_tests_keep_workspace_but_only_preflight_platform(self):
         def git(*args):

@@ -134,6 +134,16 @@ func TestIntegrationPostgresProductionMetadataSerialization(t *testing.T) {
 	}, func(tx *gorm.DB) error {
 		return repository.NewTaskRepository(tx).RecordTargetPreparation(ctx, lease, locator, plugin.TableTargetPreparation{Disposition: plugin.TableTargetCreated})
 	})
+	writeWhileLocked(func() error {
+		return svc.recordBatchProgress(ctx, uint(item.ID), map[string]interface{}{"version": "v1", "batch_index": 1},
+			map[string]int64{"batch_index": 1, "records_read": 1, "records_written": 1})
+	}, func(tx *gorm.DB) error {
+		return tx.Model(&item).Update("metadata", gorm.Expr("metadata || ?::jsonb", `{"concurrent_fact":true}`)).Error
+	})
+	var events []execution.Event
+	if err := db.Where("execution_id = ?", item.ExecutionID).Find(&events).Error; err != nil || len(events) != 1 || events[0].Kind != "progress" || events[0].Counters["records_written"] != float64(1) {
+		t.Fatalf("missing batch progress event: count=%d error=%v", len(events), err)
+	}
 	sources, err := plugin.NewQueryReadSet(plugin.TabularItemPath(3, "schema", "outdoor", "source"))
 	if err != nil {
 		t.Fatal(err)
@@ -144,6 +154,10 @@ func TestIntegrationPostgresProductionMetadataSerialization(t *testing.T) {
 	var prepared execution.TaskExecution
 	if err := db.First(&prepared, item.ID).Error; err != nil {
 		t.Fatal(err)
+	}
+	if prepared.Metadata["concurrent_fact"] != true || prepared.Metadata["checkpoint_offset"] != float64(1) ||
+		prepared.RecordsWritten == nil || *prepared.RecordsWritten != 1 {
+		t.Fatal("batch progress lost counters, checkpoint or concurrent metadata")
 	}
 	prior, err := models.DecodeTargetProduction(prepared.Metadata[models.TargetProductionMetadataKey])
 	if err != nil || prior.PreparedAt == nil {

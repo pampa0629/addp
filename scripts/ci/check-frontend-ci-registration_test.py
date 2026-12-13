@@ -380,6 +380,31 @@ class FrontendCIRegistrationTest(unittest.TestCase):
         jobs[0]["runner_id"] = 0
         self.assertEqual(all_modules, select())
 
+    def test_agent_browser_reuse_requires_install_complete_suite_and_build(self):
+        (self.repository / ".node-version").write_text("24\n")
+        lock = self.repository / "agent/frontend/package-lock.json"
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        lock.write_text("{}")
+        env = {"ADDP_CI_EVENT": "push"}
+        agent = {"name": "Agent", "module": "agent", "target": "test-agent-frontend", "playwright": True}
+        title = "Agent frontend (test, build)"
+        logs = "\n".join(f"2026-12-13T11:44:56Z {line}" for line in (
+            "node: v24.22.3", "##[group]Run npm ci", "##[group]Run npx playwright install --with-deps chromium",
+            "##[group]Run make test-agent-frontend", "Running 45 tests using 1 worker", "  45 passed (2.0m)", "> vite build"))
+
+        def reuse(text):
+            def jobs(repo, environment, workflow, gates):
+                self.assertEqual(set(gates), {title})
+                self.assertEqual(gates[title][2], {"Install Chromium for Agent Playwright tests",
+                                                  "Prepare Agent frontend environment", "Run Agent frontend gate"})
+                yield {"name": title}, {"gate_outcome": "success"}, text, "pr-source"
+            return MODULE.reused_frontends(self.repository, env, [agent], {"same_tree_pr_jobs": jobs})
+
+        self.assertEqual(reuse(logs), {"agent": "pr-source"})
+        for marker in ("45 passed", "Running 45", "install --with-deps chromium", "vite build", "npm ci"):
+            with self.subTest(marker=marker):
+                self.assertEqual(reuse(logs.replace(marker, "44 passed")), {})
+
     def test_matrix_selection_preserves_shared_inputs_and_blocks_invalid_history(self) -> None:
         def git(*args):
             return subprocess.check_output(
