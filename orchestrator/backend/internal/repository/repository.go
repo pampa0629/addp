@@ -24,9 +24,9 @@ func (r *OrchestrationRepository) Create(orch *models.Orchestration) error {
 }
 
 // GetByIDInternal loads by globally unique ID for the owner scheduler only.
-func (r *OrchestrationRepository) GetByIDInternal(id uint) (*models.Orchestration, error) {
+func (r *OrchestrationRepository) GetByIDInternal(ctx context.Context, id uint) (*models.Orchestration, error) {
 	var orch models.Orchestration
-	if err := r.db.First(&orch, id).Error; err != nil {
+	if err := r.db.WithContext(ctx).First(&orch, id).Error; err != nil {
 		return nil, err
 	}
 	return &orch, nil

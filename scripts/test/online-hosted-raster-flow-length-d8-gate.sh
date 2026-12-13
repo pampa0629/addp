@@ -9,11 +9,14 @@ ONLINE_SUITE=raster-flow-length-d8-persistence
 RUNTIME_CONTAINER=addp-raster-flow-length-d8-runtime
 RUNTIME_TAG=raster-flow-length-d8
 RUNTIME_IMAGE=localhost:5001/addp-geopython-workflow-engine:$RUNTIME_TAG
-HOSTED_FIXTURE_CONTAINERS=(addp-raster-flow-length-d8-registry "$RUNTIME_CONTAINER")
+HOSTED_FIXTURE_CONTAINERS=(addp-raster-flow-length-d8-registry "$RUNTIME_CONTAINER" "$RUNTIME_CONTAINER-oracle")
 HOSTED_FIXTURE_IMAGES=("$RUNTIME_IMAGE" localhost:5001/python:3.11-slim)
 registry_owned=0
 stop_online_fixture() {
   local status=0 image
+  if docker container inspect "$RUNTIME_CONTAINER-oracle" >/dev/null 2>&1; then
+    run_logged docker rm -fv "$RUNTIME_CONTAINER-oracle" || status=1
+  fi
   run_logged python3 business/scripts/online-raster-flow-length-d8-fixture.py stop || status=1
   if [ "$registry_owned" -eq 1 ]; then
     run_logged docker rm -fv addp-raster-flow-length-d8-registry || status=1
@@ -31,6 +34,7 @@ source "$ROOT_DIR/scripts/utils/hosted-online.sh"
 export ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600
 export ADDP_ONLINE_TEST_RUN_ID="flow-length-d8-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}"
 export MONITOR_URL=http://127.0.0.1:8100 SECURITY_URL=http://127.0.0.1:8194
+export MANAGER_SERVICE_CLIENT_SECRET="$(openssl rand -hex 32)"
 fixture_owned=1
 registry_owned=1
 run_logged docker run -d --name addp-raster-flow-length-d8-registry --label "com.addp.online-runtime=$ONLINE_SUITE" -p 127.0.0.1:5001:5000 registry:2
@@ -45,16 +49,16 @@ run_logged docker push localhost:5001/python:3.11-slim
 infra_owned=1
 hosted_start_platform_infra
 run_logged python3 business/scripts/online-raster-flow-length-d8-fixture.py start
-FLOW_LENGTH_D8_ROOT=$(cat "$ADDP_ONLINE_SECRET_DIR/flow-length-d8-root")
 application_owned=1
 hosted_start_native_modules -security -develop -manager -monitor
-start_online_geopython_runtime "$RUNTIME_TAG" --mount "type=bind,source=$FLOW_LENGTH_D8_ROOT,target=$FLOW_LENGTH_D8_ROOT"
+start_online_geopython_runtime "$RUNTIME_TAG"
 run_logged python3 business/scripts/online-raster-flow-length-d8-fixture.py seed
 # Reuse the existing ordinary raster identity and its exact twelve permissions.
-run_logged bash -c 'cd system/backend && go run ./cmd/online-test-fixture --suite raster-workflow --wait-protection-owners develop,manager --output "$1"' _ "$IDENTITY_ENV"
+run_logged bash -c 'cd system/backend && go run ./cmd/online-test-fixture --suite raster-sample-points-persistence --wait-protection-owners develop,manager --output "$1"' _ "$IDENTITY_ENV"
 source "$IDENTITY_ENV"
 run_logged python3 scripts/test/online-engine-registration.py --descriptor "$ADDP_ONLINE_SECRET_DIR/flow-length-d8-nfs-engine.json" --output "$ENGINE_RESULT_ENV"
 source "$ENGINE_RESULT_ENV"
 export ADDP_ONLINE_FLOW_LENGTH_D8_NFS_ENGINE_ID="$ADDP_ONLINE_CONSUMER_ENGINE_ID"
+run_logged python3 scripts/utils/online_raster_lineage.py prepare
 unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN
 run_logged env -u POSTGRES_PASSWORD make test-online "ONLINE_SUITE=$ONLINE_SUITE"

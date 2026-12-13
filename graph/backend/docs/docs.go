@@ -3,7 +3,7 @@ package docs
 
 import "github.com/swaggo/swag"
 
-const docTemplate = `{
+const docTemplategraph = `{
     "schemes": {{ marshal .Schemes }},
     "swagger": "2.0",
     "info": {
@@ -6183,20 +6183,20 @@ const docTemplate = `{
     }
 }`
 
-// SwaggerInfo holds exported Swagger Info so clients can modify it
-var SwaggerInfo = &swag.Spec{
+// SwaggerInfograph holds exported Swagger Info so clients can modify it
+var SwaggerInfograph = &swag.Spec{
 	Version:          "1.0",
 	Host:             "localhost:8186",
 	BasePath:         "/api/v1/graph",
 	Schemes:          []string{},
 	Title:            "ADDP Graph API",
 	Description:      "全域数据平台 - 知识图谱模块 API | All Domain Data Platform - Knowledge Graph Module API",
-	InfoInstanceName: "swagger",
-	SwaggerTemplate:  docTemplate,
+	InfoInstanceName: "graph",
+	SwaggerTemplate:  docTemplategraph,
 	LeftDelim:        "{{",
 	RightDelim:       "}}",
 }
 
 func init() {
-	swag.Register(SwaggerInfo.InstanceName(), SwaggerInfo)
+	swag.Register(SwaggerInfograph.InstanceName(), SwaggerInfograph)
 }

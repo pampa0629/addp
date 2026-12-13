@@ -24,9 +24,7 @@ type Scheduler struct {
 	log              *slog.Logger
 	claimGate        func() bool
 
-	stopCh   chan struct{}
-	stopOnce sync.Once
-	wg       sync.WaitGroup
+	wg sync.WaitGroup
 }
 
 func (s *Scheduler) SetClaimGate(claimGate func() bool) {
@@ -44,7 +42,6 @@ func NewScheduler(
 		executionService: executionService,
 		systemClient:     systemClient,
 		log:              logger.With("component", "orchestrator_scheduler"),
-		stopCh:           make(chan struct{}),
 	}
 }
 
@@ -59,16 +56,9 @@ func (s *Scheduler) Start(ctx context.Context) error {
 	return nil
 }
 
-// Stop 停止调度器。
-func (s *Scheduler) Stop() {
-	if s == nil {
-		return
-	}
-	s.stopOnce.Do(func() {
-		close(s.stopCh)
-	})
+// Wait waits for the scheduling loop to drain after runtime cancellation.
+func (s *Scheduler) Wait() {
 	s.wg.Wait()
-	s.log.Info("orchestrator scheduler stopped")
 }
 
 func (s *Scheduler) ensureNextRuns(ctx context.Context) error {
@@ -96,6 +86,7 @@ func (s *Scheduler) ensureNextRuns(ctx context.Context) error {
 
 func (s *Scheduler) scheduledLoop(ctx context.Context) {
 	defer s.wg.Done()
+	defer s.log.Info("orchestrator scheduler stopped")
 
 	s.runDue(ctx)
 	ticker := time.NewTicker(orchestrationSchedulePollInterval)
@@ -103,8 +94,6 @@ func (s *Scheduler) scheduledLoop(ctx context.Context) {
 
 	for {
 		select {
-		case <-s.stopCh:
-			return
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
@@ -114,7 +103,7 @@ func (s *Scheduler) scheduledLoop(ctx context.Context) {
 }
 
 func (s *Scheduler) runDue(ctx context.Context) {
-	if s.claimGate != nil && !s.claimGate() {
+	if ctx.Err() != nil || (s.claimGate != nil && !s.claimGate()) {
 		return
 	}
 	now := time.Now()
@@ -124,6 +113,9 @@ func (s *Scheduler) runDue(ctx context.Context) {
 		return
 	}
 	for _, id := range ids {
+		if ctx.Err() != nil {
+			return
+		}
 		if err := s.claimAndExecute(ctx, id, now); err != nil {
 			s.log.Warn("trigger scheduled orchestration failed", "orchestration_id", id, "error", err)
 		}
@@ -131,7 +123,7 @@ func (s *Scheduler) runDue(ctx context.Context) {
 }
 
 func (s *Scheduler) claimAndExecute(ctx context.Context, id uint, now time.Time) error {
-	orch, err := s.orchRepo.GetByIDInternal(id)
+	orch, err := s.orchRepo.GetByIDInternal(ctx, id)
 	if err != nil || orch == nil {
 		return err
 	}
