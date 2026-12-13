@@ -127,6 +127,29 @@ fi
 if [[ "$continuous_case" == full || "$continuous_case" == infra-broker-dlq ]]; then engines+=(kafka); fi
 run_logged python3 -c 'import importlib,sys; from pathlib import Path; module=importlib.import_module("scripts.test.online-engine-registration"); [module.load_descriptor(Path(sys.argv[1])/f"continuous-{kind}.json") for kind in sys.argv[2:]]' "$ADDP_ONLINE_SECRET_DIR" "${engines[@]}"
 if [[ "$continuous_case" == mysql-target ]]; then
+  # This link is private to the disposable Worker. Log no headers, paths or bodies.
+  cat > "$ADDP_ONLINE_SECRET_DIR/worker-link.conf" <<'NGINX'
+error_log /dev/null crit;
+events {}
+http {
+  resolver 127.0.0.11 ipv6=off valid=1s;
+  log_format check_time '$msec $status';
+  access_log off;
+  server {
+    listen 8180;
+    set $system system-backend:8180;
+    location = /api/v1/system/auth/context {
+      access_log /tmp/check.log check_time;
+      if (-f /tmp/no-check) { return 444; }
+      proxy_pass http://$system;
+    }
+    location / {
+      if (-f /tmp/offline) { return 444; }
+      proxy_pass http://$system;
+    }
+  }
+}
+NGINX
   mkdir -p "$ADDP_ONLINE_SECRET_DIR/cdc-signer" "$ADDP_ONLINE_SECRET_DIR/cdc-guard-classes"
   run_logged javac --release 17 -d "$ADDP_ONLINE_SECRET_DIR/cdc-guard-classes" transfer/connect/src/io/addp/cdc/*.java transfer/connect/test/SourceLeaseProbe.java
   (umask 077; openssl genpkey -algorithm ED25519 -out "$ADDP_ONLINE_SECRET_DIR/cdc-signer/key.pem")
@@ -187,6 +210,11 @@ if [[ "$compose_case" == 1 ]]; then
   done
   run_logged "${publisher[@]}" --provision "${declaration_modules[@]}"
   run_logged "${publisher[@]}" "${declaration_modules[@]}"
+  if [[ "$continuous_case" == mysql-target ]]; then
+    run_logged compose_continuous up -d --no-deps --wait worker-system-link
+    ADDP_ONLINE_CDC_LINK_ID=$(compose_continuous ps -q worker-system-link)
+    export ADDP_ONLINE_CDC_LINK_ID
+  fi
   for service in "${services[@]:1}"; do run_logged compose_continuous up -d --no-deps --wait "$service"; done
   for service in system-backend transfer-backend transfer-continuous-worker; do
     cid=$(compose_continuous ps -q "$service")

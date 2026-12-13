@@ -66,12 +66,15 @@ PY
     ;;
   verify-mysql-empty)
     [[ $(mysql_query "$mysql_db" -e "SELECT (SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='$mysql_table')+(SELECT COUNT(*) FROM _addp_transfer_cdc_approvals)") == 0 ]] ;;
+  emit-mysql-grace)
+    psql_owned -c "UPDATE public.continuous_source SET label='business-value-sentinel-grace' WHERE id=1" >/dev/null ;;
   emit-mysql-disabled)
     psql_owned -c "UPDATE public.continuous_source SET label='business-value-sentinel-disabled' WHERE id=1" >/dev/null ;;
-  verify-mysql-initial|verify-mysql-disabled|verify-mysql-mutated|verify-mysql-resumed|verify-mysql-replayed)
+  verify-mysql-initial|verify-mysql-grace|verify-mysql-disabled|verify-mysql-mutated|verify-mysql-resumed|verify-mysql-replayed)
     columns=id,label
     case "$action" in
       verify-mysql-initial) expected=$'1\tbusiness-value-sentinel-initial\n2\tbusiness-value-sentinel-delete' ;;
+      verify-mysql-grace) expected=$'1\tbusiness-value-sentinel-grace\n2\tbusiness-value-sentinel-delete' ;;
       verify-mysql-disabled) expected=$'1\tbusiness-value-sentinel-disabled\n2\tbusiness-value-sentinel-delete' ;;
       verify-mysql-mutated) expected=$'1\tbusiness-value-sentinel-updated\n3\tbusiness-value-sentinel-inserted' ;;
       verify-mysql-replayed) columns="id,label,COALESCE(scan_extra,'')"; expected=$'1\tbusiness-value-sentinel-revoked\tbusiness-value-sentinel-added\n4\tbusiness-value-sentinel-revoked\t' ;;
