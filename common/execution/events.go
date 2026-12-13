@@ -78,11 +78,22 @@ func validateEvent(input EventInput) error {
 
 // UpdateWithEvent commits diagnostic evidence with the corresponding progress update.
 func UpdateWithEvent(ctx context.Context, db *gorm.DB, lease Lease, fields map[string]interface{}, input EventInput) error {
-	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := AppendBoundedEvent(ctx, tx, lease, input); err != nil {
+	if err := validateEvent(input); err != nil {
+		return err
+	}
+	if err := validateEventLease(db, lease); err != nil {
+		return err
+	}
+	updates, err := copyExecutionFields(fields)
+	if err != nil {
+		return err
+	}
+	return withLockedAttempt(ctx, db, lease, false, func(tx *gorm.DB, item TaskExecution, now time.Time) error {
+		if err := appendLockedEvent(tx, item, input, now); err != nil {
 			return err
 		}
-		return UpdateWithLease(ctx, tx, lease, fields)
+		// The final UPDATE checks the live lease even when the event budget is exhausted.
+		return updateLockedAttempt(tx, lease, item, updates, now)
 	})
 }
 

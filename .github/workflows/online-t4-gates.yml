@@ -315,7 +315,7 @@ on:
         required: false
         type: string
       native_case:
-        description: Explicit cleanup-native-effects case; mysql-target / pg-source-grant-expiry / pg-source-system-outage / pg-source-grant-revocation / infra-broker-providers / infra-broker-graceful-stop / infra-broker-dlq for transfer-continuous-events; manager-preview-load / manager-preview-load-max4 / manager-preview-load-crossover for sql-pool-consumer-flow
+        description: Explicit cleanup-native-effects case; mysql-target / cdc-target-inflight / pg-source-grant-expiry / pg-source-system-outage / pg-source-grant-revocation / infra-broker-providers / infra-broker-graceful-stop / infra-broker-dlq for transfer-continuous-events; manager-preview-load / manager-preview-load-max4 / manager-preview-load-crossover for sql-pool-consumer-flow
         required: false
         type: string
       graph_case:
@@ -1516,7 +1516,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Java for the CDC source receiver
-        if: inputs.native_case == 'mysql-target'
+        if: inputs.native_case == 'mysql-target' || inputs.native_case == 'cdc-target-inflight'
         uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin

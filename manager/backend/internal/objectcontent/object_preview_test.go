@@ -1,6 +1,7 @@
 package objectcontent
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -10,6 +11,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/addp/common/datatype"
@@ -2349,5 +2351,32 @@ func TestNativeRasterSourcesNeverResolveToBrowserImage(t *testing.T) {
 				t.Fatalf("native source reached browser decoding: %#v, truncated=%v, err=%v", content, truncated, err)
 			}
 		})
+	}
+}
+
+func TestRustFSPresentationUsesSynchronousText(t *testing.T) {
+	var b bytes.Buffer
+	w := zip.NewWriter(&b)
+	s, err := w.Create("ppt/slides/slide1.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(s, `<p:sld xmlns:p="p" xmlns:a="a"><a:p><a:r><a:t>Demo103</a:t></a:r></a:p></p:sld>`); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	h := rawDocumentContentHandler{maxBytes: maxPPTXPreviewBytes, contentKind: models.ObjectPreviewKindPPTX}
+	req := &ObjectContentRequest{EngineType: "rustfs", Name: "test.pptx", PreviewURL: "/stream"}
+	fetch := func(limit int64) ([]byte, bool, error) { return b.Bytes(), false, nil }
+	result, cut, err := h.Handle(t.Context(), req, fetch)
+	if err != nil || cut || result.URL != "" || result.FrontendRenderer != "text" || !strings.Contains(result.Text, "Demo103") {
+		t.Fatalf("text preview=%+v, err=%v", result, err)
+	}
+	req.EngineType = "minio"
+	result, _, err = h.Handle(t.Context(), req, nil)
+	if err != nil || result.URL != "/stream" || result.Kind != "pptx" {
+		t.Fatalf("standard preview=%+v, err=%v", result, err)
 	}
 }

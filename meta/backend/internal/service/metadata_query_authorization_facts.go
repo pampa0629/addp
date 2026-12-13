@@ -37,7 +37,7 @@ func projectDataItemAuthorizationFacts(item models.MetaItem, observedAt time.Tim
 			externalTable := layout == "single" && commonjson.String(item.Attributes, "item", "data_type") == string(datatype.Table) &&
 				commonjson.String(item.Attributes, "item.format_plugin", "id") != "" &&
 				commonjson.String(item.Attributes, "item.format_plugin", "version") != ""
-			if item.ItemType == plugin.EngineCatalogTermObject && (externalTable || singleNativeObjectFormat(commonjson.String(item.Attributes, "item", "format"))) {
+			if item.ItemType == plugin.EngineCatalogTermObject && (externalTable || singleNativeObjectFormat(item.Attributes)) {
 				if err := projectSingleObjectAuthorizationFacts(lookup, item, facts); err != nil {
 					return err
 				}

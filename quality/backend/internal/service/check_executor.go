@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	commonClient "github.com/addp/common/client"
+	commonExecution "github.com/addp/common/execution"
 	"github.com/addp/quality/internal/repository"
 	"github.com/google/uuid"
 	"log"
@@ -93,14 +94,7 @@ func (e *CheckExecutor) workerSupervisor(ctx context.Context, canClaim func() bo
 		defer workers.Done()
 		e.recoveryLoop(ctx)
 	}()
-	for slot := 1; slot <= e.workerConcurrency; slot++ {
-		workerID := fmt.Sprintf("%s-%d", e.workerID, slot)
-		workers.Add(1)
-		go func(workerID string) {
-			defer workers.Done()
-			e.executionWorkerLoop(ctx, workerID, canClaim)
-		}(workerID)
-	}
+	commonExecution.RunClaimLoop(ctx, e.workerID, e.workerConcurrency, e.workerPoll, canClaim, e.claimPendingPlan)
 	workers.Wait()
 }
 
@@ -118,40 +112,12 @@ func (e *CheckExecutor) recoveryLoop(ctx context.Context) {
 	}
 }
 
-func (e *CheckExecutor) executionWorkerLoop(ctx context.Context, workerID string, canClaim func() bool) {
-	ticker := time.NewTicker(e.workerPoll)
-	defer ticker.Stop()
-	for {
-		if ctx.Err() != nil {
-			return
-		}
-		if canClaim == nil || !canClaim() {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				continue
-			}
-		}
-		if e.processPending(ctx, workerID) {
-			continue
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
-}
-
 func (e *CheckExecutor) processExpired(ctx context.Context) {
 	if err := e.planRepo.RecoverExpiredExecutions(ctx); err != nil && ctx.Err() == nil {
 		log.Printf("quality lease recovery: %v", err)
 	}
 }
-func (e *CheckExecutor) processPending(ctx context.Context, workerID string) bool {
-	return e.processPendingPlan(ctx, workerID)
-}
+
 func executionErrorForDeadline(err error, timedOut bool) error {
 	if timedOut && err == nil {
 		return failExecution(qualityExecutionTimeout, context.DeadlineExceeded)
