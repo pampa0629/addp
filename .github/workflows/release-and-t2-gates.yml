@@ -89,6 +89,7 @@ jobs:
       meta: ${{ steps.meta.outputs.run }}
       model: ${{ steps.model.outputs.run }}
       monitor: ${{ steps.monitor.outputs.run }}
+      monitor_minio: ${{ steps.monitor_minio.outputs.run }}
       monitor_redis_source: ${{ steps.monitor_redis_source.outputs.run }}
       monitor_metrics: ${{ steps.monitor_metrics_matrix.outputs.run }}
       monitor_metrics_cases: ${{ steps.monitor_metrics_matrix.outputs.cases }}
@@ -126,6 +127,15 @@ jobs:
           base=$(python3 scripts/ci/select-module-gate.py --release-schedule-base)
           echo "Release and T2 schedule base: ${base:-initial validation}"
           echo "ADDP_CI_SCHEDULE_BASE=$base" >> "$GITHUB_ENV"
+
+      - name: Check same-tree PR evidence for independent Release gates
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.image_control.outputs.only != 'true'
+        env:
+          ADDP_CI_GH_TOKEN: ${{ github.token }}
+          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_BEFORE: ${{ github.event.before }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+        run: python3 scripts/ci/select-module-gate.py --release-pr-coverage
 
       - name: Select Business Trino connector
         id: trino
@@ -448,23 +458,21 @@ jobs:
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         id: spark_table
         env:
-          ADDP_CI_GH_TOKEN: ${{ github.token }}
           ADDP_CI_BEFORE: ${{ steps.image_control.outputs.only == 'true' && github.sha || github.event.before }}
           ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-spark-table --t2-execution-inputs --runtime-engine-messages spark mysql doris --reuse-spark-pr
+        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-spark-table --t2-execution-inputs --runtime-engine-messages spark mysql doris
 
       - name: Select Spark native federation
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         id: spark_federation
         env:
-          ADDP_CI_GH_TOKEN: ${{ github.token }}
           ADDP_CI_BEFORE: ${{ steps.image_control.outputs.only == 'true' && github.sha || github.event.before }}
           ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-spark-federation --t2-execution-inputs --runtime-engine-messages spark mysql doris --reuse-spark-pr
+        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-spark-federation --t2-execution-inputs --runtime-engine-messages spark mysql doris
 
       - name: Select Monitor PostgreSQL gate
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
@@ -474,7 +482,7 @@ jobs:
           ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-module-gate.py --module monitor
+        run: python3 scripts/ci/select-module-gate.py --module monitor --t2-gate monitor-postgres
 
       - name: Select Monitor metrics infrastructure
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
@@ -677,6 +685,16 @@ jobs:
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: python3 scripts/ci/select-module-gate.py --module monitor --t2-gate monitor-traces
+
+      - name: Select Monitor MinIO observation inputs
+        id: monitor_minio
+        env:
+          ADDP_CI_BEFORE: ${{ steps.image_control.outputs.only == 'true' && github.sha || github.event.before }}
+          ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
+          ADDP_CI_FORCE: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci/select-module-gate.py --module monitor --t2-gate monitor-minio-observation
 
       - name: Select Monitor Redis observation inputs
         id: monitor_redis_source
@@ -2231,7 +2249,7 @@ jobs:
   monitor-minio-observation:
     name: Monitor MinIO observation source and identity contracts
     needs: selection
-    if: needs.selection.outputs.monitor == 'true' || needs.selection.outputs.business == 'true'
+    if: needs.selection.outputs.monitor_minio == 'true' || needs.selection.outputs.business == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -3395,3 +3413,9 @@ jobs:
         env:
           MONITOR_TRACES_PYTHON: python
         run: make test-monitor-traces
+      - name: Summarize Monitor trace gate
+        if: always()
+        uses: ./.github/actions/ci-gate-summary
+        with:
+          gate: Monitor HTTP trace infrastructure
+          status: ${{ job.status }}

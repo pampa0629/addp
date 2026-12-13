@@ -91,3 +91,40 @@ func outdoorPersonFields() []datatype.FieldInfo {
 		{Name: "userInfo.phone", Path: []string{"userInfo", "phone"}, Type: datatype.FieldTypeString, Nullable: true},
 	}
 }
+
+func TestIcebergProtectionIdentity(t *testing.T) {
+	const table = "01234567-0000-4000-8000-111111111111"
+	f := []datatype.FieldInfo{
+		{Name: "phone", Type: datatype.FieldTypeString, Iceberg: &datatype.IcebergFieldIdentity{TableUUID: table, FieldID: 3}},
+		{Name: "station", Type: datatype.FieldTypeString, Iceberg: &datatype.IcebergFieldIdentity{TableUUID: table, FieldID: 5}},
+	}
+	if err := RequireIcebergTable(f, table); err != nil {
+		t.Fatal(err)
+	}
+	if err := RequireIcebergTable(f, "01234567-0000-4000-8000-111111111112"); err == nil {
+		t.Fatal("wrong table accepted")
+	}
+	for name, edit := range map[string]func([]datatype.FieldInfo){
+		"missing first": func(c []datatype.FieldInfo) { c[0].Iceberg = nil },
+		"missing last":  func(c []datatype.FieldInfo) { c[1].Iceberg = nil },
+		"duplicate":     func(c []datatype.FieldInfo) { c[1].Iceberg.FieldID = 3 },
+		"negative":      func(c []datatype.FieldInfo) { c[0].Iceberg.FieldID = -1 },
+		"another table": func(c []datatype.FieldInfo) { c[1].Iceberg.TableUUID = "01234567-0000-4000-8000-111111111112" },
+		"nil UUID": func(c []datatype.FieldInfo) {
+			for i := range c {
+				c[i].Iceberg.TableUUID = "00000000-0000-0000-0000-000000000000"
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := datatype.CloneFieldInfos(f)
+			edit(c)
+			if _, err := TableSchemaSnapshotHash(c); err == nil {
+				t.Fatal("invalid field identities accepted")
+			}
+		})
+	}
+	if _, err := TableSchemaSnapshotHash(f); err != nil {
+		t.Fatal(err)
+	}
+}

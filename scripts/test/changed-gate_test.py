@@ -146,6 +146,23 @@ class ChangedGateTest(unittest.TestCase):
         self.assertEqual(["go=false", "cdc=true"], outputs("transfer/connect/test/SourceLeaseProbe.java"))
         self.assertEqual(["go=true", "cdc=false"], outputs("sample/backend/testdata/config.json"))
         self.assertEqual(["go=true", "cdc=false"], outputs("sample/backend/go.mod", remove=True))
+        self.assertEqual(["go=true", "cdc=false"], outputs("monolith/go.mod"))
+        self.assertEqual(["go=false", "cdc=false"], outputs("monolith/Dockerfile.prebuilt"))
+        self.assertEqual(["go=true", "cdc=false"], outputs("monolith/cmd/server/testdata/fixture.json"))
+        self.assertEqual(["go=true", "cdc=false"], outputs("monolith/cmd/server/main.go"))
+
+    def test_schedule_go_push_cannot_cover_jvm_or_first_run(self):
+        output = self.repository / "selection.txt"
+        env = {"ADDP_CI_EVENT": "schedule", "ADDP_CI_HEAD": "HEAD", "ADDP_CI_PUSH_go": "source",
+               "GITHUB_OUTPUT": str(output)}
+        before = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+        (self.repository / "go.work").write_text("go 1.24.2")
+        subprocess.run(["git", "add", "go.work"], cwd=self.repository, check=True)
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                        "commit", "-qm", "shared workspace"], cwd=self.repository, check=True)
+        MODULE.select_go_workspace(self.repository, env)
+        MODULE.select_go_workspace(self.repository, env | {"ADDP_CI_SCHEDULE_BASE": before})
+        self.assertEqual(output.read_text().splitlines(), ["go=true", "cdc=true", "go=false", "cdc=true"])
 
     def test_python_runtime_inputs_and_full_events(self):
         def selected(paths, event="push", *, based_schedule=False):
@@ -174,7 +191,8 @@ class ChangedGateTest(unittest.TestCase):
             "business/fixtures/manager/addp_online_preview_fixture.pptx"]))
         self.assertEqual({"pointcloud_workflow", "geopython_workflow", "raster_mosaic_runtime"},
                          selected(["scripts/dev/lifecycle-lock.sh"]))
-        for path in ("manager/raster-mosaic-runtime/runtime/auth.py", "manager/backend/internal/service/raster_mosaic_tile_service.go",
+        for path in ("manager/backend/cmd/app/main.go", "manager/backend/cmd/server/main.go",
+                     "manager/raster-mosaic-runtime/runtime/auth.py", "manager/backend/internal/service/raster_mosaic_tile_service.go",
                      "manager/backend/internal/api/raster_mosaic_tile_handler.go"):
             with self.subTest(raster_input=path):
                 self.assertEqual({"raster_mosaic_runtime"}, selected([path]))
@@ -388,6 +406,23 @@ class ChangedGateTest(unittest.TestCase):
         output.write_text("")
         MODULE.select_platform_scope(self.repository, env | {"ADDP_CI_EVENT": "push"})
         self.assertEqual(f"scope=full\nbase={base}\nplatform_checks=full\n", output.read_text())
+
+    def test_selector_scope_runs_registration_and_requires_its_result(self):
+        workflow = (SCRIPT.parents[2] / ".github/workflows/platform-ci.yml").read_text()
+        job = workflow.split("  platform-consistency:\n", 1)[1].split("  platform-build-scope:\n", 1)[0]
+        steps = job.split("      - name: ")
+        checks = [step for step in steps if "        id: selector-gate\n" in step]
+        self.assertEqual(len(checks), 1)
+        self.assertEqual(checks[0].splitlines()[1:6], [
+            "        id: selector-gate",
+            "        if: steps.changed-whitespace.outputs.platform_checks == 'selector'",
+            "        run: |",
+            "          make test-frontend-ci-registration test-online-registration-unit test-t2-ci-registration",
+            "          python3 scripts/test/module-gate_test.py",
+        ])
+        self.assertNotIn("continue-on-error:", checks[0])
+        self.assertIn("SELECTOR: ${{ steps.selector-gate.outcome }}", job)
+        self.assertIn("selector) result=$SELECTOR ;;", job)
 
     def test_go_package_tests_keep_workspace_but_only_preflight_platform(self):
         def git(*args):

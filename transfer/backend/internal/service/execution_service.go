@@ -748,17 +748,27 @@ func (s *ExecutionService) GetExecutionStatistics(ctx context.Context, tenantID 
 	}, nil
 }
 
-// AppendProgressEvent records only bounded facts under the current worker lease.
-func (s *ExecutionService) AppendProgressEvent(ctx context.Context, id uint, input commonExecution.EventInput) error {
-	item, err := s.taskExecutionRepo.GetByID(ctx, int64(id), 0)
-	if err != nil {
-		return err
-	}
-	lease, ok := s.leaseForExecution(ctx, id, item.ExecutionID)
-	if !ok || item.Module != commonExecution.ModuleTransfer {
-		return fmt.Errorf("transfer event requires the active bounded lease")
-	}
-	return commonExecution.AppendBoundedEvent(ctx, s.db, lease, input)
+// Publish the checkpoint, counters and event for one successful batch together.
+// Merge under the execution lock so concurrent production receipts survive.
+func (s *ExecutionService) recordBatchProgress(ctx context.Context, id uint, checkpoint map[string]interface{}, counters map[string]int64) error {
+	return s.withLockedExecution(ctx, id, func(tx *gorm.DB, item *commonExecution.TaskExecution) error {
+		lease, ok := s.leaseForExecution(ctx, id, item.ExecutionID)
+		if !ok || item.Module != commonExecution.ModuleTransfer {
+			return fmt.Errorf("transfer event requires the active bounded lease")
+		}
+		if item.Metadata == nil {
+			item.Metadata = commonModels.JSONMap{}
+		}
+		item.Metadata["checkpoint_offset"] = counters["records_read"]
+		item.Metadata["checkpoint_state"] = checkpoint
+		fields := map[string]interface{}{"metadata": item.Metadata}
+		for _, key := range []string{"records_read", "records_written", "bytes_read", "bytes_written"} {
+			if value, present := counters[key]; present {
+				fields[key] = value
+			}
+		}
+		return commonExecution.UpdateWithEvent(ctx, tx, lease, fields, commonExecution.EventInput{Kind: "progress", Counters: counters})
+	})
 }
 
 // UpdateMetrics 更新执行指标（用于实时指标更新）

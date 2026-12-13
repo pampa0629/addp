@@ -16,7 +16,8 @@ import (
 func SetupRouter(systemURL string, lifecycle *modulelifecycle.Controller, applications *service.DataApplicationService, catalogResources *service.CatalogResourceService, resourceGrants *service.ResourceGrantService) *gin.Engine {
 	router := modulelifecycle.NewRouter()
 	router.Use(commoni18n.I18nMiddleware())
-	router.GET("/swagger/*any", ginSwagger.WrapHandler(swaggerFiles.Handler))
+	swaggerHandler := *swaggerFiles.Handler
+	router.GET("/swagger/*any", ginSwagger.WrapHandler(&swaggerHandler, ginSwagger.InstanceName("workbench")))
 	lifecycle.RegisterHealthRoutes(router)
 	router.Use(lifecycle.RequireReady())
 

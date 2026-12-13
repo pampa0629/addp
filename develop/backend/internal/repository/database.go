@@ -11,7 +11,6 @@ import (
 	"github.com/addp/develop/backend/internal/config"
 	"github.com/addp/develop/backend/internal/models"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 )
 
 // InitDatabase 初始化数据库连接
@@ -176,7 +175,7 @@ func migrateCatalogDevTaskChanges(db *gorm.DB) error {
 // The root deployment command prepares the schema before runtime startup.
 func ConnectDatabase(cfg *config.Config) (*gorm.DB, error) {
 	db, err := bootstrap.OpenPlatformRuntime(cfg.PlatformDatabase(), "develop", &gorm.Config{
-		Logger: commonlogger.WithoutSQLValues(logger.Default.LogMode(logger.Info)),
+		Logger: commonlogger.RuntimeSQLLogger(),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to database: %w", err)

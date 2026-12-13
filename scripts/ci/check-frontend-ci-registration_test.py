@@ -291,6 +291,16 @@ class FrontendCIRegistrationTest(unittest.TestCase):
         self.workflow.write_text(self.workflow.read_text().replace("if: matrix.playwright == true", "if: false"))
         self.assertIn("sample: frontend CI matrix must enable Playwright installation", MODULE.validate_registration(self.repository))
 
+    def test_schedule_requires_push_browser_evidence_and_baseline(self):
+        selected = [{"module": "manager", "playwright": True}, {"module": "graph"}]
+        env = {"ADDP_CI_EVENT": "schedule", "ADDP_CI_PUSH_graph": "graph-link", "ADDP_CI_PUSH_manager": "manager-link"}
+        self.assertEqual(MODULE.reused_frontends(self.repository, env, selected, {}), {})
+        env["ADDP_CI_SCHEDULE_BASE"] = "base"
+        self.assertEqual(MODULE.reused_frontends(self.repository, env, selected, {}), {"graph": "graph-link"})
+        env["ADDP_CI_PUSH_manager_browser"] = "manager-link"
+        self.assertEqual(MODULE.reused_frontends(self.repository, env, selected, {}),
+                         {"graph": "graph-link", "manager": "manager-link"})
+
     def test_main_matrix_reuses_only_proven_deterministic_frontends(self) -> None:
         def git(*args):
             return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
@@ -341,7 +351,7 @@ class FrontendCIRegistrationTest(unittest.TestCase):
                 if "/workflows/platform-ci.yml/runs?" in endpoint:
                     return json.dumps({"workflow_runs": [run]})
                 if "/runs/100/attempts/1/jobs?" in endpoint:
-                    return json.dumps({"jobs": jobs})
+                    return json.dumps({"total_count": len(jobs), "jobs": jobs})
                 if endpoint.endswith("/jobs/1/logs"):
                     return log
                 if endpoint.endswith("/jobs/2/logs"):
@@ -369,6 +379,31 @@ class FrontendCIRegistrationTest(unittest.TestCase):
         self.assertEqual(["asset", "meta", "sample"], select())
         jobs[0]["runner_id"] = 0
         self.assertEqual(all_modules, select())
+
+    def test_agent_browser_reuse_requires_install_complete_suite_and_build(self):
+        (self.repository / ".node-version").write_text("24\n")
+        lock = self.repository / "agent/frontend/package-lock.json"
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        lock.write_text("{}")
+        env = {"ADDP_CI_EVENT": "push"}
+        agent = {"name": "Agent", "module": "agent", "target": "test-agent-frontend", "playwright": True}
+        title = "Agent frontend (test, build)"
+        logs = "\n".join(f"2026-12-13T11:44:56Z {line}" for line in (
+            "node: v24.22.3", "##[group]Run npm ci", "##[group]Run npx playwright install --with-deps chromium",
+            "##[group]Run make test-agent-frontend", "Running 45 tests using 1 worker", "  45 passed (2.0m)", "> vite build"))
+
+        def reuse(text):
+            def jobs(repo, environment, workflow, gates):
+                self.assertEqual(set(gates), {title})
+                self.assertEqual(gates[title][2], {"Install Chromium for Agent Playwright tests",
+                                                  "Prepare Agent frontend environment", "Run Agent frontend gate"})
+                yield {"name": title}, {"gate_outcome": "success"}, text, "pr-source"
+            return MODULE.reused_frontends(self.repository, env, [agent], {"same_tree_pr_jobs": jobs})
+
+        self.assertEqual(reuse(logs), {"agent": "pr-source"})
+        for marker in ("45 passed", "Running 45", "install --with-deps chromium", "vite build", "npm ci"):
+            with self.subTest(marker=marker):
+                self.assertEqual(reuse(logs.replace(marker, "44 passed")), {})
 
     def test_matrix_selection_preserves_shared_inputs_and_blocks_invalid_history(self) -> None:
         def git(*args):

@@ -7,7 +7,7 @@
       :permissions="navigationPermissions"
       :context-type="authStore.contextType"
       @group-click="handleGroupClick"
-      @logo-click="handleLogoClick"
+      @logo-click="goHome"
       @logout="handleLogout"
       @navigate="handleMenuSelect"
     />
@@ -62,7 +62,7 @@
             :sub-title="t('console.accessDenied.description')"
           >
             <template #extra>
-              <el-button type="primary" @click="handleLogoClick">{{ t('console.accessDenied.backHome') }}</el-button>
+              <el-button type="primary" @click="goHome">{{ t('console.accessDenied.backHome') }}</el-button>
             </template>
           </el-result>
 
@@ -406,13 +406,18 @@ const handleGroupClick = (group) => {
   activeMenu.value = '/'
 }
 
-const handleLogoClick = () => {
+const goHome = () => {
+  // API docs and group filters can change the view without changing the URL.
+  if (route.fullPath === '/') {
+    syncRouteToPortal('/')
+    return
+  }
   router.push('/')
 }
 
 const handleMenuSelect = (index) => {
   if (!index || typeof index !== 'string' || index === '/') {
-    router.push('/')
+    goHome()
     return
   }
   router.push(index)

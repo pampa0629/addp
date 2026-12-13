@@ -12,7 +12,9 @@ import (
 	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/format"
+	commoni18n "github.com/addp/common/middleware/i18n"
 	commonModels "github.com/addp/common/models"
+	metai18n "github.com/addp/meta/i18n"
 	metaErrors "github.com/addp/meta/internal/errors"
 	"github.com/addp/meta/internal/metaattr"
 	"github.com/addp/meta/internal/metaenrich"
@@ -208,6 +210,18 @@ func (r *ItemRefreshRuntime) RefreshKnownItemWithPlugin(
 	connInfo := plugin.ConnectionInfo(resource.ConnectionInfo)
 	catalogPathFor := scanflow.KnownItemCatalogPathResolver(resource.ID, p, descriptor)
 	physicalPath := scanflow.KnownItemPhysicalPath(descriptor, &item)
+	if descriptor.Format == "parquet" || scanresource.ParquetPath(physicalPath) {
+		dir := physicalPath
+		if descriptor.StorageBucket != "" {
+			dir = scanflow.KnownItemObjectPath(descriptor, physicalPath)
+		}
+		if descriptor.Layout != format.LayoutWhole {
+			dir = scanresource.ParentDirectory(dir)
+		}
+		if err := scanresource.VerifyLakeAncestors(ctx, resource, p, descriptor.StorageBucket, dir); err != nil {
+			return scanprocessor.Result{}, err
+		}
+	}
 	var detected *metaitem.DetectedItem
 	var attrs models.JSONMap
 	var redetected *metaitem.DetectedItem
@@ -383,6 +397,13 @@ func (r *ItemRefreshRuntime) reDetectKnownWholeScopeItem(
 		}
 	}
 
+	if descriptor.Format == "parquet" {
+		for _, dir := range recursiveSubdirs {
+			if plugin.IsLakeDirectoryMarker(dir.Name) {
+				return nil, true, commoni18n.NewMessageError(metai18n.MsgLakeConflict)
+			}
+		}
+	}
 	detection, err := scanflow.DetectFileCatalogDirectoryItems(
 		ctx,
 		contentReader,

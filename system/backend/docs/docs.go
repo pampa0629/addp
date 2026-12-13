@@ -3,7 +3,7 @@ package docs
 
 import "github.com/swaggo/swag"
 
-const docTemplate = `{
+const docTemplatesystem = `{
     "schemes": {{ marshal .Schemes }},
     "swagger": "2.0",
     "info": {
@@ -19740,6 +19740,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
+                "description": "高风险角色自我分配要求增强认证。仅已完成 simple 初始化的部署允许本租户内置管理员使用第一方密码会话办理。 | High-risk self-assignment requires step-up, except for a current built-in tenant administrator using a first-party password session on a fully initialized simple deployment.",
                 "consumes": [
                     "application/json"
                 ],
@@ -22831,6 +22832,9 @@ const docTemplate = `{
                 "generation_expression": {
                     "type": "string"
                 },
+                "iceberg": {
+                    "$ref": "#/definitions/datatype.IcebergFieldIdentity"
+                },
                 "map_value": {
                     "$ref": "#/definitions/datatype.FieldInfo"
                 },
@@ -23049,6 +23053,17 @@ const docTemplate = `{
                     }
                 },
                 "type": {
+                    "type": "string"
+                }
+            }
+        },
+        "datatype.IcebergFieldIdentity": {
+            "type": "object",
+            "properties": {
+                "field_id": {
+                    "type": "integer"
+                },
+                "table_uuid": {
                     "type": "string"
                 }
             }
@@ -31849,20 +31864,20 @@ const docTemplate = `{
     }
 }`
 
-// SwaggerInfo holds exported Swagger Info so clients can modify it
-var SwaggerInfo = &swag.Spec{
+// SwaggerInfosystem holds exported Swagger Info so clients can modify it
+var SwaggerInfosystem = &swag.Spec{
 	Version:          "1.0",
 	Host:             "localhost:8180",
 	BasePath:         "/api/v1/system",
 	Schemes:          []string{},
 	Title:            "ADDP System API",
 	Description:      "",
-	InfoInstanceName: "swagger",
-	SwaggerTemplate:  docTemplate,
+	InfoInstanceName: "system",
+	SwaggerTemplate:  docTemplatesystem,
 	LeftDelim:        "{{",
 	RightDelim:       "}}",
 }
 
 func init() {
-	swag.Register(SwaggerInfo.InstanceName(), SwaggerInfo)
+	swag.Register(SwaggerInfosystem.InstanceName(), SwaggerInfosystem)
 }

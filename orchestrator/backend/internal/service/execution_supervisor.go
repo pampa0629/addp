@@ -43,14 +43,14 @@ func NewExecutionSupervisor(service *ExecutionService, executor *Executor, confi
 	return &ExecutionSupervisor{service: service, executor: executor, config: config, owner: "orchestrator-" + uuid.NewString(), logger: slog.Default()}, nil
 }
 
-func (s *ExecutionSupervisor) Run(ctx context.Context, canClaim func() bool) {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+// Run shares the backend runtime and its cancel function. Uncertain ownership
+// must close admission before waiting for advances or attempting database cleanup.
+func (s *ExecutionSupervisor) Run(ctx context.Context, stopRuntime context.CancelFunc, canClaim func() bool) {
 	var heartbeat sync.WaitGroup
 	heartbeat.Add(1)
-	go func() { defer heartbeat.Done(); s.heartbeatLoop(ctx, cancel) }()
-	defer heartbeat.Wait()
+	go func() { defer heartbeat.Done(); s.heartbeatLoop(ctx, stopRuntime) }()
 	defer s.stopOwned()
+	defer heartbeat.Wait()
 	ticker := time.NewTicker(s.config.PollInterval)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
@@ -137,8 +137,10 @@ func (s *ExecutionSupervisor) heartbeatLoop(ctx context.Context, stop context.Ca
 		for ctx.Err() == nil {
 			items, err := s.service.OwnedPage(ctx, s.owner, after, s.config.BatchSize)
 			if err != nil {
-				s.logger.Warn("读取编排续租队列失败")
-				stop()
+				if ctx.Err() == nil {
+					stop()
+					s.logger.Warn("读取编排续租队列失败，Orchestrator 正在退出", "reason", "lease_queue_read_failed")
+				}
 				return
 			}
 			if len(items) == 0 {
@@ -149,18 +151,21 @@ func (s *ExecutionSupervisor) heartbeatLoop(ctx context.Context, stop context.Ca
 				if err == nil {
 					err = execution.RenewLease(ctx, s.service.db, lease, s.config.LeaseDuration)
 				}
-				if err != nil && ctx.Err() == nil {
-					// Completion may race renewal. A proven terminal row needs no lease.
-					if errors.Is(err, commonapi.ErrConflict) {
-						terminal, readErr := execution.AttemptIsTerminal(ctx, s.service.db, lease)
-						if readErr == nil && terminal {
-							continue
-						}
-					}
-					s.logger.Warn("编排续租失败", "execution_id", item.ExecutionID)
-					stop()
-					return
+				if err == nil {
+					continue
 				}
+				// Completion may race renewal. A proven terminal row needs no lease.
+				if errors.Is(err, commonapi.ErrConflict) {
+					terminal, readErr := execution.AttemptIsTerminal(ctx, s.service.db, lease)
+					if readErr == nil && terminal {
+						continue
+					}
+				}
+				if ctx.Err() == nil {
+					stop()
+					s.logger.Warn("编排续租失败，Orchestrator 正在退出", "reason", "lease_renewal_failed", "execution_id", item.ExecutionID)
+				}
+				return
 			}
 			after = items[len(items)-1].ID
 			if len(items) < s.config.BatchSize {
@@ -176,7 +181,11 @@ func (s *ExecutionSupervisor) stopOwned() {
 	after := int64(0)
 	for ctx.Err() == nil {
 		items, err := s.service.OwnedPage(ctx, s.owner, after, s.config.BatchSize)
-		if err != nil || len(items) == 0 {
+		if err != nil {
+			s.logger.Warn("编排停机收尾查询失败，等待租约过期收敛", "reason", "cleanup_queue_read_failed")
+			return
+		}
+		if len(items) == 0 {
 			return
 		}
 		for _, item := range items {

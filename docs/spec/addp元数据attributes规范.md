@@ -71,7 +71,7 @@ attributes 分区统一采用以下概念：
 
 | 分区 | 回答的问题 | 示例 |
 |---|---|---|
-| `storage` | 这个 item 在引擎侧的存储和访问属性是什么 | physical_path、bucket、path、etag、content_type、last_modified_at、total_size |
+| `storage` | 这个 item 在引擎侧的存储和访问属性是什么 | engine_type、physical_path、bucket、path、etag、content_type、last_modified_at、total_size |
 | `item` | 这个 data item 的核心语义是什么 | layout、data_type、format、refs、file_count、scope_exclusive |
 | `type_info` | 对应数据类型的通用元数据是什么 | table fields、media width/height、document page_count、container children、cad layer_count、model_3d mesh_count、point_cloud point_count、gaussian_splat splat_count |
 | `format_info` | 对应文件、容器或格式解析层面的私有信息是什么 | csv encoding、shapefile refs、sqlite version |
@@ -79,6 +79,9 @@ attributes 分区统一采用以下概念：
 | `capabilities` | 这个 item 有哪些横切能力 | spatial、temporal、statistics、extraction、semantic、constraints、partitioning、indexing |
 
 `schema` 不作为通用分区名。表格型数据的字段、主键、行数应进入 `type_info.table`；索引摘要进入 `capabilities.indexing`。
+
+Iceberg 深扫的 `type_info.table.fields[].iceberg` 记录保护所需的原生复合身份。
+`table_uuid` 必须等于本表的 UUID，`field_id` 取自同次 Catalog 响应中当前 schema 的顶层字段 ID，须为正数且表内唯一。不得从显示顺序、名称或其他版本推算身份。
 
 ## 唯一事实源
 
@@ -590,14 +593,12 @@ GeoTIFF 的整体 CRS 必须与其像元坐标对应。[OGC GeoTIFF 1.1 的模�
 
 ## 消费规则
 
-`manager`、`transfer`、`asset`、`search` 等模块必须遵循：
+Manager、Transfer、Asset 和搜索等消费者按[分区职责](#分区职责)读取。平台行为只依赖 `storage`、`item`、`type_info`、`format_info` 和平台标准 `capabilities`。
 
-- 平台级行为只依赖 `storage`、`item`、`type_info`、`format_info` 和平台标准 `capabilities`。
-- 私有格式信息默认只用于展示、诊断或插件自身能力。
-- Manager 内容路由不得依赖任意 custom key。
-- 搜索索引可以选择性索引私有格式信息和横切能力，但应记录来源和字段命名空间。
+- 私有格式信息默认只供展示、诊断或插件自身使用。Manager 不能按任意自定义键选择内容路由。
+- 搜索可索引私有格式信息和横切能力，应记录来源及字段命名空间。
 
-空间能力消费规则：
+**空间能力消费**
 
 - `capabilities.spatial.srid`、`geometry_columns[].srid`、`crs_ref`、`crs_definitions`、`extent` 是空间事实，不表示 ADDP 核心后端具备通用 CRS transform 能力。
 - `capabilities.spatial.extent` 必须与当前空间对象或 primary geometry column 的原生 CRS 一致；平台标准 attributes 不支持在 `capabilities.spatial` 内记录与源 CRS 不一致的派生 extent。

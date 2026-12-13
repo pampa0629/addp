@@ -76,6 +76,10 @@ func (p *S3Plugin) EngineCatalogModel() plugin.EngineCatalogModelSpec {
 	return s3Protocol.EngineCatalogModel()
 }
 
+func (p *S3Plugin) HasDirectoryMarker(ctx context.Context, info plugin.ConnectionInfo, marker plugin.EngineCatalogPath) (bool, error) {
+	return s3Protocol.HasDirectoryMarker(ctx, info, marker)
+}
+
 func (p *S3Plugin) ListChildren(ctx context.Context, connInfo plugin.ConnectionInfo, parent plugin.EngineCatalogPath, opts plugin.ListOptions) ([]plugin.EngineCatalogEntry, error) {
 	return s3Protocol.ListChildren(ctx, connInfo, parent, opts)
 }
