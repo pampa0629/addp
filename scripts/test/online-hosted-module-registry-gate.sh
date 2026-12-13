@@ -74,16 +74,7 @@ observe_with_identity() (
   observe_module_lifecycle "$@"
 )
 start_observed_backend() {
-  if [ "$backend_module" = copilot ]; then
-    # Deployment supplies the interpreter application's source identity.
-    local commit fingerprint built_at
-    commit=$(git rev-parse HEAD)
-    fingerprint=$(git archive HEAD copilot/backend common-python | python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')
-    built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-    run_daemon_launcher_logged env SKIP_MODTIDY=1 ADDP_GIT_COMMIT="$commit" ADDP_SOURCE_FINGERPRINT="sha256:$fingerprint" ADDP_BUILT_AT="$built_at" ADDP_BUILD_ID="${GITHUB_RUN_ID}-copilot-$built_at" bash scripts/dev/start.sh --exact-process -copilot
-  else
-    run_daemon_launcher_logged env SKIP_MODTIDY=1 bash scripts/dev/start.sh --exact-process -manager
-  fi
+  run_daemon_launcher_logged env SKIP_MODTIDY=1 bash scripts/dev/start.sh --exact-process "-$backend_module"
 }
 run_backend_lifecycle() {
   local backend_module=$1 backend_url=$2

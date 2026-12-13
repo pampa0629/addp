@@ -2121,6 +2121,7 @@ start_runtime_copilot() (
 if check_service_running "copilot-backend" "$COPILOT_BACKEND_PORT"; then
   addp_prepare_python_backend "$ROOT_DIR" copilot || exit 1
   addp_dev_prepare_database copilot || exit 1
+  addp_prepare_python_build_identity "$ROOT_DIR" copilot || exit 1
   echo "启动 Copilot Backend..."
   cd copilot/backend
 
@@ -2167,6 +2168,7 @@ start_runtime_agent() (
   if check_service_running "agent-backend" "$AGENT_BACKEND_PORT"; then
     addp_prepare_python_backend "$ROOT_DIR" agent || exit 1
     addp_dev_prepare_database agent || exit 1
+    addp_prepare_python_build_identity "$ROOT_DIR" agent || exit 1
     echo "启动 Agent Backend..."
     cd agent/backend
     export PORT=$AGENT_BACKEND_PORT
