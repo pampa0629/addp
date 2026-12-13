@@ -451,12 +451,16 @@ func (s *MapService) Offline(ctx context.Context, tenant, actor, id uint) (*mode
 	return &row, nil
 }
 
-func (s *MapService) Access(ctx context.Context, tenant, actor, membership uint, name string, canSelfCheck bool) (*models.MapService, mapPublication, plugin.ConnectionInfo, func(), error) {
+func (s *MapService) Access(ctx context.Context, tenant, actor, membership uint, consumer *client.APIConsumerCredentialValidationResponse, name string, canSelfCheck bool) (*models.MapService, mapPublication, plugin.ConnectionInfo, func(), error) {
 	var row models.MapService
 	if err := s.db.WithContext(ctx).Where("tenant_id = ? AND name = ? AND published = ?", tenant, name, true).Take(&row).Error; err != nil {
 		return nil, nil, nil, nil, err
 	}
-	if err := s.allowMapInvocation(ctx, &row, actor, membership, canSelfCheck); err != nil {
+	if consumer != nil {
+		if !consumer.Valid || consumer.TenantID != row.TenantID || !consumer.Allows(client.APIConsumerServiceReference{ServiceType: "map", ServiceID: row.ID}) {
+			return nil, nil, nil, nil, ErrMapDenied
+		}
+	} else if err := s.allowMapInvocation(ctx, &row, actor, membership, canSelfCheck); err != nil {
 		return nil, nil, nil, nil, err
 	}
 	if row.Offline {

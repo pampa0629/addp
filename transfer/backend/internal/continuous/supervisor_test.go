@@ -394,3 +394,94 @@ func TestSupervisorStopProofWaitsForRunnerReturn(t *testing.T) {
 		t.Fatal("actual runner return has no stopped proof")
 	}
 }
+
+type liveWorkerStore struct {
+	*fakeLeaseStore
+	renewals int
+	latest   time.Time
+}
+
+func (s *liveWorkerStore) Renew(ctx context.Context, id uint, owner string, token uint64, duration time.Duration) error {
+	s.renewals++
+	if until, ok := ctx.Deadline(); !ok || (!s.latest.IsZero() && until.After(s.latest)) {
+		return repository.ErrRuntimeLeaseLost
+	}
+	if id != 7 || owner != "live" || token != 3 || duration <= 0 || duration > 30*time.Second {
+		return repository.ErrRuntimeLeaseLost
+	}
+	return nil
+}
+
+func TestLiveCDCWorkerAuthorization(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		want     error
+		renewals int
+	}{
+		{"disabled before connection", errWorkerDenied, 0},
+		{"disabled after renewal", errWorkerDenied, 1},
+		{"unavailable", errWorkerExpired, 0},
+		{"stalled", errWorkerExpired, 0},
+		{"earlier token expiry", errWorkerExpired, -1},
+		{"transient outage then denial", errWorkerDenied, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			claim := repository.RuntimeLeaseClaim{Task: models.TransferTask{ID: 7, TenantID: 2, Config: postgresqlCDCRunnerConfig()}, Lease: models.RuntimeLease{OwnerInstanceID: "live", FencingToken: 3, LeaseUntil: time.Now().Add(time.Minute)}}
+			store := &liveWorkerStore{fakeLeaseStore: &fakeLeaseStore{}}
+			var checks, started int
+			start := time.Now()
+			if tc.name == "earlier token expiry" {
+				store.latest = start.Add(150 * time.Millisecond)
+			}
+			s := Supervisor{repo: store, cfg: Config{LeaseDuration: 500 * time.Millisecond, HeartbeatInterval: 50 * time.Millisecond,
+				CheckCDCWorker: func(ctx context.Context, tenant uint) (time.Time, error) {
+					checks++
+					if tenant != 2 {
+						t.Fatal("wrong tenant")
+					}
+					if tc.name == "disabled before connection" {
+						return time.Time{}, nil
+					}
+					if tc.name == "earlier token expiry" {
+						return store.latest, nil
+					}
+					if checks == 1 {
+						return start.Add(time.Hour), nil
+					}
+					switch tc.name {
+					case "unavailable":
+						return time.Time{}, errors.New("system unavailable")
+					case "stalled":
+						<-ctx.Done()
+						return time.Now().Add(time.Hour), nil
+					case "disabled after renewal":
+						if checks == 2 {
+							return start.Add(time.Hour), nil
+						}
+					case "transient outage then denial":
+						if checks == 2 {
+							return time.Time{}, errors.New("timeout")
+						}
+						if checks == 3 {
+							return start.Add(time.Hour), nil
+						}
+					}
+					return time.Time{}, nil
+				}},
+				runner: SessionRunnerFunc(func(ctx context.Context, _ repository.RuntimeLeaseClaim) error {
+					started++
+					<-ctx.Done()
+					return ctx.Err()
+				})}
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			got := s.runClaim(ctx, claim)
+			if got != tc.want || (tc.renewals >= 0 && store.renewals != tc.renewals) || (started == 0) != (tc.name == "disabled before connection") {
+				t.Fatalf("got %v with %d renewals and %d starts", got, store.renewals, started)
+			}
+			if tc.name == "earlier token expiry" && time.Since(start) >= 500*time.Millisecond {
+				t.Fatal("earlier deadline ignored")
+			}
+		})
+	}
+}
