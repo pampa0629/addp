@@ -77,11 +77,15 @@ def reused_frontends(repository: Path, environment: dict[str, str], selected: li
     if not selected or environment.get("ADDP_CI_EVENT") != "push":
         return {}
     candidates = {f"{e['name']} frontend (test, build)": e for e in selected
-                  if e["module"] in {"asset", "catalog", "graph", "meta", "service"} and not e.get("playwright")
+                  if ((e["module"] in {"asset", "catalog", "graph", "meta", "service"} and not e.get("playwright"))
+                      or (e["module"] == "agent" and e.get("playwright")))
                   and (repository / e["module"] / "frontend/package-lock.json").is_file()}
     gates = {title: ("frontend-deterministic", f"{e['name']} frontend",
                      {f"Prepare {e['name']} frontend environment", f"Run {e['name']} frontend gate"})
              for title, e in candidates.items()}
+    for title, entry in candidates.items():
+        if entry.get("playwright"):
+            gates[title][2].add(f"Install Chromium for {entry['name']} Playwright tests")
     if not candidates or not (repository / ".node-version").is_file():
         return {}
     node = (repository / ".node-version").read_text().strip()
@@ -89,6 +93,15 @@ def reused_frontends(repository: Path, environment: dict[str, str], selected: li
     for job, record, logs, url in selector["same_tree_pr_jobs"](
             repository, environment, "platform-ci.yml", gates):
         entry = candidates[job["name"]]
+        if entry.get("playwright"):
+            # Agent runs a single Playwright suite between unit tests and build.
+            # Neither a skipped browser step nor a partial pass covers this gate.
+            started = re.findall(r"(?m)^\S+Z Running ([1-9]\d*) tests? using ", logs)
+            passed = re.findall(r"(?m)^\S+Z +([1-9]\d*) passed \(", logs)
+            if (len(started) != 1 or started != passed
+                    or not re.search(r"(?m)^\S+Z ##\[group\]Run npx playwright install --with-deps chromium\r?$", logs)
+                    or not re.search(r"(?m)^\S+Z > vite build\r?$", logs)):
+                continue
         if (record.get("gate_outcome") == "success"
                 and re.findall(r"(?m)^\S+Z node: v(\d+)\.\d+\.\d+\r?$", logs) == [node]
                 and re.search(r"(?m)^\S+Z ##\[group\]Run npm ci\r?$", logs)

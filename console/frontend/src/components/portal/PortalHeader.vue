@@ -54,6 +54,7 @@
         >
           <button
             class="group-tab"
+            :aria-label="t(group.label)"
             :class="{ 'is-active': activeGroup === group.key }"
             @click="$emit('group-click', group)"
           >

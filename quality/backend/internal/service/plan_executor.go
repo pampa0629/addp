@@ -59,28 +59,32 @@ type PlanResult struct {
 	Passed bool             `json:"passed"`
 }
 
-func (e *CheckExecutor) processPendingPlan(ctx context.Context, workerID string) bool {
+func (e *CheckExecutor) claimPendingPlan(ctx context.Context, workerID string) func() {
 	execution, task, err := e.planRepo.ClaimPendingExecution(ctx, workerID, e.workerLease)
 	if err != nil {
 		if ctx.Err() == nil {
 			log.Printf("quality plan claim failed: %v", err)
 		}
-		return false
+		return nil
 	}
 	if execution == nil || task == nil {
-		return false
+		return nil
 	}
+	return func() { e.executeClaimedPlan(ctx, execution, task) }
+}
+
+func (e *CheckExecutor) executeClaimedPlan(ctx context.Context, execution *commonExecution.TaskExecution, task *models.QualityPlan) {
 	e.workerActive.Add(1)
 	defer e.workerActive.Add(-1)
 	lease, err := commonExecution.LeaseFromExecution(*execution)
 	if err != nil {
 		log.Printf("quality plan %s has invalid lease: %v", execution.ExecutionID, err)
-		return true
+		return
 	}
 	config, err := decodePlanExecutionConfig(execution.ExecutionConfig)
 	if err != nil {
 		e.completePlan(ctx, task, execution, lease, nil, failExecution(planConfigInvalidCode, err), false)
-		return true
+		return
 	}
 	gateCtx, cancel := context.WithTimeout(ctx, time.Duration(config.CheckTimeoutMS)*time.Millisecond)
 	heartbeatDone := make(chan error, 1)
@@ -91,10 +95,9 @@ func (e *CheckExecutor) processPendingPlan(ctx context.Context, workerID string)
 	cancel()
 	if heartbeatErr := <-heartbeatDone; heartbeatErr != nil {
 		log.Printf("quality plan %s lease renewal failed: %v", execution.ExecutionID, heartbeatErr)
-		return true
+		return
 	}
 	e.completePlan(ctx, task, execution, lease, result, execErr, timedOut)
-	return true
 }
 
 func decodePlanExecutionConfig(config commonModels.JSONMap) (*planExecutionConfig, error) {

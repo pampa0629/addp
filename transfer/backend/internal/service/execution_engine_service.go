@@ -311,10 +311,8 @@ func (s *ExecutionEngineService) executeWatermarkIncrementalTask(ctx context.Con
 			return err
 		}
 		expectedVersion++
-		if err := s.executionService.UpdateMetrics(ctx, executionID, map[string]interface{}{"records_read": recordsRead, "records_written": recordsWritten}); err != nil {
-			return err
-		}
 		return s.executionService.UpdateExecution(ctx, executionID, map[string]interface{}{
+			"records_read": recordsRead, "records_written": recordsWritten,
 			"checkpoint_offset": recordsRead,
 			"checkpoint_state": map[string]interface{}{
 				"version": "watermark/v1", "committed_position": position,
@@ -1458,15 +1456,10 @@ func (s *ExecutionEngineService) updateEncodedRecordExportMetrics(executionID ui
 }
 
 func (s *ExecutionEngineService) tableProgressCallback(task *models.TransferTask, executionID uint) executor.TableProgressCallback {
+	report := s.taskProgressReporter(task)
 	return func(ctx context.Context, event executor.TableProgressEvent) error {
 		if s.executionService == nil {
 			return nil
-		}
-		if err := s.executionService.UpdateMetrics(ctx, executionID, map[string]interface{}{
-			"records_read":    event.RecordsRead,
-			"records_written": event.RecordsWritten,
-		}); err != nil {
-			return fmt.Errorf("update metrics: %w", err)
 		}
 		checkpointState := map[string]interface{}{
 			"version":          "v1",
@@ -1486,39 +1479,21 @@ func (s *ExecutionEngineService) tableProgressCallback(task *models.TransferTask
 		if event.Final {
 			checkpointState["final"] = true
 		}
-		if err := s.executionService.UpdateExecution(ctx, executionID, map[string]interface{}{
-			"checkpoint_offset": event.RecordsRead,
-			"checkpoint_state":  checkpointState,
-		}); err != nil {
-			return fmt.Errorf("update checkpoint: %w", err)
-		}
-		if task != nil && task.ID != 0 {
-			progress := runningProgress(event.BatchIndex)
-			if err := s.taskRepo.UpdateFields(task.ID, map[string]interface{}{"progress": progress}); err != nil {
-				s.logger.Warn("failed to update task progress", "error", err, "task_id", task.ID, "progress", progress)
-			}
-		}
-		if err := s.executionService.AppendProgressEvent(ctx, executionID, commonExecution.EventInput{Kind: "progress", Counters: map[string]int64{
+		if err := s.executionService.recordBatchProgress(ctx, executionID, checkpointState, map[string]int64{
 			"batch_index": event.BatchIndex, "batch_records": int64(event.BatchRows), "records_read": event.RecordsRead, "records_written": event.RecordsWritten,
-		}}); err != nil {
-			return fmt.Errorf("append progress event: %w", err)
+		}); err != nil {
+			return fmt.Errorf("record batch progress: %w", err)
 		}
+		report(runningProgress(event.BatchIndex))
 		return nil
 	}
 }
 
 func (s *ExecutionEngineService) rawCopyProgressCallback(task *models.TransferTask, executionID uint) executor.RawCopyProgressCallback {
+	report := s.taskProgressReporter(task)
 	return func(ctx context.Context, event executor.RawCopyProgressEvent) error {
 		if s.executionService == nil {
 			return nil
-		}
-		if err := s.executionService.UpdateMetrics(ctx, executionID, map[string]interface{}{
-			"records_read":    event.RecordsRead,
-			"records_written": event.RecordsWritten,
-			"bytes_read":      event.BytesRead,
-			"bytes_written":   event.BytesWritten,
-		}); err != nil {
-			return fmt.Errorf("update raw copy metrics: %w", err)
 		}
 		checkpointState := map[string]interface{}{
 			"version":          "v1",
@@ -1532,40 +1507,25 @@ func (s *ExecutionEngineService) rawCopyProgressCallback(task *models.TransferTa
 		if event.Final {
 			checkpointState["final"] = true
 		}
-		if err := s.executionService.UpdateExecution(ctx, executionID, map[string]interface{}{
-			"checkpoint_offset": event.RecordsRead,
-			"checkpoint_state":  checkpointState,
-		}); err != nil {
-			return fmt.Errorf("update raw copy checkpoint: %w", err)
-		}
-		if task != nil && task.ID != 0 {
-			progress := 99.0
-			if event.Final {
-				progress = 100.0
-			}
-			if err := s.taskRepo.UpdateFields(task.ID, map[string]interface{}{"progress": progress}); err != nil {
-				s.logger.Warn("failed to update raw copy task progress", "error", err, "task_id", task.ID, "progress", progress)
-			}
-		}
-		if err := s.executionService.AppendProgressEvent(ctx, executionID, commonExecution.EventInput{Kind: "progress", Counters: map[string]int64{
+		if err := s.executionService.recordBatchProgress(ctx, executionID, checkpointState, map[string]int64{
 			"bytes_read": event.BytesRead, "bytes_written": event.BytesWritten, "records_read": event.RecordsRead, "records_written": event.RecordsWritten,
-		}}); err != nil {
-			return fmt.Errorf("append raw copy event: %w", err)
+		}); err != nil {
+			return fmt.Errorf("record batch progress: %w", err)
 		}
+		progress := 99.0
+		if event.Final {
+			progress = 100
+		}
+		report(progress)
 		return nil
 	}
 }
 
 func (s *ExecutionEngineService) encodedRecordExportProgressCallback(task *models.TransferTask, executionID uint) executor.EncodedRecordExportProgressCallback {
+	report := s.taskProgressReporter(task)
 	return func(ctx context.Context, event executor.EncodedRecordExportProgressEvent) error {
 		if s.executionService == nil {
 			return nil
-		}
-		if err := s.executionService.UpdateMetrics(ctx, executionID, map[string]interface{}{
-			"records_read": event.RecordsRead, "records_written": event.RecordsWritten,
-			"bytes_read": event.BytesRead, "bytes_written": event.BytesWritten,
-		}); err != nil {
-			return fmt.Errorf("update encoded record export metrics: %w", err)
 		}
 		checkpointState := map[string]interface{}{
 			"version": "v1", "batch_index": event.BatchIndex, "source_offset": event.SourceOffset,
@@ -1576,24 +1536,33 @@ func (s *ExecutionEngineService) encodedRecordExportProgressCallback(task *model
 		if event.Final {
 			checkpointState["final"] = true
 		}
-		if err := s.executionService.UpdateExecution(ctx, executionID, map[string]interface{}{
-			"checkpoint_offset": event.RecordsRead,
-			"checkpoint_state":  checkpointState,
-		}); err != nil {
-			return fmt.Errorf("update encoded record export checkpoint: %w", err)
-		}
-		if task != nil && task.ID != 0 {
-			progress := runningProgress(event.BatchIndex)
-			if event.Final {
-				progress = 100
-			}
-			if err := s.taskRepo.UpdateFields(task.ID, map[string]interface{}{"progress": progress}); err != nil {
-				s.logger.Warn("failed to update encoded record export task progress", "error", err, "task_id", task.ID)
-			}
-		}
-		return s.executionService.AppendProgressEvent(ctx, executionID, commonExecution.EventInput{Kind: "progress", Counters: map[string]int64{
+		if err := s.executionService.recordBatchProgress(ctx, executionID, checkpointState, map[string]int64{
 			"batch_index": event.BatchIndex, "batch_records": int64(event.BatchRecords), "records_read": event.RecordsRead, "records_written": event.RecordsWritten, "bytes_read": event.BytesRead, "bytes_written": event.BytesWritten,
-		}})
+		}); err != nil {
+			return fmt.Errorf("record batch progress: %w", err)
+		}
+		progress := runningProgress(event.BatchIndex)
+		if event.Final {
+			progress = 100
+		}
+		report(progress)
+		return nil
+	}
+}
+
+// Execution counters and checkpoints advance every batch. The task only
+// displays a percentage, which can stay at 99 for many batches.
+func (s *ExecutionEngineService) taskProgressReporter(task *models.TransferTask) func(float64) {
+	last := -1.0
+	return func(progress float64) {
+		if task == nil || task.ID == 0 || progress == last {
+			return
+		}
+		if err := s.taskRepo.UpdateProgress(task.ID, progress); err != nil {
+			s.logger.Warn("failed to update task progress", "error", err, "task_id", task.ID, "progress", progress)
+			return
+		}
+		last = progress
 	}
 }
 
