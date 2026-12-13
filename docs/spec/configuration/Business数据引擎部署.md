@@ -12,6 +12,8 @@ Business 的独立采集选择由同一 `business/.env` 中 `ADDP_POSTGRES_METRI
 
 ## Business 数据引擎部署参数
 
+Polaris、StarRocks 和 GaussDB 通过独立 profile 按需部署。首次启动分别使用 `bash business/scripts/start.sh -polaris`、`-starrocks`、`-gaussdb`。默认启动和 `-all` 均不选取这些 profile。Polaris 服务与专用 PostgreSQL、StarRocks、GaussDB 使用 Docker 的 `unless-stopped` 策略。Docker 重启时恢复此前运行的容器，显式停止后保持停用。配置变更通过对应的标准启动入口应用。例外与启动条件见 [Business 容器重启策略](../../../business/README.md#容器重启策略)。
+
 RustFS 使用独立 `rustfs` profile，通过 `business/scripts/start.sh -rustfs` 显式启用，不进入默认启动和 `-all`。Compose 固定官方 1.0.5 多架构镜像及 OCI 摘要；单节点单磁盘数据独占 `rustfs_data` 卷，停止和重建保留卷。部署配置归 `business/.env`：`RUSTFS_ACCESS_KEY` 与 `RUSTFS_SECRET_KEY` 必填，Secret 至少 12 字符，拒绝官方公开默认凭据；`RUSTFS_API_PORT=9004`、`RUSTFS_CONSOLE_PORT=9005` 仅绑定回环，显式冲突失败。沿用官方非 root 启动入口，API `/health` 与 Console `/rustfs/console/health` 均通过才就绪。Business 不调用 System API；部署不自动获得平台引擎插件或数据权限，接入及测试边界见 [Business README](../../../business/README.md#rustfs-business-部署)。
 
 Business MySQL 作为本地 CDC 测试源时使用独立配置文件 `business/.env`：

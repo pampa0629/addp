@@ -370,9 +370,10 @@ test('ENVI approval requires a complete same-directory raster/header pair', asyn
  }
 })
 
-test('KML and KMZ approval requires one exact container file', async () => {
-  for (const format of ['kml', 'kmz']) {
-    const target = filePath(`field-sites.${format.toUpperCase()}`)
+test('KML, KMZ and NetCDF approval requires one exact container file', async () => {
+  for (const extension of ['kml', 'kmz', 'nc', 'nc4', 'cdf']) {
+    const format = ['kml', 'kmz'].includes(extension) ? extension : 'netcdf'
+    const target = filePath(`field-sites.${extension.toUpperCase()}`)
     const facts = (path, fingerprint) => ({
       schema_version: 'meta.data_item_authorization_facts/v1',
       engine_id: path.engine_id,
@@ -402,7 +403,7 @@ test('KML and KMZ approval requires one exact container file', async () => {
         return value
       }), /invalidDataItemBoundary/)
     }
-    for (const invalid of [filePath('field-sites.gml'), objectPath(`field-sites.${format}`)]) {
+    for (const invalid of [filePath('field-sites.gml'), filePath('field-sites.netcdf'), objectPath(`field-sites.${extension}`)]) {
       await assert.rejects(observeNativeApprovalBinding(invalid, async (_, fingerprint) => (
         facts(invalid, fingerprint)
       )), /invalidDataItemBoundary/)

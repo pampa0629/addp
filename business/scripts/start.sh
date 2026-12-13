@@ -104,16 +104,17 @@ ENABLE_OCEANBASE=false
 ENABLE_TIDB=false
 ENABLE_OPENGAUSS=false
 ENABLE_REDPANDA=false
-HAS_ARGS=false
+START_DEFAULTS=false
+if [ "$#" -eq 0 ]; then
+    START_DEFAULTS=true
+fi
 
 for arg in "$@"; do
-    HAS_ARGS=true
     case $arg in
         -all)
-            ENABLE_PG=true
+            START_DEFAULTS=true
             ENABLE_ORACLE=true
             ENABLE_SUPERMAP_PG=true
-            ENABLE_MINIO=true
             ENABLE_CLICKHOUSE=true
             ENABLE_MONGODB=true
             ENABLE_ELASTICSEARCH=true
@@ -188,7 +189,7 @@ for arg in "$@"; do
             ENABLE_NFS=true
             ;;
         -h|--help)
-            echo "  -polaris                                # 独立 Iceberg REST Catalog profile"
+            echo "  -polaris                                # 独立 Iceberg REST Catalog profile，不属于 -all"
             echo "  -rustfs                                 # 独立 RustFS profile，不属于 -all"
             echo "  -ftp                                    # 独立 FTP/显式FTPS profile，不属于 -all"
             echo "  -trino                                   # 独立 Trino profile，不属于 -all"
@@ -231,8 +232,8 @@ for arg in "$@"; do
     esac
 done
 
-# 如果没有指定任何参数，默认启动 PostgreSQL + MinIO
-if [ "$HAS_ARGS" = false ]; then
+# 无参数和 -all 都包含默认服务，单独点选服务时只启动所选项。
+if [ "$START_DEFAULTS" = true ]; then
     ENABLE_PG=true
     ENABLE_MINIO=true
 fi
@@ -1212,12 +1213,6 @@ if [ "$ENABLE_PG" = true ]; then
     echo ""
 fi
 
-# 8. 完成
-echo -e "${GREEN}========================================${NC}"
-echo -e "${GREEN}  ✓ 业务库启动完成！${NC}"
-echo -e "${GREEN}========================================${NC}"
-echo ""
-
 # 动态显示已启动的服务访问信息
 if [ "$ENABLE_PG" = true ]; then
     echo -e "PostgreSQL: localhost:${PG_PORT}"
@@ -1295,4 +1290,8 @@ observation_result=0
 if [ ${#observation_kinds[@]} -gt 0 ]; then
     python3 "$PROJECT_ROOT/../scripts/infra/metrics-sources.py" up --resolved-env --scope business "${observation_kinds[@]}" || observation_result=1
 fi
+
+echo -e "${GREEN}========================================${NC}"
+echo -e "${GREEN}  ✓ 业务库启动完成！${NC}"
+echo -e "${GREEN}========================================${NC}"
 exit "$observation_result"

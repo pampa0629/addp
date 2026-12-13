@@ -39,6 +39,8 @@ ROWS = [[-9007199254740993, "-200.987654321098765432", None],
         [9007199254740993, "100.123456789012345678", "中文  "]]
 ALLOWED = {
     ("pg_source", "public", "orders"): {"id", "amount", "customer_id"},
+    ("pg_source", "public", "stations"): {"site"},
+    ("mysql_source", "addp_test", "parcels"): {"id", "boundary", "marker", "payload"},
     ("pg_source", "public", "orders_view"): {"id"},
     ("mysql_source", "addp_test", "customers"): {"id", "label"},
     ("mysql_source", "addp_test", "slow_read"): {"held"},
@@ -181,6 +183,11 @@ class Probe:
                 CREATE USER reader WITH PASSWORD '{READER}';
                 GRANT SELECT ON orders TO reader;
             """)
+            self.sql(PG_SQL, """
+                CREATE TABLE stations (site point);
+                INSERT INTO stations VALUES (point(1,1));
+                GRANT SELECT ON stations TO reader;
+            """)
             self.sql(twin, "INSERT INTO orders VALUES (73,1,1,0)")
             assert self.sql(twin, "SET ROLE reader; SELECT id FROM public.orders") == "73"
         self.sql(MY_SQL, f"""
@@ -193,6 +200,12 @@ class Probe:
         """)
         if native_admission:
             self.sql(MY_SQL, """
+                CREATE TABLE parcels (id int PRIMARY KEY, boundary polygon, marker geometry, payload varbinary(32));
+                INSERT INTO parcels VALUES
+                    (1, ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))',32650), POINT(1,2), X'000000000101000000000000000000F03F0000000000000040'),
+                    (2, ST_GeomFromText('POLYGON((3 3,4 3,4 4,3 4,3 3))',32650), NULL, NULL),
+                    (3, NULL, NULL, NULL);
+                GRANT SELECT ON addp_test.parcels TO 'reader'@'%';
                 CREATE VIEW slow_read AS SELECT IF(SLEEP(45)=0, id, NULL) AS held FROM customers;
                 GRANT SELECT ON addp_test.slow_read TO 'reader'@'%';
             """)
@@ -387,6 +400,7 @@ class Probe:
         _, stock = self.query(statement)
         assert stock == [[-9007199254740993], [73], [9007199254740993]], stock
 
+        assert self.query("SELECT typeof(boundary) FROM mysql_source.addp_test.parcels LIMIT 1")[1] == [["varbinary"]]
         context = Path(__file__).resolve().parents[2] / "business" / "trino"
         image = self.project + ":business-trino-484"
         subprocess.run(["docker", "build", "-t", image, str(context)], check=True, timeout=300)
@@ -444,6 +458,14 @@ class Probe:
         aggregate = self.query("SELECT count(*) FROM pg_source.public.orders")[1]
         assert aggregate == [[2]], aggregate
         assert self.query(JOIN)[1] == ROWS
+        self.sql(PG_SQL, "REVOKE SELECT ON orders FROM reader;")
+        try:
+            _, denied_rows = self.query(statement, "JDBC_ERROR", "ADDP_SOURCE_READ_DENIED")
+            assert not denied_rows
+        finally:
+            self.sql(PG_SQL, "GRANT SELECT ON orders TO reader;")
+        assert self.query(JOIN)[1] == ROWS
+
         def source_reads():
             log = self.sql(PG_SQL, "SELECT pg_read_file(pg_current_logfile('jsonlog'));")
             messages = [record["message"] for line in log.splitlines() if line.strip()
@@ -458,6 +480,24 @@ class Probe:
             "only_aggregate": aggregate, "source_statements": source_statements,
             "connector_source_sha256": hashlib.sha256((context / "CollationAwareQueryBuilder.java").read_bytes()).hexdigest(),
         })
+
+    def verify_spatial(self):
+        spatial_id, spatial = self.query("""
+            SELECT f.id, ST_GeometryType(f.boundary), ST_Intersects(s.site, f.boundary),
+                   ST_X(f.marker), ST_Y(f.marker), to_hex(f.payload)
+            FROM pg_source.public.stations s CROSS JOIN mysql_source.addp_test.parcels f
+            ORDER BY f.id
+        """)
+        assert spatial == [
+            [1, "ST_Polygon", True, 1, 2, "000000000101000000000000000000F03F0000000000000040"],
+            [2, "ST_Polygon", False, None, None, None],
+            [3, None, None, None, None, None],
+        ], spatial
+        spatial_checks = self.assert_reads(
+            spatial_id,
+            ("pg_source", "public", "stations", frozenset({"site"}), True),
+            ("mysql_source", "addp_test", "parcels", frozenset({"id", "boundary", "marker", "payload"}), True))
+        save_json(self.output / "spatial.json", {"query_id": spatial_id, "rows": spatial, "checks": spatial_checks})
 
     def verify_worker_ordinary_reads(self):
         # Pause the unchanged source check immediately after it takes the lock
@@ -714,6 +754,35 @@ def configure_online_worker(directory, spec):
     }
 
 
+def wait_for_active_workers(probe, coordinator, expected):
+    # A stopped container can still be scheduled until Trino refreshes its node view.
+    # Read the coordinator JVM locally without a SQL query or a management port.
+    started = time.monotonic()
+
+    def observed():
+        output = subprocess.check_output(
+            ["docker", "exec", "-i", coordinator, "java", "-Xmx48m", "--source", "25", "/dev/stdin"],
+            text=True, timeout=10, input="""
+import com.sun.tools.attach.VirtualMachine;
+import javax.management.ObjectName;
+import javax.management.remote.*;
+void main() throws Exception {
+    var vm = VirtualMachine.attach("1");
+    var url = new JMXServiceURL(vm.startLocalManagementAgent());
+    vm.detach();
+    try (var connection = JMXConnectorFactory.connect(url)) {
+        var manager = new ObjectName("trino.node:name=CoordinatorNodeManager");
+        System.out.println(connection.getMBeanServerConnection().getAttribute(manager, "ActiveWorkerCount"));
+    }
+}
+""")
+        count = int(output)
+        if count == expected:
+            return {"count": count, "elapsed_ms": round((time.monotonic() - started) * 1000)}
+
+    return probe.wait(observed, f"coordinator to observe {expected} active Trino Workers", 30)
+
+
 def online_worker(probe, network):
     container = probe.compose("ps", "-q", "trino-worker", capture_output=True).stdout.strip()
     if not container:
@@ -848,7 +917,7 @@ def online(action):
             raise ValueError("Trino coordinator registration changed")
         for source in expected["sources"]:
             current = operator.request("GET", f"/api/v1/system/engines/{source['engine_id']}", (200,)).payload
-            if (current["id"] != source["engine_id"] or current["version"] != source["version"]
+            if (current["id"] != source["engine_id"] or current["connection_version"] != source["version"]
                     or current["engine_type"] != source["engine_type"]
                     or any(current["connection_info"].get(key) != source[key]
                            for key in ("host", "port", "database", "user"))):
@@ -892,7 +961,7 @@ def online(action):
             descriptor = {"name": name, "engine_type": kind, "engine_origin": "general", "connection_info": info}
             engine = registration.register_engine(operator.base_url, operator.token, descriptor)
             registered = operator.request("GET", f"/api/v1/system/engines/{engine}", (200,)).payload
-            version = int(registered["version"])
+            version = int(registered["connection_version"])
             sources.append({"engine_id": engine, "version": version, "engine_type": kind, "catalog": catalog,
                             "host": address, "port": port, "database": "addp_test", "user": info["user"],
                             "jdbc_host": address, "jdbc_user": "reader"})
@@ -1021,13 +1090,23 @@ def online(action):
         grants_sha256 = hashlib.sha256(grants_file.read_bytes()).hexdigest()
         if action == "advance-source-version":
             verify_registration(expected, approval)
-            current = operator.request("PUT", path, (200,), {"version": pg["version"],
-                                       "description": "Isolated Trino binding version acceptance"}).payload
-            if current["version"] <= pg["version"]:
-                raise ValueError("the isolated PostgreSQL registration did not advance")
-            next_version = current["version"]
+            before = operator.request("GET", path, (200,)).payload
+            metadata = operator.request("PUT", path, (200,), {"version": before["version"],
+                                        "description": "Isolated Trino binding version acceptance"}).payload
+            if metadata["version"] <= before["version"] or metadata["connection_version"] != pg["version"]:
+                raise ValueError("metadata edit invalidated the approved source")
+            verify_registration(expected, approval)
+            # Change only the isolated registration credential. The JDBC reader and grants stay fixed.
+            rotated = REGISTRATION_READER + "-rotated"
+            probe.sql(PG_SQL, f"ALTER ROLE registration_reader PASSWORD '{rotated}';")
+            current = operator.request("PUT", path, (200,), {"version": metadata["version"],
+                                       "connection_info": {"password": rotated}}).payload
+            next_version = current["connection_version"]
+            if next_version <= metadata["version"] or next_version != current["version"]:
+                raise ValueError("registration credential rotation did not advance the source binding")
             evidence = {"source_engine_id": pg["engine_id"], "catalog": pg["catalog"],
                         "approved_version": pg["version"], "current_version": next_version,
+                        "metadata_edit_version": metadata["version"], "unchanged_connection_version": metadata["connection_version"],
                         "before_manifest_sha256": hashlib.sha256(original).hexdigest(),
                         "grants_sha256": grants_sha256}
             pg["version"] = next_version
@@ -1112,12 +1191,15 @@ def online(action):
             "fixture_grants_sha256": hashlib.sha256(grants_file.read_bytes()).hexdigest(),
         }
         if action == "stop-worker":
+            before = wait_for_active_workers(probe, coordinator, 1)
             probe.compose("stop", "trino-worker")
             running = subprocess.check_output(["docker", "inspect", "-f", "{{.State.Running}}",
                                                previous_topology["worker_container"]], text=True, timeout=15).strip()
             if running != "false":
                 raise ValueError("Trino Worker was still running after stop")
+            stopped = wait_for_active_workers(probe, coordinator, 0)
             save_json(lifecycle, {"before_rejoin": state_before, "worker_stopped": True,
+                                  "active_workers_before_stop": before, "active_workers_after_stop": stopped,
                                   "previous_worker_address": expected["worker_address"]})
             return
         evidence = json.loads(lifecycle.read_text())
@@ -1127,6 +1209,7 @@ def online(action):
         worker, image, address = online_worker(probe, business_network)
         if worker != previous_topology["worker_container"] or image != previous_topology["image_id"]:
             raise ValueError("Trino rejoin did not restart the same fixture Worker")
+        evidence["active_workers_after_rejoin"] = wait_for_active_workers(probe, coordinator, 1)
         expected["worker_address"] = address
         save_json(expected_file, expected)
         evidence.update(worker_rejoined=True, worker_container=worker, rejoined_worker_address=address)
@@ -1221,6 +1304,7 @@ def main():
             probe.seed()
             probe.run()
             probe.verify_pg_only()
+            probe.verify_spatial()
             probe.verify_worker_ordinary_reads()
             probe.verify_develop_callback()
         finally:

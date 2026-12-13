@@ -1,5 +1,11 @@
 {
   "meta": {
+    "iceberg": {
+      "tables": "已扫描的表",
+      "select": "选择已扫描的表",
+      "empty": "暂无可见的 Iceberg 表",
+      "error": "无法加载已扫描的表"
+    },
     "executionResult": {
       "title": "扫描执行结果",
       "engine": "引擎 ID",

@@ -1,12 +1,18 @@
 <template>
-  <section class="netcdf-globe">
-    <el-form v-if="!cut.active" inline size="small" class="controls" @submit.prevent="readPoint">
+  <section ref="host" class="netcdf-globe">
+    <el-form v-if="normal" inline size="small" class="controls" @submit.prevent="readPoint">
       <el-form-item :label="t('gridPreview.globeDepth')">
-        <select v-model.number="layer" :aria-label="t('gridPreview.globeDepth')" :disabled="!overview" @change="load">
+        <select :value="layer" :aria-label="t('gridPreview.globeDepth')" :disabled="!overview" @change="seek(Number($event.target.value))">
           <option v-for="(depth, index) in overview?.globe.depth" :key="index" :value="index">
             {{ depthLabel(depth) }} km
           </option>
         </select>
+        <input v-if="lastLayer > 0" class="depth-slider" type="range" min="0" :max="lastLayer" step="1"
+          :value="layer" :aria-label="t('manager.netcdfGlobe.depthSlider')" :aria-valuetext="depthLabel(overview.globe.depth[layer]) + ' km'"
+          @input="scrub" @change="seek(Number($event.target.value))" />
+        <el-button v-if="lastLayer > 0" native-type="button" :disabled="loading && !playing" @click="playing ? pause() : play()">
+          {{ t(playing ? 'manager.netcdfGlobe.pause' : 'manager.netcdfGlobe.play') }}
+        </el-button>
       </el-form-item>
       <el-form-item :label="t('gridPreview.globeLatitude')">
         <el-input-number v-model="latitude" :min="-90" :max="90" :precision="2" :aria-label="t('gridPreview.globeLatitude')" />
@@ -14,7 +20,7 @@
       <el-form-item :label="t('gridPreview.globeLongitude')">
         <el-input-number v-model="longitude" :min="-180" :max="360" :precision="2" :aria-label="t('gridPreview.globeLongitude')" />
       </el-form-item>
-      <el-button native-type="submit" :disabled="!overview || loading || latitude == null || longitude == null" :loading="reading">
+      <el-button native-type="submit" :disabled="!overview || (loading && !playing) || latitude == null || longitude == null" :loading="reading">
         {{ t('gridPreview.globeReadPoint') }}
       </el-button>
     </el-form>
@@ -35,13 +41,36 @@
       <label>{{ t('manager.netcdfGlobe.depthScale') }}
         <input v-model.number="depthScale" type="range" min="50" :max="depthScaleMax" step="5" /> <output>{{ depthScale }}%</output>
       </label>
-      <label v-if="!cut.active"><input v-model="showSections" type="checkbox" :disabled="!overview" />
+      <label v-if="normal"><input v-model="showSections" type="checkbox" :disabled="!overview" />
         {{ t('manager.netcdfGlobe.sections') }}
       </label>
-      <el-button size="small" :disabled="!overview" @click="switchRegion">
+      <el-button v-if="!path.active" size="small" :disabled="!overview" @click="switchRegion">
         {{ t(cut.active ? 'manager.netcdfGlobe.region.leave' : 'manager.netcdfGlobe.region.open') }}
       </el-button>
+      <el-button v-if="!cut.active" size="small" :disabled="!overview" @click="switchPath">
+        {{ t(path.active ? 'manager.netcdfGlobe.region.leave' : 'manager.netcdfGlobe.path.open') }}
+      </el-button>
       <el-button size="small" :disabled="!overview" @click="resetCamera">{{ t('manager.netcdfGlobe.resetCamera') }}</el-button>
+      <el-button class="fullscreen-toggle" size="small" :disabled="fullscreenPending" @click="toggleFullscreen">
+        {{ t(isFullscreen ? 'manager.netcdfGlobe.exitFullscreen' : 'manager.netcdfGlobe.fullscreen') }}
+      </el-button>
+    </div>
+    <div v-if="path.active" class="display-controls path-controls">
+      <template v-if="!path.ready">
+        <el-button size="small" :disabled="!path.vertices.length" @click="path.vertices = path.vertices.slice(0, -1); error = ''">
+          {{ t('manager.netcdfGlobe.region.undo') }}
+        </el-button>
+        <el-button size="small" type="primary" :disabled="path.vertices.length < 2" @click="finishPath">
+          {{ t('manager.netcdfGlobe.path.build') }}
+        </el-button>
+        <span class="region-hint">{{ t('manager.netcdfGlobe.path.draw') }}</span>
+      </template>
+      <el-button size="small" :disabled="!path.vertices.length" @click="clearPath(); error = ''">{{ t('manager.netcdfGlobe.path.clear') }}</el-button>
+      <output>{{ t('manager.netcdfGlobe.region.vertices', { count: path.vertices.length }) }}</output>
+      <span v-if="plan">{{ plan.length.toFixed(1) }} km</span>
+      <span v-if="path.failed" role="alert">{{ t('manager.netcdfGlobe.path.failed') }}</span>
+      <el-button v-if="path.failed" size="small" @click="retry">{{ t('manager.netcdfGlobe.profileRetry') }}</el-button>
+      <span v-else-if="path.ready && !section">{{ t('manager.netcdfGlobe.profileLoading') }}</span>
     </div>
     <div v-if="cut.active" class="region-controls">
       <div class="display-controls">
@@ -86,12 +115,22 @@
       </div>
     </div>
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
-    <div class="surface" v-loading="loading || cut.loading">
-      <div ref="surface" class="viewport" :class="{ drawing: cut.active && !cut.closed }" :aria-label="t('gridPreview.globe')" />
-      <output v-if="point && !cut.active" class="point">
-        {{ point.latitude }}°, {{ point.longitude }}° · {{ depthLabel(point.depth) }} km ·
-        <strong data-testid="netcdf-globe-point">{{ point.value === null ? t('gridPreview.missing') : point.value + ' %' }}</strong>
-      </output>
+    <div class="globe-workspace">
+      <div class="surface" v-loading="(loading && !playing) || cut.loading">
+        <div ref="surface" class="viewport" :class="{ drawing: (cut.active && !cut.closed) || (path.active && !path.ready) }" :aria-label="t('gridPreview.globe')" />
+        <span v-for="badge in badges" :key="badge.slot" class="pin-badge" aria-hidden="true"
+          :style="{ left: badge.left, top: badge.top, backgroundColor: badge.color }">{{ badge.slot }}</span>
+        <output v-if="point && normal" class="point">
+          {{ point.latitude }}°, {{ point.longitude }}° · {{ depthLabel(point.depth) }} km ·
+          <strong data-testid="netcdf-globe-point">{{ point.value === null ? t('gridPreview.missing') : point.value + ' %' }}</strong>
+        </output>
+      </div>
+      <NetCDFPathSection v-if="cursor" :plan="plan" :section="section" :globe="overview.globe"
+        :cursor="cursor" :depth-label="depthLabel" :palette="palette" :limit="limit"
+        @hover="hover = $event" @select="select" />
+      <NetCDFDepthProfile v-if="overview && normal" :target="profile" :pins="pins"
+        @update:pins="updatePins" @locate="locatePin"
+        :layer="overview.selection.indices[0]" :depth-label="depthLabel" :load-slice="loadSlice" @select="seek" />
     </div>
     <div v-if="overview" class="legend">
       <span>{{ -limit }}%</span><span class="scale" :style="{ background: legendGradient }" /><span>{{ limit }}%</span>
@@ -124,15 +163,20 @@
 <script setup>
 import { computed, onMounted, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useElementFullscreen } from '@addp/common-frontend'
 import {
   AmbientLight, BufferGeometry, CanvasTexture, Color, DirectionalLight, DoubleSide, Float32BufferAttribute, Group,
   Line, LineBasicMaterial, LinearFilter, Mesh, MeshBasicMaterial, MeshLambertMaterial, PerspectiveCamera,
   Raycaster, RepeatWrapping, Scene, Sphere, SphereGeometry, SRGBColorSpace, Vector2, Vector3, WebGLRenderer
 } from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
-import { globeCoordinate, globeGradient, globePosition as position, globeSliceSelection, nearestCoordinate, renderGlobeSlice } from '@/utils/netcdfGlobe'
-import { globeRegion, globeRegionLine, globeRegionMesh, maxRegionVertices, regionCurtain } from '@/utils/netcdfGlobeRegion'
+import { globeCoordinate, globeGradient, globePosition as position, globeSliceSelection, nearestCoordinate, profilePins, profileSlots, renderGlobeSlice } from '@/utils/netcdfGlobe'
+import { curtainWall, globeRegion, globeRegionLine, globeRegionMesh, maxRegionVertices, regionCurtain } from '@/utils/netcdfGlobeRegion'
 import coastlines from './netcdf-coastlines.json'
+import { earthRadius, pathDirections } from '@/utils/netcdfGlobePath'
+import { useNetCDFPath } from './useNetCDFPath'
+import NetCDFPathSection from './NetCDFPathSection.vue'
+import NetCDFDepthProfile from './NetCDFDepthProfile.vue'
 
 const props = defineProps({
   variable: { type: Object, required: true },
@@ -141,10 +185,18 @@ const props = defineProps({
 })
 const emit = defineEmits(['change-view'])
 const { t } = useI18n()
+const host = ref(null)
+const { isFullscreen, pending: fullscreenPending, toggleFullscreen } = useElementFullscreen(host, {
+  onError: () => { error.value = t('manager.netcdfGlobe.fullscreenFailed') }
+})
 const surface = ref(null)
 const overview = shallowRef(null)
 const initial = props.initialView
 const layer = ref(initial.layer ?? 0)
+const lastLayer = computed(() => (overview.value?.globe.depth.length ?? 0) - 1)
+const playing = ref(false)
+let playbackTimer
+let trackPoint = false
 const latitude = ref(initial.latitude ?? 30)
 const longitude = ref(initial.longitude ?? 45)
 const palette = ref(initial.palette === 'violetOrange' ? 'violetOrange' : 'blueRed')
@@ -154,6 +206,9 @@ const depthScale = ref(initial.depth_scale ?? 100)
 const showSections = ref(initial.sections === true)
 const legendGradient = computed(() => globeGradient(palette.value))
 const point = shallowRef(null)
+const profile = shallowRef(null)
+const pins = shallowRef([])
+const badges = shallowRef([])
 const error = ref('')
 const loading = ref(false)
 const reading = ref(false)
@@ -177,22 +232,34 @@ const cut = reactive({
   faces: ['openTop', 'bottomOnly'].includes(priorRegion?.faces) ? priorRegion.faces : 'all',
   loading: false
 })
-const sectionsVisible = computed(() => showSections.value && !cut.active)
+const { path, plan, section, settings, cursor, hover, select, clear: clearPath, retry } = useNetCDFPath(props, overview, layer)
+const normal = computed(() => !cut.active && !path.active)
+const sectionsVisible = computed(() => showSections.value && normal.value)
 const polygon = computed(() => cut.closed ? globeRegion(cut.vertices) : null)
 const regionLayers = computed(() => (overview.value?.globe.depth || [])
   .map((depth, index) => ({ depth, index })).sort((a, b) => a.depth - b.depth))
-const earthRadius = 6371
+let pathWall
 let globeRequest, pointRequest, sectionRequest, renderer, observer, controls, sphere, reference, marker, camera
 let walls = []
 let pointerDown, render
 let repaintFrame
 let cutRequest, cutBundle, cutMesh, cutRim
 
+// Resolve rounded label collisions once per axis, not once per option per frame.
+const ambiguousLabels = computed(() => {
+  const seen = new Set()
+  const duplicates = new Set()
+  for (const depth of overview.value?.globe.depth || []) {
+    const label = depth.toFixed(2)
+    if (seen.has(label)) duplicates.add(label)
+    seen.add(label)
+  }
+  return duplicates
+})
+
 function depthLabel(depth) {
   const label = depth.toFixed(2)
-  return overview.value?.globe.depth.some(other => other !== depth && other.toFixed(2) === label)
-    ? String(depth)
-    : label
+  return ambiguousLabels.value.has(label) ? String(depth) : label
 }
 
 function report(errorValue) {
@@ -220,7 +287,51 @@ const markers = computed(() => sectionResults.value.map((result, index) => {
   return { left: `${(normalised + span) / (2 * span) * 100}%`, top: `${(depth - top) / (bottom - top) * 100}%` }
 }))
 
-async function load() {
+function stopPlayback() {
+  if (!playing.value) return
+  playing.value = false
+  clearTimeout(playbackTimer)
+  globeRequest?.abort()
+  loading.value = false
+  saveView()
+}
+
+function pause() {
+  stopPlayback()
+  if (trackPoint) readPoint()
+}
+
+function play() {
+  playing.value = true
+  advance()
+}
+
+async function advance() {
+  const next = layer.value === lastLayer.value ? 0 : layer.value + 1
+  if (!await load(next) || !playing.value) return
+  if (next === lastLayer.value) return pause()
+  playbackTimer = setTimeout(advance, 600)
+}
+
+function onVisibilityChange() {
+  if (document.hidden) stopPlayback()
+}
+
+// Preview the depth label while dragging. Only request a slice on commit.
+function scrub(event) {
+  stopPlayback()
+  globeRequest?.abort()
+  loading.value = false
+  layer.value = Number(event.target.value)
+}
+
+async function seek(index) {
+  stopPlayback()
+  layer.value = index
+  if (await load(index) && trackPoint) await readPoint()
+}
+
+async function load(index) {
   pointRequest?.abort()
   reading.value = false
   point.value = null
@@ -230,10 +341,12 @@ async function load() {
   const request = new AbortController()
   globeRequest = request
   try {
-    const result = await props.loadSlice(globeSliceSelection(props.variable, layer.value), request.signal)
+    const result = await props.loadSlice(globeSliceSelection(props.variable, index), request.signal)
     if (request.signal.aborted) return
     const firstLayer = !overview.value
+    layer.value = index
     overview.value = result
+    if (firstLayer && initial.pins?.length) pins.value = profilePins(initial.pins, result.globe)
     const shallowest = regionLayers.value[0], deepest = regionLayers.value.at(-1)
     if (!(regionDepth(cut.top) < regionDepth(cut.bottom))) {
       cut.top = regionDepth(layer.value) < deepest.depth ? layer.value : shallowest.index
@@ -241,11 +354,14 @@ async function load() {
     }
     depthScale.value = Math.min(depthScale.value, depthScaleMax.value)
     paintGlobe()
-    if (firstLayer && cut.active && polygon.value) resetCamera()
-    saveView()
+    if (firstLayer && ((cut.active && polygon.value) || (path.active && plan.value))) resetCamera()
+    if (!playing.value) saveView()
+    return true
   } catch (failure) {
     if (!request.signal.aborted) {
       if (overview.value) layer.value = overview.value.selection.indices[0]
+      profile.value = null
+      stopPlayback()
       report(failure)
     }
   } finally {
@@ -270,19 +386,23 @@ function paintGlobe() {
 
 function updatePresentation() {
   if (!overview.value || !sphere) return
-  sphere.visible = !(cut.active && cutMesh)
+  sphere.visible = !(cut.active && cutMesh) && !pathWall
   sphere.scale.setScalar(radiusAt(selectedDepth.value))
   sphere.material.opacity = opacity.value / 100
   sphere.material.depthWrite = opacity.value === 100
-  marker.visible = !cut.active && Boolean(point.value)
-  if (point.value) {
+  marker.visible = Boolean(cursor.value || (normal.value && point.value))
+  if (cursor.value) {
+    marker.position.copy(plan.value.stations[cursor.value.station]).multiplyScalar(radiusAt(regionDepth(cursor.value.layer)))
+  } else if (point.value) {
     marker.position.copy(position(point.value.longitude, point.value.latitude, radiusAt(point.value.depth) + 0.006))
   }
   render()
 }
 
 async function readPoint() {
+  stopPlayback()
   if (!overview.value || loading.value || latitude.value == null || longitude.value == null) return
+  trackPoint = true
   const { globe, selection } = overview.value
   const y = nearestCoordinate(globe.latitude, latitude.value)
   const x = nearestCoordinate(globe.longitude, longitude.value, true)
@@ -298,13 +418,61 @@ async function readPoint() {
     const cell = await props.loadSlice({ ...plane, x, y, width: 1, height: 1 }, request.signal)
     if (!request.signal.aborted) {
       point.value = { latitude: globe.latitude[y], longitude: globe.longitude[x], depth, value: cell.valid[0][0] ? cell.values[0][0] : null }
+      if (!profile.value) profile.value = { globe, x, y, variable: props.variable, version: overview.value.source_version }
       updatePresentation()
     }
   } catch (failure) {
-    if (!request.signal.aborted) report(failure)
+    if (!request.signal.aborted) {
+      profile.value = null
+      report(failure)
+    }
   } finally {
     if (!request.signal.aborted) reading.value = false
   }
+}
+
+function updatePins(next) {
+  pins.value = next
+  saveView()
+}
+
+function locatePin({ x, y }) {
+  stopPlayback()
+  latitude.value = overview.value.globe.latitude[y]
+  const lon = overview.value.globe.longitude[x]
+  longitude.value = lon > 180 ? lon - 360 : lon
+  camera.position.copy(position(lon, latitude.value, camera.position.length()))
+  controls.update()
+  render()
+  readPoint()
+}
+
+// Project after the camera matrices update. Hide labels behind the visible shell.
+function projectPins() {
+  if (plan.value) {
+    badges.value = plan.value.turns.map((station, i) => {
+      const vertex = plan.value.stations[station].clone().multiplyScalar(1.05).project(camera)
+      return { slot: String.fromCharCode(65 + i), left: (vertex.x + 1) * 50 + '%',
+        top: (1 - vertex.y) * 50 + '%', color: 'var(--el-color-primary)' }
+    })
+    return
+  }
+  if (!pins.value.length || !overview.value || !normal.value || !profile.value) {
+    if (badges.value.length) badges.value = []
+    return
+  }
+  const { longitude, latitude } = overview.value.globe
+  const radius = radiusAt(selectedDepth.value)
+  const visible = []
+  for (const { x, y, slot, hidden } of pins.value) {
+    if (hidden) continue
+    const vertex = position(longitude[x], latitude[y], radius)
+    if (vertex.dot(camera.position) <= radius * radius) continue
+    vertex.project(camera)
+    visible.push({ slot, left: (vertex.x + 1) * 50 + '%', top: (1 - vertex.y) * 50 + '%',
+      color: 'var(--el-color-' + profileSlots[slot] + ')' })
+  }
+  badges.value = visible
 }
 
 function saveView() {
@@ -318,16 +486,21 @@ function saveView() {
     opacity: opacity.value,
     depth_scale: depthScale.value,
     sections: showSections.value,
+    pins: pins.value,
+    path: settings.value,
     region: cut.closed ? { active: cut.active, vertices: cut.vertices, top: cut.top, bottom: cut.bottom,
       keep: cut.keep, faces: cut.faces } : (cut.active ? { active: true } : null)
   })
 }
 
 watch([latitude, longitude, palette, limit, opacity, depthScale, showSections], saveView)
+watch([pins, profile], projectPins)
+watch(settings, saveView)
 
 async function selectSection(event, index) {
   const section = sectionResults.value[index]
   if (!section || sectionsLoading.value) return
+  stopPlayback()
   const { left, top, width, height } = event.currentTarget.getBoundingClientRect()
   const span = index === 0 ? 180 : 90
   const coordinate = span * (2 * (event.clientX - left) / width - 1)
@@ -337,7 +510,7 @@ async function selectSection(event, index) {
   const nextLayer = nearestCoordinate(overview.value.globe.depth, depth)
   if (nextLayer !== layer.value) {
     layer.value = nextLayer
-    await load()
+    if (!await load(nextLayer)) return
   }
   if (layer.value === nextLayer) await readPoint()
 }
@@ -347,6 +520,25 @@ const sectionIndices = computed(() => {
   if (!axes || latitude.value == null || longitude.value == null) return ''
   return [nearestCoordinate(axes.latitude, latitude.value), nearestCoordinate(axes.longitude, longitude.value, true)].join(',')
 })
+
+watch(sectionIndices, () => {
+  pointRequest?.abort()
+  reading.value = false
+  point.value = null
+  profile.value = null
+}, { flush: 'sync' })
+
+async function loadSection({ axis, column }, fixed, signal) {
+  const selection = globeSliceSelection(props.variable, fixed, ['depth', column])
+  const slice = await props.loadSlice(selection, signal)
+  const last = slice.globe.depth.length - 1
+  const coordinate = slice.globe[axis][fixed]
+  if ((selection.height - 1) * selection.strides[0] === last || signal.aborted) return { slice, coordinate }
+
+  // A uniform stride can stop short of the final depth. Keep its real coordinate for interpolation.
+  const lastRow = await props.loadSlice({ ...selection, y: last, height: 1 }, signal)
+  return { slice: { ...slice, lastRow }, coordinate }
+}
 
 watch([sectionsVisible, sectionIndices], async ([visible, indices]) => {
   sectionRequest?.abort()
@@ -364,10 +556,7 @@ watch([sectionsVisible, sectionIndices], async ([visible, indices]) => {
   sectionsLoading.value = true
   error.value = ''
   try {
-    const results = await Promise.all(sections.map(({ axis, column }, index) =>
-      props.loadSlice(globeSliceSelection(props.variable, fixed[index], ['depth', column]), request.signal)
-        .then(slice => ({ slice, coordinate: slice.globe[axis][fixed[index]] }))
-    ))
+    const results = await Promise.all(sections.map((section, index) => loadSection(section, fixed[index], request.signal)))
     if (request.signal.aborted) return
     sectionResults.value = results.map(({ slice, coordinate }, index) => {
       const { rowRange } = renderGlobeSlice(slice, ['depth', sections[index].column], palette.value, limit.value, sectionCanvases[index], [360, 160])
@@ -434,12 +623,13 @@ watch([palette, limit], () => {
       walls[index].material.map.needsUpdate = true
     })
     paintRegion()
+    paintPath()
     render?.()
   })
 })
 
 watch([opacity, point], () => {
-  for (const mesh of cutMesh?.group.children ?? []) {
+  for (const mesh of pathWall ? [pathWall] : cutMesh?.group.children ?? []) {
     mesh.material.opacity = opacity.value / 100
     mesh.material.depthWrite = opacity.value === 100
   }
@@ -449,11 +639,20 @@ watch(depthScale, () => {
   updatePresentation()
   if (walls.length) paintWalls()
   if (cutMesh) paintRegion()
+  if (pathWall) paintPath()
 })
 
 function resetCamera() {
   controls.target.set(0, 0, 0)
-  if (cut.active && polygon.value && cut.keep === 'inside') {
+  if (path.active && plan.value) {
+    const { stations, distances, length } = plan.value
+    const mid = nearestCoordinate(distances, length / 2)
+    const centre = stations[mid]
+    const side = centre.clone().cross(stations[mid + 1] ?? stations[mid - 1]).normalize()
+    // Look slightly up from the shallow edge, so depth increases down the screen.
+    if (side.y > 0) side.negate()
+    camera.position.copy(centre).addScaledVector(side, 0.85).normalize().multiplyScalar(3.8)
+  } else if (cut.active && polygon.value && cut.keep === 'inside') {
     const { centre, east, north, directions } = polygon.value
     const topRadius = radiusAt(regionDepth(cut.top)), bottomRadius = radiusAt(regionDepth(cut.bottom))
     const middle = (topRadius + bottomRadius) / 2
@@ -474,6 +673,7 @@ function regionDepth(index) {
 }
 
 function switchRegion() {
+  stopPlayback()
   cut.active = !cut.active
   error.value = ''
   resetCamera()
@@ -499,16 +699,56 @@ function closeRegion() {
   resetCamera()
 }
 
-function addRegionPoint(direction) {
-  if (cut.closed) return
-  if (cut.vertices.length === maxRegionVertices) {
-    error.value = t('manager.netcdfGlobe.region.limit', { count: maxRegionVertices })
+function switchPath() {
+  stopPlayback()
+  path.active = !path.active
+  error.value = ''
+  resetCamera()
+  if (!path.active && !point.value && trackPoint) readPoint()
+}
+
+function finishPath() {
+  if (!pathDirections(path.vertices)) {
+    error.value = t('manager.netcdfGlobe.path.invalid')
+    return
+  }
+  error.value = ''
+  path.layer = overview.value.selection.indices[0]
+  path.ready = true
+  resetCamera()
+}
+
+function clearPathWall() {
+  if (!pathWall) return
+  pathWall.removeFromParent()
+  pathWall.geometry.dispose()
+  pathWall.material.map.dispose()
+  pathWall.material.dispose()
+  pathWall = null
+}
+
+function paintPath() {
+  clearPathWall()
+  if (section.value && path.active) {
+    pathWall = curtainWall(section.value, section.value, radiusAt, palette.value, limit.value, opacity.value / 100, false)
+    sphere.parent.add(pathWall)
+  }
+  updatePresentation()
+}
+watch(section, paintPath)
+watch(cursor, updatePresentation)
+
+function addVertex(direction) {
+  const drawing = path.active ? path : cut
+  if (path.active ? path.ready : cut.closed) return
+  if (drawing.vertices.length === maxRegionVertices) {
+    error.value = t(path.active ? 'manager.netcdfGlobe.path.limit' : 'manager.netcdfGlobe.region.limit', { count: maxRegionVertices })
     return
   }
   const vertex = globeCoordinate(direction).map(value => Number(value.toFixed(4)))
-  const previous = cut.vertices.at(-1)
+  const previous = drawing.vertices.at(-1)
   if (previous && direction.angleTo(position(...previous)) < 0.001) return
-  cut.vertices = [...cut.vertices, vertex]
+  drawing.vertices = [...drawing.vertices, vertex]
   error.value = ''
 }
 
@@ -524,13 +764,18 @@ function disposeRegionOutline() {
 
 function paintRegionOutline() {
   disposeRegionOutline()
-  if (sphere && cut.active && cut.vertices.length) {
-    cutRim = globeRegionLine(cut.vertices, cut.closed, marker.material.color)
+  const vertices = path.active ? path.vertices : cut.vertices
+  if (sphere && !normal.value && vertices.length) {
+    cutRim = globeRegionLine(vertices, cut.active && cut.closed, marker.material.color)
     sphere.parent.add(cutRim)
   }
   render?.()
 }
 
+watch([() => path.active, () => path.vertices], () => {
+  paintRegionOutline()
+  updatePresentation()
+})
 watch([() => cut.active, () => cut.vertices, () => cut.closed], () => {
   paintRegionOutline()
   saveView()
@@ -636,6 +881,7 @@ function drawReference(scene, colour) {
 }
 
 onMounted(async () => {
+  document.addEventListener('visibilitychange', onVisibilityChange)
   try {
     renderer = new WebGLRenderer({ antialias: true, alpha: true })
   } catch {
@@ -657,7 +903,8 @@ onMounted(async () => {
   marker = new Mesh(new SphereGeometry(0.015, 16, 12), new MeshBasicMaterial({
     color: new Color(styles.getPropertyValue('--el-color-warning').trim()), depthTest: false
   }))
-  marker.renderOrder = 3
+  marker.material.transparent = true
+  marker.renderOrder = 6
   marker.visible = false
   scene.add(marker)
   surface.value.appendChild(renderer.domElement)
@@ -666,7 +913,10 @@ onMounted(async () => {
   controls.minDistance = 1.3
   controls.maxDistance = 7
   controls.enablePan = false
-  render = () => renderer.render(scene, camera)
+  render = () => {
+    renderer.render(scene, camera)
+    projectPins()
+  }
   controls.addEventListener('change', render)
   camera.position.copy(position(74, 28, 3.8))
   controls.update()
@@ -682,7 +932,7 @@ onMounted(async () => {
   observer.observe(surface.value)
   renderer.domElement.onpointerdown = event => { pointerDown = [event.clientX, event.clientY] }
   renderer.domElement.onpointerup = event => {
-    if (!overview.value || loading.value || !pointerDown ||
+    if (!overview.value || (loading.value && !playing.value) || !pointerDown ||
         Math.hypot(event.clientX - pointerDown[0], event.clientY - pointerDown[1]) > 4) return
     const rect = renderer.domElement.getBoundingClientRect()
     const raycaster = new Raycaster()
@@ -690,9 +940,9 @@ onMounted(async () => {
       2 * (event.clientX - rect.left) / rect.width - 1,
       1 - 2 * (event.clientY - rect.top) / rect.height
     ), camera)
-    if (cut.active) {
+    if (!normal.value) {
       const hit = raycaster.ray.intersectSphere(new Sphere(new Vector3(), 1), new Vector3())
-      if (hit) addRegionPoint(hit.normalize())
+      if (hit) addVertex(hit.normalize())
       return
     }
     const hit = raycaster.intersectObject(sphere)[0]
@@ -702,17 +952,20 @@ onMounted(async () => {
     longitude.value = Number(lon.toFixed(2))
     readPoint()
   }
-  await load()
-  if (!cut.active && initial.layer != null && initial.latitude != null && initial.longitude != null) {
+  if (!await load(layer.value)) return
+  if (normal.value && initial.layer != null && initial.latitude != null && initial.longitude != null) {
     await readPoint()
   }
 })
 
 onBeforeUnmount(() => {
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+  clearTimeout(playbackTimer)
   globeRequest?.abort()
   pointRequest?.abort()
   sectionRequest?.abort()
   cutRequest?.abort()
+  clearPathWall()
   clearRegionMesh()
   disposeRegionOutline()
   cancelAnimationFrame(repaintFrame)
@@ -737,27 +990,60 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.netcdf-globe { margin-block: 12px; }
-.controls, .display-controls { display: flex; flex-wrap: wrap; align-items: center; }
-.display-controls { gap: .5rem 1rem; margin-bottom: .75rem; }
-.display-controls label { display: inline-flex; gap: .4rem; align-items: center; }
+.netcdf-globe { container-type: inline-size; margin-block: 12px; background: var(--el-bg-color); color: var(--el-text-color-primary); }
+.netcdf-globe:fullscreen {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 1rem;
+  overflow: auto;
+}
+.netcdf-globe:fullscreen > * { flex-shrink: 0; }
+.netcdf-globe:fullscreen .globe-workspace { flex: 1 0 20rem; height: auto; }
+.globe-workspace { display: flex; gap: .75rem; height: clamp(320px, 56vh, 700px); }
+.globe-workspace:has(.comparisons) { min-height: 31rem; }
+@container (max-width: 44rem) {
+  .globe-workspace:has(.depth-profile, .path-section) { flex-direction: column; height: auto; min-height: 42rem; }
+  .globe-workspace .depth-profile, .globe-workspace .path-section { flex-basis: 22rem; }
+  .globe-workspace .depth-profile:has(.comparisons) { flex-basis: 32rem; }
+  .globe-workspace .surface { min-height: 18rem; }
+}
+.depth-slider { width: clamp(6rem, 14vw, 15rem); margin-inline: .6rem; accent-color: var(--el-color-primary); }
+.controls, .display-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; margin-bottom: .75rem; }
+.controls .el-form-item, .display-controls .el-button { margin: 0; }
+.display-controls .fullscreen-toggle { margin-left: auto; }
+.display-controls label { display: inline-flex; max-width: 100%; flex-wrap: wrap; gap: .4rem; align-items: center; }
 .display-controls input { max-width: 5rem; accent-color: var(--el-color-primary); }
 .display-controls output { min-width: 3.2ch; }
 .surface {
   position: relative;
-  height: clamp(320px, 56vh, 700px);
+  flex: 1;
+  min-width: 0;
   background: radial-gradient(ellipse at 50% 40%, var(--el-fill-color), var(--el-bg-color));
   border: 1px solid var(--el-border-color-lighter);
   border-radius: var(--el-border-radius-base);
   overflow: hidden;
 }
-.viewport { height: 100%; color: var(--el-text-color-regular); }
+.viewport { position: absolute; inset: 0; color: var(--el-text-color-regular); }
 .viewport.drawing { cursor: crosshair; }
 .region-controls { margin-bottom: .75rem; }
 .region-controls .display-controls:last-child { margin-bottom: 0; }
 .region-hint { color: var(--el-text-color-secondary); }
 .legend { display: flex; justify-content: center; gap: .6rem; align-items: center; margin: .75rem 0; font-variant-numeric: tabular-nums; }
 .scale { width: min(36%, 18rem); height: .6rem; border-radius: 2px; }
+.pin-badge {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: grid;
+  place-items: center;
+  width: 1.35rem;
+  height: 1.35rem;
+  border: 2px solid var(--el-bg-color);
+  border-radius: 50%;
+  color: var(--el-color-white);
+  font-weight: 700;
+  pointer-events: none;
+}
 .point {
   position: absolute;
   inset-inline-start: .7rem;

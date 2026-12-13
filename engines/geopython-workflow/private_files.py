@@ -142,7 +142,11 @@ class FileManifest:
             raise PrivateFileError("PRIVATE_FILES_WORKFLOW_MISMATCH", 400)
         formats = set(input_formats.values())
         mixed_raster = formats == {"geopackage", "tiff"}
-        tiff_save = 1 <= len(inputs) <= 2 and formats == {"tiff"} and list(output_formats.values()) == ["geopackage"]
+        # System seals the exact business targets. This worker only admits the
+        # corresponding private encodings, never a caller-supplied destination.
+        tiff_save = formats == {"tiff"} and 1 <= len(inputs) <= 2 and (
+            list(output_formats.values()) == ["geopackage"] or set(output_formats.values()) == {"tiff"}
+        )
         if raster and not (mixed_raster or tiff_save):
             raise PrivateFileError("PRIVATE_FILES_WORKFLOW_MISMATCH", 400)
         return cls(value["tenant_id"], value["execution_id"], value["attempt"], value["authorization_id"],

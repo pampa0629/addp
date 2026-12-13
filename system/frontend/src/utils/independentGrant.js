@@ -8,6 +8,10 @@ function decimal(value) {
   return result
 }
 
+export function supportsDirectoryCreate(engineType, requirement) {
+  return engineType === 'nfs' && requirement.node_recursive === false && requirement.catalog_path?.segments?.at(-1)?.kind === 'directory'
+}
+
 export function captureIndependentGrant(engineID, requirement, form, candidates, now = Date.now()) {
   const id = String(safePickerEngineID(engineID)), path = requirement?.catalog_path
   const leaf = path?.segments?.at(-1), node = typeof requirement?.node_recursive === 'boolean'
@@ -17,7 +21,10 @@ export function captureIndependentGrant(engineID, requirement, form, candidates,
   if (requirement.binding?.metadata_target && form.action !== 'metadata_read') throw new Error('invalidGrant')
   const candidate = candidates.find(row => row.id === form.recipientID)
   const reason = form.reason?.trim()
-  if (!['read', 'metadata_read'].includes(form.action) || !['user', 'department', 'project_group'].includes(form.recipientType) || !candidate || !reason || Array.from(reason).length > 2000 ||
+  if (form.action === 'create') {
+    if (!supportsDirectoryCreate(requirement.engine_type, requirement) || form.recipientType !== 'user' || form.expiryMode !== 'at_time') throw new Error('invalidGrant')
+  } else if (!['read', 'metadata_read'].includes(form.action)) throw new Error('invalidGrant')
+  if (!['user', 'department', 'project_group'].includes(form.recipientType) || !candidate || !reason || Array.from(reason).length > 2000 ||
     !['at_time', 'until_revoked'].includes(form.expiryMode)) throw new Error('invalidGrant')
   let expiresAt = null
   if (form.expiryMode === 'at_time') {

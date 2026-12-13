@@ -26,6 +26,10 @@ export default {
     return client.get('/meta/engines')
   },
 
+  listScannedItems(engineId) {
+    return client.get(`/meta/engines/${engineId}/items`)
+  },
+
   // 获取指定引擎已扫描的 catalog 顶层业务项。
   getScannedCatalogTopEntries(engineId, resource) {
     return client

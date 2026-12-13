@@ -47,7 +47,8 @@ func SetupRouter(
 	router.Use(i18nmiddleware.I18nMiddleware())
 
 	// Swagger 文档
-	router.GET("/swagger/*any", ginSwagger.WrapHandler(swaggerFiles.Handler))
+	swaggerHandler := *swaggerFiles.Handler
+	router.GET("/swagger/*any", ginSwagger.WrapHandler(&swaggerHandler, ginSwagger.InstanceName("service")))
 
 	// 注意：CORS 由 Gateway 统一处理，此处无需设置 CORS 中间件
 
@@ -78,7 +79,7 @@ func SetupRouter(
 	router.Any("/api/service/registered/proxy/:id/*path", requiredAuth, registeredServiceHandler.ProxyService)
 
 	if mapServices != nil {
-		router.GET("/wms/:serviceName", requiredAuth, mapServiceHandler{mapServices}.WMS)
+		router.GET("/wms/:serviceName", optionalAPIConsumerAuth(systemServiceClient), optionalAuth, mapServiceHandler{mapServices}.WMS)
 	}
 
 	// XYZ Tiles 端点
@@ -140,11 +141,6 @@ func SetupRouter(
 
 		// Service Consumer Catalog 只返回当前调用者可执行的只读消费投影。
 		if consumerCatalogHandler != nil {
-			api.GET(
-				"/consumer/api-consumer-services",
-				permission(serviceauthorization.PermissionServiceDefinitionRead),
-				consumerCatalogHandler.ListAPIConsumerGrantableServices,
-			)
 			consumerAPI := api.Group("/consumer/services")
 			consumerAPI.Use(
 				permission(serviceauthorization.PermissionServiceDataReadExecute),
@@ -159,6 +155,15 @@ func SetupRouter(
 			catalogResources.Use(authMiddleware.MustNewServiceClientGuard("addp-catalog"))
 			catalogResources.GET("/catalog-resources/changes", permission(serviceauthorization.PermissionServiceCatalogRead), catalogResourceHandler.ListChanges)
 			catalogResources.POST("/runtime/catalog-references/resolve", permission(serviceauthorization.PermissionServiceCatalogRead), catalogResourceHandler.ResolveReferences)
+		}
+
+		if systemServiceClient != nil && db != nil {
+			handler := applicationAccessHandler{access: service.NewApplicationAccess(db, systemServiceClient)}
+			access := api.Group("/application-access/:kind/:id")
+			access.Use(permission(serviceauthorization.PermissionServiceApplicationAccessUpdate))
+			access.GET("", handler.List)
+			access.PUT("/:target/:target_id", handler.Grant)
+			access.DELETE("/:target/:target_id", handler.Revoke)
 		}
 
 		// 查询服务管理 API

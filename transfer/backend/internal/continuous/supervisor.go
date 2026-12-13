@@ -10,6 +10,7 @@ import (
 
 	commonExecution "github.com/addp/common/execution"
 	"github.com/addp/transfer/internal/models"
+	"github.com/addp/transfer/internal/planner"
 	"github.com/addp/transfer/internal/repository"
 )
 
@@ -32,6 +33,7 @@ type LeaseStore interface {
 }
 
 type Config struct {
+	CheckCDCWorker    func(context.Context, uint) (time.Time, error)
 	OwnerInstanceID   string
 	Capacity          int
 	LeaseDuration     time.Duration
@@ -134,6 +136,110 @@ func (s *Supervisor) claimAvailable(ctx context.Context) error {
 	return nil
 }
 
+var (
+	errWorkerDenied      = errors.New("cdc_worker_authorization_denied")
+	errWorkerExpired     = errors.New("cdc_worker_authorization_expired")
+	errWorkerUnavailable = errors.New("cdc_worker_authorization_unavailable")
+)
+
+// runClaim owns one authorization window. The independent timer also interrupts
+// an in-flight write when a heartbeat is waiting on System or the lease store.
+func (s *Supervisor) runClaim(ctx context.Context, claim repository.RuntimeLeaseClaim) error {
+	cdc := planner.IsDatabaseCDCTaskConfig(claim.Task.Config)
+	interval := s.cfg.HeartbeatInterval
+	if cdc {
+		interval = min(interval, 10*time.Second)
+	}
+	runnerCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	var deadline time.Time
+	var cutoff *time.Timer
+	defer func() {
+		if cutoff != nil {
+			cutoff.Stop()
+		}
+	}()
+	heartbeat := func(initial bool) error {
+		duration := s.cfg.LeaseDuration
+		if !cdc {
+			return s.repo.Renew(runnerCtx, claim.Task.ID, claim.Lease.OwnerInstanceID, claim.Lease.FencingToken, duration)
+		}
+		if s.cfg.CheckCDCWorker == nil {
+			return errWorkerUnavailable
+		}
+		started := time.Now()
+		checkCtx, stop := context.WithTimeout(runnerCtx, interval)
+		expires, err := s.cfg.CheckCDCWorker(checkCtx, claim.Task.TenantID)
+		timedOut := checkCtx.Err() != nil
+		stop()
+		if err == nil && expires.IsZero() {
+			return errWorkerDenied
+		}
+		if err != nil || timedOut {
+			if initial {
+				return errWorkerUnavailable
+			}
+			// No positive decision: neither the current deadline nor the DB lease moves.
+			return nil
+		}
+		next := started.Add(min(duration, 30*time.Second, expires.Sub(started)))
+		if initial {
+			next = started.Add(min(next.Sub(started), claim.Lease.LeaseUntil.Sub(started)))
+		} else {
+			if !time.Now().Before(deadline) || !time.Now().Before(next) {
+				return errWorkerExpired
+			}
+			renewCtx, release := context.WithDeadline(runnerCtx, next)
+			err = s.repo.Renew(renewCtx, claim.Task.ID, claim.Lease.OwnerInstanceID, claim.Lease.FencingToken, time.Until(next))
+			release()
+			if err != nil {
+				return err
+			}
+			if !cutoff.Stop() || !time.Now().Before(deadline) {
+				return errWorkerExpired
+			}
+		}
+		deadline = next
+		if !time.Now().Before(deadline) {
+			return errWorkerExpired
+		}
+		cutoff = time.AfterFunc(time.Until(deadline), func() { cancel(errWorkerExpired) })
+		return nil
+	}
+
+	if cdc {
+		if err := heartbeat(true); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return err
+		}
+	}
+	done := make(chan error, 1)
+	go func() { done <- s.runner.Run(runnerCtx, claim) }()
+	for {
+		select {
+		case err := <-done:
+			if cause := context.Cause(runnerCtx); cause != nil {
+				return cause
+			}
+			return err
+		case <-runnerCtx.Done():
+			<-done
+			return context.Cause(runnerCtx)
+		case <-ticker.C:
+			if err := heartbeat(false); err != nil {
+				cancel(err)
+				<-done
+				return context.Cause(runnerCtx)
+			}
+		}
+	}
+}
+
 func (s *Supervisor) runSession(ctx context.Context, claim repository.RuntimeLeaseClaim) {
 	defer s.wg.Done()
 	defer func() {
@@ -142,61 +248,31 @@ func (s *Supervisor) runSession(ctx context.Context, claim repository.RuntimeLea
 		s.mu.Unlock()
 	}()
 
-	runnerDone := make(chan error, 1)
-	runnerCtx, cancelRunner := context.WithCancel(ctx)
-	defer cancelRunner()
-	go func() { runnerDone <- s.runner.Run(runnerCtx, claim) }()
-
-	ticker := time.NewTicker(s.cfg.HeartbeatInterval)
-	defer ticker.Stop()
+	err := s.runClaim(ctx, claim)
 	status := commonExecution.ExecutionStatusFailed
-	stopReason := ""
-	errorCode := ""
-	errorMessage := ""
-	for {
-		select {
-		case err := <-runnerDone:
-			if err == nil {
-				errorMessage = "continuous session ended unexpectedly"
-			} else if errors.Is(err, context.Canceled) {
-				status, stopReason = commonExecution.ExecutionStatusCancelled, "worker_shutdown"
-			} else if reason, cancelled := s.desiredStateCancellationReason(claim.Task.ID); cancelled {
-				status, stopReason = commonExecution.ExecutionStatusCancelled, reason
-			} else {
-				errorMessage = err.Error()
-				var schemaErr *SchemaChangeError
-				if errors.As(err, &schemaErr) {
-					stopReason = "schema_change_blocked"
-					errorCode = "schema_change_blocked"
-				}
-				var recordErr *RecordDataError
-				if errors.As(err, &recordErr) {
-					errorCode, errorMessage = recordErr.Code, recordErr.Message
-				}
-			}
-			goto finish
-		case <-ctx.Done():
-			cancelRunner()
-			<-runnerDone
-			status, stopReason = commonExecution.ExecutionStatusCancelled, "worker_shutdown"
-			goto finish
-		case <-ticker.C:
-			if err := s.repo.Renew(ctx, claim.Task.ID, claim.Lease.OwnerInstanceID, claim.Lease.FencingToken, s.cfg.LeaseDuration); err != nil {
-				cancelRunner()
-				<-runnerDone
-				if reason, cancelled := s.desiredStateCancellationReason(claim.Task.ID); cancelled {
-					status = commonExecution.ExecutionStatusCancelled
-					stopReason = reason
-				} else {
-					errorMessage = err.Error()
-				}
-				goto finish
-			}
+	stopReason, errorCode, errorMessage := "", "", ""
+	if err == nil {
+		errorMessage = "continuous session ended unexpectedly"
+	} else if errors.Is(err, context.Canceled) {
+		status, stopReason = commonExecution.ExecutionStatusCancelled, "worker_shutdown"
+	} else if reason, cancelled := s.desiredStateCancellationReason(claim.Task.ID); cancelled {
+		status, stopReason = commonExecution.ExecutionStatusCancelled, reason
+	} else {
+		errorMessage = err.Error()
+		if err == errWorkerDenied || err == errWorkerExpired || err == errWorkerUnavailable {
+			errorCode = err.Error()
+		}
+		var schemaErr *SchemaChangeError
+		if errors.As(err, &schemaErr) {
+			stopReason = "schema_change_blocked"
+			errorCode = "schema_change_blocked"
+		}
+		var recordErr *RecordDataError
+		if errors.As(err, &recordErr) {
+			errorCode, errorMessage = recordErr.Code, recordErr.Message
 		}
 	}
-
-finish:
-	// runnerDone is observed only after Run has returned and closed its readers.
+	// runClaim waits for the runner to close its readers before acknowledging stop.
 	// This evidence remains valid after lease loss; it never changes business state.
 	ackCtx, cancelAck := context.WithTimeout(context.Background(), 5*time.Second)
 	if err := s.repo.AcknowledgeStopped(ackCtx, claim); err != nil {

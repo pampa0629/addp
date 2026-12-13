@@ -1159,6 +1159,13 @@ func (e *DevExecutor) GetExecution(ctx context.Context, executionID string, tena
 
 	result := professionalExecutionResponse(execution)
 	result.WorkflowProcess = workflowProcess(execution, result.Observation)
+	if e.fileExecutions != nil {
+		pending, err := e.fileExecutions.PendingApproval(readCtx, execution)
+		if err != nil {
+			return nil, err
+		}
+		result.FileApprovalPending = pending
+	}
 
 	// 加载关联的开发任务
 	if execution.SourceTaskID != nil && e.devTaskRepo != nil {

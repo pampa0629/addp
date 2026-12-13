@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # ADDP_T2_SERVICES=mongodb
+# ADDP_T2_INPUT_FILES=common/engine/plugins/mongodb/
+# ADDP_T2_EXECUTION_INPUT_FILES=common/ go.work go.work.sum manager/backend/ transfer/backend/
 # manager-mongodb-security-gate.sh - Verify Manager and Transfer protection against MongoDB dynamic documents.
 
 set -euo pipefail

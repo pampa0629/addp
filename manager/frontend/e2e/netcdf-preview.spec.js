@@ -109,16 +109,20 @@ for (const lang of ['zh-cn', 'en']) test(`NetCDF slices preserve exact values, i
   expect(errors).toEqual([])
 })
 
-test('globe switches on the verified variable, restores a close depth layer and reads an exact point', async ({ page }) => {
+async function openGlobeFixture(page, depth = [400, 400.010009765625], compare = false, fine = false) {
   const locator = 'addp://engine/14/path/mantle.nc?type=file&item_id=31'
   const rootLocator = 'addp://engine/14/path/?type=server&node_id=1'
   const item = { id: locator, locator, label: 'mantle.nc', type: 'file', hasChildren: false }
   const root = { id: rootLocator, locator: rootLocator, label: 'Mantle fixture', type: 'server', hasChildren: true, children: [item] }
-  const globe = { latitude: [-90, -30, 30, 90], longitude: [0, 90, 180, 270], depth: [400, 400.010009765625] }
+  const globe = { latitude: [-90, -30, 30, 90], longitude: [0, 90, 180, 270], depth }
+  if (fine) {
+    globe.latitude = Array.from({ length: 181 }, (_, i) => i - 90)
+    globe.longitude = Array.from({ length: 360 }, (_, i) => i - 180)
+  }
   const mantle = {
     preview: { view: 'mantle_sections', axis_roles: ['latitude', 'depth', 'longitude'] },
     type: 'Float32', value_mode: 'raw_storage', slice_supported: true,
-    dimensions: [{ name: '/lat', size: '4' }, { name: '/z', size: '2' }, { name: '/lon', size: '4' }]
+    dimensions: [{ name: '/lat', size: String(globe.latitude.length) }, { name: '/z', size: String(depth.length) }, { name: '/lon', size: String(globe.longitude.length) }]
   }
   const children = [
     { name: '/vs', child_kind: 'array', data_type: 'media', native: mantle },
@@ -156,14 +160,15 @@ test('globe switches on the verified variable, restores a close depth layer and 
         const { curtain, strides } = selection
         const width = curtain ? curtain.columns.length : selection.width
         const height = curtain ? curtain.depth_indices.length : selection.height
-        const valueForLayer = layer => layer ? '0.042215000838041306' : '0.04221000149846077'
-        if (!strides && !curtain) lastPoint = selection
-        const values = Array.from({ length: height }, (_, row) => Array(width).fill(
-          valueForLayer(curtain ? curtain.depth_indices[row] : selection.indices[0])
+        const valueForLayer = (layer, col) => compare ? String((curtain ? curtain.columns[col][1] : selection.x) + layer / 10) : layer ? '0.042215000838041306' : '0.04221000149846077'
+        const profile = !strides && !curtain && selection.axes[0] === '/z'
+        if (!strides && !curtain && !profile) lastPoint = selection
+        const values = Array.from({ length: height }, (_, row) => Array.from({ length: width }, (_, col) =>
+          valueForLayer(curtain ? curtain.depth_indices[row] : profile ? selection.y + row : selection.indices[0], col)
         ))
         const valid = Array.from({ length: height }, () => Array(width).fill(true))
         return send({ preview_type: 'object', data: { mode: 'object', object: { content: { kind: 'grid_slice', json: {
-          selection, values, valid, value_mode: 'raw_storage', ...(strides ? { globe } : {})
+          selection, values, valid, source_version: 'sha256:' + '1'.repeat(64), value_mode: 'raw_storage', ...(strides ? { globe } : {})
         } } } } })
       }
       return send({ preview_type: 'object', data: { mode: 'object', object: {
@@ -174,6 +179,203 @@ test('globe switches on the verified variable, restores a close depth layer and 
     return send({})
   })
   await page.goto('/data-explorer?locator=' + encodeURIComponent(locator))
+  return { selections, shaderErrors, get state() { return state }, get lastPoint() { return lastPoint } }
+}
+
+test('depth profile uses the exact grid column, updates the globe on click and follows the original layers', async ({ page }) => {
+  const fixture = await openGlobeFixture(page)
+  await page.getByRole('button', { name: '3D globe' }).click()
+  const host = page.locator('.netcdf-globe')
+  const chart = host.getByRole('slider', { name: 'Depth profile' })
+  const point = page.getByTestId('netcdf-globe-point')
+  const readout = host.locator('.profile-readout')
+  const columns = () => fixture.selections.filter(s => !s.strides && s.axes?.[0] === '/z')
+  await host.getByRole('button', { name: 'Read point' }).click()
+  await expect(chart).toHaveAttribute('aria-valuenow', '400')
+  expect(columns()).toEqual([{ variable: '/vs', axes: ['/z', '/lon'], indices: [2], x: 0, y: 0, width: 1, height: 2 }])
+  const box = await chart.boundingBox()
+  const nearBottom = { position: { x: box.width / 2, y: box.height - 4 } }
+  await chart.hover(nearBottom)
+  await expect(readout).toContainText('400.01 km')
+  await expect(readout).toContainText('0.042215000838041306 %')
+  await expect(point).toHaveText('0.04221000149846077 %')
+  await chart.click(nearBottom)
+  await expect(point).toHaveText('0.042215000838041306 %')
+  await expect(host.locator('.depth-slider')).toHaveValue('1')
+  await chart.press('ArrowUp')
+  await expect(point).toHaveText('0.04221000149846077 %')
+  await host.getByRole('button', { name: 'Play' }).click()
+  await expect(chart).toHaveAttribute('aria-valuenow', '400.010009765625')
+  await expect(point).toHaveText('0.042215000838041306 %')
+  expect(columns()).toHaveLength(1)
+  const lon = host.getByRole('spinbutton', { name: 'Longitude', exact: true })
+  await lon.fill('180')
+  await lon.press('Tab')
+  await expect(chart).toHaveCount(0)
+  await host.getByRole('button', { name: 'Read point' }).click()
+  await expect(chart).toBeVisible()
+  expect(columns().at(-1)).toMatchObject({ x: 2, indices: [2] })
+  await page.reload()
+  await expect(chart).toHaveAttribute('aria-valuenow', '400.010009765625')
+  expect(columns()).toHaveLength(3)
+})
+
+test('pinned grid cells share a depth axis, deduplicate, hide, restore and relocate without reloading columns', async ({ page }) => {
+  const fixture = await openGlobeFixture(page, undefined, true)
+  await page.getByRole('button', { name: '3D globe' }).click()
+  const host = page.locator('.netcdf-globe')
+  const button = name => host.getByRole('button', { name, exact: true })
+  const columns = () => fixture.selections.filter(s => !s.strides && s.axes?.[0] === '/z').map(s => s.x)
+  const lon = host.getByRole('spinbutton', { name: 'Longitude', exact: true })
+  const curves = host.locator('.curve')
+  const values = host.locator('.comparison-value')
+  async function move(to) {
+    await lon.fill(String(to))
+    await lon.press('Tab')
+    await button('Read point').click()
+    await expect(host.locator('.profile-readout')).toBeVisible()
+  }
+  await move(0)
+  await button('Pin current point').click()
+  await move(360)
+  await expect(button('Pinned')).toBeDisabled()
+  await expect(curves).toHaveCount(1)
+  for (const to of [90, 180]) {
+    await move(to)
+    await button('Pin current point').click()
+  }
+  await move(270)
+  await expect(button('3 points pinned')).toBeDisabled()
+  await expect(curves).toHaveCount(4)
+  await expect(values.locator('b')).toHaveText(['-3', '-2', '-1'])
+  await host.getByRole('slider', { name: 'Depth profile' }).press('End')
+  await expect(values.locator('span')).toHaveText(['0.1 %', '1.1 %', '2.1 %'])
+  await host.getByRole('checkbox', { name: 'Show point B' }).uncheck()
+  await expect(curves).toHaveCount(3)
+  expect(columns()).toEqual([0, 1, 2, 3])
+  await expect.poll(() => fixture.state.basic_preview.grid.globe.pins).toEqual([
+    { x: 0, y: 2, slot: 'A', hidden: false }, { x: 1, y: 2, slot: 'B', hidden: true }, { x: 2, y: 2, slot: 'C', hidden: false }
+  ])
+  await page.reload()
+  await expect(values.locator('span')).toHaveText(['0.1 %', '2.1 %'])
+  expect(columns()).toHaveLength(4)
+  expect(fixture.selections.filter(s => s.curtain).map(s => s.curtain)).toEqual([
+    { columns: [[2, 3], [2, 0], [2, 2]], depth_indices: [0, 1] }
+  ])
+  await host.getByRole('checkbox', { name: 'Show point B' }).check()
+  await expect(curves).toHaveCount(4)
+  await button('Remove point A').click()
+  await host.getByRole('button', { name: 'Go to point B' }).click()
+  const centered = host.locator('.pin-badge').filter({ hasText: 'B' })
+  await expect(centered).toBeVisible()
+  const badge = await centered.boundingBox()
+  const viewport = await host.locator('.viewport').boundingBox()
+  expect(Math.abs(badge.x + badge.width / 2 - viewport.x - viewport.width / 2)).toBeLessThan(2)
+  expect(Math.abs(badge.y + badge.height / 2 - viewport.y - viewport.height / 2)).toBeLessThan(2)
+  await expect(host.getByTestId('netcdf-globe-point')).toHaveText('1.1 %')
+  await expect(values.locator('b')).toHaveText(['+1'])
+  await expect(curves).toHaveCount(2)
+  expect(columns().slice(4)).toEqual([1])
+  expect(fixture.shaderErrors).toEqual([])
+})
+
+test('globe fullscreen, depth scrubbing and serial playback preserve the displayed layer and exact point', async ({ page }) => {
+  const fixture = await openGlobeFixture(page)
+  await page.getByRole('button', { name: '3D globe' }).click()
+  const host = page.locator('.netcdf-globe')
+  const slider = host.getByRole('slider', { name: 'Depth layer' })
+  const depth = host.getByRole('combobox', { name: 'Depth', exact: true })
+  const play = host.getByRole('button', { name: 'Play', exact: true })
+  const point = page.getByTestId('netcdf-globe-point')
+  await expect(slider).toHaveAttribute('aria-valuetext', '400.00 km')
+  await host.getByRole('button', { name: 'Fullscreen', exact: true }).click()
+  await expect(page.locator('.netcdf-globe:fullscreen .viewport canvas')).toBeVisible()
+  await expect(slider).toBeInViewport()
+  await host.getByRole('checkbox', { name: 'Meridian and parallel sections' }).check()
+  await expect(page.getByLabel('Fixed-longitude section', { exact: true })).toBeInViewport()
+  await host.getByRole('button', { name: 'Read point' }).click()
+  await expect(point).toHaveText('0.04221000149846077 %')
+  await slider.press('ArrowRight')
+  await expect(depth).toHaveValue('1')
+  await expect(slider).toHaveAttribute('aria-valuetext', '400.01 km')
+  await expect(point).toHaveText('0.042215000838041306 %')
+  await expect.poll(() => fixture.state.basic_preview?.grid?.globe?.layer).toBe(1)
+
+  // Hold the second frame until pause. No intermediate layer should be persisted.
+  let release
+  const held = new Promise(resolve => { release = resolve })
+  let pending = false
+  await page.route('**/manager/preview?**', async route => {
+    const selection = JSON.parse(new URL(route.request().url()).searchParams.get('grid_slice'))
+    if (selection?.strides && selection.indices[0] === 1) {
+      pending = true
+      await held
+    }
+    await route.fallback()
+  })
+  await play.click()
+  await expect.poll(() => pending).toBe(true)
+  await expect(depth).toHaveValue('0')
+  await expect(point).toHaveCount(0)
+  expect(fixture.state.basic_preview.grid.globe.layer).toBe(1)
+  await host.getByRole('button', { name: 'Pause', exact: true }).click()
+  release()
+  await expect(point).toHaveText('0.04221000149846077 %')
+  await expect.poll(() => fixture.state.basic_preview.grid.globe.layer).toBe(0)
+  await play.click()
+  await expect(point).toHaveText('0.042215000838041306 %')
+  await expect(play).toBeEnabled()
+  await expect.poll(() => fixture.state.basic_preview.grid.globe.layer).toBe(1)
+  await host.getByRole('button', { name: 'Exit fullscreen' }).click()
+  await expect(page.locator('.netcdf-globe:fullscreen')).toHaveCount(0)
+  await page.reload()
+  await expect(slider).toHaveValue('1')
+  await expect(play).toBeEnabled()
+  await expect(point).toHaveText('0.042215000838041306 %')
+  await host.getByRole('button', { name: 'Surface region', exact: true }).click()
+  await expect(slider).toHaveCount(0)
+  await expect(play).toHaveCount(0)
+  await expect(host.getByRole('button', { name: 'Fullscreen', exact: true })).toBeVisible()
+})
+
+test('globe follows descending file order and stops on the last successful frame if the source changes', async ({ page }) => {
+  const depths = Array.from({ length: 303 }, (_, i) => 3030 - i * 10)
+  depths[262] = 400.010009765625
+  const fixture = await openGlobeFixture(page, depths)
+  await page.getByRole('button', { name: '3D globe' }).click()
+  const host = page.locator('.netcdf-globe')
+  const slider = host.getByRole('slider', { name: 'Depth layer' })
+  await expect(slider).toHaveAttribute('max', '302')
+  await slider.fill('262')
+  await expect.poll(() => fixture.state.basic_preview?.grid?.globe?.layer).toBe(262)
+  await expect(slider).toHaveAttribute('aria-valuetext', '400.01 km')
+  await page.route('**/manager/preview?**', route => {
+    const selection = JSON.parse(new URL(route.request().url()).searchParams.get('grid_slice'))
+    if (selection?.indices[0] !== 264) return route.fallback()
+    return route.fulfill({ status: 409, json: { error: 'Source changed', error_code: 'preview_source_refresh_required' } })
+  })
+  const play = host.getByRole('button', { name: 'Play', exact: true })
+  await play.click()
+  await expect(host).toContainText('Source changed')
+  await expect(play).toBeEnabled()
+  await expect(slider).toHaveAttribute('aria-valuetext', '400.00 km')
+  await expect.poll(() => fixture.state.basic_preview.grid.globe.layer).toBe(263)
+  expect(fixture.selections.map(slice => slice.indices)).toEqual([[0], [262], [263]])
+
+  await slider.fill('302')
+  await expect.poll(() => fixture.state.basic_preview.grid.globe.layer).toBe(302)
+  await host.getByRole('checkbox', { name: 'Meridian and parallel sections' }).check()
+  await expect(host.locator('.section-marker')).toHaveCount(2)
+  await expect(host.locator('.section-depth span:first-child')).toHaveText(['10.00 km', '10.00 km'])
+  expect(fixture.selections.filter(slice => slice.y === 302)).toEqual(expect.arrayContaining([
+    expect.objectContaining({ axes: ['/z', '/lon'], height: 1, strides: [5, 1] }),
+    expect.objectContaining({ axes: ['/z', '/lat'], height: 1, strides: [5, 1] })
+  ]))
+})
+
+test('globe switches on the verified variable, restores a close depth layer and reads an exact point', async ({ page }) => {
+  const fixture = await openGlobeFixture(page)
+  const { selections, shaderErrors } = fixture
   const toolbar = page.locator('.grid-container-preview .child-toolbar')
   const toggle = toolbar.getByRole('button', { name: '3D globe' })
   const variable = toolbar.locator('.child-select')
@@ -189,12 +391,12 @@ test('globe switches on the verified variable, restores a close depth layer and 
   await expect(page.locator('.netcdf-globe .viewport canvas')).toBeVisible()
   expect(selections.slice(beforeFirstOpen).filter(slice => slice.width === 1 && slice.height === 1)).toEqual([])
   await depth.selectOption('1')
-  await expect.poll(() => state.basic_preview?.grid?.globe?.layer).toBe(1)
+  await expect.poll(() => fixture.state.basic_preview?.grid?.globe?.layer).toBe(1)
   await expect.poll(() => selections.at(-1)?.indices).toEqual([1])
   expect(selections.at(-1).strides).toEqual([1, 1])
   await page.locator('.netcdf-globe .viewport canvas').click()
   await expect(page.getByTestId('netcdf-globe-point')).toHaveText('0.042215000838041306 %')
-  expect(lastPoint).toMatchObject({ indices: [1], width: 1, height: 1 })
+  expect(fixture.lastPoint).toMatchObject({ indices: [1], width: 1, height: 1 })
   const lat = page.getByRole('spinbutton', { name: 'Latitude', exact: true })
   await lat.fill('30')
   await lat.press('Tab')
@@ -203,8 +405,8 @@ test('globe switches on the verified variable, restores a close depth layer and 
   await lon.press('Tab')
   await page.getByRole('button', { name: 'Read point' }).click()
   await expect(page.getByTestId('netcdf-globe-point')).toHaveText('0.042215000838041306 %')
-  await expect.poll(() => lastPoint).toMatchObject({ axes: ['/lat', '/lon'], indices: [1], x: 2, y: 2, width: 1, height: 1 })
-  expect(lastPoint).not.toHaveProperty('strides')
+  await expect.poll(() => fixture.lastPoint).toMatchObject({ axes: ['/lat', '/lon'], indices: [1], x: 2, y: 2, width: 1, height: 1 })
+  expect(fixture.lastPoint).not.toHaveProperty('strides')
   await page.getByRole('checkbox', { name: 'Meridian and parallel sections' }).check()
   await expect(page.getByLabel('Fixed-latitude section', { exact: true })).toBeVisible()
   await expect(page.getByLabel('Fixed-longitude section', { exact: true })).toBeVisible()
@@ -220,7 +422,7 @@ test('globe switches on the verified variable, restores a close depth layer and 
   await page.getByLabel('Colour scale').selectOption('2')
   await expect(page.locator('.netcdf-globe .legend')).toContainText('-2%')
   expect(selections.length).toBe(beforePresentationChanges)
-  await expect.poll(() => state.basic_preview?.grid?.globe).toMatchObject({
+  await expect.poll(() => fixture.state.basic_preview?.grid?.globe).toMatchObject({
     layer: 1, latitude: 30, longitude: 180, palette: 'violetOrange', limit: 2, depth_scale: 140, sections: true
   })
   const beforeRestore = selections.length
@@ -249,12 +451,12 @@ test('globe switches on the verified variable, restores a close depth layer and 
   await page.getByRole('button', { name: 'Close region', exact: true }).click()
   await expect.poll(() => selections.find(selection => selection.curtain)?.curtain.depth_indices).toEqual([0, 1])
   await expect(page.locator('.netcdf-globe .surface .el-loading-mask')).toHaveCount(0)
-  await expect.poll(() => state.basic_preview?.grid?.globe?.region).toMatchObject({
+  await expect.poll(() => fixture.state.basic_preview?.grid?.globe?.region).toMatchObject({
     active: true, top: 0, bottom: 1, keep: 'inside'
   })
   await page.getByRole('combobox', { name: 'Retained area', exact: true }).selectOption('outside')
   await page.getByRole('combobox', { name: 'Visible faces', exact: true }).selectOption('bottomOnly')
-  await expect.poll(() => state.basic_preview?.grid?.globe?.region).toMatchObject({ keep: 'outside', faces: 'bottomOnly' })
+  await expect.poll(() => fixture.state.basic_preview?.grid?.globe?.region).toMatchObject({ keep: 'outside', faces: 'bottomOnly' })
   expect(shaderErrors).toEqual([])
   const beforeRegionRestore = selections.length
   await page.reload()
@@ -268,4 +470,65 @@ test('globe switches on the verified variable, restores a close depth layer and 
   await page.locator('.grid-container-preview .el-select').first().click()
   await page.getByRole('option', { name: '/temperature' }).click()
   await expect(page.getByRole('button', { name: '3D globe' })).toHaveCount(0)
+})
+
+test('draws an open path, samples all source layers and reopens at the locked distance and close depth', async ({ page }) => {
+  const depth = Array.from({ length: 303 }, (_, i) => i * 10)
+  depth[41] = 400.010009765625
+  const fixture = await openGlobeFixture(page, depth, true, true)
+  const button = name => page.getByRole('button', { name, exact: true })
+  await button('3D globe').click()
+  await button('Path section').click()
+  const host = page.locator('.netcdf-globe')
+  const canvas = host.locator('.viewport canvas')
+  const box = await canvas.boundingBox()
+  const click = (x, y) => canvas.click({ position: { x: box.width / 2 + x, y: box.height / 2 + y } })
+  await click(-90, -10)
+  await expect(button('Build section')).toBeDisabled()
+  await click(15, -40)
+  await click(85, 25)
+  await button('Undo last vertex').click()
+  await click(85, 30)
+  await expect(host.locator('.path-controls output')).toHaveText('3 vertices')
+  const curtains = () => fixture.selections.filter(s => s.curtain).map(s => s.curtain)
+  expect(curtains()).toEqual([])
+  await button('Build section').click()
+  const plot = host.locator('.path-plot')
+  await expect(host.locator('.path-section header small')).toContainText('303/303')
+  expect(curtains().flatMap(c => c.depth_indices).sort((a, b) => a - b)).toEqual(depth.map((_, i) => i))
+  expect(curtains().every(c => c.columns.length <= 96 && c.columns.length * c.depth_indices.length <= 4096)).toBe(true)
+  await plot.click({ position: { x: 73, y: 40 } })
+  await plot.press('ArrowRight')
+  const select = host.locator('.path-section select')
+  await select.selectOption('40')
+  await plot.press('ArrowDown')
+  await expect(select).toHaveValue('41')
+  const readout = host.locator('.path-readout')
+  const original = await readout.textContent()
+  const state = () => fixture.state.basic_preview?.grid?.globe?.path
+  await expect.poll(state).toMatchObject({ active: true, layer: 41, distance: expect.any(Number) })
+  const saved = state()
+  expect(saved.distance).toBeGreaterThan(0)
+  expect(saved.vertices).toHaveLength(3)
+  expect(Object.keys(saved).sort()).toEqual(['active', 'distance', 'layer', 'vertices'])
+  const before = curtains().length
+  await page.reload()
+  await expect(host.locator('.path-section header small')).toContainText('303/303')
+  await expect(select).toHaveValue('41')
+  await expect(readout).toHaveText(original)
+  expect(curtains().length).toBe(before * 2)
+  expect(curtains()[before].depth_indices).toEqual(expect.arrayContaining([40, 41]))
+  await button('Fullscreen').click()
+  await expect(page.locator('.netcdf-globe:fullscreen .path-section')).toBeVisible()
+  await button('Exit fullscreen').click()
+  await expect(page.locator('.netcdf-globe:fullscreen')).toHaveCount(0)
+  await page.setViewportSize({ width: 740, height: 850 })
+  await expect(plot).toBeVisible()
+  await expect.poll(() => host.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+  await button('Clear path').click()
+  await expect(plot).toHaveCount(0)
+  await expect.poll(state).toEqual({ active: true })
+  await button('Back to coordinate sections').click()
+  await expect.poll(state).toBeNull()
+  expect(fixture.shaderErrors).toEqual([])
 })

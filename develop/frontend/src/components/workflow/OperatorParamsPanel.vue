@@ -254,8 +254,20 @@
       class="addp-dialog workflow-resource-picker-dialog"
       @opened="focusResourcePicker"
     >
+      <div v-if="createDirectoriesLoading || createDirectories.length || createDirectoriesFailed" class="create-directory-picker">
+        <el-select
+          :model-value="selectedCreateDirectory"
+          :aria-label="t('develop.operatorParams.createDirectories')"
+          :placeholder="t('develop.operatorParams.createDirectories')"
+          :loading="createDirectoriesLoading"
+          @change="selectCreateDirectory"
+        >
+          <el-option v-for="entry in createDirectories" :key="entry.locator" :label="entry.label" :value="entry.locator" />
+        </el-select>
+        <el-alert v-if="createDirectoriesFailed" :title="t('develop.operatorParams.createDirectoriesFailed')" type="warning" :closable="false" />
+      </div>
       <ResourceTreePicker
-        v-if="resourcePickerDialogParam"
+        v-if="resourcePickerDialogVisible && resourcePickerDialogParam"
         ref="resourcePickerRef"
         :multiple="Boolean(resourcePickerInputParam)"
         :api-base-url="resourcePickerDialogParam.ui_config?.api_base_url || '/api/v1/meta'"
@@ -272,8 +284,8 @@
         :show-disabled-label="false"
         :show-count="false"
         tree-height="clamp(240px, 44vh, 420px)"
-        :initial-locator="resourcePickerInputParam ? '' : resourcePickerInitialLocator(resourcePickerDialogParam)"
-        @update:model-value="selection => resourcePickerDraftSelection = selection"
+        :initial-locator="resourcePickerTreeInitialLocator"
+        @update:model-value="selectTreeResource"
       />
       <template #footer>
         <el-button @click="resourcePickerDialogVisible = false">{{ t('develop.operatorParams.cancel') }}</el-button>
@@ -293,11 +305,14 @@ import { useI18n } from 'vue-i18n'
 import { QuestionFilled, InfoFilled, ArrowUp, ArrowDown, Delete } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { geometryColumnFactsFromSelection, parseLocatorSafe, ResourceTreePicker } from '@addp/common-frontend'
+import { listMyCreateDirectories } from '@/api/engines'
+import { useAuthStore } from '@/store/auth'
 import { isWorkflowInputParameter, isWorkflowCollectionInput } from '@/utils/workflowInputBindings'
 import { validationMessagesForParams } from '@/utils/workflowValidationIssues'
 import { workflowResourcePresentation, workflowParameterLabel, workflowParameterValueLabel } from '@/utils/workflowParameterPresentation'
 import {
   applyResourceBindingSelection,
+  createDirectoryChoices,
   clearResourceBindingSelection,
   collectResourceBindingParams,
   getResourceBinding,
@@ -313,6 +328,7 @@ import {
 } from '@/utils/workflowResourceBindings'
 
 const { t } = useI18n()
+const authStore = useAuthStore()
 
 const props = defineProps({
   nodeId: {
@@ -363,6 +379,11 @@ const resourcePickerDialogVisible = ref(false)
 const resourcePickerDialogParam = ref(null)
 const resourcePickerInputParam = ref('')
 const resourcePickerDraftSelection = ref(null)
+const createDirectories = ref([])
+const createDirectoriesLoading = ref(false)
+const createDirectoriesFailed = ref(false)
+const selectedCreateDirectory = ref('')
+let createDirectoryRequest = 0
 const resourcePickerDialogTitle = computed(() => {
   if (resourcePickerInputParam.value) return t('develop.operatorParams.selectImages')
   const name = resourcePickerDialogParam.value?.display_name || resourcePickerDialogParam.value?.name
@@ -613,6 +634,12 @@ const resourcePickerInitialLocator = (param) => {
   return resourceBindingInitialLocator(param, formData.value)
 }
 
+const resourcePickerTreeInitialLocator = computed(() => {
+  if (resourcePickerInputParam.value || createDirectoriesLoading.value) return ''
+  const locator = resourcePickerInitialLocator(resourcePickerDialogParam.value)
+  return createDirectories.value.some(entry => entry.locator === locator) ? '' : locator
+})
+
 const resourcePickerEngineId = (param) => {
   return null
 }
@@ -666,11 +693,53 @@ const resourceGeometryColumns = (param) => {
   return savedValue ? [savedValue] : []
 }
 
+function resetCreateDirectories() {
+  createDirectoryRequest++
+  selectedCreateDirectory.value = ''
+  createDirectories.value = []
+  createDirectoriesLoading.value = false
+  createDirectoriesFailed.value = false
+}
+
+function selectTreeResource(selection) {
+  if (!selection && selectedCreateDirectory.value) return
+  selectedCreateDirectory.value = ''
+  resourcePickerDraftSelection.value = selection
+}
+
+function selectCreateDirectory(locator) {
+  const directory = createDirectories.value.find(entry => entry.locator === locator)
+  if (!directory) return
+  selectedCreateDirectory.value = locator
+  resourcePickerDraftSelection.value = { identity: { locator }, type: 'directory', display: { label: directory.label } }
+}
+
+async function loadCreateDirectories(param) {
+  const required = param.ui_config?.create_directory_params
+  if (!required || !authStore.hasPermission('develop.data_write.execute') ||
+    !Object.entries(required).every(([name, expected]) =>
+      (formData.value[name] ?? props.publicParameters.find(parameter => parameter.name === name)?.default) === expected)) return
+
+  const request = createDirectoryRequest
+  createDirectoriesLoading.value = true
+  try {
+    const response = await listMyCreateDirectories()
+    if (request !== createDirectoryRequest) return
+    createDirectories.value = createDirectoryChoices(response, Date.now())
+  } catch {
+    if (request === createDirectoryRequest) createDirectoriesFailed.value = true
+  } finally {
+    if (request === createDirectoryRequest) createDirectoriesLoading.value = false
+  }
+}
+
 const openResourcePicker = (param) => {
+  resetCreateDirectories()
   resourcePickerInputParam.value = ''
   resourcePickerDialogParam.value = param
   resourcePickerDraftSelection.value = null
   resourcePickerDialogVisible.value = true
+  void loadCreateDirectories(param)
 }
 
 const openInputResourcePicker = (param) => {
@@ -678,6 +747,7 @@ const openInputResourcePicker = (param) => {
     parameter.ui_type === 'resource_tree_picker' && getResourceBinding(parameter)?.mode === 'existing'
   ))
   if (!source) return
+  resetCreateDirectories()
   resourcePickerDialogParam.value = source
   resourcePickerInputParam.value = param.name
   resourcePickerDraftSelection.value = []
@@ -710,8 +780,8 @@ const confirmResourceSelection = () => {
     }
     formData.value[geometryParam] = facts.selected || null
   }
-  handleResourceSelection(resourcePickerDraftSelection.value, resourcePickerDialogParam.value)
   resourcePickerDialogVisible.value = false
+  handleResourceSelection(resourcePickerDraftSelection.value, resourcePickerDialogParam.value)
 }
 
 // 处理资源树选择器的选择结果
@@ -857,12 +927,24 @@ function clearParamHighlight() {
   highlightedParamName.value = ''
 }
 
-onBeforeUnmount(clearParamHighlight)
+watch(resourcePickerDialogVisible, visible => {
+  if (!visible) resetCreateDirectories()
+})
+onBeforeUnmount(() => {
+  resetCreateDirectories()
+  clearParamHighlight()
+})
 
 defineExpose({ focusParam })
 </script>
 
 <style scoped>
+.create-directory-picker {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
 .ordered-input-list {
   width: 100%;
   margin: 0 0 8px;

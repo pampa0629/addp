@@ -409,7 +409,9 @@ class LifecycleTest(unittest.TestCase):
         parent = dict(os.environ, **dict(zip(keys, ['true', '/infra-tls', '127.0.0.1:9999', '/infra-state'])))
         script = (ROOT / 'business/scripts/start.sh').read_text()
         block = script[script.index('unset ADDP_POSTGRES_METRICS_ENABLED'):]
-        block = block[:block.index('if [ "$ENABLE_FALKORDB"')]
+        # Stop at the end of the .env loader, before service-specific checks.
+        end = block.index('\nfi\n', block.index('source .env'))
+        block = block[:end + len('\nfi\n')]
         for content, expected in [('', [None]*4), ('POSTGRES_USER=business\n', [None]*4),
                                   ('ADDP_POSTGRES_METRICS_ENABLED=true\nADDP_POSTGRES_METRICS_LISTEN=127.0.0.1:9449\n', ['true', None, '127.0.0.1:9449', None])]:
             with self.subTest(content=content), tempfile.TemporaryDirectory() as temporary:

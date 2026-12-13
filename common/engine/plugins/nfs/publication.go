@@ -15,115 +15,73 @@ import (
 	"sync"
 
 	"github.com/addp/common/engine/plugin"
+	"github.com/google/uuid"
 	gonfs "github.com/vmware/go-nfs-client/nfs"
 )
 
-const publicationStagingKey = "publication_staging_path"
+const publicationPrefix = ".addp-publish-"
 
-var errNFSPrivatePublicationResource = errors.New("NFS private staging is not a public resource")
+var errNFSPrivatePublicationResource = errors.New("NFS publication temporary file is not a business resource")
 
 type nfsPreparedFile struct {
-	Version                         int                              `json:"version"`
-	Request                         plugin.NewFilePublicationRequest `json:"request"`
-	StagingPath                     string                           `json:"staging_path"`
-	Export, Directory, Parent, File []byte
-	FSID, FileID                    uint64
-	IdentityConfirmed, Ready        bool
+	Version                  int                              `json:"version"`
+	Request                  plugin.NewFilePublicationRequest `json:"request"`
+	Export, Parent, File     []byte
+	FSID, FileID             uint64
+	IdentityConfirmed, Ready bool
 }
 
-func publicationStagingPath(info plugin.ConnectionInfo) (string, error) {
-	raw, exists := info[publicationStagingKey]
-	if !exists {
-		return "", nil
-	}
-	s, ok := raw.(string)
-	if !ok {
-		return "", errors.New("NFS private staging path must be text")
-	}
-	if s == "" {
-		return "", nil
-	}
-	if strings.HasPrefix(s, "/") || strings.ContainsRune(s, 0) {
-		return "", errors.New("invalid NFS private staging path")
-	}
-	for _, part := range strings.Split(s, "/") {
-		if !validNFSReadName(part) {
-			return "", errors.New("invalid NFS private staging path")
-		}
-	}
-	return s, nil
+func publicationName(operationID string) string {
+	return publicationPrefix + operationID + ".tmp"
 }
 
-func allowPublicNFSPath(info plugin.ConnectionInfo, file string) error {
-	staging, err := publicationStagingPath(info)
-	if err != nil {
-		return err
-	}
-	if staging != "" {
-		// Canonicalize only for this denial check, never to authorize an alias.
-		file = path.Clean("/" + file)
-		private := "/" + staging
-		if file == private || strings.HasPrefix(file, private+"/") {
-			return errNFSPrivatePublicationResource
+// Reserve only the exact temporary name, including behind a directory alias.
+// Other dotfiles and files with similar prefixes remain ordinary resources.
+func allowPublicNFSPath(file string) error {
+	for _, part := range strings.Split(file, "/") {
+		if raw, ok := strings.CutPrefix(part, publicationPrefix); ok {
+			id, err := uuid.Parse(strings.TrimSuffix(raw, ".tmp"))
+			if err == nil && id != uuid.Nil && part == publicationName(id.String()) {
+				return errNFSPrivatePublicationResource
+			}
 		}
 	}
 	return nil
 }
 
-func privateNFSDirectory(ctx context.Context, protocol nfsPublicationProtocol, staging string) (*gonfs.Fattr, []byte, error) {
-	attr, fh, err := resolveNFSRead(ctx, protocol, staging, gonfs.NF3Dir)
-	if err != nil {
-		return nil, nil, err
-	}
-	if attr.UID != uint32(os.Getuid()) || attr.FileMode&07777 != 0700 {
-		return nil, nil, errors.New("NFS staging must be owned by the service UID with mode 0700")
-	}
-	return attr, fh, nil
-}
-
-func (p *NFSPlugin) publicationConnection(ctx context.Context, info plugin.ConnectionInfo) (*poolEntry, nfsPublicationProtocol, string, error) {
-	staging, err := publicationStagingPath(info)
-	if err != nil || staging == "" {
-		return nil, nil, "", errors.New("NFS private staging is not configured")
-	}
+func (p *NFSPlugin) publicationConnection(ctx context.Context, info plugin.ConnectionInfo) (*poolEntry, nfsPublicationProtocol, error) {
 	if plugin.GetString(info, "access_mode") == "ro" {
-		return nil, nil, "", errors.New("NFS export is read-only")
+		return nil, nil, errors.New("NFS export is read-only")
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, nil, "", err
+		return nil, nil, err
 	}
 	server, export, err := p.parseConnInfo(info)
 	if err != nil {
-		return nil, nil, "", err
+		return nil, nil, err
 	}
 	entry, err := getOrCreateMount(server, export)
 	if err != nil {
-		return nil, nil, "", err
+		return nil, nil, err
 	}
 	protocol, ok := entry.reader.(nfsPublicationProtocol)
 	if !ok {
-		return nil, nil, "", errors.New("NFS publication protocol unavailable")
+		return nil, nil, errors.New("NFS publication protocol unavailable")
 	}
-	return entry, protocol, staging, nil
+	return entry, protocol, nil
 }
 
 func (p *NFSPlugin) PrepareNewFile(ctx context.Context, info plugin.ConnectionInfo, request plugin.NewFilePublicationRequest, content io.Reader) (plugin.PreparedNewFile, error) {
-	if err := request.Validate(); err != nil {
-		return plugin.PreparedNewFile{}, err
-	}
-	if err := allowPublicNFSPath(info, request.Target.StringPath()); err != nil {
-		return plugin.PreparedNewFile{}, err
-	}
-	entry, protocol, staging, err := p.publicationConnection(ctx, info)
+	entry, protocol, err := p.publicationConnection(ctx, info)
 	if err != nil {
 		return plugin.PreparedNewFile{}, err
 	}
 	entry.mu.Lock()
 	defer entry.mu.Unlock()
-	return prepareNFSFile(ctx, protocol, staging, request, content)
+	return prepareNFSFile(ctx, protocol, request, content)
 }
 
-func prepareNFSFile(ctx context.Context, protocol nfsPublicationProtocol, staging string, request plugin.NewFilePublicationRequest, content io.Reader) (plugin.PreparedNewFile, error) {
+func prepareNFSFile(ctx context.Context, protocol nfsPublicationProtocol, request plugin.NewFilePublicationRequest, content io.Reader) (plugin.PreparedNewFile, error) {
 	var empty plugin.PreparedNewFile
 	if err := request.Validate(); err != nil {
 		return empty, err
@@ -138,12 +96,11 @@ func prepareNFSFile(ctx context.Context, protocol nfsPublicationProtocol, stagin
 		return empty, err
 	}
 	request = frozen
-	if content == nil || staging == "" {
-		return empty, errors.New("missing prepared content or private staging")
-	}
-	stagingAttr, directory, err := privateNFSDirectory(ctx, protocol, staging)
-	if err != nil {
+	if err := allowPublicNFSPath(request.Target.StringPath()); err != nil {
 		return empty, err
+	}
+	if content == nil {
+		return empty, errors.New("missing prepared content")
 	}
 	parentPath := path.Dir(request.Target.StringPath())
 	if parentPath == "." {
@@ -152,9 +109,6 @@ func prepareNFSFile(ctx context.Context, protocol nfsPublicationProtocol, stagin
 	parentAttr, parent, err := resolveNFSRead(ctx, protocol, parentPath, gonfs.NF3Dir)
 	if err != nil {
 		return empty, err
-	}
-	if parentAttr.FSID != stagingAttr.FSID {
-		return empty, errors.New("NFS publication crosses filesystems")
 	}
 	if _, _, err := protocol.LookupAt(parent, path.Base(request.Target.StringPath())); !errors.Is(err, os.ErrNotExist) {
 		if err == nil {
@@ -165,12 +119,12 @@ func prepareNFSFile(ctx context.Context, protocol nfsPublicationProtocol, stagin
 	if err := ctx.Err(); err != nil {
 		return empty, err
 	}
-	record := nfsPreparedFile{Version: 1, Request: request, StagingPath: staging, Export: protocol.Root(), Directory: directory, Parent: parent, FSID: stagingAttr.FSID}
+	record := nfsPreparedFile{Version: 2, Request: request, Export: protocol.Root(), Parent: parent, FSID: parentAttr.FSID}
 	encode := func() plugin.PreparedNewFile {
 		state, _ := json.Marshal(record)
 		return plugin.PreparedNewFile{NewFilePublicationRequest: request, ProviderState: state}
 	}
-	fh, err := protocol.CreateGuarded(directory, request.OperationID)
+	fh, err := protocol.CreateGuarded(parent, publicationName(request.OperationID))
 	record.File = fh
 	if err != nil {
 		if errors.Is(err, os.ErrExist) {
@@ -179,14 +133,14 @@ func prepareNFSFile(ctx context.Context, protocol nfsPublicationProtocol, stagin
 		return encode(), &plugin.NewFilePreparationError{OperationID: request.OperationID, CleanupPending: true, Cause: err}
 	} // Unknown create is never repeated or guessed owned.
 	attr, err := protocol.Attr(fh)
-	if err != nil || attr == nil || attr.Type != gonfs.NF3Reg || attr.FSID != stagingAttr.FSID || attr.UID != uint32(os.Getuid()) || attr.Nlink != 1 {
-		return encode(), &plugin.NewFilePreparationError{OperationID: request.OperationID, CleanupPending: true, Cause: errors.Join(errors.New("NFS private creation identity is unconfirmed"), err)}
+	if err != nil || attr == nil || attr.Type != gonfs.NF3Reg || attr.FSID != record.FSID || attr.UID != uint32(os.Getuid()) || attr.Nlink != 1 {
+		return encode(), &plugin.NewFilePreparationError{OperationID: request.OperationID, CleanupPending: true, Cause: errors.Join(errors.New("NFS temporary file creation identity is unconfirmed"), err)}
 	}
 	record.FileID, record.IdentityConfirmed = attr.Fileid, true
 	prepared := encode()
 	fail := func(cause error) (plugin.PreparedNewFile, error) {
 		// An owned stage may need later cleanup if cancellation makes I/O unavailable.
-		if cleanupErr := cleanupNFSFile(ctx, protocol, staging, prepared, plugin.NewFileNotPublished); cleanupErr != nil {
+		if cleanupErr := cleanupNFSFile(ctx, protocol, prepared, plugin.NewFileNotPublished); cleanupErr != nil {
 			return prepared, &plugin.NewFilePreparationError{OperationID: request.OperationID, CleanupPending: true, Cause: errors.Join(cause, cleanupErr)}
 		}
 		return prepared, cause
@@ -231,7 +185,7 @@ func verifyNFSPreparedBytes(ctx context.Context, protocol nfsPublicationProtocol
 	return nil
 }
 
-func decodeNFSPreparation(ctx context.Context, protocol nfsPublicationProtocol, staging string, prepared plugin.PreparedNewFile) (nfsPreparedFile, error) {
+func decodeNFSPreparation(ctx context.Context, protocol nfsPublicationProtocol, prepared plugin.PreparedNewFile) (nfsPreparedFile, error) {
 	var r nfsPreparedFile
 	if err := prepared.Validate(); err != nil {
 		return r, err
@@ -247,26 +201,19 @@ func decodeNFSPreparation(ctx context.Context, protocol nfsPublicationProtocol, 
 	if err := d.Decode(new(any)); err != io.EOF {
 		return r, errors.New("trailing NFS publication recovery data")
 	}
-	if r.Version != 1 || !reflect.DeepEqual(r.Request, prepared.NewFilePublicationRequest) || r.StagingPath != staging || !bytes.Equal(protocol.Root(), r.Export) {
+	if r.Version != 2 || !reflect.DeepEqual(r.Request, prepared.NewFilePublicationRequest) || !bytes.Equal(protocol.Root(), r.Export) {
 		return r, errors.New("NFS publication binding changed")
 	}
 	if !r.IdentityConfirmed {
 		return r, errors.New("NFS preparation identity is unresolved")
 	}
-	if err := allowPublicNFSPath(plugin.ConnectionInfo{publicationStagingKey: staging}, prepared.Target.StringPath()); err != nil {
+	if err := allowPublicNFSPath(prepared.Target.StringPath()); err != nil {
 		return r, err
 	}
-	for _, fh := range [][]byte{r.Directory, r.Parent, r.File, r.Export} {
+	for _, fh := range [][]byte{r.Parent, r.File, r.Export} {
 		if len(fh) == 0 || len(fh) > 64 {
 			return r, errors.New("invalid NFS publication handle")
 		}
-	}
-	a, directory, err := privateNFSDirectory(ctx, protocol, staging)
-	if err != nil {
-		return r, err
-	}
-	if !bytes.Equal(directory, r.Directory) || a.FSID != r.FSID {
-		return r, errors.New("NFS staging identity changed")
 	}
 	parentPath := path.Dir(r.Request.Target.StringPath())
 	if parentPath == "." {
@@ -286,17 +233,24 @@ func publishedNFSOutcome(p plugin.PreparedNewFile) plugin.NewFilePublicationOutc
 	return plugin.NewFilePublicationOutcome{State: plugin.NewFilePublished, CleanupPending: true, Evidence: &plugin.ContentWriteEvidence{Target: p.Target, Disposition: "created", SizeBytes: p.SizeBytes, Committed: true}}
 }
 
-func publishNFSFile(ctx context.Context, protocol nfsPublicationProtocol, staging string, p plugin.PreparedNewFile, previous plugin.NewFilePublicationState) (plugin.NewFilePublicationOutcome, error) {
+func publishNFSFile(ctx context.Context, protocol nfsPublicationProtocol, p plugin.PreparedNewFile, previous plugin.NewFilePublicationState) (plugin.NewFilePublicationOutcome, error) {
 	if previous != plugin.NewFileNotPublished {
 		return plugin.NewFilePublicationOutcome{State: plugin.NewFileUnknown, CleanupPending: true}, errors.New("previously dispatched publication is resolve-only")
 	}
 	notPublished := plugin.NewFilePublicationOutcome{State: plugin.NewFileNotPublished, CleanupPending: true}
-	r, err := decodeNFSPreparation(ctx, protocol, staging, p)
+	r, err := decodeNFSPreparation(ctx, protocol, p)
 	if err != nil {
 		return notPublished, err
 	}
 	if !r.Ready {
 		return notPublished, errors.New("NFS preparation is incomplete")
+	}
+	a, current, err := protocol.LookupAt(r.Parent, publicationName(r.Request.OperationID))
+	if err != nil {
+		return notPublished, err
+	}
+	if !sameNFSObject(r.File, current, a, r.FSID, r.FileID) || a.Nlink != 1 || a.UID != uint32(os.Getuid()) {
+		return notPublished, errors.New("NFS temporary file changed before publication")
 	}
 	if err := verifyNFSPreparedBytes(ctx, protocol, r); err != nil {
 		return notPublished, err
@@ -320,12 +274,12 @@ func publishNFSFile(ctx context.Context, protocol nfsPublicationProtocol, stagin
 		}
 		return plugin.NewFilePublicationOutcome{State: plugin.NewFileUnknown, CleanupPending: true}, err
 	}
-	return resolveNFSFile(ctx, protocol, staging, p)
+	return resolveNFSFile(ctx, protocol, p)
 }
 
-func resolveNFSFile(ctx context.Context, protocol nfsPublicationProtocol, staging string, p plugin.PreparedNewFile) (plugin.NewFilePublicationOutcome, error) {
+func resolveNFSFile(ctx context.Context, protocol nfsPublicationProtocol, p plugin.PreparedNewFile) (plugin.NewFilePublicationOutcome, error) {
 	unknown := plugin.NewFilePublicationOutcome{State: plugin.NewFileUnknown, CleanupPending: true}
-	r, err := decodeNFSPreparation(ctx, protocol, staging, p)
+	r, err := decodeNFSPreparation(ctx, protocol, p)
 	if err != nil {
 		return unknown, err
 	}
@@ -343,28 +297,28 @@ func resolveNFSFile(ctx context.Context, protocol nfsPublicationProtocol, stagin
 		return unknown, err
 	}
 	out := publishedNFSOutcome(p)
-	if _, _, cleanupErr := protocol.LookupAt(r.Directory, r.Request.OperationID); errors.Is(cleanupErr, os.ErrNotExist) {
+	if _, _, cleanupErr := protocol.LookupAt(r.Parent, publicationName(r.Request.OperationID)); errors.Is(cleanupErr, os.ErrNotExist) {
 		out.CleanupPending = false
 	}
 	return out, nil
 }
 
-func cleanupNFSFile(ctx context.Context, protocol nfsPublicationProtocol, staging string, p plugin.PreparedNewFile, state plugin.NewFilePublicationState) error {
+func cleanupNFSFile(ctx context.Context, protocol nfsPublicationProtocol, p plugin.PreparedNewFile, state plugin.NewFilePublicationState) error {
 	// The trusted owner's persisted dispatch state is required: absence of a
 	// final leaf cannot establish that a possibly in-flight LINK never committed.
 	if state != plugin.NewFileNotPublished && state != plugin.NewFilePublished {
 		return errors.New("cannot clean unresolved NFS publication")
 	}
-	r, err := decodeNFSPreparation(ctx, protocol, staging, p)
+	r, err := decodeNFSPreparation(ctx, protocol, p)
 	if err != nil {
 		return err
 	}
 	if state == plugin.NewFilePublished {
-		if _, err := resolveNFSFile(ctx, protocol, staging, p); err != nil {
+		if _, err := resolveNFSFile(ctx, protocol, p); err != nil {
 			return err
 		}
 	}
-	a, fh, err := protocol.LookupAt(r.Directory, r.Request.OperationID)
+	a, fh, err := protocol.LookupAt(r.Parent, publicationName(r.Request.OperationID))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -377,36 +331,36 @@ func cleanupNFSFile(ctx context.Context, protocol nfsPublicationProtocol, stagin
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return protocol.RemoveAt(r.Directory, r.Request.OperationID)
+	return protocol.RemoveAt(r.Parent, publicationName(r.Request.OperationID))
 }
 
 func (p *NFSPlugin) PublishNewFile(ctx context.Context, info plugin.ConnectionInfo, prepared plugin.PreparedNewFile, previous plugin.NewFilePublicationState) (plugin.NewFilePublicationOutcome, error) {
 	if previous != plugin.NewFileNotPublished {
 		return plugin.NewFilePublicationOutcome{State: plugin.NewFileUnknown, CleanupPending: true}, errors.New("previously dispatched publication is resolve-only")
 	}
-	e, protocol, staging, err := p.publicationConnection(ctx, info)
+	e, protocol, err := p.publicationConnection(ctx, info)
 	if err != nil {
 		return plugin.NewFilePublicationOutcome{State: plugin.NewFileNotPublished, CleanupPending: true}, err
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return publishNFSFile(ctx, protocol, staging, prepared, previous)
+	return publishNFSFile(ctx, protocol, prepared, previous)
 }
 func (p *NFSPlugin) ResolveNewFile(ctx context.Context, info plugin.ConnectionInfo, prepared plugin.PreparedNewFile) (plugin.NewFilePublicationOutcome, error) {
-	e, protocol, staging, err := p.publicationConnection(ctx, info)
+	e, protocol, err := p.publicationConnection(ctx, info)
 	if err != nil {
 		return plugin.NewFilePublicationOutcome{State: plugin.NewFileUnknown, CleanupPending: true}, err
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return resolveNFSFile(ctx, protocol, staging, prepared)
+	return resolveNFSFile(ctx, protocol, prepared)
 }
 func (p *NFSPlugin) CleanupNewFile(ctx context.Context, info plugin.ConnectionInfo, prepared plugin.PreparedNewFile, state plugin.NewFilePublicationState) error {
-	e, protocol, staging, err := p.publicationConnection(ctx, info)
+	e, protocol, err := p.publicationConnection(ctx, info)
 	if err != nil {
 		return err
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return cleanupNFSFile(ctx, protocol, staging, prepared, state)
+	return cleanupNFSFile(ctx, protocol, prepared, state)
 }

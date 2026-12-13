@@ -18,6 +18,18 @@ import (
 // ErrNoAvailableWorker indicates the coordinator observed zero active workers.
 var ErrNoAvailableWorker = errors.New("no available Trino worker")
 
+// SourceError is a closed diagnostic from the pinned coordinator and JDBC overlay.
+type SourceError string
+
+func (e SourceError) Error() string { return string(e) }
+
+const (
+	SourceReadDenied          SourceError = "trino_source_read_denied"
+	SourceConnectionFailed    SourceError = "trino_source_connection_failed"
+	SourceRelationUnsupported SourceError = "trino_source_relation_unsupported"
+	TypeMismatch              SourceError = "type_mismatch"
+)
+
 // ErrSourceTableUnavailable indicates that native preparation could not resolve a table.
 var ErrSourceTableUnavailable = errors.New("Trino source table is unavailable")
 
@@ -116,6 +128,19 @@ func (c *Coordinator) run(ctx context.Context, sql string, catalogs []string, ex
 				return "", errors.New("Trino statement did not complete")
 			}
 			if page.Error != nil {
+				switch page.Error.ErrorName {
+				case "JDBC_ERROR":
+					switch page.Error.Message {
+					case "ADDP_SOURCE_READ_DENIED":
+						return "", SourceReadDenied
+					case "ADDP_SOURCE_CONNECTION_FAILED":
+						return "", SourceConnectionFailed
+					case "uncertified ordinary table":
+						return "", SourceRelationUnsupported
+					}
+				case "TYPE_MISMATCH":
+					return "", TypeMismatch
+				}
 				if expected == nil && page.Error.ErrorName == "TABLE_NOT_FOUND" {
 					return "", ErrSourceTableUnavailable
 				}

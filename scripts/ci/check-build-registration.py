@@ -731,6 +731,29 @@ def validate_registration(repository: Path) -> list[str]:
                 f"seed_base_images target uses floating latest tag: {target}"
             )
 
+    # This composition is an explicit build target only, never a release service.
+    if (repository / "monolith").is_dir():
+        if not (repository / "monolith/cmd/server/main.go").is_file() or not (repository / "monolith/go.mod").is_file():
+            errors.append("monolith: missing Go composition entry point")
+        if not re.search(r'if \[ "\$SELECTED_SERVICES" = monolith \]; then\s+SERVICES=\("monolith:monolith"\)', compile_script):
+            errors.append("monolith: explicit compiler target is missing")
+        package = make_recipe(makefile, "package-monolith") or ""
+        dockerfile = repository / "monolith/Dockerfile.prebuilt"
+        registered_dockerfiles.add("monolith/Dockerfile.prebuilt")
+        if ("-f monolith/Dockerfile.prebuilt" not in package or "docker image save" not in package
+                or "--no-interpolate" not in package or "docker push" in package):
+            errors.append("monolith: missing isolated offline packaging target")
+        if not dockerfile.is_file() or 'ENTRYPOINT ["/app/monolith"]' not in dockerfile.read_text():
+            errors.append("monolith: missing dedicated runtime image")
+        site = make_recipe(makefile, "package-monolith-site") or ""
+        if ("python3 monolith/deployment.py package" not in site
+                or not re.search(r"(?m)^package-monolith-site:\s+package-monolith\b", makefile)
+                or not (repository / "monolith/deployment.py").is_file()
+                or not (repository / "monolith/site.conf").is_file()):
+            errors.append("monolith: missing explicit site installer package")
+        if "monolith" in compiled or "monolith" in images:
+            errors.append("monolith: prototype must stay out of the default release")
+
     for name, directory in sorted(expected_compiled.items()):
         if name not in compiled:
             errors.append(f"{name}: scripts/build/compile.sh registration is missing")

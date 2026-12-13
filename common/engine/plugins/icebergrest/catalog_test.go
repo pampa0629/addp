@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/addp/common/engine/plugin"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,10 +11,48 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/addp/common/datatype"
+	"github.com/addp/common/engine/plugin"
 	"github.com/google/uuid"
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
 )
+
+func TestTableInfoPreservesNativeDeclarations(t *testing.T) {
+	var table Table
+	const schema = `{"fields":[{"id":23,"name":"number","type":"long","write-default":9223372036854775807}],"schema-id":0,"type":"struct"}`
+	const partition = `{"fields":[],"spec-id":0}`
+	table.Metadata.Schemas = []json.RawMessage{json.RawMessage(schema)}
+	table.Metadata.Specs = []json.RawMessage{json.RawMessage(partition)}
+	info, err := table.tableInfo("numbers")
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(datatype.TableInfoPayload(info))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored struct {
+		Native struct {
+			Schema struct {
+				Fields []struct {
+					ID      int   `json:"id"`
+					Default int64 `json:"write-default"`
+				} `json:"fields"`
+			} `json:"schema"`
+			Partition struct {
+				Fields []any `json:"fields"`
+			} `json:"partition_spec"`
+		} `json:"native"`
+	}
+	if err := json.Unmarshal(payload, &stored); err != nil {
+		t.Fatal(err)
+	}
+	fields, parts := stored.Native.Schema.Fields, stored.Native.Partition.Fields
+	if len(fields) != 1 || fields[0].ID != 23 || fields[0].Default != 9223372036854775807 || parts == nil || len(parts) != 0 {
+		t.Fatalf("declarations did not survive serialization: %s", payload)
+	}
+}
 
 func TestDiscovery(t *testing.T) {
 	const parent = "a.b"
@@ -235,5 +272,31 @@ func TestPinnedReadRequiresOriginalTableSnapshotAndMetadata(t *testing.T) {
 	table.Metadata.Snapshots = []snapshotRef{{2}}
 	if _, err := table.bindReadVersion(approved, &old); err == nil {
 		t.Fatal("accepted expired snapshot")
+	}
+}
+
+func TestPinnedFieldsRequireExactMetadata(t *testing.T) {
+	const table = "01234567-0000-4000-8000-111111111111"
+	const raw = `{"format-version":2,"table-uuid":"01234567-0000-4000-8000-111111111111",
+ "current-snapshot-id":32,"snapshots":[{"snapshot-id":31},{"snapshot-id":32}],
+ "current-schema-id":1,"schemas":[{"type":"struct","schema-id":0,"fields":[{"id":1,"name":"phone","type":"string"}]},
+ {"type":"struct","schema-id":1,"fields":[{"id":5,"name":"phone","type":"string"},{"id":3,"name":"station","type":"string"}]}],
+ "default-spec-id":0,"partition-specs":[{"spec-id":0,"fields":[]}]}`
+	fields, err := PinnedFields([]byte(raw), table, 32)
+	if err != nil || len(fields) != 2 || fields[0].Iceberg == nil || fields[0].Iceberg.FieldID != 5 || fields[0].Iceberg.TableUUID != table {
+		t.Fatalf("pinned fields = %+v, %v", fields, err)
+	}
+	for _, tc := range []struct {
+		data, uuid string
+		id         int64
+	}{
+		{raw, table, 31}, {raw, table, -1}, {raw, uuid.NewString(), 32},
+		{strings.Replace(raw, `"id":3`, `"id":5`, 1), table, 32},
+		{strings.Replace(raw, `"id":3`, `"id":0`, 1), table, 32},
+		{strings.Replace(raw, `"snapshot-id":32`, `"snapshot-id":33`, 1), table, 32},
+	} {
+		if _, err := PinnedFields([]byte(tc.data), tc.uuid, tc.id); err == nil {
+			t.Fatal("invalid pinned identity accepted")
+		}
 	}
 }

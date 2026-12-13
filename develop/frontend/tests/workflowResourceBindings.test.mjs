@@ -159,3 +159,33 @@ assert.equal(mod.isResourceEngineSupported(writePicker, { engine_type: 'postgres
 assert.equal(mod.isResourceEngineSupported(writePicker, { engine_type: 'postgresql', capabilities: { storage: { store: { table_write_session: true } } } }), true)
 assert.equal(mod.isResourceEngineSupported(writePicker, { engine_type: 'postgresql' }), false)
 assert.equal(mod.isResourceEngineSupported({ ui_config: { engine_types: [], storage_operation: 'write' } }, { engine_type: 'postgresql', capabilities: { storage: { store: { batch_write: true } } } }), false)
+
+const createCandidate = {
+  engine_id: 9,
+  engine_name: 'Business NFS',
+  catalog_path: {
+    version: 'catalog.path/v1',
+    engine_id: 9,
+    segments: [
+      { term: 'root', kind: 'root', name: '' },
+      { term: 'directory', kind: 'directory', name: 'parent' },
+      { term: 'directory', kind: 'directory', name: '结果 A' }
+    ]
+  },
+  expires_at: '2026-12-13T03:00:00Z'
+}
+const createNow = Date.parse('2026-12-13T02:00:00Z')
+const createSelection = mod.createDirectoryChoices([
+  createCandidate,
+  { ...createCandidate, expires_at: '2026-12-13T02:00:00Z' },
+  { ...createCandidate, engine_id: 10 },
+  { ...createCandidate, catalog_path: { ...createCandidate.catalog_path, segments: [createCandidate.catalog_path.segments[0]] } },
+  { ...createCandidate, catalog_path: { ...createCandidate.catalog_path, segments: [
+    ...createCandidate.catalog_path.segments, { term: 'file', kind: 'file', name: 'secret.tif' }
+  ] } }
+], createNow)
+assert.deepEqual(createSelection, [{
+  locator: 'addp://engine/9/path/parent/%E7%BB%93%E6%9E%9C%20A?type=directory',
+  label: 'Business NFS / parent/结果 A'
+}])
+assert.throws(() => mod.createDirectoryChoices({ items: [] }, createNow), TypeError)

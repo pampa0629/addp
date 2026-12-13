@@ -113,7 +113,12 @@ def validate_module_registration_lifecycle(repository: Path) -> list[str]:
             or "RegisterAndHeartbeatWithMetadata(context.Background()" in source
         ):
             errors.append(f"{relative} uses context.Background() for module registration")
-        if "signal.NotifyContext(" not in source:
+        if path.parent.name == "app":
+            entry = path.parent.parent / "server/main.go"
+            command = entry.read_text(encoding="utf-8")
+            if "signal.NotifyContext(" not in command or "app.Run(ctx" not in command or "context.WithCancel(parent)" not in source:
+                errors.append(f"{relative} does not inherit the command signal context")
+        elif "signal.NotifyContext(" not in source:
             errors.append(f"{relative} does not own a signal lifecycle context")
         matches = list(MODULE_REGISTRATION_CALL.finditer(source))
         if not matches:
@@ -251,6 +256,9 @@ def validate(repository: Path) -> list[str]:
         str(runtime_compose_path.relative_to(repository)): runtime_compose,
         ".env.example": (repository / ".env.example").read_text(encoding="utf-8"),
     }
+    for app in repository.glob("system/backend/cmd/app/*.go"):
+        if not app.name.endswith("_test.go"):
+            system_sources[str(system_main_path.relative_to(repository))] += "\n" + app.read_text(encoding="utf-8")
     for relative_path, source in system_sources.items():
         for key in sorted(REMOVED_SYSTEM_RUNTIME_CONFIG):
             if key in source:

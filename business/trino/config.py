@@ -131,11 +131,11 @@ async def compare_registration(directory, approval_root, host, port, tenant_id, 
                 or any(identity.get(key) != source[key] for key in ("database", "user"))):
             problems.append(f"{label}：当前登记的连接身份与批准来源不一致")
         else:
-            current = registered.get("version")
+            current = registered.get("connection_version")
             if type(current) is not int or current <= 0:
-                problems.append(f"{label}：当前登记缺少有效版本")
+                problems.append(f"{label}：当前登记缺少有效连接版本")
             elif current != source["version"]:
-                problems.append(f"{label}：来源绑定过期，批准版本 {source['version']}，当前登记版本 {current}")
+                problems.append(f"{label}：来源绑定过期，批准版本 {source['version']}，当前连接版本 {current}")
     if problems:
         raise PreflightError("\n".join(problems))
     return len(sources)

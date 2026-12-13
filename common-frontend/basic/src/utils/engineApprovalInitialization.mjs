@@ -103,19 +103,20 @@ function wholeScopeRoot(scope) {
 // independently rereads Meta and computes the approved boundary on submission.
 function fileCompositionPrimary(composition) {
   const tiff = composition?.format === 'tiff'
-  const kmlContainer = composition?.format === 'kml' || composition?.format === 'kmz'
+  const exactContainer = ['kml', 'kmz', 'netcdf'].includes(composition?.format)
   if (!composition || Object.keys(composition).sort().join(',') !== (tiff ? 'format,refs,source_layout' : 'format,refs') ||
-      !['ifc', '3ds', 'dae', 'obj', 'stl', 'glb', 'gltf', 'fbx', 'envi', 'tiff', 'geojson', 'jpeg', 'smwu', 'udb', 'kml', 'kmz'].includes(composition.format) || !Array.isArray(composition.refs) ||
+      (!exactContainer && !['ifc', '3ds', 'dae', 'obj', 'stl', 'glb', 'gltf', 'fbx', 'envi', 'tiff', 'geojson', 'jpeg', 'smwu', 'udb'].includes(composition.format)) || !Array.isArray(composition.refs) ||
       !composition.refs.length || composition.refs.length > 200 || new TextEncoder().encode(JSON.stringify(composition)).length > 65536) return boundaryError()
   if (tiff && (!['single', 'multi'].includes(composition.source_layout) || composition.refs.length !== 1)) return boundaryError()
   const seen = new Set(), gltfRoles = new Set(), primary = composition.refs.filter(ref => ref.primary === true)
-  const primaryRole = { tiff: 'image', jpeg: 'image', geojson: 'data', envi: 'raster', gltf: 'manifest', smwu: 'main', udb: 'main', kml: 'container', kmz: 'container' }[composition.format] || 'model'
+  const primaryRole = exactContainer ? 'container' : { tiff: 'image', jpeg: 'image', geojson: 'data', envi: 'raster', gltf: 'manifest', smwu: 'main', udb: 'main' }[composition.format] || 'model'
   if (primary.length !== 1 || primary[0].required !== true || primary[0].role !== primaryRole) return boundaryError()
   const target = primary[0].target
-  if (!modelPath(target) || (kmlContainer && (target.segments.at(-1).term !== 'file' || composition.refs.length !== 1))) return boundaryError()
+  if (!modelPath(target) || (exactContainer && (target.segments.at(-1).term !== 'file' || composition.refs.length !== 1))) return boundaryError()
   const primaryName = target.segments.at(-1).name
   const name = primaryName.toLowerCase()
-  if (tiff ? !/\.tiff?$/.test(name) : composition.format === 'jpeg' ? !/\.jpe?g$/.test(name) : composition.format === 'envi' ? name.endsWith('.hdr') : !name.endsWith(`.${composition.format}`)) return boundaryError()
+  if (composition.format === 'netcdf' ? !/\.(nc|cdf|nc4)$/.test(name) :
+    tiff ? !/\.tiff?$/.test(name) : composition.format === 'jpeg' ? !/\.jpe?g$/.test(name) : composition.format === 'envi' ? name.endsWith('.hdr') : !name.endsWith(`.${composition.format}`)) return boundaryError()
   if (['ifc', 'stl', 'glb', 'fbx', 'geojson', 'jpeg', 'smwu'].includes(composition.format) && composition.refs.length !== 1) return boundaryError()
   if (composition.format === 'udb' && composition.refs.length !== 2) return boundaryError()
   const parent = target.segments.slice(0, -1)

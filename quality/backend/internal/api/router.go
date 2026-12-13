@@ -36,7 +36,8 @@ func SetupRouter(
 	standardReferenceGuardSvc *service.StandardReferenceGuardService,
 ) *gin.Engine {
 	router := modulelifecycle.NewRouter()
-	router.GET("/swagger/*any", ginSwagger.WrapHandler(swaggerFiles.Handler))
+	swaggerHandler := *swaggerFiles.Handler
+	router.GET("/swagger/*any", ginSwagger.WrapHandler(&swaggerHandler, ginSwagger.InstanceName("quality")))
 	lifecycle.RegisterHealthRoutes(router)
 	router.Use(lifecycle.RequireReady())
 

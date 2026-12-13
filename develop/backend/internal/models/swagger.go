@@ -236,7 +236,8 @@ type ExecutionWithDevTaskSwagger struct {
 // ExecutionDetailSwagger documents the single-execution personnel response.
 type ExecutionDetailSwagger struct {
 	ExecutionWithDevTaskSwagger
-	WorkflowProcess *WorkflowProcess `json:"workflow_process,omitempty"`
+	FileApprovalPending *FileApprovalPending `json:"file_approval_pending,omitempty"`
+	WorkflowProcess     *WorkflowProcess     `json:"workflow_process,omitempty"`
 }
 
 // ListExecutionsSwaggerResponse 执行列表 Swagger 响应。
