@@ -238,7 +238,7 @@ func TestPrivateFilePublicationProviderSequence(t *testing.T) {
 			if _, err := f.publishPrivateFile(ctx, *lease, fileInputRuntimeID, output, strings.NewReader(payload)); err == nil || strings.Join(calls, " ") != tc.calls {
 				t.Fatal("second call replayed the original operation")
 			}
-			if tc.name == "link remains unknown" {
+			if tc.name == "release response lost" || tc.name == "link remains unknown" {
 				if err := repository.NewExecutionRepository(db).CompleteWithLease(ctx, item, *lease, "failed", time.Now(), nil); err != nil {
 					t.Fatal(err)
 				}
@@ -255,6 +255,9 @@ func TestPrivateFilePublicationProviderSequence(t *testing.T) {
 				}
 				provider.cleanup = func(_ context.Context, c plugin.ConnectionInfo, value plugin.PreparedNewFile, state plugin.NewFilePublicationState) error {
 					calls = append(calls, "recovery-cleanup")
+					if tc.name == "release response lost" && state != plugin.NewFileNotPublished {
+						t.Fatal("unexpected cleanup state", state)
+					}
 					assertOriginal(c, value)
 					saved, err := repo.ReadPrivatePublication(ctx, 3, item.ExecutionID, original.OperationID)
 					if err != nil || saved.RecoveryOutcome == nil || !saved.RecoveryOutcome.CleanupPending || saved.Outcome != nil {
@@ -289,6 +292,20 @@ func TestPrivateFilePublicationProviderSequence(t *testing.T) {
 				// A new owner object observes the durable operation without the
 				// original live batch, business context or publication connection.
 				restarted := &privateFileWorkflowExecutor{repository: repo, provider: provider, publication: f.publication}
+				if tc.name == "release response lost" {
+					expireObservation = false
+					if err := restarted.recoverPrivatePublications(ctx); err != nil {
+						t.Fatal(err)
+					}
+					recovered, err := repo.ReadPrivatePublication(ctx, 3, item.ExecutionID, original.OperationID)
+					if err != nil || recovered.RecoveryOutcome == nil || recovered.RecoveryOutcome.State != plugin.NewFileNotPublished || recovered.RecoveryOutcome.CleanupPending || recovered.Outcome != nil {
+						t.Fatal("undispatched preparation was not cleaned separately", err)
+					}
+					if err := restarted.recoverPrivatePublications(ctx); err != nil || strings.Join(calls, " ") != tc.calls+" recovery-access recovery-cleanup" {
+						t.Fatal("undispatched recovery repeated I/O or attempted publication", calls, err)
+					}
+					return
+				}
 				if err := restarted.recoverPrivatePublications(ctx); err == nil {
 					t.Fatal("expired recovery window allowed cleanup")
 				}

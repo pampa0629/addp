@@ -14,7 +14,6 @@ def flow_length_d8_persistence(tmp_path_factory):
     root=tmp_path_factory.mktemp('flow_length_d8-export');(root/'outputs').mkdir()
     # The real NFS lifecycle always creates this ownership marker.
     (root/'.addp-online-owner').write_text('flow-length-d8-123-1')
-    (root/'.addp-publication').mkdir(mode=0o700)
     initial=module.seed(root)
     for name in module.TARGETS:
         definition=scene.definition({n:n for n in module.SOURCES},'parent',name)

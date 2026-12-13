@@ -204,7 +204,7 @@ Redis 声明 `engine_family=key_value`、`server -> keyspace`、Catalog／Facts 
 | `key_value_read` | 读取一个 key 的有界原生样本和实时类型、长度、TTL，不声明表或记录集合能力。 | `KeyValueReadableProvider`，能力与接口做双向校验 |
 | `stream_read` | 顺序流式读取单个对象、文件或二进制内容。 | `ContentReadableProvider` |
 | `stream_write` | 顺序流式创建或覆盖单个对象、文件内容。 | `ContentWritableProvider` |
-| `new_file_publication` | 私有暂存完整字节后无覆盖发布精确叶子，分开取证、核清未知结果和清理。IAM 权限另核。NFS 准入见[私有暂存与发布](addp引擎插件接口规范.md#storeprovider)。 | `NewFilePublicationProvider` |
+| `new_file_publication` | 校验完整字节后无覆盖发布精确叶子，分开取证、核清未知结果和清理。IAM 权限另核。NFS 准入见[同目录临时文件与发布](providers/存储读写与变更流.md#storeprovider)。 | `NewFilePublicationProvider` |
 | `range_read` | 从指定 byte range 读取内容。 | `RangeReadableProvider`，或 `OpenContent()` 明确支持 offset / length |
 | `range_write` | 向指定 byte range / offset 写入内容。 | `RangeWritableProvider` |
 | `delete` | 删除 catalog leaf 或空 branch 对应的外部资源。 | `ResourceDeleteProvider` |
