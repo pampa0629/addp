@@ -36,6 +36,9 @@ func TestRegisterIAMMigratedBusinessRoutes(t *testing.T) {
 	}
 	sort.Strings(actual)
 	want := []string{
+		"GET /api/v1/system/service-applications/:kind/:id",
+		"PUT /api/v1/system/service-applications/:kind/:id/:consumer_id",
+		"DELETE /api/v1/system/service-applications/:kind/:id/:consumer_id",
 		"DELETE /api/v1/system/tenant/api-consumers/:id",
 		"DELETE /api/v1/system/tenant/api-consumers/:id/credentials/:credential_id",
 		"DELETE /api/v1/system/engines/:id",

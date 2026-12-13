@@ -77,6 +77,12 @@ Oracle 单表 -> Debezium Oracle Connector -> Infra Kafka
 
 持续 Worker 领取 CDC execution 后，使用独立的 `addp-transfer-continuous-worker` Tenant Service 身份和 `system.transfer_cdc_target_connection.read` 权限，向 System 申请这次领取的目标连接。申请只传 execution ID 和租约凭据。System 通过 Transfer 的执行回查确定原任务、有效租约和逐表批准，从批准绑定的引擎版本选出连接。批准、领取、引擎版本或可用性变化时拒绝发放，回查故障时报告服务不可用。发放结果禁止缓存，连接值和租约凭据不得进入日志。Worker 在目标写入事务之外取连接，且只用于获批表。准备目标和后续每批写入仍使用原有当前批准、引擎版本和目标表归属检查。
 
+**运行中的目标写入资格**。仅数据库 CDC 数据执行适用。Transfer 领取执行后、打开目标前，以及每次心跳续租前，都用专用 Worker 的 Tenant Service Token 读取 System 当前 AuthContext，核对客户端、租户和 `system.transfer_cdc_target_connection.read`。心跳间隔最长 10 秒。复核不重复获取数据库凭据。只有本执行的肯定结果允许开始或续租，按请求发起时的单调时钟计时，有效期不超过 30 秒，也不超过本次执行租约和已知令牌、授权的更早截止。每批目标操作受当前资格及原逐表批准共同限制。普通 Kafka 同步和独立的源捕获授权不受该身份控制。
+
+System 明确拒绝（含令牌失效、身份或权限不符）立即取消本执行，不再发起新批次或续租。依赖暂不可用时不续租，不延长已有资格；截止时即使心跳或目标操作仍在等待也须取消。已进入数据库提交阶段的事务按实际结果和目标位点认定，不假定取消一定回滚。Worker 关闭读写后确认停止并释放原租约。禁用的边界是平台内置客户端禁用事务提交，适用于共用此身份的全部副本，不替代业务库凭据吊销。
+
+任务仍要求运行时，按原恢复退避机制尝试新 execution。未重新取得有效专用身份时不得打开目标、续租或推进位点。恢复凭据后仍须以新领取证明复核原任务、源身份、当前逐表批准和目标归属，重新领取连接，沿原代次与已提交位点续传。暂停或停止的任务不因身份恢复自行启动。
+
 MySQL 的逐表批准仅覆盖已准备好的目标 database 中指定的业务表。CDC 建表不得执行数据库级 DDL；发现名称空闲后的建表须使用严格 CREATE，以数据库返回的对象冲突为准。目标表归属的权限设计要求 System 以独立的目标库登记身份写入逐表批准绑定，凭据仅供 System 使用。Worker 通过限定至该绑定的例程核验物理表归属；登记权限和读取全实例 InnoDB 元数据的权限均由独立身份持有。
 
 目标库 DBA 先准备共用位点表、私有数据库 `addp_transfer_cdc_stage` 和锁定登录的账号 `'addp_cdc_owner'@'localhost'`。在每个获批业务 database 中依次执行[登记表 SQL](../../../common/engine/plugins/mysql/cdc_target_registration.sql) 和[受限例程 SQL](../../../common/engine/plugins/mysql/cdc_target_routines.sql)。同一 MySQL 实例共用私有库。各身份由 DBA 分别配置。

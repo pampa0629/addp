@@ -1986,3 +1986,70 @@ for (const locale of ['zh-cn','en']) for (const [reason,parameter,field] of [
   expect(copied).toContain(marker)
   expect(copied).not.toMatch(/PRIVATE_VALUE|\/private\/source.gpkg/)
 })
+
+test('Trino join template uses both selected sources, keeps denied drafts and waits for execution', async ({ page }) => {
+  const trino = { ...DUCKDB_RUNTIME, id: 19, name: 'Trino Federation', engine_type: 'trino' }
+  const mysql = { ...ENGINE, id: 20, name: 'MySQL Demo', engine_type: 'mysql', catalog_name: 'mysql_source' }
+  const pg = { ...ENGINE, catalog_name: 'pg_source' }
+  const executionRequests = []
+  await installMockBackend(page, { resultKind: 'table', engines: [trino], metaEngines: [pg, mysql], executionRequests })
+  const right = 'addp://engine/20/path/business/parcels?type=table&item_id=2202'
+  const previous = 'addp://engine/20/path/business/old?type=table&item_id=2203'
+  await page.route('**/meta/resource-tree/20**', route => fulfillJSON(route, {
+    ...resourceTree(), label: mysql.name, id: 'addp://engine/20/path?type=database', locator: 'addp://engine/20/path?type=database',
+    children: [
+      { id: previous, locator: previous, type: 'table', label: 'old', children: [] },
+      { id: right, locator: right, type: 'table', label: 'parcels', children: [] }
+    ]
+  }))
+  await page.route('**/meta/items/1101/fields', route => fulfillJSON(route, [{ name: 'id', type: 'int' }, { name: 'site', type: 'geometry' }]))
+  const delayed = Promise.withResolvers()
+  await page.route('**/meta/items/2203/fields', async route => {
+    await delayed.promise
+    return fulfillJSON(route, [{ name: 'obsolete', type: 'geometry' }])
+  })
+  await page.route('**/meta/items/2202/fields', route => fulfillJSON(route, [{ name: 'boundary', type: 'geometry' }, { name: 'fid', type: 'int' }]))
+  const samples = []
+  const query = 'SELECT a."id" AS left_value, b."fid" AS right_value FROM "pg_source"."public"."customers" AS a JOIN "mysql_source"."business"."parcels" AS b ON ST_Intersects(a."site", b."boundary") LIMIT 100'
+  await page.route('**/sample-query**', route => {
+    samples.push(Object.fromEntries(new URL(route.request().url()).searchParams))
+    if (samples.length === 1) return fulfillJSON(route, { error: 'Right table access denied' }, 403)
+    return fulfillJSON(route, { query, language: 'sql' })
+  })
+  await page.goto('/sql')
+  const tree = page.locator('.catalog-panel')
+  await tree.getByRole('treeitem', { name: ENGINE.name, exact: true }).click()
+  await tree.getByRole('treeitem', { name: 'public', exact: true }).locator('.el-tree-node__expand-icon').click()
+  await tree.getByRole('treeitem', { name: 'customers', exact: true }).click()
+  await page.getByRole('button', { name: '联合查询' }).click()
+  const dialog = page.getByRole('dialog', { name: '联合查询' })
+  const submit = dialog.getByRole('button', { name: '生成查询模板' })
+  await expect(submit).toBeDisabled()
+  const root = dialog.getByRole('treeitem', { name: mysql.name })
+  if (await root.getAttribute('aria-expanded') !== 'true') await root.getByText(mysql.name, { exact: true }).click()
+  const pending = page.waitForRequest('**/meta/items/2203/fields')
+  await dialog.getByText('old', { exact: true }).click()
+  await pending
+  await dialog.getByText('parcels', { exact: true }).click()
+  await expect(dialog.getByText('fid', { exact: true })).toBeVisible()
+  const stale = page.waitForResponse('**/meta/items/2203/fields')
+  delayed.resolve()
+  await stale
+  await dialog.locator('.el-select').first().click()
+  await page.getByRole('option', { name: '空间相交' }).click()
+  await submit.click()
+  await expect(page.getByText('Right table access denied', { exact: true })).toBeVisible()
+  await expect(dialog).toBeVisible()
+  expect(samples[0]).toEqual({
+    locator: resourceTree().children[0].children[0].locator, join_locator: right, join_kind: 'intersects',
+    left_field: 'site', right_field: 'boundary', left_result: 'id', right_result: 'fid'
+  })
+  await submit.click()
+  await expect(dialog).not.toBeVisible()
+  expect(executionRequests).toHaveLength(0)
+  await page.getByRole('button', { name: '执行', exact: true }).click()
+  await expect.poll(() => executionRequests.length).toBe(1)
+  expect(executionRequests[0].execution_config.engine_id).toBe(trino.id)
+  expect(executionRequests[0].content.query).toBe(query)
+  expect(executionRequests[0].content.target_locator).toBeUndefined()
+})

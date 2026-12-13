@@ -104,6 +104,7 @@
           {{ formatDate(service?.created_at) }}
         </el-descriptions-item>
       </el-descriptions>
+      <ServiceApplicationAccess v-if="service?.id && auth.hasPermission('service.application_access.update')" :key="service.id" kind="query" :service-id="service.id" />
     </el-card>
 
     <!-- 数据源配置卡片 -->
@@ -413,6 +414,7 @@
 </template>
 
 <script setup>
+import ServiceApplicationAccess from '../components/ServiceApplicationAccess.vue'
 import ParameterValueInput from '../../../../common-frontend/basic/src/components/ParameterValueInput.vue'
 import ParameterCaption from '../../../../common-frontend/basic/src/components/ParameterCaption.vue'
 import { parameterLabel, parameterControlType } from '../../../../common-frontend/basic/src/utils/parameterInput.mjs'

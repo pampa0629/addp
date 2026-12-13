@@ -17,13 +17,13 @@ Gateway 是统一入口和路由边界，不是业务资源授权 owner。它负
 | Query 数据面 | `/api/query/:serviceName/query` | 公开、User Bearer 或 `X-API-Key: addp_api_*` | Service |
 | 图查询 | `/api/gquery/:serviceName` | 由 Service 判断 | Service |
 | OGC Features | `/ogc/features/*` | 由 Service 判断 | Service |
-| 地图 WMS | `/wms/{serviceName}` | 发布人第一方会话与当前来源读权 | Service |
+| 地图 WMS | `/wms/{serviceName}` | 第一方 User Bearer 或 `X-API-Key: addp_api_*`，由 Service 检查调用权和原发布人当前来源读权 | Service |
 | 瓦片 | `/wmts/*`、`/tiles/*`、`/ogc/tiles/*` | 发布人第一方会话 | Service |
 | 注册服务代理 | `/api/service/registered/proxy/:id/*path` | 登记人第一方会话 | Service |
 
 平台监听（默认 8000）承载模块管理 API。服务调用监听（默认 8046）承载以上五类消费协议。两个监听分别注册路由，跨入口请求返回 404。Compose 根 Nginx 按端口分别转发；部署可为两个入口指定不同 HTTPS 域名。Service 根据 `ADDP_PUBLISHED_SERVICE_ORIGIN` 生成消费地址，管理、目录和登录继续使用平台地址。注册服务保存的上游地址仅由代理访问，调用者的 ADDP 凭据不转发给上游。
 
-API Consumer Credential 仅进入 Query 数据面。任何 `/api/v1/*` 请求只要携带 `X-API-Key` 就返回 `api_consumer_control_plane_denied`，不得把机器消费凭据解释为 Principal 或 AuthContext。
+API Consumer Credential 用于 Query 和地图 WMS 数据面。任何 `/api/v1/*` 请求只要携带 `X-API-Key` 就返回 `api_consumer_control_plane_denied`，不得把机器消费凭据解释为 Principal 或 AuthContext。
 
 ## 3. API Consumer 认证与授权
 
@@ -33,8 +33,8 @@ External Consumer
   -> System Runtime: credential hash validation
   -> Gateway: per-consumer rate limit and access log
   -> Service: repeat credential validation
-  -> Service: tenant equality + exact (query, service_id) grant
-  -> Query executor
+  -> Service: tenant equality + exact (service_type, service_id) grant
+  -> Query executor or WMS renderer
 ```
 
 System 的验证投影包含 Consumer ID、Tenant ID、速率限制、状态和精确 Service Grants。Gateway 不根据名称或 URL 推导授权，也不把 Tenant Header 作为事实来源。
@@ -49,7 +49,7 @@ Service 的二次验证和精确 Grant 检查是最终授权点，因此绕过 G
 - Service 当前逐请求向 System 验证，确保 owner 授权不依赖 Gateway 缓存。
 - 消费身份只记录 `api_consumer_id` 和不可用于认证的凭据短前缀；认证材料与请求体的日志边界见[认证规范](../../docs/spec/addp登录认证的统一要求.md#24-认证凭据日志边界)。
 
-当前 Query 限流实现按 Consumer ID 原子递增计数，首次请求设置 60 秒过期；它不是按 IP、Tenant、服务或图层划分的全局限流，也不是令牌桶。Redis 为核心必需依赖，初始化失败阻止启动；实际计数失败返回 503 和稳定 `rate_limit_unavailable`，不得转发下游或回退内存。超限保留 429 及 `error/limit/window`，不修改 Consumer 键、配额、60 秒窗口或增加重试；现有 `X-RateLimit-*` 响应头契约不变。
+Query 和 WMS 的 API Consumer 请求共用 Consumer ID 分钟配额。计数原子递增，首次请求设置 60 秒过期；Redis 命令失败返回 503 和稳定 `rate_limit_unavailable`，不得转发下游或回退内存。超限返回 429 及 `error/limit/window`，并使用现有 `X-RateLimit-*` 响应头。
 
 ## 5. 模块发现
 
