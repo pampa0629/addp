@@ -468,6 +468,38 @@ for phase,at in [('published','0.01'),('control_before_enum','1.02'),('enumerate
         self.assertLess(directory.index('docker volume rm "${COMPOSE_PROJECT}_postgres_data"'), directory.index('compose up'))
         self.assertIn('down --volumes --remove-orphans', gate)
 
+    def test_postgres_auth_publications_are_owned_by_directory_probe(self):
+        gate = (ROOT / 'scripts/test/monitor-metrics-gate.sh').read_text()
+        start = gate.index("printf '%s' \"$METRICS_T2_POSTGRES_PASSWORD\"")
+        setup = gate[start:gate.index('mkdir -m 755 "$WORK_DIR/tls"', start)]
+        # Use the gate's case dispatch and file preparation without a database.
+        stubs = """
+            docker(){ :; }
+            compose(){ :; }
+            python3(){ [[ "$1" == "$ROOT_DIR/scripts/test/postgres-observation-probe.py" ]] || command python3 "$@"; }
+        """
+        for case in ('http-quality', 'mtls-preflight', 'postgres-observation'):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                work = Path(tmp).resolve()
+                env = dict(os.environ, ROOT_DIR=str(ROOT), WORK_DIR=str(work), metrics_case=case,
+                           COMPOSE_PROJECT='fixture', COMPOSE_FILE='fixture',
+                           METRICS_T2_POSTGRES_SOURCE_ENABLED='false', METRICS_T2_POSTGRES_PASSWORD='fixture')
+                subprocess.run(['bash', '-eu', '-c', stubs + setup], env=env, check=True)
+                self.assertEqual((work / 'postgres-password').read_text(), 'fixture')
+                auth = work / 'postgres-auth'
+                runtime = auth / 'runtime'
+                self.assertEqual(auth.stat().st_mode & 0o777, 0o700)
+                self.assertEqual(runtime.stat().st_mode & 0o777, 0o755)
+                if case != 'postgres-observation':
+                    self.assertEqual(list(auth.iterdir()), [runtime])
+                    self.assertEqual(list(runtime.iterdir()), [])
+                    continue
+                self.assertTrue((auth / 'owner.json').is_file())
+                self.assertTrue((runtime / 'pg_hba.conf').is_file())
+                self.assertEqual((runtime / 'publication-probe').read_text(), 'before\n')
+                for side in 'abcd':
+                    self.assertEqual((runtime / f'publication-process-{side}/item').read_text(), 'before\n')
+
     def test_postgres_query_discovery_publishes_atomically_in_owned_linux_view(self):
         probe = postgres_probe.Probe.__new__(postgres_probe.Probe)
         probe.compose = ['docker', 'compose', '-p', 'owned-fixture']
