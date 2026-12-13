@@ -673,7 +673,7 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
             scope = "documentation"
             platform_checks = "documentation"
         elif build_registration_only(files):
-            scope = platform_checks = "build-registration"
+            platform_checks = "build-registration"
         elif book_only(files):
             scope = "documentation"
             platform_checks = "book"

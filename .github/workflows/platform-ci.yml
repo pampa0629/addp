@@ -287,7 +287,7 @@ jobs:
 
       - name: Run platform consistency preflight
         id: platform-preflight
-        if: steps.changed-whitespace.outputs.scope == 'full'
+        if: steps.changed-whitespace.outputs.scope == 'full' && steps.changed-whitespace.outputs.platform_checks != 'build-registration'
         run: make test-platform-preflight
 
       - name: Select image-only CI scope

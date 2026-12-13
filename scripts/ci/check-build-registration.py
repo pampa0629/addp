@@ -465,7 +465,8 @@ def validate_registration(repository: Path) -> list[str]:
             errors.append("Platform CI must run independently without masking failures")
         consistency_steps = re.split(r"(?m)^      - ", consistency_job)[1:]
         consistency_steps = [step for step in consistency_steps if "        id: image_control" not in step.splitlines()]
-        full_scope = "        if: steps.changed-whitespace.outputs.scope == 'full'"
+        preflight_scope = ("        if: steps.changed-whitespace.outputs.scope == 'full'"
+                           " && steps.changed-whitespace.outputs.platform_checks != 'build-registration'")
         full_platform_scope = "        if: steps.changed-whitespace.outputs.platform_checks == 'full'"
         full_platform_scopes = {full_platform_scope, full_platform_scope + " && steps.image_control.outputs.only != 'true'"}
         external_format_scope = "        if: steps.changed-whitespace.outputs.platform_checks == 'external-format'"
@@ -495,7 +496,7 @@ def validate_registration(repository: Path) -> list[str]:
             or len(consistency_steps) < 4
             or preflight_steps[0] != consistency_steps[3]
             or "id: platform-preflight" not in preflight_steps[0]
-            or re.findall(r"(?m)^        if:.*$", preflight_steps[0]) != [full_scope]
+            or re.findall(r"(?m)^        if:.*$", preflight_steps[0]) != [preflight_scope]
             or re.search(r"(?m)^        continue-on-error:", preflight_steps[0])
         ):
             errors.append("Platform CI must run platform preflight once, immediately after whitespace checks")

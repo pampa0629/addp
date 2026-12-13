@@ -330,7 +330,8 @@ class ChangedGateTest(unittest.TestCase):
                     "ADDP_CI_EVENT": event, "ADDP_CI_PR_BASE": base, "ADDP_CI_BEFORE": base,
                     "ADDP_CI_HEAD": "HEAD", "GITHUB_OUTPUT": str(output),
                 })
-                self.assertEqual(f"scope={expected}\nbase={base}\nplatform_checks={expected}\n", output.read_text())
+                scope = "documentation" if expected == "documentation" else "full"
+                self.assertEqual(f"scope={scope}\nbase={base}\nplatform_checks={expected}\n", output.read_text())
             plan = subprocess.check_output([sys.executable, str(SCRIPT), "--repository", str(self.repository),
                                             "--base-ref", base, "--dry-run"], text=True)
             self.assertEqual(expected != "full", "make test-dev-environment" in plan)
