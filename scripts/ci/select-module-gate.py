@@ -265,7 +265,6 @@ FRONTEND_OTHER_CI_FILES = frozenset({
     "scripts/ci/check-python-ci-registration_test.py",
     "scripts/test/changed-gate_test.py",
     "scripts/test/module-gate_test.py",
-    "scripts/ci/select-module-gate_test.py",
 })
 MODULE_SELECTOR = "scripts/ci/select-module-gate.py"
 RELEASE_OTHER_CI_FILES = frozenset({
@@ -541,6 +540,48 @@ def frontend_workflow_unchanged(repository: Path, base: str, head: str) -> bool:
 
 def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | None:
     tree = ast.parse(source)
+    change = path == CHANGE_SELECTOR
+    target = "affected_modules" if change else "select_module"
+    functions = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == target]
+    if len(functions) != 1:
+        return None
+    function = functions[0]
+    if not change:
+        # These options are mutually exclusive. Strip only unreachable branches
+        # without an else. A change to a default, dispatch or shared code remains visible.
+        inactive = {"isolated_plugin_inputs", "t2_execution_inputs"} - {consumer}
+        for node in list(function.body):
+            if not isinstance(node, ast.If) or node.orelse:
+                continue
+            guard = node.test
+            if isinstance(guard, ast.BoolOp) and isinstance(guard.op, ast.And):
+                guard = guard.values[0]
+            if isinstance(guard, ast.Name) and guard.id in inactive:
+                function.body.remove(node)
+        if "t2_execution_inputs" in inactive:
+            packages = {"EXECUTION_TEST_PACKAGES", "RUSTFS_TEST_PACKAGES"}
+            for node in list(tree.body):
+                if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                        and isinstance(node.targets[0], ast.Name) and node.targets[0].id in packages):
+                    try:
+                        ast.literal_eval(node.value)
+                    except (ValueError, TypeError):
+                        return None
+                    tree.body.remove(node)
+            if any(isinstance(node, ast.Name) and node.id in packages for node in ast.walk(tree)):
+                return None
+        # CLI help text is not an option name, action or default.
+        for parser in tree.body:
+            if not isinstance(parser, ast.FunctionDef) or parser.name != "parse_args":
+                continue
+            for call in ast.walk(parser):
+                if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+                        and call.func.attr == "add_argument"):
+                    continue
+                for keyword in call.keywords:
+                    if (keyword.arg == "help" and isinstance(keyword.value, ast.Constant)
+                            and isinstance(keyword.value.value, str)):
+                        keyword.value.value = ""
     if consumer == "without-pr-evidence":
         # Owner Go and Execution online do not call the PR evidence lookup.
         # Keep dispatch, shared helpers and any new references in the comparison.
@@ -556,8 +597,8 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
                    for ref in ast.walk(node)):
                 return None
         return tree
-    if consumer == "frontend":
-        # The frontend command never passes a Release gate into this comparator.
+    if consumer == "module":
+        # Plain module selection runs neither the Go owner command nor a Release job comparator.
         releases = {"independent_job_inputs", "release_job_unchanged"}
         other_nodes = [node for node in tree.body
                        if not isinstance(node, ast.FunctionDef) or node.name not in releases]
@@ -565,43 +606,22 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
                for root in other_nodes for node in ast.walk(root)):
             return None
         for node in tree.body:
-            if isinstance(node, ast.FunctionDef) and node.name == "independent_job_inputs":
+            if isinstance(node, ast.FunctionDef) and node.name in {"independent_job_inputs", "select_owner_go_runners"}:
                 node.body = [ast.Pass()]
+            if isinstance(node, ast.FunctionDef) and node.name == "main":
+                continue
+            if any(isinstance(ref, ast.Name) and ref.id == "select_owner_go_runners" for ref in ast.walk(node)):
+                return None
         return tree
 
     # Only the frontend command enters these blocks. Keep the shared code
     # around them, including the argument defaults and Release path filtering.
-    change = path == CHANGE_SELECTOR
-    target = "affected_modules" if change else "select_module"
-    functions = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == target]
-    if len(functions) != 1:
-        return None
-    function = functions[0]
     blocks = [statement for statement in function.body if isinstance(statement, ast.If)
               and isinstance(statement.test, ast.Name) and statement.test.id == "frontend"]
     if len(blocks) != 1 or blocks[0].orelse:
         return None
     function.body.remove(blocks[0])
 
-    if consumer == "iam" and not change:
-        # IAM never passes --t2-execution-inputs. Only discard literal package
-        # data and the body guarded by that flag, never its default or callers.
-        function.body = [node for node in function.body if not (
-            isinstance(node, ast.If) and not node.orelse and isinstance(node.test, ast.BoolOp)
-            and isinstance(node.test.op, ast.And) and isinstance(node.test.values[0], ast.Name)
-            and node.test.values[0].id == "t2_execution_inputs"
-        )]
-        packages = {"EXECUTION_TEST_PACKAGES", "RUSTFS_TEST_PACKAGES"}
-        for node in list(tree.body):
-            if (isinstance(node, ast.Assign) and len(node.targets) == 1
-                    and isinstance(node.targets[0], ast.Name) and node.targets[0].id in packages):
-                try:
-                    ast.literal_eval(node.value)
-                except (ValueError, TypeError):
-                    return None
-                tree.body.remove(node)
-        if any(isinstance(node, ast.Name) and node.id in packages for node in ast.walk(tree)):
-            return None
     if change:
         excluded = {"FRONTEND_PRIVATE_STORAGE_INPUTS", "unchanged_platform_consumers",
                     "select_go_workspace", "select_runtime_jobs"}
@@ -637,7 +657,7 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
         excluded.add("runpy")
     for root in tree.body:
         forbidden = excluded
-        if isinstance(root, ast.FunctionDef) and root.name == "release_changed_paths":
+        if isinstance(root, ast.FunctionDef) and root.name in {"release_changed_paths", "select_module"}:
             forbidden = excluded - {"scoped_selector_unchanged"}
         if any((isinstance(node, ast.Name) and node.id in forbidden)
                or (isinstance(node, ast.Attribute) and node.attr in commands) for node in ast.walk(root)):
@@ -825,8 +845,9 @@ def select_owner_go_runners(repository: Path, environment: dict[str, str]) -> No
             or private_backend_go(repository, base, head, path)
             for path in inputs
         )
-        print(f"frontend_scope={'backend-only' if internal else 'standard'}", file=output)
-        print(f"Frontend registration: {'skipped (no frontend inputs)' if internal else 'selected'}")
+        skip_registration = internal or changed_gate.documentation_only(files) or changed_gate.book_only(files)
+        print(f"frontend_scope={'backend-only' if skip_registration else 'standard'}", file=output)
+        print(f"Frontend registration: {'skipped (no frontend inputs)' if skip_registration else 'selected'}")
         for owner, fixtures in OWNER_GO_FIXTURES.items():
             roots = tuple(root for root in go_roots if root.startswith(owner + "/"))
             matches = shared | fixtures.intersection(files) | {path for path in files if path.startswith(roots)}
@@ -1143,17 +1164,22 @@ def select_module(
         return True, head
     release_selection = environment.get("ADDP_CI_RELEASE_SELECTION") == "true"
     backend_selection = release_selection or environment.get("ADDP_CI_BACKEND_SELECTION") == "true"
-    consumer = "iam" if t2_gate == "system-iam-postgres" else "release"
+    consumer = ("isolated_plugin_inputs" if isolated_plugin_inputs else
+                "t2_execution_inputs" if t2_execution_inputs else "release")
     files = (release_changed_paths(changed_gate, repository, base, head, inputs, consumer=consumer) if release_selection
              else changed_gate.changed_files_between(repository, base, head))
     if backend_selection and not release_selection:
         excluded = changed_gate.backend_gate_exclusions(inputs)
         files = [path for path in files if path not in excluded]
+    if not release_selection and not t2_gate:
+        files = [path for path in files if path != "scripts/ci/select-module-gate_test.py"]
+        if MODULE_SELECTOR in files and scoped_selector_unchanged(
+            repository, base, head, MODULE_SELECTOR, consumer="module",
+        ):
+            files.remove(MODULE_SELECTOR)
     if frontend:
         files = [path for path in files if path not in FRONTEND_OTHER_CI_FILES
                  and not private_backend_go(repository, base, head, path)]
-        if MODULE_SELECTOR in files and scoped_selector_unchanged(repository, base, head, MODULE_SELECTOR, consumer="frontend"):
-            files.remove(MODULE_SELECTOR)
         if PLATFORM_WORKFLOW in files and frontend_workflow_unchanged(repository, base, head):
             files.remove(PLATFORM_WORKFLOW)
         if CHANGE_SELECTOR in files and frontend_change_selector_unchanged(repository, base, head):
@@ -1235,7 +1261,12 @@ def select_module(
         frontends = ("common-frontend/", *(f"{owner}/frontend/" for owner in registered))
         files = [path for path in files if not path.startswith(frontends)]
     if isolated_plugin_inputs:
-        files = [path for path in files if not path.startswith("common/engine/plugins/")]
+        # Directly declared inputs already matched above. Monitor's metrics
+        # probes compile neither the engine nor the format plugin registry.
+        plugins = ("common/engine/plugins/",)
+        if t2_gate == "monitor-metrics":
+            plugins += ("common/format/plugins/",)
+        files = [path for path in files if not path.startswith(plugins)]
     affected = changed_gate.affected_modules(
         repository, files, frontend=frontend, include_t2_inputs=t2_gate is None, release_selection=release_selection,
     )
@@ -1263,7 +1294,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--frontend", action="store_true", help="select inputs consumed by the frontend gate")
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument("--isolated-plugin-inputs", action="store_true",
-                       help="select engine plugin paths only through the gate's declared inputs")
+                       help="select engine plugins (also format plugins for Monitor metrics) via declared inputs")
     scope.add_argument("--t2-inputs-only", action="store_true", help="select only declared T2 inputs and CI controls")
     scope.add_argument("--t2-execution-inputs", action="store_true",
                        help="select declared T2 inputs and the execution workflow configuration")
