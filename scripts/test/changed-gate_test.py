@@ -148,6 +148,7 @@ class ChangedGateTest(unittest.TestCase):
         self.assertEqual(["go=true", "cdc=false"], outputs("sample/backend/go.mod", remove=True))
         self.assertEqual(["go=true", "cdc=false"], outputs("monolith/go.mod"))
         self.assertEqual(["go=false", "cdc=false"], outputs("monolith/Dockerfile.prebuilt"))
+        self.assertEqual(["go=false", "cdc=false"], outputs("monolith/deployment.py"))
         self.assertEqual(["go=true", "cdc=false"], outputs("monolith/cmd/server/testdata/fixture.json"))
         self.assertEqual(["go=true", "cdc=false"], outputs("monolith/cmd/server/main.go"))
 
@@ -1100,6 +1101,7 @@ class ChangedGateTest(unittest.TestCase):
 
     def test_independent_ci_controls_do_not_expand_module_selection(self) -> None:
         paths = [
+            "scripts/ci/check-build-registration_test.py", "scripts/ci/select-image-services_test.py",
             ".github/workflows/infra-minio-cache.yml", "scripts/ci/minio-build-cache_test.py",
             "scripts/ci/check-engine-startup-isolation.py", "scripts/ci/check-engine-startup-isolation_test.py",
         ]

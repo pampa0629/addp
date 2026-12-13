@@ -40,7 +40,13 @@ GLOBAL_GATE_CONTROL_FILES = {
     "scripts/test/module-gate.py",
     "scripts/test/module-gate_test.py",
 }
+# These tests run under test-build-registration in platform preflight.
+BUILD_REGISTRATION_TESTS = frozenset({
+    "scripts/ci/check-build-registration_test.py",
+    "scripts/ci/select-image-services_test.py",
+})
 SCOPED_CI_CONTROL_FILES = {
+    *BUILD_REGISTRATION_TESTS,
     ".github/workflows/infra-minio-cache.yml",
     "scripts/ci/minio-build-cache_test.py",
     "scripts/ci/check-engine-startup-isolation.py",
@@ -563,8 +569,9 @@ def select_go_workspace(repository: Path, environment: dict[str, str]) -> None:
     }
     with Path(environment["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
         for key, (target, inputs) in choices.items():
-            # The monolith Dockerfile packages an already compiled binary.
-            matches = [path for path in files if path != "monolith/Dockerfile.prebuilt"
+            # Site packaging and the Python installer are tested by build
+            # registration. Neither is compiled or read by the Go workspace.
+            matches = [path for path in files if path not in {"monolith/Dockerfile.prebuilt", "monolith/deployment.py"}
                        and path.startswith((*controls, *inputs))]
             # Only the Go manifest tests also read the production owner job.
             if "go-tests" in unchanged and (key == "cdc" or "production-owner-registration" in unchanged):
@@ -941,7 +948,18 @@ def main() -> int:
     repository = args.repository.resolve()
     try:
         if args.runtime_paths:
-            for path in runtime_paths_between(repository, *args.runtime_paths):
+            files = runtime_paths_between(repository, *args.runtime_paths)
+            if os.environ.get("ADDP_CI_OUTPUT_KEY") == "connect":
+                # Only the Connect path selector uses this output. Forced runs
+                # never reach this branch. Keep all other matching paths.
+                base, head = args.runtime_paths
+                if "connect-cdc-authorization" in unchanged_platform_consumers(repository, base, head, files):
+                    files.remove(".github/workflows/platform-ci.yml")
+                if "scripts/test/changed-gate.py" in files:
+                    selector = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
+                    if selector["frontend_change_selector_unchanged"](repository, base, head):
+                        files.remove("scripts/test/changed-gate.py")
+            for path in files:
                 print(path, end="\0")
             return 0
         if args.runtime_jobs:
