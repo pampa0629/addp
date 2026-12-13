@@ -119,9 +119,11 @@ ssl_certificate_key /etc/letsencrypt/live/addp.example.com/privkey.pem;
 
 ### 启用 Gzip 压缩
 
-现有[主配置](nginx.conf)已在 `http` 块设置 `gzip on`。`gzip_types` 在默认 `text/html` 之外增加文本、CSS、JavaScript、JSON、XML/RSS、字体和 SVG 类型；完整 MIME 清单、压缩等级及其他参数以该块为准，指令含义见[Nginx Gzip 模块说明](https://nginx.org/en/docs/http/ngx_http_gzip_module.html)。
+现有[主配置](nginx.conf)已在 `http` 块设置 `gzip on`。`gzip_types` 在默认 `text/html` 之外增加文本、CSV（`text/csv`）、CSS、JavaScript、JSON、XML/RSS、字体和 SVG 类型；完整 MIME 清单、压缩等级及其他参数以该块为准，指令含义见[Nginx Gzip 模块说明](https://nginx.org/en/docs/http/ngx_http_gzip_module.html)。
 
 调整时修改既有 `http` 块，经[标准构建与部署入口](#标准容器部署)生效，再按[验证配置](#验证配置)核对实际加载配置。还须使用匹配 MIME 且满足压缩条件的真实响应，验证客户端 `Accept-Encoding` 协商及 `Content-Type`、`Content-Encoding` 等响应头；语法检查或 HTTP 200 不代替压缩效果、性能和业务验收。
+
+用 `make test-nginx-routes` 在隔离网络验证 CSV 的压缩协商。现场验收时用同一份已授权导出文件分别请求 `gzip` 和 `identity`，比较传输字节数，并确认解压后的 SHA-256 与原文件一致。
 
 ### 启用 HTTP/2
 
