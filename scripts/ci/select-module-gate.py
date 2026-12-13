@@ -322,11 +322,17 @@ def release_consumers_unchanged(snapshots: list[dict | None], module: str, gate:
 def independent_job_inputs(workflow: dict, gate: str, *, execution_inputs: bool = False) -> dict | None:
     """Compare a direct selection consumer with its own output and shared setup."""
     jobs = workflow.get("jobs", {})
-    job = jobs.get(gate, {})
+    iam = gate == "system-iam-postgres"
+    job_id = f"{gate}-verification" if iam else gate
+    job = jobs.get(job_id, {})
     selection = jobs.get("selection", {})
     expression = str(job.get("if", ""))
     output_condition = r"needs\.selection\.outputs\.(\w+) == 'true'"
     condition = re.fullmatch(r"(?:always\(\) && )?" + output_condition, expression)
+    if iam:
+        # The required job also checks the selection result. Compare its full
+        # condition and evidence steps below, retaining the failure path.
+        condition = re.search(r"needs\.selection\.outputs\.(system) != 'false'", expression)
     if gate == "common-ftp":
         condition = re.fullmatch(
             r"always\(\) && \(\(github\.event_name == 'workflow_dispatch' && inputs\.release_suite == 'ftp-admission'\) \|\| "
@@ -342,10 +348,12 @@ def independent_job_inputs(workflow: dict, gate: str, *, execution_inputs: bool 
     consumer_refs = r"needs\.selection\.outputs\.(?:" + "|".join(map(re.escape, consumer_outputs)) + r")\b"
     # A consumer reading another result or output needs the complete workflow.
     body = json.dumps({k: v for k, v in job.items() if k != "needs"})
+    if iam:
+        body = body.replace("needs.selection.result", "")
     if "needs" in re.sub(consumer_refs, "", body):
         return None
     outputs = selection.get("outputs", {})
-    other_jobs = json.dumps({key: value for key, value in jobs.items() if key not in (gate, "selection")})
+    other_jobs = json.dumps({key: value for key, value in jobs.items() if key not in (job_id, "selection")})
     if re.search(consumer_refs, other_jobs) or re.search(
         r"needs(?:\[|\.selection\[|\.selection\.outputs(?!\.))", other_jobs
     ):
@@ -391,7 +399,7 @@ def independent_job_inputs(workflow: dict, gate: str, *, execution_inputs: bool 
             retained_outputs.pop(step_id)
         else:
             retained_steps.append(step)
-    return {**workflow, "jobs": {gate: job, "selection": {
+    return {**workflow, "jobs": {job_id: job, "selection": {
         **selection, "outputs": retained_outputs, "steps": retained_steps,
     }}}
 
@@ -575,6 +583,25 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
         return None
     function.body.remove(blocks[0])
 
+    if consumer == "iam" and not change:
+        # IAM never passes --t2-execution-inputs. Only discard literal package
+        # data and the body guarded by that flag, never its default or callers.
+        function.body = [node for node in function.body if not (
+            isinstance(node, ast.If) and not node.orelse and isinstance(node.test, ast.BoolOp)
+            and isinstance(node.test.op, ast.And) and isinstance(node.test.values[0], ast.Name)
+            and node.test.values[0].id == "t2_execution_inputs"
+        )]
+        packages = {"EXECUTION_TEST_PACKAGES", "RUSTFS_TEST_PACKAGES"}
+        for node in list(tree.body):
+            if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                    and isinstance(node.targets[0], ast.Name) and node.targets[0].id in packages):
+                try:
+                    ast.literal_eval(node.value)
+                except (ValueError, TypeError):
+                    return None
+                tree.body.remove(node)
+        if any(isinstance(node, ast.Name) and node.id in packages for node in ast.walk(tree)):
+            return None
     if change:
         excluded = {"FRONTEND_PRIVATE_STORAGE_INPUTS", "unchanged_platform_consumers",
                     "select_go_workspace", "select_runtime_jobs"}
@@ -636,11 +663,11 @@ def scoped_selector_unchanged(repository: Path, base: str, head: str, path: str,
 
 
 def release_changed_paths(changed_gate, repository: Path, base: str, head: str,
-                          declared_inputs: tuple[str, ...] = ()) -> list[str]:
+                          declared_inputs: tuple[str, ...] = (), *, consumer: str = "release") -> list[str]:
     files = changed_gate.changed_files_between(repository, base, head)
     ignored = set(RELEASE_OTHER_CI_FILES)
     for path in (CHANGE_SELECTOR, MODULE_SELECTOR):
-        if path in files and scoped_selector_unchanged(repository, base, head, path):
+        if path in files and scoped_selector_unchanged(repository, base, head, path, consumer=consumer):
             ignored.add(path)
     ignored = {path for path in ignored if not changed_gate.MODULE_GATE.gate_input_covers(declared_inputs, path)}
     ignored.update(changed_gate.backend_gate_exclusions(declared_inputs))
@@ -1116,7 +1143,8 @@ def select_module(
         return True, head
     release_selection = environment.get("ADDP_CI_RELEASE_SELECTION") == "true"
     backend_selection = release_selection or environment.get("ADDP_CI_BACKEND_SELECTION") == "true"
-    files = (release_changed_paths(changed_gate, repository, base, head, inputs) if release_selection
+    consumer = "iam" if t2_gate == "system-iam-postgres" else "release"
+    files = (release_changed_paths(changed_gate, repository, base, head, inputs, consumer=consumer) if release_selection
              else changed_gate.changed_files_between(repository, base, head))
     if backend_selection and not release_selection:
         excluded = changed_gate.backend_gate_exclusions(inputs)
@@ -1134,6 +1162,8 @@ def select_module(
         make_changes = changed_gate.scoped_make_changes(repository, base, head)
         target = f"test-{module_name}-frontend" if frontend else f"test-{t2_gate}"
         targets = (target,)
+        if t2_gate == "system-iam-postgres":
+            targets += ("test-dev-platform-database", "test-workflow-security")
         if make_changes and not changed_gate.make_targets_read_changes(repository, targets, make_changes):
             files.remove("Makefile")
     frontend_owners = frozenset()
@@ -1174,6 +1204,12 @@ def select_module(
         files = [path for path in files if suite_input(path, EXECUTION_TEST_PACKAGES[t2_gate])]
     if any(changed_gate.MODULE_GATE.gate_input_covers(inputs, path) for path in files):
         return True, f"{t2_gate}: matched its registered inputs"
+    if release_selection and t2_gate == "system-iam-postgres":
+        # Go does not build dependency test files. Keep explicitly declared inputs above.
+        files = [path for path in files if not (
+            path.endswith("_test.go") and (path.startswith("common/")
+                                          or path.rpartition("/")[0] == "system/backend/internal/service")
+        )]
     if t2_gate:
         # Registration tests are exercised by the platform preflight. Explicitly
         # declared runtime inputs have already been selected above.

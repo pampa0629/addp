@@ -62,6 +62,8 @@ MinIO 缓存工作流和其登记测试由专用的构建、复用作业及平�
 
 Release/T2 的独立作业按实际消费的工作流配置选路。仅调整已有作业内容时，依据选择步骤、输出及其全部消费作业核对模块范围。共享选择配置、依赖关系或输出绑定变化时保留原有验证。共享工作流仅调整其他门禁的标准选择步骤、对应输出或独立作业时，已有门禁继续按该 PR 的其余文件判断。事件、权限、公共准备步骤、本门禁的选择或执行定义变化时保留验证。模块前端选择忽略 Release/T2 工作流和 T2 登记单测，混合改动仍按其余输入选择前端。T2 登记单测由 `make test-t2-ci-registration` 执行。
 
+System IAM 实库按自身作业、选路输出及共享配置判断 Release/T2 工作流影响。其他实库独立的执行包登记、选择步骤和输出变化不单独启动 IAM。Common 与 System 内部 service 包的 Go 单测不参与 IAM 的依赖编译，由所属 Go 门禁验证。混合差异继续逐项判断，权限、迁移、登录、原生数据库准备和恢复的直接输入保留实测。选中后完整执行 PostgreSQL 及原生准备验证，原生准备在单次作业内分别编译 Manager 和 Security 的仓库测试程序，各阶段在独立进程中重新执行断言，退出时清理。
+
 CLI 产品和 DuckDB 扫描器只在本作业、共享选择作业或工作流公共配置发生变化时，把 Release/T2 工作流变更计入各自的输入。单独修改 Service 的 PostgreSQL 或 PostGIS 测试配置仍验证 Service 实库。
 
 Elasticsearch／Spark 与 Catalog 搜索实库分别按脚本登记的实际输入选路，共用一个作业。仅 Catalog 后端输入命中时，执行现有的 Catalog Elasticsearch／Meilisearch 验证。命中搜索服务、Elasticsearch 插件、Asset／Manager 交付、Meta 扫描、Manager 预览、Spark 分布式读取或全量夹具输入时，执行完整门禁，其中包含 Catalog 搜索实库。门禁自身编排和共享工作流配置仍参与选择。独立兄弟作业配置和仅供选路使用的通用代码变更由平台选路测试验证。PR、有比较基线的推送和定时运行使用同一组实库输入，全量手工和首次无定时基线保留整个门禁。
@@ -109,7 +111,7 @@ Job 输出一行 `ADDP_CI_GATE_RESULT ` JSON，记录 workflow、事件、workfl
 - 两项 GitHub 必需状态沿用 `CLI product gate (macOS Keychain)` 和 `System IAM gate (PostgreSQL 15)`，由实际装包验证和 PostgreSQL 验证作业直接提供。只有正常选路明确未选中的非发布轮次可跳过作业，独立手工专项沿原入口。选路失败、缺失、取消，或所需测试和证据步骤未成功时，必需检查不能成功。发布 tag 继续等待这两个作业的完整结果，CLI 作业实际归档 wheel。按路径的选路读取完整 Git 差异，Git 失败不产生未选中输出，重命名前后的路径一并参与选择。
 
 - `make build-images` 唯一调度，最多两任务、基础镜像预热先行，单／双路同实现；前端仅锁文件安装、Node取根版本，版本变化须选全部前端镜像。Platform核并发上限／失败汇总／日志隔离／中断进程与目录清理，既有产品Job实际构建。
-- `make test-workflow-security` 纳入本地test-platform及System IAM required Job：固定zizmor1.28.0，只扫 `.github/workflows/release-and-t2-gates.yml`，auditor／medium、禁在线审计／自定义配置／忽略。首次下载固定wheel，临时venv退出删除；安装／收集／扫描失败阻断，不依赖ADDP或DB。
+- `make test-workflow-security` 纳入本地 test-platform 和 Release/T2 选路。IAM 命中或发布工作流、审计脚本变更时执行，失败阻断必需检查。固定zizmor1.28.0，只扫 `.github/workflows/release-and-t2-gates.yml`，auditor／medium、禁在线审计／自定义配置／忽略。首次下载固定wheel，临时venv退出删除；安装／收集／扫描失败阻断，不依赖ADDP或DB。
 - Manager Hosted Infra MinIO 缓存含编译层 inline 及最终镜像。缓存键绑定 Linux amd64、缓存脚本、Compose 解析出的 MinIO 镜像与构建定义、Dockerfile 和它专用的 ignore 文件。Docker 只接收该 ignore 文件放行的源码目录，缓存键依同一文件纳入这些目录里的 Git 跟踪文件及其执行权限。修改其他 Infra 服务、运行配置或文档沿用原键。独立缓存工作流按 MinIO 的 Dockerfile、专用 ignore 文件、放行的源码目录、Infra Compose 及缓存工具和工作流配置触发。只接受精确命中，先核归档摘要，再核镜像身份与架构。全新 Runner 必须实际运行 Compose 构建并确认 Dockerfile RUN 命中及 Server、mc 二进制摘要一致。缺必需热验、归档损坏或构建失败均阻断。部署前删除转移归档，缓存范围限公开固定源码构建层。
 
 ### 作业预算与聚合复用
