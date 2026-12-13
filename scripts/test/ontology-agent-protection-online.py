@@ -305,6 +305,8 @@ def run_suite(preparer, reader, authorizer, tenant_id, engine_id, run_id, report
     SECURITY.REGISTRATION.initialize_exact_record_read_grants(
         authorizer, preparer, tenant_id, [(engine_id, "schema", "addp_online_security", "spatial_algorithm_source")],
         scan_preparation=True)
+    SECURITY.wait_for_postgres_item_scan(preparer, engine_id, SECURITY.SPATIAL_SOURCE,
+                                        time.monotonic() + 180)
     source = SECURITY.find_item(preparer, engine_id, SOURCE, "table")
     locator = SECURITY.build_item_locator(engine_id, source)
     service = create_service(preparer, engine_id, source, "ontology-protected-" + suffix)

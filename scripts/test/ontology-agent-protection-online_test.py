@@ -7,7 +7,7 @@ import json
 import unittest
 import urllib.error
 import urllib.request
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 ONLINE = importlib.import_module("scripts.test.ontology-agent-protection-online")
 PIN = {"ontology_id": "test_ontology", "revision": 2, "generation": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
@@ -54,6 +54,58 @@ def trace(outcome="unknown"):
             if outcome == "unknown" else "该记录符合规则。依据本体 test_ontology 的修订 2，规则 eligible_record。")},
         {"type": "RUN_FINISHED"},
     ]
+
+
+class SourcePreparationTests(unittest.TestCase):
+    def test_exact_grant_and_deep_refresh_precede_service_contract(self):
+        preparer, reader, authorizer, configuration = (Mock() for _ in range(4))
+        basic = {"id": 17, "full_name": ONLINE.SOURCE, "item_type": "table",
+                 "attributes": {"type_info": {"table": {}}}}
+        deep = copy.deepcopy(basic)
+        deep["attributes"]["type_info"]["table"]["fields"] = [
+            {"name": name, "type": "string"} for name in ("value_a", "value_b")]
+        events = Mock()
+        with patch.object(ONLINE.SECURITY.REGISTRATION, "source_grant_participants") as participants, \
+                patch.object(ONLINE.SECURITY.REGISTRATION, "initialize_exact_record_read_grants") as grant, \
+                patch.object(ONLINE.SECURITY, "wait_for_scan") as scan, \
+                patch.object(ONLINE.SECURITY, "find_item", side_effect=[basic, deep]) as find, \
+                patch.object(ONLINE.SECURITY, "build_item_locator", return_value="exact-locator"), \
+                patch.object(ONLINE, "create_service", side_effect=RuntimeError("stop at service contract")) as create:
+            for name, action in (("participants", participants), ("grant", grant), ("scan", scan),
+                                 ("find", find), ("create", create)):
+                events.attach_mock(action, name)
+            with self.assertRaisesRegex(RuntimeError, "stop at service contract"):
+                ONLINE.run_suite(preparer, reader, authorizer, 2, 3, "fixture", {}, lambda: None,
+                                 configuration=configuration)
+        self.assertEqual([event[0] for event in events.mock_calls],
+                         ["participants", "scan", "grant", "find", "scan", "find", "create"])
+        self.assertEqual(scan.call_args_list[0].args[:2], (authorizer, 3))
+        self.assertEqual(scan.call_args_list[0].kwargs, {"scan_depth": "basic"})
+        self.assertEqual(scan.call_args_list[1].args[:2], (preparer, 3))
+        self.assertEqual(scan.call_args_list[1].kwargs, {"item_id": 17})
+        grant.assert_called_once_with(authorizer, preparer, 2,
+                                      [(3, "schema", "addp_online_security", "spatial_algorithm_source")],
+                                      scan_preparation=True)
+        self.assertEqual(find.call_args_list, [call(preparer, 3, ONLINE.SOURCE, "table")] * 2)
+        self.assertEqual(create.call_args.args[2], deep)
+
+    def test_failed_exact_refresh_never_constructs_service_or_model(self):
+        preparer, reader, authorizer, configuration = (Mock() for _ in range(4))
+        source = {"id": 17, "full_name": ONLINE.SOURCE, "item_type": "table"}
+        def scan(*args, **kwargs):
+            if "item_id" in kwargs:
+                raise ONLINE.API.SuiteError("exact deep refresh failed")
+        with patch.object(ONLINE.SECURITY.REGISTRATION, "source_grant_participants"), \
+                patch.object(ONLINE.SECURITY.REGISTRATION, "initialize_exact_record_read_grants"), \
+                patch.object(ONLINE.SECURITY, "wait_for_scan", side_effect=scan), \
+                patch.object(ONLINE.SECURITY, "find_item", return_value=source), \
+                patch.object(ONLINE, "create_service") as create, \
+                patch.object(ONLINE, "model_server") as model:
+            with self.assertRaisesRegex(ONLINE.API.SuiteError, "exact deep refresh failed"):
+                ONLINE.run_suite(preparer, reader, authorizer, 2, 3, "fixture", {}, lambda: None,
+                                 configuration=configuration)
+        create.assert_not_called()
+        model.assert_not_called()
 
 
 class ControlledModelTests(unittest.TestCase):

@@ -74,7 +74,11 @@ observe_with_identity() (
   observe_module_lifecycle "$@"
 )
 start_observed_backend() {
-  run_daemon_launcher_logged env SKIP_MODTIDY=1 bash scripts/dev/start.sh --exact-process "-$backend_module"
+  if [ "$backend_module" = copilot ]; then
+    run_daemon_launcher_logged env SKIP_MODTIDY=1 bash scripts/dev/start.sh --exact-process -copilot
+  else
+    run_daemon_launcher_logged env SKIP_MODTIDY=1 bash scripts/dev/start.sh --exact-process -manager
+  fi
 }
 run_backend_lifecycle() {
   local backend_module=$1 backend_url=$2
