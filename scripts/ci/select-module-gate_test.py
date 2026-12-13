@@ -1150,18 +1150,12 @@ class SelectModuleGateTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             output = Path(work) / "github-output"
 
-            def select(environment, *, image_only=False, documentation=False):
+            def select(environment, *, image_only=False):
                 output.unlink(missing_ok=True)
-                force = str(environment["ADDP_CI_EVENT"] != "pull_request" and not image_only and not documentation).lower()
-                command = shell.replace(
-                    "${{ github.event_name != 'pull_request' && steps.image_control.outputs.only != 'true' "
-                    "&& steps.scope.outputs.scope != 'documentation' }}",
-                    force,
-                )
                 if image_only:
                     environment = environment | {"ADDP_CI_BEFORE": environment["ADDP_CI_HEAD"], "ADDP_CI_EVENT": "push"}
                 return subprocess.run(
-                    ["bash", "-e", "-c", command], cwd=self.repository,
+                    ["bash", "-e", "-c", shell], cwd=self.repository,
                     env=os.environ | {"ADDP_CI_FORCE": "false", "GITHUB_OUTPUT": str(output)} | environment,
                     text=True, capture_output=True, timeout=10,
                 )
@@ -1184,7 +1178,7 @@ class SelectModuleGateTest(unittest.TestCase):
             release_change = self.push("scripts/prod/release-images.py")
             release_change["ADDP_CI_PR_BASE"] = release_change["ADDP_CI_BEFORE"]
             for event_name, expected in (
-                ("pull_request", set()), ("push", {"connect"}), ("schedule", keys), ("workflow_dispatch", keys),
+                ("pull_request", set()), ("push", set()), ("schedule", keys), ("workflow_dispatch", keys),
             ):
                 with self.subTest(event=event_name):
                     ref = "refs/pull/1/head" if event_name == "pull_request" else "refs/heads/main"
@@ -1192,6 +1186,34 @@ class SelectModuleGateTest(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     outputs = selected_outputs()
                     self.assertEqual(outputs, {key: str(key in expected).lower() for key in keys})
+
+            for path, expected in (
+                ("system/frontend/e2e/engine-data-authorization.e2e.js", False),
+                ("develop/backend/internal/service/file_workflow_definition.go", False),
+                ("common/client/transfer_cdc_target.go", True),
+                ("system/backend/internal/api/cdc_source_signer.go", True),
+                ("transfer/backend/internal/capture/postgres_resume_offset.go", True),
+            ):
+                with self.subTest(push_path=path):
+                    result = select(self.push(path, "push update\n"))
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(f"connect={str(expected).lower()}", output.read_text().splitlines())
+
+            # A push can include a recovery change before an unrelated final commit.
+            before = self.push("transfer/backend/internal/capture/resume_test.go")["ADDP_CI_BEFORE"]
+            last = self.push("docs/guide.md")
+            for event, expected in (
+                (last, False),
+                (last | {"ADDP_CI_BEFORE": before}, True),
+                (last | {"ADDP_CI_BEFORE": ""}, True),
+                (last | {"ADDP_CI_BEFORE": "0" * 40}, True),
+                (release_change | {"ADDP_CI_BEFORE": last["ADDP_CI_HEAD"]}, True),
+                (last | {"ADDP_CI_EVENT": "schedule", "ADDP_CI_SCHEDULE_BASE": last["ADDP_CI_BEFORE"]}, True),
+            ):
+                with self.subTest(event=event):
+                    result = select(event)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(f"connect={str(expected).lower()}", output.read_text().splitlines())
 
             image_change = self.push("scripts/ci/select-image-services.py")
             result = select(image_change, image_only=True)
@@ -1201,7 +1223,7 @@ class SelectModuleGateTest(unittest.TestCase):
 
             for path in ("docs/books/数据治理100问/tools/validate.py", "business/README.md"):
                 with self.subTest(documentation_path=path):
-                    result = select(self.push(path), documentation=True)
+                    result = select(self.push(path))
                     self.assertEqual(result.returncode, 0, result.stderr)
                     outputs = selected_outputs()
                     self.assertEqual(outputs, dict.fromkeys(keys, "false"))
