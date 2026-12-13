@@ -362,6 +362,9 @@ def only_adds_unrelated_engine_messages(
 
 RELEASE_WORKFLOW = ".github/workflows/release-and-t2-gates.yml"
 PLATFORM_WORKFLOW = ".github/workflows/platform-ci.yml"
+PLATFORM_PYTHON_JOBS = {
+    "common-python": "common-python-tests", "agent": "agent-offline-evaluation", "copilot": "copilot-tests",
+}
 CHANGE_SELECTOR = "scripts/test/changed-gate.py"
 FRONTEND_REGISTRATION = "scripts/ci/check-frontend-ci-registration.py"
 FRONTEND_OTHER_CI_FILES = frozenset({
@@ -889,6 +892,12 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
     if len(blocks) != 1 or blocks[0].orelse:
         return None
     function.body.remove(blocks[0])
+    # Release selectors never enter the Platform-only Python branch.
+    if not change:
+        function.body = [stmt for stmt in function.body if not (
+            isinstance(stmt, ast.If) and not stmt.orelse and ast.unparse(stmt.test) ==
+            "not (frontend or release_selection or t2_gate) and module_name in PLATFORM_PYTHON_JOBS"
+        )]
 
     if change:
         excluded = {"FRONTEND_PRIVATE_STORAGE_INPUTS", "unchanged_platform_consumers",
@@ -915,6 +924,12 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
             for body in node.body:
                 if isinstance(body, ast.Try):
                     body.body = [statement for statement in body.body if ast.dump(statement) not in entries]
+                    # Release paths use --release-paths, never the separate
+                    # --runtime-paths shell output. Keep the shared path helpers.
+                    if change:
+                        body.body = [stmt for stmt in body.body if not (
+                            isinstance(stmt, ast.If) and not stmt.orelse and ast.unparse(stmt.test) == "args.runtime_paths"
+                        )]
         if not change and node.name == "parse_args":
             argument = ast.dump(ast.parse('operation.add_argument("--owner-go-runners", action="store_true")').body[0])
             node.body = [statement for statement in node.body if ast.dump(statement) != argument]
@@ -1135,6 +1150,9 @@ def select_owner_go_runners(repository: Path, environment: dict[str, str]) -> No
               or path.startswith((".github/", "scripts/ci/", "scripts/test/module-gate",
                                   "scripts/test/changed-gate.py"))}
     shared.difference_update(changed_gate.COMMON_GUIDES)
+    shared.difference_update(changed_gate.BUILD_REGISTRATION_TESTS)
+    if CHANGE_SELECTOR in shared and frontend_change_selector_unchanged(repository, base, head):
+        shared.remove(CHANGE_SELECTOR)
     shared.difference_update(RELEASE_REGISTRATION)
     shared.difference_update(frontend_and_evidence_paths(repository, base, head, files))
     unchanged = unchanged_platform_jobs(repository, base, head) if PLATFORM_WORKFLOW in shared else set()
@@ -1143,7 +1161,8 @@ def select_owner_go_runners(repository: Path, environment: dict[str, str]) -> No
     with Path(required_environment(environment, "GITHUB_OUTPUT")).open("a", encoding="utf-8") as output:
         inputs = [path for path in files if not (path.startswith("docs/") and path.endswith(".md"))]
         internal = bool(inputs) and all(
-            path in changed_gate.COMMON_GUIDES or path == "monolith/Dockerfile.prebuilt"
+            path in changed_gate.COMMON_GUIDES or path in changed_gate.BUILD_REGISTRATION_TESTS
+            or path in {"monolith/Dockerfile.prebuilt", "monolith/deployment.py"}
             or (path.endswith(".go") and path.startswith(changed_gate.FRONTEND_PRIVATE_STORAGE_INPUTS))
             or private_backend_go(repository, base, head, path)
             for path in inputs
@@ -1490,6 +1509,17 @@ def select_module(
         ):
             files.remove(FRONTEND_REGISTRATION)
         if PLATFORM_WORKFLOW in files and frontend_workflow_unchanged(repository, base, head):
+            files.remove(PLATFORM_WORKFLOW)
+        if CHANGE_SELECTOR in files and frontend_change_selector_unchanged(repository, base, head):
+            files.remove(CHANGE_SELECTOR)
+    if not (frontend or release_selection or t2_gate) and module_name in PLATFORM_PYTHON_JOBS:
+        # Platform's Python jobs use the module matrix, but neither run the
+        # frontend registration nor consume the other selectors' unit tests.
+        files = [path for path in files if path not in {
+            FRONTEND_REGISTRATION, "scripts/ci/check-frontend-ci-registration_test.py",
+            "scripts/test/changed-gate_test.py", "scripts/test/module-gate_test.py",
+        }]
+        if PLATFORM_WORKFLOW in files and PLATFORM_PYTHON_JOBS[module_name] in unchanged_platform_jobs(repository, base, head):
             files.remove(PLATFORM_WORKFLOW)
         if CHANGE_SELECTOR in files and frontend_change_selector_unchanged(repository, base, head):
             files.remove(CHANGE_SELECTOR)

@@ -40,7 +40,13 @@ GLOBAL_GATE_CONTROL_FILES = {
     "scripts/test/module-gate.py",
     "scripts/test/module-gate_test.py",
 }
+# These tests run under test-build-registration in platform preflight.
+BUILD_REGISTRATION_TESTS = frozenset({
+    "scripts/ci/check-build-registration_test.py",
+    "scripts/ci/select-image-services_test.py",
+})
 SCOPED_CI_CONTROL_FILES = {
+    *BUILD_REGISTRATION_TESTS,
     ".github/workflows/infra-minio-cache.yml",
     "scripts/ci/minio-build-cache_test.py",
     "scripts/ci/check-engine-startup-isolation.py",
@@ -55,9 +61,10 @@ REGISTRATION_ONLY_FILES = {
 NARRATIVE_DOCUMENTATION = ("docs/plan/", "docs/spec/testing/scenarios/", "docs/spec/testing/evidence/")
 COMMON_GUIDES = frozenset({"common/CLAUDE.md", "common/README.md"})
 MODULE_README_GATES = {"business/README.md": "test-business-readme"}
+DEPLOYMENT_GUIDE = "docs/guide/addp部署和开发步骤.md"
 DOCUMENTATION_GATES = {
     **MODULE_README_GATES,
-    "docs/guide/addp部署和开发步骤.md": "test-dev-environment",
+    DEPLOYMENT_GUIDE: "test-dev-environment",
 }
 MODULE_DOCUMENTATION = frozenset({
     *COMMON_GUIDES,
@@ -240,6 +247,11 @@ def documentation_only(files: list[str]) -> bool:
     )
 
 
+def build_registration_only(files: list[str]) -> bool:
+    inputs = BUILD_REGISTRATION_TESTS | {"monolith/deployment.py"}
+    return bool(inputs.intersection(files)) and set(files) <= inputs | {DEPLOYMENT_GUIDE}
+
+
 def book_only(files: list[str]) -> bool:
     return bool(files) and all(path.startswith(BOOKS_ROOT) for path in files)
 
@@ -315,6 +327,9 @@ def validate_whitespace(repository: Path, reference: str, files: list[str]) -> N
 
 def validate_documentation(repository: Path, reference: str, files: list[str]) -> None:
     validate_whitespace(repository, reference, files)
+    files = [path for path in files if path.endswith(".md")]
+    if not files:
+        return
     errors = []
     for relative_path in files:
         source = repository / relative_path
@@ -563,8 +578,9 @@ def select_go_workspace(repository: Path, environment: dict[str, str]) -> None:
     }
     with Path(environment["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
         for key, (target, inputs) in choices.items():
-            # The monolith Dockerfile packages an already compiled binary.
-            matches = [path for path in files if path != "monolith/Dockerfile.prebuilt"
+            # Site packaging and the Python installer are tested by build
+            # registration. Neither is compiled or read by the Go workspace.
+            matches = [path for path in files if path not in {"monolith/Dockerfile.prebuilt", "monolith/deployment.py"}
                        and path.startswith((*controls, *inputs))]
             # Only the Go manifest tests also read the production owner job.
             if "go-tests" in unchanged and (key == "cdc" or "production-owner-registration" in unchanged):
@@ -656,6 +672,8 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
         if documentation_only(files):
             scope = "documentation"
             platform_checks = "documentation"
+        elif build_registration_only(files):
+            platform_checks = "build-registration"
         elif book_only(files):
             scope = "documentation"
             platform_checks = "book"
@@ -941,7 +959,18 @@ def main() -> int:
     repository = args.repository.resolve()
     try:
         if args.runtime_paths:
-            for path in runtime_paths_between(repository, *args.runtime_paths):
+            files = runtime_paths_between(repository, *args.runtime_paths)
+            if os.environ.get("ADDP_CI_OUTPUT_KEY") == "connect":
+                # Only the Connect path selector uses this output. Forced runs
+                # never reach this branch. Keep all other matching paths.
+                base, head = args.runtime_paths
+                if "connect-cdc-authorization" in unchanged_platform_consumers(repository, base, head, files):
+                    files.remove(".github/workflows/platform-ci.yml")
+                if "scripts/test/changed-gate.py" in files:
+                    selector = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
+                    if selector["frontend_change_selector_unchanged"](repository, base, head):
+                        files.remove("scripts/test/changed-gate.py")
+            for path in files:
                 print(path, end="\0")
             return 0
         if args.runtime_jobs:
@@ -968,15 +997,17 @@ def main() -> int:
             if any(path.startswith(DATA_GOVERNANCE_BOOK_ROOT) for path in files):
                 MODULE_GATE.run_steps([MODULE_GATE.Step("book T0", ("make", "test-book"), repository)], args.dry_run)
             return 0
-        if documentation_only(files):
-            print("==> documentation T0", flush=True)
+        build = build_registration_only(files)
+        if build or documentation_only(files):
+            if not build or DEPLOYMENT_GUIDE in files:
+                print("==> documentation T0", flush=True)
             if not args.dry_run:
                 validate_documentation(repository, args.base_ref or "HEAD", files)
-            MODULE_GATE.run_steps(
-                [MODULE_GATE.Step(f"{path} T0", ("make", DOCUMENTATION_GATES[path]), repository)
-                 for path in files if path in DOCUMENTATION_GATES],
-                args.dry_run,
-            )
+            steps = [MODULE_GATE.Step(f"{path} T0", ("make", DOCUMENTATION_GATES[path]), repository)
+                     for path in files if path in DOCUMENTATION_GATES]
+            if build:
+                steps.append(MODULE_GATE.Step("build registration", ("make", "test-build-registration"), repository))
+            MODULE_GATE.run_steps(steps, args.dry_run)
             return 0
         if not args.dry_run:
             subprocess.run(["make", "check-node-runtime"], cwd=repository, check=True)
