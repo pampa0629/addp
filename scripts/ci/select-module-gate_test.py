@@ -687,6 +687,10 @@ class SelectModuleGateTest(unittest.TestCase):
         check(self.commit("sample/frontend/src/main.js"), "full", "standard")
         self.base = self.commit("docs/guide/addp部署和开发步骤.md")["ADDP_CI_HEAD"]
         check(self.commit("monolith/Dockerfile.prebuilt"), "full", "backend-only")
+        self.base = self.commit("docs/plan/prior.md")["ADDP_CI_HEAD"]
+        self.commit("docs/guide/addp部署和开发步骤.md", "site installation guide")
+        self.commit("scripts/ci/check-build-registration_test.py")
+        check(self.commit("monolith/deployment.py"), "build-registration", "backend-only")
         check(self.commit("other/frontend/src/App.vue"), "full", "standard")
 
     def test_reuse_and_workspace_maintenance_preserves_real_frontend_inputs(self):
@@ -1598,6 +1602,22 @@ class SelectModuleGateTest(unittest.TestCase):
                 )
                 self.assertEqual("run=true\n", output.read_text(encoding="utf-8"))
 
+    def test_platform_python_keeps_own_job_shared_controls_and_mixed_inputs(self):
+        workflow = (SCRIPT.resolve().parents[2] / MODULE.PLATFORM_WORKFLOW).read_text()
+        self.base = self.commit(MODULE.PLATFORM_WORKFLOW, workflow)["ADDP_CI_HEAD"]
+        self.commit("scripts/ci/check-build-registration_test.py")
+        self.commit("scripts/ci/check-frontend-ci-registration.py")
+        self.commit("scripts/test/changed-gate_test.py")
+        for token, expected in (("Run System Go T1", False), ("make test-agent-eval", True),
+                                ("contents: read", True)):
+            with self.subTest(token=token):
+                self.assertIn(token, workflow)
+                event = self.commit(MODULE.PLATFORM_WORKFLOW, workflow.replace(token, token + " changed", 1))
+                self.assertEqual(expected, MODULE.select_module(self.repository, "agent", event)[0])
+        self.commit(MODULE.PLATFORM_WORKFLOW, workflow)
+        mixed = self.commit("agent/backend/worker.py")
+        self.assertTrue(MODULE.select_module(self.repository, "agent", mixed)[0])
+
     def test_platform_go_and_connect_selection_runs_before_runner_allocation(self) -> None:
         workflow = (SCRIPT.resolve().parents[2] / ".github/workflows/platform-ci.yml").read_text()
         step = workflow.split("      - name: Select affected jobs\n", 1)[1].split("\n      - name:", 1)[0]
@@ -1614,6 +1634,8 @@ class SelectModuleGateTest(unittest.TestCase):
             ("common/engine/plugin/workflow_input_diagnostic_test.go", set()),
             ("common/execution/failure_diagnostic.go", go_jobs),
             ("common/execution/failure_diagnostic_test.go", set()),
+            ("scripts/ci/check-build-registration_test.py", set()),
+            ("scripts/ci/select-image-services_test.py", set()),
             ("common/cmd/runtime-log/main.go", {"connect"}),
             ("common/client/system_preview_read_test.go", {"connect"}),
             ("common/execution/failure_diagnostic_neighbors.go", keys),
@@ -1652,7 +1674,10 @@ class SelectModuleGateTest(unittest.TestCase):
                 with self.subTest(path=relative_path):
                     result = select(event)
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    outputs = selected_outputs(registration=not relative_path.startswith("common/"))
+                    backend_only = relative_path.startswith("common/") or relative_path in {
+                        "scripts/ci/check-build-registration_test.py", "scripts/ci/select-image-services_test.py",
+                    }
+                    outputs = selected_outputs(registration=not backend_only)
                     self.assertEqual(outputs, {key: str(key in expected).lower() for key in keys})
 
             release_change = self.push("scripts/prod/release-images.py")
@@ -1731,6 +1756,33 @@ class SelectModuleGateTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("missing-base", result.stderr)
             self.assertFalse(output.exists())
+
+            # A platform preflight edit cannot select Connect. Its own job,
+            # common setup or another matching path in the same diff still can.
+            self.commit(MODULE.PLATFORM_WORKFLOW, workflow)
+            baseline = self.push("scripts/ci/check-build-registration_test.py", "revised test")["ADDP_CI_BEFORE"]
+            for token, expected in (("Run System Go T1", False), ("make test-transfer-connect-management", True),
+                                    ("contents: read", True)):
+                self.assertIn(token, workflow)
+                event = self.push(MODULE.PLATFORM_WORKFLOW, workflow.replace(token, token + " changed", 1))
+                for kind in ("pull_request", "push"):
+                    with self.subTest(token=token, kind=kind):
+                        result = select(event | {"ADDP_CI_EVENT": kind, "ADDP_CI_PR_BASE": baseline,
+                                                 "ADDP_CI_BEFORE": baseline})
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(selected_outputs()["connect"], str(expected).lower())
+            self.commit(MODULE.PLATFORM_WORKFLOW, workflow.replace("Run System Go T1", "Updated System Go T1"))
+            result = select(self.push("transfer/connect/Dockerfile", "new image") | {"ADDP_CI_BEFORE": baseline})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(selected_outputs()["connect"], "true")
+
+            change = (self.repository / MODULE.CHANGE_SELECTOR).read_text()
+            for marker, expected in (("def select_platform_scope", False), ("def runtime_paths_between", True)):
+                start = change.index("\n", change.index(marker))
+                event = self.push(MODULE.CHANGE_SELECTOR, change[:start] + "\n    probe = True" + change[start:])
+                result = select(event)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(selected_outputs()["connect"], str(expected).lower())
 
     def test_reporter_refuses_missing_or_unsuccessful_selected_verification(self) -> None:
         reporter = SCRIPT.with_name("report-selected-gate.sh")

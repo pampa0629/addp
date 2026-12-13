@@ -149,20 +149,20 @@ func cleanupAudit(input events.CleanupRequest, name string, details map[string]a
 }
 
 func (s *cleanupCoordinator) tick(ctx context.Context, worker string) error {
-	var parents []execution.TaskExecution
+	var parents []string
 	parentIDs := s.db.Model(&models.CleanupRequestRecord{}).Select("parent_execution_id")
 	if s.db.Dialector.Name() == "postgres" {
 		parentIDs = parentIDs.Select("parent_execution_id::text")
 	}
-	err := s.db.WithContext(ctx).Where("module = ? AND task_type = ? AND source = ? AND execution_boundary = ? AND status IN ?", execution.ModuleSystem, execution.TaskTypeCleanup, execution.ModuleSystem, execution.ExecutionBoundaryBounded, []string{execution.ExecutionStatusPending, execution.ExecutionStatusRunning}).
+	err := s.db.WithContext(ctx).Model(&execution.TaskExecution{}).Where("module = ? AND task_type = ? AND source = ? AND execution_boundary = ? AND status IN ?", execution.ModuleSystem, execution.TaskTypeCleanup, execution.ModuleSystem, execution.ExecutionBoundaryBounded, []string{execution.ExecutionStatusPending, execution.ExecutionStatusRunning}).
 		Where("execution_id IN (?)", parentIDs).
-		Order("created_at, id").Limit(64).Find(&parents).Error
+		Order("created_at, id").Limit(64).Pluck("execution_id", &parents).Error
 	if err != nil {
 		return err
 	}
 	var failures []error
-	for _, parent := range parents {
-		if err := s.advance(ctx, parent.ExecutionID, worker); err != nil {
+	for _, parentID := range parents {
+		if err := s.advance(ctx, parentID, worker); err != nil {
 			failures = append(failures, err)
 		}
 	}

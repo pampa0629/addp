@@ -12,8 +12,13 @@
         <div :inert="saving || !!attempt || undefined">
           <el-form-item :label="t('system.engine.sourceGrants.action')" required>
             <el-select v-model="form.action" data-testid="source-grant-action" :placeholder="t('system.engine.sourceGrants.selectAction')">
-              <el-option v-for="action in availableActions" :key="action" :value="action" :label="actionLabel(action)" :disabled="action === 'read' && requirements.some(row => row.metadata_only)" />
+              <el-option v-for="action in availableActions" :key="action" :value="action" :label="actionLabel(action)" :disabled="action === 'read' && metadataOnlyCount > 0" />
             </el-select>
+            <p v-if="authorizationReady && metadataOnlyCount" class="filter-hint" role="status" data-testid="source-grant-read-limit">
+              {{ metadataOnlyCount === requirements.length
+                ? t('system.engine.sourceGrants.metadataOnlySelection')
+                : t('system.engine.sourceGrants.mixedReadLimit', { count: metadataOnlyCount }) }}
+            </p>
           </el-form-item>
           <el-form-item :label="t('system.engine.sourceGrants.recipientType')" required>
             <el-select ref="recipientTypeSelect" v-model="form.recipientType" data-testid="source-grant-recipient-type" @change="loadCandidates"><el-option v-for="kind in form.action === 'create' ? ['user'] : ['user','department','project_group']" :key="kind" :value="kind" :label="t(`system.engine.sourceGrants.types.${kind}`)" /></el-select>
@@ -170,6 +175,7 @@ let generation = 0, readSequence = 0, candidateSequence = 0
 let filterTimer = null
 const message = e => e?.response?.data?.error || t('system.engine.sourceGrants.failed')
 const formatTime = value => new Date(value).toLocaleString(locale.value)
+const metadataOnlyCount = computed(() => props.requirements.filter(row => row.metadata_only).length)
 const availableActions = computed(() => props.requirements.length && props.requirements.every(row => supportsDirectoryCreate(props.engine.engine_type, row))
   ? ['metadata_read', 'read', 'create'] : ['metadata_read', 'read'])
 watch(() => form.action, action => {
@@ -376,7 +382,7 @@ watch(() => JSON.stringify(props.requirements), (value, previous) => {
   generation++; attempt.value = null; outcomes.value = []; saving.value = false; formError.value = ''
   ElMessageBox.close()
   if (form.action === 'create' && !availableActions.value.includes('create')) form.action = ''
-  if (form.action === 'read' && current.some(row => row.metadata_only)) form.action = ''
+  if (form.action === 'read' && metadataOnlyCount.value) form.action = ''
   if (!completedObservation) { form.action = ''; form.recipientType = 'user'; form.recipientID = ''; form.expiryMode = ''; form.expiresAt = null; form.reason = '' }
   loadCandidates({ preserveSelection: completedObservation }); load()
 })
