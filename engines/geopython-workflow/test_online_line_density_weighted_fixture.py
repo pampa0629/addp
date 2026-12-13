@@ -26,7 +26,7 @@ def localize(dag,root,target):
 
 @pytest.fixture(scope='module')
 def complete_sources(tmp_path_factory):
- root=tmp_path_factory.mktemp('raster-line-density-weighted');(root/'outputs').mkdir();(root/'.addp-publication').mkdir(mode=0o700);(root/'.addp-online-owner').write_text('raster-line-density-weighted-123-1')
+ root=tmp_path_factory.mktemp('raster-line-density-weighted');(root/'outputs').mkdir();(root/'.addp-online-owner').write_text('raster-line-density-weighted-123-1')
  initial=f.seed(root);expected=json.loads(f.encoded(f.oracle()));(root/f.ORACLE).write_bytes(f.encoded(expected));previews={}
  for name in f.CASES:
   dag=m.definition({n:n for n in f.SOURCES},'parent',name);localize(dag,root,root/'outputs'/name)
@@ -97,7 +97,6 @@ def test_worker_stdin_frozen_source_run_scope_poison_and_cleanup(tmp_path):
  root.mkdir()
  (root/'outputs').mkdir()
  (root/'.addp-online-owner').write_text(f.PREFIX+'-123-1')
- (root/'.addp-publication').mkdir(mode=0o700)
  env={**os.environ,'TMPDIR':str(scratch)}
  def call(action,*names):return subprocess.run([sys.executable,'-','--worker',action,str(root),*names],input=script,cwd=tmp_path,env=env,capture_output=True,timeout=90)
  seeded=call('seed');assert seeded.returncode==0,seeded.stderr

@@ -6,7 +6,7 @@
 
 本页提供快速入门与功能概览；模块契约、专题分工及验证证据统一从[相关文档](#-相关文档)进入。
 
-页内导航：[快速开始](#-快速开始) · [支持范围](#-支持的数据类型) · [API 速查](#-主要-api-端点) · [核心架构](#️-核心架构) · [常见问题](#-常见问题) · [导入导出专题](#导入导出专题) · [资源树与预览状态](#资源树与预览状态专题)。
+页内导航：[快速开始](#-快速开始) · [支持范围](#-支持的数据类型) · [API 速查](#-主要-api-端点) · [核心架构](#manager-architecture) · [常见问题](#-常见问题) · [导入导出专题](#导入导出专题) · [资源树与预览状态](#资源树与预览状态专题)。
 
 ### 导入导出专题
 
@@ -53,7 +53,7 @@ Manager Backend `8081`、Frontend `5174` 是本地开发首选端口，实际运
 
 Manager 随根 Compose 的 `addp-platform` 部署；镜像准备、启动顺序与失败边界分别沿[本地 Docker 指南](../scripts/local/README.md#快速启动)、[生产启动指南](../scripts/prod/README.md#startsh)，不在模块目录维护另一套启动命令。
 
-根 Compose 仅向宿主机发布 Nginx 统一入口，模块 Backend／Frontend 使用容器内部端口；公开入口由 `ADDP_PUBLIC_ORIGIN` 表达，`NGINX_PORT` 与 `NGINX_BIND_HOST` 分别控制发布端口和监听范围。域名、HTTPS 或上级反向代理部署应填写用户实际访问的 origin，不从开发端口或容器内部端口推断公开地址；统一规则见[部署端口与公开入口](../docs/spec/addp端口分配.md#前端-docker-端口规则)。
+根 Compose 的 Manager 页面与管理 API 走 Nginx 平台入口，模块 Backend／Frontend 使用容器内部端口；公开入口由 `ADDP_PUBLIC_ORIGIN` 表达，`NGINX_PORT` 与 `NGINX_BIND_HOST` 分别控制发布端口和监听范围。域名、HTTPS 或上级反向代理部署应填写用户实际访问的 origin，不从开发端口或容器内部端口推断公开地址；统一规则见[部署端口与公开入口](../docs/spec/addp端口分配.md#前端-docker-端口规则)。
 
 镜像预检、容器状态、回环 HTTP 探测、公开 HTTPS 与业务就绪分别认定；实际检查范围见[Local 状态说明](../scripts/local/README.md#3-statussh---查看状态)、[Prod 健康检查](../scripts/prod/README.md#health-checksh)。启动或健康检查成功不替代认证、预览、下载与清理验收，Manager 的标准入口及覆盖边界见[模块验证说明](./CLAUDE.md#开发与验证)。
 
@@ -113,6 +113,8 @@ Manager 随根 Compose 的 `addp-platform` 部署；镜像准备、启动顺序�
 重绑仅恢复失效来源，不自动执行，范围及版本要求见[失效任务重绑](./docs/quick-view/共用契约.md#失效任务重绑)；执行中的并发拒绝与已有结果覆盖确认见[受管任务执行规则](./docs/quick-view/共用契约.md#受管快显任务语义身份)。用户 API 与 Orchestrator 专用 TaskProvider 的身份、Permission 边界见[模块 API 说明](./CLAUDE.md#核心-api)，标准入口及实际验收范围见[开发与验证](./CLAUDE.md#开发与验证)。路由登记不代表权限、任务执行、结果交付或清理已通过验收。
 
 完整 API 文档和请求示例请查看 [数据预览与资源树实现规范](./docs/数据预览与资源树实现规范.md)、[数据剖析规范](./docs/数据剖析规范.md) 和 [快显实现规范](./docs/快显实现规范.md)。 导入导出按[专题导航](#导入导出专题)定位来源核验、执行进度与完成导航。
+
+<a id="manager-architecture"></a>
 
 ## 🏗️ 核心架构
 

@@ -55,6 +55,41 @@ class IcebergHostedTest(unittest.TestCase):
                 for service in compose["services"].values():
                     self.assertNotIn("container_name", service)
 
+    def test_append_requires_the_original_data_item_and_grant(self):
+        spark = importlib.import_module("scripts.test.spark-online-evidence")
+        app = {"id": "app-20261203031149-0000", "name": "ADDP Iceberg table read", "state": "FINISHED"}
+        for change in ({}, {"id": 8}, {"scanned_at": "new"}, {"fingerprint": "other"}):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as directory, \
+                    patch.dict(os.environ, ADDP_ONLINE_SECRET_DIR=directory), \
+                    patch.object(spark, "application_snapshot", return_value={"completedapps": [app]}), \
+                    patch.object(runner, "write_iceberg_fixture") as seed, patch.object(runner, "polaris_lifecycle"), \
+                    patch.object(runner, "client") as user, patch.object(runner.API, "find_item", return_value={
+                        "id": 7, "fingerprint": "fp", "scanned_at": "original", **change}):
+                runner.write("spark-before.json", [])
+                runner.write("case.json", {"engine": 3, "item_id": 7, "item_fingerprint": "fp", "uuid": "uuid",
+                                           "scanned_at": "original", "grant": "read"})
+                runner.write("append-versions.json", {"table_uuid": "uuid"})
+                runner.write("grant.json", {"request": "read", "target": {"engine_id": 3}})
+                if change:
+                    with self.assertRaisesRegex(RuntimeError, "append changed"):
+                        runner.append_iceberg()
+                    user.return_value.request.assert_not_called()
+                else:
+                    runner.append_iceberg()
+                    user.return_value.request.assert_called_once_with("POST", runner.CHECK_PATH, (200,),
+                                                                     {"targets": [{"engine_id": 3}]})
+                seed.assert_called_once_with("append")
+
+    def test_metadata_only_rejects_even_one_catalog_vending_request(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, ADDP_ONLINE_SECRET_DIR=directory), \
+                patch.object(sys, "argv", ["runner", "finish-metadata-only"]), patch.object(os, "umask"), \
+                patch.object(runner, "revoke") as revoke:
+            runner.private("metadata-only-active").touch()
+            runner.private("unexpected-vending").touch()
+            with self.assertRaisesRegex(RuntimeError, "Catalog storage credentials"):
+                runner.main()
+            revoke.assert_not_called()
+
     def test_browser_receipt_is_the_final_dispatcher_report(self):
         dispatcher = importlib.import_module("scripts.test.online-gate")
         spark = importlib.import_module("scripts.test.spark-online-evidence")
@@ -62,9 +97,12 @@ class IcebergHostedTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, ADDP_ONLINE_ARTIFACT_DIR=directory,
                                                                    ADDP_ONLINE_SECRET_DIR=directory, ADDP_ONLINE_ICEBERG_STORAGE="minio"):
             runner.write("parquet-scan.json", {"iceberg_data_items": 1})
+            runner.write("spark-baseline.json", {"id": "baseline", "apps": ["baseline"]})
             evidence = Path(directory, "iceberg-browser.json")
             evidence.write_text(json.dumps({"spark": {"rows": 41}, "next_page_http": 403,
                                             "warehouse_binding": {"conflict_http": 409, "edit_conflict": {"result": "passed"}},
+                                            "metadata_only": {"result": "passed"},
+                                            "append": {"result": "passed", "spark": {"rows": 61}},
                                             "parquet_dataset": {"result": "passed"},
                                             "snapshot_lifecycle": {"result": "passed"},
                                             "geoparquet_ticket": {"result": "passed", "storage_stream": {"result": "passed"},
@@ -81,7 +119,8 @@ class IcebergHostedTest(unittest.TestCase):
                 runner.main()
             report = dispatcher._parse_stage_report("scenario", output.getvalue())
             self.assertEqual(report, json.loads(evidence.read_text()))
-            self.assertEqual(report["spark"], {"rows": 41, "application_id": app["id"]})
+            self.assertEqual(report["spark"], {"rows": 41, "application_id": "baseline"})
+            self.assertEqual(report["append"]["spark"], {"rows": 61, "application_id": app["id"]})
             self.assertEqual(report["parquet_scan"], {"iceberg_data_items": 1})
 
     def test_rustfs_requires_the_shared_snapshot_lifecycle_receipt(self):
@@ -90,10 +129,13 @@ class IcebergHostedTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, ADDP_ONLINE_ARTIFACT_DIR=directory,
                                                                    ADDP_ONLINE_SECRET_DIR=directory, ADDP_ONLINE_ICEBERG_STORAGE="rustfs"):
             evidence = Path(directory, "iceberg-browser.json")
-            base = {"result": "passed", "spark": {"rows": 41}, "next_page_http": 403,
+            base = {"metadata_only": {"result": "passed"}, "append": {"result": "passed", "spark": {"rows": 61}},
+                    "result": "passed", "spark": {"rows": 41}, "next_page_http": 403,
                     "warehouse_binding": {"storage_provider": "rustfs", "conflict_http": 409,
                                           "edit_conflict": {"result": "passed"}}}
             for outcome in ({}, {"snapshot_lifecycle": {"result": "incomplete"}}, {"snapshot_lifecycle": {"result": "passed"}}):
+                runner.private("spark-before.json").unlink(missing_ok=True)
+                runner.private("spark-baseline.json").write_text(json.dumps({"id": "baseline", "apps": ["baseline"]}))
                 with self.subTest(outcome=outcome), patch.object(sys, "argv", ["runner", "browser"]), patch.object(os, "umask"), \
                         patch.object(runner.subprocess, "run"), patch.object(sys, "stdout", new_callable=io.StringIO), \
                         patch.object(spark, "application_snapshot", side_effect=[{}, {"completedapps": [app]}]):
@@ -104,7 +146,8 @@ class IcebergHostedTest(unittest.TestCase):
                         with self.assertRaisesRegex(RuntimeError, "Iceberg pinned read and table generation assertion failed"):
                             runner.main()
             receipt = json.loads(evidence.read_text())
-            self.assertEqual(receipt["spark"], {"rows": 41, "application_id": app["id"]})
+            self.assertEqual(receipt["spark"], {"rows": 41, "application_id": "baseline"})
+            self.assertEqual(receipt["append"]["spark"], {"rows": 61, "application_id": app["id"]})
             self.assertEqual(receipt["next_page_http"], 403)
             self.assertEqual(receipt["warehouse_binding"]["edit_conflict"]["result"], "passed")
             self.assertEqual(receipt["snapshot_lifecycle"]["result"], "passed")
@@ -166,8 +209,9 @@ class IcebergHostedTest(unittest.TestCase):
                 self.assertEqual((method, expected), ("GET", (200,)))
                 return SimpleNamespace(payload={"data": records})
 
-            with patch.object(runner, "client", return_value=SimpleNamespace(request=request)):
-                runner.revoke_geoparquet_read()
+            with patch.object(runner, "client", return_value=SimpleNamespace(request=request)), \
+                    patch.object(sys, "argv", ["runner", "revoke-geoparquet"]), patch.object(os, "umask"):
+                runner.main()
             self.assertFalse(runner.private(runner.GEOPARQUET_GRANT).is_file())
             self.assertTrue(runner.private(runner.GEOPARQUET_METADATA_GRANT).is_file())
             self.assertEqual(runner.read("geoparquet-revocation.json"), {

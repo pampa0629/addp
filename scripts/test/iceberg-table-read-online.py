@@ -34,6 +34,7 @@ SINGLE_FILES = {DATASET_NEIGHBOR, "warehouse-neighbor/sales.parquet"}
 PARTS = {f"{DATASET}/day=2026-12-01/part-000.parquet", f"{DATASET}/day=2026-12-02/part-001.parquet"}
 APPENDED_PART = f"{DATASET}/day=2026-12-03/part-002.parquet"
 DATASET_GRANT = "parquet-dataset-grant.json"
+TABLE_METADATA_GRANT = "iceberg-metadata-grant.json"
 LIFECYCLE_GRANT = "iceberg-lifecycle-grant.json"
 REPLACEMENT_GRANT = "iceberg-replacement-grant.json"
 DATASET_NEIGHBOR_GRANT = "parquet-dataset-neighbor-grant.json"
@@ -78,9 +79,11 @@ def catalog_proxy():
         def forward(self):
             nonlocal leases
             lifecycle_lease = 0
-            if (self.command == "GET" and urlsplit(self.path).path.endswith("/science/tables/observations")
-                    and self.headers.get("X-Iceberg-Access-Delegation") == "vended-credentials"
-                    and private("lifecycle-armed").is_file() and leases < 2):
+            vending = (self.command == "GET" and urlsplit(self.path).path.endswith("/science/tables/observations")
+                       and self.headers.get("X-Iceberg-Access-Delegation") == "vended-credentials")
+            if vending and private("metadata-only-active").is_file():
+                private("unexpected-vending").touch()
+            if vending and private("lifecycle-armed").is_file() and leases < 2:
                 leases += 1
                 lifecycle_lease = leases
                 if leases == 2:
@@ -515,6 +518,8 @@ def complete_binding(engine):
         "physical_preview_after_rescan_http": hidden, "neighbor_after_rescan_rows": neighbor_rows,
         **read("resolved-conflict.json"),
     })
+    metadata = issue_item_grant(admin, engine, draft["recipient"], target, facts,
+                                action="metadata_read", file=TABLE_METADATA_GRANT)
     command = grant_read(admin, user, engine, draft["recipient"], target, facts)
     write("binding-transition.json", transition)
     item = API.find_item(user, engine, FULL_NAME, "table")
@@ -522,7 +527,8 @@ def complete_binding(engine):
     engines = user.request("GET", "/api/v1/develop/engines", (200,)).payload
     ducks = [e for e in engines if e["engine_type"] == "duckdb"]
     check(len(ducks) == 1, "expected one built-in DuckDB target")
-    write("case.json", {"engine": engine, "cluster": draft["cluster"], "duck": ducks[0]["id"], "duck_name": ducks[0]["name"],
+    write("case.json", {"metadata_grant": metadata.payload["request_id"], "scanned_at": item["scanned_at"],
+                        "engine": engine, "cluster": draft["cluster"], "duck": ducks[0]["id"], "duck_name": ducks[0]["name"],
                         "principal": draft["recipient"], "tenant": draft["tenant"], "scan": scan, "uuid": reader["table_uuid"], "grant": command,
                         "item_id": item["id"], "item_fingerprint": fingerprint, "boundary_hash": facts["boundary_hash"],
                         "permissions": sorted(PERMISSIONS), "locator": API.build_item_locator(engine, item)})
@@ -552,25 +558,47 @@ def verify_edit_conflict():
                                         "target_system_read_http": decision, "target_preview_rows": rows})
 
 
-def stage_lifecycle():
+def write_iceberg_fixture(operation):
     storage = read("storage.json")["connection"]
     control = read("catalog-control.json")
     env = {**os.environ, "AWS_ACCESS_KEY_ID": storage["access_key"], "AWS_SECRET_ACCESS_KEY": storage["secret_key"],
            "POLARIS_TEST_URI": control["uri"], "POLARIS_BOOTSTRAP_SECRET": control["secret"],
            "POLARIS_TEST_STORAGE_ENDPOINT": "http://" + storage["endpoint"]}
-    with private("lifecycle-seed.log").open("x") as log:
+    with private(f"{operation}-seed.log").open("x") as log:
         result = subprocess.run(["docker", "compose", "-p", control["project"],
             "-f", str(private("compose.json")), "exec", "-T",
             *[flag for key in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "POLARIS_TEST_URI",
                               "POLARIS_BOOTSTRAP_SECRET", "POLARIS_TEST_STORAGE_ENDPOINT") for flag in ("-e", key)],
             "spark-master", "sh", "-ec", 'jars=$(find /tmp/iceberg-jars -name "*.jar" | paste -sd, -); '
-            'exec /opt/spark/bin/spark-submit --jars "$jars" /tmp/iceberg-table-seed.py lifecycle'],
+            'exec /opt/spark/bin/spark-submit --jars "$jars" /tmp/iceberg-table-seed.py "$1"', '_', operation],
             env=env, stdout=log, stderr=subprocess.STDOUT, timeout=120)
     if result.returncode != 0:
         import re
         types = sorted(set(re.findall(r"\b[\w.]+(?:Exception|Error)\b",
-                                      private("lifecycle-seed.log").read_text(errors="replace"))))
-        raise RuntimeError(f"isolated lifecycle Spark writer failed: {types[:20]}")
+                                      private(f"{operation}-seed.log").read_text(errors="replace"))))
+        raise RuntimeError(f"isolated {operation} Spark writer failed: {types[:20]}")
+
+
+def append_iceberg():
+    spark = import_module("scripts.test.spark-online-evidence")
+    master = spark.application_snapshot("http://127.0.0.1:18080")
+    app = spark.completed_application(master, read("spark-before.json"), "ADDP Iceberg table read")
+    write("spark-baseline.json", {"id": app["id"], "apps": sorted(spark.application_ids(master))})
+    write_iceberg_fixture("append")
+    polaris_lifecycle("observe-append", "append-versions.json")
+    sample, versions = read("case.json"), read("append-versions.json")
+    user = client("ADDP_ONLINE_TEST_USER_ACCESS_TOKEN")
+    item = API.find_item(user, sample["engine"], FULL_NAME, "table")
+    check(versions["table_uuid"] == sample["uuid"] and item["id"] == sample["item_id"] and
+          item["fingerprint"] == sample["item_fingerprint"] and item["scanned_at"] == sample["scanned_at"] and
+          item["scanned_at"], "append changed the Iceberg identity or rescanned the table")
+    target = read("grant.json")
+    check(target["request"] == sample["grant"], "append replaced the original read Grant")
+    user.request("POST", CHECK_PATH, (200,), {"targets": [target["target"]]})
+
+
+def stage_lifecycle():
+    write_iceberg_fixture("lifecycle")
     polaris_lifecycle("stage-lifecycle", "lifecycle-versions.json")
     sample = read("case.json")
     scan, facts = lifecycle_scan()
@@ -690,26 +718,25 @@ def revoke(*, cleanup=False, file="grant.json"):
         return observed
 
 
-def revoke_geoparquet_read():
-    read_grant = read(GEOPARQUET_GRANT)
-    metadata_grant = read(GEOPARQUET_METADATA_GRANT)
+def revoke_read_only(read_file, metadata_file, fingerprint):
+    read_grant = read(read_file)
+    metadata_grant = read(metadata_file)
     check(read_grant["engine"] == metadata_grant["engine"] and read_grant["target"] == metadata_grant["target"],
-          "both Grants must address the same scanned GeoParquet DataItem")
-    system_status = revoke(file=GEOPARQUET_GRANT)
+          "both Grants must address the same scanned DataItem")
+    system_status = revoke(file=read_file)
     admin = client("ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN")
-    sample = read("geoparquet-case.json")
     query = urlencode({"recipient_type": "user", "recipient_id": read("cutover.json")["recipient"],
                        "catalog_path": json.dumps(metadata_grant["target"])})
     result = admin.request("GET", f"/api/v1/system/engines/{metadata_grant['engine']}/access_grants/history?{query}", (200,)).payload
     grants = {row["request_id"]: row for row in result["data"]}
     expected = {"metadata_read": metadata_grant["request"], "read": read_grant["request"]}
-    check(set(grants) == set(expected.values()), "expected two exact GeoParquet Grants in history")
+    check(set(grants) == set(expected.values()), "expected two exact Grants in history")
     for action, request in expected.items():
         row = grants[request]
-        check(row["action"] == action and row["item_fingerprint"] == sample["fingerprint"] and
-              (row["revocation"] is None) == (action == "metadata_read"), "unexpected GeoParquet Grant status after revoke")
-    write("geoparquet-revocation.json", {"metadata_grant": metadata_grant["request"],
-                                         "revoked_grant": read_grant["request"], "system_after_revoke_http": system_status})
+        check(row["action"] == action and row["item_fingerprint"] == fingerprint and
+              (row["revocation"] is None) == (action == "metadata_read"), "unexpected Grant status after revoke")
+    return {"metadata_grant": metadata_grant["request"], "revoked_grant": read_grant["request"],
+            "system_after_revoke_http": system_status}
 
 
 def main():
@@ -741,16 +768,23 @@ def main():
         verify_edit_conflict()
     elif mode == "cleanup":
         for file in ("grant.json", NEIGHBOR_GRANT, GEOPARQUET_GRANT, GEOPARQUET_METADATA_GRANT, DATASET_GRANT, DATASET_NEIGHBOR_GRANT,
-                     LIFECYCLE_GRANT, REPLACEMENT_GRANT):
+                     TABLE_METADATA_GRANT, LIFECYCLE_GRANT, REPLACEMENT_GRANT):
             if private(file).is_file():
                 revoke(cleanup=True, file=file)
+    elif mode == "append-iceberg":
+        append_iceberg()
     elif mode == "revoke":
-        status = revoke()
-        write("table-revocation.json", {"system_after_revoke_http": status})
+        write("table-revocation.json", revoke_read_only("grant.json", TABLE_METADATA_GRANT, read("case.json")["item_fingerprint"]))
+        private("metadata-only-active").touch()
+    elif mode == "finish-metadata-only":
+        check(not private("unexpected-vending").exists(), "Catalog storage credentials requested with metadata-only Grant")
+        private("metadata-only-active").unlink()
+        revoke(file=TABLE_METADATA_GRANT)
     elif mode == "prepare-geoparquet":
         prepare_geoparquet()
     elif mode == "revoke-geoparquet":
-        revoke_geoparquet_read()
+        write("geoparquet-revocation.json", revoke_read_only(GEOPARQUET_GRANT, GEOPARQUET_METADATA_GRANT,
+                                                              read("geoparquet-case.json")["fingerprint"]))
     elif mode == "prepare-parquet-dataset":
         prepare_parquet_dataset()
     elif mode == "append-parquet-dataset":
@@ -773,13 +807,17 @@ def main():
     elif mode == "browser":
         spark = import_module("scripts.test.spark-online-evidence")
         master = "http://127.0.0.1:18080"
-        before = spark.application_ids(spark.application_snapshot(master))
+        write("spark-before.json", sorted(spark.application_ids(spark.application_snapshot(master))))
         subprocess.run(["npm", "exec", "--", "playwright", "test", "e2e/online/iceberg-table-read.spec.js",
                         "--config=playwright.online.config.js"], cwd="console/frontend", check=True)
-        app = spark.completed_application(spark.application_snapshot(master), before, "ADDP Iceberg table read")
+        baseline = read("spark-baseline.json")
+        app = spark.completed_application(spark.application_snapshot(master), baseline["apps"], "ADDP Iceberg table read")
         evidence = Path(os.environ["ADDP_ONLINE_ARTIFACT_DIR"]) / "iceberg-browser.json"
         receipt = json.loads(evidence.read_text())
-        receipt["spark"]["application_id"] = app["id"]
+        check(receipt.get("metadata_only", {}).get("result") == "passed" and
+              receipt.get("append", {}).get("result") == "passed", "missing Iceberg metadata-only or append proof")
+        receipt["spark"]["application_id"] = baseline["id"]
+        receipt["append"]["spark"]["application_id"] = app["id"]
         provider = os.environ["ADDP_ONLINE_ICEBERG_STORAGE"]
         if provider == "minio":
             receipt["parquet_scan"] = read("parquet-scan.json")

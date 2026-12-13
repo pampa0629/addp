@@ -125,6 +125,24 @@ func (*HDFSPlugin) ListChildren(ctx context.Context, info plugin.ConnectionInfo,
 	return result, nil
 }
 
+func (*HDFSPlugin) HasDirectoryMarker(ctx context.Context, info plugin.ConnectionInfo, marker plugin.EngineCatalogPath) (bool, error) {
+	if err := plugin.ValidateDirectoryMarker(marker, false); err != nil {
+		return false, err
+	}
+	c, err := newClient(info)
+	if err != nil {
+		return false, err
+	}
+	stat, err := c.stat(ctx, marker.StringPath())
+	if plugin.IsEngineCatalogErrorKind(err, plugin.EngineCatalogErrorNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return stat.Type == "DIRECTORY", nil
+}
+
 func (*HDFSPlugin) ResolvePath(ctx context.Context, info plugin.ConnectionInfo, p plugin.EngineCatalogPath) (*plugin.EngineCatalogEntry, error) {
 	if err := validateCatalog(p); err != nil {
 		return nil, err
