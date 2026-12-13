@@ -876,15 +876,21 @@ class SparkT2FrontendSelectionRegistrationTest(unittest.TestCase):
         }
         selection = jobs["selection"]
         steps = MODULE.yaml_blocks(selection, r"(?m)^      - name:\s*.+$")
+        evidence = next(step for step in steps if "--release-pr-coverage" in step)
+        self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main'", evidence)
+        self.assertIn("ADDP_CI_GH_TOKEN: ${{ github.token }}", evidence)
+        self.assertEqual(selection.count("ADDP_CI_GH_TOKEN:"), 1)
+        self.assertLess(selection.index("--release-pr-coverage"), selection.index("--t2-gate"))
+        self.assertIn("gate: Monitor HTTP trace infrastructure", jobs["monitor-traces"])
         for gate, output in (("common-spark-table", "spark_table"), ("common-spark-federation", "spark_federation")):
             with self.subTest(gate=gate):
                 step = next((step for step in steps if f"\n        id: {output}\n" in step), "")
                 self.assertIn("if: ${{ !startsWith(github.ref, 'refs/tags/v') }}", step)
                 self.assertIn(
                     f"\n        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate {gate} "
-                    "--t2-execution-inputs --runtime-engine-messages spark mysql doris --reuse-spark-pr\n", step,
+                    "--t2-execution-inputs --runtime-engine-messages spark mysql doris\n", step,
                 )
-                self.assertIn("ADDP_CI_GH_TOKEN: ${{ github.token }}", step)
+                self.assertNotIn("ADDP_CI_GH_TOKEN", step)
                 self.assertIn(f"{output}: ${{{{ steps.{output}.outputs.run }}}}", selection)
                 self.assertIn(f"\n    if: needs.selection.outputs.{output} == 'true'\n", jobs[gate])
         rustfs_gate = path.parents[2] / "scripts/test/common-rustfs-gate.sh"
