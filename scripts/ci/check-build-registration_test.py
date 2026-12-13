@@ -39,6 +39,84 @@ class MonolithSiteTest(unittest.TestCase):
             self.assertTrue((SCRIPT.parents[2] / name).is_file(), name)
             self.assertFalse(set(Path(name).parts) & {".env", ".dev-state", "state"})
 
+    def test_extension_inputs_and_projects_are_separate_from_core(self):
+        site = self.site
+        for name, names in site.EXTENSIONS.items():
+            self.assertTrue(set(names).isdisjoint(site.INDEPENDENT))
+            for item in site.extension_inputs(name):
+                self.assertTrue((SCRIPT.parents[2] / item).is_file(), item)
+                self.assertNotIn(item, site.INPUTS)
+        services = {key: {"ports": [1], "build": {}, "healthcheck": {"interval": "10s"},
+                          "volumes": [{"type": "volume", "source": key + "_data"}]}
+                    for key in site.EXTENSIONS["business"]}
+        images = {key: "id-" + key for key in services}
+        result = site.extension_stack("business", "test-business", "test-site", services, images)
+        self.assertEqual(result["networks"], {"site": {"external": True, "name": "test-site"}})
+        self.assertEqual(set(result["services"]), {"business-postgres", "business-minio", "business-mysql"})
+        self.assertEqual(set(result["volumes"]), {"postgres_data", "mysql_data", "minio_data"})
+        for key in images:
+            svc = result["services"]["business-" + key]
+            self.assertNotIn("ports", svc)
+            self.assertNotIn("build", svc)
+            self.assertEqual(svc["networks"], {"site": {}})
+            self.assertEqual(svc["image"], images[key])
+            self.assertEqual(svc["pull_policy"], "never")
+        self.assertEqual(result["services"]["business-mysql"]["healthcheck"]["start_period"], "3m0s")
+
+    def test_extension_launcher_keeps_private_socket_and_no_network(self):
+        site = self.site
+        socket = {"type": "bind", "source": "/var/run/docker.sock", "target": "/var/run/docker.sock", "read_only": True}
+        launcher = {"network_mode": "none", "volumes": [socket, {"type": "volume", "source": "control"}]}
+        api = {"volumes": [{"type": "volume", "source": "control", "read_only": True}]}
+        services = {"jupyter-engine": api, "jupyter-launcher": launcher}
+        images = {name: "same-image" for name in services}
+        cfg = site.extension_stack("jupyter", "test-jupyter", "test-site", services, images)
+        self.assertNotIn("networks", launcher)
+        self.assertEqual(launcher["network_mode"], "none")
+        self.assertTrue(api["volumes"][0]["read_only"])
+        self.assertEqual(cfg["volumes"], {"control": {}})
+        api["volumes"].append(socket)
+        with self.assertRaisesRegex(SystemExit, "Unexpected mount"):
+            site.extension_stack("jupyter", "test-jupyter", "test-site", services, images)
+
+    def test_extension_lifecycle_never_stops_the_platform_or_live_notebooks(self):
+        from argparse import Namespace
+        from unittest.mock import patch
+        site = self.site
+        with tempfile.TemporaryDirectory() as tmp, patch.object(site, "STATE", Path(tmp)), \
+                patch.object(site, "output", return_value="job"), patch.object(site, "run") as run:
+            for name in site.EXTENSIONS:
+                path = Path(tmp, "extensions", name, "stack.json")
+                path.parent.mkdir(parents=True)
+                path.write_text("{}")
+                args = Namespace(name=name, action="stop")
+                if name == "jupyter":
+                    with self.assertRaisesRegex(SystemExit, "active Notebook"):
+                        site.extension({"name": "test"}, args, {})
+                    run.assert_not_called()
+                else:
+                    site.extension({"name": "test"}, args, {})
+                    self.assertIn(str(path), run.call_args.args)
+                    self.assertNotIn(site.COMPOSE[-1], run.call_args.args)
+                    self.assertIn("stop", run.call_args.args)
+                    run.reset_mock()
+            site.extension({"name": "test"}, Namespace(name="business", action="start"), {})
+            self.assertEqual(run.call_args_list[0].args[-1], "business-mysql")
+            self.assertEqual(run.call_count, 2)
+
+    def test_extension_install_checks_complete_bundle_before_loading(self):
+        from contextlib import chdir
+        from unittest.mock import patch
+        site = self.site
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp), patch.object(site, "run") as run:
+            root = Path("extensions/geopython")
+            root.mkdir(parents=True)
+            (root / "SHA256SUMS").write_text("")
+            with self.assertRaisesRegex(SystemExit, "Invalid extension file"):
+                site.install_extension({}, "geopython", Path("state/stack.json"), {})
+            run.assert_not_called()
+            self.assertFalse(Path("state").exists())
+
     def test_wizard_decline_and_invalid_selections_never_import(self):
         from unittest.mock import patch
         site = self.site

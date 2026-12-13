@@ -209,6 +209,158 @@ def package(env):
     print(archive)
 
 
+EXTENSIONS = {
+    "geopython": ("geopython-workflow-engine",),
+    "jupyter": ("jupyter-launcher", "jupyter-engine"),
+    "business": ("postgres", "mysql", "minio"),
+}
+AUTHENTICATION = "scripts/infra/postgres-observation/authentication.py"
+BUSINESS_INPUTS = (
+    "business/docker-compose.yml",
+    "business/postgres/init.sh", "business/postgres/postgresql.conf", "business/postgres/pg_hba.conf",
+    AUTHENTICATION, "scripts/infra/postgres-observation/source.py",
+    "scripts/utils/private-state.py",
+)
+
+
+def extension_inputs(name):
+    return BUSINESS_INPUTS if name == "business" else ("docker-compose.runtimes.yml",)
+
+
+def extension_template(name, root, env):
+    filename = extension_inputs(name)[0]
+    config = output("docker", "compose", "--env-file", "/dev/null", "-f", root / filename,
+                    "config", "--format", "json", env=env)
+    services = json.loads(config)["services"]
+    return {key: services[key] for key in EXTENSIONS[name]}
+
+
+def package_extension(name, env):
+    target = Path("dist/extensions") / name
+    require(not target.exists(), f"Output already exists: {target}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    arch = output("docker", "version", "--format", "{{.Server.Arch}}")
+    with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+        root = Path(tmp)
+        inputs = extension_inputs(name)
+        for item in inputs:
+            (root / item).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(item, root / item)
+            (root / item).chmod(0o644)
+        build = {k: os.environ[k] for k in ("REGISTRY", "IMAGE_TAG", "POSTGRES_IMAGE") if k in os.environ}
+        services = extension_template(name, root, {**env, **build})
+        images = {}
+        for key, svc in services.items():
+            image, platform = output("docker", "image", "inspect", "--format",
+                                     "{{.Id}} {{.Os}}/{{.Architecture}}", svc["image"]).split()
+            require(platform == "linux/" + arch, f"Unexpected platform for {key}")
+            images[key] = image
+        (root / "images.json").write_text(json.dumps(images, indent=2))
+        run("docker", "image", "save", "-o", root / "images.tar", *sorted(set(images.values())))
+        (root / "SHA256SUMS").write_text("".join(
+            f"{digest(root / item)}  {item}\n" for item in (*inputs, "images.json", "images.tar")))
+        root.rename(target)
+    print(target)
+
+
+def extension_stack(name, project, network, services, images):
+    result = {"name": project, "networks": {"site": {"external": True, "name": network}},
+              "volumes": {}, "services": {}}
+    for key, svc in services.items():
+        # Compose DNS names must never shadow platform postgres/minio.
+        alias = "business-" + key if name == "business" else key
+        svc.pop("build", None)
+        svc.pop("ports", None)
+        svc.update(image=images[key], container_name=project + "-" + key, restart="no", pull_policy="never")
+        if name == "business" and key == "mysql":
+            # The first initdb can outlast the source template's 30 s grace period.
+            svc["healthcheck"]["start_period"] = "3m0s"
+        if key == "jupyter-launcher":
+            require(svc.get("network_mode") == "none", "Jupyter launcher requires network isolation")
+        else:
+            svc["networks"] = {"site": {}}
+        for mount in svc.get("volumes", []):
+            if key == "geopython-workflow-engine" and mount["target"] == "/app/logs":
+                mount.clear()
+                mount.update(type="volume", source="logs", target="/app/logs")
+            if mount["type"] == "volume":
+                result["volumes"][mount["source"]] = {}
+            else:
+                require(mount.get("read_only") and (key == "postgres" or (
+                    key == "jupyter-launcher" and mount["source"] == mount["target"] == "/var/run/docker.sock")),
+                    f"Unexpected mount in {key}")
+        result["services"][alias] = svc
+    return result
+
+
+def install_extension(stack, name, path, env):
+    root = Path("extensions") / name
+    require(not path.exists(), "Already installed. Use start.")
+    require((root / "SHA256SUMS").is_file(), f"Missing extension package: {root}")
+    checksums = {item: checksum for checksum, item in
+                 (line.split("  ", 1) for line in (root / "SHA256SUMS").read_text().splitlines())}
+    for item in (*extension_inputs(name), "images.json", "images.tar"):
+        require((root / item).is_file() and digest(root / item) == checksums.get(item),
+                f"Invalid extension file: {item}")
+    images = json.loads((root / "images.json").read_text())
+    require(set(images) == set(EXTENSIONS[name]), "Wrong extension package")
+    if name == "jupyter":
+        require(env["DOCKER_HOST"] == "unix:///var/run/docker.sock" and
+                int(output("docker", "version", "--format", "{{.Server.Version}}").split(".")[0]) >= 28,
+                "Jupyter requires the dedicated local Docker Engine 28+ on /var/run/docker.sock")
+    run("docker", "image", "load", "-i", root / "images.tar", stdout=subprocess.DEVNULL)
+    run("docker", "image", "inspect", *sorted(set(images.values())), stdout=subprocess.DEVNULL)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if name == "business":
+        credentials = path.parent / "credentials.env"
+        if not credentials.exists():
+            values = {"POSTGRES_USER": "business", "POSTGRES_DB": "business", "MYSQL_DATABASE": "business",
+                      "MINIO_ROOT_USER": "business" + secrets.token_hex(8)}
+            for key in ("POSTGRES_PASSWORD", "MYSQL_ROOT_PASSWORD", "MINIO_ROOT_PASSWORD"):
+                values[key] = secrets.token_hex(32)
+            credentials.write_text("".join(f"{k}={v}\n" for k, v in values.items()))
+        env.update(line.split("=", 1) for line in credentials.read_text().splitlines())
+        env["ADDP_POSTGRES_AUTH_STATE_DIR"] = str((path.parent / "postgres-auth").absolute())
+        env["ADDP_BUSINESS_POSTGRES_AUTH_DIR"] = output(
+            sys.executable, root / AUTHENTICATION, "prepare-business", env=env)
+    elif name == "geopython":
+        key = "GEOPYTHON_WORKFLOW_SERVICE_CLIENT_SECRET"
+        env[key] = stack["services"]["system-backend"]["environment"][key]
+    else:
+        # Notebook storage must resolve to the same logical area as Develop.
+        develop = stack["services"]["develop-backend"]["environment"]
+        for key in ("MINIO_ROOT_USER", "MINIO_ROOT_PASSWORD", "ADDP_INFRA_OBJECTSTORE_PROVIDER",
+                    "ADDP_INFRA_OBJECTSTORE_BINDINGS"):
+            env[key] = develop[key]
+    services = extension_template(name, root, env)
+    config = extension_stack(name, stack["name"] + "-" + name, stack["name"] + "-site", services, images)
+    path.write_text(json.dumps(config))
+
+
+def extension(stack, args, env):
+    name = args.name
+    path = STATE / "extensions" / name / "stack.json"
+    compose = [*COMPOSE[:-1], str(path.absolute())]
+    if args.action == "install":
+        install_extension(stack, name, path, env)
+    require(path.is_file(), f"Not installed: {name}")
+    if args.action == "stop":
+        if name == "jupyter":
+            require(not output("docker", "ps", "-q", "--filter", "label=addp.jupyter.launcher=" + stack["name"] + "-jupyter"),
+                    "Close active Notebook sessions before stopping Jupyter")
+        run(*compose, "stop", "-t", "45")
+    elif args.action == "status":
+        run(*compose, "ps", "-a")
+    else:
+        start = [*compose, "up", "-d", "--no-recreate", "--wait", "--wait-timeout", "240"]
+        if name == "business":
+            # Do not run two database initializations concurrently on the site.
+            run(*start, "business-mysql")
+        run(*start)
+        if name == "business":
+            print("Business credentials:", path.parent / "credentials.env")
+
+
 def render(services, images, project, port, components):
     isolate = importlib.import_module("scripts.utils.disposable-compose").isolate_compose
     aliases = members(services["monolith"])
@@ -629,7 +781,12 @@ def main():
     commands.add_parser("iam-prepare")
     apply = commands.add_parser("iam-apply")
     apply.add_argument("--manifest", required=True, type=Path)
-    for name in ("package", "monolith", "microservices", "stop", "status"):
+    pack = commands.add_parser("package")
+    pack.add_argument("--extension", choices=tuple(EXTENSIONS))
+    ext = commands.add_parser("extension", help="单独安装和管理计算运行时或 Business")
+    ext.add_argument("name", choices=tuple(EXTENSIONS))
+    ext.add_argument("action", choices=("install", "start", "stop", "status"))
+    for name in ("monolith", "microservices", "stop", "status"):
         commands.add_parser(name)
     args = parser.parse_args()
     if args.command == "wizard":
@@ -640,7 +797,10 @@ def main():
     env = {key: os.environ[key] for key in ("PATH", "HOME", "TMPDIR", "DOCKER_HOST", "DOCKER_CONFIG") if key in os.environ}
     env["COMPOSE_DISABLE_ENV_FILE"] = "1"
     if args.command == "package":
-        package(env)
+        if args.extension:
+            package_extension(args.extension, env)
+        else:
+            package(env)
         return
     os.environ.clear()
     os.environ.update(env)
@@ -656,7 +816,9 @@ def main():
         owner = output("docker", "network", "inspect", stack["name"] + "-site",
                        "--format", '{{index .Labels "' + LABEL + '"}}')
         require(owner == stack["name"], "Wrong site network")
-        if args.command == "add":
+        if args.command == "extension":
+            extension(stack, args, env)
+        elif args.command == "add":
             add_components(stack, args.components, env)
         elif args.command in ("iam-prepare", "iam-apply"):
             bootstrap(stack, env, getattr(args, "manifest", None))

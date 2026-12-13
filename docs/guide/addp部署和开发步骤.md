@@ -207,6 +207,34 @@ python3 monolith/deployment.py status
 
 独立组件随站点启停，切换后端形态时保持运行，不新增宿主端口。站点仅提供隔离内网和回环 HTTP 入口。启动后检查服务就绪、Gateway 业务接口和所选组件的实际功能。独立计算引擎、Business 和完整观测链路不随包安装。集中指标的证书和 HTTPS 接入要求见[指标中心与来源](../../scripts/infra/docs/指标中心与来源.md)。
 
+#### 按需安装独立运行时和 Business
+
+核心站点之外，`geopython`、`jupyter` 和 `business` 各使用自己的 Compose 项目、容器和卷，只接入已安装站点的内网，无新增宿主端口。它们不计入站点常驻容器，站点 `stop`、`monolith`、`microservices` 不接管其启停。停平台前先结束正在使用平台服务的任务。平台停止时依赖 System、Develop 或平台存储的功能可能不可用。
+
+制包机准备与站点同架构的镜像。沿用正式 Runtime 的 REGISTRY 和 IMAGE_TAG 及 Business Compose 的镜像引用，在仓库根目录按需执行以下命令，使用独占 Docker 引擎的本地 Unix socket。
+
+```bash
+python3 monolith/deployment.py package --extension geopython
+python3 monolith/deployment.py package --extension jupyter
+python3 monolith/deployment.py package --extension business
+```
+
+将所需的 `dist/extensions/<名称>` 整目录复制到已解包站点的 `extensions/<名称>`。保持站点路径不变，在站点目录操作。下列安装命令相互独立，安装会启动所选项目，后续用同一名称管理。Business 首次启动会先等待 MySQL 就绪，再启动 PostgreSQL 和 MinIO。建议在业务空闲时段完成初始化。
+
+```bash
+python3 monolith/deployment.py extension geopython install
+python3 monolith/deployment.py extension jupyter install
+python3 monolith/deployment.py extension business install
+python3 monolith/deployment.py extension jupyter status
+python3 monolith/deployment.py extension jupyter stop
+python3 monolith/deployment.py extension jupyter start
+```
+
+- GeoPython Workflow 通过 `geopython-workflow-engine:8099` 自注册到 System，服务健康与平台登记需要分别核对。
+- Jupyter 使用 `jupyter-engine:8097`。在 System 按 Jupyter 引擎登记，授权后从 Develop 打开交互 Notebook。要求站点专用 Docker Engine 28 及以上，仅无网络的 launcher 挂载该引擎的管理套接字。先关闭交互会话再停止。安装不会开放共享 Lab 或改变一次性脚本派发规则。
+- Business 基础环境包含 `business-postgres:5432`（PostGIS）、`business-mysql:3306` 和 `business-minio:9000`。用户名和独立随机初始化密码保存在仅部署用户可读的 `state/extensions/business/credentials.env`。由部署方按需准备最小权限业务账号，在 System 按实际租户登记连接并测试。MinIO 指定桶时需要检查桶是否存在。只读接入示例为对目标桶赋予 `s3:GetBucketLocation`、`s3:ListBucket`，对该桶的对象赋予 `s3:GetObject`。安装器不代建平台授权，不导入示例数据。单独备份业务卷和凭据，停止保留数据。
+- 运行状态用各项目的 `status` 查询，核心 `diagnose` 只诊断平台。保留安装目录和站点网络，安装中断先检查原项目状态和数据卷，不删除状态后重新生成凭据。
+
 #### 常规微服务部署
 
 本地和生产容器部署使用 `addp-infra`、`addp-platform`、`addp-runtimes` 三个 ADDP Compose project；业务数据引擎保留独立 `business` project。平台模块共用 `addp-platform` 生命周期，计算和 Notebook Runtime 由 `docker-compose.runtimes.yml` 独立启动，并与平台和 Infra 通过外部 `addp-network` 互访。SuperMap iServer 和 GeoServer 属于 `addp-runtimes` 的可选服务，分别显式启动和登记。本机通过各自回环端点接入 Service，平台启动不依赖这些容器。Docker Desktop 中看到的 project 分组不等于 System 模块或引擎注册表。
