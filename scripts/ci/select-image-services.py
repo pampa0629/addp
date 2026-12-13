@@ -97,6 +97,22 @@ def registered_services(repository: Path) -> list[tuple[str, str]]:
     return registrations
 
 
+def test_only_path(repository: Path, path: str) -> bool:
+    if re.fullmatch(r"(?:[^/]+/frontend/(?:tests|e2e)|common-frontend/[^/]+/tests|common-python/tests)/.+", path):
+        return True
+    if not path.endswith("_test.go"):
+        return False
+    if path.startswith(("common/", "gateway/", "engines/duckdb/")):
+        return True
+    # Go services ship binaries, but Manager also copies the plugin directory verbatim.
+    module, _, relative = path.partition("/")
+    return (
+        relative.startswith("backend/")
+        and not path.startswith("manager/backend/plugins/")
+        and (repository / module / "backend/go.mod").is_file()
+    )
+
+
 def select_services(
     repository: Path,
     registrations: list[tuple[str, str]],
@@ -108,10 +124,15 @@ def select_services(
     if FULL_BUILD_INPUTS.intersection(changed_paths):
         return [name for name, _ in registrations if name in hosted]
 
+    changed_paths = {path for path in changed_paths if not test_only_path(repository, path)}
     if changed_paths & {"docker-compose.runtimes.yml", "scripts/test/jupyter-isolation.py",
                         "scripts/test/jupyter-isolation.sh", "scripts/test/docker-compose.jupyter-isolation.yml",
                         "scripts/dev/docker-compose.jupyter.yml"}:
         selected.add("jupyter-engine")
+
+    if any(path.startswith("common/") and path.endswith(".md") for path in changed_paths):
+        selector = runpy.run_path(str(Path(__file__).parents[1] / "test/changed-gate.py"))
+        changed_paths = changed_paths - selector["COMMON_GUIDES"]
 
     for changed_path in changed_paths:
         if changed_path.endswith("/module-declaration.json"):
@@ -199,6 +220,13 @@ def image_workflow_inputs(workflow: dict | None) -> tuple | None:
     return None
 
 
+def successful_image_plan(steps: list[dict]) -> str:
+    markers = [step for step in steps if step["name"].startswith(PRODUCT_IMAGE_PLAN_STEP)]
+    if len(markers) != 1 or markers[0]["conclusion"] != "success":
+        return ""
+    return markers[0]["name"].removeprefix(PRODUCT_IMAGE_PLAN_STEP)
+
+
 def main_image_activity(
     repository: Path, head: str, repository_name: str, current_run: str,
 ) -> tuple[str | None, list[tuple[str, dict]]]:
@@ -227,19 +255,16 @@ def main_image_activity(
                 if job["name"] != "Product binary build":
                     continue
                 steps = job.get("steps") or []
-                complete_plan = any(
-                    re.fullmatch(re.escape(PRODUCT_IMAGE_PLAN_STEP) + r"complete [0-9a-f]{64}", step["name"])
-                    and step["conclusion"] == "success"
-                    for step in steps
-                )
+                plan = successful_image_plan(steps)
+                complete_plan = re.fullmatch(r"complete [0-9a-f]{64}", plan)
                 if (job["conclusion"] == "success"
                         and (PRODUCT_IMAGE_PLAN_STEP not in workflow or complete_plan)
                         and any(step["name"] == PRODUCT_IMAGE_STEP and step["conclusion"] == "success"
                                 for step in steps)):
                     return sha, active
-                if complete_plan and job.get("status") == "in_progress" and not any(
-                    step["conclusion"] in {"failure", "cancelled"} for step in steps
-                ):
+                if (job.get("status") == "in_progress" and job["conclusion"] is None
+                        and (complete_plan or re.fullmatch(r"partial [0-9a-f]{64}", plan))
+                        and not any(step["conclusion"] in {"failure", "cancelled"} for step in steps)):
                     active.append((sha, job))
     return None, active
 
@@ -432,13 +457,17 @@ def defer_active_images(
     services: list[str], active: list[tuple[str, dict]],
 ) -> list[str]:
     remaining = set(services)
+    partial = []
     for active_sha, job in active:
+        plan = successful_image_plan(job["steps"])
+        if plan.startswith("partial "):
+            partial.append((active_sha, job, plan))
+            continue
         planned = (
             select_services(repository, registrations, changed_image_paths(repository, base, active_sha))
             if base else [name for name, _ in registrations if name not in HOSTED_RUNNER_EXCLUSIONS]
         )
-        marker = PRODUCT_IMAGE_PLAN_STEP + image_plan(planned, complete=True)
-        if not any(step["name"] == marker and step["conclusion"] == "success" for step in job["steps"]):
+        if plan != image_plan(planned, complete=True):
             continue
         changed = select_services(repository, registrations, changed_image_paths(repository, active_sha, head))
         deferred = remaining.intersection(planned).difference(changed)
@@ -446,8 +475,19 @@ def defer_active_images(
             print(f"Product images deferred to running job {job['id']}: {','.join(sorted(deferred))}", file=sys.stderr)
             remaining.difference_update(deferred)
         if not remaining:
-            break
-    return [name for name in services if name in remaining]
+            return []
+
+    # A partial digest proves only an exact ordered list, never a subset or a new coverage base.
+    pending = [name for name in services if name in remaining]
+    marker = image_plan(pending, complete=False)
+    for active_sha, job, plan in partial:
+        if plan != marker:
+            continue
+        changed = select_services(repository, registrations, changed_image_paths(repository, active_sha, head))
+        if remaining.isdisjoint(changed):
+            print(f"Product images deferred to running partial job {job['id']}: {','.join(pending)}", file=sys.stderr)
+            return []
+    return pending
 
 
 def parse_args() -> argparse.Namespace:

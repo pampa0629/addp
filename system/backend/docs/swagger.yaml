@@ -728,6 +728,18 @@ definitions:
       rule_version:
         type: integer
     type: object
+  client.ApplicationOption:
+    properties:
+      active:
+        type: boolean
+      granted:
+        type: boolean
+      id:
+        example: "0"
+        type: string
+      name:
+        type: string
+    type: object
   client.CDCApplyClaim:
     properties:
       claim_proof:
@@ -2830,6 +2842,7 @@ definitions:
       service_type:
         enum:
         - query
+        - map
         type: string
     required:
     - service_id
@@ -3006,14 +3019,8 @@ definitions:
         maximum: 100000
         minimum: 1
         type: integer
-      service_grants:
-        items:
-          $ref: '#/definitions/github_com_addp_system_internal_models.APIConsumerServiceReference'
-        minItems: 1
-        type: array
     required:
     - name
-    - service_grants
     type: object
   github_com_addp_system_internal_models.DeploymentDiscovery:
     properties:
@@ -4208,11 +4215,6 @@ definitions:
         maximum: 100000
         minimum: 1
         type: integer
-      service_grants:
-        items:
-          $ref: '#/definitions/github_com_addp_system_internal_models.APIConsumerServiceReference'
-        minItems: 1
-        type: array
       status:
         enum:
         - active
@@ -18234,6 +18236,148 @@ paths:
       x-addp-auth-mode: permission
       x-addp-required-permissions:
       - platform.tenant.read
+  /service-applications/{kind}/{id}:
+    get:
+      parameters:
+      - description: 服务类型 | Service type
+        enum:
+        - query
+        - map
+        in: path
+        name: kind
+        required: true
+        type: string
+      - description: 服务 ID | Service ID
+        in: path
+        name: id
+        required: true
+        type: string
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/client.ApplicationOption'
+            type: array
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 列出服务应用授权 | List service applications
+      tags:
+      - API 消费方 | API Consumers
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - system.service_application_access.execute
+  /service-applications/{kind}/{id}/{consumer_id}:
+    delete:
+      parameters:
+      - description: 服务类型 | Service type
+        enum:
+        - query
+        - map
+        in: path
+        name: kind
+        required: true
+        type: string
+      - description: 服务 ID | Service ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 消费方 ID | Consumer ID
+        in: path
+        name: consumer_id
+        required: true
+        type: string
+      responses:
+        "204":
+          description: No Content
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 撤销服务应用授权 | Revoke application access
+      tags:
+      - API 消费方 | API Consumers
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - system.service_application_access.execute
+    put:
+      parameters:
+      - description: 服务类型 | Service type
+        enum:
+        - query
+        - map
+        in: path
+        name: kind
+        required: true
+        type: string
+      - description: 服务 ID | Service ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 消费方 ID | Consumer ID
+        in: path
+        name: consumer_id
+        required: true
+        type: string
+      responses:
+        "204":
+          description: No Content
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 添加服务应用授权 | Grant application access
+      tags:
+      - API 消费方 | API Consumers
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - system.service_application_access.execute
   /tenant/api-consumers:
     get:
       produces:

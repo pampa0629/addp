@@ -171,7 +171,16 @@ fi
 printf '%s' "$METRICS_T2_POSTGRES_PASSWORD" >"$WORK_DIR/postgres-password"
 chmod 644 "$WORK_DIR/postgres-password"
 export METRICS_T2_PROJECT="$COMPOSE_PROJECT" METRICS_T2_COMPOSE="$COMPOSE_FILE"
-python3 - "$ROOT_DIR" "$WORK_DIR" <<'PGAUTH'
+# Compose always binds this directory. The first instance uses PGDATA's HBA.
+mkdir -m 700 "$WORK_DIR/postgres-auth"
+mkdir -m 755 "$WORK_DIR/postgres-auth/runtime"
+postgres_directory_probe(){
+  # Recreate only this gate's disposable database and data. Never use shared PG.
+  compose stop postgres-metrics-web postgres-metrics
+  compose rm -sf postgres
+  docker volume rm "${COMPOSE_PROJECT}_postgres_data"
+  # Publish only for the instance that consumes the mounted HBA and probe files.
+  python3 - "$ROOT_DIR" "$WORK_DIR" <<'PGAUTH'
 import importlib.util
 from pathlib import Path
 import sys
@@ -188,11 +197,6 @@ for side in ('a', 'b', 'c', 'd'):
     authentication._directory(directory, 0o755)
     authentication._atomic(directory / 'item', 'before\n', 0o644)
 PGAUTH
-postgres_directory_probe(){
-  # Recreate only this gate's disposable database and data. Never use shared PG.
-  compose stop postgres-metrics-web postgres-metrics
-  compose rm -sf postgres
-  docker volume rm "${COMPOSE_PROJECT}_postgres_data"
   export METRICS_T2_DIRECTORY_AUTH=true METRICS_T2_HBA_FILE=/etc/addp-postgres-auth/pg_hba.conf
   compose up -d --wait --wait-timeout 90 postgres
   python3 "$ROOT_DIR/scripts/test/postgres-observation-probe.py"

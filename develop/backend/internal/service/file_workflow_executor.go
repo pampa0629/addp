@@ -139,6 +139,9 @@ func (s *ExecutionService) RecoverPrivateFiles(ctx context.Context) error {
 			failures = append(failures, errFileSourceCleanupPending)
 		}
 	}
+	if err := f.repository.RejectExpiredFileSaves(ctx, 100); err != nil {
+		failures = append(failures, err)
+	}
 	if err := f.recoverPrivatePublications(ctx); err != nil {
 		failures = append(failures, err)
 	}

@@ -31,7 +31,7 @@ Business MinIO 的 API／Console 由其独立部署输入 `MINIO_BIND_HOST` 控�
 
 主机、Infra 和 Business 的采集来源另由共享 `addp-metrics-sources` 项目组织，统一入口按作用域与类型选择来源；来源与被监控数据库的生命周期分别核验。分组不改变账号、证书、私有卷和网络归属，精确操作及清理边界统一见[采集项目与来源隔离](addp平台运行观测规范.md#采集项目与来源隔离)。项目或容器状态不代表实际采样和业务访问已验收。
 
-`addp-platform` 只向宿主机发布 Nginx 统一入口 `${NGINX_BIND_HOST:-0.0.0.0}:${NGINX_PORT:-80}:80`；Console、模块 Frontend、Gateway、Backend 和内置 Runtime 不单独发布宿主机端口。Nginx 按路径转发前端与 `/api/`，Gateway 从 System 的 Backend 实例注册事实发现业务路由；Frontend 端口不注册到 System。宿主机入口端口由部署配置明确指定，冲突时启动失败，不在生产环境自动漂移。容器部署的对外 origin 由 `ADDP_PUBLIC_ORIGIN` 指定；未设置时按 `http://localhost:${NGINX_PORT:-80}` 构造，System 的 `PUBLIC_API_URL`、`CONSOLE_URL` 和 Monitor 的告警链接均使用此 origin。经域名、TLS 或上级反向代理发布时必须显式指定用户实际访问的 origin。模块 standalone 模式仍可单独部署，但不通过根 Compose 再发布一组固定的宿主机端口。
+`addp-platform` 通过 Nginx 分别发布平台入口 `${NGINX_BIND_HOST:-0.0.0.0}:${NGINX_PORT:-80}:80` 和服务调用入口 `${NGINX_PUBLISHED_BIND_HOST:-127.0.0.1}:${NGINX_PUBLISHED_PORT:-8046}:8046`；Console、模块 Frontend、Gateway、Backend 和内置 Runtime 不单独发布宿主机端口。Nginx 按路径转发前端与 `/api/`，Gateway 从 System 的 Backend 实例注册事实发现业务路由；Frontend 端口不注册到 System。宿主机入口端口由部署配置明确指定，冲突时启动失败，不在生产环境自动漂移。容器部署的对外 origin 由 `ADDP_PUBLIC_ORIGIN` 指定；未设置时按 `http://localhost:${NGINX_PORT:-80}` 构造，System 的 `PUBLIC_API_URL`、`CONSOLE_URL` 和 Monitor 的告警链接均使用此 origin。经域名、TLS 或上级反向代理发布时必须显式指定用户实际访问的 origin。模块 standalone 模式仍可单独部署，但不通过根 Compose 再发布一组固定的宿主机端口。
 
 本地开发的 Gateway、各模块 Backend/Frontend 与工作流 Runtime 同样以本表开发端口为首选值。`scripts/dev/start.sh` 在 Infra 就绪后统一检查监听者；首选端口被其他服务占用时选取空闲端口，将最终端口注入模块进程、Gateway URL、Console 代理、iframe 地址、CORS 来源及 Vite HMR。运行中的本工作区服务沿用原端口；解析结果保存在忽略版本控制的 `.dev-state/ports.env`，仅作为本地运行状态，不改写根 `.env`。显式 `addp-online` Runner 仍使用配置端口并在冲突时失败。端口检查与监听之间仍可能出现并发抢占，实际绑定失败必须明确报错。
 
@@ -159,7 +159,7 @@ System 连接测试只验证发起方在当时配置下的连接结果；其他 
 
 **ADDP 系统服务**:
 
-开发端口是首选值，实际端口由开发启动脚本解析；容器内端口供 Docker 网络使用。根 Compose 仅发布 Nginx 的宿主机端口，基础设施宿主机映射由 `docker-compose.infra.yml` 单独管理。
+开发端口是首选值，实际端口由开发启动脚本解析；容器内端口供 Docker 网络使用。根 Compose 通过 Nginx 发布[两个入口](#前端-docker-端口规则)，基础设施宿主机映射由 `docker-compose.infra.yml` 单独管理。
 
 | 服务                  | 开发首选端口 | 容器内端口 | 说明                       |
 | --------------------- | -------- | ----------- | -------------------------- |

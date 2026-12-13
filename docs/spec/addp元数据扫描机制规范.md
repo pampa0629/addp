@@ -106,8 +106,8 @@ PG basic 通过 `POST /api/v1/meta/executions/{execution_id}/cancel` 取消指�
 
 - Meta 须将任务创建、更新、删除、手动触发，以及 Console 的 engine 绑定策略维护／删除全部接入上述 System 人员核验入口，不能只保护 Meta 页面；修改目标同时核对原任务和新目标。指定执行取消使用上述独立接口，不由机器凭据或浏览器自报主体代替当前 User。
 - ScanTask 仅存 engine_id。迁移经统一 Client 核 Tenant 和真实引擎，Meta 关闭目标旧调度并停止旧执行；不凭任务名或旧批准判断 PG，也不读 System 私表。查证失败保持未迁移，旧任务不得走新免批准路径。
-- 存在额外的编排入口 `POST /task-provider/tasks/scan/{id}/execute`：它使用 Orchestrator 服务身份和父执行来源，旧版依赖逐任务批准。**本期 PG 集中扫描明确拒绝编排触发**；只支持 Meta 人员手动触发和 Meta 自身定时触发，编排身份不能继承租户定时资格。后续另行设计编排主体的引擎管理范围。
-- 标准验证复用 Common／Meta／System 模块门禁、授权及 Swagger 门禁、Meta 与 System IAM PostgreSQL 门禁、PG Online runner，以及 System／Meta 前端门禁。新规则的功能与范围拒绝、配置变化、租户定时、取消及失败清理按[PG basic 集中扫描场景](testing/scenarios/授权与共享.md#pg-basic-集中扫描)验收；迁移专项沿上述 System 迁移说明。不另建审批测试路线，旧版本通过不计为新规则通过。
+- PG 集中扫描只允许 Meta 人员手动触发和自身定时触发。`POST /task-provider/tasks/scan/{id}/execute` 使用 Orchestrator 服务身份及父执行来源，不继承租户定时资格，拒绝触发。编排主体的引擎管理范围另议。
+- 按[计划事实验证](#计划事实验证与验收边界)核功能权限、范围拒绝、配置变化、定时、取消和失败清理。另核 Common／Meta／System、授权与 Swagger、Meta 和 System IAM PG、Online runner 及两端前端。迁移按 System 专项，旧资格通过不证明新规则。
 
 ### 冻结扫描计划事实契约
 

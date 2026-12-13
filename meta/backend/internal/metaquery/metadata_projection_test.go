@@ -92,3 +92,62 @@ func TestMetadataProjectionPreservesNestedStructureWithoutContentOrMutation(t *t
 		t.Fatalf("machine facts changed: %+v %v", raw, err)
 	}
 }
+
+func TestIcebergMetadataProjection(t *testing.T) {
+	const tableUUID = "c49115b7-9523-410a-b92a-405b4910d4c9"
+	const snapshot = "8540610258537798545"
+	var item models.MetaItemLite
+	err := json.Unmarshal([]byte(`{"item_type":"table","attributes":{
+		"schema_version":1,"item":{"data_type":"table","format":"iceberg","layout":"single"},
+		"type_info":{"table":{"name":"records","kind":"table","row_count":97,
+			"native":{"table_uuid":"`+tableUUID+`","metadata_location":"s3://hidden/path","secret":"hidden"},
+			"comment":"hidden"}}}}`), &item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	table := item.Attributes["type_info"].(map[string]any)["table"].(map[string]any)
+	native := table["native"].(map[string]any)
+	project := func() *datatype.TableInfo {
+		t.Helper()
+		attrs := MetadataOnlyItem(item).Attributes
+		encoded, err := json.Marshal(attrs)
+		if err != nil || strings.Contains(string(encoded), "hidden") || strings.Contains(string(encoded), "row_count") {
+			t.Fatalf("private fields in structure: %s, %v", encoded, err)
+		}
+		info := tableInfoFromMetaAttributes(attrs)
+		if info == nil || info.Native["table_uuid"] != tableUUID {
+			t.Fatalf("missing UUID: %s", encoded)
+		}
+		return info
+	}
+	if got := project(); len(got.Native) != 1 || len(got.Fields) != 0 {
+		t.Fatalf("invented basic facts: %+v", got)
+	}
+	table["fields"] = []datatype.FieldInfo{{Name: "a.b", NativeType: "timestamp", Comment: "hidden", DefaultExpression: "hidden"}}
+	if err := json.Unmarshal([]byte(`{"format_version":2,"schema_id":0,"spec_id":0,
+		"schema":{"fields":[{"id":14,"name":"a.b","doc":"hidden","initial-default":"hidden"}]},
+		"partition_spec":{"fields":[{"source-id":14,"transform":"day","hidden":true}]}}`), &native); err != nil {
+		t.Fatal(err)
+	}
+	info := project()
+	if len(info.Fields) != 1 || info.Fields[0].NativeType != "timestamp" || info.Native["snapshot_id"] != nil {
+		t.Fatalf("wrong empty table: %+v", info)
+	}
+	native["snapshot_id"] = snapshot
+	got, _ := json.Marshal(project().Native)
+	for _, want := range []string{`"snapshot_id":"` + snapshot + `"`, `"id":14`, `"source-id":14`, `"transform":"day"`, `"schema_id":0`, `"spec_id":0`, `"format_version":2`} {
+		if !strings.Contains(string(got), want) {
+			t.Fatalf("missing %s in %s", want, got)
+		}
+	}
+	native["snapshot_id"] = "s3://hidden"
+	project()
+	native["snapshot_id"] = snapshot
+	native["schema"] = []any{123, 125}
+	if got := project(); len(got.Native) != 1 || len(got.Fields) != 1 || got.Fields[0].Name != "a.b" {
+		t.Fatalf("incomplete declaration leaked or hid safe standard fields: %+v", got)
+	}
+	if native["metadata_location"] != "s3://hidden/path" {
+		t.Fatal("source metadata was mutated")
+	}
+}

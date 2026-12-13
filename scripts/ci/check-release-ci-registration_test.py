@@ -48,7 +48,7 @@ class ReleaseCIRegistrationTest(unittest.TestCase):
         workflow = (SCRIPT.parents[2] / ".github/workflows/release-and-t2-gates.yml").read_text(encoding="utf-8")
         selection = MODULE.workflow_job(workflow, "selection")
         policy = next(line for line in selection.splitlines() if line.startswith("    if: "))
-        guard = selection[selection.index("      - name: Validate required gate selections"):]
+        guard = selection[selection.index("      - name: Select release workflow audit"):]
 
         self._write(
             ".github/workflows/release-and-t2-gates.yml",
@@ -193,7 +193,9 @@ class ReleaseCIRegistrationTest(unittest.TestCase):
             ("Makefile", "\t@$(MAKE) test-workflow-security\n", "", "test-platform must run test-workflow-security"),
             ("Makefile", "workflow-security-gate.py", "other.py", "must call the shared audit script"),
             ("Makefile", "scripts/test/workflow-security-gate_test.py", "", "must run scripts/test/workflow-security-gate_test.py"),
-            (".github/workflows/release-and-t2-gates.yml", "run: make test-workflow-security", "run: true", "System IAM job must call"),
+            (".github/workflows/release-and-t2-gates.yml", "run: make test-workflow-security", "run: true", "Release selection must call"),
+            (".github/workflows/release-and-t2-gates.yml", "steps.audit.outputs.run != 'false'", "false", "Release selection must call"),
+            (".github/workflows/release-and-t2-gates.yml", "ADDP_CI_FORCE: ${{ steps.system.outputs.run }}", "", "Release selection must call"),
             (".github/workflows/release-and-t2-gates.yml", "run: make test-workflow-security", "uses: zizmorcore/zizmor-action@sha", "must not duplicate"),
         )
         for relative, old, new, expected in cases:

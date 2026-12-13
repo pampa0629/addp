@@ -23,21 +23,6 @@
         <el-table-column prop="id" :label="t('system.apiConsumer.columns.id')" width="80" />
         <el-table-column prop="name" :label="t('system.apiConsumer.columns.name')" min-width="150" />
         <el-table-column prop="description" :label="t('system.apiConsumer.columns.description')" min-width="200" show-overflow-tooltip />
-        <el-table-column :label="t('system.apiConsumer.columns.allowedServices')" min-width="200">
-          <template #default="{ row }">
-            <el-tag
-              v-for="grant in row.service_grants"
-              :key="serviceReferenceKey(grant)"
-              size="small"
-              style="margin-right: 5px"
-            >
-              {{ serviceReferenceLabel(grant) }}
-            </el-tag>
-            <span v-if="!row.service_grants || row.service_grants.length === 0" class="text-secondary">
-              {{ t('system.apiConsumer.noServices') }}
-            </span>
-          </template>
-        </el-table-column>
         <el-table-column :label="t('system.apiConsumer.columns.rateLimit')" width="120">
           <template #default="{ row }">
             {{ t('system.apiConsumer.ratePerMin', { rate: row.rate_limit_per_minute }) }}
@@ -91,28 +76,6 @@
             :rows="3"
             :placeholder="t('system.apiConsumer.form.descPlaceholder')"
           />
-        </el-form-item>
-        <el-form-item :label="t('system.apiConsumer.form.allowedServices')" prop="service_grant_keys">
-          <el-select
-            v-model="formData.service_grant_keys"
-            multiple
-            filterable
-            :loading="servicesLoading"
-            :placeholder="t('system.apiConsumer.form.allowedServicesPlaceholder')"
-            style="width: 100%"
-          >
-            <el-option
-              v-for="service in serviceOptions"
-              :key="serviceReferenceKey(service.ref)"
-              :label="service.title"
-              :value="serviceReferenceKey(service.ref)"
-            >
-              <div class="service-option">
-                <span>{{ service.title }}</span>
-                <small>{{ service.access_mode === 'public' ? t('system.apiConsumer.services.public') : t('system.apiConsumer.services.private') }}</small>
-              </div>
-            </el-option>
-          </el-select>
         </el-form-item>
         <el-form-item :label="t('system.apiConsumer.form.rateLimit')" prop="rate_limit_per_minute">
           <el-input-number
@@ -269,55 +232,27 @@ const { t } = useI18n()
 
 const loading = ref(false)
 const consumers = ref([])
-const serviceOptions = ref([])
-const servicesLoading = ref(false)
 const dialogVisible = ref(false)
 const isEdit = ref(false)
 const formRef = ref(null)
 const formData = ref({
   name: '',
   description: '',
-  service_grant_keys: [],
   rate_limit_per_minute: 60,
   status: 'active'
 })
 
 const rules = {
   name: [{ required: true, message: () => t('system.apiConsumer.rules.nameRequired'), trigger: 'blur' }],
-  service_grant_keys: [{ required: true, type: 'array', min: 1, message: () => t('system.apiConsumer.rules.serviceRequired'), trigger: 'change' }],
   rate_limit_per_minute: [{ required: true, message: () => t('system.apiConsumer.rules.rateLimitRequired'), trigger: 'blur' }]
-}
-
-const serviceReferenceKey = (reference) => `${reference?.service_type || ''}:${reference?.service_id || ''}`
-
-const serviceReferenceLabel = (reference) => {
-  const key = serviceReferenceKey(reference)
-  return serviceOptions.value.find(service => serviceReferenceKey(service.ref) === key)?.title ||
-    t('system.apiConsumer.services.fallback', { id: reference?.service_id || '-' })
 }
 
 const apiConsumerPayload = (form) => ({
   name: form.name,
   description: form.description,
   rate_limit_per_minute: form.rate_limit_per_minute,
-  status: form.status,
-  service_grants: form.service_grant_keys.map(key => {
-    const [serviceType, serviceID] = key.split(':')
-    return { service_type: serviceType, service_id: Number(serviceID) }
-  })
+  ...(form.id ? { status: form.status } : {})
 })
-
-const loadConsumableServices = async () => {
-  servicesLoading.value = true
-  try {
-    const response = await apiConsumersAPI.listConsumableServices()
-    serviceOptions.value = response.data || []
-  } catch (error) {
-    ElMessage.error(t('system.apiConsumer.msg.servicesLoadFailed') + ': ' + (error.response?.data?.error || error.message))
-  } finally {
-    servicesLoading.value = false
-  }
-}
 
 // API 消费凭据 管理
 const credentialsDialogVisible = ref(false)
@@ -360,7 +295,6 @@ const openCreateDialog = () => {
   formData.value = {
     name: '',
     description: '',
-    service_grant_keys: [],
     rate_limit_per_minute: 60,
     status: 'active'
   }
@@ -374,7 +308,6 @@ const openEditDialog = (consumer) => {
     id: consumer.id,
     name: consumer.name,
     description: consumer.description,
-    service_grant_keys: (consumer.service_grants || []).map(serviceReferenceKey),
     rate_limit_per_minute: consumer.rate_limit_per_minute,
     status: consumer.status
   }
@@ -547,7 +480,6 @@ const formatDate = (dateString) => {
 }
 
 onMounted(() => {
-  loadConsumableServices()
   loadConsumers()
 })
 </script>
@@ -584,6 +516,4 @@ onMounted(() => {
   font-size: 14px;
 }
 
-.service-option { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
-.service-option small { color: var(--addp-text-tertiary); }
 </style>
