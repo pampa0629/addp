@@ -400,6 +400,7 @@ func parseOptionalIAMQueryID(c *gin.Context, name string) (*int64, error) {
 
 // CreateAssignments godoc
 // @Summary      批量创建当前租户角色分配 | Create role assignments in the current tenant
+// @Description  高风险角色自我分配要求增强认证。仅已完成 simple 初始化的部署允许本租户内置管理员使用第一方密码会话办理。 | High-risk self-assignment requires step-up, except for a current built-in tenant administrator using a first-party password session on a fully initialized simple deployment.
 // @Tags         租户角色分配 | Tenant Role Assignments
 // @Accept       json
 // @Produce      json
@@ -442,7 +443,15 @@ func (h *IAMTenantRoleHandler) CreateAssignments(c *gin.Context) {
 		respondIAMError(c, commonapi.ErrUnauthorized)
 		return
 	}
-	assignments, err := h.service.CreateAssignments(c.Request.Context(), iam.CreateTenantRoleAssignmentsInput{TenantID: int64(tenantID), MembershipID: membershipID, RoleIDs: roleIDs, ValidUntil: request.ValidUntil, Reason: request.Reason, ActorPrincipalID: int64(actorID), AssuranceLevel: iam.AssuranceLevel(authContext.Authentication.AssuranceLevel), StepUpExpiresAt: authContext.Authentication.StepUpExpiresAt, Audit: iamAuditMetadataWithStatus(c, http.StatusCreated)})
+	assignments, err := h.service.CreateAssignments(c.Request.Context(), iam.CreateTenantRoleAssignmentsInput{
+		TenantID: int64(tenantID), MembershipID: membershipID, RoleIDs: roleIDs,
+		ValidUntil: request.ValidUntil, Reason: request.Reason, ActorPrincipalID: int64(actorID),
+		AssuranceLevel:  iam.AssuranceLevel(authContext.Authentication.AssuranceLevel),
+		StepUpExpiresAt: authContext.Authentication.StepUpExpiresAt,
+		FirstPartyPassword: authContext.Token.Type == middleware.IAMTokenTypeFirstPartyAccess &&
+			len(authContext.Authentication.Methods) == 1 && authContext.Authentication.Methods[0] == "password",
+		Audit: iamAuditMetadataWithStatus(c, http.StatusCreated),
+	})
 	if err != nil {
 		respondIAMError(c, err)
 		return

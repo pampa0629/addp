@@ -52,72 +52,46 @@ func (r *BoundedRunner) Run(ctx context.Context, canClaim func() bool) {
 		defer workers.Done()
 		r.recoveryLoop(ctx)
 	}()
-	for slot := 1; slot <= r.config.Concurrency; slot++ {
-		workerID := fmt.Sprintf("%s-%d", r.config.WorkerID, slot)
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
-			r.workerLoop(ctx, workerID, canClaim)
-		}()
-	}
+	commonExecution.RunClaimLoop(ctx, r.config.WorkerID, r.config.Concurrency, r.config.ClaimInterval, canClaim, r.claimNext)
 	workers.Wait()
 }
 
-func (r *BoundedRunner) workerLoop(ctx context.Context, workerID string, canClaim func() bool) {
-	ticker := time.NewTicker(r.config.ClaimInterval)
-	defer ticker.Stop()
-	for {
-		worked := false
-		if canClaim != nil && canClaim() {
-			worked = r.processNext(ctx, workerID)
-		}
-		if ctx.Err() != nil {
-			return
-		}
-		if worked {
-			continue
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
-}
-
-func (r *BoundedRunner) processNext(ctx context.Context, workerID string) bool {
+func (r *BoundedRunner) claimNext(ctx context.Context, workerID string) func() {
 	execution, lease, err := r.tasks.ClaimNextBoundedExecution(ctx, workerID, r.config.LeaseDuration)
 	if err != nil {
 		if ctx.Err() == nil {
 			r.logger.Error("claim bounded execution failed", "worker_id", workerID, "error", err)
 		}
-		return false
+		return nil
 	}
 	if execution == nil || lease == nil {
-		return false
+		return nil
 	}
+	return func() {
+		r.executeClaimed(ctx, uint(execution.ID), *lease)
+	}
+}
+
+func (r *BoundedRunner) executeClaimed(ctx context.Context, executionID uint, lease commonExecution.Lease) {
 	r.active.Add(1)
 	defer r.active.Add(-1)
 
-	executionID := uint(execution.ID)
-	execCtx, cancel := context.WithCancel(commonExecution.ContextWithLease(ctx, *lease))
-	r.executions.BindBoundedLease(executionID, *lease)
+	execCtx, cancel := context.WithCancel(commonExecution.ContextWithLease(ctx, lease))
+	r.executions.BindBoundedLease(executionID, lease)
+	defer r.executions.UnbindBoundedLease(executionID)
 	heartbeatDone := make(chan error, 1)
-	go r.heartbeat(execCtx, cancel, *lease, heartbeatDone)
+	go r.heartbeat(execCtx, cancel, lease, heartbeatDone)
 	execErr := r.service.ExecuteExecution(execCtx, executionID)
 	cancel()
 	heartbeatErr := <-heartbeatDone
 	if heartbeatErr != nil {
-		r.logger.Error("bounded execution lease lost", "execution_id", execution.ExecutionID, "error", heartbeatErr)
-		r.executions.UnbindBoundedLease(executionID)
-		return true
+		r.logger.Error("bounded execution lease lost", "execution_id", lease.ExecutionID, "error", heartbeatErr)
+		return
 	}
-	finishCtx := commonExecution.ContextWithLease(ctx, *lease)
+	finishCtx := commonExecution.ContextWithLease(ctx, lease)
 	if err := r.executions.FinishIfRunning(finishCtx, executionID, execErr); err != nil {
-		r.logger.Error("bounded execution finalization failed", "execution_id", execution.ExecutionID, "error", err)
+		r.logger.Error("bounded execution finalization failed", "execution_id", lease.ExecutionID, "error", err)
 	}
-	r.executions.UnbindBoundedLease(executionID)
-	return true
 }
 
 func (r *BoundedRunner) heartbeat(ctx context.Context, cancel context.CancelFunc, lease commonExecution.Lease, done chan<- error) {
