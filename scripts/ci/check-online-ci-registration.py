@@ -141,6 +141,9 @@ def select_execution_runner(repository: Path, environment: dict[str, str]) -> No
         files.remove(platform)
     focused_ci = registration["frontend_and_evidence_paths"](repository, base, head, files)
     focused_ci.update(registration["ENGINE_APPROVAL_PATHS"])
+    focused_ci.update(registration["CSV_PLUGIN_FILES"])
+    focused_ci.update(registration["RELEASE_REGISTRATION"])
+    focused_ci.add(registration["MODULE_SELECTOR"])
     # Go package dependencies and dynamically provisioned services stay covered at their owners.
     shared = (
         ".github/", "scripts/", "business/", "console/", "engines/", "graph/",

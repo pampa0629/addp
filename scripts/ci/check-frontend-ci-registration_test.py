@@ -291,6 +291,16 @@ class FrontendCIRegistrationTest(unittest.TestCase):
         self.workflow.write_text(self.workflow.read_text().replace("if: matrix.playwright == true", "if: false"))
         self.assertIn("sample: frontend CI matrix must enable Playwright installation", MODULE.validate_registration(self.repository))
 
+    def test_schedule_requires_push_browser_evidence_and_baseline(self):
+        selected = [{"module": "manager", "playwright": True}, {"module": "graph"}]
+        env = {"ADDP_CI_EVENT": "schedule", "ADDP_CI_PUSH_graph": "graph-link", "ADDP_CI_PUSH_manager": "manager-link"}
+        self.assertEqual(MODULE.reused_frontends(self.repository, env, selected, {}), {})
+        env["ADDP_CI_SCHEDULE_BASE"] = "base"
+        self.assertEqual(MODULE.reused_frontends(self.repository, env, selected, {}), {"graph": "graph-link"})
+        env["ADDP_CI_PUSH_manager_browser"] = "manager-link"
+        self.assertEqual(MODULE.reused_frontends(self.repository, env, selected, {}),
+                         {"graph": "graph-link", "manager": "manager-link"})
+
     def test_main_matrix_reuses_only_proven_deterministic_frontends(self) -> None:
         def git(*args):
             return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",

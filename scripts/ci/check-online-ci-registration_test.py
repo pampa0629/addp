@@ -4928,6 +4928,9 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
                          "manager/frontend/src/components/explorer/NetCDFGlobePreview.vue",
                          "manager/docs/数据预览与资源树实现规范.md",
                          "console/frontend/e2e/online/compose-public-origin.spec.js",
+                         "common/format/plugins/csv/plugin.go", "common/format/plugins/csv/plugin_test.go",
+                         ".github/workflows/release-and-t2-gates.yml", "scripts/ci/check-t2-ci-registration_test.py",
+                         "scripts/ci/select-module-gate.py",
                          "scripts/test/iceberg-table-read-online.py", "business/trino/config.py"):
             before = git("rev-parse", "HEAD")
             doc = self.repository / relative

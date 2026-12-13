@@ -21,6 +21,10 @@ class SelectionError(RuntimeError):
     pass
 
 
+CSV_PLUGIN_FILES = {"common/format/plugins/csv/plugin.go", "common/format/plugins/csv/plugin_test.go"}
+RELEASE_REGISTRATION = {".github/workflows/release-and-t2-gates.yml", "scripts/ci/check-t2-ci-registration_test.py"}
+
+
 SPARK_PR_STEPS = {
     "common-spark-table": ("Spark staged publication (MySQL and Doris)", "Run Spark table publication gate"),
     "common-spark-federation": ("Spark native federation admission", "Run Spark federation native admission"),
@@ -202,6 +206,85 @@ def push_or_parent_base(
         text=True,
     )
     return f"{head}^" if parent.returncode == 0 else None
+
+
+def schedule_push_coverage(repository: Path, environment: dict[str, str], workflow: str) -> dict[str, str]:
+    """One lookup per schedule selector. Never infer a test from overall run success."""
+    head = environment["ADDP_CI_HEAD"]
+    repo = environment["GITHUB_REPOSITORY"]
+    root = f"repos/{repo}/actions"
+    role = environment.get("GITHUB_JOB")
+    if (environment.get("GITHUB_EVENT_NAME") != "schedule" or environment.get("GITHUB_REF") != "refs/heads/main"
+            or not re.fullmatch("[0-9a-f]{40}", head)):
+        return {}
+    endpoint = f"{root}/workflows/{workflow}/runs?branch=main&event=push&head_sha={head}&per_page=1"
+    runs = json.loads(actions_api(endpoint, environment))["workflow_runs"]
+    if len(runs) != 1:
+        return {}
+    run = runs[0]
+    if (run["head_sha"] != head or run["event"] != "push" or run["head_branch"] != "main"
+            or run["head_repository"]["full_name"] != repo or run["path"] != f".github/workflows/{workflow}"):
+        return {}
+    run_id, attempt = int(run["id"]), int(run["run_attempt"])
+    response = json.loads(actions_api(f"{root}/runs/{run_id}/attempts/{attempt}/jobs?per_page=100", environment))
+    jobs = response["jobs"]
+    if response["total_count"] != len(jobs) or len({j["name"] for j in jobs}) != len(jobs):
+        return {}
+    successes = {}
+    for job in jobs:
+        if (job["status"] != "completed" or job["conclusion"] != "success" or (job.get("runner_id") or 0) <= 0
+                or job["head_sha"] != head or job["run_attempt"] != attempt or job["run_id"] != run_id
+                or job["labels"] != ["ubuntu-24.04"]):
+            continue
+        steps = {s["name"] for s in job["steps"] if s["conclusion"] == "success"}
+        if "Check out repository" in steps or any(step.startswith("Run actions/checkout@") for step in steps):
+            successes[job["name"]] = (steps, f"https://github.com/{repo}/actions/runs/{run_id}/job/{int(job['id'])}")
+    coverage = {}
+    if workflow == "platform-ci.yml" and role == "platform-build-scope":
+        steps, url = successes.get("Go workspace tests", (set(), ""))
+        for key, step in (("go", "Run all tracked Go module tests"),
+                          ("cdc", "Verify the CDC source lease with the JVM receiver")):
+            if {"Set up Go", step, "Summarize Go workspace gate"} <= steps:
+                coverage[key] = url
+    elif workflow == "platform-ci.yml" and role == "frontend-ci-registration":
+        for title, (steps, url) in successes.items():
+            match = re.fullmatch(r"([A-Z][a-z0-9-]*) frontend \(test, build\)", title)
+            if not match:
+                continue
+            name = match[1]
+            if {f"Prepare {name} frontend environment", f"Run {name} frontend gate",
+                    f"Summarize {name} frontend gate"} <= steps:
+                coverage[name.lower()] = url
+                if f"Install Chromium for {name} Playwright tests" in steps:
+                    coverage[name.lower() + "_browser"] = url
+    elif workflow == "release-and-t2-gates.yml" and role == "selection":
+        current = workflow_snapshots(repository, head, head, RELEASE_WORKFLOW)[0]
+        if not current:
+            return {}
+        for gate in ("common-hdfs", "common-redis", "common-redis-core", "common-tidb", "common-neo4j",
+                     "common-falkordb", "manager-mongodb-security", "common-rustfs", "monitor-traces"):
+            job = current["jobs"].get(gate, {})
+            if (not independent_job_inputs(current, gate) or "strategy" in job
+                    or job.get("runs-on") != "ubuntu-24.04" or "github.event" in json.dumps(job)):
+                continue
+            steps, url = successes.get(job["name"], (set(), ""))
+            commands = [step for step in job["steps"] if "run" in step]
+            if (any(step["run"] == f"make test-{gate}" for step in commands)
+                    and all(step.get("name") in steps for step in commands)):
+                coverage[gate] = url
+    return coverage
+
+
+def record_push_coverage(repository: Path, environment: dict[str, str], workflow: str) -> None:
+    try:
+        coverage = schedule_push_coverage(repository, environment, workflow)
+    except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as error:
+        print(f"Push evidence unavailable ({type(error).__name__}), running selected gates.", file=sys.stderr)
+        return
+    if coverage:
+        with Path(environment["GITHUB_ENV"]).open("a") as output:
+            for key, url in coverage.items():
+                print(f"ADDP_CI_PUSH_{key.replace('-', '_')}={url}", file=output)
 
 
 def release_schedule_base(
@@ -651,7 +734,11 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
     if consumer == "without-pr-evidence":
         # Owner Go and Execution online do not call the PR evidence lookup.
         # Keep dispatch, shared helpers and any new references in the comparison.
-        evidence = {"spark_pr_job", "same_tree_pr_jobs", "actions_api", "release_api"}
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef) and node.name in {"private_backend_go", "scoped_selector_tree"}:
+                node.body = [ast.Pass()]
+        evidence = {"spark_pr_job", "same_tree_pr_jobs", "actions_api", "release_api",
+                    "schedule_push_coverage", "record_push_coverage"}
         tree.body = [node for node in tree.body
                      if not (isinstance(node, ast.FunctionDef) and node.name in evidence)
                      and not (isinstance(node, ast.ImportFrom) and node.module == "concurrent.futures"
@@ -665,7 +752,7 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
         return tree
     if consumer == "module":
         # Plain module selection runs neither the Go owner command nor a Release job comparator.
-        releases = {"independent_job_inputs", "release_job_unchanged"}
+        releases = {"independent_job_inputs", "release_job_unchanged", "schedule_push_coverage"}
         other_nodes = [node for node in tree.body
                        if not isinstance(node, ast.FunctionDef) or node.name not in releases]
         if any(isinstance(node, ast.Name) and node.id == "independent_job_inputs"
@@ -928,6 +1015,7 @@ def select_owner_go_runners(repository: Path, environment: dict[str, str]) -> No
               or path.startswith((".github/", "scripts/ci/", "scripts/test/module-gate",
                                   "scripts/test/changed-gate.py"))}
     shared.difference_update(changed_gate.COMMON_GUIDES)
+    shared.difference_update(RELEASE_REGISTRATION)
     shared.difference_update(frontend_and_evidence_paths(repository, base, head, files))
     unchanged = unchanged_platform_jobs(repository, base, head) if PLATFORM_WORKFLOW in shared else set()
     iam_inputs = {path for path in SYSTEM_IAM_CATALOGS.intersection(files)
@@ -1355,6 +1443,10 @@ def select_module(
     if (t2_gate or backend_selection) and not frontend:
         frontends = ("common-frontend/", *(f"{owner}/frontend/" for owner in registered))
         files = [path for path in files if not path.startswith(frontends)]
+    if t2_gate in {"monitor-traces", "monitor-minio-observation", "monitor-postgres"}:
+        # These probes use Monitor packages without the CSV registry. Explicit
+        # declarations above take precedence over the shared module fallback.
+        files = [path for path in files if path not in CSV_PLUGIN_FILES]
     if isolated_plugin_inputs:
         # Directly declared inputs already matched above. Monitor's metrics
         # probes compile neither the engine nor the format plugin registry.
@@ -1415,7 +1507,10 @@ def main() -> int:
             return 0
         if args.release_schedule_base or args.platform_schedule_base:
             workflow = "platform-ci.yml" if args.platform_schedule_base else "release-and-t2-gates.yml"
-            print(release_schedule_base(repository, dict(os.environ), workflow))
+            base = release_schedule_base(repository, dict(os.environ), workflow)
+            if base and os.environ.get("GITHUB_ENV"):
+                record_push_coverage(repository, dict(os.environ), workflow)
+            print(base)
             return 0
         if args.release_workflow_job:
             job, base, head = args.release_workflow_job
@@ -1436,6 +1531,13 @@ def main() -> int:
                                          t2_case=args.t2_case,
                                          runtime_engine_messages=None if args.runtime_engine_messages is None else
                                          tuple(args.runtime_engine_messages))
+        if (selected and args.t2_gate and not args.t2_case and environment.get("ADDP_CI_EVENT") == "schedule"
+                and environment.get("ADDP_CI_SCHEDULE_BASE")
+                and (url := environment.get("ADDP_CI_PUSH_" + args.t2_gate.replace("-", "_")))):
+            selected, reason = False, f"reused successful main push {url}"
+            if summary := environment.get("GITHUB_STEP_SUMMARY"):
+                with Path(summary).open("a") as stream:
+                    print(f"- {args.t2_gate}: {reason}", file=stream)
         if selected and args.reuse_spark_pr and (source := spark_pr_job(repository, environment, args.t2_gate)):
             selected, reason = False, f"reused successful same-tree PR job {source}"
         output = required_environment(environment, "GITHUB_OUTPUT")

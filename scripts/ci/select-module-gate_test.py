@@ -284,6 +284,8 @@ class SelectModuleGateTest(unittest.TestCase):
             ("system/CLAUDE.md", "updated owner notes\n", set()),
             ("common/CLAUDE.md", "shared notes\n", set()),
             ("common/format/README.md", "format contract\n", set(owners)),
+            (MODULE.RELEASE_WORKFLOW, "jobs: {}\n", set()),
+            ("scripts/ci/check-t2-ci-registration_test.py", "# fixture\n", set()),
             ("develop/frontend/e2e/query-workbench.spec.mjs", "frontend only\n", set()),
             ("system/frontend/src/components/engines/EngineFilterBar.vue", "<template/>\n", set()),
             (locale, json.dumps(messages | {"engineFilter": "Filter by name"}), set()),
@@ -335,6 +337,50 @@ class SelectModuleGateTest(unittest.TestCase):
             self.assertEqual(covered, MODULE.release_schedule_base(self.repository, environment))
             runs.clear()
             self.assertEqual("", MODULE.release_schedule_base(self.repository, environment))
+
+    def test_schedule_reuses_only_the_exact_main_push_steps(self):
+        head = self.base
+        env = {"GITHUB_JOB": "platform-build-scope", "GITHUB_REF": "refs/heads/main",
+               "GITHUB_EVENT_NAME": "schedule", "GITHUB_REPOSITORY": "org/repo", "ADDP_CI_HEAD": head}
+        run = {"id": 52, "run_attempt": 2, "head_branch": "main", "head_sha": head, "event": "push",
+               "path": ".github/workflows/platform-ci.yml", "head_repository": {"full_name": "org/repo"}}
+        job = {"id": 53, "run_id": 52, "run_attempt": 2, "head_sha": head, "runner_id": 3,
+               "name": "Go workspace tests", "labels": ["ubuntu-24.04"], "status": "completed",
+               "conclusion": "success", "steps": [{"name": name, "conclusion": "success"} for name in (
+                   "Check out repository", "Set up Go", "Summarize Go workspace gate", "Run all tracked Go module tests")]}
+        job["steps"].append({"name": "Verify the CDC source lease with the JVM receiver", "conclusion": "skipped"})
+
+        def covered(push=run, candidate=job, role="platform-build-scope", workflow="platform-ci.yml"):
+            replies = [json.dumps({"workflow_runs": [push]}), json.dumps({"total_count": 1, "jobs": [candidate]})]
+            with patch.object(MODULE, "actions_api", side_effect=replies):
+                return MODULE.schedule_push_coverage(self.repository, env | {"GITHUB_JOB": role}, workflow)
+
+        self.assertEqual(covered(), {"go": "https://github.com/org/repo/actions/runs/52/job/53"})
+        for change in ({"head_sha": "f"*40}, {"event": "pull_request"}, {"head_branch": "preview"},
+                       {"head_repository": {"full_name": "fork/repo"}}, {"path": ".github/workflows/other.yml"}):
+            self.assertFalse(covered(push=run | change))
+        for change in ({"run_attempt": 1}, {"run_id": 42}, {"runner_id": 0}, {"labels": ["macos-15"]},
+                       {"steps": job["steps"][:3]}, {"head_sha": "a"*40}, {"status": "in_progress"},
+                       {"conclusion": "failure"}, {"conclusion": "cancelled"}):
+            self.assertFalse(covered(candidate=job | change))
+        frontend = job | {"name": "Manager frontend (test, build)", "steps": [
+            {"name": name, "conclusion": "success"} for name in ("Check out repository",
+                "Prepare Manager frontend environment", "Run Manager frontend gate", "Summarize Manager frontend gate")]}
+        self.assertEqual(set(covered(candidate=frontend, role="frontend-ci-registration")), {"manager"})
+        frontend["steps"].append({"name": "Install Chromium for Manager Playwright tests", "conclusion": "success"})
+        self.assertIn("manager_browser", covered(candidate=frontend, role="frontend-ci-registration"))
+        release = "release-and-t2-gates.yml"
+        inputs = self.commit(MODULE.RELEASE_WORKFLOW, (SCRIPT.parents[2] / MODULE.RELEASE_WORKFLOW).read_text())
+        env["ADDP_CI_HEAD"] = inputs["ADDP_CI_HEAD"]
+        push = run | {"path": MODULE.RELEASE_WORKFLOW, "head_sha": env["ADDP_CI_HEAD"]}
+        rust = MODULE.workflow_snapshots(self.repository, "HEAD", "HEAD", MODULE.RELEASE_WORKFLOW)[0]["jobs"]["common-rustfs"]
+        steps = [{"name": s["name"], "conclusion": "success"} for s in rust["steps"] if "run" in s]
+        gate = job | {"name": rust["name"], "head_sha": env["ADDP_CI_HEAD"], "steps": job["steps"][:1] + steps}
+        self.assertEqual(set(covered(push, gate, "selection", release)), {"common-rustfs"})
+        steps[-1]["conclusion"] = "skipped"
+        self.assertFalse(covered(push, gate, "selection", release))
+        with patch.object(MODULE, "actions_api", side_effect=OSError()):
+            MODULE.record_push_coverage(self.repository, env, "platform-ci.yml")
 
     def test_pr_log_download_keeps_credentials_and_redirects_private(self) -> None:
         endpoint = "repos/addp/test/actions/jobs/900/logs"
@@ -523,6 +569,11 @@ class SelectModuleGateTest(unittest.TestCase):
                 event = self.commit(path, content)
                 self.assertEqual(selected(event), expected)
                 self.base = event["ADDP_CI_HEAD"]
+        self.commit("common/format/plugins/csv/plugin.go")
+        event = self.commit("common/format/plugins/csv/plugin_test.go")
+        self.assertFalse(selected(event))
+        self.assertFalse(selected(event | {"ADDP_CI_EVENT": "schedule", "ADDP_CI_SCHEDULE_BASE": self.base}))
+        self.assertEqual(selected(self.commit("scripts/infra/trace-query.conf", "# mixed")), {"monitor-traces"})
         self.assertEqual(selected({"ADDP_CI_EVENT": "workflow_dispatch", "ADDP_CI_HEAD": self.base}), set(gates))
         self.assertEqual(selected({"ADDP_CI_EVENT": "schedule", "ADDP_CI_HEAD": self.base}), set(gates))
 
