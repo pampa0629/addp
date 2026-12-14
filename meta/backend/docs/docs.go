@@ -1919,6 +1919,13 @@ const docTemplatemeta = `{
                         "name": "locator",
                         "in": "query",
                         "required": true
+                    },
+                    {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "普通用户可同时获取沿途各级的可见直接子项，不含目标自身的子项 | Include visible direct children of each ancestor except the target for non-delegated users",
+                        "name": "include_children",
+                        "in": "query"
                     }
                 ],
                 "responses": {
