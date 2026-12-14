@@ -492,6 +492,47 @@ class ChangedGateTest(unittest.TestCase):
         MODULE.select_platform_scope(self.repository, env | {"ADDP_CI_EVENT": "workflow_dispatch"})
         self.assertIn("platform_checks=full", output.read_text())
 
+    def test_backend_platform_checks_require_one_area_and_valid_documentation(self):
+        def git(*args):
+            return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                                            *args], cwd=self.repository, text=True).strip()
+
+        output = self.repository / ".git" / "selection"
+        registry = "system/backend/internal/service/module_registry_service.go"
+        doc = "docs/spec/addp模块服务运行日志规范.md"
+        queue = "orchestrator/backend/internal/service/execution_advance.go"
+        for files, expected in (
+            ((registry, doc, "system/backend/internal/middleware/logger_test.go"), "system"),
+            ((queue, "orchestrator/backend/internal/service/execution_ownership.go"), "orchestrator"),
+            ((registry, queue), "full"),
+            ((registry, "system/backend/internal/api/router.go"), "full"),
+            ((queue, "orchestrator/backend/internal/service/execution_migration.go"), "full"),
+            ((registry, ".github/workflows/platform-ci.yml"), "full"),
+            ((doc,), "full"),
+        ):
+            base = git("rev-parse", "HEAD")
+            for name in files:
+                path = self.repository / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(base + "\n")
+                git("add", name)
+            git("commit", "-qm", expected)
+            env = {"ADDP_CI_PR_BASE": base, "ADDP_CI_BEFORE": base, "ADDP_CI_HEAD": "HEAD",
+                   "GITHUB_OUTPUT": str(output)}
+            for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
+                with self.subTest(files=files, event=event):
+                    output.write_text("")
+                    MODULE.select_platform_scope(self.repository, env | {"ADDP_CI_EVENT": event})
+                    checks = expected if event in ("pull_request", "push") else "full"
+                    self.assertIn("scope=full", output.read_text().splitlines())
+                    self.assertIn("platform_checks=" + checks, output.read_text().splitlines())
+
+        (self.repository / doc).write_text("[broken](missing.md)\n")
+        (self.repository / registry).write_text("package service\n")
+        git("commit", "-qam", "broken link")
+        with self.assertRaisesRegex(MODULE.MODULE_GATE.ModuleGateError, "missing repository link"):
+            MODULE.select_platform_scope(self.repository, env | {"ADDP_CI_EVENT": "push"})
+
     def test_frontend_platform_checks_preserve_direct_gates_and_label_consumers(self):
         def git(*args):
             return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",

@@ -679,7 +679,36 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
             platform_checks = "book"
         else:
             subprocess.run(["git", "diff", "--check", f"{base}...{head}"], cwd=repository, check=True)
-            if environment["ADDP_CI_EVENT"] == "pull_request" and external_table_format_only(files):
+            # These Go implementations have independent workspace, owner and integration gates.
+            # Match a single reviewed area including both sides of renames.
+            registry = {
+                "system/backend/internal/api/module_registry_handler.go",
+                "system/backend/internal/api/module_registry_handler_test.go",
+                "system/backend/internal/middleware/logger.go",
+                "system/backend/internal/middleware/logger_test.go",
+                "system/backend/internal/repository/module_registry_repository.go",
+                "system/backend/internal/service/module_registry_service.go",
+                "system/backend/internal/service/module_registry_observation_test.go",
+            }
+            registry_docs = {
+                "docs/concepts/modules/Gateway注册与路由.md",
+                "docs/spec/addp模块服务运行日志规范.md",
+                "system/CLAUDE.md",
+            }
+            queue = {
+                "orchestrator/backend/internal/service/execution_advance.go",
+                "orchestrator/backend/internal/service/execution_ownership.go",
+                "orchestrator/backend/internal/service/execution_supervisor.go",
+                "orchestrator/backend/internal/service/execution_reliability_test.go",
+            }
+            changed = set(files)
+            if changed & registry and changed <= registry | registry_docs:
+                if changed & registry_docs:
+                    validate_documentation(repository, base, sorted(changed & registry_docs))
+                platform_checks = "system"
+            elif changed and changed <= queue:
+                platform_checks = "orchestrator"
+            elif environment["ADDP_CI_EVENT"] == "pull_request" and external_table_format_only(files):
                 platform_checks = "external-format"
             elif files and all(
                 path.endswith("_test.go") and path.rpartition("/")[0] in {
