@@ -20,6 +20,9 @@ func (e *Executor) Advance(ctx context.Context, lease execution.Lease) error {
 	if err != nil {
 		return err
 	}
+	// Bound the advance by the same live lease used to load its snapshot.
+	ctx, cancel := context.WithDeadline(ctx, *item.LeaseExpiresAt)
+	defer cancel()
 	plan, err := readExecutionPlan(item.ExecutionConfig)
 	if err != nil {
 		return e.executionService.FinishExecution(ctx, lease, "failed", "orchestrator.execution.plan_invalid")
