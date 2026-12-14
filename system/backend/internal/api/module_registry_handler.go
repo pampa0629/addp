@@ -228,13 +228,17 @@ func (h *ModuleRegistryHandler) HeartbeatService(c *gin.Context) {
 		respondModuleRegistryIAMError(c, err)
 		return
 	}
-	if err := h.service.SendHeartbeat(req.ModuleName, req.InstanceID); err != nil {
+	result, err := h.service.SendHeartbeatWithResult(req.ModuleName, req.InstanceID)
+	if err != nil {
 		if errors.Is(err, commonapi.ErrNotFound) {
 			respondModuleRegistryError(c, http.StatusNotFound, commoni18n.T(c, sysi18n.MsgModuleRuntimeInstanceMissing), moduleRuntimeInstanceMissingErrorCode)
 			return
 		}
 		respondModuleRegistryError(c, http.StatusInternalServerError, commoni18n.T(c, sysi18n.MsgInternalError), moduleHeartbeatFailedErrorCode)
 		return
+	}
+	if !result.Recovered {
+		middleware.SuppressRoutineHeartbeatAudit(c)
 	}
 	c.JSON(http.StatusOK, gin.H{"message": commoni18n.T(c, sysi18n.MsgModuleHeartbeat), "module": req.ModuleName})
 }
