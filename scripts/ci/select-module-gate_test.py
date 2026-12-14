@@ -607,6 +607,67 @@ class SelectModuleGateTest(unittest.TestCase):
                 event = self.commit(server, main.replace("stop()", code))
                 self.assertFalse(MODULE.private_backend_go(self.repository, self.base, event["ADDP_CI_HEAD"], server))
 
+    def test_queue_worker_changes_skip_frontend_without_hiding_contracts(self):
+        advance = "orchestrator/backend/internal/service/execution_advance.go"
+        ownership = "orchestrator/backend/internal/service/execution_ownership.go"
+        executor = ("package service\nfunc (e *Executor) Advance(ctx context.Context, lease execution.Lease) error {\n"
+                    "\titem := load()\n\treturn run(ctx, item)\n}\n")
+        owner = 'package service\nimport (\n\t"context"\n)\n\n'
+        claim = "func (s *ExecutionService) ClaimNext() {\n\tclaim()\n}\n"
+        helper = ("// Check before claiming.\n"
+                  "func (s *ExecutionService) queueActivity(ctx context.Context) (pending, running bool, err error) {\n"
+                  "\treturn read(ctx)\n}\n\n")
+        self.commit(advance, executor)
+        self.base = self.commit(ownership, owner + claim)["ADDP_CI_HEAD"]
+        bounded = executor.replace("\treturn run", "\tctx, cancel := context.WithDeadline(ctx, *item.LeaseExpiresAt)\n"
+                                   "\tdefer cancel()\n\treturn run")
+        self.commit(advance, bounded)
+        event = self.commit(ownership, owner + helper + claim)
+        output = self.repository / ".git" / "owner-outputs"
+
+        def scope(env):
+            output.write_text("")
+            MODULE.select_owner_go_runners(self.repository, env | {"GITHUB_OUTPUT": str(output)})
+            return dict(line.split("=", 1) for line in output.read_text().splitlines())["frontend_scope"]
+
+        for kind in ("pull_request", "push", "schedule"):
+            env = event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base}
+            self.assertEqual(scope(env), "backend-only")
+        for path, contents in (
+            (advance, bounded.replace("Advance(", "Dispatch(")),
+            (advance, bounded.replace("run(ctx, item)", "CheckPermission(ctx)")),
+            (ownership, owner + helper.replace("queueActivity", "QueueActivity") + claim),
+            (ownership, owner + helper + claim.replace("claim()", "dispatch()")),
+            (ownership, owner + helper + claim + 'type Result struct { ID int `json:"id"` }\n'),
+            ("other/frontend/src/queue.js", "export const active = true\n"),
+        ):
+            with self.subTest(path=path, contents=contents):
+                mixed = self.commit(path, contents)
+                self.assertEqual(scope(mixed), "standard")
+                if path in (advance, ownership):
+                    self.commit(path, bounded if path == advance else owner + helper + claim)
+
+    def test_manager_claim_loop_keeps_public_worker_and_access_changes_visible(self):
+        path = "manager/backend/internal/worker/bounded_execution_supervisor.go"
+        worker = ("package worker\nfunc (s *BoundedExecutionSupervisor) Run() {\n\ts.claimAvailable()\n}\n"
+                  "func (s *BoundedExecutionSupervisor) claimAvailable() {\n\tclaim()\n}\n")
+        self.base = self.commit(path, worker)["ADDP_CI_HEAD"]
+        self.commit(path.replace(".go", "_test.go"))
+        updated = worker.replace("s.claimAvailable()", "s.claimAvailable(true)").replace(
+            "claimAvailable() {", "claimAvailable(ready bool) {")
+        for code, scope in (
+            (updated, "backend-only"),
+            (updated.replace("Run()", "Run(ctx context.Context)"), "standard"),
+            (updated.replace("claim()", "checkAccess()"), "standard"),
+            (updated + "type Result struct {}\n", "standard"),
+        ):
+            with self.subTest(code=code):
+                env = self.commit(path, code)
+                output = self.repository / ".git" / "owner-outputs"
+                output.write_text("")
+                MODULE.select_owner_go_runners(self.repository, env | {"GITHUB_OUTPUT": str(output)})
+                self.assertIn("frontend_scope=" + scope, output.read_text().splitlines())
+
     def test_monitor_database_and_minio_do_not_inherit_sibling_inputs(self):
         self.commit("monitor/backend/go.mod", "module example.com/monitor\n")
         gates = ("monitor-postgres", "monitor-minio-observation", "monitor-traces", "monitor-metrics")
