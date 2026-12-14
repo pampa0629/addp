@@ -968,7 +968,7 @@ def scoped_selector_unchanged(repository: Path, base: str, head: str, path: str,
 
 def release_changed_paths(changed_gate, repository: Path, base: str, head: str,
                           declared_inputs: tuple[str, ...] = (), *, consumer: str = "release") -> list[str]:
-    files = changed_gate.changed_files_between(repository, base, head)
+    files = changed_gate.module_paths_between(repository, base, head, declared_inputs)
     ignored = set(RELEASE_OTHER_CI_FILES)
     for path in (CHANGE_SELECTOR, MODULE_SELECTOR):
         if path in files and scoped_selector_unchanged(repository, base, head, path, consumer=consumer):
@@ -1137,7 +1137,7 @@ def select_owner_go_runners(repository: Path, environment: dict[str, str]) -> No
     head = required_environment(environment, "ADDP_CI_HEAD")
     base = (environment.get("ADDP_CI_SCHEDULE_BASE") if event == "schedule"
             else changed_gate.ci_change_base(repository, environment))
-    files = changed_gate.changed_files_between(repository, base, head) if base else []
+    files = changed_gate.module_paths_between(repository, base, head) if base else []
     go_roots = set()
     if files:
         base = subprocess.check_output(["git", "merge-base", base, head], cwd=repository, text=True).strip()
@@ -1162,7 +1162,7 @@ def select_owner_go_runners(repository: Path, environment: dict[str, str]) -> No
         inputs = [path for path in files if not (path.startswith("docs/") and path.endswith(".md"))]
         internal = bool(inputs) and all(
             path in changed_gate.COMMON_GUIDES or path in changed_gate.BUILD_REGISTRATION_TESTS
-            or path in {"monolith/Dockerfile.prebuilt", "monolith/deployment.py"}
+            or path in {"monolith/Dockerfile.prebuilt", "monolith/deployment.py", "monolith/addp"}
             or (path.endswith(".go") and path.startswith(changed_gate.FRONTEND_PRIVATE_STORAGE_INPUTS))
             or private_backend_go(repository, base, head, path)
             for path in inputs
@@ -1491,7 +1491,7 @@ def select_module(
     consumer = ("isolated_plugin_inputs" if isolated_plugin_inputs else
                 "t2_execution_inputs" if t2_execution_inputs else "release")
     files = (release_changed_paths(changed_gate, repository, base, head, inputs, consumer=consumer) if release_selection
-             else changed_gate.changed_files_between(repository, base, head))
+             else changed_gate.module_paths_between(repository, base, head, inputs))
     if backend_selection and not release_selection:
         excluded = changed_gate.backend_gate_exclusions(inputs)
         files = [path for path in files if path not in excluded]

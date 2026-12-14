@@ -83,6 +83,56 @@ class SelectModuleGateTest(unittest.TestCase):
             "GITHUB_REF": "refs/pull/1/head",
         }
 
+    def test_standalone_package_retains_build_checks_without_module_fanout(self):
+        before = (self.repository / "Makefile").read_text() + (
+            "package-monolith-site: package-monolith\n\t@python3 monolith/deployment.py package\n\n"
+            ".PHONY: package-monolith\npackage-monolith:\n\t@true\n"
+        )
+        self.commit("monolith/go.mod", "module example.com/monolith\n")
+        self.base = self.commit("Makefile", before)["ADDP_CI_HEAD"]
+        after = before.replace(".PHONY: package-monolith\n", (
+            ".PHONY: package-monolith-release\npackage-monolith-release: package-monolith-site ## 发行包\n"
+            "\t@python3 monolith/deployment.py release\n\n.PHONY: package-monolith\n"
+        ))
+        changed = MODULE.load_changed_gate(self.repository)
+        output = self.repository / ".git" / "selection"
+        for path in ("monolith/deployment.py", "monolith/addp", changed.DEPLOYMENT_GUIDE,
+                     "scripts/ci/check-build-registration.py", "scripts/ci/check-build-registration_test.py"):
+            self.commit(path)
+        event = self.commit("Makefile", after)
+        for kind in ("pull_request", "push", "schedule"):
+            output.write_text("")
+            env = event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base,
+                           "ADDP_CI_SCHEDULE_BASE": self.base, "GITHUB_OUTPUT": str(output)}
+            changed.select_platform_scope(self.repository, env)
+            changed.select_go_workspace(self.repository, env)
+            changed.select_runtime_jobs(self.repository, env)
+            MODULE.select_owner_go_runners(self.repository, env)
+            lines = output.read_text().splitlines()
+            self.assertIn("platform_checks=" + ("full" if kind == "schedule" else "build-registration"), lines)
+            self.assertIn("frontend_scope=backend-only", lines)
+            self.assertFalse([line for line in lines if line.endswith("=true")])
+            self.assertFalse(MODULE.select_module(self.repository, "other", env, frontend=True)[0])
+            self.assertFalse(MODULE.select_module(self.repository, "sample",
+                                                  env | {"ADDP_CI_RELEASE_SELECTION": "true"})[0])
+        head = event["ADDP_CI_HEAD"]
+        self.assertNotIn("Makefile", changed.runtime_paths_between(self.repository, self.base, head))
+        self.assertIn("Makefile", MODULE.release_changed_paths(changed, self.repository, self.base, head, ("Makefile",)))
+        command = [sys.executable, str(SCRIPT.parents[1] / "test/changed-gate.py"), "--repository",
+                   str(self.repository), "--base-ref", self.base, "--dry-run"]
+        plan = subprocess.check_output(command, text=True)
+        self.assertIn("make test-build-registration", plan)
+        self.assertIn("make test-dev-environment", plan)
+        self.assertNotIn("make test-platform", plan)
+        (self.repository / "Makefile").write_text(after + "SHELL := /bin/bash\n")
+        self.assertIn("make test-platform", subprocess.check_output(command, text=True))
+        mixed = self.commit("Makefile", after + "test-other-frontend: package-monolith-release\n")
+        self.assertTrue(MODULE.select_module(self.repository, "other", mixed, frontend=True)[0])
+        self.commit("Makefile", after)
+        mixed = self.commit("sample/backend/handler.go")
+        self.assertIn("Makefile", changed.runtime_paths_between(self.repository, self.base, mixed["ADDP_CI_HEAD"]))
+        self.assertTrue(MODULE.select_module(self.repository, "sample", mixed | {"ADDP_CI_RELEASE_SELECTION": "true"})[0])
+
     def test_common_guides_do_not_expand_mixed_frontend_or_release_inputs(self):
         self.commit("common/CLAUDE.md")
         guides = self.commit("common/README.md")
