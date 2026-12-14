@@ -32,7 +32,8 @@ type keywordIndex interface {
 var candidateIdentityFields = []string{"id", "document_id", "locator", "engine_type", "tenant_id", "engine_id", "after_delete_operation_id"}
 
 type meiliKeywordIndex struct {
-	index meilisearch.IndexManager
+	client meilisearch.ServiceManager
+	index  string
 }
 
 func (m meiliKeywordIndex) lookup(ctx context.Context, tenant, engine uint, ids []string) ([]candidateIdentityRow, error) {
@@ -42,7 +43,7 @@ func (m meiliKeywordIndex) lookup(ctx context.Context, tenant, engine uint, ids 
 	}
 	filter := buildSearchFilter(&tenant, &engine) + " AND document_id IN [" + strings.Join(quoted, ",") + "]"
 	var page meilisearch.DocumentsResult
-	err := m.index.GetDocumentsWithContext(ctx, &meilisearch.DocumentsQuery{
+	err := m.client.Index(m.index).GetDocumentsWithContext(ctx, &meilisearch.DocumentsQuery{
 		Filter: filter, Limit: int64(len(ids)), Fields: candidateIdentityFields,
 	}, &page)
 	if err != nil {
