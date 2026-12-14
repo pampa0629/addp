@@ -13,6 +13,7 @@ import signal
 import time
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import textwrap
 import unittest
@@ -38,6 +39,62 @@ class MonolithSiteTest(unittest.TestCase):
         for name in self.site.INPUTS:
             self.assertTrue((SCRIPT.parents[2] / name).is_file(), name)
             self.assertFalse(set(Path(name).parts) & {".env", ".dev-state", "state"})
+
+    def test_release_contains_the_unified_management_entrypoint(self):
+        root = SCRIPT.parents[2]
+        wrapper = root / "monolith/addp"
+        self.assertTrue(wrapper.stat().st_mode & 0o111)
+        text = wrapper.read_text()
+        self.assertIn('"$ROOT_DIR/monolith/deployment.py"', text)
+        self.assertIn('command=monolith', text)
+        self.assertIn("extension|iam-prepare|iam-apply", text)
+        self.assertIn("monolith/addp", self.site.INPUTS)
+
+    def test_release_assembles_manifest_checksums_and_extensions(self):
+        root = SCRIPT.parents[2]
+        site = self.site
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            (work / "dist").mkdir()
+            (work / "monolith").mkdir()
+            shutil.copyfile(root / "monolith/addp", work / "monolith/addp")
+            archive = work / "dist/addp-monolith-site-linux-amd64.tar"
+            with tarfile.open(archive, "w") as bundle:
+                payload = work / "README.site"
+                payload.write_text("site\n")
+                bundle.add(payload, arcname="README.site")
+            original_cwd = Path.cwd()
+            original_output = site.output
+            original_package_extension = site.package_extension
+            site.output = lambda *args, **kwargs: "amd64" if args[:2] == ("docker", "version") else "test-commit"
+
+            def fake_package_extension(name, env, target=None):
+                target = Path(target)
+                target.mkdir(parents=True)
+                (target / "images.tar").write_bytes(name.encode())
+
+            site.package_extension = fake_package_extension
+            try:
+                os.chdir(work)
+                site.package_release({})
+            finally:
+                os.chdir(original_cwd)
+                site.output = original_output
+                site.package_extension = original_package_extension
+            result = work / "dist/addp-standalone-linux-amd64.tar.gz"
+            self.assertTrue(result.is_file())
+            self.assertTrue((work / "dist/addp-standalone-linux-amd64.tar.gz.sha256").is_file())
+            with tarfile.open(result, "r:gz") as bundle:
+                names = bundle.getnames()
+                prefix = "addp-standalone-linux-amd64/"
+                self.assertIn(prefix + "addp", names)
+                self.assertIn(prefix + "RELEASE.json", names)
+                manifest = json.loads(bundle.extractfile(prefix + "RELEASE.json").read())
+                self.assertEqual(manifest["schema"], "addp.monolith-release/v1")
+                self.assertEqual(set(manifest["extensions"]), set(site.EXTENSIONS))
+                sums = bundle.extractfile(prefix + "SHA256SUMS").read().decode()
+                self.assertIn("RELEASE.json", sums)
+                self.assertIn("extensions/geopython/images.tar", sums)
 
     def test_extension_inputs_and_projects_are_separate_from_core(self):
         site = self.site
@@ -842,11 +899,15 @@ class BuildRegistrationTest(unittest.TestCase):
         self.assertIn("monolith: missing explicit site installer package", errors)
         self._write("monolith/deployment.py", "")
         self._write("monolith/site.conf", "")
+        self._write("monolith/addp", "#!/bin/sh\n")
+        (self.repository / "monolith/addp").chmod(0o755)
         self._write("monolith/Dockerfile.prebuilt", 'ENTRYPOINT ["/app/monolith"]\n')
         with (self.repository / "Makefile").open("a") as makefile:
             makefile.write("\npackage-monolith-site: package-monolith\n\tpython3 monolith/deployment.py package\n"
                            "\npackage-monolith:\n\tdocker build -f monolith/Dockerfile.prebuilt .\n"
-                           "\tdocker compose config --no-interpolate\n\tdocker image save image\n")
+                           "\tdocker compose config --no-interpolate\n\tdocker image save image\n"
+                           "\npackage-monolith-release: package-monolith-site\n"
+                           "\tpython3 monolith/deployment.py release\n")
         self.assertEqual([], MODULE.validate_registration(self.repository))
         script.write_text(script.read_text().replace("SERVICES=(\n", 'SERVICES=(\n    "monolith:monolith"\n'))
         self.assertIn("monolith: prototype must stay out of the default release", MODULE.validate_registration(self.repository))

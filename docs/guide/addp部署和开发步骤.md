@@ -125,7 +125,7 @@ bash scripts/build/package.sh
 
 `make build` 与 `make build-images` 是平台唯一标准构建入口，分别薄调用 `scripts/build/compile.sh` 与 `scripts/build/build-images.sh`。`make build BUILD_ARGS="--arch amd64 --services system-backend,gateway"` 可精确构建指定服务；Go 产物按实际依赖指纹判断缓存并写入构建身份，供 Online 预检核对。
 
-单体后端使用显式目标 `make build BUILD_ARGS="--services monolith"`，在相同架构的 Linux 环境中执行 `make package-monolith` 生成后端离线包。需要首次安装或同版本回切时，另备齐前后端、Worker、基础设施镜像和 IAM 初始化工具，执行 `make package-monolith-site` 生成完整站点包。默认微服务发布清单不包含单体。
+单体后端使用显式目标 `make build BUILD_ARGS="--services monolith"`，在相同架构的 Linux 环境中执行 `make package-monolith` 生成后端离线包。需要首次安装或同版本回切时，执行 `make package-monolith-release` 生成含核心站点、Python/Jupyter/Business 扩展和统一管理入口的正式发行包。`make package-monolith-site` 仍保留为核心站点包入口，适合需要自行组合扩展的高级部署。默认微服务发布清单不包含单体。
 
 在独占的空 Docker 环境中安装时，核对站点包校验值后，在空目录用 `tar -xpf <站点包路径>` 保留归档权限。严格的 `umask 077` 会让普通解压后的 PostgreSQL 挂载配置仅解压用户可读，导致数据库初始化失败。验收时用获授权的账号预览已扫描的数据库表，核对 `preview_type=table` 和实际行内容。插件未加载时也可能返回 HTTP 200。
 
@@ -172,7 +172,9 @@ Develop 向 NFS 输出 UDBX 时，仍在执行期向 Runtime 传入所选 NFS �
 
 #### 独占 Linux 单体站点
 
-用 `make package-monolith-site` 组装同架构离线包。制包端备齐核心、回切用微服务、前端和下表全部可选镜像。总包中 `images-core.tar` 包含核心及回切镜像和统一 Web 镜像，另有 `images-ai.tar`、`images-raster.tar`、`images-cdc.tar`。安装端保留公共文件、原始 `SHA256SUMS` 和所选镜像包即可。安装器仅校验并导入所需组。整包传输时仍包含全部组。
+用 `make package-monolith-release` 组装同架构正式发行包。制包端备齐核心、回切用微服务、前端和下表全部可选镜像，发行包同时包含三个独立扩展的镜像归档、`RELEASE.json`、递归 `SHA256SUMS`、使用说明和 `./addp` 统一管理入口。发行包文件名为 `dist/addp-standalone-linux-<arch>.tar.gz`，旁边生成同名 `.sha256`。需要自行组合扩展时仍可用 `make package-monolith-site`，其输出结构和原有校验方式保持不变。
+
+发行包解包后直接在包根目录执行 `./addp wizard`。统一入口只负责转发到既有 `monolith/deployment.py`，不复制生命周期逻辑，支持 `wizard`、`start`、`microservices`、`stop`、`status`、`diagnose`、`extension` 和 IAM 初始化命令。`start` 是单体启动的易记别名，`microservices` 只在同一站点内切换进程形态。计算引擎仍按扩展独立安装、启动和停止。
 
 | 安装方式 | 包含内容 | 单体正常运行时的常驻容器数 |
 | --- | --- | --- |
