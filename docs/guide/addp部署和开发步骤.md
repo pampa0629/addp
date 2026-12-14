@@ -172,9 +172,29 @@ Develop 向 NFS 输出 UDBX 时，仍在执行期向 Runtime 传入所选 NFS �
 
 #### 独占 Linux 单体站点
 
-用 `make package-monolith-release` 组装同架构正式发行包。制包端备齐核心、回切用微服务、前端和下表全部可选镜像，发行包同时包含三个独立扩展的镜像归档、`RELEASE.json`、递归 `SHA256SUMS`、使用说明和 `./addp` 统一管理入口。发行包文件名为 `dist/addp-standalone-linux-<arch>.tar.gz`，旁边生成同名 `.sha256`。需要自行组合扩展时仍可用 `make package-monolith-site`，其输出结构和原有校验方式保持不变。
+在同架构 Linux 制包机上准备独占的本机 Docker 引擎，指定 `DOCKER_HOST` 并取消 `DOCKER_CONTEXT`。用同一版本准备微服务、前端、Worker、基础设施、下表中的可选组件和三个独立扩展的本地镜像。另需构建单体后端和 IAM 工具。仓库根目录执行以下命令。
 
-发行包解包后直接在包根目录执行 `./addp wizard`。统一入口只负责转发到既有 `monolith/deployment.py`，不复制生命周期逻辑，支持 `wizard`、`start`、`microservices`、`stop`、`status`、`diagnose`、`extension` 和 IAM 初始化命令。`start` 是单体启动的易记别名，`microservices` 只在同一站点内切换进程形态。计算引擎仍按扩展独立安装、启动和停止。
+```bash
+make build BUILD_ARGS="--services monolith"
+make build-iam-bootstrap GOOS=linux
+make package-monolith-release
+```
+
+输出为 `dist/addp-standalone-linux-<arch>.tar.gz` 和同名 `.sha256` 文件。将两者放到独占安装机的空目录。安装机需要同架构 Linux、Python 3.11+、Bash、OpenSSL、Docker 和 Compose v2。以下以 ARM64 为例，确认本地套接字属于专用空引擎后再设置环境变量。
+
+```bash
+sha256sum -c addp-standalone-linux-arm64.tar.gz.sha256
+tar -xzpf addp-standalone-linux-arm64.tar.gz
+cd addp-standalone-linux-arm64
+sha256sum -c RELEASE.SHA256SUMS
+unset DOCKER_CONTEXT
+export DOCKER_HOST=unix:///var/run/docker.sock
+./addp wizard
+```
+
+`RELEASE.json` 记录制包仓库的提交、目标架构和扩展名称。镜像 ID 分别见站点和各扩展的 `images.json`。整包校验覆盖所有文件，安装器沿用站点和各扩展各自的 `SHA256SUMS`，仅要求所选的镜像归档。核心站点的 `images-core.tar` 含回切镜像和统一 Web 镜像，其他组为 `images-ai.tar`、`images-raster.tar`、`images-cdc.tar`。只需要站点包时可单独执行 `make package-monolith-site`，自行配套所需扩展。
+
+发行包内的 `./addp` 调用原有的 `monolith/deployment.py`。下文运行命令中的 `python3 monolith/deployment.py` 可换成 `./addp`，包括 `install` 和 `add`。`./addp start` 以单体方式启动，`./addp microservices` 在本站点内回切到同版本微服务。扩展仍独立启停。请在解包目录运行，管理员清单的相对路径也按该目录解析。
 
 | 安装方式 | 包含内容 | 单体正常运行时的常驻容器数 |
 | --- | --- | --- |
@@ -219,7 +239,7 @@ python3 monolith/deployment.py status
 
 核心站点之外，`geopython`、`jupyter` 和 `business` 各使用自己的 Compose 项目、容器和卷，只接入已安装站点的内网，无新增宿主端口。它们不计入站点常驻容器，站点 `stop`、`monolith`、`microservices` 不接管其启停。停平台前先结束正在使用平台服务的任务。平台停止时依赖 System、Develop 或平台存储的功能可能不可用。
 
-制包机准备与站点同架构的镜像。沿用正式 Runtime 的 REGISTRY 和 IMAGE_TAG 及 Business Compose 的镜像引用，在仓库根目录按需执行以下命令，使用独占 Docker 引擎的本地 Unix socket。
+完整发行包已包含三个扩展。单独制包时准备与站点同架构的镜像。沿用正式 Runtime 的 REGISTRY 和 IMAGE_TAG 及 Business Compose 的镜像引用，在仓库根目录按需执行以下命令，使用独占 Docker 引擎的本地 Unix socket。
 
 ```bash
 python3 monolith/deployment.py package --extension geopython
