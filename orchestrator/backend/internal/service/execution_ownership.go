@@ -15,6 +15,21 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+// A single snapshot avoids empty claim and recovery transactions. It grants
+// no ownership: every candidate is still checked under the usual queue locks.
+func (s *ExecutionService) queueActivity(ctx context.Context) (pending, running bool, err error) {
+	db := s.db.WithContext(ctx)
+	queue := db.Model(&execution.TaskExecution{}).Select("1").
+		Where("module = ? AND task_type = ? AND execution_boundary = ?",
+			execution.ModuleOrchestrator, execution.TaskTypeOrchestration, execution.ExecutionBoundaryBounded).
+		Session(&gorm.Session{})
+	row := db.Raw("SELECT EXISTS (?), EXISTS (?)",
+		queue.Where("status = ?", execution.ExecutionStatusPending),
+		queue.Where("status = ? AND lease_expires_at IS NOT NULL", execution.ExecutionStatusRunning)).Row()
+	err = row.Scan(&pending, &running)
+	return
+}
+
 func (s *ExecutionService) ClaimNext(ctx context.Context, owner string, duration time.Duration) (*execution.TaskExecution, *execution.Lease, error) {
 	var item *execution.TaskExecution
 	var lease *execution.Lease
