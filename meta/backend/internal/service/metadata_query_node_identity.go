@@ -4,11 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"strings"
+	"slices"
 
 	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/dataitem/authorizationfacts"
 	"github.com/addp/common/engine/plugin"
+	"github.com/addp/common/resourcetree"
 	"github.com/addp/meta/internal/models"
 	"gorm.io/gorm"
 )
@@ -69,13 +70,11 @@ func resolveNodeIdentitySnapshot(tx *gorm.DB, tenantID uint, input authorization
 		if len(nodes) == 0 {
 			return result, 0, nil
 		}
-		names := []string{}
-		for _, p := range target.Segments[1 : i+2] {
-			names = append(names, p.Name)
-		}
-		expected := segment.Name
-		if childType == "dir" || childType == "prefix" {
-			expected = strings.Join(names, "/")
+		prefix := target
+		prefix.Segments = target.Segments[:i+2]
+		expected, err := nodeIdentityFullName(prefix)
+		if err != nil {
+			return nil, 0, err
 		}
 		if len(nodes) != 1 || nodes[0].FullName != expected {
 			return nil, 0, errors.New("ambiguous node identity")
@@ -95,6 +94,21 @@ func resolveNodeIdentitySnapshot(tx *gorm.DB, tenantID uint, input authorization
 	return result, parent, nil
 }
 
+func nodeIdentityFullName(path plugin.EngineCatalogPath) (string, error) {
+	if len(path.Segments) == 0 {
+		return "", errors.New("missing node identity")
+	}
+	last := path.Segments[len(path.Segments)-1]
+	switch last.Term {
+	case "namespace":
+		return resourcetree.CatalogFullName(plugin.IcebergCatalogModel(), path)
+	case "directory", "prefix":
+		return path.StringPath(), nil
+	default:
+		return last.Name, nil
+	}
+}
+
 // QueryNodeIdentities enumerates only direct owner nodes in one read-only
 // snapshot. Whole-container ownership is checked internally, but item identities,
 // technical attributes, item counts and source IO are never returned.
@@ -109,7 +123,7 @@ func (s *MetadataQueryService) QueryNodeIdentities(ctx context.Context, tenantID
 			return err
 		}
 		result.Parent = *parent
-		if !parent.Exists || (input.Target.Segments[0].Term == "server" && len(input.Target.Segments) != 1) {
+		if !parent.Exists || (input.Target.Segments[0].Term == "server" && input.NamespaceTerm != "namespace" && len(input.Target.Segments) != 1) {
 			return nil
 		}
 		childType := input.NamespaceTerm
@@ -136,22 +150,18 @@ func (s *MetadataQueryService) QueryNodeIdentities(ctx context.Context, tenantID
 			return err
 		}
 		for _, node := range nodes {
-			expected := node.Name
-			if childType == "dir" || childType == "prefix" {
-				expected = strings.TrimPrefix(input.Target.StringPath()+"/"+node.Name, "/")
+			target := input.Target
+			term, kind := childType, childType
+			switch childType {
+			case "dir":
+				term, kind = "directory", "directory"
+			case "database", "schema":
+				kind = "namespace"
 			}
-			if expected != node.FullName {
+			target.Segments = append(slices.Clone(input.Target.Segments), plugin.EngineCatalogSegment{Term: term, Kind: kind, Name: node.Name})
+			expected, err := nodeIdentityFullName(target)
+			if err != nil || expected != node.FullName {
 				return errors.New("inconsistent child node identity")
-			}
-			target := plugin.TabularNamespacePath(input.Target.EngineID, childType, node.Name)
-			if childType == "dir" || childType == "prefix" {
-				target = plugin.FileDirectoryPath(input.Target.EngineID, node.FullName)
-			}
-			if childType == "bucket" {
-				target = plugin.ObjectDirectoryPath(input.Target.EngineID, node.Name, "")
-			}
-			if childType == "prefix" {
-				target = plugin.ObjectDirectoryPath(input.Target.EngineID, input.Target.Segments[1].Name, strings.TrimPrefix(node.FullName, input.Target.Segments[1].Name+"/"))
 			}
 			result.Nodes = append(result.Nodes, authorizationfacts.NodeIdentity{TenantID: tenantID, Target: target, Exists: true})
 		}

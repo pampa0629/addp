@@ -30,7 +30,7 @@ func TestCatalogNodeScopesForwardMigrationAgainstPostgres(t *testing.T) {
 		}
 		beforeUpgrade := readActor()
 		engines := map[string]uint{}
-		for _, kind := range []string{"gaussdb", "ftp", "rustfs"} {
+		for _, kind := range []string{"gaussdb", "ftp", "rustfs", "iceberg_rest"} {
 			var id uint
 			if err := db.QueryRow(`INSERT INTO system.engines(tenant_id,name,engine_type,connection_info,identity_key,lifecycle_state,is_builtin)
 				VALUES($1,$2,$3,'{}','{"host":"fixture.invalid"}','active',false) RETURNING id`, tenant, "Business node "+kind, kind).Scan(&id); err != nil {
@@ -119,7 +119,27 @@ func TestCatalogNodeScopesForwardMigrationAgainstPostgres(t *testing.T) {
 			if grants() != saved {
 				t.Fatal("rejected stale actor changed existing Grants")
 			}
+			iceberg := engines["iceberg_rest"]
+			roots = append(roots, plugin.EngineCatalogRootPath(plugin.IcebergCatalogModel(), iceberg))
+			parent := plugin.TabularNamespacePath(iceberg, "namespace", "a")
+			nested := plugin.TabularNamespacePath(iceberg, "namespace", "a")
+			nested.Segments = append(nested.Segments, plugin.EngineCatalogSegment{Term: "namespace", Kind: "namespace", Name: "b"})
+			mixed := plugin.TabularNamespacePath(iceberg, "namespace", "a")
+			mixed.Segments = append(mixed.Segments, plugin.EngineCatalogSegment{Term: "schema", Kind: "namespace", Name: "b"})
+			check(current, mixed, true, "read", "source_grant_identity")
+			table := nested
+			table.Segments = append(table.Segments, plugin.EngineCatalogSegment{Term: "table", Kind: "table", Name: "events"})
+			for _, test := range []struct {
+				scope           plugin.EngineCatalogPath
+				recursive, want bool
+			}{
+				{parent, false, false}, {parent, true, true}, {nested, false, true},
+				{plugin.TabularNamespacePath(iceberg, "namespace", "a.b"), true, false},
+			} {
+				assertNodeCoverage(t, db, test.scope, table, test.recursive, test.want)
+			}
 			nodes := []plugin.EngineCatalogPath{
+				nested,
 				plugin.TabularNamespacePath(engines["gaussdb"], "schema", "sales"),
 				plugin.FileDirectoryPath(engines["ftp"], "samples"),
 				plugin.ObjectDirectoryPath(engines["rustfs"], "data", ""),
@@ -146,18 +166,7 @@ func TestCatalogDatabaseNamespaceForwardMigrationAgainstPostgres(t *testing.T) {
 		item := plugin.TabularItemPath(engine, "database", "sales", "orders")
 		check := func(scope, target plugin.EngineCatalogPath, recursive, want bool) {
 			t.Helper()
-			path, err := json.Marshal(scope)
-			if err != nil {
-				t.Fatal(err)
-			}
-			leaf, err := json.Marshal(target)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var covered bool
-			if err := db.QueryRow("SELECT system.source_node_covers($1::jsonb,$2,$3::jsonb)", string(path), recursive, string(leaf)).Scan(&covered); err != nil || covered != want {
-				t.Fatalf("scope %v recursive=%t target %v: got %t, want %t, err=%v", scope, recursive, target, covered, want, err)
-			}
+			assertNodeCoverage(t, db, scope, target, recursive, want)
 		}
 		check(namespace, item, false, false)
 		return func() {
@@ -169,4 +178,20 @@ func TestCatalogDatabaseNamespaceForwardMigrationAgainstPostgres(t *testing.T) {
 			check(namespace, plugin.TabularItemPath(engine+1, "database", "sales", "orders"), true, false)
 		}
 	})
+}
+
+func assertNodeCoverage(t *testing.T, db *sql.DB, scope, target plugin.EngineCatalogPath, recursive, want bool) {
+	t.Helper()
+	path, err := json.Marshal(scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := json.Marshal(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var covered bool
+	if err := db.QueryRow("SELECT system.source_node_covers($1::jsonb,$2,$3::jsonb)", string(path), recursive, string(leaf)).Scan(&covered); err != nil || covered != want {
+		t.Fatalf("scope %v recursive=%t target %v: got %t, want %t, err=%v", scope, recursive, target, covered, want, err)
+	}
 }

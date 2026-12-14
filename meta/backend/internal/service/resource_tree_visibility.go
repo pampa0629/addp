@@ -91,11 +91,8 @@ func filterMetadataResourceTree(ctx context.Context, root *resourcetree.TreeNode
 				path.Segments = append(slices.Clone(parent.Segments), part)
 			}
 			fullName, _ := node.Metadata["full_name"].(string)
-			expected := path.StringPath()
-			if node.Type == "schema" || node.Type == "database" {
-				expected = node.Label
-			}
-			if authorizationfacts.NodeIdentityMatchesEngine(engineType, path) && expected == fullName {
+			expected, nameErr := nodeIdentityFullName(path)
+			if nameErr == nil && authorizationfacts.NodeIdentityMatchesEngine(engineType, path) && expected == fullName {
 				paths = append(paths, path)
 				nodes = append(nodes, node)
 			} else {

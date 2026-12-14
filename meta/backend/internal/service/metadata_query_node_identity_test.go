@@ -20,6 +20,42 @@ func TestResolveNodeIdentity(t *testing.T) {
 func exerciseNodeIdentity(t *testing.T, db *gorm.DB) {
 	t.Helper()
 	const tenant = 7
+	t.Run("multipart namespace uses escaped identity and direct children", func(t *testing.T) {
+		const engine = 132
+		ctx := context.Background()
+		svc := NewMetadataQueryService(db)
+		root := models.MetaNode{TenantID: tenant, EngineID: engine, NodeType: "server", Name: "Polaris"}
+		if err := db.Create(&root).Error; err != nil {
+			t.Fatal(err)
+		}
+		parent := root.ID
+		q := authorizationfacts.NodeIdentityOwnerPageQuery{NodeIdentityPageQuery: authorizationfacts.NodeIdentityPageQuery{Target: plugin.EngineCatalogRootPath(plugin.IcebergCatalogModel(), engine), Page: 1, PageSize: 100}, NamespaceTerm: "namespace"}
+		for i, name := range []string{"a.b", "team/data"} {
+			node := models.MetaNode{TenantID: tenant, EngineID: engine, ParentNodeID: &parent, NodeType: "namespace", Name: name, FullName: []string{"a.b", "a.b/team%2Fdata"}[i]}
+			if err := db.Create(&node).Error; err != nil {
+				t.Fatal(err)
+			}
+			page, err := svc.QueryNodeIdentities(ctx, tenant, q)
+			if err != nil || page.Total != 1 || page.Nodes[0].Target.Segments[i+1].Name != name {
+				t.Fatalf("namespace page %+v: %v", page, err)
+			}
+			parent = node.ID
+			q.Target = page.Nodes[0].Target
+		}
+		query := authorizationfacts.NodeIdentityQuery{Target: q.Target}
+		if f, err := svc.ResolveNodeIdentity(ctx, tenant, query); err != nil || !f.Exists {
+			t.Fatal(f, err)
+		}
+		if f, err := svc.ResolveNodeIdentity(ctx, tenant+1, query); err != nil || f.Exists {
+			t.Fatal(f, err)
+		}
+		if err := db.Model(&models.MetaNode{}).Where("id=?", parent).Update("full_name", "a.b/team/data").Error; err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.ResolveNodeIdentity(ctx, tenant, query); err == nil {
+			t.Fatal("unescaped name accepted")
+		}
+	})
 	for i, term := range []string{"schema", "database"} {
 		engine := uint(128 + i)
 		root := models.MetaNode{TenantID: tenant, EngineID: engine, NodeType: "server", Name: "PG", Attributes: models.JSONMap{"secret": "private-sentinel"}}

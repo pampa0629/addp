@@ -294,7 +294,6 @@ const sourceReadRuleCTEs = `, targets AS (
   LEAST(g.expires_at, (SELECT membership_expires_at FROM current_source)) AS effective_expires_at
  FROM targets target CROSS JOIN input
  JOIN system.engine_access_grants g ON g.tenant_id=input.tenant_id AND g.engine_id=target.engine_id
-  AND NOT jsonb_exists(target.proven_boundary,'table_uuid')
   AND (target.proven_boundary->'scope'->>'format' IS DISTINCT FROM 'parquet' OR target.requested_action <> 'read')
   AND (NOT target.exact_nfs_read OR target.requested_action <> 'read')
   AND g.node_recursive IS NOT NULL AND system.source_node_covers(g.catalog_path,g.node_recursive,target.path)

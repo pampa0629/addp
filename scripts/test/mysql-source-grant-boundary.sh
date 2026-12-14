@@ -60,10 +60,16 @@ awk '/^CREATE DEFINER=.* TRIGGER IF NOT EXISTS source_grant_native_item_target$/
     emit && !skip {sub("source_grant_native_item_target","source_grant_item_target"); print}
     emit && /^END\$\$/{exit}' "$work/native-item-v7.sql" > "$work/old-item.sql"
 test -s "$work/old-item.sql"
-for revision in 4 5 6 7 8 9 10; do
-    admin <<<"DROP TRIGGER source_grant_netcdf_item_target"
+for revision in 4 5 6 7 8 9 10 12; do
+    admin <<<"DROP TRIGGER source_grant_multipart_node; DROP TRIGGER source_grant_netcdf_item_target"
+    if [ "$revision" -ge 7 ]; then
+        { echo 'DELIMITER $$'; sed '1s/CREATE TRIGGER/CREATE DEFINER=`source_installer`@`%` TRIGGER/' "$system_backend/internal/migration/mysql_source_grant_node_v12.sql"; echo '$$'; } | admin
+    fi
     old_guard=source_grant_item_target
-    if [ "$revision" -ge 9 ]; then
+    if [ "$revision" = 12 ]; then
+        old_guard=source_grant_namespace_node
+        { echo 'DELIMITER $$'; awk '/^CREATE DEFINER=.* TRIGGER IF NOT EXISTS source_grant_netcdf_item_target$/{emit=1} emit{print} emit && /^END\$\$/{exit}' "$work/source-triggers.sql"; } | admin
+    elif [ "$revision" -ge 9 ]; then
         old_guard=source_grant_whole_item_target
         { echo 'DELIMITER $$'; cat "$work/whole-item-v9.sql"; } | admin
     elif [ "$revision" = 8 ]; then
@@ -73,11 +79,10 @@ for revision in 4 5 6 7 8 9 10; do
         old_guard=source_grant_native_item_target
         { echo 'DELIMITER $$'; cat "$work/native-item-v7.sql"; } | admin
     else
-        admin <<<"DROP TRIGGER source_grant_namespace_node"
         { echo 'DELIMITER $$'; cat "$work/old-item.sql"; } | admin
     fi
     if [ "$revision" = 6 ]; then
-        { echo 'DELIMITER $$'; sed '1s/CREATE TRIGGER/CREATE DEFINER=`source_installer`@`%` TRIGGER/' "$system_backend/internal/migration/mysql_source_grant_node.sql"; echo '$$'; } | admin
+        { echo 'DELIMITER $$'; sed '1s/CREATE TRIGGER/CREATE DEFINER=`source_installer`@`%` TRIGGER/' "$system_backend/internal/migration/mysql_source_grant_node_v12.sql"; echo '$$'; } | admin
     elif [ "$revision" -lt 7 ]; then
         old_guard=source_grant_catalog_node
         if [ "$revision" = 4 ]; then old_guard=source_grant_node_target; fi
@@ -108,7 +113,7 @@ for revision in 4 5 6 7 8 9 10; do
     done
     test "$result" = 0
     test "$(admin <<<"$guard_count")" = 0
-    test "$(admin <<<"SELECT version FROM startup_schema_revision WHERE owner='system_source_grant_catalog' AND pending_version=0")" = 12
+    test "$(admin <<<"SELECT version FROM startup_schema_revision WHERE owner='system_source_grant_catalog' AND pending_version=0")" = 13
     "$work/system-server" prepare-database system > "$work/node-replay.sql"
     test ! -s "$work/node-replay.sql"
 done
@@ -209,6 +214,7 @@ directory="JSON_ARRAY_APPEND($nfs_root,'$.segments',JSON_OBJECT('kind','director
 bucket="JSON_ARRAY_APPEND($service_root,'$.segments',JSON_OBJECT('kind','bucket','term','bucket','name','reports'))"
 prefix="JSON_ARRAY_APPEND($bucket,'$.segments',JSON_OBJECT('kind','prefix','term','prefix','name','quarter'))"
 database_node="JSON_SET($schema_node,'$.engine_id',84,'$.segments[1].term','database')"
+namespace_node="JSON_ARRAY_APPEND(JSON_SET($schema_node,'$.engine_id',86,'$.segments[1].term','namespace'),'$.segments',JSON_OBJECT('term','namespace','kind','namespace','name','team/data'))"
 create_expiry="'at_time',CURRENT_TIMESTAMP(6)+INTERVAL 1 HOUR"
 actual=$(caller system_gate <<<"START TRANSACTION; $(node_call 99 "$directory" 0 create "$create_expiry");
     SELECT COUNT(*) FROM system.engine_access_grants WHERE request_id=$(uuid 120) AND action='create'; ROLLBACK;")
@@ -218,7 +224,7 @@ for input in "99 $directory 1" "99 $nfs_root 0" "12 $schema_node 0"; do
     expect_error system_gate 3819 "START TRANSACTION; $(node_call "$engine" "$path" "$recursive" create "$create_expiry"); ROLLBACK;"
 done
 expect_error system_gate 3819 "START TRANSACTION; $(node_call 99 "$directory" 0 create); ROLLBACK;"
-for input in "84 $database_node 0" "12 $schema_node 0" "99 $directory 1" "98 $service_root 1" "98 $prefix 0" \
+for input in "86 $namespace_node 0" "86 $namespace_node 1" "84 $database_node 0" "12 $schema_node 0" "99 $directory 1" "98 $service_root 1" "98 $prefix 0" \
     "81 JSON_SET($schema_node,'$.engine_id',81) 0" "82 JSON_SET($directory,'$.engine_id',82) 1" \
     "83 JSON_SET($service_root,'$.engine_id',83) 1" "83 JSON_SET($prefix,'$.engine_id',83) 0"; do
     read -r engine path recursive <<<"$input"
@@ -226,7 +232,7 @@ for input in "84 $database_node 0" "12 $schema_node 0" "99 $directory 1" "98 $se
         SELECT COUNT(*) FROM system.engine_access_grants WHERE request_id=$(uuid 120) AND node_recursive=$recursive; ROLLBACK;")
     test "$actual" = 1
 done
-for input in "84 JSON_SET($database_node,'$.segments[1].term','table') 1" "12 $table_path 1" "98 $service_root 0" "99 $service_root 1" \
+for input in "86 JSON_SET($namespace_node,'$.segments[1].term','database') 1" "86 JSON_SET($namespace_node,'$.segments[2].term','schema') 0" "84 JSON_SET($database_node,'$.segments[1].term','table') 1" "12 $table_path 1" "98 $service_root 0" "99 $service_root 1" \
     "99 JSON_SET($directory,'$.segments[1].name','a/b') 1" "99 JSON_SET($directory,'$.segments[1].name',23) 1" \
     "99 JSON_SET($directory,'$.extra',1) 1"; do
     read -r engine path recursive <<<"$input"
@@ -234,7 +240,7 @@ for input in "84 JSON_SET($database_node,'$.segments[1].term','table') 1" "12 $t
     grep -q 'source_grant_node_' "$work/boundary.err"
 done
 test "$(admin <<<"SELECT COUNT(*) FROM engine_access_grants WHERE request_id=$(uuid 120)")" = 0
-echo 'System node Grants: MySQL databases, PostgreSQL/GaussDB schemas, NFS/FTP directories and MinIO/RustFS object scopes checked through restricted procedure'
+echo 'System node Grants: multipart namespaces, MySQL databases, PostgreSQL/GaussDB schemas, NFS/FTP directories and MinIO/RustFS object scopes checked through restricted procedure'
 caller system_gate system <<SQL
 SET @recorded=NOW(6);
 INSERT INTO engine_access_fulfillment_outcomes (request_id,tenant_id,engine_id,caller_principal_id,catalog_path,binding,expiry_mode,outcome,recorded_at,deadline)

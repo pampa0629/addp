@@ -235,10 +235,10 @@ func (s *Service) CreateIndependentGrant(ctx context.Context, input CreateIndepe
 				if err != nil {
 					return err
 				}
-				if engine.EngineType == "iceberg_rest" && (row.NodeRecursive != nil || !authorizationfacts.IsIcebergTarget(input.CatalogPath)) {
+				if engine.EngineType == "iceberg_rest" && row.NodeRecursive != nil && len(input.CatalogPath.Segments) == 1 && !*row.NodeRecursive {
 					return commonapi.ErrBadRequest
 				}
-				if authorizationfacts.IsIcebergTarget(input.CatalogPath) && engine.EngineType != "iceberg_rest" {
+				if row.NodeRecursive == nil && (engine.EngineType == "iceberg_rest") != authorizationfacts.IsIcebergTarget(input.CatalogPath) {
 					return commonapi.ErrBadRequest
 				}
 				if !sourceAccessActionSupported(row.Action, engine.EngineType) || (row.NodeRecursive != nil && !authorizationfacts.NodeIdentityMatchesEngine(engine.EngineType, input.CatalogPath)) {
