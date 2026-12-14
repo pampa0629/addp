@@ -420,9 +420,9 @@ func TestHeartbeatRenewsLiveLeaseWithoutReadingInstanceAndRecoversAtomically(t *
 		t.Fatal(err)
 	}
 	start := time.Now()
-	changed, err := repo.UpdateHeartbeat("manager", "backend-a", time.Minute)
-	if err != nil || changed || reads != 0 || writes != 1 {
-		t.Fatalf("live renewal: changed=%v reads=%d updates=%d err=%v", changed, reads, writes, err)
+	outcome, err := repo.UpdateHeartbeatWithResult("manager", "backend-a", time.Minute)
+	if err != nil || outcome.Recovered || outcome.RegistryChanged || reads != 0 || writes != 1 {
+		t.Fatalf("live renewal: outcome=%+v reads=%d updates=%d err=%v", outcome, reads, writes, err)
 	}
 	var instance models.ModuleRuntimeInstance
 	if err := db.First(&instance).Error; err != nil {
@@ -439,11 +439,26 @@ func TestHeartbeatRenewsLiveLeaseWithoutReadingInstanceAndRecoversAtomically(t *
 	if err := db.Model(&instance).Update("lease_expires_at", expired).Error; err != nil {
 		t.Fatal(err)
 	}
-	if changed, err := repo.UpdateHeartbeat("manager", "backend-a", time.Minute); err != nil || !changed {
-		t.Fatalf("expired lease: changed=%v err=%v", changed, err)
+	if outcome, err := repo.UpdateHeartbeatWithResult("manager", "backend-a", time.Minute); err != nil || !outcome.Recovered || !outcome.RegistryChanged {
+		t.Fatalf("expired lease: outcome=%+v err=%v", outcome, err)
 	}
 	if got, err := repo.GetRegistryRevision(); err != nil || got != revision+1 {
 		t.Fatalf("revision=%d want %d err=%v", got, revision+1, err)
+	}
+	if err := registry.Register(&models.ModuleRegistrationRequest{
+		ModuleName: "manager", InstanceID: "worker-a", Role: models.ModuleRuntimeRoleWorker, ProcessStartedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var worker models.ModuleRuntimeInstance
+	if err := db.Where("instance_id = ?", "worker-a").First(&worker).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&worker).Update("lease_expires_at", expired).Error; err != nil {
+		t.Fatal(err)
+	}
+	if outcome, err := repo.UpdateHeartbeatWithResult("manager", "worker-a", time.Minute); err != nil || !outcome.Recovered || outcome.RegistryChanged {
+		t.Fatalf("worker recovery: outcome=%+v err=%v", outcome, err)
 	}
 
 	// A failed topology change must leave the previous lease intact.

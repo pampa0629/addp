@@ -216,14 +216,20 @@ func (s *ModuleRegistryService) Register(req *models.ModuleRegistrationRequest) 
 }
 
 func (s *ModuleRegistryService) SendHeartbeat(moduleName, instanceID string) error {
+	_, err := s.SendHeartbeatWithResult(moduleName, instanceID)
+	return err
+}
+
+func (s *ModuleRegistryService) SendHeartbeatWithResult(moduleName, instanceID string) (repository.HeartbeatUpdateResult, error) {
 	if strings.TrimSpace(moduleName) == "" || strings.TrimSpace(instanceID) == "" {
-		return fmt.Errorf("module_name and instance_id are required")
+		return repository.HeartbeatUpdateResult{}, fmt.Errorf("module_name and instance_id are required")
 	}
-	if _, err := s.repo.UpdateHeartbeat(moduleName, instanceID, s.leaseDuration); err != nil {
+	result, err := s.repo.UpdateHeartbeatWithResult(moduleName, instanceID, s.leaseDuration)
+	if err != nil {
 		logger.L().Error("模块运行实例心跳更新失败", "module", moduleName, "instance_id", instanceID, "error", err)
-		return err
+		return repository.HeartbeatUpdateResult{}, err
 	}
-	return nil
+	return result, nil
 }
 
 func (s *ModuleRegistryService) GetModule(moduleName string) (*models.ModuleInfo, error) {

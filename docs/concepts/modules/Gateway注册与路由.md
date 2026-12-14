@@ -79,6 +79,7 @@ graph TB
 
 **3. 周期心跳机制**:
 - 模块每 **10 秒**发送一次心跳到 System
+- 成功且在有效租约内的普通续租只更新运行实例的 `last_heartbeat`、`lease_expires_at` 和状态，作为运行统计事实，不逐条写入 `audit_logs`。租约已过期、实例已离线后恢复的成功心跳仍保留请求审计；心跳失败、身份认证失败和注册／重注册／注销也保留审计。该降噪不删除或隐藏历史记录。
 - Backend 登记的 `health_check_url` 指向自身 `/health/ready`。System 的注册表定时扫描租约截止时间，以心跳续租判定实例在线；扫描过程不轮询该 URL。部署探针可直接检查 Ready，Monitor 也会按 TaskProvider 的有效 Backend 端点探测 Ready，探测结果不会续租。
 - System 将超过租约超时时间未心跳的运行实例标记为 `down` 并记录 `lease_expired` 与到期时间，但不删除运行实例历史，也不删除持久模块定义。正常注销记录 `graceful` 与注销时间。`lease_expired` 表示失联或疑似异常退出，不证明进程崩溃。
 - 同一进程恢复时复用原 `instance_id`；重新注册成功后恢复为 `up` 并清除离线原因。新进程必须使用新的 `instance_id`。

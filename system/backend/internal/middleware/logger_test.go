@@ -102,6 +102,29 @@ func TestLoggerMiddlewareWritesGenericRequestWithoutBodyOrQuery(t *testing.T) {
 	}
 }
 
+func TestLoggerMiddlewareSkipsOnlyRoutineHeartbeatAudit(t *testing.T) {
+	writer := &requestAuditWriterStub{}
+	router := gin.New()
+	router.Use(LoggerMiddleware(writer))
+	router.POST("/api/v1/system/runtime/modules/heartbeat", func(c *gin.Context) {
+		SuppressRoutineHeartbeatAudit(c)
+		c.Status(http.StatusOK)
+	})
+	router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/v1/system/runtime/modules/heartbeat", nil))
+	if len(writer.events) != 0 {
+		t.Fatalf("routine heartbeat audit events = %#v, want none", writer.events)
+	}
+
+	writer = &requestAuditWriterStub{}
+	router = gin.New()
+	router.Use(LoggerMiddleware(writer))
+	router.POST("/api/v1/system/runtime/modules/heartbeat", func(c *gin.Context) { c.Status(http.StatusOK) })
+	router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/v1/system/runtime/modules/heartbeat", nil))
+	if len(writer.events) != 1 || writer.events[0].EventName != "http.request.completed" {
+		t.Fatalf("recovery heartbeat audit = %#v, want one generic event", writer.events)
+	}
+}
+
 func TestLoggerMiddlewareAuditsOnlyTheSignedCDCSourceDecisionTimes(t *testing.T) {
 	checked := time.Date(2026, 12, 5, 12, 0, 0, 1234, time.UTC)
 	expiry := checked.Add(time.Minute)
