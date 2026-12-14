@@ -1061,15 +1061,17 @@ def private_backend_go(repository: Path, base: str, head: str, path: str) -> boo
         "orchestrator/backend/internal/service/execution_supervisor.go",
         "orchestrator/backend/internal/service/scheduler.go",
     }
-    if path == "orchestrator/backend/cmd/server/main_test.go":
+    supervisor = path == "manager/backend/internal/worker/bounded_execution_supervisor.go"
+    if path in {"orchestrator/backend/cmd/server/main_test.go",
+                "manager/backend/internal/worker/bounded_execution_supervisor_test.go"}:
         return True
-    if not match and not runtime:
+    if not match and not runtime and not supervisor:
         return False
     if path.endswith("_test.go"):
         return True
 
     # One service file can contain both queue workers and public response structs.
-    # Only accept existing function bodies and their imports, never a whole directory.
+    # Inspect changed declarations and method bodies, never a whole directory.
     patch = subprocess.check_output([
         "git", "diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--unified=0",
         f"{base}...{head}", "--", path,
@@ -1082,6 +1084,13 @@ def private_backend_go(repository: Path, base: str, head: str, path: str) -> boo
     if re.search(r"json:|binding:|gin\.|\.JSON\(|[Pp]ermission|[Aa]uthorize|[Cc]heckAccess|[Rr]oute|"
                  r"\.(?:GET|POST|PUT|DELETE|PATCH|Handle|Use|Group)\(|@(?:Param|Success|Failure)", lines):
         return False
+    if supervisor:
+        # Manager wires Run in cmd/app. Only its private claim loop may
+        # change signature; retain interface, dispatch and recovery checks.
+        return all(re.match(r" func \(\w+ \*BoundedExecutionSupervisor\) (?:Run|claimAvailable)\(", section)
+                   for section in sections) and not re.search(
+            r"(?m)^(?!func \(\w+ \*BoundedExecutionSupervisor\) claimAvailable\()\S|\bapi\.", lines,
+        )
     if runtime:
         # Scheduler and supervisor lifecycle methods are exported for main,
         # not HTTP handlers. Reject new types, unrelated exports and API wiring.
@@ -1089,6 +1098,24 @@ def private_backend_go(repository: Path, base: str, head: str, path: str) -> boo
             r"(?m)^(?!(?://|}|func (?:newRuntimeLifecycle|\(\w+ \*(?:ExecutionSupervisor|Scheduler)\) "
             r"(?:Run|Stop|Wait))\())\S|\bapi\.", lines,
         )
+    # The supervisor calls Advance directly. Only the lifetime of its context
+    # is private here; keep changes to dispatch and stored results visible.
+    if path == "orchestrator/backend/internal/service/execution_advance.go" and all(
+        re.match(r" func \(\w+ \*Executor\) Advance\(", section) for section in sections
+    ):
+        return all(re.fullmatch(
+            r"\s+(?://.*|ctx, \w+ := context\.With(?:Deadline|Timeout)\(ctx, \*?[\w.]+\)|defer cancel\(\))",
+            line,
+        ) for line in lines.splitlines())
+    # A new queue probe before ClaimNext is attributed to the preceding
+    # import block by git. Only accept a single, wholly added private method.
+    if (path == "orchestrator/backend/internal/service/execution_ownership.go"
+            and len(sections) == 1 and not re.search(r"(?m)^-(?!-- )", patch)
+            and re.fullmatch(
+                r"(?://[^\n]*\n)*func \(\w+ \*ExecutionService\) [a-z]\w*\(ctx context\.Context\) "
+                r"\((?:\w+, )*\w+ bool, \w+ error\) \{\n(?:\t[^\n]*\n)+\}\n?", lines,
+            )):
+        return True
     # A repository method can acquire a context without changing its inputs
     # or result type. Require the same signature on both sides otherwise.
     if path == "orchestrator/backend/internal/repository/repository.go":
