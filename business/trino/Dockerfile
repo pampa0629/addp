@@ -22,5 +22,6 @@ COPY --from=compiler --chown=trino:trino /tmp/trino-mysql-484.jar /usr/lib/trino
 COPY --from=compiler --chown=trino:trino /tmp/trino-postgresql-484.jar /usr/lib/trino/plugin/postgresql/trino-postgresql-484.jar
 COPY --from=compiler --chown=trino:trino /tmp/base-jdbc.jar /usr/lib/trino/plugin/postgresql/io.trino_trino-base-jdbc-484.jar
 COPY --from=compiler --chown=trino:trino /tmp/base-jdbc.jar /usr/lib/trino/plugin/mysql/io.trino_trino-base-jdbc-484.jar
+COPY --from=compiler --chown=trino:trino /tmp/base-jdbc.jar /usr/lib/trino/plugin/clickhouse/io.trino_trino-base-jdbc-484.jar
 COPY --from=compiler --chown=trino:trino /tmp/classes/StaticCatalogDeployment*.class /opt/addp-trino/
-CMD ["/bin/bash", "-ec", "etc=$(java -cp '/opt/addp-trino:/usr/lib/trino/lib/*:/usr/lib/trino/plugin/postgresql/*:/usr/lib/trino/plugin/mysql/*' StaticCatalogDeployment); exec /usr/lib/trino/bin/launcher run --etc-dir \"$etc\""]
+CMD ["/bin/bash", "-ec", "etc=$(java -cp '/opt/addp-trino:/usr/lib/trino/lib/*:/usr/lib/trino/plugin/postgresql/*:/usr/lib/trino/plugin/mysql/*:/usr/lib/trino/plugin/clickhouse/*' StaticCatalogDeployment); exec /usr/lib/trino/bin/launcher run --etc-dir \"$etc\""]

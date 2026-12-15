@@ -353,9 +353,9 @@ const handlePreviewRefresh = async () => {
 
 const handleItemRefreshed = (locator) => {
   if (locator !== store.selectedLocator) return
+  itemMetadataRevision.value += 1
   if (activeTab.value === 'preview') return handlePreviewRefresh()
   if (activeTab.value === 'lineage' || activeTab.value === 'attributes') store.clearPreview()
-  itemMetadataRevision.value += 1
 }
 
 const handleChildChange = async (payload) => {

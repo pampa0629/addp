@@ -1055,6 +1055,14 @@ class GateSummaryTest(unittest.TestCase):
 
 
 class BuildRegistrationTest(unittest.TestCase):
+    # Reuse the real shell block in the isolated workflow. Mutations below
+    # must still be rejected by the independent build registration check.
+    PREFLIGHT = "        env:\n" + (
+        (SCRIPT.parents[2] / ".github/workflows/platform-ci.yml").read_text()
+        .split("        id: platform-preflight\n", 1)[1].split("        env:\n", 1)[1]
+        .split("\n      - ", 1)[0].rstrip() + "\n"
+    )
+
     def test_redis_observer_image_has_an_owned_auxiliary_classification(self):
         path = "scripts/infra/Dockerfile.redis-metrics"
         self.assertIn(path, MODULE.AUXILIARY_DOCKERFILES)
@@ -1205,7 +1213,7 @@ class BuildRegistrationTest(unittest.TestCase):
             "      - id: documentation-gate\n        if: steps.changed-whitespace.outputs.scope == 'documentation'\n"
             "        env:\n          BASE_REF: ${{ steps.changed-whitespace.outputs.base }}\n        run: make test-changed\n"
             "      - id: platform-preflight\n        if: steps.changed-whitespace.outputs.scope == 'full' && steps.changed-whitespace.outputs.platform_checks != 'build-registration'\n"
-            "        run: make test-platform-preflight\n"
+            + self.PREFLIGHT +
             "      - uses: actions/setup-go@sha\n        if: steps.changed-whitespace.outputs.platform_checks == 'full'\n"
             "      - run: |\n          sudo apt-get install -y --no-install-recommends ripgrep\n"
             "        if: steps.changed-whitespace.outputs.platform_checks == 'full'\n"
@@ -1538,11 +1546,15 @@ class BuildRegistrationTest(unittest.TestCase):
         workflow = self.repository / ".github/workflows/platform-ci.yml"
         original = workflow.read_text()
         scope = "        if: steps.changed-whitespace.outputs.scope == 'full' && steps.changed-whitespace.outputs.platform_checks != 'build-registration'\n"
-        step = "      - id: platform-preflight\n" + scope + "        run: make test-platform-preflight\n"
+        step = "      - id: platform-preflight\n" + scope + self.PREFLIGHT
         go_setup = "      - uses: actions/setup-go@sha\n        if: steps.changed-whitespace.outputs.platform_checks == 'full'\n"
         for changed in (
             original.replace(step, ""),
             original.replace(step + go_setup, go_setup + step),
+            original.replace("system|transfer|", "selector|system|transfer|"),
+            original.replace("*) make test-platform-preflight", "*) true"),
+            original.replace("PLATFORM_CHECKS: ${{ steps.changed-whitespace.outputs.platform_checks }}", "PLATFORM_CHECKS: frontend"),
+            original.replace("python3 scripts/ci/check-build-registration.py --repository .", "true"),
             original.replace(scope, scope.replace("build-registration", "frontend")),
             original.replace(step, step.replace("        run:", "        if: false\n        run:")),
             original.replace(step, step + "        continue-on-error: true\n"),
@@ -1551,6 +1563,27 @@ class BuildRegistrationTest(unittest.TestCase):
                 workflow.write_text(changed)
                 self.assertIn("Platform CI must run platform preflight once, immediately after whitespace checks",
                               MODULE.validate_registration(self.repository))
+
+    def test_preflight_checks_actual_registration_and_preserves_full_fallback(self):
+        command = textwrap.dedent(self.PREFLIGHT.split("        run: |\n", 1)[1])
+        stub = """
+python3() { echo "$1"; }
+bash() { echo "$2"; }
+make() { echo "$1"; }
+"""
+        for scope in ("system", "transfer", "orchestrator", "gateway", "frontend", "raster-curvature",
+                      "external-format", "preflight", "selector", "full", "", "unknown"):
+            with self.subTest(scope=scope):
+                result = subprocess.run(["bash", "-e", "-c", stub + command], check=True,
+                                        env={**os.environ, "PLATFORM_CHECKS": scope}, text=True, capture_output=True)
+                expected = (["test-platform-preflight"] if scope in {"selector", "full", "", "unknown"} else [
+                    "scripts/ci/check-python-ci-registration.py", "scripts/build/build-images.sh",
+                    "scripts/ci/check-build-registration.py",
+                ])
+                self.assertEqual(result.stdout.splitlines(), expected)
+        failed = subprocess.run(["bash", "-e", "-c", stub + "python3() { return 23; }\n" + command],
+                                env={**os.environ, "PLATFORM_CHECKS": "system"}, text=True, capture_output=True)
+        self.assertEqual((failed.returncode, failed.stdout), (23, ""))
 
     def test_platform_checks_require_successful_preflight_without_repeating_it(self) -> None:
         workflow = self.repository / ".github/workflows/platform-ci.yml"

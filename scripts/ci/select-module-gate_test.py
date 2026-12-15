@@ -162,6 +162,32 @@ class SelectModuleGateTest(unittest.TestCase):
             )
             self.assertEqual(f"run={expected}\n", output.read_text())
 
+    def test_release_schema_tests_select_declared_consumers_not_go_importers(self):
+        for owner in ("meta", "security", "inference", "quality", "standard"):
+            self.commit(f"{owner}/backend/go.mod", f"module example.com/{owner}\nrequire github.com/addp/common v0.0.0\n")
+        for gate in ("meta-pg-installation", "security-postgres", "inference-postgres"):
+            path = f"scripts/test/{gate}-gate.sh"
+            base = self.commit(path, (SCRIPT.parents[2] / path).read_text())
+        self.base = base["ADDP_CI_HEAD"]
+        self.commit("scripts/test/platform-oceanbase-cluster.sh")
+        event = self.commit("common/schema/oceanbase_discovery_test.go")
+        release = event | {"ADDP_CI_RELEASE_SELECTION": "true"}
+        for kind in ("pull_request", "push", "schedule"):
+            env = release | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base}
+            for owner in ("common", "meta", "security", "inference", "quality", "standard"):
+                with self.subTest(event=kind, module=owner):
+                    self.assertEqual(owner not in {"quality", "standard"}, MODULE.select_module(self.repository, owner, env)[0])
+        self.assertTrue(MODULE.select_module(self.repository, "quality", event)[0])
+        self.assertTrue(MODULE.select_module(self.repository, "quality", release | {"ADDP_CI_EVENT": "workflow_dispatch"})[0])
+        mixed = self.commit("quality/backend/query.go") | {"ADDP_CI_RELEASE_SELECTION": "true"}
+        self.assertTrue(MODULE.select_module(self.repository, "quality", mixed)[0])
+        self.assertFalse(MODULE.select_module(self.repository, "standard", mixed)[0])
+        changed = MODULE.load_changed_gate(self.repository)
+        for source in ("common/schema/install.go", "common/schema/sub/other_test.go", "common/go.mod"):
+            with self.subTest(source=source):
+                files = ["common/schema/oceanbase_discovery_test.go", source]
+                self.assertIn("standard", changed.affected_modules(self.repository, files, release_selection=True))
+
     def test_selects_only_affected_module(self) -> None:
         environment = self.commit("sample/backend/main.go")
         self.assertEqual(
@@ -806,12 +832,23 @@ class SelectModuleGateTest(unittest.TestCase):
                     self.assertEqual(not packages_only, MODULE.select_module(self.repository, "sample", env | args)[0])
                 self.assertEqual(not packages_only, MODULE.select_module(self.repository, "other", env, frontend=True)[0])
 
+    def test_frontend_ignores_only_release_branches_without_fallback(self):
+        source = (self.repository / MODULE.CHANGE_SELECTOR).read_text()
+        marker = '    if "common" in roots:'
+        self.assertIn(marker, source)
+        guard = '    if release_selection:\n        affected.add("sample")\n'
+        for branch, expected in ((guard, False), (guard + '    else:\n        affected.add("other")\n', True),
+                                 (guard.replace("release_selection", "frontend"), True)):
+            event = self.commit(MODULE.CHANGE_SELECTOR, source.replace(marker, branch + marker))
+            self.assertEqual(expected, MODULE.select_module(self.repository, "sample", event, frontend=True)[0])
+
     def test_backend_and_packaging_selector_maintenance_keeps_frontend_consumers(self):
         source = SCRIPT.read_text()
         self.base = self.commit(MODULE.MODULE_SELECTOR, source)["ADDP_CI_HEAD"]
         changed = source.replace("bounded_execution_supervisor.go", "new_worker.go")
         self.commit(MODULE.MODULE_SELECTOR, changed)
         self.commit("scripts/ci/select-image-services.py")
+        self.commit("scripts/ci/check-build-registration.py")
         self.commit("scripts/ci/check-online-ci-registration.py")
         control = (self.repository / MODULE.CHANGE_SELECTOR).read_text()
         event = self.commit(MODULE.CHANGE_SELECTOR, control + "\ndef standalone_example():\n    return True\n")

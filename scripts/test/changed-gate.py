@@ -739,11 +739,21 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
                 "system/backend/internal/repository/module_registry_repository.go",
                 "system/backend/internal/service/module_registry_service.go",
                 "system/backend/internal/service/module_registry_observation_test.go",
+                "system/backend/internal/repository/engine_address_mysql_test.go",
+                "system/backend/internal/repository/engine_capabilities_postgres_test.go",
+                "system/backend/internal/repository/engine_repository.go",
+                "system/backend/internal/service/engine_service.go",
+                "system/backend/internal/service/health_checker_test.go",
             }
             registry_docs = {
                 "docs/concepts/modules/Gateway注册与路由.md",
                 "docs/spec/addp模块服务运行日志规范.md",
                 "system/CLAUDE.md",
+            }
+            transfer_progress = {
+                "common/execution/events.go", "common/execution/events_test.go",
+                "transfer/backend/internal/service/execution_service.go",
+                "transfer/backend/internal/service/execution_service_test.go",
             }
             queue = {
                 "orchestrator/backend/internal/service/execution_advance.go",
@@ -756,21 +766,24 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
                 "gateway/internal/module_renewal_test.go",
                 "gateway/internal/proxy/proxy.go",
             }
-            raster_profile = {
-                "business/scripts/online-raster-profile-curvature-fixture.py",
-                "engines/geopython-workflow/test_online_profile_curvature_fixture.py",
-            }
+            curvature = []
+            if files and all(path.startswith(("business/scripts/online-raster-", "engines/geopython-workflow/test_online_"))
+                             for path in files):
+                online = runpy.run_path(str(Path(__file__).parents[1] / "ci/check-online-ci-registration.py"))
+                curvature = online["curvature_targets"](files)
             changed = set(files)
             if changed & registry and changed <= registry | registry_docs:
                 if changed & registry_docs:
                     validate_documentation(repository, base, sorted(changed & registry_docs))
                 platform_checks = "system"
+            elif changed and changed <= transfer_progress:
+                platform_checks = "transfer"
             elif changed and changed <= queue:
                 platform_checks = "orchestrator"
             elif changed and changed <= gateway:
                 platform_checks = "gateway"
-            elif changed and changed <= raster_profile:
-                platform_checks = "raster-profile"
+            elif curvature:
+                platform_checks = "raster-curvature"
             elif environment["ADDP_CI_EVENT"] == "pull_request" and external_table_format_only(files):
                 platform_checks = "external-format"
             elif files and all(
@@ -788,6 +801,8 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
         subprocess.run(["git", "show", "--check", "--format=", head], cwd=repository, check=True)
     with Path(environment["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
         output.write(f"scope={scope}\nbase={base}\nplatform_checks={platform_checks}\n")
+        if platform_checks == "raster-curvature":
+            output.write("curvature_targets=" + " ".join(curvature) + "\n")
         if platform_checks == "frontend":
             manager_labels = any(path.startswith("manager/frontend/src/i18n/") for path in files)
             output.write(f"manager_labels={str(manager_labels).lower()}\n")
@@ -989,6 +1004,12 @@ def affected_modules(
                 ):
                     affected.add(module)
 
+    # Importing Common does not compile its schema tests. Direct test runners
+    # register the package above. Keep Common itself and all other inputs.
+    if release_selection:
+        common_files = [path for path in files if path.startswith("common/")]
+        if common_files and all(re.fullmatch(r"common/schema/[^/]+_test\.go", path) for path in common_files):
+            roots.remove("common")
     if "common" in roots:
         affected.add("common")
         affected.update(

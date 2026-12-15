@@ -122,11 +122,11 @@ func (p *MinIOPlugin) OpenContent(ctx context.Context, connInfo plugin.Connectio
 	if opts.Offset != 0 || opts.Length != 0 {
 		return reader, nil
 	}
-	return &objectReadSession{ReadCloser: reader, readSet: set}, nil
+	return &objectReadSession{ReadSeekCloser: reader, readSet: set}, nil
 }
 
 type objectReadSession struct {
-	io.ReadCloser
+	io.ReadSeekCloser
 	readSet *plugin.QueryReadSet
 }
 
@@ -250,7 +250,7 @@ func (p *MinIOPlugin) listDirectory(ctx context.Context, connInfo plugin.Connect
 
 // readFile 流式读取文件内容
 // path 格式：bucket/key
-func (p *MinIOPlugin) readFile(ctx context.Context, connInfo plugin.ConnectionInfo, path string, opts plugin.ReadOptions) (io.ReadCloser, error) {
+func (p *MinIOPlugin) readFile(ctx context.Context, connInfo plugin.ConnectionInfo, path string, opts plugin.ReadOptions) (io.ReadSeekCloser, error) {
 	client, err := p.createClient(connInfo)
 	if err != nil {
 		return nil, err

@@ -368,6 +368,7 @@ PLATFORM_PYTHON_JOBS = {
 CHANGE_SELECTOR = "scripts/test/changed-gate.py"
 FRONTEND_REGISTRATION = "scripts/ci/check-frontend-ci-registration.py"
 FRONTEND_OTHER_CI_FILES = frozenset({
+    "scripts/ci/check-build-registration.py",
     "scripts/ci/select-image-services.py",
     "scripts/ci/check-frontend-ci-registration_test.py",
     "scripts/ci/check-python-ci-registration.py",
@@ -736,7 +737,10 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
         # Compare the code that selects product inputs, not the selector's
         # decision to remove its own path. Never discard a general files filter.
         test_path = "scripts/ci/select-module-gate_test.py"
-        control_paths = {test_path, "scripts/ci/check-frontend-ci-registration_test.py", "scripts/ci/select-image-services.py"}
+        control_paths = {
+            test_path, "scripts/ci/check-frontend-ci-registration_test.py",
+            "scripts/ci/select-image-services.py", "scripts/ci/check-build-registration.py",
+        }
         for node in list(tree.body):
             # The registration check and its own tests still run before the
             # matrix. Only the exact control path may be filtered here.
@@ -1060,6 +1064,14 @@ def frontend_change_selector_unchanged(repository: Path, base: str, head: str, *
         if any(isinstance(ref, ast.Name) and ref.id == "selector_checks_only" for ref in ast.walk(source_tree)):
             return False
         if matrix:
+            # Platform does not set Release selection. Compare the shared
+            # body, signature and every fallback, including any else branch.
+            for node in source_tree.body:
+                if isinstance(node, ast.FunctionDef) and node.name == "affected_modules":
+                    node.body = [stmt for stmt in node.body if not (
+                        isinstance(stmt, ast.If) and not stmt.orelse
+                        and isinstance(stmt.test, ast.Name) and stmt.test.id == "release_selection"
+                    )]
             # The frontend caller checks the actual path list against Git
             # before disregarding packaging-only changes.
             packaging = {"standalone_package_only", "standalone_release_added", "module_paths_between"}

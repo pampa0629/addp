@@ -1,4 +1,4 @@
-"""Native Trino 484 admission using disposable PostgreSQL and MySQL."""
+"""Native Trino 484 admission using disposable PostgreSQL, MySQL and ClickHouse."""
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import http.server
@@ -37,7 +37,11 @@ JOIN mysql_source.addp_test.customers m ON p.customer_id = m.id ORDER BY p.id
 """
 ROWS = [[-9007199254740993, "-200.987654321098765432", None],
         [9007199254740993, "100.123456789012345678", "中文  "]]
+CH_SQL = ["clickhouse", "clickhouse-client", "--multiquery"]
+CH_QUERY = 'SELECT marker FROM ch_source."default".original ORDER BY id'
 ALLOWED = {
+    ("ch_source", "default", "original"): {"id", "marker"},
+    ("ch_source", "default", "indirect"): {"marker"},
     ("pg_source", "public", "orders"): {"id", "amount", "customer_id"},
     ("pg_source", "public", "stations"): {"site"},
     ("mysql_source", "addp_test", "parcels"): {"id", "boundary", "marker", "payload"},
@@ -99,7 +103,7 @@ class Probe:
     def compose(self, *args, **kwargs):
         return subprocess.run(
             ["docker", "compose", "-p", self.project, "-f", str(self.directory / "compose.json"), *args],
-            text=True, check=True, timeout=20, **kwargs,
+            text=True, check=True, timeout=90 if args[0] in ("up", "stop", "down") else 20, **kwargs,
         )
 
     def configure(self):
@@ -499,6 +503,97 @@ class Probe:
             ("mysql_source", "addp_test", "parcels", frozenset({"id", "boundary", "marker", "payload"}), True))
         save_json(self.output / "spatial.json", {"query_id": spatial_id, "rows": spatial, "checks": spatial_checks})
 
+    def prepare_clickhouse(self):
+        # Keep the ordinary multi-user instance as a negative control. Reopen
+        # only the disposable volume with immutable users and no DDL grants.
+        config = self.directory / "compose.json"
+        spec = json.loads(config.read_text())
+        service = spec["services"]["clickhouse"] = {
+            "image": "clickhouse/clickhouse-server:25.12.1.649@sha256:7234d193fbeb3a375f21f0bb99040396f68bb2e82cada4f4947d7fcf9638bbf3",
+            "environment": {"CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT": "1"},
+            "volumes": ["ch_data:/var/lib/clickhouse"],
+        }
+        spec.setdefault("volumes", {})["ch_data"] = {}
+        save_json(config, spec)
+        subprocess.run(["docker", "compose", "-p", self.project, "-f", str(config),
+                        "up", "-d", "clickhouse"], check=True, timeout=180)
+        self.wait(lambda: self.ready(*CH_SQL, "--query", "SELECT 1"), "ClickHouse", 60)
+        self.sql(CH_SQL, """
+            CREATE TABLE original (id Int64, marker Int64) ENGINE=MergeTree ORDER BY id;
+            INSERT INTO original VALUES (1,101),(2,102);
+            CREATE TABLE replacement (id Int64, marker Int64) ENGINE=MergeTree ORDER BY id;
+            INSERT INTO replacement VALUES (1,202);
+            CREATE VIEW indirect AS SELECT * FROM original;
+        """)
+        instance = self.sql(CH_SQL, "SELECT serverUUID()")
+        users = self.directory / "users.xml"
+        server = self.directory / "server.xml"
+        server.write_text("""<clickhouse>
+            <user_directories replace="replace"><users_xml><path>/etc/clickhouse-server/fixed.xml</path></users_xml></user_directories>
+            <access_control_path remove="remove"/>
+        </clickhouse>""")
+        template = """<clickhouse>
+            <profiles><default/><readonly><readonly>1</readonly></readonly></profiles>
+            <quotas><default/></quotas>
+            <users>
+                <default><password/><networks><ip>127.0.0.1</ip><ip>::1</ip></networks><profile>default</profile><quota>default</quota>
+                    <grants><query>GRANT SELECT ON system.*</query><query>GRANT {rights} ON default.*</query></grants>
+                </default>
+                <reader><password>{password}</password><networks><ip>::/0</ip></networks><profile>readonly</profile><quota>default</quota>
+                    <grants><query>GRANT SELECT ON default.original</query><query>GRANT SELECT ON default.indirect</query>
+                        <query>GRANT SELECT ON system.tables</query><query>GRANT SELECT ON system.columns</query>
+                        <query>GRANT SELECT ON system.databases</query><query>GRANT SELECT ON system.user_directories</query>
+                        <query>GRANT SELECT ON system.grants</query><query>GRANT SELECT ON system.row_policies</query>
+                    </grants>
+                </reader>
+            </users></clickhouse>"""
+        service["volumes"].extend([f"{users}:/etc/clickhouse-server/fixed.xml:ro",
+                                   f"{server}:/etc/clickhouse-server/config.d/fixed.xml:ro"])
+        save_json(config, spec)
+        manifest = self.directory / "sources.json"
+        sources = json.loads(manifest.read_text())
+        sources.append(dict(catalog="ch_source", engine_id=13, version=4, engine_type="clickhouse",
+                            host="clickhouse", port=9000, database="default", user="default",
+                            jdbc_host="clickhouse", jdbc_user="reader", jdbc_port=8123, server_uuid=instance))
+        save_json(manifest, sources)
+        (self.directory / "catalog/ch_source.properties").write_text(
+            "connector.name=clickhouse\nconnection-url=jdbc:clickhouse://clickhouse:8123/default\n"
+            f"connection-user=reader\nconnection-password={READER}\n")
+
+        def load(rights):
+            users.write_text(template.format(rights=rights, password=READER))
+            self.compose("up", "-d", "--force-recreate", "clickhouse")
+            self.wait(lambda: self.ready(*CH_SQL, "--query", "SELECT 1"), "ClickHouse ACL", 60)
+            assert self.sql(CH_SQL, "SELECT serverUUID()") == instance
+
+        load("SELECT, INSERT, CREATE TABLE, DROP TABLE")
+        other = self.directory / "wrong-instance.json"
+        for change, reason in [({"server_uuid": str(uuid.uuid4())}, "ClickHouse identity differs"),
+                               ({"jdbc_port": 8124}, "catalog endpoint differs")]:
+            save_json(other, [*sources[:-1], {**sources[-1], **change}])
+            rejected = subprocess.run([
+                "docker", "compose", "-p", self.project, "-f", str(config), "run", "--rm", "--no-deps",
+                "-v", f"{other}:/etc/addp-trino/sources.json:ro", "--entrypoint", "java", "trino", "-cp",
+                "/opt/addp-trino:/usr/lib/trino/lib/*:/usr/lib/trino/plugin/postgresql/*:/usr/lib/trino/plugin/mysql/*:/usr/lib/trino/plugin/clickhouse/*",
+                "StaticCatalogDeployment"], capture_output=True, text=True, timeout=30)
+            assert rejected.returncode != 0 and reason in rejected.stderr, reason
+        exchange = "EXCHANGE TABLES original AND replacement"
+        self.sql(CH_SQL, exchange)
+        assert self.sql(CH_SQL, "SELECT marker FROM original") == "202"
+        self.sql(CH_SQL, exchange)
+        self.compose("up", "-d", "--no-deps", "--force-recreate", "trino")
+        self.endpoint = "http://" + self.compose("port", "trino", "8080", capture_output=True).stdout.strip()
+        self.wait(self.coordinator_ready, "ClickHouse connector", 90)
+        rejected, rows = self.query(CH_QUERY, "JDBC_ERROR", "uncertified ordinary table")
+        assert not rows
+        self.compose("stop", "clickhouse")
+        load("SELECT, INSERT")
+        assert self.query(CH_QUERY)[1] == [[101], [102]]
+        _, rows = self.query('SELECT marker FROM ch_source."default".indirect', "JDBC_ERROR", "uncertified ordinary table")
+        assert not rows
+        save_json(self.output / "clickhouse.json", {"mutable_source_denied": rejected, "view_denied": True,
+                                                  "wrong_uuid_denied": True, "wrong_jdbc_port_denied": True})
+
     def verify_worker_ordinary_reads(self):
         # Pause the unchanged source check immediately after it takes the lock
         # so the independent DDL session can observe contention deterministically.
@@ -523,7 +618,7 @@ class Probe:
         original = compose.read_bytes()
         spec = json.loads(original)
         spec["services"]["trino"]["volumes"].extend(
-            f"{directory}/worker.jar:/usr/lib/trino/plugin/{connector}/{jar}:ro" for connector in ("postgresql", "mysql"))
+            f"{directory}/worker.jar:/usr/lib/trino/plugin/{connector}/{jar}:ro" for connector in ("postgresql", "mysql", "clickhouse"))
         save_json(compose, spec)
         try:
             self.compose("up", "-d", "--no-deps", "--force-recreate", "trino")
@@ -531,6 +626,7 @@ class Probe:
             self.wait(self.coordinator_ready, "instrumented Trino worker", 120)
             results = {}
             for product, admin, ddl, code, query, expected in [
+                ("ClickHouse", CH_SQL, "EXCHANGE TABLES original AND replacement", "Code: 497.", CH_QUERY, [[101], [102]]),
                 ("PostgreSQL", PG_SQL,
                  "\\set VERBOSITY verbose\nBEGIN; LOCK TABLE ONLY public.orders IN ACCESS EXCLUSIVE MODE NOWAIT; ROLLBACK;",
                  "55P03", "SELECT id FROM pg_source.public.orders ORDER BY id", [[ROWS[0][0]], [ROWS[1][0]]]),
@@ -556,8 +652,11 @@ class Probe:
                         self.compose("exec", "-T", "trino", "rm", "-f", "/tmp/addp-hold-ordinary")
                     query_id, rows = pending.result(timeout=25)
                 assert rows == expected, rows
-                self.sql(admin, ddl)
-                results[product] = {"query_id": query_id, "rows": rows, "blocked_ddl": code, "ddl_after_read": True}
+                if product == "ClickHouse":
+                    assert self.sql(CH_SQL, "SELECT marker FROM replacement") == "202"
+                else:
+                    self.sql(admin, ddl)
+                results[product] = {"query_id": query_id, "rows": rows, "blocked_ddl": code, "ddl_after_read": product != "ClickHouse"}
         finally:
             compose.write_bytes(original)
         self.compose("up", "-d", "--no-deps", "--force-recreate", "trino")
@@ -566,6 +665,17 @@ class Probe:
         query_id, rows = self.query(JOIN)
         assert rows == ROWS, rows
         results["join"] = {"query_id": query_id, "rows": rows}
+        triple_id, triple_rows = self.query("""
+            SELECT p.id, p.amount, m.label, c.marker FROM pg_source.public.orders p
+            JOIN mysql_source.addp_test.customers m ON p.customer_id = m.id
+            JOIN ch_source."default".original c ON c.id = m.id ORDER BY p.id
+        """)
+        assert triple_rows == [ROWS[0] + [102], ROWS[1] + [101]], triple_rows
+        checks = self.assert_reads(triple_id,
+            ("pg_source", "public", "orders", frozenset({"id", "amount", "customer_id"}), True),
+            ("mysql_source", "addp_test", "customers", frozenset({"id", "label"}), True),
+            ("ch_source", "default", "original", frozenset({"id", "marker"}), True))
+        results["three_sources"] = {"query_id": triple_id, "rows": triple_rows, "checks": checks}
         results["views"] = {}
         for product, statement in [
             ("PostgreSQL", "SELECT id FROM pg_source.public.orders_view"),
@@ -1296,6 +1406,10 @@ def main():
     with tempfile.TemporaryDirectory(prefix="addp-trino-") as work:
         probe = Probe(Path(work), output)
         probe.configure()
+        config = probe.directory / "compose.json"
+        spec = json.loads(config.read_text())
+        spec["services"]["trino"]["mem_limit"] = "4g"
+        save_json(config, spec)
         try:
             subprocess.run(
                 ["docker", "compose", "-p", probe.project, "-f", str(probe.directory / "compose.json"), "up", "-d"],
@@ -1305,6 +1419,7 @@ def main():
             probe.run()
             probe.verify_pg_only()
             probe.verify_spatial()
+            probe.prepare_clickhouse()
             probe.verify_worker_ordinary_reads()
             probe.verify_develop_callback()
         finally:
