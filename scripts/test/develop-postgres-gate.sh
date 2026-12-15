@@ -3,17 +3,19 @@
 # ADDP_T2_OWNED_SERVICES=minio
 # ADDP_T2_COMPOSE_FILE=scripts/test/docker-compose.manager-postgres-t2.yml
 # ADDP_T2_LIFECYCLE_SCRIPT=scripts/test/manager-objectstore-gate.sh
-# ADDP_T2_INPUT_FILES=scripts/infra/init-minio.sh scripts/test/manager-objectstore-gate.sh scripts/test/docker-compose.manager-postgres-t2.yml scripts/infra/Dockerfile.minio scripts/infra/minio-observation/ common/infra/objectstore/ common-python/ engines/jupyter/ scripts/test/module-platform-deployment.sh scripts/test/module-platform-startup.py scripts/infra/platform-database.sh scripts/prod/start.sh scripts/prod/prepare-module-databases.sh scripts/prod/system-meta-gateway.yml scripts/prod/release-images.py scripts/test/common-mysql-data-protection-gate.sh
+# ADDP_T2_INPUT_FILES=orchestrator/backend/internal/api/production_pair_test.go orchestrator/backend/internal/api/versions.go orchestrator/backend/internal/repository/versions.go orchestrator/backend/internal/repository/production_view.go orchestrator/backend/internal/service/executor.go orchestrator/backend/internal/service/execution_advance.go orchestrator/backend/internal/service/execution_service.go develop/module-declaration.json scripts/infra/init-minio.sh scripts/test/manager-objectstore-gate.sh scripts/test/docker-compose.manager-postgres-t2.yml scripts/infra/Dockerfile.minio scripts/infra/minio-observation/ common/infra/objectstore/ common-python/ engines/jupyter/ scripts/test/module-platform-deployment.sh scripts/test/module-platform-startup.py scripts/infra/platform-database.sh scripts/prod/start.sh scripts/prod/prepare-module-databases.sh scripts/prod/system-meta-gateway.yml scripts/prod/release-images.py scripts/test/common-mysql-data-protection-gate.sh
 # ADDP_T2_REQUIRED_ENV=DEVELOP_POSTGRES_TEST_DSN
-# develop-postgres-gate.sh - Run Develop owner-local PostgreSQL schema and catalog tests.
+# develop-postgres-gate.sh - Run Develop PostgreSQL tests and the paired Orchestrator release test.
 
 set -euo pipefail
 
+pair_only=false
 source_root=""
 while [ "$#" -gt 0 ]; do
     case "$1" in
+        --production-pair) pair_only=true; shift ;;
         --source-root) source_root="${2:?--source-root requires a checkout path}"; shift 2 ;;
-        *) echo 'usage: develop-postgres-gate.sh [--source-root checkout]' >&2; exit 2 ;;
+        *) echo 'usage: develop-postgres-gate.sh [--source-root checkout] [--production-pair]' >&2; exit 2 ;;
     esac
 done
 
@@ -54,7 +56,17 @@ fi
 source "$infra_root/scripts/infra/ports.sh"
 addp_infra_verify_test_postgres_dsn "$DEVELOP_POSTGRES_TEST_DSN"
 
+# Use separate test processes so neither module imports the other's internals.
+(cd "$SOURCE_ROOT/orchestrator/backend" && GOWORK=off go test -c -o "$WORK_DIR/orchestrator.test" ./internal/api)
 cd "$SOURCE_ROOT/develop/backend"
+ADDP_PAIR_PEER="$WORK_DIR/orchestrator.test" go test ./internal/api \
+    -run '^TestProductionPairAgainstPostgres$' -count=1 -v 2>&1 | tee "$WORK_DIR/pair.log"
+grep -q '^--- PASS: TestProductionPairAgainstPostgres ' "$WORK_DIR/pair.log" || {
+    echo "Develop production pair did not pass" >&2
+    exit 1
+}
+if "$pair_only"; then exit 0; fi
+
 go test ./internal/repository \
     -run '^(TestFileExecutionAgainstPostgres|TestCatalogDevTaskChangeFeedAgainstPostgres|TestExportSessionScopeAgainstPostgres|TestQueryExecutionQueueAgainstPostgres|TestQueryExecutionEventsAgainstPostgres|TestExecutionPolicyMigrationAgainstPostgres|TestQueryResultMigrationAgainstPostgres|TestNotebookStorageMigrationAgainstPostgres|TestSharedEditorLayoutMigrationAgainstPostgres)$' \
     -count=1 -v 2>&1 | tee "$WORK_DIR/develop.log"
