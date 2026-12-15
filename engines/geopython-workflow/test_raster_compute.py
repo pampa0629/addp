@@ -23179,6 +23179,107 @@ def hillshade_world_reference(east_gradient, north_gradient, azimuth, altitude):
     return np.floor(1.5 + 254. * np.maximum(0., cosine))
 
 
+@pytest.mark.parametrize('exponent', [-140, 70, 126, 140])
+def test_dem_terrain_stability_same_physical_plane(tmp_path, exponent):
+    # The ratio stays finite even when the raw Horn sum, its square or
+    # the reciprocal cell size would be outside Float32's normal range.
+    step = 2.**exponent
+    rise = 2.**(120 if exponent == 140 else exponent)
+    gradient = rise / step
+    grid = (0., step, 0., 0., 0., -step)
+    z = np.tile([-rise, 0., rise], (3, 1))
+    path = create_raster(tmp_path/'plane.tif', z, grid, 'EPSG:3857')
+    with raster_workspace():
+        source = raster_load(source_plan(path))
+        for result, expected in (
+            (raster_slope(source, 'metre'), np.float32(math.degrees(math.atan(gradient)))),
+            (raster_slope(source, 'metre', slope_unit='percent'), np.float32(100.*gradient)),
+            (raster_hillshade(source, 'metre'), hillshade_world_reference(gradient, 0., 315., 45.)),
+        ):
+            actual = gdal.Open(str(result.path)).ReadAsArray()
+            np.testing.assert_array_equal(actual, np.pad([[float(expected)]], 1, constant_values=np.nan))
+
+
+@pytest.mark.parametrize('exponent', [126, -1050])
+def test_dem_terrain_stability_unscaled_direction(tmp_path, exponent):
+    y, x = np.indices((3, 3))
+    # The east/north ratio stays 2:1 even if both slopes overflow.
+    step = 2.**min(0, exponent)
+    rise = 2.**max(0, exponent)
+    z = (x-1.)*rise + (1.-y)*(rise/2.)
+    grid = (0., step, 0., 0., 0., -step)
+    path = create_raster(tmp_path/'extreme.tif', z, grid, 'EPSG:3857')
+    with raster_workspace():
+        source = raster_load(source_plan(path))
+        aspect = gdal.Open(str(raster_aspect(source, 'metre').path)).ReadAsArray()
+        assert aspect[1, 1] == pytest.approx(180. + math.degrees(math.atan(2.)), abs=5e-5, rel=0.)
+        shade = gdal.Open(str(raster_hillshade(source, 'metre').path)).ReadAsArray()
+        assert shade[1, 1] == 58.
+
+
+@pytest.mark.parametrize('exponent,quarter_turn', [(4, False), (4, True), (12, False), (22, True)])
+def test_dem_terrain_stability_rectangular_direction(tmp_path, exponent, quarter_turn):
+    # The identical local gradients are +1 along the column and -1 along the row.
+    step = 2.**-exponent
+    grid = (0., 0., step, 0., 1., 0.) if quarter_turn else (0., 1., 0., 0., 0., -step)
+    rows, cols = np.indices((5, 5))
+    z = (cols - 2.) + (2. - rows)*step
+    path = create_raster(tmp_path/'aspect.tif', z, grid, 'EPSG:3857')
+    with raster_workspace():
+        result = raster_aspect(raster_load(source_plan(path)), 'metre')
+        ds = gdal.Open(str(result.path))
+        actual = ds.ReadAsArray()
+        np.testing.assert_allclose(actual[1:-1, 1:-1], 135. if quarter_turn else 225., rtol=0, atol=5e-5)
+        assert ds.GetGeoTransform() == grid
+        assert np.isnan(actual[[0, -1], :]).all() and np.isnan(actual[:, [0, -1]]).all()
+        ds = None
+
+
+@pytest.mark.parametrize('east,down,wanted', [(1., 0., 270.), (-1., 0., 90.), (1., 1., 0.), (0., -1., 180.)])
+def test_dem_terrain_stability_aspect_cardinal_and_wrap(tmp_path, east, down, wanted):
+    rows, cols = np.indices((3, 3))
+    z = east*(cols-1.) + down*(rows-1.)
+    path = create_raster(tmp_path/'cardinal.tif', z, (0., 1., 0., 0., 0., -2.**-55), 'EPSG:3857')
+    with raster_workspace():
+        result = raster_aspect(raster_load(source_plan(path)), 'metre')
+        actual = gdal.Open(str(result.path)).ReadAsArray()[1, 1]
+        assert 0. <= actual < 360.
+        assert actual == pytest.approx(wanted, abs=5e-5, rel=0.)
+
+
+@pytest.mark.parametrize('exponent', [-90, 70])
+@pytest.mark.parametrize('mode', ['degree', 'percent', 'hillshade'])
+def test_dem_terrain_stability_horn_gradient_range(tmp_path, exponent, mode):
+    # Both the heights and the requested outputs fit Float32, but g² may not.
+    gradient = 2.**exponent
+    rows, cols = np.indices((5, 5))
+    values = (cols-2.)*gradient
+    values[0, 0] = np.nan
+    grid = (0., 1., 0., 0., 0., -1.)
+    path = create_raster(tmp_path/'gradient.tif', values, grid, 'EPSG:3857', nodata=math.nan)
+    valid = np.zeros(values.shape, bool)
+    valid[1:-1, 1:-1] = True
+    valid[1, 1] = False
+    with raster_workspace():
+        source = raster_load(source_plan(path))
+        if mode == 'hillshade':
+            result = raster_hillshade(source, 'metre')
+            wanted = hillshade_world_reference(gradient, 0., 315., 45.)
+        else:
+            result = raster_slope(source, 'metre', slope_unit=mode)
+            wanted = np.float32(100.*gradient if mode == 'percent' else math.degrees(math.atan(gradient)))
+        target = tmp_path/'result.cog.tif'
+        saved = raster_save(result, target_plan(target), profile='cog', blocksize=128)
+        assert saved['size_bytes'] == target.stat().st_size > 0
+        assert validate_cog(raster_load(source_plan(target)))['valid']
+        ds = gdal.Open(str(target))
+        actual = ds.ReadAsArray()
+        np.testing.assert_array_equal(ds.GetRasterBand(1).GetMaskBand().ReadAsArray() != 0, valid)
+        np.testing.assert_array_equal(actual[valid], wanted)
+        assert np.isnan(actual[~valid]).all()
+        ds = None
+
+
 @pytest.mark.parametrize('grid', _SLOPE_ORTHOGONAL_GRIDS)
 @pytest.mark.parametrize('azimuth,altitude,east,north,crs,unit,factor', [
     (315., 45., .25, -.5, 'EPSG:32617', 'metre', 1.),
