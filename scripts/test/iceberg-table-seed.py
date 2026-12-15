@@ -25,6 +25,17 @@ try:
         spark.sql("INSERT INTO lake.science.observations VALUES ('after-expiration')")
         spark.sql("CREATE TABLE lake.science.replacement (station STRING) USING iceberg TBLPROPERTIES ('format-version'='2')")
         spark.sql("INSERT INTO lake.science.replacement VALUES ('new-table-only')")
+    elif sys.argv[1:] in (["namespace-future"], ["root-future"]):
+        if sys.argv[1] == "namespace-future":
+            spark.sql("CREATE NAMESPACE lake.science.nested")
+            spark.sql("CREATE NAMESPACE lake.outside")
+            samples = {"science.later": "direct-new", "science.nested.observations": "nested-only",
+                       "outside.observations": "outside-only"}
+        else:
+            samples = {"outside.later": "engine-new"}
+        for name, station in samples.items():
+            spark.sql(f"CREATE TABLE lake.{name} (station STRING) USING iceberg TBLPROPERTIES ('format-version'='2')")
+            spark.sql(f"INSERT INTO lake.{name} VALUES ('{station}')")
     else:
         print("Fixture stage: write Iceberg samples", flush=True)
         spark.sql("INSERT INTO lake.science.observations SELECT concat('station-', lpad(cast(id AS STRING), 3, '0')) FROM range(1, 42, 1, 1)")

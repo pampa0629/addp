@@ -90,6 +90,101 @@ class IcebergHostedTest(unittest.TestCase):
                 runner.main()
             revoke.assert_not_called()
 
+    def test_scanned_nested_table_requires_full_path_and_current_uuid(self):
+        name = "science/nested/observations"
+        target = {"engine_id": 7, "version": "catalog.path/v1", "segments": [
+            dict(term=k, kind=k, name=v) for k, v in (("server", ""), ("namespace", "science"),
+                                                       ("namespace", "nested"), ("table", "observations"))]}
+        facts = dict(full_name=name, item_type="table", item_fingerprint=hashlib.sha256(f"7:{name}".encode()).hexdigest(),
+                     engine_id="7", table_uuid="current", basis_state="complete",
+                     boundary=dict(layout="single", native_target=target))
+        admin = SimpleNamespace(request=lambda *args: SimpleNamespace(payload=facts))
+        self.assertEqual(runner.scanned_table(admin, 7, name, "current"), facts)
+        with self.assertRaisesRegex(RuntimeError, "differs from Polaris"):
+            runner.scanned_table(admin, 7, name, "previous")
+        target["segments"].pop(2)
+        with self.assertRaisesRegex(RuntimeError, "differs from Polaris"):
+            runner.scanned_table(admin, 7, name, "current")
+
+    def test_issue_node_checks_scope_and_owns_cleanup_before_post(self):
+        target = dict(engine_id=7, segments=[dict(name=n) for n in ("", "science", "nested", "observations")])
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, ADDP_ONLINE_SECRET_DIR=directory):
+            runner.write("case.json", dict(engine=7, principal="19"))
+            runner.write("cutover.json", dict(issuer="17"))
+            runner.write("namespace-future.json", {"science/nested/observations": "nested-id", "outside/observations": "outside-id"})
+            def request(method, path, statuses, body):
+                if path == runner.CHECK_PATH:
+                    self.assertEqual(body, {"targets": [target]})
+                    return
+                self.assertEqual(path, "/api/v1/system/engines/7/access_grants")
+                self.assertEqual(runner.read(runner.NODE_GRANT)["request"], body["request_id"])
+                self.assertEqual(body["catalog_path"]["segments"], target["segments"][:2])
+                self.assertIs(body["node_recursive"], True)
+                self.assertNotIn("item_fingerprint", body)
+                self.assertNotIn("expected_boundary_hash", body)
+                payload = dict(body, engine_id="7", operator_principal_id="17", approval_mode="independent")
+                if drift:
+                    payload["catalog_path"] = dict(target, segments=target["segments"][:1])
+                return SimpleNamespace(payload=payload)
+
+            with patch.object(runner, "client", return_value=SimpleNamespace(request=request)), \
+                    patch.object(runner, "scanned_table", return_value={"boundary": {"native_target": target}}):
+                drift = True
+                with self.assertRaisesRegex(RuntimeError, "unexpected Iceberg recursive"):
+                    runner.issue_node("recursive")
+                self.assertEqual(runner.read(runner.NODE_GRANT)["target"], target)
+                with self.assertRaises(FileExistsError):
+                    runner.issue_node("recursive")
+                runner.private(runner.NODE_GRANT).unlink()
+                drift = False
+                runner.issue_node("recursive")
+                self.assertEqual(runner.read("node-recursive.json")["table_uuid"], "nested-id")
+
+    def test_expiry_requires_denial_before_revocation_and_server_clock(self):
+        for clock, code, valid in [("00:00:00", "engine_access_grant_expired", False),
+                                   ("00:00:02", "other_conflict", False),
+                                   ("00:00:02", "engine_access_grant_expired", True)]:
+            with self.subTest(clock=clock, code=code), tempfile.TemporaryDirectory() as directory, \
+                    patch.dict(os.environ, ADDP_ONLINE_SECRET_DIR=directory):
+                events = []
+                runner.write(runner.NODE_GRANT, dict(phase="root", request="grant", engine=7, target={"engine_id": 7},
+                                                     expires_at="2020-01-01T00:00:01+00:00"))
+                def request(method, path, statuses, body):
+                    events.append(path.split("/")[-1])
+                    if path == runner.CHECK_PATH:
+                        self.assertEqual(statuses, (403,))
+                        return SimpleNamespace(status=403)
+                    if path.endswith("/revoke"):
+                        self.assertEqual(statuses, (409,))
+                        return SimpleNamespace(status=409, payload=dict(error_code=code))
+                    return SimpleNamespace(payload=dict(observed_at=f"2020-01-01T{clock}+00:00",
+                                                        targets=[dict(target={"engine_id": 7}, visible=False)]))
+
+                with patch.object(runner, "client", return_value=SimpleNamespace(request=request)):
+                    if valid:
+                        runner.finish_node("root")
+                        self.assertEqual(events, ["current-source", "revoke", "meta-query", "current-source"])
+                        self.assertTrue(runner.read("node-root-end.json")["expired"])
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "missing System expiry proof"):
+                            runner.finish_node("root")
+                    self.assertEqual(runner.private(runner.NODE_GRANT).exists(), not valid)
+
+    def test_interrupted_node_cleanup_keeps_failure_and_attempts_independent_grants(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, ADDP_ONLINE_SECRET_DIR=directory), \
+                patch.object(sys, "argv", ["runner", "cleanup"]), patch.object(os, "umask"), \
+                patch.object(runner, "client") as client, patch.object(runner, "revoke") as revoke:
+            runner.write(runner.NODE_GRANT, dict(engine=7, phase="root", request="root", target={"engine_id": 7},
+                                                 expires_at="2099-01-01T00:00:00+00:00"))
+            runner.write(runner.NEIGHBOR_GRANT, {"request": "neighbor"})
+            client.return_value.request.side_effect = RuntimeError("lost response")
+            with self.assertRaisesRegex(RuntimeError, "Iceberg Grant cleanup incomplete"):
+                runner.main()
+            self.assertEqual(client.return_value.request.call_args.args[1:3],
+                             ("/api/v1/system/engines/7/access_grants/root/revoke", (200, 404, 409)))
+            self.assertTrue(runner.private(runner.NODE_GRANT).exists())
+            revoke.assert_called_once_with(cleanup=True, file=runner.NEIGHBOR_GRANT)
+
     def test_browser_receipt_is_the_final_dispatcher_report(self):
         dispatcher = importlib.import_module("scripts.test.online-gate")
         spark = importlib.import_module("scripts.test.spark-online-evidence")
@@ -97,6 +192,7 @@ class IcebergHostedTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, ADDP_ONLINE_ARTIFACT_DIR=directory,
                                                                    ADDP_ONLINE_SECRET_DIR=directory, ADDP_ONLINE_ICEBERG_STORAGE="minio"):
             runner.write("parquet-scan.json", {"iceberg_data_items": 1})
+            runner.write("spark-before-node.json", {"id": "append", "apps": ["baseline", "append"]})
             runner.write("spark-baseline.json", {"id": "baseline", "apps": ["baseline"]})
             evidence = Path(directory, "iceberg-browser.json")
             evidence.write_text(json.dumps({"spark": {"rows": 41}, "next_page_http": 403,
@@ -105,6 +201,7 @@ class IcebergHostedTest(unittest.TestCase):
                                             "append": {"result": "passed", "spark": {"rows": 61}},
                                             "parquet_dataset": {"result": "passed"},
                                             "snapshot_lifecycle": {"result": "passed"},
+                                            "node_grants": {"result": "passed", "recursive": {"nested": {"spark": {"rows": 1}}}},
                                             "geoparquet_ticket": {"result": "passed", "storage_stream": {"result": "passed"},
                                                                   "geojson": {"result": "passed"},
                                                                   "metadata_only": {"result": "passed"}}}))
@@ -120,7 +217,8 @@ class IcebergHostedTest(unittest.TestCase):
             report = dispatcher._parse_stage_report("scenario", output.getvalue())
             self.assertEqual(report, json.loads(evidence.read_text()))
             self.assertEqual(report["spark"], {"rows": 41, "application_id": "baseline"})
-            self.assertEqual(report["append"]["spark"], {"rows": 61, "application_id": app["id"]})
+            self.assertEqual(report["append"]["spark"], {"rows": 61, "application_id": "append"})
+            self.assertEqual(report["node_grants"]["recursive"]["nested"]["spark"], {"rows": 1, "application_id": app["id"]})
             self.assertEqual(report["parquet_scan"], {"iceberg_data_items": 1})
 
     def test_rustfs_requires_the_shared_snapshot_lifecycle_receipt(self):
