@@ -12,6 +12,8 @@ import (
 	"github.com/addp/common/authorization"
 	"github.com/addp/common/client"
 	"github.com/addp/common/engine/plugin"
+	"github.com/addp/common/engine/plugins/elasticsearch"
+	"github.com/addp/common/engine/plugins/hdfs"
 	"github.com/addp/common/engine/plugins/minio"
 	"github.com/addp/common/engine/plugins/nfs"
 	"github.com/addp/common/engine/plugins/rustfs"
@@ -55,7 +57,9 @@ func (p *objectVisibilityProvider) Name() string {
 	switch p.kind {
 	case "rustfs":
 		return "builtin:object-catalog"
-	case "minio":
+	case "elasticsearch":
+		return "builtin:document-record-set"
+	case "minio", "hdfs":
 		return "builtin:file-table"
 	default:
 		return "builtin:file-catalog"
@@ -71,7 +75,7 @@ func (p *objectVisibilityProvider) Preview(context.Context, *preview.PreviewRequ
 
 func TestObjectPreviewVisibilityAndFinalRecheck(t *testing.T) {
 	for _, fixture := range []struct{ kind, format string }{
-		{"nfs", "tiff"}, {"nfs", "kml"}, {"nfs", "kmz"}, {"nfs", "netcdf"}, {"rustfs", "tiff"}, {"minio", "parquet"},
+		{"elasticsearch", "index"}, {"hdfs", "csv"}, {"hdfs", "json"}, {"hdfs", "parquet"}, {"nfs", "tiff"}, {"nfs", "kml"}, {"nfs", "kmz"}, {"nfs", "netcdf"}, {"rustfs", "tiff"}, {"minio", "parquet"},
 		{"rustfs", "tsv"}, {"rustfs", "feather"}, {"rustfs", "orc"}, {"rustfs", "excel"}, {"rustfs", "geopackage"},
 		{"rustfs", "netcdf"}, {"rustfs", "pdf"}, {"rustfs", "docx"}, {"rustfs", "pptx"}, {"rustfs", "glb"},
 	} {
@@ -85,6 +89,10 @@ func exerciseObjectPreviewVisibilityAndFinalRecheck(t *testing.T, kind, format s
 	// are fixtures. No running service or real authorization is mutated.
 	previous, previousErr := plugin.Get(kind)
 	switch kind {
+	case "elasticsearch":
+		plugin.Register(&elasticsearch.ElasticsearchPlugin{})
+	case "hdfs":
+		plugin.Register(&hdfs.HDFSPlugin{})
 	case "rustfs":
 		plugin.Register(&rustfs.RustFSPlugin{})
 	case "minio":
@@ -145,6 +153,16 @@ func exerciseObjectPreviewVisibilityAndFinalRecheck(t *testing.T, kind, format s
 				fullName = "maps/" + name
 				attributes["item"] = map[string]interface{}{"data_type": "container", "format": format, "layout": "single"}
 				attributes["storage"] = map[string]interface{}{"physical_path": fullName, "content_versions": map[string]interface{}{"sha256": "private-version-digest"}}
+			}
+			if kind == "elasticsearch" {
+				itemType, fullName, name = "index", "orders.v1", "orders.v1"
+				attributes["item"] = map[string]interface{}{"data_type": "table", "layout": "single"}
+			}
+			if kind == "hdfs" {
+				name = "private." + format
+				fullName = "samples/" + name
+				attributes["item"] = map[string]interface{}{"data_type": "table", "format": format, "layout": "single"}
+				attributes["storage"] = map[string]interface{}{"engine_type": "hdfs", "physical_path": fullName, "content_versions": map[string]interface{}{"sha256": "private-version-digest"}}
 			}
 			if kind == "minio" {
 				itemType, fullName, name = "object", "samples/data/private.parquet", "private.parquet"

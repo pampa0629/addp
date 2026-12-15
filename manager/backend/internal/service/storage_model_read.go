@@ -42,7 +42,7 @@ func (s *MetadataService) SetParquetContentChecker(checker engineaccess.ParquetC
 // This credential requirement is also exposed by resource-actions so the page
 // sends the current User through the same authenticated source read path.
 func storageFileSourceRequiresUser(target *StorageDataItem) bool {
-	return target.EngineType == "rustfs" || target.Descriptor.DataType == datatype.Model3D || target.Descriptor.Format == "envi"
+	return target.EngineType == "hdfs" || target.EngineType == "rustfs" || target.Descriptor.DataType == datatype.Model3D || target.Descriptor.Format == "envi"
 }
 
 // NFS raw access is limited to formats with a source authorization path.
@@ -101,7 +101,7 @@ func (s *MetadataService) prepareStorageRead(ctx context.Context, target *Storag
 		read.objectTarget, read.credential, read.parquetContent = &primary, credential, true
 		return read, nil
 	}
-	if target.EngineType == "rustfs" {
+	if target.EngineType == "rustfs" || target.EngineType == "hdfs" {
 		// Synchronous preview reads exactly the scanned primary object. This
 		// admission does not enable composition assets or background tasks.
 		if !human || !strings.HasPrefix(credential, "addp_at_") || strings.ContainsAny(credential, " \t\r\n") {
@@ -113,8 +113,14 @@ func (s *MetadataService) prepareStorageRead(ctx context.Context, target *Storag
 		if target.item == nil || target.StorageRef != target.item.FullName || string(target.Descriptor.Layout) != "single" {
 			return nil, commonClient.ErrManagerPreviewReadDenied
 		}
-		primary, err := plugin.ObjectItemPathFromRefPath(target.EngineID, target.item.FullName)
-		if err != nil {
+		primary := plugin.FileItemPath(target.EngineID, target.item.FullName)
+		if target.EngineType == "rustfs" {
+			var err error
+			primary, err = plugin.ObjectItemPathFromRefPath(target.EngineID, target.item.FullName)
+			if err != nil {
+				return nil, commonClient.ErrManagerPreviewReadDenied
+			}
+		} else if target.item.ItemType != "file" || primary.StringPath() != target.StorageRef || plan != nil && (plan.DirectoryRoot != nil || plan.Kind != models.DownloadKindStream || len(plan.Refs) != 1 || plan.Refs[0].StorageRef != target.StorageRef) {
 			return nil, commonClient.ErrManagerPreviewReadDenied
 		}
 		read.objectTarget, read.credential = &primary, credential

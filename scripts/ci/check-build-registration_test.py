@@ -59,23 +59,36 @@ class MonolithSiteTest(unittest.TestCase):
             shutil.copy(root / "monolith/deployment.py", "monolith/deployment.py")
             Path("images.json").write_text('{"monolith": "base-id"}')
             Path("images-core.tar").write_text("core")
-            files = ["images.json", "images-core.tar", "monolith/deployment.py"]
+            Path("site-version.json").write_text(json.dumps({
+                "version": "v1.2.3", "platform": "linux/amd64", "source_commit": "test-commit"}))
+            files = ["images.json", "images-core.tar", "monolith/deployment.py", "site-version.json"]
             sums = "".join(f"{site.digest(Path(path))}  {path}\n" for path in files)
             Path("SHA256SUMS").write_text(sums)
             with tarfile.open("dist/addp-monolith-site-linux-amd64.tar", "w") as bundle:
                 for path in [*files, "SHA256SUMS"]:
                     bundle.add(path)
             with patch.object(site, "INPUTS", ("monolith/deployment.py",)), \
-                    patch.object(site, "output", side_effect=["amd64", "test-commit"]), \
+                    patch.dict(os.environ, {"IMAGE_TAG": "v1.2.3", "UPGRADE_FROM": ""}), \
+                    patch.object(site, "output", side_effect=["amd64", "", "test-commit"]), \
                     patch.object(site, "package_extension", package_extension):
                 site.package_release({})
 
-            archive = Path("dist/addp-standalone-linux-amd64.tar.gz")
+            for version, outputs, message in [
+                ("latest", ["amd64"], "latest"),
+                ("v1.2.4", ["amd64", " M monolith/addp"], "干净"),
+                ("v1.2.4", ["amd64", "", "test-commit"], "发行版本不一致"),
+                ("v1.2.3", ["amd64", "", "test-commit"], "already exists"),
+            ]:
+                with self.subTest(version=version, reason=message), patch.dict(os.environ, {"IMAGE_TAG": version, "UPGRADE_FROM": ""}), \
+                        patch.object(site, "output", side_effect=outputs), self.assertRaisesRegex(SystemExit, message):
+                    site.package_release({})
+
+            archive = Path("dist/addp-standalone-v1.2.3-linux-amd64.tar.gz")
             self.assertEqual(Path(str(archive) + ".sha256").read_text(), f"{site.digest(archive)}  {archive.name}\n")
             with tarfile.open(archive) as bundle:
                 bundle.extractall("unpacked site", filter="data")
-            release = Path("unpacked site/addp-standalone-linux-amd64")
-            for action in ("wizard", "install", "add", "start", "microservices", "stop", "status",
+            release = Path("unpacked site/addp-standalone-v1.2.3-linux-amd64")
+            for action in ("version", "preflight", "upgrade", "restore", "wizard", "install", "add", "start", "microservices", "stop", "status",
                            "diagnose", "extension", "iam-prepare", "iam-apply"):
                 with self.subTest(action=action):
                     result = subprocess.run([release / "addp", action, "--help"], capture_output=True, text=True)
@@ -86,6 +99,21 @@ class MonolithSiteTest(unittest.TestCase):
                 self.assertEqual(manifest["schema"], "addp.monolith-release/v1")
                 self.assertEqual(manifest["platform"], "linux/amd64")
                 self.assertEqual(manifest["source_commit"], "test-commit")
+                def version(*args):
+                    return subprocess.check_output(["./addp", "version", *args],
+                                                   env={"PATH": os.environ["PATH"]}, text=True)
+
+                self.assertEqual(version().splitlines(), [
+                    "ADDP v1.2.3 · linux/amd64 · uninstalled",
+                    f"制包提交 test-commit · {manifest['built_at']}",
+                ])
+                structured = version("--json", "--verify")
+                self.assertEqual(len(structured.splitlines()), 1)
+                result = json.loads(structured)
+                self.assertEqual(result["version"], "v1.2.3")
+                self.assertEqual(result["mode"], "uninstalled")
+                self.assertTrue(result["verified"])
+                self.assertIn("built_at", result)
                 self.assertEqual(set(manifest["extensions"]), set(site.EXTENSIONS))
                 for name in site.EXTENSIONS:
                     self.assertTrue((Path("extensions") / name / "images.tar").is_file())
@@ -95,6 +123,12 @@ class MonolithSiteTest(unittest.TestCase):
                                   (line.split("  ", 1) for line in checks.read_text().splitlines())}, actual)
                 self.assertEqual(Path("SHA256SUMS").read_text(), sums)
                 shutil.rmtree("extensions")
+                with self.assertRaisesRegex(SystemExit, "extensions/"):
+                    site.release_info(verify=True, extensions=site.EXTENSIONS)
+                self.assertEqual(site.release_info()["version"], "v1.2.3")
+                Path("RELEASE.json").write_text("{}")
+                with self.assertRaisesRegex(SystemExit, "RELEASE.json"):
+                    site.release_info()
                 with patch.object(site, "run") as run, patch.object(site, "output", return_value="amd64"), \
                         patch.object(site, "check_archive"):
                     site.load_images(("core",))
@@ -238,6 +272,100 @@ class MonolithSiteTest(unittest.TestCase):
             load.assert_not_called()
             run.assert_not_called()
             self.assertFalse(Path("state").exists())
+
+    def test_packaging_selects_platform_and_business_databases_separately(self):
+        from unittest.mock import patch
+        settings = self.site.build_settings
+        with patch.dict(os.environ, {"IMAGE_TAG": "v2", "REGISTRY": "registry.test"}, clear=True):
+            self.assertEqual(settings("amd64")["POSTGRES_IMAGE"], "registry.test/addp-infra-postgres:v2")
+            self.assertEqual(settings("amd64", business=True)["POSTGRES_IMAGE"], "postgis/postgis:15-3.4")
+            self.assertEqual(settings("arm64")["POSTGRES_IMAGE"], "pampa0629/addp-postgres:15-arm64")
+            os.environ["POSTGRES_IMAGE"] = "custom:platform"
+            self.assertEqual(settings("arm64", business=True)["POSTGRES_IMAGE"], "imresamu/postgis-arm64:15-3.4")
+            os.environ["BUSINESS_POSTGRES_IMAGE"] = "custom:business"
+            self.assertEqual(settings("amd64", business=True)["POSTGRES_IMAGE"], "custom:business")
+            self.assertEqual(settings("amd64")["POSTGRES_IMAGE"], "custom:platform")
+            with self.assertRaises(SystemExit):
+                settings("s390x")
+            os.environ["IMAGE_TAG"] = "../bad"
+            with self.assertRaisesRegex(SystemExit, "IMAGE_TAG"):
+                settings("arm64")
+
+    def test_save_pins_exported_child_manifest(self):
+        from unittest.mock import patch
+        site = self.site
+        with patch.object(site, "output", side_effect=["parent", "child linux/amd64", "parent"]), \
+                patch.object(site, "run") as run, patch.object(site, "check_archive") as check:
+            refs = {"a": "repo@parent", "b": "repo:v2"}
+            self.assertEqual(site.save_images("group.tar", refs, "amd64"), {"a": "child", "b": "child"})
+            run.assert_called_once_with("docker", "image", "save", "--platform", "linux/amd64",
+                                        "-o", "group.tar", "parent")
+            check.assert_called_once_with("group.tar", "amd64")
+
+    def test_installed_version_detects_wrong_package_and_drift(self):
+        from unittest.mock import patch
+        site = self.site
+        args = site.argparse.Namespace(verify=False, json=True)
+        report = {"mode": "monolith", "components": ["core"],
+                  "services": {"monolith": {"image_matches": False}}}
+        with patch.object(site, "release_info", return_value={}), patch.object(site, "digest", return_value="a"), \
+                patch.object(site, "site_report", return_value=report) as inspect, patch("builtins.print") as printed:
+            with self.assertRaisesRegex(SystemExit, "不匹配"):
+                site.show_version(args, {"x-addp-package": "b"})
+            inspect.assert_not_called()
+            with self.assertRaises(SystemExit) as error:
+                site.show_version(args, {"x-addp-package": "a"})
+            self.assertEqual(error.exception.code, 1)
+            self.assertEqual(json.loads(printed.call_args.args[0])["mismatches"], ["monolith"])
+
+    def test_preflight_uses_packaged_configuration_mounts(self):
+        from contextlib import chdir
+        from unittest.mock import patch
+        site = self.site
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp), patch("builtins.print"), \
+                patch.object(site.os, "uname", return_value=site.argparse.Namespace(sysname="Linux", machine="x86_64")), \
+                patch.object(site.shutil, "which", return_value="tool"), patch.object(site, "output") as output:
+            for item in site.INPUTS:
+                path = Path(item)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("fixture")
+                path.chmod(0o644)
+            tool = Path("addp-iam-bootstrap")
+            tool.write_bytes(b"\x7fELF\x02\x01" + bytes(12) + b"\x3e\x00")
+            tool.chmod(0o755)
+            for name in ("core", "cdc"):
+                Path(f"images-{name}.tar").touch()
+            output.side_effect = ["linux/amd64", "2.36.0", "4 8589934592 ."]
+            site.check_environment(("cdc",), ())
+            for item in ("infra-postgresql.conf", "redis-authentication.sh", "init-redpanda.sh", "cdc-jolokia-access.xml"):
+                path = Path("scripts/infra") / item
+                path.chmod(0o600)
+                output.side_effect = ["linux/amd64", "2.36.0"]
+                with self.subTest(item=item), self.assertRaisesRegex(SystemExit, item):
+                    site.check_environment(("cdc",), ())
+                path.chmod(0o644)
+
+    def test_preflight_does_not_import_or_create_state(self):
+        from contextlib import chdir
+        from unittest.mock import patch
+        site = self.site
+        args = site.argparse.Namespace(command="preflight", profile="basic", components=None, port=18543,
+                                      project="example", extensions=["business"])
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp), patch("builtins.print"), \
+                patch.object(site, "output", return_value=""), patch.object(site.socket, "socket"), \
+                patch.object(site, "check_extension", return_value={}) as extension, \
+                patch.object(site, "check_environment") as check, patch.object(site, "load_images") as load, \
+                patch.object(site, "run") as run:
+            site.install(args, {}, "engine")
+            extension.assert_called_once_with("business", {})
+            check.assert_called_once_with((), {"business": {}})
+            load.assert_called_once_with(("core",), check_only=True)
+            self.assertFalse(site.STATE.exists())
+            run.assert_not_called()
+            path = Path("infra-postgresql.conf")
+            path.touch(mode=0o600)
+            with self.assertRaisesRegex(SystemExit, "保留发行包权限"):
+                site.check_mounts(Path("."), [path.name])
 
     def test_archive_architecture_checked_for_each_image(self):
         import io
@@ -433,6 +561,8 @@ class MonolithSiteTest(unittest.TestCase):
             Path("images-ai.tar").unlink()
             with patch.object(site, "run") as run, patch.object(site, "output", return_value="arm64"), \
                     patch.object(site, "check_archive"):
+                site.load_images(("core", "cdc"), check_only=True)
+                run.assert_not_called()
                 site.load_images(("core", "cdc"))
                 self.assertEqual([c.args[-1] for c in run.call_args_list[:-1]],
                                  ["images-cdc.tar", "images-core.tar"])
@@ -445,6 +575,290 @@ class MonolithSiteTest(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "Checksum mismatch"):
                     site.load_images(("core", "cdc"))
                 run.assert_not_called()
+
+    def test_upgrade_requires_explicit_ancestor_and_matching_architecture(self):
+        from unittest.mock import patch
+        site = self.site
+        with patch.dict(os.environ, {"UPGRADE_FROM": "v1"}), patch.object(site, "output", return_value="old"), \
+                patch.object(site, "run") as run:
+            self.assertEqual(site.upgrade_sources("new"), ["old"])
+            run.assert_called_once_with("git", "merge-base", "--is-ancestor", "old", "new")
+            with self.assertRaises(SystemExit):
+                site.upgrade_sources("old")
+        source = dict(schema="addp.monolith-release/v1", source_commit="old", platform="linux/arm64")
+        target = dict(source, source_commit="new", version="v2", upgrade_from=["old"])
+        site.check_upgrade_identity(source, target)
+        for bad in (dict(source, platform="linux/amd64"), dict(source, source_commit="other"),
+                    dict(source, version="v2"), target):
+            with self.assertRaises(SystemExit):
+                site.check_upgrade_identity(bad, target)
+
+    def test_upgrade_requires_installed_components_and_original_publishers(self):
+        site = self.site
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            publishers = root / "state/publishers"
+            publishers.mkdir(parents=True)
+            images = dict.fromkeys([*site.INFRA, "system-backend", "gateway", *site.COMPONENTS["ai"]])
+            for name in ("system", "gateway", "inference", "copilot"):
+                (publishers / name).write_text("original")
+            with self.assertRaisesRegex(SystemExit, "组件清单"):
+                site.check_upgrade_services(root, images, images, ("core",))
+            with self.assertRaisesRegex(SystemExit, "发布凭据 agent-backend"):
+                site.check_upgrade_services(root, images, images, ("core", "ai"))
+            (publishers / "agent").write_text("original")
+            site.check_upgrade_services(root, images, images, ("core", "ai"))
+
+    def test_upgrade_only_retires_ephemeral_search_and_keeps_distinct_credentials(self):
+        from copy import deepcopy
+        site = self.site
+        root = Path("/site")
+        search = {site.SEARCH_SECRET: "search", site.SEARCH_ENDPOINT[0]: site.SEARCH_CACHE,
+                  site.SEARCH_ENDPOINT[1]: "6379", "REDIS_HOST": "redis", "REDIS_PORT": "6379"}
+        services = {
+            site.SEARCH_CACHE: {"image": "cache", "command": ["sh", "/addp/manager-search-redis.sh"],
+                "tmpfs": ["/data"], "environment": {site.SEARCH_SECRET: "search"},
+                "volumes": [{"type": "bind", "read_only": True,
+                             "source": str(root / "scripts/infra/manager-search-redis.sh")}]},
+            "redis": {"environment": {"REDIS_PASSWORD": "platform", "DEVELOP_ADMISSION_REDIS_PASSWORD": "develop"},
+                "command": ["sh", "/addp/redis-authentication.sh", "infra"],
+                "volumes": [{"type": "volume", "source": "original", "target": "/data"},
+                            {"type": "bind", "read_only": True, "source": str(root / site.REDIS_AUTH),
+                             "target": "/addp/redis-authentication.sh"}]},
+            "monolith": {"environment": dict(search)}, "manager-backend": {"environment": dict(search)},
+            "transfer-bounded-worker": {"environment": {"REDIS_HOST": "redis", "POSTGRES_DB": "keep"}},
+            "meta-backend": {"environment": {"REDIS_HOST": "redis"}},
+        }
+        previous = {site.SEARCH_CACHE: "cache"}
+        for scenario in ("persistent", "shared", "mismatch", "other_endpoint", "missing_volume"):
+            candidate = deepcopy(services)
+            if scenario == "persistent":
+                candidate[site.SEARCH_CACHE]["volumes"].append({"type": "volume"})
+            elif scenario == "shared":
+                candidate["redis"]["environment"]["REDIS_PASSWORD"] = "search"
+            elif scenario == "mismatch":
+                candidate["monolith"]["environment"][site.SEARCH_SECRET] = "other"
+            elif scenario == "other_endpoint":
+                candidate["manager-backend"]["environment"]["REDIS_HOST"] = "other"
+            else:
+                candidate["redis"]["volumes"].pop(0)
+            with self.subTest(scenario=scenario), self.assertRaises(SystemExit):
+                site.merge_search_cache(root, candidate, previous)
+            self.assertIn(site.SEARCH_CACHE, candidate)
+        changed = site.merge_search_cache(root, services, previous)
+        self.assertEqual(changed, {"redis", "monolith", "manager-backend", "transfer-bounded-worker"})
+        self.assertNotIn(site.SEARCH_CACHE, services)
+        self.assertEqual(services["redis"]["volumes"][0]["source"], "original")
+        self.assertEqual(services["redis"]["environment"], {"REDIS_PASSWORD": "platform",
+            "DEVELOP_ADMISSION_REDIS_PASSWORD": "develop", site.SEARCH_SECRET: "search"})
+        for name in ("monolith", "manager-backend"):
+            self.assertEqual(services[name]["environment"], {site.SEARCH_SECRET: "search",
+                "REDIS_HOST": "redis", "REDIS_PORT": "6379"})
+        self.assertEqual(services["meta-backend"]["environment"]["REDIS_HOST"], "redis")
+        self.assertEqual(services["transfer-bounded-worker"]["environment"], {"POSTGRES_DB": "keep"})
+
+    def test_retire_checks_real_mounts_and_removes_only_owned_container_and_endpoint(self):
+        from contextlib import chdir
+        from unittest.mock import patch
+        site = self.site
+        container = {"name": "/example-manager-search-redis", "running": False, "tmpfs": {"/data": ""},
+                     "mounts": [{"Type": "bind", "Destination": "/addp/manager-search-redis.sh", "RW": False}]}
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp), patch.object(site, "run") as run, \
+                patch.object(site, "output") as output:
+            site.STATE.mkdir()
+            keep = b"MANAGER_SEARCH_REDIS_PASSWORD=original\nREDIS_HOST=localhost\n"
+            for item in (".env", ".env.example"):
+                (site.STATE / item).write_bytes(keep + b"MANAGER_SEARCH_REDIS_HOST=x\nMANAGER_SEARCH_REDIS_PORT=1\n")
+            for update in ({"running": True}, {"name": "/foreign"}, {"tmpfs": {}}, {"mounts": []}):
+                output.side_effect = ["owned", json.dumps({**container, **update})]
+                with self.assertRaises(SystemExit):
+                    site.retire_search_cache("example")
+                run.assert_not_called()
+            output.side_effect = ["owned", json.dumps(container)]
+            site.retire_search_cache("example")
+            self.assertIn("label=com.docker.compose.project=example", output.call_args_list[-2].args)
+            run.assert_called_once_with("docker", "rm", "owned", stdout=subprocess.DEVNULL)
+            for item in (".env", ".env.example"):
+                self.assertEqual((site.STATE / item).read_bytes(), keep)
+
+    def test_upgrade_rejects_running_engine_and_foreign_volumes(self):
+        from unittest.mock import patch
+        site = self.site
+        stack = {"name": "test", "volumes": {"data": {"name": "test-data"}}}
+        with patch.object(site, "output", return_value="running"), self.assertRaisesRegex(SystemExit, "先停止"):
+            site.stopped_volumes(stack)
+        volume = {"Driver": "local", "Options": None, "Labels": {
+            site.LABEL: "test", "com.docker.compose.project": "test"}}
+        with patch.object(site, "output", side_effect=["", json.dumps([volume])]):
+            self.assertEqual(site.stopped_volumes(stack), ["test-data"])
+        for update in ({"Driver": "nfs"}, {"Labels": {}}, {"Options": {"device": "/tmp"}}):
+            with patch.object(site, "output", side_effect=["", json.dumps([{**volume, **update}])]), \
+                    self.assertRaisesRegex(SystemExit, "归属"):
+                site.stopped_volumes(stack)
+
+    def test_upgrade_check_and_failed_backup_leave_original_site_untouched(self):
+        from contextlib import chdir
+        from unittest.mock import patch
+        site = self.site
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            root = Path("old").resolve()
+            (root / "state").mkdir(parents=True)
+            (root / "images.json").touch()
+            (root / "state/engine").write_text("original")
+            (root / "state/stack.json").write_text('{"name":"example"}')
+            new = Path("new")
+            new.mkdir()
+            with chdir(new), patch.object(site, "check_owner"), patch.object(site, "upgrade_plan",
+                    return_value=(("core",), ["example-data"], ["monolith"])), \
+                    patch.object(site, "stopped_volumes", return_value=["example-data"]), \
+                    patch.object(site, "load_images") as load, patch.object(site, "migrate") as migrate, \
+                    patch.object(site, "backup_site", side_effect=OSError("disk full")) as backup:
+                with self.assertRaisesRegex(SystemExit, "引擎"):
+                    site.upgrade_site(root, "other", {}, False)
+                site.upgrade_site(root, "original", {}, True)
+                load.assert_not_called()
+                backup.assert_not_called()
+                with self.assertRaisesRegex(OSError, "disk full"):
+                    site.upgrade_site(root, "original", {}, False)
+                migrate.assert_not_called()
+                self.assertFalse(site.STATE.exists())
+                self.assertEqual((root / site.STACK).read_text(), '{"name":"example"}')
+
+    def test_upgrade_migration_failure_blocks_start_and_preserves_backup(self):
+        from contextlib import chdir
+        from unittest.mock import patch
+        site = self.site
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            root = Path("original").resolve()
+            (root / site.STATE).mkdir(parents=True)
+            (root / "images.json").write_text("original")
+            (root / "RELEASE.SHA256SUMS").write_text("original checksum")
+            (root / site.STATE / "engine").write_text("engine")
+            (root / site.STACK).write_text('{"name":"example"}')
+            Path("new").mkdir()
+            Path("new/images.json").write_text("new")
+            with chdir("new"), patch.object(site, "check_owner"), patch.object(site, "upgrade_plan",
+                    return_value=(("core",), ["example-data"], ["monolith"])), \
+                    patch.object(site, "stopped_volumes", return_value=["example-data"]), \
+                    patch.object(site, "load_images"), patch.object(site, "backup_site",
+                        side_effect=lambda *a: (a[-1] / "SHA256SUMS").write_text("backup checksum")), \
+                    patch.object(site, "COMPOSE", list(site.COMPOSE)), patch.object(site, "run") as run, \
+                    patch.object(site, "migrate", side_effect=RuntimeError("migration failed")), \
+                    patch.object(site, "publish_modules") as publish, patch.object(site, "switch") as switch:
+                with self.assertRaisesRegex(RuntimeError, "migration failed"):
+                    site.upgrade_site(root, "engine", {}, False)
+                publish.assert_not_called()
+                run.assert_called_with(*site.COMPOSE, "stop", "-t", "45")
+                pending = json.loads((site.STATE / "upgrade-pending").read_text())
+                backup = Path(pending["backup"])
+                self.assertEqual(pending["checksum"], site.digest(backup / "SHA256SUMS"))
+                self.assertEqual(pending["release"], site.digest(backup / "release/RELEASE.SHA256SUMS"))
+                self.assertEqual((backup / "release/images.json").read_text(), "original")
+                self.assertEqual((root / "images.json").read_text(), "new")
+                with patch.object(site.sys, "argv", ["addp", "monolith"]), patch.object(site, "output",
+                        return_value="engine"), patch.dict(os.environ, {"DOCKER_HOST": "unix:///test",
+                        "DOCKER_CONTEXT": ""}), patch.object(site.sys, "path", list(site.sys.path)), \
+                        self.assertRaisesRegex(SystemExit, "上次升级未完成"):
+                    site.main()
+                switch.assert_not_called()
+
+    def test_restore_rejects_missing_foreign_and_changed_backups_before_mutation(self):
+        from contextlib import chdir
+        from unittest.mock import patch
+        site = self.site
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp), patch.object(site, "restore_volumes") as restore:
+            backup = Path("old.backup-example").resolve()
+            backup.mkdir()
+            Path("old/state").mkdir(parents=True)
+            with chdir("old"):
+                with self.assertRaisesRegex(SystemExit, "未完成"):
+                    site.restore_site(backup, "engine", False)
+                marker = site.STATE / "upgrade-pending"
+                marker.write_text(json.dumps({"backup": str(backup), "checksum": "other"}))
+                (backup / "SHA256SUMS").write_text("different")
+                with self.assertRaisesRegex(SystemExit, "不属于"):
+                    site.restore_site(Path(tmp), "engine", False)
+                with self.assertRaisesRegex(SystemExit, "清单"):
+                    site.restore_site(backup, "engine", False)
+                (backup / "SHA256SUMS").write_text("invalid  state.tar\n")
+                (backup / "state.tar").write_bytes(b"broken")
+                marker.write_text(json.dumps({"backup": str(backup), "checksum": site.digest(backup / "SHA256SUMS")}))
+                with self.assertRaisesRegex(SystemExit, "校验失败"):
+                    site.restore_site(backup, "engine", False)
+                restore.assert_not_called()
+
+    def test_restore_checks_volume_boundaries_and_state_has_no_links(self):
+        site = self.site
+        root = tarfile.TarInfo("./data")
+        root.type = tarfile.DIRTYPE
+        link = tarfile.TarInfo("./data/data")
+        link.type = tarfile.SYMTYPE
+        link.linkname = "/var/lib/falkordb/data"
+        site.check_snapshot([root, link], {"data"})
+        for extra in ("./data/data/file", "./data/../other", "/data/file", "./foreign/file", "./data"):
+            with self.subTest(extra=extra), self.assertRaises(SystemExit):
+                site.check_snapshot([root, link, tarfile.TarInfo(extra)], {"data"})
+        with self.assertRaises(SystemExit):
+            site.check_snapshot([root, link], {"data"}, state=True)
+        with self.assertRaises(SystemExit):
+            site.check_snapshot([root], {"data", "missing"})
+
+    def test_upgrade_port_ignores_closed_connections_but_rejects_live_listener(self):
+        import socket
+        with socket.socket() as server:
+            server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            server.bind(("127.0.0.1", 0))
+            port = server.getsockname()[1]
+            server.listen(1)
+            with self.assertRaisesRegex(SystemExit, "端口"):
+                self.site.check_port(port)
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as client:
+                connection, _ = server.accept()
+                connection.close()
+                self.assertEqual(client.recv(1), b"")
+        self.site.check_port(port)
+
+    def test_restore_state_keeps_business_bind_mount_traversable_and_parent_private(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            auth = root / "state/extensions/business/postgres-auth"
+            runtime = auth / "runtime"
+            runtime.mkdir(parents=True)
+            auth.chmod(0o700)
+            runtime.chmod(0o755)
+            (runtime / "pg_hba.conf").write_text("fixture")
+            (runtime / "pg_hba.conf").chmod(0o644)
+            (auth / "owner.json").write_text("{}")
+            (auth / "owner.json").chmod(0o600)
+            with tarfile.open(root / "state.tar", "w") as archive:
+                archive.add(root / "state", arcname="state")
+            self.site.restore_state(root, root / "copy")
+            for path in (auth, runtime, runtime / "pg_hba.conf", auth / "owner.json"):
+                restored = root / "copy" / path.relative_to(root)
+                self.assertEqual(restored.stat().st_mode, path.stat().st_mode)
+
+    def test_restore_check_and_interrupted_volume_write_keep_failure_guard(self):
+        from contextlib import chdir
+        from unittest.mock import patch
+        site = self.site
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            backup = Path("old.backup-example").resolve()
+            (backup / "release").mkdir(parents=True)
+            (backup / "release/addp").write_text("original")
+            Path("old/state").mkdir(parents=True)
+            with chdir("old"), patch.object(site, "restore_plan", return_value=({}, ["data"])), \
+                    patch.object(site, "restore_volumes", side_effect=OSError("write failed")) as restore:
+                (site.STATE / "engine").write_text("engine")
+                with tarfile.open(backup / "state.tar", "w") as archive:
+                    archive.add(site.STATE)
+                marker = site.STATE / "upgrade-pending"
+                marker.touch()
+                site.restore_site(backup, "engine", True)
+                restore.assert_not_called()
+                with self.assertRaisesRegex(OSError, "write failed"):
+                    site.restore_site(backup, "engine", False)
+                self.assertTrue(marker.is_file())
+                self.assertEqual((backup / "release/addp").read_text(), "original")
 
     def test_add_requires_same_package_stopped_site_and_new_selection(self):
         from unittest.mock import patch

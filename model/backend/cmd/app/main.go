@@ -22,7 +22,6 @@ import (
 	modelmigration "github.com/addp/model/internal/migration"
 	"github.com/addp/model/internal/repository"
 	"github.com/addp/model/internal/service"
-	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 )
 
@@ -48,17 +47,6 @@ func Run(parent context.Context) error {
 	}
 	if err := schema.Require(db, "model", modelmigration.SchemaVersion); err != nil {
 		return fmt.Errorf("Failed to verify Model database: %w", err)
-	}
-
-	// 连接 Redis
-	var redisClient *redis.Client
-	if cfg.RedisHost != "" {
-		redisClient = redis.NewClient(&redis.Options{
-			Addr:     fmt.Sprintf("%s:%s", cfg.RedisHost, cfg.RedisPort),
-			Password: cfg.RedisPassword,
-			DB:       cfg.RedisDB,
-		})
-		defer redisClient.Close()
 	}
 
 	serviceTokenSource, err := commonClient.NewOAuthServiceTokenSource(
@@ -130,7 +118,6 @@ func Run(parent context.Context) error {
 		catalogResourceSvc,
 		taskExecutionRepo,
 		cfg.SystemURL,
-		redisClient,
 		lifecycleController,
 	)
 

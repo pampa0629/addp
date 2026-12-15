@@ -19,7 +19,6 @@ import (
 	"github.com/addp/orchestrator/internal/config"
 	"github.com/addp/orchestrator/internal/repository"
 	"github.com/addp/orchestrator/internal/service"
-	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 )
 
@@ -52,15 +51,6 @@ func Run(parent context.Context) error {
 
 	log.Println("✅ 数据库连接成功")
 
-	// 初始化 Redis 客户端
-	redisAddr := fmt.Sprintf("%s:%s", cfg.RedisHost, cfg.RedisPort)
-	redisClient := redis.NewClient(&redis.Options{
-		Addr:     redisAddr,
-		Password: cfg.RedisPassword,
-		DB:       0,
-	})
-	log.Printf("✅ Redis 客户端已初始化: %s", redisAddr)
-
 	// 初始化 Repository
 	orchRepo := repository.NewOrchestrationRepository(db)
 
@@ -86,11 +76,10 @@ func Run(parent context.Context) error {
 	scheduler := service.NewScheduler(orchRepo, executionService, systemServiceClient)
 	log.Println("✅ TaskProvider 动态解析器已初始化")
 
-	// 设置路由（传递 taskProviderResolver、systemURL、redisClient 和 systemClient）
 	lifecycleController := newRuntimeLifecycle(runtimeContext)
 	router := api.SetupRouter(
 		orchRepo, executionService, taskProviderResolver,
-		cfg.SystemServiceURL, redisClient, systemServiceClient, taskAuthorizationClient, serviceTokenSource, lifecycleController,
+		cfg.SystemServiceURL, systemServiceClient, taskAuthorizationClient, serviceTokenSource, lifecycleController,
 	)
 	addr := fmt.Sprintf(":%s", cfg.ServerPort)
 	listener, err := net.Listen("tcp", addr)

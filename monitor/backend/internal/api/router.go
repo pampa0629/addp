@@ -10,7 +10,6 @@ import (
 	monitorauthorization "github.com/addp/monitor/internal/authorization"
 	"github.com/addp/monitor/internal/service"
 	"github.com/gin-gonic/gin"
-	"github.com/redis/go-redis/v9"
 	swaggerFiles "github.com/swaggo/files"
 	ginSwagger "github.com/swaggo/gin-swagger"
 )
@@ -27,7 +26,6 @@ func SetupRouter(
 	runtimePolicyService *service.RuntimePolicyService,
 	smtpRelayService *service.SMTPRelayService,
 	systemURL string,
-	redisClient *redis.Client,
 	systemClient *commonClient.SystemServiceClient,
 	lifecycle *modulelifecycle.Controller,
 	logPipeline *service.LogPipelineService,

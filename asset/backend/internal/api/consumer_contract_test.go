@@ -59,7 +59,7 @@ func TestConsumerProjectionFiltersVisibilityAndDerivesCurrentUser(t *testing.T) 
 	defer authServer.Close()
 	indexer := consumerSearchTestIndexer(t, []*models.Asset{&publishedChild, &published, &publishedOther, &draft, &otherTenant})
 	assetSvc := assetservice.NewAssetService(db, nil, indexer)
-	router := SetupRouter(db, authServer.URL, nil, assetSvc, modulelifecycle.NewStandalone("asset"))
+	router := SetupRouter(db, authServer.URL, assetSvc, modulelifecycle.NewStandalone("asset"))
 
 	list := consumerRequest(t, router, http.MethodGet, "/api/v1/asset/consumer/assets", "")
 	if list.Code != http.StatusOK || strings.Contains(list.Body.String(), "draft") || strings.Contains(list.Body.String(), "other") || !strings.Contains(list.Body.String(), "published") {
@@ -185,7 +185,7 @@ func TestConsumerApplicationsRequireUserPrincipal(t *testing.T) {
 	})
 	defer authServer.Close()
 	db := consumerTestDB(t)
-	router := SetupRouter(db, authServer.URL, nil, assetservice.NewAssetService(db, nil, nil), modulelifecycle.NewStandalone("asset"))
+	router := SetupRouter(db, authServer.URL, assetservice.NewAssetService(db, nil, nil), modulelifecycle.NewStandalone("asset"))
 	response := consumerRequest(t, router, http.MethodGet, "/api/v1/asset/consumer/applications", "")
 	if response.Code != http.StatusForbidden {
 		t.Fatalf("non-User application list must be denied: status=%d body=%s", response.Code, response.Body.String())
@@ -240,7 +240,7 @@ func TestConsumerRatingSeparatesCreateUpdateAndChecksEffectiveGrant(t *testing.T
 		"Bearer reader": {"asset.rating.read"},
 	})
 	defer authServer.Close()
-	router := SetupRouter(db, authServer.URL, nil, assetservice.NewAssetService(db, nil, nil), modulelifecycle.NewStandalone("asset"))
+	router := SetupRouter(db, authServer.URL, assetservice.NewAssetService(db, nil, nil), modulelifecycle.NewStandalone("asset"))
 	path := "/api/v1/asset/consumer/assets/" + int64String(asset.ID) + "/ratings"
 	ownPath := "/api/v1/asset/consumer/assets/" + int64String(asset.ID) + "/my-rating"
 	request := func(method, path, token, body string) *httptest.ResponseRecorder {

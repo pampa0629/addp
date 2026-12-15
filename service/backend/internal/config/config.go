@@ -26,12 +26,6 @@ type Config struct {
 	SecurityServiceURL  string
 	ServiceClientSecret string
 
-	// Redis 配置（用于资源变更事件同步）
-	RedisHost     string
-	RedisPort     string
-	RedisPassword string
-	RedisDB       int
-
 	// MinIO 配置（用于瓦片存储）
 	MinioEndpoint  string
 	MinioAccessKey string
@@ -64,12 +58,6 @@ func Load() *Config {
 	cfg.SystemServiceURL = systemURL
 
 	commonConfig.LoadDeploymentConfig(&cfg.BaseConfig)
-
-	// Redis 配置
-	cfg.RedisHost = commonConfig.GetEnv("REDIS_HOST", "localhost")
-	cfg.RedisPort = commonConfig.GetEnv("REDIS_PORT", "6379")
-	cfg.RedisPassword = commonConfig.GetEnv("REDIS_PASSWORD", "")
-	cfg.RedisDB = commonConfig.GetEnvInt("REDIS_DB", 0)
 
 	minioCfg := commonConfig.LoadBuiltinMinIOConfig()
 	cfg.MinioEndpoint = minioCfg.Endpoint

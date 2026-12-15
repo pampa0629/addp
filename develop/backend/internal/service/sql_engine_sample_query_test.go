@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
+
+	"github.com/addp/common/client"
 
 	"github.com/addp/common/engine/plugin"
 	commonModels "github.com/addp/common/models"
@@ -224,4 +227,33 @@ func sampleQueryCatalogPath(collection string) plugin.EngineCatalogPath {
 
 func (*sampleQueryProtectionGate) BeginPreparedGraphQuery(context.Context, uint, plugin.EnginePlugin, plugin.PreparedGraphQuery) (func(), error) {
 	return func() {}, nil
+}
+
+func TestExecuteIndexReadRechecksSamePlan(t *testing.T) {
+	target := plugin.IndexItemPath(9, "orders.v1")
+	denied := errors.New("denied")
+	for _, fail := range []int{0, 1, 2} {
+		checks, reads := 0, 0
+		analysis, err := plugin.NewQueryAnalysis("es_dsl", plugin.QuerySchemaCoverageUnknown)
+		if err != nil {
+			t.Fatal(err)
+		}
+		prepared, err := plugin.NewPreparedQuery(analysis, nil, func(context.Context) (*plugin.QueryReadSet, error) { return plugin.NewQueryReadSet(target) }, nil, func(context.Context) (*plugin.QueryResult, error) { reads++; return &plugin.QueryResult{}, nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := executeIndexRead(t.Context(), prepared, &target, func(_ context.Context, s *plugin.QueryReadSet) (*client.DevelopQueryReadObservation, error) {
+			if len(s.Paths) != 1 || s.Paths[0].StringPath() != "orders.v1" {
+				t.Fatal("wrong index")
+			}
+			checks++
+			if checks == fail {
+				return nil, denied
+			}
+			return &client.DevelopQueryReadObservation{ExpiresAt: time.Now().Add(time.Minute)}, nil
+		}, func(*plugin.QueryResult) error { return nil })
+		if (fail == 0) != (result != nil && err == nil) || fail != 0 && (!errors.Is(err, denied) || result != nil) || reads != map[int]int{0: 1, 1: 0, 2: 1}[fail] || checks != map[int]int{0: 2, 1: 1, 2: 2}[fail] {
+			t.Fatalf("fail=%d checks=%d reads=%d result=%v err=%v", fail, checks, reads, result, err)
+		}
+	}
 }

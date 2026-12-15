@@ -32,7 +32,6 @@ import (
 	transferRepo "github.com/addp/transfer/internal/repository"
 	"github.com/addp/transfer/internal/service"
 	"github.com/addp/transfer/internal/worker"
-	"github.com/redis/go-redis/v9"
 )
 
 // Run serves the module until cancellation or startup failure.
@@ -80,16 +79,6 @@ func Run(parent context.Context) error {
 	// 初始化 Repository 层
 	taskExecutionRepo := commonExecution.NewTaskExecutionRepository(db) // 统一执行记录仓库
 	log.Printf("✅ Repository 层初始化完成（使用统一执行表）")
-
-	redisAddr := fmt.Sprintf("%s:%s", cfg.RedisHost, cfg.RedisPort)
-
-	// 初始化 Redis 客户端（用于资源变更事件同步）
-	redisClient := redis.NewClient(&redis.Options{
-		Addr:     redisAddr,
-		Password: cfg.RedisPassword,
-		DB:       0, // Transfer 使用 DB 0（与任务队列可以共享）
-	})
-	log.Printf("✅ Redis 客户端已初始化用于资源事件同步: %s", redisAddr)
 
 	// 初始化 Pipeline 组件（简化版 - 暂时不启动）
 	// registry := pipeline.NewConnectorRegistry()
@@ -228,7 +217,7 @@ func Run(parent context.Context) error {
 	// 设置路由
 	lifecycleController := modulelifecycle.NewBusiness("transfer", commonClient.ModuleRuntimeRoleBackend)
 	fieldDefinitionRecommendationService := service.NewFieldDefinitionRecommendationService(engineDescriptor, metaFacts, systemRuntimeClient, protectionGate)
-	router := api.SetupRouter(api.NewCleanupResultHandler(db), taskService, executionService, continuousPolicyService, fieldDefinitionRecommendationService, cfg.SystemServiceURL, cfg.MetaServiceURL, redisClient, systemClient, systemRuntimeClient, lifecycleController)
+	router := api.SetupRouter(api.NewCleanupResultHandler(db), taskService, executionService, continuousPolicyService, fieldDefinitionRecommendationService, cfg.SystemServiceURL, cfg.MetaServiceURL, systemClient, systemRuntimeClient, lifecycleController)
 	addr := fmt.Sprintf(":%s", cfg.Port)
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {

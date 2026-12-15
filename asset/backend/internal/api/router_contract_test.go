@@ -46,7 +46,7 @@ func TestRouterEnforcesDeclaredPermissions(t *testing.T) {
 
 	authServer := authtest.NewTenantUserAuthContextServer(t, "7", tokenPermissions)
 	t.Cleanup(authServer.Close)
-	router := SetupRouter(nil, authServer.URL, nil, nil, modulelifecycle.NewStandalone("asset"))
+	router := SetupRouter(nil, authServer.URL, nil, modulelifecycle.NewStandalone("asset"))
 
 	for index, contract := range contracts {
 		contract := contract
@@ -138,7 +138,7 @@ func managementPermissions(keys ...string) []string {
 }
 
 func TestRouterPublishesOnlyImplementedTypeDefinitionOperations(t *testing.T) {
-	router := SetupRouter(nil, "http://system", nil, nil, modulelifecycle.NewStandalone("asset"))
+	router := SetupRouter(nil, "http://system", nil, modulelifecycle.NewStandalone("asset"))
 	routes := make(map[string]struct{})
 	for _, route := range router.Routes() {
 		routes[fmt.Sprintf("%s %s", route.Method, route.Path)] = struct{}{}

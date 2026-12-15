@@ -14,7 +14,6 @@ import (
 	"github.com/addp/orchestrator/internal/repository"
 	"github.com/addp/orchestrator/internal/service"
 	"github.com/gin-gonic/gin"
-	"github.com/redis/go-redis/v9"
 	swaggerFiles "github.com/swaggo/files"
 	ginSwagger "github.com/swaggo/gin-swagger"
 )
@@ -25,7 +24,6 @@ func SetupRouter(
 	executionService *service.ExecutionService,
 	taskProviderResolver *service.TaskProviderResolver,
 	systemURL string,
-	redisClient *redis.Client,
 	systemClient *commonClient.SystemServiceClient,
 	taskAuthorizationClient *commonClient.SystemExecutionAuthorizationClient,
 	serviceTokens commonClient.ServiceTokenProvider,
