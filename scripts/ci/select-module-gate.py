@@ -837,7 +837,7 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
         # the selected files or decision visible to the comparison.
         guard = ast.parse(
             "if frontend and not release_selection:\n"
-            "    original = changed_gate.changed_files_between(repository, base, head)\n"
+            "    original = matrix.original if matrix else changed_gate.changed_files_between(repository, base, head)\n"
             "    if files != original and (CHANGE_SELECTOR in original or MODULE_SELECTOR in original):\n"
             "        return True, 'selector maintenance changed the input paths'"
         ).body[0]
@@ -1610,6 +1610,25 @@ def select_mysql_cases(repository: Path, environment: dict[str, str]) -> list[st
     )]
 
 
+class FrontendMatrixInputs:
+    """One matrix evaluation, never shared across revisions or CI events."""
+
+    def __init__(self, repository: Path, environment: dict[str, str]):
+        self.gate = load_changed_gate(repository)
+        self.registered = self.gate.MODULE_GATE.discover_modules(repository)
+        self.base, self.head = selection_range(self.gate, repository, environment)
+        self.paths = self.gate.module_paths_between(repository, self.base, self.head) if self.base else []
+        self.original = self.gate.changed_files_between(repository, self.base, self.head) if self.base else []
+        self.affected: dict[tuple[str, ...], list[str]] = {}
+
+    def affected_modules(self, repository: Path, files: list[str]) -> list[str]:
+        # A module-specific Make target can change the effective paths within one matrix.
+        key = tuple(files)
+        if key not in self.affected:
+            self.affected[key] = self.gate.affected_modules(repository, files, frontend=True)
+        return self.affected[key]
+
+
 def select_module(
     repository: Path,
     module_name: str,
@@ -1617,31 +1636,38 @@ def select_module(
     *,
     t2_gate: str | None = None,
     frontend: bool = False,
+    matrix: FrontendMatrixInputs | None = None,
     isolated_plugin_inputs: bool = False,
     t2_inputs_only: bool = False,
     t2_execution_inputs: bool = False,
     t2_case: str | None = None,
     runtime_engine_messages: tuple[str, ...] | None = None,
 ) -> tuple[bool, str]:
-    changed_gate = load_changed_gate(repository)
-    registered = changed_gate.MODULE_GATE.discover_modules(repository)
+    if matrix and (not frontend or t2_gate or environment.get("ADDP_CI_RELEASE_SELECTION") == "true"):
+        raise SelectionError("matrix inputs require a standalone frontend selection")
+    changed_gate = matrix.gate if matrix else load_changed_gate(repository)
+    registered = matrix.registered if matrix else changed_gate.MODULE_GATE.discover_modules(repository)
     if module_name not in registered:
         raise SelectionError(f"unknown module {module_name!r}")
     inputs = registered_t2_inputs(repository, module_name, t2_gate, t2_case) if t2_gate else ()
     if (isolated_plugin_inputs or t2_inputs_only or t2_execution_inputs or t2_case or runtime_engine_messages is not None) and not inputs:
         raise SelectionError("scoped T2 selection requires a registered T2 gate")
 
-    base, head = selection_range(changed_gate, repository, environment)
+    base, head = (matrix.base, matrix.head) if matrix else selection_range(changed_gate, repository, environment)
     if not base:
         return True, head
     release_selection = environment.get("ADDP_CI_RELEASE_SELECTION") == "true"
     backend_selection = release_selection or environment.get("ADDP_CI_BACKEND_SELECTION") == "true"
     consumer = ("isolated_plugin_inputs" if isolated_plugin_inputs else
                 "t2_execution_inputs" if t2_execution_inputs else "release")
-    files = (release_changed_paths(changed_gate, repository, base, head, inputs, consumer=consumer) if release_selection
-             else changed_gate.module_paths_between(repository, base, head, inputs))
+    if matrix:
+        files = matrix.paths.copy()
+    elif release_selection:
+        files = release_changed_paths(changed_gate, repository, base, head, inputs, consumer=consumer)
+    else:
+        files = changed_gate.module_paths_between(repository, base, head, inputs)
     if frontend and not release_selection:
-        original = changed_gate.changed_files_between(repository, base, head)
+        original = matrix.original if matrix else changed_gate.changed_files_between(repository, base, head)
         if files != original and (CHANGE_SELECTOR in original or MODULE_SELECTOR in original):
             return True, "selector maintenance changed the input paths"
     if backend_selection and not release_selection:
@@ -1762,7 +1788,7 @@ def select_module(
         if t2_gate == "monitor-metrics":
             plugins += ("common/format/plugins/",)
         files = [path for path in files if not path.startswith(plugins)]
-    affected = changed_gate.affected_modules(
+    affected = matrix.affected_modules(repository, files) if matrix else changed_gate.affected_modules(
         repository, files, frontend=frontend, include_t2_inputs=t2_gate is None, release_selection=release_selection,
     )
     if module_name in frontend_owners:

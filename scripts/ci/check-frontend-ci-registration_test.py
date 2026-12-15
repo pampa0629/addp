@@ -342,6 +342,7 @@ class FrontendCIRegistrationTest(unittest.TestCase):
             "[command]/usr/bin/git log -1 --format=%H", tested, "node: v24.22.3", "##[group]Run npm ci",
             "##[group]Run make test-graph-frontend", f"ADDP_CI_GATE_RESULT {json.dumps(record)}"))
         selector = MODULE.runpy.run_path(str(SCRIPT.with_name("select-module-gate.py")))
+        selector["FrontendMatrixInputs"] = lambda *args: None
         selector["select_module"] = lambda *args, **kwargs: (True, "shared input")
 
         def select(log=logs, **changes):
@@ -435,7 +436,12 @@ class FrontendCIRegistrationTest(unittest.TestCase):
         summary = self.repository / "summary"
         environment = {"ADDP_CI_EVENT": "pull_request", "ADDP_CI_HEAD": "HEAD", "ADDP_CI_PR_BASE": base,
                        "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary)}
-        MODULE.select_frontend_matrix(self.repository, environment)
+        with patch.object(subprocess, "run", wraps=subprocess.run) as calls:
+            MODULE.select_frontend_matrix(self.repository, environment)
+        commands = [call.args[0] for call in calls.call_args_list]
+        # One raw and one module-scoped diff, independent of the five entries.
+        self.assertEqual(2, sum(cmd[:2] == ["git", "diff"] for cmd in commands))
+        self.assertEqual(2, sum(cmd[:2] == ["git", "ls-files"] and "go.mod" in cmd for cmd in commands))
         self.assertEqual('matrix={"include":[]}\nselected=false\n', output.read_text())
         self.assertIn("Skipped by path selection: model, ontology, other, quality, sample", summary.read_text())
 
@@ -509,6 +515,21 @@ class FrontendCIRegistrationTest(unittest.TestCase):
             "target": "test-ontology-frontend",
             "playwright": True,
         }]}, json.loads(matrix.removeprefix("matrix=")))
+
+        # Earlier modules discard the Makefile. The actual target must retain it.
+        makefile = self.repository / "Makefile"
+        recipe = "test-quality-frontend:\n\t@bash scripts/test/quality-gate.sh\n"
+        makefile.write_text(makefile.read_text() + recipe)
+        git("add", "Makefile")
+        git("commit", "-qm", "register standalone target")
+        before_recipe = git("rev-parse", "HEAD")
+        makefile.write_text(makefile.read_text().replace("quality-gate.sh", "other-gate.sh"))
+        git("add", "Makefile")
+        git("commit", "-qm", "change one frontend recipe")
+        output.write_text("")
+        MODULE.select_frontend_matrix(self.repository, environment | {"ADDP_CI_PR_BASE": before_recipe})
+        matrix = json.loads(output.read_text().splitlines()[0].removeprefix("matrix="))
+        self.assertEqual(["quality"], [entry["module"] for entry in matrix["include"]])
 
     def test_matrix_uses_frontend_controls_and_preserves_mixed_changes(self) -> None:
         def commit(message):
