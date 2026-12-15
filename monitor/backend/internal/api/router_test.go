@@ -2,12 +2,14 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
 	commonauth "github.com/addp/common/authorization"
+	"github.com/addp/common/client"
 	commonexecution "github.com/addp/common/execution"
 	"github.com/addp/common/execution/executiontest"
 	"github.com/addp/common/models"
@@ -18,31 +20,26 @@ import (
 	"gorm.io/gorm"
 )
 
-type taskProviderAuditLister struct{}
-
-func (taskProviderAuditLister) ListTaskProviders() ([]*models.TaskProvider, error) {
-	capabilities := models.JSONString(`{"task_capabilities":[{"type":"sync","display_name":"Sync","edit_url":"/transfer/tasks/{id}/edit"}]}`)
-	return []*models.TaskProvider{{
-		ModuleName: "transfer",
-		TaskProviderDeclaration: models.TaskProviderDeclaration{
-			DisplayName:  "Transfer",
-			Capabilities: &capabilities,
-		},
-		Backends: []models.TaskProviderBackend{{InstanceID: "internal-instance", BaseURL: "http://internal.example:8080"}},
-	}}, nil
-}
-
 func TestTaskProviderDirectoryUsesExecutionReadAndOmitsBackends(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	systemServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	systemServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v1/system/runtime/task-providers" {
+			capabilities := models.JSONString(`{"task_capabilities":[{"type":"sync","display_name":"Sync","edit_url":"/transfer/tasks/{id}/edit"}]}`)
+			_ = json.NewEncoder(w).Encode([]models.TaskProvider{{
+				ModuleName:              "transfer",
+				TaskProviderDeclaration: models.TaskProviderDeclaration{DisplayName: "Transfer", Capabilities: &capabilities},
+				Backends:                []models.TaskProviderBackend{{InstanceID: "internal-instance", BaseURL: "http://internal.example:8080"}},
+			}})
+			return
+		}
 		if err := json.NewEncoder(w).Encode(monitorTenantAuthContext()); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 		}
 	}))
 	defer systemServer.Close()
 
-	healthService := service.NewHealthCheckService(taskProviderAuditLister{})
+	healthService := service.NewHealthCheckService(client.NewSystemServiceClient(systemServer.URL, auditTestTokens{}, systemServer.Client()))
 	router := SetupRouter(nil, nil, healthService, nil, nil, nil, nil, nil, nil, systemServer.URL, nil, modulelifecycle.NewStandalone("monitor"), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/monitor/task-providers", nil)
 	request.Header.Set("Authorization", "Bearer addp_at_monitor")
@@ -274,5 +271,34 @@ func monitorTenantAuthContext() commonauth.AuthContext {
 			IssuedAt:  issuedAt,
 			ExpiresAt: issuedAt.Add(15 * time.Minute),
 		},
+	}
+}
+
+func TestSingleProviderReadsOnlyCurrentDetail(t *testing.T) {
+	system := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/system/runtime/task-providers/meta":
+			_ = json.NewEncoder(w).Encode(models.TaskProvider{ModuleName: "meta", UnavailableReason: "no_valid_backend"})
+		case "/api/v1/system/runtime/task-providers/unknown":
+			w.WriteHeader(http.StatusNotFound)
+		case "/api/v1/system/runtime/task-providers/transfer":
+			w.WriteHeader(http.StatusServiceUnavailable)
+		default:
+			t.Errorf("unexpected request to %s", r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer system.Close()
+	svc := service.NewHealthCheckService(client.NewSystemServiceClient(system.URL, auditTestTokens{}, system.Client()))
+	if status, err := svc.CheckProviderHealth(t.Context(), "meta"); err != nil || status.Module != "meta" || status.Status != "down" {
+		t.Fatalf("offline declaration=%v err=%v", status, err)
+	}
+	for _, name := range []string{"unknown", "..", " meta ", "meta/other"} {
+		if _, err := svc.CheckProviderHealth(t.Context(), name); !errors.Is(err, service.ErrTaskProviderNotFound) {
+			t.Errorf("provider %q err=%v", name, err)
+		}
+	}
+	if _, err := svc.CheckProviderHealth(t.Context(), "transfer"); err == nil || errors.Is(err, service.ErrTaskProviderNotFound) {
+		t.Fatalf("provider outage=%v", err)
 	}
 }

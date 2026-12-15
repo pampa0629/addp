@@ -1,4 +1,4 @@
-package service
+package segmentation
 
 import (
 	"bytes"
@@ -53,5 +53,29 @@ func TestSegmentVectorsPreservesInstancesAndHoles(t *testing.T) {
 	if _, _, err := segmentVectors([]inference.InstanceMask{prediction},
 		segmentGeoReference{[6]float64{0, 1, 0, 0, 0, -1}, 4326}, ImageWindow{Width: 8, Height: 8}, 8, 8); err == nil {
 		t.Fatal("out-of-bounds model mask was accepted")
+	}
+}
+
+func TestSegmentMaskRingsSplitsTouchingHole(t *testing.T) {
+	// A one-pixel courtyard touches the exterior at a single corner.
+	mask := image.NewGray(image.Rect(0, 0, 3, 3))
+	copy(mask.Pix, []byte{255, 255, 255, 255, 0, 255, 255, 255, 0})
+	rings := segmentMaskRings(mask)
+	if len(rings) != 2 {
+		t.Fatalf("expected a shell and hole, got %v", rings)
+	}
+	area := 0
+	for _, ring := range rings {
+		seen := map[image.Point]bool{}
+		for _, pt := range ring.points[:len(ring.points)-1] {
+			if seen[pt] {
+				t.Fatalf("self-touching ring %v", ring)
+			}
+			seen[pt] = true
+		}
+		area += ring.area2
+	}
+	if area != 14 || rings[0].area2*rings[1].area2 >= 0 {
+		t.Fatalf("wrong ring orientation or area %v", rings)
 	}
 }

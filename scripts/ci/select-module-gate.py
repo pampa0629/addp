@@ -5,12 +5,14 @@ from __future__ import annotations
 
 import argparse
 import ast
+import hashlib
 import importlib.util
 import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
@@ -546,14 +548,22 @@ def selection_inputs(selection: dict, consumer_outputs: set[str], *, execution_i
     return {**selection, "outputs": retained_outputs, "steps": retained_steps}
 
 
-def workflow_snapshots(repository: Path, base: str, head: str, path: str) -> list[dict | None]:
-    ancestor = subprocess.check_output(["git", "merge-base", base, head], cwd=repository, text=True).strip()
-    sources = []
-    for revision in (ancestor, head):
-        snapshot = subprocess.run(["git", "show", f"{revision}:{path}"], cwd=repository, capture_output=True)
-        if snapshot.returncode:
-            return [None, None]
-        sources.append(snapshot.stdout.decode())
+def _merge_base(repository: Path, base: str, head: str) -> str:
+    return subprocess.check_output(["git", "merge-base", base, head], cwd=repository, text=True).strip()
+
+
+_commit_merge_base = lru_cache(maxsize=32)(_merge_base)
+
+
+def merge_base(repository: Path, base: str, head: str) -> str:
+    # Symbolic revisions can move between comparisons, even in one checkout.
+    if all(re.fullmatch(r"[0-9a-f]{40}", ref) for ref in (base, head)):
+        return _commit_merge_base(repository.resolve(), base, head)
+    return _merge_base(repository, base, head)
+
+
+@lru_cache(maxsize=8)
+def parsed_workflows(sources: tuple[str, ...]) -> str:
     # Preserve scalar spelling and quoting. A YAML 1.1 loader alone folds
     # e.g. a changed env value from "yes" to "on" into the same boolean.
     parse_workflows = """
@@ -563,15 +573,31 @@ def workflow_snapshots(repository: Path, base: str, head: str, path: str) -> lis
         tree.grep(Psych::Nodes::Scalar).each do |n|
           n.value = [n.style, n.value].to_json unless n.plain
           n.tag = 'tag:yaml.org,2002:str'
+          # Emit the explicit tag even when Psych would infer a boolean.
+          n.plain = n.quoted = false
         end
         YAML.safe_load(tree.yaml)
       end)
     """
-    decoded = subprocess.check_output(
+    return subprocess.check_output(
         ["ruby", "-rjson", "-ryaml", "-e", parse_workflows],
         input=json.dumps(sources), text=True,
     )
-    return json.loads(decoded)
+
+
+def workflow_snapshots(repository: Path, base: str, head: str, path: str) -> list[dict | None]:
+    ancestor = merge_base(repository, base, head)
+    sources = []
+    for revision in dict.fromkeys((ancestor, head)):
+        snapshot = subprocess.run(["git", "show", f"{revision}:{path}"], cwd=repository, capture_output=True)
+        if snapshot.returncode:
+            return [None, None]
+        sources.append(snapshot.stdout.decode())
+    # Consumers pop jobs and steps. Only share the immutable JSON, never a mutable tree.
+    if sources[0] == sources[-1]:
+        encoded = parsed_workflows((sources[0],))
+        return [json.loads(encoded)[0], json.loads(encoded)[0]]
+    return json.loads(parsed_workflows(tuple(sources)))
 
 
 def connect_switch_inputs(command: str) -> tuple[str, str] | None:
@@ -659,8 +685,7 @@ def unchanged_platform_jobs(repository: Path, base: str, head: str) -> set[str]:
     return unchanged
 
 
-def release_job_unchanged(repository: Path, base: str, head: str, gate: str, *, execution_inputs: bool = False) -> bool:
-    snapshots = workflow_snapshots(repository, base, head, RELEASE_WORKFLOW)
+def release_job_unchanged(snapshots: list[dict | None], gate: str, *, execution_inputs: bool = False) -> bool:
     if gate in RELEASE_PATH_JOBS:
         # Shell selectors share the full selection job. Compare it and the
         # consumer while leaving independent Release/T2 jobs out of scope.
@@ -698,7 +723,7 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
             elif not (isinstance(node, ast.FunctionDef) and node.name in {"main", "select_platform_scope"}):
                 if any(isinstance(ref, ast.Name) and ref.id in predicates for ref in ast.walk(node)):
                     return None
-        if consumer in {"runtime", "platform-checks"}:
+        if consumer in {"runtime", "platform-checks", "platform-python"}:
             # This control only routes platform preflight and frontend registration.
             for node in tree.body:
                 if isinstance(node, ast.FunctionDef) and node.name == "selector_checks_only":
@@ -706,13 +731,28 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
                 elif not (isinstance(node, ast.FunctionDef) and node.name == "select_platform_scope"):
                     if any(isinstance(ref, ast.Name) and ref.id == "selector_checks_only" for ref in ast.walk(node)):
                         return None
-        if consumer in {"frontend-paths", "platform-checks"}:
+        if consumer in {"runtime", "frontend-matrix", "platform-python"}:
+            # --runtime-paths is a separate CLI operation for shell gates.
+            # Preserve its condition, the shared parser and all other dispatch.
+            main = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main"), None)
+            if main is None:
+                return None
+            for block in main.body:
+                if not isinstance(block, ast.Try):
+                    continue
+                for stmt in block.body:
+                    if isinstance(stmt, ast.If) and not stmt.orelse and ast.unparse(stmt.test) == "args.runtime_paths":
+                        stmt.body = [ast.Pass()]
+        if consumer in {"frontend-paths", "frontend-matrix", "platform-checks"}:
             return tree
-    if consumer == "runtime":
-        # Keep the entire runtime command and shared helpers. Only mask bodies
-        # called exclusively by the two independent CLI branches.
+    if consumer in {"runtime", "platform-python"}:
+        # Module-based Python jobs also bypass the separate Runtime command.
+        # Only mask bodies referenced exclusively from their own CLI branch.
         main = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main"), None)
-        for flag, name in (("go_workspace", "select_go_workspace"), ("platform_ci", "select_platform_scope")):
+        commands = [("go_workspace", "select_go_workspace"), ("platform_ci", "select_platform_scope")]
+        if consumer == "platform-python":
+            commands.append(("runtime_jobs", "select_runtime_jobs"))
+        for flag, name in commands:
             dispatch = next((n for n in ast.walk(main) if isinstance(n, ast.If)
                              and ast.unparse(n.test) == f"args.{flag}"), None) if main else None
             refs = [n for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id == name]
@@ -837,7 +877,6 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
         # the selected files or decision visible to the comparison.
         guard = ast.parse(
             "if frontend and not release_selection:\n"
-            "    original = changed_gate.changed_files_between(repository, base, head)\n"
             "    if files != original and (CHANGE_SELECTOR in original or MODULE_SELECTOR in original):\n"
             "        return True, 'selector maintenance changed the input paths'"
         ).body[0]
@@ -917,6 +956,12 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
                     and isinstance(node.test.ops[0], ast.In) and isinstance(node.test.comparators[0], ast.Set)
                     and all(isinstance(x, ast.Constant) and isinstance(x.value, str) for x in node.test.comparators[0].elts)):
                 function.body.remove(node)
+    # Frontend, Go, Execution and Release never enter the Platform-only Python branch.
+    if not change and consumer != "module":
+        function.body = [stmt for stmt in function.body if not (
+            isinstance(stmt, ast.If) and not stmt.orelse and ast.unparse(stmt.test) ==
+            "not (frontend or release_selection or t2_gate) and module_name in PLATFORM_PYTHON_JOBS"
+        )]
     if consumer in {"without-pr-evidence", "frontend"}:
         # Go, Execution and frontend input selection do not read PR results.
         # Keep dispatch, shared helpers and any new references in the comparison.
@@ -974,12 +1019,6 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
     if len(blocks) != 1 or blocks[0].orelse:
         return None
     function.body.remove(blocks[0])
-    # Release selectors never enter the Platform-only Python branch.
-    if not change:
-        function.body = [stmt for stmt in function.body if not (
-            isinstance(stmt, ast.If) and not stmt.orelse and ast.unparse(stmt.test) ==
-            "not (frontend or release_selection or t2_gate) and module_name in PLATFORM_PYTHON_JOBS"
-        )]
 
     if change:
         excluded = {"FRONTEND_PRIVATE_STORAGE_INPUTS", "unchanged_platform_consumers",
@@ -1023,7 +1062,7 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
         excluded.add("runpy")
     for root in tree.body:
         forbidden = excluded
-        if isinstance(root, ast.FunctionDef) and root.name in {"release_changed_paths", "select_module"}:
+        if isinstance(root, ast.FunctionDef) and root.name in {"release_changed_paths", "select_module", "prepare_release_inputs"}:
             forbidden = excluded - {"scoped_selector_unchanged"}
         if any((isinstance(node, ast.Name) and node.id in forbidden)
                or (isinstance(node, ast.Attribute) and node.attr in commands) for node in ast.walk(root)):
@@ -1033,7 +1072,7 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
 
 @lru_cache(maxsize=16)
 def scoped_selector_unchanged(repository: Path, base: str, head: str, path: str, *, consumer: str = "release") -> bool:
-    ancestor = subprocess.check_output(["git", "merge-base", base, head], cwd=repository, text=True).strip()
+    ancestor = merge_base(repository, base, head)
     scopes = []
     for revision in (ancestor, head):
         try:
@@ -1048,12 +1087,73 @@ def scoped_selector_unchanged(repository: Path, base: str, head: str, path: str,
     return scopes[0] == scopes[1]
 
 
+def release_identity(repository: Path, environment: dict[str, str]) -> list[str]:
+    return [str(repository.resolve()), *(environment.get(key, "") for key in (
+        "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_REF", "ADDP_CI_EVENT", "ADDP_CI_HEAD",
+        "ADDP_CI_BEFORE", "ADDP_CI_PR_BASE", "ADDP_CI_SCHEDULE_BASE",
+    ))]
+
+
+def prepare_release_inputs(repository: Path, environment: dict[str, str]) -> None:
+    """Share inputs only between the read-only steps of one Release selection job."""
+    if environment.get("ADDP_CI_RELEASE_SELECTION") != "true":
+        raise SelectionError("expected a Release selection job")
+    gate = load_changed_gate(repository)
+    base, head = selection_range(gate, repository, environment)
+    if not base or not all(re.fullmatch(r"[0-9a-f]{40}", ref) for ref in (base, head)):
+        return  # Full runs and moving refs keep the standalone selection path.
+    original = gate.changed_files_between(repository, base, head)
+    registry = gate.MODULE_GATE.ModuleRegistry(repository)
+    snapshot = {
+        "identity": release_identity(repository, environment),
+        "base": base, "original": original, "modules": sorted(registry.modules),
+        "declarations": gate.declared_gate_inputs(registry.scripts),
+        "common_go": sorted(gate.file_consumers(repository, "*/go.mod", "github.com/addp/common"))
+        if any(path.startswith("common/") for path in original) else [],
+        "unchanged": {
+            consumer: [path for path in (CHANGE_SELECTOR, MODULE_SELECTOR)
+                       if path in original and scoped_selector_unchanged(repository, base, head, path, consumer=consumer)]
+            for consumer in ("release", "isolated_plugin_inputs", "t2_execution_inputs")
+        },
+        "workflow": workflow_snapshots(repository, base, head, RELEASE_WORKFLOW) if RELEASE_WORKFLOW in original else None,
+    }
+    data = json.dumps(snapshot).encode()
+    with tempfile.NamedTemporaryFile(prefix="release-", dir=required_environment(environment, "RUNNER_TEMP"),
+                                     delete=False) as output:
+        output.write(data)
+    with Path(required_environment(environment, "GITHUB_ENV")).open("a") as env:
+        print(f"ADDP_CI_RELEASE_INPUTS={Path(output.name).name}:{hashlib.sha256(data).hexdigest()}", file=env)
+
+
+def read_release_inputs(repository: Path, environment: dict[str, str]) -> dict | None:
+    if (environment.get("ADDP_CI_RELEASE_SELECTION") != "true"
+            or environment.get("ADDP_CI_FORCE", "").lower() == "true"
+            or "ADDP_CI_RELEASE_INPUTS" not in environment):
+        return None
+    name, _, digest = environment["ADDP_CI_RELEASE_INPUTS"].partition(":")
+    if not re.fullmatch(r"release-[A-Za-z0-9_-]+", name):
+        raise SelectionError("invalid Release input reference")
+    try:
+        data = (Path(required_environment(environment, "RUNNER_TEMP")) / name).read_bytes()
+    except OSError as error:
+        raise SelectionError("Release selection inputs unavailable") from error
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise SelectionError("Release selection inputs changed")
+    snapshot = json.loads(data)
+    if snapshot["identity"] != release_identity(repository, environment):
+        raise SelectionError("Release selection range changed")
+    return snapshot
+
+
 def release_changed_paths(changed_gate, repository: Path, base: str, head: str,
-                          declared_inputs: tuple[str, ...] = (), *, consumer: str = "release") -> list[str]:
-    files = changed_gate.module_paths_between(repository, base, head, declared_inputs)
+                          declared_inputs: tuple[str, ...] = (), *, consumer: str = "release",
+                          snapshot: dict | None = None) -> list[str]:
+    files = changed_gate.module_paths_between(repository, base, head, declared_inputs,
+                                              original=snapshot["original"] if snapshot else None)
     ignored = set(RELEASE_OTHER_CI_FILES)
     for path in (CHANGE_SELECTOR, MODULE_SELECTOR):
-        if path in files and scoped_selector_unchanged(repository, base, head, path, consumer=consumer):
+        if path in files and (path in snapshot["unchanged"][consumer] if snapshot else
+                              scoped_selector_unchanged(repository, base, head, path, consumer=consumer)):
             ignored.add(path)
     ignored = {path for path in ignored if not changed_gate.MODULE_GATE.gate_input_covers(declared_inputs, path)}
     ignored.update(changed_gate.backend_gate_exclusions(declared_inputs))
@@ -1062,7 +1162,7 @@ def release_changed_paths(changed_gate, repository: Path, base: str, head: str,
 
 @lru_cache(maxsize=16)
 def frontend_change_selector_unchanged(repository: Path, base: str, head: str, *, matrix: bool = False) -> bool:
-    ancestor = subprocess.check_output(["git", "merge-base", base, head], cwd=repository, text=True).strip()
+    ancestor = merge_base(repository, base, head)
     signatures = []
     for revision in (ancestor, head):
         snapshot = subprocess.run(["git", "show", f"{revision}:{CHANGE_SELECTOR}"], cwd=repository, capture_output=True, text=True)
@@ -1075,7 +1175,8 @@ def frontend_change_selector_unchanged(repository: Path, base: str, head: str, *
         source = source.replace("if args.python_runtime_jobs:\n            select_python_runtime_jobs(",
                                 "if args.runtime_jobs:\n            select_runtime_jobs(")
         try:
-            source_tree = scoped_selector_tree(source, CHANGE_SELECTOR, "frontend-paths")
+            source_tree = scoped_selector_tree(source, CHANGE_SELECTOR,
+                                               "frontend-matrix" if matrix else "frontend-paths")
         except SyntaxError:
             return False
         if source_tree is None:
@@ -1288,7 +1389,7 @@ def select_owner_go_runners(repository: Path, environment: dict[str, str]) -> No
     files = changed_gate.module_paths_between(repository, base, head) if base else []
     go_roots = set()
     if files:
-        base = subprocess.check_output(["git", "merge-base", base, head], cwd=repository, text=True).strip()
+        base = merge_base(repository, base, head)
         for revision in (base, head):
             go_roots.update(path.removesuffix("go.mod") for path in changed_gate.git_paths(
                 repository, ["ls-tree", "-r", "-z", "--name-only", revision],
@@ -1299,6 +1400,9 @@ def select_owner_go_runners(repository: Path, environment: dict[str, str]) -> No
                                   "scripts/test/changed-gate.py"))}
     shared.difference_update(changed_gate.COMMON_GUIDES)
     shared.difference_update(changed_gate.BUILD_REGISTRATION_TESTS)
+    # Platform validates build and Online registration independently of Go-only T1.
+    shared.discard("scripts/ci/check-build-registration.py")
+    shared.difference_update(path for path in changed_gate.REGISTRATION_ONLY_FILES if path.startswith("scripts/ci/"))
     if CHANGE_SELECTOR in shared and frontend_change_selector_unchanged(repository, base, head):
         shared.remove(CHANGE_SELECTOR)
     shared.difference_update(RELEASE_REGISTRATION)
@@ -1592,7 +1696,9 @@ def select_mysql_cases(repository: Path, environment: dict[str, str]) -> list[st
         return list(inputs)
     files = release_changed_paths(changed_gate, repository, base, head)
     if any(path.startswith(".github/actions/ci-gate-summary/") for path in files) or (
-        RELEASE_WORKFLOW in files and not release_job_unchanged(repository, base, head, gate, execution_inputs=True)
+        RELEASE_WORKFLOW in files and not release_job_unchanged(
+            workflow_snapshots(repository, base, head, RELEASE_WORKFLOW), gate, execution_inputs=True,
+        )
     ):
         return list(inputs)
     selected = set()
@@ -1610,6 +1716,27 @@ def select_mysql_cases(repository: Path, environment: dict[str, str]) -> list[st
     )]
 
 
+class FrontendMatrixInputs:
+    """One matrix evaluation, never shared across revisions or CI events."""
+
+    def __init__(self, repository: Path, environment: dict[str, str]):
+        self.gate = load_changed_gate(repository)
+        self.registry = self.gate.MODULE_GATE.ModuleRegistry(repository)
+        self.base, self.head = selection_range(self.gate, repository, environment)
+        self.original = self.gate.changed_files_between(repository, self.base, self.head) if self.base else []
+        self.paths = self.gate.module_paths_between(
+            repository, self.base, self.head, original=self.original,
+        ) if self.base else []
+        self.affected: dict[tuple[str, ...], list[str]] = {}
+
+    def affected_modules(self, repository: Path, files: list[str]) -> list[str]:
+        # A module-specific Make target can change the effective paths within one matrix.
+        key = tuple(files)
+        if key not in self.affected:
+            self.affected[key] = self.gate.affected_modules(repository, files, frontend=True, registry=self.registry)
+        return self.affected[key]
+
+
 def select_module(
     repository: Path,
     module_name: str,
@@ -1617,31 +1744,48 @@ def select_module(
     *,
     t2_gate: str | None = None,
     frontend: bool = False,
+    matrix: FrontendMatrixInputs | None = None,
     isolated_plugin_inputs: bool = False,
     t2_inputs_only: bool = False,
     t2_execution_inputs: bool = False,
     t2_case: str | None = None,
     runtime_engine_messages: tuple[str, ...] | None = None,
 ) -> tuple[bool, str]:
-    changed_gate = load_changed_gate(repository)
-    registered = changed_gate.MODULE_GATE.discover_modules(repository)
+    if matrix and (not frontend or t2_gate or environment.get("ADDP_CI_RELEASE_SELECTION") == "true"):
+        raise SelectionError("matrix inputs require a standalone frontend selection")
+    changed_gate = matrix.gate if matrix else load_changed_gate(repository)
+    snapshot = read_release_inputs(repository, environment)
+    registry = matrix.registry if matrix else None
+    if snapshot:
+        registered = snapshot["modules"]
+    else:
+        registry = registry or changed_gate.MODULE_GATE.ModuleRegistry(repository)
+        registered = registry.modules
     if module_name not in registered:
         raise SelectionError(f"unknown module {module_name!r}")
     inputs = registered_t2_inputs(repository, module_name, t2_gate, t2_case) if t2_gate else ()
     if (isolated_plugin_inputs or t2_inputs_only or t2_execution_inputs or t2_case or runtime_engine_messages is not None) and not inputs:
         raise SelectionError("scoped T2 selection requires a registered T2 gate")
 
-    base, head = selection_range(changed_gate, repository, environment)
+    if snapshot:
+        base, head = snapshot["base"], environment["ADDP_CI_HEAD"]
+    else:
+        base, head = (matrix.base, matrix.head) if matrix else selection_range(changed_gate, repository, environment)
     if not base:
         return True, head
     release_selection = environment.get("ADDP_CI_RELEASE_SELECTION") == "true"
     backend_selection = release_selection or environment.get("ADDP_CI_BACKEND_SELECTION") == "true"
     consumer = ("isolated_plugin_inputs" if isolated_plugin_inputs else
                 "t2_execution_inputs" if t2_execution_inputs else "release")
-    files = (release_changed_paths(changed_gate, repository, base, head, inputs, consumer=consumer) if release_selection
-             else changed_gate.module_paths_between(repository, base, head, inputs))
-    if frontend and not release_selection:
+    if matrix:
+        original = matrix.original
+        files = matrix.paths.copy()
+    elif release_selection:
+        files = release_changed_paths(changed_gate, repository, base, head, inputs, consumer=consumer, snapshot=snapshot)
+    else:
         original = changed_gate.changed_files_between(repository, base, head)
+        files = changed_gate.module_paths_between(repository, base, head, inputs, original=original)
+    if frontend and not release_selection:
         if files != original and (CHANGE_SELECTOR in original or MODULE_SELECTOR in original):
             return True, "selector maintenance changed the input paths"
     if backend_selection and not release_selection:
@@ -1665,15 +1809,17 @@ def select_module(
         if CHANGE_SELECTOR in files and frontend_change_selector_unchanged(repository, base, head, matrix=True):
             files.remove(CHANGE_SELECTOR)
     if not (frontend or release_selection or t2_gate) and module_name in PLATFORM_PYTHON_JOBS:
-        # Platform's Python jobs use the module matrix, but neither run the
-        # frontend registration nor consume the other selectors' unit tests.
+        # Build and frontend registration run independently of these Python tests.
         files = [path for path in files if path not in {
+            "scripts/ci/check-build-registration.py",
             FRONTEND_REGISTRATION, "scripts/ci/check-frontend-ci-registration_test.py",
             "scripts/test/changed-gate_test.py", "scripts/test/module-gate_test.py",
         }]
         if PLATFORM_WORKFLOW in files and PLATFORM_PYTHON_JOBS[module_name] in unchanged_platform_jobs(repository, base, head):
             files.remove(PLATFORM_WORKFLOW)
-        if CHANGE_SELECTOR in files and frontend_change_selector_unchanged(repository, base, head):
+        if CHANGE_SELECTOR in files and scoped_selector_unchanged(
+            repository, base, head, CHANGE_SELECTOR, consumer="platform-python",
+        ):
             files.remove(CHANGE_SELECTOR)
     if "Makefile" in files and (frontend or t2_gate):
         make_changes = changed_gate.scoped_make_changes(repository, base, head)
@@ -1692,7 +1838,7 @@ def select_module(
     filters_backend_catalog = frontend or runtime_engine_messages is not None
     has_backend_catalog = filters_backend_catalog and any(path.startswith("common/middleware/i18n/locales/") for path in files)
     if has_shared_frontend_catalogs or has_shared_route or has_engine_approval or has_resource_tree or has_backend_catalog:
-        diff_base = subprocess.check_output(["git", "merge-base", base, head], cwd=repository, text=True).strip()
+        diff_base = merge_base(repository, base, head)
     if has_shared_frontend_catalogs:
         labels = added_connection_labels(repository, diff_base, head)
         if labels:
@@ -1731,12 +1877,10 @@ def select_module(
         # Registration tests are exercised by the platform preflight. Explicitly
         # declared runtime inputs have already been selected above.
         files = [path for path in files if path != "scripts/ci/check-t2-ci-registration_test.py"]
-    if RELEASE_WORKFLOW in files:
-        if release_selection and release_consumers_unchanged(
-            workflow_snapshots(repository, base, head, RELEASE_WORKFLOW), module_name, t2_gate,
-        ):
-            files.remove(RELEASE_WORKFLOW)
-        elif t2_gate and release_job_unchanged(repository, base, head, t2_gate, execution_inputs=t2_execution_inputs):
+    if RELEASE_WORKFLOW in files and (release_selection or t2_gate):
+        snapshots = snapshot["workflow"] if snapshot else workflow_snapshots(repository, base, head, RELEASE_WORKFLOW)
+        if (release_selection and release_consumers_unchanged(snapshots, module_name, t2_gate)
+                or t2_gate and release_job_unchanged(snapshots, t2_gate, execution_inputs=t2_execution_inputs)):
             files.remove(RELEASE_WORKFLOW)
     if t2_execution_inputs:
         selected = ("Makefile" in files or RELEASE_WORKFLOW in files
@@ -1762,8 +1906,9 @@ def select_module(
         if t2_gate == "monitor-metrics":
             plugins += ("common/format/plugins/",)
         files = [path for path in files if not path.startswith(plugins)]
-    affected = changed_gate.affected_modules(
+    affected = matrix.affected_modules(repository, files) if matrix else changed_gate.affected_modules(
         repository, files, frontend=frontend, include_t2_inputs=t2_gate is None, release_selection=release_selection,
+        registry=registry, release_inputs=snapshot,
     )
     if module_name in frontend_owners:
         return True, f"{module_name} consumes the new connection field labels"
@@ -1779,6 +1924,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--repository", type=Path, default=Path.cwd())
     operation = parser.add_mutually_exclusive_group(required=True)
     operation.add_argument("--module")
+    operation.add_argument("--prepare-release-inputs", action="store_true")
     operation.add_argument("--mysql-cases", action="store_true")
     operation.add_argument("--release-schedule-base", action="store_true")
     operation.add_argument("--platform-schedule-base", action="store_true")
@@ -1804,6 +1950,9 @@ def main() -> int:
     args = parse_args()
     repository = args.repository.resolve()
     try:
+        if args.prepare_release_inputs:
+            prepare_release_inputs(repository, dict(os.environ))
+            return 0
         if args.mysql_cases:
             cases = select_mysql_cases(repository, dict(os.environ))
             with Path(required_environment(os.environ, "GITHUB_OUTPUT")).open("a", encoding="utf-8") as handle:
@@ -1824,7 +1973,8 @@ def main() -> int:
             job, base, head = args.release_workflow_job
             if job not in RELEASE_PATH_JOBS:
                 raise SelectionError(f"unknown Release path selector job {job!r}")
-            print(str(release_job_unchanged(repository, base, head, job)).lower())
+            snapshots = workflow_snapshots(repository, base, head, RELEASE_WORKFLOW)
+            print(str(release_job_unchanged(snapshots, job)).lower())
             return 0
         if args.release_paths:
             paths = release_changed_paths(load_changed_gate(repository), repository, *args.release_paths)

@@ -103,60 +103,23 @@ func (s *EmbeddingTaskService) Execute(ctx context.Context, taskID uint, tenantI
 		normalizedSource = commonExecution.ModuleManager
 	}
 
-	executionID := uuid.New().String()
-	now := time.Now()
-
-	executionConfig, req, err := s.embeddingTaskExecutionConfig(ctx, task)
+	exec, err := s.prepareExecution(ctx, task, normalizedTriggerType, normalizedSource, parentExecutionID)
 	if err != nil {
-		if createErr := s.createFailedEmbeddingTaskExecution(ctx, task, executionID, normalizedTriggerType, normalizedSource, parentExecutionID, now, nil, err); createErr != nil {
-			return "", createErr
-		}
-		return executionID, nil
+		return "", err
 	}
-	var binding ResolvedInferenceScenarioBinding
-	var profile *commonInference.ResolveProfileResponse
-	if s.embeddingService != nil {
-		if err := s.embeddingService.captureCleanupTargets(ctx, tenantID, req, executionConfig); err != nil {
+	if exec.Status == commonExecution.ExecutionStatusFailed {
+		if parentExecutionID != nil {
+			err = s.taskExecRepo.CreateOrchestratorChild(ctx, exec)
+		} else {
+			err = s.taskExecRepo.Create(ctx, exec)
+		}
+		if err == nil {
+			err = s.embeddingRepo.UpdateEmbeddingTaskLastExecution(ctx, task.ID, exec.ExecutionID, exec.Status, *exec.CompletedAt)
+		}
+		if err != nil {
 			return "", err
 		}
-	}
-	if s.embeddingService != nil {
-		_, binding, profile, err = s.embeddingService.runtimeSnapshot(ctx, tenantID)
-		if err != nil {
-			if createErr := s.createFailedEmbeddingTaskExecution(ctx, task, executionID, normalizedTriggerType, normalizedSource, parentExecutionID, now, executionConfig, err); createErr != nil {
-				return "", createErr
-			}
-			return executionID, nil
-		}
-	}
-	if profile != nil {
-		executionConfig["embedding"] = commonModels.JSONMap{
-			"model_profile_id": binding.ModelProfileID, "profile_version": profile.ProfileVersion,
-			"deployment_id": profile.DeploymentID, "dimension": profile.Dimension,
-			"binding_version": binding.BindingVersion,
-		}
-	}
-	if s.embeddingService == nil {
-		if createErr := s.createFailedEmbeddingTaskExecution(ctx, task, executionID, normalizedTriggerType, normalizedSource, parentExecutionID, now, executionConfig, errors.New(models.EmbeddingReasonEmbeddingServiceNil)); createErr != nil {
-			return "", createErr
-		}
-		return executionID, nil
-	}
-
-	exec := &commonExecution.TaskExecution{
-		ExecutionID:       executionID,
-		TenantID:          int(tenantID),
-		Module:            commonExecution.ModuleManager,
-		TaskType:          commonExecution.TaskTypeEmbedding,
-		Source:            normalizedSource,
-		SourceTaskID:      commonExecution.NewSourceTaskIDFromUint(taskID),
-		SourceTaskName:    &task.Name,
-		ParentExecutionID: parentExecutionID,
-		Status:            commonExecution.ExecutionStatusPending,
-		TriggerType:       normalizedTriggerType,
-		ExecutionConfig:   executionConfig,
-		CreatedAt:         now,
-		UpdatedAt:         now,
+		return exec.ExecutionID, nil
 	}
 	if err := s.embeddingRepo.ClaimTaskExecution(ctx, taskID, tenantID, exec); err != nil {
 		if errors.Is(err, commonAPI.ErrNotFound) {
@@ -168,62 +131,55 @@ func (s *EmbeddingTaskService) Execute(ctx context.Context, taskID uint, tenantI
 		return "", err
 	}
 
-	return executionID, nil
+	return exec.ExecutionID, nil
 }
 
-func (s *EmbeddingTaskService) createFailedEmbeddingTaskExecution(
-	ctx context.Context,
-	task *models.EmbeddingTask,
-	executionID string,
-	triggerType string,
-	source string,
-	parentExecutionID *string,
-	startedAt time.Time,
-	executionConfig commonModels.JSONMap,
-	execErr error,
-) error {
-	if task == nil {
-		return errors.New("embedding task is nil")
+// Resolve external dependencies before locking a scheduled task. Preparation
+// failures that previously produced a terminal execution still do so.
+func (s *EmbeddingTaskService) prepareExecution(ctx context.Context, task *models.EmbeddingTask, trigger, source string, parent *string) (*commonExecution.TaskExecution, error) {
+	now := time.Now()
+	exec := &commonExecution.TaskExecution{
+		ExecutionID: uuid.New().String(), TenantID: int(task.TenantID),
+		Module: commonExecution.ModuleManager, TaskType: commonExecution.TaskTypeEmbedding,
+		Source: source, SourceTaskID: commonExecution.NewSourceTaskIDFromUint(task.ID),
+		SourceTaskName: &task.Name, ParentExecutionID: parent, TriggerType: trigger,
+		Status: commonExecution.ExecutionStatusPending, CreatedAt: now, UpdatedAt: now,
 	}
-	if s == nil || s.taskExecRepo == nil {
-		return errors.New("task execution repository is required")
-	}
-	completedAt := time.Now()
-	durationMs := completedAt.Sub(startedAt).Milliseconds()
-	if executionConfig == nil {
-		executionConfig = task.Config.Clone()
-		if executionConfig == nil {
-			executionConfig = commonModels.JSONMap{}
+	config, req, err := s.embeddingTaskExecutionConfig(ctx, task)
+	exec.ExecutionConfig = config
+	if err == nil {
+		if s.embeddingService == nil {
+			err = errors.New(models.EmbeddingReasonEmbeddingServiceNil)
+		} else {
+			if captureErr := s.embeddingService.captureCleanupTargets(ctx, task.TenantID, req, config); captureErr != nil {
+				return nil, captureErr
+			}
+			var binding ResolvedInferenceScenarioBinding
+			var profile *commonInference.ResolveProfileResponse
+			_, binding, profile, err = s.embeddingService.runtimeSnapshot(ctx, task.TenantID)
+			if err == nil && profile != nil {
+				config["embedding"] = commonModels.JSONMap{
+					"model_profile_id": binding.ModelProfileID, "profile_version": profile.ProfileVersion,
+					"deployment_id": profile.DeploymentID, "dimension": profile.Dimension,
+					"binding_version": binding.BindingVersion,
+				}
+			}
 		}
 	}
-
-	exec := &commonExecution.TaskExecution{
-		ExecutionID:       executionID,
-		TenantID:          int(task.TenantID),
-		Module:            commonExecution.ModuleManager,
-		TaskType:          commonExecution.TaskTypeEmbedding,
-		Source:            source,
-		SourceTaskID:      commonExecution.NewSourceTaskIDFromUint(task.ID),
-		SourceTaskName:    &task.Name,
-		ParentExecutionID: parentExecutionID,
-		Status:            commonExecution.ExecutionStatusFailed,
-		TriggerType:       triggerType,
-		ExecutionConfig:   executionConfig,
-		ErrorDetails:      commonModels.JSONMap{"message": execErr.Error()},
-		ExecutionTimeMs:   &durationMs,
-		StartedAt:         &startedAt,
-		CompletedAt:       &completedAt,
+	if err != nil {
+		if exec.ExecutionConfig == nil {
+			exec.ExecutionConfig = task.Config.Clone()
+			if exec.ExecutionConfig == nil {
+				exec.ExecutionConfig = commonModels.JSONMap{}
+			}
+		}
+		completed := time.Now()
+		duration := completed.Sub(now).Milliseconds()
+		exec.Status = commonExecution.ExecutionStatusFailed
+		exec.StartedAt, exec.CompletedAt, exec.ExecutionTimeMs = &now, &completed, &duration
+		exec.ErrorDetails = commonModels.JSONMap{"message": err.Error()}
 	}
-	var createErr error
-	if parentExecutionID != nil {
-		createErr = s.taskExecRepo.CreateOrchestratorChild(ctx, exec)
-	} else {
-		createErr = s.taskExecRepo.Create(ctx, exec)
-	}
-	if createErr != nil {
-		return createErr
-	}
-	return s.embeddingRepo.UpdateEmbeddingTaskLastExecution(ctx, task.ID, executionID, commonExecution.ExecutionStatusFailed, completedAt)
+	return exec, nil
 }
 
 func (s *EmbeddingTaskService) embeddingTaskExecutionConfig(ctx context.Context, task *models.EmbeddingTask) (commonModels.JSONMap, EmbeddingExecutionRequest, error) {

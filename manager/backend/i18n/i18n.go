@@ -19,6 +19,8 @@ const (
 	MsgSearchContinuationExpired = "manager.search.continuation_expired"
 	MsgSearchParametersInvalid   = "manager.search.parameters_invalid"
 	MsgSearchCapacityExceeded    = "manager.search.capacity_exceeded"
+	MsgSegmentSource             = "manager.segmentation.source"
+	MsgSegmentSourceInvalid      = "manager.error.segment_source_invalid"
 	MsgSegmentUnsupported        = "manager.error.segment_unsupported"
 	MsgSegmentUnavailable        = "manager.error.segment_unavailable"
 	MsgSegmentBinding            = "manager.error.segment_binding"

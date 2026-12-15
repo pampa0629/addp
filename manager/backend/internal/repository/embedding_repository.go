@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"time"
 
@@ -376,14 +377,10 @@ func (r *EmbeddingRepository) ListEmbeddingTasksMissingNextRun(ctx context.Conte
 	return tasks, err
 }
 
-func (r *EmbeddingRepository) UpdateEmbeddingTaskNextRun(ctx context.Context, id uint, nextRunAt *time.Time) error {
-	updates := map[string]interface{}{
-		"next_run_at": nextRunAt,
-	}
-	return r.db.WithContext(ctx).
-		Model(&models.EmbeddingTask{}).
-		Where("id = ?", id).
-		Updates(updates).Error
+func (r *EmbeddingRepository) InitializeEmbeddingTaskNextRun(ctx context.Context, task models.EmbeddingTask, nextRunAt *time.Time) error {
+	return r.db.WithContext(ctx).Model(&models.EmbeddingTask{}).
+		Where("id = ? AND tenant_id = ? AND enabled = ? AND schedule = ? AND next_run_at IS NULL", task.ID, task.TenantID, true, task.Schedule).
+		Update("next_run_at", nextRunAt).Error
 }
 
 func (r *EmbeddingRepository) ListDueEmbeddingTaskIDs(ctx context.Context, now time.Time, limit int) ([]uint, error) {
@@ -400,29 +397,51 @@ func (r *EmbeddingRepository) ListDueEmbeddingTaskIDs(ctx context.Context, now t
 	return taskIDs, err
 }
 
-func (r *EmbeddingRepository) ClaimDueEmbeddingTask(ctx context.Context, taskID uint, schedule string, now time.Time, nextRunAt *time.Time) (*models.EmbeddingTask, error) {
-	var claimed *models.EmbeddingTask
+// ClaimDueEmbeddingTask advances exactly the observed occurrence together
+// with its execution and owner summary. Failed commits leave the task due.
+func (r *EmbeddingRepository) ClaimDueEmbeddingTask(ctx context.Context, observed *models.EmbeddingTask, now, next time.Time, exec *commonExecution.TaskExecution) (bool, error) {
+	if observed == nil || observed.NextRunAt == nil || !next.After(now) || exec == nil ||
+		exec.Module != commonExecution.ModuleManager || exec.TaskType != commonExecution.TaskTypeEmbedding ||
+		exec.Source != commonExecution.ModuleManager || exec.TriggerType != commonExecution.TriggerTypeScheduled ||
+		exec.TenantID != int(observed.TenantID) || exec.SourceTaskID == nil || *exec.SourceTaskID != *commonExecution.NewSourceTaskIDFromUint(observed.ID) ||
+		(exec.Status != commonExecution.ExecutionStatusPending && (exec.Status != commonExecution.ExecutionStatusFailed || exec.CompletedAt == nil)) {
+		return false, commonAPI.ErrConflict
+	}
+	claimed := false
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var task models.EmbeddingTask
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
-			Where("id = ? AND enabled = ? AND schedule = ? AND next_run_at IS NOT NULL AND next_run_at <= ?", taskID, true, schedule, now).
-			First(&task).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
+			Where("id = ? AND tenant_id = ? AND enabled = ? AND schedule = ? AND next_run_at = ? AND next_run_at <= ?", observed.ID, observed.TenantID, true, observed.Schedule, observed.NextRunAt, now).
+			First(&task).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !task.UpdatedAt.Equal(observed.UpdatedAt) || !reflect.DeepEqual(task.Config, observed.Config) {
+			return nil
+		}
+		repo := NewEmbeddingRepository(tx)
+		if exec.Status == commonExecution.ExecutionStatusFailed {
+			if err := tx.Create(exec).Error; err != nil {
+				return err
 			}
+			if err := repo.UpdateEmbeddingTaskLastExecution(ctx, task.ID, exec.ExecutionID, exec.Status, *exec.CompletedAt); err != nil {
+				return err
+			}
+		} else if err := repo.ClaimTaskExecution(ctx, task.ID, task.TenantID, exec); err != nil {
 			return err
 		}
-
-		if err := tx.Model(&models.EmbeddingTask{}).
-			Where("id = ?", task.ID).
-			Updates(map[string]interface{}{
-				"next_run_at": nextRunAt,
-			}).Error; err != nil {
-			return err
+		result := tx.Model(&task).Update("next_run_at", next)
+		if result.Error != nil {
+			return result.Error
 		}
-
-		claimed = &task
+		if result.RowsAffected != 1 {
+			return commonAPI.ErrConflict
+		}
+		claimed = true
 		return nil
 	})
-	return claimed, err
+	return claimed && err == nil, err
 }
