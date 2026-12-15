@@ -132,6 +132,7 @@ async function openGlobeFixture(page, depth = [400, 400.010009765625], compare =
   let lastPoint
   const selections = []
   const shaderErrors = []
+  const treeReads = []
   page.on('console', message => {
     if (message.type() === 'error' && message.text().includes('THREE.WebGLProgram')) shaderErrors.push(message.text())
   })
@@ -145,7 +146,8 @@ async function openGlobeFixture(page, depth = [400, 400.010009765625], compare =
     if (path.endsWith('/system/users/me')) return send({ id: '1', display_name: 'test', local_account: { username: 'test' } })
     if (path.endsWith('/system/auth/context')) return send(managerAuthContext)
     if (path.endsWith('/manager/engines')) return send({ data: [{ id: 14, name: root.label, engine_type: 'nfs', lifecycle_state: 'active', connection_status: 'online' }] })
-    if (path.endsWith('/ancestors')) return send({ target_locator: locator, ancestors: [{ ...root, children: [] }, item] })
+    if (path.includes('/meta/resource-tree/14')) treeReads.push([path.split('/').at(-1), url.searchParams.get('include_children')])
+    if (path.endsWith('/ancestors')) return send({ target_locator: locator, ancestors: [root, item] })
     if (path.endsWith('/meta/resource-tree/14') || path.endsWith('/meta/resource-tree/14/node')) return send(root)
     if (path.endsWith('/manager/preview-state/view-state')) {
       state = request.postDataJSON().view_state
@@ -179,7 +181,7 @@ async function openGlobeFixture(page, depth = [400, 400.010009765625], compare =
     return send({})
   })
   await page.goto('/data-explorer?locator=' + encodeURIComponent(locator))
-  return { selections, shaderErrors, get state() { return state }, get lastPoint() { return lastPoint } }
+  return { selections, shaderErrors, treeReads, get state() { return state }, get lastPoint() { return lastPoint } }
 }
 
 test('depth profile uses the exact grid column, updates the globe on click and follows the original layers', async ({ page }) => {
@@ -218,6 +220,7 @@ test('depth profile uses the exact grid column, updates the globe on click and f
   await page.reload()
   await expect(chart).toHaveAttribute('aria-valuenow', '400.010009765625')
   expect(columns()).toHaveLength(3)
+  expect(fixture.treeReads).toEqual([['ancestors', 'true'], ['ancestors', 'true']])
 })
 
 test('pinned grid cells share a depth axis, deduplicate, hide, restore and relocate without reloading columns', async ({ page }) => {

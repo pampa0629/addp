@@ -22,9 +22,9 @@ export const dataExplorerAPI = {
   },
 
   // 获取资源树祖先链（用于任意深度 locator 定位）
-  getTreeAncestors(engineId, locator) {
+  getTreeAncestors(engineId, locator, { includeChildren = false } = {}) {
     return client.get(`/meta/resource-tree/${engineId}/ancestors`, {
-      params: { locator }
+      params: includeChildren ? { locator, include_children: true } : { locator }
     })
   },
 
