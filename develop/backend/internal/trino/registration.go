@@ -16,11 +16,11 @@ import (
 
 // OpenCoordinator resolves a System registration against operator-owned files.
 // Neither the engine registration nor the SQL caller supplies a CA, pin or manifest.
-func (c *Callbacks) OpenCoordinator(directory string, tenantID, engineID uint, version int64, endpoint string) (*Coordinator, error) {
-	if !filepath.IsAbs(directory) || tenantID == 0 || engineID == 0 || version <= 0 {
+func (c *Callbacks) OpenCoordinator(directory string, tenantID, engineID uint, connectionVersion int64, endpoint string) (*Coordinator, error) {
+	if !filepath.IsAbs(directory) || tenantID == 0 || engineID == 0 || connectionVersion <= 0 {
 		return nil, errors.New("unapproved Trino coordinator")
 	}
-	dir := filepath.Join(directory, "coordinators", strconv.FormatUint(uint64(tenantID), 10), strconv.FormatUint(uint64(engineID), 10), strconv.FormatInt(version, 10))
+	dir := filepath.Join(directory, "coordinators", strconv.FormatUint(uint64(tenantID), 10), strconv.FormatUint(uint64(engineID), 10), strconv.FormatInt(connectionVersion, 10))
 	data, err := os.ReadFile(filepath.Join(dir, "coordinator.json"))
 	if err != nil {
 		return nil, errors.New("unapproved Trino coordinator")
