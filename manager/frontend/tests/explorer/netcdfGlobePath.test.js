@@ -1,8 +1,9 @@
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { depthBands, readDepthColumns } from '../../src/utils/netcdfGlobe.js'
 import { pathDirections, pathPlan, pathSection } from '../../src/utils/netcdfGlobePath.js'
 
 const globe = {
+  batch_supported: true,
   latitude: Array.from({ length: 181 }, (_, i) => i - 90),
   longitude: Array.from({ length: 360 }, (_, i) => i - 180),
   depth: Array.from({ length: 303 }, (_, i) => i * 10)
@@ -40,10 +41,21 @@ it('progressively fills a complete path without repeating depths or losing close
       values: depth_indices.map(z => columns.map((_, i) => String(z * 100 + i))),
       valid: depth_indices.map(z => columns.map(() => z !== 42)) }
   }
+  const calls = []
+  const load = (request, change = {}) => {
+    calls.push(request.batch?.length ?? 1)
+    const member = selection => ({ ...read(selection), ...change })
+    return request.batch ? { format: 'netcdf', schema_version: 'gdal.netcdf.batch/v1',
+      source_version: 'file', slices: request.batch.map(member) } : member(request)
+  }
   let first
-  const rows = await readDepthColumns(target, plan.cells, read, new AbortController().signal, {
-    layer: 41, preview: (columns, indices) => { first = pathSection(plan, globe.depth, columns, indices) }
+  const rows = await readDepthColumns(target, plan.cells, request => load(request), new AbortController().signal, {
+    layer: 41, preview: (columns, indices) => {
+      expect(calls).toEqual([1])
+      first = pathSection(plan, globe.depth, columns, indices)
+    }
   })
+  expect(calls).toEqual([1, 3, 1])
   expect(requests.map(b => b.length)).toEqual([69, 58, 59, 58, 59])
   expect(first.layers).toEqual(expect.arrayContaining([0, 40, 41, 42, 302]))
   expect(first.values[first.layers.indexOf(42)][0]).toBeNull()
@@ -52,7 +64,7 @@ it('progressively fills a complete path without repeating depths or losing close
   expect(complete.values[41][0]).toEqual('4100')
   expect(complete.values[41].at(-1)).toEqual('4158')
   for (const bad of [{ source_version: 'new' }, { selection: {} }, { values: [] }]) {
-    await expect(readDepthColumns(target, plan.cells, selection => ({ ...read(selection), ...bad }),
+    await expect(readDepthColumns(target, plan.cells, request => load(request, bad),
       new AbortController().signal)).rejects.toThrow()
   }
 })
@@ -83,10 +95,14 @@ it('aborts a partial path on exit and drops the preview if a later band has a di
   const pending = []
   const loadSlice = (selection, signal) => new Promise(resolve => pending.push({ selection, signal, resolve }))
   function respond(i, version) {
-    const { selection, resolve } = pending[i]
-    const { depth_indices, columns } = selection.curtain
-    resolve({ selection, source_version: version, values: depth_indices.map(() => columns.map(() => '1')),
-      valid: depth_indices.map(() => columns.map(() => true)) })
+    const { selection: request, resolve } = pending[i]
+    function build(selection) {
+      const { depth_indices, columns } = selection.curtain
+      return { selection, source_version: version, values: depth_indices.map(() => columns.map(() => '1')),
+        valid: depth_indices.map(() => columns.map(() => true)) }
+    }
+    resolve(request.batch ? { format: 'netcdf', schema_version: 'gdal.netcdf.batch/v1',
+      source_version: 'v1', slices: request.batch.map(build) } : build(request))
   }
   try {
     const { section, path, settings, cursor, retry } = scope.run(() => useNetCDFPath({
@@ -95,8 +111,7 @@ it('aborts a partial path on exit and drops the preview if a later band has a di
     overview.value = { globe, source_version: 'v1' }
     await nextTick()
     respond(0, 'v1')
-    await nextTick()
-    expect(cursor.value.layer).toBe(41)
+    await vi.waitFor(() => expect(cursor.value?.layer).toBe(41))
     expect(settings.value).toEqual(initialView.path)
     path.active = false
     await nextTick()
@@ -106,12 +121,9 @@ it('aborts a partial path on exit and drops the preview if a later band has a di
     await nextTick()
     expect(section.value).toBeNull()
     respond(2, 'v1')
-    await nextTick()
-    expect(section.value).not.toBeNull()
+    await vi.waitFor(() => expect(section.value).not.toBeNull())
     respond(3, 'v2')
-    await nextTick()
-    await nextTick()
-    expect(path.failed).toBe(true)
+    await vi.waitFor(() => expect(path.failed).toBe(true))
     expect(section.value).toBeNull()
     retry()
     await nextTick()

@@ -210,6 +210,15 @@ func TestNFSTIFFCapabilityCurrentVisibilityAndDelivery(t *testing.T) {
 				if !ok || r["size_bytes"] != float64(1844) || r["width"] != float64(240) {
 					t.Fatalf("read lost raster facts: %s", response.Body.String())
 				}
+				router.POST("/actions", h.ExecuteQuickViewAction)
+				request := httptest.NewRequest("POST", "/actions", strings.NewReader(`{"locator":"addp://engine/9/path/images/private.tif?type=file&item_id=1","action":"generate_raster_cog"}`))
+				request.Header.Set("Authorization", "Bearer addp_at_original_user")
+				response = httptest.NewRecorder()
+				router.ServeHTTP(response, request)
+				var refusal map[string]string
+				if response.Code != 409 || json.Unmarshal(response.Body.Bytes(), &refusal) != nil || refusal["error_code"] != "tiff_metadata_incomplete" || !strings.Contains(refusal["error"], "TIFF") {
+					t.Fatalf("stale COG action: status=%d body=%s", response.Code, response.Body.String())
+				}
 				return
 			}
 			if body["status"] != "metadata_only" || body["can_use_quick_view"] != false || len(body["available_actions"].([]interface{})) != 0 {

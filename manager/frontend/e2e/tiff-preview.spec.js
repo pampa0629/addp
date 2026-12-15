@@ -250,3 +250,29 @@ test('segmentation reuses a window for point, correction, box and text', async (
   await expect.poll(()=>calls.filter(c=>c.action==='prepare').length).toBe(2)
   expect(calls.filter(c=>c.action==='prompt').every(c=>c.session_id==='s' && !c.image)).toBeTruthy()
 })
+
+test('deep refresh updates COG availability for the same TIFF and reports stale metadata', async ({ page }) => {
+  await installBackend(page)
+  let refreshed = false
+  await page.route('**/manager/engines/12/items/refresh*', route => {
+    refreshed = true
+    return route.fulfill({ json: {} })
+  })
+  await page.route('**/manager/quick-view/capability*', route => route.fulfill({ json: {
+    source_kind: 'raster', can_use_quick_view: false,
+    unavailable_reason: refreshed ? 'requires_cog_generation' : 'missing_spatial_extent',
+    available_actions: refreshed ? ['generate_raster_cog'] : []
+  } }))
+  await page.route('**/manager/quick-view/actions', route => route.fulfill({
+    status: 409, json: { error_code: 'tiff_metadata_incomplete', error: 'internal detail' }
+  }))
+  await open(page)
+  const generate = page.getByRole('button', { name: '生成 COG' })
+  await page.locator('.quick-view-status-icon.is-info').hover()
+  await expect(page.getByText('缺少空间范围，无法地图定位。').first()).toBeVisible()
+  await expect(generate).toHaveCount(0)
+  await page.getByRole('treeitem', { name: 'pages.tiff', exact: true }).locator('[title="深度刷新：重建当前数据项的完整元数据"]').click()
+  await generate.click()
+  await expect(page.locator('.el-message--error')).toContainText('生成 COG 需要完整的 TIFF')
+  await expect(page.getByText('internal detail')).toHaveCount(0)
+})

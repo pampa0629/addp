@@ -123,7 +123,7 @@ async def compare_registration(directory, approval_root, host, port, tenant_id, 
         registered = await client.get_engine(source_id)
         identity = registered.get("connection_info") or {}
         kind = registered.get("engine_type")
-        registered_port = int(identity.get("port") or {"postgresql": 5432, "mysql": 3306}.get(kind, 0))
+        registered_port = int(identity.get("port") or {"postgresql": 5432, "mysql": 3306, "clickhouse": 9000}.get(kind, 0))
         if (registered.get("id") != source_id or registered.get("lifecycle_state") != "active"
                 or kind != source["engine_type"]
                 or str(identity.get("host", "")).casefold() != source["host"].casefold()
