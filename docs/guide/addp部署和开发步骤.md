@@ -172,7 +172,18 @@ Develop 向 NFS 输出 UDBX 时，仍在执行期向 Runtime 传入所选 NFS �
 
 #### 独占 Linux 单体站点
 
-在同架构 Linux 制包机上准备独占的本机 Docker 引擎，指定 `DOCKER_HOST` 并取消 `DOCKER_CONTEXT`。用同一版本准备微服务、前端、Worker、基础设施、下表中的可选组件和三个独立扩展的本地镜像。另需构建单体后端和 IAM 工具。仓库根目录执行以下命令。
+制包机和安装机使用同架构的 Linux（AMD64 或 ARM64）和各自独占的本机 Docker 引擎。制包机使用支持 `docker image inspect --platform` 和 `docker image save --platform` 的 Docker，已在 29.5.2 使用。指定 `DOCKER_HOST` 并取消 `DOCKER_CONTEXT`。从干净的 Git 工作树制包，在构建镜像前统一设置 `REGISTRY` 和固定的 `IMAGE_TAG`。单体制包默认使用 Git 短提交号，正式发行拒绝 `latest`。例如用以下设置准备同一提交的微服务、前端、Worker、基础设施、下表中的可选组件和三个独立扩展的本地镜像。
+
+```bash
+export REGISTRY=localhost:5001 IMAGE_TAG="$(git rev-parse --short HEAD)"
+```
+
+| 镜像 | Linux AMD64 默认值 | Linux ARM64 默认值 | 单体制包覆盖变量 |
+| --- | --- | --- | --- |
+| 平台 PostgreSQL | `${REGISTRY}/addp-infra-postgres:${IMAGE_TAG}` | `pampa0629/addp-postgres:15-arm64` | `POSTGRES_IMAGE` |
+| Business PostGIS | `postgis/postgis:15-3.4` | `imresamu/postgis-arm64:15-3.4` | `BUSINESS_POSTGRES_IMAGE` |
+
+AMD64 可用 `make build-images IMAGE_BUILD_ARGS="--verify --services infra-postgres,infra-minio"` 在制包机本地构建平台数据库和 MinIO。两个环境均使用 `addp-minio:RELEASE.2025-10-15T17-29-55Z`，使用上述构建结果时在独占引擎执行 `docker tag "$REGISTRY/addp-infra-minio:$IMAGE_TAG" addp-minio:RELEASE.2025-10-15T17-29-55Z`。准备好所有镜像后在仓库根目录执行以下命令。
 
 ```bash
 make build BUILD_ARGS="--services monolith"
@@ -180,19 +191,23 @@ make build-iam-bootstrap GOOS=linux
 make package-monolith-release
 ```
 
-输出为 `dist/addp-standalone-linux-<arch>.tar.gz` 和同名 `.sha256` 文件。将两者放到独占安装机的空目录。安装机需要同架构 Linux、Python 3.11+、Bash、OpenSSL、Docker 和 Compose v2。以下以 ARM64 为例，确认本地套接字属于专用空引擎后再设置环境变量。
+输出为 `dist/addp-standalone-<版本>-linux-<架构>.tar.gz` 和同名 `.sha256`。同版本同架构的已有输出不会被覆盖。将两者放到独占安装机的空目录。安装机需要同架构 Linux、Python 3.11+、Bash、OpenSSL、Docker 和 Compose v2 或更高版本。以下以 AMD64 的示例版本为例，替换为实际文件名。确认本地套接字属于专用空引擎后再设置环境变量。
 
 ```bash
-sha256sum -c addp-standalone-linux-arm64.tar.gz.sha256
-tar -xzpf addp-standalone-linux-arm64.tar.gz
-cd addp-standalone-linux-arm64
-sha256sum -c RELEASE.SHA256SUMS
+release=addp-standalone-v1.2.3-linux-amd64
+sha256sum -c "$release.tar.gz.sha256"
+tar -xzpf "$release.tar.gz"
+cd "$release"
+./addp version --verify
 unset DOCKER_CONTEXT
 export DOCKER_HOST=unix:///var/run/docker.sock
+./addp preflight --profile standard --port 18543 --extensions geopython jupyter business
 ./addp wizard
 ```
 
-`RELEASE.json` 记录制包仓库的提交、目标架构和扩展名称。镜像 ID 分别见站点和各扩展的 `images.json`。整包校验覆盖所有文件，安装器沿用站点和各扩展各自的 `SHA256SUMS`，仅要求所选的镜像归档。核心站点的 `images-core.tar` 含回切镜像和统一 Web 镜像，其他组为 `images-ai.tar`、`images-raster.tar`、`images-cdc.tar`。只需要站点包时可单独执行 `make package-monolith-site`，自行配套所需扩展。
+`preflight` 按计划选用与 `install` 一致的 `--profile`、`--components` 和端口，可省略 `--extensions`。默认检查标准安装和回环端口 18543。它检查引擎独占、系统和镜像架构、依赖、目录与配置权限、端口、所选归档及摘要，报告资源和磁盘余量。归档大小只供估算，需另留解压和数据空间。预检不导入镜像、不创建站点。向导确认和脚本安装会在首次导入前重做检查。
+
+`RELEASE.json` 记录版本、制包仓库提交、UTC 制包时间、目标架构和扩展名称。安装前 `./addp version --json` 可离线查询，安装后还会核对站点与引擎归属、报告当前运行形态和发现的镜像差异。加 `--verify` 按 `RELEASE.SHA256SUMS` 校验整包，缺少未选扩展也会失败。服务健康度另用 `diagnose`。制包提交标识制包工作树，交付前仍须核对预构建镜像和二进制的来源。镜像 ID 分别见站点和各扩展的 `images.json`。整包校验覆盖所有文件，安装器沿用站点和各扩展各自的 `SHA256SUMS`，仅要求所选的镜像归档。核心站点的 `images-core.tar` 含回切镜像和统一 Web 镜像，其他组为 `images-ai.tar`、`images-raster.tar`、`images-cdc.tar`。只需要站点包时可单独执行 `make package-monolith-site`，自行配套所需扩展。
 
 发行包内的 `./addp` 调用原有的 `monolith/deployment.py`。下文运行命令中的 `python3 monolith/deployment.py` 可换成 `./addp`，包括 `install` 和 `add`。`./addp start` 以单体方式启动，`./addp microservices` 在本站点内回切到同版本微服务。扩展仍独立启停。请在解包目录运行，管理员清单的相对路径也按该目录解析。
 

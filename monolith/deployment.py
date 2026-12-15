@@ -1,5 +1,6 @@
 """Offline, single-host ADDP Go deployment. Run from the unpacked directory."""
 import argparse
+from datetime import datetime, timezone
 import fcntl
 import hashlib
 import http.client
@@ -77,12 +78,16 @@ def check_archive(path, arch):
                     f"镜像架构不匹配，{path} 需要 linux/{arch}")
 
 
-def load_images(groups):
+def checksums(path):
+    return {name: checksum for checksum, name in
+            (line.split("  ", 1) for line in path.read_text().splitlines())}
+
+
+def load_images(groups, *, check_only=False):
     files = {"images-" + group + ".tar" for group in groups}
-    checksums = {path: checksum for checksum, path in
-                 (line.split("  ", 1) for line in Path("SHA256SUMS").read_text().splitlines())}
-    require(files.union({"images.json"}).issubset(checksums), "Missing component checksums")
-    for filename, checksum in checksums.items():
+    sums = checksums(Path("SHA256SUMS"))
+    require(files.union({"images.json"}).issubset(sums), "Missing component checksums")
+    for filename, checksum in sums.items():
         if not filename.endswith(".tar") or filename in files:
             require(Path(filename).is_file(), f"Missing site file: {filename}")
             require(digest(Path(filename)) == checksum, f"Checksum mismatch: {filename}")
@@ -92,6 +97,8 @@ def load_images(groups):
     arch = output("docker", "version", "--format", "{{.Server.Arch}}")
     for filename in sorted(files):
         check_archive(filename, arch)
+    if check_only:
+        return images
     for filename in sorted(files):
         run("docker", "image", "load", "-i", filename, stdout=subprocess.DEVNULL)
     run("docker", "image", "inspect", *sorted(set(selected.values())), stdout=subprocess.DEVNULL)
@@ -182,8 +189,42 @@ RUN chmod -R a+rX /srv/ui && nginx -t
     return image
 
 
+def build_settings(arch, *, business=False):
+    require(arch in ("amd64", "arm64"), f"不支持的 Linux 架构 {arch}")
+    registry = os.getenv("REGISTRY") or "localhost:5001"
+    version = os.getenv("IMAGE_TAG") or output("git", "rev-parse", "--short", "HEAD")
+    require(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", version), "Invalid IMAGE_TAG")
+    if business:
+        postgres = os.getenv("BUSINESS_POSTGRES_IMAGE") or (
+            "postgis/postgis:15-3.4" if arch == "amd64" else "imresamu/postgis-arm64:15-3.4")
+    else:
+        postgres = os.getenv("POSTGRES_IMAGE") or (
+            f"{registry}/addp-infra-postgres:{version}" if arch == "amd64" else "pampa0629/addp-postgres:15-arm64")
+    return {"REGISTRY": registry, "IMAGE_TAG": version, "POSTGRES_IMAGE": postgres}
+
+
+def save_images(path, refs, arch):
+    # Export by immutable parent ID. A platform-filtered save of an OCI index
+    # imports its child manifest, so the installed stack must pin that child ID.
+    platform = "linux/" + arch
+    parents = {}
+    images = {}
+    for name, ref in refs.items():
+        parent = output("docker", "image", "inspect", "--format", "{{.Id}}", ref.split("@")[-1])
+        if parent not in parents:
+            image, actual = output("docker", "image", "inspect", "--platform", platform, "--format",
+                                   "{{.Id}} {{.Os}}/{{.Architecture}}", parent).split()
+            require(actual == platform, f"Unexpected platform for {name}: {actual}")
+            parents[parent] = image
+        images[name] = parents[parent]
+    run("docker", "image", "save", "--platform", platform, "-o", path, *sorted(parents))
+    check_archive(path, arch)
+    return images
+
+
 def package(env):
     arch = output("docker", "version", "--format", "{{.Server.Arch}}")
+    build = build_settings(arch)
     dist = Path("dist")
     archive = dist / f"addp-monolith-site-linux-{arch}.tar"
     with tempfile.TemporaryDirectory(dir=dist) as tmp:
@@ -196,24 +237,20 @@ def package(env):
         (root / "addp-iam-bootstrap").chmod(0o755)
         with tarfile.open(dist / f"addp-monolith-linux-{arch}.tgz") as bundle:
             (root / "compose.json").write_bytes(bundle.extractfile("compose.json").read())
-        build = {key: os.environ[key] for key in ("REGISTRY", "IMAGE_TAG", "POSTGRES_IMAGE") if key in os.environ}
         services = templates(".env.example", {**env, **build}, ("docker-compose.infra.yml", "docker-compose.yml"))
         services.update(json.loads((root / "compose.json").read_text())["services"])
-        images = {}
-        for name in site_members(services):
-            ref = services[name]["image"]
-            image, platform = output("docker", "image", "inspect", "--format",
-                                     "{{.Id}} {{.Os}}/{{.Architecture}}", ref.split("@")[-1]).split()
-            require(platform == "linux/" + arch, f"Unexpected platform for {name}")
-            images[name] = image
+        refs = {name: services[name]["image"] for name in site_members(services)}
         with tempfile.TemporaryDirectory(dir=dist) as staging:
-            images["nginx"] = web_image(services, Path(staging), arch)
+            refs["nginx"] = web_image(services, Path(staging), arch)
+        images = {}
+        for group, names in image_groups(refs).items():
+            images.update(save_images(root / f"images-{group}.tar", {key: refs[key] for key in names}, arch))
         (root / "images.json").write_text(json.dumps(images, indent=2))
+        (root / "site-version.json").write_text(json.dumps({
+            "version": build["IMAGE_TAG"], "platform": "linux/" + arch,
+            "source_commit": output("git", "rev-parse", "HEAD"),
+        }, indent=2))
         paths = sorted(p for p in root.rglob("*") if p.is_file())
-        for group, names in image_groups(images).items():
-            path = root / f"images-{group}.tar"
-            run("docker", "image", "save", "-o", path, *sorted({images[name] for name in names}))
-            paths.append(path)
         sums = root / "SHA256SUMS"
         sums.write_text("".join(f"{digest(p)}  {p.relative_to(root)}\n" for p in paths))
         with tarfile.open(root / "site.tar", "w") as tar:
@@ -261,16 +298,10 @@ def package_extension(name, env, target=None):
             (root / item).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(item, root / item)
             (root / item).chmod(0o644)
-        build = {k: os.environ[k] for k in ("REGISTRY", "IMAGE_TAG", "POSTGRES_IMAGE") if k in os.environ}
+        build = build_settings(arch, business=name == "business")
         services = extension_template(name, root, {**env, **build})
-        images = {}
-        for key, svc in services.items():
-            image, platform = output("docker", "image", "inspect", "--format",
-                                     "{{.Id}} {{.Os}}/{{.Architecture}}", svc["image"]).split()
-            require(platform == "linux/" + arch, f"Unexpected platform for {key}")
-            images[key] = image
+        images = save_images(root / "images.tar", {k: svc["image"] for k, svc in services.items()}, arch)
         (root / "images.json").write_text(json.dumps(images, indent=2))
-        run("docker", "image", "save", "-o", root / "images.tar", *sorted(set(images.values())))
         (root / "SHA256SUMS").write_text("".join(
             f"{digest(root / item)}  {item}\n" for item in (*inputs, "images.json", "images.tar")))
         root.rename(target)
@@ -282,15 +313,23 @@ def package_release(env):
     arch = output("docker", "version", "--format", "{{.Server.Arch}}")
     site_archive = Path("dist") / f"addp-monolith-site-linux-{arch}.tar"
     require(site_archive.is_file(), "Run make package-monolith-site first")
-    archive = Path("dist") / f"addp-standalone-linux-{arch}.tar.gz"
+    version = build_settings(arch)["IMAGE_TAG"]
+    require(version.lower() != "latest", "正式发行包需要固定的 IMAGE_TAG，不能使用 latest")
+    require(not output("git", "status", "--porcelain", "--untracked-files=normal"),
+            "正式制包需要干净的工作树")
+    identity = {"version": version, "platform": "linux/" + arch, "source_commit": output("git", "rev-parse", "HEAD")}
+    name_base = f"addp-standalone-{version}-linux-{arch}"
+    archive = Path("dist") / (name_base + ".tar.gz")
     sidecar = archive.with_name(archive.name + ".sha256")
     for path in (archive, sidecar):
         require(not path.exists(), f"Output already exists: {path}")
     with tempfile.TemporaryDirectory(dir="dist") as staging_name:
-        staging = Path(staging_name) / f"addp-standalone-linux-{arch}"
+        staging = Path(staging_name) / name_base
         staging.mkdir()
         with tarfile.open(site_archive) as bundle:
             bundle.extractall(staging, filter="data")
+        require(json.loads((staging / "site-version.json").read_text()) == identity,
+                "站点与发行版本不一致，请重新执行 make package-monolith-site")
         for item in INPUTS:
             require((staging / item).is_file() and digest(staging / item) == digest(Path(item)),
                     f"Site input changed: {item}. Rebuild with make package-monolith-site")
@@ -307,9 +346,10 @@ def package_release(env):
 Jupyter 需要 Docker Engine 28+ 和本机 /var/run/docker.sock。
 
 ```bash
-sha256sum -c RELEASE.SHA256SUMS
+./addp version --verify
 unset DOCKER_CONTEXT
 export DOCKER_HOST=unix:///var/run/docker.sock
+./addp preflight --profile standard
 ./addp wizard
 ./addp status
 ./addp diagnose --json
@@ -325,8 +365,8 @@ export DOCKER_HOST=unix:///var/run/docker.sock
         )
         manifest = {
             "schema": "addp.monolith-release/v1",
-            "platform": "linux/" + arch,
-            "source_commit": output("git", "rev-parse", "HEAD"),
+            **identity,
+            "built_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "extensions": list(EXTENSIONS),
         }
         (staging / "RELEASE.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
@@ -376,13 +416,14 @@ def extension_stack(name, project, network, services, images):
 def check_extension(name, env):
     root = Path("extensions") / name
     require((root / "SHA256SUMS").is_file(), f"Missing extension package: {root}")
-    checksums = {item: checksum for checksum, item in
-                 (line.split("  ", 1) for line in (root / "SHA256SUMS").read_text().splitlines())}
+    sums = checksums(root / "SHA256SUMS")
     for item in (*extension_inputs(name), "images.json", "images.tar"):
-        require((root / item).is_file() and digest(root / item) == checksums.get(item),
+        require((root / item).is_file() and digest(root / item) == sums.get(item),
                 f"Invalid extension file: {item}")
     images = json.loads((root / "images.json").read_text())
     require(set(images) == set(EXTENSIONS[name]), "Wrong extension package")
+    if name == "business":
+        check_mounts(root / "business/postgres", ["init.sh", "postgresql.conf"])
     if name == "jupyter":
         require(env["DOCKER_HOST"] == "unix:///var/run/docker.sock" and
                 int(output("docker", "version", "--format", "{{.Server.Version}}").split(".")[0]) >= 28,
@@ -616,6 +657,86 @@ def confirm_install(args, components):
         raise SystemExit(0)
 
 
+def release_info(*, verify=False, extensions=()):
+    sums = checksums(Path("RELEASE.SHA256SUMS"))
+    selected = {"RELEASE.json", "SHA256SUMS", "addp", "site-version.json"}
+    selected.update(f"extensions/{name}/SHA256SUMS" for name in extensions)
+    require(selected <= sums.keys(), "发行包校验清单不完整")
+    for name in sorted(sums if verify else selected):
+        path = Path(name)
+        require(path.is_file() and digest(path) == sums[name], f"发行包文件缺失或校验失败 {name}")
+    manifest = json.loads(Path("RELEASE.json").read_text())
+    identity = json.loads(Path("site-version.json").read_text())
+    require(manifest["schema"] == "addp.monolith-release/v1" and
+            identity == {key: manifest[key] for key in ("version", "platform", "source_commit")},
+            "站点与发行版本不一致")
+    return {**identity, "built_at": manifest["built_at"]}
+
+
+def show_version(args, stack=None):
+    info = release_info(verify=args.verify, extensions=EXTENSIONS if args.verify else ())
+    info.update(mode="uninstalled", verified=args.verify)
+    if stack is not None:
+        require(stack.get("x-addp-package") == digest(Path("SHA256SUMS")), "站点与当前发行包不匹配")
+        report = site_report(stack)
+        info.update(mode=report["mode"], components=report["components"],
+                    mismatches=[k for k, v in report["services"].items() if v.get("image_matches") is False])
+    if args.json:
+        print(json.dumps(info, ensure_ascii=False))
+    else:
+        print(f"ADDP {info['version']} · {info['platform']} · {info['mode']}\\n"
+              f"制包提交 {info['source_commit']} · {info['built_at']}")
+        if args.verify:
+            print("整包文件校验通过")
+        if info.get("mismatches"):
+            print("镜像与站点清单不符", *info["mismatches"])
+    if info.get("mismatches"):
+        raise SystemExit(1)
+
+
+def check_mounts(root, files):
+    for name in files:
+        path = root / name
+        require(path.is_file() and path.stat().st_mode & 0o444 == 0o444,
+                f"容器需要读取 {path}，请用 tar -xzpf 保留发行包权限")
+
+
+def check_environment(components, extensions):
+    for tool in ("bash", "openssl"):
+        require(shutil.which(tool), f"请安装 {tool}")
+    require(os.access(".", os.W_OK | os.X_OK), "站点目录不可写")
+    host = os.uname()
+    arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(host.machine)
+    platform = output("docker", "version", "--format", "{{.Server.Os}}/{{.Server.Arch}}")
+    require(host.sysname == "Linux" and arch and platform == "linux/" + arch,
+            f"需要同架构 Linux 主机和 Docker，当前 {host.sysname}/{host.machine} 和 {platform}")
+    if any(Path(path).exists() for path in ("addp", "RELEASE.json", "RELEASE.SHA256SUMS")):
+        info = release_info(extensions=extensions)
+        require(info["platform"] == platform, f"发行包需要 {info['platform']}，当前 {platform}")
+    compose = output("docker", "compose", "version", "--short")
+    require(int(compose.lstrip("v").split(".")[0]) >= 2, "需要 Compose v2 或更高版本")
+    tool = Path("addp-iam-bootstrap")
+    require(tool.is_file() and os.access(tool, os.X_OK), f"{tool} 缺失或不可执行")
+    with tool.open("rb") as stream:
+        header = stream.read(20)
+    require(header[:6] == b"\x7fELF\x02\x01" and int.from_bytes(header[18:], "little") ==
+            {"amd64": 62, "arm64": 183}[arch], f"{tool} 需要 {platform} 二进制")
+    mounts = ["infra-postgresql.conf", "redis-authentication.sh", "manager-search-redis.sh"]
+    if "cdc" in components:
+        mounts.extend(["init-redpanda.sh", "cdc-jolokia-access.xml"])
+    check_mounts(Path("scripts/infra"), mounts)
+    files = [Path(f"images-{name}.tar") for name in ("core", *components)]
+    files.extend(Path("extensions") / name / "images.tar" for name in extensions)
+    size = sum(path.stat().st_size for path in files)
+    cpus, memory, root = output("docker", "info", "--format", "{{.NCPU}} {{.MemTotal}} {{.DockerRootDir}}").split(maxsplit=2)
+    free = shutil.disk_usage(root).free
+    require(free > 0 and shutil.disk_usage(".").free > 0, "站点或 Docker 数据盘无可用空间")
+    print(f"{platform} · Compose {compose} · {cpus} 核 / {int(memory) / 2**30:.1f} GiB · "
+          f"Docker 数据盘可用 {free / 2**30:.1f} GiB · 所选归档 {size / 2**30:.1f} GiB（解压另需空间）")
+    if free < size:
+        print("警告：Docker 数据盘可用空间小于所选归档总量，请核实可用空间。", file=sys.stderr)
+
+
 def install(args, env, daemon):
     interactive = args.command == "wizard"
     components = wizard(args) if interactive else select_components(args.profile, args.components)
@@ -631,14 +752,17 @@ def install(args, env, daemon):
         except OSError as error:
             raise SystemExit(f"无法绑定回环端口 {args.port}，请选择其他端口。{error}") from None
     extensions = {}
-    if interactive:
-        print("正在校验并导入镜像…", flush=True)
-        for name in args.extensions:
-            images = check_extension(name, env)
-            if name == "business":
-                images = {key: images[key] for key in args.business}
-            extensions[name] = images
-    images = load_images(("core", *components))
+    for name in getattr(args, "extensions", ()):
+        images = check_extension(name, env)
+        if interactive and name == "business":
+            images = {key: images[key] for key in args.business}
+        extensions[name] = images
+    check_environment(components, extensions)
+    dry = args.command == "preflight"
+    images = load_images(("core", *components), check_only=dry)
+    if dry:
+        print(f"安装预检通过 · 127.0.0.1:{args.port} · core", *components, *extensions)
+        return
     STATE.mkdir(mode=0o700)
     template = Path(".env.example").read_text()
     (STATE / ".env.example").write_text(template.replace(
@@ -827,7 +951,7 @@ def diagnosis(stack, rows):
             "port": port, "bound": bound, "ready": reachable, "services": details, "ok": ok}
 
 
-def diagnose(stack, as_json):
+def site_report(stack):
     ids = output("docker", "ps", "-aq", "--no-trunc", "--filter", f"label={LABEL}={stack['name']}").split()
     # Only request operational fields. Neither configuration nor probe logs belong in a report.
     template = ('{"name":{{json (index .Config.Labels "com.docker.compose.service")}},'
@@ -836,7 +960,11 @@ def diagnose(stack, as_json):
                 '"restarts":{{.RestartCount}},"oom":{{.State.OOMKilled}},"exit":{{.State.ExitCode}},'
                 '"ports":{{json .NetworkSettings.Ports}}}')
     rows = output("docker", "inspect", "--type", "container", "--format", template, *ids) if ids else ""
-    report = diagnosis(stack, [json.loads(line) for line in rows.splitlines()])
+    return diagnosis(stack, [json.loads(line) for line in rows.splitlines()])
+
+
+def diagnose(stack, as_json):
+    report = site_report(stack)
     if as_json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
     else:
@@ -883,12 +1011,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     setup = commands.add_parser("install")
-    setup.add_argument("--profile", choices=(*PRESETS, "custom"), default="standard")
-    setup.add_argument("--components", choices=tuple(COMPONENTS), nargs="+")
-    setup.add_argument("--port", type=int, required=True)
+    preflight = commands.add_parser("preflight", help="只读检查首次安装条件和所选镜像")
+    preflight.add_argument("--extensions", choices=tuple(EXTENSIONS), nargs="+", default=())
+    version = commands.add_parser("version", help="查看发行包版本和已安装站点模式")
+    version.add_argument("--json", action="store_true")
+    version.add_argument("--verify", action="store_true", help="校验整包文件，包括所有可选归档")
+    for command in (setup, preflight):
+        command.add_argument("--profile", choices=(*PRESETS, "custom"), default="standard")
+        command.add_argument("--components", choices=tuple(COMPONENTS), nargs="+")
+        command.add_argument("--port", type=int, required=command is setup, default=18543)
     setup.add_argument("--platform-admin-mode", choices=("standard", "simple"), default="standard")
     guided = commands.add_parser("wizard", help="交互式安装单体站点")
-    for command in (setup, guided):
+    for command in (setup, guided, preflight):
         command.add_argument("--project", default="addp-mono-" + secrets.token_hex(8))
         command.add_argument("--database", choices=("addp", "addp_test"), default="addp")
     diag = commands.add_parser("diagnose", help="只读检查站点和回环入口")
@@ -909,6 +1043,10 @@ def main():
     args = parser.parse_args()
     if args.command == "wizard":
         require(sys.stdin.isatty() and sys.stdout.isatty(), "安装向导需要交互式终端，自动部署请使用 install。")
+    require(sys.version_info >= (3, 11), "需要 Python 3.11 或更高版本")
+    if args.command == "version" and not STATE.exists():
+        show_version(args)
+        return
     os.umask(0o077)
     require(os.environ.get("DOCKER_HOST", "").startswith("unix://") and not os.getenv("DOCKER_CONTEXT"),
             "Set DOCKER_HOST to the dedicated local Unix socket and unset DOCKER_CONTEXT")
@@ -930,6 +1068,8 @@ def main():
     with Path("images.json").open() as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         daemon = output("docker", "info", "--format", "{{.ID}}")
+        if args.command == "preflight":
+            return install(args, env, daemon)
         if args.command in ("install", "wizard"):
             extensions = install(args, env, daemon)
         require((STATE / "engine").is_file() and (STATE / "engine").read_text() == daemon, "Wrong or uninitialized engine")
@@ -943,6 +1083,8 @@ def main():
             add_components(stack, args.components, env)
         elif args.command in ("iam-prepare", "iam-apply"):
             bootstrap(stack, env, getattr(args, "manifest", None))
+        elif args.command == "version":
+            show_version(args, stack)
         elif args.command == "diagnose":
             diagnose(stack, args.json)
         elif args.command == "status":
@@ -967,4 +1109,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (OSError, ValueError, tarfile.TarError, KeyError) as error:
+        raise SystemExit(str(error)) from None
+    except subprocess.CalledProcessError as error:
+        raise SystemExit(f"{error.cmd[0]} 执行失败，退出码 {error.returncode}") from None

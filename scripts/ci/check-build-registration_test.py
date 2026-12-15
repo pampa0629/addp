@@ -59,23 +59,36 @@ class MonolithSiteTest(unittest.TestCase):
             shutil.copy(root / "monolith/deployment.py", "monolith/deployment.py")
             Path("images.json").write_text('{"monolith": "base-id"}')
             Path("images-core.tar").write_text("core")
-            files = ["images.json", "images-core.tar", "monolith/deployment.py"]
+            Path("site-version.json").write_text(json.dumps({
+                "version": "v1.2.3", "platform": "linux/amd64", "source_commit": "test-commit"}))
+            files = ["images.json", "images-core.tar", "monolith/deployment.py", "site-version.json"]
             sums = "".join(f"{site.digest(Path(path))}  {path}\n" for path in files)
             Path("SHA256SUMS").write_text(sums)
             with tarfile.open("dist/addp-monolith-site-linux-amd64.tar", "w") as bundle:
                 for path in [*files, "SHA256SUMS"]:
                     bundle.add(path)
             with patch.object(site, "INPUTS", ("monolith/deployment.py",)), \
-                    patch.object(site, "output", side_effect=["amd64", "test-commit"]), \
+                    patch.dict(os.environ, {"IMAGE_TAG": "v1.2.3"}), \
+                    patch.object(site, "output", side_effect=["amd64", "", "test-commit"]), \
                     patch.object(site, "package_extension", package_extension):
                 site.package_release({})
 
-            archive = Path("dist/addp-standalone-linux-amd64.tar.gz")
+            for version, outputs, message in [
+                ("latest", ["amd64"], "latest"),
+                ("v1.2.4", ["amd64", " M monolith/addp"], "干净"),
+                ("v1.2.4", ["amd64", "", "test-commit"], "发行版本不一致"),
+                ("v1.2.3", ["amd64", "", "test-commit"], "already exists"),
+            ]:
+                with self.subTest(version=version, reason=message), patch.dict(os.environ, {"IMAGE_TAG": version}), \
+                        patch.object(site, "output", side_effect=outputs), self.assertRaisesRegex(SystemExit, message):
+                    site.package_release({})
+
+            archive = Path("dist/addp-standalone-v1.2.3-linux-amd64.tar.gz")
             self.assertEqual(Path(str(archive) + ".sha256").read_text(), f"{site.digest(archive)}  {archive.name}\n")
             with tarfile.open(archive) as bundle:
                 bundle.extractall("unpacked site", filter="data")
-            release = Path("unpacked site/addp-standalone-linux-amd64")
-            for action in ("wizard", "install", "add", "start", "microservices", "stop", "status",
+            release = Path("unpacked site/addp-standalone-v1.2.3-linux-amd64")
+            for action in ("version", "preflight", "wizard", "install", "add", "start", "microservices", "stop", "status",
                            "diagnose", "extension", "iam-prepare", "iam-apply"):
                 with self.subTest(action=action):
                     result = subprocess.run([release / "addp", action, "--help"], capture_output=True, text=True)
@@ -86,6 +99,12 @@ class MonolithSiteTest(unittest.TestCase):
                 self.assertEqual(manifest["schema"], "addp.monolith-release/v1")
                 self.assertEqual(manifest["platform"], "linux/amd64")
                 self.assertEqual(manifest["source_commit"], "test-commit")
+                result = json.loads(subprocess.check_output(["./addp", "version", "--json", "--verify"], env={
+                    "PATH": os.environ["PATH"]}, text=True))
+                self.assertEqual(result["version"], "v1.2.3")
+                self.assertEqual(result["mode"], "uninstalled")
+                self.assertTrue(result["verified"])
+                self.assertIn("built_at", result)
                 self.assertEqual(set(manifest["extensions"]), set(site.EXTENSIONS))
                 for name in site.EXTENSIONS:
                     self.assertTrue((Path("extensions") / name / "images.tar").is_file())
@@ -95,6 +114,12 @@ class MonolithSiteTest(unittest.TestCase):
                                   (line.split("  ", 1) for line in checks.read_text().splitlines())}, actual)
                 self.assertEqual(Path("SHA256SUMS").read_text(), sums)
                 shutil.rmtree("extensions")
+                with self.assertRaisesRegex(SystemExit, "extensions/"):
+                    site.release_info(verify=True, extensions=site.EXTENSIONS)
+                self.assertEqual(site.release_info()["version"], "v1.2.3")
+                Path("RELEASE.json").write_text("{}")
+                with self.assertRaisesRegex(SystemExit, "RELEASE.json"):
+                    site.release_info()
                 with patch.object(site, "run") as run, patch.object(site, "output", return_value="amd64"), \
                         patch.object(site, "check_archive"):
                     site.load_images(("core",))
@@ -238,6 +263,73 @@ class MonolithSiteTest(unittest.TestCase):
             load.assert_not_called()
             run.assert_not_called()
             self.assertFalse(Path("state").exists())
+
+    def test_packaging_selects_platform_and_business_databases_separately(self):
+        from unittest.mock import patch
+        settings = self.site.build_settings
+        with patch.dict(os.environ, {"IMAGE_TAG": "v2", "REGISTRY": "registry.test"}, clear=True):
+            self.assertEqual(settings("amd64")["POSTGRES_IMAGE"], "registry.test/addp-infra-postgres:v2")
+            self.assertEqual(settings("amd64", business=True)["POSTGRES_IMAGE"], "postgis/postgis:15-3.4")
+            self.assertEqual(settings("arm64")["POSTGRES_IMAGE"], "pampa0629/addp-postgres:15-arm64")
+            os.environ["POSTGRES_IMAGE"] = "custom:platform"
+            self.assertEqual(settings("arm64", business=True)["POSTGRES_IMAGE"], "imresamu/postgis-arm64:15-3.4")
+            os.environ["BUSINESS_POSTGRES_IMAGE"] = "custom:business"
+            self.assertEqual(settings("amd64", business=True)["POSTGRES_IMAGE"], "custom:business")
+            self.assertEqual(settings("amd64")["POSTGRES_IMAGE"], "custom:platform")
+            with self.assertRaises(SystemExit):
+                settings("s390x")
+            os.environ["IMAGE_TAG"] = "../bad"
+            with self.assertRaisesRegex(SystemExit, "IMAGE_TAG"):
+                settings("arm64")
+
+    def test_save_pins_exported_child_manifest(self):
+        from unittest.mock import patch
+        site = self.site
+        with patch.object(site, "output", side_effect=["parent", "child linux/amd64", "parent"]), \
+                patch.object(site, "run") as run, patch.object(site, "check_archive") as check:
+            refs = {"a": "repo@parent", "b": "repo:v2"}
+            self.assertEqual(site.save_images("group.tar", refs, "amd64"), {"a": "child", "b": "child"})
+            run.assert_called_once_with("docker", "image", "save", "--platform", "linux/amd64",
+                                        "-o", "group.tar", "parent")
+            check.assert_called_once_with("group.tar", "amd64")
+
+    def test_installed_version_detects_wrong_package_and_drift(self):
+        from unittest.mock import patch
+        site = self.site
+        args = site.argparse.Namespace(verify=False, json=True)
+        report = {"mode": "monolith", "components": ["core"],
+                  "services": {"monolith": {"image_matches": False}}}
+        with patch.object(site, "release_info", return_value={}), patch.object(site, "digest", return_value="a"), \
+                patch.object(site, "site_report", return_value=report) as inspect, patch("builtins.print") as printed:
+            with self.assertRaisesRegex(SystemExit, "不匹配"):
+                site.show_version(args, {"x-addp-package": "b"})
+            inspect.assert_not_called()
+            with self.assertRaises(SystemExit) as error:
+                site.show_version(args, {"x-addp-package": "a"})
+            self.assertEqual(error.exception.code, 1)
+            self.assertEqual(json.loads(printed.call_args.args[0])["mismatches"], ["monolith"])
+
+    def test_preflight_does_not_import_or_create_state(self):
+        from contextlib import chdir
+        from unittest.mock import patch
+        site = self.site
+        args = site.argparse.Namespace(command="preflight", profile="basic", components=None, port=18543,
+                                      project="example", extensions=["business"])
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp), patch("builtins.print"), \
+                patch.object(site, "output", return_value=""), patch.object(site.socket, "socket"), \
+                patch.object(site, "check_extension", return_value={}) as extension, \
+                patch.object(site, "check_environment") as check, patch.object(site, "load_images") as load, \
+                patch.object(site, "run") as run:
+            site.install(args, {}, "engine")
+            extension.assert_called_once_with("business", {})
+            check.assert_called_once_with((), {"business": {}})
+            load.assert_called_once_with(("core",), check_only=True)
+            self.assertFalse(site.STATE.exists())
+            run.assert_not_called()
+            path = Path("infra-postgresql.conf")
+            path.touch(mode=0o600)
+            with self.assertRaisesRegex(SystemExit, "保留发行包权限"):
+                site.check_mounts(Path("."), [path.name])
 
     def test_archive_architecture_checked_for_each_image(self):
         import io
@@ -433,6 +525,8 @@ class MonolithSiteTest(unittest.TestCase):
             Path("images-ai.tar").unlink()
             with patch.object(site, "run") as run, patch.object(site, "output", return_value="arm64"), \
                     patch.object(site, "check_archive"):
+                site.load_images(("core", "cdc"), check_only=True)
+                run.assert_not_called()
                 site.load_images(("core", "cdc"))
                 self.assertEqual([c.args[-1] for c in run.call_args_list[:-1]],
                                  ["images-cdc.tar", "images-core.tar"])
