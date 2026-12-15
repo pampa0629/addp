@@ -196,7 +196,10 @@ func (r *BuildRepository) PendingBuilds(ctx context.Context, limit int) ([]execu
 	return rows, err
 }
 
-func (r *BuildRepository) ClaimBuild(ctx context.Context, candidate execution.TaskExecution, owner string, duration time.Duration) (*execution.TaskExecution, *execution.Lease, *models.BuildTask, models.BuildExecutionControl, error) {
+func (r *BuildRepository) ClaimBuild(ctx context.Context, candidate execution.TaskExecution, owner string, duration time.Duration, canClaim func() bool) (*execution.TaskExecution, *execution.Lease, *models.BuildTask, models.BuildExecutionControl, error) {
+	if canClaim == nil || !canClaim() {
+		return nil, nil, nil, models.BuildExecutionControl{}, nil
+	}
 	var e *execution.TaskExecution
 	var lease *execution.Lease
 	var task *models.BuildTask
@@ -235,6 +238,10 @@ func (r *BuildRepository) ClaimBuild(ctx context.Context, candidate execution.Ta
 			}
 			reason = "graph_admission_closed"
 		}
+		// Admission and task locks can outlive the registration observed by the poller.
+		if !canClaim() {
+			return nil
+		}
 		if reason != "" {
 			var calls int64
 			if err := tx.Model(&models.GraphOperation{}).Where("execution_id = ? AND tenant_id = ?", locked.ExecutionID, locked.TenantID).Count(&calls).Error; err != nil {
@@ -261,7 +268,13 @@ func (r *BuildRepository) ClaimBuild(ctx context.Context, candidate execution.Ta
 			return err
 		}
 		task.Status, task.StartedAt = models.BuildStatusRunning, e.StartedAt
-		return execution.UpdateWithLease(ctx, tx, *lease, map[string]interface{}{"progress": 0})
+		if err := execution.UpdateWithLease(ctx, tx, *lease, map[string]interface{}{"progress": 0}); err != nil {
+			return err
+		}
+		if !canClaim() {
+			return commonapi.ErrConflict
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, nil, nil, models.BuildExecutionControl{}, err

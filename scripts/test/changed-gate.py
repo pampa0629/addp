@@ -725,13 +725,17 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
             platform_checks = "book"
         else:
             subprocess.run(["git", "diff", "--check", f"{base}...{head}"], cwd=repository, check=True)
-            # These Go implementations have independent workspace, owner and integration gates.
+            # The workspace, owner, runtime and integration gates select independently.
             # Match a single reviewed area including both sides of renames.
             registry = {
                 "system/backend/internal/api/module_registry_handler.go",
                 "system/backend/internal/api/module_registry_handler_test.go",
                 "system/backend/internal/middleware/logger.go",
                 "system/backend/internal/middleware/logger_test.go",
+                "system/backend/internal/repository/module_declaration_postgres_test.go",
+                "system/backend/internal/service/module_registry_configuration_test.go",
+                "system/backend/internal/service/module_registry_watch.go",
+                "system/backend/internal/service/module_registry_watch_test.go",
                 "system/backend/internal/repository/module_registry_repository.go",
                 "system/backend/internal/service/module_registry_service.go",
                 "system/backend/internal/service/module_registry_observation_test.go",
@@ -747,6 +751,15 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
                 "orchestrator/backend/internal/service/execution_supervisor.go",
                 "orchestrator/backend/internal/service/execution_reliability_test.go",
             }
+            gateway = {
+                "gateway/internal/module_discovery.go",
+                "gateway/internal/module_renewal_test.go",
+                "gateway/internal/proxy/proxy.go",
+            }
+            raster_profile = {
+                "business/scripts/online-raster-profile-curvature-fixture.py",
+                "engines/geopython-workflow/test_online_profile_curvature_fixture.py",
+            }
             changed = set(files)
             if changed & registry and changed <= registry | registry_docs:
                 if changed & registry_docs:
@@ -754,6 +767,10 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
                 platform_checks = "system"
             elif changed and changed <= queue:
                 platform_checks = "orchestrator"
+            elif changed and changed <= gateway:
+                platform_checks = "gateway"
+            elif changed and changed <= raster_profile:
+                platform_checks = "raster-profile"
             elif environment["ADDP_CI_EVENT"] == "pull_request" and external_table_format_only(files):
                 platform_checks = "external-format"
             elif files and all(

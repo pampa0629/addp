@@ -1,7 +1,7 @@
 <template>
   <!-- 在 Console 中：只显示内容，不显示导航 -->
   <div v-if="isInIframe" class="content-only">
-    <router-view />
+    <router-view :key="pageKey" />
   </div>
 
   <!-- 独立访问时：显示完整布局 -->
@@ -69,7 +69,7 @@
       </el-aside>
 
       <el-main class="content">
-        <router-view />
+        <router-view :key="pageKey" />
       </el-main>
     </el-container>
   </div>
@@ -99,7 +99,9 @@ const route = useRoute()
 const authStore = useAuthStore()
 const isInIframe = window.self !== window.top
 
-// 子页面（详情、表单）激活父级菜单项
+// 不同列表类型和按 ID 初始化的详情各自持有页面状态，编辑表单复用原实例。
+const pageKey = computed(() => ['QueryServiceDetail', 'GraphQueryServiceDetail', 'MapServices'].includes(route.name)
+  ? route.path : route.name)
 const activeMenu = computed(() => `/${route.path.split('/')[1]}`)
 
 const handleCommand = (command) => {

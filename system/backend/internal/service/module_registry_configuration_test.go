@@ -351,7 +351,7 @@ func TestModuleRoutingRevisionChangesOnlyWithTopologyAndWatchReturnsFreshSnapsho
 	if err := registry.Register(registration); err != nil {
 		t.Fatal(err)
 	}
-	revision, err := repo.GetRegistryRevision()
+	revision, err := repo.GetRegistryRevision(t.Context())
 	if err != nil || revision != 2 {
 		t.Fatalf("revision after registration = %d, error=%v, want 2", revision, err)
 	}
@@ -361,7 +361,7 @@ func TestModuleRoutingRevisionChangesOnlyWithTopologyAndWatchReturnsFreshSnapsho
 	if err := registry.SendHeartbeat("manager", "manager-a"); err != nil {
 		t.Fatal(err)
 	}
-	if revision, _ = repo.GetRegistryRevision(); revision != 2 {
+	if revision, _ = repo.GetRegistryRevision(t.Context()); revision != 2 {
 		t.Fatalf("idempotent registration and heartbeat changed revision to %d", revision)
 	}
 
@@ -418,7 +418,7 @@ func TestModuleRoutingRevisionChangesOnlyWithTopologyAndWatchReturnsFreshSnapsho
 	if err := registry.Deregister("manager", "manager-a"); err != nil {
 		t.Fatal(err)
 	}
-	if revision, _ = repo.GetRegistryRevision(); revision != 4 {
+	if revision, _ = repo.GetRegistryRevision(t.Context()); revision != 4 {
 		t.Fatalf("revision after deregistration = %d, want 4", revision)
 	}
 }
@@ -612,7 +612,7 @@ func TestCatalogDeploymentDeclarationDoesNotCreateRuntimeOrOverwriteIntent(t *te
 			if created.Enabled != enabled || created.Version != 1 || len(created.Instances) != 0 || created.ModuleName != "catalog" {
 				t.Fatalf("declaration = %#v", created)
 			}
-			revision, err := repo.GetRegistryRevision()
+			revision, err := repo.GetRegistryRevision(t.Context())
 			if err != nil || revision != 2 {
 				t.Fatalf("revision=%d error=%v", revision, err)
 			}
@@ -620,7 +620,7 @@ func TestCatalogDeploymentDeclarationDoesNotCreateRuntimeOrOverwriteIntent(t *te
 			if _, err := registry.CreateModuleDefinition(&models.ModuleDefinitionCreateRequest{ModuleName: "catalog", Enabled: &opposite}); !errors.Is(err, ErrModuleDefinitionVersionConflict) {
 				t.Fatalf("duplicate declaration: %v", err)
 			}
-			after, _ := repo.GetRegistryRevision()
+			after, _ := repo.GetRegistryRevision(t.Context())
 			if after != revision {
 				t.Fatal("conflict changed registry revision")
 			}

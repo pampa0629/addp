@@ -603,9 +603,9 @@ func (r *ModuleRegistryRepository) Deregister(moduleName, instanceID string) (bo
 	return changed, err
 }
 
-func (r *ModuleRegistryRepository) GetRegistryRevision() (int64, error) {
+func (r *ModuleRegistryRepository) GetRegistryRevision(ctx context.Context) (int64, error) {
 	var state models.ModuleRegistryState
-	err := r.db.Select("revision").Take(&state, 1).Error
+	err := r.db.WithContext(ctx).Select("revision").Take(&state, 1).Error
 	return state.Revision, err
 }
 
@@ -614,7 +614,7 @@ func (r *ModuleRegistryRepository) RoutingSnapshot(ctx context.Context, bindings
 	snapshot := &commonmodels.ModuleRoutingSnapshot{ObservedAt: time.Now(), Endpoints: []commonmodels.ModuleRoutingEndpoint{}}
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var err error
-		snapshot.Revision, err = NewModuleRegistryRepository(tx).GetRegistryRevision()
+		snapshot.Revision, err = NewModuleRegistryRepository(tx).GetRegistryRevision(ctx)
 		if err != nil {
 			return err
 		}

@@ -3,8 +3,13 @@
     <div class="header">
       <h2>{{ t('service.catalog.title') }}</h2>
       <div class="header-actions">
-        <el-button v-if="canReadDefinitions" type="success" @click="openQueryServices">{{ t('service.catalog.manageQuery') }}</el-button>
-        <el-button v-if="canReadRegistrations" type="primary" @click="openRegisteredServices">{{ t('service.catalog.manageRegistered') }}</el-button>
+        <el-button v-if="canReadDefinitions" plain @click="openQueryServices">{{ t('service.catalog.manageQuery') }}</el-button>
+        <template v-if="canReadDefinitions">
+          <el-button @click="navigateServiceRoute(router, '/maps')">{{ t('service.catalog.manageMap') }}</el-button>
+          <el-button @click="navigateServiceRoute(router, '/tile')">{{ t('service.catalog.manageTile') }}</el-button>
+          <el-button @click="navigateServiceRoute(router, '/graph-services')">{{ t('service.catalog.manageGraph') }}</el-button>
+        </template>
+        <el-button v-if="canReadRegistrations" plain @click="openRegisteredServices">{{ t('service.catalog.manageRegistered') }}</el-button>
       </div>
     </div>
 
@@ -31,6 +36,7 @@ import { ref, computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { resolveCanonicalTabRouteState } from '@common-ui'
+import client from '../api/client'
 import queryServiceAPI from '../api/queryService'
 import registeredServiceAPI from '../api/registeredService'
 import tileServiceAPI from '../api/tileService'
@@ -69,6 +75,7 @@ const visibleServices = computed(() => {
   const type = activeTab.value
   if (type === 'all') return allServices.value
   return allServices.value.filter(s => {
+    if (s._source === 'map') return type === 'wms'
     if (s._source === 'query') {
       // 查询服务：检查协议配置
       const protocols = getEnabledProtocols(s)
@@ -109,15 +116,19 @@ async function loadCatalog() {
   const sources = []
   if (canReadDefinitions.value) {
     sources.push(
-      ['query', page => queryServiceAPI.listServices({ page, limit: pageSize })],
-      ['tile', page => tileServiceAPI.listServices({ offset: (page - 1) * pageSize, limit: pageSize })],
-      ['graph', page => graphQueryServiceAPI.listServices({ page, page_size: pageSize })]
+      ['map', async () => {
+        const { data } = await client.get('/service/maps')
+        return data.filter(row => row.published).map(row => ({ ...row, _source: 'map' }))
+      }],
+      ['query', () => loadPages('query', page => queryServiceAPI.listServices({ page, limit: pageSize }))],
+      ['tile', () => loadPages('tile', page => tileServiceAPI.listServices({ offset: (page - 1) * pageSize, limit: pageSize }))],
+      ['graph', () => loadPages('graph', page => graphQueryServiceAPI.listServices({ page, page_size: pageSize }))]
     )
   }
   if (canReadRegistrations.value) {
-    sources.push(['registered', page => registeredServiceAPI.listServices({ page, limit: pageSize })])
+    sources.push(['registered', () => loadPages('registered', page => registeredServiceAPI.listServices({ page, limit: pageSize }))])
   }
-  const results = await Promise.allSettled(sources.map(([source, fetchPage]) => loadPages(source, fetchPage)))
+  const results = await Promise.allSettled(sources.map(([, load]) => load()))
   allServices.value = results.flatMap(result => result.status === 'fulfilled' ? result.value : [])
   failedSources.value = sources.filter((_, index) => results[index].status === 'rejected').map(([source]) => source)
   loading.value = false
@@ -127,7 +138,9 @@ async function loadCatalog() {
 const handleServiceClick = (service) => {
   if (service._source === 'registered' && !canReadRegistrations.value) return
   if (service._source !== 'registered' && !canReadDefinitions.value) return
-  if (service._source === 'query') {
+  if (service._source === 'map') {
+    navigateServiceRoute(router, `/maps/${service.id}`)
+  } else if (service._source === 'query') {
     navigateServiceRoute(router, `/query-services/${service.id}`)
   } else if (service._source === 'registered') {
     navigateServiceRoute(router, `/services/${service.id}`)
@@ -173,6 +186,8 @@ onMounted(async () => {
 }
 
 .header {
+  flex-wrap: wrap;
+  gap: 12px;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -181,18 +196,20 @@ onMounted(async () => {
 
 .header h2 {
   margin: 0;
-  font-size: 20px;
+  font-size: 22px;
   font-weight: 600;
 }
 
+.header-actions .el-button { margin: 0; }
 .header-actions {
+  flex-wrap: wrap;
   display: flex;
   gap: 10px;
 }
 
 .service-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr));
   gap: 20px;
   padding: 20px 0;
 }
