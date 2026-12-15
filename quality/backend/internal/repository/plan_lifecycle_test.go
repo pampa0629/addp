@@ -330,3 +330,44 @@ func qualityTestAuthorization(id int64, expiresAt time.Time) map[string]interfac
 	actor := int64(1)
 	return map[string]interface{}{"execution_authorization_id": &id, "actor_principal_id": &actor, "actor_tenant_membership_id": &actor, "issued_authorization_version": &actor, "authorization_expires_at": expiresAt}
 }
+
+func TestInterruptedAuthorizationExcludesOtherPendingWork(t *testing.T) {
+	ctx := context.Background()
+	db := newPlanRepositoryTestDB(t)
+	repo := NewPlanRepository(db)
+	task := createPlanRepositoryTestTask(t, db, 7)
+	now := time.Now().UTC()
+	old := now.Add(-3 * time.Minute)
+	for _, name := range []string{"authorized", "fresh", "child", "retry", "other-trigger", "leased"} {
+		item := newQualityRepositoryTestExecution(name, 7, old)
+		item.SourceTaskID = commonExecution.NewSourceTaskIDFromInt(int(task.ID))
+		switch name {
+		case "fresh":
+			item.CreatedAt = now
+		case "child":
+			parent := "parent"
+			item.ParentExecutionID = &parent
+			item.Source = commonExecution.ModuleOrchestrator
+		case "retry":
+			item.Attempt = 1
+		case "other-trigger":
+			item.TriggerType = commonExecution.TriggerTypeScheduled
+		case "leased":
+			owner := "worker"
+			item.LeaseOwner = &owner
+		}
+		if err := db.Create(item).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := repo.AttachPendingAuthorization(ctx, 7, "authorized", qualityTestAuthorization(42, now.Add(time.Hour))); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.RecoverInterruptedAuthorizations(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var count int64
+	if err := db.Model(&commonExecution.TaskExecution{}).Where("status = ?", commonExecution.ExecutionStatusPending).Count(&count).Error; err != nil || count != 6 {
+		t.Fatalf("pending count %d: %v", count, err)
+	}
+}

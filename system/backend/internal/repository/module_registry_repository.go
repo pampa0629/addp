@@ -313,8 +313,7 @@ func (r *ModuleRegistryRepository) UpdateHeartbeatWithResult(moduleName, instanc
 				db.Model(&models.ModuleDefinition{}).Select("id").Where("module_name = ?", moduleName))
 	}
 	renewal := map[string]interface{}{
-		"last_heartbeat": now, "lease_expires_at": now.Add(leaseDuration), "status": models.ModuleRuntimeStatusUp,
-		"stopped_at": nil, "stop_reason": "",
+		"last_heartbeat": now, "lease_expires_at": now.Add(leaseDuration),
 	}
 	// A live lease cannot change topology. Check eligibility in the write itself.
 	result := instanceFor(r.db.Session(&gorm.Session{SkipDefaultTransaction: true})).
@@ -341,6 +340,9 @@ func (r *ModuleRegistryRepository) UpdateHeartbeatWithResult(moduleName, instanc
 				return err
 			}
 			outcome.RegistryChanged = definition.Enabled && instance.Role == models.ModuleRuntimeRoleBackend
+			renewal["status"] = models.ModuleRuntimeStatusUp
+			renewal["stopped_at"] = nil
+			renewal["stop_reason"] = ""
 		}
 		if err := tx.Model(&instance).Updates(renewal).Error; err != nil {
 			return err
@@ -518,16 +520,18 @@ func (r *ModuleRegistryRepository) ListModuleRuntimeInstances(
 }
 
 func (r *ModuleRegistryRepository) MarkStaleModules(now time.Time) (bool, error) {
+	// Discover candidates without locking the lease index or opening a
+	// transaction on idle scans. A heartbeat may renew a candidate at any
+	// point, so recheck the lease in each primary-key update below.
+	const expired = "lease_expires_at <= ? AND status = ?"
+	var candidates []uint
+	err := r.db.Model(&models.ModuleRuntimeInstance{}).Where(expired, now, models.ModuleRuntimeStatusUp).
+		Order("id").Pluck("id", &candidates).Error
+	if err != nil || len(candidates) == 0 {
+		return false, err
+	}
 	changed := false
-	err := r.db.Transaction(func(tx *gorm.DB) error {
-		// Heartbeats lock an instance before changing its lease index entry.
-		// Discover candidates without locking the index, then write by primary key.
-		const expired = "lease_expires_at <= ? AND status = ?"
-		var candidates []uint
-		if err := tx.Model(&models.ModuleRuntimeInstance{}).Where(expired, now, models.ModuleRuntimeStatusUp).
-			Order("id").Pluck("id", &candidates).Error; err != nil {
-			return err
-		}
+	err = r.db.Transaction(func(tx *gorm.DB) error {
 		var stopped []uint
 		for _, id := range candidates {
 			result := tx.Model(&models.ModuleRuntimeInstance{}).Where("id = ?", id).
