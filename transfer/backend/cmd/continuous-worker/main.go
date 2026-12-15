@@ -181,7 +181,7 @@ func main() {
 		},
 	})
 	modulelifecycle.CancelRuntimeOnFatal(registrationDone, stop)
-	supervisor.SetClaimGate(registrationDone.IsRegistered)
+	supervisor.SetClaimGate(modulelifecycle.WorkerClaimGate(registrationDone.IsRegistered))
 	reporter, err := commonRuntimeHealth.NewReporter(commonRuntimeHealth.NewRepository(db), commonRuntimeHealth.ReporterConfig{
 		InstanceID: owner, Module: commonExecution.ModuleTransfer, Role: commonRuntimeHealth.RoleContinuousWorker,
 		RuntimeName: "continuous_sync", Capacity: cfg.ContinuousWorkerCapacity,

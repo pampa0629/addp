@@ -1640,20 +1640,8 @@ func (s *EngineService) updateConnectionStatusForAddress(engineID uint, addressK
 }
 
 func (s *EngineService) recordConnectionObservation(engineID uint, addressKey *models.JSONString, status, message, serverVersion string) (bool, error) {
-	now := time.Now()
-	applied, err := s.repo.UpdateConnectionObservation(engineID, status, now, message, addressKey, serverVersion)
-	if err != nil {
-		return false, err
-	}
-	if !applied {
-		return false, nil
-	}
-
-	if !strings.EqualFold(strings.TrimSpace(status), "online") {
-		return false, nil
-	}
-	engine, err := s.repo.GetByID(engineID)
-	if err != nil {
+	_, engine, err := s.repo.UpdateConnectionObservation(engineID, status, time.Now(), message, addressKey, serverVersion)
+	if err != nil || engine == nil {
 		return false, err
 	}
 	if _, err := s.workflowRuntimeProbeEngine(engine); err != nil {

@@ -101,11 +101,21 @@ func (e *CheckExecutor) workerSupervisor(ctx context.Context, canClaim func() bo
 func (e *CheckExecutor) recoveryLoop(ctx context.Context) {
 	ticker := time.NewTicker(e.workerPoll)
 	defer ticker.Stop()
+	admissions := time.NewTicker(30 * time.Second)
+	defer admissions.Stop()
+	recoverAdmissions := func() {
+		if err := e.planRepo.RecoverInterruptedAuthorizations(ctx); err != nil && ctx.Err() == nil {
+			log.Printf("quality authorization recovery: %v", err)
+		}
+	}
+	recoverAdmissions()
 	e.processExpired(ctx)
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-admissions.C:
+			recoverAdmissions()
 		case <-ticker.C:
 			e.processExpired(ctx)
 		}
