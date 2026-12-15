@@ -294,6 +294,9 @@ func (s *TaskService) UpdateTask(ctx context.Context, id, tenantID uint, req *mo
 
 func (s *TaskService) updateTaskDefinition(ctx context.Context, task *models.TransferTask, req *models.UpdateTaskRequest) (*models.TransferTask, error) {
 	id, tenantID := task.ID, task.TenantID
+	if task.CDCBufferLoss != nil {
+		return nil, repository.ErrCDCBufferPositionLost
+	}
 	// 运行中的任务需要先停止才能更新
 	if task.Status == models.TaskStatusRunning {
 		return nil, fmt.Errorf("cannot update task in %s status", task.Status)
@@ -766,6 +769,9 @@ func (s *TaskService) startTaskWithContext(
 	}
 	isDatabaseCDC := planner.IsDatabaseCDCTaskConfig(task.Config)
 	if isDatabaseCDC && task.Status == models.TaskStatusBlocked {
+		if task.CDCBufferLoss != nil {
+			return nil, repository.ErrCDCBufferPositionLost
+		}
 		return nil, ErrCDCSchemaChangeBlocked
 	}
 	if isDatabaseCDC && s.captureControl != nil {
@@ -1020,6 +1026,9 @@ func (s *TaskService) PauseTask(ctx context.Context, id, tenantID uint) error {
 	if boundary == planner.RuntimeBoundaryContinuous {
 		isCDC := planner.IsDatabaseCDCTaskConfig(task.Config)
 		if isCDC && task.Status == models.TaskStatusBlocked {
+			if task.CDCBufferLoss != nil {
+				return repository.ErrCDCBufferPositionLost
+			}
 			return ErrCDCSchemaChangeBlocked
 		}
 		if isCDC && s.captureControl == nil {
@@ -1163,6 +1172,9 @@ func (s *TaskService) StopTask(ctx context.Context, id, tenantID uint, req model
 		}
 		if err := s.captureControl.Stop(ctx, task); err != nil {
 			return fmt.Errorf("cleanup database CDC capture: %w", err)
+		}
+		if task.CDCBufferLoss != nil {
+			return s.taskRepo.CompleteBufferLossStop(ctx, id, tenantID)
 		}
 	}
 	s.logger.Info("continuous task stop requested", "task_id", id)

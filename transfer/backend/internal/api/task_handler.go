@@ -241,6 +241,7 @@ func (h *TaskHandler) listTasks(c *gin.Context, providerOnly bool) {
 // @Param id path int true "任务ID | Task ID"
 // @Param request body models.UpdateTaskRequestDoc true "任务更新请求 | Task update request"
 // @Success 200 {object} models.TransferTask "更新成功 | Updated successfully"
+// @Failure 409 {object} map[string]string "Kafka 位点丢失，当前 CDC 任务已阻断 | CDC blocked by Kafka position loss (transfer_cdc_buffer_position_lost)"
 // @Failure 400 {object} map[string]string "参数错误 | Bad request"
 // @Failure 503 {object} map[string]string "任务授权服务不可用 | Task authorization service unavailable"
 // @Failure 401 {object} map[string]string "当前用户凭据失效 | Current User credential is no longer valid"
@@ -318,7 +319,7 @@ func (h *TaskHandler) DeleteTask(c *gin.Context) {
 // @Success 202 {object} models.RunApprovalRequired "需要用户手动批准运行 | Explicit user run approval required"
 // @Failure 403 {object} map[string]string "需要当前租户用户身份 | Current tenant User identity required"
 // @Failure 400 {object} map[string]string "参数错误或任务已在运行 | Bad request or task already running"
-// @Failure 409 {object} map[string]string "CDC 已永久停止、被结构变化阻塞、存在未核清的外部清理操作（transfer_cleanup_unresolved），或原源偏移不可续读（transfer_cdc_resume_offset_invalid） | CDC permanently stopped, blocked by schema change, fenced by unresolved external cleanup (transfer_cleanup_unresolved), or missing a usable original source offset (transfer_cdc_resume_offset_invalid)"
+// @Failure 409 {object} map[string]string "CDC 已永久停止、被结构变化或 Kafka 位点丢失阻塞、存在未核清的外部清理操作（transfer_cleanup_unresolved），或原源偏移不可续读（transfer_cdc_resume_offset_invalid） | CDC permanently stopped, blocked by schema change or Kafka position loss (transfer_cdc_buffer_position_lost), fenced by unresolved external cleanup (transfer_cleanup_unresolved), or missing a usable original source offset (transfer_cdc_resume_offset_invalid)"
 // @Failure 503 {object} map[string]string "暂时无法核验 CDC 恢复位点（transfer_cdc_resume_offset_unavailable） | CDC resume offset verification is temporarily unavailable (transfer_cdc_resume_offset_unavailable)"
 // @Failure 500 {object} map[string]string "服务器错误 | Server error"
 // @x-addp-auth-mode "permission"
@@ -651,7 +652,7 @@ func (h *TaskHandler) ProviderExecuteTask(c *gin.Context) {
 // @Produce json
 // @Param id path int true "任务ID | Task ID"
 // @Success 200 {object} map[string]string
-// @Failure 409 {object} map[string]string "CDC 已永久停止或被结构变化阻塞 | CDC permanently stopped or blocked by schema change"
+// @Failure 409 {object} map[string]string "CDC 已永久停止，或因结构变化、Kafka 位点丢失而阻断 | CDC permanently stopped or blocked by schema change or Kafka position loss (transfer_cdc_buffer_position_lost)"
 // @Failure 503 {object} map[string]string "捕获控制面或任务授权服务不可用 | Capture control or task authorization service unavailable"
 // @Failure 500 {object} map[string]string
 // @x-addp-auth-mode "permission"
@@ -683,7 +684,7 @@ func (h *TaskHandler) PauseTask(c *gin.Context) {
 // @Success 200 {object} map[string]string
 // @Failure 401 {object} map[string]string "当前用户凭据失效 | Current User credential is no longer valid"
 // @Failure 403 {object} map[string]string "需要当前租户用户身份 | Current tenant User identity required"
-// @Failure 409 {object} map[string]string "CDC 已永久停止、被结构变化阻塞、存在未核清的外部清理操作（transfer_cleanup_unresolved），或原源偏移不可续读（transfer_cdc_resume_offset_invalid） | CDC permanently stopped, blocked by schema change, fenced by unresolved external cleanup (transfer_cleanup_unresolved), or missing a usable original source offset (transfer_cdc_resume_offset_invalid)"
+// @Failure 409 {object} map[string]string "CDC 已永久停止、被结构变化或 Kafka 位点丢失阻塞、存在未核清的外部清理操作（transfer_cleanup_unresolved），或原源偏移不可续读（transfer_cdc_resume_offset_invalid） | CDC permanently stopped, blocked by schema change or Kafka position loss (transfer_cdc_buffer_position_lost), fenced by unresolved external cleanup (transfer_cleanup_unresolved), or missing a usable original source offset (transfer_cdc_resume_offset_invalid)"
 // @Failure 503 {object} map[string]string "捕获控制面不可用或暂时无法核验 CDC 恢复位点（transfer_cdc_resume_offset_unavailable） | Capture control or CDC resume offset verification is temporarily unavailable (transfer_cdc_resume_offset_unavailable)"
 // @Failure 500 {object} map[string]string
 // @x-addp-auth-mode "permission"
@@ -809,6 +810,10 @@ func respondTaskServiceError(c *gin.Context, err error) {
 	}
 	if errors.Is(err, repository.ErrCaptureTerminal) {
 		c.JSON(http.StatusConflict, gin.H{"error": i18nmiddleware.T(c, "transfer.cdc.terminal")})
+		return
+	}
+	if errors.Is(err, repository.ErrCDCBufferPositionLost) {
+		c.JSON(http.StatusConflict, gin.H{"error": i18nmiddleware.T(c, "transfer.cdc.buffer_position_lost"), "error_code": "transfer_cdc_buffer_position_lost"})
 		return
 	}
 	if errors.Is(err, service.ErrCDCSchemaChangeBlocked) {

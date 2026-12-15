@@ -521,7 +521,7 @@ API 沿现有 alert-rules 的 CRUD，增加 backlog_threshold 和只读 CDC 评�
 
 - 可恢复失败必须立即创建唯一的 pending recovery execution，并通过 deployment-level `recovery_not_before` 控制领取时间；不得依赖 worker 内存 timer，也不得为同一次失败重复创建 execution。
 - worker shutdown 不增加连续失败次数；普通 execution failure 和 lease expiry 增加连续失败次数。
-- `schema_change_blocked`、用户 Pause 和 Stop 不进入自动恢复。
+- `schema_change_blocked`、`buffer_position_lost`、用户 Pause 和 Stop 不进入自动恢复。
 
 #### 指数退避与 circuit 状态
 

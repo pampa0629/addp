@@ -322,6 +322,10 @@ func TestIntegrationKafkaChangeStreamRejectsExpiredCommittedPosition(t *testing.
 	for {
 		batch, err := reader.Poll(ctx, 1)
 		if errors.Is(err, kerr.OffsetOutOfRange) && batch == nil {
+			var lost *PositionLostError
+			if !errors.As(err, &lost) || lost.Partition != "0" || lost.Next != 0 || lost.Earliest != 2 {
+				t.Fatalf("missing verified live gap: %v", err)
+			}
 			break
 		}
 		if err != nil || ctx.Err() != nil || len(batch.Records) != 0 {
@@ -376,7 +380,8 @@ func TestIntegrationKafkaChangeStreamRejectsExpiredCommittedPosition(t *testing.
 		InitialPosition: plugin.ChangeStreamInitialEarliest,
 		PollTimeout:     time.Second,
 	})
-	if err == nil || !strings.Contains(err.Error(), "ahead of topic end") {
+	var lost *PositionLostError
+	if err == nil || errors.As(err, &lost) || !strings.Contains(err.Error(), "ahead of topic end") {
 		t.Fatalf("OpenChangeStream error=%v, want committed position ahead error", err)
 	}
 }

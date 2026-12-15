@@ -11,10 +11,22 @@ import (
 
 	"github.com/addp/common/engine/plugin"
 	"github.com/twmb/franz-go/pkg/kadm"
+	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
 )
 
+// PositionLostError denotes a verified gap, never just a failed fetch.
+type PositionLostError struct {
+	Partition      string
+	Next, Earliest int64
+}
+
+func (e *PositionLostError) Error() string {
+	return fmt.Sprintf("Kafka required position is no longer retained for partition %s: next_offset=%d earliest=%d", e.Partition, e.Next, e.Earliest)
+}
+
 type kafkaChangeStreamReader struct {
+	recheck     func(context.Context) error
 	client      *kgo.Client
 	topic       string
 	pollTimeout time.Duration
@@ -97,6 +109,12 @@ func (p *KafkaPlugin) OpenChangeStream(ctx context.Context, connInfo plugin.Conn
 	if err := validateKafkaStartPositions(ctx, client, topic, opts.CommittedPositions, strict); err != nil {
 		client.Close()
 		return nil, err
+	}
+	if strict {
+		// The owner advances this same map only after durable checkpoint commit.
+		reader.recheck = func(ctx context.Context) error {
+			return validateKafkaStartPositions(ctx, client, topic, opts.CommittedPositions, true)
+		}
 	}
 	return reader, nil
 }
@@ -193,6 +211,9 @@ func validateKafkaStartPositions(ctx context.Context, client *kgo.Client, topic 
 		earliest, _ := kafkaPositionNextOffset(r.Earliest, r.Partition)
 		latest, _ := kafkaPositionNextOffset(r.Latest, r.Partition)
 		if next < earliest {
+			if strict {
+				return &PositionLostError{Partition: r.Partition, Next: next, Earliest: earliest}
+			}
 			return fmt.Errorf("Kafka required position is no longer retained for topic %q partition %s: next_offset=%d earliest=%d", topic, r.Partition, next, earliest)
 		}
 		if next > latest {
@@ -225,7 +246,11 @@ func (r *kafkaChangeStreamReader) Poll(ctx context.Context, maxRecords int) (*pl
 			continue
 		}
 		r.client.AllowRebalance()
-		return nil, fmt.Errorf("poll kafka topic %q partition %d: %w", fetchErr.Topic, fetchErr.Partition, fetchErr.Err)
+		failure := fmt.Errorf("poll kafka topic %q partition %d: %w", fetchErr.Topic, fetchErr.Partition, fetchErr.Err)
+		if r.recheck != nil && errors.Is(fetchErr.Err, kerr.OffsetOutOfRange) {
+			return nil, errors.Join(failure, r.recheck(ctx))
+		}
+		return nil, failure
 	}
 	batch := &plugin.ChangeRecordBatch{EndPositions: map[string]plugin.ChangeStreamPosition{}}
 	fetches.EachRecord(func(record *kgo.Record) {

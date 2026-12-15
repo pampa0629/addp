@@ -88,6 +88,22 @@ type sourceLatestSample struct {
 	SampledAt time.Time
 }
 
+type bufferLossError struct {
+	loss  models.CDCBufferLoss
+	cause error
+}
+
+func (e *bufferLossError) Error() string { return e.cause.Error() }
+func (e *bufferLossError) Unwrap() error { return e.cause }
+
+func classifySourceError(plan *planner.ContinuousPlan, err error) error {
+	var gap *kafka.PositionLostError
+	if plan.CDC == nil || !errors.As(err, &gap) || gap.Partition != "0" || gap.Next < 0 || gap.Next >= gap.Earliest {
+		return err
+	}
+	return &bufferLossError{loss: models.CDCBufferLoss{Generation: plan.CDC.Generation, Partition: gap.Partition, NextOffset: gap.Next, EarliestOffset: gap.Earliest}, cause: err}
+}
+
 func (r *DataSessionRunner) Run(ctx context.Context, claim repository.RuntimeLeaseClaim) error {
 	if r == nil || r.Resolver == nil || r.States == nil || r.Progress == nil {
 		return fmt.Errorf("continuous data runner dependencies are required")
@@ -182,7 +198,7 @@ func (r *DataSessionRunner) Run(ctx context.Context, claim repository.RuntimeLea
 		InitialPosition: plan.Source.InitialPosition, PollTimeout: pollTimeout, MaxBytes: r.MaxBytes,
 	})
 	if err != nil {
-		return fmt.Errorf("open continuous source: %w", err)
+		return classifySourceError(plan, fmt.Errorf("open continuous source: %w", err))
 	}
 	defer reader.Close(context.Background())
 	// The CDC reader validates the generation's required range before any
@@ -255,7 +271,7 @@ func (r *DataSessionRunner) Run(ctx context.Context, claim repository.RuntimeLea
 		}
 		batch, err := reader.Poll(ctx, plan.Source.PollBatchSize)
 		if err != nil {
-			return fmt.Errorf("poll continuous source: %w", err)
+			return classifySourceError(plan, fmt.Errorf("poll continuous source: %w", err))
 		}
 		if batch == nil || len(batch.Records) == 0 {
 			continue
@@ -552,7 +568,7 @@ func (r *DataSessionRunner) buildPlan(ctx context.Context, claim repository.Runt
 		}
 		bindings.SourceDatabase = expected.Database
 		return bindings.BuildContinuousPlan(spec, planner.DatabaseCDCStreamBinding{
-			Provider: string(resource.SourceType), ConnectorName: resource.ConnectorName,
+			Generation: resource.Generation, Provider: string(resource.SourceType), ConnectorName: resource.ConnectorName,
 			ConnInfo: r.InfraKafkaConnection, Path: internalKafkaTopicPath(resource.TopicName),
 			ConsumerGroup: resource.ConsumerGroup, SourceIdentity: resource.SourceIdentity,
 			Database: resource.SourceDatabase, Schema: resource.SourceSchema, Table: resource.SourceTable, CaptureTable: captureTable,

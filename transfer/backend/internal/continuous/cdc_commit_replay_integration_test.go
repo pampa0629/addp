@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -22,6 +23,7 @@ import (
 	"github.com/addp/common/engine/plugins/kafka"
 	"github.com/addp/common/engine/plugins/postgresql"
 	"github.com/addp/common/execution"
+	"github.com/addp/common/schema"
 	"github.com/addp/transfer/internal/models"
 	"github.com/addp/transfer/internal/planner"
 	"github.com/addp/transfer/internal/repository"
@@ -67,14 +69,26 @@ func TestIntegrationCDCCommitReplay(t *testing.T) {
 	pool, err := db.DB()
 	replayCheck(t, err)
 	defer pool.Close()
-	replayCheck(t, db.Exec("CREATE SCHEMA transfer").Error)
-	replayCheck(t, execution.EnsureStore(db))
-	replayCheck(t, db.AutoMigrate(
-		&models.TransferTask{}, &models.CDCTargetApproval{}, &models.SyncState{}, &models.RuntimeLease{},
-		&models.RuntimeSession{}, &models.CleanupOperation{}, &models.CaptureResource{},
-		&models.PostgreSQLCaptureResource{}, &models.MySQLCaptureResource{}, &models.OracleCaptureResource{},
-		&models.SchemaChangeRequest{},
-	))
+	replayCheck(t, schema.InitializeCommon(db))
+	replayCheck(t, repository.PrepareDatabase(db))
+	// Replay a pre-upgrade task in the isolated platform DB. Existing tasks
+	// have no gap evidence until the worker proves loss for that generation.
+	legacy := models.TransferTask{TenantID: 7, Name: "before-upgrade", TaskType: execution.TaskTypeSync, Config: models.JSONMap{}, Status: models.TaskStatusIdle, DesiredState: models.TaskDesiredStateStopped}
+	replayCheck(t, db.Create(&legacy).Error)
+	replayCheck(t, db.Exec("ALTER TABLE transfer.transfer_tasks DROP COLUMN cdc_buffer_loss").Error)
+	replayCheck(t, db.Exec("UPDATE transfer.startup_schema_revision SET version=18 WHERE singleton").Error)
+	// A deployment starts a fresh installer process. Discard prepared
+	// statements from the synthetic downgrade, which changed SELECT *.
+	pool.SetMaxIdleConns(0)
+	pool.SetMaxIdleConns(2)
+	replayCheck(t, repository.PrepareDatabase(db))
+	var upgraded models.TransferTask
+	replayCheck(t, db.First(&upgraded, legacy.ID).Error)
+	replayCheck(t, schema.Require(db, "transfer", repository.SchemaVersion))
+	if upgraded.Name != legacy.Name || upgraded.CDCBufferLoss != nil || !db.Migrator().HasColumn(&models.TransferTask{}, "CDCBufferLoss") {
+		t.Fatal("legacy task or buffer evidence column not preserved")
+	}
+	t.Logf("upgraded Transfer schema 18 -> %d, existing task has no loss", repository.SchemaVersion)
 	for _, kind := range []string{"postgresql", "mysql"} {
 		t.Run(kind, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -535,10 +549,12 @@ func runCDCRetentionGap(t *testing.T, ctx context.Context, db *gorm.DB, target *
 			t.Fatalf("platform position=%v", pos)
 		}
 	}
+	var liveErr error
 	if stage == "before_first_write" {
 		trim(2)
 	} else {
 		err := runner.Run(runCtx, *claim)
+		liveErr = err
 		t.Logf("live poll: %v", err)
 		verify()
 		if !errors.Is(err, kerr.OffsetOutOfRange) {
@@ -550,5 +566,89 @@ func runCDCRetentionGap(t *testing.T, ctx context.Context, db *gorm.DB, target *
 	verify()
 	if err == nil || !strings.Contains(err.Error(), "no longer retained") {
 		t.Fatalf("missing retained-range refusal: %v", err)
+	}
+	want := models.CDCBufferLoss{Generation: resource.Generation, Partition: "0", NextOffset: 0, EarliestOffset: 2}
+	if liveErr != nil {
+		want.NextOffset, want.EarliestOffset = 4, 5
+	}
+	var gap *bufferLossError
+	if !errors.As(err, &gap) || gap.loss != want {
+		t.Fatalf("missing open evidence: %v", err)
+	}
+	if liveErr != nil {
+		err = liveErr
+		if !errors.As(err, &gap) || gap.loss != want {
+			t.Fatalf("missing live evidence: %v", err)
+		}
+	}
+	leases := runner.Progress.(replayProgress).RuntimeLeaseRepository
+	wrong := want
+	wrong.Generation++
+	if !errors.Is(leases.FinishBufferLoss(ctx, *claim, wrong), repository.ErrRuntimeLeaseLost) {
+		t.Fatal("stale generation accepted")
+	}
+	wrong = want
+	if wrong.NextOffset == 0 {
+		wrong.NextOffset++
+	} else {
+		wrong.NextOffset--
+	}
+	if !errors.Is(leases.FinishBufferLoss(ctx, *claim, wrong), repository.ErrRuntimeLeaseLost) {
+		t.Fatal("wrong position accepted")
+	}
+	stale := *claim
+	stale.Lease.FencingToken++
+	if !errors.Is(leases.FinishBufferLoss(ctx, stale, want), repository.ErrRuntimeLeaseLost) {
+		t.Fatal("stale claim accepted")
+	}
+	supervisor := &Supervisor{repo: leases, logger: slog.Default()}
+	supervisor.finishSession(*claim, err)
+	var task models.TransferTask
+	replayCheck(t, db.First(&task, resource.TaskID).Error)
+	if task.Status != models.TaskStatusBlocked || task.CDCBufferLoss == nil || *task.CDCBufferLoss != want {
+		t.Fatalf("status=%s loss=%+v", task.Status, task.CDCBufferLoss)
+	}
+	var item execution.TaskExecution
+	replayCheck(t, db.Where("execution_id=?", claim.Execution.ExecutionID).First(&item).Error)
+	if item.Status != execution.ExecutionStatusFailed || item.Metadata["stop_reason"] != "buffer_position_lost" {
+		t.Fatalf("execution=%s reason=%v", item.Status, item.Metadata["stop_reason"])
+	}
+	var lease models.RuntimeLease
+	replayCheck(t, db.Where("task_id=?", task.ID).First(&lease).Error)
+	if lease.OwnerInstanceID != "" || lease.FencingToken != claim.Lease.FencingToken {
+		t.Fatal("gap did not release original lease")
+	}
+	latest, err := runner.Captures.GetLatest(ctx, resource.TaskID, resource.TenantID)
+	replayCheck(t, err)
+	if latest.Status != models.CaptureStatusRunning || latest.Generation != resource.Generation || latest.TopicName != resource.TopicName {
+		t.Fatal("target gap altered capture")
+	}
+	var pending int64
+	replayCheck(t, db.Model(&execution.TaskExecution{}).Where("source_task_id = ? AND status = ?", fmt.Sprint(task.ID), execution.ExecutionStatusPending).Count(&pending).Error)
+	reclaimed, err := leases.ClaimNext(ctx, "worker-b", 30*time.Second)
+	replayCheck(t, err)
+	if pending != 0 || reclaimed != nil {
+		t.Fatal("blocked task queued for recovery")
+	}
+	tasks := repository.NewTaskRepository(db)
+	if _, err = tasks.StartContinuousExecution(ctx, task.ID, task.TenantID, &execution.TaskExecution{}); !errors.Is(err, repository.ErrCDCBufferPositionLost) {
+		t.Fatalf("restart: %v", err)
+	}
+	verify()
+	t.Logf("blocked generation=%d next=%d earliest=%d lease=released pending=0 reclaim=false restart=refused capture=unchanged", want.Generation, want.NextOffset, want.EarliestOffset)
+	replayCheck(t, tasks.SetContinuousDesiredState(ctx, task.ID, task.TenantID, models.TaskDesiredStateStopped, "stopped"))
+	var stopped models.TransferTask
+	replayCheck(t, db.First(&stopped, task.ID).Error)
+	if stopped.Status != models.TaskStatusBlocked || stopped.CDCBufferLoss == nil {
+		t.Fatal("stop request cleared the block before capture cleanup")
+	}
+	replayCheck(t, tasks.FinalizeContinuousStop(ctx, task.ID, task.TenantID, "stopped", time.Now()))
+	if _, err := tasks.StartContinuousExecution(ctx, task.ID, task.TenantID, &execution.TaskExecution{}); !errors.Is(err, repository.ErrCDCBufferPositionLost) {
+		t.Fatalf("restart during cleanup: %v", err)
+	}
+	// The fixture has no Connect process. Simulate its terminal receipt.
+	replayCheck(t, tasks.CompleteBufferLossStop(ctx, task.ID, task.TenantID))
+	if _, err := service.NewExecutionService(db, execution.NewTaskExecutionRepository(db)).RetryExecution(ctx, uint(item.ID), task.TenantID, 9); !errors.Is(err, repository.ErrCDCBufferPositionLost) {
+		t.Fatalf("retry of historical execution after cleanup: %v", err)
 	}
 }

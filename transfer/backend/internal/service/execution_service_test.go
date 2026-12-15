@@ -541,6 +541,7 @@ func createExecutionServiceTestTables(t *testing.T, db *gorm.DB) {
 			initial_metadata_scan_attempt INTEGER NOT NULL DEFAULT 0,
 			initial_metadata_scan_execution_id TEXT NOT NULL DEFAULT '',
 			initial_metadata_scan_error TEXT NOT NULL DEFAULT '',
+			cdc_buffer_loss JSON,
 			status TEXT,
 			desired_state TEXT NOT NULL DEFAULT 'stopped',
 			progress REAL,
