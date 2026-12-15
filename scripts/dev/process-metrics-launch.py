@@ -25,6 +25,37 @@ CDC_SECRET_OWNERS = {
 }
 
 
+# A native unit may use only its own module identity. System also provisions
+# the configured machine clients. The continuous worker key is handled below.
+BACKEND_MODULES = frozenset({
+    "agent", "asset", "catalog", "copilot", "develop", "graph", "inference",
+    "manager", "meta", "model", "monitor", "ontology", "orchestrator", "portal",
+    "quality", "security", "service", "standard", "transfer", "workbench",
+})
+SYSTEM_CLIENT_MODULES = BACKEND_MODULES | {
+    "system", "gateway", "document_workflow", "duckdb", "geopython_workflow",
+    "jupyter_metrics", "model3d_workflow", "pointcloud_workflow", "prometheus",
+    "spark_workflow", "supermap_metrics",
+}
+WORKER_MODULES = {
+    "security-worker": "security",
+    **{f"meta-worker-{i}": "meta" for i in (1, 2)},
+    **{f"quality-worker-{i}": "quality" for i in (1, 2)},
+    **{f"transfer-bounded-worker-{i}": "transfer" for i in (1, 2)},
+    **{f"transfer-continuous-worker-{i}": "transfer" for i in (1, 2)},
+}
+
+
+def native_service_clients(unit, module, role):
+    if (unit, module, role) == ("system", "system", "backend"):
+        return SYSTEM_CLIENT_MODULES
+    if ((role == "backend" and unit == module and module in BACKEND_MODULES)
+            or (unit, module, role) == ("gateway", "gateway", "ingress")
+            or (role == "worker" and WORKER_MODULES.get(unit) == module)):
+        return {module}
+    return set()
+
+
 def unique_object(pairs):
     result = {}
     for key, value in pairs:
@@ -113,13 +144,21 @@ def launch(argv, environment):
     if module != "develop":
         child.pop("DEVELOP_ADMISSION_REDIS_PASSWORD", None)
     child.pop("ADDP_DEV_WORKER_UNIT", None)
-    if role == "worker" and child.get("ADDP_ONLINE_HOST") != "1" and child.get("ADDP_ONLINE_HOSTED") != "1":
-        child["ADDP_DEV_WORKER_UNIT"] = unit
+    child.pop("ADDP_DEV_ENV_READY", None)
+    if child.get("ADDP_ONLINE_HOST") != "1" and child.get("ADDP_ONLINE_HOSTED") != "1":
+        # start.sh has already exported the root .env. Do not let Go LoadEnv
+        # fill removed keys back in after this unit's environment is final.
+        child["ADDP_DEV_ENV_READY"] = "1"
+        if role == "worker":
+            child["ADDP_DEV_WORKER_UNIT"] = unit
+        allowed = {name.upper() + "_SERVICE_CLIENT_SECRET" for name in native_service_clients(unit, module, role)}
+        for name in list(child):
+            if name.upper().endswith("_SERVICE_CLIENT_SECRET") and name not in allowed:
+                child.pop(name)
     cdc_secret = child.pop(CDC_SECRET_ENV, None)
     if (unit, module, role) in CDC_SECRET_OWNERS:
         if child.get("ADDP_ONLINE_HOSTED") != "1":
-            # Native dotenv loaders also read the root .env. Keep this
-            # credential in private state, outside their shared input.
+            # Never use the shared environment for the native CDC identity.
             try:
                 cdc_secret = read_native_cdc_secret(Path(child.get("PROJECT_ROOT") or "."), optional=unit == "system")
             except ValueError as error:

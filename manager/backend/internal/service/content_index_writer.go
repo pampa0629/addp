@@ -80,14 +80,19 @@ func (m meiliContentWriter) status(ctx context.Context, op *models.ContentIndexD
 	}
 }
 func (m meiliContentWriter) find(ctx context.Context, op *models.ContentIndexDelivery) (deliveryReceipt, error) {
-	const budget = int64(10000)
-	query := &meilisearch.TasksQuery{Limit: 100}
+	return m.findReceipt(ctx, op, 10000, 100, false)
+}
+
+// Automatic recovery stays bounded. Explicit maintenance also checks for
+// missing UIDs and re-reads the high-water mark after the last page.
+func (m meiliContentWriter) findReceipt(ctx context.Context, op *models.ContentIndexDelivery, budget, pageSize int64, complete bool) (deliveryReceipt, error) {
+	query := &meilisearch.TasksQuery{Limit: pageSize}
 	var match *meilisearch.Task
 	var total, seen int64
 	last := int64(-1)
 	expected := meiliDeliveryType(op)
 	check := func(task meilisearch.Task) error {
-		if task.UID < 0 || (seen > 0 && task.UID >= last) {
+		if task.UID < 0 || (seen > 0 && task.UID >= last) || (complete && task.UID != total-1-seen) {
 			return repository.ErrContentIndexIsolated
 		}
 		seen++
@@ -104,12 +109,15 @@ func (m meiliContentWriter) find(ctx context.Context, op *models.ContentIndexDel
 	}
 	for {
 		page, err := m.client.GetTasksWithContext(ctx, query)
-		if err != nil || page == nil || page.Total < 0 || page.Total > budget || len(page.Results) > 100 {
+		if err != nil || page == nil || page.Total < 0 || page.Total > budget || int64(len(page.Results)) > pageSize {
 			return deliveryReceipt{}, repository.ErrContentIndexIsolated
 		}
 		if seen == 0 {
 			total = page.Total
 		} else if page.Total != total {
+			return deliveryReceipt{}, repository.ErrContentIndexIsolated
+		}
+		if complete && seen > 0 && query.From != total-1-seen {
 			return deliveryReceipt{}, repository.ErrContentIndexIsolated
 		}
 		for _, task := range page.Results {
@@ -145,6 +153,12 @@ func (m meiliContentWriter) find(ctx context.Context, op *models.ContentIndexDel
 	}
 	if match == nil {
 		return deliveryReceipt{}, repository.ErrContentIndexIsolated
+	}
+	if complete {
+		head, err := m.client.GetTasksWithContext(ctx, &meilisearch.TasksQuery{Limit: 1})
+		if err != nil || head == nil || head.Total != total || len(head.Results) != 1 || head.Results[0].UID != total-1 {
+			return deliveryReceipt{}, repository.ErrContentIndexIsolated
+		}
 	}
 	return deliveryReceipt{match.UID, match.EnqueuedAt}, nil
 }
