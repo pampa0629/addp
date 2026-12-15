@@ -7,6 +7,7 @@ import (
 
 	commonapi "github.com/addp/common/api"
 	"github.com/addp/system/internal/middleware"
+	"github.com/addp/system/internal/service"
 	"github.com/gin-gonic/gin"
 )
 
@@ -22,7 +23,11 @@ func iamTenantUserActor(c *gin.Context) (uint, uint, error) {
 }
 
 func iamServiceOwnsModule(c *gin.Context, moduleName string) error {
-	return iamServiceHasClient(c, "addp-"+strings.TrimSpace(moduleName))
+	clientID := "addp-" + strings.TrimSpace(moduleName)
+	if clientID == service.AIWorkflowRegistrar {
+		return commonapi.ErrForbidden
+	}
+	return iamServiceHasClient(c, clientID)
 }
 
 func iamServiceHasClient(c *gin.Context, clientID string) error {

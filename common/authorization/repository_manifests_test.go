@@ -212,8 +212,11 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 			}
 		}
 	}
-	if len(roles) != 81 {
-		t.Fatalf("role count = %d, want 81", len(roles))
+	assertRepositoryRolePrincipalTypes(t, roles, "platform.ai_workflow_runtime", []string{"service_principal"})
+	assertRepositoryRoleScopes(t, roles, "platform.ai_workflow_runtime", []string{"platform"})
+	assertRepositoryRolePermissions(t, roles, "platform.ai_workflow_runtime", []string{"system.runtime_registry.update"})
+	if len(roles) != 82 {
+		t.Fatalf("role count = %d, want 82", len(roles))
 	}
 	assertRepositoryRolePrincipalTypes(t, roles, "tenant.engine_management_reader", []string{"user"})
 	assertRepositoryRoleScopes(t, roles, "tenant.engine_management_reader", []string{"tenant"})
