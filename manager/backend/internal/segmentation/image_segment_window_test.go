@@ -1,4 +1,4 @@
-package service
+package segmentation
 
 import (
 	"bytes"

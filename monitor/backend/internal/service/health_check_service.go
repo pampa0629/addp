@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
+	"github.com/addp/common/client"
 	"github.com/addp/common/models"
 	"github.com/addp/common/taskprovider"
 )
@@ -18,14 +21,19 @@ type taskProviderLister interface {
 	ListTaskProviders() ([]*models.TaskProvider, error)
 }
 
+type providerRegistry interface {
+	ListTaskProviders(context.Context) ([]*models.TaskProvider, error)
+	GetTaskProvider(context.Context, string) (*models.TaskProvider, error)
+}
+
 // HealthCheckService 健康检查服务
 type HealthCheckService struct {
-	systemClient taskProviderLister
+	systemClient providerRegistry
 	httpClient   *http.Client
 }
 
 // NewHealthCheckService 创建健康检查服务
-func NewHealthCheckService(systemClient taskProviderLister) *HealthCheckService {
+func NewHealthCheckService(systemClient providerRegistry) *HealthCheckService {
 	return &HealthCheckService{
 		systemClient: systemClient, httpClient: &http.Client{Timeout: 5 * time.Second},
 	}
@@ -75,7 +83,7 @@ type ProviderTaskCapabilityStatus struct {
 
 // ListTaskProviders 获取 System 中已启用的 TaskProvider。
 func (s *HealthCheckService) ListTaskProviders(ctx context.Context) ([]*models.TaskProvider, error) {
-	providers, err := s.systemClient.ListTaskProviders()
+	providers, err := s.systemClient.ListTaskProviders(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get task providers: %w", err)
 	}
@@ -84,33 +92,45 @@ func (s *HealthCheckService) ListTaskProviders(ctx context.Context) ([]*models.T
 
 // CheckProviderHealth 检查单个 TaskProvider 的运行态健康状态。
 func (s *HealthCheckService) CheckProviderHealth(ctx context.Context, moduleName string) (*ProviderHealthStatus, error) {
-	providers, err := s.systemClient.ListTaskProviders()
+	// A single path segment must name the exact provider requested.
+	if moduleName == "" || moduleName == "." || moduleName == ".." || strings.TrimSpace(moduleName) != moduleName || url.PathEscape(moduleName) != moduleName {
+		return nil, fmt.Errorf("%w: %s", ErrTaskProviderNotFound, moduleName)
+	}
+	provider, err := s.systemClient.GetTaskProvider(ctx, moduleName)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get task providers: %w", err)
-	}
-	for _, provider := range providers {
-		if provider.ModuleName == moduleName {
-			return s.checkProviderHealth(ctx, provider), nil
+		if code, _ := client.SystemAPIStatusCode(err); code == http.StatusNotFound {
+			return nil, fmt.Errorf("%w: %s", ErrTaskProviderNotFound, moduleName)
 		}
+		return nil, fmt.Errorf("failed to get task provider: %w", err)
 	}
-	return nil, fmt.Errorf("%w: %s", ErrTaskProviderNotFound, moduleName)
+	if provider == nil || provider.ModuleName != moduleName {
+		return nil, fmt.Errorf("%w: %s", ErrTaskProviderNotFound, moduleName)
+	}
+	return s.checkProviderHealth(ctx, provider)
 }
 
 // CheckAllProviderHealth 检查所有启用 TaskProvider 的运行态健康状态。
 func (s *HealthCheckService) CheckAllProviderHealth(ctx context.Context) ([]*ProviderHealthStatus, error) {
-	providers, err := s.systemClient.ListTaskProviders()
+	providers, err := s.ListTaskProviders(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get task providers: %w", err)
+		return nil, err
 	}
 
 	statuses := make([]*ProviderHealthStatus, 0, len(providers))
 	for _, provider := range providers {
-		statuses = append(statuses, s.checkProviderHealth(ctx, provider))
+		status, err := s.checkProviderHealth(ctx, provider)
+		if err != nil {
+			return nil, err
+		}
+		statuses = append(statuses, status)
 	}
 	return statuses, nil
 }
 
-func (s *HealthCheckService) checkProviderHealth(ctx context.Context, provider *models.TaskProvider) *ProviderHealthStatus {
+func (s *HealthCheckService) checkProviderHealth(ctx context.Context, provider *models.TaskProvider) (*ProviderHealthStatus, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	result := &ProviderHealthStatus{
 		Module:      provider.ModuleName,
 		DisplayName: provider.DisplayName,
@@ -123,15 +143,19 @@ func (s *HealthCheckService) checkProviderHealth(ctx context.Context, provider *
 	if !provider.Available || len(provider.Backends) == 0 {
 		result.Status = "down"
 		result.Message = providerUnavailableMessage(provider.UnavailableReason)
-		return result
+		return result, nil
 	}
 
 	result.Backends = make([]*ProviderBackendHealthStatus, 0, len(provider.Backends))
 	for _, backend := range provider.Backends {
-		result.Backends = append(result.Backends, s.checkProviderBackendHealth(ctx, provider.ModuleName, backend, result.Capabilities))
+		status, err := s.checkProviderBackendHealth(ctx, provider.ModuleName, backend, result.Capabilities)
+		if err != nil {
+			return nil, err
+		}
+		result.Backends = append(result.Backends, status)
 	}
 	result.Status, result.Message = summarizeProviderHealth(result)
-	return result
+	return result, nil
 }
 
 func (s *HealthCheckService) checkProviderBackendHealth(
@@ -139,7 +163,7 @@ func (s *HealthCheckService) checkProviderBackendHealth(
 	moduleName string,
 	backend models.TaskProviderBackend,
 	capabilities *ProviderCapabilitiesStatus,
-) *ProviderBackendHealthStatus {
+) (*ProviderBackendHealthStatus, error) {
 	result := &ProviderBackendHealthStatus{
 		InstanceID:     backend.InstanceID,
 		BaseURL:        backend.BaseURL,
@@ -150,17 +174,21 @@ func (s *HealthCheckService) checkProviderBackendHealth(
 	if strings.TrimSpace(backend.BaseURL) == "" {
 		result.Status = "down"
 		result.Message = "Backend base_url is empty"
-		return result
+		return result, nil
 	}
 	if !backend.LeaseExpiresAt.After(time.Now()) {
 		result.Status = "down"
 		result.Message = "Backend lease has expired"
-		return result
+		return result, nil
 	}
 
-	result.ModuleHealth, _ = s.checkModuleHealth(ctx, moduleName, backend.BaseURL)
+	health, err := s.checkModuleHealth(ctx, moduleName, backend.BaseURL)
+	if err != nil {
+		return nil, err
+	}
+	result.ModuleHealth = health
 	result.Status, result.Message = summarizeProviderBackendHealth(result, capabilities)
-	return result
+	return result, nil
 }
 
 func parseProviderCapabilities(capabilities *models.JSONString) *ProviderCapabilitiesStatus {
@@ -252,15 +280,25 @@ func (s *HealthCheckService) checkModuleHealth(ctx context.Context, moduleName, 
 	var lastErr error
 
 	for i := 0; i < maxRetries; i++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		status, err := s.checkHealth(ctx, moduleName, baseURL)
+		if cancelErr := ctx.Err(); cancelErr != nil {
+			return nil, cancelErr
+		}
 		if err == nil {
 			return status, nil
 		}
 		lastErr = err
 
-		// 等待后重试（指数退避）
+		// 保留原有的 1 秒、2 秒重试间隔，调用方退出时立即停止。
 		if i < maxRetries-1 {
-			time.Sleep(time.Duration(i+1) * time.Second)
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(time.Duration(i+1) * time.Second):
+			}
 		}
 	}
 
@@ -290,6 +328,12 @@ func (s *HealthCheckService) checkHealth(ctx context.Context, moduleName, baseUR
 		return nil, err
 	}
 	defer resp.Body.Close()
+	// The ready endpoint returns small JSON. Consume it for HTTP/1.1 reuse,
+	// without trusting an unbounded response or changing the status decision.
+	const maxReadyBody = 4 << 10
+	if resp.ProtoMajor == 1 && !resp.Close && resp.ContentLength > 0 && resp.ContentLength <= maxReadyBody {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxReadyBody+1))
+	}
 
 	status := "down"
 	if resp.StatusCode == http.StatusOK {
