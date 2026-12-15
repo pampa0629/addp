@@ -19,11 +19,6 @@ type Config struct {
 	WorkerLease       time.Duration
 	WorkerPoll        time.Duration
 
-	RedisHost     string
-	RedisPort     string
-	RedisPassword string
-	RedisDB       int
-
 	SystemURL           string
 	StandardURL         string
 	ServiceClientSecret string
@@ -38,11 +33,6 @@ func LoadConfig() (*Config, error) {
 		WorkerConcurrency: commonConfig.GetEnvInt("QUALITY_WORKER_CONCURRENCY", 4),
 		WorkerLease:       commonConfig.GetEnvDuration("QUALITY_WORKER_LEASE_DURATION", "30m"),
 		WorkerPoll:        commonConfig.GetEnvDuration("QUALITY_WORKER_POLL_INTERVAL", "500ms"),
-
-		RedisHost:     commonConfig.GetEnv("REDIS_HOST", "localhost"),
-		RedisPort:     commonConfig.GetEnv("REDIS_PORT", "16379"),
-		RedisPassword: os.Getenv("REDIS_PASSWORD"),
-		RedisDB:       commonConfig.GetEnvInt("REDIS_DB", 0),
 
 		SystemURL:           commonConfig.GetEnv("SYSTEM_URL", "http://localhost:8180"),
 		StandardURL:         commonConfig.GetEnv("STANDARD_URL", "http://localhost:8110"),

@@ -2,7 +2,9 @@
 
 本目录包含 ADDP 生产环境部署和管理脚本。
 
-升级包含 Manager 的现有站点时，在现场私有配置中保留原有密钥，并补齐两项独立值。用 `openssl rand -base64 32` 生成 `MANAGER_TABLE_CURSOR_KEY`，仅交给同一部署的 Manager Backend 副本。用 `openssl rand -hex 32` 生成 `MANAGER_SEARCH_REDIS_PASSWORD`，仅交给 Manager Backend 和专用短时 Redis。首次安装由 `scripts/prod/setup-env.sh` 生成。游标密钥轮换后从第一页重新浏览；独立进程按相同变量配置。
+升级包含 Manager 的现有站点时，在现场私有配置中保留原有密钥，并补齐两项独立值。用 `openssl rand -base64 32` 生成 `MANAGER_TABLE_CURSOR_KEY`，仅交给同一部署的 Manager Backend 副本。用 `openssl rand -hex 32` 生成 `MANAGER_SEARCH_REDIS_PASSWORD`，仅交给 Manager Backend 和平台共享缓存的 ACL 初始化。首次安装由 `scripts/prod/setup-env.sh` 生成。游标密钥轮换后从第一页重新浏览。独立进程按相同变量配置。
+
+从独立搜索 Redis 升级时，安排共享缓存维护窗口，保留原有 Redis 或 Valkey 数据卷与持久化配置。先更新[共享缓存 ACL](../../docs/spec/configuration/部署环境与密钥.md)，确认 `manager_search` 可用，再统一切换 Manager 各副本并移除旧搜索地址和端口配置。首次切换需重新搜索，无需搬迁五分钟进度。验证新搜索、跨副本续页和平台限流与扫描锁后，核实旧服务归属，按站点流程单独下线 `addp-manager-search-redis`。不要批量清理孤立容器或卷。回退时先恢复旧版本的独立服务、凭据和端点，再回退 Manager。
 
 ## 目录
 

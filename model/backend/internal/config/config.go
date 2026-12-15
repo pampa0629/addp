@@ -12,12 +12,6 @@ type Config struct {
 	// Model 模块特有配置
 	Port string
 
-	// Redis 配置
-	RedisHost     string
-	RedisPort     string
-	RedisPassword string
-	RedisDB       int
-
 	// System 模块配置
 	SystemURL           string
 	ServiceClientSecret string
@@ -32,11 +26,6 @@ func LoadConfig() (*Config, error) {
 
 	cfg := &Config{
 		Port: commonConfig.GetEnv("MODEL_BACKEND_PORT", "8181"),
-
-		RedisHost:     commonConfig.GetEnv("REDIS_HOST", "localhost"),
-		RedisPort:     commonConfig.GetEnv("REDIS_PORT", "16379"),
-		RedisPassword: os.Getenv("REDIS_PASSWORD"),
-		RedisDB:       commonConfig.GetEnvInt("REDIS_DB", 0),
 
 		SystemURL:           commonConfig.GetEnv("SYSTEM_URL", "http://localhost:8180"),
 		ServiceClientSecret: os.Getenv("MODEL_SERVICE_CLIENT_SECRET"),
