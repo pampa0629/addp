@@ -207,6 +207,10 @@ func workflowNodeExecutionInputs(
 	properties := map[string]interface{}{}
 	defaults := map[string]interface{}{}
 	ui := map[string]interface{}{}
+	// Semantic executions are bound to the saved DAG, including both resources.
+	if operator.EngineType == "ai_workflow" {
+		return properties, defaults, ui
+	}
 	managed := workflowResourceManagedParameters(operator.PublicParameters)
 	order := 0
 

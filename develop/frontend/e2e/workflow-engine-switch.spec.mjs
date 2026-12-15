@@ -42,7 +42,7 @@ const UNSUPPORTED_RASTER_RESOURCE = {
 }
 
 const orderedWorkflowEngines = [
-  'geopython', 'model3d', 'pointcloud', 'supermap', 'spark', 'document'
+  'geopython', 'model3d', 'pointcloud', 'supermap', 'spark', 'document', 'ai'
 ].map((type, index) => ({ ...ENGINE_A, id: index + 11, name: type, engine_type: `${type}_workflow` }))
 
 test('restores omitted named default output ports when editing and saving a multi-output workflow', async ({ page }) => {
@@ -177,7 +177,11 @@ test('edits vector tile attributes and keeps the public file workflow after relo
   await expect.poll(() => backend.updates.length).toBe(1)
   const task = backend.updates[0].payload.content.workflow_definition.tasks[0]
   expect(task.operator).toBe('vector_to_pmtiles')
-  expect(task.params).toMatchObject({ attributes: ['名称', '类型'], max_zoom: 2, target_name: 'parks.pmtiles' })
+  expect(task.params).toMatchObject({
+    attributes: ['名称', '类型'], max_zoom: 2, target_name: 'parks.pmtiles',
+    locator: 'addp://engine/7/path/source/parks.geojson?type=object&item_id=701',
+    target_parent_locator: 'addp://engine/7/path/results?type=bucket'
+  })
   for (const key of ['access_plan', 'tile', 'options', 'connection_info']) expect(task.params).not.toHaveProperty(key)
   await page.reload()
   await expect(primarySaveButton(page)).toBeEnabled()
@@ -1218,6 +1222,183 @@ test('locks the editor while AI generation replaces the workflow', async ({ page
   await expect(page.locator('.el-message').filter({ hasText: '工作流生成成功，包含 1 个步骤' })).toBeVisible()
   await expect(primarySaveButton(page)).toBeEnabled()
   expect(backend.generationRequests).toHaveLength(1)
+})
+
+async function setupSemanticDesigner(page, permitted = true) {
+  const engine = { ...ENGINE_A, name: 'AI Workflow', engine_type: 'ai_workflow' }
+  const storage = {
+    ...RASTER_ENGINES[0], name: '遥感数据', engine_family: 'file', engine_type: 'nfs',
+    capabilities: { storage: { store: { stream_read: true, stream_write: true } } }
+  }
+  const backend = await installMockBackend(page, { workflowEngines: [engine], resourceEngines: [storage] })
+  const auth = structuredClone(developAuthContext)
+  if (permitted) auth.authorization.role_assignments[0].permissions.push('inference.model_label.read')
+  await page.route('**/api/v1/system/auth/context', route => fulfillJSON(route, auth))
+  const catalog = { requests: 0, profiles: [{ id: 'roof-v1', name: '建筑物轮廓' }] }
+  await page.route('**/api/v1/inference/semantic-profile-labels', route => {
+    catalog.requests++
+    return fulfillJSON(route, catalog.profiles, catalog.profiles ? 200 : 503)
+  })
+  const directory = 'addp://engine/7/path/results?type=directory&node_id=704'
+  const source = rasterResource(7, '九龙塘.tif', 701, 'file')
+  await page.route('**/api/v1/meta/resource-tree/7**', route => fulfillJSON(route, {
+    id: 'addp://engine/7/path?type=root', locator: 'addp://engine/7/path?type=root',
+    label: storage.name, type: 'root', hasChildren: true, children: [
+      source, { id: directory, locator: directory, label: 'results', type: 'directory', hasChildren: false, children: [] }
+    ]
+  }))
+  const op = (id, title, params) => ({
+    ...createOperator(id, title, '智能识别', engine.engine_type, params),
+    description: title, effects: [id === 'raster_save' ? 'write' : 'read'],
+    output_ports: [{ name: 'result', type: id === 'raster_save' ? 'object' : 'raster', is_default: true }]
+  })
+  const picker = (name, display_name, config) => ({
+    name, display_name, type: 'ui', param_type: 'ui', ui_type: 'resource_tree_picker',
+    ui_config: { engine_types: ['nfs'], engine_families: ['file'], ...config }
+  })
+  const resource = name => ({ name, type: 'string', required: true, param_type: 'resource' })
+  const raster = name => ({ name, type: 'raster', required: true, param_type: 'input' })
+  await page.route('**/api/v1/develop/workflow-engines/1/operators', route => fulfillJSON(route, { operators: [
+    op('raster_load', '读取 RGB GeoTIFF', [
+      picker('source_resource', '输入影像', {
+        storage_operation: 'read', selectable_node_types: ['file', 'object'], file_formats: ['tiff'],
+        resource_binding: { mode: 'existing', locator_param: 'locator' }
+      }), resource('locator')
+    ]),
+    op('semantic_segment', '影像语义分割', [
+      raster('image'), { name: 'model_profile_id', type: 'string', required: true },
+      { name: 'scale', type: 'integer', default: 1 }, { name: 'threshold', type: 'float' }
+    ]),
+    op('raster_save', '新建分类 GeoTIFF', [
+      raster('input_raster'), picker('target_resource', '分类影像输出目录', {
+        storage_operation: 'write', selectable_parent_node_types: ['root', 'directory'], target_name_extension: '.tif',
+        resource_binding: { mode: 'target', parent_locator_param: 'target_parent_locator', name_param: 'target_name', default_params: { write_mode: 'create' } }
+      }), resource('target_parent_locator'), resource('target_name'),
+      { name: 'write_mode', type: 'string', required: true, default: 'create', enum: ['create'] }
+    ])
+  ] }))
+  await page.route('**/api/v1/develop/task-definitions/99', route => {
+    if (route.request().method() === 'PUT') {
+      backend.updates.push({ id: 99, payload: route.request().postDataJSON() })
+    }
+    const contract = createExecutionContract()
+    contract.input_schema.properties = {}
+    contract.input_defaults = {}
+    contract.input_ui_schema = {}
+    return fulfillJSON(route, { ...backend.creates[0], ...backend.updates.at(-1)?.payload, id: 99, execution_contract: contract })
+  })
+  await page.goto('/workflow?action=create')
+  const add = page.getByRole('button', { name: '添加识别流程' })
+  await add.click()
+  await expect(add).not.toBeVisible()
+  await expect(primarySaveButton(page)).toBeEnabled()
+  return { backend, catalog, source, directory }
+}
+
+async function nextSemanticNode(page, name) {
+  const canvas = page.getByRole('region', { name: '工作流 DAG 画布', exact: true })
+  await canvas.press('ArrowRight')
+  await canvas.press('Enter')
+  await expect(page.locator('.right-panel .panel-title')).toHaveText(name)
+}
+
+test('AI Workflow selects a TIFF and model, saves, reopens and executes the fixed DAG', async ({ page }) => {
+  await page.setViewportSize({ width: 1900, height: 1040 })
+  const { backend, catalog, source, directory } = await setupSemanticDesigner(page)
+  const selectResource = async label => {
+    await page.getByRole('button', { name: '选择资源', exact: true }).click()
+    const picker = page.locator('.workflow-resource-picker-dialog:visible')
+    await expect(picker.locator('.picker-search input')).toBeFocused()
+    if (label === 'results') {
+      await picker.locator('.el-select__wrapper').click()
+      await page.getByRole('option', { name: /遥感数据/ }).click()
+    }
+    await picker.getByText(label, { exact: true }).first().click()
+    await picker.getByRole('button', { name: '确定', exact: true }).click()
+    await expect(picker).not.toBeVisible()
+  }
+  await nextSemanticNode(page, '读取 RGB GeoTIFF')
+  await selectResource(source.label)
+  await nextSemanticNode(page, '影像语义分割')
+  const profile = page.locator('[data-param-name="model_profile_id"]')
+  await profile.locator('.el-select__wrapper').click()
+  await page.getByRole('option', { name: '建筑物轮廓' }).click()
+  const scale = page.locator('[data-param-name="scale"]')
+  await scale.locator('.el-select__wrapper').click()
+  await page.getByRole('option', { name: '2×', exact: true }).click()
+  const threshold = page.locator('[data-param-name="threshold"] input')
+  await threshold.fill('0.6345')
+  await threshold.blur()
+  await nextSemanticNode(page, '新建分类 GeoTIFF')
+  await selectResource('results')
+  await page.locator('[data-param-name="target_name"] input').fill('buildings.tif')
+  await primarySaveButton(page).click()
+  const dialog = page.getByRole('dialog', { name: '保存工作流', exact: true })
+  await dialog.getByRole('textbox', { name: /工作流名称$/ }).fill('九龙塘建筑物识别')
+  await dialog.getByRole('button', { name: '保存', exact: true }).click()
+  await expect.poll(() => backend.validationRequests).toBe(1)
+  const [load, segment, save] = backend.creates[0].content.workflow_definition.tasks
+  expect(load.params).toEqual({ locator: source.locator })
+  expect(segment.depends_on).toEqual([load.id])
+  expect(segment.params).toEqual({ image: { $ref: load.id, port: 'result' }, model_profile_id: 'roof-v1', scale: 2, threshold: 0.6345 })
+  expect(save.depends_on).toEqual([segment.id])
+  expect(save.params).toEqual({ input_raster: { $ref: segment.id, port: 'result' }, target_parent_locator: directory, target_name: 'buildings.tif', write_mode: 'create' })
+  await page.reload()
+  await expect(primarySaveButton(page)).toBeEnabled()
+  await nextSemanticNode(page, '读取 RGB GeoTIFF')
+  await nextSemanticNode(page, '影像语义分割')
+  await expect(profile).toContainText('建筑物轮廓')
+  await expect(scale).toContainText('2×')
+  await expect(threshold).toHaveValue('0.6345')
+  await expect(page.locator('.workflow-output-target')).toContainText('buildings.tif')
+  expect(JSON.stringify(backend.creates[0])).not.toContain('建筑物轮廓')
+  await threshold.fill('1')
+  await threshold.blur()
+  await primaryExecuteButton(page).click()
+  await expect(page.locator('[data-param-name="threshold"] .el-form-item__error')).toContainText('大于 0 且小于 1')
+  await expect(primaryExecuteButton(page)).toBeDisabled()
+  expect(backend.executions).toHaveLength(0)
+  await threshold.fill('')
+  await threshold.blur()
+  catalog.profiles = [{ id: 'other', name: '其他模型' }]
+  await primaryExecuteButton(page).click()
+  await expect(profile).toContainText('原模型已不可用')
+  expect(backend.executions).toHaveLength(0)
+  catalog.profiles = [{ id: 'roof-v1', name: '建筑物轮廓' }]
+  await profile.getByText('刷新模型列表').click()
+  await expect(profile).toContainText('建筑物轮廓')
+  await primaryExecuteButton(page).click()
+  const execute = page.getByRole('dialog', { name: '执行工作流', exact: true })
+  await execute.getByRole('button', { name: '执行', exact: true }).click()
+  await expect.poll(() => backend.executions).toEqual([{ parameters: {} }])
+  expect(backend.updates.at(-1).payload.content.workflow_definition.tasks[1].params).not.toHaveProperty('threshold')
+})
+
+test('AI Workflow handles empty and failed discovery without selecting a default model', async ({ page }) => {
+  const { catalog } = await setupSemanticDesigner(page)
+  await nextSemanticNode(page, '读取 RGB GeoTIFF')
+  await nextSemanticNode(page, '影像语义分割')
+  const field = page.locator('[data-param-name="model_profile_id"]')
+  for (const [profiles, message] of [
+    [[], '当前租户没有可用的语义分割模型'],
+    [null, '模型列表加载失败'],
+    [[{ id: 'new', name: '新模型' }], '选择模型档案']
+  ]) {
+    catalog.profiles = profiles
+    await field.getByText('刷新模型列表').click()
+    await expect(field).toContainText(message)
+  }
+  await expect(field.locator('.el-select__wrapper')).toHaveText('选择模型档案')
+  await field.locator('.el-select__wrapper').click()
+  await expect(page.getByRole('option', { name: '新模型', exact: true })).toBeVisible()
+})
+
+test('AI Workflow does not request models without tenant label permission', async ({ page }) => {
+  const { catalog } = await setupSemanticDesigner(page, false)
+  await nextSemanticNode(page, '读取 RGB GeoTIFF')
+  await nextSemanticNode(page, '影像语义分割')
+  await expect(page.locator('.right-panel')).toContainText('inference.model_label.read')
+  expect(catalog.requests).toBe(0)
 })
 
 async function openSavedWorkflow(page) {

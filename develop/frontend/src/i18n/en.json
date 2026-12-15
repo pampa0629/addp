@@ -440,6 +440,22 @@
       "placeholder": "Select storage engine",
       "loadFailed": "Failed to load engine list"
     },
+    "semantic": {
+      "add": "Add segmentation workflow",
+      "model_profile_id": "Segmentation model",
+      "scale": "Downsampling factor",
+      "threshold": "Foreground threshold",
+      "modelDefault": "Use model default",
+      "choose": "Select a model profile",
+      "refresh": "Refresh models",
+      "loading": "Loading model profiles",
+      "empty": "No segmentation models are available for this tenant.",
+      "denied": "Viewing models requires inference.model_label.read.",
+      "failed": "Could not load models. Refresh to retry.",
+      "unavailable": "The saved model is unavailable. Select another model.",
+      "invalidThreshold": "Leave blank or enter a value strictly between 0 and 1.",
+      "invalidScale": "Choose a downsampling factor of 1, 2 or 4."
+    },
     "operatorParams": {
       "createDirectories": "Directories where I can create files",
       "createDirectoriesFailed": "Could not load directories where you can create files",

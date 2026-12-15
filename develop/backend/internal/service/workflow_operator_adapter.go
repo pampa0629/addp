@@ -123,8 +123,10 @@ func semanticRasterAdapter(id string) workflowOperatorAdapterSpec {
 		p := &spec.PublicParameters[i]
 		switch p.Name {
 		case "source_resource":
+			p.DisplayName, p.Description = developi18n.MsgSemanticSourceLabel, developi18n.MsgSemanticSourceDescription
 			p.UIConfig["file_formats"] = spec.AccessPlan.SourceFormats
 		case "target_resource":
+			p.DisplayName, p.Description = developi18n.MsgSemanticTargetLabel, developi18n.MsgSemanticTargetDescription
 			p.UIConfig["target_name_extension"] = ".tif"
 			p.UIConfig["engine_families"] = []string{"file"}
 		case "write_mode":

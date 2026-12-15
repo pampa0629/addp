@@ -9,6 +9,60 @@ import (
 	"github.com/addp/inference/internal/models"
 )
 
+type SemanticProfileLabel struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// ListSemanticProfileLabels filters the catalog without loading weights or granting execution.
+func (s *ControlPlane) ListSemanticProfileLabels(ctx context.Context, actor Actor) ([]SemanticProfileLabel, error) {
+	if validateActor(actor) != nil || actor.ContextType != models.ScopeTenant {
+		return nil, ErrForbidden
+	}
+	providers, err := s.store.ListProviders(ctx, models.ScopePlatform, 0)
+	if err != nil {
+		return nil, err
+	}
+	visible := make(map[string]*models.ProviderConnection)
+	for i := range providers {
+		p := &providers[i]
+		if p.AdapterType != AdapterLocalCPU || p.Status != models.StatusActive {
+			continue
+		}
+		allowed, err := providerAllowedForTenant(ctx, s.store, p, actor.TenantID)
+		if err != nil {
+			return nil, err
+		}
+		if allowed {
+			visible[p.ID] = p
+		}
+	}
+	labels := []SemanticProfileLabel{}
+	if len(visible) == 0 {
+		return labels, nil
+	}
+	deployments, err := s.store.ListDeployments(ctx)
+	if err != nil {
+		return nil, err
+	}
+	eligible := make(map[string]bool)
+	for _, d := range deployments {
+		if provider := visible[d.ProviderConnectionID]; provider != nil && activeCPU(provider, &d) {
+			eligible[d.ID] = true
+		}
+	}
+	profiles, err := s.store.ListProfiles(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, profile := range profiles {
+		if profile.Status == models.StatusActive && profileInTenantScope(&profile, actor.TenantID) && eligible[profile.ModelDeploymentID] {
+			labels = append(labels, SemanticProfileLabel{ID: profile.ID, Name: profile.Name})
+		}
+	}
+	return labels, nil
+}
+
 type cpuRunner interface {
 	Run(context.Context, string, *modelpackage.Window, func(context.Context) error) (modelpackage.ModelInfo, []float32, error)
 }

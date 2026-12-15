@@ -451,6 +451,22 @@
       "loadEnginesFailed": "获取引擎列表失败",
       "loadTreeFailed": "加载文件树失败"
     },
+    "semantic": {
+      "add": "添加识别流程",
+      "model_profile_id": "语义分割模型",
+      "scale": "降采样倍率",
+      "threshold": "前景概率阈值",
+      "modelDefault": "留空沿用模型设置",
+      "choose": "选择模型档案",
+      "refresh": "刷新模型列表",
+      "loading": "正在加载模型档案",
+      "empty": "当前租户没有可用的语义分割模型。",
+      "denied": "查看模型需要 inference.model_label.read 权限。",
+      "failed": "模型列表加载失败，请刷新重试。",
+      "unavailable": "原模型已不可用，请重新选择。",
+      "invalidThreshold": "留空或输入大于 0 且小于 1 的数值。",
+      "invalidScale": "请选择 1、2 或 4 倍降采样。"
+    },
     "operatorParams": {
       "createDirectories": "我可新建文件的目录",
       "createDirectoriesFailed": "无法加载可新建文件的目录",

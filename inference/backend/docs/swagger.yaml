@@ -209,6 +209,13 @@ definitions:
       updated_by:
         type: integer
     type: object
+  github_com_addp_inference_internal_service.SemanticProfileLabel:
+    properties:
+      id:
+        type: string
+      name:
+        type: string
+    type: object
   github_com_addp_inference_internal_service.SuggestedModel:
     properties:
       capability_preset:
@@ -1483,6 +1490,33 @@ paths:
       x-addp-auth-mode: permission
       x-addp-required-permissions:
       - inference.provider.read
+  /semantic-profile-labels:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/github_com_addp_inference_internal_service.SemanticProfileLabel'
+            type: array
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/inference.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/inference.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 查询可选语义分割模型档案 | List eligible semantic segmentation profiles
+      tags:
+      - Inference Model
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - inference.model_label.read
 securityDefinitions:
   BearerAuth:
     in: header

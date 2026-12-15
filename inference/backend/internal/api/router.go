@@ -28,6 +28,7 @@ func SetupRouter(cfg *config.Config, handler *Handler, lifecycle *modulelifecycl
 	control := router.Group("/api/v1/inference")
 	control.Use(authMiddleware)
 	control.GET("/model-labels", commonauth.MustNewContextGuard("tenant"), permission(inferenceauthorization.PermissionInferenceModelLabelRead), handler.ListModelLabels)
+	control.GET("/semantic-profile-labels", commonauth.MustNewContextGuard("tenant"), permission(inferenceauthorization.PermissionInferenceModelLabelRead), handler.ListSemanticProfileLabels)
 	control.GET("/provider-templates", permission(inferenceauthorization.PermissionInferenceProviderRead), handler.ListProviderTemplates)
 	providers := control.Group("/provider-connections")
 	providers.GET("", permission(inferenceauthorization.PermissionInferenceProviderRead), handler.ListProviders)

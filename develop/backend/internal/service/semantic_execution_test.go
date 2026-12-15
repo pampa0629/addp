@@ -13,6 +13,7 @@ import (
 	"github.com/addp/common/execution"
 	"github.com/addp/common/inference"
 	"github.com/addp/common/models"
+	developmodels "github.com/addp/develop/backend/internal/models"
 	"github.com/google/uuid"
 )
 
@@ -22,6 +23,74 @@ func semanticDAG() map[string]any {
 		map[string]any{"id": "segment", "operator": "semantic_segment", "depends_on": []any{"load"}, "params": map[string]any{"model_profile_id": "roof", "scale": 2, "threshold": 0.7, "image": map[string]any{"$ref": "load"}}},
 		map[string]any{"id": "save", "operator": "raster_save", "depends_on": []any{"segment"}, "params": map[string]any{"input_raster": map[string]any{"$ref": "segment"}, "target_parent_locator": "addp://engine/1/path/results?type=directory", "target_name": "mask.tif", "write_mode": "create"}},
 	}}
+}
+
+func TestSemanticDesignerContract(t *testing.T) {
+	ctx := t.Context()
+	discovery := newWorkflowValidationTestService(t)
+	descriptor, _ := discovery.getRuntimeDescriptor(ctx, 7, 12)
+	descriptor.EngineType = "ai_workflow"
+	discovery.listWorkflowOperators = func(context.Context, *models.Engine) ([]models.OperatorDescriptor, error) {
+		access := models.ParameterDescriptor{Name: "access_plan", Type: "object", Required: true}
+		return []models.OperatorDescriptor{
+			{ID: "raster_load", EngineType: "ai_workflow", Name: "raster_load", Effects: []string{"read"}, ExecutionModes: []string{"workflow"}, Parameters: []models.ParameterDescriptor{access}},
+			{ID: "semantic_segment", EngineType: "ai_workflow", Name: "semantic_segment", Effects: []string{"read"}, ExecutionModes: []string{"workflow"}, Parameters: []models.ParameterDescriptor{
+				{Name: "image", Type: "raster", ParamType: "input", Required: true},
+				{Name: "model_profile_id", Type: "string", Required: true},
+				{Name: "scale", Type: "integer"}, {Name: "threshold", Type: "float"},
+			}},
+			{ID: "raster_save", EngineType: "ai_workflow", Name: "raster_save", Effects: []string{"write"}, ExecutionModes: []string{"workflow"}, Parameters: []models.ParameterDescriptor{
+				{Name: "input_raster", Type: "raster", ParamType: "input", Required: true}, access,
+			}},
+		}, nil
+	}
+	def := semanticDAG()
+	result, err := discovery.ValidateWorkflowForTenant(ctx, 12, def, 7)
+	if err != nil || !result.Valid {
+		t.Fatalf("valid designer workflow: %+v %v", result, err)
+	}
+	resolved, err := discovery.resolveWorkflowExecutionParameters(ctx, 12, def, map[string]any{}, 7)
+	if err != nil || len(resolved.EffectiveParameters) != 0 || resolved.Contract.OutputSchema["properties"].(map[string]any)["save"] == nil {
+		t.Fatal(resolved, err)
+	}
+	if len(resolved.Contract.InputSchema["properties"].(map[string]any)) != 0 {
+		t.Fatalf("unexpected execution inputs: %+v", resolved.Contract.InputSchema)
+	}
+	svc := &DevTaskService{operatorDiscovery: discovery}
+	content := map[string]any{"workflow_definition": def, "inputs": map[string]any{"source": "other"}}
+	config := map[string]any{"engine_id": 12}
+	if err := svc.validateSavedWorkflow(ctx, "workflow", content, config, 7); err == nil {
+		t.Fatal("accepted separate inputs")
+	}
+	content["inputs"] = map[string]any{}
+	if err := svc.validateSavedWorkflow(ctx, "workflow", content, config, 7); err != nil {
+		t.Fatal(err)
+	}
+	executor := DevExecutor{operatorDiscovery: discovery}
+	plan, err := executor.buildWorkflowExecutionAuthorizationPlan(ctx, &developmodels.DevTask{Content: content, ExecutionConfig: config}, 7)
+	if err != nil || len(plan.engineEffects) != 2 || strings.Join(plan.engineEffects[1], ",") != "read,write" || strings.Join(plan.engineEffects[12], ",") != "read,write" {
+		t.Fatalf("authorization plan %+v err=%v", plan, err)
+	}
+	for node, field := range map[string]string{"load": "source_resource", "segment": "model_profile_id", "save": "target_resource"} {
+		if _, err := discovery.resolveWorkflowExecutionParameters(ctx, 12, def, map[string]any{node: map[string]any{field: "other"}}, 7); err == nil {
+			t.Errorf("accepted override %s", field)
+		}
+	}
+	tasks, _ := workflowTasksFromInterface(def["tasks"])
+	params := tasks[1]["params"].(map[string]any)
+	for name, value := range map[string]any{"scale": 3, "threshold": 1.0, "image": map[string]any{"$ref": "load", "port": "other"}, "model_profile_id": " "} {
+		old := params[name]
+		params[name] = value
+		result, err := discovery.ValidateWorkflowForTenant(ctx, 12, def, 7)
+		if err != nil || result.Valid || len(result.Errors) != 1 || result.Errors[0].Code != "semantic_workflow_invalid" {
+			t.Fatalf("%s: %+v %v", name, result, err)
+		}
+		params[name] = old
+	}
+	tasks[1]["depends_on"] = []any{}
+	if err := svc.validateSavedWorkflow(ctx, "workflow", content, config, 7); err == nil {
+		t.Fatal("accepted missing dependency")
+	}
 }
 
 func TestSemanticAccessPlans(t *testing.T) {

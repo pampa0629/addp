@@ -53,10 +53,10 @@ func TestModelLabelRouteEnforcesNarrowTenantPermission(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, statement := range []string{
-		`CREATE TABLE inference.provider_connections (id TEXT PRIMARY KEY, scope_type TEXT, tenant_id INTEGER, allow_all_tenants INTEGER)`,
+		`CREATE TABLE inference.provider_connections (id TEXT PRIMARY KEY, scope_type TEXT, tenant_id INTEGER, allow_all_tenants INTEGER, created_at DATETIME)`,
 		`CREATE TABLE inference.model_deployments (id TEXT PRIMARY KEY, provider_connection_id TEXT, upstream_model TEXT)`,
 		`CREATE TABLE inference.model_profiles (id TEXT PRIMARY KEY, name TEXT, scope_type TEXT, tenant_id INTEGER, model_deployment_id TEXT, created_at DATETIME)`,
-		`INSERT INTO inference.provider_connections VALUES ('provider-7', 'tenant', 7, 0), ('provider-8', 'tenant', 8, 0)`,
+		`INSERT INTO inference.provider_connections (id, scope_type, tenant_id, allow_all_tenants) VALUES ('provider-7', 'tenant', 7, 0), ('provider-8', 'tenant', 8, 0)`,
 		`INSERT INTO inference.model_deployments VALUES ('deployment-7', 'provider-7', 'model-7'), ('deployment-8', 'provider-8', 'model-8')`,
 		`INSERT INTO inference.model_profiles VALUES ('profile-7', 'visible', 'tenant', 7, 'deployment-7', CURRENT_TIMESTAMP), ('profile-8', 'hidden', 'tenant', 8, 'deployment-8', CURRENT_TIMESTAMP)`,
 	} {
@@ -83,6 +83,7 @@ func TestModelLabelRouteEnforcesNarrowTenantPermission(t *testing.T) {
 		want                      int
 	}{
 		{"unauthenticated", http.MethodGet, "/api/v1/inference/model-labels", "", http.StatusUnauthorized},
+		{"semantic labels require label read", http.MethodGet, "/api/v1/inference/semantic-profile-labels", "provider-read", http.StatusForbidden},
 		{"zero permission", http.MethodGet, "/api/v1/inference/model-labels", "no-permission", http.StatusForbidden},
 		{"management read cannot replace label read", http.MethodGet, "/api/v1/inference/model-labels", "provider-read", http.StatusForbidden},
 		{"label read cannot list management resources", http.MethodGet, "/api/v1/inference/provider-templates", "labels-only", http.StatusForbidden},
@@ -97,6 +98,10 @@ func TestModelLabelRouteEnforcesNarrowTenantPermission(t *testing.T) {
 		})
 	}
 
+	semantic := request(http.MethodGet, "/api/v1/inference/semantic-profile-labels", "labels-only")
+	if semantic.Code != http.StatusOK || semantic.Header().Get("Cache-Control") != "no-store" || semantic.Body.String() != "[]" {
+		t.Fatalf("unexpected semantic labels %d %s", semantic.Code, semantic.Body)
+	}
 	response := request(http.MethodGet, "/api/v1/inference/model-labels", "labels-only")
 	if response.Code != http.StatusOK {
 		t.Fatalf("model labels status = %d, want 200; body=%s", response.Code, response.Body.String())

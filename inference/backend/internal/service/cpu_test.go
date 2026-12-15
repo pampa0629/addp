@@ -115,6 +115,40 @@ func TestCPUDeploymentAndBinding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	checkLabels := func(want int) {
+		t.Helper()
+		labels, err := cp.ListSemanticProfileLabels(ctx, tenant)
+		if err != nil || len(labels) != want || (want == 1 && labels[0] != (SemanticProfileLabel{ID: profile.ID, Name: "roof"})) {
+			t.Fatalf("semantic labels %v err=%v", labels, err)
+		}
+	}
+	checkLabels(1)
+	if _, err := cp.ListSemanticProfileLabels(ctx, admin); err != ErrForbidden {
+		t.Fatal(err)
+	}
+	other := tenant
+	other.TenantID = 9
+	if labels, err := cp.ListSemanticProfileLabels(ctx, other); err != nil || len(labels) != 0 {
+		t.Fatal(labels, err)
+	}
+	local := ProfileInput{Name: "tenant roof", Code: "tenant-roof", ScopeType: "tenant", ModelDeploymentID: v1.ID}
+	private, err := cp.CreateProfile(ctx, tenant, local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input.AllowedTenantIDs = []uint{8, 9}
+	if _, err := cp.UpdateProvider(ctx, admin, p.ID, input); err != nil {
+		t.Fatal(err)
+	}
+	if labels, err := cp.ListSemanticProfileLabels(ctx, other); err != nil || len(labels) != 1 || labels[0].ID != profile.ID {
+		t.Fatal(labels, err)
+	}
+	checkLabels(2)
+	local.Status = "disabled"
+	if _, err := cp.UpdateProfile(ctx, tenant, private.ID, local); err != nil {
+		t.Fatal(err)
+	}
+	checkLabels(1)
 	req := ci.ResolveProfileRequest{SchemaVersion: ci.SchemaVersion, TenantID: 8, ModelProfileID: profile.ID, Operation: OperationSemanticSegment, Modality: "image"}
 	binding, err := rt.ResolveProfile(ctx, req)
 	if err != nil {
@@ -183,7 +217,9 @@ func TestCPUDeploymentAndBinding(t *testing.T) {
 		t.Fatal("queued request used revoked model")
 	}
 	runner.afterWait = nil
+	checkLabels(0)
 	restore()
+	checkLabels(1)
 	runner.beforeResult = revoke
 	infer(8, ErrForbidden)
 	runner.beforeResult = nil
@@ -213,6 +249,7 @@ func TestCPUDeploymentAndBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	infer(8, ErrProfileUnavailable)
+	checkLabels(0)
 	if _, err := rt.Probe(ctx, admin, v2.ID); err != ErrProfileUnavailable {
 		t.Fatal(err)
 	}

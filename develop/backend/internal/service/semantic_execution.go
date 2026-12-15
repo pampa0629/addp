@@ -69,6 +69,13 @@ func semanticProfileID(def map[string]any) (string, error) {
 		}
 		byOp[op] = task
 	}
+	// A reference without the matching dependency cannot run on the workflow host.
+	for op, parent := range map[string]string{"raster_load": "", "semantic_segment": "raster_load", "raster_save": "semantic_segment"} {
+		deps, ok := stringSliceFromInterface(byOp[op]["depends_on"])
+		if !ok || (parent == "" && len(deps) != 0) || (parent != "" && (len(deps) != 1 || deps[0] != byOp[parent]["id"])) {
+			return "", errSemanticBinding
+		}
+	}
 	load, _ := mapValue(byOp["raster_load"]["params"])
 	segment, _ := mapValue(byOp["semantic_segment"]["params"])
 	save, _ := mapValue(byOp["raster_save"]["params"])

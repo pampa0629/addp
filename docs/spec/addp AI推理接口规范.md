@@ -197,6 +197,8 @@ Scenario Binding 的有效解析顺序固定为：
 
 已禁用但仍可见的 Profile 保留标签，供历史任务展示；该权限不授权管理列表、配置或推理执行。Manager 向量化任务页首次加载依赖此投影。
 
+Develop 的 AI Workflow 选择器使用同一租户权限访问 `GET /api/v1/inference/semantic-profile-labels`，仅返回当前租户可用的平台或本租户档案的 `id` 和 `name`。档案、部署及已授权的平台本地 CPU 服务都必须启用，部署必须符合图像语义分割契约。响应禁止缓存，不探测权重。列表不授予执行权，执行时仍须重新核验。
+
 ## 四、凭据
 
 [控制面 API](#五控制面-api) · [资源删除限制](#资源删除与引用限制) · [验证要求](#九验证要求)
@@ -231,6 +233,7 @@ Provider credential 使用部署级 `ENCRYPTION_KEY` 进行认证加密。数据
 | `POST /model-deployments/{id}/probe` | 显式执行无副作用可达性和能力探测。 |
 | `GET/POST /model-profiles` | 列表或创建 Profile。 |
 | `GET/PUT /model-profiles/{id}` | 读取或更新 Profile；已创建 Profile 只允许禁用，不物理删除。原因与回收前提见[删除限制](#资源删除与引用限制)。 |
+| `GET /semantic-profile-labels` | 查询可选语义分割档案，见[标签投影](#窄模型标签投影)。 |
 | `GET /model-labels` | 查询当前 Context 可见的窄模型标签投影。字段、权限与历史展示限制见[标签投影](#窄模型标签投影)。 |
 
 ### 资源删除与引用限制
