@@ -148,7 +148,7 @@ func TestIntegrationPostgresManagerContentSnapshots(t *testing.T) {
 	svc.writer = meiliContentWriter{client, svc.contentIndex}
 	svc.keywordIndex = meiliKeywordIndex{client, svc.contentIndex}
 	t.Run("concurrent_first_start_creates_and_configures_once", func(t *testing.T) {
-		cfg := &config.Config{Search: platformsearch.Connection{Provider: platformsearch.Meilisearch, Endpoint: endpoint, Secret: key}, SearchIndex: index, SearchRedisHost: os.Getenv("MANAGER_SEARCH_REDIS_HOST"), SearchRedisPort: os.Getenv("MANAGER_SEARCH_REDIS_PORT"), SearchRedisPassword: os.Getenv("MANAGER_SEARCH_REDIS_PASSWORD")}
+		cfg := &config.Config{Search: platformsearch.Connection{Provider: platformsearch.Meilisearch, Endpoint: endpoint, Secret: key}, SearchIndex: index, RedisHost: os.Getenv("REDIS_HOST"), RedisPort: os.Getenv("REDIS_PORT"), SearchRedisPassword: os.Getenv("MANAGER_SEARCH_REDIS_PASSWORD")}
 		type result struct {
 			svc *HybridSearchService
 			err error
@@ -202,10 +202,10 @@ func TestIntegrationPostgresManagerContentSnapshots(t *testing.T) {
 	svc.initialized.Store(true)
 	svc.ordinalReady.Store(true)
 	svc.searchSessions = newSearchSessionRegistry()
-	svc.checkpoints = redis.NewClient(&redis.Options{Addr: net.JoinHostPort(os.Getenv("MANAGER_SEARCH_REDIS_HOST"), os.Getenv("MANAGER_SEARCH_REDIS_PORT")), Username: "manager_search", Password: os.Getenv("MANAGER_SEARCH_REDIS_PASSWORD"), MaxRetries: -1})
+	svc.checkpoints = redis.NewClient(&redis.Options{Addr: net.JoinHostPort(os.Getenv("REDIS_HOST"), os.Getenv("REDIS_PORT")), Username: "manager_search", Password: os.Getenv("MANAGER_SEARCH_REDIS_PASSWORD"), MaxRetries: -1})
 	t.Cleanup(svc.Close)
 	t.Run("two_backends_join_deployed_target", func(t *testing.T) {
-		cfg := &config.Config{Search: platformsearch.Connection{Provider: platformsearch.Meilisearch, Endpoint: endpoint, Secret: key}, SearchIndex: index, SearchRedisHost: os.Getenv("MANAGER_SEARCH_REDIS_HOST"), SearchRedisPort: os.Getenv("MANAGER_SEARCH_REDIS_PORT"), SearchRedisPassword: os.Getenv("MANAGER_SEARCH_REDIS_PASSWORD")}
+		cfg := &config.Config{Search: platformsearch.Connection{Provider: platformsearch.Meilisearch, Endpoint: endpoint, Secret: key}, SearchIndex: index, RedisHost: os.Getenv("REDIS_HOST"), RedisPort: os.Getenv("REDIS_PORT"), SearchRedisPassword: os.Getenv("MANAGER_SEARCH_REDIS_PASSWORD")}
 		start := func(cfg *config.Config) *HybridSearchService {
 			t.Helper()
 			reader, err := NewHybridSearchService(cfg, nil, nil, nil, nil, repo, store)
@@ -795,7 +795,7 @@ func TestIntegrationPostgresManagerContentSnapshots(t *testing.T) {
 		if err := db.Model(&models.ContentIndexDelivery{}).Where("index_name=?", index).Count(&before).Error; err != nil {
 			t.Fatal(err)
 		}
-		cfg := &config.Config{Search: platformsearch.Connection{Provider: platformsearch.Meilisearch, Endpoint: endpoint, Secret: key}, SearchIndex: index, SearchRedisHost: os.Getenv("MANAGER_SEARCH_REDIS_HOST"), SearchRedisPort: os.Getenv("MANAGER_SEARCH_REDIS_PORT"), SearchRedisPassword: os.Getenv("MANAGER_SEARCH_REDIS_PASSWORD")}
+		cfg := &config.Config{Search: platformsearch.Connection{Provider: platformsearch.Meilisearch, Endpoint: endpoint, Secret: key}, SearchIndex: index, RedisHost: os.Getenv("REDIS_HOST"), RedisPort: os.Getenv("REDIS_PORT"), SearchRedisPassword: os.Getenv("MANAGER_SEARCH_REDIS_PASSWORD")}
 		startReader := func() *HybridSearchService {
 			peer, err := NewHybridSearchService(cfg, nil, nil, nil, nil, repo, store)
 			if err != nil {
@@ -888,5 +888,69 @@ func TestIntegrationPostgresManagerContentSnapshots(t *testing.T) {
 	var unresolved int64
 	if err := db.Model(&models.ContentIndexDelivery{}).Where("index_name = ? AND status <> ?", index, repository.IndexDeliverySucceeded).Count(&unresolved).Error; err != nil || unresolved != 0 {
 		t.Fatalf("unresolved delivery: %d %v", unresolved, err)
+	}
+}
+
+// The Manager gate runs both phases against the same disposable Redis/Valkey
+// volume. A snapshot restores bytes but must not revive a previously issued cursor.
+func TestSharedSearchCheckpoint(t *testing.T) {
+	phase := os.Getenv("ADDP_SEARCH_CACHE_PHASE")
+	if phase == "" {
+		t.Skip("requires the owned Manager cache gate")
+	}
+	ctx := t.Context()
+	client := redis.NewClient(&redis.Options{Addr: net.JoinHostPort(os.Getenv("REDIS_HOST"), os.Getenv("REDIS_PORT")), Username: "manager_search", Password: os.Getenv("MANAGER_SEARCH_REDIS_PASSWORD"), MaxRetries: -1})
+	defer client.Close()
+	cursor := uuid.MustParse("eff8ca64-252b-43c1-8ae6-fd16fb017e06")
+	subject := [32]byte{7}
+	id := "736fb6e5-61c1-43e1-9388-a565536a0d9b"
+	if phase == "restore" {
+		if version, err := client.HGet(ctx, checkpointKeys(id)[0], "v").Result(); err != nil || version != "2" {
+			t.Fatalf("checkpoint not restored: %q %v", version, err)
+		}
+		if _, _, err := loadSearchCheckpoint(ctx, client, cursor, subject); !errors.Is(err, ErrSearchContinuationNotFound) {
+			t.Fatalf("restored cursor: %v", err)
+		}
+		id, cursor = uuid.NewString(), uuid.New()
+	}
+	now, err := client.Time(ctx).Result()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := checkpointRef{id: id, expires: now.Add(searchStateTTL)}
+	session := &searchSession{subject: subject, lastNext: cursor, lastExhausted: true}
+	if err := ref.save(ctx, client, session, uuid.Nil); err != nil {
+		t.Fatal(err)
+	}
+	loaded, _, err := loadSearchCheckpoint(ctx, client, cursor, subject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.expires.UnixMilli() != now.Add(5*time.Minute).UnixMilli() || loaded.remaining <= 0 || loaded.remaining > 5*time.Minute {
+		t.Fatalf("wrong deadline %+v", loaded)
+	}
+	if err := loaded.save(ctx, client, session, cursor); err != nil {
+		t.Fatal(err)
+	}
+	advanced, _, err := loadSearchCheckpoint(ctx, client, cursor, subject)
+	if err != nil || advanced.version != 2 || !advanced.expires.Equal(loaded.expires) {
+		t.Fatalf("deadline changed: %+v %v", advanced, err)
+	}
+	if phase == "write" {
+		// A full snapshot must not block new searches after restart.
+		for i := 1; i <= searchStateMaxSessions; i++ {
+			session.lastNext = uuid.New()
+			extra := checkpointRef{id: uuid.NewString(), expires: ref.expires}
+			err := extra.save(ctx, client, session, uuid.Nil)
+			if i == searchStateMaxSessions {
+				if !errors.Is(err, ErrSearchCapacityExceeded) {
+					t.Fatalf("capacity exceeded: %v", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+		}
+	} else if err := discardCheckpoint.Run(ctx, client, checkpointKeys(id), advanced.version, checkpointPrefix, id).Err(); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -20,7 +20,6 @@ import (
 	"github.com/addp/common/infra/bootstrap"
 	"github.com/addp/common/modulelifecycle"
 	"github.com/addp/common/schema"
-	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 )
 
@@ -68,16 +67,6 @@ func Run(parent context.Context) error {
 		log.Printf("✅ 已上架资产搜索投影已重建")
 	}
 
-	var redisClient *redis.Client
-	if cfg.RedisHost != "" {
-		redisClient = redis.NewClient(&redis.Options{
-			Addr:     fmt.Sprintf("%s:%s", cfg.RedisHost, cfg.RedisPort),
-			Password: cfg.RedisPassword,
-			DB:       cfg.RedisDB,
-		})
-		defer redisClient.Close()
-	}
-
 	authSvc := service.NewAuthorizationService(db)
 	grantFulfillmentSvc := service.NewGrantFulfillmentService(db, catalogClient, workbenchGrantClient)
 	grantFulfillmentSvc.Start(runtimeContext)
@@ -88,7 +77,7 @@ func Run(parent context.Context) error {
 	defer cleanupSvc.Stop()
 
 	lifecycleController := modulelifecycle.NewBusiness("asset", commonClient.ModuleRuntimeRoleBackend)
-	router := api.SetupRouter(db, cfg.SystemURL, redisClient, assetSvc, lifecycleController)
+	router := api.SetupRouter(db, cfg.SystemURL, assetSvc, lifecycleController)
 
 	addr := ":" + cfg.Port
 	log.Printf("Asset service starting on %s", addr)

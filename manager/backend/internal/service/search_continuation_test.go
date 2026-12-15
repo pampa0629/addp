@@ -318,6 +318,27 @@ func TestSearchRegistryExpiresIdleStateAndCloseReleasesAllBytes(t *testing.T) {
 	}
 }
 
+func TestSearchContinuationRejectsRestoredCheckpoint(t *testing.T) {
+	svc, _ := continuationServiceFixture(t, 3)
+	ctx := t.Context()
+	first, err := testSearchDocuments(t, svc, ctx, 7, nil, searchVisibilityFixture{}, "Table", 1, "")
+	if err != nil || first.NextCursor == "" {
+		t.Fatal(first, err)
+	}
+	cursor := uuid.MustParse(first.NextCursor)
+	ref, _, err := loadSearchCheckpoint(ctx, svc.checkpoints, cursor, searchSubject(searchTestActor(7)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := checkpointKeys(ref.id)[0]
+	if err = svc.checkpoints.HSet(ctx, key, "run", "previous").Err(); err != nil {
+		t.Fatal(err)
+	}
+	if page, err := testSearchDocuments(t, svc, ctx, 7, nil, searchVisibilityFixture{}, "Table", 1, first.NextCursor); page != nil || !errors.Is(err, ErrSearchContinuationNotFound) {
+		t.Fatalf("restored checkpoint returned %v, %v", page, err)
+	}
+}
+
 func TestSearchContinuationCacheOutagePreservesIssuedProgress(t *testing.T) {
 	svc, _ := continuationServiceFixture(t, 3)
 	checker := searchVisibilityFixture{}

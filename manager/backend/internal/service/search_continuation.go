@@ -87,8 +87,7 @@ func (s *HybridSearchService) searchPage(ctx context.Context, current shared.Aut
 	if err := s.searchSessions.create(session); err != nil {
 		return nil, err
 	}
-	// The local registry bounds work in flight. Committed progress lives only
-	// in the dedicated cache and survives this process closing.
+	// The registry bounds local work. All replicas share the committed checkpoint.
 	session.mu.Lock()
 	defer session.mu.Unlock()
 	if session.closed {

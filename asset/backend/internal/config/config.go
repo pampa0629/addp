@@ -1,8 +1,6 @@
 package config
 
 import (
-	"os"
-
 	commonConfig "github.com/addp/common/config"
 	"github.com/addp/common/infra/database"
 )
@@ -12,11 +10,6 @@ type Config struct {
 
 	Port     string
 	DBSchema string
-
-	RedisHost     string
-	RedisPort     string
-	RedisPassword string
-	RedisDB       int
 
 	SystemURL           string
 	ServiceClientSecret string
@@ -32,11 +25,6 @@ func LoadConfig() (*Config, error) {
 	cfg := &Config{
 		Port:     commonConfig.GetEnv("ASSET_BACKEND_PORT", "8183"),
 		DBSchema: "asset",
-
-		RedisHost:     commonConfig.GetEnv("REDIS_HOST", "localhost"),
-		RedisPort:     commonConfig.GetEnv("REDIS_PORT", "16379"),
-		RedisPassword: os.Getenv("REDIS_PASSWORD"),
-		RedisDB:       commonConfig.GetEnvInt("REDIS_DB", 0),
 
 		SystemURL:           commonConfig.GetEnv("SYSTEM_URL", "http://localhost:8180"),
 		ServiceClientSecret: commonConfig.GetEnv("ASSET_SERVICE_CLIENT_SECRET", ""),

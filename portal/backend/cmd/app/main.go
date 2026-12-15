@@ -11,7 +11,6 @@ import (
 	"github.com/addp/common/modulelifecycle"
 	"github.com/addp/portal/internal/api"
 	"github.com/addp/portal/internal/config"
-	"github.com/redis/go-redis/v9"
 )
 
 // Run serves the module until cancellation or startup failure.
@@ -28,17 +27,8 @@ func Run(parent context.Context) error {
 	assetClient := commonClient.NewAssetClient(cfg.AssetURL)
 	systemClient := commonClient.NewSystemServiceClient(cfg.SystemURL, tokenSource, nil)
 
-	var redisClient *redis.Client
-	if cfg.RedisHost != "" {
-		redisClient = redis.NewClient(&redis.Options{
-			Addr:     fmt.Sprintf("%s:%s", cfg.RedisHost, cfg.RedisPort),
-			Password: cfg.RedisPassword,
-			DB:       cfg.RedisDB,
-		})
-	}
-
 	lifecycleController := modulelifecycle.NewBusiness("portal", commonClient.ModuleRuntimeRoleBackend)
-	router := api.SetupRouter(cfg, redisClient, assetClient, lifecycleController)
+	router := api.SetupRouter(cfg, assetClient, lifecycleController)
 
 	addr := ":" + cfg.Port
 	log.Printf("Portal BFF service starting on %s", addr)

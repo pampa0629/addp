@@ -8,6 +8,7 @@ import (
 	"github.com/addp/common/dataprotection"
 	platformsearch "github.com/addp/common/infra/search"
 	"github.com/alicebob/miniredis/v2"
+	miniserver "github.com/alicebob/miniredis/v2/server"
 	"github.com/redis/go-redis/v9"
 	"log/slog"
 	"net/http"
@@ -66,6 +67,14 @@ func contentDeliveryServiceFixture(t *testing.T, handler http.Handler) (*HybridS
 	svc.initialized.Store(true)
 	svc.ordinalReady.Store(true)
 	cache := miniredis.RunT(t)
+	// Miniredis implements INFO clients only.
+	cache.Server().SetPreHook(func(peer *miniserver.Peer, cmd string, args ...string) bool {
+		if cmd != "INFO" || len(args) != 1 || args[0] != "server" {
+			return false
+		}
+		peer.WriteBulk("# Server\r\nrun_id:0123456789abcdef0123456789abcdef01234567\r\n")
+		return true
+	})
 	svc.checkpoints = redis.NewClient(&redis.Options{Addr: cache.Addr(), MaxRetries: -1})
 	t.Cleanup(func() { _ = svc.checkpoints.Close() })
 	svc.searchSessions = newSearchSessionRegistry()

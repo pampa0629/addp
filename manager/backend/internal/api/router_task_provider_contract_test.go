@@ -27,8 +27,7 @@ func TestManagerTaskProviderRoutesRequireOrchestratorRuntimeIdentity(t *testing.
 	taskHandler := NewTaskProviderHandler(nil, nil, nil, nil, nil)
 	metadataService := service.NewMetadataService(nil, nil, nil, nil, nil)
 	router := SetupRouter(NewCleanupResultHandler(nil),
-		cfg, metadataService, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
-		nil, nil, nil, nil, nil, nil, nil, taskHandler, nil, nil, nil, nil,
+		cfg, metadataService, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, taskHandler, nil, nil, nil, nil,
 		nil, nil, nil, nil, nil, nil, nil, managerprotection.NewReadBoundary(&readBoundaryTestStore{}, testfixture.ReadDatabase(t), "reader"), modulelifecycle.NewStandalone("manager"), nil, nil, nil,
 	)
 

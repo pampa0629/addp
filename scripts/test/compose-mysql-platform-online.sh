@@ -810,6 +810,7 @@ services:
     image: redis:7-alpine
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?}
+      MANAGER_SEARCH_REDIS_PASSWORD: ${MANAGER_SEARCH_REDIS_PASSWORD:-}
       DEVELOP_ADMISSION_REDIS_PASSWORD: ${DEVELOP_ADMISSION_REDIS_PASSWORD:-}
     command: ["sh", "/addp/redis-authentication.sh", "infra"]
     volumes:
@@ -839,11 +840,6 @@ services:
       interval: 3s
       timeout: 4s
       retries: 30
-  manager-search-redis:
-    profiles: [manager, all-modules]
-    extends:
-      file: ${ADDP_MYSQL_PRODUCT_DIR:?}/scripts/infra/manager-search-redis.yml
-      service: manager-search-redis
   falkordb:
     profiles: [all-modules]
     extends:
@@ -1331,8 +1327,10 @@ for name in (*backends, *workers):
     settings = dict(value.split("=", 1) for value in container["Config"]["Env"])
     assert settings["ADDP_INFRA_DATABASE_PROVIDER"] == "mysql", name
     assert settings["ADDP_MYSQL_HOST"] == "mysql", name
-    if not full:
+    if name in {"system-backend", "meta-backend", "meta-worker", "gateway", "manager-backend", "develop-backend"}:
         assert (settings["REDIS_HOST"], settings["REDIS_PORT"]) == ("redis", "6379"), name
+    else:
+        assert not {"REDIS_HOST", "REDIS_PORT", "REDIS_PASSWORD", "REDIS_DB"}.intersection(settings), name
     assert settings["ADDP_DATABASE_RUNTIME_USER"] == "platform_runtime", name
     assert settings["ADDP_DATABASE_RUNTIME_PASSWORD"] == os.environ["ADDP_DATABASE_RUNTIME_PASSWORD"], name
     assert not any(key.startswith("ADDP_DATABASE_DEPLOY_") for key in settings), name
@@ -1358,7 +1356,7 @@ if search_owner := os.environ.get("ADDP_MYSQL_SEARCH_OWNER"):
     if suite == "manager-search-cutover":
         expected.add("elasticsearch")
     if search_owner == "manager":
-        expected.update({"manager-search-redis", "search-source"})
+        expected.add("search-source")
     if suite == "manager-maintenance":
         expected.add("search-maintenance-fault")
     assert set(search_fixtures) == expected
@@ -1414,7 +1412,7 @@ if all_modules:
     if suite == "full-alternative-infra":
         expected_fixtures.add("search-source")
     if not full:
-        expected_fixtures.update({"redis", "minio", "meilisearch", "manager-search-redis", "falkordb", "redpanda"})
+        expected_fixtures.update({"redis", "minio", "meilisearch", "falkordb", "redpanda"})
     assert set(fixture_services) == expected_fixtures
     assert fixture_services["mysql"]["Id"] == sys.argv[2]
     if full:
@@ -1521,7 +1519,7 @@ if all_modules:
             report["cache"] = {"provider": provider, "versions": versions, "container": cache["Id"],
                                "data_volume": data, "release_image": manifest["projects"]["infra"]["redis"],
                                "sidecars": {name: {"container": infra[name]["Id"], "image": infra[name]["Image"]}
-                                            for name in ("manager-search-redis", "falkordb")}}
+                                            for name in ("falkordb",)}}
         if suite in {"full-kafka-cdc-restart", "full-alternative-infra", "full-alternative-logs", "standard-rustfs-restore"}:
             assert manifest["selection"]["ADDP_INFRA_MESSAGE_PROVIDER"] == "kafka"
             assert {"kafka", "kafka-init", "kafka-connect"} <= infra.keys()
@@ -2300,7 +2298,7 @@ if [[ "$ADDP_DEPLOYMENT_MODULES" == manager,security || "$combined" == true ]]; 
   elif [[ "$manager_cutover" == true ]]; then
     stage=manager-search-cutover
     export ADDP_MANAGER_MAINTENANCE_MYSQL="$(fixture ps -q mysql)"
-    export ADDP_MYSQL_CUTOVER_CACHE="$(fixture ps -q manager-search-redis)"
+    export ADDP_MYSQL_CUTOVER_CACHE="$(fixture ps -q redis)"
   fi
   python3 "$HARNESS/scripts/test/mysql-manager-search-online.py" "$work" "$artifacts"
 fi
