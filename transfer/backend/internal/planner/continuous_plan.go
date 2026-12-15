@@ -260,7 +260,7 @@ func (bindings DatabaseCDCBindings) BuildContinuousPlan(spec DatabaseCDCTaskSpec
 	return &ContinuousPlan{
 		Source: ContinuousSourcePlan{
 			ConnInfo: stream.ConnInfo, Path: stream.Path, SourceIdentity: stream.SourceIdentity,
-			ConsumerGroup: stream.ConsumerGroup, InitialPosition: engineplugin.ChangeStreamInitialEarliest,
+			ConsumerGroup: stream.ConsumerGroup, InitialPosition: engineplugin.ChangeStreamInitialZero,
 			PollBatchSize: pollBatchSize,
 		},
 		Target:   ContinuousTargetPlan{EngineID: targetRef.ID, EngineVersion: bindings.Target.EngineVersion, ConnInfo: bindings.Target.ConnInfo, Path: targetPath, Fields: fields, SpatialInfo: targetSpatialInfo, Keys: targetKeys},

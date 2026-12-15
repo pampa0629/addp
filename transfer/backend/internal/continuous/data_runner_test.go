@@ -169,6 +169,9 @@ func TestDataSessionRunnerConsumesRegisteredPostgreSQLCDCGeneration(t *testing.T
 	go func() { done <- runner.Run(ctx, claim) }()
 	select {
 	case <-progress.committed:
+		if source.options.InitialPosition != plugin.ChangeStreamInitialZero || len(source.options.CommittedPositions) != 0 {
+			t.Fatal("CDC must request offset zero without manufacturing a committed position")
+		}
 		if source.options.ConsumerGroup != "__addp_cdc_consumer.7.42.1" {
 			t.Fatalf("consumer group = %q", source.options.ConsumerGroup)
 		}
@@ -352,6 +355,9 @@ func TestDataSessionRunnerRecoversAfterTargetCommitOutcomeIsUnknown(t *testing.T
 	err = snapshotTestRunner(resumed, target, states, progress, scanner).Run(ctx, claim)
 	if !errors.Is(err, exhausted) {
 		t.Fatal(err)
+	}
+	if resumed.options.InitialPosition != plugin.ChangeStreamInitialZero {
+		t.Fatal("CDC takeover must retain the no-reset policy after a checkpoint")
 	}
 	if got := resumed.options.CommittedPositions["0"].Values["next_offset"]; got != "3" {
 		t.Fatalf("resume offset=%s, want 3", got)

@@ -405,6 +405,7 @@ Monitor 在任务链路复用共享 ChartRenderer 显示积压、捕获延迟及
 ##### 恢复资格与终态判定
 
 - `resume` 只允许从 paused 或可恢复失败状态创建新 execution，继续使用同一 capture generation、connector offset、topic 和 Transfer committed position。
+- 持续 Worker 首次打开、显式恢复和自动接管时，在目标建表和快照补扫前核验本代次数据分区的实时保留范围。无提交记录时要求从 0 读取，有提交记录时要求从 Transfer 的 `next_offset` 读取。范围不可读、起点早于最早保留位置或超出末尾时，本次执行失败。分区分配与运行中拉取沿用同一规则，越界立即停止本次消费，禁止自动按时间、最早或最新位置跳转。保留原代次、目标账本及平台位点，后续领取重新核验。监控快照只用于提示风险。
 - PostgreSQL CDC 已有目标提交进度或已应用初始快照的代次，由 Transfer 捕获控制端读取本代次的提交事实，并通过现有 Connect `GET /connectors/{name}/offsets` 核验原 source partition 和可续读的 PostgreSQL LSN。已有进度的代次缺少可核验偏移、偏移属于其他 partition 或仍处于未完成快照时，恢复返回 `409 Conflict`，保留原代次、复制槽、topic 及位点。Connect 或提交事实暂时读不出时返回 `503 Service Unavailable`，可重新发起同一恢复请求。两类失败都须发生在 Connect 激活、配置变更、恢复或创建目标应用 execution 前。目标提交位点证明目标已应用的范围，不能替代 Connect 的源偏移。
 - 尚无捕获代次的合法首次 Start 可以从空源偏移启动初始快照。已有捕获代次且尚无目标提交进度的中断初始化另按现有启动和恢复契约处理。目标已提交的代次不得因偏移缺失而按首次启动重新做快照。
 - CDC 任务处于 `status=blocked` 时，Start 和 Resume 必须返回 `409 Conflict`。对该任务的失败 execution 调用 `POST /executions/:execution_id/retry` 同样返回 `409 Conflict`。只有可审批的 pending additive schema change request 经专用 API 标记为 `applied` 后，任务才收敛为 `status=idle, desired_state=paused`，由用户显式 Resume。 [审批落库与显式恢复](#审批落库与显式恢复)

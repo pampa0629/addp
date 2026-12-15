@@ -144,33 +144,29 @@ func (r *DataSessionRunner) Run(ctx context.Context, claim repository.RuntimeLea
 			return operation(writeCtx)
 		})
 	}
-	if err := applyTarget(func(writeCtx context.Context) error {
-		return target.PreparePartitionedTableChangeApply(writeCtx, plan.Target.ConnInfo, plan.Target.Path, applyOptions)
-	}); err != nil {
-		return fmt.Errorf("prepare continuous target: %w", err)
-	}
-	metadataScanPending := claim.Task.AutoScanMetadata && plan.CDC != nil
-	if claim.Task.AutoScanMetadata {
-		if r.MetadataScanner == nil {
-			return fmt.Errorf("continuous target metadata scanner is required when auto_scan_metadata is enabled")
+	prepareTarget := func() error {
+		if err := applyTarget(func(writeCtx context.Context) error {
+			return target.PreparePartitionedTableChangeApply(writeCtx, plan.Target.ConnInfo, plan.Target.Path, applyOptions)
+		}); err != nil {
+			return fmt.Errorf("prepare continuous target: %w", err)
 		}
+		return nil
+	}
+	if plan.CDC == nil {
+		if err := prepareTarget(); err != nil {
+			return err
+		}
+	}
+	if claim.Task.AutoScanMetadata && r.MetadataScanner == nil {
+		return fmt.Errorf("continuous target metadata scanner is required when auto_scan_metadata is enabled")
 	}
 	committed, committedAtByPartition, err := r.committedPositions(ctx, claim.Task.ID, plan.Source.SourceIdentity)
 	if err != nil {
 		return err
 	}
-	if claim.Task.AutoScanMetadata {
-		if plan.CDC == nil {
-			if err := r.MetadataScanner.ScanPreparedTarget(ctx, claim, plan); err != nil {
-				return fmt.Errorf("scan prepared continuous target metadata: %w", err)
-			}
-		} else if claim.Task.InitialMetadataScanStatus != models.InitialMetadataScanSuccess && databaseCDCInitialSnapshotCommitted(committed) {
-			// The completion fact is stored with the committed sync position, so a
-			// session can retry Meta after a crash or a prior Meta submission failure.
-			if err := r.MetadataScanner.ScanPreparedTarget(ctx, claim, plan); err != nil {
-				return fmt.Errorf("retry continuous target metadata scan: %w", err)
-			}
-			metadataScanPending = false
+	if plan.CDC == nil && claim.Task.AutoScanMetadata {
+		if err := r.MetadataScanner.ScanPreparedTarget(ctx, claim, plan); err != nil {
+			return fmt.Errorf("scan prepared continuous target metadata: %w", err)
 		}
 	}
 	pollTimeout := r.PollTimeout
@@ -189,6 +185,20 @@ func (r *DataSessionRunner) Run(ctx context.Context, claim repository.RuntimeLea
 		return fmt.Errorf("open continuous source: %w", err)
 	}
 	defer reader.Close(context.Background())
+	// The CDC reader validates the generation's required range before any
+	// target DDL or retry of the initial snapshot metadata scan.
+	metadataScanPending := claim.Task.AutoScanMetadata && plan.CDC != nil
+	if plan.CDC != nil {
+		if err := prepareTarget(); err != nil {
+			return err
+		}
+		if metadataScanPending && claim.Task.InitialMetadataScanStatus != models.InitialMetadataScanSuccess && databaseCDCInitialSnapshotCommitted(committed) {
+			if err := r.MetadataScanner.ScanPreparedTarget(ctx, claim, plan); err != nil {
+				return fmt.Errorf("retry continuous target metadata scan: %w", err)
+			}
+			metadataScanPending = false
+		}
+	}
 	now := r.Now
 	if now == nil {
 		now = time.Now
@@ -273,7 +283,11 @@ func (r *DataSessionRunner) Run(ctx context.Context, claim repository.RuntimeLea
 				return err
 			}
 			if !hasStart {
-				start = kafkaOffsetPosition(group.partition, group.records[0].Offset)
+				offset := group.records[0].Offset
+				if plan.CDC != nil {
+					offset = 0
+				}
+				start = kafkaOffsetPosition(group.partition, offset)
 			}
 			changes, err := r.mapPartitionRecords(ctx, claim, group.records, start, plan, now)
 			if err != nil {

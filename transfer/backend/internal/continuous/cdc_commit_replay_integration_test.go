@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -28,6 +29,7 @@ import (
 	"github.com/addp/transfer/internal/testpg"
 	"github.com/google/uuid"
 	"github.com/twmb/franz-go/pkg/kadm"
+	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
 	postgresdriver "gorm.io/driver/postgres"
 	"gorm.io/gorm"
@@ -84,9 +86,17 @@ func TestIntegrationCDCCommitReplay(t *testing.T) {
 				root = openMySQLIntegrationDB(t, info)
 				defer root.Close()
 			}
-			target := openCDCDataE2ETarget(t, ctx, kind, fmt.Sprintf("cdc_replay_%d", time.Now().UnixNano()), "orders_cdc", info, root)
-			defer target.Close()
-			runCDCCommitReplay(t, ctx, db, target)
+			for _, stage := range []string{"lost_reply", "before_first_write", "while_running"} {
+				t.Run(stage, func(t *testing.T) {
+					target := openCDCDataE2ETarget(t, ctx, kind, fmt.Sprintf("cdc_replay_%d", time.Now().UnixNano()), "orders_cdc", info, root)
+					defer target.Close()
+					if stage == "lost_reply" {
+						runCDCCommitReplay(t, ctx, db, target)
+						return
+					}
+					runCDCRetentionGap(t, ctx, db, target, stage)
+				})
+			}
 		})
 	}
 }
@@ -98,7 +108,7 @@ func startReplayTask(t *testing.T, ctx context.Context, db *gorm.DB, target *cdc
 	config := postgresqlCDCRunnerConfig()
 	config["target"].(map[string]interface{})["parent_locator"] = target.ParentLocator()
 	task := models.TransferTask{
-		TenantID: 7, Name: "replay-" + target.Type, TaskType: execution.TaskTypeSync, Config: config,
+		TenantID: 7, Name: "replay-" + target.Namespace, TaskType: execution.TaskTypeSync, Config: config,
 		AutoScanMetadata: true, BatchSize: 2, Status: models.TaskStatusIdle, DesiredState: models.TaskDesiredStateStopped,
 	}
 	replayCheck(t, db.Create(&task).Error)
@@ -202,7 +212,10 @@ func (p lostReplyTarget) ApplyPartitionedTableChanges(ctx context.Context, conn 
 }
 
 // Poll one record at a time on takeover without changing the task definition.
-type replayKafka struct{ kafka.KafkaPlugin }
+type replayKafka struct {
+	kafka.KafkaPlugin
+	reader plugin.ChangeStreamReader
+}
 type replayReader struct{ plugin.ChangeStreamReader }
 
 func (p *replayKafka) OpenChangeStream(ctx context.Context, conn plugin.ConnectionInfo, path plugin.EngineCatalogPath, opts plugin.ChangeStreamReadOptions) (plugin.ChangeStreamReader, error) {
@@ -210,6 +223,7 @@ func (p *replayKafka) OpenChangeStream(ctx context.Context, conn plugin.Connecti
 	if err != nil {
 		return nil, err
 	}
+	p.reader = reader
 	return replayReader{reader}, nil
 }
 
@@ -230,16 +244,17 @@ func (p replayProgress) RecordProgress(ctx context.Context, claim repository.Run
 	return nil
 }
 
-func runCDCCommitReplay(t *testing.T, ctx context.Context, db *gorm.DB, target *cdcDataE2ETarget) {
+func newReplayRunner(t *testing.T, ctx context.Context, db *gorm.DB, target *cdcDataE2ETarget) (*DataSessionRunner, *models.CaptureResource, *repository.RuntimeLeaseClaim) {
+	t.Helper()
 	resolver := planner.StaticEngineResolver{
 		12:              {Type: "postgresql", EngineID: 12, ConnInfo: plugin.ConnectionInfo{"host": "fixture", "database": "business"}},
 		target.EngineID: {Type: target.Type, EngineID: target.EngineID, EngineVersion: 1, ConnInfo: target.ConnInfo, Capabilities: ptrEngineCapabilities(target.Plugin.Capabilities())},
 	}
 	r := startReplayTask(t, ctx, db, target, resolver)
 	tasks := repository.NewTaskRepository(db)
-	defer func() {
+	t.Cleanup(func() {
 		replayCheck(t, tasks.SetContinuousDesiredState(context.Background(), r.TaskID, r.TenantID, models.TaskDesiredStateStopped, "fixture cleanup"))
-	}()
+	})
 	kafkaInfo := plugin.ConnectionInfo{"bootstrap_servers": os.Getenv("ADDP_TEST_KAFKA_BOOTSTRAP_SERVERS"), "security_protocol": "plaintext"}
 	seedReplayTopic(t, ctx, kafkaInfo, r)
 	leases := repository.NewRuntimeLeaseRepository(db, repository.ContinuousRecoveryPolicy{
@@ -252,6 +267,27 @@ func runCDCCommitReplay(t *testing.T, ctx context.Context, db *gorm.DB, target *
 		t.Fatal("first worker did not claim the original task")
 	}
 	states := repository.NewSyncStateRepository(db)
+	claimReader := service.NewTaskService(db, nil, nil)
+	runner := &DataSessionRunner{
+		ProtectionGate: allowSourceProtectionGate{}, Resolver: resolver, States: states, Progress: leases,
+		WithCDCTargetWrite: tasks.WithCDCTargetWrite,
+		ReadCDCTargetConnection: func(ctx context.Context, claim repository.RuntimeLeaseClaim) (*client.CDCTargetConnection, error) {
+			_, err := claimReader.ReadClaimedCDCTarget(ctx, claim.Task.TenantID, claim.Task.ID, client.CDCApplyClaim{ExecutionID: claim.Execution.ExecutionID, ClaimProof: claim.CDCClaimProof})
+			if err != nil {
+				return nil, err
+			}
+			return fixtureCDCTargetConnection(resolver)(ctx, claim)
+		},
+		CheckCDCSource: checkIntegrationCDCSource(resolver), Captures: repository.NewCaptureRepository(db),
+		InfraKafkaConnection: kafkaInfo, PollTimeout: time.Second,
+	}
+	return runner, r, first
+}
+
+func runCDCCommitReplay(t *testing.T, ctx context.Context, db *gorm.DB, target *cdcDataE2ETarget) {
+	runner, r, first := newReplayRunner(t, ctx, db, target)
+	states := runner.States.(*repository.SyncStateRepository)
+	leases := runner.Progress.(*repository.RuntimeLeaseRepository)
 	// The STARTED notification is already committed. A processes [1,3) as one batch.
 	state, err := states.ClaimContinuousPartition(ctx, r.TaskID, r.SourceIdentity, "0",
 		plugin.ChangeStreamPositionTypeKafkaOffset, plugin.ChangeStreamPositionVersionV1,
@@ -281,29 +317,15 @@ func runCDCCommitReplay(t *testing.T, ctx context.Context, db *gorm.DB, target *
 		_, _ = w.Write([]byte(`{"execution_id":"meta-run-1","status":"pending"}`))
 	}))
 	defer meta.Close()
-	claimReader := service.NewTaskService(db, nil, nil)
-	runner := &DataSessionRunner{
-		ProtectionGate: allowSourceProtectionGate{}, Resolver: resolver, States: states, Progress: leases,
-		WithCDCTargetWrite: tasks.WithCDCTargetWrite,
-		ReadCDCTargetConnection: func(ctx context.Context, claim repository.RuntimeLeaseClaim) (*client.CDCTargetConnection, error) {
-			_, err := claimReader.ReadClaimedCDCTarget(ctx, claim.Task.TenantID, claim.Task.ID, client.CDCApplyClaim{ExecutionID: claim.Execution.ExecutionID, ClaimProof: claim.CDCClaimProof})
-			if err != nil {
-				return nil, err
-			}
-			return fixtureCDCTargetConnection(resolver)(ctx, claim)
-		},
-		CheckCDCSource: checkIntegrationCDCSource(resolver), Captures: repository.NewCaptureRepository(db),
-		InfraKafkaConnection: kafkaInfo, PollTimeout: time.Second,
-		MetadataScanner: &TargetMetadataScanner{
-			Store: leases, ClaimTTL: 2 * time.Minute,
-			Client: client.NewMetaClient(meta.URL, client.ServiceTokenProviderFunc(func(context.Context, uint) (string, error) { return "test-token", nil })),
-		},
-		GetPlugin: func(kind string) (plugin.EnginePlugin, error) {
-			if kind == "kafka" {
-				return &kafka.KafkaPlugin{}, nil
-			}
-			return lostReplyTarget{target.Plugin.(plugin.PartitionedTableChangeApplyProvider), target}, nil
-		},
+	runner.MetadataScanner = &TargetMetadataScanner{
+		Store: leases, ClaimTTL: 2 * time.Minute,
+		Client: client.NewMetaClient(meta.URL, client.ServiceTokenProviderFunc(func(context.Context, uint) (string, error) { return "test-token", nil })),
+	}
+	runner.GetPlugin = func(kind string) (plugin.EnginePlugin, error) {
+		if kind == "kafka" {
+			return &kafka.KafkaPlugin{}, nil
+		}
+		return lostReplyTarget{target.Plugin.(plugin.PartitionedTableChangeApplyProvider), target}, nil
 	}
 
 	assertDurable := func(owner *repository.RuntimeLeaseClaim, next, ledger int64, complete bool, ids ...int64) {
@@ -421,5 +443,112 @@ func runCDCCommitReplay(t *testing.T, ctx context.Context, db *gorm.DB, target *
 	if task.InitialMetadataScanStatus != models.InitialMetadataScanSuccess || task.InitialMetadataScanAttempt != 1 ||
 		task.InitialMetadataScanExecutionID != "meta-run-1" || scans.Load() != 1 {
 		t.Fatalf("initial metadata scan status=%s attempts=%d requests=%d", task.InitialMetadataScanStatus, task.InitialMetadataScanAttempt, scans.Load())
+	}
+}
+
+// Remove a required prefix but leave a valid insert behind. A reader that resets
+// to the low watermark would apply it and advance both durable positions.
+func runCDCRetentionGap(t *testing.T, ctx context.Context, db *gorm.DB, target *cdcDataE2ETarget, stage string) {
+	runner, resource, claim := newReplayRunner(t, ctx, db, target)
+	producer, err := newContinuousIntegrationProducer(runner.InfraKafkaConnection)
+	replayCheck(t, err)
+	defer producer.Close()
+	admin := kadm.NewClient(producer)
+	topic := resource.TopicName
+	trim := func(to int64) {
+		t.Helper()
+		result, err := admin.DeleteRecords(ctx, kadm.OffsetsList{{Topic: topic, Partition: 0, At: to}}.Offsets())
+		replayCheck(t, err)
+		replayCheck(t, result.Error())
+		starts, err := admin.ListStartOffsets(ctx, topic)
+		replayCheck(t, err)
+		if start, ok := starts.Lookup(topic, 0); !ok || start.Err != nil || start.Offset != to {
+			t.Fatalf("trim to %d: start=%+v", to, start)
+		}
+		t.Logf("generation=%d partition=0 earliest=%d", resource.Generation, to)
+	}
+	source := &replayKafka{}
+	runner.GetPlugin = func(kind string) (plugin.EnginePlugin, error) {
+		if kind == "kafka" {
+			return source, nil
+		}
+		return target.Plugin, nil
+	}
+	scanner := &fakePreparedTargetMetadataScanner{}
+	runner.MetadataScanner = scanner
+	var commits int
+	runCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	runner.Progress = replayProgress{runner.Progress.(*repository.RuntimeLeaseRepository), func(p repository.ContinuousProgress) {
+		commits++
+		if stage == "before_first_write" || commits > 4 {
+			cancel()
+			return
+		}
+		if commits != 4 {
+			return
+		}
+		// Prevent prefetch of the two new records while the broker advances
+		// the low watermark past the next offset of this live session.
+		partitions := []string{"0"}
+		replayCheck(t, source.reader.Pause(ctx, partitions))
+		for _, id := range []string{"3", "4"} {
+			value := `{"id":` + id + `}`
+			produceContinuousRecords(t, ctx, producer, &kgo.Record{Topic: topic, Partition: 0, Key: []byte(value), Value: []byte(debeziumEnvelope("c", "null", value, "business", "public", "orders"))})
+		}
+		trim(5)
+		paused, err := source.reader.Poll(ctx, 1)
+		replayCheck(t, err)
+		if len(paused.Records) != 0 {
+			t.Fatal("reader returned records while paused")
+		}
+		replayCheck(t, source.reader.Resume(ctx, partitions))
+	}}
+	verify := func() {
+		t.Helper()
+		states, err := runner.States.List(ctx, resource.TaskID, resource.SourceIdentity)
+		replayCheck(t, err)
+		ledger, ledgerErr := target.ledgerOffset(ctx, claim.Task.ApplyIdentity)
+		if stage == "before_first_write" {
+			var tables int
+			query := "SELECT count(*) FROM information_schema.tables WHERE table_schema=? AND table_name=?"
+			if target.Type == "postgresql" {
+				query = "SELECT count(*) FROM information_schema.tables WHERE table_schema=$1 AND table_name=$2"
+			}
+			replayCheck(t, target.DB.QueryRowContext(ctx, query, target.Namespace, target.Table).Scan(&tables))
+			t.Logf("commits=%d platform_states=%d ledger_absent=%t tables=%d scans=%d", commits, len(states), errors.Is(ledgerErr, sql.ErrNoRows), tables, scanner.calls)
+			if commits != 0 || len(states) != 0 || !errors.Is(ledgerErr, sql.ErrNoRows) || tables != 0 || scanner.calls != 0 {
+				t.Fatalf("advanced without initial prefix: ledger err=%v", ledgerErr)
+			}
+			return
+		}
+		replayCheck(t, ledgerErr)
+		var count, total int
+		replayCheck(t, target.DB.QueryRowContext(ctx, "SELECT count(*),sum(id) FROM "+target.Namespace+"."+target.Table).Scan(&count, &total))
+		if commits != 4 || len(states) != 1 || ledger != 4 || count != 2 || total != 3 || scanner.calls != 1 {
+			t.Fatalf("commits=%d platform_states=%d ledger=%d rows=%d total=%d scans=%d", commits, len(states), ledger, count, total, scanner.calls)
+		}
+		pos, ok, err := syncStatePosition(&states[0])
+		replayCheck(t, err)
+		t.Logf("commits=%d platform=%s ledger=%d rows=%d scans=%d", commits, pos.Values["next_offset"], ledger, count, scanner.calls)
+		if !ok || pos.Values["next_offset"] != "4" || pos.Values[databaseCDCInitialSnapshotCommittedKey] != "true" {
+			t.Fatalf("platform position=%v", pos)
+		}
+	}
+	if stage == "before_first_write" {
+		trim(2)
+	} else {
+		err := runner.Run(runCtx, *claim)
+		t.Logf("live poll: %v", err)
+		verify()
+		if !errors.Is(err, kerr.OffsetOutOfRange) {
+			t.Fatalf("expected Kafka fetch out of range, got %v", err)
+		}
+	}
+	err = runner.Run(runCtx, *claim)
+	t.Logf("open: %v", err)
+	verify()
+	if err == nil || !strings.Contains(err.Error(), "no longer retained") {
+		t.Fatalf("missing retained-range refusal: %v", err)
 	}
 }
