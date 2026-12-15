@@ -133,6 +133,25 @@ class SelectModuleGateTest(unittest.TestCase):
         self.assertIn("Makefile", changed.runtime_paths_between(self.repository, self.base, mixed["ADDP_CI_HEAD"]))
         self.assertTrue(MODULE.select_module(self.repository, "sample", mixed | {"ADDP_CI_RELEASE_SELECTION": "true"})[0])
 
+    def test_documentation_rules_do_not_expand_independent_consumers(self):
+        path = MODULE.CHANGE_SELECTOR
+        source = (self.repository / path).read_text()
+        edited = source.replace('"docs/README.md",', '"docs/design.md",')
+        self.assertNotEqual(source, edited)
+        event = self.commit(path, edited)
+        head = event["ADDP_CI_HEAD"]
+        changed = MODULE.load_changed_gate(self.repository)
+        self.assertTrue(MODULE.scoped_selector_unchanged(self.repository, self.base, head, path, consumer="runtime"))
+        self.assertEqual([], MODULE.release_changed_paths(changed, self.repository, self.base, head))
+        self.assertEqual([path], MODULE.release_changed_paths(changed, self.repository, self.base, head, (path,)))
+        self.assertFalse(MODULE.select_module(self.repository, "other", event, frontend=True)[0])
+        mixed = self.commit("other/frontend/src/main.js")
+        self.assertTrue(MODULE.select_module(self.repository, "other", mixed, frontend=True)[0])
+        shared = self.commit(path, edited + "\ndef shared_rule(files):\n    return documentation_only(files)\n")
+        head = shared["ADDP_CI_HEAD"]
+        self.assertFalse(MODULE.frontend_change_selector_unchanged(self.repository, self.base, head, matrix=True))
+        self.assertIn(path, MODULE.release_changed_paths(changed, self.repository, self.base, head))
+
     def test_common_guides_do_not_expand_mixed_frontend_or_release_inputs(self):
         self.commit("common/CLAUDE.md")
         guides = self.commit("common/README.md")
@@ -885,6 +904,13 @@ class SelectModuleGateTest(unittest.TestCase):
         self.commit("docs/spec/testing/CI与交付规范.md")
         tests = self.commit("scripts/ci/select-module-gate_test.py")
         check(tests, "selector", "backend-only")
+        check(self.commit("scripts/test/changed-gate_test.py"), "selector", "backend-only")
+        rules = (self.repository / MODULE.CHANGE_SELECTOR).read_text()
+        docs = rules.replace('"docs/README.md",', '"docs/design.md",')
+        check(self.commit(MODULE.CHANGE_SELECTOR, docs), "selector", "backend-only")
+        check(self.commit(MODULE.CHANGE_SELECTOR, docs.replace('scope = "full"', 'scope = "other"')),
+              "full", "standard")
+        self.commit(MODULE.CHANGE_SELECTOR, rules)
         maintenance = self.commit(MODULE.MODULE_SELECTOR, source.replace('"common-opengauss",', '"common-new",', 1))
         check(maintenance, "selector", "backend-only")
         check(maintenance | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": self.base}, "selector", "backend-only")
