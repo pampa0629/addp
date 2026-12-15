@@ -29,6 +29,9 @@ var mysqlIAMTransferCDCWorkerV38 []byte
 //go:embed mysql_iam_v40.json
 var mysqlIAMAdministratorModeV40 []byte
 
+//go:embed mysql_iam_v44.json
+var mysqlIAMAIWorkflowV44 []byte
+
 type platformMachine struct {
 	ID          string `json:"id"`
 	DisplayName string `json:"display_name"`
@@ -46,6 +49,16 @@ type machineCatalog struct {
 var platformAdministratorRoles = []string{"platform.system_administrator", "platform.security_administrator", "platform.audit_administrator"}
 
 func installMySQLIAMCatalog(tx *gorm.DB, from int64) error {
+	if err := installMySQLIAMCatalogThrough43(tx, from); err != nil {
+		return err
+	}
+	if from < 44 {
+		return installMySQLCatalogRevision(tx, mysqlIAMAIWorkflowV44)
+	}
+	return nil
+}
+
+func installMySQLIAMCatalogThrough43(tx *gorm.DB, from int64) error {
 	if err := installMySQLIAMCatalogThrough42(tx, from); err != nil {
 		return err
 	}

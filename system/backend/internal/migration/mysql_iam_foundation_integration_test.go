@@ -849,11 +849,11 @@ func assertCDCWorkerUpgradeFromMySQL37(t *testing.T, db *gorm.DB) {
 	})
 	t.Run("revision 42 to 43 preserves existing users and restricts security locks", func(t *testing.T) {
 		for range 2 {
-			if err := MigrateMySQLIAMFoundation(db); err != nil {
+			if err := migrateSystemMySQL(db, mysqlIAMFoundationOwner, 43, "mysql_iam", installMySQLIAMCatalogThrough43); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if err := RequireMySQLIAMFoundation(db); err != nil {
+		if err := schema.RequireMySQL(db, mysqlIAMFoundationOwner, 43); err != nil {
 			t.Fatal(err)
 		}
 		var n int
@@ -863,6 +863,27 @@ func assertCDCWorkerUpgradeFromMySQL37(t *testing.T, db *gorm.DB) {
 		if err := db.Raw(`SELECT COUNT(*) FROM role_permissions rp JOIN roles r ON rp.role_id=r.id JOIN permissions p ON rp.permission_id=p.id
             WHERE p.permission_key IN ('iam.user_security_lock.create','iam.user_security_lock.release') AND r.role_key='platform.security_administrator'`).Row().Scan(&n); err != nil || n != 2 {
 			t.Fatalf("security assignments %d: %v", n, err)
+		}
+	})
+	t.Run("revision 43 to 44 adds only a disabled platform AI Workflow client", func(t *testing.T) {
+		for range 2 {
+			if err := MigrateMySQLIAMFoundation(db); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := RequireMySQLIAMFoundation(db); err != nil {
+			t.Fatal(err)
+		}
+		var state, role, permission string
+		var memberships int
+		err := db.Raw(`SELECT c.status, r.role_key, p.permission_key,
+                (SELECT COUNT(*) FROM tenant_memberships m WHERE m.principal_id=c.service_principal_id)
+            FROM oauth_clients c JOIN role_assignments a ON a.principal_id=c.service_principal_id
+            JOIN roles r ON r.id=a.role_id JOIN role_permissions b ON b.role_id=r.id
+            JOIN permissions p ON p.id=b.permission_id
+            WHERE c.client_id='addp-ai-workflow' AND c.client_secret_hash IS NULL AND a.scope_type='platform'`).Row().Scan(&state, &role, &permission, &memberships)
+		if err != nil || state != "disabled" || role != "platform.ai_workflow_runtime" || permission != "system.runtime_registry.update" || memberships != 0 {
+			t.Fatalf("AI Workflow client=%q role=%q permission=%q memberships=%d err=%v", state, role, permission, memberships, err)
 		}
 	})
 	if got, changedAt := wmsPermission(); got != id || !changedAt.Equal(updatedAt) {

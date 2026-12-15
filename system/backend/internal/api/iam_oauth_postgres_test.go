@@ -83,6 +83,8 @@ func TestIAMOAuthClientCredentialsAuthContextAgainstPostgres(t *testing.T) {
 	}
 
 	secrets := testBuiltinServiceClientSecrets("initial")
+	const aiClient = "addp-ai-workflow"
+	secrets[aiClient] = "workflow-0123456789abcdef0123456789abcdef"
 	secrets["addp-prometheus"] = "prometheus-0123456789abcdef0123456789abcdef"
 	provisioner, err := iam.NewServiceCredentialProvisioner(iam.NewRepository(db), nil)
 	if err != nil {
@@ -389,6 +391,16 @@ func TestIAMOAuthClientCredentialsAuthContextAgainstPostgres(t *testing.T) {
 		t.Fatalf("ambiguous service context status = %d body=%s", response.Code, response.Body.String())
 	}
 
+	aiToken := decodeIAMAccessToken(t, performIAMOAuthPlatformClientCredentialsRequest(t, router, aiClient, secrets[aiClient]))
+	aiActor, err := runtime.AuthContextService.ResolveAccessToken(ctx, aiToken)
+	if err != nil || aiActor.Context.Type != "platform" || len(aiActor.Authorization.RoleAssignments) != 1 ||
+		!slices.Equal(aiActor.Authorization.RoleAssignments[0].Permissions, []string{"system.runtime_registry.update"}) {
+		t.Fatalf("unexpected AI Workflow authority: %v", err)
+	}
+	if response := performIAMOAuthClientCredentialsFormRequest(t, router, aiClient, secrets[aiClient], url.Values{"tenant_id": {strconv.FormatInt(tenantID, 10)}}); response.Code == http.StatusOK {
+		t.Fatal("AI Workflow obtained a tenant token")
+	}
+
 	prometheusResponse := performIAMOAuthPlatformClientCredentialsRequest(t, router, "addp-prometheus", secrets["addp-prometheus"])
 	if prometheusResponse.Code != http.StatusOK {
 		t.Fatalf("Prometheus platform grant status=%d body=%s", prometheusResponse.Code, prometheusResponse.Body.String())
@@ -420,6 +432,9 @@ func TestIAMOAuthClientCredentialsAuthContextAgainstPostgres(t *testing.T) {
 	rotatedSecrets := testBuiltinServiceClientSecrets("rotated")
 	if err := provisioner.Apply(ctx, rotatedSecrets); err != nil {
 		t.Fatalf("rotate service credentials: %v", err)
+	}
+	if _, err := runtime.AuthContextService.ResolveAccessToken(ctx, aiToken); err == nil {
+		t.Fatal("AI Workflow token remained valid after credential removal")
 	}
 	if _, err := runtime.AuthContextService.ResolveAccessToken(ctx, prometheusToken.AccessToken); err == nil {
 		t.Fatal("Prometheus token remained valid after optional credential removal")
@@ -736,6 +751,7 @@ func testBuiltinServiceClientSecrets(prefix string) map[string]string {
 		"addp-copilot":                    prefix + "-copilot-0123456789abcdef0123456789abcdef",
 		"addp-ontology":                   prefix + "-ontology-0123456789abcdef0123456789abcdef",
 		"addp-develop":                    prefix + "-develop-0123456789abcdef0123456789abcdef",
+		"addp-ai-workflow":                "",
 		"addp-document":                   prefix + "-document-0123456789abcdef0123456789abcdef",
 		"addp-duckdb":                     prefix + "-duckdb-0123456789abcdef0123456789abcdef",
 		"addp-gateway":                    prefix + "-gateway-0123456789abcdef0123456789abcdef",
