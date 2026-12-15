@@ -1,6 +1,17 @@
 {
   "develop": {
     "releases": {
+      "all": "All release states",
+      "withdrawn": "Offline",
+      "unpublished": "Unpublished",
+      "changed": "Draft differs",
+      "aligned": "In sync",
+      "sharedResource": "Shared resource",
+      "mapped": "Remapped",
+      "manualOnly": "Manual runs only. This version cannot be pinned in production.",
+      "bound": "Resources used",
+      "parent": "Parent run",
+      "digest": "Revision digest",
       "title": "Production releases",
       "online": "Online",
       "offline": "Offline",

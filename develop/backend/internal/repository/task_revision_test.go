@@ -99,6 +99,19 @@ func checkRevisionStorage(t *testing.T, db *gorm.DB) {
 	if err := r.AppendRelease(ctx, &release, 0); !errors.Is(err, ErrReleaseConflict) {
 		t.Fatalf("stale publish %v", err)
 	}
+	state := func(filter string, want int64) {
+		t.Helper()
+		rows, total, err := r.List(&models.ListDevTasksRequest{Page: 1, PageSize: 1, Production: filter, Keyword: "revision-fixture"}, 7)
+		if err != nil || total != want || int64(len(rows)) != want {
+			t.Fatalf("production %s %v %d", filter, err, total)
+		}
+		if want == 1 && (rows[0].Production == nil || rows[0].Production.State != filter || filter == "online" && (!rows[0].Production.Changed || rows[0].Production.Revision != 1)) {
+			t.Fatalf("wrong production summary: %#v", rows[0].Production)
+		}
+	}
+	state("online", 1)
+	state("offline", 0)
+	state("unpublished", 0)
 	if err := r.Delete(task.ID, 7); !errors.Is(err, ErrReleaseConflict) {
 		t.Fatalf("deleted online task %v", err)
 	}
@@ -117,6 +130,8 @@ func checkRevisionStorage(t *testing.T, db *gorm.DB) {
 	if err := r.EnqueueRelease(ctx, &release, queue); !errors.Is(err, ErrReleaseConflict) || calls != 1 {
 		t.Fatalf("late admission %d %v", calls, err)
 	}
+	state("offline", 1)
+	state("online", 0)
 	list, err := r.Releases(ctx, 7, task.ID, 0)
 	if err != nil || list.Head != 2 || len(list.Data) != 2 || list.Data[1].Action != "publish" || list.Data[0].ContentHash != first.ContentHash || list.Data[0].ActorID != 9 {
 		t.Fatal(list, err)

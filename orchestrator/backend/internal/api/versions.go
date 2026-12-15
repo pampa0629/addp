@@ -8,6 +8,7 @@ import (
 	commonAuth "github.com/addp/common/middleware/auth"
 	commoni18n "github.com/addp/common/middleware/i18n"
 	"github.com/addp/orchestrator/internal/models"
+	"github.com/addp/orchestrator/internal/repository"
 	"github.com/addp/orchestrator/internal/service"
 	"github.com/gin-gonic/gin"
 )
@@ -90,7 +91,7 @@ func (h *OrchestrationHandler) Version(c *gin.Context) {
 		releaseConflict(c)
 		return
 	}
-	data, err := h.orchRepo.Version(ctx, o, n)
+	data, err := h.orchRepo.InspectVersion(ctx, o, n)
 	if err != nil {
 		releaseConflict(c)
 		return
@@ -195,4 +196,37 @@ func (h *OrchestrationHandler) RunProduction(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusAccepted, gin.H{"id": item.ID, "execution_id": item.ExecutionID, "status": item.Status})
+}
+
+// @Summary 查询在线编排对任务的固定引用 | Inspect online production dependencies
+// @Description 包含间接引用和暂停调度的线上编排 | Includes transitive references and paused online schedules
+// @Tags Orchestrator
+// @Produce json
+// @Param module path string true "任务模块 | Task module" Enums(develop,orchestrator)
+// @Param id path int true "任务编号 | Task ID"
+// @Success 200 {array} repository.Impact
+// @Failure 400 {object} models.ErrorResponse "任务引用无效 | Invalid reference"
+// @Failure 500 {object} models.ErrorResponse "依赖读取失败 | Dependency lookup failed"
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["orchestrator.workflow.read"]
+// @Router /production-dependencies/{module}/{id} [get]
+// @Security BearerAuth
+func (h *OrchestrationHandler) Impacts(c *gin.Context) {
+	tenant, ok := requireTenantID(c)
+	if !ok {
+		return
+	}
+	module := c.Param("module")
+	id, err := strconv.ParseUint(c.Param("id"), 10, 32)
+	if err != nil || id == 0 || module != "develop" && module != "orchestrator" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": commoni18n.T(c, "orchestrator.error.invalid_id")})
+		return
+	}
+	var rows []repository.Impact
+	rows, err = h.orchRepo.Impacts(c.Request.Context(), tenant, module, uint(id))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": commoni18n.T(c, "orchestrator.error.release_conflict")})
+		return
+	}
+	c.JSON(http.StatusOK, rows)
 }

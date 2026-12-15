@@ -1,6 +1,22 @@
 {
   "orchestrator": {
     "versions": {
+      "all": "All release states",
+      "withdrawn": "Offline",
+      "unpublished": "Unpublished",
+      "changed": "Draft differs",
+      "aligned": "In sync",
+      "checks": {
+        "pinned": "Valid pin",
+        "missing": "No pinned release",
+        "unsupported": "Unsupported task type",
+        "withdrawn": "Pinned release or nested dependency withdrawn",
+        "newer": "Valid pin, upgrade available",
+        "parameters": "Parameter overrides unsupported",
+        "unknown": "Unverified reference"
+      },
+      "trace": "Pinned for this run",
+      "parent": "Parent run",
       "origin": "Run origin",
       "production": "Production",
       "title": "Versions & releases",

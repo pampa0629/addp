@@ -141,11 +141,31 @@ func recordMigration(db *gorm.DB, version string) error {
 // Only called inside the deployment schema revision. The predicate also makes
 // a MySQL deployment interrupted after an implicit DDL commit safe to repeat.
 func PrepareVersions(db *gorm.DB) error {
-	if err := db.AutoMigrate(&models.Revision{}, &models.Release{}); err != nil {
+	if err := db.AutoMigrate(&models.Revision{}, &models.Release{}, &ReleaseDependency{}); err != nil {
 		return err
 	}
-	return db.Exec(`UPDATE orchestrator.orchestrations SET draft_schedule=schedule, draft_enabled=false,
+	// SQLite qualifies the index rather than the table in an attached database.
+	indexSQL := "CREATE INDEX IF NOT EXISTS idx_incoming_owner ON orchestrator.release_dependencies(tenant_id,owner_id)"
+	switch db.Dialector.Name() {
+	case "sqlite":
+		indexSQL = "CREATE INDEX IF NOT EXISTS orchestrator.idx_incoming_owner ON release_dependencies(tenant_id,owner_id)"
+	case "mysql":
+		if db.Migrator().HasIndex(&ReleaseDependency{}, "idx_incoming_owner") {
+			indexSQL = ""
+		} else {
+			indexSQL = "CREATE INDEX idx_incoming_owner ON orchestrator.release_dependencies(tenant_id,owner_id)"
+		}
+	}
+	if indexSQL != "" {
+		if err := db.Exec(indexSQL).Error; err != nil {
+			return err
+		}
+	}
+	if err := db.Exec(`UPDATE orchestrator.orchestrations SET draft_schedule=schedule, draft_enabled=false,
  enabled=false,schedule=NULL,next_run_at=NULL,authorization_ref=NULL,authorization_subject_id=NULL,
  authorization_definition_hash=NULL,authorization_principal_id=NULL,authorization_membership_id=NULL,
- authorization_version=NULL,authorized_at=NULL WHERE release_number=0 AND version=1 AND draft_schedule IS NULL`).Error
+ authorization_version=NULL,authorized_at=NULL WHERE release_number=0 AND version=1 AND draft_schedule IS NULL`).Error; err != nil {
+		return err
+	}
+	return rebuildDependencies(db)
 }

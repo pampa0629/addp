@@ -1,6 +1,22 @@
 {
   "orchestrator": {
     "versions": {
+      "all": "全部发布状态",
+      "withdrawn": "已下线",
+      "unpublished": "未发布",
+      "changed": "草稿有差异",
+      "aligned": "与线上一致",
+      "checks": {
+        "pinned": "引用有效",
+        "missing": "未固定发布",
+        "unsupported": "不支持生产引用",
+        "withdrawn": "原发布或嵌套依赖已撤下",
+        "newer": "引用有效，有更新可用",
+        "parameters": "暂不支持参数覆盖",
+        "unknown": "无法确认引用"
+      },
+      "trace": "本次固定引用",
+      "parent": "上游编排执行",
       "origin": "执行来源",
       "production": "生产",
       "title": "版本与发布",

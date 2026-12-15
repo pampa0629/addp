@@ -1137,6 +1137,16 @@
     "copySuccess": "Copied to clipboard",
     "copyFailed": "Copy failed",
     "orchestration": {
+      "impact": {
+        "title": "Online orchestration impact",
+        "denied": "Orchestration read permission is required. Withdrawal checks still apply.",
+        "loading": "Checking live references…",
+        "failed": "Could not verify online dependencies.",
+        "empty": "No online orchestrations reference this task.",
+        "guard": "These online orchestrations use this task directly or indirectly. New releases keep existing pins. Remove references before withdrawal.",
+        "uses": "Uses",
+        "inactive": "Schedule inactive"
+      },
       "execute": "Execute",
       "confirmMessage": "Run all {count} steps of \"{name}\", including its data synchronization, computation and publishing operations?",
       "confirmTitle": "Execute entire workflow",

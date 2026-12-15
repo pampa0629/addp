@@ -84,6 +84,18 @@ func checkVersionLifecycle(t *testing.T, db *gorm.DB) {
 	root := create("orchestrator", "orchestration", child.ID)
 	submit(root, 1)
 	must(action(root, "publish", 1, 1))
+	for _, other := range []uint{tenant, tenant + 1} {
+		rows, err := repo.Impacts(ctx, other, "develop", 501)
+		must(err)
+		if other == tenant && (len(rows) != 2 || rows[1].ID != root.ID || rows[1].TargetNumber != 1) || other != tenant && len(rows) != 0 {
+			t.Fatalf("cross-tenant dependency or lost nested release: %v", rows)
+		}
+	}
+	list, err := repo.ProductionList(ctx, tenant)
+	must(err)
+	if len(list) != 2 || list[0].DraftChanged || list[1].DraftChanged || list[0].ProductionRevision != 1 {
+		t.Fatalf("inconsistent initial list: %+v", list)
+	}
 	if err := action(child, "offline", 1, 1); err == nil {
 		t.Fatal("withdrew referenced child")
 	}
@@ -91,6 +103,19 @@ func checkVersionLifecycle(t *testing.T, db *gorm.DB) {
 	must(change(2, false))
 	child.Name = "new draft"
 	must(repo.UpdateForTenant(child))
+	list, err = repo.ProductionList(ctx, tenant)
+	must(err)
+	for _, o := range list {
+		if o.DraftChanged != (o.ID == child.ID) {
+			t.Fatal("draft comparison follows head")
+		}
+	}
+	checked, err := repo.InspectVersion(ctx, root, 1)
+	must(err)
+	if checked.Checks["read"] != "newer" {
+		t.Fatal("lost transitive upgrade notice")
+	}
+
 	history, err := repo.History(ctx, child, 0)
 	must(err)
 	if history.Draft.Pins["read"].Number != 1 || history.Latest["read"].Number != 2 {
@@ -98,6 +123,12 @@ func checkVersionLifecycle(t *testing.T, db *gorm.DB) {
 	}
 	submit(child, 2)
 	must(action(child, "publish", 2, 2))
+	impacts, err := repo.Impacts(ctx, tenant, "develop", 501)
+	must(err)
+	if len(impacts) != 2 || impacts[0].TargetNumber != 2 || impacts[1].TargetNumber != 1 {
+		t.Fatal("drifting impact", impacts)
+	}
+
 	if _, err := svc.RunProduction(ctx, child.ID, tenant, 1, actor); err == nil {
 		t.Fatal("direct launch of old release")
 	}
@@ -146,6 +177,17 @@ func checkVersionLifecycle(t *testing.T, db *gorm.DB) {
 	must(action(child, "offline", 3, 1))
 	must(change(3, true))
 	must(change(4, false))
+	impacts, err = repo.Impacts(ctx, tenant, "develop", 501)
+	must(err)
+	if len(impacts) != 0 {
+		t.Fatal("stale dependency")
+	}
+	checked, err = repo.InspectVersion(ctx, child, 1)
+	must(err)
+	if checked.Checks["read"] != "withdrawn" {
+		t.Fatal("unsafe check after withdrawal")
+	}
+
 	if err := action(child, "publish", 1, 1); err == nil {
 		t.Fatal("resurrected pre-withdrawal pin")
 	}

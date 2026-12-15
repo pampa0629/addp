@@ -131,3 +131,46 @@ func (r *DevTaskRepository) EnqueueRelease(ctx context.Context, release *models.
 		return enqueue(execution.NewTaskExecutionRepository(tx))
 	})
 }
+
+// One latest event per task. Filter before counting and paging, then fetch only
+// the visible page's comparison facts without loading revision bodies.
+func currentEvents(db *gorm.DB, tenant uint) *gorm.DB {
+	return releaseRowsForTenant(db, tenant).Where("number = (SELECT MAX(h.number) FROM develop.dev_task_releases h WHERE h.tenant_id=? AND h.task_id=dev_task_releases.task_id)", tenant)
+}
+func releaseRowsForTenant(db *gorm.DB, tenant uint) *gorm.DB {
+	return db.Model(&models.TaskRelease{}).Where("tenant_id=?", tenant)
+}
+
+func (r *DevTaskRepository) populateProduction(items []models.DevTask, tenant uint) error {
+	tasks := make(map[uint]*models.DevTask, len(items))
+	ids := make([]uint, 0, len(items))
+	for i := range items {
+		task := &items[i]
+		if task.DevType != "query" && task.DevType != "workflow" {
+			continue
+		}
+		task.Production = &models.TaskProductionStatus{State: "unpublished"}
+		tasks[task.ID] = task
+		ids = append(ids, task.ID)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	var rows []models.TaskRelease
+	if err := currentEvents(r.db, tenant).Select("task_id", "number", "revision_number", "content_hash", "action").Where("task_id IN ?", ids).Find(&rows).Error; err != nil {
+		return err
+	}
+	for _, row := range rows {
+		task := tasks[row.TaskID]
+		if row.Action == "offline" {
+			task.Production.State = "offline"
+			continue
+		}
+		_, digest, err := draftSnapshot(task)
+		if err != nil {
+			return err
+		}
+		*task.Production = models.TaskProductionStatus{State: "online", Number: row.Number, Revision: row.RevisionNumber, Changed: row.ContentHash != digest}
+	}
+	return nil
+}

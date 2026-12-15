@@ -15,6 +15,8 @@ import (
 
 // Orchestration 编排定义
 type Orchestration struct {
+	ProductionRevision          int64                     `gorm:"-" json:"production_revision,omitempty"`
+	DraftChanged                bool                      `gorm:"-" json:"draft_changed"`
 	Version                     int64                     `gorm:"not null;default:1" json:"version"`
 	BaseRevision                int64                     `gorm:"not null;default:0" json:"base_revision"`
 	ReleaseNumber               int64                     `gorm:"not null;default:0" json:"release_number"`

@@ -162,6 +162,10 @@ func TestTaskReleaseLifecycle(t *testing.T) {
 		}
 		cfg := row.ExecutionConfig
 		origin := cfg["inputs"].(map[string]any)["task_origin"].(map[string]any)
+		resources := cfg["inputs"].(map[string]any)["production_resources"].([]any)
+		if len(resources) == 0 || fmt.Sprint(resources[0].(map[string]any)["engine_id"]) != "8" {
+			t.Fatal("lost pinned production resource", resources)
+		}
 		if cfg["content"].(map[string]any)["query"] != "SELECT 1" || fmt.Sprint(cfg["engine_id"]) != "8" || origin["environment"] != "production" || fmt.Sprint(origin["release_number"]) != fmt.Sprint(head) || fmt.Sprint(origin["revision_number"]) != "1" {
 			t.Fatalf("drift %v", origin)
 		}

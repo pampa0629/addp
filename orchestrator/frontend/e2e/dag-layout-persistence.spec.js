@@ -60,6 +60,27 @@ test.describe('responsive orchestration dialog snapshots', () => {
     await expect(clearSurface).toHaveScreenshot('orchestration-clear-confirm-narrow.png', { animations: 'disabled' })
   })
 
+  test('production detail reads the original revision even after a new release', async ({ page }) => {
+    const execution = { ...createExecutionFixture(), environment: 'production', release_number: 5, revision: 2 }
+    const task = { ...createLayoutFixture(), online: true, release_number: 7, production_revision: 4 }
+    await installMockBackend(page, task, { executions: [execution] })
+    const versions = []
+    await page.route(`**/orchestrations/${ORCHESTRATION_ID}/versions/*`, route => {
+      versions.push(new URL(route.request().url()).pathname.split('/').pop())
+      return fulfillJSON(route, {
+        definition: { steps: [{ id: 's', name: '旧步骤', provider: 'develop', task_type: 'query', task_id: 36 }] },
+        pins: { s: { number: '3', revision: '1' } }, checks: { s: 'newer' }
+      })
+    })
+    await page.goto(`/orchestrations/${ORCHESTRATION_ID}/executions`)
+    await page.getByRole('button', { name: '详情', exact: true }).click()
+    const detail = page.getByRole('dialog', { name: '执行详情', exact: true }).locator('details')
+    await expect(detail.locator('summary')).toContainText('#5 / V2')
+    await detail.locator('summary').click()
+    await expect(detail.locator('li')).toContainText('旧步骤 · develop/query #36 · #3 / V1')
+    expect(versions).toEqual(['2'])
+  })
+
   test('keeps execution details readable in a narrow window', async ({ page }) => {
     const execution = createExecutionFixture()
     await installMockBackend(page, createLayoutFixture(), { executions: [execution] })

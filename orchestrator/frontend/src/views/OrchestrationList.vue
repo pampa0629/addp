@@ -9,7 +9,12 @@
     </div>
 
     <ProductionVersions ref="versions" @changed="loadOrchestrations" />
-    <p>{{ t('orchestrator.versions.draftHint') }}</p>
+    <div class="production-filter">
+      <el-select v-model="state" style="width: 176px" :aria-label="t('orchestrator.versions.title')">
+        <el-option v-for="key in ['all','online','changed','withdrawn','unpublished']" :key="key" :value="key" :label="t('orchestrator.versions.' + key)" />
+      </el-select>
+      <span>{{ t('orchestrator.versions.draftHint') }}</span>
+    </div>
     <el-alert v-if="filterState.error" :title="t('orchestrator.orchestrationList.invalidTaskFilter')" type="error" :closable="false" show-icon>
       <el-button link type="primary" @click="clearTaskFilter">{{ t('orchestrator.orchestrationList.showAll') }}</el-button>
     </el-alert>
@@ -23,11 +28,13 @@
       <el-table-column prop="id" :label="t('orchestrator.orchestrationList.colId')" width="80"></el-table-column>
       <el-table-column prop="name" :label="t('orchestrator.orchestrationList.colName')" width="200"></el-table-column>
       <el-table-column prop="description" :label="t('orchestrator.orchestrationList.colDescription')"></el-table-column>
-      <el-table-column :label="t('orchestrator.orchestrationList.colStatus')" width="100">
+      <el-table-column :label="t('orchestrator.orchestrationList.colStatus')" width="175">
         <template #default="scope">
           <el-tag :type="scope.row.online ? 'success' : 'info'">
-            {{ scope.row.online ? t('orchestrator.versions.online') : t('orchestrator.versions.notOnline') }}
+            {{ t('orchestrator.versions.' + productionState(scope.row)) }}
+            <span v-if="scope.row.online"> #{{ scope.row.release_number }} · V{{ scope.row.production_revision }}</span>
           </el-tag>
+          <div v-if="scope.row.online">{{ t('orchestrator.versions.' + (scope.row.draft_changed ? 'changed' : 'aligned')) }}</div>
         </template>
       </el-table-column>
       <el-table-column :label="t('orchestrator.orchestrationList.colSchedule')" width="200">
@@ -35,7 +42,8 @@
           <el-tag v-if="scope.row.production_enabled && scope.row.production_schedule" type="success" size="small">
             {{ describeCron(scope.row.production_schedule) }}
           </el-tag>
-          <el-tag v-else type="info" size="small">{{ t('orchestrator.orchestrationList.manualTrigger') }}</el-tag>
+          <el-tag v-else-if="scope.row.online" type="info" size="small">{{ t(scope.row.production_schedule ? 'orchestrator.versions.paused' : 'orchestrator.orchestrationList.manualTrigger') }}</el-tag>
+          <span v-else>—</span>
         </template>
       </el-table-column>
       <el-table-column :label="t('orchestrator.orchestrationList.colSteps')" width="100">
@@ -77,11 +85,16 @@ const filterState = computed(() => {
   try { return { filter: resolveOrchestrationTaskFilter(route.query), error: false } }
   catch { return { filter: null, error: true } }
 })
+const state = ref('all')
+const productionState = row => row.online ? 'online' : row.release_number ? 'withdrawn' : 'unpublished'
 const visibleOrchestrations = computed(() => {
   if (filterState.value.error) return []
   const filter = filterState.value.filter
-  if (!filter) return orchestrations.value
-  return orchestrations.value.filter(orchestration => matchesOrchestrationTask(orchestration, filter))
+  return orchestrations.value.filter(row => {
+    if (filter && !matchesOrchestrationTask(row, filter)) return false
+    if (state.value === 'changed') return row.online && row.draft_changed
+    return state.value === 'all' || productionState(row) === state.value
+  })
 })
 const clearTaskFilter = () => navigateOrchestratorRoute(router, '/orchestrations', { history: 'replace' })
 const detailLocation = path => ({ path, query: filterState.value.filter || {} })
@@ -144,6 +157,7 @@ async function handleDelete(row) {
 </script>
 
 <style scoped>
+.production-filter { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
 .orchestration-list {
   padding: 20px;
 }

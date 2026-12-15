@@ -16,6 +16,8 @@
             <el-button type="danger" plain @click="act('offline', head)">{{ tr('offline') }}</el-button>
           </template>
         </div>
+        <ProductionImpact v-if="task.online" :key="task.release_number" :api="api" module="orchestrator" :task-id="task.id"
+          :can-read="auth.hasPermission('orchestrator.workflow.read')" />
         <el-tabs v-model="tab">
           <el-tab-pane name="draft" :label="tr('draft')">
             <p>{{ tr('hint') }}</p>
@@ -69,8 +71,10 @@
               :disabled="!complete" @click="act('rollback', selected)">{{ tr('rollback') }}</el-button>
           </div>
           <p v-if="!complete">{{ tr('blocked') }}</p>
-          <p v-for="s in snapshot.definition.steps" :key="s.id">{{ s.name }} · {{ s.provider }}/{{ s.task_type }} #{{ s.task_id }} · {{ label(snapshot.pins[s.id]) }}</p>
-          <div class="comparison"><pre>{{ JSON.stringify(snapshot, null, 2) }}</pre><pre>{{ JSON.stringify(other, null, 2) }}</pre></div>
+          <p v-for="s in snapshot.definition.steps" :key="s.id">{{ s.name }} · {{ s.provider }}/{{ s.task_type }} #{{ s.task_id }} · {{ label(snapshot.pins[s.id]) }}
+            <el-tag :type="valid(s.id) ? 'success' : 'warning'">{{ tr('checks.' + (snapshot.checks?.[s.id] || 'unknown')) }}</el-tag>
+          </p>
+          <div class="comparison"><pre>{{ formatted(snapshot) }}</pre><pre>{{ formatted(other) }}</pre></div>
         </template>
       </template>
     </div>
@@ -82,6 +86,7 @@ import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useAuthStore } from '../store/auth'
 import api from '../api/orchestration'
+import { ProductionImpact } from '@common-ui'
 
 const emit = defineEmits(['changed'])
 const { t } = useI18n()
@@ -94,7 +99,9 @@ const history = ref(), selected = ref(), snapshot = ref(), other = ref(), compar
 const upgrades = ref({}), more = ref({}), tab = ref('draft')
 const task = computed(() => history.value.task)
 const head = computed(() => history.value.releases[0])
-const complete = computed(() => snapshot.value.definition.steps.every(s => snapshot.value.pins[s.id]))
+const valid = id => snapshot.value.pins[id] && ['pinned', 'newer'].includes(snapshot.value.checks?.[id])
+const complete = computed(() => snapshot.value.definition.steps.every(s => valid(s.id)))
+const formatted = ({ definition, pins }) => JSON.stringify({ definition, pins }, null, 2)
 const label = pin => pin ? '#' + pin.number + ' · v' + pin.revision : '—'
 function close(done) { if (!busy.value) done() }
 async function guard(fn) {
@@ -133,6 +140,7 @@ function older(kind) {
 }
 function inspect(row) {
   return guard(async () => {
+    selected.value = null
     snapshot.value = await api.version(id.value, row.revision || row.number)
     selected.value = row
     comparison.value = 0

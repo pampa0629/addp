@@ -351,9 +351,18 @@ for (const locale of ['zh-cn', 'en']) test(`recorded workflow logs, empty and re
 test('failed production run shows its pinned release without offering draft retry', async ({ page }) => {
   await fixture(page, 'zh-cn', () => { throw new Error('failed run must not load data') }, (route, id) =>
     json(route, { ...history(id), status: 'failed', metadata: {}, execution_config: {
-      inputs: { task_origin: { environment: 'production', release_number: 3, revision_number: 1 } }
+      inputs: {
+        task_origin: { environment: 'production', release_number: 3, revision_number: 1, plan_hash: 'a'.repeat(64), content_hash: 'b'.repeat(64) },
+        production_resources: [{ engine_id: 38 }, { locator: 'addp://38/public/historical' }]
+      }
     } }))
   await page.goto('/executions/' + ID)
   await expect(page.locator('.execution-result-identity')).toContainText('生产发布 #3 · V1')
+  const origin = page.locator('.production-origin')
+  await origin.locator('summary').click()
+  await expect(origin).toContainText('a'.repeat(64))
+  await expect(origin).toContainText('b'.repeat(64))
+  await expect(origin.locator('li').first()).toContainText('#38')
+  await expect(origin.locator('li').last()).toContainText('addp://38/public/historical')
   await expect(page.getByRole('button', { name: '重新执行' })).toHaveCount(0)
 })

@@ -1137,6 +1137,16 @@
     "copySuccess": "复制成功",
     "copyFailed": "复制失败",
     "orchestration": {
+      "impact": {
+        "title": "线上编排影响",
+        "denied": "无编排读取权限，无法查看依赖。下线时仍会检查引用。",
+        "loading": "正在核对线上引用…",
+        "failed": "无法确认线上依赖。",
+        "empty": "没有线上编排引用此任务。",
+        "guard": "以下线上编排直接或间接使用此任务。新发布不会替换原引用，解除引用后才能下线。",
+        "uses": "引用",
+        "inactive": "定时未启用"
+      },
       "execute": "执行",
       "confirmMessage": "将执行“{name}”的全部 {count} 个步骤，包含流程中的数据同步、计算和发布操作。是否继续？",
       "confirmTitle": "执行完整流程",

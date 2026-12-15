@@ -47,13 +47,34 @@ func releaseQuery(db *gorm.DB, tenant uint, module string, id uint) *gorm.DB {
 	return db.Model(&releaseHead{}).Where("tenant_id = ? AND module = ? AND task_id = ?", tenant, module, id)
 }
 
-func LatestProduction(db *gorm.DB, tenant uint, module string, id uint) (ReleaseRef, error) {
-	var row releaseHead
-	err := releaseQuery(db, tenant, module, id).Limit(1).Find(&row).Error
-	if row.Number <= row.WithdrawnThrough {
-		return ReleaseRef{}, err
+// InspectProduction batches the read-only preflight. A later publication
+// still uses locking reads in ChangeProduction.
+type ProductionHead struct {
+	Latest           ReleaseRef
+	WithdrawnThrough int64
+}
+
+func (h ProductionHead) Accepts(r ReleaseRef) bool {
+	return !r.ManualOnly && r.Module == h.Latest.Module && r.TaskID == h.Latest.TaskID && r.TaskType == h.Latest.TaskType && r.Number > h.WithdrawnThrough && (r.Number < h.Latest.Number || r == h.Latest)
+}
+
+func InspectProduction(db *gorm.DB, tenant uint, refs []ReleaseRef) (map[string]map[uint]ProductionHead, error) {
+	byModule := map[string][]uint{}
+	for _, r := range refs {
+		byModule[r.Module] = append(byModule[r.Module], r.TaskID)
 	}
-	return row.ReleaseRef, err
+	out := map[string]map[uint]ProductionHead{}
+	for module, ids := range byModule {
+		var rows []releaseHead
+		if err := db.Where("tenant_id=? AND module=? AND task_id IN ?", tenant, module, ids).Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		out[module] = map[uint]ProductionHead{}
+		for _, row := range rows {
+			out[module][row.TaskID] = ProductionHead{Latest: row.ReleaseRef, WithdrawnThrough: row.WithdrawnThrough}
+		}
+	}
+	return out, nil
 }
 
 type releaseKey struct {
@@ -119,7 +140,7 @@ func ChangeProduction(tx *gorm.DB, tenant uint, next ReleaseRef, offline bool, p
 			continue
 		}
 		for _, r := range refs[k] {
-			if r.ManualOnly || r.TaskType != row.TaskType || r.Number <= row.WithdrawnThrough || r.Number > row.Number || r.Number == row.Number && r != row.ReleaseRef {
+			if !(ProductionHead{Latest: row.ReleaseRef, WithdrawnThrough: row.WithdrawnThrough}).Accepts(r) {
 				return ErrReleaseUnavailable
 			}
 		}
