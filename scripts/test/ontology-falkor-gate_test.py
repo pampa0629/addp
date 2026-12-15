@@ -350,7 +350,7 @@ exit "$status"
             service_secrets = {key: value for key, value in values.items() if key.endswith("_SERVICE_CLIENT_SECRET")}
             self.assertEqual({key for key, value in service_secrets.items() if not value}, {
                 "PROMETHEUS_SERVICE_CLIENT_SECRET", "JUPYTER_METRICS_SERVICE_CLIENT_SECRET",
-                "SUPERMAP_METRICS_SERVICE_CLIENT_SECRET",
+                "SUPERMAP_METRICS_SERVICE_CLIENT_SECRET", "AI_WORKFLOW_SERVICE_CLIENT_SECRET",
             })
             configured = [value for value in service_secrets.values() if value]
             self.assertEqual(len(configured), len(set(configured)))
@@ -367,6 +367,20 @@ exit "$status"
                 else:
                     self.assertEqual(0, result.returncode, result.stdout + result.stderr)
                 self.assertEqual(current, (root / ".env").read_text())
+            # A fresh install leaves AI Workflow disabled. Supplying an independent
+            # credential is explicit and must not rewrite existing deployments.
+            ai_key = "AI_WORKFLOW_SERVICE_CLIENT_SECRET="
+            for replacement, valid in ((None, True), ("short", False),
+                                       (values["DEVELOP_SERVICE_CLIENT_SECRET"], False),
+                                       ("independent-ai-workflow-test-secret-123456", True)):
+                current = (baseline.replace(ai_key + "\n", "") if replacement is None
+                           else baseline.replace(ai_key, ai_key + replacement))
+                (root / ".env").write_text(current)
+                result = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode == 0, valid)
+                self.assertTrue(current == (root / ".env").read_text())
+                if replacement:
+                    self.assertFalse(replacement in result.stdout + result.stderr)
             for invalid in ("", "addp_falkordb", values["REDIS_PASSWORD"]):
                 current = baseline.replace("INFRA_FALKORDB_PASSWORD=" + secret, "INFRA_FALKORDB_PASSWORD=" + invalid)
                 (root / ".env").write_text(current)
