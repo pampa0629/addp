@@ -1434,6 +1434,7 @@ services:
       - ADDP_HOST_NODE_NAME=${ADDP_HOST_NODE_NAME:-}
       - ADDP_HOST_NODE_IPS=${ADDP_HOST_NODE_IPS:-}
       - SERVICE_HOST=inference-backend
+      - DEVELOP_URL=http://develop-backend:8185
       - INFERENCE_BACKEND_PORT=8191
       - SYSTEM_URL=http://system-backend:8180
       - INFERENCE_SERVICE_CLIENT_SECRET=${INFERENCE_SERVICE_CLIENT_SECRET}

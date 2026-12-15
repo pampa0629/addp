@@ -871,10 +871,11 @@ type SparkClusterDispatch struct {
 }
 
 type WorkflowRuntimeContext struct {
-	SparkCluster           *SparkClusterDispatch          `json:"spark_cluster,omitempty"`
-	TenantID               uint                           `json:"tenant_id"`
-	ExecutionAuthorization WorkflowExecutionAuthorization `json:"execution_authorization"`
-	PrivateFiles           *WorkflowPrivateFilesReference `json:"private_files,omitempty"`
+	SemanticExecution      *commoninference.SemanticExecution `json:"semantic_execution,omitempty"`
+	SparkCluster           *SparkClusterDispatch              `json:"spark_cluster,omitempty"`
+	TenantID               uint                               `json:"tenant_id"`
+	ExecutionAuthorization WorkflowExecutionAuthorization     `json:"execution_authorization"`
+	PrivateFiles           *WorkflowPrivateFilesReference     `json:"private_files,omitempty"`
 }
 
 type WorkflowPrivateFilesReference struct {

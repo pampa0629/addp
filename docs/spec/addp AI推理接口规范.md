@@ -347,6 +347,20 @@ Provider、Deployment 和 Profile 是强类型资源，使用独立 API、表、
 6. Agent、Copilot、Manager 代码和根 `.env.example` 中不存在厂商 API Key 或直连模型 endpoint 路径。 相关正文：[调用方边界](#七调用方边界)、[凭据规则](#四凭据)。
 7. Chat 思考控制的默认省略、显式关闭、非法值拒绝、持久化更新及快速接入/高级编辑；关闭思考不改变 Tool Choice、不产生额外请求。真实厂商调用须在部署新代码后另行验证，不能以受控上游测试代替。 相关正文：[思考模式](#chat-思考模式)、[复用配置冲突](#复用部署与配置冲突)。
 
+### 语义分割执行核验
+
+`semantic_segment/image` 使用平台本机 CPU 部署。以下接口均限定租户 Service，通用 `inference.runtime.execute` 不能解析这类档案或执行窗口。未配置独立机器身份时保持禁用。
+
+| 调用方 | 接口 | 最小权限 |
+| --- | --- | --- |
+| Develop | POST `/api/v1/inference/internal/semantic/profiles/resolve` | `inference.semantic_profile.read` |
+| AI Workflow | POST `/api/v1/inference/internal/semantic/check`、`/window` | `inference.semantic_segment.execute` |
+| Inference | GET `/api/v1/develop/runtime/semantic-executions/{execution_id}` | `develop.semantic_execution.read` |
+
+Develop 在当前租约下冻结租户、执行 UUID、授权、尝试次数、工作流引擎与连接版本、档案版本及部署 ID。部署对应的包摘要不可原地替换。运行时将 `runtime.semantic_execution` 原样传给 check。window 使用同一绑定作为 `execution`，另传 `width`、`height`、`rgb`（逐行交错 RGB8 的 Base64，边长必须等于模型窗口且不超过 1024）。check 返回模型信息，window 另返回 `scores`（逐行小端 float32 概率的 Base64）。接口不接受模型路径、上游端点或存储凭据。
+
+Inference 根据租户和 UUID 回查 Develop，逐项核验绑定。Develop 核验工作流快照及当前尝试，向 System 核验登记的引擎、读写授权、用户授权版本和租约。Inference 另核验当前模型、部署状态、租户可用范围及包摘要。排队后、冷加载后与交付结果前再次核验，任一环节失效或回查失败均丢弃结果。回查不返回租约令牌、主体角色、连接或资源路径。窗口授权只约束本次模型计算，源与目标的访问仍由 Develop 和受信工作流宿主控制。
+
 ### 本机交互式影像分割
 
 Manager 的 image_segmentation 场景使用一个 Profile，Deployment 声明 segmentation/image。local_image_segmentation 适配器只连接 Inference 所在主机的 HTTP 回环 IP，禁止重定向及代理。模型凭据只由 Inference 保存。Manager 使用当前租户 User 的现行源读取及本地保护规则；准备、提示和释放均绑定当前主体、来源、窗口和部署，只产生临时结果。

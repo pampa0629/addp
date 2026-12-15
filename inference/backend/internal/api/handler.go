@@ -497,6 +497,10 @@ func (h *Handler) ResolveProfile(c *gin.Context) {
 	if c.IsAborted() {
 		return
 	}
+	if input.Operation == commoninference.OperationSemanticSegment {
+		invalidRequest(c)
+		return
+	}
 	value, err := h.runtime.ResolveProfile(c.Request.Context(), input)
 	respond(c, value, err)
 }

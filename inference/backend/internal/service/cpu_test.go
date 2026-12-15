@@ -10,6 +10,12 @@ import (
 	"github.com/addp/inference/internal/modelpackage"
 )
 
+type testSemanticOwner struct{ binding ci.SemanticExecution }
+
+func (o *testSemanticOwner) ReadSemanticExecution(context.Context, uint, string) (ci.SemanticExecution, error) {
+	return o.binding, nil
+}
+
 type testCPU struct {
 	calls        int
 	afterWait    func()
@@ -115,9 +121,14 @@ func TestCPUDeploymentAndBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	window := modelpackage.Window{Width: 1, Height: 1, RGB: []byte{0, 0, 0}}
+	owner := &testSemanticOwner{binding: ci.SemanticExecution{TenantID: 8, ExecutionID: "142bb54f-cb44-4614-b57a-ea2a114b3037", Attempt: 1, AuthorizationID: 10, EngineID: 5, ConnectionVersion: 2, Profile: *binding}}
+	rt.ConfigureSemanticExecutions(owner)
 	infer := func(tenant uint, want error) {
 		t.Helper()
-		info, scores, err := rt.SemanticWindow(ctx, tenant, *binding, window)
+		req := owner.binding
+		req.TenantID = tenant
+		req.Profile = *binding
+		info, scores, err := rt.SemanticWindow(ctx, req, &window)
 		if !errors.Is(err, want) || want != nil && scores != nil || want == nil && (!info.Reused || len(scores) != 1 || scores[0] != 0.8) {
 			t.Fatalf("got %+v %v %v want %v", info, scores, err, want)
 		}
@@ -128,6 +139,31 @@ func TestCPUDeploymentAndBinding(t *testing.T) {
 	if runner.calls != 2 {
 		t.Fatal("forbidden request reached worker")
 	}
+	initial := owner.binding
+	for _, change := range []func(*ci.SemanticExecution){
+		func(e *ci.SemanticExecution) { e.Attempt++ },
+		func(e *ci.SemanticExecution) { e.AuthorizationID++ },
+		func(e *ci.SemanticExecution) { e.ConnectionVersion++ },
+		func(e *ci.SemanticExecution) { e.Profile.ProfileVersion++ },
+	} {
+		other := initial
+		change(&other)
+		if _, scores, err := rt.SemanticWindow(ctx, other, nil); err != ErrForbidden || scores != nil {
+			t.Fatal("accepted changed binding", err)
+		}
+	}
+	runner.afterWait = func() { owner.binding.Attempt++ }
+	infer(8, ErrForbidden)
+	if runner.calls != 2 {
+		t.Fatal("stale attempt reached CPU")
+	}
+	runner.afterWait = nil
+	owner.binding = initial
+	runner.beforeResult = func() { owner.binding = ci.SemanticExecution{} }
+	infer(8, ErrForbidden)
+	runner.beforeResult = nil
+	owner.binding = initial
+	calls := runner.calls
 	revoke := func() {
 		input.AllowedTenantIDs = nil
 		if _, err := cp.UpdateProvider(ctx, admin, p.ID, input); err != nil {
@@ -142,7 +178,7 @@ func TestCPUDeploymentAndBinding(t *testing.T) {
 	}
 	runner.afterWait = revoke
 	infer(8, ErrForbidden)
-	if runner.calls != 2 {
+	if runner.calls != calls {
 		t.Fatal("queued request used revoked model")
 	}
 	runner.afterWait = nil
@@ -169,6 +205,7 @@ func TestCPUDeploymentAndBinding(t *testing.T) {
 	if err != nil || binding.ProfileVersion != 2 || binding.DeploymentID != v2.ID {
 		t.Fatal(binding, err)
 	}
+	owner.binding.Profile = *binding
 	infer(8, nil)
 	next.Status = "disabled"
 	if _, err := cp.UpdateDeployment(ctx, admin, v2.ID, next); err != nil {

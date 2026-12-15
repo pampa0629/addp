@@ -52,6 +52,8 @@ var builtinServiceClientIDs = []string{
 }
 
 var builtinTenantRuntimeServiceClientIDs = []string{
+	"addp-ai-workflow",
+	"addp-inference",
 	"addp-system",
 	"addp-ontology",
 	"addp-agent",

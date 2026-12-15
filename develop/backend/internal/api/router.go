@@ -132,6 +132,7 @@ func SetupRouter(
 		catalogResources.GET("/catalog-resources/changes", permission(developauthorization.PermissionDevelopCatalogRead), catalogResourceHandler.ListChanges)
 		catalogResources.POST("/runtime/catalog-references/resolve", permission(developauthorization.PermissionDevelopCatalogRead), catalogResourceHandler.ResolveReferences)
 		registerFileExecutionRoutes(api, repository.NewFileExecutionRepository(db))
+		registerSemanticExecutionRoutes(api, service.NewSemanticExecutions(repository.NewExecutionRepository(db), systemClient))
 		registerProductionReceiptRoutes(api, service.NewProductionReceiptService(repository.NewFileExecutionRepository(db)))
 
 		taskProvider := api.Group("/task-provider")

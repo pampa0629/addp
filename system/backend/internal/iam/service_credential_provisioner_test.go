@@ -78,10 +78,10 @@ func TestPrometheusCredentialIsOptionalAndIndependent(t *testing.T) {
 	}
 }
 
-func TestAIWorkflowCredentialIsOptionalAndPlatformOnly(t *testing.T) {
+func TestAIWorkflowCredentialIsOptionalAndIndependent(t *testing.T) {
 	const client = "addp-ai-workflow"
-	if !slices.Contains(builtinServiceClientIDs, client) || slices.Contains(builtinTenantRuntimeServiceClientIDs, client) {
-		t.Fatal("expected a platform-only AI Workflow identity")
+	if !slices.Contains(builtinServiceClientIDs, client) || !slices.Contains(builtinTenantRuntimeServiceClientIDs, client) {
+		t.Fatal("missing AI Workflow identity")
 	}
 	secrets := map[string]string{}
 	for i, id := range builtinServiceClientIDs {

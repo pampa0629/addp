@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/addp/common/inference"
 	secretcipher "github.com/addp/common/secretcipher"
 	"github.com/addp/inference/internal/modelpackage"
 	"github.com/addp/inference/internal/models"
@@ -20,7 +21,7 @@ import (
 const (
 	AdapterLocalCPU            = "local_onnx_cpu"
 	localCPUEndpoint           = "local://cpu"
-	OperationSemanticSegment   = "semantic_segment"
+	OperationSemanticSegment   = inference.OperationSemanticSegment
 	AdapterLocalSegment        = "local_image_segmentation"
 	AdapterOpenAICompatible    = "openai_compatible"
 	AdapterDashScopeMultimodal = "dashscope_multimodal"

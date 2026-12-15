@@ -112,3 +112,37 @@ func TestModelLabelRouteEnforcesNarrowTenantPermission(t *testing.T) {
 		t.Fatalf("model label projection leaked hidden or management fields: %s", response.Body.String())
 	}
 }
+
+func TestSemanticServiceSeparation(t *testing.T) {
+	auth := authtest.NewTenantServiceAuthContextServer(t, "7", map[string]authtest.TenantServiceIdentity{
+		"Bearer workflow": {ClientID: "addp-ai-workflow", Permissions: []string{"inference.semantic_segment.execute"}},
+		"Bearer other":    {ClientID: "addp-manager", Permissions: []string{"inference.semantic_segment.execute"}},
+		"Bearer generic":  {ClientID: "addp-ai-workflow", Permissions: []string{"inference.runtime.execute"}},
+		"Bearer develop":  {ClientID: "addp-develop", Permissions: []string{"inference.semantic_profile.read"}},
+	})
+	defer auth.Close()
+	router := SetupRouter(&config.Config{SystemURL: auth.URL}, NewHandler(nil, service.NewRuntime(nil, nil)), modulelifecycle.NewStandalone("inference"))
+	for _, tc := range []struct {
+		token, path, body string
+		want              int
+	}{
+		{"workflow", "semantic/check", `{"tenant_id":"7"}`, 400},
+		{"workflow", "semantic/check", `{"tenant_id":"8"}`, 403},
+		{"workflow", "semantic/window", `{"execution":{"tenant_id":"7"},"path":"/tmp/input"}`, 400},
+		{"other", "semantic/window", "{}", 403},
+		{"generic", "semantic/window", "{}", 403},
+		{"workflow", "chat", "{}", 403},
+		{"workflow", "semantic/profiles/resolve", "{}", 403},
+		{"generic", "profiles/resolve", `{"tenant_id":7,"operation":"semantic_segment"}`, 400},
+		{"develop", "semantic/profiles/resolve", `{"tenant_id":7,"operation":"chat","modality":"image"}`, 400},
+		{"develop", "semantic/check", "{}", 403},
+	} {
+		r := httptest.NewRequest("POST", "/api/v1/inference/internal/"+tc.path, strings.NewReader(tc.body))
+		r.Header.Set("Authorization", "Bearer "+tc.token)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r)
+		if w.Code != tc.want {
+			t.Errorf("%s %s got %d want %d", tc.token, tc.path, w.Code, tc.want)
+		}
+	}
+}

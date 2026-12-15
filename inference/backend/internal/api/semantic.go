@@ -1,0 +1,113 @@
+package api
+
+import (
+	"encoding/binary"
+	"math"
+	"net/http"
+
+	commoninference "github.com/addp/common/inference"
+	"github.com/addp/inference/internal/modelpackage"
+	"github.com/gin-gonic/gin"
+)
+
+type SemanticWindowRequest struct {
+	Execution commoninference.SemanticExecution `json:"execution"`
+	Width     int                               `json:"width"`
+	Height    int                               `json:"height"`
+	RGB       []byte                            `json:"rgb" swaggertype:"string" format:"byte"`
+}
+
+type SemanticResponse struct {
+	Model  modelpackage.ModelInfo `json:"model"`
+	Scores []byte                 `json:"scores,omitempty" swaggertype:"string" format:"byte"`
+}
+
+// ResolveSemanticProfile godoc
+// @Summary 解析语义分割档案 | Resolve a semantic segmentation profile
+// @Tags Inference Runtime
+// @Accept json
+// @Produce json
+// @Param request body commoninference.ResolveProfileRequest true "请求 | Request"
+// @Success 200 {object} commoninference.ResolveProfileResponse
+// @Failure 400,403,409,503 {object} commoninference.ErrorResponse
+// @Security BearerAuth
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["inference.semantic_profile.read"]
+// @Router /internal/semantic/profiles/resolve [post]
+func (h *Handler) ResolveSemanticProfile(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4096)
+	var input commoninference.ResolveProfileRequest
+	if !bind(c, &input) {
+		return
+	}
+	enforceTenant(c, &input.TenantID)
+	if c.IsAborted() {
+		return
+	}
+	if input.Operation != commoninference.OperationSemanticSegment || input.Modality != commoninference.ModalityImage {
+		invalidRequest(c)
+		return
+	}
+	result, err := h.runtime.ResolveProfile(c.Request.Context(), input)
+	respond(c, result, err)
+}
+
+// SemanticCheck godoc
+// @Summary 核验语义分割执行与模型 | Check semantic execution and model
+// @Tags Inference Runtime
+// @Accept json
+// @Produce json
+// @Param request body commoninference.SemanticExecution true "请求 | Request"
+// @Success 200 {object} SemanticResponse
+// @Failure 400,403,409,503 {object} commoninference.ErrorResponse
+// @Security BearerAuth
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["inference.semantic_segment.execute"]
+// @Router /internal/semantic/check [post]
+func (h *Handler) SemanticCheck(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4096)
+	var input commoninference.SemanticExecution
+	if !bind(c, &input) {
+		return
+	}
+	h.runSemantic(c, input, nil)
+}
+
+// SemanticWindow godoc
+// @Summary 计算授权影像窗口 | Predict an authorized RGB window
+// @Tags Inference Runtime
+// @Accept json
+// @Produce json
+// @Param request body SemanticWindowRequest true "请求 | Request"
+// @Success 200 {object} SemanticResponse
+// @Failure 400,403,409,503 {object} commoninference.ErrorResponse
+// @Security BearerAuth
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["inference.semantic_segment.execute"]
+// @Router /internal/semantic/window [post]
+func (h *Handler) SemanticWindow(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, (4<<20)+4096)
+	var input SemanticWindowRequest
+	if !bind(c, &input) {
+		return
+	}
+	h.runSemantic(c, input.Execution, &modelpackage.Window{Width: input.Width, Height: input.Height, RGB: input.RGB})
+}
+
+func (h *Handler) runSemantic(c *gin.Context, execution commoninference.SemanticExecution, window *modelpackage.Window) {
+	c.Header("Cache-Control", "no-store")
+	enforceTenant(c, &execution.TenantID)
+	if c.IsAborted() {
+		return
+	}
+	info, scores, err := h.runtime.SemanticWindow(c.Request.Context(), execution, window)
+	if err != nil {
+		respond(c, nil, err)
+		return
+	}
+	result := SemanticResponse{Model: info, Scores: make([]byte, 4*len(scores))}
+	for i, score := range scores {
+		binary.LittleEndian.PutUint32(result.Scores[4*i:], math.Float32bits(score))
+	}
+	respond(c, result, nil)
+}

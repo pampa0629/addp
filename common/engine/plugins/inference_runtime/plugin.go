@@ -62,7 +62,11 @@ func (p *Plugin) Chat(ctx context.Context, connInfo plugin.ConnectionInfo, req c
 }
 func (p *Plugin) ResolveProfile(ctx context.Context, connInfo plugin.ConnectionInfo, req commoninference.ResolveProfileRequest) (*commoninference.ResolveProfileResponse, error) {
 	var response commoninference.ResolveProfileResponse
-	if err := post(ctx, connInfo, "/api/v1/inference/internal/profiles/resolve", req.CallerToken, req, &response); err != nil {
+	path := "/api/v1/inference/internal/profiles/resolve"
+	if req.Operation == commoninference.OperationSemanticSegment {
+		path = "/api/v1/inference/internal/semantic/profiles/resolve"
+	}
+	if err := post(ctx, connInfo, path, req.CallerToken, req, &response); err != nil {
 		return nil, err
 	}
 	return &response, nil
@@ -108,7 +112,7 @@ func post(ctx context.Context, connInfo plugin.ConnectionInfo, path, token strin
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := (&http.Client{Timeout: 2 * time.Minute}).Do(req)
+	resp, err := (&http.Client{Timeout: 2 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}).Do(req)
 	if err != nil {
 		return err
 	}

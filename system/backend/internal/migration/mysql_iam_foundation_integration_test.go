@@ -867,11 +867,11 @@ func assertCDCWorkerUpgradeFromMySQL37(t *testing.T, db *gorm.DB) {
 	})
 	t.Run("revision 43 to 44 adds only a disabled platform AI Workflow client", func(t *testing.T) {
 		for range 2 {
-			if err := MigrateMySQLIAMFoundation(db); err != nil {
+			if err := migrateSystemMySQL(db, mysqlIAMFoundationOwner, 44, "mysql_iam", installMySQLIAMCatalogThrough44); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if err := RequireMySQLIAMFoundation(db); err != nil {
+		if err := schema.RequireMySQL(db, mysqlIAMFoundationOwner, 44); err != nil {
 			t.Fatal(err)
 		}
 		var state, role, permission string
@@ -884,6 +884,26 @@ func assertCDCWorkerUpgradeFromMySQL37(t *testing.T, db *gorm.DB) {
             WHERE c.client_id='addp-ai-workflow' AND c.client_secret_hash IS NULL AND a.scope_type='platform'`).Row().Scan(&state, &role, &permission, &memberships)
 		if err != nil || state != "disabled" || role != "platform.ai_workflow_runtime" || permission != "system.runtime_registry.update" || memberships != 0 {
 			t.Fatalf("AI Workflow client=%q role=%q permission=%q memberships=%d err=%v", state, role, permission, memberships, err)
+		}
+	})
+	t.Run("revision 44 to 45 grants only scoped inference and execution reads", func(t *testing.T) {
+		for range 2 {
+			if err := MigrateMySQLIAMFoundation(db); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := RequireMySQLIAMFoundation(db); err != nil {
+			t.Fatal(err)
+		}
+		var count int
+		err := db.Raw(`SELECT COUNT(*) FROM tenant_memberships m JOIN service_principals s ON s.id=m.principal_id
+            JOIN role_assignments a ON a.tenant_id=m.tenant_id AND a.principal_id=m.principal_id AND a.status='active'
+            JOIN roles r ON r.id=a.role_id
+            WHERE m.tenant_id=? AND m.status='active' AND
+            ((s.name='addp-ai-workflow' AND r.role_key='tenant.ai_workflow_runtime') OR
+             (s.name='addp-inference' AND r.role_key='tenant.inference_runtime'))`, tenantID).Row().Scan(&count)
+		if err != nil || count != 2 {
+			t.Fatalf("semantic runtime grants=%d err=%v", count, err)
 		}
 	})
 	if got, changedAt := wmsPermission(); got != id || !changedAt.Equal(updatedAt) {
