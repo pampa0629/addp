@@ -124,6 +124,9 @@ func TestPlatformMySQLExecutionLifecycle(t *testing.T) {
 			t.Fatalf("event identity changed: %+v", event)
 		}
 	}
+	t.Run("read_consistency", func(t *testing.T) {
+		CheckExecutionReadConsistency(t, db, db)
+	})
 	now := time.Now().UTC()
 	health := runtimehealth.NewRepository(db)
 	h := runtimehealth.Heartbeat{

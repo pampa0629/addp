@@ -185,42 +185,18 @@ func (r *TaskExecutionRepository) List(ctx context.Context, filter TaskExecution
 func (r *TaskExecutionRepository) GetStatistics(ctx context.Context, filter TaskExecutionFilter) (*ExecutionStatistics, error) {
 	stats := &ExecutionStatistics{}
 
-	// 总数和状态分布
-	var statusCounts []struct {
-		Status string
-		Count  int64
-	}
-	err := r.buildFilterQuery(ctx, filter).Select("status, COUNT(*) as count").
-		Group("status").
-		Scan(&statusCounts).Error
+	// 同一次读取中状态计数与耗时必须来自同一批可见记录。
+	err := r.buildFilterQuery(ctx, filter).Select(`
+		COUNT(*) AS total,
+		COUNT(CASE WHEN status = ? THEN 1 END) AS success_count,
+		COUNT(CASE WHEN status = ? THEN 1 END) AS failed_count,
+		COUNT(CASE WHEN status = ? THEN 1 END) AS running_count,
+		COUNT(CASE WHEN status = ? THEN 1 END) AS pending_count,
+		COALESCE(AVG(execution_time_ms), 0) AS avg_execution_time_ms`,
+		ExecutionStatusSuccess, ExecutionStatusFailed, ExecutionStatusRunning, ExecutionStatusPending).
+		Scan(stats).Error
 	if err != nil {
 		return nil, err
-	}
-
-	for _, sc := range statusCounts {
-		stats.Total += sc.Count
-		switch sc.Status {
-		case ExecutionStatusSuccess:
-			stats.SuccessCount = sc.Count
-		case ExecutionStatusFailed:
-			stats.FailedCount = sc.Count
-		case ExecutionStatusRunning:
-			stats.RunningCount = sc.Count
-		case ExecutionStatusPending:
-			stats.PendingCount = sc.Count
-		}
-	}
-
-	// 平均执行时间
-	var avgTime sql.NullFloat64
-	err = r.buildFilterQuery(ctx, filter).Where("execution_time_ms IS NOT NULL").
-		Select("AVG(execution_time_ms)").
-		Scan(&avgTime).Error
-	if err != nil {
-		return nil, err
-	}
-	if avgTime.Valid {
-		stats.AvgExecutionTimeMs = avgTime.Float64
 	}
 
 	// 成功率
