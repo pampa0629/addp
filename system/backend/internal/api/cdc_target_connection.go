@@ -1,12 +1,16 @@
 package api
 
 import (
+	"context"
 	"net/http"
+	"time"
 
 	commonapi "github.com/addp/common/api"
 	commonClient "github.com/addp/common/client"
+	"github.com/addp/common/engine/plugin"
 	engineselection "github.com/addp/common/engine/selection"
 	commoni18n "github.com/addp/common/middleware/i18n"
+	"github.com/addp/system/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/gin-gonic/gin/binding"
 )
@@ -73,10 +77,34 @@ func (h *EngineHandler) ReadCDCTargetConnection(c *gin.Context) {
 		commonapi.RespondError(c, http.StatusServiceUnavailable, commoni18n.T(c, "system.cdc_target.unavailable"))
 		return
 	}
-	if engine.Version != approved.EngineVersion || descriptor.Version != engine.Version ||
+	if engine.Version != approved.EngineVersion || descriptor.Version != engine.Version || descriptor.EngineType != engine.EngineType ||
 		!engineselection.IsAvailable(descriptor.AsEngine()) {
 		commonapi.RespondError(c, http.StatusConflict, commoni18n.T(c, "system.cdc_target.engine_changed"))
 		return
+	}
+	// Automatic retries skip explicit Resume. Only System can renew the
+	// existing MySQL registration, using the approval read from Transfer.
+	if engine.EngineType == "mysql" {
+		if !approved.HasCapture || !approved.ExpiresAt.After(time.Now()) {
+			commonapi.RespondError(c, http.StatusForbidden, commoni18n.T(c, "system.cdc_target.denied"))
+			return
+		}
+		bounded, cancel := context.WithDeadline(ctx, approved.ExpiresAt)
+		err = service.RefreshMySQLCDCTarget(bounded, h.mysqlCDCRegistrarDirectory, plugin.ConnectionInfo(engine.ConnectionInfo), approved)
+		cancel()
+		if err != nil {
+			commonapi.RespondError(c, http.StatusServiceUnavailable, commoni18n.T(c, "system.cdc_target.registration_failed"))
+			return
+		}
+		descriptor, err = h.engineService.GetRuntimeDescriptor(approved.EngineID, tenant)
+		if err != nil {
+			commonapi.RespondError(c, http.StatusServiceUnavailable, commoni18n.T(c, "system.cdc_target.unavailable"))
+			return
+		}
+		if descriptor.EngineType != engine.EngineType || descriptor.Version != approved.EngineVersion || !engineselection.IsAvailable(descriptor.AsEngine()) {
+			commonapi.RespondError(c, http.StatusConflict, commoni18n.T(c, "system.cdc_target.engine_changed"))
+			return
+		}
 	}
 	// The owner uses its database clock for both expiry checks. Recheck once
 	// credentials are loaded so a changed claim or approval prevents disclosure.

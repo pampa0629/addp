@@ -1361,6 +1361,25 @@ definitions:
           $ref: '#/definitions/plugin.EngineCatalogPath'
         type: array
     type: object
+  client.ServiceMember:
+    properties:
+      display_name:
+        type: string
+      membership_id:
+        example: "0"
+        type: string
+      username:
+        type: string
+    type: object
+  client.ServiceMemberLookup:
+    properties:
+      membership_ids:
+        items:
+          type: integer
+        type: array
+      search:
+        type: string
+    type: object
   client.TransferFieldConnection:
     properties:
       connection_info:
@@ -9675,6 +9694,55 @@ paths:
       security:
       - BearerAuth: []
       summary: 核验已发布地图的来源读取权 | Check source reads for a published map
+      tags:
+      - 源数据读取检查 | Source Data Read Checks
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - system.service_map_access.execute
+  /engine-access/read-checks/service-members:
+    post:
+      consumes:
+      - application/json
+      description: 仅供 addp-service 按当前租户查询。关键词最多返回 20 人，批量解析最多 100 个成员 ID。 | Only
+        addp-service in its current tenant. Up to 20 matches or 100 membership IDs
+        per lookup.
+      parameters:
+      - description: 姓名或账号关键词，或已有授权的成员 ID | Name or username term, or existing membership
+          IDs
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/client.ServiceMemberLookup'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/client.ServiceMember'
+            type: array
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/internal_api.IAMErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 检索服务授权的有效成员或批量解析已授权成员 | Find active service recipients or resolve existing
+        grants
       tags:
       - 源数据读取检查 | Source Data Read Checks
       x-addp-auth-mode: permission

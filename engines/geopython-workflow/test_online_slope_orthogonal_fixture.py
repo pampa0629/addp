@@ -79,7 +79,7 @@ def test_slope_orthogonal_exact_failure_node_language_and_zero_private_output(ex
     assert before=={p.name:fixture.digest(p)for p in(root/'outputs').iterdir()}
 
 
-@pytest.mark.parametrize('fault',['pixel','mask','affine','unit','cache','archive','overview'])
+@pytest.mark.parametrize('fault',['pixel','ulp','mask','affine','unit','cache','archive','overview'])
 def test_slope_orthogonal_corrupt_actual_or_expected_never_passes(export,tmp_path,fault):
     from osgeo import gdal
     from workflow_engine import execute_workflow
@@ -99,6 +99,13 @@ def test_slope_orthogonal_corrupt_actual_or_expected_never_passes(export,tmp_pat
         else:
             ds=gdal.OpenEx(str(path),gdal.OF_RASTER|gdal.OF_UPDATE,open_options=['IGNORE_COG_LAYOUT_BREAK=YES'])
             if fault=='pixel':ds.GetRasterBand(1).WriteArray(__import__('numpy').array([[2]],dtype='uint8'),0,0)
+            elif fault=='ulp':
+                import numpy as np
+                band=ds.GetRasterBand(1)
+                value=band.ReadAsArray(5,5,1,1).astype(np.float32)
+                assert np.isfinite(value).all()
+                band.WriteArray(np.nextafter(value,np.float32(np.inf)),5,5)
+                band=None
             elif fault=='mask':ds.GetRasterBand(1).SetNoDataValue(1)
             elif fault=='unit':ds.GetRasterBand(1).SetUnitType('wrong')
             elif fault=='overview':ds.GetRasterBand(1).GetOverview(0).WriteArray(__import__('numpy').array([[123.]],dtype='float64'),0,0)
@@ -119,3 +126,16 @@ def test_reference_uses_no_product_or_gdal_terrain(monkeypatch):
     for name in fixture.TARGETS:
         value=fixture.reference(name)
         assert value.shape==(fixture.source_spec(fixture.CASES[name][0])['height'],fixture.source_spec(fixture.CASES[name][0])['width'])
+
+
+@pytest.mark.parametrize('exponent,expected', [(-600, 90.0), (600, 0.0)])
+def test_terrain_stability_slope_reference(monkeypatch, exponent, expected):
+    import numpy as np
+    # A single eastward rise. The step fits Float64 even when its square does not.
+    grid = (0., 2.**exponent, 0., 0., 0., -1.)
+    z = np.tile([-1., 0., 1.], (3, 1))
+    monkeypatch.setattr(fixture, 'source_spec', lambda _: dict(grid=grid, epsg=3857, unit='metre'))
+    monkeypatch.setattr(fixture, 'source_arrays', lambda _: (z, np.ones_like(z), np.ones_like(z)))
+    with np.errstate(over='raise', invalid='raise', divide='raise'):
+        actual = fixture.reference('coverage-cross-block-degree.cog.tif')
+    np.testing.assert_array_equal(actual, np.pad([[expected]], 1, constant_values=np.nan))

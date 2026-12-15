@@ -445,6 +445,24 @@ func (r *ContentIndexDeliveryRepository) ClaimMaintenance(ctx context.Context, e
 	return claimed, err
 }
 
+// RecoverWriteReceipt rechecks the deployment after the external read. Only
+// the normal worker verifies the terminal state and may reopen the outlet.
+func (r *ContentIndexDeliveryRepository) RecoverWriteReceipt(ctx context.Context, epoch string, op *models.ContentIndexDelivery, uid int64, at time.Time) error {
+	if op == nil || op.Kind != IndexDeliveryWrite || op.Status != IndexDeliveryUnknown || op.TaskCorrelation == "" || op.TaskCorrelation != op.ID {
+		return ErrContentIndexDeliveryConflict
+	}
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		state, err := r.lock(tx)
+		if err != nil {
+			return err
+		}
+		if state.Epoch != epoch || !state.Configured || !state.Isolated || state.CleanupHoldID != "" || state.EndpointID != op.EndpointID {
+			return ErrContentIndexIsolated
+		}
+		return NewContentIndexDeliveryRepository(tx, r.index).Receipt(ctx, op, uid, at)
+	})
+}
+
 func (r *ContentIndexDeliveryRepository) Receipt(ctx context.Context, op *models.ContentIndexDelivery, uid int64, enqueuedAt time.Time) error {
 	if op == nil || uid < 0 || enqueuedAt.IsZero() {
 		return ErrContentIndexDeliveryConflict

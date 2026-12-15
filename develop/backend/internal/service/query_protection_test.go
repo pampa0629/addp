@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -66,21 +67,32 @@ func TestQueryChoiceSaveRechecksEvenNameOnlyAndUsesCurrentUserCredential(t *test
 		t.Fatal(err)
 	}
 	choices := []dataprotection.FieldRoleChoice{{Target: target, ComponentKey: "phone", Selection: dataprotection.RoleOptionSelection{PolicyID: "policy", AssessmentRevision: 1, PolicyRevision: 1, OptionID: "hash"}}}
-	taskService := NewDevTaskService(repository.NewDevTaskRepository(newNotebookBindingTestDB(t)), system)
+	db := newNotebookBindingTestDB(t)
+	if err := db.AutoMigrate(&models.DevTaskRevision{}); err != nil {
+		t.Fatal(err)
+	}
+	taskService := NewDevTaskService(repository.NewDevTaskRepository(db), system)
 	taskService.SetQueryProtection(sql)
 	task, err := taskService.CreateDevTask(ctx, "addp_at_current", &models.CreateDevTaskRequest{Name: "choice-query", DevType: "query", Content: models.DevTaskContent{"query": "SELECT phone FROM public.persons", "query_type": "sql", "target_locator": "addp://engine/11/path/public/persons?type=table", "protection_choices": choices}, ExecutionConfig: models.DevTaskContent{"engine_id": 11}}, 7, 9)
 	if err != nil {
 		t.Fatal(err)
 	}
+	submitted, err := taskService.SubmitRevision(ctx, 7, task.ID, 9, models.SubmitTaskRevision{Version: task.Version, Message: "saved choices"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	gate.deny = true
-	if _, err := taskService.UpdateDevTask(ctx, "addp_at_current", task.ID, &models.UpdateDevTaskRequest{Name: "should-not-save"}, 7, 9); err == nil {
+	if _, err := taskService.UpdateDevTask(ctx, "addp_at_current", task.ID, &models.UpdateDevTaskRequest{Version: submitted.Version, Name: "should-not-save"}, 7, 9); err == nil {
 		t.Fatal("name-only save skipped current role/policy checks")
 	}
+	if _, err := taskService.RestoreRevision(ctx, "addp_at_current", 7, task.ID, 9, 1, submitted.Version); !errors.Is(err, dataprotection.ErrRoleOptionUnavailable) {
+		t.Fatalf("restore must reject a retired role option: %v", err)
+	}
 	stored, err := taskService.GetDevTask(task.ID, 7)
-	if err != nil || stored.Name != "choice-query" {
+	if err != nil || stored.Name != "choice-query" || stored.Version != submitted.Version {
 		t.Fatal("invalid choice wrote a task revision", err)
 	}
-	if roleReads != 2 || gate.validations != 2 || len(gate.roles) != 1 || gate.roles[0] != "custom.analytics" {
+	if roleReads != 3 || gate.validations != 3 || len(gate.roles) != 1 || gate.roles[0] != "custom.analytics" {
 		t.Fatal("save did not use live pure-business roles")
 	}
 }

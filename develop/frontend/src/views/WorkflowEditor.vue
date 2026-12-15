@@ -661,6 +661,7 @@
 </template>
 
 <script setup>
+import { confirmDraftReload } from '@/utils/taskDraftConflict'
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -1080,7 +1081,8 @@ async function confirmStorageEngineRebind() {
     const result = await rebindWorkflowStorageEngine(
       currentTaskId.value,
       selectedStorageBinding.value.engine_id,
-      rebindTargetEngineId.value
+      rebindTargetEngineId.value,
+      currentTask.value.version
     )
     const task = result?.task
     if (!task?.content?.workflow_definition) throw new Error(t('develop.workflow.corruptedConfig'))
@@ -1098,6 +1100,13 @@ async function confirmStorageEngineRebind() {
       count: result.replaced_locator_count
     }))
   } catch (error) {
+    if (error.response?.data?.error_code === 'resource_version_conflict') {
+      await confirmDraftReload(t, async () => {
+        await loadTask(currentTaskId.value)
+        storageBindingDialogVisible.value = false
+      })
+      return
+    }
     ElMessage.error(t('develop.workflow.storageRebindFailed') + (error.response?.data?.error || error.message))
   } finally {
     rebindingStorageEngine.value = false
@@ -1443,13 +1452,19 @@ async function saveCurrentTask() {
       description: currentTask.value?.description || ''
     })
     const savedSignature = editorStateSignature()
-    const task = await updateWorkflowTask(currentTaskId.value, taskData)
+    const task = await updateWorkflowTask(currentTaskId.value, taskData, currentTask.value.version)
     currentTask.value = task
     currentTaskName.value = task.name
     markSaved(savedSignature)
     await loadStorageEngineBindings(task.id)
     return true
   } catch (error) {
+    if (error.response?.data?.error_code === 'resource_version_conflict') {
+      await confirmDraftReload(t, async () => {
+        await loadTask(currentTaskId.value)
+      })
+      return false
+    }
     ElMessage.error(t('develop.workflow.saveFailed') + (error.response?.data?.error || error.message))
     return false
   }

@@ -170,7 +170,7 @@ import {
   Raycaster, RepeatWrapping, Scene, Sphere, SphereGeometry, SRGBColorSpace, Vector2, Vector3, WebGLRenderer
 } from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
-import { globeCoordinate, globeGradient, globePosition as position, globeSliceSelection, nearestCoordinate, profilePins, profileSlots, readSliceBatch, renderGlobeSlice } from '@/utils/netcdfGlobe'
+import { globeCoordinate, globeGradient, globePosition as position, globeSliceSelection, nearestCoordinate, profilePins, profileSlots, readGlobePoint, readSliceBatch, renderGlobeSlice } from '@/utils/netcdfGlobe'
 import { curtainWall, globeRegion, globeRegionLine, globeRegionMesh, maxRegionVertices, regionCurtain } from '@/utils/netcdfGlobeRegion'
 import coastlines from './netcdf-coastlines.json'
 import { earthRadius, pathDirections } from '@/utils/netcdfGlobePath'
@@ -414,11 +414,12 @@ async function readPoint() {
   error.value = ''
   reading.value = true
   try {
-    const { strides, ...plane } = selection
-    const cell = await props.loadSlice({ ...plane, x, y, width: 1, height: 1 }, request.signal)
+    const target = { globe, x, y, variable: props.variable, version: overview.value.source_version }
+    const { value, samples } = await readGlobePoint(target, selection, props.loadSlice, request.signal,
+      !profile.value && !pins.value.length && normal.value)
     if (!request.signal.aborted) {
-      point.value = { latitude: globe.latitude[y], longitude: globe.longitude[x], depth, value: cell.valid[0][0] ? cell.values[0][0] : null }
-      if (!profile.value) profile.value = { globe, x, y, variable: props.variable, version: overview.value.source_version }
+      point.value = { latitude: globe.latitude[y], longitude: globe.longitude[x], depth, value }
+      if (!profile.value) profile.value = { ...target, samples }
       updatePresentation()
     }
   } catch (failure) {

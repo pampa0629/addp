@@ -165,7 +165,7 @@ func TestExportOnlySavedChoiceRecheckedOnNameOnlyUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 	denied = true
-	if _, err := svc.UpdateDevTask(ctx, "addp_at_current", task.ID, &models.UpdateDevTaskRequest{Name: "must not save"}, 7, 9); !errors.Is(err, dataprotection.ErrRoleOptionUnavailable) {
+	if _, err := svc.UpdateDevTask(ctx, "addp_at_current", task.ID, &models.UpdateDevTaskRequest{Version: task.Version, Name: "must not save"}, 7, 9); !errors.Is(err, dataprotection.ErrRoleOptionUnavailable) {
 		t.Fatal("name-only update ignored export choice", err)
 	}
 	stored, err := svc.GetDevTask(task.ID, 7)

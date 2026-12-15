@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest'
 import { effectScope, nextTick, shallowReactive } from 'vue'
 import { useNetCDFDepthColumns } from '../../src/components/explorer/useNetCDFDepthColumns.js'
-import { profileDifference, profilePins, readDepthProfile, readSliceBatch, renderGlobeSlice } from '../../src/utils/netcdfGlobe.js'
+import { profileDifference, profilePins, readDepthProfile, readGlobePoint, readSliceBatch, renderGlobeSlice } from '../../src/utils/netcdfGlobe.js'
 
 const target = {
   variable: {
@@ -38,6 +38,56 @@ it('splits on cell, window and UTF-8 limits, rejects truncated batches with inva
     expect(calls).toEqual(lengths)
     expect(slices.map(slice => slice.values[0][0])).toEqual(['0', '1', '2', '3', '4'])
     await expect(readSliceBatch(windows, () => respond({ batch: [] }), signal, target)).rejects.toThrow()
+  }
+})
+
+const plane = { variable: '/vs', axes: ['/lat', '/lon'], indices: [44], strides: [3, 6] }
+
+function exactColumn(selection) {
+  if (selection.axes[0] === '/z') return column(selection)
+  return { ...column(selection), values: [[String(selection.indices[0])]], valid: [[selection.indices[0] !== 128]] }
+}
+
+it('combines an exact cell and a complete raw column, preserving missing values by layer index', async () => {
+  for (const index of [44, 128, 302]) {
+    const load = vi.fn(request => respond(request, exactColumn))
+    const { value, samples } = await readGlobePoint(target, { ...plane, indices: [index] }, load, new AbortController().signal, true)
+    expect(load).toHaveBeenCalledTimes(1)
+    const { batch } = load.mock.calls[0][0]
+    expect(batch[0]).toEqual({ variable: '/vs', axes: plane.axes, indices: [index], x: 225, y: 120, width: 1, height: 1 })
+    expect(batch.slice(1).map(w => [w.y, w.height])).toEqual([[0, 128], [128, 128], [256, 47]])
+    expect(samples).toHaveLength(303)
+    expect(value).toBe(index === 128 ? null : String(index))
+    expect(samples[index].value).toBe(value)
+  }
+})
+
+it('keeps a single cell for cached or pinned profiles, legacy servers and columns over budget', async () => {
+  for (const [globe, include, name] of [[target.globe, false, '/vs'], [{ depth: [400] }, true, '/vs'],
+    [{ ...target.globe, depth: Array(385) }, true, '/vs'], [target.globe, true, '深'.repeat(330)]]) {
+    const load = vi.fn(selection => ({ selection, ...exactColumn(selection) }))
+    const input = { ...target, globe, variable: { ...target.variable, name } }
+    const result = await readGlobePoint(input, { ...plane, variable: name, indices: [0] }, load, new AbortController().signal, include)
+    expect(result).toEqual({ value: '0' })
+    expect(load).toHaveBeenCalledTimes(1)
+    expect(load.mock.calls[0][0]).toMatchObject({ width: 1, height: 1 })
+  }
+})
+
+it('rejects reordered, mismatched, stale or aborted point batches without publishing a partial column', async () => {
+  for (const change of [
+    slices => slices.reverse(),
+    slices => { slices[0].values[0][0] = '45' },
+    slices => { slices[1].values[0].push('0') },
+    slices => { slices[2].source_version = 'other' },
+    (_, controller) => controller.abort()
+  ]) {
+    const controller = new AbortController()
+    await expect(readGlobePoint(target, plane, request => {
+      const result = respond(request, exactColumn)
+      change(result.slices, controller)
+      return result
+    }, controller.signal, true)).rejects.toThrow()
   }
 })
 

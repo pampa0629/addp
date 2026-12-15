@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/addp/common/dataprotection/projectionstore"
 	"github.com/addp/manager/internal/models"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -18,15 +19,21 @@ type ProjectionFreshener interface {
 }
 
 type ReadBoundary struct {
-	store    ProjectionFreshener
-	db       *gorm.DB
-	instance string
+	store         ProjectionFreshener
+	db            *gorm.DB
+	instance      string
+	observeTenant func(int64)
 	// Only entries whose local output is finished are eligible for retry.
 	finished sync.Map
 }
 
 func NewReadBoundary(store ProjectionFreshener, db *gorm.DB, instance string) *ReadBoundary {
 	return &ReadBoundary{store: store, db: db, instance: instance}
+}
+
+// SetTenantObserver connects the background projection runner before serving reads.
+func (b *ReadBoundary) SetTenantObserver(observe func(int64)) {
+	b.observeTenant = observe
 }
 
 func (b *ReadBoundary) BeginRead(ctx context.Context, tenantID int64) (func(), error) {
@@ -59,6 +66,9 @@ func (b *ReadBoundary) BeginRead(ctx context.Context, tenantID int64) (func(), e
 	})
 	if err := b.store.EnsureCurrent(ctx, tenantID); err != nil {
 		end()
+		if errors.Is(err, projectionstore.ErrNotInitialized) && b.observeTenant != nil {
+			b.observeTenant(tenantID)
+		}
 		return nil, fmt.Errorf("%w: %w", ErrRequired, err)
 	}
 	return end, nil

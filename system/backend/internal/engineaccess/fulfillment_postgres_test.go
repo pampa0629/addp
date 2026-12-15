@@ -11,6 +11,7 @@ import (
 
 	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/authorization"
+	"github.com/addp/common/client"
 	engineplugin "github.com/addp/common/engine/plugin"
 	"github.com/addp/common/schema"
 	"github.com/addp/system/internal/iam"
@@ -92,6 +93,46 @@ func TestFulfillmentArbitrationAgainstPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Run("service recipient search", func(t *testing.T) {
+		tx := db.Begin()
+		if tx.Error != nil {
+			t.Fatal(tx.Error)
+		}
+		defer tx.Rollback()
+		svc := NewService(NewRepository(tx), nil)
+		id := uint(member.ID)
+		if err := iam.NewRepository(tx).CreateLocalAccount(ctx, &iam.LocalAccount{UserID: user.ID, Username: "fixture_map", PasswordHash: "not-a-login", PasswordChangedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		for _, req := range []client.ServiceMemberLookup{{Search: "FULFILLMENT"}, {Search: "fixture_MAP"}, {MembershipIDs: []uint{id}}} {
+			rows, err := svc.ServiceMembers(ctx, tenant.ID, req)
+			if err != nil || len(rows) != 1 || rows[0].MembershipID != id || rows[0].DisplayName != "Fulfillment fixture" || rows[0].Username != "fixture_map" {
+				t.Fatalf("recipient lookup: %+v %v", rows, err)
+			}
+			rows, err = svc.ServiceMembers(ctx, tenant.ID+1, req)
+			if err != nil || len(rows) != 0 {
+				t.Fatalf("foreign tenant: %+v %v", rows, err)
+			}
+		}
+		for _, term := range []string{"%", "fixture%map", "fixture_map_"} {
+			if rows, err := svc.ServiceMembers(ctx, tenant.ID, client.ServiceMemberLookup{Search: term}); err != nil || len(rows) != 0 {
+				t.Fatalf("wildcard %q: %+v %v", term, rows, err)
+			}
+		}
+		for _, req := range []client.ServiceMemberLookup{{Search: " "}, {Search: "name", MembershipIDs: []uint{id}}, {MembershipIDs: make([]uint, 101)}} {
+			if _, err := svc.ServiceMembers(ctx, tenant.ID, req); !errors.Is(err, commonapi.ErrBadRequest) {
+				t.Fatalf("invalid lookup: %v", err)
+			}
+		}
+		if err := tx.Exec("UPDATE system.tenant_memberships SET expires_at = joined_at + interval '1 microsecond' WHERE id = ?", id).Error; err != nil {
+			t.Fatal(err)
+		}
+		for _, req := range []client.ServiceMemberLookup{{Search: "fixture_map"}, {MembershipIDs: []uint{id}}} {
+			if rows, err := svc.ServiceMembers(ctx, tenant.ID, req); err != nil || len(rows) != 0 {
+				t.Fatalf("expired membership: %+v %v", rows, err)
+			}
+		}
+	})
 	currentUser, err := identity.GetPrincipal(ctx, user.ID)
 	if err != nil {
 		t.Fatal(err)

@@ -297,6 +297,12 @@
             "cdc_source_recovery_lost": {
               "title": "CDC source recovery is lost"
             },
+            "cdc_target_write_blocked": {
+              "title": "CDC target writes blocked, backlog may grow"
+            },
+            "cdc_target_write_unverified": {
+              "title": "CDC target write status remains unverified"
+            },
             "cdc_capture_failed": {
               "title": "CDC capture has persistently failed"
             },
@@ -501,7 +507,14 @@
       "view_cdc_task": "View CDC task",
       "cdc_generation": "Capture generation {generation}",
       "capture_failure_duration": "Failed continuously for at least {seconds} seconds",
+      "write_duration": "For at least {seconds} seconds",
       "cdc_reasons": {
+        "approval_revoked": "Target table write approval was revoked",
+        "approval_expired": "Target table write approval expired",
+        "approval_missing": "Target table write approval is missing",
+        "target_changed": "The target no longer matches the approved binding",
+        "connection_unavailable": "The worker cannot obtain a target connection",
+        "unverified": "Target writes cannot be verified. Approval may still be valid.",
         "connector_not_running": "Capture Connector is not running",
         "task_not_running": "Capture Task is not running",
         "source_disconnected": "Capture is disconnected from the source",

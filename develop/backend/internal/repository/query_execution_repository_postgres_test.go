@@ -49,6 +49,35 @@ func TestQueryExecutionEventsAgainstPostgres(t *testing.T) {
 		}
 		return tx
 	}
+	t.Run("upgrade preserves saved definitions without inventing revisions", func(t *testing.T) {
+		db := database(t)
+		original := createQueryExecutionTestTask(t, db)
+		if err := db.Exec("ALTER TABLE develop.dev_tasks DROP COLUMN version").Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.AutoMigrate(&models.DevTask{}, &models.DevTaskRevision{}); err != nil {
+			t.Fatal(err)
+		}
+		repo := NewDevTaskRepository(db)
+		// The upgraded column is appended, while fresh installations use model order.
+		// Keep this projection independent of the connection's cached SELECT * plan.
+		var stored models.DevTask
+		err := db.Select("version", "content").Where("tenant_id = ?", original.TenantID).First(&stored, original.ID).Error
+		if err != nil || stored.Version != 1 || stored.Content["query"] != "SELECT 1" {
+			t.Fatalf("existing draft: %v %v", stored, err)
+		}
+		list, err := repo.ListRevisions(t.Context(), original.TenantID, original.ID, 1, 10)
+		if err != nil || list.Total != 0 {
+			t.Fatalf("unexpected revisions: %v %v", list, err)
+		}
+	})
+	t.Run("immutable task revisions", func(t *testing.T) {
+		db := database(t)
+		if err := db.AutoMigrate(&models.DevTaskRevision{}); err != nil {
+			t.Fatal(err)
+		}
+		checkRevisionStorage(t, db)
+	})
 	t.Run("latest task includes pending and running", func(t *testing.T) { runLatestTaskExecutionCases(t, database(t)) })
 	runExecutionEventCases(t, database)
 	runQueryTraceCases(t, database)

@@ -830,7 +830,7 @@ func (h *EngineHandler) TestConnection(c *gin.Context) {
 	}
 
 	if override == nil {
-		h.engineService.RecordConnectionStatusForAddress(id, engine.IdentityKey, "online", "连接正常", probe.ServerVersion)
+		h.engineService.RecordSuccessfulConnectionTest(engine, probe.ServerVersion)
 	}
 
 	commonapi.RespondSuccess(c, gin.H{

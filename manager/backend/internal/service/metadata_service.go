@@ -214,6 +214,7 @@ func convertResource(src *commonModels.Engine) *models.Engine {
 		LifecycleState:   src.LifecycleState,
 		ConnectionStatus: src.ConnectionStatus,
 		Version:          src.Version,
+		IsBuiltin:        src.IsBuiltin,
 	}
 }
 
@@ -456,7 +457,11 @@ func (s *MetadataService) resolveStorageDataItem(ctx context.Context, locatorURI
 	if err != nil {
 		return nil, nil, fmt.Errorf("resolve storage DataItem from Meta: %w", err)
 	}
-	if item == nil || item.ID != *loc.ItemID || item.TenantID != *tenantID || item.EngineID != loc.EngineID ||
+	return storageDataItemFromMeta(loc, resource, item, *tenantID)
+}
+
+func storageDataItemFromMeta(loc *resourcetree.ResourceLocator, resource *models.Engine, item *commonModels.MetaItem, tenantID uint) (*StorageDataItem, *commonModels.MetaItem, error) {
+	if item == nil || item.ID != *loc.ItemID || item.TenantID != tenantID || item.EngineID != loc.EngineID ||
 		!strings.EqualFold(strings.TrimSpace(item.ItemType), strings.TrimSpace(string(loc.Type))) ||
 		!equalLocatorPath(loc.Path, resourcetree.ParseFullNamePath(resource.EngineType, item.ItemType, item.FullName)) {
 		return nil, nil, fmt.Errorf("%w: locator does not match the current Meta DataItem", ErrDownloadNotSupported)

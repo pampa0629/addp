@@ -59,10 +59,18 @@ func TestDevelopCleanupPhysicalDeletesTenantOwnedTasks(t *testing.T) {
 	t.Parallel()
 
 	db := newDevelopCleanupTestDB(t)
+	if err := db.AutoMigrate(&models.DevTaskRevision{}); err != nil {
+		t.Fatal(err)
+	}
 	svc := NewCleanupService(db, nil)
 	task := createDevelopCleanupTask(t, db, 7, "tenant-query", "query", map[string]interface{}{"engine_id": float64(12)})
 	otherTenantTask := createDevelopCleanupTask(t, db, 8, "other-query", "query", map[string]interface{}{"engine_id": float64(12)})
 
+	for _, item := range []models.DevTask{task, otherTenantTask} {
+		if err := db.Create(&models.DevTaskRevision{TenantID: item.TenantID, TaskID: item.ID, TaskRevisionInfo: models.TaskRevisionInfo{RevisionNumber: 1}, Snapshot: "{}"}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
 	stats, err := svc.ExecuteCleanup(context.Background(), 7, events.CleanupModePhysical, map[string]interface{}{"tenant_id": uint(7)})
 	if err != nil {
 		t.Fatalf("ExecuteCleanup() error = %v", err)
@@ -76,6 +84,10 @@ func TestDevelopCleanupPhysicalDeletesTenantOwnedTasks(t *testing.T) {
 	}
 	if count != 0 {
 		t.Fatal("tenant dev task should be physically deleted")
+	}
+	var retained []models.DevTaskRevision
+	if err := db.Find(&retained).Error; err != nil || len(retained) != 1 || retained[0].TenantID != 8 || retained[0].TaskID != otherTenantTask.ID {
+		t.Fatalf("retained revisions: %v %v", retained, err)
 	}
 	if err := db.First(&models.DevTask{}, otherTenantTask.ID).Error; err != nil {
 		t.Fatalf("other tenant task should remain: %v", err)
@@ -93,6 +105,7 @@ func newDevelopCleanupTestDB(t *testing.T) *gorm.DB {
 	}
 	statements := []string{
 		`CREATE TABLE develop.dev_tasks (
+            version INTEGER NOT NULL DEFAULT 1,
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			tenant_id INTEGER NOT NULL,
 			name TEXT NOT NULL,

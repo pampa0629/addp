@@ -11,6 +11,10 @@ var localeFS embed.FS
 
 // Develop 模块消息 key 常量
 const (
+	MsgRevisionInvalid                 = "develop.revision.invalid"
+	MsgRevisionUnchanged               = "develop.revision.unchanged"
+	MsgRevisionFailed                  = "develop.revision.failed"
+	MsgDraftConflict                   = "develop.revision.conflict"
 	MsgNotebookFileIdentityInvalid     = "develop.notebook.file_identity_invalid"
 	MsgFederatedBindingInvalid         = "develop.query.federated_binding_invalid"
 	MsgQueryExportChoiceInvalid        = "develop.query.export_choice_invalid"
@@ -82,7 +86,6 @@ const (
 	MsgInvalidStorageBinding                  = "develop.workflow.invalid_storage_binding"
 	MsgStorageBindingListFailed               = "develop.workflow.storage_binding_list_failed"
 	MsgStorageBindingNotFound                 = "develop.workflow.storage_binding_not_found"
-	MsgStorageBindingConflict                 = "develop.workflow.storage_binding_conflict"
 	MsgStorageEngineUnavailable               = "develop.workflow.storage_engine_unavailable"
 	MsgStorageEngineIncompatible              = "develop.workflow.storage_engine_incompatible"
 	MsgStorageEngineDiscoveryFailed           = "develop.workflow.storage_engine_discovery_failed"

@@ -1,4 +1,4 @@
-package service
+package segmentation
 
 import (
 	"bytes"
@@ -204,12 +204,13 @@ func segmentMaskRings(mask image.Image) []segmentPixelRing {
 		if !edges[start] {
 			continue
 		}
-		ring := segmentPixelRing{points: []image.Point{start.at}}
+		points := []image.Point{start.at}
+		indices := map[image.Point]int{start.at: 0}
 		current := start
 		for {
 			delete(edges, current)
 			next := current.at.Add(segmentPixelDirections[current.dir])
-			ring.area2 += current.at.X*next.Y - next.X*current.at.Y
+
 			closed := false
 			for _, turn := range [...]int{1, 0, 3} {
 				candidate := segmentPixelEdge{next, (current.dir + turn) % 4}
@@ -219,7 +220,18 @@ func segmentMaskRings(mask image.Image) []segmentPixelRing {
 				}
 				if edges[candidate] {
 					if turn != 0 {
-						ring.points = append(ring.points, next)
+						// A diagonal contact can also join a hole to its own shell.
+						// Cut out the closed subpath before continuing from the contact.
+						if i, seen := indices[next]; seen {
+							rings = append(rings, closeSegmentRing(append([]image.Point(nil), points[i:]...)))
+							for _, p := range points[i+1:] {
+								delete(indices, p)
+							}
+							points = points[:i+1]
+						} else {
+							indices[next] = len(points)
+							points = append(points, next)
+						}
 					}
 					current = candidate
 					break
@@ -229,10 +241,18 @@ func segmentMaskRings(mask image.Image) []segmentPixelRing {
 				break
 			}
 		}
-		ring.points = append(ring.points, start.at)
-		rings = append(rings, ring)
+		rings = append(rings, closeSegmentRing(points))
 	}
 	return rings
+}
+
+func closeSegmentRing(points []image.Point) segmentPixelRing {
+	ring := segmentPixelRing{points: append(points, points[0])}
+	for i, p := range points {
+		q := ring.points[i+1]
+		ring.area2 += p.X*q.Y - q.X*p.Y
+	}
+	return ring
 }
 
 func segmentRingContains(ring segmentPixelRing, x, y float64) bool {

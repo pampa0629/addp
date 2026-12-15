@@ -232,9 +232,6 @@ other = "Failed to list workflow storage engine bindings"
 [develop.workflow.storage_binding_not_found]
 other = "The source storage engine binding does not exist or has changed"
 
-[develop.workflow.storage_binding_conflict]
-other = "The task was changed by another operation. Refresh and try again"
-
 [develop.workflow.storage_engine_unavailable]
 other = "The target storage engine is unavailable"
 
@@ -756,3 +753,15 @@ other = "Trino could not verify a supported base table. Check visibility and use
 
 [develop.query.type_mismatch]
 other = "Trino query type mismatch. Check the types of columns and expressions."
+
+[develop.revision.invalid]
+other = "Provide the current task version and valid revision details."
+
+[develop.revision.unchanged]
+other = "The draft matches the latest revision."
+
+[develop.revision.failed]
+other = "Revision operation failed. Check the definition and current resource settings."
+
+[develop.revision.conflict]
+other = "The task has changed. Keep your local edits and reload."

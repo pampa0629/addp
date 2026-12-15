@@ -169,6 +169,9 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 	if duplicate := call("POST", "/api/v1/service/maps", publisherToken, draft, 409); !strings.Contains(duplicate.Body.String(), "服务名称已被使用") {
 		t.Fatalf("duplicate service name response: %s", duplicate.Body.String())
 	}
+	const search = `{"search":"Map"}`
+	const memberSearchPath = "/api/v1/service/maps/1/access-grants/member-search"
+	call("POST", memberSearchPath, publisherToken, search, 404)
 	call("POST", offlineEndpoint, publisherToken, "", 409)
 	call("POST", "/api/v1/service/maps/1/publish", "addp_at_viewer", "", 403)
 	query := "?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetMap&LAYERS=map&STYLES=&SRS=" + srs + "&BBOX=" + bbox + "&WIDTH=2&HEIGHT=3&FORMAT=image/png"
@@ -242,7 +245,25 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 	const accessRule = "/api/v1/service/maps/1/access-grants/4"
 	call("PUT", accessRule, "addp_at_viewer", "", 403)
 	call("PUT", accessRule, "addp_at_other_publisher", "", 403)
+	for _, token := range []string{"addp_at_viewer", "addp_at_other_publisher"} {
+		call("POST", memberSearchPath, token, search, 403)
+	}
+	for _, invalid := range []string{`{}`, `{"search":" "}`, `{"membership_ids":[4]}`, `{"search":"Map","tenant_id":8}`} {
+		call("POST", memberSearchPath, publisherToken, invalid, 400)
+	}
+	if result := call("POST", memberSearchPath, "addp_at_publisher_no_execute", search, 200); result.Header().Get("Cache-Control") != "no-store" || !strings.Contains(result.Body.String(), `"username":"map_user"`) {
+		t.Fatal("missing member search result or cache guard")
+	}
+	// A missing directory entry must not hide an existing grant or prevent revocation.
+	call("PUT", "/api/v1/service/maps/1/access-grants/6", publisherToken, "", 204)
+	if result := call("GET", "/api/v1/service/maps/1/access-grants", publisherToken, "", 200); !strings.Contains(result.Body.String(), `"membership_id":"6"`) || strings.Contains(result.Body.String(), `"username"`) {
+		t.Fatal("unresolved member grant lost its identity")
+	}
+	call("DELETE", "/api/v1/service/maps/1/access-grants/6", publisherToken, "", 204)
 	call("PUT", accessRule, publisherToken, "", 204)
+	if result := call("GET", "/api/v1/service/maps/1/access-grants", publisherToken, "", 200); !strings.Contains(result.Body.String(), `"display_name":"Map User"`) {
+		t.Fatal("missing granted member identity")
+	}
 	var anotherMap models.MapService
 	if err := db.Take(&anotherMap, 1).Error; err != nil {
 		t.Fatal(err)
@@ -273,7 +294,17 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 	const queryApp = "/api/v1/service/application-access/query/1/consumers/4"
 	call("PUT", queryApp, "addp_at_other_publisher", "", 403)
 	call("PUT", "/api/v1/service/application-access/query/2/consumers/4", publisherToken, "", 404)
+	call("POST", "/api/v1/service/application-access/query/2/member-search", publisherToken, search, 404)
 	call("PUT", queryManager, publisherToken, "", 204)
+	for _, kind := range []string{"map", "query"} {
+		path := "/api/v1/service/application-access/" + kind + "/1/member-search"
+		call("POST", path, "addp_at_viewer", search, 403)
+		call("POST", path, "addp_at_other_publisher", search, 403)
+		call("POST", path, publisherToken, search, 200)
+	}
+	if result := call("GET", "/api/v1/service/application-access/map/1", publisherToken, "", 200); !strings.Contains(result.Body.String(), `"username":"map_user"`) {
+		t.Fatal("missing manager identity")
+	}
 	call("PUT", queryApp, "addp_at_other_publisher", "", 204)
 	call("DELETE", queryManager, publisherToken, "", 204)
 	call("DELETE", queryApp, "addp_at_other_publisher", "", 403)
@@ -282,7 +313,9 @@ func testMapPublicationAndCurrentAuthorization(t *testing.T, srs, bbox, bounds, 
 	call("PUT", "/api/v1/service/application-access/map/2/consumers/4", "addp_at_other_publisher", "", 403)
 	call("PUT", "/api/v1/service/application-access/map/1/managers/5", "addp_at_other_publisher", "", 403)
 	call("PUT", consumerRule, "addp_at_other_publisher", "", 204)
-	call("GET", "/api/v1/service/application-access/map/1", "addp_at_other_publisher", "", 200)
+	if result := call("GET", "/api/v1/service/application-access/map/1", "addp_at_other_publisher", "", 200); strings.Contains(result.Body.String(), `"managers"`) {
+		t.Fatal("delegated manager received member details")
+	}
 	call("DELETE", manager, publisherToken, "", 204)
 	call("GET", endpoint+caps, key, "", 200)
 	call("GET", "/wms/separate-map"+query, key, "", 403)
@@ -431,7 +464,24 @@ func mapAuthorityFixture(t *testing.T, engineType string, connection plugin.Conn
 			w.WriteHeader(204)
 		case "/api/v1/system/service-applications/map/1":
 			write([]client.ApplicationOption{{ID: 4, Name: "test", Active: true, Granted: applicationGranted.Load()}})
-		case "/api/v1/system/engine-access/read-checks/service-map-recipient/4":
+		case "/api/v1/system/engine-access/read-checks/service-members":
+			var input client.ServiceMemberLookup
+			if r.Method != "POST" || r.Header.Get("Authorization") != "Bearer addp_at_owner" || json.NewDecoder(r.Body).Decode(&input) != nil {
+				t.Error("invalid member lookup request")
+				w.WriteHeader(403)
+				return
+			}
+			if input.Search == "" && slices.Equal(input.MembershipIDs, []uint{6}) {
+				write([]client.ServiceMember{})
+				return
+			}
+			if !(input.Search == "Map" && len(input.MembershipIDs) == 0 || input.Search == "" && slices.Equal(input.MembershipIDs, []uint{4})) {
+				t.Error("invalid member lookup")
+				w.WriteHeader(403)
+				return
+			}
+			write([]client.ServiceMember{{MembershipID: 4, DisplayName: "Map User", Username: "map_user"}})
+		case "/api/v1/system/engine-access/read-checks/service-map-recipient/4", "/api/v1/system/engine-access/read-checks/service-map-recipient/6":
 			if r.Header.Get("Authorization") != "Bearer addp_at_owner" {
 				t.Error("grant recipient verification used a user credential")
 				w.WriteHeader(403)

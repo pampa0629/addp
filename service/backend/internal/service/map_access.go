@@ -27,14 +27,31 @@ func (s *MapService) mapOwnedBy(ctx context.Context, tenant, actor, id uint) err
 	return nil
 }
 
-func (s *MapService) ListAccessRules(ctx context.Context, tenant, actor, id uint) ([]models.MapAccessRule, error) {
+type MapAccessGrant struct {
+	client.ServiceMember
+	GrantedAt time.Time `json:"granted_at"`
+}
+
+func (s *MapService) ListAccessRules(ctx context.Context, tenant, actor, id uint) ([]MapAccessGrant, error) {
 	if err := s.mapOwnedBy(ctx, tenant, actor, id); err != nil {
 		return nil, err
 	}
 	rows := make([]models.MapAccessRule, 0)
 	err := s.db.WithContext(ctx).Where("tenant_id = ? AND map_service_id = ? AND revoked_at IS NULL", tenant, id).
 		Order("membership_id").Find(&rows).Error
-	return rows, err
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]uint, len(rows))
+	for i, row := range rows {
+		ids[i] = row.MembershipID
+	}
+	members := resolveMembers(ctx, s.system.WithTenantID(tenant), ids)
+	grants := make([]MapAccessGrant, len(rows))
+	for i, row := range rows {
+		grants[i] = MapAccessGrant{ServiceMember: members[i], GrantedAt: row.GrantedAt}
+	}
+	return grants, nil
 }
 
 func (s *MapService) GrantAccess(ctx context.Context, tenant, actor, id, recipient uint) error {

@@ -24,7 +24,11 @@ test.beforeEach(async ({ page }) => {
     const request = route.request()
     const path = new URL(request.url()).pathname
     if (path === '/api/v1/service/application-access/map/1') {
-      return route.fulfill({ json: { owner: true, can_manage: true, applications: [{ id: '2', name: '山行', active: true, granted: appGranted }] } })
+      return route.fulfill({ json: { owner: true, can_manage: true, applications: [
+        { id: '2', name: '山行', active: true, granted: appGranted },
+        { id: '3', name: '山行停用版', active: false, granted: false },
+        { id: '4', name: '地理助手', active: true, granted: false }
+      ] } })
     }
     if (path === '/api/v1/service/application-access/map/1/consumers/2') {
       expect(['PUT', 'DELETE']).toContain(request.method())
@@ -568,7 +572,9 @@ for (const [name, type] of [['GeoServer', 'geoserver'], ['MapServer', 'mapserver
     if (type === 'mapserver') {
       await detail.getByRole('tab', { name: '应用调用权' }).click()
       await expect(detail.getByText('暂无已授权应用')).toBeVisible()
-      await detail.getByText('选择 API 消费方', { exact: true }).click()
+      const consumer = detail.getByRole('combobox', { name: '按应用名称搜索 API 消费方' })
+      await consumer.fill('山行')
+      await expect(page.getByRole('option')).toHaveCount(1)
       await page.getByRole('option', { name: '山行 · 2' }).click()
       await detail.getByRole('button', { name: '授予调用权' }).click()
       await expect(detail.getByText('山行 · 2', { exact: true })).toBeVisible()
@@ -878,10 +884,17 @@ async function openMapAccess(page, access, overrides = {}) {
 test('WMS member grants are lazy and independent of application grants for the same ID', async ({ page }) => {
   const calls = []
   let granted = false
+  const user = { membership_id: '2', display_name: '户外开发者', username: 'outdoor' }
+  await page.route('**/api/v1/service/maps/1/access-grants/member-search', route => {
+    expect(route.request().method()).toBe('POST')
+    const { search } = route.request().postDataJSON()
+    expect(['户外', 'outdoor']).toContain(search)
+    return route.fulfill({ json: [user, ...['0', '02', '2/3', '4294967296'].map(membership_id => ({ ...user, membership_id }))] })
+  })
   await page.route('**/api/v1/service/maps/1/access-grants', route => {
     expect(route.request().method()).toBe('GET')
     calls.push('GET')
-    return route.fulfill({ json: { data: granted ? [{ membership_id: '2', granted_at: '2026-10-20T12:30:00Z' }] : [] } })
+    return route.fulfill({ json: { data: granted ? [{ ...user, granted_at: '2026-10-20T12:30:00Z' }] : [] } })
   })
   await page.route('**/api/v1/service/maps/1/access-grants/2', route => {
     const method = route.request().method()
@@ -899,20 +912,25 @@ test('WMS member grants are lazy and independent of application grants for the s
   await members.click()
   const empty = page.getByText('暂无已授权成员')
   await expect(empty).toBeVisible()
-  const field = page.getByRole('textbox', { name: '租户成员 ID' })
+  const field = page.getByRole('combobox', { name: '按姓名或账号搜索成员' })
   const grant = page.getByRole('button', { name: '授予调用权' })
-  for (const invalid of ['0', '02', '2/3', '4294967296']) {
-    await field.fill(invalid)
-    await expect(grant).toBeDisabled()
-    await expect(page.getByText('请输入有效的租户成员 ID。')).toBeVisible()
-  }
-  await field.fill('2')
+  await field.fill('户外')
+  await expect(grant).toBeDisabled()
+  await expect(page.getByRole('option')).toHaveText(['户外开发者 · outdoor · 2'])
+  const option = page.getByRole('option', { name: '户外开发者 · outdoor · 2' })
+  await option.click()
+  await expect(page.getByRole('tabpanel', { name: '成员调用权' }).locator('.member-picker')).toContainText('户外开发者 · outdoor · 2')
+  await expect(grant).toBeEnabled()
+  await field.fill('outdoor')
+  await expect(grant).toBeDisabled()
+  await option.click()
   await grant.click()
   const row = page.getByRole('row').filter({ hasText: '2026' })
-  await expect(row.getByText('2', { exact: true })).toBeVisible()
-  await field.fill('2')
+  for (const text of ['户外开发者', 'outdoor', '2']) await expect(row.getByText(text, { exact: true })).toBeVisible()
+  await field.fill('outdoor')
+  await expect(option).toHaveClass(/is-disabled/)
   await expect(grant).toBeDisabled()
-  await expect(page.getByText('该成员已获得调用权。')).toBeVisible()
+  await field.press('Escape')
   await apps.click()
   await expect(page.getByText('暂无已授权应用')).toBeVisible()
   await members.click()
@@ -923,6 +941,37 @@ test('WMS member grants are lazy and independent of application grants for the s
   await page.getByRole('button', { name: '确定', exact: true }).click()
   await expect(empty).toBeVisible()
   expect(calls).toEqual(['GET', 'PUT', 'GET', 'DELETE', 'GET'])
+})
+
+test('WMS member lookup ignores late matches and keeps unresolved grants revocable', async ({ page }) => {
+  const path = '**/api/v1/service/maps/1/access-grants'
+  const grant = { membership_id: '12', granted_at: '2026-10-20T12:30:00Z' }
+  await page.route(path, route => route.fulfill({ json: { data: [grant] } }))
+  let release
+  const pending = new Promise(resolve => { release = resolve })
+  const search = path + '/member-search'
+  await page.route(search, async route => {
+    const { search: term } = route.request().postDataJSON()
+    if (term === 'old') await pending
+    return route.fulfill({ json: [{ membership_id: term === 'old' ? '8' : '9', username: term }] })
+  })
+  await openMapAccess(page, 'members')
+  await page.getByRole('tab', { name: '成员调用权' }).click()
+  const row = page.getByRole('row').filter({ hasText: '2026' })
+  await expect(row.getByText('12', { exact: true })).toBeVisible()
+  await expect(row.getByRole('button', { name: '撤销' })).toBeEnabled()
+  const field = page.getByRole('combobox', { name: '按姓名或账号搜索成员' })
+  const first = page.waitForRequest(search)
+  await field.fill('old')
+  await first
+  await field.fill('new')
+  const options = page.getByRole('option')
+  await expect(options).toHaveText(['new · 9'])
+  const late = page.waitForResponse(search)
+  release()
+  await (await late).finished()
+  await expect(options).toHaveText(['new · 9'])
+  await expect(page.getByRole('button', { name: '授予调用权' })).toBeDisabled()
 })
 
 test('offline WMS publisher with only member permission can refresh after failure and sees rejected grants', async ({ page }) => {
@@ -943,7 +992,11 @@ test('offline WMS publisher with only member permission can refresh after failur
   await expect(page.getByText('暂无已授权成员')).toHaveCount(0)
   await page.getByRole('button', { name: '刷新' }).click()
   await expect(page.getByText('暂无已授权成员')).toBeVisible()
-  await page.getByRole('textbox', { name: '租户成员 ID' }).fill('9')
+  await page.route('**/api/v1/service/maps/1/access-grants/member-search', route => route.fulfill({
+    json: [{ membership_id: '9', display_name: '项目成员', username: 'worker' }]
+  }))
+  await page.getByRole('combobox', { name: '按姓名或账号搜索成员' }).fill('worker')
+  await page.getByRole('option', { name: '项目成员 · worker · 9' }).click()
   await page.getByRole('button', { name: '授予调用权' }).click()
   await expect(page.getByText(/请确认成员在当前租户有效/)).toBeVisible()
   await expect(page.getByRole('button', { name: '撤销' })).toHaveCount(0)
@@ -970,3 +1023,53 @@ for (const [name, access, flags] of [
     await expect(page.getByRole('tab', { name: '成员调用权' })).toHaveCount(0)
   })
 }
+
+test('query application manager can search active consumers but cannot delegate management', async ({ page }) => {
+  await page.route(url => url.pathname === '/api/v1/system/engine-catalog/engines', route => route.fulfill({ json: [] }))
+  await page.route('**/api/v1/service/query/41', route => route.fulfill({ json: {
+    id: 41, title: 'Managed query', service_name: 'managed_query', status: 'active', config_type: 'sql',
+    sql_query: 'SELECT 1', named_parameters: [], protocols: {}, endpoints: {}
+  } }))
+  await page.route('**/api/v1/service/application-access/query/41', route => route.fulfill({ json: {
+    owner: false, can_manage: true, applications: [
+      { id: '2', name: '山行', active: true, granted: false },
+      { id: '3', name: '山行旧版', active: false, granted: true }
+    ]
+  } }))
+  await page.goto(standaloneURL + '#/query-services/41')
+  await page.getByRole('tab', { name: '应用调用权' }).click()
+  await expect(page.getByText(/调用授权管理者/)).toHaveCount(0)
+  const row = page.getByRole('row').filter({ hasText: '山行旧版' })
+  await expect(row).toContainText('已暂停')
+  await expect(row.getByRole('button', { name: '撤销' })).toBeEnabled()
+  const consumer = page.getByRole('combobox', { name: '按应用名称搜索 API 消费方' })
+  await page.getByText('按应用名称搜索 API 消费方', { exact: true }).click()
+  await consumer.fill('山行')
+  await expect(page.getByRole('option')).toHaveText(['山行 · 2'])
+})
+
+test('service owner selects application managers by username and removes the same membership', async ({ page }) => {
+  const path = '**/api/v1/service/application-access/map/1'
+  const manager = { membership_id: '7', display_name: '同名用户', username: 'alpha' }
+  let managers = []
+  await page.route(path, route => route.fulfill({ json: { owner: true, can_manage: true, managers } }))
+  await page.route(path + '/member-search', route => {
+    expect(route.request().postDataJSON()).toEqual({ search: 'alpha' })
+    return route.fulfill({ json: [manager, { ...manager, membership_id: '8', username: 'alpha2' }] })
+  })
+  await page.route(path + '/managers/7', route => {
+    expect(route.request().method()).toBe(managers.length ? 'DELETE' : 'PUT')
+    managers = managers.length ? [] : [manager]
+    return route.fulfill({ status: 204 })
+  })
+  await openMapAccess(page, 'apps')
+  await page.getByRole('tab', { name: '应用调用权' }).click()
+  await page.getByText('调用授权管理者 · 0').click()
+  await page.getByRole('combobox', { name: '按姓名或账号搜索成员' }).fill('alpha')
+  await page.getByRole('option', { name: '同名用户 · alpha · 7' }).click()
+  await page.getByRole('button', { name: '指定管理者' }).click()
+  await expect(page.getByText('调用授权管理者 · 1')).toBeVisible()
+  await expect(page.locator('details').getByText('同名用户 · alpha · 7')).toBeVisible()
+  await page.getByRole('button', { name: '移除', exact: true }).click()
+  await expect(page.getByText('调用授权管理者 · 0')).toBeVisible()
+})

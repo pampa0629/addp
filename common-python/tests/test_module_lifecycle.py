@@ -1,9 +1,38 @@
 import asyncio
+import subprocess
+import sys
 import unittest
 from unittest.mock import Mock
 
 from addp_common.client import ModuleRegistration
 from addp_common.module_lifecycle import live_response, ready_response, register_after_listener
+
+
+def test_native_reader_import_defers_clients_but_preserves_process_registration():
+    # Other tests import clients at collection time, so exercise a fresh interpreter.
+    subprocess.run([sys.executable, "-c", """
+from datetime import datetime, timezone
+import sys
+import addp_common
+from addp_common.workflow_access import stage_source_file
+
+after_import = datetime.now(timezone.utc)
+assert 'addp_common.client' not in sys.modules
+assert 'addp_common.module_lifecycle' not in sys.modules
+assert set(addp_common.__all__) <= set(dir(addp_common))
+assert not hasattr(addp_common, 'nonexistent')
+
+from addp_common import *
+from addp_common.client import ModuleRegistration
+from addp_common import module_lifecycle
+for name in addp_common.__all__:
+    assert globals()[name] is getattr(module_lifecycle, name) is getattr(addp_common, name)
+registration = ModuleRegistration(module_name='agent', module_url='http://agent:8190')
+health = live_response('agent')
+assert datetime.fromisoformat(health['started_at']) <= after_import
+assert health['started_at'] == registration.process_started_at
+assert health['instance_id'] == registration.instance_id
+"""], check=True)
 
 
 class _RegistryClient:

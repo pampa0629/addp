@@ -64,6 +64,15 @@ func CDCStartAdmissionFromContext(ctx context.Context) (CDCStartAdmission, bool)
 	return a, ok
 }
 
+// Bind progress to the approval actually held during DML. A later review
+// can replace it before the platform position and progress are recorded.
+type cdcWriteRevisionKey struct{}
+
+func CDCWriteRevision(ctx context.Context) uint64 {
+	revision, _ := ctx.Value(cdcWriteRevisionKey{}).(uint64)
+	return revision
+}
+
 // WithCDCTargetWrite holds the reviewed task and approval while a single target
 // operation is in flight. Revocation and definition edits serialize with it.
 func (r *TaskRepository) WithCDCTargetWrite(ctx context.Context, task *models.TransferTask, engineID uint, operation func(context.Context, int64) error) error {
@@ -104,5 +113,5 @@ func WithLockedCDCTargetWrite(ctx context.Context, tx *gorm.DB, current, task *m
 	}
 	writeCtx, cancel := context.WithTimeout(ctx, approval.ExpiresAt.Sub(now))
 	defer cancel()
-	return operation(writeCtx, approval.EngineVersion)
+	return operation(context.WithValue(writeCtx, cdcWriteRevisionKey{}, approval.Revision), approval.EngineVersion)
 }

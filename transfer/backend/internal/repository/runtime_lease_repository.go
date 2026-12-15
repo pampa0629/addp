@@ -35,12 +35,14 @@ func RuntimeClaimProofHash(proof string) string {
 }
 
 type ContinuousProgress struct {
-	RecordsRead    int64
-	RecordsWritten int64
-	Partition      string
-	Position       models.JSONMap
-	CommittedAt    time.Time
-	LastEventAt    *time.Time
+	TargetWriteGeneration uint64
+	TargetWriteRevision   uint64
+	RecordsRead           int64
+	RecordsWritten        int64
+	Partition             string
+	Position              models.JSONMap
+	CommittedAt           time.Time
+	LastEventAt           *time.Time
 }
 
 type ContinuousPartitionDiagnostics struct {
@@ -704,6 +706,13 @@ func (r *RuntimeLeaseRepository) RecordProgress(ctx context.Context, claim Runti
 		partitions[progress.Partition] = progress.Position
 		continuousMeta["partitions"] = partitions
 		continuousMeta["last_committed_at"] = progress.CommittedAt
+		if progress.TargetWriteGeneration != 0 && progress.TargetWriteRevision != 0 {
+			continuousMeta["target_write"] = map[string]interface{}{
+				"generation":   fmt.Sprint(progress.TargetWriteGeneration),
+				"revision":     fmt.Sprint(progress.TargetWriteRevision),
+				"committed_at": progress.CommittedAt.UTC(),
+			}
+		}
 		if progress.LastEventAt != nil {
 			continuousMeta["last_event_at"] = *progress.LastEventAt
 		}
