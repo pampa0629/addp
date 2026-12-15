@@ -515,7 +515,6 @@ jobs:
       document_workflow: ${{ steps.runtimes.outputs.document_workflow }}
       jupyter: ${{ steps.runtimes.outputs.jupyter }}
       geopython_workflow: ${{ steps.runtimes.outputs.geopython_workflow }}
-      geopython_curvature_only: ${{ steps.runtimes.outputs.geopython_curvature_only }}
       math_workflow: ${{ steps.runtimes.outputs.math_workflow }}
       model3d_workflow: ${{ steps.runtimes.outputs.model3d_workflow }}
       pointcloud_workflow: ${{ steps.runtimes.outputs.pointcloud_workflow }}
@@ -699,7 +698,7 @@ jobs:
               "common_python": ("run",),
               "agent": ("run",),
               "copilot": ("run",),
-              "runtimes": ("document_workflow", "jupyter", "geopython_workflow", "geopython_curvature_only",
+              "runtimes": ("document_workflow", "jupyter", "geopython_workflow",
                            "math_workflow", "model3d_workflow", "pointcloud_workflow", "raster_mosaic_runtime",
                            "spark_workflow", "supermap_workflow"),
           }
@@ -1206,6 +1205,16 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Select GeoPython regression scope
+        id: geo-scope
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
+        env:
+          ADDP_CI_BEFORE: ${{ github.event.before }}
+          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/test/changed-gate.py --platform-ci
+
       - name: Install GDAL system libraries
         run: |
           sudo apt-get update
@@ -1232,15 +1241,15 @@ jobs:
           addp_prepare_gdal_arrow_dependencies "$ROOT_DIR/engines/geopython-workflow" "GeoPython CI" "$ROOT_DIR/common-python"
 
       - name: Run curvature fixtures and algorithm regressions
-        if: needs.platform-build-scope.outputs.geopython_curvature_only == 'true'
+        if: steps.geo-scope.outputs.platform_checks == 'raster-curvature'
         run: make test-geopython-workflow GEOPYTHON_WORKFLOW_TEST_ARGS='-k curvature --tb=short'
 
       - name: Run NetCDF native composition regression
-        if: needs.platform-build-scope.outputs.geopython_curvature_only != 'true'
+        if: steps.geo-scope.outputs.platform_checks != 'raster-curvature'
         run: make test-geopython-workflow GEOPYTHON_WORKFLOW_TEST_ARGS='-k netcdf --tb=short'
 
       - name: Run GeoPython GDAL tests
-        if: needs.platform-build-scope.outputs.geopython_curvature_only != 'true'
+        if: steps.geo-scope.outputs.platform_checks != 'raster-curvature'
         run: make test-geopython-workflow
 
       - name: Summarize GeoPython GDAL gate

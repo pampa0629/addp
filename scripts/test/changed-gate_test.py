@@ -220,44 +220,6 @@ class ChangedGateTest(unittest.TestCase):
         with self.assertRaises(MODULE.MODULE_GATE.ModuleGateError):
             selected([], "pull_request")
 
-    def test_geopython_curvature_is_only_for_a_complete_known_fixture_diff(self):
-        def git(*args):
-            return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
-                                            *args], cwd=self.repository, text=True).strip()
-
-        output = self.repository / ".git" / "runtime"
-        fixtures = [f"business/scripts/online-raster-{prefix}curvature-fixture.py"
-                    for prefix in ("", "profile-", "plan-", "tangential-")]
-        fixtures.append("engines/geopython-workflow/test_online_curvature_fixture.py")
-        for paths, narrow in (
-            (fixtures, True),
-            (["engines/geopython-workflow/test_online_profile_curvature_fixture.py"], True),
-            (fixtures + ["engines/geopython-workflow/operators/raster_compute.py"], False),
-            (fixtures + ["common-python/pyproject.toml"], False),
-            (fixtures + ["business/scripts/online-raster-unknown-curvature-fixture.py"], False),
-            (["engines/geopython-workflow/operators/netcdf.py"], False),
-        ):
-            base = git("rev-parse", "HEAD")
-            for name in paths:
-                path = self.repository / name
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(base)
-                git("add", name)
-            git("commit", "-qm", "runtime inputs")
-            for event, scheduled_base in (("pull_request", ""), ("push", ""), ("schedule", base),
-                                          ("schedule", ""), ("workflow_dispatch", "")):
-                with self.subTest(paths=paths, event=event, scheduled_base=scheduled_base):
-                    output.write_text("")
-                    MODULE.select_runtime_jobs(self.repository, {
-                        "ADDP_CI_EVENT": event, "ADDP_CI_HEAD": "HEAD", "ADDP_CI_BEFORE": base,
-                        "ADDP_CI_PR_BASE": base, "ADDP_CI_SCHEDULE_BASE": scheduled_base,
-                        "GITHUB_OUTPUT": str(output),
-                    })
-                    result = dict(line.split("=", 1) for line in output.read_text().splitlines())
-                    self.assertEqual(result["geopython_workflow"], "true")
-                    expected = narrow and (event in ("pull_request", "push") or bool(scheduled_base))
-                    self.assertEqual(result["geopython_curvature_only"], str(expected).lower())
-
     def test_platform_validator_does_not_expand_other_changes(self):
         paths = ["scripts/ci/check-engine-startup-isolation.py", "scripts/ci/check-engine-startup-isolation_test.py",
                  "scripts/ci/check-online-ci-registration.py", "scripts/ci/check-online-ci-registration_test.py"]
@@ -571,6 +533,9 @@ class ChangedGateTest(unittest.TestCase):
               "business/scripts/online-raster-tangential-curvature-fixture.py",
               "engines/geopython-workflow/test_online_curvature_fixture.py"), "raster-curvature"),
             (("business/scripts/online-raster-unknown-curvature-fixture.py",), "full"),
+            (("business/scripts/online-raster-curvature-fixture.py",
+              "engines/geopython-workflow/operators/raster_compute.py"), "full"),
+            (("engines/geopython-workflow/test_online_plan_curvature_fixture.py", "common-python/pyproject.toml"), "full"),
             (("business/scripts/online-raster-profile-curvature-fixture.py", "business/scripts/start.sh"), "full"),
             ((registry, queue), "full"),
             ((registry, "system/backend/internal/api/router.go"), "full"),

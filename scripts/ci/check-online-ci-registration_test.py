@@ -5127,6 +5127,24 @@ test-comment:
                 self.assertIn('SyntaxError', result.stderr)
                 self.assertNotIn('ModuleNotFoundError', result.stderr)
 
+    def test_geopython_uses_the_platform_curvature_scope_and_full_fallback(self):
+        workflow = (SCRIPT.parents[2] / ".github/workflows/platform-ci.yml").read_text()
+        block = re.split(r"\n  (?=\S)", workflow.split("\n  geopython-workflow-tests:\n", 1)[1], 1)[0]
+        steps = block.split("      - name: ")
+        scope = next(step for step in steps if "id: geo-scope" in step)
+        self.assertIn("run: python3 scripts/test/changed-gate.py --platform-ci", scope)
+        self.assertNotIn("continue-on-error", block)
+        commands = [step for step in steps if "run: make test-geopython-workflow" in step]
+        self.assertEqual(len(commands), 3)
+        for step, (operator, arguments) in zip(commands, (
+            ("==", " GEOPYTHON_WORKFLOW_TEST_ARGS='-k curvature --tb=short'"),
+            ("!=", " GEOPYTHON_WORKFLOW_TEST_ARGS='-k netcdf --tb=short'"),
+            ("!=", ""),
+        )):
+            self.assertIn(f"        if: steps.geo-scope.outputs.platform_checks {operator} 'raster-curvature'", step.splitlines())
+            self.assertIn("        run: make test-geopython-workflow" + arguments, step.splitlines())
+            self.assertLess(steps.index(scope), steps.index(step))
+
     def test_geopython_keeps_four_processes_and_no_crash_retry(self):
         root = SCRIPT.parents[2]
         commands = CHECK.make_target_commands((root / "Makefile").read_text(), "test-geopython-workflow")
