@@ -167,6 +167,20 @@ Develop 两次撤权后的结果接口均返回 HTTP 200，响应中的执行状
 
 [官方回执](https://github.com/pampa0629/addp/actions/runs/48991814643/artifacts/16626263808) 的 SHA-256 和 ZIP 完整性已核对，`result=passed`、`cleanup=passed`、`infra_cleanup=zero_residuals`。本轮验证 Manager 追加期间的旧游标和 Develop 追加前后的独立执行。未在运行中的 Develop 查询中途追加，也未用该提交验收后续新增的结构展示组件。
 
+#### MinIO 精确表授权与快照复验
+
+2026-12-14（北京时间），[GitHub Hosted 作业](https://github.com/pampa0629/addp/actions/runs/49207836701/job/151380308946) 在 `bba7642dbe14f2a1054b6311d4d37db8f2cc7e2f` 上通过。作业独占 Polaris 和 MinIO 的 `lake-fixture/warehouse`。Meta 扫描 `37764314-9ae0-4bce-be84-a920e4a736d0` 登记 `science.observations` 为 DataItem `4`，System 按表签发精确 Grant，普通用户经 Console 和 Gateway 读取。
+
+| 操作 | 同轮浏览器与服务回执 |
+| --- | --- |
+| 注册和改绑到已有 Grant 的前缀 | 两次冲突均返回 HTTP 409。改绑未改变原绑定，原表首屏仍返回 20 行。目标 Grant 仍有效，System 核验返回 200，目标文件仍可预览 1 行。 |
+| 追加 20 行 | 表 UUID、DataItem ID、指纹、扫描时间和原 Grant 均不变。Manager 原游标分页为 20、20、1 行，新预览为 20、20、20、1 行。Develop 的 DuckDB 和 Spark 各从 41 行增至 61 行，追加后的 Spark 应用为 `app-20261214042716-0001`。 |
+| 仅撤销 `read` | 保留 `metadata_read`，目录与 `station` 字段仍可见。System 核验、Manager 原游标翻页和新预览均返回 403。本表临时凭据请求为 0。DuckDB、Spark 新查询的结果接口均返回 HTTP 200，执行失败，诊断为 `authorization/permission_denied`，无结果行。 |
+| 固定快照过期 | DuckDB 首次取得快照 `328992472921201208` 的租约。第二次请求时 Catalog 提交过期，后继快照为 `2441033612338801422`。Manager 原游标返回 409、`preview_source_refresh_required`。DuckDB 同一次执行失败，诊断为 `execution/query_failed`，结果为 0 行。 |
+| 同名换表并重新扫描 | 表 UUID 从 `2cbe1181-b2cd-4e99-a381-167cce55881a` 变为 `db4ac245-84b3-49ee-99ce-3f607d4fa2a1`。旧表 Grant 尚未撤销时，System 和 Manager 已返回 403，Develop DuckDB 拒绝交付。撤销旧 Grant 并为新表授权后，DuckDB 读到 1 行。 |
+
+[官方工件](https://github.com/pampa0629/addp/actions/runs/49207836701/artifacts/16717600773) ZIP 的 SHA-256 为 `eed6d9744c66d08f240769e6060633e281ba7a50579b0e993f14fe028b186466`，与 GitHub 摘要一致，三份文件 CRC 均通过。`result=passed`、`cleanup=passed`、`infra_cleanup=zero_residuals`。本轮未覆盖命名空间或整引擎授权，也未在同一表 UUID 下改变受保护字段的原生 ID。[字段身份与保护复核](#iceberg-字段身份与保护复核)仍按独立证据记录。
+
 #### RustFS 完整部署读取与撤权
 
 **验收通过。** 手工场景 `iceberg-rustfs-table-read` 复用现有 Iceberg 浏览器用例的预览、双引擎查询和撤权断言。[Hosted 48514210938](https://github.com/pampa0629/addp/actions/runs/48514210938/job/149039948547) 固定在 `c4b78a56a7cb1178a12b1ada7bc420c255074df7`，使用独占 Polaris 1.9.1 和 RustFS 1.0.5。管理员在 Console 的 System 页面选择 `IcebergRustFS`，登记 Catalog 并绑定 `lake-fixture/warehouse`，Gateway 返回 HTTP 201。
