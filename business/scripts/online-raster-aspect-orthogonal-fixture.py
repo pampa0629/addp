@@ -145,9 +145,11 @@ def reference(name):
     dc = ((c + f + f + i) - (a + d + d + g)).astype(np.float64)
     dr = ((g + h + h + i) - (a + b + b + c)).astype(np.float64)
     _, ux, vx, _, uy, vy = spec['grid']
-    dc /= ux*ux + uy*uy
-    dr /= vx*vx + vy*vy
-    east, north = -(dc*ux + dr*vx), -(dc*uy + dr*vy)
+    dx, dy = math.hypot(ux, uy), math.hypot(vx, vy)
+    dc /= dx
+    dr /= dy
+    east = -(dc*(ux/dx) + dr*(vx/dy))
+    north = -(dc*(uy/dx) + dr*(vy/dy))
     complete = np.logical_and.reduce([np.isfinite(value) for value in (a,b,c,d,e,f,g,h,i)])
     supported = complete & ((east != 0.) | (north != 0.))
     answer = np.full(samples.shape, np.nan)

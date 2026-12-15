@@ -163,6 +163,11 @@ Catalog 管编目与责任，专业事实和最终访问裁决归对应 Owner。
 - [Manager raster_cog 表](../manager/docs/tables/raster_cog表.md) · [task_definitions 表](../manager/docs/tables/task_definitions表.md)
 - [栅格计算与成果契约规范](spec/addp栅格计算与成果契约规范.md) · [后续专题](plan/栅格算子体系后续专题.md)
 
+## 智能计算工作流
+
+- [AI Workflow 设计、职责与验证](spec/workflow/智能计算工作流.md)
+- [离线模型包与工作流推理](<spec/addp AI推理接口规范.md#离线模型包与工作流推理>)
+
 ## SuperMap 工作流运行时主题
 
 按平台、许可、依赖与部署环境核对。

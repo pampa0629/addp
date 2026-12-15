@@ -183,3 +183,31 @@ func TestManagerAcknowledgementKeepsInstalledCursorWhileOldReadFinishes(t *testi
 		t.Fatal(err)
 	}
 }
+
+func TestUninitializedProjectionObservesTenantButDoesNotAdmitRead(t *testing.T) {
+	store := &boundaryTestStore{}
+	boundary := NewReadBoundary(store, newReadBoundaryTestDB(t), "reader")
+	var observed []int64
+	boundary.SetTenantObserver(func(id int64) {
+		if boundary.RequireDrained(t.Context(), id) != nil {
+			t.Fatal("notified runner before releasing failed read")
+		}
+		observed = append(observed, id)
+	})
+	for _, cause := range []error{errors.New("database unavailable"), projectionstore.ErrNotInitialized} {
+		store.refresh = func(context.Context, int64) error { return cause }
+		end, err := boundary.BeginRead(t.Context(), 7)
+		if end != nil || !errors.Is(err, ErrRequired) || !errors.Is(err, cause) {
+			t.Fatalf("unready projection admitted read or lost failure: %v", err)
+		}
+	}
+	store.refresh = nil
+	end, err := boundary.BeginRead(t.Context(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	end()
+	if len(observed) != 1 || observed[0] != 7 {
+		t.Fatalf("unexpected tenant observations: %v", observed)
+	}
+}

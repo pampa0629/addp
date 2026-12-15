@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).with_name("changed-gate.py")
@@ -477,13 +478,63 @@ class ChangedGateTest(unittest.TestCase):
         self.assertEqual(checks[0].splitlines()[1:6], [
             "        id: selector-gate",
             "        if: steps.changed-whitespace.outputs.platform_checks == 'selector'",
+            "        env:",
+            "          SELECTOR_SUITE: ${{ steps.changed-whitespace.outputs.selector_suite }}",
             "        run: |",
-            "          make test-frontend-ci-registration test-online-registration-unit test-t2-ci-registration",
-            "          python3 scripts/test/module-gate_test.py",
         ])
+        command = checks[0].split("        run: |\n", 1)[1]
+        stub = 'make() { echo "make $*"; }\npython3() { echo "python3 $*"; }\n'
+        full = ["make test-frontend-ci-registration test-online-registration-unit test-t2-ci-registration",
+                "python3 scripts/test/module-gate_test.py"]
+        frontend = ["make test-frontend-ci-registration"]
+        for suite, expected in (("module-test", frontend), ("change-test", frontend),
+                                ("online", ["make test-frontend-ci-registration test-online-registration-unit"]),
+                                ("all", full), ("", full), ("unknown", full)):
+            with self.subTest(suite=suite):
+                env = {**os.environ, "SELECTOR_SUITE": suite}
+                result = subprocess.run(["bash", "-e", "-c", stub + command], env=env, check=True,
+                                        text=True, capture_output=True)
+                self.assertEqual(expected, result.stdout.splitlines())
+                failed = subprocess.run(["bash", "-e", "-c", "make() { return 17; }\npython3() { return 17; }\n" + command],
+                                        env=env, capture_output=True)
+                self.assertEqual(failed.returncode, 17)
         self.assertNotIn("continue-on-error:", checks[0])
         self.assertIn("SELECTOR: ${{ steps.selector-gate.outcome }}", job)
         self.assertIn("selector) result=$SELECTOR ;;", job)
+
+    def test_selector_suite_requires_an_exclusive_diff(self):
+        def git(*args):
+            return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                                            *args], cwd=self.repository, text=True).strip()
+
+        module = "scripts/ci/select-module-gate_test.py"
+        change = "scripts/test/changed-gate_test.py"
+        online = "scripts/ci/check-online-ci-registration.py"
+        spec = "docs/spec/testing/CI与交付规范.md"
+        output = self.repository / ".git" / "selection"
+        for names, expected in (
+            ((module,), "module-test"), ((change, spec), "change-test"),
+            ((online, "scripts/ci/check-online-ci-registration_test.py", spec), "online"),
+            ((module, change), "all"), ((online, module), "all"), ((module, "sample/backend/service.go"), None),
+        ):
+            base = git("rev-parse", "HEAD")
+            for name in names:
+                path = self.repository / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(f"# {base}\n")
+            git("add", ".")
+            git("commit", "-qm", "inputs")
+            for kind in ("pull_request", "push", "schedule"):
+                with self.subTest(names=names, event=kind):
+                    output.write_text("")
+                    MODULE.select_platform_scope(self.repository, {
+                        "ADDP_CI_HEAD": "HEAD", "ADDP_CI_EVENT": kind, "ADDP_CI_PR_BASE": base,
+                        "ADDP_CI_BEFORE": base, "GITHUB_REF": "refs/pull/1/head", "GITHUB_OUTPUT": str(output),
+                    })
+                    fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                    suite = expected if kind != "schedule" else None
+                    self.assertEqual(fields.get("selector_suite"), suite)
+                    self.assertEqual(fields["platform_checks"], "selector" if suite else "full")
 
     def test_go_package_tests_keep_workspace_but_only_preflight_platform(self):
         def git(*args):
@@ -1254,6 +1305,20 @@ class ChangedGateTest(unittest.TestCase):
                     self.repository, paths + ["sample/src/example.go"], frontend=frontend,
                 ))
 
+    def test_plan_reads_all_gate_inputs_once_and_refreshes_untracked_changes(self):
+        gate = self.repository / "scripts/test/other-input-gate.sh"
+        gate.parent.mkdir(parents=True)
+        gate.write_text("# ADDP_T2_INPUT_FILES=sample/query.sql\n")
+        paths = ["sample/query.sql"]
+        with patch.object(MODULE.MODULE_GATE, "repository_files", wraps=MODULE.MODULE_GATE.repository_files) as scan:
+            commands = [step.command for step in MODULE.plan_changed(self.repository, paths)]
+        scan.assert_called_once()
+        self.assertIn(("make", "test-other-frontend"), commands)
+        self.assertIn(("make", "test-sample-frontend"), commands)
+        gate.unlink()
+        self.assertNotIn(("make", "test-other-frontend"),
+                         [step.command for step in MODULE.plan_changed(self.repository, paths)])
+
     def test_changed_files_between_uses_merge_base_range(self) -> None:
         base = subprocess.run(
             ["git", "rev-parse", "HEAD"],
@@ -1262,6 +1327,7 @@ class ChangedGateTest(unittest.TestCase):
             capture_output=True,
             text=True,
         ).stdout.strip()
+        self.assertEqual([], MODULE.changed_files_between(self.repository, base, "HEAD"))
         (self.repository / "sample/new.go").write_text("package sample\n", encoding="utf-8")
         subprocess.run(["git", "add", "."], cwd=self.repository, check=True)
         subprocess.run(
@@ -1273,6 +1339,11 @@ class ChangedGateTest(unittest.TestCase):
             ["sample/new.go"],
             MODULE.changed_files_between(self.repository, base, "HEAD"),
         )
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+        with patch.object(MODULE, "git_paths", wraps=MODULE.git_paths) as diff:
+            MODULE.changed_files_between(self.repository, base, head).clear()
+            self.assertEqual(["sample/new.go"], MODULE.changed_files_between(self.repository, base, head))
+        diff.assert_called_once()
 
     def test_changed_files_include_tracked_and_untracked_worktree_changes(self) -> None:
         (self.repository / "sample/backend/go.mod").write_text("changed\n", encoding="utf-8")

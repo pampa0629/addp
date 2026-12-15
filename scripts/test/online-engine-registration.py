@@ -228,7 +228,7 @@ class _ExactGrantLifecycle:
 
 
 class ExactFileMetadataGrants(_ExactGrantLifecycle):
-    """Issue metadata_read against the exact boundary projected by Meta."""
+    """Issue exact metadata Grants or explicit reads using Meta's separate read proof."""
     @staticmethod
     def target(engine, full_name, storage, *, layout='single'):
         parts = full_name.split('/') if isinstance(full_name, str) else []
@@ -346,7 +346,20 @@ class ExactFileMetadataGrants(_ExactGrantLifecycle):
         facts=self.metadata_facts(engine,full_name,storage,data_type=data_type,format_name=format_name,layouts=(layout,))
         boundary = facts['boundary']
         boundary_hash = facts['boundary_hash']
-        if action == 'read':
+        if action == 'read' and storage == 'minio':
+            proof = facts.get('whole_table_read')
+            expected = dict(format='parquet', rule_version=1, root=target)
+            if (layout != 'whole' or data_type != 'table' or format_name != 'parquet'
+                or 'metadata_target' not in boundary or not isinstance(proof, dict)
+                or set(proof) != {'scope', 'boundary_hash', 'item_fingerprint'}
+                or proof['item_fingerprint'] != fingerprint or proof['scope'] != expected
+                or type(proof['scope']['rule_version']) is not int
+                or proof['boundary_hash'] == boundary_hash
+                or not isinstance(proof['boundary_hash'], str)
+                or not re.fullmatch('[0-9a-f]{64}', proof['boundary_hash'])):
+                raise MetadataGrantError('facts_validate', 'whole_table_read_required')
+            boundary, boundary_hash = proof, proof['boundary_hash']
+        elif action == 'read':
             proof = facts.get('single_file_read')
             expected = dict(format=format_name, refs=[dict(target=target, role='main', required=True, primary=True)])
             if (storage != 'hdfs' or layout != 'single' or data_type != 'table' or format_name not in ('csv','json','parquet')
@@ -374,7 +387,7 @@ class ExactFileMetadataGrants(_ExactGrantLifecycle):
         expected = {k:body[k] for k in ('request_id','catalog_path','item_fingerprint','recipient_type','recipient_id','action','expiry_mode')}
         expected.update(engine_id=str(engine), boundary_hash=boundary_hash,
                         metadata_target=boundary.get('metadata_target'), file_composition=boundary.get('file_composition'),
-                        approval_mode='independent', operator_principal_id=self.operator, revocation=None)
+                        scope=boundary.get('scope'), approval_mode='independent', operator_principal_id=self.operator, revocation=None)
         if expires_at is None:
             expected['expires_at'] = None
         else:
@@ -384,7 +397,8 @@ class ExactFileMetadataGrants(_ExactGrantLifecycle):
             except (KeyError, TypeError, ValueError):
                 raise MetadataGrantError('receipt_validate','expiry_mismatch') from None
         if (not isinstance(receipt, dict) or any(receipt.get(k) != v for k,v in expected.items())
-            or receipt.get('native_target') is not None or receipt.get('scope') is not None
+            or (expected['scope'] is not None and type(receipt['scope']['rule_version']) is not int)
+            or receipt.get('native_target') is not None
             or receipt.get('node_recursive') is not None):
             raise MetadataGrantError('receipt_validate','boundary_mismatch')
         pending['confirmed'] = True

@@ -96,25 +96,46 @@ def world(grid,point):
 def reference(name):
     """Independent Horn nine-point arithmetic; never calls the product or DEMProcessing.
 
-    GDAL 3.8.4 gdaldem_lib.cpp GDALSlopeHornAlg publishes the float input
-    addition order, double gradient/angle and final Float32 rounding. Our
-    controlled sources retain those original precision facts, not exact-real DEMs.
+    Keep the native Horn precision, including GDAL 3.13's Float32 gradient
+    and angle arithmetic. Select rounding before reading any actual COG.
     """
     import numpy as np
-    from osgeo import osr
+    from osgeo import gdal,osr
     source,unit=CASES[name];spec=source_spec(source);values,alpha,mask=source_arrays(source)
     valid=(values!=NODATA)&np.isfinite(values)&np.isfinite(alpha)&(alpha>0)&(mask>0)
     z=np.where(valid,values*FACTORS[spec['unit']],np.nan).astype(np.float32)
     w=[z[dy:z.shape[0]-2+dy,dx:z.shape[1]-2+dx]for dy in range(3)for dx in range(3)]
     complete=np.logical_and.reduce([valid[dy:valid.shape[0]-2+dy,dx:valid.shape[1]-2+dx]for dy in range(3)for dx in range(3)])
     crs=osr.SpatialReference();crs.ImportFromEPSG(spec['epsg']);horizontal=crs.GetLinearUnits();g=spec['grid']
-    dx=((w[0]+w[3]+w[3]+w[6])-(w[2]+w[5]+w[5]+w[8])).astype(float)/math.hypot(g[1],g[4])
-    dy=((w[6]+w[7]+w[7]+w[8])-(w[0]+w[1]+w[1]+w[2])).astype(float)/-math.hypot(g[2],g[5])
-    magnitude=np.sqrt(dx*dx+dy*dy)/(8*horizontal)
-    answer=np.full(z.shape,np.nan);inner=answer[1:-1,1:-1]
-    keys,inverse=np.unique(magnitude[complete],return_inverse=True)
-    rounded=np.array([float(np.float32(math.degrees(math.atan(float(v)))if unit=='degree'else 100*float(v)))for v in keys])
-    inner[complete]=rounded[inverse];answer.flags.writeable=False
+    dc = (w[0]+w[3]+w[3]+w[6]) - (w[2]+w[5]+w[5]+w[8])
+    dr = (w[6]+w[7]+w[7]+w[8]) - (w[0]+w[1]+w[1]+w[2])
+    dx, dy = math.hypot(g[1], g[4]), math.hypot(g[2], g[5])
+    magnitude = np.hypot(dc.astype(float)/dx, dr.astype(float)/dy) / (8*horizontal)
+    answer = np.full(z.shape, np.nan)
+    inner = answer[1:-1, 1:-1]
+    tiny = float(np.finfo(np.float32).tiny)
+    # GDAL 3.13 changed GDALSlopeHornAlg to use Float32 reciprocals and atan.
+    # Freeze one expected value per cell, independently of the output file.
+    native_float = np.zeros_like(complete)
+    if (int(gdal.VersionInfo('VERSION_NUM')) >= 3130000
+            and tiny <= min(dx, dy)*horizontal <= max(dx, dy)*horizontal <= 1./tiny):
+        native_float = (complete & (magnitude >= math.sqrt(tiny)/8)
+                        & (magnitude <= math.sqrt(np.finfo(np.float32).max)/8))
+        x = dc[native_float] * (np.float32(1) / np.float32(dx*horizontal))
+        y = dr[native_float] * (np.float32(1) / np.float32(dy*horizontal))
+        # Apple Silicon Homebrew contracts x*x + rounded(y*y) to one multiply-add.
+        if sys.platform == 'darwin' and os.uname().machine == 'arm64':
+            square = (x.astype(float)*x + y*y).astype(np.float32)
+        else:
+            square = x*x + y*y
+        rise = np.sqrt(square) / np.float32(8)
+        inner[native_float] = np.arctan(rise)*np.float32(180/math.pi) if unit=='degree' else 100*rise
+    wide = complete & ~native_float
+    keys, inverse = np.unique(magnitude[wide], return_inverse=True)
+    rounded = np.array([float(np.float32(math.degrees(math.atan(float(v))) if unit=='degree'
+                                         else 100*float(v))) for v in keys])
+    inner[wide] = rounded[inverse]
+    answer.flags.writeable=False
     return answer
 
 
