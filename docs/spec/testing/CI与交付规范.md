@@ -239,6 +239,17 @@ System 主体授权锁阶段只安装 `principals` 和主体锁相关 DDL。固�
 
 正式数据库安装阶段使用同一 System 安装与版本核验实现，每种模式重新创建本轮空 `system` 库并使用独立的部署与运行账号。`system-installation-clean.log` 保存首装与重复准备。`system-installation-resume.log` 保存 IAM 修订提交因受控错误中断、运行账号拒绝待安装修订、OAuth 种子事务回滚以及续办与重复准备。两种模式核对完成修订及运行账号不能建表。System HTTP 启动和整站业务沿各自验收入口验证。
 
+原生物理恢复是显式可选的独占三节点演练，见[备份恢复与搜索迁移](../../../scripts/infra/docs/备份恢复与搜索迁移.md#oceanbase-独占三节点原生恢复演练)。普通 PR 只验证编排、错误拒绝和归属清理。实库必须单列实际产品提交、制品、三节点证据和清理结果。
+
+**全量部署停启对照。** 在已具备 OceanBase 独立选型的版本，使用同一干净 Git 检出、正式 `full` 发布清单、外置 ODP 和已授权的独占部署。首装后运行正式健康检查并等待 Worker 注册，再执行第一条取证命令。由部署操作者在获准的窗口执行 `scripts/prod/stop.sh`、不带部署和引导凭据的 `scripts/prod/start.sh` 及 `scripts/prod/health-check.sh`，就绪后执行第二条。两次使用同一绝对目录，首次必须不存在。
+
+```bash
+ADDP_TEST_OCEANBASE_RELEASE_PHASE=installed ADDP_TEST_OCEANBASE_EVIDENCE=/绝对路径/新证据目录 make test-platform-oceanbase-cluster
+ADDP_TEST_OCEANBASE_RELEASE_PHASE=restarted ADDP_TEST_OCEANBASE_EVIDENCE=/绝对路径/新证据目录 make test-platform-oceanbase-cluster
+```
+
+这两个阶段只读取既有发布和容器，跳过集群创建与清理。核对镜像 ID、数据库进程的统一连接配置和运行身份，经 Agent 容器内正式 Common 客户端抽查 MySQL 模式、强读和 READ COMMITTED，核对 22 个逻辑库的已提交修订及列、索引摘要和 5 个 Worker 的有效注册。两份 JSON 只记录脱敏结果，重启后要求平台和 Runtime 容器、Worker 注册换代，发布清单、连接目标摘要和库结构保持不变。此处不验证外置集群物理身份或每个应用会话，不能替代正式健康检查。
+
 `make test-platform-oceanbase-cluster-runner` 随平台一致性核对编排和失败时的归属清理。原 OceanBase Business 源端及 Hosted 消费门禁沿已有入口运行。
 
 ## 交付与完成标准

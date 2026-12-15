@@ -4,6 +4,13 @@ set -euo pipefail
 umask 077
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+if [[ -n "${ADDP_TEST_OCEANBASE_RELEASE_PHASE:-}" || -n "${ADDP_TEST_OCEANBASE_EVIDENCE:-}" ]]; then
+  case "${ADDP_TEST_OCEANBASE_RELEASE_PHASE:-}" in installed|restarted) ;; *) exit 2 ;; esac
+  [[ -z "${ADDP_TEST_OCEANBASE_SYSTEM_HTTP:-}" && -z "${ADDP_TEST_OCEANBASE_RESTORE:-}" ]] || exit 2
+  cd "$root"
+  exec python3 scripts/test/platform-oceanbase-system-http.py "$ADDP_TEST_OCEANBASE_RELEASE_PHASE" \
+    "${ADDP_TEST_OCEANBASE_EVIDENCE:?expected private evidence path}"
+fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/addp-oceanbase-platform.XXXXXXXX")
 echo "OceanBase evidence: $work"
 name="addp-ob-platform-${work##*.}"
@@ -13,6 +20,8 @@ observer_home=/root/platform-ob
 nodes=()
 addresses=()
 network=
+backup_volume=
+restore=${ADDP_TEST_OCEANBASE_RESTORE:-0}
 credentials=
 bootstrap_container=
 iam_builder=
@@ -33,6 +42,10 @@ iam_fault_node=
 http_mode=${ADDP_TEST_OCEANBASE_SYSTEM_HTTP:-0}
 meta_mode=false
 if [[ "$http_mode" == meta-scan || "$http_mode" == manager-search ]]; then meta_mode=true; fi
+case "$restore:$http_mode" in
+  0:*|1:1|1:all-owners) ;;
+  *) echo "Restore requires a successful IAM HTTP run without a stopped node" >&2; exit 2 ;;
+esac
 stage=image
 root_password=$(openssl rand -hex 20)
 runtime_password=$(openssl rand -hex 20)
@@ -78,6 +91,13 @@ PY_CLEAN
     fi
     docker rm -fv "$node" >/dev/null || cleanup_status=failed
   done
+  if [[ -n "$backup_volume" ]]; then
+    if [[ $(docker volume inspect --format '{{index .Labels "org.addp.oceanbase-platform"}}' "$backup_volume") == "$name" ]]; then
+      docker volume rm "$backup_volume" >/dev/null || cleanup_status=failed
+    else
+      cleanup_status=failed
+    fi
+  fi
   if [[ -n "$network" ]]; then docker network rm "$network" >/dev/null || cleanup_status=failed; fi
   docker ps -aq --filter "label=$label" >"$work/remaining-containers.txt" || cleanup_status=failed
   docker volume ls -q --filter "label=$label" >"$work/remaining-volumes.txt" || cleanup_status=failed
@@ -119,19 +139,35 @@ iam_builder=
 [[ -x "$work/iam.test" && -x "$work/migration.test" && -x "$work/server.test" ]]
 
 stage=bootstrap
+observer_options=()
+resources='memory_limit=12G,system_memory=2G,log_disk_size=10G,datafile_size=8G,cpu_count=4'
+if [[ "$restore" == 1 ]]; then
+  if [[ $http_mode == all-owners && ! -s "$work/owner-images.tsv" ]]; then
+    echo "Restore needs the full owner installation gate for all-owners" >&2
+    exit 2
+  fi
+  # Two live tenants, each with its own 5 GiB unit per zone. No host bind mount.
+  resources='memory_limit=18G,system_memory=2G,log_disk_size=16G,datafile_size=16G,cpu_count=8'
+  backup_volume=$(docker volume create --label "$label")
+  [[ $backup_volume =~ ^[a-f0-9]{64}$ ]] || exit 1
+  observer_options=(-v "$backup_volume:/addp-drill")
+fi
 network=$(docker network create --internal --label "$label" "$name")
 for zone in 1 2 3; do
   node=$(docker run --pull never --detach --label "$label" --name "$name-$zone" --network "$network" \
-    --entrypoint /bin/bash "$image" -c 'exec sleep infinity')
+    ${observer_options[@]+"${observer_options[@]}"} --entrypoint /bin/bash "$image" -c 'exec sleep infinity')
   nodes+=("$node")
   address=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$node")
   addresses+=("$address")
   docker exec "$node" bash -ec 'mkdir "$1"; cp -al /root/demo/{bin,admin,lib} "$1/"; cd "$1";
     ./bin/obshell agent start --ip "$2" -P 2886' _ "$observer_home" "$address" >"$work/agent-$zone.log" 2>&1
 done
+if [[ $restore == 1 ]]; then
+  docker exec "${nodes[0]}" mkdir -m 700 /addp-drill/log /addp-drill/data
+fi
 for zone in 1 2 3; do
   docker exec "${nodes[zone-1]}" "$observer_home/bin/obshell" cluster join -s "${addresses[0]}:2886" -z "addpz$zone" \
-    -p 2881 -P 2882 -o 'memory_limit=12G,system_memory=2G,log_disk_size=10G,datafile_size=8G,cpu_count=4,production_mode=false,syslog_level=WARN,enable_syslog_recycle=true,max_syslog_file_count=4' \
+    -p 2881 -P 2882 -o "$resources,production_mode=false,syslog_level=WARN,enable_syslog_recycle=true,max_syslog_file_count=4" \
     >"$work/join-$zone.log" 2>&1
 done
 docker exec "${nodes[0]}" "$observer_home/bin/obshell" cluster init -n addp_disposable --rp "$root_password" >"$work/init.log" 2>&1
@@ -185,8 +221,6 @@ locations="SELECT TABLE_ID, TABLET_ID, PARTITION_NAME, LS_ID, ZONE, SVR_IP, ROLE
   FROM oceanbase.CDB_OB_TABLE_LOCATIONS WHERE TENANT_ID=$tenant AND DATABASE_NAME='addp_platform'
   AND (TABLE_NAME='index_probe' OR INDEX_NAME='uk_probe_ref') ORDER BY TABLE_ID,TABLET_ID,ZONE"
 sys_sql 0 -e "$locations" >"$work/table-and-index-replicas.tsv"
-sys_sql 0 -e "SELECT LS_ID,ZONE,SVR_IP,ROLE,PAXOS_REPLICA_NUMBER,REPLICA_TYPE FROM oceanbase.CDB_OB_LS_LOCATIONS
-  WHERE TENANT_ID=$tenant ORDER BY LS_ID,ZONE" >"$work/log-stream-replicas.tsv"
 awk -F '\t' '
   NR == FNR { address[$2]=$1; next }
   $8 != "FULL" || address[$5] != $6 { exit 1 }
@@ -201,20 +235,25 @@ awk -F '\t' '
     if (table_tablets != 4 || index_tablets < 1) exit 1
   }
 ' "$work/servers.tsv" "$work/table-and-index-replicas.tsv"
-awk -F '\t' '
-  NR == FNR { address[$2]=$1; next }
-  address[$2] != $3 || $6 != "FULL" { exit 1 }
-  { by_zone[$1,$2]++; rows[$1]++ }
-  $4=="LEADER" { if ($5 != 3) exit 1; leaders[$1]++ }
-  END {
-    for (id in rows) {
-      if (rows[id] != 3 || leaders[id] != 1 || by_zone[id,"addpz1"] != 1 ||
-          by_zone[id,"addpz2"] != 1 || by_zone[id,"addpz3"] != 1) exit 1
-      checked++
+check_log_streams() {
+  sys_sql 0 -e "SELECT LS_ID,ZONE,SVR_IP,ROLE,PAXOS_REPLICA_NUMBER,REPLICA_TYPE FROM oceanbase.CDB_OB_LS_LOCATIONS
+    WHERE TENANT_ID=$1 ORDER BY LS_ID,ZONE" >"$2"
+  awk -F '\t' '
+    NR == FNR { address[$2]=$1; next }
+    address[$2] != $3 || $6 != "FULL" { exit 1 }
+    { by_zone[$1,$2]++; rows[$1]++ }
+    $4=="LEADER" { if ($5 != 3) exit 1; leaders[$1]++ }
+    END {
+      for (id in rows) {
+        if (rows[id] != 3 || leaders[id] != 1 || by_zone[id,"addpz1"] != 1 ||
+            by_zone[id,"addpz2"] != 1 || by_zone[id,"addpz3"] != 1) exit 1
+        checked++
+      }
+      if (!checked) exit 1
     }
-    if (!checked) exit 1
-  }
-' "$work/servers.tsv" "$work/log-stream-replicas.tsv"
+  ' "$work/servers.tsv" "$2"
+}
+check_log_streams "$tenant" "$work/log-stream-replicas.tsv"
 
 stage=index
 runtime_sql 0 -e "INSERT INTO index_probe VALUES (0,1,'before',101)"
@@ -947,6 +986,134 @@ WRAPPER
   system_http=
   docker rm -fv "$redis_http" >/dev/null
   redis_http=
+fi
+
+if [[ $restore == 1 ]]; then
+  # Only the disposable cluster owns these names, the fresh shared volume and root@sys.
+  stage=restore-baseline
+  [[ $(sys_sql 0 -e "SELECT COUNT(*) FROM oceanbase.DBA_OB_TENANTS WHERE TENANT_NAME='addp_drill'") == 0 ]] || exit 1
+  [[ $(sys_sql 0 -e "SELECT COUNT(*) FROM oceanbase.CDB_OB_BACKUP_JOB_HISTORY WHERE TENANT_ID=$tenant") == 0 ]] || exit 1
+  sys_sql 0 -e "CREATE RESOURCE POOL drill_pool UNIT='addp_unit', UNIT_NUM=1,
+    ZONE_LIST=('addpz1','addpz2','addpz3')"
+  # Use the exact principal, membership, role and committed version observed through Gateway.
+  identity=$(python3 - "$work/http-oauth.jsonl" <<'PY_ID'
+import json, sys
+from pathlib import Path
+events = map(json.loads, Path(sys.argv[1]).read_text().splitlines())
+row, = [event for event in events if event.get("result") == "passed"]
+keys = ("tenant_id", "principal_id", "membership_id", "revoked_assignment_id", "authorization_version_after", "administrator_assignment_id")
+if not all(type(row[k]) is int and row[k] > 0 for k in keys):
+    raise SystemExit("Missing Gateway authorization identity")
+print(*(row[k] for k in keys))
+PY_ID
+)
+  read -r business principal membership revoked version admin <<<"$identity"
+  iam="SELECT p.id,p.authorization_version,m.id,a.id FROM principals p
+    JOIN tenant_memberships m ON m.principal_id=p.id AND m.tenant_id=$business
+    JOIN role_assignments a ON a.principal_id=p.id AND a.tenant_id=m.tenant_id
+    JOIN roles r ON r.id=a.role_id AND r.role_key='tenant.engine_management_reader'
+    WHERE p.id=$principal AND p.status='active' AND m.status='active' AND m.id=$membership
+      AND a.id=$revoked AND a.status='revoked'
+      AND EXISTS (SELECT 1 FROM role_assignments b JOIN roles t ON t.id=b.role_id
+        WHERE b.id=$admin AND b.principal_id=p.id AND b.tenant_id=m.tenant_id AND b.status='active'
+        AND b.valid_until IS NULL AND b.valid_from<=CURRENT_TIMESTAMP(6) AND m.expires_at IS NULL
+        AND t.status='active' AND t.role_key='tenant.administrator')"
+  sql 0 root@addp_platform '' -D system -e "$iam" >"$work/source-iam.tsv"
+  printf '%s\t%s\t%s\t%s\n' "$principal" "$version" "$membership" "$revoked" | cmp - "$work/source-iam.tsv"
+  revisions="SELECT table_schema FROM information_schema.tables WHERE table_name='startup_schema_revision' ORDER BY table_schema"
+  sql 0 root@addp_platform '' -e "$revisions" >"$work/source-databases.tsv"
+  if [[ $http_mode == all-owners ]]; then
+    printf '%s\n' "${owners[@]}" | LC_ALL=C sort | cmp - "$work/source-databases.tsv"
+  else
+    printf 'common\ngateway\nsystem\n' | cmp - "$work/source-databases.tsv"
+  fi
+  revision_sql=
+  while read -r db; do
+    revision_sql+="SELECT '$db',owner,version,pending_version FROM \`$db\`.startup_schema_revision ORDER BY owner;"
+  done <"$work/source-databases.tsv"
+  sql 0 root@addp_platform '' -e "$revision_sql" >"$work/source-revisions.tsv"
+  awk -F '\t' 'NR==FNR {need[$1]=1; next}
+    NF!=4 || !($1 in need) || !$2 || $3!~/^[1-9][0-9]*$/ || $4!="0" {bad=1}
+    {need[$1]=0} END {for (db in need) if (need[db]) bad=1; exit bad}' \
+    "$work/source-databases.tsv" "$work/source-revisions.tsv"
+
+  sql 0 root@addp_platform '' -D addp_platform -e "CREATE TABLE drill_marker (shard INT NOT NULL, id BIGINT NOT NULL, ref VARCHAR(32), payload INT, PRIMARY KEY(shard,id));
+    GRANT INSERT, SELECT ON addp_platform.drill_marker TO 'addp_runtime'@'127.0.0.1'"
+  runtime_sql 0 -e "INSERT INTO drill_marker SELECT * FROM index_probe"
+  stage=archive
+  # Native SQL returns after enqueue. Only an empty history is pending; never retry SQL errors.
+  await_record() {
+    local query=$1 output=$2 until_time=$((SECONDS + 1200))
+    while true; do
+      sys_sql 0 -e "$query" >"$work/$output.tsv"
+      if [[ -s "$work/$output.tsv" ]]; then
+        [[ $(wc -l <"$work/$output.tsv") -eq 1 ]] || return 1
+        return 0
+      fi
+      if (( SECONDS >= until_time )); then echo "Timed out: $output" >&2; return 1; fi
+      sleep 5
+    done
+  }
+  sql 0 root@addp_platform '' -e "ALTER SYSTEM SET LOG_ARCHIVE_DEST='LOCATION=file:///addp-drill/log';
+    ALTER SYSTEM ARCHIVELOG"
+  await_record "SELECT STATUS FROM oceanbase.CDB_OB_ARCHIVELOG WHERE TENANT_ID=$tenant AND STATUS<>'BEGINNING'" archive
+  grep -Fxq DOING "$work/archive.tsv"
+  stage=backup
+  sql 0 root@addp_platform '' -e "ALTER SYSTEM SET DATA_BACKUP_DEST='file:///addp-drill/data';
+    ALTER SYSTEM BACKUP DATABASE PLUS ARCHIVELOG"
+  await_record "SELECT BACKUP_SET_ID,RESULT,PLUS_ARCHIVELOG FROM oceanbase.CDB_OB_BACKUP_JOB_HISTORY
+    WHERE TENANT_ID=$tenant" backup-job
+  IFS=$'\t' read -r set_id result plus <"$work/backup-job.tsv"
+  [[ $set_id =~ ^[1-9][0-9]*$ && $result == 0 && $plus == ON ]] || exit 1
+  await_record "SELECT MIN_RESTORE_SCN FROM oceanbase.CDB_OB_BACKUP_SET_FILES
+    WHERE TENANT_ID=$tenant AND BACKUP_SET_ID=$set_id AND STATUS='SUCCESS' AND FILE_STATUS='AVAILABLE'" backup-scn
+  scn=$(cat "$work/backup-scn.tsv")
+  [[ $scn =~ ^[1-9][0-9]*$ ]] || exit 1
+  runtime_sql 1 -e "INSERT INTO drill_marker VALUES (2,3,'source_only',303)"
+  sql 0 root@addp_platform '' -e "ALTER SYSTEM NOARCHIVELOG"
+  stage=restore
+  sys_sql 0 -e "ALTER SYSTEM RESTORE addp_drill FROM 'file:///addp-drill/data' UNTIL SCN=$scn WITH 'pool_list=drill_pool'"
+  await_record "SELECT RESTORE_TENANT_ID,BACKUP_TENANT_ID,RESTORE_SCN,STATUS FROM oceanbase.CDB_OB_RESTORE_HISTORY
+    WHERE TENANT_ID=1 AND RESTORE_TENANT_NAME='addp_drill' AND BACKUP_TENANT_NAME='addp_platform'
+    AND BACKUP_CLUSTER_NAME='addp_disposable'" restore-history
+  IFS=$'\t' read -r target source_id point status <"$work/restore-history.tsv"
+  [[ $target =~ ^[1-9][0-9]*$ && $target != "$tenant" && $source_id == "$tenant" && $point == "$scn" && $status == SUCCESS ]] || exit 1
+  target_view="FROM oceanbase.DBA_OB_TENANTS WHERE TENANT_ID=$target AND TENANT_NAME='addp_drill' AND STATUS='NORMAL'"
+  [[ $(sys_sql 0 -e "SELECT TENANT_ROLE $target_view") == STANDBY ]] || exit 1
+  stage=activate-drill
+  sys_sql 0 -e "ALTER SYSTEM ACTIVATE STANDBY TENANT addp_drill"
+  await_record "SELECT TENANT_ID $target_view AND TENANT_ROLE='PRIMARY'" restored-primary
+  [[ $(cat "$work/restored-primary.tsv") == "$target" ]] || exit 1
+  stage=readback
+  check_log_streams "$target" "$work/restored-log-streams.tsv"
+  for node in 0 1 2; do
+    sql "$node" root@addp_drill '' -D system -e "$iam" >"$work/restored-iam-$node.tsv"
+    cmp "$work/source-iam.tsv" "$work/restored-iam-$node.tsv"
+    sql "$node" root@addp_drill '' -e "$revision_sql" >"$work/restored-revisions-$node.tsv"
+    cmp "$work/source-revisions.tsv" "$work/restored-revisions-$node.tsv"
+  done
+  # Read and write through the non-admin account restored from the source backup.
+  sql 1 addp_runtime@addp_drill "$runtime_password" -D addp_platform -e \
+    "SELECT payload FROM index_probe FORCE INDEX (uk_probe_ref) WHERE ref='before'" >"$work/restored-index.tsv"
+  printf '101\n' | cmp - "$work/restored-index.tsv"
+  if [[ $http_mode == all-owners ]]; then
+    for layout in row column hybrid; do
+      sql 1 addp_runtime@addp_drill "$runtime_password" -D addp_platform -e \
+        "SHOW CREATE TABLE layout_$layout" >"$work/restored-$layout-ddl.txt"
+      cmp "$work/$layout-ddl.txt" "$work/restored-$layout-ddl.txt"
+      sql 2 addp_runtime@addp_drill "$runtime_password" -D addp_platform -e \
+        "SELECT COUNT(*),SUM(amount) FROM layout_$layout" >"$work/restored-$layout.tsv"
+      printf '4\t12.10\n' | cmp - "$work/restored-$layout.tsv"
+    done
+  fi
+  probe='SELECT ref,payload FROM drill_marker ORDER BY ref'
+  sql 1 addp_runtime@addp_drill "$runtime_password" -D addp_platform -e "$probe" >"$work/restored.tsv"
+  printf 'before\t101\n' | cmp - "$work/restored.tsv"
+  sql 1 addp_runtime@addp_drill "$runtime_password" -D addp_platform -e "INSERT INTO drill_marker VALUES (3,4,'target_only',404)"
+  sql 2 addp_runtime@addp_drill "$runtime_password" -D addp_platform -e "$probe" >"$work/restored-write.tsv"
+  printf 'before\t101\ntarget_only\t404\n' | cmp - "$work/restored-write.tsv"
+  runtime_sql 2 -e "$probe" >"$work/source-after.tsv"
+  printf 'before\t101\nsource_only\t303\n' | cmp - "$work/source-after.tsv"
 fi
 
 stage=failover

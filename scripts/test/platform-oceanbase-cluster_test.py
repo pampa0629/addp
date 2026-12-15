@@ -54,6 +54,140 @@ docker() {
             self.assertIn("ODP_CLIENT_SESSION_ID_VERSION=2", options)
             self.assertIn("ODP_ENABLE_SINGLE_LEADER_NODE_ROUTING=false", options)
 
+    def test_restore_checks_each_log_stream_on_the_target_tenant(self):
+        stage = ENTRY.read_text().split("check_log_streams() {", 1)[1].split('\n}\ncheck_log_streams', 1)[0]
+        script = """
+work=$1
+sys_sql() {
+    [[ $3 == *"WHERE TENANT_ID=1004 "* ]] || return 12
+    cat "$work/locations"
+}
+check_log_streams() {
+""" + stage + """
+}
+check_log_streams 1004 "$work/out"
+"""
+        with tempfile.TemporaryDirectory() as work:
+            directory = Path(work)
+            (directory / "servers.tsv").write_text("".join(f"ip{i}\taddpz{i}\tACTIVE\n" for i in (1, 2, 3)))
+            rows = "".join(f"1\taddpz{i}\tip{i}\t{'LEADER' if i == 1 else 'FOLLOWER'}\t3\tFULL\n" for i in (1, 2, 3))
+            for sample in (rows, "", rows.replace("FULL", "READONLY"), rows.replace("LEADER", "FOLLOWER"),
+                           rows.replace("addpz2", "addpz1"), rows + rows.splitlines(True)[0].replace("1\t", "2\t", 1)):
+                (directory / "locations").write_text(sample)
+                run = subprocess.run(["bash", "-eu", "-c", script, "_", work], text=True, capture_output=True)
+                self.assertEqual(run.returncode == 0, sample == rows, run.stderr)
+
+    def test_restore_requires_fresh_backup_exact_point_and_isolated_writes(self):
+        stage = ENTRY.read_text().split("  stage=restore-baseline\n", 1)[1].split("\nfi\n\nstage=failover", 1)[0]
+        stubs = r"""
+work=$1 fault=$2 tenant=1002 http_mode=1 runtime_password=runtime
+if [[ $fault == full || $fault == column || $fault == definition ]]; then
+    for layout in row column hybrid; do echo original >"$work/$layout-ddl.txt"; done
+    http_mode=all-owners
+    owners=(system common meta gateway inference workbench manager security orchestrator monitor standard
+            model service asset catalog graph ontology develop quality transfer agent copilot)
+fi
+check_log_streams() { [[ "$1" == 1004 && "$2" == "$work/restored-log-streams.tsv" ]]; }
+sleep() { SECONDS=$((SECONDS+1201)); }
+sys_sql() {
+    echo "$3" >> "$work/sys"
+    case "$3" in
+      *"SELECT COUNT"*) if [[ $fault == occupied ]]; then echo 1; else echo 0; fi ;;
+      *CREATE*|*'ALTER SYSTEM'*) ;;
+      *CDB_OB_ARCHIVELOG*) if [[ $fault == archive ]]; then echo INTERRUPTED; else echo DOING; fi ;;
+      *CDB_OB_BACKUP_JOB_HISTORY*)
+        case $fault in
+          nojob) return 0 ;;
+          sqlerror) return 7 ;;
+          failed) printf '1\t-4000\tON\n' ;;
+          nolog) printf '1\t0\tOFF\n' ;;
+          *) printf '1\t0\tON\n' ;;
+        esac ;;
+      *CDB_OB_BACKUP_SET_FILES*) echo 1777777777777777777 ;;
+      *CDB_OB_RESTORE_HISTORY*)
+        local target=1004 source=1002 scn=1777777777777777777 status=SUCCESS
+        case $fault in
+          source) source=1006 ;;
+          same) target=1002 ;;
+          scn) scn=1777777777777777778 ;;
+          failedrestore) status=FAILED ;;
+        esac
+        printf '%s\t%s\t%s\t%s\n' "$target" "$source" "$scn" "$status" ;;
+      *"SELECT TENANT_ROLE"*) if [[ $fault == role ]]; then echo PRIMARY; else echo STANDBY; fi ;;
+      *"SELECT TENANT_ID"*) if [[ $fault == wrongid ]]; then echo 1008; else echo 1004; fi ;;
+      *) return 8 ;;
+    esac
+}
+sql() {
+    local q="${!#}"
+    echo "$q" >> "$work/tenant"
+    case "$q" in
+      *'FROM principals'*)
+        [[ $q == *"b.id=18"* && $q == *"a.status='revoked'"* && $q == *"t.role_key='tenant.administrator'"* ]] || return 13
+        if [[ $fault == iam && $1 == 2 ]]; then return 0; fi
+        printf '19\t5\t9\t31\n' ;;
+      *information_schema*)
+        if [[ $http_mode == all-owners ]]; then printf '%s\n' "${owners[@]}" | LC_ALL=C sort
+        else printf 'common\ngateway\nsystem\n'; fi ;;
+      *startup_schema_revision*)
+        if [[ $http_mode == all-owners ]]; then
+          for db in "${owners[@]}"; do
+            [[ $q == *"FROM \`$db\`.startup_schema_revision"* ]] || return 14
+            printf '%s\towner\t1\t0\n' "$db"
+          done
+          return
+        fi
+        printf 'common\tcommon\t3\t0\ngateway\tgateway\t1\t0\n'
+        if [[ $fault == pending ]]; then printf 'system\tiam\t36\t37\n'
+        elif [[ $fault == revision && $1 == 1 ]]; then printf 'system\tiam\t35\t0\n'
+        else printf 'system\tiam\t36\t0\n'; fi ;;
+      *"SHOW CREATE TABLE layout_"*)
+        if [[ $fault == definition && $q == *layout_hybrid* ]]; then echo changed; else echo original; fi ;;
+      *"SUM(amount) FROM layout_"*)
+        if [[ $fault == column && $q == *layout_column* ]]; then echo 0
+        else printf '4\t12.10\n'; fi ;;
+      *"FORCE INDEX (uk_probe_ref)"*) if [[ $fault != index ]]; then echo 101; fi ;;
+      *"SELECT ref,payload"*)
+        [[ "$2" == addp_runtime@addp_drill && "$3" == runtime ]] || return 11
+        printf 'before\t101\n'
+        if [[ $fault == late ]]; then printf 'source_only\t303\n'; fi
+        if [[ $1 == 2 && $fault != lost ]]; then printf 'target_only\t404\n'; fi ;;
+      *CREATE*|*'ALTER SYSTEM'*|*INSERT*) ;;
+      *) return 10 ;;
+    esac
+}
+runtime_sql() {
+  if [[ $1 == 2 ]]; then
+    printf 'before\t101\nsource_only\t303\n'
+    if [[ $fault == leak ]]; then printf 'target_only\t404\n'; fi
+  fi
+}
+"""
+        event = dict(result="passed", tenant_id=2, principal_id=19, membership_id=9,
+                     revoked_assignment_id=31, authorization_version_after=5, administrator_assignment_id=18)
+        for fault in ("pass", "occupied", "archive", "nojob", "sqlerror", "failed", "nolog", "same",
+                      "scn", "source", "failedrestore", "role", "wrongid", "pending", "revision",
+                      "iam", "index", "full", "column", "definition", "late", "lost", "leak", "no-http"):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as work:
+                d = Path(work)
+                (d / "http-oauth.jsonl").write_text('{"http": 401}\n' + ("" if fault == "no-http" else json.dumps(event)))
+                run = subprocess.run(["bash", "-euo", "pipefail", "-c", stubs + stage, "_", work, fault],
+                                     capture_output=True, text=True, timeout=10)
+                self.assertEqual(run.returncode == 0, fault in ("pass", "full"), run.stdout + run.stderr)
+                ledger = (d / "sys").read_text()
+                if fault in ("occupied", "archive", "nojob", "sqlerror", "failed", "nolog", "no-http", "pending"):
+                    self.assertNotIn("ALTER SYSTEM RESTORE", ledger)
+                if fault in ("same", "scn", "source", "failedrestore", "role"):
+                    self.assertNotIn("ACTIVATE", ledger)
+                if fault == "full":
+                    for layout in ("row", "column", "hybrid"):
+                        self.assertTrue((d / ("restored-" + layout + ".tsv")).is_file())
+                if fault == "pass":
+                    self.assertIn("BACKUP DATABASE PLUS ARCHIVELOG", (d / "tenant").read_text())
+                    self.assertIn("UNTIL SCN=1777777777777777777", ledger)
+                    self.assertEqual(ledger.count("ACTIVATE STANDBY TENANT addp_drill"), 1)
+                    self.assertEqual(len(list(d.glob("restored-iam-*.tsv"))), 3)
+
     def test_second_observer_failure_removes_only_owned_resources(self):
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory).resolve()
@@ -70,6 +204,14 @@ with Path(os.environ["DOCKER_CALLS"]).open("a") as log:
 
 if args[0] == "compose":
     print("oceanbase/oceanbase-ce:4.4.2-lts@sha256:" + "a" * 64)
+elif args[:2] == ["volume", "create"]:
+    Path(os.environ["TMPDIR"], "vol_label").write_text(args[-1].split("=")[1])
+    print("a" * 64)
+elif args[:2] == ["volume", "inspect"]:
+    if os.environ.get("FOREIGN_VOLUME"):
+        print("unowned")
+    else:
+        print(Path(os.environ["TMPDIR"], "vol_label").read_text())
 elif args[:2] == ["network", "create"]:
     print("owned-network")
 elif args[:2] == ["image", "inspect"] and "--format" in args:
@@ -129,6 +271,22 @@ elif args[0] == "inspect":
                              [["rm", "-v", "owned-iam-builder"], ["rm", "-fv", "owned-node"]])
             self.assertEqual([args for args in commands if args[:2] == ["network", "rm"]],
                              [["network", "rm", "owned-network"]])
+
+            for foreign in ("", "1"):
+                calls.unlink()
+                directory = work / ("foreign" if foreign else "owned")
+                directory.mkdir()
+                restore_env = dict(env, TMPDIR=str(directory), ADDP_TEST_OCEANBASE_SYSTEM_HTTP="1", ADDP_TEST_OCEANBASE_RESTORE="1",
+                                   FOREIGN_VOLUME=foreign)
+                result = subprocess.run(["bash", ENTRY], cwd=work, text=True, capture_output=True, env=restore_env)
+                self.assertEqual(result.returncode, 1 if foreign else 42, result.stdout + result.stderr)
+                commands = [json.loads(line) for line in calls.read_text().splitlines()]
+                self.assertEqual([args for args in commands if args[:2] == ["volume", "rm"]],
+                                 [] if foreign else [["volume", "rm", "a" * 64]])
+                runs = [args for args in commands if args[0] == "run"]
+                self.assertEqual(len(runs), 2)
+                for args in runs:
+                    self.assertIn("a" * 64 + ":/addp-drill", args)
 
             calls.unlink()
             result = subprocess.run(["bash", ENTRY], cwd=work, text=True, capture_output=True,
@@ -472,6 +630,133 @@ docker() {
                     observer.observe(work, work, "gateway", "observer", "source", "192.0.2.1", sha, {})
                 wait.assert_not_called()
 
+    def test_release_query_only_reads_the_runtime_owners(self):
+        api = import_module("scripts.test.platform-oceanbase-system-http")
+        statements = []
+
+        class Connection:
+            def connect(self):
+                return self
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                pass
+
+            def exec_driver_sql(self, query, args=None):
+                statements.append((query, args))
+                if query.startswith("SELECT VERSION()"):
+                    return self
+                if "startup_schema_revision" in query:
+                    return [("iam", 36, 0)]
+                if "information_schema." in query:
+                    return [("table", 1)]
+                if "module_runtime_instances" in query:
+                    return [("meta", "scan", "hostname", "id")]
+                raise AssertionError(query)
+
+            def one(self):
+                return "5.7.25-OceanBase_CE-v4.4.2.1", "MYSQL", "READ-COMMITTED", "STRONG"
+
+        from unittest.mock import Mock
+        db = Mock()
+        db.open_sync_database.return_value = Connection()
+        with patch.dict(sys.modules, {"addp_common.infra.database": db}), \
+                patch.object(sys, "argv", ["-", "system", "meta"]), redirect_stdout(io.StringIO()) as output:
+            exec(api.RELEASE_QUERY, {})
+        db.platform_target.assert_called_once_with("system")
+        db.open_sync_database.assert_called_once_with(db.platform_target.return_value)
+        result = json.loads(output.getvalue())
+        self.assertEqual(result["databases"]["system"]["revisions"], [["iam", 36, 0]])
+        self.assertEqual([args for _, args in statements if args], [("system",)] * 2 + [("meta",)] * 2)
+        self.assertTrue(all(q.startswith("SELECT ") and ";" not in q for q, _ in statements))
+        self.assertIn("i.lease_expires_at>UTC_TIMESTAMP(6)", statements[-1][0])
+
+    def test_release_snapshots_require_full_runtime_revision_and_worker_replacement(self):
+        api = import_module("scripts.test.platform-oceanbase-system-http")
+        owners = ("system common meta gateway inference workbench manager security orchestrator monitor standard "
+                  "model service asset catalog graph ontology develop quality transfer agent copilot").split()
+        services = [x + "-backend" for x in owners if x not in {"common", "gateway"}]
+        groups = {"platform": [*services, "portal-backend", "gateway", "nginx", *api.WORKER_ROLES],
+                  "infra": ["redis", "kafka-init"], "runtimes": ["launcher"]}
+        images = {name: "image-" + name for items in groups.values() for name in items}
+        manifest = dict(schema="addp.compose-release/v1", source_commit="fixed", image_ids=images,
+                        projects={group: {name: name for name in names} for group, names in groups.items()},
+                        selection={"ADDP_DEPLOYMENT_SCOPE": "full", "ADDP_INFRA_DATABASE_PROVIDER": "oceanbase"})
+        generation = "a"
+        fault = ""
+        actual = subprocess.check_output
+
+        def command(args, **kw):
+            if args[0] == "git":
+                return "fixed"
+            if args[0] == "bash":
+                return actual(args, **kw)
+            if args[:2] == ["docker", "ps"]:
+                return args[-1].split("addp-")[-1]
+            if args[:2] == ["docker", "inspect"]:
+                containers = []
+                for name in groups[args[-1]]:
+                    init = name.endswith("-init")
+                    env = ["ADDP_INFRA_DATABASE_PROVIDER=oceanbase", "ADDP_MYSQL_HOST=odp", "ADDP_MYSQL_PORT=2883",
+                           "ADDP_MYSQL_SSLMODE=disable", "ADDP_DATABASE_RUNTIME_USER=runtime@tenant#cluster",
+                           "ADDP_DATABASE_RUNTIME_PASSWORD=private"]
+                    if name == "meta-worker":
+                        if fault == "binding":
+                            env.append("ADDP_MYSQL_PORT=2881")
+                        if fault == "deploy":
+                            env.append("ADDP_DATABASE_DEPLOY_USER=unexpected")
+                    config = {"Hostname": name, "Env": env, "Labels": {"com.docker.compose.service": name}}
+                    state = {"Status": "exited" if init else "running", "Running": not init,
+                             "Health": {"Status": "healthy"}, "ExitCode": int(fault == "init")}
+                    containers.append(dict(Id=name + ("a" if fault == "process" and name == "gateway" else generation),
+                                           Config=config, State=state, Image=images[name] if fault != "image" else "bad"))
+                return json.dumps(containers)
+            self.assertEqual(args[:6], ["docker", "exec", "-i", "agent-backend" + generation, "python", "-"])
+            self.assertEqual(args[6:], owners)
+            compile(kw["input"], "agent-runtime-query", "exec")
+            self.assertNotIn("password", kw["input"].lower())
+            rows = [[mod, runtime, name, name + ("a" if fault == "worker" else generation)]
+                    for name, (mod, runtime) in api.WORKER_ROLES.items()]
+            databases = {name: dict(schema=("b" if fault == "schema" else "a") * 64,
+                                    revisions=[[name, 1, int(fault == "pending")]]) for name in owners}
+            if fault == "missing":
+                del databases["system"]
+            return json.dumps(dict(version="5.7.25-OceanBase_CE-v4.4.2.1", mode="MYSQL", databases=databases,
+                                   isolation="READ-COMMITTED", consistency="WEAK" if fault == "weak" else "STRONG",
+                                   registrations=rows + (rows[:1] if fault == "duplicate" else [])))
+
+        with tempfile.TemporaryDirectory() as work, patch.object(api, "ROOT", Path(work)), \
+                patch.object(api.subprocess, "check_output", side_effect=command), redirect_stdout(io.StringIO()):
+            path = Path(work) / "dist/compose-release/manifest.json"
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps(manifest))
+            evidence = Path(work) / "evidence"
+            api.release_snapshot(evidence, "installed")
+            data = (evidence / "installed.json").read_text()
+            self.assertNotIn("private", data)
+            self.assertNotIn("runtime@tenant", data)
+            self.assertEqual(len(json.loads(data)["database_processes"]), 26)
+            generation = "b"
+            for failure in ("binding", "deploy", "init", "image", "missing", "weak", "pending", "duplicate",
+                            "schema", "worker", "process"):
+                fault = failure
+                with self.subTest(fault=fault), self.assertRaises(ValueError):
+                    api.release_snapshot(evidence, "restarted")
+                self.assertFalse((evidence / "restarted.json").exists())
+            fault = ""
+            api.release_snapshot(evidence, "restarted")
+            self.assertEqual(len(json.loads((evidence / "restarted.json").read_text())["workers"]), 5)
+
+    def test_snapshot_mode_cannot_fall_through_to_cluster_creation(self):
+        for phase, restore in (("", ""), ("unknown", ""), ("installed", "1")):
+            env = dict(os.environ, ADDP_TEST_OCEANBASE_RELEASE_PHASE=phase, ADDP_TEST_OCEANBASE_EVIDENCE="/invalid",
+                       ADDP_TEST_OCEANBASE_RESTORE=restore)
+            result = subprocess.run(["bash", ENTRY], env=env, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertNotIn("OceanBase evidence:", result.stdout)
+
     def test_browser_mfa_keeps_the_same_refresh_cookie_without_sending_it_to_other_routes(self):
         iam = import_module("scripts.test.platform-oceanbase-system-http")
         api = iam.SystemAPI("gateway", browser_session=True)
@@ -644,6 +929,7 @@ python3() {
                                          "revoked_id": 135, "expires_at": time.monotonic() + 300}))
             verify(work, System())
             self.assertFalse(state.exists())
+            self.assertEqual(json.loads(evidence.getvalue())["administrator_assignment_id"], 12)
             self.assertGreater(json.loads(evidence.getvalue())["old_token_remaining_seconds"], 0)
         self.assertEqual(calls, [("/engine-types", 401, "old-oauth"), ("/auth/context", 401, "old-oauth"),
                                  ("issue", 200, "browser-session"), ("/engine-types", 403, "new-oauth"),
