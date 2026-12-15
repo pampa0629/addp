@@ -34,6 +34,19 @@ class Client:
 
 
 class ContinuousRunnerTest(unittest.TestCase):
+    def test_mysql_registration_requires_same_deadline_revision_and_physical_table(self):
+        deadline = '2026-12-15T04:05:06.123456Z'
+        approved = {'approval': {'expires_at': deadline, 'revision': 3}}
+        row = ['3', '112', '1', deadline]
+        M.check_mysql_registration(row, approved, True)
+        row[2] = '0'
+        M.check_mysql_registration(row, approved, False, '112')
+        for index, value in enumerate(['2', '113', '1', '2026-12-15T04:05:06.123457Z']):
+            bad = row.copy()
+            bad[index] = value
+            with self.assertRaises(M.SuiteError):
+                M.check_mysql_registration(bad, approved, False, '112')
+
     def test_inflight_stops_require_both_explicit_denials_and_apply_failures(self):
         tasks = {'postgresql': 2, 'mysql': 1}
         evidence = {'tasks': tasks}
