@@ -24,6 +24,12 @@ sys.modules[SPEC.name] = MODULE
 SPEC.loader.exec_module(MODULE)
 
 
+RUNTIME_JOBS = {
+    "ai_workflow", "document_workflow", "jupyter", "geopython_workflow", "math_workflow",
+    "model3d_workflow", "pointcloud_workflow", "raster_mosaic_runtime", "spark_workflow", "supermap_workflow",
+}
+
+
 class SelectModuleGateTest(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary_directory = tempfile.TemporaryDirectory()
@@ -285,7 +291,7 @@ class SelectModuleGateTest(unittest.TestCase):
 
         supermap = {"supermap_workflow"}
         all_jobs = selected({"ADDP_CI_EVENT": "workflow_dispatch", "ADDP_CI_HEAD": self.base})
-        self.assertEqual(14, len(all_jobs))
+        self.assertEqual(RUNTIME_JOBS | {"system", "develop", "transfer", "go", "cdc"}, all_jobs)
         frontend = workflow.replace("id: frontends\n        env:", "id: frontends\n        env:\n          ONLY_FRONTEND: yes")
         self.assertNotEqual(workflow, frontend)
         self.commit(MODULE.PLATFORM_WORKFLOW, frontend)
@@ -302,6 +308,7 @@ class SelectModuleGateTest(unittest.TestCase):
             ("Run System Go T1", "Run updated System Go T1", {"system"}),
             ("Run all tracked Go module tests", "Run updated Go tests", {"go", "cdc"}),
             ("Run production owner registration gate", "Run owner check", {"go"}),
+            ("name: AI Workflow GDAL tests", "name: AI Workflow native", {"ai_workflow"}),
             ("name: Document Workflow tests", "name: Document native", {"document_workflow"}),
             ("name: Jupyter Runtime deterministic tests", "name: Jupyter runtime", {"jupyter"}),
             ("contents: read", "contents: write", all_jobs),
@@ -345,6 +352,7 @@ class SelectModuleGateTest(unittest.TestCase):
             ("connect_force=false", 'echo data >> "$GITHUB_ENV"', False, False),
             ("name: Find the last successful Platform schedule", "name: Resolve base", False, False),
             ("name: Frontend CI registration", "name: Frontend registration", False, True),
+            ("name: AI Workflow GDAL tests", "name: Updated AI tests", True, True),
             ("name: Document Workflow tests", "name: Updated Document tests", True, False),
         ):
             with self.subTest(change=old):
@@ -1022,9 +1030,9 @@ class SelectModuleGateTest(unittest.TestCase):
                 self.assertEqual(set(), selected(event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base,
                                                          "ADDP_CI_SCHEDULE_BASE": self.base}))
         self.assertEqual({"math_workflow"}, selected(self.commit("engines/math-workflow/api_server.py")))
-        self.assertEqual(9, len(selected(edit("select_runtime_jobs"))))
-        self.assertEqual(9, len(selected(self.commit(path, source.replace("if args.runtime_jobs:", "if not args.runtime_jobs:")))))
-        self.assertEqual(9, len(selected(self.commit(path, source + "\nshared = True\n"))))
+        self.assertEqual(RUNTIME_JOBS, selected(edit("select_runtime_jobs")))
+        self.assertEqual(RUNTIME_JOBS, selected(self.commit(path, source.replace("if args.runtime_jobs:", "if not args.runtime_jobs:"))))
+        self.assertEqual(RUNTIME_JOBS, selected(self.commit(path, source + "\nshared = True\n")))
 
     def test_release_ignores_only_platform_entrypoints(self) -> None:
         source = SCRIPT.read_text()
