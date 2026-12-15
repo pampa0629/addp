@@ -30,7 +30,7 @@ PostgreSQL 建表语句预览只读，不改变生命周期或创建物理资源
 
 Model 声明 `logical_table_materialization` TaskProvider；已持久化的 LogicalTable 是任务定义事实源，任务 ID 等于逻辑表 ID，不新增或复制建表配置。仅已审批且配置目标的逻辑表可执行。手动入口和 Orchestrator 入口复用同一执行服务，写入 `common.task_executions`；执行冻结逻辑表版本，运行时必须匹配该版本。成功输出 `execution_id + target_locator`。
 
-建表使用公共 bounded execution 领取和租约协议；先签发精确引擎 read+ddl 授权再领取，执行上限 45 秒、租约 90 秒。过期租约收敛失败，不自动重放；用户重试产生新 execution。后台退出停止领取并取消在途执行。任务版本改变、草稿或结构冲突明确失败；不自动 ALTER。任务发现和状态协议沿用 TaskProvider，人工查看执行记录使用 Monitor。
+建表使用公共 bounded execution 领取和租约协议。仅在当前 Backend 向 System 注册有效时领取新任务，事务提交前复核。失去注册时停止新领取，恢复后继续发现原队列，已领取的执行仍按原租约处理。先签发精确引擎 read+ddl 授权再领取，执行上限 45 秒、租约 90 秒。过期租约收敛失败，不自动重放；用户重试产生新 execution。后台退出停止领取并取消在途执行。任务版本改变、草稿或结构冲突明确失败；不自动 ALTER。任务发现和状态协议沿用 TaskProvider，人工查看执行记录使用 Monitor。
 
 
 Model 只负责由已审批 LogicalTable 创建或校验目标物理表，以及显式删除仍由该逻辑表管理的目标表；不拥有数据刷新、暂存批次、封存或原子发布组。删除 MaterializationGroup、MaterializationBatch、物化读上下文和 prepare/seal/publish TaskProvider，不保留兼容入口。
