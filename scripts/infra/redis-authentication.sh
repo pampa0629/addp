@@ -19,7 +19,13 @@ acl=/run/addp-redis/users.acl
 hash() { printf %s "$1" | sha256sum | cut -d ' ' -f 1; }
 if [ "$scope" = infra ]; then
   : "${REDIS_PASSWORD:?Redis deployment password required}"
-  printf 'user default on #%s ~* &* +@all\n' "$(hash "$REDIS_PASSWORD")" > "$acl"
+  printf 'user default on #%s ~addp:* ~system:* ~ratelimit:* ~meta:* ~manager:tenant_* ~manager:cache:* &* +@all\n' "$(hash "$REDIS_PASSWORD")" > "$acl"
+  if [ -n "${MANAGER_SEARCH_REDIS_PASSWORD:-}" ]; then
+    [ "$MANAGER_SEARCH_REDIS_PASSWORD" != "$REDIS_PASSWORD" ] || { echo 'Manager search requires an independent credential' >&2; exit 1; }
+    printf 'user manager_search reset on #%s ~manager:search:* +hello +ping +select +info|server +client|setname +client|setinfo +get +set +del +pexpireat +hget +hset +hdel +hmget +hgetall +zadd +zrem +zrangebyscore +time +eval +evalsha +script|load\n' \
+      "$(hash "$MANAGER_SEARCH_REDIS_PASSWORD")" >> "$acl"
+    unset MANAGER_SEARCH_REDIS_PASSWORD
+  fi
   if [ -n "${DEVELOP_ADMISSION_REDIS_PASSWORD:-}" ]; then
     [ "$DEVELOP_ADMISSION_REDIS_PASSWORD" != "$REDIS_PASSWORD" ] || { echo 'Develop admission requires an independent credential' >&2; exit 1; }
     printf 'user addp_develop_admission reset resetchannels on #%s &develop:file:admission +subscribe +ping\n' \

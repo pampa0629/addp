@@ -172,7 +172,18 @@ Develop 向 NFS 输出 UDBX 时，仍在执行期向 Runtime 传入所选 NFS �
 
 #### 独占 Linux 单体站点
 
-在同架构 Linux 制包机上准备独占的本机 Docker 引擎，指定 `DOCKER_HOST` 并取消 `DOCKER_CONTEXT`。用同一版本准备微服务、前端、Worker、基础设施、下表中的可选组件和三个独立扩展的本地镜像。另需构建单体后端和 IAM 工具。仓库根目录执行以下命令。
+制包机和安装机使用同架构的 Linux（AMD64 或 ARM64）和各自独占的本机 Docker 引擎。制包机使用支持 `docker image inspect --platform` 和 `docker image save --platform` 的 Docker，已在 29.5.2 使用。指定 `DOCKER_HOST` 并取消 `DOCKER_CONTEXT`。从干净的 Git 工作树制包，在构建镜像前统一设置 `REGISTRY` 和固定的 `IMAGE_TAG`。单体制包默认使用 Git 短提交号，正式发行拒绝 `latest`。例如用以下设置准备同一提交的微服务、前端、Worker、基础设施、下表中的可选组件和三个独立扩展的本地镜像。
+
+```bash
+export REGISTRY=localhost:5001 IMAGE_TAG="$(git rev-parse --short HEAD)"
+```
+
+| 镜像 | Linux AMD64 默认值 | Linux ARM64 默认值 | 单体制包覆盖变量 |
+| --- | --- | --- | --- |
+| 平台 PostgreSQL | `${REGISTRY}/addp-infra-postgres:${IMAGE_TAG}` | `pampa0629/addp-postgres:15-arm64` | `POSTGRES_IMAGE` |
+| Business PostGIS | `postgis/postgis:15-3.4` | `imresamu/postgis-arm64:15-3.4` | `BUSINESS_POSTGRES_IMAGE` |
+
+AMD64 可用 `make build-images IMAGE_BUILD_ARGS="--verify --services infra-postgres,infra-minio"` 在制包机本地构建平台数据库和 MinIO。两个环境均使用 `addp-minio:RELEASE.2025-10-15T17-29-55Z`，使用上述构建结果时在独占引擎执行 `docker tag "$REGISTRY/addp-infra-minio:$IMAGE_TAG" addp-minio:RELEASE.2025-10-15T17-29-55Z`。准备好所有镜像后在仓库根目录执行以下命令。
 
 ```bash
 make build BUILD_ARGS="--services monolith"
@@ -180,26 +191,30 @@ make build-iam-bootstrap GOOS=linux
 make package-monolith-release
 ```
 
-输出为 `dist/addp-standalone-linux-<arch>.tar.gz` 和同名 `.sha256` 文件。将两者放到独占安装机的空目录。安装机需要同架构 Linux、Python 3.11+、Bash、OpenSSL、Docker 和 Compose v2。以下以 ARM64 为例，确认本地套接字属于专用空引擎后再设置环境变量。
+输出为 `dist/addp-standalone-<版本>-linux-<架构>.tar.gz` 和同名 `.sha256`。同版本同架构的已有输出不会被覆盖。将两者放到独占安装机的空目录。安装机需要同架构 Linux、Python 3.11+、Bash、OpenSSL、Docker 和 Compose v2 或更高版本。以下以 AMD64 的示例版本为例，替换为实际文件名。确认本地套接字属于专用空引擎后再设置环境变量。
 
 ```bash
-sha256sum -c addp-standalone-linux-arm64.tar.gz.sha256
-tar -xzpf addp-standalone-linux-arm64.tar.gz
-cd addp-standalone-linux-arm64
-sha256sum -c RELEASE.SHA256SUMS
+release=addp-standalone-v1.2.3-linux-amd64
+sha256sum -c "$release.tar.gz.sha256"
+tar -xzpf "$release.tar.gz"
+cd "$release"
+./addp version --verify
 unset DOCKER_CONTEXT
 export DOCKER_HOST=unix:///var/run/docker.sock
+./addp preflight --profile standard --port 18543 --extensions geopython jupyter business
 ./addp wizard
 ```
 
-`RELEASE.json` 记录制包仓库的提交、目标架构和扩展名称。镜像 ID 分别见站点和各扩展的 `images.json`。整包校验覆盖所有文件，安装器沿用站点和各扩展各自的 `SHA256SUMS`，仅要求所选的镜像归档。核心站点的 `images-core.tar` 含回切镜像和统一 Web 镜像，其他组为 `images-ai.tar`、`images-raster.tar`、`images-cdc.tar`。只需要站点包时可单独执行 `make package-monolith-site`，自行配套所需扩展。
+`preflight` 按计划选用与 `install` 一致的 `--profile`、`--components` 和端口，可省略 `--extensions`。默认检查标准安装和回环端口 18543。它检查引擎独占、系统和镜像架构、依赖、目录与配置权限、端口、所选归档及摘要，报告资源和磁盘余量。归档大小只供估算，需另留解压和数据空间。预检不导入镜像、不创建站点。向导确认和脚本安装会在首次导入前重做检查。
+
+`RELEASE.json` 记录版本、制包仓库提交、UTC 制包时间、目标架构和扩展名称。安装前 `./addp version --json` 可离线查询，安装后还会核对站点与引擎归属、报告当前运行形态和发现的镜像差异。加 `--verify` 按 `RELEASE.SHA256SUMS` 校验整包，缺少未选扩展也会失败。服务健康度另用 `diagnose`。制包提交标识制包工作树，交付前仍须核对预构建镜像和二进制的来源。镜像 ID 分别见站点和各扩展的 `images.json`。整包校验覆盖所有文件，安装器沿用站点和各扩展各自的 `SHA256SUMS`，仅要求所选的镜像归档。核心站点的 `images-core.tar` 含回切镜像和统一 Web 镜像，其他组为 `images-ai.tar`、`images-raster.tar`、`images-cdc.tar`。只需要站点包时可单独执行 `make package-monolith-site`，自行配套所需扩展。
 
 发行包内的 `./addp` 调用原有的 `monolith/deployment.py`。下文运行命令中的 `python3 monolith/deployment.py` 可换成 `./addp`，包括 `install` 和 `add`。`./addp start` 以单体方式启动，`./addp microservices` 在本站点内回切到同版本微服务。扩展仍独立启停。请在解包目录运行，管理员清单的相对路径也按该目录解析。
 
 | 安装方式 | 包含内容 | 单体正常运行时的常驻容器数 |
 | --- | --- | --- |
-| 基础 `basic` | Go 单体、Nginx、Security 服务与 Worker、Meta 和 Quality Worker、Transfer 两类 Worker，以及 PostgreSQL、Redis、Manager 搜索 Redis、MinIO、Meilisearch、FalkorDB | 14 |
-| 标准 `standard`（默认） | 基础加 `ai` 和 `raster` | 18 |
+| 基础 `basic` | Go 单体、Nginx、Security 服务与 Worker、Meta 和 Quality Worker、Transfer 两类 Worker，以及 PostgreSQL、Redis、MinIO、Meilisearch、FalkorDB | 13 |
+| 标准 `standard`（默认） | 基础加 `ai` 和 `raster` | 17 |
 | 自定义 `custom` | 基础加显式选择的一个或多个组件，不能重复 | 依选择增加 |
 
 - `ai` 增加 Inference、Copilot 和 Agent 三个后端，沿用平台的数据库准备和模块声明发布流程。没有选择时，站点屏蔽 Agent 和 Inference 静态入口。模型部署和场景绑定仍由部署方完成。
@@ -234,6 +249,58 @@ python3 monolith/deployment.py status
 在站点目录执行 `python3 monolith/deployment.py diagnose` 查看基础诊断。加 `--json` 可将结构化结果输出到标准输出。诊断沿用站点引擎和网络归属检查，根据实际运行形态核对常驻容器、健康检查、镜像、重启和内存不足退出标记，并请求站点回环入口的 `/health/ready`。未配置容器探针的服务只能确认进程状态。停止、部分运行、两种形态冲突或入口未就绪时返回非零。诊断不启停容器，不采集日志正文、环境变量或凭据，不证明 IAM 已初始化或外部数据链路可用。
 
 独立组件随站点启停，切换后端形态时保持运行，不新增宿主端口。站点仅提供隔离内网和回环 HTTP 入口。启动后检查服务就绪、Gateway 业务接口和所选组件的实际功能。独立计算引擎、Business 和完整观测链路不随包安装。集中指标的证书和 HTTPS 接入要求见[指标中心与来源](../../scripts/infra/docs/指标中心与来源.md)。
+
+#### 升级已有单体站点
+
+本入口用于同架构的离线发行包。默认要求部署模板与基础设施一致，支持下述 Manager 搜索缓存切换。制包方先核对迁移路径和兼容性，再用 `UPGRADE_FROM="v1.2.2" make package-monolith-release` 声明支持的来源。可用空格分隔多个 Git 引用。制包时逐一核实是当前提交的严格祖先，将完整提交号写入 `RELEASE.json` 的 `upgrade_from`。留空时只允许新装。提交关系不能证明数据库可降级。其他服务拓扑、基础设施镜像或已有扩展配置变更仍需单独适配。
+
+**Manager 独立 Redis 合入平台 Redis。** 对于使用标准临时缓存的旧站点，仍使用下方统一升级命令。预检核对新旧部署模板、停稳的独立容器与实际挂载、平台卷及独立凭据。请保留旧容器，使用 `stop` 停机。若模板未经适配、旧服务挂有持久卷或两套密码相同，预检会拒绝切换。不要通过删除旧配置或容器绕开检查。
+
+升级沿用平台 Redis 数据卷，重建平台 Redis 容器，保留 `manager_search` 专用账号、原独立密码及 `manager:search:*` 键范围。单体和本站点的微服务都使用平台 Redis 地址。旧实例只存放五分钟内的混合搜索续查进度，停机即失效，用户需重新发起检索。个人搜索历史保存在 Manager 数据库中。升级失败后按下文恢复，旧站点启动时会重新创建独立临时缓存。恢复后同样需要重新检索。详见[集合检索鉴权与续查](../spec/authorization/集合检索鉴权与续查.md)。
+
+以下示例假设现有目录名为 `site`。使用原部署用户、原独占 Docker 引擎和可信的新版发行包，按上文校验外层摘要并在 `site` 同级解包，避免覆盖旧文件。安排维护窗口，停止接收任务、等在途任务完成并关闭 Notebook 会话。按各扩展自己的流程备份数据，只停止已安装的扩展。
+
+```bash
+cd site
+./addp extension jupyter stop
+./addp extension geopython stop
+./addp extension business stop
+./addp stop
+cd "../$release"
+./addp version --verify
+./addp upgrade --site ../site --check
+# 核对来源、目标、端口、组件和备份空间后执行
+./addp upgrade --site ../site
+cd ../site
+./addp version --verify
+./addp diagnose
+```
+
+`--check` 要求引擎无运行容器，只读检查站点归属、发行清单、组件和扩展、挂载、平台卷、端口与空间，不导入镜像。空间估算不含所有解压和归档开销，请留余量。执行时重新检查，再导入镜像，在同级私有目录 `site.backup-*` 保存 `state.tar`、平台卷冷备 `volumes.tar` 和 `SHA256SUMS`。目录内含凭据和业务数据，须按敏感数据保护。可在备份目录用 `sha256sum -c SHA256SUMS` 校验。独立扩展的数据卷另行备份。
+
+升级沿用原绝对路径和站点状态，新解包目录移到 `site`，旧版文件及自放在旧目录中的其他文件移到备份的 `release/`。沿用原数据库与 IAM，执行模块迁移和声明发布后以单体形态启动。无需重新初始化管理员。核对原账号、租户、业务记录和组件选择，按需用 `./addp extension <名称> start` 启动已安装的扩展。
+
+#### 恢复未完成的单体升级
+
+升级中止后先保留现场和日志。若失败发生在备份阶段，旧站点尚未换版，不要覆盖数据卷。若已换版且 `state/upgrade-pending` 存在，普通启动会被拦截。使用支持恢复的新版升级程序生成的本次备份，保持原部署用户、原路径、独占引擎、原网络和旧镜像不变。确认全部容器和任务停稳，独立扩展保持停止。不要用同版本微服务切换代替恢复，也不要用旧程序直接连接已迁移的数据库。
+
+在新的终端中进入原站点绝对路径，使用升级时的本地 Docker 套接字。以下按实际站点路径和升级打印的备份目录替换。预检只读，核对失败标记、备份及旧版文件摘要、站点和卷归属、组件、镜像和暂存空间。恢复需要在站点所在文件系统额外容纳一份旧版发行目录和解包后的状态，Docker 数据盘也要有足够空间写回原卷。
+
+```bash
+site=/srv/addp/site
+backup=/srv/addp/site.backup-xxxxxxxx
+cd "$site"
+./addp restore --backup "$backup" --check
+# 确认允许丢弃升级尝试期间写入的平台数据，再执行
+./addp restore --backup "$backup"
+cd "$site"
+./addp start
+./addp diagnose
+```
+
+恢复会移除已停止的本站点平台容器，用升级前冷备**覆盖全部平台卷**并逐卷比对，恢复原程序、配置、IAM 状态及组件选择。独立扩展的数据卷保持原状，需要核对扩展与平台的数据一致性。恢复后站点保持停止。原备份仍在，失败版本及其配置位于同级私有目录 `site.failed-*/release`。该目录不含失败时的平台数据卷副本。切换目录后务必重新进入原站点绝对路径，原终端可能仍在移动后的目录中。
+
+恢复中途报错时保持停机，保留本次备份和失败标记，查明原因后重新预检。恢复成功后用原密码登录，检查租户、已有业务数据和组件，再按需逐项启动扩展。排除原升级故障后，把新版重新解包到同级空目录，重新执行升级预检及升级。恢复入口不接受其他站点的备份、历史备份或已成功升级的站点。
 
 #### 按需安装独立运行时和 Business
 

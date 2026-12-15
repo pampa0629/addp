@@ -13,7 +13,6 @@ import (
 	transferauthorization "github.com/addp/transfer/internal/authorization"
 	"github.com/addp/transfer/internal/service"
 	"github.com/gin-gonic/gin"
-	"github.com/redis/go-redis/v9"
 	swaggerFiles "github.com/swaggo/files"
 	ginSwagger "github.com/swaggo/gin-swagger"
 )
@@ -27,7 +26,6 @@ func SetupRouter(
 	fieldDefinitionRecommendationService *service.FieldDefinitionRecommendationService,
 	systemURL string,
 	metaURL string,
-	redisClient *redis.Client,
 	systemClient *commonClient.SystemClient,
 	systemServiceClient *commonClient.SystemServiceClient,
 	lifecycle *modulelifecycle.Controller,
