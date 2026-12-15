@@ -33,6 +33,7 @@
               {{ t('monitor.alert.cdc_generation', { generation: row.details?.generation }) }}
               <span v-if="row.details?.evaluation_state" data-testid="cdc-performance-evaluation"> · {{ t(`monitor.alert_rule.evaluation_states.${row.details.evaluation_state}`) }}</span>
               <span v-if="row.signal_code === 'cdc_capture_failed'" data-testid="cdc-capture-failure-duration"> · {{ t('monitor.alert.capture_failure_duration', { seconds: row.details?.trigger_seconds }) }}</span>
+              <span v-if="['cdc_target_write_blocked', 'cdc_target_write_unverified'].includes(row.signal_code) && row.details?.trigger_seconds > 0"> · {{ t('monitor.alert.write_duration', { seconds: row.details.trigger_seconds }) }}</span>
               <span v-if="cdcRiskReasons.includes(row.details?.reason)"> · {{ t(`monitor.alert.cdc_reasons.${row.details.reason}`) }}</span>
             </div>
           </template>
@@ -86,8 +87,8 @@ const { t, te } = useI18n()
 const authStore = useAuthStore()
 const router = useRouter()
 const route = useRoute()
-const cdcRiskCodes = ['cdc_source_recovery_lost', 'cdc_buffer_recovery_lost', 'cdc_capture_failed', 'cdc_consumer_stalled', 'cdc_capture_delayed', 'cdc_backlog_high']
-const cdcRiskReasons = ['slot_missing', 'wal_lost', 'buffer_position_lost', 'connector_not_running', 'task_not_running', 'source_disconnected']
+const cdcRiskCodes = ['cdc_source_recovery_lost', 'cdc_buffer_recovery_lost', 'cdc_capture_failed', 'cdc_consumer_stalled', 'cdc_capture_delayed', 'cdc_backlog_high', 'cdc_target_write_blocked', 'cdc_target_write_unverified']
+const cdcRiskReasons = ['slot_missing', 'wal_lost', 'buffer_position_lost', 'connector_not_running', 'task_not_running', 'source_disconnected', 'approval_revoked', 'approval_expired', 'approval_missing', 'target_changed', 'connection_unavailable', 'unverified']
 const resolveRouteState = routeQuery => resolveMonitorTabRouteState(routeQuery, ['incidents', 'rules'], 'incidents')
 const activeView = ref(resolveRouteState(route.query).tab)
 const loading = ref(false)

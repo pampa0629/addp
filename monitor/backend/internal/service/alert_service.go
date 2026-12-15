@@ -22,7 +22,7 @@ var supportedAlertCodes = []string{
 	"recovery_circuit_open", "recovery_half_open", "recovery_waiting", "recovery_ready",
 	"retention_critical", "retention_degraded", "checkpoint_stalled", "diagnostics_error", "schema_change_blocked",
 	"source_recovery_critical", "source_recovery_unavailable", "source_transactions_unavailable",
-	"cdc_source_recovery_lost", "cdc_buffer_recovery_lost", "cdc_capture_failed",
+	"cdc_source_recovery_lost", "cdc_buffer_recovery_lost", "cdc_capture_failed", cdcWriteBlocked, cdcWriteUnverified,
 }
 
 type observationSignal struct {
@@ -32,6 +32,7 @@ type observationSignal struct {
 }
 
 type activeAlertSignal struct {
+	escalateFrom         string
 	TenantID             int
 	Module               string
 	TaskType             string
@@ -76,7 +77,8 @@ type ListAlertsResponse struct {
 	TotalPages int                           `json:"total_pages"`
 }
 
-func (s *AlertService) Evaluate(ctx context.Context, now time.Time) error {
+func (s *AlertService) evaluate(ctx context.Context, clock func() time.Time) error {
+	now := clock()
 	continuousSignals, err := s.evaluateContinuousSignals(ctx, now)
 	if err != nil {
 		return err
@@ -85,13 +87,13 @@ func (s *AlertService) Evaluate(ctx context.Context, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	cdcSignals, preserve, err := s.evaluateCDCRisks(ctx, now)
+	cdcSignals, preserve, err := s.evaluateCDCRisks(ctx, clock)
 	if err != nil {
 		return err
 	}
 	signals := append(continuousSignals, ruleSignals...)
 	signals = append(signals, cdcSignals...)
-	return s.reconcileSignals(ctx, signals, preserve, now)
+	return s.reconcileSignals(ctx, signals, preserve, clock())
 }
 
 func (s *AlertService) evaluateContinuousSignals(ctx context.Context, now time.Time) ([]activeAlertSignal, error) {
@@ -287,6 +289,15 @@ func validateRuleSignalTx(tx *gorm.DB, signal activeAlertSignal) (activeAlertSig
 }
 
 func (s *AlertService) upsertActiveAlert(tx *gorm.DB, signal activeAlertSignal, now time.Time) error {
+	if signal.escalateFrom != "" {
+		// Change the active key before the upsert. The incident keeps its ID,
+		// acknowledgement and suppression; the outbox sees one escalation.
+		if err := tx.Model(&monitorModels.AlertIncident{}).
+			Where("tenant_id = ? AND fingerprint = ? AND signal_code = ? AND status IN ?", signal.TenantID, signal.escalateFrom, cdcWriteBlocked, []string{monitorModels.AlertStatusOpen, monitorModels.AlertStatusAcknowledged}).
+			Updates(map[string]interface{}{"signal_code": signal.Code, "fingerprint": signal.Fingerprint}).Error; err != nil {
+			return err
+		}
+	}
 	insert := `INSERT INTO monitor.alert_incidents
 		(tenant_id, module, task_type, source_task_id, execution_id, alert_rule_id, rule_id, rule_name, signal_code, fingerprint, severity, status, details, opened_at, last_observed_at, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?)`
