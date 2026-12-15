@@ -14,6 +14,8 @@
 
 `common/logger.WithoutSQLValues` 是 ORM 查询日志的统一值过滤器。它保留委托日志器的级别、SQL 结构、耗时和影响行数，在 GORM 格式化前移除绑定参数，且只向日志器提供固定错误类别、错误类型或合法 SQLSTATE；不修改实际数据库错误或绑定值。Meta Backend、Meta Worker 和 Develop 通过 common/logger.RuntimeSQLLogger 统一使用这个过滤器，默认保留错误和慢查询。
 
+平台 MySQL 与 OceanBase 共用 `infra/database/mysql` 方言。开启 GORM `TranslateError` 后，仓储用 `errors.Is` 判断重复键或外键冲突，用 `errors.As` 取得原始 `*mysql.MySQLError` 核对约束。对外沿用通用错误文本，具体业务冲突由模块判定。不要仅凭 SQLSTATE、错误文本或连接中断推断提交结果。实库对照在 MySQL 的 `platform-execution` 和三节点的 `TestOceanBaseCommonRuntime` 运行。
+
 `common/exportartifact` 独占导出会话、请求摘要和发起用户来源核验实现。派发前保存绑定 execution UUID 与完整请求摘要；仅固定 Transfer 服务经过 owner 专用 Permission 核验后取得发起用户事实。`common/client` 通过 System 活动 Backend 注册信息调用来源接口，禁止客户端自报用户、回调 URL 或传递 User Token。来源只用于 `triggered_by` 与本人观测隔离，不派生执行或数据授权。
 
 ```text

@@ -96,6 +96,7 @@ func TestOceanBaseCommonRuntime(t *testing.T) {
 	if err := execution.CreatePending(ctx, db, &item); err != nil {
 		t.Fatal(err)
 	}
+	schema.CheckMySQLExecutionErrors(t, db, item.ExecutionID)
 	_, lease, err := execution.ClaimNext(ctx, db, execution.ClaimOptions{
 		Module: item.Module, TaskType: item.TaskType, Source: item.Source,
 		WorkerID: "oceanbase-common-install", LeaseDuration: time.Minute,
