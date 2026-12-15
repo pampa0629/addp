@@ -125,7 +125,7 @@ func TestIntegrationPostgresGraphBuildInputRuntime(t *testing.T) {
 				if err := db.Model(&control).Update("snapshot", string(changed)).Error; err != nil {
 					t.Fatal(err)
 				}
-				item, lease, _, _, err := repo.ClaimBuild(ctx, e, "g8-snapshot", time.Minute)
+				item, lease, _, _, err := repo.ClaimBuild(ctx, e, "g8-snapshot", time.Minute, func() bool { return true })
 				if err != nil || item != nil || lease != nil {
 					t.Fatalf("changed ontology snapshot produced a claim: %v", err)
 				}
@@ -199,7 +199,7 @@ func TestIntegrationPostgresGraphBuildInputRuntime(t *testing.T) {
 				buildRepo: repo, materialReader: reader, httpClient: server.Client(), copilotURL: server.URL, serviceTokenSource: graphServiceToken{},
 				graphDataSvc: NewGraphDataService(graphs, repository.NewOntologyRepository(db), commonclient.NewSystemServiceClient(server.URL, graphServiceToken{}, server.Client()), nil),
 			}
-			item, lease, runtime, control, err := repo.ClaimBuild(ctx, e, "g8-runtime", time.Minute)
+			item, lease, runtime, control, err := repo.ClaimBuild(ctx, e, "g8-runtime", time.Minute, func() bool { return true })
 			if err != nil || item == nil || lease == nil || runtime == nil {
 				t.Fatalf("claim exact fixture: %v", err)
 			}
