@@ -42,6 +42,11 @@ func (r *FileExecutionRepository) CreateBoundPending(ctx context.Context, item *
 	}
 	var result *commonclient.DevelopFileExecutionFacts
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if item.ExecutionConfig["production_step"] != nil {
+			if err := consumeParentStep(tx, item); err != nil {
+				return err
+			}
+		}
 		if err := requireOnline(tx, release); err != nil {
 			return err
 		}
@@ -468,4 +473,44 @@ func (r *FileExecutionRepository) PendingAdmissions(ctx context.Context, limit i
 		candidates = append(candidates, PendingFileAdmission{Facts: facts, Issued: issued})
 	}
 	return candidates, nil
+}
+
+func consumeParentStep(tx *gorm.DB, item *commonexecution.TaskExecution) error {
+	var parent commonexecution.TaskExecution
+	if item.ParentExecutionID == nil {
+		return ErrReleaseConflict
+	}
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id=? AND execution_id=?", item.TenantID, *item.ParentExecutionID).Take(&parent).Error; err != nil {
+		return err
+	}
+	id, err := commonexecution.ParseSourceTaskIDUint(item.SourceTaskID)
+	if err != nil || parent.CurrentStep == nil || item.ExecutionConfig["production_step"] != *parent.CurrentStep {
+		return ErrReleaseConflict
+	}
+	pin, err := commonexecution.ConsumeProductionStep(tx, &parent, item.Module, item.TaskType, id, item.TriggerType)
+	if err != nil || pin == nil {
+		return ErrReleaseConflict
+	}
+	var origin struct {
+		Inputs struct {
+			Origin struct {
+				Digest string `json:"plan_hash"`
+				Number int64  `json:"release_number"`
+			} `json:"task_origin"`
+		} `json:"inputs"`
+	}
+	data, err := json.Marshal(item.ExecutionConfig)
+	if err != nil || json.Unmarshal(data, &origin) != nil || origin.Inputs.Origin.Digest != pin.Digest || origin.Inputs.Origin.Number != pin.Number {
+		return ErrReleaseConflict
+	}
+	return commonexecution.CopyActorOrigin(item, &parent)
+}
+
+func (r *DevTaskRepository) EnqueueProductionChild(ctx context.Context, item *commonexecution.TaskExecution, insert func(*commonexecution.TaskExecutionRepository) error) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := consumeParentStep(tx, item); err != nil {
+			return err
+		}
+		return insert(commonexecution.NewTaskExecutionRepository(tx))
+	})
 }

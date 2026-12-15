@@ -17,6 +17,12 @@
 
     <el-table :data="executions" style="width: 100%" v-loading="loading">
       <el-table-column prop="execution_id" :label="t('orchestrator.executionList.colExecutionId')" width="260" show-overflow-tooltip></el-table-column>
+      <el-table-column :label="t('orchestrator.versions.origin')" width="152">
+        <template #default="{ row }">
+          <el-tag v-if="row.environment === 'production'" type="success">{{ t('orchestrator.versions.production') }} #{{ row.release_number }} · v{{ row.revision }}</el-tag>
+          <span v-else>{{ row.environment === 'development' ? t('orchestrator.versions.draft') : '—' }}</span>
+        </template>
+      </el-table-column>
       <el-table-column :label="t('orchestrator.executionList.colStatus')" width="120">
         <template #default="scope">
           <el-tag :type="executionStatusType(scope.row.status)">

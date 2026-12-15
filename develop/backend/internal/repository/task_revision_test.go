@@ -20,6 +20,9 @@ func TestTaskRevisionStorage(t *testing.T) {
 
 func checkRevisionStorage(t *testing.T, db *gorm.DB) {
 	t.Helper()
+	if err := ensureTestReleaseStore(db); err != nil {
+		t.Fatal(err)
+	}
 	ctx := t.Context()
 	r := NewDevTaskRepository(db)
 	node := map[string]any{"id": "a", "operator": "load", "params": map[string]any{"layer": "山地"}, "depends_on": []any{}}
@@ -124,4 +127,11 @@ func checkRevisionStorage(t *testing.T, db *gorm.DB) {
 	if err := r.EnqueueRelease(ctx, &release, queue); !errors.Is(err, gorm.ErrRecordNotFound) || calls != 1 {
 		t.Fatal("deleted task queued", err)
 	}
+}
+
+func ensureTestReleaseStore(db *gorm.DB) error {
+	if db.Dialector.Name() == "mysql" {
+		return nil
+	}
+	return execution.EnsureReleaseStore(db)
 }

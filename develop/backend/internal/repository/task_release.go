@@ -94,6 +94,17 @@ func (r *DevTaskRepository) AppendRelease(ctx context.Context, row *models.TaskR
 		}
 		row.Number = expected + 1
 		row.CreatedAt = time.Now().UTC()
+		var task models.DevTask
+		if err := tx.Select("dev_type").Where("tenant_id=? AND id=?", row.TenantID, row.TaskID).Take(&task).Error; err != nil {
+			return err
+		}
+		ref := execution.ReleaseRef{ManualOnly: row.ManualOnly, Module: "develop", TaskType: task.DevType, TaskID: row.TaskID, Number: row.Number, Revision: row.RevisionNumber, Digest: row.PlanHash}
+		if err := execution.ChangeProduction(tx, row.TenantID, ref, row.Action == "offline", nil, nil); err != nil {
+			if errors.Is(err, execution.ErrReleaseUnavailable) {
+				return ErrReleaseConflict
+			}
+			return err
+		}
 		return tx.Create(row).Error
 	})
 }

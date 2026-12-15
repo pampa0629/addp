@@ -3,6 +3,7 @@ package models
 import "time"
 
 type TaskRelease struct {
+	ManualOnly      bool      `gorm:"-" json:"manual_only,omitempty"`
 	TenantID        uint      `gorm:"primaryKey;autoIncrement:false" json:"-"`
 	TaskID          uint      `gorm:"primaryKey;autoIncrement:false" json:"-"`
 	Number          int64     `gorm:"primaryKey;autoIncrement:false" json:"number"`

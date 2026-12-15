@@ -153,6 +153,9 @@ func (s *DevTaskService) RunRelease(ctx context.Context, e *DevExecutor, tenant,
 }
 
 func (s *DevTaskService) prepareRelease(ctx context.Context, e *DevExecutor, row models.TaskRelease, user uint, bearer string, checkEvidence bool) (*models.TaskReleasePreview, *preparedParameterizedDevTask, error) {
+	return s.buildRelease(ctx, e, row, user, bearer, checkEvidence, nil)
+}
+func (s *DevTaskService) buildRelease(ctx context.Context, e *DevExecutor, row models.TaskRelease, user uint, bearer string, checkEvidence bool, pin *execution.ReleaseRef) (*models.TaskReleasePreview, *preparedParameterizedDevTask, error) {
 	task, err := s.devTaskRepo.ReleaseIdentity(ctx, row.TenantID, row.TaskID)
 	if err != nil {
 		return nil, nil, err
@@ -196,16 +199,22 @@ func (s *DevTaskService) prepareRelease(ctx context.Context, e *DevExecutor, row
 		return nil, nil, err
 	}
 	facts, ok := executionUserFacts(ctx)
-	if !ok || !releasePermissions(facts, effects) {
+	if pin == nil && (!ok || !releasePermissions(facts, effects)) {
 		return nil, nil, ErrReleasePermission
 	}
 	identities, err := e.releaseResourceIdentities(ctx, row.TenantID, view.Slots)
 	if err != nil {
 		return nil, nil, err
 	}
+	choices, _ := models.QueryProtectionChoices(task.Content)
+	exportChoices, _ := models.QueryExportProtectionChoices(task.Content)
+	row.ManualOnly = len(effects) != 1 || effects[0] != "read" || len(choices)+len(exportChoices) > 0
 	row.PlanHash, err = releaseDigest([]any{row.ContentHash, row.RevisionNumber, row.TestExecutionID, prepared.task.Content, prepared.task.ExecutionConfig, prepared.inputs, effects, view.Slots, identities})
 	if err != nil {
 		return nil, nil, err
+	}
+	if pin != nil && (row.ManualOnly || row.PlanHash != pin.Digest || task.DevType != pin.TaskType) {
+		return nil, nil, ErrReleasePlan
 	}
 	return &models.TaskReleasePreview{Release: row, Slots: view.Slots, Effects: effects}, prepared, nil
 }

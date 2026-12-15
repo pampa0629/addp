@@ -270,7 +270,7 @@ func TestRequireTenantIDRejectsTenantlessIdentity(t *testing.T) {
 	}
 }
 
-func TestOrchestrationHandlersHideCrossTenantResources(t *testing.T) {
+func versionTestDB(t *testing.T) *gorm.DB {
 	gin.SetMode(gin.TestMode)
 	dsn := "file:" + strings.ReplaceAll(t.Name(), "/", "_") + "?mode=memory&cache=shared"
 	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
@@ -281,6 +281,7 @@ func TestOrchestrationHandlersHideCrossTenantResources(t *testing.T) {
 		t.Fatalf("attach orchestrator schema: %v", err)
 	}
 	if err := db.Exec(`CREATE TABLE orchestrator.orchestrations (
+ version INTEGER DEFAULT 1, base_revision INTEGER DEFAULT 0, release_number INTEGER DEFAULT 0, online BOOLEAN DEFAULT false, draft_enabled BOOLEAN DEFAULT false, draft_schedule TEXT,
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		tenant_id INTEGER NOT NULL,
 		name TEXT NOT NULL,
@@ -307,6 +308,16 @@ func TestOrchestrationHandlersHideCrossTenantResources(t *testing.T) {
 	)`).Error; err != nil {
 		t.Fatalf("create orchestration table: %v", err)
 	}
+	conn, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = conn.Close() })
+	return db
+}
+func TestOrchestrationHandlersHideCrossTenantResources(t *testing.T) {
+	db := versionTestDB(t)
 	repo := repository.NewOrchestrationRepository(db)
 	orch := models.Orchestration{
 		TenantID: 7,

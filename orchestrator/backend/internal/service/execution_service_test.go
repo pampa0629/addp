@@ -145,6 +145,7 @@ func newOrchestratorExecutionServiceTestDB(t *testing.T) *gorm.DB {
 	t.Cleanup(func() { _ = connection.Close() })
 	statements := []string{
 		`CREATE TABLE orchestrator.orchestrations (
+ version INTEGER DEFAULT 1, base_revision INTEGER DEFAULT 0, release_number INTEGER DEFAULT 0, online BOOLEAN DEFAULT false, draft_enabled BOOLEAN DEFAULT false, draft_schedule TEXT,
 			id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL, name TEXT NOT NULL, description TEXT,
 			steps JSON NOT NULL, editor_layout JSON NOT NULL DEFAULT '{}', enabled BOOLEAN, schedule TEXT, last_run_at DATETIME, next_run_at DATETIME,
 			last_execution_id TEXT, last_execution_status TEXT, created_by INTEGER,

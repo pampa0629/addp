@@ -73,7 +73,7 @@ func NewOrchestrationHandler(
 // Create 创建编排
 // @Summary 创建编排 | Create orchestration
 // @Description 严格解析编排定义并拒绝未知字段，统一校验 Step、DAG、模板依赖、任务引用、递归引用和调度表达式 | Strictly parse the orchestration definition, reject unknown fields, and validate steps, DAG, template dependencies, task references, recursive references, and schedule expressions
-// @Description 保存时从当前 User 为定义绑定任务授权主体，另需编排执行与执行授权创建权限；凭据仅在同步请求内转发 | Bind the definition to the current User task authorization subject when saving, requiring workflow execute and execution authorization create; forward credentials only within the synchronous request
+// @Description 保存草稿不改变生产计划和授权 | Saving a draft preserves the production schedule and authority
 // @Tags Orchestrator
 // @Accept json
 // @Produce json
@@ -82,7 +82,7 @@ func NewOrchestrationHandler(
 // @Failure 400 {object} models.ErrorResponse "编排定义或执行参数无效 | Invalid orchestration definition or execution parameters"
 // @Failure 403 {object} models.ErrorResponse "当前身份未绑定租户 | Current identity is not bound to a tenant"
 // @x-addp-auth-mode "permission"
-// @x-addp-required-permissions ["orchestrator.workflow.create","orchestrator.workflow.execute","system.execution_authorization.create"]
+// @x-addp-required-permissions ["orchestrator.workflow.create","orchestrator.workflow.execute"]
 // @Router /orchestrations [post]
 // @Security BearerAuth
 func (h *OrchestrationHandler) Create(c *gin.Context) {
@@ -104,9 +104,8 @@ func (h *OrchestrationHandler) Create(c *gin.Context) {
 	if !h.validateOrchestrationDefinition(c, &orch) {
 		return
 	}
-	if !h.authorizeOrchestrationDefinition(c, &orch, input) {
-		return
-	}
+	orch.DraftEnabled, orch.DraftSchedule = orch.Enabled, orch.Schedule
+	orch.Enabled, orch.Schedule, orch.NextRunAt = false, "", nil
 
 	if err := h.orchRepo.Create(&orch); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -175,7 +174,7 @@ func (h *OrchestrationHandler) Get(c *gin.Context) {
 // Update 更新编排
 // @Summary 更新编排 | Update orchestration
 // @Description 严格解析编排定义并拒绝未知字段，统一校验 Step、DAG、模板依赖、任务引用、递归引用和调度表达式 | Strictly parse the orchestration definition, reject unknown fields, and validate steps, DAG, template dependencies, task references, recursive references, and schedule expressions
-// @Description 保存时从当前 User 为定义绑定任务授权主体，另需编排执行与执行授权创建权限；凭据仅在同步请求内转发 | Bind the definition to the current User task authorization subject when saving, requiring workflow execute and execution authorization create; forward credentials only within the synchronous request
+// @Description 保存草稿不改变生产计划和授权 | Saving a draft preserves the production schedule and authority
 // @Tags Orchestrator
 // @Accept json
 // @Produce json
@@ -186,7 +185,7 @@ func (h *OrchestrationHandler) Get(c *gin.Context) {
 // @Failure 404 {object} models.ErrorResponse "编排不存在 | Orchestration not found"
 // @Failure 403 {object} models.ErrorResponse "当前身份未绑定租户 | Current identity is not bound to a tenant"
 // @x-addp-auth-mode "permission"
-// @x-addp-required-permissions ["orchestrator.workflow.update","orchestrator.workflow.execute","system.execution_authorization.create"]
+// @x-addp-required-permissions ["orchestrator.workflow.update","orchestrator.workflow.execute"]
 // @Router /orchestrations/{id} [put]
 // @Security BearerAuth
 func (h *OrchestrationHandler) Update(c *gin.Context) {
@@ -210,17 +209,21 @@ func (h *OrchestrationHandler) Update(c *gin.Context) {
 	if !bindOrchestrationRequest(c, &input) {
 		return
 	}
-	input.ApplyTo(orch)
-
-	if !h.validateOrchestrationDefinition(c, orch) {
+	if input.Version != orch.Version {
+		releaseConflict(c)
 		return
 	}
-	if !h.authorizeOrchestrationDefinition(c, orch, input) {
+	draft := *orch
+	input.ApplyTo(&draft)
+
+	if !h.validateOrchestrationDefinition(c, &draft) {
 		return
 	}
-
+	draft.DraftEnabled, draft.DraftSchedule = draft.Enabled, draft.Schedule
+	draft.Enabled, draft.Schedule, draft.NextRunAt = orch.Enabled, orch.Schedule, orch.NextRunAt
+	orch = &draft
 	if err := h.orchRepo.UpdateForTenant(orch); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		releaseConflict(c)
 		return
 	}
 
@@ -230,21 +233,14 @@ func (h *OrchestrationHandler) Update(c *gin.Context) {
 func (h *OrchestrationHandler) authorizeOrchestrationDefinition(
 	c *gin.Context,
 	orch *models.Orchestration,
-	definition models.OrchestrationDefinitionRequest,
+	definitionHash string,
 ) bool {
 	if h.taskAuthorizationClient == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "task authorization service is unavailable"})
 		return false
 	}
-	definitionHash, err := definition.AuthorizationHash()
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return false
-	}
-	if orch.AuthorizationRef == nil || *orch.AuthorizationRef == uuid.Nil {
-		value := uuid.New()
-		orch.AuthorizationRef = &value
-	}
+	value := uuid.New()
+	orch.AuthorizationRef = &value
 	token := bearerToken(c.GetHeader("Authorization"))
 	if token == "" {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "authentication required"})
@@ -269,6 +265,11 @@ func (h *OrchestrationHandler) authorizeOrchestrationDefinition(
 	principalID, _ := strconv.ParseInt(subject.PrincipalID, 10, 64)
 	membershipID, _ := strconv.ParseInt(subject.TenantMembershipID, 10, 64)
 	authorizationVersion, _ := strconv.ParseInt(subject.AuthorizationVersion, 10, 64)
+	actor := executionActorFromGin(c)
+	if subject.TenantID != strconv.FormatUint(uint64(orch.TenantID), 10) || principalID != actor.PrincipalID || membershipID != actor.TenantMembershipID || authorizationVersion != actor.AuthorizationVersion {
+		c.JSON(http.StatusForbidden, gin.H{"error": commoni18n.T(c, "orchestrator.error.release_conflict")})
+		return false
+	}
 	orch.AuthorizationSubjectID = &subjectID
 	orch.AuthorizationDefinitionHash = &definitionHash
 	orch.AuthorizationPrincipalID = &principalID
@@ -409,7 +410,7 @@ func (h *OrchestrationHandler) ListExecutions(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if _, err := h.orchRepo.GetByIDAndTenant(uint(id), tenantID); err != nil {
+	if _, err := h.orchRepo.ReleaseIdentity(c.Request.Context(), uint(id), tenantID); err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": commoni18n.T(c, "orchestrator.error.orchestration_not_found")})
 		return
 	}
@@ -868,7 +869,7 @@ func (h *OrchestrationHandler) ExecuteProviderOrchestrationTask(c *gin.Context) 
 	if !ok {
 		return
 	}
-	if _, err := h.orchRepo.GetByIDAndTenant(uint(id), tenantID); err != nil {
+	if _, err := h.orchRepo.ReleaseIdentity(c.Request.Context(), uint(id), tenantID); err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": commoni18n.T(c, "orchestrator.error.orchestration_not_found")})
 		return
 	}
