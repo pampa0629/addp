@@ -102,7 +102,7 @@ PR 和主线推送仅修改 System 模块注册与轮询、引擎健康观测、
 
 PR 和主线推送仅修改 DEM 平均、剖面、平面或切向曲率的 Online 夹具及对应 GeoPython 测试时，Platform consistency 在预检后一次调用对应的曲率 Make 目标，共用登记和分派检查。Execution Online 按 `test-execution-online-ci-runner` 各子目标的脚本读取和导入关系保留全部命中项。聚合目标自身读取变更、无法覆盖所有文件、混合改动或缺少基线时执行完整入口。GeoPython 复用同一份曲率范围，独立运行四类夹具、算法和元数据的原生回归（`-k curvature`）。仅在全部差异均属这组文件时省去 NetCDF 前置及完整回归。共享实现、混合输入、未知范围仍按完整路径执行。Console 的 `frontend/e2e/` 直属浏览器 spec 由前端门禁执行，Execution 保留 Make 依赖图直接读取的 spec 和共享辅助文件。Common schema 的 Go 测试文件按 Execution 实际读取关系选择，Go 与实库验证各自独立。
 
-仅修改 `scripts/ci/select-module-gate.py`、配套单测或二者，且两版选择器的前端输入逻辑一致时，允许同时更新本规范。Platform consistency 在预检后直接运行前端、Online、T2 登记和模块门禁测试，省去独立前端登记 Runner 及完整平台的无关环境准备。其他作业仍按实际输入选择。涉及前端选择行为、工作流、构建入口、业务代码或无法核实差异时，保留原范围。主线定时无基线时执行完整验证。
+仅修改 `scripts/ci/select-module-gate.py` 中不影响前端输入的逻辑、`scripts/test/changed-gate.py` 中的文档判定或选择器专项判定，以及这两个脚本的配套单测时，允许同时更新本规范。Platform consistency 在预检后直接运行前端、Online、T2 登记和模块门禁测试，省去独立前端登记 Runner 及完整平台的无关环境准备。其他作业仍按实际输入选择。涉及前端选择行为、工作流、构建入口、业务代码或无法核实差异时，保留原范围。主线定时无基线时执行完整验证。
 
 `changed-gate.py` 仅改 Go 工作区或平台一致性选择函数的内部逻辑时，不因此启动 Runtime。保留对共享输入、命令分派及 Runtime 选择逻辑的校验，混合修改仍按各 Runtime 自身输入选路。
 

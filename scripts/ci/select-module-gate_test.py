@@ -904,6 +904,13 @@ class SelectModuleGateTest(unittest.TestCase):
         self.commit("docs/spec/testing/CI与交付规范.md")
         tests = self.commit("scripts/ci/select-module-gate_test.py")
         check(tests, "selector", "backend-only")
+        check(self.commit("scripts/test/changed-gate_test.py"), "selector", "backend-only")
+        rules = (self.repository / MODULE.CHANGE_SELECTOR).read_text()
+        docs = rules.replace('"docs/README.md",', '"docs/design.md",')
+        check(self.commit(MODULE.CHANGE_SELECTOR, docs), "selector", "backend-only")
+        check(self.commit(MODULE.CHANGE_SELECTOR, docs.replace('scope = "full"', 'scope = "other"')),
+              "full", "standard")
+        self.commit(MODULE.CHANGE_SELECTOR, rules)
         maintenance = self.commit(MODULE.MODULE_SELECTOR, source.replace('"common-opengauss",', '"common-new",', 1))
         check(maintenance, "selector", "backend-only")
         check(maintenance | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": self.base}, "selector", "backend-only")

@@ -708,16 +708,18 @@ def frontend_platform_only(files: list[str]) -> bool:
 
 def selector_checks_only(repository: Path, base: str, head: str, files: list[str]) -> bool:
     selector = "scripts/ci/select-module-gate.py"
-    controls = {selector, "scripts/ci/select-module-gate_test.py"}
+    change = "scripts/test/changed-gate.py"
+    controls = {selector, "scripts/ci/select-module-gate_test.py", change, "scripts/test/changed-gate_test.py"}
     changed = set(files) - {"docs/spec/testing/CI与交付规范.md"}
     if not changed or not changed <= controls:
         return False
-    if selector not in changed:
+    if not changed.intersection({selector, change}):
         return True
     # The frontend registration tests run on the preflight runner only
     # when the actual matrix selection logic is unchanged.
     module = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
-    return module["scoped_selector_unchanged"](repository, base, head, selector, consumer="frontend")
+    return all(module["scoped_selector_unchanged"](repository, base, head, path, consumer=consumer)
+               for path, consumer in ((selector, "frontend"), (change, "platform-checks")) if path in changed)
 
 
 def select_platform_scope(repository: Path, environment: dict[str, str]) -> None:

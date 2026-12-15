@@ -697,7 +697,15 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
             elif not (isinstance(node, ast.FunctionDef) and node.name in {"main", "select_platform_scope"}):
                 if any(isinstance(ref, ast.Name) and ref.id in predicates for ref in ast.walk(node)):
                     return None
-        if consumer == "frontend-paths":
+        if consumer in {"runtime", "platform-checks"}:
+            # This control only routes platform preflight and frontend registration.
+            for node in tree.body:
+                if isinstance(node, ast.FunctionDef) and node.name == "selector_checks_only":
+                    node.body = [ast.Pass()]
+                elif not (isinstance(node, ast.FunctionDef) and node.name == "select_platform_scope"):
+                    if any(isinstance(ref, ast.Name) and ref.id == "selector_checks_only" for ref in ast.walk(node)):
+                        return None
+        if consumer in {"frontend-paths", "platform-checks"}:
             return tree
     if consumer == "runtime":
         # Keep the entire runtime command and shared helpers. Only mask bodies
