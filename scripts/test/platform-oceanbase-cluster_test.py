@@ -142,6 +142,9 @@ elif args[0] == "inspect":
 
     def test_claim_uses_two_node_addresses_and_requires_the_exact_case_to_pass(self):
         stage = ENTRY.read_text().split("\nstage=claim\n", 1)[1].split("\nstage=system-iam-principal-locks\n", 1)[0]
+        env = os.environ.copy()
+        env.pop("ADDP_DATABASE_DEPLOY_PASSWORD", None)
+        env.pop("ADDP_DATABASE_RUNTIME_PASSWORD", None)
         script = """
 root=$1
 work=$2
@@ -181,6 +184,13 @@ docker() {
         *'-test.run ^TestOceanBaseCommonRuntime$'*)
             test -n "${ADDP_DATABASE_RUNTIME_PASSWORD:-}" && test -z "${ADDP_DATABASE_DEPLOY_PASSWORD:-}"
             printf -- '--- PASS: TestOceanBaseCommonRuntime (0.01s)\\n'
+            if [[ "$*" == *'ADDP_TEST_OCEANBASE_COMMON_PHASE=ready'* ]]; then
+                for outcome in {claim,renew,complete}_{rolled_back,committed}; do
+                    conclusion=PASS
+                    if [[ "$result" = "$outcome" ]]; then conclusion=SKIP; fi
+                    printf -- '        --- %s: TestOceanBaseCommonRuntime/worker_commit_recovery/%s (0.01s)\\n' "$conclusion" "$outcome"
+                done
+            fi
             ;;
         *'-test.run ^TestOceanBaseClaimSkipsLockedHead$'*)
             test -n "$ADDP_DATABASE_RUNTIME_PASSWORD"
@@ -193,9 +203,6 @@ docker() {
         for result in ("PASS", "SKIP", "WRONG_ZONE", "RETRY", "TIMEOUT", "WRONG_ERROR"):
             with self.subTest(result=result), tempfile.TemporaryDirectory() as directory:
                 work = Path(directory)
-                env = os.environ.copy()
-                env.pop("ADDP_DATABASE_DEPLOY_PASSWORD", None)
-                env.pop("ADDP_DATABASE_RUNTIME_PASSWORD", None)
                 run = subprocess.run(["bash", "-euo", "pipefail", "-c", script + stage, "claim", ROOT, work, result],
                                      text=True, capture_output=True, env=env)
                 self.assertEqual(run.returncode == 0, result in ("PASS", "RETRY"), run.stderr)
@@ -243,10 +250,22 @@ docker() {
                     else:
                         self.assertIn("ADDP_DATABASE_RUNTIME_USER=addp_common_runtime@addp_platform", call)
                         self.assertNotIn("ADDP_DATABASE_DEPLOY_", call)
+                        self.assertIn("ADDP_TEST_OB_SECOND=192.0.2.11", call)
                 claim, = [call for call in calls if "ADDP_TEST_OCEANBASE_CLAIM=1" in call]
                 self.assertIn("ADDP_TEST_OB_FIRST=192.0.2.10 -e ADDP_TEST_OB_SECOND=192.0.2.11", claim)
                 self.assertIn("ADDP_DATABASE_RUNTIME_PASSWORD first-observer /root/platform-ob/oceanbase-claim.test", claim)
                 self.assertNotIn("ADDP_DATABASE_DEPLOY_", claim)
+
+        for operation in ("claim", "renew", "complete"):
+            for outcome in ("rolled_back", "committed"):
+                name = f"{operation}_{outcome}"
+                with self.subTest(skipped=name), tempfile.TemporaryDirectory() as directory:
+                    run = subprocess.run(["bash", "-euo", "pipefail", "-c", script + stage, "claim", ROOT, directory, name],
+                                         text=True, capture_output=True, env=env)
+                    self.assertNotEqual(run.returncode, 0)
+                    self.assertIn(f"--- SKIP: TestOceanBaseCommonRuntime/worker_commit_recovery/{name} ",
+                                  (Path(directory) / "common-ready.log").read_text())
+                    self.assertFalse((Path(directory) / "claim.log").exists())
 
     def test_iam_uses_exact_ddl_and_requires_both_revocation_cases_to_pass(self):
         stage = ENTRY.read_text().split("\nstage=system-iam-principal-locks\n", 1)[1].split("\nstage=system-iam-tenant-revocation\n", 1)[0]
@@ -329,7 +348,7 @@ docker() {
                 return 0
             fi
             printf -- '--- PASS: TestOceanBaseTenantRoleRevocation (0.01s)\\n'
-            for subtest in oauth_readers_and_revocation oauth_rejects_a_stale_authorization_snapshot tenant_initialization_and_administrator_guard membership_and_principal_lifecycle; do
+            for subtest in revocation_commit_recovery oauth_readers_and_revocation oauth_rejects_a_stale_authorization_snapshot tenant_initialization_and_administrator_guard membership_and_principal_lifecycle; do
                 conclusion=PASS
                 if [[ "$result" = "$subtest" ]]; then conclusion=SKIP; fi
                 printf -- '    --- %s: TestOceanBaseTenantRoleRevocation/%s (0.01s)\\n' "$conclusion" "$subtest"
@@ -338,7 +357,7 @@ docker() {
     esac
 }
 """
-        for result in ("PASS", "SKIP_PREPARE", "SKIP", "oauth_readers_and_revocation",
+        for result in ("PASS", "SKIP_PREPARE", "SKIP", "revocation_commit_recovery", "oauth_readers_and_revocation",
                        "oauth_rejects_a_stale_authorization_snapshot",
                        "tenant_initialization_and_administrator_guard", "membership_and_principal_lifecycle"):
             with self.subTest(result=result), tempfile.TemporaryDirectory() as directory:

@@ -83,6 +83,16 @@ func TestOceanBaseCommonRuntime(t *testing.T) {
 		t.Fatalf("Common runtime did not accept the completed revision: %v", err)
 	}
 
+	t.Run("worker_commit_recovery", func(t *testing.T) {
+		host := os.Getenv("ADDP_TEST_OB_SECOND")
+		if host == "" || host == os.Getenv("ADDP_MYSQL_HOST") {
+			t.Fatal("commit recovery requires a different OBServer")
+		}
+		t.Setenv("ADDP_MYSQL_HOST", host)
+		reader, err := bootstrap.OpenPlatformRuntime(database.Config{}, "common", &gorm.Config{Logger: logger.Discard})
+		reader = checkOceanBaseCommonConnection(t, reader, err)
+		schema.CheckWorkerCommitRecovery(t, db, reader)
+	})
 	var mysqlErr *mysql.MySQLError
 	if err := db.Exec("CREATE TABLE common.fixture_runtime_ddl (id INT PRIMARY KEY)").Error; !errors.As(err, &mysqlErr) || mysqlErr.Number != 1142 {
 		t.Fatalf("runtime CREATE TABLE must fail with MySQL error 1142: %v", err)

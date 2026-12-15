@@ -22,23 +22,29 @@ func TestPlatformMySQLExecutionLifecycle(t *testing.T) {
 		t.Skip("run the disposable platform-execution MySQL gate")
 	}
 	t.Setenv("TZ", "Asia/Tokyo")
-	dialector, err := platformmysql.Dialector(database.Config{
+	cfg := database.Config{
 		Host: "127.0.0.1", Port: os.Getenv("ADDP_TEST_MYSQL_PORT"),
 		User: os.Getenv("ADDP_TEST_MYSQL_USER"), Password: os.Getenv("ADDP_TEST_MYSQL_PASSWORD"),
 		DBName: "common", ConnectTimeout: 5 * time.Second,
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
-	db, err := gorm.Open(dialector, &gorm.Config{TranslateError: true, Logger: logger.Default.LogMode(logger.Silent)})
-	if err != nil {
-		t.Fatal(err)
+	open := func(t *testing.T) *gorm.DB {
+		t.Helper()
+		dialector, err := platformmysql.Dialector(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		db, err := gorm.Open(dialector, &gorm.Config{TranslateError: true, Logger: logger.Default.LogMode(logger.Silent)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pool, err := db.DB()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { pool.Close() })
+		return db
 	}
-	pool, err := db.DB()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { pool.Close() })
+	db := open(t)
 	ctx := t.Context()
 	var isolation string
 	if err := db.Raw("SELECT @@SESSION.transaction_isolation").Scan(&isolation).Error; err != nil || isolation != "READ-COMMITTED" {
@@ -52,6 +58,9 @@ func TestPlatformMySQLExecutionLifecycle(t *testing.T) {
 	if err := RequireMySQL(db, "common", CommonVersion); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("worker_commit_recovery", func(t *testing.T) {
+		CheckWorkerCommitRecovery(t, db, open(t))
+	})
 	repo := execution.NewTaskExecutionRepository(db)
 	id := uuid.NewString()
 	pending := execution.TaskExecution{

@@ -292,12 +292,17 @@ prepare_common() {
   grep -F -- '--- PASS: TestOceanBaseCommonInstallation ' "$work/common-$phase.log"
 }
 verify_common_runtime() {
-  local phase=$1
+  local phase=$1 outcome
   ADDP_DATABASE_RUNTIME_PASSWORD="$common_runtime_password" docker exec "${common_env[@]}" \
-    -e "ADDP_TEST_OCEANBASE_COMMON_PHASE=$phase" -e ADDP_DATABASE_RUNTIME_USER=addp_common_runtime@addp_platform \
+    -e "ADDP_TEST_OB_SECOND=${addresses[1]}" -e "ADDP_TEST_OCEANBASE_COMMON_PHASE=$phase" -e ADDP_DATABASE_RUNTIME_USER=addp_common_runtime@addp_platform \
     -e ADDP_DATABASE_RUNTIME_PASSWORD "${nodes[0]}" "$observer_home/oceanbase-common.test" \
     -test.run '^TestOceanBaseCommonRuntime$' -test.v -test.timeout 60s >"$work/common-$phase.log" 2>&1
   grep -F -- '--- PASS: TestOceanBaseCommonRuntime ' "$work/common-$phase.log"
+  if [[ "$phase" == ready ]]; then
+    for outcome in {claim,renew,complete}_{rolled_back,committed}; do
+      grep -F -- "--- PASS: TestOceanBaseCommonRuntime/worker_commit_recovery/$outcome " "$work/common-ready.log"
+    done
+  fi
 }
 prepare_common interrupt
 verify_common_runtime pending
@@ -375,7 +380,7 @@ ADDP_DATABASE_DEPLOY_PASSWORD="$tenant_deploy_password" ADDP_DATABASE_RUNTIME_PA
   "${nodes[0]}" "$observer_home/oceanbase-iam-migration.test" \
   -test.run '^TestOceanBaseTenantRoleRevocation$' -test.v -test.timeout 60s >"$work/system-iam-tenant-revocation.log" 2>&1
 unset tenant_deploy_password tenant_runtime_password
-for test_name in TestOceanBaseTenantRoleRevocation{,/oauth_readers_and_revocation,/oauth_rejects_a_stale_authorization_snapshot,/tenant_initialization_and_administrator_guard,/membership_and_principal_lifecycle}; do
+for test_name in TestOceanBaseTenantRoleRevocation{,/revocation_commit_recovery,/oauth_readers_and_revocation,/oauth_rejects_a_stale_authorization_snapshot,/tenant_initialization_and_administrator_guard,/membership_and_principal_lifecycle}; do
   grep -E "^[[:space:]]*--- PASS: $test_name \(" "$work/system-iam-tenant-revocation.log"
 done
 
