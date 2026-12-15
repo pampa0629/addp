@@ -127,7 +127,7 @@ runtime_sql() {
         stubs = r"""
 root=$1 work=$2 fault=$3
 addresses=(192.0.2.10) nodes=(owned)
-installer_user=install installer_password=secret runtime_user=runtime system_runtime_password=private
+installer_user=install installer_password=obDeployFixture79 runtime_user=runtime system_runtime_password=obRuntimeFixture83
 label=owned http_user_suffix=@addp_platform#addp_disposable http_sql_port=2883
 sql() {
     case "${6:-}" in
@@ -140,7 +140,7 @@ sql() {
 docker() {
     if [[ $1 == run ]]; then
         [[ "$*" == *'--pull never'* && "$*" == *'ADDP_INFRA_DATABASE_PROVIDER=oceanbase'* ]] || return 10
-        [[ "$*" == *'ADDP_MYSQL_PORT=2883'* && "$*" != *secret* && "$*" != *private* ]] || return 11
+        [[ "$*" == *'ADDP_MYSQL_PORT=2883'* && "$*" != *"$installer_password"* && "$*" != *"$system_runtime_password"* ]] || return 11
         if [[ "$*" == *acceptance.py* ]]; then
             [[ "$*" != *ADDP_DATABASE_DEPLOY* && "$*" == *ADDP_DATABASE_RUNTIME_USER* ]] || return 12
             if [[ $fault != unreadable || $action != read ]]; then echo "PASS $owner $action"; fi
