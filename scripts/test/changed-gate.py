@@ -610,6 +610,15 @@ def select_go_workspace(repository: Path, environment: dict[str, str]) -> None:
     base = environment.get("ADDP_CI_SCHEDULE_BASE") if event == "schedule" else ci_change_base(repository, environment)
     files = runtime_paths_between(repository, base, head) if base else []
     unchanged = unchanged_platform_consumers(repository, base, head, files)
+    # A documentation predicate cannot change Go inputs. Keep the original
+    # paths for the explicit Go test fixture scan below.
+    selector_path = "scripts/test/changed-gate.py"
+    scope_predicates_only = False
+    if selector_path in files:
+        selector = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
+        scope_predicates_only = selector["scoped_selector_unchanged"](
+            repository, base, head, selector_path, consumer="platform-checks",
+        )
     modules = set()
     if files:
         for revision in (base, head):
@@ -640,6 +649,7 @@ def select_go_workspace(repository: Path, environment: dict[str, str]) -> None:
             # Site packaging and the Python installer are tested by build
             # registration. Neither is compiled or read by the Go workspace.
             matches = [path for path in files if path not in {"monolith/Dockerfile.prebuilt", "monolith/deployment.py", "monolith/addp"}
+                       and not (scope_predicates_only and path == selector_path)
                        and path.startswith((*controls, *inputs))]
             # Only the Go manifest tests also read the production owner job.
             if "go-tests" in unchanged and (key == "cdc" or "production-owner-registration" in unchanged):
@@ -710,6 +720,8 @@ def selector_checks_only(repository: Path, base: str, head: str, files: list[str
     selector = "scripts/ci/select-module-gate.py"
     change = "scripts/test/changed-gate.py"
     controls = {selector, "scripts/ci/select-module-gate_test.py", change, "scripts/test/changed-gate_test.py"}
+    # The selector gate runs the full Online registration tests and validator.
+    controls.update(path for path in REGISTRATION_ONLY_FILES if path.startswith("scripts/ci/"))
     changed = set(files) - {"docs/spec/testing/CI与交付规范.md"}
     if not changed or not changed <= controls:
         return False
@@ -1099,6 +1111,12 @@ def main() -> int:
                     selector = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
                     if selector["frontend_change_selector_unchanged"](repository, base, head):
                         files.remove("scripts/test/changed-gate.py")
+            elif not os.environ.get("ADDP_CI_OUTPUT_KEY") and "scripts/test/changed-gate.py" in files:
+                # Production Owner uses the default output of the Platform path selector.
+                selector = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
+                if selector["scoped_selector_unchanged"](repository, *args.runtime_paths,
+                                                        "scripts/test/changed-gate.py", consumer="platform-checks"):
+                    files.remove("scripts/test/changed-gate.py")
             for path in files:
                 print(path, end="\0")
             return 0

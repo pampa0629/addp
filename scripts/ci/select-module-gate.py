@@ -706,7 +706,19 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
                 elif not (isinstance(node, ast.FunctionDef) and node.name == "select_platform_scope"):
                     if any(isinstance(ref, ast.Name) and ref.id == "selector_checks_only" for ref in ast.walk(node)):
                         return None
-        if consumer in {"frontend-paths", "platform-checks"}:
+        if consumer in {"runtime", "frontend-matrix"}:
+            # --runtime-paths is a separate CLI operation for shell gates.
+            # Preserve its condition, the shared parser and all other dispatch.
+            main = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main"), None)
+            if main is None:
+                return None
+            for block in main.body:
+                if not isinstance(block, ast.Try):
+                    continue
+                for stmt in block.body:
+                    if isinstance(stmt, ast.If) and not stmt.orelse and ast.unparse(stmt.test) == "args.runtime_paths":
+                        stmt.body = [ast.Pass()]
+        if consumer in {"frontend-paths", "frontend-matrix", "platform-checks"}:
             return tree
     if consumer == "runtime":
         # Keep the entire runtime command and shared helpers. Only mask bodies
@@ -1075,7 +1087,8 @@ def frontend_change_selector_unchanged(repository: Path, base: str, head: str, *
         source = source.replace("if args.python_runtime_jobs:\n            select_python_runtime_jobs(",
                                 "if args.runtime_jobs:\n            select_runtime_jobs(")
         try:
-            source_tree = scoped_selector_tree(source, CHANGE_SELECTOR, "frontend-paths")
+            source_tree = scoped_selector_tree(source, CHANGE_SELECTOR,
+                                               "frontend-matrix" if matrix else "frontend-paths")
         except SyntaxError:
             return False
         if source_tree is None:
@@ -1299,6 +1312,8 @@ def select_owner_go_runners(repository: Path, environment: dict[str, str]) -> No
                                   "scripts/test/changed-gate.py"))}
     shared.difference_update(changed_gate.COMMON_GUIDES)
     shared.difference_update(changed_gate.BUILD_REGISTRATION_TESTS)
+    # Platform validates Online registration independently of the three Go suites.
+    shared.difference_update(path for path in changed_gate.REGISTRATION_ONLY_FILES if path.startswith("scripts/ci/"))
     if CHANGE_SELECTOR in shared and frontend_change_selector_unchanged(repository, base, head):
         shared.remove(CHANGE_SELECTOR)
     shared.difference_update(RELEASE_REGISTRATION)
