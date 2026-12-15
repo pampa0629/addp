@@ -806,6 +806,31 @@ class SelectModuleGateTest(unittest.TestCase):
                     self.assertEqual(not packages_only, MODULE.select_module(self.repository, "sample", env | args)[0])
                 self.assertEqual(not packages_only, MODULE.select_module(self.repository, "other", env, frontend=True)[0])
 
+    def test_backend_and_packaging_selector_maintenance_keeps_frontend_consumers(self):
+        source = SCRIPT.read_text()
+        self.base = self.commit(MODULE.MODULE_SELECTOR, source)["ADDP_CI_HEAD"]
+        changed = source.replace("bounded_execution_supervisor.go", "new_worker.go")
+        self.commit(MODULE.MODULE_SELECTOR, changed)
+        self.commit("scripts/ci/select-image-services.py")
+        self.commit("scripts/ci/check-online-ci-registration.py")
+        control = (self.repository / MODULE.CHANGE_SELECTOR).read_text()
+        event = self.commit(MODULE.CHANGE_SELECTOR, control + "\ndef standalone_example():\n    return True\n")
+        # An unknown helper still selects the matrix.
+        self.assertTrue(MODULE.select_module(self.repository, "sample", event, frontend=True)[0])
+        packaging = control.replace('target = b"package-monolith-release"', 'target = b"package-site"')
+        self.assertNotEqual(packaging, control)
+        event = self.commit(MODULE.CHANGE_SELECTOR, packaging)
+        for kind in ("pull_request", "push", "schedule"):
+            env = event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base}
+            self.assertFalse(MODULE.select_module(self.repository, "sample", env, frontend=True)[0])
+        mixed = self.commit("other/frontend/src/App.vue")
+        self.assertFalse(MODULE.select_module(self.repository, "sample", mixed, frontend=True)[0])
+        self.assertTrue(MODULE.select_module(self.repository, "other", mixed, frontend=True)[0])
+        unsafe = self.commit(MODULE.CHANGE_SELECTOR, control.replace(
+            "if standalone_package_only(repository, files, base, head):", "if files:\n        return files[:-1]\n    if False:"))
+        self.assertTrue(MODULE.select_module(self.repository, "sample", unsafe, frontend=True)[0])
+        self.assertTrue(MODULE.select_module(self.repository, "sample", {"ADDP_CI_EVENT": "schedule"}, frontend=True)[0])
+
     def test_selector_preflight_owns_registration_only_for_unchanged_frontend_inputs(self):
         source = SCRIPT.read_text()
         self.base = self.commit(MODULE.MODULE_SELECTOR, source)["ADDP_CI_HEAD"]
@@ -1372,13 +1397,14 @@ class SelectModuleGateTest(unittest.TestCase):
         event = self.commit("scripts/test/changed-gate.py", (self.repository / "scripts/test/changed-gate.py").read_text() + "\n")
         self.assertFalse(selected(event))
         self.assertFalse(selected(event, "platform-catalog"))
+        self.assertFalse(selected(event, "platform-manager"))
         self.assertFalse(selected({"ADDP_CI_EVENT": "schedule", "ADDP_CI_HEAD": event["ADDP_CI_HEAD"],
                                    "ADDP_CI_SCHEDULE_BASE": self.base}))
         self.assertTrue(selected({"ADDP_CI_EVENT": "schedule"}))
         self.assertTrue(selected({"ADDP_CI_EVENT": "workflow_dispatch"}))
         self.assertTrue(selected({"ADDP_CI_FORCE": "true"}))
         for path in ("common/engine/plugins/elasticsearch/plugin.go", "manager/backend/internal/preview/document.go",
-                     "manager/backend/internal/service/elastic_delivery.go", "meta/backend/internal/scanruntime/reader.go",
+                     "manager/backend/internal/repository/index.go", "meta/backend/internal/scanruntime/reader.go",
                      "asset/backend/internal/search/index.go",
                      "engines/spark-workflow/spark_dependencies.py", "scripts/test/docker-compose.elasticsearch-t2.yml"):
             with self.subTest(path=path):
@@ -1389,11 +1415,28 @@ class SelectModuleGateTest(unittest.TestCase):
         catalog = self.commit("catalog/backend/internal/repository/oceanbase/guard.sql")
         self.assertFalse(selected(catalog))
         self.assertTrue(selected(catalog, "platform-catalog"))
+        self.assertFalse(selected(catalog, "platform-manager"))
         scheduled = {"ADDP_CI_EVENT": "schedule", "ADDP_CI_HEAD": catalog["ADDP_CI_HEAD"],
                      "ADDP_CI_SCHEDULE_BASE": self.base}
         self.assertFalse(selected(scheduled))
         self.assertTrue(selected(scheduled, "platform-catalog"))
         self.assertTrue(selected({"ADDP_CI_EVENT": "schedule"}, "platform-catalog"))
+
+        self.base = catalog["ADDP_CI_HEAD"]
+        self.commit("manager/backend/internal/worker/bounded_execution_supervisor.go")
+        manager = self.commit("manager/backend/internal/service/search_candidate_index.go")
+        for kind in ("pull_request", "push", "schedule"):
+            env = manager | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base,
+                             "ADDP_CI_RELEASE_SELECTION": "true"}
+            with self.subTest(event=kind):
+                self.assertTrue(selected(env, "platform-manager"))
+                self.assertFalse(selected(env, "platform-catalog"))
+                self.assertFalse(selected(env))
+        mixed = self.commit("catalog/backend/internal/service/search.go")
+        self.assertTrue(selected(mixed, "platform-manager"))
+        self.assertTrue(selected(mixed, "platform-catalog"))
+        self.assertFalse(selected(mixed))
+        self.assertTrue(selected(self.commit("engines/spark-workflow/spark_dependencies.py", "update")))
 
         self.base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
         for old, new in (("Elasticsearch 9.5.4 and distributed Spark contracts", "Elasticsearch changed"),
