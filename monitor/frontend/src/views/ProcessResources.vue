@@ -80,15 +80,12 @@
           <FieldHelp :content="t('monitor.process.declarationHint')" />
         </div>
         <RuntimeInstanceTimeFilter v-model:time-basis="timeBasis" v-model:period="period" v-model:custom-range="customRange" @change="filter" />
-        <el-select v-if="canReadHost && moduleView && frontendOptions.length > 1" :model-value="frontendNodeID" :aria-label="t('monitor.frontend.selectNode')" @update:model-value="node_id => navigate({ ...state.query, node_id })">
-          <el-option v-for="node in frontendOptions" :key="node.node_id" :label="node.display_name" :value="node.node_id" />
-        </el-select>
         <el-button @click="resetFilters">{{ t('common.reset') }}</el-button>
         <el-button v-if="!showCoverage" :disabled="!validTimeDraft" @click="setScope('coverage')">{{ t('monitor.process.coverage.action') }}</el-button>
         <el-button :disabled="!validTimeDraft" @click="setScope('all')">{{ t('monitor.process.allInstances') }}</el-button>
         <el-button :disabled="!validTimeDraft" v-if="state.status !== 'up' || state.declared !== 'true'" @click="setScope('current')">{{ t('monitor.process.currentInstances') }}</el-button>
       </form>
-      <p v-if="canReadHost && moduleView && (frontendError || frontendState)" class="process-hint" role="status" data-testid="frontend-status">{{ t(frontendError || frontendState) }}</p>
+      <p v-if="canReadHost && moduleView && frontendStatus" class="process-hint" role="status" data-testid="frontend-status">{{ frontendStatus }}</p>
       <el-alert v-if="errorKey || summaryErrorKey" :title="t(errorKey || summaryErrorKey)" type="warning" :closable="false" data-testid="process-error" />
       <section v-if="!state.detailModule && showCoverage && instances.length" class="process-coverage" :aria-label="t('monitor.process.coverage.title')">
         <div class="process-toolbar">
@@ -113,14 +110,14 @@
             <div class="role-metrics">
               <span></span><span>{{ t('monitor.frontend.cpu') }}</span><span>{{ t('monitor.frontend.memory') }}</span>
               <template v-for="group in roleMetrics(rows, frontendRows.get(name))" :key="group.label">
-                <strong>{{ t(group.label) }}</strong>
-                <span>{{ group.waiting ? t('monitor.frontend.cpuPending') : comparisonValue(group.cpu, headlineMetrics[0]) }}</span>
-                <span>{{ comparisonValue(group.memory, headlineMetrics[1]) }}</span>
+                <strong>{{ t(group.label) }}<small v-if="group.incomplete || group.unknown">{{ t(group.incomplete ? 'monitor.frontend.partial' : 'monitor.frontend.knownOnly') }}</small></strong>
+                <span>{{ group.waiting ? t('monitor.frontend.pending') : comparisonValue(group.cpu, headlineMetrics[0]) }}</span>
+                <span>{{ group.mixed ? t('monitor.frontend.byType') : comparisonValue(group.memory, headlineMetrics[1]) }}</span>
               </template>
             </div>
           </template>
           <template #frontend="{ moduleName: name }">
-            <FrontendResources v-if="frontendRows.has(name)" :row="frontendRows.get(name)" :node-name="frontendNodeName" />
+            <FrontendResources v-for="row in frontendRows.get(name)" :key="row.node.node_id" :row="row" :node-name="row.node.display_name" />
           </template>
           <template #default="{ row }">
             <p class="process-hint">
@@ -181,7 +178,7 @@
 </template>
 
 <script setup>
-import { isTargetUUID } from '../utils/monitoringTargets'
+import { frontendMetrics, readFrontendNodes } from '../utils/frontendResources'
 import FrontendResources from '../components/FrontendResources.vue'
 import ModuleInstanceCards from '../components/ModuleInstanceCards.vue'
 import ModuleNameSelect from '../components/ModuleNameSelect.vue'
@@ -261,58 +258,29 @@ const headlineMetrics = processMetrics.slice(0, 2)
 const uptimeMetric = processMetrics[2]
 // Registration history and endpoint filters apply to System instances only.
 const moduleView = computed(() => state.value.moduleOverview || Boolean(state.value.detailModule))
-const frontendNodes = ref([]), frontendObservation = ref(null), frontendError = ref(''), frontendBlocked = ref(false)
-const frontendModules = ref([])
-const defaultFrontendNode = ref('')
-const frontendNodeID = computed(() => state.value.nodeID || (frontendNodes.value.length ? defaultFrontendNode.value : ''))
-const frontendOptions = computed(() => frontendNodeID.value && !frontendNodes.value.some(item => item.node_id === frontendNodeID.value)
-  ? [{ node_id: frontendNodeID.value, display_name: frontendObservation.value?.node?.display_name || frontendNodeID.value }, ...frontendNodes.value] : frontendNodes.value)
-const frontendNodeName = computed(() => frontendOptions.value.find(node => node.node_id === frontendNodeID.value)?.display_name)
-const frontendState = computed(() => {
-  if (frontendObservation.value && frontendObservation.value.source_state !== 'collecting') return `monitor.frontend.states.${frontendObservation.value.source_state}`
-  return !loading.value && !frontendNodeID.value ? 'monitor.frontend.noConfiguredNodes' : ''
+const frontend = ref(null)
+const frontendIssues = computed(() => frontend.value?.sources.filter(source => source.status) || [])
+const frontendStatus = computed(() => {
+  if (frontend.value?.error) return t(frontend.value.error)
+  if (!frontendIssues.value.length) return ''
+  const issues = frontendIssues.value.map(({ node, status }) => node.display_name + ' · ' + t(status))
+  if (state.value.detailModule) return issues.join(' / ')
+  return [t('monitor.frontend.coverage'), ...issues].join(' / ')
 })
-const frontendRows = computed(() => new Map((canReadHost.value && moduleView.value && frontendObservation.value?.source_state === 'collecting'
-  ? frontendObservation.value.data : []).filter(row => !(state.value.detailModule || state.value.module) || row.module === (state.value.detailModule || state.value.module)).map(row => [row.module, row])))
-async function loadFrontend(ticket, view, modules) {
-  if (view !== 'cards') {
-    try {
-      const { data } = await requests.request(api.frontendNodes)
-      if (!requests.current(ticket)) return
-      if (!Array.isArray(data) || data.length > 100 || data.some(node => !isTargetUUID(node?.node_id) || !node.display_name?.trim() || typeof node.enabled !== 'boolean') ||
-          new Set(data.map(node => node.node_id)).size !== data.length) throw new Error('invalid_resource_response')
-      frontendNodes.value = data
-      if (!data.some(node => node.node_id === defaultFrontendNode.value)) defaultFrontendNode.value = data[0]?.node_id || ''
-    } catch (error) {
-      if (!requests.current(ticket)) return
-      frontendNodes.value = []
-      defaultFrontendNode.value = ''
-      if (!state.value.nodeID) {
-        frontendObservation.value = null
-        frontendError.value = resourceErrorKey(error)
-        frontendBlocked.value = [401, 403, 404].includes(error.response?.status)
-        return
+const frontendRows = computed(() => {
+  const grouped = new Map()
+  if (canReadHost.value && moduleView.value) {
+    for (const { node, data } of frontend.value?.sources || []) {
+      for (const row of data) {
+        if (!grouped.has(row.module)) grouped.set(row.module, [])
+        grouped.get(row.module).push({ ...row, node })
       }
     }
   }
-  try {
-    const id = frontendNodeID.value
-    if (!id) { frontendObservation.value = null; frontendError.value = ''; return }
-    if (frontendObservation.value?.node.node_id !== id) frontendObservation.value = null
-    const result = await requests.request(config => api.frontend(id, view, modules, config))
-    if (!requests.current(ticket)) return
-    if (result.node?.node_id !== id || !Array.isArray(result.data) || !['collecting', 'not_connected', 'disabled', 'no_sample'].includes(result.source_state)) throw new Error('invalid_resource_response')
-    if (view !== 'inventory' || result.source_state !== 'collecting') frontendObservation.value = result
-    frontendError.value = ''
-    return result.data.map(row => row.module)
-  } catch (error) {
-    if (!requests.current(ticket)) return
-    frontendObservation.value = null
-    frontendError.value = resourceErrorKey(error)
-    frontendBlocked.value = [401, 403, 404].includes(error.response?.status)
-  }
-}
-function roleMetrics(rows, frontend) {
+  return grouped
+})
+const frontendModules = computed(() => [...frontendRows.value.keys()])
+function roleMetrics(rows, samples) {
   const sum = (instances, metric) => {
     const values = instances.map(row => currentResourceValue(point(row, metric)))
     return values.length && values.every(n => n !== null) ? values.reduce((total, n) => total + n, 0) : null
@@ -320,7 +288,7 @@ function roleMetrics(rows, frontend) {
   const processGroup = (label, instances) => ({ label, cpu: sum(instances, headlineMetrics[0]), memory: sum(instances, headlineMetrics[1]) })
   return [
     processGroup('monitor.process.roles.backend', rows.filter(row => row.role !== 'worker')),
-    { label: 'monitor.frontend.title', cpu: frontend?.cpu_cores ?? null, waiting: frontend?.cpu_cores == null && frontend?.memory_bytes != null, memory: frontend?.memory_bytes ?? null },
+    { label: 'monitor.frontend.title', ...frontendMetrics(samples), unknown: samples?.length && frontendIssues.value.length },
     processGroup('monitor.process.roles.worker', rows.filter(row => row.role === 'worker'))
   ]
 }
@@ -436,7 +404,7 @@ const filter = () => filterInput.submit()
 function selectModule(name) { moduleName.value = name; return filter() }
 function applyFilters() {
   if (!validTimeDraft.value) { refreshCycle.schedule(); return }
-  const query = resolveProcessRoute({ ...timeDraft(), node_id: state.value.nodeID, refresh: state.value.refresh, module_name: moduleName.value, registered_host: registeredHost.value, node_name: nodeName.value, node_ip: nodeIP.value, role: role.value, stop_reason: stopReason.value, status: status.value, process_metrics_declared: declared.value }).query
+  const query = resolveProcessRoute({ ...timeDraft(), refresh: state.value.refresh, module_name: moduleName.value, registered_host: registeredHost.value, node_name: nodeName.value, node_ip: nodeIP.value, role: role.value, stop_reason: stopReason.value, status: status.value, process_metrics_declared: declared.value }).query
   return navigate(query)
 }
 function setScope(scope) {
@@ -445,7 +413,7 @@ function setScope(scope) {
   const coverageScope = scope === 'coverage'
   return navigate(resolveProcessRoute({
     ...(coverageScope && timeBasis.value === 'offline' ? {} : timeDraft()),
-    node_id: state.value.nodeID, refresh: state.value.refresh, module_name: moduleName.value,
+    refresh: state.value.refresh, module_name: moduleName.value,
     registered_host: registeredHost.value, node_name: nodeName.value, node_ip: nodeIP.value, role: role.value,
     stop_reason: coverageScope ? undefined : stopReason.value,
     status: scope === 'all' ? 'all' : 'up', process_metrics_declared: scope === 'current' ? 'true' : 'all'
@@ -493,13 +461,13 @@ async function reload({ automatic = false, refreshModules = false } = {}) {
   if (!automatic) cancelFilter()
   const context = JSON.stringify([{ ...state.value.query, refresh: undefined }, identity.value])
   if (context !== dataContext) {
-    frontendObservation.value = null; frontendModules.value = []; frontendNodes.value = []; frontendError.value = ''
+    frontend.value = null
     dataContext = context
     totals.value = null
     startupFailures.value = []
     instances.value = []; summaries.value = new Map(); hostReferences.value = {}; total.value = 0; trend.value = null; comparisons.value = null; container.value = null
   }
-  if (!automatic) { refreshBlocked.value = false; frontendBlocked.value = false }
+  if (!automatic) { refreshBlocked.value = false }
   errorKey.value = ''; summaryErrorKey.value = ''; trendErrorKey.value = ''; loading.value = false
   totalsError.value = ''
   if (!canRead.value) return
@@ -507,8 +475,8 @@ async function reload({ automatic = false, refreshModules = false } = {}) {
   if (!automatic) { stopReason.value = state.value.stopReason; timeBasis.value = state.value.timeBasis; period.value = state.value.period; customRange.value = state.value.period === 'custom' ? [new Date(state.value.from), new Date(state.value.to)] : null; moduleName.value = state.value.module; registeredHost.value = state.value.registeredHost; nodeName.value = state.value.nodeName; nodeIP.value = state.value.nodeIP; role.value = state.value.role; status.value = state.value.status; declared.value = state.value.declared }
   loading.value = true
   const cards = state.value.moduleOverview && !state.value.detailModule
-  const readFrontend = canReadHost.value && moduleView.value && !frontendBlocked.value
-  const frontendLoad = readFrontend ? loadFrontend(ticket, cards ? 'inventory' : 'detail', cards ? undefined : [state.value.detailModule]) : null
+  const readFrontend = canReadHost.value && moduleView.value && !(automatic && frontend.value?.blocked)
+  const frontendLoad = readFrontend ? readFrontendNodes(api, requests, ticket, cards ? 'inventory' : 'detail', cards ? undefined : [state.value.detailModule]) : null
   if (refreshModules) moduleRevision.value++
   try {
     const listParams = processInstanceParameters(state.value)
@@ -525,9 +493,10 @@ async function reload({ automatic = false, refreshModules = false } = {}) {
       }
       list.data = [...byID.values()]
     }
-    const names = (await frontendLoad) || []
+    let snapshot = await frontendLoad
     if (!requests.current(ticket)) return
     if (cards) {
+      const names = snapshot?.sources.flatMap(source => source.data.map(row => row.module)) || []
       const available = names.filter(name => !state.value.module || name === state.value.module)
       const modules = [...new Set([...list.data.map(row => row.module_name), ...available])].sort((a, b) => a.localeCompare(b))
       const lastPage = Math.max(1, Math.ceil(modules.length / 20))
@@ -537,18 +506,14 @@ async function reload({ automatic = false, refreshModules = false } = {}) {
       }
       const offset = (state.value.page - 1) * 20
       const pageModules = new Set(modules.slice(offset, offset + 20))
-      frontendModules.value = available.filter(name => pageModules.has(name))
       list.data = list.data.filter(row => pageModules.has(row.module_name))
       list.total = modules.length
-      if (frontendModules.value.length) {
-        await loadFrontend(ticket, 'cards', frontendModules.value)
+      if (snapshot?.sources.length) {
+        snapshot = await readFrontendNodes(api, requests, ticket, 'cards', [...pageModules], snapshot.sources)
         if (!requests.current(ticket)) return
-      } else if (frontendObservation.value) {
-        frontendObservation.value = { ...frontendObservation.value, data: [] }
       }
-    } else {
-      frontendModules.value = names.filter(name => name === state.value.detailModule)
     }
+    if (readFrontend) frontend.value = snapshot
     void loadStartupFailures(ticket)
     if (!instances.value.length) { instances.value = list.data; total.value = list.total }
     let currentSummaries = new Map(), currentTrend = null, currentComparisons = null
@@ -606,7 +571,7 @@ async function reload({ automatic = false, refreshModules = false } = {}) {
     }
     trend.value = null; comparisons.value = null; trendErrorKey.value = errorKey.value
     startupFailures.value = []
-    instances.value = []; frontendModules.value = []; summaries.value = new Map(); hostReferences.value = {}; total.value = 0
+    instances.value = []; frontend.value = null; summaries.value = new Map(); hostReferences.value = {}; total.value = 0
   } finally {
     await Promise.all([frontendLoad, requests.current(ticket) && !refreshBlocked.value && !state.value.detailModule ? loadTotals(ticket) : null])
     if (requests.current(ticket)) {
@@ -650,6 +615,7 @@ onBeforeUnmount(() => { disposed = true; filterInput.dispose(); refreshCycle.dis
 <style scoped>
 .role-metrics { display: grid; grid-template-columns: minmax(62px, 1fr) repeat(2, minmax(0, 1fr)); align-items: center; font-size: 13px; line-height: 26px; font-variant-numeric: tabular-nums; }
 .role-metrics > span { text-align: end; }
+.role-metrics small { display: block; line-height: 14px; color: var(--addp-text-secondary); }
 .role-metrics > span:nth-child(-n+3) { color: var(--addp-text-secondary); font-size: 12px; }
 .process-totals { padding: 16px 20px; border: 1px solid var(--addp-border-color); border-radius: 8px; background: var(--addp-bg-secondary); margin-bottom: 16px; }
 .process-totals h3 { margin: 0 0 12px; font-size: 16px; }

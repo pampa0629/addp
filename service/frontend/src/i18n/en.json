@@ -7,6 +7,20 @@
       "more": "More",
       "engineId": "Serving engine ID"
     },
+    "memberAccess": {
+      "title": "Member access",
+      "scope": "Members of this tenant can call this WMS service only. This does not grant permission to browse, query or download the source data.",
+      "grantedAt": "Granted at",
+      "empty": "No authorized members",
+      "invalid": "Enter a valid tenant membership ID.",
+      "duplicate": "This member already has access.",
+      "confirm": "Revoke access to this WMS service for membership {id}?",
+      "unavailable": "Unable to load member access. Refresh the list.",
+      "denied": "Check that the membership is active in this tenant and you can still manage member access to this service.",
+      "failed": "Could not confirm the change. Refresh the list to check access.",
+      "granted": "Granted access to membership {id}.",
+      "revoked": "Revoked access for membership {id}."
+    },
     "access": {
       "title": "Application access",
       "consumer": "Select an API consumer",
@@ -52,6 +66,8 @@
       "actions": "Actions",
       "publish": "Publish",
       "preview": "Preview",
+      "memberPreview": "Preview map",
+      "memberDenied": "Cannot preview this map service. Ask the publisher to check your service access and their read access to the source data.",
       "name": "Service name",
       "nameRule": "Start with a lowercase English letter. Use only lowercase English letters, digits and hyphens (-), up to 63 characters.",
       "nameError": "Enter a valid service name, for example iserver-test.",

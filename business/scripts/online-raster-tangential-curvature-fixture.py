@@ -129,7 +129,6 @@ def expected_dem(name):
 @lru_cache(maxsize=13)
 def expected_pixels(name):
     import numpy as np
-    import math
     values=expected_dem(name);result=np.full(values.shape,np.nan)
     if min(values.shape)<3:return result
     windows=np.lib.stride_tricks.sliding_window_view(values,(3,3));complete=np.isfinite(windows).all(axis=(-2,-1))
@@ -138,36 +137,66 @@ def expected_pixels(name):
     design=np.column_stack((x*x,x*y,y*y,x,y,np.ones(9)))
     samples=windows[complete].reshape(-1,9);factor=FACTORS[CASES[name][2]]
     relative=(samples-samples[:,4:5])*factor
-    a,b,c,p,q,_=np.linalg.lstsq(design,relative.T,rcond=None)[0];p=p/2.;q=q/3.
-    first=np.empty((len(p),2,2));second=np.empty_like(first)
-    first[:,0,0]=1+p*p;first[:,1,1]=1+q*q;first[:,0,1]=first[:,1,0]=p*q
-    normal=np.sqrt(1+p*p+q*q)
+    # Fit the free-intercept quadratic once on the nine basis vectors. Apply
+    # that same least-squares map to every window, independent of batch size.
+    projection=np.linalg.lstsq(design,np.eye(9),rcond=None)[0]
+    a,b,c=np.einsum('ij,kj->ik',projection[:3],relative)
+    flat_mask,undefined_mask,px,qy=semantic_masks(name)
+    p=px[1:-1,1:-1][complete];q=qy[1:-1,1:-1][complete]
+    # In the gradient/contour frame the metric is diagonal, even when
+    # 1+p² rounds to p². Scale the gradient axis by 1/sqrt(normal)
+    # so its metric entry is normal rather than normal squared.
+    slope=np.hypot(p,q);normal=np.hypot(1.,slope)
+    u=np.divide(p,slope,out=np.ones_like(p),where=slope!=0)
+    v=np.divide(q,slope,out=np.zeros_like(q),where=slope!=0)
+    frame=np.empty((len(p),2,2))
+    frame[:,0,0]=u;frame[:,0,1]=v;frame[:,1,0]=-v;frame[:,1,1]=u
+    frame[:,0,:]/=np.sqrt(normal)[:,None]
+    first=np.zeros_like(frame);first[:,0,0]=normal;first[:,1,1]=1.
+    second=np.empty_like(first)
     second[:,0,0]=-2*a/4./normal;second[:,1,1]=-2*c/9./normal;second[:,0,1]=second[:,1,0]=-b/6./normal
+    second=np.einsum('bik,bkl,bjl->bij',frame,second,frame)
     if CASES[name][4] in (None,'mean'):
         answer=np.trace(np.linalg.solve(first,second),axis1=1,axis2=2)/2.
     else:
-        flat=(samples==samples[:,4:5]).all(axis=1)
-        stationary=np.array([math.fsum(row*x)==0 and math.fsum(row*y)==0 for row in relative])
-        answer=np.full(len(p),np.nan);answer[flat]=0.;active=~stationary
-        tangent=np.column_stack((-q[active],p[active]) if CASES[name][4]=='tangential' else (p[active],q[active]))
-        answer[active]=np.einsum('bi,bij,bj->b',tangent,second[active],tangent)/np.einsum('bi,bij,bj->b',tangent,first[active],tangent)
+        flat=flat_mask[1:-1,1:-1][complete]
+        undefined=undefined_mask[1:-1,1:-1][complete]
+        answer=np.full(len(p),np.nan);answer[flat]=0.;active=~(flat|undefined)
+        axis=1 if CASES[name][4]=='tangential' else 0
+        answer[active]=second[active,axis,axis]/first[active,axis,axis]
     result[1:-1,1:-1][complete]=answer
     result.flags.writeable=False;return result
 
 
 @lru_cache(maxsize=13)
 def semantic_masks(name):
+    # These are immutable deterministic input facts, not cached file validation.
+    # Methods over the same source/band/unit/stage must share the same moments.
+    if name not in CASES:raise FixtureError('unknown exact curvature target')
+    key=CASES[name][:4]
+    canonical=next(target for target in TARGETS if CASES[target][:4]==key)
+    if name!=canonical:return semantic_masks(canonical)
     import numpy as np
     import math
-    values=expected_dem(name);flat=np.zeros(values.shape,bool);stationary=flat.copy()
+    values=expected_dem(name);flat=np.zeros(values.shape,bool)
+    px=np.full(values.shape,np.nan);qy=px.copy()
     if min(values.shape)>=3:
         windows=np.lib.stride_tricks.sliding_window_view(values,(3,3));complete=np.isfinite(windows).all(axis=(-2,-1))
         samples=windows[complete].reshape(-1,9);x=np.tile(np.arange(-1,2),3);y=np.repeat(np.arange(1,-2,-1),3)
         relative=(samples-samples[:,4:5])*FACTORS[CASES[name][2]]
-        flat[1:-1,1:-1][complete]=(samples==samples[:,4:5]).all(axis=1)
-        stationary[1:-1,1:-1][complete]=np.array([math.fsum(row*x)==0 and math.fsum(row*y)==0 for row in relative])
-    flat.flags.writeable=False;undefined=stationary&~flat;undefined.flags.writeable=False
-    return flat,undefined
+        is_flat=(samples==samples[:,4:5]).all(axis=1)
+        # x and y are orthogonal to all other design columns, with squared
+        # norms of six. Use their faithful projections for both direction and
+        # stationarity, with horizontal steps of two and three metres.
+        p=np.zeros(len(samples));q=p.copy()
+        tilted=relative[~is_flat]
+        p[~is_flat]=[math.fsum(row*x)/12. for row in tilted]
+        q[~is_flat]=[math.fsum(row*y)/18. for row in tilted]
+        flat[1:-1,1:-1][complete]=is_flat
+        px[1:-1,1:-1][complete]=p;qy[1:-1,1:-1][complete]=q
+    undefined=(px==0)&(qy==0)&~flat
+    for field in (flat,undefined,px,qy):field.flags.writeable=False
+    return flat,undefined,px,qy
 
 
 def artifact_expectation(name):
@@ -219,7 +248,7 @@ def mode_controls(root,names):
     facts.update(tiny_gradient_verified=True,plan_distinction_verified=True)
     if all(n in names for n in ('mean-explicit.cog.tif','profile-control.cog.tif')):
         mean,profile=read('mean-explicit.cog.tif'),read('profile-control.cog.tif')
-        flat,_=semantic_masks('tangential.cog.tif')
+        flat,_,_,_=semantic_masks('tangential.cog.tif')
         active=np.isfinite(actual)&np.isfinite(profile)&np.isfinite(mean)&~flat
         if not active.any() or not np.allclose((actual+profile)[active],(2*mean)[active],rtol=RTOL,atol=ATOL):
             raise FixtureError('saved directional curvatures do not sum to twice the mean')
@@ -245,7 +274,7 @@ def verify(root,names):
         if band.DataType!=gdal.GDT_Float64 or band.GetNoDataValue() is None or not np.isnan(band.GetNoDataValue()):raise FixtureError('Float64 or NaN NoData changed')
         if not np.allclose(actual,expected,rtol=RTOL,atol=ATOL,equal_nan=True):raise FixtureError('complete pixel values differ')
         if not np.array_equal(band.GetMaskBand().ReadAsArray()!=0,np.isfinite(expected)):raise FixtureError('complete pixel mask differs')
-        flat,undefined=semantic_masks(name)
+        flat,undefined,_,_=semantic_masks(name)
         if CASES[name][4] in ('profile','tangential'):
             if not np.all(actual[flat]==0.) or not np.isnan(actual[undefined]).all():raise FixtureError('flat zero or nonflat stationary NoData differs')
         if name=='mean-explicit.cog.tif' and 'mean-default.cog.tif' in names:

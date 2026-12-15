@@ -137,20 +137,26 @@ def expected_pixels(name):
     a,b,c=np.einsum('ij,kj->ik',projection[:3],relative)
     flat_mask,undefined_mask,px,qy=semantic_masks(name)
     p=px[1:-1,1:-1][complete];q=qy[1:-1,1:-1][complete]
-    first=np.empty((len(p),2,2));second=np.empty_like(first)
-    first[:,0,0]=1+p*p;first[:,1,1]=1+q*q;first[:,0,1]=first[:,1,0]=p*q
-    normal=np.sqrt(1+p*p+q*q)
+    # In the gradient/contour frame the metric is diagonal, even when
+    # 1+p² rounds to p². Scale the gradient axis by 1/sqrt(normal)
+    # so its metric entry is normal rather than normal squared.
+    slope=np.hypot(p,q);normal=np.hypot(1.,slope)
+    u=np.divide(p,slope,out=np.ones_like(p),where=slope!=0)
+    v=np.divide(q,slope,out=np.zeros_like(q),where=slope!=0)
+    frame=np.empty((len(p),2,2))
+    frame[:,0,0]=u;frame[:,0,1]=v;frame[:,1,0]=-v;frame[:,1,1]=u
+    frame[:,0,:]/=np.sqrt(normal)[:,None]
+    first=np.zeros_like(frame);first[:,0,0]=normal;first[:,1,1]=1.
+    second=np.empty_like(first)
     second[:,0,0]=-2*a/4./normal;second[:,1,1]=-2*c/9./normal;second[:,0,1]=second[:,1,0]=-b/6./normal
+    second=np.einsum('bik,bkl,bjl->bij',frame,second,frame)
     if CASES[name][4] in (None,'mean'):
         answer=np.trace(np.linalg.solve(first,second),axis1=1,axis2=2)/2.
     else:
         flat=flat_mask[1:-1,1:-1][complete]
         undefined=undefined_mask[1:-1,1:-1][complete]
         answer=np.full(len(p),np.nan);answer[flat]=0.;active=~(flat|undefined)
-        tangent=np.column_stack((p[active],q[active]))
-        # Both forms are homogeneous of degree two. Normalize before squaring.
-        tangent/=np.hypot(tangent[:,0],tangent[:,1])[:,None]
-        answer[active]=np.einsum('bi,bij,bj->b',tangent,second[active],tangent)/np.einsum('bi,bij,bj->b',tangent,first[active],tangent)
+        answer[active]=second[active,0,0]/first[active,0,0]
     result[1:-1,1:-1][complete]=answer
     result.flags.writeable=False;return result
 
