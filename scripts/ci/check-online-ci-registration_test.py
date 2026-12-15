@@ -4754,6 +4754,40 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
     def test_execution_runner_has_independent_canonical_job(self):
         CHECK.validate_execution_runner_ci(self.repository)
 
+    def test_curvature_checks_follow_make_consumers_and_fall_back_to_full(self):
+        files = [
+            "business/scripts/online-raster-curvature-fixture.py",
+            "business/scripts/online-raster-profile-curvature-fixture.py",
+            "business/scripts/online-raster-plan-curvature-fixture.py",
+            "business/scripts/online-raster-tangential-curvature-fixture.py",
+            "engines/geopython-workflow/test_online_curvature_fixture.py",
+        ]
+        self.assertEqual(set(CHECK.execution_targets(self.source, files)), {
+            "test-monitor-traces-local-runner", "test-raster-spi-preparation",
+            "test-raster-surface-area-preparation", "test-raster-focal-percentile-preparation",
+            "test-raster-sieve-preparation",
+        })
+        full = ["test-execution-online-ci-runner"]
+        for changed in ([], files + ["Makefile"], files + ["system/backend/main.go"],
+                        ["business/scripts/online-raster-new-curvature-fixture.py"]):
+            self.assertEqual(full, CHECK.execution_targets(self.source, changed))
+        makefile = self.repository / "Makefile"
+        root = "test-execution-online-ci-runner: test-direct test-second\n"
+        children = f"test-direct:\n\t@cat {files[0]}\ntest-second:\n\t@cat {files[0]}\n"
+        makefile.write_text(root + children)
+        self.assertEqual(["test-direct", "test-second"], CHECK.execution_targets(self.repository, files[:1]))
+        self.assertEqual(full, CHECK.execution_targets(self.repository, files))
+        makefile.write_text(root + f"\t@cat {files[0]}\n" + children)
+        self.assertEqual(full, CHECK.execution_targets(self.repository, files[:1]))
+
+    def test_execution_checks_propagate_make_failure_without_base(self):
+        from unittest.mock import patch
+        failure = subprocess.CalledProcessError(2, ["make"])
+        with patch.object(CHECK.subprocess, "run", side_effect=failure) as run:
+            with self.assertRaises(subprocess.CalledProcessError):
+                CHECK.run_execution_checks(self.repository, {"ADDP_CI_EVENT": "push", "ADDP_CI_HEAD": "HEAD"})
+            run.assert_called_once_with(["make", "test-execution-online-ci-runner"], cwd=self.repository, check=True)
+
     def test_execution_inputs_ignore_runtime_files_but_keep_source_and_tracked_fixtures(self):
         (self.repository / ".gitignore").write_text(".dev-*/\n*.bin\n")
         consumer = self.repository / "scripts/test/runner_test.py"
@@ -4797,8 +4831,9 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
             ("actions/setup-go@", "unregistered/action@"),
             ("go-version-file: system/backend/go.mod", "go-version: 1.26"),
             ("            common/go.sum", "            unrelated/go.sum"),
-            ("make test-execution-online-ci-runner", "make test-cleanup-native-online-runner"),
-            ("make test-execution-online-ci-runner", "make test-execution-online-ci-runner || true"),
+            ("--run-execution-checks", "--select-execution-runner"),
+            ("ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}", 'ADDP_CI_PR_BASE: "HEAD^"'),
+            ("--run-execution-checks", "--run-execution-checks || true"),
             ("make check-node-runtime", "true"),
             ("        run: |\n          make check-node-runtime", "        if: false\n        run: |\n          make check-node-runtime"),
             ("if: always()", "if: success()"),
@@ -4895,6 +4930,7 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
             "\t@python3 scripts/test/cleanup-native-effects-online.py\n"
             "\t@node --check console/frontend/e2e/online/cleanup-execution.spec.js\n"
             "\t@node --check manager/frontend/e2e/geometry-preview-support.js\n"
+            "\t@cat common/schema/consumed_test.go\n"
             "\t@cat transfer/backend/internal/continuous/consumed.go\n"
             "\t@cat manager/docs/验收夹具.md\n")
         git("add", "."); git("commit", "-qm", "baseline")
@@ -4908,7 +4944,7 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
                          "common-frontend/basic/src/components/MonitorExecutionsButton.vue",
                          "system/backend/internal/api/cdc_source_replication_test.go",
                          "system/backend/cmd/online-test-fixture/main.go", "transfer/backend/internal/planner/online_write_failure_contract_test.go",
-                         "common/httptrace/execution.go", "develop/backend/internal/repository/execution_trace.go",
+                         "common/schema/consumed_test.go", "common/httptrace/execution.go", "develop/backend/internal/repository/execution_trace.go",
                          "nginx/nginx.conf", "orchestrator/backend/internal/service/execution_trace.go"):
             before = git("rev-parse", "HEAD")
             code = self.repository / relative
@@ -4921,7 +4957,7 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
         code_sha = git("rev-parse", "HEAD")
         # The workflow projects a verified image-only round onto an empty range.
         cases.append(("push", code_sha, code_sha, False))
-        for relative in ("docs/books/unrelated.md", "docs/plan/unrelated.md",
+        for relative in ("common/schema/execution_resources_test.go", "docs/books/unrelated.md", "docs/plan/unrelated.md",
                          "common/CLAUDE.md", "common/README.md",
                          "common-frontend/basic/src/utils/engineApprovalInitialization.mjs",
                          "common-frontend/basic/tests/engineApprovalInitialization.test.mjs",
