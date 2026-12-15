@@ -143,14 +143,35 @@ def expected_pixels(name):
     design=np.column_stack((x*x,x*y,y*y,x,y,np.ones(9)))
     samples=windows[complete].reshape(-1,9);factor=FACTORS[CASES[name][2]]
     relative=(samples-samples[:,4:5])*factor
-    a,b,c,p,q,_=np.linalg.lstsq(design,relative.T,rcond=None)[0]
+    # On this fixed design the quadratic rows of the least-squares map
+    # have denominators 6, 4, 6. Recover and verify them on the basis,
+    # never round the samples or fitted coefficients before dividing by slope.
+    weights=np.rint(np.linalg.lstsq(design,12*np.eye(9),rcond=None)[0][:3])
+    if not np.array_equal(weights @ design,12*np.eye(6)[:3]):
+        raise FixtureError('invalid quadratic least-squares projection')
+    # Constant windows have exactly zero quadratic terms, including in mean mode.
+    varying=(samples!=samples[:,4:5]).any(axis=1)
+    tilted=relative[varying]
+    fit=np.zeros((3,len(samples)))
+    for terms,w in zip(fit,weights):
+        terms[varying]=np.fromiter(map(math.fsum,tilted*w),float,count=len(tilted))/12.
+    a,b,c=fit
     # Linear columns are exactly orthogonal to all quadratic/constant columns.
     # Sum their projections faithfully: SVD residual noise is amplified by 1/g.
     px,qy=gradient_moments(name);p=px[1:-1,1:-1][complete];q=qy[1:-1,1:-1][complete]
-    first=np.empty((len(p),2,2));second=np.empty_like(first)
-    first[:,0,0]=1+p*p;first[:,1,1]=1+q*q;first[:,0,1]=first[:,1,0]=p*q
-    normal=np.sqrt(1+p*p+q*q)
+    # In the gradient/contour frame the metric is diagonal, even when
+    # 1+p² rounds to p². Scale the gradient axis by 1/sqrt(normal)
+    # so its metric entry is normal rather than normal squared.
+    slope=np.hypot(p,q);normal=np.hypot(1.,slope)
+    u=np.divide(p,slope,out=np.ones_like(p),where=slope!=0)
+    v=np.divide(q,slope,out=np.zeros_like(q),where=slope!=0)
+    frame=np.empty((len(p),2,2))
+    frame[:,0,0]=u;frame[:,0,1]=v;frame[:,1,0]=-v;frame[:,1,1]=u
+    frame[:,0,:]/=np.sqrt(normal)[:,None]
+    first=np.zeros_like(frame);first[:,0,0]=normal;first[:,1,1]=1.
+    second=np.empty_like(first)
     second[:,0,0]=-2*a/4./normal;second[:,1,1]=-2*c/9./normal;second[:,0,1]=second[:,1,0]=-b/6./normal
+    second=np.einsum('bik,bkl,bjl->bij',frame,second,frame)
     if CASES[name][4] in (None,'mean'):
         answer=np.trace(np.linalg.solve(first,second),axis1=1,axis2=2)/2.
     else:
@@ -160,21 +181,25 @@ def expected_pixels(name):
         if CASES[name][4]=='plan':
             # Implicit level curve: unit tangent and its horizontal normal acceleration.
             # Independent least-squares Hessian, not production convolution kernels.
-            speed=np.hypot(p[active],q[active])
-            tangent=np.column_stack((-q[active]/speed,p[active]/speed))
+            speed=slope[active]
+            tangent=frame[active,1,:]
             hessian=np.empty((len(speed),2,2))
             hessian[:,0,0]=2*a[active]/4.;hessian[:,1,1]=2*c[active]/9.
             hessian[:,0,1]=hessian[:,1,0]=b[active]/6.
             answer[active]=-np.einsum('bi,bij,bj->b',tangent,hessian,tangent)/speed
         else:
-            tangent=np.column_stack((-q[active],p[active]) if CASES[name][4]=='tangential' else (p[active],q[active]))
-            answer[active]=np.einsum('bi,bij,bj->b',tangent,second[active],tangent)/np.einsum('bi,bij,bj->b',tangent,first[active],tangent)
+            axis=1 if CASES[name][4]=='tangential' else 0
+            answer[active]=second[active,axis,axis]/first[active,axis,axis]
     result[1:-1,1:-1][complete]=answer
     result.flags.writeable=False;return result
 
 
 @lru_cache(maxsize=15)
 def gradient_moments(name):
+    # The controls share the same DEM. Never reuse different bands, units or stages.
+    key=CASES[name][:4]
+    canonical=next(target for target in TARGETS if CASES[target][:4]==key)
+    if name!=canonical:return gradient_moments(canonical)
     import math
     import numpy as np
     values=expected_dem(name);p=np.full(values.shape,np.nan);q=p.copy()
@@ -183,8 +208,9 @@ def gradient_moments(name):
         samples=windows[complete].reshape(-1,9);x=np.tile(np.arange(-1,2),3);y=np.repeat(np.arange(1,-2,-1),3)
         relative=(samples-samples[:,4:5])*FACTORS[CASES[name][2]]
         flat=(samples==samples[:,4:5]).all(axis=1);px=np.zeros(len(samples));qy=px.copy()
-        px[~flat]=np.array([math.fsum(row*x)/12. for row in relative[~flat]],dtype=float)
-        qy[~flat]=np.array([math.fsum(row*y)/18. for row in relative[~flat]],dtype=float)
+        tilted=relative[~flat]
+        px[~flat]=np.fromiter(map(math.fsum,tilted*x),float,count=len(tilted))/12.
+        qy[~flat]=np.fromiter(map(math.fsum,tilted*y),float,count=len(tilted))/18.
         p[1:-1,1:-1][complete]=px;q[1:-1,1:-1][complete]=qy
     p.flags.writeable=False;q.flags.writeable=False;return p,q
 
