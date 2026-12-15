@@ -630,7 +630,7 @@ func TestWorkflowSaveRejectsInvalidTypesWithoutWritingTask(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = svc.UpdateDevTask(context.Background(), "", created.ID, &models.UpdateDevTaskRequest{Content: workflow("90")}, 7, 3); err == nil {
+	if _, err = svc.UpdateDevTask(context.Background(), "", created.ID, &models.UpdateDevTaskRequest{Version: created.Version, Content: workflow("90")}, 7, 3); err == nil {
 		t.Fatal("invalid update accepted")
 	}
 	stored, err := svc.GetDevTask(created.ID, 7)
