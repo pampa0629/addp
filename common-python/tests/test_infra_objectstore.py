@@ -31,6 +31,16 @@ def test_contract_import_has_no_sdk_dependency():
 
 @pytest.mark.parametrize("case", CASES["bindings"])
 def test_deployment_initializer_uses_the_same_mapping(case, tmp_path):
+    check_initializer(case, tmp_path)
+
+
+@pytest.mark.parametrize("provider", ["minio", "rustfs"])
+def test_model_bucket_private_policy_failure_stops_initialization(provider, tmp_path):
+    check_initializer({"raw": "inference=model-packages", "bucket": "model-packages"},
+                      tmp_path, provider, reject_private=True)
+
+
+def check_initializer(case, tmp_path, provider="minio", reject_private=False):
     import os
     docker = tmp_path / "docker"
     record = tmp_path / "created.jsonl"
@@ -41,12 +51,15 @@ if 'stat' in args or 'ls' in args:
 if 'mb' in args or 'anonymous' in args:
     with open(os.environ['BINDING_PROBE_RECORD'],'a') as out:
         out.write(json.dumps({'operation':'create' if 'mb' in args else 'private','target':args[-1]})+'\\n')
+if 'anonymous' in args and args[-1] == os.environ.get('REJECT_PRIVATE'):
+    sys.exit(1)
 if 'ps' in args:
     print('owned-test-container')
 ''')
     docker.chmod(0o700)
     env=dict(os.environ, PATH=str(tmp_path)+os.pathsep+os.environ['PATH'],
-             ADDP_INFRA_RESOLVED='1', ADDP_INFRA_OBJECTSTORE_PROVIDER='minio',
+             ADDP_INFRA_RESOLVED='1', ADDP_INFRA_OBJECTSTORE_PROVIDER=provider,
+             REJECT_PRIVATE='local/model-packages' if reject_private else '',
              ADDP_INFRA_OBJECTSTORE_BINDINGS=case['raw'], MINIO_ROOT_USER='fixture',
              MINIO_ROOT_PASSWORD='fixture-only', BINDING_PROBE_RECORD=str(record))
     result=subprocess.run(['bash',str(ROOT/'scripts/infra/init-minio.sh')],env=env,capture_output=True,text=True,timeout=10)
@@ -54,7 +67,11 @@ if 'ps' in args:
         assert result.returncode != 0
         assert not record.exists()
     else:
-        assert result.returncode == 0, result.stderr
+        if reject_private:
+            assert result.returncode != 0
+            assert "Failed to set private object bucket: model-packages" in result.stderr
+        else:
+            assert result.returncode == 0, result.stderr
         events=[json.loads(row) for row in record.read_text().splitlines()]
         expected='local/'+case['bucket']
         assert {'operation':'create','target':expected} in events
