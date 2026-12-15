@@ -179,10 +179,10 @@ docker() {
             printf -- '--- PASS: TestOceanBaseCommonInstallation (0.01s)\\n'
             ;;
         *'-test.run ^TestOceanBaseCommonRuntime$'*)
-            test -n "${ADDP_DATABASE_RUNTIME_PASSWORD:-}" && test -z "${ADDP_DATABASE_DEPLOY_PASSWORD:-}"
             if [[ "$*" == *'ADDP_TEST_OCEANBASE_COMMON_PHASE=ready'* && "$result" != SKIP_READ ]]; then
                 printf -- '    --- PASS: TestOceanBaseCommonRuntime/read_consistency (0.01s)\\n'
             fi
+            test -n "${ADDP_DATABASE_RUNTIME_PASSWORD:-}" && test -z "${ADDP_DATABASE_DEPLOY_PASSWORD:-}"
             printf -- '--- PASS: TestOceanBaseCommonRuntime (0.01s)\\n'
             ;;
         *'-test.run ^TestOceanBaseClaimSkipsLockedHead$'*)
@@ -193,7 +193,7 @@ docker() {
     esac
 }
 """
-        for result in ("PASS", "SKIP", "SKIP_READ", "WRONG_ZONE", "RETRY", "TIMEOUT", "WRONG_ERROR"):
+        for result in ("PASS", "SKIP", "WRONG_ZONE", "RETRY", "TIMEOUT", "WRONG_ERROR"):
             with self.subTest(result=result), tempfile.TemporaryDirectory() as directory:
                 work = Path(directory)
                 env = os.environ.copy()
@@ -202,10 +202,14 @@ docker() {
                 run = subprocess.run(["bash", "-euo", "pipefail", "-c", script + stage, "claim", ROOT, work, result],
                                      text=True, capture_output=True, env=env)
                 self.assertEqual(run.returncode == 0, result in ("PASS", "RETRY"), run.stderr)
-                if result == "SKIP_READ":
-                    self.assertFalse((work / "claim.log").exists())
-                    self.assertTrue((work / "common-ready.log").exists())
-                    continue
+                if result == "PASS":
+                    with tempfile.TemporaryDirectory() as skipped:
+                        missing = subprocess.run(["bash", "-euo", "pipefail", "-c", script + stage,
+                                                  "claim", ROOT, skipped, "SKIP_READ"],
+                                                 text=True, capture_output=True, env=env)
+                        self.assertNotEqual(missing.returncode, 0)
+                        self.assertIn("--- PASS: TestOceanBaseCommonRuntime ", (Path(skipped) / "common-ready.log").read_text())
+                        self.assertFalse((Path(skipped) / "claim.log").exists())
                 system_sql = (work / "sys.sql").read_text()
                 self.assertIn("SET SESSION ob_query_timeout=100000000;", system_sql)
                 self.assertIn("module=timezone tenant='addp_platform' infile='etc/'", system_sql)

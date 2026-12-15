@@ -297,13 +297,15 @@ verify_common_runtime() {
     -e "ADDP_TEST_OB_SECOND=${addresses[1]}" -e "ADDP_TEST_OCEANBASE_COMMON_PHASE=$phase" -e ADDP_DATABASE_RUNTIME_USER=addp_common_runtime@addp_platform \
     -e ADDP_DATABASE_RUNTIME_PASSWORD "${nodes[0]}" "$observer_home/oceanbase-common.test" \
     -test.run '^TestOceanBaseCommonRuntime$' -test.v -test.timeout 60s >"$work/common-$phase.log" 2>&1
+  if [[ "$phase" == ready ]]; then
+    grep -F -- '--- PASS: TestOceanBaseCommonRuntime/read_consistency ' "$work/common-ready.log"
+  fi
   grep -F -- '--- PASS: TestOceanBaseCommonRuntime ' "$work/common-$phase.log"
 }
 prepare_common interrupt
 verify_common_runtime pending
 prepare_common prepare
 verify_common_runtime ready
-grep -F -- '--- PASS: TestOceanBaseCommonRuntime/read_consistency ' "$work/common-ready.log"
 unset deployment_password common_runtime_password
 
 stage=claim
