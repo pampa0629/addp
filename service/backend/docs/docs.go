@@ -705,6 +705,114 @@ const docTemplateservice = `{
                 ]
             }
         },
+        "/application-access/{kind}/{id}/member-search": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "ServiceConsumer"
+                ],
+                "summary": "搜索本服务的候选授权管理者 | Search for service access managers",
+                "parameters": [
+                    {
+                        "enum": [
+                            "query",
+                            "map"
+                        ],
+                        "type": "string",
+                        "description": "服务类型 | Service type",
+                        "name": "kind",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "服务 ID | Service ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "姓名或账号关键词 | Name or username term",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.memberSearch"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/client.ServiceMember"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "service.application_access.update"
+                ]
+            }
+        },
         "/application-access/{kind}/{id}/{target}/{target_id}": {
             "put": {
                 "security": [
@@ -1886,6 +1994,103 @@ const docTemplateservice = `{
                         "description": "OK",
                         "schema": {
                             "$ref": "#/definitions/internal_api.mapAccessGrantList"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "service.map_access.update"
+                ]
+            }
+        },
+        "/maps/{id}/access-grants/member-search": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "MapService"
+                ],
+                "summary": "搜索地图调用权接收方 | Search map access recipients",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "地图服务 ID | Map service ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "姓名或账号关键词 | Name or username term",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.memberSearch"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/client.ServiceMember"
+                            }
                         }
                     },
                     "400": {
@@ -5794,6 +5999,21 @@ const docTemplateservice = `{
                 }
             }
         },
+        "client.ServiceMember": {
+            "type": "object",
+            "properties": {
+                "display_name": {
+                    "type": "string"
+                },
+                "membership_id": {
+                    "type": "string",
+                    "example": "0"
+                },
+                "username": {
+                    "type": "string"
+                }
+            }
+        },
         "dataitem.ItemDescriptor": {
             "type": "object",
             "properties": {
@@ -7358,21 +7578,6 @@ const docTemplateservice = `{
                 }
             }
         },
-        "github_com_addp_service_internal_models.MapAccessRule": {
-            "type": "object",
-            "properties": {
-                "granted_at": {
-                    "type": "string"
-                },
-                "membership_id": {
-                    "type": "string",
-                    "example": "0"
-                },
-                "revoked_at": {
-                    "type": "string"
-                }
-            }
-        },
         "github_com_addp_service_internal_models.MapDefinition": {
             "type": "object",
             "required": [
@@ -8519,11 +8724,29 @@ const docTemplateservice = `{
                 "managers": {
                     "type": "array",
                     "items": {
-                        "type": "string"
+                        "$ref": "#/definitions/client.ServiceMember"
                     }
                 },
                 "owner": {
                     "type": "boolean"
+                }
+            }
+        },
+        "github_com_addp_service_internal_service.MapAccessGrant": {
+            "type": "object",
+            "properties": {
+                "display_name": {
+                    "type": "string"
+                },
+                "granted_at": {
+                    "type": "string"
+                },
+                "membership_id": {
+                    "type": "string",
+                    "example": "0"
+                },
+                "username": {
+                    "type": "string"
                 }
             }
         },
@@ -8887,7 +9110,7 @@ const docTemplateservice = `{
                 "data": {
                     "type": "array",
                     "items": {
-                        "$ref": "#/definitions/github_com_addp_service_internal_models.MapAccessRule"
+                        "$ref": "#/definitions/github_com_addp_service_internal_service.MapAccessGrant"
                     }
                 }
             }
@@ -8932,6 +9155,14 @@ const docTemplateservice = `{
                     "maxLength": 200
                 },
                 "wms_url": {
+                    "type": "string"
+                }
+            }
+        },
+        "internal_api.memberSearch": {
+            "type": "object",
+            "properties": {
+                "search": {
                     "type": "string"
                 }
             }

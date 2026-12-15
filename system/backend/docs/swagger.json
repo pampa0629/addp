@@ -3183,6 +3183,76 @@
                 ]
             }
         },
+        "/engine-access/read-checks/service-members": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "仅供 addp-service 按当前租户查询。关键词最多返回 20 人，批量解析最多 100 个成员 ID。 | Only addp-service in its current tenant. Up to 20 matches or 100 membership IDs per lookup.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "源数据读取检查 | Source Data Read Checks"
+                ],
+                "summary": "检索服务授权的有效成员或批量解析已授权成员 | Find active service recipients or resolve existing grants",
+                "parameters": [
+                    {
+                        "description": "姓名或账号关键词，或已有授权的成员 ID | Name or username term, or existing membership IDs",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/client.ServiceMemberLookup"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/client.ServiceMember"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "system.service_map_access.execute"
+                ]
+            }
+        },
         "/engine-access/read-checks/transfer-field-recommendation": {
             "post": {
                 "security": [
@@ -22773,6 +22843,35 @@
                     "items": {
                         "$ref": "#/definitions/plugin.EngineCatalogPath"
                     }
+                }
+            }
+        },
+        "client.ServiceMember": {
+            "type": "object",
+            "properties": {
+                "display_name": {
+                    "type": "string"
+                },
+                "membership_id": {
+                    "type": "string",
+                    "example": "0"
+                },
+                "username": {
+                    "type": "string"
+                }
+            }
+        },
+        "client.ServiceMemberLookup": {
+            "type": "object",
+            "properties": {
+                "membership_ids": {
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                },
+                "search": {
+                    "type": "string"
                 }
             }
         },

@@ -320,11 +320,19 @@ func (f *sourceReadCheckFixture) CheckServiceMapRecipient(_ context.Context, ten
 	return f.err
 }
 
+func (f *sourceReadCheckFixture) ServiceMembers(_ context.Context, tenant int64, req client.ServiceMemberLookup) ([]client.ServiceMember, error) {
+	f.calls++
+	if tenant != 3 || req.Search != "Map" {
+		return nil, commonapi.ErrBadRequest
+	}
+	return []client.ServiceMember{{MembershipID: 42, DisplayName: "Map"}}, f.err
+}
+
 func TestServiceMapReadRequiresQualifiedTenantService(t *testing.T) {
 	const routes = "/api/v1/system/engine-access/read-checks/"
-	for _, method := range []string{"POST", "GET"} {
+	for _, action := range []string{"render", "check", "search"} {
 		for _, scenario := range []string{"allowed", "human", "other-client", "no-permission", "source-denied"} {
-			t.Run(method+"/"+scenario, func(t *testing.T) {
+			t.Run(action+"/"+scenario, func(t *testing.T) {
 				current := sourceReadCheckAuth()
 				current.Principal.Type = "service_principal"
 				current.Token.Type = middleware.IAMTokenTypeServiceAccess
@@ -343,7 +351,12 @@ func TestServiceMapReadRequiresQualifiedTenantService(t *testing.T) {
 					f.err = commonapi.ErrForbidden
 				}
 				route, body, expected := routes+"service-map-recipient/42", "", http.StatusNoContent
-				if method == "POST" {
+				method := "GET"
+				if action == "search" {
+					method, route, body, expected = "POST", routes+"service-members", `{"search":"Map"}`, http.StatusOK
+				}
+				if action == "render" {
+					method = "POST"
 					var err error
 					raw, err := json.Marshal(client.ServiceMapRenderReadRequest{
 						PublisherID: 41, Targets: []engineplugin.EngineCatalogPath{
