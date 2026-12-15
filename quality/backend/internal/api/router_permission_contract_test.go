@@ -35,7 +35,7 @@ func TestQualityStandardReferenceGuardPermissionAndTerminalContract(t *testing.T
 			t.Fatal(err)
 		}
 	}
-	router := SetupRouter(nil, nil, nil, nil, db, authServer.URL, nil, modulelifecycle.NewStandalone("quality"), service.NewStandardReferenceGuardService(repository.NewStandardReferenceGuardRepository(db)))
+	router := SetupRouter(nil, nil, nil, nil, db, authServer.URL, modulelifecycle.NewStandalone("quality"), service.NewStandardReferenceGuardService(repository.NewStandardReferenceGuardRepository(db)))
 	for _, tc := range []struct {
 		token, state string
 		want         int
@@ -67,7 +67,7 @@ func TestQualityHumanExecutionRoutesUseMonitorExecutionRead(t *testing.T) {
 
 	db := newExecutionHandlerTestDB(t)
 	insertExecutionHandlerRow(t, db, 1, 7, "quality-7", commonExecution.ModuleQuality, commonExecution.TaskTypeQualityPlan, commonExecution.ExecutionStatusSuccess)
-	router := SetupRouter(nil, nil, nil, nil, db, authServer.URL, nil, modulelifecycle.NewStandalone("quality"), nil)
+	router := SetupRouter(nil, nil, nil, nil, db, authServer.URL, modulelifecycle.NewStandalone("quality"), nil)
 
 	for _, test := range []struct {
 		name   string
@@ -174,7 +174,7 @@ func TestQualityProfessionalExecutionOwnerReadScope(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	router := SetupRouter(nil, nil, nil, nil, db, authServer.URL, nil, modulelifecycle.NewStandalone("quality"), nil)
+	router := SetupRouter(nil, nil, nil, nil, db, authServer.URL, modulelifecycle.NewStandalone("quality"), nil)
 	request := func(token, path string, status int) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/quality/executions"+path, nil)
@@ -248,7 +248,7 @@ func TestQualityTaskProviderRoutesRequireOrchestratorRuntimeIdentity(t *testing.
 
 	db := newExecutionHandlerTestDB(t)
 	insertExecutionHandlerRow(t, db, 1, 7, "provider-quality-7", commonExecution.ModuleQuality, commonExecution.TaskTypeQualityPlan, commonExecution.ExecutionStatusSuccess)
-	router := SetupRouter(nil, nil, nil, nil, db, authServer.URL, nil, modulelifecycle.NewStandalone("quality"), nil)
+	router := SetupRouter(nil, nil, nil, nil, db, authServer.URL, modulelifecycle.NewStandalone("quality"), nil)
 
 	for _, test := range []struct {
 		name   string

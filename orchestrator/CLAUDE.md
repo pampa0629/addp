@@ -11,7 +11,7 @@ Orchestrator 模块负责任务编排、DAG 执行、定时调度、跨模块任
 - 后端：Go + Gin + GORM，默认端口 `8084`，环境变量 `ORCHESTRATOR_BACKEND_PORT`。
 - 前端：Vue 3 + Element Plus，开发端口 `5177`，启动脚本环境变量 `ORCHESTRATOR_FE_PORT`。
 - 数据库：根部署入口按平台选型准备 PostgreSQL 的 `orchestrator` schema 或 MySQL 的同名库。普通启动使用平台运行账号核验 Common 和 Orchestrator 版本。
-- 依赖：System、Redis、各任务提供者模块。
+- 依赖：System、各任务提供者模块。
 
 ## 重要目录
 

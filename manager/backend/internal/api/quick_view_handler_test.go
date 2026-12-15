@@ -58,7 +58,7 @@ func TestQuickViewActionRefusesEngineLifecycleConflictBeforeTaskCreation(t *test
 	meta := commonClient.NewMetaClient(server.URL, tokens)
 	resolver := preview.NewPreviewResolver(nil, commonClient.NewSystemClient(server.URL, tokens), meta)
 	// Use the router's full source wiring. A refused request needs no DB or task service.
-	handler := NewQuickViewHandler(service.NewQuickViewService(nil, meta), resolver, nil, nil)
+	handler := NewQuickViewHandler(service.NewQuickViewService(nil, meta), resolver, nil)
 	router := gin.New()
 	router.Use(func(c *gin.Context) { setTenantAuthContextForTest(c, 7, 31); c.Next() })
 	router.POST("/quick-view/actions", handler.ExecuteQuickViewAction)
@@ -92,7 +92,7 @@ func TestQuickViewRasterMosaicUsesCanonicalSourceFacts(t *testing.T) {
 	tokens := commonClient.ServiceTokenProviderFunc(func(context.Context, uint) (string, error) { return "facts-only-test", nil })
 	meta := commonClient.NewMetaClient(server.URL, tokens)
 	resolver := preview.NewPreviewResolver(nil, commonClient.NewSystemClient(server.URL, tokens), meta)
-	handler := NewQuickViewHandler(service.NewQuickViewService(nil, meta), resolver, nil, nil)
+	handler := NewQuickViewHandler(service.NewQuickViewService(nil, meta), resolver, nil)
 	tenantID := uint(7)
 	source, err := handler.quickViewSourceForLocator(context.Background(), &tenantID, input)
 	if err != nil {

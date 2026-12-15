@@ -9,13 +9,12 @@ import (
 	commoni18n "github.com/addp/common/middleware/i18n"
 	"github.com/addp/common/modulelifecycle"
 	"github.com/gin-gonic/gin"
-	"github.com/redis/go-redis/v9"
 	swaggerFiles "github.com/swaggo/files"
 	ginSwagger "github.com/swaggo/gin-swagger"
 	"gorm.io/gorm"
 )
 
-func SetupRouter(db *gorm.DB, systemURL string, redisClient *redis.Client, assetSvc *service.AssetService, lifecycle *modulelifecycle.Controller) *gin.Engine {
+func SetupRouter(db *gorm.DB, systemURL string, assetSvc *service.AssetService, lifecycle *modulelifecycle.Controller) *gin.Engine {
 	router := modulelifecycle.NewRouter()
 	router.Use(func(c *gin.Context) {
 		c.Writer.Header().Set("Access-Control-Allow-Origin", "*")

@@ -22,12 +22,6 @@ type Config struct {
 	ServerPort      string
 	LogObserverNode string
 
-	// Redis 配置
-	RedisHost     string
-	RedisPort     string
-	RedisPassword string
-	RedisDB       int
-
 	// System 模块配置（用于健康检查）
 	SystemURL               string
 	GatewayURL              string
@@ -59,15 +53,6 @@ type Config struct {
 
 // LoadConfig 加载配置
 func LoadConfig() (*Config, error) {
-	// Redis DB 转换
-	redisDB := 0
-	if redisDBStr := os.Getenv("REDIS_DB"); redisDBStr != "" {
-		var err error
-		redisDB, err = strconv.Atoi(redisDBStr)
-		if err != nil {
-			return nil, fmt.Errorf("invalid REDIS_DB: %w", err)
-		}
-	}
 	alertEvaluationInterval := 15 * time.Second
 	webhookDispatchInterval := 2 * time.Second
 	webhookHTTPTimeout := 10 * time.Second
@@ -94,11 +79,6 @@ func LoadConfig() (*Config, error) {
 	cfg := &Config{
 		LogObserverNode: os.Getenv("ADDP_LOG_OBSERVER_NODES"),
 		ServerPort:      getEnvOrDefault("MONITOR_BACKEND_PORT", "8100"),
-
-		RedisHost:     getEnvOrDefault("REDIS_HOST", "localhost"),
-		RedisPort:     getEnvOrDefault("REDIS_PORT", "16379"),
-		RedisPassword: os.Getenv("REDIS_PASSWORD"),
-		RedisDB:       redisDB,
 
 		SystemURL:               getEnvOrDefault("SYSTEM_URL", "http://localhost:8180"),
 		GatewayURL:              getEnvOrDefault("GATEWAY_URL", "http://localhost:8000"),

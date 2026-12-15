@@ -20,7 +20,6 @@ import (
 	"github.com/addp/manager/internal/repository"
 	"github.com/addp/manager/internal/service"
 	"github.com/gin-gonic/gin"
-	"github.com/redis/go-redis/v9"
 	swaggerFiles "github.com/swaggo/files"
 	ginSwagger "github.com/swaggo/gin-swagger"
 )
@@ -38,7 +37,6 @@ func SetupRouter(
 	systemServiceClient *commonClient.SystemServiceClient,
 	metaClient *commonClient.MetaClient,
 	cacheManager *service.CacheManager,
-	redisClient *redis.Client,
 	embeddingService *service.EmbeddingService,
 	embeddingConfigurationService *service.EmbeddingConfigurationService,
 	inferenceScenarioBindingService *service.InferenceScenarioBindingService,
@@ -349,7 +347,7 @@ func SetupRouter(
 		}
 
 		// Quick View API：统一 ResourceLocator 入口
-		quickViewHandler := NewQuickViewHandler(quickViewService, previewResolver, unifiedMVTService, redisClient)
+		quickViewHandler := NewQuickViewHandler(quickViewService, previewResolver, unifiedMVTService)
 		quickViewHandler.SetObjectPreviewChecker(systemServiceClient)
 		quickViewHandler.parquetContentChecker = systemServiceClient
 		quickViewHandler.protectionStore = protectionStore

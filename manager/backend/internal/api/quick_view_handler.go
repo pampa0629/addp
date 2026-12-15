@@ -31,7 +31,6 @@ import (
 	"github.com/addp/manager/internal/repository"
 	"github.com/addp/manager/internal/service"
 	"github.com/gin-gonic/gin"
-	"github.com/redis/go-redis/v9"
 	geomGeoJSON "github.com/twpayne/go-geom/encoding/geojson"
 )
 
@@ -97,7 +96,7 @@ func (h *QuickViewHandler) SetObjectPreviewChecker(checker objectPreviewVisibili
 	h.objectPreviewChecker = checker
 }
 
-func NewQuickViewHandler(service *service.QuickViewService, previewResolver *preview.PreviewResolver, mvtService *service.UnifiedMVTService, _ *redis.Client) *QuickViewHandler {
+func NewQuickViewHandler(service *service.QuickViewService, previewResolver *preview.PreviewResolver, mvtService *service.UnifiedMVTService) *QuickViewHandler {
 	return &QuickViewHandler{service: service, previewResolver: previewResolver, mvtService: mvtService}
 }
 
