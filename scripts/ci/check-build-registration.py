@@ -752,6 +752,12 @@ def validate_registration(repository: Path) -> list[str]:
                 or not (repository / "monolith/deployment.py").is_file()
                 or not (repository / "monolith/site.conf").is_file()):
             errors.append("monolith: missing explicit site installer package")
+        release = make_recipe(makefile, "package-monolith-release") or ""
+        wrapper = repository / "monolith/addp"
+        if ("python3 monolith/deployment.py release" not in release
+                or not re.search(r"(?m)^package-monolith-release:\s+package-monolith-site\b", makefile)
+                or not wrapper.is_file() or not (wrapper.stat().st_mode & 0o111)):
+            errors.append("monolith: missing formal standalone release package")
         if "monolith" in compiled or "monolith" in images:
             errors.append("monolith: prototype must stay out of the default release")
 

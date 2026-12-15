@@ -919,6 +919,7 @@ class SparkT2FrontendSelectionRegistrationTest(unittest.TestCase):
             ("opengauss_provider", "--module common --t2-gate common-opengauss --t2-inputs-only --runtime-engine-messages opengauss", "common-opengauss"),
             ("elasticsearch", "--module common --t2-gate common-elasticsearch --t2-execution-inputs", "common-elasticsearch"),
             ("catalog_search", "--module common --t2-gate common-elasticsearch --t2-case platform-catalog --t2-execution-inputs", "common-elasticsearch"),
+            ("manager_search", "--module common --t2-gate common-elasticsearch --t2-case platform-manager --t2-execution-inputs", "common-elasticsearch"),
             ("hdfs", "--module common --t2-gate common-hdfs --t2-execution-inputs", "common-hdfs"),
             ("ftp", "--module common --t2-gate common-ftp --t2-execution-inputs", "common-ftp"),
             ("tidb", "--module common --t2-gate common-tidb --t2-execution-inputs", "common-tidb"),
@@ -953,13 +954,16 @@ class SparkT2FrontendSelectionRegistrationTest(unittest.TestCase):
         self.assertIn("\n    if: needs.selection.outputs.gaussdb_provider == 'true'\n", jobs["common-gaussdb"])
         search_job = jobs["common-elasticsearch"]
         self.assertIn("\n    if: needs.selection.outputs.elasticsearch == 'true' || "
-                      "needs.selection.outputs.catalog_search == 'true'\n", search_job)
+                      "needs.selection.outputs.catalog_search == 'true' || "
+                      "needs.selection.outputs.manager_search == 'true'\n", search_job)
         self.assertIn("\n        if: needs.selection.outputs.elasticsearch == 'true'\n"
                       "        run: make test-common-elasticsearch\n", search_job)
-        self.assertIn("\n        if: needs.selection.outputs.elasticsearch != 'true'\n"
-                      "        run: make test-common-elasticsearch COMMON_ELASTICSEARCH_TEST_ARGS='--test platform-catalog'\n",
-                      search_job)
-        for output in ("elasticsearch", "catalog_search"):
+        for provider in ("catalog", "manager"):
+            self.assertIn("\n        if: needs.selection.outputs.elasticsearch != 'true' && "
+                          f"needs.selection.outputs.{provider}_search == 'true'\n"
+                          f"        run: make test-common-elasticsearch COMMON_ELASTICSEARCH_TEST_ARGS='--test platform-{provider}'\n",
+                          search_job)
+        for output in ("elasticsearch", "catalog_search", "manager_search"):
             step = next(step for step in steps if f"\n        id: {output}\n" in step)
             self.assertIn("ADDP_CI_FORCE: ${{ startsWith(github.ref, 'refs/tags/v') }}", step)
         for output, job in (("rustfs_inputs", "common-rustfs"), ("hdfs", "common-hdfs"),

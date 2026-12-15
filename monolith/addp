@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+CDPATH= cd -- "$(dirname -- "$0")"
+
+usage() {
+    cat <<'EOF'
+ADDP 单体管理入口
+
+用法：
+  ./addp wizard                         交互式安装
+  ./addp install --port <端口>           脚本化安装，参数见 install --help
+  ./addp add <组件...>                  向已停止的站点增装组件
+  ./addp start|monolith                 启动单体服务
+  ./addp microservices                  切换到微服务进程
+  ./addp stop|status                    停止或查看状态
+  ./addp diagnose [--json]              基础诊断
+  ./addp extension <名称> <动作>         管理独立扩展
+  ./addp iam-prepare                    准备 IAM 管理员初始化
+  ./addp iam-apply --manifest <文件>     应用 IAM 管理员清单
+EOF
+}
+
+if [[ $# -eq 0 || "$1" == "-h" || "$1" == "--help" ]]; then
+    usage
+    exit 0
+fi
+
+command=$1
+shift
+if [[ "$command" == "start" ]]; then
+    command=monolith
+fi
+case "$command" in
+    wizard|install|add|monolith|microservices|stop|status|diagnose|extension|iam-prepare|iam-apply)
+        exec python3 monolith/deployment.py "$command" "$@"
+        ;;
+    *)
+        echo "未知命令：$command" >&2
+        usage >&2
+        exit 2
+        ;;
+esac

@@ -249,8 +249,8 @@ def extension_template(name, root, env):
     return {key: services[key] for key in EXTENSIONS[name]}
 
 
-def package_extension(name, env):
-    target = Path("dist/extensions") / name
+def package_extension(name, env, target=None):
+    target = Path(target) if target is not None else Path("dist/extensions") / name
     require(not target.exists(), f"Output already exists: {target}")
     target.parent.mkdir(parents=True, exist_ok=True)
     arch = output("docker", "version", "--format", "{{.Server.Arch}}")
@@ -275,6 +275,72 @@ def package_extension(name, env):
             f"{digest(root / item)}  {item}\n" for item in (*inputs, "images.json", "images.tar")))
         root.rename(target)
     print(target)
+
+
+def package_release(env):
+    """Assemble one self-contained standalone site release from prepared images."""
+    arch = output("docker", "version", "--format", "{{.Server.Arch}}")
+    site_archive = Path("dist") / f"addp-monolith-site-linux-{arch}.tar"
+    require(site_archive.is_file(), "Run make package-monolith-site first")
+    archive = Path("dist") / f"addp-standalone-linux-{arch}.tar.gz"
+    sidecar = archive.with_name(archive.name + ".sha256")
+    for path in (archive, sidecar):
+        require(not path.exists(), f"Output already exists: {path}")
+    with tempfile.TemporaryDirectory(dir="dist") as staging_name:
+        staging = Path(staging_name) / f"addp-standalone-linux-{arch}"
+        staging.mkdir()
+        with tarfile.open(site_archive) as bundle:
+            bundle.extractall(staging, filter="data")
+        for item in INPUTS:
+            require((staging / item).is_file() and digest(staging / item) == digest(Path(item)),
+                    f"Site input changed: {item}. Rebuild with make package-monolith-site")
+        for name in EXTENSIONS:
+            package_extension(name, env, staging / "extensions" / name)
+        wrapper = staging / "addp"
+        shutil.copyfile("monolith/addp", wrapper)
+        wrapper.chmod(0o755)
+        (staging / "README.md").write_text(
+            """# ADDP 单体离线发行包
+
+在同架构 Linux 主机上准备 Python 3.11+、Bash、OpenSSL、Docker 和 Compose v2。
+首次安装要求独占的空引擎，无容器和数据卷。确认套接字归属后在本目录运行以下命令。
+Jupyter 需要 Docker Engine 28+ 和本机 /var/run/docker.sock。
+
+```bash
+sha256sum -c RELEASE.SHA256SUMS
+unset DOCKER_CONTEXT
+export DOCKER_HOST=unix:///var/run/docker.sock
+./addp wizard
+./addp status
+./addp diagnose --json
+```
+
+向导安装完成后站点已启动。`./addp stop` 停止站点，`./addp start` 以单体方式启动，
+`./addp microservices` 在本站点切换至同版本微服务。请保留解包目录和 state 下的站点数据。
+`./addp extension <geopython|jupyter|business> install` 用于按需安装独立扩展，
+管理员初始化使用 `./addp iam-prepare` 和 `./addp iam-apply --manifest <文件>`。
+计算引擎和业务扩展保持独立生命周期，未选择的组件不会启动。
+""",
+            encoding="utf-8",
+        )
+        manifest = {
+            "schema": "addp.monolith-release/v1",
+            "platform": "linux/" + arch,
+            "source_commit": output("git", "rev-parse", "HEAD"),
+            "extensions": list(EXTENSIONS),
+        }
+        (staging / "RELEASE.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
+        files = sorted(path for path in staging.rglob("*") if path.is_file())
+        (staging / "RELEASE.SHA256SUMS").write_text("".join(
+            f"{digest(path)}  {path.relative_to(staging)}\n" for path in files))
+        temporary = staging.parent / archive.name
+        with tarfile.open(temporary, "w:gz", compresslevel=1) as output_archive:
+            output_archive.add(staging, arcname=staging.name)
+        checksum = staging.parent / sidecar.name
+        checksum.write_text(f"{digest(temporary)}  {archive.name}\n")
+        temporary.replace(archive)
+        checksum.replace(sidecar)
+    print(archive)
 
 
 def extension_stack(name, project, network, services, images):
@@ -834,6 +900,7 @@ def main():
     apply.add_argument("--manifest", required=True, type=Path)
     pack = commands.add_parser("package")
     pack.add_argument("--extension", choices=tuple(EXTENSIONS))
+    commands.add_parser("release", help="生成正式单体离线发行包")
     ext = commands.add_parser("extension", help="单独安装和管理计算运行时或 Business")
     ext.add_argument("name", choices=tuple(EXTENSIONS))
     ext.add_argument("action", choices=("install", "start", "stop", "status"))
@@ -852,6 +919,9 @@ def main():
             package_extension(args.extension, env)
         else:
             package(env)
+        return
+    if args.command == "release":
+        package_release(env)
         return
     os.environ.clear()
     os.environ.update(env)
