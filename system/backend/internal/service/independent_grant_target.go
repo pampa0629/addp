@@ -64,7 +64,10 @@ func (v *IndependentGrantTargetVerifier) VerifyIndependentReadTarget(ctx context
 		return 0, commonapi.ErrForbidden
 	}
 	objectEngine := engine.EngineType == "minio" || engine.EngineType == "rustfs" || engine.EngineType == "s3"
-	fileCandidate := engine.EngineType == "nfs" || objectEngine || commonexecution.ManagerModel3DSourceFormat(engine.EngineType, strings.TrimPrefix(strings.ToLower(pathpkg.Ext(path.StringPath())), "."))
+	if identity.SingleTableFile != (engine.EngineType == "hdfs") {
+		return 0, commonapi.ErrForbidden
+	}
+	fileCandidate := identity.SingleTableFile || engine.EngineType == "nfs" || objectEngine || commonexecution.ManagerModel3DSourceFormat(engine.EngineType, strings.TrimPrefix(strings.ToLower(pathpkg.Ext(path.StringPath())), "."))
 	if file && (!fileCandidate ||
 		objectEngine != (path.Segments[len(path.Segments)-1].Term == engineplugin.EngineCatalogTermObject)) {
 		return 0, commonapi.ErrForbidden

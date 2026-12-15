@@ -114,7 +114,12 @@ async function fixture(page, { allowed = permissions, conflict = false, denied =
         if (fingerprint !== candidate) return reply({ error: 'Not a model DataItem', error_code: 'authorization_target_not_found' }, 404)
         return reply({ schema_version: 'meta.data_item_authorization_facts/v1', engine_id: 2, item_fingerprint: fingerprint, item_type: modelKind,
           full_name: `Models/model.${ftp}`, basis_state: factsState, boundary_hash: factsState === 'complete' ? 'c'.repeat(64) : null,
-          boundary: factsState === 'complete' ? metadataOnly ? { layout: wholeMetadata ? 'whole' : 'single', metadata_target: {target:primary,layout:wholeMetadata ? 'whole' : 'single',data_type:'container',format,composition_digest:'a'.repeat(64)} } : sourceType === 'rustfs' && ftp === 'csv' ? {layout:'single',native_target:primary} : ftp === 'gdb' ? { layout: 'whole', scope: { format: 'filegdb', rule_version: 1, root: primary } } : { layout: 'single', file_composition: { format, refs: [
+          ...(sourceType === 'hdfs' && factsState === 'complete' ? { single_file_read: {
+            item_fingerprint: fingerprint, boundary_hash: 'd'.repeat(64), file_composition: {
+              format, refs: [{ target: primary, role: 'main', required: true, primary: true }]
+            }
+          } } : {}),
+          boundary: factsState === 'complete' ? metadataOnly ? { layout: wholeMetadata ? 'whole' : 'single', metadata_target: {target:primary,layout:wholeMetadata ? 'whole' : 'single',data_type:sourceType === 'hdfs' ? 'table' : 'container',format,composition_digest:'a'.repeat(64)} } : sourceType === 'rustfs' && ftp === 'csv' ? {layout:'single',native_target:primary} : ftp === 'gdb' ? { layout: 'whole', scope: { format: 'filegdb', rule_version: 1, root: primary } } : { layout: 'single', file_composition: { format, refs: [
             ...(ftp === 'obj' ? [{ target: modelPath('model.mtl'), role: 'material_library', required: true, primary: false }] : []),
             ...(['3ds', 'dae', 'obj'].includes(ftp) ? [{ target: modelPath('TEST.PNG'), role: 'texture', required: true, primary: false }] : []),
             { target: primary, role: { geojson: 'data', kml: 'container', kmz: 'container', netcdf: 'container' }[format] || 'model', required: true, primary: true }
@@ -1705,7 +1710,7 @@ for (const sourceType of ['postgresql','nfs','minio']) test(`${sourceType} engin
 })
 
 
-for (const [sourceType, root] of [['postgresql', rootPath], ['gaussdb', rootPath], ['highgo', rootPath], ['mysql', rootPath], ['tidb', rootPath], ['oceanbase', rootPath], ['mongodb', rootPath], ['nfs', ftpRootPath], ['ftp', ftpRootPath], ['minio', minioRootPath], ['rustfs', minioRootPath]]) {
+for (const [sourceType, root] of [['postgresql', rootPath], ['gaussdb', rootPath], ['highgo', rootPath], ['mysql', rootPath], ['tidb', rootPath], ['oceanbase', rootPath], ['mongodb', rootPath], ['nfs', ftpRootPath], ['ftp', ftpRootPath], ['hdfs', ftpRootPath], ['minio', minioRootPath], ['rustfs', minioRootPath]]) {
   for (const [action, label] of [['metadata_read','仅查看元数据'],['read','读取数据（含元数据）']]) test(`entire engine issues one recursive ${action} node Grant for ${sourceType}`, async ({ page }) => {
     const { reads, writes } = await fixture(page, { allowed: grantPermissions, sourceType, ftp: ['postgresql','gaussdb','highgo','mysql','tidb','oceanbase','mongodb'].includes(sourceType) ? '' : 'gpkg' })
     await page.goto('/engines/2?tab=data-authorization')
@@ -1857,3 +1862,17 @@ test('NFS create issues only a time-bound personal direct directory Grant', asyn
   expect(writes[0].body).toMatchObject({ action: 'create', recipient_type: 'user', expiry_mode: 'at_time',
     catalog_path: ftpDirectoryPath, node_recursive: false, expires_at: expect.any(String) })
 })
+
+for (const [action, label, digest] of [['read', '读取数据（含元数据）', 'd'], ['metadata_read', '仅查看元数据', 'c']]) {
+  test(`HDFS exact file uses the confirmed ${action} boundary`, async ({ page }) => {
+    const { writes } = await fixture(page, { allowed: grantPermissions, ftp: 'csv', sourceType: 'hdfs', metadataOnly: true })
+    await selectFTPModel(page, 'csv')
+    await expect(page.getByTestId('approval-basis-status')).toContainText('基础识别完整')
+    await grantDraft(page, label)
+    await confirmGrant(page)
+    await expect(page.getByTestId('engine-source-grants')).toContainText('访问授权已签发')
+    expect(writes).toHaveLength(1)
+    expect(writes[0].body).toMatchObject({ catalog_path: ftpFilePath('model.csv'), action, expected_boundary_hash: digest.repeat(64) })
+    expect(writes[0].body.node_recursive).toBeUndefined()
+  })
+}

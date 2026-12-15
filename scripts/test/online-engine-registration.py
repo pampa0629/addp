@@ -315,7 +315,7 @@ class ExactFileMetadataGrants(_ExactGrantLifecycle):
         except (ValueError,TypeError):fail('observed_at_invalid')
         return facts
 
-    def grant(self, engine, full_name, storage, *, data_type, format_name, layout, expires_at=None):
+    def grant(self, engine, full_name, storage, *, data_type, format_name, layout, expires_at=None, action="metadata_read"):
         self.phase='expiry_validate'
         if expires_at is not None:
             try:
@@ -327,11 +327,24 @@ class ExactFileMetadataGrants(_ExactGrantLifecycle):
         fingerprint = hashlib.sha256(f'{engine}:{full_name}'.encode()).hexdigest()
         facts=self.metadata_facts(engine,full_name,storage,data_type=data_type,format_name=format_name,layouts=(layout,))
         boundary = facts['boundary']
+        boundary_hash = facts['boundary_hash']
+        if action == 'read':
+            proof = facts.get('single_file_read')
+            expected = dict(format=format_name, refs=[dict(target=target, role='main', required=True, primary=True)])
+            if (storage != 'hdfs' or layout != 'single' or data_type != 'table' or format_name not in ('csv','json','parquet')
+                or 'metadata_target' not in boundary or not isinstance(proof, dict)
+                or set(proof) != {'file_composition','boundary_hash','item_fingerprint'}
+                or proof['item_fingerprint'] != fingerprint or proof['file_composition'] != expected
+                or not re.fullmatch('[0-9a-f]{64}', str(proof['boundary_hash']))):
+                raise MetadataGrantError('facts_validate','single_file_read_required')
+            boundary, boundary_hash = proof, proof['boundary_hash']
+        elif action != 'metadata_read':
+            raise MetadataGrantError('facts_validate','invalid_action')
         self.observe(target,False,phase='visibility_before_grant')
         command = str(uuid.uuid4())
         body = dict(request_id=command, catalog_path=target, item_fingerprint=fingerprint,
-                    expected_boundary_hash=facts['boundary_hash'], recipient_type='user', recipient_id=self.recipient,
-                    action='metadata_read', expiry_mode='until_revoked', reason='Disposable Online exact structural metadata acceptance')
+                    expected_boundary_hash=boundary_hash, recipient_type='user', recipient_id=self.recipient,
+                    action=action, expiry_mode='until_revoked', reason='Disposable Online exact file Grant acceptance')
         if expires_at is not None:
             body.update(expiry_mode='at_time', expires_at=expires_at)
         pending = dict(engine=engine, request_id=command, target=target, confirmed=False)
@@ -341,7 +354,7 @@ class ExactFileMetadataGrants(_ExactGrantLifecycle):
         receipt = self.authorizer.request('POST', f'/api/v1/system/engines/{engine}/access_grants', (201,), body).payload
         self.phase='receipt_validate'
         expected = {k:body[k] for k in ('request_id','catalog_path','item_fingerprint','recipient_type','recipient_id','action','expiry_mode')}
-        expected.update(engine_id=str(engine), boundary_hash=facts['boundary_hash'],
+        expected.update(engine_id=str(engine), boundary_hash=boundary_hash,
                         metadata_target=boundary.get('metadata_target'), file_composition=boundary.get('file_composition'),
                         approval_mode='independent', operator_principal_id=self.operator, revocation=None)
         if expires_at is None:

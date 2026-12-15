@@ -57,6 +57,33 @@ func TestDevelopQueryReadRequestBoundary(t *testing.T) {
 	}
 }
 
+func TestDevelopWorkflowFileReadBoundary(t *testing.T) {
+	for _, scenario := range []string{"exact", "glob", "parent", "sample", "mixed", "foreign", "alias"} {
+		t.Run(scenario, func(t *testing.T) {
+			r := developQueryReadFixture(t)
+			target := plugin.FileItemPath(12, "samples/table.csv")
+			r.ReadSet.Paths = []plugin.EngineCatalogPath{target}
+			switch scenario {
+			case "glob":
+				target.Segments[2].Name = "*.csv"
+			case "parent":
+				target.Segments[1].Name = ".."
+			case "sample":
+				r.Attempt, r.LeaseToken, r.SampleCredential = 0, "", "addp_at_sample"
+			case "mixed":
+				r.ReadSet.Paths = append(r.ReadSet.Paths, plugin.TabularItemPath(12, "schema", "public", "table"))
+			case "foreign":
+				r.ReadSet.Paths = append(r.ReadSet.Paths, plugin.FileItemPath(13, "samples/table.csv"))
+			case "alias":
+				target.Segments[2].Name = "sub/table.csv"
+			}
+			if (r.Validate() == nil) != (scenario == "exact") {
+				t.Fatal("unexpected workflow file admission")
+			}
+		})
+	}
+}
+
 func TestDevelopSparkReadRequiresExactSourceVersions(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

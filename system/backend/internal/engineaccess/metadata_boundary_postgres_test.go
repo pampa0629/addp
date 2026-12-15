@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/addp/common/execution"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -51,6 +53,170 @@ func exerciseMetadataOnlyGrants(t *testing.T, db *gorm.DB, tenantID, adminID int
 		}
 		operator := qualify(issuerRole.ID)
 		actor := Actor{TenantID: tenantID, PrincipalID: operator.PrincipalID, MembershipID: operator.MembershipID, AuthorizationVersion: operator.AuthorizationVersion, TokenExpiresAt: time.Now().Add(time.Hour)}
+		t.Run("HDFS exact file and directory grants preserve metadata", func(t *testing.T) {
+			tenant := uint(tenantID)
+			engine := models.Engine{Name: "HDFS single files", ConnectionStatus: "online", EngineType: "hdfs", TenantID: &tenant, Version: 1, LifecycleState: "active", ConnectionInfo: models.ConnectionInfo{"host": "hdfs.invalid"}, IdentityKey: models.JSONString(`{"host":"hdfs.invalid"}`)}
+			if err := db.Table("system.engines").Create(&engine).Error; err != nil {
+				t.Fatal(err)
+			}
+			items := map[string]*authorizationfacts.AuthorizationFacts{}
+			add := func(name, format string) plugin.EngineCatalogPath {
+				target := plugin.FileItemPath(engine.ID, name)
+				facts := hdfsSingleFileFacts(t, target, format)
+				items[facts.ItemFingerprint] = facts
+				return target
+			}
+			first := add("samples/orders.csv", "csv")
+			outside := add("other/orders.csv", "csv")
+			nested := add("samples/child/orders.parquet", "parquet")
+			repo := NewRepository(db)
+			svc := NewService(repo, func(*models.Engine) bool { return true }).WithAuthorizationFactsReader(bindingFactsReaderFunc(func(_ context.Context, want uint, fp string) (*authorizationfacts.AuthorizationFacts, error) {
+				if want != tenant || items[fp] == nil {
+					t.Fatal("unexpected HDFS item")
+				}
+				return items[fp], nil
+			}))
+			svc.WithNodeIdentityReader(nodeIdentityReaderFunc(func(_ context.Context, want uint, q authorizationfacts.NodeIdentityQuery) (*authorizationfacts.NodeIdentity, error) {
+				if want != tenant || q.Target.EngineID != engine.ID {
+					t.Fatal("wrong HDFS engine")
+				}
+				return &authorizationfacts.NodeIdentity{TenantID: tenant, Target: q.Target, Exists: true}, nil
+			}))
+			svc.WithIndependentTargetVerifier(independentVerifierFunc(func(_ context.Context, want int64, p plugin.EngineCatalogPath) (int64, error) {
+				if want != tenantID || p.EngineID != engine.ID || p.StringPath() != first.StringPath() {
+					t.Fatal("wrong HDFS file")
+				}
+				return engine.Version, nil
+			}))
+			workflowRole, err := roles.CreateRole(ctx, iam.CreateTenantRoleInput{TenantID: tenantID, RoleKey: "custom.hdfs_workflow", Name: "HDFS consumer", PermissionKeys: []string{MetaCatalogReadPermission, ManagerPreviewReadPermission, "develop.task.execute", "develop.data_read.execute"}, ActorPrincipalID: adminID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			reader := qualify(workflowRole.ID)
+			token := metadataFixtureUserToken(t, db, reader)
+			executions, err := iam.NewExecutionAuthorizationService(iam.NewRepository(db))
+			if err != nil {
+				t.Fatal(err)
+			}
+			rid := "hdfs-grant-workflow"
+			issued, err := executions.Issue(ctx, iam.IssueExecutionAuthorizationInput{SourceAccessToken: token, Audience: "develop", ExecutionID: uuid.New(), Accesses: []iam.ExecutionEngineAccessScope{{EngineID: int64(engine.ID), Effects: []string{"read"}}}, ExpiresIn: time.Minute, Audit: iam.AuditMetadata{RequestID: &rid}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			lease, owner := uuid.NewString(), "hdfs-test"
+			run := execution.TaskExecution{ExecutionID: issued.ExecutionID.String(), TenantID: int(tenant), Module: "develop", TaskType: "workflow", Source: "develop", TriggerType: "manual", Status: "running", Attempt: 1, LeaseToken: &lease, LeaseOwner: &owner, LeaseExpiresAt: &issued.ExpiresAt, ActorPrincipalID: &reader.PrincipalID, ActorTenantMembershipID: &reader.MembershipID, IssuedAuthorizationVersion: &reader.AuthorizationVersion, ExecutionAuthorizationID: &issued.ID, AuthorizationExpiresAt: &issued.ExpiresAt, ExecutionConfig: commonmodels.JSONMap{}}
+			if err := db.Create(&run).Error; err != nil {
+				t.Fatal(err)
+			}
+			request := client.DevelopQueryReadRequest{AuthorizationID: strconv.FormatInt(issued.ID, 10), ExecutionID: run.ExecutionID, EngineID: strconv.Itoa(int(engine.ID)), EngineVersion: strconv.FormatInt(engine.Version, 10), Attempt: 1, LeaseToken: lease}
+			check := func(p plugin.EngineCatalogPath, visible, allowed bool) {
+				t.Helper()
+				targets := []plugin.EngineCatalogPath{p}
+				obs, err := svc.CheckManagerObjectPreview(ctx, token, shared.SourceMetadataCheckRequest{Targets: targets})
+				if err != nil || len(obs.Targets) != 1 || obs.Targets[0].Visible != visible || obs.Targets[0].ContentReadable != allowed {
+					t.Fatalf("%s visibility=%+v want %t/%t: %v", p.StringPath(), obs, visible, allowed, err)
+				}
+				result, err := svc.ObserveCurrentSourceRead(authenticatedManagerReadRequest(ctx, svc, token), token, SourceReadCheckRequest{Targets: targets})
+				if allowed && (err != nil || result == nil) || !allowed && (result != nil || !errors.Is(err, commonapi.ErrForbidden)) {
+					t.Fatalf("%s allowed=%v: %v", p.StringPath(), allowed, err)
+				}
+				request.ReadSet, err = plugin.NewQueryReadSet(p)
+				if err != nil {
+					t.Fatal(err)
+				}
+				observation, err := svc.CheckDevelopQueryRead(ctx, tenantID, request)
+				if allowed && (err != nil || observation == nil) || !allowed && (observation != nil || !errors.Is(err, commonapi.ErrForbidden)) {
+					t.Fatalf("workflow %s allowed=%t: %v", p.StringPath(), allowed, err)
+				}
+
+			}
+			input := CreateIndependentGrantInput{Actor: actor, EngineID: int64(engine.ID), RecipientType: "user", RecipientID: reader.PrincipalID, ExpiryMode: shared.SharingExpiryUntilRevoked, Reason: "Isolated HDFS Grant"}
+			issue := func(p plugin.EngineCatalogPath, action string, recursive *bool) uuid.UUID {
+				t.Helper()
+				cmd := input
+				cmd.RequestID, cmd.Action, cmd.CatalogPath, cmd.NodeRecursive = uuid.New(), action, p, recursive
+				if recursive == nil {
+					cmd.ItemFingerprint = commonmodels.GenerateItemFingerprint(engine.ID, p.StringPath())
+					facts := items[cmd.ItemFingerprint]
+					cmd.ExpectedBoundaryHash = *facts.BoundaryHash
+					if action == "read" {
+						cmd.ExpectedBoundaryHash = facts.SingleFileRead.BoundaryHash
+					}
+				}
+				grant, err := svc.CreateIndependentGrant(ctx, cmd)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return grant.RequestID
+			}
+			revoke := func(id uuid.UUID) {
+				t.Helper()
+				if _, err := svc.RevokeGrant(ctx, RevokeGrantInput{Actor: actor, EngineID: int64(engine.ID), RequestID: id, Reason: "Withdraw HDFS Grant"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			metadata := issue(first, "metadata_read", nil)
+			check(first, true, false)
+			exact := issue(first, "read", nil)
+			check(first, true, true)
+			stale := request
+			stale.Attempt++
+			if got, err := svc.CheckDevelopQueryRead(ctx, tenantID, stale); got != nil || err == nil {
+				t.Fatal("stale attempt accepted")
+			}
+
+			revoke(metadata)
+			check(first, true, true)
+			revoke(exact)
+			check(first, false, false)
+			directory := plugin.FileDirectoryPath(engine.ID, "samples")
+			recursive := false
+			direct := issue(directory, "read", &recursive)
+			future := add("samples/new.json", "json")
+			check(first, true, true)
+			check(future, true, true)
+			check(outside, false, false)
+			check(nested, false, false)
+			request.ReadSet, err = plugin.NewQueryReadSet(first, outside)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := svc.CheckDevelopQueryRead(ctx, tenantID, request); got != nil || !errors.Is(err, commonapi.ErrForbidden) {
+				t.Fatalf("mixed HDFS sources: %v", err)
+			}
+
+			revoke(direct)
+			check(future, false, false)
+			recursive = true
+			tree := issue(directory, "read", &recursive)
+			check(nested, true, true)
+			check(outside, false, false)
+			revoke(tree)
+			check(nested, false, false)
+			now, err := repo.wallClock(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			expires := now.Add(2 * time.Second)
+			input.ExpiryMode, input.ExpiresAt = shared.SharingExpiryAtTime, &expires
+			root := issue(plugin.EngineCatalogRootPath(plugin.FileCatalogModel(), engine.ID), "read", &recursive)
+			check(outside, true, true)
+			later := add("订单 100%.csv", "csv")
+			check(later, true, true)
+			deadline := time.Now().Add(4 * time.Second)
+			for now.Before(expires) {
+				time.Sleep(20 * time.Millisecond)
+				now, err = repo.wallClock(ctx)
+				if err != nil || time.Now().After(deadline) {
+					t.Fatal("HDFS expiry clock", err)
+				}
+			}
+			check(outside, false, false)
+			check(later, false, false)
+			if _, err := svc.RevokeGrant(ctx, RevokeGrantInput{Actor: actor, EngineID: int64(engine.ID), RequestID: root, Reason: "Verify natural expiry"}); !errors.Is(err, ErrGrantRevocationExpired) {
+				t.Fatal(err)
+			}
+		})
 		t.Run("SDX PostgreSQL table uses existing exact and node Grants", func(t *testing.T) {
 			tenant := uint(tenantID)
 			engine := models.Engine{Name: "Isolated SDX authorization", EngineType: "postgresql", TenantID: &tenant,
@@ -647,4 +813,32 @@ func lineageTimingFields(value slog.Value) map[string]slog.Value {
 		fields[field.Key] = field.Value
 	}
 	return fields
+}
+
+func hdfsSingleFileFacts(t *testing.T, target plugin.EngineCatalogPath, format string) *authorizationfacts.AuthorizationFacts {
+	t.Helper()
+	name := target.StringPath()
+	fp := commonmodels.GenerateItemFingerprint(target.EngineID, name)
+	m := &authorizationfacts.MetadataBoundary{Target: target, DataType: "table", Layout: "single", Format: format, CompositionDigest: strings.Repeat("a", 64)}
+	facts := &authorizationfacts.AuthorizationFacts{SchemaVersion: authorizationfacts.AuthorizationFactsSchemaV1, EngineID: target.EngineID, ItemType: "file", FullName: name, ItemFingerprint: fp, ObservedAt: time.Now(), BasisState: authorizationfacts.AuthorizationBasisComplete, Boundary: &authorizationfacts.AuthorizationBoundary{Layout: "single", MetadataTarget: m}}
+	hash, err := facts.ComputeBoundaryHash()
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts.BoundaryHash = &hash
+	content := *facts
+	composition, err := authorizationfacts.NewFileCompositionBoundary(format, []authorizationfacts.FileCompositionRef{{Target: target, Role: "main", Required: true, Primary: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	content.Boundary = &authorizationfacts.AuthorizationBoundary{Layout: "single", FileComposition: composition}
+	digest, err := content.ComputeBoundaryHash()
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts.SingleFileRead = &authorizationfacts.Binding{ItemFingerprint: fp, BoundaryHash: digest, FileComposition: composition}
+	if err := facts.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	return facts
 }

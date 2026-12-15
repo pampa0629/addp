@@ -237,3 +237,29 @@ func TestIndependentGrantRequiresCurrentDatasetShape(t *testing.T) {
 		}
 	}
 }
+
+func TestHDFSIndependentFileGrant(t *testing.T) {
+	tenant := uint(7)
+	engine := &models.Engine{ID: 39, TenantID: &tenant, EngineType: "hdfs", LifecycleState: models.EngineLifecycleActive, Version: 23}
+	target := plugin.FileItemPath(39, "samples/orders.csv")
+	entry := &plugin.EngineCatalogEntry{Path: target, Term: "file", Kind: "file", Role: "leaf"}
+	verifier := &IndependentGrantTargetVerifier{engines: independentEngineLookup{engine: engine}, resolve: func(context.Context, *models.Engine, plugin.EngineCatalogPath) (*plugin.EngineCatalogEntry, error) {
+		return entry, nil
+	}}
+	proof := engineaccess.IndependentReadIdentity{SingleTableFile: true}
+	if v, err := verifier.VerifyIndependentReadTarget(t.Context(), 7, target, proof); err != nil || v != 23 {
+		t.Fatalf("HDFS file: %d %v", v, err)
+	}
+	if _, err := verifier.VerifyIndependentReadTarget(t.Context(), 7, target, engineaccess.IndependentReadIdentity{}); err == nil {
+		t.Fatal("missing HDFS proof accepted")
+	}
+	entry.Path = plugin.FileItemPath(39, "other/orders.csv")
+	if _, err := verifier.VerifyIndependentReadTarget(t.Context(), 7, target, proof); err == nil {
+		t.Fatal("different file accepted")
+	}
+	entry.Path = target
+	engine.EngineType = "ftp"
+	if _, err := verifier.VerifyIndependentReadTarget(t.Context(), 7, target, proof); err == nil {
+		t.Fatal("HDFS proof extended to FTP")
+	}
+}

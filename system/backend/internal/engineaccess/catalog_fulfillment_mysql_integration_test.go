@@ -309,6 +309,56 @@ func TestCatalogFulfillmentServiceAgainstMySQL(t *testing.T) {
 			}
 		}
 	})
+	t.Run("HDFS file read and metadata visibility", func(t *testing.T) {
+		path := engineplugin.FileItemPath(87, "visibility/orders.csv")
+		sibling := engineplugin.FileItemPath(87, "sibling/orders.csv")
+		facts := hdfsSingleFileFacts(t, path, "csv")
+		other := hdfsSingleFileFacts(t, sibling, "csv")
+		metadata, err := facts.MetadataBinding()
+		if err != nil {
+			t.Fatal(err)
+		}
+		current := facts.SingleFileRead
+		source := userProvenance{PrincipalID: confirmer.PrincipalID, MembershipID: confirmer.MembershipID, AuthorizationVersion: confirmer.AuthorizationVersion}
+		operator, reason := actorFor(50001), "read HDFS files"
+		for _, directory := range []bool{false, true} {
+			target := path
+			grant := sourceGrant{RequestID: uuid.New(), ApprovalMode: approvalModeIndependent, TenantID: 7, EngineID: int64(path.EngineID),
+				RecipientType: "user", RecipientID: confirmer.PrincipalID, Action: shared.SourceAccessRead, ExpiryMode: shared.SharingExpiryUntilRevoked, Reason: &reason,
+				OperatorPrincipalID: operator.PrincipalID, OperatorMembershipID: operator.MembershipID, OperatorAuthorizationVersion: operator.AuthorizationVersion}
+			if directory {
+				target.Segments = target.Segments[:2]
+				recursive := false
+				grant.NodeRecursive = &recursive
+			} else {
+				grant.ItemFingerprint, grant.BoundaryHash = current.ItemFingerprint, current.BoundaryHash
+				grant.FileComposition, err = json.Marshal(current.FileComposition)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			grant.CatalogPath, err = json.Marshal(target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := repo.transaction(ctx, func(tx *Repository) error { return tx.insertSourceGrant(ctx, &grant) }); err != nil {
+				t.Fatal(err)
+			}
+			check := func(active bool) {
+				t.Helper()
+				rules, err := repo.queryCurrentSourceRules(ctx, sourceReadRequest{TenantID: 7, Source: source, Action: shared.SourceAccessRead},
+					[]engineplugin.EngineCatalogPath{path, path, sibling}, []sourceRuleTarget{{Binding: *current, Action: shared.SourceAccessRead}, {Binding: metadata, WholeReadHash: current.BoundaryHash, Action: shared.SourceAccessMetadataRead}, {Binding: *other.SingleFileRead, Action: shared.SourceAccessRead}})
+				if err != nil || len(rules.Targets) != 3 || rules.Targets[0].Covered != active || rules.Targets[1].Covered != active || rules.Targets[2].Covered {
+					t.Fatalf("directory=%v active=%v: %+v, %v", directory, active, rules, err)
+				}
+			}
+			check(true)
+			if _, err := svc.RevokeGrant(ctx, RevokeGrantInput{Actor: operator, EngineID: grant.EngineID, RequestID: grant.RequestID, Reason: "withdraw HDFS read"}); err != nil {
+				t.Fatal(err)
+			}
+			check(false)
+		}
+	})
 	t.Run("exact Iceberg UUID grant", func(t *testing.T) {
 		path := engineplugin.EngineCatalogRootPath(engineplugin.IcebergCatalogModel(), 86)
 		path.Segments = append(path.Segments, engineplugin.EngineCatalogSegment{Term: "namespace", Kind: "namespace", Name: "team/data"}, engineplugin.EngineCatalogSegment{Term: "table", Kind: "table", Name: "表"})

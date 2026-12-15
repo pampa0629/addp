@@ -58,7 +58,7 @@ class HDFSOnlineTest(unittest.TestCase):
         grants = Mock()
         def grant(engine, name, storage, **kwargs):
             self.assertEqual((engine, storage), (17, 'hdfs'))
-            self.assertEqual(kwargs, {'data_type': 'table', 'format_name': name.rsplit('.', 1)[1], 'layout': 'single'})
+            self.assertEqual(kwargs, {'action':'read', 'data_type': 'table', 'format_name': name.rsplit('.', 1)[1], 'layout': 'single'})
             events.append(('grant', name)); granted.add(name)
         grants.grant.side_effect = grant
         def find(client, engine, name, kind):
