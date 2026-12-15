@@ -162,6 +162,32 @@ class SelectModuleGateTest(unittest.TestCase):
             )
             self.assertEqual(f"run={expected}\n", output.read_text())
 
+    def test_release_schema_tests_select_declared_consumers_not_go_importers(self):
+        for owner in ("meta", "security", "inference", "quality", "standard"):
+            self.commit(f"{owner}/backend/go.mod", f"module example.com/{owner}\nrequire github.com/addp/common v0.0.0\n")
+        for gate in ("meta-pg-installation", "security-postgres", "inference-postgres"):
+            path = f"scripts/test/{gate}-gate.sh"
+            base = self.commit(path, (SCRIPT.parents[2] / path).read_text())
+        self.base = base["ADDP_CI_HEAD"]
+        self.commit("scripts/test/platform-oceanbase-cluster.sh")
+        event = self.commit("common/schema/oceanbase_discovery_test.go")
+        release = event | {"ADDP_CI_RELEASE_SELECTION": "true"}
+        for kind in ("pull_request", "push", "schedule"):
+            env = release | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base}
+            for owner in ("common", "meta", "security", "inference", "quality", "standard"):
+                with self.subTest(event=kind, module=owner):
+                    self.assertEqual(owner not in {"quality", "standard"}, MODULE.select_module(self.repository, owner, env)[0])
+        self.assertTrue(MODULE.select_module(self.repository, "quality", event)[0])
+        self.assertTrue(MODULE.select_module(self.repository, "quality", release | {"ADDP_CI_EVENT": "workflow_dispatch"})[0])
+        mixed = self.commit("quality/backend/query.go") | {"ADDP_CI_RELEASE_SELECTION": "true"}
+        self.assertTrue(MODULE.select_module(self.repository, "quality", mixed)[0])
+        self.assertFalse(MODULE.select_module(self.repository, "standard", mixed)[0])
+        changed = MODULE.load_changed_gate(self.repository)
+        for source in ("common/schema/install.go", "common/schema/sub/other_test.go", "common/go.mod"):
+            with self.subTest(source=source):
+                files = ["common/schema/oceanbase_discovery_test.go", source]
+                self.assertIn("standard", changed.affected_modules(self.repository, files, release_selection=True))
+
     def test_selects_only_affected_module(self) -> None:
         environment = self.commit("sample/backend/main.go")
         self.assertEqual(
@@ -805,6 +831,16 @@ class SelectModuleGateTest(unittest.TestCase):
                 for args in ({}, {"ADDP_CI_RELEASE_SELECTION": "true"}):
                     self.assertEqual(not packages_only, MODULE.select_module(self.repository, "sample", env | args)[0])
                 self.assertEqual(not packages_only, MODULE.select_module(self.repository, "other", env, frontend=True)[0])
+
+    def test_frontend_ignores_only_release_branches_without_fallback(self):
+        source = (self.repository / MODULE.CHANGE_SELECTOR).read_text()
+        marker = '    if "common" in roots:'
+        self.assertIn(marker, source)
+        guard = '    if release_selection:\n        affected.add("sample")\n'
+        for branch, expected in ((guard, False), (guard + '    else:\n        affected.add("other")\n', True),
+                                 (guard.replace("release_selection", "frontend"), True)):
+            event = self.commit(MODULE.CHANGE_SELECTOR, source.replace(marker, branch + marker))
+            self.assertEqual(expected, MODULE.select_module(self.repository, "sample", event, frontend=True)[0])
 
     def test_backend_and_packaging_selector_maintenance_keeps_frontend_consumers(self):
         source = SCRIPT.read_text()
@@ -1565,6 +1601,39 @@ class SelectModuleGateTest(unittest.TestCase):
                 self.base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
                 self.assertTrue(selected(self.commit(path)))
 
+    def test_business_fixture_selects_only_its_storage_consumers(self):
+        redis = {"business-redis", "monitor-redis-source"}
+        minio = {"monitor-minio-observation"}
+        gates = redis | minio
+        self.commit("monitor/backend/go.mod", "module example.com/monitor\n")
+        for gate in sorted(gates):
+            path = f"scripts/test/{gate}-gate.sh"
+            base = self.commit(path, (SCRIPT.parents[2] / path).read_text())["ADDP_CI_HEAD"]
+
+        def selected(env):
+            return {gate for gate in gates if MODULE.select_module(
+                self.repository, gate.split("-")[0], env | {"ADDP_CI_RELEASE_SELECTION": "true"},
+                t2_gate=gate, t2_execution_inputs=gate in redis)[0]}
+
+        self.push("business/scripts/online-raster-profile-curvature-fixture.py")
+        head = self.push("engines/geopython-workflow/test_online_profile_curvature_fixture.py")["ADDP_CI_HEAD"]
+        for event in ("pull_request", "push", "schedule"):
+            env = {"ADDP_CI_EVENT": event, "ADDP_CI_HEAD": head, "ADDP_CI_PR_BASE": base,
+                   "ADDP_CI_BEFORE": base, "ADDP_CI_SCHEDULE_BASE": base}
+            self.assertEqual(selected(env), set())
+            self.assertEqual(selected(env | {"ADDP_CI_FORCE": "true"}), gates)
+        self.assertEqual(selected({"ADDP_CI_EVENT": "schedule"}), gates)
+        for path, expected in (
+            ("business/redis/init.sh", redis), ("business/minio/init.sh", minio),
+            ("business/scripts/start.sh", gates), ("business/scripts/ports.sh", gates),
+            ("business/docker-compose.yml", gates), ("business/.env.example", gates),
+            ("scripts/test/business-redis-contract.py", {"business-redis"}),
+        ):
+            with self.subTest(path=path):
+                change = self.push(path)
+                self.assertEqual(selected(change), expected)
+        self.assertEqual(selected(change | {"ADDP_CI_BEFORE": base}), gates)
+
     def test_monitor_redis_gate_uses_its_own_fixture_and_compilation_inputs(self) -> None:
         gate = "monitor-redis-source"
         self.commit("monitor/backend/go.mod", "module github.com/addp/monitor\n")
@@ -2108,6 +2177,9 @@ class SelectModuleGateTest(unittest.TestCase):
 
         before = self.push("common/engine/plugins/icebergrest/facts.go")["ADDP_CI_BEFORE"]
         self.push("common/format/plugins/iceberg/structure.go")
+        self.push("gateway/internal/module_discovery.go")
+        self.push("gateway/internal/module_renewal_test.go")
+        self.push("gateway/internal/proxy/proxy.go")
         event = self.push("monitor/frontend/e2e/host-resource-filters.spec.js")
         for kind in ("pull_request", "push", "schedule"):
             env = event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": before,
@@ -2115,7 +2187,9 @@ class SelectModuleGateTest(unittest.TestCase):
             for case in (None, "node-recovery", "directory-publication"):
                 self.assertFalse(metrics(env, case))
             self.assertTrue(MODULE.select_module(self.repository, "monitor", env)[0])
-        for path in ("common/processmetrics/sample_linux.go", "common/engine/plugin/plugin.go",
+        for path in ("gateway/internal/metricscontrol/server.go", "gateway/internal/config/config.go",
+                     "gateway/go.mod", "gateway/go.sum", "scripts/prod/gateway-metrics-control.yml",
+                     "common/processmetrics/sample_linux.go", "common/engine/plugin/plugin.go",
                      "scripts/test/docker-compose.monitor-metrics-t2.yml", "scripts/infra/node-recovery.py"):
             change = self.push(path)
             self.assertTrue(metrics(change))

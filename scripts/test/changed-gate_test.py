@@ -504,6 +504,23 @@ class ChangedGateTest(unittest.TestCase):
         for files, expected in (
             ((registry, doc, "system/backend/internal/middleware/logger_test.go"), "system"),
             ((queue, "orchestrator/backend/internal/service/execution_ownership.go"), "orchestrator"),
+            ((registry, "system/backend/internal/repository/module_declaration_postgres_test.go",
+              "system/backend/internal/service/module_registry_configuration_test.go",
+              "system/backend/internal/service/module_registry_watch.go",
+              "system/backend/internal/service/module_registry_watch_test.go"), "system"),
+            (("gateway/internal/module_discovery.go", "gateway/internal/module_renewal_test.go",
+              "gateway/internal/proxy/proxy.go"), "gateway"),
+            (("gateway/internal/module_discovery.go", "gateway/internal/middleware/auth.go"), "full"),
+            (("gateway/internal/proxy/proxy.go", registry), "full"),
+            (("business/scripts/online-raster-profile-curvature-fixture.py",
+              "engines/geopython-workflow/test_online_profile_curvature_fixture.py"), "raster-curvature"),
+            (("business/scripts/online-raster-curvature-fixture.py",
+              "business/scripts/online-raster-profile-curvature-fixture.py",
+              "business/scripts/online-raster-plan-curvature-fixture.py",
+              "business/scripts/online-raster-tangential-curvature-fixture.py",
+              "engines/geopython-workflow/test_online_curvature_fixture.py"), "raster-curvature"),
+            (("business/scripts/online-raster-unknown-curvature-fixture.py",), "full"),
+            (("business/scripts/online-raster-profile-curvature-fixture.py", "business/scripts/start.sh"), "full"),
             ((registry, queue), "full"),
             ((registry, "system/backend/internal/api/router.go"), "full"),
             ((queue, "orchestrator/backend/internal/service/execution_migration.go"), "full"),
@@ -526,6 +543,14 @@ class ChangedGateTest(unittest.TestCase):
                     checks = expected if event in ("pull_request", "push") else "full"
                     self.assertIn("scope=full", output.read_text().splitlines())
                     self.assertIn("platform_checks=" + checks, output.read_text().splitlines())
+                    targets = [line for line in output.read_text().splitlines() if line.startswith("curvature_targets=")]
+                    if checks == "raster-curvature":
+                        prefixes = ("profile-",) if len(files) == 2 else ("", "plan-", "profile-", "tangential-")
+                        self.assertEqual(["curvature_targets=" + " ".join(
+                            f"test-raster-{prefix}curvature-online-runner" for prefix in prefixes
+                        )], targets)
+                    else:
+                        self.assertEqual([], targets)
 
         (self.repository / doc).write_text("[broken](missing.md)\n")
         (self.repository / registry).write_text("package service\n")

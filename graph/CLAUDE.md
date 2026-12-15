@@ -206,7 +206,7 @@ Cleanup execute通过Common只读取得本Owner原scan成功回执，关闭／�
 - 自动实体／关系写入、审核项入库或材料处理失败必须向上传播原始错误，失败分块不推进已处理进度。无未决外部效果时继续后续材料；原生效果不确定时阻断后续新增效果。任一材料失败，任务和 execution 最终同为 `failed`。已成功写入的数据、写入／待审统计和逐份材料错误保留，不新增部分成功状态，不回滚业务图。两类引擎共用此流程，最小验证为 Graph Go T1 和既有 Common FalkorDB／Neo4j T2。
 - 抽取结果进入写图或审核队列前，实体类型必须在当前本体中存在，并且只能确定一个显式 `Unique` 属性，值必须非空；无键、多键、空值或未知实体／关系类型使当前材料失败。数字零和布尔假不作为空值；不默认按 name 合并，不自动生成 UUID，也不按属性顺序猜合并键。此规则用于构建，不改变现有业务图的浏览和查询。
 
-构建监督器默认每Backend一个槽位；`GRAPH_BUILD_LEASE_SECONDS=120`、`GRAPH_BUILD_HEARTBEAT_SECONDS=20`、`GRAPH_BUILD_POLL_SECONDS=1`控制租约、心跳和发现周期，非法值拒绝启动。旧执行缺少私有冻结输入／控制记录时只保留历史，不由新监督器接管或补造事实。
+构建监督器仅在当前 Backend 向 System 注册有效时领取新任务，领取事务中复核资格。注册恢复后继续发现原队列，已领取任务和过期收尾沿用原租约规则。默认每 Backend 一个槽位；`GRAPH_BUILD_LEASE_SECONDS=120`、`GRAPH_BUILD_HEARTBEAT_SECONDS=20`、`GRAPH_BUILD_POLL_SECONDS=1`控制租约、心跳和发现周期，非法值拒绝启动。旧执行缺少私有冻结输入／控制记录时只保留历史，不由新监督器接管或补造事实。
 
 Graph控制API只接受当前version，reconcile要求`graph.graph.reconcile`，reopen同时要求update与reconcile；该Permission不默认授予角色。现有Provider缺少原物理目标身份和完整失联核清协议，reopen失败关闭，不承诺全部失联场景可以恢复。
 

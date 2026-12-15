@@ -21,12 +21,16 @@ import (
 )
 
 type BuildSupervisorOptions struct {
+	CanClaim      func() bool
 	LeaseDuration time.Duration
 	Heartbeat     time.Duration
 	Poll          time.Duration
 }
 
 func (o BuildSupervisorOptions) Validate() error {
+	if o.CanClaim == nil {
+		return fmt.Errorf("graph supervisor requires a registration gate")
+	}
 	if o.LeaseDuration <= 0 || o.Heartbeat <= 0 || o.Heartbeat >= o.LeaseDuration || o.Poll <= 0 {
 		return fmt.Errorf("graph supervisor requires positive poll and heartbeat shorter than lease")
 	}
@@ -196,6 +200,9 @@ func (s *BuildService) superviseOnce(ctx context.Context, owner string, options 
 	if err := s.buildRepo.FailExpiredBuilds(ctx); err != nil {
 		return err
 	}
+	if ctx.Err() != nil || !options.CanClaim() {
+		return nil
+	}
 	candidates, err := s.buildRepo.PendingBuilds(ctx, 32)
 	if err != nil {
 		return err
@@ -209,7 +216,7 @@ func (s *BuildService) superviseOnce(ctx context.Context, owner string, options 
 	var task *models.BuildTask
 	var control models.BuildExecutionControl
 	for _, candidate := range candidates {
-		e, lease, task, control, err = s.buildRepo.ClaimBuild(ctx, candidate, owner, options.LeaseDuration)
+		e, lease, task, control, err = s.buildRepo.ClaimBuild(ctx, candidate, owner, options.LeaseDuration, options.CanClaim)
 		if errors.Is(err, commonapi.ErrConflict) {
 			continue
 		}
