@@ -742,7 +742,7 @@ def check_environment(components, extensions):
         header = stream.read(20)
     require(header[:6] == b"\x7fELF\x02\x01" and int.from_bytes(header[18:], "little") ==
             {"amd64": 62, "arm64": 183}[arch], f"{tool} 需要 {platform} 二进制")
-    mounts = ["infra-postgresql.conf", "redis-authentication.sh", "manager-search-redis.sh"]
+    mounts = ["infra-postgresql.conf", "redis-authentication.sh"]
     if "cdc" in components:
         mounts.extend(["init-redpanda.sh", "cdc-jolokia-access.xml"])
     check_mounts(Path("scripts/infra"), mounts)
@@ -904,6 +904,103 @@ def check_upgrade_services(root, services, images, groups):
             require(secret.is_file() and secret.stat().st_size > 0, f"缺少模块发布凭据 {name}")
 
 
+# Only this audited transition is supported. The old service stores five-minute
+# continuation state on tmpfs. Search history belongs to the Manager database.
+SEARCH_CACHE = "manager-search-redis"
+SEARCH_SECRET = "MANAGER_SEARCH_REDIS_PASSWORD"
+SEARCH_ENDPOINT = ("MANAGER_SEARCH_REDIS_HOST", "MANAGER_SEARCH_REDIS_PORT")
+REDIS_AUTH = "scripts/infra/redis-authentication.sh"
+REDIS_TEMPLATES = (".env.example", "docker-compose.infra.yml", "docker-compose.yml", REDIS_AUTH)
+OLD_REDIS_TEMPLATES = (*REDIS_TEMPLATES, "scripts/infra/manager-search-redis.sh",
+                       "scripts/infra/manager-search-redis.yml")
+
+
+def check_redis_transition(root, old):
+    # SHA-256 of the ordered binary SHA-256 digests of the release inputs.
+    # Pin both sides so an unrelated Compose or ACL change still fails closed.
+    def fingerprint(directory, inputs):
+        result = hashlib.sha256()
+        for item in inputs:
+            checksum = digest(directory / item)
+            if directory == root:
+                require(old.get(item) == checksum, f"原站点文件变化 {item}")
+            result.update(bytes.fromhex(checksum))
+        return result.hexdigest()
+
+    require(fingerprint(root, OLD_REDIS_TEMPLATES) ==
+            "5e38ef737a5a1e691fb3d817c713aaf518b93d61f4df49e85712e373d8f9ea23" and
+            fingerprint(Path("."), REDIS_TEMPLATES) ==
+            "887c0b4508e6f416cc0ccc3c13a91a35667908ad4211cb1af145621fc806aac4",
+            "未核准的 Redis 部署模板变化")
+
+
+def merge_search_cache(root, services, previous):
+    legacy = services[SEARCH_CACHE]
+    mounts = legacy["volumes"]
+    require(legacy["image"] == previous[SEARCH_CACHE] and legacy["command"] == ["sh", "/addp/manager-search-redis.sh"]
+            and "/data" in legacy["tmpfs"] and len(mounts) == 1 and mounts[0]["type"] == "bind"
+            and mounts[0]["source"] == str(root / "scripts/infra/manager-search-redis.sh")
+            and mounts[0]["read_only"], "旧 Manager Redis 不是标准临时缓存")
+    password = legacy["environment"].get(SEARCH_SECRET)
+    redis = services["redis"]
+    require(redis["command"] == ["sh", "/addp/redis-authentication.sh", "infra"]
+            and any(m["type"] == "volume" and m["target"] == "/data" for m in redis["volumes"])
+            and any(m["type"] == "bind" and m["source"] == str(root / REDIS_AUTH)
+                    and m["target"] == "/addp/redis-authentication.sh" and m["read_only"] for m in redis["volumes"]),
+            "平台 Redis 挂载不符")
+    platform = redis["environment"]
+    require(password and password != platform["REDIS_PASSWORD"] and SEARCH_SECRET not in platform,
+            "Manager 搜索必须保留独立凭据")
+    for name in ("monolith", "manager-backend"):
+        env = services[name]["environment"]
+        require(env.get(SEARCH_SECRET) == password and env.get("REDIS_HOST") == "redis"
+                and env.get("REDIS_PORT") == "6379" and env.get(SEARCH_ENDPOINT[0]) == SEARCH_CACHE
+                and env.get(SEARCH_ENDPOINT[1]) == "6379", f"Manager 搜索连接配置不符 {name}")
+    del services[SEARCH_CACHE]
+    platform[SEARCH_SECRET] = password
+    changed = {"redis", "monolith", "manager-backend"}
+    for name in ("monolith", "manager-backend"):
+        for key in SEARCH_ENDPOINT:
+            del services[name]["environment"][key]
+    # These consumers no longer use the platform cache in the new template.
+    for name in ("agent-backend", "asset-backend", "model-backend", "monitor-backend",
+                 "orchestrator-backend", "portal-backend", "quality-backend", "service-backend",
+                 "standard-backend", "transfer-backend", "transfer-bounded-worker", "transfer-continuous-worker"):
+        if name in services:
+            for key in ("REDIS_HOST", "REDIS_PORT", "REDIS_PASSWORD", "REDIS_DB"):
+                services[name]["environment"].pop(key, None)
+            changed.add(name)
+    print("Manager 搜索切换至平台 Redis，保留独立账号和原平台卷，旧续查需重新搜索")
+    return changed
+
+
+def search_cache_container(project):
+    # Do not use --remove-orphans or remove volumes. Only the stopped service
+    # in this site's Compose project is obsolete.
+    ids = output("docker", "ps", "-aq", "--no-trunc", "--filter", f"label={LABEL}={project}",
+                 "--filter", "label=com.docker.compose.project=" + project,
+                 "--filter", "label=com.docker.compose.service=" + SEARCH_CACHE).split()
+    require(len(ids) == 1, "未找到本站唯一的旧 Manager Redis 容器")
+    actual = json.loads(output("docker", "inspect", "--type", "container", "--format",
+                               '{"name":{{json .Name}},"running":{{.State.Running}},'
+                               '"tmpfs":{{json .HostConfig.Tmpfs}},"mounts":{{json .Mounts}}}', ids[0]))
+    require(actual["name"] == f"/{project}-{SEARCH_CACHE}" and not actual["running"]
+            and "/data" in (actual["tmpfs"] or {}) and len(actual["mounts"]) == 1
+            and actual["mounts"][0]["Type"] == "bind" and not actual["mounts"][0]["RW"]
+            and actual["mounts"][0]["Destination"] == "/addp/manager-search-redis.sh",
+            "旧 Manager Redis 容器或实际挂载异常")
+    return ids[0]
+
+
+def retire_search_cache(project):
+    run("docker", "rm", search_cache_container(project), stdout=subprocess.DEVNULL)
+    obsolete = {key.encode() for key in SEARCH_ENDPOINT}
+    for item in (".env", ".env.example"):
+        path = STATE / item
+        lines = path.read_bytes().splitlines(keepends=True)
+        path.write_bytes(b"".join(line for line in lines if line.partition(b"=")[0] not in obsolete))
+
+
 def upgrade_plan(root, stack, env):
     original = checksums(root / "RELEASE.SHA256SUMS")
     for item in ("RELEASE.json", "SHA256SUMS"):
@@ -927,15 +1024,23 @@ def upgrade_plan(root, stack, env):
     # This path deliberately preserves the installed runtime configuration.
     # Do not silently ignore changes to service topology or mount contracts.
     old = checksums(root / "SHA256SUMS")
+    merging = SEARCH_CACHE in stack["services"]
+    if merging:
+        check_redis_transition(root, old)
+        search_cache_container(stack["name"])
     for item in ("images.json", "compose.json", ".env.example", *(p for p in INPUTS if p.endswith(".yml"))):
         require(digest(root / item) == old[item], f"原站点文件变化 {item}")
-        if item not in ("images.json", "compose.json"):
+        if item not in ("images.json", "compose.json") and not (merging and item in REDIS_TEMPLATES):
             require(old[item] == digest(Path(item)), f"部署模板变化，需单独适配 {item}")
     def contract(path):
         model = json.loads(path.read_text())
         model["services"]["monolith"].pop("image")
         return model
-    require(contract(root / "compose.json") == contract(Path("compose.json")), "单体服务契约不一致")
+    prior_contract = contract(root / "compose.json")
+    if merging:
+        for key in SEARCH_ENDPOINT:
+            prior_contract["services"]["monolith"]["environment"].pop(key)
+    require(prior_contract == contract(Path("compose.json")), "单体服务契约不一致")
     for ext in extensions:
         check_extension(ext, env)
         config = json.loads((root / STATE / "extensions" / ext / "stack.json").read_text())
@@ -949,8 +1054,8 @@ def upgrade_plan(root, stack, env):
     previous = json.loads((root / "images.json").read_text())
     services = stack["services"]
     fixed = set(INFRA + COMPONENTS["cdc"])
+    changed = merge_search_cache(root, services, previous) if merging else set()
     check_upgrade_services(root, services, images, groups)
-    changed = []
     for name, service in services.items():
         prior = previous[name]
         require(service["image"] == prior, f"原站点镜像配置发生变化 {name}")
@@ -958,7 +1063,8 @@ def upgrade_plan(root, stack, env):
             if mount["type"] == "bind":
                 path = Path(mount["source"])
                 require(path.is_relative_to(root / "scripts/infra") and
-                        digest(path) == digest(path.relative_to(root)), f"挂载配置不一致 {name}")
+                        ((merging and name == "redis" and path == root / REDIS_AUTH) or
+                         digest(path) == digest(path.relative_to(root))), f"挂载配置不一致 {name}")
         if prior == images[name]:
             continue
         if name in fixed:
@@ -967,12 +1073,12 @@ def upgrade_plan(root, stack, env):
             child = output("docker", "image", "inspect", "--platform", target["platform"],
                            "--format", "{{.Id}}", prior)
             require(child == images[name], f"基础设施升级须单独处理 {name}")
-        changed.append(name)
+        changed.add(name)
         service["image"] = images[name]
     stack["x-addp-package"] = digest(Path("SHA256SUMS"))
     print(f"{stack['name']} · {source.get('version', source['source_commit'][:12])} → {target['version']} · "
           f"{target['platform']} · 端口 {port} · 组件 {' '.join(groups)} · 独立扩展 {' '.join(extensions) or '无'}")
-    return groups, names, changed
+    return groups, names, sorted(changed)
 
 
 def backup_site(root, stack, names, backup):
@@ -1033,8 +1139,12 @@ def restore_plan(backup, daemon):
         require(archive.extractfile("state/engine").read().decode() == daemon, "备份引擎不匹配")
         original = json.load(archive.extractfile("state/stack.json"))
     current = json.loads(STACK.read_text())
+    expected_services = set(original["services"])
+    if SEARCH_CACHE in expected_services and SEARCH_CACHE not in current["services"]:
+        check_redis_transition(old, checksums(old / "SHA256SUMS"))
+        expected_services.remove(SEARCH_CACHE)
     require(all(current[k] == original[k] for k in ("name", "volumes", "x-addp-components"))
-            and current["services"].keys() == original["services"].keys(), "站点或组件不匹配")
+            and current["services"].keys() == expected_services, "站点或组件不匹配")
     check_owner(original)
     names = stopped_volumes(original)
     with tarfile.open(backup / "volumes.tar") as archive:
@@ -1138,6 +1248,7 @@ def upgrade_site(site, daemon, env, check_only):
         require((root / STATE / "engine").read_text() == daemon, "原站点 Docker 引擎不匹配")
         stack = json.loads((root / STACK).read_text())
         check_owner(stack)
+        merging = SEARCH_CACHE in stack.get("services", {})
         groups, names, changed = upgrade_plan(root, stack, env)
         if check_only:
             print("升级预检通过，未修改站点")
@@ -1170,6 +1281,8 @@ def upgrade_site(site, daemon, env, check_only):
             pending = STATE / "stack.next"
             pending.write_text(json.dumps(stack))
             pending.replace(STACK)
+            if merging:
+                retire_search_cache(stack["name"])
             if changed:
                 run(*COMPOSE, "up", "--no-start", "--no-deps", "--force-recreate", *changed)
             up(*INFRA)

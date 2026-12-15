@@ -213,8 +213,8 @@ export DOCKER_HOST=unix:///var/run/docker.sock
 
 | 安装方式 | 包含内容 | 单体正常运行时的常驻容器数 |
 | --- | --- | --- |
-| 基础 `basic` | Go 单体、Nginx、Security 服务与 Worker、Meta 和 Quality Worker、Transfer 两类 Worker，以及 PostgreSQL、Redis、Manager 搜索 Redis、MinIO、Meilisearch、FalkorDB | 14 |
-| 标准 `standard`（默认） | 基础加 `ai` 和 `raster` | 18 |
+| 基础 `basic` | Go 单体、Nginx、Security 服务与 Worker、Meta 和 Quality Worker、Transfer 两类 Worker，以及 PostgreSQL、Redis、MinIO、Meilisearch、FalkorDB | 13 |
+| 标准 `standard`（默认） | 基础加 `ai` 和 `raster` | 17 |
 | 自定义 `custom` | 基础加显式选择的一个或多个组件，不能重复 | 依选择增加 |
 
 - `ai` 增加 Inference、Copilot 和 Agent 三个后端，沿用平台的数据库准备和模块声明发布流程。没有选择时，站点屏蔽 Agent 和 Inference 静态入口。模型部署和场景绑定仍由部署方完成。
@@ -252,7 +252,11 @@ python3 monolith/deployment.py status
 
 #### 升级已有单体站点
 
-本入口用于同架构、同部署模板和基础设施的离线发行包。制包方先核对迁移路径和兼容性，再用 `UPGRADE_FROM="v1.2.2" make package-monolith-release` 声明支持的来源。可用空格分隔多个 Git 引用。制包时逐一核实是当前提交的严格祖先，将完整提交号写入 `RELEASE.json` 的 `upgrade_from`。留空时只允许新装。提交关系不能证明数据库可降级。变更服务拓扑、基础设施镜像或已有扩展配置时要单独适配。
+本入口用于同架构的离线发行包。默认要求部署模板与基础设施一致，支持下述 Manager 搜索缓存切换。制包方先核对迁移路径和兼容性，再用 `UPGRADE_FROM="v1.2.2" make package-monolith-release` 声明支持的来源。可用空格分隔多个 Git 引用。制包时逐一核实是当前提交的严格祖先，将完整提交号写入 `RELEASE.json` 的 `upgrade_from`。留空时只允许新装。提交关系不能证明数据库可降级。其他服务拓扑、基础设施镜像或已有扩展配置变更仍需单独适配。
+
+**Manager 独立 Redis 合入平台 Redis。** 对于使用标准临时缓存的旧站点，仍使用下方统一升级命令。预检核对新旧部署模板、停稳的独立容器与实际挂载、平台卷及独立凭据。请保留旧容器，使用 `stop` 停机。若模板未经适配、旧服务挂有持久卷或两套密码相同，预检会拒绝切换。不要通过删除旧配置或容器绕开检查。
+
+升级沿用平台 Redis 数据卷，重建平台 Redis 容器，保留 `manager_search` 专用账号、原独立密码及 `manager:search:*` 键范围。单体和本站点的微服务都使用平台 Redis 地址。旧实例只存放五分钟内的混合搜索续查进度，停机即失效，用户需重新发起检索。个人搜索历史保存在 Manager 数据库中。升级失败后按下文恢复，旧站点启动时会重新创建独立临时缓存。恢复后同样需要重新检索。详见[集合检索鉴权与续查](../spec/authorization/集合检索鉴权与续查.md)。
 
 以下示例假设现有目录名为 `site`。使用原部署用户、原独占 Docker 引擎和可信的新版发行包，按上文校验外层摘要并在 `site` 同级解包，避免覆盖旧文件。安排维护窗口，停止接收任务、等在途任务完成并关闭 Notebook 会话。按各扩展自己的流程备份数据，只停止已安装的扩展。
 

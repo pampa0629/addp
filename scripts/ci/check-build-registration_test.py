@@ -318,6 +318,33 @@ class MonolithSiteTest(unittest.TestCase):
             self.assertEqual(error.exception.code, 1)
             self.assertEqual(json.loads(printed.call_args.args[0])["mismatches"], ["monolith"])
 
+    def test_preflight_uses_packaged_configuration_mounts(self):
+        from contextlib import chdir
+        from unittest.mock import patch
+        site = self.site
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp), patch("builtins.print"), \
+                patch.object(site.os, "uname", return_value=site.argparse.Namespace(sysname="Linux", machine="x86_64")), \
+                patch.object(site.shutil, "which", return_value="tool"), patch.object(site, "output") as output:
+            for item in site.INPUTS:
+                path = Path(item)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("fixture")
+                path.chmod(0o644)
+            tool = Path("addp-iam-bootstrap")
+            tool.write_bytes(b"\x7fELF\x02\x01" + bytes(12) + b"\x3e\x00")
+            tool.chmod(0o755)
+            for name in ("core", "cdc"):
+                Path(f"images-{name}.tar").touch()
+            output.side_effect = ["linux/amd64", "2.36.0", "4 8589934592 ."]
+            site.check_environment(("cdc",), ())
+            for item in ("infra-postgresql.conf", "redis-authentication.sh", "init-redpanda.sh", "cdc-jolokia-access.xml"):
+                path = Path("scripts/infra") / item
+                path.chmod(0o600)
+                output.side_effect = ["linux/amd64", "2.36.0"]
+                with self.subTest(item=item), self.assertRaisesRegex(SystemExit, item):
+                    site.check_environment(("cdc",), ())
+                path.chmod(0o644)
+
     def test_preflight_does_not_import_or_create_state(self):
         from contextlib import chdir
         from unittest.mock import patch
@@ -581,6 +608,78 @@ class MonolithSiteTest(unittest.TestCase):
                 site.check_upgrade_services(root, images, images, ("core", "ai"))
             (publishers / "agent").write_text("original")
             site.check_upgrade_services(root, images, images, ("core", "ai"))
+
+    def test_upgrade_only_retires_ephemeral_search_and_keeps_distinct_credentials(self):
+        from copy import deepcopy
+        site = self.site
+        root = Path("/site")
+        search = {site.SEARCH_SECRET: "search", site.SEARCH_ENDPOINT[0]: site.SEARCH_CACHE,
+                  site.SEARCH_ENDPOINT[1]: "6379", "REDIS_HOST": "redis", "REDIS_PORT": "6379"}
+        services = {
+            site.SEARCH_CACHE: {"image": "cache", "command": ["sh", "/addp/manager-search-redis.sh"],
+                "tmpfs": ["/data"], "environment": {site.SEARCH_SECRET: "search"},
+                "volumes": [{"type": "bind", "read_only": True,
+                             "source": str(root / "scripts/infra/manager-search-redis.sh")}]},
+            "redis": {"environment": {"REDIS_PASSWORD": "platform", "DEVELOP_ADMISSION_REDIS_PASSWORD": "develop"},
+                "command": ["sh", "/addp/redis-authentication.sh", "infra"],
+                "volumes": [{"type": "volume", "source": "original", "target": "/data"},
+                            {"type": "bind", "read_only": True, "source": str(root / site.REDIS_AUTH),
+                             "target": "/addp/redis-authentication.sh"}]},
+            "monolith": {"environment": dict(search)}, "manager-backend": {"environment": dict(search)},
+            "transfer-bounded-worker": {"environment": {"REDIS_HOST": "redis", "POSTGRES_DB": "keep"}},
+            "meta-backend": {"environment": {"REDIS_HOST": "redis"}},
+        }
+        previous = {site.SEARCH_CACHE: "cache"}
+        for scenario in ("persistent", "shared", "mismatch", "other_endpoint", "missing_volume"):
+            candidate = deepcopy(services)
+            if scenario == "persistent":
+                candidate[site.SEARCH_CACHE]["volumes"].append({"type": "volume"})
+            elif scenario == "shared":
+                candidate["redis"]["environment"]["REDIS_PASSWORD"] = "search"
+            elif scenario == "mismatch":
+                candidate["monolith"]["environment"][site.SEARCH_SECRET] = "other"
+            elif scenario == "other_endpoint":
+                candidate["manager-backend"]["environment"]["REDIS_HOST"] = "other"
+            else:
+                candidate["redis"]["volumes"].pop(0)
+            with self.subTest(scenario=scenario), self.assertRaises(SystemExit):
+                site.merge_search_cache(root, candidate, previous)
+            self.assertIn(site.SEARCH_CACHE, candidate)
+        changed = site.merge_search_cache(root, services, previous)
+        self.assertEqual(changed, {"redis", "monolith", "manager-backend", "transfer-bounded-worker"})
+        self.assertNotIn(site.SEARCH_CACHE, services)
+        self.assertEqual(services["redis"]["volumes"][0]["source"], "original")
+        self.assertEqual(services["redis"]["environment"], {"REDIS_PASSWORD": "platform",
+            "DEVELOP_ADMISSION_REDIS_PASSWORD": "develop", site.SEARCH_SECRET: "search"})
+        for name in ("monolith", "manager-backend"):
+            self.assertEqual(services[name]["environment"], {site.SEARCH_SECRET: "search",
+                "REDIS_HOST": "redis", "REDIS_PORT": "6379"})
+        self.assertEqual(services["meta-backend"]["environment"]["REDIS_HOST"], "redis")
+        self.assertEqual(services["transfer-bounded-worker"]["environment"], {"POSTGRES_DB": "keep"})
+
+    def test_retire_checks_real_mounts_and_removes_only_owned_container_and_endpoint(self):
+        from contextlib import chdir
+        from unittest.mock import patch
+        site = self.site
+        container = {"name": "/example-manager-search-redis", "running": False, "tmpfs": {"/data": ""},
+                     "mounts": [{"Type": "bind", "Destination": "/addp/manager-search-redis.sh", "RW": False}]}
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp), patch.object(site, "run") as run, \
+                patch.object(site, "output") as output:
+            site.STATE.mkdir()
+            keep = b"MANAGER_SEARCH_REDIS_PASSWORD=original\nREDIS_HOST=localhost\n"
+            for item in (".env", ".env.example"):
+                (site.STATE / item).write_bytes(keep + b"MANAGER_SEARCH_REDIS_HOST=x\nMANAGER_SEARCH_REDIS_PORT=1\n")
+            for update in ({"running": True}, {"name": "/foreign"}, {"tmpfs": {}}, {"mounts": []}):
+                output.side_effect = ["owned", json.dumps({**container, **update})]
+                with self.assertRaises(SystemExit):
+                    site.retire_search_cache("example")
+                run.assert_not_called()
+            output.side_effect = ["owned", json.dumps(container)]
+            site.retire_search_cache("example")
+            self.assertIn("label=com.docker.compose.project=example", output.call_args_list[-2].args)
+            run.assert_called_once_with("docker", "rm", "owned", stdout=subprocess.DEVNULL)
+            for item in (".env", ".env.example"):
+                self.assertEqual((site.STATE / item).read_bytes(), keep)
 
     def test_upgrade_rejects_running_engine_and_foreign_volumes(self):
         from unittest.mock import patch
