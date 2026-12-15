@@ -75,6 +75,8 @@ TaskProvider 只声明 quality_plan，一套列表、详情、执行和状态接
 
 手动执行时，System 拒绝签发执行授权并返回 403，Quality 向调用方返回 403 和 `permission_denied`。已创建的执行按领取前授权失败收敛，Worker 无法领取。授权服务异常仍作为服务错误处理，响应不暴露上游诊断细节。
 
+手动提交在创建执行后、绑定授权前中断时，Quality Worker 启动时及每 30 秒按数据库时间检查一次。创建已超过两分钟、仍无授权、从未领取且没有父执行的手动 pending 按 `quality.authorization.issue_failed` 失败收尾。仅同步仍指向该执行的待执行摘要，不补签、不产生尝试或过程事件。同目标可重新手动提交。授权绑定和收尾在同一执行行上互斥，先提交的一方生效。编排子任务及恢复排队的尝试不适用。
+
 触发时在方案锁内冻结 version、完整实际目标、target_key、全部规则和 check_timeout_ms 到 common.task_executions.execution_config，schema 为 addp.quality.plan-execution-config/v2。worker 不回读当前规则、Standard、Model 或 Catalog。缺失或非法快照失败关闭，不使用当前配置补齐。部署前排空旧活动执行；旧历史快照不改写，新 worker 不执行 v1 快照。
 
 worker 复用 common/execution 的 claim、租约、heartbeat、恢复和终态原语。同一方案、同一目标集合最多一个活动 execution，不同目标集合可并发。目标集合身份由排序后的别名与规范 ResourceLocator 物理身份计算 SHA-256，忽略 Meta item_id/node_id 提示；不接受客户端提供身份。终态、最近执行摘要、问题对账必须在同一有效租约事务提交；旧执行完成不能覆盖更新一次执行的摘要。方案有任一活动执行时仍禁止修改与删除。只读执行可在 lease 过期后重试；耗尽次数进入失败。超时与运行异常不发布部分合格结论或对账。

@@ -53,6 +53,61 @@ func testQualityExecutionEvents(t *testing.T, db *gorm.DB, tenantID int64) {
 	repo := NewPlanRepository(db)
 	plan := createPlanRepositoryTestTask(t, db, tenantID)
 	ctx := t.Context()
+	t.Run("interrupted_manual_authorization", func(t *testing.T) {
+		now := qualityEventDatabaseTime(t, db)
+		old := newQualityRepositoryTestExecution(uuid.NewString(), int(tenantID), now.Add(-3*time.Minute))
+		old.ActorPrincipalID, old.ActorTenantMembershipID, old.IssuedAuthorizationVersion = nil, nil, nil
+		create := func(item *commonExecution.TaskExecution) error {
+			_, err := repo.CreateExecution(ctx, plan.ID, tenantID, item, models.PlanRunRequest{})
+			return err
+		}
+		if err := create(old); err != nil {
+			t.Fatal(err)
+		}
+		next := newQualityRepositoryTestExecution(uuid.NewString(), int(tenantID), now)
+		if err := create(next); !errors.Is(err, commonAPI.ErrConflict) {
+			t.Fatalf("expected busy target: %v", err)
+		}
+		for i := 0; i < 2; i++ {
+			if err := repo.RecoverInterruptedAuthorizations(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var closed commonExecution.TaskExecution
+		if err := db.Where("execution_id = ?", old.ExecutionID).First(&closed).Error; err != nil {
+			t.Fatal(err)
+		}
+		if closed.Status != commonExecution.ExecutionStatusFailed || closed.ErrorDetails["code"] != "quality.authorization.issue_failed" ||
+			closed.CompletedAt == nil || closed.Attempt != 0 || closed.StartedAt != nil || closed.ExecutionTimeMs != nil {
+			t.Fatalf("unexpected closure: %+v", closed)
+		}
+		assertQualityEventKinds(t, db, old.ExecutionID)
+		stored, err := repo.Get(ctx, tenantID, plan.ID)
+		if err != nil || stored.LastExecutionStatus != commonExecution.ExecutionStatusFailed {
+			t.Fatalf("summary: %#v %v", stored, err)
+		}
+		auth := qualityTestAuthorization(now.UnixNano(), now.Add(time.Hour))
+		if err := repo.AttachPendingAuthorization(ctx, tenantID, old.ExecutionID, auth); err == nil {
+			t.Fatal("late authorization resurrected closed execution")
+		}
+		if err := create(next); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.AttachPendingAuthorization(ctx, tenantID, next.ExecutionID, auth); err != nil {
+			t.Fatal(err)
+		}
+		got, _, err := repo.ClaimPendingExecution(ctx, "replacement-worker", time.Minute)
+		if err != nil || got == nil || got.ExecutionID != next.ExecutionID {
+			t.Fatalf("replacement claim: %v %v", got, err)
+		}
+		lease, err := commonExecution.LeaseFromExecution(*got)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.CompleteExecutionWithLease(ctx, plan.ID, tenantID, lease, commonExecution.ExecutionStatusSuccess, map[string]interface{}{"progress": 100}); err != nil {
+			t.Fatal(err)
+		}
+	})
 	for _, status := range []string{"success", "failed", "timeout", "cancelled"} {
 		t.Run(status, func(t *testing.T) {
 			now := qualityEventDatabaseTime(t, db)
