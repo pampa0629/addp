@@ -17,8 +17,8 @@ function component(name, api = {}, confirm = async () => {}) {
   const message = options => messages.push(options)
   for (const type of ['success', 'error', 'warning', 'info']) message[type] = text => messages.push({ type, message: text })
   let leaveGuard
-  const definition = new Function('registeredServiceAPI', 'navigateServiceRoute', 'ElMessage', 'ElMessageBox', 'alert', 'reactive', 'ref', 'toRefs', 'useRouter', 'useUnsavedChangesGuard', 'publishConsolePageDescriptor', code)(
-    api, (_router, path, options) => { navigationDirtyStates.push(leaveGuard?.isDirty()); navigations.push({ path, options }) }, message,
+  const definition = new Function('ServiceList', 'ServiceDetail', 'ServiceStatus', 'registeredServiceAPI', 'navigateServiceRoute', 'ElMessage', 'ElMessageBox', 'alert', 'reactive', 'ref', 'toRefs', 'useRouter', 'useUnsavedChangesGuard', 'publishConsolePageDescriptor', code)(
+    {}, {}, {}, api, (_router, path, options) => { navigationDirtyStates.push(leaveGuard?.isDirty()); navigations.push({ path, options }) }, message,
     { confirm: (...args) => { confirmations.push(args); return confirm(...args) } },
     () => assert.fail('native alert must not be used'), reactive, ref, toRefs, () => ({}), options => { leaveGuard = options }, async () => {})
   const state = reactive({ ...definition.data(), ...definition.setup?.(), $router: {}, $route: name === 'RegisteredServiceDetail' ? { path: '/services/42', params: { id: '42' } } : { path: '/services/create', params: {} }, $t: key => key })
@@ -72,9 +72,7 @@ test('registration list uses canonical search/pagination and Console navigation'
   const { state, navigations } = component('RegisteredServiceList', {
     listServices: async value => { params = value; return { data: [{ id: 42 }], total: 31 } }
   })
-  state.searchQuery = 'weather'
-  state.page = 2
-  await state.loadServices()
+  await state.loadServices({ search: 'weather', page: 2, limit: 20 })
   assert.deepEqual(params, { page: 2, limit: 20, search: 'weather' })
   assert.equal(state.total, 31)
   state.goToCreate()

@@ -118,14 +118,14 @@ func TestCatalogDeploymentDeclarationAgainstPostgres(t *testing.T) {
 	if err := db.Model(&models.ModuleRuntimeInstance{}).Count(&count).Error; err != nil || count != 0 {
 		t.Fatalf("declaration created runtime: %d %v", count, err)
 	}
-	revision, err := repo.GetRegistryRevision()
+	revision, err := repo.GetRegistryRevision(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := repo.CreateCatalogDefinition(!winner); !errors.Is(err, repository.ErrModuleDefinitionVersionConflict) {
 		t.Fatalf("duplicate: %v", err)
 	}
-	after, err := repo.GetRegistryRevision()
+	after, err := repo.GetRegistryRevision(t.Context())
 	if err != nil || after != revision {
 		t.Fatalf("conflict changed revision: %d -> %d, %v", revision, after, err)
 	}

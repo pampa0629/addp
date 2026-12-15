@@ -2,7 +2,7 @@
   <section v-if="access.can_manage || failed" v-loading="busy">
     <el-divider content-position="left">{{ t('service.access.title') }}</el-divider>
     <el-alert v-if="failed" type="error" :closable="false" :title="t('service.access.failed')">
-      <el-button link @click="load">{{ t('service.map.refresh') }}</el-button>
+      <el-button link @click="load">{{ t('service.common.refresh') }}</el-button>
     </el-alert>
     <template v-if="access.can_manage">
       <div class="access-row">
@@ -39,6 +39,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import client from '../api/client'
 
+const emit = defineEmits(['visibility'])
 const props = defineProps({ kind: { type: String, required: true }, serviceId: { type: Number, required: true } })
 const { t } = useI18n()
 const path = '/service/application-access/' + props.kind + '/' + props.serviceId
@@ -63,6 +64,7 @@ async function change(target, id, grant) {
     access.value = {}
     failed.value = true
   } finally {
+    emit('visibility', Boolean(access.value.can_manage || failed.value))
     busy.value = false
   }
 }
