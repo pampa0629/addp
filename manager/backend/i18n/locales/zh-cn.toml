@@ -380,6 +380,12 @@ other = "读取上传提交回执"
 [permissions.manager.upload_receipt.read.description]
 other = "仅 Meta、System 运行身份读取本租户真实成功上传的精确写入事实；不返回文件内容或数据权限"
 
+[manager.segmentation.source]
+other = "来源影像"
+
+[manager.error.segment_source_invalid]
+other = "请选择已扫描的业务 MinIO 单文件 GeoTIFF 影像"
+
 [manager.error.segment_unsupported]
 other = "当前影像格式、尺寸或分析窗口不受支持"
 

@@ -13,6 +13,7 @@ import (
 	commonapi "github.com/addp/common/api"
 	commonClient "github.com/addp/common/client"
 	commonExecution "github.com/addp/common/execution"
+	commonjson "github.com/addp/common/jsonmap"
 	commonauth "github.com/addp/common/middleware/auth"
 	commoni18n "github.com/addp/common/middleware/i18n"
 	commonModels "github.com/addp/common/models"
@@ -646,6 +647,7 @@ func (h *TaskProviderHandler) ProviderListTasks(c *gin.Context) {
 
 // ProviderTaskDetail 获取 TaskProvider Manager 任务详情。
 // @Summary 获取 TaskProvider Manager 任务详情 | Get TaskProvider Manager task detail
+// @Description image_segmentation 提供可选的 source_locator 输入及默认影像，输出 resource.locator。| image_segmentation exposes an optional source_locator input, its saved default and a resource.locator output.
 // @Tags TaskProvider
 // @Produce json
 // @Param task_type path string true "任务类型 | Task type"
@@ -659,11 +661,12 @@ func (h *TaskProviderHandler) ProviderListTasks(c *gin.Context) {
 // @Router /task-provider/tasks/{task_type}/{id} [get]
 // @Security BearerAuth
 func (h *TaskProviderHandler) ProviderTaskDetail(c *gin.Context) {
-	h.TaskDetail(c)
+	h.taskDetail(c, true)
 }
 
 // ProviderTaskExecute 执行 TaskProvider Manager 任务。
 // @Summary 执行 TaskProvider Manager 任务 | Execute TaskProvider Manager task
+// @Description 手动编排 image_segmentation 时，可传 parameters.source_locator 绑定已扫描的 MinIO GeoTIFF。省略则使用任务默认来源，未通过核验的输入不回退。| Manual image_segmentation accepts parameters.source_locator for a scanned MinIO GeoTIFF. Only omission uses the saved source. Invalid bindings fail.
 // @Description 仅接受 addp-orchestrator 以父 execution 血缘触发；请求必须提供 source=orchestrator 和 parent_execution_id。raster_mosaic_generation 等待精确 Meta 扫描完成及 whole 身份登记后才成功，耗时包含扫描。| Only accepts addp-orchestrator execution-lineage invocation; source=orchestrator and parent_execution_id are required. raster_mosaic_generation succeeds after the exact Meta scan and whole item registration, including scan time.
 // @Description model_3d_glb_generation 首期仅支持当前 User 手工根执行，本入口拒绝且不创建子执行。| model_3d_glb_generation currently requires a current User manual root; this entry rejects it without creating a child execution.
 // @Tags TaskProvider
@@ -677,7 +680,7 @@ func (h *TaskProviderHandler) ProviderTaskDetail(c *gin.Context) {
 // @Failure 403 {object} map[string]interface{} "当前任务不支持此执行来源 | Execution origin is not supported for this task"
 // @Failure 404 {object} map[string]interface{}
 // @Failure 409 {object} map[string]interface{}
-// @Failure 503 {object} map[string]interface{} "此部署缺少向量存储能力 | Vector storage unavailable in this deployment"
+// @Failure 503 {object} map[string]interface{} "依赖的引擎、元数据或向量存储不可用 | Required engine, metadata or vector storage unavailable"
 // @x-addp-auth-mode "permission"
 // @x-addp-required-permissions ["manager.task_provider.execute"]
 // @Router /task-provider/tasks/{task_type}/{id}/execute [post]
@@ -722,7 +725,7 @@ func (h *TaskProviderHandler) ProviderExecutionStatus(c *gin.Context) {
 // @Description 列出 Manager 模块的任务（矢量瓦片缓存生成、矢量物化视图、栅格快显 COG、栅格 mosaic、三维模型与点云快显、向量化任务）| List Manager module tasks
 // @Tags Manager
 // @Produce json
-// @Param task_type query string false "任务类型过滤：vector_tile_cache_generation|vector_tile_set_generation|vector_materialized_view_generation|raster_cog_generation|raster_mosaic_generation|model_3d_glb_generation|model3d_tiles_generation|gaussian_splat_ksplat_generation|point_cloud_copc_generation|embedding | Task type filter"
+// @Param task_type query string false "任务类型过滤：image_segmentation|vector_tile_cache_generation|vector_tile_set_generation|vector_materialized_view_generation|raster_cog_generation|raster_mosaic_generation|model_3d_glb_generation|model3d_tiles_generation|gaussian_splat_ksplat_generation|point_cloud_copc_generation|embedding | Task type filter"
 // @Param category query string false "Manager 派生任务产品分类：managed_quick_view|spatial_business | Manager derived-task product category"
 // @Param execution_status query string false "最近执行状态精确过滤，例如 failed | Exact latest execution status filter, for example failed"
 // @Param binding_status query string false "任务绑定状态：active|missing | Task binding status: active|missing"
@@ -1364,7 +1367,7 @@ func (h *TaskProviderHandler) ListEmbeddingTasks(c *gin.Context) {
 // @Description 获取指定类型和ID的任务详细信息 | Get detailed information of a task by type and ID
 // @Tags Manager
 // @Produce json
-// @Param task_type path string true "任务类型：vector_tile_cache_generation|vector_tile_set_generation|vector_materialized_view_generation|raster_cog_generation|raster_mosaic_generation|model_3d_glb_generation|model3d_tiles_generation|gaussian_splat_ksplat_generation|point_cloud_copc_generation|embedding | Task type"
+// @Param task_type path string true "任务类型：image_segmentation|vector_tile_cache_generation|vector_tile_set_generation|vector_materialized_view_generation|raster_cog_generation|raster_mosaic_generation|model_3d_glb_generation|model3d_tiles_generation|gaussian_splat_ksplat_generation|point_cloud_copc_generation|embedding | Task type"
 // @Param id path int true "任务ID | Task ID"
 // @Success 200 {object} TaskProviderTaskDetailResponse "任务详情与具体任务执行契约；任务类型专有字段位于同一顶层 | Task detail and concrete execution contract; task-type-specific fields remain at the same top level"
 // @Failure 400 {object} map[string]interface{} "请求参数错误 | Bad request"
@@ -1378,6 +1381,10 @@ func (h *TaskProviderHandler) ListEmbeddingTasks(c *gin.Context) {
 // @Router /embedding_tasks/{id} [get]
 // @Security BearerAuth
 func (h *TaskProviderHandler) TaskDetail(c *gin.Context) {
+	h.taskDetail(c, false)
+}
+
+func (h *TaskProviderHandler) taskDetail(c *gin.Context, provider bool) {
 	tenantID := tenantIDValue(c)
 	taskType := c.Param("task_type")
 	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
@@ -1402,7 +1409,16 @@ func (h *TaskProviderHandler) TaskDetail(c *gin.Context) {
 			c.Status(http.StatusNotFound)
 			return
 		}
-		h.respondManagerTaskDetail(c, taskType, task)
+		contract := managerTaskExecutionContract(taskType)
+		if provider {
+			contract.InputSchema = segmentationInputSchema()
+			contract.InputDefaults["source_locator"] = commonjson.String(task.Config, "source", "locator")
+			contract.InputUISchema["source_locator"] = map[string]interface{}{
+				"control": "resource_tree_picker", "display_name": commoni18n.T(c, manageri18n.MsgSegmentSource),
+				"selectable_node_types": []string{"object"}, "resource_binding": map[string]interface{}{"mode": "existing", "locator_param": "source_locator"},
+			}
+		}
+		h.respondTaskContract(c, taskType, task, contract)
 
 	case commonExecution.TaskTypeVectorTileCacheGeneration:
 		task, err := h.tileCacheTaskSvc.GetByID(ctx, uint(id), tenantID)
@@ -1535,6 +1551,10 @@ func (h *TaskProviderHandler) TaskDetail(c *gin.Context) {
 }
 
 func (h *TaskProviderHandler) respondManagerTaskDetail(c *gin.Context, taskType string, task interface{}) {
+	h.respondTaskContract(c, taskType, task, managerTaskExecutionContract(taskType))
+}
+
+func (h *TaskProviderHandler) respondTaskContract(c *gin.Context, taskType string, task interface{}, contract taskprovider.ExecutionContract) {
 	encoded, err := json.Marshal(task)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "任务详情序列化失败"})
@@ -1570,7 +1590,7 @@ func (h *TaskProviderHandler) respondManagerTaskDetail(c *gin.Context, taskType 
 			result["binding_issue"] = definition.BindingIssue
 		}
 	}
-	result["execution_contract"] = managerTaskExecutionContract(taskType)
+	result["execution_contract"] = contract
 	if h.taskDefinitionRepo != nil && managerTaskRequiresExistingResultAction(taskType) {
 		currentResultStatus, hasCurrentResult, err := h.taskDefinitionRepo.CurrentResultStatus(c.Request.Context(), tenantIDValue(c), taskType, uint(taskID))
 		if err != nil {
@@ -1585,6 +1605,14 @@ func (h *TaskProviderHandler) respondManagerTaskDetail(c *gin.Context, taskType 
 	c.JSON(http.StatusOK, result)
 }
 
+func segmentationInputSchema() map[string]interface{} {
+	schema := taskprovider.ClosedObjectSchema()
+	schema["properties"] = map[string]interface{}{
+		"source_locator": map[string]interface{}{"type": "string", "format": "resource-locator", "minLength": 1},
+	}
+	return schema
+}
+
 func managerTaskExecutionContract(taskType string) taskprovider.ExecutionContract {
 	contract := taskprovider.EmptyExecutionContract()
 	if taskType == commonExecution.TaskTypeImageSegmentation {
@@ -1594,7 +1622,7 @@ func managerTaskExecutionContract(taskType string) taskprovider.ExecutionContrac
 				"resource": map[string]interface{}{
 					"type": "object", "additionalProperties": false, "required": []string{"locator", "type", "write_mode"},
 					"properties": map[string]interface{}{
-						"locator":    map[string]interface{}{"type": "string"},
+						"locator":    map[string]interface{}{"type": "string", "format": "resource-locator"},
 						"type":       map[string]interface{}{"type": "string", "enum": []string{"object"}},
 						"write_mode": map[string]interface{}{"type": "string", "enum": []string{"create"}},
 					},
@@ -1656,7 +1684,7 @@ type TaskExecuteRequest struct {
 	TriggerType       string                 `json:"trigger_type"`        // manual|scheduled，默认 manual
 	Source            string                 `json:"source"`              // 触发来源模块
 	ParentExecutionID string                 `json:"parent_execution_id"` // 父执行ID（Orchestrator 调用时传入）
-	Parameters        map[string]interface{} `json:"parameters"`          // Manager 受管当前结果任务仅支持 existing_result_action=overwrite | Managed current-result tasks only support existing_result_action=overwrite
+	Parameters        map[string]interface{} `json:"parameters"`          // 按任务契约传入。编排影像分割支持 source_locator，受管当前结果任务仅支持 existing_result_action=overwrite | Per task contract. Orchestrated segmentation accepts source_locator. Managed current-result tasks only support existing_result_action=overwrite
 }
 
 type TaskExecuteResponse struct {
@@ -1706,7 +1734,7 @@ func existingResultActionAllowsOverwrite(action string) (bool, error) {
 // @Tags Manager
 // @Accept json
 // @Produce json
-// @Param task_type path string true "任务类型：vector_tile_cache_generation|vector_tile_set_generation|vector_materialized_view_generation|raster_cog_generation|raster_mosaic_generation|model_3d_glb_generation|model3d_tiles_generation|gaussian_splat_ksplat_generation|point_cloud_copc_generation|embedding | Task type"
+// @Param task_type path string true "任务类型：image_segmentation|vector_tile_cache_generation|vector_tile_set_generation|vector_materialized_view_generation|raster_cog_generation|raster_mosaic_generation|model_3d_glb_generation|model3d_tiles_generation|gaussian_splat_ksplat_generation|point_cloud_copc_generation|embedding | Task type"
 // @Param id path int true "任务ID | Task ID"
 // @Param body body TaskExecuteRequest false "执行配置 | Execution configuration"
 // @Success 202 {object} TaskExecuteResponse "执行ID | Execution ID"
@@ -1759,7 +1787,14 @@ func (h *TaskProviderHandler) executeTask(c *gin.Context, taskProvider bool) {
 		return
 	}
 	overwriteExistingResult := false
-	if managerTaskRequiresExistingResultAction(taskType) {
+	var segmentSource string
+	if taskProvider && taskType == commonExecution.TaskTypeImageSegmentation {
+		if err := taskprovider.ValidateExecutionParameters(segmentationInputSchema(), req.Parameters, taskprovider.ParameterValidationOptions{}); err != nil {
+			managerError(c, http.StatusBadRequest, manageri18n.MsgInvalidParam)
+			return
+		}
+		segmentSource, _ = req.Parameters["source_locator"].(string)
+	} else if managerTaskRequiresExistingResultAction(taskType) {
 		overwriteExistingResult, err = managerResultExecutionOverwrite(req.Parameters)
 		if err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -1783,7 +1818,11 @@ func (h *TaskProviderHandler) executeTask(c *gin.Context, taskProvider bool) {
 			facts, _ := commonauth.AuthContextFromGin(c)
 			ctx = commonExecution.WithUserOrigin(ctx, facts)
 		}
-		executionID, err = h.imageSegmentationTaskSvc.Execute(ctx, uint(id), tenantID, triggerType, source, parentExecID)
+		executionID, err = h.imageSegmentationTaskSvc.Execute(ctx, uint(id), tenantID, triggerType, source, parentExecID, segmentSource)
+		if errors.Is(err, service.ErrSegmentImageUnsupported) {
+			managerError(c, http.StatusBadRequest, manageri18n.MsgSegmentSourceInvalid)
+			return
+		}
 
 	case commonExecution.TaskTypeVectorTileCacheGeneration:
 		executionID, err = h.tileCacheTaskSvc.Execute(ctx, uint(id), tenantID, triggerType, source, parentExecID, overwriteExistingResult)

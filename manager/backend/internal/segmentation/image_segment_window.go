@@ -1,4 +1,4 @@
-package service
+package segmentation
 
 import (
 	"bytes"
@@ -23,14 +23,14 @@ type ImageWindow struct {
 
 var ErrSegmentImageUnsupported = errors.New("unsupported analysis window or source encoding")
 
-const maxSegmentSourceBytes = 64 << 20
+const MaxSourceBytes = 64 << 20
 
 func renderSegmentWindow(r io.Reader, expectedFormat string, wanted *ImageWindow) ([]byte, ImageWindow, error) {
-	data, err := io.ReadAll(io.LimitReader(r, maxSegmentSourceBytes+1))
+	data, err := io.ReadAll(io.LimitReader(r, MaxSourceBytes+1))
 	if err != nil {
 		return nil, ImageWindow{}, err
 	}
-	if len(data) > maxSegmentSourceBytes {
+	if len(data) > MaxSourceBytes {
 		return nil, ImageWindow{}, ErrSegmentImageUnsupported
 	}
 	c, decodedFormat, err := image.DecodeConfig(bytes.NewReader(data))

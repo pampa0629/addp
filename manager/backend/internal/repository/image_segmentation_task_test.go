@@ -84,7 +84,7 @@ func exerciseSegmentationExecutionTargets(t *testing.T, db *gorm.DB) {
 		run := &execution.TaskExecution{ExecutionID: uuid.NewString(), TenantID: int(tenant), Module: execution.ModuleManager,
 			TaskType: execution.TaskTypeImageSegmentation, Source: execution.ModuleManager, TriggerType: execution.TriggerTypeManual,
 			Status: execution.ExecutionStatusPending, ExecutionBoundary: execution.ExecutionBoundaryBounded}
-		if err := repo.Enqueue(t.Context(), task.ID, tenant, run); err != nil {
+		if err := repo.Enqueue(t.Context(), task.ID, tenant, run, nil); err != nil {
 			t.Fatal(err)
 		}
 		var stored execution.TaskExecution
