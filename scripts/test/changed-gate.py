@@ -523,10 +523,21 @@ def unchanged_platform_consumers(repository: Path, base: str, head: str, files: 
     return selector["unchanged_platform_jobs"](repository, base, head)
 
 
+def curvature_fixture_targets(files: list[str]) -> list[str]:
+    if not files or not all(path.startswith(("business/scripts/online-raster-", "engines/geopython-workflow/test_online_"))
+                            for path in files):
+        return []
+    online = runpy.run_path(str(Path(__file__).parents[1] / "ci/check-online-ci-registration.py"))
+    return online["curvature_targets"](files)
+
+
 def select_runtime_jobs(repository: Path, environment: dict[str, str]) -> None:
     base = (environment.get("ADDP_CI_SCHEDULE_BASE") if environment["ADDP_CI_EVENT"] == "schedule"
             else ci_change_base(repository, environment))
+    # Classify the complete diff before owner-specific exclusions. A missing
+    # baseline or a mixed change must not narrow the native regression.
     files = module_paths_between(repository, base, environment["ADDP_CI_HEAD"]) if base else []
+    curvature_only = bool(curvature_fixture_targets(files))
     platform = ".github/workflows/platform-ci.yml"
     unchanged = unchanged_platform_consumers(repository, base, environment["ADDP_CI_HEAD"], files)
     if "scripts/test/changed-gate.py" in files:
@@ -573,6 +584,7 @@ def select_runtime_jobs(repository: Path, environment: dict[str, str]) -> None:
     related_targets = {"document-workflow": "test-document-native", "pointcloud-workflow": "test-pointcloud-native",
                        "supermap-workflow": "test-engines-supermap-sgm"}
     with Path(environment["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+        print(f"geopython_curvature_only={str(curvature_only).lower()}", file=output)
         for runtime, inputs in runtime_inputs.items():
             targets = (f"test-{runtime}",)
             if runtime in related_targets:
@@ -739,11 +751,21 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
                 "system/backend/internal/repository/module_registry_repository.go",
                 "system/backend/internal/service/module_registry_service.go",
                 "system/backend/internal/service/module_registry_observation_test.go",
+                "system/backend/internal/repository/engine_address_mysql_test.go",
+                "system/backend/internal/repository/engine_capabilities_postgres_test.go",
+                "system/backend/internal/repository/engine_repository.go",
+                "system/backend/internal/service/engine_service.go",
+                "system/backend/internal/service/health_checker_test.go",
             }
             registry_docs = {
                 "docs/concepts/modules/Gateway注册与路由.md",
                 "docs/spec/addp模块服务运行日志规范.md",
                 "system/CLAUDE.md",
+            }
+            transfer_progress = {
+                "common/execution/events.go", "common/execution/events_test.go",
+                "transfer/backend/internal/service/execution_service.go",
+                "transfer/backend/internal/service/execution_service_test.go",
             }
             queue = {
                 "orchestrator/backend/internal/service/execution_advance.go",
@@ -756,16 +778,14 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
                 "gateway/internal/module_renewal_test.go",
                 "gateway/internal/proxy/proxy.go",
             }
-            curvature = []
-            if files and all(path.startswith(("business/scripts/online-raster-", "engines/geopython-workflow/test_online_"))
-                             for path in files):
-                online = runpy.run_path(str(Path(__file__).parents[1] / "ci/check-online-ci-registration.py"))
-                curvature = online["curvature_targets"](files)
+            curvature = curvature_fixture_targets(files)
             changed = set(files)
             if changed & registry and changed <= registry | registry_docs:
                 if changed & registry_docs:
                     validate_documentation(repository, base, sorted(changed & registry_docs))
                 platform_checks = "system"
+            elif changed and changed <= transfer_progress:
+                platform_checks = "transfer"
             elif changed and changed <= queue:
                 platform_checks = "orchestrator"
             elif changed and changed <= gateway:

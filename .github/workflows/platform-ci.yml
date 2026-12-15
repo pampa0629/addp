@@ -419,7 +419,7 @@ jobs:
 
       - name: Check backend source contracts
         id: backend-gate
-        if: steps.changed-whitespace.outputs.platform_checks == 'system' || steps.changed-whitespace.outputs.platform_checks == 'orchestrator' || steps.changed-whitespace.outputs.platform_checks == 'gateway'
+        if: steps.changed-whitespace.outputs.platform_checks == 'system' || steps.changed-whitespace.outputs.platform_checks == 'orchestrator' || steps.changed-whitespace.outputs.platform_checks == 'gateway' || steps.changed-whitespace.outputs.platform_checks == 'transfer'
         env:
           MODULE: ${{ steps.changed-whitespace.outputs.platform_checks }}
         run: |
@@ -463,7 +463,7 @@ jobs:
             documentation|book) result=$DOCUMENTATION ;;
             external-format) result=$FORMAT ;;
             frontend) result=$FRONTEND ;;
-            system|orchestrator|gateway) result=$BACKEND ;;
+            system|orchestrator|gateway|transfer) result=$BACKEND ;;
             raster-curvature) result=$RASTER_CURVATURE ;;
             selector) result=$SELECTOR ;;
             preflight) result=$PREFLIGHT ;;
@@ -481,7 +481,7 @@ jobs:
         with:
           gate: Platform consistency
           status: ${{ job.status }}
-          gate-outcome: ${{ steps.changed-whitespace.outputs.platform_checks == 'build-registration' && steps.build-registration-gate.outcome || steps.changed-whitespace.outputs.scope == 'documentation' && steps.documentation-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'external-format' && steps.external-format-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'frontend' && steps.frontend-gate.outcome || (steps.changed-whitespace.outputs.platform_checks == 'system' || steps.changed-whitespace.outputs.platform_checks == 'orchestrator' || steps.changed-whitespace.outputs.platform_checks == 'gateway') && steps.backend-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'raster-curvature' && steps.raster-curvature-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'selector' && steps.selector-gate.outcome || (steps.changed-whitespace.outputs.platform_checks == 'preflight' || steps.image_control.outputs.only == 'true') && steps.platform-preflight.outcome || steps.platform-gate.outcome }}
+          gate-outcome: ${{ steps.changed-whitespace.outputs.platform_checks == 'build-registration' && steps.build-registration-gate.outcome || steps.changed-whitespace.outputs.scope == 'documentation' && steps.documentation-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'external-format' && steps.external-format-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'frontend' && steps.frontend-gate.outcome || (steps.changed-whitespace.outputs.platform_checks == 'system' || steps.changed-whitespace.outputs.platform_checks == 'orchestrator' || steps.changed-whitespace.outputs.platform_checks == 'gateway' || steps.changed-whitespace.outputs.platform_checks == 'transfer') && steps.backend-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'raster-curvature' && steps.raster-curvature-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'selector' && steps.selector-gate.outcome || (steps.changed-whitespace.outputs.platform_checks == 'preflight' || steps.image_control.outputs.only == 'true') && steps.platform-preflight.outcome || steps.platform-gate.outcome }}
           failure-stage: >-
             ${{ steps.changed-whitespace.outcome == 'failure' && 'whitespace'
                 || steps.build-registration-gate.outcome == 'failure' && 'build-registration'
@@ -515,6 +515,7 @@ jobs:
       document_workflow: ${{ steps.runtimes.outputs.document_workflow }}
       jupyter: ${{ steps.runtimes.outputs.jupyter }}
       geopython_workflow: ${{ steps.runtimes.outputs.geopython_workflow }}
+      geopython_curvature_only: ${{ steps.runtimes.outputs.geopython_curvature_only }}
       math_workflow: ${{ steps.runtimes.outputs.math_workflow }}
       model3d_workflow: ${{ steps.runtimes.outputs.model3d_workflow }}
       pointcloud_workflow: ${{ steps.runtimes.outputs.pointcloud_workflow }}
@@ -698,7 +699,7 @@ jobs:
               "common_python": ("run",),
               "agent": ("run",),
               "copilot": ("run",),
-              "runtimes": ("document_workflow", "jupyter", "geopython_workflow",
+              "runtimes": ("document_workflow", "jupyter", "geopython_workflow", "geopython_curvature_only",
                            "math_workflow", "model3d_workflow", "pointcloud_workflow", "raster_mosaic_runtime",
                            "spark_workflow", "supermap_workflow"),
           }
@@ -1230,10 +1231,16 @@ jobs:
           addp_gdal_native_environment
           addp_prepare_gdal_arrow_dependencies "$ROOT_DIR/engines/geopython-workflow" "GeoPython CI" "$ROOT_DIR/common-python"
 
+      - name: Run curvature fixtures and algorithm regressions
+        if: needs.platform-build-scope.outputs.geopython_curvature_only == 'true'
+        run: make test-geopython-workflow GEOPYTHON_WORKFLOW_TEST_ARGS='-k curvature --tb=short'
+
       - name: Run NetCDF native composition regression
+        if: needs.platform-build-scope.outputs.geopython_curvature_only != 'true'
         run: make test-geopython-workflow GEOPYTHON_WORKFLOW_TEST_ARGS='-k netcdf --tb=short'
 
       - name: Run GeoPython GDAL tests
+        if: needs.platform-build-scope.outputs.geopython_curvature_only != 'true'
         run: make test-geopython-workflow
 
       - name: Summarize GeoPython GDAL gate
