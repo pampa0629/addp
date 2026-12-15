@@ -85,7 +85,7 @@ func (s *Service) checkMetaVisibility(ctx context.Context, credential string, re
 	bindings := []authorizationfacts.Binding{}
 	positions := []int{}
 	wholeReadHashes := make(map[string]string)
-	resolved, err := s.resolveMetadataBindingsWithIndexVersion(ctx, tenant, paths, nil, nil, wholeReadHashes)
+	resolved, err := s.resolveMetadataBindingsWithIndexVersion(ctx, tenant, paths, nil, nil, wholeReadHashes, nil)
 	if err != nil {
 		return nil, err
 	}

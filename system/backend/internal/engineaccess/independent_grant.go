@@ -27,6 +27,7 @@ var (
 // IndependentReadIdentity contains the format or native table identity observed by Meta.
 type IndependentReadIdentity struct {
 	NativeObjectFormat string
+	SingleTableFile    bool
 	TableUUID          string
 	ScopeFormat        string
 }
@@ -132,7 +133,7 @@ func prepareIndependentGrant(input CreateIndependentGrantInput) (*sourceGrant, e
 }
 
 func independentReadTargetSegment(segment engineplugin.EngineCatalogSegment) bool {
-	return segment.Term == segment.Kind && (segment.Kind == engineplugin.EngineCatalogKindTable || segment.Kind == engineplugin.EngineCatalogKindCollection || segment.Kind == engineplugin.EngineCatalogKindFile || segment.Kind == engineplugin.EngineCatalogKindObject || segment.Kind == engineplugin.EngineCatalogKindDirectory)
+	return segment.Term == segment.Kind && (segment.Kind == engineplugin.EngineCatalogKindTable || segment.Kind == engineplugin.EngineCatalogKindCollection || segment.Kind == "index" || segment.Kind == engineplugin.EngineCatalogKindFile || segment.Kind == engineplugin.EngineCatalogKindObject || segment.Kind == engineplugin.EngineCatalogKindDirectory)
 }
 
 func sameIndependentGrant(a, b *sourceGrant) bool {

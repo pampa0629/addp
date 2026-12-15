@@ -57,6 +57,33 @@ func TestDevelopQueryReadRequestBoundary(t *testing.T) {
 	}
 }
 
+func TestDevelopWorkflowFileReadBoundary(t *testing.T) {
+	for _, scenario := range []string{"exact", "glob", "parent", "sample", "mixed", "foreign", "alias"} {
+		t.Run(scenario, func(t *testing.T) {
+			r := developQueryReadFixture(t)
+			target := plugin.FileItemPath(12, "samples/table.csv")
+			r.ReadSet.Paths = []plugin.EngineCatalogPath{target}
+			switch scenario {
+			case "glob":
+				target.Segments[2].Name = "*.csv"
+			case "parent":
+				target.Segments[1].Name = ".."
+			case "sample":
+				r.Attempt, r.LeaseToken, r.SampleCredential = 0, "", "addp_at_sample"
+			case "mixed":
+				r.ReadSet.Paths = append(r.ReadSet.Paths, plugin.TabularItemPath(12, "schema", "public", "table"))
+			case "foreign":
+				r.ReadSet.Paths = append(r.ReadSet.Paths, plugin.FileItemPath(13, "samples/table.csv"))
+			case "alias":
+				target.Segments[2].Name = "sub/table.csv"
+			}
+			if (r.Validate() == nil) != (scenario == "exact") {
+				t.Fatal("unexpected workflow file admission")
+			}
+		})
+	}
+}
+
 func TestDevelopSparkReadRequiresExactSourceVersions(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -122,5 +149,29 @@ func TestDevelopQueryReadTransportIsUncachedAndDoesNotRetry(t *testing.T) {
 				t.Fatal("cached, retried or redirected source observation", calls)
 			}
 		})
+	}
+}
+
+func TestDevelopIndexReadBoundary(t *testing.T) {
+	r := developQueryReadFixture(t)
+	first := plugin.IndexItemPath(12, "orders.v1")
+	r.ReadSet.Paths = []plugin.EngineCatalogPath{first, plugin.IndexItemPath(12, "orders.v2")}
+	if !r.IndexRead() || r.Validate() != nil {
+		t.Fatal("lost dotted index identity")
+	}
+	for _, other := range []plugin.EngineCatalogPath{plugin.IndexItemPath(12, "orders.*"), plugin.IndexItemPath(12, ".hidden"), plugin.IndexItemPath(13, "orders.v2"), plugin.TabularItemPath(12, "schema", "public", "orders"), plugin.FileItemPath(12, "orders.csv")} {
+		r.ReadSet.Paths[1] = other
+		if r.Validate() == nil {
+			t.Fatalf("accepted %v", other)
+		}
+	}
+	r.ReadSet.Paths[1] = plugin.IndexItemPath(12, "orders.v2")
+	r.SampleCredential, r.Attempt, r.LeaseToken = "addp_at_sample", 0, ""
+	if r.Validate() == nil {
+		t.Fatal("sample must select exactly one index")
+	}
+	r.ReadSet.Paths = r.ReadSet.Paths[:1]
+	if err := r.Validate(); err != nil {
+		t.Fatal(err)
 	}
 }

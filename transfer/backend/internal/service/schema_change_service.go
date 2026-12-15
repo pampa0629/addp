@@ -135,7 +135,7 @@ func (s *TaskService) ApproveSchemaChange(ctx context.Context, taskID, tenantID,
 		if err != nil {
 			return err
 		}
-		if task.Status != models.TaskStatusBlocked || !planner.IsDatabaseCDCTaskConfig(task.Config) {
+		if task.CDCBufferLoss != nil || task.Status != models.TaskStatusBlocked || !planner.IsDatabaseCDCTaskConfig(task.Config) {
 			return ErrSchemaChangeApprovalConflict
 		}
 		unexpected, eligible, err := additiveUnexpectedFields(request.Diff)

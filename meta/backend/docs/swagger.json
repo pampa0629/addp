@@ -4796,6 +4796,9 @@
                 "full_name": {
                     "type": "string"
                 },
+                "index_read": {
+                    "$ref": "#/definitions/authorizationfacts.Binding"
+                },
                 "item_fingerprint": {
                     "type": "string"
                 },
@@ -4811,6 +4814,9 @@
                 },
                 "schema_version": {
                     "type": "string"
+                },
+                "single_file_read": {
+                    "$ref": "#/definitions/authorizationfacts.Binding"
                 },
                 "table_uuid": {
                     "description": "TableUUID identifies the native Iceberg table across snapshot commits.",

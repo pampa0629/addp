@@ -410,6 +410,37 @@ class OnlineEngineRegistrationTest(unittest.TestCase):
                 self.assertEqual(snapshots[-1], [])
                 self.assertEqual([e[1] for e in state['events'] if e[0] == 'observe'], [False, True, False])
 
+    def test_hdfs_read_requires_same_file_proof_and_uses_its_hash(self):
+        name = 'samples/orders.csv'
+        issuer, consumer, facts, state = self.metadata_clients(17, name, 'hdfs', 'table', 'csv')
+        grants = REGISTRATION.ExactFileMetadataGrants(issuer, consumer, 2)
+        def grant():
+            return grants.grant(17, name, 'hdfs', action='read', data_type='table', format_name='csv', layout='single')
+        with self.assertRaises(REGISTRATION.MetadataGrantError):
+            grant()
+        target = grants.target(17, name, 'hdfs')
+        ref = dict(target=grants.target(17, 'other.csv', 'hdfs'), role='main', required=True, primary=True)
+        proof = dict(item_fingerprint=facts['item_fingerprint'], boundary_hash='d'*64,
+                     file_composition=dict(format='csv', refs=[ref]))
+        facts['single_file_read'] = proof
+        with self.assertRaises(REGISTRATION.MetadataGrantError):
+            grant()
+        self.assertEqual(grants.pending, [])
+        ref['target'] = target
+        original = issuer.request.side_effect
+        def issue(method, path, expected, body=None):
+            if not path.endswith('/access_grants'):
+                return original(method, path, expected, body)
+            self.assertEqual((body['action'], body['expected_boundary_hash']), ('read', 'd'*64))
+            state['visible'] = True
+            return SimpleNamespace(payload=dict(body, engine_id='17', approval_mode='independent',
+                operator_principal_id='8', revocation=None, expires_at=None, boundary_hash=proof['boundary_hash'],
+                file_composition=proof['file_composition']))
+        issuer.request.side_effect = issue
+        grant()
+        grants.cleanup()
+        self.assertFalse(state['visible'])
+
     def test_pending_metadata_grant_can_be_recovered_after_lost_write_response(self):
         issuer, consumer, _, state = self.metadata_clients(17, 'samples/orders.csv', 'hdfs', 'table', 'csv')
         original, durable = issuer.request.side_effect, []

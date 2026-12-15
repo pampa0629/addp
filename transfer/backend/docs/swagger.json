@@ -794,7 +794,7 @@
                         }
                     },
                     "409": {
-                        "description": "CDC 被结构变化阻塞 | CDC blocked by schema change",
+                        "description": "CDC 被结构变化或 Kafka 位点丢失阻塞 | CDC blocked by schema change or Kafka position loss (transfer_cdc_buffer_position_lost)",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -2268,6 +2268,15 @@
                             }
                         }
                     },
+                    "409": {
+                        "description": "Kafka 位点丢失，当前 CDC 任务已阻断 | CDC blocked by Kafka position loss (transfer_cdc_buffer_position_lost)",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
                     "500": {
                         "description": "服务器错误 | Server error",
                         "schema": {
@@ -3057,7 +3066,7 @@
                         }
                     },
                     "409": {
-                        "description": "CDC 已永久停止或被结构变化阻塞 | CDC permanently stopped or blocked by schema change",
+                        "description": "CDC 已永久停止，或因结构变化、Kafka 位点丢失而阻断 | CDC permanently stopped or blocked by schema change or Kafka position loss (transfer_cdc_buffer_position_lost)",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -3247,7 +3256,7 @@
                         }
                     },
                     "409": {
-                        "description": "CDC 已永久停止、被结构变化阻塞、存在未核清的外部清理操作（transfer_cleanup_unresolved），或原源偏移不可续读（transfer_cdc_resume_offset_invalid） | CDC permanently stopped, blocked by schema change, fenced by unresolved external cleanup (transfer_cleanup_unresolved), or missing a usable original source offset (transfer_cdc_resume_offset_invalid)",
+                        "description": "CDC 已永久停止、被结构变化或 Kafka 位点丢失阻塞、存在未核清的外部清理操作（transfer_cleanup_unresolved），或原源偏移不可续读（transfer_cdc_resume_offset_invalid） | CDC permanently stopped, blocked by schema change or Kafka position loss (transfer_cdc_buffer_position_lost), fenced by unresolved external cleanup (transfer_cleanup_unresolved), or missing a usable original source offset (transfer_cdc_resume_offset_invalid)",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -3502,7 +3511,7 @@
                         }
                     },
                     "409": {
-                        "description": "CDC 已永久停止、被结构变化阻塞、存在未核清的外部清理操作（transfer_cleanup_unresolved），或原源偏移不可续读（transfer_cdc_resume_offset_invalid） | CDC permanently stopped, blocked by schema change, fenced by unresolved external cleanup (transfer_cleanup_unresolved), or missing a usable original source offset (transfer_cdc_resume_offset_invalid)",
+                        "description": "CDC 已永久停止、被结构变化或 Kafka 位点丢失阻塞、存在未核清的外部清理操作（transfer_cleanup_unresolved），或原源偏移不可续读（transfer_cdc_resume_offset_invalid） | CDC permanently stopped, blocked by schema change or Kafka position loss (transfer_cdc_buffer_position_lost), fenced by unresolved external cleanup (transfer_cleanup_unresolved), or missing a usable original source offset (transfer_cdc_resume_offset_invalid)",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -4938,6 +4947,25 @@
                 }
             }
         },
+        "github_com_addp_transfer_internal_models.CDCBufferLoss": {
+            "type": "object",
+            "properties": {
+                "earliest_offset": {
+                    "type": "string",
+                    "example": ""
+                },
+                "generation": {
+                    "type": "integer"
+                },
+                "next_offset": {
+                    "type": "string",
+                    "example": ""
+                },
+                "partition": {
+                    "type": "string"
+                }
+            }
+        },
         "github_com_addp_transfer_internal_models.CDCTargetApproval": {
             "type": "object",
             "properties": {
@@ -5953,14 +5981,14 @@
                 "blocked"
             ],
             "x-enum-comments": {
-                "TaskStatusBlocked": "运行被 schema change 阻塞，禁止直接启动或恢复",
+                "TaskStatusBlocked": "运行被结构变化或 Kafka 位点丢失阻塞，禁止直接启动或恢复",
                 "TaskStatusIdle": "空闲（未执行或执行完成）",
                 "TaskStatusRunning": "执行中"
             },
             "x-enum-descriptions": [
                 "空闲（未执行或执行完成）",
                 "执行中",
-                "运行被 schema change 阻塞，禁止直接启动或恢复"
+                "运行被结构变化或 Kafka 位点丢失阻塞，禁止直接启动或恢复"
             ],
             "x-enum-varnames": [
                 "TaskStatusIdle",
@@ -6289,6 +6317,9 @@
                 },
                 "capture": {
                     "$ref": "#/definitions/github_com_addp_transfer_internal_models.CaptureSummary"
+                },
+                "cdc_buffer_loss": {
+                    "$ref": "#/definitions/github_com_addp_transfer_internal_models.CDCBufferLoss"
                 },
                 "config": {
                     "description": "Reader-Transform-Writer 管道配置",

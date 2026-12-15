@@ -13,6 +13,25 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 
 
+class BackgroundSelectionTest(unittest.TestCase):
+    def test_selected_backends_and_worker_replicas_only(self):
+        command = '''
+source scripts/dev/worker-units.sh
+source scripts/dev/ports.sh
+START_SYSTEM_BACKEND=true START_MODEL_BACKEND=true START_META_BACKEND=true
+MODEL_BACKEND_PORT=22001 META_BACKEND_PORT=22002
+BACKEND_STARTS=(meta:10 meta-worker-1:11 meta-worker-2:12 security-worker:13)
+python3() { shift 2; printf '%s\n' "$@"; }
+addp_dev_background_check
+ADDP_ONLINE_HOST=1 addp_dev_background_check
+ADDP_ONLINE_HOSTED=1 addp_dev_background_check
+'''
+        result = subprocess.run(['bash', '-ec', command], cwd=ROOT, env={'PATH':os.environ['PATH'], 'PROJECT_ROOT':str(ROOT)},
+                                check=True, text=True, capture_output=True)
+        self.assertCountEqual(result.stdout.splitlines(), ['backend:model:22001', 'backend:meta:22002',
+                              'worker:meta-worker-1:11', 'worker:meta-worker-2:12', 'worker:security-worker:13'])
+
+
 class WorkerUnitsTest(unittest.TestCase):
     family = 'meta-worker'
     module = 'meta'
@@ -43,14 +62,20 @@ class WorkerUnitsTest(unittest.TestCase):
 from pathlib import Path
 Path('started-'+str(os.getpid())+'.json').write_text(json.dumps({
  'host':os.environ.get('ADDP_HOST_NODE_ID'),
+ 'unit':os.environ.get('ADDP_DEV_WORKER_UNIT'),
  'metrics':json.loads(os.environ.get('ADDP_PROCESS_METRICS_DEPLOYMENTS') or '[]')}))
 signal.signal(signal.SIGTERM, lambda *_: exit(0))
 while True: time.sleep(.05)
 ''')
         worker.chmod(0o755)
         launcher = self.root / '.dev-bins/addp-runtime-log'
-        launcher.write_text('#!/bin/bash\n[ "$1" = launch ] || exit 11\nshift 6\nexec "$@"\n')
-        launcher.chmod(0o755)
+        # Use installed interpreters directly. Executing newly written shebang
+        # scripts on macOS can stall before the fixture writes its first receipt.
+        # Bash consumes "launch" as the script name, then exec preserves the PID.
+        launcher.symlink_to('/bin/bash')
+        (self.root / 'launch').write_text(
+            '[ "$1" = --module ] && [ "$3" = --role ] && [ "$4" = worker ] && [ "$5" = -- ] || exit 11\n'
+            'shift 5\nexec '+shlex.quote(sys.executable)+' "$@"\n')
 
     def cleanup_children(self):
         for path in (self.root / '.dev-pids').glob('*.pid'):
@@ -132,6 +157,7 @@ start_module_workers "$WORKER_MODULE" "'''+str(os.getpid())+'''" 12345 "${META_W
         for index, pid in enumerate(first, 1):
             record = json.loads((self.root/('started-'+str(pid)+'.json')).read_text())
             self.assertEqual(record['host'], 'test-host')
+            self.assertEqual(record['unit'], self.family+'-'+str(index))
             self.assertEqual(record['metrics'][0]['listen'], '127.0.0.1:'+str(19110+index))
         with (self.root / 'stop.log').open('w') as log:
             stopped = subprocess.run(['bash', str(self.root/'scripts/dev/stop-exact-process.sh'), '-'+self.family+'-1'],

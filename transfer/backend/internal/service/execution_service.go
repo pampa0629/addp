@@ -660,7 +660,13 @@ func (s *ExecutionService) RetryExecution(ctx context.Context, id, tenantID, use
 	if err != nil {
 		return nil, fmt.Errorf("task not found: %w", err)
 	}
+	if oldExecution.Metadata["stop_reason"] == models.CDCBufferPositionLost {
+		return nil, repository.ErrCDCBufferPositionLost
+	}
 	if task.Status == models.TaskStatusBlocked && planner.IsDatabaseCDCTaskConfig(task.Config) {
+		if task.CDCBufferLoss != nil {
+			return nil, repository.ErrCDCBufferPositionLost
+		}
 		return nil, ErrCDCSchemaChangeBlocked
 	}
 	if mode := taskApplyMode(task); mode != "replace" && mode != "upsert" {

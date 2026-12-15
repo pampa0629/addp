@@ -24,11 +24,11 @@ bash business/scripts/restart.sh -rustfs
 
 | 接入进度 | 存储引擎 | 先验证的读取范围 |
 | --- | --- | --- |
-| 已接入持续节点授权（17 种引擎类型） | PostgreSQL、GaussDB、HighGo、openGauss、Oracle、达梦、MySQL、TiDB、OceanBase、StarRocks、Doris、ClickHouse、MongoDB、NFS、FTP、MinIO、RustFS | 关系库的 schema 或 database、文件目录、对象 bucket／prefix，以及递归根。具体读能力随正式接入的格式和入口确定 |
+| 已接入持续节点授权（19 种引擎类型） | PostgreSQL、GaussDB、HighGo、openGauss、Oracle、达梦、MySQL、TiDB、OceanBase、StarRocks、Doris、ClickHouse、MongoDB、Elasticsearch、NFS、FTP、HDFS、MinIO、RustFS | 关系库的 schema 或 database、文件目录、对象 bucket／prefix，以及递归根。具体读能力随正式接入的格式和入口确定。HDFS 限已扫描的 CSV、JSON、Parquet 单文件，Manager 和 Spark 工作流的跨服务验收另计 |
 | 复用 PostgreSQL 节点授权 | SuperMap SDX+ for PostgreSQL | Manager 按 schema 或递归根核对点、线、面和网络。网络主项与其当前专属结点共用一个 DataItem，结点物理表不单独开放 |
-| 已接入逻辑表及持续节点授权 | Apache Polaris（Iceberg REST Catalog） | 精确授权绑定表 UUID。直属或递归 namespace、递归根按当前逻辑表核权。实际 Polaris 的跨服务消费与底层存储隔离另验 |
+| 已接入逻辑表及持续节点授权 | Apache Polaris（Iceberg REST Catalog） | 精确授权绑定表 UUID。直属或递归 namespace、递归根按当前逻辑表核权。[固定主线跨服务验收](https://github.com/pampa0629/addp/actions/runs/49456014305/job/152241108900)已核对 Manager、DuckDB、Spark 读取及撤权、到期和底层存储隔离 |
 | 待持证实库验证 | KingbaseES | 核对插件目录、扫描登记的节点和普通表读取，再验收持续授权 |
-| 后续待接入（6 类） | HDFS、Elasticsearch、Neo4j、FalkorDB、Redis、Kafka | 从现有文件、索引、图、键空间或 Topic 的 DataItem 身份及消费入口开始，先验证真实可授权范围，再验节点继承 |
+| 后续待接入（4 类） | Neo4j、FalkorDB、Redis、Kafka | 从现有图、键空间或 Topic 的 DataItem 身份及消费入口开始，先验证真实可授权范围，再验节点继承 |
 
 每类使用隔离账号核对有效节点下现有项、以后新增项、范围外拒绝、撤权及清理。对已经提供内容读取的入口，记录成功读取和拒绝时的源端观测。详细用例和运行结果分别维护在[测试与验收规范](../docs/spec/addp测试与验收规范.md)所指的场景和证据页。
 
@@ -68,7 +68,7 @@ bash business/scripts/restart.sh -trino
 
 在「系统管理 → 引擎管理 → Trino 引擎详情 → 联邦数据源」查看当前账号可见且与批准匹配的 **SQL 目录名**。部署方在 `TRINO_CONFIG_DIR/sources.json` 的 `catalog` 字段指定该名称，启动时加载 `TRINO_CONFIG_DIR/catalog/<目录名>.properties`。例如 `catalog` 填 `pg_source` 时，SQL 写作 `pg_source.public.orders`，配置文件名为 `pg_source.properties`。系统不会从引擎名称或类型推导目录名，引擎编辑页也不提供改名入口。目录名在同一份清单内须唯一，以小写英文字母开头，后续可用小写英文字母、数字和下划线。改名时须同步配置文件名和 Develop 批准清单，并更新引用旧目录名的 SQL。
 
-`version` 填来源详情的 `connection_version`，协调器批准目录仍使用目标的 `version`。以下示例复用宿主机已登记的 PostgreSQL：
+`version` 填来源详情的 `connection_version`，协调器批准目录使用 Trino 自身的 `connection_version`。以下示例复用宿主机已登记的 PostgreSQL：
 
 ```json
 [{"catalog":"orders_pg","engine_id":11,"version":2,"engine_type":"postgresql","host":"localhost","port":5433,"database":"business","user":"business","jdbc_host":"host.docker.internal","jdbc_user":"trino_reader"}]
@@ -82,11 +82,13 @@ bash business/scripts/restart.sh -trino
 
 镜像启动时逐项核对连接器、JDBC 主机、显式端口和专用账号。PostgreSQL 还核对 JDBC 地址中的数据库。MySQL 的 JDBC 地址连接服务，镜像以原登记库名选择数据库，Develop 在每次表读取回调中核对数据库名。实际登录得到的数据库须与登记一致，账号须与 `jdbc_user` 一致。核对成功的 catalog 配置复制到容器私有的内存目录，协调器从该目录加载，并在回调地址中携带清单摘要。名称、描述、能力刷新和连接池策略不影响来源批准。迁移时连接版本初始化为当时的登记版本，既有过期批准须重新核对。来源连接版本变化后，System 拒绝旧版本的查询授权观察，部署者应按当前登记更新清单并重新部署。只改 JDBC 目的地并保留原清单时，镜像拒绝启动。
 
-Develop 部署方在 `DEVELOP_TRINO_CALLBACK_TLS_DIR/coordinators/<租户ID>/<Trino引擎ID>/<引擎版本>/` 下放置只读的 `sources.json` 和 `coordinator.json`。前者与对应 Business 镜像挂载的来源清单逐字节一致。后者记录 HTTPS 端点和协调器叶证书的 DER SHA-256，例如 `{"endpoint":"https://trino.internal:8443","certificate_sha256":"<64位十六进制指纹>"}`。部署者可用 `openssl x509 -in coordinator.crt -outform DER | openssl dgst -sha256` 计算指纹。Develop 使用回调目录中的 `client-ca.crt` 验证证书链，同时校验叶证书指纹。更换登记版本需由部署方批准对应版本；普通引擎编辑者只能修改平台登记。
+Develop 部署方在 `DEVELOP_TRINO_CALLBACK_TLS_DIR/coordinators/<租户ID>/<Trino引擎ID>/<连接版本>/` 下放置只读的 `sources.json` 和 `coordinator.json`。前者与对应 Business 镜像挂载的来源清单逐字节一致。后者记录 HTTPS 端点和协调器叶证书的 DER SHA-256，例如 `{"endpoint":"https://trino.internal:8443","certificate_sha256":"<64位十六进制指纹>"}`。部署者可用 `openssl x509 -in coordinator.crt -outform DER | openssl dgst -sha256` 计算指纹。Develop 使用回调目录中的 `client-ca.crt` 验证证书链，同时校验叶证书指纹。协调器连接变更或恢复登记后须由部署方重新批准。仅刷新能力、改名或改描述无需重批。普通引擎编辑者只能修改平台登记。
 
-同一 CA 下更换协调器叶证书时，由部署方更新 Business 的 `coordinator.p12` 和本地 `coordinator.json` 指纹，再用标准入口重启。待新证书就绪后，部署方在 Develop 原登记版本的目录原子替换 `coordinator.json`，保留端点和来源清单。旧批准仍在时，新查询会在提交阶段被拒绝。批准更新后，新提交自动读取新指纹，无需重启 Develop 或重新登记引擎。
+**从登记版本目录升级。** 切换前核对 Trino 详情中的 `version` 和 `connection_version`。两者不同时，部署方须核对连接版本目录中的端点、叶证书和来源清单与当前批准一致。若该目录缺失或内容过期，先按当前连接核实并部署批准文件，再运行下方预检。系统不会复制、覆盖或回退查找其他版本的批准。
 
-在 System 的通用计算引擎中选择 Trino，填写协调器的 HTTPS 主机和端口。部署方可在 ADDP 根目录的 `.env` 中设置 `SYSTEM_TRINO_PROBE_CA_FILE`，使用 System 可读的 PEM CA 文件（本机使用绝对路径，例如私有目录内的 `client-ca.crt`）。System 启动时加载该文件，仅用于 Trino 手动和周期探测。文件不可读或不包含可加载的证书时阻止 System 启动。留空使用系统 CA 信任库。登记成功后，由部署者按返回的引擎 ID 和版本放置批准文件，Develop 查询工作台随后展示该目标。左侧来源目录仅列批准清单内、连接版本仍匹配且当前用户有权查看的来源。
+同一 CA 下更换协调器叶证书时，由部署方更新 Business 的 `coordinator.p12` 和本地 `coordinator.json` 指纹，再用标准入口重启。待新证书就绪后，部署方在 Develop 原连接版本的目录原子替换 `coordinator.json`，保留端点和来源清单。旧批准仍在时，新查询会在提交阶段被拒绝。批准更新后，新提交自动读取新指纹，无需重启 Develop 或重新登记引擎。
+
+在 System 的通用计算引擎中选择 Trino，填写协调器的 HTTPS 主机和端口。部署方可在 ADDP 根目录的 `.env` 中设置 `SYSTEM_TRINO_PROBE_CA_FILE`，使用 System 可读的 PEM CA 文件（本机使用绝对路径，例如私有目录内的 `client-ca.crt`）。System 启动时加载该文件，仅用于 Trino 手动和周期探测。文件不可读或不包含可加载的证书时阻止 System 启动。留空使用系统 CA 信任库。登记成功后，由部署者按返回的引擎 ID 和连接版本放置批准文件，Develop 查询工作台随后展示该目标。左侧来源目录仅列批准清单内、连接版本仍匹配且当前用户有权查看的来源。
 
 工作台提示“Trino 来源登记已更新”时，部署方可按查询执行 ID 在 System 日志中查找 `Trino source binding is stale`。日志记录 `source_engine_id`、`catalog`、`approved_version` 和 `current_version`。核对来源登记和实际 JDBC 连接后再更新 Business 和 Develop 使用的同一份来源清单。使用标准入口重启使用该清单的 Trino 节点，再提交查询。当前表授权仍按原数据项生效。
 
@@ -119,7 +121,7 @@ Trino 脚本报就绪后，到 System 确认引擎在线之前，Develop 打开�
 
 - **最近一次检测早于本次启动。** 等下一轮周期探测，或在 System 点击「测试」。确认最新结果为「正常」后，再重新加载 Develop 来源目录并做联查。
 - **本次启动后的探测仍失败。** 查看 System 的连接检测详情，核对登记的 HTTPS 地址、CA 和协调器证书。
-- **本次启动后的探测已成功，来源目录仍返回 `503`。** 保留失败请求 ID，结合 Develop 和 System 日志检查当前 Trino 登记版本对应的批准文件与来源可见性核验。
+- **本次启动后的探测已成功，来源目录仍返回 `503`。** 保留失败请求 ID，结合 Develop 和 System 日志检查当前 Trino 连接版本对应的批准文件与来源可见性核验。
 
 若来源目录已打开、执行查询时才失败，使用查询执行 ID 排查该次联查的授权和回调。工作台明确提示“Trino 来源登记已更新”时，按上文的来源版本过期流程处理。
 
@@ -690,6 +692,8 @@ A: 可以！支持 AWS RDS/S3、阿里云 RDS/OSS 等云服务。
 A: 可以！所有脚本都是幂等的。
 
 ## Elasticsearch
+
+普通索引可按单个 DataItem 或递归服务根授权。读取要求扫描登记表型索引事实，跨服务验收以实际运行记录为准。
 
 通过 `bash business/scripts/start.sh -elasticsearch` 按需启动官方 Elasticsearch 9.5.4 单节点，支持 ARM64 和 AMD64。停止和重启使用同目录 `stop.sh -elasticsearch`、`restart.sh -elasticsearch`，数据卷保留。镜像固定 manifest digest，内存上限 2 GiB。宿主机只开放回环 HTTP，启用 Basic 认证；远程环境使用 HTTPS，插件允许提供 PEM CA，验证服务器证书。
 

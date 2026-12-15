@@ -519,3 +519,27 @@ test('existing GeoJSON and JPEG owner compositions support exact object approval
  assert.throws(()=>approvedBoundaryFields(objectPath('other.'+extension),binding))
  }
 })
+
+test('HDFS preserves metadata identity and accepts only a matching single file for read', async () => {
+  for (const format of ['csv', 'json', 'parquet']) {
+    const target = filePath('orders.' + format)
+    const read = async (_id, fp) => ({
+      schema_version: 'meta.data_item_authorization_facts/v1', engine_id: 33, item_type: 'file',
+      full_name: 'models/orders.' + format, basis_state: 'complete', item_fingerprint: fp, boundary_hash: 'a'.repeat(64),
+      boundary: { layout: 'single', metadata_target: {
+        target, layout: 'single', data_type: 'table', format, composition_digest: 'c'.repeat(64)
+      } },
+      single_file_read: { item_fingerprint: fp, boundary_hash: 'b'.repeat(64), file_composition: {
+        format, refs: [{ target, role: 'main', required: true, primary: true }]
+      } }
+    })
+    const observed = await readNativeApprovalFacts(target, read)
+    assert.equal(approvedBoundaryFields(target, observed.binding).expected_boundary_hash, 'a'.repeat(64))
+    assert.equal(approvedBoundaryFields(target, observed.readBinding).expected_boundary_hash, 'b'.repeat(64))
+    await assert.rejects(() => readNativeApprovalFacts(target, async (...args) => {
+      const facts = await read(...args)
+      facts.single_file_read.file_composition.refs[0].target = filePath('other.' + format)
+      return facts
+    }), /invalidDataItemBoundary/)
+  }
+})
