@@ -420,6 +420,15 @@ class SelectModuleGateTest(unittest.TestCase):
                 self.assertEqual(expected, selected(event | {
                     "ADDP_CI_EVENT": "schedule", "ADDP_CI_SCHEDULE_BASE": self.base,
                 }))
+        self.base = self.head
+        registration = self.commit("scripts/ci/check-build-registration.py", "# platform preflight\n")
+        mixed = self.commit("develop/backend/internal/service/runner.go", "package service\n")
+        for change, expected in ((registration, set()), (mixed, {"develop"})):
+            for kind in ("pull_request", "push", "schedule"):
+                with self.subTest(kind=kind, expected=expected):
+                    self.assertEqual(expected, selected(change | {
+                        "ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base,
+                    }))
         self.assertEqual(set(owners), selected(event | {"ADDP_CI_EVENT": "schedule"}))
         self.assertEqual(set(owners), selected(event | {"ADDP_CI_EVENT": "workflow_dispatch"}))
 

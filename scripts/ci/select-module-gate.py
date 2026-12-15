@@ -1312,7 +1312,8 @@ def select_owner_go_runners(repository: Path, environment: dict[str, str]) -> No
                                   "scripts/test/changed-gate.py"))}
     shared.difference_update(changed_gate.COMMON_GUIDES)
     shared.difference_update(changed_gate.BUILD_REGISTRATION_TESTS)
-    # Platform validates Online registration independently of the three Go suites.
+    # Platform validates build and Online registration independently of Go-only T1.
+    shared.discard("scripts/ci/check-build-registration.py")
     shared.difference_update(path for path in changed_gate.REGISTRATION_ONLY_FILES if path.startswith("scripts/ci/"))
     if CHANGE_SELECTOR in shared and frontend_change_selector_unchanged(repository, base, head):
         shared.remove(CHANGE_SELECTOR)
