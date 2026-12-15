@@ -376,6 +376,8 @@ export DOCKER_HOST=unix:///var/run/docker.sock
 在新版目录执行 ./addp upgrade --site ../原站点 --check，确认后去掉 --check。
 升级会备份平台卷和 state，新目录接替原路径，旧目录移入旁边的私有备份。
 独立扩展仍需单独备份、启停。失败时保留现场，禁止直接用旧程序连接迁移后的库。
+若升级未完成且已停稳，在原站点路径执行 ./addp restore --backup ../本次备份目录 --check。
+确认后去掉 --check，将以冷备覆盖所有平台卷。恢复后重新进入原路径，执行 ./addp start。
 """,
             encoding="utf-8",
         )
@@ -760,7 +762,11 @@ def check_environment(components, extensions):
 def check_port(port):
     with socket.socket() as probe:
         try:
+            # A just-stopped site may have requests in TIME_WAIT. Match
+            # Docker's listener without accepting an active port owner.
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             probe.bind(("127.0.0.1", port))
+            probe.listen(1)
         except OSError as error:
             raise SystemExit(f"无法绑定回环端口 {port}，请选择其他端口。{error}") from None
 
@@ -884,12 +890,16 @@ def check_upgrade_space(root, names, groups):
     print(f"平台卷 {len(names)} 个 · 备份估算 {backup / 2**20:.1f} MiB · 镜像归档 {archive / 2**30:.1f} GiB")
 
 
-def check_upgrade_services(root, services, images, groups):
+def check_service_selection(services, images, groups):
     selected = {name for key, names in image_groups(images).items() if key in groups for name in names}
     require(selected == services.keys() and set(INFRA) <= selected, "基础设施或组件清单不一致")
+
+
+def check_upgrade_services(root, services, images, groups):
+    check_service_selection(services, images, groups)
     # The normal first-install publisher would generate missing credentials.
     # An upgrade must retain the existing identities instead.
-    for name in selected:
+    for name in services:
         if name == "gateway" or name.endswith("-backend"):
             secret = root / STATE / "publishers" / name.removesuffix("-backend")
             require(secret.is_file() and secret.stat().st_size > 0, f"缺少模块发布凭据 {name}")
@@ -979,10 +989,143 @@ def backup_site(root, stack, names, backup):
     with (backup / "volumes.tar").open("xb") as stream:
         run(*cmd, image, "--numeric-owner", "-cf", "-", "-C", "/snapshot", ".", stdout=stream)
     with tarfile.open(backup / "volumes.tar") as archive:
-        entries = {m.name.removeprefix("./") for m in archive if m.isdir()}
-        require(set(names) <= entries, "备份缺少站点卷")
+        check_snapshot(archive, set(names))
     (backup / "SHA256SUMS").write_text("".join(
         f"{digest(backup / item)}  {item}\n" for item in ("state.tar", "volumes.tar")))
+
+
+def check_snapshot(archive, roots, *, state=False):
+    # The platform archive contains e.g. FalkorDB's data symlink. Never
+    # follow a link during extraction or allow an entry below a link.
+    seen = {}
+    for member in archive:
+        path = Path(member.name)
+        if path == Path(".") and member.isdir():
+            continue
+        require(not path.is_absolute() and ".." not in path.parts and path.parts
+                and path.parts[0] in roots and path not in seen
+                and (member.isdir() or member.isfile() or (not state and member.issym())),
+                f"备份条目不合法 {member.name}")
+        seen[path] = member.isdir()
+    require(all(seen.get(Path(root)) for root in roots), "备份根目录不完整")
+    require(all(seen.get(path.parent) for path in seen if len(path.parts) > 1), "备份目录层级不合法")
+
+
+def restore_plan(backup, daemon):
+    root = Path.cwd()
+    marker = STATE / "upgrade-pending"
+    require(marker.is_file() and not marker.is_symlink(), "仅允许恢复未完成的升级")
+    pending = json.loads(marker.read_text())
+    require(not backup.is_symlink() and backup.resolve(strict=True) == Path(pending["backup"])
+            and backup.resolve().parent == root.parent and backup.name.startswith(root.name + ".backup-"),
+            "备份不属于本次升级")
+    backup = backup.resolve()
+    old = backup / "release"
+    require(not old.is_symlink() and not (old / STATE).exists() and not (old / STATE).is_symlink(),
+            "旧版目录异常")
+    sums = backup / "SHA256SUMS"
+    require(digest(sums) == pending["checksum"], "备份清单与升级记录不符")
+    expected = checksums(sums)
+    for name in ("state.tar", "volumes.tar"):
+        path = backup / name
+        require(not path.is_symlink() and digest(path) == expected[name], f"备份校验失败 {name}")
+    with tarfile.open(backup / "state.tar") as archive:
+        check_snapshot(archive, {"state"}, state=True)
+        require(archive.extractfile("state/engine").read().decode() == daemon, "备份引擎不匹配")
+        original = json.load(archive.extractfile("state/stack.json"))
+    current = json.loads(STACK.read_text())
+    require(all(current[k] == original[k] for k in ("name", "volumes", "x-addp-components"))
+            and current["services"].keys() == original["services"].keys(), "站点或组件不匹配")
+    check_owner(original)
+    names = stopped_volumes(original)
+    with tarfile.open(backup / "volumes.tar") as archive:
+        check_snapshot(archive, set(names))
+    require(digest(old / "RELEASE.SHA256SUMS") == pending["release"], "旧版发行清单不匹配")
+    release = checksums(old / "RELEASE.SHA256SUMS")
+    source = json.loads((old / "RELEASE.json").read_text())
+    target = json.loads(Path("RELEASE.json").read_text())
+    check_upgrade_identity(source, target)
+    require(digest(old / "SHA256SUMS") == original["x-addp-package"], "旧版与备份站点不匹配")
+    groups = ("core", *original["x-addp-components"])
+    required = {"addp", "RELEASE.json", "SHA256SUMS", "images.json", "monolith/deployment.py"}
+    required.update(f"images-{key}.tar" for key in groups)
+    require(required <= release.keys(), "旧版发行清单不完整")
+    for item, checksum in release.items():
+        path = old / item
+        require(not Path(item).is_absolute() and ".." not in Path(item).parts, "发行路径异常")
+        if item.endswith(".tar") and item not in required and not path.exists():
+            continue
+        require(path.is_file() and not path.is_symlink() and digest(path) == checksum, f"旧版文件校验失败 {item}")
+    require(os.access(old / "addp", os.X_OK), "旧版入口不可执行")
+    images = json.loads((old / "images.json").read_text())
+    services = original["services"]
+    check_service_selection(services, images, groups)
+    require(all(s["image"] == images[k] for k, s in services.items()), "旧版镜像清单不匹配")
+    output("docker", "image", "inspect", "--format", "{{.Id}}", *sorted({s["image"] for s in services.values()}))
+    needed = sum(p.stat().st_size for p in old.rglob("*") if p.is_file())
+    require(shutil.disk_usage(root.parent).free > needed + (backup / "state.tar").stat().st_size,
+            "恢复旧版目录空间不足")
+    print(f"{original['name']} · {target['version']} → {source.get('version', source['source_commit'][:12])} · "
+          f"恢复 {len(names)} 个平台卷 · 组件 {' '.join(groups)} · 独立扩展卷保持原状")
+    return original, names
+
+
+def restore_volumes(backup, stack, names):
+    require(stopped_volumes(stack) == names, "恢复前站点卷发生变化")
+    # Discard only this stopped project's containers. Old start uses
+    # --no-recreate, so leaving any new container would mix versions.
+    ids = output("docker", "ps", "-aq", "--no-trunc", "--filter", f"label={LABEL}={stack['name']}",
+                 "--filter", "label=com.docker.compose.project=" + stack["name"]).split()
+    if ids:
+        run("docker", "rm", *ids, stdout=subprocess.DEVNULL)
+    cmd = ["docker", "run", "--pull=never", "--rm", "-i", "--network", "none", "--read-only",
+           "--user", "0", "--entrypoint", "sh"]
+    for name in names:
+        cmd.extend(["--mount", f"type=volume,src={name},dst=/snapshot/{name},volume-nocopy"])
+    cmd.extend([stack["services"]["postgres"]["image"], "-ec"])
+    paths = ["./" + name for name in names]
+    # Only the explicit volume roots are writable. Avoid extracting the
+    # archive's '.' metadata onto the helper's read-only filesystem.
+    with (backup / "volumes.tar").open("rb") as stream:
+        run(*cmd, 'cd /snapshot; for d do find "$d" -xdev -mindepth 1 -delete; done; '
+            'exec tar --numeric-owner -xpf - -- "$@"', "_", *paths, stdin=stream)
+        stream.seek(0)
+        run(*cmd, 'cd /snapshot; exec tar --numeric-owner -df - -- "$@"', "_", *paths, stdin=stream)
+
+
+def restore_state(backup, staged):
+    # The data filter discards directory modes. Keep original traversal
+    # permissions for bind mounts without granting access to private parents.
+    def state_filter(member, destination):
+        safe = tarfile.data_filter(member, destination)
+        return safe.replace(mode=member.mode & 0o755)
+
+    with tarfile.open(backup / "state.tar") as archive:
+        check_snapshot(archive, {"state"}, state=True)
+        archive.extractall(staged, filter=state_filter)
+
+
+def restore_site(backup, daemon, check_only):
+    root = Path.cwd()
+    stack, names = restore_plan(backup, daemon)
+    if check_only:
+        print("恢复预检通过，未修改站点")
+        return
+    backup = backup.resolve()
+    with tempfile.TemporaryDirectory(dir=root.parent, prefix=".restore-") as temp:
+        staged = Path(temp) / "site"
+        shutil.copytree(backup / "release", staged, symlinks=True)
+        restore_state(backup, staged)
+        restore_volumes(backup, stack, names)
+        failed = Path(tempfile.mkdtemp(dir=root.parent, prefix=root.name + ".failed-")) / "release"
+        root.rename(failed)
+        try:
+            staged.rename(root)
+        except OSError:
+            failed.rename(root)
+            raise
+    print("恢复完成，站点保持停止。请重新进入原站点目录执行 ./addp start 和 ./addp diagnose")
+    print("失败版本保留在", failed)
 
 
 def upgrade_site(site, daemon, env, check_only):
@@ -1021,7 +1164,8 @@ def upgrade_site(site, daemon, env, check_only):
             old.rename(root)
             raise
         marker = STATE / "upgrade-pending"
-        marker.write_text(str(backup))
+        marker.write_text(json.dumps({"backup": str(backup), "checksum": digest(backup / "SHA256SUMS"),
+                                      "release": digest(old / "RELEASE.SHA256SUMS")}))
         COMPOSE[-1] = str(root / STACK)
         try:
             pending = STATE / "stack.next"
@@ -1242,6 +1386,9 @@ def main():
     upgrade = commands.add_parser("upgrade", help="从新版目录升级已停止的站点")
     upgrade.add_argument("--site", type=Path, required=True, help="原站点目录，与新版位于同一父目录")
     upgrade.add_argument("--check", action="store_true", help="仅检查，不导入、备份或修改站点")
+    restore = commands.add_parser("restore", help="恢复本次失败升级前的旧版及平台数据")
+    restore.add_argument("--backup", type=Path, required=True, help="本次升级打印的私有备份目录")
+    restore.add_argument("--check", action="store_true", help="仅核对备份与恢复条件")
     setup = commands.add_parser("install")
     preflight = commands.add_parser("preflight", help="只读检查首次安装条件和所选镜像")
     preflight.add_argument("--extensions", choices=tuple(EXTENSIONS), nargs="+", default=())
@@ -1302,6 +1449,9 @@ def main():
         daemon = output("docker", "info", "--format", "{{.ID}}")
         if args.command == "upgrade":
             return upgrade_site(args.site, daemon, env, args.check)
+        if args.command == "restore":
+            require(not STATE.is_symlink() and (STATE / "engine").read_text() == daemon, "站点引擎不匹配")
+            return restore_site(args.backup, daemon, args.check)
         if (STATE / "upgrade-pending").exists():
             require(args.command in ("stop", "status", "diagnose"), "上次升级未完成，禁止启动，请核对备份及迁移状态")
         if args.command == "preflight":

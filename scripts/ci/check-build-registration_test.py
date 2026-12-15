@@ -88,7 +88,7 @@ class MonolithSiteTest(unittest.TestCase):
             with tarfile.open(archive) as bundle:
                 bundle.extractall("unpacked site", filter="data")
             release = Path("unpacked site/addp-standalone-v1.2.3-linux-amd64")
-            for action in ("version", "preflight", "upgrade", "wizard", "install", "add", "start", "microservices", "stop", "status",
+            for action in ("version", "preflight", "upgrade", "restore", "wizard", "install", "add", "start", "microservices", "stop", "status",
                            "diagnose", "extension", "iam-prepare", "iam-apply"):
                 with self.subTest(action=action):
                     result = subprocess.run([release / "addp", action, "--help"], capture_output=True, text=True)
@@ -633,6 +633,7 @@ class MonolithSiteTest(unittest.TestCase):
             root = Path("original").resolve()
             (root / site.STATE).mkdir(parents=True)
             (root / "images.json").write_text("original")
+            (root / "RELEASE.SHA256SUMS").write_text("original checksum")
             (root / site.STATE / "engine").write_text("engine")
             (root / site.STACK).write_text('{"name":"example"}')
             Path("new").mkdir()
@@ -640,7 +641,8 @@ class MonolithSiteTest(unittest.TestCase):
             with chdir("new"), patch.object(site, "check_owner"), patch.object(site, "upgrade_plan",
                     return_value=(("core",), ["example-data"], ["monolith"])), \
                     patch.object(site, "stopped_volumes", return_value=["example-data"]), \
-                    patch.object(site, "load_images"), patch.object(site, "backup_site"), \
+                    patch.object(site, "load_images"), patch.object(site, "backup_site",
+                        side_effect=lambda *a: (a[-1] / "SHA256SUMS").write_text("backup checksum")), \
                     patch.object(site, "COMPOSE", list(site.COMPOSE)), patch.object(site, "run") as run, \
                     patch.object(site, "migrate", side_effect=RuntimeError("migration failed")), \
                     patch.object(site, "publish_modules") as publish, patch.object(site, "switch") as switch:
@@ -648,7 +650,10 @@ class MonolithSiteTest(unittest.TestCase):
                     site.upgrade_site(root, "engine", {}, False)
                 publish.assert_not_called()
                 run.assert_called_with(*site.COMPOSE, "stop", "-t", "45")
-                backup = Path((site.STATE / "upgrade-pending").read_text())
+                pending = json.loads((site.STATE / "upgrade-pending").read_text())
+                backup = Path(pending["backup"])
+                self.assertEqual(pending["checksum"], site.digest(backup / "SHA256SUMS"))
+                self.assertEqual(pending["release"], site.digest(backup / "release/RELEASE.SHA256SUMS"))
                 self.assertEqual((backup / "release/images.json").read_text(), "original")
                 self.assertEqual((root / "images.json").read_text(), "new")
                 with patch.object(site.sys, "argv", ["addp", "monolith"]), patch.object(site, "output",
@@ -657,6 +662,104 @@ class MonolithSiteTest(unittest.TestCase):
                         self.assertRaisesRegex(SystemExit, "上次升级未完成"):
                     site.main()
                 switch.assert_not_called()
+
+    def test_restore_rejects_missing_foreign_and_changed_backups_before_mutation(self):
+        from contextlib import chdir
+        from unittest.mock import patch
+        site = self.site
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp), patch.object(site, "restore_volumes") as restore:
+            backup = Path("old.backup-example").resolve()
+            backup.mkdir()
+            Path("old/state").mkdir(parents=True)
+            with chdir("old"):
+                with self.assertRaisesRegex(SystemExit, "未完成"):
+                    site.restore_site(backup, "engine", False)
+                marker = site.STATE / "upgrade-pending"
+                marker.write_text(json.dumps({"backup": str(backup), "checksum": "other"}))
+                (backup / "SHA256SUMS").write_text("different")
+                with self.assertRaisesRegex(SystemExit, "不属于"):
+                    site.restore_site(Path(tmp), "engine", False)
+                with self.assertRaisesRegex(SystemExit, "清单"):
+                    site.restore_site(backup, "engine", False)
+                (backup / "SHA256SUMS").write_text("invalid  state.tar\n")
+                (backup / "state.tar").write_bytes(b"broken")
+                marker.write_text(json.dumps({"backup": str(backup), "checksum": site.digest(backup / "SHA256SUMS")}))
+                with self.assertRaisesRegex(SystemExit, "校验失败"):
+                    site.restore_site(backup, "engine", False)
+                restore.assert_not_called()
+
+    def test_restore_checks_volume_boundaries_and_state_has_no_links(self):
+        site = self.site
+        root = tarfile.TarInfo("./data")
+        root.type = tarfile.DIRTYPE
+        link = tarfile.TarInfo("./data/data")
+        link.type = tarfile.SYMTYPE
+        link.linkname = "/var/lib/falkordb/data"
+        site.check_snapshot([root, link], {"data"})
+        for extra in ("./data/data/file", "./data/../other", "/data/file", "./foreign/file", "./data"):
+            with self.subTest(extra=extra), self.assertRaises(SystemExit):
+                site.check_snapshot([root, link, tarfile.TarInfo(extra)], {"data"})
+        with self.assertRaises(SystemExit):
+            site.check_snapshot([root, link], {"data"}, state=True)
+        with self.assertRaises(SystemExit):
+            site.check_snapshot([root], {"data", "missing"})
+
+    def test_upgrade_port_ignores_closed_connections_but_rejects_live_listener(self):
+        import socket
+        with socket.socket() as server:
+            server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            server.bind(("127.0.0.1", 0))
+            port = server.getsockname()[1]
+            server.listen(1)
+            with self.assertRaisesRegex(SystemExit, "端口"):
+                self.site.check_port(port)
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as client:
+                connection, _ = server.accept()
+                connection.close()
+                self.assertEqual(client.recv(1), b"")
+        self.site.check_port(port)
+
+    def test_restore_state_keeps_business_bind_mount_traversable_and_parent_private(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            auth = root / "state/extensions/business/postgres-auth"
+            runtime = auth / "runtime"
+            runtime.mkdir(parents=True)
+            auth.chmod(0o700)
+            runtime.chmod(0o755)
+            (runtime / "pg_hba.conf").write_text("fixture")
+            (runtime / "pg_hba.conf").chmod(0o644)
+            (auth / "owner.json").write_text("{}")
+            (auth / "owner.json").chmod(0o600)
+            with tarfile.open(root / "state.tar", "w") as archive:
+                archive.add(root / "state", arcname="state")
+            self.site.restore_state(root, root / "copy")
+            for path in (auth, runtime, runtime / "pg_hba.conf", auth / "owner.json"):
+                restored = root / "copy" / path.relative_to(root)
+                self.assertEqual(restored.stat().st_mode, path.stat().st_mode)
+
+    def test_restore_check_and_interrupted_volume_write_keep_failure_guard(self):
+        from contextlib import chdir
+        from unittest.mock import patch
+        site = self.site
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            backup = Path("old.backup-example").resolve()
+            (backup / "release").mkdir(parents=True)
+            (backup / "release/addp").write_text("original")
+            Path("old/state").mkdir(parents=True)
+            with chdir("old"), patch.object(site, "restore_plan", return_value=({}, ["data"])), \
+                    patch.object(site, "restore_volumes", side_effect=OSError("write failed")) as restore:
+                (site.STATE / "engine").write_text("engine")
+                with tarfile.open(backup / "state.tar", "w") as archive:
+                    archive.add(site.STATE)
+                marker = site.STATE / "upgrade-pending"
+                marker.touch()
+                site.restore_site(backup, "engine", True)
+                restore.assert_not_called()
+                with self.assertRaisesRegex(OSError, "write failed"):
+                    site.restore_site(backup, "engine", False)
+                self.assertTrue(marker.is_file())
+                self.assertEqual((backup / "release/addp").read_text(), "original")
 
     def test_add_requires_same_package_stopped_site_and_new_selection(self):
         from unittest.mock import patch
