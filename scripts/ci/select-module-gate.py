@@ -682,6 +682,23 @@ def frontend_workflow_unchanged(repository: Path, base: str, head: str) -> bool:
 
 def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | None:
     tree = ast.parse(source)
+    if path == CHANGE_SELECTOR:
+        # Platform and test-changed evaluate these predicates directly. The
+        # runtime, Release and matrix commands never use them to filter files.
+        predicates = {"documentation_only", "external_table_format_only"}
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef) and node.name in predicates:
+                node.body = [ast.Pass()]
+                if (node.name == "documentation_only" and len(node.args.kwonlyargs) == 1
+                        and node.args.kwonlyargs[0].arg == "standalone"
+                        and isinstance(node.args.kw_defaults[0], ast.Constant) and node.args.kw_defaults[0].value is True):
+                    node.args.kwonlyargs.clear()
+                    node.args.kw_defaults.clear()
+            elif not (isinstance(node, ast.FunctionDef) and node.name in {"main", "select_platform_scope"}):
+                if any(isinstance(ref, ast.Name) and ref.id in predicates for ref in ast.walk(node)):
+                    return None
+        if consumer == "frontend-paths":
+            return tree
     if consumer == "runtime":
         # Keep the entire runtime command and shared helpers. Only mask bodies
         # called exclusively by the two independent CLI branches.
@@ -1043,8 +1060,10 @@ def frontend_change_selector_unchanged(repository: Path, base: str, head: str, *
         source = source.replace("if args.python_runtime_jobs:\n            select_python_runtime_jobs(",
                                 "if args.runtime_jobs:\n            select_runtime_jobs(")
         try:
-            source_tree = ast.parse(source)
+            source_tree = scoped_selector_tree(source, CHANGE_SELECTOR, "frontend-paths")
         except SyntaxError:
+            return False
+        if source_tree is None:
             return False
         runtime_names = {"select_python_runtime_jobs", "select_runtime_jobs"}
         main = next((node for node in source_tree.body if isinstance(node, ast.FunctionDef) and node.name == "main"), None)

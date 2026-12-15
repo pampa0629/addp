@@ -283,7 +283,20 @@ def make_targets_read_changes(repository: Path, targets: tuple[str, ...], change
     return False
 
 
-def documentation_only(files: list[str]) -> bool:
+def documentation_only(files: list[str], *, standalone: bool = True) -> bool:
+    # These design notes have no build or test consumer. Keep them out of
+    # mixed code shortcuts, which have their own reviewed documentation.
+    if standalone and files and set(files) <= {
+        "docs/README.md",
+        "docs/concepts/addp引擎体系图.md",
+        "docs/concepts/addp术语表.md",
+        "docs/concepts/glossary/工作流与空间计算.md",
+        "docs/concepts/glossary/智能体与语义.md",
+        "docs/spec/addp AI推理接口规范.md",
+        "docs/spec/addp工作流计算引擎接口规范.md",
+        "docs/spec/workflow/智能计算工作流.md",
+    }:
+        return True
     if len(files) == 1 and files[0] in DOCUMENTATION_GATES:
         return True
     return bool(files) and all(
@@ -352,7 +365,7 @@ def external_table_format_only(files: list[str]) -> bool:
     }
     return bool(code_inputs.intersection(files)) and all(
         path in code_inputs or path in documentation
-        or (path not in DOCUMENTATION_GATES and documentation_only([path])) for path in files
+        or (path not in DOCUMENTATION_GATES and documentation_only([path], standalone=False)) for path in files
     )
 
 
