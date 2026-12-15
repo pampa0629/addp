@@ -19,7 +19,7 @@ Service 模块负责数据服务发布与外部服务注册，覆盖查询服务
 - 后端：Go + Gin + GORM，默认端口 `8086`，环境变量 `SERVICE_BACKEND_PORT`。
 - 前端：Vue 3 + Element Plus + OpenLayers，开发端口 `5180`，启动脚本环境变量 `SERVICE_FE_PORT`。
 - 平台数据库由部署选型，Service 在部署阶段准备 `service`，启动时只核验版本。
-- 依赖：System、Manager、Meta、DuckDB Federated Query Runtime、Gateway、Redis、MinIO。
+- 依赖：System、Manager、Meta、DuckDB Federated Query Runtime、Gateway、MinIO。
 
 ## 重要目录
 

@@ -55,6 +55,25 @@ class ProcessMetricsPlanTest(unittest.TestCase):
         }
         self.raw = json.dumps(self.plan)
 
+    def test_cache_credentials_follow_the_actual_consumer(self):
+        endpoint = {"REDIS_HOST", "REDIS_PORT"}
+        platform = endpoint | {"REDIS_PASSWORD", "REDIS_DB"}
+        manager = {"MANAGER_SEARCH_REDIS_PASSWORD", "MANAGER_SEARCH_REDIS_PASSWORD_FILE"}
+        system = {"ADDP_INFRA_REDIS_CONFIG_PASSWORD"}
+        develop = {"DEVELOP_ADMISSION_REDIS_PASSWORD"}
+        keys = platform | manager | system | develop
+        env = dict.fromkeys(keys, "fixture")
+        env["ADDP_ONLINE_HOSTED"] = "1"
+        for module, role, expected in (
+            ("system", "backend", platform | system), ("manager", "backend", platform | manager),
+            ("meta", "worker", platform), ("gateway", "ingress", platform),
+            ("develop", "backend", endpoint | develop), ("transfer", "worker", set()),
+            ("monitor", "backend", set()), ("asset", "backend", set()),
+        ):
+            with self.subTest(module=module), mock.patch.object(os, "execvpe") as receiver:
+                LAUNCH.launch([module, module, role, "receiver", "program"], env)
+                self.assertEqual(keys.intersection(receiver.call_args.args[2]), expected)
+
     def test_each_launch_unit_receives_only_its_own_sdk_deployment(self):
         for unit, entry in self.plan.items():
             result = LAUNCH.select_deployment(self.raw, unit, entry["module_name"], entry["role"])

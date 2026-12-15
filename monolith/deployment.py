@@ -17,7 +17,7 @@ import sys
 import tarfile
 import tempfile
 
-INFRA = ("postgres", "redis", "manager-search-redis", "minio", "meilisearch", "falkordb")
+INFRA = ("postgres", "redis", "minio", "meilisearch", "falkordb")
 CORE = ("security-backend", "security-worker", "meta-worker", "quality-worker",
         "transfer-bounded-worker", "transfer-continuous-worker")
 COMPONENTS = {
@@ -38,7 +38,6 @@ INPUTS = (
     "scripts/prod/prepare-module-databases.sh", "scripts/infra/platform-database.sh",
     "scripts/infra/init-redpanda.sh", "scripts/infra/cdc-jolokia-access.xml",
     "scripts/infra/init-postgresql.sql", "scripts/infra/infra-postgresql.conf",
-    "scripts/infra/manager-search-redis.yml", "scripts/infra/manager-search-redis.sh",
     "scripts/infra/redis-authentication.sh", "scripts/infra/init-minio.sh",
     "scripts/infra/platform-objectstore.sh", "scripts/infra/falkordb.yml",
     "scripts/infra/meilisearch-owner-keys.py", "scripts/infra/metrics.yml",
@@ -527,7 +526,7 @@ def render(services, images, project, port, components):
     if "cdc" in components:
         app["redpanda"]["networks"]["isolated"]["aliases"].append("platform-broker")
         app["kafka-connect"].pop("extra_hosts", None)
-    for name in ("postgres", "redis", "manager-search-redis", "redpanda-init", "kafka-connect"):
+    for name in ("postgres", "redis", "redpanda-init", "kafka-connect"):
         if name not in app:
             continue
         for index, mount in enumerate(services[name]["volumes"]):

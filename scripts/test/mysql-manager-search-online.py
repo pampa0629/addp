@@ -164,7 +164,7 @@ def verify_search_cutover(work, reader, operator, search, scan, documents, engin
     assert re.fullmatch(r"[a-z0-9_-]+", index) and set(documents.values()) == set(TABLES)
     assert all(re.fullmatch(r"[a-f0-9]{64}", document) for document in documents)
     owned_container(mysql, fixtures, "mysql", network)
-    checkpoint = owned_container(cache, fixtures, "manager-search-redis", network)
+    checkpoint = owned_container(cache, fixtures, "redis", network)
     source_ready_at = checkpoint["State"]["StartedAt"]
     source_secret = os.environ["MEILISEARCH_MASTER_KEY"]
 
@@ -281,7 +281,7 @@ def verify_search_cutover(work, reader, operator, search, scan, documents, engin
     record(cutover_stage="target_empty", target_epoch=after["epoch"], target_endpoint=after["endpoint"], target_initial_documents=0)
     for actor in (reader, operator):
         actor.base_url = maintenance_origin
-    assert owned_container(cache, fixtures, "manager-search-redis", network)["State"]["StartedAt"] == source_ready_at
+    assert owned_container(cache, fixtures, "redis", network)["State"]["StartedAt"] == source_ready_at
     assert time.monotonic() - started < 300, "the old cursor could have expired during cutover"
     stale = search(1, cursor, expected=409)
     assert stale["error_code"] == "search_context_changed" and "data" not in stale
