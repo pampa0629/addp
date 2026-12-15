@@ -3,6 +3,7 @@ package api
 import (
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -83,5 +84,35 @@ func TestGridSliceCannotReadRawValuesWithPreviewPermissionOnly(t *testing.T) {
 	h.Preview(c)
 	if w.Code != 403 {
 		t.Fatalf("curtain raw read without content permission: %d", w.Code)
+	}
+}
+
+func TestGridSliceBatchQuery(t *testing.T) {
+	window := `{"variable":"/v","indices":[0],"x":0,"y":0,"width":64,"height":64}`
+	curtain := `{"variable":"/v","curtain":{"depth_indices":[12,2],"columns":[[0,359],[0,0],[1,1]]}}`
+	valid := `{"batch":[` + window + "," + curtain + `]}`
+	for _, raw := range []string{valid, `{"batch":[]}`, `{"batch":[` + window + `]}`, `{"batch":[null,` + window + `]}`,
+		`{"batch":[` + window + "," + valid + `]}`, `{"batch":[` + window + "," + curtain + `],"x":0}`,
+		`{"batch":[` + window + "," + window + "," + window + "," + window + `]}`,
+		`{"batch":[` + curtain + "," + curtain + "," + curtain + "," + curtain + "," + curtain + `]}`,
+		strings.Replace(valid, "[0]", "[null]", 1), strings.Replace(valid, `"/v"`, `"/t"`, 1),
+		strings.Replace(valid, `"x":0`, `"x":0,"x":1`, 1), valid + "{}"} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest("GET", "/preview?locator=x&grid_slice="+url.QueryEscape(raw), nil)
+		got, err := gridSliceFromQuery(c)
+		if raw != valid {
+			if err == nil {
+				t.Fatalf("accepted %s", raw)
+			}
+			continue
+		}
+		if err != nil || len(got) != 2 || got[1].Curtain == nil {
+			t.Fatal(got, err)
+		}
+		(&ExplorerHandler{}).Preview(c)
+		if w.Code != 403 {
+			t.Fatalf("batch without read permission: %d", w.Code)
+		}
 	}
 }

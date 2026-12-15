@@ -108,7 +108,7 @@ func (r DevelopQueryReadRequest) Validate() error {
 		}
 		catalogs := make(map[string]bool, len(r.TrinoSources))
 		for id, source := range r.TrinoSources {
-			if !referenced[id] || r.SourceVersions[id] == "" || (source.EngineType != "postgresql" && source.EngineType != "mysql") ||
+			if !referenced[id] || r.SourceVersions[id] == "" || (source.EngineType != "postgresql" && source.EngineType != "mysql" && source.EngineType != "clickhouse") ||
 				source.Catalog == "" || catalogs[source.Catalog] || source.Host == "" || source.Database == "" || source.User == "" || source.Port == 0 {
 				return invalid
 			}

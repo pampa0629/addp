@@ -1714,7 +1714,7 @@ func existingResultActionAllowsOverwrite(action string) (bool, error) {
 // @Failure 401 {object} map[string]interface{} "当前用户凭据失效 | Current User credential rejected"
 // @Failure 403 {object} map[string]interface{} "缺少可信发起人或执行来源不支持 | Verified actor required or unsupported execution origin"
 // @Failure 404 {object} map[string]interface{} "任务不存在 | Task not found"
-// @Failure 409 {object} map[string]interface{} "任务已有活动执行或缺少已有结果动作 | Active execution or existing result action required"
+// @Failure 409 {object} map[string]interface{} "TIFF 元数据不完整（tiff_metadata_incomplete）、任务已有活动执行或缺少已有结果动作 | Incomplete TIFF metadata (tiff_metadata_incomplete), active execution or existing result action required"
 // @Failure 503 {object} map[string]interface{} "来源引擎不可用 | Source engine unavailable"
 // @x-addp-auth-mode "permission"
 // @x-addp-required-permissions ["manager.derived_artifact.create"]
@@ -1843,6 +1843,9 @@ func (h *TaskProviderHandler) executeTask(c *gin.Context, taskProvider bool) {
 	if err != nil {
 		if errors.Is(err, commonClient.ErrManagerPreviewCredentialRejected) {
 			managerError(c, http.StatusUnauthorized, commoni18n.MsgUnauthorized)
+			return
+		}
+		if taskType == commonExecution.TaskTypeRasterCOGGeneration && quickViewSourceError(c, err) {
 			return
 		}
 		if errors.Is(err, commonapi.ErrBadRequest) {

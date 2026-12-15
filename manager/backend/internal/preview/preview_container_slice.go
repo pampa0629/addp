@@ -16,11 +16,19 @@ import (
 
 func (r *PreviewResolver) previewContainerSlice(ctx context.Context, req *PreviewResolverRequest, source *PreviewRequest) (*PreviewResult, error) {
 	selection := req.GridSlice
-	if req.Locator.EngineID != req.Engine.ID || source.ProviderPath.EngineID != req.Engine.ID || source.ProviderPath.StringPath() != req.ItemFullName || req.ItemFingerprint != commonModels.GenerateItemFingerprint(req.Engine.ID, req.ItemFullName) || selection == nil || selection.Validate() != nil || req.TenantID == nil || *req.TenantID == 0 || req.MetaItemID == nil || req.ItemFingerprint == "" || req.CheckContainerSliceRead == nil || source.ChildName != "" || source.RefPath != "" || source.NestedChildPath != "" || itemLayoutFromMetaAttributes(source.Attributes) != format.LayoutSingle || itemDataTypeFromMetaAttributes(source.Attributes) != "container" || !isContentFileItemType(source.ItemType) {
+	if req.Locator.EngineID != req.Engine.ID || source.ProviderPath.EngineID != req.Engine.ID || source.ProviderPath.StringPath() != req.ItemFullName || req.ItemFingerprint != commonModels.GenerateItemFingerprint(req.Engine.ID, req.ItemFullName) || len(selection) == 0 || req.TenantID == nil || *req.TenantID == 0 || req.MetaItemID == nil || req.ItemFingerprint == "" || req.CheckContainerSliceRead == nil || source.ChildName != "" || source.RefPath != "" || source.NestedChildPath != "" || itemLayoutFromMetaAttributes(source.Attributes) != format.LayoutSingle || itemDataTypeFromMetaAttributes(source.Attributes) != "container" || !isContentFileItemType(source.ItemType) {
 		return nil, format.ErrGridSliceSelection
 	}
 	factory, err := format.GetRuntimeContainerInfoProviderFactory(formatTypeFromMetaAttributes(source.Attributes))
 	if err != nil {
+		return nil, format.ErrGridSliceSelection
+	}
+	batch := format.GridSliceBatch{Batch: selection}
+	if len(selection) == 1 {
+		if selection[0].Validate() != nil {
+			return nil, format.ErrGridSliceSelection
+		}
+	} else if factory.Format() != format.FormatNetCDF || batch.Validate() != nil {
 		return nil, format.ErrGridSliceSelection
 	}
 	capability, ok := factory.(format.RuntimeContainerSliceProviderFactory)
@@ -76,7 +84,16 @@ func (r *PreviewResolver) previewContainerSlice(ctx context.Context, req *Previe
 	if !ok {
 		return nil, fmt.Errorf("declared grid reader not bound")
 	}
-	result, err := reader.ReadGridSlice(ctx, version, *selection)
+	var result any
+	if len(selection) == 1 {
+		result, err = reader.ReadGridSlice(ctx, version, selection[0])
+	} else {
+		batchReader, ok := reader.(format.ContainerSliceBatchReader)
+		if !ok {
+			return nil, format.ErrGridSliceSelection
+		}
+		result, err = batchReader.ReadGridSlices(ctx, version, batch)
+	}
 	if errors.Is(err, format.ErrContainerSourceChanged) {
 		return nil, ErrPreviewSourceRefreshRequired
 	}

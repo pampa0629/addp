@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -257,6 +258,7 @@ func TestQuickViewCapabilityUsesDirectTIFFForSmallRasterItem(t *testing.T) {
 		EngineID: 26,
 		Raster: &RasterQuickViewSource{
 			Format:              "tiff",
+			ContentVersions:     []dataitem.ContentVersion{{Path: "rasters/small.tif", SHA256: strings.Repeat("a", 64)}},
 			Profile:             "geotiff",
 			SizeBytes:           8 * 1024 * 1024,
 			Width:               2048,
@@ -330,7 +332,7 @@ func TestNativeRasterRequiresCompleteMetaFactsAndManagedCOGEvenWhenSmall(t *test
 			if source.SourceSRID != 0 || source.CRSInferred {
 				t.Fatal("invented IMG CRS from longitude-like extent")
 			}
-			if rasterUnavailableReason(source, 0, 0) != RasterUnavailableReasonMissingCRS || rasterUnavailableOptionalAction(RasterUnavailableReasonMissingCRS, source) != "" {
+			if rasterUnavailableReason(source, 0, 0) != RasterUnavailableReasonMissingCRS || rasterRecommendedActionForReason(RasterUnavailableReasonMissingCRS) != "" {
 				t.Fatal("unpositioned IMG offered map generation")
 			}
 		})
@@ -376,15 +378,15 @@ func TestQuickViewCapabilityInfersWGS84CRSFromGeographicRasterExtent(t *testing.
 	if capability.QuickView.SourceSRID != 4326 || capability.QuickView.ExtentSRID != 4326 {
 		t.Fatalf("quick_view srid = source:%d extent:%d, want inferred 4326", capability.QuickView.SourceSRID, capability.QuickView.ExtentSRID)
 	}
-	if capability.Raster == nil || capability.Raster.RecommendedAction != "create_cog" {
-		t.Fatalf("raster recommended_action = %#v, want create_cog for non-COG raster with inferred CRS", capability.Raster)
+	if capability.Raster == nil || capability.Raster.RecommendedAction != "" || slices.Contains(capability.AvailableActions, QuickViewActionGenerateRasterCOG) {
+		t.Fatalf("COG offered with inferred CRS: %+v", capability)
 	}
 	if !capability.Raster.CRSInferred || capability.Raster.CRSInference != RasterCRSInferenceGeographicExtent {
 		t.Fatalf("raster CRS inference = %#v/%q, want geographic extent inference", capability.Raster.CRSInferred, capability.Raster.CRSInference)
 	}
 }
 
-func TestQuickViewCapabilityRecommendsCOGWhenRasterCannotMapLocate(t *testing.T) {
+func TestQuickViewCapabilityBlocksCOGWhenRasterCannotMapLocate(t *testing.T) {
 	db := newTileCacheTaskServiceTestDB(t)
 	svc := NewQuickViewService(db, nil)
 	svc.SetCapabilityOptions(QuickViewCapabilityOptions{
@@ -420,11 +422,55 @@ func TestQuickViewCapabilityRecommendsCOGWhenRasterCannotMapLocate(t *testing.T)
 	if capability.UnavailableReason != RasterUnavailableReasonMissingCRS {
 		t.Fatalf("unavailable_reason = %q, want %q", capability.UnavailableReason, RasterUnavailableReasonMissingCRS)
 	}
-	if capability.Raster == nil || capability.Raster.RecommendedAction != "create_cog" {
-		t.Fatalf("raster recommended_action = %#v, want create_cog for non-COG raster without CRS", capability.Raster)
+	if capability.Raster == nil || capability.Raster.RecommendedAction != "" || slices.Contains(capability.AvailableActions, QuickViewActionGenerateRasterCOG) {
+		t.Fatalf("COG offered without CRS: %+v", capability)
 	}
 	if capability.Raster.CRSInferred {
 		t.Fatal("raster CRS inferred = true, want false for non-geographic extent")
+	}
+}
+
+func TestTIFFCOGCapabilityRequiresScannedSourceFacts(t *testing.T) {
+	svc := NewQuickViewService(newTileCacheTaskServiceTestDB(t), nil)
+	for _, tc := range []struct{ name, reason string }{
+		{"tail directory unavailable", "missing_spatial_extent"},
+		{"inferred CRS", "missing_crs"},
+		{"missing versions", "missing_tiff_content_versions"},
+		{"complete", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			meta, _, _, _ := tiffCOGFixture(t, "minio", true)
+			attrs := meta.item.Attributes
+			switch tc.name {
+			case "tail directory unavailable":
+				delete(attrs, "type_info")
+				delete(attrs, "capabilities")
+				attrs["format_info"] = map[string]any{"tiff": map[string]any{"page_summary_status": "budget_exceeded"}}
+			case "inferred CRS":
+				delete(attrs["capabilities"].(map[string]any)["spatial"].(map[string]any), "srid")
+			case "missing versions":
+				delete(attrs["storage"].(map[string]any), "content_versions")
+			}
+			source := RasterQuickViewSourceFromAttributes(attrs, "", 26)
+			cap, err := svc.BuildCapabilityFromSource(t.Context(), QuickViewSource{
+				Identity: QuickViewIdentity{TenantID: 7, ItemFingerprint: meta.item.Fingerprint, Locator: "addp://engine/26/path/images/原名%20%25.tif?type=object&item_id=100"},
+				EngineID: 26, Raster: source,
+			}, 31)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.reason != "" && validateRasterSourceConfig(meta.item, RasterCOGRasterConfig{SourceFormat: "tiff"}) != ErrTIFFMetadataIncomplete {
+				t.Fatal("missing scanned facts must be distinguished from authorization failures")
+			}
+			offered := slices.Contains(cap.AvailableActions, QuickViewActionGenerateRasterCOG)
+			if tc.reason == "" {
+				if !offered || cap.Raster.RecommendedAction != "create_cog" {
+					t.Fatalf("valid TIFF blocked: %+v", cap)
+				}
+			} else if offered || cap.Raster.RecommendedAction != "" || cap.UnavailableReason != tc.reason {
+				t.Fatalf("actions=%v recommendation=%q reason=%q", cap.AvailableActions, cap.Raster.RecommendedAction, cap.UnavailableReason)
+			}
+		})
 	}
 }
 
@@ -562,15 +608,16 @@ func TestQuickViewCapabilityRequiresCOGForLargeRasterItem(t *testing.T) {
 		},
 		EngineID: 26,
 		Raster: &RasterQuickViewSource{
-			Format:     "tiff",
-			Profile:    "geotiff",
-			SizeBytes:  900 * 1024 * 1024,
-			Width:      120000,
-			Height:     80000,
-			SourceSRID: 4326,
-			ExtentSRID: 4326,
-			Extent:     []float64{110, 20, 120, 30},
-			PreviewURL: "/api/v1/manager/storage-stream?engine_id=26&storage_ref=rasters%2Flarge.tif",
+			Format:          "tiff",
+			ContentVersions: []dataitem.ContentVersion{{Path: "rasters/large.tif", SHA256: strings.Repeat("a", 64)}},
+			Profile:         "geotiff",
+			SizeBytes:       900 * 1024 * 1024,
+			Width:           120000,
+			Height:          80000,
+			SourceSRID:      4326,
+			ExtentSRID:      4326,
+			Extent:          []float64{110, 20, 120, 30},
+			PreviewURL:      "/api/v1/manager/storage-stream?engine_id=26&storage_ref=rasters%2Flarge.tif",
 		},
 	}, 31)
 	if err != nil {
@@ -1128,15 +1175,16 @@ func TestQuickViewCapabilityAvailableActions(t *testing.T) {
 			},
 			EngineID: 26,
 			Raster: &RasterQuickViewSource{
-				Format:     "tiff",
-				Profile:    "geotiff",
-				SizeBytes:  900 * 1024 * 1024,
-				Width:      120000,
-				Height:     80000,
-				SourceSRID: 4326,
-				ExtentSRID: 4326,
-				Extent:     []float64{110, 20, 120, 30},
-				PreviewURL: "/api/v1/manager/storage-stream?engine_id=26&storage_ref=rasters%2Flarge.tif",
+				Format:          "tiff",
+				ContentVersions: []dataitem.ContentVersion{{Path: "rasters/large.tif", SHA256: strings.Repeat("a", 64)}},
+				Profile:         "geotiff",
+				SizeBytes:       900 * 1024 * 1024,
+				Width:           120000,
+				Height:          80000,
+				SourceSRID:      4326,
+				ExtentSRID:      4326,
+				Extent:          []float64{110, 20, 120, 30},
+				PreviewURL:      "/api/v1/manager/storage-stream?engine_id=26&storage_ref=rasters%2Flarge.tif",
 			},
 		}, 31)
 		if err != nil {

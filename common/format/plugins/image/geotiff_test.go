@@ -7,10 +7,15 @@ import (
 	"fmt"
 	stdimage "image"
 	"image/color"
+	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/addp/common/contentio"
 	"github.com/addp/common/datatype"
+	"github.com/addp/common/engine/plugin"
+	"github.com/addp/common/engine/plugins/minio"
 	"github.com/addp/common/format"
 	"golang.org/x/image/tiff"
 )
@@ -309,6 +314,41 @@ func TestDescribeMediaReadsBoundedTIFFMetadata(t *testing.T) {
 	}
 	if reader.bytesRead > tiffMetadataReadLimit*2 {
 		t.Fatalf("bytes read = %d, want at most two metadata windows %d", reader.bytesRead, tiffMetadataReadLimit*2)
+	}
+}
+
+func TestDescribeMediaReadsTailIFDThroughMinIOSession(t *testing.T) {
+	content := testGeoTIFFWithIFDOffset(t, 3*tiffMetadataReadLimit)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/bucket/scene.tif" {
+			t.Errorf("unexpected path %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("ETag", `"v1"`)
+		http.ServeContent(w, r, "scene.tif", time.Unix(1700000000, 0), bytes.NewReader(content))
+	}))
+	defer server.Close()
+	target, err := plugin.ObjectItemPathFromRefPath(11, "bucket/scene.tif")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := plugin.ConnectionInfo{"endpoint": server.URL, "region": "us-east-1", "access_key": "fixture-access", "secret_key": "fixture-secret"}
+	reader, err := (&minio.MinIOPlugin{}).OpenContent(t.Context(), conn, target, plugin.ReadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := newPlugin(format.FormatTIFF).DescribeMedia(t.Context(), reader, nil)
+	closeErr := reader.Close()
+	if err != nil || closeErr != nil {
+		t.Fatalf("describe=%v close=%v", err, closeErr)
+	}
+	if info.FormatInfo["page_summary_status"] != "parsed" || info.Media == nil || info.Media.Width != 6000 || info.Media.Height != 6000 || info.Spatial == nil || info.Spatial.SRID == nil || *info.Spatial.SRID != 4326 || info.Spatial.Extent == nil {
+		t.Fatalf("missing tail IFD facts: %+v", info)
+	}
+	set, err := reader.(plugin.ReadSessionEvidence).ReadSet(t.Context())
+	if err != nil || len(set.Paths) != 1 || set.Paths[0].EngineID != target.EngineID || set.Paths[0].StringPath() != target.StringPath() {
+		t.Fatalf("read evidence after seeking: %v %v", set, err)
 	}
 }
 
