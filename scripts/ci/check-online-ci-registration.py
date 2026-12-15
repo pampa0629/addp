@@ -145,6 +145,11 @@ def select_execution_runner(repository: Path, environment: dict[str, str]) -> No
     focused_ci.update(registration["CSV_PLUGIN_FILES"])
     focused_ci.update(registration["RELEASE_REGISTRATION"])
     focused_ci.add(registration["MODULE_SELECTOR"])
+    # Image planning and the Transfer worker are not built by the System
+    # and Develop fixtures. Still check for direct reads by the Make graph.
+    focused_ci.add("scripts/ci/select-image-services.py")
+    focused_ci.update(path for path in files if re.fullmatch(
+        r"transfer/backend/internal/continuous/[^/]+\.go", path))
     # Go package dependencies and dynamically provisioned services stay covered at their owners.
     shared = (
         ".github/", "scripts/", "business/", "console/", "engines/", "graph/",

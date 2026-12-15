@@ -26,7 +26,7 @@ bash business/scripts/restart.sh -rustfs
 | --- | --- | --- |
 | 已接入持续节点授权（17 种引擎类型） | PostgreSQL、GaussDB、HighGo、openGauss、Oracle、达梦、MySQL、TiDB、OceanBase、StarRocks、Doris、ClickHouse、MongoDB、NFS、FTP、MinIO、RustFS | 关系库的 schema 或 database、文件目录、对象 bucket／prefix，以及递归根。具体读能力随正式接入的格式和入口确定 |
 | 复用 PostgreSQL 节点授权 | SuperMap SDX+ for PostgreSQL | Manager 按 schema 或递归根核对点、线、面和网络。网络主项与其当前专属结点共用一个 DataItem，结点物理表不单独开放 |
-| 已接入精确表授权，待接入节点授权 | Apache Polaris（Iceberg REST Catalog） | 精确授权绑定 Iceberg 表 UUID。namespace 与递归根的持续授权需另行验证 |
+| 已接入逻辑表及持续节点授权 | Apache Polaris（Iceberg REST Catalog） | 精确授权绑定表 UUID。直属或递归 namespace、递归根按当前逻辑表核权。实际 Polaris 的跨服务消费与底层存储隔离另验 |
 | 待持证实库验证 | KingbaseES | 核对插件目录、扫描登记的节点和普通表读取，再验收持续授权 |
 | 后续待接入（6 类） | HDFS、Elasticsearch、Neo4j、FalkorDB、Redis、Kafka | 从现有文件、索引、图、键空间或 Topic 的 DataItem 身份及消费入口开始，先验证真实可授权范围，再验节点继承 |
 

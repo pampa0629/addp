@@ -100,10 +100,13 @@ func MigrateMySQLEngineDelegations(db *gorm.DB) error {
 }
 
 const mysqlSourceGrantCatalogOwner = "system_source_grant_catalog"
-const mysqlSourceGrantCatalogVersion = 12
+const mysqlSourceGrantCatalogVersion = 13
 
 //go:embed mysql_source_grant_node.sql
 var mysqlSourceGrantNode string
+
+//go:embed mysql_source_grant_node_v12.sql
+var mysqlSourceGrantNodeV12 string
 
 //go:embed mysql_source_grant_node_v5.sql
 var mysqlSourceGrantNodeV5 string
@@ -347,6 +350,7 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 				{"source_grant_whole_item_target", oldWholeItem},
 				{"source_grant_node_target", mysqlSourceGrantNodeV4},
 				{"source_grant_catalog_node", mysqlSourceGrantNodeV5},
+				{"source_grant_namespace_node", mysqlSourceGrantNodeV12},
 			}
 			if database.IsOceanBase(conn) {
 				// JSON_UNQUOTE returns utf8mb4_bin, which OceanBase cannot compare
@@ -374,7 +378,9 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 			if err != nil {
 				return err
 			}
-			triggers = append(triggers, receipt, mysqlSourceGrantNode, wholeItem)
+			// Append the new guard after any installed exact-item guard. During
+			// upgrade the old node guard stays in its original slot until verified.
+			triggers = append(triggers, receipt, wholeItem, mysqlSourceGrantNode)
 
 			// Install the replacement guards before retiring the old guards.
 			withOld := append([]string{}, triggers...)
@@ -386,14 +392,15 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 				}
 				if present {
 					position := len(withOld) - 2
-					if old.name == "source_grant_node_target" {
-						position = oldPosition
-					}
 					switch old.name {
-					case "source_grant_native_item_target", "source_grant_dataset_item_target", "source_grant_whole_item_target", "source_grant_exact_item_target":
-						position = len(withOld) - 1
-					case "source_receipt_item_target":
-						position = len(withOld) - 3
+					case "source_grant_node_target", "source_receipt_item_target":
+						position = oldPosition
+					case "source_grant_namespace_node":
+						// v6 had the original item guard before the node guard.
+						// From v7 on the replacement item guards followed it.
+						if withOld[oldPosition+1] != oldItem {
+							position = oldPosition + 1
+						}
 					}
 					withOld = slices.Insert(withOld, position, old.ddl)
 					retireNames = append(retireNames, old.name)

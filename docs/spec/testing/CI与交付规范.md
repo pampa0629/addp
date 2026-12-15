@@ -14,7 +14,7 @@ Platform 和 Release/T2 保留每轮提交的选路和运行证据。仅 Platfor
 
 Push 按 `before...sha`。GitHub PR 验证合成树时，以本次合成提交的第一父提交为比较基线，按实际进入测试树的差异选路。显式给出分支提交及比较基线的本地回放仍使用两者的 merge-base。`changed-gate.py` 扩散共享依赖和 Owner 输入。文档未命中只跳过该轮，前序代码验收继续。`make test-platform` 的选择及登记回归覆盖连续相关提交、共享依赖、无关文档、重命名、错误基线和失败或取消。保留超时、清理、零残留及必需状态汇总。
 
-Platform 在已有的构建与测试选路中先核对完整差异。仅含 Common Go、模块内部仓储实现、私有服务方法及其测试的变更，可伴随 docs 下的 Markdown 说明，跳过前端登记和全部模块前端作业。已登记为前端不消费的私有存储目录，其 Go 文件新增和删除也跳过登记。编排服务的运行时启停、调度、续租和内部仓储上下文传递仅在已核对的实现文件内收窄，路由、权限或响应契约变更仍保留验证。Quality 的编排引用由数据库门禁验证。其他仓储与服务按实际变更块判断，新增接口、返回字段、授权入口或不能确定范围时保留所属模块验证。混合改动按其余输入选择。前端登记作业按差异生成矩阵，所有模块前端（含 Model、Quality）统一在申请 Runner 前选择，保留各自的 Make 入口、浏览器夹具和运行预算。专用 Online T4 工作流、Transfer 内部 CDC 捕获实现，以及 Asset、Graph、Meta、Service 的后端仓储和 Model、Quality 的私有迁移代码由对应的后端与验收入口验证。实际改变前端、接口契约或共享前端输入时仍选择对应消费者。手工全量及无成功基线的首次夜间运行覆盖完整矩阵。
+Platform 在已有的构建与测试选路中先核对完整差异。仅含 Common Go、模块内部仓储实现、私有服务方法及其测试的变更，可伴随 docs 下的 Markdown 说明，跳过前端登记和全部模块前端作业。已登记为前端不消费的私有存储目录，其 Go 文件新增和删除也跳过登记。编排服务仅在已核对的实现文件内收窄运行时启停、调度、续租、内部仓储上下文传递和队列推进时限的检查。新增的私有队列探测方法须只返回布尔状态与错误。Manager 有界任务监督器仅收窄领取循环实现和对应单测。Transfer 的 CDC 重放仅在改动限于 DataSessionRunner.Run 内部、相关导入与对应单测时跳过前端。签名、授权、进度和诊断变化仍检查前端。导出接口、路由、权限或响应契约变更仍保留验证。Quality 的编排引用由数据库门禁验证。其他仓储与服务按实际变更块判断，新增接口、返回字段、授权入口或不能确定范围时保留所属模块验证。混合改动按其余输入选择。前端登记作业按差异生成矩阵，所有模块前端（含 Model、Quality）统一在申请 Runner 前选择，保留各自的 Make 入口、浏览器夹具和运行预算。专用 Online T4 工作流、Transfer 内部 CDC 捕获实现，以及 Asset、Graph、Meta、Service 的后端仓储和 Model、Quality 的私有迁移代码由对应的后端与验收入口验证。实际改变前端、接口契约或共享前端输入时仍选择对应消费者。手工全量及无成功基线的首次夜间运行覆盖完整矩阵。
 
 `make test-changed` 与 Platform consistency 共用文档范围选择。非空差异仅含根 `AGENTS.md` 或 `docs/plan/`、`docs/spec/testing/scenarios/`、`docs/spec/testing/evidence/` 下的 Markdown 时，检查 Git 空白、改动文档中的仓库相对链接及 Markdown 锚点，以及本仓库 Actions 证据链接的格式。根 `AGENTS.md` 记录人工及开发代理的协作约定，现有产品、构建和测试入口不读取其正文；如新增实际消费者，须同步调整影响选择。证据链接检查在本地完成，已记录的运行结果仍以原始作业为准。技术栈、内置格式等由产品或测试消费的文档及手工／无比较基线的定时运行走原平台门禁。路径判定考虑重命名前后两端。
 
@@ -36,9 +36,9 @@ Infra MinIO、Infra PostgreSQL 和 Runtime Log 共用 `scripts/infra/` 下的部
 
 根 Makefile 中已登记的独立测试命令及其专用参数按实际调用目标选路。平台预检继续校验 Makefile 与门禁登记。共享变量、依赖声明及无法确定归属的语法沿原有覆盖。同一差异中其他文件逐项判断。该规则同时适用于 PR、主线推送和具备成功基线的定时选路。
 
-Go workspace 按跟踪的 Go 模块及其测试输入选择。仓库规范文档按内置格式测试实际读取的概念图、规范和专题目录以及 Go 测试引用的文件选择。CDC JVM 验证按实际 Java 与 Go 输入独立决定，在同一作业内按适用范围执行。Execution online 按其确定性 Make 入口、源码与夹具选择。Manager 前端、System 浏览器用例和共享引擎授权表单初始化文件按该入口实际引用的脚本与夹具选择。前端测试、构建与 System IAM 门禁继续独立选路。仅归属某个 Online 浏览器验收的 spec 由其实际入口和平台 Online 登记验证。Kafka、ClickHouse 与 Oracle 的 Release/T2 作业按各自登记的运行输入、Make 入口和工作流配置选择。
+Go workspace 按跟踪的 Go 模块及其测试输入选择。仓库规范文档按内置格式测试实际读取的概念图、规范和专题目录以及 Go 测试引用的文件选择。CDC JVM 验证按实际 Java 与 Go 输入独立决定，在同一作业内按适用范围执行。Execution online 按其确定性 Make 入口、源码与夹具选择。镜像选择器和 Transfer 的 continuous 包 Go 文件按该入口的直接引用判断，构建登记、Transfer Go 和 CDC 验证独立选路。Manager 前端、System 浏览器用例和共享引擎授权表单初始化文件按该入口实际引用的脚本与夹具选择。前端测试、构建与 System IAM 门禁继续独立选路。仅归属某个 Online 浏览器验收的 spec 由其实际入口和平台 Online 登记验证。Kafka、ClickHouse 与 Oracle 的 Release/T2 作业按各自登记的运行输入、Make 入口和工作流配置选择。
 
-CI 选路维护按 Platform 和 Release/T2 实际执行的入口验证。对比模块选择器时，仅启用相应开关的入口消费独立插件过滤分支及实库测试包清单。参数帮助文案和模块选路单测交平台预检，参数名、默认值和公共控制流仍参与比较。前端矩阵和普通模块选择不执行独立的 Go 作业登记命令，登记本身仍按实际输入验证。仅修改独立 Release 作业的工作流比较时，前端矩阵对照两版源码确认前端路径不受影响。Release/T2 比较两版源码时排除独立的 Platform Go、Runtime、前端选择分支和这些入口专用的辅助函数。只负责比较两个选路脚本的函数、比较范围的选择和仅移除模块选择器自身及其单测的过滤由标准平台预检验证。后端内部实现过滤函数的维护由选路测试和前端登记验证，业务文件继续逐项判断。Release 模块只比较直接输出、共用步骤和消费这些输出的作业。独立选择步骤和其他作业的布尔开关不展开无关模块。显式消费选路脚本的门禁仍执行。前端登记和 T2 登记单测不触发整个模块矩阵，显式登记的消费者仍执行，例如 Neo4j 对 T2 登记单测的验证。共享逻辑变化、无法比较或存在混合业务输入时继续按受影响范围执行。
+CI 选路维护按 Platform 和 Release/T2 实际执行的入口验证。对比模块选择器时，仅启用相应开关的入口消费独立插件过滤分支及实库测试包清单。参数帮助文案和模块选路单测交平台预检，参数名、默认值和公共控制流仍参与比较。前端矩阵和普通模块选择不执行独立的 Go 作业登记命令，登记本身仍按实际输入验证。仅修改独立 Release 作业的工作流比较时，前端矩阵对照两版源码确认前端路径不受影响。Release/T2 比较两版源码时排除独立的 Platform Go、Runtime、前端选择分支和这些入口专用的辅助函数。只负责比较两个选路脚本的函数、比较范围的选择和仅移除模块选择器自身及其单测的过滤由标准平台预检验证。后端内部实现过滤函数、独立镜像和单体打包选路的维护由选路测试、构建登记和前端登记验证，前端矩阵只展开实际受影响的模块。选择器与业务文件一起变化时逐项判断。打包过滤后的路径与 Git 原始差异不一致且涉及选择器自身时，保留全量前端验证。Release 模块只比较直接输出、共用步骤和消费这些输出的作业。独立选择步骤和其他作业的布尔开关不展开无关模块。显式消费选路脚本的门禁仍执行。前端登记和 T2 登记单测不触发整个模块矩阵，显式登记的消费者仍执行，例如 Neo4j 对 T2 登记单测的验证。共享逻辑变化、无法比较或存在混合业务输入时继续按受影响范围执行。
 
 构建登记和镜像选路的两个单测文件（`check-build-registration_test.py`、`select-image-services_test.py`）由平台预检的 `make test-build-registration` 执行，不扩大全仓模块、前端矩阵和三个 Go T1 的范围。Execution online 仍核对实际 Make 输入。混合改动逐项判断，构建脚本、选择器实现和显式登记输入保留各自验证。
 
@@ -70,7 +70,7 @@ System IAM 实库按自身作业、选路输出及共享配置判断 Release/T2 
 
 CLI 产品和 DuckDB 扫描器只在本作业、共享选择作业或工作流公共配置发生变化时，把 Release/T2 工作流变更计入各自的输入。单独修改 Service 的 PostgreSQL 或 PostGIS 测试配置仍验证 Service 实库。
 
-Elasticsearch／Spark 与 Catalog 搜索实库分别按脚本登记的实际输入选路，共用一个作业。仅 Catalog 后端输入命中时，执行现有的 Catalog Elasticsearch／Meilisearch 验证。命中搜索服务、Elasticsearch 插件、Asset／Manager 交付、Meta 扫描、Manager 预览、Spark 分布式读取或全量夹具输入时，执行完整门禁，其中包含 Catalog 搜索实库。门禁自身编排和共享工作流配置仍参与选择。独立兄弟作业配置和仅供选路使用的通用代码变更由平台选路测试验证。PR、有比较基线的推送和定时运行使用同一组实库输入，全量手工和首次无定时基线保留整个门禁。
+Elasticsearch／Spark、Catalog 搜索和 Manager 搜索按门禁脚本登记的实际输入独立选择，共用一个作业。仅 Manager 服务包命中时，执行 `platform-manager` 的 Elasticsearch 交付与双引擎候选索引验证。仅 Catalog 输入命中时执行 `platform-catalog`。两个专项同时命中则分别执行，均不下载 Spark JAR。涉及搜索服务、共享插件、Asset、Manager 预览及共享模型和仓储、Meta 扫描、Spark 运行时或全量夹具时，只执行一次包含两项搜索验证的完整门禁。门禁自身编排和共享工作流配置仍参与选择。独立兄弟作业配置和仅供选路使用的通用代码变更由平台选路测试验证。PR、有比较基线的推送和定时运行使用同一组实库输入，全量手工和首次无定时基线保留整个门禁。
 
 HDFS／Spark 实库同样使用独立选路输出。按 HDFS 插件和 WebHDFS 初始化、CSV／JSON／Parquet 读取、Spark 分布式执行、PostgreSQL／MinIO 发布、相关生产入口与独占夹具选择。PR、有比较基线的主线推送和定时运行共享这组输入。发布标签、手工全量和首次无定时基线运行原完整门禁。
 
@@ -94,6 +94,8 @@ Release/T2 按实际消费方处理模块内的专属输入。System Cleanup 的
 
 Platform consistency 的常规路径在检出及空白检查后运行 `make test-platform-preflight`，仅用 Git、Bash、Make、Python 核 Python 作业登记、发布事务、构建登记和影响选择。PR 和主线推送若只修改 Common 的 client、execution、engine/plugin 或 System internal/api 包直属的 Go 测试文件，Git 空白检查和预检成功后结束本作业。Go workspace 与直接消费这些测试的实库作业仍独立选路。混合生产输入、脚本、登记或其他包时保留原检查。完整范围在预检成功后准备 Go、Node、Swagger 和前端依赖，再跑 `make test-platform-checks`。本地 `make test-platform` 先核 Node 主版本，再按同序各执行一次。前置失败摘要为 `preflight`，完整检查未运行。
 
+PR 和主线推送仅修改 System 模块注册、心跳日志或 Orchestrator 队列推进其中一组已登记的 Go 文件时，Platform consistency 在预检后核对 Engine Plugin 登记、执行测试夹具、保护投影表归属和对应模块 Swagger。System 可同时修改已登记的网关注册、日志说明和模块协作说明，并核对链接和锚点。文件范围以 `changed-gate.py` 的 `select_platform_scope` 为准。Go workspace、生产归属、IAM、审计和实库作业独立选路。跨组、混入其他输入或缺少比较基线时走完整平台检查。
+
 仅修改 `scripts/ci/select-module-gate.py`、配套单测或二者，且两版选择器的前端输入逻辑一致时，允许同时更新本规范。Platform consistency 在预检后直接运行前端、Online、T2 登记和模块门禁测试，省去独立前端登记 Runner 及完整平台的无关环境准备。其他作业仍按实际输入选择。涉及前端选择行为、工作流、构建入口、业务代码或无法核实差异时，保留原范围。主线定时无基线时执行完整验证。
 
 `changed-gate.py` 仅改 Go 工作区或平台一致性选择函数的内部逻辑时，不因此启动 Runtime。保留对共享输入、命令分派及 Runtime 选择逻辑的校验，混合修改仍按各 Runtime 自身输入选路。
@@ -101,6 +103,8 @@ Platform consistency 的常规路径在检出及空白检查后运行 `make test
 单体镜像 `monolith/Dockerfile.prebuilt` 的权限及打包由构建登记与实际镜像验收覆盖。安装脚本 `monolith/deployment.py` 由构建登记测试直接加载。仅改这两个文件、构建登记单测或其配套说明时，不启动 Go 工作区或前端登记和矩阵。混合变更按其余路径独立选择，保留 Go 模块内测试数据与依赖清单。
 
 PR 和主线推送若仅改动单体安装脚本或构建登记单测（`scripts/ci/check-build-registration_test.py`、`scripts/ci/select-image-services_test.py`），可同时修改 `docs/guide/addp部署和开发步骤.md`。Platform consistency 与本地共用 `make test-changed`，检查 Git 空白并执行一次 `make test-build-registration`，仅在指南也变化时加验文档链接、锚点、Actions 引用及 `make test-dev-environment`。此范围不准备 Go、Node、Swagger 和前端依赖。纯指南仍走文档检查，混入其他文件、缺少比较基线、手工及定时任务沿用原选路。其他作业独立选择。
+
+新增独立的 `package-monolith-release` 入口时，若根 Makefile 仅在站点打包目标后增加该目标、对应的 `.PHONY` 和调用 `monolith/deployment.py release` 的命令，且原有入口未引用它，仍由上述构建登记和指南检查覆盖。可同时修改 `monolith/addp`、安装脚本、构建登记实现和单测、部署指南。模块选路保留显式登记的输入，其他业务作业不因这次打包登记启动。混入业务或编排文件时恢复原有模块选路。产品镜像独立比较构建输入，新增打包目标本身不改变微服务镜像，其他镜像输入照常选取。共享 Make 设置、已有目标、执行依赖或文件模式改变时保留原检查。
 
 PR 和主线推送只涉及已核对的 Console、Manager、System、Develop 页面、组件、API 和本地前端用例，或 Basic 资源树、引擎审批等前端输入时，Platform consistency 在空白检查及平台预检后，只准备根版本 Node 并执行 `make test-common-frontend`。Manager 预览说明可随页面修改，中英文词条变动时加验 IMG 浏览器定位文案。独立前端登记、模块测试与构建、IAM 等直接门禁仍按完整差异选择。Online 场景与夹具、工具链、其他平台消费者的输入或后端混合变更保留完整检查。没有比较基线时不启用该精简范围。
 

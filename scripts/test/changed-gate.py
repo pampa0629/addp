@@ -114,8 +114,54 @@ def changed_files_between(repository: Path, base_ref: str, head_ref: str) -> lis
     )
 
 
+def standalone_release_added(before: bytes, after: bytes) -> bool:
+    """An extra packaging target consumes the site archive, never the reverse."""
+    target = b"package-monolith-release"
+    block = re.search(
+        rb"(?m)(?<=^\t@python3 monolith/deployment\.py package\n\n)"
+        rb"^\.PHONY: package-monolith-release\n"
+        rb"package-monolith-release: package-monolith-site(?: ## [^\r\n$\\]*)?\n"
+        rb"\t@python3 monolith/deployment\.py release\n\n(?=\.PHONY: package-monolith\n)",
+        after,
+    )
+    return bool(block and target not in before and after.count(target) == 2
+                and after[:block.start()] + after[block.end():] == before)
+
+
+def standalone_package_only(repository: Path, files: list[str], base: str, head: str | None = None) -> bool:
+    allowed = BUILD_REGISTRATION_TESTS | {
+        "Makefile", "scripts/ci/check-build-registration.py", DEPLOYMENT_GUIDE,
+        "monolith/addp", "monolith/deployment.py",
+    }
+    if "Makefile" not in files or not set(files) <= allowed:
+        return False
+    # CI compares the merge base with the tested commit. test-changed also
+    # sees unstaged edits, including mode changes, in the current checkout.
+    if head:
+        base = subprocess.check_output(["git", "merge-base", base, head], cwd=repository, text=True).strip()
+    if subprocess.check_output(
+        ["git", "diff", "--summary", "--no-renames", base, *([head] if head else []), "--", "Makefile"],
+        cwd=repository,
+    ):
+        return False
+    before = subprocess.check_output(["git", "show", f"{base}:Makefile"], cwd=repository)
+    after = (subprocess.check_output(["git", "show", f"{head}:Makefile"], cwd=repository)
+             if head else (repository / "Makefile").read_bytes())
+    return standalone_release_added(before, after)
+
+
+def module_paths_between(repository: Path, base: str, head: str, inputs: tuple[str, ...] = ()) -> list[str]:
+    files = changed_files_between(repository, base, head)
+    if standalone_package_only(repository, files, base, head):
+        # Platform checks the full diff. Only remove shared triggers from
+        # unrelated gates, retaining any explicitly declared consumers.
+        controls = {"Makefile", "scripts/ci/check-build-registration.py"}
+        return [path for path in files if path not in controls or MODULE_GATE.gate_input_covers(inputs, path)]
+    return files
+
+
 def runtime_paths_between(repository: Path, base_ref: str, head_ref: str) -> list[str]:
-    return [path for path in changed_files_between(repository, base_ref, head_ref) if path not in COMMON_GUIDES]
+    return [path for path in module_paths_between(repository, base_ref, head_ref) if path not in COMMON_GUIDES]
 
 
 def backend_gate_exclusions(declared_inputs: tuple[str, ...] = ()) -> frozenset[str]:
@@ -480,7 +526,7 @@ def unchanged_platform_consumers(repository: Path, base: str, head: str, files: 
 def select_runtime_jobs(repository: Path, environment: dict[str, str]) -> None:
     base = (environment.get("ADDP_CI_SCHEDULE_BASE") if environment["ADDP_CI_EVENT"] == "schedule"
             else ci_change_base(repository, environment))
-    files = changed_files_between(repository, base, environment["ADDP_CI_HEAD"]) if base else []
+    files = module_paths_between(repository, base, environment["ADDP_CI_HEAD"]) if base else []
     platform = ".github/workflows/platform-ci.yml"
     unchanged = unchanged_platform_consumers(repository, base, environment["ADDP_CI_HEAD"], files)
     if "scripts/test/changed-gate.py" in files:
@@ -580,7 +626,7 @@ def select_go_workspace(repository: Path, environment: dict[str, str]) -> None:
         for key, (target, inputs) in choices.items():
             # Site packaging and the Python installer are tested by build
             # registration. Neither is compiled or read by the Go workspace.
-            matches = [path for path in files if path not in {"monolith/Dockerfile.prebuilt", "monolith/deployment.py"}
+            matches = [path for path in files if path not in {"monolith/Dockerfile.prebuilt", "monolith/deployment.py", "monolith/addp"}
                        and path.startswith((*controls, *inputs))]
             # Only the Go manifest tests also read the production owner job.
             if "go-tests" in unchanged and (key == "cdc" or "production-owner-registration" in unchanged):
@@ -672,14 +718,43 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
         if documentation_only(files):
             scope = "documentation"
             platform_checks = "documentation"
-        elif build_registration_only(files):
+        elif build_registration_only(files) or standalone_package_only(repository, files, base, head):
             platform_checks = "build-registration"
         elif book_only(files):
             scope = "documentation"
             platform_checks = "book"
         else:
             subprocess.run(["git", "diff", "--check", f"{base}...{head}"], cwd=repository, check=True)
-            if environment["ADDP_CI_EVENT"] == "pull_request" and external_table_format_only(files):
+            # These Go implementations have independent workspace, owner and integration gates.
+            # Match a single reviewed area including both sides of renames.
+            registry = {
+                "system/backend/internal/api/module_registry_handler.go",
+                "system/backend/internal/api/module_registry_handler_test.go",
+                "system/backend/internal/middleware/logger.go",
+                "system/backend/internal/middleware/logger_test.go",
+                "system/backend/internal/repository/module_registry_repository.go",
+                "system/backend/internal/service/module_registry_service.go",
+                "system/backend/internal/service/module_registry_observation_test.go",
+            }
+            registry_docs = {
+                "docs/concepts/modules/Gateway注册与路由.md",
+                "docs/spec/addp模块服务运行日志规范.md",
+                "system/CLAUDE.md",
+            }
+            queue = {
+                "orchestrator/backend/internal/service/execution_advance.go",
+                "orchestrator/backend/internal/service/execution_ownership.go",
+                "orchestrator/backend/internal/service/execution_supervisor.go",
+                "orchestrator/backend/internal/service/execution_reliability_test.go",
+            }
+            changed = set(files)
+            if changed & registry and changed <= registry | registry_docs:
+                if changed & registry_docs:
+                    validate_documentation(repository, base, sorted(changed & registry_docs))
+                platform_checks = "system"
+            elif changed and changed <= queue:
+                platform_checks = "orchestrator"
+            elif environment["ADDP_CI_EVENT"] == "pull_request" and external_table_format_only(files):
                 platform_checks = "external-format"
             elif files and all(
                 path.endswith("_test.go") and path.rpartition("/")[0] in {
@@ -997,7 +1072,7 @@ def main() -> int:
             if any(path.startswith(DATA_GOVERNANCE_BOOK_ROOT) for path in files):
                 MODULE_GATE.run_steps([MODULE_GATE.Step("book T0", ("make", "test-book"), repository)], args.dry_run)
             return 0
-        build = build_registration_only(files)
+        build = build_registration_only(files) or standalone_package_only(repository, files, args.base_ref or "HEAD")
         if build or documentation_only(files):
             if not build or DEPLOYMENT_GUIDE in files:
                 print("==> documentation T0", flush=True)

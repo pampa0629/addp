@@ -140,6 +140,6 @@ func TestPlatformManagerCandidateIdentityIndexes(t *testing.T) {
 		searchable := managerContentSearchFields
 		wait(idx.UpdateSearchableAttributes(&searchable))
 		wait(idx.AddDocuments(docs, nil))
-		check(t, meiliKeywordIndex{idx})
+		check(t, meiliKeywordIndex{client, index})
 	})
 }

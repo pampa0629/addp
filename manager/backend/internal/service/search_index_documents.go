@@ -34,7 +34,7 @@ type keywordDocumentPage struct {
 }
 
 func (m meiliKeywordIndex) technical(ctx context.Context, id string, fields []string, dst *technicalIndexDocument) (bool, error) {
-	err := m.index.GetDocumentWithContext(ctx, id, &meilisearch.DocumentQuery{Fields: fields}, dst)
+	err := m.client.Index(m.index).GetDocumentWithContext(ctx, id, &meilisearch.DocumentQuery{Fields: fields}, dst)
 	var api *meilisearch.Error
 	if errors.As(err, &api) && api.StatusCode == 404 && (api.MeilisearchApiError.Code == "document_not_found" || api.MeilisearchApiError.Code == "index_not_found") {
 		return false, nil
@@ -80,7 +80,7 @@ func (e elasticKeywordIndex) technical(ctx context.Context, id string, fields []
 }
 func (m meiliKeywordIndex) missingOrdinals(ctx context.Context) ([]indexDocumentIdentity, int64, error) {
 	var page meilisearch.DocumentsResult
-	err := m.index.GetDocumentsWithContext(ctx, &meilisearch.DocumentsQuery{Limit: 100, Filter: "search_ordinal NOT EXISTS OR search_ordinal <= 0", Fields: inventoryFields}, &page)
+	err := m.client.Index(m.index).GetDocumentsWithContext(ctx, &meilisearch.DocumentsQuery{Limit: 100, Filter: "search_ordinal NOT EXISTS OR search_ordinal <= 0", Fields: inventoryFields}, &page)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -90,7 +90,7 @@ func (m meiliKeywordIndex) missingOrdinals(ctx context.Context) ([]indexDocument
 }
 func (m meiliKeywordIndex) inventory(ctx context.Context, tenant uint, offset, limit int64, _ string) (keywordDocumentPage, error) {
 	var page meilisearch.DocumentsResult
-	err := m.index.GetDocumentsWithContext(ctx, &meilisearch.DocumentsQuery{Offset: offset, Limit: limit, Fields: inventoryFields, Filter: fmt.Sprintf("tenant_id = %d", tenant)}, &page)
+	err := m.client.Index(m.index).GetDocumentsWithContext(ctx, &meilisearch.DocumentsQuery{Offset: offset, Limit: limit, Fields: inventoryFields, Filter: fmt.Sprintf("tenant_id = %d", tenant)}, &page)
 	res := keywordDocumentPage{Offset: page.Offset, Limit: page.Limit, Total: page.Total}
 	for _, hit := range page.Results {
 		res.Results = append(res.Results, hit)

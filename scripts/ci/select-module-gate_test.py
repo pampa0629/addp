@@ -83,6 +83,56 @@ class SelectModuleGateTest(unittest.TestCase):
             "GITHUB_REF": "refs/pull/1/head",
         }
 
+    def test_standalone_package_retains_build_checks_without_module_fanout(self):
+        before = (self.repository / "Makefile").read_text() + (
+            "package-monolith-site: package-monolith\n\t@python3 monolith/deployment.py package\n\n"
+            ".PHONY: package-monolith\npackage-monolith:\n\t@true\n"
+        )
+        self.commit("monolith/go.mod", "module example.com/monolith\n")
+        self.base = self.commit("Makefile", before)["ADDP_CI_HEAD"]
+        after = before.replace(".PHONY: package-monolith\n", (
+            ".PHONY: package-monolith-release\npackage-monolith-release: package-monolith-site ## 发行包\n"
+            "\t@python3 monolith/deployment.py release\n\n.PHONY: package-monolith\n"
+        ))
+        changed = MODULE.load_changed_gate(self.repository)
+        output = self.repository / ".git" / "selection"
+        for path in ("monolith/deployment.py", "monolith/addp", changed.DEPLOYMENT_GUIDE,
+                     "scripts/ci/check-build-registration.py", "scripts/ci/check-build-registration_test.py"):
+            self.commit(path)
+        event = self.commit("Makefile", after)
+        for kind in ("pull_request", "push", "schedule"):
+            output.write_text("")
+            env = event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base,
+                           "ADDP_CI_SCHEDULE_BASE": self.base, "GITHUB_OUTPUT": str(output)}
+            changed.select_platform_scope(self.repository, env)
+            changed.select_go_workspace(self.repository, env)
+            changed.select_runtime_jobs(self.repository, env)
+            MODULE.select_owner_go_runners(self.repository, env)
+            lines = output.read_text().splitlines()
+            self.assertIn("platform_checks=" + ("full" if kind == "schedule" else "build-registration"), lines)
+            self.assertIn("frontend_scope=backend-only", lines)
+            self.assertFalse([line for line in lines if line.endswith("=true")])
+            self.assertFalse(MODULE.select_module(self.repository, "other", env, frontend=True)[0])
+            self.assertFalse(MODULE.select_module(self.repository, "sample",
+                                                  env | {"ADDP_CI_RELEASE_SELECTION": "true"})[0])
+        head = event["ADDP_CI_HEAD"]
+        self.assertNotIn("Makefile", changed.runtime_paths_between(self.repository, self.base, head))
+        self.assertIn("Makefile", MODULE.release_changed_paths(changed, self.repository, self.base, head, ("Makefile",)))
+        command = [sys.executable, str(SCRIPT.parents[1] / "test/changed-gate.py"), "--repository",
+                   str(self.repository), "--base-ref", self.base, "--dry-run"]
+        plan = subprocess.check_output(command, text=True)
+        self.assertIn("make test-build-registration", plan)
+        self.assertIn("make test-dev-environment", plan)
+        self.assertNotIn("make test-platform", plan)
+        (self.repository / "Makefile").write_text(after + "SHELL := /bin/bash\n")
+        self.assertIn("make test-platform", subprocess.check_output(command, text=True))
+        mixed = self.commit("Makefile", after + "test-other-frontend: package-monolith-release\n")
+        self.assertTrue(MODULE.select_module(self.repository, "other", mixed, frontend=True)[0])
+        self.commit("Makefile", after)
+        mixed = self.commit("sample/backend/handler.go")
+        self.assertIn("Makefile", changed.runtime_paths_between(self.repository, self.base, mixed["ADDP_CI_HEAD"]))
+        self.assertTrue(MODULE.select_module(self.repository, "sample", mixed | {"ADDP_CI_RELEASE_SELECTION": "true"})[0])
+
     def test_common_guides_do_not_expand_mixed_frontend_or_release_inputs(self):
         self.commit("common/CLAUDE.md")
         guides = self.commit("common/README.md")
@@ -607,6 +657,103 @@ class SelectModuleGateTest(unittest.TestCase):
                 event = self.commit(server, main.replace("stop()", code))
                 self.assertFalse(MODULE.private_backend_go(self.repository, self.base, event["ADDP_CI_HEAD"], server))
 
+    def test_queue_worker_changes_skip_frontend_without_hiding_contracts(self):
+        advance = "orchestrator/backend/internal/service/execution_advance.go"
+        ownership = "orchestrator/backend/internal/service/execution_ownership.go"
+        executor = ("package service\nfunc (e *Executor) Advance(ctx context.Context, lease execution.Lease) error {\n"
+                    "\titem := load()\n\treturn run(ctx, item)\n}\n")
+        owner = 'package service\nimport (\n\t"context"\n)\n\n'
+        claim = "func (s *ExecutionService) ClaimNext() {\n\tclaim()\n}\n"
+        helper = ("// Check before claiming.\n"
+                  "func (s *ExecutionService) queueActivity(ctx context.Context) (pending, running bool, err error) {\n"
+                  "\treturn read(ctx)\n}\n\n")
+        self.commit(advance, executor)
+        self.base = self.commit(ownership, owner + claim)["ADDP_CI_HEAD"]
+        bounded = executor.replace("\treturn run", "\tctx, cancel := context.WithDeadline(ctx, *item.LeaseExpiresAt)\n"
+                                   "\tdefer cancel()\n\treturn run")
+        self.commit(advance, bounded)
+        event = self.commit(ownership, owner + helper + claim)
+        output = self.repository / ".git" / "owner-outputs"
+
+        def scope(env):
+            output.write_text("")
+            MODULE.select_owner_go_runners(self.repository, env | {"GITHUB_OUTPUT": str(output)})
+            return dict(line.split("=", 1) for line in output.read_text().splitlines())["frontend_scope"]
+
+        for kind in ("pull_request", "push", "schedule"):
+            env = event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base}
+            self.assertEqual(scope(env), "backend-only")
+        for path, contents in (
+            (advance, bounded.replace("Advance(", "Dispatch(")),
+            (advance, bounded.replace("run(ctx, item)", "CheckPermission(ctx)")),
+            (ownership, owner + helper.replace("queueActivity", "QueueActivity") + claim),
+            (ownership, owner + helper + claim.replace("claim()", "dispatch()")),
+            (ownership, owner + helper + claim + 'type Result struct { ID int `json:"id"` }\n'),
+            ("other/frontend/src/queue.js", "export const active = true\n"),
+        ):
+            with self.subTest(path=path, contents=contents):
+                mixed = self.commit(path, contents)
+                self.assertEqual(scope(mixed), "standard")
+                if path in (advance, ownership):
+                    self.commit(path, bounded if path == advance else owner + helper + claim)
+
+    def test_transfer_replay_keeps_backend_gates_and_public_contracts(self):
+        path = "transfer/backend/internal/continuous/data_runner.go"
+        runner = ('package continuous\nimport (\n\t"context"\n)\n'
+                  'func (r *DataSessionRunner) Run(ctx context.Context) error {\n\treturn commit()\n}\n')
+        self.commit("transfer/backend/go.mod", "module example.com/transfer\n")
+        self.commit("transfer/frontend/package.json", '{"scripts":{"build":"vite build"}}\n')
+        self.base = self.commit(path, runner)["ADDP_CI_HEAD"]
+        self.commit(path.replace(".go", "_test.go"))
+        replay = runner.replace('"context"', '"context"\n\tpluginshared "example.com/shared"').replace(
+            "return commit()", "return commit(pluginshared.KafkaNextOffset())")
+        for code, private in (
+            (replay, True),
+            (replay.replace("Run(ctx", "Run(input string, ctx"), False),
+            (replay.replace("return commit", "checkAccess()\n\treturn commit"), False),
+            (replay.replace("return commit", "r.ProtectionGate.RequireSourceConfig()\n\treturn commit"), False),
+            (replay.replace("return commit", "r.Progress.RecordDiagnostics()\n\treturn commit"), False),
+            (replay.replace("return commit", "RecordsWritten: count,\n\treturn commit"), False),
+            (replay + 'type Response struct { ID int `json:"id"` }\n', False),
+        ):
+            event = self.commit(path, code)
+            for kind in ("pull_request", "push", "schedule"):
+                with self.subTest(kind=kind, code=code):
+                    output = self.repository / ".git" / "go"
+                    output.write_text("")
+                    env = event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base,
+                                   "ADDP_CI_SCHEDULE_BASE": self.base, "GITHUB_OUTPUT": str(output)}
+                    MODULE.select_owner_go_runners(self.repository, env)
+                    self.assertIn("transfer=true", output.read_text().splitlines())
+                    self.assertIn("frontend_scope=" + ("backend-only" if private else "standard"),
+                                  output.read_text().splitlines())
+                    self.assertEqual(MODULE.select_module(self.repository, "transfer", env, frontend=True)[0],
+                                     not private)
+        self.commit(path, replay)
+        mixed = self.commit("transfer/frontend/src/table.js")
+        self.assertTrue(MODULE.select_module(self.repository, "transfer", mixed, frontend=True)[0])
+
+    def test_manager_claim_loop_keeps_public_worker_and_access_changes_visible(self):
+        path = "manager/backend/internal/worker/bounded_execution_supervisor.go"
+        worker = ("package worker\nfunc (s *BoundedExecutionSupervisor) Run() {\n\ts.claimAvailable()\n}\n"
+                  "func (s *BoundedExecutionSupervisor) claimAvailable() {\n\tclaim()\n}\n")
+        self.base = self.commit(path, worker)["ADDP_CI_HEAD"]
+        self.commit(path.replace(".go", "_test.go"))
+        updated = worker.replace("s.claimAvailable()", "s.claimAvailable(true)").replace(
+            "claimAvailable() {", "claimAvailable(ready bool) {")
+        for code, scope in (
+            (updated, "backend-only"),
+            (updated.replace("Run()", "Run(ctx context.Context)"), "standard"),
+            (updated.replace("claim()", "checkAccess()"), "standard"),
+            (updated + "type Result struct {}\n", "standard"),
+        ):
+            with self.subTest(code=code):
+                env = self.commit(path, code)
+                output = self.repository / ".git" / "owner-outputs"
+                output.write_text("")
+                MODULE.select_owner_go_runners(self.repository, env | {"GITHUB_OUTPUT": str(output)})
+                self.assertIn("frontend_scope=" + scope, output.read_text().splitlines())
+
     def test_monitor_database_and_minio_do_not_inherit_sibling_inputs(self):
         self.commit("monitor/backend/go.mod", "module example.com/monitor\n")
         gates = ("monitor-postgres", "monitor-minio-observation", "monitor-traces", "monitor-metrics")
@@ -658,6 +805,31 @@ class SelectModuleGateTest(unittest.TestCase):
                 for args in ({}, {"ADDP_CI_RELEASE_SELECTION": "true"}):
                     self.assertEqual(not packages_only, MODULE.select_module(self.repository, "sample", env | args)[0])
                 self.assertEqual(not packages_only, MODULE.select_module(self.repository, "other", env, frontend=True)[0])
+
+    def test_backend_and_packaging_selector_maintenance_keeps_frontend_consumers(self):
+        source = SCRIPT.read_text()
+        self.base = self.commit(MODULE.MODULE_SELECTOR, source)["ADDP_CI_HEAD"]
+        changed = source.replace("bounded_execution_supervisor.go", "new_worker.go")
+        self.commit(MODULE.MODULE_SELECTOR, changed)
+        self.commit("scripts/ci/select-image-services.py")
+        self.commit("scripts/ci/check-online-ci-registration.py")
+        control = (self.repository / MODULE.CHANGE_SELECTOR).read_text()
+        event = self.commit(MODULE.CHANGE_SELECTOR, control + "\ndef standalone_example():\n    return True\n")
+        # An unknown helper still selects the matrix.
+        self.assertTrue(MODULE.select_module(self.repository, "sample", event, frontend=True)[0])
+        packaging = control.replace('target = b"package-monolith-release"', 'target = b"package-site"')
+        self.assertNotEqual(packaging, control)
+        event = self.commit(MODULE.CHANGE_SELECTOR, packaging)
+        for kind in ("pull_request", "push", "schedule"):
+            env = event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base}
+            self.assertFalse(MODULE.select_module(self.repository, "sample", env, frontend=True)[0])
+        mixed = self.commit("other/frontend/src/App.vue")
+        self.assertFalse(MODULE.select_module(self.repository, "sample", mixed, frontend=True)[0])
+        self.assertTrue(MODULE.select_module(self.repository, "other", mixed, frontend=True)[0])
+        unsafe = self.commit(MODULE.CHANGE_SELECTOR, control.replace(
+            "if standalone_package_only(repository, files, base, head):", "if files:\n        return files[:-1]\n    if False:"))
+        self.assertTrue(MODULE.select_module(self.repository, "sample", unsafe, frontend=True)[0])
+        self.assertTrue(MODULE.select_module(self.repository, "sample", {"ADDP_CI_EVENT": "schedule"}, frontend=True)[0])
 
     def test_selector_preflight_owns_registration_only_for_unchanged_frontend_inputs(self):
         source = SCRIPT.read_text()
@@ -850,6 +1022,8 @@ class SelectModuleGateTest(unittest.TestCase):
         command = "--module monitor --t2-gate monitor-minio-observation"
         switch = "needs.selection.outputs.monitor_minio == 'true'"
         for old, new, expected in (
+            ("--t2-case platform-manager --t2-execution-inputs", "--t2-case provider --t2-execution-inputs", False),
+            ("--t2-case platform-manager --t2-execution-inputs", "--t2-case provider --unknown", True),
             (command, "--module monitor", False),
             (switch, "needs.selection.outputs.monitor == 'true'", False),
             (switch, "needs.selection.outputs.agent == 'true'", True),
@@ -862,6 +1036,22 @@ class SelectModuleGateTest(unittest.TestCase):
                 event = self.commit(path, workflow.replace(old, new, 1))
                 event["ADDP_CI_RELEASE_SELECTION"] = "true"
                 self.assertEqual(expected, MODULE.select_module(self.repository, "agent", event)[0])
+
+    def test_monitor_matrix_preserves_its_inputs_without_sibling_search_jobs(self):
+        path = MODULE.RELEASE_WORKFLOW
+        workflow = (SCRIPT.parents[2] / path).read_text()
+        self.base = self.commit(path, workflow)["ADDP_CI_HEAD"]
+        for old, new, unchanged in (
+            ("--t2-case platform-manager --t2-execution-inputs", "--t2-case other --t2-execution-inputs", True),
+            ("--t2-case directory-publication", "--t2-case other", False),
+            ("steps.monitor_metrics.outputs.run", "steps.manager_search.outputs.run", False),
+            ("steps.monitor_metrics_matrix.outputs.cases", "steps.monitor_metrics_matrix.outputs.run", False),
+            ("- name: Check out repository", "- name: Prepare repository", False),
+        ):
+            with self.subTest(change=old):
+                head = self.commit(path, workflow.replace(old, new, 1))["ADDP_CI_HEAD"]
+                snapshots = MODULE.workflow_snapshots(self.repository, self.base, head, path)
+                self.assertEqual(unchanged, MODULE.release_consumers_unchanged(snapshots, "monitor", "monitor-metrics"))
 
     def test_release_path_selectors_ignore_only_unrelated_workflow_jobs(self) -> None:
         path = MODULE.RELEASE_WORKFLOW
@@ -1225,13 +1415,14 @@ class SelectModuleGateTest(unittest.TestCase):
         event = self.commit("scripts/test/changed-gate.py", (self.repository / "scripts/test/changed-gate.py").read_text() + "\n")
         self.assertFalse(selected(event))
         self.assertFalse(selected(event, "platform-catalog"))
+        self.assertFalse(selected(event, "platform-manager"))
         self.assertFalse(selected({"ADDP_CI_EVENT": "schedule", "ADDP_CI_HEAD": event["ADDP_CI_HEAD"],
                                    "ADDP_CI_SCHEDULE_BASE": self.base}))
         self.assertTrue(selected({"ADDP_CI_EVENT": "schedule"}))
         self.assertTrue(selected({"ADDP_CI_EVENT": "workflow_dispatch"}))
         self.assertTrue(selected({"ADDP_CI_FORCE": "true"}))
         for path in ("common/engine/plugins/elasticsearch/plugin.go", "manager/backend/internal/preview/document.go",
-                     "manager/backend/internal/service/elastic_delivery.go", "meta/backend/internal/scanruntime/reader.go",
+                     "manager/backend/internal/repository/index.go", "meta/backend/internal/scanruntime/reader.go",
                      "asset/backend/internal/search/index.go",
                      "engines/spark-workflow/spark_dependencies.py", "scripts/test/docker-compose.elasticsearch-t2.yml"):
             with self.subTest(path=path):
@@ -1242,11 +1433,28 @@ class SelectModuleGateTest(unittest.TestCase):
         catalog = self.commit("catalog/backend/internal/repository/oceanbase/guard.sql")
         self.assertFalse(selected(catalog))
         self.assertTrue(selected(catalog, "platform-catalog"))
+        self.assertFalse(selected(catalog, "platform-manager"))
         scheduled = {"ADDP_CI_EVENT": "schedule", "ADDP_CI_HEAD": catalog["ADDP_CI_HEAD"],
                      "ADDP_CI_SCHEDULE_BASE": self.base}
         self.assertFalse(selected(scheduled))
         self.assertTrue(selected(scheduled, "platform-catalog"))
         self.assertTrue(selected({"ADDP_CI_EVENT": "schedule"}, "platform-catalog"))
+
+        self.base = catalog["ADDP_CI_HEAD"]
+        self.commit("manager/backend/internal/worker/bounded_execution_supervisor.go")
+        manager = self.commit("manager/backend/internal/service/search_candidate_index.go")
+        for kind in ("pull_request", "push", "schedule"):
+            env = manager | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base,
+                             "ADDP_CI_RELEASE_SELECTION": "true"}
+            with self.subTest(event=kind):
+                self.assertTrue(selected(env, "platform-manager"))
+                self.assertFalse(selected(env, "platform-catalog"))
+                self.assertFalse(selected(env))
+        mixed = self.commit("catalog/backend/internal/service/search.go")
+        self.assertTrue(selected(mixed, "platform-manager"))
+        self.assertTrue(selected(mixed, "platform-catalog"))
+        self.assertFalse(selected(mixed))
+        self.assertTrue(selected(self.commit("engines/spark-workflow/spark_dependencies.py", "update")))
 
         self.base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
         for old, new in (("Elasticsearch 9.5.4 and distributed Spark contracts", "Elasticsearch changed"),

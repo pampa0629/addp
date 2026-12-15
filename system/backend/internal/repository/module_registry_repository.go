@@ -22,6 +22,13 @@ import (
 
 type ModuleRegistryRepository struct{ db *gorm.DB }
 
+// HeartbeatUpdateResult distinguishes a routine lease renewal from a recovery.
+// Runtime state is persisted in module_runtime_instances for both cases.
+type HeartbeatUpdateResult struct {
+	Recovered       bool
+	RegistryChanged bool
+}
+
 var ErrModuleDefinitionVersionConflict = errors.New("module definition version conflict")
 var ErrProcessMetricsDeclarationImmutable = errors.New("process metrics declaration is immutable")
 
@@ -293,6 +300,12 @@ func (r *ModuleRegistryRepository) UpdateEnabled(moduleName string, enabled bool
 }
 
 func (r *ModuleRegistryRepository) UpdateHeartbeat(moduleName, instanceID string, leaseDuration time.Duration) (bool, error) {
+	result, err := r.UpdateHeartbeatWithResult(moduleName, instanceID, leaseDuration)
+	return result.RegistryChanged, err
+}
+
+func (r *ModuleRegistryRepository) UpdateHeartbeatWithResult(moduleName, instanceID string, leaseDuration time.Duration) (HeartbeatUpdateResult, error) {
+	var outcome HeartbeatUpdateResult
 	now := time.Now()
 	instanceFor := func(db *gorm.DB) *gorm.DB {
 		return db.Model(&models.ModuleRuntimeInstance{}).
@@ -308,11 +321,10 @@ func (r *ModuleRegistryRepository) UpdateHeartbeat(moduleName, instanceID string
 		Where("status = ? AND lease_expires_at > ?", models.ModuleRuntimeStatusUp, now).
 		Updates(renewal)
 	if result.Error != nil || result.RowsAffected == 1 {
-		return false, result.Error
+		return outcome, result.Error
 	}
 
 	// Recheck under lock: another heartbeat may already have restored the lease.
-	changed := false
 	err := r.db.Transaction(func(tx *gorm.DB) error {
 		var instance models.ModuleRuntimeInstance
 		if err := instanceFor(tx).Select("id", "module_definition_id", "role", "status", "lease_expires_at").
@@ -322,23 +334,23 @@ func (r *ModuleRegistryRepository) UpdateHeartbeat(moduleName, instanceID string
 			}
 			return err
 		}
-		changed = instance.Status != models.ModuleRuntimeStatusUp || !instance.LeaseExpiresAt.After(now)
-		if changed {
+		outcome.Recovered = instance.Status != models.ModuleRuntimeStatusUp || !instance.LeaseExpiresAt.After(now)
+		if outcome.Recovered {
 			var definition models.ModuleDefinition
 			if err := tx.Select("enabled").Where("id = ?", instance.ModuleDefinitionID).First(&definition).Error; err != nil {
 				return err
 			}
-			changed = definition.Enabled && instance.Role == models.ModuleRuntimeRoleBackend
+			outcome.RegistryChanged = definition.Enabled && instance.Role == models.ModuleRuntimeRoleBackend
 		}
 		if err := tx.Model(&instance).Updates(renewal).Error; err != nil {
 			return err
 		}
-		if changed {
+		if outcome.RegistryChanged {
 			return bumpModuleRegistryRevision(tx, now)
 		}
 		return nil
 	})
-	return changed, err
+	return outcome, err
 }
 
 func (r *ModuleRegistryRepository) GetModule(moduleName string) (*models.ModuleDefinition, error) {

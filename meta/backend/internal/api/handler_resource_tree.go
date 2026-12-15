@@ -117,6 +117,7 @@ func (h *Handler) GetResourceTreeNode(c *gin.Context) {
 // @Produce json
 // @Param engine_id path int true "存储引擎ID | Engine ID"
 // @Param locator query string true "ResourceLocator URI"
+// @Param include_children query boolean false "普通用户可同时获取沿途各级的可见直接子项，不含目标自身的子项 | Include visible direct children of each ancestor except the target for non-delegated users" default(false)
 // @Success 200 {object} models.ResourceTreeAncestorsResponse "资源树祖先链 | Resource tree ancestors"
 // @Failure 400 {object} map[string]interface{} "请求参数错误 | Bad request"
 // @Failure 403 {object} map[string]interface{} "无权访问 | Access denied"
@@ -142,7 +143,22 @@ func (h *Handler) GetResourceTreeAncestors(c *gin.Context) {
 		h.handleServiceError(c, err)
 		return
 	}
-	result, err := h.resourceTreeService.GetAncestors(h.metadataBrowsingContext(c), tenantID, engineID, locator)
+	read := h.resourceTreeService.GetAncestors
+	if values, present := c.GetQueryArray("include_children"); present {
+		if len(values) != 1 || (values[0] != "true" && values[0] != "false") {
+			c.JSON(http.StatusBadRequest, gin.H{"error": commoni18n.T(c, commoni18n.MsgInvalidParams)})
+			return
+		}
+		if values[0] == "true" {
+			current, ok := commonAuth.AuthContextFromGin(c)
+			if !ok || current.Principal.Type != "user" || current.Token.Type == "delegated_access_token" {
+				c.JSON(http.StatusBadRequest, gin.H{"error": commoni18n.T(c, commoni18n.MsgInvalidParams)})
+				return
+			}
+			read = h.resourceTreeService.GetExpandedAncestors
+		}
+	}
+	result, err := read(h.metadataBrowsingContext(c), tenantID, engineID, locator)
 	if err != nil {
 		h.handleServiceError(c, err)
 		return
