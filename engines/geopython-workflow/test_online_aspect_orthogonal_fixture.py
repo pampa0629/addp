@@ -154,3 +154,16 @@ def test_frozen_pixel_archive_retains_all_exact_npy_members(tmp_path, monkeypatc
         assert not list(output.glob('*-control.json'))
     finally:
         assert fixture.main('cleanup-oracle')['oracle_cache_removed']
+
+
+@pytest.mark.parametrize('exponent,expected', [(-600, 270.0), (600, 270.0)])
+def test_terrain_stability_aspect_reference(monkeypatch, exponent, expected):
+    import numpy as np
+    # A single eastward rise. The step fits Float64 even when its square does not.
+    grid = (0., 2.**exponent, 0., 0., 0., -1.)
+    z = np.tile([-1., 0., 1.], (3, 1))
+    monkeypatch.setattr(fixture, 'source_spec', lambda _: dict(grid=grid, epsg=3857, unit='metre'))
+    monkeypatch.setattr(fixture, 'source_arrays', lambda _: (z, np.ones_like(z), np.ones_like(z)))
+    with np.errstate(over='raise', invalid='raise', divide='raise'):
+        actual = fixture.reference('coverage-cross-block.cog.tif')
+    np.testing.assert_array_equal(actual, np.pad([[expected]], 1, constant_values=np.nan))

@@ -6403,6 +6403,82 @@ def _hillshade_error(code):
     return ValueError(_HILLSHADE_MESSAGES[code][1 if _DISK_LANGUAGE.get() == 'en' else 0])
 
 
+def _stabilize_horn(values, window, dx, dy, horizontal_metres, local_north, processing, options):
+    """Preserve native Horn rounding unless a stencil or metric projection loses range."""
+    with np.errstate(over='ignore', invalid='ignore'):
+        samples = window.astype(np.float32)
+        a, b, c, d, e, f, g, h, i = _boundary_neighbours(samples)
+        col = ((c + f + f + i) - (a + d + d + g)).astype(np.float64)
+        up = ((a + b + b + c) - (g + h + h + i)).astype(np.float64)
+    # The optimized square-grid hillshade kernel can omit the centre.
+    complete = np.isfinite(e)
+    for neighbour in (a, b, c, d, f, g, h, i):
+        complete &= np.isfinite(neighbour)
+    values[~complete] = np.nan
+    overflow = complete & (~np.isfinite(col) | ~np.isfinite(up))
+    if overflow.any():
+        # Widen sums of the same rounded samples only where Float32 overflowed.
+        a, b, c, d, _, f, g, h, i = (v[overflow].astype(float) for v in _boundary_neighbours(samples))
+        col[overflow] = (c + f + f + i) - (a + d + d + g)
+        up[overflow] = (a + b + b + c) - (g + h + h + i)
+
+    if processing == 'aspect':
+        # Axis correction amplifies a Float32 bearing step by up to the
+        # axis ratio. Project components first if this exceeds 0.00005°.
+        angular_step = float(np.spacing(np.float32(360.)))
+        scale = min(dx, dy)
+        if angular_step * max(dx, dy) > 5e-5 * scale or scale < np.finfo(float).tiny:
+            repair = complete
+        else:
+            angle = np.radians(values)
+            if local_north:
+                bearing = np.degrees(np.arctan2(np.sin(angle) * (scale / dx), np.cos(angle) * (scale / dy)))
+                values[:] = (bearing + local_north) % 360.
+            else:
+                values[:] = np.degrees(np.arctan2(np.sin(angle) / dx, np.cos(angle) / dy)) % 360.
+            repair = overflow
+        valid = repair & ((col != 0.) | (up != 0.))
+        values[repair] = np.nan
+        east = col[valid] * (scale / dx)
+        north = up[valid] * (scale / dy)
+        values[valid] = (np.degrees(np.arctan2(-east, -north)) + local_north) % 360.
+        values[values == 360.] = 0.
+        return
+
+    # Scale the normal as a whole before dividing by a possibly tiny cell size.
+    dx, dy = dx * horizontal_metres, dy * horizontal_metres
+    scale = min(dx, dy, 1.)
+    east, north, vertical = col * (scale / dx), up * (scale / dy), 8. * scale
+    # GDAL can square either the raw differences (square hillshade) or
+    # the metric differences. Keep its exact bits in the ordinary range.
+    limits = np.finfo(np.float32)
+    tiny = float(limits.tiny)
+    low, high = math.sqrt(tiny), math.sqrt(limits.max)
+    magnitude = np.hypot(east, north)
+    unsafe = overflow | (magnitude > high*scale) | ((magnitude > 0.) & (magnitude < low*scale))
+    if processing == 'hillshade' and dx == dy:
+        raw = np.hypot(col, up)
+        unsafe |= (raw > high) | ((raw > 0.) & (raw < low))
+    if min(dx, dy) < tiny or max(dx, dy) > 1. / tiny:
+        unsafe[:] = True
+    repair = complete & unsafe
+    if not repair.any():
+        return
+    if processing == 'slope':
+        if options['slopeFormat'] == 'percent':
+            with np.errstate(over='ignore'):
+                percent = (100. * magnitude[repair] / vertical).astype(np.float32)
+            values[repair] = np.where(np.isfinite(percent), percent, np.nan)
+        else:
+            values[repair] = np.degrees(np.arctan2(magnitude[repair], vertical)).astype(np.float32)
+    else:
+        azimuth, altitude = math.radians(options['azimuth']), math.radians(options['altitude'])
+        along_light = east[repair]*math.sin(azimuth) + north[repair]*math.cos(azimuth)
+        dot = vertical*math.sin(altitude) - along_light*math.cos(altitude)
+        cosine = dot / np.hypot(vertical, magnitude[repair])
+        values[repair] = np.floor(1.5 + 254. * np.maximum(0., cosine))
+
+
 def _terrain(input_raster, elevation_unit, band, processing, **options):
     diagnostic = {'slope': _slope_error, 'aspect': _aspect_error, 'hillshade': _hillshade_error}[processing]
     source, horizontal_metres, _ = _dem_source(
@@ -6433,22 +6509,12 @@ def _terrain(input_raster, elevation_unit, band, processing, **options):
     destination.SetUnitType('degree' if processing == 'aspect' else
                             'percent' if options.get('slopeFormat') == 'percent' else
                             'degree' if processing == 'slope' else '')
-    if processing == 'aspect' and local_north:
-        scale = min(dx, dy)
-        east_weight, north_weight = scale / dx, scale / dy
-    for x, y, arrays, masks in _blocks(raw, [1]):
+    for x, y, window in _cell_neighbourhood_blocks(source, 1):
+        height, width = window.shape[0] - 2, window.shape[1] - 2
+        _, _, arrays, masks = next(_blocks(raw, [1], window=(x, y, width, height)))
         values = arrays[0].copy()
         values[~masks[0]] = np.nan
-        if processing == 'aspect':
-            # GDAL's aspect uses unscaled pixel-axis Horn derivatives.
-            angle = np.radians(values)
-            if local_north:
-                bearing = np.degrees(np.arctan2(np.sin(angle) * east_weight, np.cos(angle) * north_weight))
-                values = (bearing + local_north) % 360.
-                values[values == 360.] = 0.
-            else:
-                values = np.degrees(np.arctan2(np.sin(angle) / dx, np.cos(angle) / dy)) % 360.
-        height, width = values.shape
+        _stabilize_horn(values, window, dx, dy, horizontal_metres, local_north, processing, options)
         destination.WriteRaster(x, y, width, height, values.tobytes(), buf_type=gdal.GDT_Float64)
     destination = raw = source = None
     output.FlushCache()
