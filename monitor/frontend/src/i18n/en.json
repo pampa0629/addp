@@ -1117,7 +1117,11 @@
       "memory": "Memory usage",
       "restarts": "Restarts",
       "noConfiguredNodes": "No frontend collection nodes are configured",
-      "selectNode": "Select a frontend collection node",
+      "coverage": "Frontend metrics cover discovered deployments only. Incomplete nodes",
+      "partial": "Partial",
+      "pending": "Pending",
+      "knownOnly": "Known nodes",
+      "byType": "By type",
       "modes": {
         "vite": "Development · Vite",
         "compose": "Compose · Nginx",

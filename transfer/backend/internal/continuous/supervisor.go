@@ -27,6 +27,7 @@ func (f SessionRunnerFunc) Run(ctx context.Context, claim repository.RuntimeLeas
 type LeaseStore interface {
 	ClaimNext(ctx context.Context, owner string, duration time.Duration) (*repository.RuntimeLeaseClaim, error)
 	Renew(ctx context.Context, taskID uint, owner string, token uint64, duration time.Duration) error
+	FinishBufferLoss(context.Context, repository.RuntimeLeaseClaim, models.CDCBufferLoss) error
 	Finish(ctx context.Context, claim repository.RuntimeLeaseClaim, status, stopReason, errorCode, errorMessage string) error
 	AcknowledgeStopped(ctx context.Context, claim repository.RuntimeLeaseClaim) error
 	DesiredState(ctx context.Context, taskID uint) (models.TaskDesiredState, error)
@@ -248,28 +249,36 @@ func (s *Supervisor) runSession(ctx context.Context, claim repository.RuntimeLea
 		s.mu.Unlock()
 	}()
 
-	err := s.runClaim(ctx, claim)
+	s.finishSession(claim, s.runClaim(ctx, claim))
+}
+
+func (s *Supervisor) finishSession(claim repository.RuntimeLeaseClaim, err error) {
+	// The terminal transaction arbitrates a concurrent Pause or Stop for a
+	// proven gap. Do not turn it into an ordinary recoverable failure.
+	var loss *bufferLossError
 	status := commonExecution.ExecutionStatusFailed
 	stopReason, errorCode, errorMessage := "", "", ""
 	if err == nil {
 		errorMessage = "continuous session ended unexpectedly"
 	} else if errors.Is(err, context.Canceled) {
 		status, stopReason = commonExecution.ExecutionStatusCancelled, "worker_shutdown"
-	} else if reason, cancelled := s.desiredStateCancellationReason(claim.Task.ID); cancelled {
-		status, stopReason = commonExecution.ExecutionStatusCancelled, reason
-	} else {
-		errorMessage = err.Error()
-		if err == errWorkerDenied || err == errWorkerExpired || err == errWorkerUnavailable {
-			errorCode = err.Error()
-		}
-		var schemaErr *SchemaChangeError
-		if errors.As(err, &schemaErr) {
-			stopReason = "schema_change_blocked"
-			errorCode = "schema_change_blocked"
-		}
-		var recordErr *RecordDataError
-		if errors.As(err, &recordErr) {
-			errorCode, errorMessage = recordErr.Code, recordErr.Message
+	} else if !errors.As(err, &loss) {
+		if reason, cancelled := s.desiredStateCancellationReason(claim.Task.ID); cancelled {
+			status, stopReason = commonExecution.ExecutionStatusCancelled, reason
+		} else {
+			errorMessage = err.Error()
+			if err == errWorkerDenied || err == errWorkerExpired || err == errWorkerUnavailable {
+				errorCode = err.Error()
+			}
+			var schemaErr *SchemaChangeError
+			if errors.As(err, &schemaErr) {
+				stopReason = "schema_change_blocked"
+				errorCode = "schema_change_blocked"
+			}
+			var recordErr *RecordDataError
+			if errors.As(err, &recordErr) {
+				errorCode, errorMessage = recordErr.Code, recordErr.Message
+			}
 		}
 	}
 	// runClaim waits for the runner to close its readers before acknowledging stop.
@@ -279,7 +288,12 @@ func (s *Supervisor) runSession(ctx context.Context, claim repository.RuntimeLea
 		s.logger.Error("continuous runtime stop acknowledgement failed", "task_id", claim.Task.ID, "error_code", "runtime_stop_acknowledgement_failed")
 	}
 	cancelAck()
-	if err := s.repo.Finish(context.Background(), claim, status, stopReason, errorCode, errorMessage); err != nil && !errors.Is(err, repository.ErrRuntimeLeaseLost) {
+	if loss != nil {
+		err = s.repo.FinishBufferLoss(context.Background(), claim, loss.loss)
+	} else {
+		err = s.repo.Finish(context.Background(), claim, status, stopReason, errorCode, errorMessage)
+	}
+	if err != nil && !errors.Is(err, repository.ErrRuntimeLeaseLost) {
 		s.logger.Error("continuous session finish failed", "task_id", claim.Task.ID, "error", err)
 	}
 }

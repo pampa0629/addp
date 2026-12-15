@@ -57,6 +57,11 @@ func PrepareDatabase(db *gorm.DB) error {
 					}
 				}
 			}
+			if !tx.Migrator().HasColumn(&models.TransferTask{}, "CDCBufferLoss") {
+				if err := tx.Migrator().AddColumn(&models.TransferTask{}, "CDCBufferLoss"); err != nil {
+					return fmt.Errorf("add CDC buffer loss evidence: %w", err)
+				}
+			}
 			if !tx.Migrator().HasColumn(&models.RuntimeLease{}, "ClaimProofHash") {
 				if err := tx.Migrator().AddColumn(&models.RuntimeLease{}, "ClaimProofHash"); err != nil {
 					return fmt.Errorf("add CDC runtime claim proof column: %w", err)

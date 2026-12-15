@@ -31,7 +31,7 @@ type checkedPackage struct {
 	digest  string
 }
 
-func verify(ctx context.Context, input io.Reader, approved string, python string) (*checkedPackage, error) {
+func readApproved(input io.Reader, approved string) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(input, maxPackage+1))
 	if err != nil || len(data) == 0 || len(data) > maxPackage {
 		return nil, errors.New("invalid offline package size or read failure")
@@ -40,13 +40,29 @@ func verify(ctx context.Context, input io.Reader, approved string, python string
 	if hex.EncodeToString(sum[:]) != approved {
 		return nil, errors.New("offline package does not match the approved SHA-256")
 	}
+	return data, nil
+}
+
+func probeCommand(ctx context.Context, python string, args ...string) (*exec.Cmd, error) {
 	if !filepath.IsAbs(python) {
 		return nil, errors.New("an absolute path to the isolated CPU interpreter is required")
 	}
 	// Only the verified bytes and fixed probe code cross the process boundary.
 	// No inherited deployment variables, module search path or storage credentials.
-	cmd := exec.CommandContext(ctx, python, "-I", "-B", "-c", cpuProbe)
+	cmd := exec.CommandContext(ctx, python, append([]string{"-I", "-B", "-c", cpuProbe}, args...)...)
 	cmd.Env = []string{"OMP_NUM_THREADS=1", "OPENBLAS_NUM_THREADS=1"}
+	return cmd, nil
+}
+
+func verify(ctx context.Context, input io.Reader, approved string, python string) (*checkedPackage, error) {
+	data, err := readApproved(input, approved)
+	if err != nil {
+		return nil, err
+	}
+	cmd, err := probeCommand(ctx, python)
+	if err != nil {
+		return nil, err
+	}
 	cmd.Stdin = bytes.NewReader(data)
 	result, err := cmd.Output()
 	if ctx.Err() != nil {
@@ -77,7 +93,7 @@ func (p *checkedPackage) stagePlatform(ctx context.Context, area packageArea) er
 	if err := area.RequireNoBucketPolicy(ctx); err != nil {
 		return err
 	}
-	key := "platform/models/" + p.digest + ".zip"
+	key := platformKey(p.digest)
 	size := int64(len(p.content))
 	info, err := area.Stat(ctx, key)
 	switch {
@@ -125,18 +141,9 @@ func Run(ctx context.Context, args []string, output io.Writer) error {
 		return err
 	}
 	if args[0] == "stage-platform" {
-		for _, name := range []string{"MINIO_ENDPOINT", "MINIO_ROOT_USER", "MINIO_ROOT_PASSWORD"} {
-			if os.Getenv(name) == "" {
-				return fmt.Errorf("explicit deployment setting %s required", name)
-			}
-		}
-		store, err := bootstrap.OpenObjectArea(ctx, objectstore.Inference)
+		area, err := openPlatformArea(ctx)
 		if err != nil {
 			return err
-		}
-		area, ok := store.(packageArea)
-		if !ok {
-			return errors.New("object provider lacks conditional creation")
 		}
 		if err := pkg.stagePlatform(ctx, area); err != nil {
 			return err
@@ -145,3 +152,22 @@ func Run(ctx context.Context, args []string, output io.Writer) error {
 	_, err = fmt.Fprintf(output, "%s OK sha256=%s bytes=%d\n", args[0], pkg.digest, len(pkg.content))
 	return err
 }
+
+func openPlatformArea(ctx context.Context) (packageArea, error) {
+	for _, name := range []string{"MINIO_ENDPOINT", "MINIO_ROOT_USER", "MINIO_ROOT_PASSWORD"} {
+		if os.Getenv(name) == "" {
+			return nil, fmt.Errorf("explicit deployment setting %s required", name)
+		}
+	}
+	store, err := bootstrap.OpenObjectArea(ctx, objectstore.Inference)
+	if err != nil {
+		return nil, err
+	}
+	area, ok := store.(packageArea)
+	if !ok {
+		return nil, errors.New("object provider lacks required private package operations")
+	}
+	return area, nil
+}
+
+func platformKey(digest string) string { return "platform/models/" + digest + ".zip" }

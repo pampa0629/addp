@@ -329,6 +329,11 @@ func (f *fakeLeaseStore) Renew(context.Context, uint, string, uint64, time.Durat
 	return repository.ErrRuntimeLeaseLost
 }
 
+func (f *fakeLeaseStore) FinishBufferLoss(_ context.Context, _ repository.RuntimeLeaseClaim, loss models.CDCBufferLoss) error {
+	f.finished <- finishCall{status: commonExecution.ExecutionStatusFailed, reason: models.CDCBufferPositionLost}
+	return nil
+}
+
 func (f *fakeLeaseStore) Finish(_ context.Context, _ repository.RuntimeLeaseClaim, status, reason, code, message string) error {
 	f.finished <- finishCall{status: status, reason: reason, code: code, message: message}
 	return nil

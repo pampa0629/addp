@@ -7,6 +7,20 @@
       "more": "更多",
       "engineId": "服务引擎 ID"
     },
+    "memberAccess": {
+      "title": "成员调用权",
+      "scope": "仅允许本租户成员调用当前 WMS 服务，不授予源数据的浏览、查询或下载权限。",
+      "grantedAt": "授权时间",
+      "empty": "暂无已授权成员",
+      "invalid": "请输入有效的租户成员 ID。",
+      "duplicate": "该成员已获得调用权。",
+      "confirm": "撤销租户成员 {id} 对当前 WMS 服务的调用权？",
+      "unavailable": "无法读取成员授权，请刷新列表。",
+      "denied": "请确认成员在当前租户有效，且你仍有权限管理此服务的成员调用权。",
+      "failed": "未能确认授权变更，请刷新列表核对。",
+      "granted": "已授予成员 {id} 调用权。",
+      "revoked": "已撤销成员 {id} 的调用权。"
+    },
     "access": {
       "title": "应用调用权",
       "consumer": "选择 API 消费方",
@@ -52,6 +66,8 @@
       "actions": "操作",
       "publish": "发布",
       "preview": "自测",
+      "memberPreview": "预览地图",
+      "memberDenied": "无法预览此地图服务。请联系发布人核对你的调用权和数据来源的读取权限。",
       "name": "服务名称",
       "nameRule": "以小写英文字母开头，只能用小写英文字母、数字和连字符（-），最多 63 个字符。",
       "nameError": "服务名称格式有误，例如可用 iserver-test。",

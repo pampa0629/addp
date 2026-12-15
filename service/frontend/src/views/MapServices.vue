@@ -52,6 +52,10 @@
           <el-input :model-value="detail.wms_url" :aria-label="t('service.map.address')" readonly>
             <template #append><el-button @click="copyURL">{{ t('service.common.copy') }}</el-button></template>
           </el-input>
+          <el-button v-if="detail.published && !detail.offline && !detail.publisher_self"
+            class="member-preview" type="primary" :loading="active === detail.id" @click="preview(detail)">
+            {{ t('service.map.memberPreview') }}
+          </el-button>
         </el-card>
       </template>
     </ServiceDetail>
@@ -326,12 +330,14 @@ async function preview(row) {
 
 function previewFailed(failure) {
   previewOpen.value = false
-  error.value = failure.response?.status === 403 ? t('service.map.denied') : t('service.map.failed')
+  const denied = detail.value && !detail.value.publisher_self ? 'service.map.memberDenied' : 'service.map.denied'
+  error.value = failure.response?.status === 403 ? t(denied) : t('service.map.failed')
 }
 
 onMounted(load)
 </script>
 
 <style scoped>
+.member-preview { margin-top: 12px; }
 .name-hint { margin-inline-start: 0.5em; color: var(--el-text-color-secondary); }
 </style>

@@ -20,16 +20,18 @@ function collectThinkingModeWarnings(page) {
   return warnings
 }
 
-async function openSettings(page, canDiscover, language = 'en') {
+async function openSettings(page, canDiscover, language = 'en', platform = false) {
   const calls = []
   const unexpected = []
   const deployments = []
   const profiles = []
-  const context = { type: 'tenant', tenant_id: '3' }
+  const context = platform ? { type: 'platform' } : { type: 'tenant', tenant_id: '3' }
+  const providers = platform ? [] : [provider]
   const permissions = [
     'inference.provider.read', 'inference.deployment.read', 'inference.profile.read',
     'inference.deployment.create', 'inference.profile.create'
   ]
+  if (platform) permissions.push('inference.provider.create', 'inference.provider_credential.update', 'inference.deployment.update')
   if (canDiscover) permissions.push('inference.deployment.execute')
   await page.addInitScript(lang => localStorage.setItem('addp-lang', lang), language)
   await page.route('**/api/v1/**', route => {
@@ -43,13 +45,24 @@ async function openSettings(page, canDiscover, language = 'en') {
       return reply({ context, authorization: { role_assignments: [{ scope: context, permissions }] } })
     }
     if (path === '/api/v1/inference/provider-templates' && method === 'GET') return reply([template])
-    if (path === '/api/v1/inference/provider-connections' && method === 'GET') return reply({ data: [provider] })
+    if (path === '/api/v1/inference/provider-connections' && method === 'GET') return reply({ data: providers })
     if (path === '/api/v1/inference/model-deployments' && method === 'GET') return reply({ data: deployments })
     if (path === '/api/v1/inference/model-profiles' && method === 'GET') return reply({ data: profiles })
     if (method === 'POST' && path.startsWith('/api/v1/inference/')) {
       calls.push({ path, data: request.postDataJSON() })
       if (path === '/api/v1/inference/provider-connections/fixture-provider/discover-models' && canDiscover) {
         return reply({ models: [{ id: 'discovered-chat-model' }] })
+      }
+      if (platform && path === '/api/v1/inference/provider-connections') {
+        const cpu = { ...request.postDataJSON(), id: 'fixture-cpu' }
+        providers.push(cpu)
+        return reply(cpu)
+      }
+      if (platform && path === '/api/v1/inference/model-deployments/fixture-deployment/probe') {
+        return reply({ reachable: true, cpu: {
+          revision: 'fixture-version', label: 'building', threshold: 0.5, step: 192,
+          width: 256, height: 256, digest: deployments[0].upstream_model, reused: true
+        } })
       }
       if (path === '/api/v1/inference/model-deployments') {
         const deployment = { ...request.postDataJSON(), id: 'fixture-deployment' }
@@ -131,5 +144,41 @@ test('the same discoverable provider requests its model list with execution perm
   await dialog.getByRole('combobox').first().fill('discovered')
   await expect(page.getByRole('option', { name: 'discovered-chat-model', exact: true })).toBeVisible()
   expect(calls.map(call => call.path)).toEqual(['/api/v1/inference/provider-connections/fixture-provider/discover-models'])
+  expect(unexpected).toEqual([])
+})
+
+test('platform CPU provider pins a package without credentials or remote discovery', async ({ page }) => {
+  const { calls, deployments, unexpected } = await openSettings(page, true, 'en', true)
+  await page.getByRole('tab', { name: 'Advanced settings' }).click()
+  await page.getByRole('button', { name: 'New Provider' }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('textbox', { name: 'Name' }).fill('Private CPU')
+  await dialog.getByText('OpenAI Compatible', { exact: true }).click()
+  await page.getByRole('option', { name: 'Local ONNX inference (CPU)' }).click()
+  await expect(dialog.getByRole('switch')).not.toBeChecked()
+  await expect(dialog.getByRole('textbox', { name: 'Endpoint' })).toHaveCount(0)
+  await dialog.getByRole('button', { name: 'Save' }).click()
+  await expect(dialog).toHaveCount(0)
+  expect(calls[0].data).toMatchObject({ endpoint: 'local://cpu', adapter_type: 'local_onnx_cpu', allow_all_tenants: false })
+  await page.getByRole('tab', { name: 'Model Services' }).click()
+  await expect(page.getByRole('button', { name: 'Set credential' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Add model', exact: true }).click()
+  await dialog.getByRole('textbox', { name: 'Name' }).fill('Roofs')
+  const digest = dialog.getByRole('textbox', { name: 'Package SHA-256' })
+  await digest.fill('not-a-hash')
+  await dialog.getByRole('button', { name: 'Save' }).click()
+  await expect(page.getByText('Enter a 64-character lowercase hexadecimal digest.')).toBeVisible()
+  await digest.fill('a'.repeat(64))
+  await dialog.getByRole('button', { name: 'Save' }).click()
+  await page.getByRole('button', { name: 'Edit', exact: true }).click()
+  await expect(digest).toBeDisabled()
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  expect(deployments[0]).toMatchObject({ operations: ['semantic_segment'], modalities: ['image'], upstream_model: 'a'.repeat(64) })
+  await page.getByRole('button', { name: 'Probe' }).click()
+  await expect(page.getByText(/Process reused.*building.*fixture-version/)).toBeVisible()
+  expect(calls.map(call => call.path)).toEqual([
+    '/api/v1/inference/provider-connections', '/api/v1/inference/model-deployments',
+    '/api/v1/inference/model-deployments/fixture-deployment/probe'
+  ])
   expect(unexpected).toEqual([])
 })

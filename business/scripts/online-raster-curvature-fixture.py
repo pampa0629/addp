@@ -123,10 +123,19 @@ def expected_pixels(name):
     samples=windows[complete].reshape(-1,9);factor=FACTORS[CASES[name][2]]
     relative=(samples-samples[:,4:5])*factor
     a,b,c,p,q,_=np.linalg.lstsq(design,relative.T,rcond=None)[0];p=p/2.;q=q/3.
-    first=np.empty((len(p),2,2));second=np.empty_like(first)
-    first[:,0,0]=1+p*p;first[:,1,1]=1+q*q;first[:,0,1]=first[:,1,0]=p*q
-    normal=np.sqrt(1+p*p+q*q)
+    # In the gradient/contour frame the metric is diagonal, even when
+    # 1+p² rounds to p². Scale the gradient axis by 1/sqrt(normal)
+    # so its metric entry is normal rather than normal squared.
+    slope=np.hypot(p,q);normal=np.hypot(1.,slope)
+    u=np.divide(p,slope,out=np.ones_like(p),where=slope!=0)
+    v=np.divide(q,slope,out=np.zeros_like(q),where=slope!=0)
+    frame=np.empty((len(p),2,2))
+    frame[:,0,0]=u;frame[:,0,1]=v;frame[:,1,0]=-v;frame[:,1,1]=u
+    frame[:,0,:]/=np.sqrt(normal)[:,None]
+    first=np.zeros_like(frame);first[:,0,0]=normal;first[:,1,1]=1.
+    second=np.empty_like(first)
     second[:,0,0]=-2*a/4./normal;second[:,1,1]=-2*c/9./normal;second[:,0,1]=second[:,1,0]=-b/6./normal
+    second=np.einsum('bik,bkl,bjl->bij',frame,second,frame)
     shape_operator=np.linalg.solve(first,second)
     result[1:-1,1:-1][complete]=np.trace(shape_operator,axis1=1,axis2=2)/2.
     result.flags.writeable=False;return result
