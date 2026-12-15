@@ -10,6 +10,7 @@ ADDP 单体管理入口
 用法：
   ./addp version [--json] [--verify]    查询发行版本，可选整包校验
   ./addp preflight [--profile <类型>]    只读检查首次安装条件，参数见 preflight --help
+  ./addp upgrade --site <旧站点> [--check]  从新版目录预检或升级已停止的站点
   ./addp wizard                         交互式安装
   ./addp install --port <端口>           脚本化安装，参数见 install --help
   ./addp add <组件...>                  向已停止的站点增装组件
@@ -34,7 +35,7 @@ if [[ "$command" == "start" ]]; then
     command=monolith
 fi
 case "$command" in
-    version|preflight|wizard|install|add|monolith|microservices|stop|status|diagnose|extension|iam-prepare|iam-apply)
+    version|preflight|upgrade|wizard|install|add|monolith|microservices|stop|status|diagnose|extension|iam-prepare|iam-apply)
         exec python3 monolith/deployment.py "$command" "$@"
         ;;
     *)

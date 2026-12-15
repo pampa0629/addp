@@ -68,7 +68,7 @@ class MonolithSiteTest(unittest.TestCase):
                 for path in [*files, "SHA256SUMS"]:
                     bundle.add(path)
             with patch.object(site, "INPUTS", ("monolith/deployment.py",)), \
-                    patch.dict(os.environ, {"IMAGE_TAG": "v1.2.3"}), \
+                    patch.dict(os.environ, {"IMAGE_TAG": "v1.2.3", "UPGRADE_FROM": ""}), \
                     patch.object(site, "output", side_effect=["amd64", "", "test-commit"]), \
                     patch.object(site, "package_extension", package_extension):
                 site.package_release({})
@@ -79,7 +79,7 @@ class MonolithSiteTest(unittest.TestCase):
                 ("v1.2.4", ["amd64", "", "test-commit"], "发行版本不一致"),
                 ("v1.2.3", ["amd64", "", "test-commit"], "already exists"),
             ]:
-                with self.subTest(version=version, reason=message), patch.dict(os.environ, {"IMAGE_TAG": version}), \
+                with self.subTest(version=version, reason=message), patch.dict(os.environ, {"IMAGE_TAG": version, "UPGRADE_FROM": ""}), \
                         patch.object(site, "output", side_effect=outputs), self.assertRaisesRegex(SystemExit, message):
                     site.package_release({})
 
@@ -88,7 +88,7 @@ class MonolithSiteTest(unittest.TestCase):
             with tarfile.open(archive) as bundle:
                 bundle.extractall("unpacked site", filter="data")
             release = Path("unpacked site/addp-standalone-v1.2.3-linux-amd64")
-            for action in ("version", "preflight", "wizard", "install", "add", "start", "microservices", "stop", "status",
+            for action in ("version", "preflight", "upgrade", "wizard", "install", "add", "start", "microservices", "stop", "status",
                            "diagnose", "extension", "iam-prepare", "iam-apply"):
                 with self.subTest(action=action):
                     result = subprocess.run([release / "addp", action, "--help"], capture_output=True, text=True)
@@ -548,6 +548,115 @@ class MonolithSiteTest(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "Checksum mismatch"):
                     site.load_images(("core", "cdc"))
                 run.assert_not_called()
+
+    def test_upgrade_requires_explicit_ancestor_and_matching_architecture(self):
+        from unittest.mock import patch
+        site = self.site
+        with patch.dict(os.environ, {"UPGRADE_FROM": "v1"}), patch.object(site, "output", return_value="old"), \
+                patch.object(site, "run") as run:
+            self.assertEqual(site.upgrade_sources("new"), ["old"])
+            run.assert_called_once_with("git", "merge-base", "--is-ancestor", "old", "new")
+            with self.assertRaises(SystemExit):
+                site.upgrade_sources("old")
+        source = dict(schema="addp.monolith-release/v1", source_commit="old", platform="linux/arm64")
+        target = dict(source, source_commit="new", version="v2", upgrade_from=["old"])
+        site.check_upgrade_identity(source, target)
+        for bad in (dict(source, platform="linux/amd64"), dict(source, source_commit="other"),
+                    dict(source, version="v2"), target):
+            with self.assertRaises(SystemExit):
+                site.check_upgrade_identity(bad, target)
+
+    def test_upgrade_requires_installed_components_and_original_publishers(self):
+        site = self.site
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            publishers = root / "state/publishers"
+            publishers.mkdir(parents=True)
+            images = dict.fromkeys([*site.INFRA, "system-backend", "gateway", *site.COMPONENTS["ai"]])
+            for name in ("system", "gateway", "inference", "copilot"):
+                (publishers / name).write_text("original")
+            with self.assertRaisesRegex(SystemExit, "组件清单"):
+                site.check_upgrade_services(root, images, images, ("core",))
+            with self.assertRaisesRegex(SystemExit, "发布凭据 agent-backend"):
+                site.check_upgrade_services(root, images, images, ("core", "ai"))
+            (publishers / "agent").write_text("original")
+            site.check_upgrade_services(root, images, images, ("core", "ai"))
+
+    def test_upgrade_rejects_running_engine_and_foreign_volumes(self):
+        from unittest.mock import patch
+        site = self.site
+        stack = {"name": "test", "volumes": {"data": {"name": "test-data"}}}
+        with patch.object(site, "output", return_value="running"), self.assertRaisesRegex(SystemExit, "先停止"):
+            site.stopped_volumes(stack)
+        volume = {"Driver": "local", "Options": None, "Labels": {
+            site.LABEL: "test", "com.docker.compose.project": "test"}}
+        with patch.object(site, "output", side_effect=["", json.dumps([volume])]):
+            self.assertEqual(site.stopped_volumes(stack), ["test-data"])
+        for update in ({"Driver": "nfs"}, {"Labels": {}}, {"Options": {"device": "/tmp"}}):
+            with patch.object(site, "output", side_effect=["", json.dumps([{**volume, **update}])]), \
+                    self.assertRaisesRegex(SystemExit, "归属"):
+                site.stopped_volumes(stack)
+
+    def test_upgrade_check_and_failed_backup_leave_original_site_untouched(self):
+        from contextlib import chdir
+        from unittest.mock import patch
+        site = self.site
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            root = Path("old").resolve()
+            (root / "state").mkdir(parents=True)
+            (root / "images.json").touch()
+            (root / "state/engine").write_text("original")
+            (root / "state/stack.json").write_text('{"name":"example"}')
+            new = Path("new")
+            new.mkdir()
+            with chdir(new), patch.object(site, "check_owner"), patch.object(site, "upgrade_plan",
+                    return_value=(("core",), ["example-data"], ["monolith"])), \
+                    patch.object(site, "stopped_volumes", return_value=["example-data"]), \
+                    patch.object(site, "load_images") as load, patch.object(site, "migrate") as migrate, \
+                    patch.object(site, "backup_site", side_effect=OSError("disk full")) as backup:
+                with self.assertRaisesRegex(SystemExit, "引擎"):
+                    site.upgrade_site(root, "other", {}, False)
+                site.upgrade_site(root, "original", {}, True)
+                load.assert_not_called()
+                backup.assert_not_called()
+                with self.assertRaisesRegex(OSError, "disk full"):
+                    site.upgrade_site(root, "original", {}, False)
+                migrate.assert_not_called()
+                self.assertFalse(site.STATE.exists())
+                self.assertEqual((root / site.STACK).read_text(), '{"name":"example"}')
+
+    def test_upgrade_migration_failure_blocks_start_and_preserves_backup(self):
+        from contextlib import chdir
+        from unittest.mock import patch
+        site = self.site
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            root = Path("original").resolve()
+            (root / site.STATE).mkdir(parents=True)
+            (root / "images.json").write_text("original")
+            (root / site.STATE / "engine").write_text("engine")
+            (root / site.STACK).write_text('{"name":"example"}')
+            Path("new").mkdir()
+            Path("new/images.json").write_text("new")
+            with chdir("new"), patch.object(site, "check_owner"), patch.object(site, "upgrade_plan",
+                    return_value=(("core",), ["example-data"], ["monolith"])), \
+                    patch.object(site, "stopped_volumes", return_value=["example-data"]), \
+                    patch.object(site, "load_images"), patch.object(site, "backup_site"), \
+                    patch.object(site, "COMPOSE", list(site.COMPOSE)), patch.object(site, "run") as run, \
+                    patch.object(site, "migrate", side_effect=RuntimeError("migration failed")), \
+                    patch.object(site, "publish_modules") as publish, patch.object(site, "switch") as switch:
+                with self.assertRaisesRegex(RuntimeError, "migration failed"):
+                    site.upgrade_site(root, "engine", {}, False)
+                publish.assert_not_called()
+                run.assert_called_with(*site.COMPOSE, "stop", "-t", "45")
+                backup = Path((site.STATE / "upgrade-pending").read_text())
+                self.assertEqual((backup / "release/images.json").read_text(), "original")
+                self.assertEqual((root / "images.json").read_text(), "new")
+                with patch.object(site.sys, "argv", ["addp", "monolith"]), patch.object(site, "output",
+                        return_value="engine"), patch.dict(os.environ, {"DOCKER_HOST": "unix:///test",
+                        "DOCKER_CONTEXT": ""}), patch.object(site.sys, "path", list(site.sys.path)), \
+                        self.assertRaisesRegex(SystemExit, "上次升级未完成"):
+                    site.main()
+                switch.assert_not_called()
 
     def test_add_requires_same_package_stopped_site_and_new_selection(self):
         from unittest.mock import patch

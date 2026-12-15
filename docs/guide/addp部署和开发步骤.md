@@ -250,6 +250,34 @@ python3 monolith/deployment.py status
 
 独立组件随站点启停，切换后端形态时保持运行，不新增宿主端口。站点仅提供隔离内网和回环 HTTP 入口。启动后检查服务就绪、Gateway 业务接口和所选组件的实际功能。独立计算引擎、Business 和完整观测链路不随包安装。集中指标的证书和 HTTPS 接入要求见[指标中心与来源](../../scripts/infra/docs/指标中心与来源.md)。
 
+#### 升级已有单体站点
+
+本入口用于同架构、同部署模板和基础设施的离线发行包。制包方先核对迁移路径和兼容性，再用 `UPGRADE_FROM="v1.2.2" make package-monolith-release` 声明支持的来源。可用空格分隔多个 Git 引用。制包时逐一核实是当前提交的严格祖先，将完整提交号写入 `RELEASE.json` 的 `upgrade_from`。留空时只允许新装。提交关系不能证明数据库可降级。变更服务拓扑、基础设施镜像或已有扩展配置时要单独适配。
+
+以下示例假设现有目录名为 `site`。使用原部署用户、原独占 Docker 引擎和可信的新版发行包，按上文校验外层摘要并在 `site` 同级解包，避免覆盖旧文件。安排维护窗口，停止接收任务、等在途任务完成并关闭 Notebook 会话。按各扩展自己的流程备份数据，只停止已安装的扩展。
+
+```bash
+cd site
+./addp extension jupyter stop
+./addp extension geopython stop
+./addp extension business stop
+./addp stop
+cd "../$release"
+./addp version --verify
+./addp upgrade --site ../site --check
+# 核对来源、目标、端口、组件和备份空间后执行
+./addp upgrade --site ../site
+cd ../site
+./addp version --verify
+./addp diagnose
+```
+
+`--check` 要求引擎无运行容器，只读检查站点归属、发行清单、组件和扩展、挂载、平台卷、端口与空间，不导入镜像。空间估算不含所有解压和归档开销，请留余量。执行时重新检查，再导入镜像，在同级私有目录 `site.backup-*` 保存 `state.tar`、平台卷冷备 `volumes.tar` 和 `SHA256SUMS`。目录内含凭据和业务数据，须按敏感数据保护。可在备份目录用 `sha256sum -c SHA256SUMS` 校验。独立扩展的数据卷另行备份。
+
+升级沿用原绝对路径和站点状态，新解包目录移到 `site`，旧版文件及自放在旧目录中的其他文件移到备份的 `release/`。沿用原数据库与 IAM，执行模块迁移和声明发布后以单体形态启动。无需重新初始化管理员。核对原账号、租户、业务记录和组件选择，按需用 `./addp extension <名称> start` 启动已安装的扩展。
+
+若迁移或启动失败，保留备份和现场，检查 `state/upgrade-pending` 记录的路径。此时禁止正常启动，先核实数据库迁移进度和备份，再制定一致恢复方案。当前入口不会自动还原卷，切到同版本微服务也不能撤销迁移。不要直接使用旧程序连接已迁移的数据库。
+
 #### 按需安装独立运行时和 Business
 
 核心站点之外，`geopython`、`jupyter` 和 `business` 各使用自己的 Compose 项目、容器和卷，只接入已安装站点的内网，无新增宿主端口。它们不计入站点常驻容器，站点 `stop`、`monolith`、`microservices` 不接管其启停。停平台前先结束正在使用平台服务的任务。平台停止时依赖 System、Develop 或平台存储的功能可能不可用。
