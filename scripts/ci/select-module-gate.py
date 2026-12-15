@@ -399,6 +399,21 @@ def release_consumers_unchanged(snapshots: list[dict | None], module: str, gate:
     outputs = set()
     for jobs in (old, new):
         selection = jobs.get("selection", {})
+        # Monitor combines three selectors into two outputs on one step.
+        # Keep the complete combiner and its inputs in both comparisons.
+        if gate == "monitor-metrics":
+            bindings = {"monitor_metrics": "run", "monitor_metrics_cases": "cases"}
+            if any(selection.get("outputs", {}).get(key) != "${{ steps.monitor_metrics_matrix.outputs." + field + " }}"
+                   for key, field in bindings.items()):
+                return False
+            sources = {"monitor_metrics", "monitor_node_recovery", "monitor_directory_publication"}
+            matched = {step.get("id") for step in selection.get("steps", [])
+                       if step.get("run", "").startswith(command + " ")}
+            if matched != sources or not any(step.get("id") == "monitor_metrics_matrix" for step in selection["steps"]):
+                return False
+            outputs.update(bindings)
+            outputs.update(sources)
+            continue
         for step in selection.get("steps", []):
             run = step.get("run", "")
             if run == command or (gate and run.startswith(command + " ")):
@@ -505,7 +520,7 @@ def selection_inputs(selection: dict, consumer_outputs: set[str], *, execution_i
         command = step.get("run", "")
         ordinary_selector = re.fullmatch(
             r"python3 scripts/ci/select-module-gate\.py (?:--mysql-cases|--module [a-z0-9-]+"
-            r"(?: --t2-gate [a-z0-9-]+(?: --(?:isolated-plugin-inputs|t2-execution-inputs|t2-inputs-only|t2-case [a-z0-9-]+))?"
+            r"(?: --t2-gate [a-z0-9-]+(?: --(?:isolated-plugin-inputs|t2-execution-inputs|t2-inputs-only|t2-case [a-z0-9-]+(?: --t2-execution-inputs)?))?"
             r"(?: --runtime-engine-messages(?: [a-z0-9_-]+)*)?)?)", command,
         )
         if execution_inputs and command.startswith("[4,") and step.get("env", {}).get("ADDP_CI_OUTPUT_KEY", "run") == "run":
@@ -732,7 +747,7 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
             if isinstance(node, ast.FunctionDef) and node.name == "frontend_change_selector_unchanged":
                 node.body = [ast.Pass()]
                 if (len(node.args.kwonlyargs) == 1 and node.args.kwonlyargs[0].arg == "matrix"
-                        and ast.unparse(node.args.kw_defaults[0]) == "False"):
+                        and isinstance(node.args.kw_defaults[0], ast.Constant) and node.args.kw_defaults[0].value is False):
                     node.args.kwonlyargs.clear()
                     node.args.kw_defaults.clear()
             if (isinstance(node, ast.Assign) and len(node.targets) == 1
@@ -781,6 +796,16 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
                     and len(node.body) == 2 and self_filter(node.body[1])
                     and ast.unparse(node.body[0]) == f"files = [path for path in files if path != '{test_path}']"):
                 function.body.remove(node)
+
+        # This conservative check can only add jobs. Keep any other mutation of
+        # the selected files or decision visible to the comparison.
+        guard = ast.parse(
+            "if frontend and not release_selection:\n"
+            "    original = changed_gate.changed_files_between(repository, base, head)\n"
+            "    if files != original and (CHANGE_SELECTOR in original or MODULE_SELECTOR in original):\n"
+            "        return True, 'selector maintenance changed the input paths'"
+        ).body[0]
+        function.body = [stmt for stmt in function.body if ast.dump(stmt) != ast.dump(guard)]
 
         # These options are mutually exclusive. Strip only unreachable branches
         # without an else. A change to a default, dispatch or shared code remains visible.
@@ -840,15 +865,6 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
                     and isinstance(stmt.value.func, ast.Attribute) and stmt.value.func.attr == "add_argument"
                     and stmt.value.args and isinstance(stmt.value.args[0], ast.Constant)
                     and stmt.value.args[0].value in {"--release-pr-coverage", "--reuse-spark-pr"})]
-        # A fail-open check can only add jobs. Keep any other mutation of
-        # the selected files or decision visible to the comparison.
-        guard = ast.parse(
-            "if frontend and not release_selection:\n"
-            "    original = changed_gate.changed_files_between(repository, base, head)\n"
-            "    if files != original and (CHANGE_SELECTOR in original or MODULE_SELECTOR in original):\n"
-            "        return True, 'selector maintenance changed the input paths'"
-        ).body[0]
-        function.body = [stmt for stmt in function.body if ast.dump(stmt) != ast.dump(guard)]
         # A packaging filter may replace the raw diff reader. Its result
         # must match the raw paths before treating that edit as control-only.
         for node in tree.body:

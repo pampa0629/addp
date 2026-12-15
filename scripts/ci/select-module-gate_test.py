@@ -1022,6 +1022,8 @@ class SelectModuleGateTest(unittest.TestCase):
         command = "--module monitor --t2-gate monitor-minio-observation"
         switch = "needs.selection.outputs.monitor_minio == 'true'"
         for old, new, expected in (
+            ("--t2-case platform-manager --t2-execution-inputs", "--t2-case provider --t2-execution-inputs", False),
+            ("--t2-case platform-manager --t2-execution-inputs", "--t2-case provider --unknown", True),
             (command, "--module monitor", False),
             (switch, "needs.selection.outputs.monitor == 'true'", False),
             (switch, "needs.selection.outputs.agent == 'true'", True),
@@ -1034,6 +1036,22 @@ class SelectModuleGateTest(unittest.TestCase):
                 event = self.commit(path, workflow.replace(old, new, 1))
                 event["ADDP_CI_RELEASE_SELECTION"] = "true"
                 self.assertEqual(expected, MODULE.select_module(self.repository, "agent", event)[0])
+
+    def test_monitor_matrix_preserves_its_inputs_without_sibling_search_jobs(self):
+        path = MODULE.RELEASE_WORKFLOW
+        workflow = (SCRIPT.parents[2] / path).read_text()
+        self.base = self.commit(path, workflow)["ADDP_CI_HEAD"]
+        for old, new, unchanged in (
+            ("--t2-case platform-manager --t2-execution-inputs", "--t2-case other --t2-execution-inputs", True),
+            ("--t2-case directory-publication", "--t2-case other", False),
+            ("steps.monitor_metrics.outputs.run", "steps.manager_search.outputs.run", False),
+            ("steps.monitor_metrics_matrix.outputs.cases", "steps.monitor_metrics_matrix.outputs.run", False),
+            ("- name: Check out repository", "- name: Prepare repository", False),
+        ):
+            with self.subTest(change=old):
+                head = self.commit(path, workflow.replace(old, new, 1))["ADDP_CI_HEAD"]
+                snapshots = MODULE.workflow_snapshots(self.repository, self.base, head, path)
+                self.assertEqual(unchanged, MODULE.release_consumers_unchanged(snapshots, "monitor", "monitor-metrics"))
 
     def test_release_path_selectors_ignore_only_unrelated_workflow_jobs(self) -> None:
         path = MODULE.RELEASE_WORKFLOW
