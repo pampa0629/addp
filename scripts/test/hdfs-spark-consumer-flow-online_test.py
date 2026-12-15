@@ -52,6 +52,25 @@ def preparation_fixture():
 
 
 class HDFSOnlineTest(unittest.TestCase):
+    def test_hdfs_and_minio_each_require_content_observation_alongside_visibility(self):
+        _, journal, _ = preparation_fixture()
+        with patch.object(MODULE.REGISTRATION, 'source_grant_participants', return_value=('8', '42')):
+            consumer = Mock()
+            grants = MODULE.HDFSFileGrants(Mock(), consumer, 2)
+        for row in journal['pending']:
+            target = row['target']
+            for visible in (False, True, False):
+                consumer.request.reset_mock()
+                consumer.request.side_effect = [
+                    SimpleNamespace(payload=dict(observed_at='now', targets=[dict(target=target, visible=visible)])),
+                    SimpleNamespace(payload=dict(observed_at='now') if visible else {}),
+                ]
+                grants.observe(target, visible)
+                self.assertEqual(consumer.request.call_count, 2)
+                self.assertEqual(consumer.request.call_args.args, (
+                    'POST', '/api/v1/system/engine-access/read-observations/current-source',
+                    (200,) if visible else (403,), {'targets': [target]}))
+
     def test_source_preparation_scans_once_then_grants_each_exact_file_before_lookup(self):
         identity, _, _ = preparation_fixture()
         events, granted = [], set()
@@ -137,6 +156,7 @@ class HDFSOnlineTest(unittest.TestCase):
             self.assertEqual(run.call_args.args[-2:], ('source-scan', 3))
             scan.assert_not_called()
             result = json.loads(Path(temporary, 'hdfs-spark-consumer-flow.json').read_text())
+            self.assertEqual(result['metadata_preparation']['minio_action'], 'read')
             self.assertEqual(result['metadata_preparation']['publication_execution_ids'],
                              [row['execution_id'] for row in prepared['minio_publications']])
 
@@ -238,7 +258,12 @@ class HDFSOnlineTest(unittest.TestCase):
         events = []
         grants = Mock()
         consumer, authorizer = Mock(), Mock()
-        grants.grant.side_effect = lambda *args, **kwargs: events.append('metadata_grant')
+        def grant(engine, name, storage, **kwargs):
+            expected = prepared['minio_publications'][grants.grant.call_count - 1]
+            self.assertEqual((engine, name, storage), (20, MODULE.publication_item_path(expected, 20, 'file'), 'minio'))
+            self.assertEqual(kwargs, dict(action='read', data_type='table', format_name='parquet', layout='whole'))
+            events.append('read_grant')
+        grants.grant.side_effect = grant
         def publish(client, source, engine, timeout, target_type):
             self.assertIs(client, consumer)
             self.assertEqual((engine, target_type), (20, 'file'))
@@ -246,7 +271,7 @@ class HDFSOnlineTest(unittest.TestCase):
             return originals.pop(0)
         def baseline(client, publication):
             self.assertIs(client, consumer)
-            self.assertEqual(events, ['publish', 'metadata_grant'])
+            self.assertEqual(events, ['publish', 'read_grant'])
             events.append('baseline')
             publication['manager_preview_before_second'] = final_result()['preview_rows']
         def prepare_tables(*args):
@@ -269,7 +294,7 @@ class HDFSOnlineTest(unittest.TestCase):
             clients.side_effect = [consumer, authorizer]
             consumer.request.return_value.payload = [{'id':3,'engine_type':'spark_workflow','connection_status':'online'}]
             self.assertEqual(MODULE.main(), 0)
-            self.assertEqual(events, ['publish','metadata_grant','baseline','publish','metadata_grant'])
+            self.assertEqual(events, ['publish','read_grant','baseline','publish','read_grant'])
             files.assert_called_once(); scan.assert_called_once(); tables.assert_called_once()
             self.assertIs(scan.call_args.args[0], authorizer)
             self.assertEqual(files.call_args.args[:2], (consumer, authorizer))
