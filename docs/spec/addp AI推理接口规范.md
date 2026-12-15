@@ -75,7 +75,7 @@ erDiagram
 | 资源 | owner | 规则 |
 | --- | --- | --- |
 | Inference Runtime Engine Instance | System | 只保存 Runtime 端点、生命周期和 `compute.inference` 能力。 |
-| Provider Connection | Inference | 一个确定在线厂商账号端点或内网推理端点；`adapter_type` 选择协议适配器。 |
+| Provider Connection | Inference | 一个确定的在线厂商账号端点、内网推理端点或受管本机进程。`adapter_type` 选择协议适配器。 |
 | Model Deployment | Inference | Provider 下一个确定模型或部署；继承 Provider scope。 |
 | Model Profile | Inference | 稳定逻辑能力 code；第一版明确绑定一个 Deployment。 |
 | Scenario Binding | 调用方 owner | Agent、Copilot、Manager 分别保存自己的业务场景绑定。 |
@@ -87,7 +87,15 @@ erDiagram
 
 #### 适配器选择
 
-`adapter_type` 允许 `openai_compatible`、`dashscope_multimodal` 和仅绑定回环 IP 的 `local_image_segmentation`。DashScope compatible mode、OpenAI、vLLM、Ollama 的 OpenAI-compatible endpoint 通过前者接入；DashScope 多模态向量接口因使用 `input.contents` 而通过后者接入。适配器由 Provider 创建时显式选择，不根据 endpoint 或模型名称猜测协议；只有协议语义确实不同且无法由标准字段表达时才新增适配器类型。
+`adapter_type` 允许 `openai_compatible`、`dashscope_multimodal`、仅绑定回环 IP 的 `local_image_segmentation` 和平台专用的 `local_onnx_cpu`。DashScope compatible mode、OpenAI、vLLM、Ollama 的 OpenAI-compatible endpoint 通过 `openai_compatible` 接入。DashScope 多模态向量接口因使用 `input.contents` 而通过 `dashscope_multimodal` 接入。适配器由 Provider 创建时显式选择，不根据 endpoint 或模型名称猜测协议；只有协议语义确实不同且无法由标准字段表达时才新增适配器类型。
+
+#### 平台离线 CPU 部署
+
+- 平台管理上下文可在高级设置创建 `local_onnx_cpu` Provider。端点固定为 `local://cpu`，只选择本机受管进程，禁止配置凭据、网络地址或从其他适配器转换。租户按平台授权使用档案，无权创建平台推理进程。远端模板和模型发现规则保持不变。
+- 每个 Deployment 的 `upstream_model` 固定为预置平台包的 64 位小写十六进制 SHA-256。仅允许 `semantic_segment` 和 `image`。换版新建 Deployment，切换或回退通过编辑 Profile 完成，档案版本递增。配置启用只表示允许尝试调用，介质和运行条件通过实际探测确认。
+- 管理员沿用 `POST /model-deployments/{id}/probe` 和 `inference.deployment.execute` 权限。活动部署的探测运行核准包中的合成样本，响应中的 `cpu` 提供包摘要、来源版本、目标标签、窗口尺寸、预设阈值、步长和是否复用进程。本机探测没有上游 HTTP 状态，`status_code` 为 0。响应不包含权重或输入数据。推理进程使用预置依赖，不进行在线下载。
+- Inference 管理一个按需启动的独立 CPU 子进程。首次加载从私有存储读取摘要确定的包，并复用预置阶段的图校验和样本验证。按摘要复用，切换包时回收原进程。请求逐个处理，等候、加载和计算共用两分钟预算。任务取消、进程异常、服务退出时回收对应进程。缓存不提供额外权限。
+- 内部计算逐窗口绑定租户、档案版本和部署 ID。等候结束、装载后和返回结果前重新检查当前授权和绑定。输入为模型尺寸的连续 RGB 字节，输出为对应像元的前景概率。暂不新增外部数据面路由，已有 Manager 交互实例分割的调用方和语义保持不变。
 
 #### Chat 输出上限
 
@@ -142,7 +150,7 @@ Provider Template
 
 OpenAI-compatible 模型发现统一由 Inference 服务端使用 Provider Connection 的 Endpoint 和加密凭据调用标准 `/models` 接口。浏览器不得直接访问厂商 Endpoint 或接触已保存凭据。
 
-快速接入和添加模型共用自动发现入口。模板支持自动发现，且当前会话同时具有 `inference.provider.read` 和 `inference.deployment.execute` 时，页面才请求模型列表。有创建权限的用户仍可选择建议模型或手工输入上游模型标识。
+远程模型的快速接入和添加模型共用自动发现入口。本机 CPU 的添加模型操作直接打开高级部署表单。模板支持自动发现，且当前会话同时具有 `inference.provider.read` 和 `inference.deployment.execute` 时，页面才请求模型列表。有创建权限的用户仍可选择建议模型或手工输入上游模型标识。
 
 发现结果只表示上游当前列出的模型标识，不能仅根据模型名称推断 Chat、Embedding、Rerank、Tool Calling、输入模态或向量维度；这些能力必须来自模板声明、管理员确认或实际能力探测。
 
@@ -338,6 +346,20 @@ Provider、Deployment 和 Profile 是强类型资源，使用独立 API、表、
 5. 上游错误到 ADDP 稳定错误的映射，且不存在隐藏 fallback。 相关正文：[错误与重试](#错误与重试边界)、[超时分类](#超时与响应完整性)、[诊断日志](#诊断日志与提示)。
 6. Agent、Copilot、Manager 代码和根 `.env.example` 中不存在厂商 API Key 或直连模型 endpoint 路径。 相关正文：[调用方边界](#七调用方边界)、[凭据规则](#四凭据)。
 7. Chat 思考控制的默认省略、显式关闭、非法值拒绝、持久化更新及快速接入/高级编辑；关闭思考不改变 Tool Choice、不产生额外请求。真实厂商调用须在部署新代码后另行验证，不能以受控上游测试代替。 相关正文：[思考模式](#chat-思考模式)、[复用配置冲突](#复用部署与配置冲突)。
+
+### 语义分割执行核验
+
+`semantic_segment/image` 使用平台本机 CPU 部署。以下接口均限定租户 Service，通用 `inference.runtime.execute` 不能解析这类档案或执行窗口。未配置独立机器身份时保持禁用。
+
+| 调用方 | 接口 | 最小权限 |
+| --- | --- | --- |
+| Develop | POST `/api/v1/inference/internal/semantic/profiles/resolve` | `inference.semantic_profile.read` |
+| AI Workflow | POST `/api/v1/inference/internal/semantic/check`、`/window` | `inference.semantic_segment.execute` |
+| Inference | GET `/api/v1/develop/runtime/semantic-executions/{execution_id}` | `develop.semantic_execution.read` |
+
+Develop 在当前租约下冻结租户、执行 UUID、授权、尝试次数、工作流引擎与连接版本、档案版本及部署 ID。部署对应的包摘要不可原地替换。运行时将 `runtime.semantic_execution` 原样传给 check。window 使用同一绑定作为 `execution`，另传 `width`、`height`、`rgb`（逐行交错 RGB8 的 Base64，边长必须等于模型窗口且不超过 1024）。check 返回模型信息，window 另返回 `scores`（逐行小端 float32 概率的 Base64）。接口不接受模型路径、上游端点或存储凭据。
+
+Inference 根据租户和 UUID 回查 Develop，逐项核验绑定。Develop 核验工作流快照及当前尝试，向 System 核验登记的引擎、读写授权、用户授权版本和租约。Inference 另核验当前模型、部署状态、租户可用范围及包摘要。排队后、冷加载后与交付结果前再次核验，任一环节失效或回查失败均丢弃结果。回查不返回租约令牌、主体角色、连接或资源路径。窗口授权只约束本次模型计算，源与目标的访问仍由 Develop 和受信工作流宿主控制。
 
 ### 本机交互式影像分割
 

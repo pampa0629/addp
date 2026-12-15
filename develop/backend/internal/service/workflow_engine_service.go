@@ -35,6 +35,8 @@ import (
 // WorkflowEngineService 工作流执行引擎服务
 // 通过 Common Engine 的 WorkflowRuntimeProvider 统一调用工作流运行时。
 type WorkflowEngineService struct {
+	semantic       *SemanticExecutions
+	profiles       semanticProfileResolver
 	systemService  *commonClient.SystemServiceClient
 	metaClient     *commonClient.MetaClient
 	protectionGate interface {
@@ -247,6 +249,17 @@ func (s *WorkflowEngineService) executeWorkflowWithResolver(
 		return nil, fmt.Errorf("工作流引擎不属于当前租户")
 	}
 
+	var profileID string
+	if engine.EngineType == "ai_workflow" {
+		if !trustedSemanticEngine(engine) || len(inputData) != 0 || s.semantic == nil || s.profiles == nil {
+			return nil, errSemanticBinding
+		}
+		profileID, err = semanticProfileID(workflowDef)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	// 3. 预处理数据源参数：将 locator / target_parent_locator 派生为 connection_info 和运行时路径。
 	// Spark Workflow 的顶层 engine_id 与嵌套 runtime 授权上下文分别组装。
 	preprocessedWorkflowDef, producedTargets, err := s.preprocessWorkflowParamsWithTargets(
@@ -275,6 +288,16 @@ func (s *WorkflowEngineService) executeWorkflowWithResolver(
 		InputData:       inputData,
 		EngineID:        runtimeEngineID,
 		Runtime:         runtimeContext,
+	}
+	if engine.EngineType == "ai_workflow" {
+		bound, err := s.bindSemantic(ctx, resolver, engine, profileID)
+		if err != nil {
+			return nil, err
+		}
+		runtimeContext.SemanticExecution = bound
+		workflowReq.ServiceCredential = func(ctx context.Context) (string, error) {
+			return s.systemService.TenantServiceAccessToken(ctx, tenantID)
+		}
 	}
 	if runtimeEngineID != 0 {
 		if !engine.IsBuiltin || engine.TenantID != nil || engine.EngineType != "spark_workflow" || engine.RuntimeRegistrar != "addp-spark" {
@@ -323,7 +346,14 @@ func (s *WorkflowEngineService) executeWorkflowWithResolver(
 			return nil, fmt.Errorf("persist workflow runtime receipt: %w", err)
 		}
 	}
-	runtimeStatus, err := s.waitWorkflowRuntimeTerminalStatus(ctx, engine, resp.ExecutionID)
+	pollCtx := ctx
+	if runtimeContext.SemanticExecution != nil {
+		pollCtx = plugin.WithWorkflowStatusCredential(ctx, workflowReq.ServiceCredential)
+	}
+	runtimeStatus, err := s.waitWorkflowRuntimeTerminalStatus(pollCtx, engine, resp.ExecutionID)
+	if runtimeContext.SemanticExecution != nil && runtimeStatus != nil && runtimeStatus.ExecutionID != resp.ExecutionID {
+		return nil, errSemanticBinding
+	}
 	if runtimeStatus == nil {
 		return nil, err
 	}
@@ -1033,6 +1063,9 @@ func (s *WorkflowEngineService) deriveWorkflowAccessPlan(
 				return nil, err
 			}
 		}
+		if spec.SingleFile && len(source.RelatedFiles) != 0 {
+			return nil, errSemanticBinding
+		}
 		if spec.SourceAccessMethods != nil && !slices.Contains(spec.SourceAccessMethods, source.Access.Method) {
 			return nil, fmt.Errorf("source access method %s is not supported by this operation", source.Access.Method)
 		}
@@ -1089,6 +1122,9 @@ func (s *WorkflowEngineService) deriveWorkflowAccessPlan(
 		})
 		if err != nil {
 			return nil, fmt.Errorf("resolve target: %w", err)
+		}
+		if (spec.CreateOnly && target.WriteMode != workflowaccess.WriteModeCreate) || (spec.TargetAccessMethods != nil && !slices.Contains(spec.TargetAccessMethods, target.Access.Method)) {
+			return nil, errSemanticBinding
 		}
 	}
 	var plan commonModels.JSONMap

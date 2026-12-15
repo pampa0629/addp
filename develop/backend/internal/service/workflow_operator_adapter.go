@@ -37,6 +37,9 @@ type workflowParameterPresentation struct {
 
 type workflowAccessPlanSpec struct {
 	SourceAccessMethods []string
+	TargetAccessMethods []string
+	SingleFile          bool
+	CreateOnly          bool
 	SourceFormat        string
 	SourceFormats       []string
 	SourceKind          string
@@ -53,6 +56,10 @@ type workflowAccessPlanSpec struct {
 }
 
 var workflowOperatorAdapterSpecs = map[string]map[string]workflowOperatorAdapterSpec{
+	"ai_workflow": {
+		"raster_load": semanticRasterAdapter("raster_load"),
+		"raster_save": semanticRasterAdapter("raster_save"),
+	},
 	"geopython_workflow": {
 		"load":              workflowPythonLoadAdapterSpec(),
 		"raster_load":       workflowRasterAdapterSpec("raster_load"),
@@ -100,6 +107,33 @@ func workflowVectorTileAdapterSpec() workflowOperatorAdapterSpec {
 }
 
 // Raster IO uses the same access-plan adapter, with source/target independently optional.
+func semanticRasterAdapter(id string) workflowOperatorAdapterSpec {
+	spec := workflowRasterAdapterSpec(id)
+	if id == "raster_load" {
+		spec.AccessPlan.SingleFile = true
+		spec.AccessPlan.SourceFormats = []string{"tiff"}
+	} else {
+		spec.AccessPlan.TargetFormatOption = ""
+		spec.AccessPlan.TargetFormatValues = nil
+		spec.ParameterPresentation = nil
+		spec.AccessPlan.CreateOnly = true
+		spec.AccessPlan.TargetAccessMethods = []string{workflowaccess.MethodMountedPath}
+	}
+	for i := range spec.PublicParameters {
+		p := &spec.PublicParameters[i]
+		switch p.Name {
+		case "source_resource":
+			p.UIConfig["file_formats"] = spec.AccessPlan.SourceFormats
+		case "target_resource":
+			p.UIConfig["target_name_extension"] = ".tif"
+			p.UIConfig["engine_families"] = []string{"file"}
+		case "write_mode":
+			p.Enum = []string{workflowaccess.WriteModeCreate}
+		}
+	}
+	return spec
+}
+
 func workflowRasterAdapterSpec(id string) workflowOperatorAdapterSpec {
 	options := []commonModels.ParameterDescriptor(nil)
 	if id == "raster_to_cog" {

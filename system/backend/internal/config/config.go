@@ -150,6 +150,7 @@ func Load() *Config {
 			"addp-develop":                    getEnv("DEVELOP_SERVICE_CLIENT_SECRET", ""),
 			"addp-jupyter":                    getEnv("JUPYTER_METRICS_SERVICE_CLIENT_SECRET", ""),
 			"addp-supermap":                   getEnv("SUPERMAP_METRICS_SERVICE_CLIENT_SECRET", ""),
+			"addp-ai-workflow":                getEnv("AI_WORKFLOW_SERVICE_CLIENT_SECRET", ""),
 			"addp-document":                   getEnv("DOCUMENT_WORKFLOW_SERVICE_CLIENT_SECRET", ""),
 			"addp-duckdb":                     getEnv("DUCKDB_SERVICE_CLIENT_SECRET", ""),
 			"addp-gateway":                    getEnv("GATEWAY_SERVICE_CLIENT_SECRET", ""),

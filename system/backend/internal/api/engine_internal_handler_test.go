@@ -230,11 +230,20 @@ func TestRegisterRuntimeEngineKeepsSubmittedCapabilitiesForBuiltinCustomRuntime(
 }
 
 func TestBuiltinSparkRegistrationRecordsAuthenticatedOwner(t *testing.T) {
+	testBuiltinWorkflowRegistration(t, "spark_workflow", "addp-spark")
+}
+
+func TestBuiltinAIWorkflowRegistrationRecordsAuthenticatedOwner(t *testing.T) {
+	testBuiltinWorkflowRegistration(t, "ai_workflow", "addp-ai-workflow")
+}
+
+func testBuiltinWorkflowRegistration(t *testing.T, engineType, owner string) {
+	t.Helper()
 	address, port := newOfflineRuntimeTestServer(t)
 	db := newRuntimeRegistrationTestDB(t)
 	repo := repository.NewEngineRepository(db)
 	handler := NewEngineHandler(service.NewEngineService(repo, nil, nil))
-	register := func(clientID string, builtin bool) int {
+	register := func(clientID, kind string, builtin bool) int {
 		t.Helper()
 		router := gin.New()
 		router.Use(func(c *gin.Context) {
@@ -244,7 +253,7 @@ func TestBuiltinSparkRegistrationRecordsAuthenticatedOwner(t *testing.T) {
 			c.Next()
 		})
 		router.POST("/runtime/engines", handler.RegisterRuntimeEngine)
-		payload := fmt.Sprintf(`{"engine_type":"spark_workflow","name":"Spark Runtime","connection_info":{"protocol":"http","port":%d},"capabilities":{"schema_version":"engine.capabilities/v1","engine_type":"spark_workflow","engine_family":"workflow","compute":{"workflow":{"supported":true,"runtime_api":"addp.workflow/v1","dynamic_operators":true}}},"is_builtin":%t}`, port, builtin)
+		payload := fmt.Sprintf(`{"engine_type":"%s","name":"Workflow Runtime","connection_info":{"protocol":"http","port":%d},"capabilities":{"schema_version":"engine.capabilities/v1","engine_type":"%s","engine_family":"workflow","compute":{"workflow":{"supported":true,"runtime_api":"addp.workflow/v1","dynamic_operators":true}}},"is_builtin":%t}`, kind, port, kind, builtin)
 		req := httptest.NewRequest(http.MethodPost, "/runtime/engines", bytes.NewBufferString(payload))
 		req.RemoteAddr = address
 		req.Header.Set("Content-Type", "application/json")
@@ -252,30 +261,40 @@ func TestBuiltinSparkRegistrationRecordsAuthenticatedOwner(t *testing.T) {
 		router.ServeHTTP(w, req)
 		return w.Code
 	}
-	if got := register("addp-meta", true); got != 403 {
+	for _, tc := range []struct {
+		kind    string
+		builtin bool
+	}{
+		{"custom_workflow", true}, {"spark_workflow", true}, {"ai_workflow", false}, {" AI_WORKFLOW ", true},
+	} {
+		if got := register("addp-ai-workflow", tc.kind, tc.builtin); got != http.StatusForbidden {
+			t.Fatalf("AI registration %v returned HTTP %d", tc, got)
+		}
+	}
+	if got := register("addp-meta", engineType, true); got != 403 {
 		t.Fatalf("foreign registrar HTTP %d", got)
 	}
-	if got := register("addp-spark", true); got != 202 {
-		t.Fatalf("Spark registration HTTP %d", got)
+	if got := register(owner, engineType, true); got != 202 {
+		t.Fatalf("Owner registration HTTP %d", got)
 	}
 	var engine models.Engine
-	if err := db.Where("engine_type=?", "spark_workflow").First(&engine).Error; err != nil || engine.RuntimeRegistrar != "addp-spark" {
+	if err := db.Where("engine_type=?", engineType).First(&engine).Error; err != nil || engine.RuntimeRegistrar != owner {
 		t.Fatalf("registrar=%q err=%v", engine.RuntimeRegistrar, err)
 	}
 	if err := db.Model(&engine).UpdateColumn("runtime_registrar", nil).Error; err != nil {
 		t.Fatal(err)
 	}
-	if got := register("addp-meta", true); got != 403 {
+	if got := register("addp-meta", engineType, true); got != 403 {
 		t.Fatalf("legacy registration by foreign client HTTP %d", got)
 	}
-	if got := register("addp-meta", false); got != http.StatusForbidden {
+	if got := register("addp-meta", engineType, false); got != http.StatusForbidden {
 		t.Fatalf("downgrade of legacy builtin HTTP %d", got)
 	}
-	if got := register("addp-spark", true); got != 202 {
-		t.Fatalf("legacy registration by Spark HTTP %d", got)
+	if got := register(owner, engineType, true); got != 202 {
+		t.Fatalf("legacy registration by owner HTTP %d", got)
 	}
 	stored, err := repo.GetByID(engine.ID)
-	if err != nil || stored.RuntimeRegistrar != "addp-spark" || stored.Version <= engine.Version {
+	if err != nil || stored.RuntimeRegistrar != owner || stored.Version <= engine.Version {
 		t.Fatalf("renewing legacy registration: %v", err)
 	}
 }

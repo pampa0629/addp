@@ -10,6 +10,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/addp/common/inference"
+	"github.com/google/uuid"
 )
 
 func TestHTTPExecuteWorkflowUsesCanonicalRequestShape(t *testing.T) {
@@ -609,5 +612,66 @@ func TestSparkDispatchNeverForwardsBearerOnRedirect(t *testing.T) {
 			ServiceCredential: func(context.Context) (string, error) { return "dispatch-test-token", nil }})
 	if err == nil || received {
 		t.Fatal("Spark dispatch followed a redirect or accepted it as a successful submission")
+	}
+}
+
+func TestSemanticDispatchAndPoll(t *testing.T) {
+	id := uuid.NewString()
+	b := inference.SemanticExecution{TenantID: 7, ExecutionID: id, AuthorizationID: 17, Attempt: 1, EngineID: 5, ConnectionVersion: 2,
+		Profile: inference.ResolveProfileResponse{SchemaVersion: inference.SchemaVersion, ModelProfileID: "roof", ProfileVersion: 1, DeploymentID: "cpu"}}
+	runtimeID := uuid.NewString()
+	credential := func(context.Context) (string, error) { return "tenant-workflow", nil }
+	req := WorkflowExecuteRequest{DisplayLanguage: "en", ServiceCredential: credential, Runtime: &WorkflowRuntimeContext{TenantID: 7, ExecutionAuthorization: WorkflowExecutionAuthorization{ID: 17, Effects: []string{"read", "write"}}, SemanticExecution: &b}}
+	redirect := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer tenant-workflow" {
+			t.Error("missing tenant credential")
+		}
+		if r.URL.Path == "/unexpected" {
+			t.Error("followed redirect")
+			return
+		}
+		if redirect {
+			http.Redirect(w, r, "/unexpected", 307)
+			return
+		}
+		switch r.URL.Path {
+		case "/api/workflow":
+			var body struct {
+				Runtime WorkflowRuntimeContext `json:"runtime"`
+			}
+			if json.NewDecoder(r.Body).Decode(&body) != nil || body.Runtime.SemanticExecution == nil || *body.Runtime.SemanticExecution != b {
+				t.Error("binding lost")
+			}
+			w.WriteHeader(http.StatusAccepted)
+		case "/api/executions/" + runtimeID:
+		default:
+			t.Error(r.URL.Path)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"execution_id": runtimeID, "status": "running"})
+	}))
+	defer server.Close()
+	conn := ConnectionInfo{"protocol": "http", "host": "127.0.0.1", "port": server.Listener.Addr().(*net.TCPAddr).Port}
+	ctx := t.Context()
+	result, err := HTTPExecuteWorkflow(ctx, conn, req)
+	if err != nil || result.ExecutionID != runtimeID {
+		t.Fatal(err)
+	}
+	statusCtx := WithWorkflowStatusCredential(ctx, credential)
+	status, err := HTTPGetExecutionStatus(statusCtx, conn, runtimeID)
+	if err != nil || status.ExecutionID != runtimeID {
+		t.Fatal(err)
+	}
+	redirect = true
+	if _, err := HTTPExecuteWorkflow(ctx, conn, req); err == nil {
+		t.Error("dispatch redirect")
+	}
+	if _, err := HTTPGetExecutionStatus(statusCtx, conn, runtimeID); err == nil {
+		t.Error("status redirect")
+	}
+	redirect = false
+	req.Runtime.TenantID = 8
+	if _, err := HTTPExecuteWorkflow(ctx, conn, req); err == nil {
+		t.Error("forged tenant")
 	}
 }

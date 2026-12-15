@@ -1,0 +1,78 @@
+{
+  "permissions": [
+    {
+      "key": "develop.semantic_execution.read",
+      "owner_module": "develop",
+      "action": "read",
+      "risk_level": "medium",
+      "allowed_scope_types": [
+        "tenant"
+      ],
+      "tenant_customizable": false,
+      "delegable": false,
+      "status": "active",
+      "name_i18n_key": "permissions.develop.semantic_execution.read.name",
+      "description_i18n_key": "permissions.develop.semantic_execution.read.description"
+    },
+    {
+      "key": "inference.semantic_profile.read",
+      "owner_module": "inference",
+      "action": "read",
+      "risk_level": "medium",
+      "allowed_scope_types": [
+        "tenant"
+      ],
+      "tenant_customizable": false,
+      "delegable": false,
+      "status": "active",
+      "name_i18n_key": "permissions.inference.semantic_profile.read.name",
+      "description_i18n_key": "permissions.inference.semantic_profile.read.description"
+    },
+    {
+      "key": "inference.semantic_segment.execute",
+      "owner_module": "inference",
+      "action": "execute",
+      "risk_level": "medium",
+      "allowed_scope_types": [
+        "tenant"
+      ],
+      "tenant_customizable": false,
+      "delegable": false,
+      "status": "active",
+      "name_i18n_key": "permissions.inference.semantic_segment.execute.name",
+      "description_i18n_key": "permissions.inference.semantic_segment.execute.description"
+    }
+  ],
+  "roles": [
+    {
+      "key": "tenant.ai_workflow_runtime",
+      "role_type": "tenant_builtin",
+      "allowed_scope_types": [
+        "tenant"
+      ],
+      "allowed_principal_types": [
+        "service_principal"
+      ],
+      "name_i18n_key": "roles.tenant.ai_workflow_runtime.name",
+      "description_i18n_key": "roles.tenant.ai_workflow_runtime.description",
+      "permissions": [
+        "inference.semantic_segment.execute"
+      ]
+    },
+    {
+      "key": "tenant.inference_runtime",
+      "role_type": "tenant_builtin",
+      "allowed_scope_types": [
+        "tenant"
+      ],
+      "allowed_principal_types": [
+        "service_principal"
+      ],
+      "name_i18n_key": "roles.tenant.inference_runtime.name",
+      "description_i18n_key": "roles.tenant.inference_runtime.description",
+      "permissions": [
+        "develop.semantic_execution.read"
+      ]
+    }
+  ]
+}

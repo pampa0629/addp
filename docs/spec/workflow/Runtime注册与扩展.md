@@ -10,6 +10,8 @@
 
 GeoPython Workflow / Spark Workflow 等生产内置运行时的注册由所属模块使用独立 Service Principal 和 Confidential OAuth Client 完成：先以 `context_type=platform` 通过 Client Credentials Grant 获取短期 Platform Service Access Token，再调用 System 唯一的公开注册 API，并且只发送 `Authorization: Bearer <service_access_token>`。不得调用 `/api/v1/internal/**`，不得发送 `X-Internal-API-Key` 或 `X-Tenant-ID`。需要外部 SDK 或许可绑定的运行时（例如 SuperMap Workflow）也可以启动后由 System 扩展引擎表单手动注册。
 
+平台自注册入口只允许 `addp-ai-workflow` 登记内置 `ai_workflow`，该客户端不能登记其他类型或操作模块实例。System 从平台令牌取得登记者，续登记时核对原端点。该运行时只声明支持动态算子目录的 `addp.workflow/v1` 工作流能力，混入推理、查询、脚本、存储或发布能力时拒绝登记。角色 `platform.ai_workflow_runtime` 仅含 `system.runtime_registry.update`。独立凭据 `AI_WORKFLOW_SERVICE_CLIENT_SECRET` 留空时禁用，移除后由 System 在重新装载配置时撤销旧令牌。此身份不产生租户成员关系、数据访问权或模型调用权。完成登记也不代表识别任务已可用。
+
 内置 `spark_workflow` 作为 Develop 租户服务令牌的接收端时，System 只接受固定平台服务客户端 `addp-spark` 对该内置实例的登记。System 从已认证的服务身份记录登记者，并在既有实例重新登记时核对同一运行端点；历史记录必须由该客户端重新登记后才取得此证明。Develop 从本次授权所指的运行时实例取得登记事实，发送令牌前核对内置属性、平台归属、Spark 工作流类型和登记者。租户手动登记扩展实例不会取得该证明。
 
 Math Workflow 是 `addp.workflow/v1` 参考实现，可以随 ADDP 开发环境启动服务，但不随启动自动注册。需要使用时，在 System 引擎管理中选择“注册扩展引擎”，填入 `engine_type=math_workflow`、默认端口 `8089`，可先通过表单“检查服务”确认 `/health` 与 `/api/operators` 可达，再测试连接并保存。

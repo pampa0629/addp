@@ -99,17 +99,24 @@ func HTTPExecuteWorkflow(ctx context.Context, connInfo ConnectionInfo, req Workf
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept-Language", req.DisplayLanguage)
 	spark := req.Runtime != nil && req.Runtime.SparkCluster != nil
-	if spark {
+	semantic := req.Runtime != nil && req.Runtime.SemanticExecution != nil
+	if semantic {
+		bound := req.Runtime.SemanticExecution
+		if spark || req.EngineID != 0 || len(req.InputData) > 0 || !bound.Valid() || bound.TenantID != req.Runtime.TenantID || bound.AuthorizationID != req.Runtime.ExecutionAuthorization.ID {
+			return nil, fmt.Errorf("invalid semantic workflow dispatch")
+		}
+	}
+	if spark || semantic {
 		if private || req.ServiceCredential == nil {
-			return nil, fmt.Errorf("invalid Spark workflow dispatch credential")
+			return nil, fmt.Errorf("invalid workflow dispatch credential")
 		}
 		ctx = context.WithValue(ctx, workflowPrivateCredentialKey{}, req.ServiceCredential)
 	}
-	if err := authorizeWorkflowRequest(ctx, httpReq, private || spark); err != nil {
+	if err := authorizeWorkflowRequest(ctx, httpReq, private || spark || semantic); err != nil {
 		return nil, err
 	}
 	client := &http.Client{Timeout: workflowRuntimeTimeout(req.Timeout)}
-	if private || spark {
+	if private || spark || semantic {
 		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	}
 	resp, err := client.Do(httpReq)
@@ -151,6 +158,9 @@ func HTTPExecuteWorkflow(ctx context.Context, connInfo ConnectionInfo, req Workf
 		if key != "status" && key != "execution_id" && key != "error" && key != "error_code" && key != "details" && key != "execution_time_ms" {
 			result.Result[key] = value
 		}
+	}
+	if semantic && (resp.StatusCode != http.StatusAccepted || !workflowPrivateUUID(result.ExecutionID)) {
+		return nil, fmt.Errorf("invalid semantic workflow receipt (HTTP %d)", resp.StatusCode)
 	}
 	if private && resp.StatusCode != http.StatusAccepted {
 		return result, fmt.Errorf("private workflow dispatch returned HTTP %d", resp.StatusCode)
@@ -288,6 +298,11 @@ func runtimeFailureFromStandardFields(operation string, status string, errorText
 		parts = append(parts, details)
 	}
 	return fmt.Errorf("%s", strings.Join(parts, ": "))
+}
+
+// WithWorkflowStatusCredential scopes authorization to polling the registered workflow endpoint.
+func WithWorkflowStatusCredential(ctx context.Context, credential WorkflowRuntimeCredential) context.Context {
+	return context.WithValue(ctx, workflowPrivateCredentialKey{}, credential)
 }
 
 func HTTPGetExecutionStatus(ctx context.Context, connInfo ConnectionInfo, executionID string) (*WorkflowExecutionStatus, error) {
