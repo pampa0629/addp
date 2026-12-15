@@ -51,7 +51,7 @@ func queuedCancelFixture(t *testing.T) (*BuildService, *gorm.DB, models.BuildTas
 
 func TestCancelTaskWithoutLocalRuntimePersistsIntent(t *testing.T) {
 	svc, db, task, e := queuedCancelFixture(t)
-	_, lease, runtime, _, err := svc.buildRepo.ClaimBuild(t.Context(), *e, "different-backend", time.Minute)
+	_, lease, runtime, _, err := svc.buildRepo.ClaimBuild(t.Context(), *e, "different-backend", time.Minute, func() bool { return true })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +93,7 @@ func TestUnstartedCancellationDoesNotManufactureRuntimeOrEraseCheckpoints(t *tes
 	if mat.ProcessedChunks != 3 {
 		t.Fatal("cancellation erased prior material facts")
 	}
-	if _, _, _, _, err := svc.buildRepo.ClaimBuild(t.Context(), *e, "late", time.Minute); err == nil {
+	if _, _, _, _, err := svc.buildRepo.ClaimBuild(t.Context(), *e, "late", time.Minute, func() bool { return true }); err == nil {
 		t.Fatal("cancelled pending execution was claimed")
 	}
 }
