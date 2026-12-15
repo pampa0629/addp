@@ -52,6 +52,8 @@
       "actions": "Actions",
       "publish": "Publish",
       "preview": "Preview",
+      "memberPreview": "Preview map",
+      "memberDenied": "Cannot preview this map service. Ask the publisher to check your service access and their read access to the source data.",
       "name": "Service name",
       "nameRule": "Start with a lowercase English letter. Use only lowercase English letters, digits and hyphens (-), up to 63 characters.",
       "nameError": "Enter a valid service name, for example iserver-test.",

@@ -620,6 +620,7 @@ test('map workspace draft publishes and previews through its fixed WMS URL', asy
   let allowed = true
   let draft
   const bounds = []
+  let imageDenied = false
   let srs = 'EPSG:4326'
   let box = 'minx="114" miny="38" maxx="119" maxy="42"'
   const wmsURL = 'https://publish.example.test/wms/china'
@@ -652,6 +653,7 @@ test('map workspace draft publishes and previews through its fixed WMS URL', asy
       `<WMT_MS_Capabilities><Capability><Layer><SRS>${srs}</SRS><BoundingBox SRS="${srs}" ${box}/></Layer></Capability></WMT_MS_Capabilities>` })
     expect(query.get('LAYERS')).toBe('map')
     expect(query.get('SRS')).toBe(srs)
+    if (imageDenied) return route.fulfill({ status: 403, headers, json: { error: 'forbidden' } })
     bounds.push(query.get('BBOX').split(',').map(Number))
     const encoded = await page.evaluate(([width, height]) => {
       const canvas = document.createElement('canvas')
@@ -705,6 +707,9 @@ test('map workspace draft publishes and previews through its fixed WMS URL', asy
   await detail.getByRole('tab', { name: '来源与配置' }).click()
   await expect(detail.getByRole('row').filter({ hasText: '数据引擎名称' })).toContainText('China share')
   await expect(detail.getByRole('row').filter({ hasText: '数据引擎 ID' }).getByText('9', { exact: true })).toBeVisible()
+  await detail.getByRole('tab', { name: '调用与测试' }).click()
+  const memberPreview = detail.getByRole('button', { name: '预览地图' })
+  await expect(memberPreview).toHaveCount(0)
   await detail.getByRole('button', { name: '← 返回' }).click()
   await expect(detail).toHaveCount(0)
   const actions = service.getByRole('button', { name: /^(详情|停用|自测)$/ })
@@ -746,6 +751,36 @@ test('map workspace draft publishes and previews through its fixed WMS URL', asy
   await expect(service.getByRole('textbox')).toHaveValue(wmsURL)
   await service.getByRole('button', { name: '自测' }).click()
   await expectRenderedMap()
+  await page.getByRole('dialog').locator('.el-dialog__headerbtn').click()
+
+  // A member can invoke the WMS without reading its source or managing the service.
+  draft = { ...draft, publisher_self: false }
+  await page.route('**/api/v1/meta/items/71', route => route.fulfill({ status: 403, json: {} }))
+  await page.route('**/api/v1/service/application-access/map/1', route => route.fulfill({ json: { can_manage: false } }))
+  calls.length = 0
+  allowed = false
+  await page.goto(`${standaloneURL}#/maps/1`)
+  await detail.getByRole('tab', { name: '调用与测试' }).click()
+  await expect(detail.getByRole('button', { name: /自测|停用/ })).toHaveCount(0)
+  await expect(memberPreview).toBeVisible()
+  expect(calls).toEqual([])
+  await memberPreview.click()
+  await expect(page.getByRole('alert')).toContainText('无法预览此地图服务')
+  expect(calls).toEqual(['GetCapabilities'])
+  allowed = true
+  await memberPreview.click()
+  await expectRenderedMap()
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  imageDenied = true
+  await page.getByRole('dialog').locator('.ol-zoom-in').click()
+  await expect(page.getByRole('dialog')).toBeHidden()
+  await expect(page.getByRole('alert')).toContainText('无法预览此地图服务')
+  expect(calls).toEqual(['GetCapabilities', 'GetCapabilities', 'GetMap', 'GetMap'])
+  draft.offline = true
+  await page.reload()
+  await detail.getByRole('tab', { name: '调用与测试' }).click()
+  await expect(detail.getByRole('textbox')).toHaveValue(wmsURL)
+  await expect(memberPreview).toHaveCount(0)
 })
 
 test('catalog groups published maps with registered WMS and keeps their identities separate', async ({ page }) => {

@@ -52,6 +52,8 @@
       "actions": "操作",
       "publish": "发布",
       "preview": "自测",
+      "memberPreview": "预览地图",
+      "memberDenied": "无法预览此地图服务。请联系发布人核对你的调用权和数据来源的读取权限。",
       "name": "服务名称",
       "nameRule": "以小写英文字母开头，只能用小写英文字母、数字和连字符（-），最多 63 个字符。",
       "nameError": "服务名称格式有误，例如可用 iserver-test。",
