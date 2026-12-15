@@ -1,0 +1,89 @@
+"""addp.workflow/v1 application. No anonymous or self-authorized execution path."""
+from time import monotonic
+
+from flask import Flask, jsonify, request
+from osgeo import gdal
+
+from addp_common.workflow_runtime import ExecutionRegistry
+from addp_common.workflow_runtime.admission import AdmissionLimits, ExecutionAdmission, RuntimeBusy
+from addp_common.workflow_runtime.health import health_dependency, runtime_health
+from workflow import Pipeline, operators, validate
+
+
+def create_app(authorize, can_read):
+    """The host must authenticate the dispatcher and resolve the exact execution
+    independently of the request. Status reads require that same execution scope.
+    """
+    app = Flask(__name__)
+    registry = ExecutionRegistry()
+    scopes = {}
+    admission = ExecutionAdmission(AdmissionLimits(1, 4), AdmissionLimits(1, 1))
+    started = monotonic()
+
+    def language():
+        return "en" if request.accept_languages.best_match(["zh-cn", "en"]) == "en" else "zh-cn"
+
+    def failure(code, status):
+        return jsonify(status="failed", error_code=code, error=code), status
+
+    @app.get("/health")
+    def health():
+        def probe():
+            return {"operators_count": len(operators()), "dependencies": {
+                "gdal": health_dependency(gdal.GetDriverByName("GTiff") is not None and
+                                          gdal.GetDriverByName("VRT") is not None, version=gdal.VersionInfo("RELEASE_NAME"))
+            }}
+        body, status = runtime_health("ai-workflow-engine", "1.0.0", int(monotonic()-started), probe)
+        return jsonify(body), status
+
+    @app.get("/api/operators")
+    def catalog():
+        category = request.args.get("category")
+        items = [item for item in operators(language()) if not category or item["category"] == category]
+        return jsonify(status="success", operators=items, count=len(items))
+
+    @app.post("/api/operators/<name>/invoke")
+    def direct(name):
+        if name not in {op["id"] for op in operators()}:
+            return failure("OPERATOR_NOT_FOUND", 404)
+        return failure("DIRECT_NOT_SUPPORTED", 403)
+
+    @app.post("/api/workflow")
+    def submit():
+        start = monotonic()
+        body = request.get_json(silent=True)
+        if (not isinstance(body, dict) or body.get("input_data", {}) != {} or "engine_id" in body
+                or not isinstance(body.get("runtime"), dict) or not isinstance(body.get("workflow_def"), dict)):
+            return failure("WORKFLOW_INVALID", 400)
+        timeout = body.get("timeout_seconds", 120)
+        if type(timeout) is not int or not 0 < timeout <= 86400:
+            return failure("INVALID_PARAMS", 400)
+        definition, runtime = body["workflow_def"], body["runtime"]
+        try:
+            execution = authorize(request)
+            if execution is None:
+                raise PermissionError
+            validate(definition, runtime, execution)
+            runner = Pipeline(execution, runtime, language(), start + timeout)
+            snapshot = registry.submit(runner, definition, admission=admission, tenant_id=execution.tenant_id)
+            scopes[snapshot.execution_id] = (execution.tenant_id, execution.authorization_id)
+        except PermissionError:
+            return failure("FORBIDDEN", 403)
+        except ValueError:
+            return failure("WORKFLOW_INVALID", 400)
+        except RuntimeBusy:
+            return failure("RUNTIME_BUSY", 503)
+        return jsonify(status=snapshot.status, execution_id=snapshot.execution_id,
+                       execution_time_ms=(monotonic()-start)*1000), 202
+
+    @app.get("/api/executions/<execution_id>")
+    def status(execution_id):
+        scope = scopes.get(execution_id)
+        if scope is None or not can_read(request, *scope):
+            return failure("EXECUTION_NOT_FOUND", 404)
+        snapshot = registry.get(execution_id)
+        if snapshot is None:
+            return failure("EXECUTION_NOT_FOUND", 404)
+        return jsonify(snapshot.to_dict())
+
+    return app
