@@ -81,6 +81,16 @@ definitions:
       name:
         type: string
     type: object
+  client.ServiceMember:
+    properties:
+      display_name:
+        type: string
+      membership_id:
+        example: "0"
+        type: string
+      username:
+        type: string
+    type: object
   dataitem.ItemDescriptor:
     properties:
       dataType:
@@ -1158,16 +1168,6 @@ definitions:
       status_code:
         type: integer
     type: object
-  github_com_addp_service_internal_models.MapAccessRule:
-    properties:
-      granted_at:
-        type: string
-      membership_id:
-        example: "0"
-        type: string
-      revoked_at:
-        type: string
-    type: object
   github_com_addp_service_internal_models.MapDefinition:
     properties:
       map_name:
@@ -1954,10 +1954,22 @@ definitions:
         type: boolean
       managers:
         items:
-          type: string
+          $ref: '#/definitions/client.ServiceMember'
         type: array
       owner:
         type: boolean
+    type: object
+  github_com_addp_service_internal_service.MapAccessGrant:
+    properties:
+      display_name:
+        type: string
+      granted_at:
+        type: string
+      membership_id:
+        example: "0"
+        type: string
+      username:
+        type: string
     type: object
   github_com_addp_service_internal_service.RuntimePolicyResponse:
     properties:
@@ -2192,7 +2204,7 @@ definitions:
     properties:
       data:
         items:
-          $ref: '#/definitions/github_com_addp_service_internal_models.MapAccessRule'
+          $ref: '#/definitions/github_com_addp_service_internal_service.MapAccessGrant'
         type: array
     type: object
   internal_api.mapServiceDTO:
@@ -2225,6 +2237,11 @@ definitions:
     - serving_engine_id
     - source_item_id
     - title
+    type: object
+  internal_api.memberSearch:
+    properties:
+      search:
+        type: string
     type: object
   plan.Aggregate:
     properties:
@@ -3183,6 +3200,77 @@ paths:
       x-addp-auth-mode: permission
       x-addp-required-permissions:
       - service.application_access.update
+  /application-access/{kind}/{id}/member-search:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 服务类型 | Service type
+        enum:
+        - query
+        - map
+        in: path
+        name: kind
+        required: true
+        type: string
+      - description: 服务 ID | Service ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 姓名或账号关键词 | Name or username term
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_api.memberSearch'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/client.ServiceMember'
+            type: array
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "401":
+          description: Unauthorized
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "403":
+          description: Forbidden
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "503":
+          description: Service Unavailable
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      security:
+      - BearerAuth: []
+      summary: 搜索本服务的候选授权管理者 | Search for service access managers
+      tags:
+      - ServiceConsumer
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - service.application_access.update
   /catalog-resources/changes:
     get:
       description: 按不透明游标返回 QueryService 的最小检索摘要变化，仅供 Catalog 服务消费 | Return QueryService
@@ -3959,6 +4047,69 @@ paths:
               type: string
             type: object
       summary: 授予同租户用户 WMS 调用权 | Grant WMS invocation to a tenant user
+      tags:
+      - MapService
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - service.map_access.update
+  /maps/{id}/access-grants/member-search:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 地图服务 ID | Map service ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: 姓名或账号关键词 | Name or username term
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_api.memberSearch'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/client.ServiceMember'
+            type: array
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "401":
+          description: Unauthorized
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "403":
+          description: Forbidden
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "503":
+          description: Service Unavailable
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      security:
+      - BearerAuth: []
+      summary: 搜索地图调用权接收方 | Search map access recipients
       tags:
       - MapService
       x-addp-auth-mode: permission
