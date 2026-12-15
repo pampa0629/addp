@@ -11857,6 +11857,42 @@ def test_dem_cut_fill_metadata_executable_example_existing_dataframe_schema(tmp_
     assert preview['preview_rows'][0]['fill_volume_m3']==36.
 
 
+@pytest.mark.parametrize('case', ['max-fill', 'max-cut', 'cancellation', 'subnormal-sum'])
+def test_dem_cut_fill_finite_limits_workflow_preview_and_csv(tmp_path, case):
+    import csv
+    largest, smallest = np.finfo(float).max, math.ulp(0.)
+    changes, area, volumes = {
+        'max-fill': ([largest], 1., (0., largest, largest)),
+        'max-cut': ([-largest], 1., (largest, 0., -largest)),
+        # Each rounded total is identical but their exact difference is nonzero.
+        'cancellation': ([largest, -largest, smallest], 1., (largest, largest, smallest)),
+        # Each contribution rounds to zero on its own.
+        'subnormal-sum': ([smallest] * 4, .25, (0., smallest, smallest)),
+    }[case]
+    after = np.array([changes])
+    paths = _cut_fill_pair(tmp_path, np.zeros_like(after), after, step=(area, 1.))
+    originals = [p.read_bytes() for p in paths]
+    spec = next(item for item in list_operators() if item['id'] == 'raster_cut_fill')
+    tasks = [{'id': name, 'operator': 'raster_load', 'params': {'access_plan': source_plan(path)},
+              'depends_on': []} for name, path in zip(('source', 'after'), paths)]
+    tasks.append({'id': 'stats', **spec['detailed_description']['workflow_example'],
+                  'depends_on': ['source', 'after']})
+    target = tmp_path / 'limits.csv'
+    tasks.append({'id': 'save', 'operator': 'save', 'depends_on': ['stats'],
+                  'params': {'input_df': {'$ref': 'stats'}, 'connection_info': {'mount_path': str(tmp_path)},
+                             'path': target.name, 'mode': 'fail'}})
+    result = execute_workflow({'tasks': tasks})
+    assert result['status'] == 'success', result
+    preview, = json.loads(result['all_results']['stats'])['preview_rows']
+    with target.open(encoding='utf-8', newline='') as stream:
+        saved, = csv.DictReader(stream)
+    assert list(saved) == _CUT_FILL_COUNTS + _CUT_FILL_MEASURES
+    for key, expected in zip(_CUT_FILL_MEASURES[-3:], volumes):
+        assert type(preview[key]) is float and preview[key] == expected
+        assert float(saved[key]) == expected
+    assert [p.read_bytes() for p in paths] == originals
+
+
 @pytest.mark.parametrize('case',['direct','filled','reclassified','empty','bad-band','save-failure'])
 @pytest.mark.parametrize('language',['zh-cn','en'])
 def test_dem_cut_fill_async_table_save_frozen_failure_language_and_cleanup(tmp_path,monkeypatch,case,language):
