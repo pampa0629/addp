@@ -1,5 +1,12 @@
 {
   "service": {
+    "management": {
+      "overview": "Overview",
+      "configuration": "Source and configuration",
+      "invoke": "Access and testing",
+      "more": "More",
+      "engineId": "Serving engine ID"
+    },
     "access": {
       "title": "Application access",
       "consumer": "Select an API consumer",
@@ -124,6 +131,7 @@
       "hoursAgo": "{n} hours ago",
       "daysAgo": "{n} days ago",
       "sourceType": {
+        "map": "Map service",
         "query": "Query Service",
         "registered": "Registered Service",
         "tile": "Tile Service",
@@ -139,6 +147,9 @@
     "catalog": {
       "sourcesFailed": "Could not load the following services: {sources}",
       "title": "Service Catalog",
+      "manageMap": "Manage maps",
+      "manageTile": "Manage tiles",
+      "manageGraph": "Manage graph queries",
       "manageQuery": "Manage Query Services",
       "manageRegistered": "Manage Registered Services",
       "tabAll": "All Services",

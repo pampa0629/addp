@@ -276,7 +276,7 @@ func TestRuntimeNodesLocateWorkersWithoutChangingRoutingFacts(t *testing.T) {
 		t.Fatal(err)
 	}
 	before, _ := registry.GetModule("meta")
-	revision, err := repo.GetRegistryRevision()
+	revision, err := repo.GetRegistryRevision(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -296,7 +296,7 @@ func TestRuntimeNodesLocateWorkersWithoutChangingRoutingFacts(t *testing.T) {
 		t.Fatal(err)
 	}
 	after, _ := registry.GetModule("meta")
-	afterRevision, err := repo.GetRegistryRevision()
+	afterRevision, err := repo.GetRegistryRevision(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -319,7 +319,7 @@ func TestRuntimeNodesLocateWorkersWithoutChangingRoutingFacts(t *testing.T) {
 		t.Fatal(err)
 	}
 	before, _ = registry.GetModule("meta")
-	revision, err = repo.GetRegistryRevision()
+	revision, err = repo.GetRegistryRevision(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -328,7 +328,7 @@ func TestRuntimeNodesLocateWorkersWithoutChangingRoutingFacts(t *testing.T) {
 		t.Fatal(err)
 	}
 	after, _ = registry.GetModule("meta")
-	afterRevision, err = repo.GetRegistryRevision()
+	afterRevision, err = repo.GetRegistryRevision(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -344,7 +344,7 @@ func TestHostNodeIPsAreIndependentCanonicalRuntimeObservations(t *testing.T) {
 	if err := registry.Register(request); err != nil {
 		t.Fatal(err)
 	}
-	revision, err := repo.GetRegistryRevision()
+	revision, err := repo.GetRegistryRevision(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -370,7 +370,7 @@ func TestHostNodeIPsAreIndependentCanonicalRuntimeObservations(t *testing.T) {
 	if err != nil || oldTotal != 0 {
 		t.Fatalf("old IP remains: %d %v", oldTotal, err)
 	}
-	after, err := repo.GetRegistryRevision()
+	after, err := repo.GetRegistryRevision(t.Context())
 	if err != nil || after != revision {
 		t.Fatalf("node IP changed routing revision: %d->%d %v", revision, after, err)
 	}
@@ -402,7 +402,7 @@ func TestHeartbeatRenewsLiveLeaseWithoutReadingInstanceAndRecoversAtomically(t *
 	}); err != nil {
 		t.Fatal(err)
 	}
-	revision, err := repo.GetRegistryRevision()
+	revision, err := repo.GetRegistryRevision(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -442,7 +442,7 @@ func TestHeartbeatRenewsLiveLeaseWithoutReadingInstanceAndRecoversAtomically(t *
 	if outcome, err := repo.UpdateHeartbeatWithResult("manager", "backend-a", time.Minute); err != nil || !outcome.Recovered || !outcome.RegistryChanged {
 		t.Fatalf("expired lease: outcome=%+v err=%v", outcome, err)
 	}
-	if got, err := repo.GetRegistryRevision(); err != nil || got != revision+1 {
+	if got, err := repo.GetRegistryRevision(t.Context()); err != nil || got != revision+1 {
 		t.Fatalf("revision=%d want %d err=%v", got, revision+1, err)
 	}
 	if err := registry.Register(&models.ModuleRegistrationRequest{

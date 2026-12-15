@@ -10,7 +10,7 @@ export default {
 
   // 搜索瓦片服务
   searchServices(params) {
-    return client.get('/service/tile', { params })
+    return client.get('/service/tile/search', { params })
   },
 
   // 获取瓦片服务详情
