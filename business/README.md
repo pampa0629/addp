@@ -64,7 +64,11 @@ bash business/scripts/restart.sh -trino
 
 启动轮询 `/v1/info`，通过 CA、主机名、叶证书指纹、484 版本、协调器角色和启动状态核对才报就绪。重启复用相同的端点、证书和来源清单。System 的登记和 Develop 的批准仍由平台管理员和部署方办理。
 
-启动时将来源清单只读挂载到 `/etc/addp-trino/sources.json`，Develop 使用同一份清单。每项记录对应 System 引擎登记，以及部署方核准的 JDBC 主机和账号。`catalog` 是 SQL 三段名称的第一段，由部署方指定，须与 catalog 配置文件名对应。`version` 填来源详情的 `connection_version`，协调器批准目录仍使用目标的 `version`。以下示例复用宿主机已登记的 PostgreSQL：
+启动时将来源清单只读挂载到 `/etc/addp-trino/sources.json`，Develop 使用同一份清单。每项记录对应 System 引擎登记，以及部署方核准的 JDBC 主机和账号。
+
+在「系统管理 → 引擎管理 → Trino 引擎详情 → 联邦数据源」查看当前账号可见且与批准匹配的 **SQL 目录名**。部署方在 `TRINO_CONFIG_DIR/sources.json` 的 `catalog` 字段指定该名称，启动时加载 `TRINO_CONFIG_DIR/catalog/<目录名>.properties`。例如 `catalog` 填 `pg_source` 时，SQL 写作 `pg_source.public.orders`，配置文件名为 `pg_source.properties`。系统不会从引擎名称或类型推导目录名，引擎编辑页也不提供改名入口。目录名在同一份清单内须唯一，以小写英文字母开头，后续可用小写英文字母、数字和下划线。改名时须同步配置文件名和 Develop 批准清单，并更新引用旧目录名的 SQL。
+
+`version` 填来源详情的 `connection_version`，协调器批准目录仍使用目标的 `version`。以下示例复用宿主机已登记的 PostgreSQL：
 
 ```json
 [{"catalog":"orders_pg","engine_id":11,"version":2,"engine_type":"postgresql","host":"localhost","port":5433,"database":"business","user":"business","jdbc_host":"host.docker.internal","jdbc_user":"trino_reader"}]
