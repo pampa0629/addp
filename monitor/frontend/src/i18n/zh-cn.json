@@ -1117,7 +1117,11 @@
       "memory": "内存占用",
       "restarts": "重启次数",
       "noConfiguredNodes": "尚未配置前端采集节点",
-      "selectNode": "选择前端采集节点",
+      "coverage": "前端仅统计已发现的部署，以下节点采样不完整",
+      "partial": "缺样",
+      "pending": "待采样",
+      "knownOnly": "仅已知节点",
+      "byType": "分项查看",
       "modes": {
         "vite": "开发 · Vite",
         "compose": "Compose · Nginx",

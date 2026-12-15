@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { frontendMetrics } from '../src/utils/frontendResources.js'
 import { resolveProcessRoute, processInstanceParameters, validateProcessInstances, validateProcessSummaries, processMetrics, processRoleLabelKey, processTrendParameters, validateProcessTrend } from '../src/utils/processResources.js'
 
 const owner = { id: 7, module_name: 'monitor', instance_id: 'native-a', role: 'worker', status: 'up', node_id: '', process_metrics_declared: true }
@@ -175,4 +176,17 @@ test('module details read every role with their own history page and preserve li
   assert.throws(() => validateProcessInstances({ data: [owner], page: 2, page_size: 20, total: 1 }, 2, processInstanceParameters(state)), /invalid_resource_response/)
   assert.deepEqual(processInstanceParameters(resolveProcessRoute({ role: 'worker', detail_module: 'meta', detail_page: '2' })), { page: 1, page_size: 20, module_name: 'meta', status: 'up' })
   assert.deepEqual(resolveProcessRoute({ detail_module: '../meta', detail_page: '2' }).query, {})
+})
+
+test('frontend CPU and memory coverage are independent across container deployments', () => {
+  const compose = { mode: 'compose', cpu_cores: 0, memory_bytes: 1024 }
+  const k8s = { mode: 'kubernetes', cpu_cores: 0.25, memory_bytes: 2048 }
+  const warming = frontendMetrics([compose, { ...k8s, cpu_cores: null }])
+  assert.equal(warming.cpu, null)
+  assert.equal(warming.waiting, true)
+  assert.equal(warming.memory, 3072)
+  const missing = frontendMetrics([compose, { ...k8s, memory_bytes: null }])
+  assert.equal(missing.cpu, 0.25)
+  assert.equal(missing.memory, null)
+  assert.equal(missing.incomplete, true)
 })
