@@ -416,12 +416,14 @@ func TestPeriodicHealthChecksReconcileOnlineRuntimesOncePerRound(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	var lists, counts atomic.Int32
+	var lists, counts, reads atomic.Int32
 	if err := db.Callback().Query().After("gorm:query").Register("test:engine_reads", func(tx *gorm.DB) {
 		if tx.Statement.Table != "engines" || tx.DryRun {
 			return
 		}
 		switch tx.Statement.Dest.(type) {
+		case *models.Engine:
+			reads.Add(1)
 		case *[]models.Engine:
 			lists.Add(1)
 		case *int64:
@@ -433,6 +435,10 @@ func TestPeriodicHealthChecksReconcileOnlineRuntimesOncePerRound(t *testing.T) {
 	checker := NewHealthChecker(NewEngineService(repo, nil, nil))
 	for round := int32(1); round <= 2; round++ {
 		checker.checkAllResources(context.Background(), false)
+		t.Logf("round=%d probes=%d individual reads=%d lists=%d", round, probes.Load(), reads.Load(), lists.Load())
+		if reads.Load() != round*2 {
+			t.Errorf("want only one configuration read per probe, got %d reads for %d probes", reads.Load(), probes.Load())
+		}
 		if probes.Load() != round*2 || lists.Load() != round || counts.Load() != 0 {
 			t.Fatalf("round=%d probes=%d engine lists=%d counts=%d", round, probes.Load(), lists.Load(), counts.Load())
 		}
