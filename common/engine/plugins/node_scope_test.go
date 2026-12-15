@@ -16,6 +16,7 @@ func TestBusinessCatalogNodeScopes(t *testing.T) {
 		node, item resourcetree.ResourceType
 		path       []string
 	}{
+		{"iceberg_rest", "namespace", "table", []string{"a.b", "team/data"}},
 		{"mongodb", "database", "collection", []string{"analytics"}},
 		{"tidb", "database", "table", []string{"a.b"}},
 		{"oceanbase", "database", "table", []string{"a.b"}},
@@ -52,6 +53,21 @@ func TestBusinessCatalogNodeScopes(t *testing.T) {
 			}
 			if !root.CoversNode(node) {
 				t.Fatal("root must cover branch even with no items")
+			}
+			if tc.engine == "iceberg_rest" {
+				page := authorizationfacts.NodeIdentityPageQuery{Target: node.Target, Page: 1, PageSize: 10}
+				if _, err := page.ForEngine(tc.engine); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := page.ForEngine("postgresql"); err == nil {
+					t.Fatal("multipart namespace accepted on a schema engine")
+				}
+				if _, err := plugin.NewQueryReadSet(node.Target); err == nil || root.Covers(node.Target) {
+					t.Fatal("a namespace must not be read as a table")
+				}
+				if authorizationfacts.NodeIdentityMatchesEngine(tc.engine, plugin.TabularNamespacePath(31, "schema", "a.b")) {
+					t.Fatal("a schema must not be signed as a namespace")
+				}
 			}
 			for _, name := range []string{"current", "new"} {
 				member := append(slices.Clone(tc.path), name)

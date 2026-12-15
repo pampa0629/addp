@@ -62,23 +62,30 @@ func ValidNodeIdentityTarget(path plugin.EngineCatalogPath) bool {
 		}
 		return reflect.DeepEqual(path, plugin.FileDirectoryPath(path.EngineID, path.StringPath()))
 	}
-	if len(path.Segments) > 2 {
+	if path.Version != plugin.EngineCatalogPathVersion || path.Segments[0] != (plugin.EngineCatalogSegment{Term: "server", Kind: "server"}) {
 		return false
 	}
-	model := plugin.TabularCatalogModel(plugin.EngineCatalogTermSchema)
-	want := plugin.EngineCatalogRootPath(model, path.EngineID)
-	if len(path.Segments) == 2 {
-		name := path.Segments[1].Name
-		if name == "" || !utf8.ValidString(name) || len(name) > 512 || strings.ContainsRune(name, 0) {
+	for _, part := range path.Segments[1:] {
+		limit := 4096
+		switch part.Term {
+		case plugin.EngineCatalogTermSchema, plugin.EngineCatalogTermDatabase:
+			if len(path.Segments) != 2 {
+				return false
+			}
+			limit = 512
+		case "namespace":
+			// Repeated native segments must leave room for the table leaf.
+			if len(path.Segments) >= 64 {
+				return false
+			}
+		default:
 			return false
 		}
-		term := path.Segments[1].Term
-		if term != plugin.EngineCatalogTermSchema && term != plugin.EngineCatalogTermDatabase {
+		if part.Kind != plugin.EngineCatalogKindNamespace || part.Name == "" || !utf8.ValidString(part.Name) || len(part.Name) > limit || strings.ContainsRune(part.Name, 0) {
 			return false
 		}
-		want = plugin.TabularNamespacePath(path.EngineID, term, name)
 	}
-	return reflect.DeepEqual(path, want)
+	return true
 }
 
 func (q NodeIdentityQuery) Validate() error {
@@ -143,7 +150,7 @@ func (q NodeIdentityOwnerPageQuery) Validate() error {
 		return err
 	}
 	if q.Target.Segments[0].Term == plugin.EngineCatalogTermServer {
-		if (q.NamespaceTerm == plugin.EngineCatalogTermDatabase || q.NamespaceTerm == plugin.EngineCatalogTermSchema) &&
+		if (q.NamespaceTerm == plugin.EngineCatalogTermDatabase || q.NamespaceTerm == plugin.EngineCatalogTermSchema || q.NamespaceTerm == "namespace") &&
 			(len(q.Target.Segments) == 1 || q.Target.Segments[1].Term == q.NamespaceTerm) {
 			return nil
 		}
@@ -184,7 +191,7 @@ func (p NodeIdentityPage) Validate(tenantID uint, q NodeIdentityPageQuery) error
 	if remaining > q.PageSize {
 		remaining = q.PageSize
 	}
-	if len(p.Nodes) != remaining || (!p.Parent.Exists && p.Total != 0) || (q.Target.Segments[0].Term == "server" && len(q.Target.Segments) == 2 && p.Total != 0) {
+	if len(p.Nodes) != remaining || (!p.Parent.Exists && p.Total != 0) || (q.Target.Segments[0].Term == "server" && len(q.Target.Segments) == 2 && q.Target.Segments[1].Term != "namespace" && p.Total != 0) {
 		return errors.New("invalid node identity page size")
 	}
 	seen := make(map[string]bool, len(p.Nodes))
@@ -210,7 +217,7 @@ func (p NodeIdentityPage) Validate(tenantID uint, q NodeIdentityPageQuery) error
 // The registered provider owns the path version, root and branch kinds.
 func nodeGrantModel(engineType string) (plugin.EngineCatalogModelSpec, bool) {
 	switch engineType {
-	case "postgresql", "nfs", "minio", "gaussdb", "highgo", "opengauss", "oracle", "dameng", "ftp", "rustfs", "mysql", "tidb", "oceanbase", "starrocks", "doris", "clickhouse", "mongodb":
+	case "postgresql", "nfs", "minio", "gaussdb", "highgo", "opengauss", "oracle", "dameng", "ftp", "rustfs", "mysql", "tidb", "oceanbase", "starrocks", "doris", "clickhouse", "mongodb", "iceberg_rest":
 	default:
 		return plugin.EngineCatalogModelSpec{}, false
 	}
@@ -246,7 +253,7 @@ func NodeIdentityMatchesEngine(engineType string, path plugin.EngineCatalogPath)
 		if want.Role != plugin.EngineCatalogRoleBranch || part.Term != want.Term || !slices.Contains(want.Kinds, part.Kind) {
 			return false
 		}
-		if part.Term != plugin.EngineCatalogTermDirectory && part.Term != plugin.EngineCatalogTermPrefix {
+		if !want.Repeated && part.Term != plugin.EngineCatalogTermDirectory && part.Term != plugin.EngineCatalogTermPrefix {
 			level++
 		}
 	}

@@ -18,6 +18,7 @@ import (
 	"github.com/addp/common/datatype"
 	engineplugin "github.com/addp/common/engine/plugin"
 	"github.com/addp/common/engine/plugins/kafka"
+	pluginshared "github.com/addp/common/engine/plugins/shared"
 	commonModels "github.com/addp/common/models"
 	"github.com/addp/transfer/internal/deadletter"
 	"github.com/addp/transfer/internal/models"
@@ -317,6 +318,22 @@ func (r *DataSessionRunner) Run(ctx context.Context, claim repository.RuntimeLea
 			}
 			if result == nil {
 				return fmt.Errorf("apply continuous partition %q returned nil result", group.partition)
+			}
+			// A replay can split a previously committed batch. The target ledger
+			// may cover a COMPLETED notification that this session has yet to read.
+			if plan.CDC != nil {
+				applied, err := pluginshared.KafkaNextOffset(result.Position, group.partition)
+				if err != nil {
+					return fmt.Errorf("invalid CDC target position: %w", err)
+				}
+				end, err := pluginshared.KafkaNextOffset(changeBatch.EndPosition, group.partition)
+				if err != nil {
+					return fmt.Errorf("invalid CDC batch end: %w", err)
+				}
+				if applied < end {
+					return fmt.Errorf("CDC target partition %q confirmed offset %d before batch end %d", group.partition, applied, end)
+				}
+				result.Position = kafkaOffsetPosition(group.partition, end)
 			}
 			snapshotComplete := plan.CDC != nil && shouldScanContinuousTargetAfterBatch(plan, group.records)
 			if snapshotComplete || start.Values[databaseCDCInitialSnapshotCommittedKey] == "true" {

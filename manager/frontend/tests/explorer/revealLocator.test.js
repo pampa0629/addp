@@ -206,6 +206,76 @@ describe('explorer revealLocator', () => {
     expect(store.nodeChildrenCache[doc].children[0].locator).toBe(file)
   })
 
+  it('opens a deep NetCDF item with one visible snapshot and refreshes all path siblings on reopen', async () => {
+    const store = useExplorerStore()
+    const node = (path, id, children = []) => {
+      const type = !path ? 'root' : path.endsWith('.nc') ? 'file' : 'directory'
+      const locator = `addp://engine/14/path/${path}?type=${type}&${type === 'file' ? 'item' : 'node'}_id=${id}`
+      return { id: locator, locator, type, label: path, children, hasChildren: type !== 'file' }
+    }
+    const root = node('', 1)
+    const samples = node('format-samples', 2)
+    const dir = node('format-samples/netcdf', 3)
+    const file = node('format-samples/netcdf/S40RTS_dvs.nc', 4)
+    const sibling = node('format-samples/netcdf/other.nc', 5)
+    const other = node('other', 6)
+    const snapshot = peers => ({
+      target_locator: file.locator, ancestors: [
+        { ...root, children: [samples, other] }, { ...samples, children: [dir] },
+        { ...dir, children: peers }, file
+      ]
+    })
+    mocks.getTreeAncestors.mockResolvedValueOnce(snapshot([file, sibling])).mockResolvedValueOnce(snapshot([file]))
+    const stale = file.locator.replace('item_id=4', 'item_id=404')
+    const opened = await store.revealLocator(stale)
+    expect(mocks.getTreeAncestors).toHaveBeenCalledWith(14, stale, { includeChildren: true })
+    expect(opened.locator).toBe(file.locator)
+    expect(opened.path.slice(0, -1).every(parent => parent.loaded)).toBe(true)
+    expect([...store.expandedLocators]).toEqual([root.locator, samples.locator, dir.locator])
+    expect(store.engineTrees[14].children[1].loaded).toBeFalsy()
+    expect(store.nodeChildrenCache[dir.locator].children.map(n => n.locator)).toEqual([file.locator, sibling.locator])
+    await store.revealLocator(file.locator)
+    expect(mocks.getTreeAncestors).toHaveBeenCalledTimes(2)
+    expect(store.engineTrees[14].children[0].children[0].children.map(n => n.locator)).toEqual([file.locator])
+    expect(store.nodeChildrenCache[dir.locator].children).toHaveLength(1)
+    expect(mocks.getTree).not.toHaveBeenCalled()
+    expect(mocks.getNodeChildren).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])('keeps the latest visible list across overlapping requests, reveal first=%s', async revealFirst => {
+    const store = useExplorerStore()
+    const root = { locator: 'addp://engine/14/path/?type=root&node_id=1', type: 'root', hasChildren: true }
+    const file = { locator: 'addp://engine/14/path/test.nc?type=file&item_id=2', type: 'file' }
+    const old = { ...file, label: 'old' }
+    const fresh = { ...file, label: 'fresh' }
+    store.engineTrees[14] = { ...root, children: [] }
+    const snapshot = item => ({ target_locator: item.locator, ancestors: [{ ...root, children: [item] }, item] })
+    let release
+    const pending = new Promise(resolve => { release = resolve })
+    mocks.getTreeAncestors.mockReturnValueOnce(revealFirst ? pending : Promise.resolve(snapshot(fresh)))
+    mocks.getNodeChildren.mockReturnValueOnce(revealFirst ? Promise.resolve({ children: [fresh] }) : pending)
+    const reveal = () => store.revealLocator(file.locator)
+    const read = () => store.loadNodeChildren(root.locator)
+    const first = revealFirst ? reveal() : read()
+    await (revealFirst ? read() : reveal())
+    release(revealFirst ? snapshot(old) : { children: [old] })
+    await first
+    expect(store.engineTrees[14].children[0].label).toBe('fresh')
+    expect(store.nodeChildrenCache[root.locator].children[0].label).toBe('fresh')
+  })
+
+  it('rejects a partial expanded path before changing tree state', async () => {
+    const store = useExplorerStore()
+    const folder = { locator: 'addp://engine/14/path/data?type=directory&node_id=2', type: 'directory', children: [] }
+    const root = { locator: 'addp://engine/14/path/?type=root&node_id=1', type: 'root', children: [folder] }
+    const file = { locator: 'addp://engine/14/path/data/test.nc?type=file&item_id=3', type: 'file' }
+    mocks.getTreeAncestors.mockResolvedValueOnce({ target_locator: file.locator, ancestors: [root, folder, file] })
+    await expect(store.revealLocator(file.locator)).rejects.toThrow('incomplete resource tree path')
+    expect(store.engineTrees[14]).toBeUndefined()
+    expect(store.nodeChildrenCache).toEqual({})
+    expect(store.selectedLocator).toBeNull()
+  })
+
   it('loads sibling lists concurrently and keeps a completed child when the parent arrives last', async () => {
     const store = useExplorerStore()
     const root = 'addp://engine/14/path/?type=server&node_id=11'
@@ -297,7 +367,7 @@ describe('explorer revealLocator', () => {
 
     await expect(store.revealLocator(locator)).rejects.toBe(targetDenial)
 
-    expect(mocks.getTreeAncestors).toHaveBeenCalledWith(9, locator)
+    expect(mocks.getTreeAncestors).toHaveBeenCalledWith(9, locator, { includeChildren: true })
     expect(mocks.getTree).not.toHaveBeenCalled()
     expect(mocks.getNodeChildren).not.toHaveBeenCalled()
     expect(store.selectedLocator).toBeNull()
