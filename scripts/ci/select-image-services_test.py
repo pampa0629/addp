@@ -267,6 +267,24 @@ class SelectImageServicesTest(unittest.TestCase):
                     changed = MODULE.changed_paths_from_git(self.repository, before)
                     self.assertEqual(expected, self._select(*changed))
 
+    def test_standalone_package_does_not_build_product_images(self):
+        self.init_history()
+        source = MAKEFILE + ("\npackage-monolith-site: package-monolith\n\t@python3 monolith/deployment.py package\n\n"
+                             ".PHONY: package-monolith\npackage-monolith:\n\t@true\n")
+        base = self.commit("Makefile", source)
+        release = source.replace(".PHONY: package-monolith\n", (
+            ".PHONY: package-monolith-release\npackage-monolith-release: package-monolith-site\n"
+            "\t@python3 monolith/deployment.py release\n\n.PHONY: package-monolith\n"
+        ))
+        head = self.commit("Makefile", release)
+        self.assertEqual(set(), MODULE.changed_image_paths(self.repository, base, head))
+        mixed = self.commit("meta/backend/Dockerfile", "FROM scratch\n")
+        self.assertEqual(["meta-backend", "meta-worker"],
+                         self._select(*MODULE.changed_image_paths(self.repository, base, mixed)))
+        for extra in ("build-images: package-monolith-release\n", "BUILD_ARGS := --debug\n"):
+            head = self.commit("Makefile", release + extra)
+            self.assertIn("Makefile", MODULE.changed_image_paths(self.repository, base, head))
+
     def test_other_makefile_changes_retain_full_image_selection(self):
         self.init_history()
         before = self.commit("Makefile", MAKEFILE)

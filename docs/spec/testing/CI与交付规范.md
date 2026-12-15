@@ -104,6 +104,8 @@ PR 和主线推送仅修改 System 模块注册、心跳日志或 Orchestrator �
 
 PR 和主线推送若仅改动单体安装脚本或构建登记单测（`scripts/ci/check-build-registration_test.py`、`scripts/ci/select-image-services_test.py`），可同时修改 `docs/guide/addp部署和开发步骤.md`。Platform consistency 与本地共用 `make test-changed`，检查 Git 空白并执行一次 `make test-build-registration`，仅在指南也变化时加验文档链接、锚点、Actions 引用及 `make test-dev-environment`。此范围不准备 Go、Node、Swagger 和前端依赖。纯指南仍走文档检查，混入其他文件、缺少比较基线、手工及定时任务沿用原选路。其他作业独立选择。
 
+新增独立的 `package-monolith-release` 入口时，若根 Makefile 仅在站点打包目标后增加该目标、对应的 `.PHONY` 和调用 `monolith/deployment.py release` 的命令，且原有入口未引用它，仍由上述构建登记和指南检查覆盖。可同时修改 `monolith/addp`、安装脚本、构建登记实现和单测、部署指南。模块选路保留显式登记的输入，其他业务作业不因这次打包登记启动。混入业务或编排文件时恢复原有模块选路。产品镜像独立比较构建输入，新增打包目标本身不改变微服务镜像，其他镜像输入照常选取。共享 Make 设置、已有目标、执行依赖或文件模式改变时保留原检查。
+
 PR 和主线推送只涉及已核对的 Console、Manager、System、Develop 页面、组件、API 和本地前端用例，或 Basic 资源树、引擎审批等前端输入时，Platform consistency 在空白检查及平台预检后，只准备根版本 Node 并执行 `make test-common-frontend`。Manager 预览说明可随页面修改，中英文词条变动时加验 IMG 浏览器定位文案。独立前端登记、模块测试与构建、IAM 等直接门禁仍按完整差异选择。Online 场景与夹具、工具链、其他平台消费者的输入或后端混合变更保留完整检查。没有比较基线时不启用该精简范围。
 
 完整 Platform consistency 通过 `make test-platform-checks` 首先执行 `make test-common-frontend`，使用根 Node 版本，失败即终止该作业。本地可用同一入口单独验证共享前端契约。纯文档快检按已有选路执行。PR、主线推送和有基线的定时检查复用文档 T0 与书稿的纯变更判定，命中时不分配 Frontend CI registration Runner，原文档或书稿门禁照常执行。混入前端或 CI 输入时仍校验前端登记。System Cleanup PG实际消费Hosted唯一观察器，须经 `ADDP_T2_INPUT_FILES` 登记观察器／支持／机器契约；改名同步真消费者，无旧别名。
