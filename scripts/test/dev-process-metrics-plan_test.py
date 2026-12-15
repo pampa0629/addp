@@ -1,3 +1,5 @@
+import contextlib
+import io
 import importlib
 import json
 import os
@@ -21,6 +23,50 @@ def deployment(module, role, port):
 
 
 class ProcessMetricsPlanTest(unittest.TestCase):
+    def test_claim_observation_is_only_enabled_for_native_workers(self):
+        for role, flags, expected in (("worker", {}, "meta-worker-1"), ("backend", {}, None),
+                                      ("worker", {"ADDP_ONLINE_HOST": "1"}, None),
+                                      ("worker", {"ADDP_ONLINE_HOSTED": "1"}, None)):
+            with mock.patch.object(os, "execvpe") as receiver:
+                LAUNCH.launch(["meta-worker-1", "meta", role, "receiver", "program"],
+                              dict(flags, ADDP_DEV_WORKER_UNIT="foreign"))
+                self.assertEqual(receiver.call_args.args[2].get("ADDP_DEV_WORKER_UNIT"), expected)
+
+    def test_backend_ready_alone_does_not_prove_registration(self):
+        ready = dict(status="ready", module="model", role="backend", instance_id="current")
+        with mock.patch("http.client.HTTPConnection") as connection:
+            response = connection.return_value.getresponse.return_value
+            response.status = 200
+            for fields, expected in (({}, "未提供注册状态"), (dict(registration_state="recovering"), "recovering"),
+                                     (dict(registration_state="registered"), "registered"),
+                                     (dict(module="other", registration_state="registered"), "未确认实例"),
+                                     (dict(instance_id="", registration_state="registered"), "未确认实例")):
+                response.read.return_value = json.dumps(dict(ready, **fields)).encode()
+                self.assertEqual(LAUNCH.backend_registration("model", 8181), expected)
+            connection.return_value.request.assert_called_with("GET", "/health/ready")
+            response.read.return_value = json.dumps(dict(ready, registration_state="registered")).encode().ljust(32769)
+            self.assertEqual(LAUNCH.backend_registration("model", 8181), "未取得有效响应")
+            response.status = 503
+            self.assertEqual(LAUNCH.backend_registration("model", 8181), "未确认就绪")
+
+    def test_only_fresh_worker_observations_count_and_cleanup_is_scoped(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()) as output:
+            state = Path(tmp) / ".dev-state"
+            stale = state / "claim-security-worker-33" / "open"
+            stale.mkdir(parents=True)
+            def respond(_):
+                (state / "claim-meta-worker-1-11" / "open").mkdir()
+                (state / "claim-meta-worker-2-22" / "waiting").mkdir()
+            with mock.patch("time.monotonic", side_effect=[0, 0, 6]), mock.patch("time.sleep", side_effect=respond):
+                LAUNCH.background_check(["worker:meta-worker-1:11", "worker:meta-worker-2:22",
+                                         "worker:security-worker:33", "worker:quality-worker-1:44"], Path(tmp))
+            self.assertIn("✓ meta-worker-1  领取检查通过", output.getvalue())
+            self.assertIn("⚠ meta-worker-2  暂不能领取", output.getvalue())
+            self.assertIn("⚠ security-worker  无法创建本次检查目录", output.getvalue())
+            self.assertIn("⚠ quality-worker-1  未确认领取检查", output.getvalue())
+            self.assertEqual(list(state.iterdir()), [stale.parent])
+            self.assertTrue(stale.is_dir())
+
     def test_hosted_process_receives_only_its_database_runtime_credentials(self):
         install_keys = ("POSTGRES_USER", "POSTGRES_PASSWORD",
                         "ADDP_DATABASE_DEPLOY_USER", "ADDP_DATABASE_DEPLOY_PASSWORD")

@@ -98,7 +98,7 @@ func main() {
 	}()
 	go scanService.RunObjectIndexDelivery(ctx)
 	logger.L().Info("meta bounded worker started", "concurrency", cfg.ConcurrentTasks, "lease", cfg.BoundedLeaseDuration)
-	runner.Run(ctx, registrationDone.IsRegistered)
+	runner.Run(ctx, modulelifecycle.WorkerClaimGate(registrationDone.IsRegistered))
 	<-reporterDone
 	<-registrationDone.Done()
 	logger.L().Info("meta bounded worker stopped")
