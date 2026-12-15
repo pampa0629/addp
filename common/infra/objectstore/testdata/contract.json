@@ -1,7 +1,17 @@
 {
- "valid_refs":["addp-infra://object/develop/tenant_7/notebooks/a%20b.ipynb?type=object","addp-infra://object/manager/tenant_7/export/a?type=prefix","addp-infra://object/standard/tenant_7/a?type=object"],
+ "valid_refs":["addp-infra://object/inference/tenants/7/models/abc.zip?type=object","addp-infra://object/develop/tenant_7/notebooks/a%20b.ipynb?type=object","addp-infra://object/manager/tenant_7/export/a?type=prefix","addp-infra://object/standard/tenant_7/a?type=object"],
  "invalid_refs":["addp-infra://minio/develop/a?type=object","addp-infra://object/develop/../a?type=object","addp-infra://object/develop/a%2Fb?type=object","addp-infra://object/develop/a?type=object&type=prefix","addp-infra://object/develop/a?type=object&bucket=x","addp-infra://object/develop/a%ZZ?type=object"],
  "bindings":[
+  {"raw":"","area":"inference","bucket":"inference"},
+  {"raw":"inference=private-weights,standard=docs","area":"inference","bucket":"private-weights"},
+  {"raw":"inference=private-weights","area":"develop","bucket":"develop"},
+  {"raw":"inference=manager","area":"standard","error":true},
+  {"raw":"inference=system","area":"inference","error":true},
+  {"raw":"develop=inference","area":"inference","error":true},
+  {"raw":"inference=standard","area":"standard","error":true},
+  {"raw":"develop=custom,inference=custom","area":"develop","error":true},
+  {"raw":"inference=custom,standard=custom","area":"manager","error":true},
+  {"raw":"inference=abc,inference=xyz","area":"inference","error":true},
   {"raw":"","area":"develop","bucket":"develop"},
   {"raw":"standard=standard-exception,develop=notebook-exception","area":"develop","bucket":"notebook-exception"},
   {"raw":"develop=notebook-exception,standard=standard-exception","area":"manager","bucket":"manager"},

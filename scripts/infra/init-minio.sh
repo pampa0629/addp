@@ -55,27 +55,36 @@ else
 fi
 standard_bucket=standard
 develop_bucket=develop
+inference_bucket=inference
 if [[ -n ${ADDP_INFRA_OBJECTSTORE_BINDINGS:-} ]]; then
   declare -a binding_entries
   IFS=',' read -r -a binding_entries <<< "$ADDP_INFRA_OBJECTSTORE_BINDINGS"
   [[ $ADDP_INFRA_OBJECTSTORE_BINDINGS != *, ]] || { echo 'Empty object binding' >&2; exit 1; }
   seen_standard=0
   seen_develop=0
+  seen_inference=0
   for entry in "${binding_entries[@]}"; do
     name=${entry%%=*}
     target=${entry#*=}
     case "$name" in
       standard) [[ $seen_standard == 0 ]] || { echo "Duplicate object binding: $name" >&2; exit 1; }; seen_standard=1 ;;
       develop) [[ $seen_develop == 0 ]] || { echo "Duplicate object binding: $name" >&2; exit 1; }; seen_develop=1 ;;
+      inference) [[ $seen_inference == 0 ]] || { echo "Duplicate object binding: $name" >&2; exit 1; }; seen_inference=1 ;;
       *) echo "Unsupported object area: $name" >&2; exit 1 ;;
     esac
     if [[ $entry != *=* || ! $target =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ || $target =~ ^([0-9]+\.){3}[0-9]+$ ||
           $target == *..* || $target == *.-* || $target == *-.* ]]; then
       echo "Invalid object store bucket: $target" >&2; exit 1
     fi
-    case "$name" in standard) standard_bucket=$target ;; develop) develop_bucket=$target ;; esac
+    case "$name" in standard) standard_bucket=$target ;; develop) develop_bucket=$target ;; inference) inference_bucket=$target ;; esac
   done
 fi
+
+case "$inference_bucket" in
+  "$standard_bucket"|"$develop_bucket"|manager|system|meta|transfer|orchestrator|service|graph)
+    echo 'Inference requires a separate private bucket' >&2
+    exit 1 ;;
+esac
 
 if ! command -v docker >/dev/null 2>&1; then
   echo -e "${RED}✗ docker 未安装或不可用${NC}"
@@ -142,6 +151,7 @@ BUCKETS=(
   "transfer:Transfer 模块（传输临时文件）"
   "orchestrator:Orchestrator 模块（编排文件）"
   "${develop_bucket}:Develop Notebook 文件"
+  "${inference_bucket}:Inference 离线模型包"
   "service:Service 模块（服务注册文件）"
   "graph:Graph 模块（知识图谱构建材料）"
 )
@@ -166,8 +176,8 @@ done
 echo ""
 echo -e "${YELLOW}▶ 设置 Bucket 访问策略...${NC}"
 
-# Document and Notebook buckets remain private, including deployment exceptions.
-for private_bucket in "$standard_bucket" "$develop_bucket"; do
+# Document, Notebook and model buckets remain private, including deployment exceptions.
+for private_bucket in "$standard_bucket" "$develop_bucket" "$inference_bucket"; do
   if ! store_client anonymous set private "local/$private_bucket" >/dev/null 2>&1; then
     echo "Failed to set private object bucket: $private_bucket" >&2
     exit 1
@@ -210,6 +220,7 @@ echo "  访问地址: http://localhost:${MINIO_ENDPOINT}"
 echo "  控制台:   http://localhost:${MINIO_CONSOLE_PORT:-19001}"
 echo ""
 echo "  已创建的 Buckets:"
+echo "  - ${inference_bucket} (私有)  : Inference 离线模型包"
 echo "  - ${standard_bucket} (私有)  : Standard 文档文件"
 echo "  - system        (私有)  : 用户头像、系统配置、审计日志归档"
 echo "  - manager       (私有)  : 预览缓存、瓦片缓存对象、导入临时文件（temp/ 7天后自动过期）"
