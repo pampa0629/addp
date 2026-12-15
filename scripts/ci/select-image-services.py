@@ -385,7 +385,7 @@ def image_control_only(repository: Path, head: str) -> bool:
     return True
 
 
-def makefile_changes_only_platform_tests(repository: Path, base: str, head: str) -> bool:
+def makefile_changes_outside_image_build(repository: Path, base: str, head: str) -> bool:
     # Retain mode changes, additions and deletions as full image inputs.
     if subprocess.check_output(
         ["git", "diff", "--summary", "--no-renames", f"{base}...{head}", "--", "Makefile"],
@@ -420,6 +420,8 @@ def makefile_changes_only_platform_tests(repository: Path, base: str, head: str)
     ):
         return True
     selector = runpy.run_path(str(Path(__file__).parents[1] / "test/changed-gate.py"))
+    if selector["standalone_release_added"](before, after):
+        return True
     changes = selector["scoped_make_changes"](repository, base, head)
     return bool(changes) and not selector["make_targets_read_changes"](
         repository, (*[target.decode() for target in IMAGE_MAKE_ENTRY_POINTS],
@@ -442,7 +444,7 @@ def changed_image_paths(repository: Path, base: str, head: str) -> set[str]:
         before, after = map(image_workflow_inputs, snapshots)
         if before is not None and before == after:
             paths.remove(PLATFORM_WORKFLOW)
-    if "Makefile" in paths and makefile_changes_only_platform_tests(repository, base, head):
+    if "Makefile" in paths and makefile_changes_outside_image_build(repository, base, head):
         paths.remove("Makefile")
     return paths
 

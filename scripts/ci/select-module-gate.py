@@ -968,7 +968,7 @@ def scoped_selector_unchanged(repository: Path, base: str, head: str, path: str,
 
 def release_changed_paths(changed_gate, repository: Path, base: str, head: str,
                           declared_inputs: tuple[str, ...] = (), *, consumer: str = "release") -> list[str]:
-    files = changed_gate.changed_files_between(repository, base, head)
+    files = changed_gate.module_paths_between(repository, base, head, declared_inputs)
     ignored = set(RELEASE_OTHER_CI_FILES)
     for path in (CHANGE_SELECTOR, MODULE_SELECTOR):
         if path in files and scoped_selector_unchanged(repository, base, head, path, consumer=consumer):
@@ -1062,10 +1062,12 @@ def private_backend_go(repository: Path, base: str, head: str, path: str) -> boo
         "orchestrator/backend/internal/service/scheduler.go",
     }
     supervisor = path == "manager/backend/internal/worker/bounded_execution_supervisor.go"
+    replay = path == "transfer/backend/internal/continuous/data_runner.go"
     if path in {"orchestrator/backend/cmd/server/main_test.go",
+                "transfer/backend/internal/continuous/data_runner_test.go",
                 "manager/backend/internal/worker/bounded_execution_supervisor_test.go"}:
         return True
-    if not match and not runtime and not supervisor:
+    if not match and not runtime and not supervisor and not replay:
         return False
     if path.endswith("_test.go"):
         return True
@@ -1084,6 +1086,14 @@ def private_backend_go(repository: Path, base: str, head: str, path: str) -> boo
     if re.search(r"json:|binding:|gin\.|\.JSON\(|[Pp]ermission|[Aa]uthorize|[Cc]heckAccess|[Rr]oute|"
                  r"\.(?:GET|POST|PUT|DELETE|PATCH|Handle|Use|Group)\(|@(?:Param|Success|Failure)", lines):
         return False
+    if replay:
+        # Offset replay is internal. Keep declarations, diagnostics and
+        # changes outside the worker loop visible to the frontend.
+        return all(section == " import (" or re.match(r" func \(\w+ \*DataSessionRunner\) Run\(", section)
+                   for section in sections) and not re.search(
+            r"(?m)^\S|\bapi\.|[Dd]iagnostic|[Pp]rogress|[Hh]ealth|ProtectionGate|RequireSourceConfig|"
+            r"TenantID|CheckCDCSource|WithCDCTargetWrite|[Aa]pproved|^\s*[A-Z]\w*:\s", lines,
+        )
     if supervisor:
         # Manager wires Run in cmd/app. Only its private claim loop may
         # change signature; retain interface, dispatch and recovery checks.
@@ -1164,7 +1174,7 @@ def select_owner_go_runners(repository: Path, environment: dict[str, str]) -> No
     head = required_environment(environment, "ADDP_CI_HEAD")
     base = (environment.get("ADDP_CI_SCHEDULE_BASE") if event == "schedule"
             else changed_gate.ci_change_base(repository, environment))
-    files = changed_gate.changed_files_between(repository, base, head) if base else []
+    files = changed_gate.module_paths_between(repository, base, head) if base else []
     go_roots = set()
     if files:
         base = subprocess.check_output(["git", "merge-base", base, head], cwd=repository, text=True).strip()
@@ -1189,7 +1199,7 @@ def select_owner_go_runners(repository: Path, environment: dict[str, str]) -> No
         inputs = [path for path in files if not (path.startswith("docs/") and path.endswith(".md"))]
         internal = bool(inputs) and all(
             path in changed_gate.COMMON_GUIDES or path in changed_gate.BUILD_REGISTRATION_TESTS
-            or path in {"monolith/Dockerfile.prebuilt", "monolith/deployment.py"}
+            or path in {"monolith/Dockerfile.prebuilt", "monolith/deployment.py", "monolith/addp"}
             or (path.endswith(".go") and path.startswith(changed_gate.FRONTEND_PRIVATE_STORAGE_INPUTS))
             or private_backend_go(repository, base, head, path)
             for path in inputs
@@ -1518,7 +1528,7 @@ def select_module(
     consumer = ("isolated_plugin_inputs" if isolated_plugin_inputs else
                 "t2_execution_inputs" if t2_execution_inputs else "release")
     files = (release_changed_paths(changed_gate, repository, base, head, inputs, consumer=consumer) if release_selection
-             else changed_gate.changed_files_between(repository, base, head))
+             else changed_gate.module_paths_between(repository, base, head, inputs))
     if backend_selection and not release_selection:
         excluded = changed_gate.backend_gate_exclusions(inputs)
         files = [path for path in files if path not in excluded]
