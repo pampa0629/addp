@@ -46,7 +46,7 @@ func TestPortalForwardsCurrentUserBearerWithoutIdentityFields(t *testing.T) {
 
 	cfg := &config.Config{SystemURL: authServer.URL, AssetURL: assetServer.URL}
 	assetClient := commonClient.NewAssetClient(assetServer.URL)
-	router := SetupRouter(cfg, nil, assetClient, modulelifecycle.NewStandalone("portal"))
+	router := SetupRouter(cfg, assetClient, modulelifecycle.NewStandalone("portal"))
 
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/portal/assets/12/apply", strings.NewReader(`{"reason":"research","duration_day":7}`))
 	request.Header.Set("Authorization", "Bearer user-token")
@@ -67,7 +67,7 @@ func TestPortalApplyRouteRequiresApplicationCreatePermission(t *testing.T) {
 	})
 	defer authServer.Close()
 	cfg := &config.Config{SystemURL: authServer.URL}
-	router := SetupRouter(cfg, nil, commonClient.NewAssetClient("http://asset.invalid"), modulelifecycle.NewStandalone("portal"))
+	router := SetupRouter(cfg, commonClient.NewAssetClient("http://asset.invalid"), modulelifecycle.NewStandalone("portal"))
 
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/portal/assets/12/apply", strings.NewReader(`{"reason":"research"}`))
 	request.Header.Set("Authorization", "Bearer reader")
@@ -102,7 +102,7 @@ func TestPortalRatingRoutesUseIndependentPermissionsAndUserBearer(t *testing.T) 
 		"Bearer reader": {"asset.rating.read"},
 	})
 	defer authServer.Close()
-	router := SetupRouter(&config.Config{SystemURL: authServer.URL}, nil, commonClient.NewAssetClient(assetServer.URL), modulelifecycle.NewStandalone("portal"))
+	router := SetupRouter(&config.Config{SystemURL: authServer.URL}, commonClient.NewAssetClient(assetServer.URL), modulelifecycle.NewStandalone("portal"))
 	request := func(method, token string) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequest(method, "/api/v1/portal/assets/12/ratings", strings.NewReader(`{"score":5}`))
@@ -146,7 +146,7 @@ func TestPortalRatingProjectionUsesOwnerSummaryBeyondFirstPage(t *testing.T) {
 		"Bearer reader": {"asset.rating.read"},
 	})
 	defer authServer.Close()
-	router := SetupRouter(&config.Config{SystemURL: authServer.URL}, nil, commonClient.NewAssetClient(assetServer.URL), modulelifecycle.NewStandalone("portal"))
+	router := SetupRouter(&config.Config{SystemURL: authServer.URL}, commonClient.NewAssetClient(assetServer.URL), modulelifecycle.NewStandalone("portal"))
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/portal/assets/12/ratings", nil)
 	request.Header.Set("Authorization", "Bearer reader")
 	response := httptest.NewRecorder()
@@ -184,7 +184,7 @@ func TestPortalOwnRatingProjectionNeedsUpdatePermission(t *testing.T) {
 		"Bearer reader": {"asset.rating.read"},
 	})
 	defer authServer.Close()
-	router := SetupRouter(&config.Config{SystemURL: authServer.URL}, nil, commonClient.NewAssetClient(assetServer.URL), modulelifecycle.NewStandalone("portal"))
+	router := SetupRouter(&config.Config{SystemURL: authServer.URL}, commonClient.NewAssetClient(assetServer.URL), modulelifecycle.NewStandalone("portal"))
 	for _, testCase := range []struct {
 		token string
 		want  int
@@ -225,8 +225,7 @@ func TestPortalAssetDetailPreservesDownstreamClientStatus(t *testing.T) {
 			defer authServer.Close()
 
 			router := SetupRouter(
-				&config.Config{SystemURL: authServer.URL}, nil,
-				commonClient.NewAssetClient(assetServer.URL),
+				&config.Config{SystemURL: authServer.URL}, commonClient.NewAssetClient(assetServer.URL),
 				modulelifecycle.NewStandalone("portal"),
 			)
 			request := httptest.NewRequest(http.MethodGet, "/api/v1/portal/assets/12", nil)

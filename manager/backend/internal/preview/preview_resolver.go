@@ -110,7 +110,7 @@ type PreviewResolverRequest struct {
 	CheckDatasetRead        func(context.Context) error
 	RasterMessage           string
 	MetaItem                *commonModels.MetaItem // Actual tenant-bound Meta record for this synchronous request only.
-	GridSlice               *format.GridSliceSelection
+	GridSlice               []format.GridSliceSelection
 	CheckContainerSliceRead func(context.Context, plugin.EngineCatalogPath) error
 	TrajectorySelection     *models.TrajectorySelection
 	CheckTrajectoryRead     func() error
@@ -1326,7 +1326,7 @@ func (req *PreviewResolverRequest) RequiresObjectPreviewVisibility() bool {
 			return true
 		}
 	}
-	return (req.Engine.EngineType == "rustfs" && req.ItemType == "object") || req.IsMinIOSingleParquet() ||
+	return (req.Engine.EngineType == "elasticsearch" && req.ItemType == "index") || (req.Engine.EngineType == "hdfs" && req.ItemType == "file") || (req.Engine.EngineType == "rustfs" && req.ItemType == "object") || req.IsMinIOSingleParquet() ||
 		externalObjectTable(req.Engine.EngineType, req.ItemType, req.MetadataAttributes())
 }
 

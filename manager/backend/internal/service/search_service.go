@@ -151,7 +151,7 @@ func NewHybridSearchService(cfg *config.Config, vectorRepo *repository.Embedding
 	}
 
 	if cfg.SearchRedisPassword != "" {
-		svc.checkpoints = redis.NewClient(&redis.Options{Addr: net.JoinHostPort(cfg.SearchRedisHost, cfg.SearchRedisPort), Username: "manager_search", Password: cfg.SearchRedisPassword, MaxRetries: -1})
+		svc.checkpoints = redis.NewClient(&redis.Options{Addr: net.JoinHostPort(cfg.RedisHost, cfg.RedisPort), DB: cfg.RedisDB, Username: "manager_search", Password: cfg.SearchRedisPassword, MaxRetries: -1})
 	}
 	switch cfg.Search.Provider {
 	case platformsearch.Elasticsearch:

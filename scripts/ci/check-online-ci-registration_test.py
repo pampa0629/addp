@@ -4888,6 +4888,25 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
                 test.write_text(code)
                 self.assertIn(missing, CHECK.execution_runner_ci_inputs(self.repository))
 
+    def test_execution_distinguishes_raster_fixture_source_from_executed_imports(self):
+        makefile = self.repository / "Makefile"
+        fixture = "engines/geopython-workflow/test_online_surface_area_fixture.py"
+        product = "engines/geopython-workflow/operators/raster_compute.py"
+        test = "engines/geopython-workflow/test_raster_compute.py"
+        for path in (fixture, product, test):
+            (self.repository / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.repository / path).touch()
+        (self.repository / fixture).write_text("from operators import raster_compute\n")
+        reader = self.repository / "scripts/reader.py"
+        reader.parent.mkdir(exist_ok=True)
+        reader.write_text(f"from pathlib import Path\nPath('{fixture}').read_text()\n")
+        makefile.write_text("test-execution-online-ci-runner:\n\t@python3 scripts/reader.py\n")
+        inputs = CHECK.execution_runner_ci_inputs(self.repository)
+        self.assertIn(fixture, inputs)
+        self.assertNotIn(product, inputs)
+        makefile.write_text(f"test-execution-online-ci-runner:\n\t@python3 {fixture}\n\t@cat {test}\n")
+        self.assertTrue({fixture, product, test} <= CHECK.execution_runner_ci_inputs(self.repository))
+
     def test_execution_input_parsing_reuses_identical_source_and_resolves_each_location(self):
         from unittest.mock import patch
 
@@ -4930,6 +4949,7 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
             "\t@python3 scripts/test/cleanup-native-effects-online.py\n"
             "\t@node --check console/frontend/e2e/online/cleanup-execution.spec.js\n"
             "\t@node --check manager/frontend/e2e/geometry-preview-support.js\n"
+            "\t@node --check console/frontend/e2e/consumed.spec.js\n"
             "\t@cat common/schema/consumed_test.go\n"
             "\t@cat transfer/backend/internal/continuous/consumed.go\n"
             "\t@cat manager/docs/验收夹具.md\n")
@@ -4939,6 +4959,7 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
                          "scripts/test/cleanup-native-effects-online.py", "business/scripts/online-continuous-fixture.sh",
                          "console/frontend/e2e/online/cleanup-execution.spec.js", "engines/geopython-workflow/test_online_vector_zonal_percentile_fixture.py",
                          "transfer/backend/internal/continuous/consumed.go",
+                         "console/frontend/e2e/consumed.spec.js", "console/frontend/e2e/shared.fixture.js",
                          "manager/docs/验收夹具.md", "manager/docs/docs.go",
                          "graph/frontend/Dockerfile", "manager/frontend/e2e/geometry-preview-support.js",
                          "common-frontend/basic/src/components/MonitorExecutionsButton.vue",
@@ -4957,7 +4978,9 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
         code_sha = git("rev-parse", "HEAD")
         # The workflow projects a verified image-only round onto an empty range.
         cases.append(("push", code_sha, code_sha, False))
-        for relative in ("common/schema/execution_resources_test.go", "docs/books/unrelated.md", "docs/plan/unrelated.md",
+        for relative in ("engines/geopython-workflow/operators/raster_compute.py",
+                         "engines/geopython-workflow/test_raster_compute.py", "docs/spec/workflow/栅格算子契约.md",
+                         "common/schema/execution_resources_test.go", "docs/books/unrelated.md", "docs/plan/unrelated.md",
                          "common/CLAUDE.md", "common/README.md",
                          "common-frontend/basic/src/utils/engineApprovalInitialization.mjs",
                          "common-frontend/basic/tests/engineApprovalInitialization.test.mjs",
@@ -4966,6 +4989,7 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
                          "manager/frontend/src/components/explorer/NetCDFGlobePreview.vue",
                          "manager/docs/数据预览与资源树实现规范.md",
                          "console/frontend/e2e/online/compose-public-origin.spec.js",
+                         "console/frontend/e2e/service-navigation.spec.js",
                          "common/format/plugins/csv/plugin.go", "common/format/plugins/csv/plugin_test.go",
                          ".github/workflows/release-and-t2-gates.yml", "scripts/ci/check-t2-ci-registration_test.py",
                          "transfer/backend/internal/continuous/data_runner.go",
@@ -5123,6 +5147,24 @@ test-comment:
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn('SyntaxError', result.stderr)
                 self.assertNotIn('ModuleNotFoundError', result.stderr)
+
+    def test_geopython_uses_the_platform_curvature_scope_and_full_fallback(self):
+        workflow = (SCRIPT.parents[2] / ".github/workflows/platform-ci.yml").read_text()
+        block = re.split(r"\n  (?=\S)", workflow.split("\n  geopython-workflow-tests:\n", 1)[1], 1)[0]
+        steps = block.split("      - name: ")
+        scope = next(step for step in steps if "id: geo-scope" in step)
+        self.assertIn("run: python3 scripts/test/changed-gate.py --platform-ci", scope)
+        self.assertNotIn("continue-on-error", block)
+        commands = [step for step in steps if "run: make test-geopython-workflow" in step]
+        self.assertEqual(len(commands), 3)
+        for step, (operator, arguments) in zip(commands, (
+            ("==", " GEOPYTHON_WORKFLOW_TEST_ARGS='-k curvature --tb=short'"),
+            ("!=", " GEOPYTHON_WORKFLOW_TEST_ARGS='-k netcdf --tb=short'"),
+            ("!=", ""),
+        )):
+            self.assertIn(f"        if: steps.geo-scope.outputs.platform_checks {operator} 'raster-curvature'", step.splitlines())
+            self.assertIn("        run: make test-geopython-workflow" + arguments, step.splitlines())
+            self.assertLess(steps.index(scope), steps.index(step))
 
     def test_geopython_keeps_four_processes_and_no_crash_retry(self):
         root = SCRIPT.parents[2]

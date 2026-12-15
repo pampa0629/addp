@@ -22,7 +22,7 @@
 
 | 范围 | 要求 |
 | --- | --- |
-| 六项文件元数据 | HDFS `samples/orders.csv`、`samples/orders.json`、`samples/orders.parquet`、`订单 100%.csv` 与两次 MinIO 首次发布的独立 Parquet whole DataItem，逐项 `metadata_read`。无目录／桶授权，whole 根和普通对象分验，内容授权独立。 |
+| 六项文件授权 | HDFS `samples/orders.csv`、`samples/orders.json`、`samples/orders.parquet`、`订单 100%.csv` 逐项以 Meta 的 `single_file_read` 签发精确 `read`，授权前后及撤权后核对当前读取与元数据可见性。两次 MinIO 首次发布的独立 Parquet whole DataItem 仍逐项 `metadata_read`。无目录／桶授权，whole 根和普通对象分验。 |
 | PG／MySQL／Doris | 准备 User 十一项仅加 `meta.scan_task.execute/read`，helper 核十三项，消费权限保持。PG 初扫一次，MySQL／Doris 各首写、自动扫描后签两表精确 read。 |
 | 消费 | 原十三项加 `develop.task.create`、`develop.task.update`，共十五项。每次以页面当前真实请求核 User／Tenant／权限，禁旧 Bearer、准备身份或放宽 401。授权回执绑定 Run／Tenant／User／Engine／Runtime，缺失或错配即失败，禁补扫、重发。 |
 

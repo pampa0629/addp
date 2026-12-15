@@ -41,18 +41,62 @@ final class OrdinaryRelations {
         }
         String product = connection.getMetaData().getDatabaseProductName();
         boolean postgres = product.equals("PostgreSQL");
-        if (!postgres && !product.equals("MySQL")) {
-            throw new SQLException("unsupported JDBC source");
-        }
         var remote = handle.getRequiredNamedRelation().getRemoteTableName();
-        String namespace = (postgres ? remote.getSchemaName() : remote.getCatalogName()).orElseThrow();
         String name = remote.getTableName();
-        connection.setAutoCommit(false);
-        if (!lockOrdinary(connection, postgres, namespace, name)) {
-            throw new SQLException("uncertified ordinary table");
+        if (product.equalsIgnoreCase("ClickHouse")) {
+            if (!fixedClickHouseTable(connection, remote.getCatalogName().orElseThrow(), name)) {
+                throw new SQLException("uncertified ordinary table");
+            }
+        }
+        else {
+            if (!postgres && !product.equals("MySQL")) {
+                throw new SQLException("unsupported JDBC source");
+            }
+            String namespace = (postgres ? remote.getSchemaName() : remote.getCatalogName()).orElseThrow();
+            connection.setAutoCommit(false);
+            if (!lockOrdinary(connection, postgres, namespace, name)) {
+                throw new SQLException("uncertified ordinary table");
+            }
         }
         synchronized (this) {
             active = null;
+        }
+    }
+
+    // Atomic exchanges do not wait for readers. Require a deployment with no
+    // SQL principal capable of DDL, including via a role. The deployment owns
+    // the immutable XML, fixed single-server endpoint and maintenance window.
+    private boolean fixedClickHouseTable(Connection c, String database, String table) throws SQLException {
+        String url = c.getMetaData().getURL();
+        String expected = System.getProperty("addp." + url.split("[?]", 2)[0]);
+        if (expected == null) {
+            return false;
+        }
+        String query = """
+                SELECT toString(serverUUID()), currentDatabase(), currentUser()
+                FROM system.tables AS t
+                INNER JOIN system.databases AS d ON t.database = d.name
+                WHERE t.database = ? AND t.name = ? AND t.is_temporary = 0
+                  AND d.engine = 'Atomic' AND t.engine = 'MergeTree'
+                  AND getSetting('readonly') = 1
+                  AND (SELECT groupArray(type) FROM system.user_directories) = ['users_xml']
+                  AND (SELECT count() FROM system.row_policies) = 0
+                  AND (SELECT count() FROM system.grants) > 0
+                  AND (SELECT count() FROM system.grants
+                       WHERE access_type NOT IN ('SELECT', 'INSERT') OR grant_option) = 0
+                  AND (SELECT count() FROM system.columns WHERE database = ? AND table = ?
+                       AND default_kind != '') = 0
+                """;
+        try (var statement = c.prepareStatement(query)) {
+            checking(statement);
+            statement.setString(1, database);
+            statement.setString(2, table);
+            statement.setString(3, database);
+            statement.setString(4, table);
+            try (var rows = statement.executeQuery()) {
+                return rows.next() && expected.equals(rows.getString(1)) && database.equals(rows.getString(2))
+                        && c.getMetaData().getUserName().equals(rows.getString(3)) && !rows.next();
+            }
         }
     }
 

@@ -18,7 +18,6 @@ import (
 	"github.com/addp/quality/internal/migration"
 	"github.com/addp/quality/internal/repository"
 	"github.com/addp/quality/internal/service"
-	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 )
 
@@ -42,15 +41,6 @@ func Run(parent context.Context) error {
 
 	if err := schema.Require(db, "quality", migration.SchemaVersion); err != nil {
 		return err
-	}
-
-	var redisClient *redis.Client
-	if cfg.RedisHost != "" {
-		redisClient = redis.NewClient(&redis.Options{
-			Addr:     fmt.Sprintf("%s:%s", cfg.RedisHost, cfg.RedisPort),
-			Password: cfg.RedisPassword,
-			DB:       cfg.RedisDB,
-		})
 	}
 
 	serviceTokenSource, err := commonClient.NewOAuthServiceTokenSource(cfg.SystemURL, "addp-quality", cfg.ServiceClientSecret, nil)
@@ -87,7 +77,6 @@ func Run(parent context.Context) error {
 		catalogSummarySvc,
 		db,
 		cfg.SystemURL,
-		redisClient,
 		lifecycleController,
 		standardReferenceGuardSvc,
 	)

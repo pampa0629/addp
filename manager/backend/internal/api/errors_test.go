@@ -18,9 +18,9 @@ func TestQuickViewSourceErrorContractAndTranslations(t *testing.T) {
 		for _, composition := range []bool{false, true} {
 			err := service.ErrFileSourceAuthorizationRequired
 			status, code := http.StatusForbidden, "source_authorization_required"
-			message := "无法取得原始模型及关联文件的读取授权，请核对源数据读取权限。"
+			message := "无法取得源文件及关联文件的读取授权，请核对源数据读取权限。"
 			if lang == commoni18n.LangEn {
-				message = "Could not obtain read authorization for the original model and its related files. Check source data read permissions."
+				message = "Could not obtain read authorization for the source file and its related files. Check source data read permissions."
 			}
 			if composition {
 				err = service.ErrModel3DGLBSourceCompositionIncomplete

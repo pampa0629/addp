@@ -488,16 +488,30 @@ def validate_registration(repository: Path) -> list[str]:
             or re.search(r"(?m)^        continue-on-error:", consistency_steps[2])
         ):
             errors.append("Platform CI must run the shared documentation checks on the selected base")
-        preflight_steps = [step for step in consistency_steps if re.search(
-            r"(?m)^(?: {8})?run: make test-platform-preflight[ \t]*$", step
-        )]
+        preflight_steps = [
+            step for step in consistency_steps
+            if "id: platform-preflight" in step or "make test-platform-preflight" in step
+        ]
+        expected_preflight = [
+            "id: platform-preflight",
+            preflight_scope,
+            '        env:',
+            '          PLATFORM_CHECKS: ${{ steps.changed-whitespace.outputs.platform_checks }}',
+            '        run: |',
+            '          case "$PLATFORM_CHECKS" in',
+            '            system|transfer|orchestrator|gateway|frontend|raster-curvature|external-format|preflight)',
+            '              python3 scripts/ci/check-python-ci-registration.py --repository .',
+            '              bash -n scripts/build/build-images.sh',
+            '              python3 scripts/ci/check-build-registration.py --repository .',
+            '              ;;',
+            '            *) make test-platform-preflight ;;',
+            '          esac',
+        ]
         if (
             len(preflight_steps) != 1
             or len(consistency_steps) < 4
             or preflight_steps[0] != consistency_steps[3]
-            or "id: platform-preflight" not in preflight_steps[0]
-            or re.findall(r"(?m)^        if:.*$", preflight_steps[0]) != [preflight_scope]
-            or re.search(r"(?m)^        continue-on-error:", preflight_steps[0])
+            or re.sub(r"^name: [^\n]+\n        ", "", preflight_steps[0]).strip().splitlines() != expected_preflight
         ):
             errors.append("Platform CI must run platform preflight once, immediately after whitespace checks")
         checks_steps = [step for step in consistency_steps if re.search(

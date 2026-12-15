@@ -757,23 +757,19 @@ func (s *ExecutionService) GetExecutionStatistics(ctx context.Context, tenantID 
 // Publish the checkpoint, counters and event for one successful batch together.
 // Merge under the execution lock so concurrent production receipts survive.
 func (s *ExecutionService) recordBatchProgress(ctx context.Context, id uint, checkpoint map[string]interface{}, counters map[string]int64) error {
-	return s.withLockedExecution(ctx, id, func(tx *gorm.DB, item *commonExecution.TaskExecution) error {
-		lease, ok := s.leaseForExecution(ctx, id, item.ExecutionID)
-		if !ok || item.Module != commonExecution.ModuleTransfer {
-			return fmt.Errorf("transfer event requires the active bounded lease")
+	lease, ok := s.executionLease(ctx, id)
+	if !ok {
+		return fmt.Errorf("transfer event requires the active bounded lease")
+	}
+	fields := make(map[string]any, 4)
+	for _, key := range []string{"records_read", "records_written", "bytes_read", "bytes_written"} {
+		if value, present := counters[key]; present {
+			fields[key] = value
 		}
-		if item.Metadata == nil {
-			item.Metadata = commonModels.JSONMap{}
-		}
-		item.Metadata["checkpoint_offset"] = counters["records_read"]
-		item.Metadata["checkpoint_state"] = checkpoint
-		fields := map[string]interface{}{"metadata": item.Metadata}
-		for _, key := range []string{"records_read", "records_written", "bytes_read", "bytes_written"} {
-			if value, present := counters[key]; present {
-				fields[key] = value
-			}
-		}
-		return commonExecution.UpdateWithEvent(ctx, tx, lease, fields, commonExecution.EventInput{Kind: "progress", Counters: counters})
+	}
+	return commonExecution.MergeProgressWithEvent(ctx, s.db, lease, commonExecution.ProgressPatch{
+		ID: int64(id), Module: commonExecution.ModuleTransfer, Fields: fields, Counters: counters,
+		Metadata: commonModels.JSONMap{"checkpoint_offset": counters["records_read"], "checkpoint_state": checkpoint},
 	})
 }
 
@@ -813,13 +809,15 @@ func (s *ExecutionService) updateExecutionFieldsInDB(ctx context.Context, db *go
 }
 
 func (s *ExecutionService) leaseForExecution(ctx context.Context, id uint, executionID string) (commonExecution.Lease, bool) {
-	if lease, ok := commonExecution.LeaseFromContext(ctx); ok {
-		return lease, lease.ExecutionID == executionID
-	}
-	value, ok := s.activeLeases.Load(id)
-	if !ok {
-		return commonExecution.Lease{}, false
-	}
-	lease, ok := value.(commonExecution.Lease)
+	lease, ok := s.executionLease(ctx, id)
 	return lease, ok && lease.ExecutionID == executionID
+}
+
+func (s *ExecutionService) executionLease(ctx context.Context, id uint) (commonExecution.Lease, bool) {
+	if lease, ok := commonExecution.LeaseFromContext(ctx); ok {
+		return lease, true
+	}
+	value, _ := s.activeLeases.Load(id)
+	lease, ok := value.(commonExecution.Lease)
+	return lease, ok
 }

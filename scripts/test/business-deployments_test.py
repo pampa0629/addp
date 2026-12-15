@@ -38,6 +38,10 @@ class BusinessTrinoDeploymentTest(unittest.TestCase):
             {"catalog": "mysql_source", "engine_id": 3, "engine_type": "mysql", "version": 248,
              "host": "127.0.0.1", "port": 3306, "database": "business", "user": "registered",
              "jdbc_host": "host.docker.internal", "jdbc_user": "reader"},
+            {"catalog": "ch_source", "engine_id": 13, "engine_type": "clickhouse", "version": 4,
+             "host": "clickhouse", "port": 9000, "database": "default", "user": "registered",
+             "jdbc_host": "clickhouse", "jdbc_user": "reader", "jdbc_port": 8123,
+             "server_uuid": "cb9ef261-3d80-4beb-87bd-4a245589d684"},
         ]
         coordinator = {"endpoint": "https://localhost:8443", "certificate_sha256": CID}
         for failure, expected in (
@@ -86,10 +90,10 @@ class BusinessTrinoDeploymentTest(unittest.TestCase):
                             asyncio.run(check)
                         self.assertNotIn("private_database_name", str(error.exception))
                     else:
-                        self.assertEqual(asyncio.run(check), 2)
+                        self.assertEqual(asyncio.run(check), 3)
                     self.assertEqual(jdbc_check.call_count, 0 if failure in ("bytes", "certificate") else 1)
                     self.assertEqual([call.args[0] for call in client.get_engine.await_args_list],
-                                     [42] if failure in ("bytes", "certificate") else [42, 2, 3])
+                                     [42] if failure in ("bytes", "certificate") else [42, 2, 3, 13])
                 self.assertEqual([path.read_bytes() for path in files], before)
 
     def test_profile_publishes_only_approval_port_and_mounts_private_configuration_read_only(self):

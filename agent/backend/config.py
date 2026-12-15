@@ -25,10 +25,4 @@ class Settings(BaseSettings):
     def get_system_url(self) -> str:
         return self.SYSTEM_URL or f"http://{self.SERVICE_HOST}:{self.SYSTEM_BACKEND_PORT}"
 
-    # Redis 配置
-    REDIS_HOST: str = "localhost"
-    REDIS_PORT: int = 16379
-    REDIS_PASSWORD: str = ""
-    REDIS_DB: int = 0
-
 settings = Settings()

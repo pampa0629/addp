@@ -186,8 +186,6 @@ services:
       - MINIO_USE_SSL=false
       - MEILISEARCH_URL=http://meilisearch:7700
       - MEILISEARCH_MASTER_KEY=${MEILISEARCH_MASTER_KEY:-}
-      - MANAGER_SEARCH_REDIS_HOST=manager-search-redis
-      - MANAGER_SEARCH_REDIS_PORT=6379
       - MANAGER_SEARCH_REDIS_PASSWORD=${MANAGER_SEARCH_REDIS_PASSWORD:-}
       - MANAGER_SEARCH_CONTENT_INDEX=${MANAGER_SEARCH_CONTENT_INDEX:-manager_content_documents}
       - MANAGER_EXECUTION_CONCURRENCY=${MANAGER_EXECUTION_CONCURRENCY:-4}
@@ -380,9 +378,6 @@ services:
       - ADDP_MYSQL_PORT=${ADDP_MYSQL_PORT:-}
       - ADDP_MYSQL_SSLMODE=${ADDP_MYSQL_SSLMODE:-}
       - POSTGRES_DB=${POSTGRES_DB:-addp}
-      - REDIS_HOST=redis
-      - REDIS_PORT=6379
-      - REDIS_PASSWORD=${REDIS_PASSWORD:-addp_redis}
       - SYSTEM_URL=http://system-backend:8180
       - DEVELOP_URL=http://develop-backend:8185
       - META_URL=http://meta-backend:8082
@@ -477,9 +472,6 @@ services:
       ADDP_MYSQL_PORT: "${ADDP_MYSQL_PORT:-}"
       ADDP_MYSQL_SSLMODE: "${ADDP_MYSQL_SSLMODE:-}"
       POSTGRES_DB: "${POSTGRES_DB:-addp}"
-      REDIS_HOST: "redis"
-      REDIS_PORT: "6379"
-      REDIS_PASSWORD: "${REDIS_PASSWORD:-addp_redis}"
       SYSTEM_URL: "http://system-backend:8180"
       DEVELOP_URL: "http://develop-backend:8185"
       META_URL: "http://meta-backend:8082"
@@ -576,9 +568,6 @@ services:
       - ADDP_MYSQL_PORT=${ADDP_MYSQL_PORT:-}
       - ADDP_MYSQL_SSLMODE=${ADDP_MYSQL_SSLMODE:-}
       - POSTGRES_DB=${POSTGRES_DB:-addp}
-      - REDIS_HOST=redis
-      - REDIS_PORT=6379
-      - REDIS_PASSWORD=${REDIS_PASSWORD}
       - SYSTEM_URL=http://system-backend:8180
       - ORCHESTRATOR_SERVICE_CLIENT_SECRET=${ORCHESTRATOR_SERVICE_CLIENT_SECRET}
       - GIN_MODE=release
@@ -698,10 +687,6 @@ services:
       - SECURITY_URL=http://security-backend:8194
       - MODEL_URL=http://model-backend:8181
       - SERVICE_SERVICE_CLIENT_SECRET=${SERVICE_SERVICE_CLIENT_SECRET}
-      - REDIS_HOST=redis
-      - REDIS_PORT=6379
-      - REDIS_PASSWORD=${REDIS_PASSWORD:-addp_redis}
-      - REDIS_DB=0
       - MINIO_ENDPOINT=${ADDP_INFRA_OBJECTSTORE_PROVIDER:-minio}:9000
       - MINIO_ROOT_USER=${MINIO_ROOT_USER:-minioadmin}
       - MINIO_ROOT_PASSWORD=${MINIO_ROOT_PASSWORD:-minioadmin}
@@ -778,10 +763,6 @@ services:
       - ADDP_MYSQL_PORT=${ADDP_MYSQL_PORT:-}
       - ADDP_MYSQL_SSLMODE=${ADDP_MYSQL_SSLMODE:-}
       - POSTGRES_DB=${POSTGRES_DB:-addp}
-      - REDIS_HOST=redis
-      - REDIS_PORT=6379
-      - REDIS_PASSWORD=${REDIS_PASSWORD:-addp_redis}
-      - REDIS_DB=0
       - ENCRYPTION_KEY=${ENCRYPTION_KEY}
     volumes:
       - ${ADDP_RUNTIME_LOG_ROOT:-./logs/runtime}:/var/log/addp
@@ -837,10 +818,6 @@ services:
       - ADDP_MYSQL_PORT=${ADDP_MYSQL_PORT:-}
       - ADDP_MYSQL_SSLMODE=${ADDP_MYSQL_SSLMODE:-}
       - POSTGRES_DB=${POSTGRES_DB:-addp}
-      - REDIS_HOST=redis
-      - REDIS_PORT=6379
-      - REDIS_PASSWORD=${REDIS_PASSWORD:-addp_redis}
-      - REDIS_DB=0
       - ENCRYPTION_KEY=${ENCRYPTION_KEY}
       - MINIO_ENDPOINT=${ADDP_INFRA_OBJECTSTORE_PROVIDER:-minio}:9000
       - MINIO_ROOT_USER=${MINIO_ROOT_USER:-minioadmin}
@@ -1058,10 +1035,6 @@ services:
       - ADDP_MYSQL_SSLMODE=${ADDP_MYSQL_SSLMODE:-}
       - POSTGRES_DB=${POSTGRES_DB:-addp}
       - DB_SCHEMA=model
-      - REDIS_HOST=redis
-      - REDIS_PORT=6379
-      - REDIS_PASSWORD=${REDIS_PASSWORD:-addp_redis}
-      - REDIS_DB=0
       - ENCRYPTION_KEY=${ENCRYPTION_KEY}
     volumes:
       - ${ADDP_RUNTIME_LOG_ROOT:-./logs/runtime}:/var/log/addp
@@ -1114,10 +1087,6 @@ services:
       - ADDP_MYSQL_PORT=${ADDP_MYSQL_PORT:-}
       - ADDP_MYSQL_SSLMODE=${ADDP_MYSQL_SSLMODE:-}
       - POSTGRES_DB=${POSTGRES_DB:-addp}
-      - REDIS_HOST=redis
-      - REDIS_PORT=6379
-      - REDIS_PASSWORD=${REDIS_PASSWORD:-addp_redis}
-      - REDIS_DB=0
       - ENCRYPTION_KEY=${ENCRYPTION_KEY}
     volumes:
       - ${ADDP_RUNTIME_LOG_ROOT:-./logs/runtime}:/var/log/addp
@@ -1339,10 +1308,6 @@ services:
       - ADDP_MYSQL_PORT=${ADDP_MYSQL_PORT:-}
       - ADDP_MYSQL_SSLMODE=${ADDP_MYSQL_SSLMODE:-}
       - POSTGRES_DB=${POSTGRES_DB:-addp}
-      - REDIS_HOST=redis
-      - REDIS_PORT=6379
-      - REDIS_PASSWORD=${REDIS_PASSWORD:-addp_redis}
-      - REDIS_DB=0
       - ENCRYPTION_KEY=${ENCRYPTION_KEY}
     volumes:
       - ${ADDP_RUNTIME_LOG_ROOT:-./logs/runtime}:/var/log/addp
@@ -1384,10 +1349,6 @@ services:
       - SYSTEM_URL=http://system-backend:8180
       - ASSET_URL=http://asset-backend:8183
       - PORTAL_SERVICE_CLIENT_SECRET=${PORTAL_SERVICE_CLIENT_SECRET}
-      - REDIS_HOST=redis
-      - REDIS_PORT=6379
-      - REDIS_PASSWORD=${REDIS_PASSWORD:-addp_redis}
-      - REDIS_DB=0
     volumes:
       - ${ADDP_RUNTIME_LOG_ROOT:-./logs/runtime}:/var/log/addp
     networks:
@@ -1553,10 +1514,6 @@ services:
       - ADDP_MYSQL_PORT=${ADDP_MYSQL_PORT:-}
       - ADDP_MYSQL_SSLMODE=${ADDP_MYSQL_SSLMODE:-}
       - POSTGRES_DB=${POSTGRES_DB:-addp}
-      - REDIS_HOST=redis
-      - REDIS_PORT=6379
-      - REDIS_PASSWORD=${REDIS_PASSWORD:-addp_redis}
-      - REDIS_DB=0
     volumes:
       - ${ADDP_RUNTIME_LOG_ROOT:-./logs/runtime}:/var/log/addp
     networks:

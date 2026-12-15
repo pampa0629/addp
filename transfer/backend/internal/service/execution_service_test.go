@@ -930,3 +930,58 @@ func TestTableProgressWritesOnlyChangedTaskPercent(t *testing.T) {
 		t.Fatalf("task progress=%v updates=%d err=%v", task.Progress, updates, err)
 	}
 }
+func TestBatchProgressReadsExecutionOnceAndHonorsScope(t *testing.T) {
+	db := newExecutionServiceTestDB(t)
+	task := createExecutionServiceTestTask(t, db)
+	item := createExecutionServiceTestExecution(t, db, task, commonExecution.ExecutionStatusRunning)
+	service := NewExecutionService(db, commonExecution.NewTaskExecutionRepository(db))
+	bindExecutionServiceTestLease(t, db, service, &item)
+	lease, err := commonExecution.LeaseFromExecution(item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := uint(item.ID)
+	write := func(ctx context.Context, target uint) error {
+		return service.recordBatchProgress(ctx, target, map[string]any{"version": "v1"}, map[string]int64{"records_read": 12})
+	}
+	ctx := commonExecution.ContextWithLease(t.Context(), lease)
+	if write(commonExecution.WithReadScopes(ctx, nil), id) == nil || write(ctx, id+1) == nil {
+		t.Fatal("progress accepted an inaccessible execution")
+	}
+	stale := lease
+	stale.Attempt++
+	if write(commonExecution.ContextWithLease(t.Context(), stale), id) == nil {
+		t.Fatal("stale context lease fell back to the bound lease")
+	}
+	if err := db.Model(&item).Update("module", commonExecution.ModuleMeta).Error; err != nil {
+		t.Fatal(err)
+	}
+	if write(ctx, id) == nil {
+		t.Fatal("progress accepted another module")
+	}
+	if err := db.Model(&item).Update("module", commonExecution.ModuleTransfer).Error; err != nil {
+		t.Fatal(err)
+	}
+	var reads int
+	if err := db.Callback().Query().After("gorm:query").Register("test:count-execution-reads", func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(*commonExecution.TaskExecution); ok {
+			reads++
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	scoped := commonExecution.WithReadScopes(ctx, []commonExecution.ReadScope{{
+		Module: commonExecution.ModuleTransfer, TenantID: item.TenantID, PrincipalID: 9,
+		Grants: []commonExecution.ReadGrant{{TaskType: item.TaskType, TaskHistory: true}},
+	}})
+	if err := write(scoped, id); err != nil {
+		t.Fatal(err)
+	}
+	if reads != 1 {
+		t.Errorf("execution reads per batch = %d, want 1", reads)
+	}
+	var count int64
+	if err := db.Model(&commonExecution.Event{}).Where("execution_id = ?", item.ExecutionID).Count(&count).Error; err != nil || count != 1 {
+		t.Fatalf("progress events = %d, err = %v", count, err)
+	}
+}

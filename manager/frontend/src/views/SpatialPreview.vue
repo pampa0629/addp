@@ -127,7 +127,7 @@ import {
   quickViewTileAdvisoryMessage as tileAdvisoryMessage,
   shouldShowQuickViewTileAdvisoryNotice
 } from '@/utils/quickViewTileAdvisory'
-import { quickViewReasonText } from '@/utils/quickViewReasonText'
+import { quickViewActionErrorText, quickViewReasonText } from '@/utils/quickViewReasonText'
 import {
   waitForRasterCOGExecution
 } from '@/utils/rasterCOGTask'
@@ -370,7 +370,7 @@ const generateRasterCOG = async () => {
     await loadQuickViewStatus()
   } catch (error) {
     console.error('提交 栅格快显 COG生成失败:', error)
-    ElMessage.error(t('manager.spatialPreview.generateRasterCOGFailed'))
+    ElMessage.error(quickViewActionErrorText(t, error, 'manager.spatialPreview.generateRasterCOGFailed'))
   } finally {
     rasterCOGGenerationLoading.value = false
   }

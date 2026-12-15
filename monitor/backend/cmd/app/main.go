@@ -23,7 +23,6 @@ import (
 	"github.com/addp/monitor/internal/service"
 	"github.com/addp/monitor/internal/tracequery"
 	"github.com/google/uuid"
-	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 )
 
@@ -69,16 +68,6 @@ func Run(parent context.Context) error {
 	smtpRelayService := service.NewSMTPRelayService(repository.NewSMTPRelayRepository(db), cfg.EncryptionKey)
 	if err := smtpRelayService.Apply(context.Background(), cfg); err != nil {
 		return fmt.Errorf("Failed to load monitor SMTP relay: %w", err)
-	}
-
-	// 连接 Redis
-	var redisClient *redis.Client
-	if cfg.RedisHost != "" {
-		redisClient = redis.NewClient(&redis.Options{
-			Addr:     fmt.Sprintf("%s:%s", cfg.RedisHost, cfg.RedisPort),
-			Password: cfg.RedisPassword,
-			DB:       cfg.RedisDB,
-		})
 	}
 
 	serviceTokenSource, err := commonClient.NewOAuthServiceTokenSource(cfg.SystemURL, "addp-monitor", cfg.ServiceClientSecret, nil)
@@ -169,7 +158,6 @@ func Run(parent context.Context) error {
 		runtimePolicyService,
 		smtpRelayService,
 		cfg.SystemURL,
-		redisClient,
 		systemServiceClient,
 		lifecycleController,
 		logPipeline, platformAlerts,

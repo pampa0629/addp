@@ -47,8 +47,8 @@
       "kind": "test",
       "path": "transfer/backend/internal/api/delegated_task_test.go",
       "anchor": "func TestDelegatedCreatePersistsStoppedTaskWithoutExecution(",
-      "commit": "4da68f6620c381e05386c80e86f7859617fb95a9",
-      "sha256": "2ee5c2f2802449c72945f05897490bb8260ca42173bb219b677d7d3936d2378a",
+      "commit": "458b71a3e510cc8d026bdbcdceb04650ca755f5b",
+      "sha256": "e3cc6accc4ce24311ac4bd7b0722ecce23c815a6998a91ab39742a4b83eb9453",
       "use": {
         "zh-cn": "正式委托路由覆盖创建停止态与拒绝错误范围、执行、计划、扫描；新增角色选择请求必须 409，且零本人角色请求、不增加定义或执行。委托查询任务创建通过脱敏引擎描述校验。",
         "en": "The formal delegated route covers stopped creation and rejects wrong scopes, execution, schedules and scanning; a role-choice request must return 409 with no current-user role lookup or additional definition/execution. Delegated query task creation validates against masked engine descriptors."
@@ -528,8 +528,8 @@
       "kind": "test",
       "path": "transfer/backend/internal/api/task_config_draft_test.go",
       "anchor": "func TestTaskConfigDraftRouteIsolatedScopeAndPermissions(",
-      "commit": "5416461d7d721c87c9ed2b27eefb8c35d7b8c713",
-      "sha256": "a722970cf41d4ba0dc962354e87ca7bb0e01385b2056f8fe662c60ce4749af35",
+      "commit": "458b71a3e510cc8d026bdbcdceb04650ca755f5b",
+      "sha256": "bd7b8bb59c5a192b082f71fb6802a9618268fd843b4f74e0b744a184f43b8298",
       "use": {
         "zh-cn": "从已确认选择只读编译配置，核验正式结构、四项权限和独立预检组合。草稿不保存任务、不授权运行。",
         "en": "Read-only compilation of confirmed choices with formal facts, four permissions and independent preflight composition. Draft construction neither persists a task nor approves a run."

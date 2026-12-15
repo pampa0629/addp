@@ -263,6 +263,25 @@ class ChangedGateTest(unittest.TestCase):
                 self.assertFalse(MODULE.documentation_only(["AGENTS.md", path]))
         self.assertFalse(MODULE.documentation_only([]))
 
+    def test_workflow_design_docs_keep_code_and_unreviewed_contracts_out_of_t0(self):
+        docs = [
+            "docs/README.md", "docs/concepts/addp引擎体系图.md", "docs/concepts/addp术语表.md",
+            "docs/concepts/glossary/工作流与空间计算.md", "docs/concepts/glossary/智能体与语义.md",
+            "docs/spec/addp AI推理接口规范.md", "docs/spec/addp工作流计算引擎接口规范.md",
+            "docs/spec/workflow/智能计算工作流.md",
+        ]
+        self.assertTrue(MODULE.documentation_only(docs))
+        for path in docs:
+            self.assertTrue(MODULE.documentation_only([path]))
+        table = "common/format/external/table.go"
+        self.assertTrue(MODULE.external_table_format_only([table, "docs/concepts/addp术语表.md"]))
+        self.assertFalse(MODULE.external_table_format_only([table, *docs]))
+        for other in ("docs/spec/workflow/栅格算子契约.md", "docs/concepts/addp数据类型和格式体系图.md",
+                      "engines/docs/workflow_operator_contract.py", ".github/workflows/platform-ci.yml",
+                      "docs/spec/builtin-formats/GeoPackage.md", "common/format/external/table.go"):
+            with self.subTest(path=other):
+                self.assertFalse(MODULE.documentation_only([*docs, other]))
+
     def test_registered_business_readme_runs_only_the_documentation_gate(self):
         def git(*args):
             return subprocess.check_output(
@@ -503,6 +522,19 @@ class ChangedGateTest(unittest.TestCase):
         queue = "orchestrator/backend/internal/service/execution_advance.go"
         for files, expected in (
             ((registry, doc, "system/backend/internal/middleware/logger_test.go"), "system"),
+            (("system/backend/internal/repository/engine_address_mysql_test.go",
+              "system/backend/internal/repository/engine_capabilities_postgres_test.go",
+              "system/backend/internal/repository/engine_repository.go",
+              "system/backend/internal/repository/module_registry_repository.go",
+              "system/backend/internal/service/engine_service.go",
+              "system/backend/internal/service/health_checker_test.go",
+              "system/backend/internal/service/module_registry_observation_test.go"), "system"),
+            (("common/execution/events.go", "common/execution/events_test.go",
+              "transfer/backend/internal/service/execution_service.go",
+              "transfer/backend/internal/service/execution_service_test.go"), "transfer"),
+            (("common/execution/events.go", "common/execution/lease.go"), "full"),
+            (("transfer/backend/internal/service/execution_service.go", registry), "full"),
+            (("system/backend/internal/service/engine_service.go", "system/backend/internal/api/router.go"), "full"),
             ((queue, "orchestrator/backend/internal/service/execution_ownership.go"), "orchestrator"),
             ((registry, "system/backend/internal/repository/module_declaration_postgres_test.go",
               "system/backend/internal/service/module_registry_configuration_test.go",
@@ -520,6 +552,9 @@ class ChangedGateTest(unittest.TestCase):
               "business/scripts/online-raster-tangential-curvature-fixture.py",
               "engines/geopython-workflow/test_online_curvature_fixture.py"), "raster-curvature"),
             (("business/scripts/online-raster-unknown-curvature-fixture.py",), "full"),
+            (("business/scripts/online-raster-curvature-fixture.py",
+              "engines/geopython-workflow/operators/raster_compute.py"), "full"),
+            (("engines/geopython-workflow/test_online_plan_curvature_fixture.py", "common-python/pyproject.toml"), "full"),
             (("business/scripts/online-raster-profile-curvature-fixture.py", "business/scripts/start.sh"), "full"),
             ((registry, queue), "full"),
             ((registry, "system/backend/internal/api/router.go"), "full"),

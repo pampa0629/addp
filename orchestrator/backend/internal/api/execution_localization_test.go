@@ -202,7 +202,7 @@ func TestOrchestratorDirectExecutionReadsUseOwnerScope(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	router := SetupRouter(nil, service.NewExecutionService(db), nil, authServer.URL, nil, nil, nil, nil, modulelifecycle.NewStandalone("orchestrator"))
+	router := SetupRouter(nil, service.NewExecutionService(db), nil, authServer.URL, nil, nil, nil, modulelifecycle.NewStandalone("orchestrator"))
 	request := func(token, path string, status int) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequest("GET", "/api/v1/orchestrator"+path, nil)

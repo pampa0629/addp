@@ -42,6 +42,20 @@ type DevelopQueryReadRequest struct {
 	SampleCredential  string                        `json:"sample_credential,omitempty"`
 }
 
+// WorkflowFileRead identifies a nonempty file set. Validate requires a
+// homogeneous set and a live attempt, never a sample or notebook credential.
+func (r DevelopQueryReadRequest) WorkflowFileRead() bool {
+	if r.ReadSet == nil || len(r.ReadSet.Paths) == 0 {
+		return false
+	}
+	segments := r.ReadSet.Paths[0].Segments
+	return len(segments) > 0 && segments[len(segments)-1].Term == plugin.EngineCatalogTermFile
+}
+
+func (r DevelopQueryReadRequest) IndexRead() bool {
+	return r.ReadSet != nil && len(r.ReadSet.Paths) > 0 && plugin.IsExactIndexPath(r.ReadSet.Paths[0])
+}
+
 func (r DevelopQueryReadRequest) Validate() error {
 	invalid := errors.New("invalid Develop query read observation")
 	positiveID := func(value string) bool {
@@ -81,7 +95,18 @@ func (r DevelopQueryReadRequest) Validate() error {
 	referenced := make(map[string]bool)
 	for _, path := range r.ReadSet.Paths {
 		source := strconv.FormatUint(uint64(path.EngineID), 10)
-		if authorizationfacts.IsIcebergTarget(path) {
+		if r.IndexRead() {
+			if !plugin.IsExactIndexPath(path) || (r.SampleCredential != "" && len(r.ReadSet.Paths) != 1) || r.NotebookSessionID != "" || len(r.SourceVersions) != 0 || r.TrinoSources != nil {
+				return invalid
+			}
+		} else if r.WorkflowFileRead() {
+			if r.SampleCredential != "" || r.NotebookSessionID != "" || len(r.SourceVersions) != 0 || r.TrinoSources != nil {
+				return invalid
+			}
+			if !authorizationfacts.IsExactWorkflowFile(path) {
+				return invalid
+			}
+		} else if authorizationfacts.IsIcebergTarget(path) {
 			if _, _, err := authorizationfacts.MetadataTargetIdentity(path); err != nil {
 				return invalid
 			}
@@ -108,7 +133,7 @@ func (r DevelopQueryReadRequest) Validate() error {
 		}
 		catalogs := make(map[string]bool, len(r.TrinoSources))
 		for id, source := range r.TrinoSources {
-			if !referenced[id] || r.SourceVersions[id] == "" || (source.EngineType != "postgresql" && source.EngineType != "mysql") ||
+			if !referenced[id] || r.SourceVersions[id] == "" || (source.EngineType != "postgresql" && source.EngineType != "mysql" && source.EngineType != "clickhouse") ||
 				source.Catalog == "" || catalogs[source.Catalog] || source.Host == "" || source.Database == "" || source.User == "" || source.Port == 0 {
 				return invalid
 			}

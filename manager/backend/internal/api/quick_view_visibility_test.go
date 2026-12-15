@@ -65,7 +65,7 @@ func TestMinIOParquetGeoJSONChecksCurrentGrantBeforeDelivery(t *testing.T) {
 			provider := &geoJSONParquetPreview{}
 			registry := preview.NewPreviewRegistry()
 			registry.Register(provider)
-			h := NewQuickViewHandler(nil, preview.NewPreviewResolver(registry, system, meta), nil, nil)
+			h := NewQuickViewHandler(nil, preview.NewPreviewResolver(registry, system, meta), nil)
 			gate := apiDownloadProtectionGate{}
 			if tc.protected {
 				gate.err = dataprotection.ErrDenied
@@ -178,7 +178,7 @@ func TestNFSTIFFCapabilityCurrentVisibilityAndDelivery(t *testing.T) {
 			meta := apiDownloadTestMetaItemClient(t, `{"id":1,"tenant_id":1,"engine_id":9,"item_type":"file","full_name":"images/private.tif","name":"private.tif","attributes":{"schema_version":1,"item":{"data_type":"media","format":"tiff","layout":"single"},"storage":{"total_size":1844},"type_info":{"media":{"width":240,"height":120}},"format_info":{"tiff":{"profile":"cog","is_cloud_optimized":true}}}}`)
 			resolver := preview.NewPreviewResolver(nil, apiDownloadTestSystemClient(t, 9, "nfs"), meta)
 			fixture := &capabilityVisibilityFixture{objectVisibilityFixture: objectVisibilityFixture{visible: tc.visible, readable: tc.readable, wrong: tc.wrong, err: tc.err}, change: tc.change}
-			h := NewQuickViewHandler(service.NewQuickViewService(db, meta), resolver, nil, nil)
+			h := NewQuickViewHandler(service.NewQuickViewService(db, meta), resolver, nil)
 			if !tc.noChecker {
 				h.SetObjectPreviewChecker(fixture)
 			}
@@ -209,6 +209,15 @@ func TestNFSTIFFCapabilityCurrentVisibilityAndDelivery(t *testing.T) {
 				r, ok := body["raster"].(map[string]interface{})
 				if !ok || r["size_bytes"] != float64(1844) || r["width"] != float64(240) {
 					t.Fatalf("read lost raster facts: %s", response.Body.String())
+				}
+				router.POST("/actions", h.ExecuteQuickViewAction)
+				request := httptest.NewRequest("POST", "/actions", strings.NewReader(`{"locator":"addp://engine/9/path/images/private.tif?type=file&item_id=1","action":"generate_raster_cog"}`))
+				request.Header.Set("Authorization", "Bearer addp_at_original_user")
+				response = httptest.NewRecorder()
+				router.ServeHTTP(response, request)
+				var refusal map[string]string
+				if response.Code != 409 || json.Unmarshal(response.Body.Bytes(), &refusal) != nil || refusal["error_code"] != "tiff_metadata_incomplete" || !strings.Contains(refusal["error"], "TIFF") {
+					t.Fatalf("stale COG action: status=%d body=%s", response.Code, response.Body.String())
 				}
 				return
 			}
@@ -243,7 +252,7 @@ func TestPreviewStateUsesCurrentTenantUserForReadAndWrite(t *testing.T) {
 	}
 	meta := apiDownloadTestMetaItemClient(t, `{"id":1,"tenant_id":1,"engine_id":9,"item_type":"file","full_name":"images/private.tif","name":"private.tif","attributes":{"schema_version":1,"item":{"data_type":"media","format":"tiff","layout":"single"},"storage":{"total_size":1844},"capabilities":{"spatial":{"srid":4326,"extent":[1,2,3,4]}},"type_info":{"media":{"width":240,"height":120}},"format_info":{"tiff":{"profile":"cog","is_cloud_optimized":true}}}}`)
 	resolver := preview.NewPreviewResolver(nil, apiDownloadTestSystemClient(t, 9, "nfs"), meta)
-	h := NewQuickViewHandler(service.NewQuickViewService(db, meta), resolver, nil, nil)
+	h := NewQuickViewHandler(service.NewQuickViewService(db, meta), resolver, nil)
 	h.SetObjectPreviewChecker(&objectVisibilityFixture{visible: true, readable: true})
 	router := gin.New()
 	router.Use(func(c *gin.Context) {
