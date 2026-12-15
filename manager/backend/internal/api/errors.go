@@ -12,8 +12,10 @@ import (
 )
 
 func quickViewSourceError(c *gin.Context, err error) bool {
-	status, code, message := http.StatusForbidden, "source_authorization_required", manageri18n.MsgModel3DSourceAuthorizationRequired
-	if errors.Is(err, service.ErrModel3DGLBSourceCompositionIncomplete) {
+	status, code, message := http.StatusForbidden, "source_authorization_required", manageri18n.MsgFileSourceAuthorizationRequired
+	if errors.Is(err, service.ErrTIFFMetadataIncomplete) {
+		status, code, message = http.StatusConflict, "tiff_metadata_incomplete", manageri18n.MsgTIFFMetadataIncomplete
+	} else if errors.Is(err, service.ErrModel3DGLBSourceCompositionIncomplete) {
 		status, code, message = http.StatusConflict, "source_composition_incomplete", manageri18n.MsgModel3DSourceCompositionIncomplete
 	} else if !errors.Is(err, service.ErrFileSourceAuthorizationRequired) {
 		return false

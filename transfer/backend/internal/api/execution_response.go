@@ -274,7 +274,7 @@ func projectExecution(c *gin.Context, item *models.TaskExecution) (*ExecutionRes
 				"system_unavailable", "authorization_pending", "scan_pending", "scan_failed", "production_ineligible", "source_access_denied", "execution_permission_denied", "target_history_exists", "engine_changed")}
 		}
 	}
-	metadata.StopReason = executionEnum(metadata.StopReason, "paused", "stopped", "cleanup", "worker_shutdown", "lease_expired", "execution_failed", "schema_change_blocked")
+	metadata.StopReason = executionEnum(metadata.StopReason, "paused", "stopped", "cleanup", "worker_shutdown", "lease_expired", "execution_failed", "schema_change_blocked", models.CDCBufferPositionLost)
 	if metadata.MetadataScan != nil {
 		metadata.MetadataScan.Status = executionEnum(metadata.MetadataScan.Status, "pending", "submitted", "failed")
 		metadata.MetadataScan.ErrorCode = executionEnum(metadata.MetadataScan.ErrorCode, "scan_origin_unavailable", "scan_output_unavailable", "scan_service_unavailable", "scan_submission_failed", "production_scan_pending")

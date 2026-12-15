@@ -54,6 +54,8 @@ type AuthorizationFacts struct {
 	Boundary        *AuthorizationBoundary  `json:"boundary"`
 	BasisState      AuthorizationBasisState `json:"basis_state" enums:"complete,incomplete,needs_refresh,unsupported"`
 	BoundaryHash    *string                 `json:"boundary_hash"`
+	IndexRead       *Binding                `json:"index_read,omitempty"`
+	SingleFileRead  *Binding                `json:"single_file_read,omitempty"`
 	WholeTableRead  *Binding                `json:"whole_table_read,omitempty"`
 	ObservedAt      time.Time               `json:"observed_at"`
 
@@ -104,6 +106,21 @@ func (f AuthorizationFacts) Validate() error {
 		if f.BoundaryHash == nil || *f.BoundaryHash != hash {
 			return errors.New("authorization boundary hash mismatch")
 		}
+		if b := f.IndexRead; b != nil {
+			m := f.Boundary.MetadataTarget
+			if m == nil || m.Layout != "single" || m.DataType != "table" || !plugin.IsExactIndexPath(m.Target) ||
+				!reflect.DeepEqual(b.NativeTarget, m.Target) || b.ItemFingerprint != f.ItemFingerprint || b.Validate() != nil {
+				return errors.New("index read boundary does not match metadata item")
+			}
+		}
+		if b := f.SingleFileRead; b != nil {
+			m := f.Boundary.MetadataTarget
+			p, err := b.PrimaryTarget()
+			if err != nil || m == nil || m.Layout != "single" || m.DataType != "table" || !b.FileComposition.SingleTableFile() ||
+				b.FileComposition.Format != m.Format || b.ItemFingerprint != f.ItemFingerprint || !reflect.DeepEqual(p, m.Target) {
+				return errors.New("single file read boundary does not match metadata item")
+			}
+		}
 		if b := f.WholeTableRead; b != nil {
 			m := f.Boundary.MetadataTarget
 			if m == nil || m.Layout != "whole" || m.DataType != "table" || m.Format != "parquet" ||
@@ -113,7 +130,7 @@ func (f AuthorizationFacts) Validate() error {
 			}
 		}
 	case AuthorizationBasisIncomplete, AuthorizationBasisNeedsRefresh, AuthorizationBasisUnsupported:
-		if f.Boundary != nil || f.BoundaryHash != nil || f.WholeTableRead != nil || f.TableUUID != "" {
+		if f.Boundary != nil || f.BoundaryHash != nil || f.IndexRead != nil || f.SingleFileRead != nil || f.WholeTableRead != nil || f.TableUUID != "" {
 			return errors.New("unresolved authorization facts must not declare a boundary")
 		}
 	default:
@@ -271,6 +288,9 @@ func IsIcebergTarget(path plugin.EngineCatalogPath) bool {
 // an identity input, never a substitute for comparing the complete native path.
 func nativeSingleIdentity(p plugin.EngineCatalogPath) (string, string, error) {
 	invalid := errors.New("unsupported native authorization target")
+	if plugin.IsExactIndexPath(p) {
+		return "index", p.Segments[1].Name, nil
+	}
 	if IsIcebergTarget(p) {
 		if len(p.Segments) > 64 || p.Segments[0] != (plugin.EngineCatalogSegment{Term: "server", Kind: "server"}) {
 			return "", "", invalid
@@ -314,4 +334,13 @@ func nativeSingleIdentity(p plugin.EngineCatalogPath) (string, string, error) {
 		}
 	}
 	return leaf.Term, namespace.Name + "." + leaf.Name, nil
+}
+
+// SingleRead returns the additional content proof for a metadata-bound item.
+// Callers must validate the complete owner observation first.
+func (f AuthorizationFacts) SingleRead() *Binding {
+	if f.IndexRead != nil {
+		return f.IndexRead
+	}
+	return f.SingleFileRead
 }

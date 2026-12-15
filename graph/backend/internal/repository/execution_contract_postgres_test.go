@@ -75,7 +75,7 @@ func TestIntegrationPostgresGraphExactClaimAndCancellation(t *testing.T) {
 	for i := 0; i < 2; i++ {
 		go func(i int) {
 			<-start
-			_, lease, _, _, err := NewBuildRepository(db).ClaimBuild(ctx, *e, fmt.Sprintf("backend-%d", i), time.Minute)
+			_, lease, _, _, err := NewBuildRepository(db).ClaimBuild(ctx, *e, fmt.Sprintf("backend-%d", i), time.Minute, func() bool { return true })
 			leases <- lease
 			results <- err
 		}(i)
@@ -128,7 +128,7 @@ func TestIntegrationPostgresGraphExactClaimAndCancellation(t *testing.T) {
 	if _, err := repo.CancelExecution(ctx, other.ID, other.GraphID, other.TenantID, 7, unclaimed.ExecutionID, 0); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, _, err := repo.ClaimBuild(ctx, *unclaimed, "too-late", time.Minute); !errors.Is(err, commonapi.ErrConflict) {
+	if _, _, _, _, err := repo.ClaimBuild(ctx, *unclaimed, "too-late", time.Minute, func() bool { return true }); !errors.Is(err, commonapi.ErrConflict) {
 		t.Fatalf("cancelled candidate claimed: %v", err)
 	}
 }
@@ -197,7 +197,7 @@ func TestIntegrationPostgresGraphClaimSummaryRollback(t *testing.T) {
 				t.Error(err)
 			}
 		})
-		item, lease, runtime, _, err := repo.ClaimBuild(ctx, *e, "failed-claim", time.Minute)
+		item, lease, runtime, _, err := repo.ClaimBuild(ctx, *e, "failed-claim", time.Minute, func() bool { return true })
 		var sqlError interface{ SQLState() string }
 		if !errors.As(err, &sqlError) || sqlError.SQLState() != "23514" || !strings.Contains(err.Error(), "graph claim summary fault") {
 			t.Fatalf("claim did not reach the injected PostgreSQL summary failure: %v", err)
@@ -210,7 +210,7 @@ func TestIntegrationPostgresGraphClaimSummaryRollback(t *testing.T) {
 		}
 	})
 
-	item, lease, _, _, err := repo.ClaimBuild(ctx, *e, "successful-claim", time.Minute)
+	item, lease, _, _, err := repo.ClaimBuild(ctx, *e, "successful-claim", time.Minute, func() bool { return true })
 	if err != nil || item == nil || lease == nil {
 		t.Fatalf("same pending execution could not be claimed after fault removal: %v", err)
 	}
@@ -228,7 +228,7 @@ func TestIntegrationPostgresGraphSuccessCommitsBeforeCancellation(t *testing.T) 
 	task, _, e := graphExecutionPGFixture(t, db)
 	ctx, cancel := context.WithTimeout(graphRepositoryUserContext(task.TenantID), 8*time.Second)
 	defer cancel()
-	_, lease, runtime, _, err := NewBuildRepository(db).ClaimBuild(ctx, *e, "completing-backend", time.Minute)
+	_, lease, runtime, _, err := NewBuildRepository(db).ClaimBuild(ctx, *e, "completing-backend", time.Minute, func() bool { return true })
 	if err != nil || lease == nil || runtime == nil {
 		t.Fatalf("claim: %v", err)
 	}
@@ -312,7 +312,7 @@ func TestIntegrationPostgresGraphWaitForAdmissionPastLease(t *testing.T) {
 			task, mat, e := graphExecutionPGFixture(t, db)
 			repo := NewBuildRepository(db)
 			ctx := graphRepositoryUserContext(task.TenantID)
-			_, lease, _, _, err := repo.ClaimBuild(ctx, *e, "waiting-backend", time.Minute)
+			_, lease, _, _, err := repo.ClaimBuild(ctx, *e, "waiting-backend", time.Minute, func() bool { return true })
 			if err != nil || lease == nil {
 				t.Fatalf("claim before lock wait: %v lease=%+v", err, lease)
 			}
@@ -419,7 +419,7 @@ func TestIntegrationPostgresGraphUncertainEffects(t *testing.T) {
 	task, mat, e := graphExecutionPGFixture(t, db)
 	repo := NewBuildRepository(db)
 	ctx := graphRepositoryUserContext(task.TenantID)
-	_, lease, _, _, err := repo.ClaimBuild(ctx, *e, "old-backend", time.Minute)
+	_, lease, _, _, err := repo.ClaimBuild(ctx, *e, "old-backend", time.Minute, func() bool { return true })
 	if err != nil || lease == nil {
 		t.Fatalf("claim=%v %+v", err, lease)
 	}

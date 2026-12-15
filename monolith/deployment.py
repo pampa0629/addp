@@ -1,5 +1,6 @@
 """Offline, single-host ADDP Go deployment. Run from the unpacked directory."""
 import argparse
+from datetime import datetime, timezone
 import fcntl
 import hashlib
 import http.client
@@ -76,12 +77,16 @@ def check_archive(path, arch):
                     f"镜像架构不匹配，{path} 需要 linux/{arch}")
 
 
-def load_images(groups):
+def checksums(path):
+    return {name: checksum for checksum, name in
+            (line.split("  ", 1) for line in path.read_text().splitlines())}
+
+
+def load_images(groups, *, check_only=False):
     files = {"images-" + group + ".tar" for group in groups}
-    checksums = {path: checksum for checksum, path in
-                 (line.split("  ", 1) for line in Path("SHA256SUMS").read_text().splitlines())}
-    require(files.union({"images.json"}).issubset(checksums), "Missing component checksums")
-    for filename, checksum in checksums.items():
+    sums = checksums(Path("SHA256SUMS"))
+    require(files.union({"images.json"}).issubset(sums), "Missing component checksums")
+    for filename, checksum in sums.items():
         if not filename.endswith(".tar") or filename in files:
             require(Path(filename).is_file(), f"Missing site file: {filename}")
             require(digest(Path(filename)) == checksum, f"Checksum mismatch: {filename}")
@@ -91,6 +96,8 @@ def load_images(groups):
     arch = output("docker", "version", "--format", "{{.Server.Arch}}")
     for filename in sorted(files):
         check_archive(filename, arch)
+    if check_only:
+        return images
     for filename in sorted(files):
         run("docker", "image", "load", "-i", filename, stdout=subprocess.DEVNULL)
     run("docker", "image", "inspect", *sorted(set(selected.values())), stdout=subprocess.DEVNULL)
@@ -181,8 +188,42 @@ RUN chmod -R a+rX /srv/ui && nginx -t
     return image
 
 
+def build_settings(arch, *, business=False):
+    require(arch in ("amd64", "arm64"), f"不支持的 Linux 架构 {arch}")
+    registry = os.getenv("REGISTRY") or "localhost:5001"
+    version = os.getenv("IMAGE_TAG") or output("git", "rev-parse", "--short", "HEAD")
+    require(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", version), "Invalid IMAGE_TAG")
+    if business:
+        postgres = os.getenv("BUSINESS_POSTGRES_IMAGE") or (
+            "postgis/postgis:15-3.4" if arch == "amd64" else "imresamu/postgis-arm64:15-3.4")
+    else:
+        postgres = os.getenv("POSTGRES_IMAGE") or (
+            f"{registry}/addp-infra-postgres:{version}" if arch == "amd64" else "pampa0629/addp-postgres:15-arm64")
+    return {"REGISTRY": registry, "IMAGE_TAG": version, "POSTGRES_IMAGE": postgres}
+
+
+def save_images(path, refs, arch):
+    # Export by immutable parent ID. A platform-filtered save of an OCI index
+    # imports its child manifest, so the installed stack must pin that child ID.
+    platform = "linux/" + arch
+    parents = {}
+    images = {}
+    for name, ref in refs.items():
+        parent = output("docker", "image", "inspect", "--format", "{{.Id}}", ref.split("@")[-1])
+        if parent not in parents:
+            image, actual = output("docker", "image", "inspect", "--platform", platform, "--format",
+                                   "{{.Id}} {{.Os}}/{{.Architecture}}", parent).split()
+            require(actual == platform, f"Unexpected platform for {name}: {actual}")
+            parents[parent] = image
+        images[name] = parents[parent]
+    run("docker", "image", "save", "--platform", platform, "-o", path, *sorted(parents))
+    check_archive(path, arch)
+    return images
+
+
 def package(env):
     arch = output("docker", "version", "--format", "{{.Server.Arch}}")
+    build = build_settings(arch)
     dist = Path("dist")
     archive = dist / f"addp-monolith-site-linux-{arch}.tar"
     with tempfile.TemporaryDirectory(dir=dist) as tmp:
@@ -195,24 +236,20 @@ def package(env):
         (root / "addp-iam-bootstrap").chmod(0o755)
         with tarfile.open(dist / f"addp-monolith-linux-{arch}.tgz") as bundle:
             (root / "compose.json").write_bytes(bundle.extractfile("compose.json").read())
-        build = {key: os.environ[key] for key in ("REGISTRY", "IMAGE_TAG", "POSTGRES_IMAGE") if key in os.environ}
         services = templates(".env.example", {**env, **build}, ("docker-compose.infra.yml", "docker-compose.yml"))
         services.update(json.loads((root / "compose.json").read_text())["services"])
-        images = {}
-        for name in site_members(services):
-            ref = services[name]["image"]
-            image, platform = output("docker", "image", "inspect", "--format",
-                                     "{{.Id}} {{.Os}}/{{.Architecture}}", ref.split("@")[-1]).split()
-            require(platform == "linux/" + arch, f"Unexpected platform for {name}")
-            images[name] = image
+        refs = {name: services[name]["image"] for name in site_members(services)}
         with tempfile.TemporaryDirectory(dir=dist) as staging:
-            images["nginx"] = web_image(services, Path(staging), arch)
+            refs["nginx"] = web_image(services, Path(staging), arch)
+        images = {}
+        for group, names in image_groups(refs).items():
+            images.update(save_images(root / f"images-{group}.tar", {key: refs[key] for key in names}, arch))
         (root / "images.json").write_text(json.dumps(images, indent=2))
+        (root / "site-version.json").write_text(json.dumps({
+            "version": build["IMAGE_TAG"], "platform": "linux/" + arch,
+            "source_commit": output("git", "rev-parse", "HEAD"),
+        }, indent=2))
         paths = sorted(p for p in root.rglob("*") if p.is_file())
-        for group, names in image_groups(images).items():
-            path = root / f"images-{group}.tar"
-            run("docker", "image", "save", "-o", path, *sorted({images[name] for name in names}))
-            paths.append(path)
         sums = root / "SHA256SUMS"
         sums.write_text("".join(f"{digest(p)}  {p.relative_to(root)}\n" for p in paths))
         with tarfile.open(root / "site.tar", "w") as tar:
@@ -260,20 +297,24 @@ def package_extension(name, env, target=None):
             (root / item).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(item, root / item)
             (root / item).chmod(0o644)
-        build = {k: os.environ[k] for k in ("REGISTRY", "IMAGE_TAG", "POSTGRES_IMAGE") if k in os.environ}
+        build = build_settings(arch, business=name == "business")
         services = extension_template(name, root, {**env, **build})
-        images = {}
-        for key, svc in services.items():
-            image, platform = output("docker", "image", "inspect", "--format",
-                                     "{{.Id}} {{.Os}}/{{.Architecture}}", svc["image"]).split()
-            require(platform == "linux/" + arch, f"Unexpected platform for {key}")
-            images[key] = image
+        images = save_images(root / "images.tar", {k: svc["image"] for k, svc in services.items()}, arch)
         (root / "images.json").write_text(json.dumps(images, indent=2))
-        run("docker", "image", "save", "-o", root / "images.tar", *sorted(set(images.values())))
         (root / "SHA256SUMS").write_text("".join(
             f"{digest(root / item)}  {item}\n" for item in (*inputs, "images.json", "images.tar")))
         root.rename(target)
     print(target)
+
+
+def upgrade_sources(commit):
+    sources = []
+    for ref in os.getenv("UPGRADE_FROM", "").split():
+        source = output("git", "rev-parse", "--verify", "--end-of-options", ref + "^{commit}")
+        require(source != commit, "升级来源不得等于制包提交")
+        run("git", "merge-base", "--is-ancestor", source, commit)
+        sources.append(source)
+    return sources
 
 
 def package_release(env):
@@ -281,15 +322,24 @@ def package_release(env):
     arch = output("docker", "version", "--format", "{{.Server.Arch}}")
     site_archive = Path("dist") / f"addp-monolith-site-linux-{arch}.tar"
     require(site_archive.is_file(), "Run make package-monolith-site first")
-    archive = Path("dist") / f"addp-standalone-linux-{arch}.tar.gz"
+    version = build_settings(arch)["IMAGE_TAG"]
+    require(version.lower() != "latest", "正式发行包需要固定的 IMAGE_TAG，不能使用 latest")
+    require(not output("git", "status", "--porcelain", "--untracked-files=normal"),
+            "正式制包需要干净的工作树")
+    identity = {"version": version, "platform": "linux/" + arch, "source_commit": output("git", "rev-parse", "HEAD")}
+    sources = upgrade_sources(identity["source_commit"])
+    name_base = f"addp-standalone-{version}-linux-{arch}"
+    archive = Path("dist") / (name_base + ".tar.gz")
     sidecar = archive.with_name(archive.name + ".sha256")
     for path in (archive, sidecar):
         require(not path.exists(), f"Output already exists: {path}")
     with tempfile.TemporaryDirectory(dir="dist") as staging_name:
-        staging = Path(staging_name) / f"addp-standalone-linux-{arch}"
+        staging = Path(staging_name) / name_base
         staging.mkdir()
         with tarfile.open(site_archive) as bundle:
             bundle.extractall(staging, filter="data")
+        require(json.loads((staging / "site-version.json").read_text()) == identity,
+                "站点与发行版本不一致，请重新执行 make package-monolith-site")
         for item in INPUTS:
             require((staging / item).is_file() and digest(staging / item) == digest(Path(item)),
                     f"Site input changed: {item}. Rebuild with make package-monolith-site")
@@ -306,9 +356,10 @@ def package_release(env):
 Jupyter 需要 Docker Engine 28+ 和本机 /var/run/docker.sock。
 
 ```bash
-sha256sum -c RELEASE.SHA256SUMS
+./addp version --verify
 unset DOCKER_CONTEXT
 export DOCKER_HOST=unix:///var/run/docker.sock
+./addp preflight --profile standard
 ./addp wizard
 ./addp status
 ./addp diagnose --json
@@ -319,13 +370,21 @@ export DOCKER_HOST=unix:///var/run/docker.sock
 `./addp extension <geopython|jupyter|business> install` 用于按需安装独立扩展，
 管理员初始化使用 `./addp iam-prepare` 和 `./addp iam-apply --manifest <文件>`。
 计算引擎和业务扩展保持独立生命周期，未选择的组件不会启动。
+
+升级时先结束任务，停止原站点和所有扩展。把新版解到原站点的同级空目录。
+在新版目录执行 ./addp upgrade --site ../原站点 --check，确认后去掉 --check。
+升级会备份平台卷和 state，新目录接替原路径，旧目录移入旁边的私有备份。
+独立扩展仍需单独备份、启停。失败时保留现场，禁止直接用旧程序连接迁移后的库。
+若升级未完成且已停稳，在原站点路径执行 ./addp restore --backup ../本次备份目录 --check。
+确认后去掉 --check，将以冷备覆盖所有平台卷。恢复后重新进入原路径，执行 ./addp start。
 """,
             encoding="utf-8",
         )
         manifest = {
             "schema": "addp.monolith-release/v1",
-            "platform": "linux/" + arch,
-            "source_commit": output("git", "rev-parse", "HEAD"),
+            **identity,
+            "upgrade_from": sources,
+            "built_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "extensions": list(EXTENSIONS),
         }
         (staging / "RELEASE.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
@@ -375,13 +434,14 @@ def extension_stack(name, project, network, services, images):
 def check_extension(name, env):
     root = Path("extensions") / name
     require((root / "SHA256SUMS").is_file(), f"Missing extension package: {root}")
-    checksums = {item: checksum for checksum, item in
-                 (line.split("  ", 1) for line in (root / "SHA256SUMS").read_text().splitlines())}
+    sums = checksums(root / "SHA256SUMS")
     for item in (*extension_inputs(name), "images.json", "images.tar"):
-        require((root / item).is_file() and digest(root / item) == checksums.get(item),
+        require((root / item).is_file() and digest(root / item) == sums.get(item),
                 f"Invalid extension file: {item}")
     images = json.loads((root / "images.json").read_text())
     require(set(images) == set(EXTENSIONS[name]), "Wrong extension package")
+    if name == "business":
+        check_mounts(root / "business/postgres", ["init.sh", "postgresql.conf"])
     if name == "jupyter":
         require(env["DOCKER_HOST"] == "unix:///var/run/docker.sock" and
                 int(output("docker", "version", "--format", "{{.Server.Version}}").split(".")[0]) >= 28,
@@ -494,6 +554,12 @@ def render(services, images, project, port, components):
     return stack
 
 
+def migrate(env, compose, phases):
+    credentials = dict(line.split("=", 1) for line in (STATE / "deploy.env").read_text().splitlines())
+    for phase in phases:
+        run("bash", "scripts/prod/prepare-module-databases.sh", phase, *compose[2:], env={**env, **credentials})
+
+
 def prepare_database(env, services, compose, *, initial):
     # Obtain the schema names from the same registry as the release installers.
     schemas = output("bash", "-ec", """
@@ -528,10 +594,7 @@ ALTER DEFAULT PRIVILEGES FOR ROLE platform_deploy IN SCHEMA "{name}"
     run(*compose, "exec", "-T", "postgres", "sh", "-ec",
         'exec psql -Xq -v ON_ERROR_STOP=1 -v db="$POSTGRES_DB" -U "$POSTGRES_USER" -d "$POSTGRES_DB"',
         input=(sql + "COMMIT;\n").encode())
-    credentials = dict(line.split("=", 1) for line in deploy.read_text().splitlines())
-    phases = ("system", "selected") if initial else ("selected",)
-    for phase in phases:
-        run("bash", "scripts/prod/prepare-module-databases.sh", phase, *compose[2:], env={**env, **credentials})
+    migrate(env, compose, ("system", "selected") if initial else ("selected",))
 
 
 def up(*services):
@@ -615,6 +678,98 @@ def confirm_install(args, components):
         raise SystemExit(0)
 
 
+def release_info(*, verify=False, extensions=()):
+    sums = checksums(Path("RELEASE.SHA256SUMS"))
+    selected = {"RELEASE.json", "SHA256SUMS", "addp", "site-version.json"}
+    selected.update(f"extensions/{name}/SHA256SUMS" for name in extensions)
+    require(selected <= sums.keys(), "发行包校验清单不完整")
+    for name in sorted(sums if verify else selected):
+        path = Path(name)
+        require(path.is_file() and digest(path) == sums[name], f"发行包文件缺失或校验失败 {name}")
+    manifest = json.loads(Path("RELEASE.json").read_text())
+    identity = json.loads(Path("site-version.json").read_text())
+    require(manifest["schema"] == "addp.monolith-release/v1" and
+            identity == {key: manifest[key] for key in ("version", "platform", "source_commit")},
+            "站点与发行版本不一致")
+    return {**identity, "built_at": manifest["built_at"]}
+
+
+def show_version(args, stack=None):
+    info = release_info(verify=args.verify, extensions=EXTENSIONS if args.verify else ())
+    info.update(mode="uninstalled", verified=args.verify)
+    if stack is not None:
+        require(stack.get("x-addp-package") == digest(Path("SHA256SUMS")), "站点与当前发行包不匹配")
+        report = site_report(stack)
+        info.update(mode=report["mode"], components=report["components"],
+                    mismatches=[k for k, v in report["services"].items() if v.get("image_matches") is False])
+    if args.json:
+        print(json.dumps(info, ensure_ascii=False))
+    else:
+        print(f"ADDP {info['version']} · {info['platform']} · {info['mode']}\n"
+              f"制包提交 {info['source_commit']} · {info['built_at']}")
+        if args.verify:
+            print("整包文件校验通过")
+        if info.get("mismatches"):
+            print("镜像与站点清单不符", *info["mismatches"])
+    if info.get("mismatches"):
+        raise SystemExit(1)
+
+
+def check_mounts(root, files):
+    for name in files:
+        path = root / name
+        require(path.is_file() and path.stat().st_mode & 0o444 == 0o444,
+                f"容器需要读取 {path}，请用 tar -xzpf 保留发行包权限")
+
+
+def check_environment(components, extensions):
+    for tool in ("bash", "openssl"):
+        require(shutil.which(tool), f"请安装 {tool}")
+    require(os.access(".", os.W_OK | os.X_OK), "站点目录不可写")
+    host = os.uname()
+    arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(host.machine)
+    platform = output("docker", "version", "--format", "{{.Server.Os}}/{{.Server.Arch}}")
+    require(host.sysname == "Linux" and arch and platform == "linux/" + arch,
+            f"需要同架构 Linux 主机和 Docker，当前 {host.sysname}/{host.machine} 和 {platform}")
+    if any(Path(path).exists() for path in ("addp", "RELEASE.json", "RELEASE.SHA256SUMS")):
+        info = release_info(extensions=extensions)
+        require(info["platform"] == platform, f"发行包需要 {info['platform']}，当前 {platform}")
+    compose = output("docker", "compose", "version", "--short")
+    require(int(compose.lstrip("v").split(".")[0]) >= 2, "需要 Compose v2 或更高版本")
+    tool = Path("addp-iam-bootstrap")
+    require(tool.is_file() and os.access(tool, os.X_OK), f"{tool} 缺失或不可执行")
+    with tool.open("rb") as stream:
+        header = stream.read(20)
+    require(header[:6] == b"\x7fELF\x02\x01" and int.from_bytes(header[18:], "little") ==
+            {"amd64": 62, "arm64": 183}[arch], f"{tool} 需要 {platform} 二进制")
+    mounts = ["infra-postgresql.conf", "redis-authentication.sh"]
+    if "cdc" in components:
+        mounts.extend(["init-redpanda.sh", "cdc-jolokia-access.xml"])
+    check_mounts(Path("scripts/infra"), mounts)
+    files = [Path(f"images-{name}.tar") for name in ("core", *components)]
+    files.extend(Path("extensions") / name / "images.tar" for name in extensions)
+    size = sum(path.stat().st_size for path in files)
+    cpus, memory, root = output("docker", "info", "--format", "{{.NCPU}} {{.MemTotal}} {{.DockerRootDir}}").split(maxsplit=2)
+    free = shutil.disk_usage(root).free
+    require(free > 0 and shutil.disk_usage(".").free > 0, "站点或 Docker 数据盘无可用空间")
+    print(f"{platform} · Compose {compose} · {cpus} 核 / {int(memory) / 2**30:.1f} GiB · "
+          f"Docker 数据盘可用 {free / 2**30:.1f} GiB · 所选归档 {size / 2**30:.1f} GiB（解压另需空间）")
+    if free < size:
+        print("警告：Docker 数据盘可用空间小于所选归档总量，请核实可用空间。", file=sys.stderr)
+
+
+def check_port(port):
+    with socket.socket() as probe:
+        try:
+            # A just-stopped site may have requests in TIME_WAIT. Match
+            # Docker's listener without accepting an active port owner.
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            probe.bind(("127.0.0.1", port))
+            probe.listen(1)
+        except OSError as error:
+            raise SystemExit(f"无法绑定回环端口 {port}，请选择其他端口。{error}") from None
+
+
 def install(args, env, daemon):
     interactive = args.command == "wizard"
     components = wizard(args) if interactive else select_components(args.profile, args.components)
@@ -624,20 +779,19 @@ def install(args, env, daemon):
     require(not STATE.exists(), "Existing site state. Use monolith or microservices to start it.")
     require(not output("docker", "ps", "-aq") and not output("docker", "volume", "ls", "-q"),
             "Installation requires a dedicated empty Docker engine")
-    with socket.socket() as probe:
-        try:
-            probe.bind(("127.0.0.1", args.port))
-        except OSError as error:
-            raise SystemExit(f"无法绑定回环端口 {args.port}，请选择其他端口。{error}") from None
+    check_port(args.port)
     extensions = {}
-    if interactive:
-        print("正在校验并导入镜像…", flush=True)
-        for name in args.extensions:
-            images = check_extension(name, env)
-            if name == "business":
-                images = {key: images[key] for key in args.business}
-            extensions[name] = images
-    images = load_images(("core", *components))
+    for name in getattr(args, "extensions", ()):
+        images = check_extension(name, env)
+        if interactive and name == "business":
+            images = {key: images[key] for key in args.business}
+        extensions[name] = images
+    check_environment(components, extensions)
+    dry = args.command == "preflight"
+    images = load_images(("core", *components), check_only=dry)
+    if dry:
+        print(f"安装预检通过 · 127.0.0.1:{args.port} · core", *components, *extensions)
+        return
     STATE.mkdir(mode=0o700)
     template = Path(".env.example").read_text()
     (STATE / ".env.example").write_text(template.replace(
@@ -686,6 +840,462 @@ def publish_modules(env, compose):
             "--credential-dir", STATE / "publishers", "--compose-file", compose[-1], env=env)
     finally:
         run(*compose, "stop", "-t", "45", "system-backend")
+
+
+def check_owner(stack):
+    owner = output("docker", "network", "inspect", stack["name"] + "-site",
+                   "--format", '{{index .Labels "' + LABEL + '"}}')
+    require(owner == stack["name"], "Wrong site network")
+
+
+def check_upgrade_identity(source, target):
+    require(source["schema"] == target["schema"] == "addp.monolith-release/v1"
+            and source["platform"] == target["platform"], "发行包架构或格式不符")
+    require(source["source_commit"] != target["source_commit"] and
+            source["source_commit"] in target.get("upgrade_from", []), "目标发行包未声明支持该来源提交")
+    require(source.get("version") != target["version"], "不能以相同版本号升级")
+
+
+def stopped_volumes(stack):
+    # The installer already requires an exclusive local engine. Reject any
+    # writer, including independent extensions and active Notebook sessions.
+    require(not output("docker", "ps", "-q"), "请先停止站点、独立扩展和所有在途任务")
+    names = sorted(v["name"] for v in stack["volumes"].values())
+    project = stack["name"]
+    require(names and names == sorted(project + "-" + k for k in stack["volumes"]), "站点卷名称异常")
+    volumes = json.loads(output("docker", "volume", "inspect", *names))
+    require(len(volumes) == len(names) and all(
+        v["Driver"] == "local" and not v["Options"] and v["Labels"].get(LABEL) == project
+        and v["Labels"].get("com.docker.compose.project") == project for v in volumes),
+        "缺少本站独占的本地卷或卷归属不符")
+    return names
+
+
+def check_upgrade_space(root, names, groups):
+    # Docker reports rounded decimal units. Include tar headers / block rounding.
+    stats = json.loads(output("docker", "system", "df", "-v", "--format", "{{json .Volumes}}"))
+    sizes = {v["Name"]: v["Size"] for v in stats}
+    required = sum(p.stat().st_size for p in (root / STATE).rglob("*"))
+    for name in names:
+        match = re.fullmatch(r"([0-9.]+)([kMGTPE]?)B", sizes.get(name, ""))
+        require(match, f"无法确定卷大小 {name}")
+        required += int(float(match[1]) * 1000 ** " kMGTPE".index(match[2]))
+    archive = sum(Path(f"images-{key}.tar").stat().st_size for key in groups)
+    data = Path(output("docker", "info", "--format", "{{.DockerRootDir}}"))
+    backup = required + (len(names) + 1) * 10240
+    shared = data.stat().st_dev == root.stat().st_dev
+    require(shutil.disk_usage(root).free > backup + (archive if shared else 0)
+            and shutil.disk_usage(data).free > archive, "备份或镜像导入空间不足")
+    print(f"平台卷 {len(names)} 个 · 备份估算 {backup / 2**20:.1f} MiB · 镜像归档 {archive / 2**30:.1f} GiB")
+
+
+def check_service_selection(services, images, groups):
+    selected = {name for key, names in image_groups(images).items() if key in groups for name in names}
+    require(selected == services.keys() and set(INFRA) <= selected, "基础设施或组件清单不一致")
+
+
+def check_upgrade_services(root, services, images, groups):
+    check_service_selection(services, images, groups)
+    # The normal first-install publisher would generate missing credentials.
+    # An upgrade must retain the existing identities instead.
+    for name in services:
+        if name == "gateway" or name.endswith("-backend"):
+            secret = root / STATE / "publishers" / name.removesuffix("-backend")
+            require(secret.is_file() and secret.stat().st_size > 0, f"缺少模块发布凭据 {name}")
+
+
+# Only this audited transition is supported. The old service stores five-minute
+# continuation state on tmpfs. Search history belongs to the Manager database.
+SEARCH_CACHE = "manager-search-redis"
+SEARCH_SECRET = "MANAGER_SEARCH_REDIS_PASSWORD"
+SEARCH_ENDPOINT = ("MANAGER_SEARCH_REDIS_HOST", "MANAGER_SEARCH_REDIS_PORT")
+REDIS_AUTH = "scripts/infra/redis-authentication.sh"
+REDIS_TEMPLATES = (".env.example", "docker-compose.infra.yml", "docker-compose.yml", REDIS_AUTH)
+OLD_REDIS_TEMPLATES = (*REDIS_TEMPLATES, "scripts/infra/manager-search-redis.sh",
+                       "scripts/infra/manager-search-redis.yml")
+
+
+def check_redis_transition(root, old):
+    # SHA-256 of the ordered binary SHA-256 digests of the release inputs.
+    # Pin both sides so an unrelated Compose or ACL change still fails closed.
+    def fingerprint(directory, inputs):
+        result = hashlib.sha256()
+        for item in inputs:
+            checksum = digest(directory / item)
+            if directory == root:
+                require(old.get(item) == checksum, f"原站点文件变化 {item}")
+            result.update(bytes.fromhex(checksum))
+        return result.hexdigest()
+
+    require(fingerprint(root, OLD_REDIS_TEMPLATES) ==
+            "5e38ef737a5a1e691fb3d817c713aaf518b93d61f4df49e85712e373d8f9ea23" and
+            fingerprint(Path("."), REDIS_TEMPLATES) ==
+            "887c0b4508e6f416cc0ccc3c13a91a35667908ad4211cb1af145621fc806aac4",
+            "未核准的 Redis 部署模板变化")
+
+
+def merge_search_cache(root, services, previous):
+    legacy = services[SEARCH_CACHE]
+    mounts = legacy["volumes"]
+    require(legacy["image"] == previous[SEARCH_CACHE] and legacy["command"] == ["sh", "/addp/manager-search-redis.sh"]
+            and "/data" in legacy["tmpfs"] and len(mounts) == 1 and mounts[0]["type"] == "bind"
+            and mounts[0]["source"] == str(root / "scripts/infra/manager-search-redis.sh")
+            and mounts[0]["read_only"], "旧 Manager Redis 不是标准临时缓存")
+    password = legacy["environment"].get(SEARCH_SECRET)
+    redis = services["redis"]
+    require(redis["command"] == ["sh", "/addp/redis-authentication.sh", "infra"]
+            and any(m["type"] == "volume" and m["target"] == "/data" for m in redis["volumes"])
+            and any(m["type"] == "bind" and m["source"] == str(root / REDIS_AUTH)
+                    and m["target"] == "/addp/redis-authentication.sh" and m["read_only"] for m in redis["volumes"]),
+            "平台 Redis 挂载不符")
+    platform = redis["environment"]
+    require(password and password != platform["REDIS_PASSWORD"] and SEARCH_SECRET not in platform,
+            "Manager 搜索必须保留独立凭据")
+    for name in ("monolith", "manager-backend"):
+        env = services[name]["environment"]
+        require(env.get(SEARCH_SECRET) == password and env.get("REDIS_HOST") == "redis"
+                and env.get("REDIS_PORT") == "6379" and env.get(SEARCH_ENDPOINT[0]) == SEARCH_CACHE
+                and env.get(SEARCH_ENDPOINT[1]) == "6379", f"Manager 搜索连接配置不符 {name}")
+    del services[SEARCH_CACHE]
+    platform[SEARCH_SECRET] = password
+    changed = {"redis", "monolith", "manager-backend"}
+    for name in ("monolith", "manager-backend"):
+        for key in SEARCH_ENDPOINT:
+            del services[name]["environment"][key]
+    # These consumers no longer use the platform cache in the new template.
+    for name in ("agent-backend", "asset-backend", "model-backend", "monitor-backend",
+                 "orchestrator-backend", "portal-backend", "quality-backend", "service-backend",
+                 "standard-backend", "transfer-backend", "transfer-bounded-worker", "transfer-continuous-worker"):
+        if name in services:
+            for key in ("REDIS_HOST", "REDIS_PORT", "REDIS_PASSWORD", "REDIS_DB"):
+                services[name]["environment"].pop(key, None)
+            changed.add(name)
+    print("Manager 搜索切换至平台 Redis，保留独立账号和原平台卷，旧续查需重新搜索")
+    return changed
+
+
+def search_cache_container(project):
+    # Do not use --remove-orphans or remove volumes. Only the stopped service
+    # in this site's Compose project is obsolete.
+    ids = output("docker", "ps", "-aq", "--no-trunc", "--filter", f"label={LABEL}={project}",
+                 "--filter", "label=com.docker.compose.project=" + project,
+                 "--filter", "label=com.docker.compose.service=" + SEARCH_CACHE).split()
+    require(len(ids) == 1, "未找到本站唯一的旧 Manager Redis 容器")
+    actual = json.loads(output("docker", "inspect", "--type", "container", "--format",
+                               '{"name":{{json .Name}},"running":{{.State.Running}},'
+                               '"tmpfs":{{json .HostConfig.Tmpfs}},"mounts":{{json .Mounts}}}', ids[0]))
+    require(actual["name"] == f"/{project}-{SEARCH_CACHE}" and not actual["running"]
+            and "/data" in (actual["tmpfs"] or {}) and len(actual["mounts"]) == 1
+            and actual["mounts"][0]["Type"] == "bind" and not actual["mounts"][0]["RW"]
+            and actual["mounts"][0]["Destination"] == "/addp/manager-search-redis.sh",
+            "旧 Manager Redis 容器或实际挂载异常")
+    return ids[0]
+
+
+def retire_search_cache(project):
+    run("docker", "rm", search_cache_container(project), stdout=subprocess.DEVNULL)
+    obsolete = {key.encode() for key in SEARCH_ENDPOINT}
+    for item in (".env", ".env.example"):
+        path = STATE / item
+        lines = path.read_bytes().splitlines(keepends=True)
+        path.write_bytes(b"".join(line for line in lines if line.partition(b"=")[0] not in obsolete))
+
+
+def upgrade_plan(root, stack, env):
+    original = checksums(root / "RELEASE.SHA256SUMS")
+    for item in ("RELEASE.json", "SHA256SUMS"):
+        require(digest(root / item) == original[item], f"原站点发行清单不符 {item}")
+    source = json.loads((root / "RELEASE.json").read_text())
+    target = json.loads(Path("RELEASE.json").read_text())
+    check_upgrade_identity(source, target)
+    require(stack["x-addp-package"] == digest(root / "SHA256SUMS"), "原站点与安装清单不匹配")
+    require(not (root / STATE / "upgrade-pending").exists(), "原站点有未完成的升级")
+    require(not any(p.is_symlink() for p in (root / STATE).rglob("*")), "站点状态目录不能含符号链接")
+    for name in (".env", "search.env", "deploy.env"):
+        path = root / STATE / name
+        require(path.is_file() and path.stat().st_size > 0, f"缺少站点配置 {name}")
+    extensions = sorted(p.name for p in (root / STATE / "extensions").glob("*"))
+    require(set(extensions) <= EXTENSIONS.keys(), "存在未知独立扩展")
+    components = stack["x-addp-components"]
+    groups = ("core", *select_components("custom" if components else "basic", components or None))
+    check_environment(components, extensions)
+    names = stopped_volumes(stack)
+    check_upgrade_space(root, names, groups)
+    # This path deliberately preserves the installed runtime configuration.
+    # Do not silently ignore changes to service topology or mount contracts.
+    old = checksums(root / "SHA256SUMS")
+    merging = SEARCH_CACHE in stack["services"]
+    if merging:
+        check_redis_transition(root, old)
+        search_cache_container(stack["name"])
+    for item in ("images.json", "compose.json", ".env.example", *(p for p in INPUTS if p.endswith(".yml"))):
+        require(digest(root / item) == old[item], f"原站点文件变化 {item}")
+        if item not in ("images.json", "compose.json") and not (merging and item in REDIS_TEMPLATES):
+            require(old[item] == digest(Path(item)), f"部署模板变化，需单独适配 {item}")
+    def contract(path):
+        model = json.loads(path.read_text())
+        model["services"]["monolith"].pop("image")
+        return model
+    prior_contract = contract(root / "compose.json")
+    if merging:
+        for key in SEARCH_ENDPOINT:
+            prior_contract["services"]["monolith"]["environment"].pop(key)
+    require(prior_contract == contract(Path("compose.json")), "单体服务契约不一致")
+    for ext in extensions:
+        check_extension(ext, env)
+        config = json.loads((root / STATE / "extensions" / ext / "stack.json").read_text())
+        require(config["name"] == stack["name"] + "-" + ext, f"扩展归属不符 {ext}")
+        for item in extension_inputs(ext):
+            path = Path("extensions") / ext / item
+            require(digest(root / path) == digest(path), f"扩展配置发生变化 {path}")
+    port = int(stack["services"]["nginx"]["ports"][0]["published"])
+    check_port(port)
+    images = load_images(groups, check_only=True)
+    previous = json.loads((root / "images.json").read_text())
+    services = stack["services"]
+    fixed = set(INFRA + COMPONENTS["cdc"])
+    changed = merge_search_cache(root, services, previous) if merging else set()
+    check_upgrade_services(root, services, images, groups)
+    for name, service in services.items():
+        prior = previous[name]
+        require(service["image"] == prior, f"原站点镜像配置发生变化 {name}")
+        for mount in service.get("volumes", []):
+            if mount["type"] == "bind":
+                path = Path(mount["source"])
+                require(path.is_relative_to(root / "scripts/infra") and
+                        ((merging and name == "redis" and path == root / REDIS_AUTH) or
+                         digest(path) == digest(path.relative_to(root))), f"挂载配置不一致 {name}")
+        if prior == images[name]:
+            continue
+        if name in fixed:
+            # Older Docker exports pinned the parent OCI index instead of the
+            # platform manifest. Permit a new ID only for identical content.
+            child = output("docker", "image", "inspect", "--platform", target["platform"],
+                           "--format", "{{.Id}}", prior)
+            require(child == images[name], f"基础设施升级须单独处理 {name}")
+        changed.add(name)
+        service["image"] = images[name]
+    stack["x-addp-package"] = digest(Path("SHA256SUMS"))
+    print(f"{stack['name']} · {source.get('version', source['source_commit'][:12])} → {target['version']} · "
+          f"{target['platform']} · 端口 {port} · 组件 {' '.join(groups)} · 独立扩展 {' '.join(extensions) or '无'}")
+    return groups, names, sorted(changed)
+
+
+def backup_site(root, stack, names, backup):
+    # Only stopped platform volumes are mounted, read-only, into an offline
+    # helper using the already installed PostgreSQL image and GNU tar.
+    with tarfile.open(backup / "state.tar", "w") as archive:
+        archive.add(root / STATE, arcname="state")
+    cmd = ["docker", "run", "--pull=never", "--rm", "--network", "none", "--read-only",
+           "--user", "0", "--entrypoint", "tar"]
+    for name in names:
+        cmd.extend(["--mount", f"type=volume,src={name},dst=/snapshot/{name},readonly,volume-nocopy"])
+    image = stack["services"]["postgres"]["image"]
+    with (backup / "volumes.tar").open("xb") as stream:
+        run(*cmd, image, "--numeric-owner", "-cf", "-", "-C", "/snapshot", ".", stdout=stream)
+    with tarfile.open(backup / "volumes.tar") as archive:
+        check_snapshot(archive, set(names))
+    (backup / "SHA256SUMS").write_text("".join(
+        f"{digest(backup / item)}  {item}\n" for item in ("state.tar", "volumes.tar")))
+
+
+def check_snapshot(archive, roots, *, state=False):
+    # The platform archive contains e.g. FalkorDB's data symlink. Never
+    # follow a link during extraction or allow an entry below a link.
+    seen = {}
+    for member in archive:
+        path = Path(member.name)
+        if path == Path(".") and member.isdir():
+            continue
+        require(not path.is_absolute() and ".." not in path.parts and path.parts
+                and path.parts[0] in roots and path not in seen
+                and (member.isdir() or member.isfile() or (not state and member.issym())),
+                f"备份条目不合法 {member.name}")
+        seen[path] = member.isdir()
+    require(all(seen.get(Path(root)) for root in roots), "备份根目录不完整")
+    require(all(seen.get(path.parent) for path in seen if len(path.parts) > 1), "备份目录层级不合法")
+
+
+def restore_plan(backup, daemon):
+    root = Path.cwd()
+    marker = STATE / "upgrade-pending"
+    require(marker.is_file() and not marker.is_symlink(), "仅允许恢复未完成的升级")
+    pending = json.loads(marker.read_text())
+    require(not backup.is_symlink() and backup.resolve(strict=True) == Path(pending["backup"])
+            and backup.resolve().parent == root.parent and backup.name.startswith(root.name + ".backup-"),
+            "备份不属于本次升级")
+    backup = backup.resolve()
+    old = backup / "release"
+    require(not old.is_symlink() and not (old / STATE).exists() and not (old / STATE).is_symlink(),
+            "旧版目录异常")
+    sums = backup / "SHA256SUMS"
+    require(digest(sums) == pending["checksum"], "备份清单与升级记录不符")
+    expected = checksums(sums)
+    for name in ("state.tar", "volumes.tar"):
+        path = backup / name
+        require(not path.is_symlink() and digest(path) == expected[name], f"备份校验失败 {name}")
+    with tarfile.open(backup / "state.tar") as archive:
+        check_snapshot(archive, {"state"}, state=True)
+        require(archive.extractfile("state/engine").read().decode() == daemon, "备份引擎不匹配")
+        original = json.load(archive.extractfile("state/stack.json"))
+    current = json.loads(STACK.read_text())
+    expected_services = set(original["services"])
+    if SEARCH_CACHE in expected_services and SEARCH_CACHE not in current["services"]:
+        check_redis_transition(old, checksums(old / "SHA256SUMS"))
+        expected_services.remove(SEARCH_CACHE)
+    require(all(current[k] == original[k] for k in ("name", "volumes", "x-addp-components"))
+            and current["services"].keys() == expected_services, "站点或组件不匹配")
+    check_owner(original)
+    names = stopped_volumes(original)
+    with tarfile.open(backup / "volumes.tar") as archive:
+        check_snapshot(archive, set(names))
+    require(digest(old / "RELEASE.SHA256SUMS") == pending["release"], "旧版发行清单不匹配")
+    release = checksums(old / "RELEASE.SHA256SUMS")
+    source = json.loads((old / "RELEASE.json").read_text())
+    target = json.loads(Path("RELEASE.json").read_text())
+    check_upgrade_identity(source, target)
+    require(digest(old / "SHA256SUMS") == original["x-addp-package"], "旧版与备份站点不匹配")
+    groups = ("core", *original["x-addp-components"])
+    required = {"addp", "RELEASE.json", "SHA256SUMS", "images.json", "monolith/deployment.py"}
+    required.update(f"images-{key}.tar" for key in groups)
+    require(required <= release.keys(), "旧版发行清单不完整")
+    for item, checksum in release.items():
+        path = old / item
+        require(not Path(item).is_absolute() and ".." not in Path(item).parts, "发行路径异常")
+        if item.endswith(".tar") and item not in required and not path.exists():
+            continue
+        require(path.is_file() and not path.is_symlink() and digest(path) == checksum, f"旧版文件校验失败 {item}")
+    require(os.access(old / "addp", os.X_OK), "旧版入口不可执行")
+    images = json.loads((old / "images.json").read_text())
+    services = original["services"]
+    check_service_selection(services, images, groups)
+    require(all(s["image"] == images[k] for k, s in services.items()), "旧版镜像清单不匹配")
+    output("docker", "image", "inspect", "--format", "{{.Id}}", *sorted({s["image"] for s in services.values()}))
+    needed = sum(p.stat().st_size for p in old.rglob("*") if p.is_file())
+    require(shutil.disk_usage(root.parent).free > needed + (backup / "state.tar").stat().st_size,
+            "恢复旧版目录空间不足")
+    print(f"{original['name']} · {target['version']} → {source.get('version', source['source_commit'][:12])} · "
+          f"恢复 {len(names)} 个平台卷 · 组件 {' '.join(groups)} · 独立扩展卷保持原状")
+    return original, names
+
+
+def restore_volumes(backup, stack, names):
+    require(stopped_volumes(stack) == names, "恢复前站点卷发生变化")
+    # Discard only this stopped project's containers. Old start uses
+    # --no-recreate, so leaving any new container would mix versions.
+    ids = output("docker", "ps", "-aq", "--no-trunc", "--filter", f"label={LABEL}={stack['name']}",
+                 "--filter", "label=com.docker.compose.project=" + stack["name"]).split()
+    if ids:
+        run("docker", "rm", *ids, stdout=subprocess.DEVNULL)
+    cmd = ["docker", "run", "--pull=never", "--rm", "-i", "--network", "none", "--read-only",
+           "--user", "0", "--entrypoint", "sh"]
+    for name in names:
+        cmd.extend(["--mount", f"type=volume,src={name},dst=/snapshot/{name},volume-nocopy"])
+    cmd.extend([stack["services"]["postgres"]["image"], "-ec"])
+    paths = ["./" + name for name in names]
+    # Only the explicit volume roots are writable. Avoid extracting the
+    # archive's '.' metadata onto the helper's read-only filesystem.
+    with (backup / "volumes.tar").open("rb") as stream:
+        run(*cmd, 'cd /snapshot; for d do find "$d" -xdev -mindepth 1 -delete; done; '
+            'exec tar --numeric-owner -xpf - -- "$@"', "_", *paths, stdin=stream)
+        stream.seek(0)
+        run(*cmd, 'cd /snapshot; exec tar --numeric-owner -df - -- "$@"', "_", *paths, stdin=stream)
+
+
+def restore_state(backup, staged):
+    # The data filter discards directory modes. Keep original traversal
+    # permissions for bind mounts without granting access to private parents.
+    def state_filter(member, destination):
+        safe = tarfile.data_filter(member, destination)
+        return safe.replace(mode=member.mode & 0o755)
+
+    with tarfile.open(backup / "state.tar") as archive:
+        check_snapshot(archive, {"state"}, state=True)
+        archive.extractall(staged, filter=state_filter)
+
+
+def restore_site(backup, daemon, check_only):
+    root = Path.cwd()
+    stack, names = restore_plan(backup, daemon)
+    if check_only:
+        print("恢复预检通过，未修改站点")
+        return
+    backup = backup.resolve()
+    with tempfile.TemporaryDirectory(dir=root.parent, prefix=".restore-") as temp:
+        staged = Path(temp) / "site"
+        shutil.copytree(backup / "release", staged, symlinks=True)
+        restore_state(backup, staged)
+        restore_volumes(backup, stack, names)
+        failed = Path(tempfile.mkdtemp(dir=root.parent, prefix=root.name + ".failed-")) / "release"
+        root.rename(failed)
+        try:
+            staged.rename(root)
+        except OSError:
+            failed.rename(root)
+            raise
+    print("恢复完成，站点保持停止。请重新进入原站点目录执行 ./addp start 和 ./addp diagnose")
+    print("失败版本保留在", failed)
+
+
+def upgrade_site(site, daemon, env, check_only):
+    root = site.resolve(strict=True)
+    target = Path.cwd()
+    require(root != target and root.parent == target.parent and not site.is_symlink()
+            and not STATE.exists() and not STATE.is_symlink() and not (root / STATE).is_symlink()
+            and os.access(root.parent, os.W_OK | os.X_OK), "请将新版解包到原站点同级的独立空目录")
+    with (root / "images.json").open() as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        require((root / STATE / "engine").read_text() == daemon, "原站点 Docker 引擎不匹配")
+        stack = json.loads((root / STACK).read_text())
+        check_owner(stack)
+        merging = SEARCH_CACHE in stack.get("services", {})
+        groups, names, changed = upgrade_plan(root, stack, env)
+        if check_only:
+            print("升级预检通过，未修改站点")
+            return
+        load_images(groups)
+        require(stopped_volumes(stack) == names, "站点卷发生变化")
+        backup = Path(tempfile.mkdtemp(dir=root.parent, prefix=root.name + ".backup-"))
+        print("升级备份目录", backup, flush=True)
+        backup_site(root, json.loads((root / STACK).read_text()), names, backup)
+        require(stopped_volumes(stack) == names, "站点卷发生变化")
+        # Preserve the absolute site path, including Business bind mounts.
+        old = backup / "release"
+        root.rename(old)
+        try:
+            target.rename(root)
+        except OSError:
+            old.rename(root)
+            raise
+        try:
+            (old / STATE).rename(STATE)
+        except OSError:
+            root.rename(target)
+            old.rename(root)
+            raise
+        marker = STATE / "upgrade-pending"
+        marker.write_text(json.dumps({"backup": str(backup), "checksum": digest(backup / "SHA256SUMS"),
+                                      "release": digest(old / "RELEASE.SHA256SUMS")}))
+        COMPOSE[-1] = str(root / STACK)
+        try:
+            pending = STATE / "stack.next"
+            pending.write_text(json.dumps(stack))
+            pending.replace(STACK)
+            if merging:
+                retire_search_cache(stack["name"])
+            if changed:
+                run(*COMPOSE, "up", "--no-start", "--no-deps", "--force-recreate", *changed)
+            up(*INFRA)
+            migrate(env, COMPOSE, ("system", "selected"))
+            publish_modules(env, COMPOSE)
+            switch(stack, "monolith")
+            diagnose(stack, False)
+        except BaseException:
+            print(f"升级未完成，请保留现场和备份 {backup}，禁止直接启动旧程序", file=sys.stderr)
+            run(*COMPOSE, "stop", "-t", "45")
+            raise
+        marker.unlink()
+        print("升级完成，继续使用原站点目录", root)
 
 
 def add_components(stack, requested, env):
@@ -826,7 +1436,7 @@ def diagnosis(stack, rows):
             "port": port, "bound": bound, "ready": reachable, "services": details, "ok": ok}
 
 
-def diagnose(stack, as_json):
+def site_report(stack):
     ids = output("docker", "ps", "-aq", "--no-trunc", "--filter", f"label={LABEL}={stack['name']}").split()
     # Only request operational fields. Neither configuration nor probe logs belong in a report.
     template = ('{"name":{{json (index .Config.Labels "com.docker.compose.service")}},'
@@ -835,7 +1445,11 @@ def diagnose(stack, as_json):
                 '"restarts":{{.RestartCount}},"oom":{{.State.OOMKilled}},"exit":{{.State.ExitCode}},'
                 '"ports":{{json .NetworkSettings.Ports}}}')
     rows = output("docker", "inspect", "--type", "container", "--format", template, *ids) if ids else ""
-    report = diagnosis(stack, [json.loads(line) for line in rows.splitlines()])
+    return diagnosis(stack, [json.loads(line) for line in rows.splitlines()])
+
+
+def diagnose(stack, as_json):
+    report = site_report(stack)
     if as_json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
     else:
@@ -881,13 +1495,25 @@ def bootstrap(stack, env, manifest=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    upgrade = commands.add_parser("upgrade", help="从新版目录升级已停止的站点")
+    upgrade.add_argument("--site", type=Path, required=True, help="原站点目录，与新版位于同一父目录")
+    upgrade.add_argument("--check", action="store_true", help="仅检查，不导入、备份或修改站点")
+    restore = commands.add_parser("restore", help="恢复本次失败升级前的旧版及平台数据")
+    restore.add_argument("--backup", type=Path, required=True, help="本次升级打印的私有备份目录")
+    restore.add_argument("--check", action="store_true", help="仅核对备份与恢复条件")
     setup = commands.add_parser("install")
-    setup.add_argument("--profile", choices=(*PRESETS, "custom"), default="standard")
-    setup.add_argument("--components", choices=tuple(COMPONENTS), nargs="+")
-    setup.add_argument("--port", type=int, required=True)
+    preflight = commands.add_parser("preflight", help="只读检查首次安装条件和所选镜像")
+    preflight.add_argument("--extensions", choices=tuple(EXTENSIONS), nargs="+", default=())
+    version = commands.add_parser("version", help="查看发行包版本和已安装站点模式")
+    version.add_argument("--json", action="store_true")
+    version.add_argument("--verify", action="store_true", help="校验整包文件，包括所有可选归档")
+    for command in (setup, preflight):
+        command.add_argument("--profile", choices=(*PRESETS, "custom"), default="standard")
+        command.add_argument("--components", choices=tuple(COMPONENTS), nargs="+")
+        command.add_argument("--port", type=int, required=command is setup, default=18543)
     setup.add_argument("--platform-admin-mode", choices=("standard", "simple"), default="standard")
     guided = commands.add_parser("wizard", help="交互式安装单体站点")
-    for command in (setup, guided):
+    for command in (setup, guided, preflight):
         command.add_argument("--project", default="addp-mono-" + secrets.token_hex(8))
         command.add_argument("--database", choices=("addp", "addp_test"), default="addp")
     diag = commands.add_parser("diagnose", help="只读检查站点和回环入口")
@@ -908,6 +1534,10 @@ def main():
     args = parser.parse_args()
     if args.command == "wizard":
         require(sys.stdin.isatty() and sys.stdout.isatty(), "安装向导需要交互式终端，自动部署请使用 install。")
+    require(sys.version_info >= (3, 11), "需要 Python 3.11 或更高版本")
+    if args.command == "version" and not STATE.exists():
+        show_version(args)
+        return
     os.umask(0o077)
     require(os.environ.get("DOCKER_HOST", "").startswith("unix://") and not os.getenv("DOCKER_CONTEXT"),
             "Set DOCKER_HOST to the dedicated local Unix socket and unset DOCKER_CONTEXT")
@@ -929,19 +1559,28 @@ def main():
     with Path("images.json").open() as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         daemon = output("docker", "info", "--format", "{{.ID}}")
+        if args.command == "upgrade":
+            return upgrade_site(args.site, daemon, env, args.check)
+        if args.command == "restore":
+            require(not STATE.is_symlink() and (STATE / "engine").read_text() == daemon, "站点引擎不匹配")
+            return restore_site(args.backup, daemon, args.check)
+        if (STATE / "upgrade-pending").exists():
+            require(args.command in ("stop", "status", "diagnose"), "上次升级未完成，禁止启动，请核对备份及迁移状态")
+        if args.command == "preflight":
+            return install(args, env, daemon)
         if args.command in ("install", "wizard"):
             extensions = install(args, env, daemon)
         require((STATE / "engine").is_file() and (STATE / "engine").read_text() == daemon, "Wrong or uninitialized engine")
         stack = json.loads(STACK.read_text())
-        owner = output("docker", "network", "inspect", stack["name"] + "-site",
-                       "--format", '{{index .Labels "' + LABEL + '"}}')
-        require(owner == stack["name"], "Wrong site network")
+        check_owner(stack)
         if args.command == "extension":
             extension(stack, args, env)
         elif args.command == "add":
             add_components(stack, args.components, env)
         elif args.command in ("iam-prepare", "iam-apply"):
             bootstrap(stack, env, getattr(args, "manifest", None))
+        elif args.command == "version":
+            show_version(args, stack)
         elif args.command == "diagnose":
             diagnose(stack, args.json)
         elif args.command == "status":
@@ -966,4 +1605,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (OSError, ValueError, tarfile.TarError, KeyError) as error:
+        raise SystemExit(str(error)) from None
+    except subprocess.CalledProcessError as error:
+        raise SystemExit(f"{error.cmd[0]} 执行失败，退出码 {error.returncode}") from None

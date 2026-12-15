@@ -28,6 +28,7 @@ func TestBusinessCatalogNodeScopes(t *testing.T) {
 		{"opengauss", "schema", "table", []string{"a.b"}},
 		{"oracle", "schema", "table", []string{"ADDP"}},
 		{"dameng", "schema", "table", []string{"ADDP_BUSINESS"}},
+		{"hdfs", "directory", "file", []string{"reports", "2026"}},
 		{"ftp", "directory", "file", []string{"reports", "2026"}},
 		{"rustfs", "bucket", "object", []string{"reports"}},
 		{"rustfs", "prefix", "object", []string{"reports", "2026"}},

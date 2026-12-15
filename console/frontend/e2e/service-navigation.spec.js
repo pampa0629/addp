@@ -620,6 +620,7 @@ test('map workspace draft publishes and previews through its fixed WMS URL', asy
   let allowed = true
   let draft
   const bounds = []
+  let imageDenied = false
   let srs = 'EPSG:4326'
   let box = 'minx="114" miny="38" maxx="119" maxy="42"'
   const wmsURL = 'https://publish.example.test/wms/china'
@@ -652,6 +653,7 @@ test('map workspace draft publishes and previews through its fixed WMS URL', asy
       `<WMT_MS_Capabilities><Capability><Layer><SRS>${srs}</SRS><BoundingBox SRS="${srs}" ${box}/></Layer></Capability></WMT_MS_Capabilities>` })
     expect(query.get('LAYERS')).toBe('map')
     expect(query.get('SRS')).toBe(srs)
+    if (imageDenied) return route.fulfill({ status: 403, headers, json: { error: 'forbidden' } })
     bounds.push(query.get('BBOX').split(',').map(Number))
     const encoded = await page.evaluate(([width, height]) => {
       const canvas = document.createElement('canvas')
@@ -705,6 +707,9 @@ test('map workspace draft publishes and previews through its fixed WMS URL', asy
   await detail.getByRole('tab', { name: '来源与配置' }).click()
   await expect(detail.getByRole('row').filter({ hasText: '数据引擎名称' })).toContainText('China share')
   await expect(detail.getByRole('row').filter({ hasText: '数据引擎 ID' }).getByText('9', { exact: true })).toBeVisible()
+  await detail.getByRole('tab', { name: '调用与测试' }).click()
+  const memberPreview = detail.getByRole('button', { name: '预览地图' })
+  await expect(memberPreview).toHaveCount(0)
   await detail.getByRole('button', { name: '← 返回' }).click()
   await expect(detail).toHaveCount(0)
   const actions = service.getByRole('button', { name: /^(详情|停用|自测)$/ })
@@ -746,6 +751,36 @@ test('map workspace draft publishes and previews through its fixed WMS URL', asy
   await expect(service.getByRole('textbox')).toHaveValue(wmsURL)
   await service.getByRole('button', { name: '自测' }).click()
   await expectRenderedMap()
+  await page.getByRole('dialog').locator('.el-dialog__headerbtn').click()
+
+  // A member can invoke the WMS without reading its source or managing the service.
+  draft = { ...draft, publisher_self: false }
+  await page.route('**/api/v1/meta/items/71', route => route.fulfill({ status: 403, json: {} }))
+  await page.route('**/api/v1/service/application-access/map/1', route => route.fulfill({ json: { can_manage: false } }))
+  calls.length = 0
+  allowed = false
+  await page.goto(`${standaloneURL}#/maps/1`)
+  await detail.getByRole('tab', { name: '调用与测试' }).click()
+  await expect(detail.getByRole('button', { name: /自测|停用/ })).toHaveCount(0)
+  await expect(memberPreview).toBeVisible()
+  expect(calls).toEqual([])
+  await memberPreview.click()
+  await expect(page.getByRole('alert')).toContainText('无法预览此地图服务')
+  expect(calls).toEqual(['GetCapabilities'])
+  allowed = true
+  await memberPreview.click()
+  await expectRenderedMap()
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  imageDenied = true
+  await page.getByRole('dialog').locator('.ol-zoom-in').click()
+  await expect(page.getByRole('dialog')).toBeHidden()
+  await expect(page.getByRole('alert')).toContainText('无法预览此地图服务')
+  expect(calls).toEqual(['GetCapabilities', 'GetCapabilities', 'GetMap', 'GetMap'])
+  draft.offline = true
+  await page.reload()
+  await detail.getByRole('tab', { name: '调用与测试' }).click()
+  await expect(detail.getByRole('textbox')).toHaveValue(wmsURL)
+  await expect(memberPreview).toHaveCount(0)
 })
 
 test('catalog groups published maps with registered WMS and keeps their identities separate', async ({ page }) => {
@@ -827,3 +862,111 @@ test('switching definition lists uses the new service kind and displays its own 
   await expect(page.locator('.endpoint')).toHaveText('POST ' + graph.endpoints.execute)
   await expect(page.getByRole('tab', { name: '应用调用权' })).toHaveCount(0)
 })
+
+async function openMapAccess(page, access, overrides = {}) {
+  const service = {
+    id: 1, name: 'mapserver-item-53', title: 'MapServer 53', map_name: 'points', source_item_id: 53,
+    serving_engine_id: 9, published: true, publisher_self: true, ...overrides
+  }
+  await page.route('**/api/v1/service/maps', route => route.fulfill({ json: { data: [service] } }))
+  await page.route('**/api/v1/service/serving-engines?service_type=map', route => route.fulfill({ json: { data: [] } }))
+  await page.route('**/api/v1/meta/items/53', route => route.fulfill({ status: 403, json: {} }))
+  await page.goto(standaloneURL + '?access=' + access + '#/maps/1')
+  await expect(page.getByRole('heading', { name: service.title })).toBeVisible()
+}
+
+test('WMS member grants are lazy and independent of application grants for the same ID', async ({ page }) => {
+  const calls = []
+  let granted = false
+  await page.route('**/api/v1/service/maps/1/access-grants', route => {
+    expect(route.request().method()).toBe('GET')
+    calls.push('GET')
+    return route.fulfill({ json: { data: granted ? [{ membership_id: '2', granted_at: '2026-10-20T12:30:00Z' }] : [] } })
+  })
+  await page.route('**/api/v1/service/maps/1/access-grants/2', route => {
+    const method = route.request().method()
+    expect(method).toBe(granted ? 'DELETE' : 'PUT')
+    granted = method === 'PUT'
+    calls.push(method)
+    return route.fulfill({ status: 204 })
+  })
+  await openMapAccess(page, 'both')
+  const apps = page.getByRole('tab', { name: '应用调用权' })
+  const members = page.getByRole('tab', { name: '成员调用权' })
+  await apps.click()
+  await expect(page.getByText('暂无已授权应用')).toBeVisible()
+  expect(calls).toEqual([])
+  await members.click()
+  const empty = page.getByText('暂无已授权成员')
+  await expect(empty).toBeVisible()
+  const field = page.getByRole('textbox', { name: '租户成员 ID' })
+  const grant = page.getByRole('button', { name: '授予调用权' })
+  for (const invalid of ['0', '02', '2/3', '4294967296']) {
+    await field.fill(invalid)
+    await expect(grant).toBeDisabled()
+    await expect(page.getByText('请输入有效的租户成员 ID。')).toBeVisible()
+  }
+  await field.fill('2')
+  await grant.click()
+  const row = page.getByRole('row').filter({ hasText: '2026' })
+  await expect(row.getByText('2', { exact: true })).toBeVisible()
+  await field.fill('2')
+  await expect(grant).toBeDisabled()
+  await expect(page.getByText('该成员已获得调用权。')).toBeVisible()
+  await apps.click()
+  await expect(page.getByText('暂无已授权应用')).toBeVisible()
+  await members.click()
+  await row.getByRole('button', { name: '撤销' }).click()
+  await page.getByRole('button', { name: '取消', exact: true }).click()
+  expect(calls).toEqual(['GET', 'PUT', 'GET'])
+  await row.getByRole('button', { name: '撤销' }).click()
+  await page.getByRole('button', { name: '确定', exact: true }).click()
+  await expect(empty).toBeVisible()
+  expect(calls).toEqual(['GET', 'PUT', 'GET', 'DELETE', 'GET'])
+})
+
+test('offline WMS publisher with only member permission can refresh after failure and sees rejected grants', async ({ page }) => {
+  let first = true
+  await page.route('**/api/v1/service/maps/1/access-grants', route => {
+    if (!first) return route.fulfill({ json: { data: [] } })
+    first = false
+    return route.fulfill({ status: 503, json: {} })
+  })
+  await page.route('**/api/v1/service/maps/1/access-grants/9', route => {
+    expect(route.request().method()).toBe('PUT')
+    return route.fulfill({ status: 403, json: {} })
+  })
+  await openMapAccess(page, 'members', { offline: true })
+  await page.getByRole('tab', { name: '成员调用权' }).click()
+  await expect(page.getByRole('tab', { name: '应用调用权' })).toHaveCount(0)
+  await expect(page.getByText('无法读取成员授权，请刷新列表。')).toBeVisible()
+  await expect(page.getByText('暂无已授权成员')).toHaveCount(0)
+  await page.getByRole('button', { name: '刷新' }).click()
+  await expect(page.getByText('暂无已授权成员')).toBeVisible()
+  await page.getByRole('textbox', { name: '租户成员 ID' }).fill('9')
+  await page.getByRole('button', { name: '授予调用权' }).click()
+  await expect(page.getByText(/请确认成员在当前租户有效/)).toBeVisible()
+  await expect(page.getByRole('button', { name: '撤销' })).toHaveCount(0)
+})
+
+for (const [name, access, flags] of [
+  ['draft', 'both', { published: false }],
+  ['application manager who did not publish', 'both', { publisher_self: false }],
+  ['publisher without member permission', 'apps', {}]
+]) {
+  test('no member access tab or requests for ' + name, async ({ page }) => {
+    const requests = []
+    page.on('request', req => {
+      if (/\/(access-grants|application-access)\b/.test(req.url())) requests.push(new URL(req.url()).pathname)
+    })
+    await openMapAccess(page, access, flags)
+    if (flags.published === false) {
+      await expect(page.getByRole('tab', { name: '应用调用权' })).toHaveCount(0)
+      expect(requests).toEqual([])
+    } else {
+      await page.getByRole('tab', { name: '应用调用权' }).click()
+      expect(requests).toEqual(['/api/v1/service/application-access/map/1'])
+    }
+    await expect(page.getByRole('tab', { name: '成员调用权' })).toHaveCount(0)
+  })
+}

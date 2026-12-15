@@ -283,7 +283,20 @@ def make_targets_read_changes(repository: Path, targets: tuple[str, ...], change
     return False
 
 
-def documentation_only(files: list[str]) -> bool:
+def documentation_only(files: list[str], *, standalone: bool = True) -> bool:
+    # These design notes have no build or test consumer. Keep them out of
+    # mixed code shortcuts, which have their own reviewed documentation.
+    if standalone and files and set(files) <= {
+        "docs/README.md",
+        "docs/concepts/addp引擎体系图.md",
+        "docs/concepts/addp术语表.md",
+        "docs/concepts/glossary/工作流与空间计算.md",
+        "docs/concepts/glossary/智能体与语义.md",
+        "docs/spec/addp AI推理接口规范.md",
+        "docs/spec/addp工作流计算引擎接口规范.md",
+        "docs/spec/workflow/智能计算工作流.md",
+    }:
+        return True
     if len(files) == 1 and files[0] in DOCUMENTATION_GATES:
         return True
     return bool(files) and all(
@@ -352,7 +365,7 @@ def external_table_format_only(files: list[str]) -> bool:
     }
     return bool(code_inputs.intersection(files)) and all(
         path in code_inputs or path in documentation
-        or (path not in DOCUMENTATION_GATES and documentation_only([path])) for path in files
+        or (path not in DOCUMENTATION_GATES and documentation_only([path], standalone=False)) for path in files
     )
 
 
@@ -695,16 +708,18 @@ def frontend_platform_only(files: list[str]) -> bool:
 
 def selector_checks_only(repository: Path, base: str, head: str, files: list[str]) -> bool:
     selector = "scripts/ci/select-module-gate.py"
-    controls = {selector, "scripts/ci/select-module-gate_test.py"}
+    change = "scripts/test/changed-gate.py"
+    controls = {selector, "scripts/ci/select-module-gate_test.py", change, "scripts/test/changed-gate_test.py"}
     changed = set(files) - {"docs/spec/testing/CI与交付规范.md"}
     if not changed or not changed <= controls:
         return False
-    if selector not in changed:
+    if not changed.intersection({selector, change}):
         return True
     # The frontend registration tests run on the preflight runner only
     # when the actual matrix selection logic is unchanged.
     module = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
-    return module["scoped_selector_unchanged"](repository, base, head, selector, consumer="frontend")
+    return all(module["scoped_selector_unchanged"](repository, base, head, path, consumer=consumer)
+               for path, consumer in ((selector, "frontend"), (change, "platform-checks")) if path in changed)
 
 
 def select_platform_scope(repository: Path, environment: dict[str, str]) -> None:
@@ -739,11 +754,21 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
                 "system/backend/internal/repository/module_registry_repository.go",
                 "system/backend/internal/service/module_registry_service.go",
                 "system/backend/internal/service/module_registry_observation_test.go",
+                "system/backend/internal/repository/engine_address_mysql_test.go",
+                "system/backend/internal/repository/engine_capabilities_postgres_test.go",
+                "system/backend/internal/repository/engine_repository.go",
+                "system/backend/internal/service/engine_service.go",
+                "system/backend/internal/service/health_checker_test.go",
             }
             registry_docs = {
                 "docs/concepts/modules/Gateway注册与路由.md",
                 "docs/spec/addp模块服务运行日志规范.md",
                 "system/CLAUDE.md",
+            }
+            transfer_progress = {
+                "common/execution/events.go", "common/execution/events_test.go",
+                "transfer/backend/internal/service/execution_service.go",
+                "transfer/backend/internal/service/execution_service_test.go",
             }
             queue = {
                 "orchestrator/backend/internal/service/execution_advance.go",
@@ -756,21 +781,24 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
                 "gateway/internal/module_renewal_test.go",
                 "gateway/internal/proxy/proxy.go",
             }
-            raster_profile = {
-                "business/scripts/online-raster-profile-curvature-fixture.py",
-                "engines/geopython-workflow/test_online_profile_curvature_fixture.py",
-            }
+            curvature = []
+            if files and all(path.startswith(("business/scripts/online-raster-", "engines/geopython-workflow/test_online_"))
+                             for path in files):
+                online = runpy.run_path(str(Path(__file__).parents[1] / "ci/check-online-ci-registration.py"))
+                curvature = online["curvature_targets"](files)
             changed = set(files)
             if changed & registry and changed <= registry | registry_docs:
                 if changed & registry_docs:
                     validate_documentation(repository, base, sorted(changed & registry_docs))
                 platform_checks = "system"
+            elif changed and changed <= transfer_progress:
+                platform_checks = "transfer"
             elif changed and changed <= queue:
                 platform_checks = "orchestrator"
             elif changed and changed <= gateway:
                 platform_checks = "gateway"
-            elif changed and changed <= raster_profile:
-                platform_checks = "raster-profile"
+            elif curvature:
+                platform_checks = "raster-curvature"
             elif environment["ADDP_CI_EVENT"] == "pull_request" and external_table_format_only(files):
                 platform_checks = "external-format"
             elif files and all(
@@ -788,6 +816,8 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
         subprocess.run(["git", "show", "--check", "--format=", head], cwd=repository, check=True)
     with Path(environment["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
         output.write(f"scope={scope}\nbase={base}\nplatform_checks={platform_checks}\n")
+        if platform_checks == "raster-curvature":
+            output.write("curvature_targets=" + " ".join(curvature) + "\n")
         if platform_checks == "frontend":
             manager_labels = any(path.startswith("manager/frontend/src/i18n/") for path in files)
             output.write(f"manager_labels={str(manager_labels).lower()}\n")
@@ -989,6 +1019,12 @@ def affected_modules(
                 ):
                     affected.add(module)
 
+    # Importing Common does not compile its schema tests. Direct test runners
+    # register the package above. Keep Common itself and all other inputs.
+    if release_selection:
+        common_files = [path for path in files if path.startswith("common/")]
+        if common_files and all(re.fullmatch(r"common/schema/[^/]+_test\.go", path) for path in common_files):
+            roots.remove("common")
     if "common" in roots:
         affected.add("common")
         affected.update(

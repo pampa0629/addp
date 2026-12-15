@@ -46,6 +46,9 @@ other = "当前捕获代次已有目标提交进度，但缺少可续读的原�
 [transfer.cdc.resume_offset_unavailable]
 other = "暂时无法核验当前捕获代次的恢复位点，请稍后重试"
 
+[transfer.cdc.buffer_position_lost]
+other = "Kafka 已清理恢复所需的消息。请核对数据，永久停止后新建任务和目标表。"
+
 [transfer.cdc.schema_change_blocked]
 other = "源表结构变化已阻塞当前同步；请检查结构变更请求。只有新增 nullable 非空间字段可人工审批恢复，其他变化必须永久停止后新建任务"
 

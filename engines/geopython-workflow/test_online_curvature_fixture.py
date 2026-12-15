@@ -1,5 +1,5 @@
 """Real GDAL regressions for independent DEM mean-curvature Hosted acceptance."""
-import importlib,json,shutil
+import importlib.util,json,shutil
 from pathlib import Path
 import numpy as np
 from osgeo import gdal
@@ -165,3 +165,66 @@ def test_curvature_nearest_overview_oracle_detects_values_without_layout_validat
     with pytest.raises(module.FixtureError,match='complete nearest overview pixels or mask differ'):
         module.nearest_overviews(ds,module.expected_pixels('curvature.cog.tif'))
     overview=band=ds=None
+
+
+def _check_curvature_window(monkeypatch, suite, target, method, values, wanted):
+    from operators.raster_compute import _curvature_block
+
+    # Load a fresh worker so synthetic windows never populate the real COG caches.
+    spec = importlib.util.find_spec(f'business.scripts.online-raster-{suite}curvature-fixture')
+    worker = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(worker)
+    # Check each implementation against the analytic surface independently.
+    expected = pytest.approx(wanted, rel=worker.RTOL, abs=worker.ATOL)
+    actual = _curvature_block(values, np.ones_like(values, dtype=bool), 2., 3., 1., method)
+    assert actual[0, 0] == expected
+    monkeypatch.setattr(worker, 'expected_dem', lambda name: values)
+    with np.errstate(invalid='raise', divide='raise', over='raise'):
+        pixels = worker.expected_pixels(target + '.cog.tif')
+    border = np.ones((3, 3), dtype=bool)
+    border[1, 1] = False
+    assert np.array_equal(np.isnan(pixels), border)
+    assert pixels[1, 1] == expected
+
+
+@pytest.mark.parametrize('k', [2.**27, 2.**600])
+@pytest.mark.parametrize('suite,target', [
+    ('', 'curvature'),
+    *((suite, target) for suite in ('profile-', 'tangential-', 'plan-')
+      for target in ('mean-default', 'mean-explicit')),
+])
+def test_curvature_oracle_stability_steep_mean(monkeypatch, suite, target, k):
+    # p=q=k, z_xx=2k. Divide through by k³ before k² loses the unit or overflows.
+    x, y = np.meshgrid([-2., 0., 2.], [3., 0., -3.])
+    wanted = -(1+1/k/k)/(2+1/k/k)**1.5
+    _check_curvature_window(monkeypatch, suite, target, 'mean', k*(x+y+x*x), wanted)
+
+
+@pytest.mark.parametrize('suite,target', [('tangential-', 'tangential'), ('plan-', 'tangential-control')])
+def test_curvature_oracle_stability_steep_contour(monkeypatch, suite, target):
+    # Horizontal contour tangent (-1, 1)/sqrt(2) has unit metric length.
+    x, y = np.meshgrid([-2., 0., 2.], [3., 0., -3.])
+    k = 2.**600
+    _check_curvature_window(monkeypatch, suite, target, 'tangential', k*(x+y+x*x), -1/np.sqrt(2+1/k/k))
+
+
+@pytest.mark.parametrize('suite,target,method,coefficient', [
+    ('tangential-', 'tangential', 'tangential', -1/3),
+    ('tangential-', 'profile-control', 'profile', -4/27),
+    ('plan-', 'tangential-control', 'tangential', -1/3),
+    ('plan-', 'profile-control', 'profile', -4/27),
+])
+@pytest.mark.parametrize('corner,tilt', [(1., 2.**-60), (0., 2.**-600)])
+def test_curvature_oracle_stability_tiny_direction(monkeypatch, suite, target, method, coefficient, corner, tilt):
+    # p=0, q=tilt/9. Flat and stationary masks must both exclude the centre.
+    values = np.array([[corner, tilt, corner], [0., 0., 0.], [corner, -tilt, corner]])
+    _check_curvature_window(monkeypatch, suite, target, method, values, corner*coefficient)
+
+
+@pytest.mark.parametrize('north,wanted', [([0, 1, 0], 3.), ([0, -1, 0], -3.), ([1, 1, 1], 0.)])
+def test_curvature_oracle_stability_plan_small_gradient(monkeypatch, north, wanted):
+    # z=y² plus delta at north gives q=delta/18 and z_xx=-delta/6.
+    # Raising the entire north row instead keeps the horizontal contour straight.
+    values = np.array([[9., 9., 9.], [0., 0., 0.], [9., 9., 9.]])
+    values[0] += np.array(north)*2.**-32
+    _check_curvature_window(monkeypatch, 'plan-', 'plan', 'plan', values, wanted)

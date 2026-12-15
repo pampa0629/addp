@@ -15,6 +15,10 @@
         <el-tab-pane name="overview" :label="t('service.management.overview')"><slot name="overview" /></el-tab-pane>
         <el-tab-pane name="configuration" :label="t('service.management.configuration')"><slot name="configuration" /></el-tab-pane>
         <el-tab-pane v-if="$slots.invoke" name="invoke" :label="t('service.management.invoke')" lazy><slot name="invoke" /></el-tab-pane>
+        <el-tab-pane v-if="kind === 'map' && service.published && service.publisher_self && auth.hasPermission('service.map_access.update')"
+          name="members" :label="t('service.memberAccess.title')" lazy>
+          <MapMemberAccess :service-id="service.id" />
+        </el-tab-pane>
         <el-tab-pane v-if="mayCheckAccess && showAccess" name="access" :label="t('service.access.title')" />
       </el-tabs>
       <ServiceApplicationAccess v-if="mayCheckAccess" v-show="tab === 'access'" :kind="kind" :service-id="service.id"
@@ -27,6 +31,7 @@
 <script setup>
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import MapMemberAccess from './MapMemberAccess.vue'
 import ServiceApplicationAccess from './ServiceApplicationAccess.vue'
 import ServiceStatus from './ServiceStatus.vue'
 import { useAuthStore } from '../store/auth'

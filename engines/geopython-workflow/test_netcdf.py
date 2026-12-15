@@ -526,6 +526,7 @@ def test_variable_preview_uses_bound_coordinates_and_quantity(tmp_path):
                      indices=[1], x=0, y=0, width=2, height=2)
     result = netcdf.read_slice(plan, version, selection)
     assert result['values'] == [['3.0', '15.0'], ['5.0', '17.0']]
+    assert result['globe']['batch_supported'] is True
     assert result['globe']['latitude'] == [-90, 0, 90]
     assert result['globe']['longitude'] == [90, 0, -90, -180]
     assert result['globe']['depth'][1] == float(np.float32(400.01))
@@ -543,6 +544,24 @@ def test_variable_preview_uses_bound_coordinates_and_quantity(tmp_path):
     assert wall['values'] == [['4.0', '17.0', '21.0', '4.0'], ['1.0', '14.0', '18.0', '1.0']]
     assert all(all(row) for row in wall['valid'])
     assert 'globe' not in wall and wall['spatial'] is None
+    batch = {'batch': [selection, curtain, zonal['selection'], meridional['selection']]}
+    with patch.object(netcdf, 'stage_source_file', wraps=netcdf.stage_source_file) as stage, \
+            patch.object(netcdf, '_preview_profiles', wraps=netcdf._preview_profiles) as profiles_read:
+        assert netcdf.read_slice(plan, version, batch) == {
+            'format': 'netcdf', 'schema_version': 'gdal.netcdf.batch/v1',
+            'source_version': version, 'slices': [result, wall, zonal, meridional]}
+        assert stage.call_count == profiles_read.call_count == 1
+    with pytest.raises(netcdf.SourceChanged):
+        netcdf.read_slice(plan, 'sha256:' + '0' * 64, batch)
+    with patch.object(netcdf, 'stage_source_file') as stage:
+        for invalid in [[], [selection], [selection] * 5, [selection, batch],
+                        [selection, dict(selection, variable='/temperature')],
+                        [dict(selection, width=64, height=64)] * 4]:
+            with pytest.raises(netcdf.SliceSelectionError):
+                netcdf.read_slice(plan, version, {'batch': invalid})
+        stage.assert_not_called()
+    with pytest.raises(netcdf.SliceSelectionError):
+        netcdf.read_slice(plan, version, {'batch': [selection, dict(selection, y=99)]})
     for change in [{'depth_indices': [0, 0]}, {'depth_indices': [0, 2]},
                    {'columns': [[0, 0], [1, 4], [1, 2]]}, {'columns': [[0, 0], [1, 0]]}]:
         with pytest.raises(netcdf.SliceSelectionError):

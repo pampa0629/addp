@@ -25,7 +25,8 @@
 | `initial_metadata_scan_claim_token` / `initial_metadata_scan_lease_until` | continuous 首次扫描的 fencing claim；仅 `running` 时有效，领取、接管与 TTL 见[首次扫描 claim 契约](../../../docs/spec/tasks/Transfer同步执行.md#首次扫描-claim-与失败接管)。 |
 | `initial_metadata_scan_attempt` | continuous 首次扫描领取次数。 |
 | `initial_metadata_scan_execution_id` / `initial_metadata_scan_error` | 已提交的 Meta execution UUID 或最近一次提交错误；提交反馈与失败边界见[持久化说明](../数据库架构.md#九写后-meta-扫描)。 |
-| `status` | `idle`、`running` 或 `blocked`；`blocked` 表示数据库 CDC 当前 generation 被 schema drift 阻塞。只有专用 additive 审批成功后可回到 `idle`，其他变化只允许 Stop。 |
+| `status` | `idle`、`running` 或 `blocked`；数据库 CDC 可因结构变化或 Kafka 恢复位点丢失阻断。仅符合条件的加列审批可解除结构阻断。 |
+| `cdc_buffer_loss` | Kafka 恢复位点丢失时记录当前代次、分区及所需与最早保留位点。位点以十进制字符串返回。永久停止时清除当前阻断，执行记录保留原因。 |
 | `desired_state` | continuous runtime 用户期望状态：`running` / `paused` / `stopped`，默认 `stopped`；bounded task 不消费。该字段不能单独判定数据库 CDC 是否永久停止，终态以 `capture_resources.status=stopped` 为准。 |
 | `progress` | 当前任务进度百分比。 |
 | `created_by` | 创建人 ID。 |
@@ -111,7 +112,7 @@ bounded 与 continuous 扫描的固定版本、失败和清理结果分别见[SQ
 |---|---|
 | `idle` | 任务级未运行或执行已结束，不代表不存在 pending execution。 |
 | `running` | 任务级运行占用，可能仍有待领取的 bounded execution，具体时点见下方领取时序。 |
-| `blocked` | 数据库 CDC schema drift 已阻塞当前消息和 offset；禁止直接 start/resume/retry。 |
+| `blocked` | 数据库 CDC 结构变化或 Kafka 恢复位点丢失已阻断同步；禁止直接 start/resume/retry。 |
 
 任务是否成功、失败或重试，应查询 `common.task_executions` 对应记录；用户期望 `desired_state`、实际任务 `status` 和最近 execution status 的分工统一见[期望与实际运行状态](../../../docs/spec/tasks/Transfer同步执行.md#用户期望与实际运行状态)。
 

@@ -114,7 +114,7 @@ async function openGlobeFixture(page, depth = [400, 400.010009765625], compare =
   const rootLocator = 'addp://engine/14/path/?type=server&node_id=1'
   const item = { id: locator, locator, label: 'mantle.nc', type: 'file', hasChildren: false }
   const root = { id: rootLocator, locator: rootLocator, label: 'Mantle fixture', type: 'server', hasChildren: true, children: [item] }
-  const globe = { latitude: [-90, -30, 30, 90], longitude: [0, 90, 180, 270], depth }
+  const globe = { batch_supported: true, latitude: [-90, -30, 30, 90], longitude: [0, 90, 180, 270], depth }
   if (fine) {
     globe.latitude = Array.from({ length: 181 }, (_, i) => i - 90)
     globe.longitude = Array.from({ length: 360 }, (_, i) => i - 180)
@@ -130,7 +130,7 @@ async function openGlobeFixture(page, depth = [400, 400.010009765625], compare =
   ]
   let state = {}
   let lastPoint
-  const selections = []
+  const selections = [], batches = []
   const shaderErrors = []
   const treeReads = []
   page.on('console', message => {
@@ -157,21 +157,26 @@ async function openGlobeFixture(page, depth = [400, 400.010009765625], compare =
     if (path.endsWith('/manager/preview')) {
       const args = url.searchParams.get('grid_slice')
       if (args) {
-        const selection = JSON.parse(args)
-        selections.push(selection)
-        const { curtain, strides } = selection
-        const width = curtain ? curtain.columns.length : selection.width
-        const height = curtain ? curtain.depth_indices.length : selection.height
-        const valueForLayer = (layer, col) => compare ? String((curtain ? curtain.columns[col][1] : selection.x) + layer / 10) : layer ? '0.042215000838041306' : '0.04221000149846077'
-        const profile = !strides && !curtain && selection.axes[0] === '/z'
-        if (!strides && !curtain && !profile) lastPoint = selection
-        const values = Array.from({ length: height }, (_, row) => Array.from({ length: width }, (_, col) =>
-          valueForLayer(curtain ? curtain.depth_indices[row] : profile ? selection.y + row : selection.indices[0], col)
-        ))
-        const valid = Array.from({ length: height }, () => Array(width).fill(true))
-        return send({ preview_type: 'object', data: { mode: 'object', object: { content: { kind: 'grid_slice', json: {
-          selection, values, valid, source_version: 'sha256:' + '1'.repeat(64), value_mode: 'raw_storage', ...(strides ? { globe } : {})
-        } } } } })
+        const request = JSON.parse(args)
+        const source_version = 'sha256:' + '1'.repeat(64)
+        const build = selection => {
+          selections.push(selection)
+          const { curtain, strides } = selection
+          const width = curtain ? curtain.columns.length : selection.width
+          const height = curtain ? curtain.depth_indices.length : selection.height
+          const valueForLayer = (layer, col) => compare ? String((curtain ? curtain.columns[col][1] : selection.x) + layer / 10) : layer ? '0.042215000838041306' : '0.04221000149846077'
+          const profile = !strides && !curtain && selection.axes[0] === '/z'
+          if (!strides && !curtain && !profile) lastPoint = selection
+          const values = Array.from({ length: height }, (_, row) => Array.from({ length: width }, (_, col) =>
+            valueForLayer(curtain ? curtain.depth_indices[row] : profile ? selection.y + row : selection.indices[0], col)
+          ))
+          const valid = Array.from({ length: height }, () => Array(width).fill(true))
+          return { selection, values, valid, source_version, value_mode: 'raw_storage', ...(strides ? { globe } : {}) }
+        }
+        if (request.batch) batches.push(request.batch)
+        const json = request.batch ? { format: 'netcdf', schema_version: 'gdal.netcdf.batch/v1',
+          source_version, slices: request.batch.map(build) } : build(request)
+        return send({ preview_type: 'object', data: { mode: 'object', object: { content: { kind: 'grid_slice', json } } } })
       }
       return send({ preview_type: 'object', data: { mode: 'object', object: {
         attributes: { item: { format: 'netcdf', data_type: 'container', layout: 'single' }, format_info: { netcdf: { source_version: 'sha256:' + '1'.repeat(64) } }, type_info: { container: { children } } },
@@ -181,7 +186,7 @@ async function openGlobeFixture(page, depth = [400, 400.010009765625], compare =
     return send({})
   })
   await page.goto('/data-explorer?locator=' + encodeURIComponent(locator))
-  return { selections, shaderErrors, treeReads, get state() { return state }, get lastPoint() { return lastPoint } }
+  return { selections, batches, shaderErrors, treeReads, get state() { return state }, get lastPoint() { return lastPoint } }
 }
 
 test('depth profile uses the exact grid column, updates the globe on click and follows the original layers', async ({ page }) => {
@@ -354,7 +359,7 @@ test('globe follows descending file order and stops on the last successful frame
   await expect(slider).toHaveAttribute('aria-valuetext', '400.01 km')
   await page.route('**/manager/preview?**', route => {
     const selection = JSON.parse(new URL(route.request().url()).searchParams.get('grid_slice'))
-    if (selection?.indices[0] !== 264) return route.fallback()
+    if (selection?.indices?.[0] !== 264) return route.fallback()
     return route.fulfill({ status: 409, json: { error: 'Source changed', error_code: 'preview_source_refresh_required' } })
   })
   const play = host.getByRole('button', { name: 'Play', exact: true })
@@ -370,6 +375,7 @@ test('globe follows descending file order and stops on the last successful frame
   await host.getByRole('checkbox', { name: 'Meridian and parallel sections' }).check()
   await expect(host.locator('.section-marker')).toHaveCount(2)
   await expect(host.locator('.section-depth span:first-child')).toHaveText(['10.00 km', '10.00 km'])
+  expect(fixture.batches.map(batch => batch.length)).toEqual([4])
   expect(fixture.selections.filter(slice => slice.y === 302)).toEqual(expect.arrayContaining([
     expect.objectContaining({ axes: ['/z', '/lon'], height: 1, strides: [5, 1] }),
     expect.objectContaining({ axes: ['/z', '/lat'], height: 1, strides: [5, 1] })
@@ -461,6 +467,7 @@ test('globe switches on the verified variable, restores a close depth layer and 
   await page.getByRole('combobox', { name: 'Visible faces', exact: true }).selectOption('bottomOnly')
   await expect.poll(() => fixture.state.basic_preview?.grid?.globe?.region).toMatchObject({ keep: 'outside', faces: 'bottomOnly' })
   expect(shaderErrors).toEqual([])
+  expect(fixture.batches.some(batch => batch.length === 3 && batch[2].curtain)).toBe(true)
   const beforeRegionRestore = selections.length
   await page.reload()
   await expect(page.getByRole('combobox', { name: 'Visible faces', exact: true })).toHaveValue('bottomOnly')

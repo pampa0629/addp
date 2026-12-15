@@ -635,20 +635,24 @@ func TestFileWorkflowInputsRuntimeCleanupPendingIsNotLocalSuccess(t *testing.T) 
 
 func TestFileWorkflowInputsRevocationCancelsUploadAndPreventsDispatch(t *testing.T) {
 	facts, issued, lease, base := fileInputsFixture(t, false)
-	base.ExpiresAt = time.Now().Add(600 * time.Millisecond)
-	var revoked atomic.Bool
+	h := newFileInputsHTTP(t, "upload-blocked")
+	unblock := sync.OnceFunc(func() { close(h.uploadRelease) })
+	defer unblock()
+	var denied atomic.Bool
 	original := fileInputsAuthority(base)
 	auth := fileSourceAuthorityFunc(func(c context.Context, i client.IssuedDevelopFileAuthorization, r client.DevelopFileSourceAccessRequest) (*client.DevelopFileSourceAccessObservation, error) {
-		if revoked.Load() {
+		select {
+		case <-h.uploadStarted:
+			denied.Store(true)
 			return nil, errors.New("revoked")
+		default:
+			return original(c, i, r)
 		}
-		return original(c, i, r)
 	})
-	b, err := prepareFileWorkflowInputs(t.Context(), "fixture-instance", auth, fileInputsProvider(fileInputsData(t)), facts, issued, lease, recordFileInputsDirectory)
+	b, err := prepareFileWorkflowInputs(t.Context(), "fixture-instance", auth, fileInputsProvider(h.data), facts, issued, lease, recordFileInputsDirectory)
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := newFileInputsHTTP(t, "upload-blocked")
 	done := make(chan error, 1)
 	go func() {
 		done <- b.Upload(t.Context(), h.connection, fileInputRuntimeID, runtimeFileInputsCredential, h.record)
@@ -658,21 +662,25 @@ func TestFileWorkflowInputsRevocationCancelsUploadAndPreventsDispatch(t *testing
 	case <-time.After(3 * time.Second):
 		t.Fatal("upload did not begin")
 	}
-	revoked.Store(true)
+	// Trigger the reader's renewal while HTTP is blocked. Expiry during
+	// fixture preparation must not stand in for an actual source denial.
+	if err := b.sources[0].refreshObservation(); !errors.Is(err, errFileSourceWindow) || !denied.Load() {
+		t.Fatalf("expected source denial during upload, got %v", err)
+	}
 	select {
 	case err := <-done:
-		if err == nil {
-			t.Fatal("revocation accepted private staging")
+		if err == nil || !errors.Is(context.Cause(b.ctx), errFileSourceWindow) {
+			t.Fatalf("upload was not cancelled by source denial: %v", err)
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("upload ignored renewed source denial")
 	}
-	close(h.uploadRelease)
+	unblock()
 	if _, err := b.Execute(t.Context(), "zh"); err == nil || h.dispatches.Load() != 0 {
 		t.Fatal("invalid input dispatched")
 	}
 	state, err := b.Cleanup(t.Context())
-	if err != nil || !state.LocalRemoved || !state.SourcesStopped {
+	if err != nil || !state.LocalRemoved || !state.SourcesStopped || state.RuntimeCleanup != "passed" || h.cleanup.Load() != 1 {
 		t.Fatal(state, err)
 	}
 }

@@ -24,11 +24,11 @@ bash business/scripts/restart.sh -rustfs
 
 | 接入进度 | 存储引擎 | 先验证的读取范围 |
 | --- | --- | --- |
-| 已接入持续节点授权（17 种引擎类型） | PostgreSQL、GaussDB、HighGo、openGauss、Oracle、达梦、MySQL、TiDB、OceanBase、StarRocks、Doris、ClickHouse、MongoDB、NFS、FTP、MinIO、RustFS | 关系库的 schema 或 database、文件目录、对象 bucket／prefix，以及递归根。具体读能力随正式接入的格式和入口确定 |
+| 已接入持续节点授权（19 种引擎类型） | PostgreSQL、GaussDB、HighGo、openGauss、Oracle、达梦、MySQL、TiDB、OceanBase、StarRocks、Doris、ClickHouse、MongoDB、Elasticsearch、NFS、FTP、HDFS、MinIO、RustFS | 关系库的 schema 或 database、文件目录、对象 bucket／prefix，以及递归根。具体读能力随正式接入的格式和入口确定。HDFS 限已扫描的 CSV、JSON、Parquet 单文件，Manager 和 Spark 工作流的跨服务验收另计 |
 | 复用 PostgreSQL 节点授权 | SuperMap SDX+ for PostgreSQL | Manager 按 schema 或递归根核对点、线、面和网络。网络主项与其当前专属结点共用一个 DataItem，结点物理表不单独开放 |
-| 已接入逻辑表及持续节点授权 | Apache Polaris（Iceberg REST Catalog） | 精确授权绑定表 UUID。直属或递归 namespace、递归根按当前逻辑表核权。实际 Polaris 的跨服务消费与底层存储隔离另验 |
+| 已接入逻辑表及持续节点授权 | Apache Polaris（Iceberg REST Catalog） | 精确授权绑定表 UUID。直属或递归 namespace、递归根按当前逻辑表核权。[固定主线跨服务验收](https://github.com/pampa0629/addp/actions/runs/49456014305/job/152241108900)已核对 Manager、DuckDB、Spark 读取及撤权、到期和底层存储隔离 |
 | 待持证实库验证 | KingbaseES | 核对插件目录、扫描登记的节点和普通表读取，再验收持续授权 |
-| 后续待接入（6 类） | HDFS、Elasticsearch、Neo4j、FalkorDB、Redis、Kafka | 从现有文件、索引、图、键空间或 Topic 的 DataItem 身份及消费入口开始，先验证真实可授权范围，再验节点继承 |
+| 后续待接入（4 类） | Neo4j、FalkorDB、Redis、Kafka | 从现有图、键空间或 Topic 的 DataItem 身份及消费入口开始，先验证真实可授权范围，再验节点继承 |
 
 每类使用隔离账号核对有效节点下现有项、以后新增项、范围外拒绝、撤权及清理。对已经提供内容读取的入口，记录成功读取和拒绝时的源端观测。详细用例和运行结果分别维护在[测试与验收规范](../docs/spec/addp测试与验收规范.md)所指的场景和证据页。
 
@@ -74,7 +74,11 @@ bash business/scripts/restart.sh -trino
 [{"catalog":"orders_pg","engine_id":11,"version":2,"engine_type":"postgresql","host":"localhost","port":5433,"database":"business","user":"business","jdbc_host":"host.docker.internal","jdbc_user":"trino_reader"}]
 ```
 
-对应的 `/etc/trino/catalog/orders_pg.properties` 使用 `jdbc:postgresql://host.docker.internal:5433/business`、`connection-user=trino_reader` 和专用账号的密码。密码只放在 catalog 配置中。为专用账号仅授予所需普通表的 SELECT（PostgreSQL 还需对应 schema 的 USAGE）。若登记用 `localhost` 或 `127.0.0.1`，部署方须先核对 Docker 宿主别名连到原宿主端口及同一实例，再填写 `host.docker.internal`；其他登记地址直接复用。两个 JDBC 字段均为必填，登记的 ID、版本、地址和账号继续供 System 核对授权。
+对应的 `/etc/trino/catalog/orders_pg.properties` 使用 `jdbc:postgresql://host.docker.internal:5433/business`、`connection-user=trino_reader` 和专用账号的密码。密码只放在 catalog 配置中。为专用账号仅授予所需普通表的 SELECT（PostgreSQL 还需对应 schema 的 USAGE）。若登记用 `localhost` 或 `127.0.0.1`，部署方须先核对 Docker 宿主别名连到原宿主端口及同一实例，再填写 `host.docker.internal`；其他登记地址直接复用。`jdbc_host` 和 `jdbc_user` 均为必填，登记的 ID、版本、地址和账号继续供 System 核对授权。
+
+**ClickHouse 只接入满足[联邦读取条件](../docs/spec/providers/查询运行与联邦执行.md#联邦查询准备与保护读取计划)的专用实例。** 保留 System 登记的原生端口 `port`，通过该端口执行 `SELECT serverUUID()`，将结果写入该项的 `server_uuid`。另填不同的 HTTP 端口 `jdbc_port`。例如 `jdbc_port` 为 8123，目录配置使用 `connector.name=clickhouse` 和 `connection-url=jdbc:clickhouse://clickhouse:8123/default`。主机和数据库与清单一致，主机只用小写字母、数字、点和短横线，库名使用小写字母、数字和下划线且不能以数字开头。镜像启动和 Worker 读取时均通过 JDBC 核对实例 UUID。
+
+为 `jdbc_user` 固定 `readonly=1`，仅授予所需业务表和 `system` 库中 `tables`、`databases`、`columns`、`user_directories`、`grants`、`row_policies` 的 SELECT，须能完整核对全实例授权。服务期间禁止热更配置、切换实例或执行集群 DDL。普通可改表的 Business ClickHouse 保持原状，不能直接作为此类来源。
 
 镜像启动时逐项核对连接器、JDBC 主机、显式端口和专用账号。PostgreSQL 还核对 JDBC 地址中的数据库。MySQL 的 JDBC 地址连接服务，镜像以原登记库名选择数据库，Develop 在每次表读取回调中核对数据库名。实际登录得到的数据库须与登记一致，账号须与 `jdbc_user` 一致。核对成功的 catalog 配置复制到容器私有的内存目录，协调器从该目录加载，并在回调地址中携带清单摘要。名称、描述、能力刷新和连接池策略不影响来源批准。迁移时连接版本初始化为当时的登记版本，既有过期批准须重新核对。来源连接版本变化后，System 拒绝旧版本的查询授权观察，部署者应按当前登记更新清单并重新部署。只改 JDBC 目的地并保留原清单时，镜像拒绝启动。
 
@@ -686,6 +690,8 @@ A: 可以！支持 AWS RDS/S3、阿里云 RDS/OSS 等云服务。
 A: 可以！所有脚本都是幂等的。
 
 ## Elasticsearch
+
+普通索引可按单个 DataItem 或递归服务根授权。读取要求扫描登记表型索引事实，跨服务验收以实际运行记录为准。
 
 通过 `bash business/scripts/start.sh -elasticsearch` 按需启动官方 Elasticsearch 9.5.4 单节点，支持 ARM64 和 AMD64。停止和重启使用同目录 `stop.sh -elasticsearch`、`restart.sh -elasticsearch`，数据卷保留。镜像固定 manifest digest，内存上限 2 GiB。宿主机只开放回环 HTTP，启用 Basic 认证；远程环境使用 HTTPS，插件允许提供 PEM CA，验证服务器证书。
 

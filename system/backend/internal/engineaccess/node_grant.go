@@ -191,7 +191,7 @@ func (s *Service) verifyNewIndependentGrantTarget(ctx context.Context, input Cre
 	if s.independentTarget == nil {
 		return 0, ErrIndependentGrantSourceUnavailable
 	}
-	identity := IndependentReadIdentity{NativeObjectFormat: formats[row.ItemFingerprint], TableUUID: binding.TableUUID}
+	identity := IndependentReadIdentity{SingleTableFile: binding.FileComposition.SingleTableFile(), NativeObjectFormat: formats[row.ItemFingerprint], TableUUID: binding.TableUUID}
 	if binding.Scope != nil {
 		identity.ScopeFormat = binding.Scope.Format
 	}

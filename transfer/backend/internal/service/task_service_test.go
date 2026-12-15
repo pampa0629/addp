@@ -871,6 +871,41 @@ func TestStopPostgreSQLCDCRequiresExactTaskNameAndCleansCapture(t *testing.T) {
 	}
 }
 
+func TestCDCBufferLossStaysBlockedUntilCaptureStops(t *testing.T) {
+	db := newTransferTaskServiceTestDB(t)
+	task := models.TransferTask{TenantID: 7, Name: "blocked", TaskType: commonExecution.TaskTypeSync, Config: validPostgreSQLCDCTaskConfig(),
+		Status: models.TaskStatusBlocked, DesiredState: models.TaskDesiredStateRunning,
+		CDCBufferLoss: &models.CDCBufferLoss{Generation: 1, Partition: "0", EarliestOffset: 2}}
+	if err := db.Create(&task).Error; err != nil {
+		t.Fatal(err)
+	}
+	control := &fakeCaptureControl{stopErr: errors.New("cleanup unavailable")}
+	svc := NewTaskService(db, nil, nil)
+	svc.SetCaptureControl(control)
+	req := models.StopTaskRequest{Confirmed: true, ConfirmationText: task.Name}
+	if err := svc.StopTask(t.Context(), task.ID, 7, req); !errors.Is(err, control.stopErr) {
+		t.Fatalf("cleanup failure: %v", err)
+	}
+	if _, err := svc.ResumeTask(transferTestUserOrigin(), task.ID, 7, 9); !errors.Is(err, repository.ErrCDCBufferPositionLost) {
+		t.Fatalf("during cleanup: %v", err)
+	}
+	control.stopErr = nil
+	if err := svc.StopTask(t.Context(), task.ID, 7, req); err != nil {
+		t.Fatal(err)
+	}
+	control.terminal = true
+	stored, err := svc.GetTask(t.Context(), task.ID, 7)
+	if err != nil || stored.Status != models.TaskStatusIdle || stored.CDCBufferLoss != nil {
+		t.Fatalf("current block after cleanup: %+v %v", stored, err)
+	}
+	if _, err := svc.ResumeTask(transferTestUserOrigin(), task.ID, 7, 9); !errors.Is(err, repository.ErrCaptureTerminal) {
+		t.Fatalf("after cleanup: %v", err)
+	}
+	if control.startCalls != 0 || control.resumeCalls != 0 || control.stopCalls != 2 {
+		t.Fatal("unexpected capture calls")
+	}
+}
+
 func newTransferTaskServiceTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open("file::memory:?cache=shared"), &gorm.Config{})
@@ -903,6 +938,7 @@ func newTransferTaskServiceTestDB(t *testing.T) *gorm.DB {
 			initial_metadata_scan_attempt INTEGER NOT NULL DEFAULT 0,
 			initial_metadata_scan_execution_id TEXT NOT NULL DEFAULT '',
 			initial_metadata_scan_error TEXT NOT NULL DEFAULT '',
+			cdc_buffer_loss JSON,
 			status TEXT,
 			desired_state TEXT NOT NULL DEFAULT 'stopped',
 			progress REAL,
@@ -1049,6 +1085,7 @@ type fakeCaptureControl struct {
 	resumeCalls int
 	pauseCalls  int
 	stopCalls   int
+	stopErr     error
 	terminal    bool
 	resource    *models.CaptureResource
 }
@@ -1075,7 +1112,7 @@ func (f *fakeCaptureControl) Resume(context.Context, *models.TransferTask) error
 }
 func (f *fakeCaptureControl) Stop(context.Context, *models.TransferTask) error {
 	f.stopCalls++
-	return nil
+	return f.stopErr
 }
 func (f *fakeCaptureControl) Get(context.Context, uint, uint) (*models.CaptureResource, error) {
 	if f.resource == nil {
