@@ -380,6 +380,12 @@ other = "Read committed upload receipts"
 [permissions.manager.upload_receipt.read.description]
 other = "Only Meta/System Runtime may read exact committed upload writes in the current tenant; no content or data access is granted"
 
+[manager.segmentation.source]
+other = "Source GeoTIFF"
+
+[manager.error.segment_source_invalid]
+other = "Select a scanned single-file GeoTIFF from Business MinIO."
+
 [manager.error.segment_unsupported]
 other = "Unsupported image encoding, size, or window"
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import geopandas as gpd
 import pandas as pd
 from addp_common.workflow_runtime import OperatorInputError, WorkflowRunner, WorkflowExecutionError, WorkflowValidationError
@@ -73,11 +74,15 @@ def _project(value):
     if isinstance(value, pd.DataFrame):
         preview_limit = 50
         preview_rows = json.loads(value.head(preview_limit).to_json(orient='records', double_precision=15))
-        if value.attrs.get(_ZONAL_PREVIEW):
-            for row in preview_rows:
-                for key, cell in row.items():
-                    if type(cell) is int and abs(cell) > _MAX_SAFE_PREVIEW_INTEGER:
-                        row[key] = str(cell)
+        zonal = value.attrs.get(_ZONAL_PREVIEW)
+        for i, row in enumerate(preview_rows):
+            for j, (key, cell) in enumerate(row.items()):
+                # pandas can round a finite Float64 beyond its range at 15 digits.
+                # Keep the original number for that cell, even with non-string labels.
+                if type(cell) is float and math.isinf(cell):
+                    row[key] = float(value.iat[i, j])
+                elif zonal and type(cell) is int and abs(cell) > _MAX_SAFE_PREVIEW_INTEGER:
+                    row[key] = str(cell)
         return {'type': 'pandas_dataframe',
                 'schema': [{'name': name, 'type': str(dtype)} for name, dtype in value.dtypes.items()],
                 'row_count': len(value), 'preview_limit': preview_limit,

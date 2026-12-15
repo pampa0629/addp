@@ -86,6 +86,18 @@
         "rerank": "文本重排"
       }
     },
+    "cpu": {
+      "name": "本机 ONNX 推理（CPU）",
+      "noCredential": "无需凭据",
+      "hint": "使用本机预置的 CPU 环境。默认不向租户开放。",
+      "digest": "模型包 SHA-256",
+      "binding": "图像语义分割 · 填入 Infra 已预置的整包摘要。换版时新建部署，再切换模型档案。",
+      "invalidDigest": "请输入 64 位小写十六进制摘要。",
+      "passed": "合成样本验证通过",
+      "reused": "已复用进程",
+      "loaded": "已加载模型",
+      "details": "{state}。目标为 {label}，窗口为 {width} × {height}，步长为 {step}，阈值为 {threshold}。模型版本为 {revision}，整包 SHA-256 为 {digest}。"
+    },
     "provider": {
       "title": "Provider Connection",
       "create": "新建 Provider",

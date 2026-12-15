@@ -41,6 +41,22 @@ export function hasMatchingChatSettings(deployment, draft) {
     && deployment.chat_thinking_mode === draft.chatThinkingMode
 }
 
+export const CPU_ADAPTER = 'local_onnx_cpu'
+export const isCPU = provider => provider?.adapter_type === CPU_ADAPTER
+
+export function deploymentDefaults(provider) {
+  return {
+    provider_connection_id: provider?.id || '',
+    upstream_model: '',
+    operations: [isCPU(provider) ? 'semantic_segment' : 'chat'],
+    modalities: [isCPU(provider) ? 'image' : 'text'],
+    dimension: 0,
+    chat_max_output_tokens_parameter: CHAT_MAX_OUTPUT_TOKENS_PARAMETERS[0],
+    chat_temperature_mode: CHAT_TEMPERATURE_MODES[0],
+    chat_thinking_mode: CHAT_THINKING_MODES[0]
+  }
+}
+
 export function deploymentPayload(form) {
   return {
     provider_connection_id: form.provider_connection_id,

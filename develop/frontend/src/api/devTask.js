@@ -18,9 +18,9 @@ export const getWorkflowStorageEngineBindings = (id) => (
 )
 
 // 原子替换算子工作流 content 中指向旧引擎的全部 ResourceLocator
-export const rebindWorkflowStorageEngine = (id, sourceEngineId, targetEngineId) => (
+export const rebindWorkflowStorageEngine = (id, sourceEngineId, targetEngineId, version) => (
   client.put(`/develop/task-definitions/${id}/storage-engine-bindings/${sourceEngineId}`, {
-    target_engine_id: targetEngineId
+    version, target_engine_id: targetEngineId
   })
 )
 
@@ -42,3 +42,8 @@ export const requireDevTaskExecutionContract = (task, unavailableMessage) => {
   }
   return task.execution_contract
 }
+
+export const listTaskRevisions = (id, params) => client.get(`/develop/task-definitions/${id}/revisions`, { params })
+export const getTaskRevision = (id, number) => client.get(`/develop/task-definitions/${id}/revisions/${number}`)
+export const submitTaskRevision = (id, version, message) => client.post(`/develop/task-definitions/${id}/revisions`, { version, message })
+export const restoreTaskRevision = (id, number, version) => client.post(`/develop/task-definitions/${id}/revisions/${number}/restore`, { version })

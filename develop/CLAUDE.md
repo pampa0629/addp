@@ -337,7 +337,7 @@ Develop 只对已持久化且可重复使用的 `dev_tasks.dev_type=query|workfl
 | 任务字段、模型索引与非持久投影 | [dev_tasks 表结构](frontend/docs/tables/dev_tasks表.md#二表结构定义) |
 | 执行策略、导出会话、目录变化流及本地保护存储 | [支撑持久化](frontend/docs/数据库架构.md#支撑持久化) |
 | 初始化阶段、已提交变更与失败边界 | [初始化与验证](frontend/docs/数据库架构.md#初始化与验证边界) |
-| 定义覆盖、执行快照与当前版本缺口 | [并发与快照边界](frontend/docs/tables/dev_tasks表.md#25-定义覆盖执行快照与并发缺口) |
+| 草稿、版本与执行快照 | [草稿、版本和并发控制](frontend/docs/tables/dev_tasks表.md#25-草稿版本与执行快照) |
 | 用户任务定义、参数执行与存储 Engine 重绑 | [任务表 API](frontend/docs/tables/dev_tasks表.md#四api-端点说明) |
 | 委托 Tool 审批与一次性消费事实 | [tool_approvals 表](frontend/docs/tables/tool_approvals表.md) |
 | 统一执行记录的安全摘要与本人专业结果 | [通用安全投影](../docs/spec/tasks/执行监控.md#执行详情与安全投影)、[专业读取](#专业执行结果读取) |
@@ -492,7 +492,7 @@ Develop 不再把“数据库连接账号可以做什么”视为用户授权。
 
 ### 2. 工作流版本管理
 
-工作流当前定义保存在 `develop.dev_tasks.content.workflow_definition`。定义覆盖、执行快照与当前并发缺口统一见[任务表说明](frontend/docs/tables/dev_tasks表.md#25-定义覆盖执行快照与并发缺口)；执行快照只固定本次输入，不构成可浏览、恢复的任务定义修订库。
+工作流当前定义保存在 `develop.dev_tasks.content.workflow_definition`。草稿并发控制、提交、比较和恢复规则见[任务表说明](frontend/docs/tables/dev_tasks表.md#25-草稿版本与执行快照)；执行快照只固定本次输入，不构成可浏览、恢复的任务定义修订库。
 
 正式并发 `version` 仍遵循[资源版本规范](../docs/spec/api/资源版本与并发更新.md#资源版本与并发更新)；当前任务定义尚未接入该契约，不能用前端编号、历史 execution 或重绑的局部时间戳 CAS 代替，也不因本文记录现状而豁免规范。
 

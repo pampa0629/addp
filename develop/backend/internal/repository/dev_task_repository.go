@@ -31,15 +31,28 @@ func (r *DevTaskRepository) Create(item *models.DevTask) error {
 // Update 更新开发任务
 func (r *DevTaskRepository) Update(item *models.DevTask) error {
 	item.UpdatedAt = time.Now()
-	return r.db.Save(item).Error
+	next := *item
+	next.Version++
+	// Update only editable fields. A concurrent execution owns the latest-run summary.
+	result := r.db.Model(&models.DevTask{}).Where("tenant_id = ? AND id = ? AND version = ?", item.TenantID, item.ID, item.Version).
+		Select("version", "name", "display_name", "content", "execution_config", "editor_layout", "timeout", "description", "tags", "status", "updated_by", "updated_at").Updates(&next)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return ErrDevTaskConcurrentUpdate
+	}
+	*item = next
+	return nil
 }
 
 // UpdateNotebookRuntimeBinding 原子更新 Notebook 当前任务的运行时绑定。
 func (r *DevTaskRepository) UpdateNotebookRuntimeBinding(item *models.DevTask, userID uint) error {
 	updatedAt := time.Now()
 	result := r.db.Model(&models.DevTask{}).
-		Where("id = ? AND tenant_id = ?", item.ID, item.TenantID).
+		Where("id = ? AND tenant_id = ? AND version = ?", item.ID, item.TenantID, item.Version).
 		Updates(map[string]interface{}{
+			"version":          item.Version + 1,
 			"content":          item.Content,
 			"execution_config": item.ExecutionConfig,
 			"updated_by":       userID,
@@ -52,6 +65,7 @@ func (r *DevTaskRepository) UpdateNotebookRuntimeBinding(item *models.DevTask, u
 		return gorm.ErrRecordNotFound
 	}
 	item.UpdatedBy = &userID
+	item.Version++
 	item.UpdatedAt = updatedAt
 	return nil
 }
@@ -60,8 +74,9 @@ func (r *DevTaskRepository) UpdateNotebookRuntimeBinding(item *models.DevTask, u
 func (r *DevTaskRepository) UpdateWorkflowStorageEngineBindings(item *models.DevTask, userID uint, expectedUpdatedAt time.Time) error {
 	updatedAt := time.Now()
 	result := r.db.Model(&models.DevTask{}).
-		Where("id = ? AND tenant_id = ? AND updated_at = ?", item.ID, item.TenantID, expectedUpdatedAt).
+		Where("id = ? AND tenant_id = ? AND updated_at = ? AND version = ?", item.ID, item.TenantID, expectedUpdatedAt, item.Version).
 		Updates(map[string]interface{}{
+			"version":    item.Version + 1,
 			"content":    item.Content,
 			"updated_by": userID,
 			"updated_at": updatedAt,
@@ -73,6 +88,7 @@ func (r *DevTaskRepository) UpdateWorkflowStorageEngineBindings(item *models.Dev
 		return ErrDevTaskConcurrentUpdate
 	}
 	item.UpdatedBy = &userID
+	item.Version++
 	item.UpdatedAt = updatedAt
 	return nil
 }
@@ -202,7 +218,7 @@ func (r *DevTaskRepository) UpdateLastExecution(id uint, tenantID uint, executio
 func (r *DevTaskRepository) UpdateStatus(id uint, tenantID uint, status string) error {
 	return r.db.Model(&models.DevTask{}).
 		Where("id = ? AND tenant_id = ?", id, tenantID).
-		Update("status", status).Error
+		Updates(map[string]interface{}{"status": status, "version": gorm.Expr("version + 1")}).Error
 }
 
 // ExistsByName 检查名称是否已存在
@@ -253,7 +269,7 @@ func (r *DevTaskRepository) BatchUpdateStatus(ids []uint, tenantID uint, status 
 
 	return r.db.Model(&models.DevTask{}).
 		Where("id IN ? AND tenant_id = ?", ids, tenantID).
-		Update("status", status).Error
+		Updates(map[string]interface{}{"status": status, "version": gorm.Expr("version + 1")}).Error
 }
 
 // PopulateLatestExecutions projects one bounded batch from authoritative execution facts.

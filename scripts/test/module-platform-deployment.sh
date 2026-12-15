@@ -149,19 +149,21 @@ VALUES (1,'log_pipeline','observer','upgrade-fixture','delivery_probe','warning'
 DROP TABLE platform_alert_identity_locks, configuration_locks;
 ALTER TABLE platform_alert_incidents DROP COLUMN credential_expiry_evidence;
 ALTER TABLE platform_alert_events DROP COLUMN credential_expiry_evidence;
-UPDATE startup_schema_revision SET version=1 WHERE owner='monitor' AND version=5;
+DROP TABLE cdc_target_write_windows;
+UPDATE startup_schema_revision SET version=1 WHERE owner='monitor' AND version=6;
 SQL
   [[ $(gate_mysql <<<"SELECT version FROM startup_schema_revision WHERE owner='monitor'") == 1 ]]
-  runtime outdated "$owner" 1 5
+  runtime outdated "$owner" 1 6
   "${prepare[@]}"
   # Revision 2 already has alert identity locks. Its independent configuration lock table is new in 3.
   gate_mysql <<'SQL'
 DROP TABLE configuration_locks;
 ALTER TABLE platform_alert_incidents DROP COLUMN credential_expiry_evidence;
 ALTER TABLE platform_alert_events DROP COLUMN credential_expiry_evidence;
-UPDATE startup_schema_revision SET version=2 WHERE owner='monitor' AND version=5;
+DROP TABLE cdc_target_write_windows;
+UPDATE startup_schema_revision SET version=2 WHERE owner='monitor' AND version=6;
 SQL
-  runtime outdated "$owner" 2 5
+  runtime outdated "$owner" 2 6
   "${prepare[@]}"
   # Revision 3 has configuration locks and no preinstalled monitoring-target key.
   gate_mysql <<'SQL'
@@ -169,25 +171,55 @@ DELETE FROM configuration_locks WHERE configuration_key='monitor.monitoring-targ
 INSERT INTO configuration_locks (configuration_key) VALUES ('monitor.resource-query-policy');
 ALTER TABLE platform_alert_incidents DROP COLUMN credential_expiry_evidence;
 ALTER TABLE platform_alert_events DROP COLUMN credential_expiry_evidence;
-UPDATE startup_schema_revision SET version=3 WHERE owner='monitor' AND version=5;
+DROP TABLE cdc_target_write_windows;
+UPDATE startup_schema_revision SET version=3 WHERE owner='monitor' AND version=6;
 SQL
-  runtime outdated "$owner" 3 5
+  runtime outdated "$owner" 3 6
   "${prepare[@]}"
-  [[ $(gate_mysql <<<"SELECT version FROM startup_schema_revision WHERE owner='monitor'") == 5 ]]
+  [[ $(gate_mysql <<<"SELECT version FROM startup_schema_revision WHERE owner='monitor'") == 6 ]]
   [[ $(gate_mysql <<<"SELECT COUNT(*) FROM configuration_locks WHERE configuration_key IN ('monitor.monitoring-targets','monitor.resource-query-policy')") == 2 ]]
   # Revision 4 has both lock keys but no credential expiry evidence.
   gate_mysql <<'SQL'
 ALTER TABLE platform_alert_incidents DROP COLUMN credential_expiry_evidence;
 ALTER TABLE platform_alert_events DROP COLUMN credential_expiry_evidence;
-UPDATE startup_schema_revision SET version=4 WHERE owner='monitor' AND version=5;
+DROP TABLE cdc_target_write_windows;
+UPDATE startup_schema_revision SET version=4 WHERE owner='monitor' AND version=6;
 SQL
-  runtime outdated "$owner" 4 5
+  runtime outdated "$owner" 4 6
   "${prepare[@]}"
-  [[ $(gate_mysql <<<"SELECT version FROM startup_schema_revision WHERE owner='monitor'") == 5 ]]
+  [[ $(gate_mysql <<<"SELECT version FROM startup_schema_revision WHERE owner='monitor'") == 6 ]]
   [[ $(gate_mysql <<<"SELECT COUNT(*) FROM information_schema.columns WHERE table_schema='monitor' AND table_name IN ('platform_alert_incidents','platform_alert_events') AND column_name='credential_expiry_evidence' AND data_type='json'") == 2 ]]
   [[ $(gate_mysql <<<"SELECT COUNT(*) FROM configuration_locks WHERE configuration_key IN ('monitor.monitoring-targets','monitor.resource-query-policy')") == 2 ]]
-  echo 'MySQL Monitor upgrade 4→5 installed both credential expiry evidence columns and preserved the existing locks'
+  echo 'MySQL Monitor upgrade 4→6 installed both credential expiry evidence columns and preserved the existing locks'
   [[ $(gate_mysql <<<"SELECT COUNT(*) FROM platform_alert_incidents WHERE subject_id='upgrade-fixture' AND status='resolved'") == 1 ]]
+  gate_mysql <<'SQL'
+DROP TABLE cdc_target_write_windows;
+UPDATE startup_schema_revision SET version=5 WHERE owner='monitor' AND version=6;
+SQL
+  runtime outdated "$owner" 5 6
+  "${prepare[@]}"
+  [[ $(gate_mysql <<<"SELECT version FROM startup_schema_revision WHERE owner='monitor'") == 6 ]]
+  [[ $(gate_mysql <<<"SELECT COUNT(*) FROM cdc_target_write_windows") == 0 ]]
+  [[ $(gate_mysql <<<"SELECT COUNT(*) FROM platform_alert_incidents WHERE subject_id='upgrade-fixture' AND status='resolved'") == 1 ]]
+fi
+if [[ $owner == develop && $provider == mysql ]]; then
+  develop_mysql() {
+    docker exec -i "$container" sh -ec 'export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"; exec mysql -uroot -N -B develop'
+  }
+  # Reconstruct a v2 task. Upgrading must preserve the draft without inventing V1.
+  develop_mysql <<'SQL'
+DROP TABLE dev_task_revisions;
+ALTER TABLE dev_tasks DROP COLUMN version;
+INSERT INTO dev_tasks (tenant_id, name, dev_type, content, editor_layout)
+VALUES (53,'existing_query','query',JSON_OBJECT('query','SELECT 1','query_type','sql'),JSON_OBJECT());
+UPDATE startup_schema_revision SET version=2 WHERE owner='develop' AND version=3;
+SQL
+  runtime outdated develop 2 3
+  "${prepare[@]}"
+  [[ $(develop_mysql <<<"SELECT version FROM startup_schema_revision WHERE owner='develop'") == 3 ]]
+  [[ $(develop_mysql <<<"SELECT COUNT(*) FROM dev_tasks WHERE tenant_id=53 AND name='existing_query' AND version=1 AND content->>'$.query'='SELECT 1'") == 1 ]]
+  [[ $(develop_mysql <<<"SELECT COUNT(*) FROM dev_task_revisions") == 0 ]]
+  echo 'MySQL Develop upgrade 2→3 preserved the saved query without creating a revision'
 fi
 if [[ "$owner" == standard && "$provider" == mysql ]]; then
   snapshot >standard-v2-fresh.sql
@@ -259,6 +291,7 @@ fi
 snapshot >installed.sql
 if [[ "$owner" == monitor ]]; then
   grep -qi 'CREATE TABLE.*platform_alert_incidents' installed.sql
+  grep -qi 'CREATE TABLE.*cdc_target_write_windows' installed.sql
 elif [[ $owner == transfer ]]; then
   grep -qi 'CREATE TABLE.*dead_letters' installed.sql
 elif [[ $owner == quality ]]; then

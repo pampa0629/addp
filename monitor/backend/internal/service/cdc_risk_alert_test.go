@@ -3,11 +3,8 @@ package service
 import (
 	"context"
 	"errors"
-	"fmt"
 	commonClient "github.com/addp/common/client"
 	monitorModels "github.com/addp/monitor/internal/models"
-	"gorm.io/driver/sqlite"
-	"gorm.io/gorm"
 	"testing"
 	"time"
 )
@@ -29,34 +26,8 @@ func (r *riskPageReader) ReadCDCRisks(_ context.Context, after uint) (*commonCli
 	return page, nil
 }
 
-func cdcRiskTestDB(t *testing.T) *gorm.DB {
-	t.Helper()
-	db, err := gorm.Open(sqlite.Open(fmt.Sprintf("file:cdc-risk-%d?mode=memory&cache=shared", time.Now().UnixNano())), &gorm.Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = db.Exec("ATTACH DATABASE ':memory:' AS monitor").Error; err != nil {
-		t.Fatal(err)
-	}
-	if err = db.Exec(`CREATE TABLE monitor.alert_incidents (
-		id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id INTEGER NOT NULL, module TEXT NOT NULL,
-		task_type TEXT NOT NULL, source_task_id TEXT NOT NULL, execution_id TEXT NOT NULL,
-		alert_rule_id INTEGER, rule_id TEXT NOT NULL DEFAULT '', rule_name TEXT NOT NULL DEFAULT '',
-		signal_code TEXT NOT NULL, fingerprint TEXT NOT NULL, severity TEXT NOT NULL, status TEXT NOT NULL,
-		details JSON NOT NULL, opened_at DATETIME NOT NULL, last_observed_at DATETIME NOT NULL,
-		acknowledged_at DATETIME, acknowledged_by TEXT, suppressed_until DATETIME, resolved_at DATETIME,
-		created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL
-	)`).Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Exec(`CREATE TABLE monitor.alert_rules (id INTEGER PRIMARY KEY, enabled BOOLEAN, rule_type TEXT)`).Error; err != nil {
-		t.Fatal(err)
-	}
-	return db
-}
-
 func TestCDCRiskEvaluationPreservesUnknownWithoutHidingOtherFacts(t *testing.T) {
-	db := cdcRiskTestDB(t)
+	db := alertEvaluationDB(t)
 	var err error
 	now := time.Now().UTC()
 	at := now.Add(-time.Second)
@@ -71,7 +42,7 @@ func TestCDCRiskEvaluationPreservesUnknownWithoutHidingOtherFacts(t *testing.T) 
 	svc := NewAlertService(db, nil)
 	reader := &riskPageReader{pages: []*commonClient.TransferCDCRisks{{Items: []commonClient.TransferCDCRiskItem{row}, NextAfterID: 7}}}
 	svc.SetCDCRiskReader(reader)
-	signals, keep, err := svc.evaluateCDCRisks(context.Background(), now)
+	signals, keep, err := svc.evaluateCDCRisks(context.Background(), fixedAlertTime(now))
 	if err != nil || len(signals) != 1 || signals[0].Code != cdcRiskCodes[1] || len(keep) != 1 || keep[0] != "keep-source" {
 		t.Fatalf("signals=%#v keep=%v err=%v", signals, keep, err)
 	}
@@ -82,12 +53,12 @@ func TestCDCRiskEvaluationPreservesUnknownWithoutHidingOtherFacts(t *testing.T) 
 	row.Generation = 4
 	row.Source = commonClient.CDCRiskObservation{State: "clear", SampledAt: &at, ExpiresAt: &expiry}
 	reader.pages = []*commonClient.TransferCDCRisks{{Items: []commonClient.TransferCDCRiskItem{row}}}
-	signals, keep, err = svc.evaluateCDCRisks(context.Background(), now)
+	signals, keep, err = svc.evaluateCDCRisks(context.Background(), fixedAlertTime(now))
 	if err != nil || len(keep) != 0 || len(signals) != 1 || signals[0].Fingerprint == oldFP {
 		t.Fatal("generation and known-clear scope collapsed")
 	}
 	reader.err = errors.New("owner unavailable")
-	signals, keep, err = svc.evaluateCDCRisks(context.Background(), now)
+	signals, keep, err = svc.evaluateCDCRisks(context.Background(), fixedAlertTime(now))
 	if err != nil || len(signals) != 0 || len(keep) != 1 {
 		t.Fatal("Owner failure implied recovery")
 	}
@@ -95,12 +66,12 @@ func TestCDCRiskEvaluationPreservesUnknownWithoutHidingOtherFacts(t *testing.T) 
 	expired := now.Add(-time.Millisecond)
 	row.Buffer.ExpiresAt = &expired
 	reader.pages = []*commonClient.TransferCDCRisks{{Items: []commonClient.TransferCDCRiskItem{row}}}
-	signals, _, err = svc.evaluateCDCRisks(context.Background(), now)
+	signals, _, err = svc.evaluateCDCRisks(context.Background(), fixedAlertTime(now))
 	if err != nil || len(signals) != 0 {
 		t.Fatal("expired risk emitted a new signal")
 	}
 	reader.pages = []*commonClient.TransferCDCRisks{{Items: []commonClient.TransferCDCRiskItem{row}, NextAfterID: 7, HasMore: true}, {}}
-	_, _, err = svc.evaluateCDCRisks(context.Background(), now)
+	_, _, err = svc.evaluateCDCRisks(context.Background(), fixedAlertTime(now))
 	if err != nil || reader.calls[len(reader.calls)-1] != 7 {
 		t.Fatal("did not drain Owner inventory")
 	}
@@ -109,14 +80,14 @@ func TestCDCRiskEvaluationPreservesUnknownWithoutHidingOtherFacts(t *testing.T) 
 	reader.err = errors.New("second Owner page failed")
 	reader.errAfter = 2
 	reader.pages = []*commonClient.TransferCDCRisks{{Items: []commonClient.TransferCDCRiskItem{row}, NextAfterID: 7, HasMore: true}}
-	signals, keep, err = svc.evaluateCDCRisks(context.Background(), now)
+	signals, keep, err = svc.evaluateCDCRisks(context.Background(), fixedAlertTime(now))
 	if err != nil || len(signals) != 0 || len(keep) != 1 || keep[0] != "keep-source" {
 		t.Fatal("partial inventory published or cleared risks")
 	}
 }
 
 func TestCDCCaptureFailureRequiresSixtySecondsOfAdvancingEvidence(t *testing.T) {
-	db := cdcRiskTestDB(t)
+	db := alertEvaluationDB(t)
 	var err error
 	svc := NewAlertService(db, nil)
 	now := time.Now().UTC()
@@ -127,7 +98,7 @@ func TestCDCCaptureFailureRequiresSixtySecondsOfAdvancingEvidence(t *testing.T) 
 	svc.SetCDCRiskReader(reader)
 	evaluate := func(at time.Time) ([]activeAlertSignal, []string) {
 		reader.pages = []*commonClient.TransferCDCRisks{{Items: []commonClient.TransferCDCRiskItem{row}}}
-		signals, keep, e := svc.evaluateCDCRisks(context.Background(), at)
+		signals, keep, e := svc.evaluateCDCRisks(context.Background(), fixedAlertTime(at))
 		if e != nil {
 			t.Fatal(e)
 		}
