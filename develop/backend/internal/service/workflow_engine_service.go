@@ -290,7 +290,7 @@ func (s *WorkflowEngineService) executeWorkflowWithResolver(
 		Runtime:         runtimeContext,
 	}
 	if engine.EngineType == "ai_workflow" {
-		bound, err := s.bindSemantic(ctx, resolver, engine, profileID)
+		bound, err := s.bindSemantic(ctx, resolver, engine, profileID, preprocessedWorkflowDef)
 		if err != nil {
 			return nil, err
 		}

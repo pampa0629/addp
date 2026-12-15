@@ -80,7 +80,7 @@ func TestSemanticAttemptFrozenAcrossRuntimeReceipt(t *testing.T) {
 	if err != nil || lease == nil {
 		t.Fatal(err)
 	}
-	b := inference.SemanticExecution{TenantID: 7, ExecutionID: item.ExecutionID, AuthorizationID: auth, Attempt: lease.Attempt, EngineID: 3, ConnectionVersion: 7, Profile: inference.ResolveProfileResponse{SchemaVersion: inference.SchemaVersion, ModelProfileID: "building", ProfileVersion: 1, DeploymentID: "cpu"}}
+	b := inference.SemanticExecution{DispatchSHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", TenantID: 7, ExecutionID: item.ExecutionID, AuthorizationID: auth, Attempt: lease.Attempt, EngineID: 3, ConnectionVersion: 7, Profile: inference.ResolveProfileResponse{SchemaVersion: inference.SchemaVersion, ModelProfileID: "building", ProfileVersion: 1, DeploymentID: "cpu"}}
 	wrong := b
 	wrong.TenantID++
 	if repo.FreezeSemantic(t.Context(), *lease, wrong) == nil {

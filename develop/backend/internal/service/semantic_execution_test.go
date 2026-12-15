@@ -79,11 +79,11 @@ func (q *semanticQueueTest) FreezeSemantic(_ context.Context, _ execution.Lease,
 func (q *semanticQueueTest) SemanticAttempt(context.Context, uint, string) (*execution.TaskExecution, inference.SemanticExecution, error) {
 	return &q.item, q.binding, nil
 }
-func (q *semanticQueueTest) ResolveProfile(_ context.Context, req inference.ResolveProfileRequest) (*inference.ResolveProfileResponse, error) {
+func (q *semanticQueueTest) ResolveProfileAtRuntime(_ context.Context, req inference.ResolveProfileRequest) (*inference.ResolveProfileResponse, string, error) {
 	if req.Operation != "semantic_segment" || req.Modality != "image" || req.TenantID != 7 {
-		return nil, errSemanticBinding
+		return nil, "", errSemanticBinding
 	}
-	return &inference.ResolveProfileResponse{SchemaVersion: inference.SchemaVersion, ModelProfileID: req.ModelProfileID, ProfileVersion: 2, DeploymentID: "cpu"}, nil
+	return &inference.ResolveProfileResponse{SchemaVersion: inference.SchemaVersion, ModelProfileID: req.ModelProfileID, ProfileVersion: 2, DeploymentID: "cpu"}, "http://inference:8191", nil
 }
 
 func TestSemanticLiveOwner(t *testing.T) {
@@ -122,7 +122,7 @@ func TestSemanticLiveOwner(t *testing.T) {
 	s.profiles = q
 	resolver := newWorkflowEngineAccessResolver(c, 7, id, &IssuedWorkflowExecutionAuthorization{AuthorizationID: 12})
 	ctx := execution.ContextWithLease(t.Context(), execution.Lease{ExecutionID: id.String(), TenantID: 7, Attempt: 2, Token: token, Owner: "owner"})
-	bound, err := s.bindSemantic(ctx, resolver, &engine, "roof")
+	bound, err := s.bindSemantic(ctx, resolver, &engine, "roof", semanticDAG())
 	if err != nil || bound.Profile.ProfileVersion != 2 {
 		t.Fatal(err)
 	}

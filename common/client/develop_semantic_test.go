@@ -11,7 +11,7 @@ import (
 
 func TestReadSemanticExecutionChecksOwnerAndTenant(t *testing.T) {
 	id := uuid.NewString()
-	binding := inference.SemanticExecution{TenantID: 7, ExecutionID: id, AuthorizationID: 3, Attempt: 1, EngineID: 5, ConnectionVersion: 2,
+	binding := inference.SemanticExecution{DispatchSHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", TenantID: 7, ExecutionID: id, AuthorizationID: 3, Attempt: 1, EngineID: 5, ConnectionVersion: 2,
 		Profile: inference.ResolveProfileResponse{SchemaVersion: inference.SchemaVersion, ModelProfileID: "roof", ProfileVersion: 1, DeploymentID: "cpu"}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "GET" || r.URL.Path != "/api/v1/develop/runtime/semantic-executions/"+id || r.Header.Get("Authorization") != "Bearer tenant-token" {

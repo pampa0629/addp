@@ -43,7 +43,8 @@ def operators(language="zh-cn"):
         spec("semantic_segment", tr("影像语义分割", "Semantic segmentation"), "read", [
             param("image", "raster", tr("输入影像", "Input image"), param_type="input"),
             param("model_profile_id", "string", tr("语义分割模型档案", "Segmentation model profile")),
-            param("scale", "integer", tr("采样倍率", "Downsampling factor"), required=False, default=1, enum=[1, 2, 4]),
+            param("scale", "integer", tr("采样倍率（1、2 或 4）", "Downsampling factor (1, 2 or 4)"),
+                  required=False, default=1, min=1, max=4),
             param("threshold", "float", tr("前景概率阈值，留空沿用模型设置", "Foreground threshold, defaults to model setting"), required=False),
         ], "raster"),
         spec("raster_save", tr("新建分类 GeoTIFF", "Create classification GeoTIFF"), "write", [

@@ -8,13 +8,15 @@ from addp_common.workflow_runtime import ExecutionRegistry
 from addp_common.workflow_runtime.admission import AdmissionLimits, ExecutionAdmission, RuntimeBusy
 from addp_common.workflow_runtime.health import health_dependency, runtime_health
 from workflow import Pipeline, operators, validate
+from runtime_host import Unavailable
 
 
-def create_app(authorize, can_read):
+def create_app(authorize, require_dispatcher):
     """The host must authenticate the dispatcher and resolve the exact execution
     independently of the request. Status reads require that same execution scope.
     """
     app = Flask(__name__)
+    app.config["MAX_CONTENT_LENGTH"] = 1 << 20
     registry = ExecutionRegistry()
     scopes = {}
     admission = ExecutionAdmission(AdmissionLimits(1, 4), AdmissionLimits(1, 1))
@@ -25,6 +27,10 @@ def create_app(authorize, can_read):
 
     def failure(code, status):
         return jsonify(status="failed", error_code=code, error=code), status
+
+    @app.errorhandler(Unavailable)
+    def unavailable(_error):
+        return failure("RUNTIME_UNAVAILABLE", 503)
 
     @app.get("/health")
     def health():
@@ -66,7 +72,7 @@ def create_app(authorize, can_read):
             validate(definition, runtime, execution)
             runner = Pipeline(execution, runtime, language(), start + timeout)
             snapshot = registry.submit(runner, definition, admission=admission, tenant_id=execution.tenant_id)
-            scopes[snapshot.execution_id] = (execution.tenant_id, execution.authorization_id)
+            scopes[snapshot.execution_id] = (execution.tenant_id, execution.check)
         except PermissionError:
             return failure("FORBIDDEN", 403)
         except ValueError:
@@ -79,11 +85,19 @@ def create_app(authorize, can_read):
     @app.get("/api/executions/<execution_id>")
     def status(execution_id):
         scope = scopes.get(execution_id)
-        if scope is None or not can_read(request, *scope):
+        if scope is None:
+            return failure("EXECUTION_NOT_FOUND", 404)
+        try:
+            tenant, check = scope
+            require_dispatcher(request, tenant)
+            check()
+        except PermissionError:
             return failure("EXECUTION_NOT_FOUND", 404)
         snapshot = registry.get(execution_id)
         if snapshot is None:
             return failure("EXECUTION_NOT_FOUND", 404)
-        return jsonify(snapshot.to_dict())
+        response = jsonify(snapshot.to_dict())
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
     return app

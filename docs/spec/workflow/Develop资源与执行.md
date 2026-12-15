@@ -306,4 +306,4 @@ Transfer 复用 JSON TableReader、既有表格 pipeline 与 CSV Writer，读取
 
 首版仅开放 Develop 手动触发的单源 `raster_load → semantic_segment → raster_save`。运行时必须是 `addp-ai-workflow` 登记、在线、内置且无租户归属的 `ai_workflow`。只向核准端点发送当前租户 Develop 服务凭据，派发及状态查询禁止重定向。状态回执必须属于同一个运行时执行。
 
-源使用现有资源定位、保护门禁和 Meta 的 TIFF 组成信息，拒绝附属文件。目标必须在挂载目录中新建 TIFF，禁止覆盖。模型参数为 `model_profile_id`、可选倍率 `scale`（1、2、4）与可选阈值 `threshold`（严格介于 0 和 1）。仅允许相邻节点的栅格引用，禁止运行时替换输入、注入访问计划或指定模型服务地址。每次执行尝试只能绑定一次，回执写入保留绑定。核验接口见[语义分割执行核验](<../addp AI推理接口规范.md#语义分割执行核验>)。此处仅规定派发和回查，部署时还需具备鉴权与受控发布能力的 Python 宿主。
+源使用现有资源定位、保护门禁和 Meta 的 TIFF 组成信息，拒绝附属文件。目标必须在挂载目录中新建 TIFF，禁止覆盖。模型参数为 `model_profile_id`、可选倍率 `scale`（1、2、4）与可选阈值 `threshold`（严格介于 0 和 1）。仅允许相邻节点的栅格引用，禁止运行时替换输入、注入访问计划或指定模型服务地址。每次执行尝试只能绑定一次，回执写入保留绑定。核验接口见[语义分割执行核验](<../addp AI推理接口规范.md#语义分割执行核验>)。[AI Workflow 宿主](../../../engines/README.md#ai-workflow-独立部署)按本次派发摘要校验访问计划，读取、分块和新建目标前复核执行。

@@ -2186,6 +2186,9 @@ const docTemplate = `{
                     "type": "string",
                     "example": "0"
                 },
+                "dispatch_sha256": {
+                    "type": "string"
+                },
                 "engine_id": {
                     "type": "string",
                     "example": "0"

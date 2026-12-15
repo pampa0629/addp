@@ -19,7 +19,7 @@ import (
 var errSemanticBinding = errors.New("invalid semantic workflow execution")
 
 type semanticProfileResolver interface {
-	ResolveProfile(context.Context, inference.ResolveProfileRequest) (*inference.ResolveProfileResponse, error)
+	ResolveProfileAtRuntime(context.Context, inference.ResolveProfileRequest) (*inference.ResolveProfileResponse, string, error)
 }
 
 type semanticAttemptStore interface {
@@ -96,20 +96,25 @@ func semanticProfileID(def map[string]any) (string, error) {
 	return id, nil
 }
 
-func (s *WorkflowEngineService) bindSemantic(ctx context.Context, resolver *workflowEngineAccessResolver, engine *models.Engine, id string) (*inference.SemanticExecution, error) {
+func (s *WorkflowEngineService) bindSemantic(ctx context.Context, resolver *workflowEngineAccessResolver, engine *models.Engine, id string, definition map[string]any) (*inference.SemanticExecution, error) {
 	lease, ok := execution.LeaseFromContext(ctx)
 	if !ok || lease.ExecutionID != resolver.executionID.String() || lease.TenantID != int(resolver.tenantID) || resolver.authorization == nil {
 		return nil, errSemanticBinding
 	}
-	profile, err := s.profiles.ResolveProfile(ctx, inference.ResolveProfileRequest{
+	profile, origin, err := s.profiles.ResolveProfileAtRuntime(ctx, inference.ResolveProfileRequest{
 		SchemaVersion: inference.SchemaVersion, TenantID: resolver.tenantID, ModelProfileID: id,
 		Operation: inference.OperationSemanticSegment, Modality: inference.ModalityImage,
 	})
-	if err != nil || profile == nil || profile.ModelProfileID != id {
+	if err != nil || origin == "" || profile == nil || profile.ModelProfileID != id {
+		return nil, errSemanticBinding
+	}
+	digest, err := inference.SemanticDispatchDigest(origin, definition)
+	if err != nil {
 		return nil, errSemanticBinding
 	}
 	bound := inference.SemanticExecution{
-		TenantID: resolver.tenantID, ExecutionID: lease.ExecutionID, AuthorizationID: resolver.authorization.AuthorizationID,
+		DispatchSHA256: digest,
+		TenantID:       resolver.tenantID, ExecutionID: lease.ExecutionID, AuthorizationID: resolver.authorization.AuthorizationID,
 		Attempt: lease.Attempt, EngineID: engine.ID, ConnectionVersion: engine.ConnectionVersion, Profile: *profile,
 	}
 	if err := s.semantic.queue.FreezeSemantic(ctx, lease, bound); err != nil {

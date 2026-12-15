@@ -121,7 +121,7 @@ func TestCPUDeploymentAndBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	window := modelpackage.Window{Width: 1, Height: 1, RGB: []byte{0, 0, 0}}
-	owner := &testSemanticOwner{binding: ci.SemanticExecution{TenantID: 8, ExecutionID: "142bb54f-cb44-4614-b57a-ea2a114b3037", Attempt: 1, AuthorizationID: 10, EngineID: 5, ConnectionVersion: 2, Profile: *binding}}
+	owner := &testSemanticOwner{binding: ci.SemanticExecution{DispatchSHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", TenantID: 8, ExecutionID: "142bb54f-cb44-4614-b57a-ea2a114b3037", Attempt: 1, AuthorizationID: 10, EngineID: 5, ConnectionVersion: 2, Profile: *binding}}
 	rt.ConfigureSemanticExecutions(owner)
 	infer := func(tenant uint, want error) {
 		t.Helper()
@@ -141,6 +141,7 @@ func TestCPUDeploymentAndBinding(t *testing.T) {
 	}
 	initial := owner.binding
 	for _, change := range []func(*ci.SemanticExecution){
+		func(e *ci.SemanticExecution) { e.DispatchSHA256 = strings.Repeat("b", 64) },
 		func(e *ci.SemanticExecution) { e.Attempt++ },
 		func(e *ci.SemanticExecution) { e.AuthorizationID++ },
 		func(e *ci.SemanticExecution) { e.ConnectionVersion++ },

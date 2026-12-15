@@ -500,6 +500,8 @@ definitions:
       connection_version:
         example: "0"
         type: string
+      dispatch_sha256:
+        type: string
       engine_id:
         example: "0"
         type: string

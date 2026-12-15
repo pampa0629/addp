@@ -350,6 +350,32 @@ func (s *EngineService) ListRuntimeDescriptors(
 	return descriptors, total, nil
 }
 
+// SemanticInferenceOrigin returns no catalog, credentials or unrelated engine metadata.
+func (s *EngineService) SemanticInferenceOrigin(tenantID uint) (string, error) {
+	engines, err := s.repo.ListVisibleByTenant(tenantID, "inference_runtime", []string{models.EngineLifecycleActive})
+	if err != nil {
+		return "", err
+	}
+	var selected *models.Engine
+	for i := range engines {
+		if !engineselection.IsInferenceRuntime(&engines[i]) {
+			continue
+		}
+		if selected != nil {
+			return "", errors.New("ambiguous inference runtime")
+		}
+		selected = &engines[i]
+	}
+	if selected == nil {
+		return "", ErrResourceNotFound
+	}
+	desc, err := s.buildRuntimeDescriptor(selected)
+	if err != nil {
+		return "", err
+	}
+	return engineplugin.RuntimeBaseURL(engineplugin.ConnectionInfo(desc.AsEngine().ConnectionInfo))
+}
+
 func (s *EngineService) GetRuntimeDescriptor(id, tenantID uint) (*models.EngineRuntimeDescriptor, error) {
 	engine, err := s.repo.GetByID(id)
 	if err != nil {

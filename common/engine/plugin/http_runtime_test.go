@@ -2,7 +2,9 @@ package plugin
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -617,11 +619,17 @@ func TestSparkDispatchNeverForwardsBearerOnRedirect(t *testing.T) {
 
 func TestSemanticDispatchAndPoll(t *testing.T) {
 	id := uuid.NewString()
-	b := inference.SemanticExecution{TenantID: 7, ExecutionID: id, AuthorizationID: 17, Attempt: 1, EngineID: 5, ConnectionVersion: 2,
+	const origin = "http://inference:8191"
+	def := map[string]any{"source": "街区 & A.tif", "target": "mask.tif", "threshold": 1e-6, "scale": 2}
+	digest, err := inference.SemanticDispatchDigest(origin, def)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := inference.SemanticExecution{DispatchSHA256: digest, TenantID: 7, ExecutionID: id, AuthorizationID: 17, Attempt: 1, EngineID: 5, ConnectionVersion: 2,
 		Profile: inference.ResolveProfileResponse{SchemaVersion: inference.SchemaVersion, ModelProfileID: "roof", ProfileVersion: 1, DeploymentID: "cpu"}}
 	runtimeID := uuid.NewString()
 	credential := func(context.Context) (string, error) { return "tenant-workflow", nil }
-	req := WorkflowExecuteRequest{DisplayLanguage: "en", ServiceCredential: credential, Runtime: &WorkflowRuntimeContext{TenantID: 7, ExecutionAuthorization: WorkflowExecutionAuthorization{ID: 17, Effects: []string{"read", "write"}}, SemanticExecution: &b}}
+	req := WorkflowExecuteRequest{WorkflowDef: def, DisplayLanguage: "en", ServiceCredential: credential, Runtime: &WorkflowRuntimeContext{TenantID: 7, ExecutionAuthorization: WorkflowExecutionAuthorization{ID: 17, Effects: []string{"read", "write"}}, SemanticExecution: &b}}
 	redirect := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer tenant-workflow" {
@@ -638,10 +646,15 @@ func TestSemanticDispatchAndPoll(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/workflow":
 			var body struct {
-				Runtime WorkflowRuntimeContext `json:"runtime"`
+				Definition json.RawMessage        `json:"workflow_def"`
+				Runtime    WorkflowRuntimeContext `json:"runtime"`
 			}
 			if json.NewDecoder(r.Body).Decode(&body) != nil || body.Runtime.SemanticExecution == nil || *body.Runtime.SemanticExecution != b {
 				t.Error("binding lost")
+			}
+			sum := sha256.Sum256(append([]byte(origin+"\n"), body.Definition...))
+			if hex.EncodeToString(sum[:]) != b.DispatchSHA256 {
+				t.Error("dispatch digest differs from the workflow bytes sent to the runtime")
 			}
 			w.WriteHeader(http.StatusAccepted)
 		case "/api/executions/" + runtimeID:

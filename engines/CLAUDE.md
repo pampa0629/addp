@@ -15,6 +15,7 @@ engines/
 ├── math-workflow/    # 数学工作流参考实现，默认端口 8089，全量或显式选择时启动，手动注册
 ├── model3d-workflow/ # 三维模型转换运行时，默认端口 8101，开发环境自动启动并自注册，需配置 MODEL3D_CONVERTER_BIN 指向可执行文件路径
 ├── pointcloud-workflow/ # 点云处理运行时，默认端口 8102；绑定 engine runtime 内部 PDAL 后自注册，POINTCLOUD_PDAL_BIN 不指向宿主机全局命令
+├── ai-workflow/       # 可选影像识别运行时，独立原生宿主，默认端口 8106
 ├── document-workflow/ # 文档转换运行时，默认端口 8105；开发态私有官方 LibreOffice 与字体；生产镜像保留隔离
 ├── supermap-workflow/ # 超图 iObjects C++ 工作流运行时，默认端口 8103；通过 Docker 绑定 SuperMap C++ SDK 和许可，不提交 SDK 到仓库
 ├── jupyter/          # Notebook Runtime 与隔离交互会话，API 默认端口 8097
@@ -38,9 +39,9 @@ engines/
 
 ## AI Workflow 计算与验证
 
-`ai-workflow/` 提供 `ai_workflow` 的应用工厂与三个仅支持 workflow 的节点。读取已授权自包含的 8 位 RGB GeoTIFF，按模型指定的窗口和步长进行二分类，保存到支持原子硬链接的挂载目录。只允许新建，目标冲突或不支持该操作时失败。输入上限 512 MiB、128 Mi 像元。缩小倍率为 1、2 或 4，保留源网格，0 为背景，1 为目标，255 为无效像元。
+`ai-workflow/` 提供 `ai_workflow` 的正式宿主与三个仅支持 workflow 的节点。读取已授权自包含的 8 位 RGB GeoTIFF，按模型指定的窗口和步长进行二分类，保存到支持原子硬链接的挂载目录。只允许新建，目标冲突或不支持该操作时失败。输入上限 512 MiB、128 Mi 像元。缩小倍率为 1、2 或 4，保留源网格，0 为背景，1 为目标，255 为无效像元。
 
-调用方必须提供可信执行绑定、实时复核、Inference 窗口调用和状态读取授权。仅提供 DAG 和效果摘要不能运行。接入平台签发链前不启动监听、不登记可用实例。测试使用 Python 3.12、Common Python、requirements-dev.txt 和与系统 GDAL 匹配的绑定，运行 `make test-ai-workflow`。测试只创建临时文件并使用受控推理响应，不下载模型。
+入口和依赖见 [AI Workflow 独立部署](README.md#ai-workflow-独立部署)。仅提供 DAG 和效果摘要不能运行，必须通过 [Develop 的派发和回查](<../docs/spec/addp AI推理接口规范.md#语义分割执行核验>)。`make test-ai-workflow` 使用隔离环回服务启动正式 Gunicorn 入口，覆盖登记、租户鉴权、撤权和发布，不下载模型。
 
 ## 启动与验证
 

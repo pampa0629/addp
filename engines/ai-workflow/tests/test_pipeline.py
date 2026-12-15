@@ -124,7 +124,12 @@ def test_api_catalog_dispatch_and_status(tmp_path):
     src, dst = tmp_path/"in.tif", tmp_path/"out.tif"
     image(src)
     execution, body = plans(src, dst, MODEL, red)
-    app = create_app(lambda r: execution if r.headers.get("Fixture") else None, lambda r, tenant, auth: r.headers.get("Fixture") and tenant == 8 and auth == 7)
+
+    def require_dispatcher(request, tenant):
+        if not request.headers.get("Fixture") or tenant != 8:
+            raise PermissionError
+
+    app = create_app(lambda r: execution if r.headers.get("Fixture") else None, require_dispatcher)
     headers = {"Fixture": "authenticated"}
     client = app.test_client()
     assert client.get("/health").json["status"] == "healthy"
@@ -140,6 +145,7 @@ def test_api_catalog_dispatch_and_status(tmp_path):
         (lambda req: req["workflow_def"]["tasks"][1]["params"].update(model_profile_id="other"), 403),
         (lambda req: req["workflow_def"]["tasks"][1]["params"].update(url="https://example.invalid"), 400),
         (lambda req: req["workflow_def"]["tasks"][1]["params"].update(scale=True), 400),
+        (lambda req: req["workflow_def"]["tasks"][1]["params"].update(scale=3), 400),
         (lambda req: req["workflow_def"]["tasks"][1]["params"].update(image={"$ref":"load","port":"missing"}), 400),
         (lambda req: req["workflow_def"]["tasks"][2]["params"]["access_plan"]["target"].update(write_mode="replace"), 403),
         (lambda req: req.update(input_data={"path":"/tmp"}), 400),
