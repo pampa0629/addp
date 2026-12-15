@@ -1551,7 +1551,8 @@ class BuildRegistrationTest(unittest.TestCase):
         for changed in (
             original.replace(step, ""),
             original.replace(step + go_setup, go_setup + step),
-            original.replace("system|transfer|", "selector|system|transfer|"),
+            original.replace("preflight|selector)", "preflight)"),
+            original.replace("                python3 scripts/ci/select-module-gate_test.py", "                true"),
             original.replace("*) make test-platform-preflight", "*) true"),
             original.replace("PLATFORM_CHECKS: ${{ steps.changed-whitespace.outputs.platform_checks }}", "PLATFORM_CHECKS: frontend"),
             original.replace("python3 scripts/ci/check-build-registration.py --repository .", "true"),
@@ -1576,11 +1577,22 @@ make() { echo "$1"; }
             with self.subTest(scope=scope):
                 result = subprocess.run(["bash", "-e", "-c", stub + command], check=True,
                                         env={**os.environ, "PLATFORM_CHECKS": scope}, text=True, capture_output=True)
-                expected = (["test-platform-preflight"] if scope in {"selector", "full", "", "unknown"} else [
+                expected = (["test-platform-preflight"] if scope in {"full", "", "unknown"} else [
                     "scripts/ci/check-python-ci-registration.py", "scripts/build/build-images.sh",
                     "scripts/ci/check-build-registration.py",
                 ])
+                if scope == "selector":
+                    expected.extend(["scripts/ci/select-image-services_test.py", "scripts/ci/select-module-gate_test.py",
+                                     "scripts/test/changed-gate_test.py"])
                 self.assertEqual(result.stdout.splitlines(), expected)
+        failed = subprocess.run(["bash", "-e", "-c", stub + """
+python3() {
+  echo "$1"
+  if [[ "$1" == scripts/ci/select-module-gate_test.py ]]; then return 17; fi
+}
+""" + command], env={**os.environ, "PLATFORM_CHECKS": "selector"}, text=True, capture_output=True)
+        self.assertEqual(failed.returncode, 17)
+        self.assertEqual(failed.stdout.splitlines()[-1], "scripts/ci/select-module-gate_test.py")
         failed = subprocess.run(["bash", "-e", "-c", stub + "python3() { return 23; }\n" + command],
                                 env={**os.environ, "PLATFORM_CHECKS": "system"}, text=True, capture_output=True)
         self.assertEqual((failed.returncode, failed.stdout), (23, ""))
