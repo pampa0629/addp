@@ -146,6 +146,7 @@ elif args[0] == "inspect":
 root=$1
 work=$2
 result=$3
+http_mode=0
 nodes=(first-observer second-observer third-observer)
 addresses=(192.0.2.10 192.0.2.11 192.0.2.12)
 observer_home=/root/platform-ob
@@ -180,6 +181,9 @@ docker() {
             ;;
         *'-test.run ^TestOceanBaseCommonRuntime$'*)
             test -n "${ADDP_DATABASE_RUNTIME_PASSWORD:-}" && test -z "${ADDP_DATABASE_DEPLOY_PASSWORD:-}"
+            if [[ "$*" == *'ADDP_TEST_OCEANBASE_COMMON_PHASE=ready'* && "$result" != SKIP_RESOURCES ]]; then
+                printf -- '--- PASS: TestOceanBaseCommonRuntime/execution_resources (0.01s)\\n'
+            fi
             printf -- '--- PASS: TestOceanBaseCommonRuntime (0.01s)\\n'
             ;;
         *'-test.run ^TestOceanBaseClaimSkipsLockedHead$'*)
@@ -190,7 +194,7 @@ docker() {
     esac
 }
 """
-        for result in ("PASS", "SKIP", "WRONG_ZONE", "RETRY", "TIMEOUT", "WRONG_ERROR"):
+        for result in ("PASS", "SKIP", "SKIP_RESOURCES", "WRONG_ZONE", "RETRY", "TIMEOUT", "WRONG_ERROR"):
             with self.subTest(result=result), tempfile.TemporaryDirectory() as directory:
                 work = Path(directory)
                 env = os.environ.copy()
@@ -204,6 +208,10 @@ docker() {
                 self.assertIn("module=timezone tenant='addp_platform' infile='etc/'", system_sql)
                 self.assertIn("ob_tcp_invited_nodes='127.0.0.1,::1,192.0.2.10'", system_sql)
                 timezones = (work / "claim-timezone.tsv").read_text().splitlines()
+                if result == "SKIP_RESOURCES":
+                    self.assertIn("--- PASS: TestOceanBaseCommonRuntime ", (work / "common-ready.log").read_text())
+                    self.assertFalse((work / "claim.log").exists())
+                    continue
                 if result == "WRONG_ZONE":
                     self.assertEqual(timezones, ["192.0.2.10\tAsia/Shanghai", "192.0.2.11\tUTC"])
                     self.assertFalse((work / "claim.log").exists())
@@ -542,6 +550,10 @@ system_http=system
 gateway_http=gateway
 odp_http=odp
 runtime_user=system_runtime
+observer_home=/root/platform-ob
+common_runtime_password=fixture-only
+http_user_suffix=@addp_platform#addp_disposable
+http_sql_port=2883
 nodes=(sql-endpoint iam-leader third-observer)
 addresses=(192.0.2.10 192.0.2.11 192.0.2.12)
 verify_http() {
@@ -551,6 +563,26 @@ verify_http() {
     fi
 }
 docker() {
+    if [[ "$1" == exec && "$*" == *'ADDP_TEST_OB_ODP_SESSION=1'* ]]; then
+        [[ "$ADDP_DATABASE_RUNTIME_PASSWORD" == fixture-only && "$*" != *ADDP_DATABASE_DEPLOY* ]]
+        [[ "$*" == *'ADDP_DATABASE_RUNTIME_USER=addp_common_runtime@addp_platform#addp_disposable'* ]]
+        [[ "$*" == *'ADDP_MYSQL_HOST=192.0.2.10 -e ADDP_MYSQL_PORT=2883'* ]]
+        [[ "$*" == *'sql-endpoint /root/platform-ob/oceanbase-common.test -test.run ^TestOceanBaseODPSession$'* ]]
+        if [[ "$result" == no-ready ]]; then echo no-ready >>"$work/order.txt"; return 1; fi
+        echo pool-ready >>"$work/order.txt"
+        echo ODP_SESSION_READY
+        until [[ -f "$work/recovered" ]]; do sleep 0.05; done
+        if [[ "$result" == skipped ]]; then echo '--- SKIP: TestOceanBaseODPSession (0.01s)'; return; fi
+        echo '--- PASS: TestOceanBaseODPSession (0.01s)'
+        if [[ "$result" == probe-error ]]; then return 1; fi
+        return 0
+    fi
+    if [[ "$*" == 'exec sql-endpoint touch /root/platform-ob/odp-recovered' ]]; then
+        [[ -s "$work/http-fault-new-leader-ns" && -f "$work/http-fault-finished" ]]
+        echo pool-resume >>"$work/order.txt"
+        touch "$work/recovered"
+        return
+    fi
     if [[ "$*" == 'stop --time 0 iam-leader' ]]; then
         [[ -s "$work/http-fault-revoked-ready" && -s "$work/http-fault-valid-ready" ]]
         printf 'stopped\n' >>"$work/order.txt"
@@ -577,7 +609,7 @@ sql() {
        "$5" == *"USER='system_runtime'"* && "$5" == *'PROXY_SESSID > 0'* ]]
     if grep -qx stopped "$work/order.txt"; then
         printf '192.0.2.12\t12345\n'
-    elif [[ "$result" == passed ]]; then
+    elif [[ "$result" != no-live-session ]]; then
         printf '192.0.2.11\t12344\n'
     else
         printf '192.0.2.10\t12344\n'
@@ -595,7 +627,8 @@ python3() {
 }
 """
         for mode, result in (("failover", "passed"), ("odp-failover", "passed"),
-                             ("odp-failover", "no-live-session")):
+                             ("odp-failover", "no-live-session"), ("odp-failover", "no-ready"),
+                             ("odp-failover", "skipped"), ("odp-failover", "probe-error")):
             with self.subTest(mode=mode, result=result), tempfile.TemporaryDirectory() as directory:
                 run = subprocess.run(["bash", "-euo", "pipefail", "-c", stubs + stage,
                                       "fault", directory, mode, result],
@@ -603,11 +636,15 @@ python3() {
                 self.assertEqual(run.returncode == 0, result == "passed", run.stderr)
                 work = Path(directory)
                 order = (work / "order.txt").read_text().splitlines()
-                if result != "passed":
-                    self.assertEqual(order, ["before-switch"])
+                if result in ("no-live-session", "no-ready"):
+                    self.assertEqual(order, ["before-switch"] + (["no-ready"] if result == "no-ready" else []))
                     self.assertFalse((work / "http-fault-started-ns").exists())
                     continue
-                self.assertEqual(order, ["before-switch", "seeded", "stopped", "after-switch"])
+                expected = ["before-switch", "seeded", "stopped", "after-switch"]
+                if mode == "odp-failover":
+                    expected.insert(1, "pool-ready")
+                    expected.append("pool-resume")
+                self.assertEqual(order, expected)
                 self.assertIn("192.0.2.12", (work / "http-iam-leader-after-oauth.tsv").read_text())
                 self.assertLess(int((work / "http-fault-started-ns").read_text()),
                                 int((work / "http-fault-new-leader-ns").read_text()))

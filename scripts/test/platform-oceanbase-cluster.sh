@@ -29,6 +29,7 @@ manager_objectstore=
 redis_http=
 odp_http=
 http_probe_pid=
+session_probe_pid=
 iam_fault_node=
 http_mode=${ADDP_TEST_OCEANBASE_SYSTEM_HTTP:-0}
 meta_mode=false
@@ -40,6 +41,10 @@ runtime_password=$(openssl rand -hex 20)
 cleanup() {
   local result=$? node index container cleanup_status=passed
   trap - EXIT
+  if [[ -n "$session_probe_pid" ]]; then
+    kill "$session_probe_pid" 2>/dev/null || true
+    wait "$session_probe_pid" 2>/dev/null || true
+  fi
   if [[ -n "$http_probe_pid" ]]; then
     kill "$http_probe_pid" 2>/dev/null || true
     wait "$http_probe_pid" 2>/dev/null || true
@@ -303,7 +308,9 @@ prepare_common interrupt
 verify_common_runtime pending
 prepare_common prepare
 verify_common_runtime ready
-unset deployment_password common_runtime_password
+grep -F -- '--- PASS: TestOceanBaseCommonRuntime/execution_resources ' "$work/common-ready.log"
+unset deployment_password
+if [[ "$http_mode" != odp-failover ]]; then unset common_runtime_password; fi
 
 stage=claim
 claim_password=$(openssl rand -hex 20)
@@ -871,6 +878,27 @@ WRAPPER
     done
     [[ -n "$iam_fault_node" ]]
 
+    if [[ "$http_mode" == odp-failover ]]; then
+      # Keep this pool separate from the System identity used to select the victim.
+      session_log="$work/http-odp-pool.log"
+      ADDP_DATABASE_RUNTIME_PASSWORD="$common_runtime_password" docker exec \
+        -e ADDP_TEST_OB_ODP_SESSION=1 -e TZ=Asia/Shanghai -e ADDP_INFRA_DATABASE_PROVIDER=mysql \
+        -e "ADDP_MYSQL_HOST=${addresses[0]}" -e "ADDP_MYSQL_PORT=$http_sql_port" -e ADDP_MYSQL_SSLMODE=disable \
+        -e "ADDP_DATABASE_RUNTIME_USER=addp_common_runtime$http_user_suffix" -e ADDP_DATABASE_RUNTIME_PASSWORD \
+        "${nodes[0]}" "$observer_home/oceanbase-common.test" \
+        -test.run '^TestOceanBaseODPSession$' -test.v -test.timeout 300s >"$session_log" 2>&1 &
+      session_probe_pid=$!
+      unset common_runtime_password
+      deadline=$((SECONDS + 45))
+      until grep -qx ODP_SESSION_READY "$session_log" 2>/dev/null; do
+        if (( SECONDS >= deadline )) || ! kill -0 "$session_probe_pid" 2>/dev/null; then
+          echo "ODP pool failed to establish a reusable connection before failover" >&2
+          exit 1
+        fi
+        sleep 0.2
+      done
+    fi
+
     python3 "$root/scripts/test/platform-oceanbase-system-http.py" observe-failover "$credentials" "$gateway_http" "$work" \
       >"$work/http-fault-sampler.log" 2>&1 &
     http_probe_pid=$!
@@ -939,6 +967,16 @@ WRAPPER
   cmp "$work/http-process-before.txt" "$work/http-process-after.txt"
   sys_sql 0 -e "$iam_locations" >"$work/http-iam-leader-after-oauth.tsv"
   cmp "$work/http-iam-leader-expected.tsv" "$work/http-iam-leader-after-oauth.tsv"
+  if [[ "$http_mode" == odp-failover ]]; then
+    docker exec "${nodes[0]}" touch "$observer_home/odp-recovered"
+    if ! wait "$session_probe_pid"; then
+      session_probe_pid=
+      echo "ODP pool verification failed, see http-odp-pool.log" >&2
+      exit 1
+    fi
+    session_probe_pid=
+    grep -q '^--- PASS: TestOceanBaseODPSession ' "$session_log"
+  fi
   fi
   docker stop --time 10 "$gateway_http" >/dev/null
   docker rm -fv "$gateway_http" >/dev/null
