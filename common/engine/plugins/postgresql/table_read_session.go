@@ -855,12 +855,13 @@ func scanPostgresRowsToBatch(rows *sql.Rows, tableFields []datatype.FieldInfo, s
 		return nil, fmt.Errorf("get postgresql cursor columns: %w", err)
 	}
 	resultRows := make([]map[string]interface{}, 0)
+	// Scan overwrites each destination. Only the row maps escape the batch scan.
+	values := make([]any, len(columns))
+	valuePtrs := make([]any, len(columns))
+	for i := range values {
+		valuePtrs[i] = &values[i]
+	}
 	for rows.Next() {
-		values := make([]interface{}, len(columns))
-		valuePtrs := make([]interface{}, len(columns))
-		for i := range values {
-			valuePtrs[i] = &values[i]
-		}
 		if err := rows.Scan(valuePtrs...); err != nil {
 			return nil, fmt.Errorf("scan postgresql cursor row: %w", err)
 		}

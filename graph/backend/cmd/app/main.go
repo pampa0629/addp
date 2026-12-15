@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"fmt"
 	"net"
 	"time"
 
@@ -23,7 +22,6 @@ import (
 	"github.com/addp/graph/internal/config"
 	"github.com/addp/graph/internal/repository"
 	"github.com/addp/graph/internal/service"
-	"github.com/redis/go-redis/v9"
 )
 
 // Run serves the module until cancellation or startup failure.
@@ -56,12 +54,6 @@ func Run(parent context.Context) error {
 	graphRepo := repository.NewKnowledgeGraphRepository(db)
 	buildRepo := repository.NewBuildRepository(db)
 	taskExecutionRepo := commonExecution.NewTaskExecutionRepository(db)
-	redisClient := redis.NewClient(&redis.Options{
-		Addr:     fmt.Sprintf("%s:%s", cfg.RedisHost, cfg.RedisPort),
-		Password: cfg.RedisPassword,
-		DB:       cfg.RedisDB,
-	})
-	defer redisClient.Close()
 
 	materialConnInfo := commonPlugin.ConnectionInfo{
 		"endpoint":   cfg.MinioEndpoint,

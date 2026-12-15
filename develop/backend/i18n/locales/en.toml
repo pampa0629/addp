@@ -737,7 +737,7 @@ other = "The Trino source account lacks read access. Ask the administrator to ch
 other = "Trino could not connect to the source database. Ask the administrator to check the source endpoint, network and credentials."
 
 [develop.query.trino_source_relation_unsupported]
-other = "Trino could not verify a supported base table. Check visibility and use an ordinary PostgreSQL table or a MySQL InnoDB table."
+other = "Trino could not verify a supported base table. Check visibility and use an ordinary PostgreSQL table, a MySQL InnoDB table, or a local MergeTree table on a dedicated ClickHouse instance. Check that no account on the ClickHouse instance can change tables."
 
 [develop.query.type_mismatch]
 other = "Trino query type mismatch. Check the types of columns and expressions."

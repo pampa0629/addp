@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest'
 import { effectScope, nextTick, shallowReactive } from 'vue'
 import { useNetCDFDepthColumns } from '../../src/components/explorer/useNetCDFDepthColumns.js'
-import { profileDifference, profilePins, readDepthProfile, renderGlobeSlice } from '../../src/utils/netcdfGlobe.js'
+import { profileDifference, profilePins, readDepthProfile, readSliceBatch, renderGlobeSlice } from '../../src/utils/netcdfGlobe.js'
 
 const target = {
   variable: {
@@ -9,7 +9,7 @@ const target = {
     dimensions: [{ name: '/lon', size: '360' }, { name: '/lat', size: '181' }, { name: '/z', size: '303' }]
   },
   x: 225, y: 120, version: 'original',
-  globe: { depth: Array.from({ length: 303 }, (_, i) => 302 - i) }
+  globe: { batch_supported: true, depth: Array.from({ length: 303 }, (_, i) => 302 - i) }
 }
 
 function column({ height, y }) {
@@ -20,13 +20,35 @@ function column({ height, y }) {
   }
 }
 
+function respond({ batch }, build = column) {
+  return { format: 'netcdf', schema_version: 'gdal.netcdf.batch/v1', source_version: target.version,
+    slices: batch.map(selection => ({ selection, ...build(selection) })) }
+}
+
+it('splits on cell, window and UTF-8 limits, rejects truncated batches with invalid lengths', async () => {
+  const signal = new AbortController().signal
+  for (const [width, variable, lengths] of [[64, '/v', [3, 2]], [1, '/v', [4, 1]], [1, '深'.repeat(330), [3, 2]]]) {
+    const windows = Array.from({ length: 5 }, (_, y) => ({ variable, width, height: 64, x: 0, y, indices: [0] }))
+    const calls = []
+    const slices = await readSliceBatch(windows, request => {
+      calls.push(request.batch?.length ?? 1)
+      expect(new TextEncoder().encode(JSON.stringify(request)).length).toBeLessThanOrEqual(4096)
+      return request.batch ? respond(request) : column(request)
+    }, signal, target)
+    expect(calls).toEqual(lengths)
+    expect(slices.map(slice => slice.values[0][0])).toEqual(['0', '1', '2', '3', '4'])
+    await expect(readSliceBatch(windows, () => respond({ batch: [] }), signal, target)).rejects.toThrow()
+  }
+})
+
 it('loads one raw source column in exact bounded windows including missing data and the final layer', async () => {
   const requests = []
   const samples = await readDepthProfile(target, selection => {
     requests.push(selection)
-    return column(selection)
+    return respond(selection)
   }, new AbortController().signal)
-  expect(requests).toEqual([[0, 128], [128, 128], [256, 47]].map(([y, height]) => ({
+  expect(requests).toHaveLength(1)
+  expect(requests[0].batch).toEqual([[0, 128], [128, 128], [256, 47]].map(([y, height]) => ({
     variable: '/vs', axes: ['/z', '/lon'], indices: [120], x: 225, width: 1, y, height
   })))
   expect(samples).toHaveLength(303)
@@ -34,18 +56,26 @@ it('loads one raw source column in exact bounded windows including missing data 
   expect(samples.at(-1)).toEqual({ depth: 0, value: '302' })
 })
 
+it('keeps single requests when the initial globe does not advertise batch support', async () => {
+  const legacy = { ...target, globe: { depth: target.globe.depth } }
+  const load = vi.fn(column)
+  const samples = await readDepthProfile(legacy, load, new AbortController().signal)
+  expect(load).toHaveBeenCalledTimes(3)
+  expect(samples[302].value).toBe('302')
+})
+
 it('discards a partial profile if the source changes, a window is incomplete or the user moves', async () => {
   const controller = new AbortController()
   for (const changed of [{ source_version: 'other' }, { valid: [] }, { values: [] }]) {
-    await expect(readDepthProfile(target, selection => ({
+    await expect(readDepthProfile(target, request => respond(request, selection => ({
       ...column(selection), ...(selection.y ? changed : {})
-    }), controller.signal)).rejects.toThrow()
+    })), controller.signal)).rejects.toThrow()
   }
   let calls = 0
   await expect(readDepthProfile(target, selection => {
     calls++
     controller.abort()
-    return column(selection)
+    return respond(selection)
   }, controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
   expect(calls).toBe(1)
 })
@@ -157,24 +187,27 @@ it('cancels detached columns and isolates a stale pinned response from the activ
   }
 })
 
-it('restores four different columns in three requests and keeps their source indices and missing samples', async () => {
+it('restores four different columns in one request and keeps their source indices and missing samples', async () => {
   const requests = []
   const pins = [1, 2, 3].map(x => ({ x, y: 4 }))
   const scope = effectScope()
   try {
     const { column: result } = scope.run(() => useNetCDFDepthColumns({
-      target, pins, loadSlice: selection => {
-        requests.push(selection)
-        const { columns, depth_indices } = selection.curtain
-        return { selection, source_version: target.version,
-          values: depth_indices.map(z => columns.map(([, x]) => String(z * 1000 + x))),
-          valid: depth_indices.map(z => columns.map(([, x]) => x !== 2 || z !== 128)) }
+      target, pins, loadSlice: request => {
+        requests.push(request)
+        return respond(request, selection => {
+          const { columns, depth_indices } = selection.curtain
+          return { selection, source_version: target.version,
+            values: depth_indices.map(z => columns.map(([, x]) => String(z * 1000 + x))),
+            valid: depth_indices.map(z => columns.map(([, x]) => x !== 2 || z !== 128)) }
+        })
       }
     }))
     await vi.waitFor(() => expect(result(target)?.samples).toHaveLength(303))
-    expect(requests).toHaveLength(3)
-    expect(requests.flatMap(s => s.curtain.depth_indices)).toEqual(target.globe.depth.map((_, i) => i))
-    expect(requests[0].curtain.columns).toEqual([[120, 225], [4, 1], [4, 2], [4, 3]])
+    expect(requests).toHaveLength(1)
+    expect(requests[0].batch).toHaveLength(3)
+    expect(requests[0].batch.flatMap(s => s.curtain.depth_indices)).toEqual(target.globe.depth.map((_, i) => i))
+    expect(requests[0].batch[0].curtain.columns).toEqual([[120, 225], [4, 1], [4, 2], [4, 3]])
     expect(result(pins[1]).samples[128]).toEqual({ depth: 174, value: null })
     expect(result(pins[2]).samples[302].value).toBe('302003')
   } finally {

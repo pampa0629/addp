@@ -95,6 +95,7 @@ const (
 	RasterUnavailableReasonRequiresManagedCOG    = "requires_managed_cog"
 	RasterUnavailableReasonMissingSpatialExtent  = "missing_spatial_extent"
 	RasterUnavailableReasonMissingCRS            = "missing_crs"
+	RasterUnavailableReasonMissingTIFFVersions   = "missing_tiff_content_versions"
 	RasterCRSInferenceGeographicExtent           = "geographic_extent_without_declared_crs"
 	RasterUnavailableReasonClientBudgetExceeded  = "client_render_budget_exceeded"
 
@@ -1152,18 +1153,15 @@ func (s *QuickViewService) applyRasterCapability(ctx context.Context, capability
 
 	capability.CanUseQuickView = false
 	capability.Status = QuickViewStatusUnavailable
+	if blocked := raster.TIFFCOGUnavailableReason(); blocked != "" {
+		reason = blocked
+	}
 	capability.UnavailableReason = reason
 	capability.RenderSource = ""
 	capability.RecommendedMode = models.PreviewModeBasicPreview
 	capability.QuickView = QuickViewRenderInfo{}
 	capability.Raster.UnavailableReason = reason
-	if action := rasterRecommendedActionForReason(reason); action != "" {
-		capability.Raster.RecommendedAction = action
-		return nil
-	}
-	if action := rasterUnavailableOptionalAction(reason, raster); action != "" {
-		capability.Raster.RecommendedAction = action
-	}
+	capability.Raster.RecommendedAction = rasterRecommendedActionForReason(reason)
 	return nil
 }
 
@@ -2707,15 +2705,22 @@ func applyQuickViewCRSContract(info *QuickViewRenderInfo, meta *SpatialMetadataR
 	info.PreviewHint = "frontend_transform_required"
 }
 
-func rasterUnavailableReason(raster *RasterQuickViewSource, maxBytes, maxPixels int64) string {
-	if raster == nil {
-		return "raster quick view facts are unavailable"
-	}
+func rasterSpatialUnavailableReason(raster *RasterQuickViewSource) string {
 	if len(raster.Extent) != 4 {
 		return RasterUnavailableReasonMissingSpatialExtent
 	}
 	if raster.SourceSRID <= 0 && strings.TrimSpace(raster.SourceCRS) == "" {
 		return RasterUnavailableReasonMissingCRS
+	}
+	return ""
+}
+
+func rasterUnavailableReason(raster *RasterQuickViewSource, maxBytes, maxPixels int64) string {
+	if raster == nil {
+		return "raster quick view facts are unavailable"
+	}
+	if reason := rasterSpatialUnavailableReason(raster); reason != "" {
+		return reason
 	}
 	if raster.Format == "grib" || raster.Format == "img" || raster.Format == "jpeg2000" || raster.Format == "envi" || (raster.Format == "tiff" && raster.Layout == "multi") {
 		return RasterUnavailableReasonRequiresCOGGeneration
@@ -2743,22 +2748,28 @@ func rasterCOGRequirementReason(raster *RasterQuickViewSource) string {
 }
 
 func rasterDirectTIFFOptionalAction(raster *RasterQuickViewSource) string {
-	if raster == nil || strings.EqualFold(strings.TrimSpace(raster.Profile), "cog") {
+	if raster == nil || raster.TIFFCOGUnavailableReason() != "" || strings.EqualFold(strings.TrimSpace(raster.Profile), "cog") {
 		return ""
 	}
 	return "create_cog"
 }
 
-func rasterUnavailableOptionalAction(reason string, raster *RasterQuickViewSource) string {
-	if raster != nil && (raster.Format == "img" || raster.Format == "jpeg2000" || raster.Format == "envi") {
+// TIFFCOGUnavailableReason checks the same scanned facts at recommendation and
+// execution time. A CRS inferred for browser display cannot authorize a COG.
+func (raster *RasterQuickViewSource) TIFFCOGUnavailableReason() string {
+	if raster == nil || raster.Format != "tiff" {
 		return ""
 	}
-	switch strings.TrimSpace(reason) {
-	case RasterUnavailableReasonMissingSpatialExtent, RasterUnavailableReasonMissingCRS:
-		return rasterDirectTIFFOptionalAction(raster)
-	default:
-		return ""
+	if raster.CRSInferred {
+		return RasterUnavailableReasonMissingCRS
 	}
+	if reason := rasterSpatialUnavailableReason(raster); reason != "" {
+		return reason
+	}
+	if len(raster.ContentVersions) == 0 {
+		return RasterUnavailableReasonMissingTIFFVersions
+	}
+	return ""
 }
 
 func rasterRecommendedActionForReason(reason string) string {

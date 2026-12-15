@@ -5,8 +5,9 @@ services:
     extends: {file: ../../docker-compose.yml, service: system-backend}
     container_name: !reset null
     environment: &endpoints
-      POSTGRES_HOST: ${POSTGRES_HOST:-postgres}
-      POSTGRES_PORT: ${POSTGRES_PORT:-5432}
+      <<: &database
+        POSTGRES_HOST: ${POSTGRES_HOST:-postgres}
+        POSTGRES_PORT: ${POSTGRES_PORT:-5432}
       REDIS_HOST: ${REDIS_HOST:-redis}
       REDIS_PORT: ${REDIS_PORT:-6379}
   system-frontend:
@@ -34,7 +35,7 @@ services:
     extends: {file: ../../docker-compose.yml, service: inference-backend}
     profiles: [module-inference]
     container_name: !reset null
-    environment: *endpoints
+    environment: *database
   inference-frontend:
     extends: {file: ../../docker-compose.yml, service: inference-frontend}
     profiles: [module-inference]
@@ -43,7 +44,7 @@ services:
     extends: {file: ../../docker-compose.yml, service: orchestrator-backend}
     profiles: [module-orchestrator]
     container_name: !reset null
-    environment: *endpoints
+    environment: *database
   orchestrator-frontend:
     extends: {file: ../../docker-compose.yml, service: orchestrator-frontend}
     profiles: [module-orchestrator]
@@ -52,7 +53,7 @@ services:
     extends: {file: ../../docker-compose.yml, service: monitor-backend}
     profiles: [module-monitor]
     container_name: !reset null
-    environment: *endpoints
+    environment: *database
   monitor-frontend:
     extends: {file: ../../docker-compose.yml, service: monitor-frontend}
     profiles: [module-monitor]
@@ -61,7 +62,7 @@ services:
     extends: {file: ../../docker-compose.yml, service: standard-backend}
     profiles: [module-standard]
     container_name: !reset null
-    environment: *endpoints
+    environment: *database
   standard-frontend:
     extends: {file: ../../docker-compose.yml, service: standard-frontend}
     profiles: [module-standard]
@@ -70,7 +71,7 @@ services:
     extends: {file: ../../docker-compose.yml, service: model-backend}
     profiles: [module-model]
     container_name: !reset null
-    environment: *endpoints
+    environment: *database
   model-frontend:
     extends: {file: ../../docker-compose.yml, service: model-frontend}
     profiles: [module-model]
@@ -79,7 +80,7 @@ services:
     extends: {file: ../../docker-compose.yml, service: service-backend}
     profiles: [module-service]
     container_name: !reset null
-    environment: *endpoints
+    environment: *database
   service-frontend:
     extends: {file: ../../docker-compose.yml, service: service-frontend}
     profiles: [module-service]
@@ -88,7 +89,7 @@ services:
     extends: {file: ../../docker-compose.yml, service: asset-backend}
     profiles: [module-asset]
     container_name: !reset null
-    environment: *endpoints
+    environment: *database
   asset-frontend:
     extends: {file: ../../docker-compose.yml, service: asset-frontend}
     profiles: [module-asset]
@@ -97,7 +98,7 @@ services:
     extends: {file: ../../docker-compose.yml, service: agent-backend}
     profiles: [module-agent]
     container_name: !reset null
-    environment: *endpoints
+    environment: *database
   agent-frontend:
     extends: {file: ../../docker-compose.yml, service: agent-frontend}
     profiles: [module-agent]
@@ -106,14 +107,11 @@ services:
     extends: {file: ../../docker-compose.yml, service: copilot-backend}
     profiles: [module-copilot]
     container_name: !reset null
-    environment: *endpoints
+    environment: *database
   portal-backend:
     extends: {file: ../../docker-compose.yml, service: portal-backend}
     profiles: [module-portal]
     container_name: !reset null
-    environment:
-      REDIS_HOST: ${REDIS_HOST:-redis}
-      REDIS_PORT: ${REDIS_PORT:-6379}
   portal-frontend:
     extends: {file: ../../docker-compose.yml, service: portal-frontend}
     profiles: [module-portal]
@@ -122,7 +120,7 @@ services:
     extends: {file: ../../docker-compose.yml, service: catalog-backend}
     profiles: [module-catalog]
     container_name: !reset null
-    environment: *endpoints
+    environment: *database
   catalog-frontend:
     extends: {file: ../../docker-compose.yml, service: catalog-frontend}
     profiles: [module-catalog]
@@ -131,7 +129,7 @@ services:
     extends: {file: ../../docker-compose.yml, service: graph-backend}
     profiles: [module-graph]
     container_name: !reset null
-    environment: *endpoints
+    environment: *database
   graph-frontend:
     extends: {file: ../../docker-compose.yml, service: graph-frontend}
     profiles: [module-graph]
@@ -140,7 +138,7 @@ services:
     extends: {file: ../../docker-compose.yml, service: ontology-backend}
     profiles: [module-ontology]
     container_name: !reset null
-    environment: *endpoints
+    environment: *database
   ontology-frontend:
     extends: {file: ../../docker-compose.yml, service: ontology-frontend}
     profiles: [module-ontology]
@@ -158,7 +156,7 @@ services:
     extends: {file: ../../docker-compose.yml, service: quality-backend}
     profiles: [module-quality]
     container_name: !reset null
-    environment: *endpoints
+    environment: *database
   quality-frontend:
     extends: {file: ../../docker-compose.yml, service: quality-frontend}
     profiles: [module-quality]
@@ -166,12 +164,12 @@ services:
   quality-worker:
     extends: {file: ../../docker-compose.yml, service: quality-worker}
     profiles: [module-quality]
-    environment: *endpoints
+    environment: *database
   transfer-backend:
     extends: {file: ../../docker-compose.yml, service: transfer-backend}
     profiles: [module-transfer]
     container_name: !reset null
-    environment: *endpoints
+    environment: *database
   transfer-frontend:
     extends: {file: ../../docker-compose.yml, service: transfer-frontend}
     profiles: [module-transfer]
@@ -179,16 +177,16 @@ services:
   transfer-bounded-worker:
     extends: {file: ../../docker-compose.yml, service: transfer-bounded-worker}
     profiles: [module-transfer]
-    environment: *endpoints
+    environment: *database
   transfer-continuous-worker:
     extends: {file: ../../docker-compose.yml, service: transfer-continuous-worker}
     profiles: [module-transfer]
-    environment: *endpoints
+    environment: *database
   workbench-backend:
     extends: {file: ../../docker-compose.yml, service: workbench-backend}
     profiles: [module-workbench]
     container_name: !reset null
-    environment: *endpoints
+    environment: *database
   workbench-frontend:
     extends: {file: ../../docker-compose.yml, service: workbench-frontend}
     profiles: [module-workbench]
@@ -206,11 +204,11 @@ services:
     extends: {file: ../../docker-compose.yml, service: security-backend}
     profiles: [module-security]
     container_name: !reset null
-    environment: *endpoints
+    environment: *database
   security-worker:
     extends: {file: ../../docker-compose.yml, service: security-worker}
     profiles: [module-security]
-    environment: *endpoints
+    environment: *database
   security-frontend:
     extends: {file: ../../docker-compose.yml, service: security-frontend}
     profiles: [module-security]

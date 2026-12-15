@@ -7,14 +7,12 @@ import (
 	_ "github.com/addp/portal/docs"
 	"github.com/addp/portal/internal/config"
 	"github.com/gin-gonic/gin"
-	"github.com/redis/go-redis/v9"
 	swaggerFiles "github.com/swaggo/files"
 	ginSwagger "github.com/swaggo/gin-swagger"
 )
 
 func SetupRouter(
 	cfg *config.Config,
-	redisClient *redis.Client,
 	assetClient *commonClient.AssetClient,
 	lifecycle *modulelifecycle.Controller,
 ) *gin.Engine {

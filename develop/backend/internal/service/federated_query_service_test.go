@@ -109,6 +109,7 @@ func TestTrinoSourceSelectorUsesApprovedAliasesAndCurrentSourceVersions(t *testi
 		filepath.Join(dir, "coordinator.json"):   fmt.Appendf(nil, `{"endpoint":%q,"certificate_sha256":"%x"}`, coordinator.URL, sha256.Sum256(coordinator.Certificate().Raw)),
 		filepath.Join(dir, "sources.json"): []byte(`[
 			{"catalog":"orders_pg","engine_id":11,"version":2,"engine_type":"postgresql","host":"localhost","port":5432,"database":"db","user":"reader","jdbc_host":"host.docker.internal","jdbc_user":"trino_reader"},
+			{"catalog":"metrics_ch","engine_id":14,"version":5,"engine_type":"clickhouse","host":"ch","port":9000,"database":"db","user":"default","jdbc_host":"ch","jdbc_user":"reader","jdbc_port":8123,"server_uuid":"a4e36c91-0d1c-4ecc-babb-69c8b2c3aadb"},
 			{"catalog":"customers_mysql","engine_id":12,"version":3,"engine_type":"mysql","host":"mysql","port":3306,"database":"db","user":"reader","jdbc_host":"mysql","jdbc_user":"trino_reader"}
 		]`),
 	} {
@@ -175,6 +176,10 @@ func TestTrinoSourceSelectorUsesApprovedAliasesAndCurrentSourceVersions(t *testi
 	selectSource, err := svc.SourceSelector(t.Context(), 7, target.ID)
 	if err != nil {
 		t.Fatal(err)
+	}
+	ch := makeDescriptor(14, "clickhouse", "Business ClickHouse", 5)
+	if name, ok := selectSource(&ch); !ok || name != "metrics_ch" {
+		t.Fatalf("ClickHouse alias: %q, %t", name, ok)
 	}
 	unversioned := pg
 	unversioned.Version, unversioned.ConnectionVersion = 0, 0

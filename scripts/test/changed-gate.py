@@ -739,11 +739,21 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
                 "system/backend/internal/repository/module_registry_repository.go",
                 "system/backend/internal/service/module_registry_service.go",
                 "system/backend/internal/service/module_registry_observation_test.go",
+                "system/backend/internal/repository/engine_address_mysql_test.go",
+                "system/backend/internal/repository/engine_capabilities_postgres_test.go",
+                "system/backend/internal/repository/engine_repository.go",
+                "system/backend/internal/service/engine_service.go",
+                "system/backend/internal/service/health_checker_test.go",
             }
             registry_docs = {
                 "docs/concepts/modules/Gateway注册与路由.md",
                 "docs/spec/addp模块服务运行日志规范.md",
                 "system/CLAUDE.md",
+            }
+            transfer_progress = {
+                "common/execution/events.go", "common/execution/events_test.go",
+                "transfer/backend/internal/service/execution_service.go",
+                "transfer/backend/internal/service/execution_service_test.go",
             }
             queue = {
                 "orchestrator/backend/internal/service/execution_advance.go",
@@ -766,6 +776,8 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
                 if changed & registry_docs:
                     validate_documentation(repository, base, sorted(changed & registry_docs))
                 platform_checks = "system"
+            elif changed and changed <= transfer_progress:
+                platform_checks = "transfer"
             elif changed and changed <= queue:
                 platform_checks = "orchestrator"
             elif changed and changed <= gateway:

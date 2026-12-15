@@ -22,9 +22,6 @@ type Config struct {
 	MetaServiceURL                     string // Meta 服务地址
 	SecurityServiceURL                 string
 	ServiceClientSecret                string
-	RedisHost                          string
-	RedisPort                          string
-	RedisPassword                      string
 	BoundedWorkerConcurrency           int
 	BoundedLeaseDuration               time.Duration
 	BoundedHeartbeatInterval           time.Duration
@@ -136,9 +133,6 @@ func Load() *Config {
 		MetaServiceURL:                     metaURL,
 		SecurityServiceURL:                 commonConfig.GetEnv("SECURITY_URL", "http://localhost:8194"),
 		ServiceClientSecret:                commonConfig.GetEnv("TRANSFER_SERVICE_CLIENT_SECRET", ""),
-		RedisHost:                          commonConfig.GetEnv("REDIS_HOST", "localhost"),
-		RedisPort:                          commonConfig.GetEnv("REDIS_PORT", "6379"),
-		RedisPassword:                      commonConfig.GetEnv("REDIS_PASSWORD", ""),
 		BoundedWorkerConcurrency:           commonConfig.GetEnvInt("TRANSFER_BOUNDED_WORKER_CONCURRENCY", 10),
 		BoundedLeaseDuration:               commonConfig.GetEnvDuration("TRANSFER_BOUNDED_LEASE_DURATION", "2m"),
 		BoundedHeartbeatInterval:           commonConfig.GetEnvDuration("TRANSFER_BOUNDED_HEARTBEAT_INTERVAL", "30s"),

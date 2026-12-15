@@ -110,7 +110,7 @@ type PreviewResolverRequest struct {
 	CheckDatasetRead        func(context.Context) error
 	RasterMessage           string
 	MetaItem                *commonModels.MetaItem // Actual tenant-bound Meta record for this synchronous request only.
-	GridSlice               *format.GridSliceSelection
+	GridSlice               []format.GridSliceSelection
 	CheckContainerSliceRead func(context.Context, plugin.EngineCatalogPath) error
 	TrajectorySelection     *models.TrajectorySelection
 	CheckTrajectoryRead     func() error

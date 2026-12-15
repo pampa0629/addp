@@ -256,7 +256,12 @@ func (r *Repository) qualifyDevelopQueryRead(ctx context.Context, tenantID int64
 				return nil, ErrExecutionAuthorizationPermissionDenied
 			}
 			namespaces[uint(engineID)] = plugin.EngineCatalogTermDatabase
-		case "gaussdb", "tidb", "oceanbase", "starrocks", "doris", "clickhouse", "oracle", "highgo", "opengauss", "dameng":
+		case "clickhouse":
+			if audience != execution.AudienceDevelop && audience != execution.AudienceTrino {
+				return nil, ErrExecutionAuthorizationPermissionDenied
+			}
+			namespaces[uint(engineID)] = plugin.EngineCatalogTermDatabase
+		case "gaussdb", "tidb", "oceanbase", "starrocks", "doris", "oracle", "highgo", "opengauss", "dameng":
 			if audience != execution.AudienceDevelop {
 				return nil, ErrExecutionAuthorizationPermissionDenied
 			}
@@ -269,7 +274,7 @@ func (r *Repository) qualifyDevelopQueryRead(ctx context.Context, tenantID int64
 		}
 	}
 	for _, path := range request.ReadSet.Paths {
-		if source, ok := request.TrinoSources[strconv.FormatUint(uint64(path.EngineID), 10)]; ok && source.EngineType == "mysql" && path.Segments[1].Name != source.Database {
+		if source, ok := request.TrinoSources[strconv.FormatUint(uint64(path.EngineID), 10)]; ok && (source.EngineType == "mysql" || source.EngineType == "clickhouse") && path.Segments[1].Name != source.Database {
 			return nil, ErrExecutionAuthorizationPermissionDenied
 		}
 		if !request.IndexRead() && !request.WorkflowFileRead() && path.Segments[1].Term != namespaces[path.EngineID] {

@@ -16,7 +16,7 @@ func TestRuntimeStopClosesHTTPAdmissionBeforeListenerShutdown(t *testing.T) {
 	defer cancel()
 	authServer := authtest.NewTenantServiceAuthContextServer(t, "7", nil)
 	defer authServer.Close()
-	router := api.SetupRouter(nil, nil, nil, authServer.URL, nil, nil, nil, nil, newRuntimeLifecycle(ctx))
+	router := api.SetupRouter(nil, nil, nil, authServer.URL, nil, nil, nil, newRuntimeLifecycle(ctx))
 	check := func(method, path string, want int, code string) {
 		t.Helper()
 		w := httptest.NewRecorder()

@@ -12,13 +12,12 @@ import (
 	"github.com/addp/meta/internal/config"
 	"github.com/addp/meta/internal/service"
 	"github.com/gin-gonic/gin"
-	"github.com/redis/go-redis/v9"
 	swaggerFiles "github.com/swaggo/files"
 	ginSwagger "github.com/swaggo/gin-swagger"
 	"gorm.io/gorm"
 )
 
-func SetupRouter(cfg *config.Config, db *gorm.DB, engineService *service.EngineService, scanService *service.ScanService, taskService *service.ScanTaskService, executionService *service.ScanExecutionService, redisClient *redis.Client, systemClient *commonClient.SystemServiceClient, lifecycle *modulelifecycle.Controller, inspectService *service.InspectService, lineageServices ...*service.LineageService) *gin.Engine {
+func SetupRouter(cfg *config.Config, db *gorm.DB, engineService *service.EngineService, scanService *service.ScanService, taskService *service.ScanTaskService, executionService *service.ScanExecutionService, systemClient *commonClient.SystemServiceClient, lifecycle *modulelifecycle.Controller, inspectService *service.InspectService, lineageServices ...*service.LineageService) *gin.Engine {
 	router := modulelifecycle.NewRouter()
 	router.Use(i18nmiddleware.I18nMiddleware())
 
