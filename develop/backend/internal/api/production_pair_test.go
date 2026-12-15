@@ -134,6 +134,12 @@ func TestProductionPairAgainstPostgres(t *testing.T) {
 	if peer == "" {
 		t.Skip("run with make test-develop-postgres")
 	}
+	for _, kind := range []string{"query", "workflow", "workflow-write"} {
+		t.Run(kind, func(t *testing.T) { runProductionPair(t, peer, kind) })
+	}
+}
+
+func runProductionPair(t *testing.T, peer, kind string) {
 	must := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -158,13 +164,28 @@ func TestProductionPairAgainstPostgres(t *testing.T) {
 	// These are two logical bindings to one verified test database. A constant
 	// query still requires an explicit empty read set at open and before delivery.
 	auth := pairAuthorization{issued: map[string]client.IssuedExecutionAuthorization{}, reads: map[string]int{}}
-	system := auth.system(t)
-	defer system.Close()
+	var system *httptest.Server
+	var flow *workflowPair
+	var dev *service.DevExecutor
+	var sql *service.SQLEngineService
+	var post func(string, any, int) map[string]any
 	tenant := uint(7)
-	dev, sql, post := releaseFixture(t, db, system, &tenant)
+	if kind != "query" {
+		flow = newWorkflowPair(t)
+		flow.write = kind == "workflow-write"
+		system = httptest.NewServer(flow)
+		dev, sql, post = releaseTaskFixture(t, db, system, &tenant, flow.task(), protection.NewGate(store))
+	} else {
+		system = auth.system(t)
+		dev, sql, post = releaseFixture(t, db, system, &tenant)
+	}
+	defer system.Close()
 	sql.SetProtectionGate(protection.NewGate(store))
 	queue := repository.NewExecutionRepository(db)
-	worker, err := service.NewQueryExecutionService(dev, queue)
+	if flow != nil {
+		must(db.AutoMigrate(&models.FileExecution{}))
+	}
+	worker, err := service.NewExecutionService(dev, queue, repository.NewFileExecutionRepository(db), "develop-pair")
 	must(err)
 	tasks := repository.NewDevTaskRepository(db)
 	executions := execution.NewTaskExecutionRepository(db)
@@ -173,7 +194,11 @@ func TestProductionPairAgainstPostgres(t *testing.T) {
 		"Bearer addp_at_orchestrator": {ClientID: "addp-orchestrator", Permissions: []string{"develop.task_provider.execute", "develop.task_provider.read"}},
 	})
 	defer identity.Close()
-	svc := service.NewDevTaskService(tasks, client.NewSystemServiceClient(system.URL, staticDevelopServiceTokens("tenant-token"), system.Client()))
+	systemClient := client.NewSystemServiceClient(system.URL, staticDevelopServiceTokens("tenant-token"), system.Client())
+	svc := service.NewDevTaskService(tasks, systemClient)
+	if flow != nil {
+		svc.SetOperatorDiscovery(service.NewOperatorDiscoveryService(systemClient))
+	}
 	router := SetupRouter(&config.Config{SystemServiceURL: identity.URL}, db, &DevTaskHandler{devTaskService: svc}, handler, nil, nil, nil, nil, nil, svc, nil, nil, modulelifecycle.NewStandalone("develop"))
 	provider := httptest.NewServer(router)
 	defer provider.Close()
@@ -199,12 +224,13 @@ func TestProductionPairAgainstPostgres(t *testing.T) {
 			t.Fatalf("V%d result mismatch: status=%s rows=%v code=%v", version, row.Status, rows, row.ErrorDetails["code"])
 		}
 	}
-	run := func(id, parent string, version, release int, denied bool) string {
+	taskType := strings.TrimSuffix(kind, "-write")
+	run := func(id, parent string, version, release int, denial string) string {
 		t.Helper()
-		item, lease, err := queue.ClaimNext("query", ctx, "develop-pair", time.Now().UTC(), time.Minute, nil)
+		item, lease, err := queue.ClaimNext(taskType, ctx, "develop-pair", time.Now().UTC(), time.Minute, nil)
 		must(err)
 		if item == nil || lease == nil || item.ExecutionID != id {
-			t.Fatal("missing or unexpected query claim")
+			t.Fatal("missing or unexpected claim")
 		}
 		if parent != "" && (item.ParentExecutionID == nil || *item.ParentExecutionID != parent || item.ActorPrincipalID == nil || *item.ActorPrincipalID != 9) {
 			t.Fatal("lost parent identity")
@@ -220,6 +246,15 @@ func TestProductionPairAgainstPostgres(t *testing.T) {
 		} else if origin["environment"] != "development" {
 			t.Fatal("test did not use draft")
 		}
+		if flow != nil {
+			flow.before(t, item, *lease, parent, version, release, denial)
+			must(worker.Execute(execution.ContextWithLease(ctx, *lease), item, *lease))
+			row, err := executions.GetByExecutionID(ctx, id, 7)
+			must(err)
+			flow.after(t, row)
+			return id
+		}
+		denied := denial != "allow"
 		if fmt.Sprint(item.ExecutionConfig["engine_id"]) != wantEngine {
 			t.Fatal("wrong engine binding")
 		}
@@ -256,24 +291,50 @@ func TestProductionPairAgainstPostgres(t *testing.T) {
 	publish := func(v int) {
 		t.Helper()
 		id := post("/42/execute", gin.H{}, 202)["execution_id"].(string)
-		run(id, "", v, 0, false)
+		run(id, "", v, 0, "allow")
 		task, err := tasks.FindByID(42, 7)
 		must(err)
 		_, err = tasks.SubmitRevision(ctx, 7, 42, 9, models.SubmitTaskRevision{Version: task.Version, Message: "tested"})
 		must(err)
 		req := gin.H{"action": "publish", "revision_number": v, "expected_head": v - 1, "message": "publish", "test_execution_id": id}
-		req["plan_hash"] = post("/42/release-checks", req, 200)["release"].(map[string]any)["plan_hash"]
+		plan := post("/42/release-checks", req, 200)["release"].(map[string]any)
+		if (plan["manual_only"] == true) != (kind == "workflow-write") {
+			t.Fatal("incorrect publication scope")
+		}
+		req["plan_hash"] = plan["plan_hash"]
 		post("/42/releases", req, 200)
 	}
 	task, err := tasks.FindByID(42, 7)
 	must(err)
-	task.Content["query"] = "SELECT 1 AS value"
-	must(tasks.Update(task))
+	if flow != nil {
+		flow.bind(t, svc, 1)
+	} else {
+		task.Content["query"] = "SELECT 1 AS value"
+		must(tasks.Update(task))
+	}
+	saveV2 := func() {
+		task, err := tasks.FindByID(42, 7)
+		must(err)
+		if flow != nil {
+			task.Content = flow.definition(2)
+			must(tasks.Update(task))
+			flow.bind(t, svc, 2)
+			return
+		}
+		task.Content["query"] = "SELECT 2 AS value"
+		must(tasks.Update(task))
+	}
+	rollback := func() string {
+		req := gin.H{"action": "rollback", "rollback_from": 1, "expected_head": 2, "message": "rollback"}
+		req["plan_hash"] = post("/42/release-checks", req, 200)["release"].(map[string]any)["plan_hash"]
+		post("/42/releases", req, 200)
+		return run(post("/42/releases/3/executions", gin.H{}, 202)["execution_id"].(string), "", 1, 3, "allow")
+	}
 	publish(1)
 	// Only pass the peer its temporary directory and TaskProvider address.
 	// In particular it must not inherit the PostgreSQL DSN.
 	cmd := exec.CommandContext(ctx, peer, "-test.run=^TestProductionPairPeer$", "-test.v")
-	cmd.Env = []string{"ADDP_PAIR_DIR=" + dir, "ADDP_PAIR_PROVIDER=" + provider.URL}
+	cmd.Env = []string{"ADDP_PAIR_KIND=" + kind, "ADDP_PAIR_DIR=" + dir, "ADDP_PAIR_PROVIDER=" + provider.URL}
 	cmd.Stderr = os.Stderr
 	in, err := cmd.StdinPipe()
 	must(err)
@@ -288,7 +349,8 @@ func TestProductionPairAgainstPostgres(t *testing.T) {
 			_ = cmd.Wait()
 		}
 	}()
-	history := map[string]int{}
+	type savedRun struct{ revision, release int }
+	history := map[string]savedRun{}
 	withdrawn := false
 	scanner := bufio.NewScanner(out)
 	for scanner.Scan() {
@@ -300,17 +362,28 @@ func TestProductionPairAgainstPostgres(t *testing.T) {
 		}
 		switch action {
 		case "save-v2":
-			task, err := tasks.FindByID(42, 7)
-			must(err)
-			task.Content["query"] = "SELECT 2 AS value"
-			must(tasks.Update(task))
+			saveV2()
 		case "publish-v2":
 			publish(2)
 		case "rollback":
-			req := gin.H{"action": "rollback", "rollback_from": 1, "expected_head": 2, "message": "rollback"}
-			req["plan_hash"] = post("/42/release-checks", req, 200)["release"].(map[string]any)["plan_hash"]
-			post("/42/releases", req, 200)
-			run(post("/42/releases/3/executions", gin.H{}, 202)["execution_id"].(string), "", 1, 3, false)
+			rollback()
+		case "manual-only":
+			if kind != "workflow-write" {
+				t.Fatal("wrong scenario")
+			}
+			manual := func(v int, denial string) string {
+				id := post(fmt.Sprintf("/42/releases/%d/executions", v), gin.H{}, 202)["execution_id"].(string)
+				return run(id, "", v, v, denial)
+			}
+			saveV2()
+			history[manual(1, "allow")] = savedRun{1, 1}
+			publish(2)
+			manual(2, "read")
+			manual(2, "write")
+			history[manual(2, "allow")] = savedRun{2, 2}
+			history[rollback()] = savedRun{1, 3}
+			post("/42/release-withdrawals", gin.H{"action": "offline", "message": "stop", "expected_head": 3}, 200)
+			withdrawn = true
 		case "blocked", "withdraw":
 			code := 409
 			if action == "withdraw" {
@@ -321,12 +394,12 @@ func TestProductionPairAgainstPostgres(t *testing.T) {
 		default:
 			var parent, receipt string
 			var version int
-			var deny bool
-			_, err := fmt.Sscanf(action, "query %s %s %d %t", &parent, &receipt, &version, &deny)
+			var denial string
+			_, err := fmt.Sscanf(action, "run %s %s %d %s", &parent, &receipt, &version, &denial)
 			must(err)
-			child := run(receipt, parent, version, version, deny)
-			if !deny {
-				history[child] = version
+			child := run(receipt, parent, version, version, denial)
+			if denial == "allow" {
+				history[child] = savedRun{version, version}
 			}
 		}
 		_, err = fmt.Fprintln(in, "ok")
@@ -336,27 +409,47 @@ func TestProductionPairAgainstPostgres(t *testing.T) {
 	err = cmd.Wait()
 	done = true
 	must(err)
-	if !withdrawn || len(history) != 7 {
+	manualOnly := kind == "workflow-write"
+	wantRuns := 7
+	if manualOnly {
+		wantRuns = 3
+	}
+	if !withdrawn || len(history) != wantRuns {
 		t.Fatal("incomplete dual release scenario")
 	}
 	post("/42/releases/3/executions", gin.H{}, 409)
-	for id, v := range history {
-		checkResult(id, v)
+	for id, saved := range history {
+		v := saved.revision
+		if flow == nil {
+			checkResult(id, v)
+		}
 		row, err := executions.GetByExecutionID(ctx, id, 7)
-		must(err)
-		release, err := tasks.Release(ctx, 7, 42, int64(v))
 		must(err)
 		inputs := row.ExecutionConfig["inputs"].(map[string]any)
 		origin := inputs["task_origin"].(map[string]any)
+		if fmt.Sprint(origin["release_number"]) != fmt.Sprint(saved.release) || fmt.Sprint(origin["revision_number"]) != fmt.Sprint(v) {
+			t.Fatal("historical version changed")
+		}
+		release, err := tasks.Release(ctx, 7, 42, int64(saved.release))
+		must(err)
 		resources := inputs["production_resources"].([]any)
-		if row.ParentExecutionID == nil || row.Attempt != 1 || origin["plan_hash"] != release.PlanHash || origin["content_hash"] != release.ContentHash || len(resources) != 1 || fmt.Sprint(resources[0].(map[string]any)["engine_id"]) != "8" {
+		if (row.ParentExecutionID == nil) != manualOnly || row.Attempt != 1 || origin["plan_hash"] != release.PlanHash || origin["content_hash"] != release.ContentHash {
 			t.Fatal("historical release provenance changed")
+		}
+		if flow != nil {
+			flow.history(t, row, v)
+		} else if len(resources) != 1 || fmt.Sprint(resources[0].(map[string]any)["engine_id"]) != "8" {
+			t.Fatal("historical query binding changed")
 		}
 	}
 	var count int64
 	must(db.Model(&execution.TaskExecution{}).Where("module=? AND parent_execution_id IS NOT NULL", "develop").Count(&count).Error)
-	if count != 8 {
+	want := int64(8)
+	if manualOnly {
+		want = 0
+	}
+	if count != want {
 		t.Fatalf("unexpected child executions: %d", count)
 	}
-	t.Log("two flows, seven successful production children, one denied child, rollback #3 and final withdrawal verified")
+	t.Logf("%s: %d successful production runs, rollback #3 and final withdrawal verified", kind, wantRuns)
 }

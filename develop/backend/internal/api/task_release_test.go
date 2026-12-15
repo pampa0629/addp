@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	common "github.com/addp/common/models"
 	"github.com/addp/develop/backend/internal/config"
 	"github.com/addp/develop/backend/internal/models"
+	"github.com/addp/develop/backend/internal/protection"
 	"github.com/addp/develop/backend/internal/repository"
 	"github.com/addp/develop/backend/internal/service"
 	"github.com/gin-gonic/gin"
@@ -203,18 +205,38 @@ func TestTaskReleaseLifecycle(t *testing.T) {
 }
 
 func releaseFixture(t *testing.T, db *gorm.DB, system *httptest.Server, tenant *uint) (*service.DevExecutor, *service.SQLEngineService, func(string, any, int) map[string]any) {
+	task := models.DevTask{ID: 42, TenantID: 7, Name: "release", Status: "active", Timeout: 60, DevType: "query", Content: models.DevTaskContent{"query_type": "sql", "query": "SELECT 1"}, ExecutionConfig: models.DevTaskContent{"engine_id": 7}, EditorLayout: common.JSONMap{}, ProductionBindings: []models.TaskBinding{{Role: "engine", Field: "engine_id", Development: models.EnvironmentResource{EngineID: 7}, Production: models.EnvironmentResource{EngineID: 8}}}}
+	return releaseTaskFixture(t, db, system, tenant, task, nil)
+}
+
+func releaseTaskFixture(t *testing.T, db *gorm.DB, system *httptest.Server, tenant *uint, task models.DevTask, gate *protection.Gate) (*service.DevExecutor, *service.SQLEngineService, func(string, any, int) map[string]any) {
 	t.Helper()
 	tasks := repository.NewDevTaskRepository(db)
 	executions := execution.NewTaskExecutionRepository(db)
-	svc := service.NewDevTaskService(tasks, client.NewSystemServiceClient(system.URL, staticDevelopServiceTokens("tenant-token"), system.Client()))
-	sql := service.NewSQLEngineService(&config.Config{}, client.NewSystemServiceClient(system.URL, staticDevelopServiceTokens("tenant-token"), system.Client()), client.NewSystemExecutionAuthorizationClient(system.URL, system.Client()))
-	exec := service.NewDevExecutor(tasks, executions, nil, nil, nil, sql, nil, nil)
+	systemClient := client.NewSystemServiceClient(system.URL, staticDevelopServiceTokens("tenant-token"), system.Client())
+	svc := service.NewDevTaskService(tasks, systemClient)
+	sql := service.NewSQLEngineService(&config.Config{}, systemClient, client.NewSystemExecutionAuthorizationClient(system.URL, system.Client()))
+	var meta *client.MetaClient
+	var workflow *service.WorkflowEngineService
+	var discovery *service.OperatorDiscoveryService
+	permissions := []string{"develop.data_read.execute", "develop.task.execute", "develop.task.read", "develop.task.update"}
+	if task.DevType == "workflow" {
+		workflow = service.NewWorkflowEngineService(systemClient)
+		meta = client.NewMetaClient(system.URL, staticDevelopServiceTokens("tenant-token"))
+		workflow.SetProtectionGate(gate)
+		workflow.SetMetaClient(meta)
+		discovery = service.NewOperatorDiscoveryService(systemClient)
+		svc.SetOperatorDiscovery(discovery)
+		permissions = append(permissions, "develop.data_write.execute")
+		slices.Sort(permissions)
+	}
+	exec := service.NewDevExecutor(tasks, executions, workflow, discovery, meta, sql, nil, nil)
 	h := releaseHandler{tasks: svc, executor: exec}
 	handler := NewExecutionHandler(exec, nil, nil)
 	router := gin.New()
 
 	router.Use(func(c *gin.Context) {
-		setTenantAuthContextWithPermissionsForTest(c, *tenant, 9, []string{"develop.data_read.execute", "develop.task.execute", "develop.task.read", "develop.task.update"})
+		setTenantAuthContextWithPermissionsForTest(c, *tenant, 9, permissions)
 		c.Next()
 	}, executionAuthContextMiddleware)
 	router.POST("/:id/execute", handler.ExecuteDevTask)
@@ -239,7 +261,7 @@ func releaseFixture(t *testing.T, db *gorm.DB, system *httptest.Server, tenant *
 		}
 		return result
 	}
-	task := models.DevTask{ID: 42, TenantID: 7, Name: "release", Status: "active", Timeout: 60, DevType: "query", Content: models.DevTaskContent{"query_type": "sql", "query": "SELECT 1"}, ExecutionConfig: models.DevTaskContent{"engine_id": 7}, EditorLayout: common.JSONMap{}, ProductionBindings: []models.TaskBinding{{Role: "engine", Field: "engine_id", Development: models.EnvironmentResource{EngineID: 7}, Production: models.EnvironmentResource{EngineID: 8}}}}
+
 	if err := tasks.Create(&task); err != nil {
 		t.Fatal(err)
 	}

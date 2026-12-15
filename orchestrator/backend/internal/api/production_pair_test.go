@@ -24,6 +24,11 @@ import (
 // pipe orders user actions and worker ticks. Dispatch and observation must
 // use the actual HTTP contract and the same durable Common execution store.
 func TestProductionPairPeer(t *testing.T) {
+	kind := os.Getenv("ADDP_PAIR_KIND")
+	manual := kind == "workflow-write"
+	if manual {
+		kind = "workflow"
+	}
 	dir := os.Getenv("ADDP_PAIR_DIR")
 	if dir == "" {
 		t.Skip("run with make test-develop-postgres")
@@ -83,6 +88,12 @@ func TestProductionPairPeer(t *testing.T) {
 		c.Params = gin.Params{{Key: "id", Value: fmt.Sprint(o.ID)}}
 		setTestAuthorizationContext(c, 7, 9)
 		h.ChangeVersion(c)
+		if manual {
+			if w.Code != 409 {
+				t.Fatalf("manual release pin status %d", w.Code)
+			}
+			return
+		}
 		if w.Code != 200 {
 			t.Fatalf("flow %d %s status %d", o.ID, cmd.Action, w.Code)
 		}
@@ -109,12 +120,27 @@ func TestProductionPairPeer(t *testing.T) {
 	a, b := &orch.Orchestration{Name: "daily", DraftEnabled: true, DraftSchedule: "0 3 * * *"}, &orch.Orchestration{Name: "review"}
 	for _, o := range []*orch.Orchestration{a, b} {
 		o.TenantID = 7
-		o.Steps = orch.Steps{{ID: "read", Name: "read", Provider: "develop", TaskType: "query", TaskID: 42}}
+		o.Steps = orch.Steps{{ID: "read", Name: "read", Provider: "develop", TaskType: kind, TaskID: 42}}
 		must(repo.Create(o))
+		if manual {
+			h, err := repo.History(ctx, o, 0)
+			must(err)
+			if len(h.Latest) != 0 {
+				t.Fatal("manual release offered as upgrade")
+			}
+			change(o, orch.VersionCommand{Action: "submit", Upgrade: map[string]int64{"read": 1}})
+			h, err = repo.History(ctx, o, 0)
+			must(err)
+			if len(h.Revisions) != 0 || len(h.Releases) != 0 {
+				t.Fatal("rejected pin persisted")
+			}
+			checkpoint("manual-only")
+			return
+		}
 		publish(o, 1)
 	}
 	var history []func()
-	run := func(o *orch.Orchestration, want int64, denied bool) {
+	run := func(o *orch.Orchestration, want int64, denial string) {
 		t.Helper()
 		parent, err := svc.RunProduction(ctx, o.ID, 7, o.ReleaseNumber, service.ExecutionActor{PrincipalID: 9, TenantMembershipID: 1, AuthorizationVersion: 1})
 		must(err)
@@ -137,10 +163,10 @@ func TestProductionPairPeer(t *testing.T) {
 		if !ok || child == "" {
 			t.Fatal("missing child receipt")
 		}
-		checkpoint(fmt.Sprintf("query %s %s %d %t", parent.ExecutionID, child, want, denied))
+		checkpoint(fmt.Sprintf("run %s %s %d %s", parent.ExecutionID, child, want, denial))
 		must(runner.Advance(ctx, *lease))
 		status := "failed"
-		if !denied {
+		if denial == "allow" {
 			must(runner.Advance(ctx, *lease))
 			status = "success"
 		}
@@ -157,7 +183,7 @@ func TestProductionPairPeer(t *testing.T) {
 			var frozen execution.ProductionPlan
 			must(json.Unmarshal(data, &frozen))
 			pin := frozen.Steps["read"]
-			if frozen.Release.TaskID != o.ID || frozen.Release.Number != release || frozen.Release.Revision != want || pin.TaskID != 42 || pin.Number != want || pin.Revision != want {
+			if frozen.Release.TaskID != o.ID || frozen.Release.Number != release || frozen.Release.Revision != want || pin.TaskType != kind || pin.TaskID != 42 || pin.Number != want || pin.Revision != want {
 				t.Fatal("historical production plan changed")
 			}
 		})
@@ -166,25 +192,26 @@ func TestProductionPairPeer(t *testing.T) {
 		if finished.Status != status {
 			t.Fatalf("flow %d status=%s want %s", o.ID, finished.Status, status)
 		}
-		t.Logf("flow %d release #%d pinned query V%d: %s", o.ID, release, want, status)
+		t.Logf("flow %d release #%d pinned %s V%d: %s (%s)", o.ID, release, kind, want, status, denial)
 	}
 	checkpoint("save-v2")
-	run(a, 1, false)
-	run(b, 1, false)
+	run(a, 1, "allow")
+	run(b, 1, "allow")
 	checkpoint("publish-v2")
-	run(b, 1, false)
+	run(b, 1, "allow")
 	publish(b, 2)
 	impacts, err := repo.Impacts(ctx, 7, "develop", 42)
 	must(err)
 	if len(impacts) != 2 || impacts[0].ID != a.ID || impacts[0].TargetNumber != 1 || impacts[1].ID != b.ID || impacts[1].TargetNumber != 2 {
 		t.Fatal("selective upgrade drifted", impacts)
 	}
-	run(a, 1, false)
-	run(b, 2, false)
-	run(b, 2, true)
+	run(a, 1, "allow")
+	run(b, 2, "allow")
+	run(b, 2, "read")
+
 	checkpoint("rollback")
-	run(a, 1, false)
-	run(b, 2, false)
+	run(a, 1, "allow")
+	run(b, 2, "allow")
 	activate(a, "pause")
 	activate(b, "offline")
 	impacts, err = repo.Impacts(ctx, 7, "develop", 42)

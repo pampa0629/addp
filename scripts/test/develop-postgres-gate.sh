@@ -61,10 +61,12 @@ addp_infra_verify_test_postgres_dsn "$DEVELOP_POSTGRES_TEST_DSN"
 cd "$SOURCE_ROOT/develop/backend"
 ADDP_PAIR_PEER="$WORK_DIR/orchestrator.test" go test ./internal/api \
     -run '^TestProductionPairAgainstPostgres$' -count=1 -v 2>&1 | tee "$WORK_DIR/pair.log"
-grep -q '^--- PASS: TestProductionPairAgainstPostgres ' "$WORK_DIR/pair.log" || {
-    echo "Develop production pair did not pass" >&2
-    exit 1
-}
+for scenario in query workflow workflow-write; do
+    grep -qE "^[[:space:]]+--- PASS: TestProductionPairAgainstPostgres/$scenario " "$WORK_DIR/pair.log" || {
+        echo "Develop production pair did not pass: $scenario" >&2
+        exit 1
+    }
+done
 if "$pair_only"; then exit 0; fi
 
 go test ./internal/repository \
