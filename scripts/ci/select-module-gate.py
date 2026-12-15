@@ -1062,10 +1062,12 @@ def private_backend_go(repository: Path, base: str, head: str, path: str) -> boo
         "orchestrator/backend/internal/service/scheduler.go",
     }
     supervisor = path == "manager/backend/internal/worker/bounded_execution_supervisor.go"
+    replay = path == "transfer/backend/internal/continuous/data_runner.go"
     if path in {"orchestrator/backend/cmd/server/main_test.go",
+                "transfer/backend/internal/continuous/data_runner_test.go",
                 "manager/backend/internal/worker/bounded_execution_supervisor_test.go"}:
         return True
-    if not match and not runtime and not supervisor:
+    if not match and not runtime and not supervisor and not replay:
         return False
     if path.endswith("_test.go"):
         return True
@@ -1084,6 +1086,14 @@ def private_backend_go(repository: Path, base: str, head: str, path: str) -> boo
     if re.search(r"json:|binding:|gin\.|\.JSON\(|[Pp]ermission|[Aa]uthorize|[Cc]heckAccess|[Rr]oute|"
                  r"\.(?:GET|POST|PUT|DELETE|PATCH|Handle|Use|Group)\(|@(?:Param|Success|Failure)", lines):
         return False
+    if replay:
+        # Offset replay is internal. Keep declarations, diagnostics and
+        # changes outside the worker loop visible to the frontend.
+        return all(section == " import (" or re.match(r" func \(\w+ \*DataSessionRunner\) Run\(", section)
+                   for section in sections) and not re.search(
+            r"(?m)^\S|\bapi\.|[Dd]iagnostic|[Pp]rogress|[Hh]ealth|ProtectionGate|RequireSourceConfig|"
+            r"TenantID|CheckCDCSource|WithCDCTargetWrite|[Aa]pproved|^\s*[A-Z]\w*:\s", lines,
+        )
     if supervisor:
         # Manager wires Run in cmd/app. Only its private claim loop may
         # change signature; retain interface, dispatch and recovery checks.
