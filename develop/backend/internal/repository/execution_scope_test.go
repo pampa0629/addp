@@ -5,6 +5,7 @@ import (
 	"github.com/addp/common/inference"
 	commonModels "github.com/addp/common/models"
 	"github.com/google/uuid"
+	"strings"
 	"testing"
 	"time"
 )
@@ -103,5 +104,80 @@ func TestSemanticAttemptFrozenAcrossRuntimeReceipt(t *testing.T) {
 	}
 	if _, _, err := repo.SemanticAttempt(t.Context(), 8, b.ExecutionID); err == nil {
 		t.Fatal("cross-tenant read")
+	}
+}
+
+func TestSemanticChildRequiresOriginalParentClaim(t *testing.T) {
+	db := newQueryExecutionTestDB(t)
+	ctx := t.Context()
+	repo := NewExecutionRepository(db)
+	token, owner := uuid.NewString(), "orchestrator-worker"
+	until := time.Now().Add(time.Minute)
+	actor, membership, version, auth := int64(5), int64(31), int64(8), int64(17)
+	parent := &commonExecution.TaskExecution{TenantID: 7, ExecutionID: uuid.NewString(), Module: "orchestrator", TaskType: "orchestration", Source: "orchestrator",
+		Status: "running", TriggerType: "manual", ExecutionBoundary: "bounded", Attempt: 1, LeaseOwner: &owner, LeaseToken: &token, LeaseExpiresAt: &until,
+		ActorPrincipalID: &actor, ActorTenantMembershipID: &membership, IssuedAuthorizationVersion: &version, ExecutionConfig: commonModels.JSONMap{}}
+	item := &commonExecution.TaskExecution{TenantID: 7, ExecutionID: uuid.NewString(), Module: "develop", TaskType: "workflow", Source: "orchestrator",
+		Status: "pending", TriggerType: "manual", ExecutionBoundary: "bounded", ExecutionAuthorizationID: &auth, ParentExecutionID: &parent.ExecutionID,
+		ActorPrincipalID: &actor, ActorTenantMembershipID: &membership, IssuedAuthorizationVersion: &version, ExecutionConfig: commonModels.JSONMap{}}
+	if ValidSemanticSource(item) {
+		t.Fatal("unbound parent")
+	}
+	item.TriggerType = "scheduled"
+	if BindSemanticParent(item, parent) == nil {
+		t.Fatal("scheduled child")
+	}
+	item.TriggerType = "manual"
+	if err := BindSemanticParent(item, parent); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(item.Metadata[semanticParentKey].(string), token) {
+		t.Fatal("raw lease stored")
+	}
+	if err := db.Create(parent).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(item).Error; err != nil {
+		t.Fatal(err)
+	}
+	_, lease, err := repo.ClaimNext(item.TaskType, ctx, "worker", time.Now(), time.Minute, nil)
+	if err != nil || lease == nil {
+		t.Fatal(err)
+	}
+	b := inference.SemanticExecution{DispatchSHA256: strings.Repeat("a", 64), TenantID: 7, ExecutionID: item.ExecutionID, AuthorizationID: auth, Attempt: lease.Attempt, EngineID: 3, ConnectionVersion: 7, Profile: inference.ResolveProfileResponse{SchemaVersion: inference.SchemaVersion, ModelProfileID: "building", ProfileVersion: 1, DeploymentID: "cpu"}}
+	update := func(field string, value any) {
+		t.Helper()
+		if err := db.Model(parent).UpdateColumn(field, value).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	update("attempt", 2)
+	if repo.FreezeSemantic(ctx, *lease, b) == nil {
+		t.Fatal("parent changed while queued")
+	}
+	update("attempt", 1)
+	if err := repo.FreezeSemantic(ctx, *lease, b); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.RecordWorkflowReceipt(ctx, *lease, "runtime"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		field        string
+		bad, restore any
+	}{
+		{"lease_token", uuid.NewString(), token}, {"lease_expires_at", time.Now().Add(-time.Minute), until},
+		{"attempt", 2, 1}, {"trigger_type", "scheduled", "manual"}, {"status", "cancelled", "running"},
+		{"actor_principal_id", 6, actor}, {"actor_tenant_membership_id", 32, membership}, {"issued_authorization_version", 9, version},
+		{"module", "develop", "orchestrator"}, {"task_type", "workflow", "orchestration"}, {"tenant_id", 8, 7},
+	} {
+		if _, got, err := repo.SemanticAttempt(ctx, 7, item.ExecutionID); err != nil || got != b {
+			t.Fatal(tc.field, err)
+		}
+		update(tc.field, tc.bad)
+		if _, _, err := repo.SemanticAttempt(ctx, 7, item.ExecutionID); err == nil {
+			t.Fatal("accepted changed parent", tc.field)
+		}
+		update(tc.field, tc.restore)
 	}
 }

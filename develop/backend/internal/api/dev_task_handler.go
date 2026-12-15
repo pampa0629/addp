@@ -164,7 +164,7 @@ func (h *DevTaskHandler) GetDevTask(c *gin.Context) {
 		}
 		return
 	}
-	contract, err := h.executionContract(c, item, tenantID)
+	contract, err := h.executionContract(c, item, tenantID, false)
 	if err != nil {
 		item.ExecutionContract = nil
 		item.ExecutionContractError = &models.ExecutionContractReadError{ErrorCode: "execution_contract_unavailable", Error: commoni18n.T(c, developi18n.MsgExecutionContractEditUnavailable)}
@@ -318,7 +318,7 @@ func (h *DevTaskHandler) ProviderGetDevTask(c *gin.Context) {
 		return
 	}
 
-	contract, err := h.executionContract(c, item, tenantID)
+	contract, err := h.executionContract(c, item, tenantID, true)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": commoni18n.T(c, developi18n.MsgExecutionContractUnavailable), "error_code": "execution_contract_unavailable"})
 		return
@@ -326,7 +326,7 @@ func (h *DevTaskHandler) ProviderGetDevTask(c *gin.Context) {
 	c.JSON(http.StatusOK, models.NewProviderDevTask(*item, contract))
 }
 
-func (h *DevTaskHandler) executionContract(c *gin.Context, item *models.DevTask, tenantID uint) (*taskprovider.ExecutionContract, error) {
+func (h *DevTaskHandler) executionContract(c *gin.Context, item *models.DevTask, tenantID uint, forOrchestration bool) (*taskprovider.ExecutionContract, error) {
 	empty := taskprovider.EmptyExecutionContract()
 	if item == nil {
 		return &empty, nil
@@ -345,7 +345,7 @@ func (h *DevTaskHandler) executionContract(c *gin.Context, item *models.DevTask,
 	if engineID == nil || !ok {
 		return nil, fmt.Errorf("workflow execution contract is unavailable")
 	}
-	return h.operatorDiscovery.WorkflowExecutionContractForTenant(c.Request.Context(), *engineID, workflow, tenantID)
+	return h.operatorDiscovery.WorkflowExecutionContractForTenant(c.Request.Context(), *engineID, workflow, tenantID, forOrchestration)
 }
 
 func isDevelopTaskType(taskType string) bool {

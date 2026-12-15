@@ -333,7 +333,7 @@ func validExecutionTaskType(value string) bool {
 }
 
 // Merge owner-only facts under the same lease lock so a receipt cannot erase a live binding.
-func (r *ExecutionRepository) updateWorkflowMetadata(ctx context.Context, lease commonExecution.Lease, change func(*commonExecution.TaskExecution) error) error {
+func (r *ExecutionRepository) updateWorkflowMetadata(ctx context.Context, lease commonExecution.Lease, change func(*gorm.DB, *commonExecution.TaskExecution) error) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		item, err := commonExecution.LockActiveLease(ctx, tx, lease)
 		if err != nil {
@@ -345,7 +345,7 @@ func (r *ExecutionRepository) updateWorkflowMetadata(ctx context.Context, lease 
 		if item.Metadata == nil {
 			item.Metadata = commonModels.JSONMap{}
 		}
-		if err := change(item); err != nil {
+		if err := change(tx, item); err != nil {
 			return err
 		}
 		update := commonExecution.WithActiveLease(tx, lease).Updates(map[string]any{"metadata": item.Metadata})
@@ -364,19 +364,92 @@ func (r *ExecutionRepository) RecordWorkflowReceipt(ctx context.Context, lease c
 	if runtimeID == "" {
 		return fmt.Errorf("workflow runtime receipt is empty")
 	}
-	return r.updateWorkflowMetadata(ctx, lease, func(item *commonExecution.TaskExecution) error {
+	return r.updateWorkflowMetadata(ctx, lease, func(_ *gorm.DB, item *commonExecution.TaskExecution) error {
 		item.Metadata["runtime_execution_id"] = runtimeID
 		return nil
 	})
 }
 
 const semanticKey = "semantic_execution"
+const semanticParentKey = "semantic_parent"
+
+// Only a manual Develop root or its explicitly bound Orchestrator counterpart may run.
+func ValidSemanticSource(item *commonExecution.TaskExecution) bool {
+	if item == nil || item.TriggerType != commonExecution.TriggerTypeManual {
+		return false
+	}
+	claim, bound := item.Metadata[semanticParentKey].(string)
+	return item.Source == commonExecution.ModuleDevelop && item.ParentExecutionID == nil && item.Metadata[semanticParentKey] == nil ||
+		item.Source == commonExecution.ModuleOrchestrator && item.ParentExecutionID != nil && bound && claim != ""
+}
+
+// Pin the parent's claim at submission, before the child can wait in the queue.
+// Reuse the Develop parent identity without persisting the lease token.
+func BindSemanticParent(item, parent *commonExecution.TaskExecution) error {
+	claim, err := semanticParentClaim(item, parent, time.Now())
+	if err != nil {
+		return err
+	}
+	if item.Metadata == nil {
+		item.Metadata = commonModels.JSONMap{}
+	}
+	item.Metadata[semanticParentKey] = claim
+	return nil
+}
+
+func semanticParentClaim(item, parent *commonExecution.TaskExecution, now time.Time) (string, error) {
+	if item.Source != commonExecution.ModuleOrchestrator || item.TriggerType != commonExecution.TriggerTypeManual ||
+		item.ParentExecutionID == nil || *item.ParentExecutionID != parent.ExecutionID ||
+		parent.TenantID != item.TenantID || parent.Module != commonExecution.ModuleOrchestrator ||
+		parent.TaskType != commonExecution.TaskTypeOrchestration || parent.TriggerType != item.TriggerType ||
+		parent.Status != commonExecution.ExecutionStatusRunning || parent.ExecutionBoundary != commonExecution.ExecutionBoundaryBounded ||
+		parent.LeaseExpiresAt == nil || !parent.LeaseExpiresAt.After(now) ||
+		item.ActorPrincipalID == nil || parent.ActorPrincipalID == nil || *item.ActorPrincipalID != *parent.ActorPrincipalID ||
+		item.ActorTenantMembershipID == nil || parent.ActorTenantMembershipID == nil || *item.ActorTenantMembershipID != *parent.ActorTenantMembershipID ||
+		item.IssuedAuthorizationVersion == nil || parent.IssuedAuthorizationVersion == nil || *item.IssuedAuthorizationVersion != *parent.IssuedAuthorizationVersion {
+		return "", fmt.Errorf("invalid semantic workflow parent")
+	}
+	lease, err := commonExecution.LeaseFromExecution(*parent)
+	if err != nil {
+		return "", err
+	}
+	claim, err := commonExecution.NewDevelopFileParent(lease.ExecutionID, lease.Attempt, lease.Token)
+	if err != nil {
+		return "", err
+	}
+	raw, err := json.Marshal(claim)
+	return string(raw), err
+}
+
+func (r *ExecutionRepository) SemanticParentActive(ctx context.Context, item *commonExecution.TaskExecution) bool {
+	return validSemanticParent(ctx, r.db, item)
+}
+
+func validSemanticParent(ctx context.Context, db *gorm.DB, item *commonExecution.TaskExecution) bool {
+	if !ValidSemanticSource(item) {
+		return false
+	}
+	if item.ParentExecutionID == nil {
+		return true
+	}
+	var parent commonExecution.TaskExecution
+	if db.WithContext(ctx).Select("execution_id, tenant_id, module, task_type, trigger_type, status, execution_boundary, attempt, lease_token, lease_owner, lease_expires_at, actor_principal_id, actor_tenant_membership_id, issued_authorization_version").
+		Where("tenant_id = ? AND execution_id = ?", item.TenantID, *item.ParentExecutionID).Take(&parent).Error != nil {
+		return false
+	}
+	now, err := commonExecution.DatabaseNow(db.WithContext(ctx))
+	if err != nil {
+		return false
+	}
+	claim, err := semanticParentClaim(item, &parent, now)
+	return err == nil && item.Metadata[semanticParentKey] == claim
+}
 
 func (r *ExecutionRepository) FreezeSemantic(ctx context.Context, lease commonExecution.Lease, bound inference.SemanticExecution) error {
-	return r.updateWorkflowMetadata(ctx, lease, func(item *commonExecution.TaskExecution) error {
+	return r.updateWorkflowMetadata(ctx, lease, func(tx *gorm.DB, item *commonExecution.TaskExecution) error {
 		if !bound.Valid() || int(bound.TenantID) != item.TenantID || bound.ExecutionID != item.ExecutionID ||
 			bound.Attempt != item.Attempt || item.ExecutionAuthorizationID == nil || *item.ExecutionAuthorizationID != bound.AuthorizationID ||
-			item.TriggerType != commonExecution.TriggerTypeManual || item.Source != commonExecution.ModuleDevelop || item.ParentExecutionID != nil {
+			!validSemanticParent(ctx, tx, item) {
 			return fmt.Errorf("invalid semantic workflow attempt")
 		}
 		if prior, exists := item.Metadata[semanticKey]; exists {
@@ -405,7 +478,7 @@ func (r *ExecutionRepository) SemanticAttempt(ctx context.Context, tenant uint, 
 		return nil, bound, err
 	}
 	raw, _ := item.Metadata[semanticKey].(string)
-	if json.Unmarshal([]byte(raw), &bound) != nil || !bound.Valid() {
+	if json.Unmarshal([]byte(raw), &bound) != nil || !bound.Valid() || !r.SemanticParentActive(ctx, item) {
 		return nil, bound, fmt.Errorf("missing semantic workflow binding")
 	}
 	return item, bound, nil

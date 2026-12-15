@@ -11,10 +11,46 @@ import (
 	"github.com/addp/common/client"
 	"github.com/addp/common/engine/selection"
 	"github.com/addp/common/execution"
+	"github.com/addp/common/format"
 	"github.com/addp/common/inference"
 	"github.com/addp/common/models"
+	"github.com/addp/common/resourcetree"
 	"github.com/addp/develop/backend/internal/repository"
 )
+
+// GeoPython resolves TIFF components by catalog path. Submission of an async
+// scan alone does not make that item available to the next orchestration step.
+func (e *DevExecutor) waitSemanticScan(ctx context.Context, item *execution.TaskExecution, runs []map[string]any) error {
+	unavailable := errors.New("semantic workflow output scan unavailable")
+	if len(runs) != 1 || runs[0]["status"] != "submitted" {
+		return unavailable
+	}
+	id, _ := runs[0]["execution_id"].(string)
+	if id == "" {
+		return unavailable
+	}
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		scan, err := e.taskExecutionRepo.GetByExecutionID(ctx, id, item.TenantID)
+		if err != nil || scan.Module != execution.ModuleMeta || scan.TaskType != execution.TaskTypeScan ||
+			scan.ParentExecutionID == nil || *scan.ParentExecutionID != item.ExecutionID {
+			return unavailable
+		}
+		switch scan.Status {
+		case execution.ExecutionStatusSuccess:
+			return nil
+		case execution.ExecutionStatusPending, execution.ExecutionStatusRunning:
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-ticker.C:
+			}
+		default:
+			return unavailable
+		}
+	}
+}
 
 var errSemanticBinding = errors.New("invalid semantic workflow execution")
 
@@ -85,7 +121,12 @@ func semanticProfileID(def map[string]any) (string, error) {
 	}
 	id, _ := segment["model_profile_id"].(string)
 	if id == "" || strings.TrimSpace(id) != id || !ref(segment["image"], "raster_load") || !ref(save["input_raster"], "semantic_segment") ||
-		stringParam(load, "locator") == "" || stringParam(save, "target_parent_locator") == "" || stringParam(save, "target_name") == "" || save["write_mode"] != "create" {
+		stringParam(save, "target_parent_locator") == "" || stringParam(save, "target_name") == "" || save["write_mode"] != "create" {
+		return "", errSemanticBinding
+	}
+	source, err := resourcetree.ParseURI(stringParam(load, "locator"))
+	if err != nil || (source.Type != resourcetree.TypeFile && source.Type != resourcetree.TypeObject) ||
+		format.DetectFormat(lastPathSegment(source.Path), nil) != format.FormatTIFF {
 		return "", errSemanticBinding
 	}
 	if v, ok := segment["scale"]; ok {
@@ -145,7 +186,7 @@ func (s *SemanticExecutions) Read(ctx context.Context, tenant uint, id string) (
 	now := time.Now()
 	if err != nil || item == nil || !b.Valid() || b.TenantID != tenant || b.ExecutionID != id ||
 		item.ExecutionID != id || item.TenantID != int(tenant) || item.Module != execution.ModuleDevelop || item.TaskType != execution.TaskTypeWorkflow ||
-		item.Source != execution.ModuleDevelop || item.ParentExecutionID != nil || item.TriggerType != execution.TriggerTypeManual ||
+		!repository.ValidSemanticSource(item) ||
 		item.Status != execution.ExecutionStatusRunning || item.ExecutionBoundary != execution.ExecutionBoundaryBounded || item.Attempt != b.Attempt ||
 		item.ExecutionAuthorizationID == nil || *item.ExecutionAuthorizationID != b.AuthorizationID ||
 		item.LeaseToken == nil || item.LeaseExpiresAt == nil || !item.LeaseExpiresAt.After(now) || item.AuthorizationExpiresAt == nil || !item.AuthorizationExpiresAt.After(now) ||

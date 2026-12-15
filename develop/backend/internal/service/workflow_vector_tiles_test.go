@@ -39,7 +39,7 @@ func TestVectorTilePublicContract(t *testing.T) {
 	workflow := additionalConversionWorkflow("vector_to_pmtiles", "geojson", "result.pmtiles")
 	params := firstTaskParams(t, workflow)
 	params["min_zoom"], params["max_zoom"], params["layer_name"], params["attributes"] = 0, 2, "parks", []interface{}{"name"}
-	contract, err := discovery.WorkflowExecutionContractForTenant(context.Background(), 12, workflow, 7)
+	contract, err := discovery.WorkflowExecutionContractForTenant(context.Background(), 12, workflow, 7, false)
 	if err != nil {
 		t.Fatal(err)
 	}

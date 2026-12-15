@@ -646,7 +646,7 @@ func TestWorkflowSaveRejectsInvalidTypesWithoutWritingTask(t *testing.T) {
 func TestWorkflowExecutionRejectsInvalidSavedParameterTypes(t *testing.T) {
 	svc := newWorkflowValidationTestService(t)
 	workflow := map[string]interface{}{"tasks": []interface{}{map[string]interface{}{"id": "buffer", "operator": "buffer", "params": map[string]interface{}{"distance": "90"}, "depends_on": []interface{}{}}}}
-	if resolved, err := svc.resolveWorkflowExecutionParameters(context.Background(), 12, workflow, map[string]interface{}{}, 7); err == nil || resolved != nil {
+	if resolved, err := svc.resolveWorkflowExecutionParameters(context.Background(), 12, workflow, map[string]interface{}{}, 7, false); err == nil || resolved != nil {
 		t.Fatalf("invalid execution resolved=%#v err=%v", resolved, err)
 	}
 	tasks, _ := workflowTasksFromInterface(workflow["tasks"])
@@ -670,7 +670,7 @@ func TestWorkflowDeclaredNestedTypesSharePreflightAndExecutionSchema(t *testing.
 		if err != nil || result.Valid != tc.valid {
 			t.Fatalf("preflight %#v = %#v %v", tc.value, result, err)
 		}
-		_, err = svc.resolveWorkflowExecutionParameters(context.Background(), 12, workflow, map[string]interface{}{}, 7)
+		_, err = svc.resolveWorkflowExecutionParameters(context.Background(), 12, workflow, map[string]interface{}{}, 7, false)
 		if (err == nil) != tc.valid {
 			t.Fatalf("execution %#v = %v", tc.value, err)
 		}

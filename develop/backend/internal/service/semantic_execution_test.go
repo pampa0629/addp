@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -25,7 +26,8 @@ func semanticDAG() map[string]any {
 	}}
 }
 
-func TestSemanticDesignerContract(t *testing.T) {
+func semanticDiscovery(t *testing.T) *OperatorDiscoveryService {
+	t.Helper()
 	ctx := t.Context()
 	discovery := newWorkflowValidationTestService(t)
 	descriptor, _ := discovery.getRuntimeDescriptor(ctx, 7, 12)
@@ -44,12 +46,18 @@ func TestSemanticDesignerContract(t *testing.T) {
 			}},
 		}, nil
 	}
+	return discovery
+}
+
+func TestSemanticDesignerContract(t *testing.T) {
+	ctx := t.Context()
+	discovery := semanticDiscovery(t)
 	def := semanticDAG()
 	result, err := discovery.ValidateWorkflowForTenant(ctx, 12, def, 7)
 	if err != nil || !result.Valid {
 		t.Fatalf("valid designer workflow: %+v %v", result, err)
 	}
-	resolved, err := discovery.resolveWorkflowExecutionParameters(ctx, 12, def, map[string]any{}, 7)
+	resolved, err := discovery.resolveWorkflowExecutionParameters(ctx, 12, def, map[string]any{}, 7, false)
 	if err != nil || len(resolved.EffectiveParameters) != 0 || resolved.Contract.OutputSchema["properties"].(map[string]any)["save"] == nil {
 		t.Fatal(resolved, err)
 	}
@@ -72,7 +80,7 @@ func TestSemanticDesignerContract(t *testing.T) {
 		t.Fatalf("authorization plan %+v err=%v", plan, err)
 	}
 	for node, field := range map[string]string{"load": "source_resource", "segment": "model_profile_id", "save": "target_resource"} {
-		if _, err := discovery.resolveWorkflowExecutionParameters(ctx, 12, def, map[string]any{node: map[string]any{field: "other"}}, 7); err == nil {
+		if _, err := discovery.resolveWorkflowExecutionParameters(ctx, 12, def, map[string]any{node: map[string]any{field: "other"}}, 7, false); err == nil {
 			t.Errorf("accepted override %s", field)
 		}
 	}
@@ -90,6 +98,57 @@ func TestSemanticDesignerContract(t *testing.T) {
 	tasks[1]["depends_on"] = []any{}
 	if err := svc.validateSavedWorkflow(ctx, "workflow", content, config, 7); err == nil {
 		t.Fatal("accepted missing dependency")
+	}
+}
+
+func TestSemanticOrchestrationInputs(t *testing.T) {
+	ctx := t.Context()
+	d := semanticDiscovery(t)
+	def := semanticDAG()
+	contract, err := d.WorkflowExecutionContractForTenant(ctx, 12, def, 7, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const saved = "addp://engine/1/path/image.tif?type=file&item_id=8"
+	const upstream = "addp://engine/4/path/upstream.tif?type=file"
+	binding := func(locator string) map[string]any {
+		return map[string]any{"load": map[string]any{"source_resource": map[string]any{"locator": locator}}}
+	}
+	if !reflect.DeepEqual(contract.InputDefaults, binding(saved)) || len(contract.InputUISchema) != 1 {
+		t.Fatal(contract)
+	}
+	for _, tc := range []struct {
+		params map[string]any
+		want   string
+	}{{nil, saved}, {binding(upstream), upstream}} {
+		got, err := d.resolveWorkflowExecutionParameters(ctx, 12, def, tc.params, 7, true)
+		if err != nil || !reflect.DeepEqual(got.EffectiveParameters, binding(tc.want)) ||
+			firstTaskParams(t, got.Workflow)["locator"] != tc.want || firstTaskParams(t, def)["locator"] != saved {
+			t.Fatal(got, err)
+		}
+		executor := DevExecutor{operatorDiscovery: d}
+		task := &developmodels.DevTask{Content: developmodels.DevTaskContent{"workflow_definition": got.Workflow}, ExecutionConfig: developmodels.DevTaskContent{"engine_id": 12}}
+		plan, err := executor.buildWorkflowExecutionAuthorizationPlan(ctx, task, 7)
+		if err != nil || !plan.semantic {
+			t.Fatal(plan, err)
+		}
+		if tc.want == upstream && !reflect.DeepEqual(plan.engineEffects, map[uint][]string{1: {"write"}, 4: {"read"}, 12: {"read", "write"}}) {
+			t.Fatal(plan.engineEffects)
+		}
+	}
+	if _, err := d.resolveWorkflowExecutionParameters(ctx, 12, def, binding(upstream), 7, false); err == nil {
+		t.Fatal("manual override accepted")
+	}
+	for _, params := range []map[string]any{
+		{"load": map[string]any{"source_resource": map[string]any{"locator": upstream, "engine_id": 3}}},
+		{"load": map[string]any{"locator": upstream}}, {"load": map[string]any{"access_plan": map[string]any{}}},
+		{"segment": map[string]any{"model_profile_id": "other"}}, {"segment": map[string]any{"threshold": 0.5}},
+		{"segment": map[string]any{"scale": 4}}, {"save": map[string]any{"write_mode": "replace"}},
+		{"save": map[string]any{"target_resource": map[string]any{"parent_locator": "addp://engine/4/path/results?type=directory", "name": "other.tif"}}},
+	} {
+		if _, err := d.resolveWorkflowExecutionParameters(ctx, 12, def, params, 7, true); err == nil {
+			t.Errorf("accepted %v", params)
+		}
 	}
 }
 
@@ -120,7 +179,7 @@ func TestSemanticAccessPlans(t *testing.T) {
 		key   string
 		value any
 	}{
-		{0, "access_plan", map[string]any{}}, {1, "image", map[string]any{"$ref": "save"}}, {1, "threshold", 1.0}, {1, "scale", 3}, {1, "endpoint", "external"}, {2, "write_mode", "replace"}, {2, "profile", "png"},
+		{0, "locator", "addp://engine/2/path/x.png?type=file"}, {0, "locator", "addp://engine/2/path/x.tif?type=directory"}, {0, "access_plan", map[string]any{}}, {1, "image", map[string]any{"$ref": "save"}}, {1, "threshold", 1.0}, {1, "scale", 3}, {1, "endpoint", "external"}, {2, "write_mode", "replace"}, {2, "profile", "png"},
 	} {
 		bad := semanticDAG()
 		tasks, _ := workflowTasksFromInterface(bad["tasks"])
@@ -218,6 +277,21 @@ func TestSemanticLiveOwner(t *testing.T) {
 	engine.ConnectionVersion++
 	deny(7)
 	engine.ConnectionVersion--
+	parent := uuid.NewString()
+	q.item.Source = "orchestrator"
+	q.item.ParentExecutionID = &parent
+	deny(7)
+	q.item.Metadata = models.JSONMap{"semantic_parent": "verified-by-store"}
+	if _, err := s.semantic.Read(ctx, 7, id.String()); err != nil {
+		t.Fatal(err)
+	}
+	q.item.TriggerType = "scheduled"
+	deny(7)
+	q.item.TriggerType = "manual"
 	revoked = true
+	deny(7)
+	q.item.Source = "develop"
+	q.item.ParentExecutionID = nil
+	q.item.Metadata = nil
 	deny(7)
 }

@@ -27,6 +27,7 @@ type IssuedWorkflowExecutionAuthorization struct {
 }
 
 type workflowExecutionAuthorizationPlan struct {
+	semantic      bool
 	engineEffects map[uint][]string
 	accesses      []commonClient.ExecutionEngineAccessScope
 	expiresIn     int64
@@ -145,12 +146,19 @@ func (e *DevExecutor) buildWorkflowExecutionAuthorizationPlan(
 	var rasterSources []map[string]interface{}
 	var fileSaves []map[string]interface{}
 	resourceOperators := 0
+	semantic := false
 	fileEffectsAllowed := true
 	for index, task := range tasks {
 		operatorName := strings.TrimSpace(stringParam(task, "operator"))
 		operator, exists := operatorByName[operatorName]
 		if !exists {
 			return nil, fmt.Errorf("任务 %d 的算子不存在或不支持 workflow: %s", index, operatorName)
+		}
+		if operator.EngineType == "ai_workflow" && !semantic {
+			if _, err := semanticProfileID(workflowDefinition); err != nil {
+				return nil, &ExecutionParametersError{Cause: err}
+			}
+			semantic = true
 		}
 		for _, effect := range operator.Effects {
 			allEffects[effect] = struct{}{}
@@ -309,6 +317,7 @@ func (e *DevExecutor) buildWorkflowExecutionAuthorizationPlan(
 		})
 	}
 	return &workflowExecutionAuthorizationPlan{
+		semantic:      semantic,
 		engineEffects: normalizedEngineEffects,
 		accesses:      accesses,
 		expiresIn:     int64(expiresIn),

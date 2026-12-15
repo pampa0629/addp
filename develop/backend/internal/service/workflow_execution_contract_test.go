@@ -13,7 +13,7 @@ import (
 
 func TestWorkflowExecutionContractExposesOnlySavedUnconnectedPublicParameters(t *testing.T) {
 	workflow := workflowExecutionContractFixture()
-	contract, err := buildWorkflowExecutionContract(workflow, workflowExecutionOperatorsFixture())
+	contract, err := buildWorkflowExecutionContract(workflow, workflowExecutionOperatorsFixture(), false)
 	if err != nil {
 		t.Fatalf("buildWorkflowExecutionContract() error = %v", err)
 	}
@@ -62,7 +62,7 @@ func TestWorkflowExecutionContractOrdersInputsByStableDAGOrder(t *testing.T) {
 		},
 	}
 
-	contract, err := buildWorkflowExecutionContract(workflow, workflowExecutionOperatorsFixture())
+	contract, err := buildWorkflowExecutionContract(workflow, workflowExecutionOperatorsFixture(), false)
 	if err != nil {
 		t.Fatalf("buildWorkflowExecutionContract() error = %v", err)
 	}
@@ -92,7 +92,7 @@ func TestApplyWorkflowExecutionOverridesChangesOnlyExecutionSnapshot(t *testing.
 			},
 		},
 	}
-	contract, err := buildWorkflowExecutionContract(original, workflowExecutionOperatorsFixture())
+	contract, err := buildWorkflowExecutionContract(original, workflowExecutionOperatorsFixture(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +122,7 @@ func TestApplyWorkflowExecutionOverridesChangesOnlyExecutionSnapshot(t *testing.
 }
 
 func TestWorkflowExecutionContractRejectsUnknownOverride(t *testing.T) {
-	contract, err := buildWorkflowExecutionContract(workflowExecutionContractFixture(), workflowExecutionOperatorsFixture())
+	contract, err := buildWorkflowExecutionContract(workflowExecutionContractFixture(), workflowExecutionOperatorsFixture(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +260,7 @@ func TestRasterExecutionContractPublishesOnlySavedResource(t *testing.T) {
 		map[string]interface{}{"id": "load", "operator": "raster_load", "depends_on": []interface{}{}, "params": map[string]interface{}{"locator": "addp://engine/1/path/input.tif?type=file&item_id=8"}},
 		map[string]interface{}{"id": "save", "operator": "raster_save", "depends_on": []interface{}{"load"}, "params": map[string]interface{}{"input_raster": map[string]interface{}{"$ref": "load"}, "target_parent_locator": "addp://engine/2/path/business?type=bucket", "target_name": "result.tif", "write_mode": "create", "profile": "cog"}},
 	}}
-	contract, err := buildWorkflowExecutionContract(workflow, operators)
+	contract, err := buildWorkflowExecutionContract(workflow, operators, false)
 	if err != nil {
 		t.Fatal(err)
 	}
