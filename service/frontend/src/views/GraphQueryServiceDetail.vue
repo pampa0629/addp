@@ -1,16 +1,9 @@
 <template>
-  <div class="graph-service-detail" v-loading="loading">
-    <div class="page-header">
-      <el-button @click="goBack" :icon="ArrowLeft" circle />
-      <h2>{{ service?.title || t('service.graph.detailTitle') }}</h2>
-      <div class="header-actions">
-        <el-tag :type="statusType(service?.status)" size="default">{{ statusText(service?.status) }}</el-tag>
-        <el-button v-if="canUpdate" @click="goToEdit">{{ t('service.common.edit') }}</el-button>
-      </div>
-    </div>
-
-    <div v-if="service" class="detail-content">
-      <!-- 基本信息 -->
+  <ServiceDetail kind="graph" :service="service" :loading="loading" @back="goBack">
+    <template #actions>
+      <el-button v-if="canUpdate" @click="goToEdit">{{ t('service.common.edit') }}</el-button>
+    </template>
+    <template #overview>
       <el-card class="info-card">
         <template #header><span>{{ t('service.graph.basicInfoTitle') }}</span></template>
         <el-descriptions :column="2" border>
@@ -27,6 +20,7 @@
             </el-tag>
           </el-descriptions-item>
           <el-descriptions-item :label="t('service.graph.maxRecordsLabel')">{{ service.max_records }}</el-descriptions-item>
+          <el-descriptions-item v-if="service.engine_id" :label="t('service.map.sourceEngineId')">{{ service.engine_id }}</el-descriptions-item>
           <el-descriptions-item :label="t('service.graph.databaseNameLabel')">{{ service.database_name }}</el-descriptions-item>
           <el-descriptions-item v-if="service.description" :label="t('service.graph.descriptionLabel')" :span="2">{{ service.description }}</el-descriptions-item>
           <el-descriptions-item v-if="service.keywords?.length" :label="t('service.graph.keywordsLabel')" :span="2">
@@ -34,8 +28,8 @@
           </el-descriptions-item>
         </el-descriptions>
       </el-card>
-
-      <!-- 配置详情 -->
+    </template>
+    <template #configuration>
       <el-card class="info-card">
         <template #header>
           <span>{{ service.config_type === 'shape' ? t('service.graph.nodeConfigTitle') : t('service.graph.cypherConfigTitle') }}</span>
@@ -74,8 +68,8 @@
           </div>
         </div>
       </el-card>
-
-      <!-- 访问端点 -->
+    </template>
+    <template #invoke>
       <el-card class="info-card">
         <template #header><span>{{ t('service.graph.endpointsTitle') }}</span></template>
         <el-descriptions :column="1" border>
@@ -166,16 +160,17 @@
           <el-alert type="error" :title="testError" :closable="false" />
         </div>
       </el-card>
-    </div>
-  </div>
+    </template>
+  </ServiceDetail>
 </template>
 
 <script setup>
+import ServiceDetail from '../components/ServiceDetail.vue'
 import { ref, computed, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
-import { ArrowLeft } from '@element-plus/icons-vue'
+import { copyToClipboard } from '../utils/serviceHelper'
 import graphApi from '../api/graphQueryService'
 import { navigateServiceRoute } from '@/utils/moduleNavigation'
 import { useConsolePageDescriptor } from '@common-ui'
@@ -204,8 +199,6 @@ const testPageSize = ref(20)
 const testResult = ref(null)
 const testError = ref('')
 
-const statusType = (s) => ({ active: 'success', inactive: 'info', error: 'danger' }[s] || 'primary')
-const statusText = (s) => ({ active: t('service.graph.statusRunning'), inactive: t('service.graph.statusInactive'), error: t('service.graph.statusError') }[s] || s)
 
 const exampleRequest = computed(() => {
   if (!service.value) return ''
@@ -241,8 +234,9 @@ const clearTest = () => {
   testParams.value = {}
 }
 
-const copyText = (text) => {
-  navigator.clipboard?.writeText(text).then(() => ElMessage.success(t('service.common.copied')))
+const copyText = async text => {
+  if (await copyToClipboard(text)) ElMessage.success(t('service.common.copied'))
+  else ElMessage.error(t('service.common.copyFailed'))
 }
 
 onMounted(async () => {
@@ -258,14 +252,6 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.graph-service-detail {
-  padding: 24px;
-  background: var(--addp-bg-secondary);
-}
-.page-header { display: flex; align-items: center; gap: 12px; margin-bottom: 24px; }
-.header-actions { margin-left: auto; display: flex; align-items: center; gap: 10px; }
-.detail-content { display: flex; flex-direction: column; gap: 16px; }
-.info-card { }
 .cypher-block {
   background: var(--addp-bg-secondary);
   color: var(--addp-text-primary);

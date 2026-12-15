@@ -1,5 +1,12 @@
 {
   "service": {
+    "management": {
+      "overview": "概览",
+      "configuration": "来源与配置",
+      "invoke": "调用与测试",
+      "more": "更多",
+      "engineId": "服务引擎 ID"
+    },
     "access": {
       "title": "应用调用权",
       "consumer": "选择 API 消费方",
@@ -124,6 +131,7 @@
       "hoursAgo": "{n} 小时前",
       "daysAgo": "{n} 天前",
       "sourceType": {
+        "map": "地图服务",
         "query": "查询服务",
         "registered": "注册服务",
         "tile": "瓦片服务",
@@ -139,6 +147,9 @@
     "catalog": {
       "sourcesFailed": "部分服务未能加载：{sources}",
       "title": "服务目录",
+      "manageMap": "地图服务管理",
+      "manageTile": "瓦片服务管理",
+      "manageGraph": "图查询服务管理",
       "manageQuery": "查询服务管理",
       "manageRegistered": "注册服务管理",
       "tabAll": "全部服务",
