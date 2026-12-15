@@ -48,6 +48,10 @@ func projectFileAuthorizationFacts(lookup metadataNodeLookup, item models.MetaIt
 	// This first projection describes one file DataItem, never its internal
 	// tables. Object storage is not admitted by the GeoPackage file contract.
 	identity := authorizationfacts.FileCompositionBoundary{Format: format}
+	if identity.SingleTableFile() && (item.ItemType != plugin.EngineCatalogTermFile ||
+		commonjson.String(item.Attributes, "storage", "engine_type") != "hdfs" || commonjson.Section(item.Attributes, "item.format_plugin") != nil) {
+		return finish(authorizationfacts.AuthorizationBasisUnsupported)
+	}
 	if (format == "geopackage" || identity.RequiresExactNFSRead()) && item.ItemType != plugin.EngineCatalogTermFile {
 		return finish(authorizationfacts.AuthorizationBasisUnsupported)
 	}
@@ -121,7 +125,7 @@ func projectFileAuthorizationFacts(lookup metadataNodeLookup, item models.MetaIt
 			return finish(authorizationfacts.AuthorizationBasisNeedsRefresh)
 		}
 	}
-	if !hasRefs && layout == "single" && (format == "smwu" || format == "ifc" || format == "geojson" || format == "grib" || identity.RequiresExactNFSRead() || identity.ImageFormat()) {
+	if !hasRefs && layout == "single" && (identity.SingleTableFile() || format == "smwu" || format == "ifc" || format == "geojson" || format == "grib" || identity.RequiresExactNFSRead() || identity.ImageFormat()) {
 		required := true
 		refs = []fileAuthorizationRef{{Path: item.FullName, Role: identity.PrimaryRole(), Required: &required, Primary: true}}
 	}
@@ -135,7 +139,7 @@ func projectFileAuthorizationFacts(lookup metadataNodeLookup, item models.MetaIt
 	if len(refs) == 0 {
 		return finish(authorizationfacts.AuthorizationBasisIncomplete)
 	}
-	if len(refs) > authorizationfacts.MaxFileCompositionRefs {
+	if len(refs) > authorizationfacts.MaxFileCompositionRefs || identity.SingleTableFile() && len(refs) != 1 {
 		return finish(authorizationfacts.AuthorizationBasisNeedsRefresh)
 	}
 	if format == "geopackage" {

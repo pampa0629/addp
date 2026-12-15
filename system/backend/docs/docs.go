@@ -21586,6 +21586,9 @@ const docTemplatesystem = `{
                 "full_name": {
                     "type": "string"
                 },
+                "index_read": {
+                    "$ref": "#/definitions/authorizationfacts.Binding"
+                },
                 "item_fingerprint": {
                     "type": "string"
                 },
@@ -21601,6 +21604,9 @@ const docTemplatesystem = `{
                 },
                 "schema_version": {
                     "type": "string"
+                },
+                "single_file_read": {
+                    "$ref": "#/definitions/authorizationfacts.Binding"
                 },
                 "table_uuid": {
                     "description": "TableUUID identifies the native Iceberg table across snapshot commits.",

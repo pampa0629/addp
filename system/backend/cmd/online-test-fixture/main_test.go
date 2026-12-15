@@ -1441,6 +1441,9 @@ func TestRasterCapacityAddsOnlyManagerCreateAndRead(t *testing.T) {
 }
 
 func TestElasticsearchFixtureUsesOnlyReadConsumerAndSeparateProvisioner(t *testing.T) {
+	if !slices.Equal(suiteSourceInitializerPermissions("elasticsearch-consumer-flow"), sourceInitializerPermissions) {
+		t.Fatal("Elasticsearch needs a separate source initializer without scan or execution permissions")
+	}
 	permissions, err := suitePermissions("elasticsearch-consumer-flow")
 	if err != nil || len(permissions) != 10 || !needsEngineProvisioner("elasticsearch-consumer-flow") {
 		t.Fatalf("unexpected ES fixture: %v %v", permissions, err)

@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Verify an authenticated ES index through System, Meta, Manager and Develop."""
 from __future__ import annotations
+import argparse
 import importlib.util
+import tempfile
+import uuid
 import json
 import os
 from pathlib import Path
@@ -19,6 +22,11 @@ SuiteError = SUPPORT.SuiteError
 spec = importlib.util.spec_from_file_location('es_spark_online_evidence', Path(__file__).with_name('spark-online-evidence.py'))
 SPARK = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(SPARK)
+spec = importlib.util.spec_from_file_location('es_online_registration', Path(__file__).with_name('online-engine-registration.py'))
+REGISTRATION = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(REGISTRATION)
+
+INDICES = ('addp_orders.v1', 'addp_empty.v1')
 
 
 def locator(engine_id, item):
@@ -155,7 +163,7 @@ def execute_workflow(client, target, empty, cluster_id, deadline):
     raise SuiteError('ES Spark workflow did not converge')
 
 
-def run(client, tenant_id, engine_id, timeout):
+def verify_consumer(client, tenant_id, engine_id):
     # The standard Online runner enforces a dedicated tenant and deployment.
     context = SUPPORT._object(client.request('GET', '/api/v1/system/auth/context', (200,)).payload, 'identity')
     principal = SUPPORT._object(context.get('principal'), 'principal')
@@ -178,8 +186,67 @@ def run(client, tenant_id, engine_id, timeout):
         SPARK.require_compute_cluster(cluster_id, engines, clusters)
     except ValueError as error:
         raise SuiteError(str(error)) from error
-    deadline = time.monotonic() + timeout
-    scan = SUPPORT.wait_for_scan(client, engine_id, deadline)
+    return str(principal['id']), cluster_id
+
+
+def data_access(client, tenant, engine, timeout, *, prepare=False, cleanup=False):
+    require = SUPPORT.required_environment
+    path = Path(require('ADDP_ONLINE_SECRET_DIR'), 'elasticsearch-grants.json')
+    identity = dict(run_id=require('ADDP_ONLINE_TEST_RUN_ID'), engine_id=engine, tenant_id=tenant)
+    targets = [REGISTRATION.ExactRecordGrants.target(engine, None, name, 'index', 'service') for name in INDICES]
+
+    def checkpoint(pending):
+        state['pending'] = pending
+        with tempfile.NamedTemporaryFile(dir=path.parent, mode='w', delete=False) as stream:
+            json.dump(state, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(stream.name, path)
+
+    if prepare or cleanup:
+        REGISTRATION.require_external_environment(os.environ)
+        if cleanup and not path.exists():
+            return  # Preparation failed before the first possible Grant write.
+        issuer = SUPPORT.GatewayClient(require('GATEWAY_URL'), require('ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN'), min(timeout, 30))
+        grants = REGISTRATION.ExactRecordGrants(issuer, client, tenant, action='read', on_change=checkpoint)
+        identity.update(operator=grants.operator, principal=grants.recipient)
+    else:
+        if any(os.environ.get(key) for key in ('ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN', 'ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN')):
+            raise SuiteError('consumer must run without provisioning or issuer credentials')
+        identity['principal'], cluster = verify_consumer(client, tenant, engine)
+
+    if prepare:
+        if path.exists() or verify_consumer(client, tenant, engine)[0] != grants.recipient:
+            raise SuiteError('preparation must be new and bound to the same consumer')
+        deadline = time.monotonic() + timeout
+        state = dict(identity, deadline=deadline, scan=SUPPORT.wait_for_scan(client, engine, deadline))
+        for name in INDICES:
+            grants.grant(engine, None, name, 'index', namespace_term='service')
+        return
+
+    state = json.loads(path.read_text())
+    if any(state.get(k) != v for k, v in identity.items()):
+        raise SuiteError('Elasticsearch preparation identity changed')
+    pending = state['pending']
+    commands = [row['request_id'] for row in pending]
+    if (len(set(commands)) != len(commands) or len(pending) > len(targets)
+            or any(row['engine'] != engine or row['action'] != 'read' or row['target'] not in targets
+                   or str(uuid.UUID(row['request_id'])) != row['request_id'] for row in pending)):
+        raise SuiteError('invalid Elasticsearch Grant checkpoint')
+    if cleanup:
+        grants.pending = pending
+        result = grants.cleanup()
+        result.update(request_ids=commands, read_denied=True)
+        Path(require('ADDP_ONLINE_ARTIFACT_DIR'), 'elasticsearch-cleanup.json').write_text(json.dumps(result))
+        return
+    if ([row['target'] for row in pending] != targets or not all(row['confirmed'] for row in pending)
+            or time.monotonic() >= state['deadline']):
+        raise SuiteError('both confirmed index Grants must be available within the original budget')
+    return identity['principal'], cluster, state['scan'], state['deadline'], commands
+
+
+def run(client, tenant_id, engine_id, timeout):
+    principal, cluster_id, scan, deadline, commands = data_access(client, tenant_id, engine_id, timeout)
     item = SUPPORT.find_item(client, engine_id, 'addp_orders.v1', 'index')
     empty = SUPPORT.find_item(client, engine_id, 'addp_empty.v1', 'index')
     target = locator(engine_id, item)
@@ -194,7 +261,7 @@ def run(client, tenant_id, engine_id, timeout):
     }, deadline)
     validate_rows(queried, 25, projected=True, ordered=True)
     spark = execute_workflow(client, target, locator(engine_id, empty), cluster_id, deadline)
-    return {'engine_id': engine_id, 'tenant_id': tenant_id, 'principal_id': str(principal['id']), 'spark': spark,
+    return {'engine_id': engine_id, 'tenant_id': tenant_id, 'principal_id': principal, 'spark': spark, 'read_grants': commands,
             'scan_execution_id': scan, 'query_execution_id': execution,
             'index_locator': target, 'empty_index_locator': locator(engine_id, empty),
             'index_item_id': item['id'], 'empty_item_id': empty['id'],
@@ -231,6 +298,14 @@ def main():
     engine = SUPPORT.positive_int(SUPPORT.required_environment('ADDP_ONLINE_ELASTICSEARCH_ENGINE_ID'), 'engine')
     timeout = float(os.environ.get('ADDP_ONLINE_TEST_TIMEOUT_SECONDS', '900'))
     client = SUPPORT.GatewayClient(SUPPORT.required_environment('GATEWAY_URL'), SUPPORT.required_environment('ADDP_ONLINE_TEST_USER_ACCESS_TOKEN'), min(timeout, 30))
+    parser = argparse.ArgumentParser()
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--prepare-data-access', action='store_true')
+    mode.add_argument('--cleanup-data-access', action='store_true')
+    args = parser.parse_args()
+    if args.prepare_data_access or args.cleanup_data_access:
+        data_access(client, tenant, engine, timeout, prepare=args.prepare_data_access, cleanup=args.cleanup_data_access)
+        return 0
     report = run(client, tenant, engine, timeout)
     report['browser'] = run_browser(report)
     Path(SUPPORT.required_environment('ADDP_ONLINE_ARTIFACT_DIR'), 'elasticsearch-consumer-flow.json').write_text(json.dumps(report, ensure_ascii=False, indent=2))
@@ -241,6 +316,6 @@ def main():
 if __name__ == '__main__':
     try:
         raise SystemExit(main())
-    except (SuiteError, OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+    except (SuiteError, REGISTRATION.RegistrationError, OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
         print(str(error), file=sys.stderr)
         raise SystemExit(1)

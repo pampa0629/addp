@@ -20,7 +20,9 @@ func checkObjectPreviewVisibility(c *gin.Context, req *preview.PreviewResolverRe
 		return false, commonClient.ErrMetadataQueryUnavailable
 	}
 	target := plugin.FileItemPath(req.Engine.ID, req.ItemFullName)
-	if req.ItemType == "object" {
+	if req.ItemType == "index" {
+		target = plugin.IndexItemPath(req.Engine.ID, req.ItemFullName)
+	} else if req.ItemType == "object" {
 		var err error
 		target, err = plugin.ObjectItemPathFromRefPath(req.Engine.ID, req.ItemFullName)
 		if err != nil {
