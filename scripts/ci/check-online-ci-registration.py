@@ -211,6 +211,8 @@ def select_execution_runner(repository: Path, environment: dict[str, str]) -> No
     # The runner does not test the schema package. Explicit fixture reads
     # are still selected by the Make input scan below.
     focused_ci.update(path for path in files if re.fullmatch(r"common/schema/[^/]+_test\.go", path))
+    # Root browser specs are run by Console. Keep any explicitly read by Execution.
+    focused_ci.update(path for path in files if re.fullmatch(r"console/frontend/e2e/[^/]+\.spec\.js", path))
     # Go package dependencies and dynamically provisioned services stay covered at their owners.
     shared = (
         ".github/", "scripts/", "business/", "console/", "engines/", "graph/",

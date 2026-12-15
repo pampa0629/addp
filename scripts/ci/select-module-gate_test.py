@@ -848,6 +848,7 @@ class SelectModuleGateTest(unittest.TestCase):
         changed = source.replace("bounded_execution_supervisor.go", "new_worker.go")
         self.commit(MODULE.MODULE_SELECTOR, changed)
         self.commit("scripts/ci/select-image-services.py")
+        self.commit("scripts/ci/check-build-registration.py")
         self.commit("scripts/ci/check-online-ci-registration.py")
         control = (self.repository / MODULE.CHANGE_SELECTOR).read_text()
         event = self.commit(MODULE.CHANGE_SELECTOR, control + "\ndef standalone_example():\n    return True\n")
