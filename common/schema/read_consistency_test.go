@@ -42,8 +42,11 @@ func openExecutionReaders(t *testing.T) (*gorm.DB, *gorm.DB) {
 func TestStatisticsDuringCompletion(t *testing.T) {
 	reader, writer := openExecutionReaders(t)
 	ctx := t.Context()
-	row := execution.TaskExecution{ExecutionID: "observed", TenantID: 7, Module: execution.ModuleMeta, TaskType: execution.TaskTypeScan, Source: execution.ModuleMeta, TriggerType: execution.TriggerTypeManual, Status: execution.ExecutionStatusRunning}
-	if err := writer.Create(&row).Error; err != nil {
+	row := execution.TaskExecution{
+		ExecutionID: "observed", TenantID: 7, Module: execution.ModuleMeta, TaskType: execution.TaskTypeScan,
+		Source: execution.ModuleMeta, TriggerType: execution.TriggerTypeManual, Status: execution.ExecutionStatusRunning,
+	}
+	if err := writer.WithContext(ctx).Create(&row).Error; err != nil {
 		t.Fatal(err)
 	}
 	hook := &afterRead{Interface: logger.Discard, commit: func() {
@@ -63,6 +66,27 @@ func TestStatisticsDuringCompletion(t *testing.T) {
 	}
 }
 
+func checkExecutionPageDuringInsert(t *testing.T, ctx context.Context, reader, writer *gorm.DB) {
+	t.Helper()
+	row := execution.TaskExecution{
+		ExecutionID: uuid.NewString(), TenantID: 7, Module: execution.ModuleMeta, TaskType: uuid.NewString(),
+		Source: execution.ModuleMeta, TriggerType: execution.TriggerTypeManual, Status: execution.ExecutionStatusSuccess,
+	}
+	hook := &afterRead{Interface: logger.Discard, commit: func() {
+		if err := writer.WithContext(ctx).Create(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}}
+	repo := execution.NewTaskExecutionRepository(reader.Session(&gorm.Session{Logger: hook}))
+	filter := execution.TaskExecutionFilter{TenantID: 7, TaskType: row.TaskType, Page: 1, PageSize: 10}
+	for want := 0; want <= 1; want++ {
+		rows, total, err := repo.List(ctx, filter)
+		if err != nil || hook.commit != nil || total != int64(want) || len(rows) != want || want == 1 && rows[0].ExecutionID != row.ExecutionID {
+			t.Fatalf("observation %d got total=%d rows=%d error=%v", want, total, len(rows), err)
+		}
+	}
+}
+
 func TestExecutionReadConsistency(t *testing.T) {
 	reader, writer := openExecutionReaders(t)
 	CheckExecutionReadConsistency(t, reader, writer)
@@ -75,6 +99,7 @@ func CheckExecutionReadConsistency(t *testing.T, reader, writer *gorm.DB) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
+	checkExecutionPageDuringInsert(t, ctx, reader, writer)
 	task := uuid.NewString()
 	actor, member, version := int64(31), int64(6), int64(1)
 	scope := execution.ReadScope{TenantID: 7, Module: execution.ModuleDevelop, PrincipalID: actor,
@@ -104,7 +129,9 @@ func CheckExecutionReadConsistency(t *testing.T, reader, writer *gorm.DB) {
 			page := filter
 			page.Page = i + 1
 			rows, total, err := r.List(allowed, page)
-			if err != nil || total != int64(len(ids)) || i < len(ids) && (len(rows) != 1 || rows[0].ExecutionID != ids[i]) || i == len(ids) && len(rows) != 0 {
+			if err != nil || total != int64(len(ids)) ||
+				i < len(ids) && (len(rows) != 1 || rows[0].ExecutionID != ids[i]) ||
+				i == len(ids) && len(rows) != 0 {
 				t.Fatalf("%s page %d: total=%d rows=%d err=%v", status, page.Page, total, len(rows), err)
 			}
 		}
@@ -122,11 +149,12 @@ func CheckExecutionReadConsistency(t *testing.T, reader, writer *gorm.DB) {
 			}
 		case execution.ExecutionStatusRunning:
 			want.RunningCount = 1
-			if err != nil || len(events.Items) != 1 || events.Items[0].Kind != "started" || row.Attempt != 1 {
+			if err != nil || len(events.Items) != 1 || events.Items[0].Kind != "started" ||
+				events.Items[0].ExecutionID != current.ExecutionID || events.Items[0].Attempt != 1 || row.Attempt != 1 {
 				t.Fatalf("claim/event mismatch: %v", err)
 			}
 		}
-		if len(ids) == 3 {
+		if status == execution.ExecutionStatusRunning {
 			want.FailedCount = 1
 			want.AvgExecutionTimeMs = 200
 		}
@@ -144,7 +172,7 @@ func CheckExecutionReadConsistency(t *testing.T, reader, writer *gorm.DB) {
 		check(r, "running", extra.ExecutionID, current.ExecutionID, old.ExecutionID)
 	}
 	abort := errors.New("abort caller transaction")
-	change := func(uncommitted *execution.TaskExecutionRepository, rollback bool) error {
+	change := func(observer *execution.TaskExecutionRepository, rollback bool) error {
 		return writer.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 			opts := execution.ClaimOptions{Module: scope.Module, TaskType: task, Source: scope.Module, WorkerID: "observer-check", LeaseDuration: time.Minute}
 			_, lease, err := execution.ClaimNext(ctx, tx, opts)
@@ -155,11 +183,12 @@ func CheckExecutionReadConsistency(t *testing.T, reader, writer *gorm.DB) {
 				return err
 			}
 			candidate := extra
-			if err := execution.NewTaskExecutionRepository(tx).Create(ctx, &candidate); err != nil {
+			writerRepo := execution.NewTaskExecutionRepository(tx)
+			if err := writerRepo.Create(ctx, &candidate); err != nil {
 				return err
 			}
-			published(execution.NewTaskExecutionRepository(tx))
-			initial(uncommitted)
+			published(writerRepo)
+			initial(observer)
 			if rollback {
 				return abort
 			}
@@ -180,7 +209,7 @@ func CheckExecutionReadConsistency(t *testing.T, reader, writer *gorm.DB) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	published(repo)
+	published(repo.ForCurrentActor(7, actor, member, version))
 	for _, view := range []struct {
 		ctx  context.Context
 		repo *execution.TaskExecutionRepository

@@ -125,7 +125,14 @@ func TestPlatformMySQLExecutionLifecycle(t *testing.T) {
 		}
 	}
 	t.Run("read_consistency", func(t *testing.T) {
-		CheckExecutionReadConsistency(t, db, db)
+		// Hold one physical connection across the snapshot and the subsequent
+		// default transaction. The peer uses another connection from the pool.
+		if err := db.Connection(func(reader *gorm.DB) error {
+			CheckExecutionReadConsistency(t, reader.Session(&gorm.Session{}), db)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
 	})
 	now := time.Now().UTC()
 	health := runtimehealth.NewRepository(db)

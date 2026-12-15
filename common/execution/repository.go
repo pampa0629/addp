@@ -162,23 +162,30 @@ func (r *TaskExecutionRepository) ListChildrenByParentExecutionID(ctx context.Co
 
 // List 分页查询（支持多种过滤条件）
 func (r *TaskExecutionRepository) List(ctx context.Context, filter TaskExecutionFilter) ([]*TaskExecution, int64, error) {
-	query := r.buildFilterQuery(ctx, filter)
-
-	// 计算总数
 	var total int64
-	if err := query.Count(&total).Error; err != nil {
-		return nil, 0, err
+	var executions []*TaskExecution
+	read := func(tx *gorm.DB) error {
+		query := NewTaskExecutionRepository(tx).buildFilterQuery(ctx, filter)
+		if err := query.Count(&total).Error; err != nil {
+			return err
+		}
+		return query.Order("created_at DESC, id DESC").
+			Offset((filter.Page - 1) * filter.PageSize).
+			Limit(filter.PageSize).
+			Find(&executions).Error
 	}
 
-	// 分页查询
-	var executions []*TaskExecution
-	err := query.
-		Order("created_at DESC, id DESC").
-		Offset((filter.Page - 1) * filter.PageSize).
-		Limit(filter.PageSize).
-		Find(&executions).Error
-
-	return executions, total, err
+	// Monitor 已持有整次观察的快照。调用方已有事务时沿用其视图及未提交写入。
+	var err error
+	if _, inTx := r.db.Statement.ConnPool.(gorm.TxCommitter); inTx {
+		err = read(r.db)
+	} else {
+		err = r.db.WithContext(ctx).Transaction(read, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	return executions, total, nil
 }
 
 // GetStatistics 获取执行统计信息
