@@ -129,10 +129,19 @@
                 {{ t('develop.taskManagement.edit') }}
               </el-button>
               <MonitorExecutionsButton module="develop" scope="execution" :execution-id="row.last_execution_id || ''" size="small">{{ t('develop.taskManagement.latestExecution') }}</MonitorExecutionsButton>
-              <el-dropdown v-if="authStore.hasPermission('monitor.execution.read') || authStore.hasPermission('develop.task.delete')" trigger="click">
+              <el-dropdown v-if="['query', 'workflow'].includes(row.dev_type) || authStore.hasPermission('monitor.execution.read') || authStore.hasPermission('develop.task.delete')" trigger="click">
                 <el-button size="small">{{ t('develop.taskManagement.moreActions') }}</el-button>
                 <template #dropdown>
                   <el-dropdown-menu>
+                    <el-dropdown-item v-if="['query', 'workflow'].includes(row.dev_type)" @click="releaseTask = row">
+                      {{ t('develop.releases.title') }}
+                    </el-dropdown-item>
+                    <el-dropdown-item v-if="['query', 'workflow'].includes(row.dev_type)" @click="environmentTask = row">
+                      {{ t('develop.environment.title') }}
+                    </el-dropdown-item>
+                    <el-dropdown-item v-if="['query', 'workflow'].includes(row.dev_type)" @click="revisionTask = row">
+                      {{ t('develop.revisions.title') }}
+                    </el-dropdown-item>
                     <el-dropdown-item v-if="authStore.hasPermission('monitor.execution.read')">
                       <MonitorExecutionsButton module="develop" :task-type="row.dev_type" :source-task-id="row.id" scope="task" text>{{ t('develop.taskManagement.executionRecords') }}</MonitorExecutionsButton>
                     </el-dropdown-item>
@@ -158,6 +167,14 @@
         />
       </div>
     </div>
+
+    <TaskReleases v-if="releaseTask" :key="releaseTask.id" :task="releaseTask"
+      :editable="authStore.hasPermission('develop.task.update')" :executable="authStore.hasPermission('develop.task.execute')"
+      @changed="loadTasks" @close="releaseTask = null" />
+    <TaskEnvironment v-if="environmentTask" :key="environmentTask.id" :task="environmentTask"
+      :editable="authStore.hasPermission('develop.task.update')" @changed="loadTasks" @close="environmentTask = null" />
+    <TaskRevisions v-if="revisionTask" :key="revisionTask.id" :task="revisionTask"
+      :editable="authStore.hasPermission('develop.task.update')" @changed="loadTasks" @close="revisionTask = null" />
 
     <!-- 执行对话框 -->
     <el-dialog
@@ -198,6 +215,10 @@
 </template>
 
 <script setup>
+import TaskReleases from '@/components/TaskReleases.vue'
+import TaskEnvironment from '@/components/TaskEnvironment.vue'
+import TaskRevisions from '@/components/TaskRevisions.vue'
+
 import { ref, reactive, onMounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -247,6 +268,10 @@ const pagination = reactive({
   page_size: 20,
   total: 0
 })
+
+const releaseTask = ref(null)
+const environmentTask = ref(null)
+const revisionTask = ref(null)
 
 // 执行对话框
 const executeDialogVisible = ref(false)

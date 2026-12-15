@@ -23,7 +23,7 @@
       </div>
       <div class="toolbar-right">
         <el-button
-          v-if="authStore.hasPermission('develop.task.execute') && ['failed', 'timeout', 'cancelled'].includes(execution?.status)"
+          v-if="taskOrigin?.environment !== 'production' && authStore.hasPermission('develop.task.execute') && ['failed', 'timeout', 'cancelled'].includes(execution?.status)"
           type="success"
           @click="handleRetry"
         >
@@ -45,6 +45,10 @@
 
     <p class="execution-result-identity">
       <strong>{{ execution?.source_task_name || execution?.dev_task?.name || '—' }}</strong>
+      <el-tag v-if="taskOrigin?.environment === 'production'" type="warning">
+        {{ t('develop.releases.title') }} #{{ taskOrigin.release_number }} · V{{ taskOrigin.revision_number }}
+      </el-tag>
+      <el-tag v-else-if="taskOrigin?.environment === 'development'" type="info">{{ t('develop.releases.development') }}</el-tag>
       <span>{{ executionId }}</span>
     </p>
 
@@ -269,6 +273,7 @@ let routeDataReady = false
 
 const executionResult = computed(() => execution.value?.metadata?.result || null)
 const executionInputs = computed(() => execution.value?.execution_config?.inputs || {})
+const taskOrigin = computed(() => executionInputs.value.task_origin)
 const resourceEnginesById = computed(() => Object.fromEntries(
   resourceEngines.value.map(engine => [String(engine.id), engine])
 ))

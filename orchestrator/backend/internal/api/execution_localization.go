@@ -16,7 +16,10 @@ import (
 // Orchestrator owns step orchestration facts, not child business results.
 type orchestrationExecutionResponse struct {
 	*execution.Observation
-	Metadata orchestrationExecutionMetadata `json:"metadata"`
+	Environment   string                         `json:"environment,omitempty"`
+	ReleaseNumber int64                          `json:"release_number,omitempty"`
+	Revision      int64                          `json:"revision,omitempty"`
+	Metadata      orchestrationExecutionMetadata `json:"metadata"`
 }
 
 type orchestrationExecutionMetadata struct {
@@ -48,6 +51,18 @@ func localizeExecutionFailure(c *gin.Context, item *execution.TaskExecution) *or
 	}
 	response := &orchestrationExecutionResponse{Observation: execution.Observe(item),
 		Metadata: orchestrationExecutionMetadata{StepResults: map[string]orchestrationStepResponse{}}}
+	if item.ExecutionConfig["schema_version"] == execution.ProductionSchema {
+		var production execution.ProductionPlan
+		data, err := json.Marshal(item.ExecutionConfig["production"])
+		id, idErr := execution.ParseSourceTaskIDUint(item.SourceTaskID)
+		if err == nil && idErr == nil && json.Unmarshal(data, &production) == nil && production.Release.Module == execution.ModuleOrchestrator && production.Release.TaskID == id && production.Release.Number > 0 && production.Release.Revision > 0 {
+			response.Environment = "production"
+			response.ReleaseNumber = production.Release.Number
+			response.Revision = production.Release.Revision
+		}
+	} else if item.ExecutionConfig["schema_version"] == "orchestrator.execution/v1" && item.ExecutionConfig["production"] == nil && item.TriggerType == "manual" {
+		response.Environment = "development"
+	}
 	if code, ok := response.ErrorDetails["code"].(string); ok {
 		if message, known := orchi18n.ExecutionFailureMessage(commoni18n.GetLang(c), code); known {
 			response.ErrorDetails["message"] = message

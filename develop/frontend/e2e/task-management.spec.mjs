@@ -287,7 +287,7 @@ for (const canDelete of [false, true]) test(`task action menu has no empty entri
   context.authorization.role_assignments[0].permissions = ['develop.task.read', ...(canDelete ? ['develop.task.delete'] : [])]
   await page.route('**/api/v1/system/auth/context', route => fulfillJSON(route, context))
   await page.goto('/tasks')
-  const row = page.locator('.el-table__body-wrapper tbody tr').first()
+  const row = page.locator('.el-table__body-wrapper tbody tr').last()
   await expect(row).toBeVisible()
   await expect(row.getByRole('button', { name: '最近执行', exact: true })).toHaveCount(0)
   if (!canDelete) await expect(row.getByRole('button', { name: '更多', exact: true })).toHaveCount(0)
@@ -297,4 +297,263 @@ for (const canDelete of [false, true]) test(`task action menu has no empty entri
     await expect(menu).toBeVisible()
     await expect(menu.getByRole('menuitem')).toHaveText(['删除'])
   }
+})
+
+test('read-only users can inspect workflow history without submit or restore actions', async ({ page }) => {
+  await installMockBackend(page)
+  const context = structuredClone(developAuthContext)
+  context.authorization.role_assignments[0].permissions = ['develop.task.read']
+  await page.route('**/api/v1/system/auth/context', route => fulfillJSON(route, context))
+  const base = '**/api/v1/develop/task-definitions/41'
+  const task = { id: 41, dev_type: 'workflow', version: 3, content: { workflow_definition: { tasks: [] } } }
+  await page.route(base, route => fulfillJSON(route, task))
+  await page.route(base + '/revisions?*', route => fulfillJSON(route, { data: [{ revision_number: 1 }], total: 1 }))
+  await page.route(base + '/revisions/1', route => fulfillJSON(route, { revision_number: 1, draft: task }))
+  await page.goto('/tasks')
+  await page.locator('.el-table__body-wrapper tbody tr').first().getByRole('button', { name: '更多', exact: true }).click()
+  const actions = page.locator('.el-dropdown-menu:visible')
+  await expect(actions.getByRole('menuitem')).toHaveText(['生产发布', '环境配置', '版本历史'])
+  await actions.getByRole('menuitem', { name: '版本历史' }).click()
+  const drawer = page.locator('.el-drawer')
+  await drawer.getByRole('button', { name: 'V1' }).click()
+  await expect(drawer).toContainText('工作流与节点顺序')
+  await expect(drawer.getByRole('button', { name: /提交版本|恢复到草稿/ })).toHaveCount(0)
+})
+
+test('revision drawer compares saved definitions and never retries a stale restore', async ({ page }) => {
+  const task = { id: 41, name: 'report', dev_type: 'query', status: 'active', version: 4, content: { query_type: 'sql', query: 'SELECT 2' } }
+  await installMockBackend(page, { taskItems: [task] })
+  const base = '**/api/v1/develop/task-definitions/41'
+  const revision = { revision_number: 1, message: 'baseline', submitted_by: 4, submitted_at: '2026-12-01T10:00:00Z', content_hash: 'a'.repeat(64) }
+  const calls = []
+  await page.route(base, route => fulfillJSON(route, task))
+  await page.route(base + '/revisions?*', route => fulfillJSON(route, { data: [revision], total: 1 }))
+  await page.route(base + '/revisions/1', route => fulfillJSON(route, {
+    ...revision, draft: { ...task, content: { query_type: 'sql', query: 'SELECT 1' } }
+  }))
+  await page.route(base + '/revisions/1/restore', route => {
+    calls.push(route.request().postDataJSON())
+    return route.fulfill({ status: 409, json: { error_code: 'resource_version_conflict', error: 'Stale draft' } })
+  })
+  await page.route(base + '/revisions', route => {
+    calls.push(route.request().postDataJSON())
+    return fulfillJSON(route, { revision_number: 2, version: 6 })
+  })
+  await page.goto('/tasks')
+  await page.getByRole('button', { name: '更多', exact: true }).click()
+  await page.getByRole('menuitem', { name: '版本历史' }).click()
+  const drawer = page.locator('.el-drawer')
+  await drawer.locator('summary').click()
+  await expect(drawer.locator('details pre')).toContainText('SELECT 2')
+  await drawer.locator('summary').click()
+  await drawer.getByRole('button', { name: 'V1' }).click()
+  await expect(drawer.locator('.pair pre').first()).toHaveText('SELECT 1')
+  await expect(drawer.locator('.pair pre').nth(1)).toHaveText('SELECT 2')
+  await drawer.getByPlaceholder('版本说明').fill('new definition')
+  await drawer.getByRole('button', { name: '恢复到草稿' }).click()
+  await page.locator('.el-message-box').getByRole('button', { name: '恢复到草稿' }).click()
+  await expect(drawer).toContainText('Stale draft')
+  await expect(drawer.getByPlaceholder('版本说明')).toHaveValue('new definition')
+  expect(calls).toEqual([{ version: 4 }])
+  task.version = 5
+  await drawer.getByRole('button', { name: '重新加载' }).click()
+  await expect(drawer.locator('.pair pre')).toHaveCount(0)
+  await drawer.getByRole('button', { name: '提交版本' }).click()
+  await expect(drawer.getByPlaceholder('版本说明')).toHaveValue('')
+  expect(calls).toEqual([{ version: 4 }, { version: 5, message: 'new definition' }])
+})
+
+for (const locale of ['zh-cn', 'en']) test(`environment checks are read-only and a stale save keeps the mapping (${locale})`, async ({ page }) => {
+  const task = { id: 41, name: 'roads', dev_type: 'workflow', status: 'active' }
+  await installMockBackend(page, { taskItems: [task], locale })
+  const text = locale === 'zh-cn'
+    ? ['更多', '环境配置', '与开发共用', '目标名称', '检查配置', '保存配置', '开发和生产共用写入目标', '引擎与路径结构检查通过']
+    : ['More', 'Environment settings', 'Use development resource', 'Output name', 'Check settings', 'Save settings', 'Development and production share a destination', 'Engine and path structure checks passed']
+  const resource = { locator: 'addp://engine/2/path/reports?type=schema', name: 'roads_test' }
+  const slot = { role: 'target', node: 'save', operator: 'save', field: 'target_resource', development: resource,
+    production: resource, resource_type: 'schema', shared_write: true }
+  const data = { version: 5, engines: [{ id: 2, name: 'PG' }], slots: [slot], runtime_id: 12 }
+  const calls = []
+  await page.route('**/api/v1/develop/task-definitions/41/environment-*', route => {
+    const req = route.request()
+    if (req.method() === 'GET') return fulfillJSON(route, data)
+    calls.push([req.method(), req.postDataJSON()])
+    if (req.method() === 'POST') return fulfillJSON(route, { ...data, slots: [{ ...slot, shared_write: false }] })
+    return route.fulfill({ status: 409, json: { error: 'Draft updated', error_code: 'resource_version_conflict' } })
+  })
+  await page.goto('/tasks')
+  await page.getByRole('button', { name: text[0], exact: true }).click()
+  await page.getByRole('menuitem', { name: text[1] }).click()
+  const drawer = page.locator('.el-drawer')
+  await expect(drawer).toContainText(text[6])
+  await expect(drawer).toContainText('PG / reports / roads_test')
+  await drawer.getByText(text[2], { exact: true }).click()
+  const name = drawer.getByPlaceholder(text[3])
+  await name.fill('roads_prod')
+  await expect(drawer).not.toContainText(text[6])
+  await drawer.getByRole('button', { name: text[4] }).click()
+  await expect(drawer).toContainText(text[7])
+  const expected = { version: 5, bindings: [{ node: 'save', operator: 'save', field: 'target_resource', role: 'target',
+    development: resource, production: { ...resource, name: 'roads_prod' } }] }
+  expect(calls).toEqual([['POST', expected]])
+  await drawer.getByRole('button', { name: text[5] }).click()
+  await expect(drawer).toContainText('Draft updated')
+  await expect(name).toHaveValue('roads_prod')
+  expect(calls).toEqual([['POST', expected], ['PUT', expected]])
+})
+
+test('environment settings discard stale mappings explicitly and never expose save to read-only viewers', async ({ page }) => {
+  const task = { id: 41, name: 'query', dev_type: 'query', status: 'active' }
+  await installMockBackend(page, { taskItems: [task] })
+  const calls = []
+  const slot = { role: 'engine', field: 'engine_id', development: { engine_id: 7 }, production: { engine_id: 7 } }
+  const stale = { ...slot, development: { engine_id: 6 }, production: { engine_id: 8 } }
+  const data = { version: 4, engines: [
+    { id: 7, name: 'Dev', lifecycle_state: 'active', connection_status: 'online' },
+    { id: 8, name: 'Prod', lifecycle_state: 'active', connection_status: 'online' },
+    { id: 9, name: 'Offline', lifecycle_state: 'active', connection_status: 'offline' }
+  ], query_engine_ids: [7, 8, 9], slots: [slot] }
+  await page.route('**/api/v1/develop/task-definitions/41/environment-bindings', route => {
+    if (route.request().method() === 'GET') return fulfillJSON(route, { ...data, stale: [stale] })
+    calls.push(route.request().postDataJSON())
+    return fulfillJSON(route, { ...data, version: 5 })
+  })
+  const open = async () => {
+    await page.goto('/tasks')
+    await page.getByRole('button', { name: '更多', exact: true }).click()
+    await page.getByRole('menuitem', { name: '环境配置' }).click()
+  }
+  await open()
+  const drawer = page.locator('.el-drawer')
+  const save = drawer.getByRole('button', { name: '保存配置' })
+  await expect(drawer).toContainText('开发资源已变更')
+  await drawer.getByText('与开发共用', { exact: true }).click()
+  await drawer.locator('.el-select').click()
+  await expect(page.getByRole('option', { name: 'Offline' })).toBeDisabled()
+  await page.getByRole('option', { name: 'Prod' }).click()
+  await expect(save).toBeDisabled()
+  await drawer.getByText('保存时移除上述旧映射').click()
+  await save.click()
+  await expect(drawer).toContainText('配置已保存')
+  expect(calls).toEqual([{ version: 4, bindings: [{ ...slot, production: { engine_id: 8 } }] }])
+  const context = structuredClone(developAuthContext)
+  context.authorization.role_assignments[0].permissions = ['develop.task.read']
+  await page.route('**/api/v1/system/auth/context', route => fulfillJSON(route, context))
+  await open()
+  await expect(drawer).toContainText('开发资源已变更')
+  await expect(save).toHaveCount(0)
+  await expect(drawer.getByRole('checkbox')).toHaveCount(0)
+})
+
+test('environment picker binds an orchestration result table without changing the query context', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 720 })
+  const task = { id: 41, name: 'publish', dev_type: 'query', status: 'active' }
+  await installMockBackend(page, { taskItems: [task] })
+  const engine = { id: 7, name: 'PG Demo', engine_type: 'postgresql', engine_family: 'tabular', lifecycle_state: 'active', connection_status: 'online' }
+  const locator = 'addp://engine/7/path/reports/roads?type=table&item_id=808'
+  const leaf = { id: locator, locator, label: 'roads', type: 'table', children: [] }
+  const root = { id: 'root', locator: 'addp://engine/7/path?type=server', label: engine.name, type: 'server', children: [leaf] }
+  await page.route('**/api/v1/meta/engines*', route => fulfillJSON(route, [engine]))
+  await page.route('**/api/v1/meta/resource-tree/7**', route => fulfillJSON(route, root))
+  const output = { role: 'result', field: 'target_locator', development: {}, production: {}, resource_type: 'table' }
+  const data = { version: 3, engines: [engine], query_engine_ids: [7], slots: [
+    { role: 'engine', field: 'engine_id', development: { engine_id: 7 }, production: { engine_id: 7 } },
+    output
+  ] }
+  const calls = []
+  await page.route('**/api/v1/develop/task-definitions/41/environment-bindings', route => {
+    if (route.request().method() === 'GET') return fulfillJSON(route, { ...data, incomplete: true })
+    calls.push(route.request().postDataJSON())
+    return fulfillJSON(route, { ...data, version: 4, slots: [data.slots[0], { ...output, production: { locator } }] })
+  })
+  await page.goto('/tasks')
+  await page.getByRole('button', { name: '更多', exact: true }).click()
+  await page.getByRole('menuitem', { name: '环境配置' }).click()
+  const drawer = page.locator('.el-drawer')
+  const result = drawer.locator('section').filter({ hasText: '编排结果表' })
+  await expect(result).toContainText('待指定')
+  await result.getByText('与开发共用', { exact: true }).click()
+  await result.getByRole('button', { name: '选择资源' }).click()
+  const picker = page.getByRole('dialog', { name: '选择资源' })
+  await picker.locator('.resource-tree-picker .el-select').click()
+  await page.getByRole('option', { name: /PG Demo/ }).click()
+  await picker.getByText('roads', { exact: true }).click()
+  await picker.getByRole('button', { name: '确定', exact: true }).click()
+  await expect(result).toContainText('PG Demo / reports / roads')
+  await drawer.getByRole('button', { name: '保存配置' }).click()
+  await expect(drawer).toContainText('配置已保存')
+  expect(calls).toEqual([{ version: 3, bindings: [{ role: 'result', field: 'target_locator', development: {}, production: { locator } }] }])
+  expect(await drawer.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true)
+})
+
+for (const locale of ['zh-cn', 'en']) test(`production release requires fresh checks and pins manual runs (${locale})`, async ({ page }) => {
+  const task = { id: 41, name: 'roads', dev_type: 'query', status: 'active', last_execution_id: 'development-run', last_execution_status: 'success', last_run_at: '2026-12-01T09:00:00Z' }
+  await installMockBackend(page, { taskItems: [task], locale })
+  const [more, title, check, publish, run, withdraw, offline, rollback] = locale === 'zh-cn'
+    ? ['更多', '生产发布', '检查发布', '确认 · 上线', '生产运行', '下线', '确认 · 下线', '回滚']
+    : ['More', 'Production releases', 'Check release', 'Confirm · Publish', 'Run in production', 'Take offline', 'Confirm · Offline', 'Roll back']
+  const base = '**/api/v1/develop/task-definitions/41'
+  const events = []
+  const calls = []
+  const slot = { role: 'engine', field: 'engine_id', development: { engine_id: 7 }, production: { engine_id: 8 } }
+  const release = { revision_number: 1, plan_hash: 'a'.repeat(64), test_execution_id: task.last_execution_id }
+  await page.route(base + '/revisions?*', route => fulfillJSON(route, { data: [{ revision_number: 1, message: 'roads' }], total: 1 }))
+  await page.route(base + '/release*', route => {
+    if (route.request().method() === 'GET') return fulfillJSON(route, { data: events, head: events.length })
+    const data = route.request().postDataJSON()
+    calls.push(data)
+    const row = { ...release, ...data, actor_id: 1, created_at: '2026-12-01T10:00:00Z' }
+    if (route.request().url().endsWith('/release-checks')) return fulfillJSON(route, { release: row, slots: [slot], effects: ['read'] })
+    events.unshift({ ...row, number: events.length + 1 })
+    return fulfillJSON(route, { release: row })
+  })
+  await page.route(base + '/releases/1/executions', route => {
+    calls.push(route.request().postDataJSON())
+    return fulfillJSON(route, { execution_id: 'production-run' })
+  })
+  await page.goto('/tasks')
+  await page.getByRole('button', { name: more, exact: true }).click()
+  await page.getByRole('menuitem', { name: title }).click()
+  const drawer = page.locator('.el-drawer')
+  const button = name => drawer.getByRole('button', { name, exact: true })
+  const reason = drawer.locator('input[maxlength="500"]')
+  await reason.fill('v1')
+  await button(check).click()
+  await expect(drawer).toContainText('#7 →')
+  await expect(button(publish)).toBeVisible()
+  await reason.fill('changed')
+  await expect(button(publish)).toHaveCount(0)
+  await button(check).click()
+  await button(publish).click()
+  await button(run).click()
+  await page.locator('.el-message-box').getByRole('button', { name: run, exact: true }).click()
+  await expect(drawer).toContainText('production-run')
+  await button(withdraw).click()
+  await reason.fill('pause')
+  await button(offline).click()
+  await expect(button(run)).toHaveCount(0)
+  await button(rollback).click()
+  await reason.fill('restore')
+  await button(check).click()
+  await expect(drawer).toContainText('#7 →')
+  expect(calls[2]).toEqual({ action: 'publish', expected_head: 0, revision_number: 1, test_execution_id: 'development-run', message: 'changed', plan_hash: release.plan_hash })
+  expect(calls[3]).toEqual({})
+  expect(calls[4]).toEqual({ action: 'offline', expected_head: 1, message: 'pause' })
+  expect(calls[5]).toEqual({ action: 'rollback', expected_head: 2, rollback_from: 1, message: 'restore' })
+})
+
+test('read-only release history never offers publication or execution', async ({ page }) => {
+  await installMockBackend(page, { taskItems: [{ id: 41, name: 'roads', dev_type: 'workflow', status: 'active' }] })
+  const context = structuredClone(developAuthContext)
+  context.authorization.role_assignments[0].permissions = ['develop.task.read']
+  await page.route('**/api/v1/system/auth/context', route => fulfillJSON(route, context))
+  await page.route('**/api/v1/develop/task-definitions/41/releases', route => fulfillJSON(route, { data: [
+    { number: 1, action: 'publish', revision_number: 2, message: 'known release', actor_id: 9, created_at: '2026-12-01T00:00:00Z' }
+  ] }))
+  await page.goto('/tasks')
+  await page.getByRole('button', { name: '更多', exact: true }).click()
+  await page.getByRole('menuitem', { name: '生产发布' }).click()
+  const drawer = page.locator('.el-drawer')
+  await expect(drawer).toContainText('known release')
+  await expect(drawer.getByRole('button', { name: /检查发布|生产运行|下线|回滚/ })).toHaveCount(0)
 })

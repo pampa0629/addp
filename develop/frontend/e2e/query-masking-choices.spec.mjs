@@ -10,7 +10,7 @@ for (const locale of ['zh-cn', 'en']) test(`saved masking choice survives reload
   const updates = [], executions = [], observations = [], exportObservations = [], errors = []
   page.on('pageerror', error => errors.push(error.message))
   let revision = 1
-  let task = { id: 17, name: 'role-choice-query', dev_type: 'query', timeout: 300, content: { query: 'SELECT phone FROM public.customers', query_type: 'sql', target_locator: locator, query_parameters: [], protection_choices: [], export_protection_choices: [] }, execution_config: { engine_id: 11 } }
+  let task = { id: 17, version: 1, name: 'role-choice-query', dev_type: 'query', timeout: 300, content: { query: 'SELECT phone FROM public.customers', query_type: 'sql', target_locator: locator, query_parameters: [], protection_choices: [], export_protection_choices: [] }, execution_config: { engine_id: 11 } }
   await page.addInitScript(language => localStorage.setItem('addp-lang', language), locale)
   await page.route('**/api/v1/**', route => {
     const req = route.request(), url = new URL(req.url()), path = url.pathname
@@ -21,8 +21,9 @@ for (const locale of ['zh-cn', 'en']) test(`saved masking choice survives reload
     if (path === '/api/v1/develop/task-definitions/17') {
       if (req.method() === 'PUT') {
         const body = req.postDataJSON(); updates.push(body)
+        if (body.version !== task.version) return reply(route, { error_code: 'resource_version_conflict', error: 'Conflict' }, 409)
         if (body.content.protection_choices.some(choice => choice.selection.policy_revision !== revision)) return reply(route, { error: '所选脱敏方式已变更，请重新选择。', error_code: 'query_protection_choice_invalid' }, 409)
-        task = { ...task, ...body }
+        task = { ...task, ...body, version: task.version + 1 }
       }
       return reply(route, task)
     }
@@ -87,5 +88,44 @@ for (const locale of ['zh-cn', 'en']) test(`saved masking choice survives reload
   expect(updates[1].content.protection_choices).toEqual([])
   expect(updates[1].content.export_protection_choices).toEqual(exportExpected)
   expect(exportObservations.every(item => item.source_locator === locator && Object.keys(item).length === 1)).toBe(true)
+  expect(updates.map(update => update.version)).toEqual([1, 2])
   expect(errors).toEqual([])
+})
+
+test('a stale query keeps unsaved SQL until the editor explicitly reloads the newer draft', async ({ page }) => {
+  const attempts = []
+  await page.addInitScript(() => localStorage.setItem('addp-lang', 'zh-cn'))
+  await page.route('**/api/v1/**', route => {
+    const req = route.request()
+    const path = new URL(req.url()).pathname
+    if (path === '/api/v1/system/auth/context') return reply(route, developAuthContext)
+    if (path === '/api/v1/system/users/me') return reply(route, { id: 1, username: 'draft-user' })
+    if (path === '/api/v1/system/refresh') return reply(route, { access_token: 'fixture-token', expires_in: 3600 })
+    if (path.endsWith('/engines')) return reply(route, [engine])
+    if (path === '/api/v1/develop/task-definitions/17') {
+      if (req.method() === 'PUT') {
+        attempts.push(req.postDataJSON())
+        return reply(route, { error_code: 'resource_version_conflict', error: 'Conflict' }, 409)
+      }
+      return reply(route, { id: 17, version: attempts.length ? 2 : 1, name: 'draft', dev_type: 'query',
+        timeout: 300, content: { query: attempts.length ? 'SELECT 3' : 'SELECT 1', query_type: 'sql' },
+        execution_config: { engine_id: 11 } })
+    }
+    return reply(route, {})
+  })
+  await page.goto('/sql?action=edit&id=17')
+  const editor = page.locator('.monaco-editor .view-lines')
+  await expect(editor).toHaveText('SELECT 1')
+  await editor.click()
+  await page.keyboard.press('ControlOrMeta+A')
+  await page.keyboard.insertText('SELECT 2')
+  await expect(editor).toHaveText('SELECT 2')
+  const save = page.getByRole('button', { name: '保存查询', exact: true })
+  await save.click()
+  await page.getByRole('button', { name: '保留当前内容' }).click()
+  await expect(editor).toHaveText('SELECT 2')
+  await save.click()
+  await page.getByRole('button', { name: '重新加载', exact: true }).click()
+  await expect(editor).toHaveText('SELECT 3')
+  expect(attempts.map(item => [item.version, item.content.query])).toEqual([[1, 'SELECT 2'], [1, 'SELECT 2']])
 })

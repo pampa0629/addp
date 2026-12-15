@@ -240,3 +240,36 @@ async function settleEditor(editor) {
     requestAnimationFrame(() => requestAnimationFrame(resolve))
   }))
 }
+
+test('production versions keep existing pins until explicitly upgraded', async ({ page }) => {
+  await installBackend(page)
+  const task = { id: 11, name: 'Daily', version: 8, online: true, release_number: 2,
+    steps: [{ id: 's', name: 'Read', provider: 'develop', task_type: 'query', task_id: 3 }] }
+  const revision = { number: 1, actor_id: 9, digest: 'a'.repeat(64), message: 'init', created_at: '2026-01-01T00:00:00Z' }
+  const draft = { definition: task, pins: { s: { number: '1', revision: '1' } } }
+  let submitted
+  await page.route('**/system/auth/context', route => route.fulfill({ json: { context: { type: 'tenant', tenant_id: '1' }, authorization: { role_assignments: [{ scope: { type: 'tenant', tenant_id: '1' }, permissions: ['orchestrator.workflow.read', 'orchestrator.workflow.update', 'orchestrator.workflow.execute'] }] } } }))
+  await page.route('**/orchestrator/orchestrations', route => route.fulfill({ json: [task] }))
+  await page.route('**/orchestrator/orchestrations/11/versions*', route => {
+    if (route.request().method() === 'POST') {
+      submitted = route.request().postDataJSON()
+      return route.fulfill({ json: { version: 9 } })
+    }
+    return route.fulfill({ json: { task, draft, latest: { s: { number: '3', revision: '2' } }, revisions: [revision], releases: [{ ...revision, action: 'publish', revision: 1, number: 2 }] } })
+  })
+  await page.route('**/orchestrator/orchestrations/11/versions/1', route => route.fulfill({ json: draft }))
+  await page.goto('/orchestrations')
+  await page.getByRole('button', { name: '版本与发布' }).click()
+  const drawer = page.locator('.versions')
+  await expect(drawer.getByText('已上线 #2')).toBeVisible()
+  const option = drawer.getByRole('checkbox')
+  await expect(option).not.toBeChecked()
+  await drawer.getByText('#3 · v2').click()
+  await expect(option).toBeChecked()
+  await drawer.getByRole('button', { name: '提交版本' }).click()
+  await page.locator('.el-message-box input').fill('Upgrade')
+  await page.locator('.el-message-box .el-button--primary').click()
+  await expect.poll(() => submitted).toEqual({ action: 'submit', version: 8, message: 'Upgrade', upgrade: { s: 3 } })
+  await drawer.getByRole('button', { name: '查看与比较' }).click()
+  await expect(drawer.getByRole('button', { name: '发布上线' })).toBeEnabled()
+})

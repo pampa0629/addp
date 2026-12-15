@@ -9,11 +9,11 @@ export const saveWorkflowTask = (taskData) => {
   return createDevTask(buildWorkflowDevTaskPayload(taskData))
 }
 
-export const updateWorkflowTask = (id, taskData) => {
-  return updateDevTask(id, buildWorkflowDevTaskPayload({
+export const updateWorkflowTask = (id, taskData, version) => {
+  return updateDevTask(id, { ...buildWorkflowDevTaskPayload({
     ...taskData,
     includeDevType: false
-  }))
+  }), version })
 }
 
 export const executeWorkflowTask = (id, inputs = {}) => {

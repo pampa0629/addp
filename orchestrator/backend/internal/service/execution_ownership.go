@@ -11,6 +11,7 @@ import (
 	"github.com/addp/common/httptrace"
 	"github.com/addp/common/models"
 	orchmodels "github.com/addp/orchestrator/internal/models"
+	"github.com/addp/orchestrator/internal/repository"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -195,7 +196,7 @@ func (s *ExecutionService) CreateScheduled(ctx context.Context, expected *orchmo
 	defer stage.End(httptrace.OutcomeRejected)
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var orch orchmodels.Orchestration
-		query := tx.Where("id = ? AND tenant_id = ? AND enabled = ? AND schedule = ? AND next_run_at = ? AND next_run_at <= ?", expected.ID, expected.TenantID, true, expected.Schedule, expected.NextRunAt, now)
+		query := tx.Omit("steps", "editor_layout").Where("id = ? AND tenant_id = ? AND enabled = ? AND schedule = ? AND next_run_at = ? AND next_run_at <= ?", expected.ID, expected.TenantID, true, expected.Schedule, expected.NextRunAt, now)
 		if err := query.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).First(&orch).Error; err != nil {
 			if err == gorm.ErrRecordNotFound {
 				return nil
@@ -206,6 +207,16 @@ func (s *ExecutionService) CreateScheduled(ctx context.Context, expected *orchmo
 			return fmt.Errorf("scheduled orchestration authorization changed")
 		}
 		var err error
+		if orch.AuthorizationPrincipalID == nil || orch.AuthorizationMembershipID == nil || orch.AuthorizationVersion == nil ||
+			*orch.AuthorizationPrincipalID != actor.PrincipalID || *orch.AuthorizationMembershipID != actor.TenantMembershipID || *orch.AuthorizationVersion != actor.AuthorizationVersion {
+			return fmt.Errorf("scheduled actor changed")
+		}
+		if err = repository.LoadProduction(tx, &orch, expected.ReleaseNumber, nil); err != nil {
+			return err
+		}
+		if *orch.AuthorizationDefinitionHash != orch.Production.Release.Digest {
+			return execution.ErrReleaseUnavailable
+		}
 		item, err = createOrchestrationExecution(ctx, tx, &orch, execution.TriggerTypeScheduled, execution.ModuleOrchestrator, nil, actor, stage)
 		if err != nil {
 			return err

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"github.com/addp/develop/backend/internal/repository"
 	"io"
 	"mime"
 	"net/http"
@@ -653,6 +654,7 @@ func writeExecutionAuthorizationError(c *gin.Context, err error) bool {
 // @x-addp-auth-mode "permission"
 // @x-addp-required-permissions ["develop.task.execute"]
 // @x-addp-conditional-permissions ["develop.data_read.execute","develop.data_write.execute","develop.data_ddl.execute","develop.data_external_effect.execute","develop.notebook.execute"]
+// @Failure 409 {object} models.ErrorResponse "生产执行需从当前发布重新发起 | Use the current release for production runs"
 // @Router /executions/{execution_id}/retry [post]
 func (h *ExecutionHandler) RetryExecution(c *gin.Context) {
 	executionID := c.Param("execution_id")
@@ -674,6 +676,10 @@ func (h *ExecutionHandler) RetryExecution(c *gin.Context) {
 
 	newExecutionID, err := h.devExecutor.RetryExecution(c.Request.Context(), executionID, tenantID, userID, userAccessToken)
 	if err != nil {
+		if errors.Is(err, repository.ErrReleaseConflict) {
+			releaseError(c, err)
+			return
+		}
 		if writeExecutionAuthorizationError(c, err) {
 			return
 		}

@@ -119,6 +119,7 @@ for (const language of ['zh-cn', 'en']) {
     await page.getByRole('option', { name: language === 'en' ? 'Create' : '新建', exact: true }).click()
     await save.click()
     await expect.poll(() => backend.updates.length).toBe(2)
+    expect(backend.updates.map(update => update.payload.version)).toEqual([7, 8])
     expect(backend.updates[1].payload.content.workflow_definition.tasks[0].params.write_mode).toBe('create')
   })
 }
@@ -1670,7 +1671,8 @@ async function installMockBackend(page, {
       updates.push({ id: SAVED_TASK_ID, payload })
       if (updateGate) await updateGate
       if (includeCollectionInputs || includeStructuredParameters || includeExecutionDependency || includeVectorTiles || includeNamedOutputPorts || includeMultiDistance) Object.assign(task, payload)
-      return fulfillJSON(route, { ...task, ...payload, id: SAVED_TASK_ID })
+      task.version = payload.version + 1
+      return fulfillJSON(route, { ...task, ...payload, id: SAVED_TASK_ID, version: task.version })
     }
     const executionMatch = path.match(/^\/api\/v1\/develop\/task-definitions\/(\d+)\/execute$/)
     if (executionMatch && method === 'POST') {
@@ -1760,6 +1762,7 @@ function createSavedTask(
   }
   return {
     id: SAVED_TASK_ID,
+    version: 7,
     name: 'Saved workflow',
     display_name: 'Saved workflow',
     description: '',
