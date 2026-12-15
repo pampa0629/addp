@@ -903,6 +903,7 @@ class SparkT2FrontendSelectionRegistrationTest(unittest.TestCase):
             ("system_cleanup", "--module system --t2-gate system-cleanup", "system-cleanup-postgres"),
             ("rustfs_inputs", "--module common --t2-gate common-rustfs --t2-execution-inputs", "common-rustfs"),
             ("monitor", "--module monitor --t2-gate monitor-postgres", "monitor-postgres"),
+            ("business", "--module business --t2-gate business-redis --t2-execution-inputs", "business-redis"),
             ("monitor_minio", "--module monitor --t2-gate monitor-minio-observation", "monitor-minio-observation"),
             ("trace_inputs", "--module monitor --t2-gate monitor-traces", "monitor-traces"),
             ("redis_native_keys", "--module common --t2-gate common-redis --t2-execution-inputs", "common-redis"),
@@ -937,7 +938,8 @@ class SparkT2FrontendSelectionRegistrationTest(unittest.TestCase):
         for gate in ("common-ftp", "common-iceberg-rest", "common-neo4j", "common-falkordb"):
             self.assertNotIn("needs.selection.outputs.common ==", jobs[gate])
             self.assertNotIn("needs.selection.outputs.meta ==", jobs[gate])
-        for gate, output in (("common-tidb", "tidb"), ("manager-mongodb-security", "mongodb_security")):
+        for gate, output in (("common-tidb", "tidb"), ("manager-mongodb-security", "mongodb_security"),
+                             ("business-redis", "business"), ("monitor-minio-observation", "monitor_minio")):
             self.assertIn(f"\n    if: needs.selection.outputs.{output} == 'true'\n", jobs[gate])
             step = next(step for step in steps if f"\n        id: {output}\n" in step)
             self.assertIn("ADDP_CI_FORCE: ${{ startsWith(github.ref, 'refs/tags/v') }}", step)
