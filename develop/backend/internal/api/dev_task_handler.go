@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"fmt"
+	"github.com/addp/develop/backend/internal/repository"
 	"net/http"
 	"strconv"
 
@@ -416,6 +417,7 @@ func (h *DevTaskHandler) ListDevTasks(c *gin.Context) {
 // @Success 200 {object} map[string]string "删除成功 | Deleted successfully"
 // @x-addp-auth-mode "permission"
 // @x-addp-required-permissions ["develop.task.delete"]
+// @Failure 409 {object} models.ErrorResponse "请先下线 | Take the task offline before deleting"
 // @Router /task-definitions/{id} [delete]
 func (h *DevTaskHandler) DeleteDevTask(c *gin.Context) {
 	id, err := strconv.ParseUint(c.Param("id"), 10, 32)
@@ -427,6 +429,10 @@ func (h *DevTaskHandler) DeleteDevTask(c *gin.Context) {
 	tenantID := tenantIDValue(c)
 
 	if err := h.devTaskService.DeleteDevTask(uint(id), tenantID); err != nil {
+		if errors.Is(err, repository.ErrReleaseConflict) {
+			releaseError(c, err)
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}

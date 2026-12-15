@@ -3,11 +3,16 @@ package service
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"testing"
 
+	"github.com/addp/common/client"
 	"github.com/addp/common/engine/plugin"
 	common "github.com/addp/common/models"
+	"github.com/addp/common/taskprovider"
 	"github.com/addp/develop/backend/internal/models"
 )
 
@@ -146,5 +151,91 @@ func TestTaskEnvironmentRasterFiles(t *testing.T) {
 	req.Bindings[0].Production.Locator = "addp://engine/2/path/input/../dem.tif?type=file"
 	if _, _, err = resolveTaskEnvironment(task, &contract, engines, req); !errors.Is(err, ErrEnvironmentBinding) {
 		t.Fatal("invalid file path accepted")
+	}
+}
+
+func TestTaskReleaseWorkflowBinding(t *testing.T) {
+	def := workflowExecutionContractFixture()
+	operators := workflowExecutionOperatorsFixture()
+	contract, err := buildWorkflowExecutionContract(def, operators)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := &models.DevTask{DevType: "workflow", Content: models.DevTaskContent{"workflow_definition": def}, ExecutionConfig: models.DevTaskContent{"engine_id": 77}}
+	engines := environmentTestEngines()
+	view, _, err := resolveTaskEnvironment(task, &contract, engines, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, target := view.Slots[0].TaskBinding, view.Slots[1].TaskBinding
+	source.Production = models.EnvironmentResource{Locator: "addp://engine/8/path/reference/roads?type=table"}
+	target.Production = models.EnvironmentResource{Locator: "addp://engine/8/path/reports?type=schema", Name: "roads_live"}
+	task.ProductionBindings = []models.TaskBinding{source, target}
+	view, bindings, err := resolveTaskEnvironment(task, &contract, engines, nil)
+	if err != nil || view.Incomplete {
+		t.Fatal(err, view)
+	}
+	params, err := productionParameters(task, view, bindings, &contract)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := taskprovider.ValidateExecutionParameters(contract.InputSchema, params, taskprovider.ParameterValidationOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := cloneWorkflowDefinition(def)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := applyWorkflowExecutionOverrides(resolved, params, operators); err != nil {
+		t.Fatal(err)
+	}
+	nodes, _ := workflowTasksFromInterface(resolved["tasks"])
+	input, _ := mapValue(nodes[0]["params"])
+	output, _ := mapValue(nodes[2]["params"])
+	if input["locator"] != source.Production.Locator || input["geom_column"] != "geom" || output["target_parent_locator"] != target.Production.Locator || output["target_name"] != "roads_live" || output["mode"] != "replace" || !reflect.DeepEqual(def, workflowExecutionContractFixture()) {
+		t.Fatalf("changed workflow semantics %v", nodes)
+	}
+}
+
+func TestTaskReleaseChecksCurrentItemsWithoutListingDestination(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Query().Get("engine_id") != "8" {
+			t.Error("unexpected request")
+		}
+		switch r.URL.Path {
+		case "/api/v1/meta/items/by-catalog-path":
+			if r.URL.Query().Get("catalog_path") != "reference.roads" {
+				t.Error("incorrect source")
+			}
+			fmt.Fprint(w, `{"id":11,"tenant_id":7,"engine_id":8,"full_name":"reference.roads","item_type":"table"}`)
+		case "/api/v1/meta/nodes/by-catalog-path":
+			if r.URL.Query().Get("catalog_path") != "reports" {
+				t.Error("unexpected target lookup")
+			}
+			fmt.Fprint(w, `{"id":12,"tenant_id":7,"engine_id":8,"full_name":"reports","node_type":"schema"}`)
+		default:
+			t.Errorf("unexpected metadata lookup %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	e := &DevExecutor{metaClient: client.NewMetaClient(server.URL, staticServiceTokenSource("service"))}
+	slots := []models.EnvironmentSlot{
+		{TaskBinding: models.TaskBinding{Role: "input", Production: models.EnvironmentResource{Locator: "addp://engine/8/path/reference/roads?type=table&item_id=18"}}},
+		{TaskBinding: models.TaskBinding{Role: "target", Production: models.EnvironmentResource{Locator: "addp://engine/8/path/reports?type=schema", Name: "new_table"}}},
+	}
+	ids, err := e.releaseResourceIdentities(t.Context(), 7, slots)
+	if err != nil || !reflect.DeepEqual(ids, []uint{11, 12}) {
+		t.Fatal(ids, err)
+	}
+	if _, err := e.releaseResourceIdentities(t.Context(), 9, slots); !errors.Is(err, ErrReleasePlan) {
+		t.Fatal("cross-tenant source accepted", err)
+	}
+	if _, err := e.releaseResourceIdentities(t.Context(), 9, slots[1:]); !errors.Is(err, ErrReleasePlan) {
+		t.Fatal("cross-tenant target accepted", err)
+	}
+	task := &models.DevTask{DevType: "query", Content: models.DevTaskContent{"query_type": "sql", "query": "DROP TABLE reports.data"}}
+	if _, err := e.productionEffects(t.Context(), task, nil); !errors.Is(err, ErrReleasePlan) {
+		t.Fatal("destructive SQL accepted", err)
 	}
 }

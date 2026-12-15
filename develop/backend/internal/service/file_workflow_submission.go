@@ -14,6 +14,7 @@ import (
 	"github.com/addp/common/execution"
 	"github.com/addp/common/format"
 	"github.com/addp/common/resourcetree"
+	"github.com/addp/develop/backend/internal/models"
 )
 
 func (e *DevExecutor) privateFileSource(ctx context.Context, tenant uint, node, locator string) (*execution.DevelopFileSourceIntent, error) {
@@ -183,7 +184,7 @@ func (e *DevExecutor) privateTIFFSaveSources(ctx context.Context, tenant uint, l
 	return sources, nil
 }
 
-func (e *DevExecutor) submitPrivateFileWorkflow(ctx context.Context, item *execution.TaskExecution, sources []execution.DevelopFileSourceIntent, credential string) error {
+func (e *DevExecutor) submitPrivateFileWorkflow(ctx context.Context, item *execution.TaskExecution, sources []execution.DevelopFileSourceIntent, credential string, release *models.TaskRelease) error {
 	tenant := item.TenantID
 	if item.ParentExecutionID == nil {
 		facts, ok := executionUserFacts(ctx)
@@ -241,7 +242,7 @@ func (e *DevExecutor) submitPrivateFileWorkflow(ctx context.Context, item *execu
 	}); err != nil {
 		return &ExecutionParametersError{Cause: errFileWorkflowInputs}
 	}
-	pending, err := e.fileExecutions.CreatePending(ctx, item, sources, targets)
+	pending, err := e.fileExecutions.CreateBoundPending(ctx, item, sources, targets, release)
 	if err != nil {
 		return err
 	}

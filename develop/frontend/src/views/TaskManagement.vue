@@ -133,6 +133,9 @@
                 <el-button size="small">{{ t('develop.taskManagement.moreActions') }}</el-button>
                 <template #dropdown>
                   <el-dropdown-menu>
+                    <el-dropdown-item v-if="['query', 'workflow'].includes(row.dev_type)" @click="releaseTask = row">
+                      {{ t('develop.releases.title') }}
+                    </el-dropdown-item>
                     <el-dropdown-item v-if="['query', 'workflow'].includes(row.dev_type)" @click="environmentTask = row">
                       {{ t('develop.environment.title') }}
                     </el-dropdown-item>
@@ -165,6 +168,9 @@
       </div>
     </div>
 
+    <TaskReleases v-if="releaseTask" :key="releaseTask.id" :task="releaseTask"
+      :editable="authStore.hasPermission('develop.task.update')" :executable="authStore.hasPermission('develop.task.execute')"
+      @changed="loadTasks" @close="releaseTask = null" />
     <TaskEnvironment v-if="environmentTask" :key="environmentTask.id" :task="environmentTask"
       :editable="authStore.hasPermission('develop.task.update')" @changed="loadTasks" @close="environmentTask = null" />
     <TaskRevisions v-if="revisionTask" :key="revisionTask.id" :task="revisionTask"
@@ -209,6 +215,7 @@
 </template>
 
 <script setup>
+import TaskReleases from '@/components/TaskReleases.vue'
 import TaskEnvironment from '@/components/TaskEnvironment.vue'
 import TaskRevisions from '@/components/TaskRevisions.vue'
 
@@ -262,6 +269,7 @@ const pagination = reactive({
   total: 0
 })
 
+const releaseTask = ref(null)
 const environmentTask = ref(null)
 const revisionTask = ref(null)
 

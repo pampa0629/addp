@@ -36,24 +36,7 @@ func (s *DevTaskService) TaskEnvironment(ctx context.Context, tenant, id, user u
 	if req != nil && req.Version != task.Version {
 		return nil, repository.ErrDevTaskConcurrentUpdate
 	}
-	engines, err := s.listStorageEngineDescriptors(ctx, tenant)
-	if err != nil {
-		return nil, err
-	}
-	var contract *taskprovider.ExecutionContract
-	if task.DevType == "workflow" {
-		workflow, _ := task.Content["workflow_definition"].(map[string]any)
-		if s.operatorDiscovery == nil || task.GetEngineID() == nil || workflow == nil {
-			return nil, ErrEnvironmentContract
-		}
-		contract, err = s.operatorDiscovery.WorkflowExecutionContractForTenant(ctx, *task.GetEngineID(), workflow, tenant)
-	} else {
-		contract, err = BuildQueryExecutionContract(task.Content)
-	}
-	if err != nil {
-		return nil, ErrEnvironmentContract
-	}
-	view, overrides, err := resolveTaskEnvironment(task, contract, engines, req)
+	view, overrides, _, err := s.environmentForDefinition(ctx, task, req)
 	if err != nil {
 		return nil, err
 	}
@@ -298,4 +281,30 @@ func validEnvironmentSlot(slot models.EnvironmentSlot, engines map[uint]*common.
 
 func validEnvironmentSegment(name string) bool {
 	return name != "" && name != "." && name != ".." && name == strings.TrimSpace(name) && !strings.ContainsAny(name, "/\\\x00")
+}
+
+func (s *DevTaskService) environmentForDefinition(ctx context.Context, task *models.DevTask, req *models.TaskEnvironmentRequest) (*models.TaskEnvironment, []models.TaskBinding, *taskprovider.ExecutionContract, error) {
+	tenant := task.TenantID
+	engines, err := s.listStorageEngineDescriptors(ctx, tenant)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	var contract *taskprovider.ExecutionContract
+	if task.DevType == "workflow" {
+		workflow, _ := task.Content["workflow_definition"].(map[string]any)
+		if s.operatorDiscovery == nil || task.GetEngineID() == nil || workflow == nil {
+			return nil, nil, nil, ErrEnvironmentContract
+		}
+		contract, err = s.operatorDiscovery.WorkflowExecutionContractForTenant(ctx, *task.GetEngineID(), workflow, tenant)
+	} else {
+		contract, err = BuildQueryExecutionContract(task.Content)
+	}
+	if err != nil {
+		return nil, nil, nil, ErrEnvironmentContract
+	}
+	view, overrides, err := resolveTaskEnvironment(task, contract, engines, req)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return view, overrides, contract, nil
 }

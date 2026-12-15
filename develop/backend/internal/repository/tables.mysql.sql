@@ -11,6 +11,22 @@ CREATE TABLE IF NOT EXISTS catalog_resource_changes (
     KEY idx_develop_catalog_changes_tenant_id (tenant_id, id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
 
+CREATE TABLE IF NOT EXISTS dev_task_releases (
+    tenant_id bigint NOT NULL,
+    task_id bigint NOT NULL,
+    number bigint NOT NULL,
+    action varchar(16) NOT NULL,
+    revision_number bigint NOT NULL,
+    rollback_from bigint NOT NULL,
+    content_hash varchar(64) NOT NULL,
+    plan_hash varchar(64) NOT NULL,
+    test_execution_id varchar(36) NOT NULL,
+    message varchar(500) NOT NULL,
+    actor_id bigint NOT NULL,
+    created_at datetime(6) NOT NULL,
+    PRIMARY KEY (tenant_id, task_id, number)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+
 CREATE TABLE IF NOT EXISTS dev_task_revisions (
     tenant_id bigint NOT NULL,
     task_id bigint NOT NULL,

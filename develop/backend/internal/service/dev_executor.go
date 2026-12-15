@@ -159,7 +159,7 @@ func (e *DevExecutor) ExecuteContent(
 		return "", err
 	}
 	if len(prepared.fileSources) != 0 {
-		if err := e.submitPrivateFileWorkflow(ctx, prepared.execution, prepared.fileSources, userAccessToken); err != nil {
+		if err := e.submitPrivateFileWorkflow(ctx, prepared.execution, prepared.fileSources, userAccessToken, nil); err != nil {
 			return "", err
 		}
 	} else if err := e.persistPreparedContentExecution(ctx, e.taskExecutionRepo, prepared); err != nil {
@@ -1295,6 +1295,9 @@ func (e *DevExecutor) RetryExecution(ctx context.Context, executionID string, te
 		return "", fmt.Errorf("执行记录不存在")
 	}
 
+	if taskOrigin(execution)["environment"] == "production" {
+		return "", repository.ErrReleaseConflict
+	}
 	// 如果有关联的开发任务，直接重新执行
 	if execution.SourceTaskID != nil {
 		taskID, err := commonExecution.ParseSourceTaskIDUint(execution.SourceTaskID)
@@ -1385,6 +1388,20 @@ func (e *DevExecutor) ExecuteWithParamsWithContext(
 	if err != nil {
 		return "", err
 	}
+	return e.enqueuePreparedTask(ctx, preparedTask, tenantID, userID, userAccessToken, normalizedTriggerType, normalizedSource, parentExecutionID, nil)
+}
+
+func (e *DevExecutor) enqueuePreparedTask(ctx context.Context, preparedTask *preparedParameterizedDevTask, tenantID, userID uint, userAccessToken, normalizedTriggerType, normalizedSource string, parentExecutionID *string, release *models.TaskRelease) (string, error) {
+	itemID := preparedTask.template.ID
+	if release != nil {
+		preparedTask.inputs["task_origin"] = commonModels.JSONMap{"environment": "production", "revision_number": release.RevisionNumber, "release_number": release.Number, "content_hash": release.ContentHash, "plan_hash": release.PlanHash, "parameter_source": "release"}
+	} else if parentExecutionID == nil && normalizedSource == commonExecution.ModuleDevelop && normalizedTriggerType == commonExecution.TriggerTypeManual && preparedTask.template.DevType != "script" {
+		digest, err := developmentDigest(preparedTask.template)
+		if err != nil {
+			return "", err
+		}
+		preparedTask.inputs["task_origin"] = commonModels.JSONMap{"environment": "development", "draft_hash": digest, "parameter_source": "draft"}
+	}
 	devTask := preparedTask.template
 	tempItem := preparedTask.task
 
@@ -1448,7 +1465,13 @@ func (e *DevExecutor) ExecuteWithParamsWithContext(
 		return "", err
 	}
 	if len(fileSources) != 0 {
-		if err := e.submitPrivateFileWorkflow(ctx, execution, fileSources, userAccessToken); err != nil {
+		if err := e.submitPrivateFileWorkflow(ctx, execution, fileSources, userAccessToken, release); err != nil {
+			return "", err
+		}
+	} else if release != nil {
+		if err := e.devTaskRepo.EnqueueRelease(ctx, release, func(repo *commonExecution.TaskExecutionRepository) error {
+			return createDevelopExecution(ctx, repo, execution)
+		}); err != nil {
 			return "", err
 		}
 	} else if err := createDevelopExecution(ctx, e.taskExecutionRepo, execution); err != nil {
@@ -1475,6 +1498,10 @@ func (e *DevExecutor) prepareParameterizedDevTask(
 	if err != nil {
 		return nil, fmt.Errorf("开发任务不存在")
 	}
+	return e.prepareDefinition(ctx, devTask, params, tenantID, expectedTaskType, materializeRelationResult)
+}
+
+func (e *DevExecutor) prepareDefinition(ctx context.Context, devTask *models.DevTask, params map[string]any, tenantID uint, expectedTaskType string, materializeRelationResult bool) (*preparedParameterizedDevTask, error) {
 	if err := validateExpectedDevTaskType(devTask.DevType, expectedTaskType); err != nil {
 		return nil, err
 	}
@@ -1654,7 +1681,7 @@ func (e *DevExecutor) ExecuteWithParamsFromParentExecution(
 	}
 	create := func() error {
 		if len(privateSources) != 0 {
-			return e.submitPrivateFileWorkflow(ctx, execution, privateSources, "")
+			return e.submitPrivateFileWorkflow(ctx, execution, privateSources, "", nil)
 		}
 		return createDevelopExecution(ctx, e.taskExecutionRepo, execution)
 	}

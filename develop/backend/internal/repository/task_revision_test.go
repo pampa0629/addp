@@ -5,13 +5,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/addp/common/execution"
 	"github.com/addp/develop/backend/internal/models"
 	"gorm.io/gorm"
 )
 
 func TestTaskRevisionStorage(t *testing.T) {
 	db := newQueryExecutionTestDB(t)
-	if err := db.AutoMigrate(&models.DevTaskRevision{}); err != nil {
+	if err := db.AutoMigrate(&models.DevTaskRevision{}, &models.TaskRelease{}); err != nil {
 		t.Fatal(err)
 	}
 	checkRevisionStorage(t, db)
@@ -85,5 +86,42 @@ func checkRevisionStorage(t *testing.T, db *gorm.DB) {
 	}
 	if _, err := r.Revision(ctx, 8, task.ID, 1); !errors.Is(err, gorm.ErrRecordNotFound) {
 		t.Fatalf("other tenant: %v", err)
+	}
+
+	// Exercise the same publication guard on SQLite, PostgreSQL and MySQL.
+	release := models.TaskRelease{TenantID: 7, TaskID: task.ID, RevisionNumber: 1, Action: "publish", PlanHash: first.ContentHash, ContentHash: first.ContentHash, ActorID: 8, Message: "release"}
+	if err := r.AppendRelease(ctx, &release, 0); err != nil || release.Number != 1 {
+		t.Fatal(release, err)
+	}
+	if err := r.AppendRelease(ctx, &release, 0); !errors.Is(err, ErrReleaseConflict) {
+		t.Fatalf("stale publish %v", err)
+	}
+	if err := r.Delete(task.ID, 7); !errors.Is(err, ErrReleaseConflict) {
+		t.Fatalf("deleted online task %v", err)
+	}
+	if _, err := r.Release(ctx, 8, task.ID, 1); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatal("other tenant saw release", err)
+	}
+	calls := 0
+	queue := func(*execution.TaskExecutionRepository) error { calls++; return nil }
+	if err := r.EnqueueRelease(ctx, &release, queue); err != nil {
+		t.Fatal(err)
+	}
+	offline := models.TaskRelease{TenantID: 7, TaskID: task.ID, Action: "offline", ActorID: 9, Message: "stop"}
+	if err := r.AppendRelease(ctx, &offline, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.EnqueueRelease(ctx, &release, queue); !errors.Is(err, ErrReleaseConflict) || calls != 1 {
+		t.Fatalf("late admission %d %v", calls, err)
+	}
+	list, err := r.Releases(ctx, 7, task.ID, 0)
+	if err != nil || list.Head != 2 || len(list.Data) != 2 || list.Data[1].Action != "publish" || list.Data[0].ContentHash != first.ContentHash || list.Data[0].ActorID != 9 {
+		t.Fatal(list, err)
+	}
+	if err := r.Delete(task.ID, 7); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.EnqueueRelease(ctx, &release, queue); !errors.Is(err, gorm.ErrRecordNotFound) || calls != 1 {
+		t.Fatal("deleted task queued", err)
 	}
 }

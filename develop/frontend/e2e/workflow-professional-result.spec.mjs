@@ -347,3 +347,13 @@ for (const locale of ['zh-cn', 'en']) test(`recorded workflow logs, empty and re
   await expect(panel).not.toContainText(locale === 'en' ? 'No logs were recorded' : '本次执行未记录日志')
   expect(errors).toEqual([])
 })
+
+test('failed production run shows its pinned release without offering draft retry', async ({ page }) => {
+  await fixture(page, 'zh-cn', () => { throw new Error('failed run must not load data') }, (route, id) =>
+    json(route, { ...history(id), status: 'failed', metadata: {}, execution_config: {
+      inputs: { task_origin: { environment: 'production', release_number: 3, revision_number: 1 } }
+    } }))
+  await page.goto('/executions/' + ID)
+  await expect(page.locator('.execution-result-identity')).toContainText('生产发布 #3 · V1')
+  await expect(page.getByRole('button', { name: '重新执行' })).toHaveCount(0)
+})

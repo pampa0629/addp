@@ -55,7 +55,7 @@ func TestQueryExecutionEventsAgainstPostgres(t *testing.T) {
 		if err := db.Exec("ALTER TABLE develop.dev_tasks DROP COLUMN version, DROP COLUMN production_bindings").Error; err != nil {
 			t.Fatal(err)
 		}
-		if err := db.AutoMigrate(&models.DevTask{}, &models.DevTaskRevision{}); err != nil {
+		if err := db.AutoMigrate(&models.DevTask{}, &models.DevTaskRevision{}, &models.TaskRelease{}); err != nil {
 			t.Fatal(err)
 		}
 		repo := NewDevTaskRepository(db)
@@ -73,7 +73,7 @@ func TestQueryExecutionEventsAgainstPostgres(t *testing.T) {
 	})
 	t.Run("immutable task revisions", func(t *testing.T) {
 		db := database(t)
-		if err := db.AutoMigrate(&models.DevTaskRevision{}); err != nil {
+		if err := db.AutoMigrate(&models.DevTaskRevision{}, &models.TaskRelease{}); err != nil {
 			t.Fatal(err)
 		}
 		checkRevisionStorage(t, db)

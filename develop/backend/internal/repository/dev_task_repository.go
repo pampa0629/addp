@@ -209,8 +209,16 @@ func (r *DevTaskRepository) ListNotebookScripts(req *models.ListDevTasksRequest,
 
 // Delete 删除开发任务（软删除）
 func (r *DevTaskRepository) Delete(id uint, tenantID uint) error {
-	return r.db.Where("id = ? AND tenant_id = ?", id, tenantID).
-		Delete(&models.DevTask{}).Error
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		head, err := lockRelease(tx, tenantID, id, false)
+		if err != nil {
+			return err
+		}
+		if head.Number > 0 && head.Action != "offline" {
+			return ErrReleaseConflict
+		}
+		return tx.Where("id = ? AND tenant_id = ?", id, tenantID).Delete(&models.DevTask{}).Error
+	})
 }
 
 // UpdateLastExecution 更新最后执行信息

@@ -312,7 +312,7 @@ test('read-only users can inspect workflow history without submit or restore act
   await page.goto('/tasks')
   await page.locator('.el-table__body-wrapper tbody tr').first().getByRole('button', { name: '更多', exact: true }).click()
   const actions = page.locator('.el-dropdown-menu:visible')
-  await expect(actions.getByRole('menuitem')).toHaveText(['环境配置', '版本历史'])
+  await expect(actions.getByRole('menuitem')).toHaveText(['生产发布', '环境配置', '版本历史'])
   await actions.getByRole('menuitem', { name: '版本历史' }).click()
   const drawer = page.locator('.el-drawer')
   await drawer.getByRole('button', { name: 'V1' }).click()
@@ -484,4 +484,76 @@ test('environment picker binds an orchestration result table without changing th
   await expect(drawer).toContainText('配置已保存')
   expect(calls).toEqual([{ version: 3, bindings: [{ role: 'result', field: 'target_locator', development: {}, production: { locator } }] }])
   expect(await drawer.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true)
+})
+
+for (const locale of ['zh-cn', 'en']) test(`production release requires fresh checks and pins manual runs (${locale})`, async ({ page }) => {
+  const task = { id: 41, name: 'roads', dev_type: 'query', status: 'active', last_execution_id: 'development-run', last_execution_status: 'success', last_run_at: '2026-12-01T09:00:00Z' }
+  await installMockBackend(page, { taskItems: [task], locale })
+  const [more, title, check, publish, run, withdraw, offline, rollback] = locale === 'zh-cn'
+    ? ['更多', '生产发布', '检查发布', '确认 · 上线', '生产运行', '下线', '确认 · 下线', '回滚']
+    : ['More', 'Production releases', 'Check release', 'Confirm · Publish', 'Run in production', 'Take offline', 'Confirm · Offline', 'Roll back']
+  const base = '**/api/v1/develop/task-definitions/41'
+  const events = []
+  const calls = []
+  const slot = { role: 'engine', field: 'engine_id', development: { engine_id: 7 }, production: { engine_id: 8 } }
+  const release = { revision_number: 1, plan_hash: 'a'.repeat(64), test_execution_id: task.last_execution_id }
+  await page.route(base + '/revisions?*', route => fulfillJSON(route, { data: [{ revision_number: 1, message: 'roads' }], total: 1 }))
+  await page.route(base + '/release*', route => {
+    if (route.request().method() === 'GET') return fulfillJSON(route, { data: events, head: events.length })
+    const data = route.request().postDataJSON()
+    calls.push(data)
+    const row = { ...release, ...data, actor_id: 1, created_at: '2026-12-01T10:00:00Z' }
+    if (route.request().url().endsWith('/release-checks')) return fulfillJSON(route, { release: row, slots: [slot], effects: ['read'] })
+    events.unshift({ ...row, number: events.length + 1 })
+    return fulfillJSON(route, { release: row })
+  })
+  await page.route(base + '/releases/1/executions', route => {
+    calls.push(route.request().postDataJSON())
+    return fulfillJSON(route, { execution_id: 'production-run' })
+  })
+  await page.goto('/tasks')
+  await page.getByRole('button', { name: more, exact: true }).click()
+  await page.getByRole('menuitem', { name: title }).click()
+  const drawer = page.locator('.el-drawer')
+  const button = name => drawer.getByRole('button', { name, exact: true })
+  const reason = drawer.locator('input[maxlength="500"]')
+  await reason.fill('v1')
+  await button(check).click()
+  await expect(drawer).toContainText('#7 →')
+  await expect(button(publish)).toBeVisible()
+  await reason.fill('changed')
+  await expect(button(publish)).toHaveCount(0)
+  await button(check).click()
+  await button(publish).click()
+  await button(run).click()
+  await page.locator('.el-message-box').getByRole('button', { name: run, exact: true }).click()
+  await expect(drawer).toContainText('production-run')
+  await button(withdraw).click()
+  await reason.fill('pause')
+  await button(offline).click()
+  await expect(button(run)).toHaveCount(0)
+  await button(rollback).click()
+  await reason.fill('restore')
+  await button(check).click()
+  await expect(drawer).toContainText('#7 →')
+  expect(calls[2]).toEqual({ action: 'publish', expected_head: 0, revision_number: 1, test_execution_id: 'development-run', message: 'changed', plan_hash: release.plan_hash })
+  expect(calls[3]).toEqual({})
+  expect(calls[4]).toEqual({ action: 'offline', expected_head: 1, message: 'pause' })
+  expect(calls[5]).toEqual({ action: 'rollback', expected_head: 2, rollback_from: 1, message: 'restore' })
+})
+
+test('read-only release history never offers publication or execution', async ({ page }) => {
+  await installMockBackend(page, { taskItems: [{ id: 41, name: 'roads', dev_type: 'workflow', status: 'active' }] })
+  const context = structuredClone(developAuthContext)
+  context.authorization.role_assignments[0].permissions = ['develop.task.read']
+  await page.route('**/api/v1/system/auth/context', route => fulfillJSON(route, context))
+  await page.route('**/api/v1/develop/task-definitions/41/releases', route => fulfillJSON(route, { data: [
+    { number: 1, action: 'publish', revision_number: 2, message: 'known release', actor_id: 9, created_at: '2026-12-01T00:00:00Z' }
+  ] }))
+  await page.goto('/tasks')
+  await page.getByRole('button', { name: '更多', exact: true }).click()
+  await page.getByRole('menuitem', { name: '生产发布' }).click()
+  const drawer = page.locator('.el-drawer')
+  await expect(drawer).toContainText('known release')
+  await expect(drawer.getByRole('button', { name: /检查发布|生产运行|下线|回滚/ })).toHaveCount(0)
 })

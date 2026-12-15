@@ -29,6 +29,10 @@ func NewFileExecutionRepository(db *gorm.DB) *FileExecutionRepository {
 // The caller has already resolved DAG source coverage and verified User origin.
 // No System/Meta/network operation takes place while this transaction is open.
 func (r *FileExecutionRepository) CreatePending(ctx context.Context, item *commonexecution.TaskExecution, sources []commonexecution.DevelopFileSourceIntent, targets []commonexecution.DevelopFileTargetIntent) (*commonclient.DevelopFileExecutionFacts, error) {
+	return r.CreateBoundPending(ctx, item, sources, targets, nil)
+}
+
+func (r *FileExecutionRepository) CreateBoundPending(ctx context.Context, item *commonexecution.TaskExecution, sources []commonexecution.DevelopFileSourceIntent, targets []commonexecution.DevelopFileTargetIntent, release *models.TaskRelease) (*commonclient.DevelopFileExecutionFacts, error) {
 	if item == nil || item.Module != commonexecution.ModuleDevelop || (item.Source != commonexecution.ModuleDevelop && item.Source != commonexecution.ModuleOrchestrator) ||
 		item.TaskType != commonexecution.TaskTypeWorkflow || (item.TriggerType != commonexecution.TriggerTypeManual && (item.Source != commonexecution.ModuleOrchestrator || item.TriggerType != commonexecution.TriggerTypeScheduled)) || item.MaxAttempts != 1 ||
 		item.ExecutionBoundary != commonexecution.ExecutionBoundaryBounded || item.RetryOfExecutionID != nil ||
@@ -38,6 +42,9 @@ func (r *FileExecutionRepository) CreatePending(ctx context.Context, item *commo
 	}
 	var result *commonclient.DevelopFileExecutionFacts
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := requireOnline(tx, release); err != nil {
+			return err
+		}
 		if err := commonexecution.CreatePending(ctx, tx, item); err != nil {
 			return err
 		}
