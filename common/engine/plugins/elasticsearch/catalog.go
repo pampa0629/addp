@@ -89,14 +89,13 @@ func indexName(path plugin.EngineCatalogPath) (string, error) {
 		return "", plugin.WrapEngineCatalogError(plugin.EngineCatalogErrorInvalidPath, fmt.Errorf("exact index path required"))
 	}
 	name := business.Segments[0].Name
-	if name == "" || strings.HasPrefix(name, ".") || strings.ContainsAny(name, "*?,:/\\#% ") || name != strings.ToLower(name) {
+	if !plugin.ValidIndexName(name) {
 		return "", plugin.WrapEngineCatalogError(plugin.EngineCatalogErrorInvalidPath, fmt.Errorf("ordinary exact index name required"))
 	}
 	return name, nil
 }
 func (p *ElasticsearchPlugin) indexEntry(engineID uint, name string) plugin.EngineCatalogEntry {
-	path := plugin.EngineCatalogRootPath(p.EngineCatalogModel(), engineID)
-	path.Segments = append(path.Segments, plugin.EngineCatalogSegment{Term: "index", Kind: "index", Name: name})
+	path := plugin.IndexItemPath(engineID, name)
 	return plugin.EngineCatalogEntry{Name: name, Path: path, Term: "index", Kind: "index", Role: plugin.EngineCatalogRoleLeaf}
 }
 func requireIndex(ctx context.Context, c *esClient, name string) error {

@@ -328,7 +328,7 @@ CASE WHEN NOT EXISTS (SELECT 1 FROM current_source) THEN 'source_unavailable'
                       AND (e.engine_type='iceberg_rest') = jsonb_exists(target.proven_boundary,'table_uuid')
                       AND (target.proven_boundary->'scope'->>'format' IS DISTINCT FROM 'parquet' OR e.engine_type='minio')
                       AND (target.requested_action = 'metadata_read' OR
-                       ((NOT target.exact_nfs_read OR e.engine_type='nfs')
+                       ((target.path->'segments'->-1->>'term'='index') = (e.engine_type='elasticsearch') AND (NOT target.exact_nfs_read OR e.engine_type='nfs')
                        AND (target.path->'segments'->-1->>'term' <> 'file' OR
                             CASE WHEN target.proven_boundary->'file_composition'->>'format' IN ('csv','json','parquet')
                             THEN e.engine_type='hdfs' ELSE e.engine_type IN ('ftp','nfs') END)

@@ -17,7 +17,7 @@ func (s *Service) resolveMetadataBindings(ctx context.Context, tenant int64, pat
 	return s.resolveMetadataBindingsWithIndexVersion(ctx, tenant, paths, nil, nil, nil, nil)
 }
 
-func (s *Service) resolveMetadataBindingsWithIndexVersion(ctx context.Context, tenant int64, paths []plugin.EngineCatalogPath, operationIDs []string, formats, wholeReadHashes map[string]string, fileReads map[string]authorizationfacts.Binding) ([]authorizationfacts.Binding, error) {
+func (s *Service) resolveMetadataBindingsWithIndexVersion(ctx context.Context, tenant int64, paths []plugin.EngineCatalogPath, operationIDs []string, formats, wholeReadHashes map[string]string, singleReads map[string]authorizationfacts.Binding) ([]authorizationfacts.Binding, error) {
 	if s == nil || s.authorizationFacts == nil || tenant <= 0 {
 		return nil, ErrAuthorizationFactsUnavailable
 	}
@@ -88,12 +88,12 @@ func (s *Service) resolveMetadataBindingsWithIndexVersion(ctx context.Context, t
 		if wholeReadHashes != nil && facts.WholeTableRead != nil {
 			wholeReadHashes[binding.ItemFingerprint] = facts.WholeTableRead.BoundaryHash
 		}
-		if facts.SingleFileRead != nil {
+		if read := facts.SingleRead(); read != nil {
 			if wholeReadHashes != nil {
-				wholeReadHashes[binding.ItemFingerprint] = facts.SingleFileRead.BoundaryHash
+				wholeReadHashes[binding.ItemFingerprint] = read.BoundaryHash
 			}
-			if fileReads != nil {
-				fileReads[binding.ItemFingerprint] = *facts.SingleFileRead
+			if singleReads != nil {
+				singleReads[binding.ItemFingerprint] = *read
 			}
 		}
 		result[index] = binding

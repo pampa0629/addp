@@ -97,12 +97,12 @@ func (s *Service) resolveReadBindingFacts(ctx context.Context, tenantID int64, p
 		}
 		engineType := "nfs"
 		var binding authorizationfacts.Binding
-		if facts.SingleFileRead != nil {
-			primary, err := facts.SingleFileRead.PrimaryTarget()
+		if read := facts.SingleRead(); read != nil {
+			primary, err := read.PrimaryTarget()
 			if err != nil || !reflect.DeepEqual(primary, path) {
 				return nil, ErrAuthorizationBoundaryChanged
 			}
-			binding = *facts.SingleFileRead
+			binding = *read
 		} else if allowDatasetScope && authorizationfacts.ValidParquetScopeRoot(path) {
 			if facts.WholeTableRead == nil || !reflect.DeepEqual(facts.WholeTableRead.Scope.Root, path) {
 				return nil, commonapi.ErrForbidden
@@ -115,6 +115,12 @@ func (s *Service) resolveReadBindingFacts(ctx context.Context, tenantID int64, p
 			if err != nil {
 				return nil, ErrAuthorizationBoundaryChanged
 			}
+		}
+		if plugin.IsExactIndexPath(path) {
+			if facts.IndexRead == nil {
+				return nil, commonapi.ErrForbidden
+			}
+			engineType = "elasticsearch"
 		}
 		if binding.FileComposition.SingleTableFile() {
 			if facts.SingleFileRead == nil {
@@ -129,7 +135,7 @@ func (s *Service) resolveReadBindingFacts(ctx context.Context, tenantID int64, p
 			if !allowDatasetScope {
 				return nil, commonapi.ErrForbidden
 			}
-		} else if binding.Scope != nil || binding.FileComposition.RequiresExactNFSRead() || binding.FileComposition.SingleTableFile() {
+		} else if facts.IndexRead != nil || binding.Scope != nil || binding.FileComposition.RequiresExactNFSRead() || binding.FileComposition.SingleTableFile() {
 			engine, engineErr := s.repository.engine(ctx, tenantID, int64(path.EngineID), false)
 			if engineErr != nil {
 				return nil, engineErr

@@ -151,3 +151,27 @@ func TestDevelopQueryReadTransportIsUncachedAndDoesNotRetry(t *testing.T) {
 		})
 	}
 }
+
+func TestDevelopIndexReadBoundary(t *testing.T) {
+	r := developQueryReadFixture(t)
+	first := plugin.IndexItemPath(12, "orders.v1")
+	r.ReadSet.Paths = []plugin.EngineCatalogPath{first, plugin.IndexItemPath(12, "orders.v2")}
+	if !r.IndexRead() || r.Validate() != nil {
+		t.Fatal("lost dotted index identity")
+	}
+	for _, other := range []plugin.EngineCatalogPath{plugin.IndexItemPath(12, "orders.*"), plugin.IndexItemPath(12, ".hidden"), plugin.IndexItemPath(13, "orders.v2"), plugin.TabularItemPath(12, "schema", "public", "orders"), plugin.FileItemPath(12, "orders.csv")} {
+		r.ReadSet.Paths[1] = other
+		if r.Validate() == nil {
+			t.Fatalf("accepted %v", other)
+		}
+	}
+	r.ReadSet.Paths[1] = plugin.IndexItemPath(12, "orders.v2")
+	r.SampleCredential, r.Attempt, r.LeaseToken = "addp_at_sample", 0, ""
+	if r.Validate() == nil {
+		t.Fatal("sample must select exactly one index")
+	}
+	r.ReadSet.Paths = r.ReadSet.Paths[:1]
+	if err := r.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}

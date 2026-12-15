@@ -217,7 +217,7 @@ func (p NodeIdentityPage) Validate(tenantID uint, q NodeIdentityPageQuery) error
 // The registered provider owns the path version, root and branch kinds.
 func nodeGrantModel(engineType string) (plugin.EngineCatalogModelSpec, bool) {
 	switch engineType {
-	case "postgresql", "nfs", "minio", "gaussdb", "highgo", "opengauss", "oracle", "dameng", "hdfs", "ftp", "rustfs", "mysql", "tidb", "oceanbase", "starrocks", "doris", "clickhouse", "mongodb", "iceberg_rest":
+	case "postgresql", "nfs", "minio", "gaussdb", "highgo", "opengauss", "oracle", "dameng", "hdfs", "ftp", "rustfs", "mysql", "tidb", "oceanbase", "starrocks", "doris", "clickhouse", "mongodb", "iceberg_rest", "elasticsearch":
 	default:
 		return plugin.EngineCatalogModelSpec{}, false
 	}

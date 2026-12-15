@@ -52,6 +52,10 @@ func (r DevelopQueryReadRequest) WorkflowFileRead() bool {
 	return len(segments) > 0 && segments[len(segments)-1].Term == plugin.EngineCatalogTermFile
 }
 
+func (r DevelopQueryReadRequest) IndexRead() bool {
+	return r.ReadSet != nil && len(r.ReadSet.Paths) > 0 && plugin.IsExactIndexPath(r.ReadSet.Paths[0])
+}
+
 func (r DevelopQueryReadRequest) Validate() error {
 	invalid := errors.New("invalid Develop query read observation")
 	positiveID := func(value string) bool {
@@ -91,7 +95,11 @@ func (r DevelopQueryReadRequest) Validate() error {
 	referenced := make(map[string]bool)
 	for _, path := range r.ReadSet.Paths {
 		source := strconv.FormatUint(uint64(path.EngineID), 10)
-		if r.WorkflowFileRead() {
+		if r.IndexRead() {
+			if !plugin.IsExactIndexPath(path) || (r.SampleCredential != "" && len(r.ReadSet.Paths) != 1) || r.NotebookSessionID != "" || len(r.SourceVersions) != 0 || r.TrinoSources != nil {
+				return invalid
+			}
+		} else if r.WorkflowFileRead() {
 			if r.SampleCredential != "" || r.NotebookSessionID != "" || len(r.SourceVersions) != 0 || r.TrinoSources != nil {
 				return invalid
 			}

@@ -637,7 +637,7 @@ func (s *SQLEngineService) GenerateAuthorizedSampleQuery(
 	if err != nil {
 		return "", "", err
 	}
-	if _, guarded := enginePlugin.(plugin.GuardedQueryReadSessionProvider); guarded {
+	if _, guarded := enginePlugin.(plugin.GuardedQueryReadSessionProvider); guarded || engine.EngineType == "elasticsearch" {
 		return s.generateGuardedExecutableSampleQuery(ctx, tenantID, userAccessToken, executionID, engine, enginePlugin, authorization, &selectedPath)
 	}
 	return s.generateProtectedExecutableSampleQuery(ctx, tenantID, engine, enginePlugin, &selectedPath)

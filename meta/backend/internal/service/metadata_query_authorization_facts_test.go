@@ -424,3 +424,33 @@ func exerciseMetadataItemFacts(t *testing.T, db *gorm.DB) {
 		})
 	}
 }
+
+func TestIndexReadUsesExactMappingAndRetainsMetadata(t *testing.T) {
+	item := models.MetaItem{ID: 1, TenantID: 7, EngineID: 14, NodeID: 9, Name: "orders.v1", FullName: "orders.v1", ItemType: "index", Fingerprint: commonModels.GenerateItemFingerprint(14, "orders.v1"), Attributes: models.JSONMap(metaattr.BuildAttributes(metaattr.DataItemAttributesInput{Layout: "single", DataType: datatype.Unknown}))}
+	project := func() *authorizationfacts.AuthorizationFacts {
+		f, err := projectDataItemAuthorizationFacts(item, time.Now(), func(tenant, engine, id uint) (models.MetaNode, error) {
+			return models.MetaNode{ID: id, TenantID: tenant, EngineID: engine, NodeType: "service"}, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	if project().IndexRead != nil {
+		t.Fatal("unconfirmed index")
+	}
+	metaattr.ApplyTableItemAttributes(item.Attributes, &datatype.TableInfo{Name: item.Name, Kind: "index", Native: map[string]interface{}{"schema_type": "mapping"}})
+	f := project()
+	if f.IndexRead == nil || f.Boundary.MetadataTarget == nil || f.IndexRead.BoundaryHash == *f.BoundaryHash || !reflect.DeepEqual(f.IndexRead.NativeTarget, plugin.IndexItemPath(14, item.Name)) {
+		t.Fatalf("index facts: %+v", f)
+	}
+	f.IndexRead.NativeTarget = plugin.IndexItemPath(14, "orders.v2")
+	if f.Validate() == nil {
+		t.Fatal("different index accepted")
+	}
+	item.Name, item.FullName = "orders.*", "orders.*"
+	item.Fingerprint = commonModels.GenerateItemFingerprint(item.EngineID, item.Name)
+	if project().IndexRead != nil {
+		t.Fatal("wildcard acquired index read")
+	}
+}

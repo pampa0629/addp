@@ -1326,7 +1326,7 @@ func (req *PreviewResolverRequest) RequiresObjectPreviewVisibility() bool {
 			return true
 		}
 	}
-	return (req.Engine.EngineType == "hdfs" && req.ItemType == "file") || (req.Engine.EngineType == "rustfs" && req.ItemType == "object") || req.IsMinIOSingleParquet() ||
+	return (req.Engine.EngineType == "elasticsearch" && req.ItemType == "index") || (req.Engine.EngineType == "hdfs" && req.ItemType == "file") || (req.Engine.EngineType == "rustfs" && req.ItemType == "object") || req.IsMinIOSingleParquet() ||
 		externalObjectTable(req.Engine.EngineType, req.ItemType, req.MetadataAttributes())
 }
 

@@ -26,6 +26,13 @@ test "$result" = 3
 admin < "$work/source-triggers.sql"
 "$work/system-server" prepare-database system > "$work/source-replay.sql"
 test ! -s "$work/source-replay.sql"
+# Reconstruct v14 without the new ordinary index clause.
+awk '/^CREATE DEFINER=.* TRIGGER IF NOT EXISTS source_grant_index_item_target$/{emit=1}
+    emit && /OR \(v_root=.service. AND v_count=2 AND v_leaf_term=.index./{skip=1}
+    skip && /AND NOT REGEXP_LIKE/{skip=0;next}
+    emit && !skip {sub("source_grant_index_item_target","source_grant_table_file_item_target"); print}
+    emit && /^END\$\$/{exit}' "$work/source-triggers.sql" > "$work/table-file-v14.sql"
+test -s "$work/table-file-v14.sql"
 # Recover the installed v13 item guard, preserving exact SQL for upgrade verification.
 awk '/^CREATE DEFINER=.* TRIGGER IF NOT EXISTS source_grant_table_file_item_target$/{emit=1}
     emit && /AND \(v_format NOT IN .*RIGHT\(LOWER/ {next}
@@ -35,7 +42,7 @@ awk '/^CREATE DEFINER=.* TRIGGER IF NOT EXISTS source_grant_table_file_item_targ
         sub(/WHEN .csv. THEN .main. WHEN .json. THEN .main. WHEN .parquet. THEN .main. /,"")
         print
     }
-    emit && /^END\$\$/{exit}' "$work/source-triggers.sql" > "$work/netcdf-v13.sql"
+    emit && /^END\$\$/{exit}' "$work/table-file-v14.sql" > "$work/netcdf-v13.sql"
 test -s "$work/netcdf-v13.sql"
 # Native MySQL used the same whole-item guard in revisions 9 and 10.
 awk '/^CREATE DEFINER=.* TRIGGER IF NOT EXISTS source_grant_netcdf_item_target$/{emit=1}
@@ -71,13 +78,16 @@ awk '/^CREATE DEFINER=.* TRIGGER IF NOT EXISTS source_grant_native_item_target$/
     emit && !skip {sub("source_grant_native_item_target","source_grant_item_target"); print}
     emit && /^END\$\$/{exit}' "$work/native-item-v7.sql" > "$work/old-item.sql"
 test -s "$work/old-item.sql"
-for revision in 4 5 6 7 8 9 10 12 13; do
-    admin <<<"DROP TRIGGER source_grant_multipart_node; DROP TRIGGER source_grant_table_file_item_target"
+for revision in 4 5 6 7 8 9 10 12 13 14; do
+    admin <<<"DROP TRIGGER source_grant_multipart_node; DROP TRIGGER source_grant_index_item_target"
     if [ "$revision" -ge 7 ] && [ "$revision" -lt 13 ]; then
         { echo 'DELIMITER $$'; sed '1s/CREATE TRIGGER/CREATE DEFINER=`source_installer`@`%` TRIGGER/' "$system_backend/internal/migration/mysql_source_grant_node_v12.sql"; echo '$$'; } | admin
     fi
     old_guard=source_grant_item_target
-    if [ "$revision" = 13 ]; then
+    if [ "$revision" = 14 ]; then
+        old_guard=source_grant_table_file_item_target
+        { echo 'DELIMITER $$'; cat "$work/table-file-v14.sql"; sed '1s/CREATE TRIGGER/CREATE DEFINER=`source_installer`@`%` TRIGGER/' "$system_backend/internal/migration/mysql_source_grant_node.sql"; echo '$$'; } | admin
+    elif [ "$revision" = 13 ]; then
         old_guard=source_grant_netcdf_item_target
         { echo 'DELIMITER $$'; cat "$work/netcdf-v13.sql"; sed '1s/CREATE TRIGGER/CREATE DEFINER=`source_installer`@`%` TRIGGER/' "$system_backend/internal/migration/mysql_source_grant_node.sql"; echo '$$'; } | admin
     elif [ "$revision" = 12 ]; then
@@ -127,7 +137,7 @@ for revision in 4 5 6 7 8 9 10 12 13; do
     done
     test "$result" = 0
     test "$(admin <<<"$guard_count")" = 0
-    test "$(admin <<<"SELECT version FROM startup_schema_revision WHERE owner='system_source_grant_catalog' AND pending_version=0")" = 14
+    test "$(admin <<<"SELECT version FROM startup_schema_revision WHERE owner='system_source_grant_catalog' AND pending_version=0")" = 15
     "$work/system-server" prepare-database system > "$work/node-replay.sql"
     test ! -s "$work/node-replay.sql"
 done
@@ -147,6 +157,7 @@ VALUES (12,7,'Grant records','postgresql',JSON_OBJECT(),JSON_OBJECT('id',12)),
        (99,7,'Grant files','nfs',JSON_OBJECT(),JSON_OBJECT('id',99)),
        (98,7,'Grant objects','minio',JSON_OBJECT(),JSON_OBJECT('id',98)),
        (81,7,'Catalog schema','gaussdb',JSON_OBJECT(),JSON_OBJECT('id',81)),
+       (88,7,'Ordinary indices','elasticsearch',JSON_OBJECT(),JSON_OBJECT('id',88)),
        (87,7,'HDFS files','hdfs',JSON_OBJECT(),JSON_OBJECT('id',87)),
        (82,7,'Catalog directory','ftp',JSON_OBJECT(),JSON_OBJECT('id',82)),
        (83,7,'Catalog prefix','rustfs',JSON_OBJECT(),JSON_OBJECT('id',83)),
@@ -478,6 +489,6 @@ for stmt in "UPDATE $revocations SET reason='rewrite'" "DELETE FROM $revocations
     grep -q '^ERROR 1644 ' "$work/immutable.err"
 done
 expect_error system_gate 1142 "TRUNCATE TABLE $revocations;"
-# Preserve the one prior revocation and separately prove both HDFS withdrawals.
-test "$(admin <<<"SELECT COUNT(*),SUM(g.engine_id<>87),SUM(g.engine_id=87 AND g.node_recursive IS NULL),SUM(g.engine_id=87 AND g.node_recursive IS FALSE) FROM audit_logs a JOIN engine_access_grant_revocations r ON r.request_id=a.entity_id JOIN engine_access_grants g ON g.request_id=r.request_id WHERE a.event_name='system.engine_access_grant.revoked' AND a.principal_id=r.revoked_by_principal_id AND a.tenant_id=7")" = $'3\t1\t1\t1'
+# Preserve the one prior revocation and independently account for both HDFS and index withdrawals.
+test "$(admin <<<"SELECT COUNT(*),SUM(g.engine_id NOT IN (87,88)),SUM(g.engine_id=88 AND g.node_recursive IS NULL),SUM(g.engine_id=88 AND g.node_recursive IS TRUE),SUM(g.engine_id=87 AND g.node_recursive IS NULL),SUM(g.engine_id=87 AND g.node_recursive IS FALSE) FROM audit_logs a JOIN engine_access_grant_revocations r ON r.request_id=a.entity_id JOIN engine_access_grants g ON g.request_id=r.request_id WHERE a.event_name='system.engine_access_grant.revoked' AND a.principal_id=r.revoked_by_principal_id AND a.tenant_id=7")" = $'5\t1\t1\t1\t1\t1'
 test "$(admin <<<"SELECT COUNT(*) FROM audit_logs a JOIN engine_access_grants g ON g.request_id=a.entity_id WHERE a.event_name='system.engine_access_grant.issued' AND a.principal_id=$catalog_id AND a.tenant_id=7 AND g.approval_mode='catalog'")" = 2

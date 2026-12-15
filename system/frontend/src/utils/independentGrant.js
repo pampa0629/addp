@@ -12,6 +12,7 @@ function decimal(value) {
 export function independentGrantBinding(observed, engineType, action) {
   const { binding, readBinding } = observed
   if (action !== 'read' || !readBinding) return binding
+  if (engineType === 'elasticsearch' && readBinding.native_target?.segments?.at(-1)?.term === 'index') return readBinding
   if (engineType === 'hdfs' && readBinding.file_composition) return readBinding
   if (engineType === 'minio' && readBinding.scope) return readBinding
   return binding
@@ -26,7 +27,7 @@ export function captureIndependentGrant(engineID, requirement, form, candidates,
   const leaf = path?.segments?.at(-1), node = typeof requirement?.node_recursive === 'boolean'
   if (String(requirement.engine_id) !== id || String(path?.engine_id) !== id ||
     !(node ? !requirement.binding && isGrantNodePath(path, id) : (requirement.binding?.metadata_target || requirement.binding?.scope ||
-      (['table', 'collection', 'file', 'object'].includes(leaf?.term) && leaf.kind === leaf.term)))) throw new Error('invalidGrant')
+      (['table', 'collection', 'index', 'file', 'object'].includes(leaf?.term) && leaf.kind === leaf.term)))) throw new Error('invalidGrant')
   if (requirement.binding?.metadata_target && form.action !== 'metadata_read') throw new Error('invalidGrant')
   const candidate = candidates.find(row => row.id === form.recipientID)
   const reason = form.reason?.trim()

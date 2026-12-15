@@ -112,13 +112,21 @@ SOURCE_INITIALIZER_PERMISSIONS = {
 def read_exact_record_authorization_facts(authorizer, path):
     """Read System's trusted Meta projection; a path alone never proves ownership."""
     engine_id = path['engine_id']
-    full_name = path['segments'][1]['name'] + '.' + path['segments'][2]['name']
+    leaf = path['segments'][-1]
+    index = leaf['term'] == 'index'
+    full_name = leaf['name'] if index else path['segments'][1]['name'] + '.' + leaf['name']
     fingerprint = hashlib.sha256(f'{engine_id}:{full_name}'.encode()).hexdigest()
     facts = authorizer.request('GET', f'/api/v1/system/engines/{engine_id}/data-items/{fingerprint}/authorization-facts', (200,)).payload
     expected = {'schema_version': 'meta.data_item_authorization_facts/v1',
                 'engine_id': str(engine_id), 'item_fingerprint': fingerprint,
-                'item_type': path['segments'][2]['term'], 'full_name': full_name, 'basis_state': 'complete',
+                'item_type': leaf['term'], 'full_name': full_name, 'basis_state': 'complete',
                 'boundary': {'layout': 'single', 'native_target': path}}
+    if index:
+        metadata = facts.get('boundary', {}).get('metadata_target') if isinstance(facts, dict) and isinstance(facts.get('boundary'), dict) else None
+        if (not isinstance(metadata, dict) or metadata.get('target') != path or metadata.get('layout') != 'single'
+                or metadata.get('data_type') != 'table' or not re.fullmatch('[0-9a-f]{64}', str(metadata.get('composition_digest')))):
+            raise RegistrationError('index metadata boundary mismatch')
+        expected['boundary'] = {'layout': 'single', 'metadata_target': metadata}
     if (not isinstance(facts, dict) or any(facts.get(key) != value for key, value in expected.items())
         or not isinstance(facts.get('boundary_hash'), str) or not re.fullmatch('[0-9a-f]{64}', facts['boundary_hash'])
         or not facts.get('observed_at')):
@@ -167,6 +175,16 @@ class _ExactGrantLifecycle:
         self.pending = []
         self.on_change = on_change
         self.on_evidence = on_evidence
+
+    read_check_path = '/api/v1/system/engine-access/read-observations/current-source'
+
+    def observe_current_read(self, target, allowed, *, phase='read_check'):
+        self.phase = phase
+        response = self.consumer.request('POST', self.read_check_path,
+                                         (200,) if allowed else (403,), {'targets': [target]})
+        if allowed and (not isinstance(response.payload, dict) or not response.payload.get('observed_at')):
+            raise MetadataGrantError(phase, 'read_observation_invalid')
+        return response.payload
 
     def checkpoint(self):
         if self.on_change is not None:
@@ -379,7 +397,6 @@ class ExactFileMetadataGrants(_ExactGrantLifecycle):
 class ExactFileReadGrants(_ExactGrantLifecycle):
     """Exact read Grants for complete single-file inputs and produced results."""
     target = staticmethod(ExactFileMetadataGrants.target)
-    read_check_path = '/api/v1/system/engine-access/read-observations/current-source'
 
     @staticmethod
     def _composition(storage, file_format, target):
@@ -393,12 +410,7 @@ class ExactFileReadGrants(_ExactGrantLifecycle):
         return composition
 
     def observe(self, target, allowed, *, phase='read_check'):
-        self.phase = phase
-        response = self.consumer.request('POST', self.read_check_path,
-                                         (200,) if allowed else (403,), {'targets': [target]})
-        if allowed and (not isinstance(response.payload, dict) or not response.payload.get('observed_at')):
-            raise MetadataGrantError(phase, 'read_observation_invalid')
-        return response.payload
+        return self.observe_current_read(target, allowed, phase=phase)
 
     def grant(self, engine, full_name, *, storage='nfs', file_format=None, expires_at=None):
         if file_format is None:
@@ -544,7 +556,7 @@ def approve_geopackage_save(authorizer, execution_id, tenant_id, actor_id, targe
 
 
 class ExactRecordGrants(_ExactGrantLifecycle):
-    """Exact formal table/collection grants with an explicit action."""
+    """Exact formal table, collection or index grants with an explicit action."""
     def __init__(self, authorizer, consumer, tenant_id, *, action, **options):
         if action not in {'metadata_read', 'read'}:
             raise MetadataGrantError('action_validate', 'record_action_invalid')
@@ -555,6 +567,9 @@ class ExactRecordGrants(_ExactGrantLifecycle):
         if self.action == 'metadata_read':
             return super().observe(target, allowed, phase=phase)
         self.phase = phase
+        if target['segments'][-1]['term'] == 'index':
+            super().observe(target, allowed, phase=phase)
+            return self.observe_current_read(target, allowed, phase=phase)
         # Each grant/revoke deliberately changes the basis: start a fresh query
         # for this observation, then prove the same basis before accepting it.
         nonce, expected_tag = uuid.uuid4().hex, None
@@ -591,6 +606,12 @@ class ExactRecordGrants(_ExactGrantLifecycle):
             expected_tag = tag
     @staticmethod
     def target(engine, namespace, name, item_term, namespace_term="database"):
+        if item_term == 'index':
+            if (type(engine) is not int or engine <= 0 or namespace is not None or namespace_term != 'service'
+                    or not isinstance(name, str) or not re.fullmatch(r'[a-z0-9][a-z0-9_.-]{0,254}', name)):
+                raise MetadataGrantError('target_validate', 'record_target_invalid')
+            return dict(version='catalog.path/v1', engine_id=engine, segments=[
+                dict(term='service', kind='service', name=''), dict(term='index', kind='index', name=name)])
         if (namespace_term not in {"schema", "database"} or type(engine) is not int or engine <= 0 or item_term not in {'table', 'collection'}
             or any(not isinstance(v, str) or not v or any(c in v for c in '/\\.\x00') for v in (namespace, name))):
             raise MetadataGrantError('target_validate', 'record_target_invalid')
@@ -602,6 +623,14 @@ class ExactRecordGrants(_ExactGrantLifecycle):
     def grant(self, engine, namespace, name, item_term, *, namespace_term="database"):
         target = self.target(engine, namespace, name, item_term, namespace_term)
         facts = read_exact_record_authorization_facts(self.authorizer, target)
+        if item_term == 'index' and self.action == 'read':
+            binding = facts.get('index_read')
+            if (not isinstance(binding, dict) or set(binding) != {'item_fingerprint', 'boundary_hash', 'native_target'}
+                    or binding['item_fingerprint'] != facts['item_fingerprint'] or binding['native_target'] != target
+                    or not re.fullmatch('[0-9a-f]{64}', str(binding['boundary_hash']))
+                    or binding['boundary_hash'] == facts['boundary_hash']):
+                raise MetadataGrantError('facts_validate', 'index_read_boundary_mismatch')
+            facts = binding
         self.observe(target, False, phase='visibility_before_grant')
         command = str(uuid.uuid4())
         body = dict(request_id=command, catalog_path=target, item_fingerprint=facts['item_fingerprint'],

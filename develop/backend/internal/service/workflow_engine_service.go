@@ -60,7 +60,7 @@ type workflowEngineAccessResolver struct {
 	executionID   uuid.UUID
 	authorization *IssuedWorkflowExecutionAuthorization
 	engines       map[uint]*commonModels.Engine
-	fileReads     map[uint]*plugin.QueryReadSet
+	sourceReads   map[uint]*plugin.QueryReadSet
 }
 
 func newWorkflowEngineAccessResolver(
@@ -83,32 +83,37 @@ func (r *workflowEngineAccessResolver) addFileRead(id uint, name string) error {
 	if name != target.StringPath() || !authorizationfacts.IsExactWorkflowFile(target) {
 		return commonClient.ErrDevelopQueryReadDenied
 	}
-	if r.fileReads == nil {
-		r.fileReads = make(map[uint]*plugin.QueryReadSet)
+	return r.addSourceRead(target)
+}
+
+func (r *workflowEngineAccessResolver) addSourceRead(target plugin.EngineCatalogPath) error {
+	id := target.EngineID
+	if r.sourceReads == nil {
+		r.sourceReads = make(map[uint]*plugin.QueryReadSet)
 	}
 	var paths []plugin.EngineCatalogPath
-	if current := r.fileReads[id]; current != nil {
+	if current := r.sourceReads[id]; current != nil {
 		paths = current.Paths
 	}
 	set, err := plugin.NewQueryReadSet(append(paths, target)...)
 	if err != nil {
 		return commonClient.ErrDevelopQueryReadDenied
 	}
-	r.fileReads[id] = set
+	r.sourceReads[id] = set
 	return nil
 }
 
-func (r *workflowEngineAccessResolver) checkFileReads(ctx context.Context) error {
-	if len(r.fileReads) == 0 {
+func (r *workflowEngineAccessResolver) checkSourceReads(ctx context.Context) error {
+	if len(r.sourceReads) == 0 {
 		return nil
 	}
 	lease, ok := execution.LeaseFromContext(ctx)
 	if !ok || lease.ExecutionID != r.executionID.String() || lease.TenantID != int(r.tenantID) || r.authorization == nil || r.systemService == nil {
 		return commonClient.ErrDevelopQueryReadDenied
 	}
-	for id, set := range r.fileReads {
+	for id, set := range r.sourceReads {
 		engine := r.engines[id]
-		if engine == nil || engine.EngineType != "hdfs" || engine.ID != id {
+		if engine == nil || engine.ID != id || (engine.EngineType != "hdfs" && engine.EngineType != "elasticsearch") {
 			return commonClient.ErrDevelopQueryReadDenied
 		}
 		_, err := r.systemService.WithTenantID(r.tenantID).CheckDevelopQueryRead(ctx, commonClient.DevelopQueryReadRequest{
@@ -291,7 +296,7 @@ func (s *WorkflowEngineService) executeWorkflowWithResolver(
 			return s.systemService.TenantServiceAccessToken(ctx, tenantID)
 		}
 	}
-	if err := resolver.checkFileReads(ctx); err != nil {
+	if err := resolver.checkSourceReads(ctx); err != nil {
 		return nil, err
 	}
 	result, err := dbbridge.ExecuteWorkflow(ctx, engine, workflowReq)
@@ -333,7 +338,7 @@ func (s *WorkflowEngineService) executeWorkflowWithResolver(
 		err = fmt.Errorf("Spark 工作流执行失败")
 	}
 	if err == nil {
-		if checkErr := resolver.checkFileReads(ctx); checkErr != nil {
+		if checkErr := resolver.checkSourceReads(ctx); checkErr != nil {
 			return nil, checkErr
 		}
 	}
@@ -777,6 +782,15 @@ func (s *WorkflowEngineService) preprocessWorkflowParamsWithTargets(
 		}
 
 		if workflowEngineType == "spark_workflow" {
+			if hasResourceInput && engine.EngineType == "elasticsearch" {
+				target := plugin.IndexItemPath(engineID, stringParam(params, "index"))
+				if stringParam(params, "__workflow_resource_kind") != "index" || !plugin.IsExactIndexPath(target) {
+					return nil, nil, commonClient.ErrDevelopQueryReadDenied
+				}
+				if err := resolver.addSourceRead(target); err != nil {
+					return nil, nil, err
+				}
+			}
 			if hasResourceInput && engine.EngineType == "hdfs" && stringParam(params, "__workflow_resource_kind") != "file" {
 				return nil, nil, commonClient.ErrDevelopQueryReadDenied
 			}

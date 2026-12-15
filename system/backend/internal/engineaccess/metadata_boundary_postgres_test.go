@@ -217,6 +217,183 @@ func exerciseMetadataOnlyGrants(t *testing.T, db *gorm.DB, tenantID, adminID int
 				t.Fatal(err)
 			}
 		})
+		for _, task := range []string{"query", "workflow"} {
+			t.Run("Elasticsearch exact index and recursive service grants "+task, func(t *testing.T) {
+				tenant := uint(tenantID)
+				engine := models.Engine{Name: "Elasticsearch indices " + task, ConnectionStatus: "online", EngineType: "elasticsearch", TenantID: &tenant, Version: 1, LifecycleState: "active", ConnectionInfo: models.ConnectionInfo{"host": "elasticsearch-" + task + ".invalid"}, IdentityKey: models.JSONString(`{"host":"elasticsearch-` + task + `.invalid"}`)}
+				if err := db.Table("system.engines").Create(&engine).Error; err != nil {
+					t.Fatal(err)
+				}
+				items := map[string]*authorizationfacts.AuthorizationFacts{}
+				add := func(name string) plugin.EngineCatalogPath {
+					target := plugin.IndexItemPath(engine.ID, name)
+					facts := indexReadFacts(t, target)
+					items[facts.ItemFingerprint] = facts
+					return target
+				}
+				first := add("orders.v1")
+				outside := add("orders.v2")
+
+				repo := NewRepository(db)
+				svc := NewService(repo, func(*models.Engine) bool { return true }).WithAuthorizationFactsReader(bindingFactsReaderFunc(func(_ context.Context, want uint, fp string) (*authorizationfacts.AuthorizationFacts, error) {
+					if want != tenant || items[fp] == nil {
+						t.Fatal("unexpected Elasticsearch item")
+					}
+					return items[fp], nil
+				}))
+				svc.WithNodeIdentityReader(nodeIdentityReaderFunc(func(_ context.Context, want uint, q authorizationfacts.NodeIdentityQuery) (*authorizationfacts.NodeIdentity, error) {
+					if want != tenant || q.Target.EngineID != engine.ID {
+						t.Fatal("wrong Elasticsearch engine")
+					}
+					return &authorizationfacts.NodeIdentity{TenantID: tenant, Target: q.Target, Exists: true}, nil
+				}))
+				svc.WithIndependentTargetVerifier(independentVerifierFunc(func(_ context.Context, want int64, p plugin.EngineCatalogPath) (int64, error) {
+					if want != tenantID || p.EngineID != engine.ID || p.StringPath() != first.StringPath() {
+						t.Fatal("wrong Elasticsearch index")
+					}
+					return engine.Version, nil
+				}))
+				workflowRole, err := roles.CreateRole(ctx, iam.CreateTenantRoleInput{TenantID: tenantID, RoleKey: "custom.elasticsearch_" + task, Name: "Elasticsearch consumer " + task, PermissionKeys: []string{MetaCatalogReadPermission, ManagerPreviewReadPermission, "develop.task.execute", "develop.data_read.execute"}, ActorPrincipalID: adminID})
+				if err != nil {
+					t.Fatal(err)
+				}
+				reader := qualify(workflowRole.ID)
+				token := metadataFixtureUserToken(t, db, reader)
+				executions, err := iam.NewExecutionAuthorizationService(iam.NewRepository(db))
+				if err != nil {
+					t.Fatal(err)
+				}
+				rid := "elasticsearch-grant-" + task
+				issued, err := executions.Issue(ctx, iam.IssueExecutionAuthorizationInput{SourceAccessToken: token, Audience: "develop", ExecutionID: uuid.New(), Accesses: []iam.ExecutionEngineAccessScope{{EngineID: int64(engine.ID), Effects: []string{"read"}}}, ExpiresIn: time.Minute, Audit: iam.AuditMetadata{RequestID: &rid}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				sample, err := executions.Issue(ctx, iam.IssueExecutionAuthorizationInput{SourceAccessToken: token, Audience: "develop", ExecutionID: uuid.New(), Accesses: []iam.ExecutionEngineAccessScope{{EngineID: int64(engine.ID), Effects: []string{"read"}}}, ExpiresIn: time.Minute, Audit: iam.AuditMetadata{RequestID: &rid}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				lease, owner := uuid.NewString(), "elasticsearch-test"
+				run := execution.TaskExecution{ExecutionID: issued.ExecutionID.String(), TenantID: int(tenant), Module: "develop", TaskType: task, Source: "develop", TriggerType: "manual", Status: "running", Attempt: 1, LeaseToken: &lease, LeaseOwner: &owner, LeaseExpiresAt: &issued.ExpiresAt, ActorPrincipalID: &reader.PrincipalID, ActorTenantMembershipID: &reader.MembershipID, IssuedAuthorizationVersion: &reader.AuthorizationVersion, ExecutionAuthorizationID: &issued.ID, AuthorizationExpiresAt: &issued.ExpiresAt, ExecutionConfig: commonmodels.JSONMap{}}
+				if err := db.Create(&run).Error; err != nil {
+					t.Fatal(err)
+				}
+				request := client.DevelopQueryReadRequest{AuthorizationID: strconv.FormatInt(issued.ID, 10), ExecutionID: run.ExecutionID, EngineID: strconv.Itoa(int(engine.ID)), EngineVersion: strconv.FormatInt(engine.Version, 10), Attempt: 1, LeaseToken: lease}
+				check := func(p plugin.EngineCatalogPath, visible, allowed bool) {
+					t.Helper()
+					targets := []plugin.EngineCatalogPath{p}
+					obs, err := svc.CheckManagerObjectPreview(ctx, token, shared.SourceMetadataCheckRequest{Targets: targets})
+					if err != nil || len(obs.Targets) != 1 || obs.Targets[0].Visible != visible || obs.Targets[0].ContentReadable != allowed {
+						t.Fatalf("%s visibility=%+v want %t/%t: %v", p.StringPath(), obs, visible, allowed, err)
+					}
+					result, err := svc.ObserveCurrentSourceRead(authenticatedManagerReadRequest(ctx, svc, token), token, SourceReadCheckRequest{Targets: targets})
+					if allowed && (err != nil || result == nil) || !allowed && (result != nil || !errors.Is(err, commonapi.ErrForbidden)) {
+						t.Fatalf("%s allowed=%v: %v", p.StringPath(), allowed, err)
+					}
+					request.ReadSet, err = plugin.NewQueryReadSet(p)
+					if err != nil {
+						t.Fatal(err)
+					}
+					observation, err := svc.CheckDevelopQueryRead(ctx, tenantID, request)
+					if allowed && (err != nil || observation == nil) || !allowed && (observation != nil || !errors.Is(err, commonapi.ErrForbidden)) {
+						t.Fatalf("%s %s allowed=%t: %v", task, p.StringPath(), allowed, err)
+					}
+					trial := request
+					trial.Attempt, trial.LeaseToken, trial.SampleCredential = 0, "", token
+					trial.AuthorizationID, trial.ExecutionID = strconv.FormatInt(sample.ID, 10), sample.ExecutionID.String()
+					observation, err = svc.CheckDevelopQueryRead(ctx, tenantID, trial)
+					if allowed && (err != nil || observation == nil) || !allowed && (observation != nil || !errors.Is(err, commonapi.ErrForbidden)) {
+						t.Fatalf("sample %s allowed=%t: %v", p.StringPath(), allowed, err)
+					}
+				}
+				input := CreateIndependentGrantInput{Actor: actor, EngineID: int64(engine.ID), RecipientType: "user", RecipientID: reader.PrincipalID, ExpiryMode: shared.SharingExpiryUntilRevoked, Reason: "Isolated Elasticsearch Grant"}
+				issue := func(p plugin.EngineCatalogPath, action string, recursive *bool) uuid.UUID {
+					t.Helper()
+					cmd := input
+					cmd.RequestID, cmd.Action, cmd.CatalogPath, cmd.NodeRecursive = uuid.New(), action, p, recursive
+					if recursive == nil {
+						cmd.ItemFingerprint = commonmodels.GenerateItemFingerprint(engine.ID, p.StringPath())
+						facts := items[cmd.ItemFingerprint]
+						cmd.ExpectedBoundaryHash = *facts.BoundaryHash
+						if action == "read" {
+							cmd.ExpectedBoundaryHash = facts.IndexRead.BoundaryHash
+						}
+					}
+					grant, err := svc.CreateIndependentGrant(ctx, cmd)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return grant.RequestID
+				}
+				revoke := func(id uuid.UUID) {
+					t.Helper()
+					if _, err := svc.RevokeGrant(ctx, RevokeGrantInput{Actor: actor, EngineID: int64(engine.ID), RequestID: id, Reason: "Withdraw Elasticsearch Grant"}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				metadata := issue(first, "metadata_read", nil)
+				check(first, true, false)
+				exact := issue(first, "read", nil)
+				check(first, true, true)
+				stale := request
+				stale.Attempt++
+				if got, err := svc.CheckDevelopQueryRead(ctx, tenantID, stale); got != nil || err == nil {
+					t.Fatal("stale attempt accepted")
+				}
+
+				impostor := request
+				impostor.Attempt, impostor.LeaseToken, impostor.SampleCredential = 0, "", token
+				if got, err := svc.CheckDevelopQueryRead(ctx, tenantID, impostor); got != nil || err == nil {
+					t.Fatal("sample must not replace an execution lease")
+				}
+				check(outside, false, false)
+				if task == "workflow" {
+					request.ReadSet, err = plugin.NewQueryReadSet(first, outside)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if got, err := svc.CheckDevelopQueryRead(ctx, tenantID, request); got != nil || !errors.Is(err, commonapi.ErrForbidden) {
+						t.Fatalf("mixed Elasticsearch sources: %v", err)
+					}
+
+				}
+				revoke(exact)
+				check(first, true, false)
+				revoke(metadata)
+				check(first, false, false)
+				rootPath := first
+				rootPath.Segments = rootPath.Segments[:1]
+				recursive := true
+				all := issue(rootPath, "read", &recursive)
+				later := add("new.index")
+				check(later, true, true)
+				check(outside, true, true)
+				revoke(all)
+				check(later, false, false)
+				now, err := repo.wallClock(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				expires := now.Add(2 * time.Second)
+				input.ExpiryMode, input.ExpiresAt = shared.SharingExpiryAtTime, &expires
+				root := issue(rootPath, "read", &recursive)
+				check(outside, true, true)
+				later = add("later.v2")
+				check(later, true, true)
+				deadline := time.Now().Add(4 * time.Second)
+				for now.Before(expires) {
+					time.Sleep(20 * time.Millisecond)
+					now, err = repo.wallClock(ctx)
+					if err != nil || time.Now().After(deadline) {
+						t.Fatal("Elasticsearch expiry clock", err)
+					}
+				}
+				check(outside, false, false)
+				check(later, false, false)
+				if _, err := svc.RevokeGrant(ctx, RevokeGrantInput{Actor: actor, EngineID: int64(engine.ID), RequestID: root, Reason: "Verify natural expiry"}); !errors.Is(err, ErrGrantRevocationExpired) {
+					t.Fatal(err)
+				}
+			})
+		}
 		t.Run("SDX PostgreSQL table uses existing exact and node Grants", func(t *testing.T) {
 			tenant := uint(tenantID)
 			engine := models.Engine{Name: "Isolated SDX authorization", EngineType: "postgresql", TenantID: &tenant,
@@ -841,4 +1018,23 @@ func hdfsSingleFileFacts(t *testing.T, target plugin.EngineCatalogPath, format s
 		t.Fatal(err)
 	}
 	return facts
+}
+
+func indexReadFacts(t *testing.T, target plugin.EngineCatalogPath) *authorizationfacts.AuthorizationFacts {
+	t.Helper()
+	b, err := authorizationfacts.NativeCandidateBinding(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &authorizationfacts.MetadataBoundary{Target: target, DataType: "table", Layout: "single", CompositionDigest: strings.Repeat("a", 64)}
+	f := &authorizationfacts.AuthorizationFacts{SchemaVersion: authorizationfacts.AuthorizationFactsSchemaV1, EngineID: target.EngineID, ItemType: "index", FullName: target.StringPath(), ItemFingerprint: b.ItemFingerprint, ObservedAt: time.Now(), BasisState: authorizationfacts.AuthorizationBasisComplete, Boundary: &authorizationfacts.AuthorizationBoundary{Layout: "single", MetadataTarget: m}, IndexRead: &b}
+	hash, err := f.ComputeBoundaryHash()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.BoundaryHash = &hash
+	if err := f.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	return f
 }

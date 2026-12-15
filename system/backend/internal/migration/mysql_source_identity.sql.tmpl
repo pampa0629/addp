@@ -1,4 +1,4 @@
-CREATE TRIGGER IF NOT EXISTS {{if .TableFile}}source_grant_table_file_item_target{{else if .NetCDF}}source_grant_netcdf_item_target{{else if .OceanBase}}{{if .Grant}}source_grant_exact_item_target{{else}}source_receipt_exact_item_target{{end}}{{else if .NativeDataset}}source_grant_whole_item_target{{else if .Parquet}}source_grant_dataset_item_target{{else if .Iceberg}}source_grant_native_item_target{{else if .Grant}}source_grant_item_target{{else}}source_receipt_item_target{{end}}
+CREATE TRIGGER IF NOT EXISTS {{if .Index}}source_grant_index_item_target{{else if .TableFile}}source_grant_table_file_item_target{{else if .NetCDF}}source_grant_netcdf_item_target{{else if .OceanBase}}{{if .Grant}}source_grant_exact_item_target{{else}}source_receipt_exact_item_target{{end}}{{else if .NativeDataset}}source_grant_whole_item_target{{else if .Parquet}}source_grant_dataset_item_target{{else if .Iceberg}}source_grant_native_item_target{{else if .Grant}}source_grant_item_target{{else}}source_receipt_item_target{{end}}
 BEFORE INSERT ON {{if .Grant}}engine_access_grants{{else}}engine_access_fulfillment_outcomes{{end}} FOR EACH ROW
 item_guard: BEGIN
     DECLARE v_path, v_parts, v_part, v_leaf, v_refs, v_ref, v_meta, v_comp, v_scope JSON;
@@ -99,7 +99,13 @@ item_guard: BEGIN
                 END IF;
             ELSEIF ((v_root='root' AND (v_leaf_term='file' OR (v_leaf_term='directory'
                     AND LOWER(JSON_UNQUOTE(JSON_EXTRACT(v_leaf,'$.name'))) LIKE '%.gdb')))
-                OR (v_root='service' AND v_count>=3 AND v_leaf_term='object')
+                OR (v_root='service' AND v_count>=3 AND v_leaf_term='object'){{if .Index}}
+                OR (v_root='service' AND v_count=2 AND v_leaf_term='index'
+                    AND JSON_TYPE(JSON_EXTRACT(v_path,'$.engine_id'))='INTEGER'
+                    AND NEW.approval_mode='independent' AND NEW.action='read' AND v_comp IS NULL AND v_scope IS NULL
+                    AND OCTET_LENGTH(JSON_UNQUOTE(JSON_EXTRACT(v_leaf,'$.name'))) BETWEEN 1 AND 255
+                    AND JSON_UNQUOTE(JSON_EXTRACT(v_leaf,'$.name'))=LOWER(JSON_UNQUOTE(JSON_EXTRACT(v_leaf,'$.name')))
+                    AND NOT REGEXP_LIKE(JSON_UNQUOTE(JSON_EXTRACT(v_leaf,'$.name')),'^[._+-]|[*?,:#% "<>|]','c')){{end}}
                 {{if .Parquet}}OR (v_root='service' AND ((v_count=2 AND v_leaf_term='bucket') OR (v_count>=3 AND v_leaf_term='prefix'))
                     AND v_scope=JSON_OBJECT('format','parquet','rule_version',1,'root',v_path))
                 {{end}}) IS NOT TRUE THEN

@@ -21586,6 +21586,9 @@ const docTemplatesystem = `{
                 "full_name": {
                     "type": "string"
                 },
+                "index_read": {
+                    "$ref": "#/definitions/authorizationfacts.Binding"
+                },
                 "item_fingerprint": {
                     "type": "string"
                 },
