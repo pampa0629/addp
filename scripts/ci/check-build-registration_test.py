@@ -99,8 +99,17 @@ class MonolithSiteTest(unittest.TestCase):
                 self.assertEqual(manifest["schema"], "addp.monolith-release/v1")
                 self.assertEqual(manifest["platform"], "linux/amd64")
                 self.assertEqual(manifest["source_commit"], "test-commit")
-                result = json.loads(subprocess.check_output(["./addp", "version", "--json", "--verify"], env={
-                    "PATH": os.environ["PATH"]}, text=True))
+                def version(*args):
+                    return subprocess.check_output(["./addp", "version", *args],
+                                                   env={"PATH": os.environ["PATH"]}, text=True)
+
+                self.assertEqual(version().splitlines(), [
+                    "ADDP v1.2.3 · linux/amd64 · uninstalled",
+                    f"制包提交 test-commit · {manifest['built_at']}",
+                ])
+                structured = version("--json", "--verify")
+                self.assertEqual(len(structured.splitlines()), 1)
+                result = json.loads(structured)
                 self.assertEqual(result["version"], "v1.2.3")
                 self.assertEqual(result["mode"], "uninstalled")
                 self.assertTrue(result["verified"])

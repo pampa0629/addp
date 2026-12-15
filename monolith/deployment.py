@@ -684,7 +684,7 @@ def show_version(args, stack=None):
     if args.json:
         print(json.dumps(info, ensure_ascii=False))
     else:
-        print(f"ADDP {info['version']} · {info['platform']} · {info['mode']}\\n"
+        print(f"ADDP {info['version']} · {info['platform']} · {info['mode']}\n"
               f"制包提交 {info['source_commit']} · {info['built_at']}")
         if args.verify:
             print("整包文件校验通过")
