@@ -3062,7 +3062,8 @@ definitions:
     properties:
       parameters:
         additionalProperties: true
-        description: Manager 受管当前结果任务仅支持 existing_result_action=overwrite | Managed
+        description: 按任务契约传入。编排影像分割支持 source_locator，受管当前结果任务仅支持 existing_result_action=overwrite
+          | Per task contract. Orchestrated segmentation accepts source_locator. Managed
           current-result tasks only support existing_result_action=overwrite
         type: object
       parent_execution_id:
@@ -7376,6 +7377,9 @@ paths:
       - manager.task_provider.read
   /task-provider/tasks/{task_type}/{id}:
     get:
+      description: image_segmentation 提供可选的 source_locator 输入及默认影像，输出 resource.locator。|
+        image_segmentation exposes an optional source_locator input, its saved default
+        and a resource.locator output.
       parameters:
       - description: 任务类型 | Task type
         in: path
@@ -7422,6 +7426,7 @@ paths:
       consumes:
       - application/json
       description: |-
+        手动编排 image_segmentation 时，可传 parameters.source_locator 绑定已扫描的 MinIO GeoTIFF。省略则使用任务默认来源，未通过核验的输入不回退。| Manual image_segmentation accepts parameters.source_locator for a scanned MinIO GeoTIFF. Only omission uses the saved source. Invalid bindings fail.
         仅接受 addp-orchestrator 以父 execution 血缘触发；请求必须提供 source=orchestrator 和 parent_execution_id。raster_mosaic_generation 等待精确 Meta 扫描完成及 whole 身份登记后才成功，耗时包含扫描。| Only accepts addp-orchestrator execution-lineage invocation; source=orchestrator and parent_execution_id are required. raster_mosaic_generation succeeds after the exact Meta scan and whole item registration, including scan time.
         model_3d_glb_generation 首期仅支持当前 User 手工根执行，本入口拒绝且不创建子执行。| model_3d_glb_generation currently requires a current User manual root; this entry rejects it without creating a child execution.
       parameters:
@@ -7469,7 +7474,8 @@ paths:
             additionalProperties: true
             type: object
         "503":
-          description: 此部署缺少向量存储能力 | Vector storage unavailable in this deployment
+          description: 依赖的引擎、元数据或向量存储不可用 | Required engine, metadata or vector storage
+            unavailable
           schema:
             additionalProperties: true
             type: object
@@ -7486,7 +7492,7 @@ paths:
       description: 列出 Manager 模块的任务（矢量瓦片缓存生成、矢量物化视图、栅格快显 COG、栅格 mosaic、三维模型与点云快显、向量化任务）|
         List Manager module tasks
       parameters:
-      - description: 任务类型过滤：vector_tile_cache_generation|vector_tile_set_generation|vector_materialized_view_generation|raster_cog_generation|raster_mosaic_generation|model_3d_glb_generation|model3d_tiles_generation|gaussian_splat_ksplat_generation|point_cloud_copc_generation|embedding
+      - description: 任务类型过滤：image_segmentation|vector_tile_cache_generation|vector_tile_set_generation|vector_materialized_view_generation|raster_cog_generation|raster_mosaic_generation|model_3d_glb_generation|model3d_tiles_generation|gaussian_splat_ksplat_generation|point_cloud_copc_generation|embedding
           | Task type filter
         in: query
         name: task_type
@@ -7612,7 +7618,7 @@ paths:
       description: 获取指定类型和ID的任务详细信息 | Get detailed information of a task by type and
         ID
       parameters:
-      - description: 任务类型：vector_tile_cache_generation|vector_tile_set_generation|vector_materialized_view_generation|raster_cog_generation|raster_mosaic_generation|model_3d_glb_generation|model3d_tiles_generation|gaussian_splat_ksplat_generation|point_cloud_copc_generation|embedding
+      - description: 任务类型：image_segmentation|vector_tile_cache_generation|vector_tile_set_generation|vector_materialized_view_generation|raster_cog_generation|raster_mosaic_generation|model_3d_glb_generation|model3d_tiles_generation|gaussian_splat_ksplat_generation|point_cloud_copc_generation|embedding
           | Task type
         in: path
         name: task_type
@@ -7703,7 +7709,7 @@ paths:
         model_3d_glb_generation 仅接受当前 User 手工根执行，并固化认证主体来源；scheduled 请求返回 403 且不创建执行。| model_3d_glb_generation accepts current User manual roots and freezes verified actor origin; scheduled requests return 403 without creating an execution.
         FTP／NFS／MinIO 的 IFC／3DS／DAE／OBJ 生成还须由 System 按当前 User 核验 manager.data_item.read 和精确文件组成；失败不可领取，不借用机器或创建人来源。 | FTP/NFS/MinIO IFC/3DS/DAE/OBJ generation additionally requires System to verify current User manager.data_item.read and the exact file composition; failed authorization cannot be claimed or replaced with machine/creator identity.
       parameters:
-      - description: 任务类型：vector_tile_cache_generation|vector_tile_set_generation|vector_materialized_view_generation|raster_cog_generation|raster_mosaic_generation|model_3d_glb_generation|model3d_tiles_generation|gaussian_splat_ksplat_generation|point_cloud_copc_generation|embedding
+      - description: 任务类型：image_segmentation|vector_tile_cache_generation|vector_tile_set_generation|vector_materialized_view_generation|raster_cog_generation|raster_mosaic_generation|model_3d_glb_generation|model3d_tiles_generation|gaussian_splat_ksplat_generation|point_cloud_copc_generation|embedding
           | Task type
         in: path
         name: task_type
