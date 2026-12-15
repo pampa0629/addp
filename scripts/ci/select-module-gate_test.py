@@ -134,6 +134,7 @@ class SelectModuleGateTest(unittest.TestCase):
         self.assertTrue(MODULE.select_module(self.repository, "sample", mixed | {"ADDP_CI_RELEASE_SELECTION": "true"})[0])
 
     def test_documentation_rules_do_not_expand_independent_consumers(self):
+        self.base = self.commit(MODULE.MODULE_SELECTOR, SCRIPT.read_text())["ADDP_CI_HEAD"]
         path = MODULE.CHANGE_SELECTOR
         source = (self.repository / path).read_text()
         edited = source.replace('"docs/README.md",', '"docs/design.md",')
@@ -145,12 +146,37 @@ class SelectModuleGateTest(unittest.TestCase):
         self.assertEqual([], MODULE.release_changed_paths(changed, self.repository, self.base, head))
         self.assertEqual([path], MODULE.release_changed_paths(changed, self.repository, self.base, head, (path,)))
         self.assertFalse(MODULE.select_module(self.repository, "other", event, frontend=True)[0])
+        output = self.repository / ".git" / "selection"
+
+        def check(env, go, cdc, owner):
+            output.write_text("")
+            env = env | {"GITHUB_OUTPUT": str(output)}
+            changed.select_go_workspace(self.repository, env)
+            subprocess.run(
+                ["bash", str(SCRIPT.with_name("select-gate-by-paths.sh")), "Production owner registration",
+                 path, "common/*", "*/backend/*"],
+                cwd=self.repository, env=os.environ | env, check=True, capture_output=True,
+            )
+            self.assertEqual(output.read_text().splitlines(), [f"go={go}", f"cdc={cdc}", f"run={owner}"])
+
+        for kind in ("pull_request", "push", "schedule"):
+            check(event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base},
+                  "false", "false", "false")
+        check(self.commit("transfer/connect/test/SourceLeaseProbe.java"), "false", "true", "false")
+        check(self.commit("sample/backend/service.go"), "true", "true", "true")
         mixed = self.commit("other/frontend/src/main.js")
         self.assertTrue(MODULE.select_module(self.repository, "other", mixed, frontend=True)[0])
         shared = self.commit(path, edited + "\ndef shared_rule(files):\n    return documentation_only(files)\n")
         head = shared["ADDP_CI_HEAD"]
         self.assertFalse(MODULE.frontend_change_selector_unchanged(self.repository, self.base, head, matrix=True))
         self.assertIn(path, MODULE.release_changed_paths(changed, self.repository, self.base, head))
+        self.base = self.commit(path, source)["ADDP_CI_HEAD"]
+        check(self.commit(path, edited.replace("path not in COMMON_GUIDES", "path not in set()")),
+              "true", "true", "true")
+        self.base = self.commit(path, source)["ADDP_CI_HEAD"]
+        self.commit(path, edited)
+        check(self.commit("common/authorization/cmd/manifest/production_owners.go", "package main\n"),
+              "true", "false", "true")
 
     def test_common_guides_do_not_expand_mixed_frontend_or_release_inputs(self):
         self.commit("common/CLAUDE.md")
@@ -381,6 +407,9 @@ class SelectModuleGateTest(unittest.TestCase):
             ("common/format/README.md", "format contract\n", set(owners)),
             (MODULE.RELEASE_WORKFLOW, "jobs: {}\n", set()),
             ("scripts/ci/check-t2-ci-registration_test.py", "# fixture\n", set()),
+            ("scripts/ci/check-online-ci-registration.py", "# registration\n", set()),
+            ("scripts/ci/check-online-ci-registration_test.py", "# tests\n", set()),
+            ("common/authorization/cmd/manifest/production_owners.go", "package main\n", set()),
             ("develop/frontend/e2e/query-workbench.spec.mjs", "frontend only\n", set()),
             ("system/frontend/src/components/engines/EngineFilterBar.vue", "<template/>\n", set()),
             (locale, json.dumps(messages | {"engineFilter": "Filter by name"}), set()),
@@ -902,6 +931,8 @@ class SelectModuleGateTest(unittest.TestCase):
             self.assertIn("frontend_scope=" + frontend, output.read_text().splitlines())
 
         self.commit("docs/spec/testing/CI与交付规范.md")
+        check(self.commit("scripts/ci/check-online-ci-registration.py"), "selector", "backend-only")
+        check(self.commit("scripts/ci/check-online-ci-registration_test.py"), "selector", "backend-only")
         tests = self.commit("scripts/ci/select-module-gate_test.py")
         check(tests, "selector", "backend-only")
         check(self.commit("scripts/test/changed-gate_test.py"), "selector", "backend-only")
@@ -1021,6 +1052,15 @@ class SelectModuleGateTest(unittest.TestCase):
             for kind in ("pull_request", "push", "schedule"):
                 self.assertEqual(set(), selected(event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base,
                                                          "ADDP_CI_SCHEDULE_BASE": self.base}))
+        cli = source.replace("if args.runtime_paths:", "if args.runtime_paths:\n            print('path gate')")
+        event = self.commit(path, cli)
+        self.assertEqual(set(), selected(event))
+        self.assertFalse(MODULE.select_module(self.repository, "other", event, frontend=True)[0])
+        self.assertFalse(MODULE.frontend_change_selector_unchanged(self.repository, self.base, event["ADDP_CI_HEAD"]))
+        event = self.commit(path, cli.replace("if args.runtime_paths:", "if not args.runtime_paths:"))
+        self.assertEqual(9, len(selected(event)))
+        self.assertTrue(MODULE.select_module(self.repository, "other", event, frontend=True)[0])
+        self.commit(path, source)
         self.assertEqual({"math_workflow"}, selected(self.commit("engines/math-workflow/api_server.py")))
         self.assertEqual(9, len(selected(edit("select_runtime_jobs"))))
         self.assertEqual(9, len(selected(self.commit(path, source.replace("if args.runtime_jobs:", "if not args.runtime_jobs:")))))

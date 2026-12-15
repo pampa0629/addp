@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	commonExecution "github.com/addp/common/execution"
 	"github.com/addp/transfer/internal/models"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -282,6 +283,41 @@ func mysqlConnectorServerID(captureResourceID uint) (uint32, error) {
 		return 0, fmt.Errorf("capture resource ID %d cannot be represented as a MySQL connector server id", captureResourceID)
 	}
 	return uint32(captureResourceID), nil
+}
+
+// ClaimedBufferPosition checks ownership before a failed startup probes Kafka.
+// Release the database locks before broker I/O. FinishBufferLoss rechecks the evidence.
+func (r *CaptureRepository) ClaimedBufferPosition(ctx context.Context, claim RuntimeLeaseClaim, expected *models.CaptureResource) (*int64, error) {
+	var position *int64
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		task, execution, lease, err := lockContinuousClaim(tx, claim)
+		if err != nil {
+			return err
+		}
+		now, err := commonExecution.DatabaseNow(tx)
+		if err != nil {
+			return err
+		}
+		if err := continuousRuntimeAdmission(task, execution, lease, true)(execution, now); err != nil {
+			return err
+		}
+		if claim.CDCClaimProof == "" || lease.ClaimProofHash == nil || *lease.ClaimProofHash != RuntimeClaimProofHash(claim.CDCClaimProof) {
+			return ErrRuntimeLeaseLost
+		}
+		captures := NewCaptureRepository(tx)
+		current, err := captures.GetLatest(ctx, task.ID, task.TenantID)
+		if err != nil {
+			return err
+		}
+		if current.ID != expected.ID || current.Generation != expected.Generation || current.TopicName != expected.TopicName ||
+			current.SourceIdentity != expected.SourceIdentity || !current.TopicCreated || !current.ConnectorCreated ||
+			(current.Status != models.CaptureStatusRunning && current.Status != models.CaptureStatusFailed) {
+			return ErrRuntimeLeaseLost
+		}
+		position, _, err = captures.BufferCommittedPosition(ctx, current)
+		return err
+	})
+	return position, err
 }
 
 // BufferCommittedPosition reads only the current generation's source position.

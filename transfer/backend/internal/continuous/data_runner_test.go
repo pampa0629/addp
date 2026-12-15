@@ -790,8 +790,14 @@ func (p *fakeChangeStreamProvider) OpenChangeStream(_ context.Context, _ plugin.
 }
 
 type fakeCaptureStore struct {
-	resource *models.CaptureResource
-	calls    int
+	committed   *int64
+	positionErr error
+	resource    *models.CaptureResource
+	calls       int
+}
+
+func (s *fakeCaptureStore) ClaimedBufferPosition(context.Context, repository.RuntimeLeaseClaim, *models.CaptureResource) (*int64, error) {
+	return s.committed, s.positionErr
 }
 
 func (s *fakeCaptureStore) GetLatest(context.Context, uint, uint) (*models.CaptureResource, error) {
@@ -1269,5 +1275,112 @@ func TestCDCBufferLossRequiresVerifiedPrefixLoss(t *testing.T) {
 	var gap *bufferLossError
 	if !errors.As(classifySourceError(plan, err), &gap) || gap.loss.Generation != 3 {
 		t.Fatal("missing verified CDC gap")
+	}
+}
+
+func TestCDCStartupFailureChecksCurrentBuffer(t *testing.T) {
+	next := int64(14)
+	denied := errors.New("target denied")
+	for _, tc := range []struct {
+		name             string
+		failed           bool
+		next             *int64
+		earliest, latest int64
+		probeErr         error
+		wantLoss         bool
+	}{
+		{"capture failed", true, &next, 23, 29, nil, true},
+		{"target denied", false, &next, 23, 29, nil, true},
+		{"before first commit", true, nil, 1, 1, nil, true},
+		{"first offset retained", false, nil, 0, 29, nil, false},
+		{"exact boundary", false, &next, 14, 29, nil, false},
+		{"capture failed but retained", true, &next, 0, 29, nil, false},
+		{"broker unavailable", false, &next, 23, 29, errors.New("offline"), false},
+		{"inverted range", false, &next, 23, 22, nil, false},
+		{"ahead", false, &next, 0, 13, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			claim := continuousRunnerClaim()
+			claim.Task.TenantID = 7
+			claim.Task.Config = postgresqlCDCRunnerConfig()
+			runner := snapshotTestRunner(nil, nil, &fakeContinuousStateStore{}, &fakeContinuousProgressStore{}, nil)
+			store := runner.Captures.(*fakeCaptureStore)
+			store.committed = tc.next
+			store.resource.BufferObservation = models.JSONMap{"status": "available", "recovery_state": "lost", "earliest_offset": "99"}
+			if tc.failed {
+				store.resource.Status = models.CaptureStatusFailed
+			}
+			runner.ReadCDCTargetConnection = func(context.Context, repository.RuntimeLeaseClaim) (*client.CDCTargetConnection, error) {
+				if tc.failed {
+					t.Fatal("failed capture resolved target")
+				}
+				return nil, denied
+			}
+			runner.GetPlugin = func(string) (plugin.EnginePlugin, error) {
+				t.Fatal("opened provider on startup failure")
+				return nil, nil
+			}
+			probes := 0
+			runner.readBufferOffsets = func(ctx context.Context, info plugin.ConnectionInfo, topic string) (int64, int64, error) {
+				probes++
+				if _, ok := ctx.Deadline(); !ok || topic != store.resource.TopicName || info["bootstrap_servers"] != "infra" {
+					t.Fatal("wrong probe scope")
+				}
+				return tc.earliest, tc.latest, tc.probeErr
+			}
+			err := runner.Run(t.Context(), claim)
+			var gap *bufferLossError
+			if probes != 1 || errors.As(err, &gap) != tc.wantLoss {
+				t.Fatalf("probes=%d loss=%t", probes, gap != nil)
+			}
+			if tc.wantLoss {
+				var required int64
+				if tc.next != nil {
+					required = *tc.next
+				}
+				if gap.loss != (models.CDCBufferLoss{Generation: 1, Partition: "0", NextOffset: required, EarliestOffset: tc.earliest}) {
+					t.Fatal("wrong gap evidence")
+				}
+			} else if (!tc.failed && !errors.Is(err, denied)) || (tc.failed && (err == nil || !strings.Contains(err.Error(), "not running"))) {
+				t.Fatal("lost startup failure")
+			}
+		})
+	}
+}
+
+func TestCDCStartupFailureDoesNotProbeUnverifiedGeneration(t *testing.T) {
+	for _, reason := range []string{"cancelled", "source", "topic", "connector", "lease", "position"} {
+		t.Run(reason, func(t *testing.T) {
+			claim := continuousRunnerClaim()
+			claim.Task.TenantID = 7
+			claim.Task.Config = postgresqlCDCRunnerConfig()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			runner := snapshotTestRunner(nil, nil, &fakeContinuousStateStore{}, &fakeContinuousProgressStore{}, nil)
+			store := runner.Captures.(*fakeCaptureStore)
+			store.resource.Status = models.CaptureStatusFailed
+			switch reason {
+			case "cancelled":
+				cancel()
+			case "source":
+				store.resource.SourceEngineID++
+			case "topic":
+				store.resource.TopicCreated = false
+			case "connector":
+				store.resource.ConnectorCreated = false
+			case "lease":
+				store.positionErr = repository.ErrRuntimeLeaseLost
+			case "position":
+				store.positionErr = errors.New("unreadable checkpoint")
+			}
+			runner.readBufferOffsets = func(context.Context, plugin.ConnectionInfo, string) (int64, int64, error) {
+				t.Fatal("unexpected Kafka probe")
+				return 0, 0, nil
+			}
+			var gap *bufferLossError
+			if err := runner.Run(ctx, claim); err == nil || errors.As(err, &gap) {
+				t.Fatal("unverified generation classified as lost")
+			}
+		})
 	}
 }
