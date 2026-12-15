@@ -351,3 +351,21 @@ def test_tiff_stages_all_registered_members_in_private_directory(tmp_path, monke
     with pytest.raises(FileExistsError):
         stage_source_file({"source": source}, tmp_path / "private")
     assert primary.read_bytes() == b"main"
+
+
+def test_mounted_create_never_replaces_a_concurrent_commit(tmp_path, monkeypatch):
+    import shutil
+    source = tmp_path / "input"
+    source.write_bytes(b"candidate")
+    target = tmp_path / "out" / "result.tif"
+    copy = shutil.copy2
+
+    def race(*args):
+        copy(*args)
+        target.write_bytes(b"winner")
+
+    monkeypatch.setattr(shutil, "copy2", race)
+    with pytest.raises(WorkflowTargetExistsError):
+        publish_target_file(source, _plan(source, target))
+    assert target.read_bytes() == b"winner"
+    assert list(target.parent.iterdir()) == [target]

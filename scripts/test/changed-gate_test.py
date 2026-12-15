@@ -190,7 +190,7 @@ class ChangedGateTest(unittest.TestCase):
         self.assertEqual({"model3d_workflow", "document_workflow", "jupyter"}, selected([
             "common/format/plugins/fbx/testdata/composition-cases.json", "scripts/dev/jupyter-env.sh",
             "business/fixtures/manager/addp_online_preview_fixture.pptx"]))
-        self.assertEqual({"pointcloud_workflow", "geopython_workflow", "raster_mosaic_runtime"},
+        self.assertEqual({"ai_workflow", "pointcloud_workflow", "geopython_workflow", "raster_mosaic_runtime"},
                          selected(["scripts/dev/lifecycle-lock.sh"]))
         for path in ("manager/backend/cmd/app/main.go", "manager/backend/cmd/server/main.go",
                      "manager/raster-mosaic-runtime/runtime/auth.py", "manager/backend/internal/service/raster_mosaic_tile_service.go",
@@ -211,7 +211,9 @@ class ChangedGateTest(unittest.TestCase):
         self.assertEqual({"supermap_workflow"}, selected(["scripts/test/supermap-sgm-probe.py"], "schedule", based_schedule=True))
         self.assertEqual({"geopython_workflow"}, selected(["engines/geopython-workflow/operators/netcdf.py"]))
         self.assertEqual(set(), selected(["common/format/plugins/netcdf/plugin.go"]))
-        python_jobs = {"geopython_workflow", "math_workflow", "pointcloud_workflow", "model3d_workflow",
+        self.assertEqual({"ai_workflow"}, selected(["engines/ai-workflow/segmentation.py"]))
+        self.assertEqual({"ai_workflow"}, selected(["engines/ai-workflow/requirements.txt"], "schedule", based_schedule=True))
+        python_jobs = {"ai_workflow", "geopython_workflow", "math_workflow", "pointcloud_workflow", "model3d_workflow",
                        "document_workflow", "jupyter", "spark_workflow"}
         self.assertEqual(python_jobs, selected(["common-python/pyproject.toml"]))
         all_jobs = python_jobs | {"raster_mosaic_runtime", "supermap_workflow"}

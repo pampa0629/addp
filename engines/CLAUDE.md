@@ -36,6 +36,12 @@ engines/
 - SuperMap Workflow 本地开发固定使用两层镜像：基础镜像承载指定版本的完整 C++ SDK 和系统依赖，代码镜像只编译并承载 ADDP C++ Runtime。`restart.sh -supermap-workflow` 和 `restart.sh -all` 必须按 C++ 源码、构建文件、基础镜像 ID 和目标平台计算构建指纹；不得保留 Java/GPA 回退、胖/瘦镜像分支、源码挂载或运行时编译路线。
 - 引擎目录中不要沉淀一次性实验脚本；临时验证放到操作系统临时目录。
 
+## AI Workflow 计算与验证
+
+`ai-workflow/` 提供 `ai_workflow` 的应用工厂与三个仅支持 workflow 的节点。读取已授权自包含的 8 位 RGB GeoTIFF，按模型指定的窗口和步长进行二分类，保存到支持原子硬链接的挂载目录。只允许新建，目标冲突或不支持该操作时失败。输入上限 512 MiB、128 Mi 像元。缩小倍率为 1、2 或 4，保留源网格，0 为背景，1 为目标，255 为无效像元。
+
+调用方必须提供可信执行绑定、实时复核、Inference 窗口调用和状态读取授权。仅提供 DAG 和效果摘要不能运行。接入平台签发链前不启动监听、不登记可用实例。测试使用 Python 3.12、Common Python、requirements-dev.txt 和与系统 GDAL 匹配的绑定，运行 `make test-ai-workflow`。测试只创建临时文件并使用受控推理响应，不下载模型。
+
 ## 启动与验证
 
 Spark Workflow 确定性测试统一运行 `make test-spark-workflow`，自动发现该目录的 `test_*.py`；覆盖算子协议、可信租户上下文、System Service Bearer 和存储适配，不连接开发集群。根 `make test`、`make test-module MODULE=engines` 与 Platform CI 的独立 Spark Workflow Job 均消费同一入口，CI 使用现有运行时依赖和 Common Python 安装。该 T1 门禁也覆盖唯一 Gunicorn 入口的真实 HTTP 监听、就绪后异步注册、跨请求状态和公共 DAG 执行；不能代替真实 Worker 的 HDFS 分布式读取验收。
