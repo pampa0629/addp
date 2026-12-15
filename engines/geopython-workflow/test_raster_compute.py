@@ -12854,6 +12854,66 @@ def test_dem_surface_area_no_complete_quadrilateral_is_failure_not_zero(tmp_path
         assert str(error.value)==str(compute._surface_area_error('empty')) and set(source.workspace.iterdir())==before
 
 
+@pytest.mark.parametrize('width,rise,height', [(3, 0, 1), (5, 0, 1), (7, 0, 1), (19, 0, 1),
+                                              (3, 4, 1), (3, 4, 3), (3, 4, 5)])
+def test_dem_surface_area_exact_midpoint_rounding(tmp_path, width, rise, height):
+    # Each area is an odd multiple of half the smallest binary64 subnormal.
+    # Use integer ties-to-even rather than a floating-point area tolerance.
+    dx, dy = width * 2.**-537, height * 2.**-538
+    z = np.array([[0., rise * 2.**-537]] * 2)
+    path = _curvature_file(tmp_path, z, dx, dy)
+    slant = math.isqrt(width*width + rise*rise)
+    assert slant*slant == width*width + rise*rise
+    with raster_workspace():
+        row = _surface_result(path).iloc[0]
+    assert row.projected_area_m2 == round(width * height / 2) * math.ulp(0.)
+    for field in _SURFACE_MEASURES[1:4]:
+        assert row[field] == round(slant * height / 2) * math.ulp(0.)
+    assert row.surface_to_projected_ratio == slant / width
+
+
+def test_dem_surface_area_midpoint_rounds_only_after_summing_valid_quads(tmp_path):
+    # Five complete flat quads each worth half a subnormal, one excluded.
+    z = np.zeros((2, 7))
+    z[1, -1] = np.nan
+    with raster_workspace():
+        row = _surface_result(_curvature_file(tmp_path, z, 2.**-537, 2.**-538)).iloc[0]
+    assert tuple(row[_SURFACE_COUNTS]) == (6, 5, 1)
+    for field in _SURFACE_MEASURES[:4]:
+        assert row[field] == 2 * math.ulp(0.)
+    assert row.surface_to_projected_ratio == 1.
+
+
+@pytest.mark.parametrize('language', ['zh-cn', 'en'])
+def test_dem_surface_area_exact_midpoint_underflow(tmp_path, language):
+    import operators.raster_compute as compute
+    path = _curvature_file(tmp_path, np.zeros((2, 2)), 2.**-537, 2.**-538)
+    with raster_workspace(), raster_error_language(language):
+        source = raster_load(source_plan(path))
+        before = set(source.workspace.iterdir())
+        with pytest.raises(ValueError) as error:
+            compute.raster_surface_area(source, 1, 'metre')
+        assert str(error.value) == str(compute._surface_area_error('numeric'))
+        assert set(source.workspace.iterdir()) == before
+
+
+@pytest.mark.parametrize('rise', [0., 2.**-155, 2.**-350])
+def test_dem_surface_area_midpoint_distinguishes_nonzero_rise(tmp_path, rise):
+    # The exact planar area is halfway between two floats, lower one even.
+    # Any nonzero rise adds positive area, even below 80 significant digits.
+    dx, dy = 1. + 2.**-27, 1. + 2.**-26
+    z = np.array([[0., rise], [0., rise]])
+    expected = _surface_vector_oracle(z, dx, dy)
+    projected = dx * dy
+    slant = math.nextafter(projected, math.inf) if rise else projected
+    assert expected['surface_area_mean_m2'] == slant
+    with raster_workspace():
+        row = _surface_result(_curvature_file(tmp_path, z, dx, dy)).iloc[0]
+    assert row.projected_area_m2 == projected
+    for field in _SURFACE_MEASURES[1:4]:
+        assert row[field] == slant
+
+
 @pytest.mark.parametrize('case',['huge-base','opposite-finite','tiny-area','recovered-subnormal-area','large-area','invalid-extreme'])
 def test_dem_surface_area_scaled_intermediates_extreme_finite_samples(tmp_path,case):
     values=np.zeros((2,2));step=(1.,1.)
