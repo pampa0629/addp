@@ -85,49 +85,76 @@ func ValidInspectionFacts(info map[string]interface{}) bool {
 	}
 }
 func (b *bound) ReadGridSlice(ctx context.Context, version string, selection format.GridSliceSelection) (*format.GridSliceResult, error) {
-	if !format.ValidContainerSourceVersion(version) {
-		return nil, fmt.Errorf("NetCDF requires the scanned content version")
-	}
-	if err := selection.Validate(); err != nil {
-		return nil, err
-	}
-	payload, err := b.source.Invoke(ctx, "read_slice", map[string]interface{}{"source_version": version, "selection": selection})
-	if err != nil {
-		return nil, err
-	}
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return nil, err
-	}
 	var result format.GridSliceResult
-	if err = json.Unmarshal(raw, &result); err != nil {
+	if err := b.invokeSlices(ctx, version, selection, &result); err != nil {
 		return nil, err
 	}
-	width, height := selection.Shape()
-	if result.SchemaVersion != "gdal.netcdf.slice/v1" || result.SourceVersion != version || result.ValueMode != "raw_storage" || !reflect.DeepEqual(result.Selection, selection) || result.Variable["name"] != selection.Variable || len(result.Values) != height || len(result.Valid) != height {
-		return nil, fmt.Errorf("NetCDF slice binding or shape mismatch")
+	if err := validateSlice(version, selection, &result); err != nil {
+		return nil, err
 	}
-	if selection.Strides != nil {
-		if !validGlobeWindow(selection, result.Variable, result.Globe) {
-			return nil, fmt.Errorf("NetCDF globe coordinate binding or shape mismatch")
-		}
-	} else if result.Globe != nil {
-		return nil, fmt.Errorf("unexpected NetCDF globe coordinates")
+	return &result, nil
+}
+
+func (b *bound) ReadGridSlices(ctx context.Context, version string, batch format.GridSliceBatch) (*format.GridSliceBatchResult, error) {
+	var result format.GridSliceBatchResult
+	if err := b.invokeSlices(ctx, version, batch, &result); err != nil {
+		return nil, err
 	}
-	for i, row := range result.Values {
-		if len(row) != width || len(result.Valid[i]) != width {
-			return nil, fmt.Errorf("NetCDF slice incomplete")
-		}
-		for _, v := range row {
-			if v == "" || len(v) > 128 {
-				return nil, fmt.Errorf("NetCDF numeric text invalid")
-			}
-			if _, err := strconv.ParseFloat(v, 64); err != nil {
-				return nil, fmt.Errorf("NetCDF numeric text invalid")
-			}
+	if result.SchemaVersion != "gdal.netcdf.batch/v1" || result.Format != "netcdf" || result.SourceVersion != version || len(result.Slices) != len(batch.Batch) {
+		return nil, fmt.Errorf("NetCDF batch binding or count mismatch")
+	}
+	for i, selection := range batch.Batch {
+		if err := validateSlice(version, selection, &result.Slices[i]); err != nil {
+			return nil, err
 		}
 	}
 	return &result, nil
+}
+
+func (b *bound) invokeSlices(ctx context.Context, version string, selection interface{ Validate() error }, out any) error {
+	if !format.ValidContainerSourceVersion(version) {
+		return fmt.Errorf("NetCDF requires the scanned content version")
+	}
+	if err := selection.Validate(); err != nil {
+		return err
+	}
+	payload, err := b.source.Invoke(ctx, "read_slice", map[string]interface{}{"source_version": version, "selection": selection})
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, out)
+}
+
+func validateSlice(version string, selection format.GridSliceSelection, result *format.GridSliceResult) error {
+	width, height := selection.Shape()
+	if result.Format != "netcdf" || result.SchemaVersion != "gdal.netcdf.slice/v1" || result.SourceVersion != version || result.ValueMode != "raw_storage" || !reflect.DeepEqual(result.Selection, selection) || result.Variable["name"] != selection.Variable || len(result.Values) != height || len(result.Valid) != height {
+		return fmt.Errorf("NetCDF slice binding or shape mismatch")
+	}
+	if selection.Strides != nil {
+		if !validGlobeWindow(selection, result.Variable, result.Globe) {
+			return fmt.Errorf("NetCDF globe coordinate binding or shape mismatch")
+		}
+	} else if result.Globe != nil {
+		return fmt.Errorf("unexpected NetCDF globe coordinates")
+	}
+	for i, row := range result.Values {
+		if len(row) != width || len(result.Valid[i]) != width {
+			return fmt.Errorf("NetCDF slice incomplete")
+		}
+		for _, v := range row {
+			if v == "" || len(v) > 128 {
+				return fmt.Errorf("NetCDF numeric text invalid")
+			}
+			if _, err := strconv.ParseFloat(v, 64); err != nil {
+				return fmt.Errorf("NetCDF numeric text invalid")
+			}
+		}
+	}
+	return nil
 }
 
 // GeoPython verifies the coordinate roles before returning a strided result.
