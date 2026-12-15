@@ -17,6 +17,7 @@ import (
 type ServiceProxy struct {
 	targetURL string
 	proxy     *httputil.ReverseProxy
+	transport *http.Transport
 }
 
 func NewServiceProxy(targetURL string) *ServiceProxy {
@@ -37,7 +38,13 @@ func NewServiceProxy(targetURL string) *ServiceProxy {
 	return &ServiceProxy{
 		targetURL: targetURL,
 		proxy:     reverseProxy,
+		transport: transport,
 	}
+}
+
+// CloseIdleConnections releases idle sockets belonging to this endpoint only.
+func (p *ServiceProxy) CloseIdleConnections() {
+	p.transport.CloseIdleConnections()
 }
 
 // GetTargetURL 获取目标服务 URL
