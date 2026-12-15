@@ -23,6 +23,57 @@ def deployment(module, role, port):
 
 
 class ProcessMetricsPlanTest(unittest.TestCase):
+    def test_native_service_credentials_follow_exact_launch_unit(self):
+        suffix = "_SERVICE_CLIENT_SECRET"
+        declared = {line.split("=", 1)[0] for line in (ROOT / ".env.example").read_text().splitlines()
+                    if line.split("=", 1)[0].endswith(suffix)}
+        system = declared - {"LOG_OBSERVER_SERVICE_CLIENT_SECRET"}
+        units = {("system", "system", "backend"): system,
+                 ("gateway", "gateway", "ingress"): {"GATEWAY" + suffix},
+                 ("security-worker", "security", "worker"): {"SECURITY" + suffix}}
+        for module in ("agent asset catalog copilot develop graph inference manager meta model monitor "
+                       "ontology orchestrator portal quality security service standard transfer workbench").split():
+            units[module, module, "backend"] = {module.upper() + suffix}
+        for family in ("meta", "quality", "transfer-bounded", "transfer-continuous"):
+            module = family.split("-")[0]
+            for replica in (1, 2):
+                keys = {module.upper() + suffix}
+                if family == "transfer-continuous":
+                    keys.add(CDC_SECRET_ENV)
+                units[f"{family}-worker-{replica}", module, "worker"] = keys
+        self.assertEqual(len(units), 31)
+        for invalid in (("system", "system", "worker"), ("meta", "system", "backend"),
+                        ("gateway", "gateway", "backend"), ("future", "future", "backend"),
+                        ("transfer-continuous-worker-1", "meta", "worker"),
+                        ("transfer-continuous-worker-3", "transfer", "worker")):
+            units[invalid] = set()
+
+        with tempfile.TemporaryDirectory() as root:
+            private = Path(root) / LAUNCH.CDC_SECRET_FILE
+            private.parent.mkdir(mode=0o700)
+            private.write_text(CDC_SECRET_FIXTURE)
+            private.chmod(0o600)
+            env = {key: "fixture-" + key for key in declared | {"FUTURE" + suffix, "meta_service_client_secret"}}
+            env.update(PROJECT_ROOT=root, SYSTEM_SERVICE_URL="http://example.invalid")
+            for binding, expected in units.items():
+                with self.subTest(binding=binding), mock.patch.object(os, "execvpe") as receiver:
+                    LAUNCH.launch([*binding, "receiver", "program"], env)
+                    child = receiver.call_args.args[2]
+                    self.assertEqual({name for name in child if name.upper().endswith(suffix)}, expected)
+                    for key in expected:
+                        self.assertEqual(child[key], CDC_SECRET_FIXTURE if key == CDC_SECRET_ENV else env[key])
+                    self.assertEqual(child["ADDP_DEV_ENV_READY"], "1")
+                    self.assertEqual(child["SYSTEM_SERVICE_URL"], env["SYSTEM_SERVICE_URL"])
+
+    def test_online_launch_keeps_deployment_environment_without_native_marker(self):
+        for flag in ("ADDP_ONLINE_HOST", "ADDP_ONLINE_HOSTED"):
+            with self.subTest(flag=flag), mock.patch.object(os, "execvpe") as receiver:
+                LAUNCH.launch(["meta", "meta", "backend", "receiver", "program"],
+                              {flag: "1", "ADDP_DEV_ENV_READY": "1", "OTHER_SERVICE_CLIENT_SECRET": "fixture"})
+                child = receiver.call_args.args[2]
+                self.assertNotIn("ADDP_DEV_ENV_READY", child)
+                self.assertEqual(child["OTHER_SERVICE_CLIENT_SECRET"], "fixture")
+
     def test_claim_observation_is_only_enabled_for_native_workers(self):
         for role, flags, expected in (("worker", {}, "meta-worker-1"), ("backend", {}, None),
                                       ("worker", {"ADDP_ONLINE_HOST": "1"}, None),
