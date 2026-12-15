@@ -17,9 +17,7 @@
         </el-tag>
       </div>
       <div class="service-status">
-        <el-tag :type="getStatusColor(service.status)" size="small">
-          {{ formatStatus(service.status) }}
-        </el-tag>
+        <ServiceStatus :kind="source" :service="service" />
       </div>
     </div>
 
@@ -34,7 +32,7 @@
       </div>
     </div>
 
-    <div class="card-footer">
+    <div v-if="source !== 'map'" class="card-footer">
       <div class="footer-item">
         <el-icon><Clock /></el-icon>
         <span>{{ formatDate(service.last_checked_at || service.created_at) }}</span>
@@ -50,6 +48,7 @@
 <script setup>
 import { Link, Clock, Grid } from '@element-plus/icons-vue'
 import { useI18n } from 'vue-i18n'
+import ServiceStatus from './ServiceStatus.vue'
 import { getEnabledProtocols, getTileProtocolTypes } from '../utils/serviceHelper'
 
 const { t } = useI18n()
@@ -62,7 +61,7 @@ const props = defineProps({
   source: {
     type: String,
     default: 'external',
-    validator: (value) => ['external', 'query', 'registered', 'tile', 'graph'].includes(value)
+    validator: (value) => ['external', 'query', 'registered', 'tile', 'graph', 'map'].includes(value)
   }
 })
 
@@ -74,7 +73,8 @@ const getSourceTypeColor = (source) => {
     'registered': 'success',
     'tile': 'warning',
     'external': 'info',
-    'graph': 'danger'
+    'graph': 'danger',
+    'map': 'primary'
   }
   return colors[source] || 'info'
 }
@@ -86,6 +86,7 @@ const formatSourceType = (source) => {
 }
 
 const getServiceTypes = (service) => {
+  if (props.source === 'map') return ['wms']
   if (props.source === 'query') {
     const protocols = getEnabledProtocols(service)
     return protocols.map(p => p.key)
@@ -121,43 +122,26 @@ const formatServiceType = (type) => {
   return translated !== key ? translated : type.toUpperCase()
 }
 
-const getStatusColor = (status) => {
-  const colors = { active: 'success', inactive: 'info', error: 'danger' }
-  return colors[status] || 'info'
-}
-
-const formatStatus = (status) => {
-  const statusMap = {
-    active: t('service.common.active'),
-    inactive: t('service.common.inactive'),
-    error: t('service.common.error')
-  }
-  return statusMap[status] || status
-}
-
 const getServiceTitle = (service) => {
   return service.title || service.name || service.service_name || t('service.common.unknown')
 }
 
 const getServiceDescription = (service) => {
+  if (props.source === 'map') return service.map_name
   return service.abstract || service.description || ''
 }
 
 const getServiceUrl = (service) => {
-  if (props.source === 'query') {
-    return service.endpoints?.xyz_tiles?.replace('{format}', 'mvt') || service.endpoints?.ogc_tiles || t('service.common.notConfigured')
-  } else if (props.source === 'tile') {
-    const serviceName = service.service_name
-    if (service.protocols?.xyz?.enabled) return `/tiles/${serviceName}/{layerName}/{z}/{x}/{y}.mvt`
-    if (service.protocols?.ogc_tiles?.enabled) return `/ogc/tiles/${serviceName}`
-    return t('service.common.notConfigured')
-  } else if (props.source === 'registered') {
-    return service.endpoint_url || t('service.common.notConfigured')
-  } else if (props.source === 'graph') {
-    return service.endpoints?.execute || `/api/v1/graph/${service.service_name}`
-  } else {
-    return service.url || t('service.common.notConfigured')
-  }
+  const { endpoints } = service
+  const url = {
+    map: service.wms_url,
+    query: endpoints?.rest_api || endpoints?.ogc_features,
+    tile: endpoints?.xyz_tiles?.replace('{format}', 'mvt') || endpoints?.ogc_tiles,
+    registered: service.endpoint_url,
+    graph: endpoints?.execute,
+    external: service.url
+  }[props.source]
+  return url || t('service.common.notConfigured')
 }
 
 const getLayerCount = (service) => {

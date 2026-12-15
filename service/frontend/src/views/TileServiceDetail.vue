@@ -1,244 +1,225 @@
 <template>
-  <div class="tile-service-detail" v-loading="loading">
-    <!-- 顶部操作栏 -->
-    <div class="page-header">
-      <div class="header-left">
-        <el-button @click="goBack" icon="ArrowLeft" circle />
-        <h2>{{ service?.title }}</h2>
-        <div class="service-meta">
-          <el-tag type="primary" size="large">{{ t('service.tile.listTitle') }}</el-tag>
-          <div class="protocol-tags">
-            <el-tag v-if="isProtocolEnabled('xyz')" size="small" type="success">
-              XYZ
-            </el-tag>
-            <el-tag v-if="isProtocolEnabled('ogc_tiles')" size="small" type="info">
-              OGC Tiles
-            </el-tag>
-          </div>
-        </div>
-      </div>
-      <div class="header-right">
-        <el-button v-if="canUpdate" @click="goToEdit">{{ t('service.common.edit') }}</el-button>
-        <el-button v-if="canDelete" type="danger" @click="handleDelete">{{ t('service.common.delete') }}</el-button>
-      </div>
-    </div>
-
-    <!-- 服务信息卡片 -->
-    <el-card :header="t('service.tile.detailCardServiceInfo')" style="margin-bottom: 20px">
-      <el-descriptions :column="2" border>
-        <el-descriptions-item :label="t('service.tile.colServiceName')">
-          <code>{{ service?.service_name }}</code>
-        </el-descriptions-item>
-        <el-descriptions-item :label="t('service.tile.colTitle')">
-          {{ service?.title }}
-        </el-descriptions-item>
-        <el-descriptions-item :label="t('service.tile.descriptionLabel')" :span="2">
-          {{ service?.description || t('service.common.none') }}
-        </el-descriptions-item>
-        <el-descriptions-item :label="t('service.tile.keywordsLabel')" :span="2">
-          <el-tag
-            v-for="kw in service?.keywords"
-            :key="kw"
-            size="small"
-            style="margin-right: 5px"
-          >
-            {{ kw }}
-          </el-tag>
-          <span v-if="!service?.keywords || service.keywords.length === 0">{{ t('service.common.none') }}</span>
-        </el-descriptions-item>
-        <el-descriptions-item :label="t('service.tile.defaultSridLabel')">
-          EPSG:{{ service?.default_srid || 3857 }}
-        </el-descriptions-item>
-        <el-descriptions-item :label="t('service.tile.colStatus')">
-          <el-tag :type="getStatusType(service?.status)" size="small">
-            {{ getStatusText(service?.status) }}
-          </el-tag>
-        </el-descriptions-item>
-        <el-descriptions-item :label="t('service.tile.colCreatedAt')">
-          {{ formatDate(service?.created_at) }}
-        </el-descriptions-item>
-      </el-descriptions>
-    </el-card>
-
-    <!-- 图层管理卡片 -->
-    <el-card :header="t('service.tile.layerManagementTitle')" style="margin-bottom: 20px">
-      <div class="layer-actions" style="margin-bottom: 16px">
-        <el-button v-if="canUpdate" type="primary" @click="showAddLayerDialog">{{ t('service.tile.addLayerBtn') }}</el-button>
-      </div>
-
-      <el-table
-        :data="service?.layers"
-        border
-        stripe
-        style="width: 100%"
-      >
-        <el-table-column prop="layer_name" :label="t('service.tile.colLayerName')" min-width="120">
-          <template #default="{ row }">
-            <code>{{ row.layer_name }}</code>
-          </template>
-        </el-table-column>
-        <el-table-column prop="title" :label="t('service.tile.colTitle')" min-width="150" />
-        <el-table-column :label="t('service.tile.colLayerType')" width="120">
-          <template #default="{ row }">
-            <el-tag :type="row.layer_type === 'dynamic' ? 'success' : 'info'" size="small">
-              {{ row.layer_type === 'dynamic' ? t('service.tile.dynamicLayer') : t('service.tile.staticLayer') }}
-            </el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column :label="t('service.tile.colDataSource')" min-width="200">
-          <template #default="{ row }">
-            <div v-if="row.layer_type === 'dynamic'">
-              <div style="font-size: 12px; color: var(--addp-text-secondary)">
-                Engine #{{ row.layer_config?.source?.engine_id }}
-              </div>
-              <code style="font-size: 12px">
-                {{ row.layer_config?.source?.schema }}.{{ row.layer_config?.source?.table }}
-              </code>
-            </div>
-            <div v-else class="static-source-summary">
-              <code>{{ row.layer_config?.source?.locator }}</code>
-              <span>
-                {{ String(row.layer_config?.source_snapshot?.tile_format || '').toUpperCase() }}
-                · {{ row.layer_config?.source_snapshot?.min_zoom }}-{{ row.layer_config?.source_snapshot?.max_zoom }}
-              </span>
-            </div>
-          </template>
-        </el-table-column>
-        <el-table-column :label="t('service.tile.colCache')" width="80" align="center">
-          <template #default="{ row }">
+  <ServiceDetail kind="tile" :service="service" :loading="loading" @back="goBack">
+    <template #actions>
+      <el-button v-if="canUpdate" @click="goToEdit">{{ t('service.common.edit') }}</el-button>
+      <el-button v-if="canDelete" type="danger" @click="handleDelete">{{ t('service.common.delete') }}</el-button>
+    </template>
+    <template #overview>
+      <el-card :header="t('service.tile.detailCardServiceInfo')">
+        <el-descriptions :column="2" border>
+          <el-descriptions-item v-if="service.serving_engine_id" :label="t('service.management.engineId')">{{ service.serving_engine_id }}</el-descriptions-item>
+          <el-descriptions-item :label="t('service.tile.colServiceName')">
+            <code>{{ service?.service_name }}</code>
+          </el-descriptions-item>
+          <el-descriptions-item :label="t('service.tile.colTitle')">
+            {{ service?.title }}
+          </el-descriptions-item>
+          <el-descriptions-item :label="t('service.tile.descriptionLabel')" :span="2">
+            {{ service?.description || t('service.common.none') }}
+          </el-descriptions-item>
+          <el-descriptions-item :label="t('service.tile.keywordsLabel')" :span="2">
             <el-tag
-              v-if="row.layer_type === 'dynamic'"
-              :type="row.layer_config?.cache?.enabled ? 'success' : 'info'"
+              v-for="kw in service?.keywords"
+              :key="kw"
               size="small"
+              style="margin-right: 5px"
             >
-              {{ row.layer_config?.cache?.enabled ? t('service.tile.cacheEnabled') : t('service.tile.cacheDisabled') }}
+              {{ kw }}
             </el-tag>
-            <span v-else style="color: var(--addp-text-tertiary); font-size: 12px">N/A</span>
-          </template>
-        </el-table-column>
-        <el-table-column :label="t('service.tile.colStatus')" width="80" align="center">
-          <template #default="{ row }">
-            <el-tag :type="row.enabled ? 'success' : 'info'" size="small">
-              {{ row.enabled ? t('service.tile.layerEnabled') : t('service.tile.layerDisabled') }}
-            </el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column :label="t('service.common.actions')" width="220" fixed="right">
-          <template #default="{ row }">
-            <el-button v-if="canUpdate" size="small" @click="showEditLayerDialog(row)">{{ t('service.common.edit') }}</el-button>
-            <el-button v-if="canUpdate" size="small" type="danger" @click="deleteLayer(row)">{{ t('service.common.delete') }}</el-button>
-          </template>
-        </el-table-column>
-      </el-table>
-
-      <el-empty
-        v-if="!service?.layers || service.layers.length === 0"
-        :description="t('service.tile.noLayers')"
-        style="padding: 40px 0"
-      />
-    </el-card>
-
-    <!-- 服务端点卡片 -->
-    <el-card :header="t('service.tile.endpointsTitle')" style="margin-bottom: 20px">
-      <!-- XYZ Tiles 端点 -->
-      <div v-if="isProtocolEnabled('xyz')" class="endpoint-item">
-        <div class="endpoint-title">
-          <el-icon><Link /></el-icon>
-          <span>XYZ Tiles</span>
-        </div>
-        <div class="endpoint-url">
-          <el-input :value="xyzTilesEndpoint" readonly />
-          <el-button @click="copyEndpoint(xyzTilesEndpoint)">{{ t('service.common.copy') }}</el-button>
-          <el-button v-if="canTest" :disabled="!xyzTilesExample" @click="testEndpoint(xyzTilesExample)">{{ t('service.tile.testBtn') }}</el-button>
-        </div>
-        <div v-if="xyzTilesExample" style="margin-top: 8px; font-size: 13px; color: var(--addp-text-tertiary)">
-          {{ t('service.tile.exampleLabel') }}: <code>{{ xyzTilesExample }}</code>
-        </div>
-      </div>
-
-      <!-- WMTS GetCapabilities 端点 -->
-      <div v-if="isProtocolEnabled('xyz')" class="endpoint-item" style="margin-top: 20px">
-        <div class="endpoint-title">
-          <el-icon><Link /></el-icon>
-          <span>WMTS GetCapabilities</span>
-        </div>
-        <div class="endpoint-url">
-          <el-input :value="wmtsEndpoint" readonly />
-          <el-button @click="copyEndpoint(wmtsEndpoint)">{{ t('service.common.copy') }}</el-button>
-          <el-button v-if="canTest" @click="testEndpoint(wmtsEndpoint)">{{ t('service.tile.testBtn') }}</el-button>
-        </div>
-      </div>
-
-      <!-- OGC Tiles API 端点 -->
-      <div v-if="isProtocolEnabled('ogc_tiles')" class="endpoint-item" style="margin-top: 20px">
-        <div class="endpoint-title">
-          <el-icon><Link /></el-icon>
-          <span>OGC Tiles API</span>
+            <span v-if="!service?.keywords || service.keywords.length === 0">{{ t('service.common.none') }}</span>
+          </el-descriptions-item>
+          <el-descriptions-item :label="t('service.tile.defaultSridLabel')">
+            EPSG:{{ service?.default_srid || 3857 }}
+          </el-descriptions-item>
+          <el-descriptions-item :label="t('service.tile.colStatus')">
+            <ServiceStatus kind="tile" :service="service" />
+          </el-descriptions-item>
+          <el-descriptions-item :label="t('service.tile.colCreatedAt')">
+            {{ formatDate(service?.created_at) }}
+          </el-descriptions-item>
+        </el-descriptions>
+      </el-card>
+    </template>
+    <template #configuration>
+      <el-card :header="t('service.tile.layerManagementTitle')">
+        <div class="layer-actions" style="margin-bottom: 16px">
+          <el-button v-if="canUpdate" type="primary" @click="showAddLayerDialog">{{ t('service.tile.addLayerBtn') }}</el-button>
         </div>
 
-        <!-- Landing Page -->
-        <div style="margin-bottom: 12px">
-          <div style="font-size: 13px; color: var(--addp-text-tertiary); margin-bottom: 4px">Landing Page:</div>
-          <div class="endpoint-url">
-            <el-input :value="ogcTilesLandingPage" readonly />
-            <el-button @click="copyEndpoint(ogcTilesLandingPage)">{{ t('service.common.copy') }}</el-button>
-            <el-button v-if="canTest" @click="testEndpoint(ogcTilesLandingPage)">{{ t('service.tile.testBtn') }}</el-button>
-          </div>
-        </div>
+        <el-table
+          :data="service?.layers"
+          border
+          stripe
+          style="width: 100%"
+        >
+          <el-table-column prop="layer_name" :label="t('service.tile.colLayerName')" min-width="120">
+            <template #default="{ row }">
+              <code>{{ row.layer_name }}</code>
+            </template>
+          </el-table-column>
+          <el-table-column prop="title" :label="t('service.tile.colTitle')" min-width="150" />
+          <el-table-column :label="t('service.tile.colLayerType')" width="120">
+            <template #default="{ row }">
+              <el-tag :type="row.layer_type === 'dynamic' ? 'success' : 'info'" size="small">
+                {{ row.layer_type === 'dynamic' ? t('service.tile.dynamicLayer') : t('service.tile.staticLayer') }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column :label="t('service.tile.colDataSource')" min-width="200">
+            <template #default="{ row }">
+              <div v-if="row.layer_type === 'dynamic'">
+                <div style="font-size: 12px; color: var(--addp-text-secondary)">
+                  Engine #{{ row.layer_config?.source?.engine_id }}
+                </div>
+                <code style="font-size: 12px">
+                  {{ row.layer_config?.source?.schema }}.{{ row.layer_config?.source?.table }}
+                </code>
+              </div>
+              <div v-else class="static-source-summary">
+                <code>{{ row.layer_config?.source?.locator }}</code>
+                <span>
+                  {{ String(row.layer_config?.source_snapshot?.tile_format || '').toUpperCase() }}
+                  · {{ row.layer_config?.source_snapshot?.min_zoom }}-{{ row.layer_config?.source_snapshot?.max_zoom }}
+                </span>
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column :label="t('service.tile.colCache')" width="80" align="center">
+            <template #default="{ row }">
+              <el-tag
+                v-if="row.layer_type === 'dynamic'"
+                :type="row.layer_config?.cache?.enabled ? 'success' : 'info'"
+                size="small"
+              >
+                {{ row.layer_config?.cache?.enabled ? t('service.tile.cacheEnabled') : t('service.tile.cacheDisabled') }}
+              </el-tag>
+              <span v-else style="color: var(--addp-text-tertiary); font-size: 12px">N/A</span>
+            </template>
+          </el-table-column>
+          <el-table-column :label="t('service.tile.colStatus')" width="80" align="center">
+            <template #default="{ row }">
+              <el-tag :type="row.enabled ? 'success' : 'info'" size="small">
+                {{ row.enabled ? t('service.tile.layerEnabled') : t('service.tile.layerDisabled') }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column :label="t('service.common.actions')" width="220" fixed="right">
+            <template #default="{ row }">
+              <el-button v-if="canUpdate" size="small" @click="showEditLayerDialog(row)">{{ t('service.common.edit') }}</el-button>
+              <el-button v-if="canUpdate" size="small" type="danger" @click="deleteLayer(row)">{{ t('service.common.delete') }}</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
 
-        <!-- TileMatrixSets -->
-        <div style="margin-bottom: 12px">
-          <div style="font-size: 13px; color: var(--addp-text-tertiary); margin-bottom: 4px">TileMatrixSets:</div>
-          <div class="endpoint-url">
-            <el-input :value="ogcTileMatrixSets" readonly />
-            <el-button @click="copyEndpoint(ogcTileMatrixSets)">{{ t('service.common.copy') }}</el-button>
-            <el-button v-if="canTest" @click="testEndpoint(ogcTileMatrixSets)">{{ t('service.tile.testBtn') }}</el-button>
-          </div>
-        </div>
-      </div>
-
-      <el-empty
-        v-if="!isProtocolEnabled('xyz') && !isProtocolEnabled('ogc_tiles')"
-        :description="t('service.tile.noProtocolEnabled')"
-      />
-    </el-card>
-
-    <!-- 地图预览卡片 -->
-    <el-card v-if="canTest" :header="t('service.tile.mapPreviewTitle')" style="margin-bottom: 20px">
-      <div class="preview-controls" style="margin-bottom: 16px">
-        <el-select v-if="previewLayers.length" v-model="selectedLayerForPreview" :placeholder="t('service.tile.selectLayerPlaceholder')">
-          <el-option
-            v-for="layer in previewLayers"
-            :key="layer.id"
-            :label="layer.title"
-            :value="layer.layer_name"
-          />
-        </el-select>
-      </div>
-
-      <div v-if="previewTileUrl" style="width: 100%; height: 600px; border: 1px solid var(--addp-border-color); border-radius: 4px">
-        <TilePreview
-          :tile-url="previewTileUrl"
-          :fetch-tile="fetchTile"
-          base-map="osm"
-          :center="previewMapConfig.center"
-          :extent="previewMapConfig.extent"
-          :zoom="previewMapConfig.zoom"
-          :min-zoom="previewMapConfig.minZoom"
-          :max-zoom="previewMapConfig.maxZoom"
-          @tileLoadStart="handleTileLoadStart"
-          @tileLoadEnd="handleTileLoadEnd"
-          @tileLoadError="handleTileLoadError"
+        <el-empty
+          v-if="!service?.layers || service.layers.length === 0"
+          :description="t('service.tile.noLayers')"
+          style="padding: 40px 0"
         />
-      </div>
-      <div
-        v-else
-        style="width: 100%; height: 600px; border: 1px solid var(--addp-border-color); border-radius: 4px; display: flex; align-items: center; justify-content: center"
-      >
-        <el-empty :description="t('service.tile.noPublishedLayers')" />
-      </div>
-    </el-card>
+      </el-card>
+    </template>
+    <template #invoke>
+      <el-card :header="t('service.tile.endpointsTitle')">
+        <!-- XYZ Tiles 端点 -->
+        <div v-if="isProtocolEnabled('xyz')" class="endpoint-item">
+          <div class="endpoint-title">
+            <el-icon><Link /></el-icon>
+            <span>XYZ Tiles</span>
+          </div>
+          <div class="endpoint-url">
+            <el-input :model-value="xyzTilesEndpoint" readonly />
+            <el-button @click="copyEndpoint(xyzTilesEndpoint)">{{ t('service.common.copy') }}</el-button>
+            <el-button v-if="canTest" :disabled="!xyzTilesExample" @click="testEndpoint(xyzTilesExample)">{{ t('service.tile.testBtn') }}</el-button>
+          </div>
+          <div v-if="xyzTilesExample" style="margin-top: 8px; font-size: 13px; color: var(--addp-text-tertiary)">
+            {{ t('service.tile.exampleLabel') }}: <code>{{ xyzTilesExample }}</code>
+          </div>
+        </div>
 
+        <!-- WMTS GetCapabilities 端点 -->
+        <div v-if="isProtocolEnabled('xyz')" class="endpoint-item" style="margin-top: 20px">
+          <div class="endpoint-title">
+            <el-icon><Link /></el-icon>
+            <span>WMTS GetCapabilities</span>
+          </div>
+          <div class="endpoint-url">
+            <el-input :model-value="wmtsEndpoint" readonly />
+            <el-button @click="copyEndpoint(wmtsEndpoint)">{{ t('service.common.copy') }}</el-button>
+            <el-button v-if="canTest" @click="testEndpoint(wmtsEndpoint)">{{ t('service.tile.testBtn') }}</el-button>
+          </div>
+        </div>
+
+        <!-- OGC Tiles API 端点 -->
+        <div v-if="isProtocolEnabled('ogc_tiles')" class="endpoint-item" style="margin-top: 20px">
+          <div class="endpoint-title">
+            <el-icon><Link /></el-icon>
+            <span>OGC Tiles API</span>
+          </div>
+
+          <!-- Landing Page -->
+          <div style="margin-bottom: 12px">
+            <div style="font-size: 13px; color: var(--addp-text-tertiary); margin-bottom: 4px">Landing Page:</div>
+            <div class="endpoint-url">
+              <el-input aria-label="OGC Tiles API" :model-value="ogcTilesLandingPage" readonly />
+              <el-button @click="copyEndpoint(ogcTilesLandingPage)">{{ t('service.common.copy') }}</el-button>
+              <el-button v-if="canTest" @click="testEndpoint(ogcTilesLandingPage)">{{ t('service.tile.testBtn') }}</el-button>
+            </div>
+          </div>
+
+          <!-- TileMatrixSets -->
+          <div style="margin-bottom: 12px">
+            <div style="font-size: 13px; color: var(--addp-text-tertiary); margin-bottom: 4px">TileMatrixSets:</div>
+            <div class="endpoint-url">
+              <el-input :model-value="ogcTileMatrixSets" readonly />
+              <el-button @click="copyEndpoint(ogcTileMatrixSets)">{{ t('service.common.copy') }}</el-button>
+              <el-button v-if="canTest" @click="testEndpoint(ogcTileMatrixSets)">{{ t('service.tile.testBtn') }}</el-button>
+            </div>
+          </div>
+        </div>
+
+        <el-empty
+          v-if="!isProtocolEnabled('xyz') && !isProtocolEnabled('ogc_tiles')"
+          :description="t('service.tile.noProtocolEnabled')"
+        />
+      </el-card>
+
+      <!-- 地图预览卡片 -->
+      <el-card v-if="canTest" :header="t('service.tile.mapPreviewTitle')">
+        <div class="preview-controls" style="margin-bottom: 16px">
+          <el-select v-if="previewLayers.length" v-model="selectedLayerForPreview" :placeholder="t('service.tile.selectLayerPlaceholder')">
+            <el-option
+              v-for="layer in previewLayers"
+              :key="layer.id"
+              :label="layer.title"
+              :value="layer.layer_name"
+            />
+          </el-select>
+        </div>
+
+        <div v-if="previewTileUrl" style="width: 100%; height: 600px; border: 1px solid var(--addp-border-color); border-radius: 4px">
+          <TilePreview
+            :tile-url="previewTileUrl"
+            :fetch-tile="fetchTile"
+            base-map="osm"
+            :center="previewMapConfig.center"
+            :extent="previewMapConfig.extent"
+            :zoom="previewMapConfig.zoom"
+            :min-zoom="previewMapConfig.minZoom"
+            :max-zoom="previewMapConfig.maxZoom"
+            @tileLoadStart="handleTileLoadStart"
+            @tileLoadEnd="handleTileLoadEnd"
+            @tileLoadError="handleTileLoadError"
+          />
+        </div>
+        <div
+          v-else
+          style="width: 100%; height: 600px; border: 1px solid var(--addp-border-color); border-radius: 4px; display: flex; align-items: center; justify-content: center"
+        >
+          <el-empty :description="t('service.tile.noPublishedLayers')" />
+        </div>
+      </el-card>
+    </template>
+  </ServiceDetail>
     <el-dialog v-model="testResultVisible" :title="t('service.tile.testBtn')" width="60%">
       <p>{{ testResultStatus }}</p>
       <pre v-if="testResultBody" class="code-example">{{ testResultBody }}</pre>
@@ -347,10 +328,11 @@
         <el-button v-if="canUpdate" type="primary" :disabled="!layerReady" @click="saveLayer">{{ t('service.common.save') }}</el-button>
       </template>
     </el-dialog>
-  </div>
 </template>
 
 <script setup>
+import ServiceDetail from '../components/ServiceDetail.vue'
+import ServiceStatus from '../components/ServiceStatus.vue'
 import { ref, computed, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -375,7 +357,7 @@ import {
 
 const router = useRouter()
 const route = useRoute()
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const authStore = useAuthStore()
 const canUpdate = computed(() => authStore.hasPermission('service.definition.update'))
 const canDelete = computed(() => authStore.hasPermission('service.definition.delete'))
@@ -393,7 +375,7 @@ useConsolePageDescriptor(router, 'service', {
   subject: computed(() => service.value?.title || service.value?.name || ''),
   ready: computed(() => Boolean(service.value?.title || service.value?.name))
 })
-const loading = ref(false)
+const loading = ref(true)
 const selectedLayerForPreview = ref(null)
 let mapInstance = null
 
@@ -439,29 +421,10 @@ const isProtocolEnabled = (protocolName) => {
   return service.value.protocols[protocolName].enabled === true
 }
 
-// 方法：获取状态文本
-const getStatusText = (status) => {
-  const statusMap = {
-    active: t('service.tile.statusActive'),
-    inactive: t('service.tile.statusInactive'),
-    error: t('service.tile.statusError')
-  }
-  return statusMap[status] || status
-}
-
-const getStatusType = (status) => {
-  const typeMap = {
-    active: 'success',
-    inactive: 'warning',
-    error: 'danger'
-  }
-  return typeMap[status] || 'info'
-}
-
 // 方法：格式化日期
 const formatDate = (dateString) => {
   if (!dateString) return '-'
-  return new Date(dateString).toLocaleString('zh-CN')
+  return new Date(dateString).toLocaleString(locale.value)
 }
 
 // 方法：复制端点
@@ -754,50 +717,6 @@ watch(serviceId, id => {
 </script>
 
 <style scoped>
-.tile-service-detail {
-  padding: 20px;
-  max-width: 1400px;
-  margin: 0 auto;
-}
-
-.page-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  margin-bottom: 24px;
-  padding-bottom: 16px;
-  border-bottom: 1px solid var(--addp-border-color);
-}
-
-.header-left {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex: 1;
-}
-
-.header-left h2 {
-  margin: 0;
-  font-size: 24px;
-  color: var(--addp-text-primary);
-}
-
-.service-meta {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.protocol-tags {
-  display: flex;
-  gap: 4px;
-}
-
-.header-right {
-  display: flex;
-  gap: 8px;
-}
-
 .endpoint-item {
   margin-bottom: 24px;
 }

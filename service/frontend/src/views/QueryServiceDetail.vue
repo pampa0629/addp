@@ -1,427 +1,397 @@
 <template>
-  <div class="query-service-detail" v-loading="loading">
-    <!-- 顶部操作栏 -->
-    <div class="page-header">
-      <div class="header-left">
-        <el-button @click="goBack" :icon="ArrowLeft" circle />
-        <h2>{{ service?.title }}</h2>
-        <div class="service-meta">
-          <!-- 配置类型标签 -->
-          <el-tag
-            :type="service?.config_type === 'table' ? 'success' : 'warning'"
-            size="large"
-          >
-            {{ service?.config_type === 'table' ? t('service.query.configTypeTable') : service?.config_type === 'analytical' ? t('service.query.configTypeAnalytical') : t('service.query.configTypeSql') }}
-          </el-tag>
-
-          <!-- 协议标签 -->
-          <div class="protocol-tags">
-            <el-tag v-if="isProtocolEnabled('rest_api')" size="small" type="primary">
-              REST API
-            </el-tag>
-            <el-tag v-if="isProtocolEnabled('ogc_features')" size="small" type="success">
-              OGC Features
-            </el-tag>
-          </div>
-        </div>
-      </div>
-      <div class="header-right">
-		<el-button
-		  v-if="service?.config_type === 'table'"
-		  :loading="snapshotChecking"
-		  @click="checkSourceSnapshot"
-		>
-		  {{ t('service.query.snapshotCheck') }}
-		</el-button>
-        <el-button
-          v-if="service && auth.hasPermission('service.definition.update')"
-          :type="service.status === 'active' ? 'warning' : 'primary'"
-          :loading="statusUpdating"
-          :disabled="loading || previewLoading || versionConflict || (service.status !== 'active' && metricBindingRequired)"
-          @click="toggleServiceStatus"
-        >{{ t(service.status === 'active' ? 'service.query.deactivate' : 'service.query.activate') }}</el-button>
-        <el-button v-if="auth.hasPermission('service.definition.update')" @click="goToEdit">{{ t('service.common.edit') }}</el-button>
-        <el-button v-if="auth.hasPermission('service.definition.delete')" type="danger" :disabled="versionConflict || statusUpdating" @click="handleDelete">{{ t('service.common.delete') }}</el-button>
-      </div>
-    </div>
-
-    <el-alert v-if="versionConflict" type="warning" :closable="false" style="margin-bottom: 16px">
-      {{ t('service.query.versionConflict') }}
-      <el-button link type="primary" @click="reloadDefinition">{{ t('service.query.reloadDefinition') }}</el-button>
-    </el-alert>
-    <el-alert v-if="service && service.status !== 'active' && !metricBindingRequired" type="info" :closable="false" style="margin-bottom: 16px">
-      {{ t('service.query.inactiveHint') }}
-    </el-alert>
-
-    <!-- 服务信息卡片 -->
-    <el-card :header="t('service.query.cardServiceInfo')" style="margin-bottom: 20px">
-      <el-descriptions :column="2" border>
-        <el-descriptions-item :label="t('service.query.labelServiceName')">
-          <code>{{ service?.service_name }}</code>
-        </el-descriptions-item>
-        <el-descriptions-item :label="t('service.query.labelTitle')">
-          {{ service?.title }}
-        </el-descriptions-item>
-        <el-descriptions-item :label="t('service.query.labelConfigType')">
-          <el-tag :type="service?.config_type === 'table' ? 'success' : 'warning'">
-            {{ service?.config_type === 'table' ? t('service.query.configTypeTable') : service?.config_type === 'analytical' ? t('service.query.configTypeAnalytical') : t('service.query.configTypeSql') }}
-          </el-tag>
-        </el-descriptions-item>
-        <el-descriptions-item v-if="service?.engine_id || metricBindingRequired" :label="t('service.query.labelEngine')">
-          {{ metricBindingRequired ? t('service.query.metricBindingRequired') : engineDisplay(service.engine_id) }}
-        </el-descriptions-item>
-        <el-descriptions-item v-if="service?.runtime_engine_id" :label="t('service.query.runtimeEngineLabel')">
-          {{ engineDisplay(service.runtime_engine_id) }}
-        </el-descriptions-item>
-        <el-descriptions-item :label="t('service.query.labelDescription')" :span="2">
-          {{ service?.description || t('service.common.none') }}
-        </el-descriptions-item>
-        <el-descriptions-item :label="t('service.query.labelKeywords')" :span="2">
-          <el-tag
-            v-for="kw in service?.keywords"
-            :key="kw"
-            size="small"
-            style="margin-right: 5px"
-          >
-            {{ kw }}
-          </el-tag>
-          <span v-if="!service?.keywords || service.keywords.length === 0">{{ t('service.common.none') }}</span>
-        </el-descriptions-item>
-        <el-descriptions-item :label="t('service.query.labelMaxFeatures')">
-          {{ service?.max_features }}
-        </el-descriptions-item>
-        <el-descriptions-item :label="t('service.query.labelPublicAccess')">
-          <el-tag :type="service?.public_access ? 'success' : 'info'" size="small">
-            {{ service?.public_access ? t('service.common.yes') : t('service.common.no') }}
-          </el-tag>
-        </el-descriptions-item>
-        <el-descriptions-item :label="t(service?.config_type === 'analytical' ? 'service.query.serviceActivationStatus' : 'service.query.labelStatus')">
-          <el-tag :type="getStatusType(service?.status)" size="small">
-            {{ getStatusText(service?.status) }}
-          </el-tag>
-        </el-descriptions-item>
-        <el-descriptions-item :label="t('service.query.labelCreatedAt')">
-          {{ formatDate(service?.created_at) }}
-        </el-descriptions-item>
-      </el-descriptions>
-      <ServiceApplicationAccess v-if="service?.id && auth.hasPermission('service.application_access.update')" :key="service.id" kind="query" :service-id="service.id" />
-    </el-card>
-
-    <!-- 数据源配置卡片 -->
-    <el-card :header="t('service.query.cardDataSource')" style="margin-bottom: 20px">
-      <!-- 表配置模式 -->
-      <div v-if="service?.config_type === 'table'">
+  <ServiceDetail kind="query" :service="service" :loading="loading" @back="goBack">
+    <template #actions>
+      <el-button
+        v-if="service && auth.hasPermission('service.definition.update')"
+        :type="service.status === 'active' ? 'warning' : 'primary'"
+        :loading="statusUpdating"
+        :disabled="loading || previewLoading || versionConflict || (service.status !== 'active' && metricBindingRequired)"
+        @click="toggleServiceStatus"
+      >{{ t(service.status === 'active' ? 'service.query.deactivate' : 'service.query.activate') }}</el-button>
+      <el-button v-if="auth.hasPermission('service.definition.update')" @click="goToEdit">{{ t('service.common.edit') }}</el-button>
+      <el-button v-if="auth.hasPermission('service.definition.delete')" type="danger" :disabled="versionConflict || statusUpdating" @click="handleDelete">{{ t('service.common.delete') }}</el-button>
+    </template>
+    <template #feedback>
+      <el-alert v-if="versionConflict" type="warning" :closable="false" style="margin-bottom: 16px">
+        {{ t('service.query.versionConflict') }}
+        <el-button link type="primary" @click="reloadDefinition">{{ t('service.query.reloadDefinition') }}</el-button>
+      </el-alert>
+      <el-alert v-if="service && service.status !== 'active' && !metricBindingRequired" type="info" :closable="false" style="margin-bottom: 16px">
+        {{ t('service.query.inactiveHint') }}
+      </el-alert>
+    </template>
+    <template #overview>
+      <el-card :header="t('service.query.cardServiceInfo')">
         <el-descriptions :column="2" border>
-          <el-descriptions-item label="Schema">
-            <code>{{ service?.schema_name }}</code>
+          <el-descriptions-item :label="t('service.query.labelServiceName')">
+            <code>{{ service?.service_name }}</code>
           </el-descriptions-item>
-          <el-descriptions-item label="Table">
-            <code>{{ service?.table_name }}</code>
+          <el-descriptions-item :label="t('service.query.labelTitle')">
+            {{ service?.title }}
+          </el-descriptions-item>
+          <el-descriptions-item :label="t('service.query.labelConfigType')">
+            <el-tag :type="service?.config_type === 'table' ? 'success' : 'warning'">
+              {{ service?.config_type === 'table' ? t('service.query.configTypeTable') : service?.config_type === 'analytical' ? t('service.query.configTypeAnalytical') : t('service.query.configTypeSql') }}
+            </el-tag>
+          </el-descriptions-item>
+          <el-descriptions-item v-if="service?.engine_id || metricBindingRequired" :label="t('service.query.labelEngine')">
+            {{ metricBindingRequired ? t('service.query.metricBindingRequired') : engineDisplay(service.engine_id) }}
+          </el-descriptions-item>
+          <el-descriptions-item v-if="service?.runtime_engine_id" :label="t('service.query.runtimeEngineLabel')">
+            {{ engineDisplay(service.runtime_engine_id) }}
+          </el-descriptions-item>
+          <el-descriptions-item :label="t('service.query.labelDescription')" :span="2">
+            {{ service?.description || t('service.common.none') }}
+          </el-descriptions-item>
+          <el-descriptions-item :label="t('service.query.labelKeywords')" :span="2">
+            <el-tag
+              v-for="kw in service?.keywords"
+              :key="kw"
+              size="small"
+              style="margin-right: 5px"
+            >
+              {{ kw }}
+            </el-tag>
+            <span v-if="!service?.keywords || service.keywords.length === 0">{{ t('service.common.none') }}</span>
+          </el-descriptions-item>
+          <el-descriptions-item :label="t('service.query.labelMaxFeatures')">
+            {{ service?.max_features }}
+          </el-descriptions-item>
+          <el-descriptions-item :label="t('service.query.labelPublicAccess')">
+            <el-tag :type="service?.public_access ? 'success' : 'info'" size="small">
+              {{ service?.public_access ? t('service.common.yes') : t('service.common.no') }}
+            </el-tag>
+          </el-descriptions-item>
+          <el-descriptions-item :label="t(service?.config_type === 'analytical' ? 'service.query.serviceActivationStatus' : 'service.query.labelStatus')">
+            <ServiceStatus kind="query" :service="service" />
+          </el-descriptions-item>
+          <el-descriptions-item :label="t('service.query.labelCreatedAt')">
+            {{ formatDate(service?.created_at) }}
           </el-descriptions-item>
         </el-descriptions>
-
-        <!-- 空间字段信息 -->
-        <div v-if="hasGeometry" style="margin-top: 16px">
-          <el-divider content-position="left">{{ t('service.query.dividerGeometry') }}</el-divider>
+      </el-card>
+    </template>
+    <template #configuration>
+      <el-button v-if="service.config_type === 'table'" style="justify-self: start" :loading="snapshotChecking" @click="checkSourceSnapshot">
+        {{ t('service.query.snapshotCheck') }}
+      </el-button>
+      <el-card :header="t('service.query.cardDataSource')">
+        <!-- 表配置模式 -->
+        <div v-if="service?.config_type === 'table'">
           <el-descriptions :column="2" border>
-            <el-descriptions-item :label="t('service.query.labelGeomColumn')">
-			  <code>{{ primaryGeometry?.name }}</code>
+            <el-descriptions-item label="Schema">
+              <code>{{ service?.schema_name }}</code>
             </el-descriptions-item>
-            <el-descriptions-item :label="t('service.query.labelSrid')">
-			  {{ primaryCRSLabel }}
-            </el-descriptions-item>
-            <el-descriptions-item :label="t('service.query.labelGeomType')" :span="2">
-              <el-tag
-				v-for="type in geometryTypes"
-                :key="type"
-                size="small"
-                type="success"
-                style="margin-right: 5px"
-              >
-                {{ type }}
-              </el-tag>
-            </el-descriptions-item>
-			<el-descriptions-item v-if="spatialInfo?.extent" :label="t('service.query.labelExtent')" :span="2">
-              <code style="font-size: 12px">
-				{{ JSON.stringify(spatialInfo.extent) }}
-              </code>
+            <el-descriptions-item label="Table">
+              <code>{{ service?.table_name }}</code>
             </el-descriptions-item>
           </el-descriptions>
-        </div>
 
-        <!-- 字段配置 -->
-        <div v-if="defaultFields || filterableFields" style="margin-top: 16px">
-          <el-divider content-position="left">{{ t('service.query.dividerFields') }}</el-divider>
-          <el-descriptions :column="1" border>
-            <el-descriptions-item v-if="defaultFields" :label="t('service.query.labelDefaultFields')">
-              <el-tag
-                v-for="field in defaultFields"
-                :key="field"
-                size="small"
-                style="margin-right: 5px"
-              >
-                {{ field }}
-              </el-tag>
-            </el-descriptions-item>
-            <el-descriptions-item v-if="filterableFields" :label="t('service.query.labelFilterableFields')">
-              <el-tag
-                v-for="field in filterableFields"
-                :key="field"
-                size="small"
-                type="info"
-                style="margin-right: 5px"
-              >
-                {{ field }}
-              </el-tag>
-            </el-descriptions-item>
-          </el-descriptions>
-        </div>
-      </div>
-
-      <!-- SQL配置模式 -->
-      <div v-else-if="['sql', 'analytical'].includes(service?.config_type)">
-        <el-alert v-if="metricBindingRequired" :title="t('service.query.metricBindingRequired')" :description="t('service.query.metricBindingRequiredDescription')" type="warning" :closable="false" />
-        <el-alert v-else-if="sourceSnapshot?.metric_source" :title="t('service.query.metricOrigin')" :description="t('service.query.metricOriginDescription')" type="info" :closable="false" />
-        <el-button v-if="sourceSnapshot?.metric_source" link type="primary" @click="openConsoleRoute(`/modeling/metric-implementations/${sourceSnapshot.metric_source.implementation_id}?revision_id=${sourceSnapshot.metric_source.revision_id}`)">{{ t('service.query.metricOriginDetail') }} · {{ metricRevisionLabel }}</el-button>
-        <el-tag v-if="sourceSnapshot?.metric_source">{{ t(sourceSnapshot.metric_source.result_kind === 'details' ? 'service.query.metricDetails' : 'service.query.metricSummary') }}</el-tag>
-        <el-button v-if="service?.config_type === 'analytical' && auth.hasPermission('service.definition.update') && auth.hasPermission('model.metric_implementation.read')" :disabled="versionConflict || rebindSaving" @click="openRebindDialog">{{ t('service.query.rebindMetricSource') }}</el-button>
-        <section v-if="service?.config_type === 'analytical' && sourceSnapshot?.metric_source" class="metric-revision-status" :aria-label="t('service.query.metricRevisionStatus')" aria-live="polite">
-          <div class="metric-revision-status-header">
-            <strong>{{ t('service.query.metricRevisionStatus') }}</strong>
-            <el-tag :type="metricRevisionStatusType">{{ t(`service.query.metricRevisionStatus_${metricRevisionState}`) }}</el-tag>
-            <el-button v-if="auth.hasPermission('model.metric_implementation.read')" :loading="metricRevisionLoading" @click="metricRevisionRefresh++">{{ t('service.query.refreshMetricRevision') }}</el-button>
+          <!-- 空间字段信息 -->
+          <div v-if="hasGeometry" style="margin-top: 16px">
+            <el-divider content-position="left">{{ t('service.query.dividerGeometry') }}</el-divider>
+            <el-descriptions :column="2" border>
+              <el-descriptions-item :label="t('service.query.labelGeomColumn')">
+                <code>{{ primaryGeometry?.name }}</code>
+              </el-descriptions-item>
+              <el-descriptions-item :label="t('service.query.labelSrid')">
+                {{ primaryCRSLabel }}
+              </el-descriptions-item>
+              <el-descriptions-item :label="t('service.query.labelGeomType')" :span="2">
+                <el-tag
+                  v-for="type in geometryTypes"
+                  :key="type"
+                  size="small"
+                  type="success"
+                  style="margin-right: 5px"
+                >
+                  {{ type }}
+                </el-tag>
+              </el-descriptions-item>
+        <el-descriptions-item v-if="spatialInfo?.extent" :label="t('service.query.labelExtent')" :span="2">
+                <code style="font-size: 12px">
+          {{ JSON.stringify(spatialInfo.extent) }}
+                </code>
+              </el-descriptions-item>
+            </el-descriptions>
           </div>
-          <el-alert :title="t(`service.query.metricRevisionHint_${metricRevisionState}`)" :type="metricRevisionStatusType" :closable="false" />
-        </section>
-        <el-alert v-if="service?.config_type === 'sql'"
-          type="info"
-          :title="t('service.query.sqlModeTitle')"
-          :description="t('service.query.sqlModeDesc')"
-          :closable="false"
-          style="margin-bottom: 16px"
-        />
-        <div v-if="service?.config_type === 'sql'" class="sql-query-box">
-          <pre><code>{{ service?.sql_query }}</code></pre>
+
+          <!-- 字段配置 -->
+          <div v-if="defaultFields || filterableFields" style="margin-top: 16px">
+            <el-divider content-position="left">{{ t('service.query.dividerFields') }}</el-divider>
+            <el-descriptions :column="1" border>
+              <el-descriptions-item v-if="defaultFields" :label="t('service.query.labelDefaultFields')">
+                <el-tag
+                  v-for="field in defaultFields"
+                  :key="field"
+                  size="small"
+                  style="margin-right: 5px"
+                >
+                  {{ field }}
+                </el-tag>
+              </el-descriptions-item>
+              <el-descriptions-item v-if="filterableFields" :label="t('service.query.labelFilterableFields')">
+                <el-tag
+                  v-for="field in filterableFields"
+                  :key="field"
+                  size="small"
+                  type="info"
+                  style="margin-right: 5px"
+                >
+                  {{ field }}
+                </el-tag>
+              </el-descriptions-item>
+            </el-descriptions>
+          </div>
         </div>
 
-        <div v-if="service?.named_parameters?.length" class="named-parameter-preview">
-          <el-divider content-position="left">{{ t('service.query.namedParametersLabel') }}</el-divider>
-          <el-form label-position="top">
-            <el-form-item v-for="parameter in service.named_parameters" :key="parameter.name" :required="parameter.required">
-              <template #label>
-                <ParameterCaption :parameter="parameter" />
+        <!-- SQL配置模式 -->
+        <div v-else-if="['sql', 'analytical'].includes(service?.config_type)">
+          <el-alert v-if="metricBindingRequired" :title="t('service.query.metricBindingRequired')" :description="t('service.query.metricBindingRequiredDescription')" type="warning" :closable="false" />
+          <el-alert v-else-if="sourceSnapshot?.metric_source" :title="t('service.query.metricOrigin')" :description="t('service.query.metricOriginDescription')" type="info" :closable="false" />
+          <el-button v-if="sourceSnapshot?.metric_source" link type="primary" @click="openConsoleRoute(`/modeling/metric-implementations/${sourceSnapshot.metric_source.implementation_id}?revision_id=${sourceSnapshot.metric_source.revision_id}`)">{{ t('service.query.metricOriginDetail') }} · {{ metricRevisionLabel }}</el-button>
+          <el-tag v-if="sourceSnapshot?.metric_source">{{ t(sourceSnapshot.metric_source.result_kind === 'details' ? 'service.query.metricDetails' : 'service.query.metricSummary') }}</el-tag>
+          <el-button v-if="service?.config_type === 'analytical' && auth.hasPermission('service.definition.update') && auth.hasPermission('model.metric_implementation.read')" :disabled="versionConflict || rebindSaving" @click="openRebindDialog">{{ t('service.query.rebindMetricSource') }}</el-button>
+          <section v-if="service?.config_type === 'analytical' && sourceSnapshot?.metric_source" class="metric-revision-status" :aria-label="t('service.query.metricRevisionStatus')" aria-live="polite">
+            <div class="metric-revision-status-header">
+              <strong>{{ t('service.query.metricRevisionStatus') }}</strong>
+              <el-tag :type="metricRevisionStatusType">{{ t(`service.query.metricRevisionStatus_${metricRevisionState}`) }}</el-tag>
+              <el-button v-if="auth.hasPermission('model.metric_implementation.read')" :loading="metricRevisionLoading" @click="metricRevisionRefresh++">{{ t('service.query.refreshMetricRevision') }}</el-button>
+            </div>
+            <el-alert :title="t(`service.query.metricRevisionHint_${metricRevisionState}`)" :type="metricRevisionStatusType" :closable="false" />
+          </section>
+          <el-alert v-if="service?.config_type === 'sql'"
+            type="info"
+            :title="t('service.query.sqlModeTitle')"
+            :description="t('service.query.sqlModeDesc')"
+            :closable="false"
+            style="margin-bottom: 16px"
+          />
+          <div v-if="service?.config_type === 'sql'" class="sql-query-box">
+            <pre><code>{{ service?.sql_query }}</code></pre>
+          </div>
+
+          <div v-if="service?.named_parameters?.length" class="named-parameter-preview">
+            <el-divider content-position="left">{{ t('service.query.namedParametersLabel') }}</el-divider>
+            <el-form label-position="top">
+              <el-form-item v-for="parameter in service.named_parameters" :key="parameter.name" :required="parameter.required">
+                <template #label>
+                  <ParameterCaption :parameter="parameter" />
+                </template>
+                <ParameterValueInput v-model="previewNamedParameterValues[parameter.name]" :control-type="parameterControlType(parameter.type)" :options="parameter.options || []" />
+              </el-form-item>
+            </el-form>
+          </div>
+
+          <el-collapse v-if="service?.config_type === 'analytical' && auth.hasPermission('service.definition.read')" class="execution-query">
+            <el-collapse-item :title="t('service.query.executionQueryTitle')" name="query">
+              <p>{{ t('service.query.executionQueryHint') }}</p>
+              <el-button :loading="executionQueryLoading" :disabled="metricBindingRequired" @click="loadExecutionQuery">{{ t('service.query.executionQueryGenerate') }}</el-button>
+              <el-alert v-if="executionQueryError" :title="executionQueryError" type="error" :closable="false" />
+              <template v-if="executionQuery">
+                <p>{{ executionQuery.engine_name }} · {{ executionQuery.engine_type }} (#{{ executionQuery.engine_id }}) · {{ executionQuery.language }}</p>
+                <p>{{ t('service.query.executionQueryRevision', { implementation: executionQuery.implementation_id, revision: executionQuery.revision_id, version: executionQuery.version }) }}</p>
+                <el-tag>{{ t(executionQuery.result_kind === 'details' ? 'service.query.metricDetails' : 'service.query.metricSummary') }}</el-tag>
+                <div class="sql-query-box"><pre><code>{{ executionQuery.query }}</code></pre></div>
+                <el-table :data="executionQuery.parameters" :empty-text="t('service.query.executionQueryNoParameters')">
+                  <el-table-column prop="name" :label="t('service.query.executionQueryParameter')" min-width="180" />
+                  <el-table-column prop="type" :label="t('service.query.executionQueryType')" min-width="100" />
+                  <el-table-column :label="t('service.query.executionQueryValue')" min-width="200">
+                    <template #default="{ row }"><code>{{ row.value === null ? 'NULL' : JSON.stringify(row.value) }}</code></template>
+                  </el-table-column>
+                </el-table>
               </template>
-              <ParameterValueInput v-model="previewNamedParameterValues[parameter.name]" :control-type="parameterControlType(parameter.type)" :options="parameter.options || []" />
-            </el-form-item>
-          </el-form>
-        </div>
+            </el-collapse-item>
+          </el-collapse>
 
-        <el-collapse v-if="service?.config_type === 'analytical' && auth.hasPermission('service.definition.read')" class="execution-query">
-          <el-collapse-item :title="t('service.query.executionQueryTitle')" name="query">
-            <p>{{ t('service.query.executionQueryHint') }}</p>
-            <el-button :loading="executionQueryLoading" :disabled="metricBindingRequired" @click="loadExecutionQuery">{{ t('service.query.executionQueryGenerate') }}</el-button>
-            <el-alert v-if="executionQueryError" :title="executionQueryError" type="error" :closable="false" />
-            <template v-if="executionQuery">
-              <p>{{ executionQuery.engine_name }} · {{ executionQuery.engine_type }} (#{{ executionQuery.engine_id }}) · {{ executionQuery.language }}</p>
-              <p>{{ t('service.query.executionQueryRevision', { implementation: executionQuery.implementation_id, revision: executionQuery.revision_id, version: executionQuery.version }) }}</p>
-              <el-tag>{{ t(executionQuery.result_kind === 'details' ? 'service.query.metricDetails' : 'service.query.metricSummary') }}</el-tag>
-              <div class="sql-query-box"><pre><code>{{ executionQuery.query }}</code></pre></div>
-              <el-table :data="executionQuery.parameters" :empty-text="t('service.query.executionQueryNoParameters')">
-                <el-table-column prop="name" :label="t('service.query.executionQueryParameter')" min-width="180" />
-                <el-table-column prop="type" :label="t('service.query.executionQueryType')" min-width="100" />
-                <el-table-column :label="t('service.query.executionQueryValue')" min-width="200">
-                  <template #default="{ row }"><code>{{ row.value === null ? 'NULL' : JSON.stringify(row.value) }}</code></template>
-                </el-table-column>
-              </el-table>
-            </template>
-          </el-collapse-item>
-        </el-collapse>
-
-        <!-- 空间字段信息（SQL模式） -->
-        <div v-if="hasGeometry" style="margin-top: 16px">
-          <el-divider content-position="left">{{ t('service.query.dividerGeometry') }}</el-divider>
-          <el-descriptions :column="2" border>
-            <el-descriptions-item :label="t('service.query.labelGeomColumn')">
-			  <code>{{ primaryGeometry?.name }}</code>
-            </el-descriptions-item>
-            <el-descriptions-item :label="t('service.query.labelSrid')">
-			  {{ primaryCRSLabel }}
-            </el-descriptions-item>
-          </el-descriptions>
-        </div>
-      </div>
-    </el-card>
-
-    <el-dialog v-model="rebindDialogOpen" :title="t('service.query.rebindMetricSource')" width="600px" :close-on-click-modal="false">
-      <PublishedMetricSourcePicker v-if="rebindDialogOpen" v-model="rebindSelection" />
-      <template #footer>
-        <el-button :disabled="rebindSaving" @click="rebindDialogOpen = false">{{ t('service.common.cancel') }}</el-button>
-        <el-button type="primary" :loading="rebindSaving" :disabled="!rebindSelection || versionConflict" @click="rebindMetricSource">{{ t('service.common.confirm') }}</el-button>
-      </template>
-    </el-dialog>
-
-	<el-card v-if="sourceSnapshot" :header="t('service.query.snapshotTitle')" class="snapshot-card">
-	  <el-descriptions :column="2" border>
-		<el-descriptions-item :label="t('service.query.snapshotCapturedAt')">
-		  {{ formatDate(sourceSnapshot.captured_at) }}
-		</el-descriptions-item>
-		<el-descriptions-item :label="t('service.query.snapshotStatus')">
-		  <el-tag :type="snapshotStatusType">{{ snapshotStatusText }}</el-tag>
-		</el-descriptions-item>
-		<el-descriptions-item :label="t('service.query.snapshotHash')" :span="2">
-		  <code>{{ sourceSnapshot.dependency_hash }}</code>
-		</el-descriptions-item>
-		<el-descriptions-item v-if="sourceSnapshot.source" :label="t('service.query.snapshotFingerprint')" :span="2">
-		  <code>{{ sourceSnapshot.source.item_fingerprint }}</code>
-		</el-descriptions-item>
-	  </el-descriptions>
-	  <div v-if="snapshotDiff?.status === 'changed'" class="snapshot-diff">
-		<el-tag v-if="snapshotDiff.source_changed" type="warning">{{ t('service.query.snapshotSourceChanged') }}</el-tag>
-		<el-tag v-if="snapshotDiff.table_changed" type="warning">{{ t('service.query.snapshotTableChanged') }}</el-tag>
-		<el-tag v-if="snapshotDiff.spatial_changed" type="warning">{{ t('service.query.snapshotSpatialChanged') }}</el-tag>
-		<el-tag v-if="snapshotDiff.object_table_changed" type="warning">{{ t('service.query.snapshotObjectChanged') }}</el-tag>
-		<el-button v-if="auth.hasPermission('service.definition.update')" type="primary" :loading="snapshotRefreshing" @click="refreshSourceSnapshot">
-		  {{ t('service.query.snapshotRefresh') }}
-		</el-button>
-	  </div>
-	</el-card>
-
-    <!-- 服务端点卡片 -->
-    <el-card :header="t('service.query.cardEndpoints')" style="margin-bottom: 20px">
-      <!-- REST API 端点 -->
-      <div v-if="isProtocolEnabled('rest_api')" class="endpoint-item">
-        <div class="endpoint-title">
-          <el-icon><Link /></el-icon>
-          <span>{{ t('service.query.restApiEndpointTitle') }}</span>
-        </div>
-        <div class="endpoint-url">
-          <el-input :value="restApiEndpoint" readonly />
-          <el-button @click="copyEndpoint(restApiEndpoint)">{{ t('service.common.copy') }}</el-button>
-          <el-button :disabled="queryUnavailable" @click="testRestAPI">{{ t('service.common.test') }}</el-button>
-        </div>
-
-        <div style="margin-top: 12px; font-size: 13px; color: var(--addp-text-secondary)">
-          <strong>{{ t('service.query.supportedParams') }}</strong>
-          <ul style="margin: 8px 0; padding-left: 20px">
-            <li v-if="service?.named_parameters?.length"><code>parameters</code>：{{ t('service.query.paramNamedParameters') }}</li>
-            <li><code>select</code>：{{ t('service.query.paramFields') }}</li>
-            <li><code>filter</code>：{{ t('service.query.paramFilter') }}</li>
-            <li><code>order_by</code>：{{ t('service.query.paramOrderBy') }}</li>
-            <li><code>page.limit</code> {{ t('service.query.paramAnd') }} <code>page.cursor</code>：{{ t('service.query.paramPage') }}</li>
-            <li><code>format</code>：{{ t('service.query.paramFormat', { formats: (service?.protocols?.rest_api?.formats || []).join('/') }) }}</li>
-          </ul>
-        </div>
-      </div>
-
-      <!-- OGC API Features 端点 -->
-      <div v-if="isProtocolEnabled('ogc_features')" class="endpoint-item" style="margin-top: 20px">
-        <div class="endpoint-title">
-          <el-icon><Link /></el-icon>
-          <span>OGC API Features</span>
-        </div>
-
-        <el-alert
-          type="success"
-          :closable="false"
-          style="margin-bottom: 12px"
-        >
-          {{ t('service.query.ogcAutoEnabled') }}
-        </el-alert>
-
-        <!-- Landing Page -->
-        <div style="margin-bottom: 12px">
-          <div style="font-size: 13px; color: var(--addp-text-tertiary); margin-bottom: 4px">Landing Page:</div>
-          <div class="endpoint-url">
-            <el-input :value="ogcFeaturesLandingPage" readonly />
-            <el-button @click="copyEndpoint(ogcFeaturesLandingPage)">{{ t('service.common.copy') }}</el-button>
-            <el-button @click="testEndpoint(ogcFeaturesLandingPage)">{{ t('service.common.test') }}</el-button>
+          <!-- 空间字段信息（SQL模式） -->
+          <div v-if="hasGeometry" style="margin-top: 16px">
+            <el-divider content-position="left">{{ t('service.query.dividerGeometry') }}</el-divider>
+            <el-descriptions :column="2" border>
+              <el-descriptions-item :label="t('service.query.labelGeomColumn')">
+                <code>{{ primaryGeometry?.name }}</code>
+              </el-descriptions-item>
+              <el-descriptions-item :label="t('service.query.labelSrid')">
+                {{ primaryCRSLabel }}
+              </el-descriptions-item>
+            </el-descriptions>
           </div>
         </div>
+      </el-card>
 
-        <!-- Collections -->
-        <div style="margin-bottom: 12px">
-          <div style="font-size: 13px; color: var(--addp-text-tertiary); margin-bottom: 4px">Collections:</div>
-          <div class="endpoint-url">
-            <el-input :value="ogcFeaturesCollections" readonly />
-            <el-button @click="copyEndpoint(ogcFeaturesCollections)">{{ t('service.common.copy') }}</el-button>
-            <el-button @click="testEndpoint(ogcFeaturesCollections)">{{ t('service.common.test') }}</el-button>
-          </div>
-        </div>
-
-        <!-- Conformance -->
-        <div style="margin-bottom: 12px">
-          <div style="font-size: 13px; color: var(--addp-text-tertiary); margin-bottom: 4px">Conformance:</div>
-          <div class="endpoint-url">
-            <el-input :value="ogcFeaturesConformance" readonly />
-            <el-button @click="copyEndpoint(ogcFeaturesConformance)">{{ t('service.common.copy') }}</el-button>
-            <el-button @click="testEndpoint(ogcFeaturesConformance)">{{ t('service.common.test') }}</el-button>
-          </div>
-        </div>
-
-        <!-- Items (实际数据) -->
-        <div style="margin-bottom: 12px">
-          <div style="font-size: 13px; color: var(--addp-text-tertiary); margin-bottom: 4px">
-            {{ t('service.query.ogcItemsLabel') }}
-          </div>
-          <div class="endpoint-url">
-            <el-input :value="ogcFeaturesItems" readonly />
-            <el-button @click="copyEndpoint(ogcFeaturesItems)">{{ t('service.common.copy') }}</el-button>
-            <el-button type="primary" @click="testEndpoint(ogcFeaturesItems)">{{ t('service.common.test') }}</el-button>
-          </div>
-        </div>
-      </div>
-
-      <el-dialog v-model="featuresResultVisible" title="OGC API Features">
-        <pre>{{ featuresResult }}</pre>
+      <el-dialog v-model="rebindDialogOpen" :title="t('service.query.rebindMetricSource')" width="600px" :close-on-click-modal="false">
+        <PublishedMetricSourcePicker v-if="rebindDialogOpen" v-model="rebindSelection" />
+        <template #footer>
+          <el-button :disabled="rebindSaving" @click="rebindDialogOpen = false">{{ t('service.common.cancel') }}</el-button>
+          <el-button type="primary" :loading="rebindSaving" :disabled="!rebindSelection || versionConflict" @click="rebindMetricSource">{{ t('service.common.confirm') }}</el-button>
+        </template>
       </el-dialog>
-      <div v-if="!isProtocolEnabled('rest_api') && !isProtocolEnabled('ogc_features')" class="no-endpoints">
-        <el-empty :description="t('service.query.noProtocols')" />
-      </div>
-    </el-card>
 
-    <!-- 数据预览卡片 -->
-    <el-card :header="t('service.query.cardPreview')" style="margin-bottom: 20px">
-      <div class="preview-controls">
-        <el-button
-          type="primary"
-          @click="loadPreviewData"
-          :loading="previewLoading"
-          :disabled="queryUnavailable || !isProtocolEnabled('rest_api')"
-        >
-          {{ previewData.length > 0 ? t('service.query.refreshData') : t('service.query.loadData') }}
-        </el-button>
-        <div v-if="previewData.length > 0" style="color: var(--addp-text-secondary); font-size: 14px">
-          {{ t('service.query.previewCount', { page: previewPagination.page, count: previewData.length }) }}
+      <el-card v-if="sourceSnapshot" :header="t('service.query.snapshotTitle')" class="snapshot-card">
+        <el-descriptions :column="2" border>
+          <el-descriptions-item :label="t('service.query.snapshotCapturedAt')">
+            {{ formatDate(sourceSnapshot.captured_at) }}
+          </el-descriptions-item>
+          <el-descriptions-item :label="t('service.query.snapshotStatus')">
+            <el-tag :type="snapshotStatusType">{{ snapshotStatusText }}</el-tag>
+          </el-descriptions-item>
+          <el-descriptions-item :label="t('service.query.snapshotHash')" :span="2">
+            <code>{{ sourceSnapshot.dependency_hash }}</code>
+          </el-descriptions-item>
+          <el-descriptions-item v-if="sourceSnapshot.source" :label="t('service.query.snapshotFingerprint')" :span="2">
+            <code>{{ sourceSnapshot.source.item_fingerprint }}</code>
+          </el-descriptions-item>
+        </el-descriptions>
+        <div v-if="snapshotDiff?.status === 'changed'" class="snapshot-diff">
+          <el-tag v-if="snapshotDiff.source_changed" type="warning">{{ t('service.query.snapshotSourceChanged') }}</el-tag>
+          <el-tag v-if="snapshotDiff.table_changed" type="warning">{{ t('service.query.snapshotTableChanged') }}</el-tag>
+          <el-tag v-if="snapshotDiff.spatial_changed" type="warning">{{ t('service.query.snapshotSpatialChanged') }}</el-tag>
+          <el-tag v-if="snapshotDiff.object_table_changed" type="warning">{{ t('service.query.snapshotObjectChanged') }}</el-tag>
+          <el-button v-if="auth.hasPermission('service.definition.update')" type="primary" :loading="snapshotRefreshing" @click="refreshSourceSnapshot">
+            {{ t('service.query.snapshotRefresh') }}
+          </el-button>
         </div>
-      </div>
+      </el-card>
+    </template>
+    <template #invoke>
+      <el-card :header="t('service.query.cardEndpoints')">
+        <!-- REST API 端点 -->
+        <div v-if="isProtocolEnabled('rest_api')" class="endpoint-item">
+          <div class="endpoint-title">
+            <el-icon><Link /></el-icon>
+            <span>{{ t('service.query.restApiEndpointTitle') }}</span>
+          </div>
+          <div class="endpoint-url">
+            <el-input :model-value="restApiEndpoint" readonly />
+            <el-button @click="copyEndpoint(restApiEndpoint)">{{ t('service.common.copy') }}</el-button>
+            <el-button :disabled="queryUnavailable" @click="testRestAPI">{{ t('service.common.test') }}</el-button>
+          </div>
 
-      <el-alert v-if="previewError" class="preview-error" :title="previewError" type="error" show-icon :closable="false" />
+          <div style="margin-top: 12px; font-size: 13px; color: var(--addp-text-secondary)">
+            <strong>{{ t('service.query.supportedParams') }}</strong>
+            <ul style="margin: 8px 0; padding-left: 20px">
+              <li v-if="service?.named_parameters?.length"><code>parameters</code>：{{ t('service.query.paramNamedParameters') }}</li>
+              <li><code>select</code>：{{ t('service.query.paramFields') }}</li>
+              <li><code>filter</code>：{{ t('service.query.paramFilter') }}</li>
+              <li><code>order_by</code>：{{ t('service.query.paramOrderBy') }}</li>
+              <li><code>page.limit</code> {{ t('service.query.paramAnd') }} <code>page.cursor</code>：{{ t('service.query.paramPage') }}</li>
+              <li><code>format</code>：{{ t('service.query.paramFormat', { formats: (service?.protocols?.rest_api?.formats || []).join('/') }) }}</li>
+            </ul>
+          </div>
+        </div>
 
-      <div v-if="previewData.length > 0" class="preview-content">
-        <TablePreview
-          :data="previewTableData"
-          :loading="previewLoading"
-          @page-change="handlePreviewPageChange"
-        />
-      </div>
+        <!-- OGC API Features 端点 -->
+        <div v-if="isProtocolEnabled('ogc_features')" class="endpoint-item" style="margin-top: 20px">
+          <div class="endpoint-title">
+            <el-icon><Link /></el-icon>
+            <span>OGC API Features</span>
+          </div>
 
-      <!-- 空状态 -->
-      <div v-if="previewData.length === 0 && !previewLoading && !previewError" class="preview-empty">
-        <el-empty :description="t('service.query.previewEmpty')" />
-      </div>
-    </el-card>
-  </div>
+          <el-alert
+            type="success"
+            :closable="false"
+            style="margin-bottom: 12px"
+          >
+            {{ t('service.query.ogcAutoEnabled') }}
+          </el-alert>
+
+          <!-- Landing Page -->
+          <div style="margin-bottom: 12px">
+            <div style="font-size: 13px; color: var(--addp-text-tertiary); margin-bottom: 4px">Landing Page:</div>
+            <div class="endpoint-url">
+              <el-input :model-value="ogcFeaturesLandingPage" readonly />
+              <el-button @click="copyEndpoint(ogcFeaturesLandingPage)">{{ t('service.common.copy') }}</el-button>
+              <el-button @click="testEndpoint(ogcFeaturesLandingPage)">{{ t('service.common.test') }}</el-button>
+            </div>
+          </div>
+
+          <!-- Collections -->
+          <div style="margin-bottom: 12px">
+            <div style="font-size: 13px; color: var(--addp-text-tertiary); margin-bottom: 4px">Collections:</div>
+            <div class="endpoint-url">
+              <el-input :model-value="ogcFeaturesCollections" readonly />
+              <el-button @click="copyEndpoint(ogcFeaturesCollections)">{{ t('service.common.copy') }}</el-button>
+              <el-button @click="testEndpoint(ogcFeaturesCollections)">{{ t('service.common.test') }}</el-button>
+            </div>
+          </div>
+
+          <!-- Conformance -->
+          <div style="margin-bottom: 12px">
+            <div style="font-size: 13px; color: var(--addp-text-tertiary); margin-bottom: 4px">Conformance:</div>
+            <div class="endpoint-url">
+              <el-input :model-value="ogcFeaturesConformance" readonly />
+              <el-button @click="copyEndpoint(ogcFeaturesConformance)">{{ t('service.common.copy') }}</el-button>
+              <el-button @click="testEndpoint(ogcFeaturesConformance)">{{ t('service.common.test') }}</el-button>
+            </div>
+          </div>
+
+          <!-- Items (实际数据) -->
+          <div style="margin-bottom: 12px">
+            <div style="font-size: 13px; color: var(--addp-text-tertiary); margin-bottom: 4px">
+              {{ t('service.query.ogcItemsLabel') }}
+            </div>
+            <div class="endpoint-url">
+              <el-input :model-value="ogcFeaturesItems" readonly />
+              <el-button @click="copyEndpoint(ogcFeaturesItems)">{{ t('service.common.copy') }}</el-button>
+              <el-button type="primary" @click="testEndpoint(ogcFeaturesItems)">{{ t('service.common.test') }}</el-button>
+            </div>
+          </div>
+        </div>
+
+        <el-dialog v-model="featuresResultVisible" title="OGC API Features">
+          <pre>{{ featuresResult }}</pre>
+        </el-dialog>
+        <div v-if="!isProtocolEnabled('rest_api') && !isProtocolEnabled('ogc_features')" class="no-endpoints">
+          <el-empty :description="t('service.query.noProtocols')" />
+        </div>
+      </el-card>
+
+      <!-- 数据预览卡片 -->
+      <el-card :header="t('service.query.cardPreview')">
+        <div class="preview-controls">
+          <el-button
+            type="primary"
+            @click="loadPreviewData"
+            :loading="previewLoading"
+            :disabled="queryUnavailable || !isProtocolEnabled('rest_api')"
+          >
+            {{ previewData.length > 0 ? t('service.query.refreshData') : t('service.query.loadData') }}
+          </el-button>
+          <div v-if="previewData.length > 0" style="color: var(--addp-text-secondary); font-size: 14px">
+            {{ t('service.query.previewCount', { page: previewPagination.page, count: previewData.length }) }}
+          </div>
+        </div>
+
+        <el-alert v-if="previewError" class="preview-error" :title="previewError" type="error" show-icon :closable="false" />
+
+        <div v-if="previewData.length > 0" class="preview-content">
+          <TablePreview
+            :data="previewTableData"
+            :loading="previewLoading"
+            @page-change="handlePreviewPageChange"
+          />
+        </div>
+
+        <!-- 空状态 -->
+        <div v-if="previewData.length === 0 && !previewLoading && !previewError" class="preview-empty">
+          <el-empty :description="t('service.query.previewEmpty')" />
+        </div>
+      </el-card>
+    </template>
+  </ServiceDetail>
 </template>
 
 <script setup>
-import ServiceApplicationAccess from '../components/ServiceApplicationAccess.vue'
+import ServiceDetail from '../components/ServiceDetail.vue'
+import ServiceStatus from '../components/ServiceStatus.vue'
+
 import ParameterValueInput from '../../../../common-frontend/basic/src/components/ParameterValueInput.vue'
 import ParameterCaption from '../../../../common-frontend/basic/src/components/ParameterCaption.vue'
 import { parameterLabel, parameterControlType } from '../../../../common-frontend/basic/src/utils/parameterInput.mjs'
 import { ref, reactive, computed, onMounted, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { ArrowLeft, Link } from '@element-plus/icons-vue'
+import { Link } from '@element-plus/icons-vue'
 import { useI18n } from 'vue-i18n'
 import { TablePreview } from '@common-ui-map'
 import queryServiceAPI from '@/api/queryService'
@@ -464,7 +434,7 @@ useConsolePageDescriptor(router, 'service', {
   subject: computed(() => service.value?.title || service.value?.name || ''),
   ready: computed(() => Boolean(service.value?.title || service.value?.name))
 })
-const loading = ref(false)
+const loading = ref(true)
 const statusUpdating = ref(false)
 const versionConflict = ref(false)
 const rebindDialogOpen = ref(false)
@@ -587,29 +557,10 @@ const isProtocolEnabled = (protocolName) => {
   return service.value.protocols[protocolName].enabled === true
 }
 
-// 方法：获取状态文本
-const getStatusText = (status) => {
-  const statusMap = {
-    active: t('service.query.statusActive'),
-    inactive: t('service.query.statusInactive'),
-    error: t('service.query.statusError')
-  }
-  return statusMap[status] || status
-}
-
-const getStatusType = (status) => {
-  const typeMap = {
-    active: 'success',
-    inactive: 'warning',
-    error: 'danger'
-  }
-  return typeMap[status] || 'info'
-}
-
 // 方法：格式化日期
 const formatDate = (dateString) => {
   if (!dateString) return '-'
-  return new Date(dateString).toLocaleString('zh-CN')
+  return new Date(dateString).toLocaleString(locale.value)
 }
 
 // 方法：复制端点
@@ -918,53 +869,8 @@ onMounted(() => {
 </script>
 
 <style scoped>
-.query-service-detail {
-  padding: 20px;
-  max-width: 1400px;
-  margin: 0 auto;
-}
-
-.page-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  margin-bottom: 24px;
-  padding-bottom: 16px;
-  border-bottom: 1px solid #ebeef5;
-}
-
-.header-left {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex: 1;
-}
-
 .metric-revision-status { margin: 16px 0; }
 .metric-revision-status-header { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
-
-.header-left h2 {
-  margin: 0;
-  font-size: 24px;
-  color: var(--addp-text-primary);
-}
-
-.service-meta {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.protocol-tags {
-  display: flex;
-  gap: 4px;
-}
-
-.header-right {
-  display: flex;
-  gap: 8px;
-}
-
 .endpoint-item {
   margin-bottom: 24px;
 }

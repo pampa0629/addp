@@ -45,7 +45,8 @@ test('ordinary Service graph reader verifies the real page and original DTO addr
     principalID: expected.principal_id, tenantID: expected.tenant_id, permissions: ['service.definition.read']
   })
   const frame = page.frameLocator('iframe[data-testid="module-iframe"]')
-  await expect(frame.locator('.graph-service-detail .endpoint')).toHaveText(`POST ${expected.dto_endpoint}`)
+  await frame.getByRole('tab', { name: '调用与测试' }).click()
+  await expect(frame.locator('.service-detail .endpoint')).toHaveText(`POST ${expected.dto_endpoint}`)
   // Follow the unmodified absolute DTO address separately from the page's authenticated request.
   try {
     const direct = await api.post(definition.endpoints.execute, { data: body })
