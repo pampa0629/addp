@@ -225,6 +225,8 @@ test('depth profile uses the exact grid column, updates the globe on click and f
   await page.reload()
   await expect(chart).toHaveAttribute('aria-valuenow', '400.010009765625')
   expect(columns()).toHaveLength(3)
+  expect(fixture.batches).toHaveLength(3)
+  expect(fixture.batches.at(-1)).toEqual([fixture.lastPoint, columns().at(-1)])
   expect(fixture.treeReads).toEqual([['ancestors', 'true'], ['ancestors', 'true']])
 })
 

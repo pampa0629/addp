@@ -27,6 +27,9 @@ export function useNetCDFDepthColumns(props) {
   }
 
   watch([() => props.target, () => props.pins], ([target, pins]) => {
+    if (target?.samples && !columns.has(cellKey(target))) {
+      columns.set(cellKey(target), { samples: target.samples })
+    }
     const wanted = new Set(pins.map(cellKey))
     const visible = target ? [target, ...pins.filter(pin => !pin.hidden)] : []
     const required = new Set(visible.map(cellKey))
