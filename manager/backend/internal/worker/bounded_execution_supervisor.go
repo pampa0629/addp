@@ -81,16 +81,13 @@ func (s *BoundedExecutionSupervisor) Run(ctx context.Context, canClaim func() bo
 	}
 	idleInterval := s.config.ClaimInterval
 	for ctx.Err() == nil {
-		worked := false
-		if canClaim == nil || canClaim() {
-			worked = s.claimAvailable(ctx, availableSlots, &group)
+		// claimAvailable already fills every free slot until the first empty
+		// claim or error. Reset backoff after work without polling twice.
+		if s.claimAvailable(ctx, canClaim, availableSlots, &group) {
+			idleInterval = s.config.ClaimInterval
 		}
 		if ctx.Err() != nil {
 			break
-		}
-		if worked {
-			idleInterval = s.config.ClaimInterval
-			continue
 		}
 		if len(availableSlots) == 0 {
 			select {
@@ -118,11 +115,15 @@ func (s *BoundedExecutionSupervisor) Run(ctx context.Context, canClaim func() bo
 	group.Wait()
 }
 
-func (s *BoundedExecutionSupervisor) claimAvailable(ctx context.Context, availableSlots chan int, group *sync.WaitGroup) bool {
+func (s *BoundedExecutionSupervisor) claimAvailable(ctx context.Context, canClaim func() bool, availableSlots chan int, group *sync.WaitGroup) bool {
 	worked := false
 	for {
 		select {
 		case slot := <-availableSlots:
+			if ctx.Err() != nil || (canClaim != nil && !canClaim()) {
+				availableSlots <- slot
+				return worked
+			}
 			owner := fmt.Sprintf("%s-%d", s.config.InstanceID, slot)
 			execution, lease, err := s.queue.ClaimNext(ctx, s.config.TaskTypes, owner, time.Now().UTC(), s.config.LeaseDuration)
 			if err != nil {

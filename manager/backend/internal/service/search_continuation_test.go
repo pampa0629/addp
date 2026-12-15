@@ -149,10 +149,16 @@ func TestSearchContinuationReplaysDeliveredBatchWithoutAdvancing(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	var delivered *SearchContinuationResult
 	for r := range responses {
-		if len(r.Hits) != 1 {
+		if r == nil || len(r.Hits) != 1 {
 			t.Fatalf("final=%+v", r)
 		}
+		if delivered != nil && (delivered.Hits[0].DocumentID != r.Hits[0].DocumentID ||
+			delivered.NextCursor != r.NextCursor || delivered.Exhausted != r.Exhausted) {
+			t.Fatal("concurrent retries returned different documents or continuation state")
+		}
+		delivered = r
 	}
 }
 

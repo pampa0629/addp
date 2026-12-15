@@ -39,7 +39,7 @@ func (m meiliKeywordIndex) ranked(ctx context.Context, q keywordIndexQuery) (key
 	if q.kind == searchKeywordMetadata {
 		request.AttributesToSearchOn = managerMetadataSearchFields
 	}
-	response, err := m.index.SearchWithContext(ctx, q.text, request)
+	response, err := m.client.Index(m.index).SearchWithContext(ctx, q.text, request)
 	if err != nil {
 		return keywordCandidatePage{}, err
 	}
@@ -164,7 +164,7 @@ func (m meiliKeywordIndex) project(ctx context.Context, q keywordIndexQuery, ids
 	if q.kind == searchKeywordMetadata {
 		request.AttributesToSearchOn = managerMetadataSearchFields
 	}
-	response, err := m.index.SearchWithContext(ctx, q.text, request)
+	response, err := m.client.Index(m.index).SearchWithContext(ctx, q.text, request)
 	if err != nil {
 		return nil, err
 	}
@@ -245,7 +245,7 @@ func (e elasticKeywordIndex) project(ctx context.Context, q keywordIndexQuery, i
 }
 
 func (m meiliKeywordIndex) window(ctx context.Context) (int64, error) {
-	v, err := m.index.GetPaginationWithContext(ctx)
+	v, err := m.client.Index(m.index).GetPaginationWithContext(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -255,7 +255,9 @@ func (m meiliKeywordIndex) window(ctx context.Context) (int64, error) {
 	return v.MaxTotalHits, nil
 }
 func (m meiliKeywordIndex) revision(ctx context.Context, index string) ([]byte, error) {
-	r, err := m.index.FetchInfoWithContext(ctx)
+	// FetchInfo mutates the SDK index handle. GetIndex creates a private
+	// handle per request while reusing the shared HTTP client.
+	r, err := m.client.GetIndexWithContext(ctx, m.index)
 	if err != nil {
 		return nil, err
 	}
