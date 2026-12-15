@@ -100,11 +100,6 @@ func Run(parent context.Context) error {
 	knowledgeSvc := service.NewKnowledgeService(graphDataSvc, ontologyRepo, graphRepo)
 	schemaInferenceSvc := service.NewSchemaInferenceService(graphRepo, ontologyRepo, graphDataSvc, ontologySvc)
 	buildSvc := service.NewBuildService(buildRepo, ontologyRepo, ontologySvc, graphRepo, taskExecutionRepo, graphDataSvc, materialReader, materialWriter, cfg.CopilotServiceURL, graphTokenSource)
-	if err := buildSvc.StartSupervisor(runtimeContext, service.BuildSupervisorOptions{LeaseDuration: time.Duration(cfg.BuildLeaseSeconds) * time.Second, Heartbeat: time.Duration(cfg.BuildHeartbeatSeconds) * time.Second, Poll: time.Duration(cfg.BuildPollSeconds) * time.Second}); err != nil {
-		logger.Error("Graph build supervisor initialization failed", "error", err)
-		return err
-	}
-	defer buildSvc.StopSupervisor()
 	analysisSvc := service.NewAnalysisService(graphRepo, ontologyRepo, graphDataSvc)
 	cleanupSvc := service.NewCleanupService(db, systemServiceClient)
 	if err := cleanupSvc.Start(runtimeContext); err != nil {
@@ -159,6 +154,17 @@ func Run(parent context.Context) error {
 		modulelifecycle.CancelRuntimeOnFatal(registration, stopRuntime)
 	}
 
+	if err := buildSvc.StartSupervisor(runtimeContext, service.BuildSupervisorOptions{
+		CanClaim:      registration.IsRegistered,
+		LeaseDuration: time.Duration(cfg.BuildLeaseSeconds) * time.Second,
+		Heartbeat:     time.Duration(cfg.BuildHeartbeatSeconds) * time.Second,
+		Poll:          time.Duration(cfg.BuildPollSeconds) * time.Second,
+	}); err != nil {
+		_ = listener.Close()
+		logger.Error("Graph build supervisor initialization failed", "error", err)
+		return err
+	}
+	defer buildSvc.StopSupervisor()
 	logger.Info("Graph 模块启动", "addr", addr, "schema", cfg.DBSchema)
 
 	shutdownHTTP := modulelifecycle.StartHTTP(listener, router, stopRuntime)

@@ -262,7 +262,7 @@ func newReviewPGFixture(t *testing.T) *reviewCleanupPGFixture {
 	db, task, build := cleanupRuntimeDomainFixture(t, true)
 	ctx := execution.WithUserOrigin(t.Context(), authtest.NewTenantUserAuthContext(strconv.Itoa(int(task.TenantID)), "7", []string{"system.cleanup.execute"}))
 	repo := repository.NewBuildRepository(db)
-	_, lease, runtime, _, err := repo.ClaimBuild(ctx, *build, "review-fixture", time.Minute)
+	_, lease, runtime, _, err := repo.ClaimBuild(ctx, *build, "review-fixture", time.Minute, func() bool { return true })
 	if err != nil {
 		t.Fatal(err)
 	}

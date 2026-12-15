@@ -118,7 +118,7 @@ func TestIntegrationPostgresGraphConcurrentClaimAndStart(t *testing.T) {
 	if len(executions) != 1 || executions[0].Status != commonExecution.ExecutionStatusPending || executions[0].StartedAt != nil {
 		t.Fatalf("claimed executions = %#v", executions)
 	}
-	_, lease, runtime, _, err := repo.ClaimBuild(graphRepositoryUserContext(tenantID), executions[0], "graph-pg", time.Minute)
+	_, lease, runtime, _, err := repo.ClaimBuild(graphRepositoryUserContext(tenantID), executions[0], "graph-pg", time.Minute, func() bool { return true })
 	if err != nil {
 		t.Fatal(err)
 	}
