@@ -59,7 +59,7 @@ async def main():
         from addp_common.infra.schema import install
         from services.schema import MIGRATION_ROOT, MYSQL_ROOT, migrate
 
-        root = MYSQL_ROOT if provider() == "mysql" else MIGRATION_ROOT
+        root = MYSQL_ROOT if provider() != "postgres" else MIGRATION_ROOT
         with TemporaryDirectory() as previous:
             for path in sorted(root.glob("*.sql"))[:-1]:
                 (Path(previous) / path.name).write_bytes(path.read_bytes())

@@ -20,6 +20,149 @@ ENTRY = ROOT / "scripts/test/platform-oceanbase-cluster.sh"
 
 
 class PlatformOceanBaseClusterTest(unittest.TestCase):
+    def test_manager_search_reports_the_actual_database_provider(self):
+        search = import_module("scripts.test.mysql-manager-search-online")
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work)
+            for name in ("http-ready", "http-gateway-ready", "meta-ready", "manager-ready", "security-ready", "manager-facts"):
+                (path / (name + ".json")).write_text("{}")
+            for name in ("manager-reader-password", "manager-operator-password", "meta-source-password"):
+                (path / name).write_text("fixture")
+            (path / "manager-search.env").write_text("MANAGER_SEARCH_CONTENT_INDEX=fixture")
+            with patch.object(search, "import_module"), patch.object(search, "run_gateway_search") as probe:
+                search.run_oceanbase(path, path, "gateway", "source", "a" * 40)
+            self.assertEqual(probe.call_args.args[8], "oceanbase")
+            self.assertEqual(probe.call_args.kwargs["observations"]["via"], "odp")
+
+    def test_storage_layouts_require_the_requested_format_and_consistent_results(self):
+        source = ENTRY.read_text()
+        self.assertEqual(source.count("\nstage=storage-layouts\n"), 1)
+        stage = source.split("\nstage=storage-layouts\n")[1].split("\nstage=claim\n")[0]
+        self.assertIn('check_layouts "$reader" elected', source)
+        stubs = r"""
+work=$1
+fault=$2
+tenant=1002
+sql() {
+    if [[ $4 == -e ]]; then
+        [[ "$2" == root@addp_platform && "$5" == "ALTER SYSTEM MAJOR FREEZE" ]] || exit 1
+        touch "$work/frozen"
+    else cat >>"$work/ddl"; fi
+}
+sys_sql() {
+    [[ $3 == *"WHERE TENANT_ID=1002" ]] || exit 1
+    if [[ ! -f "$work/frozen" ]]; then echo 100
+    elif [[ $fault == freeze-error ]]; then printf '101\t100\tCOMPACTING\tYES\n'
+    elif [[ $fault == unchanged ]]; then printf '100\t100\tIDLE\tNO\n'
+    elif [[ ! -f "$work/waited" ]]; then printf '101\t100\tCOMPACTING\tNO\n'
+    else printf '101\t101\tIDLE\tNO\n'; fi
+}
+sleep() { touch "$work/waited"; SECONDS=$((SECONDS + 301)); }
+runtime_sql() {
+    if [[ $3 == *information_schema.partitions* ]]; then
+        if [[ $fault == partitions && $3 == *layout_hybrid* ]]; then echo 3; else echo 4; fi
+    elif [[ $3 == SHOW* ]]; then
+        case "$3" in
+            *layout_row) echo 'CREATE TABLE layout_row ...' ;;
+            *layout_column) echo 'CREATE TABLE layout_column WITH COLUMN GROUP(each column)' ;;
+            *layout_hybrid) if [[ "$fault" != layout ]]; then echo 'CREATE TABLE layout_hybrid WITH COLUMN GROUP(all columns, each column)'; fi ;;
+        esac
+    elif [[ $3 == SET* ]]; then
+        if [[ $fault == stale && $1 == 1 && $3 == *layout_column* ]]; then echo stale; return; fi
+        printf '4\t12.10\n13\t3.03\n12\t2.02\n2.01\n'
+    fi
+}
+"""
+        for fault in ("pass", "layout", "partitions", "stale", "unchanged", "freeze-error"):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as work:
+                run = subprocess.run(["bash", "-euo", "pipefail", "-c", stubs + stage + "\ncheck_layouts 1 elected",
+                                      "_", work, fault], text=True, capture_output=True, timeout=8)
+                self.assertEqual(run.returncode == 0, fault == "pass", run.stderr)
+                if fault == "pass":
+                    self.assertTrue((Path(work) / "waited").exists())
+                    self.assertTrue((Path(work) / "hybrid-compacted.tsv").exists())
+                self.assertEqual((Path(work) / "ddl").read_text().count("PARTITIONS 4 WITH COLUMN GROUP("), 3)
+
+    def test_all_owners_require_the_fixed_full_release(self):
+        source = ENTRY.read_text()
+        code = source.split("<<'PY_RELEASE'\n")[1].split("\nPY_RELEASE")[0]
+        commit = "a" * 40
+        image = "sha256:" + "b" * 64
+        ref = "registry.invalid/system@sha256:" + "c" * 64
+        manifest = dict(schema="addp.compose-release/v1", source_commit=commit, platform="linux/arm64",
+                        selection=dict(ADDP_DEPLOYMENT_SCOPE="full", ADDP_INFRA_DATABASE_PROVIDER="oceanbase"),
+                        projects=dict(platform={"system-backend": ref}), image_ids={ref: image})
+        for fault in ("pass", "commit", "selection", "scope", "image", "platform", "tag"):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as work:
+                path = Path(work) / "manifest.json"
+                fixture = json.loads(json.dumps(manifest))
+                if fault == "selection":
+                    fixture["selection"]["ADDP_INFRA_DATABASE_PROVIDER"] = "mysql"
+                if fault == "scope":
+                    fixture["selection"]["ADDP_DEPLOYMENT_SCOPE"] = "system-meta-gateway"
+                if fault == "platform":
+                    fixture["platform"] = "linux/amd64"
+                if fault == "tag":
+                    fixture["projects"]["platform"]["system-backend"] = "system:latest"
+                    fixture["image_ids"]["system:latest"] = image
+                if fault == "image":
+                    fixture["image_ids"][ref] = "latest"
+                path.write_text(json.dumps(fixture))
+                run = subprocess.run([sys.executable, "-c", code, path, "d"*40 if fault == "commit" else commit, "linux/arm64"],
+                                     capture_output=True, text=True)
+                self.assertEqual(run.returncode == 0, fault == "pass", run.stderr)
+                if fault == "pass":
+                    self.assertEqual(run.stdout, f"system-backend\t{image}\n")
+
+    def test_all_owners_use_the_production_order_and_reject_partial_installation(self):
+        stage = ENTRY.read_text().split("    stage=all-owners\n", 1)[1].split("\n  fi\n\n  stage=system-http", 1)[0]
+        stubs = r"""
+root=$1 work=$2 fault=$3
+addresses=(192.0.2.10) nodes=(owned)
+installer_user=install installer_password=secret runtime_user=runtime system_runtime_password=private
+label=owned http_user_suffix=@addp_platform#addp_disposable http_sql_port=2883
+sql() {
+    case "${6:-}" in
+        -e)
+            if [[ $fault == drift && $1 == 2 && $5 == meta && $pass == repeat ]]; then printf 'revision\t1\t0\nchanged\n'; return; fi
+            printf 'revision\t1\t0\ncolumn\nindex\n' ;;
+        *) if [[ $# == 3 ]]; then cat >>"$work/grants"; elif [[ $fault == occupied ]]; then echo 1; else echo 0; fi ;;
+    esac
+}
+docker() {
+    if [[ $1 == run ]]; then
+        [[ "$*" == *'--pull never'* && "$*" == *'ADDP_INFRA_DATABASE_PROVIDER=oceanbase'* ]] || return 10
+        [[ "$*" == *'ADDP_MYSQL_PORT=2883'* && "$*" != *secret* && "$*" != *private* ]] || return 11
+        if [[ "$*" == *acceptance.py* ]]; then
+            [[ "$*" != *ADDP_DATABASE_DEPLOY* && "$*" == *ADDP_DATABASE_RUNTIME_USER* ]] || return 12
+            if [[ $fault != unreadable || $action != read ]]; then echo "PASS $owner $action"; fi
+            return
+        fi
+        printf '%s\n' "$*" >>"$work/installers"
+        if [[ $fault == command && $module == gateway ]]; then return 3; fi
+    elif [[ $fault == pending && $owner == standard ]]; then printf 'revision\t1\t2\n'
+    elif [[ $fault != empty || $owner != standard ]]; then printf 'revision\t1\t0\n'; fi
+}
+"""
+        services = ["gateway", "system-backend", "meta-worker"] + [name + "-backend" for name in (
+            "meta inference workbench manager security orchestrator monitor standard model service asset "
+            "catalog graph ontology develop quality transfer agent copilot").split()]
+        for fault in ("pass", "missing", "occupied", "pending", "empty", "drift", "command", "unreadable"):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as work:
+                selected = services[:-1] if fault == "missing" else services
+                (Path(work) / "owner-images.tsv").write_text("".join(f"{s}\tsha256:{i:064x}\n" for i, s in enumerate(selected)))
+                result = subprocess.run(["bash", "-euo", "pipefail", "-c", stubs + stage, "_", ROOT, work, fault],
+                                        capture_output=True, text=True, timeout=40)
+                self.assertEqual(result.returncode == 0, fault == "pass", result.stderr)
+                if fault == "pass":
+                    calls = (Path(work) / "installers").read_text().splitlines()
+                    self.assertEqual(len(calls), 44)
+                    self.assertEqual(calls[:22], calls[22:])
+                    self.assertTrue(calls[0].endswith("prepare-database system"))
+                    self.assertTrue(calls[1].endswith("prepare-database common"))
+                    self.assertEqual(sum(c.endswith(" -m prepare_database") for c in calls), 4)
+                    self.assertEqual((Path(work) / "grants").read_text().count("CREATE DATABASE"), 20)
+
     def test_odp_fixture_enables_session_configuration_required_by_migration_locks(self):
         stage = ENTRY.read_text().split("  http_sql_port=2881\n", 1)[1].split("\n  stage=system-http\n", 1)[0]
         script = """
@@ -407,6 +550,7 @@ docker() {
                 self.assertNotIn("DROP DATABASE common", sql)
                 for mode, execution in zip(modes, executions, strict=True):
                     self.assertIn(f"ADDP_TEST_OCEANBASE_SYSTEM_INSTALL={mode}", execution)
+                    self.assertIn("ADDP_INFRA_DATABASE_PROVIDER=oceanbase", execution)
                     self.assertIn("ADDP_MYSQL_HOST=192.0.2.10", execution)
                     self.assertIn(f"ADDP_DATABASE_DEPLOY_USER=addp_system_{mode}_deploy@addp_platform", execution)
                     self.assertIn(f"ADDP_DATABASE_RUNTIME_USER=addp_system_{mode}_runtime@addp_platform", execution)

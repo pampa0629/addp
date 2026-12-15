@@ -1259,6 +1259,24 @@ class ReleaseVerificationTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, key):
                     release.selection({key: "unverified"})
 
+    def test_oceanbase_full_release_owns_no_database_container_or_port(self):
+        command = """
+source scripts/infra/platform-database.sh
+source scripts/infra/ports.sh
+docker() { [[ "$1" == ps ]] || return 1; echo "$EXISTING"; }
+addp_select_managed_database "$PWD"
+addp_infra_port_specs
+"""
+        for service, manifest, ok in (("", "fixed", True), ("postgres", "fixed", False), ("", "", False)):
+            with self.subTest(service=service, manifest=manifest):
+                env = dict(PATH=os.environ["PATH"], ADDP_INFRA_DATABASE_PROVIDER="oceanbase",
+                           ADDP_RELEASE_MANIFEST=manifest, EXISTING=service)
+                result = subprocess.run(["bash", "-ec", command], cwd=ROOT, env=env, text=True, capture_output=True)
+                self.assertEqual(result.returncode == 0, ok, result.stderr)
+                if ok:
+                    self.assertNotIn("POSTGRES_PORT", result.stdout)
+                    self.assertIn("REDIS_PORT", result.stdout)
+
     def test_existing_scoped_mysql_selection(self):
         prefix = """
 source "$1"
@@ -1268,7 +1286,7 @@ docker() {
       inspect)
         case "$3" in
           *NetworkSettings*) echo "${NETWORK:-fixture-net}" ;;
-          *Config.Env*) echo mysql ;;
+          *Config.Env*) echo "${STORED_PROVIDER:-mysql}" ;;
           *) return 1 ;;
         esac ;;
       *) return 1 ;;
@@ -1277,6 +1295,10 @@ docker() {
 """
         for settings, expected in [
             ({"SYSTEM_ID": "system1"}, "mysql"),
+            ({"SYSTEM_ID": "system1", "STORED_PROVIDER": "oceanbase", "ADDP_MYSQL_HOST": "odp", "ADDP_MYSQL_PORT": "2883"}, "oceanbase"),
+            ({"SYSTEM_ID": "system1", "STORED_PROVIDER": "oceanbase", "ADDP_INFRA_DATABASE_PROVIDER": "mysql"}, None),
+            ({"ADDP_INFRA_DATABASE_PROVIDER": "oceanbase", "ADDP_MYSQL_HOST": "odp", "ADDP_MYSQL_PORT": "65536"}, None),
+            ({"ADDP_INFRA_DATABASE_PROVIDER": "oceanbase"}, None),
             ({"ADDP_INFRA_DATABASE_PROVIDER": "postgres"}, "postgres"),
             ({}, None),
             ({"SYSTEM_ID": "system1", "ADDP_INFRA_DATABASE_PROVIDER": "postgres"}, None),
@@ -1296,7 +1318,7 @@ docker() {
 
 
     def test_scoped_database_release_uses_only_external_infra(self):
-        for provider in ("postgres", "mysql"):
+        for provider in ("postgres", "mysql", "oceanbase"):
             env = {"ADDP_DEPLOYMENT_SCOPE": "system-meta-gateway", "ADDP_INFRA_DATABASE_PROVIDER": provider}
             self.assertEqual(release.selection(env)["ADDP_INFRA_DATABASE_PROVIDER"], provider)
             for project in ("infra", "runtimes"):
@@ -1310,6 +1332,13 @@ docker() {
     def test_supermap_selection_change_requires_another_prepared_release(self):
         with self.assertRaisesRegex(ValueError, "Capability selection"):
             self.verify({"ADDP_SUPERMAP_WORKFLOW_ENABLED": "false"})
+
+    def test_mysql_and_oceanbase_releases_cannot_be_interchanged(self):
+        for prepared, requested in (("mysql", "oceanbase"), ("oceanbase", "mysql")):
+            self.manifest["selection"]["ADDP_INFRA_DATABASE_PROVIDER"] = prepared
+            self.save()
+            with self.assertRaisesRegex(ValueError, "Capability selection"):
+                self.verify({"ADDP_INFRA_DATABASE_PROVIDER": requested})
 
     def test_cache_provider_must_match_the_prepared_release(self):
         for prepared, requested in (("redis", "valkey"), ("valkey", "redis")):
@@ -1554,7 +1583,7 @@ class RuntimeSelectionTest(unittest.TestCase):
                          ADDP_SUPERMAP_WORKFLOW_ENABLED="false", ADDP_OBSERVABILITY_LOGS_ENABLED="false",
                          REDIS_PASSWORD="fixture", INFRA_FALKORDB_PASSWORD="fixture", ADDP_MYSQL_HOST="mysql", ADDP_MYSQL_PORT="3306")
         models = {}
-        for provider in ("postgres", "mysql"):
+        for provider in ("postgres", "mysql", "oceanbase"):
             env = release.release_environment(dict(inherited, ADDP_INFRA_DATABASE_PROVIDER=provider),
                                               "fixture", "registry.invalid", "linux/amd64")
             models[provider] = {project: release.compose_model(project, env) for project in release.COMPOSE_FILES}
@@ -1564,6 +1593,18 @@ class RuntimeSelectionTest(unittest.TestCase):
         self.assertEqual(set(mysql["runtimes"]), set(postgres["runtimes"]))
         self.assertIn("spark-workflow-engine", mysql["runtimes"])
         self.assertIn("jupyter-launcher", mysql["runtimes"])
+        consumers = set()
+        for provider in ("mysql", "oceanbase"):
+            for name, definition in models[provider]["platform"].items():
+                settings = definition.get("environment", {})
+                if "ADDP_INFRA_DATABASE_PROVIDER" in settings:
+                    self.assertEqual(settings.pop("ADDP_INFRA_DATABASE_PROVIDER"), provider, name)
+                    self.assertEqual(settings["ADDP_MYSQL_HOST"], "mysql", name)
+                    self.assertEqual(settings["ADDP_MYSQL_PORT"], "3306", name)
+                    self.assertFalse(any(k.startswith(("ADDP_DATABASE_DEPLOY_", "ADDP_DATABASE_BOOTSTRAP_")) for k in settings))
+                    consumers.add(name)
+        self.assertTrue({"system-backend", "gateway", "meta-worker", "agent-backend", "copilot-backend"} <= consumers)
+        self.assertEqual(models["oceanbase"], mysql)
 
     def test_full_cache_provider_changes_only_core_cache_and_tracks_overlay(self):
         self.assertEqual(release.selection({})["ADDP_INFRA_CACHE_PROVIDER"], "redis")
@@ -1677,7 +1718,7 @@ class RuntimeSelectionTest(unittest.TestCase):
             ["bash", "-ec", 'export ADDP_DEPLOYMENT_SCOPE=' + selection + '\nesac\nprintf "%s" "$ADDP_DEPLOYMENT_MODULES"'],
             env=dict(os.environ, ADDP_MYSQL_ONLINE_SUITE="all-modules"), text=True,
         )
-        for provider, modules in (("mysql", ""), ("mysql", all_modules), ("postgres", "system,workbench,orchestrator,monitor,standard,model,service,asset,portal,agent,copilot,catalog,graph,ontology,develop,quality,transfer")):
+        for provider, modules in (("mysql", ""), ("mysql", all_modules), ("oceanbase", all_modules), ("postgres", "system,workbench,orchestrator,monitor,standard,model,service,asset,portal,agent,copilot,catalog,graph,ontology,develop,quality,transfer")):
             with self.subTest(provider=provider, modules=modules), tempfile.TemporaryDirectory() as temporary:
                 env = release.release_environment(dict(os.environ, ADDP_DEPLOYMENT_SCOPE="system-meta-gateway",
                     ADDP_DEPLOYMENT_NETWORK="test-net", ADDP_DEPLOYMENT_PROJECT="test-scoped", NGINX_PORT="8080",
@@ -1716,7 +1757,7 @@ addp_prepare_selected_databases collect_database_schema "$1"
                     self.assertEqual(db_services, installed_services | worker_services)
                     for name in db_services:
                         runtime = model[name]["environment"]
-                        self.assertEqual(runtime["ADDP_INFRA_DATABASE_PROVIDER"], "mysql", name)
+                        self.assertEqual(runtime["ADDP_INFRA_DATABASE_PROVIDER"], provider, name)
                         self.assertEqual((runtime["ADDP_MYSQL_HOST"], runtime["ADDP_MYSQL_PORT"]), ("mysql", "3306"), name)
                         self.assertEqual(runtime["POSTGRES_HOST"], "unavailable.invalid", name)
                         self.assertFalse(any(key.startswith("ADDP_DATABASE_DEPLOY_") for key in runtime), name)

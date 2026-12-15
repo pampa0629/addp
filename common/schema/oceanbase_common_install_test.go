@@ -144,5 +144,10 @@ func checkOceanBaseCommonConnection(t *testing.T, db *gorm.DB, err error) *gorm.
 	if err := db.Raw("SELECT VERSION()").Row().Scan(&version); err != nil || !strings.Contains(version, "-OceanBase_CE-v4.4.2.") {
 		t.Fatalf("expected OceanBase CE 4.4.2 LTS, got %q: %v", version, err)
 	}
+	var mode, consistency, isolation, zone string
+	if err := db.Raw("SELECT @@ob_compatibility_mode, @@ob_read_consistency, @@transaction_isolation, @@time_zone").Row().Scan(&mode, &consistency, &isolation, &zone); err != nil ||
+		mode != "MYSQL" || consistency != "STRONG" || isolation != "READ-COMMITTED" || zone != "Asia/Shanghai" {
+		t.Fatalf("unexpected OceanBase session: %s %s %s %s: %v", mode, consistency, isolation, zone, err)
+	}
 	return db.WithContext(t.Context())
 }
