@@ -332,6 +332,9 @@ func publicOperatorParameters(engine *commonModels.Engine, operator commonModels
 				if operation == "read" && adapterSpec.AccessPlan.SourceAccessMethods != nil {
 					methods = adapterSpec.AccessPlan.SourceAccessMethods
 				}
+				if operation == "write" && adapterSpec.AccessPlan.TargetAccessMethods != nil {
+					methods = adapterSpec.AccessPlan.TargetAccessMethods
+				}
 				config["engine_types"] = workflowaccess.EngineTypesForAccessMethods(methods)
 			}
 			config["storage_operation"] = operation

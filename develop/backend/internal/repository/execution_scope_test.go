@@ -2,6 +2,7 @@ package repository
 
 import (
 	commonExecution "github.com/addp/common/execution"
+	"github.com/addp/common/inference"
 	commonModels "github.com/addp/common/models"
 	"github.com/google/uuid"
 	"testing"
@@ -64,5 +65,43 @@ func TestExecutionRepositoryRejectsForeignLeasesAndReceipts(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSemanticAttemptFrozenAcrossRuntimeReceipt(t *testing.T) {
+	db := newQueryExecutionTestDB(t)
+	auth := int64(17)
+	item := &commonExecution.TaskExecution{TenantID: 7, ExecutionID: uuid.NewString(), ExecutionAuthorizationID: &auth, Source: "develop", Module: "develop", TaskType: "workflow", Status: "pending", ExecutionBoundary: "bounded", TriggerType: "manual", CreatedAt: time.Now(), UpdatedAt: time.Now(), ExecutionConfig: commonModels.JSONMap{}}
+	if err := db.Create(item).Error; err != nil {
+		t.Fatal(err)
+	}
+	repo := NewExecutionRepository(db)
+	_, lease, err := repo.ClaimNext(item.TaskType, t.Context(), "owner", time.Now(), time.Minute, nil)
+	if err != nil || lease == nil {
+		t.Fatal(err)
+	}
+	b := inference.SemanticExecution{DispatchSHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", TenantID: 7, ExecutionID: item.ExecutionID, AuthorizationID: auth, Attempt: lease.Attempt, EngineID: 3, ConnectionVersion: 7, Profile: inference.ResolveProfileResponse{SchemaVersion: inference.SchemaVersion, ModelProfileID: "building", ProfileVersion: 1, DeploymentID: "cpu"}}
+	wrong := b
+	wrong.TenantID++
+	if repo.FreezeSemantic(t.Context(), *lease, wrong) == nil {
+		t.Fatal("cross-tenant binding")
+	}
+	if err := repo.FreezeSemantic(t.Context(), *lease, b); err != nil {
+		t.Fatal(err)
+	}
+	wrong = b
+	wrong.Profile.ProfileVersion++
+	if repo.FreezeSemantic(t.Context(), *lease, wrong) == nil {
+		t.Fatal("rebound same attempt")
+	}
+	if err := repo.RecordWorkflowReceipt(t.Context(), *lease, "remote"); err != nil {
+		t.Fatal(err)
+	}
+	row, bound, err := repo.SemanticAttempt(t.Context(), 7, b.ExecutionID)
+	if err != nil || bound != b || row.Metadata["runtime_execution_id"] != "remote" {
+		t.Fatal(bound, err)
+	}
+	if _, _, err := repo.SemanticAttempt(t.Context(), 8, b.ExecutionID); err == nil {
+		t.Fatal("cross-tenant read")
 	}
 }

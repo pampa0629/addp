@@ -1,6 +1,6 @@
 schema_version: addp.permission_manifest/v1
 owner_module: develop
-manifest_version: 12
+manifest_version: 13
 permissions:
   - key: develop.catalog.read
     allowed_scope_types: [tenant]
@@ -130,6 +130,14 @@ permissions:
     status: active
     name_i18n_key: permissions.develop.production_receipt.read.name
     description_i18n_key: permissions.develop.production_receipt.read.description
+  - key: develop.semantic_execution.read
+    allowed_scope_types: [tenant]
+    risk_level: medium
+    tenant_customizable: false
+    delegable: false
+    status: active
+    name_i18n_key: permissions.develop.semantic_execution.read.name
+    description_i18n_key: permissions.develop.semantic_execution.read.description
   - key: develop.task.cancel
     allowed_scope_types: [tenant]
     risk_level: medium

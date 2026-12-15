@@ -1,0 +1,179 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/addp/common/client"
+	"github.com/addp/common/engine/selection"
+	"github.com/addp/common/execution"
+	"github.com/addp/common/inference"
+	"github.com/addp/common/models"
+	"github.com/addp/develop/backend/internal/repository"
+)
+
+var errSemanticBinding = errors.New("invalid semantic workflow execution")
+
+type semanticProfileResolver interface {
+	ResolveProfileAtRuntime(context.Context, inference.ResolveProfileRequest) (*inference.ResolveProfileResponse, string, error)
+}
+
+type semanticAttemptStore interface {
+	FreezeSemantic(context.Context, execution.Lease, inference.SemanticExecution) error
+	SemanticAttempt(context.Context, uint, string) (*execution.TaskExecution, inference.SemanticExecution, error)
+}
+
+type SemanticExecutions struct {
+	queue  semanticAttemptStore
+	system *client.SystemServiceClient
+}
+
+func NewSemanticExecutions(queue *repository.ExecutionRepository, system *client.SystemServiceClient) *SemanticExecutions {
+	return &SemanticExecutions{queue: queue, system: system}
+}
+
+func (s *WorkflowEngineService) SetSemanticExecutions(queue *repository.ExecutionRepository, profiles semanticProfileResolver) {
+	s.semantic = NewSemanticExecutions(queue, s.systemService)
+	s.profiles = profiles
+}
+
+func trustedSemanticEngine(engine *models.Engine) bool {
+	return selection.IsAvailable(engine) && engine.EngineType == "ai_workflow" && engine.IsBuiltin && engine.TenantID == nil && engine.RuntimeRegistrar == "addp-ai-workflow" && engine.ConnectionVersion > 0
+}
+
+func semanticProfileID(def map[string]any) (string, error) {
+	tasks, ok := workflowTasksFromInterface(def["tasks"])
+	if !ok || len(tasks) != 3 {
+		return "", errSemanticBinding
+	}
+	byOp := map[string]map[string]any{}
+	fields := map[string][]string{
+		"raster_load":      {"locator"},
+		"semantic_segment": {"image", "model_profile_id", "scale", "threshold"},
+		"raster_save":      {"input_raster", "target_parent_locator", "target_name", "write_mode"},
+	}
+	for _, task := range tasks {
+		op := stringParam(task, "operator")
+		params, ok := mapValue(task["params"])
+		if !ok || fields[op] == nil || byOp[op] != nil || stringParam(task, "id") == "" {
+			return "", errSemanticBinding
+		}
+		for field := range params {
+			if !slices.Contains(fields[op], field) {
+				return "", errSemanticBinding
+			}
+		}
+		byOp[op] = task
+	}
+	load, _ := mapValue(byOp["raster_load"]["params"])
+	segment, _ := mapValue(byOp["semantic_segment"]["params"])
+	save, _ := mapValue(byOp["raster_save"]["params"])
+	ref := func(v any, parent string) bool {
+		m, ok := mapValue(v)
+		return ok && m["$ref"] == byOp[parent]["id"] && (len(m) == 1 || len(m) == 2 && m["port"] == "result")
+	}
+	id, _ := segment["model_profile_id"].(string)
+	if id == "" || strings.TrimSpace(id) != id || !ref(segment["image"], "raster_load") || !ref(save["input_raster"], "semantic_segment") ||
+		stringParam(load, "locator") == "" || stringParam(save, "target_parent_locator") == "" || stringParam(save, "target_name") == "" || save["write_mode"] != "create" {
+		return "", errSemanticBinding
+	}
+	if v, ok := segment["scale"]; ok {
+		n, valid := positiveInt(v)
+		if !valid || (n != 1 && n != 2 && n != 4) {
+			return "", errSemanticBinding
+		}
+	}
+	if v, ok := segment["threshold"]; ok {
+		n, valid := v.(float64)
+		if !valid || !(n > 0 && n < 1) {
+			return "", errSemanticBinding
+		}
+	}
+	return id, nil
+}
+
+func (s *WorkflowEngineService) bindSemantic(ctx context.Context, resolver *workflowEngineAccessResolver, engine *models.Engine, id string, definition map[string]any) (*inference.SemanticExecution, error) {
+	lease, ok := execution.LeaseFromContext(ctx)
+	if !ok || lease.ExecutionID != resolver.executionID.String() || lease.TenantID != int(resolver.tenantID) || resolver.authorization == nil {
+		return nil, errSemanticBinding
+	}
+	profile, origin, err := s.profiles.ResolveProfileAtRuntime(ctx, inference.ResolveProfileRequest{
+		SchemaVersion: inference.SchemaVersion, TenantID: resolver.tenantID, ModelProfileID: id,
+		Operation: inference.OperationSemanticSegment, Modality: inference.ModalityImage,
+	})
+	if err != nil || origin == "" || profile == nil || profile.ModelProfileID != id {
+		return nil, errSemanticBinding
+	}
+	digest, err := inference.SemanticDispatchDigest(origin, definition)
+	if err != nil {
+		return nil, errSemanticBinding
+	}
+	bound := inference.SemanticExecution{
+		DispatchSHA256: digest,
+		TenantID:       resolver.tenantID, ExecutionID: lease.ExecutionID, AuthorizationID: resolver.authorization.AuthorizationID,
+		Attempt: lease.Attempt, EngineID: engine.ID, ConnectionVersion: engine.ConnectionVersion, Profile: *profile,
+	}
+	if err := s.semantic.queue.FreezeSemantic(ctx, lease, bound); err != nil {
+		return nil, err
+	}
+	current, err := s.semantic.Read(ctx, bound.TenantID, bound.ExecutionID)
+	if err != nil || current != bound {
+		return nil, errSemanticBinding
+	}
+	return &bound, nil
+}
+
+// Read returns no lease, credential, actor or resource location. System rechecks
+// the running attempt and current user authorization on every observation.
+func (s *SemanticExecutions) Read(ctx context.Context, tenant uint, id string) (inference.SemanticExecution, error) {
+	var empty inference.SemanticExecution
+	if s.system == nil || tenant == 0 {
+		return empty, errSemanticBinding
+	}
+	item, b, err := s.queue.SemanticAttempt(ctx, tenant, id)
+	now := time.Now()
+	if err != nil || item == nil || !b.Valid() || b.TenantID != tenant || b.ExecutionID != id ||
+		item.ExecutionID != id || item.TenantID != int(tenant) || item.Module != execution.ModuleDevelop || item.TaskType != execution.TaskTypeWorkflow ||
+		item.Source != execution.ModuleDevelop || item.ParentExecutionID != nil || item.TriggerType != execution.TriggerTypeManual ||
+		item.Status != execution.ExecutionStatusRunning || item.ExecutionBoundary != execution.ExecutionBoundaryBounded || item.Attempt != b.Attempt ||
+		item.ExecutionAuthorizationID == nil || *item.ExecutionAuthorizationID != b.AuthorizationID ||
+		item.LeaseToken == nil || item.LeaseExpiresAt == nil || !item.LeaseExpiresAt.After(now) || item.AuthorizationExpiresAt == nil || !item.AuthorizationExpiresAt.After(now) ||
+		item.ActorPrincipalID == nil || item.ActorTenantMembershipID == nil || item.IssuedAuthorizationVersion == nil {
+		return empty, errSemanticBinding
+	}
+	content, _ := mapValue(item.ExecutionConfig["content"])
+	def, _ := mapValue(content["workflow_definition"])
+	profile, err := semanticProfileID(def)
+	if err != nil || profile != b.Profile.ModelProfileID || workflowEngineIDFromExecutionConfig(item.ExecutionConfig) != b.EngineID {
+		return empty, errSemanticBinding
+	}
+	system := s.system.WithTenantID(tenant)
+	auth := &client.IssuedExecutionAuthorization{
+		ID: strconv.FormatInt(b.AuthorizationID, 10), TenantID: strconv.Itoa(item.TenantID), ExecutionID: id,
+		SourceType: "user", Audience: "develop", ExpiresAt: *item.AuthorizationExpiresAt,
+		ActorPrincipalID:           strconv.FormatInt(*item.ActorPrincipalID, 10),
+		TenantMembershipID:         strconv.FormatInt(*item.ActorTenantMembershipID, 10),
+		IssuedAuthorizationVersion: strconv.FormatInt(*item.IssuedAuthorizationVersion, 10),
+	}
+	access, err := system.GetExecutionEngineAccess(ctx, auth.ID, client.ExecutionEngineAccessRequest{
+		ExecutionID: id, EngineID: strconv.FormatUint(uint64(b.EngineID), 10), RequiredEffects: []string{"read", "write"},
+	})
+	if err != nil || access.Audience != "develop" {
+		return empty, errSemanticBinding
+	}
+	access.Engine.RuntimeRegistrar = access.RuntimeRegistrar
+	if !trustedSemanticEngine(access.Engine) || access.Engine.ConnectionVersion != b.ConnectionVersion {
+		return empty, errSemanticBinding
+	}
+	_, err = system.ResolveExecutionSubjectRoles(ctx, auth, "develop", client.ExecutionSubjectRolesRequest{
+		ExecutionID: id, Attempt: b.Attempt, LeaseToken: *item.LeaseToken,
+	})
+	if err != nil {
+		return empty, errSemanticBinding
+	}
+	return b, nil
+}

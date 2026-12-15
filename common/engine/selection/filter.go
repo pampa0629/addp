@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	engineplugin "github.com/addp/common/engine/plugin"
+	"github.com/addp/common/inference"
 	"github.com/addp/common/models"
 )
 
@@ -139,6 +140,17 @@ func IsAvailable(resource *models.Engine) bool {
 // before matching a compute capability.
 func IsAvailableForComputeEntrypoint(resource *models.Engine, entrypoint string) bool {
 	return IsAvailable(resource) && IsSelectionOptionForComputeEntrypoint(resource, entrypoint)
+}
+
+// IsInferenceRuntime applies the same discovery rules to System engines and client descriptors.
+func IsInferenceRuntime(engine *models.Engine) bool {
+	if engine == nil || engine.EngineType != "inference_runtime" || !engine.IsBuiltin ||
+		engine.TenantID != nil || !IsAvailableForComputeEntrypoint(engine, "inference") {
+		return false
+	}
+	caps, err := ParseCapabilities(engine.Capabilities)
+	return err == nil && caps != nil && caps.EngineType == engine.EngineType && caps.EngineFamily == "inference" &&
+		caps.Compute != nil && caps.Compute.Inference != nil && caps.Compute.Inference.RuntimeAPI == inference.SchemaVersion
 }
 
 // SupportsAnalytical uses only certified instance facts, never an engine list.

@@ -2,11 +2,13 @@ package repository
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"time"
 
 	commonExecution "github.com/addp/common/execution"
 	"github.com/addp/common/httptrace"
+	"github.com/addp/common/inference"
 	commonModels "github.com/addp/common/models"
 	"github.com/addp/develop/backend/internal/models"
 	"gorm.io/gorm"
@@ -330,11 +332,81 @@ func validExecutionTaskType(value string) bool {
 	return value == commonExecution.TaskTypeQuery || value == commonExecution.TaskTypeWorkflow || value == commonExecution.TaskTypeScript
 }
 
-// RecordWorkflowReceipt keeps only the remote identity in owner-only metadata.
-// It is not a progress event and cannot bypass the active Workflow lease.
+// Merge owner-only facts under the same lease lock so a receipt cannot erase a live binding.
+func (r *ExecutionRepository) updateWorkflowMetadata(ctx context.Context, lease commonExecution.Lease, change func(*commonExecution.TaskExecution) error) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		item, err := commonExecution.LockActiveLease(ctx, tx, lease)
+		if err != nil {
+			return err
+		}
+		if item.Module != commonExecution.ModuleDevelop || item.TaskType != commonExecution.TaskTypeWorkflow {
+			return fmt.Errorf("expected Develop workflow lease")
+		}
+		if item.Metadata == nil {
+			item.Metadata = commonModels.JSONMap{}
+		}
+		if err := change(item); err != nil {
+			return err
+		}
+		update := commonExecution.WithActiveLease(tx, lease).Updates(map[string]any{"metadata": item.Metadata})
+		if update.Error != nil {
+			return update.Error
+		}
+		if update.RowsAffected != 1 {
+			return fmt.Errorf("workflow lease changed")
+		}
+		return nil
+	})
+}
+
+// RecordWorkflowReceipt records the remote identity without emitting a progress event.
 func (r *ExecutionRepository) RecordWorkflowReceipt(ctx context.Context, lease commonExecution.Lease, runtimeID string) error {
 	if runtimeID == "" {
 		return fmt.Errorf("workflow runtime receipt is empty")
 	}
-	return commonExecution.UpdateWithLease(ctx, r.db.Where("module = ? AND task_type = ?", commonExecution.ModuleDevelop, commonExecution.TaskTypeWorkflow), lease, map[string]interface{}{"metadata": commonModels.JSONMap{"runtime_execution_id": runtimeID}})
+	return r.updateWorkflowMetadata(ctx, lease, func(item *commonExecution.TaskExecution) error {
+		item.Metadata["runtime_execution_id"] = runtimeID
+		return nil
+	})
+}
+
+const semanticKey = "semantic_execution"
+
+func (r *ExecutionRepository) FreezeSemantic(ctx context.Context, lease commonExecution.Lease, bound inference.SemanticExecution) error {
+	return r.updateWorkflowMetadata(ctx, lease, func(item *commonExecution.TaskExecution) error {
+		if !bound.Valid() || int(bound.TenantID) != item.TenantID || bound.ExecutionID != item.ExecutionID ||
+			bound.Attempt != item.Attempt || item.ExecutionAuthorizationID == nil || *item.ExecutionAuthorizationID != bound.AuthorizationID ||
+			item.TriggerType != commonExecution.TriggerTypeManual || item.Source != commonExecution.ModuleDevelop || item.ParentExecutionID != nil {
+			return fmt.Errorf("invalid semantic workflow attempt")
+		}
+		if prior, exists := item.Metadata[semanticKey]; exists {
+			var old inference.SemanticExecution
+			raw, ok := prior.(string)
+			if !ok || json.Unmarshal([]byte(raw), &old) != nil || !old.Valid() || old.Attempt >= item.Attempt {
+				return fmt.Errorf("semantic workflow attempt already bound")
+			}
+		}
+		data, err := json.Marshal(bound)
+		if err != nil {
+			return err
+		}
+		item.Metadata[semanticKey] = string(data)
+		return nil
+	})
+}
+
+func (r *ExecutionRepository) SemanticAttempt(ctx context.Context, tenant uint, id string) (*commonExecution.TaskExecution, inference.SemanticExecution, error) {
+	var bound inference.SemanticExecution
+	if tenant == 0 {
+		return nil, bound, fmt.Errorf("missing tenant")
+	}
+	item, err := commonExecution.NewTaskExecutionRepository(r.db).GetByExecutionID(ctx, id, int(tenant))
+	if err != nil {
+		return nil, bound, err
+	}
+	raw, _ := item.Metadata[semanticKey].(string)
+	if json.Unmarshal([]byte(raw), &bound) != nil || !bound.Valid() {
+		return nil, bound, fmt.Errorf("missing semantic workflow binding")
+	}
+	return item, bound, nil
 }

@@ -324,12 +324,16 @@ func (h *Handler) DeleteDeployment(c *gin.Context) {
 
 // ProbeDeployment godoc
 // @Summary 探测 Model Deployment | Probe model deployment
-// @Description 通过 Deployment 对应适配器执行最小真实请求，验证端点、凭据与上游模型 | Perform a minimal real request through the deployment adapter to verify the endpoint, credential, and upstream model
+// @Description 远程部署验证端点、凭据与模型，本机 CPU 部署验证平台包并运行合成样本 | Verify the endpoint, credential and model for remote deployments or validate the platform package and run its synthetic sample for local CPU deployments
 // @Tags Inference Deployment
 // @Produce json
 // @Param id path string true "Deployment ID"
 // @Success 200 {object} service.ProbeResponse
+// @Failure 404 {object} commoninference.ErrorResponse
+// @Failure 409 {object} commoninference.ErrorResponse
 // @Failure 502 {object} commoninference.ErrorResponse
+// @Failure 503 {object} commoninference.ErrorResponse
+// @Failure 504 {object} commoninference.ErrorResponse
 // @Security BearerAuth
 // @x-addp-auth-mode "permission"
 // @x-addp-required-permissions ["inference.deployment.execute"]
@@ -491,6 +495,10 @@ func (h *Handler) ResolveProfile(c *gin.Context) {
 	}
 	enforceTenant(c, &input.TenantID)
 	if c.IsAborted() {
+		return
+	}
+	if input.Operation == commoninference.OperationSemanticSegment {
+		invalidRequest(c)
 		return
 	}
 	value, err := h.runtime.ResolveProfile(c.Request.Context(), input)

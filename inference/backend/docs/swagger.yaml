@@ -1,5 +1,24 @@
 basePath: /api/v1/inference
 definitions:
+  github_com_addp_inference_internal_modelpackage.ModelInfo:
+    properties:
+      digest:
+        type: string
+      height:
+        type: integer
+      label:
+        type: string
+      reused:
+        type: boolean
+      revision:
+        type: string
+      step:
+        type: integer
+      threshold:
+        type: number
+      width:
+        type: integer
+    type: object
   github_com_addp_inference_internal_service.CredentialStatus:
     properties:
       configured:
@@ -38,6 +57,8 @@ definitions:
       status:
         type: string
       upstream_model:
+        description: 本机 CPU 部署绑定不可变的模型包 SHA-256 | Local CPU deployments pin an immutable
+          package SHA-256.
         type: string
     required:
     - modalities
@@ -75,6 +96,8 @@ definitions:
     properties:
       adapter_type:
         type: string
+      cpu:
+        $ref: '#/definitions/github_com_addp_inference_internal_modelpackage.ModelInfo'
       model_deployment_id:
         type: string
       provider_connection_id:
@@ -82,6 +105,8 @@ definitions:
       reachable:
         type: boolean
       status_code:
+        description: 上游 HTTP 状态，本机 CPU 无上游 HTTP 请求时为 0 | Upstream HTTP status, zero
+          for a local CPU probe.
         type: integer
     type: object
   github_com_addp_inference_internal_service.ProfileInput:
@@ -113,6 +138,8 @@ definitions:
           type: integer
         type: array
       endpoint:
+        description: 本机 CPU 仅允许平台使用 local://cpu | Only platform providers may use
+          local://cpu for local CPU inference.
         type: string
       name:
         type: string
@@ -463,6 +490,29 @@ definitions:
       width:
         type: integer
     type: object
+  inference.SemanticExecution:
+    properties:
+      attempt:
+        type: integer
+      authorization_id:
+        example: "0"
+        type: string
+      connection_version:
+        example: "0"
+        type: string
+      dispatch_sha256:
+        type: string
+      engine_id:
+        example: "0"
+        type: string
+      execution_id:
+        type: string
+      profile:
+        $ref: '#/definitions/inference.ResolveProfileResponse'
+      tenant_id:
+        example: "0"
+        type: string
+    type: object
   inference.ToolCall:
     properties:
       arguments:
@@ -492,6 +542,26 @@ definitions:
       output_tokens:
         type: integer
       total_tokens:
+        type: integer
+    type: object
+  internal_api.SemanticResponse:
+    properties:
+      model:
+        $ref: '#/definitions/github_com_addp_inference_internal_modelpackage.ModelInfo'
+      scores:
+        format: byte
+        type: string
+    type: object
+  internal_api.SemanticWindowRequest:
+    properties:
+      execution:
+        $ref: '#/definitions/inference.SemanticExecution'
+      height:
+        type: integer
+      rgb:
+        format: byte
+        type: string
+      width:
         type: integer
     type: object
 host: localhost:8191
@@ -685,6 +755,132 @@ paths:
       x-addp-auth-mode: permission
       x-addp-required-permissions:
       - inference.runtime.execute
+  /internal/semantic/check:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 请求 | Request
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/inference.SemanticExecution'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_api.SemanticResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/inference.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/inference.ErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/inference.ErrorResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/inference.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 核验语义分割执行与模型 | Check semantic execution and model
+      tags:
+      - Inference Runtime
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - inference.semantic_segment.execute
+  /internal/semantic/profiles/resolve:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 请求 | Request
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/inference.ResolveProfileRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/inference.ResolveProfileResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/inference.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/inference.ErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/inference.ErrorResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/inference.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 解析语义分割档案 | Resolve a semantic segmentation profile
+      tags:
+      - Inference Runtime
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - inference.semantic_profile.read
+  /internal/semantic/window:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 请求 | Request
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_api.SemanticWindowRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_api.SemanticResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/inference.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/inference.ErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/inference.ErrorResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/inference.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 计算授权影像窗口 | Predict an authorized RGB window
+      tags:
+      - Inference Runtime
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - inference.semantic_segment.execute
   /model-deployments:
     get:
       parameters:
@@ -825,9 +1021,9 @@ paths:
       - inference.deployment.update
   /model-deployments/{id}/probe:
     post:
-      description: 通过 Deployment 对应适配器执行最小真实请求，验证端点、凭据与上游模型 | Perform a minimal real
-        request through the deployment adapter to verify the endpoint, credential,
-        and upstream model
+      description: 远程部署验证端点、凭据与模型，本机 CPU 部署验证平台包并运行合成样本 | Verify the endpoint, credential
+        and model for remote deployments or validate the platform package and run
+        its synthetic sample for local CPU deployments
       parameters:
       - description: Deployment ID
         in: path
@@ -841,8 +1037,24 @@ paths:
           description: OK
           schema:
             $ref: '#/definitions/github_com_addp_inference_internal_service.ProbeResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/inference.ErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/inference.ErrorResponse'
         "502":
           description: Bad Gateway
+          schema:
+            $ref: '#/definitions/inference.ErrorResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/inference.ErrorResponse'
+        "504":
+          description: Gateway Timeout
           schema:
             $ref: '#/definitions/inference.ErrorResponse'
       security:

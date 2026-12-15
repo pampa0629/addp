@@ -350,6 +350,32 @@ func (s *EngineService) ListRuntimeDescriptors(
 	return descriptors, total, nil
 }
 
+// SemanticInferenceOrigin returns no catalog, credentials or unrelated engine metadata.
+func (s *EngineService) SemanticInferenceOrigin(tenantID uint) (string, error) {
+	engines, err := s.repo.ListVisibleByTenant(tenantID, "inference_runtime", []string{models.EngineLifecycleActive})
+	if err != nil {
+		return "", err
+	}
+	var selected *models.Engine
+	for i := range engines {
+		if !engineselection.IsInferenceRuntime(&engines[i]) {
+			continue
+		}
+		if selected != nil {
+			return "", errors.New("ambiguous inference runtime")
+		}
+		selected = &engines[i]
+	}
+	if selected == nil {
+		return "", ErrResourceNotFound
+	}
+	desc, err := s.buildRuntimeDescriptor(selected)
+	if err != nil {
+		return "", err
+	}
+	return engineplugin.RuntimeBaseURL(engineplugin.ConnectionInfo(desc.AsEngine().ConnectionInfo))
+}
+
 func (s *EngineService) GetRuntimeDescriptor(id, tenantID uint) (*models.EngineRuntimeDescriptor, error) {
 	engine, err := s.repo.GetByID(id)
 	if err != nil {
@@ -1506,7 +1532,22 @@ func (s *EngineService) ValidateSystemEngineType(engineType string) error {
 }
 
 func (s *EngineService) ValidateSystemEngineRegistration(engineType string, capabilities *models.JSONString) error {
-	return s.validateSystemEngineType(engineType, capabilities)
+	if engineType != AIWorkflowType {
+		return s.validateSystemEngineType(engineType, capabilities)
+	}
+	caps, err := s.parseCapabilities(capabilities)
+	if err != nil {
+		return err
+	}
+	if caps == nil || caps.EngineType != engineType || caps.EngineFamily != "workflow" || caps.Storage != nil || caps.Serving != nil ||
+		caps.Compute == nil || caps.Compute.Query != nil || caps.Compute.Script != nil || caps.Compute.Inference != nil {
+		return ErrUnsupportedEngineType
+	}
+	workflow := caps.Compute.Workflow
+	if workflow == nil || !workflow.Supported || !workflow.DynamicOperators || workflow.RuntimeAPI != engineplugin.WorkflowRuntimeAPIAddpV1 {
+		return ErrUnsupportedEngineType
+	}
+	return nil
 }
 
 func (s *EngineService) shouldRefreshCapabilities(capabilities *models.JSONString) bool {
@@ -1758,19 +1799,31 @@ func (s *EngineService) CreateEngine(engine *models.Engine) (*models.Engine, boo
 	return engine, true, nil
 }
 
+const (
+	AIWorkflowRegistrar = "addp-ai-workflow"
+	AIWorkflowType      = "ai_workflow"
+)
+
+// WorkflowRegistrar identifies the platform client trusted to register a built-in workflow runtime.
+func WorkflowRegistrar(engineType string) string {
+	switch engineType {
+	case AIWorkflowType:
+		return AIWorkflowRegistrar
+	case "spark_workflow":
+		return "addp-spark"
+	case "geopython_workflow":
+		return "addp-geopython"
+	}
+	return ""
+}
+
 // refreshRuntimeRegistration updates the runtime-owned declaration, not administrator-owned settings.
 func (s *EngineService) refreshRuntimeRegistration(existing, submitted *models.Engine) (*models.Engine, bool, error) {
 	if _, _, err := s.resolveIdempotentRegistration(existing); err != nil {
 		return nil, false, err
 	}
 	candidate := *existing
-	var registrar string
-	switch existing.EngineType {
-	case "spark_workflow":
-		registrar = "addp-spark"
-	case "geopython_workflow":
-		registrar = "addp-geopython"
-	}
+	registrar := WorkflowRegistrar(existing.EngineType)
 	if registrar != "" && (existing.IsBuiltin || submitted.IsBuiltin) {
 		if !existing.IsBuiltin || !submitted.IsBuiltin || submitted.RuntimeRegistrar != registrar {
 			return nil, false, ErrResourceForbidden

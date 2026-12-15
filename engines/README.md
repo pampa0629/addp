@@ -15,6 +15,7 @@ engines/
 ├── math-workflow/      # Math Workflow 数学工作流参考实现，默认端口 8089
 ├── model3d-workflow/   # Model3D Workflow 三维模型转换运行时，默认端口 8101
 ├── pointcloud-workflow/ # PointCloud Workflow 点云处理运行时，默认端口 8102
+├── ai-workflow/       # AI Workflow 影像识别运行时，默认端口 8106
 ├── document-workflow/ # Document Workflow 文档转换运行时，默认端口 8105
 ├── supermap-workflow/  # SuperMap Workflow 超图 iObjects C++ 工作流运行时，默认端口 8103
 ├── jupyter/            # Notebook Runtime 与隔离交互会话，API 默认端口 8097
@@ -31,10 +32,20 @@ engines/
 | Spark Workflow | 原生 Python 3.11/3.12 + OpenJDK 11 | 已统一标准启动、重启、停止；macOS 配置本机 `host.docker.internal` 映射，Worker 使用 Docker 内置解析 |
 | GeoPython Workflow | 原生 Python 3.12 + GDAL + MDBTools/ODBC | 独立 venv；GDAL 绑定与原生库同版本；产品栅格 T4 独立构建和启动镜像 |
 | PointCloud Workflow | 原生 Python 3.12 + 独立 Conda PDAL 2.10.2 | 已统一原生生命周期；GDAL、PROJ、E57 库随 Runtime 环境隔离，预检 COPC、LAS、E57、PCD、text 驱动及实际转换；详见 `pointcloud-workflow/README.md` |
+| AI Workflow | 可选原生 Python 3.12 + GDAL | [独立部署](#ai-workflow-独立部署)，默认禁用，未纳入全量启停或产品镜像 |
 | Document Workflow | 原生 Python 3.12 + 私有 LibreOffice 与中文字体 | 已统一原生生命周期；启动检查依赖完整性与版本，每次转换使用独立 profile，真实 PPTX 转 PDF 由 `make test-document-native` 独立验证；详见 `document-workflow/README.md` |
 | SuperMap Workflow | Docker，当前接入 Linux ARM64 C++ SDK | 先核对同版本 SDK 的 macOS 支持及许可；不能从当前 Linux 制品推断厂商仅支持 Linux |
 | Model3D Workflow | 原生 Python + 私有转换工具包 | 当前开发安装支持 macOS arm64；转换器版本与完整性由私有包校验，删除开发 Docker wrapper；详见 `model3d-workflow/README.md` |
 | Math、DuckDB、Jupyter | 原生进程 | 沿用各自标准生命周期与依赖准备入口 |
+
+### AI Workflow 独立部署
+
+AI Workflow 提供 `raster_load → semantic_segment → raster_save`，首期由 Develop 手动派发。Inference 在内网 CPU 上运行核准的模型，模型包留在 Inference 管理的 Infra 私有区域。AI Workflow 只接触本次执行的资源计划、模型信息和窗口结果。
+
+1. 在独立 Python 3.12 环境预装同版本的 `common-python`、`engines/ai-workflow/requirements.txt` 和与原生库版本匹配的 GDAL Python 绑定，准备本地 PROJ 数据。内网可预先从离线包安装。测试环境另装 `requirements-dev.txt`，在仓库根目录运行 `make test-ai-workflow AI_WORKFLOW_PYTHON=/绝对路径/venv/bin/python`。
+2. System、Develop、Inference 和 AI Workflow 使用支持[语义分割执行核验](<../docs/spec/addp AI推理接口规范.md#语义分割执行核验>)的配套版本。由部署方给 System 和宿主注入同一份独立的 `AI_WORKFLOW_SERVICE_CLIENT_SECRET`（至少 32 个字符），留空时宿主退出。给宿主设置 `SYSTEM_URL`（含协议和端口，默认 `http://localhost:8180`）。Inference 应登记所有调用方可达的稳定主机名。System 与 Develop 对本地地址的 `RESOURCE_LOCALHOST_ALIAS` 解析必须一致。
+3. 在 `engines/ai-workflow/` 用上述环境执行 `python runtime_server.py`。Gunicorn 使用单 Worker、四个 HTTP 线程，执行状态在进程内。默认 `WORKFLOW_BIND_HOST=127.0.0.1`、`PORT=8106`。跨主机时只在受控内网使用 `0.0.0.0`，并将 `RUNTIME_HOST`（默认 localhost）设为 System 与 Develop 可达的稳定地址。映射端口不同时用 `RUNTIME_PUBLIC_PORT` 指定登记端口。
+4. 确认 `/health` 健康、System 实例为 active 和 online，并通过 `/api/operators` 核对三个工作流算子。任务还需要租户可用的模型档案、已授权的单文件 RGB GeoTIFF 和可新建文件的挂载目录。宿主须能使用计划中的挂载路径，目标目录须支持同目录硬链接，已有文件不会被覆盖。停止前先确认任务结束，停用时清除服务凭据并由 System 重新加载配置。
 
 ### GeoPython 原生开发
 
@@ -54,6 +65,7 @@ engines/
 通过 `EnginePlugin + WorkflowRuntimeProvider` 纳入统一引擎体系，能力声明为 `compute.workflow.supported=true`。
 
 **已有引擎**：
+- `ai_workflow` - [AI Workflow](#ai-workflow-独立部署)，按租户执行授权调用本地语义分割模型。
 - `geopython_workflow` - GeoPython Workflow，适合中小规模空间与数据处理。
 - `spark_workflow` - Spark Workflow 引擎，适合分布式计算。
 - `math_workflow` - Math Workflow 参考实现，手动注册后可用；启动与连接配置见 [Math README](math-workflow/README.md)。
