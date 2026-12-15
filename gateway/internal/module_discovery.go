@@ -25,10 +25,11 @@ type ModuleDiscovery struct {
 }
 
 type moduleBackend struct {
-	endpointID string
-	moduleURL  string
-	expiresAt  time.Time
-	proxy      *proxy.ServiceProxy
+	snapshotIndex int
+	endpointID    string
+	moduleURL     string
+	expiresAt     time.Time
+	proxy         *proxy.ServiceProxy
 }
 
 type moduleWatcher interface {
@@ -113,29 +114,40 @@ func (md *ModuleDiscovery) refreshModules(wait time.Duration) error {
 	endpoints := snapshot.Endpoints
 
 	md.mu.Lock()
-	defer md.mu.Unlock()
-
 	if md.hasSnapshot && snapshot.Revision < md.revision {
-		return fmt.Errorf("路由快照 revision %d 早于已应用的 %d", snapshot.Revision, md.revision)
+		applied := md.revision
+		md.mu.Unlock()
+		return fmt.Errorf("路由快照 revision %d 早于已应用的 %d", snapshot.Revision, applied)
+	}
+	now = md.now()
+	if md.hasSnapshot && md.renewLeases(endpoints, now) {
+		md.revision = snapshot.Revision
+		md.mu.Unlock()
+		return nil
 	}
 
-	// 更新模块列表
+	type target struct{ module, id, url string }
+	retired := make(map[target]*proxy.ServiceProxy)
+	for name, pool := range md.backendPools {
+		for _, backend := range pool {
+			retired[target{name, backend.endpointID, backend.moduleURL}] = backend.proxy
+		}
+	}
 	newBackendPools := make(map[string][]moduleBackend)
-	now = md.now()
-	existing := make(map[string]map[string]moduleBackend)
-	for _, e := range endpoints {
+	for i, e := range endpoints {
 		if !e.ExpiresAt.After(now) {
 			continue
 		}
-		if existing[e.ModuleName] == nil {
-			existing[e.ModuleName] = indexModuleBackends(md.backendPools[e.ModuleName])
+		key := target{e.ModuleName, e.EndpointID, e.URL}
+		p := retired[key]
+		if p == nil {
+			p = proxy.NewServiceProxy(e.URL)
+		} else {
+			delete(retired, key)
 		}
-		backend := existing[e.ModuleName][e.EndpointID]
-		if backend.proxy == nil || backend.moduleURL != e.URL {
-			backend = moduleBackend{endpointID: e.EndpointID, moduleURL: e.URL, proxy: proxy.NewServiceProxy(e.URL)}
-		}
-		backend.expiresAt = e.ExpiresAt
-		newBackendPools[e.ModuleName] = append(newBackendPools[e.ModuleName], backend)
+		newBackendPools[e.ModuleName] = append(newBackendPools[e.ModuleName], moduleBackend{
+			snapshotIndex: i, endpointID: e.EndpointID, moduleURL: e.URL, expiresAt: e.ExpiresAt, proxy: p,
+		})
 	}
 	for _, pool := range newBackendPools {
 		sort.Slice(pool, func(i, j int) bool { return pool[i].endpointID < pool[j].endpointID })
@@ -150,23 +162,50 @@ func (md *ModuleDiscovery) refreshModules(wait time.Duration) error {
 	md.backendPools = newBackendPools
 	md.revision = snapshot.Revision
 	md.hasSnapshot = true
+	md.mu.Unlock()
 
-	fmt.Printf("模块路由快照已应用: revision=%d, active_modules=%d\n", md.revision, len(md.backendPools))
+	// Connection teardown must not block selection or interrupt in-flight requests.
+	for _, p := range retired {
+		if p != nil {
+			p.CloseIdleConnections()
+		}
+	}
+	fmt.Printf("模块路由快照已应用: revision=%d, active_modules=%d\n", snapshot.Revision, len(newBackendPools))
 	return nil
+}
+
+// renewLeases runs under the discovery lock. A revision alone cannot prove
+// membership: a lease may expire without a topology change. Check the entire
+// snapshot in its original order before updating the sorted pools in place.
+func (md *ModuleDiscovery) renewLeases(endpoints []models.ModuleRoutingEndpoint, now time.Time) bool {
+	count := 0
+	for name, pool := range md.backendPools {
+		count += len(pool)
+		for _, backend := range pool {
+			if backend.snapshotIndex >= len(endpoints) {
+				return false
+			}
+			e := endpoints[backend.snapshotIndex]
+			if e.ModuleName != name || e.EndpointID != backend.endpointID || e.URL != backend.moduleURL || !e.ExpiresAt.After(now) {
+				return false
+			}
+		}
+	}
+	if count != len(endpoints) {
+		return false
+	}
+	for _, pool := range md.backendPools {
+		for i := range pool {
+			pool[i].expiresAt = endpoints[pool[i].snapshotIndex].ExpiresAt
+		}
+	}
+	return true
 }
 
 func (md *ModuleDiscovery) HasSnapshot() bool {
 	md.mu.RLock()
 	defer md.mu.RUnlock()
 	return md.hasSnapshot
-}
-
-func indexModuleBackends(backends []moduleBackend) map[string]moduleBackend {
-	result := make(map[string]moduleBackend, len(backends))
-	for _, backend := range backends {
-		result[backend.endpointID] = backend
-	}
-	return result
 }
 
 // AlternateProxy consults the current snapshot without advancing the round-robin cursor.
