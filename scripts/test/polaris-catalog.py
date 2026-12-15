@@ -3,7 +3,7 @@ import json
 import os
 import sys
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import quote, unquote, urlencode
 from urllib.request import Request, urlopen
 
 uri = os.environ["POLARIS_TEST_URI"]
@@ -51,6 +51,26 @@ if sys.argv[1] == "create":
             "properties": {"format-version": "2"}})
 table = request("GET", tables + "/observations")
 metadata = table["metadata"]
+if sys.argv[1] in ("namespace-future", "root-future"):
+    # Polaris source visibility is independent of the ADDP consumer's node Grant.
+    grants = management + "/lake-fixture/catalog-roles/table_reader/grants"
+    if sys.argv[1] == "namespace-future":
+        for parts in (["science", "nested"], ["outside"]):
+            request("PUT", grants, {"type": "namespace", "namespace": parts, "privilege": "NAMESPACE_READ_PROPERTIES"})
+        names = ["science/later", "science/nested/observations", "outside/observations"]
+    else:
+        names = ["outside/later"]
+    properties = {**config.get("defaults", {}), **config["overrides"]}
+    separator = quote(unquote(properties.get("namespace-separator") or "%1F"), safe="")
+    identities = {}
+    for name in names:
+        *parts, leaf = name.split("/")
+        for privilege in ("TABLE_READ_PROPERTIES", "TABLE_READ_DATA"):
+            request("PUT", grants, {"type": "table", "namespace": parts, "tableName": leaf, "privilege": privilege})
+        source = request("GET", namespaces + "/" + separator.join(parts) + "/tables/" + leaf)
+        identities[name] = source["metadata"]["table-uuid"]
+    Path(sys.argv[2]).write_text(json.dumps(identities))
+    sys.exit(0)
 if sys.argv[1] == "observe-append":
     current = metadata["current-snapshot-id"]
     snapshots = {s["snapshot-id"]: s for s in metadata["snapshots"]}

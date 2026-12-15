@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync, statSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { browserAPIFromResponse, identity as parseIdentity, json, login, matchesRedirectURL } from './transfer-browser-support.js'
 
@@ -326,6 +326,87 @@ async function observeSnapshotLifecycle(page, duck, api, sample, dir, checkpoint
     result: 'passed', ...expiration,
     replacement: { ...replacementDenial, ...report('replacement-granted.json'), fresh_develop: newRead }
   }
+}
+
+async function observeNodeGrants(api, duck, spark, sample, dir, checkpoint) {
+  const evidence = { result: 'incomplete' }
+  checkpoint(evidence)
+  const report = name => JSON.parse(readFileSync(resolve(dir, name + '.json')))
+  const count = () => statSync(resolve(dir, 'lease-count')).size
+  const executions = new Set()
+  function start(phase) {
+    fixtureCommand(dir, 'issue-node', phase)
+    const record = evidence[phase] = report('node-' + phase)
+    checkpoint(evidence)
+    return record
+  }
+  function transition(phase, action) {
+    fixtureCommand(dir, action + '-node', phase)
+    const key = action === 'seed' ? 'scan' : 'end'
+    const record = evidence[phase]
+    record[key] = report('node-' + phase + '-' + key)
+    expect(record[key].request_id).toBe(record.request_id)
+    checkpoint(evidence)
+  }
+  async function probe(record, key, name, station, withSpark = false) {
+    const allowed = station !== null
+    const locator = 'addp://engine/' + sample.engine + '/path/' + name + '?type=table'
+    const entry = record[key] = { name }
+    let before = count()
+    const preview = await api.get('/api/v1/manager/preview', { params: { locator, page: 1, page_size: 20 } })
+    entry.manager = { http: preview.status(), leases: count() - before }
+    checkpoint(evidence)
+    if (allowed) {
+      expect(preview.status()).toBe(200)
+      expect((await preview.json()).data.rows).toEqual([{ station }])
+      expect(entry.manager.leases).toBeGreaterThan(0)
+    } else {
+      expect([403, 404]).toContain(preview.status())
+      expect((await preview.json()).data).toBeUndefined()
+      expect(entry.manager.leases).toBe(0)
+    }
+    const drivers = [['duckdb', duck, sample.duck_name, sample.duck, '"']]
+    if (withSpark) drivers.push(['spark', spark, 'IcebergSpark', sample.cluster, '`'])
+    for (const [driver, page, label, id, quote] of drivers) {
+      const sql = 'SELECT * FROM ' + ['IcebergLake', ...name.split('/')].map(part => quote + part + quote).join('.')
+      before = count()
+      await openQuery(page, label, sql)
+      const result = await query(page, id, sql, allowed, [station])
+      entry[driver] = { ...result, leases: count() - before }
+      checkpoint(evidence)
+      if (result.execution) {
+        expect(executions.has(result.execution)).toBe(false)
+        executions.add(result.execution)
+      }
+      if (allowed) expect(entry[driver].leases).toBeGreaterThan(0)
+      else expect(entry[driver].leases).toBe(0)
+    }
+  }
+
+  const direct = start('direct')
+  await probe(direct, 'existing', 'science/observations', 'new-table-only')
+  transition('direct', 'seed')
+  await probe(direct, 'future', 'science/later', 'direct-new')
+  await probe(direct, 'nested', 'science/nested/observations', null, true)
+  await probe(direct, 'outside', 'outside/observations', null)
+  transition('direct', 'finish')
+  await probe(direct, 'revoked', 'science/later', null)
+
+  const recursive = start('recursive')
+  await probe(recursive, 'nested', 'science/nested/observations', 'nested-only', true)
+  await probe(recursive, 'outside', 'outside/observations', null)
+  transition('recursive', 'finish')
+  await probe(recursive, 'revoked', 'science/nested/observations', null, true)
+
+  const root = start('root')
+  await probe(root, 'existing', 'outside/observations', 'outside-only')
+  transition('root', 'seed')
+  await probe(root, 'future', 'outside/later', 'engine-new')
+  transition('root', 'finish')
+  await probe(root, 'expired_existing', 'outside/observations', null)
+  await probe(root, 'expired_future', 'outside/later', null, true)
+  evidence.result = 'passed'
+  checkpoint(evidence)
 }
 
 function matchesItem(reply, endpoint, target) {
@@ -724,6 +805,14 @@ test('普通用户按 DataItem Grant 读取 Iceberg，撤权后拒绝后续读�
       receipt.parquet_dataset = await observeParquetDataset(page, api, dir)
     }
     const checkpoint = lifecycle => writeFileSync(evidence, JSON.stringify({ ...receipt, snapshot_lifecycle: lifecycle }, null, 2))
-    checkpoint(await observeSnapshotLifecycle(page, duck, api, sample, dir, checkpoint))
+    receipt.snapshot_lifecycle = await observeSnapshotLifecycle(page, duck, api, sample, dir, checkpoint)
+    checkpoint(receipt.snapshot_lifecycle)
+    if (warehouseBinding.storage_provider === 'minio') {
+      await observeNodeGrants(api, duck, spark, sample, dir, nodeGrants => {
+        receipt.node_grants = nodeGrants
+        receipt.result = nodeGrants.result
+        checkpoint(receipt.snapshot_lifecycle)
+      })
+    }
   } finally { await api.dispose() }
 })
