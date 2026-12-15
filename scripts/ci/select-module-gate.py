@@ -378,6 +378,7 @@ FRONTEND_OTHER_CI_FILES = frozenset({
 })
 MODULE_SELECTOR = "scripts/ci/select-module-gate.py"
 RELEASE_OTHER_CI_FILES = frozenset({
+    "scripts/ci/check-build-registration.py",
     PLATFORM_WORKFLOW, "scripts/ci/select-module-gate_test.py",
     "scripts/ci/check-frontend-ci-registration.py", "scripts/ci/check-frontend-ci-registration_test.py",
     "scripts/ci/check-t2-ci-registration_test.py",
@@ -682,6 +683,31 @@ def frontend_workflow_unchanged(repository: Path, base: str, head: str) -> bool:
 
 def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | None:
     tree = ast.parse(source)
+    if path == CHANGE_SELECTOR:
+        # Platform and test-changed evaluate these predicates directly. The
+        # runtime, Release and matrix commands never use them to filter files.
+        predicates = {"documentation_only", "external_table_format_only"}
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef) and node.name in predicates:
+                node.body = [ast.Pass()]
+                if (node.name == "documentation_only" and len(node.args.kwonlyargs) == 1
+                        and node.args.kwonlyargs[0].arg == "standalone"
+                        and isinstance(node.args.kw_defaults[0], ast.Constant) and node.args.kw_defaults[0].value is True):
+                    node.args.kwonlyargs.clear()
+                    node.args.kw_defaults.clear()
+            elif not (isinstance(node, ast.FunctionDef) and node.name in {"main", "select_platform_scope"}):
+                if any(isinstance(ref, ast.Name) and ref.id in predicates for ref in ast.walk(node)):
+                    return None
+        if consumer in {"runtime", "platform-checks"}:
+            # This control only routes platform preflight and frontend registration.
+            for node in tree.body:
+                if isinstance(node, ast.FunctionDef) and node.name == "selector_checks_only":
+                    node.body = [ast.Pass()]
+                elif not (isinstance(node, ast.FunctionDef) and node.name == "select_platform_scope"):
+                    if any(isinstance(ref, ast.Name) and ref.id == "selector_checks_only" for ref in ast.walk(node)):
+                        return None
+        if consumer in {"frontend-paths", "platform-checks"}:
+            return tree
     if consumer == "runtime":
         # Keep the entire runtime command and shared helpers. Only mask bodies
         # called exclusively by the two independent CLI branches.
@@ -755,11 +781,17 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
                     node.args.kwonlyargs.clear()
                     node.args.kw_defaults.clear()
             if (isinstance(node, ast.Assign) and len(node.targets) == 1
-                    and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "FRONTEND_OTHER_CI_FILES"
+                    and isinstance(node.targets[0], ast.Name)
+                    and node.targets[0].id in {"FRONTEND_OTHER_CI_FILES", "RELEASE_OTHER_CI_FILES"}
                     and isinstance(node.value, ast.Call) and len(node.value.args) == 1
                     and isinstance(node.value.args[0], ast.Set)):
+                # Only normalize the reviewed build check for Release. Other
+                # edits to its exclusion list must still select the gates.
+                ignored = control_paths if node.targets[0].id == "FRONTEND_OTHER_CI_FILES" else {
+                    "scripts/ci/check-build-registration.py",
+                }
                 paths = node.value.args[0]
-                paths.elts = [x for x in paths.elts if not (isinstance(x, ast.Constant) and x.value in control_paths)]
+                paths.elts = [x for x in paths.elts if not (isinstance(x, ast.Constant) and x.value in ignored)]
 
         def self_filter(statement: ast.stmt) -> bool:
             if not isinstance(statement, ast.If) or statement.orelse:
@@ -1043,8 +1075,10 @@ def frontend_change_selector_unchanged(repository: Path, base: str, head: str, *
         source = source.replace("if args.python_runtime_jobs:\n            select_python_runtime_jobs(",
                                 "if args.runtime_jobs:\n            select_runtime_jobs(")
         try:
-            source_tree = ast.parse(source)
+            source_tree = scoped_selector_tree(source, CHANGE_SELECTOR, "frontend-paths")
         except SyntaxError:
+            return False
+        if source_tree is None:
             return False
         runtime_names = {"select_python_runtime_jobs", "select_runtime_jobs"}
         main = next((node for node in source_tree.body if isinstance(node, ast.FunctionDef) and node.name == "main"), None)

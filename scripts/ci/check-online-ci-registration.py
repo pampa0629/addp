@@ -123,6 +123,10 @@ def execution_command_inputs(repository: Path, commands: str, source_files: set[
             values = [str(directory / candidate)]
             if "/" in candidate:
                 values.append(candidate)
+            # GeoPython runs from the engine root. Only follow imports from
+            # executed code, not from source files read by registration tests.
+            if imported and candidate in {"operators/raster_compute.py", "test_raster_compute.py"}:
+                values.append("engines/geopython-workflow/" + candidate)
             for value in values:
                 if value in source_files and (value not in inputs or imported and value not in parsed):
                     pending.append((value, imported))
@@ -211,6 +215,10 @@ def select_execution_runner(repository: Path, environment: dict[str, str]) -> No
     # The runner does not test the schema package. Explicit fixture reads
     # are still selected by the Make input scan below.
     focused_ci.update(path for path in files if re.fullmatch(r"common/schema/[^/]+_test\.go", path))
+    # GDAL runs the raster implementation and unit suite. Execution checks
+    # preparation fixtures and still follows actual source reads and imports.
+    focused_ci.update({"engines/geopython-workflow/operators/raster_compute.py",
+                       "engines/geopython-workflow/test_raster_compute.py"})
     # Root browser specs are run by Console. Keep any explicitly read by Execution.
     focused_ci.update(path for path in files if re.fullmatch(r"console/frontend/e2e/[^/]+\.spec\.js", path))
     # Go package dependencies and dynamically provisioned services stay covered at their owners.

@@ -4888,6 +4888,25 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
                 test.write_text(code)
                 self.assertIn(missing, CHECK.execution_runner_ci_inputs(self.repository))
 
+    def test_execution_distinguishes_raster_fixture_source_from_executed_imports(self):
+        makefile = self.repository / "Makefile"
+        fixture = "engines/geopython-workflow/test_online_surface_area_fixture.py"
+        product = "engines/geopython-workflow/operators/raster_compute.py"
+        test = "engines/geopython-workflow/test_raster_compute.py"
+        for path in (fixture, product, test):
+            (self.repository / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.repository / path).touch()
+        (self.repository / fixture).write_text("from operators import raster_compute\n")
+        reader = self.repository / "scripts/reader.py"
+        reader.parent.mkdir(exist_ok=True)
+        reader.write_text(f"from pathlib import Path\nPath('{fixture}').read_text()\n")
+        makefile.write_text("test-execution-online-ci-runner:\n\t@python3 scripts/reader.py\n")
+        inputs = CHECK.execution_runner_ci_inputs(self.repository)
+        self.assertIn(fixture, inputs)
+        self.assertNotIn(product, inputs)
+        makefile.write_text(f"test-execution-online-ci-runner:\n\t@python3 {fixture}\n\t@cat {test}\n")
+        self.assertTrue({fixture, product, test} <= CHECK.execution_runner_ci_inputs(self.repository))
+
     def test_execution_input_parsing_reuses_identical_source_and_resolves_each_location(self):
         from unittest.mock import patch
 
@@ -4959,7 +4978,9 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
         code_sha = git("rev-parse", "HEAD")
         # The workflow projects a verified image-only round onto an empty range.
         cases.append(("push", code_sha, code_sha, False))
-        for relative in ("common/schema/execution_resources_test.go", "docs/books/unrelated.md", "docs/plan/unrelated.md",
+        for relative in ("engines/geopython-workflow/operators/raster_compute.py",
+                         "engines/geopython-workflow/test_raster_compute.py", "docs/spec/workflow/栅格算子契约.md",
+                         "common/schema/execution_resources_test.go", "docs/books/unrelated.md", "docs/plan/unrelated.md",
                          "common/CLAUDE.md", "common/README.md",
                          "common-frontend/basic/src/utils/engineApprovalInitialization.mjs",
                          "common-frontend/basic/tests/engineApprovalInitialization.test.mjs",
