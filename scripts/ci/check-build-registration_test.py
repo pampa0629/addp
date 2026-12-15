@@ -13,6 +13,7 @@ import signal
 import time
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import textwrap
 import unittest
@@ -38,6 +39,66 @@ class MonolithSiteTest(unittest.TestCase):
         for name in self.site.INPUTS:
             self.assertTrue((SCRIPT.parents[2] / name).is_file(), name)
             self.assertFalse(set(Path(name).parts) & {".env", ".dev-state", "state"})
+
+    def test_release_unpacked_commands_and_optional_extensions(self):
+        from contextlib import chdir
+        from unittest.mock import patch
+
+        site = self.site
+        root = SCRIPT.resolve().parents[2]
+
+        def package_extension(name, env, target):
+            target.mkdir(parents=True)
+            (target / "images.tar").write_bytes(name.encode())
+            (target / "SHA256SUMS").write_text("extension checksum")
+
+        with tempfile.TemporaryDirectory() as directory, chdir(directory):
+            Path("dist").mkdir()
+            Path("monolith").mkdir()
+            shutil.copy(root / "monolith/addp", "monolith/addp")
+            shutil.copy(root / "monolith/deployment.py", "monolith/deployment.py")
+            Path("images.json").write_text('{"monolith": "base-id"}')
+            Path("images-core.tar").write_text("core")
+            files = ["images.json", "images-core.tar", "monolith/deployment.py"]
+            sums = "".join(f"{site.digest(Path(path))}  {path}\n" for path in files)
+            Path("SHA256SUMS").write_text(sums)
+            with tarfile.open("dist/addp-monolith-site-linux-amd64.tar", "w") as bundle:
+                for path in [*files, "SHA256SUMS"]:
+                    bundle.add(path)
+            with patch.object(site, "INPUTS", ("monolith/deployment.py",)), \
+                    patch.object(site, "output", side_effect=["amd64", "test-commit"]), \
+                    patch.object(site, "package_extension", package_extension):
+                site.package_release({})
+
+            archive = Path("dist/addp-standalone-linux-amd64.tar.gz")
+            self.assertEqual(Path(str(archive) + ".sha256").read_text(), f"{site.digest(archive)}  {archive.name}\n")
+            with tarfile.open(archive) as bundle:
+                bundle.extractall("unpacked site", filter="data")
+            release = Path("unpacked site/addp-standalone-linux-amd64")
+            for action in ("wizard", "install", "add", "start", "microservices", "stop", "status",
+                           "diagnose", "extension", "iam-prepare", "iam-apply"):
+                with self.subTest(action=action):
+                    result = subprocess.run([release / "addp", action, "--help"], capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("monolith" if action == "start" else action, result.stdout)
+            with chdir(release):
+                manifest = json.loads(Path("RELEASE.json").read_text())
+                self.assertEqual(manifest["schema"], "addp.monolith-release/v1")
+                self.assertEqual(manifest["platform"], "linux/amd64")
+                self.assertEqual(manifest["source_commit"], "test-commit")
+                self.assertEqual(set(manifest["extensions"]), set(site.EXTENSIONS))
+                for name in site.EXTENSIONS:
+                    self.assertTrue((Path("extensions") / name / "images.tar").is_file())
+                checks = Path("RELEASE.SHA256SUMS")
+                actual = {str(p): site.digest(p) for p in Path(".").rglob("*") if p.is_file() and p != checks}
+                self.assertEqual({path: sha for sha, path in
+                                  (line.split("  ", 1) for line in checks.read_text().splitlines())}, actual)
+                self.assertEqual(Path("SHA256SUMS").read_text(), sums)
+                shutil.rmtree("extensions")
+                with patch.object(site, "run") as run, patch.object(site, "output", return_value="amd64"), \
+                        patch.object(site, "check_archive"):
+                    site.load_images(("core",))
+                    self.assertEqual(run.call_args_list[0].args[-1], "images-core.tar")
 
     def test_extension_inputs_and_projects_are_separate_from_core(self):
         site = self.site
@@ -840,13 +901,18 @@ class BuildRegistrationTest(unittest.TestCase):
         self.assertIn("monolith: missing isolated offline packaging target", errors)
         self.assertIn("monolith: missing dedicated runtime image", errors)
         self.assertIn("monolith: missing explicit site installer package", errors)
+        self.assertIn("monolith: missing formal standalone release package", errors)
         self._write("monolith/deployment.py", "")
         self._write("monolith/site.conf", "")
+        self._write("monolith/addp", "#!/bin/sh\n")
+        (self.repository / "monolith/addp").chmod(0o755)
         self._write("monolith/Dockerfile.prebuilt", 'ENTRYPOINT ["/app/monolith"]\n')
         with (self.repository / "Makefile").open("a") as makefile:
             makefile.write("\npackage-monolith-site: package-monolith\n\tpython3 monolith/deployment.py package\n"
                            "\npackage-monolith:\n\tdocker build -f monolith/Dockerfile.prebuilt .\n"
-                           "\tdocker compose config --no-interpolate\n\tdocker image save image\n")
+                           "\tdocker compose config --no-interpolate\n\tdocker image save image\n"
+                           "\npackage-monolith-release: package-monolith-site\n"
+                           "\tpython3 monolith/deployment.py release\n")
         self.assertEqual([], MODULE.validate_registration(self.repository))
         script.write_text(script.read_text().replace("SERVICES=(\n", 'SERVICES=(\n    "monolith:monolith"\n'))
         self.assertIn("monolith: prototype must stay out of the default release", MODULE.validate_registration(self.repository))
