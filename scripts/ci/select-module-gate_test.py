@@ -1957,9 +1957,48 @@ class SelectModuleGateTest(unittest.TestCase):
                 )
                 self.assertEqual("run=true\n", output.read_text(encoding="utf-8"))
 
+    def test_platform_python_ignores_shell_path_output_but_keeps_shared_inputs(self):
+        self.commit("common-python/pyproject.toml", "[project]\nname='common-python'\n")
+        self.base = self.commit("copilot/backend/requirements.txt", "PyYAML\n")["ADDP_CI_HEAD"]
+        source = (self.repository / MODULE.CHANGE_SELECTOR).read_text()
+        cli = source.replace("if args.runtime_paths:", "if args.runtime_paths:\n            print('paths')")
+        self.commit("scripts/ci/check-build-registration.py")
+        event = self.commit(MODULE.CHANGE_SELECTOR, cli)
+
+        def selected(env):
+            return {name for name in MODULE.PLATFORM_PYTHON_JOBS if MODULE.select_module(
+                self.repository, name, {**env, "ADDP_CI_BACKEND_SELECTION": str(name != "common-python").lower()},
+            )[0]}
+
+        for kind in ("pull_request", "push", "schedule"):
+            with self.subTest(kind=kind):
+                self.assertEqual(set(), selected({**event, "ADDP_CI_EVENT": kind,
+                                                  "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base}))
+        self.assertEqual(set(MODULE.PLATFORM_PYTHON_JOBS), selected({**event, "ADDP_CI_EVENT": "schedule"}))
+        self.assertEqual({"copilot"}, selected(self.commit("copilot/backend/worker.py")))
+        shared = cli.replace("if standalone_package_only(repository, files, base, head):",
+                             "if files and standalone_package_only(repository, files, base, head):")
+        self.assertNotEqual(cli, shared)
+        self.assertEqual(set(MODULE.PLATFORM_PYTHON_JOBS), selected(self.commit(MODULE.CHANGE_SELECTOR, shared)))
+
+    def test_platform_python_filter_only_affects_module_selection(self):
+        source = SCRIPT.read_text()
+        self.base = self.commit(MODULE.MODULE_SELECTOR, source)["ADDP_CI_HEAD"]
+        before, guard, body = source.partition(
+            "if not (frontend or release_selection or t2_gate) and module_name in PLATFORM_PYTHON_JOBS:")
+        event = self.commit(MODULE.MODULE_SELECTOR, before + guard + body.replace(
+            '"scripts/ci/check-build-registration.py",', "", 1))
+        self.assertTrue(MODULE.select_module(self.repository, "agent", event)[0])
+        self.assertFalse(MODULE.select_module(self.repository, "other", event, frontend=True)[0])
+        for consumer in ("without-pr-evidence", "release"):
+            self.assertTrue(MODULE.scoped_selector_unchanged(
+                self.repository, self.base, event["ADDP_CI_HEAD"], MODULE.MODULE_SELECTOR, consumer=consumer,
+            ))
+
     def test_platform_python_keeps_own_job_shared_controls_and_mixed_inputs(self):
         workflow = (SCRIPT.resolve().parents[2] / MODULE.PLATFORM_WORKFLOW).read_text()
         self.base = self.commit(MODULE.PLATFORM_WORKFLOW, workflow)["ADDP_CI_HEAD"]
+        self.commit("scripts/ci/check-build-registration.py")
         self.commit("scripts/ci/check-build-registration_test.py")
         self.commit("scripts/ci/check-frontend-ci-registration.py")
         self.commit("scripts/test/changed-gate_test.py")
