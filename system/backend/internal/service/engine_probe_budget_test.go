@@ -8,6 +8,7 @@ import (
 
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/engine/plugins/postgresql"
+	"github.com/addp/common/engine/plugins/trino"
 	"github.com/addp/system/internal/models"
 )
 
@@ -122,5 +123,68 @@ func TestNativeVersionProbePersistenceAndFailureRetention(t *testing.T) {
 	}
 	if len(fixture.budgets) != 3 {
 		t.Fatal("unexpected number of native probes", len(fixture.budgets))
+	}
+}
+
+type trinoUpgradeProbe struct {
+	trino.Plugin
+	failure error
+}
+
+func (p *trinoUpgradeProbe) TestConnection(context.Context, plugin.ConnectionInfo) error {
+	return p.failure
+}
+
+func TestOnlineTrinoRefreshesUpgradedPluginWithoutChangingConnection(t *testing.T) {
+	current, err := plugin.Get(trino.Type)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture := &trinoUpgradeProbe{}
+	plugin.Register(fixture)
+	t.Cleanup(func() { plugin.Register(current) })
+
+	repo := newEngineServiceTestRepository(t)
+	svc := NewEngineService(repo, nil, nil)
+	old := fixture.Capabilities()
+	old.Compute.Query.Federation.SourceEngineTypes = []string{"postgresql", "mysql", "retired"}
+	raw, err := plugin.MarshalEngineCapabilities(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tenant := uint(7)
+	engine := &models.Engine{Name: "Trino", EngineType: trino.Type, TenantID: &tenant,
+		ConnectionInfo: models.ConnectionInfo{"host": "trino.internal", "port": 8443, "protocol": "https"},
+		Capabilities:   toJSONStringPtr(raw), LifecycleState: models.EngineLifecycleActive, ConnectionStatus: models.EngineConnectionOnline}
+	if err := repo.Create(engine); err != nil {
+		t.Fatal(err)
+	}
+	want, err := plugin.GenerateCapabilities(trino.Type)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if online, _ := svc.probeAndRecordConnection(engine.ID, false); !online {
+			t.Fatal("probe failed")
+		}
+		got, err := svc.GetRuntimeDescriptor(engine.ID, tenant)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Version != 2 || got.ConnectionVersion != 1 || got.Capabilities == nil || !capabilitiesJSONEqual(string(*got.Capabilities), want) {
+			t.Fatalf("plugin upgrade failed: version=%d connection=%d", got.Version, got.ConnectionVersion)
+		}
+	}
+	// A delayed probe started at version 1 must not overwrite a newer declaration.
+	if err := svc.refreshEngineCapabilities(engine, false); !errors.Is(err, ErrEngineVersionConflict) {
+		t.Fatalf("stale probe returned %v", err)
+	}
+	fixture.failure = errors.New("offline")
+	if online, _ := svc.probeAndRecordConnection(engine.ID, false); online {
+		t.Fatal("offline probe succeeded")
+	}
+	stored, err := repo.GetByID(engine.ID)
+	if err != nil || stored.Version != 2 || stored.ConnectionVersion != 1 || stored.Capabilities == nil || !capabilitiesJSONEqual(string(*stored.Capabilities), want) {
+		t.Fatalf("failed probe changed last good capabilities: %v", err)
 	}
 }

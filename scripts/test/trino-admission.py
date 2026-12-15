@@ -1023,6 +1023,7 @@ def online(action):
         endpoint = urllib.parse.urlsplit(approval["endpoint"])
         address = {"host": endpoint.hostname, "port": endpoint.port, "protocol": endpoint.scheme}
         if (registered["id"] != expected["id"] or registered["version"] != expected["version"]
+                or registered["connection_version"] != expected["connection_version"]
                 or any(registered["connection_info"].get(key) != value for key, value in address.items())):
             raise ValueError("Trino coordinator registration changed")
         for source in expected["sources"]:
@@ -1101,7 +1102,7 @@ def online(action):
         options = "/api/v1/develop/engines"
         if any(entry["id"] == target for entry in consumer.request("GET", options, (200,)).payload):
             raise ValueError("unapproved Trino target was available to the ordinary consumer")
-        approved = directory / "certs" / "coordinators" / str(tenant) / str(target) / str(registered["version"])
+        approved = directory / "certs" / "coordinators" / str(tenant) / str(target) / str(registered["connection_version"])
         approved.mkdir(parents=True, mode=0o700)
         for name in ("coordinator.json", "sources.json"):
             (approved / name).write_bytes((directory / name).read_bytes())
@@ -1125,7 +1126,8 @@ def online(action):
                 raise ValueError("Trino restart changed the approved deployment")
         if not any(entry["id"] == target for entry in consumer.request("GET", options, (200,)).payload):
             raise ValueError("Trino restart invalidated the current deployment approval")
-        verify_registration({"id": target, "version": current["version"], "sources": sources}, approval)
+        verify_registration({"id": target, "version": current["version"],
+                             "connection_version": registered["connection_version"], "sources": sources}, approval)
         coordinator_image, coordinator_address = online_node(restarted_container, business_network)
         if coordinator_image != worker_image or coordinator_address == worker_address:
             raise ValueError("Trino requires two distinct nodes using the same Business image")
@@ -1141,14 +1143,14 @@ def online(action):
             "idempotent_start": True, "approval_reused": True, "sources": sources,
         })
         save_json(expected_file, {"name": descriptor["name"], "id": target, "version": current["version"],
-                                 "worker_address": worker_address,
+                                 "connection_version": current["connection_version"], "worker_address": worker_address,
                                  "items": items, "sources": sources, "tenant": str(tenant),
                                  "user": auth["principal"]["id"], "permissions": sorted(permissions), "query": JOIN.strip()})
         return
     if action in ("rotate", "approve-rotation"):
         expected = json.loads(expected_file.read_text())
         certs = directory / "certs"
-        approved = certs / "coordinators" / expected["tenant"] / str(expected["id"]) / str(expected["version"])
+        approved = certs / "coordinators" / expected["tenant"] / str(expected["id"]) / str(expected["connection_version"])
         business_approval = directory / "coordinator.json"
         develop_approval = approved / "coordinator.json"
         initial = json.loads(develop_approval.read_text())
@@ -1187,7 +1189,7 @@ def online(action):
         expected = json.loads(expected_file.read_text())
         source_file = directory / "sources.json"
         approval = json.loads((directory / "coordinator.json").read_text())
-        approved_file = directory / "certs" / "coordinators" / expected["tenant"] / str(expected["id"]) / str(expected["version"]) / "sources.json"
+        approved_file = directory / "certs" / "coordinators" / expected["tenant"] / str(expected["id"]) / str(expected["connection_version"]) / "sources.json"
         original = source_file.read_bytes()
         if original != approved_file.read_bytes() or json.loads(original) != expected["sources"]:
             raise ValueError("Trino started with different Business and Develop source bindings")
@@ -1293,7 +1295,7 @@ def online(action):
                                               text=True, timeout=15).strip()
         lifecycle = output / "trino-worker-rejoin.json"
         previous_topology = json.loads((output / "trino-worker-topology.json").read_text())
-        approved = directory / "certs" / "coordinators" / expected["tenant"] / str(expected["id"]) / str(expected["version"])
+        approved = directory / "certs" / "coordinators" / expected["tenant"] / str(expected["id"]) / str(expected["connection_version"])
         state_before = {
             "coordinator_container": coordinator, "engine_id": expected["id"], "engine_version": expected["version"],
             "approved_files_sha256": {name: hashlib.sha256((approved / name).read_bytes()).hexdigest()
