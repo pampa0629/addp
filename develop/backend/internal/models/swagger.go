@@ -94,6 +94,7 @@ type CreateDevTaskSwaggerRequest struct {
 
 // UpdateDevTaskSwaggerRequest 更新开发任务 Swagger 请求体。
 type UpdateDevTaskSwaggerRequest struct {
+	Version         int64                         `json:"version" binding:"required,gt=0"`
 	Name            string                        `json:"name,omitempty" example:"city_buffer_workflow"`
 	DisplayName     string                        `json:"display_name,omitempty" example:"城市缓冲区工作流"`
 	Content         DevTaskContentSwagger         `json:"content,omitempty"`
@@ -113,7 +114,8 @@ type NotebookRuntimeBindingSwaggerRequest struct {
 
 // RebindWorkflowStorageEngineSwaggerRequest 工作流存储引擎重绑定请求体。
 type RebindWorkflowStorageEngineSwaggerRequest struct {
-	TargetEngineID uint `json:"target_engine_id" binding:"required" example:"15"`
+	Version        int64 `json:"version" binding:"required,gt=0"`
+	TargetEngineID uint  `json:"target_engine_id" binding:"required" example:"15"`
 }
 
 // StorageEngineDescriptorSwagger 存储引擎脱敏候选摘要。
@@ -151,11 +153,18 @@ type RebindWorkflowStorageEngineSwaggerResponse struct {
 
 // DevTaskSwagger 开发任务 Swagger 响应摘要。
 type DevTaskSwagger struct {
+	ProductionBindings []TaskBinding `json:"production_bindings,omitempty"`
+	DevTaskFieldsSwagger
+	Version int64  `json:"version" example:"1"`
+	DevType string `json:"dev_type" enums:"query,workflow,script" example:"workflow"`
+}
+
+// DevTaskFieldsSwagger lists the fields shared with the TaskProvider projection.
+type DevTaskFieldsSwagger struct {
 	ID                  uint                          `json:"id" example:"1"`
 	TenantID            uint                          `json:"tenant_id" example:"1"`
 	Name                string                        `json:"name" example:"city_buffer_workflow"`
 	DisplayName         string                        `json:"display_name,omitempty" example:"城市缓冲区工作流"`
-	DevType             string                        `json:"dev_type" enums:"query,workflow,script" example:"workflow"`
 	Content             DevTaskContentSwagger         `json:"content"`
 	ExecutionConfig     DevTaskExecutionConfigSwagger `json:"execution_config,omitempty"`
 	EditorLayout        DAGEditorLayoutSwagger        `json:"editor_layout"`
@@ -182,7 +191,7 @@ type DevTaskDetailSwagger struct {
 
 // ProviderDevTaskSwagger TaskProvider 标准开发任务 Swagger 响应摘要。
 type ProviderDevTaskSwagger struct {
-	DevTaskSwagger
+	DevTaskFieldsSwagger
 	TaskType          string                         `json:"task_type" enums:"query,workflow,script" example:"workflow"`
 	ExecutionContract taskprovider.ExecutionContract `json:"execution_contract"`
 }

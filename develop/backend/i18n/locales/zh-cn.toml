@@ -232,9 +232,6 @@ other = "获取工作流存储引擎绑定失败"
 [develop.workflow.storage_binding_not_found]
 other = "原存储引擎绑定不存在或已发生变化"
 
-[develop.workflow.storage_binding_conflict]
-other = "任务已被其他操作修改，请刷新后重试"
-
 [develop.workflow.storage_engine_unavailable]
 other = "目标存储引擎不可用"
 
@@ -741,3 +738,24 @@ other = "Trino 无法确认来源为受支持的普通表。请核对表类型�
 
 [develop.query.type_mismatch]
 other = "Trino 查询中的数据类型不匹配。请核对字段和表达式的数据类型。"
+
+[develop.revision.invalid]
+other = "请提供当前任务版本和有效的提交信息。"
+
+[develop.revision.unchanged]
+other = "与最近提交的版本相同，无需重复提交。"
+
+[develop.revision.failed]
+other = "版本操作失败，请检查任务定义和当前资源配置。"
+
+[develop.revision.conflict]
+other = "任务已变化，请保留本地修改后重新加载。"
+
+[develop.environment.invalid]
+other = "资源映射无效。请核对开发资源、引擎状态、类型和路径，查询表与结果表须位于同一引擎。"
+
+[develop.environment.unavailable]
+other = "暂时无法获取引擎或任务参数，请稍后重试。"
+
+[develop.environment.failed]
+other = "环境配置操作失败，请重新加载。"

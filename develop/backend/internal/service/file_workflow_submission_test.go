@@ -85,6 +85,7 @@ func TestPublicGeoPackageWorkflowSubmission(t *testing.T) {
 			db := privateFileSQLiteDB(t)
 			if scenario.saved {
 				if err := db.Exec(`CREATE TABLE develop.dev_tasks (
+            version INTEGER NOT NULL DEFAULT 1, production_bindings TEXT,
  id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id INTEGER NOT NULL, name TEXT NOT NULL,
  display_name TEXT, dev_type TEXT NOT NULL, content JSON NOT NULL, execution_config JSON,
  editor_layout JSON, timeout INTEGER, description TEXT, tags TEXT, created_by INTEGER,

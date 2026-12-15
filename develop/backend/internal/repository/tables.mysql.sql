@@ -11,6 +11,18 @@ CREATE TABLE IF NOT EXISTS catalog_resource_changes (
     KEY idx_develop_catalog_changes_tenant_id (tenant_id, id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
 
+CREATE TABLE IF NOT EXISTS dev_task_revisions (
+    tenant_id bigint NOT NULL,
+    task_id bigint NOT NULL,
+    revision_number bigint NOT NULL,
+    snapshot longtext NOT NULL,
+    content_hash varchar(64) NOT NULL,
+    message varchar(500) NOT NULL,
+    submitted_by bigint NOT NULL,
+    submitted_at datetime(6) NOT NULL,
+    PRIMARY KEY (tenant_id, task_id, revision_number)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+
 CREATE TABLE IF NOT EXISTS dev_tasks (
     `id` bigint NOT NULL AUTO_INCREMENT,
     `tenant_id` bigint NOT NULL,
@@ -32,6 +44,8 @@ CREATE TABLE IF NOT EXISTS dev_tasks (
     `last_execution_id` varchar(36),
     `last_execution_status` varchar(50),
     `last_run_at` datetime(6),
+    `version` bigint NOT NULL DEFAULT 1,
+    `production_bindings` json,
     PRIMARY KEY (id),
     KEY idx_dev_tasks_status (status),
     KEY idx_dev_tasks_tenant_type (tenant_id, dev_type),

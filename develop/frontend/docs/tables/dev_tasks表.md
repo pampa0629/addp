@@ -2,7 +2,7 @@
 
 [返回数据库架构](../数据库架构.md) · [返回模块入口](../../../CLAUDE.md#数据库文档)
 
-阅读导航：[字段与索引](#二表结构定义)、[Content](#23-推荐的-content-结构)、[Engine 配置](#24-推荐的-executionconfig-结构)、[快照与并发缺口](#25-定义覆盖执行快照与并发缺口)、[类型映射](#三devtype-与-taskprovider-task_type-边界)、[用户 API](#四api-端点说明)。
+阅读导航：[字段与索引](#二表结构定义)、[Content](#23-推荐的-content-结构)、[Engine 配置](#24-推荐的-executionconfig-结构)、[草稿、版本与执行快照](#25-草稿版本与执行快照)、[环境配置](#26-任务环境配置)、[类型映射](#三devtype-与-taskprovider-task_type-边界)、[用户 API](#四api-端点说明)。
 
 ## 一、表结构概览
 
@@ -19,6 +19,7 @@
 | 字段名 | 模型类型 | 声明 | 说明 |
 | --- | --- | --- | --- |
 | `id` | `uint` | 主键 | 开发任务 ID |
+| `version` | `int64` | NOT NULL，默认 1 | 当前任务并发控制，以服务端响应为准 |
 | `tenant_id` | `uint` | NOT NULL，联合索引 | 租户 ID |
 | `name` | `string` | 长度 255，NOT NULL | 租户内名称；服务端先检查重名，模型未声明唯一索引 |
 | `display_name` | `string` | 长度 255 | 显示名称（前端优先显示） |
@@ -49,7 +50,7 @@
 | `idx_dev_tasks_status` | `status` | 状态过滤 |
 | `DeletedAt` 的未命名 `index` 标签 | `deleted_at` | 软删除查询，名称由 GORM 命名策略生成 |
 
-启动通过 [InitDatabase](../../../backend/internal/repository/database.go) 调用 `AutoMigrate(&models.DevTask{}, ...)`。表中只列当前模型声明；实库索引、历史残留及唯一性须专项核验，不能从服务端重名预查推定数据库唯一约束。
+由 [Develop 部署入口](../../../backend/internal/repository/prepare.go) 准备平台库。表中只列当前模型声明；实库索引、历史残留及唯一性须专项核验，不能从服务端重名预查推定数据库唯一约束。
 
 ### 2.3 推荐的 Content 结构
 
@@ -133,23 +134,34 @@ DuckDB 是 System 中 `tenant_id=NULL`、`is_builtin=true` 的真实联邦查询
 
 `execution_config` 保存 Runtime Engine ID，不保存 Source Engine ID 列表、连接信息或 Token。来源解析与每次执行的授权见[查询工作台](../../../CLAUDE.md#查询工作台与预检)和[执行授权与效果](../../../CLAUDE.md#执行授权与效果)。
 
-### 2.5 定义覆盖、执行快照与并发缺口
+### 2.5 草稿、版本与执行快照
 
-#### 当前定义与执行快照
+任务管理的“更多 → 版本历史”支持查询和工作流。保存只更新当前定义，提交从服务端读取已保存草稿。可查看草稿、按节点对比工作流、对比任意两版或与当前草稿比较。恢复前请先提交需要保留的修改。恢复沿用保存校验，替换内容、执行配置、共享布局及超时，保留名称、标签、管理状态和运行记录。当前编排仍可能在下次取到修改后的定义。生产发布和固定引用见[任务规范](../../../../docs/spec/tasks/任务定义与授权.md#草稿版本与发布)的后续阶段。
 
-`dev_tasks` 保存任务的当前定义。普通更新提交非空 `content` 时整体替换该 JSONB 内容，不为每次编辑生成独立定义修订；任务模型和更新 DTO 均没有任务级 `metadata` 字段，不能按旧建议在此前端自建版本。
+Develop 平台库版本 3 为存量任务初始化并发字段 `version=1`，不自动产生 V1。`develop.dev_task_revisions` 以租户、任务和 `revision_number` 为联合主键，保存定义 JSON、SHA-256 摘要、提交人、时间和说明。版次按任务从 1 递增。读取详情和恢复时校验摘要。任务软删除后不能继续访问历史。
 
-每次执行把内容、执行配置、超时和有效参数冻结到自己的 `common.task_executions.execution_config`；监督器从该 execution 还原运行输入，不重新读取可变任务定义。该快照固定的是本次输入，不是任务定义的版次或恢复接口，也不替代当前执行授权复核；队列、租约、授权与 Notebook 当前限制沿[执行监督契约](../../../../docs/spec/tasks/模块任务契约.md#develop-执行监督与授权)。
+相对路径以 `/api/v1/develop/task-definitions/{id}` 为基准。历史读取要求 `develop.task.read`，提交和恢复还要求 `develop.task.update`。
 
-#### 正式并发要求与当前缺口
+| 方法和路径 | 请求与行为 |
+| --- | --- |
+| PUT 当前任务 | 更新体必传正整数 `version`。查询和工作流编辑器使用加载时取得的值。 |
+| POST `/revisions` | 提交 `version` 和 `message`，说明去首尾空白后为 1–500 个字符。与最近一版相同返回 409 和 `task_revision_unchanged`。 |
+| GET `/revisions` | 按版次倒序，分页参数为 `page` 和 `page_size`，响应含 `data,total,page,page_size,total_pages`。 |
+| GET `/revisions/{number}` | 查看历史定义及提交信息。 |
+| POST `/revisions/{number}/restore` | 提交当前草稿的 `version`，恢复到草稿，不生成新版，不执行任务。 |
 
-可变主资源的服务端正整数 `version`、事务校验／递增、`409/resource_version_conflict` 和前端保留草稿要求，以[资源版本与并发更新规范](../../../../docs/spec/api/资源版本与并发更新.md#资源版本与并发更新)为准。并发版本不代表业务版次或历史定义修订。
+保存、重绑、提交和恢复按[资源版本与并发更新规范](../../../../docs/spec/api/资源版本与并发更新.md#资源版本与并发更新)校验并递增 `version`，过期返回 409 和 `resource_version_conflict`。保留本地修改或显式重新加载，禁止自动覆盖。执行摘要更新不递增草稿版本。删除及 Notebook 文件内容管理沿用各自接口。
 
-当前 `DevTask`、更新 DTO 和普通任务更新没有接入该 `version` 契约，普通更新仍调用无版本条件的 `Save`。工作流存储 Engine 重绑只使用本次服务端读取的 `updated_at` 做条件更新，冲突返回其既有 HTTP 409；它只保护该次读取至写入之间的窗口，不校验客户端编辑基线，也不能代表普通更新或全部任务写入已符合版本规范。此处记录实现缺口，不建立规范例外或前端替代路线。
+每次执行的冻结输入保存在 `common.task_executions.execution_config`。监督器从本次执行还原输入，仍须按当前授权核验。详见[执行监督契约](../../../../docs/spec/tasks/模块任务契约.md#develop-执行监督与授权)及[验证入口](../../../../docs/spec/configuration/执行与模块策略.md#develop-验证入口与证据边界)。
 
-#### 验证与证据边界
+### 2.6 任务环境配置
 
-标准门禁与分版本结果见[Develop 验证入口](../../../../docs/spec/configuration/执行与模块策略.md#develop-验证入口与证据边界)。执行快照、重绑局部 CAS 或现有门禁通过，不得计为旧版本 409、冲突无副作用、版本迁移或前端草稿保留已验收；这些缺口按正式规范分别验证，不将本节事实说明作为实现已完成的证据。
+任务管理中，查询和算子工作流可通过“更多 → 环境配置”查看两套资源。开发侧沿用编辑器保存的定义。生产侧默认共用，允许逐项改绑。共用写目标可能直接影响同一份数据，界面须明确提示。纯计算引擎共用。环境配置随草稿提交、比较和恢复，正式发布时另行核验和固定，见[任务定义与授权](../../../../docs/spec/tasks/任务定义与授权.md#环境上线与下线)。在发布执行接通之前，环境配置只用于检查和保存，不改变当前执行路径。
+
+- 只接受服务端根据已保存定义和执行契约识别的资源。查询允许切换支持同一查询语言的同类型存储引擎，表参数沿用现有同引擎约束。编排结果表与开发预览的上下文各自独立。SQL 原文、联邦目录和未声明的路径不做文本替换。仅靠改绑不能更改 SQL 内硬编码的表名。不能确定的来源必须在发布前另行核清。
+- 工作流按节点、算子及参数区分已有资源和新建目标。目标包含父位置与名称。只切换声明的资源，保留其他参数、计算运行时和写模式。更换目录不隐含读、写或覆盖权限。
+- 平台库版本 4 在 `dev_tasks.production_bindings` 保存差异。空值表示全部共用。原开发资源或节点身份发生变化时，失配项单独展示，须明确清除或重新绑定。草稿更新和恢复不自动执行、调度或发权。
+- 相对 `/api/v1/develop/task-definitions/{id}`，`GET /environment-bindings` 查看配置，`POST /environment-binding-checks` 检查候选，`PUT /environment-bindings` 全量替换。查看和检查要求 `develop.task.read`，保存另需 `develop.task.update`。检查和保存提交当前 `version` 与 `bindings` 数组，传空数组明确恢复全部共用。无匹配项、重复项、不兼容或不可用的引擎、非法路径均拒绝写入。保存按任务版本原子递增。检查仅验证结构、引擎状态和绑定兼容性，不能替代资源实存、执行权限和发布准入检查。
 
 ---
 
@@ -238,11 +250,12 @@ HTTP 受理提示不代表已经领取或执行成功；durable pending、lease 
 
 ```json
 {
+  "version": 1,
   "target_engine_id": 15
 }
 ```
 
-Develop 校验任务归属、目标 Engine 生命周期和存储能力，并以目标 Engine 的 `storage.catalog_model` 校验全部 Locator type 的路径语义兼容性后，一次原子替换任务中指向 `source_engine_id` 的全部标准 ResourceLocator：只替换 Engine ID、保留 path/type，并清除旧 Meta 的 `node_id/item_id`；不改写 Runtime `execution_config.engine_id`。响应返回更新后的任务和替换数量；本次服务端读取至写入之间发生并发修改时返回 `409 Conflict`。其时间戳 CAS 与正式 `version` 的差异见[当前并发缺口](#正式并发要求与当前缺口)，不能据此认定通用任务版本契约已接通。
+Develop 校验任务归属、目标 Engine 生命周期和存储能力，并以目标 Engine 的 `storage.catalog_model` 校验全部 Locator type 的路径语义兼容性后，一次原子替换任务中指向 `source_engine_id` 的全部标准 ResourceLocator：只替换 Engine ID、保留 path/type，并清除旧 Meta 的 `node_id/item_id`；不改写 Runtime `execution_config.engine_id`。响应返回更新后的任务和替换数量。重绑同时检查客户端 `version` 与服务端本次读取的 `updated_at`，冲突处理见[草稿、版本与执行快照](#25-草稿版本与执行快照)。
 
 ---
 

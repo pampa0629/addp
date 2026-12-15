@@ -52,6 +52,7 @@ func TestInstalledDevelopTask(t *testing.T) {
 	if event.Operation != "upsert" {
 		t.Fatalf("catalog operation: %s", event.Operation)
 	}
+	t.Run("immutable task revisions", func(t *testing.T) { checkRevisionStorage(t, db) })
 	t.Run("compiled workflow keeps original parent lease", func(t *testing.T) {
 		testInstalledFileWorkflowParent(t, db)
 	})

@@ -15,11 +15,13 @@ import (
 
 // DevTask 是 Develop 私有开发任务定义（SQL 查询、工作流、脚本等）。
 type DevTask struct {
-	ID          uint   `gorm:"primaryKey" json:"id"`
-	TenantID    uint   `gorm:"not null;index:idx_dev_tasks_tenant_type" json:"tenant_id"`
-	Name        string `gorm:"size:255;not null" json:"name"`
-	DisplayName string `gorm:"size:255" json:"display_name,omitempty"`
-	DevType     string `gorm:"size:50;not null;index:idx_dev_tasks_tenant_type" json:"dev_type"` // Develop 内部类型：'query' | 'workflow' | 'script'
+	ProductionBindings []TaskBinding `json:"production_bindings,omitempty" gorm:"type:jsonb;serializer:json"`
+	Version            int64         `json:"version" gorm:"not null;default:1"`
+	ID                 uint          `gorm:"primaryKey" json:"id"`
+	TenantID           uint          `gorm:"not null;index:idx_dev_tasks_tenant_type" json:"tenant_id"`
+	Name               string        `gorm:"size:255;not null" json:"name"`
+	DisplayName        string        `gorm:"size:255" json:"display_name,omitempty"`
+	DevType            string        `gorm:"size:50;not null;index:idx_dev_tasks_tenant_type" json:"dev_type"` // Develop 内部类型：'query' | 'workflow' | 'script'
 
 	// 内容存储（根据类型解析）
 	Content DevTaskContent `gorm:"type:jsonb;not null" json:"content"`
@@ -272,6 +274,7 @@ type CreateDevTaskRequest struct {
 
 // UpdateDevTaskRequest 更新开发任务请求
 type UpdateDevTaskRequest struct {
+	Version         int64                  `json:"version" binding:"required,gt=0"`
 	Name            string                 `json:"name"`
 	DisplayName     string                 `json:"display_name"`
 	Content         map[string]interface{} `json:"content"`
@@ -316,7 +319,8 @@ type WorkflowStorageEngineBindingsResponse struct {
 
 // RebindWorkflowStorageEngineRequest 替换一个旧存储 Engine 绑定。
 type RebindWorkflowStorageEngineRequest struct {
-	TargetEngineID uint `json:"target_engine_id" binding:"required"`
+	Version        int64 `json:"version" binding:"required,gt=0"`
+	TargetEngineID uint  `json:"target_engine_id" binding:"required"`
 }
 
 // RebindWorkflowStorageEngineResponse 返回更新后的任务和替换数量。

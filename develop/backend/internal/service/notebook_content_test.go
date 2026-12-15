@@ -88,7 +88,7 @@ func TestGenericTaskUpdateCannotIntroduceOrChangeNotebookReference(t *testing.T)
 				t.Fatal(err)
 			}
 			svc := NewDevTaskService(repository.NewDevTaskRepository(db), nil)
-			_, err := svc.UpdateDevTask(context.Background(), "", 1, &models.UpdateDevTaskRequest{Content: models.DevTaskContent{"notebook_locator": "addp-infra://object/develop/tenant_7/notebooks/foreign.ipynb?type=object"}}, 7, 1)
+			_, err := svc.UpdateDevTask(context.Background(), "", 1, &models.UpdateDevTaskRequest{Version: 1, Content: models.DevTaskContent{"notebook_locator": "addp-infra://object/develop/tenant_7/notebooks/foreign.ipynb?type=object"}}, 7, 1)
 			if !errors.Is(err, ErrNotebookFileIdentity) {
 				t.Fatalf("generic update accepted a different file: %v", err)
 			}
