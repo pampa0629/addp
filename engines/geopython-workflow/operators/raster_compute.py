@@ -4911,19 +4911,24 @@ def _surface_area_error(code):
     return ValueError(_SURFACE_AREA_MESSAGES[code][1 if _DISK_LANGUAGE.get() == 'en' else 0])
 
 
-def _surface_area_float(value):
-    try:
-        number = float(value)
-    except (OverflowError, ValueError) as cause:
-        raise _surface_area_error('numeric') from cause
-    if not math.isfinite(number) or (value != 0 and number == 0):
+def _surface_area_float(value, upper=None):
+    """Round a positive measure only when both bounds agree."""
+    def rounded(endpoint):
+        try:
+            return float(endpoint)
+        except OverflowError:
+            return math.inf
+
+    number = rounded(value)
+    if upper is not None and rounded(upper) != number:
+        return None
+    if not math.isfinite(number) or number == 0:
         raise _surface_area_error('numeric')
     return number
 
 
 def raster_surface_area(input_raster, band, elevation_unit):
     """Average both triangulations per complete centre-to-centre quadrilateral."""
-    from decimal import Decimal, localcontext
     source, horizontal = _dem_admission(input_raster, elevation_unit, band, 1,
                                         diagnostic=_surface_area_error)
     transform = source.GetGeoTransform()
@@ -4933,17 +4938,18 @@ def raster_surface_area(input_raster, band, elevation_unit):
     _surface_area_float(dy)
     area = dx * dy
     factor = Fraction(_ELEVATION_METRES[elevation_unit])
-    valid_count = 0
-    # A Decimal context avoids unnecessary binary64 overflow in squared norms
-    # and diagonal sums. Native differences are exact before this conversion.
-    with localcontext() as context:
-        context.prec = 80
-        def decimal(value):
-            return Decimal(value.numerator) / Decimal(value.denominator)
-        def triangle(x_difference, y_difference):
-            squared = area * area + (dy * x_difference) ** 2 + (dx * y_difference) ** 2
-            return decimal(squared).sqrt() / 2
-        low = high = Decimal(0)
+    # Start with at least the original 80 decimal digits. Enclose the roots
+    # before summing so an exact binary64 midpoint is never rounded twice.
+    bits = 266
+
+    def twice_triangle(x_difference, y_difference):
+        squared = area * area + (dy * x_difference) ** 2 + (dx * y_difference) ** 2
+        return _rational_sqrt_bounds(squared, bits)
+
+    while True:
+        valid_count = 0
+        low = [Fraction(0), Fraction(0)]
+        high = [Fraction(0), Fraction(0)]
         for y in range(0, source.RasterYSize - 1, 511):
             for x in range(0, source.RasterXSize - 1, 511):
                 width = min(512, source.RasterXSize - x)
@@ -4961,24 +4967,37 @@ def raster_surface_area(input_raster, band, elevation_unit):
                     a, b, c, d = [Fraction(value) for value in samples]
                     ab, ac = (b - a) * factor, (c - a) * factor
                     cd, bd = (d - c) * factor, (d - b) * factor
-                    diagonal_ad = triangle(ab, bd) + triangle(cd, ac)
-                    diagonal_bc = triangle(ab, ac) + triangle(cd, bd)
-                    low += min(diagonal_ad, diagonal_bc) * count
-                    high += max(diagonal_ad, diagonal_bc) * count
+                    triangles = (twice_triangle(ab, bd), twice_triangle(cd, ac),
+                                 twice_triangle(ab, ac), twice_triangle(cd, bd))
+                    for side, (t1, t2, t3, t4) in enumerate(zip(*triangles)):
+                        ad, bc = t1 + t2, t3 + t4
+                        low[side] += min(ad, bc) * count / 2
+                        high[side] += max(ad, bc) * count / 2
                     valid_count += count
         if valid_count == 0:
             raise _surface_area_error('empty')
-        projected = decimal(area * valid_count)
-        mean = (low + high) / 2
-        measures = {'projected_area_m2': projected, 'surface_area_low_m2': low,
-                    'surface_area_high_m2': high, 'surface_area_mean_m2': mean,
-                    'surface_to_projected_ratio': mean / projected}
-        total = max(source.RasterXSize - 1, 0) * max(source.RasterYSize - 1, 0)
-        counts = {'total_quad_count': total, 'valid_quad_count': valid_count,
-                  'invalid_quad_count': total - valid_count}
-        return pd.DataFrame({**{name: pd.array([value], dtype='int64') for name, value in counts.items()},
-                             **{name: pd.array([_surface_area_float(value)], dtype='Float64')
-                                for name, value in measures.items()}})
+        projected = area * valid_count
+        measures = {'projected_area_m2': _surface_area_float(projected)}
+        mean = [(lo + hi) / 2 for lo, hi in zip(low, high)]
+        bounds = {'surface_area_low_m2': low, 'surface_area_high_m2': high,
+                  'surface_area_mean_m2': mean,
+                  'surface_to_projected_ratio': [value / projected for value in mean]}
+        for name, (lower, upper) in bounds.items():
+            # All terms are positive. A rational tie has only rational roots,
+            # which become exact once the dyadic precision is sufficient.
+            number = _surface_area_float(lower, upper)
+            if number is None:
+                break
+            measures[name] = number
+        else:
+            break
+        bits *= 2
+
+    total = max(source.RasterXSize - 1, 0) * max(source.RasterYSize - 1, 0)
+    counts = {'total_quad_count': total, 'valid_quad_count': valid_count,
+              'invalid_quad_count': total - valid_count}
+    return pd.DataFrame({**{name: pd.array([value], dtype='int64') for name, value in counts.items()},
+                         **{name: pd.array([value], dtype='Float64') for name, value in measures.items()}})
 
 _SIGHT_MESSAGES = {
     key: (zh.replace('DEM 填洼', 'DEM 两点通视'), en.replace('DEM depression filling', 'DEM line of sight'))
@@ -6403,6 +6422,82 @@ def _hillshade_error(code):
     return ValueError(_HILLSHADE_MESSAGES[code][1 if _DISK_LANGUAGE.get() == 'en' else 0])
 
 
+def _stabilize_horn(values, window, dx, dy, horizontal_metres, local_north, processing, options):
+    """Preserve native Horn rounding unless a stencil or metric projection loses range."""
+    with np.errstate(over='ignore', invalid='ignore'):
+        samples = window.astype(np.float32)
+        a, b, c, d, e, f, g, h, i = _boundary_neighbours(samples)
+        col = ((c + f + f + i) - (a + d + d + g)).astype(np.float64)
+        up = ((a + b + b + c) - (g + h + h + i)).astype(np.float64)
+    # The optimized square-grid hillshade kernel can omit the centre.
+    complete = np.isfinite(e)
+    for neighbour in (a, b, c, d, f, g, h, i):
+        complete &= np.isfinite(neighbour)
+    values[~complete] = np.nan
+    overflow = complete & (~np.isfinite(col) | ~np.isfinite(up))
+    if overflow.any():
+        # Widen sums of the same rounded samples only where Float32 overflowed.
+        a, b, c, d, _, f, g, h, i = (v[overflow].astype(float) for v in _boundary_neighbours(samples))
+        col[overflow] = (c + f + f + i) - (a + d + d + g)
+        up[overflow] = (a + b + b + c) - (g + h + h + i)
+
+    if processing == 'aspect':
+        # Axis correction amplifies a Float32 bearing step by up to the
+        # axis ratio. Project components first if this exceeds 0.00005°.
+        angular_step = float(np.spacing(np.float32(360.)))
+        scale = min(dx, dy)
+        if angular_step * max(dx, dy) > 5e-5 * scale or scale < np.finfo(float).tiny:
+            repair = complete
+        else:
+            angle = np.radians(values)
+            if local_north:
+                bearing = np.degrees(np.arctan2(np.sin(angle) * (scale / dx), np.cos(angle) * (scale / dy)))
+                values[:] = (bearing + local_north) % 360.
+            else:
+                values[:] = np.degrees(np.arctan2(np.sin(angle) / dx, np.cos(angle) / dy)) % 360.
+            repair = overflow
+        valid = repair & ((col != 0.) | (up != 0.))
+        values[repair] = np.nan
+        east = col[valid] * (scale / dx)
+        north = up[valid] * (scale / dy)
+        values[valid] = (np.degrees(np.arctan2(-east, -north)) + local_north) % 360.
+        values[values == 360.] = 0.
+        return
+
+    # Scale the normal as a whole before dividing by a possibly tiny cell size.
+    dx, dy = dx * horizontal_metres, dy * horizontal_metres
+    scale = min(dx, dy, 1.)
+    east, north, vertical = col * (scale / dx), up * (scale / dy), 8. * scale
+    # GDAL can square either the raw differences (square hillshade) or
+    # the metric differences. Keep its exact bits in the ordinary range.
+    limits = np.finfo(np.float32)
+    tiny = float(limits.tiny)
+    low, high = math.sqrt(tiny), math.sqrt(limits.max)
+    magnitude = np.hypot(east, north)
+    unsafe = overflow | (magnitude > high*scale) | ((magnitude > 0.) & (magnitude < low*scale))
+    if processing == 'hillshade' and dx == dy:
+        raw = np.hypot(col, up)
+        unsafe |= (raw > high) | ((raw > 0.) & (raw < low))
+    if min(dx, dy) < tiny or max(dx, dy) > 1. / tiny:
+        unsafe[:] = True
+    repair = complete & unsafe
+    if not repair.any():
+        return
+    if processing == 'slope':
+        if options['slopeFormat'] == 'percent':
+            with np.errstate(over='ignore'):
+                percent = (100. * magnitude[repair] / vertical).astype(np.float32)
+            values[repair] = np.where(np.isfinite(percent), percent, np.nan)
+        else:
+            values[repair] = np.degrees(np.arctan2(magnitude[repair], vertical)).astype(np.float32)
+    else:
+        azimuth, altitude = math.radians(options['azimuth']), math.radians(options['altitude'])
+        along_light = east[repair]*math.sin(azimuth) + north[repair]*math.cos(azimuth)
+        dot = vertical*math.sin(altitude) - along_light*math.cos(altitude)
+        cosine = dot / np.hypot(vertical, magnitude[repair])
+        values[repair] = np.floor(1.5 + 254. * np.maximum(0., cosine))
+
+
 def _terrain(input_raster, elevation_unit, band, processing, **options):
     diagnostic = {'slope': _slope_error, 'aspect': _aspect_error, 'hillshade': _hillshade_error}[processing]
     source, horizontal_metres, _ = _dem_source(
@@ -6433,22 +6528,12 @@ def _terrain(input_raster, elevation_unit, band, processing, **options):
     destination.SetUnitType('degree' if processing == 'aspect' else
                             'percent' if options.get('slopeFormat') == 'percent' else
                             'degree' if processing == 'slope' else '')
-    if processing == 'aspect' and local_north:
-        scale = min(dx, dy)
-        east_weight, north_weight = scale / dx, scale / dy
-    for x, y, arrays, masks in _blocks(raw, [1]):
+    for x, y, window in _cell_neighbourhood_blocks(source, 1):
+        height, width = window.shape[0] - 2, window.shape[1] - 2
+        _, _, arrays, masks = next(_blocks(raw, [1], window=(x, y, width, height)))
         values = arrays[0].copy()
         values[~masks[0]] = np.nan
-        if processing == 'aspect':
-            # GDAL's aspect uses unscaled pixel-axis Horn derivatives.
-            angle = np.radians(values)
-            if local_north:
-                bearing = np.degrees(np.arctan2(np.sin(angle) * east_weight, np.cos(angle) * north_weight))
-                values = (bearing + local_north) % 360.
-                values[values == 360.] = 0.
-            else:
-                values = np.degrees(np.arctan2(np.sin(angle) / dx, np.cos(angle) / dy)) % 360.
-        height, width = values.shape
+        _stabilize_horn(values, window, dx, dy, horizontal_metres, local_north, processing, options)
         destination.WriteRaster(x, y, width, height, values.tobytes(), buf_type=gdal.GDT_Float64)
     destination = raw = source = None
     output.FlushCache()

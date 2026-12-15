@@ -124,6 +124,7 @@ func SetupRouter(
 		api.POST("/maps", permission(serviceauthorization.PermissionServiceDefinitionCreate), maps.Create)
 		api.POST("/maps/:id/publish", permission(serviceauthorization.PermissionServiceDefinitionPublish), maps.Publish)
 		api.POST("/maps/:id/offline", permission(serviceauthorization.PermissionServiceDefinitionOffline), maps.Offline)
+		api.POST("/maps/:id/access-grants/member-search", permission(serviceauthorization.PermissionServiceMapAccessUpdate), maps.SearchMembers)
 		api.GET("/maps/:id/access-grants", permission(serviceauthorization.PermissionServiceMapAccessUpdate), maps.ListAccessGrants)
 		api.PUT("/maps/:id/access-grants/:membership_id", permission(serviceauthorization.PermissionServiceMapAccessUpdate), maps.GrantAccess)
 		api.DELETE("/maps/:id/access-grants/:membership_id", permission(serviceauthorization.PermissionServiceMapAccessUpdate), maps.RevokeAccess)
@@ -162,6 +163,7 @@ func SetupRouter(
 			access := api.Group("/application-access/:kind/:id")
 			access.Use(permission(serviceauthorization.PermissionServiceApplicationAccessUpdate))
 			access.GET("", handler.List)
+			access.POST("/member-search", handler.SearchMembers)
 			access.PUT("/:target/:target_id", handler.Grant)
 			access.DELETE("/:target/:target_id", handler.Revoke)
 		}

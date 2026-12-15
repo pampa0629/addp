@@ -17,11 +17,11 @@
         <el-tab-pane v-if="$slots.invoke" name="invoke" :label="t('service.management.invoke')" lazy><slot name="invoke" /></el-tab-pane>
         <el-tab-pane v-if="kind === 'map' && service.published && service.publisher_self && auth.hasPermission('service.map_access.update')"
           name="members" :label="t('service.memberAccess.title')" lazy>
-          <MapMemberAccess :service-id="service.id" />
+          <MapMemberAccess :key="service.id" :service-id="service.id" />
         </el-tab-pane>
         <el-tab-pane v-if="mayCheckAccess && showAccess" name="access" :label="t('service.access.title')" />
       </el-tabs>
-      <ServiceApplicationAccess v-if="mayCheckAccess" v-show="tab === 'access'" :kind="kind" :service-id="service.id"
+      <ServiceApplicationAccess v-if="mayCheckAccess" :key="kind + service.id" v-show="tab === 'access'" :kind="kind" :service-id="service.id"
         @visibility="setAccessVisibility" />
     </template>
     <el-empty v-else-if="!loading" :description="emptyText || t('service.common.loadFailed')" />

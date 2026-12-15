@@ -15,7 +15,12 @@ import (
 
 const cdcCaptureTriggerSeconds = 60
 
-var cdcRiskCodes = []string{"cdc_source_recovery_lost", "cdc_buffer_recovery_lost", "cdc_capture_failed", "cdc_consumer_stalled", "cdc_capture_delayed", "cdc_backlog_high"}
+var cdcRiskCodes = []string{"cdc_source_recovery_lost", "cdc_buffer_recovery_lost", "cdc_capture_failed", "cdc_consumer_stalled", "cdc_capture_delayed", "cdc_backlog_high", cdcWriteBlocked, cdcWriteUnverified}
+
+func cdcRiskFingerprint(row commonClient.TransferCDCRiskItem, code string) string {
+	digest := sha256.Sum256([]byte(fmt.Sprintf("cdc-risk|%d|%d|%d|%s", row.TenantID, row.TaskID, row.Generation, code)))
+	return hex.EncodeToString(digest[:])
+}
 
 type cdcRiskReader interface {
 	ReadCDCRisks(context.Context, uint) (*commonClient.TransferCDCRisks, error)
@@ -24,7 +29,7 @@ type cdcRiskReader interface {
 func (s *AlertService) SetCDCRiskReader(reader cdcRiskReader) { s.cdcRiskReader = reader }
 
 // evaluateCDCRisks never treats an unavailable or incomplete Owner inventory as recovery.
-func (s *AlertService) evaluateCDCRisks(ctx context.Context, now time.Time) ([]activeAlertSignal, []string, error) {
+func (s *AlertService) evaluateCDCRisks(ctx context.Context, clock func() time.Time) ([]activeAlertSignal, []string, error) {
 	var existing []monitorModels.AlertIncident
 	if err := s.db.WithContext(ctx).Where("signal_code IN ? AND status IN ?", cdcRiskCodes, []string{monitorModels.AlertStatusOpen, monitorModels.AlertStatusAcknowledged}).Find(&existing).Error; err != nil {
 		return nil, nil, err
@@ -34,7 +39,7 @@ func (s *AlertService) evaluateCDCRisks(ctx context.Context, now time.Time) ([]a
 		all = append(all, incident.Fingerprint)
 	}
 	if s.cdcRiskReader == nil {
-		_, _, err := s.evaluateCDCPerformanceRules(ctx, nil, false, now)
+		_, _, err := s.evaluateCDCWindows(ctx, nil, false, nil, nil, clock())
 		return nil, all, err
 	}
 	probe, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -45,7 +50,7 @@ func (s *AlertService) evaluateCDCRisks(ctx context.Context, now time.Time) ([]a
 		page, err := s.cdcRiskReader.ReadCDCRisks(probe, after)
 		if err != nil {
 			slog.Warn("CDC task risk inventory unavailable; existing incidents retained")
-			_, _, err := s.evaluateCDCPerformanceRules(ctx, nil, false, now)
+			_, _, err := s.evaluateCDCWindows(ctx, nil, false, nil, nil, clock())
 			return nil, all, err
 		}
 		rows = append(rows, page.Items...)
@@ -54,6 +59,9 @@ func (s *AlertService) evaluateCDCRisks(ctx context.Context, now time.Time) ([]a
 		}
 		after = page.NextAfterID
 	}
+	// Transfer samples target writes while serving each page. Check the entire
+	// inventory at receipt, including early pages whose evidence may have expired.
+	now := clock()
 	signals := make([]activeAlertSignal, 0)
 	preserve := []string{}
 	for _, row := range rows {
@@ -63,7 +71,7 @@ func (s *AlertService) evaluateCDCRisks(ctx context.Context, now time.Time) ([]a
 		risks := []commonClient.CDCRiskObservation{row.Source, row.Buffer}
 		for i, risk := range risks {
 			code := cdcRiskCodes[i]
-			known := row.State == "observing" && risk.State != "unknown" && risk.SampledAt != nil && risk.ExpiresAt != nil && !risk.SampledAt.After(now) && risk.ExpiresAt.After(now)
+			known := row.State == "observing" && risk.State != "unknown" && currentCDCSample(risk.SampledAt, risk.ExpiresAt, now)
 			if !known {
 				for _, incident := range existing {
 					if incident.TenantID == int(row.TenantID) && incident.SourceTaskID == strconv.FormatUint(uint64(row.TaskID), 10) && incident.SignalCode == code {
@@ -75,12 +83,11 @@ func (s *AlertService) evaluateCDCRisks(ctx context.Context, now time.Time) ([]a
 			if risk.State != "active" {
 				continue
 			}
-			digest := sha256.Sum256([]byte(fmt.Sprintf("cdc-risk|%d|%d|%d|%s", row.TenantID, row.TaskID, row.Generation, code)))
-			signals = append(signals, activeAlertSignal{TenantID: int(row.TenantID), Module: "transfer", TaskType: "sync", SourceTaskID: strconv.FormatUint(uint64(row.TaskID), 10), ExecutionID: row.ExecutionID, Code: code, Severity: monitorModels.AlertSeverityCritical, Fingerprint: hex.EncodeToString(digest[:]), Details: commonModels.JSONMap{"generation": strconv.FormatUint(row.Generation, 10), "reason": risk.Reason, "sampled_at": risk.SampledAt.UTC().Format(time.RFC3339Nano)}})
+			signals = append(signals, activeAlertSignal{TenantID: int(row.TenantID), Module: "transfer", TaskType: "sync", SourceTaskID: strconv.FormatUint(uint64(row.TaskID), 10), ExecutionID: row.ExecutionID, Code: code, Severity: monitorModels.AlertSeverityCritical, Fingerprint: cdcRiskFingerprint(row, code), Details: commonModels.JSONMap{"generation": strconv.FormatUint(row.Generation, 10), "reason": risk.Reason, "sampled_at": risk.SampledAt.UTC().Format(time.RFC3339Nano)}})
 		}
 
 		capture := row.Capture
-		known := row.State == "observing" && (capture.State == "healthy" || capture.State == "failed") && capture.SampledAt != nil && capture.ExpiresAt != nil && !capture.SampledAt.After(now) && capture.ExpiresAt.After(now)
+		known := row.State == "observing" && (capture.State == "healthy" || capture.State == "failed") && currentCDCSample(capture.SampledAt, capture.ExpiresAt, now)
 		if !known {
 			for _, incident := range existing {
 				if incident.TenantID == int(row.TenantID) && incident.SourceTaskID == strconv.FormatUint(uint64(row.TaskID), 10) && incident.SignalCode == cdcRiskCodes[2] {
@@ -90,8 +97,7 @@ func (s *AlertService) evaluateCDCRisks(ctx context.Context, now time.Time) ([]a
 			continue
 		}
 		if capture.State == "failed" {
-			digest := sha256.Sum256([]byte(fmt.Sprintf("cdc-risk|%d|%d|%d|%s", row.TenantID, row.TaskID, row.Generation, cdcRiskCodes[2])))
-			fingerprint := hex.EncodeToString(digest[:])
+			fingerprint := cdcRiskFingerprint(row, cdcRiskCodes[2])
 			opened := false
 			for _, incident := range existing {
 				if incident.Fingerprint == fingerprint {
@@ -105,6 +111,6 @@ func (s *AlertService) evaluateCDCRisks(ctx context.Context, now time.Time) ([]a
 			signals = append(signals, activeAlertSignal{TenantID: int(row.TenantID), Module: "transfer", TaskType: "sync", SourceTaskID: strconv.FormatUint(uint64(row.TaskID), 10), ExecutionID: row.ExecutionID, Code: cdcRiskCodes[2], Severity: monitorModels.AlertSeverityWarning, Fingerprint: fingerprint, Details: commonModels.JSONMap{"generation": strconv.FormatUint(row.Generation, 10), "reason": capture.Reason, "sampled_at": capture.SampledAt.UTC().Format(time.RFC3339Nano), "failed_since": capture.FailedSince.UTC().Format(time.RFC3339Nano), "trigger_seconds": cdcCaptureTriggerSeconds}})
 		}
 	}
-	more, keep, err := s.evaluateCDCPerformanceRules(ctx, rows, true, now)
+	more, keep, err := s.evaluateCDCWindows(ctx, rows, true, existing, signals, now)
 	return append(signals, more...), append(preserve, keep...), err
 }

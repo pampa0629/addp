@@ -513,7 +513,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "通过 Deployment 对应适配器执行最小真实请求，验证端点、凭据与上游模型 | Perform a minimal real request through the deployment adapter to verify the endpoint, credential, and upstream model",
+                "description": "远程部署验证端点、凭据与模型，本机 CPU 部署验证平台包并运行合成样本 | Verify the endpoint, credential and model for remote deployments or validate the platform package and run its synthetic sample for local CPU deployments",
                 "produces": [
                     "application/json"
                 ],
@@ -537,8 +537,32 @@
                             "$ref": "#/definitions/github_com_addp_inference_internal_service.ProbeResponse"
                         }
                     },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/inference.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/inference.ErrorResponse"
+                        }
+                    },
                     "502": {
                         "description": "Bad Gateway",
+                        "schema": {
+                            "$ref": "#/definitions/inference.ErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/inference.ErrorResponse"
+                        }
+                    },
+                    "504": {
+                        "description": "Gateway Timeout",
                         "schema": {
                             "$ref": "#/definitions/inference.ErrorResponse"
                         }
@@ -1209,6 +1233,35 @@
         }
     },
     "definitions": {
+        "github_com_addp_inference_internal_modelpackage.ModelInfo": {
+            "type": "object",
+            "properties": {
+                "digest": {
+                    "type": "string"
+                },
+                "height": {
+                    "type": "integer"
+                },
+                "label": {
+                    "type": "string"
+                },
+                "reused": {
+                    "type": "boolean"
+                },
+                "revision": {
+                    "type": "string"
+                },
+                "step": {
+                    "type": "integer"
+                },
+                "threshold": {
+                    "type": "number"
+                },
+                "width": {
+                    "type": "integer"
+                }
+            }
+        },
         "github_com_addp_inference_internal_service.CredentialStatus": {
             "type": "object",
             "properties": {
@@ -1270,6 +1323,7 @@
                     "type": "string"
                 },
                 "upstream_model": {
+                    "description": "本机 CPU 部署绑定不可变的模型包 SHA-256 | Local CPU deployments pin an immutable package SHA-256.",
                     "type": "string"
                 }
             }
@@ -1319,6 +1373,9 @@
                 "adapter_type": {
                     "type": "string"
                 },
+                "cpu": {
+                    "$ref": "#/definitions/github_com_addp_inference_internal_modelpackage.ModelInfo"
+                },
                 "model_deployment_id": {
                     "type": "string"
                 },
@@ -1329,6 +1386,7 @@
                     "type": "boolean"
                 },
                 "status_code": {
+                    "description": "上游 HTTP 状态，本机 CPU 无上游 HTTP 请求时为 0 | Upstream HTTP status, zero for a local CPU probe.",
                     "type": "integer"
                 }
             }
@@ -1381,6 +1439,7 @@
                     }
                 },
                 "endpoint": {
+                    "description": "本机 CPU 仅允许平台使用 local://cpu | Only platform providers may use local://cpu for local CPU inference.",
                     "type": "string"
                 },
                 "name": {

@@ -130,10 +130,10 @@ func main() {
 			return taskRepository.WithCDCTargetWrite(ctx, task, engineID, func(writeCtx context.Context, approvedVersion int64) error {
 				engine, err := lookupTarget(writeCtx, task.TenantID, engineID)
 				if err != nil {
-					return err
+					return fmt.Errorf("%w: %w", continuous.ErrTargetUnverified, err)
 				}
 				if engine == nil || engine.ID != engineID || engine.Version != approvedVersion {
-					return fmt.Errorf("CDC target engine revision has changed")
+					return continuous.ErrTargetChanged
 				}
 				return operation(writeCtx, approvedVersion)
 			})

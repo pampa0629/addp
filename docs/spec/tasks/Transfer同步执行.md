@@ -407,7 +407,13 @@ T0/T1 覆盖共享 DTO、持续时间及中断语义，Transfer／Monitor Postgr
 
 正式 pause 或等待 Schema 审批只暂停消费停滞及积压规则，清空待触发／待恢复窗口；保留已打开事件及 LastObservedAt，不因暂停发送关闭或重复通知。页面明确暂停评估，恢复运行后从新窗口开始；捕获延迟、捕获失败和不可恢复风险仍按其原条件评估。Stop 完成或当前完整清单明确移除目标结束事件；读取失败不按缺失恢复。
 
-原 Transfer 机器入口升级为 `transfer.cdc_risk_observations/v3` 单一路线，安全投影新增当前 desired_state、是否 schema blocked、任务名称及实际 source_type、缓冲位点与初始快照提交完成标记、延迟及事件活动事实。活动只从本 Connector streaming MBean 的 TotalNumberOfEventsSeen／MilliSecondsSinceLastEvent 白名单取得，不读取 LastEvent 或消息正文。Transfer 持久发布精确计数与采样时间；Monitor 的规则行持久保存当前 generation、上个有效样本、连续触发／恢复窗口及评估说明，重启不能把停机时间算作持续证据。事件与阈值公开值均为安全摘要，不公开内部资源名。
+原 Transfer 机器入口升级为 `transfer.cdc_risk_observations/v4` 单一路线，安全投影新增当前 desired_state、是否 schema blocked、任务名称及实际 source_type、缓冲位点与初始快照提交完成标记、延迟及事件活动事实。活动只从本 Connector streaming MBean 的 TotalNumberOfEventsSeen／MilliSecondsSinceLastEvent 白名单取得，不读取 LastEvent 或消息正文。Transfer 持久发布精确计数与采样时间；Monitor 的规则行持久保存当前 generation、上个有效样本、连续触发／恢复窗口及评估说明，重启不能把停机时间算作持续证据。事件与阈值公开值均为安全摘要，不公开内部资源名。
+
+`desired_state` 取用户期望状态。只有处于观测中的 running 任务才有 `target_write` 样本，包含首次快照及尚未取得目标连接的阶段。批准失效和连接失败不会把期望状态改成暂停。Transfer 从本页平台库时间生成 `sampled_at = observed_at`，有效期最长 45 秒，有效批准更早到期时提前截止，ready 还受执行租约限制。`since` 仅标记已知的业务发生时间。Monitor 根据连续有效样本自行维护判定窗口，不能用单次读到的历史起点折算。
+
+- `blocked` 区分批准撤销、过期、缺失、目标变化（`approval_revoked`、`approval_expired`、`approval_missing`、`target_changed`）、目标连接发放或连接失败（`connection_unavailable`）、结构阻塞（`schema_change`）和本代缓冲缺口（`buffer_position_lost`）。自动重试只沿当前执行的直接前驱读取同租户同任务的失败，重新批准或新代次之前的失败不沿用。
+- `unknown/unverified` 表示本次核验缺少可信依据。无样本、过期或 `unknown` 无原因均不能证明恢复。重新批准、连接准备成功、空闲、仅跳过控制消息或重放已入账批次均不能作为写入恢复依据。
+- `ready` 必须有当前运行执行在当前捕获代次、当前批准版本下完成业务写入并提交平台位点后的 `last_committed_at`。批准版本取自实际写入持锁范围，旧批次迟到的回执不能替新批准证明恢复。只发布安全摘要，不下发连接信息、明细错误或业务行。Transfer、持续 Worker 和 Monitor 需按同一版本部署。
 
 API 沿现有 alert-rules 的 CRUD，增加 backlog_threshold 和只读 CDC 评估摘要；规则目标从 Owner 当前 CDC 清单取得，不用已结束 execution 推断当前 CDC 类型；前端按目标展示可用类型，捕获延迟规则仅开放已有定向活动观测的 PostgreSQL 源端，后端同样拒绝其他源端配置本规则。任务代次去重、编辑／禁用规则结束旧事件、TaskHistory 读取、通知 outbox 沿原机制；规则与当前版本在落事件处再次核对。T1 覆盖时间边界及暂停／未知，标准 Transfer／Monitor PostgreSQL T2 覆盖持久、隔离、生命周期和通知；受控浏览器覆盖中英文配置与状态。既有 CDC 指标／JMX 门禁覆盖白名单，CI 自动发现现有 owner 路径，不新增测试入口。
 
