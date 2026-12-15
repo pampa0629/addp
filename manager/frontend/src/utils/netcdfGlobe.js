@@ -15,13 +15,16 @@ export function globeSliceSelection(variable, index, roles = ['latitude', 'longi
 }
 
 // Keep the same limits as Manager grid_slice. A singleton uses the original wire format.
+const maxBatchWindows = 4
+const profileRows = 128
+
 function* sliceRequests(windows, batchSupported) {
   const encoder = new TextEncoder()
   let batch = [], cells = 0
   for (const window of windows) {
     const { curtain, width, height } = window
     const count = curtain ? curtain.depth_indices.length * curtain.columns.length : width * height
-    if (batch.length && (!batchSupported || batch.length === 4 || cells + count > 12288 ||
+    if (batch.length && (!batchSupported || batch.length === maxBatchWindows || cells + count > 12288 ||
         encoder.encode(JSON.stringify({ batch: [...batch, window] })).length > 4096)) {
       yield batch
       batch = []
@@ -52,14 +55,24 @@ export async function readSliceBatch(windows, loadSlice, signal, { globe, versio
 }
 
 // Read a single source column in bounded windows, without globe display strides.
-export async function readDepthProfile({ variable, globe, x, y, version }, loadSlice, signal) {
+function depthWindows({ variable, globe, x, y }) {
   const { axes } = globeSliceSelection(variable, y, ['depth', 'longitude'])
-  const samples = [], windows = []
-  for (let offset = 0; offset < globe.depth.length; offset += 128) {
-    const height = Math.min(128, globe.depth.length - offset)
+  const windows = []
+  for (let offset = 0; offset < globe.depth.length; offset += profileRows) {
+    const height = Math.min(profileRows, globe.depth.length - offset)
     windows.push({ variable: variable.name, axes, indices: [y], x, y: offset, width: 1, height })
   }
-  const slices = await readSliceBatch(windows, loadSlice, signal, { globe, version })
+  return windows
+}
+
+export async function readDepthProfile(target, loadSlice, signal) {
+  const windows = depthWindows(target)
+  const slices = await readSliceBatch(windows, loadSlice, signal, target)
+  return profileSamples(target.globe, windows, slices)
+}
+
+function profileSamples(globe, windows, slices) {
+  const samples = []
   for (const [i, slice] of slices.entries()) {
     const { y: offset, height } = windows[i]
     if (slice.values.length !== height || slice.valid.length !== height) {
@@ -70,6 +83,37 @@ export async function readDepthProfile({ variable, globe, x, y, version }, loadS
     }
   }
   return samples
+}
+
+// Only attach a full column when it fits beside the exact cell in one request.
+// Never hold the point behind a second batch or sample the overview texture.
+export async function readGlobePoint(target, plane, loadSlice, signal, includeProfile) {
+  const { globe, x, y } = target
+  const { variable, axes, indices } = plane
+  const point = { variable, axes, indices, x, y, width: 1, height: 1 }
+  let windows = [point]
+  if (includeProfile && globe.batch_supported === true &&
+      globe.depth.length <= (maxBatchWindows - 1) * profileRows) {
+    const combined = [point, ...depthWindows(target)]
+    const first = sliceRequests(combined, true).next().value
+    if (first.length === combined.length) windows = combined
+  }
+  const slices = await readSliceBatch(windows, loadSlice, signal, target)
+  for (const [i, slice] of slices.entries()) {
+    const expected = windows[i]
+    const actual = slice.selection
+    if (!actual || Object.keys(actual).length !== Object.keys(expected).length ||
+        Object.keys(expected).some(key => JSON.stringify(actual[key]) !== JSON.stringify(expected[key])) ||
+        [slice.values, slice.valid].some(rows => !Array.isArray(rows) || rows.length !== expected.height ||
+          rows.some(row => !Array.isArray(row) || row.length !== 1))) {
+      throw new Error('Unexpected NetCDF point or profile window')
+    }
+  }
+  const value = sampleAt(slices[0], 0, 0, globe.depth[indices[0]]).value
+  if (windows.length === 1) return { value }
+  const samples = profileSamples(globe, windows.slice(1), slices.slice(1))
+  if (samples[indices[0]].value !== value) throw new Error('Inconsistent NetCDF point and profile')
+  return { value, samples }
 }
 
 export function nearestCoordinate(axis, value, circular = false) {

@@ -3,11 +3,14 @@ package engineaccess
 import (
 	"context"
 	"errors"
+	"strings"
+	"unicode/utf8"
 
 	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/authorization"
 	"github.com/addp/common/client"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // CheckServiceMapRenderRead is the fixed addp-service observation. The publisher
@@ -78,4 +81,30 @@ func mapUserLookupError(err error) error {
 		return commonapi.ErrForbidden
 	}
 	return err
+}
+
+// ServiceMembers uses the same tenant, user and validity checks as a grant.
+// Only the Service runtime may resolve IDs already stored on its own grants.
+func (s *Service) ServiceMembers(ctx context.Context, tenant int64, request client.ServiceMemberLookup) ([]client.ServiceMember, error) {
+	term := strings.TrimSpace(request.Search)
+	ids := request.MembershipIDs
+	hasTerm, hasIDs := term != "", len(ids) > 0
+	if tenant <= 0 || hasTerm == hasIDs || len(ids) > client.ServiceMemberBatchSize || utf8.RuneCountInString(term) > 128 {
+		return nil, commonapi.ErrBadRequest
+	}
+	q := s.repository.activeMapUsers(tenant).WithContext(ctx).
+		Joins("JOIN system.users u ON u.id = p.id").
+		Joins("LEFT JOIN system.local_accounts a ON a.user_id = p.id").
+		Select("m.id AS membership_id, u.display_name, COALESCE(a.username, '') AS username")
+	if hasIDs {
+		q = q.Where("m.id IN ?", ids).Order("m.id")
+	} else {
+		pattern := "%" + strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(term) + "%"
+		q = q.Where("(LOWER(u.display_name) LIKE LOWER(?) ESCAPE '!' OR LOWER(a.username) LIKE LOWER(?) ESCAPE '!')", pattern, pattern).
+			Order(clause.OrderBy{Expression: clause.Expr{SQL: "CASE WHEN LOWER(a.username) = LOWER(?) THEN 0 WHEN LOWER(u.display_name) = LOWER(?) THEN 1 ELSE 2 END, m.id", Vars: []any{term, term}}}).
+			Limit(20)
+	}
+	rows := make([]client.ServiceMember, 0)
+	err := q.Scan(&rows).Error
+	return rows, err
 }

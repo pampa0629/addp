@@ -96,9 +96,11 @@ MySQL 的逐表批准仅覆盖已准备好的目标 database 中指定的业务�
 
 首次创建时例程在私有库按任务身份建表并记录 InnoDB TABLE_ID，随后原子改名到获批业务表。重入必须匹配服务器和物理对象；同名替换或登记不完整会中止操作。升级前已经存在且没有物理身份登记的业务表同样中止；应保留原表和位点，使用新任务获批的新表重新初始化。数据事务在目标表元数据锁内复核归属，然后写业务行和位点。Worker 和审批账号均不应拥有 CREATE TEMPORARY TABLES、登记表写入或私有库权限。业务表尚未建立时，MySQL 可要求将逐表 DML 与 CREATE 一并授予，DBA 应在交付账号前撤回多余 CREATE。
 
+自动重试不执行显式 Resume。MySQL 目标两处批准均到期后，管理员对原任务原目标重新批准，System 在新 execution 领取连接时使用独立登记身份锁定已有登记。仅当租户、任务、引擎、目标表、服务器和 apply_identity 一致时，允许按更新的批准版本同步登记，保留原物理身份。同版本须精确一致，缺行不得补建。登记失败、批准或领取复核失败时不发连接。Worker 仍须核验物理表及原位点。重新批准不会主动恢复暂停的任务。
+
 System 从仅挂载给本进程的 `SYSTEM_MYSQL_CDC_REGISTRAR_DIR` 读取 `<租户ID>-<引擎ID>-<引擎版本>.json`，例如 `3-17-2.json`。内容形如 `{"user":"cdc_registrar","password":"<登记账号口令>","tls":true}`，启用 TLS 时校验服务器证书。只从已登记引擎取主机和端口，数据库名来自已批准的目标。引擎版本变化后需重新核对端点并配置对应文件。凭据不通过引擎连接接口下发。凭据缺失、账号与 Worker 相同或目标库拒绝登记均阻断准备。加列审批账号按相同格式放入仅 Transfer API 可读的 `TRANSFER_MYSQL_CDC_SCHEMA_APPROVER_DIR`。
 
-Hosted 场景 `transfer-continuous-events` 的 `native_case=mysql-target` 使用临时 PostgreSQL 源和 MySQL 业务目标。它通过 Gateway 完成逐表审批、首次写入、源端加列后的阻断和批准恢复，并从目标库核对登记版本、物理表身份和业务行。System 和 Transfer API 容器分别只读挂载本身份的凭据，continuous Worker 验证两个挂载点均不可见。运行中的撤权和自然到期分别验收。以已追平目标行、目标库位点和 Transfer 位点为基线，批准失效后在源端提交更新、按主键删除和插入。须在本任务 Kafka 分区读回这三条事件，并核对原执行因目标写入权限被拒而失败，目标行与两个位点保持基线。是否通过以该次固定源码的 Hosted 报告和清理结果为准。
+Hosted 场景 `transfer-continuous-events` 的 `native_case=mysql-target` 使用临时 PostgreSQL 源和 MySQL 业务目标。它通过 Gateway 完成逐表审批、首次写入、源端加列后的阻断和批准恢复，并从目标库核对登记版本、物理表身份和业务行。System 和 Transfer API 容器分别只读挂载本身份的凭据，continuous Worker 验证两个挂载点均不可见。运行中的撤权和自然到期分别验收。以已追平目标行、目标库位点和 Transfer 位点为基线，批准失效后在源端提交更新、按主键删除和插入。须在本任务 Kafka 分区读回这三条事件，并核对原执行因目标写入权限被拒而失败，目标行与两个位点保持基线。两处同时到期后仅重新批准，不显式恢复，核验新执行沿原代次、原物理表和原位点回放三条事件，并比对两处新批准的版本与截止时间。是否通过以该次固定源码的 Hosted 报告和清理结果为准。
 
 管理员在确认的目标 database/schema 内使用原生 SQL 客户端执行对应的初始化脚本：[PostgreSQL](../../../common/engine/plugins/postgresql/cdc_target_init.sql)、[MySQL](../../../common/engine/plugins/mysql/cdc_target_init.sql)、[Oracle](../../../common/engine/plugins/oracle/cdc_target_init.sql)。Oracle 使用 SQL*Plus 或 SQLcl 脚本模式。已确定用途的目标可在部署时执行；以后接入的目标在启用时执行。运行账号需要位点表 SELECT、INSERT、UPDATE（PostgreSQL 还需要 schema USAGE）。存量表在运行时核验，初始化脚本保留历史位点。
 

@@ -26,6 +26,7 @@ type sourceReadCheckService interface {
 	CheckServiceMapPublishRead(context.Context, string, engineaccess.SourceReadCheckRequest) (*engineaccess.SourceReadCheck, error)
 	CheckServiceMapRenderRead(context.Context, int64, client.ServiceMapRenderReadRequest) (*engineaccess.SourceReadCheck, error)
 	CheckServiceMapRecipient(context.Context, int64, int64) error
+	ServiceMembers(context.Context, int64, client.ServiceMemberLookup) ([]client.ServiceMember, error)
 	CheckDevelopWorkflowResultRead(context.Context, string, engineaccess.SourceReadCheckRequest) (*engineaccess.SourceReadCheck, error)
 }
 
@@ -109,6 +110,7 @@ func RegisterEngineAccessSourceReadCheckRoutes(api *gin.RouterGroup, runtime *IA
 		return err
 	}
 	routes.POST("/service-map-render", runtime.Authentication, runtime.ServiceCredential, service, mapClient, mapPermission, handler.CheckServiceMapRender)
+	routes.POST("/service-members", runtime.Authentication, runtime.ServiceCredential, service, mapClient, mapPermission, handler.ServiceMembers)
 	routes.GET("/service-map-recipient/:membership_id", runtime.Authentication, runtime.ServiceCredential, service, mapClient, mapPermission, handler.CheckServiceMapRecipient)
 	mapPublishPermission, err := middleware.NewIAMPermissionGuard(engineaccess.ServiceMapPublishPermission)
 	if err != nil {
@@ -383,4 +385,37 @@ func (h *EngineAccessSourceReadCheckHandler) CheckManagerParquetContent(c *gin.C
 	}
 	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, result)
+}
+
+// ServiceMembers godoc
+// @Summary 检索服务授权的有效成员或批量解析已授权成员 | Find active service recipients or resolve existing grants
+// @Description 仅供 addp-service 按当前租户查询。关键词最多返回 20 人，批量解析最多 100 个成员 ID。 | Only addp-service in its current tenant. Up to 20 matches or 100 membership IDs per lookup.
+// @Tags 源数据读取检查 | Source Data Read Checks
+// @Security BearerAuth
+// @Accept json
+// @Produce json
+// @Param request body client.ServiceMemberLookup true "姓名或账号关键词，或已有授权的成员 ID | Name or username term, or existing membership IDs"
+// @Success 200 {array} client.ServiceMember
+// @Failure 400,401,403,500 {object} IAMErrorResponse
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["system.service_map_access.execute"]
+// @Router /engine-access/read-checks/service-members [post]
+func (h *EngineAccessSourceReadCheckHandler) ServiceMembers(c *gin.Context) {
+	commonapi.NoStore(c)
+	var request client.ServiceMemberLookup
+	if c.Request.URL.RawQuery != "" || commonapi.BindOptionalJSONStrict(c, &request) != nil {
+		respondIAMError(c, commonapi.ErrBadRequest)
+		return
+	}
+	_, tenant, _, err := iamTenantActor(c)
+	if err != nil {
+		respondIAMError(c, err)
+		return
+	}
+	rows, err := h.service.ServiceMembers(c.Request.Context(), int64(tenant), request)
+	if err != nil {
+		respondIAMError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, rows)
 }
