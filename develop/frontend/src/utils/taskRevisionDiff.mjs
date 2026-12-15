@@ -10,6 +10,7 @@ function sections(draft) {
   }
   result.set('inputs', inputs)
   result.set('execution', { ...draft.execution_config, timeout: draft.timeout })
+  if (draft.production_bindings?.length) result.set('bindings', draft.production_bindings)
   result.set('layout', draft.editor_layout)
   return result
 }

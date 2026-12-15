@@ -108,7 +108,7 @@ func TestExecuteWithParamsFromParentExecutionQueuesWithoutBackendAuthorization(t
 			}
 			for _, statement := range []string{
 				`CREATE TABLE develop.dev_tasks (
-            version INTEGER NOT NULL DEFAULT 1,
+            version INTEGER NOT NULL DEFAULT 1, production_bindings TEXT,
 			id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id INTEGER NOT NULL, name TEXT NOT NULL,
 			display_name TEXT, dev_type TEXT NOT NULL, content JSON NOT NULL, execution_config JSON,
 			editor_layout JSON, timeout INTEGER, description TEXT, tags TEXT, created_by INTEGER,
@@ -709,7 +709,7 @@ func TestWorkflowSubmissionFreezesRequestLanguageWithoutChangingTask(t *testing.
 		t.Fatal(err)
 	}
 	if err := db.Exec(`CREATE TABLE develop.dev_tasks (
- version INTEGER NOT NULL DEFAULT 1, id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id INTEGER NOT NULL, name TEXT NOT NULL,
+ version INTEGER NOT NULL DEFAULT 1, production_bindings TEXT, id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id INTEGER NOT NULL, name TEXT NOT NULL,
  display_name TEXT, dev_type TEXT NOT NULL, content JSON NOT NULL, execution_config JSON,
  editor_layout JSON, timeout INTEGER, description TEXT, tags TEXT, created_by INTEGER,
  updated_by INTEGER, created_at DATETIME, updated_at DATETIME, deleted_at DATETIME,

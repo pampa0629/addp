@@ -53,3 +53,11 @@ test('revision comparison aligns workflow nodes by id and preserves parameter ch
   assert.deepEqual(compareTaskDrafts(old, next).filter(row => row.key.startsWith('node/')).map(row => row.status),
     ['modified', 'removed', 'same', 'added'])
 })
+
+test('production mappings are compared separately from the development query', async () => {
+  const { compareTaskDrafts } = await import('../src/utils/taskRevisionDiff.mjs')
+  const before = { content: { query: 'SELECT 1' } }
+  const after = { ...before, production_bindings: [{ role: 'engine', field: 'engine_id', development: { engine_id: 7 }, production: { engine_id: 8 } }] }
+  const changes = compareTaskDrafts(before, after).filter(row => row.status !== 'same')
+  assert.deepEqual(changes.map(row => [row.key, row.status]), [['bindings', 'added']])
+})

@@ -52,7 +52,7 @@ func TestQueryExecutionEventsAgainstPostgres(t *testing.T) {
 	t.Run("upgrade preserves saved definitions without inventing revisions", func(t *testing.T) {
 		db := database(t)
 		original := createQueryExecutionTestTask(t, db)
-		if err := db.Exec("ALTER TABLE develop.dev_tasks DROP COLUMN version").Error; err != nil {
+		if err := db.Exec("ALTER TABLE develop.dev_tasks DROP COLUMN version, DROP COLUMN production_bindings").Error; err != nil {
 			t.Fatal(err)
 		}
 		if err := db.AutoMigrate(&models.DevTask{}, &models.DevTaskRevision{}); err != nil {

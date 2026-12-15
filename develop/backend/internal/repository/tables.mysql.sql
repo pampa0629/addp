@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS dev_tasks (
     `last_execution_status` varchar(50),
     `last_run_at` datetime(6),
     `version` bigint NOT NULL DEFAULT 1,
+    `production_bindings` json,
     PRIMARY KEY (id),
     KEY idx_dev_tasks_status (status),
     KEY idx_dev_tasks_tenant_type (tenant_id, dev_type),

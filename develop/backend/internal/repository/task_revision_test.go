@@ -49,6 +49,7 @@ func checkRevisionStorage(t *testing.T, db *gorm.DB) {
 	if err := r.UpdateLastExecution(task.ID, 7, "production-id", "success", time.Now()); err != nil {
 		t.Fatal(err)
 	}
+	task.ProductionBindings = []models.TaskBinding{{Role: "target", Node: "a", Field: "target_resource", Development: models.EnvironmentResource{Locator: "addp://engine/7/path/public?type=schema", Name: "test"}, Production: models.EnvironmentResource{Locator: "addp://engine/8/path/geo?type=schema", Name: "正式"}}}
 	task.Timeout = 40
 	if err := r.Update(task); err != nil {
 		t.Fatal(err)
@@ -60,9 +61,27 @@ func checkRevisionStorage(t *testing.T, db *gorm.DB) {
 	if err != nil || task.LastExecutionID == nil || *task.LastExecutionID != "production-id" || task.Version != 4 {
 		t.Fatalf("latest execution overwritten: %v %v", task, err)
 	}
+	second, err := r.Revision(ctx, 7, task.ID, 2)
+	if err != nil || len(second.Draft.ProductionBindings) != 1 || second.Draft.ProductionBindings[0].Production.Name != "正式" {
+		t.Fatalf("stored production bindings: %v %v", second, err)
+	}
 	old, err := r.Revision(ctx, 7, task.ID, 1)
-	if err != nil || old.ContentHash != first.ContentHash || old.Draft.Content["workflow_definition"] == nil || old.Draft.EditorLayout["nodes"] == nil || old.Draft.Timeout != 300 {
+	if err != nil || len(old.Draft.ProductionBindings) != 0 || old.ContentHash != first.ContentHash || old.Draft.Content["workflow_definition"] == nil || old.Draft.EditorLayout["nodes"] == nil || old.Draft.Timeout != 300 {
 		t.Fatalf("historical revision: %v %v", old, err)
+	}
+	env := *task
+	env.Content = models.DevTaskContent{"query": "must not replace the workflow"}
+	env.Timeout = 900
+	env.ProductionBindings = nil
+	if err := r.UpdateEnvironment(ctx, &env); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.UpdateEnvironment(ctx, task); !errors.Is(err, ErrDevTaskConcurrentUpdate) {
+		t.Fatalf("stale environment update: %v", err)
+	}
+	stored, err := r.FindByID(task.ID, 7)
+	if err != nil || stored.Timeout != 40 || stored.Content["workflow_definition"] == nil || len(stored.ProductionBindings) != 0 || stored.Version != 5 {
+		t.Fatalf("configuration-only write changed draft: %#v %v", stored, err)
 	}
 	if _, err := r.Revision(ctx, 8, task.ID, 1); !errors.Is(err, gorm.ErrRecordNotFound) {
 		t.Fatalf("other tenant: %v", err)

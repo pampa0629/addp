@@ -6,7 +6,7 @@
       <details v-if="draft">
         <summary>{{ label('draft') }} · {{ draft.name }}</summary>
         <pre>{{ JSON.stringify({ content: draft.content, execution_config: draft.execution_config,
-          timeout: draft.timeout, editor_layout: draft.editor_layout }, null, 2) }}</pre>
+          timeout: draft.timeout, editor_layout: draft.editor_layout, production_bindings: draft.production_bindings }, null, 2) }}</pre>
       </details>
       <div class="actions">
         <template v-if="editable">

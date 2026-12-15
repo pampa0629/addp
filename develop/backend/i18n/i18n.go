@@ -11,6 +11,9 @@ var localeFS embed.FS
 
 // Develop 模块消息 key 常量
 const (
+	MsgEnvironmentInvalid              = "develop.environment.invalid"
+	MsgEnvironmentUnavailable          = "develop.environment.unavailable"
+	MsgEnvironmentFailed               = "develop.environment.failed"
 	MsgRevisionInvalid                 = "develop.revision.invalid"
 	MsgRevisionUnchanged               = "develop.revision.unchanged"
 	MsgRevisionFailed                  = "develop.revision.failed"

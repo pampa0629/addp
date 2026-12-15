@@ -15,12 +15,13 @@ import (
 
 // DevTask 是 Develop 私有开发任务定义（SQL 查询、工作流、脚本等）。
 type DevTask struct {
-	Version     int64  `json:"version" gorm:"not null;default:1"`
-	ID          uint   `gorm:"primaryKey" json:"id"`
-	TenantID    uint   `gorm:"not null;index:idx_dev_tasks_tenant_type" json:"tenant_id"`
-	Name        string `gorm:"size:255;not null" json:"name"`
-	DisplayName string `gorm:"size:255" json:"display_name,omitempty"`
-	DevType     string `gorm:"size:50;not null;index:idx_dev_tasks_tenant_type" json:"dev_type"` // Develop 内部类型：'query' | 'workflow' | 'script'
+	ProductionBindings []TaskBinding `json:"production_bindings,omitempty" gorm:"type:jsonb;serializer:json"`
+	Version            int64         `json:"version" gorm:"not null;default:1"`
+	ID                 uint          `gorm:"primaryKey" json:"id"`
+	TenantID           uint          `gorm:"not null;index:idx_dev_tasks_tenant_type" json:"tenant_id"`
+	Name               string        `gorm:"size:255;not null" json:"name"`
+	DisplayName        string        `gorm:"size:255" json:"display_name,omitempty"`
+	DevType            string        `gorm:"size:50;not null;index:idx_dev_tasks_tenant_type" json:"dev_type"` // Develop 内部类型：'query' | 'workflow' | 'script'
 
 	// 内容存储（根据类型解析）
 	Content DevTaskContent `gorm:"type:jsonb;not null" json:"content"`

@@ -33,7 +33,7 @@ func (r *DevTaskRepository) SubmitRevision(ctx context.Context, tenant, id, user
 		if err != nil {
 			return err
 		}
-		draft := models.TaskDraft{DevType: task.DevType, Content: task.Content, ExecutionConfig: task.ExecutionConfig, EditorLayout: task.EditorLayout, Timeout: task.Timeout}
+		draft := models.TaskDraft{ProductionBindings: task.ProductionBindings, DevType: task.DevType, Content: task.Content, ExecutionConfig: task.ExecutionConfig, EditorLayout: task.EditorLayout, Timeout: task.Timeout}
 		data, err := json.Marshal(draft)
 		if err != nil {
 			return err

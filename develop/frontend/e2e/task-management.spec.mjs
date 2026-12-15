@@ -312,8 +312,8 @@ test('read-only users can inspect workflow history without submit or restore act
   await page.goto('/tasks')
   await page.locator('.el-table__body-wrapper tbody tr').first().getByRole('button', { name: '更多', exact: true }).click()
   const actions = page.locator('.el-dropdown-menu:visible')
-  await expect(actions.getByRole('menuitem')).toHaveText(['版本历史'])
-  await actions.getByRole('menuitem').click()
+  await expect(actions.getByRole('menuitem')).toHaveText(['环境配置', '版本历史'])
+  await actions.getByRole('menuitem', { name: '版本历史' }).click()
   const drawer = page.locator('.el-drawer')
   await drawer.getByRole('button', { name: 'V1' }).click()
   await expect(drawer).toContainText('工作流与节点顺序')
@@ -361,4 +361,127 @@ test('revision drawer compares saved definitions and never retries a stale resto
   await drawer.getByRole('button', { name: '提交版本' }).click()
   await expect(drawer.getByPlaceholder('版本说明')).toHaveValue('')
   expect(calls).toEqual([{ version: 4 }, { version: 5, message: 'new definition' }])
+})
+
+for (const locale of ['zh-cn', 'en']) test(`environment checks are read-only and a stale save keeps the mapping (${locale})`, async ({ page }) => {
+  const task = { id: 41, name: 'roads', dev_type: 'workflow', status: 'active' }
+  await installMockBackend(page, { taskItems: [task], locale })
+  const text = locale === 'zh-cn'
+    ? ['更多', '环境配置', '与开发共用', '目标名称', '检查配置', '保存配置', '开发和生产共用写入目标', '引擎与路径结构检查通过']
+    : ['More', 'Environment settings', 'Use development resource', 'Output name', 'Check settings', 'Save settings', 'Development and production share a destination', 'Engine and path structure checks passed']
+  const resource = { locator: 'addp://engine/2/path/reports?type=schema', name: 'roads_test' }
+  const slot = { role: 'target', node: 'save', operator: 'save', field: 'target_resource', development: resource,
+    production: resource, resource_type: 'schema', shared_write: true }
+  const data = { version: 5, engines: [{ id: 2, name: 'PG' }], slots: [slot], runtime_id: 12 }
+  const calls = []
+  await page.route('**/api/v1/develop/task-definitions/41/environment-*', route => {
+    const req = route.request()
+    if (req.method() === 'GET') return fulfillJSON(route, data)
+    calls.push([req.method(), req.postDataJSON()])
+    if (req.method() === 'POST') return fulfillJSON(route, { ...data, slots: [{ ...slot, shared_write: false }] })
+    return route.fulfill({ status: 409, json: { error: 'Draft updated', error_code: 'resource_version_conflict' } })
+  })
+  await page.goto('/tasks')
+  await page.getByRole('button', { name: text[0], exact: true }).click()
+  await page.getByRole('menuitem', { name: text[1] }).click()
+  const drawer = page.locator('.el-drawer')
+  await expect(drawer).toContainText(text[6])
+  await expect(drawer).toContainText('PG / reports / roads_test')
+  await drawer.getByText(text[2], { exact: true }).click()
+  const name = drawer.getByPlaceholder(text[3])
+  await name.fill('roads_prod')
+  await expect(drawer).not.toContainText(text[6])
+  await drawer.getByRole('button', { name: text[4] }).click()
+  await expect(drawer).toContainText(text[7])
+  const expected = { version: 5, bindings: [{ node: 'save', operator: 'save', field: 'target_resource', role: 'target',
+    development: resource, production: { ...resource, name: 'roads_prod' } }] }
+  expect(calls).toEqual([['POST', expected]])
+  await drawer.getByRole('button', { name: text[5] }).click()
+  await expect(drawer).toContainText('Draft updated')
+  await expect(name).toHaveValue('roads_prod')
+  expect(calls).toEqual([['POST', expected], ['PUT', expected]])
+})
+
+test('environment settings discard stale mappings explicitly and never expose save to read-only viewers', async ({ page }) => {
+  const task = { id: 41, name: 'query', dev_type: 'query', status: 'active' }
+  await installMockBackend(page, { taskItems: [task] })
+  const calls = []
+  const slot = { role: 'engine', field: 'engine_id', development: { engine_id: 7 }, production: { engine_id: 7 } }
+  const stale = { ...slot, development: { engine_id: 6 }, production: { engine_id: 8 } }
+  const data = { version: 4, engines: [
+    { id: 7, name: 'Dev', lifecycle_state: 'active', connection_status: 'online' },
+    { id: 8, name: 'Prod', lifecycle_state: 'active', connection_status: 'online' },
+    { id: 9, name: 'Offline', lifecycle_state: 'active', connection_status: 'offline' }
+  ], query_engine_ids: [7, 8, 9], slots: [slot] }
+  await page.route('**/api/v1/develop/task-definitions/41/environment-bindings', route => {
+    if (route.request().method() === 'GET') return fulfillJSON(route, { ...data, stale: [stale] })
+    calls.push(route.request().postDataJSON())
+    return fulfillJSON(route, { ...data, version: 5 })
+  })
+  const open = async () => {
+    await page.goto('/tasks')
+    await page.getByRole('button', { name: '更多', exact: true }).click()
+    await page.getByRole('menuitem', { name: '环境配置' }).click()
+  }
+  await open()
+  const drawer = page.locator('.el-drawer')
+  const save = drawer.getByRole('button', { name: '保存配置' })
+  await expect(drawer).toContainText('开发资源已变更')
+  await drawer.getByText('与开发共用', { exact: true }).click()
+  await drawer.locator('.el-select').click()
+  await expect(page.getByRole('option', { name: 'Offline' })).toBeDisabled()
+  await page.getByRole('option', { name: 'Prod' }).click()
+  await expect(save).toBeDisabled()
+  await drawer.getByText('保存时移除上述旧映射').click()
+  await save.click()
+  await expect(drawer).toContainText('配置已保存')
+  expect(calls).toEqual([{ version: 4, bindings: [{ ...slot, production: { engine_id: 8 } }] }])
+  const context = structuredClone(developAuthContext)
+  context.authorization.role_assignments[0].permissions = ['develop.task.read']
+  await page.route('**/api/v1/system/auth/context', route => fulfillJSON(route, context))
+  await open()
+  await expect(drawer).toContainText('开发资源已变更')
+  await expect(save).toHaveCount(0)
+  await expect(drawer.getByRole('checkbox')).toHaveCount(0)
+})
+
+test('environment picker binds an orchestration result table without changing the query context', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 720 })
+  const task = { id: 41, name: 'publish', dev_type: 'query', status: 'active' }
+  await installMockBackend(page, { taskItems: [task] })
+  const engine = { id: 7, name: 'PG Demo', engine_type: 'postgresql', engine_family: 'tabular', lifecycle_state: 'active', connection_status: 'online' }
+  const locator = 'addp://engine/7/path/reports/roads?type=table&item_id=808'
+  const leaf = { id: locator, locator, label: 'roads', type: 'table', children: [] }
+  const root = { id: 'root', locator: 'addp://engine/7/path?type=server', label: engine.name, type: 'server', children: [leaf] }
+  await page.route('**/api/v1/meta/engines*', route => fulfillJSON(route, [engine]))
+  await page.route('**/api/v1/meta/resource-tree/7**', route => fulfillJSON(route, root))
+  const output = { role: 'result', field: 'target_locator', development: {}, production: {}, resource_type: 'table' }
+  const data = { version: 3, engines: [engine], query_engine_ids: [7], slots: [
+    { role: 'engine', field: 'engine_id', development: { engine_id: 7 }, production: { engine_id: 7 } },
+    output
+  ] }
+  const calls = []
+  await page.route('**/api/v1/develop/task-definitions/41/environment-bindings', route => {
+    if (route.request().method() === 'GET') return fulfillJSON(route, { ...data, incomplete: true })
+    calls.push(route.request().postDataJSON())
+    return fulfillJSON(route, { ...data, version: 4, slots: [data.slots[0], { ...output, production: { locator } }] })
+  })
+  await page.goto('/tasks')
+  await page.getByRole('button', { name: '更多', exact: true }).click()
+  await page.getByRole('menuitem', { name: '环境配置' }).click()
+  const drawer = page.locator('.el-drawer')
+  const result = drawer.locator('section').filter({ hasText: '编排结果表' })
+  await expect(result).toContainText('待指定')
+  await result.getByText('与开发共用', { exact: true }).click()
+  await result.getByRole('button', { name: '选择资源' }).click()
+  const picker = page.getByRole('dialog', { name: '选择资源' })
+  await picker.locator('.resource-tree-picker .el-select').click()
+  await page.getByRole('option', { name: /PG Demo/ }).click()
+  await picker.getByText('roads', { exact: true }).click()
+  await picker.getByRole('button', { name: '确定', exact: true }).click()
+  await expect(result).toContainText('PG Demo / reports / roads')
+  await drawer.getByRole('button', { name: '保存配置' }).click()
+  await expect(drawer).toContainText('配置已保存')
+  expect(calls).toEqual([{ version: 3, bindings: [{ role: 'result', field: 'target_locator', development: {}, production: { locator } }] }])
+  expect(await drawer.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true)
 })

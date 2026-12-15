@@ -750,3 +750,12 @@ other = "版本操作失败，请检查任务定义和当前资源配置。"
 
 [develop.revision.conflict]
 other = "任务已变化，请保留本地修改后重新加载。"
+
+[develop.environment.invalid]
+other = "资源映射无效。请核对开发资源、引擎状态、类型和路径，查询表与结果表须位于同一引擎。"
+
+[develop.environment.unavailable]
+other = "暂时无法获取引擎或任务参数，请稍后重试。"
+
+[develop.environment.failed]
+other = "环境配置操作失败，请重新加载。"

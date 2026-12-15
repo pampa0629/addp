@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strconv"
@@ -30,12 +31,21 @@ func (r *DevTaskRepository) Create(item *models.DevTask) error {
 
 // Update 更新开发任务
 func (r *DevTaskRepository) Update(item *models.DevTask) error {
-	item.UpdatedAt = time.Now()
+	return r.updateDraft(r.db, item, "name", "display_name", "content", "execution_config", "editor_layout", "timeout", "description", "tags", "status")
+}
+
+// UpdateEnvironment never re-encodes the development SQL, DAG or parameter defaults.
+func (r *DevTaskRepository) UpdateEnvironment(ctx context.Context, item *models.DevTask) error {
+	return r.updateDraft(r.db.WithContext(ctx), item)
+}
+
+func (r *DevTaskRepository) updateDraft(db *gorm.DB, item *models.DevTask, definitionFields ...string) error {
 	next := *item
+	next.UpdatedAt = time.Now()
 	next.Version++
-	// Update only editable fields. A concurrent execution owns the latest-run summary.
-	result := r.db.Model(&models.DevTask{}).Where("tenant_id = ? AND id = ? AND version = ?", item.TenantID, item.ID, item.Version).
-		Select("version", "name", "display_name", "content", "execution_config", "editor_layout", "timeout", "description", "tags", "status", "updated_by", "updated_at").Updates(&next)
+	fields := append(definitionFields, "version", "production_bindings", "updated_by", "updated_at")
+	result := db.Model(&models.DevTask{}).Where("tenant_id = ? AND id = ? AND version = ?", item.TenantID, item.ID, item.Version).
+		Select(fields).Updates(&next)
 	if result.Error != nil {
 		return result.Error
 	}

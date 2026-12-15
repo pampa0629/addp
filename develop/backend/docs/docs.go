@@ -3617,6 +3617,233 @@ const docTemplatedevelop = `{
                 ]
             }
         },
+        "/task-definitions/{id}/environment-binding-checks": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "DevTask"
+                ],
+                "summary": "检查任务环境配置 | Check task environment bindings",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "任务 ID | Task ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "当前版本和全部差异 | Current version and all overrides",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.TaskEnvironmentRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "任务环境配置 | Task environment",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.TaskEnvironment"
+                        }
+                    },
+                    "400": {
+                        "description": "配置无效、过期或暂不可用 | Invalid, stale or unavailable environment",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "配置无效、过期或暂不可用 | Invalid, stale or unavailable environment",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "配置无效、过期或暂不可用 | Invalid, stale or unavailable environment",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "配置无效、过期或暂不可用 | Invalid, stale or unavailable environment",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "配置无效、过期或暂不可用 | Invalid, stale or unavailable environment",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "配置无效、过期或暂不可用 | Invalid, stale or unavailable environment",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "develop.task.read"
+                ]
+            }
+        },
+        "/task-definitions/{id}/environment-bindings": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "DevTask"
+                ],
+                "summary": "查看任务环境配置 | Read task environment bindings",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "任务 ID | Task ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "任务环境配置 | Task environment",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.TaskEnvironment"
+                        }
+                    },
+                    "400": {
+                        "description": "配置无效、过期或暂不可用 | Invalid, stale or unavailable environment",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "配置无效、过期或暂不可用 | Invalid, stale or unavailable environment",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "配置无效、过期或暂不可用 | Invalid, stale or unavailable environment",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "配置无效、过期或暂不可用 | Invalid, stale or unavailable environment",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "配置无效、过期或暂不可用 | Invalid, stale or unavailable environment",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "配置无效、过期或暂不可用 | Invalid, stale or unavailable environment",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "develop.task.read"
+                ]
+            },
+            "put": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "DevTask"
+                ],
+                "summary": "保存任务环境配置 | Replace task environment bindings",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "任务 ID | Task ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "当前版本和全部差异 | Current version and all overrides",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.TaskEnvironmentRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "任务环境配置 | Task environment",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.TaskEnvironment"
+                        }
+                    },
+                    "400": {
+                        "description": "配置无效、过期或暂不可用 | Invalid, stale or unavailable environment",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "配置无效、过期或暂不可用 | Invalid, stale or unavailable environment",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "配置无效、过期或暂不可用 | Invalid, stale or unavailable environment",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "配置无效、过期或暂不可用 | Invalid, stale or unavailable environment",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "配置无效、过期或暂不可用 | Invalid, stale or unavailable environment",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "配置无效、过期或暂不可用 | Invalid, stale or unavailable environment",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "develop.task.read",
+                    "develop.task.update"
+                ]
+            }
+        },
         "/task-definitions/{id}/execute": {
             "post": {
                 "description": "GeoPackage 文件工作流按可信 Meta 完整来源进入精确执行，可含唯一 mode=fail 的文件保存目标；保存等待原单次批准，混合来源与其他写入拒绝。 | GeoPackage workflows require complete trusted Meta sources and may include one exact mode=fail file save. Saves await the original single-use approval; mixed sources and other writes are rejected.",
@@ -5744,6 +5971,12 @@ const docTemplatedevelop = `{
                 "parameters": {
                     "type": "object"
                 },
+                "production_bindings": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.TaskBinding"
+                    }
+                },
                 "status": {
                     "type": "string",
                     "enum": [
@@ -5857,6 +6090,12 @@ const docTemplatedevelop = `{
                 "parameters": {
                     "type": "object"
                 },
+                "production_bindings": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.TaskBinding"
+                    }
+                },
                 "status": {
                     "type": "string",
                     "enum": [
@@ -5891,6 +6130,56 @@ const docTemplatedevelop = `{
                 "version": {
                     "type": "integer",
                     "example": 1
+                }
+            }
+        },
+        "github_com_addp_develop_backend_internal_models.EnvironmentResource": {
+            "type": "object",
+            "properties": {
+                "engine_id": {
+                    "type": "integer"
+                },
+                "locator": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                }
+            }
+        },
+        "github_com_addp_develop_backend_internal_models.EnvironmentSlot": {
+            "type": "object",
+            "properties": {
+                "development": {
+                    "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.EnvironmentResource"
+                },
+                "field": {
+                    "type": "string"
+                },
+                "node": {
+                    "type": "string"
+                },
+                "operator": {
+                    "type": "string"
+                },
+                "production": {
+                    "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.EnvironmentResource"
+                },
+                "resource_type": {
+                    "type": "string"
+                },
+                "role": {
+                    "type": "string",
+                    "enum": [
+                        "engine",
+                        "input",
+                        "target",
+                        "result",
+                        "context"
+                    ]
+                },
+                "shared_write": {
+                    "type": "boolean"
                 }
             }
         },
@@ -6671,6 +6960,36 @@ const docTemplatedevelop = `{
                 }
             }
         },
+        "github_com_addp_develop_backend_internal_models.TaskBinding": {
+            "type": "object",
+            "properties": {
+                "development": {
+                    "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.EnvironmentResource"
+                },
+                "field": {
+                    "type": "string"
+                },
+                "node": {
+                    "type": "string"
+                },
+                "operator": {
+                    "type": "string"
+                },
+                "production": {
+                    "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.EnvironmentResource"
+                },
+                "role": {
+                    "type": "string",
+                    "enum": [
+                        "engine",
+                        "input",
+                        "target",
+                        "result",
+                        "context"
+                    ]
+                }
+            }
+        },
         "github_com_addp_develop_backend_internal_models.TaskDraft": {
             "type": "object",
             "properties": {
@@ -6686,7 +7005,69 @@ const docTemplatedevelop = `{
                 "execution_config": {
                     "type": "object"
                 },
+                "production_bindings": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.TaskBinding"
+                    }
+                },
                 "timeout": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_addp_develop_backend_internal_models.TaskEnvironment": {
+            "type": "object",
+            "properties": {
+                "engines": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.WorkflowStorageEngineCandidate"
+                    }
+                },
+                "incomplete": {
+                    "type": "boolean"
+                },
+                "query_engine_ids": {
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                },
+                "runtime_id": {
+                    "type": "integer"
+                },
+                "slots": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.EnvironmentSlot"
+                    }
+                },
+                "stale": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.TaskBinding"
+                    }
+                },
+                "version": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_addp_develop_backend_internal_models.TaskEnvironmentRequest": {
+            "type": "object",
+            "required": [
+                "bindings",
+                "version"
+            ],
+            "properties": {
+                "bindings": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.TaskBinding"
+                    }
+                },
+                "version": {
                     "type": "integer"
                 }
             }
@@ -7043,6 +7424,26 @@ const docTemplatedevelop = `{
                     "items": {
                         "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.WorkflowStorageEngineBindingSwagger"
                     }
+                }
+            }
+        },
+        "github_com_addp_develop_backend_internal_models.WorkflowStorageEngineCandidate": {
+            "type": "object",
+            "properties": {
+                "connection_status": {
+                    "type": "string"
+                },
+                "engine_type": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "lifecycle_state": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
                 }
             }
         },
