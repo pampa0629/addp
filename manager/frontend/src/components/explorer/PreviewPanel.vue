@@ -622,6 +622,7 @@ const props = defineProps({
     type: Object,
     default: null
   },
+  metadataRevision: { type: Number, default: 0 },
   itemMeta: {
     type: Object,
     default: null
@@ -2296,7 +2297,7 @@ const handleGenerateRasterCOG = async () => {
   } catch (error) {
     if (error !== 'cancel' && error !== 'close') {
       console.error('提交 栅格快显 COG生成失败:', error)
-      ElMessage.error(t('manager.spatialPreview.generateRasterCOGFailed'))
+      ElMessage.error(quickViewActionErrorText(t, error, 'manager.spatialPreview.generateRasterCOGFailed'))
     }
   } finally {
     rasterCOGGenerationLoading.value = false
@@ -2463,9 +2464,12 @@ const handleTileAdvisory = (advisory) => {
 }
 
 watch(
-  () => spatialPreviewTarget.value
-    ? `${spatialPreviewTarget.value.locator}:${spatialPreviewTarget.value.recordCount}`
-    : '',
+  [
+    () => spatialPreviewTarget.value
+      ? `${spatialPreviewTarget.value.locator}:${spatialPreviewTarget.value.recordCount}`
+      : '',
+    () => isRasterCOGSourceNode.value ? props.metadataRevision : 0
+  ],
   loadQuickViewStatus,
   { immediate: true }
 )

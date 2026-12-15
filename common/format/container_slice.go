@@ -107,9 +107,10 @@ type GridSliceResult struct {
 
 // GlobeSliceCoordinates are the verified source axes for a globe overview.
 type GlobeSliceCoordinates struct {
-	Depth     []float64 `json:"depth"` // KM, positive down, in source index order.
-	Latitude  []float64 `json:"latitude"`
-	Longitude []float64 `json:"longitude"`
+	BatchSupported bool      `json:"batch_supported,omitempty"` // Only forwarded when advertised by the runtime.
+	Depth          []float64 `json:"depth"`                     // KM, positive down, in source index order.
+	Latitude       []float64 `json:"latitude"`
+	Longitude      []float64 `json:"longitude"`
 }
 
 // The existing container factory remains the only runtime binding path.
@@ -122,4 +123,39 @@ type RuntimeContainerSliceProviderFactory interface {
 type ContainerSliceReader interface {
 	BoundContainerInfoProvider
 	ReadGridSlice(context.Context, string, GridSliceSelection) (*GridSliceResult, error)
+}
+
+// GridSliceBatch binds a small ordered group of windows to one variable and source plan.
+type GridSliceBatch struct {
+	Batch []GridSliceSelection `json:"batch"`
+}
+
+func (b GridSliceBatch) Validate() error {
+	if len(b.Batch) < 2 || len(b.Batch) > 4 {
+		return ErrGridSliceSelection
+	}
+	cells := 0
+	for _, s := range b.Batch {
+		if s.Variable != b.Batch[0].Variable || s.Validate() != nil {
+			return ErrGridSliceSelection
+		}
+		width, height := s.Shape()
+		cells += width * height
+	}
+	if cells > 12288 {
+		return ErrGridSliceSelection
+	}
+	return nil
+}
+
+type GridSliceBatchResult struct {
+	SchemaVersion string            `json:"schema_version"`
+	Format        string            `json:"format"`
+	SourceVersion string            `json:"source_version"`
+	Slices        []GridSliceResult `json:"slices"`
+}
+
+type ContainerSliceBatchReader interface {
+	ContainerSliceReader
+	ReadGridSlices(context.Context, string, GridSliceBatch) (*GridSliceBatchResult, error)
 }

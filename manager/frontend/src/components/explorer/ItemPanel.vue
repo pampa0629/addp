@@ -126,6 +126,7 @@
           :selected-node="selectedNode"
           :preview-data="previewData"
           :item-meta="itemMeta"
+          :metadata-revision="metadataRevision"
           :loading="loading"
           @page-change="$emit('page-change', $event)"
           @navigate="$emit('navigate', $event)"
