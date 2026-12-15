@@ -13,11 +13,8 @@ import (
 	"github.com/addp/common/infra/objectstore/s3"
 )
 
-// OpenObjectArea resolves the area once at startup. Manager remains mapped to its same-name bucket; standard and develop can be rebound.
+// OpenObjectArea resolves the area once at startup. Manager remains mapped to its same-name bucket; standard, develop and inference can be rebound.
 func OpenObjectArea(ctx context.Context, area string) (objectstore.Area, error) {
-	if area != objectstore.Standard && area != objectstore.Manager && area != objectstore.Develop {
-		return nil, fmt.Errorf("unsupported platform object area %q", area)
-	}
 	if provider := config.GetEnv("ADDP_INFRA_OBJECTSTORE_PROVIDER", "minio"); provider != "minio" && provider != "rustfs" {
 		return nil, fmt.Errorf("unsupported platform object store provider %q", provider)
 	}
@@ -47,23 +44,32 @@ func OpenContentArea(ctx context.Context, name string) (objectstore.ContentArea,
 
 // resolveBucket validates the whole deployment mapping, including unused areas.
 func resolveBucket(area, raw string) (string, error) {
-	bucket := area
-	seen := map[string]bool{}
-	if raw == "" {
-		return bucket, nil
+	if !objectstore.ValidArea(area) {
+		return "", fmt.Errorf("unsupported platform object area %q", area)
 	}
+	buckets := map[string]string{
+		objectstore.Inference: objectstore.Inference, objectstore.Standard: objectstore.Standard,
+		objectstore.Develop: objectstore.Develop, objectstore.Manager: objectstore.Manager,
+	}
+	if raw == "" {
+		return area, nil
+	}
+	seen := map[string]bool{}
 	for _, entry := range strings.Split(raw, ",") {
 		name, target, ok := strings.Cut(entry, "=")
-		if !ok || (name != objectstore.Standard && name != objectstore.Develop) || seen[name] {
+		if !ok || !objectstore.ValidArea(name) || name == objectstore.Manager || seen[name] {
 			return "", fmt.Errorf("invalid object store binding %q", entry)
 		}
 		if err := s3utils.CheckValidBucketNameStrict(target); err != nil {
 			return "", fmt.Errorf("invalid object store bucket: %w", err)
 		}
 		seen[name] = true
-		if name == area {
-			bucket = target
-		}
+		buckets[name] = target
 	}
-	return bucket, nil
+	switch buckets[objectstore.Inference] {
+	case buckets[objectstore.Standard], buckets[objectstore.Develop], objectstore.Manager,
+		"system", "meta", "transfer", "orchestrator", "service", "graph":
+		return "", fmt.Errorf("inference requires a separate private bucket")
+	}
+	return buckets[area], nil
 }

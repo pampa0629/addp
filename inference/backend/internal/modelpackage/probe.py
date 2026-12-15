@@ -1,0 +1,147 @@
+"""Offline CPU probe. Input is an already digest-pinned package on stdin."""
+import hashlib
+import io
+import json
+import math
+import stat
+import sys
+import zipfile
+
+MIB = 1 << 20
+FILES = {"model.onnx", "LICENSE.txt", "MODEL_CARD.md", "NOTICE.txt",
+         "README.md", "smoke.rgb", "smoke.json"}
+METADATA = {"manifest.json", "SHA256SUMS"}
+
+
+def require(condition):
+    if not condition:
+        raise ValueError("invalid model package")
+
+
+def unique(pairs):
+    result = {}
+    for key, value in pairs:
+        require(key not in result)
+        result[key] = value
+    return result
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def unpack(stream):
+    with zipfile.ZipFile(stream) as archive:
+        require(len(archive.filelist) == len(FILES | METADATA))
+        require(set(archive.namelist()) == FILES | METADATA)
+        for entry in archive.filelist:
+            require(entry.orig_filename == entry.filename)
+            require(stat.S_IFMT(entry.external_attr >> 16) in (0, stat.S_IFREG))
+            require(entry.compress_type in (zipfile.ZIP_DEFLATED, zipfile.ZIP_STORED))
+            require(0 < entry.file_size <= (128 * MIB if entry.filename == "model.onnx" else MIB))
+        files = {name: archive.read(name) for name in archive.namelist()}
+    manifest = json.loads(files["manifest.json"], object_pairs_hook=unique)
+    listed = manifest["files"]
+    require(len(listed) == len(FILES) and {item["file"] for item in listed} == FILES)
+    checks = {name: sha(files[name]) for name in FILES | {"manifest.json"}}
+    lines = files["SHA256SUMS"].decode("ascii").splitlines()
+    require(sorted(lines) == sorted(f"{h}  {name}" for name, h in checks.items()))
+    for item in listed:
+        name = item["file"]
+        require(item["bytes"] == len(files[name]) and item["sha256"] == checks[name])
+    require(manifest["weights"] == next(item for item in listed if item["file"] == "model.onnx"))
+    for field in ("license", "name", "revision", "source"):
+        require(isinstance(manifest[field], str) and manifest[field].strip())
+    require(manifest["device"] == "CPUExecutionProvider")
+    return manifest, files
+
+
+def check_graph(message, onnx):
+    # Check tensors in nested graphs and attributes before passing bytes to ORT.
+    if isinstance(message, onnx.TensorProto):
+        require(not message.external_data and message.data_location == onnx.TensorProto.DEFAULT)
+    if isinstance(message, onnx.NodeProto):
+        require(not message.domain)
+    for field, value in message.ListFields():
+        if field.type == field.TYPE_MESSAGE:
+            for child in (value if field.is_repeated else [value]):
+                check_graph(child, onnx)
+
+
+def integer(value, upper):
+    return type(value) is int and 0 <= value < upper
+
+
+def finite(value):
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def run(manifest, files):
+    import numpy as np
+    import onnx
+    import onnxruntime as ort
+
+    inp, out = manifest["input"], manifest["output"]
+    require(inp["layout"] == "NCHW" and inp["channels"] == "RGB" and inp["dtype"] == "float32")
+    require(inp["shape"][:2] == [1, 3] and len(inp["shape"]) == 4)
+    height, width = inp["shape"][2:]
+    require(all(integer(d, 1025) and d > 0 for d in (height, width)))
+    require(finite(inp["divisor"]) and inp["divisor"] > 0)
+    for key in ("mean", "std"):
+        require(len(inp[key]) == 3 and all(finite(v) for v in inp[key]))
+    require(min(inp["std"]) > 0)
+    channels = out["shape"][1]
+    require(integer(channels, 65) and channels > 0 and out["shape"] == [1, channels, height, width])
+    require(integer(out["used_channel"], channels) and out["activation"] == "sigmoid")
+    require(finite(out["threshold"]) and 0 < out["threshold"] < 1)
+    require(set(out["labels"]) == {"0", "1"} and out["labels"]["0"] == "background")
+    require(isinstance(out["labels"]["1"], str) and out["labels"]["1"].strip() not in ("", "background"))
+    tiling = manifest["tiling"]
+    step, border = tiling["step"], tiling["border"]
+    require(integer(step, width + 1) and step > 0 and integer(border, width))
+    require(width == height == step + 2 * border)
+    require(tiling["padding"] == "reflect" and tiling["resampling"] == "average")
+    require(tiling["probability_resampling"] == "bilinear")
+    sample = json.loads(files["smoke.json"], object_pairs_hook=unique)
+    require(sample["generated_input"] == "smoke.rgb" and sample["layout"] == "HWC")
+    require(sample["dtype"] == "uint8" and sample["shape"] == [height, width, 3])
+    require(sample["output"] == out["name"])
+    weights = files.pop("model.onnx")
+    graph = onnx.load_model_from_string(weights)
+    require(not graph.functions and not graph.training_info)
+    require(graph.ir_version == manifest["ir_version"])
+    require([(x.domain, x.version) for x in graph.opset_import] == [("", manifest["opset"])])
+    check_graph(graph, onnx)
+    onnx.checker.check_model(graph)
+    del graph
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = 1
+    options.inter_op_num_threads = 1
+    session = ort.InferenceSession(weights, sess_options=options, providers=["CPUExecutionProvider"])
+    require(session.get_providers() == ["CPUExecutionProvider"])
+    for ports, spec in ((session.get_inputs(), inp), (session.get_outputs(), out)):
+        require(len(ports) == 1 and ports[0].name == spec["name"] and ports[0].type == "tensor(float)")
+        shape = ports[0].shape
+        require(len(shape) == 4 and (shape[0] == 1 or isinstance(shape[0], str)))
+        require(shape[1:] == spec["shape"][1:])
+    pixels = np.frombuffer(files["smoke.rgb"], np.uint8).reshape(sample["shape"])
+    x = (pixels.astype(np.float32) / inp["divisor"] - np.asarray(inp["mean"], np.float32)) / np.asarray(inp["std"], np.float32)
+    require(np.isfinite(x).all())
+    result, = session.run([out["name"]], {inp["name"]: np.ascontiguousarray(x.transpose(2, 0, 1)[None])})
+    require(list(result.shape) == out["shape"] and np.isfinite(result).all())
+    tested = set()
+    for index, expected in sample["indices_and_values"]:
+        require(len(index) == 4 and all(integer(i, n) for i, n in zip(index, result.shape)))
+        require(finite(expected) and math.isclose(float(result[tuple(index)]), expected, rel_tol=1e-4, abs_tol=1e-4))
+        tested.add(index[1])
+    require(tested == set(range(channels)))
+
+
+if __name__ == "__main__":
+    try:
+        run(*unpack(io.BytesIO(sys.stdin.buffer.read())))
+    except ImportError:
+        sys.exit(2)
+    except Exception:
+        sys.exit(1)
+    print("verified")
