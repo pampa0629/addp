@@ -341,6 +341,31 @@ func TestCatalogFulfillmentServiceAgainstMySQL(t *testing.T) {
 		if err != nil || len(rules.Targets) != 2 || !rules.Targets[0].Covered || rules.Targets[1].Covered {
 			t.Fatalf("original and recreated table: %+v, %v", rules, err)
 		}
+		// The new node grant independently covers the replacement, but only
+		// reaches child namespaces when recursive.
+		node := path
+		node.Segments = path.Segments[:2]
+		deeper := path
+		deeper.Segments = append(append([]engineplugin.EngineCatalogSegment{}, node.Segments...), engineplugin.EngineCatalogSegment{Term: "namespace", Kind: "namespace", Name: "nested"}, path.Segments[2])
+		nested, err := icebergGrantFacts(t, deeper).ApprovedBinding()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, recursive := range []bool{false, true} {
+			grant.RequestID, grant.NodeRecursive = uuid.New(), &recursive
+			grant.ItemFingerprint, grant.BoundaryHash = "", ""
+			grant.CatalogPath, err = json.Marshal(node)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.insertSourceGrant(ctx, &grant); err != nil {
+				t.Fatal(err)
+			}
+			result, err := tx.queryCurrentSourceRules(ctx, sourceReadRequest{TenantID: 7, Source: source, Action: shared.SourceAccessRead}, []engineplugin.EngineCatalogPath{path, deeper}, []sourceRuleTarget{{Binding: recreated, Action: shared.SourceAccessRead}, {Binding: nested, Action: shared.SourceAccessRead}})
+			if err != nil || !result.Targets[0].Covered || result.Targets[1].Covered != recursive {
+				t.Fatalf("Iceberg recursive=%v: %+v, %v", recursive, result, err)
+			}
+		}
 	})
 	checkVisibility("grant")
 	for _, sample := range []struct {

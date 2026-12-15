@@ -44,7 +44,7 @@ func mysqlSourceReadTargets(paths []plugin.EngineCatalogPath, rules []sourceRule
 			}
 			return true
 		}
-		for depth := 1; !t.Iceberg && !((t.Parquet || t.ExactNFSRead) && t.Action == authorization.SourceAccessRead) && depth < len(path.Segments); depth++ {
+		for depth := 1; !((t.Parquet || t.ExactNFSRead) && t.Action == authorization.SourceAccessRead) && depth < len(path.Segments); depth++ {
 			node := path
 			node.Segments = path.Segments[:depth]
 			if covers(authorization.SourceNodeScope{Target: node, Recursive: true}) {
