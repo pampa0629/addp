@@ -698,7 +698,7 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
             elif not (isinstance(node, ast.FunctionDef) and node.name in {"main", "select_platform_scope"}):
                 if any(isinstance(ref, ast.Name) and ref.id in predicates for ref in ast.walk(node)):
                     return None
-        if consumer in {"runtime", "platform-checks"}:
+        if consumer in {"runtime", "platform-checks", "platform-python"}:
             # This control only routes platform preflight and frontend registration.
             for node in tree.body:
                 if isinstance(node, ast.FunctionDef) and node.name == "selector_checks_only":
@@ -706,7 +706,7 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
                 elif not (isinstance(node, ast.FunctionDef) and node.name == "select_platform_scope"):
                     if any(isinstance(ref, ast.Name) and ref.id == "selector_checks_only" for ref in ast.walk(node)):
                         return None
-        if consumer in {"runtime", "frontend-matrix"}:
+        if consumer in {"runtime", "frontend-matrix", "platform-python"}:
             # --runtime-paths is a separate CLI operation for shell gates.
             # Preserve its condition, the shared parser and all other dispatch.
             main = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main"), None)
@@ -720,11 +720,14 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
                         stmt.body = [ast.Pass()]
         if consumer in {"frontend-paths", "frontend-matrix", "platform-checks"}:
             return tree
-    if consumer == "runtime":
-        # Keep the entire runtime command and shared helpers. Only mask bodies
-        # called exclusively by the two independent CLI branches.
+    if consumer in {"runtime", "platform-python"}:
+        # Module-based Python jobs also bypass the separate Runtime command.
+        # Only mask bodies referenced exclusively from their own CLI branch.
         main = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main"), None)
-        for flag, name in (("go_workspace", "select_go_workspace"), ("platform_ci", "select_platform_scope")):
+        commands = [("go_workspace", "select_go_workspace"), ("platform_ci", "select_platform_scope")]
+        if consumer == "platform-python":
+            commands.append(("runtime_jobs", "select_runtime_jobs"))
+        for flag, name in commands:
             dispatch = next((n for n in ast.walk(main) if isinstance(n, ast.If)
                              and ast.unparse(n.test) == f"args.{flag}"), None) if main else None
             refs = [n for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id == name]
@@ -929,6 +932,12 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
                     and isinstance(node.test.ops[0], ast.In) and isinstance(node.test.comparators[0], ast.Set)
                     and all(isinstance(x, ast.Constant) and isinstance(x.value, str) for x in node.test.comparators[0].elts)):
                 function.body.remove(node)
+    # Frontend, Go, Execution and Release never enter the Platform-only Python branch.
+    if not change and consumer != "module":
+        function.body = [stmt for stmt in function.body if not (
+            isinstance(stmt, ast.If) and not stmt.orelse and ast.unparse(stmt.test) ==
+            "not (frontend or release_selection or t2_gate) and module_name in PLATFORM_PYTHON_JOBS"
+        )]
     if consumer in {"without-pr-evidence", "frontend"}:
         # Go, Execution and frontend input selection do not read PR results.
         # Keep dispatch, shared helpers and any new references in the comparison.
@@ -986,12 +995,6 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
     if len(blocks) != 1 or blocks[0].orelse:
         return None
     function.body.remove(blocks[0])
-    # Release selectors never enter the Platform-only Python branch.
-    if not change:
-        function.body = [stmt for stmt in function.body if not (
-            isinstance(stmt, ast.If) and not stmt.orelse and ast.unparse(stmt.test) ==
-            "not (frontend or release_selection or t2_gate) and module_name in PLATFORM_PYTHON_JOBS"
-        )]
 
     if change:
         excluded = {"FRONTEND_PRIVATE_STORAGE_INPUTS", "unchanged_platform_consumers",
@@ -1681,15 +1684,17 @@ def select_module(
         if CHANGE_SELECTOR in files and frontend_change_selector_unchanged(repository, base, head, matrix=True):
             files.remove(CHANGE_SELECTOR)
     if not (frontend or release_selection or t2_gate) and module_name in PLATFORM_PYTHON_JOBS:
-        # Platform's Python jobs use the module matrix, but neither run the
-        # frontend registration nor consume the other selectors' unit tests.
+        # Build and frontend registration run independently of these Python tests.
         files = [path for path in files if path not in {
+            "scripts/ci/check-build-registration.py",
             FRONTEND_REGISTRATION, "scripts/ci/check-frontend-ci-registration_test.py",
             "scripts/test/changed-gate_test.py", "scripts/test/module-gate_test.py",
         }]
         if PLATFORM_WORKFLOW in files and PLATFORM_PYTHON_JOBS[module_name] in unchanged_platform_jobs(repository, base, head):
             files.remove(PLATFORM_WORKFLOW)
-        if CHANGE_SELECTOR in files and frontend_change_selector_unchanged(repository, base, head):
+        if CHANGE_SELECTOR in files and scoped_selector_unchanged(
+            repository, base, head, CHANGE_SELECTOR, consumer="platform-python",
+        ):
             files.remove(CHANGE_SELECTOR)
     if "Makefile" in files and (frontend or t2_gate):
         make_changes = changed_gate.scoped_make_changes(repository, base, head)
