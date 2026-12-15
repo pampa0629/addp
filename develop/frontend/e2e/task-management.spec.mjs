@@ -287,7 +287,7 @@ for (const canDelete of [false, true]) test(`task action menu has no empty entri
   context.authorization.role_assignments[0].permissions = ['develop.task.read', ...(canDelete ? ['develop.task.delete'] : [])]
   await page.route('**/api/v1/system/auth/context', route => fulfillJSON(route, context))
   await page.goto('/tasks')
-  const row = page.locator('.el-table__body-wrapper tbody tr').first()
+  const row = page.locator('.el-table__body-wrapper tbody tr').last()
   await expect(row).toBeVisible()
   await expect(row.getByRole('button', { name: '最近执行', exact: true })).toHaveCount(0)
   if (!canDelete) await expect(row.getByRole('button', { name: '更多', exact: true })).toHaveCount(0)
@@ -297,4 +297,68 @@ for (const canDelete of [false, true]) test(`task action menu has no empty entri
     await expect(menu).toBeVisible()
     await expect(menu.getByRole('menuitem')).toHaveText(['删除'])
   }
+})
+
+test('read-only users can inspect workflow history without submit or restore actions', async ({ page }) => {
+  await installMockBackend(page)
+  const context = structuredClone(developAuthContext)
+  context.authorization.role_assignments[0].permissions = ['develop.task.read']
+  await page.route('**/api/v1/system/auth/context', route => fulfillJSON(route, context))
+  const base = '**/api/v1/develop/task-definitions/41'
+  const task = { id: 41, dev_type: 'workflow', version: 3, content: { workflow_definition: { tasks: [] } } }
+  await page.route(base, route => fulfillJSON(route, task))
+  await page.route(base + '/revisions?*', route => fulfillJSON(route, { data: [{ revision_number: 1 }], total: 1 }))
+  await page.route(base + '/revisions/1', route => fulfillJSON(route, { revision_number: 1, draft: task }))
+  await page.goto('/tasks')
+  await page.locator('.el-table__body-wrapper tbody tr').first().getByRole('button', { name: '更多', exact: true }).click()
+  const actions = page.locator('.el-dropdown-menu:visible')
+  await expect(actions.getByRole('menuitem')).toHaveText(['版本历史'])
+  await actions.getByRole('menuitem').click()
+  const drawer = page.locator('.el-drawer')
+  await drawer.getByRole('button', { name: 'V1' }).click()
+  await expect(drawer).toContainText('工作流与节点顺序')
+  await expect(drawer.getByRole('button', { name: /提交版本|恢复到草稿/ })).toHaveCount(0)
+})
+
+test('revision drawer compares saved definitions and never retries a stale restore', async ({ page }) => {
+  const task = { id: 41, name: 'report', dev_type: 'query', status: 'active', version: 4, content: { query_type: 'sql', query: 'SELECT 2' } }
+  await installMockBackend(page, { taskItems: [task] })
+  const base = '**/api/v1/develop/task-definitions/41'
+  const revision = { revision_number: 1, message: 'baseline', submitted_by: 4, submitted_at: '2026-12-01T10:00:00Z', content_hash: 'a'.repeat(64) }
+  const calls = []
+  await page.route(base, route => fulfillJSON(route, task))
+  await page.route(base + '/revisions?*', route => fulfillJSON(route, { data: [revision], total: 1 }))
+  await page.route(base + '/revisions/1', route => fulfillJSON(route, {
+    ...revision, draft: { ...task, content: { query_type: 'sql', query: 'SELECT 1' } }
+  }))
+  await page.route(base + '/revisions/1/restore', route => {
+    calls.push(route.request().postDataJSON())
+    return route.fulfill({ status: 409, json: { error_code: 'resource_version_conflict', error: 'Stale draft' } })
+  })
+  await page.route(base + '/revisions', route => {
+    calls.push(route.request().postDataJSON())
+    return fulfillJSON(route, { revision_number: 2, version: 6 })
+  })
+  await page.goto('/tasks')
+  await page.getByRole('button', { name: '更多', exact: true }).click()
+  await page.getByRole('menuitem', { name: '版本历史' }).click()
+  const drawer = page.locator('.el-drawer')
+  await drawer.locator('summary').click()
+  await expect(drawer.locator('details pre')).toContainText('SELECT 2')
+  await drawer.locator('summary').click()
+  await drawer.getByRole('button', { name: 'V1' }).click()
+  await expect(drawer.locator('.pair pre').first()).toHaveText('SELECT 1')
+  await expect(drawer.locator('.pair pre').nth(1)).toHaveText('SELECT 2')
+  await drawer.getByPlaceholder('版本说明').fill('new definition')
+  await drawer.getByRole('button', { name: '恢复到草稿' }).click()
+  await page.locator('.el-message-box').getByRole('button', { name: '恢复到草稿' }).click()
+  await expect(drawer).toContainText('Stale draft')
+  await expect(drawer.getByPlaceholder('版本说明')).toHaveValue('new definition')
+  expect(calls).toEqual([{ version: 4 }])
+  task.version = 5
+  await drawer.getByRole('button', { name: '重新加载' }).click()
+  await expect(drawer.locator('.pair pre')).toHaveCount(0)
+  await drawer.getByRole('button', { name: '提交版本' }).click()
+  await expect(drawer.getByPlaceholder('版本说明')).toHaveValue('')
+  expect(calls).toEqual([{ version: 4 }, { version: 5, message: 'new definition' }])
 })

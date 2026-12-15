@@ -75,7 +75,7 @@ erDiagram
 | 资源 | owner | 规则 |
 | --- | --- | --- |
 | Inference Runtime Engine Instance | System | 只保存 Runtime 端点、生命周期和 `compute.inference` 能力。 |
-| Provider Connection | Inference | 一个确定在线厂商账号端点或内网推理端点；`adapter_type` 选择协议适配器。 |
+| Provider Connection | Inference | 一个确定的在线厂商账号端点、内网推理端点或受管本机进程。`adapter_type` 选择协议适配器。 |
 | Model Deployment | Inference | Provider 下一个确定模型或部署；继承 Provider scope。 |
 | Model Profile | Inference | 稳定逻辑能力 code；第一版明确绑定一个 Deployment。 |
 | Scenario Binding | 调用方 owner | Agent、Copilot、Manager 分别保存自己的业务场景绑定。 |
@@ -87,7 +87,15 @@ erDiagram
 
 #### 适配器选择
 
-`adapter_type` 允许 `openai_compatible`、`dashscope_multimodal` 和仅绑定回环 IP 的 `local_image_segmentation`。DashScope compatible mode、OpenAI、vLLM、Ollama 的 OpenAI-compatible endpoint 通过前者接入；DashScope 多模态向量接口因使用 `input.contents` 而通过后者接入。适配器由 Provider 创建时显式选择，不根据 endpoint 或模型名称猜测协议；只有协议语义确实不同且无法由标准字段表达时才新增适配器类型。
+`adapter_type` 允许 `openai_compatible`、`dashscope_multimodal`、仅绑定回环 IP 的 `local_image_segmentation` 和平台专用的 `local_onnx_cpu`。DashScope compatible mode、OpenAI、vLLM、Ollama 的 OpenAI-compatible endpoint 通过 `openai_compatible` 接入。DashScope 多模态向量接口因使用 `input.contents` 而通过 `dashscope_multimodal` 接入。适配器由 Provider 创建时显式选择，不根据 endpoint 或模型名称猜测协议；只有协议语义确实不同且无法由标准字段表达时才新增适配器类型。
+
+#### 平台离线 CPU 部署
+
+- 平台管理上下文可在高级设置创建 `local_onnx_cpu` Provider。端点固定为 `local://cpu`，只选择本机受管进程，禁止配置凭据、网络地址或从其他适配器转换。租户按平台授权使用档案，无权创建平台推理进程。远端模板和模型发现规则保持不变。
+- 每个 Deployment 的 `upstream_model` 固定为预置平台包的 64 位小写十六进制 SHA-256。仅允许 `semantic_segment` 和 `image`。换版新建 Deployment，切换或回退通过编辑 Profile 完成，档案版本递增。配置启用只表示允许尝试调用，介质和运行条件通过实际探测确认。
+- 管理员沿用 `POST /model-deployments/{id}/probe` 和 `inference.deployment.execute` 权限。活动部署的探测运行核准包中的合成样本，响应中的 `cpu` 提供包摘要、来源版本、目标标签、窗口尺寸、预设阈值、步长和是否复用进程。本机探测没有上游 HTTP 状态，`status_code` 为 0。响应不包含权重或输入数据。推理进程使用预置依赖，不进行在线下载。
+- Inference 管理一个按需启动的独立 CPU 子进程。首次加载从私有存储读取摘要确定的包，并复用预置阶段的图校验和样本验证。按摘要复用，切换包时回收原进程。请求逐个处理，等候、加载和计算共用两分钟预算。任务取消、进程异常、服务退出时回收对应进程。缓存不提供额外权限。
+- 内部计算逐窗口绑定租户、档案版本和部署 ID。等候结束、装载后和返回结果前重新检查当前授权和绑定。输入为模型尺寸的连续 RGB 字节，输出为对应像元的前景概率。暂不新增外部数据面路由，已有 Manager 交互实例分割的调用方和语义保持不变。
 
 #### Chat 输出上限
 
@@ -142,7 +150,7 @@ Provider Template
 
 OpenAI-compatible 模型发现统一由 Inference 服务端使用 Provider Connection 的 Endpoint 和加密凭据调用标准 `/models` 接口。浏览器不得直接访问厂商 Endpoint 或接触已保存凭据。
 
-快速接入和添加模型共用自动发现入口。模板支持自动发现，且当前会话同时具有 `inference.provider.read` 和 `inference.deployment.execute` 时，页面才请求模型列表。有创建权限的用户仍可选择建议模型或手工输入上游模型标识。
+远程模型的快速接入和添加模型共用自动发现入口。本机 CPU 的添加模型操作直接打开高级部署表单。模板支持自动发现，且当前会话同时具有 `inference.provider.read` 和 `inference.deployment.execute` 时，页面才请求模型列表。有创建权限的用户仍可选择建议模型或手工输入上游模型标识。
 
 发现结果只表示上游当前列出的模型标识，不能仅根据模型名称推断 Chat、Embedding、Rerank、Tool Calling、输入模态或向量维度；这些能力必须来自模板声明、管理员确认或实际能力探测。
 
@@ -353,3 +361,41 @@ Manager 的 image_segmentation 场景使用一个 Profile，Deployment 声明 se
 Manager 将 image_segmentation 绑定到单独 Profile，场景管理使用 `/api/v1/manager/settings/inference-bindings/{scenario}`。当前实现的有界读取预算为压缩源 64 MiB、解码 32 Mi 像素、单边 32768 像素，单次模型输入最长边 1024；取窗从同一经授权的源像素解码，不包含底图，第一版不处理依赖附属文件、多页切换或无限尺寸的整幅 COG。JPEG／GeoTIFF 内容准入以授权上下文规范为准。真实浏览器验收以打开分割面板、切换窗口、点击到下一次画布绘制的耗时为依据。受控上游、模型进程与页面夹具分别验证契约，均不能代替在线用户链路。
 
 Manager 的[影像实例分割任务](tasks/模块任务契约.md#影像实例分割)复用同一 Profile、操作协议和调用身份。任务的会话范围由本次 execution 隔离。持久矢量结果及授权均由 Manager 与 System 的任务契约负责。
+
+## 离线模型包与工作流推理
+
+本节定义 [AI Workflow](workflow/智能计算工作流.md) 的目标边界。当前本机交互式分割仍限 Manager 身份和回环上游。下述设计不自动授予新调用权限，不改变已发布 API 或已有模型档案。
+
+### 包、部署与档案
+
+Inference 负责模型包核准、版本、试算、加载、模型部署、模型档案、凭据和设备策略。Infra 提供私有对象存储和可选的本地推理运行环境。System 继续登记统一推理入口，后台加载进程和各模型不单独注册为面向应用的推理引擎。
+
+| 来源 | 归属与部署路径 |
+|---|---|
+| 平台离线介质 | 平台管理员可经 Inference 导入核准的包，无需业务存储或 Meta 扫描。 |
+| 租户自有或采购的模型 | 允许保留业务原件，由 Meta 和 Manager 按现有规则扫描和选择。经授权导入时固定来源版本和使用许可，保存租户私有部署副本。也可从离线介质导入。 |
+| 已有模型服务 | 通过 Inference 管理连接、部署和档案，权重留在原服务。离线部署仅允许已核准的内网服务。 |
+
+已安装的本地模型统一保存在 Infra 的 `inference` 私有逻辑区域，遵循[平台对象引用规则](addp存储引擎路径体系规范.md)。模型包版本由核准的完整包 SHA-256 固定。平台和各租户分别隔离，归属取自经授权的管理操作，不能由包或调用者自报。模型包不进入业务扫描，算子只接收档案引用。读取业务原件、导入与发布、使用档案、下载权重分别授权。不得从推理许可推导权重读取权；原件读取资格也不自动包含部署权。原件被替换不更新部署，授权失效或许可到期时按实际适用范围阻断使用。
+
+本地推理环境由部署方按需安装，首期采用独立的 ONNX Runtime CPU 进程，由 Inference 管理并调用。未安装时其他 Inference 能力和平台启动不受影响。节点按范围和摘要缓存已核验版本，加载前校验缓存，损坏时只允许从受控副本重建。停用或撤权对热缓存同样生效。禁止将 Infra 管理凭据交给计算任务或模型进程。
+
+模型清单、历史版本和启停记录随平台配置保护。不可再获取的权重须有独立恢复来源，可重新获取的包也须为断网现场保留离线介质。恢复时逐一核对部署绑定与摘要，缺失的版本保持不可用。本地节点缓存可重建。备份覆盖范围以[实际备份入口](../../scripts/infra/docs/备份恢复与搜索迁移.md)为准。
+
+| 包中事实 | 校验点 |
+|---|---|
+| 来源与版本 | 模型名、上游版本或提交、来源、适用范围、权重许可、基础模型和数据集署名要求。无法确认部署或再分发权时不进入相应发布渠道。 |
+| 文件组成 | 权重、标签与处理配置逐项记录相对路径、字节数和 SHA-256。用经核准的清单摘要固定版本，拒绝越界引用、缺失、替换和未登记依赖。自报校验和不能证明来源可信。 |
+| 输入 | 操作与模态、波段顺序、像素类型与范围、张量布局、动态维度限制、窗口尺寸、归一化、有效地面分辨率范围及缺测约定。 |
+| 输出 | 输出名、形状、类别字典、背景和无效值、分数含义、激活函数、阈值或解码参数、框坐标与角度约定。区分类别概率、实例分数和原始 logits。 |
+| 执行条件 | 格式与 opset、引擎及设备要求、并发预算、可复验的输入样本和结果容差。 |
+
+首条路线使用自包含 ONNX 和显式 CPU 后端。离线介质预置平台依赖、模型包和许可材料，导入时验证清单与真实图签名，并执行受限样本试算后再启用部署。首期不加载包内脚本、自定义动态库或外部权重引用。不得在首次请求时下载模型或在线补齐依赖。设备不满足或模型不可用时明确失败。换版先校验新部署，再切换档案，回退也必须显式切换并保留历史版本。
+
+### 调用边界
+
+- Inference 适配器负责原始 RGB 窗口与模型张量之间的转换、归一化与特定输出解码。工作流负责选择空间范围、网格与拼接策略。相同操作更换模型时，调用方无需解释私有张量。只暴露所需操作、输入约束、标签及版本等安全投影。
+- 执行前，Develop 以本次执行主体、租户和已绑定的 Runtime 实例核验输入、模型使用和目标创建资格。Inference 按现有范围规则解析档案。执行冻结档案 ID、版本、部署 ID、包摘要及有效处理参数。重新执行产生新快照。
+- 目标调用者为经过平台登记核验的 AI Workflow 服务身份。调用材料须由可信服务签发，绑定租户、执行、运行时、操作和档案，短期有效。Inference 每次核验调用方、执行授权、档案可见性、部署状态与冻结版本。执行取消、撤权或版本不符时停止后续窗口，拒绝混用结果。普通扩展实例不得仅凭自报引擎类型取得该能力。
+- 不转交用户 Bearer、Manager 服务身份、Provider 凭据或存储连接信息。Inference 只接收授权窗口及必要参数。日志与任务回执不含影像正文、权重路径和凭据。新增调用身份、操作及其双语 API 契约须随实现完成正反向验证后启用。
+- 本机 CPU、单机 GPU 与独立内网模型服务共用上述边界。独立内网服务须另行实现受控连接适配，不放宽现有回环限制。离线部署禁止向在线模型转发数据或自动切换档案。

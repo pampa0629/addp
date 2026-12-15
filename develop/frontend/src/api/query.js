@@ -44,7 +44,7 @@ export const saveQueryTask = (taskData) => {
  * @param {object} taskData - 任务数据
  */
 export const updateQueryTask = (id, taskData) => {
-  return updateDevTask(id, toQueryDevTaskPayload(taskData, false))
+  return updateDevTask(id, { ...toQueryDevTaskPayload(taskData, false), version: taskData.version })
 }
 
 export const getQueryProtectionOptions = (engineId, targetLocator) => client.get('/develop/query-protection-options', {

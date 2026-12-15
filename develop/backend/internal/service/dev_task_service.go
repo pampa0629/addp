@@ -28,7 +28,6 @@ var (
 	ErrDevTaskNotFound           = errors.New("development task not found")
 	ErrTaskNotWorkflow           = errors.New("task is not a workflow")
 	ErrStorageBindingNotFound    = errors.New("storage engine binding not found")
-	ErrStorageBindingConflict    = errors.New("storage engine binding changed concurrently")
 	ErrStorageEngineUnavailable  = errors.New("storage engine is unavailable")
 	ErrStorageEngineIncompatible = errors.New("storage engine is incompatible with resource locators")
 	ErrStorageEngineDiscovery    = errors.New("storage engine discovery is unavailable")
@@ -139,10 +138,18 @@ func (s *DevTaskService) createDevTask(ctx context.Context, bearer string, req *
 
 // UpdateDevTask 更新开发任务
 func (s *DevTaskService) UpdateDevTask(ctx context.Context, bearer string, id uint, req *models.UpdateDevTaskRequest, tenantID uint, userID uint) (*models.DevTask, error) {
+	return s.updateDevTask(ctx, bearer, id, req, tenantID, userID, false)
+}
+
+// A revision replaces all definition fields, including a previously unset workflow configuration.
+func (s *DevTaskService) updateDevTask(ctx context.Context, bearer string, id uint, req *models.UpdateDevTaskRequest, tenantID uint, userID uint, restore bool) (*models.DevTask, error) {
 	// 获取现有开发任务
 	item, err := s.devTaskRepo.FindByID(id, tenantID)
 	if err != nil {
-		return nil, fmt.Errorf("开发任务不存在")
+		return nil, err
+	}
+	if req.Version != item.Version {
+		return nil, repository.ErrDevTaskConcurrentUpdate
 	}
 
 	// 业务验证：检查名称是否重复
@@ -170,7 +177,7 @@ func (s *DevTaskService) UpdateDevTask(ctx context.Context, bearer string, id ui
 		return nil, ErrNotebookFileIdentity
 	}
 	nextExecutionConfig := map[string]interface{}(item.ExecutionConfig)
-	if req.ExecutionConfig != nil {
+	if restore || req.ExecutionConfig != nil {
 		nextExecutionConfig = req.ExecutionConfig
 	}
 
@@ -191,10 +198,10 @@ func (s *DevTaskService) UpdateDevTask(ctx context.Context, bearer string, id ui
 	if req.Content != nil && len(req.Content) > 0 {
 		item.Content = req.Content
 	}
-	if req.ExecutionConfig != nil {
+	if restore || req.ExecutionConfig != nil {
 		item.ExecutionConfig = req.ExecutionConfig
 	}
-	if req.EditorLayout != nil {
+	if restore || req.EditorLayout != nil {
 		item.EditorLayout = sharedEditorLayout(req.EditorLayout)
 	}
 	if req.Timeout > 0 {
@@ -335,6 +342,7 @@ func (s *DevTaskService) RebindWorkflowStorageEngine(
 	userID uint,
 	sourceEngineID uint,
 	targetEngineID uint,
+	version int64,
 ) (*models.RebindWorkflowStorageEngineResponse, error) {
 	item, err := s.devTaskRepo.FindByID(id, tenantID)
 	if err != nil {
@@ -345,6 +353,9 @@ func (s *DevTaskService) RebindWorkflowStorageEngine(
 	}
 	if item.DevType != commonExecution.TaskTypeWorkflow {
 		return nil, ErrTaskNotWorkflow
+	}
+	if item.Version != version {
+		return nil, repository.ErrDevTaskConcurrentUpdate
 	}
 	if sourceEngineID == 0 || targetEngineID == 0 || sourceEngineID == targetEngineID {
 		return nil, ErrStorageEngineUnavailable
@@ -394,9 +405,6 @@ func (s *DevTaskService) RebindWorkflowStorageEngine(
 	item.Content = models.DevTaskContent(rewritten.(map[string]interface{}))
 	expectedUpdatedAt := item.UpdatedAt
 	if err := s.devTaskRepo.UpdateWorkflowStorageEngineBindings(item, userID, expectedUpdatedAt); err != nil {
-		if errors.Is(err, repository.ErrDevTaskConcurrentUpdate) {
-			return nil, ErrStorageBindingConflict
-		}
 		return nil, fmt.Errorf("update workflow storage engine binding: %w", err)
 	}
 

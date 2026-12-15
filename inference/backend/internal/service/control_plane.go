@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	secretcipher "github.com/addp/common/secretcipher"
+	"github.com/addp/inference/internal/modelpackage"
 	"github.com/addp/inference/internal/models"
 	"github.com/addp/inference/internal/repository"
 	"github.com/google/uuid"
@@ -17,6 +18,9 @@ import (
 )
 
 const (
+	AdapterLocalCPU            = "local_onnx_cpu"
+	localCPUEndpoint           = "local://cpu"
+	OperationSemanticSegment   = "semantic_segment"
 	AdapterLocalSegment        = "local_image_segmentation"
 	AdapterOpenAICompatible    = "openai_compatible"
 	AdapterDashScopeMultimodal = "dashscope_multimodal"
@@ -59,17 +63,19 @@ type ProviderView struct {
 	Credential       CredentialStatus `json:"credential"`
 }
 type ProviderInput struct {
-	Name             string `json:"name" binding:"required"`
-	ScopeType        string `json:"scope_type" binding:"required"`
-	AdapterType      string `json:"adapter_type" binding:"required"`
+	Name        string `json:"name" binding:"required"`
+	ScopeType   string `json:"scope_type" binding:"required"`
+	AdapterType string `json:"adapter_type" binding:"required"`
+	// 本机 CPU 仅允许平台使用 local://cpu | Only platform providers may use local://cpu for local CPU inference.
 	Endpoint         string `json:"endpoint" binding:"required"`
 	AllowAllTenants  bool   `json:"allow_all_tenants"`
 	AllowedTenantIDs []uint `json:"allowed_tenant_ids"`
 	Status           string `json:"status"`
 }
 type DeploymentInput struct {
-	ProviderConnectionID         string   `json:"provider_connection_id" binding:"required"`
-	Name                         string   `json:"name" binding:"required"`
+	ProviderConnectionID string `json:"provider_connection_id" binding:"required"`
+	Name                 string `json:"name" binding:"required"`
+	// 本机 CPU 部署绑定不可变的模型包 SHA-256 | Local CPU deployments pin an immutable package SHA-256.
 	UpstreamModel                string   `json:"upstream_model" binding:"required"`
 	Operations                   []string `json:"operations" binding:"required"`
 	Modalities                   []string `json:"modalities" binding:"required"`
@@ -166,6 +172,9 @@ func (s *ControlPlane) UpdateProvider(ctx context.Context, actor Actor, id strin
 	if err != nil {
 		return nil, err
 	}
+	if (current.AdapterType == AdapterLocalCPU) != (next.AdapterType == AdapterLocalCPU) {
+		return nil, ErrInvalidRequest
+	}
 	current.Name, current.AdapterType, current.Endpoint, current.AllowAllTenants, current.Status, current.UpdatedBy = next.Name, next.AdapterType, next.Endpoint, next.AllowAllTenants, next.Status, actor.PrincipalID
 	if err := s.store.SaveProvider(ctx, current, grantRows(current.ID, grants)); err != nil {
 		return nil, err
@@ -207,6 +216,9 @@ func (s *ControlPlane) SetCredential(ctx context.Context, actor Actor, id, crede
 	if !canManageProvider(actor, provider) {
 		return nil, ErrNotFound
 	}
+	if provider.AdapterType == AdapterLocalCPU {
+		return nil, ErrInvalidRequest
+	}
 	ciphertext, err := secretcipher.Encrypt(credential, s.encryptionKey)
 	if err != nil {
 		return nil, err
@@ -227,6 +239,9 @@ func (s *ControlPlane) DeleteCredential(ctx context.Context, actor Actor, id str
 	}
 	if !canManageProvider(actor, provider) {
 		return nil, ErrNotFound
+	}
+	if provider.AdapterType == AdapterLocalCPU {
+		return nil, ErrInvalidRequest
 	}
 	updated, err := s.store.RotateCredential(ctx, id, "", "delete", actor.PrincipalID)
 	if err != nil {
@@ -312,6 +327,9 @@ func (s *ControlPlane) UpdateDeployment(ctx context.Context, actor Actor, id str
 	}
 	if next.ProviderConnectionID != current.ProviderConnectionID {
 		return nil, fmt.Errorf("%w: provider_connection_id is immutable", ErrInvalidRequest)
+	}
+	if provider.AdapterType == AdapterLocalCPU && next.UpstreamModel != current.UpstreamModel {
+		return nil, fmt.Errorf("%w: CPU model digest is immutable", ErrInvalidRequest)
 	}
 	current.Name, current.UpstreamModel, current.Operations, current.Modalities, current.Dimension, current.ChatMaxOutputTokensParameter, current.ChatTemperatureMode, current.ChatThinkingMode, current.Status, current.UpdatedBy = next.Name, next.UpstreamModel, next.Operations, next.Modalities, next.Dimension, next.ChatMaxOutputTokensParameter, next.ChatTemperatureMode, next.ChatThinkingMode, next.Status, actor.PrincipalID
 	if err := s.store.SaveDeployment(ctx, current); err != nil {
@@ -460,7 +478,14 @@ func normalizeProvider(actor Actor, input ProviderInput) (*models.ProviderConnec
 		return nil, nil, err
 	}
 	input.Name, input.AdapterType, input.Endpoint, input.Status = strings.TrimSpace(input.Name), strings.TrimSpace(input.AdapterType), strings.TrimRight(strings.TrimSpace(input.Endpoint), "/"), status
-	if input.Name == "" || (input.AdapterType != AdapterOpenAICompatible && input.AdapterType != AdapterDashScopeMultimodal && input.AdapterType != AdapterLocalSegment) || !validEndpoint(input.Endpoint) {
+	if input.AdapterType == AdapterLocalCPU {
+		if input.ScopeType != models.ScopePlatform {
+			return nil, nil, ErrForbidden
+		}
+		if input.Name == "" || input.Endpoint != localCPUEndpoint {
+			return nil, nil, ErrInvalidRequest
+		}
+	} else if input.Name == "" || (input.AdapterType != AdapterOpenAICompatible && input.AdapterType != AdapterDashScopeMultimodal && input.AdapterType != AdapterLocalSegment) || !validEndpoint(input.Endpoint) {
 		return nil, nil, fmt.Errorf("%w: invalid provider fields", ErrInvalidRequest)
 	}
 	if input.ScopeType != actor.ContextType || (input.ScopeType != models.ScopePlatform && input.ScopeType != models.ScopeTenant) {
@@ -508,7 +533,7 @@ func (s *ControlPlane) normalizeDeployment(ctx context.Context, actor Actor, inp
 	if input.ChatThinkingMode == "" {
 		input.ChatThinkingMode = ChatThinkingModeUpstreamDefault
 	}
-	operations, err := normalizeEnumSet(input.Operations, map[string]bool{"chat": true, "embedding": true, "rerank": true, "segmentation": true})
+	operations, err := normalizeEnumSet(input.Operations, map[string]bool{"chat": true, "embedding": true, "rerank": true, "segmentation": true, OperationSemanticSegment: true})
 	if err != nil {
 		return nil, err
 	}
@@ -531,6 +556,11 @@ func (s *ControlPlane) normalizeDeployment(ctx context.Context, actor Actor, inp
 	if input.ChatThinkingMode == ChatThinkingModeDisabled && provider.AdapterType != AdapterOpenAICompatible {
 		return nil, fmt.Errorf("%w: thinking control requires openai_compatible adapter", ErrInvalidRequest)
 	}
+	if contains(operations, OperationSemanticSegment) || provider.AdapterType == AdapterLocalCPU {
+		if !validCPUModel(provider, input.UpstreamModel, operations, modalities, input.Dimension) {
+			return nil, ErrInvalidRequest
+		}
+	}
 	if contains(operations, "segmentation") || provider.AdapterType == AdapterLocalSegment {
 		if provider.AdapterType != AdapterLocalSegment || len(operations) != 1 || operations[0] != "segmentation" || len(modalities) != 1 || modalities[0] != "image" {
 			return nil, ErrInvalidRequest
@@ -542,6 +572,9 @@ func (s *ControlPlane) normalizeDeployment(ctx context.Context, actor Actor, inp
 	return &models.ModelDeployment{ProviderConnectionID: provider.ID, Name: input.Name, UpstreamModel: input.UpstreamModel, Operations: mustJSON(operations), Modalities: mustJSON(modalities), Dimension: input.Dimension, ChatMaxOutputTokensParameter: input.ChatMaxOutputTokensParameter, ChatTemperatureMode: input.ChatTemperatureMode, ChatThinkingMode: input.ChatThinkingMode, Status: input.Status}, nil
 }
 func (s *ControlPlane) normalizeProfile(ctx context.Context, actor Actor, input ProfileInput) (*models.ModelProfile, error) {
+	if err := validateActor(actor); err != nil {
+		return nil, err
+	}
 	status, err := normalizeStatus(input.Status)
 	if err != nil {
 		return nil, err
@@ -580,6 +613,12 @@ func (s *ControlPlane) normalizeProfile(ctx context.Context, actor Actor, input 
 	return &models.ModelProfile{Name: input.Name, Code: input.Code, ScopeType: input.ScopeType, TenantID: tenantID, ModelDeploymentID: deployment.ID, Status: input.Status}, nil
 }
 
+func validCPUModel(p *models.ProviderConnection, digest string, ops, modes []string, dimension int) bool {
+	return p.ScopeType == models.ScopePlatform && p.TenantID == nil && p.AdapterType == AdapterLocalCPU &&
+		p.Endpoint == localCPUEndpoint && p.CredentialCiphertext == "" && modelpackage.ValidDigest(digest) &&
+		len(ops) == 1 && ops[0] == OperationSemanticSegment && len(modes) == 1 && modes[0] == "image" && dimension == 0
+}
+
 func validateActor(actor Actor) error {
 	if actor.PrincipalID == 0 || (actor.ContextType != models.ScopePlatform && actor.ContextType != models.ScopeTenant) || (actor.ContextType == models.ScopeTenant && actor.TenantID == 0) || (actor.ContextType == models.ScopePlatform && actor.TenantID != 0) {
 		return ErrForbidden
@@ -593,7 +632,7 @@ func (s *ControlPlane) providerVisible(ctx context.Context, actor Actor, p *mode
 	return providerAllowedForTenant(ctx, s.store, p, actor.TenantID)
 }
 func canManageProvider(actor Actor, p *models.ProviderConnection) bool {
-	return actor.ContextType == p.ScopeType && (p.ScopeType == models.ScopePlatform || (p.TenantID != nil && *p.TenantID == actor.TenantID))
+	return validateActor(actor) == nil && actor.ContextType == p.ScopeType && (p.ScopeType == models.ScopePlatform || (p.TenantID != nil && *p.TenantID == actor.TenantID))
 }
 func (s *ControlPlane) profileVisible(ctx context.Context, actor Actor, p *models.ModelProfile) (bool, error) {
 	if actor.ContextType == models.ScopePlatform {
@@ -613,7 +652,7 @@ func (s *ControlPlane) profileVisible(ctx context.Context, actor Actor, p *model
 	return providerAllowedForTenant(ctx, s.store, provider, actor.TenantID)
 }
 func profileManageable(actor Actor, p *models.ModelProfile) bool {
-	return actor.ContextType == p.ScopeType && (p.ScopeType == models.ScopePlatform || tenantValue(p.TenantID) == actor.TenantID)
+	return validateActor(actor) == nil && actor.ContextType == p.ScopeType && (p.ScopeType == models.ScopePlatform || tenantValue(p.TenantID) == actor.TenantID)
 }
 func providerAllowedForTenant(ctx context.Context, store *repository.Store, p *models.ProviderConnection, tenantID uint) (bool, error) {
 	if p.ScopeType == models.ScopeTenant {

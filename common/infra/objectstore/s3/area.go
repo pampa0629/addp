@@ -47,6 +47,31 @@ func Bind(ctx context.Context, area, bucket string, cfg Config) (objectstore.Con
 	return New(client, bucket), nil
 }
 
+// RequireNoBucketPolicy accepts the private, identity-based configuration
+// provisioned by the Infra initializer. Do not infer it from bucket existence.
+func (s *areaStore) RequireNoBucketPolicy(ctx context.Context) error {
+	policy, err := s.client.GetBucketPolicy(ctx, s.bucket)
+	if err != nil {
+		return fmt.Errorf("verify private bucket policy: %w", err)
+	}
+	if policy != "" {
+		return errors.New("expected a dedicated bucket without a bucket policy")
+	}
+	return nil
+}
+
+// Create uploads a bounded object with a server-side no-overwrite condition.
+// Use a single PUT so the condition applies to the commit itself.
+func (s *areaStore) Create(ctx context.Context, key string, body io.Reader, size int64, mediaType string) error {
+	if size < 0 || size > 5<<30 {
+		return fmt.Errorf("conditional create requires a known single PUT size")
+	}
+	opts := sdk.PutObjectOptions{ContentType: mediaType, DisableMultipart: true}
+	opts.SetMatchETagExcept("*")
+	_, err := s.client.PutObject(ctx, s.bucket, key, body, size, opts)
+	return err
+}
+
 func (s *areaStore) Put(ctx context.Context, key string, body io.Reader, size int64, mediaType string) error {
 	opts := sdk.PutObjectOptions{ContentType: mediaType}
 	if size < 0 {
