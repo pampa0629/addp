@@ -111,7 +111,10 @@ def test_profile_curvature_persistence_oracle_rejects_corruption(profile_curvatu
     elif fault=='missing_owner':(root/'.addp-online-owner').unlink()
     elif fault=='missing':path.unlink()
     else:(root/'outputs'/'extra.tif').write_text('unexpected')
-    with pytest.raises(module.FixtureError):module.verify(root,list(module.TARGETS))
+    with pytest.raises(module.FixtureError) as error:module.verify(root,list(module.TARGETS))
+    if fault=='tiny_error':
+        assert 'profile.cog.tif row=61 col=201' in str(error.value)
+        assert f'actual={float(value)!r} expected={float(wanted)!r}' in str(error.value)
 
 
 @pytest.mark.parametrize('model',['forced_centre','laplacian','wrong_units'])
@@ -190,6 +193,24 @@ def test_profile_curvature_zero_gradient_and_mean_controls_reject_semantic_mutat
     with pytest.raises(module.FixtureError,match='complete pixel values differ'):module.verify(root,list(module.TARGETS))
 
 
+@pytest.mark.parametrize('corner,tilt,wanted',[(1.,2.**-60,-4./27),(0.,2.**-600,0.)])
+def test_profile_curvature_oracle_resolves_tiny_direction(monkeypatch,corner,tilt,wanted):
+    # p=0, q=tilt/9. The four corners give z_yy=4*corner/27.
+    # A tiny tilt must neither rotate the direction nor lose it when squared.
+    module=importlib.import_module('business.scripts.online-raster-profile-curvature-fixture')
+    values=np.array([[corner,tilt,corner],[0.,0.,0.],[corner,-tilt,corner]])
+    monkeypatch.setattr(module,'expected_dem',lambda name:values)
+    name='profile.cog.tif'
+    module.expected_pixels.cache_clear();module.semantic_masks.cache_clear()
+    try:
+        with np.errstate(invalid='raise',divide='raise'):
+            result=module.expected_pixels(name)
+        assert np.isfinite(result).sum()==1
+        assert result[1,1]==pytest.approx(wanted,rel=module.RTOL,abs=module.ATOL)
+    finally:
+        module.expected_pixels.cache_clear();module.semantic_masks.cache_clear()
+
+
 def test_profile_curvature_semantic_masks_are_shared_without_repeating_exact_sums(monkeypatch):
     """The expected oracle may memoize immutable input facts; actual files are re-read."""
     import math
@@ -207,10 +228,11 @@ def test_profile_curvature_semantic_masks_are_shared_without_repeating_exact_sum
         masks=module.semantic_masks(name)
         assert masks is first and calls==after_pixels,'same source/band/unit/stage must share immutable semantic facts'
     module.semantic_masks.cache_clear();calls=0
-    flat,undefined=module.semantic_masks('flat.cog.tif')
+    flat,undefined,px,qy=module.semantic_masks('flat.cog.tif')
     assert calls==0,'strictly equal nine-point samples have exactly zero moments without summing'
     assert flat[1:-1,1:-1].all() and not undefined.any()
     assert not flat.flags.writeable and not undefined.flags.writeable
+    assert not px.flags.writeable and not qy.flags.writeable
     # Different stored units/stages must remain distinct cache identities.
     fresh=module.semantic_masks('profile.cog.tif')
     assert module.semantic_masks('feet.cog.tif') is not fresh
@@ -229,7 +251,7 @@ def test_profile_curvature_semantic_masks_equal_independent_full_moments(case_in
         xs=np.tile(np.arange(-1,2),3);ys=np.repeat(np.arange(1,-2,-1),3)
         flat[1:-1,1:-1][complete]=(samples==samples[:,4:5]).all(axis=1)
         stationary[1:-1,1:-1][complete]=np.array([math.fsum(row*xs)==0 and math.fsum(row*ys)==0 for row in relative],dtype=bool)
-    actual_flat,actual_undefined=module.semantic_masks(name)
+    actual_flat,actual_undefined,_,_=module.semantic_masks(name)
     np.testing.assert_array_equal(actual_flat,flat)
     np.testing.assert_array_equal(actual_undefined,stationary&~flat)
     assert not actual_flat.flags.writeable and not actual_undefined.flags.writeable

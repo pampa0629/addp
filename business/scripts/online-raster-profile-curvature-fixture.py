@@ -131,7 +131,12 @@ def expected_pixels(name):
     design=np.column_stack((x*x,x*y,y*y,x,y,np.ones(9)))
     samples=windows[complete].reshape(-1,9);factor=FACTORS[CASES[name][2]]
     relative=(samples-samples[:,4:5])*factor
-    a,b,c,p,q,_=np.linalg.lstsq(design,relative.T,rcond=None)[0];p=p/2.;q=q/3.
+    # Fit the free-intercept quadratic once on the nine basis vectors. Apply
+    # that same least-squares map to every window, independent of batch size.
+    projection=np.linalg.lstsq(design,np.eye(9),rcond=None)[0]
+    a,b,c=np.einsum('ij,kj->ik',projection[:3],relative)
+    flat_mask,undefined_mask,px,qy=semantic_masks(name)
+    p=px[1:-1,1:-1][complete];q=qy[1:-1,1:-1][complete]
     first=np.empty((len(p),2,2));second=np.empty_like(first)
     first[:,0,0]=1+p*p;first[:,1,1]=1+q*q;first[:,0,1]=first[:,1,0]=p*q
     normal=np.sqrt(1+p*p+q*q)
@@ -139,11 +144,12 @@ def expected_pixels(name):
     if CASES[name][4] in (None,'mean'):
         answer=np.trace(np.linalg.solve(first,second),axis1=1,axis2=2)/2.
     else:
-        flat_mask,undefined_mask=semantic_masks(name)
         flat=flat_mask[1:-1,1:-1][complete]
         undefined=undefined_mask[1:-1,1:-1][complete]
         answer=np.full(len(p),np.nan);answer[flat]=0.;active=~(flat|undefined)
         tangent=np.column_stack((p[active],q[active]))
+        # Both forms are homogeneous of degree two. Normalize before squaring.
+        tangent/=np.hypot(tangent[:,0],tangent[:,1])[:,None]
         answer[active]=np.einsum('bi,bij,bj->b',tangent,second[active],tangent)/np.einsum('bi,bij,bj->b',tangent,first[active],tangent)
     result[1:-1,1:-1][complete]=answer
     result.flags.writeable=False;return result
@@ -159,20 +165,25 @@ def semantic_masks(name):
     if name!=canonical:return semantic_masks(canonical)
     import numpy as np
     import math
-    values=expected_dem(name);flat=np.zeros(values.shape,bool);stationary=flat.copy()
+    values=expected_dem(name);flat=np.zeros(values.shape,bool)
+    px=np.full(values.shape,np.nan);qy=px.copy()
     if min(values.shape)>=3:
         windows=np.lib.stride_tricks.sliding_window_view(values,(3,3));complete=np.isfinite(windows).all(axis=(-2,-1))
         samples=windows[complete].reshape(-1,9);x=np.tile(np.arange(-1,2),3);y=np.repeat(np.arange(1,-2,-1),3)
         relative=(samples-samples[:,4:5])*FACTORS[CASES[name][2]]
         is_flat=(samples==samples[:,4:5]).all(axis=1)
-        zero=is_flat.copy()
-        # Equal samples give exact zero moments; retain faithful sums for every
-        # nonflat sample, including residuals and arbitrarily small gradients.
-        zero[~is_flat]=np.array([math.fsum(row*x)==0 and math.fsum(row*y)==0 for row in relative[~is_flat]],dtype=bool)
+        # x and y are orthogonal to all other design columns, with squared
+        # norms of six. Use their faithful projections for both direction and
+        # stationarity, with horizontal steps of two and three metres.
+        p=np.zeros(len(samples));q=p.copy()
+        tilted=relative[~is_flat]
+        p[~is_flat]=[math.fsum(row*x)/12. for row in tilted]
+        q[~is_flat]=[math.fsum(row*y)/18. for row in tilted]
         flat[1:-1,1:-1][complete]=is_flat
-        stationary[1:-1,1:-1][complete]=zero
-    flat.flags.writeable=False;undefined=stationary&~flat;undefined.flags.writeable=False
-    return flat,undefined
+        px[1:-1,1:-1][complete]=p;qy[1:-1,1:-1][complete]=q
+    undefined=(px==0)&(qy==0)&~flat
+    for field in (flat,undefined,px,qy):field.flags.writeable=False
+    return flat,undefined,px,qy
 
 
 def artifact_expectation(name):
@@ -219,9 +230,13 @@ def verify(root,names):
         if ds.GetSpatialRef() is None or not ds.GetSpatialRef().IsSame(crs):raise FixtureError('source CRS changed')
         band=ds.GetRasterBand(1);actual=band.ReadAsArray();expected=expected_pixels(name)
         if band.DataType!=gdal.GDT_Float64 or band.GetNoDataValue() is None or not np.isnan(band.GetNoDataValue()):raise FixtureError('Float64 or NaN NoData changed')
-        if not np.allclose(actual,expected,rtol=RTOL,atol=ATOL,equal_nan=True):raise FixtureError('complete pixel values differ')
+        if not np.allclose(actual,expected,rtol=RTOL,atol=ATOL,equal_nan=True):
+            differs=~np.isclose(actual,expected,rtol=RTOL,atol=ATOL,equal_nan=True)
+            row,col=np.unravel_index(differs.argmax(),differs.shape)
+            raise FixtureError(f'complete pixel values differ: {name} row={row} col={col} '
+                               f'actual={float(actual[row,col])!r} expected={float(expected[row,col])!r} count={differs.sum()}')
         if not np.array_equal(band.GetMaskBand().ReadAsArray()!=0,np.isfinite(expected)):raise FixtureError('complete pixel mask differs')
-        flat,undefined=semantic_masks(name)
+        flat,undefined,_,_=semantic_masks(name)
         if CASES[name][4]=='profile':
             if not np.all(actual[flat]==0.) or not np.isnan(actual[undefined]).all():raise FixtureError('flat zero or nonflat stationary NoData differs')
         if name=='mean-explicit.cog.tif' and 'mean-default.cog.tif' in names:
