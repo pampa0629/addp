@@ -4,6 +4,7 @@ import io
 import json
 import math
 import stat
+import struct
 import sys
 import zipfile
 
@@ -76,7 +77,7 @@ def finite(value):
     return type(value) in (int, float) and math.isfinite(value)
 
 
-def run(manifest, files):
+def load_model(manifest, files):
     import numpy as np
     import onnx
     import onnxruntime as ort
@@ -124,24 +125,66 @@ def run(manifest, files):
         shape = ports[0].shape
         require(len(shape) == 4 and (shape[0] == 1 or isinstance(shape[0], str)))
         require(shape[1:] == spec["shape"][1:])
-    pixels = np.frombuffer(files["smoke.rgb"], np.uint8).reshape(sample["shape"])
-    x = (pixels.astype(np.float32) / inp["divisor"] - np.asarray(inp["mean"], np.float32)) / np.asarray(inp["std"], np.float32)
-    require(np.isfinite(x).all())
-    result, = session.run([out["name"]], {inp["name"]: np.ascontiguousarray(x.transpose(2, 0, 1)[None])})
-    require(list(result.shape) == out["shape"] and np.isfinite(result).all())
-    tested = set()
-    for index, expected in sample["indices_and_values"]:
-        require(len(index) == 4 and all(integer(i, n) for i, n in zip(index, result.shape)))
-        require(finite(expected) and math.isclose(float(result[tuple(index)]), expected, rel_tol=1e-4, abs_tol=1e-4))
-        tested.add(index[1])
-    require(tested == set(range(channels)))
+    def predict(rgb):
+        pixels = np.frombuffer(rgb, np.uint8).reshape(sample["shape"])
+        x = ((pixels.astype(np.float32) / inp["divisor"] - mean) / std)
+        require(np.isfinite(x).all())
+        result, = session.run([out["name"]], {inp["name"]: np.ascontiguousarray(x.transpose(2, 0, 1)[None])})
+        require(list(result.shape) == out["shape"] and np.isfinite(result).all())
+        return result
+
+    mean, std = (np.asarray(inp[k], np.float32) for k in ("mean", "std"))
+    smoke = files["smoke.rgb"]
+
+    def check_sample():
+        result = predict(smoke)
+        tested = set()
+        for index, expected in sample["indices_and_values"]:
+            require(len(index) == 4 and all(integer(i, n) for i, n in zip(index, result.shape)))
+            require(finite(expected) and math.isclose(float(result[tuple(index)]), expected, rel_tol=1e-4, abs_tol=1e-4))
+            tested.add(index[1])
+        require(tested == set(range(channels)))
+
+    def segment(rgb):
+        logits = predict(rgb)[0, out["used_channel"]]
+        return (1 / (1 + np.exp(-np.clip(logits, -50, 50)))).astype("<f4").tobytes()
+
+    check_sample()
+    meta = dict(width=width, height=height, label=out["labels"]["1"], threshold=out["threshold"],
+                step=step, revision=manifest["revision"])
+    return meta, check_sample, segment
+
+
+def reply(data):
+    sys.stdout.buffer.write(struct.pack(">I", len(data)))
+    sys.stdout.buffer.write(data)
+    sys.stdout.buffer.flush()
+
+
+def serve():
+    stream = sys.stdin.buffer
+    size, = struct.unpack(">I", stream.read(4))
+    require(0 < size <= 128 * MIB)
+    meta, check_sample, segment = load_model(*unpack(io.BytesIO(stream.read(size))))
+    reply(json.dumps(meta, ensure_ascii=False).encode())
+    while header := stream.read(4):
+        length, = struct.unpack(">I", header)
+        if length == 0:
+            check_sample()
+            reply(b"ok")
+        else:
+            require(length == 3 * meta["width"] * meta["height"])
+            reply(segment(stream.read(length)))
 
 
 if __name__ == "__main__":
     try:
-        run(*unpack(io.BytesIO(sys.stdin.buffer.read())))
+        if sys.argv[1:] == ["serve"]:
+            serve()
+        else:
+            load_model(*unpack(io.BytesIO(sys.stdin.buffer.read())))
+            print("verified")
     except ImportError:
         sys.exit(2)
     except Exception:
         sys.exit(1)
-    print("verified")

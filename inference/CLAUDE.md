@@ -46,3 +46,9 @@ Inference 是 ADDP 统一 AI 推理 owner。正式契约见 [AI 推理接口规�
 - `stage-platform` 重新完成全部校验后才使用[平台对象存储配置](../docs/spec/configuration/部署环境与密钥.md)。要求显式提供 MINIO_ENDPOINT、MINIO_ROOT_USER、MINIO_ROOT_PASSWORD，凭据由部署系统注入并限制在所需管理范围。使用专用私有桶，首期只支持无桶策略、通过身份授权的配置。无法核实、存在自定义桶策略或条件创建冲突时均拒绝写入。确认部署后端支持条件创建。新包使用 `If-None-Match: *` 单次写入 `inference` 区域下的 `platform/models/<整包 SHA-256>.zip`。同版本只读校验。回读失败保留现场，核查后再试，禁止覆盖。
 - 包根目录只允许 `manifest.json`、`model.onnx`、`smoke.rgb`、`smoke.json`、`LICENSE.txt`、`NOTICE.txt`、`MODEL_CARD.md`、`README.md`、`SHA256SUMS`。清单 files 列出除清单自身和摘要表外的文件，摘要表另含清单。字段与实际校验见[CPU 检查程序](backend/internal/modelpackage/probe.py)。不解压到文件系统，不执行包内代码。
 - 本地复核可显式设置 ADDP_TEST_MODEL_ARCHIVE、ADDP_TEST_MODEL_SHA256、ADDP_TEST_MODEL_PYTHON 并运行 `make test-module MODULE=inference GO_ONLY=1`。测试仅使用内存存储，不执行真实预置。部署验收须另核真实对象存储、授权、冷启动和版本绑定。
+
+## 启用本机 CPU 推理
+
+- 部署方在 Inference 进程环境设置 `INFERENCE_CPU_PYTHON` 为上述解释器的绝对路径。默认留空，关闭本机推理。启用后按需加载，模型路径、解释器和依赖均不由 API 指定。进程使用同一平台对象存储配置，运行身份只需专桶的策略查询、必要的桶元信息读取和平台包读取权限。写入由预置身份承担。不要给服务增加存储管理员权限。
+- 平台管理员在模型服务的高级设置创建本机 ONNX Provider，按需授予租户访问权限，添加部署并填写已核准的整包摘要。在部署表格执行探测，确认合成样本、版本与标签后绑定 Profile。授权、版本与复用规则见[平台离线 CPU 部署](<../docs/spec/addp AI推理接口规范.md#平台离线-cpu-部署>)。禁用阻止后续计算和在途结果返回，进程会在换包或服务退出时回收。
+- 探测返回 503 时检查解释器、离线依赖、私有区读取权限、桶策略和整包摘要。409 表示部署或服务当前不可用，504 表示超时。窗口计算尚无跨模块 HTTP 入口。

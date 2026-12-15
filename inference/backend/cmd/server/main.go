@@ -66,6 +66,9 @@ func main() {
 	store := repository.NewStore(db)
 	control := service.NewControlPlane(store, cfg.EncryptionKey)
 	runtime := service.NewRuntime(store, cfg.EncryptionKey)
+	if cfg.CPUPython != "" {
+		runtime.ConfigureCPU(runtimeContext, cfg.CPUPython)
+	}
 	lifecycleController := modulelifecycle.NewBusiness("inference", commonclient.ModuleRuntimeRoleBackend)
 	router := api.SetupRouter(cfg, api.NewHandler(control, runtime), lifecycleController)
 	listener, err := net.Listen("tcp", ":"+cfg.Port)
