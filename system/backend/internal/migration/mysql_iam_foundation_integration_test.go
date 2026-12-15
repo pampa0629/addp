@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -342,17 +344,19 @@ func TestMySQLIAMFoundation(t *testing.T) {
 		if !tenant.Initialized {
 			t.Fatal("new tenant is not initialized")
 		}
-		var admins, runtimes, members, audits int
+		// Compare with the published roles, independently of the tenant bootstrap list.
+		runtimes := assertMySQLTenantRuntimes(t, db, tenant.ID, mysqlIAMTenantCatalogV15, mysqlIAMTransferCDCWorkerV38, mysqlIAMSemanticV45)
+		var admins, assignments, members, audits int
 		if err := db.Raw(`SELECT COUNT(CASE WHEN r.role_key='tenant.administrator' AND a.principal_id=103 THEN 1 END),
-			COUNT(CASE WHEN a.source_type='bootstrap' AND s.id IS NOT NULL AND r.role_key=CONCAT('tenant.',REPLACE(SUBSTRING(s.name,6),'-','_'),'_runtime') THEN 1 END),
+			COUNT(*),
 			(SELECT COUNT(*) FROM tenant_memberships WHERE tenant_id=? AND status='active'),
 			(SELECT COUNT(*) FROM audit_logs WHERE entity_type='tenant' AND entity_id=CAST(? AS CHAR) AND event_name='iam.tenant.created')
-			FROM role_assignments a JOIN roles r ON r.id=a.role_id LEFT JOIN service_principals s ON s.id=a.principal_id
-			WHERE a.tenant_id=? AND a.scope_type='tenant' AND a.status='active'`, tenant.ID, tenant.ID, tenant.ID).Row().Scan(&admins, &runtimes, &members, &audits); err != nil {
+			FROM role_assignments a JOIN roles r ON r.id=a.role_id
+			WHERE a.tenant_id=? AND a.scope_type='tenant' AND a.status='active'`, tenant.ID, tenant.ID, tenant.ID).Row().Scan(&admins, &assignments, &members, &audits); err != nil {
 			t.Fatal(err)
 		}
-		if admins != 1 || runtimes != 25 || members != 26 || audits != 1 {
-			t.Fatalf("administrators=%d runtimes=%d memberships=%d creation audits=%d", admins, runtimes, members, audits)
+		if admins != 1 || assignments != runtimes+1 || members != runtimes+1 || audits != 1 {
+			t.Fatalf("administrators=%d runtimes=%d assignments=%d memberships=%d creation audits=%d", admins, runtimes, assignments, members, audits)
 		}
 		testMySQLScanIdentity(t, db, tenant.ID, 103)
 		t.Run("task authorization subjects", func(t *testing.T) {
@@ -744,6 +748,39 @@ func testMySQLBrowserSession(t *testing.T, db *gorm.DB) {
 
 }
 
+// Match each active service membership and its tenant role to the immutable
+// releases installed for this fixture. A duplicate must not mask an omission.
+func assertMySQLTenantRuntimes(t *testing.T, db *gorm.DB, tenantID int64, releases ...[]byte) int {
+	t.Helper()
+	var want, got []string
+	for _, raw := range releases {
+		var catalog machineCatalog
+		if err := json.Unmarshal(raw, &catalog); err != nil {
+			t.Fatal(err)
+		}
+		for _, role := range catalog.Roles {
+			if strings.HasPrefix(role.Key, "tenant.") && strings.HasSuffix(role.Key, "_runtime") {
+				name := strings.TrimSuffix(strings.TrimPrefix(role.Key, "tenant."), "_runtime")
+				want = append(want, "addp-"+strings.ReplaceAll(name, "_", "-")+"="+role.Key)
+			}
+		}
+	}
+	if err := db.Raw(`SELECT CONCAT(s.name,'=',r.role_key)
+        FROM tenant_memberships m JOIN service_principals s ON s.id=m.principal_id AND s.owner_scope='platform'
+        JOIN role_assignments a ON a.principal_id=m.principal_id AND a.tenant_id=m.tenant_id
+        JOIN roles r ON r.id=a.role_id AND r.tenant_id IS NULL AND r.role_type='tenant_builtin' AND r.status='active'
+        WHERE m.tenant_id=? AND m.status='active' AND m.source_type='bootstrap'
+          AND a.scope_type='tenant' AND a.status='active' AND a.source_type='bootstrap' AND a.valid_until IS NULL`, tenantID).Scan(&got).Error; err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("tenant runtime bindings=%v, want %v", got, want)
+	}
+	return len(want)
+}
+
 func assertCDCWorkerUpgradeFromMySQL37(t *testing.T, db *gorm.DB) {
 	t.Helper()
 	repo := iam.NewRepository(db)
@@ -895,15 +932,14 @@ func assertCDCWorkerUpgradeFromMySQL37(t *testing.T, db *gorm.DB) {
 		if err := RequireMySQLIAMFoundation(db); err != nil {
 			t.Fatal(err)
 		}
+		// The v37 fixture starts with only its administrator. The v38 and v45
+		// migrations backfill exactly their own runtimes on initialized tenants.
+		assertMySQLTenantRuntimes(t, db, tenantID, mysqlIAMTransferCDCWorkerV38, mysqlIAMSemanticV45)
 		var count int
-		err := db.Raw(`SELECT COUNT(*) FROM tenant_memberships m JOIN service_principals s ON s.id=m.principal_id
-            JOIN role_assignments a ON a.tenant_id=m.tenant_id AND a.principal_id=m.principal_id AND a.status='active'
-            JOIN roles r ON r.id=a.role_id
-            WHERE m.tenant_id=? AND m.status='active' AND
-            ((s.name='addp-ai-workflow' AND r.role_key='tenant.ai_workflow_runtime') OR
-             (s.name='addp-inference' AND r.role_key='tenant.inference_runtime'))`, tenantID).Row().Scan(&count)
-		if err != nil || count != 2 {
-			t.Fatalf("semantic runtime grants=%d err=%v", count, err)
+		if err := db.Raw(`SELECT COUNT(*) FROM tenant_memberships m JOIN service_principals s ON s.id=m.principal_id
+            JOIN tenants t ON t.id=m.tenant_id WHERE t.initialized_at IS NULL
+            AND s.name IN ('addp-ai-workflow','addp-inference')`).Row().Scan(&count); err != nil || count != 0 {
+			t.Fatalf("semantic memberships on uninitialized tenants=%d err=%v", count, err)
 		}
 	})
 	if got, changedAt := wmsPermission(); got != id || !changedAt.Equal(updatedAt) {
