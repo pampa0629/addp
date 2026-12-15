@@ -1066,7 +1066,7 @@ class SelectModuleGateTest(unittest.TestCase):
         self.assertFalse(MODULE.select_module(self.repository, "other", event, frontend=True)[0])
         self.assertFalse(MODULE.frontend_change_selector_unchanged(self.repository, self.base, event["ADDP_CI_HEAD"]))
         event = self.commit(path, cli.replace("if args.runtime_paths:", "if not args.runtime_paths:"))
-        self.assertEqual(9, len(selected(event)))
+        self.assertEqual(RUNTIME_JOBS, selected(event))
         self.assertTrue(MODULE.select_module(self.repository, "other", event, frontend=True)[0])
         self.commit(path, source)
         self.assertEqual({"math_workflow"}, selected(self.commit("engines/math-workflow/api_server.py")))
