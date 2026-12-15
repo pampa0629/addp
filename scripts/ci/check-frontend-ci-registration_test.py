@@ -439,8 +439,8 @@ class FrontendCIRegistrationTest(unittest.TestCase):
         with patch.object(subprocess, "run", wraps=subprocess.run) as calls:
             MODULE.select_frontend_matrix(self.repository, environment)
         commands = [call.args[0] for call in calls.call_args_list]
-        # One raw and one module-scoped diff, independent of the five entries.
-        self.assertEqual(2, sum(cmd[:2] == ["git", "diff"] for cmd in commands))
+        # The raw paths and module filter share one Git diff for all five entries.
+        self.assertEqual(1, sum(cmd[:2] == ["git", "diff"] for cmd in commands))
         self.assertEqual(1, sum(cmd[:2] == ["git", "ls-files"] and "go.mod" in cmd for cmd in commands))
         self.assertEqual('matrix={"include":[]}\nselected=false\n', output.read_text())
         self.assertIn("Skipped by path selection: model, ontology, other, quality, sample", summary.read_text())

@@ -103,15 +103,19 @@ def changed_files(repository: Path, base_ref: str | None) -> list[str]:
     return sorted(files)
 
 
+def _diff_paths(repository: Path, base_ref: str, head_ref: str) -> tuple[str, ...]:
+    paths = git_paths(repository, ["diff", "--name-only", "--no-renames", "-z", f"{base_ref}...{head_ref}", "--"])
+    return tuple(sorted(set(paths)))
+
+
+_commit_diff = lru_cache(maxsize=16)(_diff_paths)
+
+
 def changed_files_between(repository: Path, base_ref: str, head_ref: str) -> list[str]:
-    return sorted(
-        set(
-            git_paths(
-                repository,
-                ["diff", "--name-only", "--no-renames", "-z", f"{base_ref}...{head_ref}", "--"],
-            )
-        )
-    )
+    # Consumers filter in place. Never share a mutable result or cache moving refs.
+    if all(re.fullmatch(r"[0-9a-f]{40}", ref) for ref in (base_ref, head_ref)):
+        return list(_commit_diff(repository.resolve(), base_ref, head_ref))
+    return list(_diff_paths(repository, base_ref, head_ref))
 
 
 def standalone_release_added(before: bytes, after: bytes) -> bool:
@@ -150,8 +154,9 @@ def standalone_package_only(repository: Path, files: list[str], base: str, head:
     return standalone_release_added(before, after)
 
 
-def module_paths_between(repository: Path, base: str, head: str, inputs: tuple[str, ...] = ()) -> list[str]:
-    files = changed_files_between(repository, base, head)
+def module_paths_between(repository: Path, base: str, head: str, inputs: tuple[str, ...] = (),
+                         *, original: list[str] | None = None) -> list[str]:
+    files = original.copy() if original is not None else changed_files_between(repository, base, head)
     if standalone_package_only(repository, files, base, head):
         # Platform checks the full diff. Only remove shared triggers from
         # unrelated gates, retaining any explicitly declared consumers.
@@ -861,11 +866,11 @@ FRONTEND_PRIVATE_STORAGE_INPUTS = (
 
 def affected_modules(
     repository: Path, files: list[str], *, frontend: bool = False, include_t2_inputs: bool = True,
-    release_selection: bool = False, registered: set[str] | None = None,
+    release_selection: bool = False, registry: MODULE_GATE.ModuleRegistry | None = None,
 ) -> list[str]:
     files = [path for path in files if path not in MODULE_DOCUMENTATION]
-    if registered is None:
-        registered = MODULE_GATE.discover_modules(repository)
+    registry = registry or MODULE_GATE.ModuleRegistry(repository)
+    registered = registry.modules
     frontend_reads_backend_catalog = frontend and any(
         path.startswith("common/middleware/i18n/locales/") for path in files
     )
@@ -926,10 +931,9 @@ def affected_modules(
     # filename. Resolve their owner from the gate declaration, not a DB list.
     separate_gate = "scripts/test/system-cleanup-gate.sh" if release_selection else None
     if include_t2_inputs:
-        for script in MODULE_GATE.repository_files(repository, "scripts/test/*-gate.sh"):
+        for script, content in registry.scripts.items():
             if script == separate_gate:
                 continue  # Its own Release output reads the same declaration.
-            content = (repository / script).read_text(encoding="utf-8")
             compose = re.search(r"(?m)^# ADDP_T2_COMPOSE_FILE=(\S+)\s*$", content)
             if compose and compose.group(1) in files:
                 affected.add(Path(script).name.split("-", 1)[0])
@@ -1040,12 +1044,8 @@ def affected_modules(
             roots.remove("common")
     if "common" in roots:
         affected.add("common")
-        affected.update(
-            file_consumers(repository, "*/go.mod", "github.com/addp/common")
-        )
-        affected.update(
-            file_consumers(repository, "*/*/go.mod", "github.com/addp/common")
-        )
+        # Git pathspec * in */go.mod already includes nested Go modules.
+        affected.update(file_consumers(repository, "*/go.mod", "github.com/addp/common"))
     if "common-frontend" in roots:
         affected.update(
             file_consumers(
@@ -1069,11 +1069,15 @@ def affected_modules(
     return sorted(affected & registered)
 
 
-def plan_changed(repository: Path, files: list[str]) -> list:
+def plan_changed(repository: Path, files: list[str], *, report: bool = False) -> list:
+    registry = MODULE_GATE.ModuleRegistry(repository)
+    modules = affected_modules(repository, files, registry=registry)
+    if report:
+        print("Affected registered modules: " + (", ".join(modules) or "none"), flush=True)
     steps = [MODULE_GATE.platform_step(repository)]
     seen = {(steps[0].command, steps[0].cwd)}
-    for module in affected_modules(repository, files):
-        for step in MODULE_GATE.plan_module(repository, module, include_platform=False):
+    for module in modules:
+        for step in MODULE_GATE.plan_module(repository, module, include_platform=False, registry=registry):
             identity = (step.command, step.cwd)
             if identity not in seen:
                 steps.append(step)
@@ -1158,9 +1162,7 @@ def main() -> int:
             return 0
         if not args.dry_run:
             subprocess.run(["make", "check-node-runtime"], cwd=repository, check=True)
-        modules = affected_modules(repository, files)
-        print("Affected registered modules: " + (", ".join(modules) or "none"), flush=True)
-        MODULE_GATE.run_steps(plan_changed(repository, files), args.dry_run)
+        MODULE_GATE.run_steps(plan_changed(repository, files, report=True), args.dry_run)
     except (MODULE_GATE.ModuleGateError, subprocess.CalledProcessError) as error:
         print(f"Changed gate failed: {error}", file=sys.stderr)
         return 1

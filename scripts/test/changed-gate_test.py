@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).with_name("changed-gate.py")
@@ -1254,6 +1255,20 @@ class ChangedGateTest(unittest.TestCase):
                     self.repository, paths + ["sample/src/example.go"], frontend=frontend,
                 ))
 
+    def test_plan_reads_all_gate_inputs_once_and_refreshes_untracked_changes(self):
+        gate = self.repository / "scripts/test/other-input-gate.sh"
+        gate.parent.mkdir(parents=True)
+        gate.write_text("# ADDP_T2_INPUT_FILES=sample/query.sql\n")
+        paths = ["sample/query.sql"]
+        with patch.object(MODULE.MODULE_GATE, "repository_files", wraps=MODULE.MODULE_GATE.repository_files) as scan:
+            commands = [step.command for step in MODULE.plan_changed(self.repository, paths)]
+        scan.assert_called_once()
+        self.assertIn(("make", "test-other-frontend"), commands)
+        self.assertIn(("make", "test-sample-frontend"), commands)
+        gate.unlink()
+        self.assertNotIn(("make", "test-other-frontend"),
+                         [step.command for step in MODULE.plan_changed(self.repository, paths)])
+
     def test_changed_files_between_uses_merge_base_range(self) -> None:
         base = subprocess.run(
             ["git", "rev-parse", "HEAD"],
@@ -1262,6 +1277,7 @@ class ChangedGateTest(unittest.TestCase):
             capture_output=True,
             text=True,
         ).stdout.strip()
+        self.assertEqual([], MODULE.changed_files_between(self.repository, base, "HEAD"))
         (self.repository / "sample/new.go").write_text("package sample\n", encoding="utf-8")
         subprocess.run(["git", "add", "."], cwd=self.repository, check=True)
         subprocess.run(
@@ -1273,6 +1289,11 @@ class ChangedGateTest(unittest.TestCase):
             ["sample/new.go"],
             MODULE.changed_files_between(self.repository, base, "HEAD"),
         )
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+        with patch.object(MODULE, "git_paths", wraps=MODULE.git_paths) as diff:
+            MODULE.changed_files_between(self.repository, base, head).clear()
+            self.assertEqual(["sample/new.go"], MODULE.changed_files_between(self.repository, base, head))
+        diff.assert_called_once()
 
     def test_changed_files_include_tracked_and_untracked_worktree_changes(self) -> None:
         (self.repository / "sample/backend/go.mod").write_text("changed\n", encoding="utf-8")

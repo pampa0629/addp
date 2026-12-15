@@ -101,18 +101,12 @@ def repository_files(repository: Path, *patterns: str) -> list[str]:
     )
 
 
-def integration_scripts(repository: Path, *, hosted_only: bool = False) -> list[str]:
-    """Read each candidate once, including untracked gates in the local worktree."""
-    scripts = []
-    for path in repository_files(repository, "scripts/test/*-gate.sh"):
-        content = (repository / path).read_text(encoding="utf-8")
-        if T2_SERVICES_PATTERN.search(content) or (not hosted_only and T2_OWNED_SERVICES_PATTERN.search(content)):
-            scripts.append(path)
-    return scripts
+GATE_PATTERN = "scripts/test/*-gate.sh"
 
 
 def hosted_t2_scripts(repository: Path) -> list[str]:
-    return integration_scripts(repository, hosted_only=True)
+    return [path for path in repository_files(repository, GATE_PATTERN)
+            if T2_SERVICES_PATTERN.search((repository / path).read_text(encoding="utf-8"))]
 
 
 def required_t2_environment(script: str) -> tuple[tuple[str, ...], ...]:
@@ -141,25 +135,30 @@ def make_target(makefile: str, target: str) -> re.Match[str] | None:
     )
 
 
-def discover_modules(repository: Path, *, gates: list[str] | None = None) -> set[str]:
-    modules = {
-        path.split("/", 1)[0]
-        for path in repository_files(
-            repository,
-            "go.mod",
-            "*/go.mod",
-            "*/*/go.mod",
-            "*/frontend/package.json",
-            "*/pyproject.toml",
-            "*/backend/requirements.txt",
-            "*/CMakeLists.txt",
-            "*/*/CMakeLists.txt",
+class ModuleRegistry:
+    """One worktree scan per selection or plan, including untracked inputs."""
+
+    def __init__(self, repository: Path):
+        self.files = repository_files(
+            repository, "go.mod", "*/go.mod", "*/*/go.mod", "*/frontend/package.json",
+            "*/pyproject.toml", "*/*/requirements.txt", "*/CMakeLists.txt", "*/*/CMakeLists.txt",
+            GATE_PATTERN,
         )
-        if not path.startswith("scripts/test/")
-    }
-    for path in integration_scripts(repository) if gates is None else gates:
-        modules.add(Path(path).name.split("-", 1)[0])
-    return modules
+        self.modules = set()
+        self.scripts = {}
+        self.gates = []
+        for path in self.files:
+            if fnmatch.fnmatchcase(path, GATE_PATTERN):
+                content = (repository / path).read_text(encoding="utf-8")
+                # Input declarations can also occur outside service gates.
+                self.scripts[path] = content
+                if T2_SERVICES_PATTERN.search(content) or T2_OWNED_SERVICES_PATTERN.search(content):
+                    self.gates.append(path)
+                    self.modules.add(Path(path).name.split("-", 1)[0])
+            elif not path.startswith("scripts/test/"):
+                # Nested runtime requirements add steps, never a new owner.
+                if not path.endswith("/requirements.txt") or path.endswith("/backend/requirements.txt"):
+                    self.modules.add(path.split("/", 1)[0])
 
 
 def platform_step(repository: Path) -> Step:
@@ -169,11 +168,12 @@ def platform_step(repository: Path) -> Step:
                 excluded_environment=GO_T1_EXCLUDED_ENVIRONMENT)
 
 
-def plan_module(repository: Path, module: str, include_platform: bool = True, go_only: bool = False) -> list[Step]:
+def plan_module(repository: Path, module: str, include_platform: bool = True, go_only: bool = False,
+                *, registry: ModuleRegistry | None = None) -> list[Step]:
     if not re.fullmatch(r"[a-z][a-z0-9-]*", module):
         raise ModuleGateError("MODULE must be a lowercase ADDP module name")
-    gates = integration_scripts(repository)
-    modules = discover_modules(repository, gates=gates)
+    registry = registry or ModuleRegistry(repository)
+    modules = registry.modules
     if module not in modules:
         available = ", ".join(sorted(modules))
         raise ModuleGateError(f"unknown MODULE {module!r}; available modules: {available}")
@@ -183,12 +183,8 @@ def plan_module(repository: Path, module: str, include_platform: bool = True, go
     if include_platform and not go_only:
         steps.append(platform_step(repository))
 
-    go_modules = []
-    for path in repository_files(repository, "go.mod", "*/go.mod", "*/*/go.mod"):
-        parent = str(Path(path).parent)
-        owner = path.split("/", 1)[0] if "/" in path else "."
-        if owner == module:
-            go_modules.append(parent)
+    owned = [path for path in registry.files if path.startswith(module + "/")]
+    go_modules = [str(Path(path).parent) for path in owned if path.endswith("/go.mod")]
     for relative_path in sorted(go_modules):
         steps.append(
             Step(
@@ -211,7 +207,7 @@ def plan_module(repository: Path, module: str, include_platform: bool = True, go
     if eval_match is not None:
         steps.append(Step(f"{module} evaluation T1", ("make", eval_target), repository))
     frontend_path = f"{module}/frontend/package.json"
-    if frontend_path in repository_files(repository, "*/frontend/package.json"):
+    if frontend_path in owned:
         frontend_match = make_target(makefile, frontend_target)
         if frontend_match is None:
             raise ModuleGateError(f"Makefile target {frontend_target} is missing")
@@ -221,21 +217,24 @@ def plan_module(repository: Path, module: str, include_platform: bool = True, go
                 Step(f"{module} frontend T1/T3", ("make", frontend_target), repository)
             )
 
-    python_paths = repository_files(repository, "*/pyproject.toml", "*/backend/requirements.txt")
-    owns_python = any(path.split("/", 1)[0] == module for path in python_paths)
+    owns_python = any(path.endswith(("/pyproject.toml", "/backend/requirements.txt")) for path in owned)
     if owns_python and eval_match is None:
         python_target = f"test-{module}"
         if make_target(makefile, python_target) is None:
             raise ModuleGateError(f"Makefile target {python_target} is missing")
         steps.append(Step(f"{module} Python T1", ("make", python_target), repository))
 
-    for path in repository_files(repository, f"{module}/*/requirements.txt"):
+    for path in owned:
+        if not path.endswith("/requirements.txt"):
+            continue
         runtime = Path(path).parent.name
         target = f"test-{runtime}"
         if make_target(makefile, target) is not None:
             steps.append(Step(f"{module} Python T1 ({runtime})", ("make", target), repository))
 
-    for path in repository_files(repository, f"{module}/CMakeLists.txt", f"{module}/*/CMakeLists.txt"):
+    for path in owned:
+        if not path.endswith("/CMakeLists.txt"):
+            continue
         runtime = Path(path).parent.name
         target = f"test-{runtime}"
         if make_target(makefile, target) is None:
@@ -243,7 +242,7 @@ def plan_module(repository: Path, module: str, include_platform: bool = True, go
         steps.append(Step(f"{module} C++ T1 ({runtime})", ("make", target), repository))
 
     registered_targets: set[str] = set()
-    for path in gates:
+    for path in registry.gates:
         name = Path(path).name.removesuffix("-gate.sh")
         if name.split("-", 1)[0] != module:
             continue
@@ -251,7 +250,7 @@ def plan_module(repository: Path, module: str, include_platform: bool = True, go
         if target in registered_targets or make_target(makefile, target) is None:
             continue
         registered_targets.add(target)
-        script = (repository / path).read_text(encoding="utf-8")
+        script = registry.scripts[path]
         steps.append(
             Step(
                 f"{module} integration T2",

@@ -199,6 +199,15 @@ class ModuleGateTest(unittest.TestCase):
 
         self.assertIn(("make", "test-runtime"), [step.command for step in steps])
 
+    def test_nested_runtime_alone_does_not_register_an_owner(self):
+        requirements = self.repository / "new/runtime/requirements.txt"
+        requirements.parent.mkdir(parents=True)
+        requirements.write_text("pytest\n")
+        with self.assertRaisesRegex(MODULE.ModuleGateError, "unknown MODULE"):
+            MODULE.plan_module(self.repository, "new")
+        requirements.rename(self.repository / "new/requirements.txt")
+        self.assertNotIn("new", MODULE.ModuleRegistry(self.repository).modules)
+
     def test_cmake_runtime_requires_registered_standard_entry(self) -> None:
         manifest = self.repository / "native" / "runtime" / "CMakeLists.txt"
         manifest.parent.mkdir(parents=True)
@@ -218,7 +227,8 @@ class ModuleGateTest(unittest.TestCase):
         with mock.patch.object(MODULE, "repository_files", wraps=MODULE.repository_files) as listing:
             commands = [step.command for step in MODULE.plan_module(self.repository, "sample")]
         self.assertEqual(1, commands.count(("make", "test-sample-extra")))
-        self.assertEqual(1, listing.call_args_list.count(mock.call(self.repository, "scripts/test/*-gate.sh")))
+        listing.assert_called_once()
+        self.assertIn("scripts/test/*-gate.sh", listing.call_args.args)
         gate.write_text("# no service declaration\n")
         self.assertNotIn(("make", "test-sample-extra"),
                          [step.command for step in MODULE.plan_module(self.repository, "sample")])
@@ -228,7 +238,7 @@ class ModuleGateTest(unittest.TestCase):
         gate.write_text('#!/bin/bash\n# ADDP_T2_OWNED_SERVICES=redis\n')
         makefile = self.repository / 'Makefile'
         makefile.write_text(makefile.read_text() + 'test-business-redis:\n\t@true\n')
-        self.assertIn('business', MODULE.discover_modules(self.repository))
+        self.assertIn('business', MODULE.ModuleRegistry(self.repository).modules)
         steps = MODULE.plan_module(self.repository, 'business', include_platform=False)
         self.assertEqual([step.command for step in steps], [('make', 'test-business-redis')])
 

@@ -293,6 +293,27 @@ class SelectModuleGateTest(unittest.TestCase):
                 self.assertEqual("standard", registration(mixed))
                 self.assertTrue(MODULE.select_module(self.repository, "sample", mixed, frontend=True)[0])
 
+    def test_workflow_comparisons_share_only_fixed_inputs_and_keep_independent_jobs(self):
+        path = MODULE.PLATFORM_WORKFLOW
+        head = self.commit(path, "jobs: {probe: {name: yes}}\n")["ADDP_CI_HEAD"]
+        args = self.repository, head, head, path
+        with patch.object(subprocess, "run", wraps=subprocess.run) as run:
+            left, right = MODULE.workflow_snapshots(*args)
+            left.pop("jobs")
+            self.assertEqual("yes", right["jobs"]["probe"]["name"])
+            right["jobs"].clear()
+            self.assertEqual("yes", MODULE.workflow_snapshots(*args)[0]["jobs"]["probe"]["name"])
+        commands = [call.args[0] for call in run.call_args_list]
+        self.assertEqual(1, sum(cmd[0] == "ruby" for cmd in commands))
+        self.assertEqual(1, sum(cmd[:2] == ["git", "merge-base"] for cmd in commands))
+        self.assertEqual(head, MODULE.merge_base(self.repository, "HEAD", "HEAD"))
+        later = self.commit(path, "jobs: {probe: {name: on}}\n")["ADDP_CI_HEAD"]
+        self.assertEqual(later, MODULE.merge_base(self.repository, "HEAD", "HEAD"))
+        before, after = MODULE.workflow_snapshots(self.repository, head, "HEAD", path)
+        self.assertEqual("yes", before["jobs"]["probe"]["name"])
+        self.assertEqual("on", after["jobs"]["probe"]["name"])
+        self.assertEqual([None, None], MODULE.workflow_snapshots(self.repository, self.base, head, path))
+
     def test_platform_jobs_follow_their_own_workflow_and_shared_selection(self) -> None:
         workflow = (SCRIPT.parents[2] / MODULE.PLATFORM_WORKFLOW).read_text()
         source = SCRIPT.read_text()
