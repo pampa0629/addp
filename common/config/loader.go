@@ -17,11 +17,16 @@ var (
 	projectRootMu sync.RWMutex
 )
 
-// LoadEnv 用根 .env 补齐进程环境中缺失的值，并设置 PROJECT_ROOT。
+// LoadEnv 设置 PROJECT_ROOT。尚未由原生启动器装配的环境从根 .env 补齐缺失值。
 func LoadEnv() {
 	root := discoverProjectRoot()
 	if root != "" {
 		setProjectRoot(root)
+	}
+
+	// start.sh 已导出根配置，重新读取会恢复启动单元无权继承的凭据。
+	if os.Getenv("ADDP_DEV_ENV_READY") == "1" {
+		return
 	}
 
 	envPath := ".env"
