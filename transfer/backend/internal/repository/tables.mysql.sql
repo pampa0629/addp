@@ -244,6 +244,7 @@ CREATE TABLE IF NOT EXISTS transfer_tasks (
     `initial_metadata_scan_execution_id` VARCHAR(36) DEFAULT '' NOT NULL,
     `initial_metadata_scan_error` LONGTEXT{{if .NativeMySQL}} DEFAULT (''){{end}} NOT NULL,
     `status` VARCHAR(20) DEFAULT 'idle',
+    `cdc_buffer_loss` JSON,
     `desired_state` VARCHAR(20) DEFAULT 'stopped' NOT NULL,
     `progress` numeric(5,2) DEFAULT 0,
     `authorization_subject_id` bigint,

@@ -7,8 +7,9 @@ cd "$(dirname "$0")/../.."
 if [[ ${1:-} == --verify ]]; then
     : "${ADDP_TEST_KAFKA_BOOTSTRAP_SERVERS:?disposable broker required}" "${LOG_DIR:?private gate logs required}"
     export ADDP_KAFKA_INTEGRATION=1 ADDP_INFRA_KAFKA_ACL_TEST=1 ADDP_DLQ_KAFKA_INTEGRATION=1
-    (cd common && GOWORK=off go test ./engine/plugins/kafka -run '^(TestIntegrationKafkaChangeStreamStartsAtTransferCommittedPosition|TestInfraKafkaStreamPrincipals)$' -count=1 -v) | tee "$LOG_DIR/stream.log"
+    (cd common && GOWORK=off go test ./engine/plugins/kafka -run '^(TestIntegrationKafkaChangeStreamStartsAtTransferCommittedPosition|TestIntegrationKafkaChangeStreamRejectsExpiredCommittedPosition|TestInfraKafkaStreamPrincipals)$' -count=1 -v) | tee "$LOG_DIR/stream.log"
     grep -q '^--- PASS: TestIntegrationKafkaChangeStreamStartsAtTransferCommittedPosition ' "$LOG_DIR/stream.log"
+    grep -q '^--- PASS: TestIntegrationKafkaChangeStreamRejectsExpiredCommittedPosition ' "$LOG_DIR/stream.log"
     grep -q '^--- PASS: TestInfraKafkaStreamPrincipals ' "$LOG_DIR/stream.log"
     (cd transfer/backend && GOWORK=off go test ./internal/deadletter -run '^TestIntegrationKafkaPayloadWriterCreatesAndWritesTransferDLQTopic$' -count=1 -v) | tee "$LOG_DIR/dlq.log"
     grep -q '^--- PASS: TestIntegrationKafkaPayloadWriterCreatesAndWritesTransferDLQTopic ' "$LOG_DIR/dlq.log"

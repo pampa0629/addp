@@ -6,11 +6,16 @@ export function isDatabaseCDCTask(task) {
     config?.load?.change_detection?.bootstrap === 'initial_snapshot'
 }
 
-export function isCDCSchemaBlocked(task) {
+export function isCDCBlocked(task) {
 	return isDatabaseCDCTask(task) && task?.status === 'blocked'
 }
 
+export function isCDCSchemaBlocked(task) {
+	return isCDCBlocked(task) && !task.cdc_buffer_loss
+}
+
 export function continuousStartDisabledReason(task) {
+	if (isCDCBlocked(task) && task.cdc_buffer_loss) return 'buffer_position_lost'
 	if (isCDCSchemaBlocked(task)) return 'schema_blocked'
 	if (isDatabaseCDCTask(task)) {
 		const captureStatus = String(task?.capture?.status || '').toLowerCase()

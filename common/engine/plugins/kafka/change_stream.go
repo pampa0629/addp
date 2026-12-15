@@ -11,10 +11,22 @@ import (
 
 	"github.com/addp/common/engine/plugin"
 	"github.com/twmb/franz-go/pkg/kadm"
+	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
 )
 
+// PositionLostError denotes a verified gap, never just a failed fetch.
+type PositionLostError struct {
+	Partition      string
+	Next, Earliest int64
+}
+
+func (e *PositionLostError) Error() string {
+	return fmt.Sprintf("Kafka required position is no longer retained for partition %s: next_offset=%d earliest=%d", e.Partition, e.Next, e.Earliest)
+}
+
 type kafkaChangeStreamReader struct {
+	recheck     func(context.Context) error
 	client      *kgo.Client
 	topic       string
 	pollTimeout time.Duration
@@ -31,8 +43,9 @@ func (p *KafkaPlugin) OpenChangeStream(ctx context.Context, connInfo plugin.Conn
 	if opts.ConsumerGroup == "" {
 		return nil, fmt.Errorf("kafka change stream requires consumer group")
 	}
-	if opts.InitialPosition != plugin.ChangeStreamInitialEarliest && opts.InitialPosition != plugin.ChangeStreamInitialLatest {
-		return nil, fmt.Errorf("kafka change stream initial position must be earliest or latest")
+	strict := opts.InitialPosition == plugin.ChangeStreamInitialZero
+	if !strict && opts.InitialPosition != plugin.ChangeStreamInitialEarliest && opts.InitialPosition != plugin.ChangeStreamInitialLatest {
+		return nil, fmt.Errorf("unsupported kafka change stream initial position %q", opts.InitialPosition)
 	}
 	for partition, position := range opts.CommittedPositions {
 		if _, err := kafkaPositionNextOffset(position, partition); err != nil {
@@ -76,6 +89,11 @@ func (p *KafkaPlugin) OpenChangeStream(ctx context.Context, connInfo plugin.Conn
 			}
 		}),
 	}
+	if strict {
+		// The log can advance after validation, including between polls. The
+		// default client would seek by timestamp or to the new low watermark.
+		consumerOpts = append(consumerOpts, kgo.ConsumeResetOffset(kgo.NoResetOffset()))
+	}
 	if opts.MaxBytes > 0 {
 		consumerOpts = append(consumerOpts, kgo.FetchMaxBytes(int32(opts.MaxBytes)))
 	}
@@ -88,9 +106,15 @@ func (p *KafkaPlugin) OpenChangeStream(ctx context.Context, connInfo plugin.Conn
 		client.Close()
 		return nil, fmt.Errorf("open kafka change stream: %w", err)
 	}
-	if err := validateKafkaCommittedPositions(ctx, client, topic, opts.CommittedPositions); err != nil {
+	if err := validateKafkaStartPositions(ctx, client, topic, opts.CommittedPositions, strict); err != nil {
 		client.Close()
 		return nil, err
+	}
+	if strict {
+		// The owner advances this same map only after durable checkpoint commit.
+		reader.recheck = func(ctx context.Context) error {
+			return validateKafkaStartPositions(ctx, client, topic, opts.CommittedPositions, true)
+		}
 	}
 	return reader, nil
 }
@@ -106,9 +130,12 @@ func adjustKafkaFetchOffsets(topic string, committedPositions map[string]plugin.
 			assigned[topic][partition] = kgo.NewOffset().At(nextOffset).WithEpoch(-1)
 			continue
 		}
-		if initialPosition == plugin.ChangeStreamInitialEarliest {
+		switch initialPosition {
+		case plugin.ChangeStreamInitialZero:
+			assigned[topic][partition] = kgo.NewOffset().At(0)
+		case plugin.ChangeStreamInitialEarliest:
 			assigned[topic][partition] = kgo.NewOffset().AtStart()
-		} else {
+		default:
 			assigned[topic][partition] = kgo.NewOffset().AtEnd()
 		}
 	}
@@ -138,7 +165,7 @@ func readKafkaPositionRanges(ctx context.Context, admin *kadm.Client, topic stri
 		partition := int32(value)
 		start, startOK := starts.Lookup(topic, partition)
 		end, endOK := ends.Lookup(topic, partition)
-		if !startOK || !endOK || start.Err != nil || end.Err != nil {
+		if !startOK || !endOK || start.Err != nil || end.Err != nil || start.Offset < 0 || end.Offset < start.Offset {
 			return nil, fmt.Errorf("read Kafka retained range for topic %q partition %d", topic, partition)
 		}
 		partitionText := strconv.FormatInt(int64(partition), 10)
@@ -155,18 +182,17 @@ func (r *kafkaChangeStreamReader) PositionRanges(ctx context.Context) ([]plugin.
 	return readKafkaPositionRanges(ctx, kadm.NewClient(r.client), r.topic)
 }
 
-func validateKafkaCommittedPositions(ctx context.Context, client *kgo.Client, topic string, positions map[string]plugin.ChangeStreamPosition) error {
-	if len(positions) == 0 {
+func validateKafkaStartPositions(ctx context.Context, client *kgo.Client, topic string, positions map[string]plugin.ChangeStreamPosition, strict bool) error {
+	if len(positions) == 0 && !strict {
 		return nil
 	}
 	ranges, err := readKafkaPositionRanges(ctx, kadm.NewClient(client), topic)
 	if err != nil {
 		return fmt.Errorf("read kafka retained ranges before resume: %w", err)
 	}
-	rangesByPartition := make(map[string]plugin.ChangeStreamPositionRange, len(ranges))
-	for _, positionRange := range ranges {
-		rangesByPartition[positionRange.Partition] = positionRange
-	}
+	// Build the required cursors separately so offset zero never becomes
+	// a synthetic Transfer checkpoint or a consumer group commit.
+	required := make(map[string]int64, len(positions))
 	for partitionText, position := range positions {
 		if partitionValue, err := strconv.ParseInt(partitionText, 10, 32); err != nil || partitionValue < 0 {
 			return fmt.Errorf("invalid committed Kafka partition %q", partitionText)
@@ -175,18 +201,28 @@ func validateKafkaCommittedPositions(ctx context.Context, client *kgo.Client, to
 		if err != nil {
 			return fmt.Errorf("invalid committed position for partition %q: %w", partitionText, err)
 		}
-		positionRange, ok := rangesByPartition[partitionText]
-		if !ok {
-			return fmt.Errorf("read Kafka retained range for topic %q partition %s", topic, partitionText)
+		required[partitionText] = nextOffset
+	}
+	for _, r := range ranges {
+		next, committed := required[r.Partition]
+		if !committed && !strict {
+			continue
 		}
-		earliest, _ := kafkaPositionNextOffset(positionRange.Earliest, partitionText)
-		latest, _ := kafkaPositionNextOffset(positionRange.Latest, partitionText)
-		if nextOffset < earliest {
-			return fmt.Errorf("Kafka committed position is no longer retained for topic %q partition %s: next_offset=%d earliest=%d", topic, partitionText, nextOffset, earliest)
+		earliest, _ := kafkaPositionNextOffset(r.Earliest, r.Partition)
+		latest, _ := kafkaPositionNextOffset(r.Latest, r.Partition)
+		if next < earliest {
+			if strict {
+				return &PositionLostError{Partition: r.Partition, Next: next, Earliest: earliest}
+			}
+			return fmt.Errorf("Kafka required position is no longer retained for topic %q partition %s: next_offset=%d earliest=%d", topic, r.Partition, next, earliest)
 		}
-		if nextOffset > latest {
-			return fmt.Errorf("Kafka committed position is ahead of topic end for topic %q partition %s: next_offset=%d latest=%d", topic, partitionText, nextOffset, latest)
+		if next > latest {
+			return fmt.Errorf("Kafka committed position is ahead of topic end for topic %q partition %s: next_offset=%d latest=%d", topic, r.Partition, next, latest)
 		}
+		delete(required, r.Partition)
+	}
+	for partition := range required {
+		return fmt.Errorf("read Kafka retained range for topic %q partition %s", topic, partition)
 	}
 	return nil
 }
@@ -210,7 +246,11 @@ func (r *kafkaChangeStreamReader) Poll(ctx context.Context, maxRecords int) (*pl
 			continue
 		}
 		r.client.AllowRebalance()
-		return nil, fmt.Errorf("poll kafka topic %q partition %d: %w", fetchErr.Topic, fetchErr.Partition, fetchErr.Err)
+		failure := fmt.Errorf("poll kafka topic %q partition %d: %w", fetchErr.Topic, fetchErr.Partition, fetchErr.Err)
+		if r.recheck != nil && errors.Is(fetchErr.Err, kerr.OffsetOutOfRange) {
+			return nil, errors.Join(failure, r.recheck(ctx))
+		}
+		return nil, failure
 	}
 	batch := &plugin.ChangeRecordBatch{EndPositions: map[string]plugin.ChangeStreamPosition{}}
 	fetches.EachRecord(func(record *kgo.Record) {

@@ -21,6 +21,7 @@
       "title": "Data Transfer Login"
     },
     "continuousStartDisabled": {
+      "buffer_position_lost": "The required Kafka records are no longer retained. This task cannot resume.",
       "schema_blocked": "A source schema change blocked this sync. Review its schema change request first; ineligible changes require a permanent stop and a new task.",
       "permanently_stopped": "This database change sync was permanently stopped and cannot be started again. Create a new task and target table.",
       "cleanup_failed": "Resource cleanup for the permanent stop is incomplete. Retry cleanup first.",
@@ -93,6 +94,8 @@
       "continuousPaused": "Paused",
       "continuousNotStarted": "Not Started",
       "continuousStopped": "Stopped",
+			"blocked": "Blocked",
+			"bufferBlocked": "Kafka records missing",
 			"schemaBlocked": "Schema Change Blocked",
       "executeSubmitted": "Task execution submitted",
       "runOnceSubmitted": "One-time execution submitted",
@@ -232,7 +235,9 @@
       "continuousPaused": "Paused",
       "continuousNotStarted": "Not Started",
       "continuousStopped": "Stopped",
+			"bufferBlocked": "Kafka records missing",
 			"schemaBlocked": "Schema Change Blocked",
+			"bufferLossDescription": "Generation {generation}, partition {partition} needs offset {next_offset}. The earliest available offset is {earliest_offset}. Target writes have stopped. Source capture may continue. Restoring access cannot recover missing records. Check the data, permanently stop this task and resync with a new task and target table.",
 			"schemaBlockedTitle": "This Schema Change Cannot Recover In Place",
 			"schemaBlockedDescription": "Dropped fields, type or key changes, and new non-nullable or spatial fields remain unrecoverable. Capture continues using internal Kafka; permanently stop this task and create a new task and target table.",
 			"schemaAdditiveTitle": "Approvable Added Fields Detected",

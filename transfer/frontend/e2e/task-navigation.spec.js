@@ -338,3 +338,24 @@ test('new wizard and reset retain the default scan flag for bounded and continuo
   })
   expect(result).toEqual({ newBounded: true, newConfigHasBatch: false, newContinuous: true, loadedFalse: false, resetBounded: true, resetBatch: 1000, resetConfigHasBatch: false, resetContinuous: true })
 })
+
+test('missing Kafka records block CDC without offering schema approval or resume', async ({ page }) => {
+  const editTask = task(17)
+  editTask.config.runtime.boundary = 'continuous'
+  editTask.config.load = { mode: 'incremental', change_detection: { type: 'cdc', bootstrap: 'initial_snapshot' } }
+  editTask.status = 'blocked'
+  editTask.desired_state = 'running'
+  editTask.cdc_buffer_loss = { generation: 2, partition: '0', next_offset: '9007199254740993', earliest_offset: '9007199254740995' }
+  const writes = []
+  const calls = await setup(page, ['transfer.task.read', 'transfer.task.execute', 'transfer.task.update'], { editTask, writes })
+  await page.goto('/tasks/17/detail')
+  const panel = page.locator('.schema-change-panel')
+  await expect(panel).toContainText('Kafka')
+  await expect(panel).toContainText('9007199254740993')
+  await expect(panel).toContainText('9007199254740995')
+  await expect(page.locator('.continuous-start-action button')).toBeDisabled()
+  await expect(page.locator('.header .el-button--warning')).toBeDisabled()
+  await expect(page.locator('.header .el-button--danger')).toBeEnabled()
+  expect(calls.filter(call => call.includes('schema-change'))).toEqual([])
+  expect(writes).toEqual([])
+})
