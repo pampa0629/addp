@@ -1525,7 +1525,7 @@ func TestRasterAdapterPreservesNativeRasterIdentityInSourceOnlyPlan(t *testing.T
 
 func TestPreprocessWorkflowHDFSReadOnly(t *testing.T) {
 	info := commonModels.ConnectionInfo{"webhdfs_endpoint": "http://namenode:9870", "rpc_uri": "hdfs://namenode:8020", "root_path": "/addp", "authentication": "simple", "user": "reader"}
-	svc := newWorkflowEngineServiceWithEnginesForTest(t, map[uint]commonModels.Engine{3: {ID: 3, Name: "test-hdfs", EngineType: "hdfs", LifecycleState: "active", ConnectionInfo: info}})
+	svc := newWorkflowEngineServiceWithEnginesForTest(t, map[uint]commonModels.Engine{3: {ID: 3, Name: "test-hdfs", Version: 9, EngineType: "hdfs", LifecycleState: "active", ConnectionInfo: info}})
 	for _, extension := range []string{"csv", "json", "parquet"} {
 		t.Run(extension, func(t *testing.T) {
 			workflow := map[string]interface{}{"tasks": []interface{}{map[string]interface{}{"id": "load_hdfs", "operator": "load", "params": map[string]interface{}{"source_type": "file", "locator": "addp://engine/3/path/samples/orders." + extension + "?type=file&item_id=99"}, "depends_on": []interface{}{}}}}
@@ -1541,6 +1541,10 @@ func TestPreprocessWorkflowHDFSReadOnly(t *testing.T) {
 				t.Fatalf("format = %#v, want %s", params["format"], extension)
 			}
 			assertConnectionInfo(t, params, "hdfs")
+			paths := svc.resolver.sourceReads[3].Paths
+			if paths[len(paths)-1].StringPath() != "samples/orders."+extension {
+				t.Fatal("read set must use the relative file identity")
+			}
 			original := firstTaskParams(t, workflow)
 			if original["locator"] == nil || original["path"] != nil {
 				t.Fatal("saved locator was mutated")
@@ -1549,6 +1553,39 @@ func TestPreprocessWorkflowHDFSReadOnly(t *testing.T) {
 				t.Fatal("derived format was saved into the task")
 			}
 		})
+	}
+	r := svc.resolver
+	if r.addFileRead(3, "samples/*.csv") == nil || r.addFileRead(3, "samples/orders.csv") != nil || len(r.sourceReads[3].Paths) != 3 {
+		t.Fatal("invalid or repeated HDFS reference")
+	}
+	lease := commonExecution.Lease{ExecutionID: r.executionID.String(), TenantID: 7, Attempt: 2, Token: uuid.NewString()}
+	checks := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var body commonClient.DevelopQueryReadRequest
+		if req.URL.Path != "/api/v1/system/engine-access/read-observations/develop-query" || json.NewDecoder(req.Body).Decode(&body) != nil || body.Validate() != nil || body.ExecutionID != lease.ExecutionID || body.AuthorizationID != "1" || body.LeaseToken != lease.Token || body.Attempt != 2 || body.EngineID != "3" || body.EngineVersion != "9" || len(body.ReadSet.Paths) != 3 {
+			t.Error("lost HDFS source or execution identity")
+			w.WriteHeader(400)
+			return
+		}
+		checks++
+		if checks > 1 {
+			w.WriteHeader(403)
+			return
+		}
+		now := time.Now()
+		_ = json.NewEncoder(w).Encode(commonClient.DevelopQueryReadObservation{ObservedAt: now, ExpiresAt: now.Add(time.Minute)})
+	}))
+	defer server.Close()
+	r.systemService = commonClient.NewSystemServiceClient(server.URL, staticServiceTokenSource("addp_at_develop"), nil)
+	if r.checkSourceReads(t.Context()) == nil {
+		t.Fatal("missing workflow lease accepted")
+	}
+	ctx := commonExecution.ContextWithLease(t.Context(), lease)
+	if err := r.checkSourceReads(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.checkSourceReads(ctx); err != commonClient.ErrDevelopQueryReadDenied || checks != 2 {
+		t.Fatalf("withdrawal did not stop delivery: %v", err)
 	}
 	workflow := map[string]interface{}{"tasks": []interface{}{map[string]interface{}{"id": "save_hdfs", "operator": "save", "params": map[string]interface{}{"target_type": "file", "target_parent_locator": "addp://engine/3/path/samples?type=directory&node_id=18", "target_name": "result.parquet"}, "depends_on": []interface{}{}}}}
 	if _, err := svc.preprocessWorkflowParams(context.Background(), 7, "spark_workflow", workflow); err == nil || !strings.Contains(err.Error(), "接入能力") {
@@ -1570,6 +1607,9 @@ func TestPreprocessWorkflowElasticsearchIndexLocator(t *testing.T) {
 		t.Fatalf("incorrect derived index: %#v", params)
 	}
 	assertConnectionInfo(t, params, "elasticsearch")
+	if set := svc.resolver.sourceReads[3]; set == nil || len(set.Paths) != 1 || !plugin.IsExactIndexPath(set.Paths[0]) || set.Paths[0].StringPath() != "orders.v1" {
+		t.Fatal("workflow lost exact index read")
+	}
 	if original := firstTaskParams(t, workflow); original["index"] != nil || original["connection_info"] != nil || original["locator"] == nil {
 		t.Fatalf("saved task mutated: %#v", original)
 	}

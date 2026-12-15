@@ -75,7 +75,7 @@ type TaskStatus string
 const (
 	TaskStatusIdle    TaskStatus = "idle"    // 空闲（未执行或执行完成）
 	TaskStatusRunning TaskStatus = "running" // 执行中
-	TaskStatusBlocked TaskStatus = "blocked" // 运行被 schema change 阻塞，禁止直接启动或恢复
+	TaskStatusBlocked TaskStatus = "blocked" // 运行被结构变化或 Kafka 位点丢失阻塞，禁止直接启动或恢复
 )
 
 // TaskDesiredState 是 continuous runtime 的用户期望状态。
@@ -98,6 +98,16 @@ const (
 // Use commonModels.JSONMap instead
 type JSONMap = commonModels.JSONMap
 
+const CDCBufferPositionLost = "buffer_position_lost"
+
+// CDCBufferLoss is the durable reason for a blocked generation, independent of monitor samples.
+type CDCBufferLoss struct {
+	Generation     uint64 `json:"generation"`
+	Partition      string `json:"partition"`
+	NextOffset     int64  `json:"next_offset,string" swaggertype:"string"`
+	EarliestOffset int64  `json:"earliest_offset,string" swaggertype:"string"`
+}
+
 // TransferTask 传输任务定义
 type TransferTask struct {
 	ID                             uint                           `gorm:"primaryKey" json:"id"`
@@ -119,6 +129,7 @@ type TransferTask struct {
 	InitialMetadataScanExecutionID string                         `gorm:"type:varchar(36);not null;default:''" json:"-"`
 	InitialMetadataScanError       string                         `gorm:"type:text;not null;default:''" json:"-"`
 	Status                         TaskStatus                     `gorm:"type:varchar(20);default:'idle';index" json:"status"`
+	CDCBufferLoss                  *CDCBufferLoss                 `gorm:"column:cdc_buffer_loss;type:json;serializer:json" json:"cdc_buffer_loss,omitempty"`
 	DesiredState                   TaskDesiredState               `gorm:"type:varchar(20);not null;default:'stopped';index" json:"desired_state"`
 	Progress                       float64                        `gorm:"type:numeric(5,2);default:0" json:"progress"`
 	AuthorizationSubjectID         *int64                         `json:"-"`

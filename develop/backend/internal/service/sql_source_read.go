@@ -111,14 +111,18 @@ func (s *SQLEngineService) generateGuardedExecutableSampleQuery(ctx context.Cont
 	enginePlugin plugin.EnginePlugin, authorization *IssuedSQLExecutionAuthorization, selectedPath *plugin.EngineCatalogPath) (string, string, error) {
 	ctx, cancel := context.WithTimeout(plugin.WithPoolEngineVersion(ctx, engine.ID, engine.Version), 10*time.Second)
 	defer cancel()
-	provider, ok := enginePlugin.(plugin.GuardedQueryReadSessionProvider)
+	provider, ok := enginePlugin.(plugin.QueryRuntimeProvider)
 	if !ok {
 		return "", "", plugin.ErrQueryReadSetUnresolved
 	}
 	opts := plugin.SampleQueryOptions{Path: *selectedPath}
 	query, language := provider.GenerateSampleQuery(ctx, plugin.ConnectionInfo(engine.ConnectionInfo), opts)
 	query, language = strings.TrimSpace(query), strings.ToLower(strings.TrimSpace(language))
-	if query == "" || language != "sql" {
+	expectedLanguage := "sql"
+	if engine.EngineType == "elasticsearch" {
+		expectedLanguage = "es_dsl"
+	}
+	if query == "" || language != expectedLanguage {
 		return "", "", ErrSampleQueryUnavailable
 	}
 	prepared, err := provider.PrepareQuery(ctx, plugin.ConnectionInfo(engine.ConnectionInfo), plugin.QueryRequest{EngineID: engine.ID, Language: language, Query: query, TargetPath: selectedPath,
@@ -131,7 +135,12 @@ func (s *SQLEngineService) generateGuardedExecutableSampleQuery(ctx context.Cont
 		return "", "", err
 	}
 	defer end()
-	result, err := s.executeSourceAuthorizedSQL(ctx, tenantID, executionID, engine, authorization, enginePlugin, prepared, 10, userCredential, protect)
+	var result *plugin.QueryResult
+	if engine.EngineType == "elasticsearch" {
+		result, err = s.executeAuthorizedIndex(ctx, tenantID, executionID, engine, authorization, prepared, selectedPath, userCredential, protect)
+	} else {
+		result, err = s.executeSourceAuthorizedSQL(ctx, tenantID, executionID, engine, authorization, enginePlugin, prepared, 10, userCredential, protect)
+	}
 	if err != nil {
 		return "", "", err
 	}
@@ -139,4 +148,43 @@ func (s *SQLEngineService) generateGuardedExecutableSampleQuery(ctx context.Cont
 		return "", "", ErrSampleQueryResourceEmpty
 	}
 	return query, language, nil
+}
+
+func (s *SQLEngineService) executeAuthorizedIndex(ctx context.Context, tenantID uint, executionID uuid.UUID, engine *commonModels.Engine, authorization *IssuedSQLExecutionAuthorization,
+	prepared plugin.PreparedQuery, target *plugin.EngineCatalogPath, sampleCredential string, protect func(*plugin.QueryResult) error) (*plugin.QueryResult, error) {
+	return executeIndexRead(ctx, prepared, target, func(ctx context.Context, set *plugin.QueryReadSet) (*client.DevelopQueryReadObservation, error) {
+		return s.observeSQLSourceRead(ctx, tenantID, executionID, engine, authorization, set, sampleCredential)
+	}, protect)
+}
+
+// The DSL provider resolves its immutable target without opening a PIT.
+func executeIndexRead(ctx context.Context, prepared plugin.PreparedQuery, target *plugin.EngineCatalogPath, check queryReadObserver, protect func(*plugin.QueryResult) error) (*plugin.QueryResult, error) {
+	set, err := prepared.ReadSet(ctx)
+	if err != nil || target == nil || !plugin.IsExactIndexPath(*target) || set == nil || len(set.Paths) != 1 || !plugin.IsExactIndexPath(set.Paths[0]) ||
+		set.Paths[0].EngineID != target.EngineID || set.Paths[0].Segments[1] != target.Segments[1] {
+		return nil, plugin.ErrQueryReadSetUnresolved
+	}
+	observation, err := check(ctx, set)
+	if err != nil {
+		return nil, err
+	}
+	if observation == nil {
+		return nil, client.ErrDevelopQueryReadDenied
+	}
+	readCtx, cancel := context.WithDeadline(ctx, observation.ExpiresAt)
+	defer cancel()
+	result, err := prepared.Execute(readCtx)
+	if err != nil {
+		return nil, err
+	}
+	if result == nil {
+		return nil, plugin.ErrQueryReadSetUnresolved
+	}
+	if err := protect(result); err != nil {
+		return nil, err
+	}
+	if _, err := check(ctx, set); err != nil {
+		return nil, err
+	}
+	return result, nil
 }

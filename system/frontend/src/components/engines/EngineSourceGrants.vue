@@ -133,7 +133,7 @@ import { enginesAPI } from '../../api/engines'
 import { iamAPI } from '../../api/iam'
 import { useAuthStore } from '../../store/auth'
 import { approvalPathLabel, approvalTargetsEqual, approvalTargetFromSelection, isApprovalTarget } from '../../utils/engineApprovalCatalog'
-import { captureIndependentGrant, supportsDirectoryCreate } from '../../utils/independentGrant'
+import { captureIndependentGrant, independentGrantBinding, supportsDirectoryCreate } from '../../utils/independentGrant'
 import { readNativeApprovalFacts } from '@common-ui'
 import TenantMemberSelect from '../iam/TenantMemberSelect.vue'
 import EngineGrantRecipient from './EngineGrantRecipient.vue'
@@ -309,7 +309,7 @@ async function create() {
       if (typeof requirement.node_recursive !== 'boolean') {
         const observed = await readNativeApprovalFacts(requirement.catalog_path, enginesAPI.getAuthorizationFacts)
         if (observed.state !== 'complete') throw new Error('invalidDataItemBoundary')
-        binding = form.action === 'read' && props.engine.engine_type === 'minio' && observed.readBinding ? observed.readBinding : observed.binding
+        binding = independentGrantBinding(observed, props.engine.engine_type, form.action)
       }
       return captureIndependentGrant(props.engine.id, { ...requirement, binding, engine_type: props.engine.engine_type }, form, candidates.value)
     }))

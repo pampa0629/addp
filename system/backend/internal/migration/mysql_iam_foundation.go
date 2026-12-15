@@ -100,7 +100,7 @@ func MigrateMySQLEngineDelegations(db *gorm.DB) error {
 }
 
 const mysqlSourceGrantCatalogOwner = "system_source_grant_catalog"
-const mysqlSourceGrantCatalogVersion = 13
+const mysqlSourceGrantCatalogVersion = 15
 
 //go:embed mysql_source_grant_node.sql
 var mysqlSourceGrantNode string
@@ -313,7 +313,7 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 			if err != nil {
 				return err
 			}
-			type sourceIdentityMode struct{ Grant, Iceberg, Parquet, NativeDataset, OceanBase, NetCDF bool }
+			type sourceIdentityMode struct{ Grant, Iceberg, Parquet, NativeDataset, OceanBase, NetCDF, TableFile, Index bool }
 			receiptMode := sourceIdentityMode{}
 			wholeItemMode := sourceIdentityMode{Grant: true, Iceberg: true, Parquet: true, NativeDataset: true}
 			render := func(mode sourceIdentityMode) (string, error) {
@@ -374,13 +374,25 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 				return err
 			}
 			wholeItemMode.NetCDF = true
+			netcdfItem, err := render(wholeItemMode)
+			if err != nil {
+				return err
+			}
+			retired = append(retired, retiredGuard{"source_grant_netcdf_item_target", netcdfItem})
+			wholeItemMode.TableFile = true
+			oldTableFile, err := render(wholeItemMode)
+			if err != nil {
+				return err
+			}
+			retired = append(retired, retiredGuard{"source_grant_table_file_item_target", oldTableFile})
+			wholeItemMode.Index = true
 			wholeItem, err := render(wholeItemMode)
 			if err != nil {
 				return err
 			}
 			// Append the new guard after any installed exact-item guard. During
 			// upgrade the old node guard stays in its original slot until verified.
-			triggers = append(triggers, receipt, wholeItem, mysqlSourceGrantNode)
+			triggers = append(triggers, receipt, mysqlSourceGrantNode, wholeItem)
 
 			// Install the replacement guards before retiring the old guards.
 			withOld := append([]string{}, triggers...)

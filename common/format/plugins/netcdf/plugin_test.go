@@ -118,7 +118,7 @@ func TestNetCDFStridedSectionsUseBoundDimensionSizes(t *testing.T) {
 		{"name": "/east", "size": "360"},
 	}
 	globe := &format.GlobeSliceCoordinates{
-		Depth: make([]float64, 303), Latitude: make([]float64, 181), Longitude: make([]float64, 360),
+		BatchSupported: true, Depth: make([]float64, 303), Latitude: make([]float64, 181), Longitude: make([]float64, 360),
 	}
 	tests := []struct {
 		name          string
@@ -156,7 +156,7 @@ func TestNetCDFStridedSectionsUseBoundDimensionSizes(t *testing.T) {
 			b := boundFixture(t, r)
 			slice, err := b.ReadGridSlice(context.Background(), version, selection)
 			if tc.valid {
-				if err != nil || slice.Values[0][0] != values[0][0] {
+				if err != nil || !slice.Globe.BatchSupported || slice.Values[0][0] != values[0][0] {
 					t.Fatalf("verified section was rejected or altered: %v", err)
 				}
 				r.response["globe"] = &format.GlobeSliceCoordinates{
@@ -198,5 +198,41 @@ func TestNetCDFCurtainBindsSampleIndicesAndResultShape(t *testing.T) {
 	r.response["values"] = [][]string{{"1", "2", "3"}, {"4", "5"}}
 	if _, err := reader.ReadGridSlice(context.Background(), version, selection); err == nil {
 		t.Fatal("accepted a shorter curtain row")
+	}
+}
+
+func TestBoundNetCDFBatch(t *testing.T) {
+	version := "sha256:" + strings.Repeat("a", 64)
+	first := format.GridSliceSelection{Variable: "/v", Indices: []int64{43}, Width: 1, Height: 1}
+	second := first
+	second.Indices = []int64{44}
+	batch := format.GridSliceBatch{Batch: []format.GridSliceSelection{first, second}}
+	row := func(s format.GridSliceSelection) format.GridSliceResult {
+		return format.GridSliceResult{SchemaVersion: "gdal.netcdf.slice/v1", Format: "netcdf", SourceVersion: version,
+			Selection: s, Variable: map[string]interface{}{"name": "/v"}, Values: [][]string{{"9007199254740993"}}, Valid: [][]bool{{true}}, ValueMode: "raw_storage"}
+	}
+	r := &runtimeStub{response: map[string]interface{}{"schema_version": "gdal.netcdf.batch/v1", "format": "netcdf", "source_version": version, "slices": []format.GridSliceResult{row(first), row(second)}}}
+	b := boundFixture(t, r)
+	got, err := b.ReadGridSlices(context.Background(), version, batch)
+	if err != nil || r.calls != 1 || r.path != "/data/exact.nc" || got.Slices[1].Values[0][0] != "9007199254740993" {
+		t.Fatal(got, err, r.calls, r.path)
+	}
+	stale, missing := row(second), row(second)
+	stale.SourceVersion = "stale"
+	missing.Valid = nil
+	for _, results := range [][]format.GridSliceResult{{row(first)}, {row(second), row(first)}, {row(first), stale}, {row(first), missing}} {
+		r.response["slices"] = results
+		if got, err := b.ReadGridSlices(context.Background(), version, batch); err == nil || got != nil {
+			t.Fatal("invalid batch accepted")
+		}
+	}
+	r.response = map[string]interface{}{"error_code": "NETCDF_SOURCE_CHANGED"}
+	if _, err := b.ReadGridSlices(context.Background(), version, batch); !errors.Is(err, format.ErrContainerSourceChanged) {
+		t.Fatal(err)
+	}
+	before := r.calls
+	batch.Batch[1].Variable = "/other"
+	if _, err := b.ReadGridSlices(context.Background(), version, batch); !errors.Is(err, format.ErrGridSliceSelection) || r.calls != before {
+		t.Fatal(err, r.calls)
 	}
 }

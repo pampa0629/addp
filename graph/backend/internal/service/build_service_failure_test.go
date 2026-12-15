@@ -99,7 +99,17 @@ func runBuildFailureFixture(t *testing.T, db *gorm.DB, graphID uint, data *Graph
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := service.superviseOnce(ctx, "fixture", BuildSupervisorOptions{LeaseDuration: 2 * time.Minute, Heartbeat: 20 * time.Second, Poll: time.Second}); err != nil {
+	registered := false
+	options := BuildSupervisorOptions{CanClaim: func() bool { return registered }, LeaseDuration: 2 * time.Minute, Heartbeat: 20 * time.Second, Poll: time.Second}
+	if err := service.superviseOnce(ctx, "fixture", options); err != nil {
+		t.Fatal(err)
+	}
+	var waiting commonExecution.TaskExecution
+	if err := db.Where("execution_id = ?", executionID).First(&waiting).Error; err != nil || waiting.Status != "pending" || waiting.Attempt != 0 || waiting.LeaseToken != nil {
+		t.Fatalf("unregistered claim: %+v %v", waiting, err)
+	}
+	registered = true
+	if err := service.superviseOnce(ctx, "fixture", options); err != nil {
 		t.Fatal(err)
 	}
 	var execution commonExecution.TaskExecution

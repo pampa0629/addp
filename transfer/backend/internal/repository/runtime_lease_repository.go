@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -544,6 +545,37 @@ func mergeContinuousRuntimeMetadata(metadata commonModels.JSONMap, owner string,
 }
 
 func (r *RuntimeLeaseRepository) Finish(ctx context.Context, claim RuntimeLeaseClaim, status, stopReason, errorCode, errorMessage string) error {
+	return r.finish(ctx, claim, status, stopReason, errorCode, errorMessage, nil)
+}
+
+// FinishBufferLoss uses the same fencing and terminal event transaction as Finish.
+func (r *RuntimeLeaseRepository) FinishBufferLoss(ctx context.Context, claim RuntimeLeaseClaim, loss models.CDCBufferLoss) error {
+	return r.finish(ctx, claim, commonExecution.ExecutionStatusFailed, models.CDCBufferPositionLost, models.CDCBufferPositionLost, "Kafka no longer retains the required CDC position", &loss)
+}
+
+func verifyBufferLoss(tx *gorm.DB, task models.TransferTask, loss models.CDCBufferLoss) error {
+	if !planner.IsDatabaseCDCTaskConfig(task.Config) || loss.Generation == 0 || loss.Partition != "0" || loss.NextOffset < 0 || loss.NextOffset >= loss.EarliestOffset {
+		return fmt.Errorf("invalid CDC buffer loss evidence")
+	}
+	captures := NewCaptureRepository(tx)
+	resource, err := captures.GetLatest(tx.Statement.Context, task.ID, task.TenantID)
+	if err != nil {
+		return err
+	}
+	if resource.Generation != loss.Generation || (resource.Status != models.CaptureStatusRunning && resource.Status != models.CaptureStatusFailed) {
+		return ErrRuntimeLeaseLost
+	}
+	pos, _, err := captures.BufferCommittedPosition(tx.Statement.Context, resource)
+	if err != nil {
+		return err
+	}
+	if (pos == nil && loss.NextOffset != 0) || (pos != nil && *pos != loss.NextOffset) {
+		return ErrRuntimeLeaseLost
+	}
+	return nil
+}
+
+func (r *RuntimeLeaseRepository) finish(ctx context.Context, claim RuntimeLeaseClaim, status, stopReason, errorCode, errorMessage string, loss *models.CDCBufferLoss) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		task, execution, lease, err := lockContinuousClaim(tx, claim)
 		if err != nil {
@@ -552,6 +584,13 @@ func (r *RuntimeLeaseRepository) Finish(ctx context.Context, claim RuntimeLeaseC
 		now, err := commonExecution.DatabaseNow(tx)
 		if err != nil {
 			return err
+		}
+		if loss != nil {
+			if task.DesiredState == models.TaskDesiredStateStopped {
+				status, stopReason, errorCode, errorMessage, loss = commonExecution.ExecutionStatusCancelled, "stopped", "", "", nil
+			} else if err := verifyBufferLoss(tx, task, *loss); err != nil {
+				return err
+			}
 		}
 		kind, err := continuousTerminalEventKind(status)
 		if err != nil {
@@ -597,6 +636,18 @@ func (r *RuntimeLeaseRepository) Finish(ctx context.Context, claim RuntimeLeaseC
 		}
 		complete := func() error {
 			return commonExecution.CompleteContinuous(ctx, tx, execution.ExecutionID, commonExecution.ExecutionStatusRunning, status, updates, admission)
+		}
+		if loss != nil {
+			encoded, err := json.Marshal(loss)
+			if err != nil {
+				return err
+			}
+			if err := tx.Model(&task).Updates(map[string]interface{}{
+				"status": models.TaskStatusBlocked, "last_execution_status": status, "cdc_buffer_loss": string(encoded),
+			}).Error; err != nil {
+				return err
+			}
+			return complete()
 		}
 		taskStatus := models.TaskStatusIdle
 		if stopReason == "schema_change_blocked" {

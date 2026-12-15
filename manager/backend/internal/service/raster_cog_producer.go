@@ -71,16 +71,20 @@ func validateRasterSourceConfig(item *commonModels.MetaItem, actual RasterCOGRas
 	if actual.SourceFormat == "grib" {
 		facts = GRIBRasterQuickViewSource(item.Attributes, actual.Message)
 	}
-	if facts == nil || facts.Format != actual.SourceFormat || len(facts.Extent) != 4 || (facts.SourceSRID <= 0 && facts.SourceCRS == "") {
+	if facts == nil || facts.Format != actual.SourceFormat {
+		return ErrFileSourceAuthorizationRequired
+	}
+	if facts.Format == "tiff" {
+		if facts.TIFFCOGUnavailableReason() != "" {
+			return ErrTIFFMetadataIncomplete
+		}
+	} else if rasterSpatialUnavailableReason(facts) != "" {
 		return ErrFileSourceAuthorizationRequired
 	}
 	if facts.Format == "envi" {
 		if _, _, err := enviRasterVersion(item); err != nil {
 			return err
 		}
-	}
-	if facts.Format == "tiff" && len(facts.ContentVersions) == 0 {
-		return ErrFileSourceAuthorizationRequired
 	}
 	expected := RasterCOGRasterConfig{SourceFormat: facts.Format, Message: facts.Message, SourceVersion: facts.SourceVersion, ContentVersions: facts.ContentVersions, SourceProfile: facts.Profile, SourceSizeBytes: facts.SizeBytes, HeaderSHA256: facts.HeaderSHA256, RasterSHA256: facts.RasterSHA256, Width: facts.Width, Height: facts.Height, BandCount: facts.BandCount, SourceSRID: facts.SourceSRID, SourceCRS: facts.SourceCRS, Extent: facts.Extent, ExtentSRID: facts.ExtentSRID}
 	if !reflect.DeepEqual(expected, actual) {

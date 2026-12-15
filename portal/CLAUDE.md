@@ -10,7 +10,7 @@ Portal 只消费 Asset 已发布对象和 AssetCategory 投影，不直接搜索
 
 - 后端：Go + Gin，默认端口 `8184`，环境变量 `PORTAL_BACKEND_PORT`。
 - 前端：Vue 3 + Element Plus，开发端口 `5185`，启动脚本环境变量 `PORTAL_FE_PORT`。
-- 依赖：System 认证，Asset 内部 API，Service 内部 API，Redis 认证缓存。
+- 依赖：System 认证，Asset 内部 API，Service 内部 API。
 
 ## 重要目录
 

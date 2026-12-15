@@ -3,6 +3,7 @@ package plugin
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
 )
 
 // EngineCatalogRootEntry returns the structural root of an engine catalog.
@@ -340,4 +341,25 @@ func RequireFileLeafPath(path EngineCatalogPath) (string, error) {
 		return "", fmt.Errorf("file content path cannot be empty")
 	}
 	return filePath, nil
+}
+
+// IndexItemPath keeps dotted index names in one segment.
+func IndexItemPath(engineID uint, name string) EngineCatalogPath {
+	return EngineCatalogPath{EngineID: engineID, Version: EngineCatalogPathVersion, Segments: []EngineCatalogSegment{
+		{Term: EngineCatalogTermService, Kind: EngineCatalogTermService}, {Term: "index", Kind: "index", Name: name},
+	}}
+}
+
+func IsExactIndexPath(p EngineCatalogPath) bool {
+	if p.EngineID == 0 || p.Version != EngineCatalogPathVersion || len(p.Segments) != 2 ||
+		p.Segments[0] != (EngineCatalogSegment{Term: EngineCatalogTermService, Kind: EngineCatalogTermService}) ||
+		p.Segments[1].Term != "index" || p.Segments[1].Kind != "index" {
+		return false
+	}
+	return ValidIndexName(p.Segments[1].Name)
+}
+
+func ValidIndexName(name string) bool {
+	return name != "" && len(name) <= 255 && utf8.ValidString(name) && !strings.ContainsAny(name[:1], "._-+") &&
+		!strings.ContainsAny(name, "*?,:/\\#% \"<>|") && strings.IndexFunc(name, func(c rune) bool { return c < 32 || c == 127 }) < 0 && name == strings.ToLower(name)
 }

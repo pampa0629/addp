@@ -81,7 +81,7 @@ func TestCreateTaskSQLSourceRequiresDeclaredReadSession(t *testing.T) {
 				}
 				caps.Compute.Query.ReadSession = readSession
 				svc.SetEngineDescriptorLookup(enginetest.Descriptors(planner.StaticEngineResolver{1: {Type: engineType, EngineID: 1, Capabilities: &caps}}))
-				router := SetupRouter(NewCleanupResultHandler(nil), svc, nil, nil, nil, system.URL, "", nil, nil, nil, modulelifecycle.NewStandalone("transfer"))
+				router := SetupRouter(NewCleanupResultHandler(nil), svc, nil, nil, nil, system.URL, "", nil, nil, modulelifecycle.NewStandalone("transfer"))
 				request := httptest.NewRequest(http.MethodPost, "/api/v1/transfer/task-definitions", strings.NewReader(string(body)))
 				request.Header.Set("Content-Type", "application/json")
 				request.Header.Set("Authorization", "Bearer addp_at_fixture")
@@ -337,6 +337,49 @@ func TestTaskHandlerResumeSchemaBlockedCDCReturnsConflict(t *testing.T) {
 	router.ServeHTTP(w, req)
 	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "结构变化") {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
+func TestCDCBufferLossBlocksControlAndRetry(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := newTransferTaskHandlerTestDB(t)
+	task := models.TransferTask{
+		TenantID: 7, Name: "lost", TaskType: commonExecution.TaskTypeSync,
+		Config: validTransferTaskHandlerCDCConfig(), BatchSize: 100,
+		Status: models.TaskStatusBlocked, DesiredState: models.TaskDesiredStateRunning,
+		CDCBufferLoss: &models.CDCBufferLoss{Generation: 2, Partition: "0", NextOffset: 9007199254740993, EarliestOffset: 9007199254740994}}
+	if err := db.Create(&task).Error; err != nil {
+		t.Fatal(err)
+	}
+	item := commonExecution.TaskExecution{
+		TenantID: 7, ExecutionID: "lost-cdc", Module: commonExecution.ModuleTransfer,
+		TaskType: commonExecution.TaskTypeSync, Source: commonExecution.ModuleTransfer,
+		SourceTaskID: commonExecution.NewSourceTaskIDFromUint(task.ID), Status: commonExecution.ExecutionStatusFailed,
+		TriggerType: commonExecution.TriggerTypeManual, ExecutionBoundary: commonExecution.ExecutionBoundaryContinuous,
+	}
+	if err := db.Create(&item).Error; err != nil {
+		t.Fatal(err)
+	}
+	router := gin.New()
+	router.Use(func(c *gin.Context) { setTransferTestAuthContext(t, c, 7, 9); c.Next() })
+	h := NewTaskHandler(service.NewTaskService(db, nil, nil))
+	router.GET("/tasks/:id", h.GetTask)
+	router.POST("/tasks/:id/start", h.StartTask)
+	router.POST("/tasks/:id/pause", h.PauseTask)
+	router.POST("/tasks/:id/resume", h.ResumeTask)
+	router.POST("/executions/:execution_id/retry", NewExecutionHandler(service.NewExecutionService(db, commonExecution.NewTaskExecutionRepository(db)), nil).RetryExecution)
+	path := fmt.Sprintf("/tasks/%d", task.ID)
+	for _, url := range []string{path + "/start", path + "/pause", path + "/resume", "/executions/lost-cdc/retry"} {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, url, nil))
+		if w.Code != 409 || !strings.Contains(w.Body.String(), "transfer_cdc_buffer_position_lost") || !strings.Contains(w.Body.String(), "Kafka") {
+			t.Fatalf("%s: %d %s", url, w.Code, w.Body.String())
+		}
+	}
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"next_offset":"9007199254740993"`) {
+		t.Fatalf("task: %d %s", w.Code, w.Body.String())
 	}
 }
 
@@ -684,6 +727,7 @@ func newTransferTaskHandlerTestDB(t *testing.T) *gorm.DB {
 			initial_metadata_scan_attempt INTEGER NOT NULL DEFAULT 0,
 			initial_metadata_scan_execution_id TEXT NOT NULL DEFAULT '',
 			initial_metadata_scan_error TEXT NOT NULL DEFAULT '',
+			cdc_buffer_loss JSON,
 			status TEXT,
 			desired_state TEXT NOT NULL DEFAULT 'stopped',
 			progress REAL,

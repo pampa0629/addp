@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log"
 	"net"
 	"strconv"
@@ -31,7 +30,6 @@ import (
 	"github.com/addp/service/internal/service/data"
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
-	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
 )
@@ -80,13 +78,6 @@ func Run(parent context.Context) error {
 	}
 
 	logger.L().Info("Service 配置加载完成")
-
-	redisClient := redis.NewClient(&redis.Options{
-		Addr:     fmt.Sprintf("%s:%s", cfg.RedisHost, cfg.RedisPort),
-		Password: cfg.RedisPassword,
-		DB:       cfg.RedisDB,
-	})
-	defer redisClient.Close()
 
 	// 初始化 System 客户端
 	// 初始化 Meta 客户端

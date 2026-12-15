@@ -46,6 +46,9 @@ other = "This capture generation has committed target progress and lacks a usabl
 [transfer.cdc.resume_offset_unavailable]
 other = "The resume offset for this capture generation could not be verified. Please try again later."
 
+[transfer.cdc.buffer_position_lost]
+other = "Kafka no longer retains the messages needed to resume. Verify the data, permanently stop this task, then create a new task and target table."
+
 [transfer.cdc.schema_change_blocked]
 other = "A source schema change blocked synchronization. Review the schema change request. Only added nullable non-spatial fields can be manually approved; other changes require a permanent stop and a new task."
 

@@ -36,6 +36,7 @@ type ContinuousSourcePlan struct {
 }
 
 type DatabaseCDCSourcePlan struct {
+	Generation    uint64
 	Provider      string
 	ConnectorName string
 	Database      string
@@ -46,6 +47,7 @@ type DatabaseCDCSourcePlan struct {
 }
 
 type DatabaseCDCStreamBinding struct {
+	Generation     uint64
 	Provider       string
 	ConnectorName  string
 	ConnInfo       engineplugin.ConnectionInfo
@@ -260,13 +262,13 @@ func (bindings DatabaseCDCBindings) BuildContinuousPlan(spec DatabaseCDCTaskSpec
 	return &ContinuousPlan{
 		Source: ContinuousSourcePlan{
 			ConnInfo: stream.ConnInfo, Path: stream.Path, SourceIdentity: stream.SourceIdentity,
-			ConsumerGroup: stream.ConsumerGroup, InitialPosition: engineplugin.ChangeStreamInitialEarliest,
+			ConsumerGroup: stream.ConsumerGroup, InitialPosition: engineplugin.ChangeStreamInitialZero,
 			PollBatchSize: pollBatchSize,
 		},
 		Target:   ContinuousTargetPlan{EngineID: targetRef.ID, EngineVersion: bindings.Target.EngineVersion, ConnInfo: bindings.Target.ConnInfo, Path: targetPath, Fields: fields, SpatialInfo: targetSpatialInfo, Keys: targetKeys},
 		Mappings: mappings, SourceKeys: sourceKeys, SourceType: "kafka", TargetType: bindings.TargetType,
 		Envelope: envelope, RecordFailureMode: RecordFailureModeBlock,
-		CDC: &DatabaseCDCSourcePlan{Provider: bindings.SourceType, ConnectorName: strings.TrimSpace(stream.ConnectorName), Database: stream.Database, Schema: stream.Schema, Table: stream.Table, CaptureTable: captureTable, SpatialInfo: stream.SpatialInfo.Clone()},
+		CDC: &DatabaseCDCSourcePlan{Generation: stream.Generation, Provider: bindings.SourceType, ConnectorName: strings.TrimSpace(stream.ConnectorName), Database: stream.Database, Schema: stream.Schema, Table: stream.Table, CaptureTable: captureTable, SpatialInfo: stream.SpatialInfo.Clone()},
 	}, nil
 }
 

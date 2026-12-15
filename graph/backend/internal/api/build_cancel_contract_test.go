@@ -56,7 +56,7 @@ func TestBuildCancellationHTTPKeepsAcceptedSeparateFromStopped(t *testing.T) {
 	if _, _, err = repo.EnqueueExecution(ctx, task.ID, kg.ID, 7, e, repository.BuildExecutionClaimRun, []models.FrozenBuildMaterial{{Material: mat, SHA256: strings.Repeat("a", 64), Size: 1}}, 1, kg); err != nil {
 		t.Fatal(err)
 	}
-	_, lease, runtime, _, err := repo.ClaimBuild(ctx, *e, "remote-backend", time.Minute)
+	_, lease, runtime, _, err := repo.ClaimBuild(ctx, *e, "remote-backend", time.Minute, func() bool { return true })
 	if err != nil {
 		t.Fatal(err)
 	}

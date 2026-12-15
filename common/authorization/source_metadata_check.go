@@ -89,7 +89,7 @@ func (r SourceMetadataCheckRequest) ValidObjectPreview() bool {
 	}
 	target := r.Targets[0]
 	leaf := target.Segments[len(target.Segments)-1]
-	return leaf.Term == plugin.EngineCatalogTermFile && leaf.Kind == plugin.EngineCatalogKindFile ||
+	return plugin.IsExactIndexPath(target) || leaf.Term == plugin.EngineCatalogTermFile && leaf.Kind == plugin.EngineCatalogKindFile ||
 		leaf.Term == plugin.EngineCatalogTermObject && leaf.Kind == plugin.EngineCatalogKindObject
 }
 

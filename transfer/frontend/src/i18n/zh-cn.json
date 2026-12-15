@@ -21,6 +21,7 @@
       "title": "数据传输登录"
     },
     "continuousStartDisabled": {
+      "buffer_position_lost": "所需的 Kafka 消息已不在保留范围内，当前任务无法续传。",
       "schema_blocked": "源表结构变化已阻塞当前同步；请先检查结构变更请求，不可审批的变化需永久停止后新建任务。",
       "permanently_stopped": "该数据库变更同步已永久停止，不能再次启动；请新建任务和目标表。",
       "cleanup_failed": "永久停止的资源清理尚未完成，请先重试清理。",
@@ -93,6 +94,8 @@
       "continuousPaused": "已暂停",
       "continuousNotStarted": "未启动",
       "continuousStopped": "已停止",
+			"blocked": "已阻断",
+			"bufferBlocked": "Kafka 消息缺失",
 			"schemaBlocked": "结构变化阻塞",
       "executeSubmitted": "任务执行已提交",
       "runOnceSubmitted": "单次执行已提交",
@@ -232,7 +235,9 @@
       "continuousPaused": "已暂停",
       "continuousNotStarted": "未启动",
       "continuousStopped": "已停止",
+			"bufferBlocked": "Kafka 消息缺失",
 			"schemaBlocked": "结构变化阻塞",
+			"bufferLossDescription": "第 {generation} 代，分区 {partition} 需要位点 {next_offset}，当前最早可读位点为 {earliest_offset}。目标写入已阻断，源端可能仍在捕获。重新授权无法补回消息。请核对数据，永久停止旧任务后，用新任务和新目标表重新同步。",
 			"schemaBlockedTitle": "当前结构变化不能原地恢复",
 			"schemaBlockedDescription": "字段删除、类型或主键变化、非 nullable 或空间字段新增仍不可恢复。捕获会继续占用内部 Kafka，请永久停止旧任务并创建新任务和目标表。",
 			"schemaAdditiveTitle": "检测到可人工确认的新增字段",

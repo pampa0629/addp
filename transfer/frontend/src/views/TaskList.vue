@@ -57,7 +57,7 @@
             <el-select v-model="searchForm.status" :placeholder="t('transfer.taskList.statusPlaceholder')" clearable class="search-select">
               <el-option :label="t('transfer.taskList.idle')" value="idle" />
               <el-option :label="t('transfer.taskList.running')" value="running" />
-							<el-option :label="t('transfer.taskList.schemaBlocked')" value="blocked" />
+							<el-option :label="t('transfer.taskList.blocked')" value="blocked" />
             </el-select>
           </el-form-item>
           <el-form-item>
@@ -91,7 +91,7 @@
         <el-table-column :label="t('transfer.taskList.actions')" width="430" fixed="right">
           <template #default="{ row }">
             <el-button size="small" @click="handleDetail(row.id)">{{ t('transfer.taskList.detail') }}</el-button>
-            <el-button v-if="canEdit" size="small" @click="handleEdit(row)" :disabled="isRunning(row) || isCDCSchemaBlocked(row)">{{ t('transfer.taskList.edit') }}</el-button>
+            <el-button v-if="canEdit" size="small" @click="handleEdit(row)" :disabled="isRunning(row) || isCDCBlocked(row)">{{ t('transfer.taskList.edit') }}</el-button>
             <template v-if="isContinuousTask(row)">
               <el-tooltip v-if="row.desired_state === 'paused' ? canUpdate : canExecute" :content="continuousStartDisabledMessage(row)" :disabled="!continuousStartDisabledMessage(row)" placement="top">
                 <span class="continuous-start-action">
@@ -100,10 +100,10 @@
                   </el-button>
                 </span>
               </el-tooltip>
-              <el-button v-if="canUpdate" size="small" type="warning" @click="handlePause(row)" :disabled="row.desired_state !== 'running' || isCDCSchemaBlocked(row)">
+              <el-button v-if="canUpdate" size="small" type="warning" @click="handlePause(row)" :disabled="row.desired_state !== 'running' || isCDCBlocked(row)">
                 {{ t('transfer.taskList.pause') }}
               </el-button>
-              <el-button v-if="canUpdate" size="small" :type="isDatabaseCDCTask(row) ? 'danger' : undefined" @click="handleStop(row)" :disabled="row.desired_state === 'stopped' && row.capture?.status !== 'cleanup_failed'">
+              <el-button v-if="canUpdate" size="small" :type="isDatabaseCDCTask(row) ? 'danger' : undefined" @click="handleStop(row)" :disabled="row.desired_state === 'stopped' && !row.cdc_buffer_loss && row.capture?.status !== 'cleanup_failed'">
                 {{ row.capture?.status === 'cleanup_failed' ? t('transfer.taskList.retryCleanup') : t('transfer.taskList.stop') }}
               </el-button>
               <el-button v-if="canDelete" size="small" type="danger" @click="handleDelete(row)" :disabled="row.desired_state !== 'stopped' || isRunning(row)">
@@ -162,7 +162,7 @@ import { Plus, Loading, SuccessFilled, CircleCloseFilled } from '@element-plus/i
 import { taskAPI } from '@/api/tasks'
 import { formatDate, MonitorExecutionsButton } from '@common-ui'
 import { formatSchedule, getTaskStatusLabel, getTaskStatusTagType } from '@/utils/formatters'
-import { buildCDCStopRequest, continuousStartDisabledReason, isCDCSchemaBlocked, isDatabaseCDCTask } from '@/utils/cdcTask.mjs'
+import { buildCDCStopRequest, continuousStartDisabledReason, isCDCBlocked, isDatabaseCDCTask } from '@/utils/cdcTask.mjs'
 import { navigateTransferRoute } from '@/utils/moduleNavigation'
 import TransferAIAssistant from '@/components/TransferAIAssistant.vue'
 import { useAuthStore } from '@/store/auth'
@@ -408,7 +408,7 @@ const handleDelete = async (task) => {
 // 辅助函数
 const isManualTask = (task) => !task.schedule
 const isContinuousTask = (task) => task?.config?.runtime?.boundary === 'continuous'
-const isRunning = (task) => !isCDCSchemaBlocked(task) && (task.status === 'running' || (isContinuousTask(task) && task.desired_state === 'running'))
+const isRunning = (task) => !isCDCBlocked(task) && (task.status === 'running' || (isContinuousTask(task) && task.desired_state === 'running'))
 const canStartContinuous = (task) => continuousStartDisabledReason(task) === null
 const continuousStartDisabledMessage = (task) => {
 	const reason = continuousStartDisabledReason(task)
@@ -419,7 +419,7 @@ const canPauseSchedule = (task) => task.enabled
 const canDeleteManual = (task) => !isRunning(task)
 const getTaskDisplayStatus = (task) => {
   if (!isContinuousTask(task)) return getTaskStatusLabel(task)
-	if (isCDCSchemaBlocked(task)) return t('transfer.taskList.schemaBlocked')
+	if (isCDCBlocked(task)) return task.cdc_buffer_loss ? t('transfer.taskList.bufferBlocked') : t('transfer.taskList.schemaBlocked')
   if (task.desired_state === 'paused') return t('transfer.taskList.continuousPaused')
   if (task.desired_state === 'stopped') {
 		if (isDatabaseCDCTask(task) && !task.capture) return t('transfer.taskList.continuousNotStarted')

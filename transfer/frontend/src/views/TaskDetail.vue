@@ -18,10 +18,10 @@
                   </el-button>
                 </span>
               </el-tooltip>
-              <el-button v-if="canUpdate" type="warning" @click="handlePause" :disabled="task.desired_state !== 'running' || isCDCSchemaBlocked">
+              <el-button v-if="canUpdate" type="warning" @click="handlePause" :disabled="task.desired_state !== 'running' || isCDCBlocked">
                 {{ t('transfer.taskDetail.pause') }}
               </el-button>
-              <el-button v-if="canUpdate" :type="isDatabaseCDC ? 'danger' : undefined" @click="handleStop" :disabled="task.desired_state === 'stopped' && task.capture?.status !== 'cleanup_failed'">
+              <el-button v-if="canUpdate" :type="isDatabaseCDC ? 'danger' : undefined" @click="handleStop" :disabled="task.desired_state === 'stopped' && !task.cdc_buffer_loss && task.capture?.status !== 'cleanup_failed'">
                 {{ task.capture?.status === 'cleanup_failed' ? t('transfer.taskDetail.retryCleanup') : t('transfer.taskDetail.stop') }}
               </el-button>
             </template>
@@ -128,7 +128,11 @@
         </template>
       </el-descriptions>
 
-			<div v-if="isCDCSchemaBlocked" class="schema-change-panel">
+			<div v-if="bufferLoss" class="schema-change-panel">
+				<el-alert type="error" :closable="false" :title="t('transfer.taskDetail.bufferBlocked')" :description="t('transfer.taskDetail.bufferLossDescription', bufferLoss)" />
+			</div>
+
+			<div v-else-if="isCDCBlocked" class="schema-change-panel">
 				<el-alert
 					:title="schemaChange?.approvable ? t('transfer.taskDetail.schemaAdditiveTitle') : t('transfer.taskDetail.schemaBlockedTitle')"
 					:description="schemaChange?.approvable ? t('transfer.taskDetail.schemaAdditiveDescription') : t('transfer.taskDetail.schemaBlockedDescription')"
@@ -457,7 +461,7 @@ import { continuousRecoveryTagType, formatLocatorDisplayPath, getContinuousRecov
 import { taskAPI, executionAPI } from '@/api/tasks'
 import { engineCatalogAPI } from '@/api/engineCatalog'
 import { formatSchedule, getTaskStatusLabel, getTaskStatusTagType, getExecutionTagType, getExecutionLabel } from '@/utils/formatters'
-import { buildCDCStopRequest, continuousStartDisabledReason, getCDCCaptureHealthWarning, getCDCSourceRecoveryWarning, isCDCSchemaBlocked as isCDCSchemaBlockedTask, isDatabaseCDCTask } from '@/utils/cdcTask.mjs'
+import { buildCDCStopRequest, continuousStartDisabledReason, getCDCCaptureHealthWarning, getCDCSourceRecoveryWarning, isCDCBlocked as isCDCBlockedTask, isDatabaseCDCTask } from '@/utils/cdcTask.mjs'
 import { parseTransferLocator } from '@/utils/resourceLocator'
 import { buildSchemaChangeApproval, buildSchemaChangeScanRetry, getSchemaChangeScanNotice } from '@/utils/schemaChange.mjs'
 import { navigateTransferRoute } from '@/utils/moduleNavigation'
@@ -514,7 +518,8 @@ const recordFailureMode = computed(() => task.value?.config?.runtime?.record_fai
 const isDeadLetterTask = computed(() => isBusinessKafkaRecordTask.value && recordFailureMode.value === 'dead_letter')
 const canCreateReplay = computed(() => canExecute.value && isBusinessKafkaRecordTask.value && recordFailureMode.value === 'block')
 const isDatabaseCDC = computed(() => isDatabaseCDCTask(task.value))
-const isCDCSchemaBlocked = computed(() => isCDCSchemaBlockedTask(task.value))
+const isCDCBlocked = computed(() => isCDCBlockedTask(task.value))
+const bufferLoss = computed(() => isCDCBlocked.value ? task.value?.cdc_buffer_loss : null)
 const schemaChangeScanNotice = computed(() => getSchemaChangeScanNotice(schemaChange.value))
 const captureHealthWarning = computed(() => getCDCCaptureHealthWarning(task.value))
 const sourceRecovery = computed(() => task.value?.capture?.source_recovery || null)
@@ -530,13 +535,13 @@ const continuousStartDisabledMessage = computed(() => continuousStartDisabledRea
 	? t(`transfer.continuousStartDisabled.${continuousStartDisabledReasonCode.value}`)
 	: '')
 const canStartContinuous = computed(() => continuousStartDisabledReasonCode.value === null)
-const canEditTask = computed(() => task.value?.status !== 'running' && (!isContinuousTask.value || task.value?.desired_state === 'stopped'))
+const canEditTask = computed(() => !isCDCBlocked.value && task.value?.status !== 'running' && (!isContinuousTask.value || task.value?.desired_state === 'stopped'))
 const latestExecution = computed(() => executions.value[0] || null)
 const latestRecovery = computed(() => latestExecution.value
   ? getContinuousRecovery(latestExecution.value.metadata, latestExecution.value.status)
   : null)
 const continuousRecoveryNotice = computed(() => {
-  if (!isContinuousTask.value || task.value?.desired_state !== 'running') return null
+  if (!isContinuousTask.value || isCDCBlocked.value || task.value?.desired_state !== 'running') return null
   return ['waiting', 'open', 'half_open', 'ready'].includes(latestRecovery.value?.state) ? latestRecovery.value : null
 })
 const taskStatusTagType = computed(() => continuousRecoveryNotice.value
@@ -544,7 +549,8 @@ const taskStatusTagType = computed(() => continuousRecoveryNotice.value
   : getTaskStatusTagType(task.value))
 const taskDisplayStatus = computed(() => {
   if (!isContinuousTask.value) return getTaskStatusLabel(task.value)
-	if (isCDCSchemaBlocked.value) return t('transfer.taskDetail.schemaBlocked')
+	if (bufferLoss.value) return t('transfer.taskDetail.bufferBlocked')
+	if (isCDCBlocked.value) return t('transfer.taskDetail.schemaBlocked')
   if (task.value?.desired_state === 'paused') return t('transfer.taskDetail.continuousPaused')
 	if (task.value?.desired_state === 'stopped') {
 		if (isDatabaseCDC.value && !task.value?.capture) return t('transfer.taskDetail.continuousNotStarted')
@@ -563,7 +569,7 @@ const recoveryNoticeDescription = computed(() => continuousRecoveryNotice.value
 
 let refreshTimer = null
 
-const isTaskRunning = (taskData) => !isCDCSchemaBlockedTask(taskData) && (taskData?.status === 'running' || (taskData?.config?.runtime?.boundary === 'continuous' && taskData?.desired_state === 'running'))
+const isTaskRunning = (taskData) => !isCDCBlockedTask(taskData) && (taskData?.status === 'running' || (taskData?.config?.runtime?.boundary === 'continuous' && taskData?.desired_state === 'running'))
 
 const formatDurationSeconds = (value) => {
 	if (value === null || value === undefined || value === '' || !Number.isFinite(Number(value))) return '-'
@@ -615,7 +621,7 @@ const loadTask = async () => {
       deadLetters.value = []
       deadLetterTotal.value = 0
     }
-		if (isDatabaseCDC.value) {
+		if (isDatabaseCDC.value && !bufferLoss.value) {
 			await loadSchemaChange()
 		} else {
 			schemaChange.value = null

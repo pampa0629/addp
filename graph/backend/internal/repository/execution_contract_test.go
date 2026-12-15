@@ -38,7 +38,7 @@ func TestGraphPendingInputAndAdmission(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			claimed, lease, _, _, err := repo.ClaimBuild(ctx, *e, "fresh-backend", time.Minute)
+			claimed, lease, _, _, err := repo.ClaimBuild(ctx, *e, "fresh-backend", time.Minute, func() bool { return true })
 			if err != nil || claimed != nil || lease != nil {
 				t.Fatalf("unsafe pending claimed: %v %+v %+v", err, claimed, lease)
 			}
@@ -120,7 +120,7 @@ func TestGraphReviewCommandSurvivesBuildAndBlocksDeletion(t *testing.T) {
 	if _, _, err := enqueueRepositoryFixture(ctx, repo, task, e, BuildExecutionClaimRun); err != nil {
 		t.Fatal(err)
 	}
-	_, lease, runtime, _, err := repo.ClaimBuild(ctx, *e, "runtime", time.Minute)
+	_, lease, runtime, _, err := repo.ClaimBuild(ctx, *e, "runtime", time.Minute, func() bool { return true })
 	if err != nil {
 		t.Fatal(err)
 	}

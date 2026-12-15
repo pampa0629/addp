@@ -357,6 +357,12 @@ func TestUpdateWithEventUsesOneLockedAttemptAndFencesFinalWrite(t *testing.T) {
 	if reads != 1 {
 		t.Errorf("read execution %d times for one progress event, want 1", reads)
 	}
+	patch := execution.ProgressPatch{ID: item.ID, Module: item.Module, Fields: map[string]any{"progress": 8}}
+	patch.Metadata = commonModels.JSONMap{execution.SchemaChangeScanOriginKey: "untrusted"}
+	if err := execution.MergeProgressWithEvent(t.Context(), db, *lease, patch); err == nil {
+		t.Fatal("progress patch published a private origin")
+	}
+	patch.Metadata = commonModels.JSONMap{"checkpoint_offset": 20}
 	if err := db.Callback().Create().After("gorm:create").Register("test:expire-during-event", func(tx *gorm.DB) {
 		if _, ok := tx.Statement.Dest.(*execution.Event); ok {
 			tx.AddError(tx.Session(&gorm.Session{NewDB: true}).Model(&item).Update("lease_expires_at", time.Now().UTC().Add(-time.Minute)).Error)
@@ -367,11 +373,14 @@ func TestUpdateWithEventUsesOneLockedAttemptAndFencesFinalWrite(t *testing.T) {
 	if err := execution.UpdateWithEvent(t.Context(), db, *lease, map[string]any{"progress": 8}, input); !errors.Is(err, commonapi.ErrConflict) {
 		t.Fatalf("expired lease update: %v", err)
 	}
+	if err := execution.MergeProgressWithEvent(t.Context(), db, *lease, patch); !errors.Is(err, commonapi.ErrConflict) {
+		t.Fatalf("expired lease patch: %v", err)
+	}
 	var count int64
 	if err := db.Model(&execution.Event{}).Count(&count).Error; err != nil || count != 1 {
 		t.Fatalf("events after rollback=%d err=%v", count, err)
 	}
-	if err := db.First(&item, item.ID).Error; err != nil || item.Progress != 4 {
+	if err := db.First(&item, item.ID).Error; err != nil || item.Progress != 4 || item.Metadata["checkpoint_offset"] != nil {
 		t.Fatalf("progress after rollback=%d err=%v", item.Progress, err)
 	}
 }
