@@ -113,7 +113,7 @@ func main() {
 		continuation.Run(ctx, registrationDone.IsRegistered, cfg.BoundedClaimInterval)
 	}()
 	logger.L().Info("transfer bounded worker started", "concurrency", cfg.BoundedWorkerConcurrency, "lease", cfg.BoundedLeaseDuration)
-	runner.Run(ctx, registrationDone.IsRegistered)
+	runner.Run(ctx, modulelifecycle.WorkerClaimGate(registrationDone.IsRegistered))
 	<-continuationDone
 	<-registrationDone.Done()
 	logger.L().Info("transfer bounded worker stopped")
