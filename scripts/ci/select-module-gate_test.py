@@ -233,6 +233,59 @@ class SelectModuleGateTest(unittest.TestCase):
                 files = ["common/schema/oceanbase_discovery_test.go", source]
                 self.assertIn("standard", changed.affected_modules(self.repository, files, release_selection=True))
 
+    def prepare_release(self, event):
+        env_file = self.repository / ".git" / "env"
+        env_file.write_text("")
+        env = event | {"ADDP_CI_RELEASE_SELECTION": "true", "RUNNER_TEMP": str(env_file.parent),
+                       "GITHUB_ENV": str(env_file), "GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "1"}
+        with patch.dict(os.environ, env, clear=True), patch.object(
+            sys, "argv", [str(SCRIPT), "--repository", str(self.repository), "--prepare-release-inputs"],
+        ):
+            self.assertEqual(0, MODULE.main())
+        return env | dict(line.split("=", 1) for line in env_file.read_text().splitlines())
+
+    def test_release_snapshot_keeps_explicit_and_shared_owners_without_rescanning(self):
+        self.base = self.commit("scripts/test/agent-extra-gate.sh",
+                                "# ADDP_T2_COMPOSE_FILE=fixtures/db.yml\n# ADDP_T2_INPUT_FILES=fixtures/shared/\n")["ADDP_CI_HEAD"]
+        self.commit("fixtures/db.yml")
+        event = self.commit("common/internal/目录/file.go")
+        for kind in ("pull_request", "push", "schedule"):
+            with self.subTest(kind=kind):
+                env = self.prepare_release(event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base,
+                                                    "ADDP_CI_SCHEDULE_BASE": self.base})
+                self.assertIn("ADDP_CI_RELEASE_INPUTS", env)
+                with patch.object(subprocess, "run", side_effect=AssertionError("unexpected Git scan")):
+                    for owner in ("sample", "agent", "other"):
+                        self.assertEqual(owner != "other", MODULE.select_module(self.repository, owner, env)[0])
+                    self.assertTrue(MODULE.select_module(self.repository, "agent", env, t2_gate="agent-extra")[0])
+                self.assertTrue(MODULE.select_module(self.repository, "other", env | {"ADDP_CI_FORCE": "true"})[0])
+        self.assertNotIn("ADDP_CI_RELEASE_INPUTS", self.prepare_release(event | {"ADDP_CI_EVENT": "schedule"}))
+        self.assertNotIn("ADDP_CI_RELEASE_INPUTS", self.prepare_release(event | {"ADDP_CI_HEAD": "HEAD"}))
+
+    def test_release_snapshot_rejects_changed_range_or_damaged_inputs(self):
+        env = self.prepare_release(self.commit("sample/backend/service.go"))
+        for key in ("ADDP_CI_HEAD", "ADDP_CI_PR_BASE", "ADDP_CI_BEFORE", "ADDP_CI_SCHEDULE_BASE",
+                    "ADDP_CI_EVENT", "GITHUB_REF", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"):
+            with self.subTest(key=key), self.assertRaisesRegex(MODULE.SelectionError, "range changed"):
+                MODULE.select_module(self.repository, "other", env | {key: "different"})
+        path = Path(env["RUNNER_TEMP"]) / env["ADDP_CI_RELEASE_INPUTS"].partition(":")[0]
+        path.write_text("{}")
+        with self.assertRaisesRegex(MODULE.SelectionError, "inputs changed"):
+            MODULE.select_module(self.repository, "other", env)
+        path.unlink()
+        with self.assertRaisesRegex(MODULE.SelectionError, "inputs unavailable"):
+            MODULE.select_module(self.repository, "other", env)
+
+    def test_release_snapshot_preserves_workflow_consumers(self):
+        source = (SCRIPT.parents[2] / MODULE.RELEASE_WORKFLOW).read_text()
+        self.base = self.commit(MODULE.RELEASE_WORKFLOW, source)["ADDP_CI_HEAD"]
+        event = self.commit(MODULE.RELEASE_WORKFLOW, source.replace(
+            "run: make test-agent-postgres", "run: make test-agent-postgres EXTRA=1"))
+        env = self.prepare_release(event)
+        with patch.object(MODULE, "workflow_snapshots", side_effect=AssertionError("unexpected YAML parse")):
+            self.assertTrue(MODULE.select_module(self.repository, "agent", env)[0])
+            self.assertFalse(MODULE.select_module(self.repository, "common", env)[0])
+
     def test_selects_only_affected_module(self) -> None:
         environment = self.commit("sample/backend/main.go")
         self.assertEqual(

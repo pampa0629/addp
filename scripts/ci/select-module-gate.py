@@ -5,12 +5,14 @@ from __future__ import annotations
 
 import argparse
 import ast
+import hashlib
 import importlib.util
 import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
@@ -1057,7 +1059,7 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
         excluded.add("runpy")
     for root in tree.body:
         forbidden = excluded
-        if isinstance(root, ast.FunctionDef) and root.name in {"release_changed_paths", "select_module"}:
+        if isinstance(root, ast.FunctionDef) and root.name in {"release_changed_paths", "select_module", "prepare_release_inputs"}:
             forbidden = excluded - {"scoped_selector_unchanged"}
         if any((isinstance(node, ast.Name) and node.id in forbidden)
                or (isinstance(node, ast.Attribute) and node.attr in commands) for node in ast.walk(root)):
@@ -1082,12 +1084,73 @@ def scoped_selector_unchanged(repository: Path, base: str, head: str, path: str,
     return scopes[0] == scopes[1]
 
 
+def release_identity(repository: Path, environment: dict[str, str]) -> list[str]:
+    return [str(repository.resolve()), *(environment.get(key, "") for key in (
+        "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_REF", "ADDP_CI_EVENT", "ADDP_CI_HEAD",
+        "ADDP_CI_BEFORE", "ADDP_CI_PR_BASE", "ADDP_CI_SCHEDULE_BASE",
+    ))]
+
+
+def prepare_release_inputs(repository: Path, environment: dict[str, str]) -> None:
+    """Share inputs only between the read-only steps of one Release selection job."""
+    if environment.get("ADDP_CI_RELEASE_SELECTION") != "true":
+        raise SelectionError("expected a Release selection job")
+    gate = load_changed_gate(repository)
+    base, head = selection_range(gate, repository, environment)
+    if not base or not all(re.fullmatch(r"[0-9a-f]{40}", ref) for ref in (base, head)):
+        return  # Full runs and moving refs keep the standalone selection path.
+    original = gate.changed_files_between(repository, base, head)
+    registry = gate.MODULE_GATE.ModuleRegistry(repository)
+    snapshot = {
+        "identity": release_identity(repository, environment),
+        "base": base, "original": original, "modules": sorted(registry.modules),
+        "declarations": gate.declared_gate_inputs(registry.scripts),
+        "common_go": sorted(gate.file_consumers(repository, "*/go.mod", "github.com/addp/common"))
+        if any(path.startswith("common/") for path in original) else [],
+        "unchanged": {
+            consumer: [path for path in (CHANGE_SELECTOR, MODULE_SELECTOR)
+                       if path in original and scoped_selector_unchanged(repository, base, head, path, consumer=consumer)]
+            for consumer in ("release", "isolated_plugin_inputs", "t2_execution_inputs")
+        },
+        "workflow": workflow_snapshots(repository, base, head, RELEASE_WORKFLOW) if RELEASE_WORKFLOW in original else None,
+    }
+    data = json.dumps(snapshot).encode()
+    with tempfile.NamedTemporaryFile(prefix="release-", dir=required_environment(environment, "RUNNER_TEMP"),
+                                     delete=False) as output:
+        output.write(data)
+    with Path(required_environment(environment, "GITHUB_ENV")).open("a") as env:
+        print(f"ADDP_CI_RELEASE_INPUTS={Path(output.name).name}:{hashlib.sha256(data).hexdigest()}", file=env)
+
+
+def read_release_inputs(repository: Path, environment: dict[str, str]) -> dict | None:
+    if (environment.get("ADDP_CI_RELEASE_SELECTION") != "true"
+            or environment.get("ADDP_CI_FORCE", "").lower() == "true"
+            or "ADDP_CI_RELEASE_INPUTS" not in environment):
+        return None
+    name, _, digest = environment["ADDP_CI_RELEASE_INPUTS"].partition(":")
+    if not re.fullmatch(r"release-[A-Za-z0-9_-]+", name):
+        raise SelectionError("invalid Release input reference")
+    try:
+        data = (Path(required_environment(environment, "RUNNER_TEMP")) / name).read_bytes()
+    except OSError as error:
+        raise SelectionError("Release selection inputs unavailable") from error
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise SelectionError("Release selection inputs changed")
+    snapshot = json.loads(data)
+    if snapshot["identity"] != release_identity(repository, environment):
+        raise SelectionError("Release selection range changed")
+    return snapshot
+
+
 def release_changed_paths(changed_gate, repository: Path, base: str, head: str,
-                          declared_inputs: tuple[str, ...] = (), *, consumer: str = "release") -> list[str]:
-    files = changed_gate.module_paths_between(repository, base, head, declared_inputs)
+                          declared_inputs: tuple[str, ...] = (), *, consumer: str = "release",
+                          snapshot: dict | None = None) -> list[str]:
+    files = changed_gate.module_paths_between(repository, base, head, declared_inputs,
+                                              original=snapshot["original"] if snapshot else None)
     ignored = set(RELEASE_OTHER_CI_FILES)
     for path in (CHANGE_SELECTOR, MODULE_SELECTOR):
-        if path in files and scoped_selector_unchanged(repository, base, head, path, consumer=consumer):
+        if path in files and (path in snapshot["unchanged"][consumer] if snapshot else
+                              scoped_selector_unchanged(repository, base, head, path, consumer=consumer)):
             ignored.add(path)
     ignored = {path for path in ignored if not changed_gate.MODULE_GATE.gate_input_covers(declared_inputs, path)}
     ignored.update(changed_gate.backend_gate_exclusions(declared_inputs))
@@ -1687,15 +1750,23 @@ def select_module(
     if matrix and (not frontend or t2_gate or environment.get("ADDP_CI_RELEASE_SELECTION") == "true"):
         raise SelectionError("matrix inputs require a standalone frontend selection")
     changed_gate = matrix.gate if matrix else load_changed_gate(repository)
-    registry = matrix.registry if matrix else changed_gate.MODULE_GATE.ModuleRegistry(repository)
-    registered = registry.modules
+    snapshot = read_release_inputs(repository, environment)
+    registry = matrix.registry if matrix else None
+    if snapshot:
+        registered = snapshot["modules"]
+    else:
+        registry = registry or changed_gate.MODULE_GATE.ModuleRegistry(repository)
+        registered = registry.modules
     if module_name not in registered:
         raise SelectionError(f"unknown module {module_name!r}")
     inputs = registered_t2_inputs(repository, module_name, t2_gate, t2_case) if t2_gate else ()
     if (isolated_plugin_inputs or t2_inputs_only or t2_execution_inputs or t2_case or runtime_engine_messages is not None) and not inputs:
         raise SelectionError("scoped T2 selection requires a registered T2 gate")
 
-    base, head = (matrix.base, matrix.head) if matrix else selection_range(changed_gate, repository, environment)
+    if snapshot:
+        base, head = snapshot["base"], environment["ADDP_CI_HEAD"]
+    else:
+        base, head = (matrix.base, matrix.head) if matrix else selection_range(changed_gate, repository, environment)
     if not base:
         return True, head
     release_selection = environment.get("ADDP_CI_RELEASE_SELECTION") == "true"
@@ -1706,7 +1777,7 @@ def select_module(
         original = matrix.original
         files = matrix.paths.copy()
     elif release_selection:
-        files = release_changed_paths(changed_gate, repository, base, head, inputs, consumer=consumer)
+        files = release_changed_paths(changed_gate, repository, base, head, inputs, consumer=consumer, snapshot=snapshot)
     else:
         original = changed_gate.changed_files_between(repository, base, head)
         files = changed_gate.module_paths_between(repository, base, head, inputs, original=original)
@@ -1801,7 +1872,7 @@ def select_module(
         # declared runtime inputs have already been selected above.
         files = [path for path in files if path != "scripts/ci/check-t2-ci-registration_test.py"]
     if RELEASE_WORKFLOW in files and (release_selection or t2_gate):
-        snapshots = workflow_snapshots(repository, base, head, RELEASE_WORKFLOW)
+        snapshots = snapshot["workflow"] if snapshot else workflow_snapshots(repository, base, head, RELEASE_WORKFLOW)
         if (release_selection and release_consumers_unchanged(snapshots, module_name, t2_gate)
                 or t2_gate and release_job_unchanged(snapshots, t2_gate, execution_inputs=t2_execution_inputs)):
             files.remove(RELEASE_WORKFLOW)
@@ -1831,7 +1902,7 @@ def select_module(
         files = [path for path in files if not path.startswith(plugins)]
     affected = matrix.affected_modules(repository, files) if matrix else changed_gate.affected_modules(
         repository, files, frontend=frontend, include_t2_inputs=t2_gate is None, release_selection=release_selection,
-        registry=registry,
+        registry=registry, release_inputs=snapshot,
     )
     if module_name in frontend_owners:
         return True, f"{module_name} consumes the new connection field labels"
@@ -1847,6 +1918,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--repository", type=Path, default=Path.cwd())
     operation = parser.add_mutually_exclusive_group(required=True)
     operation.add_argument("--module")
+    operation.add_argument("--prepare-release-inputs", action="store_true")
     operation.add_argument("--mysql-cases", action="store_true")
     operation.add_argument("--release-schedule-base", action="store_true")
     operation.add_argument("--platform-schedule-base", action="store_true")
@@ -1872,6 +1944,9 @@ def main() -> int:
     args = parse_args()
     repository = args.repository.resolve()
     try:
+        if args.prepare_release_inputs:
+            prepare_release_inputs(repository, dict(os.environ))
+            return 0
         if args.mysql_cases:
             cases = select_mysql_cases(repository, dict(os.environ))
             with Path(required_environment(os.environ, "GITHUB_OUTPUT")).open("a", encoding="utf-8") as handle:

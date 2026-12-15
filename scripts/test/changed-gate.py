@@ -864,13 +864,28 @@ FRONTEND_PRIVATE_STORAGE_INPUTS = (
 )
 
 
+def declared_gate_inputs(scripts: dict[str, str]) -> dict[str, tuple[str | None, list[str]]]:
+    """Only these declarations affect module ownership, including non-service gates."""
+    declarations = {}
+    for script, content in scripts.items():
+        compose = re.search(r"(?m)^# ADDP_T2_COMPOSE_FILE=(\S+)\s*$", content)
+        inputs = re.search(r"(?m)^# ADDP_T2_INPUT_FILES=([^\n]+)$", content)
+        if compose or inputs:
+            declarations[script] = (compose[1] if compose else None, inputs[1].split() if inputs else [])
+    return declarations
+
+
 def affected_modules(
     repository: Path, files: list[str], *, frontend: bool = False, include_t2_inputs: bool = True,
     release_selection: bool = False, registry: MODULE_GATE.ModuleRegistry | None = None,
+    release_inputs: dict | None = None,
 ) -> list[str]:
     files = [path for path in files if path not in MODULE_DOCUMENTATION]
-    registry = registry or MODULE_GATE.ModuleRegistry(repository)
-    registered = registry.modules
+    if release_inputs is None:
+        registry = registry or MODULE_GATE.ModuleRegistry(repository)
+        registered = registry.modules
+    else:
+        registered = set(release_inputs["modules"])
     frontend_reads_backend_catalog = frontend and any(
         path.startswith("common/middleware/i18n/locales/") for path in files
     )
@@ -931,14 +946,14 @@ def affected_modules(
     # filename. Resolve their owner from the gate declaration, not a DB list.
     separate_gate = "scripts/test/system-cleanup-gate.sh" if release_selection else None
     if include_t2_inputs:
-        for script, content in registry.scripts.items():
+        declarations = (release_inputs["declarations"] if release_inputs is not None
+                        else declared_gate_inputs(registry.scripts))
+        for script, (compose, inputs) in declarations.items():
             if script == separate_gate:
                 continue  # Its own Release output reads the same declaration.
-            compose = re.search(r"(?m)^# ADDP_T2_COMPOSE_FILE=(\S+)\s*$", content)
-            if compose and compose.group(1) in files:
+            if compose in files:
                 affected.add(Path(script).name.split("-", 1)[0])
-            inputs = re.search(r"(?m)^# ADDP_T2_INPUT_FILES=([^\n]+)$", content)
-            if inputs and any(MODULE_GATE.gate_input_covers(inputs.group(1).split(), path) for path in files):
+            if inputs and any(MODULE_GATE.gate_input_covers(inputs, path) for path in files):
                 affected.add(Path(script).name.split("-", 1)[0])
 
     # Native preparation is consumed by the real GDAL owners, not only by
@@ -1045,7 +1060,8 @@ def affected_modules(
     if "common" in roots:
         affected.add("common")
         # Git pathspec * in */go.mod already includes nested Go modules.
-        affected.update(file_consumers(repository, "*/go.mod", "github.com/addp/common"))
+        affected.update(release_inputs["common_go"] if release_inputs is not None else
+                        file_consumers(repository, "*/go.mod", "github.com/addp/common"))
     if "common-frontend" in roots:
         affected.update(
             file_consumers(
