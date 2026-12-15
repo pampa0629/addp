@@ -9,6 +9,7 @@ import (
 //go:embed locales/*.toml
 var localeFS embed.FS
 
+const MsgTIFFMetadataIncomplete = "manager.error.tiff_metadata_incomplete"
 const MsgTIFFSourceCompositionChanged = "manager.error.tiff_source_composition_changed"
 
 // Manager 模块消息 key 常量（目前 manager 后端错误消息均通过 commonAPI 返回英文，此处预留扩展）
@@ -126,7 +127,7 @@ const (
 	MsgTaskExecutionBusy                     = "manager.error.task_execution_busy"
 	MsgModel3DTilesExecutionBusy             = "manager.error.model3d_tiles_execution_busy"
 	MsgExistingResultActionRequired          = "manager.error.existing_result_action_required"
-	MsgModel3DSourceAuthorizationRequired    = "manager.error.model3d_source_authorization_required"
+	MsgFileSourceAuthorizationRequired       = "manager.error.file_source_authorization_required"
 	MsgModel3DSourceCompositionIncomplete    = "manager.error.model3d_source_composition_incomplete"
 	MsgDataProfileUnsupported                = "manager.error.data_profile_unsupported"
 	MsgDataProfileUnavailable                = "manager.error.data_profile_unavailable"

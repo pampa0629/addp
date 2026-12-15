@@ -24,6 +24,7 @@ describe('quick view action errors', () => {
   const fallback = 'manager.explorer.generateModel3DGLBFailed'
   it.each([
     [403, 'source_authorization_required', 'quickViewSourceAuthorizationRequired'],
+    [409, 'tiff_metadata_incomplete', 'tiffMetadataIncomplete'],
     [409, 'source_composition_incomplete', 'quickViewSourceCompositionIncomplete'],
     [403, undefined, 'quickViewPermissionDenied'],
     [403, 'unknown_denial', 'quickViewPermissionDenied']
@@ -33,7 +34,7 @@ describe('quick view action errors', () => {
   })
 
   it.each([
-    [500, 'source_authorization_required'], [503, 'source_composition_incomplete'],
+    [500, 'tiff_metadata_incomplete'], [500, 'source_authorization_required'], [503, 'source_composition_incomplete'],
     [409, 'existing_result_action_required'], [401, 'source_authorization_required'],
     [409, { toString: () => 'source_composition_incomplete' }], [409, null]
   ])('does not misclassify other statuses or malformed error codes', (status, error_code) => {

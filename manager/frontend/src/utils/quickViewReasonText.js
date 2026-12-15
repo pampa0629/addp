@@ -11,6 +11,7 @@ const QUICK_VIEW_REASON_KEYS = {
   'requires_cog_generation': 'manager.spatialPreview.requiresCOGGeneration',
   'requires_managed_cog': 'manager.spatialPreview.requiresManagedCOG',
   'missing_spatial_extent': 'manager.spatialPreview.missingSpatialExtent',
+  'missing_tiff_content_versions': 'manager.explorer.tiffMetadataIncomplete',
   'missing_crs': 'manager.spatialPreview.missingCRS',
   'client_render_budget_exceeded': 'manager.spatialPreview.clientRenderBudgetExceeded',
   'gaussian_splat_preview_not_supported': 'manager.spatialPreview.gaussianSplatPreviewNotSupported',
@@ -29,6 +30,9 @@ export function quickViewReasonText(t, reason) {
 export function quickViewActionErrorText(t, error, fallbackKey) {
   const status = error?.response?.status
   const code = error?.response?.data?.error_code
+  if (status === 409 && code === 'tiff_metadata_incomplete') {
+    return t('manager.explorer.tiffMetadataIncomplete')
+  }
   if (status === 409 && code === 'source_composition_incomplete') {
     return t('manager.explorer.quickViewSourceCompositionIncomplete')
   }
