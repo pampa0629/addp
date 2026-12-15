@@ -2,6 +2,7 @@
   <el-drawer v-model="open" :title="task.name + ' · ' + label('title')" class="addp-drawer"
     size="min(820px, 100vw)" :before-close="close" @closed="emit('close')">
     <div v-loading="busy" class="releases">
+      <el-alert type="info" :closable="false" :title="review('scope')" />
       <div class="actions">
         <el-tag :type="online ? 'success' : 'info'">
           {{ online ? label('online') + ' · V' + latest.revision_number + ' · #' + latest.number : label('notOnline') }}
@@ -35,6 +36,11 @@
           <el-button :disabled="!canCheck" @click="check">{{ label('check') }}</el-button>
           <template v-if="preview">
             <strong>{{ label('plan') }} · V{{ preview.release.revision_number }}</strong>
+            <strong>{{ review('delta') }}</strong>
+            <DefinitionComparison :rows="preview.changes" changes-only
+              :from="online ? review('live') + ' V' + latest.revision_number : review('empty')"
+              :to="'V' + preview.release.revision_number" />
+            <strong>{{ review('production') }}</strong>
             <div>{{ label('effects') }} · {{ preview.effects.map(effect => label(effect)).join(' / ') }}</div>
             <div>{{ label('test') }} · {{ preview.release.test_execution_id }}</div>
             <el-alert v-if="preview.release.manual_only" type="info" :closable="false" :title="label('manualOnly')" />
@@ -75,9 +81,10 @@
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessageBox } from 'element-plus'
-import { listTaskRevisions, listTaskReleases, checkTaskRelease, changeTaskRelease, runTaskRelease } from '@/api/devTask'
+import { getTaskRevision, listTaskRevisions, listTaskReleases, checkTaskRelease, changeTaskRelease, runTaskRelease } from '@/api/devTask'
 
-import { ProductionImpact, createOrchestrationAPI } from '@common-ui'
+import { compareTaskDrafts } from '@/utils/taskRevisionDiff.mjs'
+import { DefinitionComparison, ProductionImpact, createOrchestrationAPI } from '@common-ui'
 import client from '@/api/client'
 import { useAuthStore } from '@/store/auth'
 
@@ -86,6 +93,7 @@ const orchestration = createOrchestrationAPI(client)
 const props = defineProps({ task: { type: Object, required: true }, editable: Boolean, executable: Boolean })
 const emit = defineEmits(['changed', 'close'])
 const { t } = useI18n()
+const review = key => t('common.versionReview.' + key)
 const label = key => t('develop.releases.' + key)
 const id = props.task.id
 const open = ref(true)
@@ -180,7 +188,19 @@ function request() {
 }
 function check() {
   return perform(async () => {
-    preview.value = await checkTaskRelease(id, request())
+    invalidate()
+    const data = request()
+    const plan = await checkTaskRelease(id, data)
+    const number = plan.release.revision_number
+    const current = online.value ? latest.value.revision_number : null
+    const candidateRequest = getTaskRevision(id, number)
+    const [candidate, base] = await Promise.all([
+      candidateRequest, current === number ? candidateRequest : current ? getTaskRevision(id, current) : null
+    ])
+    if (candidate.revision_number !== number || !candidate.draft ||
+      (current && (base?.revision_number !== current || !base.draft))) throw new Error()
+    if (JSON.stringify(request()) !== JSON.stringify(data)) return
+    preview.value = { ...plan, changes: compareTaskDrafts(base?.draft, candidate.draft) }
   })
 }
 function commit() {

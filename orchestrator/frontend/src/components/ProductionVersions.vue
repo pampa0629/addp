@@ -1,12 +1,22 @@
 <template>
-  <el-drawer v-model="visible" :title="tr('title') + ' · ' + name" size="min(860px, 100%)" destroy-on-close
+  <el-drawer v-if="id != null" append-to-body v-model="visible" @closed="id = null" :title="tr('title') + ' · ' + name" size="min(860px, 100%)" destroy-on-close
     :close-on-click-modal="false" :before-close="close">
     <div v-loading="busy" class="versions">
       <el-alert v-if="error" type="error" :closable="false" :title="error">
         <el-button link @click="refresh">{{ tr('reload') }}</el-button>
       </el-alert>
       <template v-if="history">
+        <el-alert type="info" :closable="false" :title="review(editor ? 'readonly' : 'scope')">
+          {{ dirty ? review('unsaved') : '' }}
+        </el-alert>
         <div class="actions">
+          <el-button v-if="history.revisions.length" link type="primary" @click="inspect(history.revisions[0])">
+            {{ review('latest') }} · V{{ history.revisions[0].number }}
+          </el-button>
+          <span v-else>{{ review('uncommitted') }}</span>
+          <el-button v-if="task.online" link type="success" @click="inspect(head)">
+            {{ review('live') }} · V{{ head.revision }}
+          </el-button>
           <el-tag :type="task.online ? 'success' : 'info'">{{ task.online ? tr('online') + ' #' + task.release_number : tr('notOnline') }}</el-tag>
           <span v-if="task.production_schedule">{{ task.production_schedule }} · {{ task.production_enabled ? tr('scheduled') : tr('paused') }}</span>
           <el-button v-if="task.online && canRun" type="primary" @click="act('run', head)">{{ tr('run') }}</el-button>
@@ -43,7 +53,7 @@
           <el-tab-pane v-for="kind in ['revisions','releases']" :key="kind" :label="tr(kind)" :name="kind">
             <el-table :data="history[kind]" row-key="number">
               <el-table-column width="145" :label="tr('number')">
-                <template #default="{row}">#{{ row.number }} <span v-if="row.action">· {{ tr(row.action) }} v{{ row.revision }}</span></template>
+                <template #default="{row}">{{ row.action ? '#' : 'V' }}{{ row.number }} <span v-if="row.action">· {{ tr(row.action) }} V{{ row.revision }}</span></template>
               </el-table-column>
               <el-table-column prop="message" :label="tr('message')" />
               <el-table-column :label="tr('actor')" width="185">
@@ -61,20 +71,29 @@
         </el-tabs>
         <template v-if="selected">
           <div class="actions">
-            <strong>{{ tr('review') }} v{{ selected.revision || selected.number }}</strong>
-            <el-select v-model="comparison" style="width: 150px" @change="compare">
-              <el-option :label="tr('draft')" :value="0" />
-              <el-option v-for="r in history.revisions" :key="r.number" :value="r.number" :label="'v' + r.number" />
+            <strong>{{ tr('review') }} V{{ selected.revision || selected.number }}</strong>
+            <el-select :model-value="comparison" :disabled="busy" style="width: 180px" @change="compare">
+              <el-option :label="review('saved')" :value="0" />
+              <el-option :label="baseLabel" value="production" />
+              <el-option v-for="r in history.revisions" :key="r.number" :value="r.number" :label="'V' + r.number" />
             </el-select>
-            <el-button v-if="canManage && !selected.action" type="primary" :disabled="!complete" @click="act('publish', selected)">{{ tr('publish') }}</el-button>
+            <el-button v-if="canManage && comparison !== 'production' && selected !== head" link type="primary"
+              @click="compare('production')">{{ review('delta') }}</el-button>
+            <el-button v-if="canManage && !selected.action" type="primary" :disabled="!publishable" @click="act('publish', selected)">{{ tr('publish') }}</el-button>
             <el-button v-if="canManage && selected.action && selected.action !== 'offline' && selected.number < task.release_number"
-              :disabled="!complete" @click="act('rollback', selected)">{{ tr('rollback') }}</el-button>
+              :disabled="!publishable" @click="act('rollback', selected)">{{ tr('rollback') }}</el-button>
           </div>
+          <p v-if="comparison === 'production'">
+            {{ review('production') }} · {{ snapshot.definition.schedule || t('schedule.manualTrigger') }}
+            <template v-if="snapshot.definition.schedule"> · {{ tr(snapshot.definition.enabled ? 'scheduled' : 'paused') }}</template>
+          </p>
           <p v-if="!complete">{{ tr('blocked') }}</p>
           <p v-for="s in snapshot.definition.steps" :key="s.id">{{ s.name }} · {{ s.provider }}/{{ s.task_type }} #{{ s.task_id }} · {{ label(snapshot.pins[s.id]) }}
             <el-tag :type="valid(s.id) ? 'success' : 'warning'">{{ tr('checks.' + (snapshot.checks?.[s.id] || 'unknown')) }}</el-tag>
           </p>
-          <div class="comparison"><pre>{{ formatted(snapshot) }}</pre><pre>{{ formatted(other) }}</pre></div>
+          <DefinitionComparison v-if="other !== undefined" :key="comparison" :rows="sections"
+            :from="comparison === 'production' ? baseLabel : comparison ? 'V' + comparison : review('saved')"
+            :to="'V' + (selected.revision || selected.number)" :changes-only="comparison === 'production'" />
         </template>
       </template>
     </div>
@@ -86,13 +105,15 @@ import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useAuthStore } from '../store/auth'
 import api from '../api/orchestration'
-import { ProductionImpact } from '@common-ui'
+import { DefinitionComparison, compareSections, nodeSections, ProductionImpact } from '@common-ui'
 
+const props = defineProps({ editor: Boolean, dirty: Boolean })
 const emit = defineEmits(['changed'])
 const { t } = useI18n()
+const review = key => t('common.versionReview.' + key)
 const tr = (key, values) => t('orchestrator.versions.' + key, values)
 const auth = useAuthStore()
-const canRun = computed(() => auth.hasPermission('orchestrator.workflow.execute'))
+const canRun = computed(() => !props.editor && auth.hasPermission('orchestrator.workflow.execute'))
 const canManage = computed(() => canRun.value && auth.hasPermission('orchestrator.workflow.update'))
 const visible = ref(false), busy = ref(false), error = ref(''), name = ref(''), id = ref()
 const history = ref(), selected = ref(), snapshot = ref(), other = ref(), comparison = ref(0)
@@ -101,7 +122,18 @@ const task = computed(() => history.value.task)
 const head = computed(() => history.value.releases[0])
 const valid = id => snapshot.value.pins[id] && ['pinned', 'newer'].includes(snapshot.value.checks?.[id])
 const complete = computed(() => snapshot.value.definition.steps.every(s => valid(s.id)))
-const formatted = ({ definition, pins }) => JSON.stringify({ definition, pins }, null, 2)
+const publishable = computed(() => complete.value && comparison.value === 'production' && other.value !== undefined)
+const baseLabel = computed(() => task.value.online ? review('live') + ' V' + head.value.revision : review('empty'))
+function groups(content) {
+  if (!content) return new Map()
+  const { steps, editor_layout, ...settings } = content.definition
+  const result = nodeSections(steps)
+  result.set('definition', { ...settings, order: steps.map(s => s.id) })
+  result.set('pins', content.pins)
+  if (editor_layout != null) result.set('layout', editor_layout)
+  return result
+}
+const sections = computed(() => compareSections(groups(other.value), groups(snapshot.value)))
 const label = pin => pin ? '#' + pin.number + ' · v' + pin.revision : '—'
 function close(done) { if (!busy.value) done() }
 async function guard(fn) {
@@ -143,18 +175,32 @@ function inspect(row) {
     selected.value = null
     snapshot.value = await api.version(id.value, row.revision || row.number)
     selected.value = row
-    comparison.value = 0
-    other.value = history.value.draft
+    await loadComparison(props.editor || row === head.value ? 0 : 'production')
   })
 }
+async function loadComparison(value) {
+  comparison.value = value
+  other.value = undefined
+  if (value === 0) {
+    other.value = history.value.draft
+    return
+  }
+  if (value === 'production' && !task.value.online) {
+    other.value = null
+    return
+  }
+  const number = value === 'production' ? head.value.revision : value
+  const current = selected.value.revision || selected.value.number
+  const source = number === current ? snapshot.value : await api.version(id.value, number)
+  if (!source?.definition) throw new Error()
+  other.value = source
+}
 function compare(n) {
-  return guard(async () => {
-    other.value = n ? await api.version(id.value, n) : history.value.draft
-  })
+  return guard(() => loadComparison(n))
 }
 function act(action, row) {
   return guard(async () => {
-    const title = tr(action) + ' · ' + task.value.name + (row ? ' #' + row.number : '')
+    const title = tr(action) + ' · ' + task.value.name + (row ? (row.action ? ' #' : ' V') + row.number : '')
     const command = { action, version: task.value.version, number: row?.number, digest: row?.digest }
     if (action === 'run' || action === 'restore') {
       await ElMessageBox.confirm(tr(action + 'Hint'), title, { customClass: 'addp-message-box', confirmButtonText: tr(action), cancelButtonText: t('common.orchestration.cancel'), type: 'warning' })
@@ -183,7 +229,5 @@ function act(action, row) {
 .versions { min-height: 180px }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px }
 .actions :deep(.el-button) { margin: 0 }
-.comparison { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px }
-pre { overflow: auto; padding: 12px; background: var(--el-fill-color-light); max-height: 40vh; margin: 0 }
-@media (max-width: 600px) { .comparison { grid-template-columns: 1fr } }
+.versions > * + * { margin-top: 12px; }
 </style>

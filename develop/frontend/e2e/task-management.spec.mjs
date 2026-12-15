@@ -349,6 +349,8 @@ test('revision drawer compares saved definitions and never retries a stale resto
   await drawer.getByRole('button', { name: 'V1' }).click()
   await expect(drawer.locator('.pair pre').first()).toHaveText('SELECT 1')
   await expect(drawer.locator('.pair pre').nth(1)).toHaveText('SELECT 2')
+  await expect(drawer.locator('.sql .removed')).toHaveText('SELECT 1')
+  await expect(drawer.locator('.sql .added')).toHaveText('SELECT 2')
   await drawer.getByPlaceholder('版本说明').fill('new definition')
   await drawer.getByRole('button', { name: '恢复到草稿' }).click()
   await page.locator('.el-message-box').getByRole('button', { name: '恢复到草稿' }).click()
@@ -496,6 +498,7 @@ for (const locale of ['zh-cn', 'en']) test(`production release requires fresh ch
   const events = []
   const calls = []
   const slot = { role: 'engine', field: 'engine_id', development: { engine_id: 7 }, production: { engine_id: 8 } }
+  await page.route(base + '/revisions/1', route => fulfillJSON(route, { revision_number: 1, draft: { content: { query: 'SELECT 41' } } }))
   const release = { revision_number: 1, plan_hash: 'a'.repeat(64), test_execution_id: task.last_execution_id }
   await page.route(base + '/revisions?*', route => fulfillJSON(route, { data: [{ revision_number: 1, message: 'roads' }], total: 1 }))
   await page.route(base + '/release*', route => {
@@ -520,6 +523,7 @@ for (const locale of ['zh-cn', 'en']) test(`production release requires fresh ch
   await reason.fill('v1')
   await button(check).click()
   await expect(drawer).toContainText('#7 →')
+  await expect(drawer.locator('.comparison .added')).toHaveText('SELECT 41')
   await expect(button(publish)).toBeVisible()
   await reason.fill('changed')
   await expect(button(publish)).toHaveCount(0)
@@ -583,4 +587,34 @@ test('production list and release dependents use saved versions and respect work
   await expect(page.locator('.production-impact')).toContainText('Daily')
   await expect(page.locator('.production-impact')).toContainText('引用 #2 / V1')
   expect(calls).toBe(1)
+})
+
+test('release review requires the actual live baseline and compares it to the checked version', async ({ page }) => {
+  const task = { id: 41, name: 'roads', dev_type: 'query', status: 'active', last_execution_id: 'test-run', last_execution_status: 'success', last_run_at: '2026-12-01T09:00:00Z' }
+  await installMockBackend(page, { taskItems: [task] })
+  const base = '**/api/v1/develop/task-definitions/41'
+  await page.route(base + '/releases', route => fulfillJSON(route, { data: [{ number: 5, revision_number: 1, action: 'publish' }] }))
+  await page.route(base + '/revisions?*', route => fulfillJSON(route, { data: [{ revision_number: 3, message: 'new' }], total: 1 }))
+  await page.route(base + '/release-checks', route => fulfillJSON(route, {
+    release: { revision_number: 3, test_execution_id: 'test-run', plan_hash: 'a'.repeat(64) }, effects: ['read'], slots: []
+  }))
+  let unavailable = true
+  await page.route(base + '/revisions/1', route => unavailable
+    ? route.fulfill({ status: 409, json: { error: 'baseline unavailable' } })
+    : fulfillJSON(route, { revision_number: 1, draft: { content: { query: 'SELECT 1' } } }))
+  await page.route(base + '/revisions/3', route => fulfillJSON(route, { revision_number: 3, draft: { content: { query: 'SELECT 3' } } }))
+  await page.goto('/tasks')
+  await page.getByRole('button', { name: '更多', exact: true }).click()
+  await page.getByRole('menuitem', { name: '生产发布' }).click()
+  const drawer = page.locator('.el-drawer')
+  await drawer.locator('input[maxlength="500"]').fill('production')
+  const check = drawer.getByRole('button', { name: '检查发布' })
+  await check.click()
+  await expect(drawer.locator('.el-alert--error')).toBeVisible()
+  await expect(drawer.getByRole('button', { name: '确认 · 上线' })).toHaveCount(0)
+  unavailable = false
+  await check.click()
+  await expect(drawer.locator('.sql .removed')).toHaveText('SELECT 1')
+  await expect(drawer.locator('.sql .added')).toHaveText('SELECT 3')
+  await expect(drawer.getByRole('button', { name: '确认 · 上线' })).toBeEnabled()
 })

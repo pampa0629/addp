@@ -255,11 +255,17 @@ test('production versions keep existing pins until explicitly upgraded', async (
       submitted = route.request().postDataJSON()
       return route.fulfill({ json: { version: 9 } })
     }
-    return route.fulfill({ json: { task, draft, latest: { s: { number: '3', revision: '2' } }, revisions: [revision], releases: [{ ...revision, action: 'publish', revision: 1, number: 2 }] } })
+    return route.fulfill({ json: { task, draft, latest: { s: { number: '3', revision: '2' } }, revisions: submitted ? [{ ...revision, number: 2, message: 'Upgrade' }] : [revision], releases: [{ ...revision, action: 'publish', revision: 1, number: 2 }] } })
   })
   let withdrawn = false
+  let baselineUnavailable = true
+  await page.route('**/orchestrator/orchestrations/11/versions/2', route => route.fulfill({ json: {
+    definition: task, pins: { s: { number: '3', revision: '2' } }, checks: { s: withdrawn ? 'withdrawn' : 'pinned' }
+  } }))
   await page.route('**/orchestrator/production-dependencies/orchestrator/11', route => route.fulfill({ json: [{ id: 9, name: 'Monthly', release_number: 4, target_number: 1, target_revision: 1 }] }))
-  await page.route('**/orchestrator/orchestrations/11/versions/1', route => route.fulfill({ json: { ...draft, checks: { s: withdrawn ? 'withdrawn' : 'newer' } } }))
+  await page.route('**/orchestrator/orchestrations/11/versions/1', route => baselineUnavailable
+    ? route.fulfill({ status: 409, json: { error: 'baseline unavailable' } })
+    : route.fulfill({ json: { ...draft, checks: { s: 'newer' } } }))
   await page.goto('/orchestrations')
   await page.getByRole('button', { name: '版本与发布' }).click()
   const drawer = page.locator('.versions')
@@ -274,9 +280,44 @@ test('production versions keep existing pins until explicitly upgraded', async (
   await page.locator('.el-message-box .el-button--primary').click()
   await expect.poll(() => submitted).toEqual({ action: 'submit', version: 8, message: 'Upgrade', upgrade: { s: 3 } })
   await drawer.getByRole('button', { name: '查看与比较' }).click()
+  await expect(drawer.locator('.el-alert--error')).toBeVisible()
+  await expect(drawer.getByRole('button', { name: '发布上线' })).toBeDisabled()
+  baselineUnavailable = false
+  await drawer.getByRole('button', { name: '查看与比较' }).click()
+  await expect(drawer.locator('.comparison')).toContainText('线上版本 V1 → V2')
+  await expect(drawer.locator('.comparison')).toContainText('固定发布引用')
+  await expect(drawer.getByRole('button', { name: '发布上线' })).toBeEnabled()
+  await drawer.locator('.actions .el-select').click()
+  await page.getByRole('option', { name: '已保存草稿' }).click()
+  await expect(drawer.getByRole('button', { name: '发布上线' })).toBeDisabled()
+  await drawer.getByRole('button', { name: '生产变更' }).click()
   await expect(drawer.getByRole('button', { name: '发布上线' })).toBeEnabled()
   withdrawn = true
   await drawer.getByRole('button', { name: '查看与比较' }).click()
   await expect(drawer).toContainText('原发布或嵌套依赖已撤下')
   await expect(drawer.getByRole('button', { name: '发布上线' })).toBeDisabled()
+})
+
+test('editor keeps production review read-only with management permissions', async ({ page }) => {
+  await installBackend(page)
+  await page.route('**/system/auth/context', route => route.fulfill({ json: { context: { type: 'tenant', tenant_id: '1' }, authorization: { role_assignments: [{ scope: { type: 'tenant', tenant_id: '1' }, permissions: ['orchestrator.workflow.read', 'orchestrator.workflow.update', 'orchestrator.workflow.execute'] }] } } }))
+  const base = '**/orchestrator/orchestrations/initialization/versions'
+  const steps = [{ id: 's', provider: 'develop', task_type: 'query', task_id: 8, name: 'Read', parameters: { x: 1 } }]
+  const task = { id: 11, steps, name: 'Pending contract', online: true, release_number: 5, version: 8 }
+  const draft = { definition: { steps }, pins: { s: { number: '7', revision: '3' } } }
+  await page.route(base, route => route.fulfill({ json: {
+    task, draft, latest: draft.pins, revisions: [{ number: 4 }], releases: [{ number: 5, action: 'publish', revision: 2 }]
+  } }))
+  await page.route(base + '/2', route => route.fulfill({ json: {
+    definition: { steps: [{ ...steps[0], parameters: { x: 2 } }] }, pins: { s: { number: '6', revision: '2' } }, checks: { s: 'newer' }
+  } }))
+  await page.route('**/orchestrator/production-dependencies/orchestrator/11', route => route.fulfill({ json: [] }))
+  await page.goto('/orchestrations/initialization/edit')
+  await page.getByRole('button', { name: '版本对照' }).click()
+  const drawer = page.locator('.versions')
+  await expect(drawer).toContainText('最近提交 · V4')
+  await drawer.getByRole('button', { name: '线上版本 · V2' }).click()
+  await expect(drawer.locator('.params')).toContainText('x · 1 → 2')
+  await expect(drawer.locator('.comparison')).toContainText('固定发布引用')
+  await expect(drawer.getByRole('button', { name: /运行生产版|提交版本|下线|发布上线|恢复草稿/ })).toHaveCount(0)
 })

@@ -15,6 +15,12 @@
           </el-tooltip>
         </div>
         <div class="header-summary">
+          <template v-if="loaded && isEdit && authStore.hasPermission('orchestrator.workflow.read')">
+            <el-button link type="primary" :disabled="saving" @click="versions.open({ id: route.params.id, name: form.name })">
+              {{ t('common.versionReview.entry') }}
+            </el-button>
+            <ProductionVersions ref="versions" :key="route.params.id" editor :dirty="hasUnsavedChanges" />
+          </template>
           <el-tag type="info" size="small" :title="t('orchestrator.versions.draftHint')">{{ t('orchestrator.versions.draft') }}</el-tag>
           <ScheduleDisplay :cron="form.schedule" :empty-text="t('schedule.manualTrigger')" />
           <el-tag v-if="form.schedule" size="small" :type="form.enabled ? 'success' : 'info'">
@@ -199,6 +205,7 @@
 </template>
 
 <script setup>
+import ProductionVersions from '../components/ProductionVersions.vue'
 import { ref, reactive, watch, computed } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -226,6 +233,7 @@ const metadataNameInputRef = ref(null)
 const scheduleEnabledSwitchRef = ref(null)
 const jsonCloseButtonRef = ref(null)
 
+const versions = ref()
 const isEdit = ref(false)
 const viewportStorageKey = computed(() => isEdit.value && route.params.id
   ? tenantUserBrowserPreferenceKey(authStore.authContext, 'orchestrator:workflow-viewport', route.params.id) : '')
