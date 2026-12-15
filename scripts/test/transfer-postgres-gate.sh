@@ -31,6 +31,13 @@ if [ "$source_checkout" != "$SOURCE_ROOT" ] ||
     exit 2
 fi
 
+# Bash 3.2 can return the EXIT trap's success for a failed parameter expansion.
+# Replay provisions its own database and never uses the shared test mapping.
+if [[ $commit_replay == 0 ]]; then
+    : "${ADDP_TEST_POSTGRES_PORT:?Set ADDP_TEST_POSTGRES_PORT to the verified PostgreSQL test service mapping}"
+    : "${ADDP_TEST_POSTGRES_PASSWORD:?Set ADDP_TEST_POSTGRES_PASSWORD for the PostgreSQL test service}"
+fi
+
 WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/addp-transfer-postgres.XXXXXX")
 trap 'rm -rf "$WORK_DIR"' EXIT
 
@@ -102,9 +109,6 @@ YAML
     done
     exit 0
 fi
-
-: "${ADDP_TEST_POSTGRES_PORT:?Set ADDP_TEST_POSTGRES_PORT to the verified PostgreSQL test service mapping}"
-: "${ADDP_TEST_POSTGRES_PASSWORD:?Set ADDP_TEST_POSTGRES_PASSWORD for the PostgreSQL test service}"
 
 database=${ADDP_TEST_POSTGRES_DATABASE:-addp_test}
 case "$database" in
