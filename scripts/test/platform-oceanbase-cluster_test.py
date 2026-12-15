@@ -20,6 +20,14 @@ ENTRY = ROOT / "scripts/test/platform-oceanbase-cluster.sh"
 
 
 class PlatformOceanBaseClusterTest(unittest.TestCase):
+    def test_all_platform_connection_profiles_select_oceanbase(self):
+        source = ENTRY.read_text()
+        self.assertNotIn("ADDP_INFRA_DATABASE_PROVIDER=mysql", source)
+        for profile in ("common_env=(", "ADDP_TEST_OCEANBASE_TENANT_REVOKE_FIXTURE=1",
+                        "ADDP_TEST_OCEANBASE_SYSTEM_INSTALL=$mode", "owner_env=(", "SYSTEM_BACKEND_PORT=8180"):
+            block = source.split(profile, 1)[1].split("\n", 3)
+            self.assertIn("ADDP_INFRA_DATABASE_PROVIDER=oceanbase", "\n".join(block[:3]), profile)
+
     def test_manager_search_reports_the_actual_database_provider(self):
         search = import_module("scripts.test.mysql-manager-search-online")
         with tempfile.TemporaryDirectory() as work:
