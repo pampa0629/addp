@@ -27,6 +27,7 @@ var (
 // IndependentReadIdentity contains the format or native table identity observed by Meta.
 type IndependentReadIdentity struct {
 	NativeObjectFormat string
+	SingleTableFile    bool
 	TableUUID          string
 	ScopeFormat        string
 }

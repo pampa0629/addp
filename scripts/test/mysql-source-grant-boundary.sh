@@ -26,6 +26,17 @@ test "$result" = 3
 admin < "$work/source-triggers.sql"
 "$work/system-server" prepare-database system > "$work/source-replay.sql"
 test ! -s "$work/source-replay.sql"
+# Recover the installed v13 item guard, preserving exact SQL for upgrade verification.
+awk '/^CREATE DEFINER=.* TRIGGER IF NOT EXISTS source_grant_table_file_item_target$/{emit=1}
+    emit && /AND \(v_format NOT IN .*RIGHT\(LOWER/ {next}
+    emit {
+        sub("source_grant_table_file_item_target","source_grant_netcdf_item_target")
+        gsub(/,.csv.,.json.,.parquet./,"")
+        sub(/WHEN .csv. THEN .main. WHEN .json. THEN .main. WHEN .parquet. THEN .main. /,"")
+        print
+    }
+    emit && /^END\$\$/{exit}' "$work/source-triggers.sql" > "$work/netcdf-v13.sql"
+test -s "$work/netcdf-v13.sql"
 # Native MySQL used the same whole-item guard in revisions 9 and 10.
 awk '/^CREATE DEFINER=.* TRIGGER IF NOT EXISTS source_grant_netcdf_item_target$/{emit=1}
     emit && /AND \(v_format<>.netcdf./ {next}
@@ -35,7 +46,7 @@ awk '/^CREATE DEFINER=.* TRIGGER IF NOT EXISTS source_grant_netcdf_item_target$/
         sub(/WHEN .netcdf. THEN .container. /,"")
         print
     }
-    emit && /^END\$\$/{exit}' "$work/source-triggers.sql" > "$work/whole-item-v9.sql"
+    emit && /^END\$\$/{exit}' "$work/netcdf-v13.sql" > "$work/whole-item-v9.sql"
 test -s "$work/whole-item-v9.sql"
 # Recover v8, v7 and v6 from the v9 item guard.
 awk '/^CREATE DEFINER=.* TRIGGER IF NOT EXISTS source_grant_whole_item_target$/{emit=1}
@@ -60,15 +71,18 @@ awk '/^CREATE DEFINER=.* TRIGGER IF NOT EXISTS source_grant_native_item_target$/
     emit && !skip {sub("source_grant_native_item_target","source_grant_item_target"); print}
     emit && /^END\$\$/{exit}' "$work/native-item-v7.sql" > "$work/old-item.sql"
 test -s "$work/old-item.sql"
-for revision in 4 5 6 7 8 9 10 12; do
-    admin <<<"DROP TRIGGER source_grant_multipart_node; DROP TRIGGER source_grant_netcdf_item_target"
-    if [ "$revision" -ge 7 ]; then
+for revision in 4 5 6 7 8 9 10 12 13; do
+    admin <<<"DROP TRIGGER source_grant_multipart_node; DROP TRIGGER source_grant_table_file_item_target"
+    if [ "$revision" -ge 7 ] && [ "$revision" -lt 13 ]; then
         { echo 'DELIMITER $$'; sed '1s/CREATE TRIGGER/CREATE DEFINER=`source_installer`@`%` TRIGGER/' "$system_backend/internal/migration/mysql_source_grant_node_v12.sql"; echo '$$'; } | admin
     fi
     old_guard=source_grant_item_target
-    if [ "$revision" = 12 ]; then
+    if [ "$revision" = 13 ]; then
+        old_guard=source_grant_netcdf_item_target
+        { echo 'DELIMITER $$'; cat "$work/netcdf-v13.sql"; sed '1s/CREATE TRIGGER/CREATE DEFINER=`source_installer`@`%` TRIGGER/' "$system_backend/internal/migration/mysql_source_grant_node.sql"; echo '$$'; } | admin
+    elif [ "$revision" = 12 ]; then
         old_guard=source_grant_namespace_node
-        { echo 'DELIMITER $$'; awk '/^CREATE DEFINER=.* TRIGGER IF NOT EXISTS source_grant_netcdf_item_target$/{emit=1} emit{print} emit && /^END\$\$/{exit}' "$work/source-triggers.sql"; } | admin
+        { echo 'DELIMITER $$'; awk '/^CREATE DEFINER=.* TRIGGER IF NOT EXISTS source_grant_netcdf_item_target$/{emit=1} emit{print} emit && /^END\$\$/{exit}' "$work/netcdf-v13.sql"; } | admin
     elif [ "$revision" -ge 9 ]; then
         old_guard=source_grant_whole_item_target
         { echo 'DELIMITER $$'; cat "$work/whole-item-v9.sql"; } | admin
@@ -113,7 +127,7 @@ for revision in 4 5 6 7 8 9 10 12; do
     done
     test "$result" = 0
     test "$(admin <<<"$guard_count")" = 0
-    test "$(admin <<<"SELECT version FROM startup_schema_revision WHERE owner='system_source_grant_catalog' AND pending_version=0")" = 13
+    test "$(admin <<<"SELECT version FROM startup_schema_revision WHERE owner='system_source_grant_catalog' AND pending_version=0")" = 14
     "$work/system-server" prepare-database system > "$work/node-replay.sql"
     test ! -s "$work/node-replay.sql"
 done
@@ -133,6 +147,7 @@ VALUES (12,7,'Grant records','postgresql',JSON_OBJECT(),JSON_OBJECT('id',12)),
        (99,7,'Grant files','nfs',JSON_OBJECT(),JSON_OBJECT('id',99)),
        (98,7,'Grant objects','minio',JSON_OBJECT(),JSON_OBJECT('id',98)),
        (81,7,'Catalog schema','gaussdb',JSON_OBJECT(),JSON_OBJECT('id',81)),
+       (87,7,'HDFS files','hdfs',JSON_OBJECT(),JSON_OBJECT('id',87)),
        (82,7,'Catalog directory','ftp',JSON_OBJECT(),JSON_OBJECT('id',82)),
        (83,7,'Catalog prefix','rustfs',JSON_OBJECT(),JSON_OBJECT('id',83)),
        (84,7,'Catalog database','mysql',JSON_OBJECT(),JSON_OBJECT('id',84)),
@@ -287,6 +302,8 @@ sidecar="JSON_SET($file_path,'$.segments[1].name','scene.tif.msk')"
 refs="JSON_ARRAY(JSON_OBJECT('target',$raster,'primary',true,'required',true,'role','image'),JSON_OBJECT('target',$sidecar,'primary',false,'required',false,'role','mask'))"
 tiff="JSON_OBJECT('format','tiff','source_layout','multi','refs',$refs)"
 grid="JSON_SET($file_path,'$.segments[1].name','grid.NC4')"
+orders="JSON_SET($grid,'$.engine_id',87,'$.segments[1].name','orders.CSV')"
+csv_file="JSON_OBJECT('format','csv','refs',JSON_ARRAY(JSON_OBJECT('target',$orders,'primary',true,'required',true,'role','main')))"
 netcdf="JSON_OBJECT('format','netcdf','refs',JSON_ARRAY(JSON_OBJECT('target',$grid,'primary',true,'required',true,'role','container')))"
 for target_call in \
     "$(precise_call 12 "$table_path" "SHA2('12:public.orders',256)" NULL "$dataset" NULL read)" \
@@ -297,6 +314,7 @@ for target_call in \
     "$(precise_call 98 "$object" "SHA2('98:reports/data.bin',256)" NULL NULL NULL read)" \
     "$(precise_call 12 "$table_path" "SHA2('12:public.orders',256)" NULL NULL "$metadata" metadata_read)" \
     "$(precise_call 99 "$raster" "SHA2('99:scene.tif',256)" "$tiff" NULL NULL read)" \
+    "$(precise_call 87 "$orders" "SHA2('87:orders.CSV',256)" "$csv_file" NULL NULL read)" \
     "$(precise_call 99 "$grid" "SHA2('99:grid.NC4',256)" "$netcdf" NULL NULL read)"; do
     test "$(caller system_gate <<<"START TRANSACTION; $target_call; SELECT COUNT(*) FROM system.engine_access_grants WHERE request_id=$(uuid 125); ROLLBACK;")" = 1
 done
@@ -313,6 +331,8 @@ for target_call in \
     "$(precise_call 99 "$raster" "SHA2('99:scene.tif',256)" "JSON_SET($tiff,'$.refs[1].target',$object)" NULL NULL read)" \
     "$(precise_call 99 "$grid" "SHA2('99:grid.NC4',256)" "JSON_SET($netcdf,'$.refs[0].role','data')" NULL NULL read)" \
     "$(precise_call 99 "$grid" "SHA2('99:grid.NC4',256)" "JSON_ARRAY_APPEND($netcdf,'$.refs',JSON_OBJECT('target',$sidecar,'primary',false,'required',true,'role','mask'))" NULL NULL read)" \
+    "$(precise_call 87 "$orders" "SHA2('87:orders.CSV',256)" "JSON_SET($csv_file,'$.format','json')" NULL NULL read)" \
+    "$(precise_call 87 "$orders" "SHA2('87:orders.CSV',256)" "JSON_SET($csv_file,'$.refs[0].role','data')" NULL NULL read)" \
     "$(precise_call 99 "$raster" "SHA2('99:scene.tif',256)" "JSON_SET($netcdf,'$.refs[0].target',$raster)" NULL NULL read)"; do
     expect_error system_gate 1644 "START TRANSACTION; $target_call; COMMIT;"
     grep -Eq 'source_(item|grant)_' "$work/boundary.err"
@@ -458,5 +478,6 @@ for stmt in "UPDATE $revocations SET reason='rewrite'" "DELETE FROM $revocations
     grep -q '^ERROR 1644 ' "$work/immutable.err"
 done
 expect_error system_gate 1142 "TRUNCATE TABLE $revocations;"
-test "$(admin <<<"SELECT COUNT(*) FROM audit_logs a JOIN engine_access_grant_revocations r ON r.request_id=a.entity_id WHERE a.event_name='system.engine_access_grant.revoked' AND a.principal_id=r.revoked_by_principal_id AND a.tenant_id=7")" = 1
+# Preserve the one prior revocation and separately prove both HDFS withdrawals.
+test "$(admin <<<"SELECT COUNT(*),SUM(g.engine_id<>87),SUM(g.engine_id=87 AND g.node_recursive IS NULL),SUM(g.engine_id=87 AND g.node_recursive IS FALSE) FROM audit_logs a JOIN engine_access_grant_revocations r ON r.request_id=a.entity_id JOIN engine_access_grants g ON g.request_id=r.request_id WHERE a.event_name='system.engine_access_grant.revoked' AND a.principal_id=r.revoked_by_principal_id AND a.tenant_id=7")" = $'3\t1\t1\t1'
 test "$(admin <<<"SELECT COUNT(*) FROM audit_logs a JOIN engine_access_grants g ON g.request_id=a.entity_id WHERE a.event_name='system.engine_access_grant.issued' AND a.principal_id=$catalog_id AND a.tenant_id=7 AND g.approval_mode='catalog'")" = 2

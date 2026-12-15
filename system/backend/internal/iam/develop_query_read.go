@@ -236,7 +236,14 @@ func (r *Repository) qualifyDevelopQueryRead(ctx context.Context, tenantID int64
 			}
 			continue
 		}
+		if (kind == "hdfs") != request.WorkflowFileRead() {
+			return nil, ErrExecutionAuthorizationPermissionDenied
+		}
 		switch kind {
+		case "hdfs":
+			if audience != execution.AudienceDevelop {
+				return nil, ErrExecutionAuthorizationPermissionDenied
+			}
 		case "iceberg_rest":
 			if (audience != execution.AudienceSpark && audience != execution.AudienceDuckDB) || request.SourceVersions[id] == "" || request.NotebookSessionID != "" {
 				return nil, ErrExecutionAuthorizationPermissionDenied
@@ -265,7 +272,7 @@ func (r *Repository) qualifyDevelopQueryRead(ctx context.Context, tenantID int64
 		if source, ok := request.TrinoSources[strconv.FormatUint(uint64(path.EngineID), 10)]; ok && source.EngineType == "mysql" && path.Segments[1].Name != source.Database {
 			return nil, ErrExecutionAuthorizationPermissionDenied
 		}
-		if path.Segments[1].Term != namespaces[path.EngineID] {
+		if !request.WorkflowFileRead() && path.Segments[1].Term != namespaces[path.EngineID] {
 			return nil, ErrExecutionAuthorizationPermissionDenied
 		}
 	}
@@ -318,9 +325,13 @@ func (r *Repository) qualifyDevelopQueryRead(ctx context.Context, tenantID int64
 			ParentLeaseExpiresAt *time.Time
 			ParentExecutionID    *uuid.UUID
 		}
+		taskType := execution.TaskTypeQuery
+		if request.WorkflowFileRead() {
+			taskType = execution.TaskTypeWorkflow
+		}
 		query := r.db.WithContext(ctx).Table("common.task_executions e").Select("e.lease_expires_at, e.parent_execution_id, p.lease_expires_at AS parent_lease_expires_at").
 			Joins("LEFT JOIN common.task_executions p ON p.execution_id=e.parent_execution_id AND p.tenant_id=e.tenant_id").
-			Where("e.execution_id=? AND e.execution_authorization_id=? AND e.tenant_id=? AND e.module='develop' AND e.task_type='query' AND e.status='running' AND e.attempt=? AND e.lease_token=? AND e.lease_expires_at>? AND e.actor_principal_id=? AND e.actor_tenant_membership_id=? AND e.issued_authorization_version=?", a.ExecutionID, a.ID, a.TenantID, request.Attempt, lease, now, a.ActorPrincipalID, a.TenantMembershipID, a.IssuedAuthorizationVersion).
+			Where("e.execution_id=? AND e.execution_authorization_id=? AND e.tenant_id=? AND e.module='develop' AND e.task_type=? AND e.status='running' AND e.attempt=? AND e.lease_token=? AND e.lease_expires_at>? AND e.actor_principal_id=? AND e.actor_tenant_membership_id=? AND e.issued_authorization_version=?", a.ExecutionID, a.ID, a.TenantID, taskType, request.Attempt, lease, now, a.ActorPrincipalID, a.TenantMembershipID, a.IssuedAuthorizationVersion).
 			Where("e.parent_execution_id IS NULL OR (p.module='orchestrator' AND p.status='running' AND p.lease_expires_at>? AND p.actor_principal_id=? AND p.actor_tenant_membership_id=? AND p.issued_authorization_version=?)", now, a.ActorPrincipalID, a.TenantMembershipID, a.IssuedAuthorizationVersion).Scan(&claim)
 		if query.Error != nil || query.RowsAffected != 1 || a.SourceExecutionAttempt != nil && claim.ParentExecutionID == nil {
 			return nil, ErrExecutionAuthorizationUnavailable

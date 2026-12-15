@@ -8,6 +8,15 @@ function decimal(value) {
   return result
 }
 
+// Keep the original metadata identity when issuing metadata_read.
+export function independentGrantBinding(observed, engineType, action) {
+  const { binding, readBinding } = observed
+  if (action !== 'read' || !readBinding) return binding
+  if (engineType === 'hdfs' && readBinding.file_composition) return readBinding
+  if (engineType === 'minio' && readBinding.scope) return readBinding
+  return binding
+}
+
 export function supportsDirectoryCreate(engineType, requirement) {
   return engineType === 'nfs' && requirement.node_recursive === false && requirement.catalog_path?.segments?.at(-1)?.kind === 'directory'
 }

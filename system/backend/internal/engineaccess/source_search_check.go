@@ -6,6 +6,7 @@ import (
 
 	commonapi "github.com/addp/common/api"
 	shared "github.com/addp/common/authorization"
+	"github.com/addp/common/dataitem/authorizationfacts"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/system/internal/iam"
 )
@@ -67,7 +68,8 @@ func (s *Service) checkSourceVisibilityTargets(ctx context.Context, credential s
 	}
 	formats := make(map[string]string)
 	wholeReadHashes := make(map[string]string)
-	bindings, err := s.resolveMetadataBindingsWithIndexVersion(ctx, tenant, request.Targets, operationIDs, formats, wholeReadHashes)
+	fileReads := make(map[string]authorizationfacts.Binding)
+	bindings, err := s.resolveMetadataBindingsWithIndexVersion(ctx, tenant, request.Targets, operationIDs, formats, wholeReadHashes, fileReads)
 	if timing != nil {
 		timing.metadataBinding = time.Since(started)
 	}
@@ -90,7 +92,9 @@ func (s *Service) checkSourceVisibilityTargets(ctx context.Context, credential s
 		metadataPositions[i] = len(rules)
 		paths = append(paths, path)
 		rules = append(rules, sourceRuleTarget{Binding: binding, Action: shared.SourceAccessMetadataRead, WholeReadHash: wholeReadHashes[binding.ItemFingerprint]})
-		if binding.MetadataTarget != nil {
+		if file, ok := fileReads[binding.ItemFingerprint]; ok {
+			binding = file
+		} else if binding.MetadataTarget != nil {
 			continue
 		}
 		if binding.Scope != nil {

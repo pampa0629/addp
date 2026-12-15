@@ -329,7 +329,9 @@ CASE WHEN NOT EXISTS (SELECT 1 FROM current_source) THEN 'source_unavailable'
                       AND (target.proven_boundary->'scope'->>'format' IS DISTINCT FROM 'parquet' OR e.engine_type='minio')
                       AND (target.requested_action = 'metadata_read' OR
                        ((NOT target.exact_nfs_read OR e.engine_type='nfs')
-                       AND (target.path->'segments'->-1->>'term' <> 'file' OR e.engine_type IN ('ftp','nfs'))
+                       AND (target.path->'segments'->-1->>'term' <> 'file' OR
+                            CASE WHEN target.proven_boundary->'file_composition'->>'format' IN ('csv','json','parquet')
+                            THEN e.engine_type='hdfs' ELSE e.engine_type IN ('ftp','nfs') END)
                        AND (target.path->'segments'->-1->>'term' <> 'object' OR e.engine_type IN ('minio','rustfs') OR (e.engine_type='s3' AND target.native_object_format='parquet' AND target.proven_boundary->'native_target' IS NOT NULL))))) THEN 'target_unavailable'
      WHEN EXISTS (SELECT 1 FROM matched_grants g WHERE g.position = target.position) THEN 'grant'
      ELSE 'no_grant' END AS reason

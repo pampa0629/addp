@@ -97,7 +97,13 @@ func (s *Service) resolveReadBindingFacts(ctx context.Context, tenantID int64, p
 		}
 		engineType := "nfs"
 		var binding authorizationfacts.Binding
-		if allowDatasetScope && authorizationfacts.ValidParquetScopeRoot(path) {
+		if facts.SingleFileRead != nil {
+			primary, err := facts.SingleFileRead.PrimaryTarget()
+			if err != nil || !reflect.DeepEqual(primary, path) {
+				return nil, ErrAuthorizationBoundaryChanged
+			}
+			binding = *facts.SingleFileRead
+		} else if allowDatasetScope && authorizationfacts.ValidParquetScopeRoot(path) {
 			if facts.WholeTableRead == nil || !reflect.DeepEqual(facts.WholeTableRead.Scope.Root, path) {
 				return nil, commonapi.ErrForbidden
 			}
@@ -110,6 +116,12 @@ func (s *Service) resolveReadBindingFacts(ctx context.Context, tenantID int64, p
 				return nil, ErrAuthorizationBoundaryChanged
 			}
 		}
+		if binding.FileComposition.SingleTableFile() {
+			if facts.SingleFileRead == nil {
+				return nil, commonapi.ErrForbidden
+			}
+			engineType = "hdfs"
+		}
 		// Only independent issuance (with live Provider verification) and
 		// single-item observation accept logical datasets. SQL and other native
 		// consumers must still prove a single native table.
@@ -117,7 +129,7 @@ func (s *Service) resolveReadBindingFacts(ctx context.Context, tenantID int64, p
 			if !allowDatasetScope {
 				return nil, commonapi.ErrForbidden
 			}
-		} else if binding.Scope != nil || binding.FileComposition.RequiresExactNFSRead() {
+		} else if binding.Scope != nil || binding.FileComposition.RequiresExactNFSRead() || binding.FileComposition.SingleTableFile() {
 			engine, engineErr := s.repository.engine(ctx, tenantID, int64(path.EngineID), false)
 			if engineErr != nil {
 				return nil, engineErr

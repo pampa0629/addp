@@ -103,16 +103,17 @@ function wholeScopeRoot(scope) {
 // independently rereads Meta and computes the approved boundary on submission.
 function fileCompositionPrimary(composition) {
   const tiff = composition?.format === 'tiff'
+  const tableFile = ['csv','json','parquet'].includes(composition?.format)
   const exactContainer = ['kml', 'kmz', 'netcdf'].includes(composition?.format)
   if (!composition || Object.keys(composition).sort().join(',') !== (tiff ? 'format,refs,source_layout' : 'format,refs') ||
-      (!exactContainer && !['ifc', '3ds', 'dae', 'obj', 'stl', 'glb', 'gltf', 'fbx', 'envi', 'tiff', 'geojson', 'jpeg', 'smwu', 'udb'].includes(composition.format)) || !Array.isArray(composition.refs) ||
+      (!tableFile && !exactContainer && !['ifc', '3ds', 'dae', 'obj', 'stl', 'glb', 'gltf', 'fbx', 'envi', 'tiff', 'geojson', 'jpeg', 'smwu', 'udb'].includes(composition.format)) || !Array.isArray(composition.refs) ||
       !composition.refs.length || composition.refs.length > 200 || new TextEncoder().encode(JSON.stringify(composition)).length > 65536) return boundaryError()
   if (tiff && (!['single', 'multi'].includes(composition.source_layout) || composition.refs.length !== 1)) return boundaryError()
   const seen = new Set(), gltfRoles = new Set(), primary = composition.refs.filter(ref => ref.primary === true)
-  const primaryRole = exactContainer ? 'container' : { tiff: 'image', jpeg: 'image', geojson: 'data', envi: 'raster', gltf: 'manifest', smwu: 'main', udb: 'main' }[composition.format] || 'model'
+  const primaryRole = tableFile ? 'main' : exactContainer ? 'container' : { tiff: 'image', jpeg: 'image', geojson: 'data', envi: 'raster', gltf: 'manifest', smwu: 'main', udb: 'main' }[composition.format] || 'model'
   if (primary.length !== 1 || primary[0].required !== true || primary[0].role !== primaryRole) return boundaryError()
   const target = primary[0].target
-  if (!modelPath(target) || (exactContainer && (target.segments.at(-1).term !== 'file' || composition.refs.length !== 1))) return boundaryError()
+  if (!modelPath(target) || ((exactContainer || tableFile) && (target.segments.at(-1).term !== 'file' || composition.refs.length !== 1))) return boundaryError()
   const primaryName = target.segments.at(-1).name
   const name = primaryName.toLowerCase()
   if (composition.format === 'netcdf' ? !/\.(nc|cdf|nc4)$/.test(name) :
@@ -173,6 +174,14 @@ export async function readNativeApprovalFacts(target, readFacts) {
       String(facts.engine_id)!==target.engine_id || facts.item_type!==(whole ? target.segments.at(-1).term==='directory' ? 'file' : 'object' : target.segments.at(-1).term) || facts.full_name!==name) throw new Error('invalidDataItemBoundary')
     const binding={item_fingerprint:facts.item_fingerprint,boundary_hash:facts.boundary_hash,metadata_target:structuredClone(metadata)}
     approvedBoundaryFields(target,binding)
+    if (facts.single_file_read !== undefined) {
+      const readBinding = facts.single_file_read
+      if (facts.whole_table_read !== undefined || metadata.layout !== 'single' || metadata.data_type !== 'table' ||
+          !['csv', 'json', 'parquet'].includes(metadata.format) || readBinding?.file_composition?.format !== metadata.format ||
+          readBinding.item_fingerprint !== binding.item_fingerprint) return boundaryError()
+      approvedBoundaryFields(target, readBinding)
+      return Object.freeze({state: 'complete', binding: freeze(binding), readBinding: freeze(structuredClone(readBinding))})
+    }
     const readBinding = facts.whole_table_read
     if (readBinding !== undefined) {
       if (metadata.layout !== 'whole' || metadata.data_type !== 'table' || metadata.format !== 'parquet' ||

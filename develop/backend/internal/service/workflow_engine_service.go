@@ -15,12 +15,14 @@ import (
 
 	commonClient "github.com/addp/common/client"
 	"github.com/addp/common/dataitem"
+	"github.com/addp/common/dataitem/authorizationfacts"
 	"github.com/addp/common/datatype"
 	"github.com/addp/common/dbbridge"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/engine/plugins/hdfs"
 	engineselection "github.com/addp/common/engine/selection"
 	"github.com/addp/common/engine/workflowaccess"
+	"github.com/addp/common/execution"
 	"github.com/addp/common/format"
 	commoni18n "github.com/addp/common/middleware/i18n"
 	commonModels "github.com/addp/common/models"
@@ -58,6 +60,7 @@ type workflowEngineAccessResolver struct {
 	executionID   uuid.UUID
 	authorization *IssuedWorkflowExecutionAuthorization
 	engines       map[uint]*commonModels.Engine
+	fileReads     map[uint]*plugin.QueryReadSet
 }
 
 func newWorkflowEngineAccessResolver(
@@ -73,6 +76,51 @@ func newWorkflowEngineAccessResolver(
 		authorization: authorization,
 		engines:       make(map[uint]*commonModels.Engine),
 	}
+}
+
+func (r *workflowEngineAccessResolver) addFileRead(id uint, name string) error {
+	target := plugin.FileItemPath(id, name)
+	if name != target.StringPath() || !authorizationfacts.IsExactWorkflowFile(target) {
+		return commonClient.ErrDevelopQueryReadDenied
+	}
+	if r.fileReads == nil {
+		r.fileReads = make(map[uint]*plugin.QueryReadSet)
+	}
+	var paths []plugin.EngineCatalogPath
+	if current := r.fileReads[id]; current != nil {
+		paths = current.Paths
+	}
+	set, err := plugin.NewQueryReadSet(append(paths, target)...)
+	if err != nil {
+		return commonClient.ErrDevelopQueryReadDenied
+	}
+	r.fileReads[id] = set
+	return nil
+}
+
+func (r *workflowEngineAccessResolver) checkFileReads(ctx context.Context) error {
+	if len(r.fileReads) == 0 {
+		return nil
+	}
+	lease, ok := execution.LeaseFromContext(ctx)
+	if !ok || lease.ExecutionID != r.executionID.String() || lease.TenantID != int(r.tenantID) || r.authorization == nil || r.systemService == nil {
+		return commonClient.ErrDevelopQueryReadDenied
+	}
+	for id, set := range r.fileReads {
+		engine := r.engines[id]
+		if engine == nil || engine.EngineType != "hdfs" || engine.ID != id {
+			return commonClient.ErrDevelopQueryReadDenied
+		}
+		_, err := r.systemService.WithTenantID(r.tenantID).CheckDevelopQueryRead(ctx, commonClient.DevelopQueryReadRequest{
+			AuthorizationID: strconv.FormatInt(r.authorization.AuthorizationID, 10), ExecutionID: lease.ExecutionID,
+			EngineID: strconv.FormatUint(uint64(id), 10), EngineVersion: strconv.FormatInt(engine.Version, 10),
+			Attempt: lease.Attempt, LeaseToken: lease.Token, ReadSet: set,
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (r *workflowEngineAccessResolver) engine(ctx context.Context, engineID uint) (*commonModels.Engine, error) {
@@ -243,6 +291,9 @@ func (s *WorkflowEngineService) executeWorkflowWithResolver(
 			return s.systemService.TenantServiceAccessToken(ctx, tenantID)
 		}
 	}
+	if err := resolver.checkFileReads(ctx); err != nil {
+		return nil, err
+	}
 	result, err := dbbridge.ExecuteWorkflow(ctx, engine, workflowReq)
 	// Spark synchronously reports this classified failure with a persisted Runtime receipt.
 	// Confirm the same terminal receipt before treating the failure as a domain result.
@@ -280,6 +331,11 @@ func (s *WorkflowEngineService) executeWorkflowWithResolver(
 		runtimeStatus = &plugin.WorkflowExecutionStatus{Status: "failed", ExecutionID: resp.ExecutionID,
 			ErrorCode: sparkSQLRelationNotFound, Progress: runtimeStatus.Progress, ExecutionTimeMs: runtimeStatus.ExecutionTimeMs}
 		err = fmt.Errorf("Spark 工作流执行失败")
+	}
+	if err == nil {
+		if checkErr := resolver.checkFileReads(ctx); checkErr != nil {
+			return nil, checkErr
+		}
 	}
 	applyWorkflowRuntimeStatus(resp, runtimeStatus)
 	actualTargets, targetErr := resolveWorkflowRasterTileTargets(producedTargets, resp)
@@ -721,8 +777,11 @@ func (s *WorkflowEngineService) preprocessWorkflowParamsWithTargets(
 		}
 
 		if workflowEngineType == "spark_workflow" {
+			if hasResourceInput && engine.EngineType == "hdfs" && stringParam(params, "__workflow_resource_kind") != "file" {
+				return nil, nil, commonClient.ErrDevelopQueryReadDenied
+			}
 			if len(adapterSpec.ResourceInputs) > 0 && (stringParam(params, "__workflow_resource_kind") == "file" || stringParam(params, "__workflow_resource_kind") == "object") {
-				if err := s.deriveSparkFileFacts(ctx, tenantID, engineID, params); err != nil {
+				if err := s.deriveSparkFileFacts(ctx, tenantID, engineID, params, resolver); err != nil {
 					return nil, nil, err
 				}
 			}
@@ -782,7 +841,7 @@ func (s *WorkflowEngineService) preprocessWorkflowParamsWithTargets(
 	return result, producedTargets, nil
 }
 
-func (s *WorkflowEngineService) deriveSparkFileFacts(ctx context.Context, tenantID, engineID uint, params map[string]interface{}) error {
+func (s *WorkflowEngineService) deriveSparkFileFacts(ctx context.Context, tenantID, engineID uint, params map[string]interface{}, resolver *workflowEngineAccessResolver) error {
 	if s.metaClient == nil {
 		return fmt.Errorf("%s", commoni18n.ForLanguage("", developi18n.MsgSparkFileFactsRequired))
 	}
@@ -797,6 +856,14 @@ func (s *WorkflowEngineService) deriveSparkFileFacts(ctx context.Context, tenant
 	descriptor := dataitem.DescriptorFromAttributes(item.Attributes)
 	if descriptor.DataType != datatype.Table || descriptor.Format == "" || descriptor.Format == "unknown" || (descriptor.Layout != format.LayoutSingle && descriptor.Layout != format.LayoutMulti && descriptor.Layout != format.LayoutWhole) {
 		return fmt.Errorf("%s", commoni18n.ForLanguage("", developi18n.MsgSparkTableItemRequired))
+	}
+	if resolver.engines[engineID].EngineType == "hdfs" {
+		if descriptor.Layout != format.LayoutSingle {
+			return commonClient.ErrDevelopQueryReadDenied
+		}
+		if err := resolver.addFileRead(engineID, catalogPath); err != nil {
+			return err
+		}
 	}
 	params["format"] = descriptor.Format
 	return nil
