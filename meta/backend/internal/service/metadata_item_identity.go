@@ -144,6 +144,14 @@ func projectMetadataAuthorizationFacts(lookup metadataNodeLookup, item models.Me
 	}
 	facts.BoundaryHash = &hash
 	facts.BasisState = authorizationfacts.AuthorizationBasisComplete
+	if item.ItemType == "index" && plugin.IsExactIndexPath(target) && len(identity) == 0 && m.DataType == "table" &&
+		commonjson.String(item.Attributes, "type_info.table", "kind") == "index" && commonjson.String(item.Attributes, "type_info.table.native", "schema_type") == "mapping" {
+		b, err := authorizationfacts.NativeCandidateBinding(target)
+		if err != nil {
+			return err
+		}
+		facts.IndexRead = &b
+	}
 	_, hasRefs := identity["refs"]
 	if item.ItemType == "object" && layout == "whole" && m.Format == "parquet" && m.DataType == "table" &&
 		identity["scope_exclusive"] == true && identity["claim_policy"] == "whole_scope" && !hasRefs &&

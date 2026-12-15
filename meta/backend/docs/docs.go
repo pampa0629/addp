@@ -4803,6 +4803,9 @@ const docTemplatemeta = `{
                 "full_name": {
                     "type": "string"
                 },
+                "index_read": {
+                    "$ref": "#/definitions/authorizationfacts.Binding"
+                },
                 "item_fingerprint": {
                     "type": "string"
                 },
@@ -4818,6 +4821,9 @@ const docTemplatemeta = `{
                 },
                 "schema_version": {
                     "type": "string"
+                },
+                "single_file_read": {
+                    "$ref": "#/definitions/authorizationfacts.Binding"
                 },
                 "table_uuid": {
                     "description": "TableUUID identifies the native Iceberg table across snapshot commits.",

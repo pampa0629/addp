@@ -56,6 +56,7 @@ import { useI18n } from 'vue-i18n'
 import { ResourceTreePicker, serializeEngineCatalogTarget, readNativeApprovalFacts } from '@common-ui'
 import { enginesAPI } from '../../api/engines'
 import { useAuthStore } from '../../store/auth'
+import { independentGrantBinding } from '../../utils/independentGrant'
 import { approvalPathLabel, approvalTargetsEqual, approvalTargetFromSelection, isApprovalTarget, isApprovalNode, approvalScopeContains, createApprovalCatalogAdapter, createMixedApprovalCatalogAdapter } from '../../utils/engineApprovalCatalog'
 import EngineSourceGrants from './EngineSourceGrants.vue'
 
@@ -185,7 +186,7 @@ async function inspectTargets(paths) {
         } else {
           const observed = await readNativeApprovalFacts(path, enginesAPI.getAuthorizationFacts)
           state = observed.state
-          binding = props.engine.engine_type === 'minio' && observed.readBinding ? observed.readBinding : observed.binding
+          binding = independentGrantBinding(observed, props.engine.engine_type, 'read')
         }
       }
       catch (e) {

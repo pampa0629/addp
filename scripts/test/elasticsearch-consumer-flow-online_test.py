@@ -1,3 +1,4 @@
+import hashlib
 import importlib.util
 from pathlib import Path
 import unittest
@@ -16,6 +17,65 @@ spec.loader.exec_module(MODULE)
 
 
 class ElasticsearchConsumerContractTest(unittest.TestCase):
+    def test_lost_second_receipt_revokes_both_indices_before_teardown(self):
+        reg = MODULE.REGISTRATION
+        targets = {}
+        live = set()
+
+        def issuer(method, path, statuses, body=None):
+            if method == 'GET':
+                name = MODULE.INDICES[len(targets)]
+                target = reg.ExactRecordGrants.target(17, None, name, 'index', 'service')
+                fingerprint = hashlib.sha256(f'17:{name}'.encode()).hexdigest()
+                self.assertTrue(path.endswith(f'/{fingerprint}/authorization-facts'))
+                metadata = dict(target=target, layout='single', data_type='table', format='', composition_digest='b'*64)
+                return SimpleNamespace(payload=dict(schema_version='meta.data_item_authorization_facts/v1',
+                    item_fingerprint=fingerprint, engine_id='17', item_type='index', full_name=name,
+                    basis_state='complete', observed_at='2026-12-15T00:00:00Z', boundary_hash='a'*64,
+                    boundary=dict(layout='single', metadata_target=metadata),
+                    index_read=dict(item_fingerprint=fingerprint, native_target=target, boundary_hash='d'*64)))
+            if path.endswith('/revoke'):
+                live.remove(targets[path.split('/')[-2]])
+                return SimpleNamespace(payload={})
+            self.assertEqual(body['expected_boundary_hash'], 'd'*64)
+            self.assertEqual(body['action'], 'read')
+            targets[body['request_id']] = body['catalog_path']['segments'][1]['name']
+            live.add(targets[body['request_id']])
+            if len(targets) == 2:
+                raise MODULE.SuiteError('lost receipt')
+            return SimpleNamespace(payload=dict(body, engine_id='17', operator_principal_id='8',
+                approval_mode='independent', boundary_hash='d'*64))
+
+        def observe(method, path, statuses, body):
+            target, = body['targets']
+            allowed = target['segments'][1]['name'] in live
+            if path.endswith('/meta-query'):
+                return SimpleNamespace(payload=dict(observed_at='now', targets=[dict(target=target, visible=allowed)]))
+            self.assertTrue(path.endswith('/current-source'))
+            self.assertEqual(statuses, (200,) if allowed else (403,))
+            return SimpleNamespace(payload=dict(observed_at='now'))
+
+        client = SimpleNamespace(request=observe)
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.dict(os.environ, {'ADDP_ONLINE_SECRET_DIR': root, 'ADDP_ONLINE_ARTIFACT_DIR': root,
+                'ADDP_ONLINE_TEST_RUN_ID': 'test', 'GATEWAY_URL': 'http://localhost',
+                'ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN': 'fixture'}),
+            patch.object(reg, 'require_external_environment'),
+            patch.object(reg, 'source_grant_participants', return_value=('8', '7')),
+            patch.object(MODULE, 'verify_consumer', return_value=('7', 18)),
+            patch.object(MODULE.SUPPORT, 'GatewayClient', return_value=SimpleNamespace(request=issuer)),
+            patch.object(MODULE.SUPPORT, 'wait_for_scan', return_value='scan'),
+        ):
+            with self.assertRaisesRegex(MODULE.SuiteError, 'lost receipt'):
+                MODULE.data_access(client, 2, 17, 30, prepare=True)
+            self.assertEqual(live, set(MODULE.INDICES))
+            MODULE.data_access(client, 2, 17, 30, cleanup=True)
+            self.assertFalse(live)
+            cleanup = json.loads(Path(root, 'elasticsearch-cleanup.json').read_text())
+            self.assertEqual(cleanup['request_ids'], list(targets))
+            self.assertTrue(cleanup['read_denied'] and cleanup['metadata_hidden'])
+
     def test_dotted_index_locator_round_trip(self):
         self.assertEqual(MODULE.locator(91, {'id': 7, 'full_name': 'addp_orders.v1'}),
                          'addp://engine/91/path/addp_orders.v1?type=index&item_id=7')

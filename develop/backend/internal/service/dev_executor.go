@@ -1002,9 +1002,13 @@ func (e *DevExecutor) executeSQL(ctx context.Context, devTask *models.DevTask, e
 				} else if protectResult, endProtection, gateErr := e.sqlEngine.protectionGate.BeginPreparedQuery(execCtx, uint(tenantID), enginePlugin, prepared); gateErr != nil {
 					queryErr = gateErr
 				} else {
-					queryResult, queryErr = prepared.Execute(execCtx)
-					if queryErr == nil {
-						queryErr = protectResult(queryResult)
+					if engine.EngineType == "elasticsearch" {
+						queryResult, queryErr = e.sqlEngine.executeAuthorizedIndex(execCtx, uint(tenantID), parsedExecutionID, engine, authorization, prepared, targetPath, "", protectResult)
+					} else {
+						queryResult, queryErr = prepared.Execute(execCtx)
+						if queryErr == nil {
+							queryErr = protectResult(queryResult)
+						}
 					}
 					endProtection()
 				}
