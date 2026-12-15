@@ -26,12 +26,13 @@ import (
 // Uses the actual Meta handlers, delegate policy and unified System client.
 // Cryptographic delegate validation and current IAM rules are covered by System PG T2.
 func TestPGMetadataHandlersForwardOriginalCredentialAndFilter(t *testing.T) {
-	for _, scope := range []string{"ordinary", "resource.children.list", "resource.ancestors.get"} {
+	for _, scope := range []string{"ordinary", "ordinary-expanded", "resource.children.list", "resource.ancestors.get"} {
 		t.Run(scope, func(t *testing.T) {
 			gin.SetMode(gin.TestMode)
 			tenant := uint(7)
+			delegated := scope == "resource.children.list" || scope == "resource.ancestors.get"
 			credential := "addp_at_viewer"
-			if scope != "ordinary" {
+			if delegated {
 				credential = "addp_dat_viewer"
 			}
 			allow, unavailable, checks := true, false, 0
@@ -127,7 +128,7 @@ func TestPGMetadataHandlersForwardOriginalCredentialAndFilter(t *testing.T) {
 			router.Use(func(c *gin.Context) {
 				current, _ := commonAuth.AuthContextFromGin(c)
 				current.Authorization.RoleAssignments = []authorization.RoleAssignment{{AssignmentID: "1", RoleKey: "tenant.meta_viewer", SourceType: "manual", ValidFrom: time.Now().Add(-time.Minute), Scope: authorization.AssignmentScope{Type: "tenant", TenantID: current.Context.TenantID}, Permissions: []string{"meta.catalog.read"}}}
-				if scope != "ordinary" {
+				if delegated {
 					current.Token.Type = "delegated_access_token"
 					current.Client.Audiences = []string{"meta"}
 					current.Client.ScopeMode = "restricted"
@@ -160,8 +161,11 @@ func TestPGMetadataHandlersForwardOriginalCredentialAndFilter(t *testing.T) {
 			group.GET("/nodes/:node_id/ancestors", handler.GetNodeAncestors)
 
 			path := "/api/v1/meta/resource-tree/9/node?locator=" + url.QueryEscape((&resourcetree.ResourceLocator{EngineID: 9, Path: []string{"public"}, Type: resourcetree.TypeSchema, NodeID: &branch.ID}).ToURI())
-			if scope == "resource.ancestors.get" {
+			if scope == "resource.ancestors.get" || scope == "ordinary-expanded" {
 				path = "/api/v1/meta/resource-tree/9/ancestors?locator=" + url.QueryEscape((&resourcetree.ResourceLocator{EngineID: 9, Path: []string{"public", "visible"}, Type: resourcetree.TypeTable, ItemID: &visible.ID}).ToURI())
+			}
+			if scope == "ordinary-expanded" {
+				path += "&include_children=true"
 			}
 			get := func(path string) *httptest.ResponseRecorder {
 				response := httptest.NewRecorder()
@@ -173,6 +177,31 @@ func TestPGMetadataHandlersForwardOriginalCredentialAndFilter(t *testing.T) {
 			response := get(path)
 			if response.Code != 200 || response.Header().Get("Cache-Control") != "no-store" || !strings.Contains(response.Body.String(), `"label":"visible"`) || strings.Contains(response.Body.String(), "hidden") || checks != 1 {
 				t.Fatalf("visible projection: %d %s checks=%d", response.Code, response.Body, checks)
+			}
+			if scope == "ordinary-expanded" {
+				var result models.ResourceTreeAncestorsResponse
+				if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil || len(result.Ancestors) != 3 {
+					t.Fatalf("expanded response: %s", response.Body)
+				}
+				for i, parent := range result.Ancestors[:2] {
+					if len(parent.Children) != 1 || parent.Children[0].Locator != result.Ancestors[i+1].Locator ||
+						len(parent.Children[0].Children) != 0 || parent.Metadata["item_count"] != float64(1) {
+						t.Fatalf("expected one shallow visible child per level: %s", response.Body)
+					}
+				}
+				if strings.Contains(response.Body.String(), "private") || strings.Contains(response.Body.String(), "row_count") {
+					t.Fatalf("unsafe child metadata: %s", response.Body)
+				}
+			}
+			if scope == "resource.ancestors.get" {
+				if expanded := get(path + "&include_children=true"); expanded.Code != 400 || checks != 1 {
+					t.Fatalf("delegate requested siblings: %d %s", expanded.Code, expanded.Body)
+				}
+			}
+			if scope == "ordinary-expanded" {
+				if duplicate := get(path + "&include_children=false"); duplicate.Code != 400 || checks != 1 {
+					t.Fatalf("duplicate projection: %d %s", duplicate.Code, duplicate.Body)
+				}
 			}
 			allow = false
 			response = get(path)
@@ -268,7 +297,7 @@ func TestPGMetadataHandlersForwardOriginalCredentialAndFilter(t *testing.T) {
 				}
 
 			}
-			if scope != "ordinary" {
+			if delegated {
 				response = get("/api/v1/meta/resource-tree/9/search?q=visible")
 				if response.Code != 403 || checks != 3 {
 					t.Fatalf("delegate escaped route scope: %d checks=%d", response.Code, checks)

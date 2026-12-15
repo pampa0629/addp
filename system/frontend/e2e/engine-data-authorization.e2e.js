@@ -96,6 +96,12 @@ async function fixture(page, { allowed = permissions, conflict = false, denied =
     if (path.endsWith('/authorization-nodes/query')) {
       reads.push(request.url())
       const query=request.postDataJSON(), root={version:'catalog.path/v1',engine_id:2,segments:[{term:'server',kind:'server',name:''}]}
+      if (sourceType === 'iceberg_rest') {
+        const depth = query.target.segments.length
+        const child = rows[0].ancestors[depth]
+        const nodes = child ? [{tenant_id:2,exists:true,target:{...root,segments:[...query.target.segments,{term:'namespace',kind:'namespace',name:child.name}]}}] : []
+        return reply({parent:{tenant_id:2,target:query.target,exists:true},nodes,total:nodes.length,page:query.page,page_size:query.page_size})
+      }
       const nodes=query.target.segments.length===1 ? ftp ? [{tenant_id:2,target:modelBranch,exists:true}] : [{tenant_id:2,target:schemaPath,exists:true},{tenant_id:2,target:{...schemaPath,segments:[...root.segments,{term:namespaceTerm,kind:'namespace',name:'public'}]},exists:true}] : []
       return reply({parent:{tenant_id:2,target:query.target,exists:true},nodes,total:nodes.length,page:query.page,page_size:query.page_size})
     }
@@ -198,7 +204,7 @@ async function fixture(page, { allowed = permissions, conflict = false, denied =
     }
     const engine = { id: '2', name: collection ? '授权验证 MongoDB' : '授权验证 PostgreSQL', engine_type: ftp ? sourceType : collection ? 'mongodb' : ['gaussdb','highgo','mysql','tidb','oceanbase','mongodb'].includes(sourceType) ? sourceType : 'postgresql', node_grant_root: ftp ? modelRoot : rootPath, engine_origin: 'general', lifecycle_state: 'active', connection_status: 'online', is_builtin: false, capabilities: { schema_version: 'engine.capabilities/v1', storage: {} } }
     if (sourceType === 'iceberg_rest') {
-      Object.assign(engine, { engine_type: sourceType, name: 'Polaris', node_grant_root: undefined })
+      Object.assign(engine, { engine_type: sourceType, name: 'Polaris' })
     }
     if (path.endsWith('/engine-types')) return reply([])
     if (path.endsWith('/engines/2')) return reply(engine)
@@ -697,7 +703,7 @@ test('native dataset can issue one exact Grant for the complete DataItem', async
   expect(writes[0].body).not.toHaveProperty('node_recursive')
   expect(writes[0].body).not.toHaveProperty('scope')
 })
-test('Iceberg table grant binds the current UUID and preserves native namespace segments', async ({ page }) => {
+async function icebergFixture(page) {
   const parts = [['server',''], ['namespace','a.b'], ['namespace','team/data'], ['table','表']]
   const target = {...rootPath, segments:parts.map(([term,name]) => ({term,kind:term,name}))}
   const fullName = 'a.b/team%2Fdata/%E8%A1%A8'
@@ -705,6 +711,26 @@ test('Iceberg table grant binds the current UUID and preserves native namespace 
   const identityRows = [{engine_id:'2',name:'表',full_name:fullName,item_type:'table',item_fingerprint:fingerprint,
     ancestors:parts.slice(0,-1).map(([node_type,name],i)=>({id:String(i+1),node_type,name}))}]
   const {writes} = await fixture(page,{sourceType:'iceberg_rest',allowed:grantPermissions,identityRows})
+  return {writes,target,fingerprint,fullName}
+}
+test('Iceberg nested namespace signs its own direct scope without a table binding', async ({ page }) => {
+  const {writes,target} = await icebergFixture(page)
+  await page.goto('/engines/2?tab=data-authorization')
+  await openNewAuthorization(page)
+  const tree = page.getByTestId('approval-resource-tree')
+  await expandSchema(tree,'a.b')
+  await expect(tree.getByRole('treeitem', {name:'team/data',exact:true})).toBeVisible()
+  await expect(tree.locator('.el-collapse-transition-enter-active')).toHaveCount(0)
+  await resourceOption(tree,'team/data').click()
+  await expect(page.getByTestId('authorization-node-recursive').locator('input')).not.toBeChecked()
+  await grantDraft(page,'读取数据（含元数据）')
+  await confirmGrant(page)
+  expect(writes).toHaveLength(1)
+  expect(writes[0].body).toMatchObject({catalog_path:{...target,segments:target.segments.slice(0,-1)},node_recursive:false,action:'read'})
+  expect(writes[0].body).not.toHaveProperty('item_fingerprint')
+})
+test('Iceberg table grant binds the current UUID and preserves native namespace segments', async ({ page }) => {
+  const {writes,target,fingerprint,fullName} = await icebergFixture(page)
   await page.route('**/authorization-facts', async route => {
     expect(new URL(route.request().url()).pathname.split('/').at(-2)).toBe(fingerprint)
     await route.fulfill({json:{schema_version:'meta.data_item_authorization_facts/v1',engine_id:2,item_type:'table',
