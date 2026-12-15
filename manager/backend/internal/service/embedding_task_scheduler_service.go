@@ -79,7 +79,7 @@ func (s *EmbeddingTaskScheduler) ensureScheduledTaskNextRuns(ctx context.Context
 		if next == nil {
 			continue
 		}
-		if err := s.taskService.embeddingRepo.UpdateEmbeddingTaskNextRun(ctx, task.ID, next); err != nil {
+		if err := s.taskService.embeddingRepo.InitializeEmbeddingTaskNextRun(ctx, task, next); err != nil {
 			s.log.Warn("初始化向量化定时任务 next_run_at 失败", "task_id", task.ID, "error", err)
 		}
 	}
@@ -89,7 +89,7 @@ func (s *EmbeddingTaskScheduler) ensureScheduledTaskNextRuns(ctx context.Context
 func (s *EmbeddingTaskScheduler) scheduledLoop(ctx context.Context) {
 	defer s.wg.Done()
 
-	s.runDueScheduledTasks(context.Background())
+	s.runDueScheduledTasks(ctx)
 	ticker := time.NewTicker(embeddingTaskSchedulePollInterval)
 	defer ticker.Stop()
 
@@ -100,7 +100,7 @@ func (s *EmbeddingTaskScheduler) scheduledLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			s.runDueScheduledTasks(context.Background())
+			s.runDueScheduledTasks(ctx)
 		}
 	}
 }
@@ -127,20 +127,32 @@ func (s *EmbeddingTaskScheduler) claimAndExecuteDueTask(ctx context.Context, tas
 	if err != nil || task == nil {
 		return err
 	}
+	if !task.Enabled || task.NextRunAt == nil || task.NextRunAt.After(now) {
+		return nil
+	}
 	next := s.nextRunTime(task.Schedule, now)
-	claimed, err := s.taskService.embeddingRepo.ClaimDueEmbeddingTask(ctx, taskID, task.Schedule, now, next)
-	if err != nil || claimed == nil {
+	if next == nil {
+		return nil
+	}
+	// Normalization mutates the task and recalculates NextRunAt. Keep the
+	// original occurrence for the transactional comparison.
+	snapshot := *task
+	snapshot.Config = task.Config.Clone()
+	exec, err := s.taskService.prepareExecution(ctx, &snapshot, commonExecution.TriggerTypeScheduled, commonExecution.ModuleManager, nil)
+	if err != nil {
 		return err
 	}
-
-	executionID, err := s.taskService.Execute(ctx, claimed.ID, claimed.TenantID, commonExecution.TriggerTypeScheduled, commonExecution.ModuleManager, nil)
-	if err != nil {
+	if s.claimGate != nil && !s.claimGate() {
+		return nil
+	}
+	claimed, err := s.taskService.embeddingRepo.ClaimDueEmbeddingTask(ctx, task, now, *next, exec)
+	if err != nil || !claimed {
 		return err
 	}
 	if s.notifyExecutionEnqueued != nil {
 		s.notifyExecutionEnqueued()
 	}
-	s.log.Info("已触发定时向量化任务", "task_id", claimed.ID, "execution_id", executionID)
+	s.log.Info("已触发定时向量化任务", "task_id", task.ID, "execution_id", exec.ExecutionID)
 	return nil
 }
 
