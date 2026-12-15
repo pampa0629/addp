@@ -378,6 +378,7 @@ FRONTEND_OTHER_CI_FILES = frozenset({
 })
 MODULE_SELECTOR = "scripts/ci/select-module-gate.py"
 RELEASE_OTHER_CI_FILES = frozenset({
+    "scripts/ci/check-build-registration.py",
     PLATFORM_WORKFLOW, "scripts/ci/select-module-gate_test.py",
     "scripts/ci/check-frontend-ci-registration.py", "scripts/ci/check-frontend-ci-registration_test.py",
     "scripts/ci/check-t2-ci-registration_test.py",
@@ -755,11 +756,17 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
                     node.args.kwonlyargs.clear()
                     node.args.kw_defaults.clear()
             if (isinstance(node, ast.Assign) and len(node.targets) == 1
-                    and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "FRONTEND_OTHER_CI_FILES"
+                    and isinstance(node.targets[0], ast.Name)
+                    and node.targets[0].id in {"FRONTEND_OTHER_CI_FILES", "RELEASE_OTHER_CI_FILES"}
                     and isinstance(node.value, ast.Call) and len(node.value.args) == 1
                     and isinstance(node.value.args[0], ast.Set)):
+                # Only normalize the reviewed build check for Release. Other
+                # edits to its exclusion list must still select the gates.
+                ignored = control_paths if node.targets[0].id == "FRONTEND_OTHER_CI_FILES" else {
+                    "scripts/ci/check-build-registration.py",
+                }
                 paths = node.value.args[0]
-                paths.elts = [x for x in paths.elts if not (isinstance(x, ast.Constant) and x.value in control_paths)]
+                paths.elts = [x for x in paths.elts if not (isinstance(x, ast.Constant) and x.value in ignored)]
 
         def self_filter(statement: ast.stmt) -> bool:
             if not isinstance(statement, ast.If) or statement.orelse:

@@ -1001,7 +1001,11 @@ class SelectModuleGateTest(unittest.TestCase):
         self.assertEqual(9, len(selected(self.commit(path, source + "\nshared = True\n"))))
 
     def test_release_ignores_only_platform_entrypoints(self) -> None:
-        self.base = self.commit(MODULE.MODULE_SELECTOR, SCRIPT.read_text())["ADDP_CI_HEAD"]
+        source = SCRIPT.read_text()
+        before = source.replace('RELEASE_OTHER_CI_FILES = frozenset({\n    "scripts/ci/check-build-registration.py",',
+                                'RELEASE_OTHER_CI_FILES = frozenset({')
+        self.assertNotEqual(before, source)
+        self.base = self.commit(MODULE.MODULE_SELECTOR, before)["ADDP_CI_HEAD"]
         path = MODULE.CHANGE_SELECTOR
         source = (self.repository / path).read_text()
         for function in ("select_go_workspace", "select_runtime_jobs"):
@@ -1015,17 +1019,24 @@ class SelectModuleGateTest(unittest.TestCase):
         self.commit(MODULE.MODULE_SELECTOR, selector)
         self.commit("scripts/ci/check-frontend-ci-registration.py")
         self.commit("scripts/ci/check-frontend-ci-registration_test.py")
+        build = "scripts/ci/check-build-registration.py"
+        self.commit(build)
         registration = "scripts/ci/check-t2-ci-registration_test.py"
         event = self.commit(registration) | {"ADDP_CI_RELEASE_SELECTION": "true"}
         for kind in ("pull_request", "push", "schedule"):
             env = event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base}
             self.assertFalse(MODULE.select_module(self.repository, "sample", env)[0])
         changed = MODULE.load_changed_gate(self.repository)
-        self.assertEqual([registration], MODULE.release_changed_paths(
-            changed, self.repository, self.base, event["ADDP_CI_HEAD"], (registration,)))
+        self.assertEqual([build, registration], MODULE.release_changed_paths(
+            changed, self.repository, self.base, event["ADDP_CI_HEAD"], (build, registration,)))
+        self.assertTrue(MODULE.select_module(self.repository, "sample", event | {"ADDP_CI_EVENT": "schedule"})[0])
         mixed = self.commit("sample/backend/migrate.go") | {"ADDP_CI_RELEASE_SELECTION": "true"}
         self.assertTrue(MODULE.select_module(self.repository, "sample", mixed)[0])
         self.assertFalse(MODULE.select_module(self.repository, "agent", mixed)[0])
+        unsafe = self.commit(MODULE.MODULE_SELECTOR, selector.replace(
+            'RELEASE_OTHER_CI_FILES = frozenset({', 'RELEASE_OTHER_CI_FILES = frozenset({"sample/backend/migrate.go",'))
+        self.assertTrue(MODULE.select_module(self.repository, "agent", unsafe | {"ADDP_CI_RELEASE_SELECTION": "true"})[0])
+        self.commit(MODULE.MODULE_SELECTOR, selector)
         for change in (source + "\nshared = select_go_workspace\n", source + "\ninvalid !\n",
                        source.replace("if args.go_workspace:", "if not args.go_workspace:")):
             event = self.commit(path, change) | {"ADDP_CI_RELEASE_SELECTION": "true"}
