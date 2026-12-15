@@ -70,7 +70,7 @@ func TestWorkflowStorageEngineBindingsListAndRebind(t *testing.T) {
 		t.Fatalf("compatible engines = %#v, want [15]", oldBinding.CompatibleEngineIDs)
 	}
 
-	result, err := svc.RebindWorkflowStorageEngine(context.Background(), 34, 7, 3, 5, 15)
+	result, err := svc.RebindWorkflowStorageEngine(context.Background(), 34, 7, 3, 5, 15, 1)
 	if err != nil {
 		t.Fatalf("RebindWorkflowStorageEngine() error = %v", err)
 	}
@@ -140,7 +140,7 @@ func TestWorkflowStorageEngineRebindRejectsIncompatibleTarget(t *testing.T) {
 		commonClient.NewSystemServiceClient(systemServer.URL, workflowBindingTokenSource{}, systemServer.Client()),
 	)
 
-	_, err := svc.RebindWorkflowStorageEngine(context.Background(), 35, 7, 3, 5, 16)
+	_, err := svc.RebindWorkflowStorageEngine(context.Background(), 35, 7, 3, 5, 16, 1)
 	if !errors.Is(err, ErrStorageEngineIncompatible) {
 		t.Fatalf("error = %v, want ErrStorageEngineIncompatible", err)
 	}

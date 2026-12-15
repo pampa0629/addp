@@ -189,6 +189,25 @@ SQL
   echo 'MySQL Monitor upgrade 4→5 installed both credential expiry evidence columns and preserved the existing locks'
   [[ $(gate_mysql <<<"SELECT COUNT(*) FROM platform_alert_incidents WHERE subject_id='upgrade-fixture' AND status='resolved'") == 1 ]]
 fi
+if [[ $owner == develop && $provider == mysql ]]; then
+  develop_mysql() {
+    docker exec -i "$container" sh -ec 'export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"; exec mysql -uroot -N -B develop'
+  }
+  # Reconstruct a v2 task. Upgrading must preserve the draft without inventing V1.
+  develop_mysql <<'SQL'
+DROP TABLE dev_task_revisions;
+ALTER TABLE dev_tasks DROP COLUMN version;
+INSERT INTO dev_tasks (tenant_id, name, dev_type, content, editor_layout)
+VALUES (53,'existing_query','query',JSON_OBJECT('query','SELECT 1','query_type','sql'),JSON_OBJECT());
+UPDATE startup_schema_revision SET version=2 WHERE owner='develop' AND version=3;
+SQL
+  runtime outdated develop 2 3
+  "${prepare[@]}"
+  [[ $(develop_mysql <<<"SELECT version FROM startup_schema_revision WHERE owner='develop'") == 3 ]]
+  [[ $(develop_mysql <<<"SELECT COUNT(*) FROM dev_tasks WHERE tenant_id=53 AND name='existing_query' AND version=1 AND content->>'$.query'='SELECT 1'") == 1 ]]
+  [[ $(develop_mysql <<<"SELECT COUNT(*) FROM dev_task_revisions") == 0 ]]
+  echo 'MySQL Develop upgrade 2→3 preserved the saved query without creating a revision'
+fi
 if [[ "$owner" == standard && "$provider" == mysql ]]; then
   snapshot >standard-v2-fresh.sql
   standard_mysql() {
