@@ -368,6 +368,7 @@ PLATFORM_PYTHON_JOBS = {
 CHANGE_SELECTOR = "scripts/test/changed-gate.py"
 FRONTEND_REGISTRATION = "scripts/ci/check-frontend-ci-registration.py"
 FRONTEND_OTHER_CI_FILES = frozenset({
+    "scripts/ci/check-build-registration.py",
     "scripts/ci/select-image-services.py",
     "scripts/ci/check-frontend-ci-registration_test.py",
     "scripts/ci/check-python-ci-registration.py",
@@ -736,7 +737,10 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
         # Compare the code that selects product inputs, not the selector's
         # decision to remove its own path. Never discard a general files filter.
         test_path = "scripts/ci/select-module-gate_test.py"
-        control_paths = {test_path, "scripts/ci/check-frontend-ci-registration_test.py", "scripts/ci/select-image-services.py"}
+        control_paths = {
+            test_path, "scripts/ci/check-frontend-ci-registration_test.py",
+            "scripts/ci/select-image-services.py", "scripts/ci/check-build-registration.py",
+        }
         for node in list(tree.body):
             # The registration check and its own tests still run before the
             # matrix. Only the exact control path may be filtered here.

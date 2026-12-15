@@ -293,7 +293,17 @@ jobs:
       - name: Run platform consistency preflight
         id: platform-preflight
         if: steps.changed-whitespace.outputs.scope == 'full' && steps.changed-whitespace.outputs.platform_checks != 'build-registration'
-        run: make test-platform-preflight
+        env:
+          PLATFORM_CHECKS: ${{ steps.changed-whitespace.outputs.platform_checks }}
+        run: |
+          case "$PLATFORM_CHECKS" in
+            system|transfer|orchestrator|gateway|frontend|raster-curvature|external-format|preflight)
+              python3 scripts/ci/check-python-ci-registration.py --repository .
+              bash -n scripts/build/build-images.sh
+              python3 scripts/ci/check-build-registration.py --repository .
+              ;;
+            *) make test-platform-preflight ;;
+          esac
 
       - name: Select image-only CI scope
         id: image_control
