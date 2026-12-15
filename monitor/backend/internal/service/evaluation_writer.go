@@ -63,7 +63,7 @@ func (e PeriodicEvaluators) Run(ctx context.Context, interval time.Duration) {
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for active.Err() == nil {
-			if err := e.Tenant.Evaluate(active, time.Now()); err != nil && active.Err() == nil {
+			if err := e.Tenant.evaluate(active, time.Now); err != nil && active.Err() == nil {
 				log.Printf("Alert evaluation failed: %v", err)
 			}
 			select {

@@ -13,6 +13,14 @@ import (
 )
 
 func TestIntegrationPostgresMonitorCredentialExpirySchemaUpgrade(t *testing.T) {
+	for _, revision := range []int64{1, 2} {
+		t.Run(fmt.Sprintf("from_revision_%d", revision), func(t *testing.T) {
+			checkMonitorStoreUpgrade(t, revision)
+		})
+	}
+}
+
+func checkMonitorStoreUpgrade(t *testing.T, revision int64) {
 	f := newLogRetryFixture(t, "webhook")
 	tx := f.db.Begin()
 	if tx.Error != nil {
@@ -35,17 +43,25 @@ func TestIntegrationPostgresMonitorCredentialExpirySchemaUpgrade(t *testing.T) {
 	}); result.Error != nil || result.RowsAffected != 1 {
 		t.Fatalf("could not prepare one pending delivery: rows=%d error=%v", result.RowsAffected, result.Error)
 	}
-	for _, stmt := range []string{
-		"ALTER TABLE monitor.platform_alert_incidents DROP COLUMN credential_expiry_evidence",
-		"ALTER TABLE monitor.platform_alert_events DROP COLUMN credential_expiry_evidence",
-		"UPDATE monitor.startup_schema_revision SET version=1 WHERE singleton=TRUE",
-	} {
-		if err := tx.Exec(stmt).Error; err != nil {
-			t.Fatal(err)
+	if revision == 1 {
+		for _, stmt := range []string{
+			"ALTER TABLE monitor.platform_alert_incidents DROP COLUMN credential_expiry_evidence",
+			"ALTER TABLE monitor.platform_alert_events DROP COLUMN credential_expiry_evidence",
+		} {
+			if err := tx.Exec(stmt).Error; err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
-	if err := RequireMonitorStore(tx); err == nil || !strings.Contains(err.Error(), "database=1 process=2") {
-		t.Fatalf("new runtime did not reject revision 1: %v", err)
+	if err := tx.Exec("DROP TABLE monitor.cdc_target_write_windows").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Exec("UPDATE monitor.startup_schema_revision SET version=? WHERE singleton=TRUE", revision).Error; err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("database=%d process=3;", revision)
+	if err := RequireMonitorStore(tx); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("new runtime did not reject revision %d: %v", revision, err)
 	}
 	// A JSONB result has a stable type even when migration adds columns to the source rows.
 	snapshot := func() string {
@@ -73,8 +89,13 @@ func TestIntegrationPostgresMonitorCredentialExpirySchemaUpgrade(t *testing.T) {
 	if err := RequireMonitorStore(tx); err != nil {
 		t.Fatal(err)
 	}
-	if err := schema.Require(tx, "monitor", 1); err == nil || !strings.Contains(err.Error(), "database=2 process=1") {
-		t.Fatalf("revision 1 runtime guard did not reject the upgraded store: %v", err)
+	want = fmt.Sprintf("database=3 process=%d;", revision)
+	if err := schema.Require(tx, "monitor", revision); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("revision %d runtime guard did not reject the upgraded store: %v", revision, err)
+	}
+	var windows int64
+	if err := tx.Model(&models.CDCTargetWriteWindow{}).Count(&windows).Error; err != nil || windows != 0 {
+		t.Fatalf("expected an empty CDC write window table, got %d: %v", windows, err)
 	}
 	var evidenceColumns int
 	if err := tx.Raw(`SELECT count(*) FROM information_schema.columns

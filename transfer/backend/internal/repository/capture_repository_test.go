@@ -5,6 +5,10 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
+
+	commonExecution "github.com/addp/common/execution"
+	"github.com/google/uuid"
 
 	"github.com/addp/common/client"
 	"github.com/addp/common/datatype"
@@ -306,5 +310,93 @@ func TestCaptureRegistrationRejectsChangedTargetBeforeGeneration(t *testing.T) {
 	var count int64
 	if err := db.Model(&models.CaptureResource{}).Count(&count).Error; err != nil || count != 0 {
 		t.Fatalf("generations=%d err=%v", count, err)
+	}
+}
+
+func TestFailedCaptureBufferLossFencesClaimAndRechecksCommittedPosition(t *testing.T) {
+	db := newTaskRepositoryTestDB(t)
+	createCaptureRepositoryTestTables(t, db)
+	testFailedCaptureBufferLoss(t, db)
+}
+
+func testFailedCaptureBufferLoss(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	ctx := t.Context()
+	config := targetOverrideTaskRepositoryConfig()
+	config["runtime"] = map[string]any{"boundary": "continuous", "record_failure": map[string]any{"mode": "block"}}
+	config["load"] = map[string]any{"mode": "incremental", "change_detection": map[string]any{"type": "cdc", "bootstrap": "initial_snapshot"}}
+	target := config["target"].(map[string]any)
+	delete(target, "override_policy")
+	target["policy"] = map[string]any{"apply_mode": "upsert_delete", "keys": []any{"person_id"}}
+	task := models.TransferTask{TenantID: 7, Name: "failed-capture-" + uuid.NewString(), TaskType: "sync", Config: config, Status: models.TaskStatusRunning, DesiredState: models.TaskDesiredStateRunning}
+	if err := db.Create(&task).Error; err != nil {
+		t.Fatal(err)
+	}
+	item := claimTestExecution(task, uuid.NewString())
+	item.Status = commonExecution.ExecutionStatusRunning
+	item.Attempt = 1
+	started := time.Now()
+	item.StartedAt = &started
+	proof := uuid.NewString()
+	hash := RuntimeClaimProofHash(proof)
+	lease := models.RuntimeLease{
+		TaskID: task.ID, ExecutionID: item.ExecutionID, OwnerInstanceID: "test", FencingToken: 1,
+		ClaimProofHash: &hash, LeaseUntil: started.Add(time.Minute), ClaimedAt: started, HeartbeatAt: started,
+	}
+	resource := models.CaptureResource{
+		TenantID: task.TenantID, TaskID: task.ID, Generation: 1, ConnectorName: task.Name, TopicName: task.Name, ConsumerGroup: task.Name,
+		SourceType: models.CaptureSourcePostgreSQL, SourceEngineID: 1, SourceIdentity: config["source"].(map[string]any)["locator"].(string),
+		TopicCreated: true, ConnectorCreated: true, Status: models.CaptureStatusFailed,
+	}
+	for _, row := range []any{&item, &lease, &resource} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	claim := RuntimeLeaseClaim{Task: task, Execution: item, Lease: lease, CDCClaimProof: proof}
+	repo := NewCaptureRepository(db)
+	if next, err := repo.ClaimedBufferPosition(ctx, claim, &resource); err != nil || next != nil {
+		t.Fatalf("initial position: %v %v", next, err)
+	}
+	state := models.SyncState{
+		TaskID: task.ID, SourceIdentity: resource.SourceIdentity, Partition: "0", PositionType: "kafka_offset", PositionVersion: "v1",
+		Position: models.JSONMap{"type": "kafka_offset", "version": "v1", "partition": "0", "values": map[string]string{"next_offset": "14"}},
+	}
+	if err := db.Create(&state).Error; err != nil {
+		t.Fatal(err)
+	}
+	next, err := repo.ClaimedBufferPosition(ctx, claim, &resource)
+	if err != nil || next == nil || *next != 14 {
+		t.Fatalf("committed position: %v", err)
+	}
+	stale := claim
+	stale.Lease.FencingToken++
+	wrong := claim
+	wrong.CDCClaimProof = uuid.NewString()
+	other := resource
+	other.Generation++
+	for _, check := range []struct {
+		claim    RuntimeLeaseClaim
+		expected *models.CaptureResource
+	}{{stale, &resource}, {wrong, &resource}, {claim, &other}} {
+		if _, err := repo.ClaimedBufferPosition(ctx, check.claim, check.expected); !errors.Is(err, ErrRuntimeLeaseLost) {
+			t.Fatalf("stale probe: %v", err)
+		}
+	}
+	leases := NewRuntimeLeaseRepository(db, testContinuousRecoveryPolicy())
+	loss := models.CDCBufferLoss{Generation: 1, Partition: "0", NextOffset: 0, EarliestOffset: 23}
+	if err := leases.FinishBufferLoss(ctx, claim, loss); !errors.Is(err, ErrRuntimeLeaseLost) {
+		t.Fatalf("stale initial offset: %v", err)
+	}
+	loss.NextOffset = *next
+	if err := leases.FinishBufferLoss(ctx, claim, loss); err != nil {
+		t.Fatal(err)
+	}
+	var stored models.TransferTask
+	if err := db.First(&stored, task.ID).Error; err != nil || stored.Status != models.TaskStatusBlocked || stored.CDCBufferLoss == nil || *stored.CDCBufferLoss != loss {
+		t.Fatalf("blocked status=%s err=%v", stored.Status, err)
+	}
+	if _, err := repo.ClaimedBufferPosition(ctx, claim, &resource); !errors.Is(err, ErrRuntimeLeaseLost) {
+		t.Fatalf("released probe: %v", err)
 	}
 }

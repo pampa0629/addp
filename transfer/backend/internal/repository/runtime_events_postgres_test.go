@@ -49,6 +49,18 @@ func TestIntegrationPostgresContinuousExecutionEvents(t *testing.T) {
 	}
 	repo := NewRuntimeLeaseRepository(db, testContinuousRecoveryPolicy())
 
+	t.Run("failed_capture_rechecks_buffer_position", func(t *testing.T) {
+		tx := db.Begin()
+		if tx.Error != nil {
+			t.Fatal(tx.Error)
+		}
+		defer tx.Rollback()
+		if err := tx.AutoMigrate(&models.SyncState{}, &models.PostgreSQLCaptureResource{}, &models.MySQLCaptureResource{}, &models.OracleCaptureResource{}); err != nil {
+			t.Fatal(err)
+		}
+		testFailedCaptureBufferLoss(t, tx)
+	})
+
 	t.Run("record_failure_code_is_persisted_and_safely_projected", func(t *testing.T) {
 		for _, code := range []string{"invalid_json_object", "multiple_json_values", "unknown_source_field", "missing_source_key", "missing_required_field", "incompatible_field_type", "null_target_key"} {
 			t.Run(code, func(t *testing.T) {
