@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # ADDP_T2_SERVICES=postgres
+# ADDP_T2_INPUT_FILES=common/schema/
 # ADDP_T2_REQUIRED_ENV=SECURITY_POSTGRES_TEST_DSN
 set -euo pipefail
 
