@@ -112,9 +112,9 @@ func TestTrinoDevelopPreparedFederation(t *testing.T) {
 
 	const authority = "http://127.0.0.1:8445"
 	httpClient := &http.Client{Timeout: 10 * time.Second}
-	scenario := func(revokeAt, pgVersion int) {
+	selectScenario := func(revokeAt, pgVersion, engine int) {
 		t.Helper()
-		response, err := httpClient.Post(authority+"/fixture/scenario?revoke_at="+strconv.Itoa(revokeAt)+"&pg_version="+strconv.Itoa(pgVersion), "", nil)
+		response, err := httpClient.Post(authority+"/fixture/scenario?revoke_at="+strconv.Itoa(revokeAt)+"&pg_version="+strconv.Itoa(pgVersion)+"&revoke_engine="+strconv.Itoa(engine), "", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -123,6 +123,7 @@ func TestTrinoDevelopPreparedFederation(t *testing.T) {
 			t.Fatalf("fixture scenario failed: %d", response.StatusCode)
 		}
 	}
+	scenario := func(at, version int) { selectScenario(at, version, 12) }
 	assertObservations := func(count, allowed, denied, stale int) {
 		t.Helper()
 		response, err := httpClient.Get(authority + "/fixture/observations")
@@ -150,7 +151,7 @@ func TestTrinoDevelopPreparedFederation(t *testing.T) {
 	gate := protection.NewGate(store)
 	svc.SetProtectionGate(gate)
 
-	const query = "SELECT p.id,p.amount,m.label FROM pg_source.public.orders p JOIN mysql_source.addp_test.customers m ON p.customer_id=m.id ORDER BY p.id;\n"
+	const query = "SELECT p.id,p.amount,m.label,c.marker FROM pg_source.public.orders p JOIN mysql_source.addp_test.customers m ON p.customer_id=m.id JOIN ch_source.\"default\".original c ON c.id=m.id ORDER BY p.id;\n"
 	frozen, err := svc.FreezeBinding(t.Context(), tenant, targetID, query)
 	if err != nil {
 		t.Fatal(err)
@@ -165,6 +166,7 @@ func TestTrinoDevelopPreparedFederation(t *testing.T) {
 		t.Fatalf("invalid federated result: result=%+v error=%v", result, err)
 	}
 	if result.Rows[0]["id"] != json.Number("-9007199254740993") || result.Rows[1]["id"] != json.Number("9007199254740993") ||
+		result.Rows[0]["marker"] != json.Number("102") || result.Rows[1]["marker"] != json.Number("101") ||
 		result.Rows[0]["label"] != nil || result.Rows[1]["label"] != "中文  " ||
 		result.Rows[0]["amount"] != "-200.987654321098765432" || result.Rows[1]["amount"] != "100.123456789012345678" {
 		t.Fatalf("exact result values: %+v", result.Rows)
@@ -173,15 +175,17 @@ func TestTrinoDevelopPreparedFederation(t *testing.T) {
 	if countContentReads() <= initialReads {
 		t.Fatal("authorized query did not execute on the PostgreSQL source")
 	}
-	for _, observeAt := range []int{1, 2} {
-		scenario(observeAt, 2)
-		before := countContentReads()
-		if result, err := run(); result != nil || !errors.Is(err, client.ErrDevelopQueryReadDenied) {
-			t.Fatalf("revocation before observation %d returned a result: result=%+v error=%v", observeAt, result, err)
-		}
-		assertObservations(observeAt, observeAt-1, 1, 0)
-		if executed := countContentReads() > before; executed != (observeAt == 2) {
-			t.Fatalf("physical read did not match the observation boundary %d", observeAt)
+	for _, engine := range []int{12, 13} {
+		for _, observeAt := range []int{1, 2} {
+			selectScenario(observeAt, 2, engine)
+			before := countContentReads()
+			if result, err := run(); result != nil || !errors.Is(err, client.ErrDevelopQueryReadDenied) {
+				t.Fatalf("revocation before observation %d returned a result: result=%+v error=%v", observeAt, result, err)
+			}
+			assertObservations(observeAt, observeAt-1, 1, 0)
+			if executed := countContentReads() > before; executed != (observeAt == 2) {
+				t.Fatalf("physical read did not match the observation boundary %d", observeAt)
+			}
 		}
 	}
 	scenario(0, 2)
@@ -291,6 +295,7 @@ func TestTrinoDevelopPreparedFederation(t *testing.T) {
 		t.Fatal("protected query reached the physical PostgreSQL source")
 	}
 	b, err := json.Marshal(map[string]interface{}{
+		"sources": []string{"postgresql", "mysql", "clickhouse"}, "revoked_engines": []int{12, 13},
 		"row_count": 2, "exact_values": true, "observations_per_success": 2,
 		"source_denial_before_read": true, "source_denial_before_delivery": true,
 		"registered_coordinator_native_status": true, "live_lease_read": true, "foreign_and_completed_leases_denied_before_read": true,
