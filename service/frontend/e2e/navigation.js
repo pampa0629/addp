@@ -22,6 +22,7 @@ const pinia = createPinia()
 const authStore = useAuthStore(pinia)
 authStore.bindAuthSession()
 setRuntimeAccessToken('fixture-publisher-token')
+const access = new URLSearchParams(location.search).get('access')
 authStore.authContext = {
   principal: { type: 'user', id: '3' },
   token: { type: 'first_party_access_token' },
@@ -30,7 +31,9 @@ authStore.authContext = {
     scope: { type: 'tenant', tenant_id: '7' },
     permissions: [
       'service.definition.read', 'service.definition.create', 'service.definition.update',
-      'service.definition.publish', 'service.definition.offline', 'service.application_access.update', 'service.data_read.execute',
+      'service.definition.publish', 'service.definition.offline', 'service.data_read.execute',
+      ...(access === 'members' ? [] : ['service.application_access.update']),
+      ...(access === 'members' || access === 'both' ? ['service.map_access.update'] : []),
       'meta.catalog.read', 'system.engine_catalog.read',
       'service.external_registration.read', 'service.external_registration.create',
       'service.external_registration.update', 'service.external_registration.delete'
