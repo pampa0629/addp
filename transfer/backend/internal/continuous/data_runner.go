@@ -3,12 +3,14 @@ package continuous
 import (
 	"bytes"
 	"context"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"math"
 	"math/big"
+	"net"
 	"sort"
 	"strconv"
 	"strings"
@@ -152,12 +154,17 @@ func (r *DataSessionRunner) Run(ctx context.Context, claim repository.RuntimeLea
 		}
 		return r.WithCDCTargetWrite(ctx, &claim.Task, plan.Target.EngineID, func(writeCtx context.Context, approvedVersion int64) error {
 			if approvedVersion != plan.Target.EngineVersion {
-				return fmt.Errorf("target connection no longer matches the approved engine")
+				return ErrTargetChanged
 			}
 			if err := writeCtx.Err(); err != nil {
 				return err
 			}
-			return operation(writeCtx)
+			err := operation(writeCtx)
+			var op *net.OpError
+			if writeCtx.Err() == nil && (errors.As(err, &op) || errors.Is(err, driver.ErrBadConn)) {
+				return errTargetConnection
+			}
+			return err
 		})
 	}
 	prepareTarget := func() error {
@@ -338,7 +345,9 @@ func (r *DataSessionRunner) Run(ctx context.Context, claim repository.RuntimeLea
 				EndPosition: changes[len(changes)-1].Position, Changes: changes,
 			}
 			var result *engineplugin.PartitionedTableChangeApplyResult
+			var revision uint64
 			err = applyTarget(func(writeCtx context.Context) error {
+				revision = repository.CDCWriteRevision(writeCtx)
 				var applyErr error
 				result, applyErr = target.ApplyPartitionedTableChanges(writeCtx, plan.Target.ConnInfo, plan.Target.Path, changeBatch, applyOptions)
 				return applyErr
@@ -381,10 +390,14 @@ func (r *DataSessionRunner) Run(ctx context.Context, claim repository.RuntimeLea
 			recordsWritten += int64(result.AppliedRecords)
 			committedAt := now()
 			committedAtByPartition[group.partition] = committedAt
-			if err := r.Progress.RecordProgress(ctx, claim, repository.ContinuousProgress{
+			progress := repository.ContinuousProgress{
 				RecordsRead: recordsRead, RecordsWritten: recordsWritten, Partition: group.partition,
 				Position: state.Position, CommittedAt: committedAt, LastEventAt: latestRecordTimestamp(group.records),
-			}); err != nil {
+			}
+			if plan.CDC != nil && result.AppliedRecords > 0 {
+				progress.TargetWriteGeneration, progress.TargetWriteRevision = plan.CDC.Generation, revision
+			}
+			if err := r.Progress.RecordProgress(ctx, claim, progress); err != nil {
 				return fmt.Errorf("record continuous progress: %w", err)
 			}
 			if metadataScanPending && snapshotComplete {
@@ -548,12 +561,20 @@ func (r *DataSessionRunner) buildPlan(ctx context.Context, claim repository.Runt
 		}
 		connection, err := r.ReadCDCTargetConnection(ctx, claim)
 		if err != nil {
-			return nil, fmt.Errorf("read database CDC target connection: %w", err)
+			status, _ := client.TenantAPIStatusCode(err)
+			var transport *client.TenantTransportError
+			if ctx.Err() == nil && (status >= 500 || errors.As(err, &transport) || errors.Is(err, context.DeadlineExceeded)) {
+				return nil, errTargetConnection
+			}
+			if status == 409 {
+				return nil, ErrTargetChanged
+			}
+			return nil, fmt.Errorf("%w: %w", ErrTargetUnverified, err)
 		}
 		if connection == nil || connection.EngineID != targetRef.ID || connection.EngineVersion <= 0 ||
 			len(parent.Path) != 1 || connection.Namespace != parent.Path[0] || connection.Table != spec.Target.Name ||
 			len(connection.ConnectionInfo) == 0 {
-			return nil, fmt.Errorf("CDC target connection does not match task target")
+			return nil, ErrTargetChanged
 		}
 		target, err := planner.EngineBindingFromEngine(&commonModels.Engine{
 			ID: connection.EngineID, Version: connection.EngineVersion, EngineType: connection.EngineType,

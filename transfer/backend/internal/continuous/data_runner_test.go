@@ -144,7 +144,7 @@ func TestDataSessionRunnerConsumesRegisteredPostgreSQLCDCGeneration(t *testing.T
 		ProtectionGate: allowSourceProtectionGate{},
 		Resolver:       resolver, States: states, Progress: progress,
 		WithCDCTargetWrite: allowTestCDCTarget, ReadCDCTargetConnection: fixtureCDCTargetConnection(resolver), CheckCDCSource: acceptTestCDCSource, Captures: &fakeCaptureStore{resource: &models.CaptureResource{
-			TaskID: 42, TenantID: 7, ConnectorName: "addp-cdc.7.42.1", SourceEngineID: 12, SourceType: models.CaptureSourcePostgreSQL, Status: models.CaptureStatusRunning,
+			TaskID: 42, TenantID: 7, Generation: 1, ConnectorName: "addp-cdc.7.42.1", SourceEngineID: 12, SourceType: models.CaptureSourcePostgreSQL, Status: models.CaptureStatusRunning,
 			TopicName: "__addp_cdc.7.42.1", ConsumerGroup: "__addp_cdc_consumer.7.42.1",
 			SourceIdentity: "addp://engine/12/path/public/orders?type=table",
 			SourceDatabase: "business", SourceSchema: "public", SourceTable: "orders",
@@ -168,7 +168,10 @@ func TestDataSessionRunnerConsumesRegisteredPostgreSQLCDCGeneration(t *testing.T
 	done := make(chan error, 1)
 	go func() { done <- runner.Run(ctx, claim) }()
 	select {
-	case <-progress.committed:
+	case got := <-progress.committed:
+		if got.TargetWriteGeneration != 1 {
+			t.Fatalf("missing snapshot write generation: %+v", got)
+		}
 		if source.options.InitialPosition != plugin.ChangeStreamInitialZero || len(source.options.CommittedPositions) != 0 {
 			t.Fatal("CDC must request offset zero without manufacturing a committed position")
 		}
@@ -365,7 +368,14 @@ func TestDataSessionRunnerRecoversAfterTargetCommitOutcomeIsUnknown(t *testing.T
 	if ledger != 6 || !slices.Equal(writes, []int64{4, 6}) || len(states.positions) != 3 || scanner.calls != 1 {
 		t.Fatalf("after takeover: ledger=%d writes=%v positions=%v scans=%d", ledger, writes, states.positions, scanner.calls)
 	}
+	if len(progress.committed) != 3 {
+		t.Fatalf("expected 3 progress records, got %d", len(progress.committed))
+	}
 	for i, pos := range states.positions {
+		got := <-progress.committed
+		if (got.TargetWriteGeneration == 1) != (i == 2) {
+			t.Fatalf("only new DML proves a write: batch %d progress %+v", i, got)
+		}
 		if pos.Values["next_offset"] != fmt.Sprint(i+4) || (pos.Values[databaseCDCInitialSnapshotCommittedKey] == "true") != (i >= 1) {
 			t.Fatalf("replayed position %d = %+v", i, pos)
 		}
@@ -1173,7 +1183,7 @@ func TestCDCRequiresExactClaimedTargetBeforeOpeningProvider(t *testing.T) {
 	claim.Task.TenantID = 7
 	claim.Task.Config = postgresqlCDCRunnerConfig()
 	claim.CDCClaimProof = uuid.NewString()
-	for _, name := range []string{"denied", "wrong table", "wrong engine"} {
+	for _, name := range []string{"denied", "unavailable", "changed", "wrong table", "wrong engine"} {
 		t.Run(name, func(t *testing.T) {
 			lookupCalled := false
 			runner := DataSessionRunner{
@@ -1192,6 +1202,12 @@ func TestCDCRequiresExactClaimedTargetBeforeOpeningProvider(t *testing.T) {
 					lookupCalled = true
 					if got.Task.ID != claim.Task.ID || got.CDCClaimProof != claim.CDCClaimProof || got.Execution.ExecutionID != claim.Execution.ExecutionID {
 						t.Fatal("target lookup did not carry the current claim")
+					}
+					if name == "unavailable" {
+						return nil, &client.TenantAPIError{StatusCode: 503}
+					}
+					if name == "changed" {
+						return nil, &client.TenantAPIError{StatusCode: 409}
 					}
 					if name == "denied" {
 						return nil, errors.New("target approval denied")
@@ -1217,8 +1233,21 @@ func TestCDCRequiresExactClaimedTargetBeforeOpeningProvider(t *testing.T) {
 					return nil, nil
 				},
 			}
-			if err := runner.Run(t.Context(), claim); err == nil || !lookupCalled {
+			err := runner.Run(t.Context(), claim)
+			if err == nil || !lookupCalled {
 				t.Fatalf("expected rejection from target lookup, called=%v err=%v", lookupCalled, err)
+			}
+			store := &fakeLeaseStore{desiredState: models.TaskDesiredStateRunning, finished: make(chan finishCall, 1)}
+			(&Supervisor{repo: store}).finishSession(claim, err)
+			want := "cdc_target_changed"
+			if name == "denied" {
+				want = "cdc_target_unverified"
+			}
+			if name == "unavailable" {
+				want = "cdc_target_connection_unavailable"
+			}
+			if got := <-store.finished; got.code != want {
+				t.Fatalf("failure code = %q, want %q", got.code, want)
 			}
 		})
 	}
