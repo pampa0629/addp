@@ -78,7 +78,7 @@ func TestServiceAvailabilityRulePermissionsAndStrictInput(t *testing.T) {
 			}))
 			defer owner.Close()
 			rules := service.NewServiceAvailabilityRuleService(nil, nil, nil, nil)
-			router := SetupRouter(nil, nil, nil, nil, nil, nil, nil, nil, nil, owner.URL, nil, nil, modulelifecycle.NewStandalone("monitor"), nil, nil, nil, nil, nil, nil, nil, nil, nil, rules)
+			router := SetupRouter(nil, nil, nil, nil, nil, nil, nil, nil, nil, owner.URL, nil, modulelifecycle.NewStandalone("monitor"), nil, nil, nil, nil, nil, nil, nil, nil, nil, rules)
 			var body *bytes.Buffer
 			if tc.body != "" {
 				body = bytes.NewBufferString(tc.body)

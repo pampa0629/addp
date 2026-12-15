@@ -35,7 +35,6 @@ func TestMetaRoutesRejectLegacyInternalAuthenticationWithoutAuthContextLookup(t 
 		nil,
 		nil,
 		nil,
-		nil,
 		modulelifecycle.NewStandalone("meta"),
 		service.NewInspectService(nil),
 	)

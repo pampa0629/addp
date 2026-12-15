@@ -38,7 +38,7 @@ func TestAssetCategoryFullUpdateMovesHierarchy(t *testing.T) {
 	}
 	authServer := authtest.NewTenantUserAuthContextServer(t, "7", map[string][]string{"Bearer consumer": permissions})
 	defer authServer.Close()
-	router := SetupRouter(db, authServer.URL, nil, assetservice.NewAssetService(db, nil, nil), modulelifecycle.NewStandalone("asset"))
+	router := SetupRouter(db, authServer.URL, assetservice.NewAssetService(db, nil, nil), modulelifecycle.NewStandalone("asset"))
 
 	incompleteRequests := []string{
 		`{"version":1,"name":"Education","description":"education","sort_order":10}`,

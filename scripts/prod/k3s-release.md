@@ -78,14 +78,7 @@ Gateway 与 System 应使用相容的路由快照契约。升级前后均从原 
 
 Manager Backend 的所有副本从同一站点 Secret 读取 `MANAGER_TABLE_CURSOR_KEY`。用 `openssl rand -base64 32` 为该站点单独生成一次；滚动升级继续引用原值，轮换后从第一页重新浏览。Compose 的 `setup-env.sh` 会生成并验证此密钥。
 
-将同一源码版本的 `scripts/infra/manager-search-redis.sh` 作为 ConfigMap 文件交给站点。以下两条命令中的 `NS` 是业务命名空间，`KEY_FILE` 是现场单独交付的随机凭据文件（权限 0600，内容为一个无换行的高熵值）。更新前核对当前 namespace 和 context。
-
-```bash
-kubectl -n "$NS" create configmap manager-search-redis-start --from-file=scripts/infra/manager-search-redis.sh --dry-run=client -o yaml | kubectl -n "$NS" apply -f -
-kubectl -n "$NS" create secret generic manager-search-redis --from-file=password="$KEY_FILE" --dry-run=client -o yaml | kubectl -n "$NS" apply -f -
-```
-
-在站点模板中增加一个单副本 `manager-search-redis` Deployment 和同名 ClusterIP Service（6379/TCP）。镜像引用为 `addp-release.invalid/infra/manager-search-redis`，启动命令为 `["sh","/addp/manager-search-redis.sh"]`。将上述 ConfigMap 只读挂到 `/addp`，在 `/run/addp-redis` 和 `/data` 分别挂载 `emptyDir.medium: Memory`。采用 Recreate 避免切换期间有两套互不共享的进度。Redis 与 Manager Backend 各副本通过 `secretKeyRef` 引用同一个 `password` 作为 `MANAGER_SEARCH_REDIS_PASSWORD`。仅在 Manager Backend 设置 `MANAGER_SEARCH_REDIS_HOST=manager-search-redis` 和 `MANAGER_SEARCH_REDIS_PORT=6379`。健康探针使用 `REDISCLI_AUTH="$MANAGER_SEARCH_REDIS_PASSWORD" redis-cli --user manager_search ping`。站点网络策略仅向 Manager Backend 开放该 Service 的后端端口，备份作业排除此工作负载。独立进程可使用等价的专用缓存，将这三个环境变量提供给 Manager。
+Manager 搜索进度复用平台 Redis 或 Valkey 的 Service、端口和数据库。按[部署环境与密钥](../../docs/spec/configuration/部署环境与密钥.md)配置 `manager_search`，用站点 Secret 将 `MANAGER_SEARCH_REDIS_PASSWORD` 仅提供给共享缓存 ACL 初始化和 Manager Backend 各副本。网络策略允许 Manager 访问平台缓存。保留共享缓存的持久化策略，移除旧的独立搜索端点配置。升级时先更新 ACL，再切换 Manager，验证后按归属下线旧搜索缓存的 Deployment、Service 和专属启动配置。
 
 现场验收先从 A 发起检索，将同一游标交给 B，再从 A 重放，核对每批身份、顺序和后继游标。关闭 A 后由 B 接手，同一输入并发提交只推进一次。缓存重建后旧游标失效，新查询正常。表浏览的排序键分页单独验收。本机和 CI 的集成测试使用不同 Manager 服务对象及同一真实缓存；跨 Pod、网络策略和经 Gateway 分流在站点验证。
 

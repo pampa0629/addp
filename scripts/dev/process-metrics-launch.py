@@ -99,6 +99,19 @@ def launch(argv, environment):
         return 2
     unit, module, role, receiver, *program = argv
     child = dict(environment)
+    if module not in ("system", "gateway", "manager", "meta"):
+        child.pop("REDIS_PASSWORD", None)
+        child.pop("REDIS_DB", None)
+        if module != "develop":
+            child.pop("REDIS_HOST", None)
+            child.pop("REDIS_PORT", None)
+    if module != "manager":
+        child.pop("MANAGER_SEARCH_REDIS_PASSWORD", None)
+        child.pop("MANAGER_SEARCH_REDIS_PASSWORD_FILE", None)
+    if module != "system":
+        child.pop("ADDP_INFRA_REDIS_CONFIG_PASSWORD", None)
+    if module != "develop":
+        child.pop("DEVELOP_ADMISSION_REDIS_PASSWORD", None)
     cdc_secret = child.pop(CDC_SECRET_ENV, None)
     if (unit, module, role) in CDC_SECRET_OWNERS:
         if child.get("ADDP_ONLINE_HOSTED") != "1":

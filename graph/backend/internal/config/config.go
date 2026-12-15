@@ -22,12 +22,6 @@ type Config struct {
 	BuildHeartbeatSeconds int
 	BuildPollSeconds      int
 
-	// Redis 配置（资源回收 request/result）
-	RedisHost     string
-	RedisPort     string
-	RedisPassword string
-	RedisDB       int
-
 	// MinIO 配置（用于构建材料文件存储）
 	MinioEndpoint  string
 	MinioAccessKey string
@@ -49,10 +43,6 @@ func Load() *Config {
 		BuildLeaseSeconds:     graphRuntimeInt("GRAPH_BUILD_LEASE_SECONDS", 120),
 		BuildHeartbeatSeconds: graphRuntimeInt("GRAPH_BUILD_HEARTBEAT_SECONDS", 20),
 		BuildPollSeconds:      graphRuntimeInt("GRAPH_BUILD_POLL_SECONDS", 1),
-		RedisHost:             commonConfig.GetEnv("REDIS_HOST", "localhost"),
-		RedisPort:             commonConfig.GetEnv("REDIS_PORT", "16379"),
-		RedisPassword:         commonConfig.GetEnv("REDIS_PASSWORD", ""),
-		RedisDB:               commonConfig.GetEnvInt("REDIS_DB", 0),
 		MinioEndpoint:         minioCfg.Endpoint,
 		MinioAccessKey:        minioCfg.AccessKey,
 		MinioSecretKey:        minioCfg.SecretKey,

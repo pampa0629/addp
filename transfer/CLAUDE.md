@@ -20,7 +20,7 @@ Transfer 是 ADDP 的数据传输中枢，统一负责 `sync` 任务的配置、
 - 后端：Go + Gin + GORM，开发首选端口变量为 `TRANSFER_BACKEND_PORT`。
 - 前端：Vue 3 + Element Plus，开发首选端口变量为 `TRANSFER_FE_PORT`。
 - 数据库：PostgreSQL `transfer` schema。
-- 依赖：System、Meta、PostgreSQL、Redis、MinIO/S3。
+- 依赖：System、Meta、PostgreSQL、MinIO/S3。
 
 开发首选值及分配规则统一见[端口规范](../docs/spec/addp端口分配.md#端口分配)；实际监听端口以标准启动输出和 `.dev-state/ports.env` 为准，不从首选值推断。标准启动与就绪检查见[README](README.md#开发启动与就绪检查)。
 

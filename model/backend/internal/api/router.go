@@ -9,7 +9,6 @@ import (
 	modelauthorization "github.com/addp/model/internal/authorization"
 	"github.com/addp/model/internal/service"
 	"github.com/gin-gonic/gin"
-	"github.com/redis/go-redis/v9"
 	swaggerFiles "github.com/swaggo/files"
 	ginSwagger "github.com/swaggo/gin-swagger"
 )
@@ -40,7 +39,6 @@ func SetupRouter(
 	catalogResourceSvc *service.CatalogResourceService,
 	taskExecutionRepo *commonExecution.TaskExecutionRepository,
 	systemURL string,
-	redisClient *redis.Client,
 	lifecycle *modulelifecycle.Controller,
 ) *gin.Engine {
 	router := modulelifecycle.NewRouter()

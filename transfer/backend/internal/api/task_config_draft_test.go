@@ -55,7 +55,7 @@ func TestTaskConfigDraftRouteIsolatedScopeAndPermissions(t *testing.T) {
 			db := newTransferTaskHandlerTestDB(t)
 			svc := service.NewTaskService(db, nil, nil)
 			svc.SetTaskConfigDrafter(service.NewTaskConfigDraftService(nil, nil))
-			router := SetupRouter(NewCleanupResultHandler(nil), svc, nil, nil, nil, system.URL, "", nil, nil, nil, modulelifecycle.NewStandalone("transfer"))
+			router := SetupRouter(NewCleanupResultHandler(nil), svc, nil, nil, nil, system.URL, "", nil, nil, modulelifecycle.NewStandalone("transfer"))
 			body := `{"name":"draft","source_locator":"addp://engine/1/path/synthetic/source?type=collection","target":{"parent_locator":"addp://engine/2/path/synthetic?type=schema","name":"target","apply_mode":"replace"},"row_grain":{"mode":"document"},"fields":[{"path":["payload"],"target":"payload"}]}`
 			req := httptest.NewRequest("POST", "/api/v1/transfer/task-config-drafts", strings.NewReader(body))
 			req.Header.Set("Authorization", "Bearer addp_dat_fixture")
