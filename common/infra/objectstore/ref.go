@@ -8,6 +8,11 @@ import (
 
 const Manager = "manager"
 const Develop = "develop"
+const Inference = "inference"
+
+func ValidArea(area string) bool {
+	return area == Manager || area == Develop || area == Standard || area == Inference
+}
 
 type Ref struct {
 	Area string
@@ -36,7 +41,7 @@ func Parse(value string) (Ref, error) {
 		}
 		decoded[i] = part
 	}
-	if len(decoded) < 2 || decoded[0] != Manager && decoded[0] != Standard && decoded[0] != Develop {
+	if len(decoded) < 2 || !ValidArea(decoded[0]) {
 		return Ref{}, fmt.Errorf("invalid platform object area or key")
 	}
 	return Ref{Area: decoded[0], Key: strings.Join(decoded[1:], "/"), Type: q.Get("type")}, nil

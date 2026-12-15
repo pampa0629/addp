@@ -315,7 +315,7 @@ ADDP_SYSTEM_POSTGRES_TEST_DSN='postgres://.../addp_iam_test?sslmode=disable' \
 
 ## 平台对象存储区域
 
-服务端需要平台文件时，在启动处安装并使用 `infra-minio` 可选依赖（仓库根执行 `pip install -e './common-python[infra-minio]'`），通过 `addp_common.infra.objectstore.bootstrap.open_object_area("develop")` 获得部署绑定的区域。默认逻辑区域映射到同名桶，`ADDP_INFRA_OBJECTSTORE_BINDINGS` 只填写 `standard`、`develop` 的例外；只实现 MinIO Provider，桶由部署准备。
+服务端需要平台文件时，在启动处安装并使用 `infra-minio` 可选依赖（仓库根执行 `pip install -e './common-python[infra-minio]'`），通过 `addp_common.infra.objectstore.bootstrap.open_object_area("develop")` 获得部署绑定的区域。默认逻辑区域映射到同名桶，`ADDP_INFRA_OBJECTSTORE_BINDINGS` 只填写 `standard`、`develop`、`inference` 的例外。MinIO 与 RustFS 复用 S3 接口，模型包使用独占私有桶。
 
 轻量 `Area` 提供 put／stat／open／delete；绑定另外提供就绪探测。返回的流由调用者关闭，SDK 响应和连接释放留在适配器。`Ref.parse` 仅检查内部对象 URI 的语法；Tenant／Task／Session、允许区域和动作仍由 owner 校验，引用不授予访问权。服务端绑定不进入 Notebook Kernel；`addp_common.notebook` 的业务数据 Facade 继续通过 Develop 的会话授权与独立只读执行授权访问数据。
 

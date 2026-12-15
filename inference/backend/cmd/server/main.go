@@ -20,6 +20,7 @@ import (
 	"github.com/addp/inference/internal/api"
 	"github.com/addp/inference/internal/config"
 	"github.com/addp/inference/internal/migration"
+	"github.com/addp/inference/internal/modelpackage"
 	"github.com/addp/inference/internal/repository"
 	"github.com/addp/inference/internal/service"
 	"gorm.io/gorm"
@@ -34,6 +35,12 @@ import (
 // @in header
 // @name Authorization
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "model-package" {
+		if err := modelpackage.Run(context.Background(), os.Args[2:], os.Stdout); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if len(os.Args) != 1 {
 		if len(os.Args) != 2 || os.Args[1] != "prepare-database" {
 			log.Fatal("expected prepare-database with no arguments")
@@ -59,6 +66,9 @@ func main() {
 	store := repository.NewStore(db)
 	control := service.NewControlPlane(store, cfg.EncryptionKey)
 	runtime := service.NewRuntime(store, cfg.EncryptionKey)
+	if cfg.CPUPython != "" {
+		runtime.ConfigureCPU(runtimeContext, cfg.CPUPython)
+	}
 	lifecycleController := modulelifecycle.NewBusiness("inference", commonclient.ModuleRuntimeRoleBackend)
 	router := api.SetupRouter(cfg, api.NewHandler(control, runtime), lifecycleController)
 	listener, err := net.Listen("tcp", ":"+cfg.Port)
