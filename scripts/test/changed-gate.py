@@ -828,6 +828,20 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
         subprocess.run(["git", "show", "--check", "--format=", head], cwd=repository, check=True)
     with Path(environment["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
         output.write(f"scope={scope}\nbase={base}\nplatform_checks={platform_checks}\n")
+        if platform_checks == "selector":
+            # Only narrow the existing selector gate. A change to either
+            # shared selector or a mixed maintenance PR keeps all consumers.
+            controls = set(files) - {"docs/spec/testing/CI与交付规范.md"}
+            suite = "all"
+            if controls == {"scripts/ci/select-module-gate_test.py"}:
+                suite = "module-test"
+            elif controls == {"scripts/test/changed-gate_test.py"}:
+                suite = "change-test"
+            elif controls and controls <= {"scripts/ci/check-online-ci-registration.py",
+                                           "scripts/ci/check-online-ci-registration_test.py"}:
+                # changed-gate imports the Online curvature selector.
+                suite = "online"
+            output.write(f"selector_suite={suite}\n")
         if platform_checks == "raster-curvature":
             output.write("curvature_targets=" + " ".join(curvature) + "\n")
         if platform_checks == "frontend":
