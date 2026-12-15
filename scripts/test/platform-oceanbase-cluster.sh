@@ -31,6 +31,10 @@ odp_http=
 http_probe_pid=
 iam_fault_node=
 http_mode=${ADDP_TEST_OCEANBASE_SYSTEM_HTTP:-0}
+case "$http_mode" in
+  0|1|failover|odp-failover|meta-scan|manager-search|all-owners) ;;
+  *) echo "Unknown OceanBase acceptance mode" >&2; exit 2 ;;
+esac
 meta_mode=false
 if [[ "$http_mode" == meta-scan || "$http_mode" == manager-search ]]; then meta_mode=true; fi
 stage=image
@@ -94,8 +98,33 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 [[ "$image" =~ ^oceanbase/oceanbase-ce:4[.]4[.]2-lts@sha256:[0-9a-f]{64}$ ]]
 if ! docker image inspect "$image" >/dev/null 2>&1; then docker pull "$image"; fi
-stage=compile-common
 arch=$(docker image inspect --format '{{.Architecture}}' "$image")
+if [[ "$http_mode" == all-owners ]]; then
+  stage=release-inputs
+  git -C "$root" diff --quiet HEAD
+  python3 - "$root/dist/compose-release/manifest.json" "$(git -C "$root" rev-parse HEAD)" "linux/$arch" >"$work/owner-images.tsv" <<'PY_RELEASE'
+import json, re, sys
+from pathlib import Path
+manifest = json.loads(Path(sys.argv[1]).read_text())
+selection = manifest["selection"]
+if (manifest["schema"], manifest["source_commit"], manifest["platform"], selection["ADDP_DEPLOYMENT_SCOPE"],
+        selection["ADDP_INFRA_DATABASE_PROVIDER"]) != ("addp.compose-release/v1", sys.argv[2], sys.argv[3], "full", "oceanbase"):
+    raise SystemExit("expected the full OceanBase release prepared from this commit")
+for name, ref in sorted(manifest["projects"]["platform"].items()):
+    image = manifest["image_ids"][ref]
+    if not re.fullmatch(r".+@sha256:[a-f0-9]{64}", ref) or not re.fullmatch(r"sha256:[a-f0-9]{64}", image):
+        raise SystemExit("missing immutable image for " + name)
+    print(name, image, sep="\t")
+PY_RELEASE
+  while IFS=$'\t' read -r service id; do
+    case "$service" in
+      gateway|*-backend)
+        actual=$(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$id")
+        [[ "$actual" == "$id linux/$arch" ]] || exit 1 ;;
+    esac
+  done <"$work/owner-images.tsv"
+fi
+stage=compile-common
 (
   cd "$root/common"
   export GOWORK=off GOOS=linux GOARCH="$arch" CGO_ENABLED=0
@@ -225,6 +254,68 @@ grep -qx '101' "$work/before.txt"
 if runtime_sql 2 -e "INSERT INTO index_probe VALUES (1,2,'before',102)" >"$work/duplicate-before.txt" 2>&1; then exit 1; fi
 grep -Eq 'ERROR 1062 .*uk_probe_ref' "$work/duplicate-before.txt"
 
+stage=storage-layouts
+# Compare new writes, rollbacks and point reads independent of optimizer plan selection.
+for layout in row column hybrid; do
+  case "$layout" in
+    row) groups='all columns' ;;
+    column) groups='each column' ;;
+    hybrid) groups='all columns, each column' ;;
+  esac
+  table="layout_$layout"
+  sql 0 root@addp_platform '' -D addp_platform <<SQL
+CREATE TABLE $table (shard INT NOT NULL, id BIGINT NOT NULL, amount DECIMAL(18,2) NOT NULL,
+  PRIMARY KEY(shard,id)) PARTITION BY HASH(shard) PARTITIONS 4 WITH COLUMN GROUP($groups);
+GRANT SELECT, INSERT, UPDATE ON addp_platform.$table TO 'addp_runtime'@'127.0.0.1';
+SQL
+  partitions=$(runtime_sql 0 -e "SELECT COUNT(*) FROM information_schema.partitions
+    WHERE table_schema=DATABASE() AND table_name='$table' AND partition_name IS NOT NULL")
+  [[ "$partitions" == 4 ]] || exit 1
+  runtime_sql 0 -e "SHOW CREATE TABLE $table" >"$work/$layout-ddl.txt"
+  grep -qi "CREATE TABLE" "$work/$layout-ddl.txt"
+  definition=$(tr -d '[:space:]' <"$work/$layout-ddl.txt" | tr '[:upper:]' '[:lower:]')
+  case "$layout" in
+    row) [[ "$definition" != *eachcolumn* ]] || exit 1 ;;
+    column) [[ "$definition" == *'withcolumngroup(eachcolumn)'* ]] || exit 1 ;;
+    hybrid) [[ "$definition" == *'withcolumngroup(allcolumns,eachcolumn)'* ]] || exit 1 ;;
+  esac
+  runtime_sql 0 -e "INSERT INTO $table VALUES (0,11,1.01),(1,12,2.02),(2,13,3.03),(3,14,4.04)"
+  runtime_sql 1 -e "START TRANSACTION; UPDATE $table SET amount=0; ROLLBACK;
+    START TRANSACTION; UPDATE $table SET amount=amount+1 WHERE shard IN (0,3); COMMIT"
+done
+
+check_layouts() {
+  local node=$1 phase=$2 layout
+  for layout in row column hybrid; do
+    runtime_sql "$node" -e "SET SESSION ob_read_consistency=3;
+      SELECT COUNT(*),SUM(amount) FROM layout_$layout;
+      SELECT id,amount FROM layout_$layout ORDER BY amount DESC,id LIMIT 2 OFFSET 1;
+      SELECT amount FROM layout_$layout WHERE shard=0 AND id=11" >"$work/$layout-$phase.tsv"
+    printf '4\t12.10\n13\t3.03\n12\t2.02\n2.01\n' | cmp - "$work/$layout-$phase.tsv"
+  done
+}
+check_layouts 2 committed
+
+# Incremental writes also use row MemTables on columnar tables. Wait for a
+# newer, completed major compaction in this disposable tenant only.
+stage=layout-compaction
+view="oceanbase.CDB_OB_MAJOR_COMPACTION WHERE TENANT_ID=$tenant"
+before=$(sys_sql 0 -e "SELECT FROZEN_SCN FROM $view")
+[[ "$before" =~ ^[0-9]+$ ]] || exit 1
+printf 'before=%s\n' "$before" >"$work/layout-compaction.tsv"
+sql 0 root@addp_platform '' -e 'ALTER SYSTEM MAJOR FREEZE'
+deadline=$((SECONDS + 600))
+while true; do
+  progress=$(sys_sql 0 -e "SELECT FROZEN_SCN,LAST_SCN,STATUS,IS_ERROR FROM $view")
+  printf '%s\n' "$progress" >>"$work/layout-compaction.tsv"
+  IFS=$'\t' read -r frozen last state failed <<<"$progress"
+  [[ "$frozen" =~ ^[0-9]+$ && "$last" =~ ^[0-9]+$ && "$failed" == NO ]] || exit 1
+  if [[ "$state" == IDLE ]] && (( frozen > before && last >= frozen )); then break; fi
+  if (( SECONDS >= deadline )); then echo "New tenant compaction did not finish" >&2; exit 1; fi
+  sleep 3
+done
+check_layouts 1 compacted
+
 stage=claim
 for node in "${nodes[@]}"; do
   docker exec "$node" bash -ec '
@@ -281,7 +372,7 @@ GRANT ALL ON common.* TO 'addp_common_deploy'@'${addresses[0]}';
 GRANT SELECT, INSERT, UPDATE, DELETE ON common.* TO 'addp_common_runtime'@'${addresses[0]}';
 SQL
 docker cp "$work/oceanbase-common.test" "${nodes[0]}:$observer_home/oceanbase-common.test"
-common_env=(-e ADDP_TEST_OCEANBASE_COMMON=1 -e ADDP_INFRA_DATABASE_PROVIDER=mysql -e TZ=Asia/Shanghai
+common_env=(-e ADDP_TEST_OCEANBASE_COMMON=1 -e ADDP_INFRA_DATABASE_PROVIDER=oceanbase -e TZ=Asia/Shanghai
   -e "ADDP_MYSQL_HOST=${addresses[0]}" -e ADDP_MYSQL_PORT=2881 -e ADDP_MYSQL_SSLMODE=disable)
 prepare_common() {
   local phase=$1
@@ -362,7 +453,7 @@ GRANT SELECT ON system.* TO 'addp_tenant_runtime'@'${addresses[0]}';
 SQL
 docker cp "$work/migration.test" "${nodes[0]}:$observer_home/oceanbase-iam-migration.test"
 ADDP_DATABASE_DEPLOY_PASSWORD="$tenant_deploy_password" docker exec \
-  -e ADDP_TEST_OCEANBASE_TENANT_REVOKE_FIXTURE=1 -e TZ=Asia/Shanghai -e ADDP_INFRA_DATABASE_PROVIDER=mysql \
+  -e ADDP_TEST_OCEANBASE_TENANT_REVOKE_FIXTURE=1 -e TZ=Asia/Shanghai -e ADDP_INFRA_DATABASE_PROVIDER=oceanbase \
   -e "ADDP_MYSQL_HOST=${addresses[0]}" -e ADDP_MYSQL_PORT=2881 -e ADDP_MYSQL_SSLMODE=disable \
   -e ADDP_DATABASE_DEPLOY_USER=addp_tenant_deploy@addp_platform -e ADDP_DATABASE_DEPLOY_PASSWORD \
   "${nodes[0]}" "$observer_home/oceanbase-iam-migration.test" \
@@ -401,7 +492,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON common.* TO '$runtime_user'@'${addresses
 GRANT SELECT ON system.* TO '$runtime_user'@'${addresses[0]}';
 SQL
   ADDP_DATABASE_DEPLOY_PASSWORD="$installer_password" ADDP_DATABASE_RUNTIME_PASSWORD="$system_runtime_password" docker exec \
-    -e "ADDP_TEST_OCEANBASE_SYSTEM_INSTALL=$mode" -e TZ=Asia/Shanghai -e ADDP_INFRA_DATABASE_PROVIDER=mysql \
+    -e "ADDP_TEST_OCEANBASE_SYSTEM_INSTALL=$mode" -e TZ=Asia/Shanghai -e ADDP_INFRA_DATABASE_PROVIDER=oceanbase \
     -e "ADDP_MYSQL_HOST=${addresses[0]}" -e ADDP_MYSQL_PORT=2881 -e ADDP_MYSQL_SSLMODE=disable \
     -e "ADDP_DATABASE_DEPLOY_USER=$installer_user@addp_platform" -e ADDP_DATABASE_DEPLOY_PASSWORD \
     -e "ADDP_DATABASE_RUNTIME_USER=$runtime_user@addp_platform" -e ADDP_DATABASE_RUNTIME_PASSWORD \
@@ -418,18 +509,18 @@ SQL
 done
 
 stage=system-http
-if [[ "$http_mode" == 1 || "$http_mode" == failover || "$http_mode" == odp-failover || "$meta_mode" == true ]]; then
+if [[ "$http_mode" == 1 || "$http_mode" == all-owners || "$http_mode" == failover || "$http_mode" == odp-failover || "$meta_mode" == true ]]; then
   build_args='--services system-backend,gateway'
   if [[ "$meta_mode" == true ]]; then build_args+=',meta-backend,meta-worker'; fi
   if [[ "$http_mode" == manager-search ]]; then build_args+=',manager-backend,security-backend'; fi
-  if [[ "$meta_mode" == true ]]; then build_args+=' --force'; fi
+  if [[ "$meta_mode" == true || "$http_mode" == all-owners ]]; then build_args+=' --force'; fi
   make -C "$root" build "BUILD_ARGS=$build_args" >"$work/http-build.log" 2>&1
   make -C "$root" build-iam-bootstrap GOOS=linux GOARCH="$arch" >>"$work/http-build.log" 2>&1
   product="$root/dist/release-linux-$arch"
 
   http_sql_port=2881
   http_user_suffix=@addp_platform
-  if [[ "$http_mode" == odp-failover || "$meta_mode" == true ]]; then
+  if [[ "$http_mode" == odp-failover || "$http_mode" == all-owners || "$meta_mode" == true ]]; then
     stage=system-http-odp
     odp_image=ghcr.io/oceanbase/obproxy-ce:4.4.1.0-1@sha256:e54b71bebc837fcda3f3d15cfb601e72d906a344cbb75d9af59ae77d1a51ed3c
     if ! docker image inspect "$odp_image" >/dev/null 2>&1; then docker pull "$odp_image"; fi
@@ -460,6 +551,80 @@ if [[ "$http_mode" == 1 || "$http_mode" == failover || "$http_mode" == odp-failo
     done
     cmp "$work/version.txt" "$work/http-odp-version.txt"
     printf 'image=%s\nport=%s\n' "$odp_image" "$http_sql_port" >"$work/http-odp-release.txt"
+  fi
+
+  if [[ "$http_mode" == all-owners ]]; then
+    stage=all-owners
+    source "$root/scripts/infra/platform-database.sh"
+    # Exact release images only. Keep the actual installer order from the production launcher.
+    services=$(cut -f1 "$work/owner-images.tsv")
+    owners=(system common)
+    collect_owner() { owners+=("$1"); }
+    addp_prepare_selected_databases collect_owner "$services"
+    [[ ${#owners[@]} == 22 ]] || { echo "Incomplete database owner selection" >&2; exit 1; }
+    for owner in "${owners[@]:2}"; do
+      sql 0 root@addp_platform '' >>"$work/owner-accounts.log" 2>&1 <<SQL
+CREATE DATABASE \`$owner\`;
+GRANT ALL ON \`$owner\`.* TO '$installer_user'@'${addresses[0]}';
+GRANT SELECT, INSERT, UPDATE, DELETE ON \`$owner\`.* TO '$runtime_user'@'${addresses[0]}';
+SQL
+      [[ $(sql 0 root@addp_platform '' -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='$owner'") == 0 ]] || exit 1
+    done
+    owner_env=(-e ENV=production -e TZ=Asia/Shanghai -e ADDP_INFRA_DATABASE_PROVIDER=oceanbase
+      -e "ADDP_MYSQL_HOST=${addresses[0]}" -e "ADDP_MYSQL_PORT=$http_sql_port" -e ADDP_MYSQL_SSLMODE=disable
+      -e "ADDP_DATABASE_RUNTIME_USER=$runtime_user$http_user_suffix" -e ADDP_DATABASE_RUNTIME_PASSWORD)
+    release_installer() {
+      local module=$1 kind=$2 service="$1-backend" entry=/app/server id
+      shift 2
+      if [[ "$module" == gateway ]]; then service=gateway; fi
+      if [[ "$kind" == python ]]; then entry=python; fi
+      id=$(awk -v name="$service" '$1==name { print $2 }' "$work/owner-images.tsv")
+      [[ "$id" =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
+      ADDP_DATABASE_DEPLOY_PASSWORD="$installer_password" ADDP_DATABASE_RUNTIME_PASSWORD="$system_runtime_password" \
+        ENCRYPTION_KEY="$owner_key" docker run --rm --pull never --label "$label" --network "container:${nodes[0]}" \
+        "${owner_env[@]}" -e ENCRYPTION_KEY -e "ADDP_DATABASE_DEPLOY_USER=$installer_user$http_user_suffix" -e ADDP_DATABASE_DEPLOY_PASSWORD \
+        --entrypoint "$entry" "$id" "$@" >>"$work/$module-$pass.log" 2>&1
+    }
+    owner_key=$(openssl rand -base64 32)
+    for pass in initial repeat; do
+      addp_prepare_module_database system release_installer
+      addp_prepare_selected_databases release_installer "$services"
+      # A separate process without deploy credentials checks the two Python drivers.
+      action=write
+      if [[ "$pass" == repeat ]]; then action=read; fi
+      for owner in agent copilot; do
+        id=$(awk -v name="$owner-backend" '$1==name {print $2}' "$work/owner-images.tsv")
+        ADDP_DATABASE_RUNTIME_PASSWORD="$system_runtime_password" docker run --rm --pull never \
+          --label "$label" --network "container:${nodes[0]}" "${owner_env[@]}" \
+          -v "$root/scripts/test/python-platform-database.py:/acceptance.py:ro" --entrypoint python \
+          "$id" -c 'import runpy; runpy.run_path("/acceptance.py", run_name="__main__")' "$owner" "$action" \
+          >"$work/$owner-$action.log" 2>&1
+        grep -Fxq "PASS $owner $action" "$work/$owner-$action.log"
+      done
+      for owner in "${owners[@]}"; do
+        MYSQL_PWD="$system_runtime_password" docker exec -e MYSQL_PWD "${nodes[0]}" obclient -NB \
+          -h "${addresses[0]}" -P "$http_sql_port" -u "$runtime_user$http_user_suffix" -D "$owner" \
+          -e 'SELECT owner,version,pending_version FROM startup_schema_revision ORDER BY owner' >"$work/$owner-$pass.tsv"
+        awk -F '\t' 'NF!=3 || !$1 || $2!~/^[1-9][0-9]*$/ || $3!="0" { bad=1 } END { exit bad || !NR }' "$work/$owner-$pass.tsv"
+        if [[ "$pass" == repeat ]]; then cmp "$work/$owner-initial.tsv" "$work/$owner-repeat.tsv"; fi
+        revisions=$(awk 'END {print NR}' "$work/$owner-$pass.tsv")
+        for node in 0 1 2; do
+          sql "$node" root@addp_platform '' -D "$owner" -e "
+            SELECT owner,version,pending_version FROM startup_schema_revision ORDER BY owner;
+            SELECT table_name,ordinal_position,column_name,column_type,is_nullable,column_default,extra,generation_expression
+              FROM information_schema.columns WHERE table_schema=DATABASE() ORDER BY table_name,ordinal_position;
+            SELECT table_name,index_name,non_unique,seq_in_index,column_name FROM information_schema.statistics
+              WHERE table_schema=DATABASE() ORDER BY table_name,index_name,seq_in_index;
+            SELECT trigger_name,event_manipulation,action_timing,action_statement FROM information_schema.triggers
+              WHERE trigger_schema=DATABASE() ORDER BY trigger_name" >"$work/$owner-$pass-$node.schema"
+          head -n "$revisions" "$work/$owner-$pass-$node.schema" | cmp - "$work/$owner-$pass.tsv"
+          (( $(wc -l <"$work/$owner-$pass-$node.schema") > revisions )) || exit 1
+          cmp "$work/$owner-initial-0.schema" "$work/$owner-$pass-$node.schema"
+        done
+      done
+    done
+    unset owner_key
+    echo "OceanBase: ${#owners[@]} databases prepared twice via ODP; revisions and three node schemas agree"
   fi
 
   stage=system-http
@@ -494,7 +659,7 @@ SQL
   bootstrap_container="$name-iam-bootstrap"
   {
     printf 'ENV=production\nTZ=Asia/Shanghai\nSYSTEM_BACKEND_PORT=8180\nPUBLIC_API_URL=http://127.0.0.1:8000\nCONSOLE_URL=http://127.0.0.1:8180\n'
-    printf 'ADDP_INFRA_DATABASE_PROVIDER=mysql\nADDP_MYSQL_HOST=%s\nADDP_MYSQL_PORT=%s\nADDP_MYSQL_SSLMODE=disable\n' "${addresses[0]}" "$http_sql_port"
+    printf 'ADDP_INFRA_DATABASE_PROVIDER=oceanbase\nADDP_MYSQL_HOST=%s\nADDP_MYSQL_PORT=%s\nADDP_MYSQL_SSLMODE=disable\n' "${addresses[0]}" "$http_sql_port"
     printf 'ADDP_DATABASE_RUNTIME_USER=%s%s\nADDP_DATABASE_RUNTIME_PASSWORD=%s\n' "$runtime_user" "$http_user_suffix" "$system_runtime_password"
     printf 'REDIS_HOST=%s\nREDIS_PASSWORD=%s\n' "$redis_address" "$redis_password"
     for key in ENCRYPTION_KEY IAM_MFA_ENCRYPTION_KEY OAUTH_USER_CODE_PEPPER; do
@@ -523,9 +688,13 @@ SQL
   stage=system-http-gateway-install
   gateway_user=addp_gateway_runtime
   gateway_password=$(openssl rand -hex 24)
-  sql 0 root@addp_platform '' >"$work/http-gateway-accounts.log" 2>&1 <<SQL
+  if [[ "$http_mode" != all-owners ]]; then
+    sql 0 root@addp_platform '' >>"$work/http-gateway-accounts.log" 2>&1 <<SQL
 CREATE DATABASE gateway;
 GRANT ALL ON gateway.* TO '$installer_user'@'${addresses[0]}';
+SQL
+  fi
+  sql 0 root@addp_platform '' >>"$work/http-gateway-accounts.log" 2>&1 <<SQL
 CREATE USER '$gateway_user'@'${addresses[0]}' IDENTIFIED BY '$gateway_password';
 GRANT SELECT ON gateway.* TO '$gateway_user'@'${addresses[0]}';
 SQL
@@ -986,4 +1155,5 @@ printf 'after\t202\nbefore\t101\n' >"$work/expected-after.tsv"
 cmp "$work/expected-after.tsv" "$work/after.tsv"
 if runtime_sql "$reader" -e "INSERT INTO index_probe VALUES (2,3,'after',303)" >"$work/duplicate-after.txt" 2>&1; then exit 1; fi
 grep -Eq 'ERROR 1062 .*uk_probe_ref' "$work/duplicate-after.txt"
+check_layouts "$reader" elected
 stage=complete

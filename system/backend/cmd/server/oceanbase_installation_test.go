@@ -12,7 +12,9 @@ import (
 	"github.com/addp/common/infra/bootstrap"
 	"github.com/addp/common/infra/database"
 	platformmysql "github.com/addp/common/infra/database/mysql"
+	"github.com/addp/system/internal/config"
 	"github.com/addp/system/internal/iam"
+	"github.com/addp/system/internal/infraconfig"
 	"github.com/addp/system/internal/migration"
 	"github.com/addp/system/internal/models"
 	mysqldriver "github.com/go-sql-driver/mysql"
@@ -98,6 +100,16 @@ func TestOceanBaseSystemInstallation(t *testing.T) {
 	}
 	if err := migration.CheckMySQLSystemStartup(runtime); err != nil {
 		t.Fatal(err)
+	}
+	settings := infraconfig.New(&config.Config{InfraDatabaseProvider: os.Getenv("ADDP_INFRA_DATABASE_PROVIDER")}, runtime)
+	component := settings.Read(t.Context())[0]
+	if component.Provider != "oceanbase" || component.Status != "available" || len(component.Parameters) != 3 {
+		t.Fatalf("OceanBase configuration unavailable: %+v", component)
+	}
+	for _, param := range component.Parameters {
+		if _, err := settings.Apply(t.Context(), "database", param.Name, param.Value, nil); param.Editable || !errors.Is(err, infraconfig.ErrReadOnly) {
+			t.Fatalf("unexpected write access to %s: %v", param.Name, err)
+		}
 	}
 	var denied *mysqldriver.MySQLError
 	if err := runtime.Exec("CREATE TABLE addp_test_runtime_installation_denied (id BIGINT PRIMARY KEY)").Error; !errors.As(err, &denied) || denied.Number != 1142 {

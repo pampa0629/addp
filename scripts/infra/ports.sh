@@ -27,7 +27,7 @@ addp_infra_port_specs() {
   if addp_manager_search_cache_selected; then
     echo 'manager-search-redis MANAGER_SEARCH_REDIS_PORT 6379 16380 addp-manager-search-redis'
   fi
-  if [[ "${ADDP_INFRA_DATABASE_PROVIDER:-postgres}" != mysql ]]; then
+  if [[ "${ADDP_INFRA_DATABASE_PROVIDER:-postgres}" == postgres ]]; then
     echo 'postgres POSTGRES_PORT 5432 15432 addp-postgres'
   fi
   if [[ "${ADDP_INFRA_SEARCH_PROVIDER:-meilisearch}" == meilisearch ]]; then

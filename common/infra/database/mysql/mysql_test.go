@@ -121,3 +121,29 @@ func TestPlatformConnectionAgainstMySQL(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDeploymentProductAndConnectionDefaults(t *testing.T) {
+	t.Setenv("TZ", "Asia/Shanghai")
+	for _, provider := range []string{"mysql", "oceanbase"} {
+		d, err := dialector(database.Config{DBName: "system", Host: "db", Port: "2883"}, provider)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d.matches(provider) {
+			t.Fatal("accepted an empty server version")
+		}
+		params := d.DSNConfig.Params
+		if params["transaction_isolation"] != "'READ-COMMITTED'" || params["time_zone"] != "'Asia/Shanghai'" {
+			t.Fatal(params)
+		}
+		if (params["ob_read_consistency"] == "3") != (provider == "oceanbase") {
+			t.Fatal(params)
+		}
+		for product, version := range map[string]string{"mysql": "8.0.46", "oceanbase": "5.7.25-OceanBase_CE-v4.4.2.1"} {
+			d.ServerVersion = version
+			if d.matches(provider) != (provider == product) {
+				t.Fatalf("server %s, deployment %s", version, provider)
+			}
+		}
+	}
+}
