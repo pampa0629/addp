@@ -647,6 +647,42 @@ class SelectModuleGateTest(unittest.TestCase):
                 if path in (advance, ownership):
                     self.commit(path, bounded if path == advance else owner + helper + claim)
 
+    def test_transfer_replay_keeps_backend_gates_and_public_contracts(self):
+        path = "transfer/backend/internal/continuous/data_runner.go"
+        runner = ('package continuous\nimport (\n\t"context"\n)\n'
+                  'func (r *DataSessionRunner) Run(ctx context.Context) error {\n\treturn commit()\n}\n')
+        self.commit("transfer/backend/go.mod", "module example.com/transfer\n")
+        self.commit("transfer/frontend/package.json", '{"scripts":{"build":"vite build"}}\n')
+        self.base = self.commit(path, runner)["ADDP_CI_HEAD"]
+        self.commit(path.replace(".go", "_test.go"))
+        replay = runner.replace('"context"', '"context"\n\tpluginshared "example.com/shared"').replace(
+            "return commit()", "return commit(pluginshared.KafkaNextOffset())")
+        for code, private in (
+            (replay, True),
+            (replay.replace("Run(ctx", "Run(input string, ctx"), False),
+            (replay.replace("return commit", "checkAccess()\n\treturn commit"), False),
+            (replay.replace("return commit", "r.ProtectionGate.RequireSourceConfig()\n\treturn commit"), False),
+            (replay.replace("return commit", "r.Progress.RecordDiagnostics()\n\treturn commit"), False),
+            (replay.replace("return commit", "RecordsWritten: count,\n\treturn commit"), False),
+            (replay + 'type Response struct { ID int `json:"id"` }\n', False),
+        ):
+            event = self.commit(path, code)
+            for kind in ("pull_request", "push", "schedule"):
+                with self.subTest(kind=kind, code=code):
+                    output = self.repository / ".git" / "go"
+                    output.write_text("")
+                    env = event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base,
+                                   "ADDP_CI_SCHEDULE_BASE": self.base, "GITHUB_OUTPUT": str(output)}
+                    MODULE.select_owner_go_runners(self.repository, env)
+                    self.assertIn("transfer=true", output.read_text().splitlines())
+                    self.assertIn("frontend_scope=" + ("backend-only" if private else "standard"),
+                                  output.read_text().splitlines())
+                    self.assertEqual(MODULE.select_module(self.repository, "transfer", env, frontend=True)[0],
+                                     not private)
+        self.commit(path, replay)
+        mixed = self.commit("transfer/frontend/src/table.js")
+        self.assertTrue(MODULE.select_module(self.repository, "transfer", mixed, frontend=True)[0])
+
     def test_manager_claim_loop_keeps_public_worker_and_access_changes_visible(self):
         path = "manager/backend/internal/worker/bounded_execution_supervisor.go"
         worker = ("package worker\nfunc (s *BoundedExecutionSupervisor) Run() {\n\ts.claimAvailable()\n}\n"

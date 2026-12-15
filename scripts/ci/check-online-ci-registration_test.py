@@ -4895,12 +4895,14 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
             "\t@python3 scripts/test/cleanup-native-effects-online.py\n"
             "\t@node --check console/frontend/e2e/online/cleanup-execution.spec.js\n"
             "\t@node --check manager/frontend/e2e/geometry-preview-support.js\n"
+            "\t@cat transfer/backend/internal/continuous/consumed.go\n"
             "\t@cat manager/docs/验收夹具.md\n")
         git("add", "."); git("commit", "-qm", "baseline")
         cases = []
         for relative in ("Makefile", ".node-version", ".github/actions/ci-gate-summary/action.yml",
                          "scripts/test/cleanup-native-effects-online.py", "business/scripts/online-continuous-fixture.sh",
                          "console/frontend/e2e/online/cleanup-execution.spec.js", "engines/geopython-workflow/test_online_vector_zonal_percentile_fixture.py",
+                         "transfer/backend/internal/continuous/consumed.go",
                          "manager/docs/验收夹具.md", "manager/docs/docs.go",
                          "graph/frontend/Dockerfile", "manager/frontend/e2e/geometry-preview-support.js",
                          "common-frontend/basic/src/components/MonitorExecutionsButton.vue",
@@ -4930,7 +4932,9 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
                          "console/frontend/e2e/online/compose-public-origin.spec.js",
                          "common/format/plugins/csv/plugin.go", "common/format/plugins/csv/plugin_test.go",
                          ".github/workflows/release-and-t2-gates.yml", "scripts/ci/check-t2-ci-registration_test.py",
-                         "scripts/ci/select-module-gate.py",
+                         "transfer/backend/internal/continuous/data_runner.go",
+                         "transfer/backend/internal/continuous/data_runner_test.go",
+                         "scripts/ci/select-module-gate.py", "scripts/ci/select-image-services.py",
                          "scripts/ci/check-build-registration_test.py", "scripts/ci/select-image-services_test.py",
                          "scripts/test/iceberg-table-read-online.py", "business/trino/config.py"):
             before = git("rev-parse", "HEAD")
