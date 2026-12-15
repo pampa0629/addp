@@ -156,7 +156,7 @@ bash scripts/dev/start.sh -transfer
 | 模块常规验证 | `make test-module MODULE=transfer` | 平台 T0、Go T1、前端 T1/T3 与已登记 PostgreSQL T2；不代表真实 Oracle/Kafka 数据面或完整 T4。 |
 | Go 开发定位 | `make test-module MODULE=transfer GO_ONLY=1` | 仅 owner Go T1，不含前端、PostgreSQL T2 或真实 Online 验收，不计为完整模块门禁。 |
 | PostgreSQL 持久化专项 | `make test-transfer-postgres` | schema、执行读取隔离、事件与 fencing、自动恢复与退避、输出保护和目标覆盖等回归；无需 PostGIS，不运行 Oracle CDC 矩阵。 |
-| CDC 目标提交后接管 | `make test-transfer-postgres TRANSFER_POSTGRES_TEST_ARGS=--cdc-commit-replay` | 本机独占 Docker Compose，自动清理平台 PostgreSQL、业务 PostgreSQL／MySQL 和 Redpanda。目标提交后由测试适配器丢弃成功回执，核对新租约逐条重放、写入次数、快照完成标记、扫描请求和旧租约拒绝。使用构造的 Debezium 事件及 System、Meta 测试替身，不覆盖真实断网或 Hosted。 |
+| CDC 目标提交后接管与消息过期 | `make test-transfer-postgres TRANSFER_POSTGRES_TEST_ARGS=--cdc-commit-replay` | 本机独占 Docker Compose，自动清理平台 PostgreSQL、业务 PostgreSQL／MySQL 和 Redpanda。目标提交后由测试适配器丢弃成功回执，核对新租约逐条重放、写入次数、快照完成标记、扫描请求和旧租约拒绝。通过 Kafka DeleteRecords 截断前缀，核对首次写入前、运行中和按已提交位点重新打开时均拒绝越过缺口。使用构造的 Debezium 事件及 System、Meta 测试替身，不覆盖真实断网或 Hosted。 |
 | Hosted ETL 场景入口回归 | `make test-transfer-online-runner` | 身份、只读预检、SQL ETL 场景与清理契约回归，另检查浏览器脚本语法；不启动真实 Hosted suite。 |
 | Hosted 连续执行入口回归 | `make test-transfer-continuous-online-runner` | 确定性检查覆盖生命周期、事件、故障与清理契约。真实 Kafka／CDC 与 Console 页面按对应版本的 Hosted 回执认定。[过程事件与浏览器验收](CLAUDE.md#continuous-过程事件与浏览器验收) |
 

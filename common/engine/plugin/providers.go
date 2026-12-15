@@ -262,6 +262,9 @@ const (
 	TableChangeOperationSkip            = "skip"
 	ChangeStreamInitialEarliest         = "earliest"
 	ChangeStreamInitialLatest           = "latest"
+	// ChangeStreamInitialZero requires the original log from offset zero until
+	// a checkpoint exists. Never reset an out-of-range cursor in this mode.
+	ChangeStreamInitialZero = "zero"
 )
 
 // ChangeStreamPosition is a provider-owned partition position. Values use
