@@ -1625,7 +1625,7 @@ class FrontendMatrixInputs:
         # A module-specific Make target can change the effective paths within one matrix.
         key = tuple(files)
         if key not in self.affected:
-            self.affected[key] = self.gate.affected_modules(repository, files, frontend=True)
+            self.affected[key] = self.gate.affected_modules(repository, files, frontend=True, registered=self.registered)
         return self.affected[key]
 
 
@@ -1790,6 +1790,7 @@ def select_module(
         files = [path for path in files if not path.startswith(plugins)]
     affected = matrix.affected_modules(repository, files) if matrix else changed_gate.affected_modules(
         repository, files, frontend=frontend, include_t2_inputs=t2_gate is None, release_selection=release_selection,
+        registered=registered,
     )
     if module_name in frontend_owners:
         return True, f"{module_name} consumes the new connection field labels"

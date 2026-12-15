@@ -210,6 +210,19 @@ class ModuleGateTest(unittest.TestCase):
         steps = MODULE.plan_module(self.repository, "native", include_platform=False)
         self.assertEqual([step.command for step in steps], [("make", "test-runtime")])
 
+    def test_one_scan_per_plan_includes_both_kinds_and_refreshes_after_edits(self) -> None:
+        gate = self.repository / "scripts/test/sample-extra-gate.sh"
+        gate.write_text("# ADDP_T2_SERVICES=postgres\n# ADDP_T2_OWNED_SERVICES=redis\n")
+        makefile = self.repository / "Makefile"
+        makefile.write_text(makefile.read_text() + "test-sample-extra:\n\t@true\n")
+        with mock.patch.object(MODULE, "repository_files", wraps=MODULE.repository_files) as listing:
+            commands = [step.command for step in MODULE.plan_module(self.repository, "sample")]
+        self.assertEqual(1, commands.count(("make", "test-sample-extra")))
+        self.assertEqual(1, listing.call_args_list.count(mock.call(self.repository, "scripts/test/*-gate.sh")))
+        gate.write_text("# no service declaration\n")
+        self.assertNotIn(("make", "test-sample-extra"),
+                         [step.command for step in MODULE.plan_module(self.repository, "sample")])
+
     def test_discovers_owner_with_only_an_owned_service_gate(self) -> None:
         gate = self.repository / 'scripts/test/business-redis-gate.sh'
         gate.write_text('#!/bin/bash\n# ADDP_T2_OWNED_SERVICES=redis\n')

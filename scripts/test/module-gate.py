@@ -101,24 +101,18 @@ def repository_files(repository: Path, *patterns: str) -> list[str]:
     )
 
 
+def integration_scripts(repository: Path, *, hosted_only: bool = False) -> list[str]:
+    """Read each candidate once, including untracked gates in the local worktree."""
+    scripts = []
+    for path in repository_files(repository, "scripts/test/*-gate.sh"):
+        content = (repository / path).read_text(encoding="utf-8")
+        if T2_SERVICES_PATTERN.search(content) or (not hosted_only and T2_OWNED_SERVICES_PATTERN.search(content)):
+            scripts.append(path)
+    return scripts
+
+
 def hosted_t2_scripts(repository: Path) -> list[str]:
-    return [
-        path
-        for path in repository_files(repository, "scripts/test/*-gate.sh")
-        if T2_SERVICES_PATTERN.search(
-            (repository / path).read_text(encoding="utf-8")
-        )
-    ]
-
-
-def owned_t2_scripts(repository: Path) -> list[str]:
-    return [
-        path
-        for path in repository_files(repository, "scripts/test/*-gate.sh")
-        if T2_OWNED_SERVICES_PATTERN.search(
-            (repository / path).read_text(encoding="utf-8")
-        )
-    ]
+    return integration_scripts(repository, hosted_only=True)
 
 
 def required_t2_environment(script: str) -> tuple[tuple[str, ...], ...]:
@@ -147,7 +141,7 @@ def make_target(makefile: str, target: str) -> re.Match[str] | None:
     )
 
 
-def discover_modules(repository: Path) -> set[str]:
+def discover_modules(repository: Path, *, gates: list[str] | None = None) -> set[str]:
     modules = {
         path.split("/", 1)[0]
         for path in repository_files(
@@ -163,7 +157,7 @@ def discover_modules(repository: Path) -> set[str]:
         )
         if not path.startswith("scripts/test/")
     }
-    for path in sorted(set(hosted_t2_scripts(repository)) | set(owned_t2_scripts(repository))):
+    for path in integration_scripts(repository) if gates is None else gates:
         modules.add(Path(path).name.split("-", 1)[0])
     return modules
 
@@ -178,7 +172,8 @@ def platform_step(repository: Path) -> Step:
 def plan_module(repository: Path, module: str, include_platform: bool = True, go_only: bool = False) -> list[Step]:
     if not re.fullmatch(r"[a-z][a-z0-9-]*", module):
         raise ModuleGateError("MODULE must be a lowercase ADDP module name")
-    modules = discover_modules(repository)
+    gates = integration_scripts(repository)
+    modules = discover_modules(repository, gates=gates)
     if module not in modules:
         available = ", ".join(sorted(modules))
         raise ModuleGateError(f"unknown MODULE {module!r}; available modules: {available}")
@@ -247,9 +242,8 @@ def plan_module(repository: Path, module: str, include_platform: bool = True, go
             raise ModuleGateError(f"Makefile target {target} is missing for {path}")
         steps.append(Step(f"{module} C++ T1 ({runtime})", ("make", target), repository))
 
-    integration_scripts = sorted(set(hosted_t2_scripts(repository)) | set(owned_t2_scripts(repository)))
     registered_targets: set[str] = set()
-    for path in integration_scripts:
+    for path in gates:
         name = Path(path).name.removesuffix("-gate.sh")
         if name.split("-", 1)[0] != module:
             continue

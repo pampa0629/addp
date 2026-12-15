@@ -849,10 +849,11 @@ FRONTEND_PRIVATE_STORAGE_INPUTS = (
 
 def affected_modules(
     repository: Path, files: list[str], *, frontend: bool = False, include_t2_inputs: bool = True,
-    release_selection: bool = False,
+    release_selection: bool = False, registered: set[str] | None = None,
 ) -> list[str]:
     files = [path for path in files if path not in MODULE_DOCUMENTATION]
-    registered = MODULE_GATE.discover_modules(repository)
+    if registered is None:
+        registered = MODULE_GATE.discover_modules(repository)
     frontend_reads_backend_catalog = frontend and any(
         path.startswith("common/middleware/i18n/locales/") for path in files
     )
