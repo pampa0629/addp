@@ -71,6 +71,10 @@ func run() error {
 		}
 	}
 	if mode == "capture" {
+		if err := o.LoadReceiverRules(os.Stdin); err != nil {
+			return err
+		}
+		os.Stdin.Close()
 		out := os.NewFile(3, "stdout-pipe")
 		stderr := os.NewFile(4, "stderr-pipe")
 		defer out.Close()
@@ -99,7 +103,17 @@ func run() error {
 	capture := exec.Command(self, "capture", "--module", *module, "--role", *role)
 	capture.ExtraFiles = []*os.File{outR, errR}
 	capture.Stderr = os.Stderr
-	capture.Env = os.Environ()
+	// The receiver only needs the validated log settings. In particular, do
+	// not inherit service credentials or pass through whole variable prefixes.
+	capture.Env = []string{
+		"ADDP_PROCESS_INSTANCE_ID=" + o.InstanceID,
+		"ADDP_HOST_NODE_NAME=" + o.Node,
+		"ADDP_RUNTIME_LOG_ROOT=" + o.Root,
+		fmt.Sprintf("ADDP_RUNTIME_LOG_SEGMENT_BYTES=%d", o.SegmentBytes),
+		fmt.Sprintf("ADDP_RUNTIME_LOG_INSTANCE_BYTES=%d", o.InstanceBytes),
+		fmt.Sprintf("ADDP_RUNTIME_LOG_NODE_BYTES=%d", o.NodeBytes),
+		fmt.Sprintf("ADDP_RUNTIME_LOG_SOURCE_HOURS=%d", o.SourceAge/time.Hour),
+	}
 	credential, err := receiverCredential(o.Root, os.Geteuid())
 	if err != nil {
 		return err
@@ -107,7 +121,16 @@ func run() error {
 	if credential != nil {
 		capture.SysProcAttr = &syscall.SysProcAttr{Credential: credential}
 	}
+	rules, err := capture.StdinPipe()
+	if err != nil {
+		return err
+	}
 	if err = capture.Start(); err != nil {
+		return err
+	}
+	err = runtimelog.WriteReceiverRules(rules)
+	rules.Close()
+	if err != nil {
 		return err
 	}
 	outR.Close()
