@@ -992,6 +992,12 @@ def affected_modules(
                 ):
                     affected.add(module)
 
+    # Importing Common does not compile its schema tests. Direct test runners
+    # register the package above. Keep Common itself and all other inputs.
+    if release_selection:
+        common_files = [path for path in files if path.startswith("common/")]
+        if common_files and all(re.fullmatch(r"common/schema/[^/]+_test\.go", path) for path in common_files):
+            roots.remove("common")
     if "common" in roots:
         affected.add("common")
         affected.update(
