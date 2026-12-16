@@ -118,6 +118,8 @@ Go workspace 和 Runtime 的选择函数须仅由各自的命令分支调用。�
 
 `changed-gate.py` 仅改文档判定或选择器专项判定时，不因此启动 Go workspace、CDC JVM 和 Production Owner。仅修改独立的 `select_platform_scope` 函数体时，Go workspace 和 CDC JVM 不随之启动，平台自身仍检查该变化。Go 测试直接引用的文件仍按实际读取关系验证。仅改 Go 工作区或平台一致性选择函数的内部逻辑时，不因此启动 Runtime。独立的 `--runtime-paths` 分支内部调整不影响前端矩阵和 Runtime。保留对共享输入、命令分派及 Runtime 选择逻辑的校验，混合修改仍按各 Runtime 自身输入选路。
 
+Go 工作区和 CDC JVM 独立执行的 Make 目标未变且不依赖前端时，单独为前端测试和 SQL 连接池的 Playwright 清单命令添加 Node 包装不触发这两项检查。开发环境的 doctor、Jupyter、Node 依赖、启动和 Element Plus 更新脚本仍核对两版 Go 测试的直接引用。共享 Make 设置、其他开发脚本和实际 Go 或 CDC 输入继续按各自范围检查。
+
 单体镜像 `monolith/Dockerfile.prebuilt` 的权限及打包由构建登记与实际镜像验收覆盖。安装脚本 `monolith/deployment.py` 由构建登记测试直接加载。仅改这两个文件、构建登记单测或其配套说明时，不启动 Go 工作区或前端登记和矩阵。混合变更按其余路径独立选择，保留 Go 模块内测试数据与依赖清单。
 
 PR 和主线推送若仅改动单体安装脚本或构建登记单测（`scripts/ci/check-build-registration_test.py`、`scripts/ci/select-image-services_test.py`），可同时修改 `docs/guide/addp部署和开发步骤.md`。Platform consistency 与本地共用 `make test-changed`，检查 Git 空白并执行一次 `make test-build-registration`，仅在指南也变化时加验文档链接、锚点、Actions 引用及 `make test-dev-environment`。此范围不准备 Go、Node、Swagger 和前端依赖。纯指南仍走文档检查，混入其他文件、缺少比较基线、手工及定时任务沿用原选路。其他作业独立选择。

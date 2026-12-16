@@ -1899,6 +1899,39 @@ class SelectModuleGateTest(unittest.TestCase):
                 self.assertTrue(select(positive))
                 positive_base = positive["ADDP_CI_HEAD"]
 
+    def test_frontend_wrapper_preserves_go_and_cdc_consumers(self):
+        self.write(MODULE.MODULE_SELECTOR, SCRIPT.read_text())
+        changed = MODULE.load_changed_gate(self.repository)
+        output = self.repository / ".git" / "job-scopes"
+        shell = "test-%-frontend: SHELL := /bin/bash scripts/utils/node-runtime.sh --frontend\n"
+        base = ("test-go:\n\t@go test ./...\n\ntest-transfer-cdc-source-guard:\n\t@javac Receiver.java\n")
+        self.base = self.commit("Makefile", base)["ADDP_CI_HEAD"]
+        self.commit("scripts/dev/node-dependencies.sh")
+        event = self.commit("Makefile", base + shell)
+
+        def check(event, go, cdc):
+            output.write_text("")
+            changed.select_go_workspace(self.repository, event | {"GITHUB_OUTPUT": str(output)})
+            self.assertEqual(output.read_text().splitlines(), [f"go={go}", f"cdc={cdc}"])
+
+        for kind in ("pull_request", "push", "schedule"):
+            check(event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base,
+                           "ADDP_CI_SCHEDULE_BASE": self.base}, "false", "false")
+        check(event | {"ADDP_CI_EVENT": "schedule"}, "true", "true")
+        check(self.commit("Makefile", base + shell + "SHELL := /bin/sh\n"), "true", "true")
+        check(self.commit("Makefile", base + shell.replace("test-%-frontend", "test-%")), "true", "true")
+        self.commit("Makefile", base + shell)
+        check(self.commit("transfer/connect/test/SourceLeaseProbe.java"), "false", "true")
+        check(self.commit("sample/backend/service.go"), "true", "true")
+        self.base = self.commit("sample/backend/fixture_test.go", 'const input = "start.sh"')["ADDP_CI_HEAD"]
+        check(self.commit("scripts/dev/start.sh"), "true", "false")
+        self.base = self.head
+        check(self.commit("scripts/dev/new-build-step.sh"), "true", "false")
+        for extra in ("test-go: test-other-frontend", "test-go:\n\t@$(MAKE) test-sql-pool-online-runner"):
+            dependency = base.replace("test-go:", extra)
+            self.base = self.commit("Makefile", dependency)["ADDP_CI_HEAD"]
+            check(self.commit("Makefile", dependency + shell), "true", "true")
+
     def test_direct_execution_ignores_only_isolated_frontend_make_commands(self):
         gate = "common-spark-table"
         target = f"test-{gate}"

@@ -947,6 +947,12 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
             if isinstance(guard, ast.Name) and guard.id in inactive:
                 function.body.remove(node)
         if "t2_execution_inputs" in inactive:
+            # The Go command is separate. A new reference in shared module
+            # selection makes the helper relevant to that consumer again.
+            tree.body = [node for node in tree.body if not (
+                isinstance(node, ast.FunctionDef) and node.name == "frontend_make_base")]
+            if any(isinstance(node, ast.Name) and node.id == "frontend_make_base" for node in ast.walk(tree)):
+                return None
             packages = {"EXECUTION_TEST_PACKAGES", "RUSTFS_TEST_PACKAGES"}
             for node in list(tree.body):
                 if (isinstance(node, ast.Assign) and len(node.targets) == 1
@@ -1805,6 +1811,33 @@ class FrontendMatrixInputs:
         return self.affected[key]
 
 
+def frontend_make_base(repository: Path, base: str, head: str) -> str | None:
+    """Return the original Makefile only for an isolated frontend wrapper change."""
+    ancestor = merge_base(repository, base, head)
+    mode_changes = subprocess.check_output(
+        ["git", "diff", "--no-renames", "--summary", ancestor, head, "--", "Makefile"],
+        cwd=repository, text=True,
+    )
+    if not mode_changes:
+        before, after = (subprocess.check_output(
+            ["git", "show", f"{rev}:Makefile"], cwd=repository, text=True,
+        ) for rev in (ancestor, head))
+        normalized = re.sub(
+            r"(?m)(?<!\\\n)^(?:#[^\n$\\]*\n)?test-%-frontend: SHELL := "
+            r"/bin/bash scripts/utils/node-runtime\.sh --frontend\n\n?",
+            "", after,
+        )
+        normalized = re.sub(
+            r"(?m)(^test-sql-pool-online-runner: check-node-runtime[^\n]*\n(?:\t[^\n]*\n)*?\t@)"
+            r"bash scripts/utils/node-runtime\.sh --frontend -c "
+            r"'(cd console/frontend && npm exec -- playwright test [a-zA-Z0-9_./= -]+ --list)'$",
+            r"\1\2", normalized,
+        )
+        if normalized != after and normalized == before:
+            return before
+    return None
+
+
 def select_module(
     repository: Path,
     module_name: str,
@@ -1894,15 +1927,8 @@ def select_module(
     } and not changed_gate.MODULE_GATE.gate_input_covers(inputs, "Makefile"):
         # A direct shell gate has no dependency on the frontend recipe shell
         # or the Playwright listing. Keep all declared inputs and shared edits.
-        ancestor = merge_base(repository, base, head)
-        mode_changes = subprocess.check_output(
-            ["git", "diff", "--no-renames", "--summary", ancestor, head, "--", "Makefile"],
-            cwd=repository, text=True,
-        )
-        if not mode_changes:
-            before, after = (subprocess.check_output(
-                ["git", "show", f"{rev}:Makefile"], cwd=repository, text=True,
-            ) for rev in (ancestor, head))
+        before = frontend_make_base(repository, base, head)
+        if before is not None:
             # Accept only unchanged targets with one direct gate invocation.
             target = f"test-{t2_gate}"
             recipe = re.compile(
@@ -1910,19 +1936,7 @@ def select_module(
                 rf"\t@bash scripts/test/{re.escape(t2_gate)}-gate\.sh\n(?!\t)"
             )
             if recipe.search(before) and len(re.findall(rf"(?m)^[^:\n\t]*\b{target}\s*:", before)) == 1:
-                normalized = re.sub(
-                    r"(?m)(?<!\\\n)^(?:#[^\n$\\]*\n)?test-%-frontend: SHELL := "
-                    r"/bin/bash scripts/utils/node-runtime\.sh --frontend\n\n?",
-                    "", after,
-                )
-                normalized = re.sub(
-                    r"(?m)(^test-sql-pool-online-runner: check-node-runtime[^\n]*\n(?:\t[^\n]*\n)*?\t@)"
-                    r"bash scripts/utils/node-runtime\.sh --frontend -c "
-                    r"'(cd console/frontend && npm exec -- playwright test [a-zA-Z0-9_./= -]+ --list)'$",
-                    r"\1\2", normalized,
-                )
-                if normalized != after and normalized == before:
-                    files.remove("Makefile")
+                files.remove("Makefile")
     if "Makefile" in files and (frontend or t2_gate):
         make_changes = changed_gate.scoped_make_changes(repository, base, head)
         target = f"test-{module_name}-frontend" if frontend else f"test-{t2_gate}"
