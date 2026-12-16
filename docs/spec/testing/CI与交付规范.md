@@ -40,7 +40,7 @@ Go workspace 按跟踪的 Go 模块及其测试输入选择。仓库规范文档
 
 CI 选路维护按 Platform 和 Release/T2 实际执行的入口验证。对比模块选择器时，仅启用相应开关的入口消费独立插件过滤分支及实库测试包清单。参数帮助文案和模块选路单测交平台预检，参数名、默认值和公共控制流仍参与比较。前端矩阵和普通模块选择不执行独立的 Go 作业登记命令，登记本身仍按实际输入验证。仅修改独立 Release 作业的工作流比较时，前端矩阵对照两版源码确认前端路径不受影响。Release/T2 比较两版源码时排除独立的 Platform Go、Runtime、前端选择分支和这些入口专用的辅助函数。只负责比较两个选路脚本的函数、比较范围的选择和仅移除模块选择器自身及其单测的过滤由标准平台预检验证。后端内部实现过滤函数、独立镜像和单体打包选路的维护由选路测试、构建登记和前端登记验证，前端矩阵只展开实际受影响的模块。选择器与业务文件一起变化时逐项判断。打包过滤后的路径与 Git 原始差异不一致且涉及选择器自身时，保留全量前端验证。Release 模块只比较直接输出、共用步骤和消费这些输出的作业。独立选择步骤和其他作业的布尔开关不展开无关模块。显式消费选路脚本的门禁仍执行。前端登记和 T2 登记单测不触发整个模块矩阵，显式登记的消费者仍执行，例如 Neo4j 对 T2 登记单测的验证。共享逻辑变化、无法比较或存在混合业务输入时继续按受影响范围执行。
 
-构建登记和镜像选路的两个单测文件（`check-build-registration_test.py`、`select-image-services_test.py`）由平台预检的 `make test-build-registration` 执行，不扩大全仓模块、前端矩阵和三个 Go T1 的范围。Execution online 仍核对实际 Make 输入。混合改动逐项判断，构建脚本、选择器实现和显式登记输入保留各自验证。构建登记脚本 `scripts/ci/check-build-registration.py` 由平台预检执行。Release/T2 不因该脚本展开业务模块，仍验证显式登记该脚本的门禁和同一提交中的其他实际输入。
+构建登记和镜像选路的两个单测文件（`check-build-registration_test.py`、`select-image-services_test.py`）由平台预检的 `make test-build-registration` 执行，不扩大全仓模块、前端矩阵和三个 Go T1 的范围。Execution online 仍核对实际 Make 输入。混合改动逐项判断，构建脚本、选择器实现和显式登记输入保留各自验证。构建登记脚本 `scripts/ci/check-build-registration.py` 由平台预检执行。System、Develop、Transfer 的 Go T1 不消费镜像选择器源码。根 Makefile 仅变更可识别的独立测试命令时，按 `test-module` 和 `check-node-runtime` 的调用关系选择这三个作业，保留受影响的 Go 输入、共享配置和无法判断范围的验证。Release/T2 不因该脚本展开业务模块，仍验证显式登记该脚本的门禁和同一提交中的其他实际输入。
 
 Platform 的独立 Go T1、Runtime、Go workspace（含 CDC JVM）、Execution online、Connect、Common Python、Agent 和 Copilot 比较两版工作流公共配置、共享准备、各自的选择输出和执行作业。只改前端矩阵或登记时，其他作业按其余输入选择。Common Python、Agent 和 Copilot 不因构建登记脚本或独立的 `--runtime-paths` 输出逻辑变化而启动，仍检查共享路径解析、自身作业及混合改动中的模块输入。工作流文件变化时，Runtime 选择器直接检查目标版本的所有工作流，拒绝调用人工入口 `make test-engines-supermap-sgm`。仅改无关作业不启动 SuperMap C++ 编译。SuperMap 作业、共享准备、选路输出或协议输入变化时仍执行完整协议测试。Go workspace 还核对 Production Owner 作业，独立的生产者登记继续检查工作流契约。前端登记及其单测、模块选择器单测和独立 PR 证据复用函数由相应的登记与预检验证，单独变化不展开三个 Go T1。Execution online 对这些文件仍检查实际 Make 输入。共享选择、作业依赖或公共配置无法确认等价时保留验证。
 
@@ -135,6 +135,8 @@ PR 和主线推送若仅改动单体安装脚本或构建登记单测（`scripts
 PR 和主线推送只涉及已核对的 Console、Manager、System、Develop 页面、组件、API 和本地前端用例，或 Basic 资源树、引擎审批等前端输入时，Platform consistency 在空白检查及平台预检后，只准备根版本 Node 并执行 `make test-common-frontend`。Manager 预览说明可随页面修改，中英文词条变动时加验 IMG 浏览器定位文案。独立前端登记、模块测试与构建、IAM 等直接门禁仍按完整差异选择。Online 场景与夹具、工具链、其他平台消费者的输入或后端混合变更保留完整检查。没有比较基线时不启用该精简范围。
 
 完整 Platform consistency 通过 `make test-platform-checks` 首先执行 `make test-common-frontend`，使用根 Node 版本，失败即终止该作业。本地可用同一入口单独验证共享前端契约。纯文档快检按已有选路执行。PR、主线推送和有基线的定时检查复用文档 T0 与书稿的纯变更判定，命中时不分配 Frontend CI registration Runner，原文档或书稿门禁照常执行。混入前端或 CI 输入时仍校验前端登记。System Cleanup PG实际消费Hosted唯一观察器，须经 `ADDP_T2_INPUT_FILES` 登记观察器／支持／机器契约；改名同步真消费者，无旧别名。
+
+镜像专项由 Platform consistency 执行 `make test-frontend-ci-registration` 并检查结果，独立前端登记作业在分配 Runner 前跳过，不展开模块矩阵。其他范围的前端矩阵直接使用原事件和基线。
 
 PR 自动触发并选中前端登记时，登记按 PR 分组，前端矩阵按 PR 和模块分组。同组新作业到达时取消旧作业。新矩阵未选中的模块不会触发替换。手工重跑、主线推送、定时和手工派发按运行 ID 隔离，其他门禁保留各轮结果。
 

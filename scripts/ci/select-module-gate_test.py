@@ -13,6 +13,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -37,7 +38,7 @@ class SelectModuleGateTest(unittest.TestCase):
         seed = tempfile.TemporaryDirectory()
         cls.addClassCleanup(seed.cleanup)
         cls.seed = Path(seed.name)
-        subprocess.run(["git", "init", "-q"], cwd=cls.seed, check=True)
+        subprocess.run(["git", "init", "-q", "-b", "fixture"], cwd=cls.seed, check=True)
         files = {
             ".gitignore": "__pycache__/\n",
             "common/go.mod": "module github.com/addp/common\n",
@@ -77,8 +78,11 @@ class SelectModuleGateTest(unittest.TestCase):
             ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "fixture"],
             cwd=repository, check=True,
         )
-        # Only this helper advances HEAD. A push uses the preceding commit,
-        # while a PR may still compare against an older fixture.
+        # The fixture owns this branch. Git normally writes a loose ref on
+        # commit. Let Git resolve HEAD on other ref backends (e.g. reftable).
+        branch = repository / ".git/refs/heads/fixture"
+        if branch.is_file():
+            return branch.read_text().strip()
         return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repository, text=True).strip()
 
     def commit(self, relative_path: str, content: str = "change\n") -> dict[str, str]:
@@ -226,7 +230,8 @@ class SelectModuleGateTest(unittest.TestCase):
         event = self.commit("common/schema/oceanbase_discovery_test.go")
         release = event | {"ADDP_CI_RELEASE_SELECTION": "true"}
         for kind in ("pull_request", "push", "schedule"):
-            env = release | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base}
+            env = self.prepare_release(release | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base,
+                                                  "ADDP_CI_SCHEDULE_BASE": self.base})
             for owner in ("common", "meta", "security", "inference", "quality", "standard"):
                 with self.subTest(event=kind, module=owner):
                     self.assertEqual(owner not in {"quality", "standard"}, MODULE.select_module(self.repository, owner, env)[0])
@@ -577,15 +582,31 @@ class SelectModuleGateTest(unittest.TestCase):
                 self.assertEqual(expected, selected(event | {
                     "ADDP_CI_EVENT": "schedule", "ADDP_CI_SCHEDULE_BASE": self.base,
                 }))
-        self.base = self.head
+        makefile = (
+            "test-module: check-node-runtime\n\t@true\n"
+            "check-node-runtime:\n\t@true\n"
+            "test-sample-db:\n\t@bash scripts/test/sample-db-gate.sh\n"
+        )
+        self.base = self.commit("Makefile", makefile)["ADDP_CI_HEAD"]
         registration = self.commit("scripts/ci/check-build-registration.py", "# platform preflight\n")
+        image = self.commit("scripts/ci/select-image-services.py", "# image plan\n")
+        revised = makefile.replace("sample-db-gate.sh", "sample-db-review-gate.sh")
+        isolated = self.commit("Makefile", revised)
         mixed = self.commit("develop/backend/internal/service/runner.go", "package service\n")
-        for change, expected in ((registration, set()), (mixed, {"develop"})):
+        shared = self.commit("Makefile", revised + "SHELL := /bin/bash\n")
+        for change, expected in ((registration, set()), (image, set()), (isolated, set()),
+                                 (mixed, {"develop"}), (shared, set(owners))):
             for kind in ("pull_request", "push", "schedule"):
                 with self.subTest(kind=kind, expected=expected):
                     self.assertEqual(expected, selected(change | {
                         "ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base,
                     }))
+        for parent in ("test-module", "check-node-runtime"):
+            with self.subTest(parent=parent):
+                dependency = f"{parent}: test-sample-db"
+                self.base = self.commit("Makefile", makefile.replace(f"{parent}:", dependency))["ADDP_CI_HEAD"]
+                event = self.commit("Makefile", revised.replace(f"{parent}:", dependency))
+                self.assertEqual(set(owners), selected(event))
         self.assertEqual(set(owners), selected(event | {"ADDP_CI_EVENT": "schedule"}))
         self.assertEqual(set(owners), selected(event | {"ADDP_CI_EVENT": "workflow_dispatch"}))
 
@@ -2086,8 +2107,9 @@ class SelectModuleGateTest(unittest.TestCase):
             base = self.commit(path, (SCRIPT.parents[2] / path).read_text())["ADDP_CI_HEAD"]
 
         def selected(env):
+            selection = self.prepare_release(env)
             return {gate for gate in gates if MODULE.select_module(
-                self.repository, gate.split("-")[0], env | {"ADDP_CI_RELEASE_SELECTION": "true"},
+                self.repository, gate.split("-")[0], selection,
                 t2_gate=gate, t2_execution_inputs=gate in redis)[0]}
 
         self.push("business/scripts/online-raster-profile-curvature-fixture.py")
@@ -2143,8 +2165,9 @@ class SelectModuleGateTest(unittest.TestCase):
         self.base = self.commit(path, workflow)["ADDP_CI_HEAD"]
 
         def selected(env):
+            selection = self.prepare_release(env)
             return {gate for gate in gates if MODULE.select_module(
-                self.repository, gate.split("-")[0], env | {"ADDP_CI_RELEASE_SELECTION": "true"},
+                self.repository, gate.split("-")[0], selection,
                 t2_gate=gate, t2_execution_inputs=True,
             )[0]}
 
@@ -2918,5 +2941,25 @@ class SelectModuleGateTest(unittest.TestCase):
         self.assertTrue(MODULE.select_module(self.repository, "develop", event, frontend=True)[0])
 
 
+def run_group(names):
+    # Tests patch the process environment and imported modules. Each group
+    # needs its own interpreter and fixture repository.
+    return subprocess.run(
+        [sys.executable, str(Path(__file__).resolve()), *names],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+
+
 if __name__ == "__main__":
-    unittest.main()
+    if len(sys.argv) > 1 or (os.cpu_count() or 1) < 2:
+        unittest.main()
+    suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
+    names = [case.id().removeprefix("__main__.") for group in suite for case in group]
+    if len(names) < 2:
+        unittest.main()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(run_group, (names[::2], names[1::2])))
+    for result in results:
+        sys.stderr.write(result.stdout)
+    if any(result.returncode for result in results):
+        sys.exit(1)

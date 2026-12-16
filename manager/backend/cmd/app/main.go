@@ -201,7 +201,7 @@ func Run(parent context.Context) error {
 	protectionReadBoundary := managerprotection.NewReadBoundary(protectionStore, db, buildinfo.ProcessInstanceID())
 	projectionRunner := projectionstore.NewRunner(protectionStore, securityClient, systemServiceClient, 30*time.Second,
 		managerprotection.NewAcknowledgementBarrier(db, protectionReadBoundary, searchService))
-	protectionReadBoundary.SetTenantObserver(projectionRunner.ObserveTenant)
+	protectionReadBoundary.SetTenantWaiter(projectionRunner.WaitForTenant)
 	dataProfileService := service.NewDataProfileService(dataProfileRepo, dataProfileExecutionRepo, dataProfileSampler, protectionStore)
 	dataProfileService.SetResultReadChecker(systemServiceClient)
 	dataProfileService.SetAuthorizationIssuer(commonClient.NewSystemExecutionAuthorizationClient(cfg.SystemServiceURL, nil))

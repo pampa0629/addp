@@ -1592,8 +1592,16 @@ def select_owner_go_runners(repository: Path, environment: dict[str, str]) -> No
                                   "scripts/test/changed-gate.py"))}
     shared.difference_update(changed_gate.COMMON_GUIDES)
     shared.difference_update(changed_gate.BUILD_REGISTRATION_TESTS)
-    # Platform validates build and Online registration independently of Go-only T1.
-    shared.discard("scripts/ci/check-build-registration.py")
+    # Image plans and build registration are checked by platform preflight.
+    shared.difference_update({"scripts/ci/check-build-registration.py", "scripts/ci/select-image-services.py"})
+    if "Makefile" in shared:
+        changes = changed_gate.scoped_make_changes(repository, base, head)
+        # GO_ONLY enters test-module after check-node-runtime. Retain shared
+        # settings and unknown recipes, even alongside an image selector edit.
+        if changes and not changed_gate.make_targets_read_changes(
+            repository, ("test-module", "check-node-runtime"), changes,
+        ):
+            shared.remove("Makefile")
     shared.difference_update(path for path in changed_gate.REGISTRATION_ONLY_FILES if path.startswith("scripts/ci/"))
     if CHANGE_SELECTOR in shared and frontend_change_selector_unchanged(repository, base, head):
         shared.remove(CHANGE_SELECTOR)

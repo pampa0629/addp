@@ -63,6 +63,15 @@ func (s *Storage) PopulateServiceCredentialSession(
 	var row serviceCredentialSessionRow
 	var result *gorm.DB
 	db := s.dbFromContext(ctx)
+	// Serialize with tenant provisioning before reading either authorization
+	// snapshot. The family write still rechecks the version under the same lock.
+	client, ok := requester.GetClient().(*Client)
+	if !ok || client.servicePrincipalID == nil || *client.servicePrincipalID <= 0 {
+		return fosite.ErrInvalidGrant
+	}
+	if _, err := iam.NewRepository(db).LockPrincipal(ctx, *client.servicePrincipalID); err != nil {
+		return repositoryErrorToFosite(err)
+	}
 	issuedAt := issuanceTimeExpression(db)
 	// Grant validity uses the transaction clock independently of the issuance projection.
 	eligibilityTime := "now()"
@@ -139,7 +148,7 @@ func (s *Storage) PopulateServiceCredentialSession(
 	default:
 		return fosite.ErrInvalidRequest
 	}
-	if result.Error != nil || result.RowsAffected != 1 {
+	if result.Error != nil || result.RowsAffected != 1 || row.PrincipalID != *client.servicePrincipalID {
 		return fosite.ErrInvalidGrant
 	}
 

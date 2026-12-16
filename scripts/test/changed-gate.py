@@ -193,6 +193,16 @@ def pull_request_base(repository: Path, head: str, environment: dict[str, str]) 
     return base
 
 
+PLATFORM_TEST_RECIPES = re.compile(
+    r"(?m)(?<!\\\n)^(test-(?:platform-preflight|platform-checks|python-ci-registration)):"
+    r"[ \t]*(?:#[^\n]*)?(?<!\\)\n((?:\t[^\n]*\n)+)"
+)
+PLATFORM_TEST_COMMAND = re.compile(
+    r"\t@(?:\$\(MAKE\)(?: test-[a-z0-9-]+)+(?: -j1)?"
+    r"|\$\(MAKE\) test-dev-lifecycle \$\$\{PLATFORM_ONLINE_TARGETS:-test-online-runner\} -j1"
+    r"|python3 scripts/(?:ci|test)/[a-z0-9-]+_test\.py"
+    r'|python3 scripts/ci/check-python-ci-registration\.py --repository "\$\(CURDIR\)")'
+)
 TEST_RECIPE = re.compile(
     r"(?m)(?<!\\\n)^(test-[a-z0-9-]+):[ \t]*(?:#[^\n]*)?\n"
     r"\t@bash scripts/test/[a-z0-9-]+-gate\.sh(?: \$\(([A-Z][A-Z0-9_]*_TEST_ARGS)\))?\n"
@@ -211,7 +221,7 @@ def scoped_make_changes(repository: Path, base: str, head: str) -> frozenset[str
     if mode_changes:
         return frozenset()
     before, after = (
-        subprocess.check_output(["git", "show", f"{rev}:Makefile"], cwd=repository, text=True)
+        subprocess.check_output(["git", "show", f"{rev}:Makefile"], cwd=repository).decode()
         for rev in (ancestor, head)
     )
     readme_targets = set()
@@ -241,6 +251,14 @@ def scoped_make_changes(repository: Path, base: str, head: str) -> frozenset[str
     def normalize(source: str) -> tuple[str, dict[str, tuple[str, str]]]:
         recipes = {}
         spans = []
+        # Only the bodies of known platform test targets can be isolated.
+        # Preserve headers, prerequisites and all other Makefile content.
+        for recipe in PLATFORM_TEST_RECIPES.finditer(source):
+            target, body = recipe.groups()
+            if (all(PLATFORM_TEST_COMMAND.fullmatch(line) for line in body.split("\n")[:-1])
+                    and len(re.findall(rf"(?m)^(?!\t)[^:\n]*\b{re.escape(target)}\s*:", source)) == 1):
+                recipes[target] = (body, "")
+                spans.append((*recipe.span(2), ""))
         for recipe in TEST_RECIPE.finditer(source):
             target, variable = recipe.groups()
             if source[recipe.end():].startswith("\t") or len(re.findall(

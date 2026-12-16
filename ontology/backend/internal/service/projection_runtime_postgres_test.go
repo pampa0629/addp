@@ -19,6 +19,7 @@ import (
 	"github.com/addp/ontology/internal/semantic"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 type testProjectionAuthorizer func(context.Context, *repository.ProjectionWork, execution.Lease) (*client.InternalTaskAccess, error)
@@ -81,15 +82,32 @@ func runtimeFixtureIssuer(actor models.Actor) testAuthorizationIssuer {
 	})
 }
 
+type projectionQueryCounter struct {
+	logger.Interface
+	statements int
+}
+
+func (c *projectionQueryCounter) Trace(context.Context, time.Time, func() (string, int64), error) {
+	c.statements++
+}
+
 func testProjectionRuntime(t *testing.T, db *gorm.DB, s *RevisionService, actor models.Actor) {
 	ctx := context.Background()
 	repo := repository.NewRevisionRepository(db)
+	t.Run("idle_poll_is_one_read", func(t *testing.T) {
+		counter := &projectionQueryCounter{Interface: db.Logger}
+		idle := repository.NewRevisionRepository(db.Session(&gorm.Session{Logger: counter}))
+		lease, err := idle.PollProjection(ctx, "idle", 30*time.Second)
+		if err != nil || lease != nil || counter.statements != 1 {
+			t.Fatalf("idle poll: lease=%v statements=%d err=%v", lease != nil, counter.statements, err)
+		}
+	})
 	definition := func() semantic.Definition {
 		return testDefinition("runtime_" + strings.ReplaceAll(uuid.NewString(), "-", ""))
 	}
 	claim := func(r *models.Revision) execution.Lease {
 		t.Helper()
-		lease, err := repo.ClaimProjection(ctx, "test-runtime", 30*time.Second)
+		lease, err := repo.PollProjection(ctx, "test-runtime", 30*time.Second)
 		if err != nil || lease == nil || lease.ExecutionID != *r.BuildExecutionID {
 			t.Fatalf("claim: %v %v", lease, err)
 		}
@@ -346,8 +364,8 @@ func testProjectionRuntime(t *testing.T, db *gorm.DB, s *RevisionService, actor 
 		if err := db.Model(&execution.TaskExecution{}).Where("execution_id=?", l.ExecutionID).Update("lease_expires_at", gorm.Expr("clock_timestamp()-interval '1 second'")).Error; err != nil {
 			t.Fatal(err)
 		}
-		if err := repo.RecoverProjections(ctx); err != nil {
-			t.Fatal(err)
+		if lease, err := repo.PollProjection(ctx, "recovery", 30*time.Second); err != nil || lease != nil {
+			t.Fatalf("recovery poll: lease=%v err=%v", lease != nil, err)
 		}
 		if err := repo.ActivateProjection(ctx, l, receipt); err == nil {
 			t.Fatal("stale lease activated")
@@ -399,8 +417,8 @@ func testProjectionRuntime(t *testing.T, db *gorm.DB, s *RevisionService, actor 
 		if err := db.Model(&execution.TaskExecution{}).Where("execution_id=?", l.ExecutionID).Update("lease_expires_at", gorm.Expr("clock_timestamp()-interval '1 second'")).Error; err != nil {
 			t.Fatal(err)
 		}
-		if err := repo.RecoverProjections(ctx); err != nil {
-			t.Fatal(err)
+		if lease, err := repo.PollProjection(ctx, "recovery", 30*time.Second); err != nil || lease != nil {
+			t.Fatalf("recovery poll: lease=%v err=%v", lease != nil, err)
 		}
 		assertState(r, "failed", execution.ExecutionStatusFailed, nil)
 	})
