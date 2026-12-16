@@ -3,11 +3,13 @@ package mysql
 import (
 	"errors"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/addp/common/infra/database"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 func TestConnectionConfiguration(t *testing.T) {
@@ -119,5 +121,51 @@ func TestPlatformConnectionAgainstMySQL(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+type batchRow struct {
+	ID        uint
+	DeletedAt gorm.DeletedAt
+}
+
+func (batchRow) TableName() string { return "meta.meta_item" }
+
+func TestPrimaryBatchSQL(t *testing.T) {
+	for _, version := range []string{"8.0.46", "5.7.25-OceanBase_CE-v4.4.2.1"} {
+		dial, err := Dialector(database.Config{DBName: "meta"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := dial.(*platformDialector)
+		d.SkipInitializeWithVersion = true
+		d.ServerVersion = version
+		db, err := gorm.Open(d, &gorm.Config{DryRun: true, DisableAutomaticPing: true, SkipDefaultTransaction: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pool, err := db.DB()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pool.Close()
+		table := "`meta`.`meta_item`"
+		if version == "8.0.46" {
+			table += " FORCE INDEX (PRIMARY)"
+		}
+		batch := func() *gorm.DB { return database.PrimaryBatch(db, &batchRow{}, []uint{3, 5}).Where("tenant_id = ?", 7) }
+		var rows []batchRow
+		read := batch().Order("id").Clauses(clause.Locking{Strength: "UPDATE"}).Find(&rows)
+		write := batch().Update("name", "new")
+		for _, q := range []*gorm.DB{read, write} {
+			sql := q.Statement.SQL.String()
+			if q.Error != nil || strings.Contains(sql, "FORCE INDEX") != (version == "8.0.46") || !strings.Contains(sql, table+" ") ||
+				!strings.Contains(sql, "id IN (?,?)") || !strings.Contains(sql, "tenant_id = ?") ||
+				!strings.Contains(sql, "`meta_item`.`deleted_at` IS NULL") ||
+				(q == read && !strings.HasSuffix(sql, "ORDER BY id FOR UPDATE")) ||
+				(q == write && !strings.HasPrefix(sql, "UPDATE "+table+" SET ")) {
+				t.Fatalf("%s: %s %v", version, sql, q.Error)
+			}
+		}
 	}
 }

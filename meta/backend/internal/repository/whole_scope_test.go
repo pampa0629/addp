@@ -3,6 +3,7 @@ package repository
 import (
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	commonModels "github.com/addp/common/models"
@@ -95,7 +96,10 @@ func TestCompositionLockSet(t *testing.T) {
 	must(db.Callback().Query().After("gorm:query").Register("test:lockset", func(tx *gorm.DB) {
 		if ids, ok := tx.Statement.Dest.(*[]uint); ok {
 			if _, ok := tx.Statement.Clauses["FOR"]; !ok {
-				t.Error("missing row lock")
+				return
+			}
+			if !strings.Contains(tx.Statement.SQL.String(), "id IN (") || strings.Contains(tx.Statement.SQL.String(), "WITH RECURSIVE") {
+				t.Error("expected exact primary batch lock")
 			}
 			locked = append(locked, slices.Clone(*ids))
 		}

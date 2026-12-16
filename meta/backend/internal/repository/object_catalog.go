@@ -8,6 +8,7 @@ import (
 	"time"
 
 	commonclient "github.com/addp/common/client"
+	"github.com/addp/common/infra/database"
 	"github.com/addp/meta/internal/metapath"
 	"github.com/addp/meta/internal/models"
 	"github.com/addp/meta/internal/scanresource"
@@ -65,16 +66,38 @@ func (r *ScanRepository) SoftDeleteMissingObjectItems(ctx context.Context, root 
 		WHERE n.tenant_id = ? AND n.engine_id = ? AND n.deleted_at IS NULL
 	) SELECT id FROM scope`
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var existing []models.MetaItem
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "fingerprint").Where("tenant_id = ? AND engine_id = ?", root.TenantID, root.EngineID).
+		// Discover scope without locking a recursive scan. Lock only missing
+		// candidates in primary key order and recheck their identity after waiting.
+		type candidate struct {
+			ID, NodeID  uint
+			Fingerprint string
+		}
+		var candidates []candidate
+		if err := tx.Model(&models.MetaItem{}).Select("id", "node_id", "fingerprint").Where("tenant_id = ? AND engine_id = ?", root.TenantID, root.EngineID).
 			Where("node_id IN ("+scope+")", root.ID, root.TenantID, root.EngineID, root.TenantID, root.EngineID).
-			Order("id").Find(&existing).Error; err != nil {
+			Order("id").Find(&candidates).Error; err != nil {
 			return err
 		}
-		var missing []string
-		for _, item := range existing {
-			if !observed[item.Fingerprint] {
-				missing = append(missing, item.Fingerprint)
+		candidates = slices.DeleteFunc(candidates, func(row candidate) bool { return observed[row.Fingerprint] })
+		missing := make([]string, 0, len(candidates))
+		locked := make(map[string]uint, len(candidates))
+		for batch := range slices.Chunk(candidates, commonclient.ManagerContentBatchLimit) {
+			ids := make([]uint, len(batch))
+			for i, row := range batch {
+				ids[i] = row.ID
+			}
+			var rows []candidate
+			if err := database.PrimaryBatch(tx, &models.MetaItem{}, ids).Select("id", "node_id", "fingerprint").
+				Where("tenant_id = ? AND engine_id = ?", root.TenantID, root.EngineID).
+				Order("id").Clauses(clause.Locking{Strength: "UPDATE"}).Find(&rows).Error; err != nil {
+				return err
+			}
+			for _, row := range rows {
+				// Rows can disappear, move, or be renamed between the two reads.
+				if i, ok := slices.BinarySearch(ids, row.ID); ok && row == batch[i] {
+					missing = append(missing, row.Fingerprint)
+					locked[row.Fingerprint] = row.ID
+				}
 			}
 		}
 		// Lock the inventory first, then stage *all* deletion records before
@@ -126,7 +149,11 @@ func (r *ScanRepository) SoftDeleteMissingObjectItems(ctx context.Context, root 
 		}
 		now := time.Now()
 		for _, update := range updates {
-			result := tx.Model(&models.MetaItem{}).
+			batchIDs := make([]uint, len(update.keys))
+			for i, key := range update.keys {
+				batchIDs[i] = locked[key]
+			}
+			result := database.PrimaryBatch(tx, &models.MetaItem{}, batchIDs).
 				Where("tenant_id = ? AND engine_id = ? AND fingerprint IN ?", root.TenantID, root.EngineID, update.keys).
 				Updates(map[string]any{"deleted_at": now, "index_delete_operation_id": update.operation})
 			if result.Error != nil {

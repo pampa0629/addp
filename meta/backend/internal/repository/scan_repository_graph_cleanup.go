@@ -3,14 +3,17 @@ package repository
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/addp/common/dataitem"
 	"github.com/addp/common/format"
+	"github.com/addp/common/infra/database"
 	commonjson "github.com/addp/common/jsonmap"
 	"github.com/addp/meta/internal/metaattr"
 	"github.com/addp/meta/internal/models"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	"gorm.io/gorm/schema"
 )
 
 const wholeDescendants = `WITH RECURSIVE scope(id) AS (
@@ -42,10 +45,20 @@ func (r *ScanRepository) LockComposition(ctx context.Context, root *models.MetaN
 	if whole {
 		target = target.Or("node_id IN ("+wholeDescendants+")", args...)
 	}
-	var ids []uint
-	lock := func(model any, filter *gorm.DB) error {
-		return db.Unscoped().Model(model).Where("tenant_id = ? AND engine_id = ?", root.TenantID, root.EngineID).
-			Where(filter).Order("id").Clauses(clause.Locking{Strength: "UPDATE"}).Pluck("id", &ids).Error
+	lock := func(model schema.Tabler, filter *gorm.DB) error {
+		var ids []uint
+		if err := db.Unscoped().Model(model).Where("tenant_id = ? AND engine_id = ?", root.TenantID, root.EngineID).
+			Where(filter).Order("id").Pluck("id", &ids).Error; err != nil {
+			return err
+		}
+		for batch := range slices.Chunk(ids, 256) {
+			var locked []uint
+			if err := database.PrimaryBatch(db.Unscoped(), model, batch).Where("tenant_id = ? AND engine_id = ?", root.TenantID, root.EngineID).
+				Order("id").Clauses(clause.Locking{Strength: "UPDATE"}).Pluck("id", &locked).Error; err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	if err := lock(&models.MetaItem{}, target); err != nil {
 		return err

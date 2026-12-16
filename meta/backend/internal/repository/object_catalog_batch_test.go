@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	commonclient "github.com/addp/common/client"
@@ -112,5 +113,58 @@ func TestObjectInventoryBatchOrderAndRollback(t *testing.T) {
 	must(run())
 	if updates != 3 {
 		t.Fatal("repeated inventory mutated deleted rows")
+	}
+}
+
+// Simulate a committed change between discovering candidates and locking
+// them. A lock wait must not turn a moved or renamed item into a deletion.
+func TestObjectInventoryRechecksLockedRows(t *testing.T) {
+	db := openScanRepositoryTestDB(t)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	pool, err := db.DB()
+	must(err)
+	defer pool.Close()
+	root := models.MetaNode{ID: 1, TenantID: 7, EngineID: 9, NodeType: "bucket", Name: "root"}
+	must(db.Create(&root).Error)
+	for id, fp := range []string{"moved", "renamed", "concurrent", "missing", "observed"} {
+		must(db.Create(&models.MetaItem{ID: uint(id + 1), TenantID: 7, EngineID: 9, NodeID: 1, Name: fp, Fingerprint: fp}).Error)
+	}
+	var locks int
+	must(db.Callback().Query().Before("gorm:query").Register("test:between", func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Clauses["FOR"]; !ok {
+			return
+		}
+		if _, ok := tx.Statement.Model.(*models.MetaItem); !ok {
+			return
+		}
+		locks++
+		if locks == 1 {
+			tx.AddError(tx.Session(&gorm.Session{NewDB: true}).Exec("UPDATE meta.meta_item SET node_id=2 WHERE id=1").Error)
+			tx.AddError(tx.Session(&gorm.Session{NewDB: true}).Exec("UPDATE meta.meta_item SET fingerprint='changed' WHERE id=2").Error)
+			tx.AddError(tx.Session(&gorm.Session{NewDB: true}).Exec("UPDATE meta.meta_item SET deleted_at=CURRENT_TIMESTAMP WHERE id=3").Error)
+		}
+	}))
+	must(db.Callback().Query().After("gorm:query").Register("test:exact", func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Clauses["FOR"]; !ok {
+			return
+		}
+		if _, ok := tx.Statement.Model.(*models.MetaItem); !ok {
+			return
+		}
+		sql := tx.Statement.SQL.String()
+		if strings.Contains(sql, "WITH RECURSIVE") || !strings.Contains(sql, "id IN (?,?,?,?)") {
+			t.Errorf("unexpected inventory lock: %s", sql)
+		}
+	}))
+	must(NewScanRepository(db).SoftDeleteMissingObjectItems(t.Context(), &root, map[string]bool{"observed": true}))
+	var changes []string
+	must(db.Model(&models.ObjectIndexDeletion{}).Pluck("fingerprint", &changes).Error)
+	if locks != 1 || !slices.Equal(changes, []string{"missing"}) {
+		t.Fatalf("locks=%d changes=%v", locks, changes)
 	}
 }
