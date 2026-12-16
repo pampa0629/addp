@@ -761,7 +761,7 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
             elif not (isinstance(node, ast.FunctionDef) and node.name in {"main", "select_platform_scope"}):
                 if any(isinstance(ref, ast.Name) and ref.id in predicates for ref in ast.walk(node)):
                     return None
-        if consumer in {"runtime", "platform-checks", "platform-python"}:
+        if consumer in {"runtime", "platform-checks", "platform-python", "go-workspace"}:
             # This control only routes platform preflight and frontend registration.
             for node in tree.body:
                 if isinstance(node, ast.FunctionDef) and node.name == "selector_checks_only":
@@ -783,11 +783,13 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
                         stmt.body = [ast.Pass()]
         if consumer in {"frontend-paths", "frontend-matrix", "platform-checks"}:
             return tree
-    if consumer in {"runtime", "platform-python"}:
+    if consumer in {"runtime", "platform-python", "go-workspace"}:
         # Module-based Python jobs also bypass the separate Runtime command.
         # Only mask bodies referenced exclusively from their own CLI branch.
         main = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main"), None)
-        commands = [("go_workspace", "select_go_workspace"), ("platform_ci", "select_platform_scope")]
+        commands = [("platform_ci", "select_platform_scope")]
+        if consumer != "go-workspace":
+            commands.append(("go_workspace", "select_go_workspace"))
         if consumer == "platform-python":
             commands.append(("runtime_jobs", "select_runtime_jobs"))
         for flag, name in commands:
@@ -947,12 +949,18 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
         # the decision to use it, the event guards and the business inputs.
         if consumer not in {"frontend", "without-pr-evidence"}:
             evidence_helpers = {"release_gate_steps", "record_release_pr_coverage", "schedule_push_coverage"}
+            # These two helpers are private to evidence collection. Preserve
+            # signatures, decorators and any new reference from input selection.
+            readers = {"same_tree_pr_jobs", "actions_api"}
+            for node in tree.body:
+                if isinstance(node, ast.FunctionDef) and node.name in readers:
+                    node.body = [ast.Pass()]
             tree.body = [node for node in tree.body
                          if not (isinstance(node, ast.FunctionDef) and node.name in evidence_helpers)]
             for node in tree.body:
-                if isinstance(node, ast.FunctionDef) and node.name in {"main", "record_push_coverage"}:
-                    continue
-                if any(isinstance(ref, ast.Name) and ref.id in evidence_helpers for ref in ast.walk(node)):
+                dispatcher = isinstance(node, ast.FunctionDef) and node.name in {"main", "record_push_coverage"}
+                forbidden = readers if dispatcher else readers | evidence_helpers
+                if any(isinstance(ref, ast.Name) and ref.id in forbidden for ref in ast.walk(node)):
                     return None
         # CLI help text is not an option name, action or default.
         for parser in tree.body:
