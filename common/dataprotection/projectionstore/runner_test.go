@@ -12,9 +12,13 @@ import (
 type runnerChangeSource struct {
 	batch            *dataprotection.ProjectionChangesResponse
 	acknowledgements []string
+	tenants          chan uint
 }
 
-func (s *runnerChangeSource) ListProtectionProjectionChangesForTenant(context.Context, uint, string, int) (*dataprotection.ProjectionChangesResponse, error) {
+func (s *runnerChangeSource) ListProtectionProjectionChangesForTenant(_ context.Context, id uint, _ string, _ int) (*dataprotection.ProjectionChangesResponse, error) {
+	if s.tenants != nil {
+		s.tenants <- id
+	}
 	return s.batch, nil
 }
 
@@ -76,5 +80,39 @@ func TestRunnerDoesNotAcknowledgeUntilPostCommitBarrierSucceeds(t *testing.T) {
 	}
 	if len(source.acknowledgements) != 1 || source.acknowledgements[0] != "cursor-1" {
 		t.Fatalf("acknowledgements = %#v", source.acknowledgements)
+	}
+}
+
+func TestWaitForTenantUsesBackgroundCheckpoint(t *testing.T) {
+	store, err := Migrate(openProjectionStoreDB(t), "manager", "manager", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := &runnerChangeSource{tenants: make(chan uint, 8)}
+	source.batch = &dataprotection.ProjectionChangesResponse{SchemaVersion: dataprotection.ProjectionChangesSchemaV1}
+	runner := NewRunner(store, source, nil, time.Hour, nil)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	runner.Start(ctx)
+	if err := runner.WaitForTenant(ctx, 7); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.EnsureCurrent(ctx, 7); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.EnsureCurrent(ctx, 8); !errors.Is(err, ErrNotInitialized) {
+		t.Fatal("other tenant initialized", err)
+	}
+	if err := runner.WaitForTenant(ctx, 8); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.EnsureCurrent(ctx, 8); err != nil {
+		t.Fatal(err)
+	}
+	if len(source.tenants) != 2 {
+		t.Fatalf("unexpected sync count %d", len(source.tenants))
+	}
+	if first, second := <-source.tenants, <-source.tenants; first != 7 || second != 8 {
+		t.Fatalf("first reads triggered sync for tenants %d, %d", first, second)
 	}
 }

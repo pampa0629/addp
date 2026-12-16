@@ -401,3 +401,40 @@ func TestOAuthServiceTokenSourceRejectsUnexpectedScope(t *testing.T) {
 		t.Fatalf("Token() error = %#v", err)
 	}
 }
+
+func TestIssuerChecksAuthorizationVersionBeforeReusingServiceToken(t *testing.T) {
+	issued := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		issued++
+		fmt.Fprintf(w, `{"access_token":"addp_at_test%d","token_type":"Bearer","expires_in":300}`, issued)
+	}))
+	defer server.Close()
+	s, err := NewOAuthServiceTokenSource(server.URL, "addp-system", testServiceClientSecret, server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	version := int64(5)
+	s.SetAuthorizationVersionReader(func(ctx context.Context, client string) (int64, error) {
+		if client != "addp-system" {
+			t.Fatal("wrong principal")
+		}
+		return version, ctx.Err()
+	})
+	check := func(tenant uint, want string) {
+		t.Helper()
+		if got, err := s.Token(t.Context(), tenant); err != nil || got != want {
+			t.Fatal("unexpected cache selection", err)
+		}
+	}
+	check(2, "addp_at_test1")
+	check(2, "addp_at_test1")
+	check(3, "addp_at_test2")
+	version = 7
+	check(2, "addp_at_test3")
+	check(3, "addp_at_test4")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if token, err := s.Token(ctx, 3); err == nil || token != "" || issued != 4 {
+		t.Fatal("version read failed open")
+	}
+}
