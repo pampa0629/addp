@@ -498,6 +498,107 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def platform_pr_coverage(repository: Path, environment: dict[str, str], services: list[str]) -> dict[str, str]:
+    """Fetch one PR attempt for the independent consumers of platform-build-scope."""
+    if (environment.get("ADDP_CI_EVENT") != "push" or environment.get("GITHUB_REF") != "refs/heads/main"
+            or not environment.get("GH_TOKEN") or not environment.get("GITHUB_ENV")
+            or environment.get("ADDP_CI_REPORT_IMAGE_PLAN") != "true"):
+        return {}
+    head = environment["ADDP_CI_HEAD"]
+    try:
+        event = json.loads(Path(environment["GITHUB_EVENT_PATH"]).read_text())
+        if (event["ref"] != environment["GITHUB_REF"] or event["after"] != head
+                or event["forced"] is not False or not re.fullmatch("[a-f0-9]{40}", event["before"])):
+            return {}
+        selector = runpy.run_path(str(Path(__file__).with_name("select-module-gate.py")))
+        workflow = selector["workflow_snapshots"](repository, head, head, PLATFORM_WORKFLOW)[0]
+        if not workflow:
+            return {}
+        gates = platform_pr_gates(workflow, services)
+        evidence = dict(environment, ADDP_CI_BEFORE=event["before"], ADDP_CI_GH_TOKEN=environment["GH_TOKEN"])
+        coverage = {}
+        for job, record, logs, url in selector["same_tree_pr_jobs"](repository, evidence, "platform-ci.yml", gates):
+            if (record.get("workflow") != workflow["name"] or record.get("failure_stage") is not None
+                    or record.get("gate_outcome") not in (None, "success")):
+                continue
+            for key in verified_platform_outputs(repository, record["job"], job["steps"], logs, services):
+                coverage[key] = url
+        return coverage
+    except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as error:
+        print(f"Platform PR evidence unavailable ({type(error).__name__}), running selected jobs.", file=sys.stderr)
+        return {}
+
+
+# Only unconditional, complete Runtime suites. GeoPython has multiple scopes
+# and Jupyter deterministic tests do not emit a selected gate result.
+RUNTIME_SUITES = {
+    "ai-workflow-tests": "ai-workflow", "math-workflow-tests": "math-workflow",
+    "model3d-workflow-tests": "model3d-workflow", "spark-workflow-tests": "spark-workflow",
+    "supermap-workflow-core-tests": "supermap-workflow", "raster-mosaic-runtime-tests": "raster-mosaic-runtime",
+    "document-workflow-tests": "document-workflow", "pointcloud-workflow-tests": "pointcloud-workflow",
+}
+GO_STEPS = {
+    "go": ("Run all tracked Go module tests", "test-go"),
+    "cdc": ("Verify the CDC source lease with the JVM receiver", "test-transfer-cdc-source-guard"),
+}
+
+
+def platform_pr_gates(workflow: dict, services: list[str]) -> dict[str, tuple[str, str, set[str]]]:
+    gates = {}
+    names = [*RUNTIME_SUITES, "go-tests"]
+    if services and image_workflow_inputs(workflow):
+        names.append("product-build")
+    for name in names:
+        job = workflow["jobs"].get(name, {})
+        steps = job.get("steps", [])
+        if (job.get("runs-on") != "ubuntu-24.04" or job.get("needs") != "platform-build-scope"
+                or "strategy" in job or "github.event" in json.dumps(job) or job.get("continue-on-error")
+                or not steps or any(not s.get("name") or s.get("continue-on-error") for s in steps)):
+            continue
+        required = {step["name"] for step in steps}
+        if len(required) != len(steps):
+            continue
+        if name == "go-tests":
+            required.difference_update(step for step, _ in GO_STEPS.values())
+        if name == "product-build":
+            required = {s for s in required if not s.startswith(PRODUCT_IMAGE_PLAN_STEP)}
+            if "jupyter-engine" not in services:
+                required.discard("Verify Jupyter container isolation with real kernels")
+        gates[job["name"]] = (name, job["name"], required)
+    return gates
+
+
+def verified_platform_outputs(repository: Path, name: str, steps: list[dict], logs: str,
+                              services: list[str]) -> list[str]:
+    commands = re.findall(r"(?m)^\S+Z ##\[group\]Run make ([^\r\n]+)\r?$", logs)
+    if name in RUNTIME_SUITES:
+        runtime = RUNTIME_SUITES[name]
+        expected = ["test-" + runtime]
+        if runtime in {"document-workflow", "pointcloud-workflow"}:
+            expected.append("test-" + runtime.removesuffix("-workflow") + "-native")
+        return [runtime.replace("-", "_")] if commands == expected else []
+
+    versions = re.findall(r"(?m)^go (\d+\.\d+\.\d+)$", (repository / "common/go.mod").read_text())
+    if len(versions) != 1 or re.findall(r"(?m)^\S+Z go version go(\S+) linux/amd64\r?$", logs) != versions:
+        return []
+    if name == "go-tests":
+        passed = {step["name"] for step in steps if step["conclusion"] == "success"}
+        keys = [key for key, (step, _) in GO_STEPS.items() if step in passed]
+        return keys if commands == [GO_STEPS[key][1] for key in keys] else []
+
+    if name != "product-build" or not services or successful_image_plan(steps) != image_plan(services, True):
+        return []
+    expected = ["check-node-runtime", "build BUILD_ARGS=--force", "registry-start",
+                'build-images IMAGE_BUILD_ARGS="--verify --services $IMAGE_SERVICES"']
+    node = (repository / ".node-version").read_text().strip()
+    if re.findall(r"(?m)^\S+Z node: v(\d+)\.\d+\.\d+\r?$", logs) != [node]:
+        return []
+    if "jupyter-engine" in services:
+        expected.append("test-jupyter-container")
+    actual = re.findall(r"(?m)^\S+Z +IMAGE_SERVICES: ([^\r\n]+)\r?$", logs)
+    return ["images"] if commands == expected and actual == [",".join(services)] else []
+
+
 def main() -> int:
     args = parse_args()
     repository = args.repository.resolve()
@@ -522,6 +623,19 @@ def main() -> int:
             remaining = defer_active_images(repository, registrations, image_base, head, services, active)
         else:
             remaining = services
+        # This step runs before Go and Runtime selection. Only publish verified
+        # job URLs. A skipped build never advances the cumulative main baseline.
+        coverage = platform_pr_coverage(repository, os.environ, services if image_base and remaining == services else [])
+        if source := coverage.pop("images", None):
+            remaining = []
+            print(f"Product images: reused successful same-tree PR job {source}", file=sys.stderr)
+            if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+                with Path(summary).open("a") as stream:
+                    print(f"- Product images: reused successful same-tree PR job {source}", file=stream)
+        if coverage:
+            with Path(os.environ["GITHUB_ENV"]).open("a") as output:
+                for key, url in coverage.items():
+                    print(f"ADDP_CI_PR_{key}={url}", file=output)
     else:
         services = select_services(repository, registrations, set(args.changed_path) or changed_paths_from_git(repository))
         remaining = services
