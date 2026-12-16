@@ -1462,8 +1462,9 @@ jobs:
       - name: Prepare PostgreSQL snapshot client
         if: needs.selection.outputs.common == 'true'
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends postgresql-client
+          ubuntu=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get update "${ubuntu[@]}" --error-on=any -o APT::Get::List-Cleanup=false
+          sudo apt-get install "${ubuntu[@]}" -y --no-install-recommends postgresql-client
 
       - name: Verify Graph installation, runtime restarts and ontology storage on MySQL
         if: needs.selection.outputs.common == 'true'
