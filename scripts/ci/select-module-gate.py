@@ -769,6 +769,21 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
                 elif not (isinstance(node, ast.FunctionDef) and node.name == "select_platform_scope"):
                     if any(isinstance(ref, ast.Name) and ref.id == "selector_checks_only" for ref in ast.walk(node)):
                         return None
+        if consumer in {"runtime", "frontend-matrix"}:
+            # Both callers evaluate the current recipe parser for an actual
+            # Makefile diff. Editing the parser alone has no recipe to inspect.
+            recipes = {"TEST_RECIPE", "PLATFORM_TEST_RECIPES", "PLATFORM_TEST_COMMAND"}
+            for node in list(tree.body):
+                if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                        and isinstance(node.targets[0], ast.Name) and node.targets[0].id in recipes
+                        and isinstance(node.value, ast.Call) and ast.unparse(node.value.func) == "re.compile"
+                        and not node.value.keywords and len(node.value.args) == 1
+                        and isinstance(node.value.args[0], ast.Constant) and isinstance(node.value.args[0].value, str)):
+                    tree.body.remove(node)
+                elif isinstance(node, ast.FunctionDef) and node.name == "scoped_make_changes":
+                    node.body = [ast.Pass()]
+                elif any(isinstance(ref, ast.Name) and ref.id in recipes for ref in ast.walk(node)):
+                    return None
         if consumer in {"runtime", "frontend-matrix", "platform-python"}:
             # --runtime-paths is a separate CLI operation for shell gates.
             # Preserve its condition, the shared parser and all other dispatch.

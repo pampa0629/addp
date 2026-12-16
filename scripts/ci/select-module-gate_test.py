@@ -1310,6 +1310,25 @@ class SelectModuleGateTest(unittest.TestCase):
             changed.select_runtime_jobs(self.repository, event | {"GITHUB_OUTPUT": str(output)})
             return {line.split("=")[0] for line in output.read_text().splitlines() if line.endswith("=true")}
 
+        parser = source.replace("scripts/test/[a-z0-9-]+-gate", "scripts/test/[a-z0-9_-]+-gate", 1)
+        self.assertNotEqual(source, parser)
+        parser = parser.replace("for recipe in TEST_RECIPE.finditer(source):",
+                                "TEST_RECIPE.fullmatch(source)\n        for recipe in TEST_RECIPE.finditer(source):")
+        event = self.commit(path, parser)
+        for kind in ("pull_request", "push", "schedule"):
+            scoped = event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base}
+            self.assertEqual(set(), selected(scoped))
+            self.assertFalse(MODULE.select_module(self.repository, "other", scoped, frontend=True)[0])
+        shared = self.commit(path, parser + "\nshared = TEST_RECIPE\n")
+        self.assertEqual(RUNTIME_JOBS, selected(shared))
+        self.assertTrue(MODULE.select_module(self.repository, "other", shared, frontend=True)[0])
+        self.commit(path, parser)
+        original = (self.repository / "Makefile").read_text()
+        mixed = self.commit("Makefile", original + "SHELL := /bin/bash\n")
+        self.assertEqual(RUNTIME_JOBS, selected(mixed))
+        self.assertTrue(MODULE.select_module(self.repository, "other", mixed, frontend=True)[0])
+        self.commit("Makefile", original)
+
         def edit(function):
             marker = f"def {function}(repository: Path, environment: dict[str, str]) -> None:"
             self.assertIn(marker, source)
