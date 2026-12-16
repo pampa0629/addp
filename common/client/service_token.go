@@ -63,18 +63,20 @@ func (f ServiceTokenProviderFunc) Token(ctx context.Context, tenantID uint) (str
 }
 
 type OAuthServiceTokenSource struct {
-	tokenURL     string
-	clientID     string
-	clientSecret string
-	httpClient   *http.Client
-	mu           sync.Mutex
-	cache        map[string]cachedServiceToken
-	now          func() time.Time
+	tokenURL             string
+	clientID             string
+	clientSecret         string
+	httpClient           *http.Client
+	mu                   sync.Mutex
+	cache                map[string]cachedServiceToken
+	now                  func() time.Time
+	authorizationVersion func(context.Context, string) (int64, error)
 }
 
 type cachedServiceToken struct {
 	value     string
 	expiresAt time.Time
+	version   int64
 }
 
 type serviceTokenResponse struct {
@@ -108,6 +110,12 @@ func NewOAuthServiceTokenSource(systemURL, clientID, clientSecret string, httpCl
 		clientSecret: clientSecret, httpClient: httpClient,
 		cache: make(map[string]cachedServiceToken), now: time.Now,
 	}, nil
+}
+
+// SetAuthorizationVersionReader lets the issuer check its local principal
+// version before cache reuse. Configure once before sharing the source.
+func (s *OAuthServiceTokenSource) SetAuthorizationVersionReader(read func(context.Context, string) (int64, error)) {
+	s.authorizationVersion = read
 }
 
 func (s *OAuthServiceTokenSource) Token(ctx context.Context, tenantID uint) (string, error) {
@@ -149,10 +157,18 @@ func (s *OAuthServiceTokenSource) invalidate(cacheKey, rejectedToken string) {
 }
 
 func (s *OAuthServiceTokenSource) token(ctx context.Context, cacheKey string, contextValues url.Values) (string, error) {
+	var version int64
+	if s.authorizationVersion != nil {
+		var err error
+		version, err = s.authorizationVersion(ctx, s.clientID)
+		if err != nil || version <= 0 {
+			return "", errors.New("service authorization version unavailable")
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now().UTC()
-	if cached, exists := s.cache[cacheKey]; exists && cached.expiresAt.After(now.Add(30*time.Second)) {
+	if cached, exists := s.cache[cacheKey]; exists && cached.version == version && cached.expiresAt.After(now.Add(30*time.Second)) {
 		return cached.value, nil
 	}
 
@@ -253,6 +269,6 @@ func (s *OAuthServiceTokenSource) token(ctx context.Context, cacheKey string, co
 		responseDiagnostics.ResponseReason = "scope"
 		return "", &responseDiagnostics
 	}
-	s.cache[cacheKey] = cachedServiceToken{value: payload.AccessToken, expiresAt: now.Add(time.Duration(payload.ExpiresIn) * time.Second)}
+	s.cache[cacheKey] = cachedServiceToken{value: payload.AccessToken, version: version, expiresAt: now.Add(time.Duration(payload.ExpiresIn) * time.Second)}
 	return payload.AccessToken, nil
 }

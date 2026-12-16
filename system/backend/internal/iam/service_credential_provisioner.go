@@ -98,6 +98,22 @@ type serviceOAuthClientCredentialRow struct {
 
 func (serviceOAuthClientCredentialRow) TableName() string { return "system.oauth_clients" }
 
+// ServiceAuthorizationVersion is a cache discriminator only. The receiving
+// service still authenticates every request against the current IAM state.
+func (r *Repository) ServiceAuthorizationVersion(ctx context.Context, clientID string) (int64, error) {
+	var version int64
+	result := r.db.WithContext(ctx).Raw(`SELECT p.authorization_version
+ FROM system.oauth_clients c JOIN system.principals p ON p.id = c.service_principal_id
+ WHERE c.client_id = ? AND p.principal_type = ?`, clientID, PrincipalTypeServicePrincipal).Scan(&version)
+	if result.Error != nil {
+		return 0, wrapRepositoryError(result.Error)
+	}
+	if result.RowsAffected != 1 {
+		return 0, commonapi.ErrNotFound
+	}
+	return version, nil
+}
+
 type ServiceCredentialProvisioner struct {
 	repository *Repository
 	now        func() time.Time

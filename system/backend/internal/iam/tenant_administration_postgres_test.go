@@ -94,6 +94,10 @@ func TestTenantAdministrationClosureAgainstPostgres(t *testing.T) {
 	}
 	assertTenantCodeCount(t, db, "invalid-platform-admin", 0)
 
+	before, err := repository.ServiceAuthorizationVersion(ctx, "addp-system")
+	if err != nil || before <= 0 {
+		t.Fatal("read System runtime authorization version", err)
+	}
 	tenant, err := tenantService.Create(ctx, CreateTenantInput{
 		Code: "administration-closure", Name: "Administration Closure",
 		InitialAdministratorPrincipalID: initialAdministrator.ID,
@@ -102,6 +106,10 @@ func TestTenantAdministrationClosureAgainstPostgres(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("create initialized tenant: %v", err)
+	}
+	after, err := repository.ServiceAuthorizationVersion(ctx, "addp-system")
+	if err != nil || after <= before {
+		t.Fatal("new tenant did not invalidate the previous runtime authorization version", err)
 	}
 	if !tenant.Initialized || tenant.InitializedAt == nil || tenant.InitializedByPrincipalID == nil ||
 		*tenant.InitializedByPrincipalID != systemAdministrator.PrincipalID {
