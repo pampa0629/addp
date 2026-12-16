@@ -48,7 +48,7 @@ Develop 画布加载、导入和再次保存时必须保留这一区别：没有
 
 若某类工作流引擎需要绑定外部运行时资源，例如 `spark_workflow` 需要实际 Spark 资源 ID，应作为执行期运行时参数传入标准请求顶层字段（当前为 `engine_id`），而不是写入 `capabilities`，也不是由 Develop 等业务模块直接拼接引擎私有 HTTP 契约。对 `spark_workflow`，Develop 执行配置必须提供 `engine_specific.spark_cluster_id`；后端在调用 Provider 前必须校验该 ID 指向已启用的 `engine_type=spark` 通用引擎资源，并将其映射为标准请求顶层 `engine_id`。GeoPython Workflow、Math Workflow、Model3D Workflow、PointCloud Workflow、SuperMap Workflow 不需要也不得携带该 Spark 绑定。
 
-Model3D Workflow 是三维模型转换专用运行时，`engine_type=model3d_workflow`，默认端口 `8101`。当前转换算子均同时支持 workflow 与 direct，完整清单与逐格式范围见 [Model3D README](../../../engines/model3d-workflow/README.md)。算子只表达持久化格式转换，不把 Manager 快显归属写入 Runtime Operator Spec；Manager direct 调用选择 infra 目标并登记私有 artifact，Develop workflow 调用要求用户选择业务存储并触发 Meta scan。`_3dtile`、Assimp、IfcConvert、OpenSKP、Blender/MAX 导入器和 KSplat 脚本均是运行时内部依赖。PLY / SPLAT 高斯泼溅可以转 KSplat；源已经是 KSplat 时直接作为业务数据项或 Manager 基础预览读取，不进入转换算子。
+Model3D Workflow 是三维建模与格式转换运行时，`engine_type=model3d_workflow`，默认端口 `8101`。建筑轮廓建模仅支持 workflow，格式转换算子同时支持 workflow 与 direct，完整清单与逐格式范围见 [Model3D README](../../../engines/model3d-workflow/README.md)。Runtime Operator Spec 只描述计算和持久化结果，快显归属由 Manager 管理；Manager direct 调用选择 infra 目标并登记私有 artifact，Develop workflow 调用要求用户选择业务存储并触发 Meta scan。`_3dtile`、Assimp、IfcConvert、OpenSKP、Blender/MAX 导入器和 KSplat 脚本均是运行时内部依赖。PLY / SPLAT 高斯泼溅可以转 KSplat；源已经是 KSplat 时直接作为业务数据项或 Manager 基础预览读取，不进入转换算子。
 
 Develop 对 `dae_to_glb`、`3ds_to_glb`、`max_to_glb` 使用显式资源适配：公开定义选择源主文件，执行期从其父目录派生 `directory` 源并保留主文件 `entrypoint`，供运行时读取相邻贴图。三者均输出业务存储中的 `.glb` 单文件。MAX 额外公开长度单位 `source_unit`（`mm/cm/m/km/in/ft/mi`，默认 `m`）及 `texture_files` JSON 映射，后者将模型内位图引用映射到主文件所在目录内的相对图片路径，执行时归入 `options`。原始 `access_plan/options` 不允许作为用户执行输入。转换选项的名称和说明使用 Develop 国际化消息，算子发现根据 `Accept-Language` 返回。
 
@@ -186,6 +186,6 @@ Spark 只提供领域算子执行器和已声明输出端口适配；DAG 校验�
 - **Math Workflow**: `engines/math-workflow/` - 简单示例，适合学习
 - **GeoPython Workflow**: `engines/geopython-workflow/` - 生产级 Python 实现，包含 Pandas / GeoPandas 等运行库
 - **Spark Workflow**: `engines/spark-workflow/` - 分布式计算示例
-- **Model3D Workflow**: `engines/model3d-workflow/` - 三维模型和 BIM 快显转换运行时
+- **Model3D Workflow**: `engines/model3d-workflow/` - 三维建模与格式转换运行时
 - **PointCloud Workflow**: `engines/pointcloud-workflow/` - 点云 COPC 快显转换运行时
 - **SuperMap Workflow**: `engines/supermap-workflow/` - 超图 iObjects C++ 工作流运行时

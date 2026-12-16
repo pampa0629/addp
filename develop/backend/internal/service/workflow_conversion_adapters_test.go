@@ -14,6 +14,7 @@ import (
 var additionalConversionCases = []struct {
 	engineType, operator, sourceFormat, targetName string
 }{
+	{"model3d_workflow", "building_extrude", "geojson", "scene.glb"},
 	{"model3d_workflow", "dae_to_glb", "dae", "scene.glb"},
 	{"model3d_workflow", "3ds_to_glb", "3ds", "scene.glb"},
 	{"model3d_workflow", "max_to_glb", "max", "scene.glb"},
@@ -71,7 +72,8 @@ func TestAdditionalConversionsPublishResourceControlsAndStableOutputs(t *testing
 			for _, name := range []string{"source_resource", "target_resource"} {
 				picker := parameterByName(t, parameters, name)
 				types, _ := picker.UIConfig["engine_types"].([]string)
-				if picker.UIType != "resource_tree_picker" || !slices.Contains(types, "nfs") || !slices.Contains(types, "minio") || slices.Contains(types, "postgresql") {
+				allowObjects := tc.operator != "building_extrude" || name != "target_resource"
+				if picker.UIType != "resource_tree_picker" || !slices.Contains(types, "nfs") || slices.Contains(types, "minio") != allowObjects || slices.Contains(types, "postgresql") {
 					t.Fatalf("picker = %#v", picker)
 				}
 			}
@@ -109,6 +111,7 @@ func TestAdditionalConversionOptionsWithObjectSourceAndMountedTarget(t *testing.
 		engineType, operator, format, target, kind, entrypoint string
 		options                                                commonModels.JSONMap
 	}{
+		{"model3d_workflow", "building_extrude", "geojson", "houses.glb", "file", "", commonModels.JSONMap{"height_field": "height", "min_area_m2": 10.5}},
 		{"model3d_workflow", "max_to_glb", "max", "scene.glb", "directory", "scene.max", commonModels.JSONMap{"source_unit": "cm", "texture_files": map[string]interface{}{"wall.png": "textures/wall.png"}}},
 		{"document_workflow", "document_to_pdf", "pptx", "slides.pdf", "file", "", commonModels.JSONMap{"strip_embedded_media": false}},
 	} {
@@ -198,6 +201,7 @@ func TestAdditionalConversionsRejectRuntimeOverridesAndInvalidTargetNames(t *tes
 
 func TestConversionOptionLocalizationDoesNotMutateRegistry(t *testing.T) {
 	for _, tc := range []struct{ engineType, operator, parameter, chinese, english string }{
+		{"model3d_workflow", "building_extrude", "height_field", "高度字段", "Height field"},
 		{"model3d_workflow", "max_to_glb", "source_unit", "源模型单位", "Source model unit"},
 		{"model3d_workflow", "max_to_glb", "texture_files", "贴图映射", "Texture mapping"},
 		{"document_workflow", "document_to_pdf", "strip_embedded_media", "移除嵌入媒体", "Remove embedded media"},
@@ -264,5 +268,44 @@ func TestAdditionalConversionOptionsCanBeOverriddenForOneExecution(t *testing.T)
 				t.Fatal("invalid conversion option accepted")
 			}
 		})
+	}
+}
+
+func TestBuildingExtrudeSourceBindingAndTargetBoundaries(t *testing.T) {
+	ctx := context.Background()
+	discovery := additionalConversionDiscovery(t, "model3d_workflow", "building_extrude")
+	svc := newWorkflowEngineServiceWithEnginesForTest(t, map[uint]commonModels.Engine{
+		1: {ID: 1, EngineType: "nfs", LifecycleState: "active", ConnectionInfo: commonModels.ConnectionInfo{"mount_path": "/data"}},
+		2: {ID: 2, EngineType: "minio", LifecycleState: "active", ConnectionInfo: commonModels.ConnectionInfo{"endpoint": "minio:9000", "access_key": "key", "secret_key": "secret"}},
+	})
+	workflow := additionalConversionWorkflow("building_extrude", "geojson", "scene.glb")
+	saved := firstTaskParams(t, workflow)
+	defaultLocator := saved["locator"]
+	saved["target_parent_locator"] = "addp://engine/1/path/results?type=directory"
+	upstream := "addp://engine/1/path/results/roof.geojson?type=file"
+	resolved, err := discovery.resolveWorkflowExecutionParameters(ctx, 12, workflow, map[string]interface{}{
+		"convert": map[string]interface{}{"source_resource": map[string]interface{}{"locator": upstream}},
+	}, 7, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if firstTaskParams(t, resolved.Workflow)["locator"] != upstream || saved["locator"] != defaultLocator {
+		t.Fatal("expected a per-execution source binding with the saved source unchanged")
+	}
+	_, targets, err := svc.preprocessWorkflowParamsWithTargets(ctx, 7, "model3d_workflow", resolved.Workflow)
+	if err != nil || len(targets) != 1 || targets[0].WriteMode != "create" {
+		t.Fatalf("produced targets = %#v, err = %v", targets, err)
+	}
+	for param, value := range map[string]string{
+		"locator":               "addp://engine/1/path/results/roof.tif?type=file",
+		"target_parent_locator": "addp://engine/2/path/bucket/results?type=prefix",
+		"write_mode":            "replace",
+	} {
+		original := saved[param]
+		saved[param] = value
+		if _, _, err := svc.preprocessWorkflowParamsWithTargets(ctx, 7, "model3d_workflow", workflow); err == nil {
+			t.Fatalf("unexpectedly accepted %s = %s", param, value)
+		}
+		saved[param] = original
 	}
 }

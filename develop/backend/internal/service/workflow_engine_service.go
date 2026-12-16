@@ -1034,7 +1034,7 @@ func (s *WorkflowEngineService) deriveWorkflowAccessPlan(
 				}
 			}
 			if !supported {
-				return nil, fmt.Errorf("unsupported source raster format: %s", sourceFormat)
+				return nil, fmt.Errorf("unsupported source format: %s", sourceFormat)
 			}
 		}
 		if adapter.OperatorID == "gaussian_splat_to_ksplat" && strings.HasSuffix(strings.ToLower(lastPathSegment(locator.Path)), ".splat") {
@@ -1064,7 +1064,7 @@ func (s *WorkflowEngineService) deriveWorkflowAccessPlan(
 			}
 		}
 		if spec.SingleFile && len(source.RelatedFiles) != 0 {
-			return nil, errSemanticBinding
+			return nil, fmt.Errorf("%s requires a single source file", adapter.OperatorID)
 		}
 		if spec.SourceAccessMethods != nil && !slices.Contains(spec.SourceAccessMethods, source.Access.Method) {
 			return nil, fmt.Errorf("source access method %s is not supported by this operation", source.Access.Method)
@@ -1124,7 +1124,7 @@ func (s *WorkflowEngineService) deriveWorkflowAccessPlan(
 			return nil, fmt.Errorf("resolve target: %w", err)
 		}
 		if (spec.CreateOnly && target.WriteMode != workflowaccess.WriteModeCreate) || (spec.TargetAccessMethods != nil && !slices.Contains(spec.TargetAccessMethods, target.Access.Method)) {
-			return nil, errSemanticBinding
+			return nil, fmt.Errorf("unsupported target access or write mode for %s", adapter.OperatorID)
 		}
 	}
 	var plan commonModels.JSONMap

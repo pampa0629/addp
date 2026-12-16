@@ -11,6 +11,7 @@ from pyspark.sql import Row, types
 
 from query_driver import execute, result_field, result_schema, result_value, validate_request
 from query_guard import QueryValidationError
+from spark_dependencies import JDBC_MAVEN_PACKAGES, MAVEN_CENTRAL
 
 
 class QueryDriverTest(unittest.TestCase):
@@ -31,6 +32,9 @@ class QueryDriverTest(unittest.TestCase):
                 execute(request, deny)
             deny.assert_called_once_with(facts)
             driver.sql.assert_not_called()
+            config = dict(call.args for call in spark.config.call_args_list)
+            self.assertEqual(config['spark.jars.repositories'], MAVEN_CENTRAL)
+            self.assertEqual(config['spark.jars.packages'], ','.join(JDBC_MAVEN_PACKAGES))
 
             def allow(proven):
                 self.assertEqual(proven, facts)
