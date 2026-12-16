@@ -117,7 +117,7 @@ func TestAdditionalConversionOptionsWithObjectSourceAndMountedTarget(t *testing.
 		options                                                commonModels.JSONMap
 	}{
 		{"model3d_workflow", "building_facade", "glb", "facade.glb", "file", "", commonModels.JSONMap{"facade_style": "office", "bay_width_m": 3.5, "floor_height_m": 3.8}},
-		{"model3d_workflow", "building_extrude", "geojson", "houses.glb", "file", "", commonModels.JSONMap{"height_field": "height", "min_area_m2": 10.5}},
+		{"model3d_workflow", "building_extrude", "geojson", "houses.glb", "file", "", commonModels.JSONMap{"height_field": "height", "min_area_m2": 10.5, "facade_style_field": "template"}},
 		{"model3d_workflow", "max_to_glb", "max", "scene.glb", "directory", "scene.max", commonModels.JSONMap{"source_unit": "cm", "texture_files": map[string]interface{}{"wall.png": "textures/wall.png"}}},
 		{"document_workflow", "document_to_pdf", "pptx", "slides.pdf", "file", "", commonModels.JSONMap{"strip_embedded_media": false}},
 	} {
@@ -211,6 +211,7 @@ func TestConversionOptionLocalizationDoesNotMutateRegistry(t *testing.T) {
 		{"model3d_workflow", "building_facade", "bay_width_m", "参考开间宽度（米）", "Reference bay width (m)"},
 		{"model3d_workflow", "building_texture", "image_resource", "屋顶影像", "Roof imagery"},
 		{"model3d_workflow", "building_extrude", "height_field", "高度字段", "Height field"},
+		{"model3d_workflow", "building_extrude", "facade_style_field", "立面样式字段", "Facade style field"},
 		{"model3d_workflow", "max_to_glb", "source_unit", "源模型单位", "Source model unit"},
 		{"model3d_workflow", "max_to_glb", "texture_files", "贴图映射", "Texture mapping"},
 		{"document_workflow", "document_to_pdf", "strip_embedded_media", "移除嵌入媒体", "Remove embedded media"},
@@ -246,7 +247,7 @@ func TestAdditionalConversionOptionsCanBeOverriddenForOneExecution(t *testing.T)
 		saved, override                      map[string]interface{}
 	}{
 		{"model3d_workflow", "building_facade", "glb", "facade.glb",
-			map[string]interface{}{"facade_style": "residential"}, map[string]interface{}{"facade_style": "office"}},
+			map[string]interface{}{"facade_style": "residential"}, map[string]interface{}{"facade_style": "auto"}},
 		{"model3d_workflow", "max_to_glb", "max", "scene.glb",
 			map[string]interface{}{"source_unit": "m", "texture_files": map[string]interface{}{}},
 			map[string]interface{}{"source_unit": "cm", "texture_files": map[string]interface{}{"wall.png": "textures/wall.png"}}},

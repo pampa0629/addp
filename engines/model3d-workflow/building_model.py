@@ -12,6 +12,7 @@ from pyproj import Transformer
 
 MAX_BYTES = 16 * 1024 * 1024
 MAX_VERTICES = 200_000
+FACADE_STYLES = ('residential', 'office', 'campus', 'industrial')
 
 
 def _number(value, name, *, positive=True):
@@ -23,9 +24,11 @@ def _number(value, name, *, positive=True):
 
 def _settings(options):
     if not isinstance(options, dict) or options.keys() - {
-        'height_m', 'height_field', 'floors_field', 'floor_height_m', 'min_area_m2'
+        'height_m', 'height_field', 'floors_field', 'floor_height_m', 'min_area_m2', 'facade_style_field'
     }:
         raise ValueError("Invalid building options")
+    if not isinstance(options.get('facade_style_field', ''), str):
+        raise ValueError("Expected a facade style field name")
     field = options.get('height_field', '')
     floors = options.get('floors_field', '')
     if not isinstance(field, str) or not isinstance(floors, str) or (field and floors):
@@ -187,6 +190,13 @@ def build_scene(path: Path, options: dict):
         doc['meshes'].append(dict(primitives=[primitive]))
         doc['nodes'].append(dict(name=f'Building-{i+1}', mesh=node,
                                  extras=dict(feature_index=i, height_m=height, area_m2=float(areas[i]))))
+        field = options.get('facade_style_field')
+        if field:
+            hint = (props or {}).get(field)
+            if hint not in (None, ''):
+                if hint not in FACADE_STYLES:
+                    raise ValueError(f"Invalid facade style at feature {i}")
+                doc['nodes'][-1]['extras']['facade_hint'] = hint
         doc['scenes'][0]['nodes'].append(node)
         area += float(areas[i])
     if not doc['nodes']:

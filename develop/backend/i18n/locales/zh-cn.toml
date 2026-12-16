@@ -308,11 +308,17 @@ other = "栅格切片目标子目录名称必须是单一路径段"
 [develop.workflow.resource_binding_conflict]
 other = "该操作只能选择一处直接访问资源，不能同时提交源和目标"
 
+[develop.workflow.parameters.facade_style_field.label]
+other = "立面样式字段"
+
+[develop.workflow.parameters.facade_style_field.description]
+other = "可选属性，取值为 residential、office、campus 或 industrial。空值由 auto 按建筑形态选取。"
+
 [develop.workflow.parameters.facade_style.label]
 other = "示意立面样式"
 
 [develop.workflow.parameters.facade_style.description]
-other = "residential 为住宅窗格，office 为办公窗带。均为示意材质。"
+other = "auto 逐栋选择模板并参考屋顶配色。也可统一指定住宅窗格 residential、办公窗带 office、校园长窗 campus 或工业板墙 industrial。均为示意。"
 
 [develop.workflow.parameters.facade_floor.description]
 other = "参考层高为 1 至 12 米，只调整示意窗格的行数，保持模型高度。"
