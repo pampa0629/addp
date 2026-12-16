@@ -34,13 +34,9 @@ func (s *ProjectionSupervisor) Run(ctx context.Context, canClaim func() bool) er
 	defer s.running.Store(false)
 	for ctx.Err() == nil {
 		if canClaim() {
-			err := s.repo.RecoverProjections(ctx)
-			if err == nil {
-				var lease *execution.Lease
-				lease, err = s.repo.ClaimProjection(ctx, s.owner, 30*time.Second)
-				if err == nil && lease != nil {
-					err = s.execute(ctx, *lease)
-				}
+			lease, err := s.repo.PollProjection(ctx, s.owner, 30*time.Second)
+			if err == nil && lease != nil {
+				err = s.execute(ctx, *lease)
 			}
 			if err != nil && ctx.Err() == nil {
 				slog.Warn("Ontology projection execution did not complete", "error", err)
