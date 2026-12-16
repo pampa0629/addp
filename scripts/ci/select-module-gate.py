@@ -794,6 +794,60 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
             commands["select_go_workspace"] = "go_workspace"
         if consumer != "runtime":
             commands["select_runtime_jobs"] = "runtime_jobs"
+        else:
+            # Compare the actual Runtime inputs and dispatch. Only the two
+            # guards that remove this selector's own path are interchangeable.
+            runtime = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "select_runtime_jobs"]
+            if len(runtime) != 1:
+                return None
+            body = runtime[0].body
+            legacy = ast.parse("""
+if "scripts/test/changed-gate.py" in files:
+    selector = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
+    if selector["scoped_selector_unchanged"](repository, base, environment["ADDP_CI_HEAD"],
+                                            "scripts/test/changed-gate.py", consumer="runtime"):
+        files.remove("scripts/test/changed-gate.py")
+""").body[0]
+            scoped = ast.parse("""
+selector_path = "scripts/test/changed-gate.py"
+affected = None
+if selector_path in files:
+    selector = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
+    affected = selector["runtime_selector_changes"](repository, base, environment["ADDP_CI_HEAD"])
+    if affected is not None and not affected.issubset(runtime_inputs):
+        affected = None
+""").body
+            guard = ast.parse("if affected is not None and runtime not in affected: matches.remove(selector_path)").body[0]
+            original_size = len(body)
+            scoped_signature = [ast.dump(n) for n in scoped]
+            for index, stmt in enumerate(body):
+                if (isinstance(stmt, ast.If) and ast.dump(stmt) == ast.dump(legacy)
+                        and index + 1 < len(body) and isinstance(body[index + 1], ast.Assign)
+                        and ast.unparse(body[index + 1].targets[0]) == "shared"):
+                    del body[index]
+                    break
+                if (isinstance(stmt, ast.Assign) and ast.dump(stmt) == scoped_signature[0]
+                        and [ast.dump(n) for n in body[index:index + 3]] == scoped_signature
+                        and index + 3 < len(body) and isinstance(body[index + 3], ast.With)):
+                    loops = [n for n in ast.walk(runtime[0]) if isinstance(n, ast.For)
+                             and ast.unparse(n.iter) == "runtime_inputs.items()"]
+                    if len(loops) != 1:
+                        return None
+                    guards = [n for n, after in zip(loops[0].body, loops[0].body[1:])
+                              if isinstance(n, ast.If) and ast.dump(n) == ast.dump(guard)
+                              and isinstance(after, ast.If) and ast.unparse(after.test) == "job in unchanged"]
+                    if len(guards) != 1:
+                        return None
+                    loops[0].body.remove(guards[0])
+                    del body[index:index + 3]
+                    break
+            # Leave unknown forms intact, including older functions without a filter.
+            if len(body) < original_size:
+                if any(isinstance(n, ast.Name) and n.id in {"selector", "selector_path", "affected"}
+                       for n in ast.walk(runtime[0])):
+                    return None
+                # Removing the guard altogether must remain a visible change.
+                body.append(legacy)
         for name, flag in commands.items():
             dispatch = next((n for n in ast.walk(main) if isinstance(n, ast.If)
                              and ast.unparse(n.test) == f"args.{flag}"), None) if main else None
@@ -844,7 +898,7 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
                 return None
         # Source caching belongs only to the self-comparison. A new caller
         # outside this boundary makes the change a shared input again.
-        cache_helpers = {"_selector_source", "_selector_signature"}
+        cache_helpers = {"_selector_source", "_selector_signature", "runtime_selector_changes"}
         for node in list(tree.body):
             if isinstance(node, ast.FunctionDef) and node.name in cache_helpers:
                 tree.body.remove(node)
@@ -1060,6 +1114,16 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
                 return None
         return tree
     if consumer == "module":
+        # Only the frontend branch consumes the workflow comparison. Keep
+        # any new reference outside that branch visible to plain modules.
+        frontend_blocks = [n for n in function.body if isinstance(n, ast.If) and not n.orelse
+                           and isinstance(n.test, ast.Name) and n.test.id == "frontend"]
+        if len(frontend_blocks) != 1:
+            return None
+        allowed = set(ast.walk(frontend_blocks[0]))
+        if any(isinstance(n, ast.Name) and n.id == "frontend_workflow_unchanged" and n not in allowed
+               for n in ast.walk(tree)):
+            return None
         # Plain module selection runs neither the Go owner command nor a Release job comparator.
         releases = {"independent_job_inputs", "release_job_unchanged", "release_gate_steps"}
         other_nodes = [node for node in tree.body
@@ -1069,7 +1133,8 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
             return None
         for node in tree.body:
             if isinstance(node, ast.FunctionDef) and node.name in {
-                    "private_backend_go", "select_owner_go_runners", "scoped_selector_tree", "scoped_selector_unchanged"}:
+                    "private_backend_go", "select_owner_go_runners", "frontend_workflow_unchanged",
+                    "scoped_selector_tree", "scoped_selector_unchanged"}:
                 node.body = [ast.Pass()]
             if isinstance(node, ast.FunctionDef) and node.name == "main":
                 continue

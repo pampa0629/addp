@@ -120,6 +120,8 @@ PR 和主线推送已进入完整平台检查时，若差异仅涉及 Platform �
 
 Go workspace 和 Runtime 的选择函数须仅由各自的命令分支调用。平台专项仍核对函数签名、命令分派、共享逻辑和平台自身的范围判定。Go、CDC JVM、Runtime 和 Production Owner 各自独立选路。涉及前端选择行为、工作流、构建入口、业务代码或无法核实差异时，保留原范围。主线定时无基线时执行完整验证。
 
+选择器维护在预检中逐项回放十个 Runtime 的独立输入，核对输出键、布尔值和唯一命中，并验证共享输入与缺失基线的范围。仅调整选择器自身路径的过滤方式时，须能证明实际业务路径、公共循环及输出未变。未识别的过滤逻辑保留原样比较，逻辑有变化时执行完整 Runtime 验证。仅前端分支调用的工作流比较函数变更不触发普通 Python 模块，新增共享调用或混入业务输入时按实际影响验证。
+
 `changed-gate.py` 仅改文档判定或选择器专项判定时，不因此启动 Go workspace、CDC JVM 和 Production Owner。仅修改独立的 `select_platform_scope` 或 `select_runtime_jobs` 函数体时，Go workspace 和 CDC JVM 不随之启动。平台仍检查对应选路，新增共享引用或改变命令分派时仍执行原有检查。Go 测试直接引用的文件仍按实际读取关系验证。仅改 Go 工作区或平台一致性选择函数的内部逻辑时，不因此启动 Runtime。独立的 `--runtime-paths` 分支内部调整不影响前端矩阵和 Runtime。保留对共享输入、命令分派及 Runtime 选择逻辑的校验，混合修改仍按各 Runtime 自身输入选路。
 
 Go 工作区和 CDC JVM 独立执行的 Make 目标未变且不依赖前端时，单独为前端测试和 SQL 连接池的 Playwright 清单命令添加 Node 包装不触发这两项检查。开发环境的 doctor、Jupyter、Node 依赖、启动和 Element Plus 更新脚本仍核对两版 Go 测试的直接引用。共享 Make 设置、其他开发脚本和实际 Go 或 CDC 输入继续按各自范围检查。

@@ -204,6 +204,10 @@ class ChangedGateTest(unittest.TestCase):
         self.assertEqual(output.read_text().splitlines(), ["go=true", "cdc=true", "go=false", "cdc=true"])
 
     def test_python_runtime_inputs_and_full_events(self):
+        python_jobs = {"ai_workflow", "geopython_workflow", "math_workflow", "pointcloud_workflow", "model3d_workflow",
+                       "document_workflow", "jupyter", "spark_workflow"}
+        all_jobs = python_jobs | {"raster_mosaic_runtime", "supermap_workflow"}
+
         def selected(paths, event="push", *, based_schedule=False):
             base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
             for name in paths:
@@ -220,7 +224,10 @@ class ChangedGateTest(unittest.TestCase):
                     "GITHUB_OUTPUT": str(output),
                     "ADDP_CI_SCHEDULE_BASE": base if based_schedule else "",
                 })
-                return {line.split("=")[0] for line in output.read_text().splitlines() if line.endswith("=true")}
+                records = [line.split("=", 1) for line in output.read_text().splitlines()]
+                self.assertCountEqual(all_jobs, [key for key, _ in records])
+                self.assertTrue(all(value in ("true", "false") for _, value in records))
+                return {key for key, value in records if value == "true"}
 
         self.assertEqual(set(), selected(["common/engine/plugins/geoserver/plugin.go",
                                           "common-frontend/basic/src/i18n/en.json",
@@ -251,10 +258,11 @@ class ChangedGateTest(unittest.TestCase):
         self.assertEqual(set(), selected(["common/format/plugins/netcdf/plugin.go"]))
         self.assertEqual({"ai_workflow"}, selected(["engines/ai-workflow/segmentation.py"]))
         self.assertEqual({"ai_workflow"}, selected(["engines/ai-workflow/requirements.txt"], "schedule", based_schedule=True))
-        python_jobs = {"ai_workflow", "geopython_workflow", "math_workflow", "pointcloud_workflow", "model3d_workflow",
-                       "document_workflow", "jupyter", "spark_workflow"}
         self.assertEqual(python_jobs, selected(["common-python/pyproject.toml"]))
-        all_jobs = python_jobs | {"raster_mosaic_runtime", "supermap_workflow"}
+        for job in sorted(all_jobs):
+            root = "manager" if job == "raster_mosaic_runtime" else "engines"
+            with self.subTest(single_runtime=job):
+                self.assertEqual({job}, selected([f"{root}/{job.replace('_', '-')}/src/fixture.py"]))
         self.assertEqual(all_jobs, selected([], "schedule"))
         self.assertEqual(all_jobs, selected([], "workflow_dispatch"))
         with self.assertRaises(MODULE.MODULE_GATE.ModuleGateError):

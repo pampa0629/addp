@@ -1319,6 +1319,33 @@ class SelectModuleGateTest(unittest.TestCase):
         check(self.commit("transfer/connect/test/SourceLeaseProbe.java"), "false", "true")
         check(self.commit("sample/backend/service.go"), "true", "true")
 
+    def test_module_ignores_frontend_comparison_only_inside_frontend_branch(self):
+        source = SCRIPT.read_text()
+        self.base = self.commit(MODULE.MODULE_SELECTOR, source)["ADDP_CI_HEAD"]
+        marker = "def frontend_workflow_unchanged(repository: Path, base: str, head: str) -> bool:"
+        self.assertIn(marker, source)
+        changed = source.replace(marker, marker + "\n    print('frontend comparison')")
+        event = self.commit(MODULE.MODULE_SELECTOR, changed)
+        for kind in ("pull_request", "push", "schedule"):
+            env = event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base}
+            self.assertFalse(MODULE.select_module(self.repository, "agent", env)[0])
+        event = self.commit(MODULE.MODULE_SELECTOR, changed + "\nshared = frontend_workflow_unchanged\n")
+        self.assertTrue(MODULE.select_module(self.repository, "agent", event)[0])
+        self.write(MODULE.MODULE_SELECTOR, changed)
+        event = self.commit("agent/backend/worker.py")
+        self.assertTrue(MODULE.select_module(self.repository, "agent", event)[0])
+
+    def test_runtime_self_filter_cannot_remove_business_inputs(self):
+        path = MODULE.CHANGE_SELECTOR
+        source = (self.repository / path).read_text()
+        marker = 'matches.remove(selector_path)' if 'matches.remove(selector_path)' in source else (
+            'files.remove("scripts/test/changed-gate.py")')
+        self.assertIn(marker, source)
+        for replacement in ("pass", 'files.remove("engines/math-workflow/api_server.py")'):
+            event = self.commit(path, source.replace(marker, replacement))
+            self.assertFalse(MODULE.scoped_selector_unchanged(
+                self.repository, self.base, event["ADDP_CI_HEAD"], path, consumer="runtime"))
+
     def test_runtime_retains_shared_inputs_and_ignores_only_other_commands(self):
         self.base = self.commit(MODULE.MODULE_SELECTOR, SCRIPT.read_text())["ADDP_CI_HEAD"]
         path = MODULE.CHANGE_SELECTOR
