@@ -1856,6 +1856,11 @@ fi
 
 # DuckDB 等 Runtime 保留现有 Go 后端就绪前置条件。
 start_runtime_duckdb() (
+  if [[ "${ADDP_ONLINE_HOST:-0}" != 1 && "${ADDP_ONLINE_HOSTED:-0}" != 1 ]]; then
+    # Keep only DuckDB's identity in this shell, unexported during setup and probes.
+    export -n DUCKDB_SERVICE_CLIENT_SECRET || exit 1
+    addp_clear_node_service_credentials || exit 1
+  fi
   echo -e "${YELLOW}Step 3.5/5: 准备并启动 DuckDB Federated Query Runtime${NC}"
   if curl -fsS "http://localhost:${DUCKDB_RUNTIME_PORT}/health" > /dev/null 2>&1; then
     DUCKDB_LISTENER_PID=$(lsof -ti :"${DUCKDB_RUNTIME_PORT}" -sTCP:LISTEN 2>/dev/null | head -1)
@@ -1885,7 +1890,7 @@ start_runtime_duckdb() (
       echo -e "${RED}✗ DuckDB Runtime 端口已占用但健康检查失败${NC}"
       exit 1
     fi
-    .dev-bins/addp-duckdb > logs/duckdb-runtime.log 2> logs/duckdb-runtime-stderr.log &
+    (export DUCKDB_SERVICE_CLIENT_SECRET && exec .dev-bins/addp-duckdb) > logs/duckdb-runtime.log 2> logs/duckdb-runtime-stderr.log &
     DUCKDB_PID=$!
     echo "$DUCKDB_PID" > .dev-pids/duckdb.pid
   fi

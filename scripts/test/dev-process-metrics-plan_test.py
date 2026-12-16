@@ -23,6 +23,49 @@ def deployment(module, role, port):
 
 
 class ProcessMetricsPlanTest(unittest.TestCase):
+    def test_native_duckdb_credentials_only_reach_runtime(self):
+        source = (ROOT / "scripts/dev/start.sh").read_text()
+        start = source.index("start_runtime_duckdb() (")
+        function = source[start:source.index("\n)\n", start) + 2]
+        probe = f"#!{sys.executable}\n" + """
+import json, os, sys
+from pathlib import Path
+Path(Path(sys.argv[0]).name + ".json").write_text(json.dumps({
+    "names": sorted(k for k in os.environ if k.upper().endswith("_SERVICE_CLIENT_SECRET")),
+    "own": os.getenv("DUCKDB_SERVICE_CLIENT_SECRET") == "duck-fixture",
+    "directory": os.environ["DUCKDB_EXTENSION_DIRECTORY"],
+    "pid": os.getpid(),
+}))
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for folder in (".dev-bins", ".dev-pids", "logs"):
+                (root / folder).mkdir()
+            for name in ("addp-duckdb-prepare", "addp-duckdb"):
+                executable = root / ".dev-bins" / name
+                executable.write_text(probe)
+                executable.chmod(0o700)
+            script = """
+set -e
+source "$SOURCE/scripts/utils/node-runtime.sh"
+check_service_running() { return 0; }
+curl() { [[ -f .dev-pids/duckdb.pid ]] && wait "$DUCKDB_PID"; }
+""" + function + """
+start_runtime_duckdb
+test "$OTHER_SERVICE_CLIENT_SECRET" = other-fixture
+"""
+            subprocess.run(["bash", "-c", script], cwd=root, check=True, capture_output=True,
+                           env={"PATH": os.environ["PATH"], "SOURCE": str(ROOT), "PROJECT_ROOT": directory,
+                                "MAX_WAIT": "2", "DUCKDB_SERVICE_CLIENT_SECRET": "duck-fixture",
+                                "OTHER_SERVICE_CLIENT_SECRET": "other-fixture", "mixed_Service_Client_Secret": "mixed"})
+            prepare = json.loads((root / "addp-duckdb-prepare.json").read_text())
+            runtime = json.loads((root / "addp-duckdb.json").read_text())
+            self.assertEqual(prepare["names"], [])
+            self.assertEqual(runtime["names"], ["DUCKDB_SERVICE_CLIENT_SECRET"])
+            self.assertTrue(runtime["own"])
+            self.assertEqual(prepare["directory"], runtime["directory"])
+            self.assertEqual(runtime["pid"], int((root / ".dev-pids/duckdb.pid").read_text()))
+
     def test_native_service_credentials_follow_exact_launch_unit(self):
         suffix = "_SERVICE_CLIENT_SECRET"
         declared = {line.split("=", 1)[0] for line in (ROOT / ".env.example").read_text().splitlines()

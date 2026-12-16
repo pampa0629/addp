@@ -13,6 +13,8 @@ Manager 和 Develop 通过 `POST /api/v1/iceberg/pages` 读取固定快照，每
 
 ## 扩展生命周期
 
+原生开发启动时，扩展准备和健康检查进程不接收任何 `*_SERVICE_CLIENT_SECRET`。启动器仅在执行 DuckDB 服务时导出 `DUCKDB_SERVICE_CLIENT_SECRET`。
+
 固定依赖 `httpfs`、`postgres_scanner`、`mysql_scanner`、`spatial`、`avro` 和 `iceberg`。开发环境由
 `scripts/dev/start.sh` 在 Runtime 启动前准备并验证扩展；生产镜像在 builder 阶段构建 PostgreSQL 扫描器、下载其余五个官方扩展，并随镜像写入 `/opt/addp/duckdb/extensions`。Builder 和 Runtime 固定使用
 Debian Bookworm，保证 DuckDB CGO 链接的 glibc 版本一致。请求处理阶段关闭 DuckDB 自动安装
