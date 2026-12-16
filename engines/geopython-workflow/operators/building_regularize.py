@@ -18,33 +18,70 @@ class BuildingInputError(ValueError):
                        'Supply valid nonempty finite XY polygons without a review_reason column.'),
             'crs': ('建筑轮廓规整需要投影坐标系。', 'Building regularization requires a projected CRS.'),
             'coverage': ('有效范围应为与建筑同投影的二维面。', 'Use XY coverage polygons in the building CRS.'),
+            'adaptive': ('自适应规整开关须为布尔值。', 'Use a boolean for adaptive regularization.'),
             'options': ('请核对长度、面积、角度及面积变化率的数值范围。',
                         'Check length, area, angle and area change limits.'),
         }
         return messages[self.code][int(language == 'en')]
 
 
-def _fit_part(part, tolerance, angle_tolerance, direction, min_edge, max_change):
-    # Simplification only estimates wall directions. Courtyards are never filled.
-    simple = part.simplify(tolerance, preserve_topology=True)
-    xy = np.asarray(simple.exterior.coords)
-    if len(xy) < 5:
-        return None, 'triangle'
+def _segments(polygon):
+    xy = np.asarray(polygon.exterior.coords)
     delta = np.diff(xy, axis=0)
-    lengths = np.linalg.norm(delta, axis=1)
-    angles = np.arctan2(delta[:, 1], delta[:, 0])
+    return xy, np.linalg.norm(delta, axis=1), np.arctan2(delta[:, 1], delta[:, 0])
+
+
+def _axis(lengths, angles, direction):
     # The fourth circular moment treats opposite and perpendicular walls alike.
+    if direction is not None:
+        return np.radians(direction)
+    return np.angle(np.sum(lengths**2 * np.exp(4j * angles))) / 4
+
+
+def _aligned(angles, axis, angle_tolerance):
+    offset = (angles - axis + np.pi / 4) % (np.pi / 2) - np.pi / 4
+    return np.abs(offset) <= np.radians(angle_tolerance) + 1e-12
+
+
+def _fit_part(part, tolerance, angle_tolerance, direction, min_edge, max_change, adaptive):
+    # Simplification only estimates wall directions. Courtyards are never filled.
+    coarse = _segments(part.simplify(tolerance, preserve_topology=True))
+    _, lengths, angles = coarse
+    if len(lengths) < 4:
+        return None, 'triangle'
+    axis = _axis(lengths, angles, direction)
+    primary = _fit_walls(part, coarse, axis, tolerance, angle_tolerance, min_edge, max_change)
+    if not adaptive or not primary[1]:
+        return primary
+
     if direction is None:
-        axis = np.angle(np.sum(lengths**2 * np.exp(4j * angles))) / 4
-    else:
-        axis = np.radians(direction)
+        for i in np.argsort(-lengths, kind='stable')[:2]:
+            if lengths[i] <= 2 * tolerance:
+                break
+            fitted, reason = _fit_walls(part, coarse, angles[i], tolerance, angle_tolerance, min_edge, max_change)
+            if not reason:
+                return fitted, ''
+    for reduced in (tolerance * .75, tolerance * .5):
+        fine = _segments(part.simplify(reduced, preserve_topology=True))
+        _, fine_lengths, fine_angles = fine
+        axis = _axis(fine_lengths, fine_angles, direction)
+        # Finer detail must not hide a long diagonal or create extra staircase walls.
+        if not _aligned(angles[lengths > 2 * tolerance], axis, angle_tolerance).all():
+            continue
+        fitted, reason = _fit_walls(part, fine, axis, reduced, angle_tolerance, min_edge, max_change)
+        if not reason and len(fitted.exterior.coords) - 1 <= len(lengths):
+            return fitted, ''
+    return primary
+
+
+def _fit_walls(part, segments, axis, tolerance, angle_tolerance, min_edge, max_change):
+    xy, lengths, angles = segments
+    aligned = _aligned(angles, axis, angle_tolerance)
+    if np.any((~aligned) & (lengths > 2 * tolerance)):
+        return None, 'oblique'
     co, si = np.cos(axis), np.sin(axis)
     basis = np.array([[co, -si], [si, co]])
     frame = (xy - xy[0]) @ basis
-    offset = (angles - axis + np.pi / 4) % (np.pi / 2) - np.pi / 4
-    aligned = np.abs(offset) <= np.radians(angle_tolerance) + 1e-12
-    if np.any((~aligned) & (lengths > 2 * tolerance)):
-        return None, 'oblique'
     # Each wall is represented by its constant coordinate in the local frame.
     # Merge adjacent parallel segments, including a run spanning the ring seam.
     walls = []
@@ -78,11 +115,14 @@ def _fit_part(part, tolerance, angle_tolerance, direction, min_edge, max_change)
 
 
 def building_regularize(input_gdf: gpd.GeoDataFrame, tolerance=1., angle_tolerance=20.,
-                        direction=None, min_edge=1., min_area=10., max_area_change=.2, coverage=None):
+                        direction=None, min_edge=1., min_area=10., max_area_change=.2, coverage=None,
+                        adaptive=False):
     _unary_frame_geometry(input_gdf, BuildingInputError)
     geometry = _prepare_projected_xy_source(input_gdf, BuildingInputError)
     if ('review_reason' in input_gdf or not geometry.geom_type.isin(['Polygon', 'MultiPolygon']).all()):
         raise BuildingInputError('source')
+    if not isinstance(adaptive, bool):
+        raise BuildingInputError('adaptive')
     tolerance, angle_tolerance, min_edge, min_area, max_area_change = (
         _finite_real_scalar(value, BuildingInputError, 'options')
         for value in (tolerance, angle_tolerance, min_edge, min_area, max_area_change))
@@ -108,7 +148,7 @@ def building_regularize(input_gdf: gpd.GeoDataFrame, tolerance=1., angle_toleran
             continue
         parts = []
         for part in shapely.get_parts(shape):
-            fitted, reason = _fit_part(part, tolerance, angle_tolerance, direction, min_edge, max_area_change)
+            fitted, reason = _fit_part(part, tolerance, angle_tolerance, direction, min_edge, max_area_change, adaptive)
             if reason:
                 reasons[i] = reason
                 break
@@ -156,7 +196,9 @@ METADATA = OperatorMetadata(
               ('min_edge', 1., '最短外墙，非负投影长度'),
               ('min_area', 10., '最小净面积，非负投影面积'),
               ('max_area_change', .2, '对称差面积占原净面积的上限，范围 0 到 1'),
-          ]]],
+          ]],
+        OperatorParam(name='adaptive', type='param', data_type='bool', required=False, default=False,
+                      description='初次拟合失败时尝试其他朝向和更小容差，保留指定主方向及几何约束')],
     output_ports=[
         OutputPort(name='result', type='geodataframe', description='通过约束的规整面'),
         OutputPort(name='review', type='geodataframe', description='待复核的原始面及 review_reason', is_default=False)],

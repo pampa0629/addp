@@ -11558,7 +11558,8 @@ def test_building_regularize_retains_uncertain_originals_and_both_overlapping_ro
 
 
 @pytest.mark.parametrize('kwargs', [{'min_area': -1}, {'tolerance': False}, {'direction': np.nan},
-                                    {'angle_tolerance': 45}, {'max_area_change': 1.1}])
+                                    {'angle_tolerance': 45}, {'max_area_change': 1.1},
+                                    {'adaptive': 1}, {'adaptive': 'false'}, {'adaptive': None}])
 def test_building_regularize_rejects_bad_options_and_geographic_input(kwargs):
     op = get_operator('building_regularize')
     gdf, _ = overlay_inputs()
@@ -11587,3 +11588,58 @@ def test_building_coverage_rejects_touching_clipped_and_newly_displaced_walls():
     assert_geodataframe_equal(ports['review'].drop(columns='review_reason'), gdf.iloc[[0, 3]])
     with pytest.raises(ValueError):
         op(gdf, coverage=coverage.to_crs(32650))
+
+
+def test_building_regularize_adaptive_axis_preserves_courtyard_and_checks_recovered_rows():
+    op = get_operator('building_regularize')
+    roof = Polygon([(0, 0), (20, 0), (22, 8), (20, 14), (0, 16)],
+                   [box(4, 4, 7, 7).exterior.coords])
+    gdf, _ = overlay_inputs([roof])
+    assert op(gdf)['review'].review_reason.tolist() == ['oblique']
+    fitted = op(gdf, adaptive=True)['result'].geometry.iloc[0]
+    assert fitted.interiors[0].equals_exact(roof.interiors[0], 0)
+    assert Polygon(fitted.exterior).symmetric_difference(box(0, 0, 21, 15)).area < 1e-10
+    for limits in [{'direction': -5}, {'angle_tolerance': 15}, {'min_edge': 16}, {'max_area_change': .05}]:
+        rejected = op(gdf, adaptive=True, **limits)['review']
+        assert rejected.review_reason.tolist() == ['oblique']
+        assert_geodataframe_equal(rejected.drop(columns='review_reason'), gdf)
+
+    # The original clears the neighbour and boundary. The new straight wall crosses both.
+    neighbour = box(20.5, 0, 30, 1.5)
+    coverage, _ = overlay_inputs([box(-2, -2, 32, 17).difference(neighbour)])
+    assert coverage.geometry.iloc[0].contains_properly(roof)
+    assert op(gdf, adaptive=True, coverage=coverage)['review'].review_reason.tolist() == ['coverage']
+    pair, _ = overlay_inputs([roof, neighbour])
+    rejected = op(pair, adaptive=True)['review']
+    assert rejected.review_reason.tolist() == ['overlap', 'overlap']
+    assert_geodataframe_equal(rejected.drop(columns='review_reason'), pair)
+
+
+def test_building_regularize_adaptive_refines_wall_positions_with_fixed_direction():
+    op = get_operator('building_regularize')
+    roof = Polygon([(0, 0), (4, -1.5), (8, 0), (9.5, 3), (8, 6), (4, 7.5), (0, 6), (-1.5, 3)])
+    gdf, _ = overlay_inputs([roof])
+    params = dict(direction=0, tolerance=2, angle_tolerance=30)
+    assert op(gdf, **params)['review'].review_reason.tolist() == ['area_change']
+    fitted = op(gdf, adaptive=True, **params)['result'].geometry.iloc[0]
+    assert fitted.equals(box(-.75, -.75, 8.75, 6.75))
+    assert fitted.symmetric_difference(roof).area <= .2 * roof.area
+    assert fitted.exterior.hausdorff_distance(roof.exterior) <= 2
+
+
+def test_building_regularize_adaptive_retains_triangle_diagonal_and_staircase():
+    op = get_operator('building_regularize')
+    triangle = Polygon([(0, 0), (16, 0), (0, 16)])
+    diagonal = Polygon([(0, 0), (16, 0), (16, 10), (10, 16), (0, 16)])
+    steps = Polygon([(0, 0), (16, 0), (16, 10), (14, 10), (14, 12),
+                     (12, 12), (12, 14), (10, 14), (10, 16), (0, 16)])
+    gdf, _ = overlay_inputs([triangle, diagonal, steps])
+    rejected = op(gdf, adaptive=True, tolerance=2, angle_tolerance=30)['review']
+    assert rejected.review_reason.tolist() == ['triangle', 'oblique', 'oblique']
+    assert_geodataframe_equal(rejected.drop(columns='review_reason'), gdf)
+
+    # A finer fit could pass by turning the four coarse walls into six.
+    notch, _ = overlay_inputs([Polygon([(0, 0), (8, 0), (8, 4.5), (6, 4.5), (6, 6), (0, 6)])])
+    limits = dict(direction=0, angle_tolerance=30, max_area_change=.05)
+    assert len(op(notch, tolerance=1, **limits)['result']) == 1
+    assert op(notch, adaptive=True, tolerance=2, **limits)['review'].review_reason.tolist() == ['area_change']
