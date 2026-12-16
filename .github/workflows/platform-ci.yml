@@ -660,6 +660,7 @@ jobs:
           ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+          ADDP_CI_GH_TOKEN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.token || '' }}
         run: python3 scripts/ci/check-online-ci-registration.py --repository "." --select-execution-runner
 
       - name: Select production owner registration gate

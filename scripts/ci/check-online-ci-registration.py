@@ -186,6 +186,36 @@ def run_execution_checks(repository: Path, environment: dict[str, str]) -> None:
     subprocess.run(["make", *targets], cwd=repository, check=True)
 
 
+def execution_pr_source(repository: Path, environment: dict[str, str], registration: dict) -> str:
+    """Accept only the full deterministic Make entry on the exact PR merge tree."""
+    if (environment.get("ADDP_CI_EVENT") != "push" or environment.get("GITHUB_REF") != "refs/heads/main"
+            or not environment.get("ADDP_CI_GH_TOKEN")):
+        return ""
+    title = "Execution online CI runner"
+    steps = {"Check out repository", "Set up Node.js", "Set up Go for execution fixture regressions",
+             "Run execution online CI runner", "Summarize execution online CI runner"}
+    gates = {title: ("execution-online-ci-runner", title, steps)}
+    for _, record, logs, url in registration["same_tree_pr_jobs"](repository, environment, "platform-ci.yml", gates):
+        if (record.get("workflow") != "Platform CI" or record.get("failure_stage") is not None
+                or record.get("gate_outcome") not in (None, "success")):
+            continue
+        try:
+            node = (repository / ".node-version").read_text().strip()
+            go = (repository / "system/backend/go.mod").read_text()
+        except (OSError, UnicodeError):
+            return ""
+        toolchain = re.findall(r"(?m)^toolchain go([0-9]+\.[0-9]+\.[0-9]+)$", go)
+        if (len(toolchain) == 1 and re.findall(r"(?m)^\S+Z go version go(\S+) linux/amd64\r?$", logs) == toolchain
+                and re.findall(r"(?m)^\S+Z node: v(\d+)\.\d+\.\d+\r?$", logs) == [node]
+                and re.findall(r"(?m)^\S+Z ##\[group\]Run make (.+?)\r?$", logs) == ["check-node-runtime"]
+                and re.findall(r"(?m)^\S+Z   ADDP_CI_EVENT: (\S+)\r?$", logs) == ["pull_request"]
+                and re.findall(r"(?m)^\S+Z   ADDP_CI_HEAD: (\S+)\r?$", logs) == [record["workflow_sha"]]
+                and re.findall(r"(?m)^\S+Z   ADDP_CI_PR_BASE: (\S+)\r?$", logs) == [environment["ADDP_CI_BEFORE"]]
+                and re.findall(r"(?m)^\S+Z Execution checks: (.+?)\r?$", logs) == ["make test-execution-online-ci-runner"]):
+            return url
+    return ""
+
+
 def select_execution_runner(repository: Path, environment: dict[str, str]) -> None:
     selection = runpy.run_path(str(Path(__file__).parents[1] / "test/changed-gate.py"))
     event = environment["ADDP_CI_EVENT"]
@@ -245,6 +275,13 @@ def select_execution_runner(repository: Path, environment: dict[str, str]) -> No
         inputs = execution_runner_ci_inputs(repository, tuple(files))
         matches = sorted(inputs.intersection(files))
     selected = not base or bool(matches)
+    source = execution_pr_source(repository, environment, registration) if selected and base else ""
+    if source:
+        selected = False
+        matches = [f"reused full PR verification {source}"]
+        if summary := environment.get("GITHUB_STEP_SUMMARY"):
+            with Path(summary).open("a") as report:
+                print(f"Execution online CI runner: [same-tree PR]({source})", file=report)
     print(f"Execution online CI runner {'selected' if selected else 'skipped'}: "
           + (", ".join(matches) if matches else ("full run" if selected else "no consumed inputs changed")))
     with Path(environment["GITHUB_OUTPUT"]).open("a") as output:
@@ -304,9 +341,10 @@ def validate_execution_runner_ci(repository: Path) -> None:
         "HEAD": "github.sha",
         "PR_BASE": "github.event.pull_request.base.sha",
     }
-    if (re.findall(r"(?m)^          ADDP_CI_([A-Z_]+):", step[0]) != list(event_inputs)
+    selector_inputs = {**event_inputs, "GH_TOKEN": "github.event_name == 'push' && github.ref == 'refs/heads/main' && github.token || ''"}
+    if (re.findall(r"(?m)^          ADDP_CI_([A-Z_]+):", step[0]) != list(selector_inputs)
         or any(f"          ADDP_CI_{key}: ${{{{ {expression} }}}}\n" not in step[0]
-               for key, expression in event_inputs.items())):
+               for key, expression in selector_inputs.items())):
         raise RegistrationError("Execution runner must preserve the event commit range without forcing selection")
     if re.findall(r"(?m)^        run: (.+)$", step[0]) != [
         'python3 scripts/ci/check-online-ci-registration.py --repository "." --select-execution-runner',
