@@ -5,6 +5,7 @@
 # Native admission only: disposable services, no personal Business or Infra access.
 set -euo pipefail
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+spark_repository=$(PYTHONPATH="$ROOT_DIR/engines/spark-workflow" python3 -c 'from spark_dependencies import MAVEN_CENTRAL; print(MAVEN_CENTRAL)')
 PROJECT="addp-spark-federation-${PPID}-$$"
 PROBE_DIR=$(mktemp -d "${TMPDIR:-/tmp}/addp-spark-probe.XXXXXX")
 compose() { docker compose -p "$PROJECT" -f "$ROOT_DIR/scripts/test/docker-compose.spark-federation-t2.yml" "$@"; }
@@ -135,7 +136,7 @@ for phase in query guard fresh supervised driver; do
         --master spark://spark-master:7077 --conf spark.driver.host=spark-master \
         --conf spark.executor.memory=512m --conf spark.cores.max=2 \
         --conf spark.task.maxFailures=1 --conf spark.ui.enabled=false \
-        --packages org.postgresql:postgresql:42.7.4,com.mysql:mysql-connector-j:8.4.0 \
+        --repositories "$spark_repository" --packages org.postgresql:postgresql:42.7.4,com.mysql:mysql-connector-j:8.4.0 \
         /addp/contract.py "$phase"
 done
 compose exec -T driver python /addp/contract.py multicluster

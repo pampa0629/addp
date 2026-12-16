@@ -72,7 +72,9 @@ def configure_spark_dependencies(builder, directory=None):
         os.environ['PYSPARK_SUBMIT_ARGS'] = shlex.join([
             *remaining, '--jars', ','.join(jars), 'pyspark-shell',
         ])
+    # Ivy resolves the package graph separately from the pinned connector JARs.
     return (builder.config('spark.jars.packages', SPARK_MAVEN_PACKAGES)
+            .config('spark.jars.repositories', MAVEN_CENTRAL)
             .config('spark.jars.excludes', 'com.google.cloud.bigdataoss:gcs-connector,org.apache.hadoop:hadoop-azure,org.apache.hadoop:hadoop-cloud-storage')
             .config('spark.sql.sources.commitProtocolClass', 'org.apache.spark.internal.io.cloud.PathOutputCommitProtocol')
             .config('spark.sql.parquet.output.committer.class', 'org.apache.spark.internal.io.cloud.BindingParquetOutputCommitter')
