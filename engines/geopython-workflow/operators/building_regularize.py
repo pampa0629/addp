@@ -41,9 +41,12 @@ def _axis(lengths, angles, direction):
     return np.angle(np.sum(lengths**2 * np.exp(4j * angles))) / 4
 
 
+def _offsets(angles, axis):
+    return (angles - axis + np.pi / 4) % (np.pi / 2) - np.pi / 4
+
+
 def _aligned(angles, axis, angle_tolerance):
-    offset = (angles - axis + np.pi / 4) % (np.pi / 2) - np.pi / 4
-    return np.abs(offset) <= np.radians(angle_tolerance) + 1e-12
+    return np.abs(_offsets(angles, axis)) <= np.radians(angle_tolerance) + 1e-12
 
 
 def _fit_part(part, tolerance, angle_tolerance, direction, min_edge, max_change, adaptive):
@@ -67,18 +70,80 @@ def _fit_part(part, tolerance, angle_tolerance, direction, min_edge, max_change,
     for reduced in (tolerance * .75, tolerance * .5):
         fine = _segments(_exterior(part, reduced))
         _, fine_lengths, fine_angles = fine
-        axis = _axis(fine_lengths, fine_angles, direction)
+        fine_axis = _axis(fine_lengths, fine_angles, direction)
         # Finer detail must not hide a long diagonal or create extra staircase walls.
-        if not _aligned(angles[lengths > 2 * tolerance], axis, angle_tolerance).all():
+        if not _aligned(angles[lengths > 2 * tolerance], fine_axis, angle_tolerance).all():
             continue
-        fitted, reason = _fit_walls(part, fine, axis, reduced, angle_tolerance, min_edge, max_change)
+        fitted, reason = _fit_walls(part, fine, fine_axis, reduced, angle_tolerance, min_edge, max_change)
         if not reason and len(fitted.exterior.coords) - 1 <= len(lengths):
             return fitted, ''
     if direction is None:
         wings = _fit_wings(part, coarse, tolerance, angle_tolerance, min_edge, max_change)
         if wings is not None:
             return wings, ''
+        recovered = _recover_corners(part, coarse, axis, tolerance, angle_tolerance, min_edge, max_change)
+        if recovered is not None:
+            return recovered, ''
     return primary
+
+
+def _recover_corners(part, coarse, axis, tolerance, angle_tolerance, min_edge, max_change):
+    xy, lengths, angles = coarse
+    if len(lengths) < 5 or np.any(lengths <= 2 * tolerance):
+        return None
+    offsets = _offsets(angles, axis)
+    # Keep every wall in its original direction family. At 45 degrees the
+    # choice is ambiguous. Never rotate the whole roof to hide a chamfer.
+    limit = np.radians(angle_tolerance)
+    low, high = offsets.max() - limit, offsets.min() + limit
+    if low > high or np.max(np.abs(offsets)) >= np.pi / 4 - 1e-12:
+        return None
+    raw = np.asarray(part.exterior.coords)[:-1]
+    indices = {tuple(point): i for i, point in enumerate(raw)}
+    starts = np.array([indices[tuple(point)] for point in xy[:-1]])
+    if low > 0 or high < 0:
+        # Pick the smallest feasible rotation. Remeasure the offset of each
+        # wall on its original arc, weighting by length, not vertex density.
+        trace = np.roll(raw, -starts[0], axis=0) - xy[0]
+        following = np.roll(trace, -1, axis=0)
+        weights = np.linalg.norm(following - trace, axis=1)
+        cuts = (starts - starts[0]) % len(raw)
+        spans = np.add.reduceat(weights, cuts)
+        # A straight diagonal in the source is not a noisy corner.
+        if np.any((np.abs(offsets) > limit) & np.isclose(spans, lengths, rtol=1e-12, atol=0)):
+            return None
+        totals = np.add.reduceat((trace + following) * weights[:, None], cuts)
+        centres = totals / (2 * spans[:, None])
+        axis += np.clip(0., low, high)
+        return _fit_walls(part, coarse, axis, tolerance, angle_tolerance, min_edge, max_change,
+                          centres=centres)[0]
+
+    restored = _restore_returns(xy, angles, axis, raw, starts, tolerance, angle_tolerance)
+    if restored is not None:
+        fitted, reason = _fit_walls(part, restored, axis, tolerance, angle_tolerance, min_edge, max_change)
+        if not reason and len(fitted.exterior.coords) <= len(xy):
+            return fitted
+    return None
+
+
+def _restore_returns(xy, angles, axis, raw, starts, tolerance, angle_tolerance):
+    # Simplification can erase the transverse end of a recess, making
+    # opposite walls merge. Only restore an edge present at the original tip.
+    directions = np.rint((angles - axis) / (np.pi / 2)).astype(int)
+    turns = np.flatnonzero((directions - np.roll(directions, 1)) % 4 == 2)
+    if not len(turns):
+        return None
+    neighbours = raw[(starts[turns, None] + [-1, 1]) % len(raw)]
+    delta = neighbours - xy[turns, None]
+    widths = np.linalg.norm(delta, axis=2)
+    ends = np.arctan2(delta[..., 1], delta[..., 0])
+    transverse = np.rint((ends - axis) / (np.pi / 2)).astype(int) % 2 != directions[turns, None] % 2
+    present = (widths > 0) & (widths <= 2 * tolerance) & transverse & _aligned(ends, axis, angle_tolerance)
+    if np.any(present.sum(axis=1) != 1):
+        return None
+    ring = np.insert(xy[:-1], turns + present[:, 1], neighbours[present], axis=0)
+    segments = _segments(np.vstack((ring, ring[0])))
+    return segments if _aligned(segments[2], axis, angle_tolerance).all() else None
 
 
 def _fit_wings(part, segments, tolerance, angle_tolerance, min_edge, max_change):
@@ -120,7 +185,7 @@ def _fit_wings(part, segments, tolerance, angle_tolerance, min_edge, max_change)
     return _check_fit(part, corners + xy[0], tolerance, max_change)[0]
 
 
-def _fit_walls(part, segments, axis, tolerance, angle_tolerance, min_edge, max_change, *, pin_first=False):
+def _fit_walls(part, segments, axis, tolerance, angle_tolerance, min_edge, max_change, *, pin_first=False, centres=None):
     xy, lengths, angles = segments
     aligned = _aligned(angles, axis, angle_tolerance)
     if np.any((~aligned) & (lengths > 2 * tolerance)):
@@ -128,6 +193,16 @@ def _fit_walls(part, segments, axis, tolerance, angle_tolerance, min_edge, max_c
     co, si = np.cos(axis), np.sin(axis)
     basis = np.array([[co, -si], [si, co]])
     frame = (xy - xy[0]) @ basis
+    if centres is not None:
+        centres = centres @ basis
+        # When even the chord midpoint would protrude by more than one
+        # tolerance, use the inward end of the chord minus that allowance.
+        delta = np.diff(frame, axis=0)
+        inward = np.sign(np.column_stack((-delta[:, 1], delta[:, 0])))
+        if not part.exterior.is_ccw:
+            inward = -inward
+        limit = (frame[1:] + frame[:-1]) / 2 + inward * (np.abs(delta) / 2 - tolerance)
+        centres = np.where(np.abs(delta) > 2 * tolerance, limit, centres)
     if pin_first:
         # The shared wall starts at xy[0] along the local x axis. It must be
         # bounded by two distinct perpendicular walls, never a merged run.
@@ -139,7 +214,7 @@ def _fit_walls(part, segments, axis, tolerance, angle_tolerance, min_edge, max_c
     walls = []
     for i in np.flatnonzero(aligned):
         dim = int(abs(frame[i+1, 0] - frame[i, 0]) >= abs(frame[i+1, 1] - frame[i, 1]))
-        pos = (frame[i+1, dim] + frame[i, dim]) / 2
+        pos = (frame[i+1, dim] + frame[i, dim]) / 2 if centres is None else centres[i, dim]
         if not walls or walls[-1][0] != dim:
             walls.append([dim, 0., 0.])
         walls[-1][1] += pos * lengths[i]

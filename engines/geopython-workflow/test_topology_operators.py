@@ -11689,6 +11689,91 @@ def test_building_regularize_adaptive_preserves_single_axis_recesses_and_rejects
         assert original.symmetric_difference(shape).area < 1e-10
 
 
+@pytest.mark.parametrize('reverse', [False, True])
+def test_building_regularize_recovers_noisy_elbow_only_with_a_common_direction(reverse):
+    from shapely.affinity import rotate
+    op = get_operator('building_regularize')
+    ring = [(0, 0), (-15, -4), (-11, -17), (-4, -15), (-4, -25), (8, -21),
+            (3.5, -3), (2, -3), (2, -2), (1, -2), (1, 0)]
+    if reverse:
+        ring = list(reversed(ring[7:] + ring[:7]))
+    roof = rotate(Polygon(ring, [box(-9, -11, -7, -8).exterior.coords]), 31, origin=(0, 0))
+    gdf, _ = overlay_inputs([roof])
+    settings = dict(tolerance=2, angle_tolerance=30, adaptive=True)
+    result = op(gdf, **settings)['result'].geometry.iloc[0]
+    walls = np.diff(result.exterior.coords, axis=0)
+    assert len(walls) == 6 and np.allclose((walls * np.roll(walls, 1, axis=0)).sum(axis=1), 0)
+    assert result.interiors[0].equals_exact(roof.interiors[0], 0)
+    assert result.symmetric_difference(roof).area < .1 * roof.area
+    original = np.diff(roof.simplify(2).exterior.coords, axis=0)
+    angles = np.degrees(np.arctan2(original[:, 1], original[:, 0]))
+    axis = np.degrees(np.arctan2(walls[0, 1], walls[0, 0]))
+    assert np.max(np.abs((angles - axis + 45) % 90 - 45)) == pytest.approx(30)
+    for limits in [dict(adaptive=False), dict(direction=31), dict(angle_tolerance=18),
+                   dict(min_edge=6), dict(max_area_change=.01)]:
+        review = op(gdf, **{**settings, **limits})['review']
+        assert review.review_reason.tolist() == ['oblique']
+        assert_geodataframe_equal(review.drop(columns='review_reason'), gdf)
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+def test_building_regularize_restores_supported_recess_across_ring_seam(reverse):
+    from shapely.affinity import rotate
+    op = get_operator('building_regularize')
+    ring = [(43, 10), (43, 21), (30, 21), (30, 27), (12, 28), (0, 25), (-2.5, 9),
+            (0, 0), (54, 0), (54, 20), (46, 20), (43.5, 10)]
+    if reverse:
+        ring = ring[:1] + ring[:0:-1]
+    roof = rotate(Polygon(ring), 31, origin=(0, 0))
+    gdf, _ = overlay_inputs([roof])
+    settings = dict(tolerance=2, angle_tolerance=30, adaptive=True)
+    result = op(gdf, **settings)['result'].geometry.iloc[0]
+    walls = np.diff(result.exterior.coords, axis=0)
+    assert len(walls) == 10 and np.allclose((walls * np.roll(walls, 1, axis=0)).sum(axis=1), 0)
+    assert np.linalg.norm(walls, axis=1).min() >= 1
+    assert result.exterior.hausdorff_distance(roof.exterior) <= 4
+    local = rotate(result, -31, origin=(0, 0))
+    assert local.disjoint(Point(44, 15)) and local.contains(Point(44, 8))
+    assert local.contains(Point(42, 15)) and local.contains(Point(46, 15))
+    for limits in [dict(adaptive=False), dict(min_edge=2), dict(max_area_change=.01)]:
+        review = op(gdf, **{**settings, **limits})['review']
+        assert review.review_reason.tolist() == ['short_edge']
+        assert_geodataframe_equal(review.drop(columns='review_reason'), gdf)
+
+
+def test_building_regularize_never_invents_a_return_or_straightens_a_clean_diagonal():
+    op = get_operator('building_regularize')
+    diagonal = Polygon([(0, 0), (-15, -4), (-11, -17), (-4, -15), (-4, -25), (8, -21), (3.5, -3)])
+    tip = Polygon([(0, 0), (54, 0), (54, 20), (46, 20), (43, 10), (43, 21),
+                   (30, 21), (30, 27), (12, 28), (0, 25), (-2.5, 9)])
+    gdf, _ = overlay_inputs([diagonal, tip])
+    review = op(gdf, adaptive=True, tolerance=2, angle_tolerance=30)['review']
+    assert review.review_reason.tolist() == ['oblique', 'short_edge']
+    assert_geodataframe_equal(review.drop(columns='review_reason'), gdf)
+
+
+def test_building_regularize_bounds_outward_rotation_and_rechecks_coverage_and_overlap():
+    op = get_operator('building_regularize')
+    roof = Polygon([(0, 0), (-1.7, -33), (15.6, -37.4), (25.6, -37.6), (26.5, -34),
+                    (29.2, -33.8), (30.4, -32.5), (32.3, -16.3), (43.9, -17),
+                    (48, -13), (51.9, -7.3), (42.2, -3.8), (41.8, -9.9), (42, -3.8)])
+    settings = dict(tolerance=2, angle_tolerance=30, adaptive=True)
+    neighbour = box(-20, -38, -4, -16)
+    gdf, _ = overlay_inputs([roof, neighbour])
+    result = op(gdf, **settings)['result']
+    assert result.a_key.tolist() == [1, 2]
+    assert result.geometry.iloc[0].distance(neighbour) > 0
+    assert result.geometry.iloc[0].exterior.hausdorff_distance(roof.exterior) <= 4
+    closer = box(-20, -38, -3, -16)
+    assert roof.disjoint(closer)
+    pair, _ = overlay_inputs([roof, closer])
+    review = op(pair, **settings)['review']
+    assert review.review_reason.tolist() == ['overlap', 'overlap']
+    assert_geodataframe_equal(review.drop(columns='review_reason'), pair)
+    coverage, _ = overlay_inputs([box(-3, -42, 55, 5)])
+    assert op(gdf.iloc[:1], coverage=coverage, **settings)['review'].review_reason.tolist() == ['coverage']
+
+
 def _shared_building_walls():
     left = Polygon([(0, 1.8), (10, 0), (10, 10), (0, 11.8)])
     right = Polygon([(10, 0), (20, -1), (20, 10), (10, 10)])
