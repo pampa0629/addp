@@ -95,6 +95,48 @@ class SelectModuleGateTest(unittest.TestCase):
             "GITHUB_REF": "refs/pull/1/head",
         }
 
+    def test_selector_workflow_maintenance_keeps_all_selector_consumers(self):
+        workflow = (SCRIPT.parents[2] / MODULE.PLATFORM_WORKFLOW).read_text()
+        self.write(MODULE.MODULE_SELECTOR, SCRIPT.read_text())
+        self.base = self.commit(MODULE.PLATFORM_WORKFLOW, workflow)["ADDP_CI_HEAD"]
+        changed = MODULE.load_changed_gate(self.repository)
+        output = self.repository / ".git" / "selection"
+
+        def check(event, expected):
+            output.write_text("")
+            env = event | {"GITHUB_OUTPUT": str(output)}
+            changed.select_platform_scope(self.repository, env)
+            MODULE.select_owner_go_runners(self.repository, env)
+            fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            self.assertEqual(fields["platform_checks"], expected)
+            self.assertEqual(fields.get("selector_suite"), "all" if expected == "selector" else None)
+            self.assertEqual(fields["frontend_scope"], "backend-only" if expected == "selector" else "standard")
+
+        command = workflow.replace('case "$SELECTOR_SUITE" in\n            module-test',
+                                   'case "$SELECTOR_SUITE" in\n            extra|module-test')
+        self.assertNotEqual(command, workflow)
+        check(self.commit(MODULE.PLATFORM_WORKFLOW, command), "selector")
+        rules = (self.repository / MODULE.CHANGE_SELECTOR).read_text()
+        revised = rules.replace('suite = "all"', 'suite = "extra" if controls == {"example"} else "all"')
+        self.assertNotEqual(rules, revised)
+        self.write("scripts/test/changed-gate_test.py")
+        self.write("scripts/ci/select-module-gate_test.py")
+        event = self.commit(MODULE.CHANGE_SELECTOR, revised)
+        check(event, "selector")
+        check(event | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": self.base}, "selector")
+        check(event | {"ADDP_CI_EVENT": "schedule"}, "full")
+        check(self.commit(MODULE.CHANGE_SELECTOR, revised.replace('scope = "full"', 'scope = "other"')), "full")
+        self.write(MODULE.CHANGE_SELECTOR, revised)
+        for old, new in (("id: selector-gate", "id: another-gate"),
+                         ("outputs.platform_checks == 'selector'", "outputs.platform_checks != 'selector'"),
+                         ("make test-platform-preflight", "make test-platform"),
+                         ("contents: read", "contents: write")):
+            with self.subTest(change=old):
+                self.assertIn(old, command)
+                check(self.commit(MODULE.PLATFORM_WORKFLOW, command.replace(old, new)), "full")
+        self.write(MODULE.PLATFORM_WORKFLOW, command)
+        check(self.commit("sample/backend/service.go"), "full")
+
     def test_standalone_package_retains_build_checks_without_module_fanout(self):
         before = (self.repository / "Makefile").read_text() + (
             "package-monolith-site: package-monolith\n\t@python3 monolith/deployment.py package\n\n"
@@ -1224,6 +1266,9 @@ class SelectModuleGateTest(unittest.TestCase):
         self.commit(MODULE.FRONTEND_REGISTRATION, registration.replace(
             '    gates = {title:', '    print("lookup")\n    gates = {title:', 1))
         self.commit("scripts/ci/check-frontend-ci-registration_test.py")
+        changed = MODULE.load_changed_gate(self.repository)
+        self.assertTrue(changed.selector_checks_only(self.repository, self.base, self.head,
+                                                     changed.changed_files_between(self.repository, self.base, self.head)))
         marker = "def select_go_workspace(repository: Path, environment: dict[str, str]) -> None:"
         event = self.commit(MODULE.CHANGE_SELECTOR, change.replace(marker, marker + "\n    print('workspace')"))
         for kind in ("pull_request", "push", "schedule"):
