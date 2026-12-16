@@ -45,7 +45,7 @@ func TestPostgresProjectionRuntime(t *testing.T) {
 	old := publishRuntimeFixture(t, s, actor, d)
 	run := func(executionID string, g ProjectionGraph) error {
 		t.Helper()
-		lease, err := repo.ClaimProjection(ctx, "real-graph-fixture", 30*time.Second)
+		lease, err := repo.PollProjection(ctx, "real-graph-fixture", 30*time.Second)
 		if err != nil || lease == nil || lease.ExecutionID != executionID {
 			t.Fatalf("claim: %v %v", lease, err)
 		}

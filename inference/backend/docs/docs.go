@@ -319,7 +319,7 @@ const docTemplate = `{
                 "tags": [
                     "Inference Runtime"
                 ],
-                "summary": "核验语义分割执行与模型 | Check semantic execution and model",
+                "summary": "核验分割执行与模型 | Check segmentation execution and model",
                 "parameters": [
                     {
                         "description": "请求 | Request",
@@ -442,6 +442,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
+                "description": "scores 按平面存放小端 float32 前景概率，仅实例任务追加标记概率。 | Planar little-endian float32 foreground probabilities, followed by marker probabilities for instance workflows only.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1480,6 +1481,20 @@ const docTemplate = `{
         }
     },
     "definitions": {
+        "github_com_addp_inference_internal_modelpackage.InstanceSpec": {
+            "type": "object",
+            "properties": {
+                "marker": {
+                    "type": "string"
+                },
+                "min_pixels": {
+                    "type": "integer"
+                },
+                "threshold": {
+                    "type": "number"
+                }
+            }
+        },
         "github_com_addp_inference_internal_modelpackage.ModelInfo": {
             "type": "object",
             "properties": {
@@ -1488,6 +1503,9 @@ const docTemplate = `{
                 },
                 "height": {
                     "type": "integer"
+                },
+                "instance": {
+                    "$ref": "#/definitions/github_com_addp_inference_internal_modelpackage.InstanceSpec"
                 },
                 "label": {
                     "type": "string"
@@ -2249,6 +2267,9 @@ const docTemplate = `{
                 },
                 "execution_id": {
                     "type": "string"
+                },
+                "instance": {
+                    "type": "boolean"
                 },
                 "profile": {
                     "$ref": "#/definitions/inference.ResolveProfileResponse"

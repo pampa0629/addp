@@ -75,7 +75,7 @@ func (p *objectVisibilityProvider) Preview(context.Context, *preview.PreviewRequ
 
 func TestObjectPreviewVisibilityAndFinalRecheck(t *testing.T) {
 	for _, fixture := range []struct{ kind, format string }{
-		{"elasticsearch", "index"}, {"hdfs", "csv"}, {"hdfs", "json"}, {"hdfs", "parquet"}, {"nfs", "tiff"}, {"nfs", "kml"}, {"nfs", "kmz"}, {"nfs", "netcdf"}, {"rustfs", "tiff"}, {"minio", "parquet"},
+		{"elasticsearch", "index"}, {"hdfs", "csv"}, {"hdfs", "json"}, {"hdfs", "parquet"}, {"nfs", "tiff"}, {"nfs", "kml"}, {"nfs", "kmz"}, {"nfs", "netcdf"}, {"rustfs", "tiff"}, {"minio", "parquet"}, {"minio", "geojson"},
 		{"rustfs", "tsv"}, {"rustfs", "feather"}, {"rustfs", "orc"}, {"rustfs", "excel"}, {"rustfs", "geopackage"},
 		{"rustfs", "netcdf"}, {"rustfs", "pdf"}, {"rustfs", "docx"}, {"rustfs", "pptx"}, {"rustfs", "glb"},
 	} {
@@ -165,8 +165,8 @@ func exerciseObjectPreviewVisibilityAndFinalRecheck(t *testing.T, kind, format s
 				attributes["storage"] = map[string]interface{}{"engine_type": "hdfs", "physical_path": fullName, "content_versions": map[string]interface{}{"sha256": "private-version-digest"}}
 			}
 			if kind == "minio" {
-				itemType, fullName, name = "object", "samples/data/private.parquet", "private.parquet"
-				attributes["item"] = map[string]interface{}{"data_type": "table", "format": "parquet", "layout": "single"}
+				itemType, fullName, name = "object", "samples/data/private."+format, "private."+format
+				attributes["item"] = map[string]interface{}{"data_type": "table", "format": format, "layout": "single"}
 				attributes["storage"] = map[string]interface{}{"physical_path": fullName, "content_versions": map[string]interface{}{"sha256": "private-version-digest"}}
 			}
 			item, _ := json.Marshal(map[string]interface{}{"id": 1, "tenant_id": 1, "engine_id": 9, "item_type": itemType, "name": name, "full_name": fullName,
@@ -196,7 +196,7 @@ func exerciseObjectPreviewVisibilityAndFinalRecheck(t *testing.T, kind, format s
 			router.GET("/preview", handler.Preview)
 			locatorPath := fullName
 			if tc.badLocator {
-				locatorPath = "samples/data/neighbor.parquet"
+				locatorPath = "samples/data/neighbor." + format
 			}
 			query := "/preview?locator=" + urlQueryEscape("addp://engine/9/path/"+locatorPath+"?type="+itemType+"&item_id=1")
 			if (format == "kml" || format == "kmz") && tc.reads == 0 {

@@ -18,39 +18,203 @@ class BuildingInputError(ValueError):
                        'Supply valid nonempty finite XY polygons without a review_reason column.'),
             'crs': ('建筑轮廓规整需要投影坐标系。', 'Building regularization requires a projected CRS.'),
             'coverage': ('有效范围应为与建筑同投影的二维面。', 'Use XY coverage polygons in the building CRS.'),
+            'adaptive': ('自适应规整开关须为布尔值。', 'Use a boolean for adaptive regularization.'),
             'options': ('请核对长度、面积、角度及面积变化率的数值范围。',
                         'Check length, area, angle and area change limits.'),
         }
         return messages[self.code][int(language == 'en')]
 
 
-def _fit_part(part, tolerance, angle_tolerance, direction, min_edge, max_change):
-    # Simplification only estimates wall directions. Courtyards are never filled.
-    simple = part.simplify(tolerance, preserve_topology=True)
-    xy = np.asarray(simple.exterior.coords)
-    if len(xy) < 5:
-        return None, 'triangle'
+def _exterior(part, tolerance):
+    return np.asarray(part.simplify(tolerance, preserve_topology=True).exterior.coords)
+
+
+def _segments(xy):
     delta = np.diff(xy, axis=0)
-    lengths = np.linalg.norm(delta, axis=1)
-    angles = np.arctan2(delta[:, 1], delta[:, 0])
+    return xy, np.linalg.norm(delta, axis=1), np.arctan2(delta[:, 1], delta[:, 0])
+
+
+def _axis(lengths, angles, direction):
     # The fourth circular moment treats opposite and perpendicular walls alike.
+    if direction is not None:
+        return np.radians(direction)
+    return np.angle(np.sum(lengths**2 * np.exp(4j * angles))) / 4
+
+
+def _offsets(angles, axis):
+    return (angles - axis + np.pi / 4) % (np.pi / 2) - np.pi / 4
+
+
+def _aligned(angles, axis, angle_tolerance):
+    return np.abs(_offsets(angles, axis)) <= np.radians(angle_tolerance) + 1e-12
+
+
+def _fit_part(part, tolerance, angle_tolerance, direction, min_edge, max_change, adaptive):
+    # Simplification only estimates wall directions. Courtyards are never filled.
+    coarse = _segments(_exterior(part, tolerance))
+    _, lengths, angles = coarse
+    if len(lengths) < 4:
+        return None, 'triangle'
+    axis = _axis(lengths, angles, direction)
+    primary = _fit_walls(part, coarse, axis, tolerance, angle_tolerance, min_edge, max_change)
+    if not adaptive or not primary[1]:
+        return primary
+
     if direction is None:
-        axis = np.angle(np.sum(lengths**2 * np.exp(4j * angles))) / 4
-    else:
-        axis = np.radians(direction)
+        for i in np.argsort(-lengths, kind='stable')[:2]:
+            if lengths[i] <= 2 * tolerance:
+                break
+            fitted, reason = _fit_walls(part, coarse, angles[i], tolerance, angle_tolerance, min_edge, max_change)
+            if not reason:
+                return fitted, ''
+    for reduced in (tolerance * .75, tolerance * .5):
+        fine = _segments(_exterior(part, reduced))
+        _, fine_lengths, fine_angles = fine
+        fine_axis = _axis(fine_lengths, fine_angles, direction)
+        # Finer detail must not hide a long diagonal or create extra staircase walls.
+        if not _aligned(angles[lengths > 2 * tolerance], fine_axis, angle_tolerance).all():
+            continue
+        fitted, reason = _fit_walls(part, fine, fine_axis, reduced, angle_tolerance, min_edge, max_change)
+        if not reason and len(fitted.exterior.coords) - 1 <= len(lengths):
+            return fitted, ''
+    if direction is None:
+        wings = _fit_wings(part, coarse, tolerance, angle_tolerance, min_edge, max_change)
+        if wings is not None:
+            return wings, ''
+        recovered = _recover_corners(part, coarse, axis, tolerance, angle_tolerance, min_edge, max_change)
+        if recovered is not None:
+            return recovered, ''
+    return primary
+
+
+def _recover_corners(part, coarse, axis, tolerance, angle_tolerance, min_edge, max_change):
+    xy, lengths, angles = coarse
+    if len(lengths) < 5 or np.any(lengths <= 2 * tolerance):
+        return None
+    offsets = _offsets(angles, axis)
+    # Keep every wall in its original direction family. At 45 degrees the
+    # choice is ambiguous. Never rotate the whole roof to hide a chamfer.
+    limit = np.radians(angle_tolerance)
+    low, high = offsets.max() - limit, offsets.min() + limit
+    if low > high or np.max(np.abs(offsets)) >= np.pi / 4 - 1e-12:
+        return None
+    raw = np.asarray(part.exterior.coords)[:-1]
+    indices = {tuple(point): i for i, point in enumerate(raw)}
+    starts = np.array([indices[tuple(point)] for point in xy[:-1]])
+    if low > 0 or high < 0:
+        # Pick the smallest feasible rotation. Remeasure the offset of each
+        # wall on its original arc, weighting by length, not vertex density.
+        trace = np.roll(raw, -starts[0], axis=0) - xy[0]
+        following = np.roll(trace, -1, axis=0)
+        weights = np.linalg.norm(following - trace, axis=1)
+        cuts = (starts - starts[0]) % len(raw)
+        spans = np.add.reduceat(weights, cuts)
+        # A straight diagonal in the source is not a noisy corner.
+        if np.any((np.abs(offsets) > limit) & np.isclose(spans, lengths, rtol=1e-12, atol=0)):
+            return None
+        totals = np.add.reduceat((trace + following) * weights[:, None], cuts)
+        centres = totals / (2 * spans[:, None])
+        axis += np.clip(0., low, high)
+        return _fit_walls(part, coarse, axis, tolerance, angle_tolerance, min_edge, max_change,
+                          centres=centres)[0]
+
+    restored = _restore_returns(xy, angles, axis, raw, starts, tolerance, angle_tolerance)
+    if restored is not None:
+        fitted, reason = _fit_walls(part, restored, axis, tolerance, angle_tolerance, min_edge, max_change)
+        if not reason and len(fitted.exterior.coords) <= len(xy):
+            return fitted
+    return None
+
+
+def _restore_returns(xy, angles, axis, raw, starts, tolerance, angle_tolerance):
+    # Simplification can erase the transverse end of a recess, making
+    # opposite walls merge. Only restore an edge present at the original tip.
+    directions = np.rint((angles - axis) / (np.pi / 2)).astype(int)
+    turns = np.flatnonzero((directions - np.roll(directions, 1)) % 4 == 2)
+    if not len(turns):
+        return None
+    neighbours = raw[(starts[turns, None] + [-1, 1]) % len(raw)]
+    delta = neighbours - xy[turns, None]
+    widths = np.linalg.norm(delta, axis=2)
+    ends = np.arctan2(delta[..., 1], delta[..., 0])
+    transverse = np.rint((ends - axis) / (np.pi / 2)).astype(int) % 2 != directions[turns, None] % 2
+    present = (widths > 0) & (widths <= 2 * tolerance) & transverse & _aligned(ends, axis, angle_tolerance)
+    if np.any(present.sum(axis=1) != 1):
+        return None
+    ring = np.insert(xy[:-1], turns + present[:, 1], neighbours[present], axis=0)
+    segments = _segments(np.vstack((ring, ring[0])))
+    return segments if _aligned(segments[2], axis, angle_tolerance).all() else None
+
+
+def _fit_wings(part, segments, tolerance, angle_tolerance, min_edge, max_change):
+    # A bent building has a convex and a concave turn at the junction. Each
+    # wing must independently support a run of at least three long walls.
+    xy, lengths, angles = segments
+    if len(lengths) < 6 or np.any(lengths <= 2 * tolerance):
+        return None
+    turn = (angles - np.roll(angles, 1) + np.pi) % (2 * np.pi) - np.pi
+    i, j = sorted(np.argsort(np.abs(turn), kind='stable')[:2])
+    if min(j - i, len(lengths) - (j - i)) < 3 or turn[i] * turn[j] >= 0:
+        return None
+    first = np.zeros(len(lengths), dtype=bool)
+    first[i:j] = True
+    axes = np.where(first, _axis(lengths[first], angles[first], None),
+                    _axis(lengths[~first], angles[~first], None))
+    if not _aligned(angles, axes, angle_tolerance).all():
+        return None
+
+    # Intersect the two orthogonal runs without adding corners or changing
+    # concavity. Only the two junctions may depart from a right angle.
+    quarter = np.pi / 2
+    fitted = axes + np.rint((angles - axes) / quarter) * quarter
+    bends = (fitted - np.roll(fitted, 1) + np.pi) % (2 * np.pi) - np.pi
+    if (np.any(bends * turn <= 0) or np.any(np.abs(bends) > quarter + 1e-12)
+            or np.any(np.abs(bends) < 1e-12)):
+        return None
+    normals = np.column_stack((-np.sin(fitted), np.cos(fitted)))
+    local = xy - xy[0]
+    mids = (local[:-1] + local[1:]) / 2
+    offsets = (normals * mids).sum(axis=1)
+    matrix = np.stack((np.roll(normals, 1, axis=0), normals), axis=1)
+    rhs = np.column_stack((np.roll(offsets, 1), offsets))
+    corners = np.linalg.solve(matrix, rhs[..., None])[..., 0]
+    walls = np.roll(corners, -1, axis=0) - corners
+    along = walls[:, 0] * normals[:, 1] - walls[:, 1] * normals[:, 0]
+    if np.any(along < min_edge) or np.any(np.linalg.norm(corners - local[:-1], axis=1) > 2 * tolerance):
+        return None
+    return _check_fit(part, corners + xy[0], tolerance, max_change)[0]
+
+
+def _fit_walls(part, segments, axis, tolerance, angle_tolerance, min_edge, max_change, *, pin_first=False, centres=None):
+    xy, lengths, angles = segments
+    aligned = _aligned(angles, axis, angle_tolerance)
+    if np.any((~aligned) & (lengths > 2 * tolerance)):
+        return None, 'oblique'
     co, si = np.cos(axis), np.sin(axis)
     basis = np.array([[co, -si], [si, co]])
     frame = (xy - xy[0]) @ basis
-    offset = (angles - axis + np.pi / 4) % (np.pi / 2) - np.pi / 4
-    aligned = np.abs(offset) <= np.radians(angle_tolerance) + 1e-12
-    if np.any((~aligned) & (lengths > 2 * tolerance)):
-        return None, 'oblique'
+    if centres is not None:
+        centres = centres @ basis
+        # When even the chord midpoint would protrude by more than one
+        # tolerance, use the inward end of the chord minus that allowance.
+        delta = np.diff(frame, axis=0)
+        inward = np.sign(np.column_stack((-delta[:, 1], delta[:, 0])))
+        if not part.exterior.is_ccw:
+            inward = -inward
+        limit = (frame[1:] + frame[:-1]) / 2 + inward * (np.abs(delta) / 2 - tolerance)
+        centres = np.where(np.abs(delta) > 2 * tolerance, limit, centres)
+    if pin_first:
+        # The shared wall starts at xy[0] along the local x axis. It must be
+        # bounded by two distinct perpendicular walls, never a merged run.
+        adjacent = np.abs(np.diff(frame, axis=0)[[1, -1]])
+        if not aligned[[1, -1]].all() or np.any(adjacent[:, 1] <= adjacent[:, 0]):
+            return None, 'ambiguous'
     # Each wall is represented by its constant coordinate in the local frame.
     # Merge adjacent parallel segments, including a run spanning the ring seam.
     walls = []
     for i in np.flatnonzero(aligned):
         dim = int(abs(frame[i+1, 0] - frame[i, 0]) >= abs(frame[i+1, 1] - frame[i, 1]))
-        pos = (frame[i+1, dim] + frame[i, dim]) / 2
+        pos = (frame[i+1, dim] + frame[i, dim]) / 2 if centres is None else centres[i, dim]
         if not walls or walls[-1][0] != dim:
             walls.append([dim, 0., 0.])
         walls[-1][1] += pos * lengths[i]
@@ -64,9 +228,18 @@ def _fit_part(part, tolerance, angle_tolerance, direction, min_edge, max_change)
     corners = np.empty((len(walls), 2))
     for i, (dim, total, weight) in enumerate(walls):
         corners[[i-1, i], dim] = total / weight
+    if pin_first:
+        corners[1, 0], corners[-2, 0] = frame[1, 0], 0.
     if np.any(np.linalg.norm(corners - np.roll(corners, 1, axis=0), axis=1) < min_edge):
         return None, 'short_edge'
-    result = shapely.Polygon(corners @ basis.T + xy[0], part.interiors)
+    world = corners @ basis.T + xy[0]
+    if pin_first:
+        world[[-1, 0]] = xy[:2]  # Keep both vertices bit-identical across the two rings.
+    return _check_fit(part, world, tolerance, max_change)
+
+
+def _check_fit(part, corners, tolerance, max_change):
+    result = shapely.Polygon(corners, part.interiors)
     if not result.is_valid or result.is_empty:
         return None, 'topology'
     # A signed area delta alone would allow large but cancelling displacements.
@@ -77,12 +250,59 @@ def _fit_part(part, tolerance, angle_tolerance, direction, min_edge, max_change)
     return result, ''
 
 
+def _collisions(candidates):
+    # Retain a unique peer only for isolated pairs. A cluster stays in review.
+    rows = list(candidates)
+    shapes = list(candidates.values())
+    tree = shapely.STRtree(shapes)
+    peers = {}
+    for i, shape in enumerate(shapes):
+        for j in tree.query(shape):
+            if j > i and shape.relate_pattern(shapes[j], 'T********'):
+                a, b = rows[i], rows[j]
+                peers[a] = b if a not in peers else None
+                peers[b] = a if b not in peers else None
+    return peers
+
+
+def _fit_neighbours(left, right, boundary, tolerance, angle_tolerance, min_edge, max_change):
+    # Only an existing, complete, straight edge can constrain both buildings.
+    # Never bridge a gap, split a merged roof or move an original overlap.
+    if shapely.get_num_geometries(left) != 1 or shapely.get_num_geometries(right) != 1:
+        return None
+    shared = left.intersection(right)
+    if shared.geom_type != 'LineString' or len(shared.coords) != 2 or shared.length <= 2 * tolerance:
+        return None
+    start, end = shared.coords
+    pair = []
+    for shape in (left, right):
+        part = shapely.get_geometry(shape, 0)
+        xy = _exterior(part, tolerance)
+        forward = (xy[:-1] == start).all(axis=1) & (xy[1:] == end).all(axis=1)
+        reverse = (xy[:-1] == end).all(axis=1) & (xy[1:] == start).all(axis=1)
+        match = np.flatnonzero(forward | reverse)
+        if not len(match):
+            return None
+        k = match[0]
+        segments = _segments(np.concatenate((xy[k:], xy[1:k+1])))
+        _, _, angles = segments
+        fitted, reason = _fit_walls(part, segments, angles[0], tolerance, angle_tolerance,
+                                    min_edge, max_change, pin_first=True)
+        if reason or (boundary is not None and not boundary.contains_properly(fitted)):
+            return None
+        pair.append(shapely.MultiPolygon([fitted]) if shape.geom_type == 'MultiPolygon' else fitted)
+    return pair
+
+
 def building_regularize(input_gdf: gpd.GeoDataFrame, tolerance=1., angle_tolerance=20.,
-                        direction=None, min_edge=1., min_area=10., max_area_change=.2, coverage=None):
+                        direction=None, min_edge=1., min_area=10., max_area_change=.2, coverage=None,
+                        adaptive=False):
     _unary_frame_geometry(input_gdf, BuildingInputError)
     geometry = _prepare_projected_xy_source(input_gdf, BuildingInputError)
     if ('review_reason' in input_gdf or not geometry.geom_type.isin(['Polygon', 'MultiPolygon']).all()):
         raise BuildingInputError('source')
+    if not isinstance(adaptive, bool):
+        raise BuildingInputError('adaptive')
     tolerance, angle_tolerance, min_edge, min_area, max_area_change = (
         _finite_real_scalar(value, BuildingInputError, 'options')
         for value in (tolerance, angle_tolerance, min_edge, min_area, max_area_change))
@@ -108,7 +328,7 @@ def building_regularize(input_gdf: gpd.GeoDataFrame, tolerance=1., angle_toleran
             continue
         parts = []
         for part in shapely.get_parts(shape):
-            fitted, reason = _fit_part(part, tolerance, angle_tolerance, direction, min_edge, max_area_change)
+            fitted, reason = _fit_part(part, tolerance, angle_tolerance, direction, min_edge, max_area_change, adaptive)
             if reason:
                 reasons[i] = reason
                 break
@@ -122,15 +342,26 @@ def building_regularize(input_gdf: gpd.GeoDataFrame, tolerance=1., angle_toleran
             else:
                 candidates[i] = fitted
 
-    # Reject both sides of a collision, independent of row order. Touching is allowed.
-    rows = list(candidates)
-    shapes = list(candidates.values())
-    tree = shapely.STRtree(shapes)
-    for i, shape in enumerate(shapes):
-        for j in tree.query(shape):
-            if j > i and shape.relate_pattern(shapes[j], 'T********'):
-                reasons[rows[i]] = reasons[rows[j]] = 'overlap'
-    accepted = [i for i in rows if i not in reasons]
+    peers = _collisions(candidates)
+    if adaptive and direction is None and peers:
+        retries = {}
+        for i, j in peers.items():
+            if j is None or i >= j or peers[j] != i:
+                continue
+            pair = _fit_neighbours(geometry.iloc[i], geometry.iloc[j], boundary, tolerance,
+                                   angle_tolerance, min_edge, max_area_change)
+            if pair:
+                retries[i], retries[j] = pair
+        if retries:
+            # Check all proposals together. Accept a pair atomically, without
+            # displacing previously accepted buildings or depending on row order.
+            conflicts = _collisions({**candidates, **retries})
+            for i, fitted in retries.items():
+                if i not in conflicts and peers[i] not in conflicts:
+                    candidates[i] = fitted
+                    del peers[i]
+    reasons.update(dict.fromkeys(peers, 'overlap'))
+    accepted = [i for i in candidates if i not in reasons]
     result = input_gdf.iloc[accepted].copy()
     result[geometry.name] = gpd.GeoSeries([candidates[i] for i in accepted], index=result.index, crs=geometry.crs)
     rejected = sorted(reasons)
@@ -156,7 +387,9 @@ METADATA = OperatorMetadata(
               ('min_edge', 1., '最短外墙，非负投影长度'),
               ('min_area', 10., '最小净面积，非负投影面积'),
               ('max_area_change', .2, '对称差面积占原净面积的上限，范围 0 到 1'),
-          ]]],
+          ]],
+        OperatorParam(name='adaptive', type='param', data_type='bool', required=False, default=False,
+                      description='尝试其他朝向和更小容差，自动判向时可分翼或沿已有共墙拟合，保留几何约束')],
     output_ports=[
         OutputPort(name='result', type='geodataframe', description='通过约束的规整面'),
         OutputPort(name='review', type='geodataframe', description='待复核的原始面及 review_reason', is_default=False)],
