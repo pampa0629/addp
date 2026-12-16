@@ -598,11 +598,11 @@ def preparation_identity(client):
 def validate_metadata_journal(journal, identity):
     if (journal.get('schema_version') != 'addp.hdfs-metadata-grants/v1'
             or any(journal.get(key) != value for key, value in identity.items())):
-        raise SuiteError('metadata Grant checkpoint belongs to another run or identity')
+        raise SuiteError('file Grant checkpoint belongs to another run or identity')
     rows = journal.get('pending')
     issued = journal.get('issued_count')
     if (not isinstance(rows, list) or type(issued) is not int or not len(rows) <= issued <= 6):
-        raise SuiteError('metadata Grant checkpoint exceeds the six approved targets')
+        raise SuiteError('file Grant checkpoint exceeds the six approved targets')
     sources = [REGISTRATION.ExactFileMetadataGrants.target(identity['engine_id'], name, 'hdfs') for name in FILES.values()]
     requests, targets = set(), set()
     counts = {'hdfs': 0, 'minio': 0}
@@ -643,7 +643,14 @@ def validate_metadata_journal(journal, identity):
         if counts['hdfs'] > 4 or counts['minio'] > 2:
             raise ValueError('target count differs')
     except (KeyError, ValueError, TypeError, AttributeError) as error:
-        raise SuiteError('metadata Grant checkpoint contains an unapproved target') from error
+        raise SuiteError('file Grant checkpoint contains an unapproved target') from error
+
+
+class HDFSFileGrants(REGISTRATION.ExactFileMetadataGrants):
+    def observe(self, target, visible, *, phase='visibility_check'):
+        result = super().observe(target, visible, phase=phase)
+        self.observe_current_read(target, visible, phase=phase)
+        return result
 
 
 def metadata_grants(authorizer, consumer, identity, journal):
@@ -652,7 +659,7 @@ def metadata_grants(authorizer, consumer, identity, journal):
         journal['issued_count'] = max(journal['issued_count'], len(rows))
         validate_metadata_journal(journal, identity)
         write_private('hdfs-metadata-grants.json', journal)
-    grants = REGISTRATION.ExactFileMetadataGrants(authorizer, consumer, identity['tenant_id'], on_change=persist, scan_preparation=True)
+    grants = HDFSFileGrants(authorizer, consumer, identity['tenant_id'], on_change=persist, scan_preparation=True)
     grants.pending = journal['pending']
     return grants
 
@@ -668,7 +675,7 @@ def prepare_file_metadata(consumer, authorizer, tenant, principal, runtime, clus
     scan = support.wait_for_scan(consumer, identity['engine_id'], deadline)
     prepared = dict(identity, runtime_id=runtime, scan_execution_id=scan, locators={}, item_ids={})
     for key, name in FILES.items():
-        grants.grant(identity['engine_id'], name, 'hdfs', data_type='table', format_name=name.rsplit('.', 1)[1], layout='single')
+        grants.grant(identity['engine_id'], name, 'hdfs', action='read', data_type='table', format_name=name.rsplit('.', 1)[1], layout='single')
         item = support.find_item(consumer, identity['engine_id'], name, 'file')
         prepared['locators'][key], prepared['item_ids'][key] = locator(identity['engine_id'], item), item['id']
     prepared['source_remaining_seconds'] = deadline - time.monotonic()
@@ -698,7 +705,7 @@ def observe_first_minio(client):
     if (any(snapshot.get(key) != value for key, value in expected.items())
             or journal['issued_count'] != 5 or len(journal['pending']) != 5
             or not all(row['confirmed'] for row in journal['pending'])):
-        raise SuiteError('first-result observation requires this User and exactly five prepared metadata Grants')
+        raise SuiteError('first-result observation requires this User and exactly five prepared file Grants')
     publication = snapshot['publication']
     name = publication_item_path(publication, expected['minio_engine_id'], 'file')
     item = support.find_item(client, expected['minio_engine_id'], name, 'object')
@@ -776,7 +783,8 @@ def main():
             publication = publish_persistence(consumer, prepared, prepared['minio_engine_id'], timeout, 'file')
             name = publication_item_path(publication, prepared['minio_engine_id'], 'file')
             grant_started = time.monotonic()
-            metadata_grants.grant(prepared['minio_engine_id'], name, 'minio', data_type='table', format_name='parquet', layout='whole')
+            metadata_grants.grant(prepared['minio_engine_id'], name, 'minio', action='read',
+                                  data_type='table', format_name='parquet', layout='whole')
             publication['remaining_seconds'] -= time.monotonic() - grant_started
             if publication['remaining_seconds'] <= 0:
                 raise SuiteError('publication preparation exhausted its original budget')
@@ -785,7 +793,7 @@ def main():
             publications.append(publication)
         prepared['minio_publications'] = publications
         write_private('hdfs-file-prepared.json', prepared, new=True)
-        print('Disposable table reads and six exact file metadata Grants are ready')
+        print('Disposable table reads and exact read Grants for four HDFS files and two MinIO Parquet tables are ready')
         return 0
     if os.environ.get('ADDP_ONLINE_TEST') != '1' or os.environ.get('ADDP_ONLINE_HOSTED') != '1':
         raise SuiteError('HDFS suite requires the Hosted Online entry')
@@ -815,7 +823,7 @@ def run_scenario(client, timeout):
     journal = read_private('hdfs-metadata-grants.json')
     validate_metadata_journal(journal, expected)
     if journal['issued_count'] != 6 or len(journal['pending']) != 6 or not all(row['confirmed'] for row in journal['pending']):
-        raise SuiteError('six confirmed metadata Grant receipts are required before consumption')
+        raise SuiteError('six confirmed file Grant receipts are required before consumption')
     publications = prepared.get('minio_publications')
     if not isinstance(publications, list) or len(publications) != 2:
         raise SuiteError('exactly two original MinIO publications are required')
@@ -834,7 +842,7 @@ def run_scenario(client, timeout):
     minio_id = support.positive_int(require('ADDP_ONLINE_MINIO_ENGINE_ID'), 'MinIO')
     report['minio'] = consume_persistence(client, report, minio_id, publications[0], timeout, 'file')
     report['minio_second'] = consume_persistence(client, report, minio_id, publications[1], timeout, 'file')
-    report['metadata_preparation'] = {'action': 'metadata_read', 'hdfs_sources': 4, 'minio_publications': 2,
+    report['metadata_preparation'] = {'hdfs_action': 'read', 'minio_action': 'read', 'hdfs_sources': 4, 'minio_publications': 2,
         'source_scan_execution_id': prepared['scan_execution_id'],
         'publication_execution_ids': [publication['execution_id'] for publication in publications]}
     validate_minio_independent_results(client, report['minio'], report['minio_second'])

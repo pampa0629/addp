@@ -73,7 +73,7 @@ func TestExecutionTraceRouteReauthorizesAndRejectsSelectors(t *testing.T) {
 	query := service.NewExecutionQueryService(repo)
 	query.SetReadResolver(resolver)
 	traces := service.NewTraceService(nil, nil)
-	router := SetupRouter(query, nil, nil, nil, nil, nil, nil, nil, nil, system.URL, nil, nil, modulelifecycle.NewStandalone("monitor"), nil, nil, nil, nil, nil, nil, nil, traces, nil, nil)
+	router := SetupRouter(query, nil, nil, nil, nil, nil, nil, nil, nil, system.URL, nil, modulelifecycle.NewStandalone("monitor"), nil, nil, nil, nil, nil, nil, nil, traces, nil, nil)
 	get := func(path, body string, want int) string {
 		t.Helper()
 		req := httptest.NewRequest("GET", "/api/v1/monitor/executions/by-execution-id/"+path, strings.NewReader(body))

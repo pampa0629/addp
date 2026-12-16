@@ -51,6 +51,9 @@ test('detects CDC schema-blocked task as non-resumable', () => {
 		}
 	}
 	assert.equal(isCDCSchemaBlocked(task), true)
+	const lost = { ...task, desired_state: 'running', cdc_buffer_loss: { partition: '0', next_offset: '4', earliest_offset: '5' } }
+	assert.equal(isCDCSchemaBlocked(lost), false)
+	assert.equal(continuousStartDisabledReason(lost), 'buffer_position_lost')
 	assert.equal(isCDCSchemaBlocked({ ...task, status: 'idle' }), false)
 })
 

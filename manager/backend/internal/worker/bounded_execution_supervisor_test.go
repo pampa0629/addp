@@ -213,3 +213,70 @@ func newSupervisorTest(t *testing.T, dispatchErr error) (*supervisorTestQueue, *
 	}
 	return queue, dispatcher, supervisor
 }
+
+type blockingDispatcher struct {
+	started chan struct{}
+}
+
+func (d blockingDispatcher) RunClaimedExecution(ctx context.Context, _ *commonExecution.TaskExecution, _ commonExecution.Lease) error {
+	d.started <- struct{}{}
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestPartialBatchWaitsAfterEmptyClaimAndWakesWithSpareCapacity(t *testing.T) {
+	queue, _, supervisor := newSupervisorTest(t, nil)
+	queue.terminal = true
+	started := make(chan struct{}, 2)
+	supervisor.dispatcher = blockingDispatcher{started}
+	supervisor.config.Concurrency = 4
+	supervisor.config.ClaimInterval = time.Hour
+	supervisor.config.IdleMaxInterval = time.Hour
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); supervisor.Run(ctx, nil) }()
+	defer func() { cancel(); <-done }()
+
+	wait := func(ch <-chan struct{}, action string) {
+		t.Helper()
+		select {
+		case <-ch:
+		case <-time.After(time.Second):
+			t.Fatal(action)
+		}
+	}
+	wait(queue.claimCalled, "first task not claimed")
+	wait(started, "first task not dispatched")
+	wait(queue.claimCalled, "spare slot did not check for more work")
+	select {
+	case <-queue.claimCalled:
+		t.Fatal("immediate duplicate claim after empty queue")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	queue.mu.Lock()
+	queue.execution = &commonExecution.TaskExecution{ExecutionID: "second", TenantID: 7, TaskType: commonExecution.TaskTypePPTXPDFGeneration}
+	queue.lease = &commonExecution.Lease{ExecutionID: "second", TenantID: 7, Attempt: 1, Token: "second", Owner: "owner"}
+	queue.mu.Unlock()
+	supervisor.Notify()
+	wait(started, "second task did not start while the first was blocked")
+}
+
+func TestPartialBatchRechecksRegistrationBeforeClaimingNextSlot(t *testing.T) {
+	queue, _, supervisor := newSupervisorTest(t, nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	slots := make(chan int, 2)
+	slots <- 1
+	slots <- 2
+	var group sync.WaitGroup
+	checks := 0
+	worked := supervisor.claimAvailable(ctx, func() bool {
+		checks++
+		return checks == 1
+	}, slots, &group)
+	group.Wait()
+	if !worked || checks != 2 || queue.claimCalls != 1 || len(slots) != 2 {
+		t.Fatalf("worked=%t registration checks=%d claims=%d returned slots=%d", worked, checks, queue.claimCalls, len(slots))
+	}
+}

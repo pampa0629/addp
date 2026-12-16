@@ -294,7 +294,6 @@ const sourceReadRuleCTEs = `, targets AS (
   LEAST(g.expires_at, (SELECT membership_expires_at FROM current_source)) AS effective_expires_at
  FROM targets target CROSS JOIN input
  JOIN system.engine_access_grants g ON g.tenant_id=input.tenant_id AND g.engine_id=target.engine_id
-  AND NOT jsonb_exists(target.proven_boundary,'table_uuid')
   AND (target.proven_boundary->'scope'->>'format' IS DISTINCT FROM 'parquet' OR target.requested_action <> 'read')
   AND (NOT target.exact_nfs_read OR target.requested_action <> 'read')
   AND g.node_recursive IS NOT NULL AND system.source_node_covers(g.catalog_path,g.node_recursive,target.path)
@@ -329,8 +328,10 @@ CASE WHEN NOT EXISTS (SELECT 1 FROM current_source) THEN 'source_unavailable'
                       AND (e.engine_type='iceberg_rest') = jsonb_exists(target.proven_boundary,'table_uuid')
                       AND (target.proven_boundary->'scope'->>'format' IS DISTINCT FROM 'parquet' OR e.engine_type='minio')
                       AND (target.requested_action = 'metadata_read' OR
-                       ((NOT target.exact_nfs_read OR e.engine_type='nfs')
-                       AND (target.path->'segments'->-1->>'term' <> 'file' OR e.engine_type IN ('ftp','nfs'))
+                       ((target.path->'segments'->-1->>'term'='index') = (e.engine_type='elasticsearch') AND (NOT target.exact_nfs_read OR e.engine_type='nfs')
+                       AND (target.path->'segments'->-1->>'term' <> 'file' OR
+                            CASE WHEN target.proven_boundary->'file_composition'->>'format' IN ('csv','json','parquet')
+                            THEN e.engine_type='hdfs' ELSE e.engine_type IN ('ftp','nfs') END)
                        AND (target.path->'segments'->-1->>'term' <> 'object' OR e.engine_type IN ('minio','rustfs') OR (e.engine_type='s3' AND target.native_object_format='parquet' AND target.proven_boundary->'native_target' IS NOT NULL))))) THEN 'target_unavailable'
      WHEN EXISTS (SELECT 1 FROM matched_grants g WHERE g.position = target.position) THEN 'grant'
      ELSE 'no_grant' END AS reason

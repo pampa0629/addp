@@ -379,3 +379,68 @@ func TestHealthCheckerReadDuringConnectionObservation(t *testing.T) {
 		}
 	}
 }
+
+func TestPeriodicHealthChecksReconcileOnlineRuntimesOncePerRound(t *testing.T) {
+	var probes atomic.Int32
+	runtime := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		probes.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]any{"status": "healthy", "service": "test-workflow", "version": "1"})
+	}))
+	t.Cleanup(runtime.Close)
+	u, err := url.Parse(runtime.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(u.Port())
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := newServiceTestDB(t)
+	if err := db.AutoMigrate(&models.Engine{}); err != nil {
+		t.Fatal(err)
+	}
+	repo := repository.NewEngineRepository(db)
+	caps, err := engineplugin.MarshalEngineCapabilities(engineplugin.NewWorkflowCapabilities("health_test_workflow", engineplugin.WorkflowRuntimeAPIAddpV1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	capabilities := commonmodels.JSONString(caps)
+	for i := 0; i < 3; i++ {
+		engine := &models.Engine{Name: "runtime-" + strconv.Itoa(i), EngineType: "health_test_workflow", EngineOrigin: "extension",
+			ConnectionInfo: models.ConnectionInfo{"protocol": u.Scheme, "host": u.Hostname(), "port": port}, Capabilities: &capabilities,
+			LifecycleState: models.EngineLifecycleActive, ConnectionStatus: models.EngineConnectionOnline}
+		if i == 2 {
+			engine.LifecycleState = models.EngineLifecycleDeleted
+		}
+		if err := repo.Create(engine); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var lists, counts, reads atomic.Int32
+	if err := db.Callback().Query().After("gorm:query").Register("test:engine_reads", func(tx *gorm.DB) {
+		if tx.Statement.Table != "engines" || tx.DryRun {
+			return
+		}
+		switch tx.Statement.Dest.(type) {
+		case *models.Engine:
+			reads.Add(1)
+		case *[]models.Engine:
+			lists.Add(1)
+		case *int64:
+			counts.Add(1)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	checker := NewHealthChecker(NewEngineService(repo, nil, nil))
+	for round := int32(1); round <= 2; round++ {
+		checker.checkAllResources(context.Background(), false)
+		t.Logf("round=%d probes=%d individual reads=%d lists=%d", round, probes.Load(), reads.Load(), lists.Load())
+		if reads.Load() != round*2 {
+			t.Errorf("want only one configuration read per probe, got %d reads for %d probes", reads.Load(), probes.Load())
+		}
+		if probes.Load() != round*2 || lists.Load() != round || counts.Load() != 0 {
+			t.Fatalf("round=%d probes=%d engine lists=%d counts=%d", round, probes.Load(), lists.Load(), counts.Load())
+		}
+	}
+}

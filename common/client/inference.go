@@ -53,14 +53,29 @@ func (c *InferenceClient) Chat(ctx context.Context, req commoninference.ChatRequ
 }
 
 func (c *InferenceClient) ResolveProfile(ctx context.Context, req commoninference.ResolveProfileRequest) (*commoninference.ResolveProfileResponse, error) {
+	profile, _, err := c.ResolveProfileAtRuntime(ctx, req)
+	return profile, err
+}
+
+// ResolveProfileAtRuntime returns the same registered origin used for the
+// resolution, so a dispatcher can pin it without another discovery request.
+func (c *InferenceClient) ResolveProfileAtRuntime(ctx context.Context, req commoninference.ResolveProfileRequest) (*commoninference.ResolveProfileResponse, string, error) {
+	var origin string
 	var response *commoninference.ResolveProfileResponse
 	err := c.call(ctx, req.TenantID, func(provider engineplugin.InferenceRuntimeProvider, connInfo engineplugin.ConnectionInfo, token string) error {
 		req.CallerToken = token
 		var err error
+		origin, err = engineplugin.RuntimeBaseURL(connInfo)
+		if err != nil {
+			return err
+		}
 		response, err = provider.ResolveProfile(ctx, connInfo, req)
 		return err
 	})
-	return response, err
+	if err != nil {
+		return nil, "", err
+	}
+	return response, origin, nil
 }
 
 func (c *InferenceClient) Embed(ctx context.Context, req commoninference.EmbeddingRequest) (*commoninference.EmbeddingResponse, error) {
@@ -140,14 +155,7 @@ func (c *InferenceClient) resolveRuntime(
 	candidates := make([]commonmodels.EngineRuntimeDescriptor, 0, 1)
 	for index := range descriptors {
 		descriptor := &descriptors[index]
-		engine := descriptor.AsEngine()
-		capabilities, capabilityErr := engineselection.ParseCapabilities(engine.Capabilities)
-		if descriptor.EngineType != "inference_runtime" || !descriptor.IsBuiltin ||
-			!engineselection.IsAvailableForComputeEntrypoint(engine, "inference") || capabilityErr != nil ||
-			capabilities == nil || capabilities.EngineType != "inference_runtime" ||
-			capabilities.EngineFamily != "inference" ||
-			capabilities.Compute == nil || capabilities.Compute.Inference == nil ||
-			capabilities.Compute.Inference.RuntimeAPI != commoninference.SchemaVersion {
+		if !engineselection.IsInferenceRuntime(descriptor.AsEngine()) {
 			continue
 		}
 		candidates = append(candidates, *descriptor)

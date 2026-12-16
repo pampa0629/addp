@@ -262,10 +262,17 @@
             ref="storageFormRef"
             v-model="form"
             :is-edit="isEdit"
+            :allow-scan-policy="canConfigureScanPolicy"
+            :allow-immediate-scan="canExecuteScan"
             :engine-type-descriptors="editableEngineTypeDescriptors"
             :storage-engines="warehouseStorageEngines"
             :show-type-selector="false"
-          />
+          >
+            <template v-if="!isRestore" #scan-unavailable>
+              <el-alert type="info" :closable="false"
+                :title="t(scanPolicyLoadFailed ? 'system.engine.msg.scanPolicyLoadFailed' : 'system.engine.msg.scanPolicyUnavailable')" />
+            </template>
+          </StorageEngineForm>
 
           <el-form-item v-if="isEdit && !isRestore && isPostgisPublisher(form.engine_type)"
             :label="t('system.engine.postgisOnboarding.title')">
@@ -949,16 +956,17 @@ const splitEngineAndScanPayload = (value) => {
   }
 }
 
-const defaultImmediateScanConfig = () => ({
-  enabled: true,
-  immediate_scan: true,
-  immediate_depth: 'basic',
-  scheduled_scan: false,
-  schedule_mode: 'cron',
-  cron_expression: '',
-  schedule_time: '00:00',
-  schedule_value: []
-})
+const canExecuteScan = computed(() => authStore.hasPermission('meta.scan_task.execute'))
+const scanPolicyLoaded = ref(false)
+const scanPolicyLoadFailed = ref(false)
+
+// Console retains disabled PostgreSQL plans and deletes disabled plans for other engines.
+const canManageScanPolicy = type => authStore.hasPermission('meta.scan_task.update') &&
+  (type === 'postgresql' || authStore.hasPermission('meta.scan_task.delete')) &&
+  (!isEdit.value || authStore.hasPermission('meta.scan_task.read'))
+
+const canConfigureScanPolicy = computed(() => !isRestore.value &&
+  canManageScanPolicy(form.value.engine_type) && (!isEdit.value || scanPolicyLoaded.value))
 
 const normalizeScanConfig = (scanConfig) => {
   if (!scanConfig) return null
@@ -987,25 +995,33 @@ const requestConsoleEngineScanPolicy = (payload) => {
 }
 
 const loadEngineScanConfig = async (engine) => {
-  if (!hasLiveEngineCatalogCapability(engine)) return null
+  scanPolicyLoaded.value = false
+  scanPolicyLoadFailed.value = false
+  if (!hasLiveEngineCatalogCapability(engine) || !canManageScanPolicy(engine.engine_type)) return null
   const engineId = engine.id
   try {
     const result = await requestConsoleEngineScanPolicy({
       action: 'load',
       engineId
     })
+    scanPolicyLoaded.value = true
     return result.scanConfig || null
   } catch (error) {
+    scanPolicyLoadFailed.value = true
     console.warn('load engine scan task failed', error)
     return null
   }
 }
 
-const syncEngineScanPolicy = async (engine, scanConfig, shouldTriggerImmediate) => {
-  const normalized = normalizeScanConfig(scanConfig)
-  if (!engine?.id || !hasLiveEngineCatalogCapability(engine)) {
+const syncEngineScanPolicy = async (engine, scanConfig) => {
+  if (!engine?.id || !hasLiveEngineCatalogCapability(engine) || !canConfigureScanPolicy.value ||
+    !canManageScanPolicy(engine.engine_type) || !scanConfig) {
     return
   }
+  const normalized = normalizeScanConfig({
+    ...scanConfig,
+    immediate_scan: canExecuteScan.value && scanConfig.immediate_scan
+  })
   await requestConsoleEngineScanPolicy({
     action: 'sync',
     engine: {
@@ -1014,13 +1030,13 @@ const syncEngineScanPolicy = async (engine, scanConfig, shouldTriggerImmediate) 
       engine_type: engine.engine_type
     },
     scanConfig: normalized,
-    triggerImmediate: shouldTriggerImmediate
+    triggerImmediate: normalized.immediate_scan
   })
 }
 
 const syncEngineScanPolicyAfterSave = async (engine, scanConfig) => {
   try {
-    await syncEngineScanPolicy(engine, scanConfig, Boolean(scanConfig?.immediate_scan))
+    await syncEngineScanPolicy(engine, scanConfig)
     return true
   } catch (error) {
     const message = error.response?.data?.error || error.message || t('system.engine.msg.opFailed')
@@ -1587,6 +1603,7 @@ const selectStorageEngineType = (engineType) => {
 
 const showAddStorageDialog = () => {
   isEdit.value = false
+  scanPolicyLoadFailed.value = false
   isRestore.value = false
   editId.value = null
   selectedEngineCapabilityGroup.value = 'storage'
@@ -1956,7 +1973,7 @@ const submitForm = async () => {
       ElMessage.success(t('system.engine.msg.updateSuccess'))
     } else {
       const response = await enginesAPI.create(submitData)
-      await syncEngineScanPolicyAfterSave(engineFromResponse(response), scanConfig || defaultImmediateScanConfig())
+      await syncEngineScanPolicyAfterSave(engineFromResponse(response), scanConfig)
       ElMessage.success(t('system.engine.msg.createSuccess'))
     }
     dialogVisible.value = false

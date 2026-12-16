@@ -154,7 +154,7 @@ func TestIntegrationPostgresManagerCleanupRuntimeAtomicity(t *testing.T) {
 				t.Fatal(err)
 			}
 			indexClient := meilisearch.New(server.URL, meilisearch.WithCustomClient(server.Client()), meilisearch.DisableRetries())
-			search := &HybridSearchService{keywordIndex: meiliKeywordIndex{indexClient.Index("content")}, writer: meiliContentWriter{indexClient, "content"}, contentIndex: "content", enabled: true, deliveries: deliveries, epoch: epoch, endpointID: endpoint, log: slog.Default()}
+			search := &HybridSearchService{keywordIndex: meiliKeywordIndex{indexClient, "content"}, writer: meiliContentWriter{indexClient, "content"}, contentIndex: "content", enabled: true, deliveries: deliveries, epoch: epoch, endpointID: endpoint, log: slog.Default()}
 			search.initialized.Store(true)
 			system := client.NewSystemServiceClient(server.URL, cleanupIndexToken{}, server.Client())
 			svc := &CleanupService{db: tx, search: search, systemClient: system, previewStateRepo: repository.NewPreviewStateRepository(tx)}

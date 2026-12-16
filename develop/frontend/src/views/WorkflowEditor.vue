@@ -250,6 +250,10 @@
           </el-button>
         </div>
         <div class="panel-body operator-panel-body">
+          <el-button v-if="canAddTemplate && !workflowEngineUnavailable" type="primary" plain
+            :disabled="editorBusy" @click="addSemanticTemplate">
+            {{ t('develop.semantic.add') }}
+          </el-button>
           <OperatorPalette
             :workflow-engine-id="workflowEngineId"
             :operators="operators"
@@ -264,6 +268,7 @@
         <WorkflowDAGCanvas
           ref="canvasRef"
           :initial-workflow="workflowData"
+          :semantic-catalog="catalog"
           :initial-layout="editorLayout"
           :viewport-storage-key="viewportStorageKey"
           :operators="operators"
@@ -301,6 +306,8 @@
         <div class="panel-body params-panel-body">
           <OperatorParamsPanel
             ref="paramsPanelRef"
+            :semantic-catalog="selectedNode.operator === 'semantic_segment' ? catalog : null"
+            @refresh-profiles="refreshProfiles"
             :node-id="selectedNode.id"
             :operator="selectedNode.operator"
             :public-parameters="selectedNode.publicParameters"
@@ -654,6 +661,7 @@
 </template>
 
 <script setup>
+import { confirmDraftReload } from '@/utils/taskDraftConflict'
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -679,6 +687,7 @@ import {
   VideoPlay,
   WarningFilled
 } from '@element-plus/icons-vue'
+import { semanticTemplate, useSemanticWorkflow } from '@/components/workflow/useSemanticWorkflow'
 import OperatorPalette from '@/components/workflow/OperatorPalette.vue'
 import WorkflowDAGCanvas from '@/components/workflow/WorkflowDAGCanvas.vue'
 import OperatorParamsPanel from '@/components/workflow/OperatorParamsPanel.vue'
@@ -958,6 +967,16 @@ const saveDialogTitle = computed(() => saveAsMode.value
   ? t('develop.workflow.saveAsDialogTitle')
   : t('develop.workflow.saveDialogTitle'))
 
+const { canAddTemplate, catalog, refresh: refreshProfiles, semanticIssues } =
+  useSemanticWorkflow(selectedEngine, operators, workflowData, resetValidationState)
+
+function addSemanticTemplate() {
+  if (!canAddTemplate.value || workflowEngineUnavailable.value || editorBusy.value) return
+  editorLayout.value = {}
+  selectedNode.value = null
+  handleWorkflowUpdate(semanticTemplate())
+}
+
 function handleWorkflowUpdate(workflow) {
   workflowData.value = workflow
   if (workflow.tasks.length === 0) editorLayout.value = {}
@@ -1062,7 +1081,8 @@ async function confirmStorageEngineRebind() {
     const result = await rebindWorkflowStorageEngine(
       currentTaskId.value,
       selectedStorageBinding.value.engine_id,
-      rebindTargetEngineId.value
+      rebindTargetEngineId.value,
+      currentTask.value.version
     )
     const task = result?.task
     if (!task?.content?.workflow_definition) throw new Error(t('develop.workflow.corruptedConfig'))
@@ -1080,6 +1100,13 @@ async function confirmStorageEngineRebind() {
       count: result.replaced_locator_count
     }))
   } catch (error) {
+    if (error.response?.data?.error_code === 'resource_version_conflict') {
+      await confirmDraftReload(t, async () => {
+        await loadTask(currentTaskId.value)
+        storageBindingDialogVisible.value = false
+      })
+      return
+    }
     ElMessage.error(t('develop.workflow.storageRebindFailed') + (error.response?.data?.error || error.message))
   } finally {
     rebindingStorageEngine.value = false
@@ -1103,7 +1130,8 @@ const workflowEngineTypeOrder = new Map([
   'pointcloud_workflow',
   'supermap_workflow',
   'spark_workflow',
-  'document_workflow'
+  'document_workflow',
+  'ai_workflow'
 ].map((type, index) => [type, index]))
 
 async function loadWorkflowEngines() {
@@ -1424,13 +1452,19 @@ async function saveCurrentTask() {
       description: currentTask.value?.description || ''
     })
     const savedSignature = editorStateSignature()
-    const task = await updateWorkflowTask(currentTaskId.value, taskData)
+    const task = await updateWorkflowTask(currentTaskId.value, taskData, currentTask.value.version)
     currentTask.value = task
     currentTaskName.value = task.name
     markSaved(savedSignature)
     await loadStorageEngineBindings(task.id)
     return true
   } catch (error) {
+    if (error.response?.data?.error_code === 'resource_version_conflict') {
+      await confirmDraftReload(t, async () => {
+        await loadTask(currentTaskId.value)
+      })
+      return false
+    }
     ElMessage.error(t('develop.workflow.saveFailed') + (error.response?.data?.error || error.message))
     return false
   }
@@ -1455,6 +1489,7 @@ async function handleExecute() {
   if (!guardWorkflowExecutable()) return
   preparingExecution.value = true
   try {
+    if (catalog.value) await refreshProfiles()
     if (!await validateCurrentWorkflow()) {
       notifyValidationFailure()
       return
@@ -1656,7 +1691,9 @@ async function validateCurrentWorkflow() {
   const revision = ++validationRevision
   validating.value = true
   validationRequestError.value = ''
+  const definition = canvasRef.value?.getWorkflow() || workflowData.value
   const clientErrors = canvasRef.value?.getClientValidationIssues() || []
+  clientErrors.push(...semanticIssues(definition))
   if (clientErrors.length) {
     if (revision !== validationRevision) return false
     validationResult.value = {
@@ -1668,10 +1705,7 @@ async function validateCurrentWorkflow() {
     return false
   }
   try {
-    const result = await validateWorkflowDefinition(
-      workflowEngineId.value,
-      canvasRef.value?.getWorkflow() || workflowData.value
-    )
+    const result = await validateWorkflowDefinition(workflowEngineId.value, definition)
     if (revision !== validationRevision) return false
     const errors = deduplicateIssues(result.errors || [])
     validationResult.value = {
@@ -2019,7 +2053,7 @@ watch(() => route.fullPath, () => {
 
 <style scoped>
 .workflow-editor-page {
-  height: 100vh;
+  height: 100%;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -2267,6 +2301,9 @@ watch(() => route.fullPath, () => {
 }
 
 .operator-panel-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
   padding: 12px;
 }
 

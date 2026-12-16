@@ -37,7 +37,7 @@ func projectDataItemAuthorizationFacts(item models.MetaItem, observedAt time.Tim
 			externalTable := layout == "single" && commonjson.String(item.Attributes, "item", "data_type") == string(datatype.Table) &&
 				commonjson.String(item.Attributes, "item.format_plugin", "id") != "" &&
 				commonjson.String(item.Attributes, "item.format_plugin", "version") != ""
-			if item.ItemType == plugin.EngineCatalogTermObject && (externalTable || singleNativeObjectFormat(commonjson.String(item.Attributes, "item", "format"))) {
+			if item.ItemType == plugin.EngineCatalogTermObject && (externalTable || singleNativeObjectFormat(item.Attributes)) {
 				if err := projectSingleObjectAuthorizationFacts(lookup, item, facts); err != nil {
 					return err
 				}
@@ -45,6 +45,26 @@ func projectDataItemAuthorizationFacts(item models.MetaItem, observedAt time.Tim
 					return projectMetadataAuthorizationFacts(lookup, item, facts)
 				}
 				return nil
+			}
+			if commonjson.String(item.Attributes, "storage", "engine_type") == "hdfs" && item.ItemType == plugin.EngineCatalogTermFile {
+				content := *facts
+				if err := projectMetadataAuthorizationFacts(lookup, item, facts); err != nil || facts.BasisState != authorizationfacts.AuthorizationBasisComplete {
+					return err
+				}
+				if !(&authorizationfacts.FileCompositionBoundary{Format: facts.Boundary.MetadataTarget.Format}).SingleTableFile() {
+					return nil
+				}
+				if err := projectFileAuthorizationFacts(lookup, item, &content); err != nil {
+					return err
+				}
+				if content.BasisState == authorizationfacts.AuthorizationBasisComplete {
+					binding, err := content.ApprovedBinding()
+					if err != nil {
+						return err
+					}
+					facts.SingleFileRead = &binding
+				}
+				return facts.Validate()
 			}
 			if err := projectFileAuthorizationFacts(lookup, item, facts); err != nil {
 				return err

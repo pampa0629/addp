@@ -66,17 +66,28 @@ func (s *ExecutionSupervisor) Run(ctx context.Context, stopRuntime context.Cance
 }
 
 func (s *ExecutionSupervisor) pass(ctx context.Context) {
-	if _, err := s.service.RecoverExpired(ctx, s.config.BatchSize); err != nil {
-		s.logger.Warn("编排失联执行收敛失败")
+	pending, running, err := s.service.queueActivity(ctx)
+	if err != nil {
+		s.logger.Warn("读取编排队列状态失败")
 		return
 	}
-	active, err := s.service.OwnedPage(ctx, s.owner, s.cursor, s.config.BatchSize)
-	if err != nil {
-		s.logger.Warn("读取编排运行队列失败")
-		return
+	var active []execution.TaskExecution
+	if running {
+		if _, err := s.service.RecoverExpired(ctx, s.config.BatchSize); err != nil {
+			s.logger.Warn("编排失联执行收敛失败")
+			return
+		}
+		active, err = s.service.OwnedPage(ctx, s.owner, s.cursor, s.config.BatchSize)
+		if err != nil {
+			s.logger.Warn("读取编排运行队列失败")
+			return
+		}
 	}
 	if len(active) == 0 {
 		s.cursor = 0
+		if !pending {
+			return
+		}
 	} else {
 		s.cursor = active[len(active)-1].ID
 	}
@@ -87,7 +98,7 @@ func (s *ExecutionSupervisor) pass(ctx context.Context) {
 			leases = append(leases, lease)
 		}
 	}
-	for i := 0; i < s.config.Concurrency && ctx.Err() == nil; i++ {
+	for i := 0; pending && i < s.config.Concurrency && ctx.Err() == nil; i++ {
 		item, lease, err := s.service.ClaimNext(ctx, s.owner, s.config.LeaseDuration)
 		if err != nil {
 			s.logger.Warn("领取编排执行失败")
@@ -108,14 +119,7 @@ func (s *ExecutionSupervisor) pass(ctx context.Context) {
 			group.Add(1)
 			go func(lease execution.Lease) {
 				defer group.Done()
-				item, err := s.service.OwnedExecution(ctx, lease)
-				if err != nil {
-					return
-				}
-				// Also cancel at the observed lease deadline: ownership cannot outlive the lease.
-				advanceContext, cancel := context.WithDeadline(ctx, *item.LeaseExpiresAt)
-				defer cancel()
-				if err := s.executor.Advance(advanceContext, lease); err != nil && ctx.Err() == nil {
+				if err := s.executor.Advance(ctx, lease); err != nil && ctx.Err() == nil {
 					s.logger.Warn("推进编排执行失败", "execution_id", lease.ExecutionID)
 				}
 			}(lease)

@@ -842,6 +842,11 @@ func (h *ExecutionHandler) ProviderExecuteDevTask(c *gin.Context) {
 		taskType,
 	)
 	if err != nil {
+		var parameterError *service.ExecutionParametersError
+		if errors.As(err, &parameterError) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": commoni18n.T(c, developi18n.MsgExecutionParametersInvalid), "error_code": "invalid_execution_parameters"})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}

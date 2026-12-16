@@ -36,6 +36,8 @@ engine.capabilities/v1
 
 `Capabilities()` 给离线模板，System 保存或刷新时执行可选的实例只读解析，并将结果写 `system.engines.capabilities`。探测不进模块启动／readiness，System 就绪后逐实例刷新。失败留最后一次成功声明并记失败，不清空、不影响其他实例。新建、改连接／凭据和显式测试可以同步返回失败。仅改名称、描述或生命周期不探测、不要求在线。
 
+在线通用引擎的周期检查和已保存连接的手动测试成功后，System 同步核对插件静态能力。需要实例解析的插件仍在启动、恢复在线等完整刷新时探测，避免每轮重复访问来源。测试临时连接参数不更新登记。
+
 按已校验的结构比较能力，JSONB 键序及空白不推进 Engine 聚合版本。健康检查、手动测试和恢复在线时，等价能力只更新连接观测，保留既有快显的来源版本。真实变化推进版本，继续按源授权及成果读取规则复核。
 
 同一地址的 Runtime 自注册沿用永久 Engine ID，校验并完整刷新声明，删除已撤下的接入类型。保留管理员维护的名称、描述、启用状态、地址、凭据及最新连接观测。相同能力不升版本。真实变化按实例乐观锁局部更新并发 Engine update 事件。删除中拒绝注册。
@@ -204,7 +206,7 @@ Redis 声明 `engine_family=key_value`、`server -> keyspace`、Catalog／Facts 
 | `key_value_read` | 读取一个 key 的有界原生样本和实时类型、长度、TTL，不声明表或记录集合能力。 | `KeyValueReadableProvider`，能力与接口做双向校验 |
 | `stream_read` | 顺序流式读取单个对象、文件或二进制内容。 | `ContentReadableProvider` |
 | `stream_write` | 顺序流式创建或覆盖单个对象、文件内容。 | `ContentWritableProvider` |
-| `new_file_publication` | 私有暂存完整字节后无覆盖发布精确叶子，分开取证、核清未知结果和清理。IAM 权限另核。NFS 准入见[私有暂存与发布](addp引擎插件接口规范.md#storeprovider)。 | `NewFilePublicationProvider` |
+| `new_file_publication` | 校验完整字节后无覆盖发布精确叶子，分开取证、核清未知结果和清理。IAM 权限另核。NFS 准入见[同目录临时文件与发布](providers/存储读写与变更流.md#storeprovider)。 | `NewFilePublicationProvider` |
 | `range_read` | 从指定 byte range 读取内容。 | `RangeReadableProvider`，或 `OpenContent()` 明确支持 offset / length |
 | `range_write` | 向指定 byte range / offset 写入内容。 | `RangeWritableProvider` |
 | `delete` | 删除 catalog leaf 或空 branch 对应的外部资源。 | `ResourceDeleteProvider` |

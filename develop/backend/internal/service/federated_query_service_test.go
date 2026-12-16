@@ -109,6 +109,7 @@ func TestTrinoSourceSelectorUsesApprovedAliasesAndCurrentSourceVersions(t *testi
 		filepath.Join(dir, "coordinator.json"):   fmt.Appendf(nil, `{"endpoint":%q,"certificate_sha256":"%x"}`, coordinator.URL, sha256.Sum256(coordinator.Certificate().Raw)),
 		filepath.Join(dir, "sources.json"): []byte(`[
 			{"catalog":"orders_pg","engine_id":11,"version":2,"engine_type":"postgresql","host":"localhost","port":5432,"database":"db","user":"reader","jdbc_host":"host.docker.internal","jdbc_user":"trino_reader"},
+			{"catalog":"metrics_ch","engine_id":14,"version":5,"engine_type":"clickhouse","host":"ch","port":9000,"database":"db","user":"default","jdbc_host":"ch","jdbc_user":"reader","jdbc_port":8123,"server_uuid":"a4e36c91-0d1c-4ecc-babb-69c8b2c3aadb"},
 			{"catalog":"customers_mysql","engine_id":12,"version":3,"engine_type":"mysql","host":"mysql","port":3306,"database":"db","user":"reader","jdbc_host":"mysql","jdbc_user":"trino_reader"}
 		]`),
 	} {
@@ -132,6 +133,7 @@ func TestTrinoSourceSelectorUsesApprovedAliasesAndCurrentSourceVersions(t *testi
 	pg.Version += 10 // A capabilities refresh does not change the approved connection.
 	mysql := makeDescriptor(12, "mysql", "Business MySQL", 4)
 	target := makeDescriptor(21, "trino", "Business Trino", 1)
+	target.Version++ // Refreshed coordinator capabilities, original deployment.
 	host, port, err := net.SplitHostPort(coordinator.Listener.Addr().String())
 	if err != nil {
 		t.Fatal(err)
@@ -172,9 +174,20 @@ func TestTrinoSourceSelectorUsesApprovedAliasesAndCurrentSourceVersions(t *testi
 	if !svc.IsApprovedQueryTarget(t.Context(), 7, &target) || svc.IsApprovedQueryTarget(t.Context(), 8, &target) {
 		t.Fatal("coordinator visibility ignored matching tenant deployment approval")
 	}
+	for _, versions := range [][2]int64{{0, 1}, {2, 0}, {2, 2}} {
+		target.Version, target.ConnectionVersion = versions[0], versions[1]
+		if svc.IsApprovedQueryTarget(t.Context(), 7, &target) {
+			t.Fatalf("accepted unapproved coordinator version=%d connection=%d", target.Version, target.ConnectionVersion)
+		}
+	}
+	target.Version, target.ConnectionVersion = 2, 1
 	selectSource, err := svc.SourceSelector(t.Context(), 7, target.ID)
 	if err != nil {
 		t.Fatal(err)
+	}
+	ch := makeDescriptor(14, "clickhouse", "Business ClickHouse", 5)
+	if name, ok := selectSource(&ch); !ok || name != "metrics_ch" {
+		t.Fatalf("ClickHouse alias: %q, %t", name, ok)
 	}
 	unversioned := pg
 	unversioned.Version, unversioned.ConnectionVersion = 0, 0

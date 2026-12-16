@@ -67,6 +67,7 @@ func TestCDCTargetConnectionRequiresWorkerAndCurrentClaim(t *testing.T) {
 	if err := db.Create(&engine).Error; err != nil {
 		t.Fatal(err)
 	}
+	expires := time.Now().UTC().Add(time.Hour)
 	for _, tc := range []struct {
 		name       string
 		clientID   string
@@ -74,11 +75,15 @@ func TestCDCTargetConnectionRequiresWorkerAndCurrentClaim(t *testing.T) {
 		ownerError error
 		denialRead int
 		oldEngine  bool
+		mysql      bool
+		noCapture  bool
 		changed    bool
 		status     int
 		reads      int
 	}{
 		{name: "approved", clientID: worker, permission: true, status: 200, reads: 2},
+		{name: "MySQL missing registration identity", clientID: worker, permission: true, mysql: true, status: 503, reads: 1},
+		{name: "MySQL missing capture", clientID: worker, permission: true, mysql: true, noCapture: true, status: 403, reads: 1},
 		{name: "backend identity", clientID: "addp-transfer", permission: true, status: 403},
 		{name: "worker without role", clientID: worker, status: 403},
 		{name: "owner denied", clientID: worker, permission: true, ownerError: &client.TenantAPIError{StatusCode: 403}, denialRead: 1, status: 403, reads: 1},
@@ -88,6 +93,16 @@ func TestCDCTargetConnectionRequiresWorkerAndCurrentClaim(t *testing.T) {
 		{name: "approval changed", clientID: worker, permission: true, changed: true, status: 409, reads: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.mysql {
+				if err := db.Model(&models.Engine{}).Where("id = ?", engine.ID).Update("engine_type", "mysql").Error; err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					if err := db.Model(&models.Engine{}).Where("id = ?", engine.ID).Update("engine_type", "postgresql").Error; err != nil {
+						t.Error(err)
+					}
+				})
+			}
 			h := NewEngineHandler(service.NewEngineService(repository.NewEngineRepository(db), key, nil))
 			reads := 0
 			h.claimedCDCTargets = claimedCDCTargetLookup(func(_ context.Context, tenantID, taskID uint, got client.CDCApplyClaim) (*client.ApprovedCDCTarget, error) {
@@ -100,7 +115,7 @@ func TestCDCTargetConnectionRequiresWorkerAndCurrentClaim(t *testing.T) {
 				}
 				approval := &client.ApprovedCDCTarget{
 					TenantID: tenantID, TaskID: taskID, EngineID: engine.ID, EngineVersion: engine.Version,
-					Namespace: "public", Table: "orders", Revision: 1, ExpiresAt: time.Unix(2_000_000_000, 0),
+					Namespace: "public", Table: "orders", Revision: 1, HasCapture: !tc.noCapture, ExpiresAt: expires,
 				}
 				if tc.oldEngine {
 					approval.EngineVersion--

@@ -410,6 +410,80 @@ class OnlineEngineRegistrationTest(unittest.TestCase):
                 self.assertEqual(snapshots[-1], [])
                 self.assertEqual([e[1] for e in state['events'] if e[0] == 'observe'], [False, True, False])
 
+    def test_hdfs_read_requires_same_file_proof_and_uses_its_hash(self):
+        name = 'samples/orders.csv'
+        issuer, consumer, facts, state = self.metadata_clients(17, name, 'hdfs', 'table', 'csv')
+        grants = REGISTRATION.ExactFileMetadataGrants(issuer, consumer, 2)
+        def grant():
+            return grants.grant(17, name, 'hdfs', action='read', data_type='table', format_name='csv', layout='single')
+        with self.assertRaises(REGISTRATION.MetadataGrantError):
+            grant()
+        target = grants.target(17, name, 'hdfs')
+        ref = dict(target=grants.target(17, 'other.csv', 'hdfs'), role='main', required=True, primary=True)
+        proof = dict(item_fingerprint=facts['item_fingerprint'], boundary_hash='d'*64,
+                     file_composition=dict(format='csv', refs=[ref]))
+        facts['single_file_read'] = proof
+        with self.assertRaises(REGISTRATION.MetadataGrantError):
+            grant()
+        self.assertEqual(grants.pending, [])
+        ref['target'] = target
+        original = issuer.request.side_effect
+        def issue(method, path, expected, body=None):
+            if not path.endswith('/access_grants'):
+                return original(method, path, expected, body)
+            self.assertEqual((body['action'], body['expected_boundary_hash']), ('read', 'd'*64))
+            state['visible'] = True
+            return SimpleNamespace(payload=dict(body, engine_id='17', approval_mode='independent',
+                operator_principal_id='8', revocation=None, expires_at=None, boundary_hash=proof['boundary_hash'],
+                file_composition=proof['file_composition']))
+        issuer.request.side_effect = issue
+        grant()
+        grants.cleanup()
+        self.assertFalse(state['visible'])
+
+    def test_minio_parquet_read_requires_the_published_whole_item_and_matching_receipt(self):
+        name = 'result/results/hdfs_totals/one-result'
+        issuer, consumer, facts, state = self.metadata_clients(20, name, 'minio', 'table', 'parquet', 'whole')
+        grants = REGISTRATION.ExactFileMetadataGrants(issuer, consumer, 2)
+        target = grants.target(20, name, 'minio', layout='whole')
+        scope = dict(format='parquet', rule_version=1, root=target)
+        proof = dict(item_fingerprint=facts['item_fingerprint'], boundary_hash='d'*64, scope=scope)
+        def grant():
+            return grants.grant(20, name, 'minio', action='read', data_type='table', format_name='parquet', layout='whole')
+        sibling = grants.target(20, name + '-other', 'minio', layout='whole')
+        for invalid in (None, dict(proof, item_fingerprint='b'*64), dict(proof, boundary_hash=facts['boundary_hash']),
+                        dict(proof, scope=dict(scope, root=sibling)), dict(proof, scope=dict(scope, rule_version=2)),
+                        dict(proof, scope=dict(scope, rule_version=True)), dict(proof, native_target=target)):
+            facts['whole_table_read'] = invalid
+            with self.assertRaises(REGISTRATION.MetadataGrantError) as error:
+                grant()
+            self.assertEqual(error.exception.stage, 'facts_validate')
+            self.assertFalse(grants.pending)
+        self.assertFalse(any(event[0] == 'POST' for event in state['events']))
+        facts['whole_table_read'] = proof
+        original = issuer.request.side_effect
+        def issue(method, path, expected, body=None):
+            if not path.endswith('/access_grants'):
+                return original(method, path, expected, body)
+            self.assertEqual((body['action'], body['catalog_path'], body['expected_boundary_hash']), ('read', target, 'd'*64))
+            self.assertFalse({'scope', 'node_recursive', 'metadata_target'} & body.keys())
+            state['visible'] = True
+            return SimpleNamespace(payload=dict(body, engine_id='20', approval_mode='independent',
+                operator_principal_id='8', revocation=None, expires_at=None, boundary_hash='d'*64, scope=returned_scope))
+        issuer.request.side_effect = issue
+        returned_scope = dict(scope, root=sibling)
+        with self.assertRaises(REGISTRATION.MetadataGrantError) as error:
+            grant()
+        self.assertEqual(error.exception.stage, 'receipt_validate')
+        self.assertFalse(grants.pending[0]['confirmed'])
+        grants.cleanup()
+        self.assertFalse(state['visible'])
+        returned_scope = scope
+        self.assertEqual(grant()['scope'], scope)
+        self.assertTrue(grants.pending[0]['confirmed'])
+        grants.cleanup()
+        self.assertFalse(state['visible'])
+
     def test_pending_metadata_grant_can_be_recovered_after_lost_write_response(self):
         issuer, consumer, _, state = self.metadata_clients(17, 'samples/orders.csv', 'hdfs', 'table', 'csv')
         original, durable = issuer.request.side_effect, []

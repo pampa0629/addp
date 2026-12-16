@@ -318,7 +318,7 @@ func validateQueryReadPath(path EngineCatalogPath) error {
 	}
 	last := path.Segments[len(path.Segments)-1]
 	if IsEngineCatalogRootSegment(last) || last.Term == EngineCatalogTermBucket || last.Term == EngineCatalogTermPrefix ||
-		last.Term == EngineCatalogTermDirectory || last.Term == EngineCatalogTermSchema || last.Term == EngineCatalogTermDatabase {
+		last.Term == EngineCatalogTermDirectory || last.Term == "namespace" || last.Term == EngineCatalogTermSchema || last.Term == EngineCatalogTermDatabase {
 		return fmt.Errorf("%w: catalog read path must identify a leaf", ErrQueryReadSetUnresolved)
 	}
 	return nil

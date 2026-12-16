@@ -99,6 +99,14 @@ func safeAlertForRead(alert monitorModels.AlertIncident) monitorModels.AlertInci
 		}
 	}
 
+	if alert.SignalCode == cdcWriteBlocked || alert.SignalCode == cdcWriteUnverified {
+		delete(details, "trigger_seconds")
+		reason, _ := alert.Details["reason"].(string)
+		if code, seconds := writeTrigger(reason); code == alert.SignalCode {
+			details["reason"] = reason
+			details["trigger_seconds"] = seconds
+		}
+	}
 	if alert.SignalCode == cdcRiskCodes[2] {
 		reason, _ := alert.Details["reason"].(string)
 		if reason == "connector_not_running" || reason == "task_not_running" || reason == "source_disconnected" {

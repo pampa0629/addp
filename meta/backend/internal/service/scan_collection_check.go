@@ -17,6 +17,9 @@ import (
 	"github.com/addp/meta/internal/scanresource"
 )
 
+// Bound only after System has verified the frozen scan plan.
+type collectionEngineVersionKey struct{}
+
 type collectionAuthorizationClient interface {
 	CheckMetaCollection(context.Context, uint, execution.MetaCollectionAccessRequest) (*execution.MetaCollectionAccessObservation, error)
 }
@@ -89,6 +92,7 @@ func (s *ScanExecutionService) bindCollectionRead(ctx context.Context, run *exec
 	if err := check(ctx, nil); err != nil {
 		return nil, err
 	}
+	ctx = context.WithValue(ctx, collectionEngineVersionKey{}, facts.EngineVersion)
 	ctx = scanresource.WithCollectionReadCheck(ctx, check)
 	if refresh != nil {
 		ctx = scanresource.WithMetadataRefreshScope(ctx, refresh)

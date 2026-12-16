@@ -784,6 +784,7 @@
 </template>
 
 <script setup>
+import { confirmDraftReload } from '@/utils/taskDraftConflict'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -1300,6 +1301,11 @@ const invalidateCatalogVisibility = () => {
   plaintextRequestVisible.value = false
 }
 
+const selectDefaultQueryTarget = () => {
+  selectedQueryTarget.value = queryTargets.value.find(target => target.available)?.value || ''
+  currentQueryLanguage.value = selectedCapability.value.defaultLanguage
+}
+
 const loadEngines = async () => {
   const sequence = ++engineListRequestSequence
   try {
@@ -1308,7 +1314,10 @@ const loadEngines = async () => {
     invalidateCatalogVisibility()
     engines.value = Array.isArray(response) ? response : []
     if (!selectedQueryTarget.value) {
-      selectedQueryTarget.value = queryTargets.value.find(target => target.available)?.value || ''
+      // A dropdown refresh can finish after the create route has already initialized.
+      const pristine = !isDirty.value && !currentTask.value
+      selectDefaultQueryTarget()
+      if (pristine) markSaved()
     }
   } catch (error) {
     if (sequence !== engineListRequestSequence) return
@@ -2474,6 +2483,7 @@ const persistCurrentQueryTask = async () => {
   try {
     const task = currentTask.value || {}
     const updated = await updateQueryTask(currentTaskId.value, {
+      version: task.version,
       name: task.name || currentTaskName.value,
       display_name: task.display_name || currentTaskName.value,
       engine_id: selectedEngineId.value,
@@ -2493,6 +2503,13 @@ const persistCurrentQueryTask = async () => {
     ElMessage.success(t('develop.query.updateTaskSuccess'))
     return true
   } catch (error) {
+    if (error.response?.data?.error_code === 'resource_version_conflict') {
+      await confirmDraftReload(t, async () => {
+        await loadTask(currentTaskId.value)
+        markSaved()
+      })
+      return false
+    }
     ElMessage.error(t('develop.query.updateTaskFailed') + (error.response?.data?.error || error.message))
     return false
   }
@@ -2545,10 +2562,8 @@ const resetQueryEditorForCreate = async () => {
   queryAcceptedClarificationAnswers.value = {}
   queryClarificationResources.value = []
   selectedQueryResourceCandidatesByRole.value = {}
-  if (!selectedTarget.value) {
-    selectedQueryTarget.value = queryTargets.value.find(target => target.available)?.value || ''
-  }
-  currentQueryLanguage.value = selectedCapability.value.defaultLanguage
+  if (selectedTarget.value) currentQueryLanguage.value = selectedCapability.value.defaultLanguage
+  else selectDefaultQueryTarget()
 }
 
 async function applyQueryTaskRoute() {

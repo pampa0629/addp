@@ -15,12 +15,14 @@ import (
 
 	commonClient "github.com/addp/common/client"
 	"github.com/addp/common/dataitem"
+	"github.com/addp/common/dataitem/authorizationfacts"
 	"github.com/addp/common/datatype"
 	"github.com/addp/common/dbbridge"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/engine/plugins/hdfs"
 	engineselection "github.com/addp/common/engine/selection"
 	"github.com/addp/common/engine/workflowaccess"
+	"github.com/addp/common/execution"
 	"github.com/addp/common/format"
 	commoni18n "github.com/addp/common/middleware/i18n"
 	commonModels "github.com/addp/common/models"
@@ -33,6 +35,8 @@ import (
 // WorkflowEngineService 工作流执行引擎服务
 // 通过 Common Engine 的 WorkflowRuntimeProvider 统一调用工作流运行时。
 type WorkflowEngineService struct {
+	semantic       *SemanticExecutions
+	profiles       semanticProfileResolver
 	systemService  *commonClient.SystemServiceClient
 	metaClient     *commonClient.MetaClient
 	protectionGate interface {
@@ -58,6 +62,7 @@ type workflowEngineAccessResolver struct {
 	executionID   uuid.UUID
 	authorization *IssuedWorkflowExecutionAuthorization
 	engines       map[uint]*commonModels.Engine
+	sourceReads   map[uint]*plugin.QueryReadSet
 }
 
 func newWorkflowEngineAccessResolver(
@@ -73,6 +78,56 @@ func newWorkflowEngineAccessResolver(
 		authorization: authorization,
 		engines:       make(map[uint]*commonModels.Engine),
 	}
+}
+
+func (r *workflowEngineAccessResolver) addFileRead(id uint, name string) error {
+	target := plugin.FileItemPath(id, name)
+	if name != target.StringPath() || !authorizationfacts.IsExactWorkflowFile(target) {
+		return commonClient.ErrDevelopQueryReadDenied
+	}
+	return r.addSourceRead(target)
+}
+
+func (r *workflowEngineAccessResolver) addSourceRead(target plugin.EngineCatalogPath) error {
+	id := target.EngineID
+	if r.sourceReads == nil {
+		r.sourceReads = make(map[uint]*plugin.QueryReadSet)
+	}
+	var paths []plugin.EngineCatalogPath
+	if current := r.sourceReads[id]; current != nil {
+		paths = current.Paths
+	}
+	set, err := plugin.NewQueryReadSet(append(paths, target)...)
+	if err != nil {
+		return commonClient.ErrDevelopQueryReadDenied
+	}
+	r.sourceReads[id] = set
+	return nil
+}
+
+func (r *workflowEngineAccessResolver) checkSourceReads(ctx context.Context) error {
+	if len(r.sourceReads) == 0 {
+		return nil
+	}
+	lease, ok := execution.LeaseFromContext(ctx)
+	if !ok || lease.ExecutionID != r.executionID.String() || lease.TenantID != int(r.tenantID) || r.authorization == nil || r.systemService == nil {
+		return commonClient.ErrDevelopQueryReadDenied
+	}
+	for id, set := range r.sourceReads {
+		engine := r.engines[id]
+		if engine == nil || engine.ID != id || (engine.EngineType != "hdfs" && engine.EngineType != "elasticsearch") {
+			return commonClient.ErrDevelopQueryReadDenied
+		}
+		_, err := r.systemService.WithTenantID(r.tenantID).CheckDevelopQueryRead(ctx, commonClient.DevelopQueryReadRequest{
+			AuthorizationID: strconv.FormatInt(r.authorization.AuthorizationID, 10), ExecutionID: lease.ExecutionID,
+			EngineID: strconv.FormatUint(uint64(id), 10), EngineVersion: strconv.FormatInt(engine.Version, 10),
+			Attempt: lease.Attempt, LeaseToken: lease.Token, ReadSet: set,
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (r *workflowEngineAccessResolver) engine(ctx context.Context, engineID uint) (*commonModels.Engine, error) {
@@ -194,6 +249,17 @@ func (s *WorkflowEngineService) executeWorkflowWithResolver(
 		return nil, fmt.Errorf("工作流引擎不属于当前租户")
 	}
 
+	var profileID string
+	if engine.EngineType == "ai_workflow" {
+		if !trustedSemanticEngine(engine) || len(inputData) != 0 || s.semantic == nil || s.profiles == nil {
+			return nil, errSemanticBinding
+		}
+		profileID, err = semanticProfileID(workflowDef)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	// 3. 预处理数据源参数：将 locator / target_parent_locator 派生为 connection_info 和运行时路径。
 	// Spark Workflow 的顶层 engine_id 与嵌套 runtime 授权上下文分别组装。
 	preprocessedWorkflowDef, producedTargets, err := s.preprocessWorkflowParamsWithTargets(
@@ -223,6 +289,16 @@ func (s *WorkflowEngineService) executeWorkflowWithResolver(
 		EngineID:        runtimeEngineID,
 		Runtime:         runtimeContext,
 	}
+	if engine.EngineType == "ai_workflow" {
+		bound, err := s.bindSemantic(ctx, resolver, engine, profileID, preprocessedWorkflowDef)
+		if err != nil {
+			return nil, err
+		}
+		runtimeContext.SemanticExecution = bound
+		workflowReq.ServiceCredential = func(ctx context.Context) (string, error) {
+			return s.systemService.TenantServiceAccessToken(ctx, tenantID)
+		}
+	}
 	if runtimeEngineID != 0 {
 		if !engine.IsBuiltin || engine.TenantID != nil || engine.EngineType != "spark_workflow" || engine.RuntimeRegistrar != "addp-spark" {
 			return nil, fmt.Errorf("Spark 工作流运行端点未经平台服务登记确认")
@@ -242,6 +318,9 @@ func (s *WorkflowEngineService) executeWorkflowWithResolver(
 		workflowReq.ServiceCredential = func(ctx context.Context) (string, error) {
 			return s.systemService.TenantServiceAccessToken(ctx, tenantID)
 		}
+	}
+	if err := resolver.checkSourceReads(ctx); err != nil {
+		return nil, err
 	}
 	result, err := dbbridge.ExecuteWorkflow(ctx, engine, workflowReq)
 	// Spark synchronously reports this classified failure with a persisted Runtime receipt.
@@ -267,7 +346,14 @@ func (s *WorkflowEngineService) executeWorkflowWithResolver(
 			return nil, fmt.Errorf("persist workflow runtime receipt: %w", err)
 		}
 	}
-	runtimeStatus, err := s.waitWorkflowRuntimeTerminalStatus(ctx, engine, resp.ExecutionID)
+	pollCtx := ctx
+	if runtimeContext.SemanticExecution != nil {
+		pollCtx = plugin.WithWorkflowStatusCredential(ctx, workflowReq.ServiceCredential)
+	}
+	runtimeStatus, err := s.waitWorkflowRuntimeTerminalStatus(pollCtx, engine, resp.ExecutionID)
+	if runtimeContext.SemanticExecution != nil && runtimeStatus != nil && runtimeStatus.ExecutionID != resp.ExecutionID {
+		return nil, errSemanticBinding
+	}
 	if runtimeStatus == nil {
 		return nil, err
 	}
@@ -280,6 +366,11 @@ func (s *WorkflowEngineService) executeWorkflowWithResolver(
 		runtimeStatus = &plugin.WorkflowExecutionStatus{Status: "failed", ExecutionID: resp.ExecutionID,
 			ErrorCode: sparkSQLRelationNotFound, Progress: runtimeStatus.Progress, ExecutionTimeMs: runtimeStatus.ExecutionTimeMs}
 		err = fmt.Errorf("Spark 工作流执行失败")
+	}
+	if err == nil {
+		if checkErr := resolver.checkSourceReads(ctx); checkErr != nil {
+			return nil, checkErr
+		}
 	}
 	applyWorkflowRuntimeStatus(resp, runtimeStatus)
 	actualTargets, targetErr := resolveWorkflowRasterTileTargets(producedTargets, resp)
@@ -721,8 +812,20 @@ func (s *WorkflowEngineService) preprocessWorkflowParamsWithTargets(
 		}
 
 		if workflowEngineType == "spark_workflow" {
+			if hasResourceInput && engine.EngineType == "elasticsearch" {
+				target := plugin.IndexItemPath(engineID, stringParam(params, "index"))
+				if stringParam(params, "__workflow_resource_kind") != "index" || !plugin.IsExactIndexPath(target) {
+					return nil, nil, commonClient.ErrDevelopQueryReadDenied
+				}
+				if err := resolver.addSourceRead(target); err != nil {
+					return nil, nil, err
+				}
+			}
+			if hasResourceInput && engine.EngineType == "hdfs" && stringParam(params, "__workflow_resource_kind") != "file" {
+				return nil, nil, commonClient.ErrDevelopQueryReadDenied
+			}
 			if len(adapterSpec.ResourceInputs) > 0 && (stringParam(params, "__workflow_resource_kind") == "file" || stringParam(params, "__workflow_resource_kind") == "object") {
-				if err := s.deriveSparkFileFacts(ctx, tenantID, engineID, params); err != nil {
+				if err := s.deriveSparkFileFacts(ctx, tenantID, engineID, params, resolver); err != nil {
 					return nil, nil, err
 				}
 			}
@@ -782,7 +885,7 @@ func (s *WorkflowEngineService) preprocessWorkflowParamsWithTargets(
 	return result, producedTargets, nil
 }
 
-func (s *WorkflowEngineService) deriveSparkFileFacts(ctx context.Context, tenantID, engineID uint, params map[string]interface{}) error {
+func (s *WorkflowEngineService) deriveSparkFileFacts(ctx context.Context, tenantID, engineID uint, params map[string]interface{}, resolver *workflowEngineAccessResolver) error {
 	if s.metaClient == nil {
 		return fmt.Errorf("%s", commoni18n.ForLanguage("", developi18n.MsgSparkFileFactsRequired))
 	}
@@ -797,6 +900,14 @@ func (s *WorkflowEngineService) deriveSparkFileFacts(ctx context.Context, tenant
 	descriptor := dataitem.DescriptorFromAttributes(item.Attributes)
 	if descriptor.DataType != datatype.Table || descriptor.Format == "" || descriptor.Format == "unknown" || (descriptor.Layout != format.LayoutSingle && descriptor.Layout != format.LayoutMulti && descriptor.Layout != format.LayoutWhole) {
 		return fmt.Errorf("%s", commoni18n.ForLanguage("", developi18n.MsgSparkTableItemRequired))
+	}
+	if resolver.engines[engineID].EngineType == "hdfs" {
+		if descriptor.Layout != format.LayoutSingle {
+			return commonClient.ErrDevelopQueryReadDenied
+		}
+		if err := resolver.addFileRead(engineID, catalogPath); err != nil {
+			return err
+		}
 	}
 	params["format"] = descriptor.Format
 	return nil
@@ -952,6 +1063,9 @@ func (s *WorkflowEngineService) deriveWorkflowAccessPlan(
 				return nil, err
 			}
 		}
+		if spec.SingleFile && len(source.RelatedFiles) != 0 {
+			return nil, errSemanticBinding
+		}
 		if spec.SourceAccessMethods != nil && !slices.Contains(spec.SourceAccessMethods, source.Access.Method) {
 			return nil, fmt.Errorf("source access method %s is not supported by this operation", source.Access.Method)
 		}
@@ -1008,6 +1122,9 @@ func (s *WorkflowEngineService) deriveWorkflowAccessPlan(
 		})
 		if err != nil {
 			return nil, fmt.Errorf("resolve target: %w", err)
+		}
+		if (spec.CreateOnly && target.WriteMode != workflowaccess.WriteModeCreate) || (spec.TargetAccessMethods != nil && !slices.Contains(spec.TargetAccessMethods, target.Access.Method)) {
+			return nil, errSemanticBinding
 		}
 	}
 	var plan commonModels.JSONMap

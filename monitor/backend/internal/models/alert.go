@@ -41,3 +41,17 @@ type AlertIncident struct {
 }
 
 func (AlertIncident) TableName() string { return "monitor.alert_incidents" }
+
+// CDCTargetWriteWindow is short-lived evidence for built-in warnings, independent
+// of optional tenant rules. Only an uninterrupted timed condition needs a row.
+type CDCTargetWriteWindow struct {
+	TenantID   uint      `gorm:"primaryKey;autoIncrement:false"`
+	TaskID     uint      `gorm:"primaryKey;autoIncrement:false"`
+	Generation uint64    `gorm:"not null"`
+	Reason     string    `gorm:"size:40;not null"`
+	StartedAt  time.Time `gorm:"not null"`
+	SampledAt  time.Time `gorm:"not null"`
+	ExpiresAt  time.Time `gorm:"not null"`
+}
+
+func (CDCTargetWriteWindow) TableName() string { return "monitor.cdc_target_write_windows" }

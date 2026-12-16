@@ -34,6 +34,7 @@ class HostedElasticsearchGateTest(unittest.TestCase):
               if [ "$previous" = --output ]; then
                 cat > "$argument" <<'EOF'
             export ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN=provisioner-token
+            export ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN=source-token
             export ADDP_ONLINE_TEST_TENANT_ID=2
             export ADDP_ONLINE_TEST_USER_ACCESS_TOKEN=consumer-token
             export ADDP_ONLINE_TEST_USER_USERNAME=external-online-consumer
@@ -55,6 +56,14 @@ class HostedElasticsearchGateTest(unittest.TestCase):
             assert os.environ['ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN'] == 'provisioner-token'
             identifier = 18 if 'spark-engine.json' in sys.argv[-3] else 17
             Path(sys.argv[-1]).write_text(f'export ADDP_ONLINE_CONSUMER_ENGINE_ID={identifier}\\n')
+        ''')
+        self.host._write_repository_script('scripts/test/elasticsearch-consumer-flow-online.py', '''
+            import os, sys
+            assert os.environ['ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN'] == 'source-token'
+            with open(os.environ['ADDP_TEST_GATE_TRACE'], 'a') as trace:
+                print(sys.argv[1], file=trace)
+            if os.environ.get('ADDP_TEST_ACCESS_FAIL') == sys.argv[1]:
+                sys.exit(1)
         ''')
         SPARK_SUPPORT.install_spark_container_fixture(self.host, 'elasticsearch-consumer-flow', 'addp-elasticsearch-online-runtime')
         self.host._executable('curl', '#!/usr/bin/env bash\nexit 0\n')
@@ -79,6 +88,7 @@ class HostedElasticsearchGateTest(unittest.TestCase):
               [ "$SPARK_WORKFLOW_SHARED_HOST" = 127.0.0.1 ] &&
               [ "$ADDP_ONLINE_TEST_USER_USERNAME" = external-online-consumer ] &&
               [ -z "${ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN:-}" ] &&
+              [ -z "${ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN:-}" ] &&
               [ -z "${ELASTICSEARCH_PASSWORD:-}" ] || exit 1
             [ "${ADDP_TEST_SUITE_FAIL:-0}" != 1 ]
         ''')
@@ -120,7 +130,7 @@ class HostedElasticsearchGateTest(unittest.TestCase):
         trace = self.host.trace.read_text()
         sequence = ('infra-up', 'elasticsearch-fixture:start', 'start:-meta', 'start:-manager', 'start:-develop', 'make:build-images', 'docker-run:addp-elasticsearch-online-runtime',
                     'playwright install --with-deps chromium', '--suite elasticsearch-consumer-flow',
-                    'engine-register', 'make:test-online ONLINE_SUITE=elasticsearch-consumer-flow',
+                    'engine-register', '--prepare-data-access', 'make:test-online ONLINE_SUITE=elasticsearch-consumer-flow', '--cleanup-data-access',
                     'docker-rm:addp-elasticsearch-online-runtime', 'application-stop', 'elasticsearch-fixture:stop', 'infra-down')
         indices = [trace.index(step) for step in sequence]
         self.assertEqual(indices, sorted(indices))
@@ -133,12 +143,15 @@ class HostedElasticsearchGateTest(unittest.TestCase):
 
     def test_failures_destroy_owned_resources(self):
         for flags in ({'ADDP_TEST_BUILD_FAIL': '1'}, {'ADDP_TEST_RUNTIME_FAIL': '1'}, {'ADDP_TEST_FIXTURE_FAIL': 'start'}, {'ADDP_TEST_IDENTITY_FAIL': '1'},
-                      {'ADDP_TEST_REGISTRATION_FAIL': '1'}, {'ADDP_TEST_SUITE_FAIL': '1'}):
+                      {'ADDP_TEST_REGISTRATION_FAIL': '1'}, {'ADDP_TEST_ACCESS_FAIL': '--prepare-data-access'}, {'ADDP_TEST_SUITE_FAIL': '1'}):
             with self.subTest(flags=flags):
                 self.host.trace.unlink(missing_ok=True)
                 result = self.run_gate(**flags)
                 self.assertNotEqual(result.returncode, 0)
+                self.assertTrue(self.host.trace.is_file(), result.stderr)
                 trace = self.host.trace.read_text()
+                if 'ADDP_TEST_SUITE_FAIL' in flags or 'ADDP_TEST_ACCESS_FAIL' in flags:
+                    self.assertEqual(trace.count('--cleanup-data-access'), 1)
                 self.assertIn('elasticsearch-fixture:stop', trace)
                 self.assertIn('infra-down', trace)
                 self.assertFalse(self.host.secrets.exists())

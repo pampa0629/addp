@@ -8,13 +8,13 @@ import logging
 import os
 import socket
 import threading
-from datetime import datetime, timezone
 from typing import Literal
 from urllib.parse import quote
 from uuid import UUID, uuid4
 
 import httpx
 
+from .. import _PROCESS_STARTED_AT as PROCESS_STARTED_AT
 from ..httptrace.client import trace_transport
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -25,7 +25,6 @@ logger = logging.getLogger("addp.module_registry")
 _PROCESS_INSTANCE_LOCK = threading.Lock()
 _PROCESS_INSTANCE_PID = 0
 _PROCESS_INSTANCE_ID = ""
-PROCESS_STARTED_AT = datetime.now(timezone.utc).isoformat()
 
 
 def _process_instance_id() -> str:

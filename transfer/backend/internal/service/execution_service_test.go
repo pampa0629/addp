@@ -98,12 +98,12 @@ func TestProgressEventsRequireCurrentLeaseAndDoNotStoreText(t *testing.T) {
 	task := createExecutionServiceTestTask(t, db)
 	item := createExecutionServiceTestExecution(t, db, task, commonExecution.ExecutionStatusRunning)
 	service := NewExecutionService(db, commonExecution.NewTaskExecutionRepository(db))
-	input := commonExecution.EventInput{Kind: "progress", Counters: map[string]int64{"records_written": 100}}
-	if err := service.AppendProgressEvent(ctx, uint(item.ID), input); err == nil {
+	counters := map[string]int64{"records_read": 100, "records_written": 100}
+	if err := service.recordBatchProgress(ctx, uint(item.ID), map[string]interface{}{"version": "v1"}, counters); err == nil {
 		t.Fatal("unleased append succeeded")
 	}
 	bindExecutionServiceTestLease(t, db, service, &item)
-	if err := service.AppendProgressEvent(ctx, uint(item.ID), input); err != nil {
+	if err := service.recordBatchProgress(ctx, uint(item.ID), map[string]interface{}{"version": "v1"}, counters); err != nil {
 		t.Fatal(err)
 	}
 	var events []commonExecution.Event
@@ -121,7 +121,7 @@ func TestProgressEventsRequireCurrentLeaseAndDoNotStoreText(t *testing.T) {
 		t.Fatalf("unexpected text evidence: %#v", stored)
 	}
 	service.UnbindBoundedLease(uint(item.ID))
-	if err := service.AppendProgressEvent(ctx, uint(item.ID), input); err == nil {
+	if err := service.recordBatchProgress(ctx, uint(item.ID), map[string]interface{}{"version": "v1"}, counters); err == nil {
 		t.Fatal("released worker append succeeded")
 	}
 }
@@ -541,6 +541,7 @@ func createExecutionServiceTestTables(t *testing.T, db *gorm.DB) {
 			initial_metadata_scan_attempt INTEGER NOT NULL DEFAULT 0,
 			initial_metadata_scan_execution_id TEXT NOT NULL DEFAULT '',
 			initial_metadata_scan_error TEXT NOT NULL DEFAULT '',
+			cdc_buffer_loss JSON,
 			status TEXT,
 			desired_state TEXT NOT NULL DEFAULT 'stopped',
 			progress REAL,
@@ -860,5 +861,127 @@ func TestBoundedProtectionFailureRetainsBoundaryWithoutPrivateText(t *testing.T)
 				t.Fatal("private text leaked")
 			}
 		})
+	}
+}
+
+func TestBatchProgressRollsBackOnEventFailure(t *testing.T) {
+	db := newExecutionServiceTestDB(t)
+	task := createExecutionServiceTestTask(t, db)
+	item := createExecutionServiceTestExecution(t, db, task, commonExecution.ExecutionStatusRunning)
+	item.Metadata = commonModels.JSONMap{"output_refs": "kept"}
+	service := NewExecutionService(db, commonExecution.NewTaskExecutionRepository(db))
+	bindExecutionServiceTestLease(t, db, service, &item)
+	engine := &ExecutionEngineService{executionService: service}
+	progress := engine.tableProgressCallback(nil, uint(item.ID))
+	if err := progress(t.Context(), executor.TableProgressEvent{BatchIndex: 1, BatchRows: 2, RecordsRead: 2, RecordsWritten: 2}); err != nil {
+		t.Fatal(err)
+	}
+	rejected := errors.New("event store unavailable")
+	if err := db.Callback().Create().Before("gorm:create").Register("test:reject-event", func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(*commonExecution.Event); ok {
+			tx.AddError(rejected)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	err := progress(t.Context(), executor.TableProgressEvent{BatchIndex: 2, BatchRows: 3, RecordsRead: 5, RecordsWritten: 5})
+	if !errors.Is(err, rejected) {
+		t.Fatalf("event failure = %v", err)
+	}
+	var stored commonExecution.TaskExecution
+	if err := db.First(&stored, item.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if stored.RecordsRead == nil || *stored.RecordsRead != 2 || stored.RecordsWritten == nil || *stored.RecordsWritten != 2 ||
+		stored.Metadata["checkpoint_offset"] != float64(2) || stored.Metadata["output_refs"] != "kept" {
+		t.Fatal("failed event moved counters or checkpoint, or lost existing metadata")
+	}
+}
+
+func TestTableProgressWritesOnlyChangedTaskPercent(t *testing.T) {
+	db := newExecutionServiceTestDB(t)
+	task := createExecutionServiceTestTask(t, db)
+	item := createExecutionServiceTestExecution(t, db, task, commonExecution.ExecutionStatusRunning)
+	service := NewExecutionService(db, commonExecution.NewTaskExecutionRepository(db))
+	bindExecutionServiceTestLease(t, db, service, &item)
+	engine := &ExecutionEngineService{executionService: service, taskRepo: repositoryForExecutionServiceTest(db)}
+	updates := 0
+	if err := db.Callback().Update().After("gorm:update").Register("test:task-updates", func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Model.(*models.TransferTask); ok {
+			updates++
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	progress := engine.tableProgressCallback(&task, uint(item.ID))
+	for i := int64(1); i <= 120; i++ {
+		if err := progress(t.Context(), executor.TableProgressEvent{BatchIndex: i, BatchRows: 1, RecordsRead: i, RecordsWritten: i}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := progress(t.Context(), executor.TableProgressEvent{BatchIndex: 120, Final: true, RecordsRead: 120, RecordsWritten: 120}); err != nil {
+		t.Fatal(err)
+	}
+	var count int64
+	if err := db.Model(&commonExecution.Event{}).Where("execution_id = ?", item.ExecutionID).Count(&count).Error; err != nil || count != 121 {
+		t.Fatalf("progress events=%d err=%v", count, err)
+	}
+	if err := db.First(&task, task.ID).Error; err != nil || task.Progress != 99 || updates != 99 {
+		t.Fatalf("task progress=%v updates=%d err=%v", task.Progress, updates, err)
+	}
+}
+func TestBatchProgressReadsExecutionOnceAndHonorsScope(t *testing.T) {
+	db := newExecutionServiceTestDB(t)
+	task := createExecutionServiceTestTask(t, db)
+	item := createExecutionServiceTestExecution(t, db, task, commonExecution.ExecutionStatusRunning)
+	service := NewExecutionService(db, commonExecution.NewTaskExecutionRepository(db))
+	bindExecutionServiceTestLease(t, db, service, &item)
+	lease, err := commonExecution.LeaseFromExecution(item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := uint(item.ID)
+	write := func(ctx context.Context, target uint) error {
+		return service.recordBatchProgress(ctx, target, map[string]any{"version": "v1"}, map[string]int64{"records_read": 12})
+	}
+	ctx := commonExecution.ContextWithLease(t.Context(), lease)
+	if write(commonExecution.WithReadScopes(ctx, nil), id) == nil || write(ctx, id+1) == nil {
+		t.Fatal("progress accepted an inaccessible execution")
+	}
+	stale := lease
+	stale.Attempt++
+	if write(commonExecution.ContextWithLease(t.Context(), stale), id) == nil {
+		t.Fatal("stale context lease fell back to the bound lease")
+	}
+	if err := db.Model(&item).Update("module", commonExecution.ModuleMeta).Error; err != nil {
+		t.Fatal(err)
+	}
+	if write(ctx, id) == nil {
+		t.Fatal("progress accepted another module")
+	}
+	if err := db.Model(&item).Update("module", commonExecution.ModuleTransfer).Error; err != nil {
+		t.Fatal(err)
+	}
+	var reads int
+	if err := db.Callback().Query().After("gorm:query").Register("test:count-execution-reads", func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(*commonExecution.TaskExecution); ok {
+			reads++
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	scoped := commonExecution.WithReadScopes(ctx, []commonExecution.ReadScope{{
+		Module: commonExecution.ModuleTransfer, TenantID: item.TenantID, PrincipalID: 9,
+		Grants: []commonExecution.ReadGrant{{TaskType: item.TaskType, TaskHistory: true}},
+	}})
+	if err := write(scoped, id); err != nil {
+		t.Fatal(err)
+	}
+	if reads != 1 {
+		t.Errorf("execution reads per batch = %d, want 1", reads)
+	}
+	var count int64
+	if err := db.Model(&commonExecution.Event{}).Where("execution_id = ?", item.ExecutionID).Count(&count).Error; err != nil || count != 1 {
+		t.Fatalf("progress events = %d, err = %v", count, err)
 	}
 }

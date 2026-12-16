@@ -801,7 +801,7 @@ const docTemplatetransfer = `{
                         }
                     },
                     "409": {
-                        "description": "CDC 被结构变化阻塞 | CDC blocked by schema change",
+                        "description": "CDC 被结构变化或 Kafka 位点丢失阻塞 | CDC blocked by schema change or Kafka position loss (transfer_cdc_buffer_position_lost)",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -1112,7 +1112,7 @@ const docTemplatetransfer = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "仅 addp-monitor 平台服务身份读取当前 CDC 任务风险、捕获健康与性能事实 v3 清单，包含连续失败起点、位点及事件活动，不含业务数据或私有捕获资源。| Only the addp-monitor platform Service reads the v3 CDC risk, capture health and performance inventory, including the failure start, buffer positions and event activity, without business data or private capture resources.",
+                "description": "仅 addp-monitor 平台服务身份读取当前 CDC 任务风险、目标写入、捕获健康与性能事实 v4 清单，包含连续失败起点、位点及事件活动，不含业务数据或私有捕获资源。| Only the addp-monitor platform Service reads the v4 CDC risk, target write, capture health and performance inventory, including the failure start, buffer positions and event activity, without business data or private capture resources.",
                 "produces": [
                     "application/json"
                 ],
@@ -2275,6 +2275,15 @@ const docTemplatetransfer = `{
                             }
                         }
                     },
+                    "409": {
+                        "description": "Kafka 位点丢失，当前 CDC 任务已阻断 | CDC blocked by Kafka position loss (transfer_cdc_buffer_position_lost)",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
                     "500": {
                         "description": "服务器错误 | Server error",
                         "schema": {
@@ -3064,7 +3073,7 @@ const docTemplatetransfer = `{
                         }
                     },
                     "409": {
-                        "description": "CDC 已永久停止或被结构变化阻塞 | CDC permanently stopped or blocked by schema change",
+                        "description": "CDC 已永久停止，或因结构变化、Kafka 位点丢失而阻断 | CDC permanently stopped or blocked by schema change or Kafka position loss (transfer_cdc_buffer_position_lost)",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -3254,7 +3263,7 @@ const docTemplatetransfer = `{
                         }
                     },
                     "409": {
-                        "description": "CDC 已永久停止、被结构变化阻塞、存在未核清的外部清理操作（transfer_cleanup_unresolved），或原源偏移不可续读（transfer_cdc_resume_offset_invalid） | CDC permanently stopped, blocked by schema change, fenced by unresolved external cleanup (transfer_cleanup_unresolved), or missing a usable original source offset (transfer_cdc_resume_offset_invalid)",
+                        "description": "CDC 已永久停止、被结构变化或 Kafka 位点丢失阻塞、存在未核清的外部清理操作（transfer_cleanup_unresolved），或原源偏移不可续读（transfer_cdc_resume_offset_invalid） | CDC permanently stopped, blocked by schema change or Kafka position loss (transfer_cdc_buffer_position_lost), fenced by unresolved external cleanup (transfer_cleanup_unresolved), or missing a usable original source offset (transfer_cdc_resume_offset_invalid)",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -3509,7 +3518,7 @@ const docTemplatetransfer = `{
                         }
                     },
                     "409": {
-                        "description": "CDC 已永久停止、被结构变化阻塞、存在未核清的外部清理操作（transfer_cleanup_unresolved），或原源偏移不可续读（transfer_cdc_resume_offset_invalid） | CDC permanently stopped, blocked by schema change, fenced by unresolved external cleanup (transfer_cleanup_unresolved), or missing a usable original source offset (transfer_cdc_resume_offset_invalid)",
+                        "description": "CDC 已永久停止、被结构变化或 Kafka 位点丢失阻塞、存在未核清的外部清理操作（transfer_cleanup_unresolved），或原源偏移不可续读（transfer_cdc_resume_offset_invalid） | CDC permanently stopped, blocked by schema change or Kafka position loss (transfer_cdc_buffer_position_lost), fenced by unresolved external cleanup (transfer_cleanup_unresolved), or missing a usable original source offset (transfer_cdc_resume_offset_invalid)",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -4219,6 +4228,29 @@ const docTemplatetransfer = `{
                 }
             }
         },
+        "client.CDCTargetWriteObservation": {
+            "type": "object",
+            "properties": {
+                "expires_at": {
+                    "type": "string"
+                },
+                "last_committed_at": {
+                    "type": "string"
+                },
+                "reason": {
+                    "type": "string"
+                },
+                "sampled_at": {
+                    "type": "string"
+                },
+                "since": {
+                    "type": "string"
+                },
+                "state": {
+                    "type": "string"
+                }
+            }
+        },
         "client.ExecutionEngineAccessScope": {
             "type": "object",
             "properties": {
@@ -4335,6 +4367,9 @@ const docTemplatetransfer = `{
                 "delay_sample": {
                     "$ref": "#/definitions/client.CDCDelaySample"
                 },
+                "desired_state": {
+                    "type": "string"
+                },
                 "execution_id": {
                     "type": "string"
                 },
@@ -4353,6 +4388,9 @@ const docTemplatetransfer = `{
                 },
                 "state": {
                     "type": "string"
+                },
+                "target_write": {
+                    "$ref": "#/definitions/client.CDCTargetWriteObservation"
                 },
                 "task_id": {
                     "type": "integer"
@@ -4942,6 +4980,25 @@ const docTemplatetransfer = `{
                     "items": {
                         "$ref": "#/definitions/github_com_addp_transfer_internal_models.SchemaChangeField"
                     }
+                }
+            }
+        },
+        "github_com_addp_transfer_internal_models.CDCBufferLoss": {
+            "type": "object",
+            "properties": {
+                "earliest_offset": {
+                    "type": "string",
+                    "example": ""
+                },
+                "generation": {
+                    "type": "integer"
+                },
+                "next_offset": {
+                    "type": "string",
+                    "example": ""
+                },
+                "partition": {
+                    "type": "string"
                 }
             }
         },
@@ -5960,14 +6017,14 @@ const docTemplatetransfer = `{
                 "blocked"
             ],
             "x-enum-comments": {
-                "TaskStatusBlocked": "运行被 schema change 阻塞，禁止直接启动或恢复",
+                "TaskStatusBlocked": "运行被结构变化或 Kafka 位点丢失阻塞，禁止直接启动或恢复",
                 "TaskStatusIdle": "空闲（未执行或执行完成）",
                 "TaskStatusRunning": "执行中"
             },
             "x-enum-descriptions": [
                 "空闲（未执行或执行完成）",
                 "执行中",
-                "运行被 schema change 阻塞，禁止直接启动或恢复"
+                "运行被结构变化或 Kafka 位点丢失阻塞，禁止直接启动或恢复"
             ],
             "x-enum-varnames": [
                 "TaskStatusIdle",
@@ -6296,6 +6353,9 @@ const docTemplatetransfer = `{
                 },
                 "capture": {
                     "$ref": "#/definitions/github_com_addp_transfer_internal_models.CaptureSummary"
+                },
+                "cdc_buffer_loss": {
+                    "$ref": "#/definitions/github_com_addp_transfer_internal_models.CDCBufferLoss"
                 },
                 "config": {
                     "description": "Reader-Transform-Writer 管道配置",

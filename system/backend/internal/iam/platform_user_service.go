@@ -9,6 +9,7 @@ import (
 	"time"
 
 	commonapi "github.com/addp/common/api"
+	systemauth "github.com/addp/system/internal/authorization"
 	passwordutils "github.com/addp/system/pkg/utils"
 )
 
@@ -377,6 +378,125 @@ func (s *PlatformUserService) ResetMFACredential(
 		return nil
 	})
 	return reset, err
+}
+
+type ChangeUserSecurityLockInput struct {
+	UserID          int64
+	ExpectedVersion int64
+	Locked          bool
+	AccessToken     string
+	Reason          string
+	Audit           AuditMetadata
+}
+
+func (s *PlatformUserService) ChangeSecurityLock(ctx context.Context, input ChangeUserSecurityLockInput) (*ManagedUserStatusChangeResult, error) {
+	if err := s.validateUserID(input.UserID); err != nil {
+		return nil, err
+	}
+	reason := strings.TrimSpace(input.Reason)
+	if reason == "" || len([]rune(reason)) > 500 || input.ExpectedVersion <= 0 {
+		return nil, commonapi.ErrBadRequest
+	}
+	actor, err := resolveFirstPartyAccessTokenSnapshot(ctx, s.repository, input.AccessToken)
+	if err != nil {
+		return nil, err
+	}
+	if actor.FamilyContextType != ContextTypePlatform || actor.FamilyPrincipalID == input.UserID {
+		return nil, commonapi.ErrForbidden
+	}
+	key, event := systemauth.PermissionIamUserSecurityLockRelease, "iam.user.security_unlocked"
+	if input.Locked {
+		key, event = systemauth.PermissionIamUserSecurityLockCreate, "iam.user.security_locked"
+	}
+	var result *ManagedUserStatusChangeResult
+	err = s.repository.Transaction(ctx, func(tx *Repository) error {
+		principals, err := tx.lockPrincipalsInOrder(ctx, actor.FamilyPrincipalID, input.UserID)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.LockRefreshTokenFamily(ctx, actor.CredentialFamilyID); err != nil {
+			return err
+		}
+		current, err := resolveFirstPartyAccessTokenSnapshot(ctx, tx, input.AccessToken)
+		if err != nil {
+			return err
+		}
+		if current.FamilyPrincipalID != actor.FamilyPrincipalID || current.CredentialFamilyID != actor.CredentialFamilyID ||
+			current.FamilyContextType != ContextTypePlatform || !validPlatformContextAssurance(current.PrincipalType, current.FamilyAssuranceLevel) {
+			return commonapi.ErrForbidden
+		}
+		now := current.DatabaseTime
+		grants, err := tx.ListEffectiveRoleAssignmentPermissions(ctx, current.FamilyPrincipalID, PrincipalTypeUser, ContextTypePlatform, nil, nil, now)
+		if err != nil {
+			return err
+		}
+		authorized := false
+		for _, g := range grants {
+			if g.RoleKey == "platform.security_administrator" && g.PermissionKey == key {
+				authorized = true
+				break
+			}
+		}
+		if !authorized {
+			return commonapi.ErrForbidden
+		}
+		target := principals[input.UserID]
+		if target.PrincipalType != PrincipalTypeUser {
+			return commonapi.ErrNotFound
+		}
+		governed, err := tx.HasEffectivePlatformRole(ctx, target.ID, now)
+		if err != nil {
+			return err
+		}
+		if governed {
+			return commonapi.ErrForbidden
+		}
+		if (target.Status != PrincipalStatusActive && target.Status != PrincipalStatusSuspended) ||
+			target.SecurityLocked == input.Locked || target.AuthorizationVersion != input.ExpectedVersion {
+			return commonapi.ErrConflict
+		}
+		if err := tx.setUserSecurityLock(ctx, target.ID, target.AuthorizationVersion, input.Locked, now); err != nil {
+			return err
+		}
+		var revoked, challenges, enrollments, tickets int64
+		if input.Locked {
+			revoked, err = tx.RevokeActiveTokenFamilies(ctx, target.ID, now, "user_security_locked")
+			if err != nil {
+				return err
+			}
+			challenges, err = tx.ConsumePendingMFAChallenges(ctx, target.ID, now)
+			if err != nil {
+				return err
+			}
+			enrollments, err = tx.ConsumePendingMFAEnrollments(ctx, target.ID, now)
+			if err != nil {
+				return err
+			}
+			tickets, err = tx.ConsumeActiveContextSelectionTickets(ctx, target.ID, now)
+			if err != nil {
+				return err
+			}
+		}
+		user, err := tx.GetManagedUser(ctx, target.ID)
+		if err != nil {
+			return err
+		}
+		if err := NewAuditWriter(tx).Write(ctx, AuditEvent{
+			Metadata: sessionAuditActor(input.Audit, current), EventName: event, Result: AuditResultSucceeded, RiskLevel: AuditRiskHigh,
+			ModuleName: "system", EntityType: "principal", EntityID: strconv.FormatInt(target.ID, 10),
+			Details: map[string]any{"reason": reason, "security_locked": input.Locked, "authorization_version": user.AuthorizationVersion,
+				"revoked_family_count": revoked, "consumed_mfa_challenge_count": challenges,
+				"consumed_mfa_enrollment_count": enrollments, "consumed_context_ticket_count": tickets},
+		}); err != nil {
+			return err
+		}
+		result = &ManagedUserStatusChangeResult{User: *user, RevokedFamilyCount: revoked}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
 }
 
 func (s *PlatformUserService) Suspend(

@@ -66,8 +66,7 @@ def execution_reference_candidates(text: str) -> tuple[tuple[str, bool], ...]:
                  if re.fullmatch(r"[.\w-]+(?:/[.\w*-]+)*", candidate) and ".." not in Path(candidate).parts)
 
 
-def execution_runner_ci_inputs(repository: Path, changed_files: tuple[str, ...] = ()) -> set[str]:
-    """Follow executed Python imports; static source reads are inputs, not programs."""
+def execution_source_files(repository: Path, changed_files: tuple[str, ...]) -> set[str]:
     # Use the same source inventory as changed-gate: tracked files (including
     # fixtures) plus new, non-ignored files. A running developer's PID/binary
     # files are runtime state, even when a source guard mentions their paths.
@@ -75,10 +74,18 @@ def execution_runner_ci_inputs(repository: Path, changed_files: tuple[str, ...] 
         ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
         cwd=repository, capture_output=True, check=True,
     )
-    source_files = {*result.stdout.decode().split("\0"), *changed_files}
+    return {*result.stdout.decode().split("\0"), *changed_files}
+
+
+def execution_runner_ci_inputs(repository: Path, changed_files: tuple[str, ...] = ()) -> set[str]:
     commands = make_target_commands((repository / "Makefile").read_text(), "test-execution-online-ci-runner")
     if not commands:
         raise RegistrationError("Execution runner canonical Make target is missing")
+    return execution_command_inputs(repository, commands, execution_source_files(repository, changed_files))
+
+
+def execution_command_inputs(repository: Path, commands: str, source_files: set[str]) -> set[str]:
+    """Follow executed Python imports; static source reads are inputs, not programs."""
     inputs = {"Makefile", ".node-version", ".github/workflows/platform-ci.yml",
               ".github/actions/ci-gate-summary/action.yml", "scripts/ci/check-online-ci-registration.py"}
     pending = [(path, path.endswith((".py", ".sh"))) for path in re.findall(r"[\w.-]+(?:/[\w.*-]+)+", commands)]
@@ -116,10 +123,65 @@ def execution_runner_ci_inputs(repository: Path, changed_files: tuple[str, ...] 
             values = [str(directory / candidate)]
             if "/" in candidate:
                 values.append(candidate)
+            # GeoPython runs from the engine root. Only follow imports from
+            # executed code, not from source files read by registration tests.
+            if imported and candidate in {"operators/raster_compute.py", "test_raster_compute.py"}:
+                values.append("engines/geopython-workflow/" + candidate)
             for value in values:
                 if value in source_files and (value not in inputs or imported and value not in parsed):
                     pending.append((value, imported))
     return inputs
+
+
+def curvature_targets(files: list[str]) -> list[str]:
+    """Only reviewed fixture pairs qualify. Never pass a diff path to Make."""
+    owners = {
+        path: f"test-raster-{prefix}curvature-online-runner"
+        for prefix in ("", "profile-", "plan-", "tangential-")
+        for path in (
+            f"business/scripts/online-raster-{prefix}curvature-fixture.py",
+            f"engines/geopython-workflow/test_online_{prefix.replace('-', '_')}curvature_fixture.py",
+        )
+    }
+    return sorted({owners[path] for path in files}) if set(files) <= owners.keys() else []
+
+
+def execution_targets(repository: Path, files: list[str]) -> list[str]:
+    """Keep every consumer of the reviewed fixtures, including indirect imports."""
+    full = ["test-execution-online-ci-runner"]
+    if not curvature_targets(files):
+        return full
+    source = (repository / "Makefile").read_text()
+    roots = [entry for entry in make_target_definitions(source) if entry[0] == full[0]]
+    if len(roots) != 1:
+        return full
+    _, dependencies, body, _ = roots[0]
+    children = dependencies.split("#", 1)[0].split()
+    inventory = execution_source_files(repository, tuple(files))
+    if "$(MAKE)" in body or execution_command_inputs(repository, body, inventory).intersection(files):
+        return full
+    selected = []
+    uncovered = set(files)
+    for target in children:
+        if not re.fullmatch(r"test-[a-z0-9-]+", target):
+            return full
+        commands = make_target_commands(source, target)
+        if not commands:
+            return full
+        hits = execution_command_inputs(repository, commands, inventory).intersection(files)
+        if hits:
+            selected.append(target)
+            uncovered.difference_update(hits)
+    return full if uncovered else selected
+
+
+def run_execution_checks(repository: Path, environment: dict[str, str]) -> None:
+    selection = runpy.run_path(str(Path(__file__).parents[1] / "test/changed-gate.py"))
+    base = selection["ci_change_base"](repository, environment)
+    files = selection["changed_files_between"](repository, base, environment["ADDP_CI_HEAD"]) if base else []
+    targets = execution_targets(repository, files)
+    print("Execution checks: make", *targets, flush=True)
+    subprocess.run(["make", *targets], cwd=repository, check=True)
 
 
 def select_execution_runner(repository: Path, environment: dict[str, str]) -> None:
@@ -140,7 +202,25 @@ def select_execution_runner(repository: Path, environment: dict[str, str]) -> No
     if platform in files and "execution-online-ci-runner" in registration["unchanged_platform_jobs"](repository, base, head):
         files.remove(platform)
     focused_ci = registration["frontend_and_evidence_paths"](repository, base, head, files)
+    focused_ci.update(selection["BUILD_REGISTRATION_TESTS"])
     focused_ci.update(registration["ENGINE_APPROVAL_PATHS"])
+    focused_ci.update(registration["CSV_PLUGIN_FILES"])
+    focused_ci.update(registration["RELEASE_REGISTRATION"])
+    focused_ci.add(registration["MODULE_SELECTOR"])
+    # Image planning and the Transfer worker are not built by the System
+    # and Develop fixtures. Still check for direct reads by the Make graph.
+    focused_ci.add("scripts/ci/select-image-services.py")
+    focused_ci.update(path for path in files if re.fullmatch(
+        r"transfer/backend/internal/continuous/[^/]+\.go", path))
+    # The runner does not test the schema package. Explicit fixture reads
+    # are still selected by the Make input scan below.
+    focused_ci.update(path for path in files if re.fullmatch(r"common/schema/[^/]+_test\.go", path))
+    # GDAL runs the raster implementation and unit suite. Execution checks
+    # preparation fixtures and still follows actual source reads and imports.
+    focused_ci.update({"engines/geopython-workflow/operators/raster_compute.py",
+                       "engines/geopython-workflow/test_raster_compute.py"})
+    # Root browser specs are run by Console. Keep any explicitly read by Execution.
+    focused_ci.update(path for path in files if re.fullmatch(r"console/frontend/e2e/[^/]+\.spec\.js", path))
     # Go package dependencies and dynamically provisioned services stay covered at their owners.
     shared = (
         ".github/", "scripts/", "business/", "console/", "engines/", "graph/",
@@ -228,9 +308,17 @@ def validate_execution_runner_ci(repository: Path) -> None:
         'python3 scripts/ci/check-online-ci-registration.py --repository "." --select-execution-runner',
     ]:
         raise RegistrationError("Execution runner selection must use the canonical input inventory")
+    event_inputs.update(BEFORE="github.event.before", EVENT="github.event_name")
+    if (re.findall(r"(?m)^          ADDP_CI_([A-Z_]+):", steps[3]) != list(event_inputs)
+        or any(f"          ADDP_CI_{key}: ${{{{ {expression} }}}}\n" not in steps[3]
+               for key, expression in event_inputs.items())):
+        raise RegistrationError("Execution checks must use the original event commit range")
     runs = re.findall(r"(?m)^        run: \|\n((?:          .*\n)+)", job)
     if (len(runs) != 1 or len(re.findall(r"(?m)^        run:", job)) != 1
-        or [line.strip() for line in runs[0].splitlines()] != ["make check-node-runtime", "make test-execution-online-ci-runner"]):
+        or [line.strip() for line in runs[0].splitlines()] != [
+            "make check-node-runtime",
+            'python3 scripts/ci/check-online-ci-registration.py --repository "." --run-execution-checks',
+        ]):
         raise RegistrationError("Execution runner must invoke the canonical Make target without masking its exit")
 
 
@@ -2673,7 +2761,7 @@ def validate_vector_topology_profile(repository: Path, registered: set[str]) -> 
             raise RegistrationError('topology nodes case contract incomplete: '+relative)
     adjacency_required = {'.github/workflows/online-t4-gates.yml': ('          - polygon-adjacency',), 'scripts/test/online-hosted-topology-gate.sh': ('|polygon-adjacency|',), 'business/scripts/online-vector-topology-fixture.py': ('ADJACENCY_FAILURES', 'def adjacency_features(', 'def adjacency_worker(', "'source_geometry_name':'source_shape'"), 'scripts/test/vector-topology-persistence-online.py': ('def adjacency_definition(', 'def validate_adjacency_failure(', "'input_nodes':('load_source',)", "profile.get('line_only')", 'for index in dict.fromkeys(spec[1:3]):'), 'console/frontend/e2e/online/vector-topology-persistence.spec.js': ('面邻检查独立普通User单源线成果及四失败保护', 'topology-adjacency-browser-raw.json', 'shared_edge_pixels', 'assertExtensionLineMap(renderer,expected,[2,1])'), 'engines/geopython-workflow/test_topology_operators.py': ('test_adjacency_t4_one_save_four_readonly_refusals_independent_ogr',), 'scripts/test/vector-topology-persistence-online_test.py': ('class AdjacencyOnlineTest', 'class AdjacencyBrowserRawTest'), 'scripts/test/online-hosted-topology-gate_test.py': ('test_adjacency_case_is_bound_without_old_business_or_capacity',), 'scripts/test/online-vector-topology-fixture_test.py': ('class AdjacencyFixtureTest',)}
     adjacency_required['scripts/test/vector-topology-persistence-online.py'] += ('def run_adjacency_scenario(', 'def run_prepared_file_scenario(', 'class _FilePublication:', 'publication=_FilePublication(env,client,case)')
-    adjacency_required['business/scripts/online-vector-topology-fixture.py'] += ('FILE_PUBLICATION_CASES=(DIFFERENCE_CASE,ADJACENCY_CASE,COMPONENTS_CASE,OVERLAY_CASE)', 'publication_staging=capture_enabled(os.environ, case)')
+    adjacency_required['business/scripts/online-vector-topology-fixture.py'] += ('FILE_PUBLICATION_CASES=(DIFFERENCE_CASE,ADJACENCY_CASE,COMPONENTS_CASE,OVERLAY_CASE)', 'publication=capture_enabled(os.environ, case)')
     adjacency_required['scripts/test/vector-topology-persistence-online_test.py'] += ('test_adjacency_formal_stages_separate_initializer_and_business_identity_and_scans', 'test_adjacency_missing_initializer_or_wrong_case_never_uses_legacy_scan_route', 'test_adjacency_unknown_approval_is_once_with_retained_original_intent')
     for relative,fragments in adjacency_required.items():
         if any(not source_contract_contains(read_source(relative), fragment, repository) for fragment in fragments):
@@ -3447,7 +3535,7 @@ def validate_raster_flow_length_d8_profile(repository: Path, registered: set[str
             'raster.strict_sizes', 'raster.validate_target_item', 'fixture.artifact_expectation(case)', 'raster.wait_lineage', 'pub.check_scan_inventory',
             'rasterize.check_physical(native, previous)', 'validate_scan(scanned, output_scan, identifier', 'source_edges(client', 'for name in fixture.TARGETS', "for problem in FAILURES", 'full_pixel_and_mask_verification', 'metre_unit_verified', 'terminals_zero', 'centre_steps_verified', 'SubmittedLanguageClient', "for language in ('zh-cn','en')", 'invalid_diagnostic', 'elevation_unit', "'operator':'raster_flow_length_d8'", "'method':'downstream'"),
         'business/scripts/online-raster-flow-length-d8-fixture.py': (
-            'NFSExport', 'run_private_publication_oracle', 'publication_staging=True', 'owned_root', 'expected_pixels', 'distance_evidence', 'empty-length.cog.tif', 'feet-length.cog.tif', 'survey-feet-length.cog.tif', 'SOURCE_UNITS', 'np.allclose(actual,expected,rtol=RTOL,atol=ATOL,equal_nan=True)', 'GDAL_TIFF_INTERNAL_MASK',
+            'NFSExport', 'run_private_publication_oracle', 'publication=True', 'owned_root', 'expected_pixels', 'distance_evidence', 'empty-length.cog.tif', 'feet-length.cog.tif', 'survey-feet-length.cog.tif', 'SOURCE_UNITS', 'np.allclose(actual,expected,rtol=RTOL,atol=ATOL,equal_nan=True)', 'GDAL_TIFF_INTERNAL_MASK',
             'runtime_workspaces_removed', 'source file changed', 'full_check=True'),
         'scripts/utils/online_nfs_fixture.py': ('root_squash', 'nfs_export_removed', 'owned_root'),
         'engines/geopython-workflow/test_online_flow_length_d8_fixture.py': (
@@ -5221,7 +5309,7 @@ VECTOR_ZONAL_PERCENTILE_REQUIRED = {'scripts/test/online-hosted-vector-zonal-per
  'business/scripts/online-vector-zonal-percentile-fixture.py': ('NFSExport',
                                                                 'owned_root',
                                                                 'run_private_publication_oracle',
-                                                                'publication_staging=True',
+                                                                'publication=True',
                                                                 'from fractions import Fraction',
                                                                 'WIDTH,HEIGHT=519,515',
                                                                 'position=(count-1)*Fraction(float(p))/100',
@@ -6717,7 +6805,7 @@ VECTOR_ZONAL_PERCENTILES_REQUIRED = {'scripts/test/online-hosted-vector-zonal-pe
                                                                  'GetNoDataValueAsUInt64',
                                                                  "with state.open('xb')",
                                                                  'run_private_publication_oracle',
-                                                                 'publication_staging=True'),
+                                                                 'publication=True'),
  'scripts/test/vector-zonal-percentiles-persistence-online.py': ('lineage.check_execution_inventory',
                                                                  'lineage.read_failed_execution',
                                                                  'BudgetClient',
@@ -6826,7 +6914,7 @@ def validate_vector_zonal_percentiles(repository: Path, registered: set[str]) ->
         raise RegistrationError('vector zonal percentiles oracle must remain independent')
 
 
-SAMPLE_POINTS_REQUIRED = {'scripts/utils/online_nfs_fixture.py': ('def run_private_publication_oracle', "'--network', 'none'", 'runtime_business_mounts', 'publication_staging_empty', 'addp-workflow-'), 'business/scripts/online-raster-sample-points-fixture.py': ('NFSExport', 'source_arrays', 'Decimal.from_float', 'context.prec=5000', 'def in_cell', 'cross==0 and i in (1,2)', 'def oracle_scope', 'source_files', 'fixture_sha256', 'GetNoDataValueAsInt64', 'GetNoDataValueAsUInt64', 'verify_vector', 'shape.equals_exact(wanted_shape,0)', 'validate_properties', 'np.array_equal(band.ReadAsArray(),values,equal_nan=True)', 'archive_files', 'archived_oracle', 'oracle cache became writable', 'runtime_workspaces_removed', 'publication_staging=True', 'run_private_publication_oracle', "with state.open('xb')"), 'scripts/test/raster-sample-points-persistence-online.py': ('raster.validate_identity', 'raster.EDITOR_PERMISSIONS', 'remaining()', 'budget != 600', 'full_checks != 712', 'len(cases) != 16', 'len(failures) != 36', 'physical_calls != 53', 'current(execution', 'lineage.collect', 'lineage.verify_archive', 'base.validate_scan', 'vector_persistence.validate_item', 'validate_publication', 'approve_geopackage_save', 'system_production_observer', 'manager_service_client', 'point Meta evidence target is outside the granted source or produced file scope', 'source-meta-facts-before.json', 'production_grant', 'production basic scan', 'expected_message=cause', 'grant_cleanup', 'targets_after != target_snapshots', 'sources_after != source_snapshots', "for language in ('zh-cn', 'en')", 'query language rewrote stored failure', 'failed execution added scan', 'failed execution added derived lineage', "physical_runner(repository, env, 'cleanup-oracle'", 'archived_gpkgs'), 'scripts/test/online-hosted-raster-sample-points-gate.sh': ('source "$ROOT_DIR/scripts/utils/hosted-online.sh"', 'start_online_geopython_runtime', 'online_raster_lineage.py prepare', '--suite raster-sample-points-persistence', '--wait-protection-owners develop,manager', 'MANAGER_SERVICE_CLIENT_SECRET', 'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600', 'online-raster-sample-points-fixture.py stop', 'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN'), 'engines/geopython-workflow/test_online_sample_points_fixture.py': ('test_sample_hosted_sixteen_complete_gpkgs_and_raw_archive', 'test_sample_hosted_thirty_six_exact_failures_no_output_or_workspace', 'test_sample_hosted_real_corruption_rejected', 'test_sample_hosted_archive_never_repairs', 'test_sample_hosted_oracle_does_not_call_product_inverse_or_reader', 'test_sample_hosted_worker_stdin_scope_poison_and_cleanup'), 'scripts/test/raster-sample-points-persistence-online_test.py': ('test_full_matrix_16_success_36_failures_712_checks_and_cleanup', 'test_role_bound_lineage_rejects_wrong_roles_operations_and_public_projection', 'test_strict_physical_counts_sizes_original_archives_and_cleanup_cannot_weaken', 'test_exact_failure_stage_language_scan_lineage_and_budget_are_enforced'), 'Makefile': ('test_online_sample_points_fixture.py', 'test-raster-sample-points-online-runner', 'scripts/test/raster-sample-points-persistence-online_test.py', 'test_sample_points_requires_exact_gpkg_matrix_budget_and_regressions', 'RasterSamplePointsHostedApprover')}
+SAMPLE_POINTS_REQUIRED = {'scripts/utils/online_nfs_fixture.py': ('def run_private_publication_oracle', "'--network', 'none'", 'runtime_business_mounts', 'publication_staging_empty', 'addp-workflow-'), 'business/scripts/online-raster-sample-points-fixture.py': ('NFSExport', 'source_arrays', 'Decimal.from_float', 'context.prec=5000', 'def in_cell', 'cross==0 and i in (1,2)', 'def oracle_scope', 'source_files', 'fixture_sha256', 'GetNoDataValueAsInt64', 'GetNoDataValueAsUInt64', 'verify_vector', 'shape.equals_exact(wanted_shape,0)', 'validate_properties', 'np.array_equal(band.ReadAsArray(),values,equal_nan=True)', 'archive_files', 'archived_oracle', 'oracle cache became writable', 'runtime_workspaces_removed', 'publication=True', 'run_private_publication_oracle', "with state.open('xb')"), 'scripts/test/raster-sample-points-persistence-online.py': ('raster.validate_identity', 'raster.EDITOR_PERMISSIONS', 'remaining()', 'budget != 600', 'full_checks != 712', 'len(cases) != 16', 'len(failures) != 36', 'physical_calls != 53', 'current(execution', 'lineage.collect', 'lineage.verify_archive', 'base.validate_scan', 'vector_persistence.validate_item', 'validate_publication', 'approve_geopackage_save', 'system_production_observer', 'manager_service_client', 'point Meta evidence target is outside the granted source or produced file scope', 'source-meta-facts-before.json', 'production_grant', 'production basic scan', 'expected_message=cause', 'grant_cleanup', 'targets_after != target_snapshots', 'sources_after != source_snapshots', "for language in ('zh-cn', 'en')", 'query language rewrote stored failure', 'failed execution added scan', 'failed execution added derived lineage', "physical_runner(repository, env, 'cleanup-oracle'", 'archived_gpkgs'), 'scripts/test/online-hosted-raster-sample-points-gate.sh': ('source "$ROOT_DIR/scripts/utils/hosted-online.sh"', 'start_online_geopython_runtime', 'online_raster_lineage.py prepare', '--suite raster-sample-points-persistence', '--wait-protection-owners develop,manager', 'MANAGER_SERVICE_CLIENT_SECRET', 'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600', 'online-raster-sample-points-fixture.py stop', 'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN'), 'engines/geopython-workflow/test_online_sample_points_fixture.py': ('test_sample_hosted_sixteen_complete_gpkgs_and_raw_archive', 'test_sample_hosted_thirty_six_exact_failures_no_output_or_workspace', 'test_sample_hosted_real_corruption_rejected', 'test_sample_hosted_archive_never_repairs', 'test_sample_hosted_oracle_does_not_call_product_inverse_or_reader', 'test_sample_hosted_worker_stdin_scope_poison_and_cleanup'), 'scripts/test/raster-sample-points-persistence-online_test.py': ('test_full_matrix_16_success_36_failures_712_checks_and_cleanup', 'test_role_bound_lineage_rejects_wrong_roles_operations_and_public_projection', 'test_strict_physical_counts_sizes_original_archives_and_cleanup_cannot_weaken', 'test_exact_failure_stage_language_scan_lineage_and_budget_are_enforced'), 'Makefile': ('test_online_sample_points_fixture.py', 'test-raster-sample-points-online-runner', 'scripts/test/raster-sample-points-persistence-online_test.py', 'test_sample_points_requires_exact_gpkg_matrix_budget_and_regressions', 'RasterSamplePointsHostedApprover')}
 
 def validate_sample_points(repository: Path, registered: set[str]) -> None:
     suite = 'raster-sample-points-persistence'
@@ -6857,7 +6945,7 @@ def validate_sample_points(repository: Path, registered: set[str]) -> None:
         raise RegistrationError('point sampling oracle must remain independent')
 
 
-SAMPLE_POINTS_BILINEAR_REQUIRED = {'business/scripts/online-raster-sample-points-bilinear-fixture.py': ('NFSExport', 'publication_staging=True', 'run_private_publication_oracle', 'source_arrays', 'Decimal.from_float', 'context.prec=5000', 'def in_cell', 'def centre_support', 'Fraction(cross(east,south))', 'if wx*wy>0', "if mode=='combined'", 'def oracle_scope', 'source_files', 'fixture_sha256', 'GetNoDataValueAsInt64', 'GetNoDataValueAsUInt64', 'verify_vector', 'shape.equals_exact(wanted_shape,0)', 'validate_properties', 'np.array_equal(band.ReadAsArray(),values,equal_nan=True)', 'archive_files', 'archived_oracle', 'oracle cache became writable', 'runtime_workspaces_removed', "with state.open('xb')"), 'scripts/test/raster-sample-points-bilinear-persistence-online.py': ('raster.validate_identity', 'raster.EDITOR_PERMISSIONS', 'publication_staging_empty', 'runtime_business_mounts', 'remaining()', 'budget != 600', 'full_checks != 968', 'len(cases) != 16', 'len(failures) != 52', 'physical_calls != 69', 'current(execution', 'lineage.collect', 'lineage.verify_archive', 'base.validate_scan', 'vector_persistence.validate_item', 'validate_preview', 'targets_after != target_snapshots', 'sources_after != source_snapshots', 'publication.approve', 'publication.prepare(scopes, expires_at=source_expiry)', 'source Grant cleanup was not confirmed before its expiry', 'production basic scan', 'failed execution produced an initial read Grant', 'len(terminal_evidence) != 96', 'archive_response(terminal_dir', "for language in ('zh-cn', 'en')", 'query language rewrote stored failure', 'failed execution added scan', 'failed execution added derived lineage', "physical_runner(repository, env, 'cleanup-oracle'", 'archived_gpkgs'), 'scripts/test/online-hosted-raster-sample-points-bilinear-gate.sh': ('source "$ROOT_DIR/scripts/utils/hosted-online.sh"', 'start_online_geopython_runtime "$RUNTIME_TAG"', '"$RUNTIME_CONTAINER-oracle"', 'online_raster_lineage.py prepare', '--suite raster-sample-points-persistence', 'MANAGER_SERVICE_CLIENT_SECRET', '--wait-protection-owners develop,manager', 'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600', 'online-raster-sample-points-bilinear-fixture.py stop', 'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN'), 'engines/geopython-workflow/test_online_sample_points_bilinear_fixture.py': ('test_sample_bilinear_hosted_sixteen_complete_gpkgs_and_raw_archive', 'test_sample_bilinear_hosted_fifty_two_exact_failures_no_output_or_workspace', 'test_sample_bilinear_hosted_real_corruption_rejected', 'test_sample_bilinear_hosted_archive_never_repairs', 'test_sample_bilinear_hosted_oracle_does_not_call_product_inverse_or_reader', 'test_sample_bilinear_hosted_worker_stdin_scope_poison_and_cleanup', 'test_sample_bilinear_hosted_new_semantics_cannot_weaken_frozen_oracle'), 'scripts/test/raster-sample-points-bilinear-persistence-online_test.py': ('test_full_matrix_16_success_52_failures_968_checks_and_cleanup', 'test_role_bound_lineage_rejects_wrong_roles_operations_and_public_projection', 'test_strict_physical_counts_sizes_original_archives_and_cleanup_cannot_weaken', 'test_exact_failure_stage_language_scan_lineage_and_budget_are_enforced', 'test_exact_twenty_six_failure_parameters_and_combined_original_sources', 'test_rejects_original_terminal_body_mismatch_and_preserves_develop_response'), 'Makefile': ('test_online_sample_points_bilinear_fixture.py', 'test-raster-sample-points-bilinear-online-runner', 'scripts/test/raster-sample-points-bilinear-persistence-online_test.py', 'test_sample_points_bilinear_requires_exact_gpkg_matrix_budget_and_regressions')}
+SAMPLE_POINTS_BILINEAR_REQUIRED = {'business/scripts/online-raster-sample-points-bilinear-fixture.py': ('NFSExport', 'publication=True', 'run_private_publication_oracle', 'source_arrays', 'Decimal.from_float', 'context.prec=5000', 'def in_cell', 'def centre_support', 'Fraction(cross(east,south))', 'if wx*wy>0', "if mode=='combined'", 'def oracle_scope', 'source_files', 'fixture_sha256', 'GetNoDataValueAsInt64', 'GetNoDataValueAsUInt64', 'verify_vector', 'shape.equals_exact(wanted_shape,0)', 'validate_properties', 'np.array_equal(band.ReadAsArray(),values,equal_nan=True)', 'archive_files', 'archived_oracle', 'oracle cache became writable', 'runtime_workspaces_removed', "with state.open('xb')"), 'scripts/test/raster-sample-points-bilinear-persistence-online.py': ('raster.validate_identity', 'raster.EDITOR_PERMISSIONS', 'publication_staging_empty', 'runtime_business_mounts', 'remaining()', 'budget != 600', 'full_checks != 968', 'len(cases) != 16', 'len(failures) != 52', 'physical_calls != 69', 'current(execution', 'lineage.collect', 'lineage.verify_archive', 'base.validate_scan', 'vector_persistence.validate_item', 'validate_preview', 'targets_after != target_snapshots', 'sources_after != source_snapshots', 'publication.approve', 'publication.prepare(scopes, expires_at=source_expiry)', 'source Grant cleanup was not confirmed before its expiry', 'production basic scan', 'failed execution produced an initial read Grant', 'len(terminal_evidence) != 96', 'archive_response(terminal_dir', "for language in ('zh-cn', 'en')", 'query language rewrote stored failure', 'failed execution added scan', 'failed execution added derived lineage', "physical_runner(repository, env, 'cleanup-oracle'", 'archived_gpkgs'), 'scripts/test/online-hosted-raster-sample-points-bilinear-gate.sh': ('source "$ROOT_DIR/scripts/utils/hosted-online.sh"', 'start_online_geopython_runtime "$RUNTIME_TAG"', '"$RUNTIME_CONTAINER-oracle"', 'online_raster_lineage.py prepare', '--suite raster-sample-points-persistence', 'MANAGER_SERVICE_CLIENT_SECRET', '--wait-protection-owners develop,manager', 'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600', 'online-raster-sample-points-bilinear-fixture.py stop', 'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN'), 'engines/geopython-workflow/test_online_sample_points_bilinear_fixture.py': ('test_sample_bilinear_hosted_sixteen_complete_gpkgs_and_raw_archive', 'test_sample_bilinear_hosted_fifty_two_exact_failures_no_output_or_workspace', 'test_sample_bilinear_hosted_real_corruption_rejected', 'test_sample_bilinear_hosted_archive_never_repairs', 'test_sample_bilinear_hosted_oracle_does_not_call_product_inverse_or_reader', 'test_sample_bilinear_hosted_worker_stdin_scope_poison_and_cleanup', 'test_sample_bilinear_hosted_new_semantics_cannot_weaken_frozen_oracle'), 'scripts/test/raster-sample-points-bilinear-persistence-online_test.py': ('test_full_matrix_16_success_52_failures_968_checks_and_cleanup', 'test_role_bound_lineage_rejects_wrong_roles_operations_and_public_projection', 'test_strict_physical_counts_sizes_original_archives_and_cleanup_cannot_weaken', 'test_exact_failure_stage_language_scan_lineage_and_budget_are_enforced', 'test_exact_twenty_six_failure_parameters_and_combined_original_sources', 'test_rejects_original_terminal_body_mismatch_and_preserves_develop_response'), 'Makefile': ('test_online_sample_points_bilinear_fixture.py', 'test-raster-sample-points-bilinear-online-runner', 'scripts/test/raster-sample-points-bilinear-persistence-online_test.py', 'test_sample_points_bilinear_requires_exact_gpkg_matrix_budget_and_regressions')}
 
 def validate_sample_points_bilinear(repository: Path, registered: set[str]) -> None:
     suite = 'raster-sample-points-bilinear-persistence'
@@ -6928,8 +7016,8 @@ VECTOR_ZONAL_WEIGHTED_REQUIRED = {'scripts/test/online-hosted-vector-zonal-weigh
                                                               'exact weighted statistic differs',
                                                               'vector-zonal-weighted-gpkgs',
                                                               'run_private_publication_oracle',
-                                                              'publication_staging=True',
-                                                              'file publication staging leaked a private entry'),
+                                                              'publication=True',
+                                                              "set(p.name for p in (root/'outputs').iterdir())!=set(names)"),
  'scripts/test/vector-zonal-weighted-persistence-online.py': ('lineage.check_execution_inventory',
                                                               'lineage.read_failed_execution',
                                                               'validate_preview',
@@ -7080,9 +7168,8 @@ VECTOR_ZONAL_WEIGHTED_STDDEV_REQUIRED = {'scripts/test/online-hosted-vector-zona
                                                                      'sd_weighted_stddev',
                                                                      'stat_columns(name)',
                                                                      'run_private_publication_oracle',
-                                                                     'publication_staging=True',
-                                                                     'file publication staging leaked a private '
-                                                                     'entry'),
+                                                                     'publication=True',
+                                                                     "set(p.name for p in (root/'outputs').iterdir())!=set(names)"),
  'scripts/test/vector-zonal-weighted-stddev-persistence-online.py': ('lineage.check_execution_inventory',
                                                                      'lineage.read_failed_execution',
                                                                      'validate_preview',
@@ -7237,7 +7324,7 @@ VECTOR_ZONAL_AREA_WEIGHTED_REQUIRED = {'scripts/test/online-hosted-vector-zonal-
                                                                    'kept_valid_area_m2',
                                                                    'stat_columns(name)',
                                                                    'run_private_publication_oracle',
-                                                                   'publication_staging=True'),
+                                                                   'publication=True'),
  'scripts/test/vector-zonal-area-weighted-persistence-online.py': ('lineage.check_execution_inventory',
                                                                    'lineage.read_failed_execution',
                                                                    'BudgetClient',
@@ -7400,7 +7487,7 @@ VECTOR_ZONAL_AREA_WEIGHTED_STDDEV_REQUIRED = {'scripts/test/online-hosted-vector
                                                                           'eleven fields',
                                                                           'sd_area_weighted_stddev',
                                                                           'run_private_publication_oracle',
-                                                                          'publication_staging=True'),
+                                                                          'publication=True'),
  'scripts/test/vector-zonal-area-weighted-stddev-persistence-online.py': ('lineage.check_execution_inventory',
                                                                           'lineage.read_failed_execution',
                                                                           'BudgetClient',
@@ -9049,7 +9136,7 @@ def check_registration(repository: Path) -> None:
 
 
 VECTOR_ZONAL_CLASS_FREQUENCY_REQUIRED = {'business/scripts/online-vector-zonal-class-frequency-fixture.py': ('NFSExport',
-                                                                     'publication_staging=True',
+                                                                     'publication=True',
                                                                      'run_private_publication_oracle',
                                                                      'def oracle',
                                                                      'def verify_vector',
@@ -9150,7 +9237,7 @@ def validate_vector_zonal_class_frequency(repository: Path, registered: set[str]
     if any(len(nodes)!=1 or repr(ast.literal_eval(nodes[0]))!=repr(fixed[key])for key,nodes in actual.items()):raise RegistrationError('fixed success/failure matrix changed')
     if any(word in source for word in('operators.raster_compute','gdal.InvGeoTransform','raster_sample_lines(', 'raster_vector_zonal_statistics(')):raise RegistrationError('expected oracle must be independent')
 
-RASTER_SAMPLE_LINES_REQUIRED = {'business/scripts/online-raster-sample-lines-fixture.py': ('NFSExport', 'publication_staging=True', 'run_private_publication_oracle', 'def oracle', 'def verify_vector', 'def oracle_scope', 'source_files', 'fixture_sha256', 'oracle cache became writable', 'np.array_equal(band.ReadAsArray(),values,equal_nan=True)', 'storage FID', "with state.open('xb')"), 'scripts/test/raster-sample-lines-persistence-online.py': ('independent_storage_fid_verified', 'storage_fids', 'storage_fid_column', 'runtime_business_mounts', 'publication_staging_empty', 'raster.validate_identity', 'raster.EDITOR_PERMISSIONS', 'remaining()', 'budget != 600', 'len(cases) != 16', 'current(execution', 'lineage.collect', 'lineage.verify_archive', 'base.validate_scan', 'vector_persistence.validate_item', 'validate_preview', 'targets_after != target_snapshots', 'sources_after != source_snapshots', 'publication.approve', 'production basic scan', 'failed execution produced an initial read Grant', 'len(terminal_evidence) != 108', 'archive_response(terminal_dir', "for language in ('zh-cn', 'en')", 'query language rewrote stored failure', 'failed execution added scan', 'failed execution added derived lineage', "physical_runner(repository, env, 'cleanup-oracle'", 'archived_gpkgs', 'len(failures) != 56', 'full_checks != 1032', 'physical_calls != 73'), 'scripts/test/online-hosted-raster-sample-lines-gate.sh': ('source "$ROOT_DIR/scripts/utils/hosted-online.sh"', 'start_online_geopython_runtime "$RUNTIME_TAG"\n', '"$RUNTIME_CONTAINER-oracle"', 'online_raster_lineage.py prepare', '--suite raster-sample-points-persistence', 'MANAGER_SERVICE_CLIENT_SECRET', '--wait-protection-owners develop,manager', 'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600', 'online-raster-sample-lines-fixture.py stop', 'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN'), 'engines/geopython-workflow/test_online_raster_sample_lines_fixture.py': ('test_sixteen_complete_gpkgs_independent_oracle_and_raw_archives', 'test_exact_bilingual_failures_publish_nothing_and_remove_workspaces', 'test_real_physical_corruption_and_source_or_extra_files_are_rejected', 'test_archive_existing_bytes_are_not_repaired_or_overwritten', 'test_worker_stdin_frozen_source_run_scope_poison_and_cleanup', 'test_oracle_is_independent_of_product_computation_and_readers'), 'scripts/test/raster-sample-lines-persistence-online_test.py': ('test_role_bound_lineage_rejects_wrong_roles_operations_and_public_projection', 'test_strict_physical_counts_sizes_original_archives_and_cleanup_cannot_weaken', 'test_exact_failure_stage_language_scan_lineage_and_budget_are_enforced', 'test_all_fixed_failure_dags_have_two_actual_sources', 'test_rejects_original_terminal_body_mismatch_and_preserves_develop_response'), 'scripts/utils/online_raster_lineage.py': ("'raster-sample-lines-persistence': 'raster-sample-lines-lineage'",), 'Makefile': ('test_online_raster_sample_lines_fixture.py', '@$(MAKE) test-raster-sample-lines-online-runner', 'scripts/test/raster-sample-lines-persistence-online_test.py', 'test_raster_sample_lines_requires_exact_gpkg_matrix_budget_and_regressions')}
+RASTER_SAMPLE_LINES_REQUIRED = {'business/scripts/online-raster-sample-lines-fixture.py': ('NFSExport', 'publication=True', 'run_private_publication_oracle', 'def oracle', 'def verify_vector', 'def oracle_scope', 'source_files', 'fixture_sha256', 'oracle cache became writable', 'np.array_equal(band.ReadAsArray(),values,equal_nan=True)', 'storage FID', "with state.open('xb')"), 'scripts/test/raster-sample-lines-persistence-online.py': ('independent_storage_fid_verified', 'storage_fids', 'storage_fid_column', 'runtime_business_mounts', 'publication_staging_empty', 'raster.validate_identity', 'raster.EDITOR_PERMISSIONS', 'remaining()', 'budget != 600', 'len(cases) != 16', 'current(execution', 'lineage.collect', 'lineage.verify_archive', 'base.validate_scan', 'vector_persistence.validate_item', 'validate_preview', 'targets_after != target_snapshots', 'sources_after != source_snapshots', 'publication.approve', 'production basic scan', 'failed execution produced an initial read Grant', 'len(terminal_evidence) != 108', 'archive_response(terminal_dir', "for language in ('zh-cn', 'en')", 'query language rewrote stored failure', 'failed execution added scan', 'failed execution added derived lineage', "physical_runner(repository, env, 'cleanup-oracle'", 'archived_gpkgs', 'len(failures) != 56', 'full_checks != 1032', 'physical_calls != 73'), 'scripts/test/online-hosted-raster-sample-lines-gate.sh': ('source "$ROOT_DIR/scripts/utils/hosted-online.sh"', 'start_online_geopython_runtime "$RUNTIME_TAG"\n', '"$RUNTIME_CONTAINER-oracle"', 'online_raster_lineage.py prepare', '--suite raster-sample-points-persistence', 'MANAGER_SERVICE_CLIENT_SECRET', '--wait-protection-owners develop,manager', 'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600', 'online-raster-sample-lines-fixture.py stop', 'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN'), 'engines/geopython-workflow/test_online_raster_sample_lines_fixture.py': ('test_sixteen_complete_gpkgs_independent_oracle_and_raw_archives', 'test_exact_bilingual_failures_publish_nothing_and_remove_workspaces', 'test_real_physical_corruption_and_source_or_extra_files_are_rejected', 'test_archive_existing_bytes_are_not_repaired_or_overwritten', 'test_worker_stdin_frozen_source_run_scope_poison_and_cleanup', 'test_oracle_is_independent_of_product_computation_and_readers'), 'scripts/test/raster-sample-lines-persistence-online_test.py': ('test_role_bound_lineage_rejects_wrong_roles_operations_and_public_projection', 'test_strict_physical_counts_sizes_original_archives_and_cleanup_cannot_weaken', 'test_exact_failure_stage_language_scan_lineage_and_budget_are_enforced', 'test_all_fixed_failure_dags_have_two_actual_sources', 'test_rejects_original_terminal_body_mismatch_and_preserves_develop_response'), 'scripts/utils/online_raster_lineage.py': ("'raster-sample-lines-persistence': 'raster-sample-lines-lineage'",), 'Makefile': ('test_online_raster_sample_lines_fixture.py', '@$(MAKE) test-raster-sample-lines-online-runner', 'scripts/test/raster-sample-lines-persistence-online_test.py', 'test_raster_sample_lines_requires_exact_gpkg_matrix_budget_and_regressions')}
 
 def validate_raster_sample_lines(repository: Path, registered: set[str]) -> None:
     suite = 'raster-sample-lines-persistence'
@@ -9249,7 +9336,7 @@ COG_PUBLICATION_REQUIRED = ('base.reject_workflow_parameter',
 
 
 INTERPOLATE_IDW_REQUIRED = {'business/scripts/online-raster-interpolate-idw-fixture.py': ('NFSExport',
-                                                               'publication_staging=True',
+                                                               'publication=True',
                                                                'run_private_publication_oracle',
                                                                'def oracle',
                                                                'def verify_sources',
@@ -9339,7 +9426,7 @@ INTERPOLATE_IDW_MIN_POINTS_REQUIRED = {'business/scripts/online-raster-interpola
                                                                           'actual_control_pairs_verified',
                                                                           'len(terms)>=(1 if minimum is None else minimum)',
                                                                           'run_private_publication_oracle',
-                                                                          'publication_staging=True'),
+                                                                          'publication=True'),
  'scripts/test/raster-interpolate-idw-min-points-persistence-online.py': ('template_mask_ignored_verified',
                                                                           'archive_response',
                                                                           'validate_target_item',
@@ -9431,7 +9518,7 @@ INTERPOLATE_IDW_MAX_POINTS_REQUIRED = {'business/scripts/online-raster-interpola
                                                                           'len(terms)>=minimum',
                                                                           'nearest_support_verified',
                                                                           'run_private_publication_oracle',
-                                                                          'publication_staging=True'),
+                                                                          'publication=True'),
  'scripts/test/raster-interpolate-idw-max-points-persistence-online.py': ('template_mask_ignored_verified',
                                                                           'archive_response',
                                                                           'validate_target_item',
@@ -9555,7 +9642,7 @@ INTERPOLATE_IDW_POWER_REQUIRED = {'scripts/test/online-hosted-raster-interpolate
                                                                      'distance_power_verified',
                                                                      'power_parameter_omitted',
                                                                      'run_private_publication_oracle',
-                                                                     'publication_staging=True'),
+                                                                     'publication=True'),
  'scripts/test/raster-interpolate-idw-power-persistence-online.py': ('template_mask_ignored_verified',
                                                                      'archive_response',
                                                                      'validate_target_item',
@@ -9645,7 +9732,7 @@ POINT_DENSITY_REQUIRED = {'business/scripts/online-raster-point-density-fixture.
                                                              "band.GetUnitType()!='points/m2'",
                                                              'SCALE_CONTROL',
                                                              'run_private_publication_oracle',
-                                                             'publication_staging=True'),
+                                                             'publication=True'),
  'scripts/test/raster-point-density-persistence-online.py': ('template_mask_ignored_verified',
                                                              'archive_response',
                                                              'validate_target_item',
@@ -9758,7 +9845,7 @@ LINE_DENSITY_REQUIRED = {'scripts/test/online-hosted-raster-line-density-gate.sh
                                                             'selected=previous if previous.shape[1]>shape[0] else expected',
                                                             'bytes(actual.ExportToWkb())!=geometry.wkb',
                                                             'run_private_publication_oracle',
-                                                            'publication_staging=True'),
+                                                            'publication=True'),
  'scripts/test/raster-line-density-persistence-online.py': ('template_mask_ignored_verified',
                                                             'archive_response',
                                                             'validate_target_item',
@@ -9872,7 +9959,7 @@ LINE_DENSITY_WEIGHTED_REQUIRED = {'scripts/test/online-hosted-raster-line-densit
                                                                      'def vector_schema',
                                                                      'decimal(1 if field is None else props[field])',
                                                                      'run_private_publication_oracle',
-                                                                     'publication_staging=True'),
+                                                                     'publication=True'),
  'scripts/test/raster-line-density-weighted-persistence-online.py': ('template_mask_ignored_verified',
                                                                      'archive_response',
                                                                      'validate_target_item',
@@ -10005,7 +10092,7 @@ LINE_KERNEL_DENSITY_REQUIRED = {'scripts/test/online-hosted-raster-line-kernel-d
                                                                    'area=3*sum(co*(right**i-left**i)',
                                                                    'from functools import lru_cache',
                                                                    'run_private_publication_oracle',
-                                                                   'publication_staging=True'),
+                                                                   'publication=True'),
  'scripts/test/raster-line-kernel-density-persistence-online.py': ('template_mask_ignored_verified',
                                                                    'archive_response',
                                                                    'validate_target_item',
@@ -10125,7 +10212,7 @@ POINT_KERNEL_DENSITY_REQUIRED = {'business/scripts/online-raster-point-kernel-de
                                                                     'default-uniform.cog.tif',
                                                                     'explicit-uniform.cog.tif',
                                                                     'run_private_publication_oracle',
-                                                                    'publication_staging=True'),
+                                                                    'publication=True'),
  'scripts/test/raster-point-kernel-density-persistence-online.py': ('template_mask_ignored_verified',
                                                                     'archive_response',
                                                                     'validate_target_item',
@@ -10250,7 +10337,7 @@ POINT_DENSITY_WEIGHTED_REQUIRED = {'scripts/test/online-hosted-raster-point-dens
                                                                       "'weight_field':CASES[name][4]",
                                                                       'weight/m2',
                                                                       'run_private_publication_oracle',
-                                                                      'publication_staging=True'),
+                                                                      'publication=True'),
  'scripts/test/raster-point-density-weighted-persistence-online.py': ('template_mask_ignored_verified',
                                                                       'archive_response',
                                                                       'validate_target_item',
@@ -10417,9 +10504,14 @@ def validate_focal_square_seven(repository: Path, registered: set[str]) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--repository", type=Path, required=True)
-    parser.add_argument("--select-execution-runner", action="store_true")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--select-execution-runner", action="store_true")
+    modes.add_argument("--run-execution-checks", action="store_true")
     args = parser.parse_args()
     try:
+        if args.run_execution_checks:
+            run_execution_checks(args.repository.resolve(), dict(os.environ))
+            return 0
         if args.select_execution_runner:
             select_execution_runner(args.repository.resolve(), dict(os.environ))
             return 0

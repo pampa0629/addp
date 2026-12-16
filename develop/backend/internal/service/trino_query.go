@@ -35,7 +35,8 @@ func (s *FederatedQueryService) openTrino(tenantID uint, target *commonModels.En
 }
 
 func (s *FederatedQueryService) approvedTrino(tenantID uint, target *commonModels.EngineRuntimeDescriptor) (*trino.Coordinator, error) {
-	if s.trinoCallbacks == nil || target == nil || target.EngineType != trinoplugin.Type {
+	if s.trinoCallbacks == nil || target == nil || target.EngineType != trinoplugin.Type ||
+		target.Version < 1 || target.ConnectionVersion > target.Version {
 		return nil, fmt.Errorf("Trino coordinator is unavailable")
 	}
 	caps, err := selection.ParseCapabilities(target.Capabilities)
@@ -53,7 +54,8 @@ func (s *FederatedQueryService) approvedTrino(tenantID uint, target *commonModel
 	if err != nil {
 		return nil, err
 	}
-	return s.trinoCallbacks.OpenCoordinator(s.trinoDirectory, tenantID, target.ID, target.Version, endpoint)
+	// Deployment trust follows the connection. Queued queries still freeze the full registration version.
+	return s.trinoCallbacks.OpenCoordinator(s.trinoDirectory, tenantID, target.ID, target.ConnectionVersion, endpoint)
 }
 
 // Freeze only native source identities. No source credentials or result rows
@@ -140,7 +142,7 @@ func newTrinoQuery(plan *trino.Prepared, targetID uint, targetVersion int64, sou
 			return nil, plugin.ErrQueryReadSetUnresolved
 		}
 		term := "schema"
-		if source.EngineType == "mysql" {
+		if source.EngineType == "mysql" || source.EngineType == "clickhouse" {
 			term = "database"
 		}
 		paths = append(paths, plugin.TabularItemPath(source.EngineID, term, item.Table.Schema, item.Table.Name))

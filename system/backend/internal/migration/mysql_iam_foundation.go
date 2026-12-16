@@ -16,7 +16,7 @@ import (
 )
 
 const mysqlIAMFoundationOwner = "system_iam_foundation"
-const mysqlIAMFoundationVersion int64 = 42
+const mysqlIAMFoundationVersion int64 = 45
 
 //go:embed mysql_iam/*.sql mysql_module_registry/*.sql mysql_engine_catalog/*.sql mysql_target_locks/*.sql mysql_source_grant_catalog/*.sql mysql_engine_delegations/*.sql mysql_cleanup/*.sql mysql_execution_authorization/*.sql mysql_search_authorization/*.sql oceanbase_iam/*.sql
 var mysqlIAMFoundationSQL embed.FS
@@ -100,10 +100,13 @@ func MigrateMySQLEngineDelegations(db *gorm.DB) error {
 }
 
 const mysqlSourceGrantCatalogOwner = "system_source_grant_catalog"
-const mysqlSourceGrantCatalogVersion = 12
+const mysqlSourceGrantCatalogVersion = 15
 
 //go:embed mysql_source_grant_node.sql
 var mysqlSourceGrantNode string
+
+//go:embed mysql_source_grant_node_v12.sql
+var mysqlSourceGrantNodeV12 string
 
 //go:embed mysql_source_grant_node_v5.sql
 var mysqlSourceGrantNodeV5 string
@@ -234,6 +237,11 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 			}
 		}
 		if owner == mysqlIAMFoundationOwner {
+			if version >= 43 && !conn.Migrator().HasColumn("principals", "security_locked") {
+				if err := conn.Exec("ALTER TABLE principals ADD COLUMN security_locked BOOLEAN NOT NULL DEFAULT false, ADD CONSTRAINT security_lock_user_only CHECK (NOT security_locked OR principal_type = 'user')").Error; err != nil {
+					return err
+				}
+			}
 			if err := installMySQLAdministratorMode(conn, triggers, retiredAdministratorModeTriggers); err != nil {
 				return err
 			}
@@ -305,7 +313,7 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 			if err != nil {
 				return err
 			}
-			type sourceIdentityMode struct{ Grant, Iceberg, Parquet, NativeDataset, OceanBase, NetCDF bool }
+			type sourceIdentityMode struct{ Grant, Iceberg, Parquet, NativeDataset, OceanBase, NetCDF, TableFile, Index bool }
 			receiptMode := sourceIdentityMode{}
 			wholeItemMode := sourceIdentityMode{Grant: true, Iceberg: true, Parquet: true, NativeDataset: true}
 			render := func(mode sourceIdentityMode) (string, error) {
@@ -342,6 +350,7 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 				{"source_grant_whole_item_target", oldWholeItem},
 				{"source_grant_node_target", mysqlSourceGrantNodeV4},
 				{"source_grant_catalog_node", mysqlSourceGrantNodeV5},
+				{"source_grant_namespace_node", mysqlSourceGrantNodeV12},
 			}
 			if database.IsOceanBase(conn) {
 				// JSON_UNQUOTE returns utf8mb4_bin, which OceanBase cannot compare
@@ -365,10 +374,24 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 				return err
 			}
 			wholeItemMode.NetCDF = true
+			netcdfItem, err := render(wholeItemMode)
+			if err != nil {
+				return err
+			}
+			retired = append(retired, retiredGuard{"source_grant_netcdf_item_target", netcdfItem})
+			wholeItemMode.TableFile = true
+			oldTableFile, err := render(wholeItemMode)
+			if err != nil {
+				return err
+			}
+			retired = append(retired, retiredGuard{"source_grant_table_file_item_target", oldTableFile})
+			wholeItemMode.Index = true
 			wholeItem, err := render(wholeItemMode)
 			if err != nil {
 				return err
 			}
+			// Append the new guard after any installed exact-item guard. During
+			// upgrade the old node guard stays in its original slot until verified.
 			triggers = append(triggers, receipt, mysqlSourceGrantNode, wholeItem)
 
 			// Install the replacement guards before retiring the old guards.
@@ -381,14 +404,15 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 				}
 				if present {
 					position := len(withOld) - 2
-					if old.name == "source_grant_node_target" {
-						position = oldPosition
-					}
 					switch old.name {
-					case "source_grant_native_item_target", "source_grant_dataset_item_target", "source_grant_whole_item_target", "source_grant_exact_item_target":
-						position = len(withOld) - 1
-					case "source_receipt_item_target":
-						position = len(withOld) - 3
+					case "source_grant_node_target", "source_receipt_item_target":
+						position = oldPosition
+					case "source_grant_namespace_node":
+						// v6 had the original item guard before the node guard.
+						// From v7 on the replacement item guards followed it.
+						if withOld[oldPosition+1] != oldItem {
+							position = oldPosition + 1
+						}
 					}
 					withOld = slices.Insert(withOld, position, old.ddl)
 					retireNames = append(retireNames, old.name)

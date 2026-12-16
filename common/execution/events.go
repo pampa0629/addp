@@ -3,11 +3,12 @@ package execution
 import (
 	"context"
 	"fmt"
-	commonapi "github.com/addp/common/api"
+	"maps"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
+	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/infra/database"
 	"github.com/addp/common/models"
 	"gorm.io/gorm"
@@ -79,11 +80,61 @@ func validateEvent(input EventInput) error {
 
 // UpdateWithEvent commits diagnostic evidence with the corresponding progress update.
 func UpdateWithEvent(ctx context.Context, db *gorm.DB, lease Lease, fields map[string]interface{}, input EventInput) error {
+	return updateWithEvent(ctx, db, lease, fields, input, nil)
+}
+
+// ProgressPatch binds a metadata merge to the owner's scoped execution row.
+type ProgressPatch struct {
+	ID       int64
+	Module   string
+	Metadata models.JSONMap
+	Fields   map[string]any
+	Counters map[string]int64
+}
+
+// MergeProgressWithEvent merges top-level metadata under the same lock used
+// for event admission. A concurrent receipt must not be replaced by a stale copy.
+func MergeProgressWithEvent(ctx context.Context, db *gorm.DB, lease Lease, patch ProgressPatch) error {
+	if patch.ID <= 0 || patch.Module == "" {
+		return fmt.Errorf("progress requires an execution ID and module")
+	}
+	if _, exists := patch.Fields["metadata"]; exists {
+		return fmt.Errorf("progress metadata must be supplied as a patch")
+	}
+	return updateWithEvent(ctx, db, lease, patch.Fields, EventInput{Kind: "progress", Counters: patch.Counters}, &patch)
+}
+
+func updateWithEvent(ctx context.Context, db *gorm.DB, lease Lease, fields map[string]any, input EventInput, patch *ProgressPatch) error {
+	if err := validateEvent(input); err != nil {
+		return err
+	}
+	if err := validateEventLease(db, lease); err != nil {
+		return err
+	}
+	updates, err := copyExecutionFields(fields)
+	if err != nil {
+		return err
+	}
 	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := AppendBoundedEvent(ctx, tx, lease, input); err != nil {
+		query := tx
+		if patch != nil {
+			query = ApplyReadScopes(ctx, tx.Where("id = ? AND module = ?", patch.ID, patch.Module))
+		}
+		item, now, err := lockAttempt(ctx, query, lease, false)
+		if err != nil {
 			return err
 		}
-		return UpdateWithLease(ctx, tx, lease, fields)
+		if patch != nil {
+			next := make(models.JSONMap, len(item.Metadata)+len(patch.Metadata))
+			maps.Copy(next, item.Metadata)
+			maps.Copy(next, patch.Metadata)
+			updates["metadata"] = next
+		}
+		if err := appendLockedEvent(tx, *item, input, now); err != nil {
+			return err
+		}
+		// The final UPDATE checks the live lease even when the event budget is exhausted.
+		return updateLockedAttempt(tx, lease, *item, updates, now)
 	})
 }
 

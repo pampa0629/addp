@@ -3,12 +3,14 @@ package continuous
 import (
 	"bytes"
 	"context"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"math"
 	"math/big"
+	"net"
 	"sort"
 	"strconv"
 	"strings"
@@ -18,7 +20,9 @@ import (
 	"github.com/addp/common/datatype"
 	engineplugin "github.com/addp/common/engine/plugin"
 	"github.com/addp/common/engine/plugins/kafka"
+	pluginshared "github.com/addp/common/engine/plugins/shared"
 	commonModels "github.com/addp/common/models"
+	"github.com/addp/transfer/internal/capture"
 	"github.com/addp/transfer/internal/deadletter"
 	"github.com/addp/transfer/internal/models"
 	"github.com/addp/transfer/internal/planner"
@@ -38,6 +42,7 @@ type ContinuousProgressStore interface {
 }
 
 type ContinuousCaptureStore interface {
+	ClaimedBufferPosition(context.Context, repository.RuntimeLeaseClaim, *models.CaptureResource) (*int64, error)
 	GetLatest(ctx context.Context, taskID, tenantID uint) (*models.CaptureResource, error)
 }
 
@@ -52,6 +57,7 @@ type ContinuousDeadLetterRecorder interface {
 type PluginGetter func(engineType string) (engineplugin.EnginePlugin, error)
 
 type DataSessionRunner struct {
+	readBufferOffsets        func(context.Context, engineplugin.ConnectionInfo, string) (int64, int64, error)
 	WithCDCTargetWrite       func(context.Context, *models.TransferTask, uint, func(context.Context, int64) error) error
 	ReadCDCTargetConnection  func(context.Context, repository.RuntimeLeaseClaim) (*client.CDCTargetConnection, error)
 	CheckCDCSource           func(context.Context, uint, uint, client.CDCSourceCheck) error
@@ -85,6 +91,26 @@ const (
 type sourceLatestSample struct {
 	Latest    int64
 	SampledAt time.Time
+}
+
+type bufferLossError struct {
+	loss  models.CDCBufferLoss
+	cause error
+}
+
+func (e *bufferLossError) Error() string { return e.cause.Error() }
+func (e *bufferLossError) Unwrap() error { return e.cause }
+
+func classifySourceError(plan *planner.ContinuousPlan, err error) error {
+	var gap *kafka.PositionLostError
+	if plan.CDC == nil || !errors.As(err, &gap) || gap.Partition != "0" || gap.Next < 0 || gap.Next >= gap.Earliest {
+		return err
+	}
+	return newBufferLoss(plan.CDC.Generation, gap, err)
+}
+
+func newBufferLoss(generation uint64, gap *kafka.PositionLostError, cause error) error {
+	return &bufferLossError{loss: models.CDCBufferLoss{Generation: generation, Partition: gap.Partition, NextOffset: gap.Next, EarliestOffset: gap.Earliest}, cause: cause}
 }
 
 func (r *DataSessionRunner) Run(ctx context.Context, claim repository.RuntimeLeaseClaim) error {
@@ -135,47 +161,45 @@ func (r *DataSessionRunner) Run(ctx context.Context, claim repository.RuntimeLea
 		}
 		return r.WithCDCTargetWrite(ctx, &claim.Task, plan.Target.EngineID, func(writeCtx context.Context, approvedVersion int64) error {
 			if approvedVersion != plan.Target.EngineVersion {
-				return fmt.Errorf("target connection no longer matches the approved engine")
+				return ErrTargetChanged
 			}
 			if err := writeCtx.Err(); err != nil {
 				return err
 			}
-			return operation(writeCtx)
+			err := operation(writeCtx)
+			var op *net.OpError
+			if writeCtx.Err() == nil && (errors.As(err, &op) || errors.Is(err, driver.ErrBadConn)) {
+				return errTargetConnection
+			}
+			return err
 		})
 	}
-	if err := applyTarget(func(writeCtx context.Context) error {
-		return target.PreparePartitionedTableChangeApply(writeCtx, plan.Target.ConnInfo, plan.Target.Path, applyOptions)
-	}); err != nil {
-		return fmt.Errorf("prepare continuous target: %w", err)
-	}
-	metadataScanPending := claim.Task.AutoScanMetadata && plan.CDC != nil
-	if claim.Task.AutoScanMetadata {
-		if r.MetadataScanner == nil {
-			return fmt.Errorf("continuous target metadata scanner is required when auto_scan_metadata is enabled")
+	prepareTarget := func() error {
+		if err := applyTarget(func(writeCtx context.Context) error {
+			return target.PreparePartitionedTableChangeApply(writeCtx, plan.Target.ConnInfo, plan.Target.Path, applyOptions)
+		}); err != nil {
+			return fmt.Errorf("prepare continuous target: %w", err)
 		}
+		return nil
+	}
+	if plan.CDC == nil {
+		if err := prepareTarget(); err != nil {
+			return err
+		}
+	}
+	if claim.Task.AutoScanMetadata && r.MetadataScanner == nil {
+		return fmt.Errorf("continuous target metadata scanner is required when auto_scan_metadata is enabled")
 	}
 	committed, committedAtByPartition, err := r.committedPositions(ctx, claim.Task.ID, plan.Source.SourceIdentity)
 	if err != nil {
 		return err
 	}
-	if claim.Task.AutoScanMetadata {
-		if plan.CDC == nil {
-			if err := r.MetadataScanner.ScanPreparedTarget(ctx, claim, plan); err != nil {
-				return fmt.Errorf("scan prepared continuous target metadata: %w", err)
-			}
-		} else if claim.Task.InitialMetadataScanStatus != models.InitialMetadataScanSuccess && databaseCDCInitialSnapshotCommitted(committed) {
-			// The completion fact is stored with the committed sync position, so a
-			// session can retry Meta after a crash or a prior Meta submission failure.
-			if err := r.MetadataScanner.ScanPreparedTarget(ctx, claim, plan); err != nil {
-				return fmt.Errorf("retry continuous target metadata scan: %w", err)
-			}
-			metadataScanPending = false
+	if plan.CDC == nil && claim.Task.AutoScanMetadata {
+		if err := r.MetadataScanner.ScanPreparedTarget(ctx, claim, plan); err != nil {
+			return fmt.Errorf("scan prepared continuous target metadata: %w", err)
 		}
 	}
-	pollTimeout := r.PollTimeout
-	if pollTimeout <= 0 {
-		pollTimeout = 5 * time.Second
-	}
+	pollTimeout := r.pollTimeout()
 	consumerGroup := strings.TrimSpace(plan.Source.ConsumerGroup)
 	if consumerGroup == "" {
 		consumerGroup = "addp-transfer-" + claim.Task.ApplyIdentity
@@ -185,9 +209,23 @@ func (r *DataSessionRunner) Run(ctx context.Context, claim repository.RuntimeLea
 		InitialPosition: plan.Source.InitialPosition, PollTimeout: pollTimeout, MaxBytes: r.MaxBytes,
 	})
 	if err != nil {
-		return fmt.Errorf("open continuous source: %w", err)
+		return classifySourceError(plan, fmt.Errorf("open continuous source: %w", err))
 	}
 	defer reader.Close(context.Background())
+	// The CDC reader validates the generation's required range before any
+	// target DDL or retry of the initial snapshot metadata scan.
+	metadataScanPending := claim.Task.AutoScanMetadata && plan.CDC != nil
+	if plan.CDC != nil {
+		if err := prepareTarget(); err != nil {
+			return err
+		}
+		if metadataScanPending && claim.Task.InitialMetadataScanStatus != models.InitialMetadataScanSuccess && databaseCDCInitialSnapshotCommitted(committed) {
+			if err := r.MetadataScanner.ScanPreparedTarget(ctx, claim, plan); err != nil {
+				return fmt.Errorf("retry continuous target metadata scan: %w", err)
+			}
+			metadataScanPending = false
+		}
+	}
 	now := r.Now
 	if now == nil {
 		now = time.Now
@@ -244,7 +282,7 @@ func (r *DataSessionRunner) Run(ctx context.Context, claim repository.RuntimeLea
 		}
 		batch, err := reader.Poll(ctx, plan.Source.PollBatchSize)
 		if err != nil {
-			return fmt.Errorf("poll continuous source: %w", err)
+			return classifySourceError(plan, fmt.Errorf("poll continuous source: %w", err))
 		}
 		if batch == nil || len(batch.Records) == 0 {
 			continue
@@ -272,7 +310,11 @@ func (r *DataSessionRunner) Run(ctx context.Context, claim repository.RuntimeLea
 				return err
 			}
 			if !hasStart {
-				start = kafkaOffsetPosition(group.partition, group.records[0].Offset)
+				offset := group.records[0].Offset
+				if plan.CDC != nil {
+					offset = 0
+				}
+				start = kafkaOffsetPosition(group.partition, offset)
 			}
 			changes, err := r.mapPartitionRecords(ctx, claim, group.records, start, plan, now)
 			if err != nil {
@@ -307,7 +349,9 @@ func (r *DataSessionRunner) Run(ctx context.Context, claim repository.RuntimeLea
 				EndPosition: changes[len(changes)-1].Position, Changes: changes,
 			}
 			var result *engineplugin.PartitionedTableChangeApplyResult
+			var revision uint64
 			err = applyTarget(func(writeCtx context.Context) error {
+				revision = repository.CDCWriteRevision(writeCtx)
 				var applyErr error
 				result, applyErr = target.ApplyPartitionedTableChanges(writeCtx, plan.Target.ConnInfo, plan.Target.Path, changeBatch, applyOptions)
 				return applyErr
@@ -317,6 +361,22 @@ func (r *DataSessionRunner) Run(ctx context.Context, claim repository.RuntimeLea
 			}
 			if result == nil {
 				return fmt.Errorf("apply continuous partition %q returned nil result", group.partition)
+			}
+			// A replay can split a previously committed batch. The target ledger
+			// may cover a COMPLETED notification that this session has yet to read.
+			if plan.CDC != nil {
+				applied, err := pluginshared.KafkaNextOffset(result.Position, group.partition)
+				if err != nil {
+					return fmt.Errorf("invalid CDC target position: %w", err)
+				}
+				end, err := pluginshared.KafkaNextOffset(changeBatch.EndPosition, group.partition)
+				if err != nil {
+					return fmt.Errorf("invalid CDC batch end: %w", err)
+				}
+				if applied < end {
+					return fmt.Errorf("CDC target partition %q confirmed offset %d before batch end %d", group.partition, applied, end)
+				}
+				result.Position = kafkaOffsetPosition(group.partition, end)
 			}
 			snapshotComplete := plan.CDC != nil && shouldScanContinuousTargetAfterBatch(plan, group.records)
 			if snapshotComplete || start.Values[databaseCDCInitialSnapshotCommittedKey] == "true" {
@@ -334,10 +394,14 @@ func (r *DataSessionRunner) Run(ctx context.Context, claim repository.RuntimeLea
 			recordsWritten += int64(result.AppliedRecords)
 			committedAt := now()
 			committedAtByPartition[group.partition] = committedAt
-			if err := r.Progress.RecordProgress(ctx, claim, repository.ContinuousProgress{
+			progress := repository.ContinuousProgress{
 				RecordsRead: recordsRead, RecordsWritten: recordsWritten, Partition: group.partition,
 				Position: state.Position, CommittedAt: committedAt, LastEventAt: latestRecordTimestamp(group.records),
-			}); err != nil {
+			}
+			if plan.CDC != nil && result.AppliedRecords > 0 {
+				progress.TargetWriteGeneration, progress.TargetWriteRevision = plan.CDC.Generation, revision
+			}
+			if err := r.Progress.RecordProgress(ctx, claim, progress); err != nil {
 				return fmt.Errorf("record continuous progress: %w", err)
 			}
 			if metadataScanPending && snapshotComplete {
@@ -453,7 +517,7 @@ func (r *DataSessionRunner) mapPartitionRecords(
 	return changes, nil
 }
 
-func (r *DataSessionRunner) buildPlan(ctx context.Context, claim repository.RuntimeLeaseClaim) (*planner.ContinuousPlan, error) {
+func (r *DataSessionRunner) buildPlan(ctx context.Context, claim repository.RuntimeLeaseClaim) (result *planner.ContinuousPlan, planErr error) {
 	if planner.IsDatabaseCDCTaskConfig(claim.Task.Config) {
 		if r.Captures == nil {
 			return nil, fmt.Errorf("database CDC data runner requires capture resource store")
@@ -465,7 +529,7 @@ func (r *DataSessionRunner) buildPlan(ctx context.Context, claim repository.Runt
 		if err != nil {
 			return nil, fmt.Errorf("load database CDC capture generation: %w", err)
 		}
-		if resource.Status != models.CaptureStatusRunning || !resource.TopicCreated || !resource.ConnectorCreated {
+		if !resource.TopicCreated || !resource.ConnectorCreated || (resource.Status != models.CaptureStatusRunning && resource.Status != models.CaptureStatusFailed) {
 			return nil, fmt.Errorf("database CDC capture generation is not running")
 		}
 		spec, err := planner.ParseDatabaseCDCTaskSpec(claim.Task.Config)
@@ -483,6 +547,9 @@ func (r *DataSessionRunner) buildPlan(ctx context.Context, claim repository.Runt
 		if r.CheckCDCSource == nil || resource.SourceEngineID != ref.ID || resource.SourceIdentity != spec.Source.Locator {
 			return nil, fmt.Errorf("database CDC source must match its capture generation")
 		}
+		if resource.Status == models.CaptureStatusFailed {
+			return nil, r.checkStartupBuffer(ctx, claim, resource, fmt.Errorf("database CDC capture generation is not running"))
+		}
 		expected := client.CDCSourceCheck{Provider: string(resource.SourceType), Database: resource.SourceDatabase, Fingerprint: resource.SourceConnectionFingerprint}
 		if err := r.CheckCDCSource(ctx, claim.Task.TenantID, ref.ID, expected); err != nil {
 			return nil, fmt.Errorf("verify database CDC capture source: %w", err)
@@ -499,14 +566,29 @@ func (r *DataSessionRunner) buildPlan(ctx context.Context, claim repository.Runt
 		if err != nil {
 			return nil, err
 		}
+		// Preserve the target failure classification unless the broker proves
+		// the generation can no longer resume. Healthy starts check once at open.
+		defer func() {
+			if planErr != nil {
+				planErr = r.checkStartupBuffer(ctx, claim, resource, planErr)
+			}
+		}()
 		connection, err := r.ReadCDCTargetConnection(ctx, claim)
 		if err != nil {
-			return nil, fmt.Errorf("read database CDC target connection: %w", err)
+			status, _ := client.TenantAPIStatusCode(err)
+			var transport *client.TenantTransportError
+			if ctx.Err() == nil && (status >= 500 || errors.As(err, &transport) || errors.Is(err, context.DeadlineExceeded)) {
+				return nil, errTargetConnection
+			}
+			if status == 409 {
+				return nil, ErrTargetChanged
+			}
+			return nil, fmt.Errorf("%w: %w", ErrTargetUnverified, err)
 		}
 		if connection == nil || connection.EngineID != targetRef.ID || connection.EngineVersion <= 0 ||
 			len(parent.Path) != 1 || connection.Namespace != parent.Path[0] || connection.Table != spec.Target.Name ||
 			len(connection.ConnectionInfo) == 0 {
-			return nil, fmt.Errorf("CDC target connection does not match task target")
+			return nil, ErrTargetChanged
 		}
 		target, err := planner.EngineBindingFromEngine(&commonModels.Engine{
 			ID: connection.EngineID, Version: connection.EngineVersion, EngineType: connection.EngineType,
@@ -521,7 +603,7 @@ func (r *DataSessionRunner) buildPlan(ctx context.Context, claim repository.Runt
 		}
 		bindings.SourceDatabase = expected.Database
 		return bindings.BuildContinuousPlan(spec, planner.DatabaseCDCStreamBinding{
-			Provider: string(resource.SourceType), ConnectorName: resource.ConnectorName,
+			Generation: resource.Generation, Provider: string(resource.SourceType), ConnectorName: resource.ConnectorName,
 			ConnInfo: r.InfraKafkaConnection, Path: internalKafkaTopicPath(resource.TopicName),
 			ConsumerGroup: resource.ConsumerGroup, SourceIdentity: resource.SourceIdentity,
 			Database: resource.SourceDatabase, Schema: resource.SourceSchema, Table: resource.SourceTable, CaptureTable: captureTable,
@@ -537,6 +619,41 @@ func (r *DataSessionRunner) buildPlan(ctx context.Context, claim repository.Runt
 		return nil, fmt.Errorf("build continuous plan: %w", err)
 	}
 	return plan, nil
+}
+
+func (r *DataSessionRunner) pollTimeout() time.Duration {
+	if r.PollTimeout > 0 {
+		return r.PollTimeout
+	}
+	return 5 * time.Second
+}
+
+// checkStartupBuffer runs only when startup failed before OpenChangeStream.
+// A failed or inconclusive probe must preserve the original recovery decision.
+func (r *DataSessionRunner) checkStartupBuffer(ctx context.Context, claim repository.RuntimeLeaseClaim, resource *models.CaptureResource, cause error) error {
+	if ctx.Err() != nil || resource.Generation == 0 || resource.TopicName == "" {
+		return cause
+	}
+	probe, cancel := context.WithTimeout(ctx, r.pollTimeout())
+	defer cancel()
+	committed, err := r.Captures.ClaimedBufferPosition(probe, claim, resource)
+	if err != nil {
+		return cause
+	}
+	var next int64
+	if committed != nil {
+		next = *committed
+	}
+	read := r.readBufferOffsets
+	if read == nil {
+		read = capture.ReadBufferOffsets
+	}
+	earliest, latest, err := read(probe, r.InfraKafkaConnection, resource.TopicName)
+	if err != nil || probe.Err() != nil || next < 0 || next >= earliest || earliest > latest {
+		return cause
+	}
+	gap := &kafka.PositionLostError{Partition: "0", Next: next, Earliest: earliest}
+	return newBufferLoss(resource.Generation, gap, gap)
 }
 
 func internalKafkaTopicPath(topic string) engineplugin.EngineCatalogPath {

@@ -1,4 +1,3 @@
-import { isTargetUUID } from './monitoringTargets.js'
 import { compareEvaluationPeriods } from '../../../../common-frontend/basic/src/utils/evaluationPeriodComparison.mjs'
 import { normalizeRuntimeInstanceStopReason } from '../../../../common-frontend/basic/src/utils/runtimeInstanceStopReason.mjs'
 import { resolveRuntimeInstanceTime, runtimeInstanceTimeParams } from '../../../../common-frontend/basic/src/utils/runtimeInstanceTime.mjs'
@@ -18,7 +17,6 @@ export function processRoleLabelKey(instance) {
     : `monitor.process.roles.${instance.role}`
 }
 export function resolveProcessRoute(input = {}) {
-  const nodeID = isTargetUUID(input.node_id) ? input.node_id : ''
   const time = resolveRuntimeInstanceTime(input)
   const moduleName = value => typeof value === 'string' && /^[a-z][a-z0-9_-]{0,49}$/.test(value) ? value : ''
   const module = moduleName(input.module_name), detailModule = moduleName(input.detail_module)
@@ -38,9 +36,9 @@ export function resolveProcessRoute(input = {}) {
   const range = typeof input.range === 'string' && Object.hasOwn(resourceRanges, input.range) ? input.range : '5m'
   const compare = Boolean(instanceID && input.compare === 'previous' && supportsProcessComparison(range))
   const refresh = typeof input.refresh === 'string' && autoRefreshOptions.includes(input.refresh) ? input.refresh : '15'
-  const query = { ...(detailModule ? { detail_module: detailModule } : {}), ...(detailPage !== 1 ? { detail_page: String(detailPage) } : {}), ...(nodeID ? { node_id: nodeID } : {}), ...time.query, ...(refresh !== '15' ? { refresh } : {}), ...(page !== 1 ? { page: String(page) } : {}), ...(module ? { module_name: module } : {}), ...(registeredHost ? { registered_host: registeredHost } : {}), ...(nodeName ? { node_name: nodeName } : {}), ...(nodeIP ? { node_ip: nodeIP } : {}), ...(role ? { role } : {}), ...(stopReason ? { stop_reason: stopReason } : {}), ...(status !== 'up' ? { status } : {}), ...(declared !== 'true' ? { process_metrics_declared: declared } : {}), ...(instanceID ? { instance_id: String(instanceID), ...(compare ? { compare: 'previous' } : {}), ...(range !== '5m' ? { range } : {}) } : {}) }
+  const query = { ...(detailModule ? { detail_module: detailModule } : {}), ...(detailPage !== 1 ? { detail_page: String(detailPage) } : {}), ...time.query, ...(refresh !== '15' ? { refresh } : {}), ...(page !== 1 ? { page: String(page) } : {}), ...(module ? { module_name: module } : {}), ...(registeredHost ? { registered_host: registeredHost } : {}), ...(nodeName ? { node_name: nodeName } : {}), ...(nodeIP ? { node_ip: nodeIP } : {}), ...(role ? { role } : {}), ...(stopReason ? { stop_reason: stopReason } : {}), ...(status !== 'up' ? { status } : {}), ...(declared !== 'true' ? { process_metrics_declared: declared } : {}), ...(instanceID ? { instance_id: String(instanceID), ...(compare ? { compare: 'previous' } : {}), ...(range !== '5m' ? { range } : {}) } : {}) }
   const params = { page: moduleOverview ? 1 : page, page_size: 20, ...(module ? { module_name: module } : {}), ...(registeredHost ? { registered_host: registeredHost } : {}), ...(nodeName ? { node_name: nodeName } : {}), ...(nodeIP ? { node_ip: nodeIP } : {}), ...(role ? { role } : {}), ...(stopReason ? { stop_reason: stopReason } : {}), ...(status !== 'all' ? { status } : {}), ...(declared !== 'all' ? { process_metrics_declared: declared } : {}) }
-  return { nodeID, detailModule, detailPage, historyDetail, moduleOverview, timeBasis: time.timeBasis, period: time.period, from: time.from, to: time.to, page, module, registeredHost, nodeName, nodeIP, role, stopReason, status, declared, instanceID, range, compare, refresh, query, params, changed: Object.keys(input).length !== Object.keys(query).length || Object.keys(query).some(key => input[key] !== query[key]) }
+  return { detailModule, detailPage, historyDetail, moduleOverview, timeBasis: time.timeBasis, period: time.period, from: time.from, to: time.to, page, module, registeredHost, nodeName, nodeIP, role, stopReason, status, declared, instanceID, range, compare, refresh, query, params, changed: Object.keys(input).length !== Object.keys(query).length || Object.keys(query).some(key => input[key] !== query[key]) }
 }
 export function processInstanceParameters(state, now = Date.now()) {
   const time = runtimeInstanceTimeParams(state, now)

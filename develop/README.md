@@ -61,6 +61,9 @@ bash scripts/local/start.sh
 即时查询:    POST /api/v1/develop/executions
 执行详情:    GET /api/v1/develop/executions/{execution_id}
 任务定义:    GET/POST /api/v1/develop/task-definitions
+版本提交和历史: GET/POST /api/v1/develop/task-definitions/{id}/revisions
+版本详情:    GET /api/v1/develop/task-definitions/{id}/revisions/{number}
+恢复到草稿:  POST /api/v1/develop/task-definitions/{id}/revisions/{number}/restore
 存储引擎绑定: GET /api/v1/develop/task-definitions/{id}/storage-engine-bindings
 存储引擎重绑定: PUT /api/v1/develop/task-definitions/{id}/storage-engine-bindings/{source_engine_id}
 任务执行:    POST /api/v1/develop/task-definitions/:id/execute
@@ -105,7 +108,7 @@ Notebook、查询和工作流 Copilot 都只生成待确认的候选结果。Not
 - **[system/CLAUDE.md](../system/CLAUDE.md)** - 数据库连接与认证
 - [共享数据库桥接目录](../common/dbbridge/) - 数据库桥接实现
 - [执行记录保留与清理](CLAUDE.md#5-执行记录清理) - 30 天事件维护、180 天概览目标、只读评估与历史验收边界
-- [任务定义、执行快照与并发缺口](frontend/docs/tables/dev_tasks表.md#25-定义覆盖执行快照与并发缺口) - 当前定义、冻结输入与正式服务端版本的区别
+- [草稿、版本与执行快照](frontend/docs/tables/dev_tasks表.md#25-草稿版本与执行快照) - 当前定义、冻结输入与正式服务端版本的区别
 - [数据库支撑存储](frontend/docs/数据库架构.md#支撑持久化) - 执行策略、导出会话、目录变化与本地保护；[初始化边界](frontend/docs/数据库架构.md#初始化与验证边界)区分分阶段提交和实库验收
 
 ---

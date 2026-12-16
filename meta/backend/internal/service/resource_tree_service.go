@@ -127,7 +127,15 @@ func (s *ResourceTreeService) GetNode(ctx context.Context, tenantID, engineID ui
 }
 
 func (s *ResourceTreeService) GetAncestors(ctx context.Context, tenantID, engineID uint, locatorURI string) (*metaModels.ResourceTreeAncestorsResponse, error) {
-	_ = ctx
+	return s.getAncestors(ctx, tenantID, engineID, locatorURI, false)
+}
+
+// GetExpandedAncestors projects direct children from the same filtered tree as the path.
+func (s *ResourceTreeService) GetExpandedAncestors(ctx context.Context, tenantID, engineID uint, locatorURI string) (*metaModels.ResourceTreeAncestorsResponse, error) {
+	return s.getAncestors(ctx, tenantID, engineID, locatorURI, true)
+}
+
+func (s *ResourceTreeService) getAncestors(ctx context.Context, tenantID, engineID uint, locatorURI string, includeChildren bool) (*metaModels.ResourceTreeAncestorsResponse, error) {
 	loc, err := resourcetree.ParseURI(locatorURI)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", metaErrors.ErrInvalidResourceLocator, err)
@@ -166,7 +174,17 @@ func (s *ResourceTreeService) GetAncestors(ctx context.Context, tenantID, engine
 			kind = "item"
 		}
 		for _, node := range path {
-			node.Children = []*resourcetree.TreeNode{}
+			if !includeChildren || node == target {
+				node.Children = []*resourcetree.TreeNode{}
+				continue
+			}
+			// The next path entry shares this child pointer. Trim a copy so its
+			// own list stays intact and no off-path grandchildren are serialized.
+			for i, child := range node.Children {
+				shallow := *child
+				shallow.Children = []*resourcetree.TreeNode{}
+				node.Children[i] = &shallow
+			}
 		}
 		return &metaModels.ResourceTreeAncestorsResponse{EngineID: engineID, TargetLocator: target.Locator, TargetKind: kind, Ancestors: path}, nil
 	}

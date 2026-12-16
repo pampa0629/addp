@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"testing"
 	"time"
@@ -64,7 +65,24 @@ func TestGovernanceBasicChecksCurrentQualificationOnEveryRead(t *testing.T) {
 		t.Fatal("first check", err, calls)
 	}
 	tenant := uint(7)
-	resource := &commonmodels.Engine{ID: 9, TenantID: &tenant, Version: 3, EngineType: "postgresql"}
+	// A separate worker may still have the previous engine connection after an edit.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/system/oauth/token":
+			w.Write([]byte(`{"access_token":"addp_at_meta_7","token_type":"bearer","expires_in":300,"scope":"addp.api"}`))
+		case "/api/v1/system/engines/9":
+			w.Write([]byte(`{"id":9,"tenant_id":7,"version":3,"engine_type":"postgresql"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	engines := newEngineServiceAuthTestClient(t, server)
+	engines.cacheEngine(tenant, &commonmodels.Engine{ID: 9, TenantID: &tenant, Version: 2, EngineType: "postgresql"})
+	resource, err := engines.GetResourceByIDWithContext(ctx, 9, tenant)
+	if err != nil || resource.Version != 3 {
+		t.Fatalf("stale worker connection, expected engine version 3, err=%v", err)
+	}
 	if err := scanresource.CheckCollectionRead(ctx, resource); err != nil || calls != 2 {
 		t.Fatal("subsequent read reused old allow", err, calls)
 	}

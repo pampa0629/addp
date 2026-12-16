@@ -284,6 +284,34 @@ func (h *EngineHandler) ListRuntimeDescriptors(c *gin.Context) {
 	commonapi.RespondPaginated(c, descriptors, total, page, pageSize)
 }
 
+// SemanticInference godoc
+// @Summary      获取语义分割推理服务地址 | Resolve the semantic inference origin
+// @Description  仅限 AI Workflow 租户服务。只返回唯一可用的内置推理服务地址。 | Restricted to the AI Workflow tenant service. Returns only the unique active and online built-in Inference origin.
+// @Tags         运行时控制面 | Runtime Control Plane
+// @Produce      json
+// @Security     BearerAuth
+// @Success      200 {object} object{origin=string}
+// @Failure      401 {object} models.ErrorResponse
+// @Failure      403 {object} models.ErrorResponse
+// @Failure      503 {object} models.ErrorResponse
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["inference.semantic_segment.execute"]
+// @Router       /runtime/semantic-inference [get]
+func (h *EngineHandler) SemanticInference(c *gin.Context) {
+	_, tenantID, _, err := iamTenantActor(c)
+	if err != nil {
+		respondIAMError(c, err)
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	origin, err := h.engineService.SemanticInferenceOrigin(tenantID)
+	if err != nil {
+		commonapi.RespondError(c, http.StatusServiceUnavailable, commoni18n.T(c, sysi18n.MsgEngineCatalogEngineUnavailable))
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"origin": origin})
+}
+
 // GetRuntimeDescriptor godoc
 // @Summary      获取引擎运行时描述 | Get engine runtime descriptor
 // @Description  返回单个同 Tenant Engine Instance 的脱敏控制面投影，不返回数据引擎明文连接 | Return one same-tenant masked Engine Instance control-plane projection without data-engine plaintext connection details
@@ -802,7 +830,7 @@ func (h *EngineHandler) TestConnection(c *gin.Context) {
 	}
 
 	if override == nil {
-		h.engineService.RecordConnectionStatusForAddress(id, engine.IdentityKey, "online", "连接正常", probe.ServerVersion)
+		h.engineService.RecordSuccessfulConnectionTest(engine, probe.ServerVersion)
 	}
 
 	commonapi.RespondSuccess(c, gin.H{
@@ -1067,26 +1095,26 @@ func (h *EngineHandler) RegisterRuntimeEngine(c *gin.Context) {
 	}
 
 	registrar := ""
-	requiredRegistrar := ""
-	switch {
-	case strings.EqualFold(strings.TrimSpace(req.EngineType), nativeserving.Type):
+	if req.IsBuiltin {
+		registrar = service.WorkflowRegistrar(req.EngineType)
+	}
+	if strings.EqualFold(strings.TrimSpace(req.EngineType), nativeserving.Type) {
 		if req.EngineType != nativeserving.Type || !req.IsBuiltin {
 			respondIAMError(c, commonapi.ErrForbidden)
 			return
 		}
-		requiredRegistrar = "addp-service"
-	case req.EngineType == "geopython_workflow" && req.IsBuiltin:
-		requiredRegistrar = "addp-geopython"
-	case req.EngineType == "spark_workflow" && req.IsBuiltin:
-		requiredRegistrar = "addp-spark"
+		registrar = "addp-service"
 	}
-	if requiredRegistrar != "" {
-		auth, ok := middleware.IAMAuthContextFromGin(c)
-		if !ok || auth.Client.ClientID == nil || *auth.Client.ClientID != requiredRegistrar {
-			respondIAMError(c, commonapi.ErrForbidden)
-			return
-		}
-		registrar = requiredRegistrar
+	// AI Workflow may only register its own built-in runtime. Reserve the canonical
+	// type on this platform endpoint even for requests claiming to be extensions.
+	aiType := strings.EqualFold(strings.TrimSpace(req.EngineType), service.AIWorkflowType)
+	if registrar != service.AIWorkflowRegistrar && (aiType || iamServiceHasClient(c, service.AIWorkflowRegistrar) == nil) {
+		respondIAMError(c, commonapi.ErrForbidden)
+		return
+	}
+	if registrar != "" && iamServiceHasClient(c, registrar) != nil {
+		respondIAMError(c, commonapi.ErrForbidden)
+		return
 	}
 
 	fmt.Printf("[RegisterEngine] 📥 收到引擎注册请求: type=%s, name=%s\n", req.EngineType, req.Name)

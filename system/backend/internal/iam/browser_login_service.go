@@ -65,7 +65,8 @@ func (s *BrowserLoginService) LoginLocalBrowser(
 		}, nil
 	}
 	return s.selectionService.BeginContextSelection(ctx, BeginContextSelectionInput{
-		PrincipalID: authenticated.PrincipalID,
+		authenticatedVersion: authenticated.AuthorizationVersion,
+		PrincipalID:          authenticated.PrincipalID,
 		Authentication: SessionAuthentication{
 			Methods:         []string{"password"},
 			AssuranceLevel:  AssuranceLevelAAL1,

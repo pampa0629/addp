@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,6 +41,76 @@ func TestIntegrationPostgresManagerArtifactTargetTransactions(t *testing.T) {
 	if err := execution.EnsureStore(db); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("scheduled_embedding_claim", func(t *testing.T) {
+		if err := db.AutoMigrate(&models.EmbeddingTask{}); err != nil {
+			t.Fatal(err)
+		}
+		tenant := uint(time.Now().UnixNano()%100000000 + 970000000)
+		t.Cleanup(func() {
+			for _, model := range []any{&execution.TaskExecution{}, &models.EmbeddingTask{}, &models.CleanupTarget{}} {
+				if err := db.Unscoped().Where("tenant_id = ?", tenant).Delete(model).Error; err != nil {
+					t.Error(err)
+				}
+			}
+		})
+		now := time.Now().UTC().Truncate(time.Second)
+		due, next := now.Add(-time.Minute), now.Add(time.Minute)
+		repo := NewEmbeddingRepository(db)
+		task := &models.EmbeddingTask{TenantID: tenant, Name: "scheduled", Enabled: true, Schedule: "* * * * *", NextRunAt: &due, Config: commonmodels.JSONMap{"target": "fixture"}}
+		if err := repo.CreateEmbeddingTask(t.Context(), task); err != nil {
+			t.Fatal(err)
+		}
+		observed, err := repo.GetEmbeddingTask(t.Context(), task.ID, tenant)
+		if err != nil || observed == nil {
+			t.Fatalf("read task: %v", err)
+		}
+		fp := uuid.NewString()
+		token, err := repo.ObserveCleanupTarget(t.Context(), tenant, fp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		targets, err := json.Marshal([]EmbeddingCleanupTarget{{ItemID: 1, EngineID: 11, Fingerprint: fp, Token: token}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		claim := func(r *EmbeddingRepository, want bool) string {
+			t.Helper()
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			id := uuid.NewString()
+			ok, err := r.ClaimDueEmbeddingTask(ctx, observed, now, next, &execution.TaskExecution{
+				ExecutionID: id, TenantID: int(tenant), Module: execution.ModuleManager, TaskType: execution.TaskTypeEmbedding,
+				Source: execution.ModuleManager, SourceTaskID: execution.NewSourceTaskIDFromUint(task.ID),
+				TriggerType: execution.TriggerTypeScheduled, Status: execution.ExecutionStatusPending,
+				ExecutionConfig: commonmodels.JSONMap{EmbeddingCleanupTargetsKey: string(targets)},
+			})
+			if err != nil || ok != want {
+				t.Fatalf("claimed=%v want=%v err=%v", ok, want, err)
+			}
+			return id
+		}
+		// Hold the first scheduler's transaction open on another connection.
+		tx := db.Begin()
+		if tx.Error != nil {
+			t.Fatal(tx.Error)
+		}
+		defer tx.Rollback()
+		claim(NewEmbeddingRepository(tx), true)
+		claim(repo, false)
+		if err := tx.Rollback().Error; err != nil {
+			t.Fatal(err)
+		}
+		winner := claim(repo, true)
+		claim(repo, false)
+		row, err := repo.GetEmbeddingTask(t.Context(), task.ID, tenant)
+		if err != nil || row == nil || row.LastExecutionID == nil || *row.LastExecutionID != winner || row.NextRunAt == nil || !row.NextRunAt.Equal(next) {
+			t.Fatalf("owner summary: %+v %v", row, err)
+		}
+		var executions []execution.TaskExecution
+		if err := db.Where("tenant_id = ?", tenant).Find(&executions).Error; err != nil || len(executions) != 1 || executions[0].ExecutionID != winner {
+			t.Fatalf("committed executions %d: %v", len(executions), err)
+		}
+	})
 	t.Run("unstarted_source_authorization_failure", func(t *testing.T) {
 		if err := ensureTaskDefinitionSchema(db); err != nil {
 			t.Fatal(err)

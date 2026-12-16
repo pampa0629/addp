@@ -25,6 +25,37 @@ CDC_SECRET_OWNERS = {
 }
 
 
+# A native unit may use only its own module identity. System also provisions
+# the configured machine clients. The continuous worker key is handled below.
+BACKEND_MODULES = frozenset({
+    "agent", "asset", "catalog", "copilot", "develop", "graph", "inference",
+    "manager", "meta", "model", "monitor", "ontology", "orchestrator", "portal",
+    "quality", "security", "service", "standard", "transfer", "workbench",
+})
+SYSTEM_CLIENT_MODULES = BACKEND_MODULES | {
+    "system", "gateway", "ai_workflow", "document_workflow", "duckdb", "geopython_workflow",
+    "jupyter_metrics", "model3d_workflow", "pointcloud_workflow", "prometheus",
+    "spark_workflow", "supermap_metrics",
+}
+WORKER_MODULES = {
+    "security-worker": "security",
+    **{f"meta-worker-{i}": "meta" for i in (1, 2)},
+    **{f"quality-worker-{i}": "quality" for i in (1, 2)},
+    **{f"transfer-bounded-worker-{i}": "transfer" for i in (1, 2)},
+    **{f"transfer-continuous-worker-{i}": "transfer" for i in (1, 2)},
+}
+
+
+def native_service_clients(unit, module, role):
+    if (unit, module, role) == ("system", "system", "backend"):
+        return SYSTEM_CLIENT_MODULES
+    if ((role == "backend" and unit == module and module in BACKEND_MODULES)
+            or (unit, module, role) == ("gateway", "gateway", "ingress")
+            or (role == "worker" and WORKER_MODULES.get(unit) == module)):
+        return {module}
+    return set()
+
+
 def unique_object(pairs):
     result = {}
     for key, value in pairs:
@@ -99,11 +130,35 @@ def launch(argv, environment):
         return 2
     unit, module, role, receiver, *program = argv
     child = dict(environment)
+    if module not in ("system", "gateway", "manager", "meta"):
+        child.pop("REDIS_PASSWORD", None)
+        child.pop("REDIS_DB", None)
+        if module != "develop":
+            child.pop("REDIS_HOST", None)
+            child.pop("REDIS_PORT", None)
+    if module != "manager":
+        child.pop("MANAGER_SEARCH_REDIS_PASSWORD", None)
+        child.pop("MANAGER_SEARCH_REDIS_PASSWORD_FILE", None)
+    if module != "system":
+        child.pop("ADDP_INFRA_REDIS_CONFIG_PASSWORD", None)
+    if module != "develop":
+        child.pop("DEVELOP_ADMISSION_REDIS_PASSWORD", None)
+    child.pop("ADDP_DEV_WORKER_UNIT", None)
+    child.pop("ADDP_DEV_ENV_READY", None)
+    if child.get("ADDP_ONLINE_HOST") != "1" and child.get("ADDP_ONLINE_HOSTED") != "1":
+        # start.sh has already exported the root .env. Do not let Go LoadEnv
+        # fill removed keys back in after this unit's environment is final.
+        child["ADDP_DEV_ENV_READY"] = "1"
+        if role == "worker":
+            child["ADDP_DEV_WORKER_UNIT"] = unit
+        allowed = {name.upper() + "_SERVICE_CLIENT_SECRET" for name in native_service_clients(unit, module, role)}
+        for name in list(child):
+            if name.upper().endswith("_SERVICE_CLIENT_SECRET") and name not in allowed:
+                child.pop(name)
     cdc_secret = child.pop(CDC_SECRET_ENV, None)
     if (unit, module, role) in CDC_SECRET_OWNERS:
         if child.get("ADDP_ONLINE_HOSTED") != "1":
-            # Native dotenv loaders also read the root .env. Keep this
-            # credential in private state, outside their shared input.
+            # Never use the shared environment for the native CDC identity.
             try:
                 cdc_secret = read_native_cdc_secret(Path(child.get("PROJECT_ROOT") or "."), optional=unit == "system")
             except ValueError as error:
@@ -139,7 +194,104 @@ def launch(argv, environment):
     os.execvpe(receiver, [receiver, "launch", "--module", module, "--role", role, "--", *program], child)
 
 
+def backend_registration(module, port):
+    import http.client
+
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=1)
+    try:
+        connection.request("GET", "/health/ready")
+        response = connection.getresponse()
+        if response.status != 200:
+            return "未确认就绪"
+        payload = response.read(32769)
+        if len(payload) > 32768:
+            return "未取得有效响应"
+        data = json.loads(payload)
+        if (not isinstance(data, dict) or data.get("status") != "ready" or data.get("module") != module
+                or data.get("role") != "backend" or not isinstance(data.get("instance_id"), str)
+                or not data["instance_id"].strip()):
+            return "未确认实例"
+        state = data.get("registration_state")
+        if state in ("registered", "starting", "recovering", "failed", "stopped"):
+            return state
+        return "未提供注册状态"
+    except (OSError, ValueError, RecursionError, http.client.HTTPException):
+        return "未取得有效响应"
+    finally:
+        connection.close()
+
+
+def background_check(specs, root, budget=5):
+    """Observe the selected units once. Never infer admission from a PID or local readiness."""
+    import threading
+    import time
+
+    deadline = time.monotonic() + budget
+    backends, workers, requests = {}, {}, {}
+
+    def sample(module, port):
+        backends[module] = backend_registration(module, port)
+
+    try:
+        for spec in specs:
+            kind, name, value = spec.split(":")
+            if not re.fullmatch(r"[a-z][a-z0-9-]*", name) or not re.fullmatch(r"[1-9][0-9]{0,9}", value):
+                raise ValueError("invalid launch unit")
+            if kind == "backend":
+                backends[name] = None
+                threading.Thread(target=sample, args=(name, int(value)), daemon=True).start()
+            elif kind == "worker":
+                workers[name] = "未确认领取检查"
+                path = root / ".dev-state" / f"claim-{name}-{value}"
+                try:
+                    path.mkdir(mode=0o700)
+                except OSError:
+                    # Never trust or remove an earlier launch's evidence.
+                    workers[name] = "无法创建本次检查目录"
+                else:
+                    requests[name] = path
+            else:
+                raise ValueError("invalid launch role")
+
+        while True:
+            for name, path in requests.items():
+                if (path / "open").is_dir():
+                    workers[name] = "领取检查通过"
+                elif (path / "waiting").is_dir():
+                    workers[name] = "暂不能领取"
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or (all(backends.values()) and
+                                  all(workers[n] == "领取检查通过" for n in requests)):
+                break
+            time.sleep(min(0.1, remaining))
+        snapshot = backends.copy()
+        print("本次后台工作检查（仅观察注册和领取条件，未投递任务）")
+        registered = [name for name, state in snapshot.items() if state == "registered"]
+        if registered:
+            print("  Backend 已注册  " + "、".join(registered))
+        for name, state in snapshot.items():
+            if state != "registered":
+                print(f"  ⚠ {name} Backend 注册未确认（{state or '超时'}）")
+        for name, state in workers.items():
+            print(f"  {'✓' if state == '领取检查通过' else '⚠'} {name}  {state}")
+        if any(state != "registered" for state in snapshot.values()) or any(
+                state != "领取检查通过" for state in workers.values()):
+            print("  请核对注册状态和 Worker 日志。旧版本、执行槽已满或尚未轮询时，可能无法确认领取资格。")
+    finally:
+        for path in requests.values():
+            for marker in (path / "open", path / "waiting", path):
+                try:
+                    marker.rmdir()
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    print(f"  ⚠ 未能清理本次检查目录 {marker.name}", file=sys.stderr)
+
+
 def main(argv):
+    if argv[:1] == ["--background-check"]:
+        background_check(argv[1:], Path.cwd())
+        return 0
     if len(argv) == 2 and argv[0] == "--check-native-cdc-secret":
         try:
             read_native_cdc_secret(Path(argv[1]))

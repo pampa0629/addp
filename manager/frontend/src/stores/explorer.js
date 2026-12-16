@@ -21,6 +21,7 @@ const SUCCESS_SCAN_STATUSES = new Set(['success'])
 const FAILED_SCAN_STATUSES = new Set(['failed', 'timeout', 'cancelled', 'canceled'])
 const engineLoadRequests = new WeakMap()
 const nodeLoadRequests = new WeakMap()
+const REVEAL_BATCH_SIZE = 3
 
 /**
  * explorerStore - 数据探查状态管理
@@ -803,11 +804,7 @@ export const useExplorerStore = defineStore('explorer', {
 
         // 直接子资源响应不包含孙辈事实；保留仍存在容器的已加载子树。
         const currentParent = findNodeByLocator(this.engineTrees[loc.engineId], locator)
-        const existingChildren = new Map((currentParent?.children || []).map(child => [child.locator || child.id, child]))
-        children = children.map(child => {
-          const existing = existingChildren.get(child.locator || child.id)
-          return existing && child.hasChildren ? mergeResourceNodeFacts(existing, child) : child
-        })
+        children = mergeDirectChildren(currentParent, children)
 
         // 4. 更新缓存
         this.nodeChildrenCache[locator] = {
@@ -843,7 +840,7 @@ export const useExplorerStore = defineStore('explorer', {
     },
 
     // 定位与强制重载共用同一事实合并路径；本动作不改变选择或展开状态。
-    async loadAncestorFacts(locator, { current = () => true } = {}) {
+    async loadAncestorFacts(locator, { current = () => true, includeChildren = false } = {}) {
       const revision = this.treeRevision
       const loc = parseLocator(locator)
       if (!loc?.engineId) {
@@ -854,14 +851,30 @@ export const useExplorerStore = defineStore('explorer', {
       }
 
       if (!current() || revision !== this.treeRevision) return { chain: [], merged: null }
-      const response = await dataExplorerAPI.getTreeAncestors(loc.engineId, locator)
+      const engineSeq = this.engineTreeRequestSeq[loc.engineId]
+      const nodeSeq = includeChildren ? { ...this.nodeChildrenRequestSeq } : null
+      const response = includeChildren
+        ? await dataExplorerAPI.getTreeAncestors(loc.engineId, locator, { includeChildren })
+        : await dataExplorerAPI.getTreeAncestors(loc.engineId, locator)
       if (!current() || revision !== this.treeRevision) return { response, chain: [], merged: null }
       const chain = Array.isArray(response?.ancestors) ? response.ancestors : []
       if (chain.length === 0) {
         throw new Error('ancestor chain is empty')
       }
 
-      if (!this.engineTrees[loc.engineId]) {
+      const expanded = includeChildren && chain.length > 1 && chain[0].children?.length > 0
+      if (expanded) {
+        // 在定位开始后触发的同路径刷新优先，不能用较早的响应覆盖新统计。
+        if (engineSeq !== this.engineTreeRequestSeq[loc.engineId] ||
+            chain.some(node => nodeSeq[node.locator] !== this.nodeChildrenRequestSeq[node.locator])) {
+          return { response, chain: [], merged: null }
+        }
+        // 仅沿途父级携带完整直接子项，目标及旁支仍按需展开。
+        if (!chain.slice(0, -1).every((parent, index) =>
+          parent.children?.some(child => child.locator === chain[index + 1].locator))) {
+          throw new Error('incomplete resource tree path')
+        }
+      } else if (!this.engineTrees[loc.engineId]) {
         await this.loadTree(loc.engineId, 1)
         if (!current() || revision !== this.treeRevision) return { response, chain: [], merged: null }
       }
@@ -871,16 +884,32 @@ export const useExplorerStore = defineStore('explorer', {
 
       const merged = mergeAncestorChainIntoResourceTree(
         this.engineTrees[loc.engineId] ? [this.engineTrees[loc.engineId]] : [],
-        chain,
+        expanded ? chain.map(node => ({ ...node, children: [] })) : chain,
         { engine, parseLocator }
       )
+      if (expanded) {
+        // 同一轮合并更新路径的各级列表，避免旧目录请求随后覆盖新快照。
+        this.engineTreeRequestSeq[loc.engineId] = (this.engineTreeRequestSeq[loc.engineId] || 0) + 1
+        const timestamp = Date.now()
+        for (let i = merged.path.length - 2; i >= 0; i--) {
+          const parent = merged.path[i]
+          const next = merged.path[i + 1]
+          const key = parent.locator
+          const children = mergeDirectChildren(parent, chain[i].children)
+            .map(child => child.locator === next.locator ? next : child)
+          parent.loaded = true
+          parent.children = children
+          this.nodeChildrenRequestSeq[key] = (this.nodeChildrenRequestSeq[key] || 0) + 1
+          this.nodeChildrenCache[key] = { children: chain[i].children, timestamp }
+        }
+      }
       this.engineTrees = {
         ...this.engineTrees,
         [loc.engineId]: deepCloneTree(merged.path[0] || merged.nodes[0])
       }
       this.engineTreeDepths[loc.engineId] = Math.max(Number(this.engineTreeDepths[loc.engineId] || 0), 1)
 
-      return { response, chain, merged }
+      return { response, chain, merged, expanded }
     },
 
     cancelLocatorReveal() {
@@ -897,8 +926,10 @@ export const useExplorerStore = defineStore('explorer', {
       const current = () => revision === this.treeRevision && requestSeq === this.selectionRequestSeq
       try {
         const loc = parseLocator(locator)
-        const { response, chain, merged } = await this.loadAncestorFacts(locator, { current })
-        if (!current()) return null
+        const { response, chain, merged, expanded: childrenIncluded } = await this.loadAncestorFacts(locator, {
+          current, includeChildren: true
+        })
+        if (!current() || !merged) return null
 
         const expanded = new Set(this.expandedLocators)
         for (const nodeLocator of merged.expandedKeys) {
@@ -906,14 +937,12 @@ export const useExplorerStore = defineStore('explorer', {
         }
         this.expandedLocators = expanded
 
-        // 浅层树不包含叶子 item，ancestors 也只返回路径事实。
-        // 补拉所有展开容器（含 catalog root）的直接子资源，保留同级 item。
-        for (const ancestor of merged.path.slice(0, -1)) {
-          const ancestorLocator = ancestor?.locator || ancestor?.id || ''
-          if (ancestorLocator) {
-            await this.loadNodeChildren(ancestorLocator)
-            if (!current()) return null
-          }
+        // 只有路径事实时仍需补齐各级列表，不能将路径误标为已加载。
+        const parents = childrenIncluded ? [] : merged.path.slice(0, -1).map(node => node.locator || node.id).filter(Boolean)
+        for (let i = 0; i < parents.length; i += REVEAL_BATCH_SIZE) {
+          const batch = parents.slice(i, i + REVEAL_BATCH_SIZE)
+          await Promise.all(batch.map(parent => this.loadNodeChildren(parent)))
+          if (!current()) return null
         }
 
         const mergedTarget = merged.target || chain[chain.length - 1]
@@ -1108,6 +1137,15 @@ function deepCloneTree(node) {
     ...node,
     children: node.children ? node.children.map(deepCloneTree) : []
   }
+}
+
+// 直接子项以本次可见列表为准，只保留仍可展开的同一节点下已加载的后代。
+function mergeDirectChildren(parent, children) {
+  const existing = new Map((parent?.children || []).map(child => [child.locator || child.id, child]))
+  return children.map(child => {
+    const previous = existing.get(child.locator || child.id)
+    return previous && child.hasChildren ? mergeResourceNodeFacts(previous, child) : child
+  })
 }
 
 function depthRank(depth) {

@@ -147,10 +147,24 @@ func (s *ExecutionSupervisor) claimAvailable(ctx context.Context, group *sync.Wa
 		}
 		return
 	}
+	kinds := [...]string{commonExecution.TaskTypeQuery, commonExecution.TaskTypeWorkflow, commonExecution.TaskTypeScript}
+	for _, kind := range kinds {
+		s.capacity[kind].Store(int64(limits.For(kind)))
+	}
+	// Keep reporting fresh limits even when one read can skip all three empty claims.
+	pending, err := s.queue.HasPending(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.logger.Error("check pending Develop executions failed", "error", err)
+		}
+		return
+	}
+	if !pending {
+		return
+	}
 	// Each type has an independent budget. Query backlog cannot starve Workflow or Notebook.
-	for _, taskType := range []string{"query", "workflow", "script"} {
+	for _, taskType := range kinds {
 		concurrency := limits.For(taskType)
-		s.capacity[taskType].Store(int64(concurrency))
 		for claimed := 0; claimed < concurrency && ctx.Err() == nil && s.ActiveCount(taskType) < concurrency; claimed++ {
 			s.nextOwner++
 			owner := fmt.Sprintf("%s-%d", s.config.InstanceID, s.nextOwner)

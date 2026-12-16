@@ -73,6 +73,7 @@ jobs:
       mysql_cases: ${{ steps.mysql_cases.outputs.cases }}
       elasticsearch: ${{ steps.elasticsearch.outputs.run }}
       catalog_search: ${{ steps.catalog_search.outputs.run }}
+      manager_search: ${{ steps.manager_search.outputs.run }}
       hdfs: ${{ steps.hdfs.outputs.run }}
       ftp: ${{ steps.ftp.outputs.run }}
       tidb: ${{ steps.tidb.outputs.run }}
@@ -128,6 +129,24 @@ jobs:
           echo "Release and T2 schedule base: ${base:-initial validation}"
           echo "ADDP_CI_SCHEDULE_BASE=$base" >> "$GITHUB_ENV"
 
+      - name: Check same-tree PR evidence for independent Release gates
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.image_control.outputs.only != 'true'
+        env:
+          ADDP_CI_GH_TOKEN: ${{ github.token }}
+          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_BEFORE: ${{ github.event.before }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+        run: python3 scripts/ci/select-module-gate.py --release-pr-coverage
+
+      - name: Prepare shared Release selection inputs
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        env:
+          ADDP_CI_BEFORE: ${{ steps.image_control.outputs.only == 'true' && github.sha || github.event.before }}
+          ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci/select-module-gate.py --prepare-release-inputs
+
       - name: Select Business Trino connector
         id: trino
         env:
@@ -158,7 +177,7 @@ jobs:
           ADDP_CI_FORCE: ${{ startsWith(github.ref, 'refs/tags/v') }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-module-gate.py --module business
+        run: python3 scripts/ci/select-module-gate.py --module business --t2-gate business-redis --t2-execution-inputs
 
       - name: Select Engines native gate
         id: engines
@@ -435,6 +454,16 @@ jobs:
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-elasticsearch --t2-case platform-catalog --t2-execution-inputs
 
+      - name: Select Manager search provider inputs
+        id: manager_search
+        env:
+          ADDP_CI_BEFORE: ${{ steps.image_control.outputs.only == 'true' && github.sha || github.event.before }}
+          ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
+          ADDP_CI_FORCE: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-elasticsearch --t2-case platform-manager --t2-execution-inputs
+
       - name: Select HDFS and Spark publication inputs
         id: hdfs
         env:
@@ -449,23 +478,21 @@ jobs:
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         id: spark_table
         env:
-          ADDP_CI_GH_TOKEN: ${{ github.token }}
           ADDP_CI_BEFORE: ${{ steps.image_control.outputs.only == 'true' && github.sha || github.event.before }}
           ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-spark-table --t2-execution-inputs --runtime-engine-messages spark mysql doris --reuse-spark-pr
+        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-spark-table --t2-execution-inputs --runtime-engine-messages spark mysql doris
 
       - name: Select Spark native federation
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         id: spark_federation
         env:
-          ADDP_CI_GH_TOKEN: ${{ github.token }}
           ADDP_CI_BEFORE: ${{ steps.image_control.outputs.only == 'true' && github.sha || github.event.before }}
           ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-spark-federation --t2-execution-inputs --runtime-engine-messages spark mysql doris --reuse-spark-pr
+        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate common-spark-federation --t2-execution-inputs --runtime-engine-messages spark mysql doris
 
       - name: Select Monitor PostgreSQL gate
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
@@ -2242,7 +2269,7 @@ jobs:
   monitor-minio-observation:
     name: Monitor MinIO observation source and identity contracts
     needs: selection
-    if: needs.selection.outputs.monitor_minio == 'true' || needs.selection.outputs.business == 'true'
+    if: needs.selection.outputs.monitor_minio == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -2420,9 +2447,9 @@ jobs:
         run: make test-engines-duckdb-postgres-scanner
 
   common-elasticsearch:
-    name: ${{ needs.selection.outputs.elasticsearch == 'true' && 'Elasticsearch 9.5.4 and distributed Spark contracts' || 'Catalog Elasticsearch and Meilisearch contracts' }}
+    name: ${{ needs.selection.outputs.elasticsearch == 'true' && 'Elasticsearch 9.5.4 and distributed Spark contracts' || 'Elasticsearch and Meilisearch provider contracts' }}
     needs: selection
-    if: needs.selection.outputs.elasticsearch == 'true' || needs.selection.outputs.catalog_search == 'true'
+    if: needs.selection.outputs.elasticsearch == 'true' || needs.selection.outputs.catalog_search == 'true' || needs.selection.outputs.manager_search == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -2442,14 +2469,18 @@ jobs:
         run: make test-common-elasticsearch
 
       - name: Run Catalog search providers
-        if: needs.selection.outputs.elasticsearch != 'true'
+        if: needs.selection.outputs.elasticsearch != 'true' && needs.selection.outputs.catalog_search == 'true'
         run: make test-common-elasticsearch COMMON_ELASTICSEARCH_TEST_ARGS='--test platform-catalog'
+
+      - name: Run Manager search providers
+        if: needs.selection.outputs.elasticsearch != 'true' && needs.selection.outputs.manager_search == 'true'
+        run: make test-common-elasticsearch COMMON_ELASTICSEARCH_TEST_ARGS='--test platform-manager'
 
       - name: Summarize Elasticsearch gate
         if: always()
         uses: ./.github/actions/ci-gate-summary
         with:
-          gate: ${{ needs.selection.outputs.elasticsearch == 'true' && 'Elasticsearch 9.5.4 and distributed Spark contracts' || 'Catalog Elasticsearch and Meilisearch contracts' }}
+          gate: ${{ needs.selection.outputs.elasticsearch == 'true' && 'Elasticsearch 9.5.4 and distributed Spark contracts' || 'Elasticsearch and Meilisearch provider contracts' }}
           status: ${{ job.status }}
 
   common-mysql-data-protection:
@@ -3406,3 +3437,9 @@ jobs:
         env:
           MONITOR_TRACES_PYTHON: python
         run: make test-monitor-traces
+      - name: Summarize Monitor trace gate
+        if: always()
+        uses: ./.github/actions/ci-gate-summary
+        with:
+          gate: Monitor HTTP trace infrastructure
+          status: ${{ job.status }}

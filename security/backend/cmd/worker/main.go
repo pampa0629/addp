@@ -48,6 +48,6 @@ func main() {
 	client := commonclient.NewSystemServiceClient(cfg.SystemURL, tokens, nil)
 	registration := client.RegisterAndHeartbeat(ctx, &commonclient.ModuleRegistrationRequest{ModuleName: "security", InstanceID: buildinfo.ProcessInstanceID(), Role: commonclient.ModuleRuntimeRoleWorker, Metadata: map[string]interface{}{"module": "security", "role": "worker", "runtime_name": commonexecution.TaskTypeSensitiveDataDiscovery, "capacity": 1, "capabilities": map[string]interface{}{"detection": map[string]interface{}{"enabled": true}}}})
 	modulelifecycle.CancelRuntimeOnFatal(registration, stop)
-	runner.Run(ctx, registration.IsRegistered)
+	runner.Run(ctx, modulelifecycle.WorkerClaimGate(registration.IsRegistered))
 	<-registration.Done()
 }

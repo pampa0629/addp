@@ -155,6 +155,7 @@ const props = defineProps({
     default: () => ({})
   },
   viewportStorageKey: { type: String, default: '' },
+  semanticCatalog: { type: Object, default: null },
   resourceEnginesById: {
     type: Object,
     default: () => ({})
@@ -320,7 +321,7 @@ watch(() => props.operators, () => {
 
 watch(() => props.validationIssues, applyValidationStates, { deep: true })
 
-watch([() => props.resourceEnginesById, locale], () => {
+watch([() => props.resourceEnginesById, () => props.semanticCatalog, locale], () => {
   if (!graph.value) return
   graph.value.getNodes().forEach(node => {
     const model = node.getModel()
@@ -716,8 +717,14 @@ function emitWorkflow() {
 function updateNodeParams(nodeId, params, publicParameters = null) {
   const node = graph.value?.findById(nodeId)
   if (!node) return
-  const model = { ...node.getModel(), params: { ...params } }
+  const current = node.getModel()
+  const model = { ...current, params: { ...params } }
   if (Array.isArray(publicParameters)) model.publicParameters = publicParameters
+  // G6 merges nested objects. Remove cleared form fields before that merge,
+  // leaving values outside this panel's parameter schema untouched.
+  for (const { name } of model.publicParameters) {
+    if (!Object.hasOwn(params, name)) delete current.params[name]
+  }
   model.parameterSummaries = externalParameterSummaries(model.publicParameters, model.params)
   graph.value.updateItem(node, model)
   graph.value.refreshPositions()
@@ -1003,12 +1010,25 @@ function nodeViewModel(model) {
 }
 
 function externalParameterSummaries(parameters, params) {
-  return workflowExternalParameterSummaries(
+  const summaries = workflowExternalParameterSummaries(
     parameters,
     params,
     props.resourceEnginesById,
     { emptyLabel: t('develop.workflow.notConfigured'), t }
   )
+  if (props.semanticCatalog) {
+    for (const summary of summaries) {
+      if (summary.key === 'model_profile_id' && summary.configured) {
+        const { profiles, status } = props.semanticCatalog
+        summary.value = profiles.find(profile => profile.id === params.model_profile_id)?.name ||
+          t(`develop.semantic.${status || 'unavailable'}`)
+      }
+      if (['model_profile_id', 'threshold', 'scale'].includes(summary.key)) {
+        summary.label = t(`develop.semantic.${summary.key}`)
+      }
+    }
+  }
+  return summaries
 }
 
 function inputConnectionsForNode(nodeId) {

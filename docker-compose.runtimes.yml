@@ -124,7 +124,7 @@ services:
       - addp-network
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8099/health', timeout=3)\""]
+      test: ["CMD", "python", "-I", "-S", "-c", "import http.client; c=http.client.HTTPConnection('127.0.0.1', 8099, timeout=3); c.request('GET', '/health'); r=c.getresponse(); raise SystemExit(0 if r.status == 200 else 1)"]
       interval: 10s
       timeout: 5s
       retries: 30
@@ -148,7 +148,7 @@ services:
       - addp-network
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "python -c \"import json, urllib.request; body=json.load(urllib.request.urlopen('http://127.0.0.1:8101/health', timeout=3)); raise SystemExit(0 if body.get('status') == 'healthy' else 1)\""]
+      test: ["CMD", "python", "-I", "-S", "-c", "import http.client; c=http.client.HTTPConnection('127.0.0.1', 8101, timeout=3); c.request('GET', '/health'); r=c.getresponse(); import json; raise SystemExit(0 if r.status == 200 and json.load(r).get('status') == 'healthy' else 1)"]
       interval: 10s
       timeout: 5s
       retries: 30
@@ -179,7 +179,7 @@ services:
       - addp-network
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8102/health', timeout=3)\""]
+      test: ["CMD-SHELL", "curl --noproxy '*' --max-time 3 -fsS -o /dev/null -w '%{http_code}:%{exitcode}' http://127.0.0.1:8102/health | grep -qx '200:0'"]
       interval: 10s
       timeout: 5s
       retries: 30
@@ -221,7 +221,7 @@ services:
       - addp-network
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8105/health', timeout=3)\""]
+      test: ["CMD-SHELL", "curl --noproxy '*' --max-time 3 -fsS -o /dev/null -w '%{http_code}:%{exitcode}' http://127.0.0.1:8105/health | grep -qx '200:0'"]
       interval: 10s
       timeout: 5s
       retries: 30

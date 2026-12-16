@@ -351,12 +351,16 @@ func UpdateWithLease(ctx context.Context, db *gorm.DB, lease Lease, input map[st
 		return err
 	}
 	return withLockedAttempt(ctx, db, lease, false, func(tx *gorm.DB, item TaskExecution, now time.Time) error {
-		if err := preservePrivateMetadata(fields, item.Metadata); err != nil {
-			return err
-		}
-		fields["updated_at"] = now
-		return requireOwnedRow(ownedActiveExecution(tx, lease, now).Updates(fields), lease.ExecutionID, "update")
+		return updateLockedAttempt(tx, lease, item, fields, now)
 	})
+}
+
+func updateLockedAttempt(tx *gorm.DB, lease Lease, item TaskExecution, fields map[string]interface{}, now time.Time) error {
+	if err := preservePrivateMetadata(fields, item.Metadata); err != nil {
+		return err
+	}
+	fields["updated_at"] = now
+	return requireOwnedRow(WithActiveLease(tx, lease).Updates(fields), lease.ExecutionID, "update")
 }
 
 func copyExecutionFields(input map[string]interface{}) (map[string]interface{}, error) {

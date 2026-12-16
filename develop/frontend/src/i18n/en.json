@@ -1,5 +1,37 @@
 {
   "develop": {
+    "revisions": {
+      "title": "Version history",
+      "scope": "Submit the saved query or workflow. Restoring replaces the current definition and can affect the next orchestration run.",
+      "message": "Change description",
+      "submit": "Submit revision",
+      "number": "Revision",
+      "author": "Author ID",
+      "time": "Submitted",
+      "reload": "Reload",
+      "keep": "Keep current content",
+      "failed": "Revision operation failed. Reload and try again.",
+      "empty": "No revisions yet",
+      "draft": "Saved draft",
+      "compare": "Compare with",
+      "changesOnly": "Changes only",
+      "restore": "Restore draft",
+      "warning": "Replace the saved definition, resources, layout and timeout with V{number}? Unsubmitted edits will be lost and dependent orchestrations may be affected.",
+      "restored": "Draft restored",
+      "submitted": "Revision submitted",
+      "identical": "The definitions match",
+      "node": "Node",
+      "query": "Query",
+      "inputs": "Parameters and inputs",
+      "workflow": "Workflow and node order",
+      "execution": "Execution settings and timeout",
+      "layout": "Layout",
+      "added": "Added",
+      "removed": "Removed",
+      "modified": "Changed",
+      "changed": "Task changed",
+      "conflict": "This task has changed. Reloading discards unsaved edits. Keep a copy of any edits you need."
+    },
     "layout": {
       "title": "Develop Workbench",
       "user": "User",
@@ -439,6 +471,22 @@
     "engineSelect": {
       "placeholder": "Select storage engine",
       "loadFailed": "Failed to load engine list"
+    },
+    "semantic": {
+      "add": "Add segmentation workflow",
+      "model_profile_id": "Segmentation model",
+      "scale": "Downsampling factor",
+      "threshold": "Foreground threshold",
+      "modelDefault": "Use model default",
+      "choose": "Select a model profile",
+      "refresh": "Refresh models",
+      "loading": "Loading model profiles",
+      "empty": "No segmentation models are available for this tenant.",
+      "denied": "Viewing models requires inference.model_label.read.",
+      "failed": "Could not load models. Refresh to retry.",
+      "unavailable": "The saved model is unavailable. Select another model.",
+      "invalidThreshold": "Leave blank or enter a value strictly between 0 and 1.",
+      "invalidScale": "Choose a downsampling factor of 1, 2 or 4."
     },
     "operatorParams": {
       "createDirectories": "Directories where I can create files",

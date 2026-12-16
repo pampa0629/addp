@@ -20,6 +20,18 @@
       "depthSlider": "Depth layer",
       "play": "Play",
       "pause": "Pause",
+      "path": {
+        "open": "Path section",
+        "title": "Along-path section",
+        "draw": "Click to add vertices. Drag to rotate.",
+        "build": "Build section",
+        "clear": "Clear path",
+        "invalid": "Adjacent vertices must be distinct and not antipodal. Add an intermediate point.",
+        "limit": "A path supports up to {count} vertices.",
+        "samples": "{count} stations · {layers}/{total} layers",
+        "distance": "Distance",
+        "failed": "Could not read the path section. Check the source and read access."
+      },
       "region": {
         "open": "Surface region",
         "leave": "Back to coordinate sections",
@@ -1389,7 +1401,8 @@
       "generateModel3DGLBExecutionFailed": "GLB quick view generation execution failed",
       "generateModel3DGLBTimeout": "GLB quick view generation is still running; refresh later to view it",
       "generateModel3DGLBFailed": "Failed to submit GLB quick view generation",
-      "quickViewSourceAuthorizationRequired": "Could not obtain read authorization for the original model and its related files. Check source data read permissions.",
+      "tiffMetadataIncomplete": "COG generation requires a TIFF extent, a declared CRS and complete file versions. Run a deep refresh and check the source files.",
+      "quickViewSourceAuthorizationRequired": "Could not obtain read authorization for the source file and its related files. Check source data read permissions.",
       "quickViewSourceCompositionIncomplete": "The original model and related file composition is incomplete. Rescan the model directory before generating a quick view.",
       "quickViewPermissionDenied": "Quick view generation is not permitted. Check functional permissions and source data read authorization.",
       "model3DGLBMissingIdentity": "Missing 3D model item identity; cannot generate GLB quick view",

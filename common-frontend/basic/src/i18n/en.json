@@ -1527,7 +1527,6 @@
     "filePathPlaceholder": "/path/to/data.sqlite or .spatialite",
     "nfsServer": "NFS Server",
     "nfsExportPath": "Export Path",
-    "nfsPublicationStagingPath": "Private publication staging directory",
     "nfsAccessMode": "Access Mode",
     "nfsAccessModeRw": "Read-Write (rw)",
     "nfsAccessModeRo": "Read-Only (ro)",
@@ -1549,6 +1548,7 @@
     "scheduledScanHint": "Automatically scan at the configured frequency to keep metadata up to date",
     "scanFrequency": "Frequency",
     "scanDepth": "Scan Depth",
+    "scheduledBasic": "Basic scan",
     "deepScanFixed": "Deep scan",
     "deepScanFixedHint": "Scheduled scans default to deep scan and can be adjusted when needed",
     "weekly_days": {
@@ -1564,7 +1564,6 @@
     "authSourcePlaceholder": "For example, admin; defaults to admin",
     "hints": {
       "nfs": "NFS filesystem uses IP-based access control, no username/password required. Enter the NFS server address and export path (e.g. /exports/data).",
-      "nfsPublicationStaging": "Pre-existing relative directory in this export, on the target filesystem, owned by the service UID with mode 0700.",
       "dorisPassword": "Doris default root user has no password. Leave blank if no password is set.",
       "clickhousePassword": "ClickHouse default user has no password. Default ports: 9000 (Native), 8123 (HTTP)",
       "mongoAuth": "MongoDB default port: 27017. The username and authentication database define the login principal; MongoDB user roles control which databases and collections are available. The default database only sets the initial workbench selection.",
@@ -1734,6 +1733,10 @@
   },
   "roles": {
     "platform": {
+      "ai_workflow_runtime": {
+        "name": "AI Workflow Platform Runtime",
+        "description": "Lets AI Workflow register its workflow engine and update its status on the platform."
+      },
       "asset_runtime": {
         "name": "Asset Platform Runtime",
         "description": "Registers the Asset module and sends runtime heartbeats without user or tenant business permissions."
@@ -1745,6 +1748,10 @@
       "develop_runtime": {
         "name": "Develop Platform Runtime",
         "description": "Registers the Develop module and task provider without data access permissions."
+      },
+      "inference_runtime": {
+        "name": "Inference Platform Runtime",
+        "description": "Lets Inference register its service and report runtime metrics to the platform."
       },
       "meta_runtime": {
         "name": "Meta Platform Runtime",
@@ -1771,6 +1778,10 @@
       "agent_runtime": {
         "name": "Agent Execution Runtime",
         "description": "Lets Agent invoke inference capabilities and read engine descriptors within a tenant."
+      },
+      "ai_workflow_runtime": {
+        "name": "AI Workflow Tenant Runtime",
+        "description": "Lets AI Workflow run semantic segmentation under the current tenant’s execution authorization."
       },
       "copilot_runtime": {
         "name": "Copilot Execution Runtime",
@@ -1799,6 +1810,10 @@
       "graph_runtime": {
         "name": "Knowledge Graph Execution Runtime",
         "description": "Lets Graph invoke knowledge graph extraction and read business entities, entity relations, and engine information."
+      },
+      "inference_runtime": {
+        "name": "Inference Tenant Runtime",
+        "description": "Lets Inference verify the current tenant’s semantic segmentation execution with Develop."
       },
       "manager_runtime": {
         "name": "Data Management Execution Runtime",

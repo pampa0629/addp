@@ -1527,7 +1527,6 @@
     "filePathPlaceholder": "/path/to/data.sqlite 或 .spatialite",
     "nfsServer": "NFS 服务器",
     "nfsExportPath": "导出路径",
-    "nfsPublicationStagingPath": "私有发布暂存目录",
     "nfsAccessMode": "访问模式",
     "nfsAccessModeRw": "读写 (rw)",
     "nfsAccessModeRo": "只读 (ro)",
@@ -1549,6 +1548,7 @@
     "scheduledScanHint": "按设定的频率自动扫描，保持元数据最新",
     "scanFrequency": "扫描频率",
     "scanDepth": "扫描深度",
+    "scheduledBasic": "基础扫描",
     "deepScanFixed": "深度扫描",
     "deepScanFixedHint": "定时扫描默认使用深度扫描，可按需调整",
     "weekly_days": {
@@ -1564,7 +1564,6 @@
     "authSourcePlaceholder": "例如 admin；不填时使用 admin",
     "hints": {
       "nfs": "NFS 文件系统，基于 IP 访问控制，无需用户名密码。server 填写 NFS 服务器地址，export_path 填写导出路径（如 /exports/data）。",
-      "nfsPublicationStaging": "导出内预先存在的相对目录；须与目标同文件系统、服务账号所有且权限为 0700。",
       "dorisPassword": "Doris 默认 root 用户无密码，可留空。如已设置密码请填写。",
       "clickhousePassword": "ClickHouse 默认 default 用户无密码。默认端口: 9000 (Native), 8123 (HTTP)",
       "mongoAuth": "MongoDB 默认端口：27017。用户名和认证数据库决定登录主体；可访问的数据库和集合由 MongoDB 用户角色控制。默认数据库仅用于打开工作台时的初始选择。",
@@ -1734,6 +1733,10 @@
   },
   "roles": {
     "platform": {
+      "ai_workflow_runtime": {
+        "name": "AI 工作流平台运行时",
+        "description": "供 AI Workflow 在平台登记工作流引擎并更新运行状态。"
+      },
       "asset_runtime": {
         "name": "资产服务平台运行时",
         "description": "供 Asset 服务注册模块和发送运行时心跳，不授予用户或租户业务权限。"
@@ -1745,6 +1748,10 @@
       "develop_runtime": {
         "name": "开发服务平台运行时",
         "description": "供 Develop 服务注册模块和任务提供者，不授予数据访问权限。"
+      },
+      "inference_runtime": {
+        "name": "AI 推理平台运行时",
+        "description": "供 Inference 在平台注册推理服务并上报运行指标。"
       },
       "meta_runtime": {
         "name": "元数据服务平台运行时",
@@ -1771,6 +1778,10 @@
       "agent_runtime": {
         "name": "Agent 执行运行时",
         "description": "供 Agent 在租户范围内调用推理能力并读取引擎描述。"
+      },
+      "ai_workflow_runtime": {
+        "name": "AI 工作流租户运行时",
+        "description": "供 AI Workflow 在当前租户的执行授权范围内调用语义分割。"
       },
       "copilot_runtime": {
         "name": "Copilot 执行运行时",
@@ -1799,6 +1810,10 @@
       "graph_runtime": {
         "name": "知识图谱执行运行时",
         "description": "供 Graph 调用图谱抽取能力，并读取业务实体、实体关系和引擎信息。"
+      },
+      "inference_runtime": {
+        "name": "AI 推理租户运行时",
+        "description": "供 Inference 向 Develop 核验当前租户的语义分割执行记录。"
       },
       "manager_runtime": {
         "name": "数据管理执行运行时",

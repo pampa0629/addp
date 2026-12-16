@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/engine/plugins/kafka"
 	"github.com/addp/common/engine/plugins/postgresql"
+	pluginshared "github.com/addp/common/engine/plugins/shared"
 	commonExecution "github.com/addp/common/execution"
 	commonModels "github.com/addp/common/models"
 	commonSpatial "github.com/addp/common/spatial"
@@ -141,7 +144,7 @@ func TestDataSessionRunnerConsumesRegisteredPostgreSQLCDCGeneration(t *testing.T
 		ProtectionGate: allowSourceProtectionGate{},
 		Resolver:       resolver, States: states, Progress: progress,
 		WithCDCTargetWrite: allowTestCDCTarget, ReadCDCTargetConnection: fixtureCDCTargetConnection(resolver), CheckCDCSource: acceptTestCDCSource, Captures: &fakeCaptureStore{resource: &models.CaptureResource{
-			TaskID: 42, TenantID: 7, ConnectorName: "addp-cdc.7.42.1", SourceEngineID: 12, SourceType: models.CaptureSourcePostgreSQL, Status: models.CaptureStatusRunning,
+			TaskID: 42, TenantID: 7, Generation: 1, ConnectorName: "addp-cdc.7.42.1", SourceEngineID: 12, SourceType: models.CaptureSourcePostgreSQL, Status: models.CaptureStatusRunning,
 			TopicName: "__addp_cdc.7.42.1", ConsumerGroup: "__addp_cdc_consumer.7.42.1",
 			SourceIdentity: "addp://engine/12/path/public/orders?type=table",
 			SourceDatabase: "business", SourceSchema: "public", SourceTable: "orders",
@@ -165,7 +168,13 @@ func TestDataSessionRunnerConsumesRegisteredPostgreSQLCDCGeneration(t *testing.T
 	done := make(chan error, 1)
 	go func() { done <- runner.Run(ctx, claim) }()
 	select {
-	case <-progress.committed:
+	case got := <-progress.committed:
+		if got.TargetWriteGeneration != 1 {
+			t.Fatalf("missing snapshot write generation: %+v", got)
+		}
+		if source.options.InitialPosition != plugin.ChangeStreamInitialZero || len(source.options.CommittedPositions) != 0 {
+			t.Fatal("CDC must request offset zero without manufacturing a committed position")
+		}
 		if source.options.ConsumerGroup != "__addp_cdc_consumer.7.42.1" {
 			t.Fatalf("consumer group = %q", source.options.ConsumerGroup)
 		}
@@ -188,17 +197,45 @@ func TestDataSessionRunnerConsumesRegisteredPostgreSQLCDCGeneration(t *testing.T
 	}
 }
 
+func snapshotCompletionRecord(offset int64) plugin.ChangeRecord {
+	return plugin.ChangeRecord{
+		Partition: "0", Offset: offset, Position: kafkaOffsetPosition("0", offset+1),
+		Value: []byte(`{"id":"n","type":"COMPLETED","aggregate_type":"Initial Snapshot","additional_data":{"connector_name":"owned"},"timestamp":1}`),
+	}
+}
+
+func snapshotTestRunner(source *fakeChangeStreamProvider, target *fakeChangeApplyProvider, states *fakeContinuousStateStore, progress *fakeContinuousProgressStore, scanner *fakePreparedTargetMetadataScanner) *DataSessionRunner {
+	caps := (&postgresql.PostgreSQLPlugin{}).Capabilities()
+	resolver := planner.StaticEngineResolver{20: {Type: "postgresql", Capabilities: &caps, ConnInfo: plugin.ConnectionInfo{"host": "unused"}}}
+	return &DataSessionRunner{
+		ProtectionGate: allowSourceProtectionGate{}, States: states, Progress: progress, MetadataScanner: scanner,
+		Resolver: resolver, WithCDCTargetWrite: allowTestCDCTarget, ReadCDCTargetConnection: fixtureCDCTargetConnection(resolver), CheckCDCSource: acceptTestCDCSource,
+		Captures: &fakeCaptureStore{resource: &models.CaptureResource{
+			TaskID: 42, TenantID: 7, Generation: 1, ConnectorName: "owned", SourceEngineID: 12,
+			SourceType: models.CaptureSourcePostgreSQL, Status: models.CaptureStatusRunning, TopicName: "owned", ConsumerGroup: "owned",
+			SourceIdentity: "addp://engine/12/path/public/orders?type=table", SourceDatabase: "business", SourceSchema: "public", SourceTable: "orders",
+			TopicCreated: true, ConnectorCreated: true,
+		}},
+		InfraKafkaConnection: plugin.ConnectionInfo{"bootstrap_servers": "infra"},
+		GetPlugin: func(kind string) (plugin.EnginePlugin, error) {
+			if kind == "kafka" {
+				return source, nil
+			}
+			return target, nil
+		},
+	}
+}
+
 func TestDataSessionRunnerPersistsSnapshotPhaseAcrossBatchesAndSessions(t *testing.T) {
 	for _, scan := range []bool{false, true} {
 		for _, resumed := range []bool{false, true} {
 			t.Run(fmt.Sprintf("scan_%t/resumed_%t", scan, resumed), func(t *testing.T) {
-				caps := (&postgresql.PostgreSQLPlugin{}).Capabilities()
 				target := &fakeChangeApplyProvider{}
 				states := &fakeContinuousStateStore{target: target}
 				if resumed {
 					states.initialStates = []models.SyncState{{ID: 1, TaskID: 42, Partition: "0", PositionType: plugin.ChangeStreamPositionTypeKafkaOffset, PositionVersion: plugin.ChangeStreamPositionVersionV1, Position: positionJSON(withDatabaseCDCInitialSnapshotCommitted(kafkaOffsetPosition("0", 1)))}}
 				}
-				first := plugin.ChangeRecord{Partition: "0", Offset: 0, Position: kafkaOffsetPosition("0", 1), Value: []byte(`{"id":"n","type":"COMPLETED","aggregate_type":"Initial Snapshot","additional_data":{"connector_name":"owned"},"timestamp":1}`)}
+				first := snapshotCompletionRecord(0)
 				if resumed {
 					first = plugin.ChangeRecord{Partition: "0", Offset: 1, Position: kafkaOffsetPosition("0", 2), Key: []byte(`{"id":1}`), Value: []byte(debeziumEnvelope("c", `null`, `{"id":1}`, "business", "public", "orders"))}
 				}
@@ -206,18 +243,7 @@ func TestDataSessionRunnerPersistsSnapshotPhaseAcrossBatchesAndSessions(t *testi
 				reader := &fakeChangeStreamReader{batches: []*plugin.ChangeRecordBatch{{Records: []plugin.ChangeRecord{first}}, {Records: []plugin.ChangeRecord{second}}}}
 				progress := &fakeContinuousProgressStore{committed: make(chan repository.ContinuousProgress, 2)}
 				scanner := &fakePreparedTargetMetadataScanner{}
-				resolver := planner.StaticEngineResolver{20: {Type: "postgresql", Capabilities: &caps, ConnInfo: plugin.ConnectionInfo{"host": "unused"}}}
-				runner := &DataSessionRunner{ProtectionGate: allowSourceProtectionGate{}, States: states, Progress: progress, MetadataScanner: scanner,
-					Resolver:           resolver,
-					WithCDCTargetWrite: allowTestCDCTarget, ReadCDCTargetConnection: fixtureCDCTargetConnection(resolver), CheckCDCSource: acceptTestCDCSource, Captures: &fakeCaptureStore{resource: &models.CaptureResource{TaskID: 42, TenantID: 7, Generation: 1, ConnectorName: "owned", SourceEngineID: 12, SourceType: models.CaptureSourcePostgreSQL, Status: models.CaptureStatusRunning, TopicName: "owned", ConsumerGroup: "owned", SourceIdentity: "addp://engine/12/path/public/orders?type=table", SourceDatabase: "business", SourceSchema: "public", SourceTable: "orders", TopicCreated: true, ConnectorCreated: true}},
-					InfraKafkaConnection: plugin.ConnectionInfo{"bootstrap_servers": "infra"},
-					GetPlugin: func(kind string) (plugin.EnginePlugin, error) {
-						if kind == "kafka" {
-							return &fakeChangeStreamProvider{reader: reader}, nil
-						}
-						return target, nil
-					},
-				}
+				runner := snapshotTestRunner(&fakeChangeStreamProvider{reader: reader}, target, states, progress, scanner)
 				claim := continuousRunnerClaim()
 				claim.Task.TenantID = 7
 				claim.Task.Config = postgresqlCDCRunnerConfig()
@@ -254,6 +280,133 @@ func TestDataSessionRunnerPersistsSnapshotPhaseAcrossBatchesAndSessions(t *testi
 				}
 			})
 		}
+	}
+}
+
+func TestDataSessionRunnerRecoversAfterTargetCommitOutcomeIsUnknown(t *testing.T) {
+	claim := continuousRunnerClaim()
+	claim.Task.TenantID = 7
+	claim.Task.Config = postgresqlCDCRunnerConfig()
+	claim.Task.AutoScanMetadata = true
+	claim.Lease.ExecutionID = claim.Execution.ExecutionID
+	snapshot := plugin.ChangeRecord{Partition: "0", Offset: 3, Position: kafkaOffsetPosition("0", 4), Key: []byte(`{"id":1}`), Value: []byte(debeziumEnvelope("r", "null", `{"id":1}`, "business", "public", "orders"))}
+	complete := snapshotCompletionRecord(4)
+	next := plugin.ChangeRecord{Partition: "0", Offset: 5, Position: kafkaOffsetPosition("0", 6), Key: []byte(`{"id":2}`), Value: []byte(debeziumEnvelope("c", "null", `{"id":2}`, "business", "public", "orders"))}
+
+	// Model a committed target transaction with a lost reply. Use the same
+	// replay filter as the SQL providers, including the ledger-ahead case.
+	lost := errors.New("target commit outcome unknown")
+	ledger := int64(3)
+	var writes []int64
+	target := &fakeChangeApplyProvider{}
+	target.apply = func(batch *plugin.PartitionedTableChangeBatch, opts plugin.PartitionedTableChangeApplyOptions) (*plugin.PartitionedTableChangeApplyResult, error) {
+		if opts.ApplyIdentity != claim.Task.ApplyIdentity || opts.SourceIdentity != "addp://engine/12/path/public/orders?type=table" ||
+			!opts.RequireExistingLedger || batch.Partition != "0" {
+			t.Fatal("CDC target ledger identity changed")
+		}
+		start, err := kafkaNextOffset(batch.StartPosition)
+		if err != nil {
+			return nil, err
+		}
+		end, err := kafkaNextOffset(batch.EndPosition)
+		if err != nil {
+			return nil, err
+		}
+		changes, skipped, err := pluginshared.FilterAndCoalesceTableChanges(batch, opts.Keys, start, ledger, end)
+		if err != nil {
+			return nil, err
+		}
+		for _, change := range changes {
+			writes = append(writes, change.NextOffset)
+		}
+		first := ledger == 3
+		ledger = max(ledger, end)
+		if first {
+			return nil, lost
+		}
+		return &plugin.PartitionedTableChangeApplyResult{Position: kafkaOffsetPosition("0", ledger), AppliedRecords: len(changes), SkippedRecords: skipped}, nil
+	}
+	states := &fakeContinuousStateStore{target: target, initialStates: []models.SyncState{{
+		ID: 1, TaskID: 42, Partition: "0", PositionType: plugin.ChangeStreamPositionTypeKafkaOffset, PositionVersion: plugin.ChangeStreamPositionVersionV1, Position: positionJSON(kafkaOffsetPosition("0", 3)),
+	}}}
+	progress := &fakeContinuousProgressStore{committed: make(chan repository.ContinuousProgress, 4)}
+	scanner := &fakePreparedTargetMetadataScanner{scan: func(_ context.Context, got repository.RuntimeLeaseClaim, _ *planner.ContinuousPlan) error {
+		if states.committedOffset != 5 || got.Lease.OwnerInstanceID != "worker-b" {
+			t.Errorf("scan at offset %d by %s", states.committedOffset, got.Lease.OwnerInstanceID)
+		}
+		return nil
+	}}
+	first := &fakeChangeStreamProvider{reader: &fakeChangeStreamReader{batch: &plugin.ChangeRecordBatch{Records: []plugin.ChangeRecord{snapshot, complete}}}}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	err := snapshotTestRunner(first, target, states, progress, scanner).Run(ctx, claim)
+	if !errors.Is(err, lost) || ledger != 5 || !slices.Equal(writes, []int64{4}) || states.commitCalls != 0 || len(progress.committed) != 0 || scanner.calls != 0 {
+		t.Fatalf("lost reply: err=%v ledger=%d writes=%v commits=%d progress=%d scans=%d", err, ledger, writes, states.commitCalls, len(progress.committed), scanner.calls)
+	}
+
+	// A new lease replays a shorter first poll. The target ledger already
+	// covers COMPLETED, but the new session has not yet consumed it.
+	claim.Lease.OwnerInstanceID = "worker-b"
+	claim.Lease.FencingToken++
+	claim.Execution.ExecutionID = uuid.NewString()
+	claim.Lease.ExecutionID = claim.Execution.ExecutionID
+	states.expectedLease = &claim.Lease
+	exhausted := errors.New("replay exhausted")
+	resumed := &fakeChangeStreamProvider{reader: &fakeChangeStreamReader{batches: []*plugin.ChangeRecordBatch{
+		{Records: []plugin.ChangeRecord{snapshot}}, {Records: []plugin.ChangeRecord{complete}}, {Records: []plugin.ChangeRecord{next}},
+	}, endErr: exhausted}}
+	err = snapshotTestRunner(resumed, target, states, progress, scanner).Run(ctx, claim)
+	if !errors.Is(err, exhausted) {
+		t.Fatal(err)
+	}
+	if resumed.options.InitialPosition != plugin.ChangeStreamInitialZero {
+		t.Fatal("CDC takeover must retain the no-reset policy after a checkpoint")
+	}
+	if got := resumed.options.CommittedPositions["0"].Values["next_offset"]; got != "3" {
+		t.Fatalf("resume offset=%s, want 3", got)
+	}
+	if ledger != 6 || !slices.Equal(writes, []int64{4, 6}) || len(states.positions) != 3 || scanner.calls != 1 {
+		t.Fatalf("after takeover: ledger=%d writes=%v positions=%v scans=%d", ledger, writes, states.positions, scanner.calls)
+	}
+	if len(progress.committed) != 3 {
+		t.Fatalf("expected 3 progress records, got %d", len(progress.committed))
+	}
+	for i, pos := range states.positions {
+		got := <-progress.committed
+		if (got.TargetWriteGeneration == 1) != (i == 2) {
+			t.Fatalf("only new DML proves a write: batch %d progress %+v", i, got)
+		}
+		if pos.Values["next_offset"] != fmt.Sprint(i+4) || (pos.Values[databaseCDCInitialSnapshotCommittedKey] == "true") != (i >= 1) {
+			t.Fatalf("replayed position %d = %+v", i, pos)
+		}
+	}
+}
+
+func TestDataSessionRunnerRejectsUnconfirmedCDCCompletion(t *testing.T) {
+	for name, position := range map[string]plugin.ChangeStreamPosition{
+		"behind":          kafkaOffsetPosition("0", 0),
+		"wrong_partition": kafkaOffsetPosition("1", 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			claim := continuousRunnerClaim()
+			claim.Task.TenantID = 7
+			claim.Task.Config = postgresqlCDCRunnerConfig()
+			claim.Task.AutoScanMetadata = true
+			source := &fakeChangeStreamProvider{reader: &fakeChangeStreamReader{
+				batch:  &plugin.ChangeRecordBatch{Records: []plugin.ChangeRecord{snapshotCompletionRecord(0)}},
+				endErr: context.Canceled,
+			}}
+			target := &fakeChangeApplyProvider{apply: func(*plugin.PartitionedTableChangeBatch, plugin.PartitionedTableChangeApplyOptions) (*plugin.PartitionedTableChangeApplyResult, error) {
+				return &plugin.PartitionedTableChangeApplyResult{Position: position}, nil
+			}}
+			states := &fakeContinuousStateStore{target: target}
+			progress := &fakeContinuousProgressStore{committed: make(chan repository.ContinuousProgress, 1)}
+			scanner := &fakePreparedTargetMetadataScanner{}
+			err := snapshotTestRunner(source, target, states, progress, scanner).Run(context.Background(), claim)
+			if !target.applied || err == nil || !strings.Contains(err.Error(), "CDC target") || states.commitCalls != 0 || len(progress.committed) != 0 || scanner.calls != 0 {
+				t.Fatalf("unconfirmed completion: err=%v commits=%d progress=%d scans=%d", err, states.commitCalls, len(progress.committed), scanner.calls)
+			}
+		})
 	}
 }
 
@@ -632,12 +785,19 @@ func (p *fakeChangeStreamProvider) StoreSemantics() plugin.StoreSemantics {
 }
 func (p *fakeChangeStreamProvider) OpenChangeStream(_ context.Context, _ plugin.ConnectionInfo, _ plugin.EngineCatalogPath, options plugin.ChangeStreamReadOptions) (plugin.ChangeStreamReader, error) {
 	p.options = options
+	p.options.CommittedPositions = maps.Clone(options.CommittedPositions)
 	return p.reader, nil
 }
 
 type fakeCaptureStore struct {
-	resource *models.CaptureResource
-	calls    int
+	committed   *int64
+	positionErr error
+	resource    *models.CaptureResource
+	calls       int
+}
+
+func (s *fakeCaptureStore) ClaimedBufferPosition(context.Context, repository.RuntimeLeaseClaim, *models.CaptureResource) (*int64, error) {
+	return s.committed, s.positionErr
 }
 
 func (s *fakeCaptureStore) GetLatest(context.Context, uint, uint) (*models.CaptureResource, error) {
@@ -684,6 +844,7 @@ func TestDataSessionRunnerOmitsCaptureFactsForBusinessKafka(t *testing.T) {
 }
 
 type fakeChangeStreamReader struct {
+	endErr  error
 	batch   *plugin.ChangeRecordBatch
 	batches []*plugin.ChangeRecordBatch
 	sent    bool
@@ -706,6 +867,9 @@ func (r *fakeChangeStreamReader) Poll(ctx context.Context, _ int) (*plugin.Chang
 		r.sent = true
 		return r.batch, nil
 	}
+	if r.endErr != nil {
+		return nil, r.endErr
+	}
 	<-ctx.Done()
 	return nil, ctx.Err()
 }
@@ -715,6 +879,7 @@ func (r *fakeChangeStreamReader) Resume(context.Context, []string) error { retur
 func (r *fakeChangeStreamReader) Close(context.Context) error            { return nil }
 
 type fakeChangeApplyProvider struct {
+	apply          func(*plugin.PartitionedTableChangeBatch, plugin.PartitionedTableChangeApplyOptions) (*plugin.PartitionedTableChangeApplyResult, error)
 	prepared       bool
 	applied        bool
 	prepareOptions plugin.PartitionedTableChangeApplyOptions
@@ -744,12 +909,15 @@ func (p *fakeChangeApplyProvider) PreparePartitionedTableChangeApply(_ context.C
 	p.prepareOptions = options
 	return nil
 }
-func (p *fakeChangeApplyProvider) ApplyPartitionedTableChanges(_ context.Context, _ plugin.ConnectionInfo, _ plugin.EngineCatalogPath, batch *plugin.PartitionedTableChangeBatch, _ plugin.PartitionedTableChangeApplyOptions) (*plugin.PartitionedTableChangeApplyResult, error) {
+func (p *fakeChangeApplyProvider) ApplyPartitionedTableChanges(_ context.Context, _ plugin.ConnectionInfo, _ plugin.EngineCatalogPath, batch *plugin.PartitionedTableChangeBatch, opts plugin.PartitionedTableChangeApplyOptions) (*plugin.PartitionedTableChangeApplyResult, error) {
 	if p.events != nil {
 		*p.events = append(*p.events, "apply")
 	}
 	p.applied = true
 	p.lastBatch = batch
+	if p.apply != nil {
+		return p.apply(batch, opts)
+	}
 	if p.applyErr != nil {
 		return nil, p.applyErr
 	}
@@ -757,6 +925,7 @@ func (p *fakeChangeApplyProvider) ApplyPartitionedTableChanges(_ context.Context
 }
 
 type fakeContinuousStateStore struct {
+	expectedLease   *models.RuntimeLease
 	target          *fakeChangeApplyProvider
 	committedOffset int64
 	events          *[]string
@@ -776,8 +945,11 @@ func (s *fakeContinuousStateStore) ClaimContinuousPartition(context.Context, uin
 	}
 	return &models.SyncState{ID: 1, TaskID: 42, Partition: "0", PositionType: plugin.ChangeStreamPositionTypeKafkaOffset, PositionVersion: plugin.ChangeStreamPositionVersionV1}, nil
 }
-func (s *fakeContinuousStateStore) CommitContinuousPosition(_ context.Context, _, _ uint, _ uint64, _ uint64, _ string, position models.JSONMap, _ string) error {
+func (s *fakeContinuousStateStore) CommitContinuousPosition(_ context.Context, _, _ uint, _ uint64, token uint64, owner string, position models.JSONMap, executionID string) error {
 	s.commitCalls++
+	if lease := s.expectedLease; lease != nil && (token != lease.FencingToken || owner != lease.OwnerInstanceID || executionID != lease.ExecutionID) {
+		return errors.New("position committed with wrong lease")
+	}
 	if s.events != nil {
 		*s.events = append(*s.events, "commit")
 	}
@@ -1017,7 +1189,7 @@ func TestCDCRequiresExactClaimedTargetBeforeOpeningProvider(t *testing.T) {
 	claim.Task.TenantID = 7
 	claim.Task.Config = postgresqlCDCRunnerConfig()
 	claim.CDCClaimProof = uuid.NewString()
-	for _, name := range []string{"denied", "wrong table", "wrong engine"} {
+	for _, name := range []string{"denied", "unavailable", "changed", "wrong table", "wrong engine"} {
 		t.Run(name, func(t *testing.T) {
 			lookupCalled := false
 			runner := DataSessionRunner{
@@ -1036,6 +1208,12 @@ func TestCDCRequiresExactClaimedTargetBeforeOpeningProvider(t *testing.T) {
 					lookupCalled = true
 					if got.Task.ID != claim.Task.ID || got.CDCClaimProof != claim.CDCClaimProof || got.Execution.ExecutionID != claim.Execution.ExecutionID {
 						t.Fatal("target lookup did not carry the current claim")
+					}
+					if name == "unavailable" {
+						return nil, &client.TenantAPIError{StatusCode: 503}
+					}
+					if name == "changed" {
+						return nil, &client.TenantAPIError{StatusCode: 409}
 					}
 					if name == "denied" {
 						return nil, errors.New("target approval denied")
@@ -1061,8 +1239,147 @@ func TestCDCRequiresExactClaimedTargetBeforeOpeningProvider(t *testing.T) {
 					return nil, nil
 				},
 			}
-			if err := runner.Run(t.Context(), claim); err == nil || !lookupCalled {
+			err := runner.Run(t.Context(), claim)
+			if err == nil || !lookupCalled {
 				t.Fatalf("expected rejection from target lookup, called=%v err=%v", lookupCalled, err)
+			}
+			store := &fakeLeaseStore{desiredState: models.TaskDesiredStateRunning, finished: make(chan finishCall, 1)}
+			(&Supervisor{repo: store}).finishSession(claim, err)
+			want := "cdc_target_changed"
+			if name == "denied" {
+				want = "cdc_target_unverified"
+			}
+			if name == "unavailable" {
+				want = "cdc_target_connection_unavailable"
+			}
+			if got := <-store.finished; got.code != want {
+				t.Fatalf("failure code = %q, want %q", got.code, want)
+			}
+		})
+	}
+}
+
+func TestCDCBufferLossRequiresVerifiedPrefixLoss(t *testing.T) {
+	plan := &planner.ContinuousPlan{CDC: &planner.DatabaseCDCSourcePlan{Generation: 3}}
+	for _, err := range []error{context.DeadlineExceeded, errors.New("Kafka required position is no longer retained"),
+		&kafka.PositionLostError{Partition: "0", Next: 7, Earliest: 7}, &kafka.PositionLostError{Partition: "0", Next: 9, Earliest: 7},
+		&kafka.PositionLostError{Partition: "1", Next: 2, Earliest: 7}} {
+		if classifySourceError(plan, err) != err {
+			t.Fatalf("incorrect permanent refusal: %v", err)
+		}
+	}
+	err := fmt.Errorf("open: %w", &kafka.PositionLostError{Partition: "0", Next: 2, Earliest: 7})
+	if classifySourceError(&planner.ContinuousPlan{}, err) != err {
+		t.Fatal("business stream classified as CDC")
+	}
+	var gap *bufferLossError
+	if !errors.As(classifySourceError(plan, err), &gap) || gap.loss.Generation != 3 {
+		t.Fatal("missing verified CDC gap")
+	}
+}
+
+func TestCDCStartupFailureChecksCurrentBuffer(t *testing.T) {
+	next := int64(14)
+	denied := errors.New("target denied")
+	for _, tc := range []struct {
+		name             string
+		failed           bool
+		next             *int64
+		earliest, latest int64
+		probeErr         error
+		wantLoss         bool
+	}{
+		{"capture failed", true, &next, 23, 29, nil, true},
+		{"target denied", false, &next, 23, 29, nil, true},
+		{"before first commit", true, nil, 1, 1, nil, true},
+		{"first offset retained", false, nil, 0, 29, nil, false},
+		{"exact boundary", false, &next, 14, 29, nil, false},
+		{"capture failed but retained", true, &next, 0, 29, nil, false},
+		{"broker unavailable", false, &next, 23, 29, errors.New("offline"), false},
+		{"inverted range", false, &next, 23, 22, nil, false},
+		{"ahead", false, &next, 0, 13, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			claim := continuousRunnerClaim()
+			claim.Task.TenantID = 7
+			claim.Task.Config = postgresqlCDCRunnerConfig()
+			runner := snapshotTestRunner(nil, nil, &fakeContinuousStateStore{}, &fakeContinuousProgressStore{}, nil)
+			store := runner.Captures.(*fakeCaptureStore)
+			store.committed = tc.next
+			store.resource.BufferObservation = models.JSONMap{"status": "available", "recovery_state": "lost", "earliest_offset": "99"}
+			if tc.failed {
+				store.resource.Status = models.CaptureStatusFailed
+			}
+			runner.ReadCDCTargetConnection = func(context.Context, repository.RuntimeLeaseClaim) (*client.CDCTargetConnection, error) {
+				if tc.failed {
+					t.Fatal("failed capture resolved target")
+				}
+				return nil, denied
+			}
+			runner.GetPlugin = func(string) (plugin.EnginePlugin, error) {
+				t.Fatal("opened provider on startup failure")
+				return nil, nil
+			}
+			probes := 0
+			runner.readBufferOffsets = func(ctx context.Context, info plugin.ConnectionInfo, topic string) (int64, int64, error) {
+				probes++
+				if _, ok := ctx.Deadline(); !ok || topic != store.resource.TopicName || info["bootstrap_servers"] != "infra" {
+					t.Fatal("wrong probe scope")
+				}
+				return tc.earliest, tc.latest, tc.probeErr
+			}
+			err := runner.Run(t.Context(), claim)
+			var gap *bufferLossError
+			if probes != 1 || errors.As(err, &gap) != tc.wantLoss {
+				t.Fatalf("probes=%d loss=%t", probes, gap != nil)
+			}
+			if tc.wantLoss {
+				var required int64
+				if tc.next != nil {
+					required = *tc.next
+				}
+				if gap.loss != (models.CDCBufferLoss{Generation: 1, Partition: "0", NextOffset: required, EarliestOffset: tc.earliest}) {
+					t.Fatal("wrong gap evidence")
+				}
+			} else if (!tc.failed && !errors.Is(err, denied)) || (tc.failed && (err == nil || !strings.Contains(err.Error(), "not running"))) {
+				t.Fatal("lost startup failure")
+			}
+		})
+	}
+}
+
+func TestCDCStartupFailureDoesNotProbeUnverifiedGeneration(t *testing.T) {
+	for _, reason := range []string{"cancelled", "source", "topic", "connector", "lease", "position"} {
+		t.Run(reason, func(t *testing.T) {
+			claim := continuousRunnerClaim()
+			claim.Task.TenantID = 7
+			claim.Task.Config = postgresqlCDCRunnerConfig()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			runner := snapshotTestRunner(nil, nil, &fakeContinuousStateStore{}, &fakeContinuousProgressStore{}, nil)
+			store := runner.Captures.(*fakeCaptureStore)
+			store.resource.Status = models.CaptureStatusFailed
+			switch reason {
+			case "cancelled":
+				cancel()
+			case "source":
+				store.resource.SourceEngineID++
+			case "topic":
+				store.resource.TopicCreated = false
+			case "connector":
+				store.resource.ConnectorCreated = false
+			case "lease":
+				store.positionErr = repository.ErrRuntimeLeaseLost
+			case "position":
+				store.positionErr = errors.New("unreadable checkpoint")
+			}
+			runner.readBufferOffsets = func(context.Context, plugin.ConnectionInfo, string) (int64, int64, error) {
+				t.Fatal("unexpected Kafka probe")
+				return 0, 0, nil
+			}
+			var gap *bufferLossError
+			if err := runner.Run(ctx, claim); err == nil || errors.As(err, &gap) {
+				t.Fatal("unverified generation classified as lost")
 			}
 		})
 	}

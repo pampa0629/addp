@@ -22,9 +22,12 @@ for (const locale of ['zh-cn', 'en']) test(`CDC risk alerts show task generation
 })
 
 test('CDC task actions are absent without task and execution permissions', async ({ page }) => {
-  await cdcTaskBackend(page, { alerts, permissions: ['monitor.alert_rule.read', 'monitor.alert_incident.read'] })
+  const blocked = { ...alerts[0], id: 3, severity: 'warning', signal_code: 'cdc_target_write_blocked',
+    details: { generation: '3', reason: 'approval_missing', trigger_seconds: 0 } }
+  await cdcTaskBackend(page, { alerts: [...alerts, blocked], permissions: ['monitor.alert_rule.read', 'monitor.alert_incident.read'] })
   await page.goto('/alerts')
-  await expect(page.getByTestId('cdc-alert-reason')).toHaveCount(2)
+  await expect(page.getByTestId('cdc-alert-reason')).toHaveCount(3)
+  await expect(page.getByTestId('cdc-alert-reason').last()).toContainText('缺少目标表写入批准')
   await expect(page.getByTestId('cdc-alert-open-task')).toHaveCount(0)
   await expect(page.getByRole('button', { name: '确认', exact: true })).toHaveCount(0)
 })
@@ -74,4 +77,24 @@ for (const locale of ['zh-cn', 'en']) test(`CDC rule form selects only current t
   expect(saved.backlog_threshold).toBe('9007199254740993')
   expect(saved.rule_type).toBe('cdc_backlog_high')
   expect(saved.severity).toBe('warning')
+})
+
+for (const locale of ['zh-cn', 'en']) test(`CDC target warnings distinguish confirmed blocks from verification gaps (${locale})`, async ({ page }) => {
+  const reasons = ['approval_revoked', 'approval_expired', 'connection_unavailable', 'unverified']
+  const warnings = reasons.map((reason, i) => ({
+    ...alerts[0], id: i + 1, source_task_id: String(7 + i), severity: 'warning',
+    signal_code: reason === 'unverified' ? 'cdc_target_write_unverified' : 'cdc_target_write_blocked',
+    details: { generation: '4', reason, trigger_seconds: [0, 0, 60, 300][i] }
+  }))
+  await cdcTaskBackend(page, { locale, alerts: warnings, permissions: ['monitor.alert_rule.read', 'monitor.alert_incident.read', 'monitor.execution.read', 'transfer.task.read'] })
+  await page.goto('/alerts')
+  const evidence = page.getByTestId('cdc-alert-reason')
+  await expect(evidence).toHaveCount(4)
+  await expect(evidence).toContainText(locale === 'en'
+    ? [/generation 4.*revoked/, /expired/, /60 seconds.*target connection/, /300 seconds.*Approval may still be valid/]
+    : [/捕获代次 4.*批准已撤销/, /批准已到期/, /60 秒.*目标连接/, /300 秒.*不能据此判定批准失效/])
+  await expect(page.getByText(locale === 'en' ? 'CDC target write status remains unverified' : 'CDC 目标写入状态持续无法核验', { exact: true })).toBeVisible()
+  await expect(page.getByTestId('cdc-alert-open-task')).toHaveCount(4)
+  await page.getByTestId('cdc-alert-open-task').first().click()
+  await expect(page).toHaveURL(/cdc-resources\?view=tasks&task_id=7/)
 })

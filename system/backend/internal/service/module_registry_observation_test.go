@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	commonapi "github.com/addp/common/api"
 	"github.com/addp/system/internal/models"
 	"github.com/addp/system/internal/repository"
 	"gorm.io/driver/sqlite"
@@ -275,7 +276,7 @@ func TestRuntimeNodesLocateWorkersWithoutChangingRoutingFacts(t *testing.T) {
 		t.Fatal(err)
 	}
 	before, _ := registry.GetModule("meta")
-	revision, err := repo.GetRegistryRevision()
+	revision, err := repo.GetRegistryRevision(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -295,7 +296,7 @@ func TestRuntimeNodesLocateWorkersWithoutChangingRoutingFacts(t *testing.T) {
 		t.Fatal(err)
 	}
 	after, _ := registry.GetModule("meta")
-	afterRevision, err := repo.GetRegistryRevision()
+	afterRevision, err := repo.GetRegistryRevision(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,7 +319,7 @@ func TestRuntimeNodesLocateWorkersWithoutChangingRoutingFacts(t *testing.T) {
 		t.Fatal(err)
 	}
 	before, _ = registry.GetModule("meta")
-	revision, err = repo.GetRegistryRevision()
+	revision, err = repo.GetRegistryRevision(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -327,7 +328,7 @@ func TestRuntimeNodesLocateWorkersWithoutChangingRoutingFacts(t *testing.T) {
 		t.Fatal(err)
 	}
 	after, _ = registry.GetModule("meta")
-	afterRevision, err = repo.GetRegistryRevision()
+	afterRevision, err = repo.GetRegistryRevision(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -343,7 +344,7 @@ func TestHostNodeIPsAreIndependentCanonicalRuntimeObservations(t *testing.T) {
 	if err := registry.Register(request); err != nil {
 		t.Fatal(err)
 	}
-	revision, err := repo.GetRegistryRevision()
+	revision, err := repo.GetRegistryRevision(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -369,7 +370,7 @@ func TestHostNodeIPsAreIndependentCanonicalRuntimeObservations(t *testing.T) {
 	if err != nil || oldTotal != 0 {
 		t.Fatalf("old IP remains: %d %v", oldTotal, err)
 	}
-	after, err := repo.GetRegistryRevision()
+	after, err := repo.GetRegistryRevision(t.Context())
 	if err != nil || after != revision {
 		t.Fatalf("node IP changed routing revision: %d->%d %v", revision, after, err)
 	}
@@ -389,5 +390,140 @@ func TestHostNodeIPsAreIndependentCanonicalRuntimeObservations(t *testing.T) {
 		if _, _, err := registry.ListModuleRuntimeInstances(models.ModuleRuntimeInstanceFilter{NodeIP: invalid, Page: 1, PageSize: 10}); !errors.Is(err, ErrInvalidModuleRuntimeInstanceQuery) {
 			t.Fatalf("invalid query %q: %v", invalid, err)
 		}
+	}
+}
+
+func TestLiveHeartbeatAndIdleSweepAvoidLifecycleWork(t *testing.T) {
+	registry, repo, db := newObservationRegistry(t)
+	publishForTest(t, registry, "manager")
+	if err := registry.Register(&models.ModuleRegistrationRequest{
+		ModuleName: "manager", InstanceID: "backend-a", Role: models.ModuleRuntimeRoleBackend,
+		ModuleURL: "http://manager-a:8081", ProcessStartedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Count SQL statements that target stop/status fields, even on a no-op write.
+	if err := db.Exec(`CREATE TABLE status_writes (id INTEGER);
+		CREATE TRIGGER count_status_writes AFTER UPDATE OF status, stopped_at, stop_reason
+		ON module_runtime_instances BEGIN INSERT INTO status_writes VALUES (NEW.id); END`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.SendHeartbeat("manager", "backend-a"); err != nil {
+		t.Fatal(err)
+	}
+	var writes int64
+	if err := db.Table("status_writes").Count(&writes).Error; err != nil {
+		t.Fatal(err)
+	}
+	if writes != 0 {
+		t.Errorf("live heartbeat touched lifecycle fields %d times", writes)
+	}
+	var scans, inTx int
+	if err := db.Callback().Query().Before("gorm:query").Register("test:expiry_scan", func(tx *gorm.DB) {
+		if tx.Statement.Table == "module_runtime_instances" && !tx.DryRun {
+			scans++
+			if _, ok := tx.Statement.ConnPool.(gorm.TxCommitter); ok {
+				inTx++
+			}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := repo.MarkStaleModules(time.Now()); err != nil || changed || scans != 1 || inTx != 0 {
+		t.Errorf("idle sweep changed=%v scans=%d transactional=%d err=%v", changed, scans, inTx, err)
+	}
+	t.Logf("live lifecycle writes=%d idle scans=%d transactional=%d", writes, scans, inTx)
+	if changed, err := repo.MarkStaleModules(time.Now().Add(time.Hour)); err != nil || !changed {
+		t.Fatalf("expire: changed=%v err=%v", changed, err)
+	}
+	if result, err := registry.SendHeartbeatWithResult("manager", "backend-a"); err != nil || !result.Recovered || !result.RegistryChanged {
+		t.Fatalf("recover: result=%+v err=%v", result, err)
+	}
+	var restored models.ModuleRuntimeInstance
+	if err := db.First(&restored).Error; err != nil || restored.Status != models.ModuleRuntimeStatusUp || restored.StoppedAt != nil || restored.StopReason != "" {
+		t.Fatalf("recovery did not clear stop fields: %v", err)
+	}
+}
+
+func TestHeartbeatRenewsLiveLeaseWithoutReadingInstanceAndRecoversAtomically(t *testing.T) {
+	registry, repo, db := newObservationRegistry(t)
+	publishForTest(t, registry, "manager")
+	if err := registry.Register(&models.ModuleRegistrationRequest{
+		ModuleName: "manager", InstanceID: "backend-a", Role: models.ModuleRuntimeRoleBackend,
+		ModuleURL: "http://manager-a:8081", ProcessStartedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	revision, err := repo.GetRegistryRevision(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reads, writes := 0, 0
+	if err := db.Callback().Query().Before("gorm:query").Register("count_reads", func(tx *gorm.DB) {
+		// GORM also builds the module-name subquery through the query callback.
+		if !tx.DryRun {
+			reads++
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Callback().Update().Before("gorm:update").Register("count_updates", func(*gorm.DB) { writes++ }); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	outcome, err := repo.UpdateHeartbeatWithResult("manager", "backend-a", time.Minute)
+	if err != nil || outcome.Recovered || outcome.RegistryChanged || reads != 0 || writes != 1 {
+		t.Fatalf("live renewal: outcome=%+v reads=%d updates=%d err=%v", outcome, reads, writes, err)
+	}
+	var instance models.ModuleRuntimeInstance
+	if err := db.First(&instance).Error; err != nil {
+		t.Fatal(err)
+	}
+	if instance.LastHeartbeat.Before(start) || !instance.LeaseExpiresAt.Equal(instance.LastHeartbeat.Add(time.Minute)) {
+		t.Fatalf("incorrect lease: %v -> %v", instance.LastHeartbeat, instance.LeaseExpiresAt)
+	}
+	if _, err := repo.UpdateHeartbeat("meta", "backend-a", time.Minute); !errors.Is(err, commonapi.ErrNotFound) {
+		t.Fatalf("wrong module: %v", err)
+	}
+
+	expired := start.Add(-time.Minute)
+	if err := db.Model(&instance).Update("lease_expires_at", expired).Error; err != nil {
+		t.Fatal(err)
+	}
+	if outcome, err := repo.UpdateHeartbeatWithResult("manager", "backend-a", time.Minute); err != nil || !outcome.Recovered || !outcome.RegistryChanged {
+		t.Fatalf("expired lease: outcome=%+v err=%v", outcome, err)
+	}
+	if got, err := repo.GetRegistryRevision(t.Context()); err != nil || got != revision+1 {
+		t.Fatalf("revision=%d want %d err=%v", got, revision+1, err)
+	}
+	if err := registry.Register(&models.ModuleRegistrationRequest{
+		ModuleName: "manager", InstanceID: "worker-a", Role: models.ModuleRuntimeRoleWorker, ProcessStartedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var worker models.ModuleRuntimeInstance
+	if err := db.Where("instance_id = ?", "worker-a").First(&worker).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&worker).Update("lease_expires_at", expired).Error; err != nil {
+		t.Fatal(err)
+	}
+	if outcome, err := repo.UpdateHeartbeatWithResult("manager", "worker-a", time.Minute); err != nil || !outcome.Recovered || outcome.RegistryChanged {
+		t.Fatalf("worker recovery: outcome=%+v err=%v", outcome, err)
+	}
+
+	// A failed topology change must leave the previous lease intact.
+	if err := db.Model(&instance).Update("lease_expires_at", expired).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Delete(&models.ModuleRegistryState{}, 1).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.UpdateHeartbeat("manager", "backend-a", time.Minute); err == nil {
+		t.Fatal("renewed expired lease without revision")
+	}
+	if err := db.First(&instance).Error; err != nil || !instance.LeaseExpiresAt.Equal(expired) {
+		t.Fatalf("lease after rollback=%v err=%v", instance.LeaseExpiresAt, err)
 	}
 }

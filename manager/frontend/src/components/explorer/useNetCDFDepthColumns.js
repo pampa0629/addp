@@ -1,5 +1,5 @@
 import { onScopeDispose, shallowReactive, watch } from 'vue'
-import { readDepthProfile } from '@/utils/netcdfGlobe'
+import { readDepthColumns } from '@/utils/netcdfGlobe'
 
 export const cellKey = ({ x, y }) => y + ',' + x
 
@@ -9,24 +9,27 @@ export function useNetCDFDepthColumns(props) {
   const columns = shallowReactive(new Map())
   let queue = Promise.resolve()
 
-  function read(cell) {
-    const key = cellKey(cell)
+  function enqueue(cells) {
+    const keys = cells.map(cellKey)
+    const target = props.target
     const controller = new AbortController()
     const { signal } = controller
-    const target = { ...props.target, x: cell.x, y: cell.y }
-    columns.set(key, { controller })
+    keys.forEach(key => columns.set(key, { controller }))
     queue = queue.then(async () => {
       if (signal.aborted) return
       try {
-        const samples = await readDepthProfile(target, props.loadSlice, signal)
-        if (!signal.aborted) columns.set(key, { samples })
+        const samples = await readDepthColumns(target, cells, props.loadSlice, signal)
+        if (!signal.aborted) keys.forEach((key, i) => columns.set(key, { samples: samples[i] }))
       } catch {
-        if (!signal.aborted) columns.set(key, { failed: true })
+        if (!signal.aborted) keys.forEach(key => columns.set(key, { failed: true }))
       }
     })
   }
 
   watch([() => props.target, () => props.pins], ([target, pins]) => {
+    if (target?.samples && !columns.has(cellKey(target))) {
+      columns.set(cellKey(target), { samples: target.samples })
+    }
     const wanted = new Set(pins.map(cellKey))
     const visible = target ? [target, ...pins.filter(pin => !pin.hidden)] : []
     const required = new Set(visible.map(cellKey))
@@ -36,9 +39,12 @@ export function useNetCDFDepthColumns(props) {
         columns.delete(key)
       }
     }
-    for (const cell of visible) {
-      if (!columns.has(cellKey(cell))) read(cell)
-    }
+    // Removing one pending cell cancels its whole batch. Requeue only still-visible gaps.
+    const missing = [...new Map(visible.map(cell => [cellKey(cell), cell]))]
+      .filter(([key]) => !columns.has(key) || columns.get(key).controller?.signal.aborted)
+      .map(([, cell]) => cell)
+    if (missing.length >= 3) enqueue(missing)
+    else missing.forEach(cell => enqueue([cell]))
   }, { immediate: true })
 
   onScopeDispose(() => {
@@ -46,5 +52,5 @@ export function useNetCDFDepthColumns(props) {
     columns.clear()
   })
 
-  return { column: cell => columns.get(cellKey(cell)), read }
+  return { column: cell => columns.get(cellKey(cell)), read: cell => enqueue([cell]) }
 }

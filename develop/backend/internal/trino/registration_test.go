@@ -97,3 +97,46 @@ func TestRegisteredEndpointRequiresApprovedLeaf(t *testing.T) {
 		t.Fatal("approved coordinator did not receive preparation")
 	}
 }
+
+func TestClickHouseDeploymentRequiresDistinctEndpointAndInstance(t *testing.T) {
+	source := Source{Catalog: "events", EngineID: 13, Version: 4, EngineType: "clickhouse",
+		Host: "ch", Port: 9000, Database: "business", User: "registered", JDBCHost: "ch", JDBCUser: "reader",
+		JDBCPort: 8123, ServerUUID: "cb9ef261-3d80-4beb-87bd-4a245589d684"}
+	read := func(s Source) (*Deployment, error) {
+		t.Helper()
+		raw, err := json.Marshal([]Source{s})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ReadDeployment(raw)
+	}
+	deployment, err := read(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := deployment.Source(Table{"events", "business", "orders"}); !ok || got != source {
+		t.Fatalf("ClickHouse binding changed: %+v", got)
+	}
+	if _, ok := deployment.Source(Table{"events", "other", "orders"}); ok {
+		t.Fatal("different database admitted")
+	}
+	for _, bad := range []struct {
+		kind string
+		port uint16
+		uuid string
+	}{
+		{"clickhouse", 0, source.ServerUUID},
+		{"clickhouse", 9000, source.ServerUUID},
+		{"clickhouse", 8123, ""},
+		{"clickhouse", 8123, "00000000-0000-0000-0000-000000000000"},
+		{"clickhouse", 8123, "invalid"},
+		{"mysql", 8123, source.ServerUUID},
+		{"postgresql", 8123, ""},
+	} {
+		other := source
+		other.EngineType, other.JDBCPort, other.ServerUUID = bad.kind, bad.port, bad.uuid
+		if _, err := read(other); err == nil {
+			t.Fatalf("invalid catalog admitted: %+v", bad)
+		}
+	}
+}

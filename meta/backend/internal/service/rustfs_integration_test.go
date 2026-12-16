@@ -39,7 +39,7 @@ func TestIntegrationRustFSDeepScan(t *testing.T) {
 	if err != nil || !found || item.ItemType != "object" {
 		t.Fatal(item, found, err)
 	}
-	if commonJSON.String(item.Attributes, "item", "format") != "csv" || commonJSON.String(item.Attributes, "item", "data_type") != "table" {
+	if commonJSON.String(item.Attributes, "storage", "engine_type") != "rustfs" || commonJSON.String(item.Attributes, "item", "format") != "csv" || commonJSON.String(item.Attributes, "item", "data_type") != "table" {
 		t.Fatalf("CSV content was not classified: %#v", item.Attributes)
 	}
 	facts, err := NewMetadataQueryService(db).GetDataItemAuthorizationFacts(t.Context(), 1, item.Fingerprint)

@@ -465,7 +465,8 @@ def validate_registration(repository: Path) -> list[str]:
             errors.append("Platform CI must run independently without masking failures")
         consistency_steps = re.split(r"(?m)^      - ", consistency_job)[1:]
         consistency_steps = [step for step in consistency_steps if "        id: image_control" not in step.splitlines()]
-        full_scope = "        if: steps.changed-whitespace.outputs.scope == 'full'"
+        preflight_scope = ("        if: steps.changed-whitespace.outputs.scope == 'full'"
+                           " && steps.changed-whitespace.outputs.platform_checks != 'build-registration'")
         full_platform_scope = "        if: steps.changed-whitespace.outputs.platform_checks == 'full'"
         full_platform_scopes = {full_platform_scope, full_platform_scope + " && steps.image_control.outputs.only != 'true'"}
         external_format_scope = "        if: steps.changed-whitespace.outputs.platform_checks == 'external-format'"
@@ -487,16 +488,42 @@ def validate_registration(repository: Path) -> list[str]:
             or re.search(r"(?m)^        continue-on-error:", consistency_steps[2])
         ):
             errors.append("Platform CI must run the shared documentation checks on the selected base")
-        preflight_steps = [step for step in consistency_steps if re.search(
-            r"(?m)^(?: {8})?run: make test-platform-preflight[ \t]*$", step
-        )]
+        preflight_steps = [
+            step for step in consistency_steps
+            if "id: platform-preflight" in step or "make test-platform-preflight" in step
+        ]
+        expected_preflight = [
+            "id: platform-preflight",
+            preflight_scope,
+            '        env:',
+            '          PLATFORM_CHECKS: ${{ steps.changed-whitespace.outputs.platform_checks }}',
+            '          SELECTOR_SUITE: ${{ steps.changed-whitespace.outputs.selector_suite }}',
+            '        run: |',
+            '          case "$PLATFORM_CHECKS" in',
+            '            system|transfer|orchestrator|gateway|frontend|raster-curvature|external-format|preflight|selector)',
+            '              python3 scripts/ci/check-python-ci-registration.py --repository .',
+            '              bash -n scripts/build/build-images.sh',
+            '              python3 scripts/ci/check-build-registration.py --repository .',
+            '              if [[ "$PLATFORM_CHECKS" == selector ]]; then',
+            '                case "$SELECTOR_SUITE" in',
+            '                  module-test) python3 scripts/ci/select-module-gate_test.py ;;',
+            '                  change-test|online) python3 scripts/test/changed-gate_test.py ;;',
+            '                  *)',
+            '                    python3 scripts/ci/select-image-services_test.py',
+            '                    python3 scripts/ci/select-module-gate_test.py',
+            '                    python3 scripts/test/changed-gate_test.py',
+            '                    ;;',
+            '                esac',
+            '              fi',
+            '              ;;',
+            '            *) make test-platform-preflight ;;',
+            '          esac',
+        ]
         if (
             len(preflight_steps) != 1
             or len(consistency_steps) < 4
             or preflight_steps[0] != consistency_steps[3]
-            or "id: platform-preflight" not in preflight_steps[0]
-            or re.findall(r"(?m)^        if:.*$", preflight_steps[0]) != [full_scope]
-            or re.search(r"(?m)^        continue-on-error:", preflight_steps[0])
+            or re.sub(r"^name: [^\n]+\n        ", "", preflight_steps[0]).strip().splitlines() != expected_preflight
         ):
             errors.append("Platform CI must run platform preflight once, immediately after whitespace checks")
         checks_steps = [step for step in consistency_steps if re.search(
@@ -751,6 +778,12 @@ def validate_registration(repository: Path) -> list[str]:
                 or not (repository / "monolith/deployment.py").is_file()
                 or not (repository / "monolith/site.conf").is_file()):
             errors.append("monolith: missing explicit site installer package")
+        release = make_recipe(makefile, "package-monolith-release") or ""
+        wrapper = repository / "monolith/addp"
+        if ("python3 monolith/deployment.py release" not in release
+                or not re.search(r"(?m)^package-monolith-release:\s+package-monolith-site\b", makefile)
+                or not wrapper.is_file() or not (wrapper.stat().st_mode & 0o111)):
+            errors.append("monolith: missing formal standalone release package")
         if "monolith" in compiled or "monolith" in images:
             errors.append("monolith: prototype must stay out of the default release")
 

@@ -100,7 +100,26 @@ func TestBuildExecutionLifecycleAndRerunClaimAreAtomic(t *testing.T) {
 	if _, _, err := enqueueRepositoryFixture(ctx, repo, task, newGraphRepositoryTestExecution("duplicate", 7, time.Time{}), BuildExecutionClaimRun); !errors.Is(err, commonAPI.ErrConflict) {
 		t.Fatalf("duplicate=%v", err)
 	}
-	claimed, lease, runtime, control, err := repo.ClaimBuild(ctx, *e, "backend-a", time.Minute)
+	// Lose registration after the running summary is written but before commit.
+	registered := true
+	callback := "graph_drop_registration"
+	if err := db.Callback().Update().After("gorm:update").Register(callback, func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Model.(*models.BuildTask); ok {
+			registered = false
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, _, claimErr := repo.ClaimBuild(ctx, *e, "lost-registration", time.Minute, func() bool { return registered })
+	db.Callback().Update().Remove(callback)
+	if registered || !errors.Is(claimErr, commonAPI.ErrConflict) {
+		t.Fatalf("expected claim rollback: %v", claimErr)
+	}
+	var unclaimed commonExecution.TaskExecution
+	if err := db.Where("execution_id = ?", e.ExecutionID).First(&unclaimed).Error; err != nil || unclaimed.Status != "pending" || unclaimed.Attempt != 0 || unclaimed.LeaseToken != nil {
+		t.Fatalf("claim leaked: %+v %v", unclaimed, err)
+	}
+	claimed, lease, runtime, control, err := repo.ClaimBuild(ctx, *e, "backend-a", time.Minute, func() bool { return true })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +151,7 @@ func TestBuildExecutionLifecycleAndRerunClaimAreAtomic(t *testing.T) {
 	if reset.ProcessedChunks != 0 || reset.TotalChunks != 0 || pending != 0 || approved != 1 {
 		t.Fatalf("reset lost reviewed facts: %+v pending=%d approved=%d", reset, pending, approved)
 	}
-	if _, _, _, _, err := repo.ClaimBuild(ctx, *e, "old", time.Minute); !errors.Is(err, commonAPI.ErrConflict) {
+	if _, _, _, _, err := repo.ClaimBuild(ctx, *e, "old", time.Minute, func() bool { return true }); !errors.Is(err, commonAPI.ErrConflict) {
 		t.Fatalf("old claim=%v", err)
 	}
 }
@@ -173,7 +192,7 @@ func TestBuildStartRollsBackWhenTaskCannotAdvance(t *testing.T) {
 	if err := db.Model(&task).Update("execution_id", "replacement").Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, _, err := repo.ClaimBuild(ctx, *e, "backend", time.Minute); !errors.Is(err, commonAPI.ErrConflict) {
+	if _, _, _, _, err := repo.ClaimBuild(ctx, *e, "backend", time.Minute, func() bool { return true }); !errors.Is(err, commonAPI.ErrConflict) {
 		t.Fatalf("claim=%v", err)
 	}
 	var row commonExecution.TaskExecution
@@ -192,7 +211,7 @@ func TestExpiredGraphLeaseRejectsPrivateWritesAndPreservesEvidence(t *testing.T)
 	if _, _, err := enqueueRepositoryFixture(ctx, repo, task, e, BuildExecutionClaimRun); err != nil {
 		t.Fatal(err)
 	}
-	_, lease, _, _, err := repo.ClaimBuild(ctx, *e, "backend", time.Minute)
+	_, lease, _, _, err := repo.ClaimBuild(ctx, *e, "backend", time.Minute, func() bool { return true })
 	if err != nil {
 		t.Fatal(err)
 	}

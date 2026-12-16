@@ -876,15 +876,21 @@ class SparkT2FrontendSelectionRegistrationTest(unittest.TestCase):
         }
         selection = jobs["selection"]
         steps = MODULE.yaml_blocks(selection, r"(?m)^      - name:\s*.+$")
+        evidence = next(step for step in steps if "--release-pr-coverage" in step)
+        self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main'", evidence)
+        self.assertIn("ADDP_CI_GH_TOKEN: ${{ github.token }}", evidence)
+        self.assertEqual(selection.count("ADDP_CI_GH_TOKEN:"), 1)
+        self.assertLess(selection.index("--release-pr-coverage"), selection.index("--t2-gate"))
+        self.assertIn("gate: Monitor HTTP trace infrastructure", jobs["monitor-traces"])
         for gate, output in (("common-spark-table", "spark_table"), ("common-spark-federation", "spark_federation")):
             with self.subTest(gate=gate):
                 step = next((step for step in steps if f"\n        id: {output}\n" in step), "")
                 self.assertIn("if: ${{ !startsWith(github.ref, 'refs/tags/v') }}", step)
                 self.assertIn(
                     f"\n        run: python3 scripts/ci/select-module-gate.py --module common --t2-gate {gate} "
-                    "--t2-execution-inputs --runtime-engine-messages spark mysql doris --reuse-spark-pr\n", step,
+                    "--t2-execution-inputs --runtime-engine-messages spark mysql doris\n", step,
                 )
-                self.assertIn("ADDP_CI_GH_TOKEN: ${{ github.token }}", step)
+                self.assertNotIn("ADDP_CI_GH_TOKEN", step)
                 self.assertIn(f"{output}: ${{{{ steps.{output}.outputs.run }}}}", selection)
                 self.assertIn(f"\n    if: needs.selection.outputs.{output} == 'true'\n", jobs[gate])
         rustfs_gate = path.parents[2] / "scripts/test/common-rustfs-gate.sh"
@@ -897,6 +903,7 @@ class SparkT2FrontendSelectionRegistrationTest(unittest.TestCase):
             ("system_cleanup", "--module system --t2-gate system-cleanup", "system-cleanup-postgres"),
             ("rustfs_inputs", "--module common --t2-gate common-rustfs --t2-execution-inputs", "common-rustfs"),
             ("monitor", "--module monitor --t2-gate monitor-postgres", "monitor-postgres"),
+            ("business", "--module business --t2-gate business-redis --t2-execution-inputs", "business-redis"),
             ("monitor_minio", "--module monitor --t2-gate monitor-minio-observation", "monitor-minio-observation"),
             ("trace_inputs", "--module monitor --t2-gate monitor-traces", "monitor-traces"),
             ("redis_native_keys", "--module common --t2-gate common-redis --t2-execution-inputs", "common-redis"),
@@ -913,6 +920,7 @@ class SparkT2FrontendSelectionRegistrationTest(unittest.TestCase):
             ("opengauss_provider", "--module common --t2-gate common-opengauss --t2-inputs-only --runtime-engine-messages opengauss", "common-opengauss"),
             ("elasticsearch", "--module common --t2-gate common-elasticsearch --t2-execution-inputs", "common-elasticsearch"),
             ("catalog_search", "--module common --t2-gate common-elasticsearch --t2-case platform-catalog --t2-execution-inputs", "common-elasticsearch"),
+            ("manager_search", "--module common --t2-gate common-elasticsearch --t2-case platform-manager --t2-execution-inputs", "common-elasticsearch"),
             ("hdfs", "--module common --t2-gate common-hdfs --t2-execution-inputs", "common-hdfs"),
             ("ftp", "--module common --t2-gate common-ftp --t2-execution-inputs", "common-ftp"),
             ("tidb", "--module common --t2-gate common-tidb --t2-execution-inputs", "common-tidb"),
@@ -930,7 +938,8 @@ class SparkT2FrontendSelectionRegistrationTest(unittest.TestCase):
         for gate in ("common-ftp", "common-iceberg-rest", "common-neo4j", "common-falkordb"):
             self.assertNotIn("needs.selection.outputs.common ==", jobs[gate])
             self.assertNotIn("needs.selection.outputs.meta ==", jobs[gate])
-        for gate, output in (("common-tidb", "tidb"), ("manager-mongodb-security", "mongodb_security")):
+        for gate, output in (("common-tidb", "tidb"), ("manager-mongodb-security", "mongodb_security"),
+                             ("business-redis", "business"), ("monitor-minio-observation", "monitor_minio")):
             self.assertIn(f"\n    if: needs.selection.outputs.{output} == 'true'\n", jobs[gate])
             step = next(step for step in steps if f"\n        id: {output}\n" in step)
             self.assertIn("ADDP_CI_FORCE: ${{ startsWith(github.ref, 'refs/tags/v') }}", step)
@@ -947,13 +956,16 @@ class SparkT2FrontendSelectionRegistrationTest(unittest.TestCase):
         self.assertIn("\n    if: needs.selection.outputs.gaussdb_provider == 'true'\n", jobs["common-gaussdb"])
         search_job = jobs["common-elasticsearch"]
         self.assertIn("\n    if: needs.selection.outputs.elasticsearch == 'true' || "
-                      "needs.selection.outputs.catalog_search == 'true'\n", search_job)
+                      "needs.selection.outputs.catalog_search == 'true' || "
+                      "needs.selection.outputs.manager_search == 'true'\n", search_job)
         self.assertIn("\n        if: needs.selection.outputs.elasticsearch == 'true'\n"
                       "        run: make test-common-elasticsearch\n", search_job)
-        self.assertIn("\n        if: needs.selection.outputs.elasticsearch != 'true'\n"
-                      "        run: make test-common-elasticsearch COMMON_ELASTICSEARCH_TEST_ARGS='--test platform-catalog'\n",
-                      search_job)
-        for output in ("elasticsearch", "catalog_search"):
+        for provider in ("catalog", "manager"):
+            self.assertIn("\n        if: needs.selection.outputs.elasticsearch != 'true' && "
+                          f"needs.selection.outputs.{provider}_search == 'true'\n"
+                          f"        run: make test-common-elasticsearch COMMON_ELASTICSEARCH_TEST_ARGS='--test platform-{provider}'\n",
+                          search_job)
+        for output in ("elasticsearch", "catalog_search", "manager_search"):
             step = next(step for step in steps if f"\n        id: {output}\n" in step)
             self.assertIn("ADDP_CI_FORCE: ${{ startsWith(github.ref, 'refs/tags/v') }}", step)
         for output, job in (("rustfs_inputs", "common-rustfs"), ("hdfs", "common-hdfs"),

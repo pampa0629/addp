@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -151,5 +154,39 @@ func TestExternalDiscoveryRetainsOnlyProcessIdentity(t *testing.T) {
 	response, ready := controller.Readiness(context.Background())
 	if !ready || response.InstanceID == "" || response.Role != "backend" || response.RegistrationState != "" {
 		t.Fatalf("external discovery readiness: %+v", response)
+	}
+}
+
+func TestWorkerClaimObservationIsLocalAndCannotAuthorizeWork(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const unit = "meta-worker-1"
+	dir := filepath.Join(".dev-state", "claim-"+unit+"-"+strconv.Itoa(os.Getpid()))
+	t.Setenv("ADDP_DEV_WORKER_UNIT", unit)
+	if !WorkerClaimGate(func() bool { return true })() {
+		t.Fatal("no observer changed admission")
+	}
+	if _, err := os.Stat(".dev-state"); !os.IsNotExist(err) {
+		t.Fatal("unexpected persistent state")
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if WorkerClaimGate(func() bool { return false })() {
+		t.Fatal("closed gate admitted work")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "waiting")); err != nil {
+		t.Fatal(err)
+	}
+	allowed := true
+	gate := WorkerClaimGate(func() bool {
+		prior := allowed
+		allowed = false
+		return prior
+	})
+	if gate() || gate() {
+		t.Fatal("observation reused stale authorization")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "open")); err != nil {
+		t.Fatal(err)
 	}
 }

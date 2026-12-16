@@ -107,6 +107,9 @@ export function isGrantNodePath(path, engineID) {
   const [root, ...parts] = path.segments
   if (root?.name !== '' || root.kind !== root.term) return false
   const validName = (name, limit) => typeof name === 'string' && name.length > 0 && new TextEncoder().encode(name).length <= limit && new TextDecoder().decode(new TextEncoder().encode(name)) === name && !name.includes('\0')
+  if (root.term === 'server' && parts[0]?.term === 'namespace') {
+    return parts.length <= 62 && parts.every(part => part.term === 'namespace' && part.kind === 'namespace' && validName(part.name, 4096))
+  }
   if (root.term === 'server') return parts.length <= 1 && parts.every(part => ['schema', 'database'].includes(part.term) && part.kind === 'namespace' && validName(part.name, 512))
   if (root.term === 'service') return parts.length <= 63 && parts.every((part, index) => part.term === (index === 0 ? 'bucket' : 'prefix') && part.kind === part.term && validName(part.name, 4096) && !['.', '..'].includes(part.name) && !/[\\/]/.test(part.name))
   return root.term === 'root' && parts.length <= 63 && parts.every(part => part.term === 'directory' && part.kind === 'directory' && validName(part.name, 4096) && !['.', '..'].includes(part.name) && !/[\\/]/.test(part.name))
@@ -139,7 +142,7 @@ export function createApprovalNodeCatalogAdapter(engine, readPage) {
   }
   async function children(node) {
     const target = node.metadata.node_identity.target, key = pathKey(target)
-    if (term === 'server' && target.segments.length > 1) return []
+    if (term === 'server' && target.segments.length > 1 && target.segments[1].term !== 'namespace') return []
     if (!childrenPromises.has(key)) {
       const captured = epoch
       const promise = (async () => {
@@ -152,7 +155,7 @@ export function createApprovalNodeCatalogAdapter(engine, readPage) {
           for (const fact of current.nodes) {
             if (!isGrantNodePath(fact.target, id) || fact.target.segments.length !== target.segments.length + 1 || !target.segments.every((part, i) => ['term', 'kind', 'name'].every(k => fact.target.segments[i][k] === part[k])) || fact.exists !== true) throw new Error('invalidCatalogTarget')
             const childKey = pathKey(fact.target); if (seen.has(childKey)) throw new Error('invalidCatalogTarget'); seen.add(childKey)
-            result.push(make(fact, term !== 'server'))
+            result.push(make(fact, term !== 'server' || fact.target.segments.at(-1).term === 'namespace'))
           }
         }
         return result

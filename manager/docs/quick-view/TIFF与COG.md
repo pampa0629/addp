@@ -56,6 +56,8 @@ GET /api/v1/manager/quick-view/capability?locator={resource_locator}
 
 `layout=multi` TIFF 即使很小，也需要通过完整组成生成受管 COG；前端 geotiff.js 不负责解释完整 sidecar 组成。单文件 TIFF 继续按大小与像素预算选择基础预览。读取已有 COG 时核对当前 Meta 完整组件版本，并以原用户当前完整 DataItem 读取权重新裁决；任一组件变化、组成变化或撤权不能复用旧 COG。这里的缓存版本判断以最新已提交的深扫为准，不在每个 Range 请求重新全量计算源哈希；生成时会核对实际原字节。缺少完整版本的旧 TIFF 须先深度刷新再生成，不能回退主文件旧哈希。
 
+TIFF 生成动作要求 Meta 已提供空间范围、明确的坐标系和完整组件版本。任一缺失时不推荐或提供 `generate_raster_cog`。需要生成才能快显时，按缺失项返回 `missing_spatial_extent`、`missing_crs` 或 `missing_tiff_content_versions`。小图仍可按原规则直接渲染，显示时推断的坐标系不能用于生成。深度刷新后，探查页重新获取快显能力。提交时若 TIFF 元数据已不完整，返回 HTTP 409 和 `error_code=tiff_metadata_incomplete`。读取授权未通过仍返回 HTTP 403。
+
 TIFF 外置 `.msk` 是 Meta 登记的可选 `mask` 辅助成员：扫描未发现时不登记，发现时与主文件及其他辅助成员组成完整 DataItem。读取保留有效像元掩膜，生成 COG 后逐像元核对；已登记掩膜缺失不得降为单文件继续。
 
 小 TIFF 可直接由前端渲染时：

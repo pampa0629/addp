@@ -1,8 +1,28 @@
 {
   "service": {
+    "management": {
+      "overview": "Overview",
+      "configuration": "Source and configuration",
+      "invoke": "Access and testing",
+      "more": "More",
+      "engineId": "Serving engine ID"
+    },
+    "memberAccess": {
+      "title": "Member access",
+      "scope": "Members of this tenant can call this WMS service only. This does not grant permission to browse, query or download the source data.",
+      "grantedAt": "Granted at",
+      "empty": "No authorized members",
+      "confirm": "Revoke access to this WMS service for membership {id}?",
+      "unavailable": "Unable to load member access. Refresh the list.",
+      "denied": "Check that the membership is active in this tenant and you can still manage member access to this service.",
+      "failed": "Could not confirm the change. Refresh the list to check access.",
+      "granted": "Granted access to membership {id}.",
+      "revoked": "Revoked access for membership {id}."
+    },
     "access": {
       "title": "Application access",
-      "consumer": "Select an API consumer",
+      "consumer": "Search API consumers by application name",
+      "application": "Application name and ID",
       "grant": "Grant access",
       "empty": "No authorized applications",
       "suspended": "Suspended",
@@ -10,6 +30,11 @@
       "confirm": "Revoke access to this service for {name}?",
       "managers": "Access managers",
       "hint": "Members also need the application access permission. Removing a manager leaves existing grants in place.",
+      "searchMember": "Search members by name or username",
+      "refineSearch": "Showing the first 20 matches. Enter a more specific name or username.",
+      "searchFailed": "Member search failed. Enter a search term to try again.",
+      "displayName": "Member name",
+      "username": "Username",
       "member": "Tenant membership ID",
       "assign": "Assign manager",
       "remove": "Remove",
@@ -45,6 +70,8 @@
       "actions": "Actions",
       "publish": "Publish",
       "preview": "Preview",
+      "memberPreview": "Preview map",
+      "memberDenied": "Cannot preview this map service. Ask the publisher to check your service access and their read access to the source data.",
       "name": "Service name",
       "nameRule": "Start with a lowercase English letter. Use only lowercase English letters, digits and hyphens (-), up to 63 characters.",
       "nameError": "Enter a valid service name, for example iserver-test.",
@@ -124,6 +151,7 @@
       "hoursAgo": "{n} hours ago",
       "daysAgo": "{n} days ago",
       "sourceType": {
+        "map": "Map service",
         "query": "Query Service",
         "registered": "Registered Service",
         "tile": "Tile Service",
@@ -139,6 +167,9 @@
     "catalog": {
       "sourcesFailed": "Could not load the following services: {sources}",
       "title": "Service Catalog",
+      "manageMap": "Manage maps",
+      "manageTile": "Manage tiles",
+      "manageGraph": "Manage graph queries",
       "manageQuery": "Manage Query Services",
       "manageRegistered": "Manage Registered Services",
       "tabAll": "All Services",

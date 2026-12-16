@@ -232,9 +232,6 @@ other = "Failed to list workflow storage engine bindings"
 [develop.workflow.storage_binding_not_found]
 other = "The source storage engine binding does not exist or has changed"
 
-[develop.workflow.storage_binding_conflict]
-other = "The task was changed by another operation. Refresh and try again"
-
 [develop.workflow.storage_engine_unavailable]
 other = "The target storage engine is unavailable"
 
@@ -721,6 +718,21 @@ other = "This task cannot currently execute. Review and correct its parameters o
 [develop.workflow.parameters_invalid]
 other = "Invalid workflow parameters. Review the node parameters"
 
+[develop.semantic.workflow_invalid]
+other = "Connect read, segment and create in order. Select a model, use a scale of 1, 2 or 4 and keep the threshold strictly between 0 and 1."
+
+[develop.semantic.source_label]
+other = "Input image"
+
+[develop.semantic.source_description]
+other = "Choose a single RGB GeoTIFF."
+
+[develop.semantic.target_label]
+other = "Classification output folder"
+
+[develop.semantic.target_description]
+other = "Create a new .tif in a mounted folder without overwriting existing files."
+
 [develop.workflow.parameter_type_invalid]
 other = "Parameter type differs from the operator declaration: {{.Path}}"
 
@@ -737,7 +749,19 @@ other = "The Trino source account lacks read access. Ask the administrator to ch
 other = "Trino could not connect to the source database. Ask the administrator to check the source endpoint, network and credentials."
 
 [develop.query.trino_source_relation_unsupported]
-other = "Trino could not verify a supported base table. Check visibility and use an ordinary PostgreSQL table or a MySQL InnoDB table."
+other = "Trino could not verify a supported base table. Check visibility and use an ordinary PostgreSQL table, a MySQL InnoDB table, or a local MergeTree table on a dedicated ClickHouse instance. Check that no account on the ClickHouse instance can change tables."
 
 [develop.query.type_mismatch]
 other = "Trino query type mismatch. Check the types of columns and expressions."
+
+[develop.revision.invalid]
+other = "Provide the current task version and valid revision details."
+
+[develop.revision.unchanged]
+other = "The draft matches the latest revision."
+
+[develop.revision.failed]
+other = "Revision operation failed. Check the definition and current resource settings."
+
+[develop.revision.conflict]
+other = "The task has changed. Keep your local edits and reload."

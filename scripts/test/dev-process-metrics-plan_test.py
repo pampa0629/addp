@@ -1,3 +1,5 @@
+import contextlib
+import io
 import importlib
 import json
 import os
@@ -21,6 +23,101 @@ def deployment(module, role, port):
 
 
 class ProcessMetricsPlanTest(unittest.TestCase):
+    def test_native_service_credentials_follow_exact_launch_unit(self):
+        suffix = "_SERVICE_CLIENT_SECRET"
+        declared = {line.split("=", 1)[0] for line in (ROOT / ".env.example").read_text().splitlines()
+                    if line.split("=", 1)[0].endswith(suffix)}
+        system = declared - {"LOG_OBSERVER_SERVICE_CLIENT_SECRET"}
+        units = {("system", "system", "backend"): system,
+                 ("gateway", "gateway", "ingress"): {"GATEWAY" + suffix},
+                 ("security-worker", "security", "worker"): {"SECURITY" + suffix}}
+        for module in ("agent asset catalog copilot develop graph inference manager meta model monitor "
+                       "ontology orchestrator portal quality security service standard transfer workbench").split():
+            units[module, module, "backend"] = {module.upper() + suffix}
+        for family in ("meta", "quality", "transfer-bounded", "transfer-continuous"):
+            module = family.split("-")[0]
+            for replica in (1, 2):
+                keys = {module.upper() + suffix}
+                if family == "transfer-continuous":
+                    keys.add(CDC_SECRET_ENV)
+                units[f"{family}-worker-{replica}", module, "worker"] = keys
+        self.assertEqual(len(units), 31)
+        for invalid in (("system", "system", "worker"), ("meta", "system", "backend"),
+                        ("gateway", "gateway", "backend"), ("future", "future", "backend"),
+                        ("transfer-continuous-worker-1", "meta", "worker"),
+                        ("transfer-continuous-worker-3", "transfer", "worker")):
+            units[invalid] = set()
+
+        with tempfile.TemporaryDirectory() as root:
+            private = Path(root) / LAUNCH.CDC_SECRET_FILE
+            private.parent.mkdir(mode=0o700)
+            private.write_text(CDC_SECRET_FIXTURE)
+            private.chmod(0o600)
+            env = {key: "fixture-" + key for key in declared | {"FUTURE" + suffix, "meta_service_client_secret"}}
+            env.update(PROJECT_ROOT=root, SYSTEM_SERVICE_URL="http://example.invalid")
+            for binding, expected in units.items():
+                with self.subTest(binding=binding), mock.patch.object(os, "execvpe") as receiver:
+                    LAUNCH.launch([*binding, "receiver", "program"], env)
+                    child = receiver.call_args.args[2]
+                    self.assertEqual({name for name in child if name.upper().endswith(suffix)}, expected)
+                    for key in expected:
+                        self.assertEqual(child[key], CDC_SECRET_FIXTURE if key == CDC_SECRET_ENV else env[key])
+                    self.assertEqual(child["ADDP_DEV_ENV_READY"], "1")
+                    self.assertEqual(child["SYSTEM_SERVICE_URL"], env["SYSTEM_SERVICE_URL"])
+
+    def test_online_launch_keeps_deployment_environment_without_native_marker(self):
+        for flag in ("ADDP_ONLINE_HOST", "ADDP_ONLINE_HOSTED"):
+            with self.subTest(flag=flag), mock.patch.object(os, "execvpe") as receiver:
+                LAUNCH.launch(["meta", "meta", "backend", "receiver", "program"],
+                              {flag: "1", "ADDP_DEV_ENV_READY": "1", "OTHER_SERVICE_CLIENT_SECRET": "fixture"})
+                child = receiver.call_args.args[2]
+                self.assertNotIn("ADDP_DEV_ENV_READY", child)
+                self.assertEqual(child["OTHER_SERVICE_CLIENT_SECRET"], "fixture")
+
+    def test_claim_observation_is_only_enabled_for_native_workers(self):
+        for role, flags, expected in (("worker", {}, "meta-worker-1"), ("backend", {}, None),
+                                      ("worker", {"ADDP_ONLINE_HOST": "1"}, None),
+                                      ("worker", {"ADDP_ONLINE_HOSTED": "1"}, None)):
+            with mock.patch.object(os, "execvpe") as receiver:
+                LAUNCH.launch(["meta-worker-1", "meta", role, "receiver", "program"],
+                              dict(flags, ADDP_DEV_WORKER_UNIT="foreign"))
+                self.assertEqual(receiver.call_args.args[2].get("ADDP_DEV_WORKER_UNIT"), expected)
+
+    def test_backend_ready_alone_does_not_prove_registration(self):
+        ready = dict(status="ready", module="model", role="backend", instance_id="current")
+        with mock.patch("http.client.HTTPConnection") as connection:
+            response = connection.return_value.getresponse.return_value
+            response.status = 200
+            for fields, expected in (({}, "未提供注册状态"), (dict(registration_state="recovering"), "recovering"),
+                                     (dict(registration_state="registered"), "registered"),
+                                     (dict(module="other", registration_state="registered"), "未确认实例"),
+                                     (dict(instance_id="", registration_state="registered"), "未确认实例")):
+                response.read.return_value = json.dumps(dict(ready, **fields)).encode()
+                self.assertEqual(LAUNCH.backend_registration("model", 8181), expected)
+            connection.return_value.request.assert_called_with("GET", "/health/ready")
+            response.read.return_value = json.dumps(dict(ready, registration_state="registered")).encode().ljust(32769)
+            self.assertEqual(LAUNCH.backend_registration("model", 8181), "未取得有效响应")
+            response.status = 503
+            self.assertEqual(LAUNCH.backend_registration("model", 8181), "未确认就绪")
+
+    def test_only_fresh_worker_observations_count_and_cleanup_is_scoped(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()) as output:
+            state = Path(tmp) / ".dev-state"
+            stale = state / "claim-security-worker-33" / "open"
+            stale.mkdir(parents=True)
+            def respond(_):
+                (state / "claim-meta-worker-1-11" / "open").mkdir()
+                (state / "claim-meta-worker-2-22" / "waiting").mkdir()
+            with mock.patch("time.monotonic", side_effect=[0, 0, 6]), mock.patch("time.sleep", side_effect=respond):
+                LAUNCH.background_check(["worker:meta-worker-1:11", "worker:meta-worker-2:22",
+                                         "worker:security-worker:33", "worker:quality-worker-1:44"], Path(tmp))
+            self.assertIn("✓ meta-worker-1  领取检查通过", output.getvalue())
+            self.assertIn("⚠ meta-worker-2  暂不能领取", output.getvalue())
+            self.assertIn("⚠ security-worker  无法创建本次检查目录", output.getvalue())
+            self.assertIn("⚠ quality-worker-1  未确认领取检查", output.getvalue())
+            self.assertEqual(list(state.iterdir()), [stale.parent])
+            self.assertTrue(stale.is_dir())
+
     def test_hosted_process_receives_only_its_database_runtime_credentials(self):
         install_keys = ("POSTGRES_USER", "POSTGRES_PASSWORD",
                         "ADDP_DATABASE_DEPLOY_USER", "ADDP_DATABASE_DEPLOY_PASSWORD")
@@ -54,6 +151,25 @@ class ProcessMetricsPlanTest(unittest.TestCase):
             "transfer-continuous-worker-1": deployment("transfer", "worker", 19108),
         }
         self.raw = json.dumps(self.plan)
+
+    def test_cache_credentials_follow_the_actual_consumer(self):
+        endpoint = {"REDIS_HOST", "REDIS_PORT"}
+        platform = endpoint | {"REDIS_PASSWORD", "REDIS_DB"}
+        manager = {"MANAGER_SEARCH_REDIS_PASSWORD", "MANAGER_SEARCH_REDIS_PASSWORD_FILE"}
+        system = {"ADDP_INFRA_REDIS_CONFIG_PASSWORD"}
+        develop = {"DEVELOP_ADMISSION_REDIS_PASSWORD"}
+        keys = platform | manager | system | develop
+        env = dict.fromkeys(keys, "fixture")
+        env["ADDP_ONLINE_HOSTED"] = "1"
+        for module, role, expected in (
+            ("system", "backend", platform | system), ("manager", "backend", platform | manager),
+            ("meta", "worker", platform), ("gateway", "ingress", platform),
+            ("develop", "backend", endpoint | develop), ("transfer", "worker", set()),
+            ("monitor", "backend", set()), ("asset", "backend", set()),
+        ):
+            with self.subTest(module=module), mock.patch.object(os, "execvpe") as receiver:
+                LAUNCH.launch([module, module, role, "receiver", "program"], env)
+                self.assertEqual(keys.intersection(receiver.call_args.args[2]), expected)
 
     def test_each_launch_unit_receives_only_its_own_sdk_deployment(self):
         for unit, entry in self.plan.items():

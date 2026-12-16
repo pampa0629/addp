@@ -8,11 +8,12 @@ import tempfile
 import threading
 from urllib.request import urlopen
 
+MAVEN_CENTRAL = "https://maven-central.storage-download.googleapis.com/maven2"
 ES_JAR_NAME = "elasticsearch-spark-30_2.12-9.5.4.jar"
-ES_JAR_URL = "https://repo.maven.apache.org/maven2/org/elasticsearch/elasticsearch-spark-30_2.12/9.5.4/" + ES_JAR_NAME
+ES_JAR_URL = f"{MAVEN_CENTRAL}/org/elasticsearch/elasticsearch-spark-30_2.12/9.5.4/{ES_JAR_NAME}"
 ES_JAR_SHA256 = "ba21a7a39cc5133b150087a9d283f2b18ae14a76ffb2fec7c31e26d04d8d8641"
 DORIS_JAR_NAME = "spark-doris-connector-spark-3.5-25.2.0.jar"
-DORIS_JAR_URL = "https://repo.maven.apache.org/maven2/org/apache/doris/spark-doris-connector-spark-3.5/25.2.0/" + DORIS_JAR_NAME
+DORIS_JAR_URL = f"{MAVEN_CENTRAL}/org/apache/doris/spark-doris-connector-spark-3.5/25.2.0/{DORIS_JAR_NAME}"
 DORIS_JAR_SHA256 = "beb3834e7d8ae224bdb447ba36b3213c2405fe92842aa7baea1bd76742591cf8"
 _lock = threading.Lock()
 
@@ -97,7 +98,7 @@ def ensure_iceberg_jars(directory=None):
     jars = []
     for artifact, checksum in artifacts.items():
         name = f"{artifact}-1.10.2.jar"
-        url = f"https://maven-central.storage-download.googleapis.com/maven2/org/apache/iceberg/{artifact}/1.10.2/{name}"
+        url = f"{MAVEN_CENTRAL}/org/apache/iceberg/{artifact}/1.10.2/{name}"
         jars.append(_ensure_jar(name, url, checksum, directory))
     return jars
 

@@ -96,9 +96,11 @@ MySQL 的逐表批准仅覆盖已准备好的目标 database 中指定的业务�
 
 首次创建时例程在私有库按任务身份建表并记录 InnoDB TABLE_ID，随后原子改名到获批业务表。重入必须匹配服务器和物理对象；同名替换或登记不完整会中止操作。升级前已经存在且没有物理身份登记的业务表同样中止；应保留原表和位点，使用新任务获批的新表重新初始化。数据事务在目标表元数据锁内复核归属，然后写业务行和位点。Worker 和审批账号均不应拥有 CREATE TEMPORARY TABLES、登记表写入或私有库权限。业务表尚未建立时，MySQL 可要求将逐表 DML 与 CREATE 一并授予，DBA 应在交付账号前撤回多余 CREATE。
 
+自动重试不执行显式 Resume。MySQL 目标两处批准均到期后，管理员对原任务原目标重新批准，System 在新 execution 领取连接时使用独立登记身份锁定已有登记。仅当租户、任务、引擎、目标表、服务器和 apply_identity 一致时，允许按更新的批准版本同步登记，保留原物理身份。同版本须精确一致，缺行不得补建。登记失败、批准或领取复核失败时不发连接。Worker 仍须核验物理表及原位点。重新批准不会主动恢复暂停的任务。
+
 System 从仅挂载给本进程的 `SYSTEM_MYSQL_CDC_REGISTRAR_DIR` 读取 `<租户ID>-<引擎ID>-<引擎版本>.json`，例如 `3-17-2.json`。内容形如 `{"user":"cdc_registrar","password":"<登记账号口令>","tls":true}`，启用 TLS 时校验服务器证书。只从已登记引擎取主机和端口，数据库名来自已批准的目标。引擎版本变化后需重新核对端点并配置对应文件。凭据不通过引擎连接接口下发。凭据缺失、账号与 Worker 相同或目标库拒绝登记均阻断准备。加列审批账号按相同格式放入仅 Transfer API 可读的 `TRANSFER_MYSQL_CDC_SCHEMA_APPROVER_DIR`。
 
-Hosted 场景 `transfer-continuous-events` 的 `native_case=mysql-target` 使用临时 PostgreSQL 源和 MySQL 业务目标。它通过 Gateway 完成逐表审批、首次写入、源端加列后的阻断和批准恢复，并从目标库核对登记版本、物理表身份和业务行。System 和 Transfer API 容器分别只读挂载本身份的凭据，continuous Worker 验证两个挂载点均不可见。运行中的撤权和自然到期分别验收。以已追平目标行、目标库位点和 Transfer 位点为基线，批准失效后在源端提交更新、按主键删除和插入。须在本任务 Kafka 分区读回这三条事件，并核对原执行因目标写入权限被拒而失败，目标行与两个位点保持基线。是否通过以该次固定源码的 Hosted 报告和清理结果为准。
+Hosted 场景 `transfer-continuous-events` 的 `native_case=mysql-target` 使用临时 PostgreSQL 源和 MySQL 业务目标。它通过 Gateway 完成逐表审批、首次写入、源端加列后的阻断和批准恢复，并从目标库核对登记版本、物理表身份和业务行。System 和 Transfer API 容器分别只读挂载本身份的凭据，continuous Worker 验证两个挂载点均不可见。运行中的撤权和自然到期分别验收。以已追平目标行、目标库位点和 Transfer 位点为基线，批准失效后在源端提交更新、按主键删除和插入。须在本任务 Kafka 分区读回这三条事件，并核对原执行因目标写入权限被拒而失败，目标行与两个位点保持基线。两处同时到期后仅重新批准，不显式恢复，核验新执行沿原代次、原物理表和原位点回放三条事件，并比对两处新批准的版本与截止时间。是否通过以该次固定源码的 Hosted 报告和清理结果为准。
 
 管理员在确认的目标 database/schema 内使用原生 SQL 客户端执行对应的初始化脚本：[PostgreSQL](../../../common/engine/plugins/postgresql/cdc_target_init.sql)、[MySQL](../../../common/engine/plugins/mysql/cdc_target_init.sql)、[Oracle](../../../common/engine/plugins/oracle/cdc_target_init.sql)。Oracle 使用 SQL*Plus 或 SQLcl 脚本模式。已确定用途的目标可在部署时执行；以后接入的目标在启用时执行。运行账号需要位点表 SELECT、INSERT、UPDATE（PostgreSQL 还需要 schema USAGE）。存量表在运行时核验，初始化脚本保留历史位点。
 
@@ -405,9 +407,13 @@ Monitor 在任务链路复用共享 ChartRenderer 显示积压、捕获延迟及
 ##### 恢复资格与终态判定
 
 - `resume` 只允许从 paused 或可恢复失败状态创建新 execution，继续使用同一 capture generation、connector offset、topic 和 Transfer committed position。
+- 持续 Worker 首次打开、显式恢复和自动接管时，在目标建表和快照补扫前核验本代次数据分区的实时保留范围。无提交记录时要求从 0 读取，有提交记录时要求从 Transfer 的 `next_offset` 读取。范围不可读、起点早于最早保留位置或超出末尾时，本次执行失败。分区分配与运行中拉取沿用同一规则，越界立即停止本次消费，禁止自动按时间、最早或最新位置跳转。保留原代次、目标账本及平台位点。监控快照只用于提示风险。
+- 已领取的 Worker 遇到捕获失败或目标连接核验失败，未能打开读流时，仍核对本代次的恢复位置。仅对已创建 Topic 和 Connector、状态为运行中或失败的当前代次，在校验领取、任务与源身份后，使用消费侧连接只读查询分区 0 的实时范围，不加入消费组、不读取消息正文、不写目标。无法确认缺口时保留原启动错误。源端 WAL 状态和监控快照均不能代替这次核验。
+- Worker 打开时读取实时保留范围，运行中收到越界错误时重新读取。只有当前分区所需位置严格早于最早保留位置时，才确认恢复位点丢失。短暂不可用、范围异常、位点超前或单独的越界错误均停止本次消费，沿用退避复核。普通业务 Kafka 不使用此阻断规则。
+- 有效领取者在执行收尾事务中核对任务、当前代次和平台位点，将执行记为失败，释放租约，任务置为 `blocked`，持久保存 `cdc_buffer_loss`（代次、分区、所需位点、最早保留位点）。执行原因 `buffer_position_lost`，不排队自动恢复。Start、Resume、Pause 和失败执行 Retry 返回 409，错误码 `transfer_cdc_buffer_position_lost`。重新授权和结构审批均不能解除。永久停止请求保留阻断至捕获清理成功，清理失败时仍可重试停止。源端沿用既有捕获策略，不自动清理。管理员核对现场后显式永久 Stop，再以新任务、新目标表和逐表批准重建初始快照。
 - PostgreSQL CDC 已有目标提交进度或已应用初始快照的代次，由 Transfer 捕获控制端读取本代次的提交事实，并通过现有 Connect `GET /connectors/{name}/offsets` 核验原 source partition 和可续读的 PostgreSQL LSN。已有进度的代次缺少可核验偏移、偏移属于其他 partition 或仍处于未完成快照时，恢复返回 `409 Conflict`，保留原代次、复制槽、topic 及位点。Connect 或提交事实暂时读不出时返回 `503 Service Unavailable`，可重新发起同一恢复请求。两类失败都须发生在 Connect 激活、配置变更、恢复或创建目标应用 execution 前。目标提交位点证明目标已应用的范围，不能替代 Connect 的源偏移。
 - 尚无捕获代次的合法首次 Start 可以从空源偏移启动初始快照。已有捕获代次且尚无目标提交进度的中断初始化另按现有启动和恢复契约处理。目标已提交的代次不得因偏移缺失而按首次启动重新做快照。
-- CDC 任务处于 `status=blocked` 时，Start 和 Resume 必须返回 `409 Conflict`。对该任务的失败 execution 调用 `POST /executions/:execution_id/retry` 同样返回 `409 Conflict`。只有可审批的 pending additive schema change request 经专用 API 标记为 `applied` 后，任务才收敛为 `status=idle, desired_state=paused`，由用户显式 Resume。 [审批落库与显式恢复](#审批落库与显式恢复)
+- CDC 任务处于 `status=blocked` 时，Start 和 Resume 必须返回 `409 Conflict`。对该任务的失败 execution 调用 `POST /executions/:execution_id/retry` 同样返回 `409 Conflict`。结构变更阻断时，只有可审批的 pending additive schema change request 经专用 API 标记为 `applied` 后，任务才收敛为 `status=idle, desired_state=paused`，由用户显式 Resume。 [审批落库与显式恢复](#审批落库与显式恢复)
 - `stop` 是数据库 CDC task 的不可逆终态：停止目标 runtime，停止并删除 connector，删除 ADDP-owned provider 专属资源、data/schema-history topic、consumer group 和 ACL，使原 capture generation 失效。已停止任务不得再次 start/resume；重新同步必须创建新任务和新目标表并重新 initial snapshot。
    `desired_state=stopped` 同时也是 continuous task definition 的初始值，因此不能单独作为数据库 CDC 已进入不可逆终态的判据。永久停止必须以 `transfer.capture_resources` 中当前 generation 的 `status=stopped` 为事实；尚无 capture generation 的新任务允许首次 start。`status=cleanup_failed` 表示不可逆 Stop 已开始但资源清理未完成，此时只允许重试 Stop 清理，不允许 start/resume。
 

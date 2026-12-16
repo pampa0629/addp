@@ -11857,6 +11857,42 @@ def test_dem_cut_fill_metadata_executable_example_existing_dataframe_schema(tmp_
     assert preview['preview_rows'][0]['fill_volume_m3']==36.
 
 
+@pytest.mark.parametrize('case', ['max-fill', 'max-cut', 'cancellation', 'subnormal-sum'])
+def test_dem_cut_fill_finite_limits_workflow_preview_and_csv(tmp_path, case):
+    import csv
+    largest, smallest = np.finfo(float).max, math.ulp(0.)
+    changes, area, volumes = {
+        'max-fill': ([largest], 1., (0., largest, largest)),
+        'max-cut': ([-largest], 1., (largest, 0., -largest)),
+        # Each rounded total is identical but their exact difference is nonzero.
+        'cancellation': ([largest, -largest, smallest], 1., (largest, largest, smallest)),
+        # Each contribution rounds to zero on its own.
+        'subnormal-sum': ([smallest] * 4, .25, (0., smallest, smallest)),
+    }[case]
+    after = np.array([changes])
+    paths = _cut_fill_pair(tmp_path, np.zeros_like(after), after, step=(area, 1.))
+    originals = [p.read_bytes() for p in paths]
+    spec = next(item for item in list_operators() if item['id'] == 'raster_cut_fill')
+    tasks = [{'id': name, 'operator': 'raster_load', 'params': {'access_plan': source_plan(path)},
+              'depends_on': []} for name, path in zip(('source', 'after'), paths)]
+    tasks.append({'id': 'stats', **spec['detailed_description']['workflow_example'],
+                  'depends_on': ['source', 'after']})
+    target = tmp_path / 'limits.csv'
+    tasks.append({'id': 'save', 'operator': 'save', 'depends_on': ['stats'],
+                  'params': {'input_df': {'$ref': 'stats'}, 'connection_info': {'mount_path': str(tmp_path)},
+                             'path': target.name, 'mode': 'fail'}})
+    result = execute_workflow({'tasks': tasks})
+    assert result['status'] == 'success', result
+    preview, = json.loads(result['all_results']['stats'])['preview_rows']
+    with target.open(encoding='utf-8', newline='') as stream:
+        saved, = csv.DictReader(stream)
+    assert list(saved) == _CUT_FILL_COUNTS + _CUT_FILL_MEASURES
+    for key, expected in zip(_CUT_FILL_MEASURES[-3:], volumes):
+        assert type(preview[key]) is float and preview[key] == expected
+        assert float(saved[key]) == expected
+    assert [p.read_bytes() for p in paths] == originals
+
+
 @pytest.mark.parametrize('case',['direct','filled','reclassified','empty','bad-band','save-failure'])
 @pytest.mark.parametrize('language',['zh-cn','en'])
 def test_dem_cut_fill_async_table_save_frozen_failure_language_and_cleanup(tmp_path,monkeypatch,case,language):
@@ -12852,6 +12888,66 @@ def test_dem_surface_area_no_complete_quadrilateral_is_failure_not_zero(tmp_path
         source=raster_load(source_plan(path));before=set(source.workspace.iterdir())
         with pytest.raises(ValueError)as error:compute.raster_surface_area(source,1,'metre')
         assert str(error.value)==str(compute._surface_area_error('empty')) and set(source.workspace.iterdir())==before
+
+
+@pytest.mark.parametrize('width,rise,height', [(3, 0, 1), (5, 0, 1), (7, 0, 1), (19, 0, 1),
+                                              (3, 4, 1), (3, 4, 3), (3, 4, 5)])
+def test_dem_surface_area_exact_midpoint_rounding(tmp_path, width, rise, height):
+    # Each area is an odd multiple of half the smallest binary64 subnormal.
+    # Use integer ties-to-even rather than a floating-point area tolerance.
+    dx, dy = width * 2.**-537, height * 2.**-538
+    z = np.array([[0., rise * 2.**-537]] * 2)
+    path = _curvature_file(tmp_path, z, dx, dy)
+    slant = math.isqrt(width*width + rise*rise)
+    assert slant*slant == width*width + rise*rise
+    with raster_workspace():
+        row = _surface_result(path).iloc[0]
+    assert row.projected_area_m2 == round(width * height / 2) * math.ulp(0.)
+    for field in _SURFACE_MEASURES[1:4]:
+        assert row[field] == round(slant * height / 2) * math.ulp(0.)
+    assert row.surface_to_projected_ratio == slant / width
+
+
+def test_dem_surface_area_midpoint_rounds_only_after_summing_valid_quads(tmp_path):
+    # Five complete flat quads each worth half a subnormal, one excluded.
+    z = np.zeros((2, 7))
+    z[1, -1] = np.nan
+    with raster_workspace():
+        row = _surface_result(_curvature_file(tmp_path, z, 2.**-537, 2.**-538)).iloc[0]
+    assert tuple(row[_SURFACE_COUNTS]) == (6, 5, 1)
+    for field in _SURFACE_MEASURES[:4]:
+        assert row[field] == 2 * math.ulp(0.)
+    assert row.surface_to_projected_ratio == 1.
+
+
+@pytest.mark.parametrize('language', ['zh-cn', 'en'])
+def test_dem_surface_area_exact_midpoint_underflow(tmp_path, language):
+    import operators.raster_compute as compute
+    path = _curvature_file(tmp_path, np.zeros((2, 2)), 2.**-537, 2.**-538)
+    with raster_workspace(), raster_error_language(language):
+        source = raster_load(source_plan(path))
+        before = set(source.workspace.iterdir())
+        with pytest.raises(ValueError) as error:
+            compute.raster_surface_area(source, 1, 'metre')
+        assert str(error.value) == str(compute._surface_area_error('numeric'))
+        assert set(source.workspace.iterdir()) == before
+
+
+@pytest.mark.parametrize('rise', [0., 2.**-155, 2.**-350])
+def test_dem_surface_area_midpoint_distinguishes_nonzero_rise(tmp_path, rise):
+    # The exact planar area is halfway between two floats, lower one even.
+    # Any nonzero rise adds positive area, even below 80 significant digits.
+    dx, dy = 1. + 2.**-27, 1. + 2.**-26
+    z = np.array([[0., rise], [0., rise]])
+    expected = _surface_vector_oracle(z, dx, dy)
+    projected = dx * dy
+    slant = math.nextafter(projected, math.inf) if rise else projected
+    assert expected['surface_area_mean_m2'] == slant
+    with raster_workspace():
+        row = _surface_result(_curvature_file(tmp_path, z, dx, dy)).iloc[0]
+    assert row.projected_area_m2 == projected
+    for field in _SURFACE_MEASURES[1:4]:
+        assert row[field] == slant
 
 
 @pytest.mark.parametrize('case',['huge-base','opposite-finite','tiny-area','recovered-subnormal-area','large-area','invalid-extreme'])
@@ -23177,6 +23273,107 @@ def hillshade_world_reference(east_gradient, north_gradient, azimuth, altitude):
         np.sqrt(1. + east_gradient**2 + north_gradient**2)
     )
     return np.floor(1.5 + 254. * np.maximum(0., cosine))
+
+
+@pytest.mark.parametrize('exponent', [-140, 70, 126, 140])
+def test_dem_terrain_stability_same_physical_plane(tmp_path, exponent):
+    # The ratio stays finite even when the raw Horn sum, its square or
+    # the reciprocal cell size would be outside Float32's normal range.
+    step = 2.**exponent
+    rise = 2.**(120 if exponent == 140 else exponent)
+    gradient = rise / step
+    grid = (0., step, 0., 0., 0., -step)
+    z = np.tile([-rise, 0., rise], (3, 1))
+    path = create_raster(tmp_path/'plane.tif', z, grid, 'EPSG:3857')
+    with raster_workspace():
+        source = raster_load(source_plan(path))
+        for result, expected in (
+            (raster_slope(source, 'metre'), np.float32(math.degrees(math.atan(gradient)))),
+            (raster_slope(source, 'metre', slope_unit='percent'), np.float32(100.*gradient)),
+            (raster_hillshade(source, 'metre'), hillshade_world_reference(gradient, 0., 315., 45.)),
+        ):
+            actual = gdal.Open(str(result.path)).ReadAsArray()
+            np.testing.assert_array_equal(actual, np.pad([[float(expected)]], 1, constant_values=np.nan))
+
+
+@pytest.mark.parametrize('exponent', [126, -1050])
+def test_dem_terrain_stability_unscaled_direction(tmp_path, exponent):
+    y, x = np.indices((3, 3))
+    # The east/north ratio stays 2:1 even if both slopes overflow.
+    step = 2.**min(0, exponent)
+    rise = 2.**max(0, exponent)
+    z = (x-1.)*rise + (1.-y)*(rise/2.)
+    grid = (0., step, 0., 0., 0., -step)
+    path = create_raster(tmp_path/'extreme.tif', z, grid, 'EPSG:3857')
+    with raster_workspace():
+        source = raster_load(source_plan(path))
+        aspect = gdal.Open(str(raster_aspect(source, 'metre').path)).ReadAsArray()
+        assert aspect[1, 1] == pytest.approx(180. + math.degrees(math.atan(2.)), abs=5e-5, rel=0.)
+        shade = gdal.Open(str(raster_hillshade(source, 'metre').path)).ReadAsArray()
+        assert shade[1, 1] == 58.
+
+
+@pytest.mark.parametrize('exponent,quarter_turn', [(4, False), (4, True), (12, False), (22, True)])
+def test_dem_terrain_stability_rectangular_direction(tmp_path, exponent, quarter_turn):
+    # The identical local gradients are +1 along the column and -1 along the row.
+    step = 2.**-exponent
+    grid = (0., 0., step, 0., 1., 0.) if quarter_turn else (0., 1., 0., 0., 0., -step)
+    rows, cols = np.indices((5, 5))
+    z = (cols - 2.) + (2. - rows)*step
+    path = create_raster(tmp_path/'aspect.tif', z, grid, 'EPSG:3857')
+    with raster_workspace():
+        result = raster_aspect(raster_load(source_plan(path)), 'metre')
+        ds = gdal.Open(str(result.path))
+        actual = ds.ReadAsArray()
+        np.testing.assert_allclose(actual[1:-1, 1:-1], 135. if quarter_turn else 225., rtol=0, atol=5e-5)
+        assert ds.GetGeoTransform() == grid
+        assert np.isnan(actual[[0, -1], :]).all() and np.isnan(actual[:, [0, -1]]).all()
+        ds = None
+
+
+@pytest.mark.parametrize('east,down,wanted', [(1., 0., 270.), (-1., 0., 90.), (1., 1., 0.), (0., -1., 180.)])
+def test_dem_terrain_stability_aspect_cardinal_and_wrap(tmp_path, east, down, wanted):
+    rows, cols = np.indices((3, 3))
+    z = east*(cols-1.) + down*(rows-1.)
+    path = create_raster(tmp_path/'cardinal.tif', z, (0., 1., 0., 0., 0., -2.**-55), 'EPSG:3857')
+    with raster_workspace():
+        result = raster_aspect(raster_load(source_plan(path)), 'metre')
+        actual = gdal.Open(str(result.path)).ReadAsArray()[1, 1]
+        assert 0. <= actual < 360.
+        assert actual == pytest.approx(wanted, abs=5e-5, rel=0.)
+
+
+@pytest.mark.parametrize('exponent', [-90, 70])
+@pytest.mark.parametrize('mode', ['degree', 'percent', 'hillshade'])
+def test_dem_terrain_stability_horn_gradient_range(tmp_path, exponent, mode):
+    # Both the heights and the requested outputs fit Float32, but g² may not.
+    gradient = 2.**exponent
+    rows, cols = np.indices((5, 5))
+    values = (cols-2.)*gradient
+    values[0, 0] = np.nan
+    grid = (0., 1., 0., 0., 0., -1.)
+    path = create_raster(tmp_path/'gradient.tif', values, grid, 'EPSG:3857', nodata=math.nan)
+    valid = np.zeros(values.shape, bool)
+    valid[1:-1, 1:-1] = True
+    valid[1, 1] = False
+    with raster_workspace():
+        source = raster_load(source_plan(path))
+        if mode == 'hillshade':
+            result = raster_hillshade(source, 'metre')
+            wanted = hillshade_world_reference(gradient, 0., 315., 45.)
+        else:
+            result = raster_slope(source, 'metre', slope_unit=mode)
+            wanted = np.float32(100.*gradient if mode == 'percent' else math.degrees(math.atan(gradient)))
+        target = tmp_path/'result.cog.tif'
+        saved = raster_save(result, target_plan(target), profile='cog', blocksize=128)
+        assert saved['size_bytes'] == target.stat().st_size > 0
+        assert validate_cog(raster_load(source_plan(target)))['valid']
+        ds = gdal.Open(str(target))
+        actual = ds.ReadAsArray()
+        np.testing.assert_array_equal(ds.GetRasterBand(1).GetMaskBand().ReadAsArray() != 0, valid)
+        np.testing.assert_array_equal(actual[valid], wanted)
+        assert np.isnan(actual[~valid]).all()
+        ds = None
 
 
 @pytest.mark.parametrize('grid', _SLOPE_ORTHOGONAL_GRIDS)

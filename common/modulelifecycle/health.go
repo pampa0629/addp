@@ -4,8 +4,13 @@ import (
 	"context"
 	"log"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/addp/common/buildinfo"
 	commonclient "github.com/addp/common/client"
@@ -33,6 +38,32 @@ func CancelRuntimeOnFatal(registration *commonclient.ModuleRegistrationLifecycle
 			cancel()
 		}
 	}()
+}
+
+// WorkerClaimGate reports an actual poll to a local dev start, including when
+// reusing a worker. Observation must never grant or deny work.
+func WorkerClaimGate(canClaim func() bool) func() bool {
+	unit := os.Getenv("ADDP_DEV_WORKER_UNIT")
+	if unit == "" || filepath.Base(unit) != unit {
+		return canClaim
+	}
+	dir := filepath.Join(".dev-state", "claim-"+unit+"-"+strconv.Itoa(os.Getpid()))
+	var last atomic.Int64
+	return func() bool {
+		// No observer goroutine. Limit local filesystem checks on busy workers.
+		now := time.Now().Unix()
+		if last.Swap(now) != now {
+			if info, err := os.Lstat(dir); err == nil && info.IsDir() && info.Mode().Perm() == 0700 {
+				state := "waiting"
+				if canClaim() {
+					state = "open"
+				}
+				_ = os.Mkdir(filepath.Join(dir, state), 0700)
+			}
+		}
+		// Recheck after any I/O, including when another poll already reported.
+		return canClaim()
+	}
 }
 
 type CheckFunc func(context.Context) CheckResult

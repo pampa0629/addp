@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -24,6 +25,35 @@ def plan(scope,password,owner):
 
 
 class RedisLifecycleTest(unittest.TestCase):
+    def test_probe_distinguishes_transport_failures_without_command_data(self):
+        with mock.patch.dict(os.environ, ADDP_REDIS_T2_PROJECT='addp-redis-t2-test', ADDP_REDIS_OBSERVATION_T2='1'):
+            probe = module.load('redis_probe_test', ROOT/'scripts/test/redis-metrics-lifecycle-probe.py')
+        transport = probe.module.deployment
+        with mock.patch.object(transport.inventory, 'local_docker', return_value=(None, {}, None)):
+            docker = transport.Docker({})
+        for failure, category in (
+            (subprocess.TimeoutExpired('private-command', 8, stderr=b'private-output'), 'timeout'),
+            (FileNotFoundError('private-path'), 'os-error'),
+            (subprocess.SubprocessError('private-output'), 'subprocess-error'),
+        ):
+            with self.subTest(category=category), mock.patch.object(subprocess, 'run', side_effect=failure):
+                with self.assertRaises(transport.DeploymentError) as caught:
+                    docker.run(['exec', 'private-command'], input='private-input', timeout=8)
+                reason = probe.failure_reason(caught.exception)
+                self.assertIn('[cause='+category+']', reason)
+                self.assertNotIn('private-', reason)
+                self.assertNotIn('cleanup', reason)
+
+        source = probe.module.sources.Source(docker, 'business', self.state, ROOT, 'redis', 'test')
+        ok = subprocess.CompletedProcess([], 0, '', '')
+        found = subprocess.CompletedProcess([], 0, 'helper-id', '')
+        with mock.patch.object(subprocess, 'run', side_effect=[ok, found, subprocess.TimeoutExpired('private-inspect', 15)]):
+            with self.assertRaises(transport.DeploymentError) as caught:
+                source.helper('image', ['verify'])
+        reason = probe.failure_reason(caught.exception)
+        self.assertIn('[cause=timeout] [source-cleanup=failed]', reason)
+        self.assertNotIn('private-', reason)
+
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
         self.state=Path(self.tmp.name).resolve()/'state'

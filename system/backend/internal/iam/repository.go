@@ -939,7 +939,7 @@ func (r *Repository) RefreshTokenFamilyContextIsActive(
 	at time.Time,
 ) (bool, error) {
 	if principal == nil || family == nil || principal.ID != family.PrincipalID ||
-		principal.Status != PrincipalStatusActive || !family.ExpiresAt.After(at) || family.RevokedAt != nil {
+		!principal.CanAuthenticate() || !family.ExpiresAt.After(at) || family.RevokedAt != nil {
 		return false, nil
 	}
 	switch family.ContextType {

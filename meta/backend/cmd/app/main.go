@@ -135,7 +135,7 @@ func Run(parent context.Context) error {
 		return err
 	}
 	inspectService := service.NewInspectService(area)
-	router := api.SetupRouter(cfg, db, engineService, scanService, taskService, executionService, redisClient, systemClient, lifecycleController, inspectService, lineageService)
+	router := api.SetupRouter(cfg, db, engineService, scanService, taskService, executionService, systemClient, lifecycleController, inspectService, lineageService)
 	addr := fmt.Sprintf(":%s", cfg.ServerPort)
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {

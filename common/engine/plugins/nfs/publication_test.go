@@ -127,25 +127,25 @@ func TestNFSPreparationUncertaintyRetainsOriginalPrivateOperation(t *testing.T) 
 			p.attrFailure = !lostCreate
 			p.createReplyLost = lostCreate
 			request := publicationRequest("not yet written")
-			prepared, e := prepareNFSFile(t.Context(), p, "private", request, strings.NewReader("not yet written"))
+			prepared, e := prepareNFSFile(t.Context(), p, request, strings.NewReader("not yet written"))
 			var unresolved *plugin.NewFilePreparationError
 			if !errors.As(e, &unresolved) || !unresolved.CleanupPending || unresolved.OperationID != request.OperationID {
 				t.Fatal("uncertainty not reported", e)
 			}
-			if p.creates != 1 || p.links != 0 || p.removes != 0 || len(p.entries["private"]) != 1 || len(p.entries["outputs"]) != 0 {
+			if p.creates != 1 || p.links != 0 || p.removes != 0 || len(p.entries["outputs"]) != 1 || p.entries["outputs"][publicationName(request.OperationID)] == "" {
 				t.Fatal("uncertain creation retried/guessed/removed")
 			}
 			var state nfsPreparedFile
 			if e := json.Unmarshal(prepared.ProviderState, &state); e != nil {
 				t.Fatal(e)
 			}
-			if state.IdentityConfirmed || state.Ready || state.Request.OperationID != request.OperationID || len(state.Directory) == 0 {
+			if state.IdentityConfirmed || state.Ready || state.Request.OperationID != request.OperationID || len(state.Parent) == 0 {
 				t.Fatal("private operation state lost", state)
 			}
 			if (len(state.File) == 0) != lostCreate {
 				t.Fatal("original create handle discarded or invented")
 			}
-			if e := cleanupNFSFile(t.Context(), p, "private", prepared, plugin.NewFileNotPublished); e == nil || p.removes != 0 {
+			if e := cleanupNFSFile(t.Context(), p, prepared, plugin.NewFileNotPublished); e == nil || p.removes != 0 {
 				t.Fatal("unconfirmed identity deleted by name", e)
 			}
 		})
@@ -202,7 +202,7 @@ func publicationRequest(data string) plugin.NewFilePublicationRequest {
 }
 func preparePublication(t *testing.T, p *publicationMemoryNFS) plugin.PreparedNewFile {
 	t.Helper()
-	r, e := prepareNFSFile(t.Context(), p, "private", publicationRequest("complete closed GPKG bytes"), strings.NewReader("complete closed GPKG bytes"))
+	r, e := prepareNFSFile(t.Context(), p, publicationRequest("complete closed GPKG bytes"), strings.NewReader("complete closed GPKG bytes"))
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -211,28 +211,28 @@ func preparePublication(t *testing.T, p *publicationMemoryNFS) plugin.PreparedNe
 func TestNFSPublicationCompleteBytesAndIndependentCleanup(t *testing.T) {
 	p := memoryPublicationNFS()
 	r := preparePublication(t, p)
-	if p.links != 0 || len(p.entries["outputs"]) != 0 {
+	if p.links != 0 || len(p.entries["outputs"]) != 1 || p.entries["outputs"][publicationName(r.OperationID)] == "" {
 		t.Fatal("preparation exposed final file")
 	}
 	publicJSON, e := json.Marshal(r)
 	if e != nil || bytes.Contains(publicJSON, []byte("file-")) || bytes.Contains(publicJSON, []byte("ProviderState")) {
 		t.Fatal("private handles leaked", string(publicJSON), e)
 	}
-	o, e := publishNFSFile(t.Context(), p, "private", r, plugin.NewFileNotPublished)
+	o, e := publishNFSFile(t.Context(), p, r, plugin.NewFileNotPublished)
 	if e != nil || o.Validate(r) != nil || o.State != plugin.NewFilePublished || !o.CleanupPending {
 		t.Fatal(o, e)
 	}
-	if e := cleanupNFSFile(t.Context(), p, "private", r, o.State); e != nil {
+	if e := cleanupNFSFile(t.Context(), p, r, o.State); e != nil {
 		t.Fatal(e)
 	}
-	if len(p.entries["private"]) != 0 || len(p.entries["outputs"]) != 1 {
+	if len(p.entries["outputs"]) != 1 {
 		t.Fatal("cleanup removed final or retained private name")
 	}
-	o, e = resolveNFSFile(t.Context(), p, "private", r)
+	o, e = resolveNFSFile(t.Context(), p, r)
 	if e != nil || o.State != plugin.NewFilePublished || o.CleanupPending || p.links != 1 {
 		t.Fatal("resolve republished or lost identity", o, e, p.links)
 	}
-	o, e = publishNFSFile(t.Context(), p, "private", r, plugin.NewFileUnknown)
+	o, e = publishNFSFile(t.Context(), p, r, plugin.NewFileUnknown)
 	if e == nil || o.State != plugin.NewFileUnknown || p.links != 1 {
 		t.Fatal("existing operation reissued LINK", o, e)
 	}
@@ -244,14 +244,14 @@ func TestNFSPublicationUnknownRetainsOwnershipAndNeverRetries(t *testing.T) {
 			r := preparePublication(t, p)
 			p.linkFailure = true
 			p.applyLostLink = applied
-			o, e := publishNFSFile(t.Context(), p, "private", r, plugin.NewFileNotPublished)
+			o, e := publishNFSFile(t.Context(), p, r, plugin.NewFileNotPublished)
 			if e == nil || o.State != plugin.NewFileUnknown || o.Evidence != nil || p.links != 1 {
 				t.Fatal(o, e)
 			}
-			if e := cleanupNFSFile(t.Context(), p, "private", r, o.State); e == nil || p.removes != 0 || len(p.entries["private"]) != 1 {
+			if e := cleanupNFSFile(t.Context(), p, r, o.State); e == nil || p.removes != 0 || p.entries["outputs"][publicationName(r.OperationID)] == "" {
 				t.Fatal("unknown stage destroyed", e)
 			}
-			o, e = resolveNFSFile(t.Context(), p, "private", r)
+			o, e = resolveNFSFile(t.Context(), p, r)
 			if p.links != 1 {
 				t.Fatal("resolve retried LINK")
 			}
@@ -266,7 +266,7 @@ func TestNFSPublicationUnknownRetainsOwnershipAndNeverRetries(t *testing.T) {
 	}
 }
 func TestNFSPublicationRefusesUnprovenPreparation(t *testing.T) {
-	for _, fault := range []string{"mode", "uid", "symlink", "cross_fs", "digest", "short", "long", "remote_corrupt", "commit", "cancelled"} {
+	for _, fault := range []string{"reserved", "symlink", "digest", "short", "long", "remote_corrupt", "commit", "cancelled"} {
 		t.Run(fault, func(t *testing.T) {
 			p := memoryPublicationNFS()
 			req := publicationRequest("bytes")
@@ -274,14 +274,10 @@ func TestNFSPublicationRefusesUnprovenPreparation(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			switch fault {
-			case "mode":
-				p.objects["private"].attr.FileMode = 0755
-			case "uid":
-				p.objects["private"].attr.UID++
+			case "reserved":
+				req.Target = plugin.FileItemPath(14, "outputs/"+publicationName(req.OperationID))
 			case "symlink":
-				p.objects["private"].attr.Type = gonfs.NF3Lnk
-			case "cross_fs":
-				p.objects["outputs"].attr.FSID = 2
+				p.objects["outputs"].attr.Type = gonfs.NF3Lnk
 			case "digest":
 				req.SHA256 = strings.Repeat("0", 64)
 			case "short":
@@ -295,7 +291,7 @@ func TestNFSPublicationRefusesUnprovenPreparation(t *testing.T) {
 			case "cancelled":
 				cancel()
 			}
-			_, e := prepareNFSFile(ctx, p, "private", req, strings.NewReader(data))
+			_, e := prepareNFSFile(ctx, p, req, strings.NewReader(data))
 			if e == nil || p.links != 0 || len(p.entries["outputs"]) != 0 {
 				t.Fatal("invalid content became visible", e)
 			}
@@ -307,17 +303,17 @@ func TestNFSPublicationCancellationAndRetargeting(t *testing.T) {
 	r := preparePublication(t, p)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	o, e := publishNFSFile(ctx, p, "private", r, plugin.NewFileNotPublished)
+	o, e := publishNFSFile(ctx, p, r, plugin.NewFileNotPublished)
 	if e == nil || o.State != plugin.NewFileNotPublished || p.links != 0 {
 		t.Fatal(o, e)
 	}
 	changed := r
 	changed.Target = plugin.FileItemPath(14, "outputs/neighbor.gpkg")
-	if _, e := publishNFSFile(t.Context(), p, "private", changed, plugin.NewFileNotPublished); e == nil || p.links != 0 {
+	if _, e := publishNFSFile(t.Context(), p, changed, plugin.NewFileNotPublished); e == nil || p.links != 0 {
 		t.Fatal("retarget accepted", e)
 	}
 	p.entries["root"]["outputs"] = "private-next"
-	if _, e := publishNFSFile(t.Context(), p, "private", r, plugin.NewFileNotPublished); e == nil || p.links != 0 {
+	if _, e := publishNFSFile(t.Context(), p, r, plugin.NewFileNotPublished); e == nil || p.links != 0 {
 		t.Fatal("renamed parent accepted", e)
 	}
 }
@@ -349,7 +345,7 @@ func TestNFSPublicationConcurrentSameNameHasOneWinner(t *testing.T) {
 	results := make(chan result, 2)
 	for _, r := range []plugin.PreparedNewFile{a, b} {
 		go func(r plugin.PreparedNewFile) {
-			o, e := publishNFSFile(t.Context(), p, "private", r, plugin.NewFileNotPublished)
+			o, e := publishNFSFile(t.Context(), p, r, plugin.NewFileNotPublished)
 			results <- result{r, o, e}
 		}(r)
 	}
@@ -366,7 +362,7 @@ func TestNFSPublicationConcurrentSameNameHasOneWinner(t *testing.T) {
 			if !errors.Is(r.err, os.ErrExist) {
 				t.Fatal("not a definite refusal", r.err)
 			}
-			if e := cleanupNFSFile(t.Context(), p, "private", r.prepared, r.out.State); e != nil {
+			if e := cleanupNFSFile(t.Context(), p, r.prepared, r.out.State); e != nil {
 				t.Fatal("loser cannot clean its own stage", e)
 			}
 			losers++
@@ -374,7 +370,7 @@ func TestNFSPublicationConcurrentSameNameHasOneWinner(t *testing.T) {
 			t.Fatal("definite collision classified ambiguous", r.out, r.err)
 		}
 	}
-	if winners != 1 || losers != 1 || p.links != 2 || len(p.entries["outputs"]) != 1 || len(p.entries["private"]) != 1 {
+	if winners != 1 || losers != 1 || p.links != 2 || len(p.entries["outputs"]) != 2 || p.entries["outputs"]["difference.gpkg"] == "" {
 		t.Fatal("wrong winner/cleanup", winners, losers, p.links)
 	}
 }
@@ -382,7 +378,7 @@ func TestNFSPublicationFreezesTargetBeforeCreate(t *testing.T) {
 	p := memoryPublicationNFS()
 	request := publicationRequest("data")
 	p.beforeCreate = func() { request.Target.Segments[len(request.Target.Segments)-1].Name = "neighbor.gpkg" }
-	prepared, e := prepareNFSFile(t.Context(), p, "private", request, strings.NewReader("data"))
+	prepared, e := prepareNFSFile(t.Context(), p, request, strings.NewReader("data"))
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -395,38 +391,79 @@ func TestNFSUnknownPublicationCannotBeRedispatched(t *testing.T) {
 	r := preparePublication(t, p)
 	p.linkFailure = true
 	p.applyLostLink = true
-	_, _ = publishNFSFile(t.Context(), p, "private", r, plugin.NewFileNotPublished)
+	_, _ = publishNFSFile(t.Context(), p, r, plugin.NewFileNotPublished)
 	// The destination may be replaced or removed after a response was lost.
 	delete(p.entries["outputs"], "difference.gpkg")
-	o, e := publishNFSFile(t.Context(), p, "private", r, plugin.NewFileUnknown)
+	o, e := publishNFSFile(t.Context(), p, r, plugin.NewFileUnknown)
 	if e == nil || o.State != plugin.NewFileUnknown || p.links != 1 {
 		t.Fatal("unknown outcome reissued LINK", o, e, p.links)
 	}
-	if e := cleanupNFSFile(t.Context(), p, "private", r, plugin.NewFileUnknown); e == nil || p.removes != 0 {
+	if e := cleanupNFSFile(t.Context(), p, r, plugin.NewFileUnknown); e == nil || p.removes != 0 {
 		t.Fatal("unknown stage discarded", e)
 	}
 }
+func TestNFSPublicationSiblingCollisionAndReadOnly(t *testing.T) {
+	p := memoryPublicationNFS()
+	req := publicationRequest("bytes")
+	name := publicationName(req.OperationID)
+	p.entries["outputs"][name] = "private-next"
+	if _, err := prepareNFSFile(t.Context(), p, req, strings.NewReader("bytes")); !errors.Is(err, os.ErrExist) || p.entries["outputs"][name] != "private-next" || p.removes != 0 || p.links != 0 {
+		t.Fatal("existing temporary name was reused", err)
+	}
+	provider := &NFSPlugin{}
+	if _, err := provider.PrepareNewFile(t.Context(), plugin.ConnectionInfo{"access_mode": "ro"}, req, strings.NewReader("bytes")); err == nil || err.Error() != "NFS export is read-only" {
+		t.Fatal("read-only connection did not reject preparation", err)
+	}
+}
+
+func TestNFSPublicationRechecksSiblingBeforeLink(t *testing.T) {
+	for _, change := range []string{"owner", "filesystem", "links", "handle"} {
+		t.Run(change, func(t *testing.T) {
+			p := memoryPublicationNFS()
+			r := preparePublication(t, p)
+			name := publicationName(r.OperationID)
+			h := p.entries["outputs"][name]
+			switch change {
+			case "owner":
+				p.objects[h].attr.UID++
+			case "filesystem":
+				p.objects[h].attr.FSID++
+			case "links":
+				p.objects[h].attr.Nlink++
+			case "handle":
+				p.entries["outputs"][name] = "different"
+				p.objects["different"] = p.objects[h]
+			}
+			out, err := publishNFSFile(t.Context(), p, r, plugin.NewFileNotPublished)
+			if err == nil || out.State != plugin.NewFileNotPublished || p.links != 0 || p.removes != 0 {
+				t.Fatal("changed temporary file used", out, err)
+			}
+		})
+	}
+}
+
 func TestNFSPublicationCleanupRejectsSubstitution(t *testing.T) {
 	p := memoryPublicationNFS()
 	r := preparePublication(t, p)
-	p.entries["private"][r.OperationID] = "outputs"
-	if e := cleanupNFSFile(t.Context(), p, "private", r, plugin.NewFileNotPublished); e == nil || p.removes != 0 {
+	p.entries["outputs"][publicationName(r.OperationID)] = "outputs"
+	if e := cleanupNFSFile(t.Context(), p, r, plugin.NewFileNotPublished); e == nil || p.removes != 0 {
 		t.Fatal("cleanup removed foreign item", e)
 	}
 }
-func TestNFSPrivatePublicationDirectoryCannotEnterPublicInterfaces(t *testing.T) {
+func TestNFSPublicationTemporaryNameCannotEnterPublicInterfaces(t *testing.T) {
 	p := &NFSPlugin{}
 	protocol := memoryPublicationNFS()
 	protocol.entries["root"]["internal"] = "internal"
 	protocol.objects["internal"] = &publicationNode{attr: gonfs.Fattr{Type: gonfs.NF3Dir, UID: uint32(os.Getuid()), FileMode: 0755, FSID: 1, Fileid: 9}}
-	protocol.entries["internal"] = map[string]string{"stage": "private", "stage-next": "private-next"}
+	stage := publicationName(uuid.NewString())
+	protocol.entries["internal"] = map[string]string{stage + "-next": "private-next"}
 	key := poolKey{server: "publication-valid-interfaces-fixture", exportPath: "/owned"}
 	poolMu.Lock()
 	pool[key] = &poolEntry{reader: protocol, createdAt: time.Now()}
 	poolMu.Unlock()
 	t.Cleanup(func() { poolMu.Lock(); delete(pool, key); poolMu.Unlock() })
-	info := plugin.ConnectionInfo{"server": key.server, "export_path": key.exportPath, publicationStagingKey: "internal/stage"}
-	privateFile, e := protocol.CreateGuarded([]byte("private"), "file")
+	info := plugin.ConnectionInfo{"server": key.server, "export_path": key.exportPath}
+	privateFile, e := protocol.CreateGuarded([]byte("internal"), stage)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -465,21 +502,21 @@ func TestNFSPrivatePublicationDirectoryCannotEnterPublicInterfaces(t *testing.T)
 	for _, entry := range entries {
 		names[entry.Name] = true
 	}
-	if names["stage"] || !names["stage-next"] {
+	if names[stage] || !names[stage+"-next"] {
 		t.Fatal("ancestor leaks private stage or hides neighbor", names)
 	}
-	for _, name := range []string{"internal/stage", "internal/stage/file", "internal/./stage/file", "internal/stage/../stage/file"} {
-		if allowPublicNFSPath(info, name) == nil {
+	for _, name := range []string{"internal/" + stage, "internal/" + stage + "/file", "internal/./" + stage, "internal/stage/../" + stage} {
+		if allowPublicNFSPath(name) == nil {
 			t.Fatal("private alias accepted", name)
 		}
 	}
 	for _, name := range []string{"", "internal", "internal/stage-next", "internal/staged/file"} {
-		if e := allowPublicNFSPath(info, name); e != nil {
+		if e := allowPublicNFSPath(name); e != nil {
 			t.Fatal("sibling or ancestor blocked", name, e)
 		}
 	}
-	leaf := plugin.FileItemPath(14, "internal/stage/file")
-	dir := plugin.FileDirectoryPath(14, "internal/stage")
+	leaf := plugin.FileItemPath(14, "internal/"+stage)
+	dir := plugin.FileDirectoryPath(14, "internal/"+stage)
 	if _, e := p.ListChildren(t.Context(), info, dir, plugin.ListOptions{}); !errors.Is(e, errNFSPrivatePublicationResource) {
 		t.Fatal("listed private directory")
 	}
@@ -501,7 +538,7 @@ func TestNFSPrivatePublicationDirectoryCannotEnterPublicInterfaces(t *testing.T)
 	if e := p.DeleteResource(t.Context(), info, leaf); !errors.Is(e, errNFSPrivatePublicationResource) {
 		t.Fatal("private delete")
 	}
-	if e := p.MkdirAll(t.Context(), info, "internal/stage/new"); !errors.Is(e, errNFSPrivatePublicationResource) {
+	if e := p.MkdirAll(t.Context(), info, "internal/"+stage+"/new"); !errors.Is(e, errNFSPrivatePublicationResource) {
 		t.Fatal("private mkdir")
 	}
 }
@@ -512,7 +549,11 @@ func TestNFSRootEnumerationHidesOnlyPrivateStaging(t *testing.T) {
 	pool[key] = &poolEntry{reader: p, createdAt: time.Now()}
 	poolMu.Unlock()
 	t.Cleanup(func() { poolMu.Lock(); delete(pool, key); poolMu.Unlock() })
-	info := plugin.ConnectionInfo{"server": key.server, "export_path": key.exportPath, publicationStagingKey: "private"}
+	info := plugin.ConnectionInfo{"server": key.server, "export_path": key.exportPath}
+	stage := publicationName(uuid.NewString())
+	if _, err := p.CreateGuarded(p.Root(), stage); err != nil {
+		t.Fatal(err)
+	}
 	entries, e := (&NFSPlugin{}).ListChildren(t.Context(), info, plugin.FileRootPath(14), plugin.ListOptions{})
 	if e != nil {
 		t.Fatal(e)
@@ -521,7 +562,7 @@ func TestNFSRootEnumerationHidesOnlyPrivateStaging(t *testing.T) {
 	for _, entry := range entries {
 		names[entry.Name] = true
 	}
-	if names["private"] || !names["private-next"] || !names["outputs"] {
+	if names[stage] || !names["private"] || !names["private-next"] || !names["outputs"] {
 		t.Fatal("private namespace leaked or sibling hidden", names)
 	}
 }

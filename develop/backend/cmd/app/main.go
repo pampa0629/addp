@@ -88,6 +88,10 @@ func Run(parent context.Context) error {
 	// 1. 工作流引擎服务（从 System 动态获取引擎配置）
 	workflowEngine := service.NewWorkflowEngineService(systemServiceClient)
 	workflowEngine.SetProtectionGate(protectionGate)
+	profileClient, err := commonClient.NewInferenceClient(cfg.SystemServiceURL, serviceTokenSource, nil)
+	if err != nil {
+		return err
+	}
 	log.Printf("✅ WorkflowEngineService 初始化完成")
 
 	// 2. SQL引擎服务
@@ -139,6 +143,7 @@ func Run(parent context.Context) error {
 	devExecutor := service.NewDevExecutor(devTaskRepo, taskExecutionRepo, workflowEngine, operatorDiscovery, metaClient, sqlEngine, federatedQueryService, notebookExecutionService)
 	log.Printf("✅ DevExecutor 初始化完成（使用统一执行表）")
 	executionQueue := repository.NewExecutionRepository(db)
+	workflowEngine.SetSemanticExecutions(executionQueue, profileClient)
 	hostname, _ := os.Hostname()
 	executionSupervisorInstanceID := fmt.Sprintf("%s-%d-%s", hostname, os.Getpid(), uuid.NewString())
 	executionService, err := service.NewExecutionService(devExecutor, executionQueue, repository.NewFileExecutionRepository(db), executionSupervisorInstanceID)

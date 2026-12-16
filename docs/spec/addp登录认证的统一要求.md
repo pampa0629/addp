@@ -305,7 +305,9 @@ GET  /api/v1/system/auth/context-options
 POST /api/v1/system/auth/context-switches
 ```
 
-两个端点都要求当前第一方 Web Access Token；切换还要求同一 Family 的 Refresh Token Cookie。在 `standard` 部署中，进入 Platform Context 时 User 认证强度至少为 AAL2，否则先返回 `step_up_required`。在 `simple` 部署中，首次初始化指定的唯一简化管理员持有有效的内置平台角色时，可以使用密码建立第一方浏览器 Platform Context。Token Family 如实记录 AAL1 和所用认证方式，刷新与访问校验复核部署模式和角色。Tenant Context 与服务身份沿用各自的认证及权限规则。
+两个端点都要求当前第一方 Web Access Token；切换还要求同一 Family 的 Refresh Token Cookie。在 `standard` 部署中，进入 Platform Context 时 User 认证强度至少为 AAL2，否则先返回 `step_up_required`。在 `simple` 部署中，首次初始化指定的唯一简化管理员持有有效的内置平台角色时，可以使用密码建立第一方浏览器 Platform Context。Token Family 如实记录 AAL1 和所用认证方式，刷新与访问校验复核部署模式和角色。服务身份沿用原有规则。
+
+租户用户的登录和已登记的 TOTP 保持原规则。只有部署配置与已完成初始化的数据库记录均为 `simple` 时，当前租户有效的内置租户管理员才可使用第一方浏览器密码会话（`addp-web`、AAL1）为自己分配本租户高风险角色。System 在写入事务内核对当前成员和管理员资格，保留功能权限、审计和授权版本更新。普通成员、其他租户的管理员、OAuth 或委托凭据及标准部署不享受这项例外。该操作不提高会话认证等级，不改变其他操作的增强认证要求，不自动授予功能或数据读取权限。
 
 `context-options` 返回 Principal 当前全部有效 Platform / Tenant Context，并显式标记当前 Context。具备有效平台角色但当前认证强度不足时，Platform 选项仍返回并标记 `requires_step_up=true`；该标记用于前端发起增强认证，切换 Service 按当前部署模式、身份和认证强度复核。Tenant 选项按 Tenant Code、Tenant ID 稳定排序，Platform 固定在最前。
 
@@ -391,6 +393,14 @@ Refresh Cookie。Console 必须把 Access Token 交给共享 Browser AuthSession
 随后重读 `/users/me` 和 `/auth/context`；不得把 Token、邀请 Secret 或密码写入
 `localStorage`、`sessionStorage`、日志或自建 Cookie。邀请缺失或格式无效时页面
 必须 fail-closed，不得回退到普通登录或默认 Tenant。
+
+### 用户级安全锁
+
+平台安全管理员在第一方平台会话下对普通 User 手动锁定或解锁，必须填写原因。禁止操作本人、有效平台角色持有人、服务身份及已停用身份；锁定期间不能任命为平台管理员。无定时解锁。仅改变该 User 的安全锁，保留凭据、角色、租户成员资格和生命周期状态。暂停和安全锁可并存，重新激活、密码或 MFA 重置均不解除安全锁。
+
+平台用户列表和详情返回独立的 `security_locked`。在 `/platform/users/{id}` 下 POST `security-lock` 或 `security-unlock`，提交 `reason` 和所见 `authorization_version`（十进制字符串）。重复或过时操作返回冲突。锁定提交后拒绝该身份所有租户的登录、刷新、上下文选择和既有访问。解锁不恢复任何旧会话或待认证证明；仍暂停者继续拒绝，其他用户须重新登录并完成通常的 MFA。
+
+验收须覆盖其他岗位和租户拒绝、多会话撤销、旧证明无法跨锁定再解锁使用、暂停交叉、并发版本冲突、审计失败原子回滚与重新登录。
 
 ## 七、前端共享能力要求
 

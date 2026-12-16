@@ -260,9 +260,8 @@ if [[ -z "${DEVELOP_ADMISSION_REDIS_PASSWORD:-}" && "${ENV:-development}" == dev
   export DEVELOP_ADMISSION_REDIS_PASSWORD
 fi
 if addp_manager_search_cache_selected; then
-  CORE_SERVICES+=(manager-search-redis)
   if [[ -z "${MANAGER_SEARCH_REDIS_PASSWORD:-}" && "${ENV:-development}" == development && "${ADDP_ONLINE_HOST:-0}" != 1 ]]; then
-    MANAGER_SEARCH_REDIS_PASSWORD=$(local_redis_password manager-search-redis)
+    MANAGER_SEARCH_REDIS_PASSWORD=$(local_redis_password manager-search)
     export MANAGER_SEARCH_REDIS_PASSWORD
   fi
   : "${MANAGER_SEARCH_REDIS_PASSWORD:?Dedicated Manager search credential required}"
@@ -339,7 +338,7 @@ RUNNING_SERVICES=$(compose ps --status running --format "{{.Service}}" 2>/dev/nu
 if echo "$RUNNING_SERVICES" | grep -qE "postgres|redis|falkordb|minio|rustfs|meilisearch|redpanda|kafka-connect"; then
   echo -e "  ${GREEN}检测到部分服务已在运行${NC}"
   echo "  运行中的服务:"
-  for svc in postgres redis manager-search-redis falkordb "$objectstore_service" meilisearch "$broker" kafka-connect loki alloy runtime-log-api runtime-log-pruner runtime-log-observer; do
+  for svc in postgres redis falkordb "$objectstore_service" meilisearch "$broker" kafka-connect loki alloy runtime-log-api runtime-log-pruner runtime-log-observer; do
     if echo "$RUNNING_SERVICES" | grep -q "^${svc}$"; then
       echo -e "    ${GREEN}✓ $svc${NC}"
     fi

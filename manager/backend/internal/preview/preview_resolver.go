@@ -110,7 +110,7 @@ type PreviewResolverRequest struct {
 	CheckDatasetRead        func(context.Context) error
 	RasterMessage           string
 	MetaItem                *commonModels.MetaItem // Actual tenant-bound Meta record for this synchronous request only.
-	GridSlice               *format.GridSliceSelection
+	GridSlice               []format.GridSliceSelection
 	CheckContainerSliceRead func(context.Context, plugin.EngineCatalogPath) error
 	TrajectorySelection     *models.TrajectorySelection
 	CheckTrajectoryRead     func() error
@@ -904,6 +904,12 @@ func providerNamesForMeta(req *PreviewResolverRequest, providerReq *PreviewReque
 			return []string{"builtin:scope-table"}
 		}
 		if providerReq != nil && isFileTableFormat(formatType, attrs) && isContentFileItemType(itemType) {
+			// RustFS admits synchronous reads of the primary object only.
+			if req.Engine != nil && req.Engine.EngineType == "rustfs" && itemType == "object" {
+				if _, err := format.GetRuntimeTableProviderFactory(formatType); err == nil {
+					return []string{"builtin:object-catalog"}
+				}
+			}
 			return []string{"builtin:file-table"}
 		}
 		if providerReq != nil && itemType == "file" {
@@ -1320,7 +1326,7 @@ func (req *PreviewResolverRequest) RequiresObjectPreviewVisibility() bool {
 			return true
 		}
 	}
-	return (req.Engine.EngineType == "rustfs" && req.ItemType == "object") || req.IsMinIOSingleParquet() ||
+	return (req.Engine.EngineType == "elasticsearch" && req.ItemType == "index") || (req.Engine.EngineType == "hdfs" && req.ItemType == "file") || (req.Engine.EngineType == "rustfs" && req.ItemType == "object") || req.IsMinIOSingleParquet() ||
 		externalObjectTable(req.Engine.EngineType, req.ItemType, req.MetadataAttributes())
 }
 

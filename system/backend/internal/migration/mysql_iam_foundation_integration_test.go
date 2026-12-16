@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -342,17 +344,19 @@ func TestMySQLIAMFoundation(t *testing.T) {
 		if !tenant.Initialized {
 			t.Fatal("new tenant is not initialized")
 		}
-		var admins, runtimes, members, audits int
+		// Compare with the published roles, independently of the tenant bootstrap list.
+		runtimes := assertMySQLTenantRuntimes(t, db, tenant.ID, mysqlIAMTenantCatalogV15, mysqlIAMTransferCDCWorkerV38, mysqlIAMSemanticV45)
+		var admins, assignments, members, audits int
 		if err := db.Raw(`SELECT COUNT(CASE WHEN r.role_key='tenant.administrator' AND a.principal_id=103 THEN 1 END),
-			COUNT(CASE WHEN a.source_type='bootstrap' AND s.id IS NOT NULL AND r.role_key=CONCAT('tenant.',REPLACE(SUBSTRING(s.name,6),'-','_'),'_runtime') THEN 1 END),
+			COUNT(*),
 			(SELECT COUNT(*) FROM tenant_memberships WHERE tenant_id=? AND status='active'),
 			(SELECT COUNT(*) FROM audit_logs WHERE entity_type='tenant' AND entity_id=CAST(? AS CHAR) AND event_name='iam.tenant.created')
-			FROM role_assignments a JOIN roles r ON r.id=a.role_id LEFT JOIN service_principals s ON s.id=a.principal_id
-			WHERE a.tenant_id=? AND a.scope_type='tenant' AND a.status='active'`, tenant.ID, tenant.ID, tenant.ID).Row().Scan(&admins, &runtimes, &members, &audits); err != nil {
+			FROM role_assignments a JOIN roles r ON r.id=a.role_id
+			WHERE a.tenant_id=? AND a.scope_type='tenant' AND a.status='active'`, tenant.ID, tenant.ID, tenant.ID).Row().Scan(&admins, &assignments, &members, &audits); err != nil {
 			t.Fatal(err)
 		}
-		if admins != 1 || runtimes != 25 || members != 26 || audits != 1 {
-			t.Fatalf("administrators=%d runtimes=%d memberships=%d creation audits=%d", admins, runtimes, members, audits)
+		if admins != 1 || assignments != runtimes+1 || members != runtimes+1 || audits != 1 {
+			t.Fatalf("administrators=%d runtimes=%d assignments=%d memberships=%d creation audits=%d", admins, runtimes, assignments, members, audits)
 		}
 		testMySQLScanIdentity(t, db, tenant.ID, 103)
 		t.Run("task authorization subjects", func(t *testing.T) {
@@ -744,6 +748,39 @@ func testMySQLBrowserSession(t *testing.T, db *gorm.DB) {
 
 }
 
+// Match each active service membership and its tenant role to the immutable
+// releases installed for this fixture. A duplicate must not mask an omission.
+func assertMySQLTenantRuntimes(t *testing.T, db *gorm.DB, tenantID int64, releases ...[]byte) int {
+	t.Helper()
+	var want, got []string
+	for _, raw := range releases {
+		var catalog machineCatalog
+		if err := json.Unmarshal(raw, &catalog); err != nil {
+			t.Fatal(err)
+		}
+		for _, role := range catalog.Roles {
+			if strings.HasPrefix(role.Key, "tenant.") && strings.HasSuffix(role.Key, "_runtime") {
+				name := strings.TrimSuffix(strings.TrimPrefix(role.Key, "tenant."), "_runtime")
+				want = append(want, "addp-"+strings.ReplaceAll(name, "_", "-")+"="+role.Key)
+			}
+		}
+	}
+	if err := db.Raw(`SELECT CONCAT(s.name,'=',r.role_key)
+        FROM tenant_memberships m JOIN service_principals s ON s.id=m.principal_id AND s.owner_scope='platform'
+        JOIN role_assignments a ON a.principal_id=m.principal_id AND a.tenant_id=m.tenant_id
+        JOIN roles r ON r.id=a.role_id AND r.tenant_id IS NULL AND r.role_type='tenant_builtin' AND r.status='active'
+        WHERE m.tenant_id=? AND m.status='active' AND m.source_type='bootstrap'
+          AND a.scope_type='tenant' AND a.status='active' AND a.source_type='bootstrap' AND a.valid_until IS NULL`, tenantID).Scan(&got).Error; err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("tenant runtime bindings=%v, want %v", got, want)
+	}
+	return len(want)
+}
+
 func assertCDCWorkerUpgradeFromMySQL37(t *testing.T, db *gorm.DB) {
 	t.Helper()
 	repo := iam.NewRepository(db)
@@ -830,11 +867,11 @@ func assertCDCWorkerUpgradeFromMySQL37(t *testing.T, db *gorm.DB) {
 	t.Run("revision 41 to 42 preserves WMS and installs application bindings", func(t *testing.T) {
 		// Retry is expected to preserve the installed bindings.
 		for range 2 {
-			if err := MigrateMySQLIAMFoundation(db); err != nil {
+			if err := migrateSystemMySQL(db, mysqlIAMFoundationOwner, 42, "mysql_iam", installMySQLIAMCatalogThrough42); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if err := RequireMySQLIAMFoundation(db); err != nil {
+		if err := schema.RequireMySQL(db, mysqlIAMFoundationOwner, 42); err != nil {
 			t.Fatal(err)
 		}
 		var count int
@@ -845,6 +882,64 @@ func assertCDCWorkerUpgradeFromMySQL37(t *testing.T, db *gorm.DB) {
 			  AND ((r.role_key='tenant.service_publisher' AND p.permission_key IN ('service.map_access.update','service.application_access.update'))
 			       OR (r.role_key='tenant.service_runtime' AND p.permission_key IN ('system.service_map_access.execute','system.service_application_access.execute')))`).Row().Scan(&count); err != nil || count != 4 {
 			t.Fatalf("revision 42 WMS and application access bindings=%d err=%v", count, err)
+		}
+	})
+	t.Run("revision 42 to 43 preserves existing users and restricts security locks", func(t *testing.T) {
+		for range 2 {
+			if err := migrateSystemMySQL(db, mysqlIAMFoundationOwner, 43, "mysql_iam", installMySQLIAMCatalogThrough43); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := schema.RequireMySQL(db, mysqlIAMFoundationOwner, 43); err != nil {
+			t.Fatal(err)
+		}
+		var n int
+		if err := db.Raw("SELECT count(*) FROM principals WHERE security_locked OR security_locked IS NULL").Row().Scan(&n); err != nil || n != 0 {
+			t.Fatalf("unexpected locked principals %d: %v", n, err)
+		}
+		if err := db.Raw(`SELECT COUNT(*) FROM role_permissions rp JOIN roles r ON rp.role_id=r.id JOIN permissions p ON rp.permission_id=p.id
+            WHERE p.permission_key IN ('iam.user_security_lock.create','iam.user_security_lock.release') AND r.role_key='platform.security_administrator'`).Row().Scan(&n); err != nil || n != 2 {
+			t.Fatalf("security assignments %d: %v", n, err)
+		}
+	})
+	t.Run("revision 43 to 44 adds only a disabled platform AI Workflow client", func(t *testing.T) {
+		for range 2 {
+			if err := migrateSystemMySQL(db, mysqlIAMFoundationOwner, 44, "mysql_iam", installMySQLIAMCatalogThrough44); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := schema.RequireMySQL(db, mysqlIAMFoundationOwner, 44); err != nil {
+			t.Fatal(err)
+		}
+		var state, role, permission string
+		var memberships int
+		err := db.Raw(`SELECT c.status, r.role_key, p.permission_key,
+                (SELECT COUNT(*) FROM tenant_memberships m WHERE m.principal_id=c.service_principal_id)
+            FROM oauth_clients c JOIN role_assignments a ON a.principal_id=c.service_principal_id
+            JOIN roles r ON r.id=a.role_id JOIN role_permissions b ON b.role_id=r.id
+            JOIN permissions p ON p.id=b.permission_id
+            WHERE c.client_id='addp-ai-workflow' AND c.client_secret_hash IS NULL AND a.scope_type='platform'`).Row().Scan(&state, &role, &permission, &memberships)
+		if err != nil || state != "disabled" || role != "platform.ai_workflow_runtime" || permission != "system.runtime_registry.update" || memberships != 0 {
+			t.Fatalf("AI Workflow client=%q role=%q permission=%q memberships=%d err=%v", state, role, permission, memberships, err)
+		}
+	})
+	t.Run("revision 44 to 45 grants only scoped inference and execution reads", func(t *testing.T) {
+		for range 2 {
+			if err := MigrateMySQLIAMFoundation(db); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := RequireMySQLIAMFoundation(db); err != nil {
+			t.Fatal(err)
+		}
+		// The v37 fixture starts with only its administrator. The v38 and v45
+		// migrations backfill exactly their own runtimes on initialized tenants.
+		assertMySQLTenantRuntimes(t, db, tenantID, mysqlIAMTransferCDCWorkerV38, mysqlIAMSemanticV45)
+		var count int
+		if err := db.Raw(`SELECT COUNT(*) FROM tenant_memberships m JOIN service_principals s ON s.id=m.principal_id
+            JOIN tenants t ON t.id=m.tenant_id WHERE t.initialized_at IS NULL
+            AND s.name IN ('addp-ai-workflow','addp-inference')`).Row().Scan(&count); err != nil || count != 0 {
+			t.Fatalf("semantic memberships on uninitialized tenants=%d err=%v", count, err)
 		}
 	})
 	if got, changedAt := wmsPermission(); got != id || !changedAt.Equal(updatedAt) {

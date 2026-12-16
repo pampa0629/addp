@@ -3135,6 +3135,80 @@ const docTemplatedevelop = `{
                 ]
             }
         },
+        "/runtime/semantic-executions/{execution_id}": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "仅同租户 Inference 可回查当前工作流尝试及其冻结档案。 | Only same-tenant Inference may check the current workflow attempt and pinned profile.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Execution authorization"
+                ],
+                "summary": "核验语义分割执行绑定 | Verify a live semantic execution binding",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "执行 UUID | Execution UUID",
+                        "name": "execution_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/inference.SemanticExecution"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "develop.semantic_execution.read"
+                ]
+            }
+        },
         "/settings/execution-policy": {
             "get": {
                 "security": [
@@ -3565,8 +3639,14 @@ const docTemplatedevelop = `{
                             "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
                         }
                     },
+                    "404": {
+                        "description": "任务不存在 | Task not found",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
                     "409": {
-                        "description": "脱敏方式或当前角色资格不可用 | Masking method or current role eligibility unavailable",
+                        "description": "草稿已更新或脱敏方式、角色资格不可用 | Draft conflict or unavailable masking method or role",
                         "schema": {
                             "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
                         }
@@ -3675,6 +3755,277 @@ const docTemplatedevelop = `{
                 ],
                 "x-addp-required-permissions": [
                     "develop.task.execute"
+                ]
+            }
+        },
+        "/task-definitions/{id}/revisions": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "DevTask"
+                ],
+                "summary": "查询任务版本历史 | List saved task revisions",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "任务 ID | Task ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "页码 | Page",
+                        "name": "page",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "每页数量 | Page size",
+                        "name": "page_size",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "版本摘要 | Revision summaries",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.TaskRevisionList"
+                        }
+                    },
+                    "400": {
+                        "description": "无法查询版本 | Cannot list revisions",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "无法查询版本 | Cannot list revisions",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "无法查询版本 | Cannot list revisions",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "develop.task.read"
+                ]
+            },
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "DevTask"
+                ],
+                "summary": "提交已保存的任务草稿 | Submit the saved task draft",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "任务 ID | Task ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "当前版本与说明 | Current version and message",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.SubmitTaskRevision"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "提交结果 | Submitted revision",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.TaskRevisionResult"
+                        }
+                    },
+                    "400": {
+                        "description": "提交失败或草稿冲突 | Submission failed or draft conflict",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "提交失败或草稿冲突 | Submission failed or draft conflict",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "提交失败或草稿冲突 | Submission failed or draft conflict",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "提交失败或草稿冲突 | Submission failed or draft conflict",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "develop.task.read",
+                    "develop.task.update"
+                ]
+            }
+        },
+        "/task-definitions/{id}/revisions/{number}": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "DevTask"
+                ],
+                "summary": "获取指定任务版本 | Get a task revision",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "任务 ID | Task ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "版本号 | Revision number",
+                        "name": "number",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "历史定义 | Historical definition",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.TaskRevisionDetail"
+                        }
+                    },
+                    "400": {
+                        "description": "无法读取版本 | Cannot read revision",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "无法读取版本 | Cannot read revision",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "无法读取版本 | Cannot read revision",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "develop.task.read"
+                ]
+            }
+        },
+        "/task-definitions/{id}/revisions/{number}/restore": {
+            "post": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "DevTask"
+                ],
+                "summary": "恢复任务版本到草稿 | Restore a task revision to the draft",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "任务 ID | Task ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "版本号 | Revision number",
+                        "name": "number",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "当前并发版本 | Current draft version",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.RestoreTaskRevision"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "恢复后的草稿 | Restored draft",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.DevTaskSwagger"
+                        }
+                    },
+                    "400": {
+                        "description": "恢复失败或草稿冲突 | Restore failed or draft conflict",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "恢复失败或草稿冲突 | Restore failed or draft conflict",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "恢复失败或草稿冲突 | Restore failed or draft conflict",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "恢复失败或草稿冲突 | Restore failed or draft conflict",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "恢复失败或草稿冲突 | Restore failed or draft conflict",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-conditional-permissions": [
+                    "transfer.task.execute"
+                ],
+                "x-addp-required-permissions": [
+                    "develop.task.read",
+                    "develop.task.update"
                 ]
             }
         },
@@ -5497,6 +5848,10 @@ const docTemplatedevelop = `{
                 "updated_by": {
                     "type": "integer",
                     "example": 1
+                },
+                "version": {
+                    "type": "integer",
+                    "example": 1
                 }
             }
         },
@@ -5604,6 +5959,10 @@ const docTemplatedevelop = `{
                     "example": "2026-06-24T12:00:00Z"
                 },
                 "updated_by": {
+                    "type": "integer",
+                    "example": 1
+                },
+                "version": {
                     "type": "integer",
                     "example": 1
                 }
@@ -6042,15 +6401,6 @@ const docTemplatedevelop = `{
                     "type": "string",
                     "example": "示例工作流"
                 },
-                "dev_type": {
-                    "type": "string",
-                    "enum": [
-                        "query",
-                        "workflow",
-                        "script"
-                    ],
-                    "example": "workflow"
-                },
                 "display_name": {
                     "type": "string",
                     "example": "城市缓冲区工作流"
@@ -6283,12 +6633,16 @@ const docTemplatedevelop = `{
         "github_com_addp_develop_backend_internal_models.RebindWorkflowStorageEngineSwaggerRequest": {
             "type": "object",
             "required": [
-                "target_engine_id"
+                "target_engine_id",
+                "version"
             ],
             "properties": {
                 "target_engine_id": {
                     "type": "integer",
                     "example": 15
+                },
+                "version": {
+                    "type": "integer"
                 }
             }
         },
@@ -6339,6 +6693,17 @@ const docTemplatedevelop = `{
                 }
             }
         },
+        "github_com_addp_develop_backend_internal_models.RestoreTaskRevision": {
+            "type": "object",
+            "required": [
+                "version"
+            ],
+            "properties": {
+                "version": {
+                    "type": "integer"
+                }
+            }
+        },
         "github_com_addp_develop_backend_internal_models.StorageEngineDescriptorSwagger": {
             "type": "object",
             "properties": {
@@ -6361,6 +6726,131 @@ const docTemplatedevelop = `{
                 "name": {
                     "type": "string",
                     "example": "Business Doris"
+                }
+            }
+        },
+        "github_com_addp_develop_backend_internal_models.SubmitTaskRevision": {
+            "type": "object",
+            "required": [
+                "message",
+                "version"
+            ],
+            "properties": {
+                "message": {
+                    "type": "string",
+                    "maxLength": 500
+                },
+                "version": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_addp_develop_backend_internal_models.TaskDraft": {
+            "type": "object",
+            "properties": {
+                "content": {
+                    "type": "object"
+                },
+                "dev_type": {
+                    "type": "string"
+                },
+                "editor_layout": {
+                    "type": "object"
+                },
+                "execution_config": {
+                    "type": "object"
+                },
+                "timeout": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_addp_develop_backend_internal_models.TaskRevisionDetail": {
+            "type": "object",
+            "properties": {
+                "content_hash": {
+                    "type": "string"
+                },
+                "draft": {
+                    "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.TaskDraft"
+                },
+                "message": {
+                    "type": "string"
+                },
+                "revision_number": {
+                    "type": "integer"
+                },
+                "submitted_at": {
+                    "type": "string"
+                },
+                "submitted_by": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_addp_develop_backend_internal_models.TaskRevisionInfo": {
+            "type": "object",
+            "properties": {
+                "content_hash": {
+                    "type": "string"
+                },
+                "message": {
+                    "type": "string"
+                },
+                "revision_number": {
+                    "type": "integer"
+                },
+                "submitted_at": {
+                    "type": "string"
+                },
+                "submitted_by": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_addp_develop_backend_internal_models.TaskRevisionList": {
+            "type": "object",
+            "properties": {
+                "data": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.TaskRevisionInfo"
+                    }
+                },
+                "page": {
+                    "type": "integer"
+                },
+                "page_size": {
+                    "type": "integer"
+                },
+                "total": {
+                    "type": "integer"
+                },
+                "total_pages": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_addp_develop_backend_internal_models.TaskRevisionResult": {
+            "type": "object",
+            "properties": {
+                "content_hash": {
+                    "type": "string"
+                },
+                "message": {
+                    "type": "string"
+                },
+                "revision_number": {
+                    "type": "integer"
+                },
+                "submitted_at": {
+                    "type": "string"
+                },
+                "submitted_by": {
+                    "type": "integer"
+                },
+                "version": {
+                    "type": "integer"
                 }
             }
         },
@@ -6435,6 +6925,9 @@ const docTemplatedevelop = `{
         },
         "github_com_addp_develop_backend_internal_models.UpdateDevTaskSwaggerRequest": {
             "type": "object",
+            "required": [
+                "version"
+            ],
             "properties": {
                 "content": {
                     "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.DevTaskContentSwagger"
@@ -6475,6 +6968,9 @@ const docTemplatedevelop = `{
                 "timeout": {
                     "type": "integer",
                     "example": 300
+                },
+                "version": {
+                    "type": "integer"
                 }
             }
         },
@@ -6995,6 +7491,59 @@ const docTemplatedevelop = `{
                 },
                 "workflow_engine_id": {
                     "type": "integer"
+                }
+            }
+        },
+        "inference.ResolveProfileResponse": {
+            "type": "object",
+            "properties": {
+                "deployment_id": {
+                    "type": "string"
+                },
+                "dimension": {
+                    "type": "integer"
+                },
+                "model_profile_id": {
+                    "type": "string"
+                },
+                "profile_version": {
+                    "type": "integer"
+                },
+                "schema_version": {
+                    "type": "string"
+                }
+            }
+        },
+        "inference.SemanticExecution": {
+            "type": "object",
+            "properties": {
+                "attempt": {
+                    "type": "integer"
+                },
+                "authorization_id": {
+                    "type": "string",
+                    "example": "0"
+                },
+                "connection_version": {
+                    "type": "string",
+                    "example": "0"
+                },
+                "dispatch_sha256": {
+                    "type": "string"
+                },
+                "engine_id": {
+                    "type": "string",
+                    "example": "0"
+                },
+                "execution_id": {
+                    "type": "string"
+                },
+                "profile": {
+                    "$ref": "#/definitions/inference.ResolveProfileResponse"
+                },
+                "tenant_id": {
+                    "type": "string",
+                    "example": "0"
                 }
             }
         },

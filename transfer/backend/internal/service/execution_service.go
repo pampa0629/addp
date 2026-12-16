@@ -660,7 +660,13 @@ func (s *ExecutionService) RetryExecution(ctx context.Context, id, tenantID, use
 	if err != nil {
 		return nil, fmt.Errorf("task not found: %w", err)
 	}
+	if oldExecution.Metadata["stop_reason"] == models.CDCBufferPositionLost {
+		return nil, repository.ErrCDCBufferPositionLost
+	}
 	if task.Status == models.TaskStatusBlocked && planner.IsDatabaseCDCTaskConfig(task.Config) {
+		if task.CDCBufferLoss != nil {
+			return nil, repository.ErrCDCBufferPositionLost
+		}
 		return nil, ErrCDCSchemaChangeBlocked
 	}
 	if mode := taskApplyMode(task); mode != "replace" && mode != "upsert" {
@@ -748,17 +754,23 @@ func (s *ExecutionService) GetExecutionStatistics(ctx context.Context, tenantID 
 	}, nil
 }
 
-// AppendProgressEvent records only bounded facts under the current worker lease.
-func (s *ExecutionService) AppendProgressEvent(ctx context.Context, id uint, input commonExecution.EventInput) error {
-	item, err := s.taskExecutionRepo.GetByID(ctx, int64(id), 0)
-	if err != nil {
-		return err
-	}
-	lease, ok := s.leaseForExecution(ctx, id, item.ExecutionID)
-	if !ok || item.Module != commonExecution.ModuleTransfer {
+// Publish the checkpoint, counters and event for one successful batch together.
+// Merge under the execution lock so concurrent production receipts survive.
+func (s *ExecutionService) recordBatchProgress(ctx context.Context, id uint, checkpoint map[string]interface{}, counters map[string]int64) error {
+	lease, ok := s.executionLease(ctx, id)
+	if !ok {
 		return fmt.Errorf("transfer event requires the active bounded lease")
 	}
-	return commonExecution.AppendBoundedEvent(ctx, s.db, lease, input)
+	fields := make(map[string]any, 4)
+	for _, key := range []string{"records_read", "records_written", "bytes_read", "bytes_written"} {
+		if value, present := counters[key]; present {
+			fields[key] = value
+		}
+	}
+	return commonExecution.MergeProgressWithEvent(ctx, s.db, lease, commonExecution.ProgressPatch{
+		ID: int64(id), Module: commonExecution.ModuleTransfer, Fields: fields, Counters: counters,
+		Metadata: commonModels.JSONMap{"checkpoint_offset": counters["records_read"], "checkpoint_state": checkpoint},
+	})
 }
 
 // UpdateMetrics 更新执行指标（用于实时指标更新）
@@ -797,13 +809,15 @@ func (s *ExecutionService) updateExecutionFieldsInDB(ctx context.Context, db *go
 }
 
 func (s *ExecutionService) leaseForExecution(ctx context.Context, id uint, executionID string) (commonExecution.Lease, bool) {
-	if lease, ok := commonExecution.LeaseFromContext(ctx); ok {
-		return lease, lease.ExecutionID == executionID
-	}
-	value, ok := s.activeLeases.Load(id)
-	if !ok {
-		return commonExecution.Lease{}, false
-	}
-	lease, ok := value.(commonExecution.Lease)
+	lease, ok := s.executionLease(ctx, id)
 	return lease, ok && lease.ExecutionID == executionID
+}
+
+func (s *ExecutionService) executionLease(ctx context.Context, id uint) (commonExecution.Lease, bool) {
+	if lease, ok := commonExecution.LeaseFromContext(ctx); ok {
+		return lease, true
+	}
+	value, _ := s.activeLeases.Load(id)
+	lease, ok := value.(commonExecution.Lease)
+	return lease, ok
 }

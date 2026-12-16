@@ -103,7 +103,7 @@ async function verifyTileService(page, api, evidence) {
   }
 
   const frame = page.frameLocator('iframe[data-testid="module-iframe"]')
-  const editButton = frame.locator('.page-header').getByRole('button', { name: '编辑', exact: true })
+  const editButton = frame.locator('.service-detail header').getByRole('button', { name: '编辑', exact: true })
   const expectedUser = { principalID: evidence.principal_id, tenantID: evidence.tenant_id, permissions: evidence.permissions_verified }
   const both = { xyz: true, ogc_tiles: true }
   expect(published.endpoints.wmts).toBe(capabilitiesURL + '?request=GetCapabilities')
@@ -151,6 +151,7 @@ async function verifyTileService(page, api, evidence) {
   report.ogc_tile_template = ogcTemplate
   await verifyPhase(api, 'published', published, 'active', both)
   await page.goto(`/service/tile/${published.id}`)
+  await frame.getByRole('tab', { name: '调用与测试' }).click()
   await frame.locator('.endpoint-item').filter({ hasText: 'WMTS GetCapabilities' }).getByRole('button', { name: '测试', exact: true }).click()
   const result = frame.getByRole('dialog')
   await expect(result).toContainText('HTTP 200')

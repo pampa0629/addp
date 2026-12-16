@@ -11,6 +11,10 @@ var localeFS embed.FS
 
 // Develop 模块消息 key 常量
 const (
+	MsgRevisionInvalid                 = "develop.revision.invalid"
+	MsgRevisionUnchanged               = "develop.revision.unchanged"
+	MsgRevisionFailed                  = "develop.revision.failed"
+	MsgDraftConflict                   = "develop.revision.conflict"
 	MsgNotebookFileIdentityInvalid     = "develop.notebook.file_identity_invalid"
 	MsgFederatedBindingInvalid         = "develop.query.federated_binding_invalid"
 	MsgQueryExportChoiceInvalid        = "develop.query.export_choice_invalid"
@@ -63,6 +67,11 @@ const (
 	MsgExecutionParametersInvalid             = "develop.execution.parameters_invalid"
 	MsgExecutionContractEditUnavailable       = "develop.execution.contract_edit_unavailable"
 	MsgWorkflowParametersInvalid              = "develop.workflow.parameters_invalid"
+	MsgSemanticWorkflowInvalid                = "develop.semantic.workflow_invalid"
+	MsgSemanticSourceLabel                    = "develop.semantic.source_label"
+	MsgSemanticSourceDescription              = "develop.semantic.source_description"
+	MsgSemanticTargetLabel                    = "develop.semantic.target_label"
+	MsgSemanticTargetDescription              = "develop.semantic.target_description"
 	MsgWorkflowParameterTypeInvalid           = "develop.workflow.parameter_type_invalid"
 	MsgExecutionContractUnavailable           = "develop.execution.contract_unavailable"
 	MsgExecutionStartFailed                   = "develop.execution.start_failed"
@@ -77,7 +86,6 @@ const (
 	MsgInvalidStorageBinding                  = "develop.workflow.invalid_storage_binding"
 	MsgStorageBindingListFailed               = "develop.workflow.storage_binding_list_failed"
 	MsgStorageBindingNotFound                 = "develop.workflow.storage_binding_not_found"
-	MsgStorageBindingConflict                 = "develop.workflow.storage_binding_conflict"
 	MsgStorageEngineUnavailable               = "develop.workflow.storage_engine_unavailable"
 	MsgStorageEngineIncompatible              = "develop.workflow.storage_engine_incompatible"
 	MsgStorageEngineDiscoveryFailed           = "develop.workflow.storage_engine_discovery_failed"

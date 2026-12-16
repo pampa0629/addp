@@ -303,6 +303,204 @@ const docTemplate = `{
                 ]
             }
         },
+        "/internal/semantic/check": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Inference Runtime"
+                ],
+                "summary": "核验语义分割执行与模型 | Check semantic execution and model",
+                "parameters": [
+                    {
+                        "description": "请求 | Request",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/inference.SemanticExecution"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.SemanticResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/inference.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/inference.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/inference.ErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/inference.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "inference.semantic_segment.execute"
+                ]
+            }
+        },
+        "/internal/semantic/profiles/resolve": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Inference Runtime"
+                ],
+                "summary": "解析语义分割档案 | Resolve a semantic segmentation profile",
+                "parameters": [
+                    {
+                        "description": "请求 | Request",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/inference.ResolveProfileRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/inference.ResolveProfileResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/inference.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/inference.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/inference.ErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/inference.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "inference.semantic_profile.read"
+                ]
+            }
+        },
+        "/internal/semantic/window": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Inference Runtime"
+                ],
+                "summary": "计算授权影像窗口 | Predict an authorized RGB window",
+                "parameters": [
+                    {
+                        "description": "请求 | Request",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.SemanticWindowRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.SemanticResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/inference.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/inference.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/inference.ErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/inference.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "inference.semantic_segment.execute"
+                ]
+            }
+        },
         "/model-deployments": {
             "get": {
                 "security": [
@@ -519,7 +717,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "通过 Deployment 对应适配器执行最小真实请求，验证端点、凭据与上游模型 | Perform a minimal real request through the deployment adapter to verify the endpoint, credential, and upstream model",
+                "description": "远程部署验证端点、凭据与模型，本机 CPU 部署验证平台包并运行合成样本 | Verify the endpoint, credential and model for remote deployments or validate the platform package and run its synthetic sample for local CPU deployments",
                 "produces": [
                     "application/json"
                 ],
@@ -543,8 +741,32 @@ const docTemplate = `{
                             "$ref": "#/definitions/github_com_addp_inference_internal_service.ProbeResponse"
                         }
                     },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/inference.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/inference.ErrorResponse"
+                        }
+                    },
                     "502": {
                         "description": "Bad Gateway",
+                        "schema": {
+                            "$ref": "#/definitions/inference.ErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/inference.ErrorResponse"
+                        }
+                    },
+                    "504": {
+                        "description": "Gateway Timeout",
                         "schema": {
                             "$ref": "#/definitions/inference.ErrorResponse"
                         }
@@ -1212,9 +1434,81 @@ const docTemplate = `{
                     "inference.provider.read"
                 ]
             }
+        },
+        "/semantic-profile-labels": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Inference Model"
+                ],
+                "summary": "查询可选语义分割模型档案 | List eligible semantic segmentation profiles",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/github_com_addp_inference_internal_service.SemanticProfileLabel"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/inference.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/inference.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "inference.model_label.read"
+                ]
+            }
         }
     },
     "definitions": {
+        "github_com_addp_inference_internal_modelpackage.ModelInfo": {
+            "type": "object",
+            "properties": {
+                "digest": {
+                    "type": "string"
+                },
+                "height": {
+                    "type": "integer"
+                },
+                "label": {
+                    "type": "string"
+                },
+                "reused": {
+                    "type": "boolean"
+                },
+                "revision": {
+                    "type": "string"
+                },
+                "step": {
+                    "type": "integer"
+                },
+                "threshold": {
+                    "type": "number"
+                },
+                "width": {
+                    "type": "integer"
+                }
+            }
+        },
         "github_com_addp_inference_internal_service.CredentialStatus": {
             "type": "object",
             "properties": {
@@ -1276,6 +1570,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "upstream_model": {
+                    "description": "本机 CPU 部署绑定不可变的模型包 SHA-256 | Local CPU deployments pin an immutable package SHA-256.",
                     "type": "string"
                 }
             }
@@ -1325,6 +1620,9 @@ const docTemplate = `{
                 "adapter_type": {
                     "type": "string"
                 },
+                "cpu": {
+                    "$ref": "#/definitions/github_com_addp_inference_internal_modelpackage.ModelInfo"
+                },
                 "model_deployment_id": {
                     "type": "string"
                 },
@@ -1335,6 +1633,7 @@ const docTemplate = `{
                     "type": "boolean"
                 },
                 "status_code": {
+                    "description": "上游 HTTP 状态，本机 CPU 无上游 HTTP 请求时为 0 | Upstream HTTP status, zero for a local CPU probe.",
                     "type": "integer"
                 }
             }
@@ -1387,6 +1686,7 @@ const docTemplate = `{
                     }
                 },
                 "endpoint": {
+                    "description": "本机 CPU 仅允许平台使用 local://cpu | Only platform providers may use local://cpu for local CPU inference.",
                     "type": "string"
                 },
                 "name": {
@@ -1482,6 +1782,17 @@ const docTemplate = `{
                 },
                 "updated_by": {
                     "type": "integer"
+                }
+            }
+        },
+        "github_com_addp_inference_internal_service.SemanticProfileLabel": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
                 }
             }
         },
@@ -1915,6 +2226,39 @@ const docTemplate = `{
                 }
             }
         },
+        "inference.SemanticExecution": {
+            "type": "object",
+            "properties": {
+                "attempt": {
+                    "type": "integer"
+                },
+                "authorization_id": {
+                    "type": "string",
+                    "example": "0"
+                },
+                "connection_version": {
+                    "type": "string",
+                    "example": "0"
+                },
+                "dispatch_sha256": {
+                    "type": "string"
+                },
+                "engine_id": {
+                    "type": "string",
+                    "example": "0"
+                },
+                "execution_id": {
+                    "type": "string"
+                },
+                "profile": {
+                    "$ref": "#/definitions/inference.ResolveProfileResponse"
+                },
+                "tenant_id": {
+                    "type": "string",
+                    "example": "0"
+                }
+            }
+        },
         "inference.ToolCall": {
             "type": "object",
             "properties": {
@@ -1959,6 +2303,36 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "total_tokens": {
+                    "type": "integer"
+                }
+            }
+        },
+        "internal_api.SemanticResponse": {
+            "type": "object",
+            "properties": {
+                "model": {
+                    "$ref": "#/definitions/github_com_addp_inference_internal_modelpackage.ModelInfo"
+                },
+                "scores": {
+                    "type": "string",
+                    "format": "byte"
+                }
+            }
+        },
+        "internal_api.SemanticWindowRequest": {
+            "type": "object",
+            "properties": {
+                "execution": {
+                    "$ref": "#/definitions/inference.SemanticExecution"
+                },
+                "height": {
+                    "type": "integer"
+                },
+                "rgb": {
+                    "type": "string",
+                    "format": "byte"
+                },
+                "width": {
                     "type": "integer"
                 }
             }

@@ -80,7 +80,7 @@ func TestAdditionalConversionsPublishResourceControlsAndStableOutputs(t *testing
 			if err != nil || !validation.Valid {
 				t.Fatalf("public workflow validation = %#v, err = %v", validation, err)
 			}
-			contract, err := discovery.WorkflowExecutionContractForTenant(context.Background(), 12, workflow, 7)
+			contract, err := discovery.WorkflowExecutionContractForTenant(context.Background(), 12, workflow, 7, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -245,7 +245,7 @@ func TestAdditionalConversionOptionsCanBeOverriddenForOneExecution(t *testing.T)
 				firstTaskParams(t, workflow)[name] = value
 			}
 			resolved, err := discovery.resolveWorkflowExecutionParameters(context.Background(), 12, workflow,
-				map[string]interface{}{"convert": tc.override}, 7)
+				map[string]interface{}{"convert": tc.override}, 7, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -260,7 +260,7 @@ func TestAdditionalConversionOptionsCanBeOverriddenForOneExecution(t *testing.T)
 				invalid = map[string]interface{}{"source_unit": "invalid-unit"}
 			}
 			if _, err := discovery.resolveWorkflowExecutionParameters(context.Background(), 12, workflow,
-				map[string]interface{}{"convert": invalid}, 7); err == nil {
+				map[string]interface{}{"convert": invalid}, 7, false); err == nil {
 				t.Fatal("invalid conversion option accepted")
 			}
 		})

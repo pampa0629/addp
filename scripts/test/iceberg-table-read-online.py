@@ -1,4 +1,5 @@
 """One disposable warehouse, a tenant User and the standard Console clients."""
+from datetime import datetime, timedelta, timezone
 import hashlib
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -36,6 +37,7 @@ APPENDED_PART = f"{DATASET}/day=2026-12-03/part-002.parquet"
 DATASET_GRANT = "parquet-dataset-grant.json"
 TABLE_METADATA_GRANT = "iceberg-metadata-grant.json"
 LIFECYCLE_GRANT = "iceberg-lifecycle-grant.json"
+NODE_GRANT = "iceberg-node-grant.json"
 REPLACEMENT_GRANT = "iceberg-replacement-grant.json"
 DATASET_NEIGHBOR_GRANT = "parquet-dataset-neighbor-grant.json"
 
@@ -79,8 +81,12 @@ def catalog_proxy():
         def forward(self):
             nonlocal leases
             lifecycle_lease = 0
-            vending = (self.command == "GET" and urlsplit(self.path).path.endswith("/science/tables/observations")
-                       and self.headers.get("X-Iceberg-Access-Delegation") == "vended-credentials")
+            lease = self.command == "GET" and self.headers.get("X-Iceberg-Access-Delegation") == "vended-credentials"
+            if lease:
+                # One byte per request across all namespaces. Never retain headers or response bodies.
+                with private("lease-count").open("ab") as counter:
+                    counter.write(b"1")
+            vending = lease and urlsplit(self.path).path.endswith("/science/tables/observations")
             if vending and private("metadata-only-active").is_file():
                 private("unexpected-vending").touch()
             if vending and private("lifecycle-armed").is_file() and leases < 2:
@@ -467,6 +473,22 @@ def resolve_conflict():
                                     "physical_grant_check_http": 403, "physical_preview_after_revoke_http": hidden,
                                     "neighbor_after_revoke_rows": neighbor_rows})
 
+
+def scanned_table(admin, engine, name, table_uuid):
+    fingerprint = hashlib.sha256(f"{engine}:{name}".encode()).hexdigest()
+    facts = admin.request("GET", f"/api/v1/system/engines/{engine}/data-items/{fingerprint}/authorization-facts", (200,)).payload
+    *namespaces, leaf = name.split("/")
+    target = {"engine_id": engine, "version": "catalog.path/v1", "segments": [
+        {"term": "server", "kind": "server", "name": ""},
+        *({"term": "namespace", "kind": "namespace", "name": part} for part in namespaces),
+        {"term": "table", "kind": "table", "name": leaf}]}
+    expected = {"table_uuid": table_uuid, "full_name": name, "engine_id": str(engine),
+                "item_type": "table", "basis_state": "complete", "item_fingerprint": fingerprint,
+                "boundary": {"layout": "single", "native_target": target}}
+    check(all(facts.get(k) == v for k, v in expected.items()), f"scanned table differs from Polaris: {name}")
+    return facts
+
+
 def complete_binding(engine):
     draft = read("cutover.json")
     admin = client("ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN")
@@ -483,15 +505,8 @@ def complete_binding(engine):
           "Catalog did not bind the selected warehouse storage engine")
     reader = read("reader.json")
     scan = API.wait_for_scan(admin, engine, time.monotonic() + 180)
-    fingerprint = hashlib.sha256(f"{engine}:{FULL_NAME}".encode()).hexdigest()
-    facts = admin.request("GET", f"/api/v1/system/engines/{engine}/data-items/{fingerprint}/authorization-facts", (200,)).payload
-    target = {"engine_id": engine, "version": "catalog.path/v1", "segments": [
-        {"term": "server", "kind": "server", "name": ""}, {"term": "namespace", "kind": "namespace", "name": "science"},
-        {"term": "table", "kind": "table", "name": "observations"}]}
-    expected = {"table_uuid": reader["table_uuid"], "full_name": FULL_NAME, "engine_id": str(engine),
-                "item_type": "table", "basis_state": "complete", "item_fingerprint": fingerprint,
-                "boundary": {"layout": "single", "native_target": target}}
-    check(all(facts.get(k) == v for k, v in expected.items()), "scanned table differs from the warehouse fixture")
+    facts = scanned_table(admin, engine, FULL_NAME, reader["table_uuid"])
+    target, fingerprint = facts["boundary"]["native_target"], facts["item_fingerprint"]
     transition = {"catalog_engine": engine, "storage_engine": store, "storage_provider": draft["storage_provider"],
                   "bucket": BUCKET, "prefix": "warehouse"}
     source = draft["source"]
@@ -660,6 +675,107 @@ def grant_replacement():
     write("replacement-granted.json", {"new_grant": grant, "system_after_old_grant_revoked_http": after_revoke})
 
 
+def issue_node(phase):
+    sample, draft = read("case.json"), read("cutover.json")
+    engine = sample["engine"]
+    admin = client("ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN")
+    user = client("ADDP_ONLINE_TEST_USER_ACCESS_TOKEN")
+    if phase == "direct":
+        # Finish the exact-table control before any node can confer access.
+        revoke(file=REPLACEMENT_GRANT)
+        spark = import_module("scripts.test.spark-online-evidence")
+        master = spark.application_snapshot("http://127.0.0.1:18080")
+        app = spark.completed_application(master, read("spark-baseline.json")["apps"], "ADDP Iceberg table read")
+        write("spark-before-node.json", {"id": app["id"], "apps": sorted(spark.application_ids(master))})
+        name, generation = FULL_NAME, read("replacement.json")["new_uuid"]
+    else:
+        name = {"recursive": "science/nested/observations", "root": "outside/observations"}[phase]
+        generation = read("namespace-future.json")[name]
+    target = scanned_table(admin, engine, name, generation)["boundary"]["native_target"]
+    scope = dict(target, segments=target["segments"][:1 if phase == "root" else 2])
+    user.request("POST", CHECK_PATH, (403,), {"targets": [target]})
+    command = str(uuid.uuid4())
+    body = dict(request_id=command, catalog_path=scope, node_recursive=phase != "direct", action="read",
+                recipient_type="user", recipient_id=sample["principal"], expiry_mode="until_revoked",
+                reason=f"Disposable Iceberg {phase} scope")
+    if phase == "root":
+        expires = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(seconds=120)
+        body.update(expiry_mode="at_time", expires_at=expires.isoformat())
+    # Exclusive journal before dispatch also covers a lost creation response.
+    write(NODE_GRANT, dict(engine=engine, request=command, phase=phase, target=target, expires_at=body.get("expires_at")))
+    receipt = admin.request("POST", f"/api/v1/system/engines/{engine}/access_grants", (201,), body).payload
+    check(all(receipt.get(k) == body[k] for k in ("request_id", "catalog_path", "action", "recipient_type",
+                                                 "recipient_id", "expiry_mode"))
+          and receipt.get("node_recursive") is body["node_recursive"] and receipt.get("engine_id") == str(engine)
+          and receipt.get("operator_principal_id") == draft["issuer"] and receipt.get("approval_mode") == "independent"
+          and not receipt.get("item_fingerprint") and not receipt.get("boundary_hash") and not receipt.get("revocation"),
+          f"unexpected Iceberg {phase} scope or participants")
+    if phase == "root":
+        check(datetime.fromisoformat(receipt["expires_at"]) == expires, "unexpected Iceberg root expiry")
+    user.request("POST", CHECK_PATH, (200,), {"targets": [target]})
+    write(f"node-{phase}.json", dict(request_id=command, scope=scope, recursive=body["node_recursive"],
+                                    expires_at=body.get("expires_at"), table_uuid=generation))
+
+
+def seed_node(phase):
+    pending = read(NODE_GRANT)
+    check(pending["phase"] == phase, "new Iceberg tables must follow the intended Grant")
+    operation = {"direct": "namespace-future", "root": "root-future"}[phase]
+    write_iceberg_fixture(operation)
+    polaris_lifecycle(operation, operation + ".json")
+    admin = client("ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN")
+    engine = pending["engine"]
+    scan = API.wait_for_scan(admin, engine, time.monotonic() + 180)
+    tables = {FULL_NAME: read("replacement.json")["new_uuid"], **read("namespace-future.json")}
+    if phase == "root":
+        tables.update(read("root-future.json"))
+    check(len(set(tables.values())) == len(tables), "expected distinct Iceberg table UUIDs")
+    for name, generation in tables.items():
+        scanned_table(admin, engine, name, generation)
+    listed = admin.request("GET", f"/api/v1/system/engines/{engine}/data-items", (200,)).payload
+    check(listed["total"] == len(tables) and {row["full_name"] for row in listed["data"]} == set(tables),
+          "unexpected table inventory under the Polaris reader role")
+    evidence = dict(scan=scan, tables=tables, request_id=pending["request"])
+    if phase == "root":
+        source = read("cutover.json")["source"]
+        user = client("ADDP_ONLINE_TEST_USER_ACCESS_TOKEN")
+        evidence.update(physical_http=expect_hidden_preview(user, source["locator"]),
+                        neighbor_rows=preview_shard(user, source["neighbor_locator"], ["sample-sales"]))
+    write(f"node-{phase}-scan.json", evidence)
+
+
+def finish_node(phase, *, cleanup=False):
+    grant = read(NODE_GRANT)
+    check(grant["phase"] == phase, "unexpected pending Iceberg Grant")
+    admin = client("ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN")
+    user = client("ADDP_ONLINE_TEST_USER_ACCESS_TOKEN")
+    targets = {"targets": [grant["target"]]}
+    expires = datetime.fromisoformat(grant["expires_at"]) if grant["expires_at"] else None
+    if expires and not cleanup:
+        time.sleep(max(0, (expires - datetime.now(timezone.utc)).total_seconds() + 1))
+        # Prove loss of access before sending any revocation request.
+        user.request("POST", CHECK_PATH, (403,), targets)
+    statuses = (409,) if expires else (200,)
+    if cleanup:
+        statuses = (200, 404, 409) if expires else (200, 404)
+    reply = admin.request("POST", f"/api/v1/system/engines/{grant['engine']}/access_grants/{grant['request']}/revoke",
+                          statuses, {"reason": "Disposable Iceberg node acceptance finished"})
+    observed = user.request("POST", "/api/v1/system/engine-access/metadata-checks/meta-query", (200,), targets).payload
+    check(observed["targets"] == [dict(target=grant["target"], visible=False)], "Iceberg table still visible")
+    if reply.status == 409:
+        check(expires and reply.payload.get("error_code") == "engine_access_grant_expired"
+              and datetime.fromisoformat(observed["observed_at"]) >= expires, "missing System expiry proof")
+    elif reply.status == 200:
+        check(reply.payload["request_id"] == grant["request"] and reply.payload["revoked_request_ids"] == [grant["request"]],
+              "unexpected Iceberg node revocation")
+    denied = user.request("POST", CHECK_PATH, (403,), targets)
+    if not cleanup:
+        write(f"node-{phase}-end.json", dict(request_id=grant["request"], revoke_http=reply.status,
+                                             observed_at=observed["observed_at"], system_http=denied.status,
+                                             expired=reply.status == 409, metadata_hidden=True))
+    private(NODE_GRANT).unlink()
+
+
 def configure_lifecycle_policy():
     platform = client("ADDP_ONLINE_ICEBERG_POLICY_TOKEN")
     route = "/api/v1/develop/settings/execution-policy"
@@ -767,10 +883,19 @@ def main():
     elif mode == "verify-edit-conflict":
         verify_edit_conflict()
     elif mode == "cleanup":
-        for file in ("grant.json", NEIGHBOR_GRANT, GEOPARQUET_GRANT, GEOPARQUET_METADATA_GRANT, DATASET_GRANT, DATASET_NEIGHBOR_GRANT,
-                     TABLE_METADATA_GRANT, LIFECYCLE_GRANT, REPLACEMENT_GRANT):
-            if private(file).is_file():
-                revoke(cleanup=True, file=file)
+        failures = []
+        for file in (NODE_GRANT, "grant.json", NEIGHBOR_GRANT, GEOPARQUET_GRANT, GEOPARQUET_METADATA_GRANT,
+                     DATASET_GRANT, DATASET_NEIGHBOR_GRANT, TABLE_METADATA_GRANT, LIFECYCLE_GRANT, REPLACEMENT_GRANT):
+            if not private(file).is_file():
+                continue
+            try:
+                if file == NODE_GRANT:
+                    finish_node(read(file)["phase"], cleanup=True)
+                else:
+                    revoke(cleanup=True, file=file)
+            except (RuntimeError, OSError, ValueError, KeyError, TypeError) as error:
+                failures.append((file, type(error).__name__))
+        check(not failures, f"Iceberg Grant cleanup incomplete: {failures}")
     elif mode == "append-iceberg":
         append_iceberg()
     elif mode == "revoke":
@@ -802,6 +927,12 @@ def main():
         replace_lifecycle()
     elif mode == "grant-replacement":
         grant_replacement()
+    elif mode == "issue-node":
+        issue_node(sys.argv[2])
+    elif mode == "seed-node":
+        seed_node(sys.argv[2])
+    elif mode == "finish-node":
+        finish_node(sys.argv[2])
     elif mode == "configure-lifecycle-policy":
         configure_lifecycle_policy()
     elif mode == "browser":
@@ -811,15 +942,18 @@ def main():
         subprocess.run(["npm", "exec", "--", "playwright", "test", "e2e/online/iceberg-table-read.spec.js",
                         "--config=playwright.online.config.js"], cwd="console/frontend", check=True)
         baseline = read("spark-baseline.json")
-        app = spark.completed_application(spark.application_snapshot(master), baseline["apps"], "ADDP Iceberg table read")
+        provider = os.environ["ADDP_ONLINE_ICEBERG_STORAGE"]
+        before = read("spark-before-node.json") if provider == "minio" else baseline
+        app = spark.completed_application(spark.application_snapshot(master), before["apps"], "ADDP Iceberg table read")
         evidence = Path(os.environ["ADDP_ONLINE_ARTIFACT_DIR"]) / "iceberg-browser.json"
         receipt = json.loads(evidence.read_text())
         check(receipt.get("metadata_only", {}).get("result") == "passed" and
               receipt.get("append", {}).get("result") == "passed", "missing Iceberg metadata-only or append proof")
         receipt["spark"]["application_id"] = baseline["id"]
-        receipt["append"]["spark"]["application_id"] = app["id"]
-        provider = os.environ["ADDP_ONLINE_ICEBERG_STORAGE"]
+        receipt["append"]["spark"]["application_id"] = before["id"] if provider == "minio" else app["id"]
         if provider == "minio":
+            check(receipt.get("node_grants", {}).get("result") == "passed", "missing Iceberg node proof")
+            receipt["node_grants"]["recursive"]["nested"]["spark"]["application_id"] = app["id"]
             receipt["parquet_scan"] = read("parquet-scan.json")
         evidence.write_text(json.dumps(receipt, indent=2))
         print(json.dumps(receipt))

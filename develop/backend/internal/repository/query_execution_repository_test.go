@@ -221,6 +221,7 @@ func newQueryExecutionTestDB(t *testing.T) *gorm.DB {
 		t.Fatalf("ensure execution store: %v", err)
 	}
 	if err := db.Exec(`CREATE TABLE develop.dev_tasks (
+            version INTEGER NOT NULL DEFAULT 1,
 		id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id INTEGER NOT NULL, name TEXT NOT NULL,
 		display_name TEXT, dev_type TEXT NOT NULL, content JSON NOT NULL, execution_config JSON, editor_layout JSON,
 		timeout INTEGER, status TEXT, last_execution_id TEXT, last_execution_status TEXT,

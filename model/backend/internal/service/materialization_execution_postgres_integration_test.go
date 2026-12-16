@@ -20,7 +20,6 @@ import (
 	"github.com/addp/model/internal/models"
 	"github.com/addp/model/internal/repository"
 	"github.com/google/uuid"
-	"gorm.io/gorm"
 )
 
 type materializationTestTokens struct{}
@@ -91,13 +90,13 @@ func TestPostgresMaterializationExecutionLifecycle(t *testing.T) {
 	svc.SetExecutionAuthorizationIssuer(client.NewSystemExecutionAuthorizationClient(server.URL, nil))
 	run := func(item *execution.TaskExecution) {
 		t.Helper()
-		var claimed *execution.TaskExecution
-		var lease *execution.Lease
-		err := tx.Transaction(func(db *gorm.DB) error {
-			var e error
-			claimed, lease, e = execution.ClaimNext(ctx, db, execution.ClaimOptions{Module: execution.ModuleModel, TaskType: MaterializationTaskType, WorkerID: "model-test", LeaseDuration: time.Minute, RequireAuthorization: true})
-			return e
-		})
+		registered := false
+		gate := func() bool { return registered }
+		if got, lease, err := svc.claimMaterialization(ctx, "model-test", gate); err != nil || got != nil || lease != nil {
+			t.Fatalf("claim before registration: %v %v", got, err)
+		}
+		registered = true
+		claimed, lease, err := svc.claimMaterialization(ctx, "model-test", gate)
 		if err != nil || claimed == nil || claimed.ExecutionID != item.ExecutionID {
 			t.Fatalf("claim: %+v %v", claimed, err)
 		}

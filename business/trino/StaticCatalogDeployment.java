@@ -19,7 +19,8 @@ import static io.airlift.configuration.ConfigurationLoader.loadPropertiesFrom;
 // identifies these exact System bindings even after a same-name redeployment.
 public final class StaticCatalogDeployment {
     public record Source(String catalog, long engine_id, long version, String engine_type,
-                         String host, int port, String database, String user, String jdbc_host, String jdbc_user) {}
+                         String host, int port, String database, String user, String jdbc_host, String jdbc_user,
+                         Integer jdbc_port, String server_uuid) {}
 
     public static void main(String[] args) {
         try {
@@ -46,12 +47,17 @@ public final class StaticCatalogDeployment {
         var sources = readSources(manifest);
         Path snapshot = Files.createTempDirectory(Path.of("/dev/shm"), "addp-trino-");
         Path catalogs = Files.createDirectory(snapshot.resolve("catalog"));
+        var clickHouseServers = new Properties();
         for (Source source : sources) {
             String file = source.catalog() + ".properties";
             Path copy = Files.copy(etc.resolve("catalog").resolve(file), catalogs.resolve(file));
             var settings = loadPropertiesFrom(copy.toString());
             String url = validateCatalog(source, settings);
             verifyLogin(source, url, settings.get("connection-password"));
+            if ("clickhouse".equals(source.engine_type())) {
+                String key = "jdbc:clickhouse:http://" + source.jdbc_host() + ":" + source.jdbc_port() + "/" + source.database();
+                require(clickHouseServers.put(key, source.server_uuid()) == null, "duplicate ClickHouse endpoint");
+            }
             var connector = new Properties();
             connector.putAll(settings);
             connector.setProperty("aggregation-pushdown.enabled", "false");
@@ -68,6 +74,13 @@ public final class StaticCatalogDeployment {
                     Files.createSymbolicLink(snapshot.resolve(file.getFileName()), file);
                 }
             }
+        }
+        if (!clickHouseServers.isEmpty()) {
+            Path jvm = snapshot.resolve("jvm.config");
+            StringBuilder options = new StringBuilder(Files.readString(jvm));
+            Files.delete(jvm); // replace only the private snapshot symlink
+            clickHouseServers.forEach((key, value) -> options.append("\n-Daddp.").append(key).append("=").append(value).append("\n"));
+            Files.writeString(jvm, options);
         }
         var config = new Properties();
         config.putAll(loadPropertiesFrom(etc.resolve("config.properties").toString()));
@@ -105,7 +118,19 @@ public final class StaticCatalogDeployment {
     private static String validateCatalog(Source source, Map<String, String> settings) throws Exception {
         String kind = source.engine_type();
         String label = source.catalog() + ": ";
-        require(("postgresql".equals(kind) || "mysql".equals(kind)) && kind.equals(settings.get("connector.name")) &&
+        boolean clickHouse = "clickhouse".equals(kind);
+        if (clickHouse) {
+            require(source.jdbc_port() != null && source.jdbc_port() > 0 && source.jdbc_port() <= 65535 &&
+                    source.jdbc_port() != source.port() && source.server_uuid() != null &&
+                    source.server_uuid().matches("[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}") &&
+                    !source.server_uuid().equals("00000000-0000-0000-0000-000000000000") &&
+                    source.database().matches("[a-z_][a-z0-9_]*") && source.jdbc_host().matches("[a-z0-9.-]+"),
+                    label + "unverified connector configuration");
+        }
+        else {
+            require(source.jdbc_port() == null && source.server_uuid() == null, label + "unverified connector configuration");
+        }
+        require(("postgresql".equals(kind) || "mysql".equals(kind) || clickHouse) && kind.equals(settings.get("connector.name")) &&
                 source.port() > 0 && source.port() <= 65535 && !source.database().isEmpty() &&
                 source.user() != null && !source.user().isEmpty() &&
                 source.jdbc_user() != null && !source.jdbc_user().isEmpty() && !source.jdbc_user().contains("${") &&
@@ -117,10 +142,10 @@ public final class StaticCatalogDeployment {
         URI uri = new URI(url.substring("jdbc:".length()));
         String expectedPath = kind.equals("mysql") ? "" : "/" + source.database();
         require(uri.getHost() != null && uri.getHost().equalsIgnoreCase(source.jdbc_host()) &&
-                validJdbcHost(source.host(), source.jdbc_host()) && uri.getPort() == source.port() &&
+                validJdbcHost(source.host(), source.jdbc_host()) && uri.getPort() == (clickHouse ? source.jdbc_port() : source.port()) &&
                 uri.getUserInfo() == null && uri.getFragment() == null && expectedPath.equals(uri.getRawPath()) &&
                 !source.database().matches(".*[/;%?#].*") &&
-                (uri.getRawQuery() == null || (kind.equals("postgresql") ? "sslmode=verify-full" : "sslMode=VERIFY_IDENTITY").equals(uri.getRawQuery())),
+                (uri.getRawQuery() == null || !clickHouse && (kind.equals("postgresql") ? "sslmode=verify-full" : "sslMode=VERIFY_IDENTITY").equals(uri.getRawQuery())),
                 label + "catalog endpoint differs from registered source");
         return url;
     }
@@ -134,7 +159,8 @@ public final class StaticCatalogDeployment {
     // account as the connector. It reads no business table.
     private static void verifyLogin(Source source, String url, String password) throws Exception {
         boolean postgres = source.engine_type().equals("postgresql");
-        Class.forName(postgres ? "org.postgresql.Driver" : "com.mysql.cj.jdbc.Driver");
+        boolean clickHouse = source.engine_type().equals("clickhouse");
+        var driverClass = Class.forName(clickHouse ? "com.clickhouse.jdbc.DriverV1" : postgres ? "org.postgresql.Driver" : "com.mysql.cj.jdbc.Driver");
         var credentials = new Properties();
         credentials.setProperty("user", source.jdbc_user());
         if (password != null) {
@@ -146,6 +172,19 @@ public final class StaticCatalogDeployment {
         }
         credentials.setProperty("connectTimeout", postgres ? "5" : "5000");
         credentials.setProperty("socketTimeout", postgres ? "5" : "5000");
+        if (clickHouse) {
+            var driver = (java.sql.Driver) driverClass.getConstructor().newInstance();
+            try (var connection = driver.connect(url, credentials);
+                 var statement = connection.createStatement();
+                 var rows = statement.executeQuery("SELECT currentDatabase(), currentUser(), toString(serverUUID()), getSetting('readonly')")) {
+                require(rows.next() && source.database().equals(rows.getString(1)) && source.jdbc_user().equals(rows.getString(2))
+                        && source.server_uuid().equals(rows.getString(3)) && rows.getInt(4) == 1, "ClickHouse identity differs");
+            }
+            catch (SQLException failure) {
+                throw new BindingMismatch("source database login could not be verified");
+            }
+            return;
+        }
         try (var connection = DriverManager.getConnection(url, credentials)) {
             if (!postgres) {
                 connection.setCatalog(source.database());
