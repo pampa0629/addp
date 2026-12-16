@@ -5,6 +5,7 @@
 # Own disposable containers, volumes and network; never reuse Business services.
 set -euo pipefail
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+spark_repository=$(PYTHONPATH="$ROOT_DIR/engines/spark-workflow" python3 -c 'from spark_dependencies import MAVEN_CENTRAL; print(MAVEN_CENTRAL)')
 export HDFS_T2_WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/addp-hdfs.XXXXXX")
 COMPOSE_PROJECT="addp-hdfs-t2-${PPID}-$$"
 export HDFS_MINIO_TEST_IMAGE="$COMPOSE_PROJECT-minio:RELEASE.2025-10-15T17-29-55Z"
@@ -49,7 +50,8 @@ if grep -q -- '--- SKIP:' "$HDFS_T2_WORK_DIR/formats.log"; then echo "HDFS T2 re
 grep -q -- '--- PASS: TestIntegrationHDFSFormats' "$HDFS_T2_WORK_DIR/formats.log"
 
 compose exec -T spark-master pip install --disable-pip-version-check apache-sedona==1.5.3
-compose exec -T -e HADOOP_USER_NAME=addp_business_reader spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 --packages org.postgresql:postgresql:42.7.4,org.apache.sedona:sedona-spark-shaded-3.5_2.12:1.5.3,org.datasyslab:geotools-wrapper:1.5.3-28.2,org.apache.spark:spark-hadoop-cloud_2.12:3.5.0 --exclude-packages com.google.cloud.bigdataoss:gcs-connector,org.apache.hadoop:hadoop-azure,org.apache.hadoop:hadoop-cloud-storage /addp/hdfs-spark-contract.py 2>&1 | tee "$HDFS_T2_WORK_DIR/spark.log"
+compose exec -T -e HADOOP_USER_NAME=addp_business_reader spark-master /opt/spark/bin/spark-submit --master spark://spark-master:7077 \
+    --repositories "$spark_repository" --packages org.postgresql:postgresql:42.7.4,org.apache.sedona:sedona-spark-shaded-3.5_2.12:1.5.3,org.datasyslab:geotools-wrapper:1.5.3-28.2,org.apache.spark:spark-hadoop-cloud_2.12:3.5.0 --exclude-packages com.google.cloud.bigdataoss:gcs-connector,org.apache.hadoop:hadoop-azure,org.apache.hadoop:hadoop-cloud-storage /addp/hdfs-spark-contract.py 2>&1 | tee "$HDFS_T2_WORK_DIR/spark.log"
 grep -q '^HDFS_SPARK_PASS formats=csv,json,parquet distributed=true$' "$HDFS_T2_WORK_DIR/spark.log"
 grep -q '^HDFS_SPARK_POSTGRES_PASS ' "$HDFS_T2_WORK_DIR/spark.log"
 grep -q '^SPARK_POSTGRES_COMMIT_BOUNDARY_PASS ' "$HDFS_T2_WORK_DIR/spark.log"

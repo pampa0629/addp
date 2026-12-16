@@ -6,6 +6,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import shlex
 import subprocess
 import sys
@@ -31,10 +32,12 @@ RUNTIME_JOBS = {
 
 
 class SelectModuleGateTest(unittest.TestCase):
-    def setUp(self) -> None:
-        self.temporary_directory = tempfile.TemporaryDirectory()
-        self.repository = Path(self.temporary_directory.name)
-        subprocess.run(["git", "init", "-q"], cwd=self.repository, check=True)
+    @classmethod
+    def setUpClass(cls) -> None:
+        seed = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(seed.cleanup)
+        cls.seed = Path(seed.name)
+        subprocess.run(["git", "init", "-q"], cwd=cls.seed, check=True)
         files = {
             ".gitignore": "__pycache__/\n",
             "common/go.mod": "module github.com/addp/common\n",
@@ -49,31 +52,38 @@ class SelectModuleGateTest(unittest.TestCase):
                 encoding="utf-8"
             )
         for relative_path, content in files.items():
-            self.write(relative_path, content)
-        self.commit_files()
-        self.base = self.head
+            path = cls.seed / relative_path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        cls.initial_head = cls.commit_files(cls.seed)
 
-    def tearDown(self) -> None:
-        self.temporary_directory.cleanup()
+    def setUp(self) -> None:
+        # Copy the index, refs and working files together. No test writes to the seed.
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.repository = Path(work.name).resolve() / "repo"
+        shutil.copytree(self.seed, self.repository)
+        self.base = self.head = self.initial_head
 
     def write(self, relative_path: str, content: str = "change\n") -> None:
         path = self.repository / relative_path
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
 
-    def commit_files(self) -> None:
-        subprocess.run(["git", "add", "."], cwd=self.repository, check=True)
+    @staticmethod
+    def commit_files(repository: Path) -> str:
+        subprocess.run(["git", "add", "."], cwd=repository, check=True)
         subprocess.run(
             ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "fixture"],
-            cwd=self.repository, check=True,
+            cwd=repository, check=True,
         )
         # Only this helper advances HEAD. A push uses the preceding commit,
         # while a PR may still compare against an older fixture.
-        self.head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+        return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repository, text=True).strip()
 
     def commit(self, relative_path: str, content: str = "change\n") -> dict[str, str]:
         self.write(relative_path, content)
-        self.commit_files()
+        self.head = self.commit_files(self.repository)
         return {
             "ADDP_CI_EVENT": "pull_request",
             "ADDP_CI_HEAD": self.head,
@@ -1888,6 +1898,41 @@ class SelectModuleGateTest(unittest.TestCase):
                 positive = self.commit(direct_input) | {"ADDP_CI_PR_BASE": positive_base}
                 self.assertTrue(select(positive))
                 positive_base = positive["ADDP_CI_HEAD"]
+
+    def test_direct_execution_ignores_only_isolated_frontend_make_commands(self):
+        gate = "common-spark-table"
+        target = f"test-{gate}"
+        script = f"scripts/test/{gate}-gate.sh"
+        self.write(script, (SCRIPT.parents[2] / script).read_text())
+        command = "cd console/frontend && npm exec -- playwright test e2e/online/pool.spec.js --list"
+        shell = "test-%-frontend: SHELL := /bin/bash scripts/utils/node-runtime.sh --frontend\n"
+        base = (f"{target}:\n\t@bash {script}\n\n"
+                f"test-sql-pool-online-runner: check-node-runtime\n\t@{command}\n\n"
+                "test-other-frontend: check-node-runtime\n\t@npm test\n")
+        self.base = self.commit("Makefile", base)["ADDP_CI_HEAD"]
+        wrapped = base.replace(command, f"bash scripts/utils/node-runtime.sh --frontend -c '{command}'")
+        after = wrapped + "# Frontend only\n" + shell
+
+        def selected(event):
+            return MODULE.select_module(self.repository, "common", event, t2_gate=gate, t2_execution_inputs=True)[0]
+
+        event = self.commit("Makefile", after)
+        for kind in ("pull_request", "push", "schedule"):
+            self.assertFalse(selected(self.prepare_release(event | {
+                "ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base,
+            })))
+        self.assertTrue(MODULE.select_module(self.repository, "other", event, frontend=True)[0])
+        self.assertTrue(selected(event | {"ADDP_CI_FORCE": "true"}))
+        self.assertTrue(selected({"ADDP_CI_EVENT": "workflow_dispatch"}))
+        for unsafe in (after + "SHELL := /bin/bash\n", after.replace("test-%-frontend:", "test-%:"),
+                       after.replace(script, script + " --other"), after.replace("--list", "--changed"),
+                       after.replace(shell, shell.rstrip() + " $(shell echo side-effect)\n"),
+                       after.replace("check-node-runtime", "test-extra")):
+            with self.subTest(edit=unsafe):
+                self.assertTrue(selected(self.commit("Makefile", unsafe)))
+        self.assertFalse(selected(self.commit("Makefile", wrapped)))
+        self.assertTrue(selected(self.commit("engines/spark-workflow/spark_dependencies.py")))
+        self.assertTrue(selected(self.commit(script, "# ADDP_T2_INPUT_FILES=Makefile\n")))
 
     def test_hdfs_execution_selects_its_declared_publication_and_format_inputs(self) -> None:
         gate = "common-hdfs"
