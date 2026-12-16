@@ -799,9 +799,9 @@ def selector_checks_only(repository: Path, base: str, head: str, files: list[str
     # Combined image and module/change maintenance runs the full selector suite.
     # Pure image maintenance retains its dedicated scope.
     images = {"scripts/ci/select-image-services.py", "scripts/ci/select-image-services_test.py"}
-    controls = {selector, "scripts/ci/select-module-gate_test.py", change, "scripts/test/changed-gate_test.py"}
     if selector in files or change in files:
-        controls.update(images)
+        files = [path for path in files if path not in images]
+    controls = {selector, "scripts/ci/select-module-gate_test.py", change, "scripts/test/changed-gate_test.py"}
     # The selector gate runs the full Online registration tests and validator.
     controls.update(path for path in REGISTRATION_ONLY_FILES if path.startswith("scripts/ci/"))
     changed = set(files) - {"docs/spec/testing/CI与交付规范.md"}

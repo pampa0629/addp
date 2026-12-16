@@ -190,6 +190,26 @@ class ChangedGateTest(unittest.TestCase):
         self.assertEqual(["go=true", "cdc=false"], outputs("monolith/cmd/server/testdata/fixture.json"))
         self.assertEqual(["go=true", "cdc=false"], outputs("monolith/cmd/server/main.go"))
 
+    def test_main_pr_runtime_evidence_only_covers_the_named_runtime(self):
+        output = self.repository / ".git" / "selection"
+        base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+        for name in ("ai-workflow", "math-workflow"):
+            path = self.repository / "engines" / name / "test.py"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("fixture")
+        subprocess.run(["git", "add", "engines"], cwd=self.repository, check=True)
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                        "commit", "-qm", "runtime changes"], cwd=self.repository, check=True)
+        for event in ("push", "schedule"):
+            output.write_text("")
+            MODULE.select_runtime_jobs(self.repository, {
+                "ADDP_CI_EVENT": event, "ADDP_CI_HEAD": "HEAD", "ADDP_CI_BEFORE": base,
+                "GITHUB_OUTPUT": str(output), "ADDP_CI_SCHEDULE_BASE": base,
+                "GITHUB_REF": "refs/heads/main", "ADDP_CI_PR_ai_workflow": "verified",
+            })
+            selected = {line.split("=")[0] for line in output.read_text().splitlines() if line.endswith("=true")}
+            self.assertEqual({"math_workflow"} if event == "push" else {"ai_workflow", "math_workflow"}, selected)
+
     def test_schedule_go_push_cannot_cover_jvm_or_first_run(self):
         output = self.repository / "selection.txt"
         env = {"ADDP_CI_EVENT": "schedule", "ADDP_CI_HEAD": "HEAD", "ADDP_CI_PUSH_go": "source",
@@ -212,7 +232,7 @@ class ChangedGateTest(unittest.TestCase):
             self.assertEqual(output.read_text().splitlines()[-2:], expected)
 
     def test_python_runtime_inputs_and_full_events(self):
-        def selected(paths, event="push", *, based_schedule=False, **evidence):
+        def selected(paths, event="push", *, based_schedule=False):
             base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
             for name in paths:
                 path = self.repository / name
@@ -226,15 +246,10 @@ class ChangedGateTest(unittest.TestCase):
                 MODULE.select_runtime_jobs(self.repository, {
                     "ADDP_CI_EVENT": event, "ADDP_CI_HEAD": "HEAD", "ADDP_CI_BEFORE": base,
                     "GITHUB_OUTPUT": str(output),
-                    "ADDP_CI_SCHEDULE_BASE": base if based_schedule else "", **evidence,
+                    "ADDP_CI_SCHEDULE_BASE": base if based_schedule else "",
                 })
                 return {line.split("=")[0] for line in output.read_text().splitlines() if line.endswith("=true")}
 
-        paths = ["engines/ai-workflow/test.py", "engines/math-workflow/test.py"]
-        evidence = {"GITHUB_REF": "refs/heads/main", "ADDP_CI_PR_ai_workflow": "verified"}
-        self.assertEqual({"math_workflow"}, selected(paths, **evidence))
-        self.assertEqual({"ai_workflow", "math_workflow"},
-                         selected([path + "2" for path in paths], "schedule", based_schedule=True, **evidence))
         self.assertEqual(set(), selected(["common/engine/plugins/geoserver/plugin.go",
                                           "common-frontend/basic/src/i18n/en.json",
                                           "scripts/ci/check-engine-startup-isolation.py"]))
