@@ -116,8 +116,7 @@ func semanticRasterAdapter(id string) workflowOperatorAdapterSpec {
 		spec.AccessPlan.TargetFormatOption = ""
 		spec.AccessPlan.TargetFormatValues = nil
 		spec.ParameterPresentation = nil
-		spec.AccessPlan.CreateOnly = true
-		spec.AccessPlan.TargetAccessMethods = []string{workflowaccess.MethodMountedPath}
+		requireMountedCreate(&spec)
 	}
 	for i := range spec.PublicParameters {
 		p := &spec.PublicParameters[i]
@@ -128,9 +127,6 @@ func semanticRasterAdapter(id string) workflowOperatorAdapterSpec {
 		case "target_resource":
 			p.DisplayName, p.Description = developi18n.MsgSemanticTargetLabel, developi18n.MsgSemanticTargetDescription
 			p.UIConfig["target_name_extension"] = ".tif"
-			p.UIConfig["engine_families"] = []string{"file"}
-		case "write_mode":
-			p.Enum = []string{workflowaccess.WriteModeCreate}
 		}
 	}
 	return spec
@@ -223,15 +219,51 @@ func workflowSuperMapSGMAdapterSpec() workflowOperatorAdapterSpec {
 	return spec
 }
 
+// Only mounted file targets support atomic create without replacement.
+func requireMountedCreate(spec *workflowOperatorAdapterSpec) {
+	spec.AccessPlan.CreateOnly = true
+	spec.AccessPlan.TargetAccessMethods = []string{workflowaccess.MethodMountedPath}
+	for i := range spec.PublicParameters {
+		p := &spec.PublicParameters[i]
+		switch p.Name {
+		case "target_resource":
+			p.UIConfig["engine_families"] = []string{"file"}
+		case "write_mode":
+			p.Enum = []string{workflowaccess.WriteModeCreate}
+		}
+	}
+}
+
+func buildingExtrudeAdapter() workflowOperatorAdapterSpec {
+	spec := conversionAdapterSpec("building_extrude", "GeoJSON", "geojson", "file", "file", nil,
+		"glb", "file", ".glb", "model/gltf-binary", []commonModels.ParameterDescriptor{
+			{Name: "height_m", Type: "number", Default: 10, DisplayName: developi18n.MsgBuildingHeightMLabel, Description: developi18n.MsgBuildingHeightMDescription},
+			{Name: "height_field", Type: "string", DisplayName: developi18n.MsgBuildingHeightFieldLabel, Description: developi18n.MsgBuildingHeightFieldDescription},
+			{Name: "floors_field", Type: "string", DisplayName: developi18n.MsgBuildingFloorsFieldLabel, Description: developi18n.MsgBuildingFloorsFieldDescription},
+			{Name: "floor_height_m", Type: "number", Default: 3, DisplayName: developi18n.MsgBuildingFloorHeightMLabel, Description: developi18n.MsgBuildingFloorHeightMDescription},
+			{Name: "min_area_m2", Type: "number", Default: 0, DisplayName: developi18n.MsgBuildingMinAreaM2Label, Description: developi18n.MsgBuildingMinAreaM2Description},
+		})
+	spec.AccessPlan.SourceFormats = []string{"geojson"}
+	spec.AccessPlan.SingleFile = true
+	for i := range spec.PublicParameters {
+		if spec.PublicParameters[i].Name == "source_resource" {
+			spec.PublicParameters[i].UIConfig["selectable_node_types"] = []string{"file", "object"}
+		}
+	}
+	requireMountedCreate(&spec)
+	return spec
+}
+
 func model3DWorkflowAdapterSpecs() map[string]workflowOperatorAdapterSpec {
 	return map[string]workflowOperatorAdapterSpec{
-		"osgb_to_glb": conversionAdapterSpec("osgb_to_glb", "OSGB 模型", "osgb", "file", "file", nil, "glb", "file", ".glb", "model/gltf-binary", nil),
-		"gltf_to_glb": conversionAdapterSpec("gltf_to_glb", "glTF 模型", "gltf", "directory", "parent", nil, "glb", "file", ".glb", "model/gltf-binary", nil),
-		"fbx_to_glb":  conversionAdapterSpec("fbx_to_glb", "FBX 模型", "fbx", "directory", "parent", nil, "glb", "file", ".glb", "model/gltf-binary", nil),
-		"obj_to_glb":  conversionAdapterSpec("obj_to_glb", "OBJ 模型", "obj", "directory", "parent", nil, "glb", "file", ".glb", "model/gltf-binary", nil),
-		"stl_to_glb":  conversionAdapterSpec("stl_to_glb", "STL 模型", "stl", "file", "file", nil, "glb", "file", ".glb", "model/gltf-binary", nil),
-		"dae_to_glb":  conversionAdapterSpec("dae_to_glb", "DAE", "dae", "directory", "parent", []string{"model_3d"}, "glb", "file", ".glb", "model/gltf-binary", nil),
-		"3ds_to_glb":  conversionAdapterSpec("3ds_to_glb", "3DS", "3ds", "directory", "parent", []string{"model_3d"}, "glb", "file", ".glb", "model/gltf-binary", nil),
+		"building_extrude": buildingExtrudeAdapter(),
+		"osgb_to_glb":      conversionAdapterSpec("osgb_to_glb", "OSGB 模型", "osgb", "file", "file", nil, "glb", "file", ".glb", "model/gltf-binary", nil),
+		"gltf_to_glb":      conversionAdapterSpec("gltf_to_glb", "glTF 模型", "gltf", "directory", "parent", nil, "glb", "file", ".glb", "model/gltf-binary", nil),
+		"fbx_to_glb":       conversionAdapterSpec("fbx_to_glb", "FBX 模型", "fbx", "directory", "parent", nil, "glb", "file", ".glb", "model/gltf-binary", nil),
+		"obj_to_glb":       conversionAdapterSpec("obj_to_glb", "OBJ 模型", "obj", "directory", "parent", nil, "glb", "file", ".glb", "model/gltf-binary", nil),
+		"stl_to_glb":       conversionAdapterSpec("stl_to_glb", "STL 模型", "stl", "file", "file", nil, "glb", "file", ".glb", "model/gltf-binary", nil),
+		"dae_to_glb":       conversionAdapterSpec("dae_to_glb", "DAE", "dae", "directory", "parent", []string{"model_3d"}, "glb", "file", ".glb", "model/gltf-binary", nil),
+		"3ds_to_glb":       conversionAdapterSpec("3ds_to_glb", "3DS", "3ds", "directory", "parent", []string{"model_3d"}, "glb", "file", ".glb", "model/gltf-binary", nil),
 		"max_to_glb": conversionAdapterSpec("max_to_glb", "MAX", "max", "directory", "parent", []string{"model_3d"}, "glb", "file", ".glb", "model/gltf-binary", []commonModels.ParameterDescriptor{
 			{Name: "source_unit", Type: "string", Default: "m", Enum: []string{"mm", "cm", "m", "km", "in", "ft", "mi"}, DisplayName: developi18n.MsgWorkflowSourceUnitLabel, Description: developi18n.MsgWorkflowSourceUnitDescription},
 			{Name: "texture_files", Type: "object", DisplayName: developi18n.MsgWorkflowTextureFilesLabel, Description: developi18n.MsgWorkflowTextureFilesDescription},
