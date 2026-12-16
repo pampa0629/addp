@@ -285,6 +285,31 @@ class SelectImageServicesTest(unittest.TestCase):
             head = self.commit("Makefile", release + extra)
             self.assertIn("Makefile", MODULE.changed_image_paths(self.repository, base, head))
 
+    def test_frontend_wrappers_do_not_expand_independent_image_inputs(self):
+        self.init_history()
+        listing = "cd console/frontend && npm exec -- playwright test e2e/online/pool.spec.js --list"
+        original = (MAKEFILE + "\nregistry-start:\n\t@./scripts/registry/start.sh\n"
+                    "test-jupyter-container:\n\t@bash scripts/test/jupyter-isolation.sh\n"
+                    "test-sql-pool-online-runner: check-node-runtime\n\t@" + listing + "\n")
+        shell = "test-%-frontend: SHELL := /bin/bash scripts/utils/node-runtime.sh --frontend\n"
+        wrapped = original.replace(listing, f"bash scripts/utils/node-runtime.sh --frontend -c '{listing}'") + shell
+        base = self.commit("Makefile", original)
+        head = self.commit("Makefile", wrapped)
+        self.assertEqual(set(), MODULE.changed_image_paths(self.repository, base, head))
+        self.commit("scripts/utils/node-runtime.sh", "# runtime\n")
+        head = self.commit("meta/backend/service.go", "package main\n")
+        self.assertEqual(["meta-backend", "meta-worker", "console", "meta-frontend"],
+                         self._select(*MODULE.changed_image_paths(self.repository, base, head)))
+        for dependency in ("build-images: test-meta-frontend", "registry-start: test-meta-frontend",
+                           "test-jupyter-container: test-sql-pool-online-runner"):
+            extra = "\n" + dependency + "\n"
+            before = self.commit("Makefile", original + extra)
+            after = self.commit("Makefile", wrapped + extra)
+            self.assertEqual({"Makefile"}, MODULE.changed_image_paths(self.repository, before, after))
+        for unsafe in (wrapped + "BUILD_ARGS := --force\n", wrapped.replace("test-%-frontend:", "test-%:")):
+            head = self.commit("Makefile", unsafe)
+            self.assertIn("Makefile", MODULE.changed_image_paths(self.repository, base, head))
+
     def test_other_makefile_changes_retain_full_image_selection(self):
         self.init_history()
         before = self.commit("Makefile", MAKEFILE)
