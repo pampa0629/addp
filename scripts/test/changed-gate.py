@@ -616,14 +616,14 @@ def select_go_workspace(repository: Path, environment: dict[str, str]) -> None:
     base = environment.get("ADDP_CI_SCHEDULE_BASE") if event == "schedule" else ci_change_base(repository, environment)
     files = runtime_paths_between(repository, base, head) if base else []
     unchanged = unchanged_platform_consumers(repository, base, head, files)
-    # A documentation predicate cannot change Go inputs. Keep the original
-    # paths for the explicit Go test fixture scan below.
+    # The platform-only command does not select Go or JVM inputs. Keep the
+    # original paths for the explicit Go test fixture scan below.
     selector_path = "scripts/test/changed-gate.py"
     scope_predicates_only = False
     if selector_path in files:
         selector = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
         scope_predicates_only = selector["scoped_selector_unchanged"](
-            repository, base, head, selector_path, consumer="platform-checks",
+            repository, base, head, selector_path, consumer="go-workspace",
         )
     modules = set()
     if files:
