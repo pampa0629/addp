@@ -1548,6 +1548,7 @@
     "scheduledScanHint": "Automatically scan at the configured frequency to keep metadata up to date",
     "scanFrequency": "Frequency",
     "scanDepth": "Scan Depth",
+    "scheduledBasic": "Basic scan",
     "deepScanFixed": "Deep scan",
     "deepScanFixedHint": "Scheduled scans default to deep scan and can be adjusted when needed",
     "weekly_days": {

@@ -44,8 +44,7 @@ func (f frozenRefreshFacts) ReadScanPlanFacts(_ context.Context, _ uint, id stri
 	return f[id].Clone(), nil
 }
 
-// Called by the formal PostgreSQL Grant fixture, after an ordinary User scope
-// was queried through a real current browser credential. No source is opened.
+// Exercise the persisted manual execution against current IAM and engine facts. No source is opened.
 func exerciseFrozenRefreshRuntime(t *testing.T, db *gorm.DB, svc *Service, scope *shared.MetadataRefreshScope) func() {
 	t.Helper()
 	ctx := t.Context()
@@ -66,6 +65,10 @@ func exerciseFrozenRefreshRuntime(t *testing.T, db *gorm.DB, svc *Service, scope
 		t.Fatal(err)
 	}
 	runtime := Actor{TenantID: tenant, PrincipalID: machine.ID, MembershipID: member.ID, AuthorizationVersion: machine.AuthorizationVersion, TokenExpiresAt: time.Now().Add(time.Hour)}
+	origin, depth := execution.ModuleManager, "deep"
+	if scope.Query.Kind == "engine" {
+		origin, depth = execution.ModuleConsole, "basic"
+	}
 	facts := frozenRefreshFacts{}
 	svc.WithMetaScanFactsReader(facts)
 	create := func() *execution.MetaCollectionAccessRequest {
@@ -73,9 +76,9 @@ func exerciseFrozenRefreshRuntime(t *testing.T, db *gorm.DB, svc *Service, scope
 		token := uuid.NewString()
 		owner := "refresh-fixture"
 		until := testDatabaseClock(t, db)().Add(5 * time.Minute)
-		run := execution.TaskExecution{TenantID: int(tenant), ExecutionID: uuid.NewString(), Module: "meta", TaskType: "scan", ExecutionBoundary: "bounded", Source: "manager", Status: "running", TriggerType: "manual", Attempt: 1, LeaseToken: &token, LeaseExpiresAt: &until, LeaseOwner: &owner,
+		run := execution.TaskExecution{TenantID: int(tenant), ExecutionID: uuid.NewString(), Module: "meta", TaskType: "scan", ExecutionBoundary: "bounded", Source: origin, Status: "running", TriggerType: "manual", Attempt: 1, LeaseToken: &token, LeaseExpiresAt: &until, LeaseOwner: &owner,
 			ActorPrincipalID: &scope.Operator.PrincipalID, ActorTenantMembershipID: &scope.Operator.MembershipID, IssuedAuthorizationVersion: &scope.Operator.AuthorizationVersion,
-			ExecutionConfig: commonmodels.JSONMap{"engine_id": scope.Query.Target.EngineID, "engine_type": "postgresql", "engine_version": scope.EngineVersion, "scan_depth": "deep", "refresh_scope": scope}}
+			ExecutionConfig: commonmodels.JSONMap{"engine_id": scope.Query.Target.EngineID, "engine_type": "postgresql", "engine_version": scope.EngineVersion, "scan_depth": depth, "source": origin, "refresh_scope": scope}}
 		if err := db.Create(&run).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -87,7 +90,7 @@ func exerciseFrozenRefreshRuntime(t *testing.T, db *gorm.DB, svc *Service, scope
 		if err != nil {
 			t.Fatal(err)
 		}
-		f := &execution.MetaScanPlanFacts{SchemaVersion: execution.MetaScanPlanFactsSchemaV1, ExecutionID: run.ExecutionID, EngineID: scope.Query.Target.EngineID, EngineVersion: scope.EngineVersion, ExecutionPlanDigest: digest, ScanDepth: "deep", BasisState: authorizationfacts.AuthorizationBasisComplete, RefreshScope: scope}
+		f := &execution.MetaScanPlanFacts{SchemaVersion: execution.MetaScanPlanFactsSchemaV1, ExecutionID: run.ExecutionID, EngineID: scope.Query.Target.EngineID, EngineVersion: scope.EngineVersion, ExecutionPlanDigest: digest, ScanDepth: depth, BasisState: authorizationfacts.AuthorizationBasisComplete, RefreshScope: scope}
 		if err := f.Validate(); err != nil {
 			t.Fatal(err)
 		}
@@ -107,6 +110,13 @@ func exerciseFrozenRefreshRuntime(t *testing.T, db *gorm.DB, svc *Service, scope
 		}
 	}
 	check(true)
+	if scope.Query.Kind != "engine" {
+		origin = execution.ModuleConsole
+		request = create()
+		check(false)
+		origin = execution.ModuleManager
+		request = create()
+	}
 	original := *request
 	for _, change := range []func(){func() { request.Attempt++ }, func() { request.LeaseToken = uuid.NewString() }, func() { request.ExecutionPlanDigest = strings.Repeat("b", 64) }} {
 		change()

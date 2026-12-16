@@ -1695,6 +1695,8 @@
         "relocateConfirm": "请确认新地址仍连接同一个实际引擎。保存后保留引擎 ID {id} 及其元数据、任务引用；若连接的是另一份数据，旧引用可能指向错误内容。",
         "restoreSuccess": "引擎已恢复，正在重新检测连接",
         "opFailed": "操作失败",
+        "scanPolicyUnavailable": "当前账号无法在此维护扫描计划。保存引擎不会更改扫描计划或触发扫描。如需采集元数据，请联系有该引擎扫描权限的数据管理员。",
+        "scanPolicyLoadFailed": "未能读取现有扫描计划。保存引擎不会更改扫描计划或触发扫描。",
         "scanPolicySyncFailed": "引擎已保存，但元数据扫描编排失败：{error}",
         "deleteStarted": "已开始清理，完成后将自动删除引擎",
         "builtinCannotDelete": "内置引擎不可删除",
