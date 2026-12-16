@@ -1546,6 +1546,33 @@ class BuildRegistrationTest(unittest.TestCase):
                         failed = subprocess.run(["/bin/bash", "-ec", script], cwd=root, env=env, capture_output=True)
                         self.assertEqual(failed.returncode, 100)
 
+    def test_native_prerequisites_use_ubuntu_and_propagate_apt_errors(self):
+        for workflow, job, step, packages in (
+            ("platform-ci", "ai-workflow-tests", "Install GDAL system libraries",
+             ["-y", "gdal-bin", "libgdal-dev", "pkg-config"]),
+            ("release-and-t2-gates", "common-postgres", "Prepare PostgreSQL snapshot client",
+             ["-y", "--no-install-recommends", "postgresql-client"]),
+        ):
+            source = (SCRIPT.parents[2] / f".github/workflows/{workflow}.yml").read_text()
+            target = source.split(f"  {job}:\n", 1)[1].split(f"      - name: {step}\n", 1)[1]
+            script = textwrap.dedent(target.split("        run: |\n", 1)[1].split("\n      - ", 1)[0])
+            with self.subTest(job=job), tempfile.TemporaryDirectory() as directory:
+                sudo = Path(directory) / "sudo"
+                sudo.write_text('#!/bin/bash\necho "$@"\nif [[ $2 == "$FAIL" ]]; then exit 100; fi\n')
+                sudo.chmod(0o755)
+                options = ["-o", "Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources",
+                           "-o", "Dir::Etc::sourceparts=-"]
+                expected = [
+                    ["apt-get", "update", *options, "--error-on=any", "-o", "APT::Get::List-Cleanup=false"],
+                    ["apt-get", "install", *options, *packages],
+                ]
+                for fail in ("", "update", "install"):
+                    result = subprocess.run(["/bin/bash", "-ec", script], cwd=directory,
+                                            env={"PATH": directory, "FAIL": fail}, text=True, capture_output=True)
+                    self.assertEqual(result.returncode, 100 if fail else 0, result.stderr)
+                    self.assertEqual([line.split() for line in result.stdout.splitlines()],
+                                     expected[:1] if fail == "update" else expected)
+
     def test_platform_whitespace_step_runs_before_dependencies(self) -> None:
         workflow = self.repository / ".github/workflows/platform-ci.yml"
         original = workflow.read_text()

@@ -1,4 +1,4 @@
-"""Grid-preserving binary segmentation. Only Inference interprets model tensors."""
+"""Grid-preserving semantic and instance segmentation. Only Inference interprets model tensors."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -12,6 +12,18 @@ from osgeo import gdal
 
 
 @dataclass(frozen=True)
+class InstanceSpec:
+    marker: str
+    threshold: float
+    min_pixels: int
+
+    def validate(self):
+        if (self.marker not in ("center", "distance") or not valid_threshold(self.threshold)
+                or type(self.min_pixels) is not int or not 0 < self.min_pixels < 1 << 31):
+            raise ValueError("invalid instance marker")
+
+
+@dataclass(frozen=True)
 class Model:
     profile_id: str
     profile_version: int
@@ -21,8 +33,11 @@ class Model:
     width: int
     step: int
     threshold: float
+    instance: InstanceSpec | None = None
 
     def validate(self):
+        if self.instance is not None:
+            self.instance.validate()
         if (not all(isinstance(v, str) and v.strip() for v in (self.profile_id, self.deployment_id, self.label))
                 or type(self.profile_version) is not int or self.profile_version < 1
                 or not re.fullmatch(r"[0-9a-f]{64}", self.digest)
@@ -88,33 +103,135 @@ def _blocks(width, height, step):
             yield x, y, min(step, width-x), min(step, height-y)
 
 
-def segment(source, folder: Path, model: Model, scale: int, threshold: float,
-            predict: Callable[[Model, bytes], tuple[Model, np.ndarray]], check: Callable[[], None]):
+def _region_blocks(w, h, step, width, height, regions):
+    # Keep the original tile origins. Include the adjacent samples used by
+    # bilinear restoration and evaluate shared tiles only once.
+    needed = np.zeros(((h+step-1)//step, (w+step-1)//step), dtype=bool)
+    for left, top, right, bottom in regions:
+        x0, y0 = max(0, left*w//width-1), max(0, top*h//height-1)
+        x1, y1 = right*w//width+1, bottom*h//height+1
+        needed[y0//step:y1//step+1, x0//step:x1//step+1] = True
+    for row, flags in enumerate(needed):
+        y = row * step
+        for col in np.flatnonzero(flags):
+            x = int(col) * step
+            yield x, y, min(step, w-x), min(step, h-y)
+
+
+# Watershed and seed reconstruction require the complete working grid. The
+# semantic path remains tiled and does not allocate these arrays.
+MAX_INSTANCE_PIXELS = 4 << 20
+
+
+def _decode(mask, seeds, spec):
+    from scipy import ndimage
+    from skimage.morphology import h_maxima
+    from skimage.segmentation import watershed
+
+    seeds[~mask] = 0
+    if spec.marker == "center":
+        peaks = h_maxima(seeds, spec.threshold, footprint=ndimage.generate_binary_structure(2, 1))
+    else:
+        peaks = seeds > spec.threshold
+    markers, count = ndimage.label(mask & peaks)
+    if not count:
+        return markers
+    labels = watershed(-ndimage.distance_transform_edt(mask), markers, mask=mask)
+    keep = np.bincount(labels.ravel()) >= spec.min_pixels
+    keep[0] = False
+    # Dense positive IDs are local to this raster. Never merge deleted seeds.
+    mapping = np.cumsum(keep, dtype=np.int32)
+    mapping[~keep] = 0
+    return mapping[labels]
+
+
+def _instances(source, folder, planes, threshold, spec, check):
+    width, height = source.RasterXSize, source.RasterYSize
+    _, h, w = planes.shape
+    mask = planes[0] >= threshold
+    masks = [source.GetRasterBand(i).GetMaskBand() for i in (1, 2, 3)]
+
+    def blocks():
+        for x, y, dx, dy in _blocks(width, height, 512):
+            check()
+            # Map source pixel centres using the actual odd-sized grid extent.
+            xs = ((2*np.arange(x, x+dx)+1)*w)//(2*width)
+            ys = ((2*np.arange(y, y+dy)+1)*h)//(2*height)
+            invalid = np.zeros((dy, dx), dtype=bool)
+            for band in masks:
+                invalid |= band.ReadAsArray(x, y, dx, dy) == 0
+            yield x, y, xs, ys, invalid
+
+    # A narrow NoData gap cannot be allowed to join objects at coarse scale.
+    for _, _, xs, ys, invalid in blocks():
+        iy, ix = np.nonzero(invalid)
+        mask[ys[iy], xs[ix]] = False
+    labels = _decode(mask, planes[1], spec)
+    output = folder / "instances.tif"
+    ds = _grid(source, output, width, height, gdal.GDT_Int32)
+    band = ds.GetRasterBand(1)
+    band.SetNoDataValue(-1)
+    for x, y, xs, ys, invalid in blocks():
+        values = labels[ys[:, None], xs]
+        values[invalid] = -1
+        band.WriteArray(values, x, y)
+    ds.FlushCache()
+    band = ds = None
+    return output
+
+
+def predict_grid(source, folder: Path, model: Model, scale: int,
+                 predict: Callable[[Model, bytes], tuple[Model, np.ndarray]], check: Callable[[], None], regions=None):
     """Compute one bounded window at a time, with global pixel alignment at both resamplings."""
     model.validate()
-    if type(scale) is not int or scale not in (1, 2, 4) or not valid_threshold(threshold):
-        raise ValueError("invalid working scale or threshold")
+    if type(scale) is not int or scale not in (1, 2, 4):
+        raise ValueError("invalid working scale")
     width, height = source.RasterXSize, source.RasterYSize
     w, h = (width + scale - 1)//scale, (height + scale - 1)//scale
+    if model.instance and w*h > MAX_INSTANCE_PIXELS:
+        raise ValueError("instance working grid too large")
     # A VRT fixes the global source extent. Independently rounding source rectangles
     # per window shifts odd-sized grids and creates seams.
     work = gdal.Translate("", source, format="VRT", width=w, height=h, resampleAlg="average",
                           overviewLevel="NONE") if scale != 1 else source
-    scores = _grid(source, folder / "probability.tif", w, h, gdal.GDT_Float32)
+    shape = (model.width, model.width)
+    if model.instance:
+        planes = np.empty((2, h, w), dtype=np.float32)
+        shape = (2, *shape)
+    else:
+        scores = _grid(source, folder / "probability.tif", w, h, gdal.GDT_Float32)
     border = (model.width - model.step)//2
     count = 0
-    for x, y, dx, dy in _blocks(w, h, model.step):
+    blocks = (_blocks(w, h, model.step) if regions is None else
+              _region_blocks(w, h, model.step, width, height, regions))
+    for x, y, dx, dy in blocks:
         check()
         actual, tile = predict(model, _window(work, x, y, model))
         if (actual != model or not isinstance(tile, np.ndarray) or tile.dtype != np.float32
-                or tile.shape != (model.width, model.width)
+                or tile.shape != shape
                 or not np.isfinite(tile).all() or tile.min() < 0 or tile.max() > 1):
             raise ValueError("inconsistent inference result")
-        scores.GetRasterBand(1).WriteArray(tile[border:border+dy, border:border+dx], x, y)
+        core = tile[..., border:border+dy, border:border+dx]
+        if model.instance:
+            planes[:, y:y+dy, x:x+dx] = core
+        else:
+            scores.GetRasterBand(1).WriteArray(core, x, y)
         count += 1
+    if model.instance:
+        return planes, count
     scores.FlushCache()
     restored = gdal.Translate("", scores, format="VRT", width=width, height=height,
                               resampleAlg="bilinear") if scale != 1 else scores
+    return restored, count
+
+
+def segment(source, folder, model, scale, threshold, predict, check):
+    if not valid_threshold(threshold):
+        raise ValueError("invalid threshold")
+    restored, count = predict_grid(source, folder, model, scale, predict, check)
+    if model.instance:
+        return _instances(source, folder, restored, threshold, model.instance, check), count
+    width, height = source.RasterXSize, source.RasterYSize
     output = folder / "classes.tif"
     classes = _grid(source, output, width, height, gdal.GDT_Byte)
     band = classes.GetRasterBand(1)
@@ -128,5 +245,5 @@ def segment(source, folder: Path, model: Model, scale: int, threshold: float,
             labels[mask.ReadAsArray(x, y, dx, dy) == 0] = 255
         band.WriteArray(labels, x, y)
     classes.FlushCache()
-    band = classes = restored = scores = None
+    band = classes = restored = None
     return output, count

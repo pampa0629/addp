@@ -249,12 +249,12 @@ func (s *WorkflowEngineService) executeWorkflowWithResolver(
 		return nil, fmt.Errorf("工作流引擎不属于当前租户")
 	}
 
-	var profileID string
+	var segment segmentationRequest
 	if engine.EngineType == "ai_workflow" {
 		if !trustedSemanticEngine(engine) || len(inputData) != 0 || s.semantic == nil || s.profiles == nil {
 			return nil, errSemanticBinding
 		}
-		profileID, err = semanticProfileID(workflowDef)
+		segment, err = segmentationFromDAG(workflowDef)
 		if err != nil {
 			return nil, err
 		}
@@ -290,7 +290,7 @@ func (s *WorkflowEngineService) executeWorkflowWithResolver(
 		Runtime:         runtimeContext,
 	}
 	if engine.EngineType == "ai_workflow" {
-		bound, err := s.bindSemantic(ctx, resolver, engine, profileID, preprocessedWorkflowDef)
+		bound, err := s.bindSemantic(ctx, resolver, engine, segment, preprocessedWorkflowDef)
 		if err != nil {
 			return nil, err
 		}

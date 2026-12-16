@@ -7538,6 +7538,9 @@ const docTemplatedevelop = `{
                 "execution_id": {
                     "type": "string"
                 },
+                "instance": {
+                    "type": "boolean"
+                },
                 "profile": {
                     "$ref": "#/definitions/inference.ResolveProfileResponse"
                 },
