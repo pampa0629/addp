@@ -116,3 +116,28 @@ func TestWaitForTenantUsesBackgroundCheckpoint(t *testing.T) {
 		t.Fatalf("first reads triggered sync for tenants %d, %d", first, second)
 	}
 }
+
+func TestPendingFirstReadPrecedesPeriodicSweep(t *testing.T) {
+	store, err := Migrate(openProjectionStoreDB(t), "manager", "manager", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := &runnerChangeSource{tenants: make(chan uint, 8)}
+	source.batch = &dataprotection.ProjectionChangesResponse{SchemaVersion: dataprotection.ProjectionChangesSchemaV1}
+	runner := NewRunner(store, source, nil, time.Hour, nil)
+	runner.tenants[1] = struct{}{}
+	runner.tenants[2] = struct{}{}
+	done := runner.requestTenant(3)
+	if runner.requestTenant(3) != done {
+		t.Fatal("concurrent first reads must share one sync")
+	}
+	runner.sync(t.Context())
+	select {
+	case <-done:
+	default:
+		t.Fatal("first read still waiting")
+	}
+	if len(source.tenants) != 3 || <-source.tenants != 3 || <-source.tenants != 1 || <-source.tenants != 2 {
+		t.Fatal("expected one prioritized sync and a complete sweep without duplicates")
+	}
+}

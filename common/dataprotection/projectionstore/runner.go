@@ -65,6 +65,16 @@ func (r *Runner) WaitForTenant(ctx context.Context, tenantID int64) error {
 	if r == nil || tenantID <= 0 {
 		return ErrNotInitialized
 	}
+	done := r.requestTenant(tenantID)
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-done:
+		return nil
+	}
+}
+
+func (r *Runner) requestTenant(tenantID int64) <-chan struct{} {
 	r.mu.Lock()
 	done := r.pending[tenantID]
 	if done == nil {
@@ -77,12 +87,7 @@ func (r *Runner) WaitForTenant(ctx context.Context, tenantID int64) error {
 		}
 	}
 	r.mu.Unlock()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-done:
-		return nil
-	}
+	return done
 }
 
 func (r *Runner) run(ctx context.Context) {
@@ -96,14 +101,7 @@ func (r *Runner) run(ctx context.Context) {
 		case <-ticker.C:
 			r.sync(ctx)
 		case <-r.wake:
-			// A first read must not schedule discovery or refresh unrelated tenants.
-			r.mu.Lock()
-			ids := make([]int64, 0, len(r.pending))
-			for id := range r.pending {
-				ids = append(ids, id)
-			}
-			r.mu.Unlock()
-			r.syncTenants(ctx, ids)
+			r.syncPending(ctx, nil)
 		}
 	}
 }
@@ -124,21 +122,48 @@ func (r *Runner) sync(ctx context.Context) {
 			r.mu.Unlock()
 		}
 	}
-	r.syncTenants(ctx, r.tenantIDs())
+	// Keep the single writer, but do not queue a first read behind the
+	// entire periodic sweep. Skip tenants already served in this pass.
+	served := make(map[int64]bool)
+	for _, id := range r.tenantIDs() {
+		select {
+		case <-ctx.Done():
+			return
+		case <-r.wake:
+			r.syncPending(ctx, served)
+		default:
+		}
+		if !served[id] {
+			r.syncAndNotify(ctx, id)
+		}
+	}
 }
 
-func (r *Runner) syncTenants(ctx context.Context, ids []int64) {
-	for _, tenantID := range ids {
-		if err := r.syncTenant(ctx, tenantID); err != nil && ctx.Err() == nil {
-			log.Printf("Protection projection sync delayed for tenant %d: %v", tenantID, err)
-		}
-		r.mu.Lock()
-		if done := r.pending[tenantID]; done != nil {
-			delete(r.pending, tenantID)
-			close(done)
-		}
-		r.mu.Unlock()
+func (r *Runner) syncPending(ctx context.Context, served map[int64]bool) {
+	r.mu.Lock()
+	ids := make([]int64, 0, len(r.pending))
+	for id := range r.pending {
+		ids = append(ids, id)
 	}
+	r.mu.Unlock()
+	for _, id := range ids {
+		r.syncAndNotify(ctx, id)
+		if served != nil {
+			served[id] = true
+		}
+	}
+}
+
+func (r *Runner) syncAndNotify(ctx context.Context, tenantID int64) {
+	if err := r.syncTenant(ctx, tenantID); err != nil && ctx.Err() == nil {
+		log.Printf("Protection projection sync delayed for tenant %d: %v", tenantID, err)
+	}
+	r.mu.Lock()
+	if done := r.pending[tenantID]; done != nil {
+		delete(r.pending, tenantID)
+		close(done)
+	}
+	r.mu.Unlock()
 }
 
 func (r *Runner) syncTenant(ctx context.Context, tenantID int64) error {
