@@ -422,6 +422,21 @@ def makefile_changes_outside_image_build(repository: Path, base: str, head: str)
     selector = runpy.run_path(str(Path(__file__).parents[1] / "test/changed-gate.py"))
     if selector["standalone_release_added"](before, after):
         return True
+    wrapper = b"scripts/utils/node-runtime.sh --frontend"
+    if after.count(wrapper) > before.count(wrapper):
+        # The four build entries above are direct recipes. Also require the
+        # registry and Jupyter steps to have no frontend prerequisites or calls.
+        scope = runpy.run_path(str(Path(__file__).with_name("select-module-gate.py")))
+        original = scope["frontend_make_base"](repository, base, head)
+        if original is not None and all(
+            len(re.findall(rf"(?m)^[^:\n\t]*\b{target}\s*:", original)) == 1
+            and re.search(rf"(?m)^{target}:[ \t]*(?:#[^\n\\]*)?\n{recipe}\n(?!\t)", original)
+            for target, recipe in (
+                ("registry-start", r'(?:\t@echo "\$\(GREEN\)[^"$`\\\n]*\$\(NC\)"\n)?\t@\./scripts/registry/start\.sh'),
+                ("test-jupyter-container", r"\t@bash scripts/test/jupyter-isolation\.sh"),
+            )
+        ):
+            return True
     changes = selector["scoped_make_changes"](repository, base, head)
     return bool(changes) and not selector["make_targets_read_changes"](
         repository, (*[target.decode() for target in IMAGE_MAKE_ENTRY_POINTS],
