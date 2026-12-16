@@ -70,6 +70,13 @@ func TestManualAndPeriodicEngineProbesShareBoundedBudget(t *testing.T) {
 	if stored.ConnectionStatus != models.EngineConnectionOnline || stored.LastCheckAt == nil {
 		t.Fatal("successful periodic observation was not persisted")
 	}
+	stored.LifecycleState = models.EngineLifecycleDisabled
+	if err := repo.Update(stored); err != nil {
+		t.Fatal(err)
+	}
+	if online, runtimeOnline := NewEngineService(repo, nil, nil).probeAndRecordConnection(engine.ID, false); online || runtimeOnline || len(fixture.budgets) != 2 {
+		t.Fatal("scheduled probe connected after engine was disabled")
+	}
 }
 
 // Probe-capable plugins must not also run the base connectivity call.
