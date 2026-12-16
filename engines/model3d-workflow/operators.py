@@ -393,7 +393,7 @@ def list_operators() -> list[dict[str, Any]]:
             {"name": "access_plan", "type": "object", "required": True,
              "description": "源 GeoJSON 和新建 GLB 的访问计划。"},
             {"name": "options", "type": "object", "required": False,
-             "description": "建筑高度、楼层及最小面积设置。"},
+             "description": "建筑高度、楼层、最小面积及可选的立面样式字段。"},
         ],
         "output_ports": [{"name": "result", "type": "object", "is_default": True,
                           "description": "GLB 发布结果、建模要素数、面积与定位信息。"}],
@@ -417,7 +417,7 @@ def list_operators() -> list[dict[str, Any]]:
         "id": "building_facade", "name": "building_facade",
         "display_name": "建筑示意立面", "engine_type": ENGINE_TYPE,
         "category": "三维建模", "category_path": ["三维建模", "建筑"],
-        "description": "按墙宽和模型高度生成示意窗格与层间墙带，保留已有屋顶贴图。",
+        "description": "按墙宽和高度生成示意立面，可结合逐栋样式、建筑形态与屋顶影像配色。",
         "execution_modes": ["workflow"], "effects": ["read", "write"],
         "parameters": [
             {"name": "access_plan", "type": "object", "required": True,
