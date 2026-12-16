@@ -4962,6 +4962,7 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
             "\t@node --check console/frontend/e2e/consumed.spec.js\n"
             "\t@cat common/schema/consumed_test.go\n"
             "\t@cat transfer/backend/internal/continuous/consumed.go\n"
+            "\t@cat system/CLAUDE.md\n"
             "\t@cat manager/docs/验收夹具.md\n")
         git("add", "."); git("commit", "-qm", "baseline")
         cases = []
@@ -4970,7 +4971,7 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
                          "console/frontend/e2e/online/cleanup-execution.spec.js", "engines/geopython-workflow/test_online_vector_zonal_percentile_fixture.py",
                          "transfer/backend/internal/continuous/consumed.go",
                          "console/frontend/e2e/consumed.spec.js", "console/frontend/e2e/shared.fixture.js",
-                         "manager/docs/验收夹具.md", "manager/docs/docs.go",
+                         "manager/docs/验收夹具.md", "manager/docs/docs.go", "system/CLAUDE.md",
                          "graph/frontend/Dockerfile", "manager/frontend/e2e/geometry-preview-support.js",
                          "common-frontend/basic/src/components/MonitorExecutionsButton.vue",
                          "system/backend/internal/api/cdc_source_replication_test.go",
@@ -4992,7 +4993,7 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
                          "engines/geopython-workflow/operators/raster_compute.py",
                          "engines/geopython-workflow/test_raster_compute.py", "docs/spec/workflow/栅格算子契约.md",
                          "common/schema/execution_resources_test.go", "docs/books/unrelated.md", "docs/plan/unrelated.md",
-                         "common/CLAUDE.md", "common/README.md",
+                         "common/CLAUDE.md", "common/README.md", "scripts/CLAUDE.md", "manager/CLAUDE.md",
                          "common-frontend/basic/src/utils/engineApprovalInitialization.mjs",
                          "common-frontend/basic/tests/engineApprovalInitialization.test.mjs",
                          "system/frontend/e2e/engine-data-authorization.e2e.js",

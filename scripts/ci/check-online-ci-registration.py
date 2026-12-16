@@ -239,9 +239,12 @@ def select_execution_runner(repository: Path, environment: dict[str, str]) -> No
     matches = [path for path in files if path in {"Makefile", ".node-version"} or
                (path.startswith(shared) and path not in focused_ci and not path.startswith(focused))]
     matches.extend(path for path in files if path.startswith(("scripts/test/fixtures/", "scripts/test/docker-compose.")))
+    # Reviewed guidance is outside the broad directory triggers. Still check
+    # explicit Make inputs, even when the entire diff is guidance.
+    guides = {path for path in files if path.endswith("/CLAUDE.md") and selection["documentation_only"]([path])}
     # Manager guides still participate in the canonical input scan below.
-    matches = [path for path in matches if not (path.startswith("manager/docs/") and path.endswith(".md"))]
-    if files and not matches and not selection["documentation_only"](files):
+    matches = [path for path in matches if path not in guides and not (path.startswith("manager/docs/") and path.endswith(".md"))]
+    if files and not matches and (guides or not selection["documentation_only"](files)):
         inputs = execution_runner_ci_inputs(repository, tuple(files))
         matches = sorted(inputs.intersection(files))
     selected = not base or bool(matches)

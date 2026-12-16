@@ -304,8 +304,16 @@ def documentation_only(files: list[str], *, standalone: bool = True) -> bool:
         return True
     if len(files) == 1 and files[0] in DOCUMENTATION_GATES:
         return True
+    # Only reviewed module guides, never arbitrary Markdown or nested fixtures.
+    guides = {
+        "agent", "asset", "business", "catalog", "common-frontend", "common-python", "console",
+        "copilot", "develop", "engines", "gateway", "graph", "inference", "manager", "meta",
+        "model", "monitor", "nginx", "ontology", "orchestrator", "portal", "quality", "scripts",
+        "security", "service", "standard", "transfer", "workbench",
+    }
     return bool(files) and all(
-        path == "AGENTS.md" or path in MODULE_DOCUMENTATION
+        path in {"AGENTS.md", "CLAUDE.md"} or path in MODULE_DOCUMENTATION
+        or (path.endswith("/CLAUDE.md") and path.rpartition("/")[0] in guides)
         or (path.startswith(NARRATIVE_DOCUMENTATION) and path.endswith(".md"))
         for path in files
     )
