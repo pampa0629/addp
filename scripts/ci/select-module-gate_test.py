@@ -710,6 +710,22 @@ class SelectModuleGateTest(unittest.TestCase):
                     self.assertIn(expected, errors.getvalue())
                 self.assertNotRegex(errors.getvalue(), "test-credential|storage.invalid|private response")
 
+    def test_combined_image_and_workspace_evidence_runs_all_selector_checks(self):
+        self.base = self.commit(MODULE.MODULE_SELECTOR, SCRIPT.read_text())["ADDP_CI_HEAD"]
+        changed = MODULE.load_changed_gate(self.repository)
+        source = (self.repository / MODULE.CHANGE_SELECTOR).read_text()
+        self.commit("scripts/ci/select-image-services.py")
+        self.commit("scripts/ci/select-image-services_test.py")
+        marker = "def select_go_workspace(repository: Path, environment: dict[str, str]) -> None:"
+        event = self.commit(MODULE.CHANGE_SELECTOR, source.replace(marker, marker + "\n    print('workspace')"))
+        output = self.repository / ".git" / "selection"
+        changed.select_platform_scope(self.repository, event | {"GITHUB_OUTPUT": str(output)})
+        self.assertIn("selector_suite=all", output.read_text().splitlines())
+        mixed = self.commit("sample/backend/service.go")
+        output.write_text("")
+        changed.select_platform_scope(self.repository, mixed | {"GITHUB_OUTPUT": str(output)})
+        self.assertIn("platform_checks=full", output.read_text().splitlines())
+
     def test_release_pr_coverage_requires_same_tree_and_complete_job_evidence(self) -> None:
         def git(*args):
             return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", *args],
@@ -726,7 +742,8 @@ class SelectModuleGateTest(unittest.TestCase):
         env["GITHUB_ENV"] = str(output)
         gates = MODULE.release_gate_steps(self.repository, merge, for_pr=True)
         extra = {"common-opengauss", "common-doris-decimal", "common-clickhouse-decimal",
-                 "common-oceanbase", "monitor-redis-source"}
+                 "common-oceanbase", "monitor-redis-source", "common-nfs-publication",
+                 "business-redis", "monitor-minio-observation"}
         self.assertEqual({entry[0] for entry in gates.values()}, set(MODULE.REUSABLE_RELEASE_GATES)
                          | extra | {"common-spark-table", "common-spark-federation"})
         scheduled = MODULE.release_gate_steps(self.repository, merge, for_pr=False)
@@ -814,6 +831,15 @@ class SelectModuleGateTest(unittest.TestCase):
                                ("common-spark-table", '"run_attempt": "1"', '"run_attempt": "2"')):
             index = jobs[gate]["id"]
             logs[index] = logs[index].replace(old, new, 1)
+        for gate, step_name in (("common-nfs-publication", "Upload NFS publication evidence"),
+                                ("monitor-minio-observation", "Prepare fixed MinIO build"),
+                                ("business-redis", "Run Business Redis gate")):
+            with self.subTest(gate=gate):
+                step = next(step for step in jobs[gate]["steps"] if step["name"] == step_name)
+                step["conclusion"] = "skipped"
+                step_result = coverage()
+                self.assertNotIn(key(gate), step_result)
+                step["conclusion"] = "success"
         jobs["common-oceanbase"]["steps"][0]["conclusion"] = "skipped"
         remaining = {"common-redis-core", "common-falkordb", "manager-mongodb-security"} | (extra - {"common-oceanbase"})
         self.assertEqual(coverage(), {key(g): expected[key(g)] for g in remaining})

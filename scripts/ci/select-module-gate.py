@@ -192,9 +192,11 @@ def release_gate_steps(repository: Path, head: str, *, for_pr: bool) -> dict[str
     if not workflow:
         return gates
     names = REUSABLE_RELEASE_GATES
+    complete_jobs = ("common-nfs-publication", "business-redis", "monitor-minio-observation")
     if for_pr:
         names += ("common-spark-table", "common-spark-federation", "common-opengauss",
-                  "common-doris-decimal", "common-clickhouse-decimal", "common-oceanbase", "monitor-redis-source")
+                  "common-doris-decimal", "common-clickhouse-decimal", "common-oceanbase", "monitor-redis-source",
+                  *complete_jobs)
     for gate in names:
         job = workflow["jobs"].get(gate, {})
         if (not independent_job_inputs(workflow, gate) or "strategy" in job
@@ -203,7 +205,9 @@ def release_gate_steps(repository: Path, head: str, *, for_pr: bool) -> dict[str
         commands = [step for step in job["steps"] if "run" in step]
         if (any(step["run"] == f"make test-{gate}" for step in commands)
                 and all(step.get("name") for step in commands)):
-            gates[job["name"]] = (gate, job["name"], {step["name"] for step in commands})
+            required = job["steps"] if gate in complete_jobs else commands
+            if all(step.get("name") and not step.get("continue-on-error") for step in required):
+                gates[job["name"]] = (gate, job["name"], {step["name"] for step in required})
     return gates
 
 

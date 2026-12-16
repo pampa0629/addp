@@ -203,8 +203,16 @@ class ChangedGateTest(unittest.TestCase):
         MODULE.select_go_workspace(self.repository, env | {"ADDP_CI_SCHEDULE_BASE": before})
         self.assertEqual(output.read_text().splitlines(), ["go=true", "cdc=true", "go=false", "cdc=true"])
 
+        push = env | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": before, "GITHUB_REF": "refs/heads/main",
+                      "ADDP_CI_PR_cdc": "pr-cdc"}
+        for change, expected in (({}, ["go=true", "cdc=false"]),
+                                 ({"GITHUB_REF": "refs/heads/topic"}, ["go=true", "cdc=true"]),
+                                 ({"ADDP_CI_BEFORE": ""}, ["go=true", "cdc=true"])):
+            MODULE.select_go_workspace(self.repository, push | change)
+            self.assertEqual(output.read_text().splitlines()[-2:], expected)
+
     def test_python_runtime_inputs_and_full_events(self):
-        def selected(paths, event="push", *, based_schedule=False):
+        def selected(paths, event="push", *, based_schedule=False, **evidence):
             base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
             for name in paths:
                 path = self.repository / name
@@ -218,10 +226,15 @@ class ChangedGateTest(unittest.TestCase):
                 MODULE.select_runtime_jobs(self.repository, {
                     "ADDP_CI_EVENT": event, "ADDP_CI_HEAD": "HEAD", "ADDP_CI_BEFORE": base,
                     "GITHUB_OUTPUT": str(output),
-                    "ADDP_CI_SCHEDULE_BASE": base if based_schedule else "",
+                    "ADDP_CI_SCHEDULE_BASE": base if based_schedule else "", **evidence,
                 })
                 return {line.split("=")[0] for line in output.read_text().splitlines() if line.endswith("=true")}
 
+        paths = ["engines/ai-workflow/test.py", "engines/math-workflow/test.py"]
+        evidence = {"GITHUB_REF": "refs/heads/main", "ADDP_CI_PR_ai_workflow": "verified"}
+        self.assertEqual({"math_workflow"}, selected(paths, **evidence))
+        self.assertEqual({"ai_workflow", "math_workflow"},
+                         selected([path + "2" for path in paths], "schedule", based_schedule=True, **evidence))
         self.assertEqual(set(), selected(["common/engine/plugins/geoserver/plugin.go",
                                           "common-frontend/basic/src/i18n/en.json",
                                           "scripts/ci/check-engine-startup-isolation.py"]))
