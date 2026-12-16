@@ -4754,6 +4754,77 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
     def test_execution_runner_has_independent_canonical_job(self):
         CHECK.validate_execution_runner_ci(self.repository)
 
+    def test_execution_push_requires_matching_full_pr_run(self):
+        (self.repository / ".node-version").write_text("24\n")
+        go = self.repository / "system/backend/go.mod"
+        go.parent.mkdir(parents=True)
+        go.write_text("go 1.24.2\ntoolchain go1.24.7\n")
+        env = {"ADDP_CI_EVENT": "push", "GITHUB_REF": "refs/heads/main", "ADDP_CI_GH_TOKEN": "fixture",
+               "ADDP_CI_HEAD": "a"*40, "ADDP_CI_BEFORE": "b"*40}
+        record = {"workflow_sha": "c"*40, "workflow": "Platform CI", "gate_outcome": None, "failure_stage": None}
+        logs = "\n".join("2026-12-16T07:27:07Z " + line for line in (
+            "node: v24.22.3", "go version go1.24.7 linux/amd64", "##[group]Run make check-node-runtime",
+            "  ADDP_CI_EVENT: pull_request", "  ADDP_CI_HEAD: " + record["workflow_sha"],
+            "  ADDP_CI_PR_BASE: " + env["ADDP_CI_BEFORE"], "Execution checks: make test-execution-online-ci-runner",
+        ))
+        def source(text=logs, event=env, result=record):
+            def evidence(repo, context, workflow, gates):
+                self.assertEqual(workflow, "platform-ci.yml")
+                job, gate, steps = gates["Execution online CI runner"]
+                self.assertEqual((job, gate), ("execution-online-ci-runner", "Execution online CI runner"))
+                self.assertEqual(steps, {"Check out repository", "Set up Node.js",
+                                        "Set up Go for execution fixture regressions",
+                                        "Run execution online CI runner", "Summarize execution online CI runner"})
+                if text:
+                    yield {}, result, text, "source"
+            return CHECK.execution_pr_source(self.repository, event, {"same_tree_pr_jobs": evidence})
+
+        self.assertEqual(source(), "source")
+        for before, after in (("v24.", "v22."), ("go1.24.7", "go1.24.6"), ("linux/amd64", "linux/arm64"),
+                              ("check-node-runtime", "true"), ("pull_request", "push"),
+                              ("c"*40, "d"*40), ("b"*40, "a"*40),
+                              ("test-execution-online-ci-runner", "test-online-registration-unit")):
+            with self.subTest(before=before):
+                self.assertFalse(source(logs.replace(before, after)))
+        for text in ("", logs + "\n" + logs):
+            self.assertFalse(source(text))
+        for field in ("gate_outcome", "failure_stage"):
+            self.assertFalse(source(result=record | {field: "failure"}))
+        for change in ({"ADDP_CI_EVENT": "pull_request"}, {"ADDP_CI_EVENT": "schedule"},
+                       {"GITHUB_REF": "refs/heads/other"}, {"ADDP_CI_GH_TOKEN": ""}):
+            self.assertFalse(source(event=env | change))
+
+    def test_execution_selection_records_verified_source_only_for_selected_inputs(self):
+        from unittest.mock import patch
+
+        def git(*args):
+            return subprocess.check_output(["git", "-c", "user.name=CI", "-c", "user.email=test@example.com",
+                                            *args], cwd=self.repository, text=True).strip()
+
+        git("add", ".")
+        git("commit", "-qm", "base")
+        base = git("rev-parse", "HEAD")
+        output, summary = (self.repository / ".git" / name for name in ("output", "summary"))
+        env = {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": base, "GITHUB_OUTPUT": str(output),
+               "GITHUB_STEP_SUMMARY": str(summary)}
+        for path, match in (("AGENTS.md", False), ("system/backend/service.go", True)):
+            file = self.repository / path
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text("sample\n")
+            git("add", path)
+            git("commit", "-qm", path)
+            env["ADDP_CI_HEAD"] = git("rev-parse", "HEAD")
+            for url in ("", "https://github.com/example/project/actions/runs/1/job/2"):
+                output.write_text("")
+                summary.write_text("")
+                with patch.object(CHECK, "execution_pr_source", return_value=url) as source:
+                    CHECK.select_execution_runner(self.repository, env)
+                self.assertEqual(source.call_count, int(match))
+                self.assertEqual(output.read_text().strip(), "run=true" if match and not url else "run=false")
+                self.assertEqual(bool(summary.read_text()), bool(match and url))
+                if match and url:
+                    self.assertIn(url, summary.read_text())
+
     def test_curvature_checks_follow_make_consumers_and_fall_back_to_full(self):
         files = [
             "business/scripts/online-raster-curvature-fixture.py",
@@ -4850,6 +4921,7 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
 
     def test_execution_runner_rejects_missing_or_forced_upstream_selection(self):
         changes = (
+            ("github.event_name == 'push' && github.ref == 'refs/heads/main' && github.token || ''", "github.token"),
             ("steps.execution_online.outputs.run", "steps.production_owner.outputs.run"),
             ("        id: execution_online", "        if: false\n        id: execution_online"),
             ("        id: execution_online\n        env:", "        id: execution_online\n        env:\n          ADDP_CI_FORCE: true"),
@@ -4965,6 +5037,7 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
             "\t@node --check console/frontend/e2e/consumed.spec.js\n"
             "\t@cat common/schema/consumed_test.go\n"
             "\t@cat transfer/backend/internal/continuous/consumed.go\n"
+            "\t@cat system/CLAUDE.md\n"
             "\t@cat manager/docs/验收夹具.md\n")
         git("add", "."); git("commit", "-qm", "baseline")
         cases = []
@@ -4973,7 +5046,7 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
                          "console/frontend/e2e/online/cleanup-execution.spec.js", "engines/geopython-workflow/test_online_vector_zonal_percentile_fixture.py",
                          "transfer/backend/internal/continuous/consumed.go",
                          "console/frontend/e2e/consumed.spec.js", "console/frontend/e2e/shared.fixture.js",
-                         "manager/docs/验收夹具.md", "manager/docs/docs.go",
+                         "manager/docs/验收夹具.md", "manager/docs/docs.go", "system/CLAUDE.md",
                          "graph/frontend/Dockerfile", "manager/frontend/e2e/geometry-preview-support.js",
                          "common-frontend/basic/src/components/MonitorExecutionsButton.vue",
                          "system/backend/internal/api/cdc_source_replication_test.go",
@@ -4995,7 +5068,7 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
                          "engines/geopython-workflow/operators/raster_compute.py",
                          "engines/geopython-workflow/test_raster_compute.py", "docs/spec/workflow/栅格算子契约.md",
                          "common/schema/execution_resources_test.go", "docs/books/unrelated.md", "docs/plan/unrelated.md",
-                         "common/CLAUDE.md", "common/README.md",
+                         "common/CLAUDE.md", "common/README.md", "scripts/CLAUDE.md", "manager/CLAUDE.md",
                          "common-frontend/basic/src/utils/engineApprovalInitialization.mjs",
                          "common-frontend/basic/tests/engineApprovalInitialization.test.mjs",
                          "system/frontend/e2e/engine-data-authorization.e2e.js",
@@ -5219,13 +5292,15 @@ test-comment:
         self.assertIn("run: python3 scripts/test/changed-gate.py --platform-ci", scope)
         self.assertNotIn("continue-on-error", block)
         commands = [step for step in steps if "run: make test-geopython-workflow" in step]
-        self.assertEqual(len(commands), 3)
-        for step, (operator, arguments) in zip(commands, (
-            ("==", " GEOPYTHON_WORKFLOW_TEST_ARGS='-k curvature --tb=short'"),
-            ("!=", " GEOPYTHON_WORKFLOW_TEST_ARGS='-k netcdf --tb=short'"),
-            ("!=", ""),
+        self.assertEqual(len(commands), 4)
+        full = "!= 'raster-curvature' && steps.geo-scope.outputs.platform_checks != 'raster-histogram'"
+        for step, (condition, arguments) in zip(commands, (
+            ("== 'raster-curvature'", " GEOPYTHON_WORKFLOW_TEST_ARGS='-k curvature --tb=short'"),
+            ("== 'raster-histogram'", " GEOPYTHON_WORKFLOW_TEST_ARGS='-k \"test_raster_compute or test_operator_metadata\" --tb=short'"),
+            (full, " GEOPYTHON_WORKFLOW_TEST_ARGS='-k netcdf --tb=short'"),
+            (full, ""),
         )):
-            self.assertIn(f"        if: steps.geo-scope.outputs.platform_checks {operator} 'raster-curvature'", step.splitlines())
+            self.assertIn(f"        if: steps.geo-scope.outputs.platform_checks {condition}", step.splitlines())
             self.assertIn("        run: make test-geopython-workflow" + arguments, step.splitlines())
             self.assertLess(steps.index(scope), steps.index(step))
 

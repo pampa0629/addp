@@ -258,6 +258,9 @@ class ChangedGateTest(unittest.TestCase):
             self.assertTrue(MODULE.documentation_only(files))
         self.assertTrue(MODULE.documentation_only(["AGENTS.md"]))
         self.assertTrue(MODULE.documentation_only(["system/CLAUDE.md"]))
+        self.assertTrue(MODULE.documentation_only(["AGENTS.md", "scripts/CLAUDE.md", "CLAUDE.md", "manager/CLAUDE.md"]))
+        for other in ("scripts/ci/CLAUDE.md", "scripts/README.md", "scripts/dev/start.sh", "scripts/CLAUDE.md.py"):
+            self.assertFalse(MODULE.documentation_only(["scripts/CLAUDE.md", other]))
         self.assertTrue(MODULE.documentation_only(["common/CLAUDE.md", "common/README.md"]))
         self.assertFalse(MODULE.documentation_only(["common/format/README.md"]))
         self.assertTrue(MODULE.documentation_only(["common-frontend/docs/components/资源定位与树组件.md"]))
@@ -571,6 +574,54 @@ class ChangedGateTest(unittest.TestCase):
         MODULE.select_platform_scope(self.repository, env | {"ADDP_CI_EVENT": "workflow_dispatch"})
         self.assertIn("platform_checks=full", output.read_text())
 
+    def test_histogram_scope_keeps_shared_inputs_and_unproven_changes_full(self):
+        def git(*args):
+            return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                                            *args], cwd=self.repository, text=True).strip()
+
+        source = "engines/geopython-workflow/operators/raster_compute.py"
+        tests = "engines/geopython-workflow/test_raster_compute.py"
+        doc = "docs/spec/workflow/栅格算子契约.md"
+        original = "def raster_histogram(source, bins=256):\n    return bins\n"
+        revised = "def _histogram_edges(n):\n    return n+1\n" + original.replace("return bins", "return _histogram_edges(bins)")
+        unit = "def test_stats():\n    assert True\n"
+
+        def commit(code, cases, text, extra=False):
+            files = {source: code, tests: cases, doc: text}
+            if extra:
+                files["common-python/shared.py"] = "pass\n"
+            for name, body in files.items():
+                path = self.repository / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(body)
+                git("add", name)
+            git("commit", "-qm", "sample")
+            return git("rev-parse", "HEAD")
+
+        base = commit(original, unit, "# Raster\n")
+        output = self.repository / ".git" / "scope"
+        for code, cases, extra, expected in (
+            (revised, unit + "    assert raster_histogram(2)\n", False, "raster-histogram"),
+            (revised + "def stats(): return _histogram_edges(2)\n", unit, False, "full"),
+            (revised + "def shared(): pass\n", unit, False, "full"),
+            (revised.replace("bins=256", "bins=64"), unit, False, "full"),
+            (revised, unit + "def source_plan(): pass\n", False, "full"),
+            (revised, unit, True, "full"),
+            ("def broken(", unit, False, "full"),
+            (original, unit, False, "full"),
+        ):
+            head = commit(code, cases, "# Results\n", extra)
+            for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
+                with self.subTest(head=head, event=event):
+                    output.write_text("")
+                    MODULE.select_platform_scope(self.repository, {
+                        "ADDP_CI_EVENT": event, "ADDP_CI_HEAD": head, "ADDP_CI_BEFORE": base,
+                        "ADDP_CI_PR_BASE": base, "GITHUB_OUTPUT": str(output),
+                    })
+                    scope = expected if event in {"pull_request", "push"} else "full"
+                    self.assertIn("platform_checks=" + scope, output.read_text().splitlines())
+            git("checkout", "-q", "--detach", base)
+
     def test_backend_platform_checks_require_one_area_and_valid_documentation(self):
         def git(*args):
             return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
@@ -725,7 +776,10 @@ class ChangedGateTest(unittest.TestCase):
         base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
         document = self.repository / "AGENTS.md"
         document.write_text("# 协作约定\n\n[标准入口](Makefile)\n", encoding="utf-8")
-        subprocess.run(["git", "add", "AGENTS.md"], cwd=self.repository, check=True)
+        guide = self.repository / "scripts/CLAUDE.md"
+        guide.parent.mkdir(exist_ok=True)
+        guide.write_text("[协作约定](../AGENTS.md#协作约定)\n")
+        subprocess.run(["git", "add", "AGENTS.md", "scripts/CLAUDE.md"], cwd=self.repository, check=True)
         subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "instructions"],
                        cwd=self.repository, check=True)
 
