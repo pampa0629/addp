@@ -288,6 +288,21 @@ class AgentEvidenceTests(unittest.TestCase):
         self.assertEqual(receipt["outcome"], "unknown")
         self.assertTrue(receipt["persisted_completed"])
 
+    def test_failed_decision_records_only_safe_comparison_facts(self):
+        report, snapshots = {}, []
+        events = trace("unknown")
+        with patch.object(ONLINE.urllib.request, "urlopen", return_value=AgentResponse(events)):
+            with self.assertRaises(ONLINE.API.SuiteError):
+                ONLINE.run_agent(AgentClient(), "test_ontology", "matched", PIN,
+                                 report=report, checkpoint=lambda: snapshots.append(copy.deepcopy(report)))
+        check = report["agent_result_check"]
+        self.assertFalse(check["outcome_matches"])
+        self.assertTrue(check["rule_matches"] and check["ontology_matches"])
+        self.assertTrue(all(check["binding_matches"].values()))
+        self.assertEqual(check["session_id"], 1)
+        self.assertEqual(snapshots, [report])
+        self.assertNotIn(ONLINE.OBJECT_ID, json.dumps(report))
+
     def test_finished_sse_does_not_replace_owner_or_persistence_evidence(self):
         for defect in ("missing_result", "wrong_ontology", "wrong_revision", "wrong_digest", "matched", "raw_value", "waiting", "extra_tool"):
             with self.subTest(defect=defect):

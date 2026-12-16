@@ -166,7 +166,7 @@ def configure_model(client, endpoint, credential):
     return {"provider_id": provider["id"], "deployment_id": deployment["id"], "profile_id": profile["id"]}
 
 
-def run_agent(client, ontology_id, expected, binding):
+def run_agent(client, ontology_id, expected, binding, *, report=None, checkpoint=None):
     session = client.request("POST", "/api/v1/agent/sessions", (201,),
                              {"title": "Isolated protected rule " + expected}).payload
     session_id = API.require_positive_int(session, "id")
@@ -203,6 +203,18 @@ def run_agent(client, ontology_id, expected, binding):
                 outcomes.append(value)
     require(len(outcomes) == 1, "Agent requires one authoritative rule result")
     outcome = outcomes[0]
+    if report is not None:
+        report["agent_result_check"] = {
+            "session_id": session_id,
+            "expected_outcome": expected,
+            "outcome_matches": outcome.get("outcome") == expected,
+            "rule_matches": outcome.get("rule_id") == RULE,
+            "ontology_matches": outcome.get("ontology_id") == ontology_id,
+            "binding_matches": {key: outcome.get(key) == binding[key]
+                                for key in ("revision", "generation", "activation_version", "digest")},
+        }
+        if checkpoint is not None:
+            checkpoint()
     require(outcome["outcome"] == expected and outcome["rule_id"] == RULE and outcome["ontology_id"] == ontology_id
             and all(outcome[key] == binding[key] for key in ("revision", "generation", "activation_version", "digest")),
             "Agent rule outcome or active binding differs")
@@ -381,7 +393,7 @@ def run_suite(preparer, reader, authorizer, tenant_id, engine_id, run_id, report
         binding = prepare_ontology(preparer, ontology_id, definition(service, version))
         report["stage"] = "agent_positive"
         checkpoint()
-        report["cases"].append(run_agent(reader, ontology_id, "matched", binding))
+        report["cases"].append(run_agent(reader, ontology_id, "matched", binding, report=report, checkpoint=checkpoint))
         checkpoint()
         try:
             report["stage"] = "security_projection"
@@ -424,7 +436,7 @@ def run_suite(preparer, reader, authorizer, tenant_id, engine_id, run_id, report
             report["unknown_fact_read_empty"] = True
             report["stage"] = "agent_protected"
             checkpoint()
-            report["cases"].append(run_agent(reader, ontology_id, "unknown", binding))
+            report["cases"].append(run_agent(reader, ontology_id, "unknown", binding, report=report, checkpoint=checkpoint))
             report["model_calls"] = model.calls
             require(model.calls.count("ontology__rule__evaluate") == 2,
                     "controlled model did not drive both owner evaluations exactly once")
