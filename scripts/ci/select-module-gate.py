@@ -761,7 +761,7 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
             elif not (isinstance(node, ast.FunctionDef) and node.name in {"main", "select_platform_scope"}):
                 if any(isinstance(ref, ast.Name) and ref.id in predicates for ref in ast.walk(node)):
                     return None
-        if consumer in {"runtime", "platform-checks", "platform-python", "go-workspace"}:
+        if consumer in {"runtime", "platform-checks", "platform-python", "go-workspace", "selector-suite"}:
             # This control only routes platform preflight and frontend registration.
             for node in tree.body:
                 if isinstance(node, ast.FunctionDef) and node.name == "selector_checks_only":
@@ -783,24 +783,26 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
                         stmt.body = [ast.Pass()]
         if consumer in {"frontend-paths", "frontend-matrix", "platform-checks"}:
             return tree
-    if consumer in {"runtime", "platform-python", "go-workspace"}:
-        # Module-based Python jobs also bypass the separate Runtime command.
-        # Only mask bodies referenced exclusively from their own CLI branch.
+    if consumer in {"runtime", "platform-python", "go-workspace", "selector-suite"}:
+        # Ignore only commands the consumer never runs. Verify every reference
+        # before masking bodies so a new call between commands stays visible.
         main = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main"), None)
-        commands = [("platform_ci", "select_platform_scope")]
+        commands = {}
+        if consumer != "selector-suite":
+            commands["select_platform_scope"] = "platform_ci"
         if consumer != "go-workspace":
-            commands.append(("go_workspace", "select_go_workspace"))
-        if consumer == "platform-python":
-            commands.append(("runtime_jobs", "select_runtime_jobs"))
-        for flag, name in commands:
+            commands["select_go_workspace"] = "go_workspace"
+        if consumer in {"platform-python", "selector-suite"}:
+            commands["select_runtime_jobs"] = "runtime_jobs"
+        for name, flag in commands.items():
             dispatch = next((n for n in ast.walk(main) if isinstance(n, ast.If)
                              and ast.unparse(n.test) == f"args.{flag}"), None) if main else None
             refs = [n for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id == name]
-            if len(refs) != 1 or not dispatch or refs[0] not in ast.walk(dispatch):
+            if len(refs) != 1 or not dispatch or dispatch.orelse or refs[0] not in ast.walk(dispatch):
                 return None
-            for node in tree.body:
-                if isinstance(node, ast.FunctionDef) and node.name == name:
-                    node.body = [ast.Pass()]
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef) and node.name in commands:
+                node.body = [ast.Pass()]
         return tree
     if path == FRONTEND_REGISTRATION:
         # Registration and matrix generation always run. Evidence lookup and

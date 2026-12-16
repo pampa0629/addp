@@ -1135,6 +1135,48 @@ class SelectModuleGateTest(unittest.TestCase):
         check(self.commit("monolith/deployment.py"), "build-registration", "backend-only")
         check(self.commit("other/frontend/src/App.vue"), "full", "standard")
 
+    def test_platform_suite_keeps_independent_commands_and_shared_inputs_separate(self):
+        self.base = self.commit(MODULE.MODULE_SELECTOR, SCRIPT.read_text())["ADDP_CI_HEAD"]
+        changed = MODULE.load_changed_gate(self.repository)
+        path = MODULE.CHANGE_SELECTOR
+        source = (self.repository / path).read_text()
+        output = self.repository / ".git" / "selection"
+
+        def check(event, expected):
+            output.write_text("")
+            env = event | {"GITHUB_OUTPUT": str(output)}
+            changed.select_platform_scope(self.repository, env)
+            MODULE.select_owner_go_runners(self.repository, env)
+            fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            self.assertEqual(fields["platform_checks"], expected)
+            self.assertEqual(fields.get("selector_suite"), "all" if expected == "selector" else None)
+            self.assertEqual(fields["frontend_scope"], "backend-only" if expected == "selector" else "standard")
+
+        self.commit("docs/spec/testing/CI与交付规范.md")
+        self.commit("scripts/ci/select-module-gate_test.py")
+        for flag in ("go_workspace", "runtime_jobs"):
+            name = f"select_{flag}"
+            marker = f"def {name}(repository: Path, environment: dict[str, str]) -> None:"
+            edit = source.replace(marker, marker + "\n    print('changed')")
+            self.assertNotEqual(edit, source)
+            event = self.commit(path, edit)
+            check(event, "selector")
+            check(event | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": self.base}, "selector")
+            check(event | {"ADDP_CI_EVENT": "schedule"}, "full")
+            # The independent selector still sees its own implementation change.
+            output.write_text("")
+            getattr(changed, name)(self.repository, event | {"GITHUB_OUTPUT": str(output)})
+            self.assertIn("go=true" if flag == "go_workspace" else "geopython_workflow=true",
+                          output.read_text().splitlines())
+            self.assertFalse(MODULE.scoped_selector_unchanged(
+                self.repository, self.base, event["ADDP_CI_HEAD"], path, consumer="platform-checks"))
+            check(self.commit(path, edit + f"\nshared = {name}\n"), "full")
+            check(self.commit(path, edit.replace(f"if args.{flag}:", f"if not args.{flag}:")), "full")
+            check(self.commit(path, edit.replace(marker, marker.replace(" -> None", " -> int"))), "full")
+        check(self.commit(path, edit.replace("print('changed')", "select_go_workspace(repository, environment)")), "full")
+        self.commit(path, edit)
+        check(self.commit("sample/backend/service.go"), "full")
+
     def test_reuse_and_workspace_maintenance_preserves_real_frontend_inputs(self):
         registration = (SCRIPT.parents[2] / MODULE.FRONTEND_REGISTRATION).read_text()
         change = (self.repository / MODULE.CHANGE_SELECTOR).read_text()

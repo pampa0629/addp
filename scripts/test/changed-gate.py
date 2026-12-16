@@ -737,7 +737,7 @@ def selector_checks_only(repository: Path, base: str, head: str, files: list[str
     # when the actual matrix selection logic is unchanged.
     module = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
     return all(module["scoped_selector_unchanged"](repository, base, head, path, consumer=consumer)
-               for path, consumer in ((selector, "frontend"), (change, "platform-checks")) if path in changed)
+               for path, consumer in ((selector, "frontend"), (change, "selector-suite")) if path in changed)
 
 
 def select_platform_scope(repository: Path, environment: dict[str, str]) -> None:
