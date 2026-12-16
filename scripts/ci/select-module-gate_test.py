@@ -1771,6 +1771,41 @@ class SelectModuleGateTest(unittest.TestCase):
                 self.assertTrue(select(positive))
                 positive_base = positive["ADDP_CI_HEAD"]
 
+    def test_direct_execution_ignores_only_isolated_frontend_make_commands(self):
+        gate = "common-spark-table"
+        target = f"test-{gate}"
+        script = f"scripts/test/{gate}-gate.sh"
+        self.write(script, (SCRIPT.parents[2] / script).read_text())
+        command = "cd console/frontend && npm exec -- playwright test e2e/online/pool.spec.js --list"
+        shell = "test-%-frontend: SHELL := /bin/bash scripts/utils/node-runtime.sh --frontend\n"
+        base = (f"{target}:\n\t@bash {script}\n\n"
+                f"test-sql-pool-online-runner: check-node-runtime\n\t@{command}\n\n"
+                "test-other-frontend: check-node-runtime\n\t@npm test\n")
+        self.base = self.commit("Makefile", base)["ADDP_CI_HEAD"]
+        wrapped = base.replace(command, f"bash scripts/utils/node-runtime.sh --frontend -c '{command}'")
+        after = wrapped + "# Frontend only\n" + shell
+
+        def selected(event):
+            return MODULE.select_module(self.repository, "common", event, t2_gate=gate, t2_execution_inputs=True)[0]
+
+        event = self.commit("Makefile", after)
+        for kind in ("pull_request", "push", "schedule"):
+            self.assertFalse(selected(self.prepare_release(event | {
+                "ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base,
+            })))
+        self.assertTrue(MODULE.select_module(self.repository, "other", event, frontend=True)[0])
+        self.assertTrue(selected(event | {"ADDP_CI_FORCE": "true"}))
+        self.assertTrue(selected({"ADDP_CI_EVENT": "workflow_dispatch"}))
+        for unsafe in (after + "SHELL := /bin/bash\n", after.replace("test-%-frontend:", "test-%:"),
+                       after.replace(script, script + " --other"), after.replace("--list", "--changed"),
+                       after.replace(shell, shell.rstrip() + " $(shell echo side-effect)\n"),
+                       after.replace("check-node-runtime", "test-extra")):
+            with self.subTest(edit=unsafe):
+                self.assertTrue(selected(self.commit("Makefile", unsafe)))
+        self.assertFalse(selected(self.commit("Makefile", wrapped)))
+        self.assertTrue(selected(self.commit("engines/spark-workflow/spark_dependencies.py")))
+        self.assertTrue(selected(self.commit(script, "# ADDP_T2_INPUT_FILES=Makefile\n")))
+
     def test_hdfs_execution_selects_its_declared_publication_and_format_inputs(self) -> None:
         gate = "common-hdfs"
         runner = f"scripts/test/{gate}-gate.sh"
