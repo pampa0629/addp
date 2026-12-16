@@ -11643,3 +11643,113 @@ def test_building_regularize_adaptive_retains_triangle_diagonal_and_staircase():
     limits = dict(direction=0, angle_tolerance=30, max_area_change=.05)
     assert len(op(notch, tolerance=1, **limits)['result']) == 1
     assert op(notch, adaptive=True, tolerance=2, **limits)['review'].review_reason.tolist() == ['area_change']
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+def test_building_regularize_adaptive_keeps_two_wings_and_courtyard(reverse):
+    from shapely.affinity import rotate
+    op = get_operator('building_regularize')
+    ring = [(0, 0), (20, -.2), (36, 12), (30, 20), (16.7, 10), (0, 10)]
+    if reverse:
+        ring = list(reversed(ring[4:] + ring[:4]))
+    part = rotate(Polygon(ring, [box(4, 4, 6, 6).exterior.coords]), 29, origin=(0, 0))
+    other = box(60, 0, 70, 10)
+    gdf, _ = overlay_inputs([shapely.MultiPolygon([part, other])])
+    assert op(gdf)['result'].empty
+    fitted = op(gdf, adaptive=True)['result'].geometry.iloc[0]
+    assert fitted.is_valid and len(fitted.geoms) == 2
+    assert fitted.geoms[1].equals_exact(other, 1e-10, normalize=True)
+    wing = fitted.geoms[0]
+    assert wing.interiors[0].equals_exact(part.interiors[0], 0)
+    assert wing.symmetric_difference(part).area < .01 * part.area
+    assert wing.exterior.hausdorff_distance(part.exterior) < .1
+    walls = np.diff(wing.exterior.coords, axis=0)
+    assert len(walls) == 6
+    bends = np.isclose((walls * np.roll(walls, 1, axis=0)).sum(axis=1), 0)
+    assert bends.sum() == 4 and np.array_equal(bends, np.roll(bends, 3))
+
+    for limits in [dict(direction=29), dict(angle_tolerance=.1), dict(min_edge=11), dict(max_area_change=.001)]:
+        rejected = op(gdf, adaptive=True, **limits)['review']
+        assert_geodataframe_equal(rejected.drop(columns='review_reason'), gdf)
+
+
+def test_building_regularize_adaptive_preserves_single_axis_recesses_and_rejects_chamfers():
+    op = get_operator('building_regularize')
+    u = Polygon([(0, 0), (20, 0), (20, 10), (12, 10), (12, 3), (8, 3), (8, 10), (0, 10)])
+    l = Polygon([(30, 0), (50, 0), (50, 10), (42, 10), (42, 3), (30, 3)])
+    bevel = Polygon([(60, 0), (80, 0), (80, 12), (74, 18), (66, 18), (60, 12)])
+    gdf, _ = overlay_inputs([u, l, bevel])
+    fitted = op(gdf, adaptive=True)
+    assert fitted['review'].review_reason.tolist() == ['oblique']
+    assert fitted['result'].a_key.tolist() == [1, 2]
+    original_fit = op(gdf)['result']
+    assert original_fit.a_key.tolist() == [1, 2]
+    assert all(a.equals_exact(b, 0) for a, b in zip(fitted['result'].geometry, original_fit.geometry))
+    for original, shape in zip((u, l), fitted['result'].geometry):
+        assert original.symmetric_difference(shape).area < 1e-10
+
+
+def _shared_building_walls():
+    left = Polygon([(0, 1.8), (10, 0), (10, 10), (0, 11.8)])
+    right = Polygon([(10, 0), (20, -1), (20, 10), (10, 10)])
+    return left, right
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+def test_building_regularize_adaptive_pins_an_existing_wall_exactly(reverse):
+    from shapely.affinity import rotate
+    op = get_operator('building_regularize')
+    left, right = (rotate(g, 27, origin=(0, 0)) for g in _shared_building_walls())
+    gdf, _ = overlay_inputs([shapely.MultiPolygon([left]), right])
+    gdf.index = [7, 7]
+    if reverse:
+        gdf = gdf.iloc[::-1]
+    assert op(gdf)['review'].review_reason.tolist() == ['overlap', 'overlap']
+    ports = op(gdf, adaptive=True)
+    assert ports['review'].empty
+    fitted = ports['result']
+    assert fitted.a_key.equals(gdf.a_key) and fitted.geom_type.equals(gdf.geom_type)
+    a, b = fitted.geometry
+    assert a.touches(b) and a.intersection(b).equals(left.intersection(right))
+    assert np.allclose(fitted.area, 100)
+    for shape in fitted.geometry:
+        walls = np.diff(shapely.get_geometry(shape, 0).exterior.coords, axis=0)
+        assert len(walls) == 4 and np.allclose((walls * np.roll(walls, 1, axis=0)).sum(axis=1), 0)
+
+
+def test_building_regularize_adaptive_rechecks_both_neighbours_and_other_rows():
+    from shapely.affinity import translate
+    op = get_operator('building_regularize')
+    left, right = _shared_building_walls()
+    other = box(-5, -4, 1, .5)
+    boundary, _ = overlay_inputs([box(-8, -8, 25, 15).difference(other)])
+    pair, _ = overlay_inputs([left, right])
+    assert boundary.geometry.iloc[0].contains_properly(left)
+    assert op(pair, adaptive=True)['result'].geometry.iloc[0].intersects(other)
+    for limits in [dict(coverage=boundary), dict(max_area_change=.12)]:
+        rejected = op(pair, adaptive=True, **limits)['review']
+        assert rejected.review_reason.tolist() == ['overlap', 'overlap']
+        assert_geodataframe_equal(rejected.drop(columns='review_reason'), pair)
+
+    # Explicit orientation follows the same single-axis path even if the
+    # resulting two walls are separated by floating point roundoff.
+    fixed = op(pair, direction=2)
+    directed = op(pair, adaptive=True, direction=2)
+    for port in ['result', 'review']:
+        assert_geodataframe_equal(directed[port], fixed[port])
+
+    # A gap, an actual overlap, a partial wall, or a third collision cannot
+    # be resolved by forcing the original pair onto a shared line.
+    for offset in [-.01, .01]:
+        moved, _ = overlay_inputs([left, translate(right, xoff=offset)])
+        assert op(moved, adaptive=True)['review'].review_reason.tolist() == ['overlap', 'overlap']
+    partial, _ = overlay_inputs([left, translate(right, yoff=.5)])
+    assert op(partial, adaptive=True)['review'].review_reason.tolist() == ['overlap', 'overlap']
+    cluster, _ = overlay_inputs([left, right, box(-3, 3, 2, 8)])
+    assert op(cluster, adaptive=True)['review'].review_reason.tolist() == ['overlap'] * 3
+
+    gdf, _ = overlay_inputs([left, right, other])
+    ports = op(gdf, adaptive=True)
+    assert ports['result'].a_key.tolist() == [3]
+    assert ports['review'].review_reason.tolist() == ['overlap', 'overlap']
+    assert_geodataframe_equal(ports['review'].drop(columns='review_reason'), gdf.iloc[:2])
