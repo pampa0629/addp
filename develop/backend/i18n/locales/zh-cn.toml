@@ -308,6 +308,12 @@ other = "栅格切片目标子目录名称必须是单一路径段"
 [develop.workflow.resource_binding_conflict]
 other = "该操作只能选择一处直接访问资源，不能同时提交源和目标"
 
+[develop.workflow.parameters.image_resource.label]
+other = "屋顶影像"
+
+[develop.workflow.parameters.image_resource.description]
+other = "选择完整覆盖模型的单文件 RGB GeoTIFF。"
+
 [develop.workflow.parameters.height_m.label]
 other = "固定高度（米）"
 

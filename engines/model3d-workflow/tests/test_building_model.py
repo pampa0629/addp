@@ -122,3 +122,77 @@ def test_building_requires_new_glb(buildings):
         with pytest.raises(ConverterError):
             invoke_operator("building_extrude", {"access_plan": invalid})
     assert not target.exists()
+
+
+def texture_inputs(buildings, *, left=499990, epsg=32650, mode="RGB"):
+    from PIL import Image, TiffImagePlugin
+    _, model, source = buildings
+    invoke_operator("building_extrude", {"access_plan": source})
+    raster = model.with_suffix(".tif")
+    tags = TiffImagePlugin.ImageFileDirectory_v2()
+    tags[33550] = (1., 1., 0.)
+    tags[33922] = (0., 0., 0., float(left), 2500020., 0.)
+    tags[34735] = (1, 1, 0, 3, 1024, 0, 1, 1, 1025, 0, 1, 1, 3072, 0, 1, epsg)
+    image = Image.new(mode, (40, 32), "red")
+    image.putpixel((11, 10), (0, 255, 0) if mode == "RGB" else 24)
+    image.save(raster, tiffinfo=tags)
+    target = model.with_name("textured.glb")
+    plan = file_plan(raster, target, "tiff", "glb")
+    del plan["target"]
+    return target, {"access_plan": file_plan(model, target, "glb", "glb"), "image_access_plan": plan}
+
+
+def test_roof_uv_matches_pixels_excludes_other_areas_and_preserves_solids(buildings):
+    from PIL import Image
+    from io import BytesIO
+    target, params = texture_inputs(buildings)
+    original = buildings[1].read_bytes()
+    facts = invoke_operator("building_texture", params)["conversion"]
+    assert facts["image_crs"] == facts["crs"] == "EPSG:32650"
+    doc, chunks = read_glb(target)
+    binary = chunks[1][1]
+    view = doc["bufferViews"][doc["images"][0]["bufferView"]]
+    with Image.open(BytesIO(binary[view["byteOffset"]:])) as texture:
+        assert texture.getpixel((11, 10)) == (0, 255, 0)
+        assert texture.getpixel((15, 15)) == texture.getpixel((0, 0)) == (175, 175, 175)
+    assert len(doc["meshes"]) == 2
+    for mesh in doc["meshes"]:
+        wall, roof = mesh["primitives"]
+        assert wall["material"] == 0 and "TEXCOORD_0" not in wall["attributes"]
+        assert doc["materials"][roof["material"]]["pbrMetallicRoughness"]["baseColorTexture"] == {"index": 0}
+
+        def read(index, dtype, cols):
+            ac = doc["accessors"][index]
+            start = doc["bufferViews"][ac["bufferView"]]["byteOffset"] + ac.get("byteOffset", 0)
+            return np.frombuffer(binary, dtype, ac["count"] * (cols if ac["type"] != "SCALAR" else 1), start).reshape(-1, cols)
+        xyz = read(roof["attributes"]["POSITION"], "<f4", 3)
+        uv = read(roof["attributes"]["TEXCOORD_0"], "<f4", 2)
+        np.testing.assert_allclose(uv * [40, 32], xyz[:, [0, 2]] + [20.5, 15])
+        assert (xyz[read(roof["indices"], "<u4", 3), 1] == 10).all()
+        assert (xyz[read(wall["indices"], "<u4", 3), 1] == 0).any(axis=1).all()
+    with pytest.raises(WorkflowTargetExistsError):
+        invoke_operator("building_texture", params)
+    assert buildings[1].read_bytes() == original
+
+
+@pytest.mark.parametrize("options", [{"left": 500005}, {"epsg": 9999}, {"mode": "L"}])
+def test_invalid_raster_never_creates_texture(buildings, options):
+    target, params = texture_inputs(buildings, **options)
+    with pytest.raises(ValueError):
+        invoke_operator("building_texture", params)
+    assert not target.exists()
+
+
+def test_texture_requires_independent_read_plan_and_unmodified_source(buildings):
+    from addp_common.workflow_access import WorkflowAccessError
+    from operators import _write_glb
+    target, params = texture_inputs(buildings)
+    for plan in (None, params["access_plan"]):
+        with pytest.raises(WorkflowAccessError):
+            invoke_operator("building_texture", {**params, "image_access_plan": plan})
+    doc, chunks = read_glb(buildings[1])
+    doc["nodes"][0]["translation"] = [0, 2, 0]
+    _write_glb(buildings[1], doc, chunks)
+    with pytest.raises(ValueError, match="georeferenced"):
+        invoke_operator("building_texture", params)
+    assert not target.exists()

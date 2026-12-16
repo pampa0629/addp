@@ -32,6 +32,8 @@ const (
 	MsgVectorAttributesLabel           = "develop.workflow.parameters.attributes.label"
 	MsgVectorAttributesDescription     = "develop.workflow.parameters.attributes.description"
 
+	MsgBuildingImageLabel                  = "develop.workflow.parameters.image_resource.label"
+	MsgBuildingImageDescription            = "develop.workflow.parameters.image_resource.description"
 	MsgBuildingHeightMLabel                = "develop.workflow.parameters.height_m.label"
 	MsgBuildingHeightMDescription          = "develop.workflow.parameters.height_m.description"
 	MsgBuildingHeightFieldLabel            = "develop.workflow.parameters.height_field.label"

@@ -2,6 +2,7 @@ package service
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/addp/common/engine/workflowaccess"
 	commonModels "github.com/addp/common/models"
@@ -254,9 +255,29 @@ func buildingExtrudeAdapter() workflowOperatorAdapterSpec {
 	return spec
 }
 
+func buildingTextureAdapter() workflowOperatorAdapterSpec {
+	spec := conversionAdapterSpec("building_texture", "GLB", "glb", "file", "file", nil,
+		"glb", "file", ".glb", "model/gltf-binary", nil)
+	spec.AccessPlan.SourceFormats = []string{"glb"}
+	spec.AccessPlan.SingleFile = true
+	spec.RuntimeParams = []string{"access_plan", "image_access_plan"}
+	spec.ResourceInputs = []workflowResourceInputSpec{{PublicParam: "image_locator"}}
+	spec.PublicParameters[0].UIConfig["selectable_node_types"] = []string{"file", "object"}
+	image := resourcePickerParameter("image_resource", developi18n.MsgBuildingImageLabel, developi18n.MsgBuildingImageDescription, nil, map[string]interface{}{
+		"api_base_url": "/api/v1/meta", "engine_families": []string{"file", "object"},
+		"selectable_node_types": []string{"file", "object"}, "file_formats": []string{"tiff"},
+		"resource_binding": map[string]interface{}{"mode": "existing", "locator_param": "image_locator"},
+	})
+	spec.PublicParameters = slices.Insert(spec.PublicParameters, 2, image,
+		resourceIdentityParameter("image_locator", developi18n.MsgBuildingImageDescription))
+	requireMountedCreate(&spec)
+	return spec
+}
+
 func model3DWorkflowAdapterSpecs() map[string]workflowOperatorAdapterSpec {
 	return map[string]workflowOperatorAdapterSpec{
 		"building_extrude": buildingExtrudeAdapter(),
+		"building_texture": buildingTextureAdapter(),
 		"osgb_to_glb":      conversionAdapterSpec("osgb_to_glb", "OSGB 模型", "osgb", "file", "file", nil, "glb", "file", ".glb", "model/gltf-binary", nil),
 		"gltf_to_glb":      conversionAdapterSpec("gltf_to_glb", "glTF 模型", "gltf", "directory", "parent", nil, "glb", "file", ".glb", "model/gltf-binary", nil),
 		"fbx_to_glb":       conversionAdapterSpec("fbx_to_glb", "FBX 模型", "fbx", "directory", "parent", nil, "glb", "file", ".glb", "model/gltf-binary", nil),
@@ -625,7 +646,7 @@ func rejectUndeclaredWorkflowResourceParams(engineType, operatorID string, param
 
 func workflowAdapterRuntimeParams(spec workflowOperatorAdapterSpec) map[string]struct{} {
 	result := map[string]struct{}{}
-	if len(spec.ResourceInputs) > 0 || len(spec.ResourceOutputs) > 0 {
+	if spec.AccessPlan == nil && (len(spec.ResourceInputs) > 0 || len(spec.ResourceOutputs) > 0) {
 		result["engine_id"] = struct{}{}
 		result["connection_info"] = struct{}{}
 	}

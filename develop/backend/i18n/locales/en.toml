@@ -308,6 +308,12 @@ other = "The raster tile target directory name must be one path segment"
 [develop.workflow.resource_binding_conflict]
 other = "This operation accepts one directly accessed resource; source and target cannot be supplied together"
 
+[develop.workflow.parameters.image_resource.label]
+other = "Roof imagery"
+
+[develop.workflow.parameters.image_resource.description]
+other = "Select a single RGB GeoTIFF covering the entire model."
+
 [develop.workflow.parameters.height_m.label]
 other = "Fixed height (m)"
 
