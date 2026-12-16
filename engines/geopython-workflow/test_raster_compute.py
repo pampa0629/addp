@@ -1274,15 +1274,73 @@ def test_full_percentile_workflow_read_only_object_and_no_private_path(tmp_path)
     assert not any(word in result['final_result'] for word in ('percentile-','merge-','workspace','artifact_type','size_bytes'))
 
 
+@pytest.mark.parametrize('values', [
+    [1e16, 1e16 + 2.], [1e16, 1e16 + 2., 1e16 + 2.], [1e16, 1., -1e16],
+    [1e308, 1e-200, -1e308], [-1e-300, 1e-300], [-math.ulp(0.), math.ulp(0.)],
+    [1., 10.], [2147483647., -2147483647.], [2147483648., -2147483648.],
+    [1e308] + [0.] * 511 + [1.] + [0.] * 511 + [-1e308],
+], ids=['offset', 'unequal', 'cancel', 'wide', 'tiny', 'subnormal', 'rank', 'int64-limit', 'int64-over', 'three-blocks'])
+def test_exact_population_statistics_across_whole_and_both_zone_types(tmp_path, values):
+    import geopandas as gpd
+    from shapely.geometry import box
+    from operators.raster_compute import raster_zonal_statistics
+
+    transform = (0, 1, 0, 1, 0, -1)
+    data = np.array([values])
+    path = create_raster(tmp_path / 'values.tif', data, transform, 'EPSG:3857')
+    zones = create_raster(tmp_path / 'zones.tif', np.zeros_like(data), transform, 'EPSG:3857')
+    faces = gpd.GeoDataFrame(geometry=[box(0, 0, len(values), 1)], crs=3857)
+    expected = (statistics.mean(values), statistics.pstdev(values), _full_percentile_oracle(values, 67))
+    with raster_workspace():
+        source = raster_load(source_plan(path))
+        full = raster_statistics(source, percentiles=[67])
+        assert (full['mean'], full['stddev'], full['percentiles'][0]['value']) == expected
+        raster = raster_zonal_statistics(source, raster_load(source_plan(zones)), 1, 1, percentiles=[67])
+        vector = raster_vector_zonal_statistics(source, faces, 1, percentiles=[67])
+        for frame, prefix in ((raster, ''), (vector, 'zonal_')):
+            assert len(frame) == 1
+            fields = ('sum', 'mean', 'stddev', 'percentile_value_1')
+            assert tuple(frame[prefix + key].iloc[0] for key in fields) == (math.fsum(values), *expected)
+
+
+def test_exact_population_only_zones_require_a_representable_sum(tmp_path):
+    import geopandas as gpd
+    from shapely.geometry import box
+    from operators.raster_compute import raster_zonal_statistics
+
+    maximum = float(np.finfo(float).max)
+    transform = (0, 1, 0, 1, 0, -1)
+    path = create_raster(tmp_path / 'values.tif', np.full((1, 2), maximum), transform, 'EPSG:3857')
+    zones = create_raster(tmp_path / 'zones.tif', np.zeros((1, 2)), transform, 'EPSG:3857')
+    faces = gpd.GeoDataFrame(geometry=[box(0, 0, 2, 1)], crs=3857)
+    with raster_workspace():
+        source = raster_load(source_plan(path))
+        full = raster_statistics(source)
+        assert (full['mean'], full['stddev']) == (maximum, 0.)
+        with pytest.raises(ValueError, match='finite Float64'):
+            raster_zonal_statistics(source, raster_load(source_plan(zones)), 1, 1)
+        with pytest.raises(ValueError, match='finite Float64'):
+            raster_vector_zonal_statistics(source, faces, 1)
+
+
 @pytest.mark.parametrize('language', ['zh-cn', 'en'])
-def test_full_percentile_inherited_moment_range_failure_is_explicit_and_cleans(tmp_path,language):
+def test_full_percentile_extreme_moments_and_nonfinite_failure_cleanup(tmp_path, language, monkeypatch):
     import operators.raster_compute as compute
-    path=create_raster(tmp_path/'extreme.tif',np.array([[-np.finfo(float).max,np.finfo(float).max]]))
-    with raster_workspace(),raster_error_language(language):
-        source=raster_load(source_plan(path));files=set(source.workspace.iterdir())
-        with pytest.raises(ValueError,match='有限Float64' if language=='zh-cn' else 'finite Float64'):
-            raster_statistics(source,percentiles=[50])
-        assert set(source.workspace.iterdir())==files and not compute._DISK_RESERVATIONS
+    maximum = float(np.finfo(float).max)
+    path = create_raster(tmp_path / 'extreme.tif', np.array([[-maximum, maximum]]))
+    with raster_workspace(), raster_error_language(language):
+        source = raster_load(source_plan(path))
+        files = set(source.workspace.iterdir())
+        result = raster_statistics(source, percentiles=[50])
+        assert result['mean'] == 0. and result['stddev'] == maximum
+        assert result['percentiles'] == [{'percentile': 50., 'value': 0.}]
+        assert set(source.workspace.iterdir()) == files and not compute._DISK_RESERVATIONS
+
+        monkeypatch.setattr(compute, '_sqrt_fraction', lambda *args, **kwargs: math.inf)
+        with pytest.raises(ValueError, match='有限Float64' if language == 'zh-cn' else 'finite Float64') as exc:
+            raster_statistics(source, percentiles=[50])
+        assert str(exc.value) == str(compute._statistics_error('range'))
+        assert set(source.workspace.iterdir()) == files and not compute._DISK_RESERVATIONS
 
 
 @pytest.mark.parametrize('case', ['interleaved','separated','duplicates','unequal'])
@@ -17004,6 +17062,25 @@ def test_zonal_weighted_stddev_requires_explicit_pair_and_no_percentile_before_i
 
 
 
+def _watch_plain_deviation(monkeypatch, compute):
+    """Disabling weighted deviation must still compute the ordinary one."""
+    roots = []
+    original_root = compute._sqrt_fraction
+    original_summary = compute._ZoneWeights.summary
+
+    def track_root(squared, **kwargs):
+        roots.append(squared)
+        return original_root(squared, **kwargs)
+
+    def check_weights(self, *args, **kwargs):
+        assert not self.include_stddev and self.squares == 0
+        return original_summary(self, *args, **kwargs)
+
+    monkeypatch.setattr(compute, '_sqrt_fraction', track_root)
+    monkeypatch.setattr(compute._ZoneWeights, 'summary', check_weights)
+    return roots
+
+
 @pytest.mark.parametrize('mode',['plain','percentile','weights'])
 def test_zonal_weighted_stddev_false_preserves_old_schemas_and_skips_second_moment(tmp_path,monkeypatch,mode):
     import pandas as pd,operators.raster_compute as compute
@@ -17011,8 +17088,9 @@ def test_zonal_weighted_stddev_false_preserves_old_schemas_and_skips_second_mome
     with raster_workspace():
         v,z,w=[raster_load(source_plan(p))for p in paths];args={'percentiles':[50]}if mode=='percentile'else({'weights_raster':w,'weights_band':1}if mode=='weights'else{})
         old=compute.raster_zonal_statistics(v,z,1,1,**args)
-        monkeypatch.setattr(compute,'_sqrt_fraction',lambda *a,**k:pytest.fail('disabled flag invoked square root'))
+        roots = _watch_plain_deviation(monkeypatch, compute)
         actual=compute.raster_zonal_statistics(v,z,1,1,include_weighted_stddev=False,**args)
+        assert roots == [0, 0]  # Each zone contains one value.
         pd.testing.assert_frame_equal(actual,old,check_exact=True)
         assert 'weighted_stddev'not in actual
         accumulator=compute._ZoneWeights();accumulator.add(np.array([np.finfo(float).max]),np.array([.5]));assert accumulator.squares==0
@@ -17335,8 +17413,9 @@ def test_vector_zonal_weighted_stddev_disabled_preserves_attribute_schema_and_al
         # Use a separate nonnegative weight input for the weighted path.
         if mode=='weights':args['weights_raster']=raster_load(source_plan(create_raster(tmp_path/'w.tif',np.ones((2,2)),(0,1,0,2,0,-1),'EPSG:3857')))
         control=raster_vector_zonal_statistics(v,faces,1,field_prefix=prefix,**args)
-        monkeypatch.setattr(compute,'_sqrt_fraction',lambda *a,**k:pytest.fail('disabled flag calculated new deviation'))
+        roots = _watch_plain_deviation(monkeypatch, compute)
         actual=raster_vector_zonal_statistics(v,faces,1,field_prefix=prefix,include_weighted_stddev=False,**args)
+        assert roots == [107 / 16]
         pd.testing.assert_frame_equal(actual,control,check_exact=True)
         if geometry:assert actual.geometry.name==name and actual.geometry.equals(faces.geometry)
         else:assert actual[name].tolist()==[99]
@@ -19853,14 +19932,14 @@ def test_full_multi_percentiles_late_failure_has_no_partial_result_and_cleans(tm
     import operators.raster_compute as compute
     path = create_raster(tmp_path/'late.tif', np.array([[0., 1., 2., 3.]]))
     before = path.read_bytes(); calls = []
-    original = np.fromfile if fault == 'late-read' else compute._focal_linear_values
+    original = np.fromfile if fault == 'late-read' else compute._linear_rank_value
     def fail_third(*args, **kwargs):
         calls.append(1)
         if len(calls) == 3:
             raise OSError('injected third rank read') if fault == 'late-read' else RuntimeError('injected third interpolation')
         return original(*args, **kwargs)
     if fault == 'late-read': monkeypatch.setattr(np, 'fromfile', fail_third)
-    else: monkeypatch.setattr(compute, '_focal_linear_values', fail_third)
+    else: monkeypatch.setattr(compute, '_linear_rank_value', fail_third)
     with raster_workspace(), raster_error_language(language):
         source = raster_load(source_plan(path)); files = set(source.workspace.iterdir())
         with pytest.raises(ValueError if fault == 'late-read' else RuntimeError) as caught:
@@ -20530,7 +20609,7 @@ def test_zonal_multi_percentiles_omission_does_not_sort_and_removed_keyword_is_r
 def test_zonal_multi_percentiles_late_rank_failure_releases_budget_without_partial_table(tmp_path,monkeypatch,fault,language):
     import operators.raster_compute as c
     paths=[create_raster(tmp_path/'v.tif',np.array([[0.,1.,2.,3.]])),create_raster(tmp_path/'z.tif',np.zeros((1,4)))];before=[p.read_bytes()for p in paths];calls=[]
-    original=np.fromfile if fault=='read'else c._focal_linear_values
+    original=np.fromfile if fault=='read'else c._linear_rank_value
     def third(*a,**kw):
         calls.append(1)
         if len(calls)==3:raise OSError('third rank read')if fault=='read'else RuntimeError('third percentile failed')
@@ -20538,7 +20617,7 @@ def test_zonal_multi_percentiles_late_rank_failure_releases_budget_without_parti
     with raster_workspace(),raster_error_language(language):
         v,z=[raster_load(source_plan(p))for p in paths];files=set(v.workspace.iterdir())
         with monkeypatch.context()as patch:
-            patch.setattr(np,'fromfile',third)if fault=='read'else patch.setattr(c,'_focal_linear_values',third)
+            patch.setattr(np,'fromfile',third)if fault=='read'else patch.setattr(c,'_linear_rank_value',third)
             with pytest.raises(ValueError if fault=='read'else RuntimeError)as error:c.raster_zonal_statistics(v,z,1,1,percentiles=[0.,25.,50.,100.])
         assert len(calls)==3 and set(v.workspace.iterdir())==files and not c._DISK_RESERVATIONS
         if fault=='read':assert str(error.value)==str(c._statistics_error('zonal_io'))
@@ -20555,7 +20634,7 @@ def test_zonal_multi_percentiles_async_csv_full_pairs_and_no_failed_publication(
     paths=[create_raster(tmp_path/(n+'.tif'),a)for n,a in(('v',values),('z',zones))];old=tmp_path/'old.csv';old.write_bytes(b'keep,original\n');before=[p.read_bytes()for p in(*paths,old)];target=tmp_path/'new.csv';ps=[0.,25.,50.,100.]if case!='invalid'else[50.,25.]
     tasks=[{'id':n,'operator':'raster_load','depends_on':[],'params':{'access_plan':source_plan(p)}}for n,p in zip(('v','z'),paths)]
     tasks +=[{'id':'stats','operator':'raster_zonal_statistics','depends_on':['v','z'],'params':{'input_raster':{'$ref':'v'},'zones_raster':{'$ref':'z'},'band':1,'zones_band':1,'percentiles':ps}},{'id':'save','operator':'save','depends_on':['stats'],'params':{'input_df':{'$ref':'stats'},'connection_info':{'mount_path':str(tmp_path)},'path':target.name,'mode':'fail'}}]
-    work=[];execute=workflow_engine._execute_operator;interpolate=c._focal_linear_values;calls=[]
+    work=[];execute=workflow_engine._execute_operator;interpolate=c._linear_rank_value;calls=[]
     def tracked(name,params):
         if name=='raster_zonal_statistics':work.append(params['input_raster'].workspace)
         return execute(name,params)
@@ -20564,7 +20643,7 @@ def test_zonal_multi_percentiles_async_csv_full_pairs_and_no_failed_publication(
         if len(calls)==3:raise OSError('third rank interpolation I/O')
         return interpolate(*a,**kw)
     monkeypatch.setattr(workflow_engine,'_execute_operator',tracked)
-    if case=='late-rank':monkeypatch.setattr(c,'_focal_linear_values',late)
+    if case=='late-rank':monkeypatch.setattr(c,'_linear_rank_value',late)
     client=api_server.app.test_client()
     response=client.post('/api/workflow',headers={'Accept-Language':language},json={'workflow_def':{'tasks':tasks},'input_data':{},'runtime':{'tenant_id':7,'execution_authorization':{'id':1,'effects':['read','write']}}})
     assert response.status_code==202,response.json;deadline=time.monotonic()+15
