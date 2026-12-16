@@ -770,7 +770,7 @@ other = "当前任务暂不可执行，请检查并纠正参数或工作流引�
 other = "工作流参数无效，请检查节点参数"
 
 [develop.semantic.workflow_invalid]
-other = "请依次连接读取影像、语义分割和新建分类影像，选择模型，采样倍率限 1、2、4，阈值须大于 0 且小于 1。"
+other = "请在读取影像和新建分割影像之间连接一个语义分割或实例分割算子。选择模型和降采样倍率（1、2 或 4），阈值可留空或填写大于 0 且小于 1 的数值。"
 
 [develop.semantic.source_label]
 other = "输入影像"
@@ -779,7 +779,7 @@ other = "输入影像"
 other = "选择单文件 RGB GeoTIFF。"
 
 [develop.semantic.target_label]
-other = "分类影像输出目录"
+other = "分割影像输出目录"
 
 [develop.semantic.target_description]
 other = "在挂载目录中新建 .tif 文件，不覆盖已有文件。"

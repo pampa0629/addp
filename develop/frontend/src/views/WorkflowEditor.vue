@@ -250,10 +250,12 @@
           </el-button>
         </div>
         <div class="panel-body operator-panel-body">
-          <el-button v-if="canAddTemplate && !workflowEngineUnavailable" type="primary" plain
-            :disabled="editorBusy" @click="addSemanticTemplate">
-            {{ t('develop.semantic.add') }}
-          </el-button>
+          <template v-if="!workflowEngineUnavailable">
+            <el-button v-for="operator in templates" :key="operator" type="primary" plain
+              class="segmentation-template" :disabled="editorBusy" @click="addSegmentationTemplate(operator)">
+              {{ t(`develop.semantic.add.${operator}`) }}
+            </el-button>
+          </template>
           <OperatorPalette
             :workflow-engine-id="workflowEngineId"
             :operators="operators"
@@ -306,7 +308,7 @@
         <div class="panel-body params-panel-body">
           <OperatorParamsPanel
             ref="paramsPanelRef"
-            :semantic-catalog="selectedNode.operator === 'semantic_segment' ? catalog : null"
+            :semantic-catalog="segmentationOperators.includes(selectedNode.operator) ? catalog : null"
             @refresh-profiles="refreshProfiles"
             :node-id="selectedNode.id"
             :operator="selectedNode.operator"
@@ -687,7 +689,7 @@ import {
   VideoPlay,
   WarningFilled
 } from '@element-plus/icons-vue'
-import { semanticTemplate, useSemanticWorkflow } from '@/components/workflow/useSemanticWorkflow'
+import { segmentationOperators, segmentationTemplate, useSemanticWorkflow } from '@/components/workflow/useSemanticWorkflow'
 import OperatorPalette from '@/components/workflow/OperatorPalette.vue'
 import WorkflowDAGCanvas from '@/components/workflow/WorkflowDAGCanvas.vue'
 import OperatorParamsPanel from '@/components/workflow/OperatorParamsPanel.vue'
@@ -967,14 +969,14 @@ const saveDialogTitle = computed(() => saveAsMode.value
   ? t('develop.workflow.saveAsDialogTitle')
   : t('develop.workflow.saveDialogTitle'))
 
-const { canAddTemplate, catalog, refresh: refreshProfiles, semanticIssues } =
+const { templates, catalog, refresh: refreshProfiles, semanticIssues } =
   useSemanticWorkflow(selectedEngine, operators, workflowData, resetValidationState)
 
-function addSemanticTemplate() {
-  if (!canAddTemplate.value || workflowEngineUnavailable.value || editorBusy.value) return
+function addSegmentationTemplate(operator) {
+  if (!templates.value.includes(operator) || workflowEngineUnavailable.value || editorBusy.value) return
   editorLayout.value = {}
   selectedNode.value = null
-  handleWorkflowUpdate(semanticTemplate())
+  handleWorkflowUpdate(segmentationTemplate(operator))
 }
 
 function handleWorkflowUpdate(workflow) {
@@ -2305,6 +2307,10 @@ watch(() => route.fullPath, () => {
   flex-direction: column;
   gap: 12px;
   padding: 12px;
+}
+
+.operator-panel-body .segmentation-template {
+  margin-left: 0;
 }
 
 .params-panel-body {

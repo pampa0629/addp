@@ -36,19 +36,23 @@ def operators(language="zh-cn"):
                     execution_modes=["workflow"], effects=[effect], parameters=params,
                     output_ports=[dict(name="result", type=output, is_default=True)])
 
+    def segmentation(key, title):
+        return spec(key, title, "read", [
+            param("image", "raster", tr("输入影像", "Input image"), param_type="input"),
+            param("model_profile_id", "string", tr("分割模型档案", "Segmentation model profile")),
+            param("scale", "integer", tr("采样倍率（1、2 或 4）", "Downsampling factor (1, 2 or 4)"),
+                  required=False, default=1, min=1, max=4),
+            param("threshold", "float", tr("前景概率阈值，留空沿用模型设置", "Foreground threshold, defaults to model setting"), required=False),
+        ], "raster")
+
     return [
         spec("raster_load", tr("读取 RGB GeoTIFF", "Read RGB GeoTIFF"), "read", [
             param("access_plan", "object", tr("单文件源读取计划", "Single-file read plan")),
         ], "raster"),
-        spec("semantic_segment", tr("影像语义分割", "Semantic segmentation"), "read", [
-            param("image", "raster", tr("输入影像", "Input image"), param_type="input"),
-            param("model_profile_id", "string", tr("语义分割模型档案", "Segmentation model profile")),
-            param("scale", "integer", tr("采样倍率（1、2 或 4）", "Downsampling factor (1, 2 or 4)"),
-                  required=False, default=1, min=1, max=4),
-            param("threshold", "float", tr("前景概率阈值，留空沿用模型设置", "Foreground threshold, defaults to model setting"), required=False),
-        ], "raster"),
-        spec("raster_save", tr("新建分类 GeoTIFF", "Create classification GeoTIFF"), "write", [
-            param("input_raster", "raster", tr("分类栅格", "Classification raster"), param_type="input"),
+        segmentation("semantic_segment", tr("影像语义分割", "Semantic segmentation")),
+        segmentation("instance_segment", tr("影像实例分割", "Instance segmentation")),
+        spec("raster_save", tr("新建分割 GeoTIFF", "Create segmentation GeoTIFF"), "write", [
+            param("input_raster", "raster", tr("分割栅格", "Segmentation raster"), param_type="input"),
             param("access_plan", "object", tr("新建目标计划", "Target creation plan")),
         ], "object"),
     ]
@@ -74,14 +78,15 @@ def validate(definition, runtime, execution):
                                      operator_effects={key: spec["effects"] for key, spec in specs.items()})
     tasks = validate_workflow_def(definition, operator_ids=specs)
     by_op = {task["operator"]: task for task in tasks}
-    if len(tasks) != 3 or set(by_op) != set(specs):
+    segment_op = "instance_segment" if execution.model.instance else "semantic_segment"
+    if len(tasks) != 3 or set(by_op) != {"raster_load", segment_op, "raster_save"}:
         raise WorkflowValidationError("expected one read, segment and save")
     for key, task in by_op.items():
         params = set(task["params"])
         fields = specs[key]["parameters"]
         if not {p["name"] for p in fields if p["required"]} <= params <= {p["name"] for p in fields}:
             raise WorkflowValidationError("invalid parameters")
-    load, infer, save = (by_op[key] for key in specs)
+    load, infer, save = by_op["raster_load"], by_op[segment_op], by_op["raster_save"]
     for task, field, parent in ((infer, "image", load), (save, "input_raster", infer)):
         ref = task["params"][field]
         if ref not in ({"$ref": parent["id"]}, {"$ref": parent["id"], "port": "result"}):
@@ -141,14 +146,17 @@ class Pipeline:
                     raise ValueError("image too large")
                 facts.update(width=width, height=height)
                 return source
-            if name == "semantic_segment":
+            if name in ("semantic_segment", "instance_segment"):
                 scale = params.get("scale", 1)
                 threshold = params.get("threshold", model.threshold)
                 output, count = segment(params["image"], folder, model, scale, threshold, ctx.predict, self.check)
                 facts.update(model_profile_id=model.profile_id, profile_version=model.profile_version,
                              deployment_id=model.deployment_id, digest=model.digest, label=model.label,
                              scale=scale, threshold=threshold, window_count=count, window_size=model.width,
-                             step=model.step, device="cpu", nodata=255)
+                             step=model.step, device="cpu", nodata=-1 if model.instance else 255)
+                if model.instance:
+                    facts.update(marker=model.instance.marker, marker_threshold=model.instance.threshold,
+                                 min_pixels=model.instance.min_pixels)
                 return output
             receipt = publish_target_file(params["input_raster"], ctx.target_plan)
             return dict(facts, uploaded_files=receipt["uploaded_files"], uploaded_bytes=receipt["uploaded_bytes"])

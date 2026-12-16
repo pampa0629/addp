@@ -34,7 +34,7 @@ func semanticDiscovery(t *testing.T) *OperatorDiscoveryService {
 	descriptor.EngineType = "ai_workflow"
 	discovery.listWorkflowOperators = func(context.Context, *models.Engine) ([]models.OperatorDescriptor, error) {
 		access := models.ParameterDescriptor{Name: "access_plan", Type: "object", Required: true}
-		return []models.OperatorDescriptor{
+		ops := []models.OperatorDescriptor{
 			{ID: "raster_load", EngineType: "ai_workflow", Name: "raster_load", Effects: []string{"read"}, ExecutionModes: []string{"workflow"}, Parameters: []models.ParameterDescriptor{access}},
 			{ID: "semantic_segment", EngineType: "ai_workflow", Name: "semantic_segment", Effects: []string{"read"}, ExecutionModes: []string{"workflow"}, Parameters: []models.ParameterDescriptor{
 				{Name: "image", Type: "raster", ParamType: "input", Required: true},
@@ -44,7 +44,10 @@ func semanticDiscovery(t *testing.T) *OperatorDiscoveryService {
 			{ID: "raster_save", EngineType: "ai_workflow", Name: "raster_save", Effects: []string{"write"}, ExecutionModes: []string{"workflow"}, Parameters: []models.ParameterDescriptor{
 				{Name: "input_raster", Type: "raster", ParamType: "input", Required: true}, access,
 			}},
-		}, nil
+		}
+		instance := ops[1]
+		instance.Name, instance.ID = "instance_segment", "instance_segment"
+		return append(ops, instance), nil
 	}
 	return discovery
 }
@@ -102,9 +105,17 @@ func TestSemanticDesignerContract(t *testing.T) {
 }
 
 func TestSemanticOrchestrationInputs(t *testing.T) {
+	for _, op := range []string{"semantic_segment", "instance_segment"} {
+		t.Run(op, func(t *testing.T) { testOrchestrationInputs(t, op) })
+	}
+}
+
+func testOrchestrationInputs(t *testing.T, op string) {
 	ctx := t.Context()
 	d := semanticDiscovery(t)
 	def := semanticDAG()
+	nodes, _ := workflowTasksFromInterface(def["tasks"])
+	nodes[1]["operator"] = op
 	contract, err := d.WorkflowExecutionContractForTenant(ctx, 12, def, 7, true)
 	if err != nil {
 		t.Fatal(err)
@@ -163,7 +174,7 @@ func TestSemanticAccessPlans(t *testing.T) {
 	defer meta.Close()
 	svc.service.SetMetaClient(client.NewMetaClient(meta.URL, staticServiceTokenSource("addp_at_develop")))
 	def := semanticDAG()
-	if id, err := semanticProfileID(def); err != nil || id != "roof" {
+	if id, err := segmentationFromDAG(def); err != nil || id != (segmentationRequest{profileID: "roof"}) {
 		t.Fatal(id, err)
 	}
 	processed, targets, err := svc.preprocessWorkflowParamsWithTargets(t.Context(), 7, "ai_workflow", def)
@@ -184,7 +195,7 @@ func TestSemanticAccessPlans(t *testing.T) {
 		bad := semanticDAG()
 		tasks, _ := workflowTasksFromInterface(bad["tasks"])
 		tasks[tc.index]["params"].(map[string]any)[tc.key] = tc.value
-		if _, err := semanticProfileID(bad); err == nil {
+		if _, err := segmentationFromDAG(bad); err == nil {
 			t.Errorf("accepted %s", tc.key)
 		}
 	}
@@ -250,7 +261,22 @@ func TestSemanticLiveOwner(t *testing.T) {
 	s.profiles = q
 	resolver := newWorkflowEngineAccessResolver(c, 7, id, &IssuedWorkflowExecutionAuthorization{AuthorizationID: 12})
 	ctx := execution.ContextWithLease(t.Context(), execution.Lease{ExecutionID: id.String(), TenantID: 7, Attempt: 2, Token: token, Owner: "owner"})
-	bound, err := s.bindSemantic(ctx, resolver, &engine, "roof", semanticDAG())
+	def := q.item.ExecutionConfig["content"].(map[string]any)["workflow_definition"].(map[string]any)
+	nodes, _ := workflowTasksFromInterface(def["tasks"])
+	nodes[1]["operator"] = "instance_segment"
+	instance, err := segmentationFromDAG(def)
+	if err != nil || !instance.instance || instance.profileID != "roof" {
+		t.Fatal(instance, err)
+	}
+	b, err := s.bindSemantic(ctx, resolver, &engine, instance, def)
+	if err != nil || !b.Instance {
+		t.Fatal(b, err)
+	}
+	nodes[1]["operator"] = "semantic_segment"
+	if _, err := s.semantic.Read(ctx, 7, id.String()); err == nil {
+		t.Fatal("operator changed during an attempt")
+	}
+	bound, err := s.bindSemantic(ctx, resolver, &engine, segmentationRequest{profileID: "roof"}, def)
 	if err != nil || bound.Profile.ProfileVersion != 2 {
 		t.Fatal(err)
 	}
