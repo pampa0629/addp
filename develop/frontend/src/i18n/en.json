@@ -473,7 +473,11 @@
       "loadFailed": "Failed to load engine list"
     },
     "semantic": {
-      "add": "Add segmentation workflow",
+      "add": {
+        "semantic_segment": "Add semantic segmentation",
+        "instance_segment": "Add instance segmentation"
+      },
+      "instanceHint": "The runtime checks that the model declares auxiliary channels for instance segmentation. The output raster assigns each object of a single class a unique positive ID. Background is 0 and NoData is -1.",
       "model_profile_id": "Segmentation model",
       "scale": "Downsampling factor",
       "threshold": "Foreground threshold",

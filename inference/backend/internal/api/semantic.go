@@ -53,7 +53,7 @@ func (h *Handler) ResolveSemanticProfile(c *gin.Context) {
 }
 
 // SemanticCheck godoc
-// @Summary 核验语义分割执行与模型 | Check semantic execution and model
+// @Summary 核验分割执行与模型 | Check segmentation execution and model
 // @Tags Inference Runtime
 // @Accept json
 // @Produce json
@@ -75,6 +75,7 @@ func (h *Handler) SemanticCheck(c *gin.Context) {
 
 // SemanticWindow godoc
 // @Summary 计算授权影像窗口 | Predict an authorized RGB window
+// @Description scores 按平面存放小端 float32 前景概率，仅实例任务追加标记概率。 | Planar little-endian float32 foreground probabilities, followed by marker probabilities for instance workflows only.
 // @Tags Inference Runtime
 // @Accept json
 // @Produce json

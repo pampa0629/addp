@@ -20,15 +20,23 @@ func ValidDigest(digest string) bool { return digestPattern.MatchString(digest) 
 var ErrWindow = errors.New("invalid CPU inference window")
 var ErrUnavailable = errors.New("local CPU inference unavailable")
 
-type ModelInfo struct {
-	Digest    string  `json:"digest"`
-	Revision  string  `json:"revision"`
-	Label     string  `json:"label"`
-	Width     int     `json:"width"`
-	Height    int     `json:"height"`
+// InstanceSpec describes the second probability plane, never the model's tensor indices.
+type InstanceSpec struct {
+	Marker    string  `json:"marker"`
 	Threshold float64 `json:"threshold"`
-	Step      int     `json:"step"`
-	Reused    bool    `json:"reused"`
+	MinPixels int     `json:"min_pixels"`
+}
+
+type ModelInfo struct {
+	Instance  *InstanceSpec `json:"instance,omitempty"`
+	Digest    string        `json:"digest"`
+	Revision  string        `json:"revision"`
+	Label     string        `json:"label"`
+	Width     int           `json:"width"`
+	Height    int           `json:"height"`
+	Threshold float64       `json:"threshold"`
+	Step      int           `json:"step"`
+	Reused    bool          `json:"reused"`
 }
 
 type Window struct {
@@ -221,6 +229,9 @@ func (c *CPU) Run(ctx context.Context, digest string, window *Window, authorize 
 		}
 		pixels = window.RGB
 		expected = info.Width * info.Height * 4
+		if info.Instance != nil {
+			expected *= 2
+		}
 	}
 	data, err := c.active.exchange(ctx, pixels, uint32(expected))
 	if err != nil || len(data) != expected || window == nil && string(data) != "ok" {
@@ -236,7 +247,7 @@ func (c *CPU) Run(ctx context.Context, digest string, window *Window, authorize 
 	if window == nil {
 		return info, nil, nil
 	}
-	scores := make([]float32, info.Width*info.Height)
+	scores := make([]float32, expected/4)
 	for i := range scores {
 		value := math.Float32frombits(binary.LittleEndian.Uint32(data[i*4:]))
 		if !(value >= 0 && value <= 1) {

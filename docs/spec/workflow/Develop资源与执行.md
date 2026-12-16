@@ -304,9 +304,9 @@ Transfer 复用 JSON TableReader、既有表格 pipeline 与 CSV Writer，读取
 
 ## 智能识别工作流
 
-Develop 手动执行和手动触发的 Orchestrator 子任务共用单源工作流 `raster_load → semantic_segment → raster_save`。运行时必须是 `addp-ai-workflow` 登记、在线、内置且无租户归属的 `ai_workflow`。只向核准端点发送当前租户 Develop 服务凭据，派发及状态查询禁止重定向。状态回执必须属于同一个运行时执行。
+Develop 手动执行和手动触发的 Orchestrator 子任务共用单源工作流 `raster_load → 识别 → raster_save`。识别节点只可选 `semantic_segment` 或 `instance_segment` 之一。运行时必须是 `addp-ai-workflow` 登记、在线、内置且无租户归属的 `ai_workflow`。只向核准端点发送当前租户 Develop 服务凭据，派发及状态查询禁止重定向。状态回执必须属于同一个运行时执行。
 
-设计器在该引擎三个算子均已发现时提供空画布模板。选择模型使用 Inference 的[窄模型标签投影](<../addp AI推理接口规范.md#窄模型标签投影>)，需要租户权限 `inference.model_label.read`。只保存档案 ID，历史选择不可用时须重新选择，不自动替换。保存与校验复用执行时的三节点约束，手动执行的输入契约为空，修改默认影像、模型、推理参数或输出位置须先编辑并保存工作流。
+设计器按运行时实际发现的读取、识别和保存算子组合提供空画布模板。实例模板要求模型包声明实例标记，预检时核实。选择模型使用 Inference 的[窄模型标签投影](<../addp AI推理接口规范.md#窄模型标签投影>)，需要租户权限 `inference.model_label.read`。只保存档案 ID，历史选择不可用时须重新选择，不自动替换。保存与校验复用执行时的三节点约束，手动执行的输入契约为空，修改默认影像、模型、推理参数或输出位置须先编辑并保存工作流。
 
 Orchestrator 通过 TaskProvider 只可绑定 `<读取节点 ID>.source_resource.locator`。省略绑定时使用保存的影像。覆盖仅对本次子执行生效，Develop 按解析后的快照重新申请源引擎读权限、目标引擎写权限及工作流引擎读写权限。入队时固定父执行 ID、尝试次数和租约摘要。领取后、冻结派发和每次推理回查时核对同租户、同主体、成员关系、授权版本、手动触发和父租约。父执行终止、租约过期或换代时拒绝继续。定时触发不适用于此工作流。
 
