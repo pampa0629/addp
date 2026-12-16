@@ -14,6 +14,7 @@ from unittest import mock
 LAUNCH = importlib.import_module("scripts.dev.process-metrics-launch")
 ROOT = Path(__file__).resolve().parents[2]
 CDC_SECRET_ENV = "TRANSFER_CONTINUOUS_WORKER_SERVICE_CLIENT_SECRET"
+HOSTED = {"ADDP_ONLINE_HOST": "1", "ADDP_ONLINE_HOSTED": "1"}
 CDC_SECRET_FIXTURE = "disposable-continuous-worker-fixture"
 
 
@@ -23,7 +24,12 @@ def deployment(module, role, port):
 
 
 class ProcessMetricsPlanTest(unittest.TestCase):
-    def test_native_duckdb_credentials_only_reach_runtime(self):
+    def test_duckdb_credentials_only_reach_runtime(self):
+        for flags in ({}, HOSTED):
+            with self.subTest(flags=flags):
+                self.check_duckdb_credentials(flags)
+
+    def check_duckdb_credentials(self, flags):
         source = (ROOT / "scripts/dev/start.sh").read_text()
         start = source.index("start_runtime_duckdb() (")
         function = source[start:source.index("\n)\n", start) + 2]
@@ -48,6 +54,7 @@ Path(Path(sys.argv[0]).name + ".json").write_text(json.dumps({
             script = """
 set -e
 source "$SOURCE/scripts/utils/node-runtime.sh"
+source "$SOURCE/scripts/dev/lifecycle-lock.sh"
 check_service_running() { return 0; }
 curl() { [[ -f .dev-pids/duckdb.pid ]] && wait "$DUCKDB_PID"; }
 """ + function + """
@@ -55,7 +62,7 @@ start_runtime_duckdb
 test "$OTHER_SERVICE_CLIENT_SECRET" = other-fixture
 """
             subprocess.run(["bash", "-c", script], cwd=root, check=True, capture_output=True,
-                           env={"PATH": os.environ["PATH"], "SOURCE": str(ROOT), "PROJECT_ROOT": directory,
+                           env={**flags, "PATH": os.environ["PATH"], "SOURCE": str(ROOT), "PROJECT_ROOT": directory,
                                 "MAX_WAIT": "2", "DUCKDB_SERVICE_CLIENT_SECRET": "duck-fixture",
                                 "OTHER_SERVICE_CLIENT_SECRET": "other-fixture", "mixed_Service_Client_Secret": "mixed"})
             prepare = json.loads((root / "addp-duckdb-prepare.json").read_text())
@@ -66,7 +73,7 @@ test "$OTHER_SERVICE_CLIENT_SECRET" = other-fixture
             self.assertEqual(prepare["directory"], runtime["directory"])
             self.assertEqual(runtime["pid"], int((root / ".dev-pids/duckdb.pid").read_text()))
 
-    def test_native_service_credentials_follow_exact_launch_unit(self):
+    def test_service_credentials_follow_exact_launch_unit(self):
         suffix = "_SERVICE_CLIENT_SECRET"
         declared = {line.split("=", 1)[0] for line in (ROOT / ".env.example").read_text().splitlines()
                     if line.split("=", 1)[0].endswith(suffix)}
@@ -98,24 +105,39 @@ test "$OTHER_SERVICE_CLIENT_SECRET" = other-fixture
             private.chmod(0o600)
             env = {key: "fixture-" + key for key in declared | {"FUTURE" + suffix, "meta_service_client_secret"}}
             env.update(PROJECT_ROOT=root, SYSTEM_SERVICE_URL="http://example.invalid")
-            for binding, expected in units.items():
-                with self.subTest(binding=binding), mock.patch.object(os, "execvpe") as receiver:
-                    LAUNCH.launch([*binding, "receiver", "program"], env)
-                    child = receiver.call_args.args[2]
-                    self.assertEqual({name for name in child if name.upper().endswith(suffix)}, expected)
-                    for key in expected:
-                        self.assertEqual(child[key], CDC_SECRET_FIXTURE if key == CDC_SECRET_ENV else env[key])
-                    self.assertEqual(child["ADDP_DEV_ENV_READY"], "1")
-                    self.assertEqual(child["SYSTEM_SERVICE_URL"], env["SYSTEM_SERVICE_URL"])
+            for flags in ({}, HOSTED, {"ADDP_ONLINE_HOSTED": "1"}):
+                hosted = bool(flags)
+                deployment_env = dict(env, **flags, ADDP_DEV_ENV_READY="foreign")
+                for binding, expected in units.items():
+                    with self.subTest(binding=binding, flags=flags), mock.patch.object(os, "execvpe") as receiver:
+                        LAUNCH.launch([*binding, "receiver", "program"], deployment_env)
+                        child = receiver.call_args.args[2]
+                        self.assertEqual({name for name in child if name.upper().endswith(suffix)}, expected)
+                        for key in expected:
+                            value = CDC_SECRET_FIXTURE if key == CDC_SECRET_ENV and not hosted else env[key]
+                            self.assertEqual(child[key], value)
+                        if hosted:
+                            self.assertNotIn("ADDP_DEV_ENV_READY", child)
+                        else:
+                            self.assertEqual(child["ADDP_DEV_ENV_READY"], "1")
+                        self.assertEqual(child["SYSTEM_SERVICE_URL"], env["SYSTEM_SERVICE_URL"])
 
-    def test_online_launch_keeps_deployment_environment_without_native_marker(self):
-        for flag in ("ADDP_ONLINE_HOST", "ADDP_ONLINE_HOSTED"):
-            with self.subTest(flag=flag), mock.patch.object(os, "execvpe") as receiver:
-                LAUNCH.launch(["meta", "meta", "backend", "receiver", "program"],
-                              {flag: "1", "ADDP_DEV_ENV_READY": "1", "OTHER_SERVICE_CLIENT_SECRET": "fixture"})
-                child = receiver.call_args.args[2]
-                self.assertNotIn("ADDP_DEV_ENV_READY", child)
-                self.assertEqual(child["OTHER_SERVICE_CLIENT_SECRET"], "fixture")
+    def test_hosted_missing_cdc_credential_never_reads_native_file(self):
+        with mock.patch.object(LAUNCH, "read_native_cdc_secret") as read, mock.patch.object(os, "execvpe") as receiver:
+            for unit in ("system", "transfer-continuous-worker-1", "transfer-continuous-worker-2"):
+                binding = ("system", "backend") if unit == "system" else ("transfer", "worker")
+                with self.subTest(unit=unit):
+                    LAUNCH.launch([unit, *binding, "receiver", "program"], HOSTED)
+                    read.assert_not_called()
+                    self.assertNotIn(CDC_SECRET_ENV, receiver.call_args.args[2])
+
+    def test_dedicated_online_host_keeps_deployment_environment_without_native_marker(self):
+        with mock.patch.object(os, "execvpe") as receiver:
+            LAUNCH.launch(["meta", "meta", "backend", "receiver", "program"],
+                          {"ADDP_ONLINE_HOST": "1", "ADDP_DEV_ENV_READY": "1", "OTHER_SERVICE_CLIENT_SECRET": "fixture"})
+            child = receiver.call_args.args[2]
+            self.assertNotIn("ADDP_DEV_ENV_READY", child)
+            self.assertEqual(child["OTHER_SERVICE_CLIENT_SECRET"], "fixture")
 
     def test_claim_observation_is_only_enabled_for_native_workers(self):
         for role, flags, expected in (("worker", {}, "meta-worker-1"), ("backend", {}, None),
@@ -286,6 +308,8 @@ Path(os.environ['TEST_OUTPUT']).write_text(json.dumps({
     'sdk': os.environ.get('ADDP_PROCESS_METRICS_DEPLOYMENTS'),
     'has_plan': 'ADDP_DEV_PROCESS_METRICS_PLAN' in os.environ,
     'business': os.environ.get('TEST_BUSINESS_VALUE'),
+    'foreign': 'FUTURE_SERVICE_CLIENT_SECRET' in os.environ,
+    'transfer': os.getenv('TRANSFER_SERVICE_CLIENT_SECRET') == 'transfer-fixture',
     'cdc_secret_present': 'TRANSFER_CONTINUOUS_WORKER_SERVICE_CLIENT_SECRET' in os.environ,
     'cdc_secret_matches': os.environ.get('TRANSFER_CONTINUOUS_WORKER_SERVICE_CLIENT_SECRET')
                           == 'disposable-continuous-worker-fixture'}))
@@ -310,7 +334,8 @@ Path(os.environ['TEST_OUTPUT']).write_text(json.dumps({
                 if cdc_secret_source == "native":
                     secret_file.write_text(CDC_SECRET_FIXTURE + "\n")
             elif cdc_secret_source == "hosted":
-                env["ADDP_ONLINE_HOSTED"] = "1"
+                env.update(HOSTED, TRANSFER_SERVICE_CLIENT_SECRET="transfer-fixture",
+                           FUTURE_SERVICE_CLIENT_SECRET="foreign-fixture")
                 env[CDC_SECRET_ENV] = CDC_SECRET_FIXTURE
             with subprocess.Popen([sys.executable, str(ROOT / "scripts/dev/process-metrics-launch.py"),
                                    unit, module, role, "/bin/sh", "/owned/program", "argument with spaces"],
@@ -386,6 +411,9 @@ Path(os.environ['TEST_OUTPUT']).write_text(json.dumps({
                     result, stderr = self.run_receiver(unit, module, role, "", cdc_secret_source=source)
                     self.assertIs(result["cdc_secret_present"], expected)
                     self.assertIs(result["cdc_secret_matches"], expected)
+                    if source == "hosted":
+                        self.assertFalse(result["foreign"])
+                        self.assertIs(result["transfer"], module in {"system", "transfer"})
                     self.assertEqual(stderr, "")
 
     def test_native_lifecycle_rejects_a_cdc_secret_in_root_dotenv(self):
@@ -450,7 +478,12 @@ if __name__ == "__main__":
 
 
 class PythonSourcePlanTest(unittest.TestCase):
-    def test_native_python_workflow_environment(self):
+    def test_python_workflow_environment(self):
+        for flags in ({}, HOSTED):
+            with self.subTest(flags=flags):
+                self.check_python_workflow_environment(flags)
+
+    def check_python_workflow_environment(self, flags):
         # Exercise the actual start functions and exec blocks. Only the dependency
         # setup and the HTTP server are probes, without a port or live credentials.
         start = (ROOT / "scripts/dev/start.sh").read_text()
@@ -515,15 +548,16 @@ addp_start_spark_workflow() {{ addp_prepare_spark_workflow && addp_launch_spark_
 """)
                 script += "(\n" + section + "\nwait\n)\n"
                 script += 'test "$AGENT_SERVICE_CLIENT_SECRET" = other\n'
-                env = dict(markers, PATH=os.environ["PATH"], SOURCE=str(ROOT), ROOT_DIR=folder,
+                env = dict(markers, **flags, PATH=os.environ["PATH"], SOURCE=str(ROOT), ROOT_DIR=folder,
                            SCRIPT_DIR=str(root / "scripts/dev"), MATH_WORKFLOW_PORT="1234")
                 subprocess.run(["bash", "-c", script], env=env, check=True, capture_output=True, timeout=10)
                 expected = [name.upper() + "_WORKFLOW" + suffix] if name in names else []
                 checks = (root / "check").read_text().splitlines()
                 self.assertTrue(checks)
+                ready = None if flags else "1"
                 for check in checks:
-                    self.assertEqual(json.loads(check), [[], "1"])
-                self.assertEqual(json.loads((root / "service").read_text()), [expected, "1"])
+                    self.assertEqual(json.loads(check), [[], ready])
+                self.assertEqual(json.loads((root / "service").read_text()), [expected, ready])
 
     def test_python_backends_use_the_same_launch_adapter(self):
         source=(ROOT/'scripts/dev/start.sh').read_text()

@@ -25,7 +25,7 @@ CDC_SECRET_OWNERS = {
 }
 
 
-# A native unit may use only its own module identity. System also provisions
+# Native and Hosted units share one module identity policy. System also provisions
 # the configured machine clients. The continuous worker key is handled below.
 BACKEND_MODULES = frozenset({
     "agent", "asset", "catalog", "copilot", "develop", "graph", "inference",
@@ -46,7 +46,7 @@ WORKER_MODULES = {
 }
 
 
-def native_service_clients(unit, module, role):
+def service_clients(unit, module, role):
     if (unit, module, role) == ("system", "system", "backend"):
         return SYSTEM_CLIENT_MODULES
     if ((role == "backend" and unit == module and module in BACKEND_MODULES)
@@ -145,19 +145,23 @@ def launch(argv, environment):
         child.pop("DEVELOP_ADMISSION_REDIS_PASSWORD", None)
     child.pop("ADDP_DEV_WORKER_UNIT", None)
     child.pop("ADDP_DEV_ENV_READY", None)
-    if child.get("ADDP_ONLINE_HOST") != "1" and child.get("ADDP_ONLINE_HOSTED") != "1":
+    hosted = child.get("ADDP_ONLINE_HOSTED") == "1"
+    native = not hosted and child.get("ADDP_ONLINE_HOST") != "1"
+    if native:
         # start.sh has already exported the root .env. Do not let Go LoadEnv
         # fill removed keys back in after this unit's environment is final.
         child["ADDP_DEV_ENV_READY"] = "1"
         if role == "worker":
             child["ADDP_DEV_WORKER_UNIT"] = unit
-        allowed = {name.upper() + "_SERVICE_CLIENT_SECRET" for name in native_service_clients(unit, module, role)}
+    # Separate the Hosted per-run credential before filtering module identities.
+    cdc_secret = child.pop(CDC_SECRET_ENV, None)
+    if native or hosted:
+        allowed = {name.upper() + "_SERVICE_CLIENT_SECRET" for name in service_clients(unit, module, role)}
         for name in list(child):
             if name.upper().endswith("_SERVICE_CLIENT_SECRET") and name not in allowed:
                 child.pop(name)
-    cdc_secret = child.pop(CDC_SECRET_ENV, None)
     if (unit, module, role) in CDC_SECRET_OWNERS:
-        if child.get("ADDP_ONLINE_HOSTED") != "1":
+        if not hosted:
             # Never use the shared environment for the native CDC identity.
             try:
                 cdc_secret = read_native_cdc_secret(Path(child.get("PROJECT_ROOT") or "."), optional=unit == "system")

@@ -10,12 +10,16 @@ addp_require_dev_database_runtime() {
   fi
 }
 
+# A dedicated Online host supplies its own deployment environment. GitHub
+# Hosted sets both flags and must use the same identity boundaries as native.
+addp_dedicated_online_host() {
+  [[ "${ADDP_ONLINE_HOST:-0}" == 1 && "${ADDP_ONLINE_HOSTED:-0}" != 1 ]]
+}
+
 # Only in the selected runtime subshell. Keep values as non-exported shell
 # variables until the service exec. Never pass them as command arguments.
 addp_prepare_python_environment() {
-  if [[ "${ADDP_ONLINE_HOST:-0}" == 1 || "${ADDP_ONLINE_HOSTED:-0}" == 1 ]]; then
-    return 0
-  fi
+  if addp_dedicated_online_host; then return 0; fi
   local key restore_case=0
   if ! shopt -q nocasematch; then
     shopt -s nocasematch
@@ -27,7 +31,11 @@ addp_prepare_python_environment() {
     fi
   done < <(compgen -e)
   if [ "$restore_case" = 1 ]; then shopt -u nocasematch; fi
-  export ADDP_DEV_ENV_READY=1
+  if [[ "${ADDP_ONLINE_HOSTED:-0}" == 1 ]]; then
+    unset ADDP_DEV_ENV_READY
+  else
+    export ADDP_DEV_ENV_READY=1
+  fi
 }
 
 # Python editable 安装会改写共享源码目录的元数据；仅安装命令需要串行。
