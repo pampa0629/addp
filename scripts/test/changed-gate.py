@@ -766,6 +766,50 @@ def selector_checks_only(repository: Path, base: str, head: str, files: list[str
 
 
 def select_platform_scope(repository: Path, environment: dict[str, str]) -> None:
+    def histogram_only(changed: set[str]) -> bool:
+        import ast
+
+        source = "engines/geopython-workflow/operators/raster_compute.py"
+        cases = "engines/geopython-workflow/test_raster_compute.py"
+        contract = "docs/spec/workflow/栅格算子契约.md"
+        if source not in changed or not changed <= {source, cases, contract}:
+            return False
+        if subprocess.check_output(["git", "diff", "--summary", "--no-renames", base, head], cwd=repository):
+            return False
+
+        def shared_code(revision: str, path: str) -> str:
+            tree = ast.parse(subprocess.check_output(["git", "show", f"{revision}:{path}"], cwd=repository))
+            shared = []
+            names = set()
+            for node in tree.body:
+                if isinstance(node, ast.FunctionDef):
+                    # The whole test module runs. Imported fixtures and helpers stay in the comparison.
+                    if path == cases and node.name.startswith("test_") and not any(
+                        isinstance(ref, ast.Attribute) and ref.attr == "fixture" for ref in ast.walk(node)
+                    ):
+                        continue
+                    if path == source and node.name in {"raster_histogram", "_histogram_edges"}:
+                        if node.name in names or node.decorator_list:
+                            raise ValueError("ambiguous histogram implementation")
+                        names.add(node.name)
+                        if node.name == "_histogram_edges":
+                            continue
+                        # Keep the public signature and operator registration in the comparison.
+                        node.body = []
+                shared.append(node)
+            tree.body = shared
+            if path == source and ("raster_histogram" not in names or any(
+                isinstance(ref, ast.Name) and ref.id == "_histogram_edges" for ref in ast.walk(tree)
+            )):
+                raise ValueError("missing histogram or shared helper")
+            return ast.dump(tree)
+
+        try:
+            return all(shared_code(base, path) == shared_code(head, path)
+                       for path in (source, cases) if path in changed)
+        except (SyntaxError, ValueError):
+            return False
+
     head = environment["ADDP_CI_HEAD"]
     base = ci_change_base(repository, environment)
     scope = "full"
@@ -844,6 +888,10 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
                 platform_checks = "orchestrator"
             elif changed and changed <= gateway:
                 platform_checks = "gateway"
+            elif histogram_only(changed):
+                if "docs/spec/workflow/栅格算子契约.md" in changed:
+                    validate_documentation(repository, base, ["docs/spec/workflow/栅格算子契约.md"])
+                platform_checks = "raster-histogram"
             elif curvature:
                 platform_checks = "raster-curvature"
             elif environment["ADDP_CI_EVENT"] == "pull_request" and external_table_format_only(files):

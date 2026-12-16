@@ -5220,13 +5220,15 @@ test-comment:
         self.assertIn("run: python3 scripts/test/changed-gate.py --platform-ci", scope)
         self.assertNotIn("continue-on-error", block)
         commands = [step for step in steps if "run: make test-geopython-workflow" in step]
-        self.assertEqual(len(commands), 3)
-        for step, (operator, arguments) in zip(commands, (
-            ("==", " GEOPYTHON_WORKFLOW_TEST_ARGS='-k curvature --tb=short'"),
-            ("!=", " GEOPYTHON_WORKFLOW_TEST_ARGS='-k netcdf --tb=short'"),
-            ("!=", ""),
+        self.assertEqual(len(commands), 4)
+        full = "!= 'raster-curvature' && steps.geo-scope.outputs.platform_checks != 'raster-histogram'"
+        for step, (condition, arguments) in zip(commands, (
+            ("== 'raster-curvature'", " GEOPYTHON_WORKFLOW_TEST_ARGS='-k curvature --tb=short'"),
+            ("== 'raster-histogram'", " GEOPYTHON_WORKFLOW_TEST_ARGS='-k \"test_raster_compute or test_operator_metadata\" --tb=short'"),
+            (full, " GEOPYTHON_WORKFLOW_TEST_ARGS='-k netcdf --tb=short'"),
+            (full, ""),
         )):
-            self.assertIn(f"        if: steps.geo-scope.outputs.platform_checks {operator} 'raster-curvature'", step.splitlines())
+            self.assertIn(f"        if: steps.geo-scope.outputs.platform_checks {condition}", step.splitlines())
             self.assertIn("        run: make test-geopython-workflow" + arguments, step.splitlines())
             self.assertLess(steps.index(scope), steps.index(step))
 
