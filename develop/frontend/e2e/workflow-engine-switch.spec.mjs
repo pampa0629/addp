@@ -1284,7 +1284,8 @@ async function setupSemanticDesigner(page, { permitted = true, operator = 'seman
       .map(([id, title]) => op(id, title, [
         raster('image'), ...(id === 'building_review' ? [{ ...raster('candidates'), type: 'vector' }] : []),
         { name: 'model_profile_id', type: 'string', required: true },
-        { name: 'scale', type: 'integer', default: 1 }, { name: 'threshold', type: 'float' }
+        { name: 'scale', type: 'integer', default: 1 }, { name: 'threshold', type: 'float' },
+        ...(id === 'instance_segment' ? [{ name: 'multi_view', type: 'boolean', default: false }] : [])
       ])),
     ...(instanceAvailable ? [op('candidate_save', '新建复核 GeoJSON', [
       { ...raster('reviewed'), type: 'vector' }, picker('target_resource', '复核结果目录', {
@@ -1375,6 +1376,14 @@ async function checkSegmentationWorkflow(page, operator) {
   const scale = page.locator('[data-param-name="scale"]')
   await scale.locator('.el-select__wrapper').click()
   await page.getByRole('option', { name: '2×', exact: true }).click()
+  const multiView = page.locator('[data-param-name="multi_view"]')
+  if (operator === 'instance_segment') {
+    await expect(multiView).toContainText('2× 和 4×')
+    await expect(multiView.getByRole('switch')).not.toBeChecked()
+    await multiView.locator('.el-switch').click()
+  } else {
+    await expect(multiView).toHaveCount(0)
+  }
   const threshold = page.locator('[data-param-name="threshold"] input')
   await threshold.fill('0.6345')
   await threshold.blur()
@@ -1394,7 +1403,7 @@ async function checkSegmentationWorkflow(page, operator) {
   expect(load.params).toEqual({ locator: source.locator })
   expect(segment.operator).toBe(operator)
   expect(segment.depends_on).toEqual(review ? [load.id, tasks[1].id] : [load.id])
-  expect(segment.params).toEqual({ ...(review ? { candidates: { $ref: tasks[1].id, port: 'result' } } : {}), image: { $ref: load.id, port: 'result' }, model_profile_id: 'roof-v1', scale: 2, threshold: 0.6345 })
+  expect(segment.params).toEqual({ ...(operator === 'instance_segment' ? { multi_view: true } : {}), ...(review ? { candidates: { $ref: tasks[1].id, port: 'result' } } : {}), image: { $ref: load.id, port: 'result' }, model_profile_id: 'roof-v1', scale: 2, threshold: 0.6345 })
   expect(save.depends_on).toEqual([segment.id])
   expect(save.params).toEqual({ [review ? 'reviewed' : 'input_raster']: { $ref: segment.id, port: 'result' }, target_parent_locator: directory, target_name: filename, write_mode: 'create' })
   await page.reload()
@@ -1404,6 +1413,7 @@ async function checkSegmentationWorkflow(page, operator) {
   await nextSemanticNode(page, segmentationNodes[operator])
   await expect(profile).toContainText('建筑物轮廓')
   await expect(scale).toContainText('2×')
+  if (operator === 'instance_segment') await expect(multiView.getByRole('switch')).toBeChecked()
   await expect(threshold).toHaveValue('0.6345')
   await expect(page.locator('.workflow-output-target')).toContainText(filename)
   expect(JSON.stringify(backend.creates[0])).not.toContain('建筑物轮廓')
@@ -1429,6 +1439,7 @@ async function checkSegmentationWorkflow(page, operator) {
   const updated = backend.updates.at(-1).payload.content.workflow_definition.tasks.at(-2)
   expect(updated.operator).toBe(operator)
   expect(updated.params).not.toHaveProperty('threshold')
+  if (operator === 'instance_segment') expect(updated.params.multi_view).toBe(true)
 }
 
 test('AI Workflow handles empty and failed discovery without selecting a default model', async ({ page }) => {
