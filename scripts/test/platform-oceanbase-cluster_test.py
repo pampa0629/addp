@@ -456,6 +456,44 @@ docker() {
                     self.assertNotIn("other-secret", runtime)
                     self.assertNotIn("installation-secret", runtime)
 
+    def test_meta_inventory_requires_two_writers_reader_and_real_subtest(self):
+        source = ENTRY.read_text()
+        self.assertIn("compile_gate meta meta-build.log ./internal/service", source)
+        after_stop = source.split('docker stop --time 10 "$meta_worker" "$meta_http" >/dev/null\n', 1)[1]
+        stage = after_stop.split("  else\n  verify_http()", 1)[0]
+        stub = """
+work=$1
+credentials=$work
+http_mode=$2
+nodes=(first second third)
+addresses=(192.0.2.1 192.0.2.2 192.0.2.3)
+observer_home=/acceptance
+meta_user=meta_runtime
+docker() {
+  echo "$@" >> "$work/calls"
+  if [[ "$1" == exec ]]; then
+    echo '--- PASS: TestCatalogFeedConcurrentAppend (1s)'
+    echo "--- ${RESULT}: TestCatalogFeedConcurrentAppend/inventory (1s)"
+  fi
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            calls = Path(tmp) / "calls"
+            (Path(tmp) / "meta.env").write_text("ADDP_DATABASE_RUNTIME_PASSWORD=fixture\nREDIS_PASSWORD=unused\n")
+            def run(mode, result):
+                return subprocess.run(["bash", "-euc", stub + stage, "_", tmp, mode],
+                                      env=dict(os.environ, RESULT=result), capture_output=True, text=True)
+            run("manager-search", "PASS").check_returncode()
+            self.assertFalse(calls.exists())
+            self.assertNotEqual(run("meta-scan", "SKIP").returncode, 0)
+            run("meta-scan", "PASS").check_returncode()
+            self.assertEqual((Path(tmp) / "inventory.env").read_text(), "ADDP_DATABASE_RUNTIME_PASSWORD=fixture\n")
+            command = calls.read_text().splitlines()[-1]
+            for option in ("ADDP_MYSQL_HOST=192.0.2.1", "ADDP_TEST_META_PEER=192.0.2.2",
+                           "ADDP_TEST_META_READER=192.0.2.3", "ADDP_MYSQL_PORT=2881",
+                           "ADDP_DATABASE_RUNTIME_USER=meta_runtime@addp_platform", "ADDP_TEST_CATALOG_FEED=1"):
+                self.assertIn(option, command)
+
     def test_meta_observer_requires_the_same_release_before_querying_worker(self):
         observer = import_module("scripts.test.platform-oceanbase-meta-scan")
         sha = "a" * 40

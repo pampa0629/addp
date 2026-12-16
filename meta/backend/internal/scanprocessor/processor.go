@@ -219,6 +219,11 @@ func (p Processor) Process(ctx context.Context, input input) (Result, error) {
 	var item *models.MetaItem
 	var removed []models.MetaItem
 	err = p.repo.Transaction(func(repo *metaRepo.ScanRepository) error {
+		whole := input.Detected.Layout == format.LayoutWhole && input.ExistingItemID == 0
+		primary := models.MetaItem{ID: input.ExistingItemID, ItemType: input.ItemType, Name: input.ItemName, FullName: input.FullName, Attributes: attrs}
+		if err := repo.LockComposition(ctx, input.ParentNode, primary, input.ClaimedFullNames, whole); err != nil {
+			return err
+		}
 		processor := p
 		processor.repo = repo
 		var err error
@@ -230,7 +235,7 @@ func (p Processor) Process(ctx context.Context, input input) (Result, error) {
 		if err != nil {
 			return err
 		}
-		if input.Detected.Layout == format.LayoutWhole && input.ExistingItemID == 0 {
+		if whole {
 			members, err := repo.ReconcileWholeScope(item)
 			removed = append(removed, members...)
 			return err

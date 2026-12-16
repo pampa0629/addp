@@ -7,9 +7,54 @@ import (
 	"github.com/addp/common/dataitem"
 	"github.com/addp/common/format"
 	commonjson "github.com/addp/common/jsonmap"
+	"github.com/addp/meta/internal/metaattr"
 	"github.com/addp/meta/internal/models"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
+
+const wholeDescendants = `WITH RECURSIVE scope(id) AS (
+		SELECT id FROM meta.meta_node WHERE id = ? AND tenant_id = ? AND engine_id = ?
+		UNION SELECT n.id FROM meta.meta_node n JOIN scope s ON n.parent_node_id = s.id
+		WHERE n.tenant_id = ? AND n.engine_id = ?
+	) SELECT id FROM scope`
+
+// LockComposition takes existing component and primary rows before any
+// item trigger advances the tenant counters. Use the same item order as
+// inventory reconciliation, then nodes. Cleanup still decides membership.
+func (r *ScanRepository) LockComposition(ctx context.Context, root *models.MetaNode, primary models.MetaItem, claims []string, whole bool) error {
+	if !whole && len(claims) == 0 {
+		return nil
+	}
+	db := r.db.WithContext(ctx)
+	target := db.Where("id = ?", primary.ID)
+	if primary.ID == 0 {
+		fp, err := r.generateFingerprint(root.EngineID, root, primary.ItemType, primary.Name, primary.FullName, metaattr.Normalize(primary.Attributes))
+		if err != nil {
+			return err
+		}
+		target = db.Where("fingerprint = ?", fp)
+	}
+	if len(claims) > 0 {
+		target = target.Or("item_type = ? AND full_name IN ?", primary.ItemType, claims)
+	}
+	args := []any{root.ID, root.TenantID, root.EngineID, root.TenantID, root.EngineID}
+	if whole {
+		target = target.Or("node_id IN ("+wholeDescendants+")", args...)
+	}
+	var ids []uint
+	lock := func(model any, filter *gorm.DB) error {
+		return db.Unscoped().Model(model).Where("tenant_id = ? AND engine_id = ?", root.TenantID, root.EngineID).
+			Where(filter).Order("id").Clauses(clause.Locking{Strength: "UPDATE"}).Pluck("id", &ids).Error
+	}
+	if err := lock(&models.MetaItem{}, target); err != nil {
+		return err
+	}
+	if whole {
+		return lock(&models.MetaNode{}, db.Where("id IN ("+wholeDescendants+") AND id <> ?", append(args, root.ID)...))
+	}
+	return nil
+}
 
 // DeleteClaimedSingleItems removes only independent components claimed by a persisted item.
 // Call in the same transaction as persistence; fullNames is an exact visible claim set.
@@ -60,13 +105,8 @@ func (r *ScanRepository) ReconcileWholeScope(item *models.MetaItem) ([]models.Me
 		!((item.ItemType == "object" && root.NodeType == "prefix") || (item.ItemType == "file" && root.NodeType == "dir")) {
 		return nil, fmt.Errorf("whole scope owner mismatch")
 	}
-	const descendants = `WITH RECURSIVE scope(id) AS (
-		SELECT id FROM meta.meta_node WHERE id = ? AND tenant_id = ? AND engine_id = ?
-		UNION SELECT n.id FROM meta.meta_node n JOIN scope s ON n.parent_node_id = s.id
-		WHERE n.tenant_id = ? AND n.engine_id = ?
-	) SELECT id FROM scope`
 	args := []interface{}{root.ID, item.TenantID, item.EngineID, item.TenantID, item.EngineID}
-	query := "node_id IN (" + descendants + ") AND tenant_id = ? AND engine_id = ? AND id <> ?"
+	query := "node_id IN (" + wholeDescendants + ") AND tenant_id = ? AND engine_id = ? AND id <> ?"
 	itemArgs := append(append([]interface{}{}, args...), item.TenantID, item.EngineID, item.ID)
 	var removed []models.MetaItem
 	if err := r.db.Unscoped().Where(query, itemArgs...).Find(&removed).Error; err != nil {
@@ -76,7 +116,7 @@ func (r *ScanRepository) ReconcileWholeScope(item *models.MetaItem) ([]models.Me
 		return nil, err
 	}
 	nodeArgs := append(append([]interface{}{}, args...), root.ID)
-	if err := r.db.Unscoped().Where("id IN ("+descendants+") AND id <> ?", nodeArgs...).Delete(&models.MetaNode{}).Error; err != nil {
+	if err := r.db.Unscoped().Where("id IN ("+wholeDescendants+") AND id <> ?", nodeArgs...).Delete(&models.MetaNode{}).Error; err != nil {
 		return nil, err
 	}
 	return removed, nil

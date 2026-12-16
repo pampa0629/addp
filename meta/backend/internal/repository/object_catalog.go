@@ -77,7 +77,15 @@ func (r *ScanRepository) SoftDeleteMissingObjectItems(ctx context.Context, root 
 				missing = append(missing, item.Fingerprint)
 			}
 		}
-		now := time.Now()
+		// Lock the inventory first, then stage *all* deletion records before
+		// item triggers take tenant-wide authorization and Catalog locks.
+		// Delivery cannot see this staging until the whole inventory commits.
+		slices.Sort(missing)
+		type itemBatch struct {
+			keys      []string
+			operation any
+		}
+		var updates []itemBatch
 		for batch := range slices.Chunk(missing, commonclient.ManagerContentBatchLimit) {
 			var prior []models.ObjectIndexDeletion
 			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("fingerprint IN ?", batch).Order("fingerprint").Find(&prior).Error; err != nil {
@@ -90,18 +98,15 @@ func (r *ScanRepository) SoftDeleteMissingObjectItems(ctx context.Context, root 
 				}
 			}
 			operationID := uuid.NewString()
+			var args []any
 			var deletions []models.ObjectIndexDeletion
 			for _, fingerprint := range batch {
-				id := pending[fingerprint]
-				if id == "" {
-					id = operationID
+				if id := pending[fingerprint]; id != "" {
+					args = append(args, fingerprint, id)
+				} else {
 					deletions = append(deletions, models.ObjectIndexDeletion{
-						Fingerprint: fingerprint, TenantID: root.TenantID, EngineID: root.EngineID, OperationID: id,
+						Fingerprint: fingerprint, TenantID: root.TenantID, EngineID: root.EngineID, OperationID: operationID,
 					})
-				}
-				if err := tx.Model(&models.MetaItem{}).Where("fingerprint = ?", fingerprint).
-					Updates(map[string]any{"deleted_at": now, "index_delete_operation_id": id}).Error; err != nil {
-					return err
 				}
 			}
 			if len(deletions) > 0 {
@@ -111,6 +116,24 @@ func (r *ScanRepository) SoftDeleteMissingObjectItems(ctx context.Context, root 
 				}).Create(&deletions).Error; err != nil {
 					return err
 				}
+			}
+			var operation any = operationID
+			if len(args) > 0 {
+				// Pending members must remain in their original Manager operation.
+				operation = gorm.Expr("CASE fingerprint"+strings.Repeat(" WHEN ? THEN ?", len(args)/2)+" ELSE ? END", append(args, operationID)...)
+			}
+			updates = append(updates, itemBatch{batch, operation})
+		}
+		now := time.Now()
+		for _, update := range updates {
+			result := tx.Model(&models.MetaItem{}).
+				Where("tenant_id = ? AND engine_id = ? AND fingerprint IN ?", root.TenantID, root.EngineID, update.keys).
+				Updates(map[string]any{"deleted_at": now, "index_delete_operation_id": update.operation})
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected != int64(len(update.keys)) {
+				return fmt.Errorf("object inventory deletion: updated %d of %d locked items", result.RowsAffected, len(update.keys))
 			}
 		}
 		return nil
