@@ -249,6 +249,9 @@ class SelectImageServicesTest(unittest.TestCase):
         self.init_history()
         before = self.commit("Makefile", MAKEFILE)
         updated = MAKEFILE.replace(
+            "$(MAKE) test-dev-lifecycle test-online-runner -j1",
+            "$(MAKE) test-dev-lifecycle $${PLATFORM_ONLINE_TARGETS:-test-online-runner} -j1",
+        ).replace(
             "\t@$(MAKE) test-vector-topology-capacity-runner\n", "",
         ).replace(
             "\t@$(MAKE) test-python-ci-registration\n", "\t@$(MAKE) test-vector-topology-capacity-runner\n",

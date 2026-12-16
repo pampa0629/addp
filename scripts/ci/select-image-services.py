@@ -49,6 +49,7 @@ PLATFORM_TEST_RECIPES = re.compile(
 )
 PLATFORM_TEST_COMMAND = re.compile(
     rb"\t@(?:\$\(MAKE\)(?: test-[a-z0-9-]+)+(?: -j1)?"
+    rb"|\$\(MAKE\) test-dev-lifecycle \$\$\{PLATFORM_ONLINE_TARGETS:-test-online-runner\} -j1"
     rb"|python3 scripts/(?:ci|test)/[a-z0-9-]+_test\.py"
     rb'|python3 scripts/ci/check-python-ci-registration\.py --repository "\$\(CURDIR\)")'
 )

@@ -396,6 +396,8 @@ jobs:
         id: platform-gate
         if: steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true'
         # Includes Backend-owned schema startup, Worker ordering, Swagger cache invalidation and lifecycle concurrency tests.
+        env:
+          PLATFORM_ONLINE_TARGETS: ${{ steps.changed-whitespace.outputs.online_targets }}
         run: make test-platform-checks
 
       - name: Check build registration and changed deployment documentation
