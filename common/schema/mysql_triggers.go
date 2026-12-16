@@ -21,6 +21,13 @@ type mysqlTrigger struct {
 }
 
 func CheckMySQLTriggers(conn *gorm.DB, scripts []string) error {
+	return UpgradeMySQLTriggers(conn, scripts, nil)
+}
+
+// UpgradeMySQLTriggers accepts an exact predecessor body for a specific replacement.
+// Validate every binding before dropping anything. The owner revision remains
+// pending across the DBA handoff, including a stop between DROP and CREATE.
+func UpgradeMySQLTriggers(conn *gorm.DB, scripts []string, previousBodies map[string]string) error {
 	var account string
 	if err := conn.Raw("SELECT CURRENT_USER()").Row().Scan(&account); err != nil {
 		return err
@@ -61,21 +68,24 @@ func CheckMySQLTriggers(conn *gorm.DB, scripts []string) error {
 		want := mysqlTrigger{Name: header[1], Timing: header[2], Event: header[3],
 			TableName: header[4], Body: strings.TrimSpace(script[len(header[0]):]), Definer: account, Position: positions[group]}
 		found, ok := byName[want.Name]
-		if !ok {
-			statement := strings.TrimSpace(script)
-			if !oceanBase {
-				statement = strings.Replace(statement, "CREATE TRIGGER", "CREATE DEFINER="+definer+" TRIGGER", 1)
+		if ok {
+			if oceanBase {
+				// OceanBase includes the declaration, minus CREATE, in action_statement.
+				found.Body = strings.TrimSpace(strings.TrimPrefix(found.Body, strings.TrimPrefix(header[0], "CREATE ")))
 			}
-			missing = append(missing, statement)
-			continue
+			if found == want {
+				continue
+			}
+			if !matchesPredecessor(found, want, previousBodies[script]) {
+				return fmt.Errorf("installed MySQL trigger %s differs in definition, definer or order", want.Name)
+			}
+			missing = append(missing, "DROP TRIGGER IF EXISTS "+want.Name)
 		}
-		if oceanBase {
-			// OceanBase includes the declaration, minus CREATE, in action_statement.
-			found.Body = strings.TrimSpace(strings.TrimPrefix(found.Body, strings.TrimPrefix(header[0], "CREATE ")))
+		statement := strings.TrimSpace(script)
+		if !oceanBase {
+			statement = strings.Replace(statement, "CREATE TRIGGER", "CREATE DEFINER="+definer+" TRIGGER", 1)
 		}
-		if found != want {
-			return fmt.Errorf("installed MySQL trigger %s differs in definition, definer or order", want.Name)
-		}
+		missing = append(missing, statement)
 	}
 	for i, statement := range missing {
 		if err := conn.Exec(statement).Error; err != nil {
@@ -87,6 +97,14 @@ func CheckMySQLTriggers(conn *gorm.DB, scripts []string) error {
 		}
 	}
 	return nil
+}
+
+func matchesPredecessor(found, want mysqlTrigger, previous string) bool {
+	if previous == "" {
+		return false
+	}
+	want.Body = previous
+	return found == want
 }
 
 // PendingMySQLTriggers contains the statements a deployment DBA must apply

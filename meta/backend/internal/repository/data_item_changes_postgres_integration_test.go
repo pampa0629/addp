@@ -4,6 +4,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/addp/common/schema"
 	metaMigrations "github.com/addp/meta/migrations"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
@@ -48,6 +49,9 @@ func TestDataItemChangeMigrationAgainstPostgres(t *testing.T) {
 	if err := tx.Exec(string(structuredIdentityMigration)).Error; err != nil {
 		t.Fatalf("apply structured identity migration: %v", err)
 	}
+	if err := schema.PreparePostgresCatalogFeed(tx, "meta"); err != nil {
+		t.Fatal(err)
+	}
 	if err := tx.Exec(`INSERT INTO meta.meta_item
 		(tenant_id, engine_id, node_id, item_type, name, full_name, fingerprint, scanned_depth, attributes, created_at)
 		VALUES (7, 12, 3, 'table', 'orders', 'public.orders', 'fingerprint-1', 'deep',
@@ -63,22 +67,26 @@ func TestDataItemChangeMigrationAgainstPostgres(t *testing.T) {
 	if err := tx.Exec("DELETE FROM meta.meta_item WHERE fingerprint = 'fingerprint-1'").Error; err != nil {
 		t.Fatalf("hard delete meta_item: %v", err)
 	}
+	var count int
+	if err := tx.Raw("SELECT count(*) FROM meta.data_item_changes WHERE tenant_id=7 AND feed_seq BETWEEN 1 AND 4").Row().Scan(&count); err != nil || count != 4 {
+		t.Fatalf("committed positions %d: %v", count, err)
+	}
 	var operations []string
-	if err := tx.Raw(`SELECT operation FROM meta.data_item_changes WHERE tenant_id = 7 ORDER BY id`).Scan(&operations).Error; err != nil {
+	if err := tx.Raw(`SELECT operation FROM meta.data_item_changes WHERE tenant_id = 7 ORDER BY feed_seq`).Scan(&operations).Error; err != nil {
 		t.Fatalf("read changes: %v", err)
 	}
 	if len(operations) != 4 || operations[0] != "upsert" || operations[1] != "missing" || operations[2] != "upsert" || operations[3] != "missing" {
 		t.Fatalf("operations = %#v", operations)
 	}
 	var fieldName string
-	if err := tx.Raw(`SELECT snapshot->'fields'->0->>'name' FROM meta.data_item_changes WHERE tenant_id = 7 ORDER BY id LIMIT 1`).Scan(&fieldName).Error; err != nil {
+	if err := tx.Raw(`SELECT snapshot->'fields'->0->>'name' FROM meta.data_item_changes WHERE tenant_id = 7 ORDER BY feed_seq LIMIT 1`).Scan(&fieldName).Error; err != nil {
 		t.Fatalf("read field snapshot: %v", err)
 	}
 	if fieldName != "id" {
 		t.Fatalf("field snapshot = %q, want id", fieldName)
 	}
 	var schemaName, tableName string
-	if err := tx.Raw(`SELECT snapshot->>'schema_name', snapshot->>'table_name' FROM meta.data_item_changes WHERE tenant_id = 7 ORDER BY id LIMIT 1`).Row().Scan(&schemaName, &tableName); err != nil {
+	if err := tx.Raw(`SELECT snapshot->>'schema_name', snapshot->>'table_name' FROM meta.data_item_changes WHERE tenant_id = 7 ORDER BY feed_seq LIMIT 1`).Row().Scan(&schemaName, &tableName); err != nil {
 		t.Fatalf("read structured table identity: %v", err)
 	}
 	if schemaName != "public" || tableName != "orders" {

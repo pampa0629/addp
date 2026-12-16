@@ -2,6 +2,8 @@ package repository
 
 import (
 	"fmt"
+
+	"github.com/addp/common/schema"
 	"gorm.io/gorm"
 )
 
@@ -10,9 +12,10 @@ func migrateStandardCatalogChanges(db *gorm.DB) error {
 	if db.Dialector.Name() != "postgres" {
 		return nil
 	}
+	if err := schema.PreparePostgresCatalogFeed(db, "standard"); err != nil {
+		return err
+	}
 	statements := []string{
-		`CREATE INDEX IF NOT EXISTS idx_standard_catalog_changes_tenant_id ON standard.catalog_resource_changes (tenant_id,id)`,
-		`CREATE INDEX IF NOT EXISTS idx_standard_catalog_changes_source ON standard.catalog_resource_changes (tenant_id,source_type,source_identity,id DESC)`,
 		`DROP TRIGGER IF EXISTS trg_standard_metric_catalog_change ON standard.metric_definitions`,
 		`DROP FUNCTION IF EXISTS standard.capture_metric_catalog_change()`,
 		`CREATE OR REPLACE FUNCTION standard.catalog_resource_snapshot(kind TEXT, resource_id BIGINT) RETURNS JSONB LANGUAGE plpgsql STABLE AS $fn$
@@ -48,7 +51,7 @@ func migrateStandardCatalogChanges(db *gorm.DB) error {
   IF TG_ARGV[1]='id' AND TG_OP='DELETE' THEN
    operation:='missing';
    SELECT c.snapshot INTO snapshot FROM standard.catalog_resource_changes c
-    WHERE c.tenant_id=(changed->>'tenant_id')::BIGINT AND c.source_type=TG_ARGV[0] AND c.source_identity=resource_id ORDER BY c.id DESC LIMIT 1;
+    WHERE c.tenant_id=(changed->>'tenant_id')::BIGINT AND c.source_type=TG_ARGV[0] AND c.source_identity=resource_id ORDER BY c.feed_seq DESC LIMIT 1;
    snapshot:=COALESCE(snapshot,jsonb_build_object('name',changed->>'code'))||jsonb_strip_nulls(jsonb_build_object('tenant_id',changed->'tenant_id','version',changed->'version','code',changed->>'code','object_kind',TG_ARGV[0],'scope_type',changed->>'scope_type','domain_id',changed->>'owner_domain_id'));
   END IF;
   IF snapshot IS NOT NULL THEN

@@ -3,13 +3,14 @@ package repository
 import (
 	"context"
 	"fmt"
-	"github.com/addp/standard/internal/models"
-	"gorm.io/driver/postgres"
-	"gorm.io/gorm"
 	"os"
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/addp/standard/internal/models"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
 )
 
 func TestPostgresCatalogFiveStandardTypesCaptureRevisionsAndRollback(t *testing.T) {
@@ -77,7 +78,7 @@ func TestPostgresCatalogFiveStandardTypesCaptureRevisionsAndRollback(t *testing.
 			t.Fatal(err)
 		}
 		var count int64
-		if err := tx.Table("standard.catalog_resource_changes").Where("tenant_id=? AND id>?", tenant, last.ID).Count(&count).Error; err != nil || count != 0 {
+		if err := tx.Table("standard.catalog_resource_changes").Where("tenant_id=? AND feed_seq>?", tenant, last.FeedSeq).Count(&count).Error; err != nil || count != 0 {
 			t.Fatalf("rolled back changes=%d err=%v", count, err)
 		}
 
@@ -98,7 +99,7 @@ func TestPostgresCatalogFiveStandardTypesCaptureRevisionsAndRollback(t *testing.
 			t.Fatalf("%s current vs draft=%+v err=%v", cfg[0], rows, err)
 		}
 		var snapshot models.JSONB
-		if err := tx.Raw(`SELECT snapshot FROM standard.catalog_resource_changes WHERE tenant_id=? AND source_type=? AND source_identity=? ORDER BY id DESC LIMIT 1`, tenant, cfg[0], id).Row().Scan(&snapshot); err != nil {
+		if err := tx.Raw(`SELECT snapshot FROM standard.catalog_resource_changes WHERE tenant_id=? AND source_type=? AND source_identity=? ORDER BY feed_seq DESC LIMIT 1`, tenant, cfg[0], id).Row().Scan(&snapshot); err != nil {
 			t.Fatal(err)
 		}
 		if snapshot["name"] != "Changed" || snapshot["is_current"] != true {

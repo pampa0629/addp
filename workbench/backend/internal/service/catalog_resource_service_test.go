@@ -20,12 +20,8 @@ func (r *fakeCatalogResourceRepository) ListChanges(context.Context, int64, int6
 	return r.changes, nil
 }
 
-func (r *fakeCatalogResourceRepository) ListDataApplications(context.Context, int64, []string) ([]models.CatalogDataApplicationRecord, error) {
-	return r.applications, nil
-}
-
-func (r *fakeCatalogResourceRepository) LatestChangeVersions(context.Context, int64, []string) (map[string]int64, error) {
-	return r.versions, nil
+func (r *fakeCatalogResourceRepository) ListDataApplicationsWithVersions(context.Context, int64, []string) ([]models.CatalogDataApplicationRecord, map[string]int64, error) {
+	return r.applications, r.versions, nil
 }
 
 func TestCatalogResourceServiceListsAndResolvesPublishedApplication(t *testing.T) {
@@ -33,7 +29,7 @@ func TestCatalogResourceServiceListsAndResolvesPublishedApplication(t *testing.T
 	now := time.Date(2026, 8, 27, 8, 0, 0, 0, time.UTC)
 	repository := &fakeCatalogResourceRepository{
 		changes: []models.CatalogResourceChangeRow{{
-			ID: 42, TenantID: 7, SourceType: models.CatalogSourceTypeDataApplication,
+			ID: 13, FeedSeq: 42, TenantID: 7, SourceType: models.CatalogSourceTypeDataApplication,
 			SourceIdentity: id, Operation: "upsert", Snapshot: commonModels.JSONMap{"name": "Application"}, ObservedAt: now,
 		}},
 		applications: []models.CatalogDataApplicationRecord{{
@@ -45,7 +41,7 @@ func TestCatalogResourceServiceListsAndResolvesPublishedApplication(t *testing.T
 	service := NewCatalogResourceService(repository)
 
 	changes, err := service.ListChanges(context.Background(), 7, "", 200)
-	if err != nil || changes.SchemaVersion != models.CatalogResourceChangesSchemaVersion || len(changes.Changes) != 1 || changes.Changes[0].SourceVersion != "00000000000000000042" {
+	if err != nil || changes.NextCursor != "NDI" || changes.SchemaVersion != models.CatalogResourceChangesSchemaVersion || len(changes.Changes) != 1 || changes.Changes[0].ChangeID != "MTM" || changes.Changes[0].SourceVersion != "00000000000000000042" {
 		t.Fatalf("ListChanges() result=%#v error=%v", changes, err)
 	}
 	resolved, err := service.Resolve(context.Background(), 7, []models.CatalogReference{{SourceType: models.CatalogSourceTypeDataApplication, SourceIdentity: id}})

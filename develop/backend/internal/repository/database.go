@@ -88,16 +88,15 @@ func migrateCatalogDevTaskChanges(db *gorm.DB) error {
 		if err := tx.Exec("SELECT pg_advisory_xact_lock(?)", int64(2026082605)).Error; err != nil {
 			return fmt.Errorf("acquire Develop catalog schema lock: %w", err)
 		}
+		if err := schema.PreparePostgresCatalogFeed(tx, "develop"); err != nil {
+			return err
+		}
 		statements := []string{
 			`CREATE TABLE IF NOT EXISTS develop.data_migrations (
 				version BIGINT PRIMARY KEY,
 				name TEXT NOT NULL,
 				applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 			)`,
-			`CREATE INDEX IF NOT EXISTS idx_develop_catalog_changes_tenant_id
-				ON develop.catalog_resource_changes (tenant_id, id)`,
-			`CREATE INDEX IF NOT EXISTS idx_develop_catalog_changes_source
-				ON develop.catalog_resource_changes (tenant_id, source_type, source_identity, id DESC)`,
 			`INSERT INTO develop.catalog_resource_changes (
 				tenant_id, source_type, source_identity, operation, snapshot, observed_at
 			)

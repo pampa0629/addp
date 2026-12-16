@@ -10,6 +10,7 @@ import (
 )
 
 type CatalogResourceChangeRow struct {
+	FeedSeq        int64 `gorm:"->;-:migration"`
 	ID             int64
 	SourceType     string
 	SourceIdentity int64
@@ -26,15 +27,15 @@ func NewCatalogResourceRepository(db *gorm.DB) *CatalogResourceRepository {
 	return &CatalogResourceRepository{db: db}
 }
 
-func (r *CatalogResourceRepository) ListChanges(ctx context.Context, tenantID, afterID int64, limit int) ([]CatalogResourceChangeRow, error) {
+func (r *CatalogResourceRepository) ListChanges(ctx context.Context, tenantID, afterSeq int64, limit int) ([]CatalogResourceChangeRow, error) {
 	var rows []CatalogResourceChangeRow
 	err := r.db.WithContext(ctx).Raw(`
-		SELECT id, source_type, source_identity, operation, snapshot, observed_at
+		SELECT feed_seq, id, source_type, source_identity, operation, snapshot, observed_at
 		FROM model.catalog_resource_changes
-		WHERE tenant_id = ? AND id > ?
-		ORDER BY id ASC
+		WHERE tenant_id = ? AND feed_seq > ?
+		ORDER BY feed_seq ASC
 		LIMIT ?
-	`, tenantID, afterID, limit).Scan(&rows).Error
+	`, tenantID, afterSeq, limit).Scan(&rows).Error
 	if err != nil {
 		return nil, fmt.Errorf("list Model catalog resource changes: %w", err)
 	}

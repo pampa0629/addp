@@ -52,7 +52,7 @@ func TestMetaCleanupChangesAgainstMySQL(t *testing.T) {
 		t.Fatal("installed facts have no initial revision", itemBefore, nodeBefore)
 	}
 	initial := changes(db, 8, "")
-	if len(initial.Changes) != 1 || initial.Changes[0].Operation != "upsert" || initial.Changes[0].SourceIdentity != "fk-gate-item" {
+	if len(initial.Changes) != 1 || initial.Changes[0].SourceVersion != "00000000000000000001" || initial.Changes[0].Operation != "upsert" || initial.Changes[0].SourceIdentity != "fk-gate-item" {
 		t.Fatalf("initial Catalog page: %+v", initial)
 	}
 	rollback := errors.New("roll back fixture cleanup")
@@ -73,7 +73,7 @@ func TestMetaCleanupChangesAgainstMySQL(t *testing.T) {
 			}
 			change := page.Changes[0]
 			if change.Operation != "missing" || change.SourceIdentity != initial.Changes[0].SourceIdentity ||
-				change.SourceVersion <= initial.Changes[0].SourceVersion || change.Snapshot["schema_name"] != "orders" || change.Snapshot["table_name"] != "fk gate" {
+				change.SourceVersion != "00000000000000000002" || change.Snapshot["schema_name"] != "orders" || change.Snapshot["table_name"] != "fk gate" {
 				t.Fatalf("wrong Catalog deletion: %+v", change)
 			}
 			for _, tenant := range []uint{7, 8} {
