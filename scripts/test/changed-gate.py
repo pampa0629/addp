@@ -809,6 +809,10 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
                 if changed & registry_docs:
                     validate_documentation(repository, base, sorted(changed & registry_docs))
                 platform_checks = "system"
+            elif changed == {"engines/spark-workflow/spark_dependencies.py"}:
+                # Connector loading is exercised by Spark workflow and its real
+                # storage integrations. Keep all independent selectors enabled.
+                platform_checks = "preflight"
             elif changed and changed <= transfer_progress:
                 platform_checks = "transfer"
             elif changed and changed <= queue:

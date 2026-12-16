@@ -315,10 +315,8 @@ const handleSearchResultSelect = async (result) => {
   try {
     const revealed = await store.revealLocator(locator)
     if (!revealed) return
-    const node = revealed.node || resultNode
-    await scrollToLocatedNode(revealed.path || [], revealed.locator || locator)
-    if (store.selectedLocator !== revealed.locator) return
-    await handleNodeSelect({ node, locator: revealed.locator || locator })
+    const selected = await selectLocatedNode(revealed.path, revealed.node || resultNode, revealed.locator || locator)
+    if (!selected) return
     ElMessage.success(t('manager.explorer.locateSuccess'))
   } catch (error) {
     console.error('定位资源失败:', error)
@@ -396,16 +394,28 @@ const handleOpenNode = async (locator) => {
 
 const scrollToLocatedNode = async (path, locator) => {
   await nextTick()
+  if (store.selectedLocator !== locator) return false
   if (await treeRef.value?.scrollToNode(locator, { block: 'center' })) {
     return true
   }
   for (let i = path.length - 1; i >= 0; i -= 1) {
+    if (store.selectedLocator !== locator) return false
     const fallbackLocator = path[i]?.locator || path[i]?.id
     if (fallbackLocator && await treeRef.value?.scrollToNode(fallbackLocator, { block: 'center' })) {
       return true
     }
   }
   return false
+}
+
+// 祖先链已确认目标。只有树的滚动需要等展开动画，预览可以同时开始。
+const selectLocatedNode = async (path, node, locator, options) => {
+  if (store.selectedLocator !== locator) return false
+  await Promise.all([
+    scrollToLocatedNode(path || [], locator),
+    handleNodeSelect({ node, locator }, options)
+  ])
+  return store.selectedLocator === locator
 }
 
 const ensureEnginesLoaded = () => {
@@ -462,9 +472,8 @@ const locateRouteLocator = async (targetLocator, options = {}) => {
   if (!revealed) return
   const revealedLocator = revealed.locator || targetLocator
   const targetNode = revealed.node || nodeContextFromLocator(revealedLocator, { type: loc.type })
-  await scrollToLocatedNode(revealed.path || [], revealedLocator)
-  if (store.selectedLocator !== revealedLocator) return
-  await handleNodeSelect({ node: targetNode, locator: revealedLocator }, { updateRoute: false })
+  const selected = await selectLocatedNode(revealed.path, targetNode, revealedLocator, { updateRoute: false })
+  if (!selected || route.name !== 'DataExplorer' || route.query.locator !== targetLocator) return
 
   if (revealedLocator !== targetLocator) {
     await replaceDataExplorerRoute(revealedLocator, activeTab.value)

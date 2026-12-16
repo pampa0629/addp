@@ -4888,6 +4888,16 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
                 test.write_text(code)
                 self.assertIn(missing, CHECK.execution_runner_ci_inputs(self.repository))
 
+    def test_execution_follows_direct_spark_connector_import(self):
+        connector = "engines/spark-workflow/spark_dependencies.py"
+        (self.repository / connector).parent.mkdir(parents=True, exist_ok=True)
+        (self.repository / connector).touch()
+        reader = self.repository / "scripts/reader.py"
+        reader.parent.mkdir(exist_ok=True)
+        reader.write_text("from spark_dependencies import configure_spark_dependencies\n")
+        (self.repository / "Makefile").write_text("test-execution-online-ci-runner:\n\t@python3 scripts/reader.py\n")
+        self.assertIn(connector, CHECK.execution_runner_ci_inputs(self.repository))
+
     def test_execution_distinguishes_raster_fixture_source_from_executed_imports(self):
         makefile = self.repository / "Makefile"
         fixture = "engines/geopython-workflow/test_online_surface_area_fixture.py"
@@ -4978,7 +4988,8 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
         code_sha = git("rev-parse", "HEAD")
         # The workflow projects a verified image-only round onto an empty range.
         cases.append(("push", code_sha, code_sha, False))
-        for relative in ("engines/geopython-workflow/operators/raster_compute.py",
+        for relative in ("engines/spark-workflow/spark_dependencies.py",
+                         "engines/geopython-workflow/operators/raster_compute.py",
                          "engines/geopython-workflow/test_raster_compute.py", "docs/spec/workflow/栅格算子契约.md",
                          "common/schema/execution_resources_test.go", "docs/books/unrelated.md", "docs/plan/unrelated.md",
                          "common/CLAUDE.md", "common/README.md",
