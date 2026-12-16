@@ -583,12 +583,26 @@ def select_runtime_jobs(repository: Path, environment: dict[str, str]) -> None:
     )
     runtime_inputs["spark-workflow"] = ("engines/spark-workflow/*", "common-python/*")
     runtime_inputs = {runtime: (*inputs, *python_setup) for runtime, inputs in runtime_inputs.items()}
+    # Only the manual SGM entry check reads unrelated workflow text.
+    # Check the exact revision, including during historical and scheduled selection.
+    if any(path.startswith(".github/workflows/") and path.endswith((".yml", ".yaml")) for path in files):
+        manual = "make test-engines-supermap-sgm"
+        result = subprocess.run(
+            ["git", "grep", "-lF", manual, environment["ADDP_CI_HEAD"], "--",
+             ".github/workflows/*.yml", ".github/workflows/*.yaml"],
+            cwd=repository, stdout=subprocess.PIPE, text=True,
+        )
+        if result.returncode == 0:
+            raise MODULE_GATE.ModuleGateError(f"{manual} is manual only: {result.stdout.strip()}")
+        if result.returncode != 1:
+            result.check_returncode()
     runtime_inputs["supermap-workflow"] = (
         "engines/supermap-workflow/*", "scripts/test/engines-supermap-sgm-gate.sh",
         *sorted(SUPERMAP_TABLE_INPUTS),
-        "scripts/test/supermap-sgm-*.py", "scripts/ci/check-t2-ci-registration.py", ".github/workflows/*.yml",
+        "scripts/test/supermap-sgm-*.py", "scripts/ci/check-t2-ci-registration.py",
     )
     make_changes = scoped_make_changes(repository, base, environment["ADDP_CI_HEAD"]) if "Makefile" in files else frozenset()
+    job_names = {"jupyter": "jupyter-runtime-tests", "supermap-workflow": "supermap-workflow-core-tests"}
     related_targets = {"document-workflow": "test-document-native", "pointcloud-workflow": "test-pointcloud-native",
                        "supermap-workflow": "test-engines-supermap-sgm"}
     with Path(environment["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
@@ -599,9 +613,8 @@ def select_runtime_jobs(repository: Path, environment: dict[str, str]) -> None:
             patterns = (*shared, *inputs)
             matches = [path for path in files if any(fnmatchcase(path, pattern) for pattern in patterns)
                        or (runtime == "geopython-workflow" and geopython_fixture_input(path))]
-            # SuperMap checks the text of every workflow, even unrelated jobs.
-            job = "jupyter-runtime-tests" if runtime == "jupyter" else f"{runtime}-tests"
-            if runtime != "supermap-workflow" and job in unchanged:
+            job = job_names.get(runtime, f"{runtime}-tests")
+            if job in unchanged:
                 matches.remove(platform)
             if make_changes and not make_targets_read_changes(repository, targets, make_changes):
                 matches = [path for path in matches if path != "Makefile"]
