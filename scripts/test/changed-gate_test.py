@@ -548,6 +548,36 @@ class ChangedGateTest(unittest.TestCase):
                     self.assertEqual(fields.get("selector_suite"), suite)
                     self.assertEqual(fields["platform_checks"], "selector" if suite else "full")
 
+    def test_full_platform_scopes_only_online_for_reviewed_ci_inputs(self):
+        base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+        output = self.repository / ".git" / "scope"
+        env = {"ADDP_CI_PR_BASE": base, "ADDP_CI_BEFORE": base, "ADDP_CI_HEAD": "HEAD",
+               "GITHUB_OUTPUT": str(output)}
+        shared = [".github/workflows/platform-ci.yml", "docs/spec/testing/CI与交付规范.md",
+                  "scripts/ci/check-online-ci-registration_test.py"]
+        build = shared + ["scripts/ci/check-build-registration.py", "scripts/ci/check-build-registration_test.py",
+                          "scripts/test/changed-gate.py", "scripts/test/changed-gate_test.py"]
+        online = shared + ["scripts/ci/check-online-ci-registration.py"]
+        owners = {"test-online-registration-unit", "test-online-dispatcher-unit", "test-redis-core-online-runner",
+                  "test-notebook-storage-online-runner", "test-workflow-runtime-health-online-runner"}
+        consumers = {"test-execution-retention-online-runner", "test-execution-events-pagination-runner",
+                     "test-catalog-browser-local-runner", "test-sql-pool-online-runner", "test-highgo-online-runner",
+                     "test-raster-image-export-online-runner", "test-manager-sgm-local-runner",
+                     "test-quality-online-runner"}
+        for paths, expected in (
+            (build, owners), (online, owners | consumers), ([], set()),
+            (online + ["Makefile"], set()), (build + ["scripts/test/online-gate.py"], set()),
+            (build + ["common/execution/events.go"], set()), (online + ["unregistered"], set()),
+        ):
+            for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
+                with self.subTest(paths=paths, event=event), patch.object(MODULE, "changed_files_between", return_value=paths):
+                    output.write_text("")
+                    MODULE.select_platform_scope(self.repository, env | {"ADDP_CI_EVENT": event})
+                    fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                    self.assertEqual((fields["scope"], fields["platform_checks"]), ("full", "full"))
+                    self.assertEqual(set(fields.get("online_targets", "").split()),
+                                     expected if event in ("pull_request", "push") else set())
+
     def test_go_package_tests_keep_workspace_but_only_preflight_platform(self):
         def git(*args):
             return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",

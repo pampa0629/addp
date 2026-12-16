@@ -922,8 +922,40 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
                 platform_checks = "frontend"
     else:
         subprocess.run(["git", "show", "--check", "--format=", head], cwd=repository, check=True)
+
+    def platform_online_targets(files: list[str]) -> list[str]:
+        # Only narrow the Online part of the full platform gate. Never turn a
+        # changed filename into a Make argument. Empty output means full coverage.
+        controls = set(files) - {"docs/spec/testing/CI与交付规范.md"}
+        registration = "scripts/ci/check-online-ci-registration.py"
+        if not controls or not controls <= {
+            ".github/workflows/platform-ci.yml",
+            "scripts/test/changed-gate.py", "scripts/test/changed-gate_test.py",
+            "scripts/ci/check-build-registration.py", "scripts/ci/check-build-registration_test.py",
+            registration, "scripts/ci/check-online-ci-registration_test.py",
+        }:
+            return []
+        # These checks are owned by Platform, not the independent Execution job.
+        targets = [
+            "test-online-registration-unit", "test-online-dispatcher-unit",
+            "test-redis-core-online-runner", "test-notebook-storage-online-runner",
+            "test-workflow-runtime-health-online-runner",
+        ]
+        if registration in controls:
+            # Direct imports of the registration module. HTTP and Trace already
+            # run through test-dev-lifecycle in the same Make invocation.
+            targets.extend([
+                "test-execution-retention-online-runner", "test-execution-events-pagination-runner",
+                "test-catalog-browser-local-runner", "test-sql-pool-online-runner",
+                "test-highgo-online-runner", "test-raster-image-export-online-runner",
+                "test-manager-sgm-local-runner", "test-quality-online-runner",
+            ])
+        return targets
+
     with Path(environment["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
         output.write(f"scope={scope}\nbase={base}\nplatform_checks={platform_checks}\n")
+        if base and platform_checks == "full" and (targets := platform_online_targets(files)):
+            output.write(f"online_targets={' '.join(targets)}\n")
         if platform_checks == "selector":
             # Only narrow the existing selector gate. A change to either
             # shared selector or a mixed maintenance PR keeps all consumers.

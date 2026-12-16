@@ -116,6 +116,8 @@ PR 和主线推送仅修改 DEM 平均、剖面、平面或切向曲率的 Onlin
 - 仅改 Online 登记或其单测，预检追加变更范围测试以覆盖曲率选择，随后保留 Online 登记和单测。
 - 共享选择器实现、混合维护改动、缺少或无法识别专项标记时，预检追加镜像选择、模块选择和变更范围测试，随后保留 Online、T2 登记和模块门禁测试。
 
+PR 和主线推送已进入完整平台检查时，若差异仅涉及 Platform 工作流、变更选择脚本、构建登记、Online 登记及对应单测，可同时修改本规范，平台内部只执行相关 Online 检查。保留全量登记、分发器、Redis HTTP、Notebook 存储与 Runtime 健康检查。修改 Online 登记实现时，追加直接读取它的执行事件、Catalog、连接池、瀚高、栅格导出、Manager 和 Quality 用例。HTTP 和 Trace 由同一次 Make 调用的开发生命周期检查覆盖。混入其他文件、缺少比较基线、定时和手动完整检查均执行 `test-online-runner`。独立 Execution 作业按原规则选择。
+
 Go workspace 和 Runtime 的选择函数须仅由各自的命令分支调用。平台专项仍核对函数签名、命令分派、共享逻辑和平台自身的范围判定。Go、CDC JVM、Runtime 和 Production Owner 各自独立选路。涉及前端选择行为、工作流、构建入口、业务代码或无法核实差异时，保留原范围。主线定时无基线时执行完整验证。
 
 `changed-gate.py` 仅改文档判定或选择器专项判定时，不因此启动 Go workspace、CDC JVM 和 Production Owner。仅修改独立的 `select_platform_scope` 或 `select_runtime_jobs` 函数体时，Go workspace 和 CDC JVM 不随之启动。平台仍检查对应选路，新增共享引用或改变命令分派时仍执行原有检查。Go 测试直接引用的文件仍按实际读取关系验证。仅改 Go 工作区或平台一致性选择函数的内部逻辑时，不因此启动 Runtime。独立的 `--runtime-paths` 分支内部调整不影响前端矩阵和 Runtime。保留对共享输入、命令分派及 Runtime 选择逻辑的校验，混合修改仍按各 Runtime 自身输入选路。
