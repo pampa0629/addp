@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/addp/common/httptrace"
 	"io"
 	"net/http"
 	"net/url"
@@ -13,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/addp/common/httptrace"
 )
 
 type ServiceTokenProvider interface {
@@ -68,6 +69,7 @@ type OAuthServiceTokenSource struct {
 	clientSecret         string
 	httpClient           *http.Client
 	mu                   sync.Mutex
+	nextSweep            time.Time
 	cache                map[string]cachedServiceToken
 	now                  func() time.Time
 	authorizationVersion func(context.Context, string) (int64, error)
@@ -156,22 +158,94 @@ func (s *OAuthServiceTokenSource) invalidate(cacheKey, rejectedToken string) {
 	}
 }
 
+type sweepTokenKey struct{}
+
+// ErrSweepInterrupted tells a single-writer sweep to handle pending reads first.
+var ErrSweepInterrupted = errors.New("tenant token wait interrupted by pending read")
+
+// WithTenantSweep paces only new tenant token exchanges in background scans.
+// A non-nil wake channel lets the worker yield to an interactive request.
+func WithTenantSweep(ctx context.Context, wake <-chan struct{}) context.Context {
+	return context.WithValue(ctx, sweepTokenKey{}, wake)
+}
+
 func (s *OAuthServiceTokenSource) token(ctx context.Context, cacheKey string, contextValues url.Values) (string, error) {
+	wake, sweep := ctx.Value(sweepTokenKey{}).(<-chan struct{})
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		token, delay, err := s.tryToken(ctx, cacheKey, contextValues, sweep && cacheKey != "platform")
+		if delay <= 0 {
+			return token, err
+		}
+		// Wait outside the source lock. Recheck the cache, version and budget
+		// after waking, since a foreground call may have refreshed this token.
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return "", ctx.Err()
+		case <-wake:
+			timer.Stop()
+			return "", ErrSweepInterrupted
+		case <-timer.C:
+		}
+	}
+}
+
+func (s *OAuthServiceTokenSource) tryToken(ctx context.Context, cacheKey string, contextValues url.Values, sweep bool) (string, time.Duration, error) {
 	var version int64
 	if s.authorizationVersion != nil {
 		var err error
 		version, err = s.authorizationVersion(ctx, s.clientID)
 		if err != nil || version <= 0 {
-			return "", errors.New("service authorization version unavailable")
+			return "", 0, errors.New("service authorization version unavailable")
 		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now().UTC()
 	if cached, exists := s.cache[cacheKey]; exists && cached.version == version && cached.expiresAt.After(now.Add(30*time.Second)) {
-		return cached.value, nil
+		return cached.value, 0, nil
 	}
 
+	if sweep && s.nextSweep.After(now) {
+		return "", s.nextSweep.Sub(now), nil
+	}
+	token, err := s.exchange(ctx, cacheKey, contextValues, version, now, sweep)
+	return token, 0, err
+}
+
+// The issuer reports the end of its minute window truncated to Unix seconds.
+// Spread scans over half the remaining budget, leaving room for first reads
+// and platform requests. The server still enforces the limit for every call.
+func (s *OAuthServiceTokenSource) observeBudget(h http.Header, sweep bool) {
+	limit, err := strconv.ParseInt(h.Get("X-RateLimit-Limit"), 10, 32)
+	if err != nil || limit <= 0 {
+		return
+	}
+	remaining, err := strconv.ParseInt(h.Get("X-RateLimit-Remaining"), 10, 32)
+	if err != nil || remaining < 0 || remaining > limit {
+		return
+	}
+	reset, err := strconv.ParseInt(h.Get("X-RateLimit-Reset"), 10, 64)
+	now := s.now()
+	if err != nil || reset < now.Unix() || reset > now.Unix()+60 {
+		return
+	}
+	window := time.Unix(reset+1, 0).Sub(now)
+	// Even near reset, avoid compressing unused slots into a final burst.
+	// A foreground exchange often starts a sequence: first read, existing
+	// reader, and registration. Give that sequence priority over scans.
+	spacing := time.Minute / time.Duration(limit)
+	if !sweep {
+		spacing *= 3
+	}
+	s.nextSweep = now.Add(max(spacing, window/time.Duration(remaining/2+1)))
+}
+
+func (s *OAuthServiceTokenSource) exchange(ctx context.Context, cacheKey string, contextValues url.Values, version int64, now time.Time, sweep bool) (string, error) {
 	form := url.Values{
 		"grant_type": {"client_credentials"},
 		"scope":      {"addp.api"},
@@ -191,6 +265,7 @@ func (s *OAuthServiceTokenSource) token(ctx context.Context, cacheKey string, co
 		return "", &ServiceTokenError{Code: "service_token_unavailable", Retryable: true}
 	}
 	defer response.Body.Close()
+	s.observeBudget(response.Header, sweep)
 	responseBody, readErr := io.ReadAll(io.LimitReader(response.Body, 8192))
 	if readErr != nil {
 		return "", &ServiceTokenError{Code: "service_token_unavailable", Retryable: true}

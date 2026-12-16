@@ -2,11 +2,13 @@ package projectionstore
 
 import (
 	"context"
+	"errors"
 	"log"
 	"sort"
 	"sync"
 	"time"
 
+	"github.com/addp/common/client"
 	"github.com/addp/common/dataprotection"
 )
 
@@ -124,6 +126,7 @@ func (r *Runner) sync(ctx context.Context) {
 	}
 	// Keep the single writer, but do not queue a first read behind the
 	// entire periodic sweep. Skip tenants already served in this pass.
+	sweep := client.WithTenantSweep(ctx, r.wake)
 	served := make(map[int64]bool)
 	for _, id := range r.tenantIDs() {
 		select {
@@ -133,8 +136,14 @@ func (r *Runner) sync(ctx context.Context) {
 			r.syncPending(ctx, served)
 		default:
 		}
-		if !served[id] {
-			r.syncAndNotify(ctx, id)
+		for !served[id] && ctx.Err() == nil {
+			err := r.syncTenant(sweep, id)
+			if errors.Is(err, client.ErrSweepInterrupted) {
+				r.syncPending(ctx, served)
+				continue
+			}
+			r.notify(ctx, id, err)
+			break
 		}
 	}
 }
@@ -147,15 +156,15 @@ func (r *Runner) syncPending(ctx context.Context, served map[int64]bool) {
 	}
 	r.mu.Unlock()
 	for _, id := range ids {
-		r.syncAndNotify(ctx, id)
+		r.notify(ctx, id, r.syncTenant(ctx, id))
 		if served != nil {
 			served[id] = true
 		}
 	}
 }
 
-func (r *Runner) syncAndNotify(ctx context.Context, tenantID int64) {
-	if err := r.syncTenant(ctx, tenantID); err != nil && ctx.Err() == nil {
+func (r *Runner) notify(ctx context.Context, tenantID int64, err error) {
+	if err != nil && ctx.Err() == nil {
 		log.Printf("Protection projection sync delayed for tenant %d: %v", tenantID, err)
 	}
 	r.mu.Lock()

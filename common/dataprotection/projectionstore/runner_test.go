@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/addp/common/client"
 	"github.com/addp/common/dataprotection"
 )
 
@@ -139,5 +140,45 @@ func TestPendingFirstReadPrecedesPeriodicSweep(t *testing.T) {
 	}
 	if len(source.tenants) != 3 || <-source.tenants != 3 || <-source.tenants != 1 || <-source.tenants != 2 {
 		t.Fatal("expected one prioritized sync and a complete sweep without duplicates")
+	}
+}
+
+type interruptedSweepSource struct {
+	runnerChangeSource
+	interrupt func()
+}
+
+func (s *interruptedSweepSource) ListProtectionProjectionChangesForTenant(ctx context.Context, id uint, cursor string, limit int) (*dataprotection.ProjectionChangesResponse, error) {
+	if s.interrupt != nil {
+		s.interrupt()
+		s.interrupt = nil
+		return nil, client.ErrSweepInterrupted
+	}
+	return s.runnerChangeSource.ListProtectionProjectionChangesForTenant(ctx, id, cursor, limit)
+}
+
+func TestPendingFirstReadInterruptsTokenWaitAndSweepResumes(t *testing.T) {
+	store, err := Migrate(openProjectionStoreDB(t), "manager", "manager", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := &interruptedSweepSource{}
+	source.tenants = make(chan uint, 8)
+	source.batch = &dataprotection.ProjectionChangesResponse{SchemaVersion: dataprotection.ProjectionChangesSchemaV1}
+	runner := NewRunner(store, source, nil, time.Hour, nil)
+	runner.tenants[1] = struct{}{}
+	runner.tenants[2] = struct{}{}
+	source.interrupt = func() {
+		runner.requestTenant(2)
+		<-runner.wake
+	}
+	runner.sync(t.Context())
+	if len(source.tenants) != 2 || <-source.tenants != 2 || <-source.tenants != 1 {
+		t.Fatal("first read should precede resumed sweep exactly once")
+	}
+	for _, id := range []int64{1, 2} {
+		if err := store.EnsureCurrent(t.Context(), id); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
