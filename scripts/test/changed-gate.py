@@ -631,6 +631,22 @@ def select_go_workspace(repository: Path, environment: dict[str, str]) -> None:
             paths = git_paths(repository, ["ls-tree", "-r", "-z", "--name-only", revision])
             modules.update(path.removesuffix("go.mod") for path in paths if Path(path).name == "go.mod")
     make_changes = scoped_make_changes(repository, base, head) if "Makefile" in files else frozenset()
+    if "Makefile" in files and not make_changes:
+        selector = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
+        original = selector["frontend_make_base"](repository, base, head)
+        # Both entry points are direct recipes. Do not infer independence
+        # if they acquire prerequisites, recursive calls or another definition.
+        if original is not None and all(
+            len(re.findall(rf"(?m)^[^:\n\t]*\b{target}\s*:", original)) == 1
+            and (recipe := re.search(rf"(?m)^{target}:[ \t]*(?:#[^\n\\]*)?\n((?:\t[^\n]*\n)+)", original))
+            and not re.search(r"\bmake\b|\$[({]MAKE[)}]|frontend|test-sql-pool-online-runner", recipe[1])
+            for target in ("test-go", "test-transfer-cdc-source-guard")
+        ):
+            files.remove("Makefile")
+    # These development scripts are not Go inputs unless read by a test or part of a Go module.
+    node_scripts = {"scripts/dev/doctor.sh", "scripts/dev/jupyter-env.sh", "scripts/dev/node-dependencies.sh",
+                    "scripts/dev/start.sh", "scripts/dev/update-element-plus.sh"}
+    node_scripts = {path for path in node_scripts if not path.startswith(tuple(modules))}
     controls = (
         ".github/workflows/platform-ci.yml", ".github/actions/ci-gate-summary/",
         "scripts/test/changed-gate.py", "go.work", "go.work.sum",
@@ -655,14 +671,15 @@ def select_go_workspace(repository: Path, environment: dict[str, str]) -> None:
             # Site packaging and the Python installer are tested by build
             # registration. Neither is compiled or read by the Go workspace.
             matches = [path for path in files if path not in {"monolith/Dockerfile.prebuilt", "monolith/deployment.py", "monolith/addp"}
-                       and not (scope_predicates_only and path == selector_path)
+                       and path not in node_scripts and not (scope_predicates_only and path == selector_path)
                        and path.startswith((*controls, *inputs))]
             # Only the Go manifest tests also read the production owner job.
             if "go-tests" in unchanged and (key == "cdc" or "production-owner-registration" in unchanged):
                 matches.remove(".github/workflows/platform-ci.yml")
             if key == "go" and not matches:
                 # Go tests also reference individual scripts and documents by name.
-                fixtures = [path for path in files if path.startswith(("scripts/test/", "docs/spec/"))]
+                fixtures = [path for path in files
+                            if path in node_scripts or path.startswith(("scripts/test/", "docs/spec/"))]
                 if fixtures:
                     args = [argument for path in fixtures for argument in ("-e", Path(path).name)]
                     reads = subprocess.run(
