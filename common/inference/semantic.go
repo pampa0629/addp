@@ -14,6 +14,7 @@ const OperationSemanticSegment = "semantic_segment"
 // SemanticExecution is the Develop-owned binding for one leased attempt.
 // The binding identifies the execution but never grants access on its own.
 type SemanticExecution struct {
+	Instance          bool                   `json:"instance,omitempty"`
 	DispatchSHA256    string                 `json:"dispatch_sha256"`
 	TenantID          uint                   `json:"tenant_id,string"`
 	ExecutionID       string                 `json:"execution_id"`

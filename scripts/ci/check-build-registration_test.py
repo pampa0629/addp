@@ -1192,7 +1192,7 @@ class BuildRegistrationTest(unittest.TestCase):
             "\t@python3 scripts/ci/select-module-gate_test.py\n\t@python3 scripts/test/changed-gate_test.py\n\n"
             "test-platform-checks:\n\t@python3 scripts/ci/update-cli-version_test.py\n"
             "\t@$(MAKE) test-format-documentation\n"
-            "\t@$(MAKE) test-dev-lifecycle test-online-runner -j1\n"
+            "\t@$(MAKE) test-dev-lifecycle $${PLATFORM_ONLINE_TARGETS:-test-online-runner} -j1\n"
             "\t@$(MAKE) test-execution-fixtures\n\t@$(MAKE) test-projection-store-ownership\n\n"
             "test-online-runner: test-redis-core-online-runner test-notebook-storage-online-runner test-online-registration-unit\n\n"
             "test-execution-fixtures:\n"
@@ -1217,7 +1217,7 @@ class BuildRegistrationTest(unittest.TestCase):
             "      - uses: actions/setup-go@sha\n        if: steps.changed-whitespace.outputs.platform_checks == 'full'\n"
             "      - run: |\n          sudo apt-get install -y --no-install-recommends ripgrep\n"
             "        if: steps.changed-whitespace.outputs.platform_checks == 'full'\n"
-            "      - run: make test-platform-checks\n        if: steps.changed-whitespace.outputs.platform_checks == 'full'\n"
+            "      - run: make test-platform-checks\n        env:\n          PLATFORM_ONLINE_TARGETS: ${{ steps.changed-whitespace.outputs.online_targets }}\n        if: steps.changed-whitespace.outputs.platform_checks == 'full'\n"
             "      - uses: actions/setup-go@sha\n        if: steps.changed-whitespace.outputs.platform_checks == 'external-format'\n"
             "      - name: Run external format documentation checks\n        id: external-format-gate\n        if: steps.changed-whitespace.outputs.platform_checks == 'external-format'\n"
             "        run: make test-format-documentation\n"
@@ -1453,7 +1453,7 @@ class BuildRegistrationTest(unittest.TestCase):
         makefile = self.repository / "Makefile"
         original = makefile.read_text(encoding="utf-8")
         for removed, expected in (
-            ("\t@$(MAKE) test-dev-lifecycle test-online-runner -j1\n",
+            ("\t@$(MAKE) test-dev-lifecycle $${PLATFORM_ONLINE_TARGETS:-test-online-runner} -j1\n",
              "Makefile test-platform must run dev lifecycle and Online checks together"),
             ("\t@bash scripts/test/dev-lifecycle-and-build.sh\n",
              "Makefile test-dev-lifecycle must run the dev lifecycle tests"),
@@ -1546,6 +1546,33 @@ class BuildRegistrationTest(unittest.TestCase):
                         failed = subprocess.run(["/bin/bash", "-ec", script], cwd=root, env=env, capture_output=True)
                         self.assertEqual(failed.returncode, 100)
 
+    def test_native_prerequisites_use_ubuntu_and_propagate_apt_errors(self):
+        for workflow, job, step, packages in (
+            ("platform-ci", "ai-workflow-tests", "Install GDAL system libraries",
+             ["-y", "gdal-bin", "libgdal-dev", "pkg-config"]),
+            ("release-and-t2-gates", "common-postgres", "Prepare PostgreSQL snapshot client",
+             ["-y", "--no-install-recommends", "postgresql-client"]),
+        ):
+            source = (SCRIPT.parents[2] / f".github/workflows/{workflow}.yml").read_text()
+            target = source.split(f"  {job}:\n", 1)[1].split(f"      - name: {step}\n", 1)[1]
+            script = textwrap.dedent(target.split("        run: |\n", 1)[1].split("\n      - ", 1)[0])
+            with self.subTest(job=job), tempfile.TemporaryDirectory() as directory:
+                sudo = Path(directory) / "sudo"
+                sudo.write_text('#!/bin/bash\necho "$@"\nif [[ $2 == "$FAIL" ]]; then exit 100; fi\n')
+                sudo.chmod(0o755)
+                options = ["-o", "Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources",
+                           "-o", "Dir::Etc::sourceparts=-"]
+                expected = [
+                    ["apt-get", "update", *options, "--error-on=any", "-o", "APT::Get::List-Cleanup=false"],
+                    ["apt-get", "install", *options, *packages],
+                ]
+                for fail in ("", "update", "install"):
+                    result = subprocess.run(["/bin/bash", "-ec", script], cwd=directory,
+                                            env={"PATH": directory, "FAIL": fail}, text=True, capture_output=True)
+                    self.assertEqual(result.returncode, 100 if fail else 0, result.stderr)
+                    self.assertEqual([line.split() for line in result.stdout.splitlines()],
+                                     expected[:1] if fail == "update" else expected)
+
     def test_platform_whitespace_step_runs_before_dependencies(self) -> None:
         workflow = self.repository / ".github/workflows/platform-ci.yml"
         original = workflow.read_text()
@@ -1609,7 +1636,7 @@ python3() { echo "$1"; }
 bash() { echo "$2"; }
 make() { echo "$1"; }
 """
-        for scope in ("system", "transfer", "orchestrator", "gateway", "frontend", "raster-curvature",
+        for scope in ("system", "transfer", "orchestrator", "gateway", "frontend", "raster-curvature", "raster-histogram",
                       "external-format", "preflight", "selector", "full", "", "unknown"):
             with self.subTest(scope=scope):
                 result = subprocess.run(["bash", "-e", "-c", stub + command], check=True,
@@ -1659,6 +1686,12 @@ python3() {
                 self.assertIn("Platform CI must run the remaining checks once after a successful preflight",
                               MODULE.validate_registration(self.repository))
 
+    def test_platform_checks_require_online_selection_from_scope_step(self) -> None:
+        workflow = self.repository / ".github/workflows/platform-ci.yml"
+        workflow.write_text(workflow.read_text().replace("steps.changed-whitespace.outputs.online_targets", "other"))
+        self.assertIn("Platform CI must run the remaining checks once after a successful preflight",
+                      MODULE.validate_registration(self.repository))
+
     def test_platform_job_cannot_skip_or_mask_shared_online_checks(self) -> None:
         workflow = self.repository / ".github/workflows/platform-ci.yml"
         original = workflow.read_text()
@@ -1672,7 +1705,7 @@ python3() {
     def test_platform_cannot_keep_lifecycle_while_omitting_online_checks(self) -> None:
         makefile = self.repository / "Makefile"
         original = makefile.read_text()
-        invocation = "$(MAKE) test-dev-lifecycle test-online-runner -j1"
+        invocation = "$(MAKE) test-dev-lifecycle $${PLATFORM_ONLINE_TARGETS:-test-online-runner} -j1"
         for replacement in ("$(MAKE) test-dev-lifecycle", invocation + " || true"):
             with self.subTest(replacement=replacement):
                 makefile.write_text(original.replace(invocation, replacement))

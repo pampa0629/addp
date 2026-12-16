@@ -193,6 +193,16 @@ def pull_request_base(repository: Path, head: str, environment: dict[str, str]) 
     return base
 
 
+PLATFORM_TEST_RECIPES = re.compile(
+    r"(?m)(?<!\\\n)^(test-(?:platform-preflight|platform-checks|python-ci-registration)):"
+    r"[ \t]*(?:#[^\n]*)?(?<!\\)\n((?:\t[^\n]*\n)+)"
+)
+PLATFORM_TEST_COMMAND = re.compile(
+    r"\t@(?:\$\(MAKE\)(?: test-[a-z0-9-]+)+(?: -j1)?"
+    r"|\$\(MAKE\) test-dev-lifecycle \$\$\{PLATFORM_ONLINE_TARGETS:-test-online-runner\} -j1"
+    r"|python3 scripts/(?:ci|test)/[a-z0-9-]+_test\.py"
+    r'|python3 scripts/ci/check-python-ci-registration\.py --repository "\$\(CURDIR\)")'
+)
 TEST_RECIPE = re.compile(
     r"(?m)(?<!\\\n)^(test-[a-z0-9-]+):[ \t]*(?:#[^\n]*)?\n"
     r"\t@bash scripts/test/[a-z0-9-]+-gate\.sh(?: \$\(([A-Z][A-Z0-9_]*_TEST_ARGS)\))?\n"
@@ -211,7 +221,7 @@ def scoped_make_changes(repository: Path, base: str, head: str) -> frozenset[str
     if mode_changes:
         return frozenset()
     before, after = (
-        subprocess.check_output(["git", "show", f"{rev}:Makefile"], cwd=repository, text=True)
+        subprocess.check_output(["git", "show", f"{rev}:Makefile"], cwd=repository).decode()
         for rev in (ancestor, head)
     )
     readme_targets = set()
@@ -241,6 +251,14 @@ def scoped_make_changes(repository: Path, base: str, head: str) -> frozenset[str
     def normalize(source: str) -> tuple[str, dict[str, tuple[str, str]]]:
         recipes = {}
         spans = []
+        # Only the bodies of known platform test targets can be isolated.
+        # Preserve headers, prerequisites and all other Makefile content.
+        for recipe in PLATFORM_TEST_RECIPES.finditer(source):
+            target, body = recipe.groups()
+            if (all(PLATFORM_TEST_COMMAND.fullmatch(line) for line in body.split("\n")[:-1])
+                    and len(re.findall(rf"(?m)^(?!\t)[^:\n]*\b{re.escape(target)}\s*:", source)) == 1):
+                recipes[target] = (body, "")
+                spans.append((*recipe.span(2), ""))
         for recipe in TEST_RECIPE.finditer(source):
             target, variable = recipe.groups()
             if source[recipe.end():].startswith("\t") or len(re.findall(
@@ -304,8 +322,16 @@ def documentation_only(files: list[str], *, standalone: bool = True) -> bool:
         return True
     if len(files) == 1 and files[0] in DOCUMENTATION_GATES:
         return True
+    # Only reviewed module guides, never arbitrary Markdown or nested fixtures.
+    guides = {
+        "agent", "asset", "business", "catalog", "common-frontend", "common-python", "console",
+        "copilot", "develop", "engines", "gateway", "graph", "inference", "manager", "meta",
+        "model", "monitor", "nginx", "ontology", "orchestrator", "portal", "quality", "scripts",
+        "security", "service", "standard", "transfer", "workbench",
+    }
     return bool(files) and all(
-        path == "AGENTS.md" or path in MODULE_DOCUMENTATION
+        path in {"AGENTS.md", "CLAUDE.md"} or path in MODULE_DOCUMENTATION
+        or (path.endswith("/CLAUDE.md") and path.rpartition("/")[0] in guides)
         or (path.startswith(NARRATIVE_DOCUMENTATION) and path.endswith(".md"))
         for path in files
     )
@@ -547,11 +573,6 @@ def select_runtime_jobs(repository: Path, environment: dict[str, str]) -> None:
     files = module_paths_between(repository, base, environment["ADDP_CI_HEAD"]) if base else []
     platform = ".github/workflows/platform-ci.yml"
     unchanged = unchanged_platform_consumers(repository, base, environment["ADDP_CI_HEAD"], files)
-    if "scripts/test/changed-gate.py" in files:
-        selector = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
-        if selector["scoped_selector_unchanged"](repository, base, environment["ADDP_CI_HEAD"],
-                                                "scripts/test/changed-gate.py", consumer="runtime"):
-            files.remove("scripts/test/changed-gate.py")
     shared = ("Makefile", platform, ".github/actions/ci-gate-summary/*",
               "scripts/test/changed-gate.py", "scripts/test/module-gate.py")
     python_setup = (".github/actions/prepare-python-gate/*", "scripts/ci/check-python-ci-registration.py")
@@ -583,14 +604,35 @@ def select_runtime_jobs(repository: Path, environment: dict[str, str]) -> None:
     )
     runtime_inputs["spark-workflow"] = ("engines/spark-workflow/*", "common-python/*")
     runtime_inputs = {runtime: (*inputs, *python_setup) for runtime, inputs in runtime_inputs.items()}
+    # Only the manual SGM entry check reads unrelated workflow text.
+    # Check the exact revision, including during historical and scheduled selection.
+    if any(path.startswith(".github/workflows/") and path.endswith((".yml", ".yaml")) for path in files):
+        manual = "make test-engines-supermap-sgm"
+        result = subprocess.run(
+            ["git", "grep", "-lF", manual, environment["ADDP_CI_HEAD"], "--",
+             ".github/workflows/*.yml", ".github/workflows/*.yaml"],
+            cwd=repository, stdout=subprocess.PIPE, text=True,
+        )
+        if result.returncode == 0:
+            raise MODULE_GATE.ModuleGateError(f"{manual} is manual only: {result.stdout.strip()}")
+        if result.returncode != 1:
+            result.check_returncode()
     runtime_inputs["supermap-workflow"] = (
         "engines/supermap-workflow/*", "scripts/test/engines-supermap-sgm-gate.sh",
         *sorted(SUPERMAP_TABLE_INPUTS),
-        "scripts/test/supermap-sgm-*.py", "scripts/ci/check-t2-ci-registration.py", ".github/workflows/*.yml",
+        "scripts/test/supermap-sgm-*.py", "scripts/ci/check-t2-ci-registration.py",
     )
     make_changes = scoped_make_changes(repository, base, environment["ADDP_CI_HEAD"]) if "Makefile" in files else frozenset()
+    job_names = {"jupyter": "jupyter-runtime-tests", "supermap-workflow": "supermap-workflow-core-tests"}
     related_targets = {"document-workflow": "test-document-native", "pointcloud-workflow": "test-pointcloud-native",
                        "supermap-workflow": "test-engines-supermap-sgm"}
+    selector_path = "scripts/test/changed-gate.py"
+    affected = None
+    if selector_path in files:
+        selector = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
+        affected = selector["runtime_selector_changes"](repository, base, environment["ADDP_CI_HEAD"])
+        if affected is not None and not affected.issubset(runtime_inputs):
+            affected = None
     with Path(environment["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
         for runtime, inputs in runtime_inputs.items():
             targets = (f"test-{runtime}",)
@@ -599,9 +641,10 @@ def select_runtime_jobs(repository: Path, environment: dict[str, str]) -> None:
             patterns = (*shared, *inputs)
             matches = [path for path in files if any(fnmatchcase(path, pattern) for pattern in patterns)
                        or (runtime == "geopython-workflow" and geopython_fixture_input(path))]
-            # SuperMap checks the text of every workflow, even unrelated jobs.
-            job = "jupyter-runtime-tests" if runtime == "jupyter" else f"{runtime}-tests"
-            if runtime != "supermap-workflow" and job in unchanged:
+            job = job_names.get(runtime, f"{runtime}-tests")
+            if affected is not None and runtime not in affected:
+                matches.remove(selector_path)
+            if job in unchanged:
                 matches.remove(platform)
             if make_changes and not make_targets_read_changes(repository, targets, make_changes):
                 matches = [path for path in matches if path != "Makefile"]
@@ -743,7 +786,7 @@ def selector_checks_only(repository: Path, base: str, head: str, files: list[str
     selector = "scripts/ci/select-module-gate.py"
     change = "scripts/test/changed-gate.py"
     controls = {selector, "scripts/ci/select-module-gate_test.py", change, "scripts/test/changed-gate_test.py"}
-    # The selector gate runs the full Online registration tests and validator.
+    # Changes to Online registration itself retain its complete suite.
     controls.update(path for path in REGISTRATION_ONLY_FILES if path.startswith("scripts/ci/"))
     changed = set(files) - {"docs/spec/testing/CI与交付规范.md"}
     if not changed or not changed <= controls:
@@ -758,6 +801,50 @@ def selector_checks_only(repository: Path, base: str, head: str, files: list[str
 
 
 def select_platform_scope(repository: Path, environment: dict[str, str]) -> None:
+    def histogram_only(changed: set[str]) -> bool:
+        import ast
+
+        source = "engines/geopython-workflow/operators/raster_compute.py"
+        cases = "engines/geopython-workflow/test_raster_compute.py"
+        contract = "docs/spec/workflow/栅格算子契约.md"
+        if source not in changed or not changed <= {source, cases, contract}:
+            return False
+        if subprocess.check_output(["git", "diff", "--summary", "--no-renames", base, head], cwd=repository):
+            return False
+
+        def shared_code(revision: str, path: str) -> str:
+            tree = ast.parse(subprocess.check_output(["git", "show", f"{revision}:{path}"], cwd=repository))
+            shared = []
+            names = set()
+            for node in tree.body:
+                if isinstance(node, ast.FunctionDef):
+                    # The whole test module runs. Imported fixtures and helpers stay in the comparison.
+                    if path == cases and node.name.startswith("test_") and not any(
+                        isinstance(ref, ast.Attribute) and ref.attr == "fixture" for ref in ast.walk(node)
+                    ):
+                        continue
+                    if path == source and node.name in {"raster_histogram", "_histogram_edges"}:
+                        if node.name in names or node.decorator_list:
+                            raise ValueError("ambiguous histogram implementation")
+                        names.add(node.name)
+                        if node.name == "_histogram_edges":
+                            continue
+                        # Keep the public signature and operator registration in the comparison.
+                        node.body = []
+                shared.append(node)
+            tree.body = shared
+            if path == source and ("raster_histogram" not in names or any(
+                isinstance(ref, ast.Name) and ref.id == "_histogram_edges" for ref in ast.walk(tree)
+            )):
+                raise ValueError("missing histogram or shared helper")
+            return ast.dump(tree)
+
+        try:
+            return all(shared_code(base, path) == shared_code(head, path)
+                       for path in (source, cases) if path in changed)
+        except (SyntaxError, ValueError):
+            return False
+
     head = environment["ADDP_CI_HEAD"]
     base = ci_change_base(repository, environment)
     scope = "full"
@@ -836,6 +923,10 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
                 platform_checks = "orchestrator"
             elif changed and changed <= gateway:
                 platform_checks = "gateway"
+            elif histogram_only(changed):
+                if "docs/spec/workflow/栅格算子契约.md" in changed:
+                    validate_documentation(repository, base, ["docs/spec/workflow/栅格算子契约.md"])
+                platform_checks = "raster-histogram"
             elif curvature:
                 platform_checks = "raster-curvature"
             elif environment["ADDP_CI_EVENT"] == "pull_request" and external_table_format_only(files):
@@ -853,21 +944,56 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
                 platform_checks = "frontend"
     else:
         subprocess.run(["git", "show", "--check", "--format=", head], cwd=repository, check=True)
+
+    def platform_online_targets(files: list[str]) -> list[str]:
+        # Only narrow the Online part of the full platform gate. Never turn a
+        # changed filename into a Make argument. Empty output means full coverage.
+        controls = set(files) - {"docs/spec/testing/CI与交付规范.md"}
+        registration = "scripts/ci/check-online-ci-registration.py"
+        if not controls or not controls <= {
+            ".github/workflows/platform-ci.yml",
+            "scripts/test/changed-gate.py", "scripts/test/changed-gate_test.py",
+            "scripts/ci/check-build-registration.py", "scripts/ci/check-build-registration_test.py",
+            registration, "scripts/ci/check-online-ci-registration_test.py",
+        }:
+            return []
+        # These checks are owned by Platform, not the independent Execution job.
+        targets = [
+            "test-online-registration-unit", "test-online-dispatcher-unit",
+            "test-redis-core-online-runner", "test-notebook-storage-online-runner",
+            "test-workflow-runtime-health-online-runner",
+        ]
+        if registration in controls:
+            # Direct imports of the registration module. HTTP and Trace already
+            # run through test-dev-lifecycle in the same Make invocation.
+            targets.extend([
+                "test-execution-retention-online-runner", "test-execution-events-pagination-runner",
+                "test-catalog-browser-local-runner", "test-sql-pool-online-runner",
+                "test-highgo-online-runner", "test-raster-image-export-online-runner",
+                "test-manager-sgm-local-runner", "test-quality-online-runner",
+            ])
+        return targets
+
     with Path(environment["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
         output.write(f"scope={scope}\nbase={base}\nplatform_checks={platform_checks}\n")
+        if base and platform_checks == "full" and (targets := platform_online_targets(files)):
+            output.write(f"online_targets={' '.join(targets)}\n")
         if platform_checks == "selector":
-            # Only narrow the existing selector gate. A change to either
-            # shared selector or a mixed maintenance PR keeps all consumers.
             controls = set(files) - {"docs/spec/testing/CI与交付规范.md"}
+            module = "scripts/ci/select-module-gate.py"
+            change = "scripts/test/changed-gate.py"
+            tests = {"scripts/ci/select-module-gate_test.py": "module-test",
+                     "scripts/test/changed-gate_test.py": "change-test"}
             suite = "all"
-            if controls == {"scripts/ci/select-module-gate_test.py"}:
-                suite = "module-test"
-            elif controls == {"scripts/test/changed-gate_test.py"}:
-                suite = "change-test"
+            if controls and controls <= tests.keys():
+                suite = tests[next(iter(controls))] if len(controls) == 1 else "selector-tests"
             elif controls and controls <= {"scripts/ci/check-online-ci-registration.py",
                                            "scripts/ci/check-online-ci-registration_test.py"}:
                 # changed-gate imports the Online curvature selector.
                 suite = "online"
+            elif controls.intersection({module, change}) and controls <= tests.keys() | {module, change}:
+                # Only changed-gate is imported by the T2 owner/plan fixtures.
+                suite = "change-source" if change in controls else "module-source"
             output.write(f"selector_suite={suite}\n")
         if platform_checks == "raster-curvature":
             output.write("curvature_targets=" + " ".join(curvature) + "\n")

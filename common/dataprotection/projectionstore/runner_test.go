@@ -6,15 +6,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/addp/common/client"
 	"github.com/addp/common/dataprotection"
 )
 
 type runnerChangeSource struct {
 	batch            *dataprotection.ProjectionChangesResponse
 	acknowledgements []string
+	tenants          chan uint
 }
 
-func (s *runnerChangeSource) ListProtectionProjectionChangesForTenant(context.Context, uint, string, int) (*dataprotection.ProjectionChangesResponse, error) {
+func (s *runnerChangeSource) ListProtectionProjectionChangesForTenant(_ context.Context, id uint, _ string, _ int) (*dataprotection.ProjectionChangesResponse, error) {
+	if s.tenants != nil {
+		s.tenants <- id
+	}
 	return s.batch, nil
 }
 
@@ -76,5 +81,104 @@ func TestRunnerDoesNotAcknowledgeUntilPostCommitBarrierSucceeds(t *testing.T) {
 	}
 	if len(source.acknowledgements) != 1 || source.acknowledgements[0] != "cursor-1" {
 		t.Fatalf("acknowledgements = %#v", source.acknowledgements)
+	}
+}
+
+func TestWaitForTenantUsesBackgroundCheckpoint(t *testing.T) {
+	store, err := Migrate(openProjectionStoreDB(t), "manager", "manager", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := &runnerChangeSource{tenants: make(chan uint, 8)}
+	source.batch = &dataprotection.ProjectionChangesResponse{SchemaVersion: dataprotection.ProjectionChangesSchemaV1}
+	runner := NewRunner(store, source, nil, time.Hour, nil)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	runner.Start(ctx)
+	if err := runner.WaitForTenant(ctx, 7); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.EnsureCurrent(ctx, 7); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.EnsureCurrent(ctx, 8); !errors.Is(err, ErrNotInitialized) {
+		t.Fatal("other tenant initialized", err)
+	}
+	if err := runner.WaitForTenant(ctx, 8); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.EnsureCurrent(ctx, 8); err != nil {
+		t.Fatal(err)
+	}
+	if len(source.tenants) != 2 {
+		t.Fatalf("unexpected sync count %d", len(source.tenants))
+	}
+	if first, second := <-source.tenants, <-source.tenants; first != 7 || second != 8 {
+		t.Fatalf("first reads triggered sync for tenants %d, %d", first, second)
+	}
+}
+
+func TestPendingFirstReadPrecedesPeriodicSweep(t *testing.T) {
+	store, err := Migrate(openProjectionStoreDB(t), "manager", "manager", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := &runnerChangeSource{tenants: make(chan uint, 8)}
+	source.batch = &dataprotection.ProjectionChangesResponse{SchemaVersion: dataprotection.ProjectionChangesSchemaV1}
+	runner := NewRunner(store, source, nil, time.Hour, nil)
+	runner.tenants[1] = struct{}{}
+	runner.tenants[2] = struct{}{}
+	done := runner.requestTenant(3)
+	if runner.requestTenant(3) != done {
+		t.Fatal("concurrent first reads must share one sync")
+	}
+	runner.sync(t.Context())
+	select {
+	case <-done:
+	default:
+		t.Fatal("first read still waiting")
+	}
+	if len(source.tenants) != 3 || <-source.tenants != 3 || <-source.tenants != 1 || <-source.tenants != 2 {
+		t.Fatal("expected one prioritized sync and a complete sweep without duplicates")
+	}
+}
+
+type interruptedSweepSource struct {
+	runnerChangeSource
+	interrupt func()
+}
+
+func (s *interruptedSweepSource) ListProtectionProjectionChangesForTenant(ctx context.Context, id uint, cursor string, limit int) (*dataprotection.ProjectionChangesResponse, error) {
+	if s.interrupt != nil {
+		s.interrupt()
+		s.interrupt = nil
+		return nil, client.ErrSweepInterrupted
+	}
+	return s.runnerChangeSource.ListProtectionProjectionChangesForTenant(ctx, id, cursor, limit)
+}
+
+func TestPendingFirstReadInterruptsTokenWaitAndSweepResumes(t *testing.T) {
+	store, err := Migrate(openProjectionStoreDB(t), "manager", "manager", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := &interruptedSweepSource{}
+	source.tenants = make(chan uint, 8)
+	source.batch = &dataprotection.ProjectionChangesResponse{SchemaVersion: dataprotection.ProjectionChangesSchemaV1}
+	runner := NewRunner(store, source, nil, time.Hour, nil)
+	runner.tenants[1] = struct{}{}
+	runner.tenants[2] = struct{}{}
+	source.interrupt = func() {
+		runner.requestTenant(2)
+		<-runner.wake
+	}
+	runner.sync(t.Context())
+	if len(source.tenants) != 2 || <-source.tenants != 2 || <-source.tenants != 1 {
+		t.Fatal("first read should precede resumed sweep exactly once")
+	}
+	for _, id := range []int64{1, 2} {
+		if err := store.EnsureCurrent(t.Context(), id); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

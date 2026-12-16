@@ -47,7 +47,7 @@ class FrontendCIRegistrationTest(unittest.TestCase):
             "      frontend_scope: ${{ steps.selection.outputs.frontend_scope }}\n"
             "  frontend-ci-registration:\n"
             "    needs: platform-build-scope\n"
-            "    if: needs.platform-build-scope.outputs.frontend_scope != 'backend-only'\n"
+            "    if: needs.platform-build-scope.outputs.frontend_scope != 'backend-only' && needs.platform-build-scope.outputs.image_control != 'true'\n"
             "    outputs:\n"
             "      frontend_matrix: ${{ steps.frontends.outputs.matrix }}\n"
             "      frontend_selected: ${{ steps.frontends.outputs.selected }}\n"
@@ -609,6 +609,8 @@ class FrontendCIRegistrationTest(unittest.TestCase):
             ("if: needs.frontend-ci-registration.outputs.frontend_selected == 'true'", "if: always()"),
             ("          fetch-depth: 0", "          fetch-depth: 1"),
             ("id: frontends", "id: frontends\n        continue-on-error: true"),
+            ("github.event.before", "github.sha"),
+            ("github.event_name", "'push'"),
             ("needs: frontend-ci-registration", "needs: other"),
             ("run: make ${{ matrix.target }}", "run: true"),
             ("name: Run frontend gate", "name: Run frontend gate\n        if: false"),
@@ -744,7 +746,7 @@ class ConsoleBrowserPreparationTest(unittest.TestCase):
 class IndependentFrontendJobsTest(unittest.TestCase):
     def jobs(self) -> list[str]:
         return [job for job in MODULE.workflow_jobs(SCRIPT.parents[2])
-                if job.startswith(("  frontend-ci-registration:\n", "  platform-build-scope:\n"))]
+                if job.startswith(("  frontend-ci-registration:\n", "  platform-build-scope:\n", "  platform-consistency:\n"))]
 
     def test_real_workflow_registers_independent_frontend_registration(self) -> None:
         self.assertEqual([], MODULE.validate_independent_frontend_jobs(self.jobs()))
@@ -760,10 +762,48 @@ class IndependentFrontendJobsTest(unittest.TestCase):
 
     def test_registration_requires_the_upstream_decision(self) -> None:
         for field in ("frontend_scope: ", "steps.selection.outputs.frontend_scope",
-                      "needs: platform-build-scope", "outputs.frontend_scope != 'backend-only'", "--owner-go-runners"):
+                      "needs: platform-build-scope", "outputs.frontend_scope != 'backend-only'",
+                      "outputs.image_control != 'true'", "--owner-go-runners"):
             with self.subTest(field=field):
                 jobs = [job.replace(field, "missing") for job in self.jobs()]
                 self.assertTrue(MODULE.validate_independent_frontend_jobs(jobs))
+
+    def test_image_only_registration_cannot_be_lost_or_masked(self) -> None:
+        jobs = self.jobs()
+        for old, new in (
+            ("image_control: ${{ steps.image_control.outputs.only }}", "image_control: true"),
+            ("id: image-registration", "id: missing"),
+            ("if: steps.image_control.outputs.only == 'true'", "if: always()"),
+            ("run: make test-frontend-ci-registration", "run: make test-frontend-ci-registration || true"),
+        ):
+            with self.subTest(old=old):
+                changed = [job.replace(old, new) if job.startswith("  platform-") else job for job in jobs]
+                self.assertNotEqual(jobs, changed)
+                self.assertTrue(MODULE.validate_independent_frontend_jobs(changed))
+
+    def test_image_registration_uses_same_range_and_requires_success(self) -> None:
+        scope, platform = (next(job for job in self.jobs() if job.startswith(f"  {name}:"))
+                           for name in ("platform-build-scope", "platform-consistency"))
+
+        def step(job, name):
+            match, = (item for item in job.split("\n      - ") if item.startswith(f"name: {name}\n"))
+            return match.strip()
+
+        selector = step(scope, "Select image-only CI scope")
+        self.assertEqual(selector, step(platform, "Select image-only CI scope"))
+        self.assertIn("run: python3 scripts/ci/select-image-services.py --image-control-scope", selector)
+        require = step(platform, "Require the selected platform checks")
+        self.assertIn("IMAGE_ONLY: ${{ steps.image_control.outputs.only }}", require)
+        self.assertIn("IMAGE_REGISTRATION: ${{ steps.image-registration.outcome }}", require)
+        command = require.split("        run: |\n", 1)[1]
+        for only, outcome, success in (("true", "success", True), ("true", "failure", False),
+                                       ("true", "skipped", False), ("true", "", False),
+                                       ("false", "skipped", True)):
+            with self.subTest(only=only, outcome=outcome):
+                result = subprocess.run(["bash", "-e", "-c", command], capture_output=True,
+                                        env={**os.environ, "CHECKS": "full", "FULL": "success",
+                                             "IMAGE_ONLY": only, "IMAGE_REGISTRATION": outcome})
+                self.assertEqual(result.returncode == 0, success, result.stdout)
 
     def test_rejects_platform_dependencies_and_skips(self) -> None:
         for field in ['needs: platform-consistency', "if: false", 'services: {}',
@@ -777,7 +817,8 @@ class IndependentFrontendJobsTest(unittest.TestCase):
         for replacement in ['run: true', f"if: false\n        run: make {target}",
                             f'run: make {target} || true', 'run: make test-platform']:
             with self.subTest(target=target, replacement=replacement):
-                jobs = [job.replace(f'run: make {target}', replacement) for job in self.jobs()]
+                jobs = [job.replace(f'run: make {target}', replacement)
+                        if job.startswith("  frontend-ci-registration:") else job for job in self.jobs()]
                 self.assertTrue(MODULE.validate_independent_frontend_jobs(jobs))
 
     def test_rejects_missing_or_conditional_summary(self) -> None:

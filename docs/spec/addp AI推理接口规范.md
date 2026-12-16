@@ -361,13 +361,18 @@ Provider、Deployment 和 Profile 是强类型资源，使用独立 API、表、
 | AI Workflow | POST `/api/v1/inference/internal/semantic/check`、`/window` | `inference.semantic_segment.execute` |
 | Inference | GET `/api/v1/develop/runtime/semantic-executions/{execution_id}` | `develop.semantic_execution.read` |
 
-Develop 在当前租约下冻结租户、执行 UUID、授权、尝试次数、工作流引擎与连接版本、档案版本、部署 ID 和派发摘要 `dispatch_sha256`。部署对应的包摘要不可原地替换。
+Develop 在当前租约下冻结租户、执行 UUID、授权、尝试次数、工作流引擎与连接版本、是否为实例分割任务、档案版本、部署 ID 和派发摘要 `dispatch_sha256`。部署对应的包摘要不可原地替换。
 
 1. Develop 通过 System 的引擎描述发现推理实例，使用解析模型档案时的同一服务地址。派发摘要是该地址（协议、主机和端口，无末尾斜杠）、一个换行字节 0x0A、预处理后的 `workflow_def` 对象的 UTF-8 JSON 原始字节依次拼接后的 SHA-256，编码为 64 位小写十六进制。对象包含源和目标访问计划，传输中不得重排键、改写转义或数值表示。
 2. 宿主先向 System 核验同租户 `addp-develop` 的服务令牌和档案解析权限，再用自己的租户令牌查询上述 System 接口。该接口只允许 `addp-ai-workflow`，只返回 `{"origin":"协议://主机:端口"}`。没有唯一在线、启用且能力匹配的平台内置推理实例时返回 503。宿主不需目录读取权限，不接受任务指定的地址，不转发 Develop 令牌。
 3. 宿主用本次查询的地址和收到的原始工作流字节重算摘要。摘要不符时拒绝派发，符合时仍须由 Inference 回查冻结值。执行期间使用本次核对的地址，禁止代理及重定向。
 
 运行时将 `runtime.semantic_execution` 原样传给 check。window 使用同一绑定作为 `execution`，另传 `width`、`height`、`rgb`（逐行交错 RGB8 的 Base64，边长必须等于模型窗口且不超过 1024）。check 返回模型信息，window 另返回 `scores`（逐行小端 float32 概率的 Base64）。接口不接受模型路径、上游端点或存储凭据。
+
+`instance_segment` 是工作流算子。它与 `semantic_segment` 共用上述 CPU 像素推理接口、档案和服务权限。只有实例算子的执行绑定带有 `instance: true`。[建筑候选复核](workflow/智能计算工作流.md#建筑候选复核)使用语义前景平面，宿主检查前景标签，候选几何不传给 Inference。Develop 从已验证的工作流生成绑定并在回查时核对档案和推理模式，宿主同时检查派发摘要、算子和绑定。租户模型标签列表不加载模型包，也不承诺具有实例通道。
+
+- 默认响应只含一个前景概率平面，原有任务和包保持原输出。实例任务要求核准包清单在 `output` 下显式声明 `"instance":{"channel":3,"marker":"center","threshold":0.4,"min_pixels":30}`，数值仅为示例。通道从 0 起算，须在输出范围内且与 `used_channel` 不同。标记类型限 `center` 或 `distance`，阈值严格介于 0 和 1 之间，最小工作像元数为正 Int32。导入时校验字段、真实图签名及所有通道样本。修改清单须更新整包摘要并重新核准。
+- 实例预检和窗口返回的 `model.instance` 仅含 `marker`、`threshold`、`min_pixels`。缺少声明时返回 409。窗口 `scores` 按前景、标记顺序连续编码两个经 sigmoid 转换的平面，每平面 `width × height` 个概率。各窗口的模型信息须与预检结果一致。工作流按[分块与实例编号规则](workflow/智能计算工作流.md#分块坐标和失败处理)生成栅格。
 
 Inference 根据租户和 UUID 回查 Develop，逐项核验绑定。Develop 核验工作流快照及当前尝试，对[编排子执行](workflow/Develop资源与执行.md#智能识别工作流)还核验入队时固定的父执行身份与当前有效租约，向 System 核验登记的引擎、读写授权、用户授权版本和租约。Inference 另核验当前模型、部署状态、租户可用范围及包摘要。排队后、冷加载后与交付结果前再次核验，任一环节失效或回查失败均丢弃结果。回查不返回租约令牌、主体角色、连接或资源路径。窗口授权只约束本次模型计算，源与目标的访问仍由 Develop 和受信工作流宿主控制。
 
