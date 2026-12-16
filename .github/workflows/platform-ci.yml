@@ -348,11 +348,15 @@ jobs:
       - name: Install platform check dependencies
         if: steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ripgrep
-          command -v rg
-          sudo apt-get install -y --no-install-recommends openssl
+          # Neither package needs the runner's third-party repositories.
+          if ! type -P rg >/dev/null || ! type -P openssl >/dev/null; then
+            ubuntu=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+            sudo apt-get update "${ubuntu[@]}" --error-on=any -o APT::Get::List-Cleanup=false
+            sudo apt-get install "${ubuntu[@]}" -y --no-install-recommends --no-upgrade ripgrep openssl
+          fi
+          rg --version
           command -v openssl
+          openssl version
 
       - name: Prepare Agent Swagger environment
         if: steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true'
@@ -454,9 +458,11 @@ jobs:
           MODULE: ${{ steps.changed-whitespace.outputs.platform_checks }}
         run: |
           if ! command -v rg; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends ripgrep
+            ubuntu=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+            sudo apt-get update "${ubuntu[@]}" --error-on=any -o APT::Get::List-Cleanup=false
+            sudo apt-get install "${ubuntu[@]}" -y --no-install-recommends ripgrep
           fi
+          rg --version
           make test-engine-plugin-registration test-execution-fixtures test-projection-store-ownership
           if [[ "$MODULE" != gateway ]]; then
             bash scripts/swagger/check-route-coverage.sh "$MODULE"
