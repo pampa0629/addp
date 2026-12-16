@@ -131,6 +131,12 @@ type batchRow struct {
 
 func (batchRow) TableName() string { return "meta.meta_item" }
 
+type deletionRow struct {
+	Fingerprint string `gorm:"primaryKey"`
+}
+
+func (deletionRow) TableName() string { return "meta.object_index_deletions" }
+
 func TestPrimaryBatchSQL(t *testing.T) {
 	for _, version := range []string{"8.0.46", "5.7.25-OceanBase_CE-v4.4.2.1"} {
 		dial, err := Dialector(database.Config{DBName: "meta"})
@@ -153,6 +159,11 @@ func TestPrimaryBatchSQL(t *testing.T) {
 		if version == "8.0.46" {
 			table += " FORCE INDEX (PRIMARY)"
 		}
+		var prior []deletionRow
+		lookup := database.PrimaryBatch(db, &deletionRow{}, []string{"abc", "def"}).Order("fingerprint").Clauses(clause.Locking{Strength: "UPDATE"}).Find(&prior)
+		if sql := lookup.Statement.SQL.String(); lookup.Error != nil || !strings.Contains(sql, strings.Replace(table, "`meta_item`", "`object_index_deletions`", 1)+" WHERE `object_index_deletions`.`fingerprint` IN (?,?) ORDER BY fingerprint FOR UPDATE") {
+			t.Fatalf("%s: %s %v", version, sql, lookup.Error)
+		}
 		batch := func() *gorm.DB { return database.PrimaryBatch(db, &batchRow{}, []uint{3, 5}).Where("tenant_id = ?", 7) }
 		var rows []batchRow
 		read := batch().Order("id").Clauses(clause.Locking{Strength: "UPDATE"}).Find(&rows)
@@ -160,7 +171,7 @@ func TestPrimaryBatchSQL(t *testing.T) {
 		for _, q := range []*gorm.DB{read, write} {
 			sql := q.Statement.SQL.String()
 			if q.Error != nil || strings.Contains(sql, "FORCE INDEX") != (version == "8.0.46") || !strings.Contains(sql, table+" ") ||
-				!strings.Contains(sql, "id IN (?,?)") || !strings.Contains(sql, "tenant_id = ?") ||
+				!strings.Contains(sql, "`id` IN (?,?)") || !strings.Contains(sql, "tenant_id = ?") ||
 				!strings.Contains(sql, "`meta_item`.`deleted_at` IS NULL") ||
 				(q == read && !strings.HasSuffix(sql, "ORDER BY id FOR UPDATE")) ||
 				(q == write && !strings.HasPrefix(sql, "UPDATE "+table+" SET ")) {

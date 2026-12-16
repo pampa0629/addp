@@ -111,7 +111,8 @@ func (r *ScanRepository) SoftDeleteMissingObjectItems(ctx context.Context, root 
 		var updates []itemBatch
 		for batch := range slices.Chunk(missing, commonclient.ManagerContentBatchLimit) {
 			var prior []models.ObjectIndexDeletion
-			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("fingerprint IN ?", batch).Order("fingerprint").Find(&prior).Error; err != nil {
+			if err := database.PrimaryBatch(tx, &models.ObjectIndexDeletion{}, batch).
+				Clauses(clause.Locking{Strength: "UPDATE"}).Order("fingerprint").Find(&prior).Error; err != nil {
 				return err
 			}
 			pending := make(map[string]string, len(prior))

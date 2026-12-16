@@ -157,7 +157,7 @@ func TestObjectInventoryRechecksLockedRows(t *testing.T) {
 			return
 		}
 		sql := tx.Statement.SQL.String()
-		if strings.Contains(sql, "WITH RECURSIVE") || !strings.Contains(sql, "id IN (?,?,?,?)") {
+		if strings.Contains(sql, "WITH RECURSIVE") || !strings.Contains(sql, "`id` IN (?,?,?,?)") {
 			t.Errorf("unexpected inventory lock: %s", sql)
 		}
 	}))

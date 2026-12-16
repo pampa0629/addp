@@ -189,13 +189,26 @@ func checkInventoryWriters(t *testing.T, first, second, observer *gorm.DB) {
 		if err := databasetest.SetLockWait(conn, false); err != nil {
 			return err
 		}
+		// Waiting on an unrelated row during discovery or staging must
+		// not be mistaken for contention on the tenant trigger counters.
+		const name = "test:inventory_update_wait"
+		var updateErr error
+		updates := conn.Callback().Update()
+		if err := updates.After("gorm:update").Register(name, func(db *gorm.DB) {
+			if _, ok := db.Statement.Model.(*models.MetaItem); ok {
+				updateErr = db.Error
+			}
+		}); err != nil {
+			return err
+		}
+		defer updates.Remove(name)
 		start := time.Now()
 		err := scan(conn.Session(&gorm.Session{NewDB: true}), 1)
 		elapsed := time.Since(start)
-		if !databasetest.LockTimeout(err) || elapsed < 500*time.Millisecond {
-			return fmt.Errorf("expected blocked scan, elapsed=%v: %v", elapsed, err)
+		if !databasetest.LockTimeout(err) || !databasetest.LockTimeout(updateErr) || elapsed < 500*time.Millisecond {
+			return fmt.Errorf("expected blocked item update, elapsed=%v: scan=%v update=%v", elapsed, err, updateErr)
 		}
-		t.Logf("same tenant wait=%v, rejected by lock timeout", elapsed)
+		t.Logf("same tenant item update wait=%v, rejected by lock timeout", elapsed)
 		return nil
 	}))
 	verify([2]bool{})

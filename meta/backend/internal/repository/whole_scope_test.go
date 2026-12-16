@@ -98,7 +98,7 @@ func TestCompositionLockSet(t *testing.T) {
 			if _, ok := tx.Statement.Clauses["FOR"]; !ok {
 				return
 			}
-			if !strings.Contains(tx.Statement.SQL.String(), "id IN (") || strings.Contains(tx.Statement.SQL.String(), "WITH RECURSIVE") {
+			if !strings.Contains(tx.Statement.SQL.String(), "`id` IN (") || strings.Contains(tx.Statement.SQL.String(), "WITH RECURSIVE") {
 				t.Error("expected exact primary batch lock")
 			}
 			locked = append(locked, slices.Clone(*ids))
