@@ -792,7 +792,7 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
             commands["select_platform_scope"] = "platform_ci"
         if consumer != "go-workspace":
             commands["select_go_workspace"] = "go_workspace"
-        if consumer in {"platform-python", "selector-suite"}:
+        if consumer != "runtime":
             commands["select_runtime_jobs"] = "runtime_jobs"
         for name, flag in commands.items():
             dispatch = next((n for n in ast.walk(main) if isinstance(n, ast.If)
