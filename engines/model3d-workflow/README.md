@@ -1,6 +1,23 @@
 # Model3D Workflow
 
-`model3d_workflow` 是 ADDP 三维模型转换专用工作流运行时，遵循 `addp.workflow/v1` HTTP 接口。
+`model3d_workflow` 是 ADDP 三维建模与格式转换工作流运行时，遵循 `addp.workflow/v1` HTTP 接口。
+
+## 建筑轮廓建模
+
+`building_extrude` 只支持 workflow。Develop 根据已登记的运行时目录展示资源选择器和参数。可保存默认 GeoJSON，也可由 Orchestrator 将上游已登记的面数据定位绑定到该节点的 `source_resource.locator`。输入按单文件读取授权，输出按目标目录写入授权，二者通过 `addp.workflow.access-plan/v1` 派发。只在支持硬链接的挂载目录中新建 `.glb`，同名冲突失败。校验通过后发布，沿用 Develop 的 Meta 补扫和资源输出。
+
+输入为自包含的 GeoJSON FeatureCollection，每个要素为有效的二维 Polygon 或 MultiPolygon，坐标按 XY 顺序，环须闭合。文件最多 16 MiB、10,000 个要素、200,000 个坐标点（含闭合点）。无 CRS 时按 WGS84 经纬度读取，也支持具名的 EPSG:4326、3857 和 WGS84 UTM。场景以中心所在 UTM 带计量，覆盖范围限南纬 80 度至北纬 84 度，投影后宽高各不超过 100 千米。其他坐标系先经 GeoPython 重投影。
+
+| Develop 参数 | 处理规则 |
+|---|---|
+| `height_m` | 两个字段名均留空时采用的固定示意高度，默认 10 米。 |
+| `height_field` | 高度属性名，字段值必须为正数，单位米。 |
+| `floors_field` 和 `floor_height_m` | 楼层数属性名与每层高度。正整数层数乘以层高，默认每层 3 米。 |
+| `min_area_m2` | 过滤净面积低于阈值的要素，默认 0。多面按扣除内孔后的总面积判定。 |
+
+高度字段和楼层字段互斥。指定字段后，保留要素缺值或值非法会使任务失败。全部被过滤时不生成空模型。每个保留要素对应一个封闭网格，保留多部件及内孔。场景 `extras` 记录投影、平面原点、轴向和高度模式，节点记录原始要素序号（从 0 开始）、面积和高度。GLB 使用米，X 向东、Y 向上、Z 向南，底面高程为零。示意高度及按楼层估算的高度不能作为实测值。
+
+## 格式转换
 
 以下转换算子同时支持 Develop workflow 和 Manager direct 调用：
 
