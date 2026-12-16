@@ -16,6 +16,7 @@ from .geometric_operators import (
     simplify, convex_hull, minimum_rotated_rectangle, envelope, dissolve, split_multipart, extract_vertices, polygonize, extract_polygon_rings, check_geometry, repair_geometry, snap_geometry, snap_line_endpoints, extend_line_endpoints,
     check_polygon_overlap, check_polygon_adjacency, check_polygon_gap, check_dangling_points, check_line_proximity, check_line_overlap
 )
+from .building_fusion import building_fusion, OPERATORS as FUSION_OPERATORS
 from .building_regularize import building_regularize, OPERATORS as BUILDING_OPERATORS
 from .spatial_relations import contains, intersects, distance_to
 from .properties_operators import get_area, get_length, get_bounds
@@ -64,6 +65,7 @@ for ops_dict in [
     IO_OPERATORS,
     GEOMETRIC_OPERATORS,
     BUILDING_OPERATORS,
+    FUSION_OPERATORS,
     SPATIAL_OPERATORS,
     PROPERTIES_OPERATORS,
     FORMAT_OPERATORS,

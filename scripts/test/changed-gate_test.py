@@ -190,6 +190,26 @@ class ChangedGateTest(unittest.TestCase):
         self.assertEqual(["go=true", "cdc=false"], outputs("monolith/cmd/server/testdata/fixture.json"))
         self.assertEqual(["go=true", "cdc=false"], outputs("monolith/cmd/server/main.go"))
 
+    def test_main_pr_runtime_evidence_only_covers_the_named_runtime(self):
+        output = self.repository / ".git" / "selection"
+        base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+        for name in ("ai-workflow", "math-workflow"):
+            path = self.repository / "engines" / name / "test.py"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("fixture")
+        subprocess.run(["git", "add", "engines"], cwd=self.repository, check=True)
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                        "commit", "-qm", "runtime changes"], cwd=self.repository, check=True)
+        for event in ("push", "schedule"):
+            output.write_text("")
+            MODULE.select_runtime_jobs(self.repository, {
+                "ADDP_CI_EVENT": event, "ADDP_CI_HEAD": "HEAD", "ADDP_CI_BEFORE": base,
+                "GITHUB_OUTPUT": str(output), "ADDP_CI_SCHEDULE_BASE": base,
+                "GITHUB_REF": "refs/heads/main", "ADDP_CI_PR_ai_workflow": "verified",
+            })
+            selected = {line.split("=")[0] for line in output.read_text().splitlines() if line.endswith("=true")}
+            self.assertEqual({"math_workflow"} if event == "push" else {"ai_workflow", "math_workflow"}, selected)
+
     def test_schedule_go_push_cannot_cover_jvm_or_first_run(self):
         output = self.repository / "selection.txt"
         env = {"ADDP_CI_EVENT": "schedule", "ADDP_CI_HEAD": "HEAD", "ADDP_CI_PUSH_go": "source",
@@ -203,7 +223,19 @@ class ChangedGateTest(unittest.TestCase):
         MODULE.select_go_workspace(self.repository, env | {"ADDP_CI_SCHEDULE_BASE": before})
         self.assertEqual(output.read_text().splitlines(), ["go=true", "cdc=true", "go=false", "cdc=true"])
 
+        push = env | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": before, "GITHUB_REF": "refs/heads/main",
+                      "ADDP_CI_PR_cdc": "pr-cdc"}
+        for change, expected in (({}, ["go=true", "cdc=false"]),
+                                 ({"GITHUB_REF": "refs/heads/topic"}, ["go=true", "cdc=true"]),
+                                 ({"ADDP_CI_BEFORE": ""}, ["go=true", "cdc=true"])):
+            MODULE.select_go_workspace(self.repository, push | change)
+            self.assertEqual(output.read_text().splitlines()[-2:], expected)
+
     def test_python_runtime_inputs_and_full_events(self):
+        python_jobs = {"ai_workflow", "geopython_workflow", "math_workflow", "pointcloud_workflow", "model3d_workflow",
+                       "document_workflow", "jupyter", "spark_workflow"}
+        all_jobs = python_jobs | {"raster_mosaic_runtime", "supermap_workflow"}
+
         def selected(paths, event="push", *, based_schedule=False):
             base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
             for name in paths:
@@ -220,7 +252,10 @@ class ChangedGateTest(unittest.TestCase):
                     "GITHUB_OUTPUT": str(output),
                     "ADDP_CI_SCHEDULE_BASE": base if based_schedule else "",
                 })
-                return {line.split("=")[0] for line in output.read_text().splitlines() if line.endswith("=true")}
+                records = [line.split("=", 1) for line in output.read_text().splitlines()]
+                self.assertCountEqual(all_jobs, [key for key, _ in records])
+                self.assertTrue(all(value in ("true", "false") for _, value in records))
+                return {key for key, value in records if value == "true"}
 
         self.assertEqual(set(), selected(["common/engine/plugins/geoserver/plugin.go",
                                           "common-frontend/basic/src/i18n/en.json",
@@ -251,10 +286,11 @@ class ChangedGateTest(unittest.TestCase):
         self.assertEqual(set(), selected(["common/format/plugins/netcdf/plugin.go"]))
         self.assertEqual({"ai_workflow"}, selected(["engines/ai-workflow/segmentation.py"]))
         self.assertEqual({"ai_workflow"}, selected(["engines/ai-workflow/requirements.txt"], "schedule", based_schedule=True))
-        python_jobs = {"ai_workflow", "geopython_workflow", "math_workflow", "pointcloud_workflow", "model3d_workflow",
-                       "document_workflow", "jupyter", "spark_workflow"}
         self.assertEqual(python_jobs, selected(["common-python/pyproject.toml"]))
-        all_jobs = python_jobs | {"raster_mosaic_runtime", "supermap_workflow"}
+        for job in sorted(all_jobs):
+            root = "manager" if job == "raster_mosaic_runtime" else "engines"
+            with self.subTest(single_runtime=job):
+                self.assertEqual({job}, selected([f"{root}/{job.replace('_', '-')}/src/fixture.py"]))
         self.assertEqual(all_jobs, selected([], "schedule"))
         self.assertEqual(all_jobs, selected([], "workflow_dispatch"))
         with self.assertRaises(MODULE.MODULE_GATE.ModuleGateError):
@@ -529,7 +565,24 @@ class ChangedGateTest(unittest.TestCase):
         full = ["make test-frontend-ci-registration test-online-registration-unit test-t2-ci-registration",
                 "python3 scripts/test/module-gate_test.py"]
         frontend = ["make test-frontend-ci-registration"]
-        for suite, expected in (("module-test", frontend), ("change-test", frontend),
+        shared = frontend + [
+            "python3 scripts/ci/check-online-ci-registration.py --repository .",
+            "python3 -m unittest scripts.ci.check-online-ci-registration_test.ExecutionRunnerCIRegistrationTest "
+            "scripts.ci.check-t2-ci-registration_test.SparkT2FrontendSelectionRegistrationTest "
+            "scripts.test.module-gate_test.ModuleGateTest.test_go_ci_jobs_use_independent_canonical_go_only_owner_gates "
+            "scripts.test.module-gate_test.ModuleGateTest.test_connect_cdc_uses_registered_inputs_for_pr_and_main_push "
+            "scripts.test.module-gate_test.ModuleGateTest.test_platform_optional_jobs_use_upstream_selection_before_starting_services",
+        ]
+        owners = [
+            "python3 -m unittest scripts.ci.check-t2-ci-registration_test.CommonPostgresExecutionSelectionTest."
+            "test_capacity_snapshot_inputs_select_the_existing_common_t2_owner "
+            "scripts.ci.check-t2-ci-registration_test.SystemCleanupPostgresRunnerTest."
+            "test_real_registration_and_automatic_owner_selection_cover_cleanup "
+            "scripts.test.manager-postgres-gate_test.ManagerPostgresGateTest.test_real_manager_build_inputs_select_the_canonical_gate",
+        ]
+        for suite, expected in (("module-test", frontend), ("change-test", frontend), ("selector-tests", frontend),
+                                ("module-source", shared + ["python3 scripts/ci/check-t2-ci-registration.py --repository ."]),
+                                ("change-source", shared + owners),
                                 ("online", ["make test-frontend-ci-registration test-online-registration-unit"]),
                                 ("all", full), ("", full), ("unknown", full)):
             with self.subTest(suite=suite):
@@ -540,6 +593,11 @@ class ChangedGateTest(unittest.TestCase):
                 failed = subprocess.run(["bash", "-e", "-c", "make() { return 17; }\npython3() { return 17; }\n" + command],
                                         env=env, capture_output=True)
                 self.assertEqual(failed.returncode, 17)
+                if suite in {"module-source", "change-source"}:
+                    # A failing consumer must not be masked by the next successful command.
+                    reject = 'make() { :; }\npython3() { if [[ "$1" == -m ]]; then return 23; fi; }\n'
+                    result = subprocess.run(["bash", "-e", "-c", reject + command], env=env, capture_output=True)
+                    self.assertEqual(result.returncode, 23)
         self.assertNotIn("continue-on-error:", checks[0])
         self.assertIn("SELECTOR: ${{ steps.selector-gate.outcome }}", job)
         self.assertIn("selector) result=$SELECTOR ;;", job)
@@ -557,7 +615,7 @@ class ChangedGateTest(unittest.TestCase):
         for names, expected in (
             ((module,), "module-test"), ((change, spec), "change-test"),
             ((online, "scripts/ci/check-online-ci-registration_test.py", spec), "online"),
-            ((module, change), "all"), ((online, module), "all"), ((module, "sample/backend/service.go"), None),
+            ((module, change), "selector-tests"), ((online, module), "all"), ((module, "sample/backend/service.go"), None),
         ):
             base = git("rev-parse", "HEAD")
             for name in names:

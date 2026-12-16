@@ -114,6 +114,30 @@ func TestPlanStartRollsBackWhenOwnerSummaryCannotAdvance(t *testing.T) {
 	}
 }
 
+func TestIdleQualityWorkerPollsOutsideTransactions(t *testing.T) {
+	db := newPlanRepositoryTestDB(t)
+	repo := NewPlanRepository(db)
+	ctx := context.Background()
+	queries := 0
+	err := db.Callback().Query().Before("gorm:query").Register("test:idle_poll", func(tx *gorm.DB) {
+		queries++
+		if _, ok := tx.Statement.ConnPool.(gorm.TxCommitter); ok {
+			t.Error("idle poll queried inside a transaction")
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, task, err := repo.ClaimPendingExecution(ctx, "idle", time.Minute)
+	if err != nil || item != nil || task != nil || queries != 1 {
+		t.Errorf("empty claim: execution=%t plan=%t queries=%d err=%v", item != nil, task != nil, queries, err)
+	}
+	queries = 0
+	if err := repo.RecoverExpiredExecutions(ctx); err != nil || queries != 1 {
+		t.Errorf("empty recovery: queries=%d err=%v", queries, err)
+	}
+}
+
 func TestClaimPendingExecutionRequiresAuthorizationAndLeaseOwner(t *testing.T) {
 	db := newPlanRepositoryTestDB(t)
 	repo := NewPlanRepository(db)

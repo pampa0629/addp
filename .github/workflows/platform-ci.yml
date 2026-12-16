@@ -441,8 +441,26 @@ jobs:
           SELECTOR_SUITE: ${{ steps.changed-whitespace.outputs.selector_suite }}
         run: |
           case "$SELECTOR_SUITE" in
-            module-test|change-test) make test-frontend-ci-registration ;;
+            module-test|change-test|selector-tests) make test-frontend-ci-registration ;;
             online) make test-frontend-ci-registration test-online-registration-unit ;;
+            module-source|change-source)
+              make test-frontend-ci-registration
+              python3 scripts/ci/check-online-ci-registration.py --repository .
+              python3 -m unittest \
+                scripts.ci.check-online-ci-registration_test.ExecutionRunnerCIRegistrationTest \
+                scripts.ci.check-t2-ci-registration_test.SparkT2FrontendSelectionRegistrationTest \
+                scripts.test.module-gate_test.ModuleGateTest.test_go_ci_jobs_use_independent_canonical_go_only_owner_gates \
+                scripts.test.module-gate_test.ModuleGateTest.test_connect_cdc_uses_registered_inputs_for_pr_and_main_push \
+                scripts.test.module-gate_test.ModuleGateTest.test_platform_optional_jobs_use_upstream_selection_before_starting_services
+              if [[ "$SELECTOR_SUITE" == change-source ]]; then
+                python3 -m unittest \
+                  scripts.ci.check-t2-ci-registration_test.CommonPostgresExecutionSelectionTest.test_capacity_snapshot_inputs_select_the_existing_common_t2_owner \
+                  scripts.ci.check-t2-ci-registration_test.SystemCleanupPostgresRunnerTest.test_real_registration_and_automatic_owner_selection_cover_cleanup \
+                  scripts.test.manager-postgres-gate_test.ManagerPostgresGateTest.test_real_manager_build_inputs_select_the_canonical_gate
+              else
+                python3 scripts/ci/check-t2-ci-registration.py --repository .
+              fi
+              ;;
             *)
               make test-frontend-ci-registration test-online-registration-unit test-t2-ci-registration
               python3 scripts/test/module-gate_test.py
