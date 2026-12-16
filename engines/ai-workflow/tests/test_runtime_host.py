@@ -11,6 +11,8 @@ import threading
 import time
 from types import SimpleNamespace
 
+import numpy as np
+from osgeo import gdal
 import httpx
 import pytest
 from flask import Flask, jsonify, request
@@ -42,8 +44,10 @@ def identity(token):
                            expires_at=issued if token == "expired" else "2099-01-01T00:00:00Z"))
 
 
-def dispatch(src, dst, origin):
+def dispatch(src, dst, origin, *, instance=False):
     _, body = plans(src, dst, MODEL, red)
+    if instance:
+        body["workflow_def"]["tasks"][1]["operator"] = "instance_segment"
     body["input_data"] = {}
     raw = httpx.Request("POST", origin, json=body["workflow_def"]).content
     binding = dict(tenant_id="8", authorization_id="7", execution_id=EXECUTION,
@@ -51,6 +55,8 @@ def dispatch(src, dst, origin):
                    dispatch_sha256=hashlib.sha256(origin.encode() + b"\n" + raw).hexdigest(),
                    profile=dict(schema_version="addp.inference/v1", model_profile_id=MODEL.profile_id,
                                 deployment_id=MODEL.deployment_id, profile_version=1, dimension=0))
+    if instance:
+        binding["instance"] = True
     body["runtime"]["semantic_execution"] = binding
     return body
 
@@ -103,10 +109,14 @@ def fixture_services(state):
             return "", 307, {"Location": state.origin + "/unexpected"}
         model = dict(digest=MODEL.digest, revision="fixture", label=MODEL.label, width=MODEL.width,
                      height=MODEL.width, step=MODEL.step, threshold=MODEL.threshold, reused=True)
+        if b.get("instance") and not getattr(state, "undeclared", False):
+            model["instance"] = dict(marker="distance", threshold=.5, min_pixels=1)
         if action == "check":
             return jsonify(model=model)
         assert action == "window" and body["width"] == body["height"] == MODEL.width
         _, scores = red(MODEL, base64.b64decode(body["rgb"], validate=True))
+        if b.get("instance"):
+            scores = np.stack([scores, scores])
         state.windows += 1
         if state.cancel:
             state.revoked = True
@@ -161,7 +171,8 @@ def test_host_dispatch_and_status(tmp_path, runtime):
     assert payload["capabilities"]["compute"]["workflow"]["runtime_api"] == "addp.workflow/v1"
     assert payload["connection_info"]["port"] == client.base_url.port
     items = client.get("/api/operators").json()["operators"]
-    assert len(items) == 3
+    assert {op["id"] for op in items} == {"raster_load", "semantic_segment", "instance_segment", "raster_save"}
+    assert len(items) == 4
     # The shared Go operator descriptor decodes enum into []string.
     params = {p["name"]: p for item in items for p in item["parameters"]}
     assert all(isinstance(v, str) for p in params.values() for v in p.get("enum", []))
@@ -210,6 +221,35 @@ def test_host_dispatch_and_status(tmp_path, runtime):
     assert dst.is_file() and str(tmp_path) not in status.text
     state.revoked = True
     assert client.get(path, headers=AUTH).status_code == 404
+
+
+def test_instance_binding_and_two_plane_windows(tmp_path, runtime):
+    state, client = runtime
+    src, dst = tmp_path / "input.tif", tmp_path / "instances.tif"
+    pixels = image(src)
+    body = dispatch(src, dst, state.origin, instance=True)
+    state.binding = body["runtime"]["semantic_execution"]
+    forged = json.loads(json.dumps(body))
+    del forged["runtime"]["semantic_execution"]["instance"]
+    assert client.post("/api/workflow", json=forged, headers=AUTH).status_code == 403
+    assert state.calls == 0
+    state.undeclared = True
+    assert client.post("/api/workflow", json=body, headers=AUTH).status_code == 503
+    assert not dst.exists() and state.windows == 0
+    state.undeclared = False
+    r = client.post("/api/workflow", json=body, headers=AUTH)
+    assert r.status_code == 202
+    path = "/api/executions/" + r.json()["execution_id"]
+    for _ in range(200):
+        status = client.get(path, headers=AUTH).json()
+        if status["status"] not in ("pending", "running"):
+            break
+        time.sleep(.02)
+    assert status["status"] == "success" and status["result"]["marker"] == "distance"
+    assert state.windows == 8
+    labels = gdal.Open(str(dst)).ReadAsArray()
+    assert labels.dtype == np.int32 and labels.max() > 1
+    np.testing.assert_array_equal(labels > 0, pixels[0] >= 128)
 
 
 def test_host_cancellation_prevents_publication(tmp_path, runtime):

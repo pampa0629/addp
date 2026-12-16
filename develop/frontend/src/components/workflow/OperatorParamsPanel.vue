@@ -231,6 +231,9 @@
                     link type="primary" @click="emit('refresh-profiles')">
                     {{ t('develop.semantic.refresh') }}
                   </el-button>
+                  <div v-if="operator === 'instance_segment'" class="field-hint">
+                    {{ t('develop.semantic.instanceHint') }}
+                  </div>
                 </template>
                 <el-select v-else-if="semanticCatalog && param.name === 'scale'"
                   v-model="formData.scale">
