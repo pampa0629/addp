@@ -2074,60 +2074,55 @@ def raster_polygonize(input_raster, band, connectivity=4):
 
 
 @dataclass
-class _ZoneStatistics:
+class _RasterStatistics:
     total: int = 0
     count: int = 0
     minimum: float = math.inf
     maximum: float = -math.inf
-    scale: float = 0.
-    anchor: float | None = None
-    mean: float = 0.
-    m2: float = 0.
-    sum: float = 0.
-    correction: float = 0.
+    value_sum: Fraction = Fraction(0)
+    squares: Fraction = Fraction(0)
 
     def add(self, values, total):
         self.total += total
         n = int(values.size)
         if not n:
             return
-        self.minimum = min(self.minimum, float(values.min()))
-        self.maximum = max(self.maximum, float(values.max()))
-        scale = max(self.scale, abs(self.minimum), abs(self.maximum))
-        ratio = self.scale / scale if scale else 0.
-        if self.anchor is None:
-            self.anchor = float(values[0])
-        # Subtract a fixed source value before scaling to retain small variation
-        # on a large offset. Half differences also support opposite finite extremes.
-        with np.errstate(over='ignore'):
-            centered = values - self.anchor
-        if np.isfinite(centered).all():
-            centered /= scale or 1.
+        self.count += n
+        low, high = float(values.min()), float(values.max())
+        self.minimum = min(self.minimum, low)
+        self.maximum = max(self.maximum, high)
+        # Bound every partial sum of squares before using the native integer path.
+        if (max(abs(low), abs(high)) <= math.isqrt((2**63 - 1) // n)
+                and np.equal(values, np.trunc(values)).all()):
+            integers = values.astype(np.int64)
+            self.value_sum += int(integers.sum())
+            self.squares += int(integers @ integers)
         else:
-            centered = (values / 2 - self.anchor / 2) / (scale / 2)
-        local_sum = math.fsum(values / (scale or 1.))
-        local_mean = math.fsum(centered) / n
-        delta = local_mean - self.mean * ratio
-        count = self.count + n
-        self.m2 = (self.m2 * ratio * ratio + float(np.square(centered - local_mean).sum())
-                   + delta * delta * self.count * (n / count))
-        self.mean = self.mean * ratio + delta * (n / count)
-        previous = self.sum * ratio
-        combined = previous + local_sum
-        # Neumaier compensation retains small contributions across block cancellation.
-        self.correction = (self.correction * ratio +
-                           ((previous - combined) + local_sum if abs(previous) >= abs(local_sum)
-                            else (local_sum - combined) + previous))
-        self.sum, self.scale, self.count = combined, scale, count
+            units, shift = _dyadic_units(values)
+            self.value_sum += Fraction(sum(units.flat), 1 << shift)
+            self.squares += Fraction(sum(x * x for x in units.flat), 1 << (2 * shift))
+
+    def moments(self, error):
+        if not self.count:
+            return None, None
+        # Keep both terms exact through cancellation, including across blocks.
+        mean = self.value_sum / self.count
+        variance = self.squares / self.count - mean ** 2
+        return float(mean), _sqrt_fraction(variance, error=error, allow_rounded_zero=True)
 
     def summary(self):
+        def error():
+            return ValueError('Zonal statistics exceed the finite Float64 output range')
+
         stats = [None] * 5
         if self.count:
-            total = math.fsum([self.sum, self.correction]) * self.scale
-            stats = [total, self.minimum, self.maximum, total / self.count,
-                     math.sqrt(max(0., min(1., self.m2 / self.count))) * self.scale]
+            try:
+                total = float(self.value_sum)
+            except OverflowError as cause:
+                raise error() from cause
+            stats = [total, self.minimum, self.maximum, *self.moments(error)]
             if not all(math.isfinite(value) for value in stats):
-                raise ValueError('Zonal statistics exceed the finite Float64 output range')
+                raise error()
         return [self.total, self.count, self.total - self.count, *stats]
 
 
@@ -2227,10 +2222,12 @@ def _zonal_weight_block(source, band, window, required, error):
 
 def _dyadic_units(values):
     """Encode one bounded finite Float64 block as exact integers / 2**shift."""
-    ratios = [float(value).as_integer_ratio() for value in values.flat]
-    shift = max((denominator.bit_length() - 1 for _, denominator in ratios), default=0)
-    units = np.fromiter((numerator << (shift - (denominator.bit_length() - 1))
-                         for numerator, denominator in ratios), dtype=object, count=values.size).reshape(values.shape)
+    # frexp also normalizes subnormals. Align the 53-bit significands as
+    # Python integers so neither a wide exponent span nor squaring loses bits.
+    mantissas, exponents = np.frexp(values)
+    shift = max(0, 53 - int(exponents.min(initial=53)))
+    units = np.ldexp(mantissas, 53).astype(np.int64).astype(object)
+    np.left_shift(units, exponents + (shift - 53), out=units)
     return units, shift
 
 
@@ -2426,7 +2423,7 @@ def raster_zonal_statistics(input_raster, zones_raster, band, zones_band, percen
             codes, starts, counts = np.unique(classes[order], return_index=True, return_counts=True)
             for code, start, count in zip(codes, starts, counts):
                 group = order[start:start + count]
-                statistics.setdefault(int(code), _ZoneStatistics()).add(
+                statistics.setdefault(int(code), _RasterStatistics()).add(
                     selected_values[group][selected_valid[group]], int(count))
                 if weighted:
                     weighted_statistics.setdefault(int(code), _ZoneWeights(include_stddev=include_weighted_stddev)).add(
@@ -2779,7 +2776,7 @@ def raster_vector_zonal_statistics(input_raster, input_gdf, band, all_touched=Fa
     vector = layer = feature = coverage = None
     try:
         for geometry in geometries:
-            statistics = _ZoneStatistics()
+            statistics = _RasterStatistics()
             area_statistics = _VectorAreaStatistics(weighted=_ZoneWeights(include_stddev=include_area_weighted_stddev)) if include_area_weighted else None
             area_geometry = _vector_area_geometry(geometry, transform) if include_area_weighted else None
             weighted_statistics = _ZoneWeights(include_stddev=include_weighted_stddev) if weighted else None
@@ -2917,7 +2914,7 @@ class _PercentileRuns:
                 values = np.fromfile(stream, dtype=np.float64, count=1 + (upper != lower))
                 if values.size != 1 + (upper != lower):
                     raise OSError('Incomplete private percentile rank read')
-                results.append(float(_focal_linear_values(values[:1], values[-1:], weight)[0]))
+                results.append(_linear_rank_value(values[0], values[-1], weight))
         return results
 
 
@@ -2940,7 +2937,7 @@ def _zonal_percentiles(runs, statistics, percentiles):
                 records = np.fromfile(stream, dtype=runs.dtype, count=1 + (upper != lower))
                 if records.size != 1 + (upper != lower) or not np.all(records['zone'] == code):
                     raise OSError('Incomplete private zonal percentile ranks')
-                row.append(float(_focal_linear_values(records['value'][:1], records['value'][-1:], weight)[0]))
+                row.append(_linear_rank_value(records['value'][0], records['value'][-1], weight))
             values.append(row)
             offset += count
     return values
@@ -2992,29 +2989,20 @@ def raster_statistics(input_raster, band=1, percentiles=_PERCENTILE_UNSET):
         candidate = dataset.GetRasterBand(index)
         if candidate.GetColorInterpretation() == gdal.GCI_AlphaBand and gdal.DataTypeIsComplex(candidate.DataType):
             raise _statistics_error('alpha')
-    count, mean, m2 = 0, 0.0, 0.0
-    minimum, maximum = math.inf, -math.inf
+    statistics = _RasterStatistics()
     with _percentile_runs(dataset) if requested else nullcontext() as runs:
         for _, _, arrays, masks in _blocks(dataset, [band], native=True):
-            # Apply raw Int64/UInt64 NoData before entering existing Float64 arithmetic.
+            # Apply raw Int64/UInt64 NoData before entering Float64 arithmetic.
             values = arrays[0][masks[0]].astype(np.float64)
-            n = values.size
-            if not n:
-                continue
-            with np.errstate(over='ignore', invalid='ignore'):
-                local_mean = float(values.mean())
-                delta = local_mean - mean
-                m2 += float(((values - local_mean) ** 2).sum()) + delta * delta * count * n / (count + n)
-                mean += delta * n / (count + n)
-            count += int(n)
-            minimum, maximum = min(minimum, float(values.min())), max(maximum, float(values.max()))
-            if runs is not None:
+            statistics.add(values, arrays[0].size)
+            if runs is not None and values.size:
                 runs.add(values)
+        count = statistics.count
         total = dataset.RasterXSize * dataset.RasterYSize
+        mean, stddev = statistics.moments(lambda: _statistics_error('range'))
         result = {'band': band, 'strategy': 'full', 'valid_count': count, 'invalid_count': total - count,
-                  'nodata_ratio': (total - count) / total, 'min': minimum if count else None,
-                  'max': maximum if count else None, 'mean': mean if count else None,
-                  'stddev': math.sqrt(m2 / count) if count else None}
+                  'nodata_ratio': (total - count) / total, 'min': statistics.minimum if count else None,
+                  'max': statistics.maximum if count else None, 'mean': mean, 'stddev': stddev}
         if count and not all(math.isfinite(result[key]) for key in ('min', 'max', 'mean', 'stddev')):
             raise _statistics_error('range')
         if requested:
@@ -3022,6 +3010,39 @@ def raster_statistics(input_raster, band=1, percentiles=_PERCENTILE_UNSET):
                 {'percentile': percentile, 'value': value}
                 for percentile, value in zip(percentiles, runs.values(count, percentiles))]
         return result
+
+
+def _histogram_edges(low, high, bins):
+    """Separate displayed edges from Float64 cutoffs for equal-width bins."""
+    if low == high:
+        # Only an automatic range can be constant. Keep the half-unit padding
+        # exact even when adding 0.5 to a large value would round back to it.
+        low, high = Fraction(low) - Fraction(1, 2), Fraction(high) + Fraction(1, 2)
+    elif float(low) == low and float(high) == high:
+        # Existing intervals use the published NumPy edges, including ties.
+        with np.errstate(over='ignore', invalid='ignore', under='ignore'):
+            edges, step = np.linspace(float(low), float(high), bins + 1, retstep=True)
+            # Even distinct edges can be adjacent floats, leaving no room
+            # to distinguish a sample from a rounded-down bin boundary.
+            separated = np.all(np.nextafter(edges[:-1], np.inf) < edges[1:])
+        if math.isfinite(step) and step >= np.finfo(float).tiny and separated:
+            return edges, edges
+
+    # For each inclusive lower bound, use the first Float64 >= the exact
+    # boundary. The inclusive upper endpoint needs the opposite rounding.
+    start = Fraction(low)
+    width = (Fraction(high) - start) / bins
+    edges = np.empty(bins + 1)
+    cuts = np.empty_like(edges)
+    for i in range(bins + 1):
+        exact = start + width * i
+        edge = float(exact)
+        edges[i] = edge
+        if i == bins:
+            cuts[i] = math.nextafter(edge, -math.inf) if edge > exact else edge
+        else:
+            cuts[i] = math.nextafter(edge, math.inf) if edge < exact else edge
+    return edges, cuts
 
 
 def raster_histogram(input_raster, band=1, bins=256, value_range=None):
@@ -3035,18 +3056,28 @@ def raster_histogram(input_raster, band=1, bins=256, value_range=None):
         if not stats['valid_count']:
             return {'band': band, 'strategy': 'full', 'edges': [], 'counts': [], 'valid_count': 0,
                     'invalid_count': stats['invalid_count'], 'outside_count': 0}
-        value_range = [stats['min'], stats['max']]
-        if value_range[0] == value_range[1]:
-            value_range = [value_range[0] - 0.5, value_range[1] + 0.5]
-    if not isinstance(value_range, list) or len(value_range) != 2 or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in value_range) or value_range[0] >= value_range[1]:
-        raise ValueError('value_range must be a finite increasing pair')
-    edges = np.linspace(*value_range, bins + 1)
+        low, high = stats['min'], stats['max']
+    else:
+        try:
+            valid_range = (isinstance(value_range, list) and len(value_range) == 2
+                           and all(not isinstance(v, bool) and isinstance(v, (int, float))
+                                   and math.isfinite(v) for v in value_range)
+                           and value_range[0] < value_range[1])
+        except OverflowError:
+            valid_range = False
+        if not valid_range:
+            raise ValueError('value_range must be a finite increasing pair')
+        low, high = value_range
+    edges, cuts = _histogram_edges(low, high, bins)
     counts = np.zeros(bins, dtype=np.int64)
     valid = 0
-    for _, _, arrays, masks in _blocks(dataset, [band]):
-        values = arrays[0][masks[0]]
+    for _, _, arrays, masks in _blocks(dataset, [band], native=True):
+        values = arrays[0][masks[0]].astype(np.float64, copy=False)
         valid += values.size
-        counts += np.histogram(values, bins=edges)[0]
+        if value_range is not None:
+            values = values[(values >= cuts[0]) & (values <= cuts[-1])]
+        indices = np.searchsorted(cuts[1:-1], values, side='right')
+        counts += np.bincount(indices, minlength=bins)
     return {'band': band, 'strategy': 'full', 'edges': edges.tolist(), 'counts': counts.tolist(),
             'valid_count': int(valid), 'invalid_count': dataset.RasterXSize * dataset.RasterYSize - int(valid),
             'outside_count': int(valid - counts.sum())}
@@ -3206,6 +3237,12 @@ def _percentile_ranks(count, percentile):
     return lower, lower + bool(weight), weight
 
 
+def _linear_rank_value(lower, upper, weight):
+    if not weight or lower == upper:
+        return float(lower)
+    return float(Fraction(float(lower)) * (1 - weight) + Fraction(float(upper)) * weight)
+
+
 def _focal_linear_values(lower, upper, weight):
     """Interpolate finite Float64 ranks without overflowing a convex result."""
     if weight == 0:
@@ -3242,8 +3279,7 @@ def _focal_linear_values(lower, upper, weight):
     # Exact binary endpoint/weight arithmetic is needed only at numerical
     # extremes or cancellation; it also preserves a tiny nonzero rank weight.
     for index in np.flatnonzero(sensitive):
-        result[index] = float(Fraction(float(lower[index])) * (1 - weight)
-                              + Fraction(float(upper[index])) * weight)
+        result[index] = _linear_rank_value(lower[index], upper[index], weight)
     return result
 
 

@@ -1,6 +1,22 @@
 #!/bin/bash
 # Sole owner of the repository's stable Node major-version policy.
 
+# Run inside the Node-only process or subshell. Keep the parent launcher intact
+# for backend startup. Enumerate exported names only, never credential values.
+addp_clear_node_service_credentials() {
+  local name restore_case=0
+  if ! shopt -q nocasematch; then
+    shopt -s nocasematch
+    restore_case=1
+  fi
+  while IFS= read -r name; do
+    if [[ "$name" == *_SERVICE_CLIENT_SECRET ]]; then
+      unset -v "$name" || return 1
+    fi
+  done < <(compgen -e)
+  if [ "$restore_case" = 1 ]; then shopt -u nocasematch; fi
+}
+
 addp_node_required_major() {
   local repository required
   repository=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P) || return 1
@@ -23,7 +39,7 @@ addp_require_node_runtime() {
     echo "Node.js $required is required by .node-version; node is missing from PATH" >&2
     return 1
   }
-  actual=$(node --version) || {
+  actual=$(addp_clear_node_service_credentials && node --version) || {
     echo "Cannot read Node.js version from $executable (required by .node-version: $required)" >&2
     return 1
   }
@@ -36,5 +52,10 @@ addp_require_node_runtime() {
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  if [[ "${1:-}" == --frontend ]]; then
+    shift
+    addp_clear_node_service_credentials || exit 1
+    exec /bin/sh "$@"
+  fi
   addp_require_node_runtime
 fi

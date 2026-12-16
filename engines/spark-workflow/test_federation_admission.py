@@ -7,6 +7,8 @@ import sys
 import tempfile
 import unittest
 
+from spark_dependencies import MAVEN_CENTRAL
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -42,6 +44,7 @@ if args[0] == 'compose':
         state['down'] = True
     elif args[0] == 'exec':
         if '/opt/spark/bin/spark-submit' in args:
+            assert args[args.index('--repositories') + 1] == os.environ['EXPECTED_REPOSITORY']
             state['phases'].append(args[-1])
             status = 19 if os.environ.get('FAIL_AT') == 'driver' else 0
         elif '/addp/contract.py' in args:
@@ -80,13 +83,23 @@ sys.exit(status)
                 compiler.write_text('#!' + sys.executable + '\nimport os,sys\nfrom pathlib import Path\nif os.environ.get("FAIL_AT")=="compile":sys.exit(18)\nPath(sys.argv[sys.argv.index("-o")+1]).write_bytes(b"fixture-test-only")\n')
                 compiler.chmod(0o700)
                 builder = path / 'python3'
-                builder.write_text('#!' + sys.executable + '\nimport os,sys\nfrom pathlib import Path\nif os.environ.get("FAIL_AT")=="dialect-build":sys.exit(23)\np=Path(sys.argv[sys.argv.index("--output")+1]);p.write_bytes(b"owned-test-jar");p.with_suffix(".json").write_text("{}")\n')
+                builder.write_text('#!' + sys.executable + '\n' + r'''
+import os, sys
+from pathlib import Path
+if sys.argv[1] == '-c':
+    os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
+if os.environ.get("FAIL_AT") == "dialect-build":
+    sys.exit(23)
+p = Path(sys.argv[sys.argv.index("--output") + 1])
+p.write_bytes(b"owned-test-jar")
+p.with_suffix(".json").write_text("{}")
+''')
                 builder.chmod(0o700)
                 sleeper = path / 'sleep'
                 sleeper.write_text('#!/bin/sh\nexit 0\n')
                 sleeper.chmod(0o700)
                 env = dict(os.environ, PATH=directory + os.pathsep + os.environ['PATH'],
-                           STATE=str(path / 'state.json'), FAIL_AT=failure)
+                           STATE=str(path / 'state.json'), FAIL_AT=failure, EXPECTED_REPOSITORY=MAVEN_CENTRAL)
                 try:
                     result = subprocess.run(['bash', str(gate)], env=env, stdin=subprocess.DEVNULL, capture_output=True,
                                             text=True, timeout=20)

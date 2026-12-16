@@ -616,14 +616,14 @@ def select_go_workspace(repository: Path, environment: dict[str, str]) -> None:
     base = environment.get("ADDP_CI_SCHEDULE_BASE") if event == "schedule" else ci_change_base(repository, environment)
     files = runtime_paths_between(repository, base, head) if base else []
     unchanged = unchanged_platform_consumers(repository, base, head, files)
-    # A documentation predicate cannot change Go inputs. Keep the original
-    # paths for the explicit Go test fixture scan below.
+    # The platform-only command does not select Go or JVM inputs. Keep the
+    # original paths for the explicit Go test fixture scan below.
     selector_path = "scripts/test/changed-gate.py"
     scope_predicates_only = False
     if selector_path in files:
         selector = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
         scope_predicates_only = selector["scoped_selector_unchanged"](
-            repository, base, head, selector_path, consumer="platform-checks",
+            repository, base, head, selector_path, consumer="go-workspace",
         )
     modules = set()
     if files:
@@ -631,6 +631,22 @@ def select_go_workspace(repository: Path, environment: dict[str, str]) -> None:
             paths = git_paths(repository, ["ls-tree", "-r", "-z", "--name-only", revision])
             modules.update(path.removesuffix("go.mod") for path in paths if Path(path).name == "go.mod")
     make_changes = scoped_make_changes(repository, base, head) if "Makefile" in files else frozenset()
+    if "Makefile" in files and not make_changes:
+        selector = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
+        original = selector["frontend_make_base"](repository, base, head)
+        # Both entry points are direct recipes. Do not infer independence
+        # if they acquire prerequisites, recursive calls or another definition.
+        if original is not None and all(
+            len(re.findall(rf"(?m)^[^:\n\t]*\b{target}\s*:", original)) == 1
+            and (recipe := re.search(rf"(?m)^{target}:[ \t]*(?:#[^\n\\]*)?\n((?:\t[^\n]*\n)+)", original))
+            and not re.search(r"\bmake\b|\$[({]MAKE[)}]|frontend|test-sql-pool-online-runner", recipe[1])
+            for target in ("test-go", "test-transfer-cdc-source-guard")
+        ):
+            files.remove("Makefile")
+    # These development scripts are not Go inputs unless read by a test or part of a Go module.
+    node_scripts = {"scripts/dev/doctor.sh", "scripts/dev/jupyter-env.sh", "scripts/dev/node-dependencies.sh",
+                    "scripts/dev/start.sh", "scripts/dev/update-element-plus.sh"}
+    node_scripts = {path for path in node_scripts if not path.startswith(tuple(modules))}
     controls = (
         ".github/workflows/platform-ci.yml", ".github/actions/ci-gate-summary/",
         "scripts/test/changed-gate.py", "go.work", "go.work.sum",
@@ -655,14 +671,15 @@ def select_go_workspace(repository: Path, environment: dict[str, str]) -> None:
             # Site packaging and the Python installer are tested by build
             # registration. Neither is compiled or read by the Go workspace.
             matches = [path for path in files if path not in {"monolith/Dockerfile.prebuilt", "monolith/deployment.py", "monolith/addp"}
-                       and not (scope_predicates_only and path == selector_path)
+                       and path not in node_scripts and not (scope_predicates_only and path == selector_path)
                        and path.startswith((*controls, *inputs))]
             # Only the Go manifest tests also read the production owner job.
             if "go-tests" in unchanged and (key == "cdc" or "production-owner-registration" in unchanged):
                 matches.remove(".github/workflows/platform-ci.yml")
             if key == "go" and not matches:
                 # Go tests also reference individual scripts and documents by name.
-                fixtures = [path for path in files if path.startswith(("scripts/test/", "docs/spec/"))]
+                fixtures = [path for path in files
+                            if path in node_scripts or path.startswith(("scripts/test/", "docs/spec/"))]
                 if fixtures:
                     args = [argument for path in fixtures for argument in ("-e", Path(path).name)]
                     reads = subprocess.run(
@@ -737,7 +754,7 @@ def selector_checks_only(repository: Path, base: str, head: str, files: list[str
     # when the actual matrix selection logic is unchanged.
     module = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
     return all(module["scoped_selector_unchanged"](repository, base, head, path, consumer=consumer)
-               for path, consumer in ((selector, "frontend"), (change, "platform-checks")) if path in changed)
+               for path, consumer in ((selector, "frontend"), (change, "selector-suite")) if path in changed)
 
 
 def select_platform_scope(repository: Path, environment: dict[str, str]) -> None:
@@ -809,6 +826,10 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
                 if changed & registry_docs:
                     validate_documentation(repository, base, sorted(changed & registry_docs))
                 platform_checks = "system"
+            elif changed == {"engines/spark-workflow/spark_dependencies.py"}:
+                # Connector loading is exercised by Spark workflow and its real
+                # storage integrations. Keep all independent selectors enabled.
+                platform_checks = "preflight"
             elif changed and changed <= transfer_progress:
                 platform_checks = "transfer"
             elif changed and changed <= queue:

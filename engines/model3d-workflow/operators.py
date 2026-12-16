@@ -14,6 +14,9 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
 
+import building_facade
+import building_model
+import building_texture
 from exchange_model import validate_source
 from fbx_model import stage_fbx_source
 from gltf_model import validate_source as validate_gltf_source, has_used_textures, prepare_converter_source
@@ -24,6 +27,7 @@ from addp_common.workflow_access import (
     publish_target_directory,
     publish_target_file,
     require_access_plan,
+    require_source_plan,
     source_format as plan_source_format,
     stage_source_directory,
     stage_source_file,
@@ -379,6 +383,51 @@ def list_operators() -> list[dict[str, Any]]:
             op["parameters"][0]["description"] = "源 MAX 文件（外部贴图需目录输入）与目标 GLB 的 addp.workflow.access-plan/v1 访问计划。"
             op["parameters"][1]["description"] = "source_unit 可选 mm/cm/m/km/in/ft/mi，缺省米；texture_files 显式映射 bitmap 引用到源目录内的相对图片路径。"
         operators.insert(-2, op)
+    operators.append({
+        "id": "building_extrude", "name": "building_extrude",
+        "display_name": "建筑轮廓拉伸建模", "engine_type": ENGINE_TYPE,
+        "category": "三维建模", "category_path": ["三维建模", "建筑"],
+        "description": "将 GeoJSON 建筑面按固定高度、高度字段或楼层数拉伸为 GLB，保留内孔。",
+        "execution_modes": ["workflow"], "effects": ["read", "write"],
+        "parameters": [
+            {"name": "access_plan", "type": "object", "required": True,
+             "description": "源 GeoJSON 和新建 GLB 的访问计划。"},
+            {"name": "options", "type": "object", "required": False,
+             "description": "建筑高度、楼层、最小面积及可选的立面样式字段。"},
+        ],
+        "output_ports": [{"name": "result", "type": "object", "is_default": True,
+                          "description": "GLB 发布结果、建模要素数、面积与定位信息。"}],
+    })
+    operators.append({
+        "id": "building_texture", "name": "building_texture",
+        "display_name": "建筑屋顶影像贴图", "engine_type": ENGINE_TYPE,
+        "category": "三维建模", "category_path": ["三维建模", "建筑"],
+        "description": "按投影坐标将 RGB GeoTIFF 贴到建筑拉伸模型的屋顶，侧墙使用素色材质。",
+        "execution_modes": ["workflow"], "effects": ["read", "write"],
+        "parameters": [
+            {"name": "access_plan", "type": "object", "required": True,
+             "description": "建筑拉伸 GLB 和新建 GLB 的访问计划。"},
+            {"name": "image_access_plan", "type": "object", "required": True,
+             "description": "单文件 GeoTIFF 的只读访问计划。"},
+        ],
+        "output_ports": [{"name": "result", "type": "object", "is_default": True,
+                          "description": "嵌入屋顶纹理的 GLB 发布结果与定位信息。"}],
+    })
+    operators.append({
+        "id": "building_facade", "name": "building_facade",
+        "display_name": "建筑示意立面", "engine_type": ENGINE_TYPE,
+        "category": "三维建模", "category_path": ["三维建模", "建筑"],
+        "description": "按墙宽和高度生成示意立面，可结合逐栋样式、建筑形态与屋顶影像配色。",
+        "execution_modes": ["workflow"], "effects": ["read", "write"],
+        "parameters": [
+            {"name": "access_plan", "type": "object", "required": True,
+             "description": "拉伸或屋顶贴图模型及新建 GLB 的访问计划。"},
+            {"name": "options", "type": "object", "required": False,
+             "description": "示意立面样式、参考层高和开间宽度。"},
+        ],
+        "output_ports": [{"name": "result", "type": "object", "is_default": True,
+                          "description": "GLB 发布结果、示意材质参数及贴图墙面数量。"}],
+    })
     return operators
 
 
@@ -396,6 +445,8 @@ def invoke_operator(
 ) -> dict[str, Any]:
     if get_operator(name) is None:
         raise ConverterError("OPERATOR_NOT_FOUND", f"Operator not found: {name}", http_status=404)
+    if name in {"building_extrude", "building_texture", "building_facade"}:
+        return _building_glb(params, name)
     if name == "osgb_to_glb":
         return osgb_to_glb(params, runner=runner, env=env, timeout_seconds=timeout_seconds)
     if name == "gltf_to_glb":
@@ -419,6 +470,43 @@ def invoke_operator(
     if name == "gaussian_splat_to_ksplat":
         return gaussian_splat_to_ksplat(params, runner=runner, env=env, timeout_seconds=timeout_seconds)
     raise ConverterError("OPERATOR_NOT_FOUND", f"Operator not found: {name}", http_status=404)
+
+
+def _building_glb(params: dict[str, Any], operator: str) -> dict[str, Any]:
+    plan = require_access_plan(params)
+    source, target = plan["source"], plan["target"]
+    name = target_name(plan)
+    expected = "geojson" if operator == "building_extrude" else "glb"
+    if (source["kind"] != "file" or plan_source_format(plan) != expected or source.get("related_files")
+            or target["kind"] != "file" or target.get("format") != "glb"
+            or target["write_mode"] != "create" or target["access"]["method"] != "mounted_path"
+            or not name.lower().endswith(".glb") or Path(target["access"]["path"]).name != name):
+        raise ConverterError("INVALID_PARAMS", f"Expected a {expected} file and a new mounted GLB file")
+    with tempfile.TemporaryDirectory(prefix="addp-buildings-") as folder:
+        work = Path(folder)
+        if operator == "building_facade":
+            model = stage_source_file(plan, work, max_bytes=building_texture.MAX_BYTES)
+            doc, binary, facts = building_facade.facade_scene(model, params.get("options", {}))
+        elif operator == "building_texture":
+            image = require_source_plan({"access_plan": params.get("image_access_plan")})
+            if (image["source"]["kind"] != "file" or plan_source_format(image) != "tiff"
+                    or image["source"].get("related_files")):
+                raise ConverterError("INVALID_PARAMS", "Expected a single GeoTIFF")
+            model = stage_source_file(plan, work, max_bytes=building_texture.MAX_BYTES)
+            raster = stage_source_file(image, work / "image", max_bytes=building_texture.MAX_BYTES)
+            doc, binary, facts = building_texture.texture_scene(model, raster)
+        else:
+            path = stage_source_file(plan, work, max_bytes=building_model.MAX_BYTES)
+            doc, binary, facts = building_model.build_scene(path, params.get("options", {}))
+        output = work / "buildings.glb"
+        _write_glb(output, doc, [(b"BIN\0", binary)])
+        _validate_glb_artifact(output, basic_static=True)
+        publication = publish_target_file(output, plan)
+        return {
+            "glb_uri": _published_uri(publication), "glb_ref": _published_ref(publication),
+            "size_bytes": publication["uploaded_bytes"], "publish": publication,
+            "source_format": expected, "conversion": facts,
+        }
 
 
 def gaussian_splat_to_ksplat(

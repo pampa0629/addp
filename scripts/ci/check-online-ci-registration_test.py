@@ -4888,6 +4888,16 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
                 test.write_text(code)
                 self.assertIn(missing, CHECK.execution_runner_ci_inputs(self.repository))
 
+    def test_execution_follows_direct_spark_connector_import(self):
+        connector = "engines/spark-workflow/spark_dependencies.py"
+        (self.repository / connector).parent.mkdir(parents=True, exist_ok=True)
+        (self.repository / connector).touch()
+        reader = self.repository / "scripts/reader.py"
+        reader.parent.mkdir(exist_ok=True)
+        reader.write_text("from spark_dependencies import configure_spark_dependencies\n")
+        (self.repository / "Makefile").write_text("test-execution-online-ci-runner:\n\t@python3 scripts/reader.py\n")
+        self.assertIn(connector, CHECK.execution_runner_ci_inputs(self.repository))
+
     def test_execution_distinguishes_raster_fixture_source_from_executed_imports(self):
         makefile = self.repository / "Makefile"
         fixture = "engines/geopython-workflow/test_online_surface_area_fixture.py"
@@ -4935,7 +4945,10 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
     def test_execution_runner_real_selector_keeps_code_and_docs_evidence_separate(self):
         import os
         import shlex
-        import subprocess
+        from contextlib import chdir, redirect_stdout
+        from io import StringIO
+        from unittest.mock import patch
+
         step = re.search(r"(?ms)^      - name: Select execution online CI runner\n.*?(?=^      - name:|\Z)", self.original)
         self.assertIsNotNone(step)
         selector = re.search(r"(?m)^        run: (.+)$", step[0])[1]
@@ -4978,7 +4991,8 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
         code_sha = git("rev-parse", "HEAD")
         # The workflow projects a verified image-only round onto an empty range.
         cases.append(("push", code_sha, code_sha, False))
-        for relative in ("engines/geopython-workflow/operators/raster_compute.py",
+        for relative in ("engines/spark-workflow/spark_dependencies.py",
+                         "engines/geopython-workflow/operators/raster_compute.py",
                          "engines/geopython-workflow/test_raster_compute.py", "docs/spec/workflow/栅格算子契约.md",
                          "common/schema/execution_resources_test.go", "docs/books/unrelated.md", "docs/plan/unrelated.md",
                          "common/CLAUDE.md", "common/README.md",
@@ -5028,6 +5042,9 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
         mixed = git("rev-parse", "HEAD")
         cases.extend((event, code_sha, mixed, True) for event in ("pull_request", "push", "schedule"))
         cases.extend((("schedule", "", docs_sha, True), ("workflow_dispatch", code_sha, docs_sha, True)))
+        # Keep a fresh interpreter per event and outcome. Other path cases
+        # still exercise the workflow arguments, environment and real Git diff.
+        cli_cases = set()
         for event, before, head, selected in cases:
             with self.subTest(event=event, head=head):
                 output = self.repository / "selection-output"
@@ -5038,11 +5055,20 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
                            ADDP_CI_PR_BASE=before, GITHUB_OUTPUT=str(output))
                 if event == "schedule":
                     env["ADDP_CI_SCHEDULE_BASE"] = before
-                result = subprocess.run([arguments[0], str(script), *arguments[2:]], cwd=self.repository,
-                                        env=env, capture_output=True, text=True)
-                self.assertEqual(result.returncode, 0, result.stderr)
+                if (event, selected) not in cli_cases:
+                    result = subprocess.run([arguments[0], str(script), *arguments[2:]], cwd=self.repository,
+                                            env=env, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    stdout = result.stdout
+                    cli_cases.add((event, selected))
+                else:
+                    with (chdir(self.repository), patch.dict(os.environ, env, clear=True),
+                          patch.object(sys, "argv", [str(script), *arguments[2:]]),
+                          redirect_stdout(StringIO()) as captured):
+                        self.assertEqual(CHECK.main(), 0)
+                    stdout = captured.getvalue()
                 self.assertEqual(output.read_text().strip(), "run=" + str(selected).lower())
-                self.assertIn("selected:" if selected else "skipped:", result.stdout)
+                self.assertIn("selected:" if selected else "skipped:", stdout)
 
 
 
@@ -5067,6 +5093,43 @@ test-comment:
         self.assertEqual(commands.count("echo shared"), 1)
         self.assertIn("echo second", commands)
         self.assertNotIn("echo forbidden", commands)
+
+    def test_suite_registry_tracks_content_and_checkout_without_sharing_edits(self):
+        import os
+
+        with tempfile.TemporaryDirectory() as directory:
+            first, second = (Path(directory) / name for name in ("one", "two"))
+            source = 'SUITES = {"first": __file__}\n'
+            for root in (first, second):
+                path = root / "scripts/test/online-gate.py"
+                path.parent.mkdir(parents=True)
+                path.write_text(source)
+                self.assertEqual(CHECK.load_suite_registry(root), {"first": str(path)})
+            CHECK.load_suite_registry(second).clear()
+            self.assertIn("first", CHECK.load_suite_registry(second))
+            stamp = path.stat().st_mtime_ns
+            path.write_text(source.replace("first", "other"))
+            os.utime(path, ns=(stamp, stamp))
+            self.assertEqual(CHECK.load_suite_registry(second), {"other": str(path)})
+            path.write_text("invalid !")
+            with self.assertRaises(CHECK.RegistrationError):
+                CHECK.load_suite_registry(second)
+
+    def test_file_contract_reads_once_and_observes_edits_and_removal(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "Makefile"
+            fragments = ("test-online-runner:", "$(MAKE) test-owner")
+            path.write_text("test-online-runner: test-owner\n\ntest-owner:\n\t@true\n")
+            with patch.object(Path, "read_text", autospec=True, side_effect=Path.read_text) as read:
+                self.assertTrue(CHECK.file_contract_matches(root, path, fragments))
+                read.assert_called_once_with(path)
+            path.write_text("test-online-runner: test-other\n\ntest-owner:\n\t@true\n")
+            self.assertFalse(CHECK.file_contract_matches(root, path, fragments))
+            path.unlink()
+            self.assertFalse(CHECK.file_contract_matches(root, path, fragments))
 
     def test_source_changes_invalidate_parsing_and_missing_edges_fail_closed(self):
         source = "test-online-runner: test-owner\n\t@echo aggregate\n\ntest-owner:\n\t@echo owner\n"

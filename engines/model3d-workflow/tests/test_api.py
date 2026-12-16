@@ -43,7 +43,7 @@ def test_health_requires_complete_catalog(client, monkeypatch, ifc_available, ex
     assert data["status"] == status
     assert data["service"] == "model3d-workflow-engine"
     assert data["version"] == "1.0.0"
-    assert data["operators_count"] == 12
+    assert data["operators_count"] == 15
     assert "conversion_ready" not in data
     assert data["dependencies"]["ifcconvert"]["available"] == ifc_available
 
@@ -53,7 +53,7 @@ def test_get_operators(client):
     assert response.status_code == 200
     data = response.get_json()
     assert data["status"] == "success"
-    assert data["count"] == 12
+    assert data["count"] == 15
     assert_operator_metadata_contract(data["operators"], expected_engine_type="model3d_workflow")
 
 
@@ -212,7 +212,7 @@ def test_register_to_system_posts_model3d_workflow_payload(monkeypatch, tmp_path
         {
                 "engine_type": "model3d_workflow",
                 "name": "Model3D 工作流引擎",
-                "description": "三维模型与 Gaussian Splat 持久化转换工作流运行时，算子同时支持 workflow 与受控 direct 调用",
+                "description": "三维建模与格式转换工作流运行时，转换算子支持受控 direct 调用",
                 "connection_info": {"protocol": "http", "port": 8101, "host": "localhost"},
                 "capabilities": {
                     "schema_version": "engine.capabilities/v1",
@@ -255,3 +255,49 @@ def test_script_entry_defers_registration_until_listener(monkeypatch):
     assert callable(callback) and port == 28101
     assert thread.call_args.kwargs["daemon"] is True
     run.assert_called_once()
+
+
+@pytest.mark.parametrize("name", ["building_extrude", "building_texture", "building_facade"])
+def test_building_requires_workflow_and_write_effect(client, name):
+    denied = client.post(f"/api/operators/{name}/invoke", json={"params": {}})
+    assert denied.status_code == 403
+    assert denied.get_json()["error_code"] == "DIRECT_NOT_SUPPORTED"
+    denied = client.post("/api/workflow", json={
+        "workflow_def": {"tasks": [{"id": "build", "operator": name, "params": {}, "depends_on": []}]},
+        "runtime": {"tenant_id": 7, "execution_authorization": {"id": 71, "effects": ["read"]}},
+    })
+    assert denied.status_code == 400
+    assert denied.get_json()["error_code"] == "WORKFLOW_INVALID"
+
+
+def test_building_workflow_publishes_a_valid_glb(client, tmp_path):
+    import json
+    from glb_validation import validate_glb
+    from .test_operators import file_plan
+
+    source = tmp_path / "footprint.geojson"
+    target = tmp_path / "building.glb"
+    source.write_text(json.dumps({
+        "type": "FeatureCollection",
+        "crs": {"type": "name", "properties": {"name": "urn:ogc:def:crs:EPSG::3857"}},
+        "features": [{"type": "Feature", "properties": {"floors": 4},
+                      "geometry": {"type": "Polygon", "coordinates": [
+                          [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]],
+                      ]}}],
+    }))
+    params = {"access_plan": file_plan(source, target, "geojson", "glb"), "options": {"floors_field": "floors"}}
+    response = client.post("/api/workflow", json={
+        "workflow_def": {"tasks": [{"id": "build", "operator": "building_extrude", "params": params, "depends_on": []}]},
+        "runtime": WRITE_RUNTIME,
+    })
+    assert response.status_code == 202
+    execution_id = response.get_json()["execution_id"]
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        status = client.get(f"/api/executions/{execution_id}").get_json()
+        if status["status"] in ("success", "failed"):
+            break
+        time.sleep(0.01)
+    assert status["status"] == "success", status
+    assert status["result"]["conversion"]["building_count"] == 1
+    assert validate_glb(target, basic_static=True)["nodes"][0]["extras"]["height_m"] == 12
