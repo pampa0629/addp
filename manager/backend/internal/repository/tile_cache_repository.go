@@ -83,7 +83,7 @@ func (r *TileCacheRepository) ListTasks(ctx context.Context, tenantID uint, page
 
 	var tasks []*models.TileCacheTask
 	err := query.
-		Order("created_at DESC").
+		Order("created_at DESC, id DESC").
 		Offset((page - 1) * pageSize).
 		Limit(pageSize).
 		Find(&tasks).Error
@@ -283,7 +283,7 @@ func (r *TileCacheRepository) ListTileCache(ctx context.Context, filter TileCach
 
 	var artifacts []*models.TileCache
 	err := query.
-		Order("updated_at DESC").
+		Order("updated_at DESC, id DESC").
 		Offset((page - 1) * pageSize).
 		Limit(pageSize).
 		Find(&artifacts).Error

@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1382,5 +1384,34 @@ func TestCDCStartupFailureDoesNotProbeUnverifiedGeneration(t *testing.T) {
 				t.Fatal("unverified generation classified as lost")
 			}
 		})
+	}
+}
+
+func TestSyncStatePositionDatabasePrecision(t *testing.T) {
+	for _, next := range []int64{0, 1<<53 + 1, math.MaxInt64} {
+		position := positionJSON(kafkaOffsetPosition("0", next))
+		value, err := position.Value()
+		if err != nil {
+			t.Fatal(err)
+		}
+		state := models.SyncState{Partition: "0"}
+		if err := state.Position.Scan(value); err != nil {
+			t.Fatal(err)
+		}
+		got, present, err := syncStatePosition(&state)
+		if err != nil || !present || got.Values["next_offset"] != strconv.FormatInt(next, 10) {
+			t.Fatalf("next_offset %d after storage = %v, present=%v: %v", next, got.Values, present, err)
+		}
+	}
+	for _, raw := range []string{`"9223372036854775808"`, `"-1"`, `"1.5"`, `9007199254740993`, `null`} {
+		state := models.SyncState{Partition: "0"}
+		position := kafkaOffsetPosition("0", 1)
+		payload := fmt.Sprintf(`{"type":%q,"version":%q,"partition":"0","values":{"next_offset":%s}}`, position.Type, position.Version, raw)
+		if err := state.Position.Scan([]byte(payload)); err != nil {
+			t.Fatal(err)
+		}
+		if _, present, err := syncStatePosition(&state); err == nil || present {
+			t.Fatalf("accepted invalid next_offset %s", raw)
+		}
 	}
 }

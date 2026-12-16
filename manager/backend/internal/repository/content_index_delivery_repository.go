@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-
-	commonclient "github.com/addp/common/client"
 	"time"
 
+	commonclient "github.com/addp/common/client"
+	commonRepository "github.com/addp/common/repository"
 	"github.com/addp/manager/internal/config"
 	"github.com/addp/manager/internal/models"
 	"github.com/google/uuid"
@@ -99,9 +99,9 @@ func confirmDeployedSearchTarget(ctx context.Context, db *gorm.DB, index, endpoi
 	}
 	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		binding := searchBinding{Singleton: 1, IndexName: index}
-		insert := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&binding)
-		if insert.Error != nil {
-			return insert.Error
+		created, err := commonRepository.InsertIfAbsent(tx, &binding, "PRIMARY", "singleton")
+		if err != nil {
+			return err
 		}
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("singleton=1").Take(&binding).Error; err != nil {
 			return err
@@ -110,7 +110,7 @@ func confirmDeployedSearchTarget(ctx context.Context, db *gorm.DB, index, endpoi
 			return errors.New("Manager content index binding changed during deployment")
 		}
 		target := NewContentIndexDeliveryRepository(tx, index)
-		if insert.RowsAffected == 1 {
+		if created {
 			// Older installations had only the per-index rows. Do not silently
 			// adopt a fresh name while an earlier deployment still has a ledger.
 			var other int64

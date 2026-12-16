@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	commonapi "github.com/addp/common/api"
+	"github.com/addp/common/infra/database"
 	"github.com/addp/common/models"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -280,7 +281,9 @@ func (r *TaskExecutionRepository) ListEvents(ctx context.Context, executionID st
 		return nil, err
 	}
 	page := &EventPage{Items: []Event{}, RetainedAfter: time.Now().UTC().Add(-EventRetention)}
-	err := r.db.Session(&gorm.Session{NewDB: true}).WithContext(ctx).Where("execution_id = ? AND tenant_id = ? AND id > ? AND occurred_at >= ?", executionID, tenantID, after, page.RetainedAfter).Order("id ASC").Limit(limit + 1).Find(&page.Items).Error
+	// The actor predicates belong to task_executions only. Keep the current
+	// transaction and context while starting a clean event query.
+	err := r.db.Session(&gorm.Session{NewDB: true, Context: ctx}).Where("execution_id = ? AND tenant_id = ? AND id > ? AND occurred_at >= ?", executionID, tenantID, after, page.RetainedAfter).Order("id ASC").Limit(limit + 1).Find(&page.Items).Error
 	if err != nil {
 		return nil, err
 	}
@@ -307,12 +310,9 @@ func PruneEvents(ctx context.Context, db *gorm.DB, now time.Time, limit int) (*E
 	}
 	result := &EventPruneResult{ExpiredBefore: now.UTC().Add(-EventRetention)}
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var ids []int64
-		query := tx.Model(&Event{}).Where("occurred_at < ?", result.ExpiredBefore).Order("occurred_at ASC, id ASC").Limit(limit)
-		if executionClockSQL(tx) != "" {
-			query = query.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"})
-		}
-		if err := query.Pluck("id", &ids).Error; err != nil {
+		query := tx.Model(&Event{}).Select("id").Where("occurred_at < ?", result.ExpiredBefore)
+		ids, err := database.LockQueueRows[int64](query, database.QueueOrder[int64, time.Time]{Key: "id", Position: "occurred_at"}, limit)
+		if err != nil {
 			return err
 		}
 		if len(ids) == 0 {

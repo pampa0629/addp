@@ -10,9 +10,56 @@ import (
 	commonapi "github.com/addp/common/api"
 	execution "github.com/addp/common/execution"
 	"github.com/addp/common/execution/executiontest"
+	"github.com/addp/common/infra/database/databasetest"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
+
+func TestLockNextPendingRechecksEligibilityAtLockTime(t *testing.T) {
+	db := newLeaseTestDB(t)
+	databasetest.SimulateOceanBaseLocks(t, db)
+	const module, kind = execution.ModuleMeta, execution.TaskTypeScan
+	if _, err := execution.LockNextPending(t.Context(), db, module, kind); !errors.Is(err, gorm.ErrInvalidTransaction) {
+		t.Fatalf("outside transaction: %v", err)
+	}
+	for _, id := range []string{"claimed", "excluded", "eligible"} {
+		row := execution.TaskExecution{
+			ExecutionID: id, TenantID: 7, Module: module, TaskType: kind, Source: "manual",
+			ExecutionBoundary: execution.ExecutionBoundaryBounded, Status: execution.ExecutionStatusPending,
+			TriggerType: execution.TriggerTypeManual,
+		}
+		if err := db.Create(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Change both queue membership and the owner's predicate after the key
+	// scan. Neither stale key may be returned by the locking read.
+	changed := false
+	if err := db.Callback().Query().Before("gorm:query").Register("test:change_candidates", func(q *gorm.DB) {
+		lock, _ := q.Statement.Clauses["FOR"].Expression.(clause.Locking)
+		if changed || lock.Options != "SKIP LOCKED" {
+			return
+		}
+		changed = true
+		tx := q.Session(&gorm.Session{NewDB: true})
+		if err := tx.Exec("UPDATE common.task_executions SET status='running' WHERE execution_id='claimed'").Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Exec("UPDATE common.task_executions SET source='other' WHERE execution_id='excluded'").Error; err != nil {
+			t.Fatal(err)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tx := db.Begin()
+	defer tx.Rollback()
+	got, err := execution.LockNextPending(t.Context(), tx.Where("source = ?", "manual"), module, kind)
+	want := execution.PendingIdentity{ExecutionID: "eligible", TenantID: 7, Module: module, TaskType: kind, Source: "manual"}
+	if err != nil || got == nil || *got != want || !changed {
+		t.Fatalf("got %+v, err=%v, changed=%t", got, err, changed)
+	}
+}
 
 func TestClaimNextUsesAttemptScopedLeaseToken(t *testing.T) {
 	db := newLeaseTestDB(t)
@@ -140,9 +187,14 @@ func TestExpiredAttemptResetsStartTimeAndFencesOldLease(t *testing.T) {
 	if err := db.Model(&item).Update("lease_expires_at", now.Add(-time.Second)).Error; err != nil {
 		t.Fatal(err)
 	}
-	items, err := execution.FindExpiredForUpdate(ctx, db, execution.ExpiredOptions{Module: execution.ModuleMeta, TaskType: execution.TaskTypeScan})
-	if err != nil || len(items) != 1 {
-		t.Fatalf("expired=%v err=%v", items, err)
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		items, err := execution.FindExpiredForUpdate(ctx, tx, execution.ExpiredOptions{Module: execution.ModuleMeta, TaskType: execution.TaskTypeScan})
+		if err != nil || len(items) != 1 {
+			t.Fatalf("expired=%v err=%v", items, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 	wrong := *lease
 	wrong.Token = "00000000-0000-0000-0000-000000000000"
@@ -231,4 +283,80 @@ func newLeaseTestDB(t *testing.T) *gorm.DB {
 		t.Fatalf("ensure execution store: %v", err)
 	}
 	return db
+}
+
+func TestLeaseMicrosecondBoundary(t *testing.T) {
+	ctx := t.Context()
+	start := time.Date(2026, 12, 31, 23, 59, 59, 999999000, time.FixedZone("UTC+8", 8*3600))
+	for _, delta := range []time.Duration{-time.Microsecond, 0, time.Microsecond} {
+		t.Run(delta.String(), func(t *testing.T) {
+			db := newLeaseTestDB(t)
+			now := start
+			db.NowFunc = func() time.Time { return now }
+			item := execution.TaskExecution{
+				TenantID: 7, ExecutionID: "clock", Module: execution.ModuleMeta, TaskType: execution.TaskTypeScan,
+				Source: execution.ModuleMeta, Status: execution.ExecutionStatusPending, ExecutionBoundary: execution.ExecutionBoundaryBounded,
+				TriggerType: execution.TriggerTypeManual, CreatedAt: start.UTC(), UpdatedAt: start.UTC(),
+			}
+			if err := db.Create(&item).Error; err != nil {
+				t.Fatal(err)
+			}
+			id := execution.PendingIdentity{TenantID: item.TenantID, ExecutionID: item.ExecutionID, Module: item.Module, TaskType: item.TaskType, Source: item.Source}
+			opts := execution.ClaimOptions{Module: item.Module, TaskType: item.TaskType, WorkerID: "clock-worker", LeaseDuration: time.Minute + 999*time.Nanosecond}
+			short := opts
+			short.LeaseDuration = time.Microsecond - time.Nanosecond
+			if _, _, err := execution.ClaimNext(ctx, db, short); err == nil {
+				t.Fatal("accepted a zero-length stored lease")
+			}
+			deadline := start.UTC().Add(-delta + 999*time.Nanosecond)
+			claimed, lease, err := execution.ClaimPending(ctx, db, id, opts, &deadline)
+			if delta >= 0 {
+				if !errors.Is(err, commonapi.ErrConflict) || lease != nil {
+					t.Fatalf("admitted after deadline: %v", err)
+				}
+				claimed, lease, err = execution.ClaimPending(ctx, db, id, opts, nil)
+			}
+			expiry := start.Add(time.Minute).UTC()
+			if err != nil || lease == nil || claimed == nil || claimed.LeaseExpiresAt == nil || !claimed.LeaseExpiresAt.Equal(expiry) {
+				t.Fatalf("claim deadline must match microsecond storage: %+v, %v", claimed, err)
+			}
+			if err := execution.RenewLease(ctx, db, *lease, short.LeaseDuration); err == nil {
+				t.Fatal("accepted zero-length renewal")
+			}
+			now = expiry.Add(delta)
+			var count int64
+			if err := execution.WithActiveLease(db, *lease).Count(&count).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Transaction(func(tx *gorm.DB) error {
+				rows, err := execution.FindExpiredForUpdate(ctx, tx, execution.ExpiredOptions{Module: item.Module, TaskType: item.TaskType})
+				if err == nil && (count+int64(len(rows)) != 1 || (count == 1) != (delta < 0)) {
+					t.Fatalf("active=%d expired=%d", count, len(rows))
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			err = execution.RenewLease(ctx, db, *lease, opts.LeaseDuration)
+			if delta < 0 {
+				if err != nil {
+					t.Fatal(err)
+				}
+				var got execution.TaskExecution
+				if err := db.First(&got).Error; err != nil || got.LeaseExpiresAt == nil || !got.LeaseExpiresAt.Equal(now.Add(time.Minute)) {
+					t.Fatalf("renewed deadline=%v err=%v", got.LeaseExpiresAt, err)
+				}
+				return
+			}
+			if !errors.Is(err, commonapi.ErrConflict) {
+				t.Fatalf("expired renew: %v", err)
+			}
+			if err := execution.CompleteWithLease(ctx, db, *lease, execution.ExecutionStatusSuccess, nil); !errors.Is(err, commonapi.ErrConflict) {
+				t.Fatalf("expired completion: %v", err)
+			}
+			if err := execution.RetryExpired(ctx, db, *lease, "reclaim"); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
 }

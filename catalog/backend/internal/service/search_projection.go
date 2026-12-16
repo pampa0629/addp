@@ -11,10 +11,10 @@ import (
 	"time"
 
 	"github.com/addp/catalog/internal/models"
+	"github.com/addp/common/infra/database"
 	platformsearch "github.com/addp/common/infra/search"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 const projectionLeaseTimeout = 5 * time.Minute
@@ -178,17 +178,12 @@ func (w *ProjectionWorker) claimNext(ctx context.Context) (*models.ProjectionTas
 			return fmt.Errorf("recover stale Catalog projection tasks: %w", err)
 		}
 		var task models.ProjectionTask
-		query := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where(
-			"status = ? AND available_at <= ?", "pending", now,
-		).Order("id ASC").Limit(1)
-		if tx.Dialector.Name() != "sqlite" {
-			query = query.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"})
+		query := tx.Where("status = ? AND available_at <= ?", "pending", now)
+		found, err := database.LockFirstQueued(query, database.QueueOrder[int64, int64]{Key: "id"}, &task)
+		if err != nil {
+			return fmt.Errorf("claim Catalog projection task: %w", err)
 		}
-		result := query.Find(&task)
-		if result.Error != nil {
-			return fmt.Errorf("claim Catalog projection task: %w", result.Error)
-		}
-		if result.RowsAffected == 0 {
+		if !found {
 			return nil
 		}
 		if err := tx.Model(&task).Updates(map[string]interface{}{"status": "processing", "updated_at": now}).Error; err != nil {

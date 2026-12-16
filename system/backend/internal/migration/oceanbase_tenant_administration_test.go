@@ -3,6 +3,7 @@ package migration
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/infra/database"
+	"github.com/addp/common/infra/database/databasetest"
 	platformmysql "github.com/addp/common/infra/database/mysql"
 	"github.com/addp/common/schema"
 	"github.com/addp/system/internal/iam"
@@ -32,19 +34,12 @@ func TestOceanBaseTenantRoleRevocation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		dialector, err := platformmysql.Dialector(database.Config{
+		db, err := platformmysql.Open("oceanbase", database.Config{
 			Host: host, Port: port, DBName: "system",
 			User: os.Getenv(identity + "_USER"), Password: os.Getenv(identity + "_PASSWORD"),
-		})
+		}, &gorm.Config{Logger: logger.Discard})
 		if err != nil {
 			t.Fatal(err)
-		}
-		db, err := gorm.Open(dialector, &gorm.Config{Logger: logger.Discard})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !database.IsOceanBase(db) {
-			t.Fatal("expected OceanBase")
 		}
 		pool, err := db.DB()
 		if err != nil {
@@ -191,9 +186,8 @@ func TestOceanBaseTenantRoleRevocation(t *testing.T) {
 		t.Fatalf("revoke finished before the first transaction committed: %v", err)
 	case <-time.After(300 * time.Millisecond):
 	}
-	if err := runtime[2].Transaction(func(tx *gorm.DB) error { return revoke(tx, 3, 20) }); err != nil {
-		t.Fatalf("unrelated tenant revocation: %v", err)
-	}
+	// Tenant 2 must remain writable while the two administrators of tenant 1 contend.
+	checkAuthorizationVisibility(t, runtime[0], runtime[2])
 	if err := first.Commit().Error; err != nil {
 		t.Fatal(err)
 	}
@@ -232,6 +226,42 @@ func TestOceanBaseTenantRoleRevocation(t *testing.T) {
 		JOIN iam_tenant_administration_guard g ON g.tenant_id=a.tenant_id WHERE a.id=6`).Row().Scan(&state); err != nil || state != "active/1/1" {
 		t.Fatalf("rolled-back assignment, subject version or tenant generation: %q, %v", state, err)
 	}
+
+	t.Run("revocation_commit_recovery", func(t *testing.T) {
+		// Assignment 6 is still active after the preceding audit rollback.
+		check := func(want string) {
+			t.Helper()
+			for i, db := range runtime {
+				var got string
+				err := db.Raw(`SELECT CONCAT(a.status,'/',p.authorization_version,'/',g.generation)
+       FROM role_assignments a JOIN principals p ON p.id=a.principal_id
+       JOIN iam_tenant_administration_guard g ON g.tenant_id=a.tenant_id
+       WHERE a.id=6 AND a.principal_id=31 AND a.tenant_id=3`).Row().Scan(&got)
+				if err != nil || got != want {
+					t.Fatalf("observer %d revocation=%q want=%q: %v", i, got, want, err)
+				}
+			}
+		}
+		for _, durable := range []bool{false, true} {
+			fault := databasetest.LoseCommitReply(t, runtime[0], 1, durable)
+			err := fault.Transaction(func(tx *gorm.DB) error { return revoke(tx, 6, 30) })
+			if !errors.Is(err, io.ErrUnexpectedEOF) {
+				t.Fatalf("revocation outcome: %v", err)
+			}
+			if durable {
+				check("revoked/2/2")
+			} else {
+				check("active/1/1")
+			}
+		}
+		if err := runtime[1].Transaction(func(tx *gorm.DB) error { return revoke(tx, 6, 30) }); !errors.Is(err, commonapi.ErrConflict) {
+			t.Fatalf("duplicate revocation: %v", err)
+		}
+		if err := runtime[2].Transaction(func(tx *gorm.DB) error { return revoke(tx, 5, 30) }); !errors.Is(err, commonapi.ErrBadRequest) || !strings.Contains(err.Error(), "tenant must retain an effective tenant administrator") {
+			t.Fatalf("last administrator: %v", err)
+		}
+		check("revoked/2/2")
+	})
 
 	t.Run("oauth_rejects_a_stale_authorization_snapshot", func(t *testing.T) {
 		if err := deploy.Connection(func(conn *gorm.DB) error {

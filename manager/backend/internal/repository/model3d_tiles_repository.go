@@ -202,7 +202,7 @@ func (r *Model3DTilesRepository) ListTasks(ctx context.Context, tenantID uint, p
 	page, pageSize = normalizePage(page, pageSize)
 	var tasks []*models.Model3DTilesTask
 	err := query.
-		Order("created_at DESC").
+		Order("created_at DESC, id DESC").
 		Offset((page - 1) * pageSize).
 		Limit(pageSize).
 		Find(&tasks).Error
