@@ -72,6 +72,50 @@ class ChangedGateTest(unittest.TestCase):
         self.repository = Path(work.name).resolve() / "repo"
         shutil.copytree(self.seed, self.repository)
 
+    def commit_makefile(self, source):
+        (self.repository / "Makefile").write_text(source)
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                        "commit", "-qm", "make inputs", "--", "Makefile"], cwd=self.repository, check=True)
+        return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+
+    def test_platform_recipes_follow_consuming_targets(self):
+        before = (self.repository / "Makefile").read_text() + (
+            "test-platform-checks:\n\t@$(MAKE) test-dev-lifecycle test-online-runner -j1\n"
+            "test-go:\n\t@true\n"
+            "test-transfer-cdc-source-guard:\n\t@true\n"
+        )
+        after = before.replace("test-online-runner", "$${PLATFORM_ONLINE_TARGETS:-test-online-runner}")
+        base = self.commit_makefile(before)
+        head = self.commit_makefile(after)
+        self.assertEqual({"test-platform-checks"}, MODULE.scoped_make_changes(self.repository, base, head))
+
+        def selected(base, head):
+            output = self.repository / ".git" / "selection"
+            output.write_text("")
+            MODULE.select_go_workspace(self.repository, {
+                "ADDP_CI_EVENT": "pull_request", "ADDP_CI_HEAD": head, "ADDP_CI_PR_BASE": base,
+                "GITHUB_REF": "refs/pull/1/head", "GITHUB_OUTPUT": str(output),
+            })
+            return output.read_text().splitlines()
+
+        self.assertEqual(["go=false", "cdc=false"], selected(base, head))
+        self.assertEqual(["go=true", "cdc=true"], selected(base, self.commit_makefile(after + "SHELL := /bin/bash\n")))
+        for extra in ("test-platform-checks: extra\n", "test-platform-checks:\n\t@true\n"):
+            self.assertFalse(MODULE.scoped_make_changes(self.repository, base, self.commit_makefile(after + extra)))
+        dependency = "test-go: test-platform-checks"
+        base = self.commit_makefile(before.replace("test-go:", dependency))
+        head = self.commit_makefile(after.replace("test-go:", dependency))
+        self.assertEqual(["go=true", "cdc=false"], selected(base, head))
+
+        # A real source change must still select CDC alongside the recipe edit.
+        probe = self.repository / "transfer/connect/test/SourceLeaseProbe.java"
+        probe.parent.mkdir(parents=True)
+        probe.write_text("class SourceLeaseProbe {}")
+        subprocess.run(["git", "add", str(probe)], cwd=self.repository, check=True)
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                        "commit", "-qm", "CDC probe"], cwd=self.repository, check=True)
+        self.assertEqual(["go=true", "cdc=true"], selected(base, "HEAD"))
+
     def test_standalone_make_arguments_belong_to_one_test_target(self):
         repository = self.repository
         makefile = repository / "Makefile"
@@ -80,18 +124,11 @@ class ChangedGateTest(unittest.TestCase):
             "test-integration: test-common-iceberg-rest\n\t@true\n"
         )
 
-        def commit(source):
-            makefile.write_text(source)
-            subprocess.run(["git", "add", "Makefile"], cwd=repository, check=True)
-            subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
-                            "commit", "-qm", "make inputs"], cwd=repository, check=True)
-            return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repository, text=True).strip()
-
-        base = commit(before)
+        base = self.commit_makefile(before)
         after = before.replace("test-common-iceberg-rest:", "ICEBERG_TEST_ARGS ?=\n"
                               "test-common-iceberg-rest:").replace("common-iceberg-rest-gate.sh\n",
                                                                  "common-iceberg-rest-gate.sh $(ICEBERG_TEST_ARGS)\n")
-        head = commit(after)
+        head = self.commit_makefile(after)
         changed = MODULE.scoped_make_changes(repository, base, head)
         self.assertEqual(frozenset({"test-common-iceberg-rest"}), changed)
         self.assertTrue(MODULE.make_targets_read_changes(repository, ("test-integration",), changed))
@@ -99,7 +136,7 @@ class ChangedGateTest(unittest.TestCase):
         for source in (after + "build: test-common-iceberg-rest\n",
                        after.replace("ICEBERG_TEST_ARGS ?=", "ICEBERG_TEST_ARGS ?= --unsafe-default"),
                        after + "test-common-iceberg-rest: test-other-frontend\n"):
-            self.assertFalse(MODULE.scoped_make_changes(repository, base, commit(source)))
+            self.assertFalse(MODULE.scoped_make_changes(repository, base, self.commit_makefile(source)))
 
     def test_extracted_readme_check_changes_only_its_make_targets(self):
         makefile = self.repository / "Makefile"
@@ -111,19 +148,12 @@ class ChangedGateTest(unittest.TestCase):
             "test-business-readme:\n" + assertion + "\n" + owner + " test-business-readme",
         )
 
-        def commit(source):
-            makefile.write_text(source)
-            subprocess.run(["git", "add", "Makefile"], cwd=self.repository, check=True)
-            subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
-                            "commit", "-qm", "document assertion"], cwd=self.repository, check=True)
-            return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
-
-        base = commit(before)
-        changed = MODULE.scoped_make_changes(self.repository, base, commit(after))
+        base = self.commit_makefile(before)
+        changed = MODULE.scoped_make_changes(self.repository, base, self.commit_makefile(after))
         self.assertEqual({"test-business-config", "test-business-readme"}, changed)
         self.assertFalse(MODULE.make_targets_read_changes(self.repository, ("test-common-spark-federation",), changed))
-        self.assertFalse(MODULE.scoped_make_changes(self.repository, base, commit(after + "SHELL := /bin/bash\n")))
-        self.assertFalse(MODULE.scoped_make_changes(self.repository, base, commit(after.replace("-kingbase", "-oracle"))))
+        self.assertFalse(MODULE.scoped_make_changes(self.repository, base, self.commit_makefile(after + "SHELL := /bin/bash\n")))
+        self.assertFalse(MODULE.scoped_make_changes(self.repository, base, self.commit_makefile(after.replace("-kingbase", "-oracle"))))
 
     def test_go_and_cdc_jobs_use_independent_inputs(self):
         def outputs(path, *, remove=False):
