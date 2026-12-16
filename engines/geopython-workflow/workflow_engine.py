@@ -17,6 +17,7 @@ from operators.spatial_transform_operators import VectorReprojectInputError
 from operators.filter_operators import GeometrySelectionInputError
 from operators.format_operators import WKTInputError
 from operators.data_operations import MultiBufferInputError, ClipInputError, VoronoiInputError
+from operators.building_fusion import FusionInputError
 from operators.building_regularize import BuildingInputError
 from operators.geometric_operators import LineCheckInputError, LineSplitInputError, PolygonCheckInputError, PolygonAdjacencyInputError, PolygonComponentInputError, PolygonizeInputError, ReferenceSnapInputError, GeometryValidityInputError, VertexInputError, MultipartInputError, InteriorPointInputError, UnaryConstructionInputError, SimplifyInputError, BufferInputError, NearLineInputError, EndpointSnapError, LineExtensionError, LineTrimError, PolygonRingInputError, LineNodeInputError, IntersectionInputError, DissolveInputError, UnionInputError, DifferenceInputError
 from operators.raster_compute import RasterDataset, RasterTiles, raster_info, raster_tiles_info, raster_workspace, raster_error_language
@@ -35,7 +36,9 @@ def _execute_operator(operator, params):
         if str(schemas.get(name, {}).get('type', '')).lower() != 'geodataframe' or isinstance(value, gpd.GeoDataFrame):
             continue
         input_error = None
-        if name == 'input_gdf':
+        if operator == 'building_fusion':
+            input_error = lambda _message: FusionInputError()
+        elif name == 'input_gdf':
             if operator == 'building_regularize':
                 input_error = lambda _message: BuildingInputError('source')
             elif operator == 'group_polygon_components':
@@ -101,6 +104,8 @@ def _project(value):
 
 
 def _execute_workflow_operator(operator, params):
+    if operator == 'building_fusion' and not {'input_gdf', 'evidence_a', 'evidence_b'} <= params.keys():
+        raise FusionInputError()
     if operator == 'load_from_wkt' and 'wkt_list' not in params:
         raise WKTInputError('operator_input_invalid')
     if operator == 'export_to_wkt' and 'input_gdf' not in params:
@@ -213,7 +218,7 @@ class GeoPythonWorkflowRunner(WorkflowRunner):
             raise OperatorInputError("operator_input_invalid", message) from exc
         except GeoPackageSaveError as exc:
             raise ValueError(exc.message(self.language)) from exc
-        except BuildingInputError as exc:
+        except (BuildingInputError, FusionInputError) as exc:
             raise ValueError(exc.message(self.language)) from exc
         except (EndpointSnapError, LineExtensionError, ReferenceSnapInputError, GeometryValidityInputError, MultipartInputError, BoundsInputError, MeasurementInputError, InteriorPointInputError, UnaryConstructionInputError, SimplifyInputError, BufferInputError, VoronoiInputError, RelationInputError, DistanceInputError, NearLineInputError, MultiBufferInputError, ClipInputError, PolygonRingInputError, LineTrimError, LineNodeInputError, IntersectionInputError, DissolveInputError, UnionInputError, DifferenceInputError) as exc:
             reasons = {
