@@ -582,15 +582,31 @@ class SelectModuleGateTest(unittest.TestCase):
                 self.assertEqual(expected, selected(event | {
                     "ADDP_CI_EVENT": "schedule", "ADDP_CI_SCHEDULE_BASE": self.base,
                 }))
-        self.base = self.head
+        makefile = (
+            "test-module: check-node-runtime\n\t@true\n"
+            "check-node-runtime:\n\t@true\n"
+            "test-sample-db:\n\t@bash scripts/test/sample-db-gate.sh\n"
+        )
+        self.base = self.commit("Makefile", makefile)["ADDP_CI_HEAD"]
         registration = self.commit("scripts/ci/check-build-registration.py", "# platform preflight\n")
+        image = self.commit("scripts/ci/select-image-services.py", "# image plan\n")
+        revised = makefile.replace("sample-db-gate.sh", "sample-db-review-gate.sh")
+        isolated = self.commit("Makefile", revised)
         mixed = self.commit("develop/backend/internal/service/runner.go", "package service\n")
-        for change, expected in ((registration, set()), (mixed, {"develop"})):
+        shared = self.commit("Makefile", revised + "SHELL := /bin/bash\n")
+        for change, expected in ((registration, set()), (image, set()), (isolated, set()),
+                                 (mixed, {"develop"}), (shared, set(owners))):
             for kind in ("pull_request", "push", "schedule"):
                 with self.subTest(kind=kind, expected=expected):
                     self.assertEqual(expected, selected(change | {
                         "ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base,
                     }))
+        for parent in ("test-module", "check-node-runtime"):
+            with self.subTest(parent=parent):
+                dependency = f"{parent}: test-sample-db"
+                self.base = self.commit("Makefile", makefile.replace(f"{parent}:", dependency))["ADDP_CI_HEAD"]
+                event = self.commit("Makefile", revised.replace(f"{parent}:", dependency))
+                self.assertEqual(set(owners), selected(event))
         self.assertEqual(set(owners), selected(event | {"ADDP_CI_EVENT": "schedule"}))
         self.assertEqual(set(owners), selected(event | {"ADDP_CI_EVENT": "workflow_dispatch"}))
 
