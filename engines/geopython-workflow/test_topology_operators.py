@@ -11526,3 +11526,64 @@ def test_polygon_components_t4_one_save_six_readonly_refusals_independent_ogr(tm
     feature=layer=ds=None
     with pytest.raises(fixture.FixtureError,match='attributes/identities'):
         fixture.worker('verify',root,case)
+
+
+def test_building_regularize_fits_rotated_concave_walls_and_preserves_holes():
+    from shapely.affinity import rotate
+    source = Polygon([(0, 0), (10, .1), (10.1, 6), (6, 6), (6, 10), (0, 10)],
+                     [box(1, 1, 3, 3).exterior.coords])
+    gdf, _ = overlay_inputs([rotate(source, 33)])
+    original = gdf.copy()
+    ports = get_operator('building_regularize')(gdf)
+    assert_geodataframe_equal(gdf, original)
+    assert ports['review'].empty and ports['result'].a_key.tolist() == [1]
+    result = ports['result'].geometry.iloc[0]
+    assert result.is_valid and result.interiors[0].equals_exact(gdf.geometry.iloc[0].interiors[0], 0)
+    delta = np.diff(result.exterior.coords, axis=0)
+    assert len(delta) == 6
+    assert np.allclose((delta * np.roll(delta, 1, axis=0)).sum(1), 0)
+    assert result.symmetric_difference(gdf.geometry.iloc[0]).area < 2
+
+
+def test_building_regularize_retains_uncertain_originals_and_both_overlapping_rows():
+    triangle = Polygon([(0, 0), (8, 0), (2, 10)])
+    gdf, _ = overlay_inputs([shapely.MultiPolygon([triangle, box(11, 0, 16, 4)]),
+                             box(25, 0, 31, 4), box(30, 0, 38, 4), box(40, 0, 41, 2),
+                             box(45, 0, 55, 10)])
+    gdf.index = [2, 2, 4, 4, 6]
+    ports = get_operator('building_regularize')(gdf)
+    assert ports['review'].review_reason.tolist() == ['triangle', 'overlap', 'overlap', 'small_area']
+    assert_geodataframe_equal(ports['review'].drop(columns='review_reason'), gdf.iloc[:4])
+    assert ports['result'].index.tolist() == [6]
+
+
+@pytest.mark.parametrize('kwargs', [{'min_area': -1}, {'tolerance': False}, {'direction': np.nan},
+                                    {'angle_tolerance': 45}, {'max_area_change': 1.1}])
+def test_building_regularize_rejects_bad_options_and_geographic_input(kwargs):
+    op = get_operator('building_regularize')
+    gdf, _ = overlay_inputs()
+    with pytest.raises(ValueError):
+        op(gdf, **kwargs)
+    with pytest.raises(ValueError):
+        op(gdf.to_crs(4326))
+
+
+def test_building_regularize_checks_area_and_user_direction():
+    gdf, _ = overlay_inputs([Polygon([(0, 0), (10, 0), (9, 9), (0, 10)])])
+    op = get_operator('building_regularize')
+    assert op(gdf, direction=0, max_area_change=.01)['review'].review_reason.tolist() == ['area_change']
+    assert op(gdf, direction=40)['review'].review_reason.tolist() == ['oblique']
+    assert op(gdf, direction=0, min_edge=10)['review'].review_reason.tolist() == ['short_edge']
+
+
+def test_building_coverage_rejects_touching_clipped_and_newly_displaced_walls():
+    op = get_operator('building_regularize')
+    gdf, _ = overlay_inputs([box(0, 1, 4, 5), box(8, 3, 12, 8), box(16, 3, 20, 8),
+                             Polygon([(21, 1), (26, 1), (25, 6), (21, 6)])])
+    coverage, _ = overlay_inputs([box(0, 0, 26.1, 10).difference(box(25.3, 5, 27, 9))])
+    ports = op(gdf, direction=0, coverage=coverage)
+    assert ports['result'].index.tolist() == [1, 2]
+    assert ports['review'].review_reason.tolist() == ['coverage', 'coverage']
+    assert_geodataframe_equal(ports['review'].drop(columns='review_reason'), gdf.iloc[[0, 3]])
+    with pytest.raises(ValueError):
+        op(gdf, coverage=coverage.to_crs(32650))

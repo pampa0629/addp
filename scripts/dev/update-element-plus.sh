@@ -7,6 +7,7 @@ set -e
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$ROOT_DIR/scripts/utils/node-runtime.sh"
+addp_clear_node_service_credentials || exit 1
 addp_require_node_runtime || exit 1
 cd "$ROOT_DIR"
 
