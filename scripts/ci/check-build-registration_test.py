@@ -1609,7 +1609,7 @@ python3() { echo "$1"; }
 bash() { echo "$2"; }
 make() { echo "$1"; }
 """
-        for scope in ("system", "transfer", "orchestrator", "gateway", "frontend", "raster-curvature",
+        for scope in ("system", "transfer", "orchestrator", "gateway", "frontend", "raster-curvature", "raster-histogram",
                       "external-format", "preflight", "selector", "full", "", "unknown"):
             with self.subTest(scope=scope):
                 result = subprocess.run(["bash", "-e", "-c", stub + command], check=True,
