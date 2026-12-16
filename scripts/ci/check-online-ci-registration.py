@@ -430,18 +430,26 @@ def service_has_required_nofile_limit(service_block: str) -> bool:
     )
 
 
-def load_suite_registry(repository: Path) -> dict[str, object]:
-    path = repository / "scripts/test/online-gate.py"
+@lru_cache(maxsize=2)
+def _suite_entries(path: Path, source: bytes) -> tuple[tuple[str, object], ...]:
+    # Commands resolve paths relative to __file__. Compile the exact bytes
+    # used for this key, including edits with identical size and mtime.
     spec = importlib.util.spec_from_file_location("addp_online_gate_registration", path)
     if spec is None or spec.loader is None:
         raise RegistrationError(f"cannot load {path}")
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
+    exec(compile(source, str(path), "exec", dont_inherit=True), module.__dict__)
+    return tuple(module.SUITES.items())
+
+
+def load_suite_registry(repository: Path) -> dict[str, object]:
+    path = repository / "scripts/test/online-gate.py"
     try:
-        spec.loader.exec_module(module)
+        # Suite values are frozen. Each caller gets its own mapping.
+        return dict(_suite_entries(path, path.read_bytes()))
     except (OSError, SyntaxError) as error:
         raise RegistrationError("cannot load Online suite registry") from error
-    return dict(module.SUITES)
 
 
 def load_registered_suites(registry: dict[str, object]) -> set[str]:

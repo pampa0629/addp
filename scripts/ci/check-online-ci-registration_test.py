@@ -5094,6 +5094,27 @@ test-comment:
         self.assertIn("echo second", commands)
         self.assertNotIn("echo forbidden", commands)
 
+    def test_suite_registry_tracks_content_and_checkout_without_sharing_edits(self):
+        import os
+
+        with tempfile.TemporaryDirectory() as directory:
+            first, second = (Path(directory) / name for name in ("one", "two"))
+            source = 'SUITES = {"first": __file__}\n'
+            for root in (first, second):
+                path = root / "scripts/test/online-gate.py"
+                path.parent.mkdir(parents=True)
+                path.write_text(source)
+                self.assertEqual(CHECK.load_suite_registry(root), {"first": str(path)})
+            CHECK.load_suite_registry(second).clear()
+            self.assertIn("first", CHECK.load_suite_registry(second))
+            stamp = path.stat().st_mtime_ns
+            path.write_text(source.replace("first", "other"))
+            os.utime(path, ns=(stamp, stamp))
+            self.assertEqual(CHECK.load_suite_registry(second), {"other": str(path)})
+            path.write_text("invalid !")
+            with self.assertRaises(CHECK.RegistrationError):
+                CHECK.load_suite_registry(second)
+
     def test_file_contract_reads_once_and_observes_edits_and_removal(self):
         from unittest.mock import patch
 
