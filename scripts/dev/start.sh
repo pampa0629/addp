@@ -2457,6 +2457,7 @@ for config in "${FRONTEND_CONFIGS[@]}"; do
     ensure_node_modules "$dir"
     (
       cd "$dir"
+      addp_clear_node_service_credentials || exit 1
       # Background Vite must not read the launching terminal after this script exits.
       npm run dev -- --host "${SERVICE_HOST:-0.0.0.0}" --port "$port" --strictPort < /dev/null > "../../logs/${name}-frontend.log" 2>&1
     ) &

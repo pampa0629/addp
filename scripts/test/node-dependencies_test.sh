@@ -25,6 +25,7 @@ printf '{}\n' > "$LOCKED_DIR/package-lock.json"
 printf '{}\n' > "$UNLOCKED_DIR/package.json"
 cat > "$TEST_ROOT/bin/npm" <<'EOF'
 #!/bin/bash
+[ -z "${NEW_SERVICE_CLIENT_SECRET+x}${system_service_client_secret+x}" ] || exit 82
 printf '%s|%s\n' "$PWD" "$*" >> "$ADDP_TEST_NPM_LOG"
 EOF
 chmod +x "$TEST_ROOT/bin/npm"
@@ -35,11 +36,14 @@ EOF
 chmod +x "$TEST_ROOT/bin/node"
 
 export PATH="$TEST_ROOT/bin:$PATH"
+export NEW_SERVICE_CLIENT_SECRET=fixture system_service_client_secret=fixture
 export ADDP_TEST_NPM_LOG="$NPM_LOG"
 # shellcheck source=../dev/node-dependencies.sh
 source "$HELPER"
 
 addp_install_node_dependencies "$LOCKED_DIR" --omit=dev
+[ "$NEW_SERVICE_CLIENT_SECRET" = fixture ] && [ "$system_service_client_secret" = fixture ] ||
+  fail "dependency preparation mutated the launcher environment"
 if addp_install_node_dependencies "$UNLOCKED_DIR" --omit=dev 2>/dev/null; then
   fail "directory without package-lock.json was accepted"
 fi
