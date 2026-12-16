@@ -239,6 +239,7 @@ func buildingExtrudeAdapter() workflowOperatorAdapterSpec {
 	spec := conversionAdapterSpec("building_extrude", "GeoJSON", "geojson", "file", "file", nil,
 		"glb", "file", ".glb", "model/gltf-binary", []commonModels.ParameterDescriptor{
 			{Name: "height_m", Type: "number", Default: 10, DisplayName: developi18n.MsgBuildingHeightMLabel, Description: developi18n.MsgBuildingHeightMDescription},
+			{Name: "facade_style_field", Type: "string", DisplayName: developi18n.MsgFacadeFieldLabel, Description: developi18n.MsgFacadeFieldDescription},
 			{Name: "height_field", Type: "string", DisplayName: developi18n.MsgBuildingHeightFieldLabel, Description: developi18n.MsgBuildingHeightFieldDescription},
 			{Name: "floors_field", Type: "string", DisplayName: developi18n.MsgBuildingFloorsFieldLabel, Description: developi18n.MsgBuildingFloorsFieldDescription},
 			{Name: "floor_height_m", Type: "number", Default: 3, DisplayName: developi18n.MsgBuildingFloorHeightMLabel, Description: developi18n.MsgBuildingFloorHeightMDescription},
@@ -267,7 +268,7 @@ func buildingGLBAdapter(id string, options []commonModels.ParameterDescriptor) w
 
 func buildingFacadeAdapter() workflowOperatorAdapterSpec {
 	return buildingGLBAdapter("building_facade", []commonModels.ParameterDescriptor{
-		{Name: "facade_style", Type: "string", Default: "residential", Enum: []string{"residential", "office"}, DisplayName: developi18n.MsgFacadeStyleLabel, Description: developi18n.MsgFacadeStyleDescription},
+		{Name: "facade_style", Type: "string", Default: "residential", Enum: []string{"auto", "residential", "office", "campus", "industrial"}, DisplayName: developi18n.MsgFacadeStyleLabel, Description: developi18n.MsgFacadeStyleDescription},
 		{Name: "floor_height_m", Type: "number", Default: 3.2, DisplayName: developi18n.MsgBuildingFloorHeightMLabel, Description: developi18n.MsgFacadeFloorDescription},
 		{Name: "bay_width_m", Type: "number", Default: 3, DisplayName: developi18n.MsgBayWidthLabel, Description: developi18n.MsgBayWidthDescription},
 	})

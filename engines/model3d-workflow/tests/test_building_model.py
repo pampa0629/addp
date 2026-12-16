@@ -80,6 +80,7 @@ def test_wgs84_defaults_to_geographic_and_publishes_once(buildings):
 
 
 @pytest.mark.parametrize("options", [
+    {"facade_style_field": 1}, {"facade_style_field": "h"},
     {"height_field": "h"}, {"height_field": "h", "floors_field": "levels"},
     {"height_m": True}, {"height_m": 0}, {"height_m": 1e-60}, {"floors_field": "h"},
     {"min_area_m2": -1}, {"min_area_m2": 69}, {"floor_height_m": float("inf")}, {"extra": 1},
@@ -124,10 +125,10 @@ def test_building_requires_new_glb(buildings):
     assert not target.exists()
 
 
-def texture_inputs(buildings, *, left=499990, epsg=32650, mode="RGB"):
+def texture_inputs(buildings, *, left=499990, epsg=32650, mode="RGB", options=None):
     from PIL import Image, TiffImagePlugin
     _, model, source = buildings
-    invoke_operator("building_extrude", {"access_plan": source})
+    invoke_operator("building_extrude", {"access_plan": source, "options": options or {}})
     raster = model.with_suffix(".tif")
     tags = TiffImagePlugin.ImageFileDirectory_v2()
     tags[33550] = (1., 1., 0.)
@@ -283,3 +284,92 @@ def test_invalid_facade_parameters_do_not_publish(buildings, opts):
     with pytest.raises(ValueError):
         invoke_operator("building_facade", {"access_plan": params["access_plan"], "options": opts})
     assert not target.exists()
+
+
+def test_auto_facade_uses_per_roof_pixels_and_only_explicit_hints(buildings):
+    from PIL import Image
+    source, base, _ = buildings
+    data = json.loads(source.read_text())
+    data["features"] = []
+    for i, x in enumerate((500000, 500010, 500020)):
+        data["features"].append({
+            "type": "Feature",
+            "properties": {"style": "campus" if i < 2 else None, "other": "private"},
+            "geometry": {"type": "Polygon", "coordinates": [square(x, 2500000, 6)]},
+        })
+    source.write_text(json.dumps(data))
+    roof, params = texture_inputs(buildings, options={"facade_style_field": "style"})
+    raster = base.with_suffix(".tif")
+    with Image.open(raster) as image:
+        tags = image.tag_v2
+        rgb = image.copy()
+    rgb.paste((20, 70, 110), (19, 12, 27, 22))
+    rgb.save(raster, tiffinfo=tags)
+    invoke_operator("building_texture", params)
+    assert b'private' not in roof.read_bytes()
+
+    def apply(style, name, model=roof):
+        path = base.with_name(name)
+        invoke_operator("building_facade", {
+            "access_plan": file_plan(model, path, "glb", "glb"), "options": {"facade_style": style}})
+        return path
+
+    path = apply("auto", "mixed.glb")
+    assert path.read_bytes() == apply("auto", "repeat.glb").read_bytes()
+    doc, _ = read_glb(path)
+    nodes = [node["extras"] for node in doc["nodes"]]
+    assert [(n["facade_template"], n["facade_basis"], n["facade_tone"]) for n in nodes] == [
+        ("campus", "attribute", "sand"), ("campus", "attribute", "slate"),
+        ("residential", "geometry", "sand")]
+    assert nodes[1]["facade_roof_rgb"] == [20, 70, 110]
+    assert len(doc["images"]) == 3  # Two tints of the same template share one atlas.
+    mats = [doc["materials"][m["primitives"][-1]["material"]]["pbrMetallicRoughness"] for m in doc["meshes"]]
+    assert mats[0]["baseColorTexture"] == mats[1]["baseColorTexture"] != mats[2]["baseColorTexture"]
+    assert mats[0]["baseColorFactor"] != mats[1]["baseColorFactor"]
+    forced, _ = read_glb(apply("industrial", "forced.glb"))
+    assert all(n["extras"]["facade_template"] == "industrial" for n in forced["nodes"])
+    plain, _ = read_glb(apply("auto", "plain.glb", base))
+    assert all(n["extras"]["facade_tone"] == "neutral" for n in plain["nodes"])
+    assert all("facade_roof_rgb" not in n["extras"] for n in plain["nodes"])
+
+
+def test_auto_facade_samples_courtyard_ring_and_rejects_invalid_hint(buildings):
+    from operators import _write_glb
+    roof, params = texture_inputs(buildings)
+    invoke_operator("building_texture", params)
+    target = roof.with_name("auto.glb")
+    plan = file_plan(roof, target, "glb", "glb")
+    invoke_operator("building_facade", {"access_plan": plan, "options": {"facade_style": "auto"}})
+    assert read_glb(target)[0]["nodes"][0]["extras"]["facade_roof_rgb"] == [255, 0, 0]
+    doc, chunks = read_glb(roof)
+    doc["nodes"][0]["extras"]["facade_hint"] = "unregistered"
+    _write_glb(roof, doc, chunks)
+    other = roof.with_name("bad.glb")
+    with pytest.raises(ValueError, match="Invalid facade hint"):
+        invoke_operator("building_facade", {
+            "access_plan": file_plan(roof, other, "glb", "glb"), "options": {"facade_style": "auto"}})
+    assert not other.exists()
+
+
+def test_geometry_templates_do_not_depend_on_map_rotation(buildings):
+    path, base, plan = buildings
+    data = json.loads(path.read_text())
+    data["features"] = []
+    expected = []
+    for i, (width, depth, style) in enumerate([
+            (18, 18, "residential"), (22, 30, "office"), (10, 35, "campus"), (26, 40, "industrial")]):
+        for j, angle in enumerate((0, np.pi/4)):
+            ring = np.asarray([[0, 0], [width, 0], [width, depth], [0, depth], [0, 0]])
+            c, s = np.cos(angle), np.sin(angle)
+            coords = ring @ [[c, -s], [s, c]] + [500000 + i*100, 2500000 + j*100]
+            data["features"].append({"type": "Feature", "properties": {},
+                                     "geometry": {"type": "Polygon", "coordinates": [coords.tolist()]}})
+            expected.append(style)
+    path.write_text(json.dumps(data))
+    invoke_operator("building_extrude", {"access_plan": plan})
+    target = base.with_name("auto.glb")
+    invoke_operator("building_facade", {
+        "access_plan": file_plan(base, target, "glb", "glb"), "options": {"facade_style": "auto"}})
+    doc, _ = read_glb(target)
+    assert [n["extras"]["facade_template"] for n in doc["nodes"]] == expected
+    assert len(doc["images"]) == 4
