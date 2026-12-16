@@ -1077,6 +1077,91 @@ def test_block_statistics_histogram_and_nodata(raster_file):
         assert histogram['outside_count'] == 6
 
 
+@pytest.mark.parametrize('case', ['wide', 'adjacent', 'one-ulp', 'subnormal', 'thin', 'constant-high', 'constant-low',
+                                  'constant-power', 'constant-zero', 'ordinary', 'last-inclusive',
+                                  'integer-low', 'integer-high', 'integer-span'])
+def test_histogram_equal_width_boundaries_and_full_counts(tmp_path, case):
+    from fractions import Fraction
+
+    maximum, tiny = float(np.finfo(float).max), math.ulp(0.)
+    values, bins, limits = {
+        'wide': ([-maximum, -maximum / 2, -1., 0., 1., maximum / 2, maximum], 4, None),
+        'adjacent': ([1e16, 1e16 + 2.], 4, None),
+        'one-ulp': ([1e16 + 2. * i for i in range(6)], 4, None),
+        'subnormal': ([-tiny, 0., tiny], 4, None),
+        'thin': ([i * tiny for i in range(6)], 4, None),
+        'constant-high': ([maximum] * 3, 4, None),
+        'constant-low': ([-maximum] * 3, 5, None),
+        'constant-power': ([float(2**52)] * 3, 4, None),
+        'constant-zero': ([0.] * 3, 4, None),
+        'ordinary': ([0., .25, .5, .75, 1.], 4, None),
+        'integer-low': ([1e16, 1e16 + 2.], 2, [10**16 + 1, 10**16 + 2]),
+        'integer-high': ([1e16, 1e16 + 4.], 2, [10**16, 10**16 + 3]),
+        'integer-span': ([1e16, 1e16 + 2., 1e16 + 4.], 2, [10**16 + 1, 10**16 + 4]),
+        'last-inclusive': ([-maximum, -1e308, 0., 1e308, maximum], 1, [-1e308, 1e308]),
+    }[case]
+    lo, hi = map(Fraction, limits or [min(values), max(values)])
+    if lo == hi:
+        lo -= Fraction(1, 2)
+        hi += Fraction(1, 2)
+    # Count by exact distance from the left endpoint, independently of reported edges.
+    expected = [0] * bins
+    for value in map(Fraction, values):
+        if lo <= value <= hi:
+            expected[min(bins - 1, (value - lo) * bins // (hi - lo))] += 1
+    path = create_raster(tmp_path / 'extreme.tif', np.array([values + [-9999., np.nan, np.inf]]))
+    before = path.read_bytes()
+    with raster_workspace(), np.errstate(all='raise'):
+        result = raster_histogram(raster_load(source_plan(path)), bins=bins, value_range=limits)
+        assert result == {
+            'band': 1, 'strategy': 'full', 'valid_count': len(values), 'invalid_count': 3,
+            'outside_count': len(values) - sum(expected), 'counts': expected,
+            'edges': [float(lo + (hi - lo) * i / bins) for i in range(bins + 1)],
+        }
+        json.dumps(result, allow_nan=False)
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize('limits', [None, [1e16, 1e16 + 2.]])
+def test_histogram_narrow_cross_block_preserves_bins_and_outside(tmp_path, limits):
+    values = np.full((1, 1025), -9999.)
+    values[0, [0, 512, 1024]] = [1e16, 1e16 + 2., 1e16]
+    if limits:
+        values[0, [1, 513]] = [1e16 - 2., 1e16 + 4.]
+    path = create_raster(tmp_path / 'blocks.tif', values)
+    with raster_workspace():
+        result = raster_histogram(raster_load(source_plan(path)), bins=4096, value_range=limits)
+    assert result['counts'] == [2] + [0] * 4094 + [1]
+    assert len(result['edges']) == 4097 and set(result['edges']) == {1e16, 1e16 + 2.}
+    assert result['outside_count'] == (2 if limits else 0)
+    assert result['valid_count'] == sum(result['counts']) + result['outside_count']
+    assert result['valid_count'] + result['invalid_count'] == values.size
+
+
+@pytest.mark.parametrize('limits', [[2, 1], [1, 1], [True, 3], [0., np.inf], [np.nan, 1.],
+                                    [0, 10**400], [0], ['0', 1], (0, 1)])
+def test_histogram_invalid_explicit_range_still_rejected(raster_file, limits):
+    with raster_workspace(), pytest.raises(ValueError, match='value_range must be a finite increasing pair'):
+        raster_histogram(raster_load(source_plan(raster_file)), value_range=limits)
+
+
+@pytest.mark.parametrize('bins', [True, 1., 0, -1, 4097])
+def test_histogram_rejects_invalid_bin_count_before_reading(bins):
+    with pytest.raises(ValueError, match='bins must'):
+        raster_histogram(object(), bins=bins)
+
+
+def test_histogram_preserves_regular_float_edges_and_ties(tmp_path):
+    edges = np.linspace(-.7, 1.1, 12)
+    values = np.concatenate([edges, np.nextafter(edges, -np.inf), np.nextafter(edges, np.inf)])
+    path = create_raster(tmp_path / 'ties.tif', values[None, :])
+    with raster_workspace():
+        result = raster_histogram(raster_load(source_plan(path)), bins=11, value_range=[-.7, 1.1])
+    assert result['edges'] == edges.tolist()
+    assert result['counts'] == [3] * 10 + [4]
+    assert result['outside_count'] == 2
+
+
 def test_statistics_combines_blocks_and_all_nodata(tmp_path):
     data = np.arange(1025 * 513, dtype=float).reshape(513, 1025) + 1e9
     path = create_raster(tmp_path / 'blocks.tif', data)
@@ -1187,6 +1272,11 @@ def test_full_percentile_raw_64bit_nodata_adjacent_valid_value(tmp_path, dtype):
         raster = raster_load(source_plan(path))
         result = raster_statistics(raster, percentiles=[50])
         assert (result['valid_count'],result['invalid_count']) == (3,1)
+        for limits in (None, [0., 12.]):
+            histogram = raster_histogram(raster, bins=2, value_range=limits)
+            assert (histogram['valid_count'], histogram['invalid_count']) == (3, 1)
+            assert histogram['counts'] == ([1, 1] if limits else [2, 1])
+            assert histogram['outside_count'] == (1 if limits else 0)
         assert result['percentiles'][0]['value'] == 12.
         assert {key: value for key,value in result.items() if not key.startswith('percentile')} == raster_statistics(raster)
 
@@ -1207,9 +1297,13 @@ def test_full_percentile_selected_band_independent_mask_alpha_and_unlocated_grid
     mask = np.full(data.shape,255,np.uint8); mask[1,0]=0
     ds.GetRasterBand(2).GetMaskBand().WriteArray(mask); ds=None
     with raster_workspace():
-        result=raster_statistics(raster_load(source_plan(path)),band=2,percentiles=[50])
+        source = raster_load(source_plan(path))
+        result=raster_statistics(source,band=2,percentiles=[50])
         assert (result['valid_count'],result['invalid_count'])==(2,6)
         assert result['percentiles'][0]['value']==-3.
+        histogram = raster_histogram(source, band=2, bins=2)
+        assert histogram['counts'] == [1, 1] and histogram['edges'] == [-6., -3., 0.]
+        assert (histogram['valid_count'], histogram['invalid_count'], histogram['outside_count']) == (2, 6, 0)
 
 
 @pytest.mark.parametrize('phase', ['sort', 'merge', 'rank-read'])

@@ -1548,7 +1548,7 @@ test-sql-pool-local: check-node-runtime ## 在本机隔离验收 MySQL 页面超
 test-sql-pool-online-runner: check-node-runtime ## 验证 PostgreSQL 与 MySQL 连接池页面验收的证据约束
 	@go test scripts/test/testdata/sql-pool-meta/main.go scripts/test/testdata/sql-pool-meta/main_test.go
 	@bash -n scripts/test/online-hosted-sql-pool-gate.sh
-	@cd console/frontend && npm exec -- playwright test e2e/online/sql-pool-consumer-flow.spec.js e2e/online/native-preview-authorization.spec.js --config=playwright.online.config.js --list
+	@bash scripts/utils/node-runtime.sh --frontend -c 'cd console/frontend && npm exec -- playwright test e2e/online/sql-pool-consumer-flow.spec.js e2e/online/native-preview-authorization.spec.js --config=playwright.online.config.js --list'
 	@python3 -m unittest scripts/test/sql-pool-consumer-flow-online_test.py
 	@python3 -m unittest scripts/test/sql-pool-local-gate_test.py
 
@@ -1715,6 +1715,9 @@ test-engine-startup-isolation: ## 校验模块启动不依赖 Engine Instance �
 	@cd system/backend && go test ./internal/service ./internal/api -run 'Test(UpdateMetadataAndLifecycleDoesNotProbeOfflineEngine|HealthCheckerRetriesOfflineRuntimeUntilItIsReady|HealthCheckerIsolatesOfflineEngineFromOtherInstances|RegisterRuntimeEnginePreservesStableAdvertisedHost)' -count=1
 	@cd engines/duckdb && go test ./cmd/server ./internal/config -count=1
 	@cd inference/backend && go test ./cmd/server ./internal/config -count=1
+
+# Scope the sanitized recipe shell to frontend gates, including npm lifecycle scripts.
+test-%-frontend: SHELL := /bin/bash scripts/utils/node-runtime.sh --frontend
 
 test-model-frontend: check-node-runtime ## 运行 Model 前端状态、交互与浏览器回归测试
 	@cd model/frontend && npm test

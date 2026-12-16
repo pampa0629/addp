@@ -2140,6 +2140,8 @@ for mode in ('success', 'failure', 'running'):
     script = r'''
 set -eu
 cd "$CASE_ROOT"
+source "$NODE_RUNTIME"
+export NEXT_SERVICE_CLIENT_SECRET=fixture gateway_service_client_secret=fixture GATEWAY_PORT=23456
 FRONTEND_CONFIGS=("fixture:8180:fixture/frontend")
 FRONTEND_PID_FILE="$CASE_ROOT/pids"
 check_service_running() { [ "$MODE" != running ]; }
@@ -2151,7 +2153,7 @@ ensure_node_modules() {
 }
 npm() { touch "$CASE_ROOT/server-started"; }
 ''' + launch + '\ntouch "$CASE_ROOT/health-started"\nwait\n'
-    process = subprocess.Popen(['bash', '-c', script], env=dict(os.environ, CASE_ROOT=str(workspace), MODE=mode), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    process = subprocess.Popen(['bash', '-c', script], env=dict(os.environ, CASE_ROOT=str(workspace), MODE=mode, NODE_RUNTIME=str(root / "scripts/utils/node-runtime.sh")), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
         if mode != 'running':
             deadline = time.monotonic()+5
@@ -2196,6 +2198,9 @@ for job_control in (False, True):
     probe = workspace / 'probe.py'
     probe.write_text('''import json, os
 from pathlib import Path
+assert 'NEXT_SERVICE_CLIENT_SECRET' not in os.environ
+assert 'gateway_service_client_secret' not in os.environ
+assert os.environ['GATEWAY_PORT'] == '23456'
 is_tty = os.isatty(0)
 # Never read from a TTY: the regression records the hazardous descriptor
 # without stopping on SIGTTIN or consuming the operator's terminal input.
@@ -2205,6 +2210,8 @@ Path(os.environ['CASE_ROOT'], 'stdin.json').write_text(json.dumps({'tty': is_tty
     script = r'''
 set -eu
 cd "$CASE_ROOT"
+source "$NODE_RUNTIME"
+export NEXT_SERVICE_CLIENT_SECRET=fixture gateway_service_client_secret=fixture GATEWAY_PORT=23456
 FRONTEND_CONFIGS=("fixture:8180:fixture/frontend")
 FRONTEND_PID_FILE="$CASE_ROOT/pids"
 check_service_running() { return 0; }
@@ -2217,7 +2224,7 @@ npm() { "$PROBE_PYTHON" "$CASE_ROOT/probe.py"; }
         log = os.open(workspace / 'launcher.log', os.O_WRONLY | os.O_CREAT, 0o600)
         os.dup2(log, 1); os.dup2(log, 2); os.close(log)
         os.execve('/bin/bash', ['bash', '-c', script],
-                  dict(os.environ, CASE_ROOT=str(workspace), PROBE_PYTHON=sys.executable))
+                  dict(os.environ, CASE_ROOT=str(workspace), PROBE_PYTHON=sys.executable, NODE_RUNTIME=str(root / "scripts/utils/node-runtime.sh")))
     try:
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:

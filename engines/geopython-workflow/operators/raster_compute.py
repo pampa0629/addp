@@ -3012,6 +3012,39 @@ def raster_statistics(input_raster, band=1, percentiles=_PERCENTILE_UNSET):
         return result
 
 
+def _histogram_edges(low, high, bins):
+    """Separate displayed edges from Float64 cutoffs for equal-width bins."""
+    if low == high:
+        # Only an automatic range can be constant. Keep the half-unit padding
+        # exact even when adding 0.5 to a large value would round back to it.
+        low, high = Fraction(low) - Fraction(1, 2), Fraction(high) + Fraction(1, 2)
+    elif float(low) == low and float(high) == high:
+        # Existing intervals use the published NumPy edges, including ties.
+        with np.errstate(over='ignore', invalid='ignore', under='ignore'):
+            edges, step = np.linspace(float(low), float(high), bins + 1, retstep=True)
+            # Even distinct edges can be adjacent floats, leaving no room
+            # to distinguish a sample from a rounded-down bin boundary.
+            separated = np.all(np.nextafter(edges[:-1], np.inf) < edges[1:])
+        if math.isfinite(step) and step >= np.finfo(float).tiny and separated:
+            return edges, edges
+
+    # For each inclusive lower bound, use the first Float64 >= the exact
+    # boundary. The inclusive upper endpoint needs the opposite rounding.
+    start = Fraction(low)
+    width = (Fraction(high) - start) / bins
+    edges = np.empty(bins + 1)
+    cuts = np.empty_like(edges)
+    for i in range(bins + 1):
+        exact = start + width * i
+        edge = float(exact)
+        edges[i] = edge
+        if i == bins:
+            cuts[i] = math.nextafter(edge, -math.inf) if edge > exact else edge
+        else:
+            cuts[i] = math.nextafter(edge, math.inf) if edge < exact else edge
+    return edges, cuts
+
+
 def raster_histogram(input_raster, band=1, bins=256, value_range=None):
     _positive(bins, 'bins', integer=True)
     if bins > 4096:
@@ -3023,18 +3056,28 @@ def raster_histogram(input_raster, band=1, bins=256, value_range=None):
         if not stats['valid_count']:
             return {'band': band, 'strategy': 'full', 'edges': [], 'counts': [], 'valid_count': 0,
                     'invalid_count': stats['invalid_count'], 'outside_count': 0}
-        value_range = [stats['min'], stats['max']]
-        if value_range[0] == value_range[1]:
-            value_range = [value_range[0] - 0.5, value_range[1] + 0.5]
-    if not isinstance(value_range, list) or len(value_range) != 2 or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in value_range) or value_range[0] >= value_range[1]:
-        raise ValueError('value_range must be a finite increasing pair')
-    edges = np.linspace(*value_range, bins + 1)
+        low, high = stats['min'], stats['max']
+    else:
+        try:
+            valid_range = (isinstance(value_range, list) and len(value_range) == 2
+                           and all(not isinstance(v, bool) and isinstance(v, (int, float))
+                                   and math.isfinite(v) for v in value_range)
+                           and value_range[0] < value_range[1])
+        except OverflowError:
+            valid_range = False
+        if not valid_range:
+            raise ValueError('value_range must be a finite increasing pair')
+        low, high = value_range
+    edges, cuts = _histogram_edges(low, high, bins)
     counts = np.zeros(bins, dtype=np.int64)
     valid = 0
-    for _, _, arrays, masks in _blocks(dataset, [band]):
-        values = arrays[0][masks[0]]
+    for _, _, arrays, masks in _blocks(dataset, [band], native=True):
+        values = arrays[0][masks[0]].astype(np.float64, copy=False)
         valid += values.size
-        counts += np.histogram(values, bins=edges)[0]
+        if value_range is not None:
+            values = values[(values >= cuts[0]) & (values <= cuts[-1])]
+        indices = np.searchsorted(cuts[1:-1], values, side='right')
+        counts += np.bincount(indices, minlength=bins)
     return {'band': band, 'strategy': 'full', 'edges': edges.tolist(), 'counts': counts.tolist(),
             'valid_count': int(valid), 'invalid_count': dataset.RasterXSize * dataset.RasterYSize - int(valid),
             'outside_count': int(valid - counts.sum())}

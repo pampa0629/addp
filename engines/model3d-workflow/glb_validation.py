@@ -257,7 +257,10 @@ def _validate_texture_coordinates(primitive: dict, texture: dict, accessors: lis
 
 
 def validate_glb(path: Path, *, basic_static: bool = False) -> dict[str, Any]:
-    doc, chunks = read_glb(path)
+    return validate_glb_chunks(*read_glb(path), basic_static=basic_static)
+
+
+def validate_glb_chunks(doc: dict, chunks: list[tuple[bytes, bytes]], *, basic_static: bool = False) -> dict:
     binary = chunks[1][1] if len(chunks) == 2 else b""
     buffers = _entries(doc, "buffers")
     if len(buffers) != 1 or "uri" in buffers[0]:
