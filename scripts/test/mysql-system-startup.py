@@ -30,7 +30,8 @@ env.update(ENV="production", PROJECT_ROOT=str(work), TZ="Asia/Shanghai", REDIS_H
 for key in ("ENCRYPTION_KEY", "OAUTH_USER_CODE_PEPPER"):
     env[key] = base64.b64encode(secrets.token_bytes(32)).decode()
 for key in re.findall(r"^([A-Z][A-Z0-9_]*_SERVICE_CLIENT_SECRET)=", (root/".env.example").read_text(), re.M):
-    env[key] = secrets.token_hex(32)
+    if key != "AI_WORKFLOW_SERVICE_CLIENT_SECRET":
+        env[key] = secrets.token_hex(32)
 
 # Probes address the disposable loopback listener directly on both Linux and macOS.
 http = build_opener(ProxyHandler({}))

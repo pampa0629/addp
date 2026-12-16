@@ -15,6 +15,7 @@ engines/
 ├── math-workflow/    # 数学工作流参考实现，默认端口 8089，全量或显式选择时启动，手动注册
 ├── model3d-workflow/ # 三维模型转换运行时，默认端口 8101，开发环境自动启动并自注册，需配置 MODEL3D_CONVERTER_BIN 指向可执行文件路径
 ├── pointcloud-workflow/ # 点云处理运行时，默认端口 8102；绑定 engine runtime 内部 PDAL 后自注册，POINTCLOUD_PDAL_BIN 不指向宿主机全局命令
+├── ai-workflow/       # 可选影像识别运行时，独立原生宿主，默认端口 8106
 ├── document-workflow/ # 文档转换运行时，默认端口 8105；开发态私有官方 LibreOffice 与字体；生产镜像保留隔离
 ├── supermap-workflow/ # 超图 iObjects C++ 工作流运行时，默认端口 8103；通过 Docker 绑定 SuperMap C++ SDK 和许可，不提交 SDK 到仓库
 ├── jupyter/          # Notebook Runtime 与隔离交互会话，API 默认端口 8097
@@ -35,6 +36,12 @@ engines/
 - `supermap-workflow` 的 SuperMap iObjects C++ 属于该 engine runtime 内部依赖；完整 SDK 作为外部只读母版保存，通过 Docker build context 构建稳定基础镜像，不提交 SDK、native `.so` 或许可文件到仓库。
 - SuperMap Workflow 本地开发固定使用两层镜像：基础镜像承载指定版本的完整 C++ SDK 和系统依赖，代码镜像只编译并承载 ADDP C++ Runtime。`restart.sh -supermap-workflow` 和 `restart.sh -all` 必须按 C++ 源码、构建文件、基础镜像 ID 和目标平台计算构建指纹；不得保留 Java/GPA 回退、胖/瘦镜像分支、源码挂载或运行时编译路线。
 - 引擎目录中不要沉淀一次性实验脚本；临时验证放到操作系统临时目录。
+
+## AI Workflow 计算与验证
+
+`ai-workflow/` 提供 `ai_workflow` 的正式宿主与三个仅支持 workflow 的节点。读取已授权自包含的 8 位 RGB GeoTIFF，按模型指定的窗口和步长进行二分类，保存到支持原子硬链接的挂载目录。只允许新建，目标冲突或不支持该操作时失败。输入上限 512 MiB、128 Mi 像元。缩小倍率为 1、2 或 4，保留源网格，0 为背景，1 为目标，255 为无效像元。
+
+入口和依赖见 [AI Workflow 独立部署](README.md#ai-workflow-独立部署)。仅提供 DAG 和效果摘要不能运行，必须通过 [Develop 的派发和回查](<../docs/spec/addp AI推理接口规范.md#语义分割执行核验>)。`make test-ai-workflow` 使用隔离环回服务启动正式 Gunicorn 入口，覆盖登记、租户鉴权、撤权和发布，不下载模型。
 
 ## 启动与验证
 

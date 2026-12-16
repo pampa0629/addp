@@ -1949,6 +1949,42 @@ definitions:
       workflow_engine_id:
         type: integer
     type: object
+  inference.ResolveProfileResponse:
+    properties:
+      deployment_id:
+        type: string
+      dimension:
+        type: integer
+      model_profile_id:
+        type: string
+      profile_version:
+        type: integer
+      schema_version:
+        type: string
+    type: object
+  inference.SemanticExecution:
+    properties:
+      attempt:
+        type: integer
+      authorization_id:
+        example: "0"
+        type: string
+      connection_version:
+        example: "0"
+        type: string
+      dispatch_sha256:
+        type: string
+      engine_id:
+        example: "0"
+        type: string
+      execution_id:
+        type: string
+      profile:
+        $ref: '#/definitions/inference.ResolveProfileResponse'
+      tenant_id:
+        example: "0"
+        type: string
+    type: object
   internal_api.ExecutionLogsResponse:
     properties:
       execution_id:
@@ -4788,6 +4824,55 @@ paths:
       x-addp-auth-mode: permission
       x-addp-required-permissions:
       - develop.production_receipt.read
+  /runtime/semantic-executions/{execution_id}:
+    get:
+      description: 仅同租户 Inference 可回查当前工作流尝试及其冻结档案。 | Only same-tenant Inference may
+        check the current workflow attempt and pinned profile.
+      parameters:
+      - description: 执行 UUID | Execution UUID
+        in: path
+        name: execution_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/inference.SemanticExecution'
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "401":
+          description: Unauthorized
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "403":
+          description: Forbidden
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      security:
+      - BearerAuth: []
+      summary: 核验语义分割执行绑定 | Verify a live semantic execution binding
+      tags:
+      - Execution authorization
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - develop.semantic_execution.read
   /settings/execution-policy:
     get:
       produces:

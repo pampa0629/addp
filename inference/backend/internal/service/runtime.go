@@ -25,10 +25,11 @@ import (
 )
 
 type Runtime struct {
-	cpu           cpuRunner
-	store         *repository.Store
-	encryptionKey []byte
-	client        *http.Client
+	cpu                cpuRunner
+	semanticExecutions SemanticExecutionReader
+	store              *repository.Store
+	encryptionKey      []byte
+	client             *http.Client
 }
 
 var inferenceNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]{0,127}$`)

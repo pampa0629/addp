@@ -1733,6 +1733,10 @@
   },
   "roles": {
     "platform": {
+      "ai_workflow_runtime": {
+        "name": "AI 工作流平台运行时",
+        "description": "供 AI Workflow 在平台登记工作流引擎并更新运行状态。"
+      },
       "asset_runtime": {
         "name": "资产服务平台运行时",
         "description": "供 Asset 服务注册模块和发送运行时心跳，不授予用户或租户业务权限。"
@@ -1744,6 +1748,10 @@
       "develop_runtime": {
         "name": "开发服务平台运行时",
         "description": "供 Develop 服务注册模块和任务提供者，不授予数据访问权限。"
+      },
+      "inference_runtime": {
+        "name": "AI 推理平台运行时",
+        "description": "供 Inference 在平台注册推理服务并上报运行指标。"
       },
       "meta_runtime": {
         "name": "元数据服务平台运行时",
@@ -1770,6 +1778,10 @@
       "agent_runtime": {
         "name": "Agent 执行运行时",
         "description": "供 Agent 在租户范围内调用推理能力并读取引擎描述。"
+      },
+      "ai_workflow_runtime": {
+        "name": "AI 工作流租户运行时",
+        "description": "供 AI Workflow 在当前租户的执行授权范围内调用语义分割。"
       },
       "copilot_runtime": {
         "name": "Copilot 执行运行时",
@@ -1798,6 +1810,10 @@
       "graph_runtime": {
         "name": "知识图谱执行运行时",
         "description": "供 Graph 调用图谱抽取能力，并读取业务实体、实体关系和引擎信息。"
+      },
+      "inference_runtime": {
+        "name": "AI 推理租户运行时",
+        "description": "供 Inference 向 Develop 核验当前租户的语义分割执行记录。"
       },
       "manager_runtime": {
         "name": "数据管理执行运行时",

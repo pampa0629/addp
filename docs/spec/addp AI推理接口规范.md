@@ -197,6 +197,8 @@ Scenario Binding 的有效解析顺序固定为：
 
 已禁用但仍可见的 Profile 保留标签，供历史任务展示；该权限不授权管理列表、配置或推理执行。Manager 向量化任务页首次加载依赖此投影。
 
+Develop 的 AI Workflow 选择器使用同一租户权限访问 `GET /api/v1/inference/semantic-profile-labels`，仅返回当前租户可用的平台或本租户档案的 `id` 和 `name`。档案、部署及已授权的平台本地 CPU 服务都必须启用，部署必须符合图像语义分割契约。响应禁止缓存，不探测权重。列表不授予执行权，执行时仍须重新核验。
+
 ## 四、凭据
 
 [控制面 API](#五控制面-api) · [资源删除限制](#资源删除与引用限制) · [验证要求](#九验证要求)
@@ -231,6 +233,7 @@ Provider credential 使用部署级 `ENCRYPTION_KEY` 进行认证加密。数据
 | `POST /model-deployments/{id}/probe` | 显式执行无副作用可达性和能力探测。 |
 | `GET/POST /model-profiles` | 列表或创建 Profile。 |
 | `GET/PUT /model-profiles/{id}` | 读取或更新 Profile；已创建 Profile 只允许禁用，不物理删除。原因与回收前提见[删除限制](#资源删除与引用限制)。 |
+| `GET /semantic-profile-labels` | 查询可选语义分割档案，见[标签投影](#窄模型标签投影)。 |
 | `GET /model-labels` | 查询当前 Context 可见的窄模型标签投影。字段、权限与历史展示限制见[标签投影](#窄模型标签投影)。 |
 
 ### 资源删除与引用限制
@@ -346,6 +349,27 @@ Provider、Deployment 和 Profile 是强类型资源，使用独立 API、表、
 5. 上游错误到 ADDP 稳定错误的映射，且不存在隐藏 fallback。 相关正文：[错误与重试](#错误与重试边界)、[超时分类](#超时与响应完整性)、[诊断日志](#诊断日志与提示)。
 6. Agent、Copilot、Manager 代码和根 `.env.example` 中不存在厂商 API Key 或直连模型 endpoint 路径。 相关正文：[调用方边界](#七调用方边界)、[凭据规则](#四凭据)。
 7. Chat 思考控制的默认省略、显式关闭、非法值拒绝、持久化更新及快速接入/高级编辑；关闭思考不改变 Tool Choice、不产生额外请求。真实厂商调用须在部署新代码后另行验证，不能以受控上游测试代替。 相关正文：[思考模式](#chat-思考模式)、[复用配置冲突](#复用部署与配置冲突)。
+
+### 语义分割执行核验
+
+`semantic_segment/image` 使用平台本机 CPU 部署。以下接口均限定租户 Service，通用 `inference.runtime.execute` 不能解析这类档案或执行窗口。未配置独立机器身份时保持禁用。
+
+| 调用方 | 接口 | 最小权限 |
+| --- | --- | --- |
+| Develop | POST `/api/v1/inference/internal/semantic/profiles/resolve` | `inference.semantic_profile.read` |
+| AI Workflow | GET `/api/v1/system/runtime/semantic-inference` | `inference.semantic_segment.execute` |
+| AI Workflow | POST `/api/v1/inference/internal/semantic/check`、`/window` | `inference.semantic_segment.execute` |
+| Inference | GET `/api/v1/develop/runtime/semantic-executions/{execution_id}` | `develop.semantic_execution.read` |
+
+Develop 在当前租约下冻结租户、执行 UUID、授权、尝试次数、工作流引擎与连接版本、档案版本、部署 ID 和派发摘要 `dispatch_sha256`。部署对应的包摘要不可原地替换。
+
+1. Develop 通过 System 的引擎描述发现推理实例，使用解析模型档案时的同一服务地址。派发摘要是该地址（协议、主机和端口，无末尾斜杠）、一个换行字节 0x0A、预处理后的 `workflow_def` 对象的 UTF-8 JSON 原始字节依次拼接后的 SHA-256，编码为 64 位小写十六进制。对象包含源和目标访问计划，传输中不得重排键、改写转义或数值表示。
+2. 宿主先向 System 核验同租户 `addp-develop` 的服务令牌和档案解析权限，再用自己的租户令牌查询上述 System 接口。该接口只允许 `addp-ai-workflow`，只返回 `{"origin":"协议://主机:端口"}`。没有唯一在线、启用且能力匹配的平台内置推理实例时返回 503。宿主不需目录读取权限，不接受任务指定的地址，不转发 Develop 令牌。
+3. 宿主用本次查询的地址和收到的原始工作流字节重算摘要。摘要不符时拒绝派发，符合时仍须由 Inference 回查冻结值。执行期间使用本次核对的地址，禁止代理及重定向。
+
+运行时将 `runtime.semantic_execution` 原样传给 check。window 使用同一绑定作为 `execution`，另传 `width`、`height`、`rgb`（逐行交错 RGB8 的 Base64，边长必须等于模型窗口且不超过 1024）。check 返回模型信息，window 另返回 `scores`（逐行小端 float32 概率的 Base64）。接口不接受模型路径、上游端点或存储凭据。
+
+Inference 根据租户和 UUID 回查 Develop，逐项核验绑定。Develop 核验工作流快照及当前尝试，对[编排子执行](workflow/Develop资源与执行.md#智能识别工作流)还核验入队时固定的父执行身份与当前有效租约，向 System 核验登记的引擎、读写授权、用户授权版本和租约。Inference 另核验当前模型、部署状态、租户可用范围及包摘要。排队后、冷加载后与交付结果前再次核验，任一环节失效或回查失败均丢弃结果。回查不返回租约令牌、主体角色、连接或资源路径。窗口授权只约束本次模型计算，源与目标的访问仍由 Develop 和受信工作流宿主控制。
 
 ### 本机交互式影像分割
 

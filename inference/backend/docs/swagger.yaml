@@ -209,6 +209,13 @@ definitions:
       updated_by:
         type: integer
     type: object
+  github_com_addp_inference_internal_service.SemanticProfileLabel:
+    properties:
+      id:
+        type: string
+      name:
+        type: string
+    type: object
   github_com_addp_inference_internal_service.SuggestedModel:
     properties:
       capability_preset:
@@ -490,6 +497,29 @@ definitions:
       width:
         type: integer
     type: object
+  inference.SemanticExecution:
+    properties:
+      attempt:
+        type: integer
+      authorization_id:
+        example: "0"
+        type: string
+      connection_version:
+        example: "0"
+        type: string
+      dispatch_sha256:
+        type: string
+      engine_id:
+        example: "0"
+        type: string
+      execution_id:
+        type: string
+      profile:
+        $ref: '#/definitions/inference.ResolveProfileResponse'
+      tenant_id:
+        example: "0"
+        type: string
+    type: object
   inference.ToolCall:
     properties:
       arguments:
@@ -519,6 +549,26 @@ definitions:
       output_tokens:
         type: integer
       total_tokens:
+        type: integer
+    type: object
+  internal_api.SemanticResponse:
+    properties:
+      model:
+        $ref: '#/definitions/github_com_addp_inference_internal_modelpackage.ModelInfo'
+      scores:
+        format: byte
+        type: string
+    type: object
+  internal_api.SemanticWindowRequest:
+    properties:
+      execution:
+        $ref: '#/definitions/inference.SemanticExecution'
+      height:
+        type: integer
+      rgb:
+        format: byte
+        type: string
+      width:
         type: integer
     type: object
 host: localhost:8191
@@ -712,6 +762,132 @@ paths:
       x-addp-auth-mode: permission
       x-addp-required-permissions:
       - inference.runtime.execute
+  /internal/semantic/check:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 请求 | Request
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/inference.SemanticExecution'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_api.SemanticResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/inference.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/inference.ErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/inference.ErrorResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/inference.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 核验语义分割执行与模型 | Check semantic execution and model
+      tags:
+      - Inference Runtime
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - inference.semantic_segment.execute
+  /internal/semantic/profiles/resolve:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 请求 | Request
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/inference.ResolveProfileRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/inference.ResolveProfileResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/inference.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/inference.ErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/inference.ErrorResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/inference.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 解析语义分割档案 | Resolve a semantic segmentation profile
+      tags:
+      - Inference Runtime
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - inference.semantic_profile.read
+  /internal/semantic/window:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 请求 | Request
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/internal_api.SemanticWindowRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/internal_api.SemanticResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/inference.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/inference.ErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/inference.ErrorResponse'
+        "503":
+          description: Service Unavailable
+          schema:
+            $ref: '#/definitions/inference.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 计算授权影像窗口 | Predict an authorized RGB window
+      tags:
+      - Inference Runtime
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - inference.semantic_segment.execute
   /model-deployments:
     get:
       parameters:
@@ -1314,6 +1490,33 @@ paths:
       x-addp-auth-mode: permission
       x-addp-required-permissions:
       - inference.provider.read
+  /semantic-profile-labels:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/github_com_addp_inference_internal_service.SemanticProfileLabel'
+            type: array
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/inference.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/inference.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 查询可选语义分割模型档案 | List eligible semantic segmentation profiles
+      tags:
+      - Inference Model
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - inference.model_label.read
 securityDefinitions:
   BearerAuth:
     in: header

@@ -33,7 +33,7 @@ BACKEND_MODULES = frozenset({
     "quality", "security", "service", "standard", "transfer", "workbench",
 })
 SYSTEM_CLIENT_MODULES = BACKEND_MODULES | {
-    "system", "gateway", "document_workflow", "duckdb", "geopython_workflow",
+    "system", "gateway", "ai_workflow", "document_workflow", "duckdb", "geopython_workflow",
     "jupyter_metrics", "model3d_workflow", "pointcloud_workflow", "prometheus",
     "spark_workflow", "supermap_metrics",
 }

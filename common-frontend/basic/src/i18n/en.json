@@ -1733,6 +1733,10 @@
   },
   "roles": {
     "platform": {
+      "ai_workflow_runtime": {
+        "name": "AI Workflow Platform Runtime",
+        "description": "Lets AI Workflow register its workflow engine and update its status on the platform."
+      },
       "asset_runtime": {
         "name": "Asset Platform Runtime",
         "description": "Registers the Asset module and sends runtime heartbeats without user or tenant business permissions."
@@ -1744,6 +1748,10 @@
       "develop_runtime": {
         "name": "Develop Platform Runtime",
         "description": "Registers the Develop module and task provider without data access permissions."
+      },
+      "inference_runtime": {
+        "name": "Inference Platform Runtime",
+        "description": "Lets Inference register its service and report runtime metrics to the platform."
       },
       "meta_runtime": {
         "name": "Meta Platform Runtime",
@@ -1770,6 +1778,10 @@
       "agent_runtime": {
         "name": "Agent Execution Runtime",
         "description": "Lets Agent invoke inference capabilities and read engine descriptors within a tenant."
+      },
+      "ai_workflow_runtime": {
+        "name": "AI Workflow Tenant Runtime",
+        "description": "Lets AI Workflow run semantic segmentation under the current tenant’s execution authorization."
       },
       "copilot_runtime": {
         "name": "Copilot Execution Runtime",
@@ -1798,6 +1810,10 @@
       "graph_runtime": {
         "name": "Knowledge Graph Execution Runtime",
         "description": "Lets Graph invoke knowledge graph extraction and read business entities, entity relations, and engine information."
+      },
+      "inference_runtime": {
+        "name": "Inference Tenant Runtime",
+        "description": "Lets Inference verify the current tenant’s semantic segmentation execution with Develop."
       },
       "manager_runtime": {
         "name": "Data Management Execution Runtime",
