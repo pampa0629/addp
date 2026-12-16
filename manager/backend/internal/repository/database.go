@@ -201,16 +201,17 @@ func InitDatabase(cfg *config.Config) (*gorm.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Configure connection pool for optimal performance
 	sqlDB, err := db.DB()
 	if err != nil {
 		return nil, fmt.Errorf("failed to get underlying sql.DB: %w", err)
 	}
 
-	// Connection pool settings
-	sqlDB.SetMaxOpenConns(100)                 // 最大打开连接数 (支持高并发MVT请求)
-	sqlDB.SetMaxIdleConns(20)                  // 最大空闲连接数 (连接复用)
-	sqlDB.SetConnMaxLifetime(10 * time.Minute) // 连接最大生命周期
+	// Retain connections across concurrent tile requests, then release the
+	// unused burst capacity independently of the lifetime of busy connections.
+	sqlDB.SetMaxOpenConns(100)
+	sqlDB.SetMaxIdleConns(20)
+	sqlDB.SetConnMaxIdleTime(time.Minute)
+	sqlDB.SetConnMaxLifetime(10 * time.Minute)
 
 	if err := schema.Require(db, "common", schema.CommonVersion); err != nil {
 		_ = sqlDB.Close()
