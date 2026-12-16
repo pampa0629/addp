@@ -112,9 +112,10 @@ PR 和主线推送仅修改 DEM 平均、剖面、平面或切向曲率的 Onlin
 
 仅修改 `scripts/ci/select-module-gate.py` 中不影响前端输入的逻辑、`scripts/test/changed-gate.py` 中的文档判定、选择器专项判定或 Go workspace、Runtime 独立命令的函数体，`scripts/ci/check-online-ci-registration.py` 及这三个脚本的配套单测时，允许同时更新本规范。Platform consistency 统一承接前端登记，无需独立前端登记 Runner，内部按以下范围执行。
 
-- 单独修改模块选路或变更范围的单测，预检只追加对应测试。
+- 单独修改模块选路或变更范围的单测，预检只追加对应测试。两份单测一起改动时保留完整选择器预检。以上情况在预检后只跑前端登记。
 - 仅改 Online 登记或其单测，预检追加变更范围测试以覆盖曲率选择，随后保留 Online 登记和单测。
-- 共享选择器实现、混合维护改动、缺少或无法识别专项标记时，预检追加镜像选择、模块选择和变更范围测试，随后保留 Online、T2 登记和模块门禁测试。
+- 修改模块或变更范围选择器实现，可同时修改两者的测试。预检保留镜像、模块和变更范围测试。随后核对 Online、T2 真实登记，验证 Execution 选路、Release/T2 选路接线及平台作业启动条件。改到变更范围实现时，追加 Common 容量、System 清理和 Manager 实库归属测试，其中 System 清理测试已含完整 T2 登记校验，无需再次执行。
+- 混入 Online 登记改动、缺少或无法识别专项标记时，保留完整选择器预检、Online 和 T2 登记测试及模块门禁测试。
 
 PR 和主线推送已进入完整平台检查时，若差异仅涉及 Platform 工作流、变更选择脚本、构建登记、Online 登记及对应单测，可同时修改本规范，平台内部只执行相关 Online 检查。保留全量登记、分发器、Redis HTTP、Notebook 存储与 Runtime 健康检查。修改 Online 登记实现时，追加直接读取它的执行事件、Catalog、连接池、瀚高、栅格导出、Manager 和 Quality 用例。HTTP 和 Trace 由同一次 Make 调用的开发生命周期检查覆盖。混入其他文件、缺少比较基线、定时和手动完整检查均执行 `test-online-runner`。独立 Execution 作业按原规则选择。
 
