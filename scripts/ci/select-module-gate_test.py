@@ -299,6 +299,35 @@ class SelectModuleGateTest(unittest.TestCase):
             self.assertEqual(0, MODULE.main())
         return env | dict(line.split("=", 1) for line in env_file.read_text().splitlines())
 
+    def test_release_preserves_image_registration_but_not_platform_coverage(self):
+        image = "scripts/ci/select-image-services.py"
+        original = (SCRIPT.parents[2] / image).read_text()
+        self.base = self.commit(image, original)["ADDP_CI_HEAD"]
+        marker = "    repository_name = os.environ.get("
+        updated = original.replace(marker, "    print('platform plan')\n" + marker, 1)
+        if "def platform_pr_coverage(" not in original:
+            updated = updated.replace("def main() -> int:", "def platform_pr_coverage():\n    return {}\n\ndef main() -> int:")
+        self.assertNotEqual(updated, original)
+        event = self.commit(image, updated)
+        gate = MODULE.load_changed_gate(self.repository)
+        for kind in ("pull_request", "push", "schedule"):
+            env = event | {"ADDP_CI_EVENT": kind, "ADDP_CI_RELEASE_SELECTION": "true",
+                           "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base}
+            for e in (env, self.prepare_release(env)):
+                self.assertFalse(MODULE.select_module(self.repository, "sample", e)[0])
+            self.assertEqual([image], MODULE.release_changed_paths(gate, self.repository, self.base, self.head, (image,)))
+        mixed = self.commit("sample/backend/service.go") | {"ADDP_CI_RELEASE_SELECTION": "true"}
+        self.assertTrue(MODULE.select_module(self.repository, "sample", mixed)[0])
+        self.assertFalse(MODULE.select_module(self.repository, "other", mixed)[0])
+        for edit in (updated.replace("return registrations", "return []", 1),
+                     updated.replace("if args.image_control_scope:", "if not args.image_control_scope:"),
+                     updated.replace("return registrations", "return GO_STEPS", 1),
+                     updated.replace(marker, "    os = None\n" + marker, 1),
+                     updated.replace(marker, "    yield 0\n" + marker, 1),
+                     updated + "\nshared = True\n", updated + "\ninvalid !"):
+            event = self.commit(image, edit) | {"ADDP_CI_RELEASE_SELECTION": "true"}
+            self.assertTrue(MODULE.select_module(self.repository, "other", event)[0])
+
     def test_release_reads_each_fixed_selector_revision_once(self):
         path = MODULE.MODULE_SELECTOR
         source = SCRIPT.read_text()

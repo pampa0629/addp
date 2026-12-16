@@ -785,6 +785,48 @@ def frontend_workflow_unchanged(repository: Path, base: str, head: str) -> bool:
 
 def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | None:
     tree = ast.parse(source)
+    if path == "scripts/ci/select-image-services.py":
+        # Release invokes --image-control-scope and imports registered_services
+        # through release-images.py. Only Platform looks up prior PR jobs.
+        private = {"platform_pr_coverage", "platform_pr_gates", "verified_platform_outputs",
+                   "RUNTIME_SUITES", "GO_STEPS"}
+        mains = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main"]
+        if len(mains) != 1:
+            return None
+        main = mains[0]
+        guards = [i for i, n in enumerate(main.body) if isinstance(n, ast.If) and not n.orelse
+                  and ast.unparse(n.test) == "args.image_control_scope" and isinstance(n.body[-1], ast.Return)]
+        if len(guards) != 1:
+            return None
+        # A later assignment can shadow a global used before the early return.
+        # Generators and scope declarations also affect the entire function.
+        tail = main.body[guards[0] + 1:]
+        main.body = main.body[:guards[0] + 1]
+        referenced = {n.id for n in ast.walk(main) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+        referenced -= {n.id for n in ast.walk(main) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+        for stmt in tail:
+            for n in ast.walk(stmt):
+                if isinstance(n, (ast.Yield, ast.YieldFrom, ast.Global, ast.Nonlocal, ast.Import, ast.ImportFrom,
+                                  ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ExceptHandler, ast.Match)):
+                    return None
+                if isinstance(n, ast.Name) and n.id in referenced and isinstance(n.ctx, (ast.Store, ast.Del)):
+                    return None
+        for node in list(tree.body):
+            if (isinstance(node, ast.FunctionDef) and node.name in private
+                    and node.name not in {"RUNTIME_SUITES", "GO_STEPS"}):
+                if node.decorator_list or node.args.defaults or any(node.args.kw_defaults):
+                    return None
+                tree.body.remove(node)
+            elif (isinstance(node, ast.Assign) and len(node.targets) == 1
+                  and ast.unparse(node.targets[0]) in {"RUNTIME_SUITES", "GO_STEPS"}):
+                try:
+                    ast.literal_eval(node.value)
+                except (ValueError, TypeError):
+                    return None
+                tree.body.remove(node)
+        if any(isinstance(n, ast.Name) and n.id in private for n in ast.walk(tree)):
+            return None
+        return tree
     if path == CHANGE_SELECTOR:
         # Platform and test-changed evaluate these predicates directly. The
         # runtime, Release and matrix commands never use them to filter files.
@@ -957,6 +999,15 @@ if selector_path in files:
         return None
     function = functions[0]
     if not change:
+        # Compare the previous two-selector form with the three-selector form.
+        # Do not mask additions of business paths or changes to the filters.
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef) and node.name in {"prepare_release_inputs", "release_changed_paths"}:
+                for loop in ast.walk(node):
+                    if (isinstance(loop, (ast.For, ast.comprehension)) and ast.unparse(loop.target) == "path"
+                            and ast.unparse(loop.iter) ==
+                            "(CHANGE_SELECTOR, MODULE_SELECTOR, 'scripts/ci/select-image-services.py')"):
+                        loop.iter.elts.pop()
         # These helpers only compare CI wiring. The real workflow diff still
         # goes through them below for each affected job.
         tree.body = [node for node in tree.body
@@ -1230,7 +1281,7 @@ if selector_path in files:
         tree.body = [node for node in tree.body if not (isinstance(node, ast.Import)
                      and ast.unparse(node) == "import runpy")]
     else:
-        # The comparison helpers only classify the two selector files. Their
+        # The comparison helpers only classify the selector files. Their
         # callers and the paths they may filter remain part of the comparison.
         excluded = {"OWNER_GO_FIXTURES", "SYSTEM_IAM_CATALOGS", "system_iam_vocabulary_changed", "private_backend_go",
                     "select_owner_go_runners", "unchanged_platform_jobs", "frontend_and_evidence_paths",
@@ -1383,7 +1434,7 @@ def prepare_release_inputs(repository: Path, environment: dict[str, str]) -> Non
         "common_go": sorted(gate.file_consumers(repository, "*/go.mod", "github.com/addp/common"))
         if any(path.startswith("common/") for path in original) else [],
         "unchanged": {
-            consumer: [path for path in (CHANGE_SELECTOR, MODULE_SELECTOR)
+            consumer: [path for path in (CHANGE_SELECTOR, MODULE_SELECTOR, "scripts/ci/select-image-services.py")
                        if path in original and scoped_selector_unchanged(repository, base, head, path, consumer=consumer)]
             for consumer in ("release", "isolated_plugin_inputs", "t2_execution_inputs")
         },
@@ -1423,7 +1474,7 @@ def release_changed_paths(changed_gate, repository: Path, base: str, head: str,
     files = changed_gate.module_paths_between(repository, base, head, declared_inputs,
                                               original=snapshot["original"] if snapshot else None)
     ignored = set(RELEASE_OTHER_CI_FILES)
-    for path in (CHANGE_SELECTOR, MODULE_SELECTOR):
+    for path in (CHANGE_SELECTOR, MODULE_SELECTOR, "scripts/ci/select-image-services.py"):
         if path in files and (path in snapshot["unchanged"][consumer] if snapshot else
                               scoped_selector_unchanged(repository, base, head, path, consumer=consumer)):
             ignored.add(path)
