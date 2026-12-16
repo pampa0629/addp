@@ -66,7 +66,9 @@ Document、Jupyter、Math、Model3D、PointCloud、GeoPython 和 Raster Mosaic �
 
 MinIO 缓存工作流和其登记测试由专用的构建、复用作业及平台契约测试验证。引擎启动隔离检查器及其测试由平台的 `test-engine-startup-isolation` 验证。这些文件单独变更时，模块选路只考虑显式登记的消费方；同一 PR 的其他文件仍按各自影响范围选路。生产者登记按自身工作流、选路脚本与业务输入触发。
 
-Release/T2 在同一个选路作业中，对固定提交范围只准备一次模块登记、原始差异、选择器比较和变更的工作流解析结果。各模块步骤独立核对直接输入、适用选项和已有验证证据。临时文件只在本次运行的当前尝试中使用，引用存在但文件缺失、摘要或事件范围不符时选路失败。强制执行、无基线和非固定引用仍走原有独立判断。
+仅修改同树 PR 作业核验或 Actions 取证函数的内部实现时，Release/T2 由平台预检验证复用规则，不因此展开业务实库。显式登记、共享调用、参数签名或业务输入变化仍按原规则验证。缺少成功证据时，已选中的门禁照常执行。
+
+Release/T2 在同一个选路作业中，对固定提交范围只准备一次模块登记、原始差异、选择器比较和变更的工作流解析结果。不同入口共用同一提交、同一路径的选择器源码，按各自消费范围独立比较。各模块步骤独立核对直接输入、适用选项和已有验证证据。临时文件只在本次运行的当前尝试中使用，引用存在但文件缺失、摘要或事件范围不符时选路失败。强制执行、无基线和非固定引用仍走原有独立判断。
 
 Release/T2 的独立作业按实际消费的工作流配置选路。仅调整已有作业内容时，依据选择步骤、输出及其全部消费作业核对模块范围。共享选择配置、依赖关系或输出绑定变化时保留原有验证。共享工作流仅调整其他门禁的标准选择步骤、对应输出或独立作业时，已有门禁继续按该 PR 的其余文件判断。事件、权限、公共准备步骤、本门禁的选择或执行定义变化时保留验证。模块前端选择忽略 Release/T2 工作流和 T2 登记单测，混合改动仍按其余输入选择前端。T2 登记单测由 `make test-t2-ci-registration` 执行。
 
@@ -106,15 +108,17 @@ PR 和主线推送仅修改 System 模块注册与轮询、引擎健康观测、
 
 PR 和主线推送仅修改 DEM 平均、剖面、平面或切向曲率的 Online 夹具及对应 GeoPython 测试时，Platform consistency 在预检后一次调用对应的曲率 Make 目标，共用登记和分派检查。Execution Online 按 `test-execution-online-ci-runner` 各子目标的脚本读取和导入关系保留全部命中项。聚合目标自身读取变更、无法覆盖所有文件、混合改动或缺少基线时执行完整入口。GeoPython 复用同一份曲率范围，独立运行四类夹具、算法和元数据的原生回归（`-k curvature`）。仅在全部差异均属这组文件时省去 NetCDF 前置及完整回归。共享实现、混合输入、未知范围仍按完整路径执行。Console 的 `frontend/e2e/` 直属浏览器 spec 由前端门禁执行，Execution 保留 Make 依赖图直接读取的 spec 和共享辅助文件。Common schema 的 Go 测试文件按 Execution 实际读取关系选择，Go 与实库验证各自独立。
 
-仅修改 `scripts/ci/select-module-gate.py` 中不影响前端输入的逻辑、`scripts/test/changed-gate.py` 中的文档判定或选择器专项判定，`scripts/ci/check-online-ci-registration.py` 及这三个脚本的配套单测时，允许同时更新本规范。Platform consistency 统一承接前端登记，无需独立前端登记 Runner，内部按以下范围执行。
+仅修改 `scripts/ci/select-module-gate.py` 中不影响前端输入的逻辑、`scripts/test/changed-gate.py` 中的文档判定、选择器专项判定或 Go workspace、Runtime 独立命令的函数体，`scripts/ci/check-online-ci-registration.py` 及这三个脚本的配套单测时，允许同时更新本规范。Platform consistency 统一承接前端登记，无需独立前端登记 Runner，内部按以下范围执行。
 
 - 单独修改模块选路或变更范围的单测，预检只追加对应测试。
 - 仅改 Online 登记或其单测，预检追加变更范围测试以覆盖曲率选择，随后保留 Online 登记和单测。
 - 共享选择器实现、混合维护改动、缺少或无法识别专项标记时，预检追加镜像选择、模块选择和变更范围测试，随后保留 Online、T2 登记和模块门禁测试。
 
-其他作业仍按实际输入选择。涉及前端选择行为、工作流、构建入口、业务代码或无法核实差异时，保留原范围。主线定时无基线时执行完整验证。
+Go workspace 和 Runtime 的选择函数须仅由各自的命令分支调用。平台专项仍核对函数签名、命令分派、共享逻辑和平台自身的范围判定。Go、CDC JVM、Runtime 和 Production Owner 各自独立选路。涉及前端选择行为、工作流、构建入口、业务代码或无法核实差异时，保留原范围。主线定时无基线时执行完整验证。
 
-`changed-gate.py` 仅改文档判定或选择器专项判定时，不因此启动 Go workspace、CDC JVM 和 Production Owner。Go 测试直接引用的文件仍按实际读取关系验证。仅改 Go 工作区或平台一致性选择函数的内部逻辑时，不因此启动 Runtime。独立的 `--runtime-paths` 分支内部调整不影响前端矩阵和 Runtime。保留对共享输入、命令分派及 Runtime 选择逻辑的校验，混合修改仍按各 Runtime 自身输入选路。
+`changed-gate.py` 仅改文档判定或选择器专项判定时，不因此启动 Go workspace、CDC JVM 和 Production Owner。仅修改独立的 `select_platform_scope` 函数体时，Go workspace 和 CDC JVM 不随之启动，平台自身仍检查该变化。Go 测试直接引用的文件仍按实际读取关系验证。仅改 Go 工作区或平台一致性选择函数的内部逻辑时，不因此启动 Runtime。独立的 `--runtime-paths` 分支内部调整不影响前端矩阵和 Runtime。保留对共享输入、命令分派及 Runtime 选择逻辑的校验，混合修改仍按各 Runtime 自身输入选路。
+
+Go 工作区和 CDC JVM 独立执行的 Make 目标未变且不依赖前端时，单独为前端测试和 SQL 连接池的 Playwright 清单命令添加 Node 包装不触发这两项检查。开发环境的 doctor、Jupyter、Node 依赖、启动和 Element Plus 更新脚本仍核对两版 Go 测试的直接引用。共享 Make 设置、其他开发脚本和实际 Go 或 CDC 输入继续按各自范围检查。
 
 单体镜像 `monolith/Dockerfile.prebuilt` 的权限及打包由构建登记与实际镜像验收覆盖。安装脚本 `monolith/deployment.py` 由构建登记测试直接加载。仅改这两个文件、构建登记单测或其配套说明时，不启动 Go 工作区或前端登记和矩阵。混合变更按其余路径独立选择，保留 Go 模块内测试数据与依赖清单。
 

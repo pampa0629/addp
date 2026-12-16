@@ -6,6 +6,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import shlex
 import subprocess
 import sys
@@ -31,10 +32,12 @@ RUNTIME_JOBS = {
 
 
 class SelectModuleGateTest(unittest.TestCase):
-    def setUp(self) -> None:
-        self.temporary_directory = tempfile.TemporaryDirectory()
-        self.repository = Path(self.temporary_directory.name)
-        subprocess.run(["git", "init", "-q"], cwd=self.repository, check=True)
+    @classmethod
+    def setUpClass(cls) -> None:
+        seed = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(seed.cleanup)
+        cls.seed = Path(seed.name)
+        subprocess.run(["git", "init", "-q"], cwd=cls.seed, check=True)
         files = {
             ".gitignore": "__pycache__/\n",
             "common/go.mod": "module github.com/addp/common\n",
@@ -49,31 +52,38 @@ class SelectModuleGateTest(unittest.TestCase):
                 encoding="utf-8"
             )
         for relative_path, content in files.items():
-            self.write(relative_path, content)
-        self.commit_files()
-        self.base = self.head
+            path = cls.seed / relative_path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        cls.initial_head = cls.commit_files(cls.seed)
 
-    def tearDown(self) -> None:
-        self.temporary_directory.cleanup()
+    def setUp(self) -> None:
+        # Copy the index, refs and working files together. No test writes to the seed.
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.repository = Path(work.name).resolve() / "repo"
+        shutil.copytree(self.seed, self.repository)
+        self.base = self.head = self.initial_head
 
     def write(self, relative_path: str, content: str = "change\n") -> None:
         path = self.repository / relative_path
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
 
-    def commit_files(self) -> None:
-        subprocess.run(["git", "add", "."], cwd=self.repository, check=True)
+    @staticmethod
+    def commit_files(repository: Path) -> str:
+        subprocess.run(["git", "add", "."], cwd=repository, check=True)
         subprocess.run(
             ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "fixture"],
-            cwd=self.repository, check=True,
+            cwd=repository, check=True,
         )
         # Only this helper advances HEAD. A push uses the preceding commit,
         # while a PR may still compare against an older fixture.
-        self.head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+        return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repository, text=True).strip()
 
     def commit(self, relative_path: str, content: str = "change\n") -> dict[str, str]:
         self.write(relative_path, content)
-        self.commit_files()
+        self.head = self.commit_files(self.repository)
         return {
             "ADDP_CI_EVENT": "pull_request",
             "ADDP_CI_HEAD": self.head,
@@ -241,6 +251,55 @@ class SelectModuleGateTest(unittest.TestCase):
         ):
             self.assertEqual(0, MODULE.main())
         return env | dict(line.split("=", 1) for line in env_file.read_text().splitlines())
+
+    def test_release_reads_each_fixed_selector_revision_once(self):
+        path = MODULE.MODULE_SELECTOR
+        source = SCRIPT.read_text()
+        self.base = self.commit(path, source)["ADDP_CI_HEAD"]
+        event = self.commit(path, source.replace('if isolated_plugin_inputs:', 'if isolated_plugin_inputs and files:'))
+        with patch.object(subprocess, "run", wraps=subprocess.run) as calls:
+            env = self.prepare_release(event)
+        reads = [call.args[0][2] for call in calls.call_args_list
+                 if call.args[0][:2] == ["git", "show"] and call.args[0][2].endswith(":" + path)]
+        self.assertCountEqual(reads, [ref + ":" + path for ref in (self.base, event["ADDP_CI_HEAD"])])
+        unchanged = MODULE.read_release_inputs(self.repository, env)["unchanged"]
+        self.assertIn(path, unchanged["release"])
+        self.assertNotIn(path, unchanged["isolated_plugin_inputs"])
+        self.assertIn(path, unchanged["t2_execution_inputs"])
+
+    def test_selector_comparison_follows_moving_head(self):
+        path = MODULE.MODULE_SELECTOR
+        source = SCRIPT.read_text()
+        self.base = self.commit(path, source)["ADDP_CI_HEAD"]
+        self.commit(path, source + "\n# comment\n")
+        self.assertTrue(MODULE.scoped_selector_unchanged(self.repository, self.base, "HEAD", path))
+        self.commit(path, source + "\nshared = same_tree_pr_jobs\n")
+        self.assertFalse(MODULE.scoped_selector_unchanged(self.repository, self.base, "HEAD", path))
+
+    def test_release_evidence_does_not_expand_selection_or_hide_real_inputs(self):
+        path = MODULE.MODULE_SELECTOR
+        source = SCRIPT.read_text()
+        self.write("scripts/test/agent-extra-gate.sh", f"# ADDP_T2_INPUT_FILES={path}\n")
+        self.base = self.commit(path, source)["ADDP_CI_HEAD"]
+        edited = source.replace("if not gates:", "if not len(gates):", 1).replace(
+            "if not token:", "if token is None:", 1)
+        self.assertNotEqual(source, edited)
+        event = self.commit(path, edited)
+        for kind in ("pull_request", "push", "schedule"):
+            env = self.prepare_release(event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base,
+                                                "ADDP_CI_SCHEDULE_BASE": self.base})
+            with self.subTest(kind=kind):
+                self.assertFalse(MODULE.select_module(self.repository, "sample", env)[0])
+                self.assertTrue(MODULE.select_module(self.repository, "agent", env, t2_gate="agent-extra")[0])
+        release = event | {"ADDP_CI_RELEASE_SELECTION": "true"}
+        self.assertFalse(MODULE.select_module(self.repository, "sample", release)[0])
+        self.assertTrue(MODULE.select_module(self.repository, "sample", release | {"ADDP_CI_EVENT": "workflow_dispatch"})[0])
+        for helper in ("same_tree_pr_jobs", "actions_api"):
+            ref = self.commit(path, edited + f"\nshared = {helper}\n")
+            self.assertTrue(MODULE.select_module(self.repository, "sample", self.prepare_release(ref))[0])
+        self.commit(path, edited)
+        mixed = self.prepare_release(self.commit("sample/backend/service.go"))
+        self.assertTrue(MODULE.select_module(self.repository, "sample", mixed)[0])
 
     def test_release_snapshot_keeps_explicit_and_shared_owners_without_rescanning(self):
         self.base = self.commit("scripts/test/agent-extra-gate.sh",
@@ -984,6 +1043,8 @@ class SelectModuleGateTest(unittest.TestCase):
             ('if isolated_plugin_inputs:', 'if isolated_plugin_inputs:\n        pass\n    else:'),
             ('scope.add_argument("--isolated-plugin-inputs",', 'scope.add_argument("--other",'),
             ('def selection_range(', 'def changed_range('),
+            ('def selection_range(', 'external_reader = _selector_source\ndef selection_range('),
+            ('def selection_range(', 'external_scope = _selector_signature\ndef selection_range('),
             ('def select_module(', 'broken syntax ('),
         ):
             with self.subTest(change=new):
@@ -1074,6 +1135,48 @@ class SelectModuleGateTest(unittest.TestCase):
         check(self.commit("monolith/deployment.py"), "build-registration", "backend-only")
         check(self.commit("other/frontend/src/App.vue"), "full", "standard")
 
+    def test_platform_suite_keeps_independent_commands_and_shared_inputs_separate(self):
+        self.base = self.commit(MODULE.MODULE_SELECTOR, SCRIPT.read_text())["ADDP_CI_HEAD"]
+        changed = MODULE.load_changed_gate(self.repository)
+        path = MODULE.CHANGE_SELECTOR
+        source = (self.repository / path).read_text()
+        output = self.repository / ".git" / "selection"
+
+        def check(event, expected):
+            output.write_text("")
+            env = event | {"GITHUB_OUTPUT": str(output)}
+            changed.select_platform_scope(self.repository, env)
+            MODULE.select_owner_go_runners(self.repository, env)
+            fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            self.assertEqual(fields["platform_checks"], expected)
+            self.assertEqual(fields.get("selector_suite"), "all" if expected == "selector" else None)
+            self.assertEqual(fields["frontend_scope"], "backend-only" if expected == "selector" else "standard")
+
+        self.commit("docs/spec/testing/CI与交付规范.md")
+        self.commit("scripts/ci/select-module-gate_test.py")
+        for flag in ("go_workspace", "runtime_jobs"):
+            name = f"select_{flag}"
+            marker = f"def {name}(repository: Path, environment: dict[str, str]) -> None:"
+            edit = source.replace(marker, marker + "\n    print('changed')")
+            self.assertNotEqual(edit, source)
+            event = self.commit(path, edit)
+            check(event, "selector")
+            check(event | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": self.base}, "selector")
+            check(event | {"ADDP_CI_EVENT": "schedule"}, "full")
+            # The independent selector still sees its own implementation change.
+            output.write_text("")
+            getattr(changed, name)(self.repository, event | {"GITHUB_OUTPUT": str(output)})
+            self.assertIn("go=true" if flag == "go_workspace" else "geopython_workflow=true",
+                          output.read_text().splitlines())
+            self.assertFalse(MODULE.scoped_selector_unchanged(
+                self.repository, self.base, event["ADDP_CI_HEAD"], path, consumer="platform-checks"))
+            check(self.commit(path, edit + f"\nshared = {name}\n"), "full")
+            check(self.commit(path, edit.replace(f"if args.{flag}:", f"if not args.{flag}:")), "full")
+            check(self.commit(path, edit.replace(marker, marker.replace(" -> None", " -> int"))), "full")
+        check(self.commit(path, edit.replace("print('changed')", "select_go_workspace(repository, environment)")), "full")
+        self.commit(path, edit)
+        check(self.commit("sample/backend/service.go"), "full")
+
     def test_reuse_and_workspace_maintenance_preserves_real_frontend_inputs(self):
         registration = (SCRIPT.parents[2] / MODULE.FRONTEND_REGISTRATION).read_text()
         change = (self.repository / MODULE.CHANGE_SELECTOR).read_text()
@@ -1144,6 +1247,31 @@ class SelectModuleGateTest(unittest.TestCase):
         changed = MODULE.release_changed_paths(MODULE.load_changed_gate(self.repository), self.repository,
                                                self.base, event["ADDP_CI_HEAD"])
         self.assertIn(path, changed)
+
+    def test_go_workspace_ignores_only_independent_platform_scope(self):
+        self.base = self.commit(MODULE.MODULE_SELECTOR, SCRIPT.read_text())["ADDP_CI_HEAD"]
+        path = MODULE.CHANGE_SELECTOR
+        source = (self.repository / path).read_text()
+        changed = MODULE.load_changed_gate(self.repository)
+        output = self.repository / ".git" / "workspace"
+
+        def check(event, go, cdc):
+            output.write_text("")
+            changed.select_go_workspace(self.repository, event | {"GITHUB_OUTPUT": str(output)})
+            self.assertEqual(output.read_text().splitlines(), [f"go={go}", f"cdc={cdc}"])
+
+        marker = "def select_platform_scope(repository: Path, environment: dict[str, str]) -> None:"
+        edited = source.replace(marker, marker + "\n    print('platform only')")
+        event = self.commit(path, edited)
+        self.assertFalse(changed.selector_checks_only(self.repository, self.base, self.head, [path]))
+        for kind in ("pull_request", "push", "schedule"):
+            check(event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base,
+                           "ADDP_CI_SCHEDULE_BASE": self.base}, "false", "false")
+        check(self.commit(path, edited + "\nshared = select_platform_scope\n"), "true", "true")
+        check(self.commit(path, edited.replace("if args.go_workspace:", "if not args.go_workspace:")), "true", "true")
+        self.commit(path, edited)
+        check(self.commit("transfer/connect/test/SourceLeaseProbe.java"), "false", "true")
+        check(self.commit("sample/backend/service.go"), "true", "true")
 
     def test_runtime_retains_shared_inputs_and_ignores_only_other_commands(self):
         self.base = self.commit(MODULE.MODULE_SELECTOR, SCRIPT.read_text())["ADDP_CI_HEAD"]
@@ -1770,6 +1898,74 @@ class SelectModuleGateTest(unittest.TestCase):
                 positive = self.commit(direct_input) | {"ADDP_CI_PR_BASE": positive_base}
                 self.assertTrue(select(positive))
                 positive_base = positive["ADDP_CI_HEAD"]
+
+    def test_frontend_wrapper_preserves_go_and_cdc_consumers(self):
+        self.write(MODULE.MODULE_SELECTOR, SCRIPT.read_text())
+        changed = MODULE.load_changed_gate(self.repository)
+        output = self.repository / ".git" / "job-scopes"
+        shell = "test-%-frontend: SHELL := /bin/bash scripts/utils/node-runtime.sh --frontend\n"
+        base = ("test-go:\n\t@go test ./...\n\ntest-transfer-cdc-source-guard:\n\t@javac Receiver.java\n")
+        self.base = self.commit("Makefile", base)["ADDP_CI_HEAD"]
+        self.commit("scripts/dev/node-dependencies.sh")
+        event = self.commit("Makefile", base + shell)
+
+        def check(event, go, cdc):
+            output.write_text("")
+            changed.select_go_workspace(self.repository, event | {"GITHUB_OUTPUT": str(output)})
+            self.assertEqual(output.read_text().splitlines(), [f"go={go}", f"cdc={cdc}"])
+
+        for kind in ("pull_request", "push", "schedule"):
+            check(event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base,
+                           "ADDP_CI_SCHEDULE_BASE": self.base}, "false", "false")
+        check(event | {"ADDP_CI_EVENT": "schedule"}, "true", "true")
+        check(self.commit("Makefile", base + shell + "SHELL := /bin/sh\n"), "true", "true")
+        check(self.commit("Makefile", base + shell.replace("test-%-frontend", "test-%")), "true", "true")
+        self.commit("Makefile", base + shell)
+        check(self.commit("transfer/connect/test/SourceLeaseProbe.java"), "false", "true")
+        check(self.commit("sample/backend/service.go"), "true", "true")
+        self.base = self.commit("sample/backend/fixture_test.go", 'const input = "start.sh"')["ADDP_CI_HEAD"]
+        check(self.commit("scripts/dev/start.sh"), "true", "false")
+        self.base = self.head
+        check(self.commit("scripts/dev/new-build-step.sh"), "true", "false")
+        for extra in ("test-go: test-other-frontend", "test-go:\n\t@$(MAKE) test-sql-pool-online-runner"):
+            dependency = base.replace("test-go:", extra)
+            self.base = self.commit("Makefile", dependency)["ADDP_CI_HEAD"]
+            check(self.commit("Makefile", dependency + shell), "true", "true")
+
+    def test_direct_execution_ignores_only_isolated_frontend_make_commands(self):
+        gate = "common-spark-table"
+        target = f"test-{gate}"
+        script = f"scripts/test/{gate}-gate.sh"
+        self.write(script, (SCRIPT.parents[2] / script).read_text())
+        command = "cd console/frontend && npm exec -- playwright test e2e/online/pool.spec.js --list"
+        shell = "test-%-frontend: SHELL := /bin/bash scripts/utils/node-runtime.sh --frontend\n"
+        base = (f"{target}:\n\t@bash {script}\n\n"
+                f"test-sql-pool-online-runner: check-node-runtime\n\t@{command}\n\n"
+                "test-other-frontend: check-node-runtime\n\t@npm test\n")
+        self.base = self.commit("Makefile", base)["ADDP_CI_HEAD"]
+        wrapped = base.replace(command, f"bash scripts/utils/node-runtime.sh --frontend -c '{command}'")
+        after = wrapped + "# Frontend only\n" + shell
+
+        def selected(event):
+            return MODULE.select_module(self.repository, "common", event, t2_gate=gate, t2_execution_inputs=True)[0]
+
+        event = self.commit("Makefile", after)
+        for kind in ("pull_request", "push", "schedule"):
+            self.assertFalse(selected(self.prepare_release(event | {
+                "ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base,
+            })))
+        self.assertTrue(MODULE.select_module(self.repository, "other", event, frontend=True)[0])
+        self.assertTrue(selected(event | {"ADDP_CI_FORCE": "true"}))
+        self.assertTrue(selected({"ADDP_CI_EVENT": "workflow_dispatch"}))
+        for unsafe in (after + "SHELL := /bin/bash\n", after.replace("test-%-frontend:", "test-%:"),
+                       after.replace(script, script + " --other"), after.replace("--list", "--changed"),
+                       after.replace(shell, shell.rstrip() + " $(shell echo side-effect)\n"),
+                       after.replace("check-node-runtime", "test-extra")):
+            with self.subTest(edit=unsafe):
+                self.assertTrue(selected(self.commit("Makefile", unsafe)))
+        self.assertFalse(selected(self.commit("Makefile", wrapped)))
+        self.assertTrue(selected(self.commit("engines/spark-workflow/spark_dependencies.py")))
+        self.assertTrue(selected(self.commit(script, "# ADDP_T2_INPUT_FILES=Makefile\n")))
 
     def test_hdfs_execution_selects_its_declared_publication_and_format_inputs(self) -> None:
         gate = "common-hdfs"

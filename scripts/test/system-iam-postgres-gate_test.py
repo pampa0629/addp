@@ -39,7 +39,8 @@ class SystemIAMGateLockTest(unittest.TestCase):
             log_utility = checkout / "scripts/utils/observability-env.sh"
             log_utility.parent.mkdir(parents=True)
             shutil.copyfile(Path(__file__).parents[1] / "utils/observability-env.sh", log_utility)
-            (checkout / "scripts/utils/node-runtime.sh").write_text("exit 0\n")
+            shutil.copyfile(Path(__file__).parents[1] / "utils/node-runtime.sh", checkout / "scripts/utils/node-runtime.sh")
+            (checkout / ".node-version").write_text("24\n")
             (checkout / "system/backend/go.mod").write_text("module github.com/addp/system\n")
             (checkout / "scripts/test/develop-notebook-storage-online_test.py").write_text('''import os,unittest
 from pathlib import Path
@@ -129,10 +130,15 @@ if "./internal/iam" in sys.argv:
 sys.exit(int(os.environ.get("TEST_GO_STATUS", "0")))
 ''')
         go.chmod(0o755)
+        node = bin_dir / "node"
+        node.write_text("#!/bin/sh\necho v24.11.1\n")
+        node.chmod(0o755)
         npm = bin_dir / "npm"
         npm.write_text('''#!/usr/bin/env python3
 import os, sys
 with open(os.environ["TEST_GO_TRACE"], "a") as trace:
+    if any(key.upper().endswith("_SERVICE_CLIENT_SECRET") for key in os.environ):
+        sys.exit(83)
     trace.write("npm " + " ".join(sys.argv[1:]) + "\\n")
 ''')
         npm.chmod(0o755)
@@ -250,7 +256,7 @@ elif args[:2] != ["volume", "ls"]:
 
     def test_browser_login_e2e_builds_both_frontends_and_requires_both_subtests(self):
         arguments = ("--package", "", "--test", "browser-login-e2e")
-        result = self.run_gate(arguments=arguments)
+        result = self.run_gate(arguments=arguments, META_SERVICE_CLIENT_SECRET="fixture")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         trace = (self.root / "trace-1").read_text().splitlines()
         self.assertEqual(len(trace), 4, trace)

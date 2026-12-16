@@ -761,7 +761,7 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
             elif not (isinstance(node, ast.FunctionDef) and node.name in {"main", "select_platform_scope"}):
                 if any(isinstance(ref, ast.Name) and ref.id in predicates for ref in ast.walk(node)):
                     return None
-        if consumer in {"runtime", "platform-checks", "platform-python"}:
+        if consumer in {"runtime", "platform-checks", "platform-python", "go-workspace", "selector-suite"}:
             # This control only routes platform preflight and frontend registration.
             for node in tree.body:
                 if isinstance(node, ast.FunctionDef) and node.name == "selector_checks_only":
@@ -783,22 +783,26 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
                         stmt.body = [ast.Pass()]
         if consumer in {"frontend-paths", "frontend-matrix", "platform-checks"}:
             return tree
-    if consumer in {"runtime", "platform-python"}:
-        # Module-based Python jobs also bypass the separate Runtime command.
-        # Only mask bodies referenced exclusively from their own CLI branch.
+    if consumer in {"runtime", "platform-python", "go-workspace", "selector-suite"}:
+        # Ignore only commands the consumer never runs. Verify every reference
+        # before masking bodies so a new call between commands stays visible.
         main = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main"), None)
-        commands = [("go_workspace", "select_go_workspace"), ("platform_ci", "select_platform_scope")]
-        if consumer == "platform-python":
-            commands.append(("runtime_jobs", "select_runtime_jobs"))
-        for flag, name in commands:
+        commands = {}
+        if consumer != "selector-suite":
+            commands["select_platform_scope"] = "platform_ci"
+        if consumer != "go-workspace":
+            commands["select_go_workspace"] = "go_workspace"
+        if consumer in {"platform-python", "selector-suite"}:
+            commands["select_runtime_jobs"] = "runtime_jobs"
+        for name, flag in commands.items():
             dispatch = next((n for n in ast.walk(main) if isinstance(n, ast.If)
                              and ast.unparse(n.test) == f"args.{flag}"), None) if main else None
             refs = [n for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id == name]
-            if len(refs) != 1 or not dispatch or refs[0] not in ast.walk(dispatch):
+            if len(refs) != 1 or not dispatch or dispatch.orelse or refs[0] not in ast.walk(dispatch):
                 return None
-            for node in tree.body:
-                if isinstance(node, ast.FunctionDef) and node.name == name:
-                    node.body = [ast.Pass()]
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef) and node.name in commands:
+                node.body = [ast.Pass()]
         return tree
     if path == FRONTEND_REGISTRATION:
         # Registration and matrix generation always run. Evidence lookup and
@@ -837,6 +841,17 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
             if isinstance(node, ast.FunctionDef) and node.name in {"independent_job_inputs", "release_consumers_unchanged"}:
                 node.body = [ast.Pass()]
             elif any(isinstance(ref, ast.Name) and ref.id == "selection_inputs" for ref in ast.walk(node)):
+                return None
+        # Source caching belongs only to the self-comparison. A new caller
+        # outside this boundary makes the change a shared input again.
+        cache_helpers = {"_selector_source", "_selector_signature"}
+        for node in list(tree.body):
+            if isinstance(node, ast.FunctionDef) and node.name in cache_helpers:
+                tree.body.remove(node)
+            elif isinstance(node, ast.FunctionDef) and node.name == "scoped_selector_unchanged":
+                node.body = [ast.Pass()]
+                node.decorator_list = [d for d in node.decorator_list if ast.unparse(d) != "lru_cache(maxsize=16)"]
+            elif any(isinstance(ref, ast.Name) and ref.id in cache_helpers for ref in ast.walk(node)):
                 return None
         # Compare the code that selects product inputs, not the selector's
         # decision to remove its own path. Never discard a general files filter.
@@ -932,6 +947,12 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
             if isinstance(guard, ast.Name) and guard.id in inactive:
                 function.body.remove(node)
         if "t2_execution_inputs" in inactive:
+            # The Go command is separate. A new reference in shared module
+            # selection makes the helper relevant to that consumer again.
+            tree.body = [node for node in tree.body if not (
+                isinstance(node, ast.FunctionDef) and node.name == "frontend_make_base")]
+            if any(isinstance(node, ast.Name) and node.id == "frontend_make_base" for node in ast.walk(tree)):
+                return None
             packages = {"EXECUTION_TEST_PACKAGES", "RUSTFS_TEST_PACKAGES"}
             for node in list(tree.body):
                 if (isinstance(node, ast.Assign) and len(node.targets) == 1
@@ -947,12 +968,18 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
         # the decision to use it, the event guards and the business inputs.
         if consumer not in {"frontend", "without-pr-evidence"}:
             evidence_helpers = {"release_gate_steps", "record_release_pr_coverage", "schedule_push_coverage"}
+            # These two helpers are private to evidence collection. Preserve
+            # signatures, decorators and any new reference from input selection.
+            readers = {"same_tree_pr_jobs", "actions_api"}
+            for node in tree.body:
+                if isinstance(node, ast.FunctionDef) and node.name in readers:
+                    node.body = [ast.Pass()]
             tree.body = [node for node in tree.body
                          if not (isinstance(node, ast.FunctionDef) and node.name in evidence_helpers)]
             for node in tree.body:
-                if isinstance(node, ast.FunctionDef) and node.name in {"main", "record_push_coverage"}:
-                    continue
-                if any(isinstance(ref, ast.Name) and ref.id in evidence_helpers for ref in ast.walk(node)):
+                dispatcher = isinstance(node, ast.FunctionDef) and node.name in {"main", "record_push_coverage"}
+                forbidden = readers if dispatcher else readers | evidence_helpers
+                if any(isinstance(ref, ast.Name) and ref.id in forbidden for ref in ast.walk(node)):
                     return None
         # CLI help text is not an option name, action or default.
         for parser in tree.body:
@@ -1109,20 +1136,29 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
 
 
 @lru_cache(maxsize=16)
+def _selector_source(repository: Path, commit: str, path: str) -> str:
+    return subprocess.check_output(["git", "show", f"{commit}:{path}"], cwd=repository,
+                                   text=True, stderr=subprocess.PIPE)
+
+
+@lru_cache(maxsize=16)
+def _selector_signature(repository: Path, commit: str, path: str, consumer: str) -> str | None:
+    # Each consumer rewrites its own AST. Only immutable text is shared.
+    tree = scoped_selector_tree(_selector_source(repository, commit, path), path, consumer)
+    return ast.dump(tree) if tree is not None else None
+
+
 def scoped_selector_unchanged(repository: Path, base: str, head: str, path: str, *, consumer: str = "release") -> bool:
+    repository = repository.resolve()
+    if not re.fullmatch(r"[0-9a-f]{40}", head):
+        head = subprocess.check_output(["git", "rev-parse", "--verify", "--end-of-options", f"{head}^{{commit}}"],
+                                       cwd=repository, text=True).strip()
     ancestor = merge_base(repository, base, head)
-    scopes = []
-    for revision in (ancestor, head):
-        try:
-            source = subprocess.check_output(["git", "show", f"{revision}:{path}"], cwd=repository,
-                                             text=True, stderr=subprocess.PIPE)
-            signature = scoped_selector_tree(source, path, consumer)
-        except (SyntaxError, subprocess.CalledProcessError):
-            return False
-        if signature is None:
-            return False
-        scopes.append(ast.dump(signature))
-    return scopes[0] == scopes[1]
+    try:
+        before = _selector_signature(repository, ancestor, path, consumer)
+        return before is not None and before == _selector_signature(repository, head, path, consumer)
+    except (SyntaxError, subprocess.CalledProcessError):
+        return False
 
 
 def release_identity(repository: Path, environment: dict[str, str]) -> list[str]:
@@ -1775,6 +1811,33 @@ class FrontendMatrixInputs:
         return self.affected[key]
 
 
+def frontend_make_base(repository: Path, base: str, head: str) -> str | None:
+    """Return the original Makefile only for an isolated frontend wrapper change."""
+    ancestor = merge_base(repository, base, head)
+    mode_changes = subprocess.check_output(
+        ["git", "diff", "--no-renames", "--summary", ancestor, head, "--", "Makefile"],
+        cwd=repository, text=True,
+    )
+    if not mode_changes:
+        before, after = (subprocess.check_output(
+            ["git", "show", f"{rev}:Makefile"], cwd=repository, text=True,
+        ) for rev in (ancestor, head))
+        normalized = re.sub(
+            r"(?m)(?<!\\\n)^(?:#[^\n$\\]*\n)?test-%-frontend: SHELL := "
+            r"/bin/bash scripts/utils/node-runtime\.sh --frontend\n\n?",
+            "", after,
+        )
+        normalized = re.sub(
+            r"(?m)(^test-sql-pool-online-runner: check-node-runtime[^\n]*\n(?:\t[^\n]*\n)*?\t@)"
+            r"bash scripts/utils/node-runtime\.sh --frontend -c "
+            r"'(cd console/frontend && npm exec -- playwright test [a-zA-Z0-9_./= -]+ --list)'$",
+            r"\1\2", normalized,
+        )
+        if normalized != after and normalized == before:
+            return before
+    return None
+
+
 def select_module(
     repository: Path,
     module_name: str,
@@ -1859,6 +1922,21 @@ def select_module(
             repository, base, head, CHANGE_SELECTOR, consumer="platform-python",
         ):
             files.remove(CHANGE_SELECTOR)
+    if t2_execution_inputs and "Makefile" in files and t2_gate in {
+        "common-hdfs", "common-spark-table", "common-spark-federation", "common-redis",
+    } and not changed_gate.MODULE_GATE.gate_input_covers(inputs, "Makefile"):
+        # A direct shell gate has no dependency on the frontend recipe shell
+        # or the Playwright listing. Keep all declared inputs and shared edits.
+        before = frontend_make_base(repository, base, head)
+        if before is not None:
+            # Accept only unchanged targets with one direct gate invocation.
+            target = f"test-{t2_gate}"
+            recipe = re.compile(
+                rf"(?m)(?<!\\\n)^{re.escape(target)}:[ \t]*(?:#[^\n\\]*)?\n"
+                rf"\t@bash scripts/test/{re.escape(t2_gate)}-gate\.sh\n(?!\t)"
+            )
+            if recipe.search(before) and len(re.findall(rf"(?m)^[^:\n\t]*\b{target}\s*:", before)) == 1:
+                files.remove("Makefile")
     if "Makefile" in files and (frontend or t2_gate):
         make_changes = changed_gate.scoped_make_changes(repository, base, head)
         target = f"test-{module_name}-frontend" if frontend else f"test-{t2_gate}"
