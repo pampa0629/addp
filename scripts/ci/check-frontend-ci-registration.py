@@ -76,9 +76,14 @@ def reused_frontends(repository: Path, environment: dict[str, str], selected: li
                                              + ("_browser" if entry.get("playwright") else "")))}
     if not selected or environment.get("ADDP_CI_EVENT") != "push":
         return {}
+    browser_args = {
+        "agent": "", "console": "", "inference": "", "quality": "",
+        "develop": " --config=playwright.config.mjs",
+        "orchestrator": " --grep-invert 'responsive orchestration dialog snapshots'",
+    }
     candidates = {f"{e['name']} frontend (test, build)": e for e in selected
                   if ((e["module"] in {"asset", "catalog", "graph", "meta", "service"} and not e.get("playwright"))
-                      or (e["module"] == "agent" and e.get("playwright")))
+                      or (e["module"] in browser_args and e.get("playwright")))
                   and (repository / e["module"] / "frontend/package-lock.json").is_file()}
     gates = {title: ("frontend-deterministic", f"{e['name']} frontend",
                      {f"Prepare {e['name']} frontend environment", f"Run {e['name']} frontend gate"})
@@ -94,11 +99,12 @@ def reused_frontends(repository: Path, environment: dict[str, str], selected: li
             repository, environment, "platform-ci.yml", gates):
         entry = candidates[job["name"]]
         if entry.get("playwright"):
-            # Agent runs a single Playwright suite between unit tests and build.
+            # Each approved browser gate runs one Playwright suite before build.
             # Neither a skipped browser step nor a partial pass covers this gate.
             started = re.findall(r"(?m)^\S+Z Running ([1-9]\d*) tests? using ", logs)
             passed = re.findall(r"(?m)^\S+Z +([1-9]\d*) passed \(", logs)
-            if (len(started) != 1 or started != passed
+            commands = re.findall(r"(?m)^\S+Z > node \.\./\.\./scripts/test/frontend-browser-gate\.mjs([^\r\n]*)", logs)
+            if (commands != [browser_args[entry["module"]]] or len(started) != 1 or started != passed
                     or not re.search(r"(?m)^\S+Z ##\[group\]Run npx playwright install --with-deps chromium\r?$", logs)
                     or not re.search(r"(?m)^\S+Z > vite build\r?$", logs)):
                 continue
