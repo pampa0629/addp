@@ -107,3 +107,27 @@ addp_dev_publish_service_expectations() (
   [ "${#selected[@]}" -gt 0 ] || return 0
   python3 "$ROOT_DIR/scripts/utils/deployment-inventory.py" service-expectations --state running "$@" --units "${selected[@]}"
 )
+
+# System owns the registry. Only check participating business processes.
+addp_dev_background_check() {
+  local name variable preferred flag module entry
+  local selected=()
+  [ "${ADDP_ONLINE_HOST:-0}" != 1 ] && [ "${ADDP_ONLINE_HOSTED:-0}" != 1 ] || return 0
+  while read -r name variable preferred; do
+    case "$variable" in
+      SYSTEM_BACKEND_PORT) continue ;;
+      *_BACKEND_PORT)
+        flag="START_${variable%_PORT}"
+        [ "${!flag:-false}" = true ] || continue
+        module=$(addp_dev_process_module "$name") || return 1
+        selected+=("backend:$module:${!variable}") ;;
+    esac
+  done < <(addp_dev_port_specs)
+  for entry in "${BACKEND_STARTS[@]}"; do
+    case "$entry" in
+      *-worker:*|*-worker-[12]:*) selected+=("worker:$entry") ;;
+    esac
+  done
+  [ "${#selected[@]}" -gt 0 ] || return 0
+  python3 "$PROJECT_ROOT/scripts/dev/process-metrics-launch.py" --background-check "${selected[@]}"
+}

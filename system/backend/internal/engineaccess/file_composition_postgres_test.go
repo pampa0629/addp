@@ -421,7 +421,7 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 						if (err == nil) != want {
 							t.Fatalf("Iceberg read want %v, got %v", want, err)
 						}
-						intent := client.IcebergReadIntent{ExecutionID: uuid.NewString(), Target: primary, TableUUID: original.TableUUID, EngineVersion: engine.Version, UserCredential: session.AccessToken}
+						intent := client.IcebergReadIntent{ExecutionID: uuid.NewString(), Target: primary, TableUUID: current.TableUUID, EngineVersion: engine.Version, UserCredential: session.AccessToken}
 						expires, err := service.AuthorizeIcebergRead(ctx, tenantID, "addp-manager", "addp-duckdb", intent)
 						if (err == nil) != want || (want && !expires.After(time.Now())) {
 							t.Fatalf("Iceberg read delegation want %v, got %v", want, err)
@@ -430,6 +430,7 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 							t.Fatal("Manager delegated to unexpected runtime")
 						}
 						for _, proof := range proofs {
+							proof.ReadSet = &plugin.QueryReadSet{Paths: []plugin.EngineCatalogPath{primary}}
 							runtime := "addp-duckdb"
 							if proof.EngineID != "" {
 								runtime = "addp-spark"
@@ -455,6 +456,96 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 						t.Fatal(err)
 					}
 					read(false)
+					// Reuse the exact read and execution checks under each node scope.
+					service.WithNodeIdentityReader(nodeIdentityReaderFunc(func(_ context.Context, tenant uint, q authorizationfacts.NodeIdentityQuery) (*authorizationfacts.NodeIdentity, error) {
+						return &authorizationfacts.NodeIdentity{TenantID: tenant, Target: q.Target, Exists: true}, nil
+					}))
+					base := primary
+					nodeGrant := func(depth int, recursive bool, action string, deadline *time.Time) uuid.UUID {
+						t.Helper()
+						node := base
+						node.Segments = base.Segments[:depth]
+						input := CreateIndependentGrantInput{Actor: actor, EngineID: int64(engine.ID), RequestID: uuid.New(), CatalogPath: node, NodeRecursive: &recursive, RecipientType: "user", RecipientID: reader.PrincipalID, Action: action, ExpiryMode: "until_revoked", Reason: "Iceberg namespace fixture"}
+						if deadline != nil {
+							input.ExpiryMode, input.ExpiresAt = "at_time", deadline
+						}
+						g, err := service.CreateIndependentGrant(ctx, input)
+						if err != nil || g.NodeRecursive == nil || *g.NodeRecursive != recursive || g.ItemFingerprint != "" {
+							t.Fatalf("node %v: %+v %v", node, g, err)
+						}
+						return g.RequestID
+					}
+					revoke := func(id uuid.UUID) {
+						t.Helper()
+						if _, err := service.RevokeGrant(ctx, RevokeGrantInput{Actor: actor, EngineID: int64(engine.ID), RequestID: id, Reason: "withdraw Iceberg scope"}); err != nil {
+							t.Fatal(err)
+						}
+						read(false)
+					}
+					principal, err = identity.GetPrincipal(ctx, reader.PrincipalID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					metadata := nodeGrant(3, false, "metadata_read", nil)
+					binding, err := current.MetadataBinding()
+					if err != nil {
+						t.Fatal(err)
+					}
+					observed, err := repo.readCurrentSourceRules(ctx, sourceReadRequest{TenantID: tenantID, Source: userProvenance{PrincipalID: reader.PrincipalID, MembershipID: reader.MembershipID, AuthorizationVersion: principal.AuthorizationVersion}, Action: "metadata_read", Targets: []plugin.EngineCatalogPath{primary}, Bindings: []authorizationfacts.Binding{binding}})
+					if err != nil || !observed.Covered {
+						t.Fatal("metadata grant missing", err)
+					}
+					read(false)
+					revoke(metadata)
+					direct := nodeGrant(2, false, "read", nil)
+					read(false)
+					primary = targetFor("direct")
+					primary.Segments = append(primary.Segments[:2], primary.Segments[3])
+					current = icebergGrantFacts(t, primary)
+					read(true)
+					revoke(direct)
+					primary, current = base, original
+					for _, depth := range []int{3, 2, 1} {
+						id := nodeGrant(depth, depth != 3, "read", nil)
+						read(true)
+						current = icebergGrantFacts(t, primary)
+						stale := client.IcebergReadIntent{ExecutionID: uuid.NewString(), Target: primary, TableUUID: original.TableUUID, EngineVersion: engine.Version, UserCredential: session.AccessToken}
+						if _, err := service.AuthorizeIcebergRead(ctx, tenantID, "addp-manager", "addp-duckdb", stale); !errors.Is(err, ErrAuthorizationBoundaryChanged) {
+							t.Fatalf("stale UUID: %v", err)
+						}
+						for _, proof := range proofs {
+							runtime := "addp-duckdb"
+							if proof.EngineID != "" {
+								runtime = "addp-spark"
+							}
+							stale.ExecutionID, stale.Develop, stale.UserCredential = proof.ExecutionID, &proof, ""
+							if _, err := service.AuthorizeIcebergRead(ctx, tenantID, "addp-develop", runtime, stale); !errors.Is(err, ErrAuthorizationBoundaryChanged) {
+								t.Fatalf("Develop %s accepted stale UUID or failed for another reason: %v", runtime, err)
+							}
+						}
+						read(true)
+						primary = targetFor("future")
+						current = icebergGrantFacts(t, primary)
+						read(true)
+						primary = targetFor("future")
+						primary.Segments[1].Name += "2"
+						current = icebergGrantFacts(t, primary)
+						read(depth == 1)
+						primary, current = base, original
+						revoke(id)
+					}
+					now, err := repo.wallClock(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					deadline := now.Add(3 * time.Second)
+					nodeGrant(1, true, "read", &deadline)
+					read(true)
+					if err := db.Exec("SELECT pg_sleep(GREATEST(0, EXTRACT(EPOCH FROM (?::timestamptz-clock_timestamp())))+0.03)", deadline).Error; err != nil {
+						t.Fatal(err)
+					}
+					read(false)
+					t.Log("Iceberg metadata, direct/recursive namespaces, engine, future tables, UUID change, sibling, revocation and expiry checked for Manager, DuckDB and Spark")
 					return
 				}
 				if kind == "s3" {

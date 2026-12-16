@@ -94,8 +94,9 @@ func TestStartPreparedContentExecutionOnlyNotifiesSupervisor(t *testing.T) {
 }
 
 func TestExecuteWithParamsFromParentExecutionQueuesWithoutBackendAuthorization(t *testing.T) {
-	for _, taskType := range []string{"query", "workflow"} {
-		t.Run(taskType, func(t *testing.T) {
+	for _, scenario := range []string{"query", "workflow", "semantic"} {
+		t.Run(scenario, func(t *testing.T) {
+			taskType := scenario
 			db, err := gorm.Open(sqlite.Open("file:"+strings.ReplaceAll(t.Name(), "/", "_")+"?mode=memory&cache=shared"), &gorm.Config{})
 			if err != nil {
 				t.Fatal(err)
@@ -108,6 +109,7 @@ func TestExecuteWithParamsFromParentExecutionQueuesWithoutBackendAuthorization(t
 			}
 			for _, statement := range []string{
 				`CREATE TABLE develop.dev_tasks (
+            version INTEGER NOT NULL DEFAULT 1,
 			id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id INTEGER NOT NULL, name TEXT NOT NULL,
 			display_name TEXT, dev_type TEXT NOT NULL, content JSON NOT NULL, execution_config JSON,
 			editor_layout JSON, timeout INTEGER, description TEXT, tags TEXT, created_by INTEGER,
@@ -138,6 +140,14 @@ func TestExecuteWithParamsFromParentExecutionQueuesWithoutBackendAuthorization(t
 				Status: commonExecution.ExecutionStatusRunning, TriggerType: commonExecution.TriggerTypeScheduled,
 				ActorPrincipalID: &principalID, ActorTenantMembershipID: &membershipID,
 				IssuedAuthorizationVersion: &authorizationVersion, CreatedAt: time.Now(), UpdatedAt: time.Now(),
+			}
+			semantic := taskType == "semantic"
+			if semantic {
+				taskType = "workflow"
+				parent.TriggerType = "manual"
+				token, owner, until := uuid.NewString(), "worker", time.Now().Add(time.Minute)
+				parent.LeaseToken, parent.LeaseOwner, parent.LeaseExpiresAt = &token, &owner, &until
+				parent.ExecutionBoundary, parent.Attempt = "bounded", 1
 			}
 			if err := commonExecution.FreezeDisplayLanguage(parent, "en"); err != nil {
 				t.Fatal(err)
@@ -170,6 +180,10 @@ func TestExecuteWithParamsFromParentExecutionQueuesWithoutBackendAuthorization(t
 			if taskType == "workflow" {
 				devTask.DevType = "workflow"
 				devTask.Content = models.DevTaskContent{"workflow_definition": map[string]interface{}{"tasks": []interface{}{map[string]interface{}{"id": "buffer", "operator": "buffer", "depends_on": []interface{}{}, "params": map[string]interface{}{"distance": 1.0}}}}}
+				if semantic {
+					executor.operatorDiscovery = semanticDiscovery(t)
+					devTask.Content = models.DevTaskContent{"workflow_definition": semanticDAG()}
+				}
 				if err := db.Model(devTask).Updates(map[string]interface{}{"dev_type": devTask.DevType, "content": devTask.Content}).Error; err != nil {
 					t.Fatal(err)
 				}
@@ -177,8 +191,16 @@ func TestExecuteWithParamsFromParentExecutionQueuesWithoutBackendAuthorization(t
 			notifications := 0
 			executor.SetExecutionNotifier(func() { notifications++ })
 			childContext, _ := commoni18n.WithLanguage(context.Background(), "zh-cn")
+			var params map[string]any
+			const upstream = "addp://engine/4/path/new.tif?type=file"
+			if semantic {
+				params = map[string]any{"load": map[string]any{"source_resource": map[string]any{"locator": upstream}}}
+				if _, err := executor.ExecuteWithParamsFromParentExecution(childContext, devTask.ID, params, 7, "scheduled", "orchestrator", parentExecutionID, taskType); err == nil {
+					t.Fatal("scheduled execution")
+				}
+			}
 			childExecutionID, err := executor.ExecuteWithParamsFromParentExecution(
-				childContext, devTask.ID, nil, 7, commonExecution.TriggerTypeScheduled,
+				childContext, devTask.ID, params, 7, parent.TriggerType,
 				commonExecution.ModuleOrchestrator, parentExecutionID, taskType,
 			)
 			if err != nil || childExecutionID == "" || called || notifications != 1 {
@@ -203,6 +225,12 @@ func TestExecuteWithParamsFromParentExecutionQueuesWithoutBackendAuthorization(t
 			if _, ok := child.ExecutionConfig["content"]; !ok {
 				t.Fatalf("queued child did not freeze content: %#v", child.ExecutionConfig)
 			}
+			if semantic {
+				frozen, err := devRuntimeTaskFromExecution(child)
+				if err != nil || !repository.ValidSemanticSource(child) || firstTaskParams(t, workflowDefinition(frozen))["locator"] != upstream {
+					t.Fatal("invalid semantic child", err)
+				}
+			}
 			if taskType == "query" {
 				inputs, _ := mapValue(child.ExecutionConfig["inputs"])
 				if inputs["query_source_digest"] != commonquery.SourceDigest("SELECT 1") {
@@ -213,7 +241,7 @@ func TestExecuteWithParamsFromParentExecutionQueuesWithoutBackendAuthorization(t
 			if err := db.Model(parent).Update("execution_config", parent.ExecutionConfig).Error; err != nil {
 				t.Fatal(err)
 			}
-			rejected, err := executor.ExecuteWithParamsFromParentExecution(childContext, devTask.ID, nil, 7, commonExecution.TriggerTypeScheduled, commonExecution.ModuleOrchestrator, parentExecutionID, taskType)
+			rejected, err := executor.ExecuteWithParamsFromParentExecution(childContext, devTask.ID, nil, 7, parent.TriggerType, commonExecution.ModuleOrchestrator, parentExecutionID, taskType)
 			if err == nil || rejected != "" || notifications != 1 {
 				t.Fatal("missing parent language queued another child")
 			}
@@ -708,7 +736,7 @@ func TestWorkflowSubmissionFreezesRequestLanguageWithoutChangingTask(t *testing.
 		t.Fatal(err)
 	}
 	if err := db.Exec(`CREATE TABLE develop.dev_tasks (
- id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id INTEGER NOT NULL, name TEXT NOT NULL,
+ version INTEGER NOT NULL DEFAULT 1, id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id INTEGER NOT NULL, name TEXT NOT NULL,
  display_name TEXT, dev_type TEXT NOT NULL, content JSON NOT NULL, execution_config JSON,
  editor_layout JSON, timeout INTEGER, description TEXT, tags TEXT, created_by INTEGER,
  updated_by INTEGER, created_at DATETIME, updated_at DATETIME, deleted_at DATETIME,
@@ -772,5 +800,39 @@ func TestWorkflowSubmissionFreezesRequestLanguageWithoutChangingTask(t *testing.
 	}
 	if err := validateDevTaskExecutionConfig("workflow", content, map[string]interface{}{"engine_id": 12, commonExecution.DisplayLanguageKey: "en"}); err == nil {
 		t.Fatal("client supplied frozen language")
+	}
+}
+
+func TestSemanticScanWaitsForOwnSuccessfulRun(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := executiontest.EnsureSQLiteStore(db); err != nil {
+		t.Fatal(err)
+	}
+	executor := DevExecutor{taskExecutionRepo: commonExecution.NewTaskExecutionRepository(db)}
+	parent := &commonExecution.TaskExecution{ExecutionID: uuid.NewString(), TenantID: 7}
+	scan := &commonExecution.TaskExecution{TenantID: 7, ExecutionID: uuid.NewString(), Module: "meta", TaskType: "scan", Source: "develop", ParentExecutionID: &parent.ExecutionID, Status: "pending", TriggerType: "manual", ExecutionConfig: commonModels.JSONMap{}}
+	if err := db.Create(scan).Error; err != nil {
+		t.Fatal(err)
+	}
+	runs := []map[string]any{{"status": "submitted", "execution_id": scan.ExecutionID}}
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if executor.waitSemanticScan(ctx, parent, runs) != context.DeadlineExceeded {
+		t.Fatal("did not wait for scan")
+	}
+	for _, status := range []string{"failed", "cancelled", "success"} {
+		if err := db.Model(scan).Update("status", status).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := executor.waitSemanticScan(t.Context(), parent, runs); (err == nil) != (status == "success") {
+			t.Fatal(status, err)
+		}
+	}
+	parent.ExecutionID = uuid.NewString()
+	if executor.waitSemanticScan(t.Context(), parent, runs) == nil || executor.waitSemanticScan(t.Context(), parent, nil) == nil {
+		t.Fatal("missing or unrelated scan accepted")
 	}
 }

@@ -11,6 +11,11 @@ HOSTED_SPARK_REGISTRY=addp-elasticsearch-online-registry
 RUNTIME_CONTAINER=addp-elasticsearch-online-runtime
 RUNTIME_IMAGE=localhost:5001/addp-spark-workflow-engine:online-elasticsearch
 HOSTED_FIXTURE_IMAGES=("$RUNTIME_IMAGE" localhost:5001/python:3.11-slim-bookworm localhost:5001/eclipse-temurin:11-jre-jammy)
+data_access_preparation_started=0
+before_online_application_stop() {
+  [ "$data_access_preparation_started" -eq 1 ] || return 0
+  run_logged bash -c 'source "$1"; python3 scripts/test/elasticsearch-consumer-flow-online.py --cleanup-data-access' _ "$IDENTITY_ENV"
+}
 stop_online_fixture() {
   local status=0
   run_logged bash business/scripts/online-elasticsearch-consumer-fixture.sh stop || status=1
@@ -42,5 +47,8 @@ run_logged python3 scripts/test/online-engine-registration.py \
 source "$ENGINE_RESULT_ENV"
 export ADDP_ONLINE_SPARK_ENGINE_ID="$ADDP_ONLINE_CONSUMER_ENGINE_ID"
 export ADDP_ONLINE_SPARK_RUNTIME_URL="http://127.0.0.1:$SPARK_WORKFLOW_PORT"
-unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN
+export ADDP_ONLINE_TEST_RUN_ID="run-$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
+data_access_preparation_started=1
+run_logged python3 scripts/test/elasticsearch-consumer-flow-online.py --prepare-data-access
+unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN
 run_logged make test-online "ONLINE_SUITE=$ONLINE_SUITE"

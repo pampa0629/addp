@@ -13,8 +13,14 @@ from contextlib import contextmanager
 import numpy as np
 from osgeo import gdal, gdal_array, osr
 from addp_common.workflow_access import require_source_plan, stage_source_file
-from . import _native_process
-from .base import OperatorCategory, OperatorMetadata, OperatorParam, OperatorType, register_operator
+
+# The isolated child executes this file directly. Importing the operators
+# package here would register all GIS and table operators for every window.
+if __name__ == "__main__":
+    import _native_process
+else:
+    from . import _native_process
+    from .base import OperatorCategory, OperatorMetadata, OperatorParam, OperatorType, register_operator
 
 SCHEMA = "gdal.netcdf.inspect/v1"
 SLICE_SCHEMA = "gdal.netcdf.slice/v1"
@@ -339,80 +345,113 @@ def inspect(access_plan):
 def read_slice(access_plan, source_version, selection):
     if not isinstance(source_version, str) or len(source_version) != 71 or not source_version.startswith("sha256:"):
         raise ValueError("NetCDF preview requires the scanned source version")
+    batch = isinstance(selection, dict) and "batch" in selection
+    windows = selection["batch"] if batch else [selection]
+    if batch and (set(selection) != {"batch"} or not isinstance(windows, list) or not 2 <= len(windows) <= 4):
+        raise SliceSelectionError("NetCDF batch requires two to four windows")
+    cells = sum(_window_cells(window) for window in windows)
+    variable = windows[0]["variable"]
+    if cells > 3 * MAX_CELLS or any(window["variable"] != variable for window in windows):
+        raise SliceSelectionError("NetCDF batch requires one variable and at most 12288 cells")
+    with _source(access_plan, source_version) as (dataset, version, _):
+        group, variables, _ = _catalog(dataset)
+        matches = [v for v in variables if v["name"] == variable]
+        if len(matches) != 1 or not matches[0]["slice_supported"]:
+            raise SliceSelectionError("NetCDF variable has no supported numeric two-dimensional slice")
+        array = group.OpenMDArrayFromFullname(variable)
+        description = _description(array)
+        dimensions = array.GetDimensions()
+        sizes = [d.GetSize() for d in dimensions]
+        sampled = any("curtain" in w or "strides" in w for w in windows)
+        coordinates = _preview_profiles(group, variables) if sampled else {}
+        profile = matches[0].get("preview", {})
+        slices = [_read_window(w, version, group, array, description, dimensions, sizes, coordinates, profile)
+                  for w in windows]
+        if not batch:
+            return slices[0]
+        return {"format": "netcdf", "schema_version": "gdal.netcdf.batch/v1",
+                "source_version": version, "slices": slices}
+
+
+def _window_cells(selection):
     if not isinstance(selection, dict):
         raise SliceSelectionError("NetCDF requires a slice selection")
     curtain = "curtain" in selection
     if (curtain and set(selection) != {"variable", "curtain"} or
             not curtain and set(selection).difference({"axes", "strides"}) != {"variable", "indices", "x", "y", "width", "height"}):
         raise SliceSelectionError("NetCDF slice requires an exact window or mantle curtain")
-    with _source(access_plan, source_version) as (dataset, version, _):
-        group, variables, _ = _catalog(dataset)
-        matches = [v for v in variables if v["name"] == selection["variable"]]
-        if len(matches) != 1 or not matches[0]["slice_supported"]:
-            raise SliceSelectionError("NetCDF variable has no supported numeric two-dimensional slice")
-        description = matches[0]
-        array = group.OpenMDArrayFromFullname(description["name"])
-        description = _description(array)
-        dimensions = array.GetDimensions()
-        sizes = [d.GetSize() for d in dimensions]
-        if curtain:
-            _preview_profiles(group, variables)
-            values = _read_curtain(array, sizes, matches[0].get("preview", {}), selection["curtain"])
-            return _slice_result(selection, version, description, values)
-        row, col = len(sizes) - 2, len(sizes) - 1
-        if "axes" in selection:
-            names = [dimension.GetFullName() for dimension in dimensions]
-            axes = selection["axes"]
-            if (not isinstance(axes, list) or len(axes) != 2 or axes[0] == axes[1] or
-                    any(not isinstance(name, str) or names.count(name) != 1 for name in axes)):
-                raise SliceSelectionError("NetCDF requires two distinct bound dimensions")
-            row, col = (names.index(name) for name in axes)
-        strides = [1] * len(sizes)
-        globe = None
-        if "strides" in selection:
-            coordinates = _preview_profiles(group, variables)
-            profile = matches[0].get("preview", {})
-            roles = profile.get("axis_roles", [])
-            section_axes = (("latitude", "longitude"), ("depth", "longitude"), ("depth", "latitude"))
-            if profile.get("view") != "mantle_sections" or (roles[row], roles[col]) not in section_axes:
-                raise SliceSelectionError("NetCDF globe sampling requires a verified mantle section")
-            requested = selection["strides"]
-            if not isinstance(requested, list) or len(requested) != 2:
-                raise SliceSelectionError("NetCDF sampling requires two integer strides")
-            strides[row] = _integer(requested[0], "row stride", 1, sizes[row] - 1)
-            strides[col] = _integer(requested[1], "column stride", 1, sizes[col] - 1)
-            globe = {role: coordinates[dimensions[roles.index(role)].GetFullName()][2].tolist()
-                     for role in ("depth", "latitude", "longitude")}
-        fixed = [i for i in range(len(sizes)) if i not in (row, col)]
-        indices = selection["indices"]
-        if not isinstance(indices, list) or len(indices) != len(sizes) - 2:
-            raise SliceSelectionError("every fixed dimension requires one explicit index")
-        starts, counts = [0] * len(sizes), [1] * len(sizes)
-        for position, index in zip(fixed, indices):
-            starts[position] = _integer(index, "dimension index", 0, sizes[position] - 1)
-        x = _integer(selection["x"], "x", 0, sizes[col] - 1)
-        y = _integer(selection["y"], "y", 0, sizes[row] - 1)
-        width = _integer(selection["width"], "width", 1, min(MAX_SIDE, (sizes[col] - 1 - x) // strides[col] + 1))
-        height = _integer(selection["height"], "height", 1, min(MAX_SIDE, (sizes[row] - 1 - y) // strides[row] + 1))
-        if width * height > MAX_CELLS:
-            raise SliceSelectionError("NetCDF window exceeds cell budget")
-        starts[row], starts[col] = y, x
-        counts[row], counts[col] = height, width
-        values = array.ReadAsArray(array_start_idx=starts, count=counts, array_step=strides)
-        if values is None or values.size != width * height:
-            raise ValueError("NetCDF returned an incomplete slice")
-        values = np.moveaxis(values.reshape(counts), (row, col), (0, 1)).reshape(height, width)
-        spatial = _spatial(group, array, dimensions, x, y, width, height) if globe is None and (row, col) == (len(sizes) - 2, len(sizes) - 1) else None
-        return _slice_result(selection, version, description, values, spatial, globe)
+    if curtain:
+        layers, columns = _curtain_shape(selection["curtain"])
+        return len(layers) * len(columns)
+    width = _integer(selection["width"], "width", 1, MAX_SIDE)
+    height = _integer(selection["height"], "height", 1, MAX_SIDE)
+    if width * height > MAX_CELLS:
+        raise SliceSelectionError("NetCDF window exceeds cell budget")
+    return width * height
 
 
-def _read_curtain(array, sizes, profile, curtain):
-    if profile.get("view") != "mantle_sections" or not isinstance(curtain, dict) or set(curtain) != {"depth_indices", "columns"}:
+def _read_window(selection, version, group, array, description, dimensions, sizes, coordinates, profile):
+    if "curtain" in selection:
+        values = _read_curtain(array, sizes, profile, selection["curtain"])
+        return _slice_result(selection, version, description, values)
+    row, col = len(sizes) - 2, len(sizes) - 1
+    if "axes" in selection:
+        names = [dimension.GetFullName() for dimension in dimensions]
+        axes = selection["axes"]
+        if (not isinstance(axes, list) or len(axes) != 2 or axes[0] == axes[1] or
+                any(not isinstance(name, str) or names.count(name) != 1 for name in axes)):
+            raise SliceSelectionError("NetCDF requires two distinct bound dimensions")
+        row, col = (names.index(name) for name in axes)
+    strides = [1] * len(sizes)
+    globe = None
+    if "strides" in selection:
+        roles = profile.get("axis_roles", [])
+        section_axes = (("latitude", "longitude"), ("depth", "longitude"), ("depth", "latitude"))
+        if profile.get("view") != "mantle_sections" or (roles[row], roles[col]) not in section_axes:
+            raise SliceSelectionError("NetCDF globe sampling requires a verified mantle section")
+        requested = selection["strides"]
+        if not isinstance(requested, list) or len(requested) != 2:
+            raise SliceSelectionError("NetCDF sampling requires two integer strides")
+        strides[row] = _integer(requested[0], "row stride", 1, sizes[row] - 1)
+        strides[col] = _integer(requested[1], "column stride", 1, sizes[col] - 1)
+        globe = {role: coordinates[dimensions[roles.index(role)].GetFullName()][2].tolist()
+                 for role in ("depth", "latitude", "longitude")}
+        globe["batch_supported"] = True
+    fixed = [i for i in range(len(sizes)) if i not in (row, col)]
+    indices = selection["indices"]
+    if not isinstance(indices, list) or len(indices) != len(sizes) - 2:
+        raise SliceSelectionError("every fixed dimension requires one explicit index")
+    starts, counts = [0] * len(sizes), [1] * len(sizes)
+    for position, index in zip(fixed, indices):
+        starts[position] = _integer(index, "dimension index", 0, sizes[position] - 1)
+    x = _integer(selection["x"], "x", 0, sizes[col] - 1)
+    y = _integer(selection["y"], "y", 0, sizes[row] - 1)
+    width = _integer(selection["width"], "width", 1, min(MAX_SIDE, (sizes[col] - 1 - x) // strides[col] + 1))
+    height = _integer(selection["height"], "height", 1, min(MAX_SIDE, (sizes[row] - 1 - y) // strides[row] + 1))
+    starts[row], starts[col] = y, x
+    counts[row], counts[col] = height, width
+    values = array.ReadAsArray(array_start_idx=starts, count=counts, array_step=strides)
+    if values is None or values.size != width * height:
+        raise ValueError("NetCDF returned an incomplete slice")
+    values = np.moveaxis(values.reshape(counts), (row, col), (0, 1)).reshape(height, width)
+    spatial = _spatial(group, array, dimensions, x, y, width, height) if globe is None and (row, col) == (len(sizes) - 2, len(sizes) - 1) else None
+    return _slice_result(selection, version, description, values, spatial, globe)
+
+
+def _curtain_shape(curtain):
+    if not isinstance(curtain, dict) or set(curtain) != {"depth_indices", "columns"}:
         raise SliceSelectionError("NetCDF curtain requires a verified mantle variable and exact coordinates")
     layers, columns = curtain["depth_indices"], curtain["columns"]
     if (not isinstance(layers, list) or not isinstance(columns, list) or not 2 <= len(layers) <= MAX_SIDE or
             not 3 <= len(columns) <= 96 or len(layers) * len(columns) > MAX_CELLS):
         raise SliceSelectionError("NetCDF curtain exceeds cell budget")
+    return layers, columns
+
+
+def _read_curtain(array, sizes, profile, curtain):
+    if profile.get("view") != "mantle_sections":
+        raise SliceSelectionError("NetCDF curtain requires a verified mantle variable")
+    layers, columns = _curtain_shape(curtain)
     roles = profile["axis_roles"]
     z, y, x = (roles.index(role) for role in ("depth", "latitude", "longitude"))
     layers = [_integer(index, "curtain depth index", 0, sizes[z] - 1) for index in layers]
@@ -538,7 +577,7 @@ def _register(name, function, params):
         overview="受控NetCDF单文件只读", use_cases=["变量和维度查看", "有界原始值切片"],
         notes=["CDF-1/2/5 and validated NetCDF-4 root numeric profile", "No implicit coordinate system or time conversion"], workflow_example={})
     def invoke(**kwargs):
-        completed = _native_process.run([sys.executable, "-c", "from operators.netcdf import _native_main; _native_main()"],
+        completed = _native_process.run([sys.executable, str(Path(__file__).resolve())],
             input=json.dumps({"operation": function.__name__, "params": kwargs}, allow_nan=False), env=_native_environment(), capture_output=True, text=True, timeout=120)
         if completed.returncode != 0:
             raise RuntimeError("NetCDF native process failed")
@@ -551,10 +590,13 @@ def _register(name, function, params):
     return register_operator(metadata, invoke)
 
 
-OPERATORS = dict([
-    _register("netcdf.inspect", inspect, []),
-    _register("netcdf.read_slice", read_slice, [
-        OperatorParam(name="source_version", type="param", data_type="string", description="Scanned source content SHA256", required=True),
-        OperatorParam(name="selection", type="param", data_type="object", description="Variable, leading indices and bounded XY window", required=True),
-    ]),
-])
+if __name__ == "__main__":
+    _native_main()
+else:
+    OPERATORS = dict([
+        _register("netcdf.inspect", inspect, []),
+        _register("netcdf.read_slice", read_slice, [
+            OperatorParam(name="source_version", type="param", data_type="string", description="Scanned source content SHA256", required=True),
+            OperatorParam(name="selection", type="param", data_type="object", description="Bounded window or batch of 2 to 4 windows on one variable (12288 cells total)", required=True),
+        ]),
+    ])

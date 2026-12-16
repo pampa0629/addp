@@ -238,7 +238,7 @@ func validateContextSwitchSource(
 		refreshToken.IssuedAccessTokenID != accessToken.ID {
 		return commonapi.ErrUnauthorized
 	}
-	if principal.PrincipalType != PrincipalTypeUser || principal.Status != PrincipalStatusActive ||
+	if principal.PrincipalType != PrincipalTypeUser || !principal.CanAuthenticate() ||
 		principal.AuthorizationVersion != family.IssuedAuthorizationVersion ||
 		family.AuthType != "first_party" || family.ClientID != "addp-web" ||
 		!family.ExpiresAt.After(now) || !accessToken.ExpiresAt.After(now) || !refreshToken.ExpiresAt.After(now) {

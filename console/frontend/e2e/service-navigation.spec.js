@@ -24,7 +24,11 @@ test.beforeEach(async ({ page }) => {
     const request = route.request()
     const path = new URL(request.url()).pathname
     if (path === '/api/v1/service/application-access/map/1') {
-      return route.fulfill({ json: { owner: true, can_manage: true, applications: [{ id: '2', name: '山行', active: true, granted: appGranted }] } })
+      return route.fulfill({ json: { owner: true, can_manage: true, applications: [
+        { id: '2', name: '山行', active: true, granted: appGranted },
+        { id: '3', name: '山行停用版', active: false, granted: false },
+        { id: '4', name: '地理助手', active: true, granted: false }
+      ] } })
     }
     if (path === '/api/v1/service/application-access/map/1/consumers/2') {
       expect(['PUT', 'DELETE']).toContain(request.method())
@@ -72,7 +76,7 @@ for (const entry of entries) {
   })
 }
 
-for (const [button, entry] of [['查询服务管理', entries[0]], ['注册服务管理', entries.find(item => item.path === '/services')]]) {
+for (const [button, entry] of entries.slice(0, 5).map(entry => [entry.heading + '管理', entry])) {
   test(`catalog ${button} uses the canonical route without reloading the iframe or duplicating history`, async ({ page }) => {
     await page.goto(`${hostURL}#/service/catalog`)
     const frame = await expectEmbedded(page, entries.find(item => item.path === '/catalog'))
@@ -101,12 +105,14 @@ test('only the registering user tests the published proxy using the first-party 
     return route.fulfill({ status: 202, body: 'accepted' })
   })
   await page.goto(`${standaloneURL}#/services/49`)
+  await page.getByRole('tab', { name: '调用与测试' }).click()
   const testProxy = page.getByRole('button', { name: '测试', exact: true })
   await testProxy.click()
   await expect(page.locator('output')).toHaveText('HTTP 202')
   expect(calls).toBe(1)
   definition.created_by = 4
   await page.reload()
+  await page.getByRole('tab', { name: '调用与测试' }).click()
   await expect(page.getByText(endpoint, { exact: true })).toBeVisible()
   await expect(testProxy).toHaveCount(0)
 })
@@ -122,7 +128,7 @@ test('registered catalog card opens the real detail under the registry menu and 
   await expectEmbedded(page, entries.find(item => item.path === '/services'))
 })
 
-test('standalone Service renders the Console entries and supports both catalog management buttons', async ({ page }) => {
+test('standalone Service renders the Console entries and supports all catalog management buttons', async ({ page }) => {
   await page.goto(`${standaloneURL}#/catalog`)
   for (const entry of entries) {
     await expect(page.getByRole('menubar')).toHaveCount(1)
@@ -132,7 +138,7 @@ test('standalone Service renders the Console entries and supports both catalog m
     await expect(page.getByRole('heading', { name: entry.heading, exact: true })).toBeVisible()
     await expect(page.getByRole('menuitem', { name: entry.label, exact: true })).toHaveClass(/is-active/)
   }
-  for (const [button, entry] of [['查询服务管理', entries[0]], ['注册服务管理', entries.find(item => item.path === '/services')]]) {
+  for (const [button, entry] of entries.slice(0, 5).map(entry => [entry.heading + '管理', entry])) {
     await page.getByRole('button', { name: button, exact: true }).click()
     await expect(page).toHaveURL(`${standaloneURL}#${entry.path}`)
     await expect(page.getByRole('heading', { name: entry.heading, exact: true })).toBeVisible()
@@ -339,6 +345,7 @@ test('tile preview requests OGC tiles when XYZ is off and skips disabled layers'
     return route.fulfill({ status: 200, contentType: 'application/vnd.mapbox-vector-tile', headers: { 'Access-Control-Allow-Origin': '*' }, body: '' })
   })
   await page.goto(`${standaloneURL}#/tile/64`)
+  await page.getByRole('tab', { name: '调用与测试' }).click()
   await page.locator('.preview-controls').scrollIntoViewIfNeeded()
   await expect.poll(() => tileRequests.length).toBeGreaterThan(0)
   expect(tileRequests.every(path => path.startsWith('https://tiles.example.test/ogc/tiles/fixture/tiles/roads/WebMercatorQuad/'))).toBe(true)
@@ -346,15 +353,19 @@ test('tile preview requests OGC tiles when XYZ is off and skips disabled layers'
     expect(route.request().headers().authorization).toBe('Bearer fixture-publisher-token')
     return route.fulfill({ json: { title: 'Publisher test' } })
   })
-  await page.locator('.endpoint-url').filter({ has: page.locator('input[value="https://tiles.example.test/ogc/tiles/fixture"]') }).getByRole('button').last().click()
+  const landing = page.getByRole('textbox', { name: 'OGC Tiles API' })
+  await expect(landing).toHaveValue(tile.endpoints.ogc_tiles)
+  await page.locator('.endpoint-url').filter({ has: landing }).getByRole('button', { name: '测试' }).click()
   await expect(page.getByRole('dialog')).toContainText('Publisher test')
   tile.status = 'inactive'
   await page.reload()
+  await page.getByRole('tab', { name: '调用与测试' }).click()
   await expect(page.getByText('当前服务没有可预览的已发布图层')).toBeVisible()
   tile.status = 'active'
   tile.created_by = 4
   await page.reload()
   await expect(page.getByRole('heading', { name: 'Fixture tiles' })).toBeVisible()
+  await page.getByRole('tab', { name: '调用与测试' }).click()
   await expect(page.locator('.preview-controls')).toHaveCount(0)
   await expect(page.locator('.endpoint-url').getByRole('button', { name: '测试' })).toHaveCount(0)
 })
@@ -444,6 +455,7 @@ test('tile detail adds, edits and deletes a layer under its original parent', as
     return route.fulfill({ json: {} })
   })
   await page.goto(`${standaloneURL}#/tile/64`)
+  await page.getByRole('tab', { name: '来源与配置' }).click()
   await page.getByRole('button', { name: '添加图层' }).click()
   const dialog = page.getByRole('dialog')
   await dialog.getByText('静态图层', { exact: true }).click()
@@ -544,16 +556,25 @@ for (const [name, type] of [['GeoServer', 'geoserver'], ['MapServer', 'mapserver
     await row.getByRole('button', { name: '详情' }).click()
     await expect(page).toHaveURL(`${standaloneURL}#/maps/1`)
     await page.reload()
-    const detail = page.getByRole('dialog', { name: '地图服务详情' })
-    for (const value of [serviceName, name, 'public.test_points', '53', '已发布']) {
+    const detail = page.getByRole('region', { name: '地图服务详情' })
+    for (const value of [serviceName, name, '已发布']) {
+      await expect(detail.getByText(value, { exact: true })).toBeVisible()
+    }
+    await expect(detail.getByRole('row').filter({ hasText: '服务引擎 ID' })).toContainText('19')
+    await detail.getByRole('tab', { name: '来源与配置' }).click()
+    for (const value of ['public.test_points', '53']) {
       await expect(detail.getByText(value, { exact: true })).toBeVisible()
     }
     await expect(detail.getByRole('row').filter({ hasText: '数据引擎名称' })).toContainText('Business PostgreSQL')
     await expect(detail.getByRole('row').filter({ hasText: '数据引擎 ID' }).getByText('2', { exact: true })).toBeVisible()
+    await detail.getByRole('tab', { name: '调用与测试' }).click()
     await expect(detail.getByRole('textbox', { name: 'WMS 地址' })).toHaveValue(wmsURL)
     if (type === 'mapserver') {
+      await detail.getByRole('tab', { name: '应用调用权' }).click()
       await expect(detail.getByText('暂无已授权应用')).toBeVisible()
-      await detail.getByText('选择 API 消费方', { exact: true }).click()
+      const consumer = detail.getByRole('combobox', { name: '按应用名称搜索 API 消费方' })
+      await consumer.fill('山行')
+      await expect(page.getByRole('option')).toHaveCount(1)
       await page.getByRole('option', { name: '山行 · 2' }).click()
       await detail.getByRole('button', { name: '授予调用权' }).click()
       await expect(detail.getByText('山行 · 2', { exact: true })).toBeVisible()
@@ -561,7 +582,7 @@ for (const [name, type] of [['GeoServer', 'geoserver'], ['MapServer', 'mapserver
       await page.getByRole('button', { name: '确定', exact: true }).click()
       await expect(detail.getByText('暂无已授权应用')).toBeVisible()
     }
-    await page.keyboard.press('Escape')
+    await detail.getByRole('button', { name: '← 返回' }).click()
     await expect(detail).toHaveCount(0)
 
     const search = page.getByRole('textbox', { name: /搜索/ })
@@ -605,6 +626,7 @@ test('map workspace draft publishes and previews through its fixed WMS URL', asy
   let allowed = true
   let draft
   const bounds = []
+  let imageDenied = false
   let srs = 'EPSG:4326'
   let box = 'minx="114" miny="38" maxx="119" maxy="42"'
   const wmsURL = 'https://publish.example.test/wms/china'
@@ -637,6 +659,7 @@ test('map workspace draft publishes and previews through its fixed WMS URL', asy
       `<WMT_MS_Capabilities><Capability><Layer><SRS>${srs}</SRS><BoundingBox SRS="${srs}" ${box}/></Layer></Capability></WMT_MS_Capabilities>` })
     expect(query.get('LAYERS')).toBe('map')
     expect(query.get('SRS')).toBe(srs)
+    if (imageDenied) return route.fulfill({ status: 403, headers, json: { error: 'forbidden' } })
     bounds.push(query.get('BBOX').split(',').map(Number))
     const encoded = await page.evaluate(([width, height]) => {
       const canvas = document.createElement('canvas')
@@ -686,10 +709,14 @@ test('map workspace draft publishes and previews through its fixed WMS URL', asy
   await expect(service.getByRole('textbox')).toHaveValue(wmsURL)
   await page.unroute('**/api/v1/meta/engines')
   await service.getByRole('button', { name: '详情' }).click()
-  const detail = page.getByRole('dialog', { name: '地图服务详情' })
+  const detail = page.getByRole('region', { name: '地图服务详情' })
+  await detail.getByRole('tab', { name: '来源与配置' }).click()
   await expect(detail.getByRole('row').filter({ hasText: '数据引擎名称' })).toContainText('China share')
   await expect(detail.getByRole('row').filter({ hasText: '数据引擎 ID' }).getByText('9', { exact: true })).toBeVisible()
-  await page.keyboard.press('Escape')
+  await detail.getByRole('tab', { name: '调用与测试' }).click()
+  const memberPreview = detail.getByRole('button', { name: '预览地图' })
+  await expect(memberPreview).toHaveCount(0)
+  await detail.getByRole('button', { name: '← 返回' }).click()
   await expect(detail).toHaveCount(0)
   const actions = service.getByRole('button', { name: /^(详情|停用|自测)$/ })
   await expect(actions).toHaveCount(3)
@@ -730,4 +757,319 @@ test('map workspace draft publishes and previews through its fixed WMS URL', asy
   await expect(service.getByRole('textbox')).toHaveValue(wmsURL)
   await service.getByRole('button', { name: '自测' }).click()
   await expectRenderedMap()
+  await page.getByRole('dialog').locator('.el-dialog__headerbtn').click()
+
+  // A member can invoke the WMS without reading its source or managing the service.
+  draft = { ...draft, publisher_self: false }
+  await page.route('**/api/v1/meta/items/71', route => route.fulfill({ status: 403, json: {} }))
+  await page.route('**/api/v1/service/application-access/map/1', route => route.fulfill({ json: { can_manage: false } }))
+  calls.length = 0
+  allowed = false
+  await page.goto(`${standaloneURL}#/maps/1`)
+  await detail.getByRole('tab', { name: '调用与测试' }).click()
+  await expect(detail.getByRole('button', { name: /自测|停用/ })).toHaveCount(0)
+  await expect(memberPreview).toBeVisible()
+  expect(calls).toEqual([])
+  await memberPreview.click()
+  await expect(page.getByRole('alert')).toContainText('无法预览此地图服务')
+  expect(calls).toEqual(['GetCapabilities'])
+  allowed = true
+  await memberPreview.click()
+  await expectRenderedMap()
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  imageDenied = true
+  await page.getByRole('dialog').locator('.ol-zoom-in').click()
+  await expect(page.getByRole('dialog')).toBeHidden()
+  await expect(page.getByRole('alert')).toContainText('无法预览此地图服务')
+  expect(calls).toEqual(['GetCapabilities', 'GetCapabilities', 'GetMap', 'GetMap'])
+  draft.offline = true
+  await page.reload()
+  await detail.getByRole('tab', { name: '调用与测试' }).click()
+  await expect(detail.getByRole('textbox')).toHaveValue(wmsURL)
+  await expect(memberPreview).toHaveCount(0)
+})
+
+test('catalog groups published maps with registered WMS and keeps their identities separate', async ({ page }) => {
+  const map = {
+    id: 49, title: 'Private rail', name: 'private-rail', map_name: 'rail', serving_engine_id: 9, source_item_id: 53,
+    published: true, publisher_self: false, wms_url: 'https://example.test/wms/private-rail'
+  }
+  await page.route('**/api/v1/service/maps', route => route.fulfill({ json: { data: [
+    map, { ...map, id: 50, title: 'Offline rail', offline: true }, { ...map, id: 51, title: 'Draft rail', published: false }
+  ] } }))
+  await page.route('**/api/v1/service/registered?*', route => route.fulfill({ json: {
+    data: [{ ...registered, service_type: 'wms' }], total: 1
+  } }))
+  await page.route('**/api/v1/service/serving-engines?service_type=map', route => route.fulfill({ json: { data: [] } }))
+  await page.route('**/api/v1/meta/items/53', route => route.fulfill({ status: 403, json: {} }))
+  await page.route('**/api/v1/service/application-access/map/49', route => route.fulfill({ json: { can_manage: false } }))
+  await page.goto(`${standaloneURL}#/catalog?tab=wms`)
+  await expect(page.getByRole('heading', { name: registered.title })).toBeVisible()
+  await expect(page.locator('.service-card').filter({ hasText: 'Offline rail' })).toContainText('已停用')
+  await expect(page.getByText('Draft rail')).toHaveCount(0)
+  const opened = page.waitForResponse('**/api/v1/service/application-access/map/49')
+  await page.getByRole('heading', { name: map.title }).click()
+  await opened
+  await expect(page).toHaveURL(`${standaloneURL}#/maps/49`)
+  await page.getByRole('tab', { name: '来源与配置' }).click()
+  await expect(page.getByText('53', { exact: true })).toBeVisible()
+  await expect(page.getByText('数据引擎名称')).toHaveCount(0)
+  await expect(page.getByRole('tab', { name: '应用调用权' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /停用|自测/ })).toHaveCount(0)
+  await page.goBack()
+  await expect(page.getByRole('tab', { name: 'WMS 服务' })).toHaveAttribute('aria-selected', 'true')
+})
+
+test('tile search uses the search endpoint and restores the filtered page after viewing details', async ({ page }) => {
+  const requests = []
+  const tiles = { id: 64, title: 'Road tiles', service_name: 'roads', status: 'active', protocols: {}, layers: [] }
+  await page.route('**/api/v1/service/tile/search?*', route => {
+    const params = Object.fromEntries(new URL(route.request().url()).searchParams)
+    requests.push(params)
+    return route.fulfill({ json: { data: [{ ...tiles, title: params.offset === '0' ? 'First tiles' : tiles.title }], total: 21 } })
+  })
+  await page.route('**/api/v1/service/tile/64', route => route.fulfill({ json: tiles }))
+  await page.goto(`${standaloneURL}#/tile`)
+  const list = page.getByTestId('tile-service-list')
+  await expect(list).toHaveAttribute('data-load-state', 'loaded')
+  const search = list.getByRole('textbox', { name: /搜索/ })
+  await search.fill('roads')
+  await search.press('Enter')
+  await expect(list.getByText('First tiles')).toBeVisible()
+  await list.locator('.el-pager').getByText('2', { exact: true }).click()
+  await expect(list.getByText(tiles.title)).toBeVisible()
+  await list.getByRole('button', { name: '详情' }).click()
+  await page.getByRole('button', { name: '← 返回' }).click()
+  await expect(search).toHaveValue('roads')
+  await expect(list.getByText(tiles.title)).toBeVisible()
+  await search.fill('roads 2')
+  await search.press('Enter')
+  await expect(list.getByText('First tiles')).toBeVisible()
+  expect(requests).toEqual(['0', '20', '20', '0'].map((offset, index) => ({
+    offset, limit: '20', keyword: index === 3 ? 'roads 2' : 'roads'
+  })))
+})
+
+test('switching definition lists uses the new service kind and displays its own configuration and endpoint', async ({ page }) => {
+  const graph = {
+    id: 3, service_name: 'network', title: 'City graph', engine_id: 42, status: 'active',
+    config_type: 'shape', node_shape: 'Station', endpoints: { execute: 'https://example.test/graph/network' }
+  }
+  await page.route('**/api/v1/service/graph?*', route => route.fulfill({ json: { data: [graph], total: 1 } }))
+  await page.route('**/api/v1/service/graph/3', route => route.fulfill({ json: graph }))
+  await page.goto(`${standaloneURL}#/query-services`)
+  await expect(page.getByTestId('query-service-list')).toHaveAttribute('data-load-state', 'loaded')
+  await page.getByRole('menuitem', { name: '图查询服务' }).click()
+  await page.getByRole('row').filter({ hasText: graph.title }).getByRole('button', { name: '详情' }).click()
+  await expect(page.getByText('42', { exact: true })).toBeVisible()
+  await page.getByRole('tab', { name: '来源与配置' }).click()
+  await expect(page.getByText('Station', { exact: true })).toBeVisible()
+  await page.getByRole('tab', { name: '调用与测试' }).click()
+  await expect(page.locator('.endpoint')).toHaveText('POST ' + graph.endpoints.execute)
+  await expect(page.getByRole('tab', { name: '应用调用权' })).toHaveCount(0)
+})
+
+async function openMapAccess(page, access, overrides = {}) {
+  const service = {
+    id: 1, name: 'mapserver-item-53', title: 'MapServer 53', map_name: 'points', source_item_id: 53,
+    serving_engine_id: 9, published: true, publisher_self: true, ...overrides
+  }
+  await page.route('**/api/v1/service/maps', route => route.fulfill({ json: { data: [service] } }))
+  await page.route('**/api/v1/service/serving-engines?service_type=map', route => route.fulfill({ json: { data: [] } }))
+  await page.route('**/api/v1/meta/items/53', route => route.fulfill({ status: 403, json: {} }))
+  await page.goto(standaloneURL + '?access=' + access + '#/maps/1')
+  await expect(page.getByRole('heading', { name: service.title })).toBeVisible()
+}
+
+test('WMS member grants are lazy and independent of application grants for the same ID', async ({ page }) => {
+  const calls = []
+  let granted = false
+  const user = { membership_id: '2', display_name: '户外开发者', username: 'outdoor' }
+  await page.route('**/api/v1/service/maps/1/access-grants/member-search', route => {
+    expect(route.request().method()).toBe('POST')
+    const { search } = route.request().postDataJSON()
+    expect(['户外', 'outdoor']).toContain(search)
+    return route.fulfill({ json: [user, ...['0', '02', '2/3', '4294967296'].map(membership_id => ({ ...user, membership_id }))] })
+  })
+  await page.route('**/api/v1/service/maps/1/access-grants', route => {
+    expect(route.request().method()).toBe('GET')
+    calls.push('GET')
+    return route.fulfill({ json: { data: granted ? [{ ...user, granted_at: '2026-10-20T12:30:00Z' }] : [] } })
+  })
+  await page.route('**/api/v1/service/maps/1/access-grants/2', route => {
+    const method = route.request().method()
+    expect(method).toBe(granted ? 'DELETE' : 'PUT')
+    granted = method === 'PUT'
+    calls.push(method)
+    return route.fulfill({ status: 204 })
+  })
+  await openMapAccess(page, 'both')
+  const apps = page.getByRole('tab', { name: '应用调用权' })
+  const members = page.getByRole('tab', { name: '成员调用权' })
+  await apps.click()
+  await expect(page.getByText('暂无已授权应用')).toBeVisible()
+  expect(calls).toEqual([])
+  await members.click()
+  const empty = page.getByText('暂无已授权成员')
+  await expect(empty).toBeVisible()
+  const field = page.getByRole('combobox', { name: '按姓名或账号搜索成员' })
+  const grant = page.getByRole('button', { name: '授予调用权' })
+  await field.fill('户外')
+  await expect(grant).toBeDisabled()
+  await expect(page.getByRole('option')).toHaveText(['户外开发者 · outdoor · 2'])
+  const option = page.getByRole('option', { name: '户外开发者 · outdoor · 2' })
+  await option.click()
+  await expect(page.getByRole('tabpanel', { name: '成员调用权' }).locator('.member-picker')).toContainText('户外开发者 · outdoor · 2')
+  await expect(grant).toBeEnabled()
+  await field.fill('outdoor')
+  await expect(grant).toBeDisabled()
+  await option.click()
+  await grant.click()
+  const row = page.getByRole('row').filter({ hasText: '2026' })
+  for (const text of ['户外开发者', 'outdoor', '2']) await expect(row.getByText(text, { exact: true })).toBeVisible()
+  await field.fill('outdoor')
+  await expect(option).toHaveClass(/is-disabled/)
+  await expect(grant).toBeDisabled()
+  await field.press('Escape')
+  await apps.click()
+  await expect(page.getByText('暂无已授权应用')).toBeVisible()
+  await members.click()
+  await row.getByRole('button', { name: '撤销' }).click()
+  await page.getByRole('button', { name: '取消', exact: true }).click()
+  expect(calls).toEqual(['GET', 'PUT', 'GET'])
+  await row.getByRole('button', { name: '撤销' }).click()
+  await page.getByRole('button', { name: '确定', exact: true }).click()
+  await expect(empty).toBeVisible()
+  expect(calls).toEqual(['GET', 'PUT', 'GET', 'DELETE', 'GET'])
+})
+
+test('WMS member lookup ignores late matches and keeps unresolved grants revocable', async ({ page }) => {
+  const path = '**/api/v1/service/maps/1/access-grants'
+  const grant = { membership_id: '12', granted_at: '2026-10-20T12:30:00Z' }
+  await page.route(path, route => route.fulfill({ json: { data: [grant] } }))
+  let release
+  const pending = new Promise(resolve => { release = resolve })
+  const search = path + '/member-search'
+  await page.route(search, async route => {
+    const { search: term } = route.request().postDataJSON()
+    if (term === 'old') await pending
+    return route.fulfill({ json: [{ membership_id: term === 'old' ? '8' : '9', username: term }] })
+  })
+  await openMapAccess(page, 'members')
+  await page.getByRole('tab', { name: '成员调用权' }).click()
+  const row = page.getByRole('row').filter({ hasText: '2026' })
+  await expect(row.getByText('12', { exact: true })).toBeVisible()
+  await expect(row.getByRole('button', { name: '撤销' })).toBeEnabled()
+  const field = page.getByRole('combobox', { name: '按姓名或账号搜索成员' })
+  const first = page.waitForRequest(search)
+  await field.fill('old')
+  await first
+  await field.fill('new')
+  const options = page.getByRole('option')
+  await expect(options).toHaveText(['new · 9'])
+  const late = page.waitForResponse(search)
+  release()
+  await (await late).finished()
+  await expect(options).toHaveText(['new · 9'])
+  await expect(page.getByRole('button', { name: '授予调用权' })).toBeDisabled()
+})
+
+test('offline WMS publisher with only member permission can refresh after failure and sees rejected grants', async ({ page }) => {
+  let first = true
+  await page.route('**/api/v1/service/maps/1/access-grants', route => {
+    if (!first) return route.fulfill({ json: { data: [] } })
+    first = false
+    return route.fulfill({ status: 503, json: {} })
+  })
+  await page.route('**/api/v1/service/maps/1/access-grants/9', route => {
+    expect(route.request().method()).toBe('PUT')
+    return route.fulfill({ status: 403, json: {} })
+  })
+  await openMapAccess(page, 'members', { offline: true })
+  await page.getByRole('tab', { name: '成员调用权' }).click()
+  await expect(page.getByRole('tab', { name: '应用调用权' })).toHaveCount(0)
+  await expect(page.getByText('无法读取成员授权，请刷新列表。')).toBeVisible()
+  await expect(page.getByText('暂无已授权成员')).toHaveCount(0)
+  await page.getByRole('button', { name: '刷新' }).click()
+  await expect(page.getByText('暂无已授权成员')).toBeVisible()
+  await page.route('**/api/v1/service/maps/1/access-grants/member-search', route => route.fulfill({
+    json: [{ membership_id: '9', display_name: '项目成员', username: 'worker' }]
+  }))
+  await page.getByRole('combobox', { name: '按姓名或账号搜索成员' }).fill('worker')
+  await page.getByRole('option', { name: '项目成员 · worker · 9' }).click()
+  await page.getByRole('button', { name: '授予调用权' }).click()
+  await expect(page.getByText(/请确认成员在当前租户有效/)).toBeVisible()
+  await expect(page.getByRole('button', { name: '撤销' })).toHaveCount(0)
+})
+
+for (const [name, access, flags] of [
+  ['draft', 'both', { published: false }],
+  ['application manager who did not publish', 'both', { publisher_self: false }],
+  ['publisher without member permission', 'apps', {}]
+]) {
+  test('no member access tab or requests for ' + name, async ({ page }) => {
+    const requests = []
+    page.on('request', req => {
+      if (/\/(access-grants|application-access)\b/.test(req.url())) requests.push(new URL(req.url()).pathname)
+    })
+    await openMapAccess(page, access, flags)
+    if (flags.published === false) {
+      await expect(page.getByRole('tab', { name: '应用调用权' })).toHaveCount(0)
+      expect(requests).toEqual([])
+    } else {
+      await page.getByRole('tab', { name: '应用调用权' }).click()
+      expect(requests).toEqual(['/api/v1/service/application-access/map/1'])
+    }
+    await expect(page.getByRole('tab', { name: '成员调用权' })).toHaveCount(0)
+  })
+}
+
+test('query application manager can search active consumers but cannot delegate management', async ({ page }) => {
+  await page.route(url => url.pathname === '/api/v1/system/engine-catalog/engines', route => route.fulfill({ json: [] }))
+  await page.route('**/api/v1/service/query/41', route => route.fulfill({ json: {
+    id: 41, title: 'Managed query', service_name: 'managed_query', status: 'active', config_type: 'sql',
+    sql_query: 'SELECT 1', named_parameters: [], protocols: {}, endpoints: {}
+  } }))
+  await page.route('**/api/v1/service/application-access/query/41', route => route.fulfill({ json: {
+    owner: false, can_manage: true, applications: [
+      { id: '2', name: '山行', active: true, granted: false },
+      { id: '3', name: '山行旧版', active: false, granted: true }
+    ]
+  } }))
+  await page.goto(standaloneURL + '#/query-services/41')
+  await page.getByRole('tab', { name: '应用调用权' }).click()
+  await expect(page.getByText(/调用授权管理者/)).toHaveCount(0)
+  const row = page.getByRole('row').filter({ hasText: '山行旧版' })
+  await expect(row).toContainText('已暂停')
+  await expect(row.getByRole('button', { name: '撤销' })).toBeEnabled()
+  const consumer = page.getByRole('combobox', { name: '按应用名称搜索 API 消费方' })
+  await page.getByText('按应用名称搜索 API 消费方', { exact: true }).click()
+  await consumer.fill('山行')
+  await expect(page.getByRole('option')).toHaveText(['山行 · 2'])
+})
+
+test('service owner selects application managers by username and removes the same membership', async ({ page }) => {
+  const path = '**/api/v1/service/application-access/map/1'
+  const manager = { membership_id: '7', display_name: '同名用户', username: 'alpha' }
+  let managers = []
+  await page.route(path, route => route.fulfill({ json: { owner: true, can_manage: true, managers } }))
+  await page.route(path + '/member-search', route => {
+    expect(route.request().postDataJSON()).toEqual({ search: 'alpha' })
+    return route.fulfill({ json: [manager, { ...manager, membership_id: '8', username: 'alpha2' }] })
+  })
+  await page.route(path + '/managers/7', route => {
+    expect(route.request().method()).toBe(managers.length ? 'DELETE' : 'PUT')
+    managers = managers.length ? [] : [manager]
+    return route.fulfill({ status: 204 })
+  })
+  await openMapAccess(page, 'apps')
+  await page.getByRole('tab', { name: '应用调用权' }).click()
+  await page.getByText('调用授权管理者 · 0').click()
+  await page.getByRole('combobox', { name: '按姓名或账号搜索成员' }).fill('alpha')
+  await page.getByRole('option', { name: '同名用户 · alpha · 7' }).click()
+  await page.getByRole('button', { name: '指定管理者' }).click()
+  await expect(page.getByText('调用授权管理者 · 1')).toBeVisible()
+  await expect(page.locator('details').getByText('同名用户 · alpha · 7')).toBeVisible()
+  await page.getByRole('button', { name: '移除', exact: true }).click()
+  await expect(page.getByText('调用授权管理者 · 0')).toBeVisible()
 })

@@ -199,6 +199,9 @@ func Run(parent context.Context) error {
 	}
 	defer searchService.Close()
 	protectionReadBoundary := managerprotection.NewReadBoundary(protectionStore, db, buildinfo.ProcessInstanceID())
+	projectionRunner := projectionstore.NewRunner(protectionStore, securityClient, systemServiceClient, 30*time.Second,
+		managerprotection.NewAcknowledgementBarrier(db, protectionReadBoundary, searchService))
+	protectionReadBoundary.SetTenantObserver(projectionRunner.ObserveTenant)
 	dataProfileService := service.NewDataProfileService(dataProfileRepo, dataProfileExecutionRepo, dataProfileSampler, protectionStore)
 	dataProfileService.SetResultReadChecker(systemServiceClient)
 	dataProfileService.SetAuthorizationIssuer(commonClient.NewSystemExecutionAuthorizationClient(cfg.SystemServiceURL, nil))
@@ -424,7 +427,7 @@ func Run(parent context.Context) error {
 	imageSegmentation := service.NewImageSegmentationService(metadataService, protectionStore, inferenceScenarioBindingService, inferenceClient, systemServiceClient)
 	imageSegmentationTask := service.NewImageSegmentationTaskService(repository.NewImageSegmentationTaskRepository(db), taskExecRepo, imageSegmentation, metaClient)
 	taskProviderHandler.SetImageSegmentationTaskService(imageSegmentationTask)
-	router := api.SetupRouter(api.NewCleanupResultHandler(db), cfg, metadataService, searchService, searchHistoryService, unifiedMVTService, quickViewService, metadataRepo, systemClient, systemServiceClient, metaClient, cacheManager, redisClient, embeddingService, embeddingConfigurationService, inferenceScenarioBindingService, quickViewPolicyService, baseMapProviderService, spatialPreviewService, rasterCOGRepo, taskProviderHandler, importHandler, uploadHandler, resourceActionHandler, exportHandler, rasterMosaicTileHandler, model3DGLBHandler, gaussianSplatKSplatHandler, pointCloudCOPCHandler, model3DTilesHandler, dataProfileHandler, protectionStore, protectionReadBoundary, lifecycleController, pptxPDFHandler, &api.ImageSegmentationHandler{Service: imageSegmentation}, func() {
+	router := api.SetupRouter(api.NewCleanupResultHandler(db), cfg, metadataService, searchService, searchHistoryService, unifiedMVTService, quickViewService, metadataRepo, systemClient, systemServiceClient, metaClient, cacheManager, embeddingService, embeddingConfigurationService, inferenceScenarioBindingService, quickViewPolicyService, baseMapProviderService, spatialPreviewService, rasterCOGRepo, taskProviderHandler, importHandler, uploadHandler, resourceActionHandler, exportHandler, rasterMosaicTileHandler, model3DGLBHandler, gaussianSplatKSplatHandler, pointCloudCOPCHandler, model3DTilesHandler, dataProfileHandler, protectionStore, protectionReadBoundary, lifecycleController, pptxPDFHandler, &api.ImageSegmentationHandler{Service: imageSegmentation}, func() {
 		if notifyExecutionEnqueued != nil {
 			notifyExecutionEnqueued()
 		}
@@ -550,8 +553,7 @@ func Run(parent context.Context) error {
 	go protectionReadBoundary.RecoverFinished(runtimeContext)
 	searchService.StartContentRecovery(runtimeContext)
 	uploadService.StartUploadRecovery(runtimeContext)
-	projectionstore.NewRunner(protectionStore, securityClient, systemServiceClient, 30*time.Second,
-		managerprotection.NewAcknowledgementBarrier(db, protectionReadBoundary, searchService)).Start(runtimeContext)
+	projectionRunner.Start(runtimeContext)
 	addr := ":" + cfg.Port
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {

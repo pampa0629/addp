@@ -142,6 +142,8 @@ Quality 的租户机器角色通过 `system.engine_descriptor.read` 读取本租
 
 每项正式办理仍须具有当前租户授权管理员资格或目标引擎的有效管理委派。该角色不提供委派管理、业务共享确认、机器 execute、Explicit Deny 或数据内容读取／导出／写入，不自动创建委派或 Grant。角色扩展沿现有 IAM 发布机制推进已分配主体授权版本并撤销旧会话；不新增 Role Assignment，不扩张其他角色，不重写租户自定义角色及其历史。既有自定义角色仍按显式 Permission 集合判权，但产品完整办理职责只使用这个内置模板。具备角色分配权限的账号给自己分配该高风险角色须完成 MFA 增强认证，只有符合[登录认证规范](addp登录认证的统一要求.md)的 `simple` 租户管理员密码会话例外。自我分配仍须审计、使旧会话失效并核验管理范围。小团队可由同一管理员兼任委派管理和授权办理，另一个账号仅作为数据接收方，无需增加专职账号。
 
+`iam.user_security_lock.create` 和 `iam.user_security_lock.release` 分别用于锁定和解锁，均为高风险、仅平台、不可委托、不可租户定制。仅授予 `platform.security_administrator`，明确排除简化模式管理员。路由与写事务分别校验权限，事务内复核第一方平台会话和实际岗位。
+
 普通 User 的本地密码和 MFA Credential 重置分别使用 `iam.local_account.reset` 与 `iam.mfa_credential.reset`，只授予 Platform Security Administrator。两者都不得作用于任何有效 Platform Role 持有人；平台三员通过独立的双人批准凭据恢复流程重新登记，不能形成合格治理组合时使用离线凭据恢复；不能扩大普通用户重置 Permission 绕过三员治理。
 
 首期 Break-glass 仅支持指定 Tenant 普通 User 的单个第一方 Web Token Family 撤销。`iam.emergency_session_revocation` 的创建／放弃／执行仅 Tenant Scope、不可委托，入口资格不默认组合进角色；读取允许 Platform 和 Tenant，Tenant 仅本人申请。批准／拒绝／撤销仅 Platform Scope、不可租户定制，只组合进系统和安全管理员；读取另授审计管理员，审计管理员不得批准、拒绝、撤销或执行。每次批准还在事务中核验具体平台岗位，两条批准必须分别来自系统及安全岗，不能只按 Permission 或两个账号判定完成。它不授予其他 IAM 管理权或业务数据读取权。

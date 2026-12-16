@@ -190,6 +190,7 @@ const (
 )
 
 type Principal struct {
+	SecurityLocked        bool            `gorm:"column:security_locked;->"`
 	ID                    int64           `gorm:"primaryKey;autoIncrement"`
 	PrincipalType         PrincipalType   `gorm:"column:principal_type;not null"`
 	Status                PrincipalStatus `gorm:"column:status;not null;default:active"`
@@ -198,6 +199,10 @@ type Principal struct {
 	StatusChangeRequestID *int64          `gorm:"column:status_change_request_id;<-:update"`
 	CreatedAt             time.Time       `gorm:"column:created_at;autoCreateTime"`
 	UpdatedAt             time.Time       `gorm:"column:updated_at;autoUpdateTime"`
+}
+
+func (p *Principal) CanAuthenticate() bool {
+	return p != nil && p.Status == PrincipalStatusActive && !p.SecurityLocked
 }
 
 func (Principal) TableName() string { return "system.principals" }

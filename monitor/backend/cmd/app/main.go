@@ -23,13 +23,10 @@ import (
 	"github.com/addp/monitor/internal/service"
 	"github.com/addp/monitor/internal/tracequery"
 	"github.com/google/uuid"
-	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 )
 
-// serviceTaskProviderLister adapts the System service client to the monitor
-// health and alert services without relying on a separate file in single-file
-// build invocations used by the development scripts.
+// serviceTaskProviderLister adapts the System client for alert rule validation.
 type serviceTaskProviderLister struct {
 	client *commonClient.SystemServiceClient
 }
@@ -71,16 +68,6 @@ func Run(parent context.Context) error {
 		return fmt.Errorf("Failed to load monitor SMTP relay: %w", err)
 	}
 
-	// 连接 Redis
-	var redisClient *redis.Client
-	if cfg.RedisHost != "" {
-		redisClient = redis.NewClient(&redis.Options{
-			Addr:     fmt.Sprintf("%s:%s", cfg.RedisHost, cfg.RedisPort),
-			Password: cfg.RedisPassword,
-			DB:       cfg.RedisDB,
-		})
-	}
-
 	serviceTokenSource, err := commonClient.NewOAuthServiceTokenSource(cfg.SystemURL, "addp-monitor", cfg.ServiceClientSecret, nil)
 	if err != nil {
 		return fmt.Errorf("Service Token Source 初始化失败: %w", err)
@@ -98,7 +85,7 @@ func Run(parent context.Context) error {
 		taskExecutionRepo,
 		repository.NewExecutionRuntimeMetricsRepository(db),
 	)
-	healthService := service.NewHealthCheckService(systemTaskProviderLister)
+	healthService := service.NewHealthCheckService(systemServiceClient)
 	runtimeHealthService := service.NewRuntimeHealthService(commonRuntimeHealth.NewRepository(db))
 	webhookSender := service.NewHTTPWebhookSender(cfg.WebhookHTTPTimeout, cfg.WebhookAllowPrivate)
 	webhookService := service.NewWebhookService(db, cfg.EncryptionKey, cfg.WebhookAllowPrivate, cfg.ConsoleBaseURL, webhookSender)
@@ -169,7 +156,6 @@ func Run(parent context.Context) error {
 		runtimePolicyService,
 		smtpRelayService,
 		cfg.SystemURL,
-		redisClient,
 		systemServiceClient,
 		lifecycleController,
 		logPipeline, platformAlerts,

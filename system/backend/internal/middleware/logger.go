@@ -22,10 +22,17 @@ type cdcSourceLeaseAuditWindow struct {
 }
 
 const cdcSourceLeaseAuditWindowKey = "system.cdc_source.lease_audit_window"
+const routineHeartbeatAuditSuppressedKey = "system.routine_heartbeat_audit_suppressed"
 
 // RecordCDCSourceLeaseWindow records the signed decision times without persisting the assertion.
 func RecordCDCSourceLeaseWindow(c *gin.Context, checkedAt, expiresAt time.Time) {
 	c.Set(cdcSourceLeaseAuditWindowKey, cdcSourceLeaseAuditWindow{checkedAt: checkedAt, expiresAt: expiresAt})
+}
+
+// SuppressRoutineHeartbeatAudit marks a successful in-lease renewal as runtime
+// statistics. Recovery and failed heartbeat requests remain auditable.
+func SuppressRoutineHeartbeatAudit(c *gin.Context) {
+	c.Set(routineHeartbeatAuditSuppressedKey, true)
 }
 
 func LoggerMiddleware(writer RequestAuditWriter) gin.HandlerFunc {
@@ -42,6 +49,9 @@ func LoggerMiddleware(writer RequestAuditWriter) gin.HandlerFunc {
 			c.Set("request_id", requestID)
 		}
 		c.Next()
+		if suppressed, ok := c.Get(routineHeartbeatAuditSuppressedKey); ok && suppressed == true {
+			return
+		}
 		if writer == nil || (IsOAuthSecurityPath(c.Request.URL.Path) && OAuthSecurityAuditWasPersisted(c)) {
 			return
 		}

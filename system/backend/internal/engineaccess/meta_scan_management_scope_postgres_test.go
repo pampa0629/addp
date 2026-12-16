@@ -3,13 +3,17 @@ package engineaccess
 import (
 	"context"
 	"errors"
+	"strconv"
+	"testing"
+	"time"
+
 	commonapi "github.com/addp/common/api"
+	shared "github.com/addp/common/authorization"
+	"github.com/addp/common/engine/plugin"
 
 	"github.com/addp/system/internal/iam"
 	"github.com/addp/system/internal/models"
 	"gorm.io/gorm"
-	"testing"
-	"time"
 )
 
 func exerciseMetaCollectionManagement(t *testing.T, db *gorm.DB, tenantID, adminID int64, engine models.Engine, newUser func(*testing.T, time.Duration) (userProvenance, time.Time), seedDelegation func(*testing.T, int64, time.Time) *Delegation) {
@@ -53,6 +57,13 @@ func exerciseMetaCollectionManagement(t *testing.T, db *gorm.DB, tenantID, admin
 				t.Fatalf("current scope %v %v", observation, err)
 			}
 		}
+		root := plugin.EngineCatalogRootPath(plugin.TabularCatalogModel("schema"), engine.ID)
+		checkAfterRevocation := exerciseFrozenRefreshRuntime(t, db, svc, &shared.MetadataRefreshScope{
+			TenantID: tenantID, EngineVersion: strconv.FormatInt(engine.Version, 10), ObservedAt: testDatabaseClock(t, db)().UTC(),
+			Query:    shared.MetadataRefreshQuery{Kind: "engine", Target: root},
+			Operator: shared.SharingFulfillmentOperator{PrincipalID: actor.PrincipalID, MembershipID: actor.MembershipID, AuthorizationVersion: actor.AuthorizationVersion},
+			Ranges:   []shared.MetadataRefreshRange{{Node: &shared.SourceNodeScope{Target: root, Recursive: true}}},
+		})
 		if err := db.Table("system.engines").Where("id=?", engine.ID).Update("lifecycle_state", models.EngineLifecycleDisabled).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -74,5 +85,6 @@ func exerciseMetaCollectionManagement(t *testing.T, db *gorm.DB, tenantID, admin
 			t.Fatal(err)
 		}
 		checkDenied() // no stale scope reuse
+		checkAfterRevocation()
 	})
 }

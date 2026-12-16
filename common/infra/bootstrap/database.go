@@ -35,6 +35,19 @@ func OpenPlatformRuntime(pg database.Config, owner string, options *gorm.Config)
 	return OpenRuntimeDatabase(pg, owner, "ADDP_DATABASE_RUNTIME", options)
 }
 
+// ReuseBackgroundConnections lets backends with overlapping periodic jobs
+// retain a small burst beyond database/sql's two idle connections. It never
+// limits active work. Unused connections age out after two 30s check cycles.
+func ReuseBackgroundConnections(db *gorm.DB) error {
+	pool, err := db.DB()
+	if err != nil {
+		return err
+	}
+	pool.SetMaxIdleConns(4)
+	pool.SetConnMaxIdleTime(time.Minute)
+	return nil
+}
+
 // OpenPlatformInstallation connects a module's explicit schema preparation command.
 func OpenPlatformInstallation(pg database.Config, owner string) (*gorm.DB, error) {
 	if databaseProvider() == "mysql" {

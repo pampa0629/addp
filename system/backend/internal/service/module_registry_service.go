@@ -27,6 +27,7 @@ var ErrBootstrapModuleImmutable = errors.New("platform bootstrap module enabled 
 var ErrInvalidModuleRuntimeInstanceQuery = errors.New("invalid module runtime instance query")
 
 type ModuleRegistryService struct {
+	watch             routingWatch
 	discoveryBindings map[string]string
 
 	repo                *repository.ModuleRegistryRepository
@@ -216,14 +217,20 @@ func (s *ModuleRegistryService) Register(req *models.ModuleRegistrationRequest) 
 }
 
 func (s *ModuleRegistryService) SendHeartbeat(moduleName, instanceID string) error {
+	_, err := s.SendHeartbeatWithResult(moduleName, instanceID)
+	return err
+}
+
+func (s *ModuleRegistryService) SendHeartbeatWithResult(moduleName, instanceID string) (repository.HeartbeatUpdateResult, error) {
 	if strings.TrimSpace(moduleName) == "" || strings.TrimSpace(instanceID) == "" {
-		return fmt.Errorf("module_name and instance_id are required")
+		return repository.HeartbeatUpdateResult{}, fmt.Errorf("module_name and instance_id are required")
 	}
-	if _, err := s.repo.UpdateHeartbeat(moduleName, instanceID, s.leaseDuration); err != nil {
+	result, err := s.repo.UpdateHeartbeatWithResult(moduleName, instanceID, s.leaseDuration)
+	if err != nil {
 		logger.L().Error("模块运行实例心跳更新失败", "module", moduleName, "instance_id", instanceID, "error", err)
-		return err
+		return repository.HeartbeatUpdateResult{}, err
 	}
-	return nil
+	return result, nil
 }
 
 func (s *ModuleRegistryService) GetModule(moduleName string) (*models.ModuleInfo, error) {
@@ -354,27 +361,29 @@ func (s *ModuleRegistryService) WatchRoutingSnapshot(ctx context.Context, afterR
 	if afterRevision < 0 || wait < 0 {
 		return nil, fmt.Errorf("%w: revision and wait must not be negative", ErrInvalidModuleRegistration)
 	}
+	if wait == 0 {
+		return s.routingSnapshot(ctx)
+	}
 	deadline := time.NewTimer(wait)
 	defer deadline.Stop()
-	ticker := time.NewTicker(moduleRegistryWatchPollInterval)
-	defer ticker.Stop()
-
-	for {
-		revision, err := s.repo.GetRegistryRevision()
+	revision, err := s.repo.GetRegistryRevision(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if revision == afterRevision {
+		changed := s.watch.subscribe(revision, s.repo.GetRegistryRevision)
+		select {
+		case <-ctx.Done():
+			err = ctx.Err()
+		case <-deadline.C:
+		case err = <-changed:
+		}
+		s.watch.unsubscribe(changed)
 		if err != nil {
 			return nil, err
 		}
-		if revision != afterRevision || wait == 0 {
-			return s.routingSnapshot(ctx)
-		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-deadline.C:
-			return s.routingSnapshot(ctx)
-		case <-ticker.C:
-		}
 	}
+	return s.routingSnapshot(ctx)
 }
 
 func (s *ModuleRegistryService) Deregister(moduleName, instanceID string) error {

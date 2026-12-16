@@ -32,3 +32,23 @@ func (c *SystemServiceClient) CheckServiceMapRecipient(ctx context.Context, memb
 	path := fmt.Sprintf("/api/v1/system/engine-access/read-checks/service-map-recipient/%d", membership)
 	return c.doTenantJSON(ctx, http.MethodGet, path, nil, nil, 4096)
 }
+
+// ServiceMemberLookup accepts a search term or a batch of existing grant recipients.
+type ServiceMemberLookup struct {
+	Search        string `json:"search,omitempty"`
+	MembershipIDs []uint `json:"membership_ids,omitempty"`
+}
+
+type ServiceMember struct {
+	MembershipID uint   `json:"membership_id,string"`
+	DisplayName  string `json:"display_name,omitempty"`
+	Username     string `json:"username,omitempty"`
+}
+
+const ServiceMemberBatchSize = 100
+
+func (c *SystemServiceClient) ServiceMembers(ctx context.Context, request ServiceMemberLookup) ([]ServiceMember, error) {
+	var rows []ServiceMember
+	err := c.doTenantJSON(ctx, http.MethodPost, "/api/v1/system/engine-access/read-checks/service-members", request, &rows)
+	return rows, err
+}

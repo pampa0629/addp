@@ -1,6 +1,7 @@
 """Independent classic-CDF bytes, not a GDAL round-trip fixture."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import struct
 from unittest.mock import patch
@@ -186,6 +187,22 @@ def classic_fixture(path, version=1, values=None):
         [dict(name='temperature',type=kind,dims=[0,1,2],values=values,attrs=[('_FillValue',kind,[-9999]),('units',2,'K')])],
         version,[('title',2,'synthetic classic grid')])
     return np.array(values).reshape(2,3,4)
+
+
+def test_classic_native_slice_works_without_unrelated_operators(tmp_path, monkeypatch):
+    # Only the isolated process sees this guard. A package-wide registration
+    # would load the unrelated table and geometry operators on every read.
+    path = tmp_path / "source.nc"
+    classic_fixture(path)
+    (tmp_path / "pandas.py").write_text("raise ImportError('not part of NetCDF slicing')\n")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path) + os.pathsep + os.environ.get("PYTHONPATH", ""))
+    result = netcdf.OPERATORS["netcdf.read_slice"]["function"](
+        access_plan=source_plan(path, "netcdf"),
+        source_version="sha256:" + hashlib.sha256(path.read_bytes()).hexdigest(),
+        selection=dict(variable="/temperature", indices=[1], x=0, y=0, width=1, height=1),
+    )
+    assert result["values"] == [["12"]]
+    assert result["valid"] == [[True]]
 
 
 @pytest.mark.parametrize('version',[1,2,5])
@@ -509,6 +526,7 @@ def test_variable_preview_uses_bound_coordinates_and_quantity(tmp_path):
                      indices=[1], x=0, y=0, width=2, height=2)
     result = netcdf.read_slice(plan, version, selection)
     assert result['values'] == [['3.0', '15.0'], ['5.0', '17.0']]
+    assert result['globe']['batch_supported'] is True
     assert result['globe']['latitude'] == [-90, 0, 90]
     assert result['globe']['longitude'] == [90, 0, -90, -180]
     assert result['globe']['depth'][1] == float(np.float32(400.01))
@@ -526,6 +544,24 @@ def test_variable_preview_uses_bound_coordinates_and_quantity(tmp_path):
     assert wall['values'] == [['4.0', '17.0', '21.0', '4.0'], ['1.0', '14.0', '18.0', '1.0']]
     assert all(all(row) for row in wall['valid'])
     assert 'globe' not in wall and wall['spatial'] is None
+    batch = {'batch': [selection, curtain, zonal['selection'], meridional['selection']]}
+    with patch.object(netcdf, 'stage_source_file', wraps=netcdf.stage_source_file) as stage, \
+            patch.object(netcdf, '_preview_profiles', wraps=netcdf._preview_profiles) as profiles_read:
+        assert netcdf.read_slice(plan, version, batch) == {
+            'format': 'netcdf', 'schema_version': 'gdal.netcdf.batch/v1',
+            'source_version': version, 'slices': [result, wall, zonal, meridional]}
+        assert stage.call_count == profiles_read.call_count == 1
+    with pytest.raises(netcdf.SourceChanged):
+        netcdf.read_slice(plan, 'sha256:' + '0' * 64, batch)
+    with patch.object(netcdf, 'stage_source_file') as stage:
+        for invalid in [[], [selection], [selection] * 5, [selection, batch],
+                        [selection, dict(selection, variable='/temperature')],
+                        [dict(selection, width=64, height=64)] * 4]:
+            with pytest.raises(netcdf.SliceSelectionError):
+                netcdf.read_slice(plan, version, {'batch': invalid})
+        stage.assert_not_called()
+    with pytest.raises(netcdf.SliceSelectionError):
+        netcdf.read_slice(plan, version, {'batch': [selection, dict(selection, y=99)]})
     for change in [{'depth_indices': [0, 0]}, {'depth_indices': [0, 2]},
                    {'columns': [[0, 0], [1, 4], [1, 2]]}, {'columns': [[0, 0], [1, 0]]}]:
         with pytest.raises(netcdf.SliceSelectionError):

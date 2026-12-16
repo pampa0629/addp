@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).with_name("changed-gate.py")
@@ -148,6 +149,7 @@ class ChangedGateTest(unittest.TestCase):
         self.assertEqual(["go=true", "cdc=false"], outputs("sample/backend/go.mod", remove=True))
         self.assertEqual(["go=true", "cdc=false"], outputs("monolith/go.mod"))
         self.assertEqual(["go=false", "cdc=false"], outputs("monolith/Dockerfile.prebuilt"))
+        self.assertEqual(["go=false", "cdc=false"], outputs("monolith/deployment.py"))
         self.assertEqual(["go=true", "cdc=false"], outputs("monolith/cmd/server/testdata/fixture.json"))
         self.assertEqual(["go=true", "cdc=false"], outputs("monolith/cmd/server/main.go"))
 
@@ -189,7 +191,7 @@ class ChangedGateTest(unittest.TestCase):
         self.assertEqual({"model3d_workflow", "document_workflow", "jupyter"}, selected([
             "common/format/plugins/fbx/testdata/composition-cases.json", "scripts/dev/jupyter-env.sh",
             "business/fixtures/manager/addp_online_preview_fixture.pptx"]))
-        self.assertEqual({"pointcloud_workflow", "geopython_workflow", "raster_mosaic_runtime"},
+        self.assertEqual({"ai_workflow", "pointcloud_workflow", "geopython_workflow", "raster_mosaic_runtime"},
                          selected(["scripts/dev/lifecycle-lock.sh"]))
         for path in ("manager/backend/cmd/app/main.go", "manager/backend/cmd/server/main.go",
                      "manager/raster-mosaic-runtime/runtime/auth.py", "manager/backend/internal/service/raster_mosaic_tile_service.go",
@@ -210,7 +212,9 @@ class ChangedGateTest(unittest.TestCase):
         self.assertEqual({"supermap_workflow"}, selected(["scripts/test/supermap-sgm-probe.py"], "schedule", based_schedule=True))
         self.assertEqual({"geopython_workflow"}, selected(["engines/geopython-workflow/operators/netcdf.py"]))
         self.assertEqual(set(), selected(["common/format/plugins/netcdf/plugin.go"]))
-        python_jobs = {"geopython_workflow", "math_workflow", "pointcloud_workflow", "model3d_workflow",
+        self.assertEqual({"ai_workflow"}, selected(["engines/ai-workflow/segmentation.py"]))
+        self.assertEqual({"ai_workflow"}, selected(["engines/ai-workflow/requirements.txt"], "schedule", based_schedule=True))
+        python_jobs = {"ai_workflow", "geopython_workflow", "math_workflow", "pointcloud_workflow", "model3d_workflow",
                        "document_workflow", "jupyter", "spark_workflow"}
         self.assertEqual(python_jobs, selected(["common-python/pyproject.toml"]))
         all_jobs = python_jobs | {"raster_mosaic_runtime", "supermap_workflow"}
@@ -261,6 +265,25 @@ class ChangedGateTest(unittest.TestCase):
                 self.assertFalse(MODULE.documentation_only(samples[0] + [path]))
                 self.assertFalse(MODULE.documentation_only(["AGENTS.md", path]))
         self.assertFalse(MODULE.documentation_only([]))
+
+    def test_workflow_design_docs_keep_code_and_unreviewed_contracts_out_of_t0(self):
+        docs = [
+            "docs/README.md", "docs/concepts/addp引擎体系图.md", "docs/concepts/addp术语表.md",
+            "docs/concepts/glossary/工作流与空间计算.md", "docs/concepts/glossary/智能体与语义.md",
+            "docs/spec/addp AI推理接口规范.md", "docs/spec/addp工作流计算引擎接口规范.md",
+            "docs/spec/workflow/智能计算工作流.md",
+        ]
+        self.assertTrue(MODULE.documentation_only(docs))
+        for path in docs:
+            self.assertTrue(MODULE.documentation_only([path]))
+        table = "common/format/external/table.go"
+        self.assertTrue(MODULE.external_table_format_only([table, "docs/concepts/addp术语表.md"]))
+        self.assertFalse(MODULE.external_table_format_only([table, *docs]))
+        for other in ("docs/spec/workflow/栅格算子契约.md", "docs/concepts/addp数据类型和格式体系图.md",
+                      "engines/docs/workflow_operator_contract.py", ".github/workflows/platform-ci.yml",
+                      "docs/spec/builtin-formats/GeoPackage.md", "common/format/external/table.go"):
+            with self.subTest(path=other):
+                self.assertFalse(MODULE.documentation_only([*docs, other]))
 
     def test_registered_business_readme_runs_only_the_documentation_gate(self):
         def git(*args):
@@ -313,7 +336,10 @@ class ChangedGateTest(unittest.TestCase):
         guide = "docs/guide/addp部署和开发步骤.md"
         base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
         output = self.repository / ".git/scope-output"
-        for path, expected in ((guide, "documentation"), ("scripts/infra/up.sh", "full")):
+        for path, expected in ((guide, "documentation"),
+                               ("monolith/deployment.py", "build-registration"),
+                               ("scripts/ci/check-build-registration_test.py", "build-registration"),
+                               ("scripts/infra/up.sh", "full")):
             target = self.repository / path
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text("# GeoServer\n", encoding="utf-8")
@@ -326,14 +352,52 @@ class ChangedGateTest(unittest.TestCase):
                     "ADDP_CI_EVENT": event, "ADDP_CI_PR_BASE": base, "ADDP_CI_BEFORE": base,
                     "ADDP_CI_HEAD": "HEAD", "GITHUB_OUTPUT": str(output),
                 })
-                self.assertEqual(f"scope={expected}\nbase={base}\nplatform_checks={expected}\n", output.read_text())
+                scope = "documentation" if expected == "documentation" else "full"
+                self.assertEqual(f"scope={scope}\nbase={base}\nplatform_checks={expected}\n", output.read_text())
             plan = subprocess.check_output([sys.executable, str(SCRIPT), "--repository", str(self.repository),
                                             "--base-ref", base, "--dry-run"], text=True)
-            self.assertEqual(expected == "documentation", "make test-dev-environment" in plan)
+            self.assertEqual(expected != "full", "make test-dev-environment" in plan)
+            self.assertEqual(int(expected == "build-registration"), plan.count("make test-build-registration"))
             self.assertEqual(expected == "full", "make test-platform" in plan)
         self.assertFalse(MODULE.documentation_only([guide, "AGENTS.md"]))
         self.assertFalse(MODULE.documentation_only(["docs/guide/addp IAM三员初始化操作指南.md"]))
         self.assertFalse(MODULE.external_table_format_only(["common/format/external/table.go", guide]))
+
+    def test_build_registration_selects_only_consumed_inputs_and_propagates_failure(self):
+        site = "monolith/deployment.py"
+        for path in (site, *MODULE.BUILD_REGISTRATION_TESTS):
+            self.assertTrue(MODULE.build_registration_only([path]))
+        for path in ("Makefile", "scripts/ci/select-image-services.py", ".github/workflows/platform-ci.yml",
+                     "common/client/api.go", "monolith/Dockerfile.prebuilt", "docs/guide/other.md"):
+            self.assertFalse(MODULE.build_registration_only([site, path]), path)
+        target = self.repository / site
+        target.parent.mkdir()
+        target.write_text('# [not a Markdown link](missing.md)\n')
+        command = [sys.executable, str(SCRIPT), "--repository", str(self.repository)]
+        plan = subprocess.check_output(command + ["--dry-run"], text=True)
+        self.assertIn("make test-build-registration", plan)
+        self.assertNotIn("make test-dev-environment", plan)
+        self.assertNotIn("make test-platform", plan)
+        failed = subprocess.run(command, capture_output=True, text=True)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("test-build-registration", failed.stderr)
+        guide = self.repository / MODULE.DEPLOYMENT_GUIDE
+        guide.parent.mkdir(parents=True)
+        guide.write_text("[missing](missing.md)\n")
+        failed = subprocess.run(command, capture_output=True, text=True)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("missing repository link target", failed.stderr)
+
+    def test_build_registration_requires_the_selected_changed_gate(self):
+        workflow = (SCRIPT.parents[2] / ".github/workflows/platform-ci.yml").read_text()
+        job = workflow.split("  platform-consistency:\n", 1)[1].split("  platform-build-scope:\n", 1)[0]
+        step, = [s for s in job.split("      - name: ") if "        id: build-registration-gate\n" in s]
+        self.assertIn("if: steps.changed-whitespace.outputs.platform_checks == 'build-registration'", step)
+        self.assertIn("BASE_REF: ${{ steps.changed-whitespace.outputs.base }}", step)
+        self.assertIn("run: make test-changed", step)
+        self.assertNotIn("continue-on-error:", step)
+        self.assertIn("BUILD_REGISTRATION: ${{ steps.build-registration-gate.outcome }}", job)
+        self.assertIn("build-registration) result=$BUILD_REGISTRATION ;;", job)
 
     def test_book_changes_run_only_the_book_gate_until_product_inputs_are_present(self):
         def git(*args):
@@ -416,13 +480,63 @@ class ChangedGateTest(unittest.TestCase):
         self.assertEqual(checks[0].splitlines()[1:6], [
             "        id: selector-gate",
             "        if: steps.changed-whitespace.outputs.platform_checks == 'selector'",
+            "        env:",
+            "          SELECTOR_SUITE: ${{ steps.changed-whitespace.outputs.selector_suite }}",
             "        run: |",
-            "          make test-frontend-ci-registration test-online-registration-unit test-t2-ci-registration",
-            "          python3 scripts/test/module-gate_test.py",
         ])
+        command = checks[0].split("        run: |\n", 1)[1]
+        stub = 'make() { echo "make $*"; }\npython3() { echo "python3 $*"; }\n'
+        full = ["make test-frontend-ci-registration test-online-registration-unit test-t2-ci-registration",
+                "python3 scripts/test/module-gate_test.py"]
+        frontend = ["make test-frontend-ci-registration"]
+        for suite, expected in (("module-test", frontend), ("change-test", frontend),
+                                ("online", ["make test-frontend-ci-registration test-online-registration-unit"]),
+                                ("all", full), ("", full), ("unknown", full)):
+            with self.subTest(suite=suite):
+                env = {**os.environ, "SELECTOR_SUITE": suite}
+                result = subprocess.run(["bash", "-e", "-c", stub + command], env=env, check=True,
+                                        text=True, capture_output=True)
+                self.assertEqual(expected, result.stdout.splitlines())
+                failed = subprocess.run(["bash", "-e", "-c", "make() { return 17; }\npython3() { return 17; }\n" + command],
+                                        env=env, capture_output=True)
+                self.assertEqual(failed.returncode, 17)
         self.assertNotIn("continue-on-error:", checks[0])
         self.assertIn("SELECTOR: ${{ steps.selector-gate.outcome }}", job)
         self.assertIn("selector) result=$SELECTOR ;;", job)
+
+    def test_selector_suite_requires_an_exclusive_diff(self):
+        def git(*args):
+            return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                                            *args], cwd=self.repository, text=True).strip()
+
+        module = "scripts/ci/select-module-gate_test.py"
+        change = "scripts/test/changed-gate_test.py"
+        online = "scripts/ci/check-online-ci-registration.py"
+        spec = "docs/spec/testing/CI与交付规范.md"
+        output = self.repository / ".git" / "selection"
+        for names, expected in (
+            ((module,), "module-test"), ((change, spec), "change-test"),
+            ((online, "scripts/ci/check-online-ci-registration_test.py", spec), "online"),
+            ((module, change), "all"), ((online, module), "all"), ((module, "sample/backend/service.go"), None),
+        ):
+            base = git("rev-parse", "HEAD")
+            for name in names:
+                path = self.repository / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(f"# {base}\n")
+            git("add", ".")
+            git("commit", "-qm", "inputs")
+            for kind in ("pull_request", "push", "schedule"):
+                with self.subTest(names=names, event=kind):
+                    output.write_text("")
+                    MODULE.select_platform_scope(self.repository, {
+                        "ADDP_CI_HEAD": "HEAD", "ADDP_CI_EVENT": kind, "ADDP_CI_PR_BASE": base,
+                        "ADDP_CI_BEFORE": base, "GITHUB_REF": "refs/pull/1/head", "GITHUB_OUTPUT": str(output),
+                    })
+                    fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                    suite = expected if kind != "schedule" else None
+                    self.assertEqual(fields.get("selector_suite"), suite)
+                    self.assertEqual(fields["platform_checks"], "selector" if suite else "full")
 
     def test_go_package_tests_keep_workspace_but_only_preflight_platform(self):
         def git(*args):
@@ -449,6 +563,88 @@ class ChangedGateTest(unittest.TestCase):
         output.write_text("")
         MODULE.select_platform_scope(self.repository, env | {"ADDP_CI_EVENT": "workflow_dispatch"})
         self.assertIn("platform_checks=full", output.read_text())
+
+    def test_backend_platform_checks_require_one_area_and_valid_documentation(self):
+        def git(*args):
+            return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                                            *args], cwd=self.repository, text=True).strip()
+
+        output = self.repository / ".git" / "selection"
+        registry = "system/backend/internal/service/module_registry_service.go"
+        doc = "docs/spec/addp模块服务运行日志规范.md"
+        queue = "orchestrator/backend/internal/service/execution_advance.go"
+        for files, expected in (
+            ((registry, doc, "system/backend/internal/middleware/logger_test.go"), "system"),
+            (("system/backend/internal/repository/engine_address_mysql_test.go",
+              "system/backend/internal/repository/engine_capabilities_postgres_test.go",
+              "system/backend/internal/repository/engine_repository.go",
+              "system/backend/internal/repository/module_registry_repository.go",
+              "system/backend/internal/service/engine_service.go",
+              "system/backend/internal/service/health_checker_test.go",
+              "system/backend/internal/service/module_registry_observation_test.go"), "system"),
+            (("common/execution/events.go", "common/execution/events_test.go",
+              "transfer/backend/internal/service/execution_service.go",
+              "transfer/backend/internal/service/execution_service_test.go"), "transfer"),
+            (("common/execution/events.go", "common/execution/lease.go"), "full"),
+            (("transfer/backend/internal/service/execution_service.go", registry), "full"),
+            (("system/backend/internal/service/engine_service.go", "system/backend/internal/api/router.go"), "full"),
+            ((queue, "orchestrator/backend/internal/service/execution_ownership.go"), "orchestrator"),
+            ((registry, "system/backend/internal/repository/module_declaration_postgres_test.go",
+              "system/backend/internal/service/module_registry_configuration_test.go",
+              "system/backend/internal/service/module_registry_watch.go",
+              "system/backend/internal/service/module_registry_watch_test.go"), "system"),
+            (("gateway/internal/module_discovery.go", "gateway/internal/module_renewal_test.go",
+              "gateway/internal/proxy/proxy.go"), "gateway"),
+            (("gateway/internal/module_discovery.go", "gateway/internal/middleware/auth.go"), "full"),
+            (("gateway/internal/proxy/proxy.go", registry), "full"),
+            (("business/scripts/online-raster-profile-curvature-fixture.py",
+              "engines/geopython-workflow/test_online_profile_curvature_fixture.py"), "raster-curvature"),
+            (("business/scripts/online-raster-curvature-fixture.py",
+              "business/scripts/online-raster-profile-curvature-fixture.py",
+              "business/scripts/online-raster-plan-curvature-fixture.py",
+              "business/scripts/online-raster-tangential-curvature-fixture.py",
+              "engines/geopython-workflow/test_online_curvature_fixture.py"), "raster-curvature"),
+            (("business/scripts/online-raster-unknown-curvature-fixture.py",), "full"),
+            (("business/scripts/online-raster-curvature-fixture.py",
+              "engines/geopython-workflow/operators/raster_compute.py"), "full"),
+            (("engines/geopython-workflow/test_online_plan_curvature_fixture.py", "common-python/pyproject.toml"), "full"),
+            (("business/scripts/online-raster-profile-curvature-fixture.py", "business/scripts/start.sh"), "full"),
+            ((registry, queue), "full"),
+            ((registry, "system/backend/internal/api/router.go"), "full"),
+            ((queue, "orchestrator/backend/internal/service/execution_migration.go"), "full"),
+            ((registry, ".github/workflows/platform-ci.yml"), "full"),
+            ((doc,), "full"),
+        ):
+            base = git("rev-parse", "HEAD")
+            for name in files:
+                path = self.repository / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(base + "\n")
+                git("add", name)
+            git("commit", "-qm", expected)
+            env = {"ADDP_CI_PR_BASE": base, "ADDP_CI_BEFORE": base, "ADDP_CI_HEAD": "HEAD",
+                   "GITHUB_OUTPUT": str(output)}
+            for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
+                with self.subTest(files=files, event=event):
+                    output.write_text("")
+                    MODULE.select_platform_scope(self.repository, env | {"ADDP_CI_EVENT": event})
+                    checks = expected if event in ("pull_request", "push") else "full"
+                    self.assertIn("scope=full", output.read_text().splitlines())
+                    self.assertIn("platform_checks=" + checks, output.read_text().splitlines())
+                    targets = [line for line in output.read_text().splitlines() if line.startswith("curvature_targets=")]
+                    if checks == "raster-curvature":
+                        prefixes = ("profile-",) if len(files) == 2 else ("", "plan-", "profile-", "tangential-")
+                        self.assertEqual(["curvature_targets=" + " ".join(
+                            f"test-raster-{prefix}curvature-online-runner" for prefix in prefixes
+                        )], targets)
+                    else:
+                        self.assertEqual([], targets)
+
+        (self.repository / doc).write_text("[broken](missing.md)\n")
+        (self.repository / registry).write_text("package service\n")
+        git("commit", "-qam", "broken link")
+        with self.assertRaisesRegex(MODULE.MODULE_GATE.ModuleGateError, "missing repository link"):
+            MODULE.select_platform_scope(self.repository, env | {"ADDP_CI_EVENT": "push"})
 
     def test_frontend_platform_checks_preserve_direct_gates_and_label_consumers(self):
         def git(*args):
@@ -1100,6 +1296,7 @@ class ChangedGateTest(unittest.TestCase):
 
     def test_independent_ci_controls_do_not_expand_module_selection(self) -> None:
         paths = [
+            "scripts/ci/check-build-registration_test.py", "scripts/ci/select-image-services_test.py",
             ".github/workflows/infra-minio-cache.yml", "scripts/ci/minio-build-cache_test.py",
             "scripts/ci/check-engine-startup-isolation.py", "scripts/ci/check-engine-startup-isolation_test.py",
         ]
@@ -1110,6 +1307,20 @@ class ChangedGateTest(unittest.TestCase):
                     self.repository, paths + ["sample/src/example.go"], frontend=frontend,
                 ))
 
+    def test_plan_reads_all_gate_inputs_once_and_refreshes_untracked_changes(self):
+        gate = self.repository / "scripts/test/other-input-gate.sh"
+        gate.parent.mkdir(parents=True)
+        gate.write_text("# ADDP_T2_INPUT_FILES=sample/query.sql\n")
+        paths = ["sample/query.sql"]
+        with patch.object(MODULE.MODULE_GATE, "repository_files", wraps=MODULE.MODULE_GATE.repository_files) as scan:
+            commands = [step.command for step in MODULE.plan_changed(self.repository, paths)]
+        scan.assert_called_once()
+        self.assertIn(("make", "test-other-frontend"), commands)
+        self.assertIn(("make", "test-sample-frontend"), commands)
+        gate.unlink()
+        self.assertNotIn(("make", "test-other-frontend"),
+                         [step.command for step in MODULE.plan_changed(self.repository, paths)])
+
     def test_changed_files_between_uses_merge_base_range(self) -> None:
         base = subprocess.run(
             ["git", "rev-parse", "HEAD"],
@@ -1118,6 +1329,7 @@ class ChangedGateTest(unittest.TestCase):
             capture_output=True,
             text=True,
         ).stdout.strip()
+        self.assertEqual([], MODULE.changed_files_between(self.repository, base, "HEAD"))
         (self.repository / "sample/new.go").write_text("package sample\n", encoding="utf-8")
         subprocess.run(["git", "add", "."], cwd=self.repository, check=True)
         subprocess.run(
@@ -1129,6 +1341,11 @@ class ChangedGateTest(unittest.TestCase):
             ["sample/new.go"],
             MODULE.changed_files_between(self.repository, base, "HEAD"),
         )
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+        with patch.object(MODULE, "git_paths", wraps=MODULE.git_paths) as diff:
+            MODULE.changed_files_between(self.repository, base, head).clear()
+            self.assertEqual(["sample/new.go"], MODULE.changed_files_between(self.repository, base, head))
+        diff.assert_called_once()
 
     def test_changed_files_include_tracked_and_untracked_worktree_changes(self) -> None:
         (self.repository / "sample/backend/go.mod").write_text("changed\n", encoding="utf-8")

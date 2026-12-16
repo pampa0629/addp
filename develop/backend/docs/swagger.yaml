@@ -829,6 +829,9 @@ definitions:
       updated_by:
         example: 1
         type: integer
+      version:
+        example: 1
+        type: integer
     type: object
   github_com_addp_develop_backend_internal_models.DevTaskExecutionConfigSwagger:
     properties:
@@ -906,6 +909,9 @@ definitions:
         example: "2026-06-24T12:00:00Z"
         type: string
       updated_by:
+        example: 1
+        type: integer
+      version:
         example: 1
         type: integer
     type: object
@@ -1200,13 +1206,6 @@ definitions:
       description:
         example: 示例工作流
         type: string
-      dev_type:
-        enum:
-        - query
-        - workflow
-        - script
-        example: workflow
-        type: string
       display_name:
         example: 城市缓冲区工作流
         type: string
@@ -1373,8 +1372,11 @@ definitions:
       target_engine_id:
         example: 15
         type: integer
+      version:
+        type: integer
     required:
     - target_engine_id
+    - version
     type: object
   github_com_addp_develop_backend_internal_models.RebindWorkflowStorageEngineSwaggerResponse:
     properties:
@@ -1408,6 +1410,13 @@ definitions:
           $ref: '#/definitions/github_com_addp_develop_backend_internal_models.CatalogReferenceResolution'
         type: array
     type: object
+  github_com_addp_develop_backend_internal_models.RestoreTaskRevision:
+    properties:
+      version:
+        type: integer
+    required:
+    - version
+    type: object
   github_com_addp_develop_backend_internal_models.StorageEngineDescriptorSwagger:
     properties:
       connection_status:
@@ -1425,6 +1434,88 @@ definitions:
       name:
         example: Business Doris
         type: string
+    type: object
+  github_com_addp_develop_backend_internal_models.SubmitTaskRevision:
+    properties:
+      message:
+        maxLength: 500
+        type: string
+      version:
+        type: integer
+    required:
+    - message
+    - version
+    type: object
+  github_com_addp_develop_backend_internal_models.TaskDraft:
+    properties:
+      content:
+        type: object
+      dev_type:
+        type: string
+      editor_layout:
+        type: object
+      execution_config:
+        type: object
+      timeout:
+        type: integer
+    type: object
+  github_com_addp_develop_backend_internal_models.TaskRevisionDetail:
+    properties:
+      content_hash:
+        type: string
+      draft:
+        $ref: '#/definitions/github_com_addp_develop_backend_internal_models.TaskDraft'
+      message:
+        type: string
+      revision_number:
+        type: integer
+      submitted_at:
+        type: string
+      submitted_by:
+        type: integer
+    type: object
+  github_com_addp_develop_backend_internal_models.TaskRevisionInfo:
+    properties:
+      content_hash:
+        type: string
+      message:
+        type: string
+      revision_number:
+        type: integer
+      submitted_at:
+        type: string
+      submitted_by:
+        type: integer
+    type: object
+  github_com_addp_develop_backend_internal_models.TaskRevisionList:
+    properties:
+      data:
+        items:
+          $ref: '#/definitions/github_com_addp_develop_backend_internal_models.TaskRevisionInfo'
+        type: array
+      page:
+        type: integer
+      page_size:
+        type: integer
+      total:
+        type: integer
+      total_pages:
+        type: integer
+    type: object
+  github_com_addp_develop_backend_internal_models.TaskRevisionResult:
+    properties:
+      content_hash:
+        type: string
+      message:
+        type: string
+      revision_number:
+        type: integer
+      submitted_at:
+        type: string
+      submitted_by:
+        type: integer
+      version:
+        type: integer
     type: object
   github_com_addp_develop_backend_internal_models.ToolApprovalDecisionRequest:
     properties:
@@ -1502,6 +1593,10 @@ definitions:
       timeout:
         example: 300
         type: integer
+      version:
+        type: integer
+    required:
+    - version
     type: object
   github_com_addp_develop_backend_internal_models.UploadNotebookSwaggerResponse:
     properties:
@@ -1853,6 +1948,42 @@ definitions:
         type: array
       workflow_engine_id:
         type: integer
+    type: object
+  inference.ResolveProfileResponse:
+    properties:
+      deployment_id:
+        type: string
+      dimension:
+        type: integer
+      model_profile_id:
+        type: string
+      profile_version:
+        type: integer
+      schema_version:
+        type: string
+    type: object
+  inference.SemanticExecution:
+    properties:
+      attempt:
+        type: integer
+      authorization_id:
+        example: "0"
+        type: string
+      connection_version:
+        example: "0"
+        type: string
+      dispatch_sha256:
+        type: string
+      engine_id:
+        example: "0"
+        type: string
+      execution_id:
+        type: string
+      profile:
+        $ref: '#/definitions/inference.ResolveProfileResponse'
+      tenant_id:
+        example: "0"
+        type: string
     type: object
   internal_api.ExecutionLogsResponse:
     properties:
@@ -4693,6 +4824,55 @@ paths:
       x-addp-auth-mode: permission
       x-addp-required-permissions:
       - develop.production_receipt.read
+  /runtime/semantic-executions/{execution_id}:
+    get:
+      description: 仅同租户 Inference 可回查当前工作流尝试及其冻结档案。 | Only same-tenant Inference may
+        check the current workflow attempt and pinned profile.
+      parameters:
+      - description: 执行 UUID | Execution UUID
+        in: path
+        name: execution_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/inference.SemanticExecution'
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "401":
+          description: Unauthorized
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "403":
+          description: Forbidden
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      security:
+      - BearerAuth: []
+      summary: 核验语义分割执行绑定 | Verify a live semantic execution binding
+      tags:
+      - Execution authorization
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - develop.semantic_execution.read
   /settings/execution-policy:
     get:
       produces:
@@ -4990,9 +5170,13 @@ paths:
             export method
           schema:
             $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "404":
+          description: 任务不存在 | Task not found
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
         "409":
-          description: 脱敏方式或当前角色资格不可用 | Masking method or current role eligibility
-            unavailable
+          description: 草稿已更新或脱敏方式、角色资格不可用 | Draft conflict or unavailable masking
+            method or role
           schema:
             $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
       summary: 更新开发任务 | Update development task
@@ -5052,6 +5236,187 @@ paths:
       - develop.notebook.execute
       x-addp-required-permissions:
       - develop.task.execute
+  /task-definitions/{id}/revisions:
+    get:
+      parameters:
+      - description: 任务 ID | Task ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: 页码 | Page
+        in: query
+        name: page
+        type: integer
+      - description: 每页数量 | Page size
+        in: query
+        name: page_size
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 版本摘要 | Revision summaries
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.TaskRevisionList'
+        "400":
+          description: 无法查询版本 | Cannot list revisions
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "404":
+          description: 无法查询版本 | Cannot list revisions
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "500":
+          description: 无法查询版本 | Cannot list revisions
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+      summary: 查询任务版本历史 | List saved task revisions
+      tags:
+      - DevTask
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - develop.task.read
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 任务 ID | Task ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: 当前版本与说明 | Current version and message
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_addp_develop_backend_internal_models.SubmitTaskRevision'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 提交结果 | Submitted revision
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.TaskRevisionResult'
+        "400":
+          description: 提交失败或草稿冲突 | Submission failed or draft conflict
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "404":
+          description: 提交失败或草稿冲突 | Submission failed or draft conflict
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "409":
+          description: 提交失败或草稿冲突 | Submission failed or draft conflict
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "500":
+          description: 提交失败或草稿冲突 | Submission failed or draft conflict
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+      summary: 提交已保存的任务草稿 | Submit the saved task draft
+      tags:
+      - DevTask
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - develop.task.read
+      - develop.task.update
+  /task-definitions/{id}/revisions/{number}:
+    get:
+      parameters:
+      - description: 任务 ID | Task ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: 版本号 | Revision number
+        in: path
+        name: number
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 历史定义 | Historical definition
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.TaskRevisionDetail'
+        "400":
+          description: 无法读取版本 | Cannot read revision
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "404":
+          description: 无法读取版本 | Cannot read revision
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "500":
+          description: 无法读取版本 | Cannot read revision
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+      summary: 获取指定任务版本 | Get a task revision
+      tags:
+      - DevTask
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - develop.task.read
+  /task-definitions/{id}/revisions/{number}/restore:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 任务 ID | Task ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: 版本号 | Revision number
+        in: path
+        name: number
+        required: true
+        type: integer
+      - description: 当前并发版本 | Current draft version
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_addp_develop_backend_internal_models.RestoreTaskRevision'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 恢复后的草稿 | Restored draft
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.DevTaskSwagger'
+        "400":
+          description: 恢复失败或草稿冲突 | Restore failed or draft conflict
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "403":
+          description: 恢复失败或草稿冲突 | Restore failed or draft conflict
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "404":
+          description: 恢复失败或草稿冲突 | Restore failed or draft conflict
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "409":
+          description: 恢复失败或草稿冲突 | Restore failed or draft conflict
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "500":
+          description: 恢复失败或草稿冲突 | Restore failed or draft conflict
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+      summary: 恢复任务版本到草稿 | Restore a task revision to the draft
+      tags:
+      - DevTask
+      x-addp-auth-mode: permission
+      x-addp-conditional-permissions:
+      - transfer.task.execute
+      x-addp-required-permissions:
+      - develop.task.read
+      - develop.task.update
   /task-definitions/{id}/storage-engine-bindings:
     get:
       description: 返回任务 content 中标准 ResourceLocator 的当前 Engine 引用、可用状态和兼容候选；不改变工作流运行引擎绑定。|

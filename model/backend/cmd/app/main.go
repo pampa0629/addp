@@ -22,7 +22,6 @@ import (
 	modelmigration "github.com/addp/model/internal/migration"
 	"github.com/addp/model/internal/repository"
 	"github.com/addp/model/internal/service"
-	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 )
 
@@ -48,17 +47,6 @@ func Run(parent context.Context) error {
 	}
 	if err := schema.Require(db, "model", modelmigration.SchemaVersion); err != nil {
 		return fmt.Errorf("Failed to verify Model database: %w", err)
-	}
-
-	// 连接 Redis
-	var redisClient *redis.Client
-	if cfg.RedisHost != "" {
-		redisClient = redis.NewClient(&redis.Options{
-			Addr:     fmt.Sprintf("%s:%s", cfg.RedisHost, cfg.RedisPort),
-			Password: cfg.RedisPassword,
-			DB:       cfg.RedisDB,
-		})
-		defer redisClient.Close()
 	}
 
 	serviceTokenSource, err := commonClient.NewOAuthServiceTokenSource(
@@ -106,8 +94,6 @@ func Run(parent context.Context) error {
 	materializationSvc := service.NewMaterializationService(systemClient, logicalTableRepo, logicalTableSvc)
 	materializationSvc.SetExecutionAuthorizationIssuer(commonClient.NewSystemExecutionAuthorizationClient(cfg.SystemURL, nil))
 	catalogResourceSvc := service.NewCatalogResourceService(catalogResourceRepo)
-	materializationDone := materializationSvc.StartMaterializationRunner(runtimeContext)
-	defer func() { stopRuntime(); <-materializationDone }()
 	cleanupSvc := service.NewCleanupService(db, systemClient)
 	if err := cleanupSvc.Start(runtimeContext); err != nil {
 		log.Printf("Model 资源回收执行方启动失败: %v", err)
@@ -130,7 +116,6 @@ func Run(parent context.Context) error {
 		catalogResourceSvc,
 		taskExecutionRepo,
 		cfg.SystemURL,
-		redisClient,
 		lifecycleController,
 	)
 
@@ -163,6 +148,9 @@ func Run(parent context.Context) error {
 	})
 	lifecycleController.AttachRegistration(registration)
 	modulelifecycle.CancelRuntimeOnFatal(registration, stopRuntime)
+
+	materializationDone := materializationSvc.StartMaterializationRunner(runtimeContext, registration.IsRegistered)
+	defer func() { stopRuntime(); <-materializationDone }()
 
 	// 阻塞主 goroutine
 	<-runtimeContext.Done()

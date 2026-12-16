@@ -66,8 +66,7 @@ def execution_reference_candidates(text: str) -> tuple[tuple[str, bool], ...]:
                  if re.fullmatch(r"[.\w-]+(?:/[.\w*-]+)*", candidate) and ".." not in Path(candidate).parts)
 
 
-def execution_runner_ci_inputs(repository: Path, changed_files: tuple[str, ...] = ()) -> set[str]:
-    """Follow executed Python imports; static source reads are inputs, not programs."""
+def execution_source_files(repository: Path, changed_files: tuple[str, ...]) -> set[str]:
     # Use the same source inventory as changed-gate: tracked files (including
     # fixtures) plus new, non-ignored files. A running developer's PID/binary
     # files are runtime state, even when a source guard mentions their paths.
@@ -75,10 +74,18 @@ def execution_runner_ci_inputs(repository: Path, changed_files: tuple[str, ...] 
         ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
         cwd=repository, capture_output=True, check=True,
     )
-    source_files = {*result.stdout.decode().split("\0"), *changed_files}
+    return {*result.stdout.decode().split("\0"), *changed_files}
+
+
+def execution_runner_ci_inputs(repository: Path, changed_files: tuple[str, ...] = ()) -> set[str]:
     commands = make_target_commands((repository / "Makefile").read_text(), "test-execution-online-ci-runner")
     if not commands:
         raise RegistrationError("Execution runner canonical Make target is missing")
+    return execution_command_inputs(repository, commands, execution_source_files(repository, changed_files))
+
+
+def execution_command_inputs(repository: Path, commands: str, source_files: set[str]) -> set[str]:
+    """Follow executed Python imports; static source reads are inputs, not programs."""
     inputs = {"Makefile", ".node-version", ".github/workflows/platform-ci.yml",
               ".github/actions/ci-gate-summary/action.yml", "scripts/ci/check-online-ci-registration.py"}
     pending = [(path, path.endswith((".py", ".sh"))) for path in re.findall(r"[\w.-]+(?:/[\w.*-]+)+", commands)]
@@ -116,10 +123,65 @@ def execution_runner_ci_inputs(repository: Path, changed_files: tuple[str, ...] 
             values = [str(directory / candidate)]
             if "/" in candidate:
                 values.append(candidate)
+            # GeoPython runs from the engine root. Only follow imports from
+            # executed code, not from source files read by registration tests.
+            if imported and candidate in {"operators/raster_compute.py", "test_raster_compute.py"}:
+                values.append("engines/geopython-workflow/" + candidate)
             for value in values:
                 if value in source_files and (value not in inputs or imported and value not in parsed):
                     pending.append((value, imported))
     return inputs
+
+
+def curvature_targets(files: list[str]) -> list[str]:
+    """Only reviewed fixture pairs qualify. Never pass a diff path to Make."""
+    owners = {
+        path: f"test-raster-{prefix}curvature-online-runner"
+        for prefix in ("", "profile-", "plan-", "tangential-")
+        for path in (
+            f"business/scripts/online-raster-{prefix}curvature-fixture.py",
+            f"engines/geopython-workflow/test_online_{prefix.replace('-', '_')}curvature_fixture.py",
+        )
+    }
+    return sorted({owners[path] for path in files}) if set(files) <= owners.keys() else []
+
+
+def execution_targets(repository: Path, files: list[str]) -> list[str]:
+    """Keep every consumer of the reviewed fixtures, including indirect imports."""
+    full = ["test-execution-online-ci-runner"]
+    if not curvature_targets(files):
+        return full
+    source = (repository / "Makefile").read_text()
+    roots = [entry for entry in make_target_definitions(source) if entry[0] == full[0]]
+    if len(roots) != 1:
+        return full
+    _, dependencies, body, _ = roots[0]
+    children = dependencies.split("#", 1)[0].split()
+    inventory = execution_source_files(repository, tuple(files))
+    if "$(MAKE)" in body or execution_command_inputs(repository, body, inventory).intersection(files):
+        return full
+    selected = []
+    uncovered = set(files)
+    for target in children:
+        if not re.fullmatch(r"test-[a-z0-9-]+", target):
+            return full
+        commands = make_target_commands(source, target)
+        if not commands:
+            return full
+        hits = execution_command_inputs(repository, commands, inventory).intersection(files)
+        if hits:
+            selected.append(target)
+            uncovered.difference_update(hits)
+    return full if uncovered else selected
+
+
+def run_execution_checks(repository: Path, environment: dict[str, str]) -> None:
+    selection = runpy.run_path(str(Path(__file__).parents[1] / "test/changed-gate.py"))
+    base = selection["ci_change_base"](repository, environment)
+    files = selection["changed_files_between"](repository, base, environment["ADDP_CI_HEAD"]) if base else []
+    targets = execution_targets(repository, files)
+    print("Execution checks: make", *targets, flush=True)
+    subprocess.run(["make", *targets], cwd=repository, check=True)
 
 
 def select_execution_runner(repository: Path, environment: dict[str, str]) -> None:
@@ -140,10 +202,25 @@ def select_execution_runner(repository: Path, environment: dict[str, str]) -> No
     if platform in files and "execution-online-ci-runner" in registration["unchanged_platform_jobs"](repository, base, head):
         files.remove(platform)
     focused_ci = registration["frontend_and_evidence_paths"](repository, base, head, files)
+    focused_ci.update(selection["BUILD_REGISTRATION_TESTS"])
     focused_ci.update(registration["ENGINE_APPROVAL_PATHS"])
     focused_ci.update(registration["CSV_PLUGIN_FILES"])
     focused_ci.update(registration["RELEASE_REGISTRATION"])
     focused_ci.add(registration["MODULE_SELECTOR"])
+    # Image planning and the Transfer worker are not built by the System
+    # and Develop fixtures. Still check for direct reads by the Make graph.
+    focused_ci.add("scripts/ci/select-image-services.py")
+    focused_ci.update(path for path in files if re.fullmatch(
+        r"transfer/backend/internal/continuous/[^/]+\.go", path))
+    # The runner does not test the schema package. Explicit fixture reads
+    # are still selected by the Make input scan below.
+    focused_ci.update(path for path in files if re.fullmatch(r"common/schema/[^/]+_test\.go", path))
+    # GDAL runs the raster implementation and unit suite. Execution checks
+    # preparation fixtures and still follows actual source reads and imports.
+    focused_ci.update({"engines/geopython-workflow/operators/raster_compute.py",
+                       "engines/geopython-workflow/test_raster_compute.py"})
+    # Root browser specs are run by Console. Keep any explicitly read by Execution.
+    focused_ci.update(path for path in files if re.fullmatch(r"console/frontend/e2e/[^/]+\.spec\.js", path))
     # Go package dependencies and dynamically provisioned services stay covered at their owners.
     shared = (
         ".github/", "scripts/", "business/", "console/", "engines/", "graph/",
@@ -231,9 +308,17 @@ def validate_execution_runner_ci(repository: Path) -> None:
         'python3 scripts/ci/check-online-ci-registration.py --repository "." --select-execution-runner',
     ]:
         raise RegistrationError("Execution runner selection must use the canonical input inventory")
+    event_inputs.update(BEFORE="github.event.before", EVENT="github.event_name")
+    if (re.findall(r"(?m)^          ADDP_CI_([A-Z_]+):", steps[3]) != list(event_inputs)
+        or any(f"          ADDP_CI_{key}: ${{{{ {expression} }}}}\n" not in steps[3]
+               for key, expression in event_inputs.items())):
+        raise RegistrationError("Execution checks must use the original event commit range")
     runs = re.findall(r"(?m)^        run: \|\n((?:          .*\n)+)", job)
     if (len(runs) != 1 or len(re.findall(r"(?m)^        run:", job)) != 1
-        or [line.strip() for line in runs[0].splitlines()] != ["make check-node-runtime", "make test-execution-online-ci-runner"]):
+        or [line.strip() for line in runs[0].splitlines()] != [
+            "make check-node-runtime",
+            'python3 scripts/ci/check-online-ci-registration.py --repository "." --run-execution-checks',
+        ]):
         raise RegistrationError("Execution runner must invoke the canonical Make target without masking its exit")
 
 
@@ -10419,9 +10504,14 @@ def validate_focal_square_seven(repository: Path, registered: set[str]) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--repository", type=Path, required=True)
-    parser.add_argument("--select-execution-runner", action="store_true")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--select-execution-runner", action="store_true")
+    modes.add_argument("--run-execution-checks", action="store_true")
     args = parser.parse_args()
     try:
+        if args.run_execution_checks:
+            run_execution_checks(args.repository.resolve(), dict(os.environ))
+            return 0
         if args.select_execution_runner:
             select_execution_runner(args.repository.resolve(), dict(os.environ))
             return 0

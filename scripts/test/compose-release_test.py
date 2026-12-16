@@ -349,7 +349,7 @@ esac""",
         self.assertEqual(runtime["environment"]["SYSTEM_URL"], "http://system-backend:8180")
         self.assertFalse(runtime.get("ports"))
         self.assertFalse(runtime.get("volumes"))
-        manager_base = {"mysql", "redis", "minio", "registry", "manager-search-redis", "search-source"}
+        manager_base = {"mysql", "redis", "minio", "registry", "search-source"}
         self.assertEqual(set(manager["services"]), manager_base | {"meilisearch"})
         self.assertEqual(set(manager_elasticsearch["services"]), manager_base | {"elasticsearch"})
         self.assertEqual(set(cutover["services"]), manager_base | {"meilisearch", "elasticsearch"})
@@ -364,7 +364,7 @@ esac""",
         self.assertNotIn("container_name", search)
         self.assertIn("@sha256:", search["image"])
         infra = all_modules["services"]
-        self.assertEqual(set(infra), {"mysql", "redis", "minio", "registry", "meilisearch", "manager-search-redis", "falkordb", "redpanda"})
+        self.assertEqual(set(infra), {"mysql", "redis", "minio", "registry", "meilisearch", "falkordb", "redpanda"})
         for service in ("falkordb", "redpanda"):
             self.assertFalse(infra[service].get("ports"))
             self.assertNotIn("container_name", infra[service])
@@ -374,9 +374,9 @@ esac""",
         source = manager["services"]["search-source"]
         self.assertEqual(source["environment"]["POSTGRES_DB"], "search_fixture")
         self.assertFalse(source.get("ports"))
-        mounts = manager["services"]["manager-search-redis"]["volumes"]
-        script = next(mount["source"] for mount in mounts if mount["target"] == "/addp/manager-search-redis.sh")
-        self.assertEqual(Path(script).resolve(), ROOT / "scripts/infra/manager-search-redis.sh")
+        mounts = manager["services"]["redis"]["volumes"]
+        script = next(mount["source"] for mount in mounts if mount["target"] == "/addp/redis-authentication.sh")
+        self.assertEqual(Path(script).resolve(), ROOT / "scripts/infra/redis-authentication.sh")
 
     def test_hosted_selection_survives_production_env_loading(self):
         entry = ROOT / "scripts/test/compose-mysql-platform-online.sh"
@@ -757,11 +757,13 @@ if sys.argv[1] == "verify":
         env = dict(ADDP_DEPLOYMENT_SCOPE="system-meta-gateway", ADDP_DEPLOYMENT_MODULES="quality,monitor",
                    ADDP_MYSQL_ONLINE_SUITE="quality-worker", ADDP_INFRA_DATABASE_PROVIDER="mysql",
                    ADDP_DEPLOYMENT_PROJECT="test-scoped", ADDP_DATABASE_RUNTIME_PASSWORD="fixture", ADDP_MYSQL_PRODUCT_COMMIT="fixture")
-        settings = ["ADDP_INFRA_DATABASE_PROVIDER=mysql", "ADDP_MYSQL_HOST=mysql", "REDIS_HOST=redis",
-                    "REDIS_PORT=6379", "ADDP_DATABASE_RUNTIME_USER=platform_runtime",
+        settings = ["ADDP_INFRA_DATABASE_PROVIDER=mysql", "ADDP_MYSQL_HOST=mysql",
+                    "ADDP_DATABASE_RUNTIME_USER=platform_runtime",
                     "ADDP_DATABASE_RUNTIME_PASSWORD=fixture", "TZ=UTC"]
         names = ("system-backend", "meta-backend", "meta-worker", "gateway", "quality-backend", "quality-worker", "monitor-backend")
-        containers = [dict(Config=dict(Labels={"com.docker.compose.service": name}, Env=settings),
+        cache = ["REDIS_HOST=redis", "REDIS_PORT=6379"]
+        containers = [dict(Config=dict(Labels={"com.docker.compose.service": name},
+                                       Env=settings + (cache if name in names[:4] else [])),
                            Image=IMAGE_ID, State=dict(Running=True)) for name in names]
         inspect_results = ["\n".join(names), json.dumps(containers)]
         manifest = dict(source_commit=env["ADDP_MYSQL_PRODUCT_COMMIT"], selection=release.selection(env),
@@ -795,7 +797,7 @@ if sys.argv[1] == "verify":
                         "ADDP_DATABASE_RUNTIME_USER=platform_runtime", "ADDP_DATABASE_RUNTIME_PASSWORD=fixture",
                         "POSTGRES_HOST=unavailable.invalid", "TZ=UTC"]
             (package / "containers.json").write_text(json.dumps([
-                dict(Config=dict(Labels={"com.docker.compose.service": name}, Env=settings if name in workers else []),
+                dict(Config=dict(Labels={"com.docker.compose.service": name}, Env=settings + ["REDIS_HOST=redis", "REDIS_PORT=6379"] if name == "meta-worker" else settings if name in workers else []),
                      Image=IMAGE_ID, State=dict(Running=True, Health=dict(Status="healthy"))) for name in names
             ]))
             docker = package / "docker"
@@ -1458,6 +1460,7 @@ class RuntimeSelectionTest(unittest.TestCase):
         scoped = "isolated-admission-subscriber"
         default = "isolated-platform-redis"
         env = dict(os.environ, DEVELOP_ADMISSION_REDIS_PASSWORD=scoped, REDIS_PASSWORD=default,
+                   MANAGER_SEARCH_REDIS_PASSWORD="search-only",
                    ADDP_DEPLOYMENT_PROJECT="admission-fixture", ADDP_DEPLOYMENT_NETWORK="admission-network")
         for compose, receiver in (("docker-compose.infra.yml", "redis"),
                                   ("docker-compose.yml", "develop-backend"),
@@ -1471,7 +1474,16 @@ class RuntimeSelectionTest(unittest.TestCase):
                               if scoped in service.get("environment", {}).values()}
                 self.assertEqual(recipients, {receiver})
                 self.assertEqual(services[receiver]["environment"]["DEVELOP_ADMISSION_REDIS_PASSWORD"], scoped)
+                search_receivers = {name for name, svc in services.items()
+                                    if "search-only" in svc.get("environment", {}).values()}
+                self.assertEqual(search_receivers, {"redis"} if receiver == "redis" else {"manager-backend"})
                 if receiver == "develop-backend":
+                    shared = {name for name, svc in services.items()
+                              if "REDIS_HOST" in svc.get("environment", {})}
+                    self.assertEqual(shared, {"system-backend", "gateway", "manager-backend",
+                                              "meta-backend", "meta-worker", "develop-backend"})
+                    self.assertEqual({name for name, svc in services.items()
+                                      if default in svc.get("environment", {}).values()}, shared - {"develop-backend"})
                     develop = services[receiver]["environment"]
                     self.assertNotIn(default, develop.values())
                     self.assertNotIn("REDIS_PASSWORD", develop)
@@ -1511,6 +1523,43 @@ class RuntimeSelectionTest(unittest.TestCase):
         env = release.release_environment(dict(os.environ, ADDP_SUPERMAP_WORKFLOW_ENABLED=enabled),
                                           "fixture", "registry.invalid", platform)
         return release.compose_model("runtimes", env), env
+
+    def test_runtime_probes_keep_health_status_and_model_catalog_gate(self):
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from threading import Thread
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(self.server.code if self.path == "/health" else 404)
+                self.end_headers()
+                self.wfile.write(self.server.body)
+
+            def log_message(self, *args):
+                pass
+
+        model, _ = self.runtime_model("false")
+        with HTTPServer(("127.0.0.1", 0), Handler) as server:
+            thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
+            thread.start()
+            try:
+                for engine, port in (("geopython", 8099), ("model3d", 8101), ("pointcloud", 8102), ("document", 8105)):
+                    kind, *probe = model[engine + "-workflow-engine"]["healthcheck"]["test"]
+                    self.assertIn(str(port), probe[-1])
+                    probe[-1] = probe[-1].replace(str(port), str(server.server_port))
+                    if kind == "CMD-SHELL":
+                        probe = ["sh", "-c", *probe]
+                    else:
+                        probe[0] = sys.executable
+                    cases = [(200, b'{"status":"healthy"}', True), (503, b'{"status":"healthy"}', False)]
+                    if engine == "model3d":
+                        cases += [(200, b'{"status":"unhealthy"}', False), (200, b'invalid', False)]
+                    for server.code, server.body, expected in cases:
+                        with self.subTest(engine=engine, status=server.code, body=server.body):
+                            result = subprocess.run(probe, capture_output=True, timeout=5)
+                            self.assertEqual(result.returncode == 0, expected, result.stderr)
+            finally:
+                server.shutdown()
+                thread.join()
 
     def test_full_mysql_preserves_formal_infra_application_and_runtime_selection(self):
         inherited = dict(os.environ, ADDP_DEPLOYMENT_SCOPE="full", ADDP_DEPLOYMENT_MODULES="",

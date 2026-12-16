@@ -1492,7 +1492,11 @@ func TestBeginDeletionWaitsForCleanupBeforeDeletingEngine(t *testing.T) {
 		t.Fatalf("assessment contexts = %#v", cleanup.assessmentContexts)
 	}
 
-	service.continueDeletion(context.Background(), engine.ID, "validation-1")
+	pending, err := repo.ListDeleting(context.Background(), 0)
+	if err != nil || len(pending) != 1 || pending[0].ID != engine.ID || pending[0].DeletionScanTaskID == nil || *pending[0].DeletionScanTaskID != "validation-1" {
+		t.Fatalf("incorrect deletion scan projection: count=%d error=%v", len(pending), err)
+	}
+	service.continueDeletion(context.Background(), pending[0].ID, *pending[0].DeletionScanTaskID)
 	stored, err = repo.GetByID(engine.ID)
 	if err != nil || stored.LifecycleState != models.EngineLifecycleDeleted {
 		t.Fatalf("deletion tombstone was not persisted: engine=%#v err=%v", stored, err)
@@ -1535,6 +1539,9 @@ func TestBeginDeletionKeepsEngineWhenCleanupFails(t *testing.T) {
 	}
 	if stored.DeletionError != "cleanup_scan_incomplete_or_failed" || stored.LifecycleState != models.EngineLifecycleDeleting {
 		t.Fatalf("cleanup failure was not persisted: %#v", stored)
+	}
+	if pending, err := repo.ListDeleting(context.Background(), 0); err != nil || len(pending) != 0 {
+		t.Fatalf("failed cleanup should not be resumed: count=%d error=%v", len(pending), err)
 	}
 }
 
@@ -1990,5 +1997,41 @@ func TestTrinoGeneralRegistrationProjectsOnlyComputeQuery(t *testing.T) {
 		selection.HasStorageCapability(descriptor.AsEngine()) ||
 		selection.SupportsComputeEntrypoint(descriptor.AsEngine(), "workflow") {
 		t.Fatalf("unexpected capabilities: %s", *descriptor.Capabilities)
+	}
+}
+
+func TestAIWorkflowRegistrationRequiresOnlyDynamicWorkflowCapabilities(t *testing.T) {
+	service := &EngineService{}
+	validate := func(caps engineplugin.EngineCapabilities) error {
+		t.Helper()
+		raw, err := json.Marshal(caps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return service.ValidateSystemEngineRegistration("ai_workflow", toJSONStringPtr(string(raw)))
+	}
+	caps := engineplugin.NewWorkflowCapabilities("ai_workflow", engineplugin.WorkflowRuntimeAPIAddpV1)
+	if err := validate(caps); err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func(*engineplugin.EngineCapabilities){
+		"different type": func(c *engineplugin.EngineCapabilities) { c.EngineType = "spark_workflow" },
+		"inference": func(c *engineplugin.EngineCapabilities) {
+			c.Compute.Inference = &engineplugin.InferenceCapability{Supported: true}
+		},
+		"query": func(c *engineplugin.EngineCapabilities) {
+			c.Compute.Query = &engineplugin.QueryCapability{Supported: true}
+		},
+		"missing":  func(c *engineplugin.EngineCapabilities) { c.Compute.Workflow = nil },
+		"static":   func(c *engineplugin.EngineCapabilities) { c.Compute.Workflow.DynamicOperators = false },
+		"protocol": func(c *engineplugin.EngineCapabilities) { c.Compute.Workflow.RuntimeAPI = "other/v1" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			candidate := engineplugin.NewWorkflowCapabilities("ai_workflow", engineplugin.WorkflowRuntimeAPIAddpV1)
+			change(&candidate)
+			if validate(candidate) == nil {
+				t.Fatal("unexpected AI Workflow capability accepted")
+			}
+		})
 	}
 }

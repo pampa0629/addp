@@ -46,8 +46,8 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 		t.Fatalf("LoadRepositoryAuthorizationCatalog() error = %v", err)
 	}
 	descriptors := report.Permissions
-	if len(descriptors) != 570 {
-		t.Fatalf("descriptor count = %d, want 570", len(descriptors))
+	if len(descriptors) != 575 {
+		t.Fatalf("descriptor count = %d, want 575", len(descriptors))
 	}
 	for _, descriptor := range descriptors {
 		if strings.HasPrefix(descriptor.Key, "system.infra_configuration.") &&
@@ -91,9 +91,17 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 			continue
 		}
 		for _, permission := range role.Permissions {
-			if !strings.HasPrefix(permission, "iam.emergency_session_revocation.") &&
+			if !strings.HasPrefix(permission, "iam.user_security_lock.") &&
+				!strings.HasPrefix(permission, "iam.emergency_session_revocation.") &&
 				!strings.HasPrefix(permission, "iam.platform_administrator_change.") {
 				expectedSimplePermissions[permission] = true
+			}
+		}
+	}
+	for _, permission := range []string{"iam.user_security_lock.create", "iam.user_security_lock.release"} {
+		for _, role := range roles {
+			if slices.Contains(role.Permissions, permission) != (role.Key == "platform.security_administrator") {
+				t.Fatalf("unexpected %s binding for %s", permission, role.Key)
 			}
 		}
 	}
@@ -204,8 +212,17 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 			}
 		}
 	}
-	if len(roles) != 81 {
-		t.Fatalf("role count = %d, want 81", len(roles))
+	assertRepositoryRolePrincipalTypes(t, roles, "platform.ai_workflow_runtime", []string{"service_principal"})
+	assertRepositoryRoleScopes(t, roles, "platform.ai_workflow_runtime", []string{"platform"})
+	assertRepositoryRolePermissions(t, roles, "platform.ai_workflow_runtime", []string{"system.runtime_registry.update"})
+	assertRepositoryRolePrincipalTypes(t, roles, "tenant.ai_workflow_runtime", []string{"service_principal"})
+	assertRepositoryRoleScopes(t, roles, "tenant.ai_workflow_runtime", []string{"tenant"})
+	assertRepositoryRolePermissions(t, roles, "tenant.ai_workflow_runtime", []string{"inference.semantic_segment.execute"})
+	assertRepositoryRolePrincipalTypes(t, roles, "tenant.inference_runtime", []string{"service_principal"})
+	assertRepositoryRoleScopes(t, roles, "tenant.inference_runtime", []string{"tenant"})
+	assertRepositoryRolePermissions(t, roles, "tenant.inference_runtime", []string{"develop.semantic_execution.read"})
+	if len(roles) != 84 {
+		t.Fatalf("role count = %d, want 84", len(roles))
 	}
 	assertRepositoryRolePrincipalTypes(t, roles, "tenant.engine_management_reader", []string{"user"})
 	assertRepositoryRoleScopes(t, roles, "tenant.engine_management_reader", []string{"tenant"})
@@ -556,6 +573,7 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 	assertRepositoryRolePrincipalTypes(t, roles, "tenant.develop_runtime", []string{"service_principal"})
 	assertRepositoryRolePermissions(t, roles, "tenant.develop_runtime", []string{
 		"audit.tenant_event.create",
+		"inference.semantic_profile.read",
 		"meta.catalog.read",
 		"meta.lineage.create",
 		"meta.scan_task.execute",

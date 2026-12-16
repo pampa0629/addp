@@ -170,7 +170,7 @@ import {
   Raycaster, RepeatWrapping, Scene, Sphere, SphereGeometry, SRGBColorSpace, Vector2, Vector3, WebGLRenderer
 } from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
-import { globeCoordinate, globeGradient, globePosition as position, globeSliceSelection, nearestCoordinate, profilePins, profileSlots, renderGlobeSlice } from '@/utils/netcdfGlobe'
+import { globeCoordinate, globeGradient, globePosition as position, globeSliceSelection, nearestCoordinate, profilePins, profileSlots, readGlobePoint, readSliceBatch, renderGlobeSlice } from '@/utils/netcdfGlobe'
 import { curtainWall, globeRegion, globeRegionLine, globeRegionMesh, maxRegionVertices, regionCurtain } from '@/utils/netcdfGlobeRegion'
 import coastlines from './netcdf-coastlines.json'
 import { earthRadius, pathDirections } from '@/utils/netcdfGlobePath'
@@ -414,11 +414,12 @@ async function readPoint() {
   error.value = ''
   reading.value = true
   try {
-    const { strides, ...plane } = selection
-    const cell = await props.loadSlice({ ...plane, x, y, width: 1, height: 1 }, request.signal)
+    const target = { globe, x, y, variable: props.variable, version: overview.value.source_version }
+    const { value, samples } = await readGlobePoint(target, selection, props.loadSlice, request.signal,
+      !profile.value && !pins.value.length && normal.value)
     if (!request.signal.aborted) {
-      point.value = { latitude: globe.latitude[y], longitude: globe.longitude[x], depth, value: cell.valid[0][0] ? cell.values[0][0] : null }
-      if (!profile.value) profile.value = { globe, x, y, variable: props.variable, version: overview.value.source_version }
+      point.value = { latitude: globe.latitude[y], longitude: globe.longitude[x], depth, value }
+      if (!profile.value) profile.value = { ...target, samples }
       updatePresentation()
     }
   } catch (failure) {
@@ -528,16 +529,29 @@ watch(sectionIndices, () => {
   profile.value = null
 }, { flush: 'sync' })
 
-async function loadSection({ axis, column }, fixed, signal) {
-  const selection = globeSliceSelection(props.variable, fixed, ['depth', column])
-  const slice = await props.loadSlice(selection, signal)
-  const last = slice.globe.depth.length - 1
-  const coordinate = slice.globe[axis][fixed]
-  if ((selection.height - 1) * selection.strides[0] === last || signal.aborted) return { slice, coordinate }
+function loadWindows(windows, signal) {
+  const { globe, source_version: version } = overview.value
+  return readSliceBatch(windows, props.loadSlice, signal, { globe, version })
+}
 
-  // A uniform stride can stop short of the final depth. Keep its real coordinate for interpolation.
-  const lastRow = await props.loadSlice({ ...selection, y: last, height: 1 }, signal)
-  return { slice: { ...slice, lastRow }, coordinate }
+async function loadSections(fixed, signal) {
+  const last = lastLayer.value
+  const windows = []
+  const plans = sections.map(({ axis, column }, i) => {
+    const selection = globeSliceSelection(props.variable, fixed[i], ['depth', column])
+    const index = windows.length
+    windows.push(selection)
+    // Include the original last depth when the uniform stride stops short.
+    const tail = (selection.height - 1) * selection.strides[0] !== last
+    if (tail) windows.push({ ...selection, y: last, height: 1 })
+    return { axis, index, tail }
+  })
+  const slices = await loadWindows(windows, signal)
+  return plans.map(({ axis, index, tail }, i) => {
+    const slice = slices[index]
+    const coordinate = slice.globe[axis][fixed[i]]
+    return { slice: tail ? { ...slice, lastRow: slices[index + 1] } : slice, coordinate }
+  })
 }
 
 watch([sectionsVisible, sectionIndices], async ([visible, indices]) => {
@@ -556,7 +570,7 @@ watch([sectionsVisible, sectionIndices], async ([visible, indices]) => {
   sectionsLoading.value = true
   error.value = ''
   try {
-    const results = await Promise.all(sections.map((section, index) => loadSection(section, fixed[index], request.signal)))
+    const results = await loadSections(fixed, request.signal)
     if (request.signal.aborted) return
     sectionResults.value = results.map(({ slice, coordinate }, index) => {
       const { rowRange } = renderGlobeSlice(slice, ['depth', sections[index].column], palette.value, limit.value, sectionCanvases[index], [360, 160])
@@ -795,9 +809,9 @@ watch([() => cut.active, polygon, () => cut.top, () => cut.bottom, () => overvie
   error.value = ''
   try {
     const plan = regionCurtain(props.variable, axes, area, top, bottom)
-    const [topSlice, bottomSlice, curtainSlice] = await Promise.all([
+    const [topSlice, bottomSlice, curtainSlice] = await loadWindows([
       globeSliceSelection(props.variable, top), globeSliceSelection(props.variable, bottom), plan.selection
-    ].map(selection => props.loadSlice(selection, request.signal)))
+    ], request.signal)
     if (request.signal.aborted) return
     cutBundle = { topSlice, bottomSlice, curtainSlice, plan }
     paintRegion()

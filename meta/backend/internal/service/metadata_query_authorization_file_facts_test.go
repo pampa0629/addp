@@ -14,8 +14,11 @@ import (
 	"github.com/addp/common/format/plugins/fbx"
 	commonModels "github.com/addp/common/models"
 	"github.com/addp/meta/internal/metaattr"
+	"github.com/addp/meta/internal/metaitem"
 	"github.com/addp/meta/internal/metatest"
 	"github.com/addp/meta/internal/models"
+	metaRepo "github.com/addp/meta/internal/repository"
+	"github.com/addp/meta/internal/scanprocessor"
 	"gorm.io/gorm"
 )
 
@@ -524,5 +527,62 @@ func TestGeoJSONSingleFileAuthorizationFacts(t *testing.T) {
 	facts, err := NewMetadataQueryService(db).GetDataItemAuthorizationFacts(context.Background(), 7, item.Fingerprint)
 	if err != nil || facts.BasisState != authorizationfacts.AuthorizationBasisComplete || facts.Boundary.FileComposition == nil || facts.Boundary.FileComposition.Format != "geojson" {
 		t.Fatalf("GeoJSON content boundary %+v: %v", facts, err)
+	}
+}
+
+func TestHDFSSingleFileReadProof(t *testing.T) {
+	exerciseHDFSSingleFileReadProof(t, metatest.OpenMetadataDB(t))
+}
+func exerciseHDFSSingleFileReadProof(t *testing.T, db *gorm.DB) {
+	for i, format := range []string{"csv", "json", "parquet"} {
+		item := seedFileAuthorizationFacts(t, db, uint(330+i), format)
+		item.Attributes["item"] = map[string]any{"layout": "single", "data_type": "table", "format": format}
+		read := func(want bool) string {
+			t.Helper()
+			if err := db.Save(&item).Error; err != nil {
+				t.Fatal(err)
+			}
+			facts, err := NewMetadataQueryService(db).GetDataItemAuthorizationFacts(t.Context(), 7, item.Fingerprint)
+			if err != nil || facts.Boundary == nil || facts.Boundary.MetadataTarget == nil || (facts.SingleFileRead != nil) != want {
+				t.Fatalf("%s read=%v: %+v %v", format, want, facts, err)
+			}
+			raw, err := json.Marshal(facts)
+			var decoded authorizationfacts.AuthorizationFacts
+			if err != nil || json.Unmarshal(raw, &decoded) != nil || (decoded.SingleFileRead != nil) != want {
+				t.Fatal("inconsistent wire facts", err)
+			}
+			return *facts.BoundaryHash
+		}
+		before := read(false)
+		var parent models.MetaNode
+		if err := db.First(&parent, item.NodeID).Error; err != nil {
+			t.Fatal(err)
+		}
+		scan := func(depth, payload string) {
+			t.Helper()
+			file := metaitem.StorageFileRef{Name: item.Name, Path: item.FullName, EngineCatalogPath: plugin.FileItemPath(item.EngineID, item.FullName), Size: int64(len(payload))}
+			reader := refreshContentReader{engineType: "hdfs", content: map[string][]byte{file.Path: []byte(payload)}}
+			result, err := scanprocessor.New(metaRepo.NewScanRepository(db), nil, nil).Process(t.Context(), scanprocessor.FileSingleInput(
+				&commonModels.Engine{ID: item.EngineID, EngineType: "hdfs"}, 7, &parent, file, metaitem.InferSingleResourceItem(file), "file", file.Name, file.Path, reader, nil, depth))
+			if err != nil || result.Item == nil || result.Item.ID != item.ID {
+				t.Fatal("HDFS rescan", depth, err)
+			}
+			item = *result.Item
+		}
+		scan("basic", "")
+		if format == "json" {
+			// A suffix identifies a document. Only records identified by a deep scan are tables.
+			read(false)
+			scan("deep", `[{"id":1},{"id":2}]`)
+		}
+		storage := item.Attributes["storage"].(map[string]any)
+		if read(true) != before {
+			t.Fatal("existing metadata identity changed")
+		}
+		storage["physical_path"] = "other/" + item.Name
+		read(false)
+		storage["physical_path"] = item.FullName
+		item.Attributes["item"].(map[string]any)["refs"] = []map[string]any{{"path": "other/" + item.Name, "role": "main", "required": true, "primary": true}}
+		read(false)
 	}
 }

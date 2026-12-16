@@ -14,17 +14,68 @@ export function globeSliceSelection(variable, index, roles = ['latitude', 'longi
   }
 }
 
+// Keep the same limits as Manager grid_slice. A singleton uses the original wire format.
+const maxBatchWindows = 4
+const profileRows = 128
+
+function* sliceRequests(windows, batchSupported) {
+  const encoder = new TextEncoder()
+  let batch = [], cells = 0
+  for (const window of windows) {
+    const { curtain, width, height } = window
+    const count = curtain ? curtain.depth_indices.length * curtain.columns.length : width * height
+    if (batch.length && (!batchSupported || batch.length === maxBatchWindows || cells + count > 12288 ||
+        encoder.encode(JSON.stringify({ batch: [...batch, window] })).length > 4096)) {
+      yield batch
+      batch = []
+      cells = 0
+    }
+    if (encoder.encode(JSON.stringify(window)).length > 4096) throw new Error('Oversized NetCDF selection')
+    batch.push(window)
+    cells += count
+  }
+  if (batch.length) yield batch
+}
+
+export async function readSliceBatch(windows, loadSlice, signal, { globe, version }) {
+  const slices = []
+  for (const batch of sliceRequests(windows, globe.batch_supported === true)) {
+    signal.throwIfAborted()
+    const single = batch.length === 1
+    const result = await loadSlice(single ? batch[0] : { batch }, signal)
+    signal.throwIfAborted()
+    if (!version || result.source_version !== version || (!single && (
+      result.format !== 'netcdf' || result.schema_version !== 'gdal.netcdf.batch/v1' ||
+      !Array.isArray(result.slices) || result.slices.length !== batch.length ||
+      result.slices.some(slice => slice.source_version !== version)
+    ))) throw new Error('Mismatched NetCDF batch')
+    slices.push(...(single ? [result] : result.slices))
+  }
+  return slices
+}
+
 // Read a single source column in bounded windows, without globe display strides.
-export async function readDepthProfile({ variable, globe, x, y, version }, loadSlice, signal) {
+function depthWindows({ variable, globe, x, y }) {
   const { axes } = globeSliceSelection(variable, y, ['depth', 'longitude'])
+  const windows = []
+  for (let offset = 0; offset < globe.depth.length; offset += profileRows) {
+    const height = Math.min(profileRows, globe.depth.length - offset)
+    windows.push({ variable: variable.name, axes, indices: [y], x, y: offset, width: 1, height })
+  }
+  return windows
+}
+
+export async function readDepthProfile(target, loadSlice, signal) {
+  const windows = depthWindows(target)
+  const slices = await readSliceBatch(windows, loadSlice, signal, target)
+  return profileSamples(target.globe, windows, slices)
+}
+
+function profileSamples(globe, windows, slices) {
   const samples = []
-  const windowSize = 128
-  for (let offset = 0; offset < globe.depth.length; offset += windowSize) {
-    signal.throwIfAborted()
-    const height = Math.min(windowSize, globe.depth.length - offset)
-    const slice = await loadSlice({ variable: variable.name, axes, indices: [y], x, y: offset, width: 1, height }, signal)
-    signal.throwIfAborted()
-    if (!version || slice.source_version !== version || slice.values.length !== height || slice.valid.length !== height) {
+  for (const [i, slice] of slices.entries()) {
+    const { y: offset, height } = windows[i]
+    if (slice.values.length !== height || slice.valid.length !== height) {
       throw new Error('Incomplete NetCDF profile')
     }
     for (let row = 0; row < height; row++) {
@@ -32,6 +83,37 @@ export async function readDepthProfile({ variable, globe, x, y, version }, loadS
     }
   }
   return samples
+}
+
+// Only attach a full column when it fits beside the exact cell in one request.
+// Never hold the point behind a second batch or sample the overview texture.
+export async function readGlobePoint(target, plane, loadSlice, signal, includeProfile) {
+  const { globe, x, y } = target
+  const { variable, axes, indices } = plane
+  const point = { variable, axes, indices, x, y, width: 1, height: 1 }
+  let windows = [point]
+  if (includeProfile && globe.batch_supported === true &&
+      globe.depth.length <= (maxBatchWindows - 1) * profileRows) {
+    const combined = [point, ...depthWindows(target)]
+    const first = sliceRequests(combined, true).next().value
+    if (first.length === combined.length) windows = combined
+  }
+  const slices = await readSliceBatch(windows, loadSlice, signal, target)
+  for (const [i, slice] of slices.entries()) {
+    const expected = windows[i]
+    const actual = slice.selection
+    if (!actual || Object.keys(actual).length !== Object.keys(expected).length ||
+        Object.keys(expected).some(key => JSON.stringify(actual[key]) !== JSON.stringify(expected[key])) ||
+        [slice.values, slice.valid].some(rows => !Array.isArray(rows) || rows.length !== expected.height ||
+          rows.some(row => !Array.isArray(row) || row.length !== 1))) {
+      throw new Error('Unexpected NetCDF point or profile window')
+    }
+  }
+  const value = sampleAt(slices[0], 0, 0, globe.depth[indices[0]]).value
+  if (windows.length === 1) return { value }
+  const samples = profileSamples(globe, windows.slice(1), slices.slice(1))
+  if (samples[indices[0]].value !== value) throw new Error('Inconsistent NetCDF point and profile')
+  return { value, samples }
 }
 
 export function nearestCoordinate(axis, value, circular = false) {
@@ -235,18 +317,24 @@ export async function readDepthColumns(target, cells, loadSlice, signal, progres
     for (const { x, y } of cells) profiles.push(await readDepthProfile({ ...target, x, y }, loadSlice, signal))
     return profiles
   }
-  const { variable, globe, version } = target
+  const { variable, globe } = target
   const columns = cells.map(({ x, y }) => [y, x])
   const samples = columns.map(() => [])
   const bands = depthBands(globe.depth, columns.length, progress?.layer)
-  for (const indices of bands) {
+  const windows = bands.map(indices => ({ variable: variable.name, curtain: { columns, depth_indices: indices } }))
+  // Publish the sparse path preview before waiting for any refinement bands.
+  const groups = progress && windows.length > 1 ? [windows.slice(0, 1), windows.slice(1)] : [windows]
+  for (const group of groups) {
+    const slices = await readSliceBatch(group, loadSlice, signal, target)
     signal.throwIfAborted()
-    const selection = { variable: variable.name, curtain: { columns, depth_indices: indices } }
-    if (new TextEncoder().encode(JSON.stringify(selection)).length > 4096) throw new Error('Oversized NetCDF selection')
-    const slice = await loadSlice(selection, signal)
-    signal.throwIfAborted()
+    slices.forEach((slice, i) => append(slice, group[i].curtain.depth_indices))
+    if (progress && group === groups[0] && groups.length > 1) progress.preview(samples, bands[0])
+  }
+  return samples
+
+  function append(slice, indices) {
     const returned = slice.selection?.curtain
-    if (!version || slice.source_version !== version || slice.selection?.variable !== variable.name ||
+    if (slice.selection?.variable !== variable.name ||
         JSON.stringify(returned?.columns) !== JSON.stringify(columns) ||
         JSON.stringify(returned?.depth_indices) !== JSON.stringify(indices) ||
         slice.values.length !== indices.length || slice.valid.length !== indices.length) {
@@ -258,7 +346,5 @@ export async function readDepthColumns(target, cells, loadSlice, signal, progres
       }
       samples.forEach((column, i) => { column[index] = sampleAt(slice, row, i, globe.depth[index]) })
     })
-    if (progress && indices === bands[0] && bands.length > 1) progress.preview(samples, indices)
   }
-  return samples
 }

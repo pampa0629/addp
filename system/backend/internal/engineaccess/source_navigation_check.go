@@ -107,7 +107,7 @@ func (s *Service) CheckNotebookNavigation(ctx context.Context, session *iam.Auth
 
 func (s *Service) CheckNotebookTableVisibility(ctx context.Context, session *iam.AuthorizedNotebookEngineCatalog, paths []plugin.EngineCatalogPath) ([]bool, error) {
 	wholeReadHashes := make(map[string]string)
-	bindings, err := s.resolveMetadataBindingsWithIndexVersion(ctx, session.TenantID, paths, nil, nil, wholeReadHashes)
+	bindings, err := s.resolveMetadataBindingsWithIndexVersion(ctx, session.TenantID, paths, nil, nil, wholeReadHashes, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -242,7 +242,7 @@ func (s *Service) observeNavigation(ctx context.Context, q shared.SourceNavigati
 	for offset := 0; offset < len(paths); offset += 200 {
 		end := min(offset+200, len(paths))
 		wholeReadHashes := make(map[string]string)
-		bindings, e := s.resolveMetadataBindingsWithIndexVersion(ctx, tenant, paths[offset:end], nil, nil, wholeReadHashes)
+		bindings, e := s.resolveMetadataBindingsWithIndexVersion(ctx, tenant, paths[offset:end], nil, nil, wholeReadHashes, nil)
 		if e != nil {
 			return nil, e
 		}

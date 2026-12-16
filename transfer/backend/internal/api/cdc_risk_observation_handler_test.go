@@ -51,7 +51,7 @@ func TestCDCRiskInventoryRequiresExactPlatformService(t *testing.T) {
 	}))
 	defer auth.Close()
 	db := newTransferTaskHandlerTestDB(t)
-	router := SetupRouter(NewCleanupResultHandler(nil), service.NewTaskService(db, nil, nil), nil, nil, nil, auth.URL, "", nil, nil, nil, modulelifecycle.NewStandalone("transfer"))
+	router := SetupRouter(NewCleanupResultHandler(nil), service.NewTaskService(db, nil, nil), nil, nil, nil, auth.URL, "", nil, nil, modulelifecycle.NewStandalone("transfer"))
 	for _, tc := range []struct {
 		token, query string
 		want         int

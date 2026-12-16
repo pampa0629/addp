@@ -331,10 +331,10 @@ for (const locale of ['zh-cn', 'en']) {
   })
 
   for (const failure of [
-    { status: 403, code: 'source_authorization_required', text: ['无法取得原始模型及关联文件的读取授权，请核对源数据读取权限。', 'Could not obtain read authorization for the original model and its related files. Check source data read permissions.'] },
+    { status: 403, code: 'source_authorization_required', text: ['无法取得源文件及关联文件的读取授权，请核对源数据读取权限。', 'Could not obtain read authorization for the source file and its related files. Check source data read permissions.'] },
     { status: 409, code: 'source_composition_incomplete', text: ['原始模型及关联文件的组成信息不完整，请重新扫描模型所在目录后再生成快显。', 'The original model and related file composition is incomplete. Rescan the model directory before generating a quick view.'] },
     { status: 403, code: '', text: ['没有生成快显所需的权限，请核对功能权限及原始数据读取授权。', 'Quick view generation is not permitted. Check functional permissions and source data read authorization.'] },
-    { status: 403, code: 'source_authorization_required', overwrite: true, text: ['无法取得原始模型及关联文件的读取授权，请核对源数据读取权限。', 'Could not obtain read authorization for the original model and its related files. Check source data read permissions.'] }
+    { status: 403, code: 'source_authorization_required', overwrite: true, text: ['无法取得源文件及关联文件的读取授权，请核对源数据读取权限。', 'Could not obtain read authorization for the source file and its related files. Check source data read permissions.'] }
   ]) {
     test(`explains GLB source failure ${failure.status} ${failure.code || 'generic'} overwrite=${!!failure.overwrite} in ${locale}`, async ({ page }) => {
       const locator = 'addp://engine/12/path/doc/model.3ds?type=file&item_id=1203'

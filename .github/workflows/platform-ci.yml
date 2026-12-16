@@ -154,9 +154,14 @@ jobs:
             develop/backend/go.sum
 
       - name: Run execution online CI runner
+        env:
+          ADDP_CI_BEFORE: ${{ github.event.before }}
+          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           make check-node-runtime
-          make test-execution-online-ci-runner
+          python3 scripts/ci/check-online-ci-registration.py --repository "." --run-execution-checks
 
       - name: Summarize execution online CI runner
         if: always()
@@ -287,8 +292,30 @@ jobs:
 
       - name: Run platform consistency preflight
         id: platform-preflight
-        if: steps.changed-whitespace.outputs.scope == 'full'
-        run: make test-platform-preflight
+        if: steps.changed-whitespace.outputs.scope == 'full' && steps.changed-whitespace.outputs.platform_checks != 'build-registration'
+        env:
+          PLATFORM_CHECKS: ${{ steps.changed-whitespace.outputs.platform_checks }}
+          SELECTOR_SUITE: ${{ steps.changed-whitespace.outputs.selector_suite }}
+        run: |
+          case "$PLATFORM_CHECKS" in
+            system|transfer|orchestrator|gateway|frontend|raster-curvature|external-format|preflight|selector)
+              python3 scripts/ci/check-python-ci-registration.py --repository .
+              bash -n scripts/build/build-images.sh
+              python3 scripts/ci/check-build-registration.py --repository .
+              if [[ "$PLATFORM_CHECKS" == selector ]]; then
+                case "$SELECTOR_SUITE" in
+                  module-test) python3 scripts/ci/select-module-gate_test.py ;;
+                  change-test|online) python3 scripts/test/changed-gate_test.py ;;
+                  *)
+                    python3 scripts/ci/select-image-services_test.py
+                    python3 scripts/ci/select-module-gate_test.py
+                    python3 scripts/test/changed-gate_test.py
+                    ;;
+                esac
+              fi
+              ;;
+            *) make test-platform-preflight ;;
+          esac
 
       - name: Select image-only CI scope
         id: image_control
@@ -367,6 +394,13 @@ jobs:
         # Includes Backend-owned schema startup, Worker ordering, Swagger cache invalidation and lifecycle concurrency tests.
         run: make test-platform-checks
 
+      - name: Check build registration and changed deployment documentation
+        id: build-registration-gate
+        if: steps.changed-whitespace.outputs.platform_checks == 'build-registration'
+        env:
+          BASE_REF: ${{ steps.changed-whitespace.outputs.base }}
+        run: make test-changed
+
       - name: Set up Node.js for frontend contracts
         if: steps.changed-whitespace.outputs.platform_checks == 'frontend'
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -401,24 +435,66 @@ jobs:
       - name: Check selector consumers
         id: selector-gate
         if: steps.changed-whitespace.outputs.platform_checks == 'selector'
+        env:
+          SELECTOR_SUITE: ${{ steps.changed-whitespace.outputs.selector_suite }}
         run: |
-          make test-frontend-ci-registration test-online-registration-unit test-t2-ci-registration
-          python3 scripts/test/module-gate_test.py
+          case "$SELECTOR_SUITE" in
+            module-test|change-test) make test-frontend-ci-registration ;;
+            online) make test-frontend-ci-registration test-online-registration-unit ;;
+            *)
+              make test-frontend-ci-registration test-online-registration-unit test-t2-ci-registration
+              python3 scripts/test/module-gate_test.py
+              ;;
+          esac
+
+      - name: Check backend source contracts
+        id: backend-gate
+        if: steps.changed-whitespace.outputs.platform_checks == 'system' || steps.changed-whitespace.outputs.platform_checks == 'orchestrator' || steps.changed-whitespace.outputs.platform_checks == 'gateway' || steps.changed-whitespace.outputs.platform_checks == 'transfer'
+        env:
+          MODULE: ${{ steps.changed-whitespace.outputs.platform_checks }}
+        run: |
+          if ! command -v rg; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ripgrep
+          fi
+          make test-engine-plugin-registration test-execution-fixtures test-projection-store-ownership
+          if [[ "$MODULE" != gateway ]]; then
+            bash scripts/swagger/check-route-coverage.sh "$MODULE"
+          fi
+
+      - name: Check affected raster curvature fixtures
+        id: raster-curvature-gate
+        if: steps.changed-whitespace.outputs.platform_checks == 'raster-curvature'
+        env:
+          CURVATURE_TARGETS: ${{ steps.changed-whitespace.outputs.curvature_targets }}
+        run: |
+          read -ra targets <<< "$CURVATURE_TARGETS"
+          (( ${#targets[@]} > 0 )) || exit 1
+          for target in "${targets[@]}"; do
+            [[ "$target" =~ ^test-raster-((profile|plan|tangential)-)?curvature-online-runner$ ]] || exit 1
+          done
+          make "${targets[@]}"
 
       - name: Require the selected platform checks
         env:
           CHECKS: ${{ steps.changed-whitespace.outputs.platform_checks }}
+          BUILD_REGISTRATION: ${{ steps.build-registration-gate.outcome }}
           DOCUMENTATION: ${{ steps.documentation-gate.outcome }}
           FORMAT: ${{ steps.external-format-gate.outcome }}
           FRONTEND: ${{ steps.frontend-gate.outcome }}
+          BACKEND: ${{ steps.backend-gate.outcome }}
+          RASTER_CURVATURE: ${{ steps.raster-curvature-gate.outcome }}
           SELECTOR: ${{ steps.selector-gate.outcome }}
           PREFLIGHT: ${{ steps.platform-preflight.outcome }}
           FULL: ${{ steps.image_control.outputs.only == 'true' && steps.platform-preflight.outcome || steps.platform-gate.outcome }}
         run: |
           case "$CHECKS" in
+            build-registration) result=$BUILD_REGISTRATION ;;
             documentation|book) result=$DOCUMENTATION ;;
             external-format) result=$FORMAT ;;
             frontend) result=$FRONTEND ;;
+            system|orchestrator|gateway|transfer) result=$BACKEND ;;
+            raster-curvature) result=$RASTER_CURVATURE ;;
             selector) result=$SELECTOR ;;
             preflight) result=$PREFLIGHT ;;
             full) result=$FULL ;;
@@ -435,12 +511,13 @@ jobs:
         with:
           gate: Platform consistency
           status: ${{ job.status }}
-          gate-outcome: ${{ steps.changed-whitespace.outputs.scope == 'documentation' && steps.documentation-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'external-format' && steps.external-format-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'frontend' && steps.frontend-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'selector' && steps.selector-gate.outcome || (steps.changed-whitespace.outputs.platform_checks == 'preflight' || steps.image_control.outputs.only == 'true') && steps.platform-preflight.outcome || steps.platform-gate.outcome }}
+          gate-outcome: ${{ steps.changed-whitespace.outputs.platform_checks == 'build-registration' && steps.build-registration-gate.outcome || steps.changed-whitespace.outputs.scope == 'documentation' && steps.documentation-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'external-format' && steps.external-format-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'frontend' && steps.frontend-gate.outcome || (steps.changed-whitespace.outputs.platform_checks == 'system' || steps.changed-whitespace.outputs.platform_checks == 'orchestrator' || steps.changed-whitespace.outputs.platform_checks == 'gateway' || steps.changed-whitespace.outputs.platform_checks == 'transfer') && steps.backend-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'raster-curvature' && steps.raster-curvature-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'selector' && steps.selector-gate.outcome || (steps.changed-whitespace.outputs.platform_checks == 'preflight' || steps.image_control.outputs.only == 'true') && steps.platform-preflight.outcome || steps.platform-gate.outcome }}
           failure-stage: >-
             ${{ steps.changed-whitespace.outcome == 'failure' && 'whitespace'
+                || steps.build-registration-gate.outcome == 'failure' && 'build-registration'
                 || steps.documentation-gate.outcome == 'failure' && 'documentation'
                 || steps.platform-preflight.outcome == 'failure' && 'preflight'
-                || (steps.selector-gate.outcome == 'failure' || steps.platform-gate.outcome == 'failure' || steps.external-format-gate.outcome == 'failure' || steps.frontend-gate.outcome == 'failure') && 'gate'
+                || (steps.backend-gate.outcome == 'failure' || steps.raster-curvature-gate.outcome == 'failure' || steps.selector-gate.outcome == 'failure' || steps.platform-gate.outcome == 'failure' || steps.external-format-gate.outcome == 'failure' || steps.frontend-gate.outcome == 'failure') && 'gate'
                 || job.status == 'failure' && steps.platform-gate.outcome != 'success' && 'preparation'
                 || '' }}
 
@@ -467,6 +544,7 @@ jobs:
       production_owner: ${{ steps.production_owner.outputs.run }}
       document_workflow: ${{ steps.runtimes.outputs.document_workflow }}
       jupyter: ${{ steps.runtimes.outputs.jupyter }}
+      ai_workflow: ${{ steps.runtimes.outputs.ai_workflow }}
       geopython_workflow: ${{ steps.runtimes.outputs.geopython_workflow }}
       math_workflow: ${{ steps.runtimes.outputs.math_workflow }}
       model3d_workflow: ${{ steps.runtimes.outputs.model3d_workflow }}
@@ -651,7 +729,7 @@ jobs:
               "common_python": ("run",),
               "agent": ("run",),
               "copilot": ("run",),
-              "runtimes": ("document_workflow", "jupyter", "geopython_workflow",
+              "runtimes": ("ai_workflow", "document_workflow", "jupyter", "geopython_workflow",
                            "math_workflow", "model3d_workflow", "pointcloud_workflow", "raster_mosaic_runtime",
                            "spark_workflow", "supermap_workflow"),
           }
@@ -1045,6 +1123,55 @@ jobs:
           selected: "true"
           status: ${{ job.status }}
 
+  ai-workflow-tests:
+    name: AI Workflow GDAL tests
+    needs: platform-build-scope
+    if: needs.platform-build-scope.outputs.ai_workflow == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install GDAL system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gdal-bin libgdal-dev pkg-config
+
+      - name: Prepare AI Workflow test environment
+        uses: ./.github/actions/prepare-python-gate
+        with:
+          python-version: "3.12"
+          venv-path: engines/ai-workflow/venv
+          cache-dependency-path: |
+            engines/ai-workflow/requirements.txt
+            engines/ai-workflow/requirements-dev.txt
+            common-python/pyproject.toml
+          requirements-file: engines/ai-workflow/requirements-dev.txt
+          editable-install: ./common-python
+
+      - name: Install matching GDAL bindings
+        run: |
+          export ROOT_DIR="$PWD"
+          source scripts/dev/lifecycle-lock.sh
+          source scripts/dev/gdal-env.sh
+          addp_gdal_native_environment
+          addp_prepare_gdal_binding "$ROOT_DIR/engines/ai-workflow/venv/bin/python" "AI Workflow CI"
+
+      - name: Run AI Workflow GDAL tests
+        run: make test-ai-workflow
+
+      - name: Summarize AI Workflow GDAL gate
+        if: always()
+        uses: ./.github/actions/ci-gate-summary
+        with:
+          gate: AI Workflow GDAL tests
+          selected: "true"
+          status: ${{ job.status }}
+
   raster-mosaic-runtime-tests:
     name: Raster Mosaic GDAL tests
     needs: platform-build-scope
@@ -1158,6 +1285,16 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Select GeoPython regression scope
+        id: geo-scope
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
+        env:
+          ADDP_CI_BEFORE: ${{ github.event.before }}
+          ADDP_CI_EVENT: ${{ github.event_name }}
+          ADDP_CI_HEAD: ${{ github.sha }}
+          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/test/changed-gate.py --platform-ci
+
       - name: Install GDAL system libraries
         run: |
           sudo apt-get update
@@ -1183,10 +1320,16 @@ jobs:
           addp_gdal_native_environment
           addp_prepare_gdal_arrow_dependencies "$ROOT_DIR/engines/geopython-workflow" "GeoPython CI" "$ROOT_DIR/common-python"
 
+      - name: Run curvature fixtures and algorithm regressions
+        if: steps.geo-scope.outputs.platform_checks == 'raster-curvature'
+        run: make test-geopython-workflow GEOPYTHON_WORKFLOW_TEST_ARGS='-k curvature --tb=short'
+
       - name: Run NetCDF native composition regression
+        if: steps.geo-scope.outputs.platform_checks != 'raster-curvature'
         run: make test-geopython-workflow GEOPYTHON_WORKFLOW_TEST_ARGS='-k netcdf --tb=short'
 
       - name: Run GeoPython GDAL tests
+        if: steps.geo-scope.outputs.platform_checks != 'raster-curvature'
         run: make test-geopython-workflow
 
       - name: Summarize GeoPython GDAL gate

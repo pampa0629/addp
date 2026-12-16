@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"sync"
 	"time"
 
@@ -113,7 +114,11 @@ func (s *EngineService) GetResourceByIDWithContext(ctx context.Context, engineID
 	s.cacheMu.RLock()
 	entry := s.engineCache[key]
 	s.cacheMu.RUnlock()
-	if entry != nil && entry.resource != nil && time.Now().Before(entry.expiresAt) {
+	// A worker can outlive an engine edit. Skip stale connections without
+	// relaxing the per-read check of the actual engine against the plan.
+	version, _ := ctx.Value(collectionEngineVersionKey{}).(string)
+	if entry != nil && entry.resource != nil && time.Now().Before(entry.expiresAt) &&
+		(version == "" || strconv.FormatInt(entry.resource.Version, 10) == version) {
 		resourceCopy := *entry.resource
 		s.log.Info("引擎连接信息命中缓存", append(connectionLogFields(&resourceCopy),
 			"tenant_id", tenantID, "source", "cache",

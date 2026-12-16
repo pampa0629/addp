@@ -18,7 +18,7 @@ func assertInstalledMachineCatalog(t *testing.T, db *sql.DB) {
 	if err := json.Unmarshal(mysqlIAMMachineCatalogV14, &catalog); err != nil {
 		t.Fatal(err)
 	}
-	for _, data := range [][]byte{mysqlIAMTenantCatalogV15, mysqlIAMAdministratorCatalogV16, mysqlIAMFunctionalRolesV17, mysqlIAMTransferCDCWorkerV38} {
+	for _, data := range [][]byte{mysqlIAMTenantCatalogV15, mysqlIAMAdministratorCatalogV16, mysqlIAMFunctionalRolesV17, mysqlIAMTransferCDCWorkerV38, mysqlIAMAIWorkflowV44, mysqlIAMSemanticV45} {
 		var tenantCatalog machineCatalog
 		if err := json.Unmarshal(data, &tenantCatalog); err != nil {
 			t.Fatal(err)
@@ -116,6 +116,8 @@ func assertInstalledMachineCatalog(t *testing.T, db *sql.DB) {
 			r.Permissions = []string{"meta.catalog.read", "standard.domain.read", "standard.element.read", "system.cleanup_authorization.execute", "system.engine_catalog.read", "system.engine_descriptor.read", "system.execution_authorization.execute"}
 		}
 		switch r.Key {
+		case "platform.security_administrator":
+			r.Permissions = append(r.Permissions, "iam.user_security_lock.create", "iam.user_security_lock.release")
 		case "platform.system_administrator":
 			r.Permissions = append(r.Permissions, "system.format_release.update")
 		case "tenant.administrator":
@@ -123,7 +125,7 @@ func assertInstalledMachineCatalog(t *testing.T, db *sql.DB) {
 		case "tenant.duckdb_runtime", "tenant.spark_runtime":
 			r.Permissions = append(r.Permissions, "system.iceberg_read.read")
 		case "tenant.develop_runtime":
-			r.Permissions = append(r.Permissions, "system.iceberg_read.create")
+			r.Permissions = append(r.Permissions, "inference.semantic_profile.read", "system.iceberg_read.create")
 		case "tenant.manager_runtime":
 			r.Permissions = append(r.Permissions, "system.iceberg_read.create", "system.manager_parquet_content.execute")
 		case "tenant.service_publisher":

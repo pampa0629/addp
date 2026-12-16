@@ -96,6 +96,13 @@ async function fixture(page, { allowed = permissions, conflict = false, denied =
     if (path.endsWith('/authorization-nodes/query')) {
       reads.push(request.url())
       const query=request.postDataJSON(), root={version:'catalog.path/v1',engine_id:2,segments:[{term:'server',kind:'server',name:''}]}
+      if (sourceType === 'elasticsearch') return reply({parent:{tenant_id:2,target:query.target,exists:true},nodes:[],total:0,page:query.page,page_size:query.page_size})
+      if (sourceType === 'iceberg_rest') {
+        const depth = query.target.segments.length
+        const child = rows[0].ancestors[depth]
+        const nodes = child ? [{tenant_id:2,exists:true,target:{...root,segments:[...query.target.segments,{term:'namespace',kind:'namespace',name:child.name}]}}] : []
+        return reply({parent:{tenant_id:2,target:query.target,exists:true},nodes,total:nodes.length,page:query.page,page_size:query.page_size})
+      }
       const nodes=query.target.segments.length===1 ? ftp ? [{tenant_id:2,target:modelBranch,exists:true}] : [{tenant_id:2,target:schemaPath,exists:true},{tenant_id:2,target:{...schemaPath,segments:[...root.segments,{term:namespaceTerm,kind:'namespace',name:'public'}]},exists:true}] : []
       return reply({parent:{tenant_id:2,target:query.target,exists:true},nodes,total:nodes.length,page:query.page,page_size:query.page_size})
     }
@@ -108,7 +115,12 @@ async function fixture(page, { allowed = permissions, conflict = false, denied =
         if (fingerprint !== candidate) return reply({ error: 'Not a model DataItem', error_code: 'authorization_target_not_found' }, 404)
         return reply({ schema_version: 'meta.data_item_authorization_facts/v1', engine_id: 2, item_fingerprint: fingerprint, item_type: modelKind,
           full_name: `Models/model.${ftp}`, basis_state: factsState, boundary_hash: factsState === 'complete' ? 'c'.repeat(64) : null,
-          boundary: factsState === 'complete' ? metadataOnly ? { layout: wholeMetadata ? 'whole' : 'single', metadata_target: {target:primary,layout:wholeMetadata ? 'whole' : 'single',data_type:'container',format,composition_digest:'a'.repeat(64)} } : sourceType === 'rustfs' && ftp === 'csv' ? {layout:'single',native_target:primary} : ftp === 'gdb' ? { layout: 'whole', scope: { format: 'filegdb', rule_version: 1, root: primary } } : { layout: 'single', file_composition: { format, refs: [
+          ...(sourceType === 'hdfs' && factsState === 'complete' ? { single_file_read: {
+            item_fingerprint: fingerprint, boundary_hash: 'd'.repeat(64), file_composition: {
+              format, refs: [{ target: primary, role: 'main', required: true, primary: true }]
+            }
+          } } : {}),
+          boundary: factsState === 'complete' ? metadataOnly ? { layout: wholeMetadata ? 'whole' : 'single', metadata_target: {target:primary,layout:wholeMetadata ? 'whole' : 'single',data_type:sourceType === 'hdfs' ? 'table' : 'container',format,composition_digest:'a'.repeat(64)} } : sourceType === 'rustfs' && ftp === 'csv' ? {layout:'single',native_target:primary} : ftp === 'gdb' ? { layout: 'whole', scope: { format: 'filegdb', rule_version: 1, root: primary } } : { layout: 'single', file_composition: { format, refs: [
             ...(ftp === 'obj' ? [{ target: modelPath('model.mtl'), role: 'material_library', required: true, primary: false }] : []),
             ...(['3ds', 'dae', 'obj'].includes(ftp) ? [{ target: modelPath('TEST.PNG'), role: 'texture', required: true, primary: false }] : []),
             { target: primary, role: { geojson: 'data', kml: 'container', kmz: 'container', netcdf: 'container' }[format] || 'model', required: true, primary: true }
@@ -197,8 +209,9 @@ async function fixture(page, { allowed = permissions, conflict = false, denied =
       return reply({ data: data.slice((page-1)*size,page*size), total:data.length,page,page_size:size,total_pages:Math.ceil(data.length/size) })
     }
     const engine = { id: '2', name: collection ? '授权验证 MongoDB' : '授权验证 PostgreSQL', engine_type: ftp ? sourceType : collection ? 'mongodb' : ['gaussdb','highgo','mysql','tidb','oceanbase','mongodb'].includes(sourceType) ? sourceType : 'postgresql', node_grant_root: ftp ? modelRoot : rootPath, engine_origin: 'general', lifecycle_state: 'active', connection_status: 'online', is_builtin: false, capabilities: { schema_version: 'engine.capabilities/v1', storage: {} } }
+    if (sourceType === 'elasticsearch') Object.assign(engine, {engine_type:sourceType, node_grant_root:minioRootPath})
     if (sourceType === 'iceberg_rest') {
-      Object.assign(engine, { engine_type: sourceType, name: 'Polaris', node_grant_root: undefined })
+      Object.assign(engine, { engine_type: sourceType, name: 'Polaris' })
     }
     if (path.endsWith('/engine-types')) return reply([])
     if (path.endsWith('/engines/2')) return reply(engine)
@@ -697,7 +710,7 @@ test('native dataset can issue one exact Grant for the complete DataItem', async
   expect(writes[0].body).not.toHaveProperty('node_recursive')
   expect(writes[0].body).not.toHaveProperty('scope')
 })
-test('Iceberg table grant binds the current UUID and preserves native namespace segments', async ({ page }) => {
+async function icebergFixture(page) {
   const parts = [['server',''], ['namespace','a.b'], ['namespace','team/data'], ['table','表']]
   const target = {...rootPath, segments:parts.map(([term,name]) => ({term,kind:term,name}))}
   const fullName = 'a.b/team%2Fdata/%E8%A1%A8'
@@ -705,6 +718,26 @@ test('Iceberg table grant binds the current UUID and preserves native namespace 
   const identityRows = [{engine_id:'2',name:'表',full_name:fullName,item_type:'table',item_fingerprint:fingerprint,
     ancestors:parts.slice(0,-1).map(([node_type,name],i)=>({id:String(i+1),node_type,name}))}]
   const {writes} = await fixture(page,{sourceType:'iceberg_rest',allowed:grantPermissions,identityRows})
+  return {writes,target,fingerprint,fullName}
+}
+test('Iceberg nested namespace signs its own direct scope without a table binding', async ({ page }) => {
+  const {writes,target} = await icebergFixture(page)
+  await page.goto('/engines/2?tab=data-authorization')
+  await openNewAuthorization(page)
+  const tree = page.getByTestId('approval-resource-tree')
+  await expandSchema(tree,'a.b')
+  await expect(tree.getByRole('treeitem', {name:'team/data',exact:true})).toBeVisible()
+  await expect(tree.locator('.el-collapse-transition-enter-active')).toHaveCount(0)
+  await resourceOption(tree,'team/data').click()
+  await expect(page.getByTestId('authorization-node-recursive').locator('input')).not.toBeChecked()
+  await grantDraft(page,'读取数据（含元数据）')
+  await confirmGrant(page)
+  expect(writes).toHaveLength(1)
+  expect(writes[0].body).toMatchObject({catalog_path:{...target,segments:target.segments.slice(0,-1)},node_recursive:false,action:'read'})
+  expect(writes[0].body).not.toHaveProperty('item_fingerprint')
+})
+test('Iceberg table grant binds the current UUID and preserves native namespace segments', async ({ page }) => {
+  const {writes,target,fingerprint,fullName} = await icebergFixture(page)
   await page.route('**/authorization-facts', async route => {
     expect(new URL(route.request().url()).pathname.split('/').at(-2)).toBe(fingerprint)
     await route.fulfill({json:{schema_version:'meta.data_item_authorization_facts/v1',engine_id:2,item_type:'table',
@@ -1580,6 +1613,8 @@ for (const [sourceType, extension, format] of [['nfs', 'gpkg', 'GeoPackage'], ['
  const {writes}=await fixture(page,{allowed:grantPermissions,sourceType,ftp:extension,metadataOnly:true})
  await selectFTPModel(page,extension)
  await expect(page.getByTestId('approval-basis-status')).toContainText('基础识别完整')
+ await expect(page.getByTestId('approval-basis-status')).toContainText('仅可授权查看元数据')
+ await expect(page.getByTestId('source-grant-read-limit')).toContainText('所选数据项尚未确认可读取的内容范围')
  await page.getByTestId('source-grant-action').click()
  await expect(page.getByRole('option',{name:'读取数据（含元数据）',exact:true})).toHaveClass(/is-disabled/)
  await page.getByRole('option',{name:'仅查看元数据',exact:true}).click()
@@ -1677,7 +1712,7 @@ for (const sourceType of ['postgresql','nfs','minio']) test(`${sourceType} engin
 })
 
 
-for (const [sourceType, root] of [['postgresql', rootPath], ['gaussdb', rootPath], ['highgo', rootPath], ['mysql', rootPath], ['tidb', rootPath], ['oceanbase', rootPath], ['mongodb', rootPath], ['nfs', ftpRootPath], ['ftp', ftpRootPath], ['minio', minioRootPath], ['rustfs', minioRootPath]]) {
+for (const [sourceType, root] of [['postgresql', rootPath], ['gaussdb', rootPath], ['highgo', rootPath], ['mysql', rootPath], ['tidb', rootPath], ['oceanbase', rootPath], ['mongodb', rootPath], ['nfs', ftpRootPath], ['ftp', ftpRootPath], ['hdfs', ftpRootPath], ['elasticsearch', minioRootPath], ['minio', minioRootPath], ['rustfs', minioRootPath]]) {
   for (const [action, label] of [['metadata_read','仅查看元数据'],['read','读取数据（含元数据）']]) test(`entire engine issues one recursive ${action} node Grant for ${sourceType}`, async ({ page }) => {
     const { reads, writes } = await fixture(page, { allowed: grantPermissions, sourceType, ftp: ['postgresql','gaussdb','highgo','mysql','tidb','oceanbase','mongodb'].includes(sourceType) ? '' : 'gpkg' })
     await page.goto('/engines/2?tab=data-authorization')
@@ -1749,10 +1784,34 @@ test('MinIO prefix and exact item can share a batch without upgrading metadata-o
  // An explicitly added metadata-only item still constrains a mixed batch.
  await tree.getByRole('textbox').fill('model.gpkg');await resourceOption(tree,'model.gpkg').click()
  await expect(page.getByTestId('approval-targets').locator('.el-table__body tr.el-table__row')).toHaveCount(2)
+ const targets = page.getByTestId('approval-targets')
+ const limited = targets.getByRole('row').filter({hasText:'model.gpkg'})
+ await expect(limited).toContainText('仅可授权查看元数据')
+ await expect(targets.getByRole('row').filter({hasText:'sub'})).not.toContainText('仅可授权查看元数据')
+ await expect(page.getByTestId('source-grant-read-limit')).toContainText('请先移除标记为“仅可授权查看元数据”的 1 项')
+ await expect(page.getByTestId('source-grant-action')).not.toContainText('读取数据（含元数据）')
  await page.getByTestId('source-grant-action').click()
  await expect(page.getByRole('option',{name:'读取数据（含元数据）',exact:true})).toHaveClass(/is-disabled/)
  await page.getByRole('option',{name:'仅查看元数据',exact:true}).click()
+ await limited.getByRole('button',{name:'移除'}).click()
+ await expect(targets.getByRole('row').filter({hasText:'sub'})).toHaveCount(1)
+ await expect(page.getByTestId('source-grant-read-limit')).toHaveCount(0)
+ await selectGrantOption(page, page.getByTestId('source-grant-action'), '读取数据（含元数据）')
  expect(writes).toEqual([])
+})
+
+test('English metadata-only notice explains why read is disabled on a narrow screen', async ({page}) => {
+  const {writes} = await fixture(page,{allowed:grantPermissions,ftp:'nc',sourceType:'nfs',metadataOnly:true,language:'en'})
+  await page.setViewportSize({width:390,height:844})
+  await selectFTPModel(page,'nc')
+  await expect(page.getByTestId('approval-basis-status')).toContainText('Metadata grants only')
+  const notice = page.getByTestId('source-grant-read-limit')
+  await expect(notice).toContainText('The scope of readable content has not been confirmed')
+  const bounds = await notice.boundingBox()
+  expect(bounds.x).toBeGreaterThanOrEqual(0)
+  expect(bounds.x + bounds.width).toBeLessThanOrEqual(390)
+  expect(await notice.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+  expect(writes).toEqual([])
 })
 
 for (const format of ['csv','geojson']) test(`RustFS ${format} allows an explicit exact object read without a bucket scope`,async({page})=>{
@@ -1805,3 +1864,40 @@ test('NFS create issues only a time-bound personal direct directory Grant', asyn
   expect(writes[0].body).toMatchObject({ action: 'create', recipient_type: 'user', expiry_mode: 'at_time',
     catalog_path: ftpDirectoryPath, node_recursive: false, expires_at: expect.any(String) })
 })
+
+for (const [action, label, digest] of [['read', '读取数据（含元数据）', 'd'], ['metadata_read', '仅查看元数据', 'c']]) {
+  test(`Elasticsearch dotted index issues the confirmed ${action} boundary`, async ({ page }) => {
+    const name = 'orders.v1', fingerprint = createHash('sha256').update('2:' + name).digest('hex')
+    const target = { ...minioRootPath, segments: [...minioRootPath.segments, {term:'index',kind:'index',name}] }
+    const {writes} = await fixture(page, {allowed:grantPermissions, sourceType:'elasticsearch', identityRows:[
+      {engine_id:'2',item_type:'index',name,full_name:name,item_fingerprint:fingerprint,ancestors:[{id:'1',name:'',node_type:'service'}]}
+    ]})
+    await page.route('**/authorization-facts', async route => {
+      expect(new URL(route.request().url()).pathname.split('/').at(-2)).toBe(fingerprint)
+      await route.fulfill({ json: {schema_version:'meta.data_item_authorization_facts/v1', engine_id:2, item_type:'index',
+        full_name:name,item_fingerprint:fingerprint,basis_state:'complete',boundary_hash:'c'.repeat(64),
+        boundary:{layout:'single',metadata_target:{target,layout:'single',data_type:'table',format:'',composition_digest:'a'.repeat(64)}},
+        index_read:{item_fingerprint:fingerprint,boundary_hash:'d'.repeat(64),native_target:target}} })
+    })
+    await page.goto('/engines/2?tab=data-authorization')
+    await openNewAuthorization(page)
+    await resourceOption(page.getByTestId('approval-resource-tree'),name).click()
+    await expect(page.getByTestId('approval-basis-status')).toContainText('基础识别完整')
+    await grantDraft(page,label)
+    await confirmGrant(page)
+    expect(writes).toHaveLength(1)
+    expect(writes[0].body).toMatchObject({catalog_path:target,item_fingerprint:fingerprint,action,expected_boundary_hash:digest.repeat(64)})
+    expect(writes[0].body.node_recursive).toBeUndefined()
+  })
+  test(`HDFS exact file uses the confirmed ${action} boundary`, async ({ page }) => {
+    const { writes } = await fixture(page, { allowed: grantPermissions, ftp: 'csv', sourceType: 'hdfs', metadataOnly: true })
+    await selectFTPModel(page, 'csv')
+    await expect(page.getByTestId('approval-basis-status')).toContainText('基础识别完整')
+    await grantDraft(page, label)
+    await confirmGrant(page)
+    await expect(page.getByTestId('engine-source-grants')).toContainText('访问授权已签发')
+    expect(writes).toHaveLength(1)
+    expect(writes[0].body).toMatchObject({ catalog_path: ftpFilePath('model.csv'), action, expected_boundary_hash: digest.repeat(64) })
+    expect(writes[0].body.node_recursive).toBeUndefined()
+  })
+}

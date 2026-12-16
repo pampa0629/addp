@@ -151,7 +151,7 @@ func NewHybridSearchService(cfg *config.Config, vectorRepo *repository.Embedding
 	}
 
 	if cfg.SearchRedisPassword != "" {
-		svc.checkpoints = redis.NewClient(&redis.Options{Addr: net.JoinHostPort(cfg.SearchRedisHost, cfg.SearchRedisPort), Username: "manager_search", Password: cfg.SearchRedisPassword, MaxRetries: -1})
+		svc.checkpoints = redis.NewClient(&redis.Options{Addr: net.JoinHostPort(cfg.RedisHost, cfg.RedisPort), DB: cfg.RedisDB, Username: "manager_search", Password: cfg.SearchRedisPassword, MaxRetries: -1})
 	}
 	switch cfg.Search.Provider {
 	case platformsearch.Elasticsearch:
@@ -166,7 +166,7 @@ func NewHybridSearchService(cfg *config.Config, vectorRepo *repository.Embedding
 		svc.writer = elasticContentWriter{elasticProofIndex{client, svc.contentIndex}, svc.epoch}
 	case platformsearch.Meilisearch:
 		client := meilisearch.New(cfg.Search.Endpoint, meilisearch.WithAPIKey(cfg.Search.Secret), meilisearch.WithCustomClient(&http.Client{Timeout: 5 * time.Second}), meilisearch.DisableRetries())
-		svc.keywordIndex = meiliKeywordIndex{client.Index(svc.contentIndex)}
+		svc.keywordIndex = meiliKeywordIndex{client, svc.contentIndex}
 		svc.writer = meiliContentWriter{client, svc.contentIndex}
 	default:
 		return nil, fmt.Errorf("unsupported Manager search provider %q", cfg.Search.Provider)

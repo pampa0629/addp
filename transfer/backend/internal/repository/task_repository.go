@@ -18,6 +18,7 @@ import (
 
 var ErrTaskAlreadyRunning = errors.New("transfer task is already running")
 var ErrContinuousTaskAlreadyRunning = errors.New("continuous transfer task is already running")
+var ErrCDCBufferPositionLost = errors.New("CDC buffer position lost")
 var ErrContinuousTaskBlocked = errors.New("continuous transfer task is blocked")
 
 // TaskRepository 任务数据访问层
@@ -142,6 +143,9 @@ func (r *TaskRepository) StartContinuousExecution(ctx context.Context, taskID, t
 			return err
 		}
 		if task.Status == models.TaskStatusBlocked {
+			if task.CDCBufferLoss != nil {
+				return ErrCDCBufferPositionLost
+			}
 			return ErrContinuousTaskBlocked
 		}
 		if task.DesiredState == models.TaskDesiredStateRunning || task.Status == models.TaskStatusRunning {
@@ -187,8 +191,11 @@ func (r *TaskRepository) SetContinuousDesiredState(ctx context.Context, taskID, 
 				return err
 			}
 		}
+		if task.CDCBufferLoss != nil && desired != models.TaskDesiredStateStopped {
+			return ErrCDCBufferPositionLost
+		}
 		updates := map[string]interface{}{"desired_state": desired}
-		if desired == models.TaskDesiredStateStopped && task.Status == models.TaskStatusBlocked {
+		if desired == models.TaskDesiredStateStopped && task.Status == models.TaskStatusBlocked && task.CDCBufferLoss == nil {
 			if err := StopPendingSchemaChangeExecutionProjectionTx(tx, task.ID, task.TenantID, time.Now()); err != nil {
 				return err
 			}
@@ -279,6 +286,11 @@ func (r *TaskRepository) FinalizeContinuousStop(ctx context.Context, taskID, ten
 		if err := StopPendingSchemaChangeExecutionProjectionTx(tx, task.ID, task.TenantID, now); err != nil {
 			return err
 		}
+		// Stop is not permanent until capture cleanup succeeds. Keep the gap
+		// fenced if the caller cannot reach the capture owner.
+		if task.CDCBufferLoss != nil {
+			return nil
+		}
 		updates := map[string]interface{}{"status": models.TaskStatusIdle}
 		if task.LastExecutionID != nil {
 			var execution commonExecution.TaskExecution
@@ -310,6 +322,14 @@ func (r *TaskRepository) FinalizeContinuousStop(ctx context.Context, taskID, ten
 		}
 		return tx.Model(&task).Updates(updates).Error
 	})
+}
+
+// CompleteBufferLossStop is idempotent after the capture owner confirms Stop.
+func (r *TaskRepository) CompleteBufferLossStop(ctx context.Context, taskID, tenantID uint) error {
+	return r.db.WithContext(ctx).Model(&models.TransferTask{}).
+		Where("id = ? AND tenant_id = ? AND desired_state = ? AND status = ? AND cdc_buffer_loss IS NOT NULL",
+			taskID, tenantID, models.TaskDesiredStateStopped, models.TaskStatusBlocked).
+		Updates(map[string]interface{}{"status": models.TaskStatusIdle, "cdc_buffer_loss": nil}).Error
 }
 
 // GetByID 根据 ID 获取任务

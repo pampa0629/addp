@@ -290,7 +290,7 @@ func prepareAttributes(input *input) models.JSONMap {
 		attrs = metaattr.JSONMap(metaattr.BuildAttributes(metaitem.AttributeInput(input.Detected)))
 	}
 	metaattr.SetStorage(attrs, "physical_path", input.PhysicalPath)
-	if input.ItemType == "object" {
+	if input.ItemType == "object" || input.ItemType == "file" && input.Resource != nil && input.Resource.EngineType == "hdfs" {
 		metaattr.SetStorage(attrs, "engine_type", input.Resource.EngineType)
 	}
 	if input.IndexRootName != "" {

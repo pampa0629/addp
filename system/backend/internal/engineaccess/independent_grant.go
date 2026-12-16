@@ -27,6 +27,7 @@ var (
 // IndependentReadIdentity contains the format or native table identity observed by Meta.
 type IndependentReadIdentity struct {
 	NativeObjectFormat string
+	SingleTableFile    bool
 	TableUUID          string
 	ScopeFormat        string
 }
@@ -132,7 +133,7 @@ func prepareIndependentGrant(input CreateIndependentGrantInput) (*sourceGrant, e
 }
 
 func independentReadTargetSegment(segment engineplugin.EngineCatalogSegment) bool {
-	return segment.Term == segment.Kind && (segment.Kind == engineplugin.EngineCatalogKindTable || segment.Kind == engineplugin.EngineCatalogKindCollection || segment.Kind == engineplugin.EngineCatalogKindFile || segment.Kind == engineplugin.EngineCatalogKindObject || segment.Kind == engineplugin.EngineCatalogKindDirectory)
+	return segment.Term == segment.Kind && (segment.Kind == engineplugin.EngineCatalogKindTable || segment.Kind == engineplugin.EngineCatalogKindCollection || segment.Kind == "index" || segment.Kind == engineplugin.EngineCatalogKindFile || segment.Kind == engineplugin.EngineCatalogKindObject || segment.Kind == engineplugin.EngineCatalogKindDirectory)
 }
 
 func sameIndependentGrant(a, b *sourceGrant) bool {
@@ -235,10 +236,10 @@ func (s *Service) CreateIndependentGrant(ctx context.Context, input CreateIndepe
 				if err != nil {
 					return err
 				}
-				if engine.EngineType == "iceberg_rest" && (row.NodeRecursive != nil || !authorizationfacts.IsIcebergTarget(input.CatalogPath)) {
+				if engine.EngineType == "iceberg_rest" && row.NodeRecursive != nil && len(input.CatalogPath.Segments) == 1 && !*row.NodeRecursive {
 					return commonapi.ErrBadRequest
 				}
-				if authorizationfacts.IsIcebergTarget(input.CatalogPath) && engine.EngineType != "iceberg_rest" {
+				if row.NodeRecursive == nil && (engine.EngineType == "iceberg_rest") != authorizationfacts.IsIcebergTarget(input.CatalogPath) {
 					return commonapi.ErrBadRequest
 				}
 				if !sourceAccessActionSupported(row.Action, engine.EngineType) || (row.NodeRecursive != nil && !authorizationfacts.NodeIdentityMatchesEngine(engine.EngineType, input.CatalogPath)) {

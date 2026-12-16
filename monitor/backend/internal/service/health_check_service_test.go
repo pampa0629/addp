@@ -1,9 +1,12 @@
 package service
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -31,7 +34,7 @@ func TestCheckAllProviderHealthUsesReadinessOnly(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			caps := models.JSONString(monitorTaskCapabilitiesForTest(monitorTaskCapabilityForTest("scan", tc.deprecated)))
-			svc := NewHealthCheckService(fakeTaskProviderLister{providers: []*models.TaskProvider{
+			svc := NewHealthCheckService(healthRegistryStub{providers: []*models.TaskProvider{
 				newHealthTaskProviderForTest("meta", "Meta", server.URL, true, true, "/api/v1/meta/task-provider/tasks", &caps),
 			}})
 			statuses, err := svc.CheckAllProviderHealth(t.Context())
@@ -69,7 +72,7 @@ func TestCheckAllProviderHealthChecksEveryBackendAndAggregatesDegraded(t *testin
 	provider.Backends = append(provider.Backends, models.TaskProviderBackend{
 		InstanceID: "backend-2", BaseURL: unhealthy.URL, LeaseExpiresAt: time.Now().Add(time.Hour),
 	})
-	service := NewHealthCheckService(fakeTaskProviderLister{providers: []*models.TaskProvider{provider}})
+	service := NewHealthCheckService(healthRegistryStub{providers: []*models.TaskProvider{provider}})
 
 	statuses, err := service.CheckAllProviderHealth(t.Context())
 	if err != nil {
@@ -88,7 +91,7 @@ func TestCheckAllProviderHealthChecksEveryBackendAndAggregatesDegraded(t *testin
 
 func TestCheckAllProviderHealthKeepsOfflineDeclarationWithoutProbing(t *testing.T) {
 	caps := models.JSONString(monitorTaskCapabilitiesForTest(monitorTaskCapabilityForTest("scan", false)))
-	service := NewHealthCheckService(fakeTaskProviderLister{providers: []*models.TaskProvider{
+	service := NewHealthCheckService(healthRegistryStub{providers: []*models.TaskProvider{
 		newHealthTaskProviderForTest("meta", "Meta", "", true, false, "/api/v1/meta/task-provider/tasks", &caps),
 	}})
 
@@ -117,7 +120,7 @@ func TestCheckAllProviderHealthReportsInvalidCapabilities(t *testing.T) {
 	defer server.Close()
 
 	caps := models.JSONString(`{"schema_version":"legacy","task_capabilities":[{"type":"scan"}]}`)
-	service := NewHealthCheckService(fakeTaskProviderLister{providers: []*models.TaskProvider{
+	service := NewHealthCheckService(healthRegistryStub{providers: []*models.TaskProvider{
 		newHealthTaskProviderForTest("meta", "Meta", server.URL, true, true, "/api/v1/meta/task-provider/tasks", &caps),
 	}})
 
@@ -158,7 +161,7 @@ func TestCheckAllProviderHealthReportsUnknownCapabilityFields(t *testing.T) {
 			"owner_runtime":"legacy"
 		}]
 	}`)
-	service := NewHealthCheckService(fakeTaskProviderLister{providers: []*models.TaskProvider{
+	service := NewHealthCheckService(healthRegistryStub{providers: []*models.TaskProvider{
 		newHealthTaskProviderForTest("meta", "Meta", server.URL, true, true, "/api/v1/meta/task-provider/tasks", &caps),
 	}})
 
@@ -198,7 +201,7 @@ func TestCheckAllProviderHealthReportsNonBooleanDeprecated(t *testing.T) {
 			"deprecated":"false"
 		}]
 	}`)
-	service := NewHealthCheckService(fakeTaskProviderLister{providers: []*models.TaskProvider{
+	service := NewHealthCheckService(healthRegistryStub{providers: []*models.TaskProvider{
 		newHealthTaskProviderForTest("meta", "Meta", server.URL, true, true, "/api/v1/meta/task-provider/tasks", &caps),
 	}})
 
@@ -212,6 +215,18 @@ func TestCheckAllProviderHealthReportsNonBooleanDeprecated(t *testing.T) {
 	if statuses[0].Capabilities == nil || !strings.Contains(statuses[0].Capabilities.Message, "deprecated must be boolean") {
 		t.Fatalf("capabilities = %#v, want deprecated boolean error", statuses[0].Capabilities)
 	}
+}
+
+type healthRegistryStub struct {
+	providers []*models.TaskProvider
+}
+
+func (f healthRegistryStub) ListTaskProviders(ctx context.Context) ([]*models.TaskProvider, error) {
+	return f.providers, ctx.Err()
+}
+
+func (f healthRegistryStub) GetTaskProvider(context.Context, string) (*models.TaskProvider, error) {
+	panic("unexpected detail lookup in directory test")
 }
 
 type fakeTaskProviderLister struct {
@@ -273,4 +288,64 @@ func monitorTaskCapabilityForTest(taskType string, deprecated bool) string {
 		"edit_url":"/monitor/` + taskType + `?task_id=:id",
 		"deprecated":` + deprecatedJSON + `
 	}`
+}
+
+func TestProviderProbeReusesConnectionWithoutCachingReadiness(t *testing.T) {
+	var mu sync.Mutex
+	var peers []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		peers = append(peers, r.RemoteAddr)
+		if len(peers) == 2 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+		_, _ = w.Write([]byte(`{"module":"meta"}`))
+	}))
+	defer server.Close()
+	svc := NewHealthCheckService(nil)
+	for _, want := range []string{"up", "down", "up"} {
+		got, err := svc.checkHealth(t.Context(), "meta", server.URL)
+		if err != nil || got.Status != want {
+			t.Fatalf("readiness=%v err=%v, want %s", got, err, want)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	t.Logf("requests=%d peers=%v", len(peers), peers)
+	if len(peers) != 3 || peers[0] != peers[1] || peers[1] != peers[2] {
+		t.Fatal("three fresh probes should reuse one connection")
+	}
+}
+
+func TestProviderProbeCancellationStopsRetries(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cancel()
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+	svc := NewHealthCheckService(nil)
+	start := time.Now()
+	status, err := svc.checkModuleHealth(ctx, "meta", server.URL)
+	t.Logf("cancel elapsed=%v", time.Since(start))
+	if status != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled request returned status=%v err=%v", status, err)
+	}
+}
+
+func TestProviderProbeSkipsStreamingBody(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	status, err := NewHealthCheckService(nil).checkModuleHealth(ctx, "meta", server.URL)
+	if err != nil || status.Status != "down" {
+		t.Fatalf("streaming response delayed readiness decision: status=%v err=%v", status, err)
+	}
 }

@@ -297,6 +297,12 @@
             "cdc_source_recovery_lost": {
               "title": "CDC 源端恢复能力已丢失"
             },
+            "cdc_target_write_blocked": {
+              "title": "CDC 目标写入受阻，存在积压风险"
+            },
+            "cdc_target_write_unverified": {
+              "title": "CDC 目标写入状态持续无法核验"
+            },
             "cdc_capture_failed": {
               "title": "CDC 捕获持续失败"
             },
@@ -501,7 +507,14 @@
       "view_cdc_task": "查看 CDC 任务",
       "cdc_generation": "捕获代次 {generation}",
       "capture_failure_duration": "连续失败至少 {seconds} 秒",
+      "write_duration": "持续至少 {seconds} 秒",
       "cdc_reasons": {
+        "approval_revoked": "目标表写入批准已撤销",
+        "approval_expired": "目标表写入批准已到期",
+        "approval_missing": "缺少目标表写入批准",
+        "target_changed": "目标表与批准时的绑定不一致",
+        "connection_unavailable": "Worker 无法取得目标连接",
+        "unverified": "暂时无法核验目标写入状态，不能据此判定批准失效",
         "connector_not_running": "捕获 Connector 明确未运行",
         "task_not_running": "捕获 Task 明确未运行",
         "source_disconnected": "捕获组件与源端已断连",
@@ -1117,7 +1130,11 @@
       "memory": "内存占用",
       "restarts": "重启次数",
       "noConfiguredNodes": "尚未配置前端采集节点",
-      "selectNode": "选择前端采集节点",
+      "coverage": "前端仅统计已发现的部署，以下节点采样不完整",
+      "partial": "缺样",
+      "pending": "待采样",
+      "knownOnly": "仅已知节点",
+      "byType": "分项查看",
       "modes": {
         "vite": "开发 · Vite",
         "compose": "Compose · Nginx",

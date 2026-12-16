@@ -52,6 +52,7 @@ services:
     command: ["sh", "/addp/redis-authentication.sh", "infra"]
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?Redis deployment password required}
+      MANAGER_SEARCH_REDIS_PASSWORD: ${MANAGER_SEARCH_REDIS_PASSWORD:-}
       DEVELOP_ADMISSION_REDIS_PASSWORD: ${DEVELOP_ADMISSION_REDIS_PASSWORD:-}
       ADDP_INFRA_REDIS_CONFIG_PASSWORD: ${ADDP_INFRA_REDIS_CONFIG_PASSWORD:-}
     volumes:
@@ -69,16 +70,6 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-
-  manager-search-redis:
-    extends:
-      file: scripts/infra/manager-search-redis.yml
-      service: manager-search-redis
-    container_name: addp-manager-search-redis
-    ports:
-      - "127.0.0.1:${MANAGER_SEARCH_REDIS_PORT:-16380}:6379"
-    networks: [addp-network]
-    restart: unless-stopped
 
   falkordb:
     extends:

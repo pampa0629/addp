@@ -2,6 +2,7 @@ package kafka
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"sort"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/addp/common/engine/plugin"
 	"github.com/twmb/franz-go/pkg/kadm"
+	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
 )
 
@@ -290,6 +292,15 @@ func TestIntegrationKafkaChangeStreamRejectsExpiredCommittedPosition(t *testing.
 	if err := produced.FirstErr(); err != nil {
 		t.Fatalf("produce records: %v", err)
 	}
+	topicPath := kafkaTopicEntry(plugin.EngineCatalogRootPath(p.EngineCatalogModel(), 30), topic).Path
+	// Validate an intact generation, then truncate before the first group
+	// assignment. The first fetch must still request the original zero.
+	opts := plugin.ChangeStreamReadOptions{ConsumerGroup: topic + "-zero", InitialPosition: plugin.ChangeStreamInitialZero, PollTimeout: time.Second}
+	reader, err := p.OpenChangeStream(ctx, connInfo, topicPath, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close(context.Background())
 	deleted, err := admin.DeleteRecords(ctx, kadm.OffsetsList{{Topic: topic, Partition: 0, At: 2}}.Offsets())
 	if err != nil || deleted.Error() != nil {
 		t.Fatalf("delete records: response=%v error=%v", deleted.Error(), err)
@@ -308,7 +319,48 @@ func TestIntegrationKafkaChangeStreamRejectsExpiredCommittedPosition(t *testing.
 		time.Sleep(50 * time.Millisecond)
 	}
 
-	topicPath := kafkaTopicEntry(plugin.EngineCatalogRootPath(p.EngineCatalogModel(), 30), topic).Path
+	for {
+		batch, err := reader.Poll(ctx, 1)
+		if errors.Is(err, kerr.OffsetOutOfRange) && batch == nil {
+			var lost *PositionLostError
+			if !errors.As(err, &lost) || lost.Partition != "0" || lost.Next != 0 || lost.Earliest != 2 {
+				t.Fatalf("missing verified live gap: %v", err)
+			}
+			break
+		}
+		if err != nil || ctx.Err() != nil || len(batch.Records) != 0 {
+			t.Fatalf("first fetch after truncation: got batch=%+v err=%v, want OFFSET_OUT_OF_RANGE", batch, err)
+		}
+	}
+	t.Log("original offset zero rejected after open and before first fetch")
+	opts.ConsumerGroup = topic + "-reopen"
+	if opened, err := p.OpenChangeStream(ctx, connInfo, topicPath, opts); err == nil || !strings.Contains(err.Error(), "next_offset=0 earliest=2") {
+		if opened != nil {
+			opened.Close(context.Background())
+		}
+		t.Fatalf("missing initial prefix accepted: %v", err)
+	}
+	// A business stream explicitly configured for earliest may still start at 2.
+	opts.ConsumerGroup = topic + "-business"
+	opts.InitialPosition = plugin.ChangeStreamInitialEarliest
+	business, err := p.OpenChangeStream(ctx, connInfo, topicPath, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer business.Close(context.Background())
+	for {
+		batch, err := business.Poll(ctx, 1)
+		if err != nil || ctx.Err() != nil {
+			t.Fatalf("business stream: %v context=%v", err, ctx.Err())
+		}
+		if len(batch.Records) == 0 {
+			continue
+		}
+		if batch.Records[0].Offset != 2 {
+			t.Fatalf("business earliest=%d", batch.Records[0].Offset)
+		}
+		break
+	}
 	_, err = p.OpenChangeStream(ctx, connInfo, topicPath, plugin.ChangeStreamReadOptions{
 		ConsumerGroup: fmt.Sprintf("addp-transfer-retention-it-%d", time.Now().UnixNano()),
 		CommittedPositions: map[string]plugin.ChangeStreamPosition{
@@ -328,7 +380,8 @@ func TestIntegrationKafkaChangeStreamRejectsExpiredCommittedPosition(t *testing.
 		InitialPosition: plugin.ChangeStreamInitialEarliest,
 		PollTimeout:     time.Second,
 	})
-	if err == nil || !strings.Contains(err.Error(), "ahead of topic end") {
+	var lost *PositionLostError
+	if err == nil || errors.As(err, &lost) || !strings.Contains(err.Error(), "ahead of topic end") {
 		t.Fatalf("OpenChangeStream error=%v, want committed position ahead error", err)
 	}
 }

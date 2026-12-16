@@ -1002,9 +1002,13 @@ func (e *DevExecutor) executeSQL(ctx context.Context, devTask *models.DevTask, e
 				} else if protectResult, endProtection, gateErr := e.sqlEngine.protectionGate.BeginPreparedQuery(execCtx, uint(tenantID), enginePlugin, prepared); gateErr != nil {
 					queryErr = gateErr
 				} else {
-					queryResult, queryErr = prepared.Execute(execCtx)
-					if queryErr == nil {
-						queryErr = protectResult(queryResult)
+					if engine.EngineType == "elasticsearch" {
+						queryResult, queryErr = e.sqlEngine.executeAuthorizedIndex(execCtx, uint(tenantID), parsedExecutionID, engine, authorization, prepared, targetPath, "", protectResult)
+					} else {
+						queryResult, queryErr = prepared.Execute(execCtx)
+						if queryErr == nil {
+							queryErr = protectResult(queryResult)
+						}
 					}
 					endProtection()
 				}
@@ -1462,7 +1466,7 @@ func (e *DevExecutor) prepareParameterizedDevTask(
 	params map[string]interface{},
 	tenantID uint,
 	expectedTaskType string,
-	materializeRelationResult bool,
+	forOrchestration bool,
 ) (*preparedParameterizedDevTask, error) {
 	if params == nil {
 		params = map[string]interface{}{}
@@ -1505,6 +1509,7 @@ func (e *DevExecutor) prepareParameterizedDevTask(
 			workflowDefinition,
 			params,
 			tenantID,
+			forOrchestration,
 		)
 		if resolveErr != nil {
 			return nil, &ExecutionParametersError{Cause: resolveErr}
@@ -1516,7 +1521,7 @@ func (e *DevExecutor) prepareParameterizedDevTask(
 	} else if devTask.DevType == commonExecution.TaskTypeQuery {
 		var contract *taskprovider.ExecutionContract
 		var resolveErr error
-		if materializeRelationResult {
+		if forOrchestration {
 			contract, effectiveParameters, effectiveInputs, resolveErr = resolveQueryOrchestrationParameters(resolvedContent, params)
 		} else {
 			contract, effectiveParameters, effectiveInputs, resolveErr = resolveQueryPreviewParameters(resolvedContent, params)
@@ -1548,7 +1553,7 @@ func (e *DevExecutor) prepareParameterizedDevTask(
 		ExecutionConfig:   devTask.ExecutionConfig,
 		RuntimeParameters: effectiveParameters,
 	}
-	if task.DevType == commonExecution.TaskTypeQuery && !materializeRelationResult {
+	if task.DevType == commonExecution.TaskTypeQuery && !forOrchestration {
 		task, err = e.compileRelationQueryPreview(ctx, task, effectiveInputs, tenantID)
 		if err != nil {
 			return nil, err
@@ -1645,6 +1650,11 @@ func (e *DevExecutor) ExecuteWithParamsFromParentExecution(
 		plan, err := e.buildWorkflowExecutionAuthorizationPlan(ctx, preparedTask.task, tenantID)
 		if err != nil {
 			return "", err
+		}
+		if plan.semantic {
+			if err := repository.BindSemanticParent(execution, parent); err != nil {
+				return "", &ExecutionParametersError{Cause: err}
+			}
 		}
 		privateSources = plan.fileSources
 	}

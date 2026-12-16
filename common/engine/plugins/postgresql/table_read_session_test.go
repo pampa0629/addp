@@ -2,6 +2,7 @@ package postgresql
 
 import (
 	"database/sql"
+	"reflect"
 	"testing"
 
 	"github.com/addp/common/datatype"
@@ -290,5 +291,33 @@ func TestPostgresNativeProjectionKeepsExactCatalogColumnNames(t *testing.T) {
 	got := postgresSelectExprForFields([]datatype.FieldInfo{{Name: " id"}, {Name: "value "}, {Name: "a.b"}, {Name: "a\"b"}})
 	if got != `" id", "value ", "a.b", "a""b"` {
 		t.Fatalf("native fields were renamed: %s", got)
+	}
+}
+
+func TestPostgresBatchScanKeepsIndependentRowsAndColumnTypes(t *testing.T) {
+	db, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rows, err := db.Query(`SELECT 1 AS id, x'0102' AS shape, x'6162' AS label
+		UNION ALL SELECT 2, NULL, NULL
+		UNION ALL SELECT 3, x'0304', x'6364'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	fields := []datatype.FieldInfo{{Name: "shape", Type: datatype.FieldTypeGeometry}}
+	batch, err := scanPostgresRowsToBatch(rows, fields, nil, format.GeometryEncodingEWKB, 9)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []map[string]any{
+		{"id": int64(1), "shape": []byte{1, 2}, "label": "ab"},
+		{"id": int64(2), "shape": nil, "label": nil},
+		{"id": int64(3), "shape": []byte{3, 4}, "label": "cd"},
+	}
+	if batch.Offset != 9 || !reflect.DeepEqual(batch.Rows, want) {
+		t.Fatalf("offset=%d rows=%#v", batch.Offset, batch.Rows)
 	}
 }

@@ -14,8 +14,17 @@ import (
 	"gorm.io/gorm"
 )
 
-func TestAlertEvaluationOpensResolvesAndReopensIncident(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file:monitor-alert-evaluator?mode=memory&cache=shared"), &gorm.Config{})
+func fixedAlertTime(at time.Time) func() time.Time {
+	return func() time.Time { return at }
+}
+
+func (s *AlertService) Evaluate(ctx context.Context, at time.Time) error {
+	return s.evaluate(ctx, fixedAlertTime(at))
+}
+
+func alertEvaluationDB(t *testing.T) *gorm.DB {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,6 +54,11 @@ func TestAlertEvaluationOpensResolvesAndReopensIncident(t *testing.T) {
 		incident_id INTEGER NOT NULL, event_type TEXT NOT NULL, from_severity TEXT, to_severity TEXT NOT NULL,
 		occurred_at DATETIME NOT NULL, created_at DATETIME NOT NULL
 	)`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`CREATE TABLE monitor.cdc_target_write_windows (
+        tenant_id INTEGER NOT NULL, task_id INTEGER NOT NULL, generation INTEGER NOT NULL, reason TEXT NOT NULL,
+        started_at DATETIME NOT NULL, sampled_at DATETIME NOT NULL, expires_at DATETIME NOT NULL, PRIMARY KEY(tenant_id, task_id))`).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Exec(`CREATE TABLE monitor.alert_rules (
@@ -80,6 +94,30 @@ func TestAlertEvaluationOpensResolvesAndReopensIncident(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	return db
+}
+
+func alertEvaluationService(t *testing.T, db *gorm.DB) *AlertService {
+	t.Helper()
+	encryptionKey := []byte("addp-dev-encryption-key-2025!!!!")
+	secretCiphertext, err := secretcipher.Encrypt("0123456789abcdef", encryptionKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&monitorModels.WebhookDestination{
+		TenantID: 7, Name: "test", URL: "http://127.0.0.1:18080/hook", SecretCiphertext: secretCiphertext,
+		Enabled: true, EventTypes: monitorModels.StringList{monitorModels.AlertEventOpened, monitorModels.AlertEventEscalated, monitorModels.AlertEventResolved},
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	webhookService := NewWebhookService(db, encryptionKey, true, "http://localhost:5170", nil)
+	alertService := NewAlertService(db, NewNotificationService(webhookService, nil))
+	return alertService
+}
+
+func TestAlertEvaluationOpensResolvesAndReopensIncident(t *testing.T) {
+	db := alertEvaluationDB(t)
+	alertService := alertEvaluationService(t, db)
 	now := time.Date(2026, 7, 15, 12, 0, 0, 0, time.UTC)
 	taskID := "43"
 	metadata := commonModels.JSONMap{"continuous": map[string]interface{}{"diagnostics": map[string]interface{}{"health": "critical", "checkpoint_health": "healthy"}}}
@@ -90,19 +128,6 @@ func TestAlertEvaluationOpensResolvesAndReopensIncident(t *testing.T) {
 		commonExecution.TriggerTypeManual, metadata, now, now).Error; err != nil {
 		t.Fatal(err)
 	}
-	encryptionKey := []byte("addp-dev-encryption-key-2025!!!!")
-	secretCiphertext, err := secretcipher.Encrypt("0123456789abcdef", encryptionKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Create(&monitorModels.WebhookDestination{
-		TenantID: 7, Name: "test", URL: "http://127.0.0.1:18080/hook", SecretCiphertext: secretCiphertext,
-		Enabled: true, EventTypes: monitorModels.StringList{monitorModels.AlertEventOpened, monitorModels.AlertEventResolved},
-	}).Error; err != nil {
-		t.Fatal(err)
-	}
-	webhookService := NewWebhookService(db, encryptionKey, true, "http://localhost:5170", nil)
-	alertService := NewAlertService(db, NewNotificationService(webhookService, nil))
 	if err := alertService.Evaluate(context.Background(), now); err != nil {
 		t.Fatal(err)
 	}

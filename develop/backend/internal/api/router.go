@@ -132,6 +132,7 @@ func SetupRouter(
 		catalogResources.GET("/catalog-resources/changes", permission(developauthorization.PermissionDevelopCatalogRead), catalogResourceHandler.ListChanges)
 		catalogResources.POST("/runtime/catalog-references/resolve", permission(developauthorization.PermissionDevelopCatalogRead), catalogResourceHandler.ResolveReferences)
 		registerFileExecutionRoutes(api, repository.NewFileExecutionRepository(db))
+		registerSemanticExecutionRoutes(api, service.NewSemanticExecutions(repository.NewExecutionRepository(db), systemClient))
 		registerProductionReceiptRoutes(api, service.NewProductionReceiptService(repository.NewFileExecutionRepository(db)))
 
 		taskProvider := api.Group("/task-provider")
@@ -154,6 +155,10 @@ func SetupRouter(
 			taskDefinitions.POST("", permission(developauthorization.PermissionDevelopTaskCreate), devTaskHandler.CreateDevTask)
 			taskDefinitions.GET("", permission(developauthorization.PermissionDevelopTaskRead), devTaskHandler.ListDevTasks)
 			taskDefinitions.GET("/statistics", permission(developauthorization.PermissionDevelopTaskRead), devTaskHandler.GetDevTaskStatistics)
+			taskDefinitions.GET("/:id/revisions", permission(developauthorization.PermissionDevelopTaskRead), devTaskHandler.ListRevisions)
+			taskDefinitions.GET("/:id/revisions/:number", permission(developauthorization.PermissionDevelopTaskRead), devTaskHandler.GetRevision)
+			taskDefinitions.POST("/:id/revisions", permission(developauthorization.PermissionDevelopTaskRead, developauthorization.PermissionDevelopTaskUpdate), devTaskHandler.SubmitRevision)
+			taskDefinitions.POST("/:id/revisions/:number/restore", permission(developauthorization.PermissionDevelopTaskRead, developauthorization.PermissionDevelopTaskUpdate), devTaskHandler.RestoreRevision)
 			taskDefinitions.GET("/:id/storage-engine-bindings", permission(developauthorization.PermissionDevelopTaskRead), devTaskHandler.ListWorkflowStorageEngineBindings)
 			taskDefinitions.PUT("/:id/storage-engine-bindings/:source_engine_id", permission(developauthorization.PermissionDevelopTaskUpdate), devTaskHandler.RebindWorkflowStorageEngine)
 			taskDefinitions.GET("/:id", permission(developauthorization.PermissionDevelopTaskRead), devTaskHandler.GetDevTask)

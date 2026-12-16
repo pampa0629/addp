@@ -80,7 +80,7 @@ func TestWorkflowStorageEngineBindingHandlers(t *testing.T) {
 	incompatibleRequest := httptest.NewRequest(
 		http.MethodPut,
 		"/task-definitions/34/storage-engine-bindings/5",
-		bytes.NewBufferString(`{"target_engine_id":16}`),
+		bytes.NewBufferString(`{"version":1,"target_engine_id":16}`),
 	)
 	incompatibleRequest.Header.Set("Content-Type", "application/json")
 	router.ServeHTTP(incompatibleResponse, incompatibleRequest)
@@ -92,7 +92,7 @@ func TestWorkflowStorageEngineBindingHandlers(t *testing.T) {
 	updateRequest := httptest.NewRequest(
 		http.MethodPut,
 		"/task-definitions/34/storage-engine-bindings/5",
-		bytes.NewBufferString(`{"target_engine_id":15}`),
+		bytes.NewBufferString(`{"version":1,"target_engine_id":15}`),
 	)
 	updateRequest.Header.Set("Content-Type", "application/json")
 	router.ServeHTTP(updateResponse, updateRequest)
@@ -103,8 +103,13 @@ func TestWorkflowStorageEngineBindingHandlers(t *testing.T) {
 	if err := json.Unmarshal(updateResponse.Body.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
-	if result.ReplacedLocatorCount != 1 || result.SourceEngineID != 5 || result.TargetEngineID != 15 {
+	if result.Task.Version != 2 || result.ReplacedLocatorCount != 1 || result.SourceEngineID != 5 || result.TargetEngineID != 15 {
 		t.Fatalf("result = %#v", result)
+	}
+	stale := httptest.NewRecorder()
+	router.ServeHTTP(stale, httptest.NewRequest(http.MethodPut, "/task-definitions/34/storage-engine-bindings/5", bytes.NewBufferString(`{"version":1,"target_engine_id":15}`)))
+	if stale.Code != http.StatusConflict {
+		t.Fatalf("stale rebind: %d %s", stale.Code, stale.Body)
 	}
 	workflow := result.Task.Content["workflow_definition"].(map[string]interface{})
 	tasks := workflow["tasks"].([]interface{})

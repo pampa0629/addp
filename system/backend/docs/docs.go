@@ -3190,6 +3190,76 @@ const docTemplatesystem = `{
                 ]
             }
         },
+        "/engine-access/read-checks/service-members": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "仅供 addp-service 按当前租户查询。关键词最多返回 20 人，批量解析最多 100 个成员 ID。 | Only addp-service in its current tenant. Up to 20 matches or 100 membership IDs per lookup.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "源数据读取检查 | Source Data Read Checks"
+                ],
+                "summary": "检索服务授权的有效成员或批量解析已授权成员 | Find active service recipients or resolve existing grants",
+                "parameters": [
+                    {
+                        "description": "姓名或账号关键词，或已有授权的成员 ID | Name or username term, or existing membership IDs",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/client.ServiceMemberLookup"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/client.ServiceMember"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "system.service_map_access.execute"
+                ]
+            }
+        },
         "/engine-access/read-checks/transfer-field-recommendation": {
             "post": {
                 "security": [
@@ -4422,7 +4492,7 @@ const docTemplatesystem = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "当前 Tenant User 需授予功能和目标引擎管理范围。精确 DataItem 提交指纹及预期边界摘要，System 独立读取 Meta 完整边界并按已接入 profile 核验；PG、NFS、MinIO 的持续节点范围显式提交 node_recursive，不带指纹或摘要。整引擎使用经 Meta 核验的递归根路径。节点在期限内覆盖当前及以后新识别项；非递归只覆盖直属项。两种目标互斥，无需企业 Catalog 编目 | Current Tenant User needs Grant creation permission and target engine management scope. Exact DataItems carry fingerprint and expected boundary hash, independently verified from complete Meta facts for admitted profiles. PG, NFS and MinIO node scopes carry explicit node_recursive without item fingerprint/hash. Entire-engine scope uses the Meta-verified recursive root. Covers current and future identified items during validity; nonrecursive scopes cover direct DataItems only. The variants are mutually exclusive and require no enterprise Catalog curation\n同命令同操作者同参数重试仅恢复原签发及撤销事实，不续期或恢复读取。不同参数 409；成功不替代消费侧功能权限、当前主体和安全策略 | Identical command, operator and parameters recover issuance and revocation history without renewal or restored access. Changed parameters return 409; success does not replace consumer permissions, current identity or security policy\n同目标、接收方和动作已有有效授权时，新命令返回 409 engine_access_grant_relation_exists，不重复发放或静默变更期限；包括业务批准来源 | A new command returns 409 engine_access_grant_relation_exists when the same target, recipient and action already have active access, including business-approved Grants. No duplicate issuance or silent validity change\ncreate 仅允许同租户个人在已登记 NFS 普通目录下限时直属新建，不含读取、递归或覆盖 | Create is limited to an individual in this tenant, a registered NFS directory and a fixed expiry. No read, recursion or overwrite\n可靠识别的 DataItem 支持 metadata_read（仅查看元数据）；read（读取内容并包含必要元数据）仍按已接入内容 profile 核验。metadata_target 仅支持 metadata_read；节点范围按 PG、NFS、MinIO 的已接入路径办理。动作必须明确填写，不自动提升 | Reliably identified DataItems support metadata_read; read still requires an admitted content profile. metadata_target permits metadata_read only. Persistent node scopes support admitted PG, NFS and MinIO paths. Explicit action is required and never upgraded\nMinIO 整表 Parquet 的精确 read 以 Meta 的整表根、指纹和读边界摘要提交，按格式范围授权同一 DataItem。 | Exact read for a whole MinIO Parquet dataset submits Meta's table root, fingerprint and read boundary hash, granting that same DataItem under its format scope.",
+                "description": "当前 Tenant User 需授予功能和目标引擎管理范围。精确 DataItem 提交指纹及预期边界摘要，System 独立读取 Meta 完整边界并按已接入 profile 核验；支持持续节点授权的引擎（含 Iceberg REST）显式提交 node_recursive，不带指纹或摘要。整引擎使用经 Meta 核验的递归根路径。节点在期限内覆盖当前及以后新识别项；非递归只覆盖直属项。两种目标互斥，无需企业 Catalog 编目 | Current Tenant User needs Grant creation permission and target engine management scope. Exact DataItems carry fingerprint and expected boundary hash, independently verified from complete Meta facts for admitted profiles. Supported node scopes, including Iceberg REST namespaces, carry explicit node_recursive without item fingerprint/hash. Entire-engine scope uses the Meta-verified recursive root. Covers current and future identified items during validity; nonrecursive scopes cover direct DataItems only. The variants are mutually exclusive and require no enterprise Catalog curation\n同命令同操作者同参数重试仅恢复原签发及撤销事实，不续期或恢复读取。不同参数 409；成功不替代消费侧功能权限、当前主体和安全策略 | Identical command, operator and parameters recover issuance and revocation history without renewal or restored access. Changed parameters return 409; success does not replace consumer permissions, current identity or security policy\n同目标、接收方和动作已有有效授权时，新命令返回 409 engine_access_grant_relation_exists，不重复发放或静默变更期限；包括业务批准来源 | A new command returns 409 engine_access_grant_relation_exists when the same target, recipient and action already have active access, including business-approved Grants. No duplicate issuance or silent validity change\ncreate 仅允许同租户个人在已登记 NFS 普通目录下限时直属新建，不含读取、递归或覆盖 | Create is limited to an individual in this tenant, a registered NFS directory and a fixed expiry. No read, recursion or overwrite\n可靠识别的 DataItem 支持 metadata_read（仅查看元数据）；read（读取内容并包含必要元数据）仍按已接入内容 profile 核验。metadata_target 仅支持 metadata_read；节点按插件目录模型办理，Iceberg namespace 逐段提交，精确表仍绑定 UUID。动作必须明确填写，不自动提升 | Reliably identified DataItems support metadata_read; read still requires an admitted content profile. metadata_target permits metadata_read only. Node scopes follow the engine catalog model. Pass each Iceberg namespace segment separately. Exact tables retain their UUID binding. Explicit action is required and never upgraded\nMinIO 整表 Parquet 的精确 read 以 Meta 的整表根、指纹和读边界摘要提交，按格式范围授权同一 DataItem。 | Exact read for a whole MinIO Parquet dataset submits Meta's table root, fingerprint and read boundary hash, granting that same DataItem under its format scope.",
                 "consumes": [
                     "application/json"
                 ],
@@ -4816,7 +4886,7 @@ const docTemplatesystem = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "当前Tenant User须具有源授权读取功能和目标引擎管理范围。仅查询Meta已识别PG server/schema、NFS普通root/directory或MinIO service/bucket/prefix的直接子节点身份，排除whole容器，不枚举数据项、源目录、内容、属性或统计；查询前后重核当前人员资格。结果不是Grant，签发仍独立核对真实节点 | Current Tenant User needs source-grant read permission and target engine management scope, rechecked before and after Meta IO. Lists only immediate Meta-identified PG server/schema, NFS ordinary root/directory or MinIO service/bucket/prefix node identities, excluding whole containers. No DataItem enumeration, native source browsing, content, attributes or statistics. Not a Grant; issuance independently verifies the exact node",
+                "description": "当前Tenant User须具有源授权读取功能和目标引擎管理范围。仅查询Meta已识别的 server 下的 schema、database 或逐层 namespace，以及文件目录和对象存储的直接子节点身份，排除whole容器，不枚举数据项、源目录、内容、属性或统计；查询前后重核当前人员资格。结果不是Grant，签发仍独立核对真实节点 | Current Tenant User needs source-grant read permission and target engine management scope, rechecked before and after Meta IO. Lists only immediate Meta-identified schema, database, nested namespace, file directory or object storage node identities, excluding whole containers. No DataItem enumeration, native source browsing, content, attributes or statistics. Not a Grant; issuance independently verifies the exact node",
                 "consumes": [
                     "application/json"
                 ],
@@ -12512,6 +12582,134 @@ const docTemplatesystem = `{
                 ]
             }
         },
+        "/platform/users/{id}/security-lock": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "平台用户 | Platform Users"
+                ],
+                "summary": "安全锁定普通用户 | Lock user across tenants",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "用户 ID | User ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "原因与已读版本 | Reason and observed version",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMUserSecurityLockRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMManagedUserStatusResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "参数错误 | Invalid request"
+                    },
+                    "401": {
+                        "description": "未认证 | Unauthorized"
+                    },
+                    "403": {
+                        "description": "无权限 | Forbidden"
+                    },
+                    "404": {
+                        "description": "用户不存在 | User not found"
+                    },
+                    "409": {
+                        "description": "版本或状态冲突 | Version or state conflict"
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "iam.user_security_lock.create"
+                ]
+            }
+        },
+        "/platform/users/{id}/security-unlock": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "平台用户 | Platform Users"
+                ],
+                "summary": "解除普通用户安全锁 | Unlock user without restoring sessions",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "用户 ID | User ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "原因与已读版本 | Reason and observed version",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMUserSecurityLockRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMManagedUserStatusResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "参数错误 | Invalid request"
+                    },
+                    "401": {
+                        "description": "未认证 | Unauthorized"
+                    },
+                    "403": {
+                        "description": "无权限 | Forbidden"
+                    },
+                    "404": {
+                        "description": "用户不存在 | User not found"
+                    },
+                    "409": {
+                        "description": "版本或状态冲突 | Version or state conflict"
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "iam.user_security_lock.release"
+                ]
+            }
+        },
         "/platform/users/{id}/suspend": {
             "post": {
                 "security": [
@@ -15581,6 +15779,58 @@ const docTemplatesystem = `{
                 "x-addp-auth-mode": "permission",
                 "x-addp-required-permissions": [
                     "iam.tenant_membership.read"
+                ]
+            }
+        },
+        "/runtime/semantic-inference": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "仅限 AI Workflow 租户服务。只返回唯一可用的内置推理服务地址。 | Restricted to the AI Workflow tenant service. Returns only the unique active and online built-in Inference origin.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "运行时控制面 | Runtime Control Plane"
+                ],
+                "summary": "获取语义分割推理服务地址 | Resolve the semantic inference origin",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "origin": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "inference.semantic_segment.execute"
                 ]
             }
         },
@@ -21458,6 +21708,9 @@ const docTemplatesystem = `{
                 "full_name": {
                     "type": "string"
                 },
+                "index_read": {
+                    "$ref": "#/definitions/authorizationfacts.Binding"
+                },
                 "item_fingerprint": {
                     "type": "string"
                 },
@@ -21473,6 +21726,9 @@ const docTemplatesystem = `{
                 },
                 "schema_version": {
                     "type": "string"
+                },
+                "single_file_read": {
+                    "$ref": "#/definitions/authorizationfacts.Binding"
                 },
                 "table_uuid": {
                     "description": "TableUUID identifies the native Iceberg table across snapshot commits.",
@@ -22646,6 +22902,35 @@ const docTemplatesystem = `{
                     "items": {
                         "$ref": "#/definitions/plugin.EngineCatalogPath"
                     }
+                }
+            }
+        },
+        "client.ServiceMember": {
+            "type": "object",
+            "properties": {
+                "display_name": {
+                    "type": "string"
+                },
+                "membership_id": {
+                    "type": "string",
+                    "example": "0"
+                },
+                "username": {
+                    "type": "string"
+                }
+            }
+        },
+        "client.ServiceMemberLookup": {
+            "type": "object",
+            "properties": {
+                "membership_ids": {
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                },
+                "search": {
+                    "type": "string"
                 }
             }
         },
@@ -28854,6 +29139,9 @@ const docTemplatesystem = `{
                 "primary_email": {
                     "type": "string"
                 },
+                "security_locked": {
+                    "type": "boolean"
+                },
                 "status": {
                     "$ref": "#/definitions/github_com_addp_system_internal_iam.PrincipalStatus"
                 },
@@ -29928,6 +30216,22 @@ const docTemplatesystem = `{
                 },
                 "name": {
                     "type": "string"
+                }
+            }
+        },
+        "internal_api.IAMUserSecurityLockRequest": {
+            "type": "object",
+            "required": [
+                "authorization_version",
+                "reason"
+            ],
+            "properties": {
+                "authorization_version": {
+                    "type": "string"
+                },
+                "reason": {
+                    "type": "string",
+                    "maxLength": 500
                 }
             }
         },

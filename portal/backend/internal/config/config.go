@@ -12,11 +12,6 @@ type Config struct {
 	SystemURL           string
 	AssetURL            string
 	ServiceClientSecret string
-
-	RedisHost     string
-	RedisPort     string
-	RedisPassword string
-	RedisDB       int
 }
 
 func LoadConfig() *Config {
@@ -27,10 +22,5 @@ func LoadConfig() *Config {
 		SystemURL:           commonConfig.GetEnv("SYSTEM_URL", "http://localhost:8180"),
 		AssetURL:            commonConfig.GetEnv("ASSET_URL", "http://localhost:8183"),
 		ServiceClientSecret: os.Getenv("PORTAL_SERVICE_CLIENT_SECRET"),
-
-		RedisHost:     commonConfig.GetEnv("REDIS_HOST", "localhost"),
-		RedisPort:     commonConfig.GetEnv("REDIS_PORT", "16379"),
-		RedisPassword: os.Getenv("REDIS_PASSWORD"),
-		RedisDB:       commonConfig.GetEnvInt("REDIS_DB", 0),
 	}
 }

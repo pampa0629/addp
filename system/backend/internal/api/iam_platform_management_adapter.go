@@ -67,6 +67,7 @@ type IAMLocalAccountManagementResponse struct {
 }
 
 type IAMManagedUserResponse struct {
+	SecurityLocked           bool                               `json:"security_locked"`
 	HasEffectivePlatformRole bool                               `json:"has_effective_platform_role"`
 	ID                       string                             `json:"id"`
 	Status                   iam.PrincipalStatus                `json:"status"`
@@ -460,6 +461,7 @@ type iamPlatformUserService interface {
 	Update(context.Context, iam.UpdateManagedUserInput) (*iam.ManagedUser, error)
 	ResetLocalAccountPassword(context.Context, iam.ResetManagedLocalAccountPasswordInput) (*iam.ManagedLocalAccountPasswordResetResult, error)
 	ResetMFACredential(context.Context, iam.ResetManagedMFACredentialInput) (*iam.ManagedMFACredentialResetResult, error)
+	ChangeSecurityLock(context.Context, iam.ChangeUserSecurityLockInput) (*iam.ManagedUserStatusChangeResult, error)
 	Suspend(context.Context, iam.ChangeManagedUserStatusInput) (*iam.ManagedUserStatusChangeResult, error)
 	Reactivate(context.Context, iam.ChangeManagedUserStatusInput) (*iam.ManagedUserStatusChangeResult, error)
 }
@@ -692,6 +694,80 @@ func (h *IAMPlatformUserHandler) ResetMFACredential(c *gin.Context) {
 	})
 }
 
+type IAMUserSecurityLockRequest struct {
+	Reason               string `json:"reason" binding:"required,max=500"`
+	AuthorizationVersion string `json:"authorization_version" binding:"required"`
+}
+
+// SecurityLock godoc
+// @Summary 安全锁定普通用户 | Lock user across tenants
+// @Tags 平台用户 | Platform Users
+// @Accept json
+// @Produce json
+// @Security BearerAuth
+// @Param id path string true "用户 ID | User ID"
+// @Param request body IAMUserSecurityLockRequest true "原因与已读版本 | Reason and observed version"
+// @Success 200 {object} IAMManagedUserStatusResponse
+// @Failure 400 "参数错误 | Invalid request"
+// @Failure 401 "未认证 | Unauthorized"
+// @Failure 403 "无权限 | Forbidden"
+// @Failure 404 "用户不存在 | User not found"
+// @Failure 409 "版本或状态冲突 | Version or state conflict"
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["iam.user_security_lock.create"]
+// @Router /platform/users/{id}/security-lock [post]
+func (h *IAMPlatformUserHandler) SecurityLock(c *gin.Context) {
+	h.changeSecurityLock(c, true)
+}
+
+// SecurityUnlock godoc
+// @Summary 解除普通用户安全锁 | Unlock user without restoring sessions
+// @Tags 平台用户 | Platform Users
+// @Accept json
+// @Produce json
+// @Security BearerAuth
+// @Param id path string true "用户 ID | User ID"
+// @Param request body IAMUserSecurityLockRequest true "原因与已读版本 | Reason and observed version"
+// @Success 200 {object} IAMManagedUserStatusResponse
+// @Failure 400 "参数错误 | Invalid request"
+// @Failure 401 "未认证 | Unauthorized"
+// @Failure 403 "无权限 | Forbidden"
+// @Failure 404 "用户不存在 | User not found"
+// @Failure 409 "版本或状态冲突 | Version or state conflict"
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["iam.user_security_lock.release"]
+// @Router /platform/users/{id}/security-unlock [post]
+func (h *IAMPlatformUserHandler) SecurityUnlock(c *gin.Context) {
+	h.changeSecurityLock(c, false)
+}
+
+func (h *IAMPlatformUserHandler) changeSecurityLock(c *gin.Context, locked bool) {
+	userID, err := parseIAMDecimalID(c.Param("id"))
+	if err != nil {
+		respondIAMError(c, err)
+		return
+	}
+	var request IAMUserSecurityLockRequest
+	if err := commonapi.BindOptionalJSONStrict(c, &request); err != nil {
+		respondIAMError(c, commonapi.ErrBadRequest)
+		return
+	}
+	version, err := parseIAMDecimalID(request.AuthorizationVersion)
+	if err != nil {
+		respondIAMError(c, err)
+		return
+	}
+	result, err := h.service.ChangeSecurityLock(c.Request.Context(), iam.ChangeUserSecurityLockInput{
+		UserID: userID, Locked: locked, ExpectedVersion: version, Reason: request.Reason,
+		AccessToken: iamBearerToken(c.GetHeader("Authorization")), Audit: iamAuditMetadataWithStatus(c, http.StatusOK),
+	})
+	if err != nil {
+		respondIAMError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, IAMManagedUserStatusResponse{User: mapIAMManagedUser(result.User), RevokedFamilyCount: result.RevokedFamilyCount})
+}
+
 // Suspend godoc
 // @Summary      暂停平台用户 | Suspend platform user
 // @Tags         平台用户 | Platform Users
@@ -761,6 +837,7 @@ func mapIAMTenant(tenant iam.ManagedTenant) IAMTenantResponse {
 
 func mapIAMManagedUser(user iam.ManagedUser) IAMManagedUserResponse {
 	response := IAMManagedUserResponse{
+		SecurityLocked:           user.SecurityLocked,
 		HasEffectivePlatformRole: user.HasEffectivePlatformRole,
 		ID:                       strconv.FormatInt(user.ID, 10), Status: user.Status,
 		AuthorizationVersion: strconv.FormatInt(user.AuthorizationVersion, 10),

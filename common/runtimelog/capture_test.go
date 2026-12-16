@@ -522,3 +522,37 @@ func TestProbeDirectoryCleanupConcurrentWithBusinessCapture(t *testing.T) {
 		t.Fatalf("expired technical directories retained: %d", len(dirs))
 	}
 }
+
+func TestReceiverRulesPreserveEmbeddedSecretRedaction(t *testing.T) {
+	const secret = "假凭据=abc"
+	t.Setenv("RECEIVER_TEST_SECRET", secret)
+	t.Setenv("RECEIVER_TEST_PASSWORD", secret+"-long")
+	var pipe strings.Builder
+	if err := WriteReceiverRules(&pipe); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(pipe.String(), secret) || strings.Contains(pipe.String(), "RECEIVER_TEST") {
+		t.Fatal("launcher sent cleartext environment data")
+	}
+	// The receiver has neither the business environment nor access to its files.
+	t.Setenv("RECEIVER_TEST_SECRET", "")
+	t.Setenv("RECEIVER_TEST_PASSWORD", "")
+	o := options(t)
+	for _, raw := range []string{"", "null", "{}", pipe.String()[:pipe.Len()-2]} {
+		if o.LoadReceiverRules(strings.NewReader(raw)) == nil {
+			t.Fatal("invalid receiver rules accepted")
+		}
+	}
+	if err := o.LoadReceiverRules(strings.NewReader(pipe.String())); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ input, want string }{
+		{"x" + secret + "-long" + secret + "y", "x[REDACTED][REDACTED]y"},
+		{"假凭据=xyz", "假凭据=xyz"},
+		{`{"msg":["假凭据=abc","visible"],"password":"hidden"}`, `{"msg":["[REDACTED]","visible"],"password":"[REDACTED]"}`},
+	} {
+		if got := Normalize(o, "stdout", []byte(tc.input), 1, false); got.Message != tc.want {
+			t.Fatal("receiver redaction mismatch")
+		}
+	}
+}

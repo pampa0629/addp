@@ -16,6 +16,7 @@ import (
 	"github.com/addp/common/taskprovider"
 	transferi18n "github.com/addp/transfer/i18n"
 	"github.com/addp/transfer/internal/models"
+	"github.com/addp/transfer/internal/repository"
 	"github.com/addp/transfer/internal/service"
 	"github.com/gin-gonic/gin"
 )
@@ -350,7 +351,7 @@ func (h *ExecutionHandler) GetTaskExecutions(c *gin.Context) {
 // @Produce json
 // @Param execution_id path string true "执行ID | Execution ID"
 // @Success 200 {object} ExecutionResponse
-// @Failure 409 {object} map[string]string "CDC 被结构变化阻塞 | CDC blocked by schema change"
+// @Failure 409 {object} map[string]string "CDC 被结构变化或 Kafka 位点丢失阻塞 | CDC blocked by schema change or Kafka position loss (transfer_cdc_buffer_position_lost)"
 // @Failure 500 {object} map[string]string
 // @x-addp-auth-mode "permission"
 // @x-addp-required-permissions ["transfer.task.execute"]
@@ -366,8 +367,8 @@ func (h *ExecutionHandler) RetryExecution(c *gin.Context) {
 
 	newExecution, err := h.executionService.RetryExecution(transferTaskAuthorizationContext(c), execution.ID, tenantID, userID)
 	if err != nil {
-		if errors.Is(err, service.ErrCDCSchemaChangeBlocked) {
-			c.JSON(http.StatusConflict, gin.H{"error": i18nmiddleware.T(c, "transfer.cdc.schema_change_blocked")})
+		if errors.Is(err, service.ErrCDCSchemaChangeBlocked) || errors.Is(err, repository.ErrCDCBufferPositionLost) {
+			respondTaskServiceError(c, err)
 			return
 		}
 		respondExecutionReadError(c, err)

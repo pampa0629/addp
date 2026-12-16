@@ -15,6 +15,7 @@ import (
 	"github.com/minio/minio-go/v7"
 )
 
+var ErrTIFFMetadataIncomplete = commoni18n.NewMessageError(manageri18n.MsgTIFFMetadataIncomplete)
 var ErrTIFFSourceCompositionChanged = commoni18n.NewMessageError(manageri18n.MsgTIFFSourceCompositionChanged)
 
 func tiffSourceReadError(err error) error {

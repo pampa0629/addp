@@ -1762,7 +1762,7 @@ source = (root / 'scripts/dev/start.sh').read_text()
 start = source.index('start_selected_runtimes() {')
 end = source.index('\nstart_selected_runtimes\n', start)
 phase = source[start:end]
-assert source.index('✓ 后端服务和选定 Worker 全部就绪') < start < end < source.index('# 6. 启动 Gateway')
+assert source.index('✓ 后端就绪检查通过，选定 Worker 进程存活') < start < end < source.index('# 6. 启动 Gateway')
 rows = re.findall(r'"(\w+)\|(START_\w+)\|(\w+)\|([\w-]+)"', phase)
 assert len(rows) == 11
 assert {name for name, *_ in rows} == set(re.findall(r'^start_runtime_(\w+)\(\) \(', source, re.M))
@@ -2506,8 +2506,10 @@ for name in ('fast-worker','slow-worker','failed-worker','delayed-worker'):
  path.write_text('#!/bin/bash\ntouch "'+name+'-started"\n')
  path.chmod(0o755)
 launcher=fixture/'.dev-bins/addp-runtime-log'
-launcher.write_text('#!/bin/bash\n[ "$1" = launch ] || exit 11\n[ "$2" = --module ] || exit 12\n[ "$4" = --role ] && [ "$5" = worker ] || exit 13\n[ "$6" = -- ] || exit 14\nshift 6\nexec "$@"\n')
-launcher.chmod(0o755)
+# Use the installed interpreter for both temporary scripts. Bash takes
+# "launch" as its script path, preserving the launcher's argument checks.
+launcher.symlink_to('/bin/bash')
+(fixture/'launch').write_text('[ "$1" = --module ] || exit 12\n[ "$3" = --role ] && [ "$4" = worker ] || exit 13\n[ "$5" = -- ] || exit 14\nshift 5\nexec /bin/bash "$@"\n')
 # Fast module must launch before the unrelated slow Backend becomes ready.
 body='source '+__import__('shlex').quote(str(root/'scripts/dev/worker-units.sh'))+'\nPROJECT_ROOT='+__import__('shlex').quote(str(fixture))+'''\nset -e
 MAX_WAIT=60

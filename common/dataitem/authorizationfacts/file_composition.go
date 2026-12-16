@@ -71,9 +71,14 @@ func IsNetCDFFileExtension(extension string) bool {
 	}
 }
 
+// SingleTableFile identifies the self-contained table formats admitted for HDFS.
+func (b *FileCompositionBoundary) SingleTableFile() bool {
+	return b != nil && (b.Format == "csv" || b.Format == "json" || b.Format == "parquet")
+}
+
 // PrimaryRole accompanies the same fixed model identity in owner projections.
 func (b *FileCompositionBoundary) PrimaryRole() string {
-	if b != nil && (b.Format == "smwu" || b.Format == "udb") {
+	if b.SingleTableFile() || b != nil && (b.Format == "smwu" || b.Format == "udb") {
 		return "main"
 	}
 	if b != nil && b.Format == "geojson" {
@@ -101,7 +106,7 @@ func (b *FileCompositionBoundary) DataType() string {
 		return ""
 	}
 	switch b.Format {
-	case "geojson":
+	case "geojson", "csv", "json", "parquet":
 		return "table"
 	case "smwu":
 		return "document"
@@ -166,7 +171,7 @@ func (b *FileCompositionBoundary) Validate(engineID uint) error {
 	if b.Format == "tiff" && (b.SourceLayout == "single") != (len(b.Refs) == 1) {
 		return errFileComposition
 	}
-	if (b.Format == "jpeg" || b.Format == "geojson" || b.Format == "geopackage" || b.Format == "grib" || b.RequiresExactNFSRead()) && (len(b.Refs) != 1 || !b.Refs[0].Primary || !b.Refs[0].Required || b.Refs[0].Role != b.PrimaryRole()) {
+	if (b.SingleTableFile() || b.Format == "jpeg" || b.Format == "geojson" || b.Format == "geopackage" || b.Format == "grib" || b.RequiresExactNFSRead()) && (len(b.Refs) != 1 || !b.Refs[0].Primary || !b.Refs[0].Required || b.Refs[0].Role != b.PrimaryRole()) {
 		return errFileComposition
 	}
 	primaryIndex := -1
@@ -203,7 +208,7 @@ func (b *FileCompositionBoundary) Validate(engineID uint) error {
 	primary := b.Refs[primaryIndex].Target
 	parent := primary.Segments[:len(primary.Segments)-1]
 	leaf := primary.Segments[len(primary.Segments)-1]
-	if b.KMLContainer() && (leaf.Term != plugin.EngineCatalogTermFile || !strings.EqualFold(path.Ext(leaf.Name), "."+b.Format)) {
+	if (b.SingleTableFile() || b.KMLContainer()) && (leaf.Term != plugin.EngineCatalogTermFile || !strings.EqualFold(path.Ext(leaf.Name), "."+b.Format)) {
 		return errFileComposition
 	}
 	if b.Format == "netcdf" && (leaf.Term != plugin.EngineCatalogTermFile || !IsNetCDFFileExtension(path.Ext(leaf.Name))) {
@@ -317,6 +322,14 @@ func fileCompositionToken(value string) bool {
 		}
 	}
 	return true
+}
+
+// IsExactWorkflowFile requires one literal file with the same shape as its
+// authorization boundary. Spark treats glob characters as a file selection.
+func IsExactWorkflowFile(target plugin.EngineCatalogPath) bool {
+	return target.EngineID != 0 && validateFileCompositionTarget(target) == nil &&
+		target.Segments[len(target.Segments)-1].Term == plugin.EngineCatalogTermFile &&
+		!strings.ContainsAny(target.StringPath(), "*?[]{}\\")
 }
 
 func validateFileCompositionTarget(target plugin.EngineCatalogPath) error {

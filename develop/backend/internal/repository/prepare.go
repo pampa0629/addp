@@ -12,7 +12,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const SchemaVersion = 2
+const SchemaVersion = 3
 
 //go:embed tables.mysql.sql
 var mysqlTables string
@@ -60,6 +60,12 @@ func prepareMySQL(db *gorm.DB) error {
 	}
 	for _, stmt := range strings.Split(strings.TrimSuffix(strings.TrimSpace(ddl), ";"), ";") {
 		if err := db.Exec(stmt).Error; err != nil {
+			return err
+		}
+	}
+	// CREATE IF NOT EXISTS leaves pre-v3 definitions unchanged on upgrade.
+	if !db.Migrator().HasColumn("dev_tasks", "version") {
+		if err := db.Exec("ALTER TABLE dev_tasks ADD COLUMN version BIGINT NOT NULL DEFAULT 1").Error; err != nil {
 			return err
 		}
 	}

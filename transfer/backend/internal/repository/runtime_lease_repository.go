@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -34,12 +35,14 @@ func RuntimeClaimProofHash(proof string) string {
 }
 
 type ContinuousProgress struct {
-	RecordsRead    int64
-	RecordsWritten int64
-	Partition      string
-	Position       models.JSONMap
-	CommittedAt    time.Time
-	LastEventAt    *time.Time
+	TargetWriteGeneration uint64
+	TargetWriteRevision   uint64
+	RecordsRead           int64
+	RecordsWritten        int64
+	Partition             string
+	Position              models.JSONMap
+	CommittedAt           time.Time
+	LastEventAt           *time.Time
 }
 
 type ContinuousPartitionDiagnostics struct {
@@ -544,6 +547,37 @@ func mergeContinuousRuntimeMetadata(metadata commonModels.JSONMap, owner string,
 }
 
 func (r *RuntimeLeaseRepository) Finish(ctx context.Context, claim RuntimeLeaseClaim, status, stopReason, errorCode, errorMessage string) error {
+	return r.finish(ctx, claim, status, stopReason, errorCode, errorMessage, nil)
+}
+
+// FinishBufferLoss uses the same fencing and terminal event transaction as Finish.
+func (r *RuntimeLeaseRepository) FinishBufferLoss(ctx context.Context, claim RuntimeLeaseClaim, loss models.CDCBufferLoss) error {
+	return r.finish(ctx, claim, commonExecution.ExecutionStatusFailed, models.CDCBufferPositionLost, models.CDCBufferPositionLost, "Kafka no longer retains the required CDC position", &loss)
+}
+
+func verifyBufferLoss(tx *gorm.DB, task models.TransferTask, loss models.CDCBufferLoss) error {
+	if !planner.IsDatabaseCDCTaskConfig(task.Config) || loss.Generation == 0 || loss.Partition != "0" || loss.NextOffset < 0 || loss.NextOffset >= loss.EarliestOffset {
+		return fmt.Errorf("invalid CDC buffer loss evidence")
+	}
+	captures := NewCaptureRepository(tx)
+	resource, err := captures.GetLatest(tx.Statement.Context, task.ID, task.TenantID)
+	if err != nil {
+		return err
+	}
+	if resource.Generation != loss.Generation || (resource.Status != models.CaptureStatusRunning && resource.Status != models.CaptureStatusFailed) {
+		return ErrRuntimeLeaseLost
+	}
+	pos, _, err := captures.BufferCommittedPosition(tx.Statement.Context, resource)
+	if err != nil {
+		return err
+	}
+	if (pos == nil && loss.NextOffset != 0) || (pos != nil && *pos != loss.NextOffset) {
+		return ErrRuntimeLeaseLost
+	}
+	return nil
+}
+
+func (r *RuntimeLeaseRepository) finish(ctx context.Context, claim RuntimeLeaseClaim, status, stopReason, errorCode, errorMessage string, loss *models.CDCBufferLoss) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		task, execution, lease, err := lockContinuousClaim(tx, claim)
 		if err != nil {
@@ -552,6 +586,13 @@ func (r *RuntimeLeaseRepository) Finish(ctx context.Context, claim RuntimeLeaseC
 		now, err := commonExecution.DatabaseNow(tx)
 		if err != nil {
 			return err
+		}
+		if loss != nil {
+			if task.DesiredState == models.TaskDesiredStateStopped {
+				status, stopReason, errorCode, errorMessage, loss = commonExecution.ExecutionStatusCancelled, "stopped", "", "", nil
+			} else if err := verifyBufferLoss(tx, task, *loss); err != nil {
+				return err
+			}
 		}
 		kind, err := continuousTerminalEventKind(status)
 		if err != nil {
@@ -597,6 +638,18 @@ func (r *RuntimeLeaseRepository) Finish(ctx context.Context, claim RuntimeLeaseC
 		}
 		complete := func() error {
 			return commonExecution.CompleteContinuous(ctx, tx, execution.ExecutionID, commonExecution.ExecutionStatusRunning, status, updates, admission)
+		}
+		if loss != nil {
+			encoded, err := json.Marshal(loss)
+			if err != nil {
+				return err
+			}
+			if err := tx.Model(&task).Updates(map[string]interface{}{
+				"status": models.TaskStatusBlocked, "last_execution_status": status, "cdc_buffer_loss": string(encoded),
+			}).Error; err != nil {
+				return err
+			}
+			return complete()
 		}
 		taskStatus := models.TaskStatusIdle
 		if stopReason == "schema_change_blocked" {
@@ -653,6 +706,13 @@ func (r *RuntimeLeaseRepository) RecordProgress(ctx context.Context, claim Runti
 		partitions[progress.Partition] = progress.Position
 		continuousMeta["partitions"] = partitions
 		continuousMeta["last_committed_at"] = progress.CommittedAt
+		if progress.TargetWriteGeneration != 0 && progress.TargetWriteRevision != 0 {
+			continuousMeta["target_write"] = map[string]interface{}{
+				"generation":   fmt.Sprint(progress.TargetWriteGeneration),
+				"revision":     fmt.Sprint(progress.TargetWriteRevision),
+				"committed_at": progress.CommittedAt.UTC(),
+			}
+		}
 		if progress.LastEventAt != nil {
 			continuousMeta["last_event_at"] = *progress.LastEventAt
 		}

@@ -3,26 +3,30 @@ package service
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	commonclient "github.com/addp/common/client"
+	"io"
+	"strconv"
 	"time"
 
+	commonclient "github.com/addp/common/client"
 	"github.com/addp/common/dataitem/authorizationfacts"
 	"github.com/addp/common/dataprotection/projectionstore"
 	"github.com/addp/common/engine/plugin"
 	ci "github.com/addp/common/inference"
 	protection "github.com/addp/manager/internal/protection"
-	"strconv"
+	"github.com/addp/manager/internal/segmentation"
 )
 
 const ImageSegmentationScenario = "image_segmentation"
 
 var ErrSegmentBinding = errors.New("segmentation profile not configured")
-var ErrSegmentBusy = errors.New("segmentation window preparation busy")
-var ErrSegmentUpstream = errors.New("image segmentation inference failed")
+var ErrSegmentBusy = segmentation.ErrBusy
+var ErrSegmentUpstream = segmentation.ErrUpstream
+var ErrSegmentImageUnsupported = segmentation.ErrSegmentImageUnsupported
+
+type ImageWindow segmentation.ImageWindow
 
 type ImageSegmentInput struct {
 	Locator   string            `json:"locator" binding:"required"`
@@ -37,20 +41,16 @@ type ImageSegmentResult struct {
 	Image     string            `json:"image,omitempty"`
 	Masks     []ci.InstanceMask `json:"masks,omitempty"`
 }
-type segmentClient interface {
-	Segment(context.Context, ci.SegmentRequest) (*ci.SegmentResponse, error)
-}
 type ImageSegmentationService struct {
-	source       *commonclient.SystemServiceClient
-	metadata     *MetadataService
-	protection   *projectionstore.Store
-	binding      *InferenceScenarioBindingService
-	inference    segmentClient
-	prepareSlots chan struct{}
+	source     *commonclient.SystemServiceClient
+	metadata   *MetadataService
+	protection *projectionstore.Store
+	binding    *InferenceScenarioBindingService
+	operator   *segmentation.Operator
 }
 
-func NewImageSegmentationService(meta *MetadataService, store *projectionstore.Store, binding *InferenceScenarioBindingService, client segmentClient, source *commonclient.SystemServiceClient) *ImageSegmentationService {
-	return &ImageSegmentationService{source, meta, store, binding, client, make(chan struct{}, 1)}
+func NewImageSegmentationService(meta *MetadataService, store *projectionstore.Store, binding *InferenceScenarioBindingService, client segmentation.Client, source *commonclient.SystemServiceClient) *ImageSegmentationService {
+	return &ImageSegmentationService{source, meta, store, binding, segmentation.New(client)}
 }
 func (s *ImageSegmentationService) Run(ctx context.Context, tenant uint, identity, credential string, in ImageSegmentInput) (*ImageSegmentResult, error) {
 	if tenant == 0 || identity == "" || credential == "" {
@@ -64,8 +64,7 @@ func (s *ImageSegmentationService) Run(ctx context.Context, tenant uint, identit
 		if err != nil {
 			return nil, "", err
 		}
-		tiffGroup := target.Descriptor.Format == "tiff" && target.Descriptor.Layout == "multi" && len(target.Descriptor.Refs) == 1 && target.Descriptor.Refs[0].Primary && target.Descriptor.Refs[0].Required && target.Descriptor.Refs[0].Path == target.StorageRef
-		if (!tiffGroup && target.Descriptor.Layout != "single") || target.Descriptor.DataType != "media" {
+		if !isSingleSegmentImage(target) {
 			return nil, "", ErrSegmentImageUnsupported
 		}
 		switch target.Descriptor.Format {
@@ -114,52 +113,36 @@ func (s *ImageSegmentationService) Run(ctx context.Context, tenant uint, identit
 		return nil, ErrSegmentBinding
 	}
 	req := ci.SegmentRequest{SchemaVersion: ci.SchemaVersion, TenantID: tenant, ModelProfileID: binding.ModelProfileID, Scope: scope, Action: in.Action, SessionID: in.SessionID, Prompt: in.Prompt}
-	result := new(ImageSegmentResult)
-	if in.Action == "prepare" {
-		select {
-		case s.prepareSlots <- struct{}{}:
-			defer func() { <-s.prepareSlots }()
-		default:
-			return nil, ErrSegmentBusy
+	verify := func() error {
+		if _, current, err := check(); err != nil || current != scope {
+			return ErrEngineAccessDenied
 		}
-		// Same controlled source path as storage preview. Validate the budget before opening.
-		reader, _, _, _, err := s.metadata.streamStorageContent(ctx, target.engine, target.StorageRef, "", maxSegmentSourceBytes, func() error {
-			_, current, err := check()
-			if err != nil {
-				return err
-			}
-			if current != scope {
-				return ErrEngineAccessDenied
-			}
-			return nil
-		})
-		if err != nil {
-			return nil, err
-		}
-		defer reader.Close()
-		encoded, w, err := renderSegmentWindow(reader, target.Descriptor.Format, in.Window)
-		if err != nil {
-			return nil, err
-		}
-		req.Image = base64.StdEncoding.EncodeToString(encoded)
-		result.Image = req.Image
-		result.Window = &w
-		if _, current, err := check(); err != nil || scope != current {
-			return nil, ErrEngineAccessDenied
-		}
+		return nil
 	}
-	reply, err := s.inference.Segment(ctx, req)
+	reply, err := s.operator.Step(ctx, req, segmentation.Source{
+		Format: target.Descriptor.Format, Window: (*segmentation.ImageWindow)(in.Window), Verify: verify,
+		Open: func() (io.ReadCloser, error) {
+			reader, _, _, _, err := s.metadata.streamStorageContent(ctx, target.engine, target.StorageRef, "", segmentation.MaxSourceBytes, verify)
+			return reader, err
+		},
+	})
 	if err != nil {
+		if !errors.Is(err, ErrSegmentUpstream) {
+			return nil, err
+		}
 		var remote *plugin.RuntimeHTTPError
 		if errors.As(err, &remote) && remote.StatusCode == 400 {
 			return nil, ErrSegmentImageUnsupported
 		}
 		return nil, ErrSegmentUpstream
 	}
-	if _, current, err := check(); err != nil || scope != current {
-		return nil, ErrEngineAccessDenied
+	if err := verify(); err != nil {
+		return nil, err
 	}
-	result.SessionID = reply.SessionID
-	result.Masks = reply.Masks
-	return result, nil
+	return &ImageSegmentResult{Window: (*ImageWindow)(reply.Window), Image: reply.Image, SessionID: reply.SessionID, Masks: reply.Masks}, nil
+}
+
+func isSingleSegmentImage(target *StorageDataItem) bool {
+	d := target.Descriptor
+	return d.DataType == "media" && (d.Layout == "single" || (d.Format == "tiff" && d.Layout == "multi" && len(d.Refs) == 1 && d.Refs[0].Primary && d.Refs[0].Required && d.Refs[0].Path == target.StorageRef))
 }

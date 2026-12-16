@@ -420,6 +420,27 @@ def test_geopython_workflow_preserves_publisher_conflict_code(tmp_path, monkeypa
     assert target.read_bytes() == b'original'
 
 
+def test_plain_dataframe_projection_keeps_finite_extremes_and_existing_rounding():
+    import json
+    import math
+    import sys
+    import pandas as pd
+    from workflow_engine import _project
+
+    high = sys.float_info.max
+    neighbour = math.nextafter(high, 0.)
+    frame = pd.DataFrame({1: [1 / 3, -neighbour, high],
+                          'value': pd.array([high, None, -high], dtype='Float64')}, index=[7, 7, 4])
+    original = frame.copy()
+    projected = json.loads(json.dumps(_project(frame), allow_nan=False))
+    assert projected['preview_rows'] == [
+        {'1': .333333333333333, 'value': high},
+        {'1': -neighbour, 'value': None},
+        {'1': high, 'value': -high},
+    ]
+    pd.testing.assert_frame_equal(frame, original, check_exact=True)
+
+
 def test_plain_dataframe_projection_preserves_int64_null_and_bounds_preview():
     import json
     import pandas as pd

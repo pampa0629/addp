@@ -110,6 +110,31 @@ func TestValidateSessionCredentialSnapshotPlatformAssuranceByPrincipalType(t *te
 	}
 }
 
+func TestSecurityLockRejectsCurrentSessionRegardlessOfLifecycle(t *testing.T) {
+	now := time.Now()
+	snapshot := &SessionCredentialAuthSnapshot{CredentialExpiresAt: now.Add(time.Minute), FamilyExpiresAt: now.Add(time.Hour),
+		FamilyContextType: ContextTypePlatform, FamilyAssuranceLevel: AssuranceLevelAAL2, DatabaseTime: now,
+		PrincipalType: PrincipalTypeUser, PrincipalStatus: PrincipalStatusActive, PrincipalAuthorizationVersion: 1, FamilyAuthorizationVersion: 1}
+	if err := validateSessionCredentialSnapshot(snapshot); err != nil {
+		t.Fatal(err)
+	}
+	snapshot.SecurityLocked = true
+	var invalid *CredentialValidationError
+	if !errors.As(validateSessionCredentialSnapshot(snapshot), &invalid) || invalid.Reason != CredentialInvalidPrincipalInactive {
+		t.Fatal("security lock not enforced")
+	}
+	for _, status := range []PrincipalStatus{PrincipalStatusActive, PrincipalStatusSuspended, PrincipalStatusDeactivated} {
+		p := Principal{Status: status, SecurityLocked: true}
+		if p.CanAuthenticate() {
+			t.Fatal("locked principal admitted")
+		}
+		p.SecurityLocked = false
+		if p.CanAuthenticate() != (status == PrincipalStatusActive) {
+			t.Fatal("unlock changed lifecycle eligibility")
+		}
+	}
+}
+
 func TestBuildRoleAssignmentsUsesAuthContextCanonicalOrder(t *testing.T) {
 	validFrom := time.Date(2026, time.July, 27, 12, 0, 0, 0, time.UTC)
 	tenantID := int64(1)

@@ -129,6 +129,7 @@ func TestTrinoSourceAuthority(t *testing.T) {
 	engines := []models.Engine{
 		{ID: 11, Name: "PostgreSQL proof", EngineType: "postgresql", Version: 2, ConnectionInfo: models.ConnectionInfo{"host": "postgres", "port": 5432, "database": "addp_test", "user": "registration_reader"}},
 		{ID: 12, Name: "MySQL proof", EngineType: "mysql", Version: 3, ConnectionInfo: models.ConnectionInfo{"host": "mysql", "port": 3306, "database": "addp_test", "user": "registration_reader"}},
+		{ID: 13, Name: "ClickHouse proof", EngineType: "clickhouse", Version: 4, ConnectionInfo: models.ConnectionInfo{"host": "clickhouse", "port": 9000, "database": "default", "user": "default"}},
 		{ID: 21, Name: "Trino proof", EngineType: "trino", Version: 1, ConnectionInfo: models.ConnectionInfo{"host": "127.0.0.1", "port": 8443, "protocol": "https"}},
 	}
 	var scope []iam.ExecutionEngineAccessScope
@@ -144,8 +145,12 @@ func TestTrinoSourceAuthority(t *testing.T) {
 		}
 		scope = append(scope, iam.ExecutionEngineAccessScope{EngineID: int64(engine.ID), Effects: []string{"read"}})
 	}
+	// The approved endpoint stays at connection version 1 after a capability refresh.
+	if err := db.Table("system.engines").Where("id = ? AND tenant_id = ?", 21, tenant.ID).UpdateColumn("version", 2).Error; err != nil {
+		t.Fatal(err)
+	}
 	withdraw, err := roles.CreateRole(ctx, iam.CreateTenantRoleInput{
-		TenantID: tenant.ID, RoleKey: "custom.trino_fixture_withdraw", Name: "Withdraw the isolated MySQL Grant",
+		TenantID: tenant.ID, RoleKey: "custom.trino_fixture_withdraw", Name: "Withdraw the isolated source Grant",
 		PermissionKeys: []string{systemAuthorization.PermissionSystemEngineAccessGrantRevoke}, ActorPrincipalID: admin.ID,
 	})
 	if err != nil {
@@ -154,7 +159,7 @@ func TestTrinoSourceAuthority(t *testing.T) {
 	stepUpUntil := time.Now().UTC().Add(10 * time.Minute)
 	if _, err := roles.CreateAssignments(ctx, iam.CreateTenantRoleAssignmentsInput{
 		TenantID: tenant.ID, MembershipID: adminMember.ID, RoleIDs: []int64{withdraw.ID},
-		ActorPrincipalID: admin.ID, Reason: "Withdraw only the isolated MySQL fixture Grant",
+		ActorPrincipalID: admin.ID, Reason: "Withdraw only the isolated source fixture Grant",
 		AssuranceLevel: iam.AssuranceLevelAAL2, StepUpExpiresAt: &stepUpUntil,
 	}); err != nil {
 		t.Fatal(err)
@@ -163,12 +168,14 @@ func TestTrinoSourceAuthority(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Create(&Delegation{
-		TenantID: tenant.ID, EngineID: 12, TenantMembershipID: adminMember.ID, Status: "active", Version: 1,
-		GrantedByPrincipalID: admin.ID, GrantedAt: time.Now().UTC().Add(-time.Second), ExpiresAt: time.Now().UTC().Add(10 * time.Minute),
-		GrantReason: "Isolated MySQL fixture withdrawal only",
-	}).Error; err != nil {
-		t.Fatal(err)
+	for _, id := range []int64{12, 13} {
+		if err := db.Create(&Delegation{
+			TenantID: tenant.ID, EngineID: id, TenantMembershipID: adminMember.ID, Status: "active", Version: 1,
+			GrantedByPrincipalID: admin.ID, GrantedAt: time.Now().UTC().Add(-time.Second), ExpiresAt: time.Now().UTC().Add(10 * time.Minute),
+			GrantReason: "Isolated source fixture withdrawal only",
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
 	}
 	executions, err := iam.NewExecutionAuthorizationService(identity)
 	if err != nil {
@@ -209,6 +216,7 @@ func TestTrinoSourceAuthority(t *testing.T) {
 	paths := []plugin.EngineCatalogPath{
 		plugin.TabularItemPath(11, "schema", "public", "orders"),
 		plugin.TabularItemPath(12, "database", "addp_test", "customers"),
+		plugin.TabularItemPath(13, "database", "default", "original"),
 	}
 	repo := NewRepository(db)
 	service := NewService(repo, nil).WithAuthorizationFactsReader(testMetaFacts{paths: paths})
@@ -228,20 +236,31 @@ func TestTrinoSourceAuthority(t *testing.T) {
 		}
 		return key, repo.insertSourceGrant(ctx, row)
 	}
-	if _, err := grant(ctx, paths[0]); err != nil {
+	grants := make(map[int64]uuid.UUID)
+	restore := func(ctx context.Context) error {
+		for _, path := range paths {
+			id := int64(path.EngineID)
+			if grants[id] == uuid.Nil {
+				key, err := grant(ctx, path)
+				if err != nil {
+					return err
+				}
+				grants[id] = key
+			}
+		}
+		return nil
+	}
+	if err := restore(ctx); err != nil {
 		t.Fatal(err)
 	}
-	mysqlGrant, err := grant(ctx, paths[1])
-	if err != nil {
-		t.Fatal(err)
-	}
-
+	var revokeEngine int64 = 12
 	expectedReads, err := plugin.NewQueryReadSet(paths...)
 	if err != nil {
 		t.Fatal(err)
 	}
 	expectedSources := map[string]client.TrinoCatalogSource{
 		"11": {Catalog: "pg_source", EngineType: "postgresql", Host: "postgres", Port: 5432, Database: "addp_test", User: "registration_reader"},
+		"13": {Catalog: "ch_source", EngineType: "clickhouse", Host: "clickhouse", Port: 9000, Database: "default", User: "default"},
 		"12": {Catalog: "mysql_source", EngineType: "mysql", Host: "mysql", Port: 3306, Database: "addp_test", User: "registration_reader"},
 	}
 	raw, err := dbbridge.GenerateCapabilities("trino")
@@ -250,7 +269,7 @@ func TestTrinoSourceAuthority(t *testing.T) {
 	}
 	caps := models.JSONString(raw)
 	target := models.EngineRuntimeDescriptor{
-		ID: 21, Version: 1, Name: engines[2].Name, EngineType: "trino", Capabilities: &caps,
+		ID: 21, Version: 2, ConnectionVersion: 1, Name: engines[3].Name, EngineType: "trino", Capabilities: &caps,
 		LifecycleState: "active", ConnectionStatus: "online",
 		RuntimeEndpoint: &models.EngineRuntimeEndpoint{Protocol: "https", Host: "127.0.0.1", Port: 8443},
 	}
@@ -271,13 +290,16 @@ func TestTrinoSourceAuthority(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		if mysqlGrant == uuid.Nil {
-			mysqlGrant, err = grant(r.Context(), paths[1])
-			if err != nil {
-				t.Error(err)
-				w.WriteHeader(http.StatusInternalServerError)
-				return
-			}
+		id, err := strconv.ParseInt(r.URL.Query().Get("revoke_engine"), 10, 64)
+		if err != nil || (id != 12 && id != 13) {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		revokeEngine = id
+		if err := restore(r.Context()); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
 		}
 		version, err := strconv.Atoi(r.URL.Query().Get("pg_version"))
 		if err != nil || (version != 2 && version != 3) {
@@ -310,9 +332,9 @@ func TestTrinoSourceAuthority(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Validate() != nil ||
-			request.EngineID != "21" || request.EngineVersion != "1" ||
+			request.EngineID != "21" || request.EngineVersion != "2" ||
 			!reflect.DeepEqual(request.ReadSet, expectedReads) || !reflect.DeepEqual(request.TrinoSources, expectedSources) ||
-			!reflect.DeepEqual(request.SourceVersions, map[string]string{"11": "2", "12": "3"}) {
+			!reflect.DeepEqual(request.SourceVersions, map[string]string{"11": "2", "12": "3", "13": "4"}) {
 			t.Error("expected exact Trino source bound paths and versions")
 			w.WriteHeader(http.StatusBadRequest)
 			return
@@ -320,13 +342,13 @@ func TestTrinoSourceAuthority(t *testing.T) {
 		calls++
 		if calls == revokeAt {
 			if _, err := service.RevokeGrant(r.Context(), RevokeGrantInput{
-				Actor: actor, EngineID: 12, RequestID: mysqlGrant, Reason: "Withdraw only the MySQL probe table Grant", Audit: iam.AuditMetadata{RequestID: &trace},
+				Actor: actor, EngineID: revokeEngine, RequestID: grants[revokeEngine], Reason: "Withdraw only the selected probe table Grant", Audit: iam.AuditMetadata{RequestID: &trace},
 			}); err != nil {
 				t.Error(err)
 				w.WriteHeader(http.StatusInternalServerError)
 				return
 			}
-			mysqlGrant = uuid.Nil
+			delete(grants, revokeEngine)
 		}
 		result, err := service.CheckDevelopQueryRead(r.Context(), tenant.ID, request)
 		if errors.Is(err, commonapi.ErrForbidden) {

@@ -136,6 +136,11 @@ func validateSourceGrantTarget(grant *sourceGrant) error {
 		if err != nil || !reflect.DeepEqual(target, primary) {
 			return commonapi.ErrBadRequest
 		}
+	} else if plugin.IsExactIndexPath(primary) {
+		b := authorizationfacts.Binding{ItemFingerprint: grant.ItemFingerprint, BoundaryHash: grant.BoundaryHash, NativeTarget: primary}
+		if grant.ApprovalMode != approvalModeIndependent || grant.Action != shared.SourceAccessRead || len(grant.FileComposition) != 0 || b.Validate() != nil {
+			return commonapi.ErrBadRequest
+		}
 	} else if file && primary.Segments[len(primary.Segments)-1].Term == plugin.EngineCatalogTermObject && len(grant.FileComposition) == 0 {
 		binding := authorizationfacts.Binding{ItemFingerprint: grant.ItemFingerprint, BoundaryHash: grant.BoundaryHash, NativeTarget: primary}
 		if grant.ApprovalMode != approvalModeIndependent || binding.Validate() != nil {

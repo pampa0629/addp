@@ -1,10 +1,14 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/addp/common/client"
 	_ "github.com/addp/common/logger"
 	"github.com/addp/common/runtimelog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +18,8 @@ import (
 	"testing"
 	"time"
 )
+
+const fixtureSecret = "fixture-only-continuous-worker-credential"
 
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "business-output-probe" {
@@ -30,7 +36,33 @@ func TestMain(m *testing.M) {
 		os.Exit(9)
 	}
 
-	if os.Getenv("ADDP_RUNTIME_LOG_TEST_CHILD") == "1" {
+	if len(os.Args) > 1 && os.Args[1] == "business-auth-probe" {
+		source, err := client.NewOAuthServiceTokenSource(os.Getenv("SYSTEM_URL"), "addp-transfer-continuous-worker", os.Getenv("TRANSFER_CONTINUOUS_WORKER_SERVICE_CLIENT_SECRET"), nil)
+		if err != nil {
+			os.Exit(10)
+		}
+		token, err := source.Token(context.Background(), 7)
+		if err != nil || token != "addp_at_fixture_access" {
+			os.Exit(11)
+		}
+		fmt.Fprintln(os.Stdout, os.Getenv("ADDP_PROCESS_INSTANCE_ID"), fixtureSecret)
+		fmt.Fprintln(os.Stderr, `{"msg":["authenticated",{"nested":"observer-fixture-value"}]}`)
+		os.Exit(0)
+	}
+	if len(os.Args) > 1 && os.Args[1] == "capture" && os.Getenv("ADDP_HOST_NODE_NAME") == "isolation-node" {
+		// Check the actual child after exec, before the receiver opens any files.
+		for _, key := range []string{"TRANSFER_CONTINUOUS_WORKER_SERVICE_CLIENT_SECRET", "LOG_OBSERVER_SERVICE_CLIENT_SECRET", "ADDP_RUNTIME_LOG_TEST_PRIVATE", "SYSTEM_URL", "BUSINESS_ONLY"} {
+			if _, inherited := os.LookupEnv(key); inherited {
+				fmt.Fprintln(os.Stderr, "unexpected receiver environment key:", key)
+				os.Exit(12)
+			}
+		}
+		opts, err := runtimelog.FromEnvironment("transfer", "worker", os.Getenv("ADDP_PROCESS_INSTANCE_ID"))
+		if err != nil || opts.SegmentBytes != 131072 || opts.InstanceBytes != 262144 || opts.NodeBytes != 524288 || opts.SourceAge != 3*time.Hour {
+			os.Exit(13)
+		}
+	}
+	if len(os.Args) > 1 && (os.Args[1] == "launch" || os.Args[1] == "capture") {
 		main()
 		os.Exit(0)
 	}
@@ -40,7 +72,7 @@ func TestLaunchPreservesPIDExitAndCapturesBeforeRegistration(t *testing.T) {
 	root := t.TempDir()
 	self, _ := os.Executable()
 	cmd := exec.Command(self, "launch", "--module", "manager", "--role", "backend", "--", "sh", "-c", `echo "$ADDP_PROCESS_INSTANCE_ID $$"; echo "startup failed" >&2; exit 17`)
-	cmd.Env = append(os.Environ(), "ADDP_RUNTIME_LOG_TEST_CHILD=1", "ADDP_RUNTIME_LOG_ROOT="+root)
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "ADDP_RUNTIME_LOG_ROOT=" + root}
 	e := cmd.Start()
 	if e != nil {
 		t.Fatal(e)
@@ -50,11 +82,64 @@ func TestLaunchPreservesPIDExitAndCapturesBeforeRegistration(t *testing.T) {
 	if exit, ok := e.(*exec.ExitError); !ok || exit.ExitCode() != 17 {
 		t.Fatalf("exit: %v", e)
 	}
+	for _, line := range waitForStartupEntries(t, root, "manager") {
+		if line.Channel == "stdout" && line.Message != fmt.Sprintf("%s %s", line.InstanceID, strconv.Itoa(pid)) {
+			t.Fatal("business PID or identity changed")
+		}
+	}
+}
+
+func TestLaunchIsolatesCaptureAndPreservesBusinessAuthentication(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id, value, ok := r.BasicAuth()
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/system/oauth/token" ||
+			!ok || id != "addp-transfer-continuous-worker" || value != fixtureSecret ||
+			r.PostFormValue("grant_type") != "client_credentials" || r.PostFormValue("tenant_id") != "7" {
+			http.Error(w, "denied", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"access_token":"addp_at_fixture_access","token_type":"bearer","expires_in":300,"scope":"addp.api"}`)
+	}))
+	defer server.Close()
+	root := t.TempDir()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(self, "launch", "--module", "transfer", "--role", "worker", "--", self, "business-auth-probe")
+	cmd.Env = []string{
+		"SYSTEM_URL=" + server.URL, "TRANSFER_CONTINUOUS_WORKER_SERVICE_CLIENT_SECRET=" + fixtureSecret,
+		"LOG_OBSERVER_SERVICE_CLIENT_SECRET=observer-fixture-value", "ADDP_RUNTIME_LOG_TEST_PRIVATE=fixture", "BUSINESS_ONLY=fixture",
+		"ADDP_RUNTIME_LOG_ROOT=" + root, "ADDP_HOST_NODE_NAME=isolation-node",
+		"ADDP_RUNTIME_LOG_SEGMENT_BYTES=131072", "ADDP_RUNTIME_LOG_INSTANCE_BYTES=262144",
+		"ADDP_RUNTIME_LOG_NODE_BYTES=524288", "ADDP_RUNTIME_LOG_SOURCE_HOURS=3",
+	}
+	if output, err := cmd.CombinedOutput(); err != nil || len(output) != 0 {
+		t.Fatalf("launch: %v, receiver diagnostics: %s", err, output)
+	}
+	channels := map[string]string{}
+	var instance string
+	for _, entry := range waitForStartupEntries(t, root, "transfer") {
+		if entry.Node != "isolation-node" || entry.Role != "worker" || entry.InstanceID == "" || (instance != "" && entry.InstanceID != instance) {
+			t.Fatal("receiver lost business identity")
+		}
+		instance = entry.InstanceID
+		channels[entry.Channel] = entry.Message
+	}
+	if channels["stdout"] != instance+" [REDACTED]" || channels["stderr"] != `{"msg":["authenticated",{"nested":"[REDACTED]"}]}` {
+		t.Fatal("business output, authentication confirmation or redaction mismatch")
+	}
+}
+
+func waitForStartupEntries(t *testing.T, root, module string) []runtimelog.Entry {
+	t.Helper()
+	var e error
 	var lines []runtimelog.Entry
 	receiverReleased := false
 	until := time.Now().Add(3 * time.Second)
 	for time.Now().Before(until) {
-		files, _ := filepath.Glob(filepath.Join(root, "manager", "*", "*.jsonl"))
+		files, _ := filepath.Glob(filepath.Join(root, module, "*", "*.jsonl"))
 		lines = nil
 		for _, file := range files {
 			body, _ := os.ReadFile(file)
@@ -82,11 +167,7 @@ func TestLaunchPreservesPIDExitAndCapturesBeforeRegistration(t *testing.T) {
 	if !receiverReleased {
 		t.Fatal("startup receiver has not released its log files")
 	}
-	for _, line := range lines {
-		if line.Channel == "stdout" && line.Message != fmt.Sprintf("%s %s", line.InstanceID, strconv.Itoa(pid)) {
-			t.Fatal("business PID or identity changed")
-		}
-	}
+	return lines
 }
 
 func startupCaptureReleased(files []string) (bool, error) {
@@ -174,7 +255,7 @@ func TestLaunchSignalReachesBusinessAndReceiverClosesAfterEOF(t *testing.T) {
 	root := t.TempDir()
 	self, _ := os.Executable()
 	cmd := exec.Command(self, "launch", "--module", "manager", "--role", "backend", "--", "sh", "-c", `trap 'echo terminated; exit 23' TERM; echo ready; while :; do sleep 0.1; done`)
-	cmd.Env = append(os.Environ(), "ADDP_RUNTIME_LOG_TEST_CHILD=1", "ADDP_RUNTIME_LOG_ROOT="+root)
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "ADDP_RUNTIME_LOG_ROOT=" + root}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +310,7 @@ func TestReceiverFailureDoesNotKillBusinessThroughSIGPIPE(t *testing.T) {
 	release := filepath.Join(root, "release")
 	self, _ := os.Executable()
 	cmd := exec.Command(self, "launch", "--module", "manager", "--role", "backend", "--", self, "business-output-probe")
-	cmd.Env = append(os.Environ(), "ADDP_RUNTIME_LOG_TEST_CHILD=1", "ADDP_RUNTIME_LOG_ROOT="+root, "ADDP_TEST_RELEASE_PATH="+release)
+	cmd.Env = []string{"ADDP_RUNTIME_LOG_ROOT=" + root, "ADDP_TEST_RELEASE_PATH=" + release}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}

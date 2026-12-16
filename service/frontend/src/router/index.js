@@ -30,7 +30,8 @@ const routes = [
       {
         path: 'query-services',
         name: 'QueryServiceList',
-        component: () => import('../views/QueryServiceList.vue'),
+        component: () => import('../views/ServiceDefinitionList.vue'),
+        props: { kind: 'query' },
         meta: { requiresAuth: true, title: '查询服务' }
       },
       {
@@ -129,7 +130,8 @@ const routes = [
       {
         path: 'tile',
         name: 'TileServiceList',
-        component: () => import('../views/TileServiceList.vue'),
+        component: () => import('../views/ServiceDefinitionList.vue'),
+        props: { kind: 'tile' },
         meta: { requiresAuth: true, title: '瓦片服务' }
       },
       {
@@ -155,7 +157,8 @@ const routes = [
       {
         path: 'graph-services',
         name: 'GraphQueryServiceList',
-        component: () => import('../views/GraphQueryServiceList.vue'),
+        component: () => import('../views/ServiceDefinitionList.vue'),
+        props: { kind: 'graph' },
         meta: { requiresAuth: true, title: '图查询服务' }
       },
       {

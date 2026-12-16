@@ -55,7 +55,7 @@ func TestDelegatedTransferRunRouteBoundary(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(a)
 			}))
 			defer system.Close()
-			router := SetupRouter(NewCleanupResultHandler(nil), svc, executions, nil, nil, system.URL, "", nil, nil, nil, modulelifecycle.NewStandalone("transfer"))
+			router := SetupRouter(NewCleanupResultHandler(nil), svc, executions, nil, nil, system.URL, "", nil, nil, modulelifecycle.NewStandalone("transfer"))
 			req := httptest.NewRequest(tc.method, "/api/v1/transfer"+tc.path, strings.NewReader(tc.body))
 			req.Header.Set("Authorization", "Bearer delegated-fixture")
 			req.Header.Set("Content-Type", "application/json")

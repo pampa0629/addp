@@ -1196,6 +1196,16 @@ COMMIT;"""
             require(decision['target'] == target and decision['approval']['revision'] == revision
                     and decision['approval']['revoked_at'], 'revocation receipt differs')
         until(lambda: facts()[mode])
+        if mode == 'expired':
+            before = cdc_apply_facts(tenant, task, pg)
+            require(before and before['active_execution'] == execution and before['apply'] == apply_id
+                    and kafka_checkpoint_offset(before) == offset, 'missing original MySQL claim')
+            def registration():
+                line = subprocess.check_output(['bash', 'business/scripts/online-continuous-fixture.sh',
+                    'verify-mysql-expiry', apply_id], cwd=ROOT, stderr=subprocess.DEVNULL, text=True, timeout=20)
+                return line.strip().split('\t')
+            old = registration()
+            check_mysql_registration(old, approved, True)
         cdc_source_lease_probe(tenant, task)(200)
         wait_status(client, execution, 'running')
         require(verify('emit-mysql-' + mode), 'PostgreSQL source transaction failed')
@@ -1211,6 +1221,39 @@ COMMIT;"""
                           'worker_apply_denied': True, 'rows_unchanged': True}
         report['checks'].append('mysql_target_' + mode + '_write_denied_without_position_advance')
         checkpoint()
+
+    # Both approvals expired. Do not pause or explicitly resume: only automatic
+    # recovery may refresh the existing registration and drain these events.
+    renewed = approve_cdc_target(approver, tenant, task, target['engine_id'], target['table_name'],
+                                 namespace='cdc_business', namespace_type='database')
+    require(renewed['target'] == target and renewed['approval']['revision'] == revision + 1,
+            'renewal did not bind the original task and target')
+    expected = offset + len(delivered)
+    def replayed():
+        current = cdc_apply_facts(tenant, task, pg)
+        if current and current['active_execution'] and current['active_execution'] == current['updated_execution'] and kafka_checkpoint_offset(current) == expected:
+            return current
+    after = until(replayed, timeout=340)
+    check_mysql_registration(registration(), renewed, False, old[1])
+    require(after['active_execution'] != execution and after['fencing'] > before['fencing']
+            and all(after[k] == before[k] for k in ('generation', 'topic', 'group', 'connector', 'source', 'apply'))
+            and cdc_broker_partition(topic)['high_watermark'] == expected
+            and verify('verify-mysql-position', apply_id, expected) and verify('verify-mysql-renewed'),
+            'automatic MySQL renewal did not replay the original position')
+    evidence['renewal'] = dict(previous_revision=revision, revision=revision+1, both_expired=True,
+        same_table=True, generation=after['generation'], recovered_execution=after['active_execution'],
+        original_next_offset=offset, next_offset=expected)
+    report['checks'].append('mysql_target_dual_expiry_renewed_without_explicit_resume')
+    checkpoint()
+
+
+def check_mysql_registration(row, approved, expired, original_table=None):
+    approval = approved['approval']
+    require(len(row) == 4 and row[0] == str(approval['revision']) and re.fullmatch(r'[1-9][0-9]*', row[1])
+            and (original_table is None or row[1] == original_table) and row[2] == str(int(expired))
+            and datetime.fromisoformat(row[3].replace('Z','+00:00')) ==
+                datetime.fromisoformat(approval['expires_at'].replace('Z','+00:00')),
+            'MySQL registration expiry, revision or physical table differs')
 
 
 def task_config(kind, pg, kafka):

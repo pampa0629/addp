@@ -1179,31 +1179,72 @@ test('empty frontend discovery reports its status without a configuration shortc
   await expect(page.getByRole('button', { name: '配置前端采集' })).toHaveCount(0)
 })
 
-test('multiple frontend nodes can be filtered in the module list and the detail keeps the selected node', async ({ page }) => {
-  await backend(page, { identity: identity(hostPermissions) })
+test('module cards merge all visible frontend nodes and show each deployment in detail', async ({ page }) => {
+  await backend(page, { identity: identity(hostPermissions), instances: [] })
   const nodes = [
     { node_id: '10000000-0000-4000-8000-000000000001', display_name: '开发节点 A', enabled: true },
     { node_id: '10000000-0000-4000-8000-000000000002', display_name: '开发节点 B', enabled: true }
   ]
+  const calls = []
+  let missing = false, denied = false
   await page.route('**/api/v1/monitor/platform/frontend_nodes', route => route.fulfill({ json: { data: nodes } }))
   await page.route('**/api/v1/monitor/platform/frontend_observations?*', route => {
-    const id = new URL(route.request().url()).searchParams.get('node_id')
-    const index = nodes.findIndex(n => n.node_id === id)
-    expect(index).toBeGreaterThanOrEqual(0)
-    return route.fulfill({ json: { node: nodes[index], source_state: 'collecting', data: [
-      { module: 'console', mode: 'vite', cpu_cores: 0, memory_bytes: (index + 1) * 1024 ** 2 }
-    ] } })
+    const params = new URL(route.request().url()).searchParams
+    const index = nodes.findIndex(n => n.node_id === params.get('node_id'))
+    const view = params.get('view'), selected = params.get('modules')
+    calls.push([index, view, selected])
+    if (index === 1 && denied) return route.fulfill({ status: 403, json: {} })
+    const deployments = [
+      { module: 'console', mode: 'vite', cpu_cores: (index + 1) / 4, memory_bytes: (index + 1) * 1024 ** 2 },
+      { module: 'monitor', mode: index ? 'kubernetes' : 'vite', cpu_cores: 0, memory_bytes: 1024 ** 2 }
+    ]
+    if (index === 1) deployments.push({ module: 'portal', mode: 'compose', cpu_cores: 0, memory_bytes: 4096 })
+    const data = view === 'inventory'
+      ? deployments.map(({ module, mode }) => ({ module, mode, entry_up: true }))
+      : deployments.filter(row => selected.split(',').includes(row.module) && !(missing && index === 1 && row.module === 'console'))
+    return route.fulfill({ json: { node: nodes[index], source_state: 'collecting', data } })
   })
-  await page.goto('/service-resources?refresh=off')
+  await page.goto('/service-resources?refresh=off&node_id=' + nodes[0].node_id)
   const card = page.getByRole('button', { name: 'console · 模块详情' })
-  await expect(card).toContainText('1.00 MiB')
-  await page.locator('.process-filters .el-select').filter({ has: page.getByRole('combobox', { name: '选择前端采集节点' }) }).click()
-  await page.getByRole('option', { name: '开发节点 B' }).click()
-  await expect(card).toContainText('2.00 MiB')
+  await expect(card).toContainText('3.00 MiB')
+  await expect(card).toContainText('0.75 核')
+  await expect(page.getByRole('combobox', { name: '选择前端采集节点' })).toHaveCount(0)
+  await expect(page).toHaveURL('/service-resources?refresh=off')
+  await expect(page.getByRole('button', { name: 'portal · 模块详情' })).toContainText('4.00 KiB')
+  const monitor = page.getByRole('button', { name: 'monitor · 模块详情' })
+  await expect(monitor).toContainText('0.00 核')
+  await expect(monitor).toContainText('分项查看')
+  expect(calls.filter(([, view]) => view === 'cards')).toEqual([
+    [0, 'cards', 'console,monitor'], [1, 'cards', 'console,monitor,portal']
+  ])
   await card.click()
-  await expect(page.locator('.frontend-detail')).toContainText('开发节点 B')
+  const details = page.locator('.frontend-detail')
+  await expect(details).toContainText([/开发节点 A.*1\.00 MiB/, /开发节点 B.*2\.00 MiB/])
+  await page.getByTestId('back-to-modules').click()
+  await expect(card).toBeFocused()
+  await card.click()
+  await expect(details).toHaveCount(2)
   await page.reload()
-  await expect(page.locator('.frontend-detail')).toContainText('2.00 MiB')
+  await expect(details).toContainText([/开发节点 A.*1\.00 MiB/, /开发节点 B.*2\.00 MiB/])
+  expect(calls.slice(-2)).toEqual([[0, 'detail', 'console'], [1, 'detail', 'console']])
+  missing = true
+  await page.getByTestId('back-to-modules').click()
+  await expect(card).toContainText('缺样')
+  await expect(card).not.toContainText('1.00 MiB')
+  await expect(card).not.toContainText('0.25 核')
+
+  nodes[1].enabled = false
+  const refresh = page.getByRole('button', { name: '刷新', exact: true })
+  const before = calls.length
+  await refresh.click()
+  await expect(page.getByTestId('frontend-status')).toContainText('开发节点 B · 当前节点的前端采集已停用')
+  await expect(card).toContainText('1.00 MiB')
+  await expect(card).toContainText('仅已知节点')
+  expect(calls.slice(before).map(([index]) => index)).toEqual([0, 0])
+  nodes[1].enabled = true
+  denied = true
+  await refresh.click()
+  await expect(page.getByTestId('process-module-card')).toHaveCount(0)
 })
 
 test('module pagination keeps replicas together and scopes page refresh and detail reads', async ({ page }) => {

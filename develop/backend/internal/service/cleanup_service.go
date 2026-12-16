@@ -306,7 +306,7 @@ func (s *CleanupService) listTenantCandidates(ctx context.Context, tenantID uint
 func (s *CleanupService) archiveTasks(ctx context.Context, candidates developCleanupCandidates, stats *DevelopCleanupStats) {
 	for _, item := range candidates.devTasks {
 		updates := map[string]interface{}{
-			"status": "archived",
+			"status": "archived", "version": gorm.Expr("version + 1"),
 		}
 		if err := s.db.WithContext(ctx).Model(&models.DevTask{}).Where("id = ?", item.ID).Updates(updates).Error; err != nil {
 			stats.Errors = append(stats.Errors, fmt.Sprintf("archive dev task %d failed: %v", item.ID, err))
@@ -318,7 +318,12 @@ func (s *CleanupService) archiveTasks(ctx context.Context, candidates developCle
 
 func (s *CleanupService) deleteTasks(ctx context.Context, candidates developCleanupCandidates, stats *DevelopCleanupStats) {
 	for _, item := range candidates.devTasks {
-		if err := s.db.WithContext(ctx).Unscoped().Delete(&models.DevTask{}, item.ID).Error; err != nil {
+		if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if err := tx.Unscoped().Where("tenant_id = ?", item.TenantID).Delete(&models.DevTask{}, item.ID).Error; err != nil {
+				return err
+			}
+			return tx.Where("tenant_id = ? AND task_id = ?", item.TenantID, item.ID).Delete(&models.DevTaskRevision{}).Error
+		}); err != nil {
 			stats.Errors = append(stats.Errors, fmt.Sprintf("delete dev task %d failed: %v", item.ID, err))
 			continue
 		}

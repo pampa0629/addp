@@ -21,7 +21,7 @@ export const deploymentAPI = {
   create: (data) => client.post(`${base}/model-deployments`, data),
   update: (id, data) => client.put(`${base}/model-deployments/${id}`, data),
   remove: (id) => client.delete(`${base}/model-deployments/${id}`),
-  probe: (id) => client.post(`${base}/model-deployments/${id}/probe`)
+  probe: (id) => client.post(`${base}/model-deployments/${id}/probe`, null, { timeout: 125_000 })
 }
 
 export const profileAPI = {

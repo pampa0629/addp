@@ -715,7 +715,7 @@ check_service_running() {
     pid=$(cat "$pidfile" 2>/dev/null)
     if [ -n "$pid" ] && ps -p "$pid" > /dev/null 2>&1; then
       case "$service_name" in
-        quality-worker-[12]|meta-worker-[12]|transfer-bounded-worker-[12]|transfer-continuous-worker-[12]) addp_worker_pid_owned "$pid" "$(addp_worker_binary "$service_name")" || { echo 'Worker PID ownership changed' >&2; exit 1; } ;;
+        security-worker|quality-worker-[12]|meta-worker-[12]|transfer-bounded-worker-[12]|transfer-continuous-worker-[12]) addp_worker_pid_owned "$pid" "$(addp_worker_binary "$service_name")" || { echo 'Worker PID ownership changed' >&2; exit 1; } ;;
       esac
       if [ -n "$port" ] && declare -F addp_dev_owned_listener >/dev/null; then
         echo "✗ ${service_name} PID 文件中的进程仍在运行，但没有监听分配端口 ${port}" >&2
@@ -1851,7 +1851,7 @@ echo ""
 # 快照后端口仍可能被其他进程抢占；HTTP 成功不能掩盖新进程退出。
 if [ "${#BACKEND_STARTS[@]}" -gt 0 ]; then
   require_started_backends || exit 1
-  echo -e "${GREEN}✓ 后端服务和选定 Worker 全部就绪${NC}"
+  echo -e "${GREEN}✓ 后端就绪检查通过，选定 Worker 进程存活${NC}"
 fi
 
 # DuckDB 等 Runtime 保留现有 Go 后端就绪前置条件。
@@ -2656,6 +2656,9 @@ echo -e "${GREEN}✓ ADDP 开发环境启动完成！${NC}"
   echo "停止所有服务: make dev-stop 或 ./scripts/dev/stop.sh"
   echo ""
 fi
+
+addp_dev_background_check || echo '⚠ 本次后台工作检查未完成，请核对注册状态与 Worker 日志' >&2
+require_started_backends || exit 1
 
 # Full local startup monitoring summary; partial and Hosted launches stay scoped.
 if [[ "$START_ALL" == true && "${ADDP_ONLINE_HOST:-0}" != 1 ]]; then

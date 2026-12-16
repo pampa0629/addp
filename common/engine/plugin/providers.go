@@ -262,6 +262,9 @@ const (
 	TableChangeOperationSkip            = "skip"
 	ChangeStreamInitialEarliest         = "earliest"
 	ChangeStreamInitialLatest           = "latest"
+	// ChangeStreamInitialZero requires the original log from offset zero until
+	// a checkpoint exists. Never reset an out-of-range cursor in this mode.
+	ChangeStreamInitialZero = "zero"
 )
 
 // ChangeStreamPosition is a provider-owned partition position. Values use
@@ -868,10 +871,11 @@ type SparkClusterDispatch struct {
 }
 
 type WorkflowRuntimeContext struct {
-	SparkCluster           *SparkClusterDispatch          `json:"spark_cluster,omitempty"`
-	TenantID               uint                           `json:"tenant_id"`
-	ExecutionAuthorization WorkflowExecutionAuthorization `json:"execution_authorization"`
-	PrivateFiles           *WorkflowPrivateFilesReference `json:"private_files,omitempty"`
+	SemanticExecution      *commoninference.SemanticExecution `json:"semantic_execution,omitempty"`
+	SparkCluster           *SparkClusterDispatch              `json:"spark_cluster,omitempty"`
+	TenantID               uint                               `json:"tenant_id"`
+	ExecutionAuthorization WorkflowExecutionAuthorization     `json:"execution_authorization"`
+	PrivateFiles           *WorkflowPrivateFilesReference     `json:"private_files,omitempty"`
 }
 
 type WorkflowPrivateFilesReference struct {

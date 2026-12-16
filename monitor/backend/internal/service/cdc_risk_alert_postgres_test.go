@@ -39,7 +39,7 @@ func TestIntegrationPostgresCDCRiskUnknownClearAndGeneration(t *testing.T) {
 	}
 	tenant := int(time.Now().UnixNano()%100000000) + 600000000
 	t.Cleanup(func() {
-		for _, model := range []interface{}{&monitorModels.WebhookDelivery{}, &monitorModels.EmailDelivery{}, &monitorModels.AlertEvent{}, &monitorModels.AlertIncident{}, &monitorModels.WebhookDestination{}} {
+		for _, model := range []interface{}{&monitorModels.CDCTargetWriteWindow{}, &monitorModels.WebhookDelivery{}, &monitorModels.EmailDelivery{}, &monitorModels.AlertEvent{}, &monitorModels.AlertIncident{}, &monitorModels.WebhookDestination{}} {
 			if err := db.Where("tenant_id = ?", tenant).Delete(model).Error; err != nil {
 				t.Error("CDC alert cleanup failed", err)
 			}
@@ -61,7 +61,7 @@ func TestIntegrationPostgresCDCRiskUnknownClearAndGeneration(t *testing.T) {
 	apply := func() {
 		t.Helper()
 		reader.pages = []*commonClient.TransferCDCRisks{{Items: []commonClient.TransferCDCRiskItem{row}}}
-		signals, preserve, err := svc.evaluateCDCRisks(context.Background(), now)
+		signals, preserve, err := svc.evaluateCDCRisks(context.Background(), fixedAlertTime(now))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -181,4 +181,28 @@ func TestIntegrationPostgresCDCRiskUnknownClearAndGeneration(t *testing.T) {
 	}
 	assertRuleOutboxCounts(t, db, warning.ID, 2, 2, 0)
 
+	row = writeRiskRow(now, "approval_missing")
+	row.TenantID = uint(tenant)
+	apply()
+	apply()
+	visible, err = svc.List(authorized, ListAlertsRequest{TenantID: tenant, Status: "open"})
+	if err != nil || visible.Total != 1 || visible.Data[0].SignalCode != cdcWriteBlocked || visible.Data[0].Details["reason"] != "approval_missing" {
+		t.Fatal("target write incident lost task visibility", visible, err)
+	}
+	id := visible.Data[0].ID
+	assertRuleOutboxCounts(t, db, id, 1, 1, 0)
+	denied := commonExecution.WithReadScopes(context.Background(), []commonExecution.ReadScope{{TenantID: tenant, PrincipalID: 9, Module: "transfer", Grants: []commonExecution.ReadGrant{{TaskType: "sync", OwnAdHoc: true}}}})
+	hidden, err := svc.List(denied, ListAlertsRequest{TenantID: tenant, Status: "open"})
+	if err != nil || hidden.Total != 0 {
+		t.Fatal("target write incident escaped task grant", hidden, err)
+	}
+	now = now.Add(time.Second)
+	row = writeRiskRow(now, "")
+	row.TenantID = uint(tenant)
+	apply()
+	assertRuleOutboxCounts(t, db, id, 1, 1, 0)
+	row.TargetWrite.State = "ready"
+	row.TargetWrite.LastCommittedAt = &now
+	apply()
+	assertRuleOutboxCounts(t, db, id, 2, 2, 0)
 }

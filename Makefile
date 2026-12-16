@@ -92,6 +92,10 @@ build: ## 编译全部正式 Go 服务与 Worker；附加参数使用 BUILD_ARGS
 package-monolith-site: package-monolith ## 组合独占站点首次安装与同版本回切所需的离线镜像及工具
 	@python3 monolith/deployment.py package
 
+.PHONY: package-monolith-release
+package-monolith-release: package-monolith-site ## 生成含核心站点、扩展和统一入口的正式单体发行包
+	@python3 monolith/deployment.py release
+
 .PHONY: package-monolith
 package-monolith: ## 将已编译的本机架构 Linux 单体打包为独立的离线运行包
 	@set -eu; \
@@ -256,6 +260,11 @@ RASTER_MOSAIC_RUNTIME_PYTHON ?= manager/raster-mosaic-runtime/venv/bin/python
 .PHONY: test-raster-mosaic-runtime
 test-raster-mosaic-runtime: ## 运行 Manager 栅格镶嵌单测及真实 GDAL/COG 验证
 	@ROOT_DIR="$(CURDIR)" RASTER_MOSAIC_RUNTIME_PYTHON="$(abspath $(RASTER_MOSAIC_RUNTIME_PYTHON))" bash -c 'source scripts/dev/gdal-env.sh; addp_gdal_native_environment || exit 1; export ADDP_GDAL_VERSION=$$(gdal-config --version); cd manager/raster-mosaic-runtime; exec "$$RASTER_MOSAIC_RUNTIME_PYTHON" -m unittest -v test_runtime_units test_native_gdal'
+
+AI_WORKFLOW_PYTHON ?= engines/ai-workflow/venv/bin/python
+.PHONY: test-ai-workflow
+test-ai-workflow: ## 校验 AI 工作流协议、分块推理和分类栅格发布
+	@bash -ec 'source scripts/dev/gdal-env.sh; addp_gdal_native_environment; cd engines/ai-workflow; PYTHONPATH="$(CURDIR)/common-python:$(CURDIR)/engines/docs" exec "$(abspath $(AI_WORKFLOW_PYTHON))" -m pytest -q tests'
 
 GEOPYTHON_WORKFLOW_PYTHON ?= engines/geopython-workflow/venv/bin/python
 .PHONY: test-geopython-workflow
@@ -1887,7 +1896,7 @@ test-swagger: ## 校验 Swagger 检查脚本与全模块路由覆盖
 	@bash scripts/swagger/check-route-coverage.sh all
 
 test: check-node-runtime test-platform test-go test-common-python test-agent-eval test-copilot \
-	test-document-workflow test-jupyter test-math-workflow test-pointcloud-workflow test-geopython-workflow test-raster-mosaic-runtime test-model3d-workflow test-supermap-workflow test-spark-workflow \
+	test-ai-workflow test-document-workflow test-jupyter test-math-workflow test-pointcloud-workflow test-geopython-workflow test-raster-mosaic-runtime test-model3d-workflow test-supermap-workflow test-spark-workflow \
 	test-agent-frontend test-asset-frontend test-catalog-frontend test-console-frontend test-develop-frontend \
 	test-graph-frontend test-inference-frontend test-manager-frontend test-meta-frontend \
 	test-model-frontend test-monitor-frontend test-orchestrator-frontend test-portal-frontend \

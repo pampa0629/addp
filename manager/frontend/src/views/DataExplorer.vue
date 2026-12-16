@@ -353,9 +353,9 @@ const handlePreviewRefresh = async () => {
 
 const handleItemRefreshed = (locator) => {
   if (locator !== store.selectedLocator) return
+  itemMetadataRevision.value += 1
   if (activeTab.value === 'preview') return handlePreviewRefresh()
   if (activeTab.value === 'lineage' || activeTab.value === 'attributes') store.clearPreview()
-  itemMetadataRevision.value += 1
 }
 
 const handleChildChange = async (payload) => {
@@ -436,6 +436,8 @@ const ensureEnginesLoaded = () => {
   return task
 }
 
+let pendingRouteReveal = null
+
 const locateRouteLocator = async (targetLocator, options = {}) => {
   locatorFailure.value = null
   store.reset()
@@ -449,7 +451,14 @@ const locateRouteLocator = async (targetLocator, options = {}) => {
     ElMessage.warning(t('manager.explorer.locateFailed'))
     return
   }
-  const revealed = await store.revealLocator(targetLocator)
+  const pending = { locator: targetLocator }
+  pendingRouteReveal = pending
+  let revealed
+  try {
+    revealed = await store.revealLocator(targetLocator)
+  } finally {
+    if (pendingRouteReveal === pending) pendingRouteReveal = null
+  }
   if (!revealed) return
   const revealedLocator = revealed.locator || targetLocator
   const targetNode = revealed.node || nodeContextFromLocator(revealedLocator, { type: loc.type })
@@ -479,6 +488,8 @@ const refreshEngineStatuses = async () => {
       store.clearPreview()
       return
     }
+    // 定位完成前 selectedNode 为空，轮询不能重置仍在加载的同一条路径。
+    if (pendingRouteReveal?.locator === targetLocator) return
     if (!wasAvailable || !store.selectedNode) {
       await locateRouteLocator(targetLocator, { notifySuccess: false })
     }
@@ -538,12 +549,12 @@ watch(() => route.query.locator, async (locator) => {
     return
   }
 
-  if (route.query.locator !== targetLocator) return
   try {
     await ensureEnginesLoaded()
   } catch {
     return
   }
+  if (route.query.locator !== targetLocator) return
 
   try {
     await locateRouteLocator(targetLocator)

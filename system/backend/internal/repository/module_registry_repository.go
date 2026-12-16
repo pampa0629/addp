@@ -22,6 +22,13 @@ import (
 
 type ModuleRegistryRepository struct{ db *gorm.DB }
 
+// HeartbeatUpdateResult distinguishes a routine lease renewal from a recovery.
+// Runtime state is persisted in module_runtime_instances for both cases.
+type HeartbeatUpdateResult struct {
+	Recovered       bool
+	RegistryChanged bool
+}
+
 var ErrModuleDefinitionVersionConflict = errors.New("module definition version conflict")
 var ErrProcessMetricsDeclarationImmutable = errors.New("process metrics declaration is immutable")
 
@@ -293,39 +300,59 @@ func (r *ModuleRegistryRepository) UpdateEnabled(moduleName string, enabled bool
 }
 
 func (r *ModuleRegistryRepository) UpdateHeartbeat(moduleName, instanceID string, leaseDuration time.Duration) (bool, error) {
+	result, err := r.UpdateHeartbeatWithResult(moduleName, instanceID, leaseDuration)
+	return result.RegistryChanged, err
+}
+
+func (r *ModuleRegistryRepository) UpdateHeartbeatWithResult(moduleName, instanceID string, leaseDuration time.Duration) (HeartbeatUpdateResult, error) {
+	var outcome HeartbeatUpdateResult
 	now := time.Now()
-	changed := false
+	instanceFor := func(db *gorm.DB) *gorm.DB {
+		return db.Model(&models.ModuleRuntimeInstance{}).
+			Where("instance_id = ? AND module_definition_id = (?)", instanceID,
+				db.Model(&models.ModuleDefinition{}).Select("id").Where("module_name = ?", moduleName))
+	}
+	renewal := map[string]interface{}{
+		"last_heartbeat": now, "lease_expires_at": now.Add(leaseDuration),
+	}
+	// A live lease cannot change topology. Check eligibility in the write itself.
+	result := instanceFor(r.db.Session(&gorm.Session{SkipDefaultTransaction: true})).
+		Where("status = ? AND lease_expires_at > ?", models.ModuleRuntimeStatusUp, now).
+		Updates(renewal)
+	if result.Error != nil || result.RowsAffected == 1 {
+		return outcome, result.Error
+	}
+
+	// Recheck under lock: another heartbeat may already have restored the lease.
 	err := r.db.Transaction(func(tx *gorm.DB) error {
 		var instance models.ModuleRuntimeInstance
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("instance_id = ? AND module_definition_id = (?)", instanceID,
-				tx.Model(&models.ModuleDefinition{}).Select("id").Where("module_name = ?", moduleName)).
-			First(&instance).Error; err != nil {
+		if err := instanceFor(tx).Select("id", "module_definition_id", "role", "status", "lease_expires_at").
+			Clauses(clause.Locking{Strength: "UPDATE"}).First(&instance).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return commonapi.ErrNotFound
 			}
 			return err
 		}
-		changed = instance.Status != models.ModuleRuntimeStatusUp || !instance.LeaseExpiresAt.After(now)
-		if changed {
+		outcome.Recovered = instance.Status != models.ModuleRuntimeStatusUp || !instance.LeaseExpiresAt.After(now)
+		if outcome.Recovered {
 			var definition models.ModuleDefinition
 			if err := tx.Select("enabled").Where("id = ?", instance.ModuleDefinitionID).First(&definition).Error; err != nil {
 				return err
 			}
-			changed = definition.Enabled && instance.Role == models.ModuleRuntimeRoleBackend
+			outcome.RegistryChanged = definition.Enabled && instance.Role == models.ModuleRuntimeRoleBackend
+			renewal["status"] = models.ModuleRuntimeStatusUp
+			renewal["stopped_at"] = nil
+			renewal["stop_reason"] = ""
 		}
-		if err := tx.Model(&instance).Updates(map[string]interface{}{
-			"last_heartbeat": now, "lease_expires_at": now.Add(leaseDuration), "status": models.ModuleRuntimeStatusUp,
-			"stopped_at": nil, "stop_reason": "",
-		}).Error; err != nil {
+		if err := tx.Model(&instance).Updates(renewal).Error; err != nil {
 			return err
 		}
-		if changed {
+		if outcome.RegistryChanged {
 			return bumpModuleRegistryRevision(tx, now)
 		}
 		return nil
 	})
-	return changed, err
+	return outcome, err
 }
 
 func (r *ModuleRegistryRepository) GetModule(moduleName string) (*models.ModuleDefinition, error) {
@@ -493,16 +520,18 @@ func (r *ModuleRegistryRepository) ListModuleRuntimeInstances(
 }
 
 func (r *ModuleRegistryRepository) MarkStaleModules(now time.Time) (bool, error) {
+	// Discover candidates without locking the lease index or opening a
+	// transaction on idle scans. A heartbeat may renew a candidate at any
+	// point, so recheck the lease in each primary-key update below.
+	const expired = "lease_expires_at <= ? AND status = ?"
+	var candidates []uint
+	err := r.db.Model(&models.ModuleRuntimeInstance{}).Where(expired, now, models.ModuleRuntimeStatusUp).
+		Order("id").Pluck("id", &candidates).Error
+	if err != nil || len(candidates) == 0 {
+		return false, err
+	}
 	changed := false
-	err := r.db.Transaction(func(tx *gorm.DB) error {
-		// Heartbeats lock an instance before changing its lease index entry.
-		// Discover candidates without locking the index, then write by primary key.
-		const expired = "lease_expires_at <= ? AND status = ?"
-		var candidates []uint
-		if err := tx.Model(&models.ModuleRuntimeInstance{}).Where(expired, now, models.ModuleRuntimeStatusUp).
-			Order("id").Pluck("id", &candidates).Error; err != nil {
-			return err
-		}
+	err = r.db.Transaction(func(tx *gorm.DB) error {
 		var stopped []uint
 		for _, id := range candidates {
 			result := tx.Model(&models.ModuleRuntimeInstance{}).Where("id = ?", id).
@@ -578,12 +607,10 @@ func (r *ModuleRegistryRepository) Deregister(moduleName, instanceID string) (bo
 	return changed, err
 }
 
-func (r *ModuleRegistryRepository) GetRegistryRevision() (int64, error) {
+func (r *ModuleRegistryRepository) GetRegistryRevision(ctx context.Context) (int64, error) {
 	var state models.ModuleRegistryState
-	if err := r.db.Where("id = ?", 1).First(&state).Error; err != nil {
-		return 0, err
-	}
-	return state.Revision, nil
+	err := r.db.WithContext(ctx).Select("revision").Take(&state, 1).Error
+	return state.Revision, err
 }
 
 // RoutingSnapshot reads the cursor and eligible forwarding addresses from one database snapshot.
@@ -591,7 +618,7 @@ func (r *ModuleRegistryRepository) RoutingSnapshot(ctx context.Context, bindings
 	snapshot := &commonmodels.ModuleRoutingSnapshot{ObservedAt: time.Now(), Endpoints: []commonmodels.ModuleRoutingEndpoint{}}
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var err error
-		snapshot.Revision, err = NewModuleRegistryRepository(tx).GetRegistryRevision()
+		snapshot.Revision, err = NewModuleRegistryRepository(tx).GetRegistryRevision(ctx)
 		if err != nil {
 			return err
 		}

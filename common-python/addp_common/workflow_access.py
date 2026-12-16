@@ -464,7 +464,15 @@ def _publish_local_file(source: Path, destination: Path, write_mode: str) -> Non
     temporary = destination.parent / f".{destination.name}.addp-{uuid.uuid4().hex}.tmp"
     try:
         shutil.copy2(source, temporary)
-        os.replace(temporary, destination)
+        if write_mode == "create":
+            # The existence check above is only a fast path. A concurrent writer
+            # may have committed while the staged file was being copied.
+            try:
+                os.link(temporary, destination)
+            except FileExistsError:
+                raise WorkflowTargetExistsError("target file already exists") from None
+        else:
+            os.replace(temporary, destination)
     finally:
         temporary.unlink(missing_ok=True)
 

@@ -83,3 +83,46 @@ test('public recovery consumes the proof in memory and never issues a session', 
   for (const secret of ['addp_pcr_fixture', 'addp_pce_fixture', 'JBSWY3DPEHPK3PXP']) expect(storage).not.toContain(secret)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true)
 })
+
+test('security lock is independent of suspension and binds the displayed version', async ({ page }) => {
+  const writes = []
+  const user = { id: '8', display_name: 'Researcher', authorization_version: '17', status: 'suspended', security_locked: false, has_effective_platform_role: false }
+  await page.route('**/api/v1/system/**', async route => {
+    const req = route.request()
+    const path = new URL(req.url()).pathname
+    const reply = json => route.fulfill({ json })
+    if (path.endsWith('/refresh')) return reply({ access_token: 'security-fixture', expires_in: 3600 })
+    if (path.endsWith('/users/me')) return reply({ id: '2', display_name: 'Security' })
+    if (path.endsWith('/auth/context')) return reply({
+      principal: { id: '2', type: 'user' }, context: { type: 'platform' }, authentication: { assurance_level: 'aal2' },
+      authorization: { role_assignments: [{ role_key: 'platform.security_administrator', scope: { type: 'platform' },
+        permissions: ['iam.user.read', 'iam.user_security_lock.create', 'iam.user_security_lock.release'] }] }
+    })
+    if (path.endsWith('/platform/users')) return reply({ data: [user, { ...user, id: '2', display_name: 'Officer', has_effective_platform_role: true }], total: 2 })
+    if (req.method() === 'POST' && path.includes('/platform/users/8/')) {
+      writes.push([path.split('/').pop(), req.postDataJSON()])
+      user.security_locked = !user.security_locked
+      user.authorization_version = String(Number(user.authorization_version) + 1)
+      return reply({ user })
+    }
+    throw new Error('Unexpected request ' + path)
+  })
+  await page.goto('/iam/accounts?tab=users')
+  for (const label of ['安全锁定', '安全解锁']) {
+    const action = page.getByRole('button', { name: label, exact: true })
+    await expect(action).toHaveCount(1)
+    await action.click()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog).toContainText('Researcher')
+    const confirm = dialog.getByRole('button', { name: '确认', exact: true })
+    await expect(confirm).toBeDisabled()
+    await dialog.locator('textarea').fill('  incident  ')
+    await confirm.click()
+    await expect(dialog).toBeHidden()
+  }
+  await expect(page.getByRole('button', { name: '安全锁定', exact: true })).toBeVisible()
+  expect(writes).toEqual([
+    ['security-lock', { reason: 'incident', authorization_version: '17' }],
+    ['security-unlock', { reason: 'incident', authorization_version: '18' }]
+  ])
+})

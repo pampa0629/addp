@@ -61,6 +61,14 @@ Python Agent Backend 在自身事务中实现同一 PostgreSQL 协议（`addp.sc
 
 开发脚本和 Compose 按模块执行 `Backend /health/ready 成功 → 对应 Worker 启动`。各模块之间保持并行，不等待全平台 Backend 就绪才启动 Worker。开发脚本对同一 Backend 只执行一次就绪等待，使用共用的 60 秒总预算。选中 Worker 时，该等待同时决定所属 Worker 能否启动和本次后端就绪检查的结果。启动 Worker 前须确认 Backend 进程仍存活；Backend 失败不得启动其 Worker。Backend readiness 不依赖 Worker，避免循环依赖。Worker 运行后不因所属 Backend 的短暂不可用被强制停止；涉及结构升级时，必须先停止相关 Worker 领取任务并妥善结束在途任务，再迁移和恢复，禁止新旧 schema 程序混跑。
 
+### 本机启动后的后台工作检查
+
+本机 `start.sh` 和复用该入口的 `restart.sh` 在启动末尾对本次选择的业务 Backend 与独立 Worker 做一次检查，含复用进程。所有实例并行共享 5 秒观察窗口。Hosted、正式部署不参与。检查不托管进程，不触发任务，不替代原有就绪等待和进程存活检查。检查缺少证据时逐项告警，保留原启动退出规则。
+
+- **业务 Backend** 在分配的本机端口读取一次 `/health/ready`，核对模块、角色、实例标识和本地注册状态。仅 `registered` 记为已注册。System 是注册服务端，不在此列。该快照不能证明定时调度、内嵌执行器和外部依赖已完成业务工作。
+- **独立 Worker** 分别观察 Meta、Quality、Security 和 Transfer 单次、持续同步各副本。原生启动器向 Worker 注入单元名 `ADDP_DEV_WORKER_UNIT`。检查方按单元和 PID 在 `.dev-state` 新建本次私有目录。Worker 仅在原领取循环检查资格时按秒限频查看请求，记录本次是否观察到放行。检查方仅清理自己创建的记录，不采信历史目录。记录不能授予领取资格，实际领取仍按当前注册状态裁决。
+- **异常核对** 仅观察到拒绝时查实例注册状态。未观察到检查时核对进程版本、空闲槽位、轮询间隔和 Worker 日志。观察到放行只证明窗口内检查曾通过。恢复验收仍需按职责核对旧工作收尾和独立新工作的业务结果，严禁为启动检查重放原任务。
+
 保护投影存储的构造函数只打开并验证已存在的存储，迁移由 owner Backend 显式调用。Meta 外键由已有版本化 SQL 迁移拥有，不得在每次启动时重复追加约束。
 
 ## 二、原子构建
@@ -205,6 +213,8 @@ Quality 复用既有 bounded claim、独立 Worker ID 与租约，不改变任�
 模块级 `stop.sh -meta/-transfer/-quality`、`restart.sh -meta/-transfer/-quality` 覆盖所选模块全部编号单元，保持其他模块及公共依赖。Backend 先迁移并 Ready、Worker 仅校验 schema 的顺序不变。进程资源观测、System 登记与主机绑定沿既有协议，不新增权限或副本管理实体。首次切换前由部署方停止原服务，再按标准入口启动，不在线接管旧实例。生命周期夹具验证进程隔离，不代替真实登记、主机绑定或多 Worker 业务任务的 Hosted 验收。
 
 ## 进程身份与运行日志
+
+原生开发的 `start.sh` 已导出根配置。启动器按启动单元、模块和角色分发 `*_SERVICE_CLIENT_SECRET`。Backend、Gateway 和 Worker 只继承本模块身份，System Backend 另保留初始化机器账号所需的凭据。持续 Worker 的专用身份只从私有文件交给 System Backend 和持续 Worker。未知单元及未声明的机器凭据默认不分发。原生启动器设置 `ADDP_DEV_ENV_READY=1`，Go 的 `LoadEnv` 仍设置项目根目录，但不再补读根配置。单独启动及在线验收沿用原配置入口。此处约束环境继承，文件读取权限仍由操作系统控制。
 
 标准启动边界在执行模块进程前产生 `ADDP_PROCESS_INSTANCE_ID`，共享 Go/Python 入口消费同一身份，登记、健康及日志不得各自生成不同 ID。启动器建立受控日志通道后直接 exec 业务进程，业务 PID 和信号语义保持不变；独立接收器不进入模块登记。真正重启产生新身份，同进程重新登记保持身份。源日志按实例追加和分段，禁止固定模块文件截断或应用文件与 stdout 双写。日志接收器使用有界队列并记录丢弃，日志故障不得无限缓存或阻塞业务。
 

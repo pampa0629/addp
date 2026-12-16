@@ -88,10 +88,11 @@ func (h *DevTaskHandler) CreateDevTask(c *gin.Context) {
 // @Success 200 {object} models.DevTaskSwagger "已更新的开发任务 | Updated development task"
 // @Failure 400 {object} WorkflowParametersErrorResponse "请求、工作流参数或查询参数定义无效 | Invalid request, workflow parameters or query parameter definitions"
 // @Failure 403 {object} models.ErrorResponse "缺少所选导出方式的执行权限 | Missing execution permissions for the selected export method"
-// @Failure 409 {object} models.ErrorResponse "脱敏方式或当前角色资格不可用 | Masking method or current role eligibility unavailable"
+// @Failure 409 {object} models.ErrorResponse "草稿已更新或脱敏方式、角色资格不可用 | Draft conflict or unavailable masking method or role"
 // @x-addp-auth-mode "permission"
 // @x-addp-required-permissions ["develop.task.update"]
 // @x-addp-conditional-permissions ["transfer.task.execute"]
+// @Failure 404 {object} models.ErrorResponse "任务不存在 | Task not found"
 // @Router /task-definitions/{id} [put]
 func (h *DevTaskHandler) UpdateDevTask(c *gin.Context) {
 	id, err := strconv.ParseUint(c.Param("id"), 10, 32)
@@ -112,6 +113,9 @@ func (h *DevTaskHandler) UpdateDevTask(c *gin.Context) {
 	bearer, _ := requestUserAccessToken(c)
 	item, err := h.devTaskService.UpdateDevTask(c.Request.Context(), bearer, uint(id), &req, tenantID, userID)
 	if err != nil {
+		if writeTaskVersionError(c, err) {
+			return
+		}
 		if errors.Is(err, service.ErrNotebookFileIdentity) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": commoni18n.T(c, developi18n.MsgNotebookFileIdentityInvalid), "error_code": "invalid_notebook_file_identity"})
 			return
@@ -164,7 +168,7 @@ func (h *DevTaskHandler) GetDevTask(c *gin.Context) {
 		}
 		return
 	}
-	contract, err := h.executionContract(c, item, tenantID)
+	contract, err := h.executionContract(c, item, tenantID, false)
 	if err != nil {
 		item.ExecutionContract = nil
 		item.ExecutionContractError = &models.ExecutionContractReadError{ErrorCode: "execution_contract_unavailable", Error: commoni18n.T(c, developi18n.MsgExecutionContractEditUnavailable)}
@@ -250,16 +254,17 @@ func (h *DevTaskHandler) RebindWorkflowStorageEngine(c *gin.Context) {
 	}
 
 	result, err := h.devTaskService.RebindWorkflowStorageEngine(
-		c.Request.Context(), uri.ID, tenantIDValue(c), userIDValue(c), uri.SourceEngineID, req.TargetEngineID,
+		c.Request.Context(), uri.ID, tenantIDValue(c), userIDValue(c), uri.SourceEngineID, req.TargetEngineID, req.Version,
 	)
 	if err != nil {
+		if writeTaskVersionError(c, err) {
+			return
+		}
 		switch {
 		case errors.Is(err, service.ErrDevTaskNotFound):
 			c.JSON(http.StatusNotFound, gin.H{"error": commoni18n.T(c, developi18n.MsgTaskNotFound)})
 		case errors.Is(err, service.ErrStorageBindingNotFound):
 			c.JSON(http.StatusNotFound, gin.H{"error": commoni18n.T(c, developi18n.MsgStorageBindingNotFound)})
-		case errors.Is(err, service.ErrStorageBindingConflict):
-			c.JSON(http.StatusConflict, gin.H{"error": commoni18n.T(c, developi18n.MsgStorageBindingConflict)})
 		case errors.Is(err, service.ErrTaskNotWorkflow):
 			c.JSON(http.StatusUnprocessableEntity, gin.H{"error": commoni18n.T(c, developi18n.MsgTaskNotWorkflow)})
 		case errors.Is(err, service.ErrStorageEngineUnavailable):
@@ -318,7 +323,7 @@ func (h *DevTaskHandler) ProviderGetDevTask(c *gin.Context) {
 		return
 	}
 
-	contract, err := h.executionContract(c, item, tenantID)
+	contract, err := h.executionContract(c, item, tenantID, true)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": commoni18n.T(c, developi18n.MsgExecutionContractUnavailable), "error_code": "execution_contract_unavailable"})
 		return
@@ -326,7 +331,7 @@ func (h *DevTaskHandler) ProviderGetDevTask(c *gin.Context) {
 	c.JSON(http.StatusOK, models.NewProviderDevTask(*item, contract))
 }
 
-func (h *DevTaskHandler) executionContract(c *gin.Context, item *models.DevTask, tenantID uint) (*taskprovider.ExecutionContract, error) {
+func (h *DevTaskHandler) executionContract(c *gin.Context, item *models.DevTask, tenantID uint, forOrchestration bool) (*taskprovider.ExecutionContract, error) {
 	empty := taskprovider.EmptyExecutionContract()
 	if item == nil {
 		return &empty, nil
@@ -345,7 +350,7 @@ func (h *DevTaskHandler) executionContract(c *gin.Context, item *models.DevTask,
 	if engineID == nil || !ok {
 		return nil, fmt.Errorf("workflow execution contract is unavailable")
 	}
-	return h.operatorDiscovery.WorkflowExecutionContractForTenant(c.Request.Context(), *engineID, workflow, tenantID)
+	return h.operatorDiscovery.WorkflowExecutionContractForTenant(c.Request.Context(), *engineID, workflow, tenantID, forOrchestration)
 }
 
 func isDevelopTaskType(taskType string) bool {

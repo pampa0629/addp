@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	commonapi "github.com/addp/common/api"
 	"github.com/addp/system/internal/migration"
 	"github.com/addp/system/internal/testsupport"
 	passwordutils "github.com/addp/system/pkg/utils"
@@ -415,6 +416,206 @@ func TestIAMManagementServicesAgainstPostgres(t *testing.T) {
 			t.Fatalf("tenant audit export order escaped stable descending order at %d: previous=%#v current=%#v", index, previous, current)
 		}
 	}
+	t.Run("security_lock_across_tenants", func(t *testing.T) {
+		checkUserSecurityLock(t, ctx, db, repository, requester.PrincipalID, reviewer.PrincipalID, target.PrincipalID)
+	})
+}
+
+func checkUserSecurityLock(t *testing.T, ctx context.Context, db *gorm.DB, repo *Repository, securityID, systemID, auditID int64) {
+	t.Helper()
+	identity := NewIdentityService(repo, nil)
+	users := NewPlatformUserService(repo, identity, nil)
+	members := NewTenantMembershipService(repo, nil)
+	tokens, err := NewTokenFamilyService(repo, BrowserSessionConfig{ResourceTicketOwners: []string{"manager"}}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selection, err := NewContextSelectionService(repo, tokens)
+	if err != nil {
+		t.Fatal(err)
+	}
+	audit := AuditMetadata{RequestID: stringPointer("security-lock-test")}
+	auth := SessionAuthentication{Methods: []string{"password", "totp"}, AssuranceLevel: AssuranceLevelAAL2, AuthenticatedAt: time.Now().UTC().Add(-time.Minute)}
+	issueAdmin := func(id int64) string {
+		t.Helper()
+		session, err := selection.BeginContextSelection(ctx, BeginContextSelectionInput{PrincipalID: id, Authentication: auth, Audit: audit})
+		if err != nil || session.Session == nil {
+			t.Fatalf("administrator session: %v", err)
+		}
+		return session.Session.AccessToken
+	}
+	security := issueAdmin(securityID)
+	user := createContextSelectionUser(t, ctx, identity, "lock-subject", audit)
+	id := user.PrincipalID
+	var memberships []int64
+	for _, code := range []string{"lock-alpha", "lock-beta"} {
+		tenant := createContextSelectionTenant(t, ctx, members, code, audit)
+		member := establishContextSelectionMembership(t, ctx, members, tenant.ID, id, audit)
+		memberships = append(memberships, member.Membership.ID)
+	}
+	var sessions []*IssuedBrowserSession
+	for _, member := range memberships {
+		challenge := beginMultiContextSelection(t, ctx, selection, id, auth, audit)
+		session, err := selection.ConsumeContextSelection(ctx, ConsumeContextSelectionInput{
+			SelectionTicket: challenge.Challenge.SelectionTicket, Choice: ContextSelectionChoice{Type: ContextTypeTenant, TenantMembershipID: &member}, Audit: audit})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sessions = append(sessions, session)
+	}
+	pending := beginMultiContextSelection(t, ctx, selection, id, auth, audit).Challenge.SelectionTicket
+	login := func(password string) (*AuthenticatedLocalUser, error) {
+		return identity.AuthenticateLocalAccount(ctx, "lock-subject", password, audit)
+	}
+	const password = "context-selection-password"
+	proof, err := login(password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mfa, err := NewMFAService(repo, createManagementMFACredential(t, ctx, repo, id), MFAServiceConfig{}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	challenge, err := mfa.BeginChallenge(ctx, proof, audit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkChallenge := func(consumed bool) {
+		t.Helper()
+		stored, err := repo.GetMFAChallengeByHash(ctx, hashOpaqueToken(challenge.ChallengeToken))
+		if err != nil || (stored.ConsumedAt != nil) != consumed {
+			t.Fatalf("MFA challenge should be consumed=%t: %v", consumed, err)
+		}
+	}
+	read := func() ManagedUser {
+		t.Helper()
+		u, err := users.Get(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return *u
+	}
+	initial := read()
+	request := ChangeUserSecurityLockInput{AccessToken: security, UserID: id, ExpectedVersion: initial.AuthorizationVersion, Locked: true, Reason: "incident review", Audit: audit}
+	denied := func(input ChangeUserSecurityLockInput, want error) {
+		t.Helper()
+		if result, err := users.ChangeSecurityLock(ctx, input); result != nil || !errors.Is(err, want) {
+			t.Fatalf("unexpected security decision: %v", err)
+		}
+	}
+	for _, token := range []string{issueAdmin(systemID), issueAdmin(auditID), sessions[0].AccessToken} {
+		other := request
+		other.AccessToken = token
+		denied(other, commonapi.ErrForbidden)
+	}
+	for _, admin := range []int64{securityID, systemID, auditID} {
+		protected := request
+		protected.UserID = admin
+		denied(protected, commonapi.ErrForbidden)
+	}
+	blank := request
+	blank.Reason = "  "
+	denied(blank, commonapi.ErrBadRequest)
+	if err := db.Exec(`CREATE FUNCTION system.reject_security_lock_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN IF NEW.event_name='iam.user.security_locked' THEN RAISE EXCEPTION 'security lock audit failed'; END IF; RETURN NEW; END $$;
+        CREATE TRIGGER security_lock_failure BEFORE INSERT ON system.audit_logs FOR EACH ROW EXECUTE FUNCTION system.reject_security_lock_audit()`).Error; err != nil {
+		t.Fatal(err)
+	}
+	result, failure := users.ChangeSecurityLock(ctx, request)
+	if err := db.Exec("DROP TRIGGER security_lock_failure ON system.audit_logs; DROP FUNCTION system.reject_security_lock_audit()").Error; err != nil {
+		t.Fatal(err)
+	}
+	if failure == nil || result != nil || read().SecurityLocked || read().AuthorizationVersion != initial.AuthorizationVersion {
+		t.Fatal("rejected audit changed user")
+	}
+	assertContextSelectionTicketConsumed(t, db, pending, false)
+	checkChallenge(false)
+	for _, s := range sessions {
+		if _, err := resolveFirstPartyAccessTokenSnapshot(ctx, repo, s.AccessToken); err != nil {
+			t.Fatalf("session revoked on rollback: %v", err)
+		}
+	}
+	race := make(chan error, 2)
+	for range 2 {
+		go func() {
+			changed, err := users.ChangeSecurityLock(ctx, request)
+			if err == nil && (changed == nil || changed.RevokedFamilyCount != 2 || !changed.User.SecurityLocked) {
+				err = errors.New("incorrect lock result")
+			}
+			race <- err
+		}()
+	}
+	first, second := <-race, <-race
+	if !(first == nil && errors.Is(second, commonapi.ErrConflict) || second == nil && errors.Is(first, commonapi.ErrConflict)) {
+		t.Fatalf("concurrent lock: %v, %v", first, second)
+	}
+	locked := read()
+	if !locked.SecurityLocked || locked.Status != PrincipalStatusActive || locked.AuthorizationVersion != initial.AuthorizationVersion+1 {
+		t.Fatal("lock did not change exactly once")
+	}
+	assertContextSelectionTicketConsumed(t, db, pending, true)
+	checkChallenge(true)
+	if _, err := login(password); !errors.Is(err, commonapi.ErrUnauthorized) {
+		t.Fatalf("locked login: %v", err)
+	}
+	for _, s := range sessions {
+		if _, err := resolveFirstPartyAccessTokenSnapshot(ctx, repo, s.AccessToken); err == nil {
+			t.Fatal("active access after lock")
+		}
+		if _, err := resolveResourceAccessTicketSnapshot(ctx, repo, s.ResourceAccessTickets["manager"]); err == nil {
+			t.Fatal("active resource ticket after lock")
+		}
+	}
+	if _, err := users.ResetLocalAccountPassword(ctx, ResetManagedLocalAccountPasswordInput{UserID: id, NewPassword: "security-reset-password", Reason: "incident", Audit: audit}); err != nil || !read().SecurityLocked {
+		t.Fatalf("password reset changed lock: %v", err)
+	}
+	if _, err := users.ResetMFACredential(ctx, ResetManagedMFACredentialInput{UserID: id, Reason: "incident", Audit: audit}); err != nil || !read().SecurityLocked {
+		t.Fatalf("MFA reset changed lock: %v", err)
+	}
+	request.Locked = false
+	request.ExpectedVersion = locked.AuthorizationVersion
+	denied(request, commonapi.ErrConflict)
+	lifecycle := ChangeManagedUserStatusInput{UserID: id, Reason: "leave", Audit: audit}
+	if _, err := users.Suspend(ctx, lifecycle); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := users.Reactivate(ctx, lifecycle); err != nil || !read().SecurityLocked {
+		t.Fatalf("reactivation changed lock: %v", err)
+	}
+	if _, err := users.Suspend(ctx, lifecycle); err != nil {
+		t.Fatal(err)
+	}
+	suspended := read()
+	request.ExpectedVersion = suspended.AuthorizationVersion
+	unlocked, err := users.ChangeSecurityLock(ctx, request)
+	if err != nil || unlocked.User.SecurityLocked || unlocked.User.Status != PrincipalStatusSuspended || unlocked.User.AuthorizationVersion != suspended.AuthorizationVersion+1 {
+		t.Fatalf("unlock altered suspension: %v", err)
+	}
+	if _, err := login("security-reset-password"); err == nil {
+		t.Fatal("unlock bypassed suspension")
+	}
+	if _, err := users.Reactivate(ctx, lifecycle); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := selection.BeginContextSelection(ctx, BeginContextSelectionInput{PrincipalID: id, authenticatedVersion: proof.AuthorizationVersion, Authentication: auth, Audit: audit}); err == nil {
+		t.Fatal("stale login survived unlock")
+	}
+	for _, s := range sessions {
+		if _, err := tokens.RotateBrowserRefreshToken(ctx, RotateBrowserRefreshTokenInput{RefreshToken: s.RefreshToken, Audit: audit}); err == nil {
+			t.Fatal("old session restored")
+		}
+	}
+	fresh, err := login("security-reset-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := selection.BeginContextSelection(ctx, BeginContextSelectionInput{PrincipalID: id, authenticatedVersion: fresh.AuthorizationVersion, Authentication: auth, Audit: audit}); err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range []string{"iam.user.security_locked", "iam.user.security_unlocked"} {
+		assertIAMServiceAuditCount(t, db, event, AuditResultSucceeded, 1)
+	}
+	t.Log("security administrator only; failed audit rolled back; two tenant sessions revoked once; suspension preserved and stale proofs refused")
 }
 
 func createGovernedManagementUser(
@@ -452,7 +653,7 @@ func createManagementMFACredential(
 	ctx context.Context,
 	repository *Repository,
 	userID int64,
-) {
+) *MFACredentialCipher {
 	t.Helper()
 	cipher, err := NewMFACredentialCipher([]byte("0123456789abcdef0123456789abcdef"))
 	if err != nil {
@@ -468,4 +669,5 @@ func createManagementMFACredential(
 	}); err != nil {
 		t.Fatalf("create management MFA credential: %v", err)
 	}
+	return cipher
 }

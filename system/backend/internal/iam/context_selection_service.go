@@ -43,9 +43,11 @@ type ContextSelectionResult struct {
 }
 
 type BeginContextSelectionInput struct {
-	PrincipalID    int64
-	Authentication SessionAuthentication
-	Audit          AuditMetadata
+	// Login and MFA span transactions. Reject a proof predating a lock/unlock.
+	authenticatedVersion int64
+	PrincipalID          int64
+	Authentication       SessionAuthentication
+	Audit                AuditMetadata
 }
 
 type ContextSelectionChoice struct {
@@ -111,7 +113,8 @@ func (s *ContextSelectionService) BeginContextSelection(
 		if authentication.AuthenticatedAt.After(now) {
 			return fmt.Errorf("%w: authenticated time must not be in the future", commonapi.ErrBadRequest)
 		}
-		if principal.PrincipalType != PrincipalTypeUser || principal.Status != PrincipalStatusActive {
+		if principal.PrincipalType != PrincipalTypeUser || !principal.CanAuthenticate() ||
+			(input.authenticatedVersion != 0 && input.authenticatedVersion != principal.AuthorizationVersion) {
 			return fmt.Errorf("%w: context selection requires an active user", commonapi.ErrForbidden)
 		}
 		contexts, platformRoleExists, err := availableContexts(ctx, tx, principal.ID, authentication.AssuranceLevel, now)
@@ -249,7 +252,7 @@ func (s *ContextSelectionService) ConsumeContextSelection(
 		if !ticket.ExpiresAt.After(now) {
 			return commonapi.ErrUnauthorized
 		}
-		if principal.PrincipalType != PrincipalTypeUser || principal.Status != PrincipalStatusActive ||
+		if principal.PrincipalType != PrincipalTypeUser || !principal.CanAuthenticate() ||
 			ticket.IssuedAuthorizationVersion != principal.AuthorizationVersion {
 			return commonapi.ErrUnauthorized
 		}

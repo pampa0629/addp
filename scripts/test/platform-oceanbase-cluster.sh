@@ -23,7 +23,6 @@ meta_worker=
 meta_source=
 manager_http=
 security_http=
-manager_redis=
 meili_http=
 manager_objectstore=
 redis_http=
@@ -58,7 +57,7 @@ for entry in directory.iterdir():
 directory.rmdir()
 PY_CLEAN
   fi
-  for container in "$manager_http" "$security_http" "$manager_redis" "$meili_http" "$manager_objectstore"; do
+  for container in "$manager_http" "$security_http" "$meili_http" "$manager_objectstore"; do
     if [[ -n "$container" ]]; then docker rm -fv "$container" >/dev/null || cleanup_status=failed; fi
   done
   if [[ -n "$gateway_http" ]]; then docker rm -fv "$gateway_http" >/dev/null || cleanup_status=failed; fi
@@ -466,9 +465,10 @@ if [[ "$http_mode" == 1 || "$http_mode" == failover || "$http_mode" == odp-failo
   redis_image=$(docker compose --env-file /dev/null -f "$root/scripts/test/docker-compose.system-infra-configuration-t2.yml" config --no-interpolate --images redis)
   if ! docker image inspect "$redis_image" >/dev/null 2>&1; then docker pull "$redis_image"; fi
   redis_password=$(openssl rand -hex 24)
-  REDIS_PASSWORD="$redis_password" ADDP_INFRA_REDIS_CONFIG_PASSWORD="$(openssl rand -hex 24)" \
+  manager_redis_password=$(openssl rand -hex 24)
+  MANAGER_SEARCH_REDIS_PASSWORD="$manager_redis_password" REDIS_PASSWORD="$redis_password" ADDP_INFRA_REDIS_CONFIG_PASSWORD="$(openssl rand -hex 24)" \
     docker run -d --pull never --label "$label" --network "$network" \
-    -e REDIS_PASSWORD -e ADDP_INFRA_REDIS_CONFIG_PASSWORD --tmpfs /run/addp-redis:mode=0700 --tmpfs /data \
+    -e REDIS_PASSWORD -e MANAGER_SEARCH_REDIS_PASSWORD -e ADDP_INFRA_REDIS_CONFIG_PASSWORD --tmpfs /run/addp-redis:mode=0700 --tmpfs /data \
     -v "$root/scripts/infra/redis-authentication.sh:/addp/redis-authentication.sh:ro" \
     "$redis_image" sh /addp/redis-authentication.sh infra >"$work/http-redis-id.txt"
   redis_http=$(cat "$work/http-redis-id.txt")
@@ -560,19 +560,11 @@ SQL
   fi
   if [[ "$http_mode" == manager-search ]]; then
     stage=manager-search-infra
-    manager_redis_image=$(docker compose --env-file /dev/null -f "$root/scripts/infra/manager-search-redis.yml" config --images manager-search-redis)
     meili_image=$(awk '/image: getmeili\/meilisearch:/ {print $2}' "$root/docker-compose.infra.yml")
     objectstore_image=$(awk '/image: rustfs\/rustfs:/ {print $2}' "$root/scripts/infra/rustfs-platform.yml")
-    for dependency in "$manager_redis_image" "$meili_image" "$objectstore_image"; do
+    for dependency in "$meili_image" "$objectstore_image"; do
       if ! docker image inspect "$dependency" >/dev/null 2>&1; then docker pull "$dependency"; fi
     done
-    manager_redis_password=$(openssl rand -hex 24)
-    MANAGER_SEARCH_REDIS_PASSWORD="$manager_redis_password" docker run -d --pull never --label "$label" --network "$network" \
-      -e MANAGER_SEARCH_REDIS_PASSWORD --tmpfs /run/addp-redis:mode=0700 --tmpfs /data \
-      -v "$root/scripts/infra/manager-search-redis.sh:/addp/manager-search-redis.sh:ro" \
-      "$manager_redis_image" sh /addp/manager-search-redis.sh >"$work/manager-redis-id.txt"
-    manager_redis=$(cat "$work/manager-redis-id.txt")
-    manager_redis_address=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$manager_redis")
     meili_password=$(openssl rand -hex 24)
     MEILI_MASTER_KEY="$meili_password" docker run -d --pull never --label "$label" --network "$network" \
       -e MEILI_MASTER_KEY -e MEILI_ENV=production "$meili_image" >"$work/manager-meili-id.txt"
@@ -608,8 +600,7 @@ SQL
       printf 'MANAGER_SEARCH_CONTENT_INDEX=oceanbase_manager_content_documents\n'
       printf 'ADDP_INFRA_OBJECTSTORE_PROVIDER=rustfs\nMINIO_ENDPOINT=%s:9000\nMINIO_USE_SSL=false\n' "$objectstore_address"
       printf 'MINIO_ROOT_USER=%s\nMINIO_ROOT_PASSWORD=%s\n' "$objectstore_key" "$objectstore_secret"
-      printf 'MANAGER_SEARCH_REDIS_HOST=%s\nMANAGER_SEARCH_REDIS_PORT=6379\nMANAGER_SEARCH_REDIS_PASSWORD=%s\n' \
-        "$manager_redis_address" "$manager_redis_password"
+      printf 'MANAGER_SEARCH_REDIS_PASSWORD=%s\n' "$manager_redis_password"
     } >"$credentials/manager-search.env"
     unset manager_redis_password meili_password objectstore_key objectstore_secret
     for module in manager security; do
@@ -628,7 +619,7 @@ SQL
       sql 0 root@addp_platform '' -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='$module'" >"$work/$module-tables-before.txt"
       [[ $(cat "$work/$module-tables-before.txt") == 0 ]]
       {
-        awk -v module="$module" -F= '$1 ~ /^(ENV|TZ|ADDP_INFRA_DATABASE_PROVIDER|ADDP_MYSQL_[A-Z]+|REDIS_HOST|REDIS_PASSWORD|ENCRYPTION_KEY)$/ || $1==toupper(module) "_SERVICE_CLIENT_SECRET"' "$credentials/runtime.env"
+        awk -v module="$module" -F= '$1 ~ /^(ENV|TZ|ADDP_INFRA_DATABASE_PROVIDER|ADDP_MYSQL_[A-Z]+|ENCRYPTION_KEY)$/ || (module=="manager" && $1 ~ /^(REDIS_HOST|REDIS_PASSWORD)$/) || $1==toupper(module) "_SERVICE_CLIENT_SECRET"' "$credentials/runtime.env"
         printf 'ADDP_DATABASE_RUNTIME_USER=%s%s\nADDP_DATABASE_RUNTIME_PASSWORD=%s\n' "$module_user" "$http_user_suffix" "$module_password"
         printf 'SYSTEM_URL=http://127.0.0.1:8180\nSERVICE_HOST=127.0.0.1\n'
         if [[ "$module" == manager ]]; then cat "$credentials/manager-search.env"; fi

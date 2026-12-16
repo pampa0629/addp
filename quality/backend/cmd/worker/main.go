@@ -67,7 +67,7 @@ func main() {
 		log.Fatalf("Quality worker heartbeat config is invalid: %v", err)
 	}
 	go reporter.Run(ctx)
-	executor.StartWorker(ctx, registrationDone.IsRegistered)
+	executor.StartWorker(ctx, modulelifecycle.WorkerClaimGate(registrationDone.IsRegistered))
 	log.Printf("Quality worker started: concurrency=%d lease=%s", cfg.WorkerConcurrency, cfg.WorkerLease)
 	<-ctx.Done()
 	executor.StopWorker()

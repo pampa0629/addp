@@ -135,6 +135,42 @@ func TestExecutionSupervisorNotificationRefreshesPrivateAdmissionThenWakesClaim(
 	t.Fatal("claimed execution did not complete")
 }
 
+func TestExecutionSupervisorIdlePassRefreshesCapacityWithoutClaiming(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { pool.Close() })
+	if err := executiontest.EnsureSQLiteStore(db); err != nil {
+		t.Fatal(err)
+	}
+	item := commonExecution.TaskExecution{TenantID: 7, ExecutionID: uuid.NewString(), Module: "meta", TaskType: "query", Source: "meta", Status: "pending", ExecutionBoundary: "bounded", TriggerType: "manual"}
+	if err := db.Create(&item).Error; err != nil {
+		t.Fatal(err)
+	}
+	reads := 0
+	if err := db.Callback().Query().Before("gorm:query").Register("count_idle", func(*gorm.DB) { reads++ }); err != nil {
+		t.Fatal(err)
+	}
+	limits := models.ExecutionConcurrency{Query: 3, QueryPerEngine: 2, Workflow: 2, Notebook: 1}
+	s, err := NewExecutionSupervisor(repository.NewExecutionRepository(db), &blockedQueryService{}, ExecutionSupervisorConfig{
+		InstanceID: "idle", ResolveConcurrency: func(context.Context) (models.ExecutionConcurrency, error) { return limits, nil },
+		LeaseDuration: time.Minute, HeartbeatInterval: time.Second, ClaimInterval: time.Second,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var group sync.WaitGroup
+	s.claimAvailable(t.Context(), &group)
+	if reads != 1 || s.nextOwner != 0 || s.Capacity("query") != 3 || s.Capacity("workflow") != 2 || s.Capacity("script") != 1 {
+		t.Fatalf("expected one idle check, no claims and current limits: reads=%d owner=%d capacity=%v", reads, s.nextOwner, s.capacity)
+	}
+}
+
 func TestExecutionSupervisorBudgetsAreIndependentAndShrinkDoesNotCancel(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {

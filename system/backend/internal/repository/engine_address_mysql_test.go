@@ -50,14 +50,14 @@ func TestEngineAddressObservationAgainstMySQL(t *testing.T) {
 		t.Fatalf("find current address: %v", err)
 	}
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	if applied, err := repo.UpdateConnectionObservation(engine.ID, models.EngineConnectionOnline, now, "reachable", &current.IdentityKey, "15"); err != nil || !applied {
+	if applied, observed, err := repo.UpdateConnectionObservation(engine.ID, models.EngineConnectionOnline, now, "reachable", &current.IdentityKey, "15"); err != nil || !applied || observed == nil || observed.ID != engine.ID || observed.EngineType != engine.EngineType || observed.ConnectionInfo["host"] != "probe.source" {
 		t.Fatalf("current address observation: applied=%t err=%v", applied, err)
 	}
 	stale := models.JSONString(`{"host":"former.source"}`)
 	if _, err := repo.FindByIdentityKey(engine.EngineType, engine.TenantID, stale); !errors.Is(err, gorm.ErrRecordNotFound) {
 		t.Fatalf("stale address lookup: %v", err)
 	}
-	if applied, err := repo.UpdateConnectionObservation(engine.ID, models.EngineConnectionOffline, now.Add(time.Second), "stale", &stale, ""); err != nil || applied {
+	if applied, observed, err := repo.UpdateConnectionObservation(engine.ID, models.EngineConnectionOffline, now.Add(time.Second), "stale", &stale, ""); err != nil || applied || observed != nil {
 		t.Fatalf("stale address observation: applied=%t err=%v", applied, err)
 	}
 	observed, err := repo.GetByID(engine.ID)

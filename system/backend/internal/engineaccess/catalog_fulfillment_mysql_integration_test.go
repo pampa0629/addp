@@ -309,6 +309,103 @@ func TestCatalogFulfillmentServiceAgainstMySQL(t *testing.T) {
 			}
 		}
 	})
+	t.Run("HDFS file read and metadata visibility", func(t *testing.T) {
+		path := engineplugin.FileItemPath(87, "visibility/orders.csv")
+		sibling := engineplugin.FileItemPath(87, "sibling/orders.csv")
+		facts := hdfsSingleFileFacts(t, path, "csv")
+		other := hdfsSingleFileFacts(t, sibling, "csv")
+		metadata, err := facts.MetadataBinding()
+		if err != nil {
+			t.Fatal(err)
+		}
+		current := facts.SingleFileRead
+		source := userProvenance{PrincipalID: confirmer.PrincipalID, MembershipID: confirmer.MembershipID, AuthorizationVersion: confirmer.AuthorizationVersion}
+		operator, reason := actorFor(50001), "read HDFS files"
+		for _, directory := range []bool{false, true} {
+			target := path
+			grant := sourceGrant{RequestID: uuid.New(), ApprovalMode: approvalModeIndependent, TenantID: 7, EngineID: int64(path.EngineID),
+				RecipientType: "user", RecipientID: confirmer.PrincipalID, Action: shared.SourceAccessRead, ExpiryMode: shared.SharingExpiryUntilRevoked, Reason: &reason,
+				OperatorPrincipalID: operator.PrincipalID, OperatorMembershipID: operator.MembershipID, OperatorAuthorizationVersion: operator.AuthorizationVersion}
+			if directory {
+				target.Segments = target.Segments[:2]
+				recursive := false
+				grant.NodeRecursive = &recursive
+			} else {
+				grant.ItemFingerprint, grant.BoundaryHash = current.ItemFingerprint, current.BoundaryHash
+				grant.FileComposition, err = json.Marshal(current.FileComposition)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			grant.CatalogPath, err = json.Marshal(target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := repo.transaction(ctx, func(tx *Repository) error { return tx.insertSourceGrant(ctx, &grant) }); err != nil {
+				t.Fatal(err)
+			}
+			check := func(active bool) {
+				t.Helper()
+				rules, err := repo.queryCurrentSourceRules(ctx, sourceReadRequest{TenantID: 7, Source: source, Action: shared.SourceAccessRead},
+					[]engineplugin.EngineCatalogPath{path, path, sibling}, []sourceRuleTarget{{Binding: *current, Action: shared.SourceAccessRead}, {Binding: metadata, WholeReadHash: current.BoundaryHash, Action: shared.SourceAccessMetadataRead}, {Binding: *other.SingleFileRead, Action: shared.SourceAccessRead}})
+				if err != nil || len(rules.Targets) != 3 || rules.Targets[0].Covered != active || rules.Targets[1].Covered != active || rules.Targets[2].Covered {
+					t.Fatalf("directory=%v active=%v: %+v, %v", directory, active, rules, err)
+				}
+			}
+			check(true)
+			if _, err := svc.RevokeGrant(ctx, RevokeGrantInput{Actor: operator, EngineID: grant.EngineID, RequestID: grant.RequestID, Reason: "withdraw HDFS read"}); err != nil {
+				t.Fatal(err)
+			}
+			check(false)
+		}
+	})
+	t.Run("Elasticsearch index read and metadata visibility", func(t *testing.T) {
+		path := engineplugin.IndexItemPath(88, "orders.v1")
+		sibling := engineplugin.IndexItemPath(88, "orders.v2")
+		facts := indexReadFacts(t, path)
+		other := indexReadFacts(t, sibling)
+		metadata, err := facts.MetadataBinding()
+		if err != nil {
+			t.Fatal(err)
+		}
+		current := facts.IndexRead
+		source := userProvenance{PrincipalID: confirmer.PrincipalID, MembershipID: confirmer.MembershipID, AuthorizationVersion: confirmer.AuthorizationVersion}
+		operator, reason := actorFor(50001), "read Elasticsearch indexs"
+		for _, root := range []bool{false, true} {
+			target := path
+			grant := sourceGrant{RequestID: uuid.New(), ApprovalMode: approvalModeIndependent, TenantID: 7, EngineID: int64(path.EngineID),
+				RecipientType: "user", RecipientID: confirmer.PrincipalID, Action: shared.SourceAccessRead, ExpiryMode: shared.SharingExpiryUntilRevoked, Reason: &reason,
+				OperatorPrincipalID: operator.PrincipalID, OperatorMembershipID: operator.MembershipID, OperatorAuthorizationVersion: operator.AuthorizationVersion}
+			if root {
+				target.Segments = target.Segments[:1]
+				recursive := true
+				grant.NodeRecursive = &recursive
+			} else {
+				grant.ItemFingerprint, grant.BoundaryHash = current.ItemFingerprint, current.BoundaryHash
+
+			}
+			grant.CatalogPath, err = json.Marshal(target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := repo.transaction(ctx, func(tx *Repository) error { return tx.insertSourceGrant(ctx, &grant) }); err != nil {
+				t.Fatal(err)
+			}
+			check := func(active bool) {
+				t.Helper()
+				rules, err := repo.queryCurrentSourceRules(ctx, sourceReadRequest{TenantID: 7, Source: source, Action: shared.SourceAccessRead},
+					[]engineplugin.EngineCatalogPath{path, path, sibling}, []sourceRuleTarget{{Binding: *current, Action: shared.SourceAccessRead}, {Binding: metadata, WholeReadHash: current.BoundaryHash, Action: shared.SourceAccessMetadataRead}, {Binding: *other.IndexRead, Action: shared.SourceAccessRead}})
+				if err != nil || len(rules.Targets) != 3 || rules.Targets[0].Covered != active || rules.Targets[1].Covered != active || rules.Targets[2].Covered != (root && active) {
+					t.Fatalf("root=%v active=%v: %+v, %v", root, active, rules, err)
+				}
+			}
+			check(true)
+			if _, err := svc.RevokeGrant(ctx, RevokeGrantInput{Actor: operator, EngineID: grant.EngineID, RequestID: grant.RequestID, Reason: "withdraw Elasticsearch read"}); err != nil {
+				t.Fatal(err)
+			}
+			check(false)
+		}
+	})
 	t.Run("exact Iceberg UUID grant", func(t *testing.T) {
 		path := engineplugin.EngineCatalogRootPath(engineplugin.IcebergCatalogModel(), 86)
 		path.Segments = append(path.Segments, engineplugin.EngineCatalogSegment{Term: "namespace", Kind: "namespace", Name: "team/data"}, engineplugin.EngineCatalogSegment{Term: "table", Kind: "table", Name: "表"})
@@ -340,6 +437,31 @@ func TestCatalogFulfillmentServiceAgainstMySQL(t *testing.T) {
 		rules, err := tx.queryCurrentSourceRules(ctx, sourceReadRequest{TenantID: 7, Source: source, Action: shared.SourceAccessRead}, []engineplugin.EngineCatalogPath{path, path}, []sourceRuleTarget{{Binding: current, Action: shared.SourceAccessRead}, {Binding: recreated, Action: shared.SourceAccessRead}})
 		if err != nil || len(rules.Targets) != 2 || !rules.Targets[0].Covered || rules.Targets[1].Covered {
 			t.Fatalf("original and recreated table: %+v, %v", rules, err)
+		}
+		// The new node grant independently covers the replacement, but only
+		// reaches child namespaces when recursive.
+		node := path
+		node.Segments = path.Segments[:2]
+		deeper := path
+		deeper.Segments = append(append([]engineplugin.EngineCatalogSegment{}, node.Segments...), engineplugin.EngineCatalogSegment{Term: "namespace", Kind: "namespace", Name: "nested"}, path.Segments[2])
+		nested, err := icebergGrantFacts(t, deeper).ApprovedBinding()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, recursive := range []bool{false, true} {
+			grant.RequestID, grant.NodeRecursive = uuid.New(), &recursive
+			grant.ItemFingerprint, grant.BoundaryHash = "", ""
+			grant.CatalogPath, err = json.Marshal(node)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.insertSourceGrant(ctx, &grant); err != nil {
+				t.Fatal(err)
+			}
+			result, err := tx.queryCurrentSourceRules(ctx, sourceReadRequest{TenantID: 7, Source: source, Action: shared.SourceAccessRead}, []engineplugin.EngineCatalogPath{path, deeper}, []sourceRuleTarget{{Binding: recreated, Action: shared.SourceAccessRead}, {Binding: nested, Action: shared.SourceAccessRead}})
+			if err != nil || !result.Targets[0].Covered || result.Targets[1].Covered != recursive {
+				t.Fatalf("Iceberg recursive=%v: %+v, %v", recursive, result, err)
+			}
 		}
 	})
 	checkVisibility("grant")

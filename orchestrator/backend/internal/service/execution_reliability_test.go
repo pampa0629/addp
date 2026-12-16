@@ -21,6 +21,7 @@ import (
 	commonModels "github.com/addp/common/models"
 	"github.com/addp/orchestrator/internal/models"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 func reliabilityFixture(t *testing.T, steps models.Steps) (*ExecutionService, *execution.TaskExecution, execution.Lease) {
@@ -428,6 +429,55 @@ func TestRenewalFailureStopsLocalAdvance(t *testing.T) {
 	stored, _ := s.GetExecution(t.Context(), uint(item.ID), 7)
 	if stored.Status != "failed" || stored.ErrorDetails["code"] != "orchestrator.execution.coordinator_stopped" {
 		t.Fatalf("renewal failure left active execution: %+v", stored)
+	}
+}
+
+type pollCounter struct {
+	logger.Interface
+	statements int
+}
+
+func (c *pollCounter) Trace(context.Context, time.Time, func() (string, int64), error) {
+	c.statements++
+}
+
+func TestSupervisorIdlePollAndNextPassClaim(t *testing.T) {
+	db := newOrchestratorExecutionServiceTestDB(t)
+	counter := &pollCounter{Interface: db.Logger}
+	db.Logger = counter
+	service := NewExecutionService(db)
+	var posts atomic.Int32
+	executor := reliabilityExecutor(t, service, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			posts.Add(1)
+			w.WriteHeader(http.StatusAccepted)
+		}
+		fmt.Fprint(w, `{"execution_id":"child","status":"running"}`)
+	})
+	supervisor, err := NewExecutionSupervisor(service, executor, DefaultExecutionSupervisorConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	supervisor.pass(ctx)
+	db.Logger = counter.Interface
+	if queries := counter.statements; queries != 1 {
+		t.Errorf("idle poll issued %d statements, want one", queries)
+	}
+
+	definition := models.Orchestration{TenantID: 7, Name: "after idle", Steps: testSteps(), EditorLayout: commonModels.JSONMap{}}
+	if err := db.Create(&definition).Error; err != nil {
+		t.Fatal(err)
+	}
+	item, err := service.CreateExecutionWithContext(ctx, definition.ID, 7, "manual", "orchestrator", nil,
+		ExecutionActor{PrincipalID: 9, TenantMembershipID: 19, AuthorizationVersion: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	supervisor.pass(ctx)
+	stored, err := service.GetExecution(ctx, uint(item.ID), 7)
+	if err != nil || stored.Status != "running" || stored.Attempt != 1 || posts.Load() != 1 {
+		t.Fatalf("first pass after enqueue: err=%v posts=%d", err, posts.Load())
 	}
 }
 
