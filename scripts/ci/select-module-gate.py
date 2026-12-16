@@ -91,18 +91,25 @@ def same_tree_pr_jobs(repository: Path, environment: dict[str, str], workflow: s
                     or (run.get("head_repository") or {}).get("full_name") != repository_name):
                 continue
             run_id, attempt = run["id"], run["run_attempt"]
-            jobs_url = f"{root}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"
-            stage = "jobs"
-            response = json.loads(actions_api(jobs_url, environment))
-            candidates = response["jobs"]
-            names = [job["name"] for job in candidates]
-            if response["total_count"] != len(candidates):
-                return
-            jobs = [job for job in candidates if job["name"] in gates and names.count(job["name"]) == 1
+
+            def successful_jobs(number):
+                url = f"{root}/actions/runs/{run_id}/attempts/{number}/jobs?per_page=100"
+                response = json.loads(actions_api(url, environment))
+                candidates = response["jobs"]
+                if response["total_count"] != len(candidates):
+                    return {}
+                names = [job["name"] for job in candidates]
+                return {
+                    job["name"]: job for job in candidates
+                    if job["name"] in gates and names.count(job["name"]) == 1
                     and job["status"] == "completed" and job["conclusion"] == "success"
                     and job.get("labels") == ["ubuntu-24.04"] and (job.get("runner_id") or 0) > 0
                     and gates[job["name"]][2] <= {step["name"] for step in job.get("steps") or []
-                                                  if step["conclusion"] == "success"}]
+                                                  if step["conclusion"] == "success"}
+                }
+
+            stage = "jobs"
+            jobs = list(successful_jobs(attempt).values())
             if not jobs:
                 continue
 
@@ -114,11 +121,42 @@ def same_tree_pr_jobs(repository: Path, environment: dict[str, str], workflow: s
                           file=sys.stderr)
                     return ""
 
-            # Only the selected matrix entries need logs. Fetch them together before allocating runners.
+            # A partial rerun copies untouched jobs with new IDs but the original
+            # execution timestamps and log. Only accept a direct predecessor.
+            def copied(job):
+                return (attempt > 1 and job.get("run_attempt") == attempt
+                        and job.get("run_id") == run_id and job.get("head_sha") == parents[1]
+                        and job.get("started_at") and job.get("completed_at") and job.get("created_at")
+                        and job["started_at"] <= job["completed_at"] < job["created_at"])
+
+            previous = {}
+            if any(copied(job) for job in jobs):
+                try:
+                    previous = successful_jobs(attempt - 1)
+                except (AttributeError, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as error:
+                    print(f"{workflow}: previous attempt unavailable ({type(error).__name__}), "
+                          "running inherited gates.", file=sys.stderr)
+
+            def execution(job):
+                if not copied(job):
+                    return job, attempt, job_log(job)
+                source = previous.get(job["name"])
+                if (not source or source.get("run_attempt") != attempt - 1 or not source.get("id")
+                        or source["id"] == job["id"] or any(source.get(key) != job[key] for key in (
+                            "run_id", "head_sha", "runner_id", "started_at", "completed_at", "steps"))):
+                    return None
+                logs = job_log(source)
+                if logs and logs == job_log(job):
+                    return source, attempt - 1, logs
+                return None
+
             with ThreadPoolExecutor(max_workers=min(5, len(jobs))) as pool:
-                logs_by_job = list(pool.map(job_log, jobs))
+                executions = list(pool.map(execution, jobs))
             verified_sha = None
-            for job, logs in zip(jobs, logs_by_job):
+            for result in executions:
+                if not result:
+                    continue
+                job, source_attempt, logs = result
                 stage = "log record"
                 job_id, gate_name, _ = gates[job["name"]]
                 records = re.findall(r"(?m)^\S+Z ADDP_CI_GATE_RESULT (\{[^\r\n]+\})\r?$", logs)
@@ -126,7 +164,7 @@ def same_tree_pr_jobs(repository: Path, environment: dict[str, str], workflow: s
                     continue
                 record = json.loads(records[0])
                 expected = {"schema_version": 1, "event": "pull_request", "run_id": str(run_id),
-                            "run_attempt": str(attempt), "job": job_id, "gate": gate_name,
+                            "run_attempt": str(source_attempt), "job": job_id, "gate": gate_name,
                             "job_status": "success"}
                 if record.get("selected") is not True or any(record.get(key) != value for key, value in expected.items()):
                     continue

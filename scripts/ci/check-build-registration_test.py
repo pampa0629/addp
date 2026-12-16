@@ -1511,6 +1511,41 @@ class BuildRegistrationTest(unittest.TestCase):
                 workflow.write_text(changed)
                 self.assertIn("Platform CI must install ripgrep before make test-platform-checks", MODULE.validate_registration(self.repository))
 
+    def test_platform_tools_use_only_ubuntu_when_missing(self):
+        workflow = (SCRIPT.parents[2] / ".github/workflows/platform-ci.yml").read_text()
+        for step, tools, packages in (
+            ("Install platform check dependencies", ("rg", "openssl"), ("ripgrep", "openssl")),
+            ("Check backend source contracts", ("rg",), ("ripgrep",)),
+        ):
+            block = workflow.split(f"      - name: {step}\n", 1)[1].split("        run: |\n", 1)[1]
+            script = textwrap.dedent(block.split("\n      - ", 1)[0]).split("\nmake ", 1)[0]
+            for missing in (None, *tools):
+                with self.subTest(step=step, missing=missing), tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    for tool in tools:
+                        if tool != missing:
+                            (root / tool).symlink_to("/usr/bin/true")
+                    sudo = root / "sudo"
+                    sudo.write_text("#!/bin/bash\necho \"$@\"\n"
+                                    'if [[ $2 == install ]]; then /bin/ln -s /usr/bin/true "$MISSING"; fi\n')
+                    sudo.chmod(0o755)
+                    env = {"PATH": directory, "MISSING": str(missing or "")}
+                    result = subprocess.run(["/bin/bash", "-ec", script], cwd=root, env=env,
+                                            text=True, capture_output=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    calls = [line.split() for line in result.stdout.splitlines() if line.startswith("apt-get ")]
+                    self.assertEqual([args[1] for args in calls], ["update", "install"] if missing else [])
+                    for args in calls:
+                        self.assertIn("Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources", args)
+                        self.assertIn("Dir::Etc::sourceparts=-", args)
+                        self.assertNotIn("--allow-unauthenticated", args)
+                    if missing:
+                        self.assertEqual(calls[-1][-len(packages):], list(packages))
+                        sudo.write_text("#!/bin/bash\nexit 100\n")
+                        (root / missing).unlink()
+                        failed = subprocess.run(["/bin/bash", "-ec", script], cwd=root, env=env, capture_output=True)
+                        self.assertEqual(failed.returncode, 100)
+
     def test_platform_whitespace_step_runs_before_dependencies(self) -> None:
         workflow = self.repository / ".github/workflows/platform-ci.yml"
         original = workflow.read_text()

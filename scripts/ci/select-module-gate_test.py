@@ -648,12 +648,16 @@ class SelectModuleGateTest(unittest.TestCase):
             logs[i] = (f"{stamp} [command]/usr/bin/git log -1 --format=%H\r\n{stamp} {tested_sha}\r\n"
                        f"{stamp} ADDP_CI_GATE_RESULT {json.dumps(record)}\r\n")
 
-        def coverage(*, tested_tree=tree, parents=(self.base, branch), run=runs):
+        def coverage(*, tested_tree=tree, parents=(self.base, branch), run=runs, latest=None, previous=None):
             output.write_text("")
             def api(endpoint, environment):
                 if "/workflows/release-and-t2-gates.yml/runs?" in endpoint:
                     return json.dumps({"workflow_runs": [run]})
+                if "/runs/100/attempts/2/jobs?" in endpoint:
+                    return json.dumps({"total_count": len(latest), "jobs": latest})
                 if "/runs/100/attempts/1/jobs?" in endpoint:
+                    if previous is not None:
+                        return json.dumps(previous)
                     return json.dumps({"total_count": len(jobs), "jobs": list(jobs.values())})
                 if endpoint.endswith("/logs"):
                     return logs[int(endpoint.split("/")[-2])]
@@ -671,6 +675,35 @@ class SelectModuleGateTest(unittest.TestCase):
         expected = {key(gate): f"https://github.com/addp/test/actions/runs/100/job/{job['id']}"
                     for gate, job in jobs.items()}
         self.assertEqual(coverage(), expected)
+
+        # A partial rerun copies a completed Redis job while actually rerunning TiDB.
+        source = jobs["common-redis"] | {
+            "run_id": 100, "run_attempt": 1, "head_sha": branch,
+            "started_at": "2026-12-11T01:00:00Z", "completed_at": "2026-12-11T01:02:00Z",
+        }
+        copy = source | {"run_attempt": 2, "id": 101, "created_at": "2026-12-11T01:05:00Z"}
+        rerun = jobs["common-tidb"] | {"run_id": 100, "run_attempt": 2, "head_sha": branch, "id": 102}
+        logs[101] = logs[source["id"]]
+        logs[102] = logs[jobs["common-tidb"]["id"]].replace('"run_attempt": "1"', '"run_attempt": "2"')
+        direct = {key("common-tidb"): "https://github.com/addp/test/actions/runs/100/job/102"}
+
+        def retry(current=copy, originals=(source,), **overrides):
+            previous = {"total_count": len(originals), "jobs": originals} | overrides
+            return coverage(run=runs | {"run_attempt": 2}, latest=[current, rerun], previous=previous)
+
+        self.assertEqual(retry(), direct | {key("common-redis"): expected[key("common-redis")]})
+        for change in ({"runner_id": 45}, {"head_sha": "0" * 40}, {"completed_at": None},
+                       {"run_attempt": 2}, {"run_id": 101}, {"conclusion": "failure"},
+                       {"steps": source["steps"] + [{"name": "Other", "conclusion": "success"}]}):
+            with self.subTest(change=change):
+                self.assertEqual(retry(originals=[source | change]), direct)
+        self.assertEqual(retry(current=copy | {"conclusion": "cancelled"}), direct)
+        self.assertEqual(retry(current=copy | {"created_at": source["started_at"]}), direct)
+        self.assertEqual(retry(originals=[]), direct)
+        self.assertEqual(retry(originals=[source, source]), direct)
+        self.assertEqual(retry(total_count=101), direct)
+        logs[101] += "different log"
+        self.assertEqual(retry(), direct)
         self.assertFalse(coverage(tested_tree="0" * 40))
         self.assertFalse(coverage(parents=(branch, self.base)))
         self.assertFalse(coverage(run=runs | {"head_repository": {"full_name": "fork/test"}}))
