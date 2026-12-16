@@ -18,6 +18,8 @@ import sys
 import threading
 import time
 
+from addp_common.workflow_access import workflow_subprocess_environment
+
 _BOOTSTRAP = '''
 import json, os, sys
 filename = None
@@ -83,7 +85,7 @@ class NativeProcess:
             defaults = tuple(getattr(signal, name) for name in ('SIGPIPE', 'SIGXFZ', 'SIGXFSZ') if hasattr(signal, name))
             self.pid = os.posix_spawn(os.path.abspath(sys.executable),
                 [sys.executable, '-I', '-S', '-c', _BOOTSTRAP, os.fspath(cwd) if cwd is not None else '', *self.args],
-                dict(os.environ) if env is None else env, file_actions=actions, setsigdef=defaults)
+                workflow_subprocess_environment(env), file_actions=actions, setsigdef=defaults)
             for fd in child_ends | {error_write}: os.close(fd); owned.remove(fd)
             failure = bytearray()
             while chunk := os.read(error_read, 4096): failure.extend(chunk)

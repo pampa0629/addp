@@ -3,6 +3,7 @@ import json
 import os
 import multiprocessing
 import signal
+import sys
 import time
 from pathlib import Path
 
@@ -12,14 +13,15 @@ import private_execution
 from private_execution import PrivateWorkflowProcess
 
 
-def _blocked_worker(directory, workflow, language, deadline, cache_bytes=None):
-    (Path(directory) / "entered").write_text("entered")
-    while True:
-        time.sleep(1)
-
-
-def _crashed_worker(directory, workflow, language, deadline):
-    os._exit(7)
+_BLOCKED_WORKER = (sys.executable, "-c", """
+import json, os, sys, time
+from pathlib import Path
+directory, *_ = json.load(sys.stdin.buffer)
+assert not any(key.upper().endswith("_SERVICE_CLIENT_SECRET") for key in os.environ)
+Path(directory, "entered").touch()
+time.sleep(60)
+""")
+_CRASHED_WORKER = (sys.executable, "-c", "import os, sys; sys.stdin.buffer.read(); os._exit(7)")
 
 
 def _unsupervised_native_worker(directory, ready):
@@ -69,16 +71,29 @@ def _difference_files(directory):
     ]}
 
 
-def test_private_workflow_process_runs_original_dag_and_real_geopackage(tmp_path):
+def test_private_workflow_process_runs_original_dag_and_real_geopackage(tmp_path, monkeypatch):
     import geopandas as gpd
     from shapely.geometry import box
 
     workflow = _difference_files(tmp_path)
+    secret = "GEOPYTHON_WORKFLOW_SERVICE_CLIENT_SECRET"
+    monkeypatch.setenv(secret, "fixture")
+    spawn = os.posix_spawn
+    launches = []
+
+    def observe(path, argv, env, **kwargs):
+        assert secret not in env
+        assert str(tmp_path) not in str(argv)
+        launches.append(path)
+        return spawn(path, argv, env, **kwargs)
+
+    monkeypatch.setattr(os, "posix_spawn", observe)
     initial = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in tmp_path.glob("*.gpkg")}
     worker = PrivateWorkflowProcess(tmp_path, workflow, "en", time.time() + 45)
     worker.start()
     assert worker.wait(50)
     assert worker.stopped()
+    assert len(launches) == 1 and os.environ[secret] == "fixture"
     report = worker.snapshot()
     assert report["status"] == "success", report
     assert report["task_order"] == ["source", "mask", "difference", "save"]
@@ -140,10 +155,11 @@ def test_private_workflow_process_complete_file_preserves_non_json_business_valu
 
 
 def test_private_workflow_process_deadline_stops_actual_child(tmp_path, monkeypatch):
-    monkeypatch.setattr(private_execution, "_run_private_dag", _blocked_worker)
+    monkeypatch.setattr(private_execution, "_WORKER_COMMAND", _BLOCKED_WORKER)
     worker = PrivateWorkflowProcess(tmp_path, {}, "en", time.time() + 3)
     worker.start()
     assert worker._process.pid is not None
+    _wait_for_entry(tmp_path, worker)
     assert worker.wait(6) and worker.stopped()
     assert worker.snapshot() == {"status": "failed", "error_code": "EXECUTION_EXPIRED"}
     assert not (tmp_path / "result.json").exists()
@@ -177,8 +193,10 @@ def test_private_workflow_process_child_deadline_without_supervisor(tmp_path):
 
 
 def test_private_workflow_process_cancel_stops_actual_child(tmp_path, monkeypatch):
-    monkeypatch.setattr(private_execution, "_run_private_dag", _blocked_worker)
-    worker = PrivateWorkflowProcess(tmp_path, {}, "en", time.time() + 30)
+    monkeypatch.setattr(private_execution, "_WORKER_COMMAND", _BLOCKED_WORKER)
+    # Exercise cancellation after delivering a request larger than a pipe buffer.
+    worker = PrivateWorkflowProcess(tmp_path, {"text": "数据" * 100000}, "en", time.time() + 30)
+    monkeypatch.setenv("Other_Service_Client_Secret", "fixture")
     worker.start()
     _wait_for_entry(tmp_path, worker)
     worker.cancel()
@@ -187,7 +205,7 @@ def test_private_workflow_process_cancel_stops_actual_child(tmp_path, monkeypatc
 
 
 def test_private_workflow_process_native_exit_is_failure(tmp_path, monkeypatch):
-    monkeypatch.setattr(private_execution, "_run_private_dag", _crashed_worker)
+    monkeypatch.setattr(private_execution, "_WORKER_COMMAND", _CRASHED_WORKER)
     worker = PrivateWorkflowProcess(tmp_path, {}, "en", time.time() + 15)
     worker.start()
     assert worker.wait(10) and worker.stopped()
@@ -196,12 +214,10 @@ def test_private_workflow_process_native_exit_is_failure(tmp_path, monkeypatch):
 
 
 def test_private_workflow_process_failed_spawn_is_not_redispatched(tmp_path, monkeypatch):
-    process_type = private_execution.multiprocessing.get_context("spawn").Process
-
-    def unavailable(self):
+    def unavailable(*args, **kwargs):
         raise OSError("synthetic spawn failure")
 
-    monkeypatch.setattr(process_type, "start", unavailable)
+    monkeypatch.setattr(os, "posix_spawn", unavailable)
     worker = PrivateWorkflowProcess(tmp_path, {}, "en", time.time() + 15)
     with pytest.raises(OSError, match="synthetic spawn failure"):
         worker.start()
@@ -219,7 +235,7 @@ def test_private_workflow_process_failed_observer_stops_started_child(tmp_path, 
         def start(self):
             raise RuntimeError("synthetic observer start failure")
 
-    monkeypatch.setattr(private_execution, "_run_private_dag", _blocked_worker)
+    monkeypatch.setattr(private_execution, "_WORKER_COMMAND", _BLOCKED_WORKER)
     monkeypatch.setattr(private_execution.threading, "Thread", UnavailableObserver)
     worker = PrivateWorkflowProcess(tmp_path, {}, "en", time.time() + 30)
     with pytest.raises(RuntimeError, match="synthetic observer start failure"):
