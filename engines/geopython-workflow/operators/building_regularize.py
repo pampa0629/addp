@@ -1,0 +1,169 @@
+"""Orthogonalize projected building footprints and retain uncertain originals for review."""
+import geopandas as gpd
+import numpy as np
+import shapely
+
+from .base import OperatorCategory, OperatorMetadata, OperatorParam, OperatorType, OutputPort, register_operator
+from .geometric_operators import _finite_real_scalar, _prepare_projected_xy_source, _unary_frame_geometry
+
+
+class BuildingInputError(ValueError):
+    def __init__(self, code):
+        self.code = code
+        super().__init__(self.message('zh-cn'))
+
+    def message(self, language):
+        messages = {
+            'source': ('需要有效、有限、非空的二维建筑面，且不能含 review_reason 列。',
+                       'Supply valid nonempty finite XY polygons without a review_reason column.'),
+            'crs': ('建筑轮廓规整需要投影坐标系。', 'Building regularization requires a projected CRS.'),
+            'coverage': ('有效范围应为与建筑同投影的二维面。', 'Use XY coverage polygons in the building CRS.'),
+            'options': ('请核对长度、面积、角度及面积变化率的数值范围。',
+                        'Check length, area, angle and area change limits.'),
+        }
+        return messages[self.code][int(language == 'en')]
+
+
+def _fit_part(part, tolerance, angle_tolerance, direction, min_edge, max_change):
+    # Simplification only estimates wall directions. Courtyards are never filled.
+    simple = part.simplify(tolerance, preserve_topology=True)
+    xy = np.asarray(simple.exterior.coords)
+    if len(xy) < 5:
+        return None, 'triangle'
+    delta = np.diff(xy, axis=0)
+    lengths = np.linalg.norm(delta, axis=1)
+    angles = np.arctan2(delta[:, 1], delta[:, 0])
+    # The fourth circular moment treats opposite and perpendicular walls alike.
+    if direction is None:
+        axis = np.angle(np.sum(lengths**2 * np.exp(4j * angles))) / 4
+    else:
+        axis = np.radians(direction)
+    co, si = np.cos(axis), np.sin(axis)
+    basis = np.array([[co, -si], [si, co]])
+    frame = (xy - xy[0]) @ basis
+    offset = (angles - axis + np.pi / 4) % (np.pi / 2) - np.pi / 4
+    aligned = np.abs(offset) <= np.radians(angle_tolerance) + 1e-12
+    if np.any((~aligned) & (lengths > 2 * tolerance)):
+        return None, 'oblique'
+    # Each wall is represented by its constant coordinate in the local frame.
+    # Merge adjacent parallel segments, including a run spanning the ring seam.
+    walls = []
+    for i in np.flatnonzero(aligned):
+        dim = int(abs(frame[i+1, 0] - frame[i, 0]) >= abs(frame[i+1, 1] - frame[i, 1]))
+        pos = (frame[i+1, dim] + frame[i, dim]) / 2
+        if not walls or walls[-1][0] != dim:
+            walls.append([dim, 0., 0.])
+        walls[-1][1] += pos * lengths[i]
+        walls[-1][2] += lengths[i]
+    if len(walls) > 1 and walls[0][0] == walls[-1][0]:
+        _, total, weight = walls.pop()
+        walls[0][1] += total
+        walls[0][2] += weight
+    if len(walls) < 4:
+        return None, 'ambiguous'
+    corners = np.empty((len(walls), 2))
+    for i, (dim, total, weight) in enumerate(walls):
+        corners[[i-1, i], dim] = total / weight
+    if np.any(np.linalg.norm(corners - np.roll(corners, 1, axis=0), axis=1) < min_edge):
+        return None, 'short_edge'
+    result = shapely.Polygon(corners @ basis.T + xy[0], part.interiors)
+    if not result.is_valid or result.is_empty:
+        return None, 'topology'
+    # A signed area delta alone would allow large but cancelling displacements.
+    if result.symmetric_difference(part).area > max_change * part.area:
+        return None, 'area_change'
+    if result.exterior.hausdorff_distance(part.exterior) > 2 * tolerance:
+        return None, 'displacement'
+    return result, ''
+
+
+def building_regularize(input_gdf: gpd.GeoDataFrame, tolerance=1., angle_tolerance=20.,
+                        direction=None, min_edge=1., min_area=10., max_area_change=.2, coverage=None):
+    _unary_frame_geometry(input_gdf, BuildingInputError)
+    geometry = _prepare_projected_xy_source(input_gdf, BuildingInputError)
+    if ('review_reason' in input_gdf or not geometry.geom_type.isin(['Polygon', 'MultiPolygon']).all()):
+        raise BuildingInputError('source')
+    tolerance, angle_tolerance, min_edge, min_area, max_area_change = (
+        _finite_real_scalar(value, BuildingInputError, 'options')
+        for value in (tolerance, angle_tolerance, min_edge, min_area, max_area_change))
+    if direction is not None:
+        direction = _finite_real_scalar(direction, BuildingInputError, 'options') % 90
+    if not (tolerance > 0 and 0 <= angle_tolerance < 45 and min_edge >= 0 and min_area >= 0
+            and 0 <= max_area_change <= 1):
+        raise BuildingInputError('options')
+
+    boundary = None
+    if coverage is not None:
+        _unary_frame_geometry(coverage, BuildingInputError)
+        mask = _prepare_projected_xy_source(coverage, BuildingInputError)
+        if mask.crs != geometry.crs or not mask.geom_type.isin(['Polygon', 'MultiPolygon']).all():
+            raise BuildingInputError('coverage')
+        boundary = shapely.union_all(mask.array)
+        shapely.prepare(boundary)
+
+    candidates, reasons = {}, {}
+    for i, shape in enumerate(geometry):
+        if shape.area < min_area:
+            reasons[i] = 'small_area'
+            continue
+        parts = []
+        for part in shapely.get_parts(shape):
+            fitted, reason = _fit_part(part, tolerance, angle_tolerance, direction, min_edge, max_area_change)
+            if reason:
+                reasons[i] = reason
+                break
+            parts.append(fitted)
+        else:
+            fitted = shapely.MultiPolygon(parts) if shape.geom_type == 'MultiPolygon' else parts[0]
+            if not fitted.is_valid:
+                reasons[i] = 'topology'
+            elif boundary is not None and not (boundary.contains_properly(shape) and boundary.contains_properly(fitted)):
+                reasons[i] = 'coverage'
+            else:
+                candidates[i] = fitted
+
+    # Reject both sides of a collision, independent of row order. Touching is allowed.
+    rows = list(candidates)
+    shapes = list(candidates.values())
+    tree = shapely.STRtree(shapes)
+    for i, shape in enumerate(shapes):
+        for j in tree.query(shape):
+            if j > i and shape.relate_pattern(shapes[j], 'T********'):
+                reasons[rows[i]] = reasons[rows[j]] = 'overlap'
+    accepted = [i for i in rows if i not in reasons]
+    result = input_gdf.iloc[accepted].copy()
+    result[geometry.name] = gpd.GeoSeries([candidates[i] for i in accepted], index=result.index, crs=geometry.crs)
+    rejected = sorted(reasons)
+    review = input_gdf.iloc[rejected].copy()
+    review['review_reason'] = np.array([reasons[i] for i in rejected], dtype=object)
+    return {'result': result, 'review': review}
+
+
+METADATA = OperatorMetadata(
+    name='building_regularize', type=OperatorType.SPATIAL, category=OperatorCategory.VECTOR_PREPARATION,
+    description='建筑轮廓规整', brief_description='按主方向拟合直角外墙，将可疑原面送到复核端口。',
+    overview='逐个投影建筑面拟合正交外环，保持内孔、属性和部件归属。小面、三角形、拟合超限及相互重叠的要素保留原几何并附复核原因。',
+    execution_modes=['workflow'], effects=['read'],
+    params=[
+        OperatorParam(name='input_gdf', type='input', data_type='GeoDataFrame', description='有效二维投影建筑面'),
+        OperatorParam(name='coverage', type='input', data_type='GeoDataFrame', required=False,
+                      description='同投影有效范围面，原面或规整面触边、越界时转复核'),
+        *[OperatorParam(name=name, type='param', data_type='float', required=False, default=value, description=label)
+          for name, value, label in [
+              ('tolerance', 1., '简化容差，投影单位，须大于零'),
+              ('angle_tolerance', 20., '方向偏差上限，度，含 0 且小于 45'),
+              ('direction', None, '指定主方向，正东起逆时针度数，留空自动判断'),
+              ('min_edge', 1., '最短外墙，非负投影长度'),
+              ('min_area', 10., '最小净面积，非负投影面积'),
+              ('max_area_change', .2, '对称差面积占原净面积的上限，范围 0 到 1'),
+          ]]],
+    output_ports=[
+        OutputPort(name='result', type='geodataframe', description='通过约束的规整面'),
+        OutputPort(name='review', type='geodataframe', description='待复核的原始面及 review_reason', is_default=False)],
+    use_cases=['建筑分割转面后处理', '清理栅格阶梯边', '筛查可疑轮廓', '三维拉伸前检查'],
+    notes=['距离和面积沿用投影单位', '保留内孔，不推断粘连建筑的分界',
+           '多部件任一部件未通过则整行复核', '复核端口保留原属性和原始几何'],
+    workflow_example={'id': 'fit', 'operator': 'building_regularize',
+                      'params': {'input_gdf': {'$ref': 'roof'}, 'tolerance': 1.}, 'depends_on': ['roof']},
+)
+OPERATORS = dict([register_operator(METADATA, building_regularize)])

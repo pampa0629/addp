@@ -43,7 +43,7 @@ def test_health_requires_complete_catalog(client, monkeypatch, ifc_available, ex
     assert data["status"] == status
     assert data["service"] == "model3d-workflow-engine"
     assert data["version"] == "1.0.0"
-    assert data["operators_count"] == 13
+    assert data["operators_count"] == 15
     assert "conversion_ready" not in data
     assert data["dependencies"]["ifcconvert"]["available"] == ifc_available
 
@@ -53,7 +53,7 @@ def test_get_operators(client):
     assert response.status_code == 200
     data = response.get_json()
     assert data["status"] == "success"
-    assert data["count"] == 13
+    assert data["count"] == 15
     assert_operator_metadata_contract(data["operators"], expected_engine_type="model3d_workflow")
 
 
@@ -257,12 +257,13 @@ def test_script_entry_defers_registration_until_listener(monkeypatch):
     run.assert_called_once()
 
 
-def test_building_extrude_requires_workflow_and_write_effect(client):
-    denied = client.post("/api/operators/building_extrude/invoke", json={"params": {}})
+@pytest.mark.parametrize("name", ["building_extrude", "building_texture", "building_facade"])
+def test_building_requires_workflow_and_write_effect(client, name):
+    denied = client.post(f"/api/operators/{name}/invoke", json={"params": {}})
     assert denied.status_code == 403
     assert denied.get_json()["error_code"] == "DIRECT_NOT_SUPPORTED"
     denied = client.post("/api/workflow", json={
-        "workflow_def": {"tasks": [{"id": "build", "operator": "building_extrude", "params": {}, "depends_on": []}]},
+        "workflow_def": {"tasks": [{"id": "build", "operator": name, "params": {}, "depends_on": []}]},
         "runtime": {"tenant_id": 7, "execution_authorization": {"id": 71, "effects": ["read"]}},
     })
     assert denied.status_code == 400

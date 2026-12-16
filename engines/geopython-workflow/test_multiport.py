@@ -103,3 +103,28 @@ class MultiPortWorkflowTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_building_regularize_workflow_keeps_review_and_model_inputs_separate():
+    def feature(ring, name):
+        return {'type': 'Feature', 'properties': {'name': name},
+                'geometry': {'type': 'Polygon', 'coordinates': [ring]}}
+
+    source = {'type': 'FeatureCollection', 'features': [
+        feature([[0, 0], [.001, 0], [.001, .001], [0, .001], [0, 0]], 'square'),
+        feature([[.002, 0], [.003, 0], [.002, .001], [.002, 0]], 'triangle')]}
+    tasks = [
+        {'id': 'utm', 'operator': 'vector_reproject', 'depends_on': [],
+         'params': {'input_gdf': source, 'target_crs': 'EPSG:32631'}},
+        {'id': 'fit', 'operator': 'building_regularize', 'depends_on': ['utm'],
+         'params': {'input_gdf': {'$ref': 'utm'}}},
+    ]
+    for port in ['result', 'review']:
+        tasks.append({'id': port, 'operator': 'get_area', 'depends_on': ['fit'],
+                      'params': {'input_gdf': {'$ref': 'fit', 'port': port}}})
+    outputs = GeoPythonWorkflowRunner().execute({'tasks': tasks}).all_results
+    accepted = json.loads(outputs['result'])['features']
+    review = json.loads(outputs['review'])['features']
+    assert [row['properties']['name'] for row in accepted] == ['square']
+    assert [row['properties']['review_reason'] for row in review] == ['triangle']
+    assert review[0]['geometry'] == json.loads(outputs['utm'])['features'][1]['geometry']

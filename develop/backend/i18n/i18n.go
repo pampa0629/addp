@@ -32,6 +32,13 @@ const (
 	MsgVectorAttributesLabel           = "develop.workflow.parameters.attributes.label"
 	MsgVectorAttributesDescription     = "develop.workflow.parameters.attributes.description"
 
+	MsgFacadeStyleLabel                    = "develop.workflow.parameters.facade_style.label"
+	MsgFacadeStyleDescription              = "develop.workflow.parameters.facade_style.description"
+	MsgFacadeFloorDescription              = "develop.workflow.parameters.facade_floor.description"
+	MsgBayWidthLabel                       = "develop.workflow.parameters.bay_width_m.label"
+	MsgBayWidthDescription                 = "develop.workflow.parameters.bay_width_m.description"
+	MsgBuildingImageLabel                  = "develop.workflow.parameters.image_resource.label"
+	MsgBuildingImageDescription            = "develop.workflow.parameters.image_resource.description"
 	MsgBuildingHeightMLabel                = "develop.workflow.parameters.height_m.label"
 	MsgBuildingHeightMDescription          = "develop.workflow.parameters.height_m.description"
 	MsgBuildingHeightFieldLabel            = "develop.workflow.parameters.height_field.label"
