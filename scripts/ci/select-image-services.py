@@ -35,13 +35,14 @@ IMAGE_CONTROL_FILES = {
     "scripts/ci/select-image-services.py", "scripts/ci/select-image-services_test.py",
     "scripts/ci/check-frontend-ci-registration.py", "scripts/ci/check-build-registration.py",
 }
+# The selector computes the plan but is not an input to any product image.
+# Its own changes still run the image selection and build registration tests.
 FULL_BUILD_INPUTS = {
     ".dockerignore",
     PLATFORM_WORKFLOW,
     "Makefile",
     "scripts/build/build-images.sh",
     "scripts/build/compile.sh",
-    "scripts/ci/select-image-services.py",
 }
 PLATFORM_TEST_RECIPES = re.compile(
     rb"(?m)(?<!\\\n)^(test-(?:platform-preflight|platform-checks|python-ci-registration):"
