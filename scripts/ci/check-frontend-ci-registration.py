@@ -76,9 +76,14 @@ def reused_frontends(repository: Path, environment: dict[str, str], selected: li
                                              + ("_browser" if entry.get("playwright") else "")))}
     if not selected or environment.get("ADDP_CI_EVENT") != "push":
         return {}
+    browser_args = {
+        "agent": "", "console": "", "inference": "", "quality": "",
+        "develop": " --config=playwright.config.mjs",
+        "orchestrator": " --grep-invert 'responsive orchestration dialog snapshots'",
+    }
     candidates = {f"{e['name']} frontend (test, build)": e for e in selected
                   if ((e["module"] in {"asset", "catalog", "graph", "meta", "service"} and not e.get("playwright"))
-                      or (e["module"] == "agent" and e.get("playwright")))
+                      or (e["module"] in browser_args and e.get("playwright")))
                   and (repository / e["module"] / "frontend/package-lock.json").is_file()}
     gates = {title: ("frontend-deterministic", f"{e['name']} frontend",
                      {f"Prepare {e['name']} frontend environment", f"Run {e['name']} frontend gate"})
@@ -94,11 +99,12 @@ def reused_frontends(repository: Path, environment: dict[str, str], selected: li
             repository, environment, "platform-ci.yml", gates):
         entry = candidates[job["name"]]
         if entry.get("playwright"):
-            # Agent runs a single Playwright suite between unit tests and build.
+            # Each approved browser gate runs one Playwright suite before build.
             # Neither a skipped browser step nor a partial pass covers this gate.
             started = re.findall(r"(?m)^\S+Z Running ([1-9]\d*) tests? using ", logs)
             passed = re.findall(r"(?m)^\S+Z +([1-9]\d*) passed \(", logs)
-            if (len(started) != 1 or started != passed
+            commands = re.findall(r"(?m)^\S+Z > node \.\./\.\./scripts/test/frontend-browser-gate\.mjs([^\r\n]*)", logs)
+            if (commands != [browser_args[entry["module"]]] or len(started) != 1 or started != passed
                     or not re.search(r"(?m)^\S+Z ##\[group\]Run npx playwright install --with-deps chromium\r?$", logs)
                     or not re.search(r"(?m)^\S+Z > vite build\r?$", logs)):
                 continue
@@ -277,21 +283,18 @@ def validate_frontend_matrix_routing(jobs: list[str]) -> list[str]:
     gate_steps = [step for step in re.split(r"(?m)^      - ", matrix)
                   if "        run: make ${{ matrix.target }}" in step.splitlines()]
     selector_environment = (
-        ("BEFORE", "github.event.before", "github.sha"),
-        ("EVENT", "github.event_name", "'push'"),
-        ("HEAD", "github.sha", None),
-        ("PR_BASE", "github.event.pull_request.base.sha", None),
+        ("BEFORE", "github.event.before"),
+        ("EVENT", "github.event_name"),
+        ("HEAD", "github.sha"),
+        ("PR_BASE", "github.event.pull_request.base.sha"),
     )
-    routing_scope = "steps.image_control.outputs.only == 'true'"
     if (any(line not in matrix.splitlines() for line in routing)
         or any(line not in registrar.splitlines() for line in exports)
         or len(selection) != 1
         or f"        run: {MATRIX_SELECTOR}" not in selection[0].splitlines()
         or not all(
             f"          ADDP_CI_{key}: ${{{{ {expression} }}}}" in selection[0].splitlines()
-            or (scoped and f"          ADDP_CI_{key}: ${{{{ {routing_scope} && {scoped} || {expression} }}}}"
-                in selection[0].splitlines())
-            for key, expression, scoped in selector_environment
+            for key, expression in selector_environment
         )
         or re.search(r"(?m)^        (?:if|continue-on-error):", selection[0])
         or len(gate_steps) != 1 or re.search(r"(?m)^        if:", gate_steps[0])
@@ -328,11 +331,12 @@ def validate_console_browser_preparation(jobs: list[str], *, has_console: bool =
     return errors
 
 
-def validate_registration(repository: Path) -> list[str]:
+def validate_registration(repository: Path, *, jobs: list[str] | None = None) -> list[str]:
     repository = repository.resolve()
     makefile = (repository / "Makefile").read_text(encoding="utf-8")
     logical_makefile = re.sub(r"\\\n\s*", " ", makefile)
-    jobs = workflow_jobs(repository)
+    if jobs is None:
+        jobs = workflow_jobs(repository)
     errors: list[str] = []
     modules = discover_frontends(repository)
     target_job = next((job for job in jobs if job.startswith("  frontend-deterministic:\n")), None)
@@ -425,11 +429,22 @@ def validate_independent_frontend_jobs(jobs: list[str]) -> list[str]:
     scope = next((item for item in jobs if item.startswith("  platform-build-scope:\n")), "")
     conditions = re.findall(r"(?m)^    (?:needs|if|services|strategy):.*$", job)
     if (conditions != ["    needs: platform-build-scope",
-                       "    if: needs.platform-build-scope.outputs.frontend_scope != 'backend-only'"]
+                       "    if: needs.platform-build-scope.outputs.frontend_scope != 'backend-only'"
+                       " && needs.platform-build-scope.outputs.image_control != 'true'"]
             or "continue-on-error:" in job
             or "      frontend_scope: ${{ steps.selection.outputs.frontend_scope }}" not in scope.splitlines()
             or not re.search(r"(?ms)^        id: selection\n(?:(?!^      - ).)*?^          python3 scripts/ci/select-module-gate.py --owner-go-runners$", scope)):
-        errors.append(f"{target}: only the platform selection may skip backend-only registration")
+        errors.append(f"{target}: only the platform selection may skip independent registration")
+    consistency = next((item for item in jobs if item.startswith("  platform-consistency:\n")), "")
+    image_steps = [step for step in re.split(r"(?m)^      - ", consistency)[1:]
+                   if "        id: image-registration" in step.splitlines()]
+    if ("      image_control: ${{ steps.image_control.outputs.only }}" not in scope.splitlines()
+            or len(image_steps) != 1 or image_steps[0].rstrip().splitlines()[1:] != [
+                "        id: image-registration",
+                "        if: steps.image_control.outputs.only == 'true'",
+                f"        run: make {target}",
+            ]):
+        errors.append(f"{target}: Platform consistency must run registration for image-only changes")
     if not re.search(r"(?m)^    runs-on: ubuntu-24\.04$", job) or not re.search(
         r"(?m)^    timeout-minutes: 10$", job
     ):
@@ -460,8 +475,9 @@ def main() -> int:
         if args.select_matrix:
             select_frontend_matrix(repository, dict(os.environ))
             return 0
-        errors = validate_registration(repository)
-        errors.extend(validate_independent_frontend_jobs(workflow_jobs(repository)))
+        jobs = workflow_jobs(repository)
+        errors = validate_registration(repository, jobs=jobs)
+        errors.extend(validate_independent_frontend_jobs(jobs))
     except (RegistrationError, json.JSONDecodeError, subprocess.CalledProcessError) as error:
         print(f"Frontend CI registration check failed: {error}", file=sys.stderr)
         return 1

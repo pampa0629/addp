@@ -35,23 +35,15 @@ IMAGE_CONTROL_FILES = {
     "scripts/ci/select-image-services.py", "scripts/ci/select-image-services_test.py",
     "scripts/ci/check-frontend-ci-registration.py", "scripts/ci/check-build-registration.py",
 }
+# The selector computes the plan but is not an input to any product image.
+# Its own changes still run the image selection and build registration tests.
 FULL_BUILD_INPUTS = {
     ".dockerignore",
     PLATFORM_WORKFLOW,
     "Makefile",
     "scripts/build/build-images.sh",
     "scripts/build/compile.sh",
-    "scripts/ci/select-image-services.py",
 }
-PLATFORM_TEST_RECIPES = re.compile(
-    rb"(?m)(?<!\\\n)^(test-(?:platform-preflight|platform-checks|python-ci-registration):"
-    rb"[ \t]*(?:#[^\n]*)?(?<!\\)\n)((?:\t[^\n]*\n)+)"
-)
-PLATFORM_TEST_COMMAND = re.compile(
-    rb"\t@(?:\$\(MAKE\)(?: test-[a-z0-9-]+)+(?: -j1)?"
-    rb"|python3 scripts/(?:ci|test)/[a-z0-9-]+_test\.py"
-    rb'|python3 scripts/ci/check-python-ci-registration\.py --repository "\$\(CURDIR\)")'
-)
 IMAGE_MAKE_ENTRY_POINTS = {
     b"build": b"@bash scripts/build/compile.sh $(BUILD_ARGS)",
     b"build-images": b"@bash scripts/build/build-images.sh $(IMAGE_BUILD_ARGS)",
@@ -410,15 +402,6 @@ def makefile_changes_outside_image_build(repository: Path, base: str, head: str)
         ):
             return False
 
-    def keep_non_test_inputs(match: re.Match[bytes]) -> bytes:
-        if all(PLATFORM_TEST_COMMAND.fullmatch(line) for line in match[2].split(b"\n")[:-1]):
-            return match[1]
-        return match[0]
-
-    if PLATFORM_TEST_RECIPES.sub(keep_non_test_inputs, before) == PLATFORM_TEST_RECIPES.sub(
-        keep_non_test_inputs, after,
-    ):
-        return True
     selector = runpy.run_path(str(Path(__file__).parents[1] / "test/changed-gate.py"))
     if selector["standalone_release_added"](before, after):
         return True

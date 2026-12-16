@@ -223,6 +223,32 @@ class SelectImageServicesTest(unittest.TestCase):
             self._select(command, "meta/backend/Dockerfile"),
         )
 
+    def test_selector_maintenance_does_not_mask_build_inputs(self):
+        selector = "scripts/ci/select-image-services.py"
+        self.assertEqual([], self._select(selector, "scripts/ci/select-image-services_test.py"))
+        for path in ("meta/backend/Dockerfile", "console/frontend/src/index.js", "common/client/system.go",
+                     "scripts/test/jupyter-isolation.py", "scripts/build/build-images.sh", "scripts/build/compile.sh",
+                     ".dockerignore", "Makefile", MODULE.PLATFORM_WORKFLOW):
+            with self.subTest(path=path):
+                expected = self._select(path)
+                self.assertTrue(expected)
+                self.assertEqual(expected, self._select(selector, path))
+
+    def test_selector_uses_pr_range_and_keeps_pending_main_images(self):
+        baseline = self.init_history()
+        product = self.commit("meta/backend/Dockerfile", "FROM scratch\n")
+        head = self.commit("scripts/ci/select-image-services.py", "# adjust routing\n")
+        for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
+            with self.subTest(event=event), patch.dict(os.environ, {
+                "ADDP_CI_EVENT": event, "ADDP_CI_HEAD": head, "ADDP_CI_PR_BASE": product,
+                "ADDP_CI_BEFORE": product, "GITHUB_REF": "refs/pull/1/head" if event == "pull_request" else "refs/heads/main",
+            }, clear=True):
+                self.assertEqual(event in ("pull_request", "push"), MODULE.image_control_only(self.repository, head))
+                self.assertEqual([], self._select(*MODULE.changed_paths_from_git(self.repository, product)))
+                pending = MODULE.changed_paths_from_git(self.repository, baseline)
+                self.assertEqual([] if event == "pull_request" else ["meta-backend", "meta-worker"],
+                                 self._select(*pending))
+
     def test_dockerignore_change_selects_all_hosted_images(self) -> None:
         selected = self._select(".dockerignore")
         self.assertEqual(
@@ -249,6 +275,9 @@ class SelectImageServicesTest(unittest.TestCase):
         self.init_history()
         before = self.commit("Makefile", MAKEFILE)
         updated = MAKEFILE.replace(
+            "$(MAKE) test-dev-lifecycle test-online-runner -j1",
+            "$(MAKE) test-dev-lifecycle $${PLATFORM_ONLINE_TARGETS:-test-online-runner} -j1",
+        ).replace(
             "\t@$(MAKE) test-vector-topology-capacity-runner\n", "",
         ).replace(
             "\t@$(MAKE) test-python-ci-registration\n", "\t@$(MAKE) test-vector-topology-capacity-runner\n",

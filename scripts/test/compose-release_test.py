@@ -1437,6 +1437,27 @@ class RuntimeSelectionTest(unittest.TestCase):
         })
 
 
+    def test_log_observer_credential_only_reaches_infra_observer(self):
+        key = "LOG_OBSERVER_SERVICE_CLIENT_SECRET"
+        marker = "disposable-log-observer-fixture"
+        env = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], key: marker,
+               "ADDP_DEPLOYMENT_PROJECT": "observer-fixture", "ADDP_DEPLOYMENT_NETWORK": "observer-network"}
+        for files, expected in ((("docker-compose.yml",), set()),
+                                (("scripts/prod/system-meta-gateway.yml",), set()),
+                                (("docker-compose.infra.yml", "scripts/infra/runtime-logs.yml"), {"runtime-log-observer"})):
+            with self.subTest(files=files):
+                command = ["docker", "compose", "--env-file", ".env.example"]
+                for compose in files:
+                    command.extend(["-f", compose])
+                result = subprocess.run(command + ["--profile", "*", "config", "--format", "json"],
+                                        cwd=ROOT, env=env, check=True, capture_output=True)
+                services = json.loads(result.stdout)["services"]
+                environments = {name: service.get("environment", {}) for name, service in services.items()}
+                self.assertEqual({name for name, values in environments.items() if key in values}, expected)
+                self.assertEqual({name for name, values in environments.items() if marker in values.values()}, expected)
+                for name in expected:
+                    self.assertEqual(environments[name][key], marker)
+
     def test_cdc_target_credential_only_reaches_system_and_continuous_worker(self):
         key = "TRANSFER_CONTINUOUS_WORKER_SERVICE_CLIENT_SECRET"
         credential = "fixed-cdc-test-credential"
