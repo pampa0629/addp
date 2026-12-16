@@ -195,4 +195,91 @@ def test_texture_requires_independent_read_plan_and_unmodified_source(buildings)
     _write_glb(buildings[1], doc, chunks)
     with pytest.raises(ValueError, match="georeferenced"):
         invoke_operator("building_texture", params)
+    with pytest.raises(ValueError, match="georeferenced"):
+        invoke_operator("building_facade", {"access_plan": params["access_plan"]})
+    assert not target.exists()
+
+
+def test_facade_requires_at_least_one_sufficiently_wide_wall(buildings):
+    source, model, plan = buildings
+    data = json.loads(source.read_text())
+    data["features"] = data["features"][1:]
+    source.write_text(json.dumps(data))
+    invoke_operator("building_extrude", {"access_plan": plan})
+    target = model.with_name("narrow.glb")
+    with pytest.raises(ValueError, match="No walls wide enough"):
+        invoke_operator("building_facade", {"access_plan": file_plan(model, target, "glb", "glb")})
+    assert not target.exists()
+
+
+@pytest.mark.parametrize("with_roof,style", [(False, "office"), (True, "residential")])
+def test_facade_preserves_geometry_and_roof_and_separates_wall_uv(buildings, with_roof, style):
+    from io import BytesIO
+    from PIL import Image
+    target, texture = texture_inputs(buildings)
+    if with_roof:
+        invoke_operator("building_texture", texture)
+        model = target
+    else:
+        model = buildings[1]
+    output = target.with_name("facade.glb")
+    options = {"facade_style": style, "bay_width_m": 3., "floor_height_m": 3.2}
+    params = {"access_plan": file_plan(model, output, "glb", "glb"), "options": options}
+    before, source = read_glb(model)
+    facts = invoke_operator("building_facade", params)["conversion"]
+    assert facts["facade_walls"] == 12  # outer ring, courtyard, second part. Narrow returns stay plain.
+    assert facts["facade"]["source"] == "procedural" and facts["facade"]["style"] == style
+    doc, chunks = read_glb(output)
+    assert len(doc["images"]) == 1 + with_roof
+    assert doc["nodes"][0]["extras"]["facade_rows"] == 3
+    assert "facade_rows" not in doc["nodes"][1]["extras"]
+
+    def payload(data, buf, view_id):
+        v = data["bufferViews"][view_id]
+        start = v["byteOffset"]
+        return buf[1][1][start:start + v["byteLength"]]
+
+    def array(data, buf, index):
+        ac = data["accessors"][index]
+        dim = {"VEC2": 2, "VEC3": 3, "SCALAR": 1}[ac["type"]]
+        block = payload(data, buf, ac["bufferView"])
+        return np.frombuffer(block, "<u4" if dim == 1 else "<f4", ac["count"]*dim,
+                             ac.get("byteOffset", 0)).reshape(-1, dim if dim > 1 else 3)
+
+    def triangles(data, buf):
+        result = Counter()
+        for mesh in data["meshes"]:
+            for pr in mesh["primitives"]:
+                xyz = array(data, buf, pr["attributes"]["POSITION"])
+                faces = xyz[array(data, buf, pr["indices"])] if "indices" in pr else xyz.reshape(-1, 3, 3)
+                result.update(tuple(face.flatten()) for face in faces)
+        return result
+
+    assert triangles(before, source) == triangles(doc, chunks)
+    if with_roof:
+        assert payload(doc, chunks, doc["images"][0]["bufferView"]) == payload(before, source, before["images"][0]["bufferView"])
+        for mesh in before["meshes"]:
+            index = mesh["primitives"][1]["attributes"]["TEXCOORD_0"]
+            np.testing.assert_array_equal(array(before, source, index), array(doc, chunks, index))
+    wall = doc["meshes"][0]["primitives"][-1]
+    mat = doc["materials"][wall["material"]]["pbrMetallicRoughness"]
+    image = doc["textures"][mat["baseColorTexture"]["index"]]["source"]
+    with Image.open(BytesIO(payload(doc, chunks, doc["images"][image]["bufferView"]))) as atlas:
+        assert atlas.format == "PNG" and atlas.getextrema()[0][0] < 100 < atlas.getextrema()[0][1]
+    xyz = array(doc, chunks, wall["attributes"]["POSITION"]).reshape(-1, 6, 3)
+    uv = array(doc, chunks, wall["attributes"]["TEXCOORD_0"]).reshape(-1, 6, 2)
+    np.testing.assert_allclose(uv[:, :, 1]*4, np.where(xyz[:, :, 1] == 0, 3, 0))
+    np.testing.assert_allclose(np.ptp(uv[:, :, 0], axis=1)*4, [3]*4 + [2]*4 + [1]*4)
+    with pytest.raises(WorkflowTargetExistsError):
+        invoke_operator("building_facade", params)
+    with pytest.raises(ValueError):
+        invoke_operator("building_facade", {"access_plan": file_plan(output, output.with_name("again.glb"), "glb", "glb")})
+
+
+@pytest.mark.parametrize("opts", [{"facade_style": "photo"}, {"bay_width_m": 0}, {"floor_height_m": True},
+                                  {"bay_width_m": float("nan")}, {"height_m": 23}, {"floor_height_m": 13}])
+def test_invalid_facade_parameters_do_not_publish(buildings, opts):
+    target, params = texture_inputs(buildings)
+    with pytest.raises(ValueError):
+        invoke_operator("building_facade", {"access_plan": params["access_plan"], "options": opts})
     assert not target.exists()

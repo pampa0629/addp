@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
 
+import building_facade
 import building_model
 import building_texture
 from exchange_model import validate_source
@@ -412,6 +413,21 @@ def list_operators() -> list[dict[str, Any]]:
         "output_ports": [{"name": "result", "type": "object", "is_default": True,
                           "description": "嵌入屋顶纹理的 GLB 发布结果与定位信息。"}],
     })
+    operators.append({
+        "id": "building_facade", "name": "building_facade",
+        "display_name": "建筑示意立面", "engine_type": ENGINE_TYPE,
+        "category": "三维建模", "category_path": ["三维建模", "建筑"],
+        "description": "按墙宽和模型高度生成示意窗格与层间墙带，保留已有屋顶贴图。",
+        "execution_modes": ["workflow"], "effects": ["read", "write"],
+        "parameters": [
+            {"name": "access_plan", "type": "object", "required": True,
+             "description": "拉伸或屋顶贴图模型及新建 GLB 的访问计划。"},
+            {"name": "options", "type": "object", "required": False,
+             "description": "示意立面样式、参考层高和开间宽度。"},
+        ],
+        "output_ports": [{"name": "result", "type": "object", "is_default": True,
+                          "description": "GLB 发布结果、示意材质参数及贴图墙面数量。"}],
+    })
     return operators
 
 
@@ -429,8 +445,8 @@ def invoke_operator(
 ) -> dict[str, Any]:
     if get_operator(name) is None:
         raise ConverterError("OPERATOR_NOT_FOUND", f"Operator not found: {name}", http_status=404)
-    if name in {"building_extrude", "building_texture"}:
-        return _building_glb(params, texture=name == "building_texture")
+    if name in {"building_extrude", "building_texture", "building_facade"}:
+        return _building_glb(params, name)
     if name == "osgb_to_glb":
         return osgb_to_glb(params, runner=runner, env=env, timeout_seconds=timeout_seconds)
     if name == "gltf_to_glb":
@@ -456,11 +472,11 @@ def invoke_operator(
     raise ConverterError("OPERATOR_NOT_FOUND", f"Operator not found: {name}", http_status=404)
 
 
-def _building_glb(params: dict[str, Any], *, texture: bool) -> dict[str, Any]:
+def _building_glb(params: dict[str, Any], operator: str) -> dict[str, Any]:
     plan = require_access_plan(params)
     source, target = plan["source"], plan["target"]
     name = target_name(plan)
-    expected = "glb" if texture else "geojson"
+    expected = "geojson" if operator == "building_extrude" else "glb"
     if (source["kind"] != "file" or plan_source_format(plan) != expected or source.get("related_files")
             or target["kind"] != "file" or target.get("format") != "glb"
             or target["write_mode"] != "create" or target["access"]["method"] != "mounted_path"
@@ -468,7 +484,10 @@ def _building_glb(params: dict[str, Any], *, texture: bool) -> dict[str, Any]:
         raise ConverterError("INVALID_PARAMS", f"Expected a {expected} file and a new mounted GLB file")
     with tempfile.TemporaryDirectory(prefix="addp-buildings-") as folder:
         work = Path(folder)
-        if texture:
+        if operator == "building_facade":
+            model = stage_source_file(plan, work, max_bytes=building_texture.MAX_BYTES)
+            doc, binary, facts = building_facade.facade_scene(model, params.get("options", {}))
+        elif operator == "building_texture":
             image = require_source_plan({"access_plan": params.get("image_access_plan")})
             if (image["source"]["kind"] != "file" or plan_source_format(image) != "tiff"
                     or image["source"].get("related_files")):

@@ -51,7 +51,8 @@ def _projection(image, frame):
     return project, epsg
 
 
-def _building_frame(doc):
+def _building_frame(doc, *, textured):
+    permitted = {"materials", "textures", "images", "samplers"} if textured else set()
     scenes = doc.get('scenes', [])
     frame = scenes[0].get('extras') if len(scenes) == 1 else None
     origin = frame.get('origin_m') if isinstance(frame, dict) else None
@@ -59,57 +60,87 @@ def _building_frame(doc):
             or len(origin) != 2 or not all(type(x) in (int, float) and np.isfinite(x) for x in origin)
             or frame.get('axes') != 'east,up,south'
             or not re.fullmatch(r'EPSG:32[67](?:0[1-9]|[1-5][0-9]|60)', str(frame.get('crs')))
-            or doc.keys() - {'asset', 'scenes', 'scene', 'nodes', 'meshes', 'buffers', 'bufferViews', 'accessors'}
+            or doc.keys() - permitted - {'asset', 'scenes', 'scene', 'nodes', 'meshes', 'buffers', 'bufferViews', 'accessors'}
             or len(doc['nodes']) != len(doc['meshes']) or scenes[0]['nodes'] != list(range(len(doc['nodes'])))
             or any(n.keys() - {'name', 'extras', 'mesh'} or n.get('mesh') != i for i, n in enumerate(doc['nodes']))):
         raise ValueError("Expected a georeferenced building_extrude GLB")
     return frame
 
 
-def texture_scene(model, raster):
-    doc, chunks = read_glb(model)
+def append_view(doc, binary, data, target=None):
+    binary.extend(bytes(-len(binary) % 4))
+    view = dict(buffer=0, byteOffset=len(binary), byteLength=len(data))
+    if target:
+        view['target'] = target
+    doc['bufferViews'].append(view)
+    binary.extend(data)
+    return len(doc['bufferViews']) - 1
+
+
+def read_buildings(path, *, allow_roof=False):
+    """Admit the exact packed mesh layouts produced by extrusion and roof mapping."""
+    doc, chunks = read_glb(path)
     validate_glb_chunks(doc, chunks, basic_static=True)
-    frame = _building_frame(doc)
+    textured = allow_roof and bool(doc.get('images'))
+    frame = _building_frame(doc, textured=textured)
     binary = bytearray(chunks[1][1])
     views, accessors = doc['bufferViews'], doc['accessors']
-    if len(views) != len(accessors) or len(views) != 2 * len(doc['meshes']):
+    count = len(doc['meshes'])
+    if (len(accessors) != count * (4 if textured else 2)
+            or len(views) != (3 * count + 1 if textured else 2 * count)
+            or (textured and (len(doc['images']) != 1 or len(doc.get('materials', [])) != 2
+                              or doc['images'][0].get('bufferView') != 3 * count))):
         raise ValueError("Unexpected building buffer layout")
-
-    def read(index, component, kind):
-        ac, view = accessors[index], views[index]
-        if (ac.get('bufferView') != index or ac['componentType'] != component or ac['type'] != kind
-                or 'byteStride' in view or ac.get('byteOffset', 0) or 'sparse' in ac
-                or view['byteLength'] != ac['count'] * (12 if kind == 'VEC3' else 4)):
-            raise ValueError("Unexpected building accessor")
-        return np.frombuffer(binary, '<f4' if kind == 'VEC3' else '<u4',
-                             count=view['byteLength']//4, offset=view.get('byteOffset', 0)).reshape(-1, 3).copy()
-
-    def append(data, target=None):
-        view = dict(buffer=0, byteOffset=len(binary), byteLength=len(data))
-        if target:
-            view['target'] = target
-        views.append(view)
-        binary.extend(data)
-        return len(views) - 1
-
-    # Extrusion writes one packed, disjoint POSITION/index pair per building.
     offset = 0
     for view in views:
         if view.get('byteOffset') != offset:
             raise ValueError("Expected packed building buffer views")
         offset += view['byteLength']
-    if offset != len(binary):
+    if offset != doc['buffers'][0]['byteLength']:
         raise ValueError("Unexpected building buffer length")
 
+    for i, mesh in enumerate(doc['meshes']):
+        p, idx = 2*i, 2*i+1
+        expected = [dict(attributes=dict(POSITION=p), indices=idx)]
+        size = accessors[idx]['count'] * 4
+        if textured:
+            roof = 2*count + 2*i
+            expected[0]['material'] = 0
+            expected.append(dict(attributes=dict(POSITION=p, TEXCOORD_0=roof+1), indices=roof, material=1))
+            if (accessors[roof].get('bufferView') != idx or accessors[roof].get('byteOffset') != size
+                    or accessors[roof]['componentType'] != 5125 or 'sparse' in accessors[roof]
+                    or accessors[roof+1].get('bufferView') != 2*count+i):
+                raise ValueError("Invalid roof accessor")
+            size += 4 * accessors[roof]['count']
+        if mesh != {'primitives': expected} or views[idx]['byteLength'] != size:
+            raise ValueError("Expected unmodified building primitives")
+    return doc, binary, frame
+
+
+def building_arrays(doc, binary, p, idx):
+    def read(index, component, kind):
+        ac, view = doc['accessors'][index], doc['bufferViews'][index]
+        size = ac['count'] * (12 if kind == 'VEC3' else 4)
+        if (ac.get('bufferView') != index or ac['componentType'] != component or ac['type'] != kind
+                or 'byteStride' in view or ac.get('byteOffset', 0) or 'sparse' in ac
+                or (kind == 'VEC3' and view['byteLength'] != size)):
+            raise ValueError("Unexpected building accessor")
+        return np.frombuffer(binary, '<f4' if kind == 'VEC3' else '<u4',
+                             count=size//4, offset=view['byteOffset']).reshape(-1, 3).copy()
+
+    return read(p, 5126, 'VEC3'), read(idx, 5125, 'SCALAR')
+
+
+def texture_scene(model, raster):
+    doc, binary, frame = read_buildings(model)
+    views, accessors = doc['bufferViews'], doc['accessors']
     with Image.open(raster, formats=['TIFF']) as image:
         project, epsg = _projection(image, frame)
         mask = Image.new('L', image.size)
         draw = ImageDraw.Draw(mask)
         for i, mesh in enumerate(doc['meshes']):
             p, idx = 2*i, 2*i+1
-            if mesh != {'primitives': [{'attributes': {'POSITION': p}, 'indices': idx}]}:
-                raise ValueError("Expected unmodified building_extrude meshes")
-            vertices, faces = read(p, 5126, 'VEC3'), read(idx, 5125, 'SCALAR')
+            vertices, faces = building_arrays(doc, binary, p, idx)
             h = vertices[:, 1]
             if not np.isfinite(vertices).all() or h.max() <= 0 or not ((h == 0) | (h == h.max())).all():
                 raise ValueError("Expected two finite building elevations")
@@ -129,7 +160,7 @@ def texture_scene(model, raster):
             roof_idx = len(accessors)
             accessors.append(dict(bufferView=idx, byteOffset=count*4, componentType=5125, type='SCALAR',
                                   count=len(indices)-count, min=[int(indices[count:].min())], max=[int(indices[count:].max())]))
-            accessors.append(dict(bufferView=append(uv.tobytes(), 34962), componentType=5126,
+            accessors.append(dict(bufferView=append_view(doc, binary, uv.tobytes(), 34962), componentType=5126,
                                   count=len(uv), type='VEC2'))
             mesh['primitives'] = [
                 dict(attributes=dict(POSITION=p), indices=idx, material=0),
@@ -139,7 +170,7 @@ def texture_scene(model, raster):
         texture.paste(image, mask=mask)
         png = io.BytesIO()
         texture.save(png, 'PNG')
-    doc['images'] = [dict(bufferView=append(png.getvalue()), mimeType='image/png')]
+    doc['images'] = [dict(bufferView=append_view(doc, binary, png.getvalue()), mimeType='image/png')]
     doc['buffers'][0]['byteLength'] = len(binary)
     doc['samplers'] = [dict(wrapS=33071, wrapT=33071)]
     doc['textures'] = [dict(source=0, sampler=0)]
