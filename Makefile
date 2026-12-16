@@ -1650,7 +1650,7 @@ test-platform-checks:
 	@$(MAKE) test-format-documentation
 	@$(MAKE) test-infra-minio-cache
 	@$(MAKE) test-platform-review
-	@$(MAKE) test-dev-lifecycle test-online-runner -j1
+	@$(MAKE) test-dev-lifecycle $${PLATFORM_ONLINE_TARGETS:-test-online-runner} -j1
 	@$(MAKE) test-infra-backup
 	@$(MAKE) test-platform-oceanbase-cluster-runner
 	@$(MAKE) test-business-config

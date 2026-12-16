@@ -77,6 +77,18 @@ def finite(value):
     return type(value) in (int, float) and math.isfinite(value)
 
 
+def instance_spec(out, channels):
+    if "instance" not in out:
+        return None
+    spec = out["instance"]
+    require(isinstance(spec, dict) and set(spec) == {"channel", "marker", "threshold", "min_pixels"})
+    require(integer(spec["channel"], channels) and spec["channel"] != out["used_channel"])
+    require(spec["marker"] in ("center", "distance"))
+    require(finite(spec["threshold"]) and 0 < spec["threshold"] < 1)
+    require(integer(spec["min_pixels"], 1 << 31) and spec["min_pixels"] > 0)
+    return spec
+
+
 def load_model(manifest, files):
     import numpy as np
     import onnx
@@ -97,6 +109,7 @@ def load_model(manifest, files):
     require(finite(out["threshold"]) and 0 < out["threshold"] < 1)
     require(set(out["labels"]) == {"0", "1"} and out["labels"]["0"] == "background")
     require(isinstance(out["labels"]["1"], str) and out["labels"]["1"].strip() not in ("", "background"))
+    instance = instance_spec(out, channels)
     tiling = manifest["tiling"]
     step, border = tiling["step"], tiling["border"]
     require(integer(step, width + 1) and step > 0 and integer(border, width))
@@ -145,13 +158,19 @@ def load_model(manifest, files):
             tested.add(index[1])
         require(tested == set(range(channels)))
 
+    planes = [out["used_channel"]]
+    if instance:
+        planes.append(instance["channel"])
+
     def segment(rgb):
-        logits = predict(rgb)[0, out["used_channel"]]
+        logits = predict(rgb)[0, planes]
         return (1 / (1 + np.exp(-np.clip(logits, -50, 50)))).astype("<f4").tobytes()
 
     check_sample()
     meta = dict(width=width, height=height, label=out["labels"]["1"], threshold=out["threshold"],
                 step=step, revision=manifest["revision"])
+    if instance:
+        meta["instance"] = {k: v for k, v in instance.items() if k != "channel"}
     return meta, check_sample, segment
 
 

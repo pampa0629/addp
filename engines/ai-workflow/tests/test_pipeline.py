@@ -10,6 +10,7 @@ from addp_common.workflow_access import SCHEMA_VERSION
 from addp_common.workflow_runtime import WorkflowExecutionError
 from workflow_operator_contract import assert_operator_metadata_contract
 from api_server import create_app
+from segmentation import InstanceSpec
 from workflow import Execution, Model, Pipeline
 
 gdal.UseExceptions()
@@ -120,6 +121,132 @@ def test_invalid_or_revoked_preserves_no_target(tmp_path, problem):
     assert len(calls) == (0 if problem in ("crs", "transform", "rgb") else 1)
 
 
+@pytest.mark.parametrize("neck", [False, True])
+@pytest.mark.parametrize("marker", ["center", "distance"])
+@pytest.mark.parametrize("scale", [1, 2, 4])
+def test_instances_join_windows_split_touching_foregrounds_and_keep_nodata(tmp_path, marker, scale, neck):
+    src, dst = tmp_path/"in.tif", tmp_path/"out.tif"
+    width, height = 47*scale-1, 19*scale-1
+    image(src, width, height)
+    ds = gdal.Open(str(src), gdal.GA_Update)
+    rgb = np.full((3, height, width), 1, np.uint8)
+    rgb[0, 2*scale:17*scale, 2*scale:45*scale] = 254
+    if neck:
+        rgb[0, :, 20*scale:26*scale] = 1
+        rgb[0, 7*scale:10*scale, 20*scale:26*scale] = 254
+    rgb[1, 7*scale:10*scale, 6*scale:9*scale] = 254
+    rgb[1, 7*scale:10*scale, 35*scale:38*scale] = 254
+    # The two objects touch, both cross tile boundaries. One has a courtyard.
+    rgb[0, 11*scale:14*scale, 6*scale:9*scale] = 1
+    rgb[2, 5*scale, 10*scale] = 0
+    for i, channel in enumerate(rgb, 1):
+        ds.GetRasterBand(i).WriteArray(channel)
+    ds = None
+
+    def predict(m, data):
+        channels = np.frombuffer(data, np.uint8).reshape(m.width, m.width, 3)
+        return m, channels[:, :, :2].transpose(2, 0, 1).astype(np.float32)/255
+
+    model = replace(MODEL, instance=InstanceSpec(marker, .4, 5))
+    execution, body = plans(src, dst, model, predict, scale=scale)
+    body["workflow_def"]["tasks"][1]["operator"] = "instance_segment"
+    pipeline = Pipeline(execution, body["runtime"])
+    facts = pipeline.execute(body["workflow_def"]).final_result
+    assert facts["marker"] == marker and facts["nodata"] == -1
+    ds = gdal.Open(str(dst))
+    labels = ds.ReadAsArray()
+    assert ds.GetGeoTransform() == TRANSFORM and ds.GetSpatialRef().IsSame(gdal.Open(str(src)).GetSpatialRef())
+    assert ds.GetRasterBand(1).GetNoDataValue() == -1 and labels.dtype == np.int32
+    assert np.unique(labels).tolist() == [-1, 0, 1, 2]
+    assert (labels == -1).sum() == 1 and labels[5*scale, 10*scale] == -1
+    assert labels[12*scale, 7*scale] == 0
+    # Without a neck the courtyard and invalid cell move the distance saddle.
+    # Compare the full row with an independent whole-grid result, including the
+    # case where the saddle coincides with a tile edge.
+    from scipy import ndimage
+    from skimage.segmentation import watershed
+
+    w, h = (width+scale-1)//scale, (height+scale-1)//scale
+    pixels = gdal.Open(str(src)).ReadAsArray(buf_xsize=w, buf_ysize=h, resample_alg=gdal.GRIORA_Average)
+    mask = pixels[0] >= 128
+    xs = ((np.arange(width)+.5)*w/width).astype(int)
+    ys = ((np.arange(height)+.5)*h/height).astype(int)
+    mask[ys[5*scale], xs[10*scale]] = False
+    seeds, count = ndimage.label((pixels[1] >= 128) & mask)
+    assert count == 2
+    expected = watershed(-ndimage.distance_transform_edt(mask), seeds, mask=mask)[ys[:, None], xs]
+    expected[5*scale, 10*scale] = -1
+    np.testing.assert_array_equal(labels, expected)
+    if neck:
+        assert np.all(labels[8*scale, 4*scale:17*scale] == 1)
+    assert np.all(labels[8*scale, 29*scale:42*scale] == 2)
+    assert np.all(labels[8*scale, 4*scale:42*scale] > 0)
+    with pytest.raises(WorkflowExecutionError) as failure:
+        pipeline.execute(body["workflow_def"])
+    assert failure.value.error_code == "TARGET_ALREADY_EXISTS"
+
+
+def test_instances_mask_before_watershed_and_reject_small_seeds(tmp_path):
+    src, dst = tmp_path/"in.tif", tmp_path/"out.tif"
+    image(src, 40, 18)
+    ds = gdal.Open(str(src), gdal.GA_Update)
+    pixels = np.full((18, 40), 255, np.uint8)
+    pixels[:, 18] = 0
+    pixels[:, 36] = 0
+    ds.GetRasterBand(1).WriteArray(pixels)
+    pixels.fill(1)
+    pixels[6:10, 7:10] = 255
+    pixels[6:10, 37:39] = 255
+    ds.GetRasterBand(2).WriteArray(pixels)
+    ds.GetRasterBand(3).Fill(1)
+    ds = None
+
+    def infer(m, data):
+        rgb = np.frombuffer(data, np.uint8).reshape(m.width, m.width, 3)
+        return m, np.stack([np.ones((m.width, m.width), np.float32), rgb[:, :, 1].astype(np.float32)/255])
+
+    model = replace(MODEL, instance=InstanceSpec("distance", .5, 60))
+    execution, body = plans(src, dst, model, infer)
+    body["workflow_def"]["tasks"][1]["operator"] = "instance_segment"
+    Pipeline(execution, body["runtime"]).execute(body["workflow_def"])
+    labels = gdal.Open(str(dst)).ReadAsArray()
+    assert np.all(labels[:, :18] == 1)
+    assert np.all(labels[:, [18, 36]] == -1)
+    assert np.all(labels[:, 19:36] == 0) and np.all(labels[:, 37:] == 0)
+
+
+@pytest.mark.parametrize("problem", ["nan", "missing", "changed", "revoked", "size", "no_hits"])
+def test_instance_publication_guards(tmp_path, problem):
+    src, dst = tmp_path/"in.tif", tmp_path/"out.tif"
+    image(src, 2049, 2048) if problem == "size" else image(src)
+    model = replace(MODEL, instance=InstanceSpec("center", .4, 1))
+    calls = []
+
+    def predict(m, data):
+        calls.append(1)
+        scores = np.zeros((2, m.width, m.width), np.float32)
+        if problem == "nan":
+            scores[1, 1, 1] = np.nan
+        if problem == "changed":
+            m = replace(m, instance=InstanceSpec("distance", .5, 1))
+        return m, scores[0] if problem == "missing" else scores
+
+    def check():
+        if problem == "revoked" and len(calls) == 8:
+            raise PermissionError
+
+    execution, body = plans(src, dst, model, predict, check)
+    body["workflow_def"]["tasks"][1]["operator"] = "instance_segment"
+    pipeline = Pipeline(execution, body["runtime"])
+    if problem == "no_hits":
+        pipeline.execute(body["workflow_def"])
+        assert np.unique(gdal.Open(str(dst)).ReadAsArray()).tolist() == [-1, 0]
+    else:
+        with pytest.raises(WorkflowExecutionError):
+            pipeline.execute(body["workflow_def"])
+        assert not dst.exists() and len(calls) == {"size": 0, "revoked": 8}.get(problem, 1)
+
+
 def test_api_catalog_dispatch_and_status(tmp_path):
     src, dst = tmp_path/"in.tif", tmp_path/"out.tif"
     image(src)
@@ -136,8 +263,11 @@ def test_api_catalog_dispatch_and_status(tmp_path):
     for lang in ("zh-cn", "en"):
         items = client.get("/api/operators", headers={"Accept-Language": lang}).json["operators"]
         assert_operator_metadata_contract(items, expected_engine_type="ai_workflow")
-        assert len(items) == 3 and all(op["execution_modes"] == ["workflow"] for op in items)
+        assert {op["id"] for op in items} == {"raster_load", "semantic_segment", "instance_segment", "raster_save",
+                                              "candidate_load", "building_review", "candidate_save"}
+        assert len(items) == 7 and all(op["execution_modes"] == ["workflow"] for op in items)
     assert client.post("/api/operators/semantic_segment/invoke").status_code == 403
+    assert client.post("/api/operators/instance_segment/invoke").status_code == 403
     assert client.post("/api/workflow", json=body).status_code == 403
     for change, code in [
         (lambda req: req["runtime"].update(tenant_id=9), 403),

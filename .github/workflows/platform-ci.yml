@@ -205,7 +205,7 @@ jobs:
   frontend-ci-registration:
     name: Frontend CI registration
     needs: platform-build-scope
-    if: needs.platform-build-scope.outputs.frontend_scope != 'backend-only'
+    if: needs.platform-build-scope.outputs.frontend_scope != 'backend-only' && needs.platform-build-scope.outputs.image_control != 'true'
     concurrency:
       group: platform-frontend-registration-${{ github.event_name == 'pull_request' && github.run_attempt == 1 && github.ref || github.run_id }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
@@ -224,15 +224,6 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Select image-only CI scope
-        id: image_control
-        env:
-          ADDP_CI_BEFORE: ${{ github.event.before }}
-          ADDP_CI_EVENT: ${{ github.event_name }}
-          ADDP_CI_HEAD: ${{ github.sha }}
-          ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci/select-image-services.py --image-control-scope
-
       - name: Run Frontend CI registration
         run: make test-frontend-ci-registration
 
@@ -249,8 +240,8 @@ jobs:
         id: frontends
         env:
           ADDP_CI_GH_TOKEN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.token || '' }}
-          ADDP_CI_BEFORE: ${{ steps.image_control.outputs.only == 'true' && github.sha || github.event.before }}
-          ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
+          ADDP_CI_BEFORE: ${{ github.event.before }}
+          ADDP_CI_EVENT: ${{ github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: python3 scripts/ci/check-frontend-ci-registration.py --select-matrix
@@ -298,7 +289,7 @@ jobs:
           SELECTOR_SUITE: ${{ steps.changed-whitespace.outputs.selector_suite }}
         run: |
           case "$PLATFORM_CHECKS" in
-            system|transfer|orchestrator|gateway|frontend|raster-curvature|external-format|preflight|selector)
+            system|transfer|orchestrator|gateway|frontend|raster-curvature|raster-histogram|external-format|preflight|selector)
               python3 scripts/ci/check-python-ci-registration.py --repository .
               bash -n scripts/build/build-images.sh
               python3 scripts/ci/check-build-registration.py --repository .
@@ -396,7 +387,14 @@ jobs:
         id: platform-gate
         if: steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true'
         # Includes Backend-owned schema startup, Worker ordering, Swagger cache invalidation and lifecycle concurrency tests.
+        env:
+          PLATFORM_ONLINE_TARGETS: ${{ steps.changed-whitespace.outputs.online_targets }}
         run: make test-platform-checks
+
+      - name: Check frontend registration for image-only changes
+        id: image-registration
+        if: steps.image_control.outputs.only == 'true'
+        run: make test-frontend-ci-registration
 
       - name: Check build registration and changed deployment documentation
         id: build-registration-gate
@@ -468,6 +466,18 @@ jobs:
             bash scripts/swagger/check-route-coverage.sh "$MODULE"
           fi
 
+      - name: Set up Go for raster workflow contracts
+        if: steps.changed-whitespace.outputs.platform_checks == 'raster-histogram'
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        with:
+          go-version-file: common/go.mod
+          cache: false
+
+      - name: Check histogram workflow contracts
+        id: raster-histogram-gate
+        if: steps.changed-whitespace.outputs.platform_checks == 'raster-histogram'
+        run: make test-raster-workflow-online-runner test-vector-topology-capacity-runner
+
       - name: Check affected raster curvature fixtures
         id: raster-curvature-gate
         if: steps.changed-whitespace.outputs.platform_checks == 'raster-curvature'
@@ -484,22 +494,30 @@ jobs:
       - name: Require the selected platform checks
         env:
           CHECKS: ${{ steps.changed-whitespace.outputs.platform_checks }}
+          IMAGE_ONLY: ${{ steps.image_control.outputs.only }}
+          IMAGE_REGISTRATION: ${{ steps.image-registration.outcome }}
           BUILD_REGISTRATION: ${{ steps.build-registration-gate.outcome }}
           DOCUMENTATION: ${{ steps.documentation-gate.outcome }}
           FORMAT: ${{ steps.external-format-gate.outcome }}
           FRONTEND: ${{ steps.frontend-gate.outcome }}
           BACKEND: ${{ steps.backend-gate.outcome }}
+          RASTER_HISTOGRAM: ${{ steps.raster-histogram-gate.outcome }}
           RASTER_CURVATURE: ${{ steps.raster-curvature-gate.outcome }}
           SELECTOR: ${{ steps.selector-gate.outcome }}
           PREFLIGHT: ${{ steps.platform-preflight.outcome }}
           FULL: ${{ steps.image_control.outputs.only == 'true' && steps.platform-preflight.outcome || steps.platform-gate.outcome }}
         run: |
+          if [[ "$IMAGE_ONLY" == true && "$IMAGE_REGISTRATION" != success ]]; then
+            echo "::error::Image-only frontend registration did not succeed"
+            exit 1
+          fi
           case "$CHECKS" in
             build-registration) result=$BUILD_REGISTRATION ;;
             documentation|book) result=$DOCUMENTATION ;;
             external-format) result=$FORMAT ;;
             frontend) result=$FRONTEND ;;
             system|orchestrator|gateway|transfer) result=$BACKEND ;;
+            raster-histogram) result=$RASTER_HISTOGRAM ;;
             raster-curvature) result=$RASTER_CURVATURE ;;
             selector) result=$SELECTOR ;;
             preflight) result=$PREFLIGHT ;;
@@ -517,13 +535,14 @@ jobs:
         with:
           gate: Platform consistency
           status: ${{ job.status }}
-          gate-outcome: ${{ steps.changed-whitespace.outputs.platform_checks == 'build-registration' && steps.build-registration-gate.outcome || steps.changed-whitespace.outputs.scope == 'documentation' && steps.documentation-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'external-format' && steps.external-format-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'frontend' && steps.frontend-gate.outcome || (steps.changed-whitespace.outputs.platform_checks == 'system' || steps.changed-whitespace.outputs.platform_checks == 'orchestrator' || steps.changed-whitespace.outputs.platform_checks == 'gateway' || steps.changed-whitespace.outputs.platform_checks == 'transfer') && steps.backend-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'raster-curvature' && steps.raster-curvature-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'selector' && steps.selector-gate.outcome || (steps.changed-whitespace.outputs.platform_checks == 'preflight' || steps.image_control.outputs.only == 'true') && steps.platform-preflight.outcome || steps.platform-gate.outcome }}
+          gate-outcome: ${{ steps.image_control.outputs.only == 'true' && steps.image-registration.outcome || steps.changed-whitespace.outputs.platform_checks == 'build-registration' && steps.build-registration-gate.outcome || steps.changed-whitespace.outputs.scope == 'documentation' && steps.documentation-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'external-format' && steps.external-format-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'frontend' && steps.frontend-gate.outcome || (steps.changed-whitespace.outputs.platform_checks == 'system' || steps.changed-whitespace.outputs.platform_checks == 'orchestrator' || steps.changed-whitespace.outputs.platform_checks == 'gateway' || steps.changed-whitespace.outputs.platform_checks == 'transfer') && steps.backend-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'raster-histogram' && steps.raster-histogram-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'raster-curvature' && steps.raster-curvature-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'selector' && steps.selector-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'preflight' && steps.platform-preflight.outcome || steps.platform-gate.outcome }}
           failure-stage: >-
             ${{ steps.changed-whitespace.outcome == 'failure' && 'whitespace'
                 || steps.build-registration-gate.outcome == 'failure' && 'build-registration'
                 || steps.documentation-gate.outcome == 'failure' && 'documentation'
                 || steps.platform-preflight.outcome == 'failure' && 'preflight'
-                || (steps.backend-gate.outcome == 'failure' || steps.raster-curvature-gate.outcome == 'failure' || steps.selector-gate.outcome == 'failure' || steps.platform-gate.outcome == 'failure' || steps.external-format-gate.outcome == 'failure' || steps.frontend-gate.outcome == 'failure') && 'gate'
+                || steps.image-registration.outcome == 'failure' && 'frontend-registration'
+                || (steps.backend-gate.outcome == 'failure' || steps.raster-histogram-gate.outcome == 'failure' || steps.raster-curvature-gate.outcome == 'failure' || steps.selector-gate.outcome == 'failure' || steps.platform-gate.outcome == 'failure' || steps.external-format-gate.outcome == 'failure' || steps.frontend-gate.outcome == 'failure') && 'gate'
                 || job.status == 'failure' && steps.platform-gate.outcome != 'success' && 'preparation'
                 || '' }}
 
@@ -660,6 +679,7 @@ jobs:
           ADDP_CI_EVENT: ${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
+          ADDP_CI_GH_TOKEN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.token || '' }}
         run: python3 scripts/ci/check-online-ci-registration.py --repository "." --select-execution-runner
 
       - name: Select production owner registration gate
@@ -1144,8 +1164,9 @@ jobs:
 
       - name: Install GDAL system libraries
         run: |
-          sudo apt-get update
-          sudo apt-get install -y gdal-bin libgdal-dev pkg-config
+          ubuntu=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get update "${ubuntu[@]}" --error-on=any -o APT::Get::List-Cleanup=false
+          sudo apt-get install "${ubuntu[@]}" -y gdal-bin libgdal-dev pkg-config
 
       - name: Prepare AI Workflow test environment
         uses: ./.github/actions/prepare-python-gate
@@ -1330,12 +1351,16 @@ jobs:
         if: steps.geo-scope.outputs.platform_checks == 'raster-curvature'
         run: make test-geopython-workflow GEOPYTHON_WORKFLOW_TEST_ARGS='-k curvature --tb=short'
 
+      - name: Run raster computation and operator metadata regressions
+        if: steps.geo-scope.outputs.platform_checks == 'raster-histogram'
+        run: make test-geopython-workflow GEOPYTHON_WORKFLOW_TEST_ARGS='-k "test_raster_compute or test_operator_metadata" --tb=short'
+
       - name: Run NetCDF native composition regression
-        if: steps.geo-scope.outputs.platform_checks != 'raster-curvature'
+        if: steps.geo-scope.outputs.platform_checks != 'raster-curvature' && steps.geo-scope.outputs.platform_checks != 'raster-histogram'
         run: make test-geopython-workflow GEOPYTHON_WORKFLOW_TEST_ARGS='-k netcdf --tb=short'
 
       - name: Run GeoPython GDAL tests
-        if: steps.geo-scope.outputs.platform_checks != 'raster-curvature'
+        if: steps.geo-scope.outputs.platform_checks != 'raster-curvature' && steps.geo-scope.outputs.platform_checks != 'raster-histogram'
         run: make test-geopython-workflow
 
       - name: Summarize GeoPython GDAL gate

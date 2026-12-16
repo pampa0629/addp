@@ -775,8 +775,20 @@ other = "当前任务暂不可执行，请检查并纠正参数或工作流引�
 [develop.workflow.parameters_invalid]
 other = "工作流参数无效，请检查节点参数"
 
+[develop.candidate.source_label]
+other = "候选建筑面"
+
+[develop.candidate.source_description]
+other = "选择包含候选面及其属性的 GeoJSON 文件。"
+
+[develop.candidate.target_label]
+other = "复核结果目录"
+
+[develop.candidate.target_description]
+other = "在挂载目录中新建 .geojson 文件，保留全部候选面和复核判定。"
+
 [develop.semantic.workflow_invalid]
-other = "请依次连接读取影像、语义分割和新建分类影像，选择模型，采样倍率限 1、2、4，阈值须大于 0 且小于 1。"
+other = "分割流程需要影像读取、分割和栅格保存节点。建筑复核需要另接候选面读取节点，并保存为 GeoJSON。请选择模型和降采样倍率（1、2 或 4），阈值可留空或填写大于 0 且小于 1 的数值。"
 
 [develop.semantic.source_label]
 other = "输入影像"
@@ -785,7 +797,7 @@ other = "输入影像"
 other = "选择单文件 RGB GeoTIFF。"
 
 [develop.semantic.target_label]
-other = "分类影像输出目录"
+other = "分割影像输出目录"
 
 [develop.semantic.target_description]
 other = "在挂载目录中新建 .tif 文件，不覆盖已有文件。"

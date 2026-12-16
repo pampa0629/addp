@@ -223,6 +223,32 @@ class SelectImageServicesTest(unittest.TestCase):
             self._select(command, "meta/backend/Dockerfile"),
         )
 
+    def test_selector_maintenance_does_not_mask_build_inputs(self):
+        selector = "scripts/ci/select-image-services.py"
+        self.assertEqual([], self._select(selector, "scripts/ci/select-image-services_test.py"))
+        for path in ("meta/backend/Dockerfile", "console/frontend/src/index.js", "common/client/system.go",
+                     "scripts/test/jupyter-isolation.py", "scripts/build/build-images.sh", "scripts/build/compile.sh",
+                     ".dockerignore", "Makefile", MODULE.PLATFORM_WORKFLOW):
+            with self.subTest(path=path):
+                expected = self._select(path)
+                self.assertTrue(expected)
+                self.assertEqual(expected, self._select(selector, path))
+
+    def test_selector_uses_pr_range_and_keeps_pending_main_images(self):
+        baseline = self.init_history()
+        product = self.commit("meta/backend/Dockerfile", "FROM scratch\n")
+        head = self.commit("scripts/ci/select-image-services.py", "# adjust routing\n")
+        for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
+            with self.subTest(event=event), patch.dict(os.environ, {
+                "ADDP_CI_EVENT": event, "ADDP_CI_HEAD": head, "ADDP_CI_PR_BASE": product,
+                "ADDP_CI_BEFORE": product, "GITHUB_REF": "refs/pull/1/head" if event == "pull_request" else "refs/heads/main",
+            }, clear=True):
+                self.assertEqual(event in ("pull_request", "push"), MODULE.image_control_only(self.repository, head))
+                self.assertEqual([], self._select(*MODULE.changed_paths_from_git(self.repository, product)))
+                pending = MODULE.changed_paths_from_git(self.repository, baseline)
+                self.assertEqual([] if event == "pull_request" else ["meta-backend", "meta-worker"],
+                                 self._select(*pending))
+
     def test_dockerignore_change_selects_all_hosted_images(self) -> None:
         selected = self._select(".dockerignore")
         self.assertEqual(
@@ -249,6 +275,9 @@ class SelectImageServicesTest(unittest.TestCase):
         self.init_history()
         before = self.commit("Makefile", MAKEFILE)
         updated = MAKEFILE.replace(
+            "$(MAKE) test-dev-lifecycle test-online-runner -j1",
+            "$(MAKE) test-dev-lifecycle $${PLATFORM_ONLINE_TARGETS:-test-online-runner} -j1",
+        ).replace(
             "\t@$(MAKE) test-vector-topology-capacity-runner\n", "",
         ).replace(
             "\t@$(MAKE) test-python-ci-registration\n", "\t@$(MAKE) test-vector-topology-capacity-runner\n",
@@ -283,6 +312,31 @@ class SelectImageServicesTest(unittest.TestCase):
                          self._select(*MODULE.changed_image_paths(self.repository, base, mixed)))
         for extra in ("build-images: package-monolith-release\n", "BUILD_ARGS := --debug\n"):
             head = self.commit("Makefile", release + extra)
+            self.assertIn("Makefile", MODULE.changed_image_paths(self.repository, base, head))
+
+    def test_frontend_wrappers_do_not_expand_independent_image_inputs(self):
+        self.init_history()
+        listing = "cd console/frontend && npm exec -- playwright test e2e/online/pool.spec.js --list"
+        original = (MAKEFILE + "\nregistry-start:\n\t@./scripts/registry/start.sh\n"
+                    "test-jupyter-container:\n\t@bash scripts/test/jupyter-isolation.sh\n"
+                    "test-sql-pool-online-runner: check-node-runtime\n\t@" + listing + "\n")
+        shell = "test-%-frontend: SHELL := /bin/bash scripts/utils/node-runtime.sh --frontend\n"
+        wrapped = original.replace(listing, f"bash scripts/utils/node-runtime.sh --frontend -c '{listing}'") + shell
+        base = self.commit("Makefile", original)
+        head = self.commit("Makefile", wrapped)
+        self.assertEqual(set(), MODULE.changed_image_paths(self.repository, base, head))
+        self.commit("scripts/utils/node-runtime.sh", "# runtime\n")
+        head = self.commit("meta/backend/service.go", "package main\n")
+        self.assertEqual(["meta-backend", "meta-worker", "console", "meta-frontend"],
+                         self._select(*MODULE.changed_image_paths(self.repository, base, head)))
+        for dependency in ("build-images: test-meta-frontend", "registry-start: test-meta-frontend",
+                           "test-jupyter-container: test-sql-pool-online-runner"):
+            extra = "\n" + dependency + "\n"
+            before = self.commit("Makefile", original + extra)
+            after = self.commit("Makefile", wrapped + extra)
+            self.assertEqual({"Makefile"}, MODULE.changed_image_paths(self.repository, before, after))
+        for unsafe in (wrapped + "BUILD_ARGS := --force\n", wrapped.replace("test-%-frontend:", "test-%:")):
+            head = self.commit("Makefile", unsafe)
             self.assertIn("Makefile", MODULE.changed_image_paths(self.repository, base, head))
 
     def test_other_makefile_changes_retain_full_image_selection(self):

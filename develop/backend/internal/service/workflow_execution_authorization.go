@@ -155,7 +155,7 @@ func (e *DevExecutor) buildWorkflowExecutionAuthorizationPlan(
 			return nil, fmt.Errorf("任务 %d 的算子不存在或不支持 workflow: %s", index, operatorName)
 		}
 		if operator.EngineType == "ai_workflow" && !semantic {
-			if _, err := semanticProfileID(workflowDefinition); err != nil {
+			if _, err := segmentationFromDAG(workflowDefinition); err != nil {
 				return nil, &ExecutionParametersError{Cause: err}
 			}
 			semantic = true

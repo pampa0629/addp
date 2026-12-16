@@ -72,6 +72,50 @@ class ChangedGateTest(unittest.TestCase):
         self.repository = Path(work.name).resolve() / "repo"
         shutil.copytree(self.seed, self.repository)
 
+    def commit_makefile(self, source):
+        (self.repository / "Makefile").write_text(source)
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                        "commit", "-qm", "make inputs", "--", "Makefile"], cwd=self.repository, check=True)
+        return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+
+    def test_platform_recipes_follow_consuming_targets(self):
+        before = (self.repository / "Makefile").read_text() + (
+            "test-platform-checks:\n\t@$(MAKE) test-dev-lifecycle test-online-runner -j1\n"
+            "test-go:\n\t@true\n"
+            "test-transfer-cdc-source-guard:\n\t@true\n"
+        )
+        after = before.replace("test-online-runner", "$${PLATFORM_ONLINE_TARGETS:-test-online-runner}")
+        base = self.commit_makefile(before)
+        head = self.commit_makefile(after)
+        self.assertEqual({"test-platform-checks"}, MODULE.scoped_make_changes(self.repository, base, head))
+
+        def selected(base, head):
+            output = self.repository / ".git" / "selection"
+            output.write_text("")
+            MODULE.select_go_workspace(self.repository, {
+                "ADDP_CI_EVENT": "pull_request", "ADDP_CI_HEAD": head, "ADDP_CI_PR_BASE": base,
+                "GITHUB_REF": "refs/pull/1/head", "GITHUB_OUTPUT": str(output),
+            })
+            return output.read_text().splitlines()
+
+        self.assertEqual(["go=false", "cdc=false"], selected(base, head))
+        self.assertEqual(["go=true", "cdc=true"], selected(base, self.commit_makefile(after + "SHELL := /bin/bash\n")))
+        for extra in ("test-platform-checks: extra\n", "test-platform-checks:\n\t@true\n"):
+            self.assertFalse(MODULE.scoped_make_changes(self.repository, base, self.commit_makefile(after + extra)))
+        dependency = "test-go: test-platform-checks"
+        base = self.commit_makefile(before.replace("test-go:", dependency))
+        head = self.commit_makefile(after.replace("test-go:", dependency))
+        self.assertEqual(["go=true", "cdc=false"], selected(base, head))
+
+        # A real source change must still select CDC alongside the recipe edit.
+        probe = self.repository / "transfer/connect/test/SourceLeaseProbe.java"
+        probe.parent.mkdir(parents=True)
+        probe.write_text("class SourceLeaseProbe {}")
+        subprocess.run(["git", "add", str(probe)], cwd=self.repository, check=True)
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                        "commit", "-qm", "CDC probe"], cwd=self.repository, check=True)
+        self.assertEqual(["go=true", "cdc=true"], selected(base, "HEAD"))
+
     def test_standalone_make_arguments_belong_to_one_test_target(self):
         repository = self.repository
         makefile = repository / "Makefile"
@@ -80,18 +124,11 @@ class ChangedGateTest(unittest.TestCase):
             "test-integration: test-common-iceberg-rest\n\t@true\n"
         )
 
-        def commit(source):
-            makefile.write_text(source)
-            subprocess.run(["git", "add", "Makefile"], cwd=repository, check=True)
-            subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
-                            "commit", "-qm", "make inputs"], cwd=repository, check=True)
-            return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repository, text=True).strip()
-
-        base = commit(before)
+        base = self.commit_makefile(before)
         after = before.replace("test-common-iceberg-rest:", "ICEBERG_TEST_ARGS ?=\n"
                               "test-common-iceberg-rest:").replace("common-iceberg-rest-gate.sh\n",
                                                                  "common-iceberg-rest-gate.sh $(ICEBERG_TEST_ARGS)\n")
-        head = commit(after)
+        head = self.commit_makefile(after)
         changed = MODULE.scoped_make_changes(repository, base, head)
         self.assertEqual(frozenset({"test-common-iceberg-rest"}), changed)
         self.assertTrue(MODULE.make_targets_read_changes(repository, ("test-integration",), changed))
@@ -99,7 +136,7 @@ class ChangedGateTest(unittest.TestCase):
         for source in (after + "build: test-common-iceberg-rest\n",
                        after.replace("ICEBERG_TEST_ARGS ?=", "ICEBERG_TEST_ARGS ?= --unsafe-default"),
                        after + "test-common-iceberg-rest: test-other-frontend\n"):
-            self.assertFalse(MODULE.scoped_make_changes(repository, base, commit(source)))
+            self.assertFalse(MODULE.scoped_make_changes(repository, base, self.commit_makefile(source)))
 
     def test_extracted_readme_check_changes_only_its_make_targets(self):
         makefile = self.repository / "Makefile"
@@ -111,19 +148,12 @@ class ChangedGateTest(unittest.TestCase):
             "test-business-readme:\n" + assertion + "\n" + owner + " test-business-readme",
         )
 
-        def commit(source):
-            makefile.write_text(source)
-            subprocess.run(["git", "add", "Makefile"], cwd=self.repository, check=True)
-            subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
-                            "commit", "-qm", "document assertion"], cwd=self.repository, check=True)
-            return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
-
-        base = commit(before)
-        changed = MODULE.scoped_make_changes(self.repository, base, commit(after))
+        base = self.commit_makefile(before)
+        changed = MODULE.scoped_make_changes(self.repository, base, self.commit_makefile(after))
         self.assertEqual({"test-business-config", "test-business-readme"}, changed)
         self.assertFalse(MODULE.make_targets_read_changes(self.repository, ("test-common-spark-federation",), changed))
-        self.assertFalse(MODULE.scoped_make_changes(self.repository, base, commit(after + "SHELL := /bin/bash\n")))
-        self.assertFalse(MODULE.scoped_make_changes(self.repository, base, commit(after.replace("-kingbase", "-oracle"))))
+        self.assertFalse(MODULE.scoped_make_changes(self.repository, base, self.commit_makefile(after + "SHELL := /bin/bash\n")))
+        self.assertFalse(MODULE.scoped_make_changes(self.repository, base, self.commit_makefile(after.replace("-kingbase", "-oracle"))))
 
     def test_go_and_cdc_jobs_use_independent_inputs(self):
         def outputs(path, *, remove=False):
@@ -258,6 +288,9 @@ class ChangedGateTest(unittest.TestCase):
             self.assertTrue(MODULE.documentation_only(files))
         self.assertTrue(MODULE.documentation_only(["AGENTS.md"]))
         self.assertTrue(MODULE.documentation_only(["system/CLAUDE.md"]))
+        self.assertTrue(MODULE.documentation_only(["AGENTS.md", "scripts/CLAUDE.md", "CLAUDE.md", "manager/CLAUDE.md"]))
+        for other in ("scripts/ci/CLAUDE.md", "scripts/README.md", "scripts/dev/start.sh", "scripts/CLAUDE.md.py"):
+            self.assertFalse(MODULE.documentation_only(["scripts/CLAUDE.md", other]))
         self.assertTrue(MODULE.documentation_only(["common/CLAUDE.md", "common/README.md"]))
         self.assertFalse(MODULE.documentation_only(["common/format/README.md"]))
         self.assertTrue(MODULE.documentation_only(["common-frontend/docs/components/资源定位与树组件.md"]))
@@ -545,6 +578,36 @@ class ChangedGateTest(unittest.TestCase):
                     self.assertEqual(fields.get("selector_suite"), suite)
                     self.assertEqual(fields["platform_checks"], "selector" if suite else "full")
 
+    def test_full_platform_scopes_only_online_for_reviewed_ci_inputs(self):
+        base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+        output = self.repository / ".git" / "scope"
+        env = {"ADDP_CI_PR_BASE": base, "ADDP_CI_BEFORE": base, "ADDP_CI_HEAD": "HEAD",
+               "GITHUB_OUTPUT": str(output)}
+        shared = [".github/workflows/platform-ci.yml", "docs/spec/testing/CI与交付规范.md",
+                  "scripts/ci/check-online-ci-registration_test.py"]
+        build = shared + ["scripts/ci/check-build-registration.py", "scripts/ci/check-build-registration_test.py",
+                          "scripts/test/changed-gate.py", "scripts/test/changed-gate_test.py"]
+        online = shared + ["scripts/ci/check-online-ci-registration.py"]
+        owners = {"test-online-registration-unit", "test-online-dispatcher-unit", "test-redis-core-online-runner",
+                  "test-notebook-storage-online-runner", "test-workflow-runtime-health-online-runner"}
+        consumers = {"test-execution-retention-online-runner", "test-execution-events-pagination-runner",
+                     "test-catalog-browser-local-runner", "test-sql-pool-online-runner", "test-highgo-online-runner",
+                     "test-raster-image-export-online-runner", "test-manager-sgm-local-runner",
+                     "test-quality-online-runner"}
+        for paths, expected in (
+            (build, owners), (online, owners | consumers), ([], set()),
+            (online + ["Makefile"], set()), (build + ["scripts/test/online-gate.py"], set()),
+            (build + ["common/execution/events.go"], set()), (online + ["unregistered"], set()),
+        ):
+            for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
+                with self.subTest(paths=paths, event=event), patch.object(MODULE, "changed_files_between", return_value=paths):
+                    output.write_text("")
+                    MODULE.select_platform_scope(self.repository, env | {"ADDP_CI_EVENT": event})
+                    fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                    self.assertEqual((fields["scope"], fields["platform_checks"]), ("full", "full"))
+                    self.assertEqual(set(fields.get("online_targets", "").split()),
+                                     expected if event in ("pull_request", "push") else set())
+
     def test_go_package_tests_keep_workspace_but_only_preflight_platform(self):
         def git(*args):
             return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
@@ -570,6 +633,54 @@ class ChangedGateTest(unittest.TestCase):
         output.write_text("")
         MODULE.select_platform_scope(self.repository, env | {"ADDP_CI_EVENT": "workflow_dispatch"})
         self.assertIn("platform_checks=full", output.read_text())
+
+    def test_histogram_scope_keeps_shared_inputs_and_unproven_changes_full(self):
+        def git(*args):
+            return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                                            *args], cwd=self.repository, text=True).strip()
+
+        source = "engines/geopython-workflow/operators/raster_compute.py"
+        tests = "engines/geopython-workflow/test_raster_compute.py"
+        doc = "docs/spec/workflow/栅格算子契约.md"
+        original = "def raster_histogram(source, bins=256):\n    return bins\n"
+        revised = "def _histogram_edges(n):\n    return n+1\n" + original.replace("return bins", "return _histogram_edges(bins)")
+        unit = "def test_stats():\n    assert True\n"
+
+        def commit(code, cases, text, extra=False):
+            files = {source: code, tests: cases, doc: text}
+            if extra:
+                files["common-python/shared.py"] = "pass\n"
+            for name, body in files.items():
+                path = self.repository / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(body)
+                git("add", name)
+            git("commit", "-qm", "sample")
+            return git("rev-parse", "HEAD")
+
+        base = commit(original, unit, "# Raster\n")
+        output = self.repository / ".git" / "scope"
+        for code, cases, extra, expected in (
+            (revised, unit + "    assert raster_histogram(2)\n", False, "raster-histogram"),
+            (revised + "def stats(): return _histogram_edges(2)\n", unit, False, "full"),
+            (revised + "def shared(): pass\n", unit, False, "full"),
+            (revised.replace("bins=256", "bins=64"), unit, False, "full"),
+            (revised, unit + "def source_plan(): pass\n", False, "full"),
+            (revised, unit, True, "full"),
+            ("def broken(", unit, False, "full"),
+            (original, unit, False, "full"),
+        ):
+            head = commit(code, cases, "# Results\n", extra)
+            for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
+                with self.subTest(head=head, event=event):
+                    output.write_text("")
+                    MODULE.select_platform_scope(self.repository, {
+                        "ADDP_CI_EVENT": event, "ADDP_CI_HEAD": head, "ADDP_CI_BEFORE": base,
+                        "ADDP_CI_PR_BASE": base, "GITHUB_OUTPUT": str(output),
+                    })
+                    scope = expected if event in {"pull_request", "push"} else "full"
+                    self.assertIn("platform_checks=" + scope, output.read_text().splitlines())
+            git("checkout", "-q", "--detach", base)
 
     def test_backend_platform_checks_require_one_area_and_valid_documentation(self):
         def git(*args):
@@ -725,7 +836,10 @@ class ChangedGateTest(unittest.TestCase):
         base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
         document = self.repository / "AGENTS.md"
         document.write_text("# 协作约定\n\n[标准入口](Makefile)\n", encoding="utf-8")
-        subprocess.run(["git", "add", "AGENTS.md"], cwd=self.repository, check=True)
+        guide = self.repository / "scripts/CLAUDE.md"
+        guide.parent.mkdir(exist_ok=True)
+        guide.write_text("[协作约定](../AGENTS.md#协作约定)\n")
+        subprocess.run(["git", "add", "AGENTS.md", "scripts/CLAUDE.md"], cwd=self.repository, check=True)
         subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "instructions"],
                        cwd=self.repository, check=True)
 
