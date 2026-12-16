@@ -1,16 +1,38 @@
 import { expect, test } from '@playwright/test'
 import { browserTestOrigin } from '../../../common-frontend/basic/src/utils/browserTestIsolation.mjs'
 import { checkLabeledCheckbox } from './online/transfer-browser-support.js'
+import { prepareEngineRescan } from './online/meta-engine-scan.js'
+
+async function openFixture(page, locale, checked, scope) {
+  const apiCalls = []
+  await page.route(url => url.pathname.startsWith('/api/'), async route => {
+    apiCalls.push(route.request().url())
+    await route.abort()
+  })
+  await page.goto(`${browserTestOrigin('meta')}/module-ui/meta/e2e/manual-scan.html?scope=${scope}&lang=${locale}&checked=${checked}`)
+  return apiCalls
+}
 
 for (const locale of ['en', 'zh-cn']) {
   for (const checked of [false, true]) {
+    test(`Elasticsearch rescan submits only the selected engine (${locale}, engine scanned: ${checked})`, async ({ page }) => {
+      const apiCalls = await openFixture(page, locale, checked, 'engine')
+      await expect(page.locator('.right-panel .el-table__body-wrapper tr')).toHaveCount(2)
+      const label = checked ? /^(重新扫描引擎|Rescan Engine)$/i : /^(扫描引擎|Scan Engine)$/i
+      await expect(page.locator('.right-panel').getByRole('button', { name: label })).toBeVisible()
+      const confirm = await prepareEngineRescan(page, 'Hosted Elasticsearch')
+      const submissions = page.getByTestId('manual-scan-submissions')
+      await expect(submissions).toHaveText('[]')
+      await confirm.click()
+      await expect(page.locator('.scan-status')).toContainText(/所选范围扫描已完成|The selected scope has been scanned/i)
+      expect(JSON.parse(await submissions.textContent())).toEqual([{
+        engine_id: 33, scan_depth: 'basic', force: true, trigger_type: 'manual', source: 'meta'
+      }])
+      expect(apiCalls).toEqual([])
+    })
+
     test(`real Meta dialog checks the visible label and submits once (${locale}, initially ${checked})`, async ({ page }) => {
-      const apiCalls = []
-      await page.route(url => url.pathname.startsWith('/api/'), async route => {
-        apiCalls.push(route.request().url())
-        await route.abort()
-      })
-      await page.goto(`${browserTestOrigin('meta')}/module-ui/meta/e2e/manual-scan.html?lang=${locale}&checked=${checked}`)
+      const apiCalls = await openFixture(page, locale, checked, 'catalog')
       const dialog = page.getByRole('dialog', { name: /^(确认扫描范围与深度|Confirm scan scope and depth)$/i })
       await expect(dialog).toBeVisible()
       const checkbox = dialog.getByRole('checkbox')

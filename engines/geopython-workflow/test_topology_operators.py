@@ -11704,6 +11704,69 @@ def test_building_regularize_adaptive_keeps_two_wings_and_courtyard(reverse):
         assert_geodataframe_equal(rejected.drop(columns='review_reason'), gdf)
 
 
+@pytest.mark.parametrize('reverse', [False, True])
+def test_building_regularize_three_wings_preserve_junctions_and_holes(reverse):
+    from shapely.affinity import rotate
+    op = get_operator('building_regularize')
+    spine = LineString([(-25, 15), (0, 0), (35, 0), (55, 15)])
+    ring = list(spine.buffer(5, cap_style='flat', join_style='mitre').exterior.coords)[:-1]
+    x, y = ring[2]
+    ring[2] = (x + .4, y - .2)
+    if reverse:
+        ring = list(reversed(ring[3:] + ring[:3]))
+    roof = rotate(Polygon(ring, [box(12, -2, 16, 2).exterior.coords]), 21, origin=(0, 0))
+    gdf, _ = overlay_inputs([roof])
+    settings = dict(adaptive=True, angle_tolerance=10)
+    fitted = op(gdf, **settings)['result'].geometry.iloc[0]
+    assert fitted.interiors[0].equals_exact(roof.interiors[0], 0)
+    assert fitted.symmetric_difference(roof).area < .01 * roof.area
+    assert fitted.exterior.hausdorff_distance(roof.exterior) < .5
+    walls = np.diff(fitted.exterior.coords, axis=0)
+    assert len(walls) == 8
+    assert np.count_nonzero(np.isclose((walls * np.roll(walls, 1, axis=0)).sum(axis=1), 0)) == 4
+    for limits in [dict(adaptive=False), dict(direction=21), dict(angle_tolerance=.1),
+                   dict(min_edge=11), dict(max_area_change=.001)]:
+        review = op(gdf, **{**settings, **limits})['review']
+        assert review.review_reason.tolist() == ['oblique']
+        assert_geodataframe_equal(review.drop(columns='review_reason'), gdf)
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+def test_building_regularize_trace_constrains_long_walls_without_erasing_straight_bevels(reverse):
+    from shapely.affinity import rotate
+    op = get_operator('building_regularize')
+    ring = [(0, 0), (0, -1.4), (-3.6, -2.1), (-4.5, -5.7), (-6.8, -8.1), (-6.5, -21),
+            (-7.6, -23.8), (-6.8, -26), (11.4, -25.5), (20, -24), (22.8, -22.1),
+            (22.5, -9.5), (21, -2.9)]
+    straight = Polygon(ring[:1] + ring[4:])
+    if reverse:
+        ring = list(reversed(ring[3:] + ring[:3]))
+    roof = rotate(Polygon(ring, [box(4, -15, 7, -12).exterior.coords]), 29, origin=(0, 0))
+    gdf, _ = overlay_inputs([roof])
+    settings = dict(adaptive=True, tolerance=2, angle_tolerance=30)
+    fitted = op(gdf, **settings)['result'].geometry.iloc[0]
+    assert fitted.interiors[0].equals_exact(roof.interiors[0], 0)
+    assert fitted.symmetric_difference(roof).area <= .2 * roof.area
+    assert fitted.exterior.hausdorff_distance(roof.exterior) <= 4
+    walls = np.diff(fitted.exterior.coords, axis=0)
+    assert len(walls) == 4 and np.allclose((walls * np.roll(walls, 1, axis=0)).sum(axis=1), 0)
+    original = np.diff(roof.simplify(2).exterior.coords, axis=0)
+    angles = np.degrees(np.arctan2(original[:, 1], original[:, 0]))
+    axis = np.degrees(np.arctan2(walls[0, 1], walls[0, 0]))
+    assert np.max(np.abs((angles - axis + 45) % 90 - 45)) <= 30 + 1e-9
+    for limits in [dict(adaptive=False), dict(direction=29), dict(angle_tolerance=18),
+                   dict(min_edge=24), dict(max_area_change=.05)]:
+        assert op(gdf, **{**settings, **limits})['review'].review_reason.tolist() == ['oblique']
+    bevel, _ = overlay_inputs([straight])
+    assert op(bevel, **settings)['review'].review_reason.tolist() == ['oblique']
+    coverage, _ = overlay_inputs([roof.buffer(.1)])
+    assert op(gdf, coverage=coverage, **settings)['review'].review_reason.tolist() == ['coverage']
+    neighbour = box(-7, -2, -1, 4)
+    assert neighbour.disjoint(roof) and neighbour.intersection(fitted).area > 3
+    pair, _ = overlay_inputs([roof, neighbour])
+    assert op(pair, **settings)['review'].review_reason.tolist() == ['overlap'] * 2
+
+
 def test_building_regularize_adaptive_preserves_single_axis_recesses_and_rejects_chamfers():
     op = get_operator('building_regularize')
     u = Polygon([(0, 0), (20, 0), (20, 10), (12, 10), (12, 3), (8, 3), (8, 10), (0, 10)])

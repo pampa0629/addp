@@ -1856,7 +1856,7 @@ fi
 
 # DuckDB 等 Runtime 保留现有 Go 后端就绪前置条件。
 start_runtime_duckdb() (
-  if [[ "${ADDP_ONLINE_HOST:-0}" != 1 && "${ADDP_ONLINE_HOSTED:-0}" != 1 ]]; then
+  if ! addp_dedicated_online_host; then
     # Keep only DuckDB's identity in this shell, unexported during setup and probes.
     export -n DUCKDB_SERVICE_CLIENT_SECRET || exit 1
     addp_clear_node_service_credentials || exit 1

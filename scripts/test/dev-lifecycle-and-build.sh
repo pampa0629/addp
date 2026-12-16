@@ -420,7 +420,7 @@ for name in ('gen-swagger.sh', 'check-route-coverage.sh'):
     path = root / 'scripts/swagger' / name
     path.write_text('#!/bin/bash\n[ "${FAIL_SWAGGER:-0}" = 0 ]\n')
     path.chmod(0o755)
-# Real HTTP listeners and a frontend launcher with a child; all belong to this disposable workspace.
+# The two children publish PIDs asynchronously. Only expose complete receipts to remember().
 server = root / 'server.py'
 server.write_text('''
 import http.server, os, signal, subprocess, sys, time
@@ -428,7 +428,9 @@ from pathlib import Path
 receiver = None
 if sys.argv[1] == 'asset':
     receiver = subprocess.Popen([sys.executable, '-c', "import signal, sys; from pathlib import Path; signal.signal(signal.SIGTERM, lambda *args: (Path('receiver-signalled').touch(), sys.exit(3))); Path('drained-asset').write_text(sys.stdin.read())"], stdin=subprocess.PIPE)
-    Path('log-receiver.pid').write_text(str(receiver.pid))
+    pending = Path('log-receiver.pid.tmp')
+    pending.write_text(str(receiver.pid))
+    pending.replace('log-receiver.pid')
 def shutdown(*args):
     if receiver is not None:
         time.sleep(.1)
@@ -452,7 +454,9 @@ launcher.write_text('''
 import subprocess, sys, time
 from pathlib import Path
 child = subprocess.Popen([sys.executable, sys.argv[1], sys.argv[2], sys.argv[3]])
-Path('frontend-child.pid').write_text(str(child.pid))
+pending = Path('frontend-child.pid.tmp')
+pending.write_text(str(child.pid))
+pending.replace('frontend-child.pid')
 while True: time.sleep(1)
 ''')
 names = ('system', 'manager', 'asset', 'asset-frontend', 'quality', 'quality-worker-1', 'quality-worker-2', 'meta', 'meta-worker-1', 'meta-worker-2', 'transfer', 'transfer-bounded-worker-1', 'transfer-bounded-worker-2', 'transfer-continuous-worker-1', 'transfer-continuous-worker-2')
@@ -760,17 +764,13 @@ for arg in "$@"; do
 done
 ''')
     script('scripts/swagger/gen-swagger.sh', '''
-if [ "${ADDP_ONLINE_HOSTED:-0}" != 1 ]; then
-  [ -z "${FIXTURE_SERVICE_CLIENT_SECRET+x}" ]
-fi
+[ -z "${FIXTURE_SERVICE_CLIENT_SECRET+x}" ]
 echo "generate $*" >> "$FIXTURE_ROOT/events"
 [ "$FAIL_PHASE" != swagger ] || exit 7
 echo generated >> "$FIXTURE_ROOT/events"
 ''')
     script('scripts/swagger/check-route-coverage.sh', '''
-if [ "${ADDP_ONLINE_HOSTED:-0}" != 1 ]; then
-  [ -z "${FIXTURE_SERVICE_CLIENT_SECRET+x}" ]
-fi
+[ -z "${FIXTURE_SERVICE_CLIENT_SECRET+x}" ]
 echo "coverage $*" >> "$FIXTURE_ROOT/events"
 case "$FAIL_PHASE" in coverage) exit 1;; coverage-error) exit 2;; esac
 ''')

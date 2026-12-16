@@ -88,13 +88,22 @@ def _reflect(start, size, length):
     return np.minimum(pos, period - pos)
 
 
-def _window(ds, x, y, model):
+def _window(ds, x, y, model, turns):
+    # Map the full core (even a partial edge tile) from the rotated view back
+    # to source pixels. Reflect first, then rotate just this square RGB window.
+    if turns % 2:
+        x, y = y, x
+    if turns in (1, 2):
+        x = ds.RasterXSize - x - model.step
+    if turns in (2, 3):
+        y = ds.RasterYSize - y - model.step
     border = (model.width - model.step) // 2
     xs = _reflect(x - border, model.width, ds.RasterXSize)
     ys = _reflect(y - border, model.width, ds.RasterYSize)
     left, top = int(xs.min()), int(ys.min())
     pixels = ds.ReadAsArray(left, top, int(xs.max()) - left + 1, int(ys.max()) - top + 1)
-    return pixels[:, (ys-top)[:, None], xs-left].transpose(1, 2, 0).tobytes()
+    rgb = pixels[:, (ys-top)[:, None], xs-left].transpose(1, 2, 0)
+    return (np.rot90(rgb, turns) if turns else rgb).tobytes()
 
 
 def _blocks(width, height, step):
@@ -181,7 +190,7 @@ def _instances(source, folder, planes, threshold, spec, check):
 
 
 def predict_grid(source, folder: Path, model: Model, scale: int,
-                 predict: Callable[[Model, bytes], tuple[Model, np.ndarray]], check: Callable[[], None], regions=None):
+                 predict: Callable[[Model, bytes], tuple[Model, np.ndarray]], check: Callable[[], None], regions=None, *, multi_view=False):
     """Compute one bounded window at a time, with global pixel alignment at both resamplings."""
     model.validate()
     if type(scale) is not int or scale not in (1, 2, 4):
@@ -190,10 +199,33 @@ def predict_grid(source, folder: Path, model: Model, scale: int,
     w, h = (width + scale - 1)//scale, (height + scale - 1)//scale
     if model.instance and w*h > MAX_INSTANCE_PIXELS:
         raise ValueError("instance working grid too large")
+    if multi_view and (not model.instance or regions is not None):
+        raise ValueError("multiple views require a complete instance grid")
+    planes, count = _predict_scale(source, folder, model, w, h, predict, check, regions, multi_view)
+    if multi_view:
+        from scipy.ndimage import zoom
+
+        # Only the foreground benefits from the wider field of view. Coarse
+        # markers can collapse adjacent roofs into one watershed seed.
+        cw, ch = (w+1)//2, (h+1)//2
+        coarse, extra = _predict_scale(source, folder, model, cw, ch, predict, check, None, True)
+        check()
+        # Small objects can disappear at the coarser scale. Let that view
+        # contribute half of an increase, but only a third of a decrease.
+        delta = zoom(coarse[0], (h/ch, w/cw), order=1, grid_mode=True, mode="nearest")
+        delta -= planes[0]
+        delta /= np.where(delta < 0, np.float32(3), np.float32(2))
+        planes[0] += delta
+        count += extra
+    return planes, count
+
+
+def _predict_scale(source, folder, model, w, h, predict, check, regions, multi_view):
+    width, height = source.RasterXSize, source.RasterYSize
     # A VRT fixes the global source extent. Independently rounding source rectangles
     # per window shifts odd-sized grids and creates seams.
     work = gdal.Translate("", source, format="VRT", width=w, height=h, resampleAlg="average",
-                          overviewLevel="NONE") if scale != 1 else source
+                          overviewLevel="NONE") if (w, h) != (width, height) else source
     shape = (model.width, model.width)
     if model.instance:
         planes = np.empty((2, h, w), dtype=np.float32)
@@ -202,33 +234,42 @@ def predict_grid(source, folder: Path, model: Model, scale: int,
         scores = _grid(source, folder / "probability.tif", w, h, gdal.GDT_Float32)
     border = (model.width - model.step)//2
     count = 0
-    blocks = (_blocks(w, h, model.step) if regions is None else
-              _region_blocks(w, h, model.step, width, height, regions))
-    for x, y, dx, dy in blocks:
-        check()
-        actual, tile = predict(model, _window(work, x, y, model))
-        if (actual != model or not isinstance(tile, np.ndarray) or tile.dtype != np.float32
-                or tile.shape != shape
-                or not np.isfinite(tile).all() or tile.min() < 0 or tile.max() > 1):
-            raise ValueError("inconsistent inference result")
-        core = tile[..., border:border+dy, border:border+dx]
+    for turns in range(4 if multi_view else 1):
+        # A strided view puts the predicted core directly back in native order.
         if model.instance:
-            planes[:, y:y+dy, x:x+dx] = core
-        else:
-            scores.GetRasterBand(1).WriteArray(core, x, y)
-        count += 1
+            view = np.rot90(planes, turns, axes=(1, 2))
+        cols, rows = (h, w) if turns % 2 else (w, h)
+        blocks = (_blocks(cols, rows, model.step) if regions is None else
+                  _region_blocks(w, h, model.step, width, height, regions))
+        for x, y, dx, dy in blocks:
+            check()
+            actual, tile = predict(model, _window(work, x, y, model, turns))
+            if (actual != model or not isinstance(tile, np.ndarray) or tile.dtype != np.float32
+                    or tile.shape != shape
+                    or not np.isfinite(tile).all() or tile.min() < 0 or tile.max() > 1):
+                raise ValueError("inconsistent inference result")
+            core = tile[..., border:border+dy, border:border+dx]
+            if not model.instance:
+                scores.GetRasterBand(1).WriteArray(core, x, y)
+            elif turns:
+                view[:, y:y+dy, x:x+dx] += core
+            else:
+                view[:, y:y+dy, x:x+dx] = core
+            count += 1
     if model.instance:
+        if multi_view:
+            planes *= .25
         return planes, count
     scores.FlushCache()
     restored = gdal.Translate("", scores, format="VRT", width=width, height=height,
-                              resampleAlg="bilinear") if scale != 1 else scores
+                              resampleAlg="bilinear") if (w, h) != (width, height) else scores
     return restored, count
 
 
-def segment(source, folder, model, scale, threshold, predict, check):
+def segment(source, folder, model, scale, threshold, predict, check, *, multi_view=False):
     if not valid_threshold(threshold):
         raise ValueError("invalid threshold")
-    restored, count = predict_grid(source, folder, model, scale, predict, check)
+    restored, count = predict_grid(source, folder, model, scale, predict, check, multi_view=multi_view)
     if model.instance:
         return _instances(source, folder, restored, threshold, model.instance, check), count
     width, height = source.RasterXSize, source.RasterYSize

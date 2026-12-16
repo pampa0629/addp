@@ -47,6 +47,9 @@ def operators(language="zh-cn"):
                   required=False, default=1, min=1, max=4),
             param("threshold", "float", threshold, required=False),
         ]
+        if key == "instance_segment":
+            fields.append(param("multi_view", "boolean", tr("多尺度、多方向", "Multiple scales and orientations"),
+                                required=False, default=False))
         if key == "building_review":
             fields.append(param("candidates", "vector", tr("候选面", "Candidate polygons"), param_type="input"))
             return spec(key, title, "read", fields, "vector")
@@ -86,6 +89,7 @@ class Execution:
     scale: int = 1
     threshold: float | None = None
     candidate_plan: dict | None = None
+    multi_view: bool = False
 
 
 def workflow_shape(tasks, instance):
@@ -128,11 +132,12 @@ def validate(definition, runtime, execution):
             raise WorkflowValidationError("incorrect source connection")
     params = infer["params"]
     scale = params.get("scale", 1)
-    if (type(scale) is not int or scale not in (1, 2, 4)
+    multi_view = params.get("multi_view", False)
+    if (type(multi_view) is not bool or type(scale) is not int or scale not in (1, 2, 4)
             or not valid_threshold(params.get("threshold", execution.model.threshold))):
         raise WorkflowValidationError("invalid inference parameters")
     if (runtime["tenant_id"] != execution.tenant_id or runtime["execution_authorization"]["id"] != execution.authorization_id
-            or scale != execution.scale or params.get("threshold") != execution.threshold
+            or multi_view is not execution.multi_view or scale != execution.scale or params.get("threshold") != execution.threshold
             or params["model_profile_id"] != execution.model.profile_id
             or load["params"]["access_plan"] != execution.source_plan
             or (by_op["candidate_load"]["params"]["access_plan"] if reviewing else None) != execution.candidate_plan
@@ -196,7 +201,9 @@ class Pipeline:
                     output, count, summary = review(params["image"], params["candidates"], *args)
                     facts.update(summary)
                 else:
-                    output, count = segment(params["image"], *args)
+                    output, count = segment(params["image"], *args, multi_view=ctx.multi_view)
+                    if ctx.multi_view:
+                        facts.update(multi_view=True, scales=[scale, 2*scale], rotations=[0, 90, 180, 270])
                     facts.update(nodata=-1 if model.instance else 255)
                 facts.update(model_profile_id=model.profile_id, profile_version=model.profile_version,
                              deployment_id=model.deployment_id, digest=model.digest, label=model.label,
