@@ -188,11 +188,12 @@ func TestUninitializedProjectionObservesTenantButDoesNotAdmitRead(t *testing.T) 
 	store := &boundaryTestStore{}
 	boundary := NewReadBoundary(store, newReadBoundaryTestDB(t), "reader")
 	var observed []int64
-	boundary.SetTenantObserver(func(id int64) {
+	boundary.SetTenantWaiter(func(_ context.Context, id int64) error {
 		if boundary.RequireDrained(t.Context(), id) != nil {
 			t.Fatal("notified runner before releasing failed read")
 		}
 		observed = append(observed, id)
+		return nil
 	})
 	for _, cause := range []error{errors.New("database unavailable"), projectionstore.ErrNotInitialized} {
 		store.refresh = func(context.Context, int64) error { return cause }
@@ -209,5 +210,40 @@ func TestUninitializedProjectionObservesTenantButDoesNotAdmitRead(t *testing.T) 
 	end()
 	if len(observed) != 1 || observed[0] != 7 {
 		t.Fatalf("unexpected tenant observations: %v", observed)
+	}
+}
+
+func TestFirstReadWaitsWithoutRegistrationAndRechecksProjection(t *testing.T) {
+	store := &boundaryTestStore{}
+	b := NewReadBoundary(store, newReadBoundaryTestDB(t), "reader")
+	checks := 0
+	store.refresh = func(ctx context.Context, id int64) error {
+		checks++
+		if b.RequireDrained(ctx, id) == nil {
+			t.Fatal("checked projection outside registered read")
+		}
+		if checks == 1 {
+			return projectionstore.ErrNotInitialized
+		}
+		return nil
+	}
+	b.SetTenantWaiter(func(ctx context.Context, id int64) error {
+		if _, ok := ctx.Deadline(); !ok || id != 7 || b.RequireDrained(ctx, id) != nil {
+			t.Fatal("unbounded wait or active read")
+		}
+		return nil
+	})
+	end, err := b.BeginRead(t.Context(), 7)
+	if err != nil || checks != 2 || b.RequireDrained(t.Context(), 7) == nil {
+		t.Fatal("missing second registered check", err, checks)
+	}
+	end()
+	if err := b.RequireDrained(t.Context(), 7); err != nil {
+		t.Fatal(err)
+	}
+	checks = 0
+	b.SetTenantWaiter(func(context.Context, int64) error { return context.DeadlineExceeded })
+	if end, err := b.BeginRead(t.Context(), 7); end != nil || !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, ErrRequired) || checks != 1 {
+		t.Fatal("timed out sync admitted read", err)
 	}
 }
