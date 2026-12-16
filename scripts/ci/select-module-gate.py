@@ -840,6 +840,17 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
                 node.body = [ast.Pass()]
             elif any(isinstance(ref, ast.Name) and ref.id == "selection_inputs" for ref in ast.walk(node)):
                 return None
+        # Source caching belongs only to the self-comparison. A new caller
+        # outside this boundary makes the change a shared input again.
+        cache_helpers = {"_selector_source", "_selector_signature"}
+        for node in list(tree.body):
+            if isinstance(node, ast.FunctionDef) and node.name in cache_helpers:
+                tree.body.remove(node)
+            elif isinstance(node, ast.FunctionDef) and node.name == "scoped_selector_unchanged":
+                node.body = [ast.Pass()]
+                node.decorator_list = [d for d in node.decorator_list if ast.unparse(d) != "lru_cache(maxsize=16)"]
+            elif any(isinstance(ref, ast.Name) and ref.id in cache_helpers for ref in ast.walk(node)):
+                return None
         # Compare the code that selects product inputs, not the selector's
         # decision to remove its own path. Never discard a general files filter.
         test_path = "scripts/ci/select-module-gate_test.py"
@@ -1117,20 +1128,29 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
 
 
 @lru_cache(maxsize=16)
+def _selector_source(repository: Path, commit: str, path: str) -> str:
+    return subprocess.check_output(["git", "show", f"{commit}:{path}"], cwd=repository,
+                                   text=True, stderr=subprocess.PIPE)
+
+
+@lru_cache(maxsize=16)
+def _selector_signature(repository: Path, commit: str, path: str, consumer: str) -> str | None:
+    # Each consumer rewrites its own AST. Only immutable text is shared.
+    tree = scoped_selector_tree(_selector_source(repository, commit, path), path, consumer)
+    return ast.dump(tree) if tree is not None else None
+
+
 def scoped_selector_unchanged(repository: Path, base: str, head: str, path: str, *, consumer: str = "release") -> bool:
+    repository = repository.resolve()
+    if not re.fullmatch(r"[0-9a-f]{40}", head):
+        head = subprocess.check_output(["git", "rev-parse", "--verify", "--end-of-options", f"{head}^{{commit}}"],
+                                       cwd=repository, text=True).strip()
     ancestor = merge_base(repository, base, head)
-    scopes = []
-    for revision in (ancestor, head):
-        try:
-            source = subprocess.check_output(["git", "show", f"{revision}:{path}"], cwd=repository,
-                                             text=True, stderr=subprocess.PIPE)
-            signature = scoped_selector_tree(source, path, consumer)
-        except (SyntaxError, subprocess.CalledProcessError):
-            return False
-        if signature is None:
-            return False
-        scopes.append(ast.dump(signature))
-    return scopes[0] == scopes[1]
+    try:
+        before = _selector_signature(repository, ancestor, path, consumer)
+        return before is not None and before == _selector_signature(repository, head, path, consumer)
+    except (SyntaxError, subprocess.CalledProcessError):
+        return False
 
 
 def release_identity(repository: Path, environment: dict[str, str]) -> list[str]:

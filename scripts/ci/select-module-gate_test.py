@@ -242,6 +242,30 @@ class SelectModuleGateTest(unittest.TestCase):
             self.assertEqual(0, MODULE.main())
         return env | dict(line.split("=", 1) for line in env_file.read_text().splitlines())
 
+    def test_release_reads_each_fixed_selector_revision_once(self):
+        path = MODULE.MODULE_SELECTOR
+        source = SCRIPT.read_text()
+        self.base = self.commit(path, source)["ADDP_CI_HEAD"]
+        event = self.commit(path, source.replace('if isolated_plugin_inputs:', 'if isolated_plugin_inputs and files:'))
+        with patch.object(subprocess, "run", wraps=subprocess.run) as calls:
+            env = self.prepare_release(event)
+        reads = [call.args[0][2] for call in calls.call_args_list
+                 if call.args[0][:2] == ["git", "show"] and call.args[0][2].endswith(":" + path)]
+        self.assertCountEqual(reads, [ref + ":" + path for ref in (self.base, event["ADDP_CI_HEAD"])])
+        unchanged = MODULE.read_release_inputs(self.repository, env)["unchanged"]
+        self.assertIn(path, unchanged["release"])
+        self.assertNotIn(path, unchanged["isolated_plugin_inputs"])
+        self.assertIn(path, unchanged["t2_execution_inputs"])
+
+    def test_selector_comparison_follows_moving_head(self):
+        path = MODULE.MODULE_SELECTOR
+        source = SCRIPT.read_text()
+        self.base = self.commit(path, source)["ADDP_CI_HEAD"]
+        self.commit(path, source + "\n# comment\n")
+        self.assertTrue(MODULE.scoped_selector_unchanged(self.repository, self.base, "HEAD", path))
+        self.commit(path, source + "\nshared = same_tree_pr_jobs\n")
+        self.assertFalse(MODULE.scoped_selector_unchanged(self.repository, self.base, "HEAD", path))
+
     def test_release_evidence_does_not_expand_selection_or_hide_real_inputs(self):
         path = MODULE.MODULE_SELECTOR
         source = SCRIPT.read_text()
@@ -1009,6 +1033,8 @@ class SelectModuleGateTest(unittest.TestCase):
             ('if isolated_plugin_inputs:', 'if isolated_plugin_inputs:\n        pass\n    else:'),
             ('scope.add_argument("--isolated-plugin-inputs",', 'scope.add_argument("--other",'),
             ('def selection_range(', 'def changed_range('),
+            ('def selection_range(', 'external_reader = _selector_source\ndef selection_range('),
+            ('def selection_range(', 'external_scope = _selector_signature\ndef selection_range('),
             ('def select_module(', 'broken syntax ('),
         ):
             with self.subTest(change=new):
