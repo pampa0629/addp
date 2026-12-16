@@ -573,11 +573,6 @@ def select_runtime_jobs(repository: Path, environment: dict[str, str]) -> None:
     files = module_paths_between(repository, base, environment["ADDP_CI_HEAD"]) if base else []
     platform = ".github/workflows/platform-ci.yml"
     unchanged = unchanged_platform_consumers(repository, base, environment["ADDP_CI_HEAD"], files)
-    if "scripts/test/changed-gate.py" in files:
-        selector = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
-        if selector["scoped_selector_unchanged"](repository, base, environment["ADDP_CI_HEAD"],
-                                                "scripts/test/changed-gate.py", consumer="runtime"):
-            files.remove("scripts/test/changed-gate.py")
     shared = ("Makefile", platform, ".github/actions/ci-gate-summary/*",
               "scripts/test/changed-gate.py", "scripts/test/module-gate.py")
     python_setup = (".github/actions/prepare-python-gate/*", "scripts/ci/check-python-ci-registration.py")
@@ -631,6 +626,13 @@ def select_runtime_jobs(repository: Path, environment: dict[str, str]) -> None:
     job_names = {"jupyter": "jupyter-runtime-tests", "supermap-workflow": "supermap-workflow-core-tests"}
     related_targets = {"document-workflow": "test-document-native", "pointcloud-workflow": "test-pointcloud-native",
                        "supermap-workflow": "test-engines-supermap-sgm"}
+    selector_path = "scripts/test/changed-gate.py"
+    affected = None
+    if selector_path in files:
+        selector = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
+        affected = selector["runtime_selector_changes"](repository, base, environment["ADDP_CI_HEAD"])
+        if affected is not None and not affected.issubset(runtime_inputs):
+            affected = None
     with Path(environment["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
         for runtime, inputs in runtime_inputs.items():
             targets = (f"test-{runtime}",)
@@ -640,6 +642,8 @@ def select_runtime_jobs(repository: Path, environment: dict[str, str]) -> None:
             matches = [path for path in files if any(fnmatchcase(path, pattern) for pattern in patterns)
                        or (runtime == "geopython-workflow" and geopython_fixture_input(path))]
             job = job_names.get(runtime, f"{runtime}-tests")
+            if affected is not None and runtime not in affected:
+                matches.remove(selector_path)
             if job in unchanged:
                 matches.remove(platform)
             if make_changes and not make_targets_read_changes(repository, targets, make_changes):
@@ -782,7 +786,7 @@ def selector_checks_only(repository: Path, base: str, head: str, files: list[str
     selector = "scripts/ci/select-module-gate.py"
     change = "scripts/test/changed-gate.py"
     controls = {selector, "scripts/ci/select-module-gate_test.py", change, "scripts/test/changed-gate_test.py"}
-    # The selector gate runs the full Online registration tests and validator.
+    # Changes to Online registration itself retain its complete suite.
     controls.update(path for path in REGISTRATION_ONLY_FILES if path.startswith("scripts/ci/"))
     changed = set(files) - {"docs/spec/testing/CI与交付规范.md"}
     if not changed or not changed <= controls:
@@ -975,18 +979,21 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
         if base and platform_checks == "full" and (targets := platform_online_targets(files)):
             output.write(f"online_targets={' '.join(targets)}\n")
         if platform_checks == "selector":
-            # Only narrow the existing selector gate. A change to either
-            # shared selector or a mixed maintenance PR keeps all consumers.
             controls = set(files) - {"docs/spec/testing/CI与交付规范.md"}
+            module = "scripts/ci/select-module-gate.py"
+            change = "scripts/test/changed-gate.py"
+            tests = {"scripts/ci/select-module-gate_test.py": "module-test",
+                     "scripts/test/changed-gate_test.py": "change-test"}
             suite = "all"
-            if controls == {"scripts/ci/select-module-gate_test.py"}:
-                suite = "module-test"
-            elif controls == {"scripts/test/changed-gate_test.py"}:
-                suite = "change-test"
+            if controls and controls <= tests.keys():
+                suite = tests[next(iter(controls))] if len(controls) == 1 else "selector-tests"
             elif controls and controls <= {"scripts/ci/check-online-ci-registration.py",
                                            "scripts/ci/check-online-ci-registration_test.py"}:
                 # changed-gate imports the Online curvature selector.
                 suite = "online"
+            elif controls.intersection({module, change}) and controls <= tests.keys() | {module, change}:
+                # Only changed-gate is imported by the T2 owner/plan fixtures.
+                suite = "change-source" if change in controls else "module-source"
             output.write(f"selector_suite={suite}\n")
         if platform_checks == "raster-curvature":
             output.write("curvature_targets=" + " ".join(curvature) + "\n")
