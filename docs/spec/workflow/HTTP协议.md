@@ -179,6 +179,8 @@ Develop 负责业务 I/O。按[精确读写契约](../addp授权上下文规范.
 
 Owner 声明、System 封存和私有事实投影分别使用 `develop.file-intent/v2`、`develop.file-bound-scope/v2` 与 `develop.file-execution/v2`，仅保留当前协议主路径；旧记录不转译、不重放。私有文件绑定同一 Tenant、原 owner execution、attempt、Execution Authorization、绝对截止、冻结 DAG 摘要以及明确的输入/输出节点。每个输入声明完整长度与 SHA-256；节点标识只用于绑定，不作为文件系统路径。输入结构在 HTTP 边界校验并转换为不可变内部类型；每次实际操作仍须核验当前机器身份、所属执行、状态和截止时间。机器调用沿 System 当前 Tenant Service AuthContext，限定原 Develop Service Principal；不得用用户 Token、服务凭据写进 JSON、租户请求头或自报授权摘要替代。文件、摘要、恢复私有状态不进入公共 `result/all_results`。
 
+Python Runtime 启动外部转换器、版本探测或 GeoPython 计算子进程前，从最终环境中移除所有以 `_SERVICE_CLIENT_SECRET` 结尾的机器客户端密钥（名称不区分大小写）。显式环境也遵守此规则。父进程保留自己的注册和认证能力，任务原有的访问计划与授权边界不变。GeoPython 私有文件工作进程通过标准输入接收已绑定的 DAG、私有目录及执行限制，不将这些参数写入命令行或环境变量。
+
 Runtime 只在全部输入完整核验后启动本次执行专用的可终止工作进程，内部复用原 DAG Runner 与算子，不复制计算实现。运行中输入与成果仅位于本次私有目录。退出、取消、超时及取回后的资源清理返回实际结果；失败不假报已清理。长度/摘要不符、未完成输入、错 execution/attempt 或迟到结果均不能进入正式发布。对上述受控文件输入与 GeoPackage／COG 输出，原业务挂载读写路径不作为兼容路线。
 
 600 秒业务预算不增加。截止后不得发起新的业务读取或取得新的发布放行；Runtime 工作进程可被终止，不代表 Develop 已在途的阻塞 NFS RPC 同时终止。按既定准入规则，已经放行的在途发布可完成，未知结果只核清原 operation；未确认结果或清理如实保留 `unknown/cleanup_pending`，不计成功、零残留或 T4 通过。晚到事实不能复活失效 lease、旧 attempt 或重新触发业务写入。NFS 阻塞传输硬中断不属于本首期扩展。

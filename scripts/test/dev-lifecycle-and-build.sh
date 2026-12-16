@@ -696,6 +696,7 @@ for name, args, failure in cases:
         helper.write("""
 addp_prepare_python_backend() {
   local runtime="$2"
+  if printenv FIXTURE_SERVICE_CLIENT_SECRET >/dev/null; then return 17; fi
   echo "backend-prepare $runtime" >> "$FIXTURE_ROOT/events"
   [ ! -f "$FIXTURE_ROOT/$runtime.active" ] || return 8
   [ "$FAIL_PHASE" != "$runtime" ] || return 9
@@ -744,6 +745,7 @@ fi
 ROOT_DIR="$FIXTURE_ROOT"
 source "$ROOT_DIR/scripts/dev/lifecycle-lock.sh"
 addp_acquire_lifecycle_lock start "$@"
+[ "$FIXTURE_SERVICE_CLIENT_SECRET" = synthetic ]
 [ "$ADDP_HOST_NODE_NAME" = fixture-host-node ]
 [ "$ADDP_HOST_NODE_IPS" = '192.0.2.7,2001:db8::1' ]
 echo "start $*" >> "$ROOT_DIR/events"
@@ -758,11 +760,17 @@ for arg in "$@"; do
 done
 ''')
     script('scripts/swagger/gen-swagger.sh', '''
+if [ "${ADDP_ONLINE_HOSTED:-0}" != 1 ]; then
+  [ -z "${FIXTURE_SERVICE_CLIENT_SECRET+x}" ]
+fi
 echo "generate $*" >> "$FIXTURE_ROOT/events"
 [ "$FAIL_PHASE" != swagger ] || exit 7
 echo generated >> "$FIXTURE_ROOT/events"
 ''')
     script('scripts/swagger/check-route-coverage.sh', '''
+if [ "${ADDP_ONLINE_HOSTED:-0}" != 1 ]; then
+  [ -z "${FIXTURE_SERVICE_CLIENT_SECRET+x}" ]
+fi
 echo "coverage $*" >> "$FIXTURE_ROOT/events"
 case "$FAIL_PHASE" in coverage) exit 1;; coverage-error) exit 2;; esac
 ''')
@@ -781,7 +789,7 @@ case "$FAIL_PHASE" in coverage) exit 1;; coverage-error) exit 2;; esac
     env.pop('TRANSFER_CONTINUOUS_WORKER_SERVICE_CLIENT_SECRET', None)
     env['ADDP_ONLINE_HOSTED'] = '1' if name == 'cdc-hosted-transfer' else '0'
     env.update(ADDP_DATABASE_RUNTIME_USER='fixture-runtime', ADDP_DATABASE_RUNTIME_PASSWORD='fixture-password',
-               PATH=str(root / 'tools') + os.pathsep + env['PATH'], FIXTURE_ROOT=str(root),
+               FIXTURE_SERVICE_CLIENT_SECRET='synthetic', ADDP_ONLINE_HOST='0', PATH=str(root / 'tools') + os.pathsep + env['PATH'], FIXTURE_ROOT=str(root),
                FIXTURE_RUNTIMES=' '.join(runtimes), FAIL_PHASE=failure,
                ALLOW_SWAGGER_FAILURE='1', SWAGGER_COVERAGE_WARN_ONLY='1',
                MEILISEARCH_PORT='17700', SERVICE_HOST='localhost')

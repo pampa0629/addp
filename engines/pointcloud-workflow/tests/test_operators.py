@@ -19,6 +19,17 @@ from workflow_operator_contract import assert_operator_metadata_contract
 
 
 
+def test_converter_environment_excludes_machine_credentials(tmp_path, monkeypatch):
+    monkeypatch.setenv("POINTCLOUD_WORKFLOW_SERVICE_CLIENT_SECRET", "marker")
+    monkeypatch.setenv("Future_Service_Client_Secret", "marker")
+    monkeypatch.setenv("ADDP_TEST_NATIVE_PATH", str(tmp_path))
+    command = [sys.executable, "-I", "-S", "-c",
+               "import os; assert not any(k.upper().endswith('_SERVICE_CLIENT_SECRET') for k in os.environ); "
+               "print(os.environ['ADDP_TEST_NATIVE_PATH'])"]
+    result = operators._run_executable(command, runner=None, env_name="PDAL", timeout_seconds=10, extra_env={"extra_Service_Client_Secret": "marker"})
+    assert result.returncode == 0 and result.stdout.strip() == str(tmp_path)
+
+
 def las_header(scale=(0.001, 0.002, 0.003), offset=(1.0, 2.0, 3.0), count=3):
     header = bytearray(375)
     header[:4] = b"LASF"
