@@ -11869,3 +11869,49 @@ def test_building_regularize_adaptive_rechecks_both_neighbours_and_other_rows():
     assert ports['result'].a_key.tolist() == [3]
     assert ports['review'].review_reason.tolist() == ['overlap', 'overlap']
     assert_geodataframe_equal(ports['review'].drop(columns='review_reason'), gdf.iloc[:2])
+
+
+def test_building_fusion_preserves_touching_proposals_and_rejects_shared_evidence():
+    rooms = [box(x, 0, x+w, 8) for x, w in [(0, 8), (8, 2), (15, 8), (23, 8)]]
+    candidates, first = overlay_inputs(rooms, rooms[::-1])
+    candidates.index = [4, 4, 1, 1]
+    original = candidates.copy()
+    _, second = overlay_inputs(b=[box(0, 0, 10, 8), box(15, 0, 22, 8), rooms[3]])
+    op = get_operator('building_fusion')
+    for a, b in [(first, second), (second.iloc[::-1], first)]:
+        ports = op(candidates, a, b)
+        assert_geodataframe_equal(ports['result'], original.iloc[2:].assign(fusion_iou=[.875, 1.]))
+        review = ports['review']
+        assert review.review_reason.tolist() == ['ambiguous', 'ambiguous']
+        assert_geodataframe_equal(review.drop(columns='review_reason'), original.iloc[:2].assign(fusion_iou=0.))
+    assert_geodataframe_equal(candidates, original)
+
+
+def test_building_fusion_requires_mutual_agreement_and_unique_majorities():
+    rooms = [box(x, 0, x+12, 10) for x in (0, 20, 40, 60, 70)]
+    source, a = overlay_inputs(rooms, [box(-2, 0, 10, 10), rooms[1], rooms[1], box(40, 0, 46, 10)])
+    _, b = overlay_inputs(b=[box(2, 0, 14, 10), rooms[1], rooms[2]])
+    ports = get_operator('building_fusion')(source, a, b)
+    assert ports['result'].empty
+    review = ports['review']
+    assert review.review_reason.tolist() == ['inconsistent', 'ambiguous', 'missing_support', 'overlap', 'overlap']
+    assert review.fusion_iou.tolist() == [.5, 0., 0., 0., 0.]
+
+
+def test_building_fusion_empty_support_and_invalid_inputs():
+    op = get_operator('building_fusion')
+    source, a = overlay_inputs()
+    empty = a.iloc[:0]
+    assert op(source, a, empty)['review'].review_reason.tolist() == ['missing_support']
+    assert all(frame.empty and frame.crs == source.crs for frame in op(empty, a, source).values())
+    for invalid in [None, a.to_crs(4326), a.to_crs(32650), a.set_geometry([Point(0, 0)]),
+                    a.set_geometry([Polygon([(0, 0), (1, 1), (1, 0), (0, 1)])])]:
+        with pytest.raises(ValueError):
+            op(source, a, invalid)
+    for field in ['fusion_iou', 'review_reason']:
+        with pytest.raises(ValueError):
+            op(source.assign(**{field: 0}), a, a.copy())
+    with pytest.raises(ValueError):
+        op(source, a, a)
+    with pytest.raises(ValueError):
+        op(source, source, a)
