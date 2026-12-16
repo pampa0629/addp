@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -21,10 +22,12 @@ SPEC.loader.exec_module(MODULE)
 
 
 class ChangedGateTest(unittest.TestCase):
-    def setUp(self) -> None:
-        self.temporary_directory = tempfile.TemporaryDirectory()
-        self.repository = Path(self.temporary_directory.name).resolve()
-        subprocess.run(["git", "init", "-q"], cwd=self.repository, check=True)
+    @classmethod
+    def setUpClass(cls) -> None:
+        seed = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(seed.cleanup)
+        cls.seed = Path(seed.name)
+        subprocess.run(["git", "init", "-q"], cwd=cls.seed, check=True)
         files = {
             "common/go.mod": "module github.com/addp/common\n",
             "sample/backend/go.mod": (
@@ -52,18 +55,22 @@ class ChangedGateTest(unittest.TestCase):
             ),
         }
         for relative_path, content in files.items():
-            path = self.repository / relative_path
+            path = cls.seed / relative_path
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content, encoding="utf-8")
-        subprocess.run(["git", "add", "."], cwd=self.repository, check=True)
+        subprocess.run(["git", "add", "."], cwd=cls.seed, check=True)
         subprocess.run(
             ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "fixture"],
-            cwd=self.repository,
+            cwd=cls.seed,
             check=True,
         )
 
-    def tearDown(self) -> None:
-        self.temporary_directory.cleanup()
+    def setUp(self) -> None:
+        # Copy the index, refs and working files together. No test writes to the seed.
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.repository = Path(work.name).resolve() / "repo"
+        shutil.copytree(self.seed, self.repository)
 
     def test_standalone_make_arguments_belong_to_one_test_target(self):
         repository = self.repository
