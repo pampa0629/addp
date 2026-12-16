@@ -81,15 +81,16 @@ def _fit_part(part, tolerance, angle_tolerance, direction, min_edge, max_change,
         wings = _fit_wings(part, coarse, tolerance, angle_tolerance, min_edge, max_change)
         if wings is not None:
             return wings, ''
-        recovered = _recover_corners(part, coarse, axis, tolerance, angle_tolerance, min_edge, max_change)
+        recovered = _recover_corners(part, coarse, axis, tolerance, angle_tolerance, min_edge, max_change,
+                                     refit=primary[1] == 'area_change')
         if recovered is not None:
             return recovered, ''
     return primary
 
 
-def _recover_corners(part, coarse, axis, tolerance, angle_tolerance, min_edge, max_change):
+def _recover_corners(part, coarse, axis, tolerance, angle_tolerance, min_edge, max_change, *, refit):
     xy, lengths, angles = coarse
-    if len(lengths) < 5 or np.any(lengths <= 2 * tolerance):
+    if np.any(lengths <= 2 * tolerance):
         return None
     offsets = _offsets(angles, axis)
     # Keep every wall in its original direction family. At 45 degrees the
@@ -98,19 +99,25 @@ def _recover_corners(part, coarse, axis, tolerance, angle_tolerance, min_edge, m
     low, high = offsets.max() - limit, offsets.min() + limit
     if low > high or np.max(np.abs(offsets)) >= np.pi / 4 - 1e-12:
         return None
+    rotate = low > 0 or high < 0
+    if len(lengths) == 4 and (rotate or not refit):
+        return None
     raw = np.asarray(part.exterior.coords)[:-1]
     indices = {tuple(point): i for i, point in enumerate(raw)}
     starts = np.array([indices[tuple(point)] for point in xy[:-1]])
-    if low > 0 or high < 0:
-        # Pick the smallest feasible rotation. Remeasure the offset of each
-        # wall on its original arc, weighting by length, not vertex density.
+    directions = np.rint((angles - axis) / (np.pi / 2)).astype(int)
+    turns = np.flatnonzero((directions - np.roll(directions, 1)) % 4 == 2)
+    if rotate or (refit and not len(turns)):
+        # A chord between noisy corners can bias even an aligned wall. Use
+        # the original arc, weighted by length, keeping a feasible axis fixed.
         trace = np.roll(raw, -starts[0], axis=0) - xy[0]
         following = np.roll(trace, -1, axis=0)
         weights = np.linalg.norm(following - trace, axis=1)
         cuts = (starts - starts[0]) % len(raw)
         spans = np.add.reduceat(weights, cuts)
         # A straight diagonal in the source is not a noisy corner.
-        if np.any((np.abs(offsets) > limit) & np.isclose(spans, lengths, rtol=1e-12, atol=0)):
+        straight = np.isclose(spans, lengths, rtol=1e-12, atol=0)
+        if np.all(straight) or np.any((np.abs(offsets) > limit) & straight):
             return None
         totals = np.add.reduceat((trace + following) * weights[:, None], cuts)
         centres = totals / (2 * spans[:, None])
@@ -118,7 +125,7 @@ def _recover_corners(part, coarse, axis, tolerance, angle_tolerance, min_edge, m
         return _fit_walls(part, coarse, axis, tolerance, angle_tolerance, min_edge, max_change,
                           centres=centres)[0]
 
-    restored = _restore_returns(xy, angles, axis, raw, starts, tolerance, angle_tolerance)
+    restored = _restore_returns(xy, directions, turns, axis, raw, starts, tolerance, angle_tolerance)
     if restored is not None:
         fitted, reason = _fit_walls(part, restored, axis, tolerance, angle_tolerance, min_edge, max_change)
         if not reason and len(fitted.exterior.coords) <= len(xy):
@@ -126,11 +133,9 @@ def _recover_corners(part, coarse, axis, tolerance, angle_tolerance, min_edge, m
     return None
 
 
-def _restore_returns(xy, angles, axis, raw, starts, tolerance, angle_tolerance):
+def _restore_returns(xy, directions, turns, axis, raw, starts, tolerance, angle_tolerance):
     # Simplification can erase the transverse end of a recess, making
     # opposite walls merge. Only restore an edge present at the original tip.
-    directions = np.rint((angles - axis) / (np.pi / 2)).astype(int)
-    turns = np.flatnonzero((directions - np.roll(directions, 1)) % 4 == 2)
     if not len(turns):
         return None
     neighbours = raw[(starts[turns, None] + [-1, 1]) % len(raw)]

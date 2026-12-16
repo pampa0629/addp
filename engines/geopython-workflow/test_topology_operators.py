@@ -11627,6 +11627,37 @@ def test_building_regularize_adaptive_refines_wall_positions_with_fixed_directio
     assert fitted.exterior.hausdorff_distance(roof.exterior) <= 2
 
 
+def test_building_regularize_remeasures_noisy_walls_without_changing_direction_or_limits():
+    from shapely.affinity import rotate
+    op = get_operator('building_regularize')
+    ring = [(0, 0), (3, -1), (8, -1), (10, 0), (10, 7), (9, 8), (0, 10), (-1, 8), (-1, 2)]
+    hole = box(2, 2, 4, 4).exterior.coords
+    settings = dict(tolerance=2, angle_tolerance=30, adaptive=True)
+    # Reversing the ring and densifying one segment must not move the walls.
+    dense = ring[:1] + [(1, -1/3), (2, -2/3)] + ring[1:]
+    results = []
+    for points in (ring, dense[:1] + dense[:0:-1]):
+        roof = rotate(Polygon(points, [hole]), 19, origin=(0, 0))
+        gdf, _ = overlay_inputs([roof])
+        assert op(gdf, tolerance=2, angle_tolerance=30)['review'].review_reason.tolist() == ['area_change']
+        for limits in (dict(max_area_change=.1), dict(min_edge=10), dict(angle_tolerance=7), dict(direction=0)):
+            rejected = op(gdf, **{**settings, **limits})['review']
+            assert_geodataframe_equal(rejected.drop(columns='review_reason'), gdf)
+        result = op(gdf, **settings)['result'].geometry.iloc[0]
+        walls = np.diff(result.exterior.coords, axis=0)
+        assert len(walls) == 4 and np.allclose((walls * np.roll(walls, 1, axis=0)).sum(axis=1), 0)
+        assert result.interiors[0].equals_exact(roof.interiors[0], 0)
+        assert result.symmetric_difference(roof).area < .12 * roof.area
+        results.append(result)
+    assert results[0].equals_exact(results[1], 1e-10, normalize=True)
+
+    # The remeasured wall can cross a hole in the valid imagery.
+    gap = result.difference(roof).representative_point().buffer(.01)
+    assert gap.within(result) and gap.disjoint(roof)
+    coverage, _ = overlay_inputs([box(-20, -20, 20, 20).difference(gap)])
+    assert op(gdf, coverage=coverage, **settings)['review'].review_reason.tolist() == ['coverage']
+
+
 def test_building_regularize_adaptive_retains_triangle_diagonal_and_staircase():
     op = get_operator('building_regularize')
     triangle = Polygon([(0, 0), (16, 0), (0, 16)])
