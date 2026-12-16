@@ -128,8 +128,8 @@ class HostedElasticsearchGateTest(unittest.TestCase):
         result = self.run_gate()
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         trace = self.host.trace.read_text()
-        sequence = ('infra-up', 'elasticsearch-fixture:start', 'start:-meta', 'start:-manager', 'start:-develop', 'make:build-images', 'docker-run:addp-elasticsearch-online-runtime',
-                    'playwright install --with-deps chromium', '--suite elasticsearch-consumer-flow',
+        sequence = ('infra-up', 'elasticsearch-fixture:start', 'start:-security', 'start:-meta', 'start:-manager', 'start:-develop', 'make:build-images', 'docker-run:addp-elasticsearch-online-runtime',
+                    'playwright install --with-deps chromium', '--suite elasticsearch-consumer-flow --wait-protection-owners develop,manager',
                     'engine-register', '--prepare-data-access', 'make:test-online ONLINE_SUITE=elasticsearch-consumer-flow', '--cleanup-data-access',
                     'docker-rm:addp-elasticsearch-online-runtime', 'application-stop', 'elasticsearch-fixture:stop', 'infra-down')
         indices = [trace.index(step) for step in sequence]
@@ -150,6 +150,11 @@ class HostedElasticsearchGateTest(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertTrue(self.host.trace.is_file(), result.stderr)
                 trace = self.host.trace.read_text()
+                if 'ADDP_TEST_IDENTITY_FAIL' in flags:
+                    self.assertIn('--wait-protection-owners develop,manager', trace)
+                    self.assertNotIn('engine-register', trace)
+                    self.assertNotIn('--prepare-data-access', trace)
+                    self.assertNotIn('make:test-online', trace)
                 if 'ADDP_TEST_SUITE_FAIL' in flags or 'ADDP_TEST_ACCESS_FAIL' in flags:
                     self.assertEqual(trace.count('--cleanup-data-access'), 1)
                 self.assertIn('elasticsearch-fixture:stop', trace)
