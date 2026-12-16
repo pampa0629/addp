@@ -28,7 +28,9 @@ import (
 	"github.com/addp/system/internal/testsupport"
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/ory/fosite"
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
@@ -497,7 +499,48 @@ func TestIAMOAuthClientCredentialsAuthContextAgainstPostgres(t *testing.T) {
 	if observerStatus != "disabled" || revokedVersion <= observerVersion || metaStatus != "active" {
 		t.Fatalf("observer=%s version=%d/%d business=%s", observerStatus, revokedVersion, observerVersion, metaStatus)
 	}
+	assertServiceGrantSerialization(t, db, tenantID, metaPrincipalID)
 	assertServiceTokenDatabaseClockAgainstPostgres(t, db, router, rotatedSecrets["addp-meta"], tenantID)
+}
+
+// A concurrent tenant mutation must not change the principal version between
+// loading the grant and creating its token family. Probe from a second session.
+func assertServiceGrantSerialization(t *testing.T, db *gorm.DB, tenantID, principalID int64) {
+	t.Helper()
+	storage, err := iamoauth.NewStorage(db, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := storage.GetClient(t.Context(), "addp-meta")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, scope := range []string{"tenant", "platform"} {
+		t.Run("serialize_service_grant_"+scope, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			tx, err := storage.BeginTX(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer storage.Rollback(tx)
+			request := &fosite.AccessRequest{GrantTypes: fosite.Arguments{"client_credentials"}, Request: fosite.Request{
+				Client: client, Session: iamoauth.NewIAMSession(), RequestedScope: fosite.Arguments{"addp.api"}, RequestedAudience: fosite.Arguments{"addp.api"},
+			}}
+			kind, id := "platform", ""
+			if scope == "tenant" {
+				kind, id = "", strconv.FormatInt(tenantID, 10)
+			}
+			if err := storage.PopulateServiceCredentialSession(tx, request, kind, id); err != nil {
+				t.Fatal(err)
+			}
+			err = db.WithContext(ctx).Exec("SELECT id FROM system.principals WHERE id = ? FOR UPDATE NOWAIT", principalID).Error
+			var lockErr *pgconn.PgError
+			if !errors.As(err, &lockErr) || lockErr.Code != "55P03" {
+				t.Fatalf("expected competing principal writer to encounter lock_not_available, got %v", err)
+			}
+		})
+	}
 }
 
 // Shift only this test connection's explicit clock projections. The host and

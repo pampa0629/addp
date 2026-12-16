@@ -22,7 +22,7 @@ type ReadBoundary struct {
 	store         ProjectionFreshener
 	db            *gorm.DB
 	instance      string
-	observeTenant func(int64)
+	waitForTenant func(context.Context, int64) error
 	// Only entries whose local output is finished are eligible for retry.
 	finished sync.Map
 }
@@ -31,15 +31,29 @@ func NewReadBoundary(store ProjectionFreshener, db *gorm.DB, instance string) *R
 	return &ReadBoundary{store: store, db: db, instance: instance}
 }
 
-// SetTenantObserver connects the background projection runner before serving reads.
-func (b *ReadBoundary) SetTenantObserver(observe func(int64)) {
-	b.observeTenant = observe
+// SetTenantWaiter connects the single background projection runner.
+func (b *ReadBoundary) SetTenantWaiter(wait func(context.Context, int64) error) {
+	b.waitForTenant = wait
 }
 
 func (b *ReadBoundary) BeginRead(ctx context.Context, tenantID int64) (func(), error) {
 	if b == nil || b.store == nil || b.db == nil || b.instance == "" || tenantID <= 0 {
 		return nil, ErrRequired
 	}
+	end, err := b.beginRead(ctx, tenantID)
+	if !errors.Is(err, projectionstore.ErrNotInitialized) || b.waitForTenant == nil {
+		return end, err
+	}
+	// Do not hold the failed read across the acknowledgement barrier.
+	waitCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if waitErr := b.waitForTenant(waitCtx, tenantID); waitErr != nil {
+		return nil, errors.Join(err, waitErr)
+	}
+	return b.beginRead(ctx, tenantID)
+}
+
+func (b *ReadBoundary) beginRead(ctx context.Context, tenantID int64) (func(), error) {
 	row := models.ProtectionRead{ReadID: uuid.NewString(), TenantID: tenantID, ProcessInstanceID: b.instance, StartedAt: time.Now().UTC()}
 	inserted := false
 	err := b.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -66,9 +80,6 @@ func (b *ReadBoundary) BeginRead(ctx context.Context, tenantID int64) (func(), e
 	})
 	if err := b.store.EnsureCurrent(ctx, tenantID); err != nil {
 		end()
-		if errors.Is(err, projectionstore.ErrNotInitialized) && b.observeTenant != nil {
-			b.observeTenant(tenantID)
-		}
 		return nil, fmt.Errorf("%w: %w", ErrRequired, err)
 	}
 	return end, nil

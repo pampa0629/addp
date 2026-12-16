@@ -151,6 +151,58 @@ func completedFixtureResult(t *testing.T, run *Run) execution.CleanupReceipt {
 	return receipt
 }
 
+type cleanupPollCounter struct {
+	logger.Interface
+	statements int
+}
+
+func (c *cleanupPollCounter) Trace(context.Context, time.Time, func() (string, int64), error) {
+	c.statements++
+}
+
+func TestIdleCleanupPollIsScopedAndRecoversRunningChild(t *testing.T) {
+	f := newRuntimeFixture(t)
+	ctx, db := t.Context(), f.runner.DB
+	f.runner.Handle = func(context.Context, *Run) error { t.Fatal("unexpected dispatch"); return nil }
+
+	// Another owner's pending task must not start a recovery transaction here.
+	f.runner.Owner = "asset"
+	counter := &cleanupPollCounter{Interface: db.Logger}
+	db.Logger = counter
+	if err := f.runner.step(ctx, "idle"); err != nil {
+		t.Fatal(err)
+	}
+	db.Logger = counter.Interface
+	if counter.statements != 1 {
+		t.Errorf("idle cleanup issued %d statements, want one", counter.statements)
+	}
+
+	f.runner.Owner = "meta"
+	id := execution.PendingIdentity{ExecutionID: f.child.ExecutionID, TenantID: 7, Module: "meta", TaskType: execution.TaskTypeCleanupExecutor, Source: execution.ModuleSystem}
+	_, lease, err := execution.ClaimCleanupChild(ctx, db, id, execution.ClaimOptions{
+		Module: id.Module, TaskType: id.TaskType, Source: id.Source, WorkerID: "other", LeaseDuration: time.Minute, RequireAuthorization: true,
+	}, nil)
+	if err != nil || lease == nil {
+		t.Fatal("claim", err)
+	}
+	if err := f.runner.step(ctx, "idle"); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.readChild(t); got.Status != execution.ExecutionStatusRunning {
+		t.Fatalf("live child changed: %s", got.Status)
+	}
+	if err := db.Model(&execution.TaskExecution{}).Where("execution_id = ?", id.ExecutionID).
+		Update("lease_expires_at", time.Now().UTC().Add(-time.Minute)).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := f.runner.step(ctx, "idle"); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.readChild(t); got.Status != execution.ExecutionStatusFailed || got.ErrorDetails["code"] != "cleanup_lease_expired" {
+		t.Fatalf("expired child missed: %s %v", got.Status, got.ErrorDetails)
+	}
+}
+
 func TestOwnerCannotRunWithoutAuthorityOrAfterParentClosure(t *testing.T) {
 	f := newRuntimeFixture(t)
 	f.denyClaim = true
