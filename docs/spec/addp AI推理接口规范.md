@@ -369,7 +369,7 @@ Develop 在当前租约下冻结租户、执行 UUID、授权、尝试次数、�
 
 运行时将 `runtime.semantic_execution` 原样传给 check。window 使用同一绑定作为 `execution`，另传 `width`、`height`、`rgb`（逐行交错 RGB8 的 Base64，边长必须等于模型窗口且不超过 1024）。check 返回模型信息，window 另返回 `scores`（逐行小端 float32 概率的 Base64）。接口不接受模型路径、上游端点或存储凭据。
 
-`instance_segment` 是工作流算子。它与 `semantic_segment` 共用上述 CPU 像素推理接口、档案和服务权限。只有实例算子的执行绑定带有 `instance: true`。Develop 从已验证的三节点工作流生成绑定并在回查时核对算子，宿主同时检查派发摘要、算子和绑定。租户模型标签列表不加载模型包，也不承诺具有实例通道。
+`instance_segment` 是工作流算子。它与 `semantic_segment` 共用上述 CPU 像素推理接口、档案和服务权限。只有实例算子的执行绑定带有 `instance: true`。[建筑候选复核](workflow/智能计算工作流.md#建筑候选复核)使用语义前景平面，宿主检查前景标签，候选几何不传给 Inference。Develop 从已验证的工作流生成绑定并在回查时核对档案和推理模式，宿主同时检查派发摘要、算子和绑定。租户模型标签列表不加载模型包，也不承诺具有实例通道。
 
 - 默认响应只含一个前景概率平面，原有任务和包保持原输出。实例任务要求核准包清单在 `output` 下显式声明 `"instance":{"channel":3,"marker":"center","threshold":0.4,"min_pixels":30}`，数值仅为示例。通道从 0 起算，须在输出范围内且与 `used_channel` 不同。标记类型限 `center` 或 `distance`，阈值严格介于 0 和 1 之间，最小工作像元数为正 Int32。导入时校验字段、真实图签名及所有通道样本。修改清单须更新整包摘要并重新核准。
 - 实例预检和窗口返回的 `model.instance` 仅含 `marker`、`threshold`、`min_pixels`。缺少声明时返回 409。窗口 `scores` 按前景、标记顺序连续编码两个经 sigmoid 转换的平面，每平面 `width × height` 个概率。各窗口的模型信息须与预检结果一致。工作流按[分块与实例编号规则](workflow/智能计算工作流.md#分块坐标和失败处理)生成栅格。

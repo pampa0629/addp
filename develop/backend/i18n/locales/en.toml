@@ -775,8 +775,20 @@ other = "This task cannot currently execute. Review and correct its parameters o
 [develop.workflow.parameters_invalid]
 other = "Invalid workflow parameters. Review the node parameters"
 
+[develop.candidate.source_label]
+other = "Candidate buildings"
+
+[develop.candidate.source_description]
+other = "Select a GeoJSON file containing candidate polygons and their attributes."
+
+[develop.candidate.target_label]
+other = "Review output directory"
+
+[develop.candidate.target_description]
+other = "Create a .geojson file in a mounted directory with every candidate and its review decision."
+
 [develop.semantic.workflow_invalid]
-other = "Connect one semantic or instance segmentation operator between the image reader and writer. Select a model and a downsampling factor of 1, 2 or 4. Leave the threshold blank or enter a value strictly between 0 and 1."
+other = "Connect the image reader to a segmentation operator and a raster writer. For building review, connect both the image and candidate readers and save as GeoJSON. Select a model and a downsampling factor of 1, 2 or 4. Leave the threshold blank or enter a value strictly between 0 and 1."
 
 [develop.semantic.source_label]
 other = "Input image"

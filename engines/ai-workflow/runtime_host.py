@@ -19,9 +19,9 @@ from addp_common.client.runtime_registration import (
     runtime_advertised_port,
 )
 from addp_common.httptrace.client import trace_sync_transport
-from addp_common.workflow_runtime import validate_workflow_def
+from addp_common.workflow_runtime import WorkflowValidationError, validate_workflow_def
 from segmentation import InstanceSpec, Model
-from workflow import Execution, operators
+from workflow import Execution, operators, workflow_shape
 
 CLIENT_ID = "addp-ai-workflow"
 LOG = logging.getLogger(__name__)
@@ -76,7 +76,7 @@ def registration(port):
     if not host:
         raise ValueError("missing RUNTIME_HOST")
     return dict(engine_type="ai_workflow", name="AI Workflow", is_builtin=True,
-                description="本地影像语义分割与实例分割",
+                description="本地影像语义分割、实例分割与建筑候选复核",
                 connection_info=dict(protocol="http", host=host, port=runtime_advertised_port(port)),
                 capabilities=dict(schema_version="engine.capabilities/v1", engine_type="ai_workflow",
                                   engine_family="workflow", compute=dict(workflow=workflow)))
@@ -174,11 +174,14 @@ class Host:
         if binding.get("dispatch_sha256") != digest:
             raise PermissionError
         tasks = validate_workflow_def(body["workflow_def"], operator_ids={op["id"] for op in operators()})
-        params = {task["operator"]: task["params"] for task in tasks}
         instance = binding.get("instance", False)
-        op = "instance_segment" if instance else "semantic_segment"
-        if type(instance) is not bool or len(tasks) != 3 or set(params) != {"raster_load", op, "raster_save"}:
+        if type(instance) is not bool:
             raise PermissionError
+        try:
+            by_op, op, save = workflow_shape(tasks, instance)
+        except WorkflowValidationError:
+            raise PermissionError from None
+        params = {key: task["params"] for key, task in by_op.items()}
         segment = params[op]
         profile = binding.get("profile")
         if (not isinstance(profile, dict) or profile.get("schema_version") != "addp.inference/v1"
@@ -222,5 +225,6 @@ class Host:
             return model_info(response), scores
 
         return Execution(tenant, auth["id"], model, params["raster_load"].get("access_plan"),
-                         params["raster_save"].get("access_plan"), check, predict,
-                         scale=segment.get("scale", 1), threshold=segment.get("threshold"))
+                         params[save].get("access_plan"), check, predict,
+                         scale=segment.get("scale", 1), threshold=segment.get("threshold"),
+                         candidate_plan=params.get("candidate_load", {}).get("access_plan"))

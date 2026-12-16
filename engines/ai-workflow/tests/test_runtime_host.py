@@ -18,6 +18,7 @@ import pytest
 from flask import Flask, jsonify, request
 from werkzeug.serving import make_server
 
+from test_building_review import review_plans, ring, write_features
 from test_pipeline import MODEL, image, plans, red
 
 ENTRY = Path(__file__).resolve().parents[1] / "runtime_server.py"
@@ -44,8 +45,11 @@ def identity(token):
                            expires_at=issued if token == "expired" else "2099-01-01T00:00:00Z"))
 
 
-def dispatch(src, dst, origin, *, instance=False):
-    _, body = plans(src, dst, MODEL, red)
+def dispatch(src, dst, origin, *, instance=False, polygons=None):
+    if polygons is None:
+        _, body = plans(src, dst, MODEL, red)
+    else:
+        _, body = review_plans(src, polygons, dst)
     if instance:
         body["workflow_def"]["tasks"][1]["operator"] = "instance_segment"
     body["input_data"] = {}
@@ -171,8 +175,9 @@ def test_host_dispatch_and_status(tmp_path, runtime):
     assert payload["capabilities"]["compute"]["workflow"]["runtime_api"] == "addp.workflow/v1"
     assert payload["connection_info"]["port"] == client.base_url.port
     items = client.get("/api/operators").json()["operators"]
-    assert {op["id"] for op in items} == {"raster_load", "semantic_segment", "instance_segment", "raster_save"}
-    assert len(items) == 4
+    assert {op["id"] for op in items} == {"raster_load", "semantic_segment", "instance_segment", "raster_save",
+                                              "candidate_load", "building_review", "candidate_save"}
+    assert len(items) == 7
     # The shared Go operator descriptor decodes enum into []string.
     params = {p["name"]: p for item in items for p in item["parameters"]}
     assert all(isinstance(v, str) for p in params.values() for v in p.get("enum", []))
@@ -272,3 +277,28 @@ def test_unconfigured_service_disabled():
     env = dict(os.environ, AI_WORKFLOW_SERVICE_CLIENT_SECRET="")
     proc = subprocess.run([sys.executable, str(ENTRY)], env=env, timeout=10, capture_output=True)
     assert proc.returncode != 0 and b"disabled" in proc.stderr
+
+
+def test_review_binds_both_inputs_and_publishes_only_counts(tmp_path, runtime):
+    state, client = runtime
+    src, polygons, dst = tmp_path / "in.tif", tmp_path / "in.geojson", tmp_path / "out.geojson"
+    image(src)
+    write_features(polygons, [[ring(1, 1, 5, 6)]])
+    body = dispatch(src, dst, state.origin, polygons=polygons)
+    state.binding = body["runtime"]["semantic_execution"]
+    forged = json.loads(json.dumps(body))
+    forged["workflow_def"]["tasks"][3]["params"]["access_plan"]["source"]["access"]["path"] = "/other.geojson"
+    assert client.post("/api/workflow", json=forged, headers=AUTH).status_code == 403
+    assert client.post("/api/operators/building_review/invoke", headers=AUTH).status_code == 403
+    assert state.calls == 0
+    response = client.post("/api/workflow", json=body, headers=AUTH)
+    assert response.status_code == 202
+    path = "/api/executions/" + response.json()["execution_id"]
+    for _ in range(200):
+        status = client.get(path, headers=AUTH).json()
+        if status["status"] not in ("pending", "running"):
+            break
+        time.sleep(.02)
+    assert status["status"] == "success" and state.windows == 1
+    assert status["result"]["candidate_count"] == 1 and "geometry" not in json.dumps(status)
+    assert json.loads(dst.read_text())["features"][0]["properties"]["building_pixels"] == 20
