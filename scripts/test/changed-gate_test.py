@@ -258,6 +258,9 @@ class ChangedGateTest(unittest.TestCase):
             self.assertTrue(MODULE.documentation_only(files))
         self.assertTrue(MODULE.documentation_only(["AGENTS.md"]))
         self.assertTrue(MODULE.documentation_only(["system/CLAUDE.md"]))
+        self.assertTrue(MODULE.documentation_only(["AGENTS.md", "scripts/CLAUDE.md", "CLAUDE.md", "manager/CLAUDE.md"]))
+        for other in ("scripts/ci/CLAUDE.md", "scripts/README.md", "scripts/dev/start.sh", "scripts/CLAUDE.md.py"):
+            self.assertFalse(MODULE.documentation_only(["scripts/CLAUDE.md", other]))
         self.assertTrue(MODULE.documentation_only(["common/CLAUDE.md", "common/README.md"]))
         self.assertFalse(MODULE.documentation_only(["common/format/README.md"]))
         self.assertTrue(MODULE.documentation_only(["common-frontend/docs/components/资源定位与树组件.md"]))
@@ -725,7 +728,10 @@ class ChangedGateTest(unittest.TestCase):
         base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
         document = self.repository / "AGENTS.md"
         document.write_text("# 协作约定\n\n[标准入口](Makefile)\n", encoding="utf-8")
-        subprocess.run(["git", "add", "AGENTS.md"], cwd=self.repository, check=True)
+        guide = self.repository / "scripts/CLAUDE.md"
+        guide.parent.mkdir(exist_ok=True)
+        guide.write_text("[协作约定](../AGENTS.md#协作约定)\n")
+        subprocess.run(["git", "add", "AGENTS.md", "scripts/CLAUDE.md"], cwd=self.repository, check=True)
         subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "instructions"],
                        cwd=self.repository, check=True)
 
