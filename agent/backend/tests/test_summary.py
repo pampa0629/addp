@@ -1,5 +1,6 @@
 import unittest
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -88,6 +89,31 @@ class SummaryPersistenceTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn('complete-message-8\n', prompt)
             self.assertNotIn('complete-message-1\n', prompt)
             self.assertNotIn('cancelled-private-prefix', prompt)
+
+    async def test_summary_boundary_follows_the_same_order_as_recent_history(self):
+        stamp = datetime(2026, 12, 1)
+        with DatabaseSession(self.engine) as database:
+            for index in range(1, 27):
+                database.get(Message, index).created_at = stamp + timedelta(seconds=27-index)
+            database.commit()
+        model = SimpleNamespace(ainvoke=AsyncMock(return_value=SimpleNamespace(content='merged goal')))
+        with patch('utils.summary.AsyncSessionLocal', new=self.database), \
+             patch('utils.summary.get_llm', return_value=model):
+            await maybe_update_summary(1)
+            self.assertEqual(self.persisted(), ('merged goal', 22))
+            prompt = model.ainvoke.await_args.args[0][0].content
+            self.assertLess(prompt.index('complete-message-26'), prompt.index('complete-message-22'))
+            self.assertNotIn('complete-message-21', prompt)
+            with DatabaseSession(self.engine) as database:
+                database.add(Message(id=27, session_id=1, role='user', content='newest',
+                                     created_at=stamp + timedelta(minutes=1)))
+                database.commit()
+            await maybe_update_summary(1)
+            self.assertEqual(self.persisted(), ('merged goal', 21))
+            prompt = model.ainvoke.await_args.args[0][0].content
+            self.assertIn('complete-message-21', prompt)
+            self.assertNotIn('complete-message-22', prompt)
+            self.assertNotIn('newest', prompt)
 
     async def test_empty_or_failed_model_preserves_summary_and_watermark_without_private_logs(self):
         for result in (SimpleNamespace(content='  '), RuntimeError('private-provider-error')):

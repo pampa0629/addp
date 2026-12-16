@@ -19,3 +19,16 @@ func WithConfigString(db *gorm.DB, path string, values ...string) *gorm.DB {
 		return unsupported
 	}
 }
+
+// WithoutContinuousMetadataSQL is true only for a missing top-level marker.
+// A present JSON null still identifies continuous metadata, just as in Go.
+func WithoutContinuousMetadataSQL(db *gorm.DB) string {
+	switch db.Dialector.Name() {
+	case "postgres":
+		return "NOT COALESCE(jsonb_exists(metadata, 'continuous'), false)"
+	case "mysql":
+		return "JSON_TYPE(JSON_EXTRACT(metadata, '$.continuous')) IS NULL"
+	default:
+		return "json_type(metadata, '$.continuous') IS NULL"
+	}
+}

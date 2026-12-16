@@ -36,6 +36,14 @@ func TestExecutionQuerySQL(t *testing.T) {
 			if stmt.Error != nil || !strings.Contains(sql, tc.guard+" AND "+tc.match) || !reflect.DeepEqual(stmt.Statement.Vars, []any{tc.path, tc.path, "中文'?", "null"}) {
 				t.Fatalf("predicate %s vars %v err=%v", sql, stmt.Statement.Vars, stmt.Error)
 			}
+			condition := WithoutContinuousMetadataSQL(db)
+			guard := "jsonb_exists(metadata, 'continuous')"
+			if db.Dialector.Name() == "mysql" {
+				guard = "JSON_TYPE(JSON_EXTRACT(metadata, '$.continuous'))"
+			}
+			if !strings.Contains(condition, guard) {
+				t.Fatalf("unexpected mode predicate %q", condition)
+			}
 			// Capture the production date and read-scope predicates before the
 			// dry-run row callback. The SQLite result fixture has no INTERVAL syntax.
 			var trend string
@@ -63,6 +71,22 @@ func TestExecutionQuerySQL(t *testing.T) {
 
 func testConfigStringTypes(t *testing.T, db *gorm.DB) {
 	t.Helper()
+	for _, tc := range []struct {
+		metadata any
+		absent   bool
+	}{
+		{nil, true}, {`{}`, true}, {`{"continuous":null}`, false}, {`{"continuous":{}}`, false},
+	} {
+		source := "(SELECT ? AS metadata) AS sample"
+		if db.Dialector.Name() == "postgres" {
+			source = "(SELECT CAST(? AS jsonb) AS metadata) AS sample"
+		}
+		var count int64
+		err := db.Table(source, tc.metadata).Where(WithoutContinuousMetadataSQL(db)).Count(&count).Error
+		if err != nil || (count == 1) != tc.absent {
+			t.Errorf("metadata %v: count=%d, want absent=%v, err=%v", tc.metadata, count, tc.absent, err)
+		}
+	}
 	for _, tc := range []struct {
 		literal, value string
 		match          bool

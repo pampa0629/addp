@@ -1,6 +1,7 @@
 package execution
 
 import (
+	"cmp"
 	"slices"
 	"testing"
 	"time"
@@ -88,6 +89,23 @@ func assertQueryResults(t *testing.T, reader *gorm.DB, kind string, ids []string
 	if err != nil || empty.Total != 0 || empty.AvgExecutionTimeMs != 0 {
 		t.Fatalf("empty scope=%+v: %v", empty, err)
 	}
+	var latest []string
+	roots := LatestRootIDs(reader.Where("task_type = ?", kind))
+	if err := reader.Model(&TaskExecution{}).Where("id IN (?)", roots).Pluck("execution_id", &latest).Error; err != nil || !slices.Equal(latest, ids[:1]) {
+		t.Fatalf("latest root by creation order: %v: %v", latest, err)
+	}
+	// Read the allocated keys independently. A node change can hand out
+	// lower IDs even when the insertion succeeded later.
+	var ties []TaskExecution
+	if err := reader.Select("id,execution_id").Where("execution_id IN ?", ids[:3]).Find(&ties).Error; err != nil || len(ties) != 3 {
+		t.Fatalf("tied executions=%d: %v", len(ties), err)
+	}
+	slices.SortFunc(ties, func(a, b TaskExecution) int { return cmp.Compare(b.ID, a.ID) })
+	wantPage := []string{ties[0].ExecutionID, ties[1].ExecutionID, ties[2].ExecutionID, ids[3]}
+	latestChild := wantPage[0]
+	if latestChild == ids[0] {
+		latestChild = wantPage[1]
+	}
 	var got []string
 	for index, want := range []int{2, 2, 0} {
 		page := index + 1
@@ -100,7 +118,7 @@ func assertQueryResults(t *testing.T, reader *gorm.DB, kind string, ids []string
 			got = append(got, row.ExecutionID)
 		}
 	}
-	if !slices.Equal(got, []string{ids[2], ids[1], ids[0], ids[3]}) {
+	if !slices.Equal(got, wantPage) {
 		t.Fatalf("page identity/order: %v from %v", got, ids)
 	}
 	var matches []string
@@ -123,10 +141,10 @@ func assertQueryResults(t *testing.T, reader *gorm.DB, kind string, ids []string
 		Select("p.execution_id, COUNT(c.execution_id) AS children, COUNT(DISTINCT c.status) AS states, MAX(CASE WHEN c.rn=1 THEN c.execution_id END) AS latest").
 		Joins("LEFT JOIN (?) AS c ON c.tenant_id=p.tenant_id AND c.parent_execution_id=p.execution_id", ranked).
 		Where("p.tenant_id=? AND p.task_type=? AND p.parent_execution_id IS NULL", 7, kind).
-		Group("p.id,p.execution_id").Order("p.id").Session(&gorm.Session{})
+		Group("p.id,p.execution_id,p.created_at").Order("p.created_at DESC,p.id DESC").Session(&gorm.Session{})
 	err = parentGroups.Scan(&groups).Error
 	if err != nil || len(groups) != 2 ||
-		groups[0].ExecutionID != ids[0] || groups[0].Children != 2 || groups[0].States != 1 || groups[0].Latest == nil || *groups[0].Latest != ids[2] ||
+		groups[0].ExecutionID != ids[0] || groups[0].Children != 2 || groups[0].States != 1 || groups[0].Latest == nil || *groups[0].Latest != latestChild ||
 		groups[1].ExecutionID != ids[3] || groups[1].Children != 0 || groups[1].States != 0 || groups[1].Latest != nil {
 		t.Fatalf("ranked groups=%+v: %v", groups, err)
 	}

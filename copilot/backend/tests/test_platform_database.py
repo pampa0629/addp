@@ -1,7 +1,8 @@
+import asyncio
 import os
 import subprocess
 import sys
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from sqlalchemy import make_url
@@ -81,3 +82,36 @@ def test_mysql_protocol_deployment_binding(monkeypatch, selected, asynchronous):
                 verify(connection, None)
         cursor.execute.assert_called_once_with("SELECT VERSION()")
         cursor.close.assert_called_once()
+
+
+@pytest.mark.parametrize("failure", ["acquire", "commit", "release", "lost", None])
+def test_mysql_migration_session(failure):
+    from addp_common.infra.schema import prepare_schema
+
+    conn = Mock()
+    conn.dialect.name = "mysql"
+    conn.invalidate = AsyncMock()
+    conn.execute = AsyncMock(return_value=Mock())
+    conn.execute.return_value.one_or_none.return_value = (0, 0)
+    conn.commit = AsyncMock(side_effect=[None, OSError("commit response lost") if failure == "commit" else None])
+    acquire = OSError("acquire response lost") if failure == "acquire" else 1
+    release = {"release": OSError("release response lost"), "lost": 0, "commit": None}.get(failure, 1)
+    conn.scalar = AsyncMock(side_effect=["copilot", acquire, 1, release])
+    apply = AsyncMock()
+    work = prepare_schema(conn, "copilot", 1, apply)
+    if failure is None:
+        asyncio.run(work)
+        conn.invalidate.assert_not_awaited()
+    else:
+        error = RuntimeError if failure == "lost" else OSError
+        with pytest.raises(error, match="lock lost" if failure == "lost" else failure + " response lost"):
+            asyncio.run(work)
+        conn.invalidate.assert_awaited_once()
+    queries = [str(call.args[0]) for call in conn.scalar.await_args_list]
+    assert sum("GET_LOCK(" in sql for sql in queries) == 1
+    assert sum("RELEASE_LOCK(" in sql for sql in queries) == (failure not in ("acquire", "commit"))
+    if failure == "acquire":
+        apply.assert_not_awaited()
+    else:
+        apply.assert_awaited_once_with(conn, 0)
+    assert conn.commit.await_count == (0 if failure == "acquire" else 2)

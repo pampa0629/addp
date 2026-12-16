@@ -144,7 +144,7 @@ AgentRun 可观测事实分为：
 
 - `runs.metrics`：由 step/event 计算的协议调用数、step 数、失败 step 数、事件数、文本字符数和运行时长；不伪造 Provider 未返回的 token usage。
 - `runs.context_metrics`：记录本次 Runtime 重建选入、遗漏、截断的消息数和字符预算，不复制消息正文。
-- `sessions.summary_message_id`：已压缩的早期消息水位，摘要只合并水位后的新早期消息。
+- `sessions.summary_message_id`：已压缩的最后一条消息 ID。按该消息在本会话中的 `(created_at, id)` 位置续读，与最近完整消息窗口同序。只合并窗口之前尚未压缩的完整消息，不用 ID 大小推断先后。
 
 上下文唯一预算为最近 20 条消息、单条 6000 字符、消息总计 24000 字符和摘要 2000 字符，从最新消息向前分配。错误字段唯一使用 `error_source=client|runtime|tool|owner|protocol` + `error_code` + 最多 1000 字符的受限 `error_message`，不保留 `error_type`。
 

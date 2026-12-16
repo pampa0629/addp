@@ -13,6 +13,18 @@ import (
 	"gorm.io/gorm"
 )
 
+// NewestFirst resolves creation time ties without assuming ID allocation order across nodes.
+const NewestFirst = "created_at DESC, id DESC"
+
+// LatestRootIDs ranks roots within the caller's scope, before any mode or status
+// filter. Otherwise a task that changed mode could expose an obsolete execution.
+func LatestRootIDs(scope *gorm.DB) *gorm.DB {
+	ranked := scope.Session(&gorm.Session{}).Model(&TaskExecution{}).
+		Select("id, ROW_NUMBER() OVER (PARTITION BY tenant_id, module, task_type, source_task_id ORDER BY " + NewestFirst + ") AS rn").
+		Where("parent_execution_id IS NULL AND source_task_id IS NOT NULL AND source_task_id <> ''")
+	return scope.Session(&gorm.Session{NewDB: true}).Table("(?) AS ranked_roots", ranked).Select("id").Where("rn = 1")
+}
+
 // TaskExecutionRepository 统一执行记录仓库
 type TaskExecutionRepository struct {
 	db *gorm.DB
@@ -170,7 +182,7 @@ func (r *TaskExecutionRepository) List(ctx context.Context, filter TaskExecution
 		if err := query.Count(&total).Error; err != nil {
 			return err
 		}
-		return query.Order("created_at DESC, id DESC").
+		return query.Order(NewestFirst).
 			Offset((filter.Page - 1) * filter.PageSize).
 			Limit(filter.PageSize).
 			Find(&executions).Error
@@ -286,7 +298,7 @@ func (r *TaskExecutionRepository) GetRunningExecutions(ctx context.Context, tena
 		query = query.Where("tenant_id = ?", tenantID)
 	}
 	err := query.
-		Order("created_at DESC").
+		Order(NewestFirst).
 		Find(&executions).Error
 	return executions, err
 }
