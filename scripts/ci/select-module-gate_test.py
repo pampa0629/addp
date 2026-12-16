@@ -1154,10 +1154,17 @@ class SelectModuleGateTest(unittest.TestCase):
         check(self.commit(MODULE.CHANGE_SELECTOR, docs), "selector", "backend-only")
         check(self.commit(MODULE.CHANGE_SELECTOR, docs.replace('scope = "full"', 'scope = "other"')),
               "full", "standard")
-        self.commit(MODULE.CHANGE_SELECTOR, rules)
+        before_maintenance = self.commit(MODULE.CHANGE_SELECTOR, rules)["ADDP_CI_HEAD"]
         maintenance = self.commit(MODULE.MODULE_SELECTOR, source.replace('"common-opengauss",', '"common-new",', 1))
         check(maintenance, "selector", "backend-only")
+        # The original base includes Online registration edits. The immediate
+        # parent isolates the exact same module change from that mixed diff.
+        self.assertIn("selector_suite=all", output.read_text().splitlines())
         check(maintenance | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": self.base}, "selector", "backend-only")
+        for event in ("pull_request", "push"):
+            check(maintenance | {"ADDP_CI_EVENT": event, "ADDP_CI_BEFORE": before_maintenance,
+                                 "ADDP_CI_PR_BASE": before_maintenance}, "selector", "backend-only")
+            self.assertIn("selector_suite=module-source", output.read_text().splitlines())
         check(maintenance | {"ADDP_CI_EVENT": "workflow_dispatch"}, "full", "standard")
         check(maintenance | {"ADDP_CI_EVENT": "schedule"}, "full", "standard")
         check(self.commit(MODULE.MODULE_SELECTOR, source.replace("if frontend:", "if not frontend:")),
@@ -1186,7 +1193,7 @@ class SelectModuleGateTest(unittest.TestCase):
             MODULE.select_owner_go_runners(self.repository, env)
             fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
             self.assertEqual(fields["platform_checks"], expected)
-            self.assertEqual(fields.get("selector_suite"), "all" if expected == "selector" else None)
+            self.assertEqual(fields.get("selector_suite"), "change-source" if expected == "selector" else None)
             self.assertEqual(fields["frontend_scope"], "backend-only" if expected == "selector" else "standard")
 
         self.commit("docs/spec/testing/CI与交付规范.md")

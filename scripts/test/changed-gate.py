@@ -786,7 +786,7 @@ def selector_checks_only(repository: Path, base: str, head: str, files: list[str
     selector = "scripts/ci/select-module-gate.py"
     change = "scripts/test/changed-gate.py"
     controls = {selector, "scripts/ci/select-module-gate_test.py", change, "scripts/test/changed-gate_test.py"}
-    # The selector gate runs the full Online registration tests and validator.
+    # Changes to Online registration itself retain its complete suite.
     controls.update(path for path in REGISTRATION_ONLY_FILES if path.startswith("scripts/ci/"))
     changed = set(files) - {"docs/spec/testing/CI与交付规范.md"}
     if not changed or not changed <= controls:
@@ -979,18 +979,21 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
         if base and platform_checks == "full" and (targets := platform_online_targets(files)):
             output.write(f"online_targets={' '.join(targets)}\n")
         if platform_checks == "selector":
-            # Only narrow the existing selector gate. A change to either
-            # shared selector or a mixed maintenance PR keeps all consumers.
             controls = set(files) - {"docs/spec/testing/CI与交付规范.md"}
+            module = "scripts/ci/select-module-gate.py"
+            change = "scripts/test/changed-gate.py"
+            tests = {"scripts/ci/select-module-gate_test.py": "module-test",
+                     "scripts/test/changed-gate_test.py": "change-test"}
             suite = "all"
-            if controls == {"scripts/ci/select-module-gate_test.py"}:
-                suite = "module-test"
-            elif controls == {"scripts/test/changed-gate_test.py"}:
-                suite = "change-test"
+            if controls and controls <= tests.keys():
+                suite = tests[next(iter(controls))] if len(controls) == 1 else "selector-tests"
             elif controls and controls <= {"scripts/ci/check-online-ci-registration.py",
                                            "scripts/ci/check-online-ci-registration_test.py"}:
                 # changed-gate imports the Online curvature selector.
                 suite = "online"
+            elif controls.intersection({module, change}) and controls <= tests.keys() | {module, change}:
+                # Only changed-gate is imported by the T2 owner/plan fixtures.
+                suite = "change-source" if change in controls else "module-source"
             output.write(f"selector_suite={suite}\n")
         if platform_checks == "raster-curvature":
             output.write("curvature_targets=" + " ".join(curvature) + "\n")

@@ -537,7 +537,24 @@ class ChangedGateTest(unittest.TestCase):
         full = ["make test-frontend-ci-registration test-online-registration-unit test-t2-ci-registration",
                 "python3 scripts/test/module-gate_test.py"]
         frontend = ["make test-frontend-ci-registration"]
-        for suite, expected in (("module-test", frontend), ("change-test", frontend),
+        shared = frontend + [
+            "python3 scripts/ci/check-online-ci-registration.py --repository .",
+            "python3 -m unittest scripts.ci.check-online-ci-registration_test.ExecutionRunnerCIRegistrationTest "
+            "scripts.ci.check-t2-ci-registration_test.SparkT2FrontendSelectionRegistrationTest "
+            "scripts.test.module-gate_test.ModuleGateTest.test_go_ci_jobs_use_independent_canonical_go_only_owner_gates "
+            "scripts.test.module-gate_test.ModuleGateTest.test_connect_cdc_uses_registered_inputs_for_pr_and_main_push "
+            "scripts.test.module-gate_test.ModuleGateTest.test_platform_optional_jobs_use_upstream_selection_before_starting_services",
+        ]
+        owners = [
+            "python3 -m unittest scripts.ci.check-t2-ci-registration_test.CommonPostgresExecutionSelectionTest."
+            "test_capacity_snapshot_inputs_select_the_existing_common_t2_owner "
+            "scripts.ci.check-t2-ci-registration_test.SystemCleanupPostgresRunnerTest."
+            "test_real_registration_and_automatic_owner_selection_cover_cleanup "
+            "scripts.test.manager-postgres-gate_test.ManagerPostgresGateTest.test_real_manager_build_inputs_select_the_canonical_gate",
+        ]
+        for suite, expected in (("module-test", frontend), ("change-test", frontend), ("selector-tests", frontend),
+                                ("module-source", shared + ["python3 scripts/ci/check-t2-ci-registration.py --repository ."]),
+                                ("change-source", shared + owners),
                                 ("online", ["make test-frontend-ci-registration test-online-registration-unit"]),
                                 ("all", full), ("", full), ("unknown", full)):
             with self.subTest(suite=suite):
@@ -548,6 +565,11 @@ class ChangedGateTest(unittest.TestCase):
                 failed = subprocess.run(["bash", "-e", "-c", "make() { return 17; }\npython3() { return 17; }\n" + command],
                                         env=env, capture_output=True)
                 self.assertEqual(failed.returncode, 17)
+                if suite in {"module-source", "change-source"}:
+                    # A failing consumer must not be masked by the next successful command.
+                    reject = 'make() { :; }\npython3() { if [[ "$1" == -m ]]; then return 23; fi; }\n'
+                    result = subprocess.run(["bash", "-e", "-c", reject + command], env=env, capture_output=True)
+                    self.assertEqual(result.returncode, 23)
         self.assertNotIn("continue-on-error:", checks[0])
         self.assertIn("SELECTOR: ${{ steps.selector-gate.outcome }}", job)
         self.assertIn("selector) result=$SELECTOR ;;", job)
@@ -565,7 +587,7 @@ class ChangedGateTest(unittest.TestCase):
         for names, expected in (
             ((module,), "module-test"), ((change, spec), "change-test"),
             ((online, "scripts/ci/check-online-ci-registration_test.py", spec), "online"),
-            ((module, change), "all"), ((online, module), "all"), ((module, "sample/backend/service.go"), None),
+            ((module, change), "selector-tests"), ((online, module), "all"), ((module, "sample/backend/service.go"), None),
         ):
             base = git("rev-parse", "HEAD")
             for name in names:
