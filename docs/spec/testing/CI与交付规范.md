@@ -66,7 +66,9 @@ Document、Jupyter、Math、Model3D、PointCloud、GeoPython 和 Raster Mosaic �
 
 MinIO 缓存工作流和其登记测试由专用的构建、复用作业及平台契约测试验证。引擎启动隔离检查器及其测试由平台的 `test-engine-startup-isolation` 验证。这些文件单独变更时，模块选路只考虑显式登记的消费方；同一 PR 的其他文件仍按各自影响范围选路。生产者登记按自身工作流、选路脚本与业务输入触发。
 
-Release/T2 在同一个选路作业中，对固定提交范围只准备一次模块登记、原始差异、选择器比较和变更的工作流解析结果。各模块步骤独立核对直接输入、适用选项和已有验证证据。临时文件只在本次运行的当前尝试中使用，引用存在但文件缺失、摘要或事件范围不符时选路失败。强制执行、无基线和非固定引用仍走原有独立判断。
+仅修改同树 PR 作业核验或 Actions 取证函数的内部实现时，Release/T2 由平台预检验证复用规则，不因此展开业务实库。显式登记、共享调用、参数签名或业务输入变化仍按原规则验证。缺少成功证据时，已选中的门禁照常执行。
+
+Release/T2 在同一个选路作业中，对固定提交范围只准备一次模块登记、原始差异、选择器比较和变更的工作流解析结果。不同入口共用同一提交、同一路径的选择器源码，按各自消费范围独立比较。各模块步骤独立核对直接输入、适用选项和已有验证证据。临时文件只在本次运行的当前尝试中使用，引用存在但文件缺失、摘要或事件范围不符时选路失败。强制执行、无基线和非固定引用仍走原有独立判断。
 
 Release/T2 的独立作业按实际消费的工作流配置选路。仅调整已有作业内容时，依据选择步骤、输出及其全部消费作业核对模块范围。共享选择配置、依赖关系或输出绑定变化时保留原有验证。共享工作流仅调整其他门禁的标准选择步骤、对应输出或独立作业时，已有门禁继续按该 PR 的其余文件判断。事件、权限、公共准备步骤、本门禁的选择或执行定义变化时保留验证。模块前端选择忽略 Release/T2 工作流和 T2 登记单测，混合改动仍按其余输入选择前端。T2 登记单测由 `make test-t2-ci-registration` 执行。
 
@@ -102,17 +104,19 @@ Platform consistency 对已识别的后端、前端、曲率夹具、外部格�
 
 PR 和主线推送仅修改 System 模块注册与轮询、引擎健康观测、心跳日志、Transfer 与 Common 的执行进度事件、Orchestrator 队列推进或 Gateway 模块发现与代理连接回收其中一组已登记的 Go 文件时，Platform consistency 在预检后核对 Engine Plugin 登记、执行测试夹具和保护投影表归属。System、Transfer、Orchestrator 另查对应模块 Swagger。System 可同时修改已登记的网关注册、日志说明和模块协作说明，并核对链接和锚点。文件范围以 `changed-gate.py` 的 `select_platform_scope` 为准。Go workspace、生产归属、IAM、审计和实库作业独立选路。跨组、混入其他输入或缺少比较基线时走完整平台检查。
 
+仅改动 Spark 连接器依赖脚本 `engines/spark-workflow/spark_dependencies.py` 的 PR 和主线推送，Platform consistency 执行空白和直接登记预检。Spark Workflow、镜像与实库继续独立选路。Execution Online 仅在其 Make 入口读取或导入该脚本时因它启动。缺少基线时保留完整验证。
+
 PR 和主线推送仅修改 DEM 平均、剖面、平面或切向曲率的 Online 夹具及对应 GeoPython 测试时，Platform consistency 在预检后一次调用对应的曲率 Make 目标，共用登记和分派检查。Execution Online 按 `test-execution-online-ci-runner` 各子目标的脚本读取和导入关系保留全部命中项。聚合目标自身读取变更、无法覆盖所有文件、混合改动或缺少基线时执行完整入口。GeoPython 复用同一份曲率范围，独立运行四类夹具、算法和元数据的原生回归（`-k curvature`）。仅在全部差异均属这组文件时省去 NetCDF 前置及完整回归。共享实现、混合输入、未知范围仍按完整路径执行。Console 的 `frontend/e2e/` 直属浏览器 spec 由前端门禁执行，Execution 保留 Make 依赖图直接读取的 spec 和共享辅助文件。Common schema 的 Go 测试文件按 Execution 实际读取关系选择，Go 与实库验证各自独立。
 
-仅修改 `scripts/ci/select-module-gate.py` 中不影响前端输入的逻辑、`scripts/test/changed-gate.py` 中的文档判定或选择器专项判定，`scripts/ci/check-online-ci-registration.py` 及这三个脚本的配套单测时，允许同时更新本规范。Platform consistency 统一承接前端登记，无需独立前端登记 Runner，内部按以下范围执行。
+仅修改 `scripts/ci/select-module-gate.py` 中不影响前端输入的逻辑、`scripts/test/changed-gate.py` 中的文档判定、选择器专项判定或 Go workspace、Runtime 独立命令的函数体，`scripts/ci/check-online-ci-registration.py` 及这三个脚本的配套单测时，允许同时更新本规范。Platform consistency 统一承接前端登记，无需独立前端登记 Runner，内部按以下范围执行。
 
 - 单独修改模块选路或变更范围的单测，预检只追加对应测试。
 - 仅改 Online 登记或其单测，预检追加变更范围测试以覆盖曲率选择，随后保留 Online 登记和单测。
 - 共享选择器实现、混合维护改动、缺少或无法识别专项标记时，预检追加镜像选择、模块选择和变更范围测试，随后保留 Online、T2 登记和模块门禁测试。
 
-其他作业仍按实际输入选择。涉及前端选择行为、工作流、构建入口、业务代码或无法核实差异时，保留原范围。主线定时无基线时执行完整验证。
+Go workspace 和 Runtime 的选择函数须仅由各自的命令分支调用。平台专项仍核对函数签名、命令分派、共享逻辑和平台自身的范围判定。Go、CDC JVM、Runtime 和 Production Owner 各自独立选路。涉及前端选择行为、工作流、构建入口、业务代码或无法核实差异时，保留原范围。主线定时无基线时执行完整验证。
 
-`changed-gate.py` 仅改文档判定或选择器专项判定时，不因此启动 Go workspace、CDC JVM 和 Production Owner。Go 测试直接引用的文件仍按实际读取关系验证。仅改 Go 工作区或平台一致性选择函数的内部逻辑时，不因此启动 Runtime。独立的 `--runtime-paths` 分支内部调整不影响前端矩阵和 Runtime。保留对共享输入、命令分派及 Runtime 选择逻辑的校验，混合修改仍按各 Runtime 自身输入选路。
+`changed-gate.py` 仅改文档判定或选择器专项判定时，不因此启动 Go workspace、CDC JVM 和 Production Owner。仅修改独立的 `select_platform_scope` 函数体时，Go workspace 和 CDC JVM 不随之启动，平台自身仍检查该变化。Go 测试直接引用的文件仍按实际读取关系验证。仅改 Go 工作区或平台一致性选择函数的内部逻辑时，不因此启动 Runtime。独立的 `--runtime-paths` 分支内部调整不影响前端矩阵和 Runtime。保留对共享输入、命令分派及 Runtime 选择逻辑的校验，混合修改仍按各 Runtime 自身输入选路。
 
 单体镜像 `monolith/Dockerfile.prebuilt` 的权限及打包由构建登记与实际镜像验收覆盖。安装脚本 `monolith/deployment.py` 由构建登记测试直接加载。仅改这两个文件、构建登记单测或其配套说明时，不启动 Go 工作区或前端登记和矩阵。混合变更按其余路径独立选择，保留 Go 模块内测试数据与依赖清单。
 
@@ -129,6 +133,8 @@ PR 自动触发并选中前端登记时，登记按 PR 分组，前端矩阵按 
 `Frontend CI registration` 在同一 Runner 上按已有共享影响选择生成前端矩阵，并记录本轮选中及跳过的模块。矩阵仅为选中的模块申请 Runner。模块来自 Git 跟踪的前端包，浏览器需求来自已有 `test:e2e` 声明。空选择跳过矩阵，登记或选路失败、取消时保留上游终态，矩阵随依赖阻断。选中作业沿原 Make 入口、浏览器证据和时限执行。
 
 `main` 单次合并推送时，在路径选中后、展开矩阵前，Asset、Catalog、Graph、Meta、Service 的无浏览器前端测试与构建，以及 Agent 的独立浏览器门禁可沿用同仓 PR 的成功结果。Agent 还须核实 Chromium 安装步骤与命令、Playwright 本轮实际执行数和全部通过数一致，以及构建命令。核对最新一轮实际 Runner、准备与测试步骤、锁定安装、Node 主版本、Make 目标和成功摘要，并验证实际检出提交与主线合并提交的双亲及源码树一致，覆盖工作流、构建入口和依赖锁文件。摘要逐项列出来源作业。前端与 Release 实库共用的 PR 作业日志下载只跟随 HTTPS 跳转，跨主机不转发令牌。下载失败只报告作业编号、阶段、状态码或错误类别，不输出令牌、签名地址和响应内容。缺证据的模块照常执行，其他浏览器、PR、定时和手工验证沿用原规则。
+
+主线复用前端和 Release 实库验证时，若同一次 PR 运行只重试部分作业，最新一轮中完成时间早于本轮作业创建时间的副本可追溯到紧邻的上一轮。两轮作业清单必须完整，同名作业各自唯一且成功，分支提交、Runner、执行起止时间、步骤和日志必须一致。核实原作业的轮次、摘要、检出树和有序双亲，记录原作业链接。多轮继承或取证不完整时执行对应门禁。
 
 Platform 工作流差异按消费者读取的上游输出、前端登记、矩阵作业及工作流公共设置比较。独立选择步骤的变化只影响消费其输出的作业。与 Go 共用步骤的 Connect 开关单独比较，保留 Connect 实库验证和读取工作流全文的 SuperMap 协议检查。共享准备、未知依赖和无法识别的命令按原范围验证。仅变更其他作业，或仅维护独立的 Runtime、Go 工作区、实库选择分支或结果复用逻辑时，前端继续按同一差异中的实际输入选路。Python 登记及通用选路测试由平台预检验证。前端登记仍执行实际选路和矩阵生成，复用取证和登记测试本身不展开业务矩阵。前端选路、公共编排、前端准备或消费者输入变化仍扩大到适用矩阵。PR、主线推送及有基线的定时沿同一规则。
 

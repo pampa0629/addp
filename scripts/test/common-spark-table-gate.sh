@@ -5,6 +5,7 @@
 # The explicit mysql subset is available on multi-architecture Docker hosts.
 set -euo pipefail
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+spark_repository=$(PYTHONPATH="$ROOT_DIR/engines/spark-workflow" python3 -c 'from spark_dependencies import MAVEN_CENTRAL; print(MAVEN_CENTRAL)')
 test_engine=${SPARK_TABLE_TEST_ENGINE:-all}
 case "$test_engine" in all|mysql|doris) ;; *) echo 'SPARK_TABLE_TEST_ENGINE must be all, mysql or doris' >&2; exit 2;; esac
 if [ "$test_engine" != mysql ]; then
@@ -118,7 +119,7 @@ done
 stage=spark_publication
 docker exec "$MASTER" /opt/spark/bin/spark-submit --master spark://spark-master:7077 \
     --conf spark.driver.host=spark-master --conf spark.task.maxFailures=1 \
-    --packages com.mysql:mysql-connector-j:8.4.0 --jars /gate/spark-doris-connector-spark-3.5-25.2.0.jar \
+    --repositories "$spark_repository" --packages com.mysql:mysql-connector-j:8.4.0 --jars /gate/spark-doris-connector-spark-3.5-25.2.0.jar \
     /addp/contract.py "$test_engine" 2>&1 | tee "$WORK_DIR/contract.log"
 stage=publication_evidence
 if [ "$test_engine" != doris ]; then grep -q '^SPARK_MYSQL_PUBLICATION_PASS ' "$WORK_DIR/contract.log"; fi

@@ -35,6 +35,7 @@ elif a[0] == 'exec':
         status=54
     if 'SHOW BACKENDS;' in a: print('BackendId\tAlive\n1\ttrue')
     if '/opt/spark/bin/spark-submit' in a:
+        assert a[a.index('--repositories') + 1] == os.environ['EXPECTED_REPOSITORY']
         if os.environ.get('FAIL_SUBMIT'): status=42
         else: print('SPARK_MYSQL_PUBLICATION_PASS fake\nSPARK_DORIS_PUBLICATION_PASS fake\nSPARK_DORIS_READ_ROUNDTRIP_PASS fake')
 elif a[0] == 'rm':
@@ -49,10 +50,11 @@ p.write_text(json.dumps(s)); sys.exit(status)
             with self.subTest(flag=flag), tempfile.TemporaryDirectory() as work:
                 directory = Path(work)
                 (directory / 'docker').write_text('#!' + sys.executable + '\n' + docker)
-                (directory / 'python3').write_text('#!/bin/sh\nexit 0\n')
+                (directory / 'python3').write_text('#!/bin/sh\nif [ "$1" = "-c" ]; then exec "' + sys.executable + '" "$@"; fi\n')
                 (directory / 'docker').chmod(0o755)
                 (directory / 'python3').chmod(0o755)
                 env = dict(os.environ, PATH=work + os.pathsep + os.environ['PATH'],
+                           EXPECTED_REPOSITORY='https://maven-central.storage-download.googleapis.com/maven2',
                            TMPDIR=work, FAKE_STATE=str(directory / 'state.json'), SPARK_TABLE_TEST_ENGINE='all')
                 env.pop('FAIL_SUBMIT', None); env.pop('LEAK_VOLUME', None); env.pop('FAIL_DORIS_VERIFY', None)
                 if flag: env[flag] = '1'

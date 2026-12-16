@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 from urllib.error import HTTPError
 
 from elasticsearch_adapter import ElasticsearchAdapter
-from spark_dependencies import ensure_elasticsearch_jar, ensure_doris_jar, configure_spark_dependencies
+from spark_dependencies import MAVEN_CENTRAL, ensure_elasticsearch_jar, ensure_doris_jar, configure_spark_dependencies
 from storage_adapters import StorageAdapter
 
 
@@ -130,6 +130,7 @@ class PinnedConnectorTest(unittest.TestCase):
                 self.assertEqual(arguments[-1], 'pyspark-shell')
                 config = dict(call.args for call in builder.config.call_args_list)
                 self.assertNotIn('spark.jars', config)
+                self.assertEqual(config['spark.jars.repositories'], MAVEN_CENTRAL)
                 self.assertIn('org.apache.sedona:', config['spark.jars.packages'])
                 self.assertEqual(config['spark.kryo.registrator'], 'org.apache.sedona.core.serde.SedonaKryoRegistrator')
 
