@@ -17,7 +17,14 @@ from urllib import error as urlerror
 from urllib.parse import urlparse
 from urllib import request as urlrequest
 
-from addp_common.workflow_access import publish_target_file, require_access_plan, source_format as plan_source_format, stage_source_file, target_name
+from addp_common.workflow_access import (
+    publish_target_file,
+    require_access_plan,
+    source_format as plan_source_format,
+    stage_source_file,
+    target_name,
+    workflow_subprocess_environment,
+)
 from addp_common.client import SyncOAuthServiceTokenSource
 
 
@@ -527,7 +534,7 @@ def _run_executable(
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
-            env=merged_env,
+            env=workflow_subprocess_environment(merged_env),
             cwd=str(work_dir) if work_dir else None,
         )
         deadline = time.monotonic() + timeout_seconds if timeout_seconds and timeout_seconds > 0 else None

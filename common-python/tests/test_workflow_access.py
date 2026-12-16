@@ -1,8 +1,10 @@
+import os
 from pathlib import Path
 
 import pytest
 
 from addp_common.workflow_access import (
+    workflow_subprocess_environment,
     WorkflowAccessError,
     WorkflowTargetExistsError,
     publish_target_directory,
@@ -369,3 +371,16 @@ def test_mounted_create_never_replaces_a_concurrent_commit(tmp_path, monkeypatch
         publish_target_file(source, _plan(source, target))
     assert target.read_bytes() == b"winner"
     assert list(target.parent.iterdir()) == [target]
+
+
+def test_compute_environment_is_a_filtered_copy(monkeypatch):
+    secret = "FIXTURE_SERVICE_CLIENT_SECRET"
+    monkeypatch.setenv(secret, "fixture")
+    monkeypatch.setenv("FIXTURE_RUNTIME", "keep")
+    child = workflow_subprocess_environment()
+    assert secret not in child and child["FIXTURE_RUNTIME"] == "keep"
+    assert os.environ[secret] == "fixture"
+    supplied = {"GDAL_DATA": "/fixture", secret.lower(): "override"}
+    assert workflow_subprocess_environment(supplied) == {"GDAL_DATA": "/fixture"}
+    assert supplied[secret.lower()] == "override"
+    assert workflow_subprocess_environment({}) == {}

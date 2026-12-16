@@ -19,6 +19,17 @@ from operators import CommandResult, ConverterError, converter_dependencies, inv
 from workflow_operator_contract import assert_operator_metadata_contract
 
 
+def test_converter_environment_excludes_machine_credentials(tmp_path, monkeypatch):
+    monkeypatch.setenv("MODEL3D_WORKFLOW_SERVICE_CLIENT_SECRET", "marker")
+    monkeypatch.setenv("Future_Service_Client_Secret", "marker")
+    monkeypatch.setenv("ADDP_TEST_NATIVE_PATH", str(tmp_path))
+    command = [sys.executable, "-I", "-S", "-c",
+               "import os; assert not any(k.upper().endswith('_SERVICE_CLIENT_SECRET') for k in os.environ); "
+               "print(os.environ['ADDP_TEST_NATIVE_PATH'])"]
+    result = operators.run_command(command, 10)
+    assert result.returncode == 0 and result.stdout.strip() == str(tmp_path)
+
+
 def file_plan(source: Path, target: Path, source_format: str, target_format: str):
     return {
         "schema_version": "addp.workflow.access-plan/v1",

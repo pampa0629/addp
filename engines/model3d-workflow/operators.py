@@ -24,6 +24,7 @@ from glb_validation import read_glb as _read_glb, validate_glb
 from max_converter import conversion_options
 
 from addp_common.workflow_access import (
+    workflow_subprocess_environment,
     publish_target_directory,
     publish_target_file,
     require_access_plan,
@@ -1111,6 +1112,7 @@ def run_command(command: list[str], timeout_seconds: int | None) -> CommandResul
     try:
         completed = subprocess.run(
             command,
+            env=workflow_subprocess_environment(),
             check=False,
             capture_output=True,
             text=True,
