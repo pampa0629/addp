@@ -103,6 +103,21 @@ def _blocks(width, height, step):
             yield x, y, min(step, width-x), min(step, height-y)
 
 
+def _region_blocks(w, h, step, width, height, regions):
+    # Keep the original tile origins. Include the adjacent samples used by
+    # bilinear restoration and evaluate shared tiles only once.
+    needed = np.zeros(((h+step-1)//step, (w+step-1)//step), dtype=bool)
+    for left, top, right, bottom in regions:
+        x0, y0 = max(0, left*w//width-1), max(0, top*h//height-1)
+        x1, y1 = right*w//width+1, bottom*h//height+1
+        needed[y0//step:y1//step+1, x0//step:x1//step+1] = True
+    for row, flags in enumerate(needed):
+        y = row * step
+        for col in np.flatnonzero(flags):
+            x = int(col) * step
+            yield x, y, min(step, w-x), min(step, h-y)
+
+
 # Watershed and seed reconstruction require the complete working grid. The
 # semantic path remains tiled and does not allocate these arrays.
 MAX_INSTANCE_PIXELS = 4 << 20
@@ -165,12 +180,12 @@ def _instances(source, folder, planes, threshold, spec, check):
     return output
 
 
-def segment(source, folder: Path, model: Model, scale: int, threshold: float,
-            predict: Callable[[Model, bytes], tuple[Model, np.ndarray]], check: Callable[[], None]):
+def predict_grid(source, folder: Path, model: Model, scale: int,
+                 predict: Callable[[Model, bytes], tuple[Model, np.ndarray]], check: Callable[[], None], regions=None):
     """Compute one bounded window at a time, with global pixel alignment at both resamplings."""
     model.validate()
-    if type(scale) is not int or scale not in (1, 2, 4) or not valid_threshold(threshold):
-        raise ValueError("invalid working scale or threshold")
+    if type(scale) is not int or scale not in (1, 2, 4):
+        raise ValueError("invalid working scale")
     width, height = source.RasterXSize, source.RasterYSize
     w, h = (width + scale - 1)//scale, (height + scale - 1)//scale
     if model.instance and w*h > MAX_INSTANCE_PIXELS:
@@ -187,7 +202,9 @@ def segment(source, folder: Path, model: Model, scale: int, threshold: float,
         scores = _grid(source, folder / "probability.tif", w, h, gdal.GDT_Float32)
     border = (model.width - model.step)//2
     count = 0
-    for x, y, dx, dy in _blocks(w, h, model.step):
+    blocks = (_blocks(w, h, model.step) if regions is None else
+              _region_blocks(w, h, model.step, width, height, regions))
+    for x, y, dx, dy in blocks:
         check()
         actual, tile = predict(model, _window(work, x, y, model))
         if (actual != model or not isinstance(tile, np.ndarray) or tile.dtype != np.float32
@@ -201,10 +218,20 @@ def segment(source, folder: Path, model: Model, scale: int, threshold: float,
             scores.GetRasterBand(1).WriteArray(core, x, y)
         count += 1
     if model.instance:
-        return _instances(source, folder, planes, threshold, model.instance, check), count
+        return planes, count
     scores.FlushCache()
     restored = gdal.Translate("", scores, format="VRT", width=width, height=height,
                               resampleAlg="bilinear") if scale != 1 else scores
+    return restored, count
+
+
+def segment(source, folder, model, scale, threshold, predict, check):
+    if not valid_threshold(threshold):
+        raise ValueError("invalid threshold")
+    restored, count = predict_grid(source, folder, model, scale, predict, check)
+    if model.instance:
+        return _instances(source, folder, restored, threshold, model.instance, check), count
+    width, height = source.RasterXSize, source.RasterYSize
     output = folder / "classes.tif"
     classes = _grid(source, output, width, height, gdal.GDT_Byte)
     band = classes.GetRasterBand(1)
@@ -218,5 +245,5 @@ def segment(source, folder: Path, model: Model, scale: int, threshold: float,
             labels[mask.ReadAsArray(x, y, dx, dy) == 0] = 255
         band.WriteArray(labels, x, y)
     classes.FlushCache()
-    band = classes = restored = scores = None
+    band = classes = restored = None
     return output, count

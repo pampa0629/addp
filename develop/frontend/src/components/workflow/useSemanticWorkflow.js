@@ -5,19 +5,23 @@ import { useAuthStore } from '@/store/auth'
 
 export const semanticScales = [1, 2, 4]
 
-export const segmentationOperators = ['semantic_segment', 'instance_segment']
+export const segmentationOperators = ['semantic_segment', 'instance_segment', 'building_review']
 
 export function segmentationTemplate(operator) {
+  const review = operator === 'building_review'
   const segmentId = `${operator}_1`
+  const save = review ? 'candidate_save' : 'raster_save'
+  const loaders = review ? ['raster_load', 'candidate_load'] : ['raster_load']
+  const refTo = id => ({ $ref: id, port: 'result' })
   return { tasks: [
-    { id: 'raster_load_1', operator: 'raster_load', depends_on: [], params: {} },
+    ...loaders.map(name => ({ id: `${name}_1`, operator: name, depends_on: [], params: {} })),
     {
-      id: segmentId, operator, depends_on: ['raster_load_1'],
-      params: { image: { $ref: 'raster_load_1', port: 'result' }, scale: 1 }
+      id: segmentId, operator, depends_on: loaders.map(name => `${name}_1`),
+      params: { image: refTo('raster_load_1'), ...(review ? { candidates: refTo('candidate_load_1') } : {}), scale: 1 }
     },
     {
-      id: 'raster_save_1', operator: 'raster_save', depends_on: [segmentId],
-      params: { input_raster: { $ref: segmentId, port: 'result' }, write_mode: 'create' }
+      id: `${save}_1`, operator: save, depends_on: [segmentId],
+      params: { [review ? 'reviewed' : 'input_raster']: refTo(segmentId), write_mode: 'create' }
     }
   ] }
 }
@@ -29,7 +33,7 @@ export function useSemanticWorkflow(engine, operators, workflow, resetValidation
   const templates = computed(() => {
     if (!enabled.value || workflow.value.tasks.length) return []
     const available = name => operators.value.some(op => op.name === name && op.engine_type === 'ai_workflow')
-    return available('raster_load') && available('raster_save') ? segmentationOperators.filter(available) : []
+    return segmentationOperators.filter(op => segmentationTemplate(op).tasks.every(task => available(task.operator)))
   })
   const canRead = computed(() => auth.hasPermission('inference.model_label.read'))
   const tenant = computed(() => auth.authContext?.context?.tenant_id)

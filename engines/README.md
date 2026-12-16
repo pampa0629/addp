@@ -40,7 +40,7 @@ engines/
 
 ### AI Workflow 独立部署
 
-AI Workflow 提供 `raster_load → 识别 → raster_save`。中间节点可选 `semantic_segment` 或 `instance_segment`。由 Develop 负责手动执行与[编排派发](../docs/spec/workflow/Develop资源与执行.md#智能识别工作流)。Inference 在内网 CPU 上运行核准的模型，模型包留在 Inference 管理的 Infra 私有区域。AI Workflow 只接触本次执行的资源计划、模型信息和窗口结果。
+AI Workflow 提供 `raster_load → 识别 → raster_save`。中间节点可选 `semantic_segment` 或 `instance_segment`。也可同时读取影像和 GeoJSON 执行[建筑候选复核](../docs/spec/workflow/智能计算工作流.md#建筑候选复核)，输出逐面评分。由 Develop 负责手动执行与[编排派发](../docs/spec/workflow/Develop资源与执行.md#智能识别工作流)。Inference 在内网 CPU 上运行核准的模型，模型包留在 Inference 管理的 Infra 私有区域。AI Workflow 只接触本次执行的资源计划、模型信息和窗口结果。
 
 1. 在独立 Python 3.12 环境预装同版本的 `common-python`、`engines/ai-workflow/requirements.txt` 和与原生库版本匹配的 GDAL Python 绑定，准备本地 PROJ 数据。内网可预先从离线包安装。测试环境另装 `requirements-dev.txt`，在仓库根目录运行 `make test-ai-workflow AI_WORKFLOW_PYTHON=/绝对路径/venv/bin/python`。
 2. System、Develop、Inference 和 AI Workflow 使用支持[语义分割执行核验](<../docs/spec/addp AI推理接口规范.md#语义分割执行核验>)的配套版本。由部署方给 System 和宿主注入同一份独立的 `AI_WORKFLOW_SERVICE_CLIENT_SECRET`（至少 32 个字符），留空时宿主退出。给宿主设置 `SYSTEM_URL`（含协议和端口，默认 `http://localhost:8180`）。Inference 应登记所有调用方可达的稳定主机名。System 与 Develop 对本地地址的 `RESOURCE_LOCALHOST_ALIAS` 解析必须一致。

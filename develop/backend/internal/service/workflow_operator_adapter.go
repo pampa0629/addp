@@ -58,8 +58,10 @@ type workflowAccessPlanSpec struct {
 
 var workflowOperatorAdapterSpecs = map[string]map[string]workflowOperatorAdapterSpec{
 	"ai_workflow": {
-		"raster_load": semanticRasterAdapter("raster_load"),
-		"raster_save": semanticRasterAdapter("raster_save"),
+		"raster_load":    semanticRasterAdapter("raster_load"),
+		"raster_save":    semanticRasterAdapter("raster_save"),
+		"candidate_load": candidateAdapter("candidate_load"),
+		"candidate_save": candidateAdapter("candidate_save"),
 	},
 	"geopython_workflow": {
 		"load":              workflowPythonLoadAdapterSpec(),
@@ -129,6 +131,28 @@ func semanticRasterAdapter(id string) workflowOperatorAdapterSpec {
 			p.DisplayName, p.Description = developi18n.MsgSemanticTargetLabel, developi18n.MsgSemanticTargetDescription
 			p.UIConfig["target_name_extension"] = ".tif"
 		}
+	}
+	return spec
+}
+
+func candidateAdapter(id string) workflowOperatorAdapterSpec {
+	spec := conversionAdapterSpec(id, "GeoJSON", "geojson", "file", "file", nil,
+		"geojson", "file", ".geojson", "application/geo+json", nil)
+	spec.RuntimeParams = []string{"access_plan"}
+	if id == "candidate_load" {
+		spec.AccessPlan.TargetKind = ""
+		spec.AccessPlan.SourceFormats = []string{"geojson"}
+		spec.AccessPlan.SingleFile = true
+		spec.PublicParameters = spec.PublicParameters[:2]
+		p := &spec.PublicParameters[0]
+		p.UIConfig["selectable_node_types"] = []string{"file", "object"}
+		p.DisplayName, p.Description = developi18n.MsgCandidateSourceLabel, developi18n.MsgCandidateSourceDescription
+	} else {
+		spec.AccessPlan.SourceKind = ""
+		spec.PublicParameters = spec.PublicParameters[2:]
+		p := &spec.PublicParameters[0]
+		p.DisplayName, p.Description = developi18n.MsgCandidateTargetLabel, developi18n.MsgCandidateTargetDescription
+		requireMountedCreate(&spec)
 	}
 	return spec
 }

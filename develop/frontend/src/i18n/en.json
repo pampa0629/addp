@@ -475,8 +475,10 @@
     "semantic": {
       "add": {
         "semantic_segment": "Add semantic segmentation",
-        "instance_segment": "Add instance segmentation"
+        "instance_segment": "Add instance segmentation",
+        "building_review": "Add building review"
       },
+      "reviewHint": "Select a model with the building foreground label. Review uses the mean score inside each polygon. Low scores and incomplete coverage are flagged. All polygons are saved.",
       "instanceHint": "The runtime checks that the model declares auxiliary channels for instance segmentation. The output raster assigns each object of a single class a unique positive ID. Background is 0 and NoData is -1.",
       "model_profile_id": "Segmentation model",
       "scale": "Downsampling factor",

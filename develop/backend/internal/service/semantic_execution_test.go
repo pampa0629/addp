@@ -47,7 +47,13 @@ func semanticDiscovery(t *testing.T) *OperatorDiscoveryService {
 		}
 		instance := ops[1]
 		instance.Name, instance.ID = "instance_segment", "instance_segment"
-		return append(ops, instance), nil
+		load, review, save := ops[0], ops[1], ops[2]
+		load.Name, load.ID = "candidate_load", "candidate_load"
+		review.Name, review.ID = "building_review", "building_review"
+		review.Parameters = append(review.Parameters, models.ParameterDescriptor{Name: "candidates", Type: "vector", ParamType: "input", Required: true})
+		save.Name, save.ID = "candidate_save", "candidate_save"
+		save.Parameters = []models.ParameterDescriptor{{Name: "reviewed", Type: "vector", ParamType: "input", Required: true}, access}
+		return append(ops, instance, load, review, save), nil
 	}
 	return discovery
 }
@@ -185,6 +191,19 @@ func TestSemanticAccessPlans(t *testing.T) {
 	if !strings.Contains(string(raw), "/data/results/mask.tif") || !strings.Contains(string(raw), "/data/image.tif") {
 		t.Fatal(string(raw))
 	}
+	review := reviewDAG()
+	nodes, _ := workflowTasksFromInterface(review["tasks"])
+	nodes[3]["params"].(map[string]any)["locator"] = "addp://engine/1/path/candidates.geojson?type=file"
+	reviewed, targets, err := svc.preprocessWorkflowParamsWithTargets(t.Context(), 7, "ai_workflow", review)
+	if err != nil || len(targets) != 1 || targets[0].WriteMode != "create" {
+		t.Fatal(targets, err)
+	}
+	raw, _ = json.Marshal(reviewed)
+	for _, expected := range []string{"/data/results/review.geojson", "/data/candidates.geojson", "/data/image.tif", `"format":"geojson"`, `"reviewed":{"$ref":"segment"}`} {
+		if !strings.Contains(string(raw), expected) {
+			t.Fatalf("missing %s in %s", expected, raw)
+		}
+	}
 	for _, tc := range []struct {
 		index int
 		key   string
@@ -320,4 +339,80 @@ func TestSemanticLiveOwner(t *testing.T) {
 	q.item.ParentExecutionID = nil
 	q.item.Metadata = nil
 	deny(7)
+}
+
+func reviewDAG() map[string]any {
+	def := semanticDAG()
+	nodes, _ := workflowTasksFromInterface(def["tasks"])
+	nodes[1]["operator"] = "building_review"
+	nodes[1]["depends_on"] = []any{"polygons", "load"}
+	nodes[1]["params"].(map[string]any)["candidates"] = map[string]any{"$ref": "polygons", "port": "result"}
+	nodes[2]["operator"] = "candidate_save"
+	save := nodes[2]["params"].(map[string]any)
+	save["reviewed"], save["target_name"] = save["input_raster"], "review.geojson"
+	delete(save, "input_raster")
+	def["tasks"] = append(def["tasks"].([]any), map[string]any{"id": "polygons", "operator": "candidate_load", "depends_on": []any{},
+		"params": map[string]any{"locator": "addp://engine/3/path/fit.geojson?type=file"}})
+	return def
+}
+
+func TestBuildingReviewBindings(t *testing.T) {
+	ctx, d, def := t.Context(), semanticDiscovery(t), reviewDAG()
+	result, err := d.ValidateWorkflowForTenant(ctx, 12, def, 7)
+	if err != nil || !result.Valid {
+		t.Fatal(result, err)
+	}
+	binding := func(uri string) map[string]any {
+		return map[string]any{"source_resource": map[string]any{"locator": uri}}
+	}
+	defaults := map[string]any{"load": binding("addp://engine/1/path/image.tif?type=file&item_id=8"), "polygons": binding("addp://engine/3/path/fit.geojson?type=file")}
+	saved, err := d.resolveWorkflowExecutionParameters(ctx, 12, def, nil, 7, true)
+	if err != nil || !reflect.DeepEqual(saved.EffectiveParameters, defaults) ||
+		saved.Contract.OutputSchema["properties"].(map[string]any)["save"] == nil {
+		t.Fatal(saved, err)
+	}
+	inputs := map[string]any{"load": binding("addp://engine/4/path/latest.tif?type=file"), "polygons": binding("addp://engine/5/path/latest.geojson?type=file")}
+	got, err := d.resolveWorkflowExecutionParameters(ctx, 12, def, inputs, 7, true)
+	if err != nil || !reflect.DeepEqual(got.EffectiveParameters, inputs) {
+		t.Fatal(got, err)
+	}
+	executor := DevExecutor{operatorDiscovery: d}
+	task := &developmodels.DevTask{Content: developmodels.DevTaskContent{"workflow_definition": got.Workflow}, ExecutionConfig: developmodels.DevTaskContent{"engine_id": 12}}
+	plan, err := executor.buildWorkflowExecutionAuthorizationPlan(ctx, task, 7)
+	if err != nil || !plan.semantic || !reflect.DeepEqual(plan.engineEffects, map[uint][]string{1: {"write"}, 4: {"read"}, 5: {"read"}, 12: {"read", "write"}}) {
+		t.Fatal(plan, err)
+	}
+	if _, err := d.resolveWorkflowExecutionParameters(ctx, 12, def, inputs, 7, false); err == nil {
+		t.Fatal("accepted manual overrides")
+	}
+	for _, bad := range []map[string]any{
+		{"segment": map[string]any{"model_profile_id": "other"}}, {"segment": map[string]any{"threshold": 0.1}},
+		{"save": map[string]any{"write_mode": "replace"}}, {"polygons": map[string]any{"access_plan": map[string]any{}}},
+		{"polygons": binding("addp://engine/3/path/not-a-vector.tif?type=file")},
+	} {
+		if _, err := d.resolveWorkflowExecutionParameters(ctx, 12, def, bad, 7, true); err == nil {
+			t.Errorf("accepted override %v", bad)
+		}
+	}
+	for _, bad := range []struct {
+		index int
+		field string
+		value any
+	}{
+		{1, "candidates", map[string]any{"$ref": "load"}}, {1, "candidates", map[string]any{"$ref": "polygons", "port": "other"}},
+		{1, "endpoint", "other"}, {2, "target_name", "review.tif"}, {2, "write_mode", "replace"}, {2, "reviewed", map[string]any{"$ref": "polygons"}},
+		{3, "locator", "addp://engine/1/path/x.geojson?type=directory"}, {3, "locator", "addp://engine/1/path/x.tif?type=file"},
+	} {
+		dag := reviewDAG()
+		tasks, _ := workflowTasksFromInterface(dag["tasks"])
+		tasks[bad.index]["params"].(map[string]any)[bad.field] = bad.value
+		if _, err := segmentationFromDAG(dag); err == nil {
+			t.Errorf("accepted %v", bad)
+		}
+	}
+	nodes, _ := workflowTasksFromInterface(def["tasks"])
+	nodes[1]["depends_on"] = []any{"load", "load"}
+	if _, err := segmentationFromDAG(def); err == nil {
+		t.Fatal("accepted missing polygon dependency")
+	}
 }
