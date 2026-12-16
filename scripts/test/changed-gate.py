@@ -555,11 +555,6 @@ def select_runtime_jobs(repository: Path, environment: dict[str, str]) -> None:
     files = module_paths_between(repository, base, environment["ADDP_CI_HEAD"]) if base else []
     platform = ".github/workflows/platform-ci.yml"
     unchanged = unchanged_platform_consumers(repository, base, environment["ADDP_CI_HEAD"], files)
-    if "scripts/test/changed-gate.py" in files:
-        selector = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
-        if selector["scoped_selector_unchanged"](repository, base, environment["ADDP_CI_HEAD"],
-                                                "scripts/test/changed-gate.py", consumer="runtime"):
-            files.remove("scripts/test/changed-gate.py")
     shared = ("Makefile", platform, ".github/actions/ci-gate-summary/*",
               "scripts/test/changed-gate.py", "scripts/test/module-gate.py")
     python_setup = (".github/actions/prepare-python-gate/*", "scripts/ci/check-python-ci-registration.py")
@@ -613,6 +608,13 @@ def select_runtime_jobs(repository: Path, environment: dict[str, str]) -> None:
     job_names = {"jupyter": "jupyter-runtime-tests", "supermap-workflow": "supermap-workflow-core-tests"}
     related_targets = {"document-workflow": "test-document-native", "pointcloud-workflow": "test-pointcloud-native",
                        "supermap-workflow": "test-engines-supermap-sgm"}
+    selector_path = "scripts/test/changed-gate.py"
+    affected = None
+    if selector_path in files:
+        selector = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
+        affected = selector["runtime_selector_changes"](repository, base, environment["ADDP_CI_HEAD"])
+        if affected is not None and not affected.issubset(runtime_inputs):
+            affected = None
     with Path(environment["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
         for runtime, inputs in runtime_inputs.items():
             targets = (f"test-{runtime}",)
@@ -622,6 +624,8 @@ def select_runtime_jobs(repository: Path, environment: dict[str, str]) -> None:
             matches = [path for path in files if any(fnmatchcase(path, pattern) for pattern in patterns)
                        or (runtime == "geopython-workflow" and geopython_fixture_input(path))]
             job = job_names.get(runtime, f"{runtime}-tests")
+            if affected is not None and runtime not in affected:
+                matches.remove(selector_path)
             if job in unchanged:
                 matches.remove(platform)
             if make_changes and not make_targets_read_changes(repository, targets, make_changes):

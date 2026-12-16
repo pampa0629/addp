@@ -741,7 +741,46 @@ def release_job_unchanged(snapshots: list[dict | None], gate: str, *, execution_
 
 @lru_cache(maxsize=16)
 def frontend_workflow_unchanged(repository: Path, base: str, head: str) -> bool:
-    return "frontend-ci-registration" in unchanged_platform_jobs(repository, base, head)
+    # Registration still validates routing before it expands the matrix.
+    if "frontend-ci-registration" in unchanged_platform_jobs(repository, base, head):
+        return True
+    before, after = workflow_snapshots(repository, base, head, PLATFORM_WORKFLOW)
+    if not before or not after:
+        return False
+    old, new = before.pop("jobs", {}), after.pop("jobs", {})
+    scope = "platform-build-scope"
+    if (before != after or not old.get(scope) or old.get(scope) != new.get(scope)
+            or old.get("frontend-deterministic") != new.get("frontend-deterministic")
+            or old.get("frontend-deterministic", {}).get("needs") != "frontend-ci-registration"):
+        return False
+    registrar = "frontend-ci-registration"
+    guard = "needs.platform-build-scope.outputs.frontend_scope != 'backend-only'"
+    guarded = guard + " && needs.platform-build-scope.outputs.image_control != 'true'"
+    previous, current = old.get(registrar, {}), new.get(registrar, {})
+    if previous.get("if") == guarded:
+        previous, current = current, previous
+    if previous.get("needs") != scope or previous.get("if") != guard or current.get("if") != guarded:
+        return False
+    # Moving the same image-only predicate upstream leaves ordinary PRs
+    # and pushes with the exact original event and comparison base.
+    producer = [step for step in old[scope].get("steps", []) if step.get("id") == "image_control"]
+    steps = previous.get("steps", [])
+    if (old[scope].get("outputs", {}).get("image_control") != "${{ steps.image_control.outputs.only }}"
+            or len(producer) != 1 or steps[1:2] != producer
+            or producer[0].get("run") != "python3 scripts/ci/select-image-services.py --image-control-scope"):
+        return False
+    selection = [step for step in steps if step.get("id") == "frontends"]
+    if len(selection) != 1:
+        return False
+    env = selection[0].get("env", {})
+    for key, value, original in (("EVENT", "'push'", "github.event_name"),
+                                 ("BEFORE", "github.sha", "github.event.before")):
+        mapped = "${{ steps.image_control.outputs.only == 'true' && " + value + " || " + original + " }}"
+        if env.get("ADDP_CI_" + key) != mapped:
+            return False
+        env["ADDP_CI_" + key] = "${{ " + original + " }}"
+    steps.pop(1)
+    return (previous | {"if": guarded}) == current
 
 
 def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | None:
@@ -805,9 +844,25 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
                 node.body = [ast.Pass()]
         return tree
     if path == FRONTEND_REGISTRATION:
-        # Registration and matrix generation always run. Evidence lookup and
-        # its reporting do not change which frontend tests consume the diff.
+        # Validation runs as a separate invocation before --select-matrix.
+        # Preserve dispatch, imports, module discovery and every matrix helper.
+        checks = {"validate_frontend_matrix_routing", "validate_registration",
+                  "validate_independent_frontend_jobs", "workflow_jobs"}
         for node in tree.body:
+            if isinstance(node, ast.FunctionDef) and node.name in checks and not node.decorator_list:
+                node.body = [ast.Pass()]
+                if node.name == "validate_registration" and ast.unparse(node.args).endswith(
+                    ", *, jobs: list[str] | None=None"
+                ):
+                    node.args.kwonlyargs.clear()
+                    node.args.kw_defaults.clear()
+            if isinstance(node, ast.FunctionDef) and node.name == "main":
+                for block in node.body:
+                    if (isinstance(block, ast.Try) and block.body and ast.unparse(block.body[0]) ==
+                            "if args.select_matrix:\n    select_frontend_matrix(repository, dict(os.environ))\n    return 0"):
+                        block.body = block.body[:1]
+            if any(isinstance(ref, ast.Name) and ref.id in checks for ref in ast.walk(node)):
+                return None
             if not isinstance(node, ast.FunctionDef):
                 continue
             if node.name == "reused_frontends":
@@ -844,7 +899,7 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
                 return None
         # Source caching belongs only to the self-comparison. A new caller
         # outside this boundary makes the change a shared input again.
-        cache_helpers = {"_selector_source", "_selector_signature"}
+        cache_helpers = {"_selector_source", "_selector_signature", "runtime_selector_changes"}
         for node in list(tree.body):
             if isinstance(node, ast.FunctionDef) and node.name in cache_helpers:
                 tree.body.remove(node)
@@ -1033,7 +1088,9 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
         for node in tree.body:
             # The private Go classifier is tested in preflight. Business paths
             # still go through the current classifier individually.
-            if isinstance(node, ast.FunctionDef) and node.name in {"scoped_selector_tree", "private_backend_go"}:
+            if isinstance(node, ast.FunctionDef) and node.name in {
+                "scoped_selector_tree", "private_backend_go", "frontend_workflow_unchanged",
+            }:
                 node.body = [ast.Pass()]
         evidence = {"release_gate_steps", "record_release_pr_coverage", "same_tree_pr_jobs", "actions_api", "release_api",
                     "schedule_push_coverage", "record_push_coverage"}
@@ -1159,6 +1216,67 @@ def scoped_selector_unchanged(repository: Path, base: str, head: str, path: str,
         return before is not None and before == _selector_signature(repository, head, path, consumer)
     except (SyntaxError, subprocess.CalledProcessError):
         return False
+
+
+def runtime_selector_changes(repository: Path, base: str, head: str) -> set[str] | None:
+    """Compare static per-engine inputs once. None retains every runtime."""
+    if not re.fullmatch(r"[0-9a-f]{40}", head):
+        head = subprocess.check_output(["git", "rev-parse", "--verify", "--end-of-options", f"{head}^{{commit}}"],
+                                       cwd=repository, text=True).strip()
+    versions = []
+    for revision in (merge_base(repository, base, head), head):
+        try:
+            source = _selector_source(repository, revision, CHANGE_SELECTOR)
+            tree = scoped_selector_tree(source, CHANGE_SELECTOR, "runtime")
+        except (SyntaxError, subprocess.CalledProcessError):
+            return None
+        if tree is None:
+            return None
+        owners = {}
+        for node in tree.body:
+            if not isinstance(node, ast.FunctionDef):
+                continue
+            if node.name == "geopython_fixture_input":
+                owners["geopython-workflow", node.name] = ast.dump(node)
+                node.body = [ast.Pass()]
+            if node.name != "select_runtime_jobs":
+                continue
+            for stmt in node.body:
+                if not isinstance(stmt, ast.Assign) or len(stmt.targets) != 1:
+                    continue
+                target = stmt.targets[0]
+                if isinstance(target, ast.Name) and target.id in {"extra_inputs", "related_targets", "job_names"}:
+                    if not isinstance(stmt.value, ast.Dict):
+                        return None
+                    for key, value in zip(stmt.value.keys, stmt.value.values):
+                        if not isinstance(key, ast.Constant) or not isinstance(key.value, str):
+                            return None
+                        slot = (key.value, target.id)
+                        if slot in owners or not isinstance(value, (ast.Tuple, ast.Constant)):
+                            return None
+                        values = value.elts if isinstance(value, ast.Tuple) else [value]
+                        if not all(isinstance(item, ast.Constant) and isinstance(item.value, str) for item in values):
+                            return None
+                        owners[slot] = ast.dump(value)
+                    # Keep additions/removals of runtime keys visible to the common loop.
+                    stmt.value.values = [ast.Constant(None) for _ in stmt.value.keys]
+                elif (isinstance(target, ast.Subscript) and ast.unparse(target.value) == "runtime_inputs"
+                      and isinstance(target.slice, ast.Constant) and isinstance(stmt.value, ast.Tuple)):
+                    slot = (target.slice.value, "runtime_inputs")
+                    if slot in owners or not isinstance(target.slice.value, str):
+                        return None
+                    for item in stmt.value.elts:
+                        if isinstance(item, ast.Constant) and isinstance(item.value, str):
+                            continue
+                        if ast.unparse(item) != "*sorted(SUPERMAP_TABLE_INPUTS)":
+                            return None
+                    owners[slot] = ast.dump(stmt.value)
+                    stmt.value = ast.Constant(None)
+        versions.append((ast.dump(tree), owners))
+    (before, previous), (after, current) = versions
+    if before != after or previous.keys() != current.keys():
+        return None
+    return {runtime for (runtime, field), value in previous.items() if current[runtime, field] != value}
 
 
 def release_identity(repository: Path, environment: dict[str, str]) -> list[str]:

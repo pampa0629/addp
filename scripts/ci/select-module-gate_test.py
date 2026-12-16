@@ -1193,6 +1193,47 @@ class SelectModuleGateTest(unittest.TestCase):
         self.commit(path, edit)
         check(self.commit("sample/backend/service.go"), "full")
 
+    def test_frontend_registration_routing_does_not_expand_business_matrix(self):
+        # Both forms use the upstream image detector and the same matrix command.
+        workflow = (SCRIPT.parents[2] / MODULE.PLATFORM_WORKFLOW).read_text()
+        prefix, rest = workflow.split("  frontend-ci-registration:\n", 1)
+        registrar, suffix = rest.split("  platform-consistency:\n", 1)
+        detector = workflow.split("      - name: Select image-only CI scope\n")[-1].split("\n\n", 1)[0]
+        detector = "      - name: Select image-only CI scope\n" + detector + "\n\n"
+        guard = " && needs.platform-build-scope.outputs.image_control != 'true'"
+        plain = registrar.replace(detector, "").replace(guard, "")
+        for key, value, original in (("EVENT", "'push'", "github.event_name"),
+                                     ("BEFORE", "github.sha", "github.event.before")):
+            plain = plain.replace("ADDP_CI_" + key + ": ${{ steps.image_control.outputs.only == 'true' && "
+                                  + value + " || " + original + " }}", "ADDP_CI_" + key + ": ${{ " + original + " }}")
+        legacy = plain.replace("      - name: Run Frontend CI registration", detector + "      - name: Run Frontend CI registration")
+        start, env = legacy.split("        id: frontends", 1)
+        env = env.replace("${{ github.event.before }}", "${{ steps.image_control.outputs.only == 'true' && github.sha || github.event.before }}")
+        env = env.replace("${{ github.event_name }}", "${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}")
+        old = start + "        id: frontends" + env
+        new = plain.replace("outputs.frontend_scope != 'backend-only'", "outputs.frontend_scope != 'backend-only'" + guard)
+
+        def version(job):
+            return prefix + "  frontend-ci-registration:\n" + job + "  platform-consistency:\n" + suffix
+
+        registration = (SCRIPT.parents[2] / MODULE.FRONTEND_REGISTRATION).read_text()
+        self.write(MODULE.FRONTEND_REGISTRATION, registration)
+        self.base = self.commit(MODULE.PLATFORM_WORKFLOW, version(old))["ADDP_CI_HEAD"]
+        self.write(MODULE.FRONTEND_REGISTRATION, registration.replace("if not matrix:", "if not matrix or not jobs:"))
+        event = self.commit(MODULE.PLATFORM_WORKFLOW, version(new))
+        for kind in ("pull_request", "push", "schedule"):
+            env = event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base}
+            self.assertFalse(MODULE.select_module(self.repository, "other", env, frontend=True)[0])
+        mixed = self.commit("other/frontend/src/view.js")
+        self.assertTrue(MODULE.select_module(self.repository, "other", mixed, frontend=True)[0])
+        self.assertFalse(MODULE.select_module(self.repository, "sample", mixed, frontend=True)[0])
+        for marker in ("github.event.before", "matrix.target", "steps.frontends.outputs.matrix", "github.event.pull_request.base.sha"):
+            with self.subTest(marker=marker):
+                broken = version(new).replace(marker, "wrong")
+                self.assertNotEqual(version(new), broken)
+                event = self.commit(MODULE.PLATFORM_WORKFLOW, broken)
+                self.assertTrue(MODULE.select_module(self.repository, "sample", event, frontend=True)[0])
+
     def test_reuse_and_workspace_maintenance_preserves_real_frontend_inputs(self):
         registration = (SCRIPT.parents[2] / MODULE.FRONTEND_REGISTRATION).read_text()
         change = (self.repository / MODULE.CHANGE_SELECTOR).read_text()
@@ -1328,8 +1369,31 @@ class SelectModuleGateTest(unittest.TestCase):
         event = self.commit(path, cli.replace("if args.runtime_paths:", "if not args.runtime_paths:"))
         self.assertEqual(RUNTIME_JOBS, selected(event))
         self.assertTrue(MODULE.select_module(self.repository, "other", event, frontend=True)[0])
+        runtime, rest = source.split("def select_go_workspace(", 1)
+        for marker, expected in (
+            ("scripts/dev/jupyter-env.sh", {"jupyter"}),
+            ("scripts/dev/document-workflow.sh", {"document_workflow"}),
+            ("scripts/dev/gdal-env.sh", {"ai_workflow", "geopython_workflow", "raster_mosaic_runtime"}),
+            ("engines/spark-workflow/*", {"spark_workflow"}),
+            ("scripts/test/supermap-sgm-*.py", {"supermap_workflow"}),
+            ("test-pointcloud-native", {"pointcloud_workflow"}),
+            ("test-engines-supermap-sgm", RUNTIME_JOBS),
+            ("business/testdata/netcdf4/", {"geopython_workflow"}),
+            ("common-python/*", RUNTIME_JOBS),
+        ):
+            with self.subTest(marker=marker):
+                self.assertIn(marker, source)
+                event = self.commit(path, runtime.replace(marker, marker + "-changed") + "def select_go_workspace(" + rest)
+                for kind in ("pull_request", "push", "schedule"):
+                    self.assertEqual(expected, selected(event | {
+                        "ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base,
+                    }))
+        event = self.commit(path, source.replace('"math-workflow": ()', '"math-workflow": tuple()'))
+        self.assertEqual(RUNTIME_JOBS, selected(event))
+        self.commit(path, source.replace("scripts/dev/jupyter-env.sh", "scripts/dev/environment.sh", 1))
+        self.assertEqual({"jupyter", "math_workflow"}, selected(self.commit("engines/math-workflow/api_server.py")))
         self.commit(path, source)
-        self.assertEqual({"math_workflow"}, selected(self.commit("engines/math-workflow/api_server.py")))
+        self.assertEqual({"math_workflow"}, selected(self.commit("engines/math-workflow/api_server.py", "second edit")))
         self.assertEqual(RUNTIME_JOBS, selected(edit("select_runtime_jobs")))
         self.assertEqual(RUNTIME_JOBS, selected(self.commit(path, source.replace("if args.runtime_jobs:", "if not args.runtime_jobs:"))))
         self.assertEqual(RUNTIME_JOBS, selected(self.commit(path, source + "\nshared = True\n")))
