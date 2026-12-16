@@ -85,6 +85,9 @@ def _fit_part(part, tolerance, angle_tolerance, direction, min_edge, max_change,
                                      refit=primary[1] == 'area_change')
         if recovered is not None:
             return recovered, ''
+        traced = _fit_trace(part, coarse, axis, tolerance, angle_tolerance, min_edge, max_change)
+        if traced is not None:
+            return traced, ''
     return primary
 
 
@@ -154,22 +157,52 @@ def _restore_returns(xy, directions, turns, axis, raw, starts, tolerance, angle_
 def _fit_wings(part, segments, tolerance, angle_tolerance, min_edge, max_change):
     # A bent building has a convex and a concave turn at the junction. Each
     # wing must independently support a run of at least three long walls.
-    xy, lengths, angles = segments
+    _, lengths, angles = segments
     if len(lengths) < 6 or np.any(lengths <= 2 * tolerance):
         return None
     turn = (angles - np.roll(angles, 1) + np.pi) % (2 * np.pi) - np.pi
-    i, j = sorted(np.argsort(np.abs(turn), kind='stable')[:2])
-    if min(j - i, len(lengths) - (j - i)) < 3 or turn[i] * turn[j] >= 0:
+    order = np.argsort(np.abs(turn), kind='stable')
+    i, j = sorted(order[:2])
+    if min(j - i, len(lengths) - (j - i)) >= 3 and turn[i] * turn[j] < 0:
+        first = np.zeros(len(lengths), dtype=bool)
+        first[i:j] = True
+        axes = np.where(first, _axis(lengths[first], angles[first], None),
+                        _axis(lengths[~first], angles[~first], None))
+        pair = _fit_runs(part, segments, axes, turn, tolerance, angle_tolerance, min_edge, max_change)
+        if pair is not None:
+            return pair
+
+    # Three wings joined by a straight central span. Its two opposite walls
+    # separate the end runs, each of which must turn back on itself.
+    if (len(lengths) < 8 or abs(turn[order[3]]) >= np.pi / 4 - 1e-12
+            or abs(turn[order[4]]) <= np.pi / 4 + 1e-12):
         return None
-    first = np.zeros(len(lengths), dtype=bool)
-    first[i:j] = True
-    axes = np.where(first, _axis(lengths[first], angles[first], None),
-                    _axis(lengths[~first], angles[~first], None))
+    cuts = np.sort(order[:4])
+    gaps = (np.roll(cuts, -1) - cuts) % len(angles)
+    if gaps[0] != 1:
+        cuts, gaps = np.roll(cuts, -1), np.roll(gaps, -1)
+    if not (np.all(gaps[::2] == 1) and np.all(gaps[1::2] >= 3)):
+        return None
+    if np.any(turn[cuts[1::2]] * turn[cuts[[2, 0]]] >= 0):
+        return None
+    middle = cuts[::2]
+    axes = np.empty_like(angles)
+    for run in (middle, (cuts[1] + np.arange(gaps[1])) % len(angles),
+                (cuts[3] + np.arange(gaps[3])) % len(angles)):
+        axes[run] = _axis(lengths[run], angles[run], None)
+    directions = np.rint((angles[middle] - axes[middle]) / (np.pi / 2)).astype(int)
+    if (directions[0] - directions[1]) % 4 != 2:
+        return None
+    return _fit_runs(part, segments, axes, turn, tolerance, angle_tolerance, min_edge, max_change)
+
+
+def _fit_runs(part, segments, axes, turn, tolerance, angle_tolerance, min_edge, max_change):
+    xy, _, angles = segments
     if not _aligned(angles, axes, angle_tolerance).all():
         return None
 
-    # Intersect the two orthogonal runs without adding corners or changing
-    # concavity. Only the two junctions may depart from a right angle.
+    # Intersect the orthogonal runs without adding corners or changing
+    # concavity. Only the junctions may depart from a right angle.
     quarter = np.pi / 2
     fitted = axes + np.rint((angles - axes) / quarter) * quarter
     bends = (fitted - np.roll(fitted, 1) + np.pi) % (2 * np.pi) - np.pi
@@ -188,6 +221,41 @@ def _fit_wings(part, segments, tolerance, angle_tolerance, min_edge, max_change)
     if np.any(along < min_edge) or np.any(np.linalg.norm(corners - local[:-1], axis=1) > 2 * tolerance):
         return None
     return _check_fit(part, corners + xy[0], tolerance, max_change)[0]
+
+
+def _fit_trace(part, coarse, axis, tolerance, angle_tolerance, min_edge, max_change):
+    # A short return can block the all-long-wall recovery above. Keep long
+    # wall constraints from both traces, even if a finer trace divides a wall.
+    xy, lengths, angles = coarse
+    long = lengths > 2 * tolerance
+    if len(lengths) < 5 or np.count_nonzero(long) < 2:
+        return None
+    raw = np.asarray(part.exterior.coords)[:-1]
+    if len(raw) <= len(lengths):
+        return None
+    indices = {tuple(p): i for i, p in enumerate(raw)}
+    cuts = np.array([indices[tuple(p)] for p in xy[:-1]])
+    steps = np.linalg.norm(np.roll(raw, -1, axis=0) - raw, axis=1)
+    spans = np.add.reduceat(np.roll(steps, -cuts[0]), (cuts - cuts[0]) % len(raw))
+    straight = np.isclose(spans, lengths, rtol=1e-12, atol=0)
+    if straight.all() or np.any(straight & long & ~_aligned(angles, axis, angle_tolerance)):
+        return None
+    limit = np.radians(angle_tolerance)
+    for scale in (1., .75, .5):
+        trace = coarse if scale == 1 else _segments(_exterior(part, tolerance * scale))
+        _, sizes, bearings = trace
+        # The extra samples only refine wall placement. Keep the original
+        # displacement budget and never create additional staircase walls.
+        offsets = _offsets(np.concatenate((angles[long], bearings[sizes > 2 * tolerance])), axis)
+        low, high = offsets.max() - limit, offsets.min() + limit
+        if low > high or np.max(np.abs(offsets)) >= np.pi / 4 - 1e-12:
+            continue
+        estimate = _axis(sizes, bearings, None)
+        constrained = axis + np.clip(_offsets(estimate, axis), low, high)
+        fitted, reason = _fit_walls(part, trace, constrained, tolerance, angle_tolerance, min_edge, max_change)
+        if not reason and len(fitted.exterior.coords) <= len(xy):
+            return fitted
+    return None
 
 
 def _fit_walls(part, segments, axis, tolerance, angle_tolerance, min_edge, max_change, *, pin_first=False, centres=None):
