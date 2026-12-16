@@ -718,6 +718,21 @@ other = "This task cannot currently execute. Review and correct its parameters o
 [develop.workflow.parameters_invalid]
 other = "Invalid workflow parameters. Review the node parameters"
 
+[develop.semantic.workflow_invalid]
+other = "Connect read, segment and create in order. Select a model, use a scale of 1, 2 or 4 and keep the threshold strictly between 0 and 1."
+
+[develop.semantic.source_label]
+other = "Input image"
+
+[develop.semantic.source_description]
+other = "Choose a single RGB GeoTIFF."
+
+[develop.semantic.target_label]
+other = "Classification output folder"
+
+[develop.semantic.target_description]
+other = "Create a new .tif in a mounted folder without overwriting existing files."
+
 [develop.workflow.parameter_type_invalid]
 other = "Parameter type differs from the operator declaration: {{.Path}}"
 

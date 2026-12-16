@@ -75,7 +75,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	registration := register(runtimeContext, cfg)
+	registration := register(runtimeContext, cfg, runtime)
 	lifecycleController.AttachRegistration(registration)
 	modulelifecycle.CancelRuntimeOnFatal(registration, stopRuntime)
 	go func() {
@@ -91,7 +91,7 @@ func main() {
 	_ = listener.Close()
 }
 
-func register(ctx context.Context, cfg *config.Config) *commonclient.ModuleRegistrationLifecycle {
+func register(ctx context.Context, cfg *config.Config, runtime *service.Runtime) *commonclient.ModuleRegistrationLifecycle {
 	if len(cfg.ServiceClientSecret) < 32 {
 		return nil
 	}
@@ -100,6 +100,7 @@ func register(ctx context.Context, cfg *config.Config) *commonclient.ModuleRegis
 		log.Printf("inference module registration disabled: %v", err)
 		return nil
 	}
+	runtime.ConfigureSemanticExecutions(commonclient.NewDevelopClient(cfg.DevelopURL, tokenSource, nil))
 	client := commonclient.NewSystemServiceClient(cfg.SystemURL, tokenSource, nil)
 	host := commonconfig.GetServiceHost()
 	url := commonconfig.BuildServiceURL(host, cfg.Port)

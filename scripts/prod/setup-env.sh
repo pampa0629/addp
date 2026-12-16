@@ -163,7 +163,9 @@ validate_production_env() {
   done
 
   local seen_secrets=()
-  for key in "${SERVICE_SECRET_KEYS[@]}"; do
+  # AI Workflow is externally provisioned. Validate it only when enabled.
+  for key in "${SERVICE_SECRET_KEYS[@]}" AI_WORKFLOW_SERVICE_CLIENT_SECRET; do
+    if [ "$key" = "AI_WORKFLOW_SERVICE_CLIENT_SECRET" ] && [ -z "$(env_value "$key")" ]; then continue; fi
     if [ "$key" = "LOG_OBSERVER_SERVICE_CLIENT_SECRET" ]; then continue; fi
     if [ "$key" = "SYSTEM_SERVICE_CLIENT_SECRET" ] && [ -z "$(env_value "$key")" ]; then
       continue

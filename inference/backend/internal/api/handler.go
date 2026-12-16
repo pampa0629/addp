@@ -54,6 +54,23 @@ func (h *Handler) ListModelLabels(c *gin.Context) {
 	respond(c, labels, err)
 }
 
+// ListSemanticProfileLabels godoc
+// @Summary 查询可选语义分割模型档案 | List eligible semantic segmentation profiles
+// @Tags Inference Model
+// @Produce json
+// @Success 200 {array} service.SemanticProfileLabel
+// @Failure 401 {object} commoninference.ErrorResponse
+// @Failure 403 {object} commoninference.ErrorResponse
+// @Security BearerAuth
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["inference.model_label.read"]
+// @Router /semantic-profile-labels [get]
+func (h *Handler) ListSemanticProfileLabels(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	labels, err := h.control.ListSemanticProfileLabels(c.Request.Context(), actor(c))
+	respond(c, labels, err)
+}
+
 // ListProviderTemplates godoc
 // @Summary 查询模型服务模板 | List provider templates
 // @Tags Inference Provider
@@ -495,6 +512,10 @@ func (h *Handler) ResolveProfile(c *gin.Context) {
 	}
 	enforceTenant(c, &input.TenantID)
 	if c.IsAborted() {
+		return
+	}
+	if input.Operation == commoninference.OperationSemanticSegment {
+		invalidRequest(c)
 		return
 	}
 	value, err := h.runtime.ResolveProfile(c.Request.Context(), input)

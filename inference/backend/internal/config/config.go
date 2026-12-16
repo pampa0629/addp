@@ -15,6 +15,7 @@ type Config struct {
 	CPUPython           string
 	Port                string
 	SystemURL           string
+	DevelopURL          string
 	ServiceClientSecret string
 }
 
@@ -26,6 +27,7 @@ func Load() (*Config, error) {
 	cfg := &Config{
 		CPUPython:           strings.TrimSpace(os.Getenv("INFERENCE_CPU_PYTHON")),
 		Port:                commonconfig.GetEnv("INFERENCE_BACKEND_PORT", "8191"),
+		DevelopURL:          commonconfig.GetEnv("DEVELOP_URL", "http://localhost:8185"),
 		SystemURL:           commonconfig.GetEnv("SYSTEM_URL", "http://localhost:8180"),
 		ServiceClientSecret: commonconfig.GetEnv("INFERENCE_SERVICE_CLIENT_SECRET", ""),
 	}

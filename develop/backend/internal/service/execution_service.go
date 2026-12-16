@@ -95,6 +95,13 @@ func (s *ExecutionService) Execute(ctx context.Context, item *commonExecution.Ta
 			return nil
 		}))
 		result, outputs, message = s.executor.executeWorkflow(runCtx, task, item.ExecutionID, item.TenantID, authorization)
+		if message == "" && item.Source == commonExecution.ModuleOrchestrator && repository.ValidSemanticSource(item) {
+			runs, _ := result["meta_scan_runs"].([]map[string]any)
+			if err := s.executor.waitSemanticScan(runCtx, item, runs); err != nil {
+				// The file is already committed. Preserve its locator and lineage on failure.
+				message = err.Error()
+			}
+		}
 	case commonExecution.TaskTypeScript:
 		// Notebook dispatch remains fail-closed until its queued execution permit is confirmed.
 		return s.fail(ctx, item, lease, startedAt, "authorization_unavailable", fmt.Errorf("Notebook queued execution permit is unavailable"))
@@ -159,6 +166,9 @@ func (s *ExecutionService) workflowAuthorization(ctx context.Context, item *comm
 	case commonExecution.ModuleOrchestrator:
 		if item.ParentExecutionID == nil {
 			return nil, fmt.Errorf("workflow child has no parent execution")
+		}
+		if repository.ValidSemanticSource(item) && !s.queue.SemanticParentActive(ctx, item) {
+			return nil, errSemanticBinding
 		}
 		parentID, err := uuid.Parse(strings.TrimSpace(*item.ParentExecutionID))
 		if err != nil {

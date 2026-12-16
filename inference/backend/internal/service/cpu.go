@@ -9,6 +9,60 @@ import (
 	"github.com/addp/inference/internal/models"
 )
 
+type SemanticProfileLabel struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// ListSemanticProfileLabels filters the catalog without loading weights or granting execution.
+func (s *ControlPlane) ListSemanticProfileLabels(ctx context.Context, actor Actor) ([]SemanticProfileLabel, error) {
+	if validateActor(actor) != nil || actor.ContextType != models.ScopeTenant {
+		return nil, ErrForbidden
+	}
+	providers, err := s.store.ListProviders(ctx, models.ScopePlatform, 0)
+	if err != nil {
+		return nil, err
+	}
+	visible := make(map[string]*models.ProviderConnection)
+	for i := range providers {
+		p := &providers[i]
+		if p.AdapterType != AdapterLocalCPU || p.Status != models.StatusActive {
+			continue
+		}
+		allowed, err := providerAllowedForTenant(ctx, s.store, p, actor.TenantID)
+		if err != nil {
+			return nil, err
+		}
+		if allowed {
+			visible[p.ID] = p
+		}
+	}
+	labels := []SemanticProfileLabel{}
+	if len(visible) == 0 {
+		return labels, nil
+	}
+	deployments, err := s.store.ListDeployments(ctx)
+	if err != nil {
+		return nil, err
+	}
+	eligible := make(map[string]bool)
+	for _, d := range deployments {
+		if provider := visible[d.ProviderConnectionID]; provider != nil && activeCPU(provider, &d) {
+			eligible[d.ID] = true
+		}
+	}
+	profiles, err := s.store.ListProfiles(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, profile := range profiles {
+		if profile.Status == models.StatusActive && profileInTenantScope(&profile, actor.TenantID) && eligible[profile.ModelDeploymentID] {
+			labels = append(labels, SemanticProfileLabel{ID: profile.ID, Name: profile.Name})
+		}
+	}
+	return labels, nil
+}
+
 type cpuRunner interface {
 	Run(context.Context, string, *modelpackage.Window, func(context.Context) error) (modelpackage.ModelInfo, []float32, error)
 }
@@ -64,15 +118,30 @@ func (s *Runtime) probeCPU(ctx context.Context, actor Actor, p *models.ProviderC
 	return &ProbeResponse{Reachable: true, ProviderConnectionID: p.ID, ModelDeploymentID: d.ID, AdapterType: p.AdapterType, CPU: &info}, nil
 }
 
-// SemanticWindow is an internal computation primitive. The caller supplies the
-// authenticated tenant separately from the pinned profile resolution.
-func (s *Runtime) SemanticWindow(ctx context.Context, tenantID uint, binding ci.ResolveProfileResponse, window modelpackage.Window) (modelpackage.ModelInfo, []float32, error) {
-	if tenantID == 0 || binding.SchemaVersion != ci.SchemaVersion || binding.ModelProfileID == "" || binding.ProfileVersion <= 0 || binding.DeploymentID == "" ||
-		window.Width < 1 || window.Width > 1024 || window.Height != window.Width || len(window.RGB) != 3*window.Width*window.Height {
+type SemanticExecutionReader interface {
+	ReadSemanticExecution(context.Context, uint, string) (ci.SemanticExecution, error)
+}
+
+func (s *Runtime) ConfigureSemanticExecutions(reader SemanticExecutionReader) {
+	s.semanticExecutions = reader
+}
+
+// SemanticWindow uses nil for preflight. Recheck the owner and model at
+// admission, after waiting for the CPU, after loading and before release.
+func (s *Runtime) SemanticWindow(ctx context.Context, execution ci.SemanticExecution, window *modelpackage.Window) (modelpackage.ModelInfo, []float32, error) {
+	if !execution.Valid() || window != nil && (window.Width < 1 || window.Width > 1024 || window.Height != window.Width || len(window.RGB) != 3*window.Width*window.Height) {
 		return modelpackage.ModelInfo{}, nil, ErrInvalidRequest
 	}
+	if s.semanticExecutions == nil {
+		return modelpackage.ModelInfo{}, nil, ErrForbidden
+	}
+	tenantID, binding := execution.TenantID, execution.Profile
 	var digest string
 	check := func(ctx context.Context) error {
+		live, err := s.semanticExecutions.ReadSemanticExecution(ctx, tenantID, execution.ExecutionID)
+		if err != nil || live != execution {
+			return ErrForbidden
+		}
 		current, err := s.resolve(ctx, tenantID, binding.ModelProfileID, OperationSemanticSegment, ci.ModalityImage)
 		if err != nil {
 			return err
@@ -88,5 +157,5 @@ func (s *Runtime) SemanticWindow(ctx context.Context, tenantID uint, binding ci.
 	if err := check(ctx); err != nil {
 		return modelpackage.ModelInfo{}, nil, err
 	}
-	return s.runCPU(ctx, digest, &window, check)
+	return s.runCPU(ctx, digest, window, check)
 }

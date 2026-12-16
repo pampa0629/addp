@@ -2,6 +2,7 @@ package iam
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -73,6 +74,27 @@ func TestPrometheusCredentialIsOptionalAndIndependent(t *testing.T) {
 	for _, id := range builtinTenantRuntimeServiceClientIDs {
 		if id == "addp-prometheus" {
 			t.Fatal("Prometheus acquired tenant runtime scope")
+		}
+	}
+}
+
+func TestAIWorkflowCredentialIsOptionalAndIndependent(t *testing.T) {
+	const client = "addp-ai-workflow"
+	if !slices.Contains(builtinServiceClientIDs, client) || !slices.Contains(builtinTenantRuntimeServiceClientIDs, client) {
+		t.Fatal("missing AI Workflow identity")
+	}
+	secrets := map[string]string{}
+	for i, id := range builtinServiceClientIDs {
+		secrets[id] = fmt.Sprintf("%032d", i+1)
+	}
+	secrets[client] = ""
+	if err := validateBuiltinServiceSecrets(secrets); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"addp-inference", "addp-develop", "addp-manager"} {
+		secrets[client] = secrets[id]
+		if validateBuiltinServiceSecrets(secrets) == nil {
+			t.Fatalf("AI Workflow borrowed %s credential", id)
 		}
 	}
 }

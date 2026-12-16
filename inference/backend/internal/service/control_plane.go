@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/addp/common/inference"
 	secretcipher "github.com/addp/common/secretcipher"
 	"github.com/addp/inference/internal/modelpackage"
 	"github.com/addp/inference/internal/models"
@@ -20,7 +21,7 @@ import (
 const (
 	AdapterLocalCPU            = "local_onnx_cpu"
 	localCPUEndpoint           = "local://cpu"
-	OperationSemanticSegment   = "semantic_segment"
+	OperationSemanticSegment   = inference.OperationSemanticSegment
 	AdapterLocalSegment        = "local_image_segmentation"
 	AdapterOpenAICompatible    = "openai_compatible"
 	AdapterDashScopeMultimodal = "dashscope_multimodal"
@@ -634,11 +635,15 @@ func (s *ControlPlane) providerVisible(ctx context.Context, actor Actor, p *mode
 func canManageProvider(actor Actor, p *models.ProviderConnection) bool {
 	return validateActor(actor) == nil && actor.ContextType == p.ScopeType && (p.ScopeType == models.ScopePlatform || (p.TenantID != nil && *p.TenantID == actor.TenantID))
 }
+func profileInTenantScope(p *models.ModelProfile, tenantID uint) bool {
+	return p.ScopeType == models.ScopePlatform || (p.ScopeType == models.ScopeTenant && tenantValue(p.TenantID) == tenantID)
+}
+
 func (s *ControlPlane) profileVisible(ctx context.Context, actor Actor, p *models.ModelProfile) (bool, error) {
 	if actor.ContextType == models.ScopePlatform {
 		return p.ScopeType == models.ScopePlatform, nil
 	}
-	if p.ScopeType != models.ScopePlatform && (p.ScopeType != models.ScopeTenant || tenantValue(p.TenantID) != actor.TenantID) {
+	if !profileInTenantScope(p, actor.TenantID) {
 		return false, nil
 	}
 	deployment, err := s.store.GetDeployment(ctx, p.ModelDeploymentID)

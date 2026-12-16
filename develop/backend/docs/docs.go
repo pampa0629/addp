@@ -3135,6 +3135,80 @@ const docTemplatedevelop = `{
                 ]
             }
         },
+        "/runtime/semantic-executions/{execution_id}": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "仅同租户 Inference 可回查当前工作流尝试及其冻结档案。 | Only same-tenant Inference may check the current workflow attempt and pinned profile.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Execution authorization"
+                ],
+                "summary": "核验语义分割执行绑定 | Verify a live semantic execution binding",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "执行 UUID | Execution UUID",
+                        "name": "execution_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/inference.SemanticExecution"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "develop.semantic_execution.read"
+                ]
+            }
+        },
         "/settings/execution-policy": {
             "get": {
                 "security": [
@@ -7417,6 +7491,59 @@ const docTemplatedevelop = `{
                 },
                 "workflow_engine_id": {
                     "type": "integer"
+                }
+            }
+        },
+        "inference.ResolveProfileResponse": {
+            "type": "object",
+            "properties": {
+                "deployment_id": {
+                    "type": "string"
+                },
+                "dimension": {
+                    "type": "integer"
+                },
+                "model_profile_id": {
+                    "type": "string"
+                },
+                "profile_version": {
+                    "type": "integer"
+                },
+                "schema_version": {
+                    "type": "string"
+                }
+            }
+        },
+        "inference.SemanticExecution": {
+            "type": "object",
+            "properties": {
+                "attempt": {
+                    "type": "integer"
+                },
+                "authorization_id": {
+                    "type": "string",
+                    "example": "0"
+                },
+                "connection_version": {
+                    "type": "string",
+                    "example": "0"
+                },
+                "dispatch_sha256": {
+                    "type": "string"
+                },
+                "engine_id": {
+                    "type": "string",
+                    "example": "0"
+                },
+                "execution_id": {
+                    "type": "string"
+                },
+                "profile": {
+                    "$ref": "#/definitions/inference.ResolveProfileResponse"
+                },
+                "tenant_id": {
+                    "type": "string",
+                    "example": "0"
                 }
             }
         },

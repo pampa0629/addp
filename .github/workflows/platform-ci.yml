@@ -544,6 +544,7 @@ jobs:
       production_owner: ${{ steps.production_owner.outputs.run }}
       document_workflow: ${{ steps.runtimes.outputs.document_workflow }}
       jupyter: ${{ steps.runtimes.outputs.jupyter }}
+      ai_workflow: ${{ steps.runtimes.outputs.ai_workflow }}
       geopython_workflow: ${{ steps.runtimes.outputs.geopython_workflow }}
       math_workflow: ${{ steps.runtimes.outputs.math_workflow }}
       model3d_workflow: ${{ steps.runtimes.outputs.model3d_workflow }}
@@ -728,7 +729,7 @@ jobs:
               "common_python": ("run",),
               "agent": ("run",),
               "copilot": ("run",),
-              "runtimes": ("document_workflow", "jupyter", "geopython_workflow",
+              "runtimes": ("ai_workflow", "document_workflow", "jupyter", "geopython_workflow",
                            "math_workflow", "model3d_workflow", "pointcloud_workflow", "raster_mosaic_runtime",
                            "spark_workflow", "supermap_workflow"),
           }
@@ -1119,6 +1120,55 @@ jobs:
         uses: ./.github/actions/ci-gate-summary
         with:
           gate: Spark Workflow tests
+          selected: "true"
+          status: ${{ job.status }}
+
+  ai-workflow-tests:
+    name: AI Workflow GDAL tests
+    needs: platform-build-scope
+    if: needs.platform-build-scope.outputs.ai_workflow == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install GDAL system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gdal-bin libgdal-dev pkg-config
+
+      - name: Prepare AI Workflow test environment
+        uses: ./.github/actions/prepare-python-gate
+        with:
+          python-version: "3.12"
+          venv-path: engines/ai-workflow/venv
+          cache-dependency-path: |
+            engines/ai-workflow/requirements.txt
+            engines/ai-workflow/requirements-dev.txt
+            common-python/pyproject.toml
+          requirements-file: engines/ai-workflow/requirements-dev.txt
+          editable-install: ./common-python
+
+      - name: Install matching GDAL bindings
+        run: |
+          export ROOT_DIR="$PWD"
+          source scripts/dev/lifecycle-lock.sh
+          source scripts/dev/gdal-env.sh
+          addp_gdal_native_environment
+          addp_prepare_gdal_binding "$ROOT_DIR/engines/ai-workflow/venv/bin/python" "AI Workflow CI"
+
+      - name: Run AI Workflow GDAL tests
+        run: make test-ai-workflow
+
+      - name: Summarize AI Workflow GDAL gate
+        if: always()
+        uses: ./.github/actions/ci-gate-summary
+        with:
+          gate: AI Workflow GDAL tests
           selected: "true"
           status: ${{ job.status }}
 
