@@ -1301,6 +1301,11 @@ const invalidateCatalogVisibility = () => {
   plaintextRequestVisible.value = false
 }
 
+const selectDefaultQueryTarget = () => {
+  selectedQueryTarget.value = queryTargets.value.find(target => target.available)?.value || ''
+  currentQueryLanguage.value = selectedCapability.value.defaultLanguage
+}
+
 const loadEngines = async () => {
   const sequence = ++engineListRequestSequence
   try {
@@ -1309,7 +1314,10 @@ const loadEngines = async () => {
     invalidateCatalogVisibility()
     engines.value = Array.isArray(response) ? response : []
     if (!selectedQueryTarget.value) {
-      selectedQueryTarget.value = queryTargets.value.find(target => target.available)?.value || ''
+      // A dropdown refresh can finish after the create route has already initialized.
+      const pristine = !isDirty.value && !currentTask.value
+      selectDefaultQueryTarget()
+      if (pristine) markSaved()
     }
   } catch (error) {
     if (sequence !== engineListRequestSequence) return
@@ -2554,10 +2562,8 @@ const resetQueryEditorForCreate = async () => {
   queryAcceptedClarificationAnswers.value = {}
   queryClarificationResources.value = []
   selectedQueryResourceCandidatesByRole.value = {}
-  if (!selectedTarget.value) {
-    selectedQueryTarget.value = queryTargets.value.find(target => target.available)?.value || ''
-  }
-  currentQueryLanguage.value = selectedCapability.value.defaultLanguage
+  if (selectedTarget.value) currentQueryLanguage.value = selectedCapability.value.defaultLanguage
+  else selectDefaultQueryTarget()
 }
 
 async function applyQueryTaskRoute() {

@@ -1692,6 +1692,8 @@
         "relocateConfirm": "Confirm that the new address reaches the same physical engine. Engine ID {id}, metadata, and task references will be preserved. If it reaches different data, existing references may point to the wrong content.",
         "restoreSuccess": "Engine restored; connection check is running",
         "opFailed": "Operation failed",
+        "scanPolicyUnavailable": "You cannot manage the scan schedule here. Saving the engine will neither change the schedule nor start a scan. For metadata collection, contact a data steward with scan access to this engine.",
+        "scanPolicyLoadFailed": "Could not load the existing scan schedule. Saving the engine will neither change the schedule nor start a scan.",
         "scanPolicySyncFailed": "Engine saved, but metadata scan orchestration failed: {error}",
         "deleteStarted": "Cleanup started; the engine will be removed automatically when it completes",
         "builtinCannotDelete": "Built-in engines cannot be deleted",

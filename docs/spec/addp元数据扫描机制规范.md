@@ -212,7 +212,9 @@ ScanTask 保存以下定义与最近执行摘要：
 | 最近执行 | `last_run_at`、`last_execution_id`、`last_execution_status` |
 | 绑定归属 | `owner_module` 是领域对象所属模块，如 system、meta；`owner_ref` 是该模块内的稳定引用，如 `engine:{engine_id}`。本次执行的触发模块另记 `source`。 |
 
-**注册与定时策略。** System 保存引擎身份、连接、能力、租户和生命周期。保存后 System iframe 经 `postMessage` 把策略交给 Console；Console 凭 engine_id 调用 Meta。默认立即触发一次 basic，`trigger_type=manual`、`source=console`；只有显式启用定时才维护绑定的 ScanTask。这两项可独立选择。展示计划时读取 Meta 任务或由 Console 聚合。
+**注册与定时策略。** System 保存引擎身份、连接、能力、租户和生命周期。引擎登记权限不包含扫描权限。仅能维护引擎时，页面提示另由具备对应权限和管理范围的人员采集，不读取、修改计划或触发扫描。编辑时读取计划失败也只保存引擎。
+
+具备计划维护权限时，System iframe 经 `postMessage` 把策略交给 Console，由 Console 凭 engine_id 调用 Meta。编辑需要读取计划，维护需要更新权限，非 PG 关闭计划还需要删除权限。只有具备执行权限时才提供立即扫描，默认执行一次 basic，`trigger_type=manual`、`source=console`。Console 的整引擎扫描仍逐次核验当前人员资格和引擎管理范围。定时与立即扫描独立，新注册默认不开定时，PG 新定时计划使用 basic。
 
 绑定任务以 `owner_module=system`、`owner_ref=engine:{engine_id}` 标识引擎。Meta 自身定时触发时，execution 的 module/source 均为 meta，task_type=scan，trigger_type=scheduled，source_task_id 指向 ScanTask.id。关闭 PG 定时保留配置和历史，设 `enabled=false` 并清空下次时间；无任务时不新建。恢复时重新核验当前权限与引擎管理范围，停止在途执行须显式取消。其他引擎沿原规则删除绑定任务。
 

@@ -1548,6 +1548,7 @@
     "scheduledScanHint": "按设定的频率自动扫描，保持元数据最新",
     "scanFrequency": "扫描频率",
     "scanDepth": "扫描深度",
+    "scheduledBasic": "基础扫描",
     "deepScanFixed": "深度扫描",
     "deepScanFixedHint": "定时扫描默认使用深度扫描，可按需调整",
     "weekly_days": {

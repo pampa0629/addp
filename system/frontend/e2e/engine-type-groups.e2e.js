@@ -1,3 +1,4 @@
+import { resolve } from 'node:path'
 import { expect, test } from '@playwright/test'
 import { browserTestOrigin } from '../../../common-frontend/basic/src/utils/browserTestIsolation.mjs'
 
@@ -49,7 +50,7 @@ const descriptors = [
   descriptor('kafka', 'Apache Kafka', 'event_stream', 9092)
 ]
 
-async function fixture(page, language = 'zh-cn', typeDescriptors = descriptors, engineFacts = {}, extraPermissions = []) {
+async function fixture(page, language = 'zh-cn', typeDescriptors = descriptors, engineFacts = {}, extraPermissions = [], entry = '/engines') {
   const writes = []
   // List refreshes also update the open detail projection: both endpoints must
   // describe the same immutable engine type and current instance facts.
@@ -83,7 +84,7 @@ async function fixture(page, language = 'zh-cn', typeDescriptors = descriptors, 
     if (path.endsWith('/engines')) return reply([existingEngine])
     throw new Error(`Unexpected engine types fixture request: ${request.method()} ${path}`)
   })
-  await page.goto('/engines')
+  await page.goto(entry)
   return writes
 }
 
@@ -350,11 +351,91 @@ test('an engine without a successful version probe does not infer a version from
 })
 
 
-test('compute registration uses Master fields and never offers a metadata scan', async ({ page }) => {
-  const source = { ...descriptor('catalog_vendor', 'Catalog source', 'tabular'), capabilities: {
+const catalogDescriptor = type => ({
+  ...descriptor(type, 'Catalog source', 'tabular'),
+  capabilities: {
     engine_family: 'tabular', storage: { catalog_model: {}, catalog: { supported: true, real_time: true } }
-  } }
-  const writes = await fixture(page, 'zh-cn', [source, sparkDescriptor])
+  }
+})
+
+async function scanFixture(page, permissions, { failLoad = false, type = 'postgresql' } = {}) {
+  const source = catalogDescriptor(type)
+  const shared = resolve(__dirname, '../../../common-frontend/basic/src')
+  const requests = []
+  await page.exposeFunction('recordScan', payload => requests.push(payload))
+  await page.route('**/scan-harness', route => route.fulfill({
+    contentType: 'text/html',
+    body: `<script type="module">
+      import { createIframeAuthCoordinator } from '/@fs${shared}/auth/authSession.js'
+      import { registerConsoleBridgeHandler } from '/@fs${shared}/utils/consoleBridge.js'
+      createIframeAuthCoordinator({
+        allowedOrigins: [location.origin], getToken: () => 'engine-types-fixture',
+        getExpiresAt: () => Date.now() + 300000, refreshToken: async () => 'engine-types-fixture', logout: () => {}
+      })
+      registerConsoleBridgeHandler('engine-scan-policy', async payload => {
+        await window.recordScan(payload)
+        if (payload.action === 'load' && ${failLoad}) throw new Error('Plan unavailable')
+        return { scanConfig: null }
+      })
+      const frame = document.createElement('iframe')
+      frame.style = 'width: 100%; height: 850px'
+      frame.src = '/engines'
+      document.body.appendChild(frame)
+    </script>`
+  }))
+  const writes = await fixture(page, 'zh-cn', [source], { engine_type: type, capabilities: source.capabilities }, permissions, '/scan-harness')
+  return { writes, requests, frame: page.frameLocator('iframe') }
+}
+
+const scanPermissions = ['meta.scan_task.read', 'meta.scan_task.update', 'meta.scan_task.execute']
+
+for (const [scenario, edit, permissions, options] of [
+  ['engine-only registration', false, [], {}],
+  ['engine-only edit', true, [], {}],
+  ['edit without read', true, ['meta.scan_task.update', 'meta.scan_task.execute'], {}],
+  ['failed plan load', true, scanPermissions, { failLoad: true }],
+  ['non-PG without delete', false, scanPermissions, { type: 'catalog_vendor' }]
+]) {
+  test(`saves the engine without overwriting the scan policy on ${scenario}`, async ({ page }) => {
+    const { frame, writes, requests } = await scanFixture(page, permissions, options)
+    await frame.getByRole('button', { name: edit ? '编辑' : '注册通用引擎', exact: true }).click()
+    const dialog = frame.getByRole('dialog', { name: edit ? '编辑引擎' : '新建通用引擎', exact: true })
+    await expect(dialog.getByText('元数据扫描配置（可选）', { exact: true })).toHaveCount(0)
+    await expect(dialog.getByText(options.failLoad ? /未能读取现有扫描计划/ : /保存引擎不会更改扫描计划或触发扫描/)).toBeVisible()
+    await dialog.getByRole('textbox', { name: /^\*?\s*名称$/ }).fill('Catalog only')
+    await dialog.getByRole('button', { name: '保存', exact: true }).click()
+    await expect(dialog).not.toBeVisible()
+    expect(writes).toHaveLength(1)
+    expect(writes[0].body).not.toHaveProperty('scan_config')
+    expect(requests.map(request => request.action)).toEqual(options.failLoad ? ['load'] : [])
+    await expect(frame.getByText(/元数据扫描编排失败/)).toHaveCount(0)
+  })
+}
+
+for (const execute of [true, false]) {
+  test(`PostgreSQL scan policy respects immediate execution permission (${execute})`, async ({ page }) => {
+    const { frame, requests } = await scanFixture(page, execute ? scanPermissions : ['meta.scan_task.update'])
+    await frame.getByRole('button', { name: '注册通用引擎', exact: true }).click()
+    const dialog = frame.getByRole('dialog', { name: '新建通用引擎', exact: true })
+    await dialog.getByText('元数据扫描配置（可选）', { exact: true }).click()
+    await expect(dialog.getByText('定时自动扫描', { exact: true })).toBeVisible()
+    await expect(dialog.getByText('注册后立即扫描', { exact: true })).toHaveCount(execute ? 1 : 0)
+    if (!execute) {
+      await dialog.locator('.el-form-item').filter({ has: frame.getByText('定时自动扫描', { exact: true }) }).locator('.el-switch').click()
+      await expect(dialog.getByText('基础扫描', { exact: true })).toBeVisible()
+    }
+    await dialog.getByRole('textbox', { name: /^\*?\s*名称$/ }).fill('Catalog source')
+    await dialog.getByRole('button', { name: '保存', exact: true }).click()
+    await expect(dialog).not.toBeVisible()
+    expect(requests).toMatchObject([{
+      action: 'sync', triggerImmediate: execute, scanConfig: { immediate_scan: execute, scheduled_scan: !execute, scan_depth: 'basic' }
+    }])
+  })
+}
+
+test('compute registration uses Master fields and never offers a metadata scan', async ({ page }) => {
+  const writes = await fixture(page, 'zh-cn', [catalogDescriptor('catalog_vendor'), sparkDescriptor], {},
+    ['meta.scan_task.update', 'meta.scan_task.delete', 'meta.scan_task.execute'])
   await page.getByRole('button', { name: '注册通用引擎', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '新建通用引擎', exact: true })
   await expect(dialog.getByText('元数据扫描配置（可选）', { exact: true })).toBeVisible()
