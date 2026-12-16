@@ -445,7 +445,6 @@ class SelectModuleGateTest(unittest.TestCase):
             changed.select_go_workspace(self.repository, env)
             return {line.split("=")[0] for line in output.read_text().splitlines() if line.endswith("=true")}
 
-        supermap = {"supermap_workflow"}
         all_jobs = selected({"ADDP_CI_EVENT": "workflow_dispatch", "ADDP_CI_HEAD": self.base})
         self.assertEqual(RUNTIME_JOBS | {"system", "develop", "transfer", "go", "cdc"}, all_jobs)
         frontend = workflow.replace("id: frontends\n        env:", "id: frontends\n        env:\n          ONLY_FRONTEND: yes")
@@ -458,13 +457,14 @@ class SelectModuleGateTest(unittest.TestCase):
         event = self.commit(MODULE.MODULE_SELECTOR, source.replace(
             "    parents = subprocess.check_output(", "    evidence = True\n    parents = subprocess.check_output(", 1))
         for kind in ("pull_request", "push", "schedule"):
-            self.assertEqual(supermap, selected(event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base,
+            self.assertEqual(set(), selected(event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base,
                                                         "ADDP_CI_SCHEDULE_BASE": self.base}))
         for old, new, expected in (
             ("Run System Go T1", "Run updated System Go T1", {"system"}),
             ("Run all tracked Go module tests", "Run updated Go tests", {"go", "cdc"}),
             ("Run production owner registration gate", "Run owner check", {"go"}),
             ("name: AI Workflow GDAL tests", "name: AI Workflow native", {"ai_workflow"}),
+            ("make test-supermap-workflow", "make test-supermap-workflow V=1", {"supermap_workflow"}),
             ("name: Document Workflow tests", "name: Document native", {"document_workflow"}),
             ("name: Jupyter Runtime deterministic tests", "name: Jupyter runtime", {"jupyter"}),
             ("contents: read", "contents: write", all_jobs),
@@ -473,14 +473,31 @@ class SelectModuleGateTest(unittest.TestCase):
             with self.subTest(change=old):
                 self.assertIn(old, frontend)
                 event = self.commit(MODULE.PLATFORM_WORKFLOW, frontend.replace(old, new))
-                self.assertEqual(supermap | expected, selected(event))
+                self.assertEqual(expected, selected(event))
         self.commit(MODULE.PLATFORM_WORKFLOW, frontend)
         event = self.commit("sample/backend/main.go")
-        self.assertEqual(supermap | {"go"}, selected(event))
+        self.assertEqual({"go"}, selected(event))
         event = self.commit("engines/math-workflow/api_server.py")
-        self.assertEqual(supermap | {"math_workflow", "go"}, selected(event))
+        self.assertEqual({"math_workflow", "go"}, selected(event))
         event = self.commit(MODULE.MODULE_SELECTOR, source.replace("go_roots = set()", "go_roots = set([])"))
-        self.assertEqual(supermap | {"math_workflow", "go", "system", "develop", "transfer"}, selected(event))
+        self.assertEqual({"math_workflow", "go", "system", "develop", "transfer"}, selected(event))
+
+    def test_supermap_manual_entry_checked_before_runtime_allocation(self) -> None:
+        changed = MODULE.load_changed_gate(self.repository)
+        output = self.repository / ".git" / "selection"
+        for suffix in ("yml", "yaml"):
+            path = f".github/workflows/other.{suffix}"
+            event = self.commit(path, "name: Other\n")
+            output.write_text("")
+            changed.select_runtime_jobs(self.repository, event | {"GITHUB_OUTPUT": str(output)})
+            self.assertIn("supermap_workflow=false\n", output.read_text())
+            self.assertFalse(any(line.endswith("=true") for line in output.read_text().splitlines()))
+            event = self.commit(path, "run: make test-engines-supermap-sgm\n")
+            output.write_text("")
+            with self.assertRaisesRegex(changed.MODULE_GATE.ModuleGateError, "test-engines-supermap-sgm"):
+                changed.select_runtime_jobs(self.repository, event | {"GITHUB_OUTPUT": str(output)})
+            self.assertEqual("", output.read_text())
+            self.commit(path, "name: Other\n")
 
     def test_platform_consumers_follow_their_selector_outputs(self) -> None:
         path = MODULE.PLATFORM_WORKFLOW
@@ -496,8 +513,7 @@ class SelectModuleGateTest(unittest.TestCase):
                            "ADDP_CI_SCHEDULE_BASE": self.base, "GITHUB_OUTPUT": str(output)}
             output.write_text("")
             changed.select_runtime_jobs(self.repository, env)
-            self.assertEqual(["supermap_workflow=true"], [line for line in output.read_text().splitlines()
-                                                          if line.endswith("=true")])
+            self.assertFalse(any(line.endswith("=true") for line in output.read_text().splitlines()))
             self.assertFalse(MODULE.select_module(self.repository, "other", env, frontend=True)[0])
             self.assertNotIn("connect-cdc-authorization", MODULE.unchanged_platform_jobs(
                 self.repository, self.base, event["ADDP_CI_HEAD"]))
@@ -1274,6 +1290,15 @@ class SelectModuleGateTest(unittest.TestCase):
                            "ADDP_CI_SCHEDULE_BASE": self.base}, "false", "false")
         check(self.commit(path, edited + "\nshared = select_platform_scope\n"), "true", "true")
         check(self.commit(path, edited.replace("if args.go_workspace:", "if not args.go_workspace:")), "true", "true")
+        runtime = marker.replace("select_platform_scope", "select_runtime_jobs")
+        edited = source.replace(runtime, runtime + "\n    print('runtime only')")
+        self.assertNotEqual(edited, source)
+        event = self.commit(path, edited)
+        for kind in ("pull_request", "push", "schedule"):
+            check(event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base,
+                           "ADDP_CI_SCHEDULE_BASE": self.base}, "false", "false")
+        check(self.commit(path, edited + "\nshared = select_runtime_jobs\n"), "true", "true")
+        check(self.commit(path, edited.replace("if args.runtime_jobs:", "if not args.runtime_jobs:")), "true", "true")
         self.commit(path, edited)
         check(self.commit("transfer/connect/test/SourceLeaseProbe.java"), "false", "true")
         check(self.commit("sample/backend/service.go"), "true", "true")
