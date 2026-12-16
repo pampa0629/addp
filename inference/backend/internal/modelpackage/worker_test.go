@@ -16,6 +16,32 @@ import (
 
 func allow(context.Context) error { return nil }
 
+func TestInstanceChannelDeclaration(t *testing.T) {
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Exercise the embedded parser without optional model weights or ONNX.
+	code := "import sys\n" + "__name__='probe'\n" + cpuProbe + `
+out = dict(used_channel=0)
+assert instance_spec(out, 4) is None
+for channel, marker, n in [(1, "distance", 3), (3, "center", 4)]:
+    spec = dict(channel=channel, marker=marker, threshold=0.4, min_pixels=30)
+    assert instance_spec(dict(out, instance=spec), n) == spec
+    for change in (dict(channel=0), dict(channel=n), dict(channel=True), dict(marker="other"),
+                   dict(threshold=1), dict(threshold=float("nan")), dict(min_pixels=0),
+                   dict(min_pixels=1.5), dict(url="unsupported")):
+        try:
+            instance_spec(dict(out, instance={**spec, **change}), n)
+        except ValueError:
+            continue
+        raise AssertionError(change)
+`
+	if b, err := exec.Command(py, "-I", "-B", "-c", code).CombinedOutput(); err != nil {
+		t.Fatal(err, string(b))
+	}
+}
+
 func TestResidentStream(t *testing.T) {
 	// Stand in for the optional ONNX environment while exercising real pipes,
 	// process lifetime, protocol framing and cancellation in the normal gate.
@@ -141,7 +167,11 @@ func TestOfflineResidentCPU(t *testing.T) {
 		t.Logf("sample %+v duration %s", info, time.Since(start))
 		window := &Window{info.Width, info.Height, make([]byte, info.Width*info.Height*3)}
 		result, scores, err := cpu.Run(life, digest, window, allow)
-		if err != nil || !result.Reused || len(scores) != window.Width*window.Height || i == 1 && !slices.Equal(previous, scores) {
+		planes := 1
+		if info.Instance != nil {
+			planes++
+		}
+		if err != nil || !result.Reused || len(scores) != planes*window.Width*window.Height || i == 1 && !slices.Equal(previous, scores) {
 			t.Fatal(result, err)
 		}
 		previous = scores

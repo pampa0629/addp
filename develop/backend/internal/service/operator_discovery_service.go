@@ -205,7 +205,7 @@ func (s *OperatorDiscoveryService) validateWorkflow(
 	// dbbridge validates every operator against the registered engine type.
 	if len(result.Errors) == 0 && len(operators) > 0 && operators[0].EngineType == "ai_workflow" {
 		inputs, ok := mapValue(savedInputs)
-		if _, err := semanticProfileID(workflowDefinition); err != nil || (savedInputs != nil && (!ok || len(inputs) != 0)) {
+		if _, err := segmentationFromDAG(workflowDefinition); err != nil || (savedInputs != nil && (!ok || len(inputs) != 0)) {
 			result.Errors = append(result.Errors, WorkflowValidationIssue{
 				Code: "semantic_workflow_invalid", Path: "workflow_definition.tasks", Message: errSemanticBinding.Error(),
 			})
