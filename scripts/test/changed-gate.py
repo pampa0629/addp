@@ -789,15 +789,72 @@ def selector_checks_only(repository: Path, base: str, head: str, files: list[str
     # Changes to Online registration itself retain its complete suite.
     controls.update(path for path in REGISTRATION_ONLY_FILES if path.startswith("scripts/ci/"))
     changed = set(files) - {"docs/spec/testing/CI与交付规范.md"}
+    workflow = ".github/workflows/platform-ci.yml"
+    frontend = "scripts/ci/check-frontend-ci-registration.py"
+    controls.update({workflow, frontend, "scripts/ci/check-frontend-ci-registration_test.py"})
     if not changed or not changed <= controls:
         return False
-    if not changed.intersection({selector, change}):
+    if not changed.intersection({selector, change, workflow, frontend}):
         return True
-    # The frontend registration tests run on the preflight runner only
-    # when the actual matrix selection logic is unchanged.
     module = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
+    if workflow in changed:
+        # The changed-gate suite exercises the actual shell cases and failure
+        # propagation. Do not mask preflight, conditions, environment or other jobs.
+        before, after = module["workflow_snapshots"](repository, base, head, workflow)
+        for snapshot in (before, after):
+            steps = (snapshot or {}).get("jobs", {}).get("platform-consistency", {}).get("steps", [])
+            gates = [step for step in steps if step.get("id") == "selector-gate"]
+            if len(gates) != 1 or not gates[0].pop("run", ""):
+                return False
+        if before != after:
+            return False
+
+        if change in changed:
+            # Permit the matching suite dispatch only. Keep the decision to
+            # enter selector scope, shared functions and every other output.
+            def outside_suite(revision: str) -> str | None:
+                import ast
+
+                try:
+                    tree = ast.parse(module["_selector_source"](repository, revision, change))
+                except (SyntaxError, subprocess.CalledProcessError):
+                    return None
+                scopes = [node for node in tree.body
+                          if isinstance(node, ast.FunctionDef) and node.name == "select_platform_scope"]
+                if len(scopes) != 1:
+                    return None
+                blocks = [node for node in ast.walk(scopes[0]) if isinstance(node, ast.If)
+                          and ast.unparse(node.test) == "platform_checks == 'selector'"]
+                if len(blocks) != 1 or blocks[0].orelse:
+                    return None
+                # Only local suite selection may differ. Preserve the output write.
+                body = blocks[0].body
+                if not ast.unparse(body[-1]).startswith("output.write(f'selector_suite="):
+                    return None
+                for stmt in body[:-1]:
+                    for node in ast.walk(stmt):
+                        if isinstance(node, ast.stmt) and not isinstance(node, (ast.Assign, ast.If)):
+                            return None
+                        if isinstance(node, ast.Assign) and any(not isinstance(t, ast.Name) for t in node.targets):
+                            return None
+                        if isinstance(node, ast.Call) and ast.unparse(node.func) not in {
+                            "set", "len", "next", "iter", "controls.intersection", "tests.keys",
+                        }:
+                            return None
+                blocks[0].body = body[-1:]
+                return ast.dump(tree)
+
+            # Only immutable Git revisions may enter the source cache.
+            head = subprocess.check_output(["git", "rev-parse", "--verify", "--end-of-options",
+                                            f"{head}^{{commit}}"], cwd=repository, text=True).strip()
+            original = outside_suite(module["merge_base"](repository, base, head))
+            if original is not None and original == outside_suite(head):
+                changed.remove(change)
+    # Registration runs inside Platform consistency only if the matrix inputs
+    # are unchanged. Changes to evidence lookup still run its own tests.
     return all(module["scoped_selector_unchanged"](repository, base, head, path, consumer=consumer)
-               for path, consumer in ((selector, "frontend"), (change, "selector-suite")) if path in changed)
+               for path, consumer in ((selector, "frontend"), (change, "selector-suite"),
+                                      (frontend, "frontend")) if path in changed)
 
 
 def select_platform_scope(repository: Path, environment: dict[str, str]) -> None:
