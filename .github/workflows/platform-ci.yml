@@ -1161,8 +1161,9 @@ jobs:
 
       - name: Install GDAL system libraries
         run: |
-          sudo apt-get update
-          sudo apt-get install -y gdal-bin libgdal-dev pkg-config
+          ubuntu=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get update "${ubuntu[@]}" --error-on=any -o APT::Get::List-Cleanup=false
+          sudo apt-get install "${ubuntu[@]}" -y gdal-bin libgdal-dev pkg-config
 
       - name: Prepare AI Workflow test environment
         uses: ./.github/actions/prepare-python-gate
