@@ -407,6 +407,81 @@ if __name__ == "__main__":
 
 
 class PythonSourcePlanTest(unittest.TestCase):
+    def test_native_python_workflow_environment(self):
+        # Exercise the actual start functions and exec blocks. Only the dependency
+        # setup and the HTTP server are probes, without a port or live credentials.
+        start = (ROOT / "scripts/dev/start.sh").read_text()
+        suffix = "_SERVICE_CLIENT_SECRET"
+        names = ("geopython", "spark", "model3d", "pointcloud", "document")
+        markers = {name.upper() + "_WORKFLOW" + suffix: "fixture-" + name for name in names}
+        markers.update(AGENT_SERVICE_CLIENT_SECRET="other", future_Service_Client_Secret="other")
+        for name in (*names, "math", "raster-mosaic"):
+            with self.subTest(runtime=name), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                mosaic = name == "raster-mosaic"
+                directory = "manager/raster-mosaic-runtime" if mosaic else f"engines/{name}-workflow"
+                runtime = root / directory
+                (runtime / "venv/bin").mkdir(parents=True)
+                (root / ".dev-pids").mkdir()
+                (root / "logs").mkdir()
+                probe = runtime / "venv/bin/python"
+                probe.write_text(f"#!{sys.executable}\n" + """
+import json, os, sys
+from pathlib import Path
+phase = 'check' if sys.argv[1] == '-c' else 'service'
+keys = sorted(k for k in os.environ if k.upper().endswith('_SERVICE_CLIENT_SECRET'))
+with Path(os.environ['ROOT_DIR'], phase).open('a') as log:
+    print(json.dumps([keys, os.getenv('ADDP_DEV_ENV_READY')]), file=log)
+""")
+                probe.chmod(0o700)
+                script = '''
+set -e
+source "$SOURCE/scripts/dev/lifecycle-lock.sh"
+check_service_running() { return 0; }
+curl() { return 0; }
+addp_dev_port_busy() { return 1; }
+addp_dev_owned_listener() { return 1; }
+cd "$ROOT_DIR"
+'''
+                if mosaic:
+                    section = start.split('  echo "启动 Raster Mosaic Runtime..."', 1)[1].split('\nfi\n', 1)[0]
+                else:
+                    section = start.split(f"start_runtime_{name}() (", 1)[1].split("\n)\n", 1)[0]
+                if name != "math":
+                    helper = "raster-mosaic-runtime" if mosaic else name + "-workflow"
+                    unit = helper.replace("-", "_")
+                    dev = root / "scripts/dev"
+                    dev.mkdir(parents=True)
+                    source = (ROOT / f"scripts/dev/{helper}.sh").read_text()
+                    launch = source.split(f"addp_launch_{unit}() {{", 1)[1].split('\n  pid=$!', 1)[0]
+                    # Keep the original child environment setup, but wait directly for the probe.
+                    (dev / (helper + ".sh")).write_text(f"""
+probe_check() {{ "$ROOT_DIR/{directory}/venv/bin/python" -c check; }}
+addp_prepare_{unit}() {{ probe_check; }}
+addp_launch_{unit}() {{
+{launch}
+  wait "$!"
+  echo 123 > "$pidfile"
+}}
+addp_{name}_native_environment() {{ probe_check; }}
+addp_gdal_native_environment() {{ probe_check; }}
+addp_spark_configure_network() {{ probe_check; }}
+addp_spark_configure_java() {{ :; }}
+addp_spark_shared_host() {{ echo localhost; }}
+addp_start_spark_workflow() {{ addp_prepare_spark_workflow && addp_launch_spark_workflow; }}
+""")
+                script += "(\n" + section + "\nwait\n)\n"
+                script += 'test "$AGENT_SERVICE_CLIENT_SECRET" = other\n'
+                env = dict(markers, PATH=os.environ["PATH"], SOURCE=str(ROOT), ROOT_DIR=folder,
+                           SCRIPT_DIR=str(root / "scripts/dev"), MATH_WORKFLOW_PORT="1234")
+                subprocess.run(["bash", "-c", script], env=env, check=True, capture_output=True, timeout=10)
+                expected = [name.upper() + "_WORKFLOW" + suffix] if name in names else []
+                checks = (root / "check").read_text().splitlines()
+                self.assertTrue(checks)
+                for check in checks:
+                    self.assertEqual(json.loads(check), [[], "1"])
+                self.assertEqual(json.loads((root / "service").read_text()), [expected, "1"])
+
     def test_python_backends_use_the_same_launch_adapter(self):
         source=(ROOT/'scripts/dev/start.sh').read_text()
         for module in ('agent','copilot'):

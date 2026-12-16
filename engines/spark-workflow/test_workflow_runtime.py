@@ -138,6 +138,10 @@ class RuntimeEntryTest(unittest.TestCase):
 import os
 from pathlib import Path
 import time
+import dotenv
+def unexpected_dotenv(*args, **kwargs):
+    raise AssertionError('native runtime must not reload credentials')
+dotenv.find_dotenv = dotenv.load_dotenv = unexpected_dotenv
 import api_server
 from runtime_server import run
 def register():
@@ -159,7 +163,7 @@ api_server.execute_workflow = execute
 api_server.authenticated_master = lambda runtime: {'host':'cluster','port':7077}
 run()
 ''')
-            environment = dict(os.environ, PORT=str(port), WORKFLOW_BIND_HOST='127.0.0.1', ADDP_HTTP_TEST_ROOT=directory,
+            environment = dict(os.environ, ADDP_DEV_ENV_READY='1', PORT=str(port), WORKFLOW_BIND_HOST='127.0.0.1', ADDP_HTTP_TEST_ROOT=directory,
                                PYTHONPATH=os.pathsep.join([str(Path(__file__).parent.resolve()),
                                                           os.environ.get('PYTHONPATH', '')]))
             with (root / 'server.log').open('w') as log:

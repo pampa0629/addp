@@ -124,6 +124,7 @@ addp_launch_geopython_workflow() {
     cd "$runtime_dir" || exit 1
     export PORT="$port" WORKFLOW_BIND_HOST=127.0.0.1 RUNTIME_HOST=localhost
     unset RUNTIME_PUBLIC_PORT
+    export GEOPYTHON_WORKFLOW_SERVICE_CLIENT_SECRET || exit 1
     exec "$runtime_dir/venv/bin/python" api_server.py
   ) > "$ROOT_DIR/logs/geopython-workflow-engine.log" 2>&1 &
   pid=$!

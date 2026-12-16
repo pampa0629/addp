@@ -1664,8 +1664,8 @@ if [ "$START_MANAGER_BACKEND" = true ] && [ "$EXACT_PROCESS" != true ]; then
   echo "启动 Raster Mosaic Runtime..."
   source "${SCRIPT_DIR}/raster-mosaic-runtime.sh"
   if check_service_running "raster-mosaic-runtime" "$RASTER_MOSAIC_RUNTIME_PORT"; then
-    if (addp_prepare_raster_mosaic_runtime); then
-      (addp_launch_raster_mosaic_runtime) || exit 1
+    if (addp_prepare_python_environment && addp_prepare_raster_mosaic_runtime); then
+      (addp_prepare_python_environment && addp_launch_raster_mosaic_runtime) || exit 1
       RASTER_MOSAIC_RUNTIME_PID=$(cat .dev-pids/raster-mosaic-runtime.pid)
     else
       echo -e "${YELLOW}⚠️  Raster Mosaic Runtime 准备失败，已跳过启动；Manager 主服务继续启动。${NC}"
@@ -1909,6 +1909,7 @@ start_runtime_duckdb() (
 )
 
 start_runtime_geopython() (
+  addp_prepare_python_environment || exit 1
   source "${SCRIPT_DIR}/geopython-workflow.sh"
   addp_prepare_geopython_workflow || exit 1
   if check_service_running "geopython-workflow-engine" "$GEOPYTHON_WORKFLOW_PORT"; then
@@ -1917,6 +1918,7 @@ start_runtime_geopython() (
 )
 
 start_runtime_math() (
+  addp_prepare_python_environment || exit 1
   echo -e "${BLUE}Step 4.2/5: 启动 Math Workflow Engine${NC}"
 
 # 检查并创建虚拟环境（幂等）
@@ -2010,6 +2012,7 @@ fi
 )
 
 start_runtime_model3d() (
+  addp_prepare_python_environment || exit 1
   echo -e "${BLUE}Step 4.3/5: 启动原生 Model3D Workflow Engine${NC}"
   source "$ROOT_DIR/scripts/dev/model3d-workflow.sh"
   addp_prepare_model3d_workflow || exit 1
@@ -2023,6 +2026,7 @@ start_runtime_model3d() (
 )
 
 start_runtime_pointcloud() (
+  addp_prepare_python_environment || exit 1
   echo -e "${BLUE}Step 4.4/5: 启动原生 PointCloud Workflow Engine${NC}"
   source "$ROOT_DIR/scripts/dev/pointcloud-workflow.sh"
   addp_prepare_pointcloud_workflow || exit 1
@@ -2036,6 +2040,7 @@ start_runtime_pointcloud() (
 )
 
 start_runtime_document() (
+  addp_prepare_python_environment || exit 1
   echo -e "${BLUE}Step 4.44/5: 启动原生 Document Workflow Engine${NC}"
   source "$ROOT_DIR/scripts/dev/document-workflow.sh"
   addp_prepare_document_workflow || exit 1
@@ -2080,6 +2085,7 @@ fi
 )
 
 start_runtime_spark() (
+  addp_prepare_python_environment || exit 1
   source "${SCRIPT_DIR}/spark-workflow.sh"
   if check_service_running "spark-workflow-engine" "$SPARK_WORKFLOW_PORT"; then
     addp_start_spark_workflow
@@ -2115,6 +2121,7 @@ start_runtime_jupyter() (
 )
 
 start_runtime_copilot() (
+  addp_prepare_python_environment || exit 1
   echo -e "${YELLOW}Step 5/6: 启动 Copilot Backend...${NC}"
 
 # 正在运行的服务只复用；不能在检查 PID/端口之前改写其环境。
@@ -2129,7 +2136,7 @@ if check_service_running "copilot-backend" "$COPILOT_BACKEND_PORT"; then
   # SYSTEM_URL 已由 generate_service_urls() 自动生成
 
   # 直接使用虚拟环境的 Python
-  python3 "${PROJECT_ROOT}/scripts/dev/process-metrics-launch.py" copilot copilot backend "${PROJECT_ROOT}/.dev-bins/addp-runtime-log" ./venv/bin/python main.py &
+  (export COPILOT_SERVICE_CLIENT_SECRET && exec python3 "${PROJECT_ROOT}/scripts/dev/process-metrics-launch.py" copilot copilot backend "${PROJECT_ROOT}/.dev-bins/addp-runtime-log" ./venv/bin/python main.py) &
   COPILOT_PID=$!
   echo $COPILOT_PID > ../../.dev-pids/copilot-backend.pid
   cd ../..
@@ -2162,6 +2169,7 @@ fi
 )
 
 start_runtime_agent() (
+  addp_prepare_python_environment || exit 1
   echo -e "${YELLOW}Step 5b: 启动 Agent Backend...${NC}"
 
   if check_service_running "agent-backend" "$AGENT_BACKEND_PORT"; then
@@ -2171,7 +2179,7 @@ start_runtime_agent() (
     cd agent/backend
     export PORT=$AGENT_BACKEND_PORT
     # 使用 main.py 绝对路径启动，便于停止脚本核对进程身份。
-    python3 "${PROJECT_ROOT}/scripts/dev/process-metrics-launch.py" agent agent backend "${PROJECT_ROOT}/.dev-bins/addp-runtime-log" ./venv/bin/python "${PROJECT_ROOT}/agent/backend/main.py" &
+    (export AGENT_SERVICE_CLIENT_SECRET && exec python3 "${PROJECT_ROOT}/scripts/dev/process-metrics-launch.py" agent agent backend "${PROJECT_ROOT}/.dev-bins/addp-runtime-log" ./venv/bin/python "${PROJECT_ROOT}/agent/backend/main.py") &
     AGENT_PID=$!
     echo $AGENT_PID > ../../.dev-pids/agent-backend.pid
     cd ../..
