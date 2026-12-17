@@ -13,7 +13,7 @@
 | 底层已有授权 | 报告相交的有效 Grant，保留原授权，管理员处理后重试接入 | System PostgreSQL 和 MinIO、RustFS 的 Hosted 均已验证冲突保留原 Grant，显式撤销后可重新绑定。相邻 Parquet 的独立 Grant 继续有效 |
 | 编辑已注册 Catalog，目标前缀已有授权 | 拒绝保存，保留原 warehouse 绑定和目标前缀已有的 Grant | Hosted 已验证 System 页面显示冲突对象路径，原 Iceberg 表和目标 Parquet 都可按各自的原授权读取，见[改绑实测](#编辑已注册-catalog-时的-grant-冲突) |
 | namespace 含点号或多层嵌套 | 按引擎 Catalog Model 保留原生分段，Security 向 Meta 核实已选的数据项 | Common 身份回归、Meta PostgreSQL、Security 门禁和 System 浏览器选表和授权表单已覆盖点号、斜线和多层 namespace |
-| namespace 和整引擎持续读取 | 直属授权覆盖本层已有及新增表，递归授权延伸至子命名空间。整引擎覆盖其他命名空间及新增表，不赋予底层对象权限 | [#304](https://github.com/pampa0629/addp/pull/304) 已验证 System、Meta 的节点与表身份。Polaris＋MinIO 的 `iceberg-table-read` 待实跑，按 `iceberg-browser.json` 中 `node_grants` 核对扫描、表 UUID、Manager、Develop、撤权及自然到期。拒绝时不得向 Catalog 请求临时存储凭据，另核资源清理 |
+| namespace 和整引擎持续读取 | 直属授权覆盖本层已有及新增表，递归授权延伸至子命名空间。整引擎覆盖其他命名空间及新增表，不赋予底层对象权限 | [#304](https://github.com/pampa0629/addp/pull/304) 已验证 System、Meta 的节点与表身份。Polaris 和 MinIO 的两轮 Hosted 均已通过，见[授权范围、目录和撤权实测](#minio-命名空间与整引擎授权) |
 | 空表、字段改名和删除 | 空表允许无快照。读取固定 UUID 和快照，按字段 ID 和原生删除文件读取 | 独占门禁通过。Spark 独立 Executor 仅用 System 交付的单表凭据，读取空表、按页复读字段改名前的两行，并在两类删除后读出一行。DuckDB 也读出相同的历史和当前结果 |
 | 同名表重建或旧快照过期 | 拒绝继续使用旧读取绑定，原生 UUID 与快照状态均要复核 | PostgreSQL、MySQL 与模块回归已覆盖绑定。MinIO 和 RustFS 的完整 Hosted 均验证了经 Console 和 Gateway 的 Manager 原游标拒绝、Develop DuckDB 固定快照拒绝，以及旧 Grant 拒读同名新表。见 [MinIO 实测](#同名表重建与旧快照过期联验)和 [RustFS 实测](#rustfs-同名表重建与旧快照过期) |
 | Catalog 能扫描但无法签发表级凭据 | 允许注册、采集元数据。产品内容读取要求仅限该表的短时只读凭据 | 隔离 Polaris、MinIO 已验证本表读取、跨表 403、本表写入 403；Spark 和 DuckDB 已使用表级凭据读取。Manager 预览和 Develop 单表查询已接入 System 委托，完整部署已验证普通用户在两个页面的实际读取，见下方回执 |
@@ -181,6 +181,30 @@ Develop 两次撤权后的结果接口均返回 HTTP 200，响应中的执行状
 | 同名换表并重新扫描 | 表 UUID 从 `2cbe1181-b2cd-4e99-a381-167cce55881a` 变为 `db4ac245-84b3-49ee-99ce-3f607d4fa2a1`。旧表 Grant 尚未撤销时，System 和 Manager 已返回 403，Develop DuckDB 拒绝交付。撤销旧 Grant 并为新表授权后，DuckDB 读到 1 行。 |
 
 [官方工件](https://github.com/pampa0629/addp/actions/runs/49207836701/artifacts/16717600773) ZIP 的 SHA-256 为 `eed6d9744c66d08f240769e6060633e281ba7a50579b0e993f14fe028b186466`，与 GitHub 摘要一致，三份文件 CRC 均通过。`result=passed`、`cleanup=passed`、`infra_cleanup=zero_residuals`。本轮未覆盖命名空间或整引擎授权，也未在同一表 UUID 下改变受保护字段的原生 ID。[字段身份与保护复核](#iceberg-字段身份与保护复核)仍按独立证据记录。
+
+#### MinIO 命名空间与整引擎授权
+
+2026-12-15（北京时间），[Hosted 首轮](https://github.com/pampa0629/addp/actions/runs/49456014305/job/152241108900) 在 `97d33732cc29ad2d16517043c7b6ad3b10cb5665` 上通过。撤销精确表 Grant 后，同一普通用户依次验证下列范围。每次新增表后均由 Meta 扫描，再核对 Polaris 表 UUID 和 System 中的完整分段身份。
+
+| System 授权 | 授权期间 | 撤销或到期后 |
+| --- | --- | --- |
+| `science` 直属 | 原表和新增的 `science/later` 可读。下级 `science/nested/observations` 和旁支 `outside/observations` 均拒绝 | 撤销后新增表拒读 |
+| `science` 递归 | 下级表在 Manager、DuckDB 和 Spark 均读到 1 行，Spark 应用为 `app-20261215040241-0002`。旁支仍拒绝 | 撤销后下级表三个入口均拒绝 |
+| 整引擎递归 | `outside/observations` 和新增的 `outside/later` 均可读。底层分片预览返回 404，另有独立授权的相邻文件仍可读 1 行 | 到期后先核实 System 拒绝，再尝试撤销，返回 409、`engine_access_grant_expired`。已有和新增表均拒读 |
+
+共核实 Manager 与 DuckDB 各 12 组、Spark 4 组。各拒绝场景 Manager 返回 403，执行入口报 `permission_denied`，Catalog 临时凭据请求增量均为 0。三次范围失效后 System 均返回 403，元数据核验不可见。[官方工件](https://github.com/pampa0629/addp/actions/runs/49456014305/artifacts/16841328110) SHA-256 为 `e41a1a0359b9ac14cc1710df6f9af2916145f557275dda250405c29fd8131248`，CRC 正确，清理通过且基础设施零残留。首轮嵌套表只有 1 行，原游标撤权仅由精确表授权场景覆盖。
+
+**目录和节点撤权复验**　2026-12-17（北京时间），[Hosted 作业](https://github.com/pampa0629/addp/actions/runs/50084659731/job/154414362583) 在 `e5fd675c54e625dc1ede8b4a5cc7250178fee2fd` 上通过。同一普通用户从 Meta 可见树取得带 DataItem ID 的定位符，经 Console 和 Gateway 打开 Manager。逐级比对页面请求的 `include_children=true`、默认祖先链与逐节点直接子项。可见表、计数和路径一致，旁支未展开后代。
+
+| Grant 范围 | Meta 可见表数 | Manager 定位目标 | 对照的祖先层数 | 失效后原定位请求 |
+| --- | --- | --- | --- | --- |
+| `science` 直属 | 2 | 新表 `science/later`，DataItem `9` | 2 | 撤销后 404 |
+| `science` 递归 | 3 | `science/nested/observations`，DataItem `8` | 3 | 撤销后 404 |
+| 整引擎递归 | 5 | 新表 `outside/later`，DataItem `10` | 2 | 自然到期后 404 |
+
+Meta 扫描 `8d79e88d-7722-4d28-a360-4295df279858` 确认嵌套表 UUID 为 `5ddffbb2-9d1c-4661-834d-983c7e46311b`。直属授权下该表拒读。递归 Grant `53546ba0-3954-4217-8b23-c1a6741e9aa1` 生效后，页面保留首屏游标，Manager 接口另行读完 20、1 行。DuckDB 和 Spark 各核对 21 个站点，Spark 应用为 `app-20261217154431-0002`。撤销后在原页面点下一页，确认使用原游标，返回 403、无数据。重新预览返回 403，两引擎新查询均报 `permission_denied`，这些拒绝均未请求临时凭据。
+
+整引擎授权期间，Meta 扫描 `e958b270-e9cd-42a1-acbf-f99942ab50f3` 后新增表可读，底层分片仍返回 404，独立授权的相邻文件仍返回 1 行。到期后已有表和新增表均拒读。[官方工件](https://github.com/pampa0629/addp/actions/runs/50084659731/artifacts/17132234823) SHA-256 为 `7a85ca56266d95d5abce085463941ce055abe3ba2ce8f2a34653abaaded28132`，三份文件 CRC 正确，`result=passed`、`cleanup=passed`、`infra_cleanup=zero_residuals`。临时凭据计数来自 Catalog 代理，未统计底层对象 GET。
 
 #### RustFS 完整部署读取与撤权
 
