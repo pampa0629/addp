@@ -220,6 +220,19 @@ func (r *PreviewResolver) PreviewWithQueryExecutor(ctx context.Context, req *Pre
 	if err != nil {
 		return nil, err
 	}
+	if providerReq.EnginePlugin.Type() == "mongodb" && req.ItemType == plugin.EngineCatalogTermCollection {
+		// The locator selects the cursor, while Meta selects the protection
+		// rules. Both must refer to the same collection, including dotted names.
+		item := req.MetaItem
+		identity, err := resourcetree.DataItemIdentityFromCatalogPath(plugin.DynamicSchemaCatalogModel(), providerReq.ProviderPath)
+		if err != nil || item == nil || item.ID == 0 || req.TenantID == nil || *req.TenantID == 0 ||
+			item.TenantID != *req.TenantID || item.EngineID != req.Engine.ID || item.EngineID != identity.EngineID ||
+			item.ItemType != identity.ItemType || item.Name != providerReq.Table || item.FullName != identity.FullName ||
+			item.Fingerprint != identity.Fingerprint || req.ItemFingerprint != identity.Fingerprint {
+			return nil, ErrPreviewRequiresScannedMeta
+		}
+		req.CheckDatasetRead = providerReq.checkCollectionRead
+	}
 	providerReq.executePrepared = execute
 	if execute != nil && plugin.SupportsSharedSQLPoolPolicy(providerReq.EnginePlugin) {
 		// Leave time to return a classified failure before the browser deadline.
@@ -437,6 +450,9 @@ func (r *PreviewResolver) ResolveRequestFromURIWithSelection(ctx context.Context
 			itemID := *loc.ItemID
 			item, err := metaClient.GetItemByID(ctx, itemID)
 			if err == nil && item != nil {
+				if item.ID != itemID {
+					return nil, ErrPreviewRequiresScannedMeta
+				}
 				metaItem = item
 				identityResolved = true
 				logger.L().Debug("从 Meta 通过 item_id 获取到 MetaItem",
