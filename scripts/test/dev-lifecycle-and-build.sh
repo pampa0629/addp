@@ -2857,12 +2857,18 @@ for module in ('agent','copilot'):
         (work/module/'backend').mkdir(parents=True)
         (work/'.dev-pids').mkdir()
         (work/'.dev-pids'/f'{module}-backend.pid').write_text('existing')
+        (work/'mock-bin').mkdir()
+        launcher = work/'mock-bin/python3'
+        launcher.write_text('#!/bin/bash\necho "spawn:$ADDP_BUILD_ID" >> "$ROOT_DIR/events"\n')
+        launcher.chmod(0o755)
         harness = '''set -eu
 YELLOW= GREEN= NC= RED=
-ROOT_DIR="$1"; PROJECT_ROOT="$1"
+export ROOT_DIR="$1"; PROJECT_ROOT="$1"
+export PATH="$ROOT_DIR/mock-bin:$PATH"
 AGENT_BACKEND_PORT=8190; COPILOT_BACKEND_PORT=8087
 cd "$ROOT_DIR"
 check_service_running() { [ "$RUNNING" = false ]; }
+addp_prepare_python_environment() { return 0; }
 addp_prepare_python_backend() { echo deps >> "$ROOT_DIR/events"; }
 addp_dev_prepare_database() { echo database >> "$ROOT_DIR/events"; }
 addp_prepare_python_build_identity() {
@@ -2870,7 +2876,6 @@ addp_prepare_python_build_identity() {
  [ "$FAILED" = false ] || return 1
  export ADDP_BUILD_ID="formal-$2"
 }
-python3() { echo "spawn:$ADDP_BUILD_ID" >> "$ROOT_DIR/events"; }
 curl() { return 0; }
 '''+block+'\nwait\n'
         result = subprocess.run(['bash','-c',harness,'_',str(work)],capture_output=True,text=True,
