@@ -158,6 +158,115 @@ docker() { echo "--- $result (0.01s)"; }
                                      text=True, capture_output=True)
                 self.assertEqual(run.returncode == 0, result == "PASS: TestOceanBaseSchemaDiscovery", run.stderr)
 
+    def test_leader_failure_requires_live_transaction_and_no_partial_writes(self):
+        stage = ENTRY.read_text().split("\nstage=failover\n", 1)[1]
+        fixture = r"""
+work=$1
+scenario=$2
+nodes=(one two three)
+addresses=(192.0.2.1 192.0.2.2 192.0.2.3)
+locations=locations
+tenant=1002
+iam_fault_node=
+tx_pid=
+trap 'if [[ -n "$tx_pid" ]]; then exec 9>&-; kill "$tx_pid" 2>/dev/null || true; wait "$tx_pid" || true; fi' EXIT
+if [[ "$scenario" == http ]]; then iam_fault_node=1; iam_new_node=0; fi
+sys_sql() {
+  if [[ "$3" == locations ]]; then
+    printf '1\t2\tp0\t1001\tz2\t192.0.2.2\tLEADER\tFULL\tuk_probe_ref\n'
+  elif [[ -f "$work/stopped" || "$scenario" == moved ]]; then
+    echo 192.0.2.1
+  else
+    echo 192.0.2.2
+  fi
+}
+docker() {
+  case "$*" in
+    "stop --time 1 two") touch "$work/stopped";;
+    "inspect --format {{.State.Running}} two") if [[ "$scenario" == still_alive ]]; then echo true; else echo false; fi;;
+    *) exit 72;;
+  esac
+}
+runtime_sql() {
+  if [[ "$2" == --unbuffered ]]; then
+    test "$1" = 1 && test "$3" = --skip-reconnect || exit 71
+    while IFS= read -r statement; do
+      echo "$statement" >>"$work/sent"
+      case "$statement" in
+        'SELECT ref,payload'*)
+          if [[ "$scenario" == disconnected ]]; then exit 12; fi
+          printf 'after\t404\nbefore\t303\n';;
+        "SELECT 'pending'"*)
+          printf 'pending\t404\n'
+          while [[ ! -e "$work/stopped" ]]; do sleep 0.02; done
+          if [[ "$scenario" == normal ]]; then return 0; fi
+          return 137;;
+      esac
+    done
+    return 0
+  fi
+  case "$3" in
+    *"INSERT INTO index_probe VALUES (1,3,'control',505)")
+      test "$1" = 0 && test "$scenario" != http && [[ "$3" == SELECT* ]] || exit 76
+      printf '86400000000\t10000000\t-1\tSTRONG\n'
+      touch "$work/control";;
+    *"INSERT INTO index_probe VALUES (1,2,'after',202)")
+      test "$1" = 0
+      echo attempt >>"$work/attempts"
+      if [[ "$scenario" != http ]]; then
+        [[ "$3" == "SET SESSION ob_trx_timeout=90000000, ob_query_timeout=90000000, ob_trx_lock_timeout=90000000;"* ]] || exit 74
+        if [[ "$scenario" == blocked ]]; then echo 'ERROR 1205' >&2; return 1; fi
+        printf '90000000\t90000000\t90000000\n'
+      else
+        [[ "$3" == "INSERT INTO"* ]] || exit 75
+      fi
+      touch "$work/reused";;
+    "INSERT INTO index_probe VALUES (2,3,'after',303)")
+      echo "ERROR 1062 uk_probe_ref" >&2; return 1;;
+    *"PRIMARY"*)
+      test "$1" = 0
+      if [[ "$scenario" == dirty_update ]]; then printf 'before\t303\n'; else printf 'before\t101\n'; fi;;
+    *"uk_probe_ref"*)
+      test "$1" = 2
+      if [[ -e "$work/reused" ]]; then printf 'after\t202\n'
+      elif [[ "$scenario" == dirty_read || ( "$scenario" == leaked_index && -e "$work/stopped" ) ]]; then
+        printf 'after\t404\n'
+      fi
+      printf 'before\t101\n'
+      if [[ -e "$work/control" && "$scenario" != missing_control ]]; then printf 'control\t505\n'; fi;;
+    *) exit 73;;
+  esac
+}
+"""
+        for case in ("pass", "moved", "disconnected", "dirty_read", "still_alive", "normal", "dirty_update", "leaked_index", "missing_control", "blocked", "http"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
+                work = Path(directory)
+                result = subprocess.run(["bash", "-euo", "pipefail", "-c", fixture + stage, "leader", directory, case],
+                                        capture_output=True, text=True, timeout=8)
+                self.assertEqual(result.returncode == 0, case in ("pass", "http"), result.stderr)
+                self.assertEqual((work / "stopped").exists(), case in ("pass", "still_alive", "normal", "dirty_update", "leaked_index", "missing_control", "blocked"))
+                if case in ("pass", "blocked", "http"):
+                    self.assertEqual((work / "attempts").read_text().splitlines(), ["attempt"])
+                if case == "missing_control":
+                    self.assertFalse((work / "attempts").exists())
+                if case == "blocked":
+                    self.assertIn("ERROR 1205", result.stderr)
+                self.assertEqual((work / "reused").exists(), case in ("pass", "http"))
+                if case == "pass":
+                    stamps = [line.split() for line in (work / "inflight-timing.tsv").read_text().splitlines()]
+                    self.assertEqual([key for key, _ in stamps], ["stop", "stopped", "elected", "read", "control", "confirmed", "written"])
+                    times = [int(t) for _, t in stamps]
+                    self.assertEqual(times, sorted(times))
+                    statements = (work / "sent").read_text()
+                    self.assertIn("START TRANSACTION;", statements)
+                    self.assertIn("UPDATE index_probe SET payload=303 WHERE shard=0 AND id=1;", statements)
+                    self.assertIn("INSERT INTO index_probe VALUES (1,2,'after',404);", statements)
+                    self.assertNotIn("COMMIT", statements)
+                    self.assertNotIn("ROLLBACK", statements)
+                    self.assertEqual((work / "inflight-client-exit.txt").read_text().strip(), "137")
+                if case == "http":
+                    self.assertFalse((work / "sent").exists())
+
     def test_claim_uses_two_node_addresses_and_requires_the_exact_case_to_pass(self):
         stage = ENTRY.read_text().split("\nstage=claim\n", 1)[1].split("\nstage=system-iam-principal-locks\n", 1)[0]
         env = os.environ.copy()
