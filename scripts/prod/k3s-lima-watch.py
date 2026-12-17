@@ -120,6 +120,25 @@ def check():
     return state
 
 
+def verify_guest(min_cpus):
+    # Separate from the automatic watch: a failed preflight never restarts a VM.
+    if min_cpus < 1 or status() != f"Running vz {INSTANCE}":
+        raise SystemExit("Require a running K3s VZ guest and a positive CPU count")
+    result = lima("shell", VM, "--", "sh", "-ec", """
+nproc
+timedatectl show -p NTPSynchronized --value
+systemctl is-active systemd-timesyncd.service
+systemctl is-active lima-guestagent.service
+systemctl show lima-guestagent.service -p CapabilityBoundingSet --value
+""")
+    lines = result.splitlines() if result else []
+    if (len(lines) != 5 or not lines[0].isdecimal() or int(lines[0]) < min_cpus
+            or lines[1:4] != ["yes", "active", "active"] or not lines[4].strip()
+            or "cap_sys_time" in lines[4].lower().split()):
+        raise SystemExit("Check guest CPU, NTP synchronization and Lima clock capability")
+    print(f"CPUs={lines[0]} NTP=synchronized Lima CAP_SYS_TIME=absent")
+
+
 def install():
     if status() != f"Running vz {INSTANCE}" or sample()[0] != "healthy":
         raise SystemExit("Require a healthy running K3s guest before enabling recovery")
@@ -138,10 +157,14 @@ def install():
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["install", "check", "probe"])
-    action = parser.parse_args().action
+    parser.add_argument("action", choices=["install", "check", "probe", "verify-guest"])
+    parser.add_argument("--min-cpus", type=int, default=1)
+    args = parser.parse_args()
+    action = args.action
     if action == "install":
         install()
+    elif action == "verify-guest":
+        verify_guest(args.min_cpus)
     elif action == "probe":
         print(sample()[0])
     else:
