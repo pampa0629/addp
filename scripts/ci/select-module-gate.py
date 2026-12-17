@@ -966,6 +966,28 @@ if selector_path in files:
                 node.body = [ast.Pass()]
         return tree
     if path == FRONTEND_REGISTRATION:
+        # The System-only argument is applied after selection. Registration
+        # tests exercise the generated Make command, including full fallbacks.
+        # Keep changes to discovery, the guard or other callers visible.
+        spec_guard = ast.parse(
+            "if module == 'system' and entry.get('playwright'):\n"
+            "    entry = system_browser_entry(repository, matrix_inputs, selector, entry)"
+        ).body[0]
+        for node in list(tree.body):
+            if isinstance(node, ast.FunctionDef) and node.name == "system_browser_entry":
+                if (node.decorator_list or ast.unparse(node.args) !=
+                        "repository: Path, inputs, selector: dict, entry: dict" or not node.returns
+                        or ast.unparse(node.returns) != "dict"):
+                    return None
+                tree.body.remove(node)
+            if isinstance(node, ast.FunctionDef) and node.name == "select_frontend_matrix":
+                for block in ast.walk(node):
+                    if (isinstance(block, ast.If) and ast.unparse(block.test) == "run"
+                            and len(block.body) == 2 and ast.dump(block.body[0]) == ast.dump(spec_guard)
+                            and ast.unparse(block.body[1]) == "selected.append(entry)"):
+                        block.body.pop(0)
+        if any(isinstance(ref, ast.Name) and ref.id == "system_browser_entry" for ref in ast.walk(tree)):
+            return None
         # Validation runs as a separate invocation before --select-matrix.
         # Preserve dispatch, imports, module discovery and every matrix helper.
         checks = {"validate_frontend_matrix_routing", "validate_registration",

@@ -95,6 +95,31 @@ class SelectModuleGateTest(unittest.TestCase):
             "GITHUB_REF": "refs/pull/1/head",
         }
 
+    def test_frontend_evidence_maintenance_keeps_only_consumed_registration_tests(self):
+        registration = (SCRIPT.parents[2] / MODULE.FRONTEND_REGISTRATION).read_text()
+        self.write(MODULE.FRONTEND_REGISTRATION, registration)
+        self.base = self.commit(MODULE.MODULE_SELECTOR, SCRIPT.read_text())["ADDP_CI_HEAD"]
+        changed = MODULE.load_changed_gate(self.repository)
+        output = self.repository / ".git" / "selection"
+
+        def check(event, suite):
+            for kind in ("pull_request", "push"):
+                output.write_text("")
+                changed.select_platform_scope(self.repository, event | {
+                    "ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "GITHUB_OUTPUT": str(output)})
+                fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                self.assertEqual(fields.get("selector_suite"), suite)
+                self.assertEqual(fields["platform_checks"], "selector" if suite else "full")
+
+        self.write("scripts/ci/check-frontend-ci-registration_test.py")
+        lookup = registration.replace("    gates = {title:", "    print('lookup')\n    gates = {title:")
+        self.assertNotEqual(lookup, registration)
+        check(self.commit(MODULE.FRONTEND_REGISTRATION, lookup), "frontend-registration")
+        check(self.commit(MODULE.MODULE_SELECTOR, SCRIPT.read_text().replace('"common-opengauss",', '"common-new",', 1)),
+              "module-source")
+        check(self.commit("scripts/ci/check-online-ci-registration_test.py"), "all")
+        check(self.commit(MODULE.FRONTEND_REGISTRATION, lookup.replace("entries.append(entry)", "entries.clear()")), None)
+
     def test_selector_workflow_maintenance_keeps_all_selector_consumers(self):
         workflow = (SCRIPT.parents[2] / MODULE.PLATFORM_WORKFLOW).read_text()
         self.write(MODULE.MODULE_SELECTOR, SCRIPT.read_text())
@@ -742,6 +767,9 @@ class SelectModuleGateTest(unittest.TestCase):
         self.assertEqual(set(covered(candidate=frontend, role="frontend-ci-registration")), {"manager"})
         frontend["steps"].append({"name": "Install Chromium for Manager Playwright tests", "conclusion": "success"})
         self.assertIn("manager_browser", covered(candidate=frontend, role="frontend-ci-registration"))
+        scoped = "System [module-runtime-logs.e2e.js]"
+        partial = json.loads(json.dumps(frontend).replace("Manager", scoped))
+        self.assertFalse(covered(candidate=partial, role="frontend-ci-registration"))
         release = "release-and-t2-gates.yml"
         inputs = self.commit(MODULE.RELEASE_WORKFLOW, (SCRIPT.parents[2] / MODULE.RELEASE_WORKFLOW).read_text())
         env["ADDP_CI_HEAD"] = inputs["ADDP_CI_HEAD"]
@@ -1380,6 +1408,21 @@ class SelectModuleGateTest(unittest.TestCase):
                 self.assertNotEqual(version(new), broken)
                 event = self.commit(MODULE.PLATFORM_WORKFLOW, broken)
                 self.assertTrue(MODULE.select_module(self.repository, "sample", event, frontend=True)[0])
+
+    def test_system_browser_filter_preserves_matrix_selection(self):
+        source = (SCRIPT.parents[2] / MODULE.FRONTEND_REGISTRATION).read_text()
+        self.base = self.commit(MODULE.FRONTEND_REGISTRATION, source)["ADDP_CI_HEAD"]
+        for old, new, expands in (
+            ("module-log-sources.e2e.js", "module-log-detail.e2e.js", False),
+            ('module == "system" and entry.get', 'module == "other" and entry.get', True),
+            ("selected.append(entry)", "selected.clear()", True),
+            ("def main()", "other = system_browser_entry\n\ndef main()", True),
+        ):
+            with self.subTest(old=old):
+                changed = source.replace(old, new)
+                self.assertNotEqual(source, changed)
+                env = self.commit(MODULE.FRONTEND_REGISTRATION, changed)
+                self.assertEqual(MODULE.select_module(self.repository, "other", env, frontend=True)[0], expands)
 
     def test_reuse_and_workspace_maintenance_preserves_real_frontend_inputs(self):
         registration = (SCRIPT.parents[2] / MODULE.FRONTEND_REGISTRATION).read_text()

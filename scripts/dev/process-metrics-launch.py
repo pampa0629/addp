@@ -25,7 +25,7 @@ CDC_SECRET_OWNERS = {
 }
 
 
-# Native and Hosted units share one module identity policy. System also provisions
+# All launch modes share one module identity policy. System also provisions
 # the configured machine clients. The continuous worker key is handled below.
 BACKEND_MODULES = frozenset({
     "agent", "asset", "catalog", "copilot", "develop", "graph", "inference",
@@ -155,14 +155,13 @@ def launch(argv, environment):
             child["ADDP_DEV_WORKER_UNIT"] = unit
     # Separate the Hosted per-run credential before filtering module identities.
     cdc_secret = child.pop(CDC_SECRET_ENV, None)
-    if native or hosted:
-        allowed = {name.upper() + "_SERVICE_CLIENT_SECRET" for name in service_clients(unit, module, role)}
-        for name in list(child):
-            if name.upper().endswith("_SERVICE_CLIENT_SECRET") and name not in allowed:
-                child.pop(name)
+    allowed = {name.upper() + "_SERVICE_CLIENT_SECRET" for name in service_clients(unit, module, role)}
+    for name in list(child):
+        if name.upper().endswith("_SERVICE_CLIENT_SECRET") and name not in allowed:
+            child.pop(name)
     if (unit, module, role) in CDC_SECRET_OWNERS:
         if not hosted:
-            # Never use the shared environment for the native CDC identity.
+            # Native and dedicated runners use the private file, never an inherited key.
             try:
                 cdc_secret = read_native_cdc_secret(Path(child.get("PROJECT_ROOT") or "."), optional=unit == "system")
             except ValueError as error:

@@ -216,11 +216,15 @@ Quality 复用既有 bounded claim、独立 Worker ID 与租约，不改变任�
 
 ## 进程身份与运行日志
 
-原生开发与 GitHub Hosted 共用 `start.sh`，按启动单元、模块和角色分发 `*_SERVICE_CLIENT_SECRET`。Backend、Gateway 和 Worker 只继承本模块身份，System Backend 另保留初始化机器账号所需的凭据。持续 Worker 的专用身份只交给 System Backend 和持续 Worker。未知单元及未声明的机器凭据默认不分发。此处约束环境继承，文件读取权限仍由操作系统控制。
+原生开发、专用 Runner 和 GitHub Hosted 共用 `start.sh`，按启动单元、模块和角色分发 `*_SERVICE_CLIENT_SECRET`。Backend、Gateway 和 Worker 只继承本模块身份，System Backend 另保留初始化机器账号所需的凭据。持续 Worker 的专用身份只交给 System Backend 和持续 Worker。未知单元及未声明的机器凭据默认不分发。此处约束环境继承，文件读取权限仍由操作系统控制。
 
-原生开发从私有文件读取持续 Worker 身份。启动器已导出根配置，设置 `ADDP_DEV_ENV_READY=1` 后，Go 的 `LoadEnv` 仍设置项目根目录，但不再补读根配置。GitHub Hosted 使用当轮生成的持续 Worker 身份，即使同时设置 `ADDP_ONLINE_HOST=1`，仍以 `ADDP_ONLINE_HOSTED=1` 识别 Hosted。该入口禁止根 `.env`，不设置原生开发标记。仅设置 `ADDP_ONLINE_HOST=1` 的专用 Runner 沿用既有部署环境。
+原生开发和专用 Runner（包括自管 Kingbase 入口）从工作区 `.dev-state/transfer-continuous-worker.key` 读取持续 Worker 专用凭据，不能用继承的环境变量替代。GitHub Hosted 使用当轮生成的专用凭据。只有 `ADDP_ONLINE_HOSTED=1` 选择当轮凭据来源。部署方式不改变机器身份的接收范围。
 
-原生开发与 GitHub Hosted 的 Python Runtime 依赖安装、原生工具检查、应用预导入及重启时的 OpenAPI 生成与校验均不接收机器凭据。启动器仅在执行 GeoPython、Spark、Model3D、PointCloud 和 Document 服务时分别导出各自的 `*_WORKFLOW_SERVICE_CLIENT_SECRET`。Math 与 Manager 的 Raster Mosaic Runtime 不接收机器凭据。Agent 和 Copilot 在依赖准备完成后，分别由既有日志启动器传递自身的机器身份。GeoPython 主进程、应用 Worker 及 Spark 应用收到 `ADDP_DEV_ENV_READY=1` 后不再搜索或加载根 `.env`。
+专用 Runner 在启动 Infra 和应用时保留部署配置。单独执行的业务夹具、浏览器安装与验收命令不继承机器凭据。
+
+原生开发已导出根配置，启动器设置 `ADDP_DEV_ENV_READY=1`，Go 的 `LoadEnv` 仍设置项目根目录，但不再补读根配置。Online 入口禁止根 `.env`，不设置原生开发标记和本地 Worker 领取观察标记。
+
+原生开发、专用 Runner 和 GitHub Hosted 的 Python Runtime 依赖安装、原生工具检查、应用预导入及重启时的 OpenAPI 生成与校验均不接收机器凭据。启动器仅在执行 GeoPython、Spark、Model3D、PointCloud 和 Document 服务时分别导出各自的 `*_WORKFLOW_SERVICE_CLIENT_SECRET`。Math 与 Manager 的 Raster Mosaic Runtime 不接收机器凭据。Agent 和 Copilot 在依赖准备完成后，分别由既有日志启动器传递自身的机器身份。GeoPython 主进程、应用 Worker 及 Spark 应用收到 `ADDP_DEV_ENV_READY=1` 后不再搜索或加载根 `.env`。
 
 标准启动边界在执行模块进程前产生 `ADDP_PROCESS_INSTANCE_ID`，共享 Go/Python 入口消费同一身份，登记、健康及日志不得各自生成不同 ID。启动器建立受控日志通道后直接 exec 业务进程，业务 PID 和信号语义保持不变；独立接收器不进入模块登记。真正重启产生新身份，同进程重新登记保持身份。源日志按实例追加和分段，禁止固定模块文件截断或应用文件与 stdout 双写。日志接收器使用有界队列并记录丢弃，日志故障不得无限缓存或阻塞业务。
 

@@ -681,6 +681,60 @@ class MonolithSiteTest(unittest.TestCase):
             for item in (".env", ".env.example"):
                 self.assertEqual((site.STATE / item).read_bytes(), keep)
 
+    def test_upgrade_inference_only_accepts_the_audited_template_pair(self):
+        from contextlib import chdir
+        site = self.site
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            old = Path("old")
+            old.mkdir()
+            for name in site.RUNTIME_TEMPLATES:
+                Path(name).write_text("unchanged")
+                (old / name).write_text("unchanged")
+            sums = {k: site.digest(old / k) for k in site.RUNTIME_TEMPLATES}
+            self.assertFalse(site.inference_transition(old, sums))
+            Path("docker-compose.yml").write_text("unexpected")
+            with self.assertRaisesRegex(SystemExit, "未核准"):
+                site.inference_transition(old, sums)
+            (old / "docker-compose.yml").write_text("unexpected")
+            with self.assertRaisesRegex(SystemExit, "原站点文件变化"):
+                site.inference_transition(old, sums)
+
+    def test_upgrade_inference_preserves_site_settings_and_optional_services(self):
+        site = self.site
+        def fixtures():
+            template = {site.OBSERVER_KEY: "${LOG_OBSERVER_SERVICE_CLIENT_SECRET}"}
+            contract = {"services": {"monolith": {"environment": template}}}
+            services = {k: {"environment": {site.OBSERVER_KEY: "", "ADDP_INFRA_OBJECTSTORE_PROVIDER": "minio",
+                                             "ADDP_PLATFORM_ADMIN_MODE": "simple"}}
+                        for k in ("monolith", "system-backend")}
+            return services, contract
+        for ai in (False, True):
+            services, contract = fixtures()
+            if ai:
+                services["inference-backend"] = {"environment": {}}
+            self.assertEqual(site.adapt_inference(services, contract), set(services))
+            self.assertEqual(contract["services"]["monolith"]["environment"],
+                             {site.WORKFLOW_KEY: "${AI_WORKFLOW_SERVICE_CLIENT_SECRET:-}"})
+            for name in ("monolith", "system-backend"):
+                self.assertEqual(services[name]["environment"], {
+                    site.WORKFLOW_KEY: "", "ADDP_INFRA_OBJECTSTORE_PROVIDER": "minio",
+                    "ADDP_PLATFORM_ADMIN_MODE": "simple"})
+            if ai:
+                self.assertEqual(services["inference-backend"]["environment"],
+                                 {"DEVELOP_URL": "http://develop-backend:8185"})
+            else:
+                self.assertNotIn("inference-backend", services)
+        for key, value in (("ADDP_INFRA_OBJECTSTORE_BINDINGS", "standard=inference"),
+                           ("ADDP_INFRA_OBJECTSTORE_PROVIDER", "rustfs"), (site.WORKFLOW_KEY, "custom")):
+            services, contract = fixtures()
+            services["monolith"]["environment"][key] = value
+            with self.assertRaises(SystemExit):
+                site.adapt_inference(services, contract)
+        services, contract = fixtures()
+        services["inference-backend"] = {"environment": {"DEVELOP_URL": "custom"}}
+        with self.assertRaisesRegex(SystemExit, "已自定义"):
+            site.adapt_inference(services, contract)
+
     def test_upgrade_rejects_running_engine_and_foreign_volumes(self):
         from unittest.mock import patch
         site = self.site
@@ -709,7 +763,7 @@ class MonolithSiteTest(unittest.TestCase):
             new = Path("new")
             new.mkdir()
             with chdir(new), patch.object(site, "check_owner"), patch.object(site, "upgrade_plan",
-                    return_value=(("core",), ["example-data"], ["monolith"])), \
+                    return_value=(("core",), ["example-data"], ["monolith"], False)), \
                     patch.object(site, "stopped_volumes", return_value=["example-data"]), \
                     patch.object(site, "load_images") as load, patch.object(site, "migrate") as migrate, \
                     patch.object(site, "backup_site", side_effect=OSError("disk full")) as backup:
@@ -738,7 +792,7 @@ class MonolithSiteTest(unittest.TestCase):
             Path("new").mkdir()
             Path("new/images.json").write_text("new")
             with chdir("new"), patch.object(site, "check_owner"), patch.object(site, "upgrade_plan",
-                    return_value=(("core",), ["example-data"], ["monolith"])), \
+                    return_value=(("core",), ["example-data"], ["monolith"], False)), \
                     patch.object(site, "stopped_volumes", return_value=["example-data"]), \
                     patch.object(site, "load_images"), patch.object(site, "backup_site",
                         side_effect=lambda *a: (a[-1] / "SHA256SUMS").write_text("backup checksum")), \

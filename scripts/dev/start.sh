@@ -1856,11 +1856,9 @@ fi
 
 # DuckDB 等 Runtime 保留现有 Go 后端就绪前置条件。
 start_runtime_duckdb() (
-  if ! addp_dedicated_online_host; then
-    # Keep only DuckDB's identity in this shell, unexported during setup and probes.
-    export -n DUCKDB_SERVICE_CLIENT_SECRET || exit 1
-    addp_clear_node_service_credentials || exit 1
-  fi
+  # Keep only DuckDB's identity in this shell, unexported during setup and probes.
+  export -n DUCKDB_SERVICE_CLIENT_SECRET || exit 1
+  addp_clear_node_service_credentials || exit 1
   echo -e "${YELLOW}Step 3.5/5: 准备并启动 DuckDB Federated Query Runtime${NC}"
   if curl -fsS "http://localhost:${DUCKDB_RUNTIME_PORT}/health" > /dev/null 2>&1; then
     DUCKDB_LISTENER_PID=$(lsof -ti :"${DUCKDB_RUNTIME_PORT}" -sTCP:LISTEN 2>/dev/null | head -1)
