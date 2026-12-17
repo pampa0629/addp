@@ -10,7 +10,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 const testServiceClientSecret = "0123456789abcdef0123456789abcdef"
@@ -399,5 +401,191 @@ func TestOAuthServiceTokenSourceRejectsUnexpectedScope(t *testing.T) {
 	if !errors.As(err, &tokenError) || tokenError.Code != "service_token_response_invalid" ||
 		tokenError.ResponseReason != "scope" || tokenError.Retryable {
 		t.Fatalf("Token() error = %#v", err)
+	}
+}
+
+func TestIssuerChecksAuthorizationVersionBeforeReusingServiceToken(t *testing.T) {
+	issued := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		issued++
+		fmt.Fprintf(w, `{"access_token":"addp_at_test%d","token_type":"Bearer","expires_in":300}`, issued)
+	}))
+	defer server.Close()
+	s, err := NewOAuthServiceTokenSource(server.URL, "addp-system", testServiceClientSecret, server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	version := int64(5)
+	s.SetAuthorizationVersionReader(func(ctx context.Context, client string) (int64, error) {
+		if client != "addp-system" {
+			t.Fatal("wrong principal")
+		}
+		return version, ctx.Err()
+	})
+	check := func(tenant uint, want string) {
+		t.Helper()
+		if got, err := s.Token(t.Context(), tenant); err != nil || got != want {
+			t.Fatal("unexpected cache selection", err)
+		}
+	}
+	check(2, "addp_at_test1")
+	check(2, "addp_at_test1")
+	check(3, "addp_at_test2")
+	version = 7
+	check(2, "addp_at_test3")
+	check(3, "addp_at_test4")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if token, err := s.Token(ctx, 3); err == nil || token != "" || issued != 4 {
+		t.Fatal("version read failed open")
+	}
+}
+
+func TestTenantSweepBudgetAndAuthorization(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-RateLimit-Limit", "60")
+		w.Header().Set("X-RateLimit-Remaining", "4")
+		w.Header().Set("X-RateLimit-Reset", "1800000059")
+		fmt.Fprintf(w, `{"access_token":"addp_at_%d","token_type":"Bearer","expires_in":300}`, calls.Add(1))
+	}))
+	defer server.Close()
+	source, err := NewOAuthServiceTokenSource(server.URL, "addp-manager", testServiceClientSecret, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source.now = func() time.Time { return now }
+	version := int64(1)
+	source.SetAuthorizationVersionReader(func(context.Context, string) (int64, error) { return version, nil })
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	wake := make(chan struct{})
+	close(wake)
+	sweep := WithTenantSweep(ctx, wake)
+	initial, err := source.Token(sweep, 1)
+	if err != nil || source.nextSweep.Sub(now) != 20*time.Second {
+		t.Fatalf("initial exchange: %v, delay %v", err, source.nextSweep.Sub(now))
+	}
+	if got, err := source.Token(sweep, 1); err != nil || got != initial {
+		t.Fatal("cached tenant was delayed", err)
+	}
+	if _, err := source.Token(sweep, 2); !errors.Is(err, ErrSweepInterrupted) {
+		t.Fatal("pending read must interrupt sweep", err)
+	}
+	if _, err := source.PlatformToken(sweep); err != nil {
+		t.Fatal("platform blocked", err)
+	}
+	if _, err := source.Token(ctx, 2); err != nil {
+		t.Fatal("foreground blocked", err)
+	}
+	version++
+	if _, err := source.Token(sweep, 1); !errors.Is(err, ErrSweepInterrupted) {
+		t.Fatal("stale authorization reused", err)
+	}
+	short, stop := context.WithTimeout(WithTenantSweep(ctx, nil), 20*time.Millisecond)
+	defer stop()
+	if _, err := source.Token(short, 3); !errors.Is(err, context.DeadlineExceeded) || calls.Load() != 3 {
+		t.Fatalf("cancelled sweep: %v, calls %d", err, calls.Load())
+	}
+	now = now.Add(20 * time.Second)
+	if got, err := source.Token(sweep, 1); err != nil || got == initial || calls.Load() != 4 {
+		t.Fatalf("expected fresh authorization after wait: %v, calls %d", err, calls.Load())
+	}
+}
+
+func TestTenantSweepExhaustedWindow(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	source := OAuthServiceTokenSource{now: func() time.Time { return now }}
+	h := http.Header{}
+	h.Set("X-RateLimit-Limit", "60")
+	h.Set("X-RateLimit-Remaining", "0")
+	for _, reset := range []string{"", "invalid", "1799999999", "1800000061"} {
+		h.Set("X-RateLimit-Reset", reset)
+		source.observeBudget(h, true)
+		if !source.nextSweep.IsZero() {
+			t.Fatalf("invalid reset %q delayed requests", reset)
+		}
+	}
+	h.Set("X-RateLimit-Reset", "1800000059")
+	source.observeBudget(h, true)
+	if source.nextSweep.Sub(now) != time.Minute {
+		t.Fatal("must wait for the next window")
+	}
+}
+
+func TestTenantSweepDoesNotSpendSpareCapacityDuringForegroundBurst(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	source := OAuthServiceTokenSource{now: func() time.Time { return now }}
+	h := http.Header{}
+	h.Set("X-RateLimit-Limit", "60")
+	h.Set("X-RateLimit-Remaining", "30")
+	h.Set("X-RateLimit-Reset", "1800000009")
+	source.observeBudget(h, true)
+	if source.nextSweep.Sub(now) != time.Second {
+		t.Fatal("scan must not burst before reset")
+	}
+	for range 3 {
+		source.observeBudget(h, false)
+		now = now.Add(2500 * time.Millisecond)
+		if !source.nextSweep.After(now) {
+			t.Fatal("scan consumed capacity between foreground calls")
+		}
+	}
+	now = now.Add(time.Second)
+	if source.nextSweep.After(now) {
+		t.Fatal("scan did not resume after foreground burst")
+	}
+}
+
+func TestServiceTokenRenewalPhases(t *testing.T) {
+	for _, ttl := range []int{30, 120, 239, 240, 299, 300} {
+		t.Run(fmt.Sprint(ttl), func(t *testing.T) {
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				fmt.Fprintf(w, `{"access_token":"addp_at_%d","token_type":"Bearer","expires_in":%d}`, requests.Add(1), ttl)
+			}))
+			defer server.Close()
+			source, err := NewOAuthServiceTokenSource(server.URL, "test", testServiceClientSecret, server.Client())
+			if err != nil {
+				t.Fatal(err)
+			}
+			start := time.Unix(1800000000, 0).UTC()
+			now := start
+			source.now = func() time.Time { return now }
+			for _, key := range []string{"platform", "tenant:1"} {
+				now = start
+				get := func() string {
+					var value string
+					var err error
+					if key == "platform" {
+						value, err = source.PlatformToken(t.Context())
+					} else {
+						value, err = source.Token(t.Context(), 1)
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					return value
+				}
+				first := get()
+				deadline := source.cache[key].refreshAt
+				period := time.Duration(ttl-30) * time.Second
+				early := start.Add(period).Sub(deadline)
+				if ttl < 240 && early != 0 || ttl >= 240 && (key == "platform" && (early < 0 || early >= 15*time.Second) || key != "platform" && (early < 45*time.Second || early >= 75*time.Second)) {
+					t.Fatalf("%s first renewal advanced by %s", key, early)
+				}
+				if deadline.After(start) {
+					now = deadline.Add(-time.Nanosecond)
+					if get() != first {
+						t.Fatal("renewed before deadline")
+					}
+				}
+				now = deadline
+				if get() == first || !source.cache[key].refreshAt.Equal(now.Add(period)) {
+					t.Fatal("renewal did not return to normal cadence")
+				}
+			}
+		})
 	}
 }

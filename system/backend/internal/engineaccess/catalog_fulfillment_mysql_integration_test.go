@@ -321,6 +321,15 @@ func TestCatalogFulfillmentServiceAgainstMySQL(t *testing.T) {
 		current := facts.SingleFileRead
 		source := userProvenance{PrincipalID: confirmer.PrincipalID, MembershipID: confirmer.MembershipID, AuthorizationVersion: confirmer.AuthorizationVersion}
 		operator, reason := actorFor(50001), "read HDFS files"
+		navigation := NewService(repo, func(e *models.Engine) bool { return e.EngineType == "hdfs" }).
+			WithAuthorizationFactsReader(bindingFactsReaderFunc(func(_ context.Context, tenant uint, fp string) (*authorizationfacts.AuthorizationFacts, error) {
+				if tenant != 7 || fp != current.ItemFingerprint {
+					t.Fatal("unexpected HDFS navigation target")
+				}
+				return facts, nil
+			}))
+		root := engineplugin.EngineCatalogRootPath(engineplugin.FileCatalogModel(), path.EngineID)
+		q := shared.SourceNavigationCheckRequest{Targets: []engineplugin.EngineCatalogPath{root}}
 		for _, directory := range []bool{false, true} {
 			target := path
 			grant := sourceGrant{RequestID: uuid.New(), ApprovalMode: approvalModeIndependent, TenantID: 7, EngineID: int64(path.EngineID),
@@ -350,6 +359,14 @@ func TestCatalogFulfillmentServiceAgainstMySQL(t *testing.T) {
 					[]engineplugin.EngineCatalogPath{path, path, sibling}, []sourceRuleTarget{{Binding: *current, Action: shared.SourceAccessRead}, {Binding: metadata, WholeReadHash: current.BoundaryHash, Action: shared.SourceAccessMetadataRead}, {Binding: *other.SingleFileRead, Action: shared.SourceAccessRead}})
 				if err != nil || len(rules.Targets) != 3 || rules.Targets[0].Covered != active || rules.Targets[1].Covered != active || rules.Targets[2].Covered {
 					t.Fatalf("directory=%v active=%v: %+v, %v", directory, active, rules, err)
+				}
+				if !directory {
+					got, err := navigation.observeNavigation(ctx, q, false, func(*Repository) (navigationSubject, error) {
+						return navigationSubject{tenant: 7, source: source, expiresAt: time.Now().Add(time.Minute)}, nil
+					})
+					if err != nil || !got.MatchesNavigation(q) || got.Targets[0].Visible != active {
+						t.Fatalf("HDFS navigation active=%v: %+v, %v", active, got, err)
+					}
 				}
 			}
 			check(true)

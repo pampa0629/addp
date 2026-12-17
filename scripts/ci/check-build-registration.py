@@ -500,7 +500,7 @@ def validate_registration(repository: Path) -> list[str]:
             '          SELECTOR_SUITE: ${{ steps.changed-whitespace.outputs.selector_suite }}',
             '        run: |',
             '          case "$PLATFORM_CHECKS" in',
-            '            system|transfer|orchestrator|gateway|frontend|raster-curvature|external-format|preflight|selector)',
+            '            system|transfer|orchestrator|gateway|frontend|raster-curvature|raster-histogram|external-format|preflight|selector)',
             '              python3 scripts/ci/check-python-ci-registration.py --repository .',
             '              bash -n scripts/build/build-images.sh',
             '              python3 scripts/ci/check-build-registration.py --repository .',
@@ -532,6 +532,7 @@ def validate_registration(repository: Path) -> list[str]:
         if (
             len(checks_steps) != 1
             or consistency_steps.index(checks_steps[0]) <= 3
+            or "          PLATFORM_ONLINE_TARGETS: ${{ steps.changed-whitespace.outputs.online_targets }}" not in checks_steps[0].splitlines()
             or not any(re.findall(r"(?m)^        if:.*$", checks_steps[0]) == [scope] for scope in full_platform_scopes)
             or re.search(r"(?m)^        continue-on-error:", checks_steps[0])
             or re.search(r"(?m)^\s*(?:-\s*)?run: make test-platform[ \t]*$", consistency_job)
@@ -706,7 +707,7 @@ def validate_registration(repository: Path) -> list[str]:
     ]:
         errors.append("Makefile platform preflight must run the Python registration, publication, build and change-selection checks")
     platform_recipe = make_recipe(makefile, "test-platform-checks") or ""
-    if "\t@$(MAKE) test-dev-lifecycle test-online-runner -j1" not in platform_recipe.splitlines():
+    if "\t@$(MAKE) test-dev-lifecycle $${PLATFORM_ONLINE_TARGETS:-test-online-runner} -j1" not in platform_recipe.splitlines():
         errors.append("Makefile test-platform must run dev lifecycle and Online checks together")
     online_target = re.search(r"(?m)^test-online-runner:([^#\n]*)", makefile)
     online_dependencies = online_target[1].split() if online_target else []

@@ -121,6 +121,8 @@ GDAL 绑定重建必须先准备 setuptools 与 wheel，并使用已同步的 Ru
 
 Node 运行时统一沿根 `.node-version` 的稳定主版本，由 `scripts/utils/node-runtime.sh` 校验当前 PATH 中的实际解释器。`start.sh`、`restart.sh` 和 `keepalive.sh` 在生命周期锁、配置加载及任何启停副作用前检查；尤其重启不能先停止正在运行的服务再发现 Node 版本不符。停止入口不依赖 Node，仍可清理旧进程。依赖安装、前端测试、镜像构建及本地 CI 复用此校验，不各自维护版本比较逻辑。校验不会安装工具、切换版本或重启服务。
 
+原生开发的 Node 版本检查、依赖安装、Vite 启动、JupyterLab 扩展构建和根 Makefile 的前端测试与构建均不需要机器身份。执行 Node 或 npm 前，启动器只在对应子进程中移除所有以 `_SERVICE_CLIENT_SECRET` 结尾的环境变量，匹配时忽略大小写。新模块无需补名单。父进程仍按[进程身份与运行日志](#进程身份与运行日志)分发业务凭据，前端保留端口、代理和构建参数。此约束仅覆盖标准入口的环境继承，手动运行 npm 和文件访问权限由操作者管理。
+
 后台前端进程的标准输入必须显式连接 `/dev/null`，不能继承启动终端；日志继续写入各自文件。Vite 会在输入为 TTY 时启用 readline 快捷键，启动器退出后形成的后台孤儿进程组读取终端可触发 `read EIO` 并使进程退出。该约束与 Node 主版本校验独立，不通过吞掉异常或自动重载恢复进程。
 
 所有由开发生命周期启动的 Node 单元必须提交 `package-lock.json`。锁文件是不可变构建输入，启动和重启统一通过 `scripts/dev/node-dependencies.sh` 执行 `npm ci`；缺少锁文件必须立即失败，不得在生命周期内退回 `npm install`、生成锁文件或静默采用未锁定依赖。
@@ -214,7 +216,11 @@ Quality 复用既有 bounded claim、独立 Worker ID 与租约，不改变任�
 
 ## 进程身份与运行日志
 
-原生开发的 `start.sh` 已导出根配置。启动器按启动单元、模块和角色分发 `*_SERVICE_CLIENT_SECRET`。Backend、Gateway 和 Worker 只继承本模块身份，System Backend 另保留初始化机器账号所需的凭据。持续 Worker 的专用身份只从私有文件交给 System Backend 和持续 Worker。未知单元及未声明的机器凭据默认不分发。原生启动器设置 `ADDP_DEV_ENV_READY=1`，Go 的 `LoadEnv` 仍设置项目根目录，但不再补读根配置。单独启动及在线验收沿用原配置入口。此处约束环境继承，文件读取权限仍由操作系统控制。
+原生开发与 GitHub Hosted 共用 `start.sh`，按启动单元、模块和角色分发 `*_SERVICE_CLIENT_SECRET`。Backend、Gateway 和 Worker 只继承本模块身份，System Backend 另保留初始化机器账号所需的凭据。持续 Worker 的专用身份只交给 System Backend 和持续 Worker。未知单元及未声明的机器凭据默认不分发。此处约束环境继承，文件读取权限仍由操作系统控制。
+
+原生开发从私有文件读取持续 Worker 身份。启动器已导出根配置，设置 `ADDP_DEV_ENV_READY=1` 后，Go 的 `LoadEnv` 仍设置项目根目录，但不再补读根配置。GitHub Hosted 使用当轮生成的持续 Worker 身份，即使同时设置 `ADDP_ONLINE_HOST=1`，仍以 `ADDP_ONLINE_HOSTED=1` 识别 Hosted。该入口禁止根 `.env`，不设置原生开发标记。仅设置 `ADDP_ONLINE_HOST=1` 的专用 Runner 沿用既有部署环境。
+
+原生开发与 GitHub Hosted 的 Python Runtime 依赖安装、原生工具检查、应用预导入及重启时的 OpenAPI 生成与校验均不接收机器凭据。启动器仅在执行 GeoPython、Spark、Model3D、PointCloud 和 Document 服务时分别导出各自的 `*_WORKFLOW_SERVICE_CLIENT_SECRET`。Math 与 Manager 的 Raster Mosaic Runtime 不接收机器凭据。Agent 和 Copilot 在依赖准备完成后，分别由既有日志启动器传递自身的机器身份。GeoPython 主进程、应用 Worker 及 Spark 应用收到 `ADDP_DEV_ENV_READY=1` 后不再搜索或加载根 `.env`。
 
 标准启动边界在执行模块进程前产生 `ADDP_PROCESS_INSTANCE_ID`，共享 Go/Python 入口消费同一身份，登记、健康及日志不得各自生成不同 ID。启动器建立受控日志通道后直接 exec 业务进程，业务 PID 和信号语义保持不变；独立接收器不进入模块登记。真正重启产生新身份，同进程重新登记保持身份。源日志按实例追加和分段，禁止固定模块文件截断或应用文件与 stdout 双写。日志接收器使用有界队列并记录丢弃，日志故障不得无限缓存或阻塞业务。
 

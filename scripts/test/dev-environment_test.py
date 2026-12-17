@@ -71,14 +71,17 @@ class DevEnvironmentTest(unittest.TestCase):
         for name in ('.zshrc', '.bashrc', '.profile', 'package-lock.json'):
             (self.workspace / name).write_text('unchanged\n')
         self.env = dict(os.environ, PATH=f'{self.bin}:/usr/bin:/bin',
-                        ADDP_TEST_CALLS=str(self.calls), ADDP_TEST_NODE_VERSION='v24.11.1')
+                        ADDP_TEST_CALLS=str(self.calls), ADDP_TEST_NODE_VERSION='v24.11.1',
+                        FUTURE_SERVICE_CLIENT_SECRET='fixture')
         self.command('node', '''
+[ -z "${FUTURE_SERVICE_CLIENT_SECRET+x}" ] || exit 83
 printf 'node %s\n' "$*" >> "$ADDP_TEST_CALLS"
 [ "$*" = --version ] || exit 90
 [ "${ADDP_TEST_NODE_FAILURE:-0}" = 0 ] || exit 7
 printf '%s\n' "$ADDP_TEST_NODE_VERSION"
 ''')
         self.command('npm', '''
+[ -z "${FUTURE_SERVICE_CLIENT_SECRET+x}" ] || exit 83
 printf 'npm %s\n' "$*" >> "$ADDP_TEST_CALLS"
 [ "$*" = --version ] || exit 90
 [ "${ADDP_TEST_NPM_FAILURE:-0}" = 0 ] || exit 7

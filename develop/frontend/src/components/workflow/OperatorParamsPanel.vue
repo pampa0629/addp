@@ -231,11 +231,23 @@
                     link type="primary" @click="emit('refresh-profiles')">
                     {{ t('develop.semantic.refresh') }}
                   </el-button>
+                  <div v-if="operator === 'instance_segment'" class="field-hint">
+                    {{ t('develop.semantic.instanceHint') }}
+                  </div>
+                  <div v-else-if="operator === 'building_review'" class="field-hint">
+                    {{ t('develop.semantic.reviewHint') }}
+                  </div>
                 </template>
                 <el-select v-else-if="semanticCatalog && param.name === 'scale'"
                   v-model="formData.scale">
                   <el-option v-for="scale in semanticScales" :key="scale" :value="scale" :label="`${scale}×`" />
                 </el-select>
+                <template v-else-if="semanticCatalog && param.name === 'multi_view'">
+                  <el-switch v-model="formData.multi_view" :aria-label="t('develop.semantic.multi_view')" />
+                  <div class="field-hint">{{ t('develop.semantic.multiViewHint', {
+                    scale: formData.scale ?? 1, coarse: (formData.scale ?? 1) * 2
+                  }) }}</div>
+                </template>
                 <template v-else-if="semanticCatalog && param.name === 'threshold'">
                   <el-input-number v-model="formData.threshold" :controls="false"
                     :placeholder="t('develop.semantic.modelDefault')" />
@@ -468,7 +480,7 @@ const effectiveParameters = computed(() => {
   })
 
   if (props.semanticCatalog) {
-    return params.map(param => ['model_profile_id', 'scale', 'threshold'].includes(param.name)
+    return params.map(param => ['model_profile_id', 'scale', 'threshold', 'multi_view'].includes(param.name)
       ? { ...param, display_name: t(`develop.semantic.${param.name}`) } : param)
   }
   return params

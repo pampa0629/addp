@@ -91,6 +91,50 @@ for (const locale of ['zh-cn', 'en']) {
   }
 }
 
+test('direct preview starts during tree expansion and an obsolete reveal cannot reclaim selection', async ({ page }) => {
+  let releasePreview
+  const pending = new Promise(resolve => { releasePreview = resolve })
+  await installBackend(page, 'en', 403, '', pending)
+  // Hold the tree's layout barrier independently of CSS duration or reduced motion.
+  await page.addInitScript(() => {
+    const getAnimations = Element.prototype.getAnimations
+    const finished = new Promise(resolve => { window.finishTreeExpansion = resolve })
+    Element.prototype.getAnimations = function (options) {
+      const animations = getAnimations.call(this, options)
+      if (this.matches('.el-tree') && options?.subtree) {
+        window.treeExpansionPending = true
+        animations.push({ transitionProperty: 'max-height', finished })
+      }
+      return animations
+    }
+  })
+  const previews = []
+  page.on('request', request => {
+    const url = new URL(request.url())
+    if (url.pathname.endsWith('/manager/preview')) previews.push(url.searchParams.get('locator'))
+  })
+  const staleLocator = itemLocator('first').replace('item_id=8', 'item_id=7')
+  await page.goto('/data-explorer?locator=' + encodeURIComponent(staleLocator))
+  const second = page.locator('.el-tree-node__content').filter({ hasText: /^\s*second\s*$/ })
+  try {
+    await expect.poll(() => page.evaluate(() => window.treeExpansionPending)).toBe(true)
+    await expect.poll(() => previews).toEqual([itemLocator('first')])
+    await second.click()
+    await expect(page.locator('.preview-panel .el-table__empty-text')).toBeVisible()
+    const late = page.waitForResponse(response => response.status() === 403 && new URL(response.url()).pathname.endsWith('/manager/preview'))
+    releasePreview()
+    await (await late).finished()
+  } finally {
+    releasePreview()
+    await page.evaluate(() => window.finishTreeExpansion())
+  }
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  await expect(second.locator('..')).toHaveClass(/is-current/)
+  await expect(page).toHaveURL(/second/)
+  await expect(page.getByTestId('preview-failure')).toHaveCount(0)
+  expect(previews).toEqual([itemLocator('first'), itemLocator('second')])
+})
+
 async function installBackend(page, locale, status, code, previewPending, details = {}) {
   const rootLocator = 'addp://engine/2/path/?type=server&node_id=1'
   const root = { id: rootLocator, locator: rootLocator, label: 'Preview test engine', type: 'server', hasChildren: true, children: [itemNode('first'), itemNode('second')] }

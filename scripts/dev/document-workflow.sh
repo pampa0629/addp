@@ -76,6 +76,7 @@ addp_launch_document_workflow() {
     export DOCUMENT_WORK_DIR="${DOCUMENT_WORK_HOST_PATH:-$ROOT_DIR/data/document-work}"
     [[ "$DOCUMENT_WORK_DIR" = /* ]] || DOCUMENT_WORK_DIR="$ROOT_DIR/$DOCUMENT_WORK_DIR"
     mkdir -p "$DOCUMENT_WORK_DIR" || exit 1
+    export DOCUMENT_WORKFLOW_SERVICE_CLIENT_SECRET || exit 1
     exec "$runtime_dir/venv/bin/python" api_server.py
   ) > "$ROOT_DIR/logs/document-workflow-engine.log" 2>&1 &
   pid=$!

@@ -19,8 +19,9 @@ from addp_common.client.runtime_registration import (
     runtime_advertised_port,
 )
 from addp_common.httptrace.client import trace_sync_transport
-from addp_common.workflow_runtime import validate_workflow_def
-from workflow import Execution, Model, operators
+from addp_common.workflow_runtime import WorkflowValidationError, validate_workflow_def
+from segmentation import InstanceSpec, Model
+from workflow import Execution, operators, workflow_shape
 
 CLIENT_ID = "addp-ai-workflow"
 LOG = logging.getLogger(__name__)
@@ -75,7 +76,7 @@ def registration(port):
     if not host:
         raise ValueError("missing RUNTIME_HOST")
     return dict(engine_type="ai_workflow", name="AI Workflow", is_builtin=True,
-                description="本地影像语义分割与分类栅格生成",
+                description="本地影像语义分割、实例分割与建筑候选复核",
                 connection_info=dict(protocol="http", host=host, port=runtime_advertised_port(port)),
                 capabilities=dict(schema_version="engine.capabilities/v1", engine_type="ai_workflow",
                                   engine_family="workflow", compute=dict(workflow=workflow)))
@@ -173,10 +174,15 @@ class Host:
         if binding.get("dispatch_sha256") != digest:
             raise PermissionError
         tasks = validate_workflow_def(body["workflow_def"], operator_ids={op["id"] for op in operators()})
-        params = {task["operator"]: task["params"] for task in tasks}
-        if len(tasks) != 3 or len(params) != 3:
-            raise ValueError("expected a single semantic workflow")
-        segment = params["semantic_segment"]
+        instance = binding.get("instance", False)
+        if type(instance) is not bool:
+            raise PermissionError
+        try:
+            by_op, op, save = workflow_shape(tasks, instance)
+        except WorkflowValidationError:
+            raise PermissionError from None
+        params = {key: task["params"] for key, task in by_op.items()}
+        segment = params[op]
         profile = binding.get("profile")
         if (not isinstance(profile, dict) or profile.get("schema_version") != "addp.inference/v1"
                 or not profile.get("model_profile_id") or segment.get("model_profile_id") != profile["model_profile_id"]):
@@ -184,15 +190,16 @@ class Host:
 
         def post(action, data):
             return self.call(tenant, inference + "/api/v1/inference/internal/semantic/" + action,
-                             data, limit=6 << 20 if action == "window" else 4096)
+                             data, limit=(12 if instance else 6) << 20 if action == "window" else 4096)
 
         def model_info(response):
             try:
                 info = response["model"]
-                if info["height"] != info["width"]:
+                if info["height"] != info["width"] or ("instance" in info) != instance:
                     raise Unavailable
+                spec = InstanceSpec(**info["instance"]) if instance else None
                 model = Model(profile["model_profile_id"], profile["profile_version"], profile["deployment_id"],
-                              info["digest"], info["label"], info["width"], info["step"], info["threshold"])
+                              info["digest"], info["label"], info["width"], info["step"], info["threshold"], spec)
                 model.validate()
                 return model
             except (KeyError, TypeError, ValueError):
@@ -211,11 +218,14 @@ class Host:
             response = post("window", window)
             try:
                 data = base64.b64decode(response["scores"], validate=True)
-                scores = np.frombuffer(data, dtype="<f4").reshape(size, size)
+                shape = (2, size, size) if instance else (size, size)
+                scores = np.frombuffer(data, dtype="<f4").reshape(shape)
             except (KeyError, TypeError, ValueError):
                 raise Unavailable from None
             return model_info(response), scores
 
         return Execution(tenant, auth["id"], model, params["raster_load"].get("access_plan"),
-                         params["raster_save"].get("access_plan"), check, predict,
-                         scale=segment.get("scale", 1), threshold=segment.get("threshold"))
+                         params[save].get("access_plan"), check, predict,
+                         multi_view=segment.get("multi_view", False),
+                         scale=segment.get("scale", 1), threshold=segment.get("threshold"),
+                         candidate_plan=params.get("candidate_load", {}).get("access_plan"))

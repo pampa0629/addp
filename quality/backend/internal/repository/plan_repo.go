@@ -231,7 +231,23 @@ func (r *PlanRepository) CreateExecution(ctx context.Context, taskID, tenantID i
 	return &task, commonRepository.WrapDBError(err)
 }
 
+// hasPlanExecutions only skips empty polls. Claim and recovery still check
+// the source, authorization or expiry under their original locks.
+func (r *PlanRepository) hasPlanExecutions(ctx context.Context, status string) (bool, error) {
+	var found int
+	result := r.db.WithContext(ctx).Model(&commonExecution.TaskExecution{}).Select("1").
+		Where("module = ? AND task_type = ? AND execution_boundary = ? AND status = ?",
+			commonExecution.ModuleQuality, commonExecution.TaskTypeQualityPlan, commonExecution.ExecutionBoundaryBounded, status).
+		Limit(1).Find(&found)
+	return result.RowsAffected != 0, result.Error
+}
+
 func (r *PlanRepository) ClaimPendingExecution(ctx context.Context, workerID string, leaseDuration time.Duration) (*commonExecution.TaskExecution, *models.QualityPlan, error) {
+	if workerID != "" && leaseDuration > 0 {
+		if ok, err := r.hasPlanExecutions(ctx, commonExecution.ExecutionStatusPending); err != nil || !ok {
+			return nil, nil, commonRepository.WrapDBError(err)
+		}
+	}
 	var execution *commonExecution.TaskExecution
 	var lease *commonExecution.Lease
 	var task models.QualityPlan
@@ -336,6 +352,9 @@ func (r *PlanRepository) RenewLease(ctx context.Context, lease commonExecution.L
 }
 
 func (r *PlanRepository) RecoverExpiredExecutions(ctx context.Context) error {
+	if ok, err := r.hasPlanExecutions(ctx, commonExecution.ExecutionStatusRunning); err != nil || !ok {
+		return err
+	}
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		executions, err := commonExecution.FindExpiredForUpdate(ctx, tx, commonExecution.ExpiredOptions{
 			Module: commonExecution.ModuleQuality, TaskType: commonExecution.TaskTypeQualityPlan, Limit: 100,

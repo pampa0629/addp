@@ -2,11 +2,13 @@ package projectionstore
 
 import (
 	"context"
+	"errors"
 	"log"
 	"sort"
 	"sync"
 	"time"
 
+	"github.com/addp/common/client"
 	"github.com/addp/common/dataprotection"
 )
 
@@ -39,13 +41,17 @@ type Runner struct {
 	wake     chan struct{}
 	mu       sync.Mutex
 	tenants  map[int64]struct{}
+	pending  map[int64]chan struct{}
 }
 
 func NewRunner(store *Store, source ChangeSource, registry TenantRegistry, interval time.Duration, barrier AcknowledgementBarrier) *Runner {
 	if interval <= 0 {
 		interval = 30 * time.Second
 	}
-	return &Runner{store: store, source: source, registry: registry, barrier: barrier, interval: interval, wake: make(chan struct{}, 1), tenants: make(map[int64]struct{})}
+	return &Runner{
+		store: store, source: source, registry: registry, barrier: barrier, interval: interval,
+		wake: make(chan struct{}, 1), tenants: make(map[int64]struct{}), pending: make(map[int64]chan struct{}),
+	}
 }
 
 func (r *Runner) Start(ctx context.Context) {
@@ -53,31 +59,43 @@ func (r *Runner) Start(ctx context.Context) {
 		return
 	}
 	go r.run(ctx)
+}
+
+// WaitForTenant joins one background sync. Completion only signals that the
+// caller can recheck its durable checkpoint, including after a sync failure.
+func (r *Runner) WaitForTenant(ctx context.Context, tenantID int64) error {
+	if r == nil || tenantID <= 0 {
+		return ErrNotInitialized
+	}
+	done := r.requestTenant(tenantID)
 	select {
-	case r.wake <- struct{}{}:
-	default:
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-done:
+		return nil
 	}
 }
 
-func (r *Runner) ObserveTenant(tenantID int64) {
-	if r == nil || tenantID <= 0 {
-		return
-	}
+func (r *Runner) requestTenant(tenantID int64) <-chan struct{} {
 	r.mu.Lock()
-	_, exists := r.tenants[tenantID]
-	r.tenants[tenantID] = struct{}{}
-	r.mu.Unlock()
-	if !exists {
+	done := r.pending[tenantID]
+	if done == nil {
+		done = make(chan struct{})
+		r.pending[tenantID] = done
+		r.tenants[tenantID] = struct{}{}
 		select {
 		case r.wake <- struct{}{}:
 		default:
 		}
 	}
+	r.mu.Unlock()
+	return done
 }
 
 func (r *Runner) run(ctx context.Context) {
 	ticker := time.NewTicker(r.interval)
 	defer ticker.Stop()
+	r.sync(ctx)
 	for {
 		select {
 		case <-ctx.Done():
@@ -85,7 +103,7 @@ func (r *Runner) run(ctx context.Context) {
 		case <-ticker.C:
 			r.sync(ctx)
 		case <-r.wake:
-			r.sync(ctx)
+			r.syncPending(ctx, nil)
 		}
 	}
 }
@@ -97,16 +115,64 @@ func (r *Runner) sync(ctx context.Context) {
 				log.Printf("Protection projection tenant discovery delayed: %v", err)
 			}
 		} else {
+			r.mu.Lock()
 			for _, tenantID := range tenantIDs {
-				r.ObserveTenant(int64(tenantID))
+				if int64(tenantID) > 0 {
+					r.tenants[int64(tenantID)] = struct{}{}
+				}
 			}
+			r.mu.Unlock()
 		}
 	}
-	for _, tenantID := range r.tenantIDs() {
-		if err := r.syncTenant(ctx, tenantID); err != nil && ctx.Err() == nil {
-			log.Printf("Protection projection sync delayed for tenant %d: %v", tenantID, err)
+	// Keep the single writer, but do not queue a first read behind the
+	// entire periodic sweep. Skip tenants already served in this pass.
+	sweep := client.WithTenantSweep(ctx, r.wake)
+	served := make(map[int64]bool)
+	for _, id := range r.tenantIDs() {
+		select {
+		case <-ctx.Done():
+			return
+		case <-r.wake:
+			r.syncPending(ctx, served)
+		default:
+		}
+		for !served[id] && ctx.Err() == nil {
+			err := r.syncTenant(sweep, id)
+			if errors.Is(err, client.ErrSweepInterrupted) {
+				r.syncPending(ctx, served)
+				continue
+			}
+			r.notify(ctx, id, err)
+			break
 		}
 	}
+}
+
+func (r *Runner) syncPending(ctx context.Context, served map[int64]bool) {
+	r.mu.Lock()
+	ids := make([]int64, 0, len(r.pending))
+	for id := range r.pending {
+		ids = append(ids, id)
+	}
+	r.mu.Unlock()
+	for _, id := range ids {
+		r.notify(ctx, id, r.syncTenant(ctx, id))
+		if served != nil {
+			served[id] = true
+		}
+	}
+}
+
+func (r *Runner) notify(ctx context.Context, tenantID int64, err error) {
+	if err != nil && ctx.Err() == nil {
+		log.Printf("Protection projection sync delayed for tenant %d: %v", tenantID, err)
+	}
+	r.mu.Lock()
+	if done := r.pending[tenantID]; done != nil {
+		delete(r.pending, tenantID)
+		close(done)
+	}
+	r.mu.Unlock()
 }
 
 func (r *Runner) syncTenant(ctx context.Context, tenantID int64) error {

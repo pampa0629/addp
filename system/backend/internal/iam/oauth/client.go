@@ -3,14 +3,15 @@ package oauth
 import "github.com/ory/fosite"
 
 type Client struct {
-	ID            string
-	SecretHash    []byte
-	RedirectURIs  []string
-	GrantTypes    []string
-	ResponseTypes []string
-	Scopes        []string
-	Audiences     []string
-	Public        bool
+	servicePrincipalID *int64
+	ID                 string
+	SecretHash         []byte
+	RedirectURIs       []string
+	GrantTypes         []string
+	ResponseTypes      []string
+	Scopes             []string
+	Audiences          []string
+	Public             bool
 }
 
 func (c *Client) GetID() string { return c.ID }

@@ -5,16 +5,23 @@ import { useAuthStore } from '@/store/auth'
 
 export const semanticScales = [1, 2, 4]
 
-export function semanticTemplate() {
+export const segmentationOperators = ['semantic_segment', 'instance_segment', 'building_review']
+
+export function segmentationTemplate(operator) {
+  const review = operator === 'building_review'
+  const segmentId = `${operator}_1`
+  const save = review ? 'candidate_save' : 'raster_save'
+  const loaders = review ? ['raster_load', 'candidate_load'] : ['raster_load']
+  const refTo = id => ({ $ref: id, port: 'result' })
   return { tasks: [
-    { id: 'raster_load_1', operator: 'raster_load', depends_on: [], params: {} },
+    ...loaders.map(name => ({ id: `${name}_1`, operator: name, depends_on: [], params: {} })),
     {
-      id: 'semantic_segment_1', operator: 'semantic_segment', depends_on: ['raster_load_1'],
-      params: { image: { $ref: 'raster_load_1', port: 'result' }, scale: 1 }
+      id: segmentId, operator, depends_on: loaders.map(name => `${name}_1`),
+      params: { image: refTo('raster_load_1'), ...(review ? { candidates: refTo('candidate_load_1') } : {}), scale: 1 }
     },
     {
-      id: 'raster_save_1', operator: 'raster_save', depends_on: ['semantic_segment_1'],
-      params: { input_raster: { $ref: 'semantic_segment_1', port: 'result' }, write_mode: 'create' }
+      id: `${save}_1`, operator: save, depends_on: [segmentId],
+      params: { [review ? 'reviewed' : 'input_raster']: refTo(segmentId), write_mode: 'create' }
     }
   ] }
 }
@@ -23,9 +30,11 @@ export function useSemanticWorkflow(engine, operators, workflow, resetValidation
   const auth = useAuthStore()
   const { t } = useI18n()
   const enabled = computed(() => engine.value?.engine_type === 'ai_workflow')
-  const canAddTemplate = computed(() => enabled.value && workflow.value.tasks.length === 0 &&
-    ['raster_load', 'semantic_segment', 'raster_save'].every(name =>
-      operators.value.some(op => op.name === name && op.engine_type === 'ai_workflow')))
+  const templates = computed(() => {
+    if (!enabled.value || workflow.value.tasks.length) return []
+    const available = name => operators.value.some(op => op.name === name && op.engine_type === 'ai_workflow')
+    return segmentationOperators.filter(op => segmentationTemplate(op).tasks.every(task => available(task.operator)))
+  })
   const canRead = computed(() => auth.hasPermission('inference.model_label.read'))
   const tenant = computed(() => auth.authContext?.context?.tenant_id)
   const profiles = ref([])
@@ -62,7 +71,7 @@ export function useSemanticWorkflow(engine, operators, workflow, resetValidation
     const issues = []
     if (!enabled.value) return issues
     definition.tasks.forEach(({ operator, params }, index) => {
-      if (operator !== 'semantic_segment') return
+      if (!segmentationOperators.includes(operator)) return
       function issue(name, code) {
         issues.push({
           code, path: `workflow_definition.tasks[${index}].params.${name}`,
@@ -80,5 +89,5 @@ export function useSemanticWorkflow(engine, operators, workflow, resetValidation
     return issues
   }
 
-  return { canAddTemplate, catalog, refresh, semanticIssues }
+  return { templates, catalog, refresh, semanticIssues }
 }

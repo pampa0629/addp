@@ -15,7 +15,7 @@ from flask_cors import CORS
 
 from addp_common.workflow_access import WorkflowAccessError
 from addp_common.workflow_runtime import ExecutionRegistry, ExecutionSnapshot, WorkflowRunner, WorkflowValidationError, validate_execution_authorization, validate_workflow_def
-from operators import ConverterError, converter_dependencies, invoke_operator, list_operators
+from operators import ConverterError, converter_dependencies, get_operator, invoke_operator, list_operators
 
 
 app = Flask(__name__)
@@ -118,6 +118,9 @@ def invoke_single_operator(name: str):
     timeout_seconds = _timeout_seconds(data.get("timeout_seconds"))
 
     try:
+        operator = get_operator(name)
+        if operator and "direct" not in operator["execution_modes"]:
+            raise ConverterError("DIRECT_NOT_SUPPORTED", "Operator requires workflow execution", http_status=403)
         result = invoke_operator(name, params, timeout_seconds=timeout_seconds)
         execution_time_ms = (time.time() - started) * 1000
         response = {
@@ -197,7 +200,7 @@ def register_to_system() -> bool:
     payload = {
         "engine_type": "model3d_workflow",
         "name": "Model3D 工作流引擎",
-        "description": "三维模型与 Gaussian Splat 持久化转换工作流运行时，算子同时支持 workflow 与受控 direct 调用",
+        "description": "三维建模与格式转换工作流运行时，转换算子支持受控 direct 调用",
         "connection_info": connection_info,
         "capabilities": {
             "schema_version": "engine.capabilities/v1",

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import random
 import threading
 import time
 from dataclasses import dataclass
@@ -39,7 +40,16 @@ class ServiceTokenError(RuntimeError):
 @dataclass(frozen=True)
 class _CachedToken:
     value: str
-    expires_at: float
+    refresh_at: float
+
+
+def _refresh_at(now: float, expires_in: int, cache_key: str, cold: bool) -> float:
+    # Match the Go client's first-renewal windows. Subsequent renewals
+    # retain the full cache interval and the 30-second safety margin.
+    deadline = now + expires_in - 30
+    if cold and expires_in >= 240:
+        deadline -= random.randrange(15) if cache_key == "platform" else random.randrange(45, 75)
+    return deadline
 
 
 _SERVICE_TOKEN_RESPONSE_FIELDS = {"access_token", "token_type", "expires_in", "scope"}
@@ -144,7 +154,7 @@ class OAuthServiceTokenSource:
         async with lock:
             now = time.time()
             cached = self._cache.get(cache_key)
-            if cached is not None and cached.expires_at > now + 30:
+            if cached is not None and cached.refresh_at > now:
                 return cached.value
 
             try:
@@ -168,7 +178,9 @@ class OAuthServiceTokenSource:
                     retryable=response.status_code == 429 or response.status_code >= 500,
                 )
             access_token, expires_in = _parse_service_token_response(response)
-            self._cache[cache_key] = _CachedToken(access_token, now + expires_in)
+            self._cache[cache_key] = _CachedToken(
+                access_token, _refresh_at(now, expires_in, cache_key, cached is None)
+            )
             return access_token
 
     def invalidate(self, tenant_id: int, rejected_token: str) -> None:
@@ -230,7 +242,7 @@ class SyncOAuthServiceTokenSource:
         with self._lock:
             now = time.time()
             cached = self._cache.get(cache_key)
-            if cached is not None and cached.expires_at > now + 30:
+            if cached is not None and cached.refresh_at > now:
                 return cached.value
             try:
                 response = self._client.post(
@@ -253,7 +265,9 @@ class SyncOAuthServiceTokenSource:
                     retryable=response.status_code == 429 or response.status_code >= 500,
                 )
             access_token, expires_in = _parse_service_token_response(response)
-            self._cache[cache_key] = _CachedToken(access_token, now + expires_in)
+            self._cache[cache_key] = _CachedToken(
+                access_token, _refresh_at(now, expires_in, cache_key, cached is None)
+            )
             return access_token
 
     def invalidate(self, tenant_id: int, rejected_token: str) -> None:

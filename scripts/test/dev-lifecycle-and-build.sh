@@ -420,7 +420,7 @@ for name in ('gen-swagger.sh', 'check-route-coverage.sh'):
     path = root / 'scripts/swagger' / name
     path.write_text('#!/bin/bash\n[ "${FAIL_SWAGGER:-0}" = 0 ]\n')
     path.chmod(0o755)
-# Real HTTP listeners and a frontend launcher with a child; all belong to this disposable workspace.
+# The two children publish PIDs asynchronously. Only expose complete receipts to remember().
 server = root / 'server.py'
 server.write_text('''
 import http.server, os, signal, subprocess, sys, time
@@ -428,7 +428,9 @@ from pathlib import Path
 receiver = None
 if sys.argv[1] == 'asset':
     receiver = subprocess.Popen([sys.executable, '-c', "import signal, sys; from pathlib import Path; signal.signal(signal.SIGTERM, lambda *args: (Path('receiver-signalled').touch(), sys.exit(3))); Path('drained-asset').write_text(sys.stdin.read())"], stdin=subprocess.PIPE)
-    Path('log-receiver.pid').write_text(str(receiver.pid))
+    pending = Path('log-receiver.pid.tmp')
+    pending.write_text(str(receiver.pid))
+    pending.replace('log-receiver.pid')
 def shutdown(*args):
     if receiver is not None:
         time.sleep(.1)
@@ -452,7 +454,9 @@ launcher.write_text('''
 import subprocess, sys, time
 from pathlib import Path
 child = subprocess.Popen([sys.executable, sys.argv[1], sys.argv[2], sys.argv[3]])
-Path('frontend-child.pid').write_text(str(child.pid))
+pending = Path('frontend-child.pid.tmp')
+pending.write_text(str(child.pid))
+pending.replace('frontend-child.pid')
 while True: time.sleep(1)
 ''')
 names = ('system', 'manager', 'asset', 'asset-frontend', 'quality', 'quality-worker-1', 'quality-worker-2', 'meta', 'meta-worker-1', 'meta-worker-2', 'transfer', 'transfer-bounded-worker-1', 'transfer-bounded-worker-2', 'transfer-continuous-worker-1', 'transfer-continuous-worker-2')
@@ -696,6 +700,7 @@ for name, args, failure in cases:
         helper.write("""
 addp_prepare_python_backend() {
   local runtime="$2"
+  if printenv FIXTURE_SERVICE_CLIENT_SECRET >/dev/null; then return 17; fi
   echo "backend-prepare $runtime" >> "$FIXTURE_ROOT/events"
   [ ! -f "$FIXTURE_ROOT/$runtime.active" ] || return 8
   [ "$FAIL_PHASE" != "$runtime" ] || return 9
@@ -744,6 +749,7 @@ fi
 ROOT_DIR="$FIXTURE_ROOT"
 source "$ROOT_DIR/scripts/dev/lifecycle-lock.sh"
 addp_acquire_lifecycle_lock start "$@"
+[ "$FIXTURE_SERVICE_CLIENT_SECRET" = synthetic ]
 [ "$ADDP_HOST_NODE_NAME" = fixture-host-node ]
 [ "$ADDP_HOST_NODE_IPS" = '192.0.2.7,2001:db8::1' ]
 echo "start $*" >> "$ROOT_DIR/events"
@@ -758,11 +764,13 @@ for arg in "$@"; do
 done
 ''')
     script('scripts/swagger/gen-swagger.sh', '''
+[ -z "${FIXTURE_SERVICE_CLIENT_SECRET+x}" ]
 echo "generate $*" >> "$FIXTURE_ROOT/events"
 [ "$FAIL_PHASE" != swagger ] || exit 7
 echo generated >> "$FIXTURE_ROOT/events"
 ''')
     script('scripts/swagger/check-route-coverage.sh', '''
+[ -z "${FIXTURE_SERVICE_CLIENT_SECRET+x}" ]
 echo "coverage $*" >> "$FIXTURE_ROOT/events"
 case "$FAIL_PHASE" in coverage) exit 1;; coverage-error) exit 2;; esac
 ''')
@@ -781,7 +789,7 @@ case "$FAIL_PHASE" in coverage) exit 1;; coverage-error) exit 2;; esac
     env.pop('TRANSFER_CONTINUOUS_WORKER_SERVICE_CLIENT_SECRET', None)
     env['ADDP_ONLINE_HOSTED'] = '1' if name == 'cdc-hosted-transfer' else '0'
     env.update(ADDP_DATABASE_RUNTIME_USER='fixture-runtime', ADDP_DATABASE_RUNTIME_PASSWORD='fixture-password',
-               PATH=str(root / 'tools') + os.pathsep + env['PATH'], FIXTURE_ROOT=str(root),
+               FIXTURE_SERVICE_CLIENT_SECRET='synthetic', ADDP_ONLINE_HOST='0', PATH=str(root / 'tools') + os.pathsep + env['PATH'], FIXTURE_ROOT=str(root),
                FIXTURE_RUNTIMES=' '.join(runtimes), FAIL_PHASE=failure,
                ALLOW_SWAGGER_FAILURE='1', SWAGGER_COVERAGE_WARN_ONLY='1',
                MEILISEARCH_PORT='17700', SERVICE_HOST='localhost')
@@ -2140,6 +2148,8 @@ for mode in ('success', 'failure', 'running'):
     script = r'''
 set -eu
 cd "$CASE_ROOT"
+source "$NODE_RUNTIME"
+export NEXT_SERVICE_CLIENT_SECRET=fixture gateway_service_client_secret=fixture GATEWAY_PORT=23456
 FRONTEND_CONFIGS=("fixture:8180:fixture/frontend")
 FRONTEND_PID_FILE="$CASE_ROOT/pids"
 check_service_running() { [ "$MODE" != running ]; }
@@ -2151,7 +2161,7 @@ ensure_node_modules() {
 }
 npm() { touch "$CASE_ROOT/server-started"; }
 ''' + launch + '\ntouch "$CASE_ROOT/health-started"\nwait\n'
-    process = subprocess.Popen(['bash', '-c', script], env=dict(os.environ, CASE_ROOT=str(workspace), MODE=mode), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    process = subprocess.Popen(['bash', '-c', script], env=dict(os.environ, CASE_ROOT=str(workspace), MODE=mode, NODE_RUNTIME=str(root / "scripts/utils/node-runtime.sh")), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
         if mode != 'running':
             deadline = time.monotonic()+5
@@ -2196,6 +2206,9 @@ for job_control in (False, True):
     probe = workspace / 'probe.py'
     probe.write_text('''import json, os
 from pathlib import Path
+assert 'NEXT_SERVICE_CLIENT_SECRET' not in os.environ
+assert 'gateway_service_client_secret' not in os.environ
+assert os.environ['GATEWAY_PORT'] == '23456'
 is_tty = os.isatty(0)
 # Never read from a TTY: the regression records the hazardous descriptor
 # without stopping on SIGTTIN or consuming the operator's terminal input.
@@ -2205,6 +2218,8 @@ Path(os.environ['CASE_ROOT'], 'stdin.json').write_text(json.dumps({'tty': is_tty
     script = r'''
 set -eu
 cd "$CASE_ROOT"
+source "$NODE_RUNTIME"
+export NEXT_SERVICE_CLIENT_SECRET=fixture gateway_service_client_secret=fixture GATEWAY_PORT=23456
 FRONTEND_CONFIGS=("fixture:8180:fixture/frontend")
 FRONTEND_PID_FILE="$CASE_ROOT/pids"
 check_service_running() { return 0; }
@@ -2217,7 +2232,7 @@ npm() { "$PROBE_PYTHON" "$CASE_ROOT/probe.py"; }
         log = os.open(workspace / 'launcher.log', os.O_WRONLY | os.O_CREAT, 0o600)
         os.dup2(log, 1); os.dup2(log, 2); os.close(log)
         os.execve('/bin/bash', ['bash', '-c', script],
-                  dict(os.environ, CASE_ROOT=str(workspace), PROBE_PYTHON=sys.executable))
+                  dict(os.environ, CASE_ROOT=str(workspace), PROBE_PYTHON=sys.executable, NODE_RUNTIME=str(root / "scripts/utils/node-runtime.sh")))
     try:
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:

@@ -155,7 +155,7 @@ func (e *DevExecutor) buildWorkflowExecutionAuthorizationPlan(
 			return nil, fmt.Errorf("任务 %d 的算子不存在或不支持 workflow: %s", index, operatorName)
 		}
 		if operator.EngineType == "ai_workflow" && !semantic {
-			if _, err := semanticProfileID(workflowDefinition); err != nil {
+			if _, err := segmentationFromDAG(workflowDefinition); err != nil {
 				return nil, &ExecutionParametersError{Cause: err}
 			}
 			semantic = true
@@ -189,6 +189,11 @@ func (e *DevExecutor) buildWorkflowExecutionAuthorizationPlan(
 		if adapter.AccessPlan != nil || len(adapter.ResourceInputs) != 0 || len(adapter.ResourceOutputs) != 0 {
 			resourceOperators++
 		}
+		for _, input := range adapter.ResourceInputs {
+			if err := addLocatorEngineEffect(engineEffects, params, input.PublicParam, "read"); err != nil {
+				return nil, fmt.Errorf("任务 %d 输入资源无效: %w", index, err)
+			}
+		}
 		if adapter.AccessPlan != nil {
 			if adapter.AccessPlan.SourceKind != "" {
 				if err := addLocatorEngineEffect(engineEffects, params, "locator", "read"); err != nil {
@@ -206,11 +211,6 @@ func (e *DevExecutor) buildWorkflowExecutionAuthorizationPlan(
 				}
 			}
 			continue
-		}
-		for _, input := range adapter.ResourceInputs {
-			if err := addLocatorEngineEffect(engineEffects, params, input.PublicParam, "read"); err != nil {
-				return nil, fmt.Errorf("任务 %d 输入资源无效: %w", index, err)
-			}
 		}
 		for _, output := range adapter.ResourceOutputs {
 			if err := addLocatorEngineEffect(engineEffects, params, output.ParentParam, "write"); err != nil {

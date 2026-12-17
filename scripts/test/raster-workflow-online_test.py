@@ -1,4 +1,5 @@
 import copy
+from functools import lru_cache
 import importlib
 import os
 from pathlib import Path
@@ -73,6 +74,17 @@ class SceneMetadata:
                 if item.get('full_name', '').startswith('raster-target/'+prefix+'/') and item.get('item_type') == 'object']
 
 
+# Only the simulated responses share fixed formula results. Fault injection
+# mutates nested payloads, so never hand out the cached dictionaries.
+@lru_cache(maxsize=128)
+def _fixture_template(formula, *args):
+    return formula(*args)
+
+
+def fixture_response(formula, *args):
+    return copy.deepcopy(_fixture_template(formula, *args))
+
+
 class Client:
     def __init__(self):
         self.calls = []
@@ -101,7 +113,7 @@ class Client:
             item['attributes']['capabilities']['spatial'] = {'srid': 3857, 'extent': [0, 0, 256, 256]}
             self.targets[item_id] = item
         for item_id, name in enumerate(m.fixture.GRID_CASES + m.fixture.MULTIBAND_CASES, 23):
-            expectation = m.fixture.computed_expectation(name)
+            expectation = fixture_response(m.fixture.computed_expectation, name)
             item = copy.deepcopy(self.target)
             item.update(id=item_id, full_name=f'raster-target/{name}.cog.tif', fingerprint=name)
             item['attributes']['type_info']['media'] = {'width': expectation['width'], 'height': expectation['height']}
@@ -123,14 +135,14 @@ class Client:
             self.targets[item_id] = item
         for item_id, name in list(enumerate(m.fixture.AGGREGATE_SINGLE_BAND_CASES + m.fixture.OUTSIDE_CASES + m.fixture.UPDATE_CASES, 42)) + list(enumerate(m.fixture.AGGREGATE_MULTIBAND_CASES, 60)):
             item = copy.deepcopy(self.target)
-            expected = m.fixture.computed_expectation(name)
+            expected = fixture_response(m.fixture.computed_expectation, name)
             item.update(id=item_id, full_name=f'raster-target/{name}.cog.tif', fingerprint=name, size_bytes=1024)
             item['attributes']['type_info']['media'] = {'width': expected['width'], 'height': expected['height']}
             item['attributes']['capabilities']['spatial'] = {'srid':4326, 'extent':expected['extent']}
             self.targets[item_id] = item
         for item_id, name in enumerate(m.fixture.MOSAIC_CASES, 62):
             item = copy.deepcopy(self.targets[21])
-            expected = m.fixture.computed_expectation(name)
+            expected = fixture_response(m.fixture.computed_expectation, name)
             item.update(id=item_id, full_name='raster-target/' + name + '.cog.tif', fingerprint=name)
             item['attributes']['type_info']['media'] = {'width': expected['width'], 'height': expected['height']}
             self.targets[item_id] = item
@@ -144,7 +156,7 @@ class Client:
                 'cog_check_level': 'heuristic', 'is_tiled': True, 'has_overviews': overviews}
             self.targets[item_id] = item
         for item_id,name in enumerate(m.fixture.TERRAIN_CASES,80):
-            item=copy.deepcopy(self.targets[21]);expected=m.fixture.terrain_expectation()
+            item=copy.deepcopy(self.targets[21]);expected=fixture_response(m.fixture.terrain_expectation)
             item.update(id=item_id,full_name='raster-target/'+name+'.cog.tif',fingerprint=name,size_bytes=1024)
             item['attributes']['type_info']['media']={'width':160,'height':256}
             item['attributes']['capabilities']['spatial']={'srid':3857,'extent':expected['extent']}
@@ -212,7 +224,7 @@ class Client:
                 else:
                     case_name = next(name for name in m.fixture.ANALYSIS_CASES
                         if definition == m.analysis_workflow(definition['tasks'][0]['params']['locator'], name))
-                    final_result = m.fixture.analysis_expectations()[case_name]
+                    final_result = fixture_response(m.fixture.analysis_expectations)[case_name]
                 self.executions[identifier] = self.mutate({'execution_id': identifier, 'module': 'develop', 'status': 'success',
                     'metadata': {'result': {'summary': {'has_result': True},
                         'final_result': final_result}}})
@@ -262,7 +274,7 @@ class Client:
             spatial = 'mosaic' in definition['tasks'][-1]['depends_on']
             case_name = definition['tasks'][-1]['params']['target_name'].removesuffix('.cog.tif')
             utility = case_name in m.fixture.UTILITY_CASES
-            expectation = m.fixture.utility_expectation() if utility else m.fixture.terrain_expectation() if case_name in m.fixture.TERRAIN_CASES else m.fixture.computed_expectation(case_name) if case_name in m.fixture.GRID_CASES + m.fixture.MULTIBAND_CASES + m.fixture.FOUNDATION_CASES + m.fixture.RECLASS_CASES + m.fixture.AGGREGATE_CASES + m.fixture.OUTSIDE_CASES + m.fixture.UPDATE_CASES + m.fixture.MOSAIC_CASES + m.fixture.TERRAIN_CASES else m.fixture.artifact_expectation(spatial)
+            expectation = m.fixture.utility_expectation() if utility else fixture_response(m.fixture.terrain_expectation) if case_name in m.fixture.TERRAIN_CASES else fixture_response(m.fixture.computed_expectation, case_name) if case_name in m.fixture.GRID_CASES + m.fixture.MULTIBAND_CASES + m.fixture.FOUNDATION_CASES + m.fixture.RECLASS_CASES + m.fixture.AGGREGATE_CASES + m.fixture.OUTSIDE_CASES + m.fixture.UPDATE_CASES + m.fixture.MOSAIC_CASES + m.fixture.TERRAIN_CASES else m.fixture.artifact_expectation(spatial)
             metadata = {} if status == 'failed' else {
                 'outputs': {definition['tasks'][-1]['id']: {'resource': {'locator': target, 'type': 'object', 'write_mode': mode}}},
                 'lineage_facts': {'schema_version': 'addp.lineage-facts/v1', 'inputs': [{'locator': source} for source in sources],
@@ -309,6 +321,12 @@ class Client:
 
 
 class RasterWorkflowOnlineTest(unittest.TestCase):
+    def test_mock_responses_isolate_nested_faults(self):
+        expected = m.fixture.analysis_expectations()
+        first = fixture_response(m.fixture.analysis_expectations)
+        first['histogram-auto']['counts'][0] = -1
+        self.assertEqual(fixture_response(m.fixture.analysis_expectations), expected)
+
     def test_physical_adapter_dispatches_each_dem_manifest(self):
         import json
         from subprocess import CompletedProcess
@@ -923,7 +941,7 @@ class RasterWorkflowOnlineTest(unittest.TestCase):
         if action=='prepare-terrain' or action.startswith('verify-dem-'):
             case=action.removeprefix('verify-')
             count=0 if action=='prepare-terrain' else len(m.fixture.TERRAIN_CASES) if case=='dem-contour' else m.fixture.TERRAIN_CASES.index(case)+1
-            expected=m.fixture.terrain_expectation()
+            expected=fixture_response(m.fixture.terrain_expectation)
             return {'source_unchanged':True,'preserved_sha256':{name:name for name in m.fixture.preterrain_target_names()},
                 'terrain':{name:{'case_name':name,'sha256':name,'size_bytes':1024,'source_unchanged':True,
                     'cog_valid':True,'has_overviews':True,'overview_sizes':[[80,128]],
@@ -949,12 +967,13 @@ class RasterWorkflowOnlineTest(unittest.TestCase):
             preserved = {'result.cog.tif': 'new', 'mosaic-first.cog.tif': 'spatial-first', 'mosaic-last.cog.tif': 'spatial-last'}
             for prior in m.fixture.GRID_CASES + m.fixture.MULTIBAND_CASES + m.fixture.UTILITY_CASES + (m.fixture.FOUNDATION_CASES + m.fixture.RECLASS_CASES + m.fixture.AGGREGATE_CASES + m.fixture.OUTSIDE_CASES + m.fixture.UPDATE_CASES + m.fixture.MOSAIC_CASES)[:(m.fixture.FOUNDATION_CASES + m.fixture.RECLASS_CASES + m.fixture.AGGREGATE_CASES + m.fixture.OUTSIDE_CASES + m.fixture.UPDATE_CASES + m.fixture.MOSAIC_CASES).index(case_name)]:
                 preserved[prior + '.cog.tif'] = prior
+            expected = fixture_response(m.fixture.computed_expectation, case_name)
             return {'sha256': case_name, 'case_name': case_name, 'preserved_sha256': preserved,
-                'cog_valid': True, 'has_overviews': True, 'source_unchanged': True, 'valid_pixels': m.fixture.computed_expectation(case_name)['valid_pixels'],
-                'invalid_pixels': m.fixture.computed_expectation(case_name)['width'] * m.fixture.computed_expectation(case_name)['height'] - m.fixture.computed_expectation(case_name)['valid_pixels'],
-                'band_valid_pixels': m.fixture.computed_expectation(case_name).get('band_valid_pixels', [m.fixture.computed_expectation(case_name)['valid_pixels']] * (m.fixture.computed_expectation(case_name)['band_count'] - (case_name in m.fixture.OUTSIDE_CASES))),
+                'cog_valid': True, 'has_overviews': True, 'source_unchanged': True, 'valid_pixels': expected['valid_pixels'],
+                'invalid_pixels': expected['width'] * expected['height'] - expected['valid_pixels'],
+                'band_valid_pixels': expected.get('band_valid_pixels', [expected['valid_pixels']] * (expected['band_count'] - (case_name in m.fixture.OUTSIDE_CASES))),
                 'color_interpretations': ['Gray', 'Undefined'] if case_name in m.fixture.UPDATE_CASES + m.fixture.AGGREGATE_MULTIBAND_CASES + m.fixture.MOSAIC_CASES else ['Gray', 'Undefined', 'Alpha'] if case_name in m.fixture.OUTSIDE_CASES else ['Red', 'Green', 'Blue'] if case_name == 'multiraster-rgb' else ['Gray'],
-                'size_bytes': 1024, 'overview_sizes': [[m.fixture.computed_expectation(case_name)['width']//2, m.fixture.computed_expectation(case_name)['height']//2]]}
+                'size_bytes': 1024, 'overview_sizes': [[expected['width']//2, expected['height']//2]]}
         if case_name in m.fixture.GRID_CASES + m.fixture.MULTIBAND_CASES:
             preserved = {'result.cog.tif': 'new', 'mosaic-first.cog.tif': 'spatial-first', 'mosaic-last.cog.tif': 'spatial-last'}
             cases = m.fixture.GRID_CASES + m.fixture.MULTIBAND_CASES
@@ -963,14 +982,14 @@ class RasterWorkflowOnlineTest(unittest.TestCase):
             extra = {}
             if case_name in m.fixture.MULTIBAND_CASES:
                 joint = case_name.endswith('-joint')
-                expectation = m.fixture.computed_expectation(case_name)
+                expectation = fixture_response(m.fixture.computed_expectation, case_name)
                 extra = {'band_valid_pixels': [expectation['valid_pixels']] * (1 if joint else 2),
                     'invalid_pixels': expectation['width'] * expectation['height'] - expectation['valid_pixels'],
                     'partial_alpha_pixels': 64 if case_name == 'multiband-bilinear' else 3 if case_name == 'multiband-alpha' else 0,
                     'band_nodata': expectation['band_nodata'], 'band_nodata_is_nan': expectation['band_nodata'] is None}
             return {**extra, 'size_bytes': 1024, 'sha256': case_name, 'case_name': case_name, 'preserved_sha256': preserved,
                     'cog_valid': True, 'has_overviews': case_name=='clip-polygon' or 'bilinear' in case_name or 'fractional' in case_name or 'finite' in case_name,
-                    'source_unchanged': True, 'valid_pixels': m.fixture.computed_expectation(case_name)['valid_pixels']}
+                    'source_unchanged': True, 'valid_pixels': fixture_response(m.fixture.computed_expectation, case_name)['valid_pixels']}
         if action == 'verify-tiles-failure' or action in m.fixture.CLEANUP_ACTIONS:
             prefix = action.removeprefix('verify-')
             count = m.fixture.TILE_CLEANUP_CASES[prefix][1] if prefix in m.fixture.TILE_CLEANUP_CASES else 1

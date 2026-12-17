@@ -1,11 +1,22 @@
 basePath: /api/v1/inference
 definitions:
+  github_com_addp_inference_internal_modelpackage.InstanceSpec:
+    properties:
+      marker:
+        type: string
+      min_pixels:
+        type: integer
+      threshold:
+        type: number
+    type: object
   github_com_addp_inference_internal_modelpackage.ModelInfo:
     properties:
       digest:
         type: string
       height:
         type: integer
+      instance:
+        $ref: '#/definitions/github_com_addp_inference_internal_modelpackage.InstanceSpec'
       label:
         type: string
       reused:
@@ -514,6 +525,8 @@ definitions:
         type: string
       execution_id:
         type: string
+      instance:
+        type: boolean
       profile:
         $ref: '#/definitions/inference.ResolveProfileResponse'
       tenant_id:
@@ -798,7 +811,7 @@ paths:
             $ref: '#/definitions/inference.ErrorResponse'
       security:
       - BearerAuth: []
-      summary: 核验语义分割执行与模型 | Check semantic execution and model
+      summary: 核验分割执行与模型 | Check segmentation execution and model
       tags:
       - Inference Runtime
       x-addp-auth-mode: permission
@@ -850,6 +863,9 @@ paths:
     post:
       consumes:
       - application/json
+      description: scores 按平面存放小端 float32 前景概率，仅实例任务追加标记概率。 | Planar little-endian
+        float32 foreground probabilities, followed by marker probabilities for instance
+        workflows only.
       parameters:
       - description: 请求 | Request
         in: body
