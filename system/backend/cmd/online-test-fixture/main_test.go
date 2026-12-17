@@ -2408,6 +2408,32 @@ func TestManagerGRIBScanPreparationIsSeparateFromMapConsumer(t *testing.T) {
 	}
 }
 
+func TestIcebergOnlineIdentityFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "identity.env")
+	values := map[string]string{
+		"ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN":   "issuer",
+		"ADDP_ONLINE_FIXTURE_SECURITY_ACCESS_TOKEN": "initializer",
+		"ADDP_ONLINE_ICEBERG_APPLICANT_TOKEN":       "applicant",
+		"ADDP_ONLINE_ICEBERG_REVIEWER_TOKEN":        "reviewer",
+	}
+	if err := writeEnvironmentFile(path, values); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0600 {
+		t.Fatal("Iceberg fixture identities must stay private")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, value := range values {
+		if !strings.Contains(string(data), "export "+key+"='"+value+"'\n") {
+			t.Errorf("missing Iceberg fixture identity %s", key)
+		}
+	}
+}
+
 func TestIcebergOnlineIdentity(t *testing.T) {
 	const suite = "iceberg-table-read"
 	permissions, err := suitePermissions(suite)
