@@ -327,7 +327,61 @@ async function observeSnapshotLifecycle(page, duck, api, sample, dir, checkpoint
   }
 }
 
-async function observeNodeGrants(api, duck, spark, sample, dir, checkpoint) {
+// Use the ordinary user's canonical DataItem locator, including item_id. The
+// expanded path must expose exactly the same siblings as separate node reads.
+async function observeNodeDirectory(page, api, engine, tables, targetName) {
+  const base = `/api/v1/meta/resource-tree/${engine}`
+  const tree = await json(await api.get(base, { params: { expand_depth: -1 } }), 'Iceberg visible tree')
+  const leaves = new Map()
+  function checkBranch(node, prefix) {
+    const visible = tables.filter(name => name.startsWith(prefix))
+    expect(node.metadata.item_count).toBe(visible.length)
+    const labels = new Set(visible.map(name => name.slice(prefix.length).split('/')[0]))
+    expect(node.children.map(child => child.label).sort()).toEqual([...labels].sort())
+    for (const child of node.children) {
+      const name = prefix + child.label
+      expect(child.metadata.full_name).toBe(name)
+      if (tables.includes(name)) {
+        expect(child.type).toBe('table')
+        expect(child.metadata.item_id).toBeGreaterThan(0)
+        expect(child.children).toEqual([])
+        leaves.set(name, child)
+      } else {
+        expect(child.type).toBe('namespace')
+        checkBranch(child, name + '/')
+      }
+    }
+  }
+  checkBranch(tree, '')
+  expect([...leaves.keys()].sort()).toEqual([...tables].sort())
+  const leaf = leaves.get(targetName)
+  const target = new URL(leaf.locator)
+  expect(target.searchParams.get('item_id')).toBe(String(leaf.metadata.item_id))
+  const endpoint = base + '/ancestors'
+  const [treeReply, previewReply] = await Promise.all([
+    page.waitForResponse(r => matchesItem(r, endpoint, target) && new URL(r.url()).searchParams.get('include_children') === 'true', responseTimeout),
+    page.waitForResponse(r => matchesItem(r, '/api/v1/manager/preview', target), responseTimeout),
+    page.goto('/manager/data-explorer?locator=' + encodeURIComponent(leaf.locator))
+  ])
+  const expanded = await json(treeReply, 'Manager Iceberg expanded path')
+  const plain = await json(await api.get(endpoint, { params: { locator: leaf.locator } }), 'Iceberg ancestor path')
+  expect(expanded.target_locator).toBe(leaf.locator)
+  expect(expanded.ancestors.at(-1)).toEqual(leaf)
+  expect(expanded.ancestors.slice(1).map(node => node.label)).toEqual(targetName.split('/'))
+  expect(expanded.ancestors.map(node => ({ ...node, children: [] }))).toEqual(plain.ancestors)
+  for (const parent of expanded.ancestors.slice(0, -1)) {
+    const node = await json(await api.get(base + '/node', { params: { locator: parent.locator } }), 'Iceberg direct children')
+    expect(parent.children.every(child => child.children.length === 0)).toBe(true)
+    const ordered = children => [...children].sort((a, b) => a.locator.localeCompare(b.locator))
+    expect(ordered(parent.children)).toEqual(ordered(node.children))
+  }
+  const first = (await json(previewReply, 'Iceberg node deep link')).data
+  await expect(frame(page).getByRole('cell', { name: first.rows[0].station, exact: true })).toBeVisible()
+  return { first, locator: leaf.locator, proof: { tables: [...leaves.keys()].sort(), item_id: leaf.metadata.item_id,
+    target: targetName, compared_levels: expanded.ancestors.length - 1, first_rows: first.rows.length } }
+}
+
+async function observeNodeGrants(page, api, duck, spark, sample, dir, checkpoint) {
   const evidence = { result: 'incomplete' }
   checkpoint(evidence)
   const report = name => JSON.parse(readFileSync(resolve(dir, name + '.json')))
@@ -347,8 +401,8 @@ async function observeNodeGrants(api, duck, spark, sample, dir, checkpoint) {
     expect(record[key].request_id).toBe(record.request_id)
     checkpoint(evidence)
   }
-  async function probe(record, key, name, station, withSpark = false) {
-    const allowed = station !== null
+  async function probe(record, key, name, stations, withSpark = false) {
+    const allowed = stations !== null
     const locator = 'addp://engine/' + sample.engine + '/path/' + name + '?type=table'
     const entry = record[key] = { name }
     let before = count()
@@ -357,7 +411,8 @@ async function observeNodeGrants(api, duck, spark, sample, dir, checkpoint) {
     checkpoint(evidence)
     if (allowed) {
       expect(preview.status()).toBe(200)
-      expect((await preview.json()).data.rows).toEqual([{ station }])
+      entry.manager.pages = await verifySnapshotPages(api, locator, stations, (await preview.json()).data)
+      entry.manager.leases = count() - before
       expect(entry.manager.leases).toBeGreaterThan(0)
     } else {
       expect([403, 404]).toContain(preview.status())
@@ -370,7 +425,7 @@ async function observeNodeGrants(api, duck, spark, sample, dir, checkpoint) {
       const sql = 'SELECT * FROM ' + ['IcebergLake', ...name.split('/')].map(part => quote + part + quote).join('.')
       before = count()
       await openQuery(page, label, sql)
-      const result = await query(page, id, sql, allowed, [station])
+      const result = await query(page, id, sql, allowed, stations)
       entry[driver] = { ...result, leases: count() - before }
       checkpoint(evidence)
       if (result.execution) {
@@ -382,26 +437,66 @@ async function observeNodeGrants(api, duck, spark, sample, dir, checkpoint) {
     }
   }
 
+  async function checkHidden(record, locator) {
+    const before = count()
+    const hidden = await api.get(`/api/v1/meta/resource-tree/${sample.engine}/ancestors`,
+      { params: { locator, include_children: true } })
+    expect(hidden.status()).toBe(404)
+    expect((await hidden.json()).ancestors).toBeUndefined()
+    expect(count()).toBe(before)
+    record.directory.after_http = hidden.status()
+    checkpoint(evidence)
+  }
+
+  const directTables = ['science/observations', 'science/later']
+  const nested = 'science/nested/observations'
+  const nestedStations = Array.from({ length: 21 }, (_, i) => 'nested-' + String(i + 1).padStart(2, '0'))
   const direct = start('direct')
-  await probe(direct, 'existing', 'science/observations', 'new-table-only')
+  await probe(direct, 'existing', 'science/observations', ['new-table-only'])
   transition('direct', 'seed')
-  await probe(direct, 'future', 'science/later', 'direct-new')
-  await probe(direct, 'nested', 'science/nested/observations', null, true)
+  const added = await observeNodeDirectory(page, api, sample.engine, directTables, 'science/later')
+  direct.directory = added.proof
+  expect(added.first.rows).toEqual([{ station: 'direct-new' }])
+  await probe(direct, 'future', 'science/later', ['direct-new'])
+  await probe(direct, 'nested', nested, null, true)
   await probe(direct, 'outside', 'outside/observations', null)
   transition('direct', 'finish')
+  await checkHidden(direct, added.locator)
   await probe(direct, 'revoked', 'science/later', null)
 
   const recursive = start('recursive')
-  await probe(recursive, 'nested', 'science/nested/observations', 'nested-only', true)
+  const branch = await observeNodeDirectory(page, api, sample.engine, [...directTables, nested], nested)
+  recursive.directory = branch.proof
+  const cursor = branch.first.next_page_cursor
+  expect(branch.first.rows).toHaveLength(20)
+  expect(typeof cursor === 'string' && cursor.length > 0).toBe(true)
+  await probe(recursive, 'nested', nested, nestedStations, true)
   await probe(recursive, 'outside', 'outside/observations', null)
   transition('recursive', 'finish')
-  await probe(recursive, 'revoked', 'science/nested/observations', null, true)
+  const before = count()
+  const [denied] = await Promise.all([
+    page.waitForResponse(r => matchesItem(r, '/api/v1/manager/preview', new URL(branch.locator)) &&
+      new URL(r.url()).searchParams.get('page') === '2', responseTimeout),
+    frame(page).getByRole('button', { name: /下一页|Next page/i }).click()
+  ])
+  expect(new URL(denied.url()).searchParams.get('page_cursor') === cursor).toBe(true)
+  expect(denied.status()).toBe(403)
+  expect((await denied.json()).data).toBeUndefined()
+  expect(count()).toBe(before)
+  recursive.next_page = { http: denied.status(), same_cursor: true, leases: 0 }
+  await checkHidden(recursive, branch.locator)
+  await probe(recursive, 'revoked', nested, null, true)
 
   const root = start('root')
-  await probe(root, 'existing', 'outside/observations', 'outside-only')
+  await probe(root, 'existing', 'outside/observations', ['outside-only'])
   transition('root', 'seed')
-  await probe(root, 'future', 'outside/later', 'engine-new')
+  const all = await observeNodeDirectory(page, api, sample.engine,
+    [...directTables, nested, 'outside/observations', 'outside/later'], 'outside/later')
+  root.directory = all.proof
+  expect(all.first.rows).toEqual([{ station: 'engine-new' }])
+  await probe(root, 'future', 'outside/later', ['engine-new'])
   transition('root', 'finish')
+  await checkHidden(root, all.locator)
   await probe(root, 'expired_existing', 'outside/observations', null)
   await probe(root, 'expired_future', 'outside/later', null, true)
   evidence.result = 'passed'
@@ -807,7 +902,7 @@ test('普通用户按 DataItem Grant 读取 Iceberg，撤权后拒绝后续读�
     receipt.snapshot_lifecycle = await observeSnapshotLifecycle(page, duck, api, sample, dir, checkpoint)
     checkpoint(receipt.snapshot_lifecycle)
     if (warehouseBinding.storage_provider === 'minio') {
-      await observeNodeGrants(api, duck, spark, sample, dir, nodeGrants => {
+      await observeNodeGrants(page, api, duck, spark, sample, dir, nodeGrants => {
         receipt.node_grants = nodeGrants
         receipt.result = nodeGrants.result
         checkpoint(receipt.snapshot_lifecycle)

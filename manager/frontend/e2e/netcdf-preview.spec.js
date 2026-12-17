@@ -470,12 +470,17 @@ test('globe switches on the verified variable, restores a close depth layer and 
   await expect.poll(() => fixture.state.basic_preview?.grid?.globe?.region).toMatchObject({ keep: 'outside', faces: 'bottomOnly' })
   expect(shaderErrors).toEqual([])
   expect(fixture.batches.some(batch => batch.length === 3 && batch[2].curtain)).toBe(true)
+  await expect.poll(() => fixture.state.basic_preview.grid.globe.region.columns).toEqual(
+    selections.find(selection => selection.curtain).curtain.columns
+  )
   const beforeRegionRestore = selections.length
   await page.reload()
   await expect(page.getByRole('combobox', { name: 'Visible faces', exact: true })).toHaveValue('bottomOnly')
   await expect(page.getByRole('combobox', { name: 'Retained area', exact: true })).toHaveValue('outside')
   await expect(page.locator('.region-controls output')).toHaveText('4 vertices')
   await expect.poll(() => selections.slice(beforeRegionRestore).some(slice => slice.curtain)).toBe(true)
+  await expect(page.locator('.netcdf-globe .surface .el-loading-mask')).toHaveCount(0)
+  expect(selections.slice(beforeRegionRestore)).toHaveLength(4)
   expect(selections.slice(beforeRegionRestore).filter(slice => slice.width === 1 && slice.height === 1)).toEqual([])
   await toolbar.getByRole('button', { name: 'Slice table' }).click()
   await expect(page.getByTestId('read-grid-slice')).toBeVisible()
@@ -543,4 +548,68 @@ test('draws an open path, samples all source layers and reopens at the locked di
   await button('Back to coordinate sections').click()
   await expect.poll(state).toBeNull()
   expect(fixture.shaderErrors).toEqual([])
+})
+
+test('reopens the exact cell, full column and both sections while the layer is still loading', async ({ page }) => {
+  const depth = Array.from({ length: 303 }, (_, i) => i < 44 ? 13 + i * 9 : 400.010009765625 + (i - 44) * 9)
+  const fixture = await openGlobeFixture(page, depth, false, true)
+  await page.getByRole('button', { name: '3D globe' }).click()
+  const host = page.locator('.netcdf-globe')
+  await expect(host.locator('.depth-slider')).toBeVisible()
+  await host.locator('.depth-slider').fill('44')
+  await host.getByRole('checkbox', { name: 'Meridian and parallel sections' }).check()
+  await expect(host.locator('.section-marker')).toHaveCount(2)
+  await expect.poll(() => fixture.state.basic_preview.grid.globe).toMatchObject({
+    cell: [120, 225], sections: true, layer: 44
+  })
+  const pending = Promise.withResolvers()
+  const requests = []
+  await page.route('**/manager/preview?**', async route => {
+    const selection = JSON.parse(new URL(route.request().url()).searchParams.get('grid_slice'))
+    if (selection) {
+      requests.push(selection)
+      if (!selection.batch) await pending.promise
+    }
+    await route.fallback()
+  })
+  const point = page.getByTestId('netcdf-globe-point')
+  try {
+    await page.reload()
+    await expect.poll(() => requests.length).toBe(3)
+    expect(requests.map(request => request.batch?.length ?? 1).sort()).toEqual([1, 4, 4])
+    await expect(point).toHaveCount(0)
+    await expect(host.locator('.section-marker')).toHaveCount(0)
+  } finally {
+    pending.resolve()
+  }
+  await expect(point).toHaveText('0.042215000838041306 %')
+  await expect(host.locator('.profile-readout')).toBeVisible()
+  await expect(host.locator('.section-marker')).toHaveCount(2)
+  expect(requests).toHaveLength(3)
+  expect(fixture.lastPoint).toMatchObject({ x: 225, y: 120, indices: [44] })
+})
+
+test('discards early profile data when the current overview is denied or changes version', async ({ page }) => {
+  const fixture = await openGlobeFixture(page)
+  await page.getByRole('button', { name: '3D globe' }).click()
+  await expect.poll(() => fixture.state.basic_preview?.grid?.globe?.cell).toEqual([2, 0])
+  const host = page.locator('.netcdf-globe')
+  let denied = true
+  await page.route('**/manager/preview?**', async route => {
+    const selection = JSON.parse(new URL(route.request().url()).searchParams.get('grid_slice'))
+    if (!selection?.strides) return route.fallback()
+    if (denied) return route.fulfill({ status: 403, json: { error: 'Access denied' } })
+    return route.fulfill({ json: { preview_type: 'object', data: { object: { content: {
+      json: { source_version: 'changed', selection }
+    } } } } })
+  })
+  for (const message of ['Access denied', 'Refresh metadata to continue previewing']) {
+    const before = fixture.batches.length
+    await page.reload()
+    await expect(host).toContainText(message)
+    await expect(page.getByTestId('netcdf-globe-point')).toHaveCount(0)
+    await expect(host.locator('.profile-readout')).toHaveCount(0)
+    expect(fixture.batches.length - before).toBeLessThanOrEqual(1)
+    denied = false
+  }
 })

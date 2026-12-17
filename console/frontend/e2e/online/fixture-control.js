@@ -1,17 +1,19 @@
+import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 
-// Helpers that operate on a disposable database do not need browser logins.
-export function fixtureEnvironment(...inputs) {
-  const keys = ['PATH', 'HOME', 'TMPDIR', 'DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_CONFIG',
-    'DOCKER_CERT_PATH', 'DOCKER_TLS_VERIFY', 'GITHUB_ACTIONS', 'ONLINE_SUITE',
-    'ADDP_ONLINE_SECRET_DIR', 'ADDP_ONLINE_ARTIFACT_DIR', 'ADDP_ONLINE_TEST_RUN_ID',
-    'ADDP_ONLINE_HOSTED', 'ADDP_ONLINE_OWNER_MANAGED', ...inputs]
-  return Object.fromEntries(keys.filter(key => process.env[key] !== undefined).map(key => [key, process.env[key]]))
+export function controlFixture(repository, action, timeout) {
+  const { PATH, ADDP_ONLINE_FIXTURE_CONTROL } = process.env
+  const output = execFileSync('python3', ['-I', 'scripts/test/online_browser.py', 'request', action], {
+    cwd: repository, env: { PATH, ADDP_ONLINE_FIXTURE_CONTROL }, timeout, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit']
+  })
+  if (output) return JSON.parse(output)
 }
 
-export function controlFixture(repository, action) {
-  const { PATH, ADDP_ONLINE_FIXTURE_CONTROL } = process.env
-  execFileSync('python3', ['-I', 'scripts/test/online_browser.py', 'request', action], {
-    cwd: repository, env: { PATH, ADDP_ONLINE_FIXTURE_CONTROL }, stdio: 'inherit'
-  })
+export function containsFixtureCredential(result, fingerprints) {
+  const text = JSON.stringify(result)
+  // Include overlapping candidates so adjacent hex digits cannot hide a leaked value.
+  for (const [, value] of text.matchAll(/(?=([0-9a-f]{48}))/g)) {
+    if (fingerprints.includes(createHash('sha256').update(value).digest('hex'))) return true
+  }
+  return false
 }

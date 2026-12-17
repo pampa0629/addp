@@ -1,6 +1,5 @@
-import { fixtureEnvironment } from './fixture-control.js'
+import { controlFixture } from './fixture-control.js'
 import { expect, request, test } from '@playwright/test'
-import { execFileSync } from 'node:child_process'
 import { appendFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { browserAPIFromResponse, identity, json, login, selectSearchResult } from './transfer-browser-support.js'
@@ -16,11 +15,7 @@ function artifact(name) {
 }
 
 function barrier(operation, phase) {
-  const result = JSON.parse(execFileSync('python3', ['business/scripts/online-highgo-consumer-fixture.py',
-    'barrier', operation, phase], {
-      cwd: root, encoding: 'utf8', timeout: 25_000,
-      env: fixtureEnvironment('RUNNER_OS', 'ADDP_ONLINE_HOST', 'POSTGRES_DB', 'ADDP_ONLINE_HIGHGO_CASE')
-    }))
+  const result = controlFixture(root, `barrier ${operation} ${phase}`, 25_000)
   appendFileSync(artifact('highgo-timeout-native.jsonl'), JSON.stringify(result) + '\n')
   return result
 }
@@ -173,6 +168,7 @@ async function timeoutPhase(page, expected, phase) {
 test('HighGo native SQL timeouts render safely and both consumers recover after release', async ({ page }) => {
   test.setTimeout(330_000)
   const expected = JSON.parse(process.env.ADDP_ONLINE_HIGHGO_TIMEOUT_EXPECTATIONS)
+  expect(process.env.ADDP_ONLINE_SECRET_DIR).toBeUndefined()
   expect(process.env.ADDP_ONLINE_HIGHGO_CASE).toBe('sql-timeout')
   expect(process.env.ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN).toBeUndefined()
   expect(process.env.ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN).toBeUndefined()
