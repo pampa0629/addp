@@ -128,9 +128,13 @@ test('historical batches pin the window, pause follow, preserve errors and retur
   const { drawer, queries } = state
   await drawer.getByRole('button', { name: '刷新', exact: true }).click()
   await expect(drawer.getByRole('button', { name: '更早一批' })).toBeEnabled()
-  await drawer.locator('.el-switch').click()
-  await expect.poll(() => queries.length).toBeGreaterThan(2)
+  // Freeze before follow starts. Advancing to pauseAt after enabling follow can
+  // trigger another poll while the test is capturing the pagination window.
   await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000))
+  const beforeFollow = queries.length
+  await drawer.locator('.el-switch').click()
+  await expect.poll(() => queries.length).toBe(beforeFollow + 1)
+  await expect(drawer.getByRole('button', { name: '更早一批' })).toBeEnabled()
   const pinned = { ...queries.at(-1) }
   await drawer.getByRole('button', { name: '更早一批' }).click()
   await expect(drawer.getByText('第 2 批', { exact: true })).toBeVisible()
