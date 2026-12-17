@@ -114,13 +114,14 @@ python3 -c 'import base64,hashlib,os; key=base64.b64decode(os.environ["ENCRYPTIO
             from pathlib import Path
             assert sys.argv[1] == "--manager-diagnostics"
             assert sys.argv[4] == "2"
+            assert Path(sys.argv[2]) == Path.cwd()/"isolated-runtime"/"manager"
             Path(sys.argv[3]).write_text(json.dumps({"source_present": False, "matched_lines": 0}))
         """)
         subprocess.run(["git", "add", "."], cwd=self.host.repository, check=True)
         subprocess.run(["git", "commit", "-qm", "ontology business fixture"], cwd=self.host.repository, check=True)
         for failed in ("0", "1"):
             with self.subTest(suite_failed=failed):
-                result = self.run_gate(ONLINE_SUITE_INPUT="ontology-agent-protection", ADDP_TEST_SUITE_FAIL=failed, ADDP_ONLINE_TEST_TENANT_ID="2")
+                result = self.run_gate(ONLINE_SUITE_INPUT="ontology-agent-protection", ADDP_TEST_SUITE_FAIL=failed, ADDP_ONLINE_TEST_TENANT_ID="2", ADDP_RUNTIME_LOG_ROOT="isolated-runtime")
                 self.assertEqual(result.returncode == 0, failed == "0", result.stdout + result.stderr)
                 if failed == "1":
                     self.assertEqual(result.returncode, 1)

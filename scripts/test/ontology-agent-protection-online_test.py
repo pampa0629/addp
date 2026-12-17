@@ -199,16 +199,26 @@ class SourcePreparationTests(unittest.TestCase):
 class ManagerDiagnosticTests(unittest.TestCase):
     def test_only_safe_matching_categories_are_persisted(self):
         with tempfile.TemporaryDirectory() as directory:
-            source, target = Path(directory)/"manager.log", Path(directory)/"report.json"
-            source.write_text("unrelated secret-business-value\n"
+            source, target = Path(directory)/"manager", Path(directory)/"report.json"
+            segment = source/"process-instance"/"0001.jsonl"
+            segment.parent.mkdir(parents=True)
+            lines = ("unrelated secret-business-value\n"
                 "Protection projection sync delayed for tenant 2: permission denied token=private-token\n"
                 "Protection projection sync delayed for tenant 3: private-other-tenant\n"
                 "Protection projection sync delayed for tenant 2: private-unknown\n"
                 "Protection projection tenant discovery delayed: context deadline exceeded\n")
+            segment.write_text("".join(json.dumps({"timestamp": "2026-12-17T00:00:00Z", "module_name": "manager",
+                "role": "backend", "instance_id": "process-instance", "channel": "stderr",
+                "message": line.replace("private-token", "[REDACTED]")}) + "\n" for line in lines.splitlines()))
+            rotated = source/"process-instance"/"0002.jsonl"
+            rotated.write_text("malformed json\n" + json.dumps({"module_name": "service", "role": "backend",
+                "message": "Protection projection sync delayed for tenant 2: permission denied"}) + "\n")
             ONLINE.manager_sync_diagnostics(source, target, 2)
             raw = target.read_text()
             report = json.loads(raw)
             self.assertEqual(report["matched_lines"], 3)
+            self.assertEqual(report["segments_scanned"], 2)
+            self.assertEqual(report["invalid_entries"], 1)
             self.assertEqual(report["counts"]["tenant_sync:permission_denied"], 1)
             self.assertEqual(report["counts"]["tenant_discovery:timeout"], 1)
             self.assertEqual(len(report["unknown_error_digests"]), 1)
@@ -217,10 +227,12 @@ class ManagerDiagnosticTests(unittest.TestCase):
 
     def test_no_matching_or_missing_log_remains_explicit(self):
         with tempfile.TemporaryDirectory() as directory:
-            source, target = Path(directory)/"manager.log", Path(directory)/"report.json"
+            source, target = Path(directory)/"manager", Path(directory)/"report.json"
             for exists in (False, True):
                 if exists:
-                    source.write_text("unrelated line\n")
+                    segment = source/"instance"/"0001.jsonl"
+                    segment.parent.mkdir(parents=True)
+                    segment.write_text(json.dumps({"module_name": "manager", "role": "backend", "message": "unrelated line"}) + "\n")
                 ONLINE.manager_sync_diagnostics(source, target, 2)
                 report = json.loads(target.read_text())
                 self.assertEqual(report["source_present"], exists)

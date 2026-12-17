@@ -59,8 +59,10 @@ if run_logged make test-online "ONLINE_SUITE=$ONLINE_SUITE"; then
 else
   scenario_status=$?
   if [ "$ONLINE_SUITE" = ontology-agent-protection ]; then
+    runtime_log_root=${ADDP_RUNTIME_LOG_ROOT:-$ROOT_DIR/logs/runtime}
+    case "$runtime_log_root" in /*) ;; *) runtime_log_root="$ROOT_DIR/$runtime_log_root" ;; esac
     if ! python3 scripts/test/ontology-agent-protection-online.py --manager-diagnostics \
-      "$ROOT_DIR/logs/manager-backend.log" "$ADDP_ONLINE_ARTIFACT_DIR/manager-protection-diagnostics.json" \
+      "$runtime_log_root/manager" "$ADDP_ONLINE_ARTIFACT_DIR/manager-protection-diagnostics.json" \
       "$ADDP_ONLINE_TEST_TENANT_ID"; then
       echo "Manager protection diagnostic collection failed" >&2
     fi

@@ -537,9 +537,22 @@ def manager_sync_diagnostics(log_path, destination, tenant_id):
                "content index": "content_index_boundary", "permission denied": "permission_denied",
                "cursor": "cursor_boundary", "manager protection executions are still active": "active_execution",
                "manager protection acknowledgement barrier is unavailable": "acknowledgement_boundary"}
-    if source.is_file():
-        with source.open(errors="replace") as stream:
-            for line in stream:
+    files = sorted(source.glob("*/*.jsonl"))
+    invalid_entries = 0
+    for segment in files:
+        with segment.open(errors="replace") as stream:
+            for raw in stream:
+                try:
+                    entry = json.loads(raw)
+                except (ValueError, TypeError):
+                    invalid_entries += 1
+                    continue
+                if not isinstance(entry, dict) or entry.get("module_name") != "manager" or entry.get("role") != "backend":
+                    continue
+                line = entry.get("message")
+                if not isinstance(line, str):
+                    invalid_entries += 1
+                    continue
                 discovery = "Protection projection tenant discovery delayed: "
                 sync = f"Protection projection sync delayed for tenant {int(tenant_id)}: "
                 prefix = discovery if discovery in line else sync if sync in line else None
@@ -554,7 +567,7 @@ def manager_sync_diagnostics(log_path, destination, tenant_id):
                     if digest in unknown or len(unknown) < 32:
                         unknown[digest] = unknown.get(digest, 0) + 1
     Path(destination).write_text(json.dumps({"schema_version": "addp.manager-protection-diagnostics/v1",
-        "source_present": source.is_file(), "matched_lines": sum(counts.values()),
+        "source_present": bool(files), "segments_scanned": len(files), "invalid_entries": invalid_entries, "matched_lines": sum(counts.values()),
         "counts": counts, "unknown_error_digests": unknown}, sort_keys=True) + "\n")
 
 
