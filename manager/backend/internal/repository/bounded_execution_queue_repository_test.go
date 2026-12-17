@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"strconv"
 	"testing"
 	"time"
 
@@ -109,5 +110,42 @@ func TestManagerBoundedPendingExecutionFailsWhenOwnerTaskWasDeleted(t *testing.T
 	}
 	if stored.Status != commonExecution.ExecutionStatusFailed || stored.ErrorDetails["code"] != managerOwnerUnavailableCode {
 		t.Fatalf("failed orphaned execution = %#v", stored)
+	}
+}
+
+func TestManagerClaimPreservesLargeGeneratedTaskID(t *testing.T) {
+	if strconv.IntSize < 64 {
+		t.Skip("requires 64-bit task IDs")
+	}
+	db := newTileCacheExecutionRepositoryTestDB(t)
+	low := createTileCacheExecutionRepositoryTestTask(t, db, 7)
+	// The next generated ID shares the low 32 bits of the first task
+	// and cannot round-trip through float64.
+	const high = int64(1 << 53)
+	if err := db.Exec("UPDATE manager.sqlite_sequence SET seq=? WHERE name='task_definitions'", high).Error; err != nil {
+		t.Fatal(err)
+	}
+	task := createTileCacheExecutionRepositoryTestTask(t, db, 7)
+	if int64(task.ID) != high+1 || low.ID != 1 {
+		t.Fatalf("unexpected generated IDs %d and %d", low.ID, task.ID)
+	}
+	now := time.Now().UTC()
+	item := newTileCacheRepositoryTestExecution("manager-wide-owner", 7, now)
+	if _, err := NewTileCacheRepository(db).ClaimExecution(t.Context(), task.ID, task.TenantID, item, false); err != nil {
+		t.Fatal(err)
+	}
+	claimed, lease, err := NewBoundedExecutionQueueRepository(db).ClaimNext(t.Context(), []string{commonExecution.TaskTypeVectorTileCacheGeneration}, "wide-owner", now, time.Minute)
+	if err != nil || claimed == nil || lease == nil || lease.ExecutionID != item.ExecutionID || claimed.SourceTaskID == nil || *claimed.SourceTaskID != strconv.FormatUint(uint64(task.ID), 10) {
+		t.Fatalf("large task %d not claimed by exact identity: %v", task.ID, err)
+	}
+	var owner, other models.TileCacheTask
+	if err := db.First(&owner, task.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.First(&other, low.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if owner.LastExecutionID == nil || *owner.LastExecutionID != item.ExecutionID || owner.LastExecutionStatus == nil || *owner.LastExecutionStatus != commonExecution.ExecutionStatusRunning || other.LastExecutionID != nil || other.LastExecutionStatus != nil {
+		t.Fatal("claim changed the wrong task summary")
 	}
 }

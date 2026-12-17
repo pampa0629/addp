@@ -290,7 +290,8 @@ GRANT ALL ON common.* TO 'addp_common_deploy'@'${addresses[0]}';
 GRANT SELECT, INSERT, UPDATE, DELETE ON common.* TO 'addp_common_runtime'@'${addresses[0]}';
 SQL
 docker cp "$work/oceanbase-common.test" "${nodes[0]}:$observer_home/oceanbase-common.test"
-common_env=(-e ADDP_TEST_OCEANBASE_COMMON=1 -e ADDP_INFRA_DATABASE_PROVIDER=mysql -e TZ=Asia/Shanghai
+common_env=(-e "ADDP_TEST_OCEANBASE_COMMON_HOSTS=${addresses[0]},${addresses[1]},${addresses[2]}"
+  -e ADDP_TEST_OCEANBASE_COMMON=1 -e ADDP_INFRA_DATABASE_PROVIDER=mysql -e TZ=Asia/Shanghai
   -e "ADDP_MYSQL_HOST=${addresses[0]}" -e ADDP_MYSQL_PORT=2881 -e ADDP_MYSQL_SSLMODE=disable)
 prepare_common() {
   local phase=$1
@@ -301,18 +302,40 @@ prepare_common() {
   grep -F -- '--- PASS: TestOceanBaseCommonInstallation ' "$work/common-$phase.log"
 }
 verify_common_runtime() {
-  local phase=$1
+  local phase=$1 outcome
   ADDP_DATABASE_RUNTIME_PASSWORD="$common_runtime_password" docker exec "${common_env[@]}" \
-    -e "ADDP_TEST_OCEANBASE_COMMON_PHASE=$phase" -e ADDP_DATABASE_RUNTIME_USER=addp_common_runtime@addp_platform \
+    -e "ADDP_TEST_OB_SECOND=${addresses[1]}" -e "ADDP_TEST_OCEANBASE_COMMON_PHASE=$phase" -e ADDP_DATABASE_RUNTIME_USER=addp_common_runtime@addp_platform \
     -e ADDP_DATABASE_RUNTIME_PASSWORD "${nodes[0]}" "$observer_home/oceanbase-common.test" \
     -test.run '^TestOceanBaseCommonRuntime$' -test.v -test.timeout 60s >"$work/common-$phase.log" 2>&1
   grep -F -- '--- PASS: TestOceanBaseCommonRuntime ' "$work/common-$phase.log"
+  if [[ "$phase" == ready ]]; then
+    for outcome in {claim,renew,complete}_{rolled_back,committed}; do
+      grep -F -- "--- PASS: TestOceanBaseCommonRuntime/worker_commit_recovery/$outcome " "$work/common-ready.log"
+    done
+  fi
 }
 prepare_common interrupt
 verify_common_runtime pending
 prepare_common prepare
+stage=common-discovery
+ADDP_DATABASE_DEPLOY_PASSWORD="$deployment_password" docker exec "${common_env[@]}" \
+  -e ADDP_TEST_OCEANBASE_COMMON_PHASE=discovery -e ADDP_DATABASE_DEPLOY_USER=addp_common_deploy@addp_platform \
+  -e ADDP_DATABASE_DEPLOY_PASSWORD "${nodes[0]}" "$observer_home/oceanbase-common.test" \
+  -test.run '^TestOceanBaseSchemaDiscovery$' -test.v -test.timeout 120s >"$work/common-discovery.log" 2>&1
+grep -E '^--- PASS: TestOceanBaseSchemaDiscovery [(]' "$work/common-discovery.log"
+stage=common-install
 verify_common_runtime ready
-unset deployment_password common_runtime_password
+unset deployment_password
+
+stage=common-id-backfill
+docker cp "$work/oceanbase-claim.test" "${nodes[0]}:$observer_home/oceanbase-claim.test"
+ADDP_DATABASE_RUNTIME_PASSWORD="$common_runtime_password" docker exec "${common_env[@]}" \
+  -e "ADDP_TEST_OB_ID_HOSTS=${addresses[0]},${addresses[1]},${addresses[2]}" \
+  -e ADDP_DATABASE_RUNTIME_USER=addp_common_runtime@addp_platform -e ADDP_DATABASE_RUNTIME_PASSWORD \
+  "${nodes[0]}" "$observer_home/oceanbase-claim.test" \
+  -test.run '^TestOceanBaseExecutionIDBackfill$' -test.v -test.timeout 60s >"$work/common-id-backfill.log" 2>&1
+unset common_runtime_password
+grep -F -- '--- PASS: TestOceanBaseExecutionIDBackfill ' "$work/common-id-backfill.log"
 
 stage=claim
 claim_password=$(openssl rand -hex 20)
@@ -320,7 +343,6 @@ sql 0 root@addp_platform '' <<SQL
 CREATE USER 'addp_claim'@'${addresses[0]}' IDENTIFIED BY '$claim_password';
 GRANT SELECT, INSERT, UPDATE, DELETE ON common.task_executions TO 'addp_claim'@'${addresses[0]}';
 SQL
-docker cp "$work/oceanbase-claim.test" "${nodes[0]}:$observer_home/oceanbase-claim.test"
 export ADDP_DATABASE_RUNTIME_PASSWORD="$claim_password"
 docker exec -e ADDP_TEST_OCEANBASE_CLAIM=1 -e TZ=Asia/Shanghai \
   -e "ADDP_TEST_OB_FIRST=${addresses[0]}" -e "ADDP_TEST_OB_SECOND=${addresses[1]}" \
@@ -384,7 +406,7 @@ ADDP_DATABASE_DEPLOY_PASSWORD="$tenant_deploy_password" ADDP_DATABASE_RUNTIME_PA
   "${nodes[0]}" "$observer_home/oceanbase-iam-migration.test" \
   -test.run '^TestOceanBaseTenantRoleRevocation$' -test.v -test.timeout 60s >"$work/system-iam-tenant-revocation.log" 2>&1
 unset tenant_deploy_password tenant_runtime_password
-for test_name in TestOceanBaseTenantRoleRevocation{,/oauth_readers_and_revocation,/oauth_rejects_a_stale_authorization_snapshot,/tenant_initialization_and_administrator_guard,/membership_and_principal_lifecycle}; do
+for test_name in TestOceanBaseTenantRoleRevocation{,/revocation_commit_recovery,/oauth_readers_and_revocation,/oauth_rejects_a_stale_authorization_snapshot,/tenant_initialization_and_administrator_guard,/membership_and_principal_lifecycle}; do
   grep -E "^[[:space:]]*--- PASS: $test_name \(" "$work/system-iam-tenant-revocation.log"
 done
 
