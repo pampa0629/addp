@@ -290,7 +290,8 @@ GRANT ALL ON common.* TO 'addp_common_deploy'@'${addresses[0]}';
 GRANT SELECT, INSERT, UPDATE, DELETE ON common.* TO 'addp_common_runtime'@'${addresses[0]}';
 SQL
 docker cp "$work/oceanbase-common.test" "${nodes[0]}:$observer_home/oceanbase-common.test"
-common_env=(-e ADDP_TEST_OCEANBASE_COMMON=1 -e ADDP_INFRA_DATABASE_PROVIDER=mysql -e TZ=Asia/Shanghai
+common_env=(-e "ADDP_TEST_OCEANBASE_COMMON_HOSTS=${addresses[0]},${addresses[1]},${addresses[2]}"
+  -e ADDP_TEST_OCEANBASE_COMMON=1 -e ADDP_INFRA_DATABASE_PROVIDER=mysql -e TZ=Asia/Shanghai
   -e "ADDP_MYSQL_HOST=${addresses[0]}" -e ADDP_MYSQL_PORT=2881 -e ADDP_MYSQL_SSLMODE=disable)
 prepare_common() {
   local phase=$1
@@ -311,6 +312,13 @@ verify_common_runtime() {
 prepare_common interrupt
 verify_common_runtime pending
 prepare_common prepare
+stage=common-discovery
+ADDP_DATABASE_DEPLOY_PASSWORD="$deployment_password" docker exec "${common_env[@]}" \
+  -e ADDP_TEST_OCEANBASE_COMMON_PHASE=discovery -e ADDP_DATABASE_DEPLOY_USER=addp_common_deploy@addp_platform \
+  -e ADDP_DATABASE_DEPLOY_PASSWORD "${nodes[0]}" "$observer_home/oceanbase-common.test" \
+  -test.run '^TestOceanBaseSchemaDiscovery$' -test.v -test.timeout 120s >"$work/common-discovery.log" 2>&1
+grep -E '^--- PASS: TestOceanBaseSchemaDiscovery [(]' "$work/common-discovery.log"
+stage=common-install
 verify_common_runtime ready
 unset deployment_password
 

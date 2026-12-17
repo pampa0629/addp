@@ -140,6 +140,24 @@ elif args[0] == "inspect":
             self.assertFalse(any(args[:2] == ["network", "create"] for args in commands))
             self.assertEqual([args for args in commands if args[0] == "rm"], [["rm", "-fv", "owned-iam-builder"]])
 
+    def test_schema_discovery_requires_exact_pass_before_runtime(self):
+        stage = ENTRY.read_text().split("\nstage=common-discovery\n", 1)[1].split("\nstage=common-install\n", 1)[0]
+        script = """
+work=$1
+result=$2
+nodes=(first)
+observer_home=/root/platform-ob
+common_env=(-e ADDP_TEST_OCEANBASE_COMMON=1)
+deployment_password=fixture
+docker() { echo "--- $result (0.01s)"; }
+"""
+        for result in ("SKIP: TestOceanBaseSchemaDiscovery", "PASS: TestOceanBaseSchemaDiscoveryExtra",
+                       "PASS: TestOceanBaseSchemaDiscovery"):
+            with self.subTest(result=result), tempfile.TemporaryDirectory() as directory:
+                run = subprocess.run(["bash", "-euo", "pipefail", "-c", script + stage, "discovery", directory, result],
+                                     text=True, capture_output=True)
+                self.assertEqual(run.returncode == 0, result == "PASS: TestOceanBaseSchemaDiscovery", run.stderr)
+
     def test_claim_uses_two_node_addresses_and_requires_the_exact_case_to_pass(self):
         stage = ENTRY.read_text().split("\nstage=claim\n", 1)[1].split("\nstage=system-iam-principal-locks\n", 1)[0]
         script = """
@@ -174,6 +192,10 @@ sleep() {
 docker() {
     printf '%s\\n' "$*" >>"$work/docker.txt"
     case "$*" in
+        *'-test.run ^TestOceanBaseSchemaDiscovery$'*)
+            test -n "${ADDP_DATABASE_DEPLOY_PASSWORD:-}" && test -z "${ADDP_DATABASE_RUNTIME_PASSWORD:-}"
+            printf -- '--- PASS: TestOceanBaseSchemaDiscovery (0.01s)\\n'
+            ;;
         *'-test.run ^TestOceanBaseCommonInstallation$'*)
             test -n "${ADDP_DATABASE_DEPLOY_PASSWORD:-}" && test -z "${ADDP_DATABASE_RUNTIME_PASSWORD:-}"
             printf -- '--- PASS: TestOceanBaseCommonInstallation (0.01s)\\n'
@@ -249,10 +271,11 @@ docker() {
                     continue
                 self.assertIn("GRANT SELECT, INSERT, UPDATE, DELETE ON common.task_executions TO 'addp_claim'@'192.0.2.10';", sql)
                 common_calls = [call for call in calls if "ADDP_TEST_OCEANBASE_COMMON_PHASE=" in call]
-                self.assertEqual(len(common_calls), 4)
-                for phase, call in zip(("interrupt", "pending", "prepare", "ready"), common_calls, strict=True):
+                self.assertEqual(len(common_calls), 5)
+                for phase, call in zip(("interrupt", "pending", "prepare", "discovery", "ready"), common_calls, strict=True):
                     self.assertIn(f"ADDP_TEST_OCEANBASE_COMMON_PHASE={phase}", call)
-                    if phase in ("interrupt", "prepare"):
+                    self.assertIn("ADDP_TEST_OCEANBASE_COMMON_HOSTS=192.0.2.10,192.0.2.11,192.0.2.12", call)
+                    if phase in ("interrupt", "prepare", "discovery"):
                         self.assertIn("ADDP_DATABASE_DEPLOY_USER=addp_common_deploy@addp_platform", call)
                         self.assertNotIn("ADDP_DATABASE_RUNTIME_", call)
                     else:
