@@ -152,21 +152,38 @@ func EnsureMySQLCheckedColumn(conn *gorm.DB, table, column, definition, check, p
 		table, column, table, check).Row().Scan(&hasColumn, &hasCheck); err != nil {
 		return err
 	}
-	alter := "ALTER TABLE " + table + " "
-	addCheck := "ADD CONSTRAINT " + check + " CHECK (" + predicate + ")"
+	change := ""
 	if hasColumn == 0 {
-		addColumn := alter + "ADD COLUMN " + column + " " + definition
-		if !database.IsOceanBase(conn) {
-			return conn.Exec(addColumn + ", " + addCheck).Error
-		}
-		if err := conn.Exec(addColumn).Error; err != nil {
+		change = "ADD COLUMN " + column + " " + definition
+	}
+	return applyCheckedColumn(conn, table, change, check, predicate, hasCheck != 0)
+}
+
+func applyCheckedColumn(conn *gorm.DB, table, change, check, predicate string, installed bool) error {
+	for _, statement := range checkedColumnDDL(table, change, check, predicate, installed, database.IsOceanBase(conn)) {
+		if err := conn.Exec(statement).Error; err != nil {
 			return err
 		}
 	}
-	if hasCheck == 0 {
-		return conn.Exec(alter + addCheck).Error
-	}
 	return nil
+}
+
+// The column may already have committed when an OceanBase installation resumes.
+func checkedColumnDDL(table, change, check, predicate string, installed, separate bool) []string {
+	alter := "ALTER TABLE " + table + " "
+	add := "ADD CONSTRAINT " + check + " CHECK (" + predicate + ")"
+	switch {
+	case change == "" && installed:
+		return nil
+	case change == "":
+		return []string{alter + add}
+	case installed:
+		return []string{alter + change}
+	case separate:
+		return []string{alter + change, alter + add}
+	default:
+		return []string{alter + change + ", " + add}
+	}
 }
 
 // ReplaceMySQLCheck keeps the old guard until the replacement is enforced.

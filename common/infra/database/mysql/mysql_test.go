@@ -14,6 +14,7 @@ import (
 
 	"github.com/addp/common/infra/database"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 func TestConnectionConfiguration(t *testing.T) {
@@ -192,6 +193,77 @@ func TestNowaitConflict(t *testing.T) {
 		}
 		if IsNowaitConflict(db, nil) || IsNowaitConflict(db, errors.New("Error 1205")) {
 			t.Error("unexpected NOWAIT conflict")
+		}
+	}
+}
+
+type batchRow struct {
+	ID        uint
+	DeletedAt gorm.DeletedAt
+}
+
+func (batchRow) TableName() string { return "meta.meta_item" }
+
+type deletionRow struct {
+	Fingerprint string `gorm:"primaryKey"`
+}
+
+func (deletionRow) TableName() string { return "meta.object_index_deletions" }
+
+func TestPrimaryBatchSQL(t *testing.T) {
+	for _, version := range []string{"8.0.46", "5.7.25-OceanBase_CE-v4.4.2.1"} {
+		dial, err := Dialector(database.Config{DBName: "meta"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := dial.(*platformDialector)
+		d.SkipInitializeWithVersion = true
+		d.ServerVersion = version
+		db, err := gorm.Open(d, &gorm.Config{DryRun: true, DisableAutomaticPing: true, SkipDefaultTransaction: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pool, err := db.DB()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pool.Close()
+		table := "`meta`.`meta_item`"
+		if version == "8.0.46" {
+			table += " FORCE INDEX (PRIMARY)"
+		}
+		var prior []deletionRow
+		lookup := database.PrimaryBatch(db, &deletionRow{}, []string{"abc", "def"}).Order("fingerprint").Clauses(clause.Locking{Strength: "UPDATE"}).Find(&prior)
+		if sql := lookup.Statement.SQL.String(); lookup.Error != nil || !strings.Contains(sql, strings.Replace(table, "`meta_item`", "`object_index_deletions`", 1)+" WHERE `object_index_deletions`.`fingerprint` IN (?,?) ORDER BY fingerprint FOR UPDATE") {
+			t.Fatalf("%s: %s %v", version, sql, lookup.Error)
+		}
+		batch := func() *gorm.DB { return database.PrimaryBatch(db, &batchRow{}, []uint{3, 5}).Where("tenant_id = ?", 7) }
+		var rows []batchRow
+		read := batch().Order("id").Clauses(clause.Locking{Strength: "UPDATE"}).Find(&rows)
+		write := batch().Update("name", "new")
+		timedRead := database.BatchStatementTimeout(batch(), 30*time.Second).Order("id").Clauses(clause.Locking{Strength: "UPDATE"}).Find(&rows)
+		timedWrite := database.BatchStatementTimeout(batch(), 30*time.Second).Update("name", "new")
+		for original, timed := range map[*gorm.DB]*gorm.DB{read: timedRead, write: timedWrite} {
+			want := original.Statement.SQL.String()
+			if database.IsOceanBase(db) {
+				want = strings.Replace(want, " ", " /*+ QUERY_TIMEOUT(30000000) */ ", 1)
+			}
+			if timed.Error != nil || timed.Statement.SQL.String() != want {
+				t.Fatalf("%s: %s, want %s: %v", version, timed.Statement.SQL.String(), want, timed.Error)
+			}
+		}
+		if strings.Contains(batch().Find(&rows).Statement.SQL.String(), "QUERY_TIMEOUT") {
+			t.Fatal("batch timeout escaped the single statement")
+		}
+		for _, q := range []*gorm.DB{read, write} {
+			sql := q.Statement.SQL.String()
+			if q.Error != nil || strings.Contains(sql, "FORCE INDEX") != (version == "8.0.46") || !strings.Contains(sql, table+" ") ||
+				!strings.Contains(sql, "`id` IN (?,?)") || !strings.Contains(sql, "tenant_id = ?") ||
+				!strings.Contains(sql, "`meta_item`.`deleted_at` IS NULL") ||
+				(q == read && !strings.HasSuffix(sql, "ORDER BY id FOR UPDATE")) ||
+				(q == write && !strings.HasPrefix(sql, "UPDATE "+table+" SET ")) {
+				t.Fatalf("%s: %s %v", version, sql, q.Error)
+			}
 		}
 	}
 }

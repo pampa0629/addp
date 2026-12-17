@@ -80,7 +80,7 @@ func testDataApplicationRepository(t *testing.T, db *gorm.DB) {
 		t.Fatalf("published revision = %#v", revision)
 	}
 	var catalogChanges []models.CatalogResourceChangeRow
-	if err := db.Where("tenant_id = ? AND source_identity = ?", 7, application.ID).Order("id ASC").Find(&catalogChanges).Error; err != nil {
+	if err := db.Where("tenant_id = ? AND source_identity = ?", 7, application.ID).Order("feed_seq ASC").Find(&catalogChanges).Error; err != nil {
 		t.Fatalf("list published application catalog changes: %v", err)
 	}
 	if len(catalogChanges) != 1 || catalogChanges[0].Operation != "upsert" || catalogChanges[0].Snapshot["name"] != "Postgres application" || catalogChanges[0].Snapshot["publication_status"] != models.PublicationStatusPublished {
@@ -98,7 +98,7 @@ func testDataApplicationRepository(t *testing.T, db *gorm.DB) {
 	if runtime.Name != "Postgres application" || runtime.ContentHash == application.DraftContentHash {
 		t.Fatalf("runtime revision changed with draft = %#v", runtime)
 	}
-	if err := db.Where("tenant_id = ? AND source_identity = ?", 7, application.ID).Order("id ASC").Find(&catalogChanges).Error; err != nil {
+	if err := db.Where("tenant_id = ? AND source_identity = ?", 7, application.ID).Order("feed_seq ASC").Find(&catalogChanges).Error; err != nil {
 		t.Fatalf("list draft-edited application catalog changes: %v", err)
 	}
 	if len(catalogChanges) != 1 {
@@ -110,7 +110,7 @@ func testDataApplicationRepository(t *testing.T, db *gorm.DB) {
 	if err := applications.Offline(7, 11, application.ID, 3); err != nil {
 		t.Fatalf("Offline() error = %v", err)
 	}
-	if err := db.Where("tenant_id = ? AND source_identity = ?", 7, application.ID).Order("id ASC").Find(&catalogChanges).Error; err != nil {
+	if err := db.Where("tenant_id = ? AND source_identity = ?", 7, application.ID).Order("feed_seq ASC").Find(&catalogChanges).Error; err != nil {
 		t.Fatalf("list offline application catalog changes: %v", err)
 	}
 	if len(catalogChanges) != 2 || catalogChanges[1].Snapshot["name"] != "Postgres application" || catalogChanges[1].Snapshot["publication_status"] != models.PublicationStatusOffline {
@@ -118,7 +118,7 @@ func testDataApplicationRepository(t *testing.T, db *gorm.DB) {
 	}
 	feed := NewCatalogResourceRepository(db)
 	versions, err := feed.LatestChangeVersions(t.Context(), 7, []string{application.ID})
-	if err != nil || versions[application.ID] != catalogChanges[1].ID {
+	if err != nil || versions[application.ID] != catalogChanges[1].FeedSeq {
 		t.Fatalf("latest Catalog version: %v, %v", versions, err)
 	}
 	otherTenant, err := feed.LatestChangeVersions(t.Context(), 8, []string{application.ID})

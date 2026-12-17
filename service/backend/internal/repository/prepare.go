@@ -13,7 +13,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const SchemaVersion = 9
+const SchemaVersion = 10
 
 //go:embed tables.mysql.sql
 var mysqlTables string
@@ -112,5 +112,8 @@ VALUES (%[3]s.tenant_id,'query_service',%[3]s.id,'%[4]s',JSON_MERGE_PATCH(JSON_O
 'config_type',%[3]s.config_type,'access_mode',IF(%[3]s.public_access,'public','private'),
 'engine_id',CAST(%[3]s.engine_id AS CHAR),'runtime_engine_id',CAST(%[3]s.runtime_engine_id AS CHAR))),CURRENT_TIMESTAMP(6))`, strings.ToLower(event), event, row, op))
 	}
-	return schema.CheckMySQLTriggers(db, triggers)
+	if err := schema.PrepareMySQLCatalogFeed(db, "service"); err != nil {
+		return err
+	}
+	return schema.CheckMySQLTriggers(db, schema.MySQLCatalogTriggers("service", triggers))
 }

@@ -7,9 +7,7 @@ CREATE TABLE IF NOT EXISTS catalog_resource_changes (
     `resource_version` bigint NOT NULL,
     `snapshot` json NOT NULL,
     `observed_at` datetime(6) NOT NULL,
-    PRIMARY KEY (id),
-    KEY idx_standard_catalog_changes_source (tenant_id, source_type, source_identity),
-    KEY idx_standard_catalog_changes_tenant_id (tenant_id, id)
+    PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
 
 CREATE TABLE IF NOT EXISTS code_set_revision_items (

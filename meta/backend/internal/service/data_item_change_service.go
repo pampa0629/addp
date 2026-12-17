@@ -1,12 +1,10 @@
 package service
 
 import (
-	"encoding/base64"
 	"fmt"
-	"strconv"
-	"strings"
 	"time"
 
+	"github.com/addp/common/catalogfeed"
 	metaErrors "github.com/addp/meta/internal/errors"
 	"github.com/addp/meta/internal/models"
 	"gorm.io/gorm"
@@ -22,6 +20,7 @@ type DataItemChangeService struct {
 }
 
 type dataItemChangeRow struct {
+	FeedSeq        int64
 	ID             int64
 	Operation      string
 	SourceIdentity string
@@ -37,7 +36,7 @@ func (s *DataItemChangeService) List(tenantID uint, afterCursor string, limit in
 	if tenantID == 0 {
 		return nil, metaErrors.ErrInvalidTenantID
 	}
-	afterID, err := DecodeDataItemChangeCursor(afterCursor)
+	afterSeq, err := DecodeDataItemChangeCursor(afterCursor)
 	if err != nil {
 		return nil, err
 	}
@@ -50,12 +49,12 @@ func (s *DataItemChangeService) List(tenantID uint, afterCursor string, limit in
 
 	var rows []dataItemChangeRow
 	if err := s.db.Raw(`
-		SELECT id, operation, source_identity, snapshot, observed_at
+		SELECT feed_seq, id, operation, source_identity, snapshot, observed_at
 		FROM meta.data_item_changes
-		WHERE tenant_id = ? AND id > ?
-		ORDER BY id ASC
+		WHERE tenant_id = ? AND feed_seq > ?
+		ORDER BY feed_seq ASC
 		LIMIT ?
-	`, tenantID, afterID, limit+1).Scan(&rows).Error; err != nil {
+	`, tenantID, afterSeq, limit+1).Scan(&rows).Error; err != nil {
 		return nil, fmt.Errorf("list data item changes: %w", err)
 	}
 
@@ -64,44 +63,36 @@ func (s *DataItemChangeService) List(tenantID uint, afterCursor string, limit in
 		rows = rows[:limit]
 	}
 	changes := make([]models.DataItemChange, 0, len(rows))
-	nextID := afterID
+	nextSeq := afterSeq
 	for _, row := range rows {
 		changeID := EncodeDataItemChangeCursor(row.ID)
 		changes = append(changes, models.DataItemChange{
 			ChangeID:       changeID,
 			Operation:      row.Operation,
 			SourceIdentity: row.SourceIdentity,
-			SourceVersion:  fmt.Sprintf("%020d", row.ID),
+			SourceVersion:  catalogfeed.Version(row.FeedSeq),
 			ObservedAt:     row.ObservedAt,
 			Snapshot:       row.Snapshot,
 		})
-		nextID = row.ID
+		nextSeq = row.FeedSeq
 	}
 
 	return &models.DataItemChangesResponse{
 		SchemaVersion: models.DataItemChangesSchemaVersion,
 		Changes:       changes,
-		NextCursor:    EncodeDataItemChangeCursor(nextID),
+		NextCursor:    EncodeDataItemChangeCursor(nextSeq),
 		HasMore:       hasMore,
 	}, nil
 }
 
 func EncodeDataItemChangeCursor(id int64) string {
-	return base64.RawURLEncoding.EncodeToString([]byte(strconv.FormatInt(id, 10)))
+	return catalogfeed.Encode(id)
 }
 
 func DecodeDataItemChangeCursor(cursor string) (int64, error) {
-	cursor = strings.TrimSpace(cursor)
-	if cursor == "" {
-		return 0, nil
-	}
-	raw, err := base64.RawURLEncoding.DecodeString(cursor)
+	seq, err := catalogfeed.Decode(cursor)
 	if err != nil {
 		return 0, fmt.Errorf("%w: malformed after_cursor", metaErrors.ErrInvalidChangeCursor)
 	}
-	id, err := strconv.ParseInt(string(raw), 10, 64)
-	if err != nil || id < 0 || strconv.FormatInt(id, 10) != string(raw) {
-		return 0, fmt.Errorf("%w: malformed after_cursor", metaErrors.ErrInvalidChangeCursor)
-	}
-	return id, nil
+	return seq, nil
 }

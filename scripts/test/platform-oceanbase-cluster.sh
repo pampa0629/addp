@@ -172,7 +172,10 @@ iam_builder=$(docker create --pull never --platform "linux/$arch" --label "$labe
   -e "ADDP_TEST_OB_MODE=$http_mode" -e CGO_ENABLED=1 -e GOWORK=off -e GOTOOLCHAIN=local -w /workspace/system/backend "$iam_build_image" \
   bash -ec '
     "$@" -o /acceptance/ ./internal/iam ./internal/migration ./cmd/server ./internal/engineaccess
-    if [[ "$ADDP_TEST_OB_MODE" == manager-search ]]; then
+    if [[ "$ADDP_TEST_OB_MODE" == meta-scan ]]; then
+      cd /workspace/meta/backend
+      "$@" -o /acceptance/service.test ./internal/service
+    elif [[ "$ADDP_TEST_OB_MODE" == manager-search ]]; then
       cd /workspace/manager/backend
       "$@" -o /acceptance/oceanbase-manager.test ./internal/repository
     fi
@@ -181,6 +184,7 @@ docker start -a "$iam_builder" >"$work/system-iam-build.log" 2>&1
 docker rm -v "$iam_builder" >/dev/null
 iam_builder=
 [[ -x "$work/iam.test" && -x "$work/migration.test" && -x "$work/engineaccess.test" && -x "$work/server.test" ]]
+if [[ "$http_mode" == meta-scan ]]; then [[ -x "$work/service.test" ]]; fi
 
 stage=bootstrap
 observer_options=()
@@ -1128,6 +1132,21 @@ WRAPPER
       exit 1
     fi
     docker stop --time 10 "$meta_worker" "$meta_http" >/dev/null
+    if [[ "$http_mode" == meta-scan ]]; then
+      # Exercise the same installed schema after the Gateway scan. Direct
+      # endpoints keep both writers and the observer on distinct OBServers.
+      stage=meta-inventory-locks
+      docker cp "$work/service.test" "${nodes[0]}:$observer_home/service.test"
+      awk '/^(ENV|TZ|ADDP_INFRA_DATABASE_PROVIDER|ADDP_MYSQL_SSLMODE|ADDP_DATABASE_RUNTIME_PASSWORD)=/' \
+        "$credentials/meta.env" >"$credentials/inventory.env"
+      docker exec --env-file "$credentials/inventory.env" -e ADDP_TEST_CATALOG_FEED=1 \
+        -e "ADDP_DATABASE_RUNTIME_USER=$meta_user@addp_platform" -e ADDP_MYSQL_PORT=2881 \
+        -e "ADDP_MYSQL_HOST=${addresses[0]}" -e "ADDP_TEST_META_PEER=${addresses[1]}" \
+        -e "ADDP_TEST_META_READER=${addresses[2]}" "${nodes[0]}" "$observer_home/service.test" \
+        -test.run '^TestCatalogFeedConcurrentAppend$' -test.v -test.timeout 360s >"$work/$stage.log" 2>&1
+      grep -F -- '--- PASS: TestCatalogFeedConcurrentAppend/inventory ' "$work/$stage.log"
+      grep -F -- '--- PASS: TestCatalogFeedConcurrentAppend ' "$work/$stage.log"
+    fi
   else
   verify_http() {
     if ! python3 "$root/scripts/test/platform-oceanbase-system-http.py" "$1" "$credentials" "$gateway_http" | tee -a "$work/http-oauth.jsonl"; then
