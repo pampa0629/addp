@@ -18,18 +18,14 @@ func (s *catalogResourceRepositoryStub) ListChanges(context.Context, int64, int6
 	return s.changes, nil
 }
 
-func (s *catalogResourceRepositoryStub) ListQueryServices(context.Context, int64, []int64) ([]models.QueryService, error) {
-	return s.queryServices, nil
-}
-
-func (s *catalogResourceRepositoryStub) LatestChangeVersions(context.Context, int64, []int64) (map[int64]int64, error) {
-	return s.versions, nil
+func (s *catalogResourceRepositoryStub) ListQueryServicesWithVersions(context.Context, int64, []int64) ([]models.QueryService, map[int64]int64, error) {
+	return s.queryServices, s.versions, nil
 }
 
 func TestCatalogResourceServiceListsOpaqueVersionedQueryServiceChanges(t *testing.T) {
 	now := time.Now().UTC()
 	svc := NewCatalogResourceService(&catalogResourceRepositoryStub{changes: []models.CatalogResourceChangeRow{{
-		ID: 42, TenantID: 7, SourceType: models.CatalogSourceTypeQueryService, SourceIdentity: 9,
+		ID: 13, FeedSeq: 42, TenantID: 7, SourceType: models.CatalogSourceTypeQueryService, SourceIdentity: 9,
 		Operation: "upsert", Snapshot: models.JSONB{"name": "Orders"}, ObservedAt: now,
 	}}})
 	result, err := svc.ListChanges(context.Background(), 7, "", 200)
@@ -37,7 +33,7 @@ func TestCatalogResourceServiceListsOpaqueVersionedQueryServiceChanges(t *testin
 		t.Fatal(err)
 	}
 	if result.SchemaVersion != models.CatalogResourceChangesSchemaVersion || result.NextCursor != "NDI" ||
-		len(result.Changes) != 1 || result.Changes[0].SourceVersion != "00000000000000000042" || result.Changes[0].SourceIdentity != "9" {
+		len(result.Changes) != 1 || result.Changes[0].ChangeID != "MTM" || result.Changes[0].SourceVersion != "00000000000000000042" || result.Changes[0].SourceIdentity != "9" {
 		t.Fatalf("result = %#v", result)
 	}
 }

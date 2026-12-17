@@ -10,10 +10,11 @@ const (
 // CatalogResourceChangeRow is the owner-local, replayable change feed consumed by Catalog.
 // Snapshot contains only the minimal search projection; QueryService remains the source of truth.
 type CatalogResourceChangeRow struct {
-	ID             int64     `gorm:"primaryKey;autoIncrement;index:idx_service_catalog_changes_tenant_id,priority:2"`
-	TenantID       int64     `gorm:"not null;index:idx_service_catalog_changes_tenant_id,priority:1;index:idx_service_catalog_changes_source,priority:1"`
-	SourceType     string    `gorm:"size:32;not null;index:idx_service_catalog_changes_source,priority:2"`
-	SourceIdentity int64     `gorm:"not null;index:idx_service_catalog_changes_source,priority:3"`
+	FeedSeq        int64     `gorm:"->;-:migration"`
+	ID             int64     `gorm:"primaryKey;autoIncrement"`
+	TenantID       int64     `gorm:"not null"`
+	SourceType     string    `gorm:"size:32;not null"`
+	SourceIdentity int64     `gorm:"not null"`
 	Operation      string    `gorm:"size:16;not null"`
 	Snapshot       JSONB     `gorm:"type:jsonb;serializer:json;not null"`
 	ObservedAt     time.Time `gorm:"not null"`

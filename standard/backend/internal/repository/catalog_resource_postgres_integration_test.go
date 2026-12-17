@@ -45,7 +45,7 @@ func TestPostgresCatalogMetricChangeFeedCapturesOwnerLifecycle(t *testing.T) {
 	if len(changes) == 0 || changes[len(changes)-1].SourceType != models.CatalogSourceTypeMetric || changes[len(changes)-1].Operation != "upsert" || changes[len(changes)-1].Snapshot["metric_type"] != "atomic" || changes[len(changes)-1].Snapshot["scope_type"] != "tenant_common" {
 		t.Fatalf("initial changes = %#v", changes)
 	}
-	lastID := changes[len(changes)-1].ID
+	lastSeq := changes[len(changes)-1].FeedSeq
 	replayTx := db.Begin()
 	if replayTx.Error != nil {
 		t.Fatal(replayTx.Error)
@@ -57,18 +57,18 @@ func TestPostgresCatalogMetricChangeFeedCapturesOwnerLifecycle(t *testing.T) {
 	if err := Migrate(replayTx); err != nil {
 		t.Fatalf("replay existing Metric snapshot: %v", err)
 	}
-	replayed, err := NewCatalogResourceRepository(replayTx).ListChanges(context.Background(), tenantID, lastID, 20)
+	replayed, err := NewCatalogResourceRepository(replayTx).ListChanges(context.Background(), tenantID, lastSeq, 20)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(replayed) != 1 || replayed[0].Snapshot["scope_type"] != "tenant_common" || replayed[0].ID <= lastID {
+	if len(replayed) != 1 || replayed[0].Snapshot["scope_type"] != "tenant_common" || replayed[0].FeedSeq <= lastSeq {
 		t.Fatalf("replayed metric changes = %#v", replayed)
 	}
 	if err := Migrate(replayTx); err != nil {
 		t.Fatalf("repeat Metric snapshot migration: %v", err)
 	}
 	var replayCount int64
-	if err := replayTx.Table("standard.catalog_resource_changes").Where("tenant_id = ? AND id > ?", tenantID, lastID).Count(&replayCount).Error; err != nil {
+	if err := replayTx.Table("standard.catalog_resource_changes").Where("tenant_id = ? AND feed_seq > ?", tenantID, lastSeq).Count(&replayCount).Error; err != nil {
 		t.Fatal(err)
 	}
 	if replayCount != 1 {
@@ -87,7 +87,7 @@ func TestPostgresCatalogMetricChangeFeedCapturesOwnerLifecycle(t *testing.T) {
 	if err := db.Delete(&metric).Error; err != nil {
 		t.Fatal(err)
 	}
-	changes, err = repository.ListChanges(context.Background(), tenantID, lastID, 20)
+	changes, err = repository.ListChanges(context.Background(), tenantID, lastSeq, 20)
 	if err != nil {
 		t.Fatal(err)
 	}
