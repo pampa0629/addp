@@ -599,7 +599,10 @@ probe() {
     [[ "$1" == --worker-failover ]]
     touch "$work/worker-inject"
     for i in {1..200}; do
-        if [[ -s "$work/worker-elected-ns" || -e "$work/finish" ]]; then return; fi
+        if [[ -s "$work/worker-elected-ns" || -e "$work/finish" ]]; then
+            if [[ "$result" == expired ]]; then return 12; fi
+            return 0
+        fi
         sleep .02
     done
     return 1
@@ -607,11 +610,14 @@ probe() {
 driver=(probe)
 trap 'touch "$work/finish"; wait' EXIT
 """
-        for result in ("passed", "moved", "restarted"):
+        for result in ("passed", "moved", "restarted", "expired"):
             with self.subTest(result=result), tempfile.TemporaryDirectory() as directory:
                 run = subprocess.run(["bash", "-euo", "pipefail", "-c", stubs + stage, "worker", directory, result],
                                      capture_output=True, text=True, timeout=8)
                 self.assertEqual(run.returncode == 0, result == "passed", run.stdout + run.stderr)
+                if result == "expired":
+                    self.assertEqual(run.returncode, 12)
+                    self.assertTrue((Path(directory) / "worker-after.txt").is_file())
                 stopped = Path(directory) / "stopped"
                 if result == "moved":
                     self.assertFalse(stopped.exists())
@@ -659,6 +665,25 @@ trap 'touch "$work/finish"; wait' EXIT
                 log = (root / "worker-samples.jsonl").read_text()
                 self.assertNotIn("digest-only", log + json.dumps(report))
                 self.assertIn("TimeoutExpired", log)
+
+    def test_worker_expiry_diagnostic_rejects_premature_expiry_and_multiple_starts(self):
+        scan = import_module("scripts.test.platform-oceanbase-meta-scan")
+        running = dict(owner="worker-1", token="digest-only", status="running", attempt=1, age=27_000_000,
+                       remaining=93_000_000, lifetime=120_000_000, deadline="10:02:00")
+        failure = dict(code="meta.execution.lease_expired_recovery_required", duration_us=120_001_000, starts=1)
+        for change in ({}, dict(code="unknown"), dict(starts=2), dict(duration_us=119_000_000)):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as directory:
+                report = dict(result="failed")
+                readings = iter([[running], [running], [dict(status="failed", attempt=1, token=None)],
+                                 [dict(failure, **change)]])
+                with patch.object(scan, "source_count", return_value=1), patch.object(scan.time, "sleep"):
+                    if change:
+                        with self.assertRaisesRegex(scan.claim.ClaimError, "unexpected failed scan"):
+                            scan.observe_renewals(lambda _: next(readings), "id", "worker-1", "source", Path(directory), report)
+                    else:
+                        scan.observe_renewals(lambda _: next(readings), "id", "worker-1", "source", Path(directory), report)
+                        self.assertEqual(report["failed_scan"], failure)
+                        self.assertEqual(report["result"], "failed")
 
     def test_meta_observer_requires_the_same_release_before_querying_worker(self):
         observer = import_module("scripts.test.platform-oceanbase-meta-scan")
