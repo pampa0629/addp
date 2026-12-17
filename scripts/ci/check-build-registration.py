@@ -464,6 +464,15 @@ def validate_registration(repository: Path) -> list[str]:
         if re.search(r"(?m)^    (?:if|needs|continue-on-error):", consistency_job):
             errors.append("Platform CI must run independently without masking failures")
         consistency_steps = re.split(r"(?m)^      - ", consistency_job)[1:]
+        if not consistency_steps or [line for line in consistency_steps[0].splitlines()
+                                     if "fetch-depth:" in line] != [
+            "          fetch-depth: ${{ github.event_name == 'pull_request' && startsWith(github.ref, 'refs/pull/') && endsWith(github.ref, '/merge') && 2 || 0 }}",
+        ]:
+            errors.append("Platform consistency must fetch both PR merge parents and full history for other events")
+        if (len(consistency_steps) < 5 or "        id: image_control" not in consistency_steps[3].splitlines()
+                or "        run: python3 scripts/ci/select-image-services.py --image-control-scope"
+                not in consistency_steps[3].splitlines()):
+            errors.append("Platform consistency must select image scope before preflight")
         consistency_steps = [step for step in consistency_steps if "        id: image_control" not in step.splitlines()]
         preflight_scope = ("        if: steps.changed-whitespace.outputs.scope == 'full'"
                            " && steps.changed-whitespace.outputs.platform_checks != 'build-registration'")
@@ -498,7 +507,19 @@ def validate_registration(repository: Path) -> list[str]:
             '        env:',
             '          PLATFORM_CHECKS: ${{ steps.changed-whitespace.outputs.platform_checks }}',
             '          SELECTOR_SUITE: ${{ steps.changed-whitespace.outputs.selector_suite }}',
+            "          IMAGE_ONLY: ${{ steps.image_control.outputs.only }}",
             '        run: |',
+            '          if [[ "$PLATFORM_CHECKS" == full && "$IMAGE_ONLY" == true && "$SELECTOR_SUITE" == image-evidence ]]; then',
+            '            python3 scripts/ci/check-python-ci-registration.py --repository .',
+            '            bash -n scripts/build/build-images.sh',
+            '            python3 scripts/ci/check-build-registration.py --repository .',
+            '            python3 scripts/ci/select-image-services_test.py',
+            '            python3 -m unittest \\',
+            '              scripts.ci.select-module-gate_test.SelectModuleGateTest.test_release_preserves_image_registration_but_not_platform_coverage \\',
+            '              scripts.ci.select-module-gate_test.SelectModuleGateTest.test_platform_python_ignores_image_evidence_only \\',
+            '              scripts.test.changed-gate_test.ChangedGateTest.test_ci_selectors_compare_the_synthetic_merge_to_its_first_parent',
+            '            exit 0',
+            '          fi',
             '          case "$PLATFORM_CHECKS" in',
             '            system|transfer|orchestrator|gateway|common-pool|frontend|raster-curvature|raster-histogram|external-format|preflight|selector)',
             '              python3 scripts/ci/check-python-ci-registration.py --repository .',
