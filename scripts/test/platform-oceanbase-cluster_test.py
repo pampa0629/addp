@@ -686,6 +686,10 @@ runtime_sql() {
     return 0
   fi
   case "$3" in
+    *"INSERT INTO index_probe VALUES (1,3,'control',505)")
+      test "$1" = 0 && test "$scenario" != http && [[ "$3" == SELECT* ]] || exit 76
+      printf '86400000000\t10000000\t-1\tSTRONG\n'
+      touch "$work/control";;
     *"INSERT INTO index_probe VALUES (1,2,'after',202)")
       test "$1" = 0
       echo attempt >>"$work/attempts"
@@ -708,26 +712,29 @@ runtime_sql() {
       elif [[ "$scenario" == dirty_read || ( "$scenario" == leaked_index && -e "$work/stopped" ) ]]; then
         printf 'after\t404\n'
       fi
-      printf 'before\t101\n';;
+      printf 'before\t101\n'
+      if [[ -e "$work/control" && "$scenario" != missing_control ]]; then printf 'control\t505\n'; fi;;
     *) exit 73;;
   esac
 }
 """
-        for case in ("pass", "moved", "disconnected", "dirty_read", "still_alive", "normal", "dirty_update", "leaked_index", "blocked", "http"):
+        for case in ("pass", "moved", "disconnected", "dirty_read", "still_alive", "normal", "dirty_update", "leaked_index", "missing_control", "blocked", "http"):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
                 work = Path(directory)
                 result = subprocess.run(["bash", "-euo", "pipefail", "-c", fixture + stage, "leader", directory, case],
                                         capture_output=True, text=True, timeout=8)
                 self.assertEqual(result.returncode == 0, case in ("pass", "http"), result.stderr)
-                self.assertEqual((work / "stopped").exists(), case in ("pass", "still_alive", "normal", "dirty_update", "leaked_index", "blocked"))
+                self.assertEqual((work / "stopped").exists(), case in ("pass", "still_alive", "normal", "dirty_update", "leaked_index", "missing_control", "blocked"))
                 if case in ("pass", "blocked", "http"):
                     self.assertEqual((work / "attempts").read_text().splitlines(), ["attempt"])
+                if case == "missing_control":
+                    self.assertFalse((work / "attempts").exists())
                 if case == "blocked":
                     self.assertIn("ERROR 1205", result.stderr)
                 self.assertEqual((work / "reused").exists(), case in ("pass", "http"))
                 if case == "pass":
                     stamps = [line.split() for line in (work / "inflight-timing.tsv").read_text().splitlines()]
-                    self.assertEqual([key for key, _ in stamps], ["stop", "stopped", "elected", "read", "written"])
+                    self.assertEqual([key for key, _ in stamps], ["stop", "stopped", "elected", "read", "control", "confirmed", "written"])
                     times = [int(t) for _, t in stamps]
                     self.assertEqual(times, sorted(times))
                     statements = (work / "sent").read_text()

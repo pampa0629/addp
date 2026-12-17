@@ -1554,6 +1554,15 @@ if [[ -z "$iam_fault_node" ]]; then
   cmp "$work/expected-committed.tsv" "$work/recovered-primary.tsv"
   cmp "$work/expected-committed.tsv" "$work/recovered-global.tsv"
   stamp_inflight read
+  # Same partition and global index, but neither key was touched by the
+  # failed transaction. Use the ordinary session budget for this control.
+  stage=inflight-independent-write
+  runtime_sql "$new_node" -e "SELECT @@session.ob_trx_timeout, @@session.ob_query_timeout, @@session.ob_trx_lock_timeout, @@session.ob_read_consistency;
+    INSERT INTO index_probe VALUES (1,3,'control',505)" >"$work/inflight-defaults.tsv"
+  stamp_inflight control
+  runtime_sql "$reader" -e 'SELECT ref,payload FROM index_probe FORCE INDEX (uk_probe_ref) ORDER BY ref' >"$work/control.tsv"
+  printf 'before\t101\ncontrol\t505\n' | cmp - "$work/control.tsv"
+  stamp_inflight confirmed
   # Strong reads can recover before the dead writer’s 60s transaction releases
   # both keys. Observe one INSERT on a disposable connection without replay.
   stage=inflight-key-reuse
@@ -1567,6 +1576,7 @@ else
 fi
 runtime_sql "$reader" -e 'SELECT ref,payload FROM index_probe FORCE INDEX (uk_probe_ref) ORDER BY ref' >"$work/after.tsv"
 printf 'after\t202\nbefore\t101\n' >"$work/expected-after.tsv"
+if [[ -z "$iam_fault_node" ]]; then printf 'control\t505\n' >>"$work/expected-after.tsv"; fi
 cmp "$work/expected-after.tsv" "$work/after.tsv"
 if runtime_sql "$reader" -e "INSERT INTO index_probe VALUES (2,3,'after',303)" >"$work/duplicate-after.txt" 2>&1; then exit 1; fi
 grep -Eq 'ERROR 1062 .*uk_probe_ref' "$work/duplicate-after.txt"
