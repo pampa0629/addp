@@ -4,6 +4,8 @@ import copy
 import importlib
 import io
 import json
+import tempfile
+from pathlib import Path
 import unittest
 import urllib.error
 import urllib.request
@@ -192,6 +194,38 @@ class SourcePreparationTests(unittest.TestCase):
                                  configuration=configuration)
         create.assert_not_called()
         model.assert_not_called()
+
+
+class ManagerDiagnosticTests(unittest.TestCase):
+    def test_only_safe_matching_categories_are_persisted(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source, target = Path(directory)/"manager.log", Path(directory)/"report.json"
+            source.write_text("unrelated secret-business-value\n"
+                "Protection projection sync delayed for tenant 2: permission denied token=private-token\n"
+                "Protection projection sync delayed for tenant 3: private-other-tenant\n"
+                "Protection projection sync delayed for tenant 2: private-unknown\n"
+                "Protection projection tenant discovery delayed: context deadline exceeded\n")
+            ONLINE.manager_sync_diagnostics(source, target, 2)
+            raw = target.read_text()
+            report = json.loads(raw)
+            self.assertEqual(report["matched_lines"], 3)
+            self.assertEqual(report["counts"]["tenant_sync:permission_denied"], 1)
+            self.assertEqual(report["counts"]["tenant_discovery:timeout"], 1)
+            self.assertEqual(len(report["unknown_error_digests"]), 1)
+            for private in ("private-token", "private-unknown", "private-other-tenant", "secret-business-value"):
+                self.assertNotIn(private, raw)
+
+    def test_no_matching_or_missing_log_remains_explicit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source, target = Path(directory)/"manager.log", Path(directory)/"report.json"
+            for exists in (False, True):
+                if exists:
+                    source.write_text("unrelated line\n")
+                ONLINE.manager_sync_diagnostics(source, target, 2)
+                report = json.loads(target.read_text())
+                self.assertEqual(report["source_present"], exists)
+                self.assertEqual(report["matched_lines"], 0)
+                self.assertEqual(report["counts"], {})
 
 
 class ProjectionVersionTests(unittest.TestCase):

@@ -530,6 +530,34 @@ def validate_report(report, run_id):
             "missing or repeated controlled evaluation call")
 
 
+def manager_sync_diagnostics(log_path, destination, tenant_id):
+    counts, unknown = {}, {}
+    source = Path(log_path)
+    markers = {"context deadline exceeded": "timeout", "context canceled": "cancelled",
+               "content index": "content_index_boundary", "permission denied": "permission_denied",
+               "cursor": "cursor_boundary", "manager protection executions are still active": "active_execution",
+               "manager protection acknowledgement barrier is unavailable": "acknowledgement_boundary"}
+    if source.is_file():
+        with source.open(errors="replace") as stream:
+            for line in stream:
+                discovery = "Protection projection tenant discovery delayed: "
+                sync = f"Protection projection sync delayed for tenant {int(tenant_id)}: "
+                prefix = discovery if discovery in line else sync if sync in line else None
+                if prefix is None:
+                    continue
+                error = line.split(prefix, 1)[1].strip()
+                category = next((label for marker, label in markers.items() if marker in error.lower()), "unclassified")
+                key = ("tenant_discovery" if prefix == discovery else "tenant_sync") + ":" + category
+                counts[key] = counts.get(key, 0) + 1
+                if category == "unclassified":
+                    digest = hashlib.sha256(error.encode()).hexdigest()
+                    if digest in unknown or len(unknown) < 32:
+                        unknown[digest] = unknown.get(digest, 0) + 1
+    Path(destination).write_text(json.dumps({"schema_version": "addp.manager-protection-diagnostics/v1",
+        "source_present": source.is_file(), "matched_lines": sum(counts.values()),
+        "counts": counts, "unknown_error_digests": unknown}, sort_keys=True) + "\n")
+
+
 def main():
     report = {"result": "failed", "suite": SUITE}
     destination = None
@@ -577,4 +605,7 @@ def main():
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    if len(sys.argv) == 5 and sys.argv[1] == "--manager-diagnostics":
+        manager_sync_diagnostics(sys.argv[2], sys.argv[3], int(sys.argv[4]))
+    else:
+        raise SystemExit(main())
