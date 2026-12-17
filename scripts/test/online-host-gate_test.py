@@ -30,6 +30,8 @@ class OnlineHostGateTest(unittest.TestCase):
         (self.repository / "scripts/dev").mkdir(parents=True)
         (self.repository / "business/scripts").mkdir(parents=True)
         self.external.mkdir()
+        (self.repository / "scripts/utils").mkdir()
+        shutil.copy2(SCRIPT.parents[1] / "utils/node-runtime.sh", self.repository / "scripts/utils")
         shutil.copy2(SCRIPT, self.repository / "scripts/test/online-host-gate.sh")
         shutil.copy2(PREFLIGHT, self.repository / "scripts/test/online-preflight.py")
         self._write_executable(
@@ -302,6 +304,26 @@ class OnlineHostGateTest(unittest.TestCase):
                 f"readiness_report={readiness}; cleanup_report={cleanup}"
             )
             raise
+
+    def test_machine_credentials_only_reach_deployment_commands(self):
+        for name in ("scripts/dev/start.sh", "scripts/infra/up.sh", "scripts/dev/stop.sh", "make", "npm",
+                     "business/scripts/online-workbench-mysql-fixture.sh"):
+            path = self.repository / name
+            if name in ("scripts/dev/start.sh", "scripts/infra/up.sh"):
+                condition = '[[ -n "$MANAGER_SERVICE_CLIENT_SECRET" ]]'
+            else:
+                condition = ('[[ -z "${SYSTEM_SERVICE_CLIENT_SECRET+x}${MANAGER_SERVICE_CLIENT_SECRET+x}'
+                             '${foreign_service_client_secret+x}" ]]')
+            path.write_text(f'#!/bin/bash\n{condition} || exit 42\necho "{name}" >> "$ADDP_TEST_COMMAND_LOG"\n')
+        subprocess.run(["git", "commit", "-qam", "deployment probes"], cwd=self.repository, check=True)
+        result = self._run("workbench-service-consumption", foreign_service_client_secret="synthetic")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.command_log.read_text().splitlines(), [
+            "scripts/dev/stop.sh", "scripts/infra/up.sh", "business/scripts/online-workbench-mysql-fixture.sh",
+            "business/scripts/online-workbench-mysql-fixture.sh", "scripts/dev/start.sh", "npm", "make",
+            "business/scripts/online-workbench-mysql-fixture.sh", "scripts/dev/stop.sh",
+        ])
+        self.assertNotIn("synthetic", result.stdout + result.stderr)
 
     def test_registry_suite_uses_hosted_profile(self):
         result = self._run("module-registry-recovery", "--check-only")
