@@ -1133,9 +1133,9 @@ def test_async_multiband_aggregation_oracle_rejects_validity_regressions(physica
 
     original_blocks = raster_compute._blocks
 
-    def corrupted_blocks(dataset, indices, *, window=None):
+    def corrupted_blocks(dataset, indices, *, window=None, native=False):
         requested = [1, 2] if fault == 'joint-mask' else indices
-        for x, y, arrays, masks in original_blocks(dataset, requested, window=window):
+        for x, y, arrays, masks in original_blocks(dataset, requested, window=window, native=native):
             if fault == 'joint-mask':
                 shared = masks[0] & masks[1]
                 arrays, masks = [arrays[index-1] for index in indices], [shared for _ in indices]
