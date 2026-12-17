@@ -812,7 +812,8 @@ class ChangedGateTest(unittest.TestCase):
         shared = [".github/workflows/platform-ci.yml", "docs/spec/testing/CI与交付规范.md",
                   "scripts/ci/check-online-ci-registration_test.py"]
         build = shared + ["scripts/ci/check-build-registration.py", "scripts/ci/check-build-registration_test.py",
-                          "scripts/test/changed-gate.py", "scripts/test/changed-gate_test.py"]
+                          "scripts/test/changed-gate.py", "scripts/test/changed-gate_test.py",
+                          "scripts/test/prepare-platform-sources.py"]
         online = shared + ["scripts/ci/check-online-ci-registration.py"]
         owners = {"test-online-registration-unit", "test-online-dispatcher-unit", "test-redis-core-online-runner",
                   "test-notebook-storage-online-runner", "test-workflow-runtime-health-online-runner"}
