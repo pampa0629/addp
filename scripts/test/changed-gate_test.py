@@ -206,6 +206,26 @@ class ChangedGateTest(unittest.TestCase):
                       after.replace("go test", "go build"), after.replace("bash -n", "bash")):
             self.assertFalse(MODULE.scoped_make_changes(self.repository, base, self.commit_makefile(mixed)))
 
+    def test_extracting_identical_raster_tests_preserves_both_consumers_only(self):
+        shared = "test-raster-contour-fixture-unit"
+        tests = "scripts/test/contour_test.py scripts/test/fixture_test.py"
+        owners = ("test-raster-online-runner", "test-vector-topology-online-runner")
+        before = "test-online-runner: " + " ".join(owners) + "\n"
+        after = before + f".PHONY: {shared}\n{shared}:\n\t@python3 -m unittest {tests}\n\n"
+        for owner in owners:
+            command = f"\t@python3 -m unittest scripts/test/{owner}_test.py"
+            before += f"{owner}: syntax\n{command} {tests}\n"
+            after += f"{owner}: syntax {shared}\n{command}\n"
+        base = self.commit_makefile(before)
+        changes = MODULE.scoped_make_changes(self.repository, base, self.commit_makefile(after))
+        self.assertEqual({shared, *owners}, changes)
+        self.assertTrue(MODULE.make_targets_read_changes(self.repository, ("test-online-runner",), changes))
+        self.assertFalse(MODULE.make_targets_read_changes(self.repository, ("build-images",), changes))
+        for unsafe in (after.replace("syntax " + shared, "syntax", 1),
+                       after.replace(tests, tests + " scripts/test/extra_test.py"),
+                       after + "build-images: " + shared + "\n", after + "export FLAGS=1\n"):
+            self.assertFalse(MODULE.scoped_make_changes(self.repository, base, self.commit_makefile(unsafe)))
+
     def test_extracted_readme_check_changes_only_its_make_targets(self):
         makefile = self.repository / "Makefile"
         assertion = "\t@grep -Fq 'bash scripts/start.sh -kingbase' business/README.md\n"

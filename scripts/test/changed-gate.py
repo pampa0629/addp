@@ -255,6 +255,35 @@ def scoped_make_changes(repository: Path, base: str, head: str) -> frozenset[str
         after = after.replace(extracted[0], "", 1).replace(consumer[0], f"{owner}:", 1)
         readme_targets.update((target, owner))
 
+    # Undo a pure extraction of shared unittest files into a new prerequisite.
+    # Both callers must have run the same files, with every other byte unchanged.
+    shared = re.search(
+        r"(?m)(?<!\\\n)^\.PHONY: (test-raster-[a-z0-9-]+-unit)\n\1:\n"
+        r"\t@python3 -m unittest (scripts/test/[a-z0-9-]+_test\.py(?: scripts/test/[a-z0-9-]+_test\.py)*)\n\n",
+        after,
+    )
+    if shared and not readme_targets and shared[1] not in before and after.count(shared[1]) == 4:
+        target, modules = shared.groups()
+        original = after.replace(shared[0], "", 1)
+        owners = re.findall(r"(?m)(?<!\\\n)^(test-[a-z0-9-]+-online-runner):[ a-z0-9-]* "
+                            + re.escape(target) + r"(?= ##|$)", original)
+        if len(set(owners)) == 2 and all(before.count("\n" + owner + ":") == 1 for owner in owners):
+            original = original.replace(" " + target, "")
+            for owner in owners:
+                recipe = re.compile(r"(?m)^" + re.escape(owner) + r":[^\n]*\n(?:\t[^\n]*\n)+")
+                old, new = recipe.search(before), recipe.search(original)
+                if not old or not new or old[0].count(" " + modules) != 1:
+                    break
+                if not re.search(r"(?m)^\t@python3 -m unittest [a-z0-9_./ -]+ " + re.escape(modules)
+                                 + r"(?= |$)", old[0]):
+                    break
+                if old[0].replace(" " + modules, "") != new[0]:
+                    break
+                original = original.replace(new[0], old[0], 1)
+            else:
+                if original == before:
+                    return frozenset([target, *owners])
+
     release_prefixes = {
         "test-k3s-release": "\t@python3 scripts/prod/k3s-release.py --help >/dev/null",
         "test-k3s-pilot": "\t@python3 scripts/build/package-k3s-pilot.py --help >/dev/null",
