@@ -1916,9 +1916,10 @@ def mongodb_source_access(initializer, client, tenant_id, engine_id, timeout):
     target = grants.target(engine_id, namespace, collection, "collection")
     route = "/api/v1/meta/items/by-catalog-path?" + urllib.parse.urlencode({
         "engine_id": engine_id, "catalog_path": MONGODB_SOURCE})
-    proof = {"schema_version": "addp.mongodb-source-access/v2", "run_id": required_environment("ADDP_ONLINE_TEST_RUN_ID"),
+    proof = {"schema_version": "addp.mongodb-source-access/v3", "run_id": required_environment("ADDP_ONLINE_TEST_RUN_ID"),
              "source_engine_id": engine_id, "result": "incomplete", "grant_request_ids": []}
     state = {"proof": proof, "grants": grants}
+    preview_route = None
     scenario_failed = False
     artifact = Path(required_environment("ADDP_ONLINE_ARTIFACT_DIR")) / "mongodb-source-access.json"
     try:
@@ -1926,18 +1927,30 @@ def mongodb_source_access(initializer, client, tenant_id, engine_id, timeout):
                              targets=[f"addp://engine/{engine_id}/path/{namespace}/{collection}?type=collection"])
         proof["scan_execution_id"] = scan
         facts = REGISTRATION.read_exact_record_authorization_facts(initializer, target)
+        scanned = read_scanned_fixture_item(tenant_id, engine_id, scan, MONGODB_SOURCE)
+        if scanned.get("fingerprint") != facts["item_fingerprint"]:
+            raise SuiteError("MongoDB scan and authorization facts differ")
+        preview_route = fixture_table_preview_route(SUPPORT.build_item_locator(engine_id, scanned))
+        client.request("GET", preview_route, (403,))
+        proof["preview_denied_before_grant"] = True
         client.request("GET", route, (404,))
         proof["hidden_before_grant"] = True
         receipt = grants.grant(engine_id, namespace, collection, "collection")
         proof["grant_request_ids"] = [str(uuid.UUID(receipt["request_id"]))]
         source = _object(client.request("GET", route, (200,)).payload, "MongoDB source DataItem")
-        if (source.get("engine_id") != engine_id or source.get("full_name") != MONGODB_SOURCE
+        if (source.get("id") != scanned["id"] or source.get("engine_id") != engine_id or source.get("full_name") != MONGODB_SOURCE
                 or source.get("item_type") != "collection"
                 or source.get("fingerprint") != facts["item_fingerprint"]
                 or source.get("fingerprint") != receipt["item_fingerprint"]):
             raise SuiteError("MongoDB source Grant and visible DataItem identity differ")
         positive_int(source.get("id"), "MongoDB source item id")
-        proof.update(source_item_id=source["id"], visible_after_grant=True)
+        preview = _object(client.request("GET", preview_route, (200,)).payload, "MongoDB collection preview")
+        rows = _array(_object(preview.get("data"), "MongoDB preview data").get("rows"), "MongoDB preview rows")
+        expected = {"activity-1": "active", "activity-2": "inactive", "activity-3": "active"}
+        if (preview.get("preview_type") != "table" or len(rows) != len(expected)
+                or {_object(row, "MongoDB document").get("_id"): row.get("status") for row in rows} != expected):
+            raise SuiteError("MongoDB Manager preview differs from the three fixture documents")
+        proof.update(source_item_id=source["id"], visible_after_grant=True, preview_rows_verified=len(rows))
         state.update(source=source, scan_execution_id=scan)
         artifact.write_text(json.dumps(proof, sort_keys=True) + "\n")
         yield state
@@ -1965,6 +1978,9 @@ def mongodb_source_access(initializer, client, tenant_id, engine_id, timeout):
             proof["hidden_after_revoke"] = True
             client.request("POST", "/api/v1/system/engine-access/read-observations/current-source", (403,), {"targets": [target]})
             proof["source_read_denied_after_revoke"] = True
+            if preview_route:
+                client.request("GET", preview_route, (403,))
+                proof["preview_denied_after_revoke"] = True
             transfer = state.get("transfer")
             if transfer is not None:
                 identifiers = transfer.get("execution_ids")
@@ -2003,6 +2019,8 @@ def fixture_table_preview_route(locator):
 def read_scanned_fixture_item(tenant_id, engine_id, scan_id, name, *, execution_id=None):
     if name in (MONGODB_TARGET, DIM_TARGET, DWD_TARGET):
         full_name, kind = "public." + name, "table"
+    elif name == MONGODB_SOURCE:
+        full_name, kind = MONGODB_SOURCE, "collection"
     elif name == "addp-demo/tables-other/node-future.parquet":
         full_name, kind = name, "object"
     else:
