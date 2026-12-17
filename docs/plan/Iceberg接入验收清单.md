@@ -15,6 +15,7 @@
 | namespace 含点号或多层嵌套 | 按引擎 Catalog Model 保留原生分段，Security 向 Meta 核实已选的数据项 | Common 身份回归、Meta PostgreSQL、Security 门禁和 System 浏览器选表和授权表单已覆盖点号、斜线和多层 namespace |
 | namespace 和整引擎持续读取 | 直属授权覆盖本层已有及新增表，递归授权延伸至子命名空间。整引擎覆盖其他命名空间及新增表，不赋予底层对象权限 | [#304](https://github.com/pampa0629/addp/pull/304) 已验证 System、Meta 的节点与表身份。Polaris 和 MinIO 的两轮 Hosted 均已通过，见[授权范围、目录和撤权实测](#minio-命名空间与整引擎授权) |
 | 空表、字段改名和删除 | 空表允许无快照。读取固定 UUID 和快照，按字段 ID 和原生删除文件读取 | 独占门禁通过。Spark 独立 Executor 仅用 System 交付的单表凭据，读取空表、按页复读字段改名前的两行，并在两类删除后读出一行。DuckDB 也读出相同的历史和当前结果 |
+| 受保护列改名、删除后同名重建或交换列名 | 先拒绝交付。管理员深扫、重新发现并复核当前字段，原值访问须重新申请 | [MinIO Hosted 字段联验](#minio-hosted-字段演进与保护复核)三种变化均在 Meta 尚未重扫时拒绝交付。复核后恢复脱敏，原值例外均在到期前失效 |
 | 同名表重建或旧快照过期 | 拒绝继续使用旧读取绑定，原生 UUID 与快照状态均要复核 | PostgreSQL、MySQL 与模块回归已覆盖绑定。MinIO 和 RustFS 的完整 Hosted 均验证了经 Console 和 Gateway 的 Manager 原游标拒绝、Develop DuckDB 固定快照拒绝，以及旧 Grant 拒读同名新表。见 [MinIO 实测](#同名表重建与旧快照过期联验)和 [RustFS 实测](#rustfs-同名表重建与旧快照过期) |
 | Catalog 能扫描但无法签发表级凭据 | 允许注册、采集元数据。产品内容读取要求仅限该表的短时只读凭据 | 隔离 Polaris、MinIO 已验证本表读取、跨表 403、本表写入 403；Spark 和 DuckDB 已使用表级凭据读取。Manager 预览和 Develop 单表查询已接入 System 委托，完整部署已验证普通用户在两个页面的实际读取，见下方回执 |
 | System 平台数据库使用 MySQL | 通过标准部署入口升级授权触发器，保留原有授权记录 | 独占 MySQL 已覆盖第 4、5、6 版触发器升级、重放、含中文和斜线的路径写入及同名重建后的读判定 |
@@ -114,7 +115,26 @@
 | Polaris、MinIO 和计算引擎 | 隔离实库 `TestPolarisMetaScan` 核实深扫落库的 `station#1` 及表 UUID。只读凭据读取本表成功，读相邻表、写本表均为 403。System 委托通过。DuckDB 以旧文件读取 `station#1`，以改名后文件读取 `name#1`，同一快照均分页得到 A、B。给当前文件配旧快照时拒绝返回页。追加、位置删除和等值删除后读到 A。首次下载 httpfs 时遇到 EOF，保留失败，后续使用本机 DuckDB 1.4.5 扩展缓存运行 `make test-common-iceberg-rest` 通过。Spark 只用 System 委托读取当前、历史和空表版本通过。独占容器、卷和网络已清理。 |
 | Manager 浏览器 | 模拟 `403/security_protection_required`，中英文提示均指向管理员复核。首次测试 Web 服务启动超时，保持原 30 秒上限和断言复验，`preview-failure.spec.js` 46 项通过，构建通过。 |
 
-管理员应先复核原临时保护，再重新发现、复核当前字段。如需查看原值，须为新修订重新申请。以上未对现场 Grant 或保护登记做任何修改，未运行完整部署 Hosted。
+管理员应先复核原临时保护，再重新发现、复核当前字段。如需查看原值，须为新修订重新申请。上述本地验证没有修改现场 Grant 或保护登记。
+
+### MinIO Hosted 字段演进与保护复核
+
+2026-12-18，[完整部署作业](https://github.com/pampa0629/addp/actions/runs/50120104019/job/154539743169)固定 `a16f6452b5e16392b6762c77cca57a4c77aacc8b`，首次执行通过。沿用 Console 原场景，新增字段步骤经 Gateway 调用 Meta、System、Security 和 Manager 正式接口。Spark 在独占 Polaris 和 MinIO 环境变更顶层字段，Manager 通过 DuckDB 预览。字段步骤未验证页面点击或 Develop 查询保护。
+
+Meta 深扫 `science/contacts` 登记 DataItem `11`，表 UUID 为 `08413714-5eaf-4799-ab47-bc42015f15e5`。System 对申请人 `60` 签发精确 `read` Grant `824c773c-1f8c-452c-9ff3-20b66e958201`。Security 纳管后首次预览两列均脱敏。三次演进期间表 UUID、DataItem、指纹和表授权保持不变。每轮先申请单列原值，自己审批返回 403，复核人 `61` 批准后实读该列原值，另一列仍脱敏。
+
+| Spark 操作 | Polaris 当前字段与原生 ID | Schema ID | 数据快照 | 复核后 Manager |
+| --- | --- | --- | --- | --- |
+| 初始表 | `phone#1`、`telephone#2` | 0 | `6287594734456991967` | 200，两列脱敏 |
+| 改名 | `mobile#1`、`telephone#2` | 1 | 不变 | 200，先确认新名称的保护，再退役已消失的旧路径评估 |
+| 删除后同名重建，写入非空新值 | `mobile#3`、`telephone#2` | 3 | `4331247187908987202` | 200，按新值核对掩码 |
+| 交换列名 | `telephone#3`、`mobile#2` | 6 | 不变 | 200，按交换后的两列逐值核对掩码 |
+
+每次演进都在三个时点请求预览，共 **9 次**返回 `403/security_protection_required`，响应不含数据。Meta 尚未重扫时，请求前后均读回旧结构，每次观察到一次 Catalog 临时凭据请求。深扫读回新结构后、Security 重新发现但尚未复核时，两个时点均没有新增凭据请求。三轮复核后，原申请人的旧例外仍在原有效期内，状态均为 `superseded`，同一申请人只见掩码。最后撤销表 Grant，System 对申请人核验原目标返回 403。
+
+[官方工件](https://github.com/pampa0629/addp/actions/runs/50120104019/artifacts/17149937942)的 ZIP SHA-256 为 `56b8f372f1aafe0285a2de64f0f6ccdfb4d910a9a141a892444a9ffc5e1ab412`。摘要和三项 CRC 均通过，`iceberg-browser.json` 的 `field_security.result=passed`，`summary.txt` 确认清理通过且基础设施零残留。
+
+保留两次夹具失败。[首轮](https://github.com/pampa0629/addp/actions/runs/50099685287/job/154467715479)未把申请人与复核人写入私有身份文件，字段步骤未执行。[第二轮](https://github.com/pampa0629/addp/actions/runs/50108006142/job/154497190948)完成三轮字段复核，撤销表 Grant 前误读已清空的管理员环境变量。两轮均清理成功，整轮均未通过。最终版本复用私有管理员客户端，保留原撤权断言。
 
 ### Meta 命名空间快捷扫描复验
 
