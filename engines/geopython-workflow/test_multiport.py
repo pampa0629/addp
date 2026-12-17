@@ -158,3 +158,30 @@ def test_building_fusion_workflow_separates_stable_and_unconfirmed_boundaries():
     tasks[3]['depends_on'] = ['proposals', 'north']
     rejected = execute_workflow({'tasks': tasks})
     assert rejected['status'] == 'failed'
+
+
+def test_building_supplement_workflow_consumes_fusion_and_preserves_review():
+    tasks = []
+    for name, positions in [('base', [0]), ('fit', [0, 2, 4]), ('a', [0, 4]), ('b', [0, 2, 4]), ('c', [2, 4])]:
+        features = []
+        for x in positions:
+            ring = [[x, 0], [x+1, 0], [x+1, 1], [x, 1], [x, 0]]
+            props = dict(id=x, building_decision='pass', building_reason='supported',
+                         building_threshold=.5, building_score=.9)
+            features.append({'type': 'Feature', 'properties': props,
+                             'geometry': {'type': 'Polygon', 'coordinates': [ring]}})
+        tasks.append({'id': name, 'operator': 'vector_reproject', 'depends_on': [],
+                      'params': {'input_gdf': {'type': 'FeatureCollection', 'features': features},
+                                 'target_crs': 'EPSG:3857'}})
+    tasks.append({'id': 'fuse', 'operator': 'building_fusion', 'depends_on': ['fit', 'a', 'b', 'c'],
+                  'params': {'input_gdf': {'$ref': 'fit'}, 'evidence_a': {'$ref': 'a'},
+                             'evidence_b': {'$ref': 'b'}, 'evidence_c': {'$ref': 'c'}}})
+    tasks.append({'id': 'fill', 'operator': 'building_supplement', 'depends_on': ['base', 'fuse'],
+                  'params': {'input_gdf': {'$ref': 'base'}, 'candidate_a': {'$ref': 'fuse', 'port': 'result'}}})
+    for port in ('result', 'review'):
+        tasks.append({'id': port, 'operator': 'get_area', 'depends_on': ['fill'],
+                      'params': {'input_gdf': {'$ref': 'fill', 'port': port}}})
+    outputs = GeoPythonWorkflowRunner().execute({'tasks': tasks}).all_results
+    assert [f['properties']['id'] for f in json.loads(outputs['result'])['features']] == [0, 2, 4]
+    review = json.loads(outputs['review'])['features']
+    assert len(review) == 1 and review[0]['properties']['review_reason'] == 'overlap'
