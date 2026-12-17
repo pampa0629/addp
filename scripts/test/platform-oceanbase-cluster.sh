@@ -27,6 +27,7 @@ meili_http=
 manager_objectstore=
 redis_http=
 odp_http=
+tx_pid=
 http_probe_pid=
 iam_fault_node=
 http_mode=${ADDP_TEST_OCEANBASE_SYSTEM_HTTP:-0}
@@ -39,6 +40,11 @@ runtime_password=$(openssl rand -hex 20)
 cleanup() {
   local result=$? node index container cleanup_status=passed
   trap - EXIT
+  if [[ -n "$tx_pid" ]]; then
+    exec 9>&-
+    kill "$tx_pid" 2>/dev/null || true
+    wait "$tx_pid" 2>/dev/null || true
+  fi
   if [[ -n "$http_probe_pid" ]]; then
     kill "$http_probe_pid" 2>/dev/null || true
     wait "$http_probe_pid" 2>/dev/null || true
@@ -998,9 +1004,59 @@ else
   for index in "${!addresses[@]}"; do
     if [[ "${addresses[index]}" == "$old_address" ]]; then old_node=$index; else survivor=$index; fi
   done
-  docker stop --time 1 "${nodes[old_node]}" >"$work/stopped-node.txt"
-  [[ $(docker inspect --format '{{.State.Running}}' "${nodes[old_node]}") == false ]]
+  # Keep a single client attached to the current global index leader. Its
+  # transaction must still own both writes when this existing fault fires.
+  stage=inflight-transaction
   query="SELECT SVR_IP FROM oceanbase.CDB_OB_LS_LOCATIONS WHERE TENANT_ID=$tenant AND LS_ID=$log_stream AND ROLE='LEADER'"
+  mkfifo "$work/transaction.in"
+  exec 9<>"$work/transaction.in"
+  runtime_sql "$old_node" --unbuffered --skip-reconnect <"$work/transaction.in" 9>&- \
+    >"$work/inflight.tsv" 2>"$work/inflight.err" &
+  tx_pid=$!
+  printf '%s\n' 'SET SESSION ob_trx_timeout=60000000;' 'START TRANSACTION;' \
+    'UPDATE index_probe SET payload=303 WHERE shard=0 AND id=1;' \
+    "INSERT INTO index_probe VALUES (1,2,'after',404);" \
+    'SELECT ref,payload FROM index_probe FORCE INDEX (uk_probe_ref) ORDER BY ref;' >&9
+  printf 'after\t404\nbefore\t303\n' >"$work/expected-inflight.tsv"
+  wait_for_pending_write() {
+    local deadline=$((SECONDS + 15))
+    until cmp -s "$work/expected-inflight.tsv" "$work/inflight.tsv"; do
+      if ! kill -0 "$tx_pid" 2>/dev/null || (( SECONDS >= deadline )); then
+        echo "Lost the open writer before fault injection" >&2
+        return 1
+      fi
+      sleep 0.1
+    done
+  }
+  wait_for_pending_write
+  printf 'before\t101\n' >"$work/expected-committed.tsv"
+  runtime_sql "$survivor" -e 'SELECT ref,payload FROM index_probe FORCE INDEX (uk_probe_ref) ORDER BY ref' >"$work/inflight-peer.tsv"
+  cmp "$work/expected-committed.tsv" "$work/inflight-peer.tsv"
+  sys_sql "$survivor" -e "$query" >"$work/inflight-leader.txt"
+  if [[ $(cat "$work/inflight-leader.txt") != "$old_address" ]]; then
+    echo "Index leader changed before injection" >&2
+    exit 1
+  fi
+  printf '%s\n' "SELECT 'pending',payload FROM index_probe WHERE shard=1 AND id=2;" >&9
+  printf 'pending\t404\n' >>"$work/expected-inflight.tsv"
+  wait_for_pending_write
+  kill -0 "$tx_pid" || exit 1
+  stamp_inflight() {
+    python3 -c 'import sys,time; print(sys.argv[1], time.monotonic_ns(), sep="\t")' "$1" >>"$work/inflight-timing.tsv"
+  }
+  stamp_inflight stop
+  docker stop --time 1 "${nodes[old_node]}" >"$work/stopped-node.txt"
+  [[ $(docker inspect --format '{{.State.Running}}' "${nodes[old_node]}") == false ]] || exit 1
+  stamp_inflight stopped
+  exec 9>&-
+  if wait "$tx_pid"; then
+    echo "Writer exited normally instead of being interrupted" >&2
+    exit 1
+  else
+    echo "$?" >"$work/inflight-client-exit.txt"
+  fi
+  tx_pid=
+  stage=failover
   deadline=$((SECONDS + 120))
   while true; do
     new_address=$(sys_sql "$survivor" -e "SET SESSION ob_query_timeout=5000000; $query" 2>>"$work/election-query-errors.log" || true)
@@ -1018,9 +1074,37 @@ fi
 for index in "${!addresses[@]}"; do
   if [[ "$index" != "$new_node" && "$index" != "$old_node" ]]; then reader=$index; fi
 done
-runtime_sql "$new_node" -e "INSERT INTO index_probe VALUES (1,2,'after',202)"
+if [[ -z "$iam_fault_node" ]]; then
+  stage=inflight-recovery
+  stamp_inflight elected
+  runtime_sql "$new_node" -e 'SELECT ref,payload FROM index_probe FORCE INDEX (PRIMARY) ORDER BY ref' >"$work/recovered-primary.tsv"
+  runtime_sql "$reader" -e 'SELECT ref,payload FROM index_probe FORCE INDEX (uk_probe_ref) ORDER BY ref' >"$work/recovered-global.tsv"
+  cmp "$work/expected-committed.tsv" "$work/recovered-primary.tsv"
+  cmp "$work/expected-committed.tsv" "$work/recovered-global.tsv"
+  stamp_inflight read
+  # Same partition and global index, but neither key was touched by the
+  # failed transaction. Use the ordinary session budget for this control.
+  stage=inflight-independent-write
+  runtime_sql "$new_node" -e "SELECT @@session.ob_trx_timeout, @@session.ob_query_timeout, @@session.ob_trx_lock_timeout, @@session.ob_read_consistency;
+    INSERT INTO index_probe VALUES (1,3,'control',505)" >"$work/inflight-defaults.tsv"
+  stamp_inflight control
+  runtime_sql "$reader" -e 'SELECT ref,payload FROM index_probe FORCE INDEX (uk_probe_ref) ORDER BY ref' >"$work/control.tsv"
+  printf 'before\t101\ncontrol\t505\n' | cmp - "$work/control.tsv"
+  stamp_inflight confirmed
+  # Strong reads can recover before the dead writer’s 60s transaction releases
+  # both keys. Observe one INSERT on a disposable connection without replay.
+  stage=inflight-key-reuse
+  runtime_sql "$new_node" -e "SET SESSION ob_trx_timeout=90000000, ob_query_timeout=90000000, ob_trx_lock_timeout=90000000;
+    SELECT @@session.ob_trx_timeout, @@session.ob_query_timeout, @@session.ob_trx_lock_timeout;
+    INSERT INTO index_probe VALUES (1,2,'after',202)" >"$work/inflight-write.tsv"
+  stamp_inflight written
+  printf '90000000\t90000000\t90000000\n' | cmp - "$work/inflight-write.tsv"
+else
+  runtime_sql "$new_node" -e "INSERT INTO index_probe VALUES (1,2,'after',202)"
+fi
 runtime_sql "$reader" -e 'SELECT ref,payload FROM index_probe FORCE INDEX (uk_probe_ref) ORDER BY ref' >"$work/after.tsv"
 printf 'after\t202\nbefore\t101\n' >"$work/expected-after.tsv"
+if [[ -z "$iam_fault_node" ]]; then printf 'control\t505\n' >>"$work/expected-after.tsv"; fi
 cmp "$work/expected-after.tsv" "$work/after.tsv"
 if runtime_sql "$reader" -e "INSERT INTO index_probe VALUES (2,3,'after',303)" >"$work/duplicate-after.txt" 2>&1; then exit 1; fi
 grep -Eq 'ERROR 1062 .*uk_probe_ref' "$work/duplicate-after.txt"
