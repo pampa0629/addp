@@ -716,24 +716,96 @@ def test_aggregate_independent_bands_mask_alpha_and_zero(tmp_path, method):
 @pytest.mark.parametrize('method', ['sum', 'mean', 'min', 'max'])
 @pytest.mark.parametrize('shape,factors', [((513,1025),[1024,512]), ((7,1027),[1,3]), ((513,517),[3,5])])
 def test_aggregate_streams_large_groups_and_cross_block_boundaries(tmp_path, monkeypatch, method, shape, factors):
-    import operators.raster_compute as compute
     data = np.arange(np.prod(shape),dtype=float).reshape(shape)%97-48
     data[::31,::17] = -9999
     expected = aggregate_oracle(data,data!=-9999,factors,method)
     path = create_raster(tmp_path/'large.tif',data)
-    read = compute._read_values
+    read = gdal.Band.ReadAsArray
     windows = []
     def bounded(band,x,y,width,height):
         windows.append((width,height))
         assert width<=512 and height<=512
         return read(band,x,y,width,height)
-    monkeypatch.setattr(compute,'_read_values',bounded)
+    monkeypatch.setattr(gdal.Band, 'ReadAsArray', bounded)
     with raster_workspace():
         result = raster_aggregate(raster_load(source_plan(path)),factors,method)
         ds = gdal.Open(str(result.path))
         np.testing.assert_allclose(read_band_values(ds.GetRasterBand(1)),expected,equal_nan=True,atol=1e-10)
         ds = None
     assert len(windows)>1
+    assert sum(width*height for width, height in windows) == data.size
+
+
+_MAX_FLOAT = float(np.finfo(np.float64).max)
+_REDUCTION_CASES = [
+    [1e16, 1., -1e16],
+    [_MAX_FLOAT, _MAX_FLOAT, -_MAX_FLOAT],
+    [_MAX_FLOAT, _MAX_FLOAT],
+    [1e308, 1e-200, -1e308],
+    [1e16, 1e16 + 2., 1e16 + 2.],
+    [1., -1., math.ulp(0.)],
+]
+
+
+def _expected_reduction(values, method):
+    from fractions import Fraction
+    if method == 'mean':
+        return statistics.mean(values)
+    if method == 'stddev':
+        return statistics.pstdev(values)
+    try:
+        return float(sum(map(Fraction, values)))
+    except OverflowError:
+        return math.nan
+
+
+@pytest.mark.parametrize('values', _REDUCTION_CASES)
+@pytest.mark.parametrize('method', ['sum', 'mean'])
+def test_aggregate_exact_reduction_across_blocks(tmp_path, values, method):
+    data = np.full((2, 512 * (len(values)-1) + 1), -9999.)
+    data[0, ::512] = values
+    data[1, ::512] = values[::-1]
+    with raster_workspace():
+        source = raster_load(source_plan(create_raster(tmp_path/'aggregate.tif', data)))
+        result = raster_aggregate(source, [data.shape[1], 1], method)
+        np.testing.assert_array_equal(_twi_read(result), np.full((2, 1), _expected_reduction(values, method)))
+
+
+@pytest.mark.parametrize('values', _REDUCTION_CASES)
+@pytest.mark.parametrize('method', ['sum', 'mean', 'stddev'])
+def test_focal_exact_reduction_and_uniform_weights(tmp_path, values, method):
+    data = np.array([values])
+    expected = np.full(data.shape, _expected_reduction(values, method))
+    path = create_raster(tmp_path/'window.tif', data, crs='EPSG:3857')
+    with raster_workspace():
+        source = raster_load(source_plan(path))
+        for options in (dict(window_size=5), dict(window_type='circle_metres', radius_metres=2.)):
+            weights = [[int('window_size' in options or x*x+y*y <= 4)
+                        for x in range(-2, 3)] for y in range(-2, 3)]
+            plain = raster_focal_statistics(source, 1, method=method, **options)
+            weighted = raster_focal_statistics(source, 1, method='weighted_'+method, weights=weights, **options)
+            np.testing.assert_array_equal(_twi_read(plain), expected)
+            np.testing.assert_array_equal(_twi_read(weighted), expected)
+
+
+@pytest.mark.parametrize('method', ['sum', 'mean', 'stddev'])
+@pytest.mark.parametrize('step', [0, 1])
+def test_focal_exact_reduction_integer_bound(tmp_path, method, step):
+    limit = math.isqrt(2**63-1) if method == 'stddev' else 2**53
+    high = float(limit // 9 + step)
+    values = [high]*8 + [high-1.]
+    path = create_raster(tmp_path/'bound.tif', np.array(values).reshape(3, 3))
+    with raster_workspace():
+        source = raster_load(source_plan(path))
+        result = raster_focal_statistics(source, 1, 3, method)
+        assert _twi_read(result)[1, 1] == _expected_reduction(values, method)
+
+
+def test_focal_exact_interpolation_rounds_once(tmp_path):
+    with raster_workspace():
+        source = raster_load(source_plan(create_raster(tmp_path/'ranks.tif', np.array([[1., 10.]]))))
+        result = raster_focal_statistics(source, 1, 3, 'percentile', [67])
+        np.testing.assert_array_equal(_twi_read(result), [[7.03, 7.03]])
 
 
 @pytest.mark.parametrize('factors', [None, [], [2], [1,2,3], '2', [True,2], [2.,2], [0,2], [-1,2], [2,2**31], [10**400,1], [np.inf,2]])
@@ -1272,6 +1344,10 @@ def test_full_percentile_raw_64bit_nodata_adjacent_valid_value(tmp_path, dtype):
         raster = raster_load(source_plan(path))
         result = raster_statistics(raster, percentiles=[50])
         assert (result['valid_count'],result['invalid_count']) == (3,1)
+        for method in ('min', 'max', 'sum', 'mean'):
+            aggregated = raster_aggregate(raster, [2, 1], method)
+            expected = {'min': 0., 'max': 12., 'sum': 12., 'mean': 6.}[method]
+            np.testing.assert_array_equal(_twi_read(aggregated), [[float(code-1), expected]])
         for limits in (None, [0., 12.]):
             histogram = raster_histogram(raster, bins=2, value_range=limits)
             assert (histogram['valid_count'], histogram['invalid_count']) == (3, 1)
