@@ -547,7 +547,13 @@ class RedisPinnedFixtureTest(unittest.TestCase):
                 # authorization directory so the Go catalog still discovers the full set.
                 subprocess.run(["git", "sparse-checkout", "set", "--no-cone", "/system/backend/",
                                 "/common/", "/*/authorization/"], cwd=checkout, check=True, capture_output=True)
-            subprocess.run(["git", "checkout", "--detach", scenario.PRODUCT_SHA], cwd=checkout, check=True, capture_output=True)
+            git = ["git"]
+            if not real and os.environ.get("GIT_ALTERNATE_OBJECT_DIRECTORIES"):
+                # Only the sparse fixture's blobs are available from the PR.
+                # A missing required blob must fail, never fetch during tests.
+                git.extend(["-c", "remote.origin.promisor=true"])
+            subprocess.run([*git, "checkout", "--detach", scenario.PRODUCT_SHA], cwd=checkout,
+                           env=dict(os.environ, GIT_NO_LAZY_FETCH="1"), check=True, capture_output=True)
             checkout_seconds = time.monotonic() - checkout_started
             subprocess.run(["git", "apply", "--unidiff-zero", str(ROOT / "scripts/test/redis-core-identity.patch")], cwd=checkout, check=True, capture_output=True)
             for source, destination in (("redis-core-identity.go", "cmd/online-test-fixture/redis_core_fixture.go"),

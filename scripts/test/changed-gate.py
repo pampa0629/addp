@@ -1150,9 +1150,10 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
             controls.remove("Makefile")
         if not (controls or extra) or not controls <= {
             ".github/workflows/platform-ci.yml",
-            # Historical objects feed platform-review and vector topology
-            # capacity, both outside the optional Online target list.
+            # Review and topology run unconditionally in the full gate.
+            # The pinned Redis fixture stays in the Online targets below.
             "scripts/test/prepare-platform-sources.py",
+            "scripts/test/redis-core-http-online_test.py",
             "scripts/test/changed-gate.py", "scripts/test/changed-gate_test.py",
             "scripts/ci/check-build-registration.py", "scripts/ci/check-build-registration_test.py",
             registration, "scripts/ci/check-online-ci-registration_test.py",

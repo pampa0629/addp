@@ -822,7 +822,8 @@ class ChangedGateTest(unittest.TestCase):
                      "test-raster-image-export-online-runner", "test-manager-sgm-local-runner",
                      "test-quality-online-runner"}
         for paths, expected in (
-            (build, owners), (online, owners | consumers), ([], set()),
+            (build, owners), (build + ["scripts/test/redis-core-http-online_test.py"], owners),
+            (online, owners | consumers), ([], set()),
             (online + ["Makefile"], set()), (build + ["scripts/test/online-gate.py"], set()),
             (build + ["common/execution/events.go"], set()), (online + ["unregistered"], set()),
         ):

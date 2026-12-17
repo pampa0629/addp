@@ -1126,6 +1126,16 @@ class PlatformSourceTest(unittest.TestCase):
             git("init", "-q")
             git("config", "uploadpack.allowFilter", "true")
             git("config", "uploadpack.allowAnySHA1InWant", "true")
+            fixture = ("common/lib.go", "system/backend/main.go", "former/authorization/policy.json")
+            for name in (*fixture, "unrelated"):
+                path = origin / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(name)
+            git("add", ".")
+            git("commit", "-qm", "pinned Redis product")
+            pinned = git("rev-parse", "HEAD")
+            for name in (*fixture, "unrelated"):
+                (origin / name).unlink()
             (origin / "source").write_text("reviewed")
             for value in ("legacy", "batched", "current", "head"):
                 (origin / "operator").write_text(value)
@@ -1138,6 +1148,8 @@ class PlatformSourceTest(unittest.TestCase):
             review.parent.mkdir(parents=True)
             topology = checkout / "scripts/test/vector-topology-capacity.py"
             topology.parent.mkdir(parents=True)
+            contract = topology.with_name("redis-core-http-contract.json")
+            contract.write_text(json.dumps({"product_sha": pinned}))
             topology.write_text(f"LEGACY_COMMIT={legacy!r}\nBATCHED_COMMIT={batched!r}\nGEOMETRY_MODULE='operator'\n")
             output = directory / "output"
 
@@ -1150,13 +1162,23 @@ class PlatformSourceTest(unittest.TestCase):
                     env={**os.environ, "GITHUB_OUTPUT": str(output), "RUNNER_TEMP": temp},
                 ).stdout
 
-            self.assertIn("2 revisions, 3 paths, 2 missing blobs", prepare(legacy, "source"))
+            self.assertIn("3 revisions, 3 paths, 3 Redis files, 5 missing blobs", prepare(legacy, "source"))
             key, objects = output.read_text().strip().split("=", 1)
             self.assertEqual(key, "objects")
             for commit, path, value in ((legacy, "source", "reviewed"), (legacy, "operator", "legacy"),
                                         (batched, "operator", "batched")):
                 self.assertEqual(value, git("show", f"{commit}:{path}", repo=checkout,
                                             GIT_ALTERNATE_OBJECT_DIRECTORIES=objects))
+            nested = directory / "redis-http-identity"
+            alternate = {"GIT_ALTERNATE_OBJECT_DIRECTORIES": objects, "GIT_NO_LAZY_FETCH": "1"}
+            git("clone", "-q", "--shared", "--no-checkout", str(checkout), str(nested), **alternate)
+            git("sparse-checkout", "set", "--no-cone", "/system/backend/", "/common/",
+                "/*/authorization/", repo=nested, **alternate)
+            git("-c", "remote.origin.promisor=true", "checkout", "-q", "--detach", pinned,
+                repo=nested, **alternate)
+            for name in fixture:
+                self.assertEqual((nested / name).read_text(), name)
+            self.assertFalse((nested / "unrelated").exists())
             self.assertEqual(head, git("rev-parse", "HEAD", repo=checkout))
             self.assertEqual("true", git("rev-parse", "--is-shallow-repository", repo=checkout))
             for commit, path in ((legacy, "missing"), ("--bad", "source"), (legacy, "../outside"),
@@ -1164,11 +1186,14 @@ class PlatformSourceTest(unittest.TestCase):
                 with self.subTest(commit=commit, path=path):
                     self.assertIn("restoring full history", prepare(commit, path))
                     self.assertEqual(output.read_text(), "")
+            contract.write_text(json.dumps({"product_sha": legacy}))
+            self.assertIn("restoring full history", prepare(legacy, "source"))
+            self.assertEqual(output.read_text(), "")
 
 
 class BuildRegistrationTest(unittest.TestCase):
     HISTORY = (
-        "      - name: Fetch platform review and topology source objects\n"
+        "      - name: Fetch historical sources for platform checks\n"
         "        id: platform-sources\n"
         "        if: github.event_name == 'pull_request' && steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true'\n"
         "        run: python3 scripts/test/prepare-platform-sources.py\n"
