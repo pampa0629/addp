@@ -1349,6 +1349,28 @@ class SelectModuleGateTest(unittest.TestCase):
         for kind in ("pull_request", "push", "schedule"):
             env = event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base}
             self.assertFalse(MODULE.select_module(self.repository, "other", env, frontend=True)[0])
+        # A schedule can span both the guard move and an unrelated selector edit.
+        start, execution = version(new).split("        id: execution_online\n", 1)
+        combined = start + "        id: execution_online\n" + execution.replace(
+            "          ADDP_CI_GH_TOKEN:", "          ADDP_CI_PREVIOUS_TOKEN:", 1)
+        self.assertNotEqual(combined, version(new))
+        event = self.commit(MODULE.PLATFORM_WORKFLOW, combined)
+        self.assertTrue(MODULE.frontend_workflow_unchanged(self.repository, self.base, event["ADDP_CI_HEAD"]))
+        for kind in ("pull_request", "push", "schedule"):
+            env = event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base}
+            self.assertFalse(MODULE.select_module(self.repository, "other", env, frontend=True)[0])
+        for original, replacement in (
+            ("steps.selection.outputs.frontend_scope", "steps.selection.outputs.system"),
+            ("steps.image_control.outputs.only }}", "steps.execution_online.outputs.run }}"),
+            ("--select-execution-runner", "--other-runner"),
+            ("name: Find the last successful Platform schedule", "name: Changed baseline"),
+        ):
+            with self.subTest(change=original):
+                altered = combined.replace(original, replacement)
+                self.assertNotEqual(altered, combined)
+                head = self.commit(MODULE.PLATFORM_WORKFLOW, altered)["ADDP_CI_HEAD"]
+                self.assertFalse(MODULE.frontend_workflow_unchanged(self.repository, self.base, head))
+        self.commit(MODULE.PLATFORM_WORKFLOW, combined)
         mixed = self.commit("other/frontend/src/view.js")
         self.assertTrue(MODULE.select_module(self.repository, "other", mixed, frontend=True)[0])
         self.assertFalse(MODULE.select_module(self.repository, "sample", mixed, frontend=True)[0])
