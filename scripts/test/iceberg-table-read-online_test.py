@@ -23,6 +23,8 @@ class IcebergHostedTest(unittest.TestCase):
             runner.private("identity.env").write_text(
                 "export ADDP_ONLINE_TEST_USER_ACCESS_TOKEN='reader'\n"
                 "export ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN='issuer'\n"
+                "export ADDP_ONLINE_ICEBERG_REVIEWER_TOKEN='reviewer'\n"
+                "export ADDP_ONLINE_ICEBERG_APPLICANT_TOKEN='applicant'\n"
                 "export ADDP_ONLINE_ICEBERG_POLICY_TOKEN='policy'\n"
             )
             self.assertNotEqual(runner.private("identity.env").parent, runner.browser_directory())
@@ -36,6 +38,89 @@ class IcebergHostedTest(unittest.TestCase):
                 "ADDP_ONLINE_SECRET_DIR": folder, "ADDP_ONLINE_TEST_USER_ACCESS_TOKEN": "reader",
                 "ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN": "issuer",
             })
+
+    def test_field_protection_rejects_wrong_denial_or_masked_delivery(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, ADDP_ONLINE_SECRET_DIR=directory):
+            counter = runner.private("lease-count")
+            counter.touch()
+            def request(method, path, statuses):
+                with counter.open("ab") as file:
+                    file.write(b"1")
+                return SimpleNamespace(payload=payload, status=statuses[0])
+
+            user = SimpleNamespace(request=request)
+            denial = dict(error="review", error_code="security_protection_required")
+            for payload in (dict(denial, error_code="source_authorization_required"), dict(denial, data={"rows": []})):
+                with self.assertRaisesRegex(RuntimeError, "content-free Security denial"):
+                    runner.protected_preview(user, "locator")
+            payload = denial
+            self.assertEqual(runner.protected_preview(user, "locator")["leases"], 1)
+            expected = {"mobile": "mask", "telephone": "other mask"}
+            for rows in ([], [dict(expected, mobile="raw")], [dict(expected, telephone="mask", mobile="other mask")]):
+                payload = dict(preview_type="table", data=dict(columns=list(expected), rows=rows, has_more=False))
+                with self.assertRaisesRegex(RuntimeError, "unexpected protected Manager page"):
+                    runner.protected_preview(user, "locator", expected)
+            payload["data"]["rows"] = [expected]
+            self.assertEqual(runner.protected_preview(user, "locator", expected)["rows"], 1)
+
+    def test_evolution_requires_the_expected_native_ids_and_snapshot(self):
+        base = dict(table_uuid="same", schema_id=1, snapshot_id="12", fields={"phone": 1, "telephone": 2})
+        rename = dict(base, schema_id=2, fields={"mobile": 1, "telephone": 2})
+        recreated = dict(rename, schema_id=4, snapshot_id="13", fields={"mobile": 3, "telephone": 2})
+        swap = dict(recreated, schema_id=7, fields={"telephone": 3, "mobile": 2})
+        with patch.object(runner, "write_iceberg_fixture"), patch.object(runner, "polaris_lifecycle"), \
+                patch.object(runner, "read") as read:
+            for phase, prior, live, bad in (
+                ("rename", base, rename, dict(rename, snapshot_id="14")),
+                ("recreate", rename, recreated, dict(recreated, fields=rename["fields"])),
+                ("swap", recreated, swap, dict(swap, fields=recreated["fields"])),
+            ):
+                read.return_value = live
+                self.assertEqual(runner.catalog_fields(phase, prior), live)
+                for read.return_value in (bad, dict(live, table_uuid="other")):
+                    with self.assertRaises(RuntimeError):
+                        runner.catalog_fields(phase, prior)
+
+    def test_field_revoke_uses_private_clients_and_requires_the_actual_recipient_denial(self):
+        target = {"engine_id": 7, "segments": [{"kind": "table", "name": "contacts"}]}
+        calls = []
+        def issuer(method, path, statuses, body):
+            calls.append((path, statuses))
+            return SimpleNamespace(payload={"request_id": "owned", "revoked_request_ids": revoked})
+
+        def applicant(method, path, statuses, body):
+            self.assertEqual(body, {"targets": [target]})
+            calls.append((path, statuses))
+            return SimpleNamespace(status=403)
+
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"ADDP_ONLINE_SECRET_DIR": directory}, clear=True):
+            runner.write(runner.FIELD_GRANT, dict(engine=7, request="owned", target=target))
+            clients = dict(admin=SimpleNamespace(request=issuer), consumer=SimpleNamespace(request=applicant))
+            revoked = ["other"]
+            with self.assertRaisesRegex(RuntimeError, "missing revocation receipt"):
+                runner.revoke(file=runner.FIELD_GRANT, **clients)
+            self.assertTrue(runner.private(runner.FIELD_GRANT).exists())
+            revoked = ["owned"]
+            self.assertEqual(runner.revoke(file=runner.FIELD_GRANT, **clients), 403)
+            self.assertFalse(runner.private(runner.FIELD_GRANT).exists())
+            self.assertEqual(calls, [("/api/v1/system/engines/7/access_grants/owned/revoke", (200,))] * 2 +
+                             [(runner.CHECK_PATH, (403,))])
+
+    def test_old_exception_must_be_superseded_while_unexpired(self):
+        future = runner.datetime.now(runner.timezone.utc) + runner.timedelta(minutes=5)
+        current = dict(assessment_revision=2, source_request_id="request", expires_at=future.isoformat())
+        grant = dict(assessment_id="assessment", effective_state="superseded", subject_id="11",
+                     consumer_owner="manager", action="preview", current=current)
+        reviewer = SimpleNamespace(request=lambda *args: SimpleNamespace(payload=grant))
+        args = (reviewer, "11", dict(id="assessment", current_revision=2), "request", "grant", future, "superseded")
+        runner.verify_exception(*args)
+        for grant["current"] in (dict(current, source_request_id="other"), dict(current, assessment_revision=3),
+                                 dict(current, expires_at="2000-01-01T00:00:00Z")):
+            with self.assertRaises(RuntimeError):
+                runner.verify_exception(*args)
+        grant.update(current=current, effective_state="active")
+        with self.assertRaises(RuntimeError):
+            runner.verify_exception(*args)
 
     def test_storage_preparation_records_the_launcher_project(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {
@@ -237,6 +322,7 @@ class IcebergHostedTest(unittest.TestCase):
 
             with patch.object(sys, "argv", ["runner", "browser"]), patch.object(os, "umask"), \
                     patch.object(runner.subprocess, "run", side_effect=browser), \
+                    patch.object(runner, "exercise_field_security", side_effect=lambda r: r.update(result="passed")), \
                     patch.object(spark, "application_snapshot", side_effect=[{}, {"completedapps": [app]}]), \
                     patch.object(sys, "stdout", new_callable=io.StringIO) as output:
                 runner.main()
@@ -245,6 +331,7 @@ class IcebergHostedTest(unittest.TestCase):
             self.assertEqual(report["spark"], {"rows": 41, "application_id": "baseline"})
             self.assertEqual(report["append"]["spark"], {"rows": 61, "application_id": "append"})
             self.assertEqual(report["node_grants"]["recursive"]["nested"]["spark"], {"rows": 1, "application_id": app["id"]})
+            self.assertEqual(report["field_security"], {"result": "passed", "via": "gateway"})
             self.assertEqual(report["parquet_scan"], {"iceberg_data_items": 1})
 
     def test_rustfs_requires_the_shared_snapshot_lifecycle_receipt(self):

@@ -255,6 +255,17 @@ var pgAuthorizationConfirmerPermissions = []string{
 	"catalog.entry.read", "catalog.entry.update", "catalog.inventory.read", "catalog.sharing_decision.create",
 }
 
+// These API users have no browser login in the Iceberg suite. Keep application,
+// review and warehouse administration separate from the original reader.
+var icebergApplicantPermissions = []string{
+	"manager.data_item.read", "meta.catalog.read", "security.protection_access_request.create",
+}
+var icebergReviewerPermissions = []string{
+	"security.enrollment.create", "security.enrollment.read", "security.enrollment.update",
+	"security.finding.read", "security.finding.update", "security.assessment.update",
+	"security.protection_access_request.update", "security.protection_exemption.read",
+}
+
 var plaintextApplicantPermissions = []string{
 	"develop.task.read", "develop.task.execute", "develop.data_read.execute", "system.execution_authorization.create",
 	"manager.data_item.read", "meta.catalog.read", "meta.scan_task.execute", "meta.scan_task.read",
@@ -1252,7 +1263,24 @@ func run(args []string, environment []string) error {
 		values["ADDP_ONLINE_TEST_APPROVER_USERNAME"] = "external-online-plaintext-approver"
 		values["ADDP_ONLINE_TEST_APPROVER_PASSWORD"] = approverPassword
 	}
-	if *suite == "ontology-agent-protection" || *suite == "security-mysql-owner-protection" || *suite == "security-plaintext-access" {
+	icebergSecurity := *suite == "iceberg-table-read" && os.Getenv("ADDP_ONLINE_ICEBERG_STORAGE") == "minio"
+	if icebergSecurity {
+		for _, role := range []struct {
+			name, key   string
+			permissions []string
+		}{
+			{"external-online-iceberg-applicant", "ADDP_ONLINE_ICEBERG_APPLICANT_TOKEN", icebergApplicantPermissions},
+			{"external-online-iceberg-reviewer", "ADDP_ONLINE_ICEBERG_REVIEWER_TOKEN", icebergReviewerPermissions},
+		} {
+			session, _, _, err := createPermissionFixture(ctx, repository, identity, membershipService, roleService, selectionService,
+				tenant.ID, administrator.PrincipalID, role.name, role.permissions)
+			if err != nil {
+				return err
+			}
+			values[role.key] = session.AccessToken
+		}
+	}
+	if icebergSecurity || *suite == "ontology-agent-protection" || *suite == "security-mysql-owner-protection" || *suite == "security-plaintext-access" {
 		initializer, _, _, err := createPermissionFixture(ctx, repository, identity, membershipService, roleService, selectionService,
 			tenant.ID, administrator.PrincipalID, "external-online-security-initializer", securityInitializerPermissions)
 		if err != nil {
@@ -1866,6 +1894,8 @@ func writeEnvironmentFile(path string, values map[string]string) error {
 		"ADDP_ONLINE_FIXTURE_SECURITY_ACCESS_TOKEN",
 		"ADDP_ONLINE_ONTOLOGY_READER_ACCESS_TOKEN",
 		"ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN",
+		"ADDP_ONLINE_ICEBERG_APPLICANT_TOKEN",
+		"ADDP_ONLINE_ICEBERG_REVIEWER_TOKEN",
 		"ADDP_ONLINE_ICEBERG_AUTHORIZER_USERNAME",
 		"ADDP_ONLINE_ICEBERG_AUTHORIZER_PASSWORD",
 		"ADDP_ONLINE_MANAGER_AUTHORIZER_USERNAME",
