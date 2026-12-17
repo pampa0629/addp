@@ -130,7 +130,8 @@ class HostedElasticsearchGateTest(unittest.TestCase):
         trace = self.host.trace.read_text()
         sequence = ('infra-up', 'elasticsearch-fixture:start', 'start:-security', 'start:-meta', 'start:-manager', 'start:-develop', 'make:build-images', 'docker-run:addp-elasticsearch-online-runtime',
                     'playwright install --with-deps chromium', '--suite elasticsearch-consumer-flow --wait-protection-owners develop,manager',
-                    'engine-register', '--prepare-data-access', 'make:test-online ONLINE_SUITE=elasticsearch-consumer-flow', '--cleanup-data-access',
+                    'engine-register', '--prepare-data-access', 'make:test-online ONLINE_SUITE=elasticsearch-consumer-flow',
+                    'elasticsearch-fixture:seed-future', '--verify-node-access', '--cleanup-data-access',
                     'docker-rm:addp-elasticsearch-online-runtime', 'application-stop', 'elasticsearch-fixture:stop', 'infra-down')
         indices = [trace.index(step) for step in sequence]
         self.assertEqual(indices, sorted(indices))
@@ -143,7 +144,8 @@ class HostedElasticsearchGateTest(unittest.TestCase):
 
     def test_failures_destroy_owned_resources(self):
         for flags in ({'ADDP_TEST_BUILD_FAIL': '1'}, {'ADDP_TEST_RUNTIME_FAIL': '1'}, {'ADDP_TEST_FIXTURE_FAIL': 'start'}, {'ADDP_TEST_IDENTITY_FAIL': '1'},
-                      {'ADDP_TEST_REGISTRATION_FAIL': '1'}, {'ADDP_TEST_ACCESS_FAIL': '--prepare-data-access'}, {'ADDP_TEST_SUITE_FAIL': '1'}):
+                      {'ADDP_TEST_REGISTRATION_FAIL': '1'}, {'ADDP_TEST_ACCESS_FAIL': '--prepare-data-access'}, {'ADDP_TEST_SUITE_FAIL': '1'},
+                      {'ADDP_TEST_FIXTURE_FAIL': 'seed-future'}, {'ADDP_TEST_ACCESS_FAIL': '--verify-node-access'}):
             with self.subTest(flags=flags):
                 self.host.trace.unlink(missing_ok=True)
                 result = self.run_gate(**flags)
@@ -155,7 +157,9 @@ class HostedElasticsearchGateTest(unittest.TestCase):
                     self.assertNotIn('engine-register', trace)
                     self.assertNotIn('--prepare-data-access', trace)
                     self.assertNotIn('make:test-online', trace)
-                if 'ADDP_TEST_SUITE_FAIL' in flags or 'ADDP_TEST_ACCESS_FAIL' in flags:
+                if flags.get('ADDP_TEST_FIXTURE_FAIL') == 'seed-future' or 'ADDP_TEST_SUITE_FAIL' in flags:
+                    self.assertNotIn('--verify-node-access', trace)
+                if '--prepare-data-access' in trace:
                     self.assertEqual(trace.count('--cleanup-data-access'), 1)
                 self.assertIn('elasticsearch-fixture:stop', trace)
                 self.assertIn('infra-down', trace)

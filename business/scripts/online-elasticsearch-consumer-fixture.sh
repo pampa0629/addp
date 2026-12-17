@@ -11,7 +11,7 @@ fail() { echo "Online Elasticsearch fixture failed: $*" >&2; exit 1; }
   [ "${ADDP_ONLINE_HOST:-}" = 1 ] && [ "${ADDP_ONLINE_HOSTED:-}" = 1 ] &&
   [ "${ADDP_ONLINE_OWNER_MANAGED:-0}" != 1 ] &&
   [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] || fail 'requires GitHub Hosted Linux x86_64'
-[ "$#" -eq 1 ] || fail 'usage: start|stop'
+[ "$#" -eq 1 ] || fail 'usage: start|seed-future|stop'
 owned() {
   [ "$(docker container inspect --format "{{index .Config.Labels \"$LABEL\"}}" "$1")" = "$SUITE" ]
 }
@@ -29,8 +29,26 @@ stop() {
 }
 case "$1" in
   stop) stop; exit 0 ;;
+  seed-future)
+    owned "$CONTAINER" || fail 'refusing to seed a foreign container'
+    # Only the disposable container has the bootstrap credential. Never pass it
+    # to the application, the reader descriptor or a command-line argument.
+    docker exec -i "$CONTAINER" bash -s <<'SEED'
+set -euo pipefail
+request() {
+  curl -fsS --max-time 15 -K - -H 'Content-Type: application/json' "$@" \
+    <<<"user = \"elastic:${ELASTIC_PASSWORD:?}\""
+}
+base=http://127.0.0.1:9200
+request -X PUT "$base/addp_future.v1" -d '{"settings":{"number_of_replicas":0},"mappings":{"properties":{"marker":{"type":"keyword"}}}}' >/dev/null
+request -X PUT "$base/addp_future.v1/_create/1?refresh=true" -d '{"marker":"after-root-grant"}' >/dev/null
+request -X PUT "$base/addp_hidden.v1" -d '{"settings":{"index.hidden":true,"number_of_replicas":0}}' >/dev/null
+request -X POST "$base/_aliases" -d '{"actions":[{"add":{"index":"addp_orders.v1","alias":"addp_alias.v1"}}]}' >/dev/null
+request "$base/_resolve/index/*?expand_wildcards=all"
+SEED
+    exit 0 ;;
   start) ;;
-  *) fail 'usage: start|stop' ;;
+  *) fail 'usage: start|seed-future|stop' ;;
 esac
 for container in "${CONTAINERS[@]}"; do
   if docker container inspect "$container" >/dev/null 2>&1; then fail 'refusing to reuse an existing container'; fi
