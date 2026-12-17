@@ -485,7 +485,7 @@ def validate_registration(repository: Path) -> list[str]:
         if (len(checkouts) != 2 or len(consistency_steps) < 6 or consistency_steps[5] != checkouts[1]
                 or consistency_steps[4].strip().splitlines()[1:] != [
                     "        id: platform-sources", history_scope,
-                    "        run: python3 scripts/ci/prepare-platform-sources.py",
+                    "        run: python3 scripts/test/prepare-platform-sources.py",
                 ]
                 or checkouts[1].strip().splitlines()[1:] != [
                     "        if: steps.platform-sources.outcome == 'success' && steps.platform-sources.outputs.objects == ''",

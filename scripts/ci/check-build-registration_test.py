@@ -1145,7 +1145,7 @@ class PlatformSourceTest(unittest.TestCase):
                 review.write_text(json.dumps({"sources": [{"commit": commit, "path": path}] * 2}))
                 output.write_text("")
                 return subprocess.run(
-                    [sys.executable, str(SCRIPT.with_name("prepare-platform-sources.py").resolve())],
+                    [sys.executable, str(SCRIPT.resolve().parents[1] / "test/prepare-platform-sources.py")],
                     cwd=checkout, text=True, capture_output=True, check=True,
                     env={**os.environ, "GITHUB_OUTPUT": str(output), "RUNNER_TEMP": temp},
                 ).stdout
@@ -1171,7 +1171,7 @@ class BuildRegistrationTest(unittest.TestCase):
         "      - name: Fetch platform review and topology source objects\n"
         "        id: platform-sources\n"
         "        if: github.event_name == 'pull_request' && steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true'\n"
-        "        run: python3 scripts/ci/prepare-platform-sources.py\n"
+        "        run: python3 scripts/test/prepare-platform-sources.py\n"
         "      - name: Restore full PR history when source objects are unavailable\n"
         "        if: steps.platform-sources.outcome == 'success' && steps.platform-sources.outputs.objects == ''\n"
         "        uses: actions/checkout@sha\n"

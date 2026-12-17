@@ -332,7 +332,7 @@ jobs:
       - name: Fetch platform review and topology source objects
         id: platform-sources
         if: github.event_name == 'pull_request' && steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true'
-        run: python3 scripts/ci/prepare-platform-sources.py
+        run: python3 scripts/test/prepare-platform-sources.py
 
       - name: Restore full PR history when source objects are unavailable
         if: steps.platform-sources.outcome == 'success' && steps.platform-sources.outputs.objects == ''
