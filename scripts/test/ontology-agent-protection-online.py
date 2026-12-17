@@ -323,8 +323,9 @@ def prepare_ontology(client, ontology_id, d):
     draft = client.request("POST", path + "/revisions", (201,), {"revision": 1, "definition": d}).payload
     reviewed = client.request("POST", path + "/revisions/1/submit", (200,), {"version": draft["version"]}).payload
     accepted = client.request("POST", path + "/revisions/1/publish", (202,), {"version": reviewed["version"]}).payload
-    LIFECYCLE.wait_active(client, path, accepted, draft["digest"])
-    return {"revision": 1, "generation": accepted["generation"], "activation_version": 1, "digest": draft["digest"]}
+    head = LIFECYCLE.wait_active(client, path, accepted, draft["digest"])
+    return {"revision": head["active_revision"], "generation": head["active_generation"],
+            "activation_version": head["activation_version"], "digest": draft["digest"]}
 
 
 def wait_service_projection(client, enrollment_id, deadline, previous=None):
