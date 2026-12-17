@@ -876,7 +876,7 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
                     node.body = [ast.Pass()]
                 elif any(isinstance(ref, ast.Name) and ref.id in recipes for ref in ast.walk(node)):
                     return None
-        if consumer in {"runtime", "frontend-matrix", "platform-python"}:
+        if consumer in {"runtime", "frontend-matrix", "platform-python", "go-workspace"}:
             # --runtime-paths is a separate CLI operation for shell gates.
             # Preserve its condition, the shared parser and all other dispatch.
             main = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main"), None)
@@ -2249,6 +2249,10 @@ def select_module(
             FRONTEND_REGISTRATION, "scripts/ci/check-frontend-ci-registration_test.py",
             "scripts/test/changed-gate_test.py", "scripts/test/module-gate_test.py",
         }]
+        # The three jobs see --image-control-scope, never the PR evidence lookup.
+        image = "scripts/ci/select-image-services.py"
+        if image in files and scoped_selector_unchanged(repository, base, head, image, consumer="platform-python"):
+            files.remove(image)
         if PLATFORM_WORKFLOW in files and PLATFORM_PYTHON_JOBS[module_name] in unchanged_platform_jobs(repository, base, head):
             files.remove(PLATFORM_WORKFLOW)
         if CHANGE_SELECTOR in files and scoped_selector_unchanged(
