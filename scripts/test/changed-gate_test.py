@@ -767,6 +767,43 @@ class ChangedGateTest(unittest.TestCase):
                     self.assertEqual(fields.get("selector_suite"), suite)
                     self.assertEqual(fields["platform_checks"], "selector" if suite else "full")
 
+    def test_image_evidence_preflight_requires_unchanged_shared_selector(self):
+        def commit(name, source):
+            path = self.repository / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(source)
+            subprocess.run(["git", "add", name], cwd=self.repository, check=True)
+            subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                            "commit", "-qm", name], cwd=self.repository, check=True)
+            return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+
+        image = "scripts/ci/select-image-services.py"
+        source = (SCRIPT.parents[2] / image).read_text()
+        base = commit(image, source)
+        commit("scripts/ci/select-image-services_test.py", "# proof tests")
+        commit("docs/spec/testing/CI与交付规范.md", "# Evidence")
+        evidence = source.replace('names = [*RUNTIME_SUITES,', 'names = [*RUNTIME_SUITES, "extra-job",', 1)
+        cases = [
+            (commit(image, evidence), True),
+            (commit(image, evidence.replace("return registrations", "return []", 1)), False),
+            (commit(image, evidence.replace("if args.image_control_scope:", "if not args.image_control_scope:")), False),
+            (commit(image, evidence + "\nsyntax error !"), False),
+        ]
+        commit(image, evidence)
+        cases.append((commit("sample/backend/service.go", "package sample\n"), False))
+        output = self.repository / ".git" / "selection"
+        for head, eligible in cases:
+            for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
+                with self.subTest(event=event, head=head):
+                    output.write_text("")
+                    MODULE.select_platform_scope(self.repository, dict(
+                        ADDP_CI_EVENT=event, ADDP_CI_PR_BASE=base, ADDP_CI_BEFORE=base,
+                        ADDP_CI_HEAD=head, GITHUB_OUTPUT=str(output)))
+                    fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                    self.assertEqual(fields["platform_checks"], "full")
+                    expected = eligible and event in {"pull_request", "push"}
+                    self.assertEqual(fields.get("selector_suite"), "image-evidence" if expected else None)
+
     def test_full_platform_scopes_only_online_for_reviewed_ci_inputs(self):
         base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
         output = self.repository / ".git" / "scope"
@@ -1165,6 +1202,32 @@ class ChangedGateTest(unittest.TestCase):
                     self.assertEqual(expected, result.stdout if name == "images" else output.read_text())
 
         check_selection(merged, "documentation", "run=false\n", "\n")
+        # Reproduce the PR checkout. The event base is stale and absent in the
+        # shallow clone. Depth one must fail rather than imply an empty diff.
+        with tempfile.TemporaryDirectory() as directory:
+            for depth in (1, 2):
+                shallow = Path(directory) / str(depth)
+                git("clone", "-q", "-c", "advice.detachedHead=false", "--depth", str(depth), "--no-tags", self.repository.as_uri(), str(shallow))
+                output.write_text("")
+                result = subprocess.run(commands["platform"], cwd=shallow, env=environment,
+                                        text=True, capture_output=True)
+                if depth == 1:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("expected two parents", result.stderr)
+                    self.assertEqual(output.read_text(), "")
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(f"base={actual}", output.read_text().splitlines())
+                    self.assertIn("platform_checks=documentation", output.read_text().splitlines())
+                    # test-platform-review also needs the recorded SHA:path,
+                    # which can predate both parents of the tested merge.
+                    source = f"{stale}:common/source.go"
+                    self.assertNotEqual(0, subprocess.run(
+                        ["git", "show", source], cwd=shallow, capture_output=True,
+                    ).returncode)
+                    git("-C", str(shallow), "fetch", "-q", "--unshallow", "origin", merged)
+                    self.assertEqual(merged, git("-C", str(shallow), "rev-parse", "HEAD"))
+                    self.assertEqual("package common", git("-C", str(shallow), "show", source))
         git("switch", "-q", "pr")
         git("mv", "common/source.go", "docs/plan/previous-input.md")
         git("commit", "-qm", "rename a shared input")

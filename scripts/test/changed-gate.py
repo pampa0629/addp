@@ -1174,6 +1174,15 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
 
     with Path(environment["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
         output.write(f"scope={scope}\nbase={base}\nplatform_checks={platform_checks}\n")
+        # Keep the full gate unless the independent image-only check also agrees.
+        image = "scripts/ci/select-image-services.py"
+        if (base and platform_checks == "full" and image in files
+                and set(files) <= {image, "scripts/ci/select-image-services_test.py", "docs/spec/testing/CI与交付规范.md"}
+                and not subprocess.check_output(["git", "diff", "--summary", "--no-renames", base, head, "--", image],
+                                                cwd=repository)):
+            selector = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
+            if selector["scoped_selector_unchanged"](repository, base, head, image):
+                output.write("selector_suite=image-evidence\n")
         if base and platform_checks == "full" and (targets := platform_online_targets(files)):
             output.write(f"online_targets={' '.join(targets)}\n")
         if platform_checks == "selector":
