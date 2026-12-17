@@ -849,6 +849,40 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
                         isinstance(stmt, ast.If) and not stmt.orelse
                         and isinstance(stmt.test, ast.Name) and stmt.test.id == "release_selection"
                     )]
+        if consumer in {"release", "isolated_plugin_inputs", "t2_execution_inputs"}:
+            # A literal module-guide exclusion only changes directory ownership.
+            # Actual mixed paths still use the current rule and declared inputs.
+            guides = {item.value + "/CLAUDE.md" for fn in tree.body
+                      if isinstance(fn, ast.FunctionDef) and fn.name == "documentation_only"
+                      for stmt in fn.body if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
+                      and ast.unparse(stmt.targets[0]) == "guides" and isinstance(stmt.value, ast.Set)
+                      for item in stmt.value.elts if isinstance(item, ast.Constant)
+                      and isinstance(item.value, str) and re.fullmatch(r"[a-z][a-z0-9-]*", item.value)}
+            for fn in tree.body:
+                if not isinstance(fn, ast.FunctionDef) or fn.name != "affected_modules":
+                    continue
+                for block in fn.body:
+                    if not (isinstance(block, ast.If) and ast.unparse(block.test) == "release_selection"
+                            and not block.orelse and len(block.body) == 1):
+                        continue
+                    owner = block.body[0]
+                    if not (isinstance(owner, ast.Assign) and isinstance(owner.value, ast.ListComp)
+                            and len(owner.value.generators) == 1
+                            and ast.unparse(owner).startswith("owner_files = [path for path in files if ")):
+                        continue
+                    filters = owner.value.generators[0].ifs
+                    if (len(filters) != 1 or not isinstance(filters[0], ast.BoolOp)
+                            or not isinstance(filters[0].op, ast.And) or len(filters[0].values) < 3):
+                        continue
+                    terms = filters[0].values
+                    for term in terms:
+                        if (isinstance(term, ast.Compare) and ast.unparse(term.left) == "path"
+                                and len(term.ops) == 1 and isinstance(term.ops[0], ast.NotIn)
+                                and isinstance(term.comparators[0], ast.Set)
+                                and all(isinstance(item, ast.Constant) and item.value in guides
+                                        for item in term.comparators[0].elts)):
+                            terms.remove(term)
+                            break
         # Platform and test-changed evaluate these predicates directly. The
         # runtime, Release and matrix commands never use them to filter files.
         predicates = {"documentation_only", "external_table_format_only"}
