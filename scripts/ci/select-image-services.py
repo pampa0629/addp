@@ -578,8 +578,8 @@ def platform_pr_coverage(repository: Path, environment: dict[str, str], services
         return coverage
 
 
-# Only unconditional, complete Runtime suites. GeoPython has multiple scopes
-# and Jupyter deterministic tests do not emit a selected gate result.
+# GeoPython has separate evidence checks for its conditional suites.
+# Jupyter deterministic tests do not emit a selected gate result.
 RUNTIME_SUITES = {
     "ai-workflow-tests": "ai-workflow", "math-workflow-tests": "math-workflow",
     "model3d-workflow-tests": "model3d-workflow", "spark-workflow-tests": "spark-workflow",
@@ -599,7 +599,7 @@ GO_STEPS = {
 
 def platform_pr_gates(workflow: dict, services: list[str]) -> dict[str, tuple[str, str, set[str]]]:
     gates = {}
-    names = [*RUNTIME_SUITES, *PYTHON_GATES, "go-tests", "system-go-ci-runner", "develop-go-ci-runner",
+    names = [*RUNTIME_SUITES, "geopython-workflow-tests", *PYTHON_GATES, "go-tests", "system-go-ci-runner", "develop-go-ci-runner",
              "transfer-go-ci-runner", "connect-cdc-authorization"]
     if services and image_workflow_inputs(workflow):
         names.append("product-build")
@@ -607,11 +607,39 @@ def platform_pr_gates(workflow: dict, services: list[str]) -> dict[str, tuple[st
         job = workflow["jobs"].get(name, {})
         steps = job.get("steps", [])
         if (job.get("runs-on") != "ubuntu-24.04" or job.get("needs") != "platform-build-scope"
-                or "strategy" in job or "github.event" in json.dumps(job) or job.get("continue-on-error")
+                or "strategy" in job or job.get("continue-on-error")
                 or not steps or any(not s.get("name") or s.get("continue-on-error") for s in steps)):
             continue
         required = {step["name"] for step in steps}
         if len(required) != len(steps):
+            continue
+        if name == "geopython-workflow-tests":
+            # Only the scope selector may read the event. The PR and push
+            # receive different base fields but must compare the same parents.
+            if len(steps) != 10:
+                continue
+            checkout, scope, install, prepare, bindings, curvature, histogram, native, full, summary = steps
+            guard = ("steps.geo-scope.outputs.platform_checks != 'raster-curvature' && "
+                     "steps.geo-scope.outputs.platform_checks != 'raster-histogram'")
+            expected_scope = {
+                "id": "geo-scope", "name": "Select GeoPython regression scope",
+                "if": "github.event_name == 'pull_request' || github.event_name == 'push'",
+                "env": IMAGE_CONTROL_STEP["env"],
+                "run": "python3 scripts/test/changed-gate.py --platform-ci",
+            }
+            if (scope != expected_scope or "github." in json.dumps(dict(job, steps=steps[:1] + steps[2:]))
+                    or any("env" in step for step in (native, full))
+                    or any("if" in step for step in (checkout, install, prepare, bindings))
+                    or prepare.get("uses") != "./.github/actions/prepare-python-gate"
+                    or curvature.get("if") != "steps.geo-scope.outputs.platform_checks == 'raster-curvature'"
+                    or histogram.get("if") != "steps.geo-scope.outputs.platform_checks == 'raster-histogram'"
+                    or native.get("if") != guard or full.get("if") != guard
+                    or native.get("run") != "make test-geopython-workflow GEOPYTHON_WORKFLOW_TEST_ARGS='-k netcdf --tb=short'"
+                    or full.get("run") != "make test-geopython-workflow"
+                    or summary.get("uses") != "./.github/actions/ci-gate-summary"):
+                continue
+            required.difference_update({curvature["name"], histogram["name"]})
+        elif "github.event" in json.dumps(job):
             continue
         if name in PYTHON_GATES:
             _, target, _ = PYTHON_GATES[name]
@@ -686,6 +714,35 @@ def verified_platform_outputs(repository: Path, name: str, steps: list[dict], lo
             ):
                 return []
         return ["python_" + key]
+
+    if name == "geopython-workflow-tests":
+        # Never promote a filtered suite or the final summary alone to full coverage.
+        if (commands != ["test-geopython-workflow GEOPYTHON_WORKFLOW_TEST_ARGS='-k netcdf --tb=short'",
+                         "test-geopython-workflow"]
+                or re.search(r"(?m)^\S+Z +(?:PYTEST_ADDOPTS|GEOPYTHON_WORKFLOW_TEST_ARGS):", logs)
+                or re.findall(r"(?m)^\S+Z Platform consistency scope: (\S+)\.\r?$", logs) != ["full"]
+                or re.findall(r"(?m)^\S+Z Successfully set up CPython \((\d+\.\d+)\.\d+\)\r?$", logs) != ["3.12"]):
+            return []
+        setup, native, full = re.split(r"(?m)^\S+Z ##\[group\]Run make [^\r\n]+\r?$", logs)
+        versions = re.findall(r"(?m)^\S+Z GeoPython CI 原生 GDAL: (\d+\.\d+\.\d+) \(", setup)
+        if len(versions) != 1:
+            return []
+        try:
+            reports = [json.loads(line) for line in re.findall(
+                r'(?m)^\S+Z (\{"result": [^\r\n]*"order": [^\r\n]*\})\r?$', setup)]
+        except ValueError:
+            return []
+        if ([r.get("order") for r in reports] != ["gdal-first", "arrow-first"]
+                or any(r.get("result") != "passed" or r.get("gdal") != versions[0] for r in reports)
+                or not isinstance(reports[0].get("pyarrow"), str) or not reports[0]["pyarrow"]
+                or reports[0]["pyarrow"] != reports[1].get("pyarrow")):
+            return []
+        for section in (native, full):
+            results = re.findall(r"(?m)^\S+Z [1-9]\d* passed(?:, \d+ warnings?)? in \d+(?:\.\d+)?s"
+                                 r"(?: \(\d+:\d\d:\d\d\))?\r?$", section)
+            if len(results) != 1:
+                return []
+        return ["geopython_workflow"]
 
     if name in RUNTIME_SUITES:
         runtime = RUNTIME_SUITES[name]
