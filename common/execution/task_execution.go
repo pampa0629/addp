@@ -166,7 +166,7 @@ func ParseSourceTaskIDUint(sourceTaskID *string) (uint, error) {
 	if sourceTaskID == nil || strings.TrimSpace(*sourceTaskID) == "" {
 		return 0, fmt.Errorf("source_task_id is empty")
 	}
-	value, err := strconv.ParseUint(strings.TrimSpace(*sourceTaskID), 10, 32)
+	value, err := strconv.ParseUint(strings.TrimSpace(*sourceTaskID), 10, strconv.IntSize)
 	if err != nil {
 		return 0, fmt.Errorf("invalid source_task_id %q: %w", *sourceTaskID, err)
 	}

@@ -312,7 +312,17 @@ prepare_common interrupt
 verify_common_runtime pending
 prepare_common prepare
 verify_common_runtime ready
-unset deployment_password common_runtime_password
+unset deployment_password
+
+stage=common-id-backfill
+docker cp "$work/oceanbase-claim.test" "${nodes[0]}:$observer_home/oceanbase-claim.test"
+ADDP_DATABASE_RUNTIME_PASSWORD="$common_runtime_password" docker exec "${common_env[@]}" \
+  -e "ADDP_TEST_OB_ID_HOSTS=${addresses[0]},${addresses[1]},${addresses[2]}" \
+  -e ADDP_DATABASE_RUNTIME_USER=addp_common_runtime@addp_platform -e ADDP_DATABASE_RUNTIME_PASSWORD \
+  "${nodes[0]}" "$observer_home/oceanbase-claim.test" \
+  -test.run '^TestOceanBaseExecutionIDBackfill$' -test.v -test.timeout 60s >"$work/common-id-backfill.log" 2>&1
+unset common_runtime_password
+grep -F -- '--- PASS: TestOceanBaseExecutionIDBackfill ' "$work/common-id-backfill.log"
 
 stage=claim
 claim_password=$(openssl rand -hex 20)
@@ -320,7 +330,6 @@ sql 0 root@addp_platform '' <<SQL
 CREATE USER 'addp_claim'@'${addresses[0]}' IDENTIFIED BY '$claim_password';
 GRANT SELECT, INSERT, UPDATE, DELETE ON common.task_executions TO 'addp_claim'@'${addresses[0]}';
 SQL
-docker cp "$work/oceanbase-claim.test" "${nodes[0]}:$observer_home/oceanbase-claim.test"
 export ADDP_DATABASE_RUNTIME_PASSWORD="$claim_password"
 docker exec -e ADDP_TEST_OCEANBASE_CLAIM=1 -e TZ=Asia/Shanghai \
   -e "ADDP_TEST_OB_FIRST=${addresses[0]}" -e "ADDP_TEST_OB_SECOND=${addresses[1]}" \

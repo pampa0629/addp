@@ -182,6 +182,14 @@ docker() {
             test -n "${ADDP_DATABASE_RUNTIME_PASSWORD:-}" && test -z "${ADDP_DATABASE_DEPLOY_PASSWORD:-}"
             printf -- '--- PASS: TestOceanBaseCommonRuntime (0.01s)\\n'
             ;;
+        *'-test.run ^TestOceanBaseExecutionIDBackfill$'*)
+            test -n "${ADDP_DATABASE_RUNTIME_PASSWORD:-}" && test -z "${ADDP_DATABASE_DEPLOY_PASSWORD:-}"
+            if [[ "$result" == SKIP_IDS ]]; then
+                echo '--- SKIP: TestOceanBaseExecutionIDBackfill (0.01s)'
+            else
+                echo '--- PASS: TestOceanBaseExecutionIDBackfill (0.01s)'
+            fi
+            ;;
         *'-test.run ^TestOceanBaseClaimSkipsLockedHead$'*)
             test -n "$ADDP_DATABASE_RUNTIME_PASSWORD"
             if [[ "$result" == SKIP ]]; then result=SKIP; else result=PASS; fi
@@ -190,7 +198,7 @@ docker() {
     esac
 }
 """
-        for result in ("PASS", "SKIP", "WRONG_ZONE", "RETRY", "TIMEOUT", "WRONG_ERROR"):
+        for result in ("PASS", "SKIP", "SKIP_IDS", "WRONG_ZONE", "RETRY", "TIMEOUT", "WRONG_ERROR"):
             with self.subTest(result=result), tempfile.TemporaryDirectory() as directory:
                 work = Path(directory)
                 env = os.environ.copy()
@@ -231,8 +239,15 @@ docker() {
                 self.assertNotIn("CREATE TABLE IF NOT EXISTS common.task_executions", sql)
                 self.assertIn("GRANT ALL ON common.* TO 'addp_common_deploy'@'192.0.2.10';", sql)
                 self.assertIn("GRANT SELECT, INSERT, UPDATE, DELETE ON common.* TO 'addp_common_runtime'@'192.0.2.10';", sql)
-                self.assertIn("GRANT SELECT, INSERT, UPDATE, DELETE ON common.task_executions TO 'addp_claim'@'192.0.2.10';", sql)
                 calls = (work / "docker.txt").read_text().splitlines()
+                ids, = [call for call in calls if "TestOceanBaseExecutionIDBackfill" in call]
+                self.assertIn("ADDP_TEST_OB_ID_HOSTS=192.0.2.10,192.0.2.11,192.0.2.12", ids)
+                self.assertIn("ADDP_DATABASE_RUNTIME_USER=addp_common_runtime@addp_platform", ids)
+                self.assertNotIn("ADDP_DATABASE_DEPLOY_", ids)
+                if result == "SKIP_IDS":
+                    self.assertFalse((work / "claim.log").exists())
+                    continue
+                self.assertIn("GRANT SELECT, INSERT, UPDATE, DELETE ON common.task_executions TO 'addp_claim'@'192.0.2.10';", sql)
                 common_calls = [call for call in calls if "ADDP_TEST_OCEANBASE_COMMON_PHASE=" in call]
                 self.assertEqual(len(common_calls), 4)
                 for phase, call in zip(("interrupt", "pending", "prepare", "ready"), common_calls, strict=True):
