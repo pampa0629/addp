@@ -38,7 +38,13 @@ func TestIntegrationManagerMongoOutdoorPersonsPreviewMasksPhone(t *testing.T) {
 			ConnectionInfo: models.ConnectionInfo(connInfo),
 		},
 		EnginePlugin: &mongodb.MongoDBPlugin{},
-		Schema:       "Outdoor", Table: "Persons", Page: 1, PageSize: 50,
+		CheckNativeTableRead: func(_ context.Context, path plugin.EngineCatalogPath) error {
+			if path.EngineID != 11 || path.StringPath() != "Outdoor/Persons" {
+				t.Fatalf("unexpected protection fixture target: %+v", path)
+			}
+			return nil
+		},
+		Schema: "Outdoor", Table: "Persons", Page: 1, PageSize: 50,
 		ProviderPath: plugin.EngineCatalogPath{
 			Version: plugin.EngineCatalogPathVersion, EngineID: 11,
 			Segments: []plugin.EngineCatalogSegment{
