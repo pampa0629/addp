@@ -1,10 +1,13 @@
 """Fuse instance-level support without moving proposed walls or averaging IDs."""
+from itertools import combinations
+
 import numpy as np
+import pandas as pd
 import shapely
 
 from .base import OperatorCategory, OperatorMetadata, OperatorParam, OperatorType, OutputPort, register_operator
 from .building_regularize import _collisions
-from .geometric_operators import _prepare_projected_xy_source, _unary_frame_geometry
+from .geometric_operators import _finite_real_scalar, _prepare_projected_xy_source, _unary_frame_geometry
 
 
 class FusionInputError(ValueError):
@@ -14,13 +17,17 @@ class FusionInputError(ValueError):
 
     def message(self, language):
         messages = {
-            'source': ('请提供三个有效、有限、非空的二维建筑面图层。',
-                       'Supply three layers of valid, finite, nonempty XY building polygons.'),
-            'crs': ('三个建筑图层须使用同一投影坐标系。',
-                    'All three building layers must use the same projected CRS.'),
-            'repeat': ('请分别传入独立生成的候选与两组证据。', 'Use distinct candidate and evidence layers.'),
-            'field': ('候选图层已含 fusion_iou 或 review_reason 列。',
-                      'The candidate layer already contains fusion_iou or review_reason.'),
+            'source': ('请提供有效、有限、非空的二维建筑面图层。',
+                       'Supply layers of valid, finite, nonempty XY building polygons.'),
+            'crs': ('各建筑图层须使用同一投影坐标系。',
+                    'All building layers must use the same projected CRS.'),
+            'repeat': ('请分别传入不同的输入图层。', 'Use distinct input layers.'),
+            'schema': ('请核对输入的几何列、复核字段和分数，避免重复的补漏字段。',
+                       'Check geometry columns, review fields, scores and reserved supplement fields.'),
+            'base': ('基准建筑须已通过复核，边界简单且内部互不相交。',
+                     'Base buildings must be approved with simple boundaries and disjoint interiors.'),
+            'field': ('候选图层已含 fusion_iou、fusion_pair 或 review_reason 列。',
+                      'The candidate layer already contains fusion_iou, fusion_pair or review_reason.'),
         }
         return messages[self.code][int(language == 'en')]
 
@@ -59,59 +66,187 @@ def _matches(candidates, tree_candidates, evidence):
     return matches, ambiguous
 
 
-def building_fusion(input_gdf, evidence_a, evidence_b):
-    candidates, a, b = map(_polygons, (input_gdf, evidence_a, evidence_b))
-    if input_gdf is evidence_a or input_gdf is evidence_b or evidence_a is evidence_b:
+def _layers(frames):
+    if len(set(map(id, frames))) != len(frames):
         raise FusionInputError('repeat')
-    if candidates.crs != a.crs or candidates.crs != b.crs:
+    layers = list(map(_polygons, frames))
+    if any(layer.crs != layers[0].crs for layer in layers[1:]):
         raise FusionInputError('crs')
-    if {'fusion_iou', 'review_reason'}.intersection(input_gdf.columns):
+    return layers
+
+
+def _ports(frame, accepted, reasons):
+    review = sorted(reasons)
+    return {
+        'result': frame.iloc[accepted].copy(),
+        'review': frame.iloc[review].assign(review_reason=np.array([reasons[i] for i in review], dtype=object)),
+    }
+
+
+def building_fusion(input_gdf, evidence_a, evidence_b, evidence_c=None):
+    frames = [input_gdf, evidence_a, evidence_b]
+    if evidence_c is not None:
+        frames.append(evidence_c)
+    candidates, *evidence = _layers(frames)
+    if {'fusion_iou', 'review_reason'}.intersection(input_gdf.columns) or (
+            evidence_c is not None and 'fusion_pair' in input_gdf):
         raise FusionInputError('field')
 
     tree = shapely.STRtree(candidates.array)
-    first, conflicts_a = _matches(candidates.array, tree, a.array)
-    second, conflicts_b = _matches(candidates.array, tree, b.array)
-    reasons = dict.fromkeys(conflicts_a | conflicts_b, 'ambiguous')
-    reasons.update(dict.fromkeys(_collisions(dict(enumerate(candidates.array))), 'overlap'))
+    support = [_matches(candidates.array, tree, layer.array) for layer in evidence]
+    reasons = dict.fromkeys(_collisions(dict(enumerate(candidates.array))), 'overlap')
     scores = np.zeros(len(candidates))
+    pairs = np.full(len(candidates), '', dtype=object)
     for i in range(len(candidates)):
         if i in reasons:
             continue
-        if i not in first or i not in second:
-            reasons[i] = 'missing_support'
+        unique = [(key, *matches[i]) for key, (matches, conflicts) in zip('abc', support)
+                  if i in matches and i not in conflicts]
+        if len(unique) < 2:
+            ambiguous = any(i in conflicts for _, conflicts in support)
+            reasons[i] = 'ambiguous' if ambiguous else 'missing_support'
             continue
-        left, x = first[i]
-        right, y = second[i]
-        scores[i] = min(x, y, _iou(left, right, left.intersection(right).area))
+        for (a, left, x), (b, right, y) in combinations(unique, 2):
+            score = min(x, y, _iou(left, right, left.intersection(right).area))
+            if not pairs[i] or score > scores[i]:
+                scores[i], pairs[i] = score, a + b
         if scores[i] <= .5:
             reasons[i] = 'inconsistent'
 
     result = input_gdf.assign(fusion_iou=scores)
-    review = sorted(reasons)
-    return {
-        'result': result.iloc[[i for i in range(len(result)) if i not in reasons]].copy(),
-        'review': result.iloc[review].assign(review_reason=np.array([reasons[i] for i in review], dtype=object)),
-    }
+    if evidence_c is not None:
+        result['fusion_pair'] = pairs
+    return _ports(result, [i for i in range(len(result)) if i not in reasons], reasons)
+
+
+def _probability(value):
+    number = _finite_real_scalar(value, FusionInputError, 'schema')
+    if not 0 <= number <= 1:
+        raise FusionInputError('schema')
+    return number
+
+
+def _model_boundary(geometry):
+    if not geometry.boundary.is_simple:
+        return False
+    for part in shapely.get_parts(geometry):
+        if len(part.exterior.coords) < 5:
+            return False
+        for ring in [part.exterior, *part.interiors]:
+            if len(set(ring.coords[:-1])) != len(ring.coords) - 1:
+                return False
+    return True
+
+
+def _review_score(frame, row):
+    decision = frame['building_decision'].iat[row]
+    if not isinstance(decision, str) or decision not in ('pass', 'review'):
+        raise FusionInputError('schema')
+    if decision == 'review':
+        return None
+    score = _probability(frame['building_score'].iat[row])
+    threshold = _probability(frame['building_threshold'].iat[row])
+    reason = frame['building_reason'].iat[row]
+    if not isinstance(reason, str) or reason != 'supported' or not 0 < threshold < 1 or score < threshold:
+        raise FusionInputError('schema')
+    return score
+
+
+def building_supplement(input_gdf, candidate_a, candidate_b=None, candidate_c=None, candidate_d=None):
+    inputs = [('base', input_gdf), ('a', candidate_a)]
+    inputs.extend((key, frame) for key, frame in zip('bcd', [candidate_b, candidate_c, candidate_d])
+                  if frame is not None)
+    layers = _layers([frame for _, frame in inputs])
+    if _collisions(dict(enumerate(layers[0].array))):
+        raise FusionInputError('base')
+
+    ranked, reasons, groups = [], {}, []
+    offset = 0
+    required = {'building_decision', 'building_score', 'building_threshold', 'building_reason'}
+    for (key, frame), layer in zip(inputs, layers):
+        if {'review_reason', 'supplement_source', 'source_row'}.intersection(frame.columns):
+            raise FusionInputError('schema')
+        if frame.empty:
+            continue
+        if (layer.name != layers[0].name or not required.issubset(frame)
+                or (key != 'base' and 'fusion_iou' not in frame)):
+            raise FusionInputError('schema')
+        groups.append(frame.assign(supplement_source=key, source_row=np.arange(len(frame))))
+        for row, geometry in enumerate(layer.array):
+            i = offset + row
+            score = _review_score(frame, row)
+            if score is None:
+                reasons[i] = 'image_review'
+            elif not _model_boundary(geometry):
+                reasons[i] = 'boundary'
+            elif key != 'base':
+                support = _probability(frame['fusion_iou'].iat[row])
+                if support <= .5:
+                    reasons[i] = 'missing_support'
+                else:
+                    ranked.append((-support, -score, i))
+            if key == 'base' and i in reasons:
+                raise FusionInputError('base')
+        offset += len(frame)
+
+    if groups:
+        combined = pd.concat(groups, ignore_index=True)
+    else:
+        combined = input_gdf.assign(supplement_source=np.array([], dtype=object), source_row=np.array([], dtype=int))
+    # One static index, but only a previously accepted feature can block a later one.
+    shapes = combined.geometry.array
+    tree = shapely.STRtree(shapes)
+    accepted = list(range(len(input_gdf)))
+    chosen = set(accepted)
+    for _, _, i in sorted(ranked):
+        if any(j in chosen and shapes[i].relate_pattern(shapes[j], 'T********') for j in tree.query(shapes[i])):
+            reasons[i] = 'overlap'
+        else:
+            accepted.append(i)
+            chosen.add(i)
+    return _ports(combined, accepted, reasons)
 
 
 METADATA = OperatorMetadata(
     name='building_fusion', type=OperatorType.SPATIAL, category=OperatorCategory.VECTOR_PREPARATION,
-    description='建筑候选融合', brief_description='用两组已配准的实例面交叉核对候选分界。',
-    overview='保留候选墙位和属性。三组轮廓两两交并比均大于 0.5 且对应关系唯一时通过，粘连和证据不足的候选转复核。',
+    description='建筑候选融合', brief_description='用两至三组已配准的实例面交叉核对候选分界。',
+    overview='保留候选墙位和属性。候选与至少两组证据唯一对应且两两交并比均大于 0.5 时通过，粘连和证据不足的候选转复核。',
     execution_modes=['workflow'], effects=['read'],
     params=[
         OperatorParam(name='input_gdf', type='input', data_type='GeoDataFrame', description='待核对的投影建筑候选面'),
         OperatorParam(name='evidence_a', type='input', data_type='GeoDataFrame', description='第一组独立分割实例面'),
         OperatorParam(name='evidence_b', type='input', data_type='GeoDataFrame', description='第二组独立分割实例面'),
+        OperatorParam(name='evidence_c', type='input', data_type='GeoDataFrame', required=False,
+                      description='第三组独立分割实例面，提供时按最小交并比择优选两组'),
     ],
     output_ports=[
         OutputPort(name='result', type='geodataframe', description='分界一致的候选面及最小交并比'),
         OutputPort(name='review', type='geodataframe', description='需核对的原候选面及原因', is_default=False),
     ],
-    notes=['三组使用同一投影，分别来自不同分割结果。实例编号只在本图层有效。'],
+    notes=['各组使用同一投影，分别来自不同分割结果。实例编号只在本图层有效。'],
     use_cases=['核对不同采样倍率或旋转方向下的建筑分界'],
     workflow_example={'id': 'fuse', 'operator': 'building_fusion', 'depends_on': ['fit', 'east', 'west'],
                       'params': {'input_gdf': {'$ref': 'fit', 'port': 'result'},
                                  'evidence_a': {'$ref': 'east'}, 'evidence_b': {'$ref': 'west'}}},
 )
-OPERATORS = dict([register_operator(METADATA, building_fusion)])
+
+SUPPLEMENT = OperatorMetadata(
+    name='building_supplement', type=OperatorType.SPATIAL, category=OperatorCategory.VECTOR_PREPARATION,
+    description='建筑补漏', brief_description='保留基准轮廓，按分界与影像复核分数补入未覆盖的建筑。',
+    overview='基准建筑须已通过影像复核。补充候选须经建筑候选融合和影像复核。重复、低分和边界异常的面转复核。',
+    execution_modes=['workflow'], effects=['read'],
+    params=[
+        OperatorParam(name='input_gdf', type='input', data_type='GeoDataFrame', description='已通过复核的基准建筑面'),
+        *[OperatorParam(name='candidate_' + key, type='input', data_type='GeoDataFrame', required=key == 'a',
+                        description='已核对分界并完成影像复核的补充候选 ' + key.upper()) for key in 'abcd'],
+    ],
+    output_ports=[
+        OutputPort(name='result', type='geodataframe', description='基准和补入的建筑面及来源'),
+        OutputPort(name='review', type='geodataframe', description='未补入的候选面和原因', is_default=False),
+    ],
+    notes=['各组使用同一投影。按分界交并比、影像评分降序选择，同分时按输入端口和行序选择。'],
+    use_cases=['从错位窗口和多方向分割结果中补回漏提的建筑'],
+    workflow_example={'id': 'supplement', 'operator': 'building_supplement', 'depends_on': ['base', 'fused'],
+                      'params': {'input_gdf': {'$ref': 'base'}, 'candidate_a': {'$ref': 'fused', 'port': 'result'}}},
+)
+OPERATORS = dict([register_operator(METADATA, building_fusion), register_operator(SUPPLEMENT, building_supplement)])
