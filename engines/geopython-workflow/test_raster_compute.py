@@ -24,7 +24,11 @@ from operators.raster_compute import (
     raster_slope, raster_aspect, raster_hillshade, raster_contour, vector_rasterize,
     raster_focal_statistics, raster_vector_zonal_statistics, raster_proximity, raster_error_language,
 )
-from workflow_engine import execute_workflow
+from workflow_engine import GeoPythonWorkflowRunner, execute_workflow
+from operators.building_fusion import FusionInputError
+from operators.building_roof_sections import building_roof_sections
+import geopandas as gpd
+import shapely
 from operators.raster_operators import build_raster_mosaic
 from operators.raster_compute import raster_inspect, _require_self_contained_hfa
 
@@ -24048,3 +24052,146 @@ def test_registered_tiff_external_mask_survives_cog_and_missing_requires_refresh
     companion.unlink()
     with raster_workspace(), raster_error_language('en'), pytest.raises(ValueError,match='composition changed'):
         raster_load(plan)
+
+
+def _roof_files(tmp_path, *, seams=(100, 200), support=((100, 200), (100, 200)), invalid=False, trim=False):
+    paths = {}
+    crs = osr.SpatialReference()
+    crs.ImportFromEPSG(3857)
+    for suffix, shift in [('a', 0), ('b', 8)]:
+        # Two overlapping crops of a 300 x 100 roof. Use different instance IDs
+        # on either side of the valleys, but only foreground vs background counts.
+        x = np.arange(320) - 10 + shift
+        y = np.arange(120)[:, None] - 10
+        rgb = np.full((120, 320), 40, np.uint8)
+        for location in ((100, 200) if suffix == 'a' else seams):
+            rgb[:, x >= location] += 90
+        arrays = {'rgb': (rgb, gdal.GDT_Byte, 3, None)}
+        for k, key in enumerate(('instances', 'semantic')):
+            mask = np.ones_like(rgb)
+            for location in support[k]:
+                mask[:, abs(x - location) <= 4] = 0
+            if key == 'instances':
+                mask[:, x >= 100] *= 5
+            if trim:
+                mask[(x < 100) & (y >= 70)] = 0
+            if invalid and suffix == 'b' and k:
+                mask[15, 20] = 255
+            arrays[key] = (mask, gdal.GDT_Int32, 1, -1) if not k else (mask, gdal.GDT_Byte, 1, 255)
+        if trim:
+            rgb[(x < 100) & (y >= 70)] = 180
+        for key, (pixels, dtype, count, nodata) in arrays.items():
+            name = key + '_' + suffix
+            path = tmp_path / (name + '.tif')
+            ds = gdal.GetDriverByName('GTiff').Create(str(path), 320, 120, count, dtype)
+            ds.SetSpatialRef(crs)
+            ds.SetGeoTransform((shift - 10, 1, 0, 110, 0, -1))
+            for n in range(1, count + 1):
+                band = ds.GetRasterBand(n)
+                band.WriteArray(pixels)
+                if nodata is not None:
+                    band.SetNoDataValue(nodata)
+            ds = None
+            paths[name] = path
+    return paths
+
+
+def _roof_layer():
+    return gpd.GeoDataFrame({'building_score': [.8], 'review_reason': ['missing_support']},
+                            geometry=[shapely.box(0, 0, 300, 100)], crs=3857, index=[99])
+
+
+def _roof_load(paths):
+    return {name: raster_load(source_plan(path)) for name, path in paths.items()}
+
+
+@pytest.mark.parametrize('trim', [False, True])
+def test_building_roof_sections_preserve_junctions_and_drop_parent_scores(tmp_path, trim):
+    roofs = _roof_layer().rename_geometry('footprint')
+    with raster_workspace():
+        rasters = _roof_load(_roof_files(tmp_path, trim=trim))
+        result = building_roof_sections(roofs, **rasters)
+        candidates = result['candidates']
+        assert list(candidates) == ['roof_row', 'roof_part', 'footprint']
+        assert candidates.roof_part.tolist() == [0, 1, 2] and candidates.roof_row.tolist() == [0]*3
+        assert result['review'].empty and candidates.crs == roofs.crs
+        assert candidates.area.tolist() == pytest.approx([7000 if trim else 10000, 10000, 10000], abs=210)
+        a, b, c = candidates.geometry
+        assert a.touches(b) and b.touches(c) and candidates.is_valid.all()
+        assert all(roofs.geometry.iloc[0].covers(p) for p in candidates.geometry)
+        reverse = roofs.set_geometry(roofs.geometry.reverse())
+        assert building_roof_sections(reverse, **rasters)['candidates'].equals(candidates)
+
+
+@pytest.mark.parametrize('options,reason', [
+    ({'seams': (105, 225)}, 'unstable'),
+    ({'seams': ()}, 'unstable'),
+    ({'support': ((100,), (200,))}, 'missing_support'),
+    ({'invalid': True}, 'sampling'),
+])
+def test_building_roof_sections_keep_unresolved_originals(tmp_path, options, reason):
+    roofs = _roof_layer()
+    with raster_workspace():
+        result = building_roof_sections(roofs, **_roof_load(_roof_files(tmp_path, **options)))
+    assert result['candidates'].empty
+    assert result['review'].equals(roofs.assign(roof_reason=reason))
+
+
+def test_building_roof_sections_validate_inputs_and_do_not_fill_holes(tmp_path):
+    roofs = _roof_layer()
+    with raster_workspace():
+        args = _roof_load(_roof_files(tmp_path))
+        for change, code in [({'rgb_b': args['rgb_a']}, 'roof_grid'),
+                             ({'rgb_b': 'file.tif'}, 'roof_grid'),
+                             ({'semantic_a': args['instances_a']}, 'roof_bands'),
+                             ({name + '_b': args[name + '_a'] for name in ('rgb', 'semantic', 'instances')}, 'repeat')]:
+            with pytest.raises(FusionInputError) as err:
+                building_roof_sections(roofs, **{**args, **change})
+            assert err.value.code == code
+        for bad in (roofs.to_crs(4326), roofs.to_crs(32650), roofs.assign(roof_reason='old')):
+            with pytest.raises(FusionInputError):
+                building_roof_sections(bad, **args)
+        hole = roofs.geometry.iloc[0].difference(shapely.box(2, 2, 4, 4))
+        shapes = [hole, shapely.Polygon([(0, 0), (280, 0), (300, 100), (0, 100)]),
+                  shapely.box(0, 0, 300, 50), shapely.box(-30, 0, 270, 100)]
+        review = building_roof_sections(gpd.GeoDataFrame(geometry=shapes, crs=3857), **args)['review']
+        assert list(review.roof_reason) == ['shape', 'shape', 'sampling', 'sampling']
+        assert list(review.geometry) == shapes
+    with raster_workspace(), pytest.raises(FusionInputError):
+        building_roof_sections(roofs, **args)
+
+
+def test_building_roof_sections_discovery_and_workflow(tmp_path):
+    spec = next(op for op in list_operators() if op['name'] == 'building_roof_sections')
+    assert spec['attributes']['resource_groups'] == ['raster']
+    assert spec['effects'] == ['read'] and spec['execution_modes'] == ['workflow']
+    assert [port['name'] for port in spec['output_ports']] == ['candidates', 'review']
+    paths = _roof_files(tmp_path)
+    assert {p['name'] for p in spec['parameters'] if p['type'] == 'raster' and p['required']} == set(paths)
+    _roof_layer().to_file(tmp_path / 'input.geojson', index=False)
+    tasks = [dict(id='input_gdf', operator='load', depends_on=[],
+                  params=dict(connection_info={'mount_path': str(tmp_path)}, path='input.geojson'))]
+    tasks.extend(dict(id=name, operator='raster_load', depends_on=[], params={'access_plan': source_plan(path)})
+                 for name, path in paths.items())
+    tasks.append(spec['detailed_description']['workflow_example'])
+    for port in ('candidates', 'review'):
+        tasks.append(dict(id=port, operator='get_area', depends_on=['sections'],
+                          params={'input_gdf': {'$ref': 'sections', 'port': port}}))
+    outputs = GeoPythonWorkflowRunner().execute({'tasks': tasks}).all_results
+    assert len(json.loads(outputs['candidates'])['features']) == 3
+    assert json.loads(outputs['review'])['features'] == []
+
+
+def test_building_roof_sections_require_complete_support_in_one_window(tmp_path):
+    a, b = tmp_path / 'first', tmp_path / 'second'
+    a.mkdir()
+    b.mkdir()
+    with raster_workspace():
+        left = _roof_load(_roof_files(a, support=((100, 200), (100,))))
+        right = _roof_load(_roof_files(b, support=((200,), (100, 200))))
+        args = {name: (left if name.endswith('_a') else right)[name] for name in left}
+        roofs = _roof_layer()
+        result = building_roof_sections(roofs, **args)
+        assert result['candidates'].empty and result['review'].roof_reason.tolist() == ['missing_support']
+        args['instances_b'] = left['instances_b']
+        assert len(building_roof_sections(roofs, **args)['candidates']) == 3
