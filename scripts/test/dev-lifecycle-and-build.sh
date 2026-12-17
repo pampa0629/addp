@@ -767,6 +767,9 @@ ROOT_DIR="$FIXTURE_ROOT"
 source "$ROOT_DIR/scripts/dev/lifecycle-lock.sh"
 addp_acquire_lifecycle_lock start "$@"
 [ "$FIXTURE_SERVICE_CLIENT_SECRET" = synthetic ]
+[ -z "${ADDP_ONLINE_TEST_USER_ACCESS_TOKEN+x}${ADDP_TEST_MYSQL_DSN+x}" ]
+[ "$ADDP_ONLINE_ENV_FILE" = /fixture/online.env ]
+[ "$ADDP_ONLINE_SECRET_DIR" = /fixture/private ]
 [ "$ADDP_HOST_NODE_NAME" = fixture-host-node ]
 [ "$ADDP_HOST_NODE_IPS" = '192.0.2.7,2001:db8::1' ]
 echo "start $*" >> "$ROOT_DIR/events"
@@ -808,6 +811,8 @@ case "$FAIL_PHASE" in coverage) exit 1;; coverage-error) exit 2;; esac
     env.update(ADDP_DATABASE_RUNTIME_USER='fixture-runtime', ADDP_DATABASE_RUNTIME_PASSWORD='fixture-password',
                FIXTURE_SERVICE_CLIENT_SECRET='synthetic', ADDP_ONLINE_HOST='0', PATH=str(root / 'tools') + os.pathsep + env['PATH'], FIXTURE_ROOT=str(root),
                AI_WORKFLOW_SERVICE_CLIENT_SECRET={'ai-missing': '', 'ai-short': 'short-fixture'}.get(failure, 'x'*32),
+               ADDP_ONLINE_TEST_USER_ACCESS_TOKEN='fixture', ADDP_TEST_MYSQL_DSN='fixture',
+               ADDP_ONLINE_ENV_FILE='/fixture/online.env', ADDP_ONLINE_SECRET_DIR='/fixture/private',
                FIXTURE_RUNTIMES=' '.join(runtimes), FAIL_PHASE=failure,
                ALLOW_SWAGGER_FAILURE='1', SWAGGER_COVERAGE_WARN_ONLY='1',
                MEILISEARCH_PORT='17700', SERVICE_HOST='localhost')
@@ -1073,13 +1078,14 @@ addp_runtime_log_preflight() {{ ! addp_runtime_logs_enabled || [[ "$MODE" != inv
 addp_metrics_preflight() {{ ! addp_metrics_enabled || [[ "$MODE" != invalid-metrics ]]; }}
 ''')
         (scripts / 'up.sh').write_text('''#!/bin/bash
+[[ "$ADDP_ONLINE_ENV_FILE" == /fixture/online.env && -z "${ADDP_ONLINE_SECRET_DIR+x}" ]] || exit 1
 printf 'up\n' >> "$ROOT_DIR/infra-up-calls"
 [[ "$MODE" != core-failed ]]
 ''')
         environment = {**os.environ, 'ROOT_DIR': str(workspace), 'MODE': mode, 'START_ALL': 'false',
                        'ADDP_OBSERVABILITY_LOGS_ENABLED': logs,
                        'ADDP_OBSERVABILITY_METRICS_ENABLED': metrics}
-        result = subprocess.run(['bash', '-c', 'set -euo pipefail\nYELLOW= GREEN= RED= NC=\n' + phase +
+        result = subprocess.run(['bash', '-c', 'set -euo pipefail\nYELLOW= GREEN= RED= NC=\nexport -n ADDP_ONLINE_ENV_FILE=/fixture/online.env ADDP_ONLINE_SECRET_DIR=/fixture/private\n' + phase +
                                  '\nprintf "optional_result=%s\\n" "$infra_optional_result"\nprintf "optional_failures=%s\\n" "${infra_optional_failures[*]-}"\n'],
                                 env=environment, cwd=workspace, capture_output=True, text=True, timeout=5)
         assert calls.exists() == (mode in ['cold', 'core-failed']), (logs, metrics, mode, result.stdout, result.stderr)

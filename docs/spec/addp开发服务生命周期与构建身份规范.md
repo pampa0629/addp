@@ -213,6 +213,8 @@ Quality 复用既有 bounded claim、独立 Worker ID 与租约，不改变任�
 
 专用 Runner 在启动 Infra 和应用时保留部署配置。单独执行的业务夹具、浏览器安装与验收命令不继承机器凭据。
 
+验收用户、令牌和测试数据源凭据只供验收流程使用。`start.sh`、`restart.sh` 每次读入配置后，以及直接调用进程启动适配器时，按同一规则移除 `ADDP_ONLINE_*`、`ADDP_TEST_*` 和模块的 `*_TEST_DSN` 等测试凭据。仅保留部署模式、验收标志、产物目录、PG 对照组和编排观察所需的控制项。重启交接保留两个路径，冷启动 Infra 单独接收 `ADDP_ONLINE_ENV_FILE`，模块声明发布单独接收 `ADDP_ONLINE_SECRET_DIR`。业务进程不继承这两个路径。上层验收进程的登录、数据准备和清理输入保持不变。
+
 原生开发已导出根配置，启动器设置 `ADDP_DEV_ENV_READY=1`，Go 的 `LoadEnv` 仍设置项目根目录，但不再补读根配置。Online 入口禁止根 `.env`，不设置原生开发标记和本地 Worker 领取观察标记。
 
 原生开发、专用 Runner 和 GitHub Hosted 的 Python Runtime 依赖安装、原生工具检查、应用预导入及重启时的 OpenAPI 生成与校验均不接收机器凭据。启动器仅在执行 GeoPython、Spark、Model3D、PointCloud 和 Document 服务时分别导出各自的 `*_WORKFLOW_SERVICE_CLIENT_SECRET`。Math 与 Manager 的 Raster Mosaic Runtime 不接收机器凭据。Agent 和 Copilot 在依赖准备完成后，分别由既有日志启动器传递自身的机器身份。GeoPython 主进程、应用 Worker 及 Spark 应用收到 `ADDP_DEV_ENV_READY=1` 后不再搜索或加载根 `.env`。

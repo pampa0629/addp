@@ -4,7 +4,6 @@ import os
 import importlib.util
 import json
 from pathlib import Path
-import shlex
 import shutil
 import subprocess
 import tempfile
@@ -137,18 +136,18 @@ addp_metrics_enabled() { return 0; }
 addp_metrics_preflight() { return 0; }
 addp_infra_read_actual_ports() { POSTGRES_PORT=25432; REDIS_PORT=26379; MINIO_API_PORT=19000; }
 ''')
+            # exec bash resolves a script on disk, not a function in the parent shell.
+            (utility.parent / "up.sh").write_text('''set -eu
+[ "$#" = 0 ] && [ "$0" = "$ROOT_DIR/scripts/infra/up.sh" ] || exit 99
+echo infra-up
+exit "$TEST_UP_EXIT"
+''')
             harness = '''set -eu
 YELLOW='' GREEN='' RED='' NC=''
-ROOT_DIR=''' + shlex.quote(str(root)) + '''
-bash() {
-  [ "$#" = 1 ] && [ "$1" = "$ROOT_DIR/scripts/infra/up.sh" ] || return 99
-  echo infra-up
-  return "$TEST_UP_EXIT"
-}
 '''
             return subprocess.run(
                 ["bash"], input=harness + block, capture_output=True, text=True, timeout=5,
-                env=dict(os.environ, SCRIPT_DIR=str(REPOSITORY / "scripts/dev"),
+                env=dict(PATH=os.environ["PATH"], ROOT_DIR=str(root), SCRIPT_DIR=str(REPOSITORY / "scripts/dev"),
                          TEST_INFRA_READY=str(int(ready)), TEST_UP_EXIT=str(up_exit)),
             )
 
@@ -170,6 +169,7 @@ bash() {
     def test_missing_falkordb_start_failure_stops_before_backends(self):
         result = self.run_check(ready=False, up_exit=1)
         self.assertNotEqual(0, result.returncode)
+        self.assertEqual(1, result.stdout.splitlines().count("infra-up"))
         self.assertIn("基础设施启动失败", result.stdout)
         self.assertNotIn("基础设施启动完成", result.stdout)
 
