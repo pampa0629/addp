@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/addp/common/infra/database"
 	"github.com/addp/develop/backend/internal/models"
 	"gorm.io/gorm"
 )
@@ -14,22 +15,22 @@ func NewCatalogResourceRepository(db *gorm.DB) *CatalogResourceRepository {
 	return &CatalogResourceRepository{db: db}
 }
 
-func (r *CatalogResourceRepository) ListChanges(ctx context.Context, tenantID, afterID int64, limit int) ([]models.CatalogResourceChangeRow, error) {
+func (r *CatalogResourceRepository) ListChanges(ctx context.Context, tenantID, afterSeq int64, limit int) ([]models.CatalogResourceChangeRow, error) {
 	var rows []models.CatalogResourceChangeRow
 	err := r.db.WithContext(ctx).Raw(`
-		SELECT id, tenant_id, source_type, source_identity, operation, snapshot, observed_at
+		SELECT feed_seq, id, tenant_id, source_type, source_identity, operation, snapshot, observed_at
 		FROM develop.catalog_resource_changes
-		WHERE tenant_id = ? AND id > ?
-		ORDER BY id ASC
+		WHERE tenant_id = ? AND feed_seq > ?
+		ORDER BY feed_seq ASC
 		LIMIT ?
-	`, tenantID, afterID, limit).Scan(&rows).Error
+	`, tenantID, afterSeq, limit).Scan(&rows).Error
 	if err != nil {
 		return nil, fmt.Errorf("list Develop catalog resource changes: %w", err)
 	}
 	return rows, nil
 }
 
-func (r *CatalogResourceRepository) ListReusableDevTasks(ctx context.Context, tenantID int64, ids []int64) ([]models.DevTask, error) {
+func (r *CatalogResourceRepository) listReusableDevTasks(ctx context.Context, tenantID int64, ids []int64) ([]models.DevTask, error) {
 	var rows []models.DevTask
 	if len(ids) == 0 {
 		return rows, nil
@@ -52,7 +53,7 @@ func (r *CatalogResourceRepository) LatestChangeVersions(ctx context.Context, te
 		Version        int64
 	}
 	if err := r.db.WithContext(ctx).Raw(`
-		SELECT source_identity, MAX(id) AS version
+		SELECT source_identity, MAX(feed_seq) AS version
 		FROM develop.catalog_resource_changes
 		WHERE tenant_id = ? AND source_type = ? AND source_identity IN ?
 		GROUP BY source_identity
@@ -63,4 +64,23 @@ func (r *CatalogResourceRepository) LatestChangeVersions(ctx context.Context, te
 		versions[row.SourceIdentity] = row.Version
 	}
 	return versions, nil
+}
+
+func (r *CatalogResourceRepository) ListReusableDevTasksWithVersions(ctx context.Context, tenantID int64, ids []int64) ([]models.DevTask, map[int64]int64, error) {
+	var rows []models.DevTask
+	var versions map[int64]int64
+	err := database.ReadSnapshot(ctx, r.db, func(tx *gorm.DB) error {
+		view := NewCatalogResourceRepository(tx)
+		var err error
+		rows, err = view.listReusableDevTasks(ctx, tenantID, ids)
+		if err != nil {
+			return err
+		}
+		versions, err = view.LatestChangeVersions(ctx, tenantID, ids)
+		return err
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return rows, versions, nil
 }

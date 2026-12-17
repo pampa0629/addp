@@ -26,7 +26,7 @@ func TestCatalogResourceRoutesRequireCatalogServiceAndResolvePublishedApplicatio
 	for _, statement := range []string{
 		`ATTACH DATABASE ':memory:' AS workbench`,
 		`CREATE TABLE workbench.catalog_resource_changes (
-			id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id INTEGER NOT NULL, source_type TEXT NOT NULL,
+			id INTEGER PRIMARY KEY AUTOINCREMENT, feed_seq INTEGER NOT NULL DEFAULT 42, tenant_id INTEGER NOT NULL, source_type TEXT NOT NULL,
 			source_identity TEXT NOT NULL, operation TEXT NOT NULL, snapshot JSON NOT NULL, observed_at DATETIME NOT NULL)`,
 		`CREATE TABLE workbench.data_applications (
 			id TEXT NOT NULL, tenant_id INTEGER NOT NULL, publication_status TEXT NOT NULL,

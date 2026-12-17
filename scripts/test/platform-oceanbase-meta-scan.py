@@ -152,7 +152,15 @@ def observe(private, evidence, gateway, observer, source, source_address, sha, r
     claim.require(facts["engine_id"] == str(engine_id) and facts["item_fingerprint"] == fingerprint
                   and facts["full_name"] == name and facts["item_type"] == "table"
                   and facts["basis_state"] == "complete", "Gateway did not read back the persisted Meta item")
-    report.update(item=item, gateway_readback=200, phase="complete", result="passed")
+    feed, = read_sql(f"""
+        SELECT JSON_OBJECT('total',COUNT(*),'first_seq',MIN(c.feed_seq),'last_seq',MAX(c.feed_seq),
+                           'position',MAX(p.last_seq),'matching',SUM(c.source_identity='{fingerprint}'))
+        FROM meta.data_item_changes c JOIN meta.catalog_feed_position p ON p.tenant_id=c.tenant_id
+        WHERE c.tenant_id={tenant}
+    """)
+    claim.require(feed["first_seq"] == 1 and feed["last_seq"] == feed["position"] == feed["total"]
+                  and feed["matching"] > 0, "scanned item and tenant Catalog sequence differ")
+    report.update(item=item, catalog_feed=feed, gateway_readback=200, phase="complete", result="passed")
 
 
 if __name__ == "__main__":

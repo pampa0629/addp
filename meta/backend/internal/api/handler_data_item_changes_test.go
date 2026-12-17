@@ -20,7 +20,7 @@ import (
 func TestDataItemChangesRouteRequiresCatalogServiceAndTenantPermission(t *testing.T) {
 	db := metatest.OpenMetadataDB(t)
 	if err := db.Exec(`CREATE TABLE meta.data_item_changes (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		id INTEGER PRIMARY KEY AUTOINCREMENT, feed_seq INTEGER NOT NULL DEFAULT 1,
 		tenant_id INTEGER NOT NULL,
 		item_id INTEGER NOT NULL,
 		source_identity TEXT NOT NULL,

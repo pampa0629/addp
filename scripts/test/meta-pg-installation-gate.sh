@@ -92,16 +92,37 @@ SQL
     test -s "$work/prior"
 fi
 "$work/meta-server" prepare-database
-[[ "$(dba -c 'SELECT version FROM meta.startup_schema_revision')" == 10 ]]
+[[ "$(dba -c 'SELECT version FROM meta.startup_schema_revision')" == 11 ]]
 dba -c 'ALTER ROLE meta_install SET default_transaction_read_only TO on'
 "$work/meta-server" prepare-database
 dba -c 'ALTER ROLE meta_install RESET default_transaction_read_only'
 if [[ "$mode" == --upgrade ]]; then
     [[ "$(dba -c "SELECT count(*) FROM meta.lineage_service_publication_times WHERE tenant_id=9 AND service_id=71 AND service_updated_at='2026-01-01 00:00:00+00'")" == 1 ]]
+    [[ "$(dba -c 'SELECT count(*) FROM meta.data_item_changes WHERE tenant_id=9 AND feed_seq<>id')" == 0 ]]
+    [[ "$(dba -c 'SELECT last_seq=(SELECT max(feed_seq) FROM meta.data_item_changes WHERE tenant_id=9) FROM meta.catalog_feed_position WHERE tenant_id=9')" == t ]]
     prior_facts > "$work/current"
     cmp "$work/prior" "$work/current"
-    echo 'Released PG v7 Backend -> deployment revision 10: item ID, Catalog cursor and tenant basis preserved.'
+    echo 'Released PG v7 Backend -> deployment revision 11: item ID, Catalog cursor and tenant basis preserved.'
 fi
+# One bulk statement, no application loop. Rollback must undo the allocation too.
+dba <<'SQL'
+BEGIN;
+SAVEPOINT empty_feed;
+INSERT INTO meta.data_item_changes (tenant_id,item_id,source_identity,operation,snapshot)
+ SELECT 71717,n,n::text,'upsert','{}'::jsonb FROM generate_series(1,5000) n;
+DO $$ BEGIN
+ IF (SELECT COUNT(DISTINCT feed_seq) FROM meta.data_item_changes WHERE tenant_id=71717 AND feed_seq BETWEEN 1 AND 5000) <> 5000
+    OR (SELECT last_seq FROM meta.catalog_feed_position WHERE tenant_id=71717) IS DISTINCT FROM 5000
+ THEN RAISE EXCEPTION 'incorrect batch position'; END IF;
+END $$;
+ROLLBACK TO SAVEPOINT empty_feed;
+DO $$ BEGIN
+ IF EXISTS(SELECT FROM meta.catalog_feed_position WHERE tenant_id=71717)
+    OR EXISTS(SELECT FROM meta.data_item_changes WHERE tenant_id=71717)
+ THEN RAISE EXCEPTION 'sequence survived rollback'; END IF;
+END $$;
+ROLLBACK;
+SQL
 echo 'Meta installation and repeat preparation completed against PostgreSQL with the System parent key owned separately.'
 export ADDP_TEST_META_WORKER_PASSWORD ADDP_TEST_META_SOURCE_PASSWORD
 ADDP_TEST_META_WORKER_PASSWORD=$(openssl rand -hex 24)
@@ -151,8 +172,9 @@ docker exec -e PGPASSWORD="$ADDP_TEST_META_WORKER_PASSWORD" "$name" psql -h127.0
 [[ "$(dba -c "SELECT count(*) FROM meta.lineage_service_dependencies WHERE service_id=77 AND status='stale' AND updated_at>'2001-01-01'")" == 1 ]]
 (cd "$root/meta/backend" && GOWORK=off go build -o "$work/meta-worker" ./cmd/worker)
 export ADDP_DATABASE_RUNTIME_USER=meta_gate_worker ADDP_DATABASE_RUNTIME_PASSWORD="$ADDP_TEST_META_WORKER_PASSWORD"
-(cd "$root/meta/backend" && ADDP_TEST_LINEAGE_CONCURRENCY=1 GOWORK=off go test ./internal/service -run '^TestLineageProjectionConcurrency$' -count=1 -timeout=60s -v) | tee "$work/lineage-concurrency.log"
+(cd "$root/meta/backend" && ADDP_TEST_LINEAGE_CONCURRENCY=1 ADDP_TEST_CATALOG_FEED=1 GOWORK=off go test ./internal/service -run '^Test(LineageProjectionConcurrency|CatalogFeedConcurrentAppend)$' -count=1 -timeout=60s -v) | tee "$work/lineage-concurrency.log"
 grep -q '^--- PASS: TestLineageProjectionConcurrency ' "$work/lineage-concurrency.log"
+grep -q '^--- PASS: TestCatalogFeedConcurrentAppend ' "$work/lineage-concurrency.log"
 dba <<'SQL'
 CREATE TABLE public.ddl_seen(command text);
 CREATE FUNCTION public.note_ddl() RETURNS event_trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$

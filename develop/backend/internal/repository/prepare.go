@@ -12,7 +12,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const SchemaVersion = 3
+const SchemaVersion = 4
 
 //go:embed tables.mysql.sql
 var mysqlTables string
@@ -69,5 +69,8 @@ func prepareMySQL(db *gorm.DB) error {
 			return err
 		}
 	}
-	return schema.CheckMySQLTriggers(db, append([]string{cleanup.MySQLResultUpdateGuard}, strings.Split(strings.TrimSuffix(strings.TrimSpace(catalogTriggers), "$$"), "$$\n\n")...))
+	if err := schema.PrepareMySQLCatalogFeed(db, "develop"); err != nil {
+		return err
+	}
+	return schema.CheckMySQLTriggers(db, schema.MySQLCatalogTriggers("develop", append([]string{cleanup.MySQLResultUpdateGuard}, strings.Split(strings.TrimSuffix(strings.TrimSpace(catalogTriggers), "$$"), "$$\n\n")...)))
 }

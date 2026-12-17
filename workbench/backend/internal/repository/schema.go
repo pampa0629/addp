@@ -10,7 +10,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const SchemaVersion int64 = 1
+const SchemaVersion int64 = 2
 
 //go:embed tables.mysql.sql
 var mysqlTables string
@@ -20,13 +20,16 @@ var mysqlCatalogTrigger string
 
 func Migrate(db *gorm.DB) error {
 	if db.Dialector.Name() == "mysql" {
-		triggers := []string{mysqlCatalogTrigger}
+		triggers := schema.MySQLCatalogTriggers("workbench", []string{mysqlCatalogTrigger})
 		applied := false
 		err := schema.MigrateMySQL(db, "workbench", SchemaVersion, func(conn *gorm.DB) error {
 			for _, ddl := range strings.Split(strings.TrimSuffix(strings.TrimSpace(mysqlTables), ";"), ";") {
 				if err := conn.Exec(ddl).Error; err != nil {
 					return err
 				}
+			}
+			if err := schema.PrepareMySQLCatalogFeed(conn, "workbench"); err != nil {
+				return err
 			}
 			applied = true
 			return schema.CheckMySQLTriggers(conn, triggers)
@@ -39,6 +42,9 @@ func Migrate(db *gorm.DB) error {
 	return schema.Migrate(db, "workbench", SchemaVersion, func(tx *gorm.DB) error {
 		if err := tx.AutoMigrate(&models.DataApplication{}, &models.DataApplicationRevision{}, &models.CatalogResourceChangeRow{}, &models.ResourceAccessRule{}); err != nil {
 			return fmt.Errorf("auto migrate workbench schema: %w", err)
+		}
+		if err := schema.PreparePostgresCatalogFeed(tx, "workbench"); err != nil {
+			return err
 		}
 		statements := []string{
 			`ALTER TABLE workbench.data_applications DROP CONSTRAINT IF EXISTS ck_workbench_data_applications_status`,
@@ -74,10 +80,6 @@ func Migrate(db *gorm.DB) error {
 			`INSERT INTO workbench.data_migrations (version, name)
 			VALUES (2026082801, 'remove_workbench_view_intermediate_resource')
 			ON CONFLICT (version) DO NOTHING`,
-			`CREATE INDEX IF NOT EXISTS idx_workbench_catalog_changes_tenant_id
-				ON workbench.catalog_resource_changes (tenant_id, id)`,
-			`CREATE INDEX IF NOT EXISTS idx_workbench_catalog_changes_source
-				ON workbench.catalog_resource_changes (tenant_id, source_type, source_identity, id DESC)`,
 			`INSERT INTO workbench.catalog_resource_changes (
 				tenant_id, source_type, source_identity, operation, snapshot, observed_at
 			)

@@ -10,7 +10,7 @@ import (
 )
 
 const mysqlScanChangesOwner = "meta_scan_changes"
-const mysqlScanChangesVersion int64 = 1
+const mysqlScanChangesVersion int64 = 2
 
 //go:embed mysql_scan_changes/*.sql
 var mysqlScanChangesDDL embed.FS
@@ -72,7 +72,7 @@ func mysqlFactTriggers() []string {
 			triggers = append(triggers, header+"BEGIN\n"+body+"\nEND")
 		}
 	}
-	return triggers
+	return schema.MySQLCatalogTriggers("meta", triggers)
 }
 
 // MigrateMySQLScanChanges publishes its revision only after the DBA installs the
@@ -93,8 +93,15 @@ func MigrateMySQLScanChanges(db *gorm.DB) error {
 				return fmt.Errorf("install %s: %w", file.Name(), err)
 			}
 		}
+		if err := schema.PrepareMySQLCatalogFeed(conn, "meta"); err != nil {
+			return err
+		}
 		return schema.CheckMySQLTriggers(conn, triggers)
-	}, func(tx *gorm.DB, _ int64) error {
+	}, func(tx *gorm.DB, installed int64) error {
+		// The v1 generation and authorization basis belong to the existing tenant.
+		if installed != 0 {
+			return nil
+		}
 		if err := tx.Exec("INSERT INTO meta.authorization_basis_generation(singleton,generation) VALUES(1,UUID())").Error; err != nil {
 			return err
 		}

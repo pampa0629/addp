@@ -11,7 +11,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const SchemaVersion = 1
+const SchemaVersion = 2
 
 //go:embed tables.mysql.sql
 var mysqlTables string
@@ -64,5 +64,8 @@ func prepareMySQL(db *gorm.DB) error {
 			triggers = append(triggers, fmt.Sprintf("CREATE TRIGGER IF NOT EXISTS catalog_%s_%s\nAFTER %s ON %s FOR EACH ROW\nINSERT INTO catalog_resource_changes (tenant_id,source_type,source_identity,operation,resource_version,snapshot,observed_at) VALUES (%s.tenant_id,'%s',%s.id,'%s',%s.version,JSON_MERGE_PATCH(JSON_OBJECT(),JSON_OBJECT(%s)),CURRENT_TIMESTAMP(6))", group.parent, strings.ToLower(event), event, group.parent, record, group.kind, record, operation, record, fields))
 		}
 	}
-	return schema.CheckMySQLTriggers(db, triggers)
+	if err := schema.PrepareMySQLCatalogFeed(db, "model"); err != nil {
+		return err
+	}
+	return schema.CheckMySQLTriggers(db, schema.MySQLCatalogTriggers("model", triggers))
 }
