@@ -586,6 +586,11 @@ RUNTIME_SUITES = {
     "supermap-workflow-core-tests": "supermap-workflow", "raster-mosaic-runtime-tests": "raster-mosaic-runtime",
     "document-workflow-tests": "document-workflow", "pointcloud-workflow-tests": "pointcloud-workflow",
 }
+PYTHON_GATES = {
+    "common-python-tests": ("common_python", "test-common-python", "3.11"),
+    "agent-offline-evaluation": ("agent", "test-agent-eval", "3.12"),
+    "copilot-tests": ("copilot", "test-copilot", "3.11"),
+}
 GO_STEPS = {
     "go": ("Run all tracked Go module tests", "test-go"),
     "cdc": ("Verify the CDC source lease with the JVM receiver", "test-transfer-cdc-source-guard"),
@@ -594,7 +599,7 @@ GO_STEPS = {
 
 def platform_pr_gates(workflow: dict, services: list[str]) -> dict[str, tuple[str, str, set[str]]]:
     gates = {}
-    names = [*RUNTIME_SUITES, "go-tests", "system-go-ci-runner", "develop-go-ci-runner",
+    names = [*RUNTIME_SUITES, *PYTHON_GATES, "go-tests", "system-go-ci-runner", "develop-go-ci-runner",
              "transfer-go-ci-runner", "connect-cdc-authorization"]
     if services and image_workflow_inputs(workflow):
         names.append("product-build")
@@ -608,6 +613,22 @@ def platform_pr_gates(workflow: dict, services: list[str]) -> dict[str, tuple[st
         required = {step["name"] for step in steps}
         if len(required) != len(steps):
             continue
+        if name in PYTHON_GATES:
+            _, target, _ = PYTHON_GATES[name]
+            if len(steps) != 4 or any("if" in step for step in steps[:-1]):
+                continue
+            checkout, prepare, test, summary = steps
+            if (not checkout.get("uses", "").startswith("actions/checkout@")
+                    or prepare.get("uses") != "./.github/actions/prepare-python-gate"
+                    or test.get("run") != "make " + target
+                    or summary.get("uses") != "./.github/actions/ci-gate-summary"):
+                continue
+            if name == "copilot-tests":
+                image = job.get("services", {}).get("postgres", {}).get("image", "")
+                if (not re.fullmatch(r"postgres:15@sha256:[a-f0-9]{64}", image)
+                        or not test.get("env", {}).get("COPILOT_POSTGRES_TEST_DSN")):
+                    continue
+                required.update({"Initialize containers", "Stop containers"})
         if name.endswith("-go-ci-runner") or name == "connect-cdc-authorization":
             owner = name.removesuffix("-go-ci-runner")
             setup = "Set up JVM" if name == "connect-cdc-authorization" else "Set up Node.js"
@@ -629,6 +650,43 @@ def platform_pr_gates(workflow: dict, services: list[str]) -> dict[str, tuple[st
 def verified_platform_outputs(repository: Path, name: str, steps: list[dict], logs: str,
                               services: list[str]) -> list[str]:
     commands = re.findall(r"(?m)^\S+Z ##\[group\]Run make ([^\r\n]+)\r?$", logs)
+    if name in PYTHON_GATES:
+        key, target, version = PYTHON_GATES[name]
+        versions = re.findall(r"(?m)^\S+Z Successfully set up CPython \((\d+\.\d+)\.\d+\)\r?$", logs)
+        if commands != [target] or versions != [version]:
+            return []
+        if name == "agent-offline-evaluation":
+            reports = re.findall(r'(?m)^\S+Z (\{"schema":"addp\.agent-evaluation-gate/v2",[^\r\n]*\})\r?$', logs)
+            if len(reports) != 1:
+                return []
+            try:
+                report = json.loads(reports[0])
+            except ValueError:
+                return []
+            checks = report.get("checks")
+            source = report.get("source")
+            revisions = re.findall(r"(?m)^\S+Z \[command\][^\r\n]*\bgit log -1 --format=%H\r?\n\S+Z ([a-f0-9]{40})\r?$", logs)
+            if (report.get("mode") != "offline" or report.get("status") != "passed" or report.get("failures") != []
+                    or not isinstance(source, dict) or source.get("worktree_dirty") is not False
+                    or revisions != [source.get("revision")] or not isinstance(checks, list)
+                    or any(not isinstance(c, dict) or c.get("status") != "passed" for c in checks)
+                    or [c.get("name") for c in checks] != [
+                        "scenario_contracts", "agent_evaluation_and_persistence", "common_python",
+                    ]):
+                return []
+        else:
+            # Common Python allows one optional GeoPandas skip. Copilot needs the live database.
+            results = re.findall(r"(?m)^\S+Z ([1-9]\d* passed(?:, 1 skipped)?(?:, \d+ (?:warnings?|subtests passed))*)"
+                                 r" in [\d.]+s\r?$", logs)
+            if len(results) != 1:
+                return []
+            if name == "copilot-tests" and (
+                "skipped" in results[0] or not re.search(r"(?m)^\S+Z postgres service is healthy\.\r?$", logs)
+                or not re.search(r"(?m)^\S+Z +COPILOT_POSTGRES_TEST_DSN: [^\r\n]*127\.0\.0\.1:5432/addp_copilot_disposable\?", logs)
+            ):
+                return []
+        return ["python_" + key]
+
     if name in RUNTIME_SUITES:
         runtime = RUNTIME_SUITES[name]
         expected = ["test-" + runtime]
@@ -710,7 +768,7 @@ def main() -> int:
             remaining = defer_active_images(repository, registrations, image_base, head, services, active)
         else:
             remaining = services
-        # This step runs before Go and Runtime selection. Only publish verified
+        # This step runs before Go, Python and Runtime selection. Only publish verified
         # job URLs. A skipped build never advances the cumulative main baseline.
         coverage = platform_pr_coverage(
             repository, os.environ, services if image_base and remaining == services else [], image_base,

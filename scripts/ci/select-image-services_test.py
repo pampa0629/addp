@@ -571,6 +571,36 @@ class SelectImageServicesTest(unittest.TestCase):
             "    --- PASS: TestIntegrationPostgresCDCResumeSourceOffset/missing_offset (0.12s)",
             "Transfer refused resume with lost source offset; original PostgreSQL slot remains inactive",
         ]
+        report = dict(schema="addp.agent-evaluation-gate/v2", mode="offline", status="passed", failures=[],
+                      source=dict(revision=head, worktree_dirty=False),
+                      checks=[dict(name=name, status="passed") for name in (
+                          "scenario_contracts", "agent_evaluation_and_persistence", "common_python")])
+        samples["agent-offline-evaluation"] = [
+            "Successfully set up CPython (3.12.16)", "##[group]Run make test-agent-eval",
+            "[command]/usr/bin/git log -1 --format=%H", head, json.dumps(report, separators=(",", ":")),
+        ]
+        samples["common-python-tests"] = [
+            "Successfully set up CPython (3.11.18)", "##[group]Run make test-common-python",
+            "671 passed, 1 skipped, 68 subtests passed in 24.52s",
+        ]
+        samples["copilot-tests"] = [
+            "Successfully set up CPython (3.11.18)", "##[group]Run make test-copilot",
+            "postgres service is healthy.", "  COPILOT_POSTGRES_TEST_DSN: ***127.0.0.1:5432/addp_copilot_disposable?sslmode=disable",
+            "192 passed, 3 warnings in 4.43s",
+        ]
+        for name, old, new in (
+            ("agent-offline-evaluation", '"worktree_dirty":false', '"worktree_dirty":true'),
+            ("agent-offline-evaluation", '"revision":"' + head, '"revision":"' + before),
+            ("agent-offline-evaluation", '"status":"passed"', '"status":"failed"'),
+            ("common-python-tests", "3.11.18", "3.12.16"),
+            ("common-python-tests", "1 skipped", "2 skipped"),
+            ("copilot-tests", "3 warnings", "1 skipped"),
+            ("copilot-tests", "test-copilot", "test-copilot ARGS=-k"),
+        ):
+            with self.subTest(name=name, old=old):
+                logs = "".join(stamp + item + "\n" for item in samples[name])
+                self.assertIn(old, logs)
+                self.assertFalse(MODULE.verified_platform_outputs(self.repository, name, [], logs.replace(old, new), []))
         outcome = "success"
 
         def jobs(repository, evidence, workflow_name, gates):
@@ -603,6 +633,8 @@ class SelectImageServicesTest(unittest.TestCase):
             for change in ({"ADDP_CI_EVENT": "schedule"}, {"ADDP_CI_EVENT": "pull_request"}, {"GH_TOKEN": ""}):
                 self.assertFalse(MODULE.platform_pr_coverage(self.repository, env | change, [], before))
             expected = {"go": "url/go-tests", "document_workflow": "url/document-workflow-tests"}
+            expected.update(python_agent="url/agent-offline-evaluation", python_copilot="url/copilot-tests",
+                            python_common_python="url/common-python-tests")
             expected.update({owner + "_go": f"url/{owner}-go-ci-runner" for owner in owners})
             self.assertEqual(expected | {"connect": "url/" + connect},
                              MODULE.platform_pr_coverage(self.repository, env, [], None))
