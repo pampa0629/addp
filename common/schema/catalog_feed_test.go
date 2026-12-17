@@ -1,6 +1,7 @@
 package schema
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -52,6 +53,28 @@ func TestCatalogTriggerUpgradeRequiresExactPredecessor(t *testing.T) {
 		modify(&changed)
 		if matchesPredecessor(changed, want, "old") {
 			t.Fatal(changed)
+		}
+	}
+}
+
+func TestCheckedColumnDDL(t *testing.T) {
+	const alter = "ALTER TABLE data_item_changes "
+	const modify = "MODIFY COLUMN feed_seq BIGINT NOT NULL DEFAULT 0"
+	const check = "ADD CONSTRAINT ck_catalog_feed_seq CHECK (feed_seq > 0)"
+	for _, tc := range []struct {
+		change              string
+		installed, separate bool
+		want                []string
+	}{
+		{modify, false, false, []string{alter + modify + ", " + check}},
+		{modify, false, true, []string{alter + modify, alter + check}},
+		{"", false, true, []string{alter + check}},
+		{"", true, true, nil},
+		{modify, true, true, []string{alter + modify}},
+	} {
+		got := checkedColumnDDL("data_item_changes", tc.change, "ck_catalog_feed_seq", "feed_seq > 0", tc.installed, tc.separate)
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("got %v, want %v", got, tc.want)
 		}
 	}
 }

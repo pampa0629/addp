@@ -168,6 +168,20 @@ func TestPrimaryBatchSQL(t *testing.T) {
 		var rows []batchRow
 		read := batch().Order("id").Clauses(clause.Locking{Strength: "UPDATE"}).Find(&rows)
 		write := batch().Update("name", "new")
+		timedRead := database.BatchStatementTimeout(batch(), 30*time.Second).Order("id").Clauses(clause.Locking{Strength: "UPDATE"}).Find(&rows)
+		timedWrite := database.BatchStatementTimeout(batch(), 30*time.Second).Update("name", "new")
+		for original, timed := range map[*gorm.DB]*gorm.DB{read: timedRead, write: timedWrite} {
+			want := original.Statement.SQL.String()
+			if database.IsOceanBase(db) {
+				want = strings.Replace(want, " ", " /*+ QUERY_TIMEOUT(30000000) */ ", 1)
+			}
+			if timed.Error != nil || timed.Statement.SQL.String() != want {
+				t.Fatalf("%s: %s, want %s: %v", version, timed.Statement.SQL.String(), want, timed.Error)
+			}
+		}
+		if strings.Contains(batch().Find(&rows).Statement.SQL.String(), "QUERY_TIMEOUT") {
+			t.Fatal("batch timeout escaped the single statement")
+		}
 		for _, q := range []*gorm.DB{read, write} {
 			sql := q.Statement.SQL.String()
 			if q.Error != nil || strings.Contains(sql, "FORCE INDEX") != (version == "8.0.46") || !strings.Contains(sql, table+" ") ||

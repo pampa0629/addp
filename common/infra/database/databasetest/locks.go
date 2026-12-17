@@ -2,6 +2,7 @@ package databasetest
 
 import (
 	"errors"
+	"testing"
 
 	"github.com/addp/common/infra/database"
 	mysql "github.com/go-sql-driver/mysql"
@@ -35,3 +36,17 @@ func lockError(err error, number uint16, state string) bool {
 
 func LockTimeout(err error) bool { return lockError(err, 1205, "55P03") }
 func Deadlock(err error) bool    { return lockError(err, 1213, "40P01") }
+
+// LogLockWait records the actual OceanBase session budgets for an ordinary
+// write, independently of the preceding injected conflicts.
+func LogLockWait(t testing.TB, conn *gorm.DB) error {
+	if !database.IsOceanBase(conn) {
+		return nil
+	}
+	var lock, query, transaction int64
+	if err := conn.Raw("SELECT @@session.ob_trx_lock_timeout, @@session.ob_query_timeout, @@session.ob_trx_timeout").Row().Scan(&lock, &query, &transaction); err != nil {
+		return err
+	}
+	t.Logf("ordinary session lock=%d query=%d transaction=%d (us)", lock, query, transaction)
+	return nil
+}

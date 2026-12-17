@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -55,6 +56,15 @@ func TestCatalogFeedConcurrentAppend(t *testing.T) {
 		peer, reader = open(hosts[0]), open(hosts[1])
 	} else if os.Getenv("ADDP_TEST_META_PEER") != "" {
 		t.Fatal("expected OceanBase")
+	}
+	// Never lend a probe's SET SESSION settings to an ordinary writer.
+	// Both pools are private to this integration test.
+	for _, writer := range []*gorm.DB{db, peer} {
+		pool, err := writer.DB()
+		if err != nil {
+			t.Fatal(err)
+		}
+		pool.SetMaxIdleConns(0)
 	}
 	if !t.Run("inventory", func(t *testing.T) { checkInventoryWriters(t, db, peer, reader) }) {
 		return
@@ -183,22 +193,52 @@ func checkInventoryWriters(t *testing.T, first, second, observer *gorm.DB) {
 			t.Fatalf("expected %d increments, position=%d revision=%d events=%d distinct=%d", total, position-seq, revision-rev, events, distinctPositions)
 		}
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
-	defer cancel()
-	scan := func(db *gorm.DB, side int) error {
+	scan := func(ctx context.Context, db *gorm.DB, side int) error {
 		return repository.NewScanRepository(db).SoftDeleteMissingObjectItems(ctx, &roots[side], nil)
 	}
-	// Time the statement boundary, not the entire scan. The database takes
-	// its tenant locks inside the first update. Neither client interval is an
-	// engine lock timer. Do not share timing state across goroutines or pools.
+	// Synchronize before the first tenant lock. OceanBase waits explicitly,
+	// other engines enter the same critical section through the update.
+	// These are client timings, not internal lock durations.
+	explicit := database.IsOceanBase(first)
 	type traceKey struct{}
 	type trace struct {
-		synchronize     func()
-		first, returned time.Time
-		batches         int
-		err             error
+		synchronize           func()
+		wait, first, returned time.Time
+		locks                 []string
+		batches               int
+		err                   error
 	}
 	for _, pool := range []*gorm.DB{first, second} {
+		if explicit {
+			queries := pool.Callback().Query()
+			const begin, end = "test:counter_begin", "test:counter_end"
+			counter := func(tx *gorm.DB) *trace {
+				if tx.Statement.Table != "authorization_basis_revisions" && tx.Statement.Table != "catalog_feed_position" {
+					return nil
+				}
+				tr, _ := tx.Statement.Context.Value(traceKey{}).(*trace)
+				return tr
+			}
+			must(queries.Before("gorm:query").Register(begin, func(tx *gorm.DB) {
+				if tr := counter(tx); tr != nil {
+					if len(tr.locks) == 0 {
+						if tr.synchronize != nil {
+							tr.synchronize()
+						}
+						tr.wait = time.Now()
+					}
+					tr.locks = append(tr.locks, tx.Statement.Table)
+				}
+			}))
+			defer queries.Remove(begin)
+			must(queries.After("gorm:query").Register(end, func(tx *gorm.DB) {
+				if tr := counter(tx); tr != nil && tx.Error != nil {
+					tr.err = tx.Error
+					tr.returned = time.Now()
+				}
+			}))
+			defer queries.Remove(end)
+		}
 		updates := pool.Callback().Update()
 		const before, after = "test:inventory_begin", "test:inventory_end"
 		must(updates.Before("gorm:update").Register(before, func(tx *gorm.DB) {
@@ -207,10 +247,13 @@ func checkInventoryWriters(t *testing.T, first, second, observer *gorm.DB) {
 			}
 			if tr, ok := tx.Statement.Context.Value(traceKey{}).(*trace); ok {
 				if tr.batches == 0 {
-					if tr.synchronize != nil {
+					if !explicit && tr.synchronize != nil {
 						tr.synchronize()
 					}
 					tr.first = time.Now()
+					if !explicit {
+						tr.wait = tr.first
+					}
 				}
 				tr.batches++
 			}
@@ -230,8 +273,8 @@ func checkInventoryWriters(t *testing.T, first, second, observer *gorm.DB) {
 			break
 		}
 	}
-	measured := func(db *gorm.DB, side int, tr *trace) error {
-		return repository.NewScanRepository(db).SoftDeleteMissingObjectItems(context.WithValue(ctx, traceKey{}, tr), &roots[side], nil)
+	measured := func(ctx context.Context, db *gorm.DB, side int, tr *trace) error {
+		return scan(context.WithValue(ctx, traceKey{}, tr), db, side)
 	}
 	// Hold just one counter, then both via a fully staged inventory. The
 	// competing scope must get past all item and deletion locks each time.
@@ -240,6 +283,10 @@ func checkInventoryWriters(t *testing.T, first, second, observer *gorm.DB) {
 		{"catalog", "SELECT last_seq FROM meta.catalog_feed_position WHERE tenant_id=? FOR UPDATE"},
 		{"inventory", ""},
 	} {
+		// A single contended trigger can consume a full statement timeout.
+		// Do not charge that time against the next independent transaction.
+		ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
+		defer cancel()
 		held := first.WithContext(ctx).Session(&gorm.Session{DisableNestedTransaction: true}).Begin()
 		must(held.Error)
 		defer held.Rollback()
@@ -247,28 +294,40 @@ func checkInventoryWriters(t *testing.T, first, second, observer *gorm.DB) {
 			var value int
 			must(held.Raw(tc.lock, tenant).Row().Scan(&value))
 		} else {
-			must(scan(held, 0))
+			must(scan(ctx, held, 0))
 		}
 		must(second.WithContext(ctx).Connection(func(conn *gorm.DB) error {
 			if err := databasetest.SetLockWait(conn, false); err != nil {
 				return err
 			}
 			var tr trace
-			err := measured(conn.Session(&gorm.Session{NewDB: true}), 1, &tr)
-			elapsed := tr.returned.Sub(tr.first)
-			if tr.batches != 1 || !databasetest.LockTimeout(err) || !databasetest.LockTimeout(tr.err) || elapsed < 500*time.Millisecond {
-				return fmt.Errorf("%s expected first item update blocked, batches=%d elapsed=%v: scan=%v update=%v", tc.name, tr.batches, elapsed, err, tr.err)
+			err := measured(ctx, conn.Session(&gorm.Session{NewDB: true}), 1, &tr)
+			elapsed := tr.returned.Sub(tr.wait)
+			wantBatches, wantLocks := 1, ""
+			if explicit {
+				wantBatches, wantLocks = 0, "authorization_basis_revisions"
+				if tc.name == "catalog" {
+					wantLocks += ",catalog_feed_position"
+				}
 			}
-			t.Logf("%s first update timed out after %v", tc.name, elapsed)
+			if tr.batches != wantBatches || strings.Join(tr.locks, ",") != wantLocks ||
+				!databasetest.LockTimeout(err) || !databasetest.LockTimeout(tr.err) || elapsed < 500*time.Millisecond {
+				return fmt.Errorf("%s expected tenant contention, locks=%v batches=%d elapsed=%v: scan=%v statement=%v", tc.name, tr.locks, tr.batches, elapsed, err, tr.err)
+			}
+			t.Logf("%s locks=%v updates=%d timed out after %v: %v", tc.name, tr.locks, tr.batches, elapsed, tr.err)
 			return nil
 		}))
 		verify([2]bool{})
 		must(held.Rollback().Error)
+		cancel()
 		verify([2]bool{})
 	}
 
 	// Let either node be the deadlock victim. Each side owns its item lock
 	// before it requests the other resource, without sleeps or retries.
+	// Include both writers' multi-batch work and deadlock detection.
+	ctx, cancel := context.WithTimeout(t.Context(), 70*time.Second)
+	defer cancel()
 	type result struct {
 		side          int
 		cross, finish error
@@ -289,7 +348,7 @@ func checkInventoryWriters(t *testing.T, first, second, observer *gorm.DB) {
 				}
 				return conn.Session(&gorm.Session{NewDB: true, DisableNestedTransaction: true}).Transaction(func(tx *gorm.DB) error {
 					if side == 0 {
-						if err := scan(tx, 0); err != nil {
+						if err := scan(ctx, tx, 0); err != nil {
 							return err
 						}
 					} else if err := lockOther(tx); err != nil {
@@ -304,7 +363,7 @@ func checkInventoryWriters(t *testing.T, first, second, observer *gorm.DB) {
 					if side == 0 {
 						cross = lockOther(tx)
 					} else {
-						cross = scan(tx, 1)
+						cross = scan(ctx, tx, 1)
 					}
 					return cross
 				})
@@ -330,18 +389,26 @@ func checkInventoryWriters(t *testing.T, first, second, observer *gorm.DB) {
 	if !databasetest.Deadlock(a.cross) || !databasetest.Deadlock(a.finish) || b.cross != nil || b.finish != nil {
 		t.Fatalf("expected one deadlock and one commit, side %d: %v / %v, side %d: %v / %v", a.side, a.cross, a.finish, b.side, b.cross, b.finish)
 	}
-	t.Logf("deadlock resolved in %v victim=%d", time.Since(start), a.side)
+	cancel()
+	t.Logf("deadlock and surviving commit completed in %v victim=%d", time.Since(start), a.side)
 	var done [2]bool
 	done[b.side] = true
 	verify(done)
 	// Normal competing scans retry the failed inventory together. Both
 	// calls must succeed, with exactly one missing change per item.
+	retryCtx, finishRetry := context.WithTimeout(t.Context(), 40*time.Second)
+	defer finishRetry()
 	release := make(chan struct{})
 	completed := make(chan error, 2)
 	for _, db := range []*gorm.DB{first, second} {
 		go func() {
 			<-release
-			completed <- scan(db, a.side)
+			completed <- db.WithContext(retryCtx).Connection(func(conn *gorm.DB) error {
+				if err := databasetest.LogLockWait(t, conn); err != nil {
+					return err
+				}
+				return scan(retryCtx, conn.Session(&gorm.Session{NewDB: true}), a.side)
+			})
 		}()
 	}
 	start = time.Now()
@@ -351,13 +418,16 @@ func checkInventoryWriters(t *testing.T, first, second, observer *gorm.DB) {
 	must(two)
 	t.Logf("two concurrent reconciliations of %d items completed in %v", size, time.Since(start))
 	verify([2]bool{true, true})
-	must(scan(second, b.side))
+	must(scan(retryCtx, second, b.side))
 	verify([2]bool{true, true})
 
 	// Race two disjoint inventories without a manufactured lock cycle. The
 	// initial positions are fixed before either writer starts. Observe both
 	// commits only after both connections have returned.
+	finishRetry()
 	seed()
+	batchCtx, stop := context.WithTimeout(t.Context(), 70*time.Second)
+	defer stop()
 	type sample struct {
 		trace
 		side          int
@@ -372,12 +442,12 @@ func checkInventoryWriters(t *testing.T, first, second, observer *gorm.DB) {
 			var r sample
 			r.side = side
 			r.synchronize = func() { atUpdate <- struct{}{}; <-gate }
-			r.result = db.WithContext(ctx).Connection(func(conn *gorm.DB) error {
-				if err := databasetest.SetLockWait(conn, true); err != nil {
+			r.result = db.WithContext(batchCtx).Connection(func(conn *gorm.DB) error {
+				if err := databasetest.LogLockWait(t, conn); err != nil {
 					return err
 				}
 				r.start = time.Now()
-				err := measured(conn.Session(&gorm.Session{NewDB: true}), side, &r.trace)
+				err := measured(batchCtx, conn.Session(&gorm.Session{NewDB: true}), side, &r.trace)
 				r.finish = time.Now()
 				return err
 			})
@@ -390,21 +460,24 @@ func checkInventoryWriters(t *testing.T, first, second, observer *gorm.DB) {
 		case failed := <-samples:
 			close(gate)
 			<-samples
-			t.Fatalf("scope %d did not reach first update: %v", failed.side, failed.result)
-		case <-ctx.Done():
+			t.Fatalf("scope %d did not reach tenant lock: %v", failed.side, failed.result)
+		case <-batchCtx.Done():
 			close(gate)
 			<-samples
 			<-samples
-			t.Fatal(ctx.Err())
+			t.Fatal(batchCtx.Err())
 		}
 	}
 	close(gate)
 	for _, r := range []sample{<-samples, <-samples} {
 		must(r.result)
-		if r.batches < 3 || r.returned.IsZero() {
+		if explicit && strings.Join(r.locks, ",") != "authorization_basis_revisions,catalog_feed_position" {
+			t.Fatalf("unexpected lock order: %v", r.locks)
+		}
+		if r.batches != 3 || r.returned.IsZero() {
 			t.Fatalf("scope %d: missing batch timings (%d updates)", r.side, r.batches)
 		}
-		t.Logf("scope=%d rows=%d batches=%d barrier_included_before_update=%v first_update=%v first_return_to_commit_response=%v total=%v", r.side, size, r.batches, r.first.Sub(r.start), r.returned.Sub(r.first), r.finish.Sub(r.returned), r.finish.Sub(r.start))
+		t.Logf("scope=%d rows=%d batches=%d barrier_included_before_wait=%v tenant_wait=%v first_update=%v first_return_to_commit_response=%v total=%v", r.side, size, r.batches, r.wait.Sub(r.start), r.first.Sub(r.wait), r.returned.Sub(r.first), r.finish.Sub(r.returned), r.finish.Sub(r.start))
 	}
 	verify([2]bool{true, true})
 }

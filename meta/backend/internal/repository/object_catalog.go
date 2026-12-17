@@ -62,6 +62,10 @@ func (r *ScanRepository) EnsureObjectCatalogPrefixChain(
 // All batches in a scope still commit together.
 const inventoryBatchSize = 800
 
+// Competing inventories wait for all batches of the current writer. A
+// 1,601-item inventory held item locks past a ten-second statement budget.
+const inventoryStatementTimeout = 30 * time.Second
+
 // SoftDeleteMissingObjectItems reconciles the complete inventory of a bucket or prefix.
 func (r *ScanRepository) SoftDeleteMissingObjectItems(ctx context.Context, root *models.MetaNode, observed map[string]bool) error {
 	const scope = `WITH RECURSIVE scope(id) AS (
@@ -91,7 +95,7 @@ func (r *ScanRepository) SoftDeleteMissingObjectItems(ctx context.Context, root 
 				ids[i] = row.ID
 			}
 			var rows []candidate
-			if err := database.PrimaryBatch(tx, &models.MetaItem{}, ids).Select("id", "node_id", "fingerprint").
+			if err := database.BatchStatementTimeout(database.PrimaryBatch(tx, &models.MetaItem{}, ids), inventoryStatementTimeout).Select("id", "node_id", "fingerprint").
 				Where("tenant_id = ? AND engine_id = ?", root.TenantID, root.EngineID).
 				Order("id").Clauses(clause.Locking{Strength: "UPDATE"}).Find(&rows).Error; err != nil {
 				return err
@@ -110,7 +114,7 @@ func (r *ScanRepository) SoftDeleteMissingObjectItems(ctx context.Context, root 
 		slices.Sort(missing)
 		for batch := range slices.Chunk(missing, inventoryBatchSize) {
 			var prior []models.ObjectIndexDeletion
-			if err := database.PrimaryBatch(tx, &models.ObjectIndexDeletion{}, batch).Select("fingerprint", "confirmed").
+			if err := database.BatchStatementTimeout(database.PrimaryBatch(tx, &models.ObjectIndexDeletion{}, batch), inventoryStatementTimeout).Select("fingerprint", "confirmed").
 				Clauses(clause.Locking{Strength: "UPDATE"}).Order("fingerprint").Find(&prior).Error; err != nil {
 				return err
 			}
@@ -140,6 +144,19 @@ func (r *ScanRepository) SoftDeleteMissingObjectItems(ctx context.Context, root 
 				}
 			}
 		}
+		// OceanBase's nested trigger statements can time out before the
+		// outer UPDATE. Wait in trigger order only after staging all items.
+		// A first append may still need to create the tenant position.
+		if len(lockedIDs) > 0 && database.IsOceanBase(tx) {
+			for _, table := range []string{"meta.authorization_basis_revisions", "meta.catalog_feed_position"} {
+				var ids []uint
+				q := tx.Table(table).Select("tenant_id").Where("tenant_id = ?", root.TenantID)
+				if err := database.BatchStatementTimeout(q, inventoryStatementTimeout).
+					Clauses(clause.Locking{Strength: "UPDATE"}).Find(&ids).Error; err != nil {
+					return err
+				}
+			}
+		}
 		// Each locked fingerprint now has exactly one staged operation, including
 		// unconfirmed operations from earlier runs. Read it by primary key instead
 		// of building a CASE arm per pending item while tenant locks are held.
@@ -147,7 +164,7 @@ func (r *ScanRepository) SoftDeleteMissingObjectItems(ctx context.Context, root 
             WHERE d.fingerprint=meta_item.fingerprint AND d.tenant_id=meta_item.tenant_id AND d.engine_id=meta_item.engine_id)`)
 		now := time.Now()
 		for ids := range slices.Chunk(lockedIDs, inventoryBatchSize) {
-			result := database.PrimaryBatch(tx, &models.MetaItem{}, ids).
+			result := database.BatchStatementTimeout(database.PrimaryBatch(tx, &models.MetaItem{}, ids), inventoryStatementTimeout).
 				Where("tenant_id = ? AND engine_id = ?", root.TenantID, root.EngineID).
 				Updates(map[string]any{"deleted_at": now, "index_delete_operation_id": operation})
 			if result.Error != nil {

@@ -811,7 +811,7 @@ WRAPPER
         -e "ADDP_DATABASE_RUNTIME_USER=$meta_user@addp_platform" -e ADDP_MYSQL_PORT=2881 \
         -e "ADDP_MYSQL_HOST=${addresses[0]}" -e "ADDP_TEST_META_PEER=${addresses[1]}" \
         -e "ADDP_TEST_META_READER=${addresses[2]}" "${nodes[0]}" "$observer_home/service.test" \
-        -test.run '^TestCatalogFeedConcurrentAppend$' -test.v -test.timeout 90s >"$work/$stage.log" 2>&1
+        -test.run '^TestCatalogFeedConcurrentAppend$' -test.v -test.timeout 360s >"$work/$stage.log" 2>&1
       grep -F -- '--- PASS: TestCatalogFeedConcurrentAppend/inventory ' "$work/$stage.log"
       grep -F -- '--- PASS: TestCatalogFeedConcurrentAppend ' "$work/$stage.log"
     fi

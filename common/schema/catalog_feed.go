@@ -127,13 +127,21 @@ func PrepareMySQLCatalogFeed(db *gorm.DB, owner string) error {
 			return err
 		}
 	}
+	const check = "ck_catalog_feed_seq"
+	var installed int
+	if err := db.Raw(`SELECT COUNT(*) FROM information_schema.table_constraints
+ WHERE constraint_schema=DATABASE() AND table_name=? AND constraint_name=? AND constraint_type='CHECK'`, table, check).Row().Scan(&installed); err != nil {
+		return err
+	}
+	change := ""
 	if columns == 0 || nullable != 0 {
 		if err := db.Exec("UPDATE " + table + " SET feed_seq=id WHERE feed_seq IS NULL").Error; err != nil {
 			return err
 		}
-		if err := db.Exec("ALTER TABLE " + table + " MODIFY COLUMN feed_seq BIGINT NOT NULL DEFAULT 0, ADD CONSTRAINT ck_catalog_feed_seq CHECK (feed_seq > 0)").Error; err != nil {
-			return err
-		}
+		change = "MODIFY COLUMN feed_seq BIGINT NOT NULL DEFAULT 0"
+	}
+	if err := applyCheckedColumn(db, table, change, check, "feed_seq > 0", installed != 0); err != nil {
+		return err
 	}
 	if err := db.Exec("INSERT INTO catalog_feed_position (tenant_id,last_seq) SELECT tenant_id,MAX(feed_seq) FROM " + table + " GROUP BY tenant_id ON DUPLICATE KEY UPDATE last_seq=GREATEST(last_seq,VALUES(last_seq))").Error; err != nil {
 		return err
