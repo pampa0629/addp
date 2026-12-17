@@ -82,6 +82,7 @@ REQUESTED_ARTIFACT_DIR=${ADDP_ONLINE_ARTIFACT_DIR:-}
 [ ! -e "$ROOT_DIR/.env" ] ||
   fail "专用 Online Runner 禁止使用仓库根 .env；请使用仓库外 ADDP_ONLINE_ENV_FILE"
 
+python3 -I "$SCRIPT_DIR/online-private.py" file "$ROOT_DIR" "$REQUESTED_ARTIFACT_DIR" "$ADDP_ONLINE_ENV_FILE"
 set -a
 # shellcheck disable=SC1090
 source "$ONLINE_ENV_FILE"

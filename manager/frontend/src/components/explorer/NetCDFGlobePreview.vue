@@ -161,7 +161,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onMounted, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useElementFullscreen } from '@addp/common-frontend'
 import {
@@ -172,6 +172,7 @@ import {
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { globeCoordinate, globeGradient, globePosition as position, globeSliceSelection, nearestCoordinate, profilePins, profileSlots, readGlobePoint, readSliceBatch, renderGlobeSlice } from '@/utils/netcdfGlobe'
 import { curtainWall, globeRegion, globeRegionLine, globeRegionMesh, maxRegionVertices, regionCurtain } from '@/utils/netcdfGlobeRegion'
+import { sections, sectionPlan, regionWindows, startRestore } from '@/utils/netcdfGlobeRestore'
 import coastlines from './netcdf-coastlines.json'
 import { earthRadius, pathDirections } from '@/utils/netcdfGlobePath'
 import { useNetCDFPath } from './useNetCDFPath'
@@ -215,10 +216,10 @@ const reading = ref(false)
 const sectionsLoading = ref(false)
 const sectionResults = shallowRef([])
 const sectionCanvases = []
-const sections = [
-  { axis: 'latitude', column: 'longitude', title: 'manager.netcdfGlobe.latitudeSection' },
-  { axis: 'longitude', column: 'latitude', title: 'manager.netcdfGlobe.longitudeSection' }
-]
+let restore
+function loadGlobeSlice(selection, signal) {
+  return (restore?.load ?? props.loadSlice)(selection, signal)
+}
 
 const priorRegion = initial.region
 const savedPolygon = globeRegion(priorRegion?.vertices)
@@ -236,6 +237,11 @@ const { path, plan, section, settings, cursor, hover, select, clear: clearPath, 
 const normal = computed(() => !cut.active && !path.active)
 const sectionsVisible = computed(() => showSections.value && normal.value)
 const polygon = computed(() => cut.closed ? globeRegion(cut.vertices) : null)
+const cutPlan = computed(() => {
+  const axes = overview.value?.globe
+  if (!cut.active || !polygon.value || !axes || !(axes.depth[cut.top] < axes.depth[cut.bottom])) return null
+  return regionCurtain(props.variable, axes, polygon.value, cut.top, cut.bottom)
+})
 const regionLayers = computed(() => (overview.value?.globe.depth || [])
   .map((depth, index) => ({ depth, index })).sort((a, b) => a.depth - b.depth))
 let pathWall
@@ -341,9 +347,17 @@ async function load(index) {
   const request = new AbortController()
   globeRequest = request
   try {
-    const result = await props.loadSlice(globeSliceSelection(props.variable, index), request.signal)
+    const plane = globeSliceSelection(props.variable, index)
+    const loadingPlane = props.loadSlice(plane, request.signal)
+    if (!overview.value) restore = startRestore(props.variable, initial, plane, props.loadSlice)
+    const result = await loadingPlane
     if (request.signal.aborted) return
     const firstLayer = !overview.value
+    const expectedVersion = overview.value?.source_version || initial.source_version
+    if (expectedVersion && result.source_version !== expectedVersion) {
+      throw new Error(t('manager.explorer.previewFailure.sourceRefresh.title'))
+    }
+    if (result.globe.batch_supported !== true) restore?.clear()
     layer.value = index
     overview.value = result
     if (firstLayer && initial.pins?.length) pins.value = profilePins(initial.pins, result.globe)
@@ -415,7 +429,7 @@ async function readPoint() {
   reading.value = true
   try {
     const target = { globe, x, y, variable: props.variable, version: overview.value.source_version }
-    const { value, samples } = await readGlobePoint(target, selection, props.loadSlice, request.signal,
+    const { value, samples } = await readGlobePoint(target, selection, loadGlobeSlice, request.signal,
       !profile.value && !pins.value.length && normal.value)
     if (!request.signal.aborted) {
       point.value = { latitude: globe.latitude[y], longitude: globe.longitude[x], depth, value }
@@ -481,6 +495,7 @@ function saveView() {
   emit('change-view', {
     layer: overview.value.selection.indices[0],
     latitude: latitude.value,
+    cell: overview.value.globe.batch_supported ? sectionIndices.value.split(',').map(Number) : undefined,
     longitude: longitude.value,
     palette: palette.value,
     limit: limit.value,
@@ -490,7 +505,8 @@ function saveView() {
     pins: pins.value,
     path: settings.value,
     region: cut.closed ? { active: cut.active, vertices: cut.vertices, top: cut.top, bottom: cut.bottom,
-      keep: cut.keep, faces: cut.faces } : (cut.active ? { active: true } : null)
+      keep: cut.keep, faces: cut.faces,
+      columns: overview.value.globe.batch_supported ? cutPlan.value?.selection.curtain.columns : undefined } : (cut.active ? { active: true } : null)
   })
 }
 
@@ -531,21 +547,11 @@ watch(sectionIndices, () => {
 
 function loadWindows(windows, signal) {
   const { globe, source_version: version } = overview.value
-  return readSliceBatch(windows, props.loadSlice, signal, { globe, version })
+  return readSliceBatch(windows, loadGlobeSlice, signal, { globe, version })
 }
 
 async function loadSections(fixed, signal) {
-  const last = lastLayer.value
-  const windows = []
-  const plans = sections.map(({ axis, column }, i) => {
-    const selection = globeSliceSelection(props.variable, fixed[i], ['depth', column])
-    const index = windows.length
-    windows.push(selection)
-    // Include the original last depth when the uniform stride stops short.
-    const tail = (selection.height - 1) * selection.strides[0] !== last
-    if (tail) windows.push({ ...selection, y: last, height: 1 })
-    return { axis, index, tail }
-  })
+  const { windows, plans } = sectionPlan(props.variable, fixed, lastLayer.value)
   const slices = await loadWindows(windows, signal)
   return plans.map(({ axis, index, tail }, i) => {
     const slice = slices[index]
@@ -795,23 +801,21 @@ watch([() => cut.active, () => cut.vertices, () => cut.closed], () => {
   saveView()
 })
 
-watch([() => cut.active, polygon, () => cut.top, () => cut.bottom, () => overview.value?.globe], async ([active, area, top, bottom, axes]) => {
+watch(cutPlan, async plan => {
   cutRequest?.abort()
   clearRegionMesh()
   cutBundle = null
   cut.loading = false
   updatePresentation()
-  if (!active || !area || !axes || !(axes.depth[top] < axes.depth[bottom])) return
+  if (!plan) return
 
   const request = new AbortController()
   cutRequest = request
   cut.loading = true
   error.value = ''
   try {
-    const plan = regionCurtain(props.variable, axes, area, top, bottom)
-    const [topSlice, bottomSlice, curtainSlice] = await loadWindows([
-      globeSliceSelection(props.variable, top), globeSliceSelection(props.variable, bottom), plan.selection
-    ], request.signal)
+    const windows = regionWindows(props.variable, cut.top, cut.bottom, plan.selection)
+    const [topSlice, bottomSlice, curtainSlice] = await loadWindows(windows, request.signal)
     if (request.signal.aborted) return
     cutBundle = { topSlice, bottomSlice, curtainSlice, plan }
     paintRegion()
@@ -902,6 +906,7 @@ onMounted(async () => {
     error.value = t('gridPreview.globeWebGL')
     return
   }
+  const firstLoad = load(layer.value)
   const scene = new Scene()
   camera = new PerspectiveCamera(36, 1, 0.01, 50)
   sphere = new Mesh(new SphereGeometry(1, 144, 72), new MeshLambertMaterial({ transparent: true, depthWrite: false }))
@@ -966,13 +971,19 @@ onMounted(async () => {
     longitude.value = Number(lon.toFixed(2))
     readPoint()
   }
-  if (!await load(layer.value)) return
-  if (normal.value && initial.layer != null && initial.latitude != null && initial.longitude != null) {
-    await readPoint()
+  if (await firstLoad) {
+    if (normal.value && initial.layer != null && initial.latitude != null && initial.longitude != null) {
+      void readPoint()
+    }
+    // Allow the section and curtain watchers to claim their requests.
+    await nextTick()
   }
+  restore?.clear()
+  restore = null
 })
 
 onBeforeUnmount(() => {
+  restore?.clear()
   document.removeEventListener('visibilitychange', onVisibilityChange)
   clearTimeout(playbackTimer)
   globeRequest?.abort()

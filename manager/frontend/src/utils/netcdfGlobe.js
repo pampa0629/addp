@@ -55,18 +55,18 @@ export async function readSliceBatch(windows, loadSlice, signal, { globe, versio
 }
 
 // Read a single source column in bounded windows, without globe display strides.
-function depthWindows({ variable, globe, x, y }) {
+function depthWindows({ variable, x, y }, depthCount) {
   const { axes } = globeSliceSelection(variable, y, ['depth', 'longitude'])
   const windows = []
-  for (let offset = 0; offset < globe.depth.length; offset += profileRows) {
-    const height = Math.min(profileRows, globe.depth.length - offset)
+  for (let offset = 0; offset < depthCount; offset += profileRows) {
+    const height = Math.min(profileRows, depthCount - offset)
     windows.push({ variable: variable.name, axes, indices: [y], x, y: offset, width: 1, height })
   }
   return windows
 }
 
 export async function readDepthProfile(target, loadSlice, signal) {
-  const windows = depthWindows(target)
+  const windows = depthWindows(target, target.globe.depth.length)
   const slices = await readSliceBatch(windows, loadSlice, signal, target)
   return profileSamples(target.globe, windows, slices)
 }
@@ -87,17 +87,25 @@ function profileSamples(globe, windows, slices) {
 
 // Only attach a full column when it fits beside the exact cell in one request.
 // Never hold the point behind a second batch or sample the overview texture.
-export async function readGlobePoint(target, plane, loadSlice, signal, includeProfile) {
-  const { globe, x, y } = target
+export function pointWindows(target, plane, depthCount, includeProfile) {
   const { variable, axes, indices } = plane
-  const point = { variable, axes, indices, x, y, width: 1, height: 1 }
-  let windows = [point]
-  if (includeProfile && globe.batch_supported === true &&
-      globe.depth.length <= (maxBatchWindows - 1) * profileRows) {
-    const combined = [point, ...depthWindows(target)]
-    const first = sliceRequests(combined, true).next().value
-    if (first.length === combined.length) windows = combined
+  const point = { variable, axes, indices, x: target.x, y: target.y, width: 1, height: 1 }
+  if (includeProfile && depthCount <= (maxBatchWindows - 1) * profileRows) {
+    const combined = [point, ...depthWindows(target, depthCount)]
+    if (fitsOneBatch(combined)) return combined
   }
+  return [point]
+}
+
+export function fitsOneBatch(windows) {
+  return new TextEncoder().encode(JSON.stringify({ batch: windows })).length <= 4096 &&
+    sliceRequests(windows, true).next().value.length === windows.length
+}
+
+export async function readGlobePoint(target, plane, loadSlice, signal, includeProfile) {
+  const { globe } = target
+  const { indices } = plane
+  const windows = pointWindows(target, plane, globe.depth.length, includeProfile && globe.batch_supported === true)
   const slices = await readSliceBatch(windows, loadSlice, signal, target)
   for (const [i, slice] of slices.entries()) {
     const expected = windows[i]

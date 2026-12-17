@@ -33,6 +33,7 @@ class OnlineHostGateTest(unittest.TestCase):
         self.external.mkdir()
         (self.repository / "scripts/utils").mkdir()
         shutil.copy2(SCRIPT.parents[1] / "utils/node-runtime.sh", self.repository / "scripts/utils")
+        shutil.copy2(SCRIPT.with_name("online-private.py"), self.repository / "scripts/test")
         shutil.copy2(SCRIPT, self.repository / "scripts/test/online-host-gate.sh")
         shutil.copy2(PREFLIGHT, self.repository / "scripts/test/online-preflight.py")
         self._write_executable(
@@ -245,6 +246,7 @@ class OnlineHostGateTest(unittest.TestCase):
             ),
             encoding="utf-8",
         )
+        self.env_file.chmod(0o600)
         subprocess.run(["git", "init", "-q"], cwd=self.repository, check=True)
         subprocess.run(["git", "config", "user.email", "online@example.invalid"], cwd=self.repository, check=True)
         subprocess.run(["git", "config", "user.name", "Online Gate Test"], cwd=self.repository, check=True)
@@ -664,6 +666,23 @@ class OnlineHostGateTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("POSTGRES_DB must be exactly addp_online", result.stderr)
         self.assertFalse(self.command_log.exists())
+
+    def test_private_environment_must_be_exclusive_before_sourcing(self):
+        marker = self.external / "sourced"
+        self.env_file.write_text(f'touch "{marker}"\n')
+        link = self.external / "alias"
+        link.symlink_to(self.env_file)
+        for path, mode, artifacts in ((self.env_file, 0o640, self.artifacts),
+                                      (link, 0o600, self.artifacts),
+                                      (self.env_file, 0o600, self.external)):
+            with self.subTest(mode=mode, path=path, artifacts=artifacts):
+                self.env_file.chmod(mode)
+                result = self._run("standard-model-reference-deletion", "--check-only",
+                                   ADDP_ONLINE_ENV_FILE=str(path), ADDP_ONLINE_ARTIFACT_DIR=str(artifacts))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(marker.exists())
+                self.assertFalse(self.command_log.exists())
+                self.assertTrue(self.env_file.is_file())
 
     def test_rejects_repository_env_and_repository_owned_secret_file(self) -> None:
         repository_env = self.repository / ".env"
