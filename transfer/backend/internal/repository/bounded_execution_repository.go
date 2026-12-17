@@ -187,17 +187,12 @@ func failAbandonedSourcePreparations(ctx context.Context, tx *gorm.DB, limit int
 	}
 	object, filegdb := boundedSourceFields(tx)
 	query := tx.Where(`
-		module = ? AND ((source = ? AND source_task_id IS NULL AND `+filegdb+` IS NOT NULL) OR (source='transfer' AND source_task_id IS NOT NULL AND `+object+` IS NOT NULL)) AND task_type = ? AND execution_boundary = ? AND status = ?
-  AND parent_execution_id IS NULL AND attempt = 0 AND execution_authorization_id IS NULL
-		AND authorization_expires_at IS NULL AND created_at < ?
-	`, commonExecution.ModuleTransfer, commonExecution.ModuleManager, commonExecution.TaskTypeSync,
-		commonExecution.ExecutionBoundaryBounded, commonExecution.ExecutionStatusPending, now.Add(-2*time.Minute)).
-		Order("created_at ASC, id ASC").Limit(limit)
-	if tx.Dialector.Name() != "sqlite" {
-		query = query.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"})
-	}
-	var items []commonExecution.TaskExecution
-	if err := query.Find(&items).Error; err != nil {
+		((source = ? AND source_task_id IS NULL AND `+filegdb+` IS NOT NULL)
+		OR (source = ? AND source_task_id IS NOT NULL AND `+object+` IS NOT NULL))
+		AND parent_execution_id IS NULL AND execution_authorization_id IS NULL AND authorization_expires_at IS NULL
+	`, commonExecution.ModuleManager, commonExecution.ModuleTransfer)
+	items, err := commonExecution.FindUnstartedForUpdate(query, commonExecution.ModuleTransfer, commonExecution.TaskTypeSync, now.Add(-2*time.Minute), limit)
+	if err != nil {
 		return 0, err
 	}
 	fields := map[string]interface{}{

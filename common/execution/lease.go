@@ -71,6 +71,31 @@ func ClaimNext(ctx context.Context, db *gorm.DB, options ClaimOptions) (*TaskExe
 	return claim(ctx, db, options, nil, nil)
 }
 
+func pendingQueue(tx *gorm.DB, module, taskType string, taskTypes []string) *gorm.DB {
+	query := tx.Session(&gorm.Session{}).Where("module = ? AND execution_boundary = ? AND status = ?", module, ExecutionBoundaryBounded, ExecutionStatusPending)
+	return applyTaskTypeSelector(query, taskType, taskTypes)
+}
+
+// LockNextPending locks the oldest eligible bounded execution without starting
+// an attempt. Pass the owner's transaction scoped with eligibility predicates
+// only, then use ClaimPending on the original transaction before committing.
+func LockNextPending(ctx context.Context, tx *gorm.DB, module, taskType string) (*PendingIdentity, error) {
+	if tx == nil || module == "" || taskType == "" {
+		return nil, fmt.Errorf("pending execution selection requires a transaction, module and task type")
+	}
+	query := pendingQueue(tx.WithContext(ctx), module, taskType, nil).
+		Select("execution_id", "tenant_id", "module", "task_type", "source")
+	rows, err := lockQueueRows(query, "created_at", 1)
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	row := rows[0]
+	return &PendingIdentity{
+		ExecutionID: row.ExecutionID, TenantID: row.TenantID,
+		Module: row.Module, TaskType: row.TaskType, Source: row.Source,
+	}, nil
+}
+
 // ClaimPending must be composed after the owner has acquired its required locks.
 // notAfter is an optional exclusive admission deadline, not a caller clock.
 func ClaimPending(ctx context.Context, db *gorm.DB, identity PendingIdentity, options ClaimOptions, notAfter *time.Time) (*TaskExecution, *Lease, error) {
@@ -90,8 +115,7 @@ func claim(ctx context.Context, db *gorm.DB, options ClaimOptions, identity *Pen
 	var item *TaskExecution
 	var lease *Lease
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		query := tx.Session(&gorm.Session{}).Where("module = ? AND execution_boundary = ? AND status = ?", options.Module, ExecutionBoundaryBounded, ExecutionStatusPending)
-		query = applyTaskTypeSelector(query, options.TaskType, options.TaskTypes)
+		query := pendingQueue(tx, options.Module, options.TaskType, options.TaskTypes)
 		if options.Source != "" {
 			query = query.Where("source = ?", options.Source)
 		}
@@ -155,55 +179,29 @@ func claim(ctx context.Context, db *gorm.DB, options ClaimOptions, identity *Pen
 	return item, lease, nil
 }
 
-// lockQueueRows takes at most limit locks, in queue order, inside the caller's
-// transaction. orderColumn is the eligible queue's timestamp column.
-func lockQueueRows(query *gorm.DB, orderColumn string, limit int) ([]TaskExecution, error) {
-	lock := clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}
-	order := orderColumn + " ASC, id ASC"
-	var items []TaskExecution
-	if !database.IsOceanBase(query) {
-		err := query.Order(order).Limit(limit).Clauses(lock).Find(&items).Error
-		return items, err
-	}
+// FindUnleasedForUpdate locks bounded running attempts with incomplete leases.
+// The owner records its failure and updates the task summary in the same transaction.
+func FindUnleasedForUpdate(tx *gorm.DB, module string, taskTypes []string, limit int) ([]TaskExecution, error) {
+	query := tx.Session(&gorm.Session{}).Where(
+		"module = ? AND task_type IN ? AND execution_boundary = ? AND status = ? AND (attempt <= 0 OR lease_token IS NULL OR lease_owner IS NULL OR lease_expires_at IS NULL)",
+		module, taskTypes, ExecutionBoundaryBounded, ExecutionStatusRunning,
+	)
+	return lockQueueRows(query, "created_at", limit)
+}
 
-	// OceanBase applies LIMIT before skipping locked rows. Page through keys
-	// without a lock and recheck eligibility when locking each selected batch.
-	type queueKey struct {
-		ID       int64
-		Position time.Time
-	}
-	var after queueKey
-	for {
-		page := query.Session(&gorm.Session{}).Model(&TaskExecution{})
-		if after.ID != 0 {
-			page = page.Where("("+orderColumn+", id) > (?, ?)", after.Position, after.ID)
-		}
-		var keys []queueKey
-		if err := page.Select("id, " + orderColumn + " AS position").Order(order).Limit(32).Find(&keys).Error; err != nil {
-			return nil, err
-		}
-		if len(keys) == 0 {
-			return items, nil
-		}
-		after = keys[len(keys)-1]
-		for len(keys) > 0 {
-			count := min(limit-len(items), len(keys))
-			ids := make([]int64, count)
-			for i, key := range keys[:count] {
-				ids[i] = key.ID
-			}
-			var locked []TaskExecution
-			q := query.Session(&gorm.Session{}).Where("id IN ?", ids).Order(order).Clauses(lock)
-			if err := q.Find(&locked).Error; err != nil {
-				return nil, err
-			}
-			items = append(items, locked...)
-			if len(items) == limit {
-				return items, nil
-			}
-			keys = keys[count:]
-		}
-	}
+// FindUnstartedForUpdate locks old, never-started preparations. The caller
+// scopes tx with the owner's source and authorization predicates.
+func FindUnstartedForUpdate(tx *gorm.DB, module, taskType string, before time.Time, limit int) ([]TaskExecution, error) {
+	query := tx.Session(&gorm.Session{}).Where(
+		"module = ? AND task_type = ? AND execution_boundary = ? AND status = ? AND attempt = 0 AND created_at < ?",
+		module, taskType, ExecutionBoundaryBounded, ExecutionStatusPending, before,
+	)
+	return lockQueueRows(query, "created_at", limit)
+}
+
+func lockQueueRows(query *gorm.DB, orderColumn string, limit int) ([]TaskExecution, error) {
+	order := database.QueueOrder[int64, time.Time]{Key: "id", Position: orderColumn}
+	return database.LockQueueRows[TaskExecution](query.Model(&TaskExecution{}), order, limit)
 }
 
 func RenewLease(ctx context.Context, db *gorm.DB, lease Lease, duration time.Duration) error {

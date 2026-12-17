@@ -9,6 +9,7 @@ import (
 
 	"github.com/addp/asset/internal/models"
 	commonClient "github.com/addp/common/client"
+	"github.com/addp/common/infra/database/databasetest"
 	"github.com/google/uuid"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
@@ -248,4 +249,24 @@ func openGrantFulfillmentTestDB(t *testing.T) *gorm.DB {
 		}
 	}
 	return db
+}
+
+func TestGrantClaimSkipsBusyAuthorizationAndHonorsExpiry(t *testing.T) {
+	db := openGrantFulfillmentTestDB(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	busy, _ := seedPendingApplicationAuthorization(t, db, now)
+	seedPendingApplicationAuthorization(t, db, now.Add(time.Hour))
+	expired, _ := seedPendingApplicationAuthorization(t, db, now.Add(-time.Hour))
+	if err := db.Model(&expired).Update("status", models.AuthorizationStatusEffective).Error; err != nil {
+		t.Fatal(err)
+	}
+	databasetest.SimulateOceanBaseLocks(t, db, busy.ID)
+	svc := &GrantFulfillmentService{db: db, now: func() time.Time { return now }}
+	got, err := svc.claimOne(t.Context())
+	if err != nil || got == nil || got.ID != expired.ID || got.Status != models.AuthorizationStatusRevocationPending || got.FulfillmentAttempt != 1 || got.NextAttemptAt == nil || !got.NextAttemptAt.After(now) {
+		t.Fatalf("expired grant: %+v, %v", got, err)
+	}
+	if got, err := svc.claimOne(t.Context()); err != nil || got != nil {
+		t.Fatalf("claimed before retry: %+v, %v", got, err)
+	}
 }
