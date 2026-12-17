@@ -1,6 +1,7 @@
 """Environment boundaries for Online package installation and browser tests."""
 
 from contextlib import contextmanager
+import json
 import os
 from pathlib import Path
 import socket
@@ -61,6 +62,23 @@ def fixture_env(environment, script):
                                           "DOCKER_CONFIG", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH"} | FIXTURE_KEYS[script])
 
 
+def fixture_result(args, environment, timeout, *, cwd=None):
+    """Run a validated fixture action outside Playwright. Forward only its JSON receipt."""
+    env = select(environment, RUNTIME | {
+        "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH",
+        "GITHUB_ACTIONS", "RUNNER_OS", "ONLINE_SUITE", "ADDP_ONLINE_SECRET_DIR", "ADDP_ONLINE_ARTIFACT_DIR",
+        "ADDP_ONLINE_TEST_RUN_ID", "ADDP_ONLINE_HOSTED", "ADDP_ONLINE_OWNER_MANAGED", "ADDP_ONLINE_TEST",
+        "ADDP_ONLINE_HOST", "POSTGRES_DB", "ADDP_ONLINE_HIGHGO_CASE", "ADDP_SQL_POOL_LOCAL_RUN_ID",
+    })
+    try:
+        result = subprocess.run([sys.executable, *args], cwd=cwd, env=env, capture_output=True,
+                                check=True, timeout=timeout)
+        receipt = json.loads(result.stdout)
+        return receipt if isinstance(receipt, dict) else False
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return False
+
+
 def fixture_control(repository, environment, script):
     """Playwright can only request this case's fixed actions."""
     allowed = ACTIONS[script]
@@ -83,8 +101,11 @@ def action_channel(perform):
         def handle(self):
             self.connection.settimeout(5)
             line = self.rfile.readline(64)
-            success = line.endswith(b"\n") and line.isascii() and perform(line[:-1].decode("ascii"))
-            self.wfile.write(b"ok" if success else b"failed")
+            result = line.endswith(b"\n") and line.isascii() and perform(line[:-1].decode("ascii"))
+            if isinstance(result, dict):
+                self.wfile.write(json.dumps(result).encode("utf-8"))
+            else:
+                self.wfile.write(b"ok" if result is True else b"failed")
 
     with tempfile.TemporaryDirectory(prefix="addp-pw-") as directory:
         address = str(Path(directory) / "control")
@@ -103,7 +124,10 @@ def request_action(action):
         client.connect(os.environ["ADDP_ONLINE_FIXTURE_CONTROL"])
         client.sendall(action.encode("ascii") + b"\n")
         with client.makefile("rb") as response:
-            if response.read() != b"ok":
+            data = response.read()
+            if data.startswith(b"{"):
+                sys.stdout.buffer.write(data)
+            elif data != b"ok":
                 sys.exit("Online fixture action failed")
 
 

@@ -133,12 +133,19 @@ def run():
     artifacts = Path(SUPPORT.required_environment('ADDP_ONLINE_ARTIFACT_DIR'))
     browser_path = artifacts / 'highgo-sql-timeout-browser.json'
     require(not browser_path.exists(), 'HighGo timeout refuses a previous browser result')
-    env = dict(online_browser.browser_env(os.environ, *online_browser.USER_API,
-        "GITHUB_ACTIONS", "RUNNER_OS", "ONLINE_SUITE", "POSTGRES_DB",
-        "ADDP_ONLINE_HOST", "ADDP_ONLINE_HOSTED", "ADDP_ONLINE_OWNER_MANAGED", "ADDP_ONLINE_HIGHGO_CASE", "ADDP_ONLINE_SECRET_DIR"), ADDP_ONLINE_HIGHGO_TIMEOUT_EXPECTATIONS=json.dumps(expected),
-               ADDP_ONLINE_HIGHGO_TIMEOUT_BROWSER_REPORT=str(browser_path))
-    finished = subprocess.run(['npm', 'exec', '--', 'playwright', 'test', 'e2e/online/highgo-sql-timeout.spec.js',
-        '--config=playwright.online.config.js'], cwd=Path(__file__).resolve().parents[2] / 'console/frontend', env=env)
+    def perform(action):
+        if action not in {f"barrier {op} {phase}" for op in ("acquire", "observe", "release")
+                          for phase in ("manager", "develop")}:
+            return False
+        return online_browser.fixture_result(["business/scripts/online-highgo-consumer-fixture.py", *action.split()],
+                                             os.environ, 25, cwd=Path(__file__).resolve().parents[2])
+
+    env = online_browser.browser_env(os.environ, *online_browser.USER_API, "ADDP_ONLINE_HIGHGO_CASE")
+    with online_browser.action_channel(perform) as control:
+        env.update(ADDP_ONLINE_FIXTURE_CONTROL=control, ADDP_ONLINE_HIGHGO_TIMEOUT_EXPECTATIONS=json.dumps(expected),
+                   ADDP_ONLINE_HIGHGO_TIMEOUT_BROWSER_REPORT=str(browser_path))
+        finished = subprocess.run(['npm', 'exec', '--', 'playwright', 'test', 'e2e/online/highgo-sql-timeout.spec.js',
+            '--config=playwright.online.config.js'], cwd=Path(__file__).resolve().parents[2] / 'console/frontend', env=env)
     require(finished.returncode == 0 and browser_path.is_file(), 'HighGo timeout Console verification failed')
     result = validate_browser(json.loads(browser_path.read_text()), expected)
     (artifacts / 'highgo-sql-timeout.json').write_text(json.dumps(dict(result=result, result_state='passed'), indent=2))

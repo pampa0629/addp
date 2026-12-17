@@ -2,6 +2,9 @@
 from copy import deepcopy
 from importlib import import_module
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -60,6 +63,36 @@ class HighGoTimeoutTest(unittest.TestCase):
             with patch.object(GATE, 'run_stage') as stage, self.assertRaisesRegex(RuntimeError, 'unsupported HighGo'):
                 GATE.run_online('highgo-consumer-flow', repository, dict(environment, ADDP_ONLINE_HIGHGO_CASE='unknown'))
             stage.assert_not_called()
+
+    def test_browser_receives_only_timeout_receipts(self):
+        run = subprocess.run
+        with tempfile.TemporaryDirectory() as tmp:
+            private = Path(tmp).resolve()
+            (private / "highgo-timeout-expectations.json").write_text(json.dumps(expected()))
+            env = dict(ADDP_ONLINE_SECRET_DIR=str(private), ADDP_ONLINE_ARTIFACT_DIR=str(private / "reports"),
+                       ADDP_ONLINE_HIGHGO_CASE="sql-timeout", ADDP_ONLINE_TEST_USER_PASSWORD="browser-only",
+                       ADDP_ONLINE_TEST_USER_ACCESS_TOKEN="user-token", POSTGRES_PASSWORD="private-db")
+            (private / "reports").mkdir()
+            def browser(args, *, env, **kwargs):
+                self.assertNotIn("ADDP_ONLINE_SECRET_DIR", env)
+                self.assertNotIn("POSTGRES_PASSWORD", env)
+                self.assertEqual(env["ADDP_ONLINE_TEST_USER_PASSWORD"], "browser-only")
+                def request(action):
+                    return run([sys.executable, "-I", OWNER.online_browser.__file__, "request", action],
+                               env=env, capture_output=True, timeout=5)
+                with patch.object(OWNER.online_browser, "fixture_result", return_value={"held": True}) as fixture:
+                    for action in ("stop", "barrier acquire other", "barrier acquire manager extra"):
+                        self.assertNotEqual(request(action).returncode, 0)
+                    fixture.assert_not_called()
+                    for phase in ("manager", "develop"):
+                        for op in ("acquire", "observe", "release"):
+                            self.assertEqual(json.loads(request(f"barrier {op} {phase}").stdout), {"held": True})
+                            self.assertEqual(fixture.call_args.args[0][-3:], ["barrier", op, phase])
+                Path(env["ADDP_ONLINE_HIGHGO_TIMEOUT_BROWSER_REPORT"]).write_text(json.dumps(report()))
+                return subprocess.CompletedProcess(args, 0)
+            with patch.dict(os.environ, env, clear=True), patch.object(OWNER, "client"), \
+                 patch.object(OWNER.API, "validate_user_identity"), patch.object(OWNER.subprocess, "run", side_effect=browser):
+                OWNER.run()
 
     def test_complete_browser_and_native_evidence_pass(self):
         self.assertEqual(OWNER.validate_browser(report(), expected()), report())
