@@ -1218,6 +1218,12 @@ class GateSummaryTest(unittest.TestCase):
 
 
 class BuildRegistrationTest(unittest.TestCase):
+    HISTORY = (
+        "      - name: Restore PR history for test-platform-review\n"
+        "        if: github.event_name == 'pull_request' && steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true'\n"
+        "        uses: actions/checkout@sha\n"
+        "        with:\n          fetch-depth: 0\n          persist-credentials: false\n"
+    )
     # Reuse the real shell block in the isolated workflow. Mutations below
     # must still be rejected by the independent build registration check.
     PREFLIGHT = "        env:\n" + (
@@ -1372,11 +1378,14 @@ class BuildRegistrationTest(unittest.TestCase):
             ".github/workflows/platform-ci.yml",
             "jobs:\n  platform-consistency:\n    steps:\n"
             "      - uses: actions/checkout@sha\n"
+            "        with:\n          fetch-depth: ${{ github.event_name == 'pull_request' && startsWith(github.ref, 'refs/pull/') && endsWith(github.ref, '/merge') && 2 || 0 }}\n          persist-credentials: false\n"
             "      - id: changed-whitespace\n        run: python3 scripts/test/changed-gate.py --platform-ci\n"
             "      - id: documentation-gate\n        if: steps.changed-whitespace.outputs.scope == 'documentation'\n"
             "        env:\n          BASE_REF: ${{ steps.changed-whitespace.outputs.base }}\n        run: make test-changed\n"
+            "      - name: Select image-only CI scope\n        id: image_control\n"
+            "        run: python3 scripts/ci/select-image-services.py --image-control-scope\n"
             "      - id: platform-preflight\n        if: steps.changed-whitespace.outputs.scope == 'full' && steps.changed-whitespace.outputs.platform_checks != 'build-registration'\n"
-            + self.PREFLIGHT +
+            + self.PREFLIGHT + self.HISTORY +
             "      - uses: actions/setup-go@sha\n        if: steps.changed-whitespace.outputs.platform_checks == 'full'\n"
             "      - run: |\n          sudo apt-get install -y --no-install-recommends ripgrep\n"
             "        if: steps.changed-whitespace.outputs.platform_checks == 'full'\n"
@@ -1767,6 +1776,36 @@ class BuildRegistrationTest(unittest.TestCase):
                 workflow.write_text(original.replace(old, new, 1))
                 self.assertIn(error, MODULE.validate_registration(self.repository))
 
+    def test_platform_checkout_and_image_selection_precede_preflight(self):
+        workflow = self.repository / ".github/workflows/platform-ci.yml"
+        original = workflow.read_text()
+        for old, new, message in (
+            ("&& 2 || 0", "&& 1 || 0", "fetch both PR merge parents"),
+            ("&& 2 || 0", "&& 2 || 2", "fetch both PR merge parents"),
+            ("id: image_control", "id: missing", "select image scope before preflight"),
+            ("--image-control-scope", "--other", "select image scope before preflight"),
+        ):
+            with self.subTest(change=new):
+                workflow.write_text(original.replace(old, new, 1))
+                self.assertTrue(any(message in error for error in MODULE.validate_registration(self.repository)))
+
+    def test_full_pr_checks_need_history_before_source_review(self):
+        workflow = self.repository / ".github/workflows/platform-ci.yml"
+        original = workflow.read_text()
+        without_history = original.replace(self.HISTORY, "")
+        for changed in (
+            without_history,
+            without_history.replace("  platform-build-scope:\n", self.HISTORY + "  platform-build-scope:\n"),
+            original.replace(self.HISTORY, self.HISTORY.replace("fetch-depth: 0", "fetch-depth: 2")),
+            original.replace(self.HISTORY, self.HISTORY.replace("persist-credentials: false", "persist-credentials: true")),
+            original.replace(self.HISTORY, self.HISTORY.replace(" != 'true'", " == 'true'")),
+            original.replace(self.HISTORY, self.HISTORY.replace("        with:", "        continue-on-error: true\n        with:")),
+        ):
+            with self.subTest(change=changed):
+                workflow.write_text(changed)
+                self.assertIn("Platform CI must restore full PR history for test-platform-review after preflight",
+                              MODULE.validate_registration(self.repository))
+
     def test_platform_preflight_is_required_before_toolchain_preparation(self) -> None:
         workflow = self.repository / ".github/workflows/platform-ci.yml"
         original = workflow.read_text()
@@ -1775,12 +1814,14 @@ class BuildRegistrationTest(unittest.TestCase):
         go_setup = "      - uses: actions/setup-go@sha\n        if: steps.changed-whitespace.outputs.platform_checks == 'full'\n"
         for changed in (
             original.replace(step, ""),
-            original.replace(step + go_setup, go_setup + step),
+            original.replace(step + self.HISTORY + go_setup, go_setup + step + self.HISTORY),
             original.replace("preflight|selector)", "preflight)"),
             original.replace("                    python3 scripts/ci/select-module-gate_test.py", "                    true"),
             original.replace("module-test) python3 scripts/ci/select-module-gate_test.py", "module-test) true"),
             original.replace("SELECTOR_SUITE: ${{ steps.changed-whitespace.outputs.selector_suite }}", "SELECTOR_SUITE: online"),
             original.replace("*) make test-platform-preflight", "*) true"),
+            original.replace('&& "$IMAGE_ONLY" == true', ""),
+            original.replace("python3 scripts/ci/select-image-services_test.py", "true", 1),
             original.replace("PLATFORM_CHECKS: ${{ steps.changed-whitespace.outputs.platform_checks }}", "PLATFORM_CHECKS: frontend"),
             original.replace("python3 scripts/ci/check-build-registration.py --repository .", "true"),
             original.replace(scope, scope.replace("build-registration", "frontend")),
@@ -1799,6 +1840,19 @@ python3() { echo "$1"; }
 bash() { echo "$2"; }
 make() { echo "$1"; }
 """
+        image_env = dict(os.environ, PLATFORM_CHECKS="full", IMAGE_ONLY="true", SELECTOR_SUITE="image-evidence")
+        for change in ({"IMAGE_ONLY": ""}, {"IMAGE_ONLY": "false"}, {"SELECTOR_SUITE": ""},
+                       {"SELECTOR_SUITE": "unknown"}, {"PLATFORM_CHECKS": "unknown"}, {}):
+            with self.subTest(change=change):
+                result = subprocess.run(["bash", "-e", "-c", stub + command], env=image_env | change,
+                                        check=True, text=True, capture_output=True)
+                self.assertEqual(result.stdout.splitlines(), ["test-platform-preflight"] if change else [
+                    "scripts/ci/check-python-ci-registration.py", "scripts/build/build-images.sh",
+                    "scripts/ci/check-build-registration.py", "scripts/ci/select-image-services_test.py", "-m",
+                ])
+        reject = 'python3() { if [[ "$1" == scripts/ci/select-image-services_test.py ]]; then return 31; fi; }\n'
+        failed = subprocess.run(["bash", "-e", "-c", stub + reject + command], env=image_env, capture_output=True)
+        self.assertEqual(failed.returncode, 31)
         for scope in ("system", "transfer", "orchestrator", "gateway", "frontend", "raster-curvature", "raster-histogram",
                       "external-format", "preflight", "selector", "full", "", "unknown"):
             with self.subTest(scope=scope):
