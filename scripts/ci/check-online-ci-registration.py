@@ -236,17 +236,21 @@ def execution_targets(repository: Path, files: list[str]) -> list[str]:
     return full if uncovered else selected
 
 
-def run_execution_checks(repository: Path, environment: dict[str, str]) -> None:
+def execution_plan(repository: Path, environment: dict[str, str]) -> list[str]:
     selection = runpy.run_path(str(Path(__file__).parents[1] / "test/changed-gate.py"))
     base = selection["ci_change_base"](repository, environment)
     files = selection["changed_files_between"](repository, base, environment["ADDP_CI_HEAD"]) if base else []
-    targets = execution_targets(repository, files)
-    print("Execution checks: make", *targets, flush=True)
-    subprocess.run(["make", *targets], cwd=repository, check=True)
+    return ["make", *execution_targets(repository, files)]
+
+
+def run_execution_checks(repository: Path, environment: dict[str, str]) -> None:
+    plan = execution_plan(repository, environment)
+    print("Execution checks:", *plan, flush=True)
+    subprocess.run(plan, cwd=repository, check=True)
 
 
 def execution_pr_source(repository: Path, environment: dict[str, str], registration: dict) -> str:
-    """Accept only the full deterministic Make entry on the exact PR merge tree."""
+    """Require the exact deterministic Make plan on the same PR merge tree."""
     if (environment.get("ADDP_CI_EVENT") != "push" or environment.get("GITHUB_REF") != "refs/heads/main"
             or not environment.get("ADDP_CI_GH_TOKEN")):
         return ""
@@ -263,6 +267,10 @@ def execution_pr_source(repository: Path, environment: dict[str, str], registrat
             go = (repository / "system/backend/go.mod").read_text()
         except (OSError, UnicodeError):
             return ""
+        # Recompute from the original change range, not filtered runner inputs.
+        plan = execution_plan(repository, environment)
+        if len(plan) < 2:
+            return ""
         toolchain = re.findall(r"(?m)^toolchain go([0-9]+\.[0-9]+\.[0-9]+)$", go)
         if (len(toolchain) == 1 and re.findall(r"(?m)^\S+Z go version go(\S+) linux/amd64\r?$", logs) == toolchain
                 and re.findall(r"(?m)^\S+Z node: v(\d+)\.\d+\.\d+\r?$", logs) == [node]
@@ -270,7 +278,7 @@ def execution_pr_source(repository: Path, environment: dict[str, str], registrat
                 and re.findall(r"(?m)^\S+Z   ADDP_CI_EVENT: (\S+)\r?$", logs) == ["pull_request"]
                 and re.findall(r"(?m)^\S+Z   ADDP_CI_HEAD: (\S+)\r?$", logs) == [record["workflow_sha"]]
                 and re.findall(r"(?m)^\S+Z   ADDP_CI_PR_BASE: (\S+)\r?$", logs) == [environment["ADDP_CI_BEFORE"]]
-                and re.findall(r"(?m)^\S+Z Execution checks: (.+?)\r?$", logs) == ["make test-execution-online-ci-runner"]):
+                and re.findall(r"(?m)^\S+Z Execution checks: (.+?)\r?$", logs) == [" ".join(plan)]):
             return url
     return ""
 
@@ -342,7 +350,7 @@ def select_execution_runner(repository: Path, environment: dict[str, str]) -> No
     source = execution_pr_source(repository, environment, registration) if selected and base else ""
     if source:
         selected = False
-        matches = [f"reused full PR verification {source}"]
+        matches = [f"reused matching PR verification {source}"]
         if summary := environment.get("GITHUB_STEP_SUMMARY"):
             with Path(summary).open("a") as report:
                 print(f"Execution online CI runner: [same-tree PR]({source})", file=report)
