@@ -533,6 +533,8 @@ def platform_pr_coverage(repository: Path, environment: dict[str, str], services
 
         def verified(inputs, targets):
             for job, record, logs, url in selector["same_tree_pr_jobs"](repository, inputs, "platform-ci.yml", targets):
+                if record["job"] == "connect-cdc-authorization" and record.get("gate_outcome") != "success":
+                    continue
                 if (record.get("workflow") == workflow["name"] and record.get("failure_stage") is None
                         and record.get("gate_outcome") in (None, "success")):
                     yield record["job"], job["steps"], logs, url
@@ -592,7 +594,8 @@ GO_STEPS = {
 
 def platform_pr_gates(workflow: dict, services: list[str]) -> dict[str, tuple[str, str, set[str]]]:
     gates = {}
-    names = [*RUNTIME_SUITES, "go-tests"]
+    names = [*RUNTIME_SUITES, "go-tests", "system-go-ci-runner", "develop-go-ci-runner",
+             "transfer-go-ci-runner", "connect-cdc-authorization"]
     if services and image_workflow_inputs(workflow):
         names.append("product-build")
     for name in names:
@@ -605,6 +608,14 @@ def platform_pr_gates(workflow: dict, services: list[str]) -> dict[str, tuple[st
         required = {step["name"] for step in steps}
         if len(required) != len(steps):
             continue
+        if name.endswith("-go-ci-runner") or name == "connect-cdc-authorization":
+            owner = name.removesuffix("-go-ci-runner")
+            setup = "Set up JVM" if name == "connect-cdc-authorization" else "Set up Node.js"
+            gate = ("Verify the released Connect image and PostgreSQL capture cutoff"
+                    if name == "connect-cdc-authorization" else f"Run {owner.title()} Go T1")
+            if (required != {"Check out repository", "Set up Go", setup, gate, "Summarize " + job["name"]}
+                    or any("if" in step for step in steps if step["name"] == gate)):
+                continue
         if name == "go-tests":
             required.difference_update(step for step, _ in GO_STEPS.values())
         if name == "product-build":
@@ -625,8 +636,34 @@ def verified_platform_outputs(repository: Path, name: str, steps: list[dict], lo
             expected.append("test-" + runtime.removesuffix("-workflow") + "-native")
         return [runtime.replace("-", "_")] if commands == expected else []
 
-    versions = re.findall(r"(?m)^go (\d+\.\d+\.\d+)$", (repository / "common/go.mod").read_text())
+    owner = name.removesuffix("-go-ci-runner") if name.endswith("-go-ci-runner") else ""
+    go_mod = (repository / (f"{owner}/backend/go.mod" if owner else "common/go.mod")).read_text()
+    versions = re.findall(r"(?m)^go (\d+\.\d+\.\d+)$", go_mod)
+    if owner and re.search(r"(?m)^toolchain\b", go_mod):
+        versions = re.findall(r"(?m)^toolchain go(\d+\.\d+\.\d+)$", go_mod)
     if len(versions) != 1 or re.findall(r"(?m)^\S+Z go version go(\S+) linux/amd64\r?$", logs) != versions:
+        return []
+    if owner:
+        node = (repository / ".node-version").read_text().strip()
+        if (commands == [f"test-module MODULE={owner} GO_ONLY=1"]
+                and re.findall(r"(?m)^\S+Z node: v(\d+)\.\d+\.\d+\r?$", logs) == [node]
+                and re.findall(r"(?m)^\S+Z ==> ([^\r\n]+) \(cwd=[^\r\n]+\)\r?$", logs)
+                == [f"{owner} Go T1 ({owner}/backend): go test ./..."]
+                and re.search(rf"(?m)^\S+Z ok\s+github\.com/addp/{owner}/", logs)):
+            return [f"{owner}_go"]
+        return []
+    if name == "connect-cdc-authorization":
+        if (commands == ["test-transfer-connect-management"]
+                and re.search(r"(?m)^\S+Z   Distribution: temurin\r?\n\S+Z   Version: 17\.", logs)
+                and re.search(r"(?m)^\S+Z --- PASS: TestCDCSourceLeaseStopsPostgresReplication \(", logs)
+                and re.search(r"(?m)^\S+Z PUT /connectors/[^/ ]+/resume -> 403\r?$", logs)
+                and set(re.findall(r"(?m)^\S+Z +--- PASS: TestIntegrationPostgresCDCResumeSourceOffset/(\w+) \(", logs))
+                == {"original_offset", "missing_offset"}
+                and re.findall(r"(?m)^\S+Z Kafka event at offset ([^\r\n]+)", logs)
+                == ["0: op=r order=1", "1: op=c order=2"]
+                and re.search(r"(?m)^\S+Z Transfer refused resume with lost source offset; "
+                              r"original PostgreSQL slot remains inactive\r?$", logs)):
+            return ["connect"]
         return []
     if name == "go-tests":
         passed = {step["name"] for step in steps if step["conclusion"] == "success"}
