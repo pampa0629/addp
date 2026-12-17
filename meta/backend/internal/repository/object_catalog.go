@@ -58,6 +58,10 @@ func (r *ScanRepository) EnsureObjectCatalogPrefixChain(
 	return chain, nil
 }
 
+// Bound SQL round trips independently of Manager's per-operation limit.
+// All batches in a scope still commit together.
+const inventoryBatchSize = 800
+
 // SoftDeleteMissingObjectItems reconciles the complete inventory of a bucket or prefix.
 func (r *ScanRepository) SoftDeleteMissingObjectItems(ctx context.Context, root *models.MetaNode, observed map[string]bool) error {
 	const scope = `WITH RECURSIVE scope(id) AS (
@@ -80,8 +84,8 @@ func (r *ScanRepository) SoftDeleteMissingObjectItems(ctx context.Context, root 
 		}
 		candidates = slices.DeleteFunc(candidates, func(row candidate) bool { return observed[row.Fingerprint] })
 		missing := make([]string, 0, len(candidates))
-		locked := make(map[string]uint, len(candidates))
-		for batch := range slices.Chunk(candidates, commonclient.ManagerContentBatchLimit) {
+		lockedIDs := make([]uint, 0, len(candidates))
+		for batch := range slices.Chunk(candidates, inventoryBatchSize) {
 			ids := make([]uint, len(batch))
 			for i, row := range batch {
 				ids[i] = row.ID
@@ -96,7 +100,7 @@ func (r *ScanRepository) SoftDeleteMissingObjectItems(ctx context.Context, root 
 				// Rows can disappear, move, or be renamed between the two reads.
 				if i, ok := slices.BinarySearch(ids, row.ID); ok && row == batch[i] {
 					missing = append(missing, row.Fingerprint)
-					locked[row.Fingerprint] = row.ID
+					lockedIDs = append(lockedIDs, row.ID)
 				}
 			}
 		}
@@ -104,33 +108,27 @@ func (r *ScanRepository) SoftDeleteMissingObjectItems(ctx context.Context, root 
 		// item triggers take tenant-wide authorization and Catalog locks.
 		// Delivery cannot see this staging until the whole inventory commits.
 		slices.Sort(missing)
-		type itemBatch struct {
-			keys      []string
-			operation any
-		}
-		var updates []itemBatch
-		for batch := range slices.Chunk(missing, commonclient.ManagerContentBatchLimit) {
+		for batch := range slices.Chunk(missing, inventoryBatchSize) {
 			var prior []models.ObjectIndexDeletion
-			if err := database.PrimaryBatch(tx, &models.ObjectIndexDeletion{}, batch).
+			if err := database.PrimaryBatch(tx, &models.ObjectIndexDeletion{}, batch).Select("fingerprint", "confirmed").
 				Clauses(clause.Locking{Strength: "UPDATE"}).Order("fingerprint").Find(&prior).Error; err != nil {
 				return err
 			}
-			pending := make(map[string]string, len(prior))
-			for _, deletion := range prior {
-				if !deletion.Confirmed {
-					pending[deletion.Fingerprint] = deletion.OperationID
+			pending := make(map[string]bool, len(prior))
+			for _, d := range prior {
+				if !d.Confirmed {
+					pending[d.Fingerprint] = true
 				}
 			}
-			operationID := uuid.NewString()
-			var args []any
-			var deletions []models.ObjectIndexDeletion
-			for _, fingerprint := range batch {
-				if id := pending[fingerprint]; id != "" {
-					args = append(args, fingerprint, id)
-				} else {
-					deletions = append(deletions, models.ObjectIndexDeletion{
-						Fingerprint: fingerprint, TenantID: root.TenantID, EngineID: root.EngineID, OperationID: operationID,
-					})
+			deletions := make([]models.ObjectIndexDeletion, 0, len(batch))
+			for members := range slices.Chunk(batch, commonclient.ManagerContentBatchLimit) {
+				operationID := uuid.NewString()
+				for _, fingerprint := range members {
+					if !pending[fingerprint] {
+						deletions = append(deletions, models.ObjectIndexDeletion{
+							Fingerprint: fingerprint, TenantID: root.TenantID, EngineID: root.EngineID, OperationID: operationID,
+						})
+					}
 				}
 			}
 			if len(deletions) > 0 {
@@ -141,27 +139,22 @@ func (r *ScanRepository) SoftDeleteMissingObjectItems(ctx context.Context, root 
 					return err
 				}
 			}
-			var operation any = operationID
-			if len(args) > 0 {
-				// Pending members must remain in their original Manager operation.
-				operation = gorm.Expr("CASE fingerprint"+strings.Repeat(" WHEN ? THEN ?", len(args)/2)+" ELSE ? END", append(args, operationID)...)
-			}
-			updates = append(updates, itemBatch{batch, operation})
 		}
+		// Each locked fingerprint now has exactly one staged operation, including
+		// unconfirmed operations from earlier runs. Read it by primary key instead
+		// of building a CASE arm per pending item while tenant locks are held.
+		operation := gorm.Expr(`(SELECT d.operation_id FROM meta.object_index_deletions d
+            WHERE d.fingerprint=meta_item.fingerprint AND d.tenant_id=meta_item.tenant_id AND d.engine_id=meta_item.engine_id)`)
 		now := time.Now()
-		for _, update := range updates {
-			batchIDs := make([]uint, len(update.keys))
-			for i, key := range update.keys {
-				batchIDs[i] = locked[key]
-			}
-			result := database.PrimaryBatch(tx, &models.MetaItem{}, batchIDs).
-				Where("tenant_id = ? AND engine_id = ? AND fingerprint IN ?", root.TenantID, root.EngineID, update.keys).
-				Updates(map[string]any{"deleted_at": now, "index_delete_operation_id": update.operation})
+		for ids := range slices.Chunk(lockedIDs, inventoryBatchSize) {
+			result := database.PrimaryBatch(tx, &models.MetaItem{}, ids).
+				Where("tenant_id = ? AND engine_id = ?", root.TenantID, root.EngineID).
+				Updates(map[string]any{"deleted_at": now, "index_delete_operation_id": operation})
 			if result.Error != nil {
 				return result.Error
 			}
-			if result.RowsAffected != int64(len(update.keys)) {
-				return fmt.Errorf("object inventory deletion: updated %d of %d locked items", result.RowsAffected, len(update.keys))
+			if result.RowsAffected != int64(len(ids)) {
+				return fmt.Errorf("object inventory deletion: updated %d of %d locked items", result.RowsAffected, len(ids))
 			}
 		}
 		return nil

@@ -27,7 +27,7 @@ func TestObjectInventoryBatchOrderAndRollback(t *testing.T) {
 	}
 	root := models.MetaNode{ID: 1, TenantID: 7, EngineID: 9, NodeType: "bucket", Name: "root"}
 	must(db.Create(&root).Error)
-	const n = 2*commonclient.ManagerContentBatchLimit + 1
+	const n = 2*inventoryBatchSize + 1
 	key := func(i int) string { return fmt.Sprintf("%064x", n+4-i) }
 	for i := 0; i < n+3; i++ {
 		item := models.MetaItem{TenantID: 7, EngineID: 9, NodeID: 1, ItemType: "object", Name: key(i), Fingerprint: key(i)}
@@ -43,7 +43,12 @@ func TestObjectInventoryBatchOrderAndRollback(t *testing.T) {
 		must(db.Create(&models.ObjectIndexDeletion{TenantID: 7, EngineID: 9, Fingerprint: key(i), OperationID: fmt.Sprint("original-", i), Confirmed: i == n-2, Restored: i == n-2}).Error)
 	}
 	must(db.Exec("CREATE TABLE meta.effects(fp TEXT PRIMARY KEY, op TEXT NOT NULL)").Error)
-	must(db.Exec("CREATE TRIGGER meta.record_change AFTER UPDATE ON meta_item BEGIN INSERT INTO effects VALUES(NEW.fingerprint,NEW.index_delete_operation_id); END").Error)
+	must(db.Exec("CREATE TABLE meta.counters(tenant INTEGER PRIMARY KEY, revision INTEGER, position INTEGER)").Error)
+	must(db.Exec("INSERT INTO meta.counters VALUES(7,10,20)").Error)
+	must(db.Exec(`CREATE TRIGGER meta.record_change AFTER UPDATE ON meta_item BEGIN
+        UPDATE counters SET revision=revision+1, position=position+1 WHERE tenant=NEW.tenant_id;
+        INSERT INTO effects VALUES(NEW.fingerprint,NEW.index_delete_operation_id);
+    END`).Error)
 	var order []string
 	var keys []string
 	must(db.Callback().Query().After("gorm:query").Register("test:locks", func(tx *gorm.DB) {
@@ -87,6 +92,7 @@ func TestObjectInventoryBatchOrderAndRollback(t *testing.T) {
 	count("object_index_deletions", 3)
 	count("object_index_deletions WHERE confirmed AND restored AND operation_id LIKE 'original-%'", 1)
 	count("effects", 0)
+	count("counters WHERE revision=10 AND position=20", 1)
 	fail = nil
 	order, keys, updates = nil, nil, 0
 	must(run())
@@ -97,6 +103,7 @@ func TestObjectInventoryBatchOrderAndRollback(t *testing.T) {
 	count("meta_item WHERE deleted_at IS NOT NULL AND (tenant_id<>7 OR engine_id<>9)", 0)
 	count("object_index_deletions", n)
 	count("effects e JOIN object_index_deletions d ON d.fingerprint=e.fp AND d.operation_id=e.op WHERE NOT d.confirmed AND NOT d.restored", n)
+	count(fmt.Sprintf("counters WHERE revision=%d AND position=%d", 10+n, 20+n), 1)
 	count("effects WHERE op LIKE 'original-%'", 2)
 	for _, i := range []int{0, n - 1} {
 		var op string

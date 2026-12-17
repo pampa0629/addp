@@ -126,25 +126,30 @@ func checkInventoryWriters(t *testing.T, first, second, observer *gorm.DB) {
 	var tenant, engine uint
 	// PG has already soft-deleted the scanned item to verify lineage. Its engine remains valid.
 	must(first.Raw("SELECT tenant_id, engine_id FROM meta.meta_item ORDER BY id LIMIT 1").Row().Scan(&tenant, &engine))
-	const size = 2*commonclient.ManagerContentBatchLimit + 1
+	const size = 1601 // two full SQL batches and a tail
 	roots := [2]models.MetaNode{}
-	prefix := uuid.NewString()
-	for i := range roots {
-		name := fmt.Sprintf("%s-%d", prefix, i)
-		roots[i] = models.MetaNode{TenantID: tenant, EngineID: engine, NodeType: "bucket", Name: name, FullName: name}
-		must(first.Create(&roots[i]).Error)
-		// Re-read keys, independent of the platform's AUTO_INCREMENT stride.
-		roots[i].ID = 0
-		must(first.Where("tenant_id=? AND engine_id=? AND name=?", tenant, engine, name).Take(&roots[i]).Error)
-		items := make([]models.MetaItem, size)
-		for j := range items {
-			k := fmt.Sprintf("%s-%04d", name, j)
-			items[j] = models.MetaItem{TenantID: tenant, EngineID: engine, NodeID: roots[i].ID, ItemType: "object", Name: k, FullName: k, Fingerprint: k}
-		}
-		must(first.CreateInBatches(&items, commonclient.ManagerContentBatchLimit).Error)
-	}
 	var seq, rev int
-	must(observer.Raw("SELECT p.last_seq,r.version FROM meta.catalog_feed_position p JOIN meta.authorization_basis_revisions r USING(tenant_id) WHERE p.tenant_id=?", tenant).Row().Scan(&seq, &rev))
+	seed := func() {
+		t.Helper()
+		prefix := uuid.NewString()
+		for i := range roots {
+			name := fmt.Sprintf("%s-%d", prefix, i)
+			roots[i] = models.MetaNode{TenantID: tenant, EngineID: engine, NodeType: "bucket", Name: name, FullName: name}
+			must(first.Create(&roots[i]).Error)
+			// Re-read keys, independent of the platform's AUTO_INCREMENT stride.
+			roots[i].ID = 0
+			must(first.Where("tenant_id=? AND engine_id=? AND name=?", tenant, engine, name).Take(&roots[i]).Error)
+			items := make([]models.MetaItem, size)
+			for j := range items {
+				k := fmt.Sprintf("%s-%04d", name, j)
+				items[j] = models.MetaItem{TenantID: tenant, EngineID: engine, NodeID: roots[i].ID, ItemType: "object", Name: k, FullName: k, Fingerprint: k}
+			}
+			must(first.CreateInBatches(&items, commonclient.ManagerContentBatchLimit).Error)
+		}
+
+		must(observer.Raw("SELECT p.last_seq,r.version FROM meta.catalog_feed_position p JOIN meta.authorization_basis_revisions r USING(tenant_id) WHERE p.tenant_id=?", tenant).Row().Scan(&seq, &rev))
+	}
+	seed()
 	verify := func(done [2]bool) {
 		t.Helper()
 		total := 0
@@ -154,22 +159,28 @@ func checkInventoryWriters(t *testing.T, first, second, observer *gorm.DB) {
 				want = size
 			}
 			total += want
-			var rows, deleted, staged, matched, changes, distinctItems int
+			var rows, deleted, staged, matched, changes, distinctItems, distinctSeq, span int
 			must(observer.Raw(`SELECT COUNT(*),COUNT(i.deleted_at),COUNT(d.operation_id),
  COUNT(CASE WHEN i.deleted_at IS NOT NULL AND NOT d.confirmed AND NOT d.restored AND i.index_delete_operation_id=d.operation_id THEN 1 END)
  FROM meta.meta_item i LEFT JOIN meta.object_index_deletions d ON d.fingerprint=i.fingerprint
  WHERE i.tenant_id=? AND i.node_id=?`, tenant, root.ID).Row().Scan(&rows, &deleted, &staged, &matched))
-			must(observer.Raw(`SELECT COUNT(*),COUNT(DISTINCT c.item_id) FROM meta.data_item_changes c JOIN meta.meta_item i ON i.id=c.item_id AND i.fingerprint=c.source_identity
- WHERE c.tenant_id=? AND c.feed_seq>? AND c.operation='missing' AND i.node_id=?`, tenant, seq, root.ID).Row().Scan(&changes, &distinctItems))
+			must(observer.Raw(`SELECT COUNT(*),COUNT(DISTINCT c.item_id),COUNT(DISTINCT c.feed_seq),
+ COALESCE(MAX(c.feed_seq)-MIN(c.feed_seq)+1,0) FROM meta.data_item_changes c JOIN meta.meta_item i ON i.id=c.item_id AND i.fingerprint=c.source_identity
+ WHERE c.tenant_id=? AND c.feed_seq>? AND c.operation='missing' AND i.node_id=?`, tenant, seq, root.ID).Row().Scan(&changes, &distinctItems, &distinctSeq, &span))
+			if distinctSeq != want || span != want {
+				t.Fatalf("scope %d expected %d consecutive positions, distinct=%d span=%d", side, want, distinctSeq, span)
+			}
 			if rows != size || deleted != want || staged != want || matched != want || changes != want || distinctItems != want {
 				t.Fatalf("scope %d want %d rows=%d deleted=%d staged=%d matched=%d changes=%d distinct=%d", side, want, rows, deleted, staged, matched, changes, distinctItems)
 			}
 		}
-		var position, revision, events int
-		must(observer.Raw(`SELECT p.last_seq,r.version,(SELECT COUNT(*) FROM meta.data_item_changes WHERE tenant_id=? AND feed_seq>? AND feed_seq<=p.last_seq)
- FROM meta.catalog_feed_position p JOIN meta.authorization_basis_revisions r USING(tenant_id) WHERE p.tenant_id=?`, tenant, seq, tenant).Row().Scan(&position, &revision, &events))
-		if position != seq+total || revision != rev+total || events != total {
-			t.Fatalf("expected %d increments, position=%d revision=%d events=%d", total, position-seq, revision-rev, events)
+		var position, revision, events, distinctPositions int
+		must(observer.Raw(`SELECT p.last_seq,r.version,COUNT(c.feed_seq),COUNT(DISTINCT c.feed_seq)
+ FROM meta.catalog_feed_position p JOIN meta.authorization_basis_revisions r USING(tenant_id)
+ LEFT JOIN meta.data_item_changes c ON c.tenant_id=p.tenant_id AND c.feed_seq>? AND c.feed_seq<=p.last_seq
+ WHERE p.tenant_id=? GROUP BY p.last_seq,r.version`, seq, tenant).Row().Scan(&position, &revision, &events, &distinctPositions))
+		if position != seq+total || revision != rev+total || events != total || distinctPositions != total {
+			t.Fatalf("expected %d increments, position=%d revision=%d events=%d distinct=%d", total, position-seq, revision-rev, events, distinctPositions)
 		}
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
@@ -177,43 +188,84 @@ func checkInventoryWriters(t *testing.T, first, second, observer *gorm.DB) {
 	scan := func(db *gorm.DB, side int) error {
 		return repository.NewScanRepository(db).SoftDeleteMissingObjectItems(ctx, &roots[side], nil)
 	}
-	// Even after the first transaction has staged every batch, its effects
-	// must be invisible. The other inventory must roll back on lock timeout.
-	held := first.WithContext(ctx).Session(&gorm.Session{DisableNestedTransaction: true}).Begin()
-	must(held.Error)
-	defer held.Rollback()
-	start := time.Now()
-	must(scan(held, 0))
-	t.Logf("staged %d items in %v", size, time.Since(start))
-	must(second.WithContext(ctx).Connection(func(conn *gorm.DB) error {
-		if err := databasetest.SetLockWait(conn, false); err != nil {
-			return err
-		}
-		// Waiting on an unrelated row during discovery or staging must
-		// not be mistaken for contention on the tenant trigger counters.
-		const name = "test:inventory_update_wait"
-		var updateErr error
-		updates := conn.Callback().Update()
-		if err := updates.After("gorm:update").Register(name, func(db *gorm.DB) {
-			if _, ok := db.Statement.Model.(*models.MetaItem); ok {
-				updateErr = db.Error
+	// Time the statement boundary, not the entire scan. The database takes
+	// its tenant locks inside the first update. Neither client interval is an
+	// engine lock timer. Do not share timing state across goroutines or pools.
+	type traceKey struct{}
+	type trace struct {
+		synchronize     func()
+		first, returned time.Time
+		batches         int
+		err             error
+	}
+	for _, pool := range []*gorm.DB{first, second} {
+		updates := pool.Callback().Update()
+		const before, after = "test:inventory_begin", "test:inventory_end"
+		must(updates.Before("gorm:update").Register(before, func(tx *gorm.DB) {
+			if _, ok := tx.Statement.Model.(*models.MetaItem); !ok {
+				return
 			}
-		}); err != nil {
-			return err
+			if tr, ok := tx.Statement.Context.Value(traceKey{}).(*trace); ok {
+				if tr.batches == 0 {
+					if tr.synchronize != nil {
+						tr.synchronize()
+					}
+					tr.first = time.Now()
+				}
+				tr.batches++
+			}
+		}))
+		defer updates.Remove(before)
+		must(updates.After("gorm:update").Register(after, func(tx *gorm.DB) {
+			if _, ok := tx.Statement.Model.(*models.MetaItem); !ok {
+				return
+			}
+			if tr, ok := tx.Statement.Context.Value(traceKey{}).(*trace); ok && tr.batches == 1 {
+				tr.returned = time.Now()
+				tr.err = tx.Error
+			}
+		}))
+		defer updates.Remove(after)
+		if first == second {
+			break
 		}
-		defer updates.Remove(name)
-		start := time.Now()
-		err := scan(conn.Session(&gorm.Session{NewDB: true}), 1)
-		elapsed := time.Since(start)
-		if !databasetest.LockTimeout(err) || !databasetest.LockTimeout(updateErr) || elapsed < 500*time.Millisecond {
-			return fmt.Errorf("expected blocked item update, elapsed=%v: scan=%v update=%v", elapsed, err, updateErr)
+	}
+	measured := func(db *gorm.DB, side int, tr *trace) error {
+		return repository.NewScanRepository(db).SoftDeleteMissingObjectItems(context.WithValue(ctx, traceKey{}, tr), &roots[side], nil)
+	}
+	// Hold just one counter, then both via a fully staged inventory. The
+	// competing scope must get past all item and deletion locks each time.
+	for _, tc := range []struct{ name, lock string }{
+		{"authorization", "SELECT version FROM meta.authorization_basis_revisions WHERE tenant_id=? FOR UPDATE"},
+		{"catalog", "SELECT last_seq FROM meta.catalog_feed_position WHERE tenant_id=? FOR UPDATE"},
+		{"inventory", ""},
+	} {
+		held := first.WithContext(ctx).Session(&gorm.Session{DisableNestedTransaction: true}).Begin()
+		must(held.Error)
+		defer held.Rollback()
+		if tc.lock != "" {
+			var value int
+			must(held.Raw(tc.lock, tenant).Row().Scan(&value))
+		} else {
+			must(scan(held, 0))
 		}
-		t.Logf("same tenant item update wait=%v, rejected by lock timeout", elapsed)
-		return nil
-	}))
-	verify([2]bool{})
-	must(held.Rollback().Error)
-	verify([2]bool{})
+		must(second.WithContext(ctx).Connection(func(conn *gorm.DB) error {
+			if err := databasetest.SetLockWait(conn, false); err != nil {
+				return err
+			}
+			var tr trace
+			err := measured(conn.Session(&gorm.Session{NewDB: true}), 1, &tr)
+			elapsed := tr.returned.Sub(tr.first)
+			if tr.batches != 1 || !databasetest.LockTimeout(err) || !databasetest.LockTimeout(tr.err) || elapsed < 500*time.Millisecond {
+				return fmt.Errorf("%s expected first item update blocked, batches=%d elapsed=%v: scan=%v update=%v", tc.name, tr.batches, elapsed, err, tr.err)
+			}
+			t.Logf("%s first update timed out after %v", tc.name, elapsed)
+			return nil
+		}))
+		verify([2]bool{})
+		must(held.Rollback().Error)
+		verify([2]bool{})
+	}
 
 	// Let either node be the deadlock victim. Each side owns its item lock
 	// before it requests the other resource, without sleeps or retries.
@@ -269,7 +321,7 @@ func checkInventoryWriters(t *testing.T, first, second, observer *gorm.DB) {
 			t.Fatalf("cycle setup: %v", r.finish)
 		}
 	}
-	start = time.Now()
+	start := time.Now()
 	close(startCycle)
 	a, b := <-results, <-results
 	if a.finish == nil {
@@ -300,5 +352,59 @@ func checkInventoryWriters(t *testing.T, first, second, observer *gorm.DB) {
 	t.Logf("two concurrent reconciliations of %d items completed in %v", size, time.Since(start))
 	verify([2]bool{true, true})
 	must(scan(second, b.side))
+	verify([2]bool{true, true})
+
+	// Race two disjoint inventories without a manufactured lock cycle. The
+	// initial positions are fixed before either writer starts. Observe both
+	// commits only after both connections have returned.
+	seed()
+	type sample struct {
+		trace
+		side          int
+		start, finish time.Time
+		result        error
+	}
+	samples := make(chan sample, 2)
+	atUpdate := make(chan struct{}, 2)
+	gate := make(chan struct{})
+	for side, db := range []*gorm.DB{first, second} {
+		go func() {
+			var r sample
+			r.side = side
+			r.synchronize = func() { atUpdate <- struct{}{}; <-gate }
+			r.result = db.WithContext(ctx).Connection(func(conn *gorm.DB) error {
+				if err := databasetest.SetLockWait(conn, true); err != nil {
+					return err
+				}
+				r.start = time.Now()
+				err := measured(conn.Session(&gorm.Session{NewDB: true}), side, &r.trace)
+				r.finish = time.Now()
+				return err
+			})
+			samples <- r
+		}()
+	}
+	for range 2 {
+		select {
+		case <-atUpdate:
+		case failed := <-samples:
+			close(gate)
+			<-samples
+			t.Fatalf("scope %d did not reach first update: %v", failed.side, failed.result)
+		case <-ctx.Done():
+			close(gate)
+			<-samples
+			<-samples
+			t.Fatal(ctx.Err())
+		}
+	}
+	close(gate)
+	for _, r := range []sample{<-samples, <-samples} {
+		must(r.result)
+		if r.batches < 3 || r.returned.IsZero() {
+			t.Fatalf("scope %d: missing batch timings (%d updates)", r.side, r.batches)
+		}
+		t.Logf("scope=%d rows=%d batches=%d barrier_included_before_update=%v first_update=%v first_return_to_commit_response=%v total=%v", r.side, size, r.batches, r.first.Sub(r.start), r.returned.Sub(r.first), r.finish.Sub(r.returned), r.finish.Sub(r.start))
+	}
 	verify([2]bool{true, true})
 }
