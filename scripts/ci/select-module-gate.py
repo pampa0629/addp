@@ -1088,6 +1088,22 @@ if selector_path in files:
         return None
     function = functions[0]
     if not change:
+        # Only the literal list of isolated Platform recipes is covered by
+        # the Make graph tests. Keep workflow parsing, callers and fallbacks.
+        for helper in tree.body:
+            if not isinstance(helper, ast.FunctionDef) or helper.name != "release_reads_make_changes":
+                continue
+            for check in ast.walk(helper):
+                if not (isinstance(check, ast.Compare) and isinstance(check.left, ast.Name)
+                        and check.left.id == "target" and len(check.ops) == 1
+                        and isinstance(check.ops[0], ast.In) and isinstance(check.comparators[0], ast.Set)):
+                    continue
+                targets = check.comparators[0]
+                extracted = {"test-raster-contour-fixture-unit", "test-raster-online-runner",
+                             "test-vector-topology-online-runner"}
+                if extracted <= {item.value for item in targets.elts if isinstance(item, ast.Constant)}:
+                    targets.elts = [item for item in targets.elts
+                                    if not (isinstance(item, ast.Constant) and item.value in extracted)]
         # Compare the previous two-selector form with the three-selector form.
         # Do not mask additions of business paths or changes to the filters.
         for node in tree.body:
@@ -1547,7 +1563,8 @@ def release_reads_make_changes(gate, repository: Path, base: str, head: str, fil
         return True
     changes = gate.scoped_make_changes(repository, base, head)
     if not changes or not all(
-        target in {"test-platform-checks", "test-platform-preflight", "test-python-ci-registration"}
+        target in {"test-platform-checks", "test-platform-preflight", "test-python-ci-registration",
+                   "test-raster-contour-fixture-unit", "test-raster-online-runner", "test-vector-topology-online-runner"}
         or re.fullmatch(r"test-raster-[a-z0-9-]+-preparation", target) for target in changes
     ):
         return True
@@ -2345,12 +2362,18 @@ def select_module(
         if CHANGE_SELECTOR in files and frontend_change_selector_unchanged(repository, base, head, matrix=True):
             files.remove(CHANGE_SELECTOR)
     if not (frontend or release_selection or t2_gate) and module_name in PLATFORM_PYTHON_JOBS:
-        # Build and frontend registration run independently of these Python tests.
+        # Registration tests run separately from these three Python suites.
         files = [path for path in files if path not in {
             "scripts/ci/check-build-registration.py",
+            "scripts/ci/check-online-ci-registration_test.py",
             FRONTEND_REGISTRATION, "scripts/ci/check-frontend-ci-registration_test.py",
             "scripts/test/changed-gate_test.py", "scripts/test/module-gate_test.py",
         }]
+        if "Makefile" in files:
+            changes = changed_gate.scoped_make_changes(repository, base, head)
+            target = "test-agent-eval" if module_name == "agent" else f"test-{module_name}"
+            if changes and not changed_gate.make_targets_read_changes(repository, (target,), changes):
+                files.remove("Makefile")
         # The three jobs see --image-control-scope, never the PR evidence lookup.
         image = "scripts/ci/select-image-services.py"
         if image in files and scoped_selector_unchanged(repository, base, head, image, consumer="platform-python"):

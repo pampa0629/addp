@@ -457,6 +457,18 @@ class ChangedGateTest(unittest.TestCase):
                 self.assertFalse(MODULE.documentation_only(["AGENTS.md", path]))
         self.assertFalse(MODULE.documentation_only([]))
 
+    def test_platform_report_exports_only_use_standalone_documentation_checks(self):
+        report = "docs/ppt/一体化平台建设思路"
+        files = ["docs/README.md", report + "（七章完整思维导图）.xmind",
+                 *(f"{report}.{ext}" for ext in ("md", "docx", "html", "pptx"))]
+        self.assertTrue(MODULE.documentation_only(files))
+        for path in files:
+            self.assertTrue(MODULE.documentation_only([path]))
+            self.assertFalse(MODULE.documentation_only([path], standalone=False))
+        for other in ("docs/ppt/fixture.docx", report + ".js", "scripts/build/compile.sh",
+                      "common/format/type.go", ".github/workflows/platform-ci.yml"):
+            self.assertFalse(MODULE.documentation_only([*files, other]))
+
     def test_workflow_design_docs_keep_code_and_unreviewed_contracts_out_of_t0(self):
         docs = [
             "docs/README.md", "docs/concepts/addp引擎体系图.md", "docs/concepts/addp术语表.md",
