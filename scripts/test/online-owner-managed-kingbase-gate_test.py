@@ -29,6 +29,7 @@ class OnlineOwnerManagedKingbaseGateTest(unittest.TestCase):
         (self.repository / "scripts/utils").mkdir()
         shutil.copy2(SCRIPT.parents[1] / "utils/node-runtime.sh", self.repository / "scripts/utils")
         self.bin.mkdir()
+        shutil.copy2(SCRIPT.with_name("online-private.py"), self.repository / "scripts/test")
         shutil.copy2(SCRIPT, self.repository / "scripts/test/online-owner-managed-kingbase-gate.sh")
         shutil.copy2(MEDIA_HELPER, self.repository / "scripts/lib/kingbase-official-media.sh")
         shutil.copy2(POSTGRES_DOCKERFILE, self.repository / "scripts/infra/Dockerfile.postgres")
@@ -106,7 +107,24 @@ class OnlineOwnerManagedKingbaseGateTest(unittest.TestCase):
         self.assertIn("license_sha256=", readiness)
         self.assertFalse(self.secrets.exists())
 
-    def test_machine_credentials_only_reach_deployment_commands(self) -> None:
+    def test_private_directory_must_be_new_owned_and_disjoint(self):
+        existing = self.root / "addp-online-secret-old"
+        existing.mkdir()
+        marker = existing / "preserve"
+        marker.touch()
+        link = self.root / "addp-online-secret-alias"
+        link.symlink_to(self.secrets)
+        for secret, artifacts in ((existing, self.artifacts), (link, self.artifacts),
+                                  (self.root / "foreign", self.artifacts),
+                                  (self.secrets / "nested", self.artifacts),
+                                  (self.secrets, self.secrets / "outputs"), (self.secrets, self.root)):
+            with self.subTest(secret=secret, artifacts=artifacts):
+                result = self.run_check(ADDP_ONLINE_SECRET_DIR=str(secret), ADDP_ONLINE_ARTIFACT_DIR=str(artifacts))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(self.secrets.exists())
+                self.assertTrue(marker.exists())
+
+    def deployment_probes(self, make_body=""):
         (self.repository / ".env.example").write_text("SYSTEM_SERVICE_CLIENT_SECRET=synthetic\n")
         for relative in ("scripts/dev/start.sh", "scripts/dev/stop.sh", "scripts/infra/up.sh",
                          "scripts/infra/down.sh", "business/scripts/online-kingbase-consumer-fixture.sh"):
@@ -123,10 +141,32 @@ class OnlineOwnerManagedKingbaseGateTest(unittest.TestCase):
             "pathlib.Path(sys.argv[-1]).touch()\n"
         )
         self._executable("go", '#!/bin/bash\n[[ -z "${SYSTEM_SERVICE_CLIENT_SECRET+x}" ]] && touch "${!#}"\n')
-        self._executable("make", '#!/bin/bash\n[[ -z "${SYSTEM_SERVICE_CLIENT_SECRET+x}" ]]\n')
+        self._executable("make", '#!/bin/bash\nset -e\n[[ -z "${SYSTEM_SERVICE_CLIENT_SECRET+x}" ]]\n' + make_body)
         subprocess.run(["git", "add", "."], cwd=self.repository, check=True)
         subprocess.run(["git", "commit", "-qm", "deployment probes"], cwd=self.repository, check=True)
+
+    def test_failed_suite_cleans_secrets_and_preserves_owner_file(self):
+        self.deployment_probes("exit 3")
         result = self.run_check(check_only=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.secrets.exists())
+        self.assertTrue(self.owner_environment.is_file())
+        self.assertIn("cleanup=passed", (self.artifacts / "summary.txt").read_text())
+
+    def test_replaced_directory_is_preserved_and_cleanup_fails(self):
+        self.deployment_probes('mv "$ADDP_ONLINE_SECRET_DIR" "$ADDP_ONLINE_SECRET_DIR.old"\n'
+                               'mkdir -m 700 "$ADDP_ONLINE_SECRET_DIR"\n'
+                               'touch "$ADDP_ONLINE_SECRET_DIR/preserve"\n')
+        result = self.run_check(check_only=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue((self.secrets / "preserve").exists())
+        self.assertIn("cleanup=failed", (self.artifacts / "summary.txt").read_text())
+
+    def test_machine_credentials_only_reach_deployment_commands(self) -> None:
+        self.deployment_probes()
+        result = self.run_check(check_only=False)
+        self.assertFalse(self.secrets.exists())
+        self.assertTrue(self.owner_environment.is_file())
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("cleanup=passed", (self.artifacts / "summary.txt").read_text())
 

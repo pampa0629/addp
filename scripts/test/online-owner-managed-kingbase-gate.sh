@@ -50,6 +50,7 @@ require_external_path() {
 [ ! -e "$ROOT_DIR/.env" ] || fail "owner-managed Online forbids a repository root .env"
 [ -z "$(git -C "$ROOT_DIR" status --porcelain)" ] || fail "owner-managed Online requires a clean checkout"
 
+[ ! -L "${ADDP_ONLINE_SECRET_DIR:-}" ] || fail "linked secret directory"
 for variable in ADDP_ONLINE_ARTIFACT_DIR ADDP_ONLINE_SECRET_DIR; do
   [ -n "${!variable:-}" ] || fail "$variable is required"
   case "${!variable}" in
@@ -63,6 +64,14 @@ for variable in ADDP_ONLINE_ARTIFACT_DIR ADDP_ONLINE_SECRET_DIR; do
 done
 [ "$ADDP_ONLINE_ARTIFACT_DIR" != "$ADDP_ONLINE_SECRET_DIR" ] || fail "artifact and secret directories must be different"
 
+readonly ADDP_ONLINE_ARTIFACT_DIR ADDP_ONLINE_SECRET_DIR RUNNER_TEMP
+private_state() {
+  python3 -I "$SCRIPT_DIR/online-private.py" "$@"
+}
+private_state check
+if [ -n "${ADDP_KINGBASE_GATE_ENV_FILE:-}" ]; then
+  private_state file "$ROOT_DIR" "$ADDP_ONLINE_ARTIFACT_DIR" "$ADDP_KINGBASE_GATE_ENV_FILE"
+fi
 kingbase_load_owner_environment "$ROOT_DIR"
 kingbase_validate_license_input "$ROOT_DIR"
 for command in bash curl docker git go make node npm python3; do
@@ -100,6 +109,7 @@ if [ "$MODE" = "check-only" ]; then
 fi
 
 : > "$GATE_LOG"
+private_identity=
 infra_owned=0
 application_owned=0
 fixture_owned=0
@@ -136,10 +146,9 @@ finish() {
   if [ "$infra_owned" -eq 1 ]; then
     run_infra_logged bash scripts/infra/down.sh --volumes --force || cleanup=failed
   fi
-  case "$ADDP_ONLINE_SECRET_DIR" in
-    "${RUNNER_TEMP:-/tmp}"/addp-online-secret-*) rm -rf "$ADDP_ONLINE_SECRET_DIR" ;;
-    *) cleanup=failed ;;
-  esac
+  if [ -n "$private_identity" ]; then
+    private_state cleanup "$private_identity" || cleanup=failed
+  fi
   if [ "$cleanup" != passed ]; then
     status=1
   fi
@@ -186,8 +195,8 @@ IDENTITY_ENV="$ADDP_ONLINE_SECRET_DIR/identity.env"
 ENGINE_RESULT_ENV="$ADDP_ONLINE_SECRET_DIR/engine.env"
 unset ADDP_TEST_KINGBASE_DSN ADDP_TEST_KINGBASE_HOST ADDP_TEST_KINGBASE_PORT
 unset ADDP_TEST_KINGBASE_DATABASE ADDP_TEST_KINGBASE_USER ADDP_TEST_KINGBASE_PASSWORD
-mkdir -p "$ADDP_ONLINE_SECRET_DIR"
-chmod 700 "$ADDP_ONLINE_SECRET_DIR"
+private_identity=$(private_state create)
+readonly private_identity
 
 infra_owned=1
 run_infra_logged bash scripts/infra/up.sh
