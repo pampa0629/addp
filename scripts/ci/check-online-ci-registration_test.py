@@ -3868,7 +3868,7 @@ class OnlineCIRegistrationTest(unittest.TestCase):
             ("business/scripts/online-transfer-relational-sql-etl-fixture.sh", "PARTITION BY RANGE(id)"),
             ("console/frontend/e2e/online/transfer-relational-sql-etl.spec.js", "write_failure_details_verified: writeFailureDetailsVerified"),
             ("scripts/test/transfer-relational-sql-etl-online.py", "addp.transfer-relational-sql-etl-online/v22"),
-            ("scripts/test/transfer-relational-sql-etl-online.py", "addp.mongodb-source-access/v2"),
+            ("scripts/test/transfer-relational-sql-etl-online.py", "addp.mongodb-source-access/v3"),
             ("scripts/test/transfer-relational-sql-etl-online.py", "ods_target_access"),
             ("scripts/test/transfer-relational-sql-etl-online.py", "dim-table-access.json"),
             ("scripts/test/transfer-relational-sql-etl-online.py", "dwd-table-access.json"),
