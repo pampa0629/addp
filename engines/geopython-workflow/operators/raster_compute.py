@@ -3257,30 +3257,11 @@ def _focal_linear_values(lower, upper, weight):
         with np.errstate(under='ignore'):
             np.add(lower / 2., upper / 2., out=result, where=~safe)
         return result
-    fraction = float(weight)
-    complement = float(1 - weight)
-    same_sign = (lower >= 0) | (upper <= 0)
-    delta = np.zeros(lower.shape)
-    np.subtract(upper, lower, out=delta, where=same_sign)
-    with np.errstate(under='ignore'):
-        if fraction <= .5:
-            result = lower + delta * fraction
-        else:
-            result = upper - delta * complement
-        # Opposite-sign endpoints may have an unrepresentable difference.
-        opposite = ~same_sign
-        result[opposite] = lower[opposite] * complement + upper[opposite] * fraction
-    magnitude = np.maximum(np.abs(lower), np.abs(upper))
-    limits = np.finfo(np.float64)
-    sensitive = ((lower != upper) & ((magnitude > limits.max / 2)
-                 | (magnitude < limits.tiny * 4) | opposite))
-    if fraction in (0., 1.):
-        sensitive |= lower != upper
-    # Exact binary endpoint/weight arithmetic is needed only at numerical
-    # extremes or cancellation; it also preserves a tiny nonzero rank weight.
-    for index in np.flatnonzero(sensitive):
-        result[index] = _linear_rank_value(lower[index], upper[index], weight)
-    return result
+    # Keep the rank fraction and both endpoints exact until the final division.
+    (lo, hi), shift = _dyadic_units(np.stack((lower, upper)))
+    numerator, denominator = weight.numerator, weight.denominator
+    total = lo * (denominator - numerator) + hi * numerator
+    return np.asarray(total / (denominator << shift), dtype=np.float64)
 
 
 def _focal_ordered_values(neighbours, shape, window_size):
@@ -3341,39 +3322,62 @@ def _focal_weight_kernel(weights, window_size, *, method='weighted_mean', circle
 
 
 def _focal_weighted_values(values, valid, cx, cy, shape, window_size, units, center_valid, *, method, weight_scale):
-    """Bounded exact products/moments; round only the final weighted result."""
-    stddev = method == 'weighted_stddev'
-    encoded, shift = _dyadic_units(values)
-    numerator = np.zeros(shape, dtype=object)
-    denominator = np.zeros(shape, dtype=object)
-    squares = np.zeros(shape, dtype=object) if stddev else None
     radius = window_size // 2
+    terms = ((i // window_size - radius, i % window_size - radius, weight)
+             for i, weight in enumerate(units) if weight)
+    return _focal_moments(values, valid, cx, cy, shape, terms, center_valid,
+                          method=method.removeprefix('weighted_'), weight_scale=weight_scale)
+
+
+def _focal_moments(values, valid, cx, cy, shape, terms, center_valid, *, method, weight_scale=Fraction(1)):
+    """Accumulate bounded exact moments for ordinary and weighted windows."""
+    stddev = method == 'stddev'
+    terms = tuple(terms)
+    mass_bound = sum(weight for _, _, weight in terms)
+    # Use Int64 only when every partial sum, and both terms of the variance
+    # numerator, fit. For direct division both operands must be exact Float64.
+    bound = math.isqrt(2**63 - 1) if stddev else 2**53
+    native = (mass_bound <= bound and np.abs(values).max() <= bound // mass_bound
+              and np.equal(values, np.trunc(values)).all())
+    encoded, shift = (values.astype(np.int64), 0) if native else _dyadic_units(values)
+    numerator = np.zeros(shape, dtype=encoded.dtype)
+    denominator = np.zeros_like(numerator)
+    squared = encoded * encoded if stddev else None
+    squares = np.zeros_like(numerator) if stddev else None
     height, width = shape
-    for index, weight in enumerate(units):
-        if not weight:
-            continue
-        dy, dx = index // window_size - radius, index % window_size - radius
+    for dy, dx, weight in terms:
         region = np.s_[cy+dy:cy+dy+height, cx+dx:cx+dx+width]
         numerator += encoded[region] * weight
         if stddev:
-            squares += encoded[region] ** 2 * weight
-        denominator += valid[region].astype(object) * weight
+            squares += squared[region] * weight
+        denominator += valid[region].astype(encoded.dtype, copy=False) * weight
     result = np.full(shape, np.nan)
-    for index in np.flatnonzero(center_valid & (denominator != 0)):
+    selected = center_valid & (denominator != 0)
+    if native and not stddev and weight_scale == 1:
+        np.divide(numerator, denominator if method == 'mean' else 1, out=result, where=selected)
+        return result
+
+    @lru_cache(maxsize=512)
+    def deviation(variance_numerator, mass):
+        if variance_numerator < 0:
+            raise _focal_error('weighted_stddev_numeric')
+        variance = Fraction(variance_numerator, mass * mass << (2 * shift))
+        return _sqrt_fraction(variance, error=lambda: _focal_error('weighted_stddev_numeric'),
+                              allow_rounded_zero=True)
+
+    if stddev:
+        squares *= denominator
+        squares -= numerator * numerator
+    for index in np.flatnonzero(selected):
         try:
             if stddev:
-                mass = denominator.flat[index]
-                variance_numerator = squares.flat[index] * mass - numerator.flat[index] ** 2
-                if variance_numerator < 0:
-                    raise _focal_error('weighted_stddev_numeric')
-                variance = Fraction(variance_numerator, mass * mass << (2 * shift))
-                value = _sqrt_fraction(variance, error=lambda: _focal_error('weighted_stddev_numeric'), allow_rounded_zero=True)
-            elif method == 'weighted_sum':
-                value = float(Fraction(numerator.flat[index], 1 << shift) * weight_scale)
+                value = deviation(int(squares.flat[index]), int(denominator.flat[index]))
+            elif method == 'sum':
+                value = (int(numerator.flat[index]) * weight_scale.numerator) / (weight_scale.denominator << shift)
             else:
-                value = float(Fraction(numerator.flat[index], denominator.flat[index] << shift))
+                value = int(numerator.flat[index]) / (int(denominator.flat[index]) << shift)
         except OverflowError as cause:
-            if method == 'weighted_sum':
+            if method == 'sum':
                 # Like sum, a genuinely unrepresentable cell is NoData.
                 continue
             raise _focal_error('weighted_stddev_numeric' if stddev else 'weighted_numeric') from cause
@@ -3542,45 +3546,9 @@ def raster_focal_statistics(input_raster, band, window_size=_FOCAL_WINDOW_UNSET,
                     for sample, mask in neighbours():
                         reduce(result, sample, out=result, where=mask)
                 else:
-                    count = np.zeros(center.shape, dtype=np.int32)
-                    scale = np.zeros(center.shape)
-                    for sample, mask in neighbours():
-                        count += mask
-                        np.maximum(scale, np.abs(sample), out=scale, where=mask)
-                    scale[scale == 0] = 1.
-                    divisor = np.maximum(count, 1)
-
-                    def normalized(sample, mask):
-                        if reduce_method == 'stddev':
-                            with np.errstate(over='ignore', invalid='ignore'):
-                                delta = sample - center
-                            # Subtract first to preserve small differences on large offsets;
-                            # opposite finite extremes need normalized subtraction instead.
-                            term = np.divide(delta, scale, where=np.isfinite(delta), out=np.zeros_like(delta))
-                            np.copyto(term, sample/scale - center/scale, where=~np.isfinite(delta))
-                        else:
-                            term = sample/scale
-                        return np.where(mask, term, 0.)
-
-                    total = np.zeros(center.shape)
-                    correction = np.zeros(center.shape)
-                    for sample, mask in neighbours():
-                        term = normalized(sample, mask)
-                        combined = total + term
-                        correction += np.where(np.abs(total) >= np.abs(term),
-                                               (total-combined)+term, (term-combined)+total)
-                        total = combined
-                    total += correction
-                    if reduce_method == 'stddev':
-                        mean_delta = total/divisor
-                        variance = np.zeros(center.shape)
-                        for sample, mask in neighbours():
-                            residual = normalized(sample, mask) - mean_delta
-                            variance += np.where(mask, residual*residual, 0.)
-                        result = np.sqrt(np.clip(variance/divisor, 0., 1.))*scale
-                    else:
-                        with np.errstate(over='ignore', invalid='ignore'):
-                            result = (np.clip(total/divisor, -1., 1.) if reduce_method == 'mean' else total)*scale
+                    terms = ((dy, dx, 1) for dy, dx in offsets)
+                    result = _focal_moments(values, valid, cx, cy, center.shape, terms, center_valid,
+                                            method=reduce_method)
                 write_result(result)
         destination = None
         output.FlushCache()
@@ -4168,6 +4136,31 @@ def raster_thin(input_raster, band, foreground_value):
             output_path.unlink(missing_ok=True)
 
 
+def _aggregate_totals(cells, size, method):
+    """Align exact block sums to a common binary scale, even across source tiles."""
+    counts = np.zeros(size, dtype=np.int64)
+    totals = np.zeros(size, dtype=object)
+    shift = 0
+    for groups, values in cells:
+        units, block_shift = _dyadic_units(values)
+        if block_shift > shift:
+            totals <<= block_shift - shift
+            shift = block_shift
+        elif block_shift < shift:
+            units <<= shift - block_shift
+        np.add.at(totals, groups, units)
+        np.add.at(counts, groups, 1)
+    reduced = np.full(size, np.nan)
+    for index in np.flatnonzero(counts):
+        divisor = int(counts[index]) if method == 'mean' else 1
+        try:
+            reduced[index] = totals[index] / (divisor << shift)
+        except OverflowError:
+            # Only an unrepresentable final sum is NoData.
+            continue
+    return reduced
+
+
 def raster_aggregate(input_raster, factors, method):
     """Reduce integer pixel groups with bounded reads and independent band validity."""
     factor_x, factor_y = _pair(factors, 'factors', integer=True)
@@ -4192,35 +4185,21 @@ def raster_aggregate(input_raster, factors, method):
                           min(rows * factor_y, dataset.RasterYSize - sy))
 
                 def cells():
-                    for x, y, arrays, masks in _blocks(dataset, [index], window=window):
+                    for x, y, arrays, masks in _blocks(dataset, [index], window=window, native=True):
                         values, valid = arrays[0], masks[0]
                         group_x = (np.arange(values.shape[1]) + x - sx) // factor_x
                         group_y = (np.arange(values.shape[0]) + y - sy) // factor_y
                         groups = group_y[:, None] * columns + group_x[None, :]
-                        yield groups[valid], values[valid]
+                        yield groups[valid], values[valid].astype(np.float64, copy=False)
 
-                counts = np.zeros(rows * columns, dtype=np.int64)
-                if method == 'mean':
-                    scales = np.zeros(rows * columns, dtype=np.float64)
+                if method in ('min', 'max'):
+                    reduced = np.full(rows * columns, math.inf if method == 'min' else -math.inf)
+                    reduce = np.minimum if method == 'min' else np.maximum
                     for groups, values in cells():
-                        np.add.at(counts, groups, 1)
-                        np.maximum.at(scales, groups, np.abs(values))
-                    scales[scales == 0] = 1.0
-                initial = math.inf if method == 'min' else -math.inf if method == 'max' else 0.0
-                reduced = np.full(rows * columns, initial, dtype=np.float64)
-                reduce = np.minimum if method == 'min' else np.maximum if method == 'max' else np.add
-                with np.errstate(over='ignore', invalid='ignore'):
-                    for groups, values in cells():
-                        if method == 'mean':
-                            values = (values / scales[groups]) / counts[groups]
-                        else:
-                            np.add.at(counts, groups, 1)
                         reduce.at(reduced, groups, values)
-                    if method == 'mean':
-                        # A normalized mean stays in [-1, 1]; contain rounding at the finite limit.
-                        np.clip(reduced, -1.0, 1.0, out=reduced)
-                        reduced *= scales
-                reduced[(counts == 0) | ~np.isfinite(reduced)] = np.nan
+                    reduced[~np.isfinite(reduced)] = np.nan
+                else:
+                    reduced = _aggregate_totals(cells(), rows * columns, method)
                 destination.WriteRaster(ox, oy, columns, rows, reduced.tobytes(), buf_type=gdal.GDT_Float64)
     destination = None
     output.FlushCache()
