@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -120,6 +121,7 @@ func TestOceanBaseCommonRuntime(t *testing.T) {
 		t.Fatalf("explicit SQL NULL counters must fail with MySQL error 1048: %v", err)
 	}
 	t.Log("runtime DDL denied (1142); omitted EventInput.Counters persisted an empty object; explicit SQL NULL refused (1048)")
+	t.Run("execution_resources", func(t *testing.T) { schema.CheckExecutionResources(t, db, nil) })
 }
 
 func oceanBaseCommonPhase(t *testing.T) string {
@@ -145,4 +147,45 @@ func checkOceanBaseCommonConnection(t *testing.T, db *gorm.DB, err error) *gorm.
 		t.Fatalf("expected OceanBase CE 4.4.2 LTS, got %q: %v", version, err)
 	}
 	return db.WithContext(t.Context())
+}
+
+// TestOceanBaseODPSession keeps the same pool alive while the Gateway
+// sampler and the shell gate stop the IAM leader and verify its successor.
+func TestOceanBaseODPSession(t *testing.T) {
+	if os.Getenv("ADDP_TEST_OB_ODP_SESSION") != "1" {
+		t.Skip("requires the disposable ODP failover gate")
+	}
+	if os.Getenv("ADDP_MYSQL_PORT") != "2883" || os.Getenv("ADDP_DATABASE_RUNTIME_USER") != "addp_common_runtime@addp_platform#addp_disposable" ||
+		os.Getenv("ADDP_DATABASE_DEPLOY_USER") != "" || os.Getenv("ADDP_DATABASE_DEPLOY_PASSWORD") != "" {
+		t.Fatal("expected only the Common runtime identity through ODP")
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(filepath.Dir(exe), "odp-recovered")
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("expected a new failover marker")
+	}
+	db, err := bootstrap.OpenPlatformRuntime(database.Config{}, "common", &gorm.Config{Logger: logger.Discard})
+	db = checkOceanBaseCommonConnection(t, db, err)
+	schema.CheckExecutionResources(t, db, func() {
+		fmt.Println("ODP_SESSION_READY")
+		deadline := time.NewTimer(4 * time.Minute)
+		defer deadline.Stop()
+		ticker := time.NewTicker(200 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-deadline.C:
+				t.Fatal("missing ODP recovery marker")
+			case <-ticker.C:
+				if _, err := os.Stat(marker); err == nil {
+					return
+				} else if !errors.Is(err, os.ErrNotExist) {
+					t.Fatal(err)
+				}
+			}
+		}
+	})
 }

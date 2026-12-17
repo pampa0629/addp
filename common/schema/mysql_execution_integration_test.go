@@ -137,4 +137,5 @@ func TestPlatformMySQLExecutionLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("execution_id=%s attempt=1 events=started,completed status=%s", id, terminal.Status)
+	t.Run("execution_resources", func(t *testing.T) { CheckExecutionResources(t, db, nil) })
 }
