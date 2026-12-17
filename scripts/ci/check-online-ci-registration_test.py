@@ -4825,6 +4825,24 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
                 if match and url:
                     self.assertIn(url, summary.read_text())
 
+    def test_embedded_grant_catalog_keeps_go_owners_and_falls_back_on_new_consumers(self):
+        root = "system/backend/internal/migration/"
+        sql = root + "mysql_source_grant_catalog/001_fulfillment_outcomes.sql"
+        files = [root + "catalog_test.go", sql, root + "mysql_source_grant_catalog/002_source_grants.sql"]
+        focused = ["test-monitor-traces-local-runner", "test-raster-focal-neighborhood-preparation",
+                   "test-raster-sample-points-preparation"]
+        full = ["test-execution-online-ci-runner"]
+        self.assertEqual(focused, CHECK.execution_targets(self.source, files))
+        for changed in ([], files + [root + "catalog.go"], [root + "other.sql"]):
+            self.assertEqual(full, CHECK.execution_targets(self.source, changed))
+        makefile = self.repository / "Makefile"
+        original = makefile.read_text()
+        for changed in (original.replace("RasterHostedSourcePreparation' -count=1", "Other' -count=1"),
+                        original.replace("test-execution-online-ci-runner:", "test-execution-online-ci-runner: test-reader") +
+                        "\ntest-reader:\n\t@cat " + sql + "\n"):
+            makefile.write_text(changed)
+            self.assertEqual(full, CHECK.execution_targets(self.repository, files))
+
     def test_curvature_checks_follow_make_consumers_and_fall_back_to_full(self):
         files = [
             "business/scripts/online-raster-curvature-fixture.py",
