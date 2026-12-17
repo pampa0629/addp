@@ -34,6 +34,11 @@ func queryErrorCode(err error) string {
 	default:
 		return string(code)
 	}
+	// Direct index reads can return System's denial at either source check
+	// without a provider QueryError. Preserve any explicit provider code above.
+	if errors.Is(err, client.ErrDevelopQueryReadDenied) {
+		return "develop.query.source_read_denied"
+	}
 	var source trino.SourceError
 	if errors.As(err, &source) {
 		return string(source)

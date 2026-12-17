@@ -7,6 +7,28 @@ export const semanticScales = [1, 2, 4]
 
 export const segmentationOperators = ['semantic_segment', 'instance_segment', 'building_review']
 
+// The picker, node summary and preflight must agree even after a profile is rebound.
+export function semanticSelection(catalog, operator, id) {
+  const { profiles, status } = catalog
+  const choices = profiles.filter(profile => {
+    if (!profile.verified) return false
+    if (operator === 'instance_segment') return profile.instance_markers
+    if (operator === 'building_review') return profile.building_foreground
+    return operator === 'semantic_segment'
+  })
+  const selected = choices.find(profile => profile.id === id)
+  const issue = profile => profile.verified ? 'incompatible' : 'unverified'
+  let problem = status
+  if (!problem && id && !selected) {
+    const current = profiles.find(profile => profile.id === id)
+    problem = current ? issue(current) : 'unavailable'
+  }
+  if (!problem && !choices.length) {
+    problem = profiles.some(profile => !profile.verified) ? 'unverified' : 'noMatch'
+  }
+  return { choices, selected, problem }
+}
+
 export function segmentationTemplate(operator) {
   const review = operator === 'building_review'
   const segmentId = `${operator}_1`
@@ -55,7 +77,11 @@ export function useSemanticWorkflow(engine, operators, workflow, resetValidation
     try {
       const result = await listSemanticProfiles()
       if (request !== revision) return
-      if (!Array.isArray(result)) throw new TypeError()
+      if (!Array.isArray(result) || !result.every(profile =>
+        typeof profile?.id === 'string' && profile.id && typeof profile.name === 'string' &&
+        typeof profile.verified === 'boolean' && typeof profile.instance_markers === 'boolean' &&
+        typeof profile.building_foreground === 'boolean'
+      )) throw new TypeError()
       profiles.value = result
       status.value = result.length ? '' : 'empty'
     } catch (error) {
@@ -78,8 +104,9 @@ export function useSemanticWorkflow(engine, operators, workflow, resetValidation
           message: t(`develop.semantic.${code}`)
         })
       }
-      if (params.model_profile_id && !profiles.value.some(p => p.id === params.model_profile_id)) {
-        issue('model_profile_id', status.value || 'unavailable')
+      if (params.model_profile_id) {
+        const { problem } = semanticSelection(catalog.value, operator, params.model_profile_id)
+        if (problem) issue('model_profile_id', problem)
       }
       if (params.scale !== undefined && !semanticScales.includes(params.scale)) issue('scale', 'invalidScale')
       if (params.threshold !== undefined && !(typeof params.threshold === 'number' && params.threshold > 0 && params.threshold < 1)) {

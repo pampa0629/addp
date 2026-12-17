@@ -217,15 +217,15 @@
                 <!-- 根据参数类型渲染不同的输入组件 -->
                 <template v-if="semanticCatalog && param.name === 'model_profile_id'">
                   <el-select v-model="formData.model_profile_id" filterable
-                    :loading="semanticCatalog.status === 'loading'" :disabled="!!semanticCatalog.status"
+                    :loading="semanticCatalog.status === 'loading'" :disabled="!selection.choices.length"
                     :placeholder="t('develop.semantic.choose')">
-                    <el-option v-if="missingProfile" disabled :value="formData.model_profile_id"
-                      :label="t('develop.semantic.unavailable')" />
-                    <el-option v-for="profile in semanticCatalog.profiles" :key="profile.id"
+                    <el-option v-if="formData.model_profile_id && !selection.selected" disabled :value="formData.model_profile_id"
+                      :label="t(`develop.semantic.${selection.problem}`)" />
+                    <el-option v-for="profile in selection.choices" :key="profile.id"
                       :label="profile.name" :value="profile.id" />
                   </el-select>
-                  <span v-if="semanticCatalog.status || missingProfile" class="field-hint" role="status">
-                    {{ t(`develop.semantic.${semanticCatalog.status || 'unavailable'}`) }}
+                  <span v-if="selection.problem && !formData.model_profile_id" class="field-hint" role="status">
+                    {{ t(`develop.semantic.${selection.problem}`) }}
                   </span>
                   <el-button v-if="!['denied', 'loading'].includes(semanticCatalog.status)"
                     link type="primary" @click="emit('refresh-profiles')">
@@ -340,7 +340,7 @@
 
 <script setup>
 import { ref, watch, computed, nextTick, onBeforeUnmount } from 'vue'
-import { semanticScales } from './useSemanticWorkflow'
+import { semanticScales, semanticSelection } from './useSemanticWorkflow'
 import { useI18n } from 'vue-i18n'
 import { QuestionFilled, InfoFilled, ArrowUp, ArrowDown, Delete } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
@@ -486,8 +486,8 @@ const effectiveParameters = computed(() => {
   return params
 })
 
-const missingProfile = computed(() => props.semanticCatalog && formData.value.model_profile_id &&
-  !props.semanticCatalog.profiles.some(p => p.id === formData.value.model_profile_id))
+const selection = computed(() => props.semanticCatalog &&
+  semanticSelection(props.semanticCatalog, props.operator, formData.value.model_profile_id))
 
 // 构建参数依赖关系映射
 const dependencyMap = computed(() => {

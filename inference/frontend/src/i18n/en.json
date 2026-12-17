@@ -31,6 +31,10 @@
     "scope": { "platform": "Platform", "tenant": "Tenant" },
     "status": { "active": "Active", "disabled": "Disabled" },
     "catalog": {
+      "unverified": "Probe required",
+      "verified": "Semantic segmentation verified",
+      "instance": "Instance segmentation",
+      "building": "Building candidate review",
       "title": "Model catalog",
       "search": "Search models, services, profile names or codes",
       "all": "All capabilities",

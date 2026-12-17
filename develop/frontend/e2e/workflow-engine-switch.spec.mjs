@@ -1231,6 +1231,10 @@ const segmentationNodes = {
   building_review: '建筑候选复核'
 }
 
+const roofProfile = {
+  id: 'roof-v1', name: '建筑物轮廓', verified: true, instance_markers: true, building_foreground: true
+}
+
 async function setupSemanticDesigner(page, { permitted = true, operator = 'semantic_segment', instanceAvailable = true } = {}) {
   const engine = { ...ENGINE_A, name: 'AI Workflow', engine_type: 'ai_workflow' }
   const storage = {
@@ -1241,7 +1245,12 @@ async function setupSemanticDesigner(page, { permitted = true, operator = 'seman
   const auth = structuredClone(developAuthContext)
   if (permitted) auth.authorization.role_assignments[0].permissions.push('inference.model_label.read')
   await page.route('**/api/v1/system/auth/context', route => fulfillJSON(route, auth))
-  const catalog = { requests: 0, profiles: [{ id: 'roof-v1', name: '建筑物轮廓' }] }
+  const catalog = { requests: 0, profiles: [
+    roofProfile,
+    { ...roofProfile, id: 'review', name: '建筑前景', instance_markers: false },
+    { ...roofProfile, id: 'vehicles', name: '车辆实例', building_foreground: false },
+    { ...roofProfile, id: 'pending', name: '建筑分栋（待探测）', verified: false }
+  ] }
   await page.route('**/api/v1/inference/semantic-profile-labels', route => {
     catalog.requests++
     return fulfillJSON(route, catalog.profiles, catalog.profiles ? 200 : 503)
@@ -1372,6 +1381,10 @@ async function checkSegmentationWorkflow(page, operator) {
     await expect(hint).not.toBeVisible()
   }
   await profile.locator('.el-select__wrapper').click()
+  await expect(page.getByRole('option', { name: '建筑物轮廓' })).toBeVisible()
+  await expect(page.getByRole('option', { name: '建筑前景' })).toHaveCount(operator === 'instance_segment' ? 0 : 1)
+  await expect(page.getByRole('option', { name: '车辆实例' })).toHaveCount(review ? 0 : 1)
+  await expect(page.getByRole('option', { name: '建筑分栋（待探测）' })).toHaveCount(0)
   await page.getByRole('option', { name: '建筑物轮廓' }).click()
   const scale = page.locator('[data-param-name="scale"]')
   await scale.locator('.el-select__wrapper').click()
@@ -1425,11 +1438,20 @@ async function checkSegmentationWorkflow(page, operator) {
   expect(backend.executions).toHaveLength(0)
   await threshold.fill('')
   await threshold.blur()
-  catalog.profiles = [{ id: 'other', name: '其他模型' }]
+  if (operator !== 'semantic_segment') {
+    catalog.profiles = [{ ...roofProfile, instance_markers: false, building_foreground: false }]
+    await primaryExecuteButton(page).click()
+    await expect(profile).toContainText('与当前算子不兼容')
+    expect(backend.executions).toHaveLength(0)
+    catalog.profiles = [roofProfile]
+    await profile.getByText('刷新模型列表').click()
+    await expect(profile).toContainText('建筑物轮廓')
+  }
+  catalog.profiles = [{ ...roofProfile, id: 'other', name: '其他模型' }]
   await primaryExecuteButton(page).click()
   await expect(profile).toContainText('原模型已不可用')
   expect(backend.executions).toHaveLength(0)
-  catalog.profiles = [{ id: 'roof-v1', name: '建筑物轮廓' }]
+  catalog.profiles = [roofProfile]
   await profile.getByText('刷新模型列表').click()
   await expect(profile).toContainText('建筑物轮廓')
   await primaryExecuteButton(page).click()
@@ -1450,7 +1472,9 @@ test('AI Workflow handles empty and failed discovery without selecting a default
   for (const [profiles, message] of [
     [[], '当前租户没有可用的分割模型'],
     [null, '模型列表加载失败'],
-    [[{ id: 'new', name: '新模型' }], '选择模型档案']
+    [[{ ...roofProfile, verified: false }], '模型能力尚未核验'],
+    [[{ ...roofProfile, verified: 'true' }], '模型列表加载失败'],
+    [[{ ...roofProfile, id: 'new', name: '新模型' }], '选择模型档案']
   ]) {
     catalog.profiles = profiles
     await field.getByText('刷新模型列表').click()
@@ -1459,6 +1483,18 @@ test('AI Workflow handles empty and failed discovery without selecting a default
   await expect(field.locator('.el-select__wrapper')).toHaveText('选择模型档案')
   await field.locator('.el-select__wrapper').click()
   await expect(page.getByRole('option', { name: '新模型', exact: true })).toBeVisible()
+})
+
+test('AI Workflow keeps the selector empty when no verified model supplies markers', async ({ page }) => {
+  const { catalog } = await setupSemanticDesigner(page, { operator: 'instance_segment' })
+  await nextSemanticNode(page, '读取 RGB GeoTIFF')
+  await nextSemanticNode(page, '影像实例分割')
+  const field = page.locator('[data-param-name="model_profile_id"]')
+  catalog.profiles = [{ ...roofProfile, instance_markers: false }]
+  await field.getByText('刷新模型列表').click()
+  await expect(field).toContainText('没有与当前算子兼容的模型档案')
+  await expect(field.locator('.el-select__wrapper')).toHaveClass(/is-disabled/)
+  await expect(field.getByRole('combobox')).toHaveCount(0)
 })
 
 test('AI Workflow does not request models without tenant label permission', async ({ page }) => {

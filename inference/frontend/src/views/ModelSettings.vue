@@ -911,6 +911,7 @@ async function probe(row) {
   try {
     const result = await deploymentAPI.probe(row.id)
     if (result.cpu) {
+      await loadAll()
       const state = t(result.cpu.reused ? 'inference.cpu.reused' : 'inference.cpu.loaded')
       await ElMessageBox.alert(t('inference.cpu.details', { ...result.cpu, state }), t('inference.cpu.passed'), {
         type: 'success',

@@ -20,6 +20,14 @@
         <el-table-column :label="t('inference.deployment.operations')" min-width="190">
           <template #default="{ row }">
             <div v-for="op in row.operations" :key="op">{{ operationLabel(op) }}</div>
+            <template v-if="isCPU(row.provider)">
+              <div v-if="!row.verification" class="secondary">{{ t('inference.catalog.unverified') }}</div>
+              <template v-else>
+                <div class="secondary">{{ t('inference.catalog.verified') }}</div>
+                <div v-if="row.verification.instance_markers">{{ t('inference.catalog.instance') }}</div>
+                <div v-if="row.verification.building_foreground">{{ t('inference.catalog.building') }}</div>
+              </template>
+            </template>
           </template>
         </el-table-column>
         <el-table-column :label="t('inference.services.title')" min-width="160">
@@ -86,7 +94,8 @@ const catalog = computed(() => {
   }
   return props.deployments.map(item => {
     const provider = services.get(item.provider_connection_id)
-    return { ...item, provider, configState: configState(provider, item), profiles: profiles.get(item.id) || [] }
+    const verification = item.verified_cpu?.digest === item.upstream_model ? item.verified_cpu : null
+    return { ...item, provider, verification, configState: configState(provider, item), profiles: profiles.get(item.id) || [] }
   })
 })
 const rows = computed(() => {
