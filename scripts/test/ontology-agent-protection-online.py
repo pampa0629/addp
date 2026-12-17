@@ -361,20 +361,42 @@ def retire_resources(client, ontology_id, service_id, policy_id, report, checkpo
         raise first
 
 
-def wait_service_projection(client, enrollment_id, deadline, previous=None):
+def wait_service_projection(client, enrollment_id, deadline, previous=None, *, report=None, checkpoint=None, phase="projection", before_assessment=False):
+    started = time.monotonic()
+    observation = {"phase": phase, "observations": 0, "status": "pending"}
+    if report is not None:
+        report.setdefault("projection_waits", []).append(observation)
     while time.monotonic() < deadline:
         enrollment = client.request("GET", "/api/v1/security/protection-enrollments/" + enrollment_id, (200,)).payload
+        observation.update(observations=observation["observations"] + 1,
+                           elapsed_ms=int((time.monotonic() - started) * 1000),
+                           snapshot_observed=bool(enrollment.get("latest_source_snapshot_hash")),
+                           confirmed_owners=sorted({p["consumer_owner"] for p in enrollment.get("owner_progress", [])
+                               if p.get("consumer_owner") in {"service", "transfer", "manager", "develop", "graph"}
+                               and p.get("acknowledged") is True}))
+        if checkpoint is not None:
+            checkpoint()
         progresses = [p for p in enrollment.get("owner_progress", []) if p.get("consumer_owner") == "service"]
         require(len(progresses) <= 1, "duplicate Service projection progress")
         if progresses:
             progress = progresses[0]
+            if before_assessment and enrollment.get("latest_source_snapshot_hash") and enrollment.get("state") in {"enrolling", "active"}:
+                observation.update(status="snapshot_ready", baseline={key: progress[key]
+                    for key in ("projection_id", "revision", "published_cursor")})
+                if checkpoint is not None:
+                    checkpoint()
+                return enrollment, progress
             changed = previous is None or (
                 progress.get("projection_id") == previous["projection_id"]
                 and int(progress.get("revision") or "0") > int(previous["revision"])
                 and progress.get("published_cursor") != previous["published_cursor"])
             if (enrollment.get("state") == "active" and progress.get("projection_state") == "active"
+                    and enrollment.get("latest_source_snapshot_hash")
                     and progress.get("acknowledged") is True and changed):
-                return progress
+                observation["status"] = "ready"
+                if checkpoint is not None:
+                    checkpoint()
+                return enrollment, progress
         time.sleep(0.5)
     raise API.SuiteError("Service did not acknowledge this protection revision")
 
@@ -434,14 +456,8 @@ def run_suite(preparer, reader, authorizer, tenant_id, engine_id, run_id, report
             checkpoint()
             enrollment_id, _ = SECURITY.ensure_enrollment(preparer, engine_id, SOURCE, locator)
             deadline = time.monotonic() + 120
-            while time.monotonic() < deadline:
-                enrollment = preparer.request("GET", "/api/v1/security/protection-enrollments/" + enrollment_id, (200,)).payload
-                if enrollment.get("latest_source_snapshot_hash"):
-                    break
-                time.sleep(1)
-            else:
-                raise API.SuiteError("Enrollment did not observe the current source structure")
-            previous = wait_service_projection(preparer, enrollment_id, deadline)
+            enrollment, previous = wait_service_projection(preparer, enrollment_id, deadline,
+                report=report, checkpoint=checkpoint, phase="enrollment_snapshot", before_assessment=True)
             types = SECURITY.definition_array(preparer, "/api/v1/security/sensitive-data-types")
             phone = next(t for t in types if t["code"] == "phone")
             assessment = preparer.request("POST", "/api/v1/security/assessments", (201,), {
@@ -449,14 +465,16 @@ def run_suite(preparer, reader, authorizer, tenant_id, engine_id, run_id, report
                 "sensitive_data_type_id": phone["id"], "security_grade_id": phone["default_security_grade_id"],
                 "rationale": "Isolated constant-mask rule regression",
             }).payload
-            previous = wait_service_projection(preparer, enrollment_id, deadline, previous)
+            _, previous = wait_service_projection(preparer, enrollment_id, deadline, previous,
+                report=report, checkpoint=checkpoint, phase="assessment_projection")
             policy = preparer.request("POST", "/api/v1/security/protection-policies", (201,), {
                 "assessment_id": assessment["id"], "consumer_owner": "service", "action": "service_execute",
                 "effect": "mask", "algorithm": SECURITY.CONSTANT_ALGORITHM, "parameters": {"value": "draft"},
                 "invalid_value_effect": "suppress", "rationale": "Typed mask must not become a business fact",
             }).payload
             policy_id = str(policy["id"])
-            wait_service_projection(preparer, enrollment_id, deadline, previous)
+            wait_service_projection(preparer, enrollment_id, deadline, previous,
+                report=report, checkpoint=checkpoint, phase="policy_projection")
             report["stage"] = "protected_fact_read"
             checkpoint()
             masked = reader.request("POST", path, (200,), request).payload

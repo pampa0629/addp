@@ -194,6 +194,59 @@ class SourcePreparationTests(unittest.TestCase):
         model.assert_not_called()
 
 
+class ProjectionVersionTests(unittest.TestCase):
+    def test_snapshot_version_is_not_used_after_activation(self):
+        progress = {"consumer_owner": "service", "projection_id": "p", "revision": "1",
+                    "published_cursor": "c", "projection_state": "active", "acknowledged": True}
+        client, report = Mock(), {}
+        snapshot = {"state": "enrolling", "version": 2, "latest_source_snapshot_hash": "snapshot",
+                    "owner_progress": [progress]}
+        active = dict(snapshot, state="active", version=3)
+        client.request.side_effect = [ONLINE.API.Response(200, snapshot), ONLINE.API.Response(200, active)]
+        with patch.object(ONLINE.time, "monotonic", return_value=0), patch.object(ONLINE.time, "sleep"):
+            enrollment, observed = ONLINE.wait_service_projection(client, "enrollment", 120,
+                report=report, checkpoint=lambda: None, phase="enrollment_active")
+        self.assertIs(enrollment, active)
+        self.assertEqual(enrollment["version"], 3)
+        self.assertIs(observed, progress)
+        self.assertEqual(report["projection_waits"][0]["confirmed_owners"], ["service"])
+        self.assertEqual(report["projection_waits"][0]["observations"], 2)
+        self.assertEqual(report["projection_waits"][0]["status"], "ready")
+
+    def test_zero_findings_can_be_assessed_before_active(self):
+        progress = {"consumer_owner": "service", "projection_id": "p", "revision": "1",
+                    "published_cursor": "c", "projection_state": "enrolling", "acknowledged": False}
+        enrollment = {"state": "enrolling", "version": 2, "latest_source_snapshot_hash": "snapshot",
+                      "owner_progress": [progress]}
+        client, report = Mock(), {}
+        client.request.return_value = ONLINE.API.Response(200, enrollment)
+        with patch.object(ONLINE.time, "monotonic", side_effect=[0, 0, 0, 121]):
+            current, baseline = ONLINE.wait_service_projection(client, "enrollment", 120,
+                before_assessment=True, report=report, phase="enrollment_snapshot")
+        self.assertEqual(current["version"], 2)
+        self.assertIs(baseline, progress)
+        self.assertEqual(client.request.call_count, 1)
+        updated = dict(progress, revision="2", published_cursor="next", projection_state="active", acknowledged=True)
+        client.request.return_value = ONLINE.API.Response(200, dict(enrollment, state="active", version=3, owner_progress=[updated]))
+        with patch.object(ONLINE.time, "monotonic", return_value=0):
+            active, observed = ONLINE.wait_service_projection(client, "enrollment", 120, baseline)
+        self.assertEqual(active["version"], 3)
+        self.assertIs(observed, updated)
+
+    def test_same_projection_does_not_satisfy_a_new_publication(self):
+        progress = {"consumer_owner": "service", "projection_id": "p", "revision": "1",
+                    "published_cursor": "c", "projection_state": "active", "acknowledged": True}
+        client, report = Mock(), {}
+        client.request.return_value = ONLINE.API.Response(200, {"state": "active", "version": 3,
+            "latest_source_snapshot_hash": "snapshot", "owner_progress": [progress]})
+        with patch.object(ONLINE.time, "monotonic", side_effect=[0, 0, 0, 121]), patch.object(ONLINE.time, "sleep"):
+            with self.assertRaisesRegex(ONLINE.API.SuiteError, "did not acknowledge"):
+                ONLINE.wait_service_projection(client, "enrollment", 120, progress,
+                                               report=report, phase="assessment_projection")
+        self.assertEqual(client.request.call_count, 1)
+        self.assertEqual(report["projection_waits"][0]["status"], "pending")
+
+
 class RetirementTests(unittest.TestCase):
     def test_cleanup_preserves_primary_and_attempts_remaining_resources(self):
         client, report = Mock(), {}
