@@ -4825,6 +4825,50 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
                 if match and url:
                     self.assertIn(url, summary.read_text())
 
+    def test_execution_registration_follows_readers_not_the_job_wrapper(self):
+        registration = "scripts/ci/check-online-ci-registration.py"
+        files = [registration, "scripts/ci/check-online-ci-registration_test.py",
+                 "scripts/ci/select-module-gate.py", "scripts/ci/select-module-gate_test.py",
+                 "scripts/test/changed-gate.py", "scripts/test/changed-gate_test.py",
+                 "docs/spec/testing/CI与交付规范.md"]
+        full = ["test-execution-online-ci-runner"]
+        self.assertEqual(["test-monitor-traces-local-runner"], CHECK.execution_targets(self.source, files))
+        for extra in ("scripts/test/online-gate.py", "common/execution/events.go",
+                      "Makefile", ".github/workflows/platform-ci.yml"):
+            self.assertEqual(full, CHECK.execution_targets(self.source, files + [extra]))
+        make = self.repository / "Makefile"
+        root = "test-execution-online-ci-runner: test-first test-second\n"
+        consumers = ("test-first:\n\t@cat " + registration + "\n"
+                     "test-second:\n\t@cat scripts/test/changed-gate.py\n")
+        make.write_text(root + consumers)
+        self.assertEqual(["test-first", "test-second"], CHECK.execution_targets(self.repository, files))
+        make.write_text(root + "\t@cat " + registration + "\n" + consumers)
+        self.assertEqual(full, CHECK.execution_targets(self.repository, files))
+        make.write_text(root + consumers.replace(registration, "not-the-reader"))
+        self.assertEqual(full, CHECK.execution_targets(self.repository, files))
+        self.assertIn(registration, CHECK.execution_runner_ci_inputs(self.repository))
+
+    def test_execution_common_go_changes_keep_real_go_fixtures(self):
+        files = ["common/execution/task_execution.go", "common/execution/id_backfill_test.go",
+                 "common/infra/database/databasetest/commit.go", "common/schema/worker_recovery_test.go",
+                 "manager/backend/internal/repository/bounded_execution_queue_repository_test.go",
+                 "system/backend/internal/iam/revocation_recovery_test.go",
+                 "system/backend/internal/migration/oceanbase_tenant_administration_test.go",
+                 "scripts/test/common-mysql-data-protection-gate.sh", "scripts/test/platform-oceanbase-cluster.sh",
+                 "scripts/test/platform-oceanbase-cluster_test.py", "docs/spec/testing/CI与交付规范.md"]
+        full = ["test-execution-online-ci-runner"]
+        self.assertEqual(["test-monitor-traces-local-runner", "test-raster-focal-neighborhood-preparation",
+                          "test-raster-sample-points-preparation"], CHECK.execution_targets(self.source, files))
+        for extra in ("common/go.mod", "system/backend/internal/iam/revocation.go",
+                      "scripts/test/online-gate.py", "scripts/test/runtime-new.sh"):
+            self.assertEqual(full, CHECK.execution_targets(self.source, files + [extra]))
+        make = self.repository / "Makefile"
+        original = make.read_text()
+        make.write_text(original.replace("test-execution-online-ci-runner:",
+                                         "test-execution-online-ci-runner: test-read") +
+                        "\ntest-read:\n\t@cat " + files[0] + "\n")
+        self.assertEqual(full, CHECK.execution_targets(self.repository, files))
+
     def test_embedded_grant_catalog_keeps_go_owners_and_falls_back_on_new_consumers(self):
         root = "system/backend/internal/migration/"
         sql = root + "mysql_source_grant_catalog/001_fulfillment_outcomes.sql"
