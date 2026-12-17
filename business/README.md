@@ -20,19 +20,48 @@ bash business/scripts/restart.sh -rustfs
 
 ## Business 存储引擎的数据授权接入顺序
 
-按 Business 独立部署的存储实例核对。SuperMap SDX+ 与普通 PostgreSQL 分列，两者共用 PostgreSQL 节点授权模型。Polaris 按 Iceberg REST Catalog 计一项。Spark、Trino 和 DuckDB 是计算或查询入口，Kafka 的 Redpanda 实例、HDFS 与 TiDB 的多个进程各按一个存储引擎计。单项授权、持续节点授权、消费入口核权分别核对。节点授权的范围和期限见[授权上下文规范](../docs/spec/addp授权上下文规范.md)。
+按 [Business 部署](docker-compose.yml) 的独立存储实例统计。SuperMap SDX+ 与普通 PostgreSQL 分列，Polaris 按 Iceberg REST Catalog 计一项。Kafka 的 Redpanda 实例、HDFS 与 TiDB 的多个进程各计一项。Spark、Trino、DuckDB 属于消费入口。
 
-| 接入进度 | 存储引擎 | 先验证的读取范围 |
-| --- | --- | --- |
-| 已接入持续节点授权（19 种引擎类型） | PostgreSQL、GaussDB、HighGo、openGauss、Oracle、达梦、MySQL、TiDB、OceanBase、StarRocks、Doris、ClickHouse、MongoDB、Elasticsearch、NFS、FTP、HDFS、MinIO、RustFS | 关系库的 schema 或 database、文件目录、对象 bucket／prefix，以及递归根。具体读能力随正式接入的格式和入口确定。HDFS 限已扫描的 CSV、JSON、Parquet 单文件，Manager 和 Spark 工作流的跨服务验收另计 |
-| 复用 PostgreSQL 节点授权 | SuperMap SDX+ for PostgreSQL | Manager 按 schema 或递归根核对点、线、面和网络。网络主项与其当前专属结点共用一个 DataItem，结点物理表不单独开放 |
-| 已接入逻辑表及持续节点授权 | Apache Polaris（Iceberg REST Catalog） | 精确授权绑定表 UUID。直属或递归 namespace、递归根按当前逻辑表核权。[固定主线跨服务验收](https://github.com/pampa0629/addp/actions/runs/49456014305/job/152241108900)已核对 Manager、DuckDB、Spark 读取及撤权、到期和底层存储隔离 |
-| 待持证实库验证 | KingbaseES | 核对插件目录、扫描登记的节点和普通表读取，再验收持续授权 |
-| 后续待接入（4 类） | Neo4j、FalkorDB、Redis、Kafka | 从现有图、键空间或 Topic 的 DataItem 身份及消费入口开始，先验证真实可授权范围，再验节点继承 |
+截至 2026-12-18，26 项中有 21 项接入内容读取的精确 DataItem 和递归根授权，其中 20 项还有可授权的中间节点。依据为 [DataItem 边界](../common/dataitem/authorizationfacts/facts.go)、[节点模型](../common/dataitem/authorizationfacts/node_identity.go)和 [System 节点回归](../system/backend/internal/engineaccess/node_grant_postgres_test.go)。这里只统计 `read`。元数据可见、字段脱敏、新建权限都不能证明具备内容读取权。
 
-每类使用隔离账号核对有效节点下现有项、以后新增项、范围外拒绝、撤权及清理。对已经提供内容读取的入口，记录成功读取和拒绝时的源端观测。详细用例和运行结果分别维护在[测试与验收规范](../docs/spec/addp测试与验收规范.md)所指的场景和证据页。
+前三个授权列表示可裁决范围。整引擎仅覆盖本引擎中已登记、能证明当前身份且允许继承的项，包括后来新增的项。表中“无此层”表示插件根下直接挂 DataItem。“用例”表示已核对验收脚本，“待核”表示本次未取得对应的完整消费证据。实测仅限所列版本、入口及场景。链接指向历史作业，不能代替后续变更的回归。
 
-Business MySQL、TiDB、OceanBase（MySQL 模式）、StarRocks、Doris 和 ClickHouse 的 database 节点使用 Catalog 的 `term=database, kind=namespace`。平台库只保存与校验路径形态，System 在签发前按引擎插件目录模型和 Meta 节点事实核对。接入验收应在两个 database 建同名普通表，仅给其中一个 database 授权，并在授权后新建一张表。分别核对可读、同名表拒绝和撤权；整引擎授权另用递归根节点验收。
+| 存储 | 精确 DataItem | 中间节点 | 整引擎 | 消费验证及缺口 |
+| --- | --- | --- | --- | --- |
+| PostgreSQL | 普通表 | schema | 支持 | [普通用户 Hosted](https://github.com/pampa0629/addp/actions/runs/43585448120/job/132418853964) 84 项及两段浏览器检查通过，含根授权新增、撤根保留独立项、自然到期。[Transfer 撤权](https://github.com/pampa0629/addp/actions/runs/47665176674/job/146131412550)另验 |
+| SuperMap SDX+ for PostgreSQL | 矢量、网络主项 | schema | 支持 | 本机持证隔离 `5d83215bc`，Manager 预览弧段及专属结点、新增点线、跨 schema、撤权和到期均通过。专属结点不单独授权，独立业务表另外核权 |
+| GaussDB | 普通表 | schema | 支持 | [Manager 和 Develop 实测](https://github.com/pampa0629/addp/actions/runs/46351546060/job/141626015565)，节点新表、越界 JOIN、撤权为 1／0／0。根到期待核 |
+| HighGo | 普通表 | schema | 支持 | [Develop 逐表](https://github.com/pampa0629/addp/actions/runs/46159748007/job/141024213010) 1／0／0 通过，待补跨服务节点和根生命周期 |
+| openGauss | 普通表 | schema | 支持 | [Develop 节点及根](https://github.com/pampa0629/addp/actions/runs/46808831455/job/143213594615) 8 个执行 ID，含已有、新增、越界、撤权、到期，精确项回归通过 |
+| Oracle | 普通表 | schema | 支持 | [Develop 完整验收](https://github.com/pampa0629/addp/actions/runs/47047240122/job/144049980075) 12 个执行 ID，含 MDSYS 转换、schema 和根授权，撤权及到期通过 |
+| 达梦 DM8 | 普通表 | schema | 支持 | [本机 ARM64 Docker](../docs/spec/testing/scenarios/关系型引擎消费验收.md) 11 次 Develop 执行通过，持证 Runner 正式验收待办 |
+| MySQL | 普通表 | database | 支持 | [Develop 节点实测](https://github.com/pampa0629/addp/actions/runs/45680884129/job/139440812977) 1／1／0／0／0。根新增库和到期待核 |
+| TiDB | 普通表 | database | 支持 | [Develop 节点及 Transfer 复验](https://github.com/pampa0629/addp/actions/runs/45916232864/job/140236018873)通过，保留[原 Transfer 首败](https://github.com/pampa0629/addp/actions/runs/45855009510/job/140030982570)。根到期待核 |
+| OceanBase | MySQL 模式普通表 | database | 支持 | [节点五项和 5／2／0 消费](https://github.com/pampa0629/addp/actions/runs/45985596821/job/140460286309)通过。根到期待核 |
+| StarRocks | default_catalog 内部普通表 | database | 支持 | [Develop 节点及根](https://github.com/pampa0629/addp/actions/runs/46827923511/job/143277532136) 8 个执行 ID，4 次获权各 1 次业务读取，4 次拒绝均为 0 |
+| Doris | internal 内部普通表 | database | 支持 | [Develop 逐表、节点及根](https://github.com/pampa0629/addp/actions/runs/46849778011/job/143351225543) 11 个执行 ID，含撤权和到期，源端审计通过 |
+| ClickHouse | 本地普通 MergeTree | database | 支持 | [Develop 逐表、节点及根](https://github.com/pampa0629/addp/actions/runs/46912836814/job/143572656568) 11 个执行 ID，5 次获权各 1 次业务读取，6 次拒绝均为 0 |
+| MongoDB | collection | database | 支持 | [Transfer 精确集合及 Manager 预览用例](../scripts/test/transfer-relational-sql-etl-online.py)，节点新增、同名越界、根到期待补跨服务验收 |
+| NFS | 已接入格式的文件或整项 | 目录 | 支持 | [Manager 根授权](https://github.com/pampa0629/addp/actions/runs/43653084890/job/132625614596)含新增 FileGDB、撤根保留独立项、到期拒读。KML、KMZ、NetCDF 内容限精确项，目录仅提供导航 |
+| FTP | 已核定的模型及依赖 | 目录 | 支持 | [Manager 目录下载](https://github.com/pampa0629/addp/actions/runs/45536401041/job/138943956037) 8 种模型及[新增 GLB](https://github.com/pampa0629/addp/actions/runs/45530754236/job/138925166036)撤权后零传输。未计 CSV、JSON、Parquet 原件，根到期待核 |
+| MinIO | 已核定对象、整项 Parquet | bucket、prefix | 支持 | [Manager 与授权页面](https://github.com/pampa0629/addp/actions/runs/43699538246/job/132767438552)节点、根及撤权通过。多分片 Parquet 整表另验 |
+| RustFS | 已核定对象及组成 | bucket、prefix | 支持 | [Manager 与 Transfer 用例](../scripts/test/transfer-relational-sql-etl-online.py)含 prefix 新增、同级拒读和撤权。根到期待核，不沿用 MinIO 整表结论 |
+| HDFS | CSV、JSON、Parquet 单文件 | 目录 | 支持 | [Manager 和 Spark 实测](https://github.com/pampa0629/addp/actions/runs/49762888625/job/153301982687)含成果预览、撤权及清理。待补目录和根的跨服务生命周期 |
+| Polaris / Iceberg REST | 逻辑表 UUID | namespace 直属或递归 | 支持 | [Manager、DuckDB、Spark 实测](https://github.com/pampa0629/addp/actions/runs/49456014305/job/152241108900)含撤权、到期、底层对象隔离和清理 |
+| Elasticsearch | 普通索引 | 无此层 | 支持 | [Manager、Develop、Spark 实测](https://github.com/pampa0629/addp/actions/runs/50082773934/job/154407756660)。Manager 与 Develop 核已有及新增索引、撤权和到期，排除隐藏、系统索引和别名 |
+| KingbaseES | 未确认 | 未接入 | 未接入 | 待持证 Linux x86_64 实库先验普通表与 JOIN，不能从 PG 协议推定 |
+| Neo4j | graph 仅元数据边界 | database 未接入 | 未接入 | 图样本和查询的来源集合待核 |
+| FalkorDB | graph 仅元数据边界 | 无此层 | 未接入 | 待核独立业务图的样本和查询，不引用 Infra 图服务结果 |
+| Redis | keyspace 仅元数据边界 | 无此层 | 未接入 | 待核键列表、值样本及详情的读取边界 |
+| Kafka | topic 仅元数据边界 | 无此层 | 未接入 | 待核消息预览及实际消费范围 |
+
+补验优先顺序如下。
+
+1. 先核已有内容消费的入口。MongoDB 以同一集合的签发前拒绝、获权后可读和撤权后拒绝为起点，再补 database 与根。Redis、Kafka、Neo4j、FalkorDB 先逐项确认[元数据边界](../common/dataitem/authorizationfacts/metadata_boundary.go)与业务内容的分界，再接入精确读取和继承。
+2. 优先补 HighGo、HDFS 及 MySQL 系列缺少的整引擎或节点场景，再逐格式对账文件与对象入口。先找固定版本原件，已覆盖的场景不重复派发。KingbaseES 待持证环境就绪后单列办理。
+3. 用隔离账号分别核已有项、授权后新增项、范围外拒绝、撤权、自然到期和清理。拒绝时独立观察源端业务读取。SQL 的[逐表及节点用例](../scripts/test/readonly-sql-consumer-flow-online.py)与[数据库节点五项](../scripts/test/database-node-read-online.py)分别计证。五项依次为已有表、新增表、库外同名表、无权 JOIN、撤权重跑。
+
+[节点签发与持续读取](../docs/spec/authorization/直接授权与业务交接.md)复用插件模型。Business MySQL、TiDB、OceanBase（MySQL 模式）、StarRocks、Doris 和 ClickHouse 的 database 节点使用 Catalog 的 `term=database, kind=namespace`。平台库只保存与校验路径形态，System 在签发前按引擎插件目录模型和 Meta 节点事实核对。接入验收应在两个 database 建同名普通表，仅给其中一个 database 授权，并在授权后新建一张表。分别核对可读、同名表拒绝和撤权；整引擎授权另用递归根节点验收。
 
 Develop 原生 SQL 优先核对各表的来源授权。MySQL、TiDB、OceanBase 的固定零行探测与业务读取分别记录，PG 协议读取还需观察承载用户查询的游标。余下原生入口按能力推进：HighGo 和 openGauss 通过 PG 协议的原生只读事务接入逐表核权，KingbaseES 可复用 PG 查询准备；StarRocks 与 Doris 通过受控只读连接逐表核权。OceanBase 工作台在普通只读事务逐表核权，源库 DBA 将改名、同名重建和表视图互换与查询错峰；跨服务验收核对每次执行的源端业务读取。Oracle 在只读事务中核对普通关系表和已验证的 MDSYS 空间查询来源。达梦原生普通表、schema 和递归根的 [ARM64 Docker 本机隔离跨服务技术验收](../docs/spec/testing/scenarios/关系型引擎消费验收.md)已通过，正式验收仍走持证 Runner。ClickHouse 通过受控只读连接逐表核对本地普通 MergeTree，沿同一 DataItem Grant 链路执行；SuperMap SDX+ 的 PostgreSQL 原生 SQL 与 SDX SDK 读取分别验收。统一口径见[授权上下文规范](../docs/spec/addp授权上下文规范.md)。
 
