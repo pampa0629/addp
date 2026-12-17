@@ -392,3 +392,19 @@ PROJECT=$(cat "$RUN_DIR/project")
 docker compose -p "$PROJECT" -f "$RUN_DIR/compose.json" ps -a
 docker compose -p "$PROJECT" -f "$RUN_DIR/compose.json" down -v
 ```
+
+## macOS 上恢复 Lima 控制面虚拟机
+
+适用于 Apple Silicon 宿主上由当前用户管理的 Lima VZ 实例 `addp-k3s`。使用系统 Python 3.9+ 和 `/opt/homebrew/bin/limactl`。将本目录的 `k3s-lima-watch.py` 单独复制到该用户的私有目录，在桌面会话内执行。站点已登录且控制面健康时安装一次。
+
+```bash
+cd ~/.addp-validation/k3s-lima-watch
+/usr/bin/python3 k3s-lima-watch.py probe
+/usr/bin/python3 k3s-lima-watch.py install
+launchctl print "gui/$(id -u)/com.addp.k3s-lima-watch"
+cat status.json
+```
+
+LaunchAgent 每 60 秒探测一次。只有同一个 Lima 宿主代理连续三轮报告运行中、来宾命令均失败且最近 45 秒内有 VZ 明确的 error 状态，才在复核后正常停启原实例。停机未确认时不再启动，禁止强停。尝试前持久化一小时冷却时间。下一轮检查来宾和 K3s 的 `/readyz`，状态写入 `status.json`，状态变化写入 macOS 系统日志。控制面未就绪、单纯连接超时、正常停机均不会触发重启。用户登出或宿主断电期间不提供恢复。
+
+维护前在该目录执行 `touch maintenance`，等下一轮显示 `maintenance` 再开始停机。维护完成、确认虚拟机正常后移除该标记。卸载时先进入维护，再执行 `launchctl bootout "gui/$(id -u)/com.addp.k3s-lima-watch"` 并移走对应的 `~/Library/LaunchAgents/com.addp.k3s-lima-watch.plist`。保留状态文件和最近一次恢复记录。用 `make test-k3s-release` 验证判定逻辑，不对现场注入故障。

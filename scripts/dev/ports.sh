@@ -56,6 +56,7 @@ pointcloud-workflow-engine POINTCLOUD_WORKFLOW_PORT 8102
 supermap-workflow SUPERMAP_WORKFLOW_PORT 8103
 duckdb DUCKDB_RUNTIME_PORT 8104
 document-workflow-engine DOCUMENT_WORKFLOW_PORT 8105
+ai-workflow-engine AI_WORKFLOW_PORT 8106
 raster-mosaic-runtime RASTER_MOSAIC_RUNTIME_PORT 8291
 EOF
 }
