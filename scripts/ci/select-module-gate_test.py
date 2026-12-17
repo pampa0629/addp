@@ -164,6 +164,7 @@ class SelectModuleGateTest(unittest.TestCase):
 
     def test_release_test_registration_preserves_platform_and_real_consumers(self):
         makefile = (SCRIPT.parents[2] / "Makefile").read_text()
+        self.write("scripts/test/sample-db-gate.sh", "# ADDP_T2_INPUT_FILES=Makefile\n")
         self.base = self.commit("Makefile", makefile)["ADDP_CI_HEAD"]
         test = "scripts/test/k3s-lima-watch_test.py"
         for path in ("scripts/prod/k3s-lima-watch.py", "scripts/prod/k3s-release.md", test):
@@ -186,6 +187,8 @@ class SelectModuleGateTest(unittest.TestCase):
             self.assertFalse([line for line in lines if line.endswith("=true")])
             self.assertFalse(MODULE.select_module(self.repository, "other", env, frontend=True)[0])
             self.assertFalse(MODULE.select_module(self.repository, "sample", self.prepare_release(env))[0])
+            self.assertTrue(MODULE.select_module(self.repository, "sample", self.prepare_release(env),
+                                                 t2_gate="sample-db", t2_execution_inputs=True)[0])
         mixed = self.commit("sample/backend/handler.go")
         self.assertTrue(MODULE.select_module(self.repository, "sample", self.prepare_release(mixed))[0])
         mixed = self.commit("other/frontend/src/App.vue")

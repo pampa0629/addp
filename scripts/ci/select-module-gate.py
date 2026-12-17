@@ -1172,7 +1172,12 @@ if selector_path in files:
             "    if files != original and (CHANGE_SELECTOR in original or MODULE_SELECTOR in original):\n"
             "        return True, 'selector maintenance changed the input paths'"
         ).body[0]
-        function.body = [stmt for stmt in function.body if ast.dump(stmt) != ast.dump(guard)]
+        declared_make = ast.parse(
+            "if t2_gate and 'Makefile' in files and changed_gate.MODULE_GATE.gate_input_covers(inputs, 'Makefile'):\n"
+            "    return True, f'{t2_gate}: matched its registered inputs'"
+        ).body[0]
+        additive_guards = {ast.dump(guard), ast.dump(declared_make)}
+        function.body = [stmt for stmt in function.body if ast.dump(stmt) not in additive_guards]
 
         # These options are mutually exclusive. Strip only unreachable branches
         # without an else. A change to a default, dispatch or shared code remains visible.
@@ -2288,6 +2293,8 @@ def select_module(
             )
             if recipe.search(before) and len(re.findall(rf"(?m)^[^:\n\t]*\b{target}\s*:", before)) == 1:
                 files.remove("Makefile")
+    if t2_gate and "Makefile" in files and changed_gate.MODULE_GATE.gate_input_covers(inputs, "Makefile"):
+        return True, f"{t2_gate}: matched its registered inputs"
     if "Makefile" in files and (frontend or t2_gate):
         make_changes = changed_gate.scoped_make_changes(repository, base, head)
         target = f"test-{module_name}-frontend" if frontend else f"test-{t2_gate}"
