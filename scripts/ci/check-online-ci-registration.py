@@ -77,17 +77,22 @@ def execution_source_files(repository: Path, changed_files: tuple[str, ...]) -> 
     return {*result.stdout.decode().split("\0"), *changed_files}
 
 
+ONLINE_REGISTRATION = "scripts/ci/check-online-ci-registration.py"
+
+
 def execution_runner_ci_inputs(repository: Path, changed_files: tuple[str, ...] = ()) -> set[str]:
     commands = make_target_commands((repository / "Makefile").read_text(), "test-execution-online-ci-runner")
     if not commands:
         raise RegistrationError("Execution runner canonical Make target is missing")
-    return execution_command_inputs(repository, commands, execution_source_files(repository, changed_files))
+    # These are inputs of the job wrapper, not reads by each Make prerequisite.
+    wrapper = {"Makefile", ".node-version", ".github/workflows/platform-ci.yml",
+               ".github/actions/ci-gate-summary/action.yml", ONLINE_REGISTRATION}
+    return wrapper | execution_command_inputs(repository, commands, execution_source_files(repository, changed_files))
 
 
 def execution_command_inputs(repository: Path, commands: str, source_files: set[str]) -> set[str]:
     """Follow executed Python imports; static source reads are inputs, not programs."""
-    inputs = {"Makefile", ".node-version", ".github/workflows/platform-ci.yml",
-              ".github/actions/ci-gate-summary/action.yml", "scripts/ci/check-online-ci-registration.py"}
+    inputs = set()
     pending = [(path, path.endswith((".py", ".sh"))) for path in re.findall(r"[\w.-]+(?:/[\w.*-]+)+", commands)]
     pending += [(value.replace(".", "/") + ".py", True) for value in re.findall(r"scripts(?:\.[\w-]+)+", commands)]
     parsed = set()
@@ -101,11 +106,11 @@ def execution_command_inputs(repository: Path, commands: str, source_files: set[
             continue
         parsed.add(relative)
         source = path.read_text()
-        if relative == "scripts/ci/check-online-ci-registration.py":
+        if relative == ONLINE_REGISTRATION:
             # The trace tests import this file for their focused validator.
-            # The public-origin validator runs from the platform registration entry.
+            # Selector path lists and the Platform public-origin validator are not fixture reads.
             source = re.sub(
-                r"(?ms)^def (?:select_execution_runner|validate_public_origin_browser_profile)\(.*?(?=^def |\Z)",
+                r"(?ms)^def (?:select_execution_runner|execution_scope|validate_public_origin_browser_profile)\(.*?(?=^def |\Z)",
                 "", source,
             )
         if relative == "scripts/test/online-gate.py":
@@ -156,13 +161,41 @@ def curvature_targets(files: list[str]) -> list[str]:
     return sorted({owners[path] for path in files}) if set(files) <= owners.keys() else []
 
 
-def execution_targets(repository: Path, files: list[str]) -> list[str]:
-    """Keep every consumer of the reviewed fixtures, including indirect imports."""
-    full = ["test-execution-online-ci-runner"]
+def execution_scope(files: list[str]) -> str:
+    """Only reviewed change families may narrow the deterministic Make entry."""
     catalog = bool(files) and all(re.fullmatch(
         r"system/backend/internal/migration/(?:catalog_test\.go|mysql_source_grant_catalog/[^/]+\.sql)", path
     ) for path in files)
-    if not catalog and not curvature_targets(files):
+    spec = "docs/spec/testing/CI与交付规范.md"
+    # Platform owns the selector and registration suites. Execution still runs
+    # every prerequisite that reads them (notably the Trace validator).
+    if ONLINE_REGISTRATION in files and set(files) <= {
+        ONLINE_REGISTRATION, "scripts/ci/check-online-ci-registration_test.py",
+        "scripts/ci/select-module-gate.py", "scripts/ci/select-module-gate_test.py",
+        "scripts/test/changed-gate.py", "scripts/test/changed-gate_test.py", spec,
+    }:
+        return "registration"
+    # Common is compiled by the current System and Develop fixtures. Infra
+    # object compilation uses pinned historical trees. Database scripts and
+    # package-local Go tests retain their own gates outside Execution.
+    common = any(re.fullmatch(r"common/execution/[^/]+\.go", path) for path in files) and all(
+        path in {spec, "scripts/test/common-mysql-data-protection-gate.sh",
+                 "scripts/test/platform-oceanbase-cluster.sh", "scripts/test/platform-oceanbase-cluster_test.py"}
+        or re.fullmatch(r"common/(?:execution|infra/database/databasetest)/[^/]+\.go", path)
+        or re.fullmatch(r"(?:common/schema|(?:manager|quality|transfer)/backend/internal/repository"
+                        r"|system/backend/internal/(?:iam|migration))/[^/]+_test\.go", path)
+        for path in files
+    )
+    if catalog or common:
+        return "go"
+    return "curvature" if curvature_targets(files) else "full"
+
+
+def execution_targets(repository: Path, files: list[str]) -> list[str]:
+    """Keep every consumer of the reviewed fixtures, including indirect imports."""
+    full = ["test-execution-online-ci-runner"]
+    scope = execution_scope(files)
+    if scope == "full":
         return full
     source = (repository / "Makefile").read_text()
     roots = [entry for entry in make_target_definitions(source) if entry[0] == full[0]]
@@ -174,11 +207,11 @@ def execution_targets(repository: Path, files: list[str]) -> list[str]:
     if "$(MAKE)" in body or execution_command_inputs(repository, body, inventory).intersection(files):
         return full
     selected = []
-    uncovered = set(files)
+    uncovered = {ONLINE_REGISTRATION} if scope == "registration" else set(files)
     # System embeds the SQL in its Go fixture. Only the full parent test
     # covers the repeated, individually filtered Raster subtests.
     raster = "\t@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation"
-    if catalog:
+    if scope == "go":
         commands = make_target_commands(source, full[0])
         if "go test" in body or execution_command_inputs(repository, commands, inventory).intersection(files):
             return full
@@ -188,7 +221,7 @@ def execution_targets(repository: Path, files: list[str]) -> list[str]:
         commands = make_target_commands(source, target)
         if not commands:
             return full
-        if catalog:
+        if scope == "go":
             lines = commands.splitlines()
             if raster + "' -count=1" in lines:
                 uncovered.clear()
