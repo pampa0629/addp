@@ -686,8 +686,16 @@ runtime_sql() {
     return 0
   fi
   case "$3" in
-    "INSERT INTO index_probe VALUES (1,2,'after',202)")
+    *"INSERT INTO index_probe VALUES (1,2,'after',202)")
       test "$1" = 0
+      echo attempt >>"$work/attempts"
+      if [[ "$scenario" != http ]]; then
+        [[ "$3" == "SET SESSION ob_trx_timeout=90000000, ob_query_timeout=90000000, ob_trx_lock_timeout=90000000;"* ]] || exit 74
+        if [[ "$scenario" == blocked ]]; then echo 'ERROR 1205' >&2; return 1; fi
+        printf '90000000\t90000000\t90000000\n'
+      else
+        [[ "$3" == "INSERT INTO"* ]] || exit 75
+      fi
       touch "$work/reused";;
     "INSERT INTO index_probe VALUES (2,3,'after',303)")
       echo "ERROR 1062 uk_probe_ref" >&2; return 1;;
@@ -705,15 +713,23 @@ runtime_sql() {
   esac
 }
 """
-        for case in ("pass", "moved", "disconnected", "dirty_read", "still_alive", "normal", "dirty_update", "leaked_index", "http"):
+        for case in ("pass", "moved", "disconnected", "dirty_read", "still_alive", "normal", "dirty_update", "leaked_index", "blocked", "http"):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
                 work = Path(directory)
                 result = subprocess.run(["bash", "-euo", "pipefail", "-c", fixture + stage, "leader", directory, case],
                                         capture_output=True, text=True, timeout=8)
                 self.assertEqual(result.returncode == 0, case in ("pass", "http"), result.stderr)
-                self.assertEqual((work / "stopped").exists(), case in ("pass", "still_alive", "normal", "dirty_update", "leaked_index"))
+                self.assertEqual((work / "stopped").exists(), case in ("pass", "still_alive", "normal", "dirty_update", "leaked_index", "blocked"))
+                if case in ("pass", "blocked", "http"):
+                    self.assertEqual((work / "attempts").read_text().splitlines(), ["attempt"])
+                if case == "blocked":
+                    self.assertIn("ERROR 1205", result.stderr)
                 self.assertEqual((work / "reused").exists(), case in ("pass", "http"))
                 if case == "pass":
+                    stamps = [line.split() for line in (work / "inflight-timing.tsv").read_text().splitlines()]
+                    self.assertEqual([key for key, _ in stamps], ["stop", "stopped", "elected", "read", "written"])
+                    times = [int(t) for _, t in stamps]
+                    self.assertEqual(times, sorted(times))
                     statements = (work / "sent").read_text()
                     self.assertIn("START TRANSACTION;", statements)
                     self.assertIn("UPDATE index_probe SET payload=303 WHERE shard=0 AND id=1;", statements)

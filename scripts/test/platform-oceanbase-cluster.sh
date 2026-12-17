@@ -1513,8 +1513,13 @@ else
   printf 'pending\t404\n' >>"$work/expected-inflight.tsv"
   wait_for_pending_write
   kill -0 "$tx_pid" || exit 1
+  stamp_inflight() {
+    python3 -c 'import sys,time; print(sys.argv[1], time.monotonic_ns(), sep="\t")' "$1" >>"$work/inflight-timing.tsv"
+  }
+  stamp_inflight stop
   docker stop --time 1 "${nodes[old_node]}" >"$work/stopped-node.txt"
   [[ $(docker inspect --format '{{.State.Running}}' "${nodes[old_node]}") == false ]] || exit 1
+  stamp_inflight stopped
   exec 9>&-
   if wait "$tx_pid"; then
     echo "Writer exited normally instead of being interrupted" >&2
@@ -1543,13 +1548,23 @@ for index in "${!addresses[@]}"; do
 done
 if [[ -z "$iam_fault_node" ]]; then
   stage=inflight-recovery
+  stamp_inflight elected
   runtime_sql "$new_node" -e 'SELECT ref,payload FROM index_probe FORCE INDEX (PRIMARY) ORDER BY ref' >"$work/recovered-primary.tsv"
   runtime_sql "$reader" -e 'SELECT ref,payload FROM index_probe FORCE INDEX (uk_probe_ref) ORDER BY ref' >"$work/recovered-global.tsv"
   cmp "$work/expected-committed.tsv" "$work/recovered-primary.tsv"
   cmp "$work/expected-committed.tsv" "$work/recovered-global.tsv"
-  # The original post-election INSERT must also reclaim both abandoned keys.
+  stamp_inflight read
+  # Strong reads can recover before the dead writer’s 60s transaction releases
+  # both keys. Observe one INSERT on a disposable connection without replay.
+  stage=inflight-key-reuse
+  runtime_sql "$new_node" -e "SET SESSION ob_trx_timeout=90000000, ob_query_timeout=90000000, ob_trx_lock_timeout=90000000;
+    SELECT @@session.ob_trx_timeout, @@session.ob_query_timeout, @@session.ob_trx_lock_timeout;
+    INSERT INTO index_probe VALUES (1,2,'after',202)" >"$work/inflight-write.tsv"
+  stamp_inflight written
+  printf '90000000\t90000000\t90000000\n' | cmp - "$work/inflight-write.tsv"
+else
+  runtime_sql "$new_node" -e "INSERT INTO index_probe VALUES (1,2,'after',202)"
 fi
-runtime_sql "$new_node" -e "INSERT INTO index_probe VALUES (1,2,'after',202)"
 runtime_sql "$reader" -e 'SELECT ref,payload FROM index_probe FORCE INDEX (uk_probe_ref) ORDER BY ref' >"$work/after.tsv"
 printf 'after\t202\nbefore\t101\n' >"$work/expected-after.tsv"
 cmp "$work/expected-after.tsv" "$work/after.tsv"
