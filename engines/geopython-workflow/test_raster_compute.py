@@ -24,7 +24,11 @@ from operators.raster_compute import (
     raster_slope, raster_aspect, raster_hillshade, raster_contour, vector_rasterize,
     raster_focal_statistics, raster_vector_zonal_statistics, raster_proximity, raster_error_language,
 )
-from workflow_engine import execute_workflow
+from workflow_engine import GeoPythonWorkflowRunner, execute_workflow
+from operators.building_fusion import FusionInputError
+from operators.building_roof_sections import building_roof_sections
+import geopandas as gpd
+import shapely
 from operators.raster_operators import build_raster_mosaic
 from operators.raster_compute import raster_inspect, _require_self_contained_hfa
 
@@ -716,24 +720,96 @@ def test_aggregate_independent_bands_mask_alpha_and_zero(tmp_path, method):
 @pytest.mark.parametrize('method', ['sum', 'mean', 'min', 'max'])
 @pytest.mark.parametrize('shape,factors', [((513,1025),[1024,512]), ((7,1027),[1,3]), ((513,517),[3,5])])
 def test_aggregate_streams_large_groups_and_cross_block_boundaries(tmp_path, monkeypatch, method, shape, factors):
-    import operators.raster_compute as compute
     data = np.arange(np.prod(shape),dtype=float).reshape(shape)%97-48
     data[::31,::17] = -9999
     expected = aggregate_oracle(data,data!=-9999,factors,method)
     path = create_raster(tmp_path/'large.tif',data)
-    read = compute._read_values
+    read = gdal.Band.ReadAsArray
     windows = []
     def bounded(band,x,y,width,height):
         windows.append((width,height))
         assert width<=512 and height<=512
         return read(band,x,y,width,height)
-    monkeypatch.setattr(compute,'_read_values',bounded)
+    monkeypatch.setattr(gdal.Band, 'ReadAsArray', bounded)
     with raster_workspace():
         result = raster_aggregate(raster_load(source_plan(path)),factors,method)
         ds = gdal.Open(str(result.path))
         np.testing.assert_allclose(read_band_values(ds.GetRasterBand(1)),expected,equal_nan=True,atol=1e-10)
         ds = None
     assert len(windows)>1
+    assert sum(width*height for width, height in windows) == data.size
+
+
+_MAX_FLOAT = float(np.finfo(np.float64).max)
+_REDUCTION_CASES = [
+    [1e16, 1., -1e16],
+    [_MAX_FLOAT, _MAX_FLOAT, -_MAX_FLOAT],
+    [_MAX_FLOAT, _MAX_FLOAT],
+    [1e308, 1e-200, -1e308],
+    [1e16, 1e16 + 2., 1e16 + 2.],
+    [1., -1., math.ulp(0.)],
+]
+
+
+def _expected_reduction(values, method):
+    from fractions import Fraction
+    if method == 'mean':
+        return statistics.mean(values)
+    if method == 'stddev':
+        return statistics.pstdev(values)
+    try:
+        return float(sum(map(Fraction, values)))
+    except OverflowError:
+        return math.nan
+
+
+@pytest.mark.parametrize('values', _REDUCTION_CASES)
+@pytest.mark.parametrize('method', ['sum', 'mean'])
+def test_aggregate_exact_reduction_across_blocks(tmp_path, values, method):
+    data = np.full((2, 512 * (len(values)-1) + 1), -9999.)
+    data[0, ::512] = values
+    data[1, ::512] = values[::-1]
+    with raster_workspace():
+        source = raster_load(source_plan(create_raster(tmp_path/'aggregate.tif', data)))
+        result = raster_aggregate(source, [data.shape[1], 1], method)
+        np.testing.assert_array_equal(_twi_read(result), np.full((2, 1), _expected_reduction(values, method)))
+
+
+@pytest.mark.parametrize('values', _REDUCTION_CASES)
+@pytest.mark.parametrize('method', ['sum', 'mean', 'stddev'])
+def test_focal_exact_reduction_and_uniform_weights(tmp_path, values, method):
+    data = np.array([values])
+    expected = np.full(data.shape, _expected_reduction(values, method))
+    path = create_raster(tmp_path/'window.tif', data, crs='EPSG:3857')
+    with raster_workspace():
+        source = raster_load(source_plan(path))
+        for options in (dict(window_size=5), dict(window_type='circle_metres', radius_metres=2.)):
+            weights = [[int('window_size' in options or x*x+y*y <= 4)
+                        for x in range(-2, 3)] for y in range(-2, 3)]
+            plain = raster_focal_statistics(source, 1, method=method, **options)
+            weighted = raster_focal_statistics(source, 1, method='weighted_'+method, weights=weights, **options)
+            np.testing.assert_array_equal(_twi_read(plain), expected)
+            np.testing.assert_array_equal(_twi_read(weighted), expected)
+
+
+@pytest.mark.parametrize('method', ['sum', 'mean', 'stddev'])
+@pytest.mark.parametrize('step', [0, 1])
+def test_focal_exact_reduction_integer_bound(tmp_path, method, step):
+    limit = math.isqrt(2**63-1) if method == 'stddev' else 2**53
+    high = float(limit // 9 + step)
+    values = [high]*8 + [high-1.]
+    path = create_raster(tmp_path/'bound.tif', np.array(values).reshape(3, 3))
+    with raster_workspace():
+        source = raster_load(source_plan(path))
+        result = raster_focal_statistics(source, 1, 3, method)
+        assert _twi_read(result)[1, 1] == _expected_reduction(values, method)
+
+
+def test_focal_exact_interpolation_rounds_once(tmp_path):
+    with raster_workspace():
+        source = raster_load(source_plan(create_raster(tmp_path/'ranks.tif', np.array([[1., 10.]]))))
+        result = raster_focal_statistics(source, 1, 3, 'percentile', [67])
+        np.testing.assert_array_equal(_twi_read(result), [[7.03, 7.03]])
 
 
 @pytest.mark.parametrize('factors', [None, [], [2], [1,2,3], '2', [True,2], [2.,2], [0,2], [-1,2], [2,2**31], [10**400,1], [np.inf,2]])
@@ -1272,6 +1348,10 @@ def test_full_percentile_raw_64bit_nodata_adjacent_valid_value(tmp_path, dtype):
         raster = raster_load(source_plan(path))
         result = raster_statistics(raster, percentiles=[50])
         assert (result['valid_count'],result['invalid_count']) == (3,1)
+        for method in ('min', 'max', 'sum', 'mean'):
+            aggregated = raster_aggregate(raster, [2, 1], method)
+            expected = {'min': 0., 'max': 12., 'sum': 12., 'mean': 6.}[method]
+            np.testing.assert_array_equal(_twi_read(aggregated), [[float(code-1), expected]])
         for limits in (None, [0., 12.]):
             histogram = raster_histogram(raster, bins=2, value_range=limits)
             assert (histogram['valid_count'], histogram['invalid_count']) == (3, 1)
@@ -24048,3 +24128,146 @@ def test_registered_tiff_external_mask_survives_cog_and_missing_requires_refresh
     companion.unlink()
     with raster_workspace(), raster_error_language('en'), pytest.raises(ValueError,match='composition changed'):
         raster_load(plan)
+
+
+def _roof_files(tmp_path, *, seams=(100, 200), support=((100, 200), (100, 200)), invalid=False, trim=False):
+    paths = {}
+    crs = osr.SpatialReference()
+    crs.ImportFromEPSG(3857)
+    for suffix, shift in [('a', 0), ('b', 8)]:
+        # Two overlapping crops of a 300 x 100 roof. Use different instance IDs
+        # on either side of the valleys, but only foreground vs background counts.
+        x = np.arange(320) - 10 + shift
+        y = np.arange(120)[:, None] - 10
+        rgb = np.full((120, 320), 40, np.uint8)
+        for location in ((100, 200) if suffix == 'a' else seams):
+            rgb[:, x >= location] += 90
+        arrays = {'rgb': (rgb, gdal.GDT_Byte, 3, None)}
+        for k, key in enumerate(('instances', 'semantic')):
+            mask = np.ones_like(rgb)
+            for location in support[k]:
+                mask[:, abs(x - location) <= 4] = 0
+            if key == 'instances':
+                mask[:, x >= 100] *= 5
+            if trim:
+                mask[(x < 100) & (y >= 70)] = 0
+            if invalid and suffix == 'b' and k:
+                mask[15, 20] = 255
+            arrays[key] = (mask, gdal.GDT_Int32, 1, -1) if not k else (mask, gdal.GDT_Byte, 1, 255)
+        if trim:
+            rgb[(x < 100) & (y >= 70)] = 180
+        for key, (pixels, dtype, count, nodata) in arrays.items():
+            name = key + '_' + suffix
+            path = tmp_path / (name + '.tif')
+            ds = gdal.GetDriverByName('GTiff').Create(str(path), 320, 120, count, dtype)
+            ds.SetSpatialRef(crs)
+            ds.SetGeoTransform((shift - 10, 1, 0, 110, 0, -1))
+            for n in range(1, count + 1):
+                band = ds.GetRasterBand(n)
+                band.WriteArray(pixels)
+                if nodata is not None:
+                    band.SetNoDataValue(nodata)
+            ds = None
+            paths[name] = path
+    return paths
+
+
+def _roof_layer():
+    return gpd.GeoDataFrame({'building_score': [.8], 'review_reason': ['missing_support']},
+                            geometry=[shapely.box(0, 0, 300, 100)], crs=3857, index=[99])
+
+
+def _roof_load(paths):
+    return {name: raster_load(source_plan(path)) for name, path in paths.items()}
+
+
+@pytest.mark.parametrize('trim', [False, True])
+def test_building_roof_sections_preserve_junctions_and_drop_parent_scores(tmp_path, trim):
+    roofs = _roof_layer().rename_geometry('footprint')
+    with raster_workspace():
+        rasters = _roof_load(_roof_files(tmp_path, trim=trim))
+        result = building_roof_sections(roofs, **rasters)
+        candidates = result['candidates']
+        assert list(candidates) == ['roof_row', 'roof_part', 'footprint']
+        assert candidates.roof_part.tolist() == [0, 1, 2] and candidates.roof_row.tolist() == [0]*3
+        assert result['review'].empty and candidates.crs == roofs.crs
+        assert candidates.area.tolist() == pytest.approx([7000 if trim else 10000, 10000, 10000], abs=210)
+        a, b, c = candidates.geometry
+        assert a.touches(b) and b.touches(c) and candidates.is_valid.all()
+        assert all(roofs.geometry.iloc[0].covers(p) for p in candidates.geometry)
+        reverse = roofs.set_geometry(roofs.geometry.reverse())
+        assert building_roof_sections(reverse, **rasters)['candidates'].equals(candidates)
+
+
+@pytest.mark.parametrize('options,reason', [
+    ({'seams': (105, 225)}, 'unstable'),
+    ({'seams': ()}, 'unstable'),
+    ({'support': ((100,), (200,))}, 'missing_support'),
+    ({'invalid': True}, 'sampling'),
+])
+def test_building_roof_sections_keep_unresolved_originals(tmp_path, options, reason):
+    roofs = _roof_layer()
+    with raster_workspace():
+        result = building_roof_sections(roofs, **_roof_load(_roof_files(tmp_path, **options)))
+    assert result['candidates'].empty
+    assert result['review'].equals(roofs.assign(roof_reason=reason))
+
+
+def test_building_roof_sections_validate_inputs_and_do_not_fill_holes(tmp_path):
+    roofs = _roof_layer()
+    with raster_workspace():
+        args = _roof_load(_roof_files(tmp_path))
+        for change, code in [({'rgb_b': args['rgb_a']}, 'roof_grid'),
+                             ({'rgb_b': 'file.tif'}, 'roof_grid'),
+                             ({'semantic_a': args['instances_a']}, 'roof_bands'),
+                             ({name + '_b': args[name + '_a'] for name in ('rgb', 'semantic', 'instances')}, 'repeat')]:
+            with pytest.raises(FusionInputError) as err:
+                building_roof_sections(roofs, **{**args, **change})
+            assert err.value.code == code
+        for bad in (roofs.to_crs(4326), roofs.to_crs(32650), roofs.assign(roof_reason='old')):
+            with pytest.raises(FusionInputError):
+                building_roof_sections(bad, **args)
+        hole = roofs.geometry.iloc[0].difference(shapely.box(2, 2, 4, 4))
+        shapes = [hole, shapely.Polygon([(0, 0), (280, 0), (300, 100), (0, 100)]),
+                  shapely.box(0, 0, 300, 50), shapely.box(-30, 0, 270, 100)]
+        review = building_roof_sections(gpd.GeoDataFrame(geometry=shapes, crs=3857), **args)['review']
+        assert list(review.roof_reason) == ['shape', 'shape', 'sampling', 'sampling']
+        assert list(review.geometry) == shapes
+    with raster_workspace(), pytest.raises(FusionInputError):
+        building_roof_sections(roofs, **args)
+
+
+def test_building_roof_sections_discovery_and_workflow(tmp_path):
+    spec = next(op for op in list_operators() if op['name'] == 'building_roof_sections')
+    assert spec['attributes']['resource_groups'] == ['raster']
+    assert spec['effects'] == ['read'] and spec['execution_modes'] == ['workflow']
+    assert [port['name'] for port in spec['output_ports']] == ['candidates', 'review']
+    paths = _roof_files(tmp_path)
+    assert {p['name'] for p in spec['parameters'] if p['type'] == 'raster' and p['required']} == set(paths)
+    _roof_layer().to_file(tmp_path / 'input.geojson', index=False)
+    tasks = [dict(id='input_gdf', operator='load', depends_on=[],
+                  params=dict(connection_info={'mount_path': str(tmp_path)}, path='input.geojson'))]
+    tasks.extend(dict(id=name, operator='raster_load', depends_on=[], params={'access_plan': source_plan(path)})
+                 for name, path in paths.items())
+    tasks.append(spec['detailed_description']['workflow_example'])
+    for port in ('candidates', 'review'):
+        tasks.append(dict(id=port, operator='get_area', depends_on=['sections'],
+                          params={'input_gdf': {'$ref': 'sections', 'port': port}}))
+    outputs = GeoPythonWorkflowRunner().execute({'tasks': tasks}).all_results
+    assert len(json.loads(outputs['candidates'])['features']) == 3
+    assert json.loads(outputs['review'])['features'] == []
+
+
+def test_building_roof_sections_require_complete_support_in_one_window(tmp_path):
+    a, b = tmp_path / 'first', tmp_path / 'second'
+    a.mkdir()
+    b.mkdir()
+    with raster_workspace():
+        left = _roof_load(_roof_files(a, support=((100, 200), (100,))))
+        right = _roof_load(_roof_files(b, support=((200,), (100, 200))))
+        args = {name: (left if name.endswith('_a') else right)[name] for name in left}
+        roofs = _roof_layer()
+        result = building_roof_sections(roofs, **args)
+        assert result['candidates'].empty and result['review'].roof_reason.tolist() == ['missing_support']
+        args['instances_b'] = left['instances_b']
+        assert len(building_roof_sections(roofs, **args)['candidates']) == 3
