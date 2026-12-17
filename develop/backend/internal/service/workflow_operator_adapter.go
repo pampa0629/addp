@@ -2,6 +2,7 @@ package service
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/addp/common/engine/workflowaccess"
 	commonModels "github.com/addp/common/models"
@@ -57,8 +58,10 @@ type workflowAccessPlanSpec struct {
 
 var workflowOperatorAdapterSpecs = map[string]map[string]workflowOperatorAdapterSpec{
 	"ai_workflow": {
-		"raster_load": semanticRasterAdapter("raster_load"),
-		"raster_save": semanticRasterAdapter("raster_save"),
+		"raster_load":    semanticRasterAdapter("raster_load"),
+		"raster_save":    semanticRasterAdapter("raster_save"),
+		"candidate_load": candidateAdapter("candidate_load"),
+		"candidate_save": candidateAdapter("candidate_save"),
 	},
 	"geopython_workflow": {
 		"load":              workflowPythonLoadAdapterSpec(),
@@ -128,6 +131,28 @@ func semanticRasterAdapter(id string) workflowOperatorAdapterSpec {
 			p.DisplayName, p.Description = developi18n.MsgSemanticTargetLabel, developi18n.MsgSemanticTargetDescription
 			p.UIConfig["target_name_extension"] = ".tif"
 		}
+	}
+	return spec
+}
+
+func candidateAdapter(id string) workflowOperatorAdapterSpec {
+	spec := conversionAdapterSpec(id, "GeoJSON", "geojson", "file", "file", nil,
+		"geojson", "file", ".geojson", "application/geo+json", nil)
+	spec.RuntimeParams = []string{"access_plan"}
+	if id == "candidate_load" {
+		spec.AccessPlan.TargetKind = ""
+		spec.AccessPlan.SourceFormats = []string{"geojson"}
+		spec.AccessPlan.SingleFile = true
+		spec.PublicParameters = spec.PublicParameters[:2]
+		p := &spec.PublicParameters[0]
+		p.UIConfig["selectable_node_types"] = []string{"file", "object"}
+		p.DisplayName, p.Description = developi18n.MsgCandidateSourceLabel, developi18n.MsgCandidateSourceDescription
+	} else {
+		spec.AccessPlan.SourceKind = ""
+		spec.PublicParameters = spec.PublicParameters[2:]
+		p := &spec.PublicParameters[0]
+		p.DisplayName, p.Description = developi18n.MsgCandidateTargetLabel, developi18n.MsgCandidateTargetDescription
+		requireMountedCreate(&spec)
 	}
 	return spec
 }
@@ -238,6 +263,7 @@ func buildingExtrudeAdapter() workflowOperatorAdapterSpec {
 	spec := conversionAdapterSpec("building_extrude", "GeoJSON", "geojson", "file", "file", nil,
 		"glb", "file", ".glb", "model/gltf-binary", []commonModels.ParameterDescriptor{
 			{Name: "height_m", Type: "number", Default: 10, DisplayName: developi18n.MsgBuildingHeightMLabel, Description: developi18n.MsgBuildingHeightMDescription},
+			{Name: "facade_style_field", Type: "string", DisplayName: developi18n.MsgFacadeFieldLabel, Description: developi18n.MsgFacadeFieldDescription},
 			{Name: "height_field", Type: "string", DisplayName: developi18n.MsgBuildingHeightFieldLabel, Description: developi18n.MsgBuildingHeightFieldDescription},
 			{Name: "floors_field", Type: "string", DisplayName: developi18n.MsgBuildingFloorsFieldLabel, Description: developi18n.MsgBuildingFloorsFieldDescription},
 			{Name: "floor_height_m", Type: "number", Default: 3, DisplayName: developi18n.MsgBuildingFloorHeightMLabel, Description: developi18n.MsgBuildingFloorHeightMDescription},
@@ -254,9 +280,43 @@ func buildingExtrudeAdapter() workflowOperatorAdapterSpec {
 	return spec
 }
 
+func buildingGLBAdapter(id string, options []commonModels.ParameterDescriptor) workflowOperatorAdapterSpec {
+	spec := conversionAdapterSpec(id, "GLB", "glb", "file", "file", nil,
+		"glb", "file", ".glb", "model/gltf-binary", options)
+	spec.AccessPlan.SourceFormats = []string{"glb"}
+	spec.AccessPlan.SingleFile = true
+	spec.PublicParameters[0].UIConfig["selectable_node_types"] = []string{"file", "object"}
+	requireMountedCreate(&spec)
+	return spec
+}
+
+func buildingFacadeAdapter() workflowOperatorAdapterSpec {
+	return buildingGLBAdapter("building_facade", []commonModels.ParameterDescriptor{
+		{Name: "facade_style", Type: "string", Default: "residential", Enum: []string{"auto", "residential", "office", "campus", "industrial"}, DisplayName: developi18n.MsgFacadeStyleLabel, Description: developi18n.MsgFacadeStyleDescription},
+		{Name: "floor_height_m", Type: "number", Default: 3.2, DisplayName: developi18n.MsgBuildingFloorHeightMLabel, Description: developi18n.MsgFacadeFloorDescription},
+		{Name: "bay_width_m", Type: "number", Default: 3, DisplayName: developi18n.MsgBayWidthLabel, Description: developi18n.MsgBayWidthDescription},
+	})
+}
+
+func buildingTextureAdapter() workflowOperatorAdapterSpec {
+	spec := buildingGLBAdapter("building_texture", nil)
+	spec.RuntimeParams = []string{"access_plan", "image_access_plan"}
+	spec.ResourceInputs = []workflowResourceInputSpec{{PublicParam: "image_locator"}}
+	image := resourcePickerParameter("image_resource", developi18n.MsgBuildingImageLabel, developi18n.MsgBuildingImageDescription, nil, map[string]interface{}{
+		"api_base_url": "/api/v1/meta", "engine_families": []string{"file", "object"},
+		"selectable_node_types": []string{"file", "object"}, "file_formats": []string{"tiff"},
+		"resource_binding": map[string]interface{}{"mode": "existing", "locator_param": "image_locator"},
+	})
+	spec.PublicParameters = slices.Insert(spec.PublicParameters, 2, image,
+		resourceIdentityParameter("image_locator", developi18n.MsgBuildingImageDescription))
+	return spec
+}
+
 func model3DWorkflowAdapterSpecs() map[string]workflowOperatorAdapterSpec {
 	return map[string]workflowOperatorAdapterSpec{
 		"building_extrude": buildingExtrudeAdapter(),
+		"building_texture": buildingTextureAdapter(),
+		"building_facade":  buildingFacadeAdapter(),
 		"osgb_to_glb":      conversionAdapterSpec("osgb_to_glb", "OSGB 模型", "osgb", "file", "file", nil, "glb", "file", ".glb", "model/gltf-binary", nil),
 		"gltf_to_glb":      conversionAdapterSpec("gltf_to_glb", "glTF 模型", "gltf", "directory", "parent", nil, "glb", "file", ".glb", "model/gltf-binary", nil),
 		"fbx_to_glb":       conversionAdapterSpec("fbx_to_glb", "FBX 模型", "fbx", "directory", "parent", nil, "glb", "file", ".glb", "model/gltf-binary", nil),
@@ -625,7 +685,7 @@ func rejectUndeclaredWorkflowResourceParams(engineType, operatorID string, param
 
 func workflowAdapterRuntimeParams(spec workflowOperatorAdapterSpec) map[string]struct{} {
 	result := map[string]struct{}{}
-	if len(spec.ResourceInputs) > 0 || len(spec.ResourceOutputs) > 0 {
+	if spec.AccessPlan == nil && (len(spec.ResourceInputs) > 0 || len(spec.ResourceOutputs) > 0) {
 		result["engine_id"] = struct{}{}
 		result["connection_info"] = struct{}{}
 	}

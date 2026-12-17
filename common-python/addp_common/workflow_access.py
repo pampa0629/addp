@@ -6,11 +6,19 @@ import posixpath
 import shutil
 import tempfile
 import uuid
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 
 SCHEMA_VERSION = "addp.workflow.access-plan/v1"
+
+
+def workflow_subprocess_environment(environment: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Keep the Runtime's OAuth client credentials out of compute processes."""
+    source = os.environ if environment is None else environment
+    return {key: value for key, value in source.items()
+            if not key.upper().endswith("_SERVICE_CLIENT_SECRET")}
 
 
 class WorkflowAccessError(ValueError):

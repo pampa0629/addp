@@ -154,14 +154,15 @@ func (s *Storage) GetClient(ctx context.Context, id string) (fosite.Client, erro
 		secret = []byte(*row.ClientSecretHash)
 	}
 	return &Client{
-		ID:            row.ClientID,
-		SecretHash:    secret,
-		RedirectURIs:  append([]string(nil), row.RedirectURIs...),
-		GrantTypes:    append([]string(nil), row.GrantTypes...),
-		ResponseTypes: append([]string(nil), row.ResponseTypes...),
-		Scopes:        append([]string(nil), row.AllowedScopes...),
-		Audiences:     append([]string(nil), row.AllowedAudiences...),
-		Public:        row.ClientType == "public",
+		ID:                 row.ClientID,
+		servicePrincipalID: row.ServicePrincipalID,
+		SecretHash:         secret,
+		RedirectURIs:       append([]string(nil), row.RedirectURIs...),
+		GrantTypes:         append([]string(nil), row.GrantTypes...),
+		ResponseTypes:      append([]string(nil), row.ResponseTypes...),
+		Scopes:             append([]string(nil), row.AllowedScopes...),
+		Audiences:          append([]string(nil), row.AllowedAudiences...),
+		Public:             row.ClientType == "public",
 	}, nil
 }
 

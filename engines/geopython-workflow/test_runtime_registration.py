@@ -217,6 +217,10 @@ api_server.register_to_system_with_retry = register
     script = '''
 import importlib.abc, importlib.machinery, runpy, sys
 from gunicorn.arbiter import Arbiter
+import dotenv
+def unexpected_dotenv(*args, **kwargs):
+    raise AssertionError('native runtime must not reload credentials')
+dotenv.find_dotenv = dotenv.load_dotenv = unexpected_dotenv
 original_spawn = Arbiter.spawn_worker
 def spawn_worker(self):
     assert not any(name in sys.modules for name in ('api_server', 'osgeo.gdal', 'pyproj'))
@@ -236,7 +240,7 @@ class Probe(importlib.abc.MetaPathFinder, importlib.abc.Loader):
 sys.meta_path.insert(0, Probe())
 runpy.run_path('api_server.py', run_name='__main__')
 '''.replace('PROBE', repr(probe))
-    env = dict(os.environ, PORT=str(port), WORKFLOW_BIND_HOST='127.0.0.1', REGISTRATION=str(registration), VECTOR_SOURCE=str(vector_source),
+    env = dict(os.environ, ADDP_DEV_ENV_READY='1', PORT=str(port), WORKFLOW_BIND_HOST='127.0.0.1', REGISTRATION=str(registration), VECTOR_SOURCE=str(vector_source),
                SYSTEM_URL='http://127.0.0.1:1', GEOPYTHON_WORKFLOW_SERVICE_CLIENT_SECRET='')
     opener = build_opener(ProxyHandler({}))
     log = tmp_path / 'server.log'
@@ -409,14 +413,20 @@ def test_real_metrics_listener_declares_runtime_and_stops_with_worker(tmp_path):
     thread.start()
     env = dict(os.environ, PORT=str(port), WORKFLOW_BIND_HOST='127.0.0.1',
                SYSTEM_URL=f'http://127.0.0.1:{fixture.server_port}',
-               GEOPYTHON_WORKFLOW_SERVICE_CLIENT_SECRET='disposable-credential-for-metrics-fixture',
                ADDP_GEOPYTHON_METRICS_ENDPOINT=endpoint, ADDP_GEOPYTHON_METRICS_LISTEN=f'127.0.0.1:{source_port}',
                ADDP_GEOPYTHON_METRICS_TLS_DIR=str(tls), ADDP_GEOPYTHON_METRICS_CONTAINER_PORT='')
     log = tmp_path/'geo-metrics-worker.log'
     context = ssl.create_default_context(cafile=str(tls/'ca.crt'))
     no_cert = build_opener(ProxyHandler({}), HTTPSHandler(context=context))
+    # This child models a service launcher, so provision its test identity locally.
+    script = """
+import os, runpy
+assert 'GEOPYTHON_WORKFLOW_SERVICE_CLIENT_SECRET' not in os.environ
+os.environ['GEOPYTHON_WORKFLOW_SERVICE_CLIENT_SECRET'] = 'disposable-credential-for-metrics-fixture'
+runpy.run_path('api_server.py', run_name='__main__')
+"""
     with log.open('w') as stream:
-        process = _native_process.start([sys.executable, 'api_server.py'], cwd=Path(__file__).parent,
+        process = _native_process.start([sys.executable, '-c', script], cwd=Path(__file__).parent,
                                         env=env, stdout=stream, stderr=subprocess.STDOUT)
         try:
             claim = claims.get(timeout=45)

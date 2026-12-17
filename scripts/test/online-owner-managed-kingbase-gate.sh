@@ -7,6 +7,7 @@ set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 ROOT_DIR=$(cd "${SCRIPT_DIR}/../.." && pwd -P)
+source "$ROOT_DIR/scripts/utils/node-runtime.sh"
 ONLINE_SUITE=kingbase-consumer-flow
 MODE=run
 # shellcheck source=../lib/kingbase-official-media.sh
@@ -103,9 +104,15 @@ infra_owned=0
 application_owned=0
 fixture_owned=0
 
-run_logged() {
+run_infra_logged() {
   "$@" 2>&1 | tee -a "$GATE_LOG"
 }
+
+# Fixture, installation and test commands never provision service identities.
+run_logged() (
+  addp_clear_node_service_credentials || exit 1
+  "$@" 2>&1 | tee -a "$GATE_LOG"
+)
 
 run_daemon_launcher_logged() {
   local previous_size command_status=0
@@ -127,7 +134,7 @@ finish() {
     run_logged bash business/scripts/online-kingbase-consumer-fixture.sh stop || cleanup=failed
   fi
   if [ "$infra_owned" -eq 1 ]; then
-    run_logged bash scripts/infra/down.sh --volumes --force || cleanup=failed
+    run_infra_logged bash scripts/infra/down.sh --volumes --force || cleanup=failed
   fi
   case "$ADDP_ONLINE_SECRET_DIR" in
     "${RUNNER_TEMP:-/tmp}"/addp-online-secret-*) rm -rf "$ADDP_ONLINE_SECRET_DIR" ;;
@@ -183,7 +190,7 @@ mkdir -p "$ADDP_ONLINE_SECRET_DIR"
 chmod 700 "$ADDP_ONLINE_SECRET_DIR"
 
 infra_owned=1
-run_logged bash scripts/infra/up.sh
+run_infra_logged bash scripts/infra/up.sh
 fixture_owned=1
 run_logged bash business/scripts/online-kingbase-consumer-fixture.sh start
 application_owned=1

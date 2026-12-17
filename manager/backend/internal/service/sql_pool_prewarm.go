@@ -13,6 +13,7 @@ import (
 
 // RunSQLPoolPrewarm reconciles opted-in pools independently of Manager readiness.
 func RunSQLPoolPrewarm(ctx context.Context, system *commonclient.SystemServiceClient, log *slog.Logger) {
+	ctx = commonclient.WithTenantSweep(ctx, nil)
 	warmed := make(map[uint]map[uint]int64) // tenant -> engine -> last warmed configuration version
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()

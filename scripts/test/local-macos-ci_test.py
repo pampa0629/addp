@@ -205,6 +205,7 @@ class LocalMacOSCiTest(unittest.TestCase):
             "node",
             """
             #!/bin/bash
+            [ -z "${FUTURE_SERVICE_CLIENT_SECRET+x}" ] || exit 83
             printf '%s\n' "${NODE_VERSION:-v24.20.0}"
             """,
         )
@@ -212,6 +213,7 @@ class LocalMacOSCiTest(unittest.TestCase):
             "npm",
             """
             #!/bin/bash
+            [ -z "${FUTURE_SERVICE_CLIENT_SECRET+x}" ] || exit 83
             printf '%s\n' "$*" >> "$NPM_LOG"
             exit 0
             """,
@@ -294,6 +296,7 @@ class LocalMacOSCiTest(unittest.TestCase):
         environment["OCEANBASE_MAKE_ENVIRONMENT_LOG"] = str(
             self.oceanbase_make_environment_log
         )
+        environment["FUTURE_SERVICE_CLIENT_SECRET"] = "fixture"
         environment["NPM_LOG"] = str(self.npm_log)
         environment["GO_LOG"] = str(self.go_log)
         environment["DOCKER_LOG"] = str(self.docker_log)

@@ -94,6 +94,7 @@ addp_launch_pointcloud_workflow() {
     [[ "$POINTCLOUD_WORK_DIR" = /* ]] || POINTCLOUD_WORK_DIR="$ROOT_DIR/$POINTCLOUD_WORK_DIR"
     export CPL_TMPDIR="$POINTCLOUD_WORK_DIR"
     mkdir -p "$POINTCLOUD_WORK_DIR" || exit 1
+    export POINTCLOUD_WORKFLOW_SERVICE_CLIENT_SECRET || exit 1
     exec "$runtime_dir/venv/bin/python" api_server.py
   ) > "$ROOT_DIR/logs/pointcloud-workflow-engine.log" 2>&1 &
   pid=$!

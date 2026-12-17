@@ -25,5 +25,5 @@ addp_install_node_dependencies() {
     return 1
   fi
 
-  (cd "$directory" && npm ci "$@")
+  (cd "$directory" && addp_clear_node_service_credentials && npm ci "$@")
 }

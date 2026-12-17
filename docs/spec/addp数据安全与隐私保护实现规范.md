@@ -366,7 +366,7 @@ Authorization: Bearer <owner-service-access-token>
 
 首次同步逐页提交，末批 `has_more=false` 同事务更新 initialized、投影、cursor，内存按同版本切换。空 feed 可完成初始化，非空 cursor 须过后置屏障才确认。保护引擎索引与持久投影、checkpoint 同版切换，enrolling、过期及校验失败仍计入，release 仅移本目标。空表、空 cursor 不能代替 initialized，既有中央回执是下界。
 
-**Manager 在途读取。** HTTP（含流与索引）及 bounded execution 在查投影前登记、刷新持久 cursor，覆盖采样、保护、序列化、复制与落库。回执须等全副本在途读取及有效 lease 的 running。失联或过期不清登记，释放失败由原进程重试，遗留须现场确认实例终止再按原身份解除。回执不代源权限、EA 或租约。[Manager 事务](../../manager/docs/数据库架构.md#schema-收敛方式)。
+**Manager 在途读取。** HTTP（含流与索引）及 bounded execution 在查投影前登记、刷新持久 cursor，覆盖采样、保护、序列化、复制与落库。仅在租户投影尚未初始化时，先释放本次登记，最多等待 3 秒由后台同步该租户，再重新登记并校验持久检查点。超时或校验失败仍拒绝读取。回执须等全副本在途读取及有效 lease 的 running。失联或过期不清登记，释放失败由原进程重试，遗留须现场确认实例终止再按原身份解除。回执不代源权限、EA 或租约。[Manager 事务](../../manager/docs/数据库架构.md#schema-收敛方式)。
 
 **数据库派生结果。** 持 checkpoint 锁绑定 cursor 与保护事实，采样时释放，提交重取并核版本及期限，与结果同事务。换版拒绝旧结果，不自动重跑。Common 管锁与版本，Owner 管结果；版本只证明投影。
 

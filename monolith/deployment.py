@@ -915,21 +915,21 @@ OLD_REDIS_TEMPLATES = (*REDIS_TEMPLATES, "scripts/infra/manager-search-redis.sh"
                        "scripts/infra/manager-search-redis.yml")
 
 
-def check_redis_transition(root, old):
-    # SHA-256 of the ordered binary SHA-256 digests of the release inputs.
-    # Pin both sides so an unrelated Compose or ACL change still fails closed.
-    def fingerprint(directory, inputs):
-        result = hashlib.sha256()
-        for item in inputs:
-            checksum = digest(directory / item)
-            if directory == root:
-                require(old.get(item) == checksum, f"原站点文件变化 {item}")
-            result.update(bytes.fromhex(checksum))
-        return result.hexdigest()
+def template_fingerprint(directory, inputs, expected=None):
+    # SHA-256 of the ordered binary digests. Never accept an unverified source.
+    result = hashlib.sha256()
+    for item in inputs:
+        checksum = digest(directory / item)
+        if expected is not None:
+            require(expected.get(item) == checksum, f"原站点文件变化 {item}")
+        result.update(bytes.fromhex(checksum))
+    return result.hexdigest()
 
-    require(fingerprint(root, OLD_REDIS_TEMPLATES) ==
+
+def check_redis_transition(root, old):
+    require(template_fingerprint(root, OLD_REDIS_TEMPLATES, old) ==
             "5e38ef737a5a1e691fb3d817c713aaf518b93d61f4df49e85712e373d8f9ea23" and
-            fingerprint(Path("."), REDIS_TEMPLATES) ==
+            template_fingerprint(Path("."), REDIS_TEMPLATES) ==
             "887c0b4508e6f416cc0ccc3c13a91a35667908ad4211cb1af145621fc806aac4",
             "未核准的 Redis 部署模板变化")
 
@@ -1001,6 +1001,61 @@ def retire_search_cache(project):
         path.write_bytes(b"".join(line for line in lines if line.partition(b"=")[0] not in obsolete))
 
 
+RUNTIME_TEMPLATES = (".env.example", "docker-compose.yml")
+OBSERVER_KEY = "LOG_OBSERVER_SERVICE_CLIENT_SECRET"
+WORKFLOW_KEY = "AI_WORKFLOW_SERVICE_CLIENT_SECRET"
+
+
+def inference_transition(root, old):
+    # 76b9bc601 -> optional AI workflow, private inference bucket and removal
+    # of the log observer credential from System. No other template drift.
+    before = template_fingerprint(root, RUNTIME_TEMPLATES, old)
+    after = template_fingerprint(Path("."), RUNTIME_TEMPLATES)
+    if before == after:
+        return False
+    require(before == "b6241dcf5615d8472bf9a203f6685d4e2972f15054abc9337d390ce11bc37370" and
+            after == "5a03d775df3d389d6cc5f442d93b25206c543d9d709413f9b0ed071836a4cef4",
+            "未核准的运行环境模板变化")
+    return True
+
+
+def adapt_inference(services, contract):
+    template = contract["services"]["monolith"]["environment"]
+    require(template.pop(OBSERVER_KEY, None) == "${LOG_OBSERVER_SERVICE_CLIENT_SECRET}"
+            and WORKFLOW_KEY not in template, "原单体服务契约不一致")
+    template[WORKFLOW_KEY] = "${AI_WORKFLOW_SERVICE_CLIENT_SECRET:-}"
+    for name in ("monolith", "system-backend"):
+        settings = services[name]["environment"]
+        require(OBSERVER_KEY in settings and WORKFLOW_KEY not in settings,
+                f"原服务环境不一致 {name}")
+        del settings[OBSERVER_KEY]
+        settings[WORKFLOW_KEY] = ""
+    env = services["monolith"]["environment"]
+    require(env.get("ADDP_INFRA_OBJECTSTORE_PROVIDER") == "minio" and
+            not env.get("ADDP_INFRA_OBJECTSTORE_BINDINGS"), "仅支持默认 MinIO 存储绑定升级")
+    changed = {"monolith", "system-backend"}
+    if "inference-backend" in services:
+        inference = services["inference-backend"]["environment"]
+        require("DEVELOP_URL" not in inference, "原 Inference 地址已自定义")
+        inference["DEVELOP_URL"] = "http://develop-backend:8185"
+        changed.add("inference-backend")
+    print("升级将创建独占私有桶 inference，已存在时中止。独立 AI Workflow 保持禁用")
+    return changed
+
+
+def create_inference_bucket():
+    # Never claim or change an existing bucket. The platform volume is already
+    # backed up. A collision must stop the upgrade before database migration.
+    run(*COMPOSE, "exec", "-T", "minio", "sh", "-ec", """
+        export MC_CONFIG_DIR=$(mktemp -d)
+        trap 'rm -rf "$MC_CONFIG_DIR"' EXIT
+        mc alias set local http://localhost:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD" >/dev/null
+        if mc stat local/inference >/dev/null 2>&1; then echo "inference 桶已存在，拒绝接管" >&2; exit 1; fi
+        mc mb local/inference
+        mc anonymous set private local/inference
+    """)
+
+
 def upgrade_plan(root, stack, env):
     original = checksums(root / "RELEASE.SHA256SUMS")
     for item in ("RELEASE.json", "SHA256SUMS"):
@@ -1028,15 +1083,18 @@ def upgrade_plan(root, stack, env):
     if merging:
         check_redis_transition(root, old)
         search_cache_container(stack["name"])
+    provision = not merging and inference_transition(root, old)
     for item in ("images.json", "compose.json", ".env.example", *(p for p in INPUTS if p.endswith(".yml"))):
         require(digest(root / item) == old[item], f"原站点文件变化 {item}")
-        if item not in ("images.json", "compose.json") and not (merging and item in REDIS_TEMPLATES):
+        if (item not in ("images.json", "compose.json") and not (merging and item in REDIS_TEMPLATES)
+                and not (provision and item in RUNTIME_TEMPLATES)):
             require(old[item] == digest(Path(item)), f"部署模板变化，需单独适配 {item}")
     def contract(path):
         model = json.loads(path.read_text())
         model["services"]["monolith"].pop("image")
         return model
     prior_contract = contract(root / "compose.json")
+    changed = adapt_inference(stack["services"], prior_contract) if provision else set()
     if merging:
         for key in SEARCH_ENDPOINT:
             prior_contract["services"]["monolith"]["environment"].pop(key)
@@ -1054,7 +1112,8 @@ def upgrade_plan(root, stack, env):
     previous = json.loads((root / "images.json").read_text())
     services = stack["services"]
     fixed = set(INFRA + COMPONENTS["cdc"])
-    changed = merge_search_cache(root, services, previous) if merging else set()
+    if merging:
+        changed = merge_search_cache(root, services, previous)
     check_upgrade_services(root, services, images, groups)
     for name, service in services.items():
         prior = previous[name]
@@ -1078,7 +1137,7 @@ def upgrade_plan(root, stack, env):
     stack["x-addp-package"] = digest(Path("SHA256SUMS"))
     print(f"{stack['name']} · {source.get('version', source['source_commit'][:12])} → {target['version']} · "
           f"{target['platform']} · 端口 {port} · 组件 {' '.join(groups)} · 独立扩展 {' '.join(extensions) or '无'}")
-    return groups, names, sorted(changed)
+    return groups, names, sorted(changed), provision
 
 
 def backup_site(root, stack, names, backup):
@@ -1249,7 +1308,7 @@ def upgrade_site(site, daemon, env, check_only):
         stack = json.loads((root / STACK).read_text())
         check_owner(stack)
         merging = SEARCH_CACHE in stack.get("services", {})
-        groups, names, changed = upgrade_plan(root, stack, env)
+        groups, names, changed, provision = upgrade_plan(root, stack, env)
         if check_only:
             print("升级预检通过，未修改站点")
             return
@@ -1286,6 +1345,8 @@ def upgrade_site(site, daemon, env, check_only):
             if changed:
                 run(*COMPOSE, "up", "--no-start", "--no-deps", "--force-recreate", *changed)
             up(*INFRA)
+            if provision:
+                create_inference_bucket()
             migrate(env, COMPOSE, ("system", "selected"))
             publish_modules(env, COMPOSE)
             switch(stack, "monolith")

@@ -43,6 +43,7 @@ install_jupyter_labextension() {
   build_dir="$(mktemp -d "${TMPDIR:-/tmp}/addp-notebook-bridge.XXXXXX")"
   cp -R "$engine_dir/labextension/." "$build_dir/"
   if ! (
+    addp_clear_node_service_credentials || exit 1
     cd "$build_dir"
     export PATH="$venv_dir/bin:$PATH"
     addp_install_node_dependencies "$build_dir" --no-audit --no-fund &&

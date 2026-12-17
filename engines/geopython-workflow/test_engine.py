@@ -493,8 +493,10 @@ def test_native_runtime_spawn_route_never_forks_loaded_gis(tmp_path, monkeypatch
     Transformer.from_crs(4326, 3857, always_xy=True).transform(112, 28)
     stop = threading.Event(); active = threading.Thread(target=stop.wait); active.start()
     calls = []
+    monkeypatch.setenv("GEOPYTHON_WORKFLOW_SERVICE_CLIENT_SECRET", "fixture")
     native_spawn = os.posix_spawn
     def spawn(*args, **kwargs):
+        assert "GEOPYTHON_WORKFLOW_SERVICE_CLIENT_SECRET" not in args[2]
         calls.append(args[0]); return native_spawn(*args, **kwargs)
     def forbidden(*args, **kwargs): raise AssertionError('unsafe fork attempted after GIS initialization')
     monkeypatch.setattr(os, 'posix_spawn', spawn)
@@ -540,12 +542,13 @@ def test_native_process_pipes_environment_cwd_and_descriptor_isolation(tmp_path,
     os.set_inheritable(leaked, True)
     request = 'stdin-private-secret:' + '数' * 600000
     payload = request if text else request.encode()
-    env = {'PATH':str(Path(sys.executable).parent), 'ONLY_CHILD':'isolated'}
+    env = {'PATH':str(Path(sys.executable).parent), 'ONLY_CHILD':'isolated', 'Mixed_Service_Client_Secret':'fixture'}
     monkeypatch.setenv('PARENT_ONLY_SECRET', 'must-not-leak')
     calls = []
     spawn = os.posix_spawn
     def observed(file, args, values, **kwargs):
         assert 'stdin-private-secret' not in repr(args)
+        assert not any(k.upper().endswith('_SERVICE_CLIENT_SECRET') for k in values)
         calls.append(args); return spawn(file, args, values, **kwargs)
     monkeypatch.setattr(os, 'posix_spawn', observed)
     script = '''
@@ -566,7 +569,7 @@ sys.stderr.write('e'*1000000)
         assert facts == {'cwd':str(tmp_path.resolve()), 'closed':True, 'only':'isolated', 'private':None, 'sha256':hashlib.sha256(request.encode()).hexdigest()}
         assert large == 'o' * 2000000
         assert result.stderr == ('e' * 1000000 if text else b'e' * 1000000)
-        assert len(calls) == 1 and env == {'PATH':str(Path(sys.executable).parent),'ONLY_CHILD':'isolated'}
+        assert len(calls) == 1 and env == {'PATH':str(Path(sys.executable).parent),'ONLY_CHILD':'isolated', 'Mixed_Service_Client_Secret':'fixture'}
     finally: os.close(leaked)
 
 

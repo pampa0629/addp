@@ -104,11 +104,23 @@ func (r *Runner) Serve(ctx context.Context) error {
 }
 
 func (r *Runner) step(ctx context.Context, worker string) error {
+	// Poll once when idle. This hint grants no lease: recovery and claim still
+	// recheck their own candidates under lock, in that order.
+	queue := r.DB.WithContext(ctx).Model(&execution.TaskExecution{}).
+		Where("module = ? AND task_type = ? AND source = ? AND execution_boundary = ?",
+			r.Owner, execution.TaskTypeCleanupExecutor, execution.ModuleSystem, execution.ExecutionBoundaryBounded).
+		Session(&gorm.Session{})
+	var active int
+	poll := queue.Select("1").Where("status IN ?", []string{execution.ExecutionStatusPending, execution.ExecutionStatusRunning}).
+		Limit(1).Find(&active)
+	if poll.Error != nil || poll.RowsAffected == 0 {
+		return poll.Error
+	}
 	if err := r.recoverExpired(ctx); err != nil {
 		return err
 	}
 	var candidates []execution.TaskExecution
-	query := r.DB.WithContext(ctx).Where("module = ? AND task_type = ? AND source = ? AND status = ? AND execution_boundary = ?", r.Owner, execution.TaskTypeCleanupExecutor, execution.ModuleSystem, execution.ExecutionStatusPending, execution.ExecutionBoundaryBounded)
+	query := queue.Where("status = ?", execution.ExecutionStatusPending)
 	if r.DB.Dialector.Name() == "postgres" {
 		query = query.Where("execution_config ? 'cleanup_request'")
 	}

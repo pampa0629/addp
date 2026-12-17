@@ -17,6 +17,7 @@ func (o *testSemanticOwner) ReadSemanticExecution(context.Context, uint, string)
 }
 
 type testCPU struct {
+	instance     *modelpackage.InstanceSpec
 	calls        int
 	afterWait    func()
 	beforeResult func()
@@ -39,8 +40,11 @@ func (c *testCPU) Run(ctx context.Context, digest string, window *modelpackage.W
 	var scores []float32
 	if window != nil {
 		scores = []float32{0.8}
+		if c.instance != nil {
+			scores = append(scores, 0.2)
+		}
 	}
-	return modelpackage.ModelInfo{Digest: digest, Reused: c.calls > 1}, scores, nil
+	return modelpackage.ModelInfo{Instance: c.instance, Digest: digest, Reused: c.calls > 1}, scores, nil
 }
 
 func TestCPUDeploymentAndBinding(t *testing.T) {
@@ -177,6 +181,7 @@ func TestCPUDeploymentAndBinding(t *testing.T) {
 	for _, change := range []func(*ci.SemanticExecution){
 		func(e *ci.SemanticExecution) { e.DispatchSHA256 = strings.Repeat("b", 64) },
 		func(e *ci.SemanticExecution) { e.Attempt++ },
+		func(e *ci.SemanticExecution) { e.Instance = true },
 		func(e *ci.SemanticExecution) { e.AuthorizationID++ },
 		func(e *ci.SemanticExecution) { e.ConnectionVersion++ },
 		func(e *ci.SemanticExecution) { e.Profile.ProfileVersion++ },
@@ -244,6 +249,26 @@ func TestCPUDeploymentAndBinding(t *testing.T) {
 	}
 	owner.binding.Profile = *binding
 	infer(8, nil)
+	owner.binding.Instance = true
+	for _, w := range []*modelpackage.Window{nil, &window} {
+		if _, scores, err := rt.SemanticWindow(ctx, owner.binding, w); err != ErrProfileUnavailable || scores != nil {
+			t.Fatal("accepted undeclared instance channel", err)
+		}
+	}
+	runner.instance = &modelpackage.InstanceSpec{Marker: "center", Threshold: 0.4, MinPixels: 30}
+	if info, scores, err := rt.SemanticWindow(ctx, owner.binding, &window); err != nil || info.Instance == nil || len(scores) != 2 || scores[0] != 0.8 || scores[1] != 0.2 {
+		t.Fatal(info, scores, err)
+	}
+	runner.beforeResult = revoke
+	if _, scores, err := rt.SemanticWindow(ctx, owner.binding, &window); err != ErrForbidden || scores != nil {
+		t.Fatal("returned instance after revocation", err)
+	}
+	runner.beforeResult = nil
+	restore()
+	owner.binding.Instance = false
+	if info, scores, err := rt.SemanticWindow(ctx, owner.binding, &window); err != nil || info.Instance != nil || len(scores) != 1 || cap(scores) != 1 || scores[0] != 0.8 {
+		t.Fatal("semantic channel isolation", info, scores, err)
+	}
 	next.Status = "disabled"
 	if _, err := cp.UpdateDeployment(ctx, admin, v2.ID, next); err != nil {
 		t.Fatal(err)

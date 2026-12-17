@@ -308,6 +308,33 @@ other = "The raster tile target directory name must be one path segment"
 [develop.workflow.resource_binding_conflict]
 other = "This operation accepts one directly accessed resource; source and target cannot be supplied together"
 
+[develop.workflow.parameters.facade_style_field.label]
+other = "Facade style field"
+
+[develop.workflow.parameters.facade_style_field.description]
+other = "Optional attribute containing residential, office, campus or industrial. Blank values let auto use building geometry."
+
+[develop.workflow.parameters.facade_style.label]
+other = "Illustrative facade style"
+
+[develop.workflow.parameters.facade_style.description]
+other = "Use auto for per-building templates and roof-based tints, or select residential, office, campus or industrial. All are illustrative."
+
+[develop.workflow.parameters.facade_floor.description]
+other = "Use 1 to 12 metres to estimate window rows. The model height stays unchanged."
+
+[develop.workflow.parameters.bay_width_m.label]
+other = "Reference bay width (m)"
+
+[develop.workflow.parameters.bay_width_m.description]
+other = "Use 1 to 12 metres per bay. Narrow returns remain plain."
+
+[develop.workflow.parameters.image_resource.label]
+other = "Roof imagery"
+
+[develop.workflow.parameters.image_resource.description]
+other = "Select a single RGB GeoTIFF covering the entire model."
+
 [develop.workflow.parameters.height_m.label]
 other = "Fixed height (m)"
 
@@ -748,8 +775,20 @@ other = "This task cannot currently execute. Review and correct its parameters o
 [develop.workflow.parameters_invalid]
 other = "Invalid workflow parameters. Review the node parameters"
 
+[develop.candidate.source_label]
+other = "Candidate buildings"
+
+[develop.candidate.source_description]
+other = "Select a GeoJSON file containing candidate polygons and their attributes."
+
+[develop.candidate.target_label]
+other = "Review output directory"
+
+[develop.candidate.target_description]
+other = "Create a .geojson file in a mounted directory with every candidate and its review decision."
+
 [develop.semantic.workflow_invalid]
-other = "Connect read, segment and create in order. Select a model, use a scale of 1, 2 or 4 and keep the threshold strictly between 0 and 1."
+other = "Connect the image reader to a segmentation operator and a raster writer. For building review, connect both the image and candidate readers and save as GeoJSON. Select a model and a downsampling factor of 1, 2 or 4. Leave the threshold blank or enter a value strictly between 0 and 1."
 
 [develop.semantic.source_label]
 other = "Input image"
@@ -758,7 +797,7 @@ other = "Input image"
 other = "Choose a single RGB GeoTIFF."
 
 [develop.semantic.target_label]
-other = "Classification output folder"
+other = "Segmentation output folder"
 
 [develop.semantic.target_description]
 other = "Create a new .tif in a mounted folder without overwriting existing files."

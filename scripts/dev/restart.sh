@@ -82,6 +82,7 @@ if [ -f ".env" ]; then
 fi
 source "${SCRIPT_DIR}/worker-units.sh"
 addp_check_native_cdc_secret_source || exit 1
+addp_clear_fixture_inputs || exit 1
 source "${ROOT_DIR}/scripts/infra/ports.sh"
 if addp_infra_ready core; then
     ADDP_INFRA_PORT_SCOPE=core addp_infra_read_actual_ports
@@ -118,10 +119,17 @@ is_swagger_module() {
   [[ " ${SWAGGER_MODULES[*]} " == *" $module "* ]]
 }
 
+# Only preparation and documentation commands run without service credentials.
+# The stop and start entries retain the caller's environment.
+run_python_preparation() (
+  addp_prepare_python_environment || exit 1
+  "$@"
+)
+
 run_swagger_generate() {
   local target="$*"
   local started=$SECONDS
-  if bash "${SCRIPT_DIR}/../swagger/gen-swagger.sh" "$@"; then
+  if run_python_preparation bash "${SCRIPT_DIR}/../swagger/gen-swagger.sh" "$@"; then
     echo "⏱ Swagger 生成耗时: $((SECONDS - started)) 秒"
     return 0
   fi
@@ -131,7 +139,7 @@ run_swagger_generate() {
 }
 
 run_swagger_coverage_check() {
-  bash "${SCRIPT_DIR}/../swagger/check-route-coverage.sh" "$@"
+  run_python_preparation bash "${SCRIPT_DIR}/../swagger/check-route-coverage.sh" "$@"
 }
 
 # 解析参数
@@ -196,8 +204,8 @@ fi
 
 # 2. Swagger 是 Go 构建输入，先生成，再由 start.sh 统一校验产物指纹。
 if [ "$RESTART_ALL" = true ]; then
-  addp_prepare_python_backend "$ROOT_DIR" agent
-  addp_prepare_python_backend "$ROOT_DIR" copilot
+  run_python_preparation addp_prepare_python_backend "$ROOT_DIR" agent
+  run_python_preparation addp_prepare_python_backend "$ROOT_DIR" copilot
   echo "📄 重新生成所有模块 Swagger 文档..."
   run_swagger_generate all
   echo "🔎 校验所有模块 Swagger 路由覆盖..."
@@ -226,7 +234,7 @@ if [ "$RESTART_ALL" = false ]; then
   for module in "${RESTART_MODULES[@]}"; do
     case "$module" in
       agent|copilot)
-        addp_prepare_python_backend "$ROOT_DIR" "$module"
+        run_python_preparation addp_prepare_python_backend "$ROOT_DIR" "$module"
         PYTHON_SWAGGER_TARGETS+=("$module")
         ;;
     esac
@@ -246,4 +254,5 @@ if [ "$RESTART_ALL" = false ]; then
   START_ARGS=("${STOP_ARGS[@]}")
 fi
 export ADDP_DEV_RESTART_STARTED_AT="$restart_started_at"
+export ADDP_ONLINE_ENV_FILE ADDP_ONLINE_SECRET_DIR || exit 1
 exec env SKIP_MODTIDY=1 "${SCRIPT_DIR}/start.sh" "${START_ARGS[@]}"

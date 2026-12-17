@@ -79,7 +79,7 @@ async function openSettings(page, canDiscover, language = 'en', platform = false
     return route.fulfill({ status: 403, json: { error: 'unexpected_request' } })
   })
   await page.goto('/module-ui/inference/settings/models')
-  return { calls, unexpected, deployments }
+  return { calls, unexpected, deployments, providers, profiles }
 }
 
 test('deployment thinking modes render without translation warnings on empty and populated tabs', async ({ page }) => {
@@ -174,11 +174,84 @@ test('platform CPU provider pins a package without credentials or remote discove
   await expect(digest).toBeDisabled()
   await dialog.getByRole('button', { name: 'Cancel' }).click()
   expect(deployments[0]).toMatchObject({ operations: ['semantic_segment'], modalities: ['image'], upstream_model: 'a'.repeat(64) })
+  await page.getByRole('tab', { name: 'Model catalog' }).click()
+  const catalog = page.getByRole('tabpanel', { name: 'Model catalog' })
+  await expect(catalog.getByText('Batch segmentation (AI Workflow)')).toBeVisible()
+  await expect(catalog.getByText('No visible profiles')).toBeVisible()
+  await page.getByRole('tab', { name: 'Advanced settings' }).click()
   await page.getByRole('button', { name: 'Probe' }).click()
   await expect(page.getByText(/Process reused.*building.*fixture-version/)).toBeVisible()
   expect(calls.map(call => call.path)).toEqual([
     '/api/v1/inference/provider-connections', '/api/v1/inference/model-deployments',
     '/api/v1/inference/model-deployments/fixture-deployment/probe'
   ])
+  expect(unexpected).toEqual([])
+})
+
+test('catalog joins visible model profiles across pages and separates interactive from batch inference', async ({ page }) => {
+  const { calls, unexpected, deployments, providers, profiles } = await openSettings(page, false, 'zh-cn')
+  await page.getByRole('tab', { name: '模型目录' }).click()
+  const catalog = page.getByRole('tabpanel', { name: '模型目录' })
+  await expect(catalog.getByText('暂无可见的模型部署')).toBeVisible()
+  providers[0] = { ...provider, name: '示例对话服务', status: 'disabled' }
+  providers.push(
+    { ...provider, id: 'sam', name: '本机 SAM 3', adapter_type: 'local_image_segmentation' },
+    { ...provider, id: 'onnx', name: '离线推理 · CPU', adapter_type: 'local_onnx_cpu', scope_type: 'platform' }
+  )
+  deployments.push(
+    { id: 'a', name: 'SAM 3 本机影像分割', provider_connection_id: 'sam', upstream_model: 'sam3', operations: ['segmentation'], status: 'active' },
+    { id: 'b', name: '建筑物分割', provider_connection_id: 'onnx', upstream_model: '1'.repeat(64), operations: ['semantic_segment'], status: 'active' },
+    { id: 'c', name: '建筑候选复核', provider_connection_id: 'onnx', upstream_model: '2'.repeat(64), operations: ['semantic_segment'], status: 'disabled' },
+    { id: 'd', name: '对话模型', provider_connection_id: provider.id, upstream_model: 'chat-model', operations: ['chat'], status: 'active' }
+  )
+  profiles.push(
+    { id: '1', name: '交互式圈选', model_deployment_id: 'a', code: 'select-roof', scope_type: 'tenant', version: 1, status: 'active' },
+    { id: '2', name: '建筑提取', model_deployment_id: 'b', code: 'roofs', scope_type: 'platform', version: 3, status: 'active' }
+  )
+  const second = { id: '3', name: '历史方案', model_deployment_id: 'b', code: 'roof-old', scope_type: 'tenant', version: 2, status: 'disabled' }
+  await page.route('**/api/v1/inference/model-profiles?*', route => {
+    const number = new URL(route.request().url()).searchParams.get('page')
+    return route.fulfill({ json: { data: number === '1' ? profiles : [second], total_pages: 2 } })
+  })
+  await page.getByRole('button', { name: '刷新' }).click()
+  const batch = catalog.getByRole('row').filter({ hasText: '建筑物分割' })
+  await expect(batch).toHaveCount(1)
+  await expect(batch).toContainText('离线推理 · CPU')
+  await expect(batch).toContainText('批量分割（AI Workflow）')
+  await expect(batch).toContainText('roofs · v3')
+  await expect(batch).toContainText('历史方案 · 租户 · 禁用')
+  await expect(catalog.getByRole('row').filter({ hasText: 'SAM 3 本机影像分割' })).toContainText('交互分割（Manager）')
+  await expect(catalog.getByRole('row').filter({ hasText: '建筑候选复核' })).toContainText('部署已禁用')
+  await expect(catalog.getByRole('row').filter({ hasText: '对话模型' })).toContainText('服务已禁用')
+  await expect(catalog.getByRole('button', { name: /探测|编辑|删除/ })).toHaveCount(0)
+  await expect(catalog.getByText('SHA-256 · 111111111111…')).toBeVisible()
+  await catalog.getByText('全部能力', { exact: true }).click()
+  await page.getByRole('option', { name: '批量分割（AI Workflow）' }).click()
+  await expect(catalog.getByText('SAM 3 本机影像分割')).toHaveCount(0)
+  await catalog.getByRole('textbox').fill(' ROOF-OLD ')
+  await expect(batch).toBeVisible()
+  await expect(catalog.getByText('建筑候选复核')).toHaveCount(0)
+  await expect(page.getByRole('option', { name: '批量分割（AI Workflow）' })).toBeHidden()
+  await page.setViewportSize({ width: 690, height: 900 })
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  await catalog.getByRole('textbox').fill('sam3')
+  await expect(catalog.getByText('没有符合条件的模型')).toBeVisible()
+  expect(calls).toEqual([])
+  expect(unexpected).toEqual([])
+})
+
+test('a failed refresh hides the previous catalog instead of showing stale model status', async ({ page }) => {
+  const { deployments, unexpected, calls } = await openSettings(page, false)
+  await page.getByRole('tab', { name: 'Model catalog' }).click()
+  const catalog = page.getByRole('tabpanel', { name: 'Model catalog' })
+  await expect(catalog.getByText('No visible model deployments')).toBeVisible()
+  deployments.push({ id: 'd', name: 'Old model', provider_connection_id: provider.id, operations: ['chat'], status: 'active' })
+  await page.getByRole('button', { name: 'Refresh' }).click()
+  await expect(catalog.getByText('Old model')).toBeVisible()
+  await page.route('**/api/v1/inference/model-profiles?*', route => route.fulfill({ status: 403, json: { error: 'denied' } }))
+  await page.getByRole('button', { name: 'Refresh' }).click()
+  await expect(catalog.getByText('Could not load the model catalog. Refresh to try again.')).toBeVisible()
+  await expect(catalog.getByText('Old model')).toHaveCount(0)
+  expect(calls).toEqual([])
   expect(unexpected).toEqual([])
 })

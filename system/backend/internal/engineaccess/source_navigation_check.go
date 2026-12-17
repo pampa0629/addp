@@ -28,7 +28,7 @@ func (tx *Repository) sourceSubjectInput() string {
 }
 
 const navigationGrantsSQL = sourceReadSubjectCTEs + `
- SELECT g.request_id,g.catalog_path,g.item_fingerprint,g.boundary_hash,g.node_recursive FROM input JOIN system.engine_access_grants g ON g.tenant_id=input.tenant_id
+ SELECT g.request_id,g.action,g.catalog_path,g.item_fingerprint,g.boundary_hash,g.node_recursive FROM input JOIN system.engine_access_grants g ON g.tenant_id=input.tenant_id
  JOIN recipients r ON r.recipient_type=g.recipient_type AND r.recipient_id=g.recipient_id
  JOIN system.engines e ON e.id=g.engine_id AND e.tenant_id=g.tenant_id
  WHERE g.engine_id IN ? AND e.lifecycle_state='active' AND e.deleted_at IS NULL

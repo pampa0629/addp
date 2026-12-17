@@ -229,7 +229,8 @@ file_fingerprint() {
   } | shasum -a 256 | awk '{print $1}'
 }
 
-prepare_frontends() {
+prepare_frontends() (
+  addp_clear_node_service_credentials || exit 1
   local lockfile directory fingerprint state_file recorded
   git ls-files -- '*/frontend/package-lock.json' | while IFS= read -r lockfile; do
     [ -n "$lockfile" ] || continue
@@ -243,12 +244,13 @@ prepare_frontends() {
       printf '%s\n' "$fingerprint" > "$state_file"
     fi
   done
-}
+)
 
-prepare_playwright_browser() {
+prepare_playwright_browser() (
+  addp_clear_node_service_credentials || exit 1
   echo "==> Prepare Playwright Chromium"
   npm --prefix model/frontend exec -- playwright install chromium
-}
+)
 
 prepare_python_venv() {
   local name=$1
