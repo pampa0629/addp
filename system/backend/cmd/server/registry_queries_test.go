@@ -56,10 +56,15 @@ func checkRegistryQueries(t *testing.T, db *gorm.DB) {
 			if row.live {
 				deadline = now.Add(time.Hour)
 			}
+			var url *string
+			if row.role == models.ModuleRuntimeRoleBackend {
+				endpoint := "http://" + module + ".invalid"
+				url = &endpoint
+			}
 			if err := tx.Exec(`INSERT INTO module_runtime_instances
- (module_definition_id,instance_id,role,status,host_node_ips,last_heartbeat,lease_expires_at,registered_at,updated_at)
- VALUES (?,?,?,'up',?,?,?,?,?)`, def.ID, module+"-"+row.id, row.role, `["192.0.2.10","192.0.2.11"]`, now, deadline, now, now).Error; err != nil {
-				t.Fatal(err)
+ (module_definition_id,instance_id,role,module_url,status,host_node_ips,last_heartbeat,lease_expires_at,registered_at,updated_at)
+ VALUES (?,?,?,?,'up',?,?,?,?,?)`, def.ID, module+"-"+row.id, row.role, url, `["192.0.2.10","192.0.2.11"]`, now, deadline, now, now).Error; err != nil {
+				t.Fatalf("insert %s instance %s: %v", row.role, row.id, err)
 			}
 		}
 	}
