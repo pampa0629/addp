@@ -355,7 +355,8 @@ def documentation_only(files: list[str], *, standalone: bool = True) -> bool:
         "security", "service", "standard", "transfer", "workbench",
     }
     return bool(files) and all(
-        path in {"AGENTS.md", "CLAUDE.md"} or path in MODULE_DOCUMENTATION
+        path in {"AGENTS.md", "CLAUDE.md", "docs/projects/hunan-bigdata/AGENTS.md",
+                 "docs/projects/guoneng/AGENTS.md"} or path in MODULE_DOCUMENTATION
         or (path.endswith("/CLAUDE.md") and path.rpartition("/")[0] in guides)
         or (path.startswith(NARRATIVE_DOCUMENTATION) and path.endswith(".md"))
         for path in files
@@ -1189,6 +1190,7 @@ def affected_modules(
     owner_files = files
     if release_selection:
         owner_files = [path for path in files if not path.startswith("business/trino/")
+                       and path not in {"security/CLAUDE.md", "transfer/CLAUDE.md"}
                        and not (path.startswith("manager/docs/") and path.endswith(".md"))]
     affected = {
         path.split("/", 1)[0]

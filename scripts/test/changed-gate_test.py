@@ -343,6 +343,22 @@ class ChangedGateTest(unittest.TestCase):
                 self.assertTrue(expected)
                 self.assertEqual(expected, MODULE.affected_modules(self.repository, paths + [source], frontend=True))
 
+    def test_reviewed_guides_do_not_select_database_owners_by_directory(self):
+        projects = ["AGENTS.md", "docs/projects/hunan-bigdata/AGENTS.md", "docs/projects/guoneng/AGENTS.md"]
+        self.assertTrue(MODULE.documentation_only(projects))
+        for extra in ("docs/projects/other/AGENTS.md", "scripts/AGENTS.md", "security/backend/policy.go"):
+            self.assertFalse(MODULE.documentation_only(projects + [extra]))
+        guides = ["security/CLAUDE.md", "system/CLAUDE.md", "transfer/CLAUDE.md",
+                  "docs/spec/testing/evidence/security.md", "docs/spec/testing/evidence/transfer.md"]
+        snapshot = {"modules": ["transfer", "security", "system"], "declarations": {}}
+        def owners(paths):
+            return MODULE.affected_modules(self.repository, paths, release_selection=True, release_inputs=snapshot)
+        self.assertEqual([], owners(guides))
+        self.assertEqual(["security"], owners(guides + ["security/backend/policy.go"]))
+        self.assertEqual(["transfer"], owners(["transfer/fixtures/CLAUDE.md"]))
+        snapshot["declarations"]["scripts/test/transfer-export-gate.sh"] = (None, ["transfer/CLAUDE.md"])
+        self.assertEqual(["transfer"], owners(guides))
+
     def test_documentation_scope_accepts_the_three_report_samples_and_rejects_mixed_changes(self):
         samples = (
             ["docs/plan/栅格算子体系后续专题.md", "docs/spec/testing/scenarios/D8水文分析.md"],

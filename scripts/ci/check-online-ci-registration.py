@@ -159,7 +159,10 @@ def curvature_targets(files: list[str]) -> list[str]:
 def execution_targets(repository: Path, files: list[str]) -> list[str]:
     """Keep every consumer of the reviewed fixtures, including indirect imports."""
     full = ["test-execution-online-ci-runner"]
-    if not curvature_targets(files):
+    catalog = bool(files) and all(re.fullmatch(
+        r"system/backend/internal/migration/(?:catalog_test\.go|mysql_source_grant_catalog/[^/]+\.sql)", path
+    ) for path in files)
+    if not catalog and not curvature_targets(files):
         return full
     source = (repository / "Makefile").read_text()
     roots = [entry for entry in make_target_definitions(source) if entry[0] == full[0]]
@@ -172,12 +175,27 @@ def execution_targets(repository: Path, files: list[str]) -> list[str]:
         return full
     selected = []
     uncovered = set(files)
+    # System embeds the SQL in its Go fixture. Only the full parent test
+    # covers the repeated, individually filtered Raster subtests.
+    raster = "\t@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation"
+    if catalog:
+        commands = make_target_commands(source, full[0])
+        if "go test" in body or execution_command_inputs(repository, commands, inventory).intersection(files):
+            return full
     for target in children:
         if not re.fullmatch(r"test-[a-z0-9-]+", target):
             return full
         commands = make_target_commands(source, target)
         if not commands:
             return full
+        if catalog:
+            lines = commands.splitlines()
+            if raster + "' -count=1" in lines:
+                uncovered.clear()
+            if any("go test" in line and not re.fullmatch(re.escape(raster) + r"/[a-z0-9-]+' -count=1", line)
+                   for line in lines):
+                selected.append(target)
+            continue
         hits = execution_command_inputs(repository, commands, inventory).intersection(files)
         if hits:
             selected.append(target)
