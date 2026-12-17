@@ -62,8 +62,7 @@ def _recommend(path, bands):
 
 
 def _oracle(values):
-    # NumPy's full sample statistics are independent of the product's scaled,
-    # three-pass block accumulation and score exponent arithmetic.
+    # NumPy computes the full sample independently of the exact block moments.
     # Boolean-selected bands may be column-contiguous; make each sample row
     # contiguous so NumPy uses its pairwise summation along the pixel axis.
     values = np.ascontiguousarray(values)
@@ -136,7 +135,7 @@ def test_band_recommendation_joint_domain_cross_blocks_and_validity(tmp_path, mo
     assert result['correlation_matrix'][3] == [None] * 4
     assert [row['bands'] for row in result['excluded_combinations']] == [[1, 2, 4], [1, 3, 4], [2, 3, 4]]
     assert result['recommended_bands'] == [1, 2, 3]
-    assert max(a for a, b in blocks) > 0 and max(b for a, b in blocks) > 0
+    assert blocks == [(0, 0), (512, 0), (0, 512), (512, 512)]
 
 
 def test_band_recommendation_unbounded_and_exact_ties(tmp_path):
@@ -147,6 +146,68 @@ def test_band_recommendation_unbounded_and_exact_ties(tmp_path):
     assert [row['score_status'] for row in result['rankings']] == ['unbounded', 'unbounded', 'finite', 'finite']
     assert [row['score'] for row in result['rankings']] == [None, None, 3., 3.]
     assert [row['rank'] for row in result['rankings']] == [1, 2, 3, 4]
+
+
+@pytest.mark.parametrize('delta', [0., math.ulp(1.)])
+@pytest.mark.parametrize('stride', [1, 512])
+def test_band_recommendation_exact_orthogonality_and_near_zero(tmp_path, delta, stride):
+    # Bands 1 and 4 differ only by a translation. Both triples must tie,
+    # including when a single ulp makes two correlations genuinely nonzero.
+    values = np.full((4, 1, 3 * stride + 1), -9999.)
+    values[:, 0, ::stride] = [[0, 1, 2, 3], [0, 2, 2, 0], [1+delta, -3, 3, -1], [1, 2, 3, 4]]
+    result = _recommend(_raster(tmp_path/'orthogonal.tif', values), [4, 3, 2, 1])
+    assert result['common_valid_count'] == 4
+    c = result['correlation_matrix']
+    assert c[0][1] == c[3][1] == 0. and c[0][3] == 1.
+    assert c[0][2] == c[3][2]
+    assert result['recommended_bands'] == [1, 2, 3]
+    first, second = result['rankings'][:2]
+    assert second['bands'] == [2, 3, 4] and first['score'] == second['score']
+    if delta:
+        assert -1e-16 < c[0][2] < 0. and -1e-16 < c[1][2] < 0.
+        assert first['score_status'] == second['score_status'] == 'finite'
+        assert math.isfinite(first['score']) and first['score'] > 0
+    else:
+        assert c[0][2] == c[1][2] == 0.
+        assert first['score_status'] == second['score_status'] == 'unbounded'
+        assert first['score'] is None
+
+
+@pytest.mark.parametrize('magnitude,remainder', [(1e16, 1.), (1e308, 1e-200)])
+def test_band_recommendation_exact_mean_after_cancellation(tmp_path, magnitude, remainder):
+    values = np.array([[magnitude, remainder, -magnitude]] * 3).reshape(3, 1, 3)
+    result = _recommend(_raster(tmp_path/'cancel.tif', values), [1, 2, 3])
+    assert all(row['mean'] == remainder/3 for row in result['band_statistics'])
+    assert result['rankings'][0]['score'] == result['band_statistics'][0]['stddev']
+
+
+@pytest.mark.parametrize('signed', [True, False])
+def test_band_recommendation_exact_native_domain(tmp_path, signed):
+    kind = gdal.GDT_Int64 if signed else gdal.GDT_UInt64
+    code = 2**(63 if signed else 64) - 1
+    path = tmp_path/'adjacent.tif'
+    ds = gdal.GetDriverByName('GTiff').Create(str(path), 4, 1, 3, kind)
+    for i in range(1, 4):
+        band = ds.GetRasterBand(i)
+        band.WriteArray(np.array([[code, code-1, code-2, code-3]], dtype=np.int64 if signed else np.uint64))
+        (band.SetNoDataValueAsInt64 if signed else band.SetNoDataValueAsUInt64)(code)
+    band = ds = None
+    result = _recommend(path, [1, 2, 3])
+    assert (result['common_valid_count'], result['common_invalid_count']) == (3, 1)
+    assert all(row['stddev'] == math.sqrt(2/3) for row in result['band_statistics'])
+    assert result['correlation_matrix'] == [[1.]*3]*3
+
+
+def test_band_recommendation_mixed_value_scales_across_batches(tmp_path):
+    import statistics
+    values = np.arange(8256, dtype=float).reshape(64, 129)
+    bands = np.stack([values, values * .125, 1e280 * values, -values * 1e-200])
+    result = _recommend(_raster(tmp_path/'mixed.tif', bands), [4, 3, 2, 1])
+    for stats, array in zip(result['band_statistics'], bands):
+        samples = array.ravel().tolist()
+        assert stats['mean'] == statistics.mean(samples)
+        assert stats['stddev'] == statistics.pstdev(samples)
+    assert result['correlation_matrix'] == [[1., 1., 1., -1.]]*3 + [[-1., -1., -1., 1.]]
 
 
 def test_band_recommendation_complete_positive_and_negative_correlation(tmp_path):
