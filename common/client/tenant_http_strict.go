@@ -29,6 +29,11 @@ func (c tenantHTTPClient) doStrictJSONWithPayload(ctx context.Context, method, p
 	if token == "" {
 		return errors.New("strict Tenant request requires Service credential")
 	}
+	return c.doStrictJSONWithToken(ctx, method, path, payload, result, limit, token)
+}
+
+// Pin the exact credential for a read-only probe and a non-replayable request.
+func (c tenantHTTPClient) doStrictJSONWithToken(ctx context.Context, method, path string, payload, result any, limit int64, token string) error {
 	var bodyReader io.Reader
 	if payload != nil {
 		data, err := json.Marshal(payload)
