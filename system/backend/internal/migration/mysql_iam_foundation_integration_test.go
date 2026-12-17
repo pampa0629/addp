@@ -897,6 +897,9 @@ func assertCDCWorkerUpgradeFromMySQL37(t *testing.T, db *gorm.DB) {
 		if err := db.Raw("SELECT count(*) FROM principals WHERE security_locked OR security_locked IS NULL").Row().Scan(&n); err != nil || n != 0 {
 			t.Fatalf("unexpected locked principals %d: %v", n, err)
 		}
+		if err := db.Exec("INSERT INTO principals(principal_type,security_locked) VALUES ('service_principal',true)").Error; err == nil || !strings.Contains(err.Error(), "security_lock_user_only") {
+			t.Fatalf("expected security_lock_user_only rejection: %v", err)
+		}
 		if err := db.Raw(`SELECT COUNT(*) FROM role_permissions rp JOIN roles r ON rp.role_id=r.id JOIN permissions p ON rp.permission_id=p.id
             WHERE p.permission_key IN ('iam.user_security_lock.create','iam.user_security_lock.release') AND r.role_key='platform.security_administrator'`).Row().Scan(&n); err != nil || n != 2 {
 			t.Fatalf("security assignments %d: %v", n, err)

@@ -10,16 +10,23 @@ addp_require_dev_database_runtime() {
   fi
 }
 
-# A dedicated Online host supplies its own deployment environment. GitHub
-# Hosted sets both flags and must use the same identity boundaries as native.
-addp_dedicated_online_host() {
-  [[ "${ADDP_ONLINE_HOST:-0}" == 1 && "${ADDP_ONLINE_HOSTED:-0}" != 1 ]]
+# Apply after every configuration load, including launch paths without a Go receiver.
+# Keep deployment paths local to this shell until the selected helper needs them.
+addp_clear_fixture_inputs() {
+  local keys key
+  keys=$(python3 "$SCRIPT_DIR/process-metrics-launch.py" --list-fixture-keys) || return 1
+  while IFS= read -r key; do
+    case "$key" in
+      '') continue ;;
+      ADDP_ONLINE_ENV_FILE|ADDP_ONLINE_SECRET_DIR) export -n "$key" || return 1 ;;
+      *) unset -v "$key" || return 1 ;;
+    esac
+  done <<< "$keys"
 }
 
 # Only in the selected runtime subshell. Keep values as non-exported shell
 # variables until the service exec. Never pass them as command arguments.
 addp_prepare_python_environment() {
-  if addp_dedicated_online_host; then return 0; fi
   local key restore_case=0
   if ! shopt -q nocasematch; then
     shopt -s nocasematch
@@ -31,7 +38,7 @@ addp_prepare_python_environment() {
     fi
   done < <(compgen -e)
   if [ "$restore_case" = 1 ]; then shopt -u nocasematch; fi
-  if [[ "${ADDP_ONLINE_HOSTED:-0}" == 1 ]]; then
+  if [[ "${ADDP_ONLINE_HOST:-0}" == 1 || "${ADDP_ONLINE_HOSTED:-0}" == 1 ]]; then
     unset ADDP_DEV_ENV_READY
   else
     export ADDP_DEV_ENV_READY=1

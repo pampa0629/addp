@@ -14,7 +14,21 @@ from unittest import mock
 LAUNCH = importlib.import_module("scripts.dev.process-metrics-launch")
 ROOT = Path(__file__).resolve().parents[2]
 CDC_SECRET_ENV = "TRANSFER_CONTINUOUS_WORKER_SERVICE_CLIENT_SECRET"
-HOSTED = {"ADDP_ONLINE_HOST": "1", "ADDP_ONLINE_HOSTED": "1"}
+DEDICATED = {"ADDP_ONLINE_HOST": "1"}
+OWNER_MANAGED = {**DEDICATED, "ADDP_ONLINE_OWNER_MANAGED": "1"}
+HOSTED = {**DEDICATED, "ADDP_ONLINE_HOSTED": "1"}
+FIXTURE_INPUTS = dict.fromkeys((
+    "ADDP_ONLINE_TEST_USER_USERNAME", "ADDP_ONLINE_TEST_USER_PASSWORD", "ADDP_ONLINE_TEST_USER_ACCESS_TOKEN",
+    "ADDP_ONLINE_TEST_TENANT_ADMIN_ACCESS_TOKEN", "ADDP_ONLINE_PLATFORM_ACCESS_TOKEN",
+    "ADDP_ONLINE_TEST_ENGINE_PASSWORD", "ADDP_ONLINE_TRANSFER_MYSQL_ROOT_PASSWORD",
+    "ADDP_ONLINE_WORKBENCH_MYSQL_USER", "ADDP_ONLINE_MANAGER_MINIO_SECRET_KEY",
+    "ADDP_ONLINE_SECURITY_MONGODB_PASSWORD", "ADDP_TEST_POSTGRES_DSN", "addp_online_future_key",
+    "ADDP_ONLINE_ENV_FILE", "ADDP_ONLINE_SECRET_DIR", "ADDP_ONLINE_FIXTURE_ENGINE_DESCRIPTOR_FILE",
+    "ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN", "ADDP_ONLINE_CLEANUP_IAM_ACCESS_TOKEN",
+    "ADDP_SYSTEM_POSTGRES_TEST_DSN", "MANAGER_OBJECT_TEST_USER", "MANAGER_OBJECT_TEST_PASSWORD",
+    "STANDARD_MINIO_TEST_ACCESS_KEY", "STANDARD_MINIO_TEST_SECRET_KEY", "MANAGER_MEILISEARCH_TEST_KEY",
+), "disposable-fixture-input")
+LAUNCH_MODES = ({}, DEDICATED, OWNER_MANAGED, HOSTED)
 CDC_SECRET_FIXTURE = "disposable-continuous-worker-fixture"
 
 
@@ -25,7 +39,7 @@ def deployment(module, role, port):
 
 class ProcessMetricsPlanTest(unittest.TestCase):
     def test_duckdb_credentials_only_reach_runtime(self):
-        for flags in ({}, HOSTED):
+        for flags in LAUNCH_MODES:
             with self.subTest(flags=flags):
                 self.check_duckdb_credentials(flags)
 
@@ -104,23 +118,77 @@ test "$OTHER_SERVICE_CLIENT_SECRET" = other-fixture
             private.write_text(CDC_SECRET_FIXTURE)
             private.chmod(0o600)
             env = {key: "fixture-" + key for key in declared | {"FUTURE" + suffix, "meta_service_client_secret"}}
+            env.update(FIXTURE_INPUTS)
             env.update(PROJECT_ROOT=root, SYSTEM_SERVICE_URL="http://example.invalid")
-            for flags in ({}, HOSTED, {"ADDP_ONLINE_HOSTED": "1"}):
-                hosted = bool(flags)
+            for flags in (*LAUNCH_MODES, {"ADDP_ONLINE_HOSTED": "1"}):
+                hosted = flags.get("ADDP_ONLINE_HOSTED") == "1"
                 deployment_env = dict(env, **flags, ADDP_DEV_ENV_READY="foreign")
                 for binding, expected in units.items():
                     with self.subTest(binding=binding, flags=flags), mock.patch.object(os, "execvpe") as receiver:
                         LAUNCH.launch([*binding, "receiver", "program"], deployment_env)
                         child = receiver.call_args.args[2]
                         self.assertEqual({name for name in child if name.upper().endswith(suffix)}, expected)
+                        self.assertFalse(FIXTURE_INPUTS.keys() & child.keys())
+                        self.assertTrue(FIXTURE_INPUTS.items() <= deployment_env.items())
                         for key in expected:
                             value = CDC_SECRET_FIXTURE if key == CDC_SECRET_ENV and not hosted else env[key]
                             self.assertEqual(child[key], value)
-                        if hosted:
+                        if flags:
                             self.assertNotIn("ADDP_DEV_ENV_READY", child)
+                            self.assertNotIn("ADDP_DEV_WORKER_UNIT", child)
                         else:
                             self.assertEqual(child["ADDP_DEV_ENV_READY"], "1")
                         self.assertEqual(child["SYSTEM_SERVICE_URL"], env["SYSTEM_SERVICE_URL"])
+
+    def test_fixture_inputs_stop_at_business_launch_boundary(self):
+        for script, end in (("start.sh", "meta_units=$("), ("restart.sh", 'source "${ROOT_DIR}/scripts/infra/ports.sh"')):
+            source = (ROOT / "scripts/dev" / script).read_text()
+            preflight = source[source.index("# 加载 .env 配置"):source.index(end)]
+            for flags in LAUNCH_MODES:
+                with self.subTest(script=script, flags=flags), tempfile.TemporaryDirectory() as folder:
+                    if not flags:
+                        (Path(folder) / ".env").write_text("ADDP_TEST_RELOADED_DSN=disposable\n")
+                    required = dict(flags, ADDP_DATABASE_RUNTIME_PASSWORD="runtime", SYSTEM_SERVICE_CLIENT_SECRET="service",
+                                    ADDP_ONLINE_PG_CPU_ARM="comparison", ADDP_ONLINE_ORCHESTRATOR_CASE="scheduled-controlled-file",
+                                    ADDP_ONLINE_DEVELOP_SYSTEM_OBSERVER="http://127.0.0.1:9000")
+                    env = dict(FIXTURE_INPUTS, **required, PATH=os.environ["PATH"], SCRIPT_DIR=str(ROOT / "scripts/dev"))
+                    # Only compare names. The acceptance controller must still own its original inputs.
+                    probe = "import json, os; print(json.dumps(sorted(os.environ)))"
+                    command = ('source "$SCRIPT_DIR/lifecycle-lock.sh"\n(\n' + preflight +
+                               'python3 -c "$1"\n) || exit 1\npython3 -c "$1"')
+                    output = subprocess.check_output(["bash", "-ec", command, "probe", probe], cwd=folder, env=env, text=True)
+                    child, parent = map(json.loads, output.splitlines())
+                    self.assertTrue(required.keys() <= set(child))
+                    self.assertFalse((FIXTURE_INPUTS.keys() | {"ADDP_TEST_RELOADED_DSN"}) & set(child))
+                    self.assertTrue(FIXTURE_INPUTS.keys() <= set(parent))
+
+    def test_invalid_fixture_key_stops_before_shell_import(self):
+        env = {"ADDP_ONLINE_TEST_USER\nPATH": "disposable-fixture-input"}
+        with mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(io.StringIO()) as output, \
+                contextlib.redirect_stderr(io.StringIO()) as errors:
+            self.assertEqual(LAUNCH.main(["--list-fixture-keys"]), 1)
+        self.assertEqual(output.getvalue(), "")
+        self.assertEqual(errors.getvalue(), "Invalid fixture environment variable name\n")
+
+    def test_publisher_gets_private_directory_without_reexporting_it(self):
+        source = (ROOT / "scripts/dev/start.sh").read_text()
+        publish = source[source.index("publish_module_declarations()"):source.index("declaration_modules=()")]
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "scripts/prod").mkdir(parents=True)
+            script = Path("scripts/prod/publish-module-declarations.py")
+            (root / script).symlink_to(ROOT / script)
+            for online in (False, True):
+                with self.subTest(online=online):
+                    env = dict(PATH=os.environ["PATH"], SCRIPT_DIR=str(ROOT / "scripts/dev"))
+                    if online:
+                        env.update(HOSTED, ADDP_ONLINE_SECRET_DIR=str(root / "private"))
+                    command = ('source "$SCRIPT_DIR/lifecycle-lock.sh"\naddp_clear_fixture_inputs\n' +
+                               publish + 'publish_module_declarations --prepare system\n' +
+                               'python3 -c \'import os; assert "ADDP_ONLINE_SECRET_DIR" not in os.environ\'')
+                    subprocess.run(["bash", "-ec", command], env=env, cwd=root, check=True)
+                    expected = root / ("private/publishers" if online else ".dev-state/module-publishers")
+                    self.assertTrue((expected / "system").is_file())
 
     def test_hosted_missing_cdc_credential_never_reads_native_file(self):
         with mock.patch.object(LAUNCH, "read_native_cdc_secret") as read, mock.patch.object(os, "execvpe") as receiver:
@@ -131,13 +199,17 @@ test "$OTHER_SERVICE_CLIENT_SECRET" = other-fixture
                     read.assert_not_called()
                     self.assertNotIn(CDC_SECRET_ENV, receiver.call_args.args[2])
 
-    def test_dedicated_online_host_keeps_deployment_environment_without_native_marker(self):
-        with mock.patch.object(os, "execvpe") as receiver:
-            LAUNCH.launch(["meta", "meta", "backend", "receiver", "program"],
-                          {"ADDP_ONLINE_HOST": "1", "ADDP_DEV_ENV_READY": "1", "OTHER_SERVICE_CLIENT_SECRET": "fixture"})
-            child = receiver.call_args.args[2]
-            self.assertNotIn("ADDP_DEV_ENV_READY", child)
-            self.assertEqual(child["OTHER_SERVICE_CLIENT_SECRET"], "fixture")
+    def test_dedicated_worker_requires_private_file_even_with_inherited_credential(self):
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(os, "execvpe") as receiver:
+            for flags in (DEDICATED, OWNER_MANAGED):
+                env = {**flags, "PROJECT_ROOT": root, CDC_SECRET_ENV: CDC_SECRET_FIXTURE}
+                with self.subTest(flags=flags), contextlib.redirect_stderr(io.StringIO()) as errors:
+                    status = LAUNCH.launch(["transfer-continuous-worker-1", "transfer", "worker",
+                                            "receiver", "program"], env)
+                    self.assertEqual(status, 1)
+                    self.assertIn(LAUNCH.CDC_SECRET_FILE, errors.getvalue())
+                    self.assertNotIn(CDC_SECRET_FIXTURE, errors.getvalue())
+                    receiver.assert_not_called()
 
     def test_claim_observation_is_only_enabled_for_native_workers(self):
         for role, flags, expected in (("worker", {}, "meta-worker-1"), ("backend", {}, None),
@@ -308,6 +380,8 @@ Path(os.environ['TEST_OUTPUT']).write_text(json.dumps({
     'sdk': os.environ.get('ADDP_PROCESS_METRICS_DEPLOYMENTS'),
     'has_plan': 'ADDP_DEV_PROCESS_METRICS_PLAN' in os.environ,
     'business': os.environ.get('TEST_BUSINESS_VALUE'),
+    'fixture': any(key in os.environ for key in ('ADDP_ONLINE_TEST_USER_ACCESS_TOKEN',
+                   'ADDP_ONLINE_SECRET_DIR', 'ADDP_SYSTEM_POSTGRES_TEST_DSN')),
     'foreign': 'FUTURE_SERVICE_CLIENT_SECRET' in os.environ,
     'transfer': os.getenv('TRANSFER_SERVICE_CLIENT_SECRET') == 'transfer-fixture',
     'cdc_secret_present': 'TRANSFER_CONTINUOUS_WORKER_SERVICE_CLIENT_SECRET' in os.environ,
@@ -324,18 +398,21 @@ Path(os.environ['TEST_OUTPUT']).write_text(json.dumps({
             env = dict(os.environ, ADDP_DEV_PROCESS_METRICS_PLAN=plan,
                        ADDP_PROCESS_METRICS_DEPLOYMENTS=inherited,
                        TEST_OUTPUT=str(output), TEST_BUSINESS_VALUE="unchanged")
+            env.update(FIXTURE_INPUTS)
             env["PROJECT_ROOT"] = str(directory)
-            env.pop("ADDP_ONLINE_HOSTED", None)
+            for flag in ("ADDP_ONLINE_HOSTED", "ADDP_ONLINE_HOST", "ADDP_ONLINE_OWNER_MANAGED"):
+                env.pop(flag, None)
             env.pop(CDC_SECRET_ENV, None)
-            if cdc_secret_source in ("native", "native-empty"):
+            if cdc_secret_source in ("dedicated", "hosted"):
+                env.update(HOSTED if cdc_secret_source == "hosted" else DEDICATED,
+                           TRANSFER_SERVICE_CLIENT_SECRET="transfer-fixture", FUTURE_SERVICE_CLIENT_SECRET="foreign-fixture")
+            if cdc_secret_source in ("native", "native-empty", "dedicated"):
                 secret_file = directory / ".dev-state/transfer-continuous-worker.key"
                 secret_file.parent.mkdir()
                 secret_file.touch(mode=0o600)
-                if cdc_secret_source == "native":
+                if cdc_secret_source != "native-empty":
                     secret_file.write_text(CDC_SECRET_FIXTURE + "\n")
             elif cdc_secret_source == "hosted":
-                env.update(HOSTED, TRANSFER_SERVICE_CLIENT_SECRET="transfer-fixture",
-                           FUTURE_SERVICE_CLIENT_SECRET="foreign-fixture")
                 env[CDC_SECRET_ENV] = CDC_SECRET_FIXTURE
             with subprocess.Popen([sys.executable, str(ROOT / "scripts/dev/process-metrics-launch.py"),
                                    unit, module, role, "/bin/sh", "/owned/program", "argument with spaces"],
@@ -355,6 +432,7 @@ Path(os.environ['TEST_OUTPUT']).write_text(json.dumps({
                                              "--", "/owned/program", "argument with spaces"])
             self.assertTrue(result["has_sdk"])
             self.assertFalse(result["has_plan"])
+            self.assertFalse(result["fixture"])
             self.assertEqual(result["business"], "unchanged")
             return result, stderr
 
@@ -405,13 +483,13 @@ Path(os.environ['TEST_OUTPUT']).write_text(json.dumps({
             ("gateway", "gateway", "ingress", False),
             ("agent", "agent", "backend", False),
         )
-        for source in ("native", "hosted"):
+        for source in ("native", "dedicated", "hosted"):
             for unit, module, role, expected in units:
                 with self.subTest(source=source, unit=unit):
                     result, stderr = self.run_receiver(unit, module, role, "", cdc_secret_source=source)
                     self.assertIs(result["cdc_secret_present"], expected)
                     self.assertIs(result["cdc_secret_matches"], expected)
-                    if source == "hosted":
+                    if source in ("dedicated", "hosted"):
                         self.assertFalse(result["foreign"])
                         self.assertIs(result["transfer"], module in {"system", "transfer"})
                     self.assertEqual(stderr, "")
@@ -479,7 +557,7 @@ if __name__ == "__main__":
 
 class PythonSourcePlanTest(unittest.TestCase):
     def test_python_workflow_environment(self):
-        for flags in ({}, HOSTED):
+        for flags in LAUNCH_MODES:
             with self.subTest(flags=flags):
                 self.check_python_workflow_environment(flags)
 

@@ -94,6 +94,7 @@ fi
 export -n DEVELOP_ADMISSION_REDIS_PASSWORD
 source "${SCRIPT_DIR}/worker-units.sh"
 addp_check_native_cdc_secret_source || exit 1
+addp_clear_fixture_inputs || exit 1
 meta_units=$(addp_worker_units meta-worker) || exit 1
 quality_units=$(addp_worker_units quality-worker) || exit 1
 QUALITY_WORKER_UNITS=()
@@ -934,6 +935,7 @@ if [ -f "${ROOT_DIR}/.env" ]; then
   source "${ROOT_DIR}/.env"
   set +a
   addp_check_native_cdc_secret_source || exit 1
+  addp_clear_fixture_inputs || exit 1
   export -n DEVELOP_ADMISSION_REDIS_PASSWORD
 fi
 
@@ -1038,7 +1040,7 @@ if addp_infra_ready core; then
   fi
 else
   echo -e "${YELLOW}启动基础设施服务...${NC}"
-  if ! bash "${ROOT_DIR}/scripts/infra/up.sh"; then
+  if ! (export ADDP_ONLINE_ENV_FILE && exec bash "${ROOT_DIR}/scripts/infra/up.sh"); then
     if addp_infra_ready core; then
       infra_optional_result=1
       infra_optional_failures+=('可选Infra设施应用')
@@ -1057,6 +1059,7 @@ if [ "${ADDP_ONLINE_HOST:-0}" != 1 ] && [ -f "${ROOT_DIR}/.env" ]; then
   source "${ROOT_DIR}/.env"
   set +a
   addp_check_native_cdc_secret_source || exit 1
+  addp_clear_fixture_inputs || exit 1
   export -n DEVELOP_ADMISSION_REDIS_PASSWORD
   export ADDP_RUNTIME_LOG_ROOT="${ADDP_RUNTIME_LOG_ROOT:-${PROJECT_ROOT}/logs/runtime}"
   case "$ADDP_RUNTIME_LOG_ROOT" in /*) ;; *) export ADDP_RUNTIME_LOG_ROOT="${PROJECT_ROOT}/${ADDP_RUNTIME_LOG_ROOT}" ;; esac
@@ -1106,6 +1109,10 @@ MAX_WAIT=60
 
 # 2. 启动 System Backend 并发布所选模块声明
 # 正式恢复验收独立控制声明的发布时间。
+publish_module_declarations() (
+  export ADDP_ONLINE_SECRET_DIR || exit 1
+  exec python3 scripts/prod/publish-module-declarations.py "$@"
+)
 declaration_modules=()
 if [ "${ONLINE_SUITE:-}" != module-registry-recovery ] || [ "$EXACT_PROCESS" != true ]; then
   if [ "$START_SYSTEM_BACKEND" = true ]; then declaration_modules+=(system); fi
@@ -1117,7 +1124,7 @@ if [ "${ONLINE_SUITE:-}" != module-registry-recovery ] || [ "$EXACT_PROCESS" != 
     if [ "${!flag:-false}" = true ]; then declaration_modules+=("$module_name"); fi
   done
   if [ "${#declaration_modules[@]}" -gt 0 ]; then
-    python3 scripts/prod/publish-module-declarations.py --prepare "${declaration_modules[@]}" || exit 1
+    publish_module_declarations --prepare "${declaration_modules[@]}" || exit 1
   fi
 fi
 
@@ -1150,8 +1157,8 @@ else
 fi
 
 if [ "${#declaration_modules[@]}" -gt 0 ]; then
-  python3 scripts/prod/publish-module-declarations.py --provision "${declaration_modules[@]}" || exit 1
-  python3 scripts/prod/publish-module-declarations.py "${declaration_modules[@]}" || exit 1
+  publish_module_declarations --provision "${declaration_modules[@]}" || exit 1
+  publish_module_declarations "${declaration_modules[@]}" || exit 1
 fi
 
 # 3. 并行启动所有后端服务 + Workers (System 已就绪)
@@ -1856,11 +1863,9 @@ fi
 
 # DuckDB 等 Runtime 保留现有 Go 后端就绪前置条件。
 start_runtime_duckdb() (
-  if ! addp_dedicated_online_host; then
-    # Keep only DuckDB's identity in this shell, unexported during setup and probes.
-    export -n DUCKDB_SERVICE_CLIENT_SECRET || exit 1
-    addp_clear_node_service_credentials || exit 1
-  fi
+  # Keep only DuckDB's identity in this shell, unexported during setup and probes.
+  export -n DUCKDB_SERVICE_CLIENT_SECRET || exit 1
+  addp_clear_node_service_credentials || exit 1
   echo -e "${YELLOW}Step 3.5/5: 准备并启动 DuckDB Federated Query Runtime${NC}"
   if curl -fsS "http://localhost:${DUCKDB_RUNTIME_PORT}/health" > /dev/null 2>&1; then
     DUCKDB_LISTENER_PID=$(lsof -ti :"${DUCKDB_RUNTIME_PORT}" -sTCP:LISTEN 2>/dev/null | head -1)

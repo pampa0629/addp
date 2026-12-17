@@ -19,8 +19,10 @@ import (
 type resultSchemaDriver struct{}
 type resultSchemaConn struct{}
 type resultSchemaRows struct {
-	query string
-	read  bool
+	query  string
+	read   bool
+	index  int
+	buffer [2]byte
 }
 
 func (resultSchemaDriver) Open(string) (driver.Conn, error)  { return resultSchemaConn{}, nil }
@@ -31,6 +33,9 @@ func (resultSchemaConn) QueryContext(_ context.Context, query string, _ []driver
 	return &resultSchemaRows{query: query}, nil
 }
 func (r *resultSchemaRows) Columns() []string {
+	if r.query == "page" {
+		return []string{"id", "payload", "amount", "nullable"}
+	}
 	if r.query == "binary" {
 		return []string{"payload_alias", "expression", "empty_bytes", "null_bytes", "shape_alias", "label", "amount", "document"}
 	}
@@ -41,6 +46,18 @@ func (r *resultSchemaRows) Columns() []string {
 }
 func (r *resultSchemaRows) Close() error { return nil }
 func (r *resultSchemaRows) Next(values []driver.Value) error {
+	if r.query == "page" {
+		if r.index == 2000 {
+			return io.EOF
+		}
+		r.buffer[0], r.buffer[1] = byte(r.index>>8), byte(r.index)
+		values[0], values[1], values[2], values[3] = int64(r.index), r.buffer[:], "3.50", nil
+		if r.index%2 == 0 {
+			values[3] = int64(r.index)
+		}
+		r.index++
+		return nil
+	}
 	if r.read || r.query == "empty" {
 		return io.EOF
 	}
@@ -169,4 +186,55 @@ func TestSQLResultSchemaComesFromNativeColumnsIncludingEmptyResults(t *testing.T
 func resultSchemaGeometry() []byte {
 	raw, _ := hex.DecodeString("0101000020e6100000000000000000f03f0000000000000040")
 	return raw
+}
+
+func scanResultPage(t testing.TB, db *sql.DB) *QueryResult {
+	t.Helper()
+	rows, err := db.Query("page")
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := ScanSQLRows(rows, func(c *sql.ColumnType) datatype.FieldInfo {
+		if c.Name() == "payload" {
+			return datatype.FieldInfo{Type: datatype.FieldTypeBytes}
+		}
+		return datatype.FieldInfo{}
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return result
+}
+
+func TestScanSQLRowsRetainsIndependentRows(t *testing.T) {
+	db, err := sql.Open("addp-result-schema-test", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	page := scanResultPage(t, db)
+	if len(page.Rows) != 2000 {
+		t.Fatalf("got %d rows", len(page.Rows))
+	}
+	for i, row := range page.Rows {
+		var nullable any
+		if i%2 == 0 {
+			nullable = int64(i)
+		}
+		if row["id"] != int64(i) || row["nullable"] != nullable || !bytes.Equal(row["payload"].([]byte), []byte{byte(i >> 8), byte(i)}) {
+			t.Fatalf("row %d changed after scan: %v", i, row)
+		}
+	}
+}
+
+func BenchmarkScanSQLRowsPage(b *testing.B) {
+	db, err := sql.Open("addp-result-schema-test", "")
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer db.Close()
+	b.ReportAllocs()
+	for b.Loop() {
+		scanResultPage(b, db)
+	}
 }

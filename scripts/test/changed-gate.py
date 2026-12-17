@@ -1061,6 +1061,8 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
             change = "scripts/test/changed-gate.py"
             tests = {"scripts/ci/select-module-gate_test.py": "module-test",
                      "scripts/test/changed-gate_test.py": "change-test"}
+            frontend = {"scripts/ci/check-frontend-ci-registration.py",
+                        "scripts/ci/check-frontend-ci-registration_test.py"}
             suite = "all"
             if controls and controls <= tests.keys():
                 suite = tests[next(iter(controls))] if len(controls) == 1 else "selector-tests"
@@ -1068,7 +1070,11 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
                                            "scripts/ci/check-online-ci-registration_test.py"}:
                 # changed-gate imports the Online curvature selector.
                 suite = "online"
-            elif controls.intersection({module, change}) and controls <= tests.keys() | {module, change}:
+            elif controls.intersection(frontend) and controls <= tests.keys() | frontend:
+                # Only matrix-neutral edits reach this branch. Preflight still checks
+                # all three selectors, including their registration consumers.
+                suite = "frontend-registration"
+            elif controls.intersection({module, change}) and controls <= tests.keys() | {module, change} | frontend:
                 # Only changed-gate is imported by the T2 owner/plan fixtures.
                 suite = "change-source" if change in controls else "module-source"
             output.write(f"selector_suite={suite}\n")
@@ -1370,6 +1376,18 @@ def main() -> int:
                     selector = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
                     if selector["frontend_change_selector_unchanged"](repository, base, head):
                         files.remove("scripts/test/changed-gate.py")
+                # Only the unforced Connect selector reads this list. A verified
+                # full PR run covers every input in this exact merge.
+                if (files and os.environ.get("ADDP_CI_EVENT") == "push"
+                        and os.environ.get("GITHUB_REF") == "refs/heads/main"
+                        and base == os.environ.get("ADDP_CI_BEFORE") and head == os.environ.get("ADDP_CI_HEAD")
+                        and (source := os.environ.get("ADDP_CI_PR_connect"))):
+                    message = f"Connect CDC authorization: reused successful same-tree PR job {source}"
+                    print(message, file=sys.stderr)
+                    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+                        with Path(summary).open("a") as stream:
+                            print(f"- {message}", file=stream)
+                    return 0
             elif not os.environ.get("ADDP_CI_OUTPUT_KEY") and "scripts/test/changed-gate.py" in files:
                 # Production Owner uses the default output of the Platform path selector.
                 selector = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))

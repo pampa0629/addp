@@ -876,7 +876,7 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
                     node.body = [ast.Pass()]
                 elif any(isinstance(ref, ast.Name) and ref.id in recipes for ref in ast.walk(node)):
                     return None
-        if consumer in {"runtime", "frontend-matrix", "platform-python"}:
+        if consumer in {"runtime", "frontend-matrix", "platform-python", "go-workspace"}:
             # --runtime-paths is a separate CLI operation for shell gates.
             # Preserve its condition, the shared parser and all other dispatch.
             main = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main"), None)
@@ -966,6 +966,28 @@ if selector_path in files:
                 node.body = [ast.Pass()]
         return tree
     if path == FRONTEND_REGISTRATION:
+        # The System-only argument is applied after selection. Registration
+        # tests exercise the generated Make command, including full fallbacks.
+        # Keep changes to discovery, the guard or other callers visible.
+        spec_guard = ast.parse(
+            "if module == 'system' and entry.get('playwright'):\n"
+            "    entry = system_browser_entry(repository, matrix_inputs, selector, entry)"
+        ).body[0]
+        for node in list(tree.body):
+            if isinstance(node, ast.FunctionDef) and node.name == "system_browser_entry":
+                if (node.decorator_list or ast.unparse(node.args) !=
+                        "repository: Path, inputs, selector: dict, entry: dict" or not node.returns
+                        or ast.unparse(node.returns) != "dict"):
+                    return None
+                tree.body.remove(node)
+            if isinstance(node, ast.FunctionDef) and node.name == "select_frontend_matrix":
+                for block in ast.walk(node):
+                    if (isinstance(block, ast.If) and ast.unparse(block.test) == "run"
+                            and len(block.body) == 2 and ast.dump(block.body[0]) == ast.dump(spec_guard)
+                            and ast.unparse(block.body[1]) == "selected.append(entry)"):
+                        block.body.pop(0)
+        if any(isinstance(ref, ast.Name) and ref.id == "system_browser_entry" for ref in ast.walk(tree)):
+            return None
         # Validation runs as a separate invocation before --select-matrix.
         # Preserve dispatch, imports, module discovery and every matrix helper.
         checks = {"validate_frontend_matrix_routing", "validate_registration",
@@ -1071,6 +1093,25 @@ if selector_path in files:
                 }
                 paths = node.value.args[0]
                 paths.elts = [x for x in paths.elts if not (isinstance(x, ast.Constant) and x.value in ignored)]
+
+        # Preflight tests the Console-only classifier. Keep its caller, signature
+        # and all other uses visible unless this is the isolated owner filter.
+        console_filter = ast.parse(
+            "if module_name == 'console':\n"
+            "    files = console_frontend_inputs(repository, base, head, files)"
+        ).body[0]
+        for node in list(tree.body):
+            if isinstance(node, ast.FunctionDef) and node.name == "console_frontend_inputs":
+                if (node.decorator_list or ast.unparse(node.args) !=
+                        "repository: Path, base: str, head: str, files: list[str]" or not node.returns
+                        or ast.unparse(node.returns) != "list[str]"):
+                    return None
+                tree.body.remove(node)
+                for block in function.body:
+                    if isinstance(block, ast.If) and ast.unparse(block.test) == "frontend" and not block.orelse:
+                        block.body = [stmt for stmt in block.body if ast.dump(stmt) != ast.dump(console_filter)]
+        if any(isinstance(ref, ast.Name) and ref.id == "console_frontend_inputs" for ref in ast.walk(tree)):
+            return None
 
         def self_filter(statement: ast.stmt) -> bool:
             if not isinstance(statement, ast.If) or statement.orelse:
@@ -1775,6 +1816,14 @@ def select_owner_go_runners(repository: Path, environment: dict[str, str]) -> No
                 matches.update(iam_inputs)
             selected = not base or bool(matches)
             reason = ", ".join(sorted(matches)) if matches else ("full run" if selected else "no consumed input changed")
+            if (selected and event == "push" and environment.get("GITHUB_REF") == "refs/heads/main"
+                    and base and base == environment.get("ADDP_CI_BEFORE")
+                    and (source := environment.get(f"ADDP_CI_PR_{owner}_go"))):
+                selected = False
+                reason = f"reused successful same-tree PR job {source}"
+                if summary := environment.get("GITHUB_STEP_SUMMARY"):
+                    with Path(summary).open("a") as stream:
+                        print(f"- {owner} Go T1: {reason}", file=stream)
             print(f"{owner} Go CI runner {'selected' if selected else 'skipped'}: {reason}.")
             print(f"{owner}={str(selected).lower()}", file=output)
 
@@ -1855,6 +1904,20 @@ def frontend_literal_consumers(
             return None
         consumers.add(owner)
     return consumers
+
+
+def console_frontend_inputs(repository: Path, base: str, head: str, files: list[str]) -> list[str]:
+    """Console mounts owner pages and imports fixtures, not standalone browser tests."""
+    specs = {path for path in files if re.fullmatch(
+        r"(?:system/frontend/e2e/[\w-]+\.e2e\.js|(?:manager|develop)/frontend/e2e/[\w-]+\.spec\.m?js)", path
+    )}
+    if not specs:
+        return files
+    names = sorted({Path(path).stem for path in specs})
+    for revision in (merge_base(repository, base, head), head):
+        if frontend_literal_consumers(repository, revision, names) != set():
+            return files
+    return [path for path in files if path not in specs]
 
 
 @lru_cache(maxsize=32)
@@ -2169,6 +2232,8 @@ def select_module(
     if frontend:
         files = [path for path in files if path not in FRONTEND_OTHER_CI_FILES
                  and not private_backend_go(repository, base, head, path)]
+        if module_name == "console":
+            files = console_frontend_inputs(repository, base, head, files)
         if FRONTEND_REGISTRATION in files and scoped_selector_unchanged(
             repository, base, head, FRONTEND_REGISTRATION, consumer="frontend",
         ):
@@ -2184,6 +2249,10 @@ def select_module(
             FRONTEND_REGISTRATION, "scripts/ci/check-frontend-ci-registration_test.py",
             "scripts/test/changed-gate_test.py", "scripts/test/module-gate_test.py",
         }]
+        # The three jobs see --image-control-scope, never the PR evidence lookup.
+        image = "scripts/ci/select-image-services.py"
+        if image in files and scoped_selector_unchanged(repository, base, head, image, consumer="platform-python"):
+            files.remove(image)
         if PLATFORM_WORKFLOW in files and PLATFORM_PYTHON_JOBS[module_name] in unchanged_platform_jobs(repository, base, head):
             files.remove(PLATFORM_WORKFLOW)
         if CHANGE_SELECTOR in files and scoped_selector_unchanged(
