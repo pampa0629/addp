@@ -8,6 +8,7 @@ import json
 import os
 import re
 import secrets
+import sys
 import threading
 import time
 import urllib.request
@@ -166,7 +167,7 @@ def configure_model(client, endpoint, credential):
     return {"provider_id": provider["id"], "deployment_id": deployment["id"], "profile_id": profile["id"]}
 
 
-def run_agent(client, ontology_id, expected, binding):
+def run_agent(client, ontology_id, expected, binding, *, report=None, checkpoint=None):
     session = client.request("POST", "/api/v1/agent/sessions", (201,),
                              {"title": "Isolated protected rule " + expected}).payload
     session_id = API.require_positive_int(session, "id")
@@ -203,6 +204,18 @@ def run_agent(client, ontology_id, expected, binding):
                 outcomes.append(value)
     require(len(outcomes) == 1, "Agent requires one authoritative rule result")
     outcome = outcomes[0]
+    if report is not None:
+        report["agent_result_check"] = {
+            "session_id": session_id,
+            "expected_outcome": expected,
+            "outcome_matches": outcome.get("outcome") == expected,
+            "rule_matches": outcome.get("rule_id") == RULE,
+            "ontology_matches": outcome.get("ontology_id") == ontology_id,
+            "binding_matches": {key: outcome.get(key) == binding[key]
+                                for key in ("revision", "generation", "activation_version", "digest")},
+        }
+        if checkpoint is not None:
+            checkpoint()
     require(outcome["outcome"] == expected and outcome["rule_id"] == RULE and outcome["ontology_id"] == ontology_id
             and all(outcome[key] == binding[key] for key in ("revision", "generation", "activation_version", "digest")),
             "Agent rule outcome or active binding differs")
@@ -223,6 +236,47 @@ def run_agent(client, ontology_id, expected, binding):
     return {**binding, "ontology_id": ontology_id, "session_id": session_id,
             "agent_run_id": run["id"], "outcome": expected, "tools": names,
             "persisted_completed": True, "raw_values_absent": True}
+
+
+def wait_source_protection_options(client, locator, deadline, report, checkpoint):
+    state = {"status": "pending", "observations": 0}
+    report["source_protection_options"] = state
+    while time.monotonic() < deadline:
+        response = client.request("POST", "/api/v1/service/query-protection-options", (200, 403),
+                                  {"config_type": "table", "target_locator": locator})
+        state["observations"] += 1
+        payload = response.payload
+        require(isinstance(payload, dict), "Service source protection options must be an object")
+        if response.status == 200:
+            require(payload.get("fields") == [], "fresh source must have empty protection options")
+            state.update(status="ready", field_count=0)
+            checkpoint()
+            return
+        require(payload.get("error_code") == "data_protection_required"
+                and isinstance(payload.get("error"), str), "Service source configuration was refused")
+        state.setdefault("first_refusal", {
+            "error_code": payload["error_code"],
+            "message_sha256": hashlib.sha256(payload["error"].encode()).hexdigest(),
+        })
+        checkpoint()
+        time.sleep(0.5)
+    raise API.SuiteError("Service source protection options did not become ready")
+
+
+def read_initial_fact(client, path, request, report, checkpoint):
+    response = client.request("POST", path, (200, 403), request)
+    if response.status == 403:
+        payload = response.payload
+        require(isinstance(payload, dict) and isinstance(payload.get("error_code"), str)
+                and re.fullmatch("[a-z0-9_]+", payload["error_code"])
+                and isinstance(payload.get("error"), str), "Service fact refusal has an invalid contract")
+        report["unprotected_fact_refusal"] = {
+            "http_status": 403, "error_code": payload["error_code"],
+            "message_sha256": hashlib.sha256(payload["error"].encode()).hexdigest(),
+        }
+        checkpoint()
+        raise API.SuiteError(f'POST {path} returned HTTP 403 ({payload["error_code"]})')
+    return response.payload
 
 
 def create_service(client, engine_id, source, name):
@@ -270,24 +324,79 @@ def prepare_ontology(client, ontology_id, d):
     draft = client.request("POST", path + "/revisions", (201,), {"revision": 1, "definition": d}).payload
     reviewed = client.request("POST", path + "/revisions/1/submit", (200,), {"version": draft["version"]}).payload
     accepted = client.request("POST", path + "/revisions/1/publish", (202,), {"version": reviewed["version"]}).payload
-    LIFECYCLE.wait_active(client, path, accepted, draft["digest"])
-    return {"revision": 1, "generation": accepted["generation"], "activation_version": 1, "digest": draft["digest"]}
+    head = LIFECYCLE.wait_active(client, path, accepted, draft["digest"])
+    return {"revision": head["active_revision"], "generation": head["active_generation"],
+            "activation_version": head["activation_version"], "digest": draft["digest"]}
 
 
-def wait_service_projection(client, enrollment_id, deadline, previous=None):
+def retire_resources(client, ontology_id, service_id, policy_id, report, checkpoint, cause=None):
+    def revoke_policy():
+        path = "/api/v1/security/protection-policies/" + policy_id
+        current = client.request("GET", path, (200,)).payload
+        if current["state"] == "active":
+            client.request("DELETE", path, (200,), {"version": current["version"],
+                           "rationale": "Retire isolated ontology protection fixture"})
+        final = client.request("GET", path, (200,)).payload
+        require(final["state"] == "revoked", "fixture policy remains active")
+
+    def withdraw():
+        path = "/api/v1/ontology/ontologies/" + ontology_id + "/revisions/1"
+        head = client.request("GET", path, (200,)).payload
+        client.request("POST", path + "/withdraw", (200,), {"version": head["version"]})
+
+    actions = ([ ("policy", revoke_policy)] if policy_id else []) + [
+        ("ontology", withdraw), ("service", lambda: SECURITY.cleanup_service(client, service_id))]
+    failures, first = [], None
+    for resource, action in actions:
+        try:
+            action()
+        except Exception as error:
+            first = first or error
+            failures.append({"resource": resource, "error_type": type(error).__name__,
+                             "error_sha256": hashlib.sha256(str(error).encode()).hexdigest()})
+    report["retirement_failures"] = failures
+    report["owned_resources_retired"] = not failures
+    checkpoint()
+    if first is not None and cause is None:
+        raise first
+
+
+def wait_service_projection(client, enrollment_id, deadline, previous=None, *, report=None, checkpoint=None, phase="projection", before_assessment=False):
+    started = time.monotonic()
+    observation = {"phase": phase, "observations": 0, "status": "pending"}
+    if report is not None:
+        report.setdefault("projection_waits", []).append(observation)
     while time.monotonic() < deadline:
         enrollment = client.request("GET", "/api/v1/security/protection-enrollments/" + enrollment_id, (200,)).payload
+        observation.update(observations=observation["observations"] + 1,
+                           elapsed_ms=int((time.monotonic() - started) * 1000),
+                           snapshot_observed=bool(enrollment.get("latest_source_snapshot_hash")),
+                           confirmed_owners=sorted({p["consumer_owner"] for p in enrollment.get("owner_progress", [])
+                               if p.get("consumer_owner") in {"service", "transfer", "manager", "develop", "graph"}
+                               and p.get("acknowledged") is True}))
+        if checkpoint is not None:
+            checkpoint()
         progresses = [p for p in enrollment.get("owner_progress", []) if p.get("consumer_owner") == "service"]
         require(len(progresses) <= 1, "duplicate Service projection progress")
         if progresses:
             progress = progresses[0]
+            if before_assessment and enrollment.get("latest_source_snapshot_hash") and enrollment.get("state") in {"enrolling", "active"}:
+                observation.update(status="snapshot_ready", baseline={key: progress[key]
+                    for key in ("projection_id", "revision", "published_cursor")})
+                if checkpoint is not None:
+                    checkpoint()
+                return enrollment, progress
             changed = previous is None or (
                 progress.get("projection_id") == previous["projection_id"]
                 and int(progress.get("revision") or "0") > int(previous["revision"])
                 and progress.get("published_cursor") != previous["published_cursor"])
             if (enrollment.get("state") == "active" and progress.get("projection_state") == "active"
+                    and enrollment.get("latest_source_snapshot_hash")
                     and progress.get("acknowledged") is True and changed):
-                return progress
+                observation["status"] = "ready"
+                if checkpoint is not None:
+                    checkpoint()
+                return enrollment, progress
         time.sleep(0.5)
     raise API.SuiteError("Service did not acknowledge this protection revision")
 
@@ -305,8 +414,13 @@ def run_suite(preparer, reader, authorizer, tenant_id, engine_id, run_id, report
     SECURITY.REGISTRATION.initialize_exact_record_read_grants(
         authorizer, preparer, tenant_id, [(engine_id, "schema", "addp_online_security", "spatial_algorithm_source")],
         scan_preparation=True)
+    SECURITY.wait_for_postgres_item_scan(preparer, engine_id, SECURITY.SPATIAL_SOURCE,
+                                        time.monotonic() + 180)
     source = SECURITY.find_item(preparer, engine_id, SOURCE, "table")
     locator = SECURITY.build_item_locator(engine_id, source)
+    report["stage"] = "source_protection_configuration"
+    checkpoint()
+    wait_source_protection_options(preparer, locator, time.monotonic() + 120, report, checkpoint)
     service = create_service(preparer, engine_id, source, "ontology-protected-" + suffix)
     policy_id = None
     model = ControlledModel(ontology_id)
@@ -319,7 +433,7 @@ def run_suite(preparer, reader, authorizer, tenant_id, engine_id, run_id, report
         path = "/api/query/" + service["service_name"] + "/query"
         request = {"parameters": {"record_id": OBJECT_ID}, "select": ["record_id", "status"],
                    "format": "json", "page": {"limit": 2}}
-        original = reader.request("POST", path, (200,), request).payload
+        original = read_initial_fact(reader, path, request, report, checkpoint)
         require(original["data"] == [{"record_id": OBJECT_ID, "status": OBJECT_ID}]
                 and original["page"]["has_more"] is False, "synthetic source is not unique and unprotected")
         version = original["service_version"]
@@ -335,21 +449,15 @@ def run_suite(preparer, reader, authorizer, tenant_id, engine_id, run_id, report
         binding = prepare_ontology(preparer, ontology_id, definition(service, version))
         report["stage"] = "agent_positive"
         checkpoint()
-        report["cases"].append(run_agent(reader, ontology_id, "matched", binding))
+        report["cases"].append(run_agent(reader, ontology_id, "matched", binding, report=report, checkpoint=checkpoint))
         checkpoint()
         try:
             report["stage"] = "security_projection"
             checkpoint()
             enrollment_id, _ = SECURITY.ensure_enrollment(preparer, engine_id, SOURCE, locator)
             deadline = time.monotonic() + 120
-            while time.monotonic() < deadline:
-                enrollment = preparer.request("GET", "/api/v1/security/protection-enrollments/" + enrollment_id, (200,)).payload
-                if enrollment.get("latest_source_snapshot_hash"):
-                    break
-                time.sleep(1)
-            else:
-                raise API.SuiteError("Enrollment did not observe the current source structure")
-            previous = wait_service_projection(preparer, enrollment_id, deadline)
+            enrollment, previous = wait_service_projection(preparer, enrollment_id, deadline,
+                report=report, checkpoint=checkpoint, phase="enrollment_snapshot", before_assessment=True)
             types = SECURITY.definition_array(preparer, "/api/v1/security/sensitive-data-types")
             phone = next(t for t in types if t["code"] == "phone")
             assessment = preparer.request("POST", "/api/v1/security/assessments", (201,), {
@@ -357,14 +465,16 @@ def run_suite(preparer, reader, authorizer, tenant_id, engine_id, run_id, report
                 "sensitive_data_type_id": phone["id"], "security_grade_id": phone["default_security_grade_id"],
                 "rationale": "Isolated constant-mask rule regression",
             }).payload
-            previous = wait_service_projection(preparer, enrollment_id, deadline, previous)
+            _, previous = wait_service_projection(preparer, enrollment_id, deadline, previous,
+                report=report, checkpoint=checkpoint, phase="assessment_projection")
             policy = preparer.request("POST", "/api/v1/security/protection-policies", (201,), {
                 "assessment_id": assessment["id"], "consumer_owner": "service", "action": "service_execute",
                 "effect": "mask", "algorithm": SECURITY.CONSTANT_ALGORITHM, "parameters": {"value": "draft"},
                 "invalid_value_effect": "suppress", "rationale": "Typed mask must not become a business fact",
             }).payload
             policy_id = str(policy["id"])
-            wait_service_projection(preparer, enrollment_id, deadline, previous)
+            wait_service_projection(preparer, enrollment_id, deadline, previous,
+                report=report, checkpoint=checkpoint, phase="policy_projection")
             report["stage"] = "protected_fact_read"
             checkpoint()
             masked = reader.request("POST", path, (200,), request).payload
@@ -378,20 +488,14 @@ def run_suite(preparer, reader, authorizer, tenant_id, engine_id, run_id, report
             report["unknown_fact_read_empty"] = True
             report["stage"] = "agent_protected"
             checkpoint()
-            report["cases"].append(run_agent(reader, ontology_id, "unknown", binding))
+            report["cases"].append(run_agent(reader, ontology_id, "unknown", binding, report=report, checkpoint=checkpoint))
             report["model_calls"] = model.calls
             require(model.calls.count("ontology__rule__evaluate") == 2,
                     "controlled model did not drive both owner evaluations exactly once")
             report["result"] = "passed"
         finally:
-            if policy_id:
-                preparer.request("DELETE", "/api/v1/security/protection-policies/" + policy_id, (200,))
-            head = preparer.request("GET", "/api/v1/ontology/ontologies/" + ontology_id + "/revisions/1", (200,)).payload
-            preparer.request("POST", "/api/v1/ontology/ontologies/" + ontology_id + "/revisions/1/withdraw",
-                             (200,), {"version": head["version"]})
-            preparer.request("DELETE", "/api/v1/service/query/" + str(service["id"]), (200,))
-            report["owned_resources_retired"] = True
-            checkpoint()
+            retire_resources(preparer, ontology_id, service["id"], policy_id,
+                             report, checkpoint, sys.exc_info()[1])
 
 
 def validate_report(report, run_id):
@@ -399,6 +503,9 @@ def validate_report(report, run_id):
             and report.get("suite") == SUITE and report.get("run_id") == run_id
             and report.get("result") == "passed"
             and report.get("model_mode") == "controlled_openai_compatible"
+            and report.get("source_protection_options", {}).get("status") == "ready"
+            and report.get("source_protection_options", {}).get("field_count") == 0
+            and "unprotected_fact_refusal" not in report
             and report.get("typed_mask_observed") is True
             and report.get("unknown_fact_read_empty") is True
             and report.get("owned_resources_retired") is True,
@@ -421,6 +528,47 @@ def validate_report(report, run_id):
             "published rule service binding is missing")
     require(report.get("model_calls", []).count("ontology__rule__evaluate") == 2,
             "missing or repeated controlled evaluation call")
+
+
+def manager_sync_diagnostics(log_path, destination, tenant_id):
+    counts, unknown = {}, {}
+    source = Path(log_path)
+    markers = {"context deadline exceeded": "timeout", "context canceled": "cancelled",
+               "content index": "content_index_boundary", "permission denied": "permission_denied",
+               "cursor": "cursor_boundary", "manager protection executions are still active": "active_execution",
+               "manager protection acknowledgement barrier is unavailable": "acknowledgement_boundary"}
+    files = sorted(source.glob("*/*.jsonl"))
+    invalid_entries = 0
+    for segment in files:
+        with segment.open(errors="replace") as stream:
+            for raw in stream:
+                try:
+                    entry = json.loads(raw)
+                except (ValueError, TypeError):
+                    invalid_entries += 1
+                    continue
+                if not isinstance(entry, dict) or entry.get("module_name") != "manager" or entry.get("role") != "backend":
+                    continue
+                line = entry.get("message")
+                if not isinstance(line, str):
+                    invalid_entries += 1
+                    continue
+                discovery = "Protection projection tenant discovery delayed: "
+                sync = f"Protection projection sync delayed for tenant {int(tenant_id)}: "
+                prefix = discovery if discovery in line else sync if sync in line else None
+                if prefix is None:
+                    continue
+                error = line.split(prefix, 1)[1].strip()
+                category = next((label for marker, label in markers.items() if marker in error.lower()), "unclassified")
+                key = ("tenant_discovery" if prefix == discovery else "tenant_sync") + ":" + category
+                counts[key] = counts.get(key, 0) + 1
+                if category == "unclassified":
+                    digest = hashlib.sha256(error.encode()).hexdigest()
+                    if digest in unknown or len(unknown) < 32:
+                        unknown[digest] = unknown.get(digest, 0) + 1
+    Path(destination).write_text(json.dumps({"schema_version": "addp.manager-protection-diagnostics/v1",
+        "source_present": bool(files), "segments_scanned": len(files), "invalid_entries": invalid_entries, "matched_lines": sum(counts.values()),
+        "counts": counts, "unknown_error_digests": unknown}, sort_keys=True) + "\n")
 
 
 def main():
@@ -470,4 +618,7 @@ def main():
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    if len(sys.argv) == 5 and sys.argv[1] == "--manager-diagnostics":
+        manager_sync_diagnostics(sys.argv[2], sys.argv[3], int(sys.argv[4]))
+    else:
+        raise SystemExit(main())

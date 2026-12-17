@@ -52,3 +52,6 @@ data_access_preparation_started=1
 run_logged python3 scripts/test/elasticsearch-consumer-flow-online.py --prepare-data-access
 unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN
 run_logged make test-online "ONLINE_SUITE=$ONLINE_SUITE"
+# The initial Grant and the two-index Console baseline precede all new fixtures.
+bash business/scripts/online-elasticsearch-consumer-fixture.sh seed-future > "$ADDP_ONLINE_SECRET_DIR/es-resolved.json"
+run_logged bash -c 'source "$1"; python3 scripts/test/elasticsearch-consumer-flow-online.py --verify-node-access' _ "$IDENTITY_ENV"
