@@ -54,4 +54,18 @@ if [ "$ONLINE_SUITE" = ontology-agent-protection ]; then
   source "$ENGINE_RESULT_ENV"
   export ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600
 fi
-run_logged make test-online "ONLINE_SUITE=$ONLINE_SUITE"
+if run_logged make test-online "ONLINE_SUITE=$ONLINE_SUITE"; then
+  :
+else
+  scenario_status=$?
+  if [ "$ONLINE_SUITE" = ontology-agent-protection ]; then
+    runtime_log_root=${ADDP_RUNTIME_LOG_ROOT:-$ROOT_DIR/logs/runtime}
+    case "$runtime_log_root" in /*) ;; *) runtime_log_root="$ROOT_DIR/$runtime_log_root" ;; esac
+    if ! python3 scripts/test/ontology-agent-protection-online.py --manager-diagnostics \
+      "$runtime_log_root/manager" "$ADDP_ONLINE_ARTIFACT_DIR/manager-protection-diagnostics.json" \
+      "$ADDP_ONLINE_TEST_TENANT_ID"; then
+      echo "Manager protection diagnostic collection failed" >&2
+    fi
+  fi
+  exit "$scenario_status"
+fi

@@ -140,9 +140,17 @@ Node 运行时统一沿根 `.node-version` 的稳定主版本，由 `scripts/uti
 
 `source_fingerprint` 必须通过 Go 构建图覆盖当前目标使用的全部工作区源码、CGo/汇编文件、`//go:embed` 资源、模块依赖文件以及 `go.work/go.work.sum`。同时纳入实际 Go 版本、目标架构、CGo 开关及编译选项、实验开关、GOFLAGS 和目标构建参数。不得按少量文件扩展名猜测构建输入。第三方依赖内容由 `go.mod/go.sum` 锁定，仓库内的 `.gomodcache`、`.gopath` 和其他运行缓存不得进入指纹，否则同一源码会因缓存位置不同产生不同身份。脏工作区不能只使用 Git commit 作为运行版本身份。
 
+### Python Backend 身份
+
+Agent/Copilot 不生成可复用的编译产物。标准 `start.sh` 在依赖同步、数据库准备成功后，使用 `build-identity.sh` 为本次解释执行输入生成同名的四项身份，通过 `ADDP_BUILD_ID`、`ADDP_GIT_COMMIT`、`ADDP_SOURCE_FINGERPRINT`、`ADDP_BUILT_AT` 传给子进程；覆盖外部继承值，生成失败则不启动。已运行进程复用时不重新准备或改写身份。每次实际启动重新生成唯一 `build_id` 和 UTC RFC3339 `built_at`，`started_at` 仍由业务进程产生。
+
+指纹覆盖模块 Backend 文件（包括提示词和迁移）、`common-python`、完整依赖声明及其引用文件、实际解释器和已安装包元数据；Agent 还覆盖平台 `skills/`。依赖与环境部分复用标准 Python 依赖指纹。启动身份生成器、依赖准备及进程启动器也进入输入。模块和 Skill 遍历排除测试、虚拟环境、缓存、构建产物、日志、`.env` 和包安装生成的元数据目录；共享包与依赖部分遵循既有依赖同步指纹；运行配置和密钥不作为源码归档或身份输出。输入按相对工作区路径排序并对内容计算 SHA-256，环境部分保留依赖同步所识别的解释器及安装位置，因此指纹用于辨认实际部署输入，不承诺跨部署位置相同。
+
+共享 Python 健康响应沿用 `common-python/addp_common/module_lifecycle.py` 的唯一消费者。Hosted 使用同一标准启动链，不单独拼装身份，不以预期提交替换实际 HEAD，不放宽构建身份预检。
+
 ## 五、健康响应
 
-所有 ADDP HTTP Backend 的公开 `/health/live` 使用 `common/buildinfo` 生成统一构建身份；`/health/ready` 复用同一身份并增加模块就绪事实。完整响应与状态码契约以 `addp-API设计规范.md` 为准。`/health/live` 至少包含：
+Go HTTP Backend 的公开 `/health/live` 使用 `common/buildinfo`，Python Backend 使用上述共享 Python 消费者返回统一构建身份；`/health/ready` 复用同一身份并增加模块就绪事实。完整响应与状态码契约以 `addp-API设计规范.md` 为准。`/health/live` 至少包含：
 
 ```json
 {
@@ -175,6 +183,7 @@ Node 运行时统一沿根 `.node-version` 的稳定主版本，由 `scripts/uti
 - 单模块及多模块重启只更新所选进程，其他模块和公共依赖的 PID、HTTP 服务、缓存及 Runtime 保持；局部 Swagger 失败保留服务，非法参数在停止前拒绝，所选 Worker、前端子进程和残留监听者全部退出；
 - Swagger 对相同内容复用，源码、共享类型、本地 replace、工具、Go 环境和产物变化均失效；生成失败、输入或产物在校验期间变化不能发布有效缓存，并发命令互斥；
 - 所选 Runtime 启动任务实际并发，工作目录和环境变量相互隔离，失败时仍等待其他任务结束且不进入下一阶段；
+- Python Backend 身份覆盖源码、提示词、迁移、Skill、共享包和依赖环境变化；覆盖继承值，生成失败不启动；已运行进程不重新生成；live/ready 消费同一身份；
 - Python 依赖安装互斥，失败退出后可再次获取安装锁；
 - Python Runtime 首次同步、相同输入重复调用跳过安装、声明和共享包变化、安装环境变化、依赖检查失败、并发重查及失败后缓存撤销均有回归覆盖；Model3D start/restart 共用该入口；
 - Go/前端批次各扫描一次监听端口，正确处理 IPv4/IPv6、重复记录和已退出监听者；扫描失败及端口冲突必须阻断启动；
@@ -223,4 +232,4 @@ Quality 复用既有 bounded claim、独立 Worker ID 与租约，不改变任�
 
 受控输出、接收器所有权、源轮转、技术探针及可靠性边界统一遵循[模块服务运行日志规范](addp模块服务运行日志规范.md)，部署入口遵循 [Infra 指南](../../scripts/infra/docs/运行日志.md#模块实例运行日志)。
 
-Hosted 模块注册恢复验收可通过受 `ADDP_ONLINE_HOST=1` 限定的 `--exact-process -copilot` 单独启动正式 Copilot Backend。精准停止同时核对 Python 命令、受管 PID 与模块工作目录；构建身份由当次干净部署注入。正式场景与清理统一见[部署与执行恢复](testing/scenarios/部署与执行恢复.md#module-registry-recovery)。
+Hosted 模块注册恢复验收可通过受 `ADDP_ONLINE_HOST=1` 限定的 `--exact-process -copilot` 单独启动正式 Copilot Backend。精准停止同时核对 Python 命令、受管 PID 与模块工作目录；构建身份由标准 Python Backend 启动链生成。正式场景与清理统一见[部署与执行恢复](testing/scenarios/部署与执行恢复.md#module-registry-recovery)。
