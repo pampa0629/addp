@@ -536,6 +536,28 @@ class SelectImageServicesTest(unittest.TestCase):
             self.repository, self.registrations, base, active_sha, from_meta, active,
         ))
 
+    def test_geopython_reuse_requires_both_full_steps_and_only_the_known_scope_selector(self):
+        selector = runpy.run_path(str(SCRIPT.with_name("select-module-gate.py")))
+        source = (SCRIPT.parents[2] / MODULE.PLATFORM_WORKFLOW).read_text()
+        workflow = json.loads(selector["parsed_workflows"]((source,)))[0]
+        job = workflow["jobs"]["geopython-workflow-tests"]
+        steps = job["steps"]
+        required = MODULE.platform_pr_gates(workflow, [])[job["name"]][2]
+        self.assertEqual({step["name"] for step in steps} - {
+            "Run curvature fixtures and algorithm regressions",
+            "Run raster computation and operator metadata regressions",
+        }, required)
+        for step, change in (
+            (steps[1], {"if": "github.event_name == 'pull_request'"}),
+            (steps[2], {"if": "github.ref == 'refs/heads/main'"}),
+            (steps[7], {"if": "always()"}),
+            (steps[8], {"env": {"PYTEST_ADDOPTS": "-k netcdf"}}),
+            (steps[8], {"run": steps[7]["run"]}),
+            (steps[8], {"continue-on-error": "true"}),
+        ):
+            with self.subTest(step=step["name"], change=change), patch.dict(step, change):
+                self.assertNotIn(job["name"], MODULE.platform_pr_gates(workflow, []))
+
     def test_platform_coverage_needs_real_main_merge_and_complete_suites(self):
         before = self.init_history()
         workflow = (SCRIPT.parents[2] / MODULE.PLATFORM_WORKFLOW).read_text()
@@ -588,7 +610,27 @@ class SelectImageServicesTest(unittest.TestCase):
             "postgres service is healthy.", "  COPILOT_POSTGRES_TEST_DSN: ***127.0.0.1:5432/addp_copilot_disposable?sslmode=disable",
             "192 passed, 3 warnings in 4.43s",
         ]
+        geo = "geopython-workflow-tests"
+        samples[geo] = [
+            "Platform consistency scope: full.", "Successfully set up CPython (3.12.16)",
+            "GeoPython CI 原生 GDAL: 3.8.4 (/usr/bin/gdal-config)",
+            *(json.dumps(dict(result="passed", order=order, gdal="3.8.4", pyarrow="26.0.1"))
+              for order in ("gdal-first", "arrow-first")),
+            "##[group]Run make test-geopython-workflow GEOPYTHON_WORKFLOW_TEST_ARGS='-k netcdf --tb=short'",
+            "120 passed, 8 warnings in 31.23s",
+            "##[group]Run make test-geopython-workflow",
+            "22440 passed, 141 warnings in 1483.92s (0:24:43)",
+        ]
         for name, old, new in (
+            (geo, "scope: full", "scope: raster-curvature"),
+            (geo, "scope: full", "scope: raster-histogram"),
+            (geo, "3.12.16", "3.11.18"),
+            (geo, "GDAL: 3.8.4", "GDAL: 3.8.5"),
+            (geo, "arrow-first", "gdal-first"),
+            (geo, '"result": "passed"', '"result": "failed"'),
+            (geo, "-k netcdf", "-k curvature"),
+            (geo, "22440 passed", "22440 passed, 1 skipped"),
+            (geo, "120 passed", "1 failed, 120 passed"),
             ("agent-offline-evaluation", '"worktree_dirty":false', '"worktree_dirty":true'),
             ("agent-offline-evaluation", '"revision":"' + head, '"revision":"' + before),
             ("agent-offline-evaluation", '"status":"passed"', '"status":"failed"'),
@@ -633,6 +675,7 @@ class SelectImageServicesTest(unittest.TestCase):
             for change in ({"ADDP_CI_EVENT": "schedule"}, {"ADDP_CI_EVENT": "pull_request"}, {"GH_TOKEN": ""}):
                 self.assertFalse(MODULE.platform_pr_coverage(self.repository, env | change, [], before))
             expected = {"go": "url/go-tests", "document_workflow": "url/document-workflow-tests"}
+            expected["geopython_workflow"] = "url/" + geo
             expected.update(python_agent="url/agent-offline-evaluation", python_copilot="url/copilot-tests",
                             python_common_python="url/common-python-tests")
             expected.update({owner + "_go": f"url/{owner}-go-ci-runner" for owner in owners})
