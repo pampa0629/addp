@@ -162,6 +162,12 @@ def module_paths_between(repository: Path, base: str, head: str, inputs: tuple[s
         # unrelated gates, retaining any explicitly declared consumers.
         controls = {"Makefile", "scripts/ci/check-build-registration.py"}
         return [path for path in files if path not in controls or MODULE_GATE.gate_input_covers(inputs, path)]
+    if "Makefile" in files and not MODULE_GATE.gate_input_covers(inputs, "Makefile"):
+        # Only Platform calls these leaf targets. Keep its original diff and
+        # every other path, including business inputs in a mixed change.
+        changes = scoped_make_changes(repository, base, head)
+        if changes and changes <= {"test-k3s-release", "test-k3s-pilot", "test-compose-release"}:
+            files.remove("Makefile")
     return files
 
 
@@ -194,7 +200,8 @@ def pull_request_base(repository: Path, head: str, environment: dict[str, str]) 
 
 
 PLATFORM_TEST_RECIPES = re.compile(
-    r"(?m)(?<!\\\n)^(test-(?:platform-preflight|platform-checks|python-ci-registration)):"
+    r"(?m)(?<!\\\n)^(test-(?:platform-preflight|platform-checks|python-ci-registration|"
+    r"k3s-release|k3s-pilot|compose-release)):"
     r"[ \t]*(?:#[^\n]*)?(?<!\\)\n((?:\t[^\n]*\n)+)"
 )
 PLATFORM_TEST_COMMAND = re.compile(
@@ -248,6 +255,12 @@ def scoped_make_changes(repository: Path, base: str, head: str) -> frozenset[str
         after = after.replace(extracted[0], "", 1).replace(consumer[0], f"{owner}:", 1)
         readme_targets.update((target, owner))
 
+    release_prefixes = {
+        "test-k3s-release": "\t@python3 scripts/prod/k3s-release.py --help >/dev/null",
+        "test-k3s-pilot": "\t@python3 scripts/build/package-k3s-pilot.py --help >/dev/null",
+        "test-compose-release": "\t@bash -n scripts/prod/deploy.sh scripts/prod/start.sh scripts/infra/up.sh scripts/build/package.sh",
+    }
+
     def normalize(source: str) -> tuple[str, dict[str, tuple[str, str]]]:
         recipes = {}
         spans = []
@@ -255,6 +268,18 @@ def scoped_make_changes(repository: Path, base: str, head: str) -> frozenset[str
         # Preserve headers, prerequisites and all other Makefile content.
         for recipe in PLATFORM_TEST_RECIPES.finditer(source):
             target, body = recipe.groups()
+            if target in release_prefixes:
+                # Preserve the initial syntax/help check byte for byte. Only
+                # literal Python test invocations in the tail can be isolated.
+                prefix, _, tests = body.partition("\n")
+                platform = re.search(r"(?m)^test-platform-checks:\n(?:\t[^\n]*\n)+", source)
+                if (source.count(target) == 3 and f".PHONY: {target}\n{target}:" in source
+                        and platform and f"\n\t@$(MAKE) {target}\n" in platform[0]
+                        and prefix == release_prefixes[target]
+                        and re.fullmatch(r"(?:\t@python3 scripts/test/[a-z0-9-]+_test\.py\n)+", tests)):
+                    recipes[target] = (tests, "")
+                    spans.append((recipe.start(2) + len(prefix) + 1, recipe.end(2), ""))
+                continue
             if (all(PLATFORM_TEST_COMMAND.fullmatch(line) for line in body.split("\n")[:-1])
                     and len(re.findall(rf"(?m)^(?!\t)[^:\n]*\b{re.escape(target)}\s*:", source)) == 1):
                 recipes[target] = (body, "")

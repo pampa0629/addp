@@ -5050,6 +5050,7 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
             "\t@node --check console/frontend/e2e/consumed.spec.js\n"
             "\t@cat common/schema/consumed_test.go\n"
             "\t@cat transfer/backend/internal/continuous/consumed.go\n"
+            "\t@cat scripts/prod/k3s-release.md\n"
             "\t@cat system/CLAUDE.md\n"
             "\t@cat manager/docs/验收夹具.md\n")
         git("add", "."); git("commit", "-qm", "baseline")
@@ -5058,6 +5059,7 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
                          "scripts/test/cleanup-native-effects-online.py", "business/scripts/online-continuous-fixture.sh",
                          "console/frontend/e2e/online/cleanup-execution.spec.js", "engines/geopython-workflow/test_online_vector_zonal_percentile_fixture.py",
                          "transfer/backend/internal/continuous/consumed.go",
+                         "scripts/prod/k3s-release.md", "scripts/prod/deploy.sh",
                          "console/frontend/e2e/consumed.spec.js", "console/frontend/e2e/shared.fixture.js",
                          "manager/docs/验收夹具.md", "manager/docs/docs.go", "system/CLAUDE.md",
                          "graph/frontend/Dockerfile", "manager/frontend/e2e/geometry-preview-support.js",
@@ -5078,6 +5080,7 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
         # The workflow projects a verified image-only round onto an empty range.
         cases.append(("push", code_sha, code_sha, False))
         for relative in ("engines/spark-workflow/spark_dependencies.py",
+                         "scripts/prod/k3s-lima-watch.py",
                          "engines/geopython-workflow/operators/raster_compute.py",
                          "engines/geopython-workflow/test_raster_compute.py", "docs/spec/workflow/栅格算子契约.md",
                          "common/schema/execution_resources_test.go", "docs/books/unrelated.md", "docs/plan/unrelated.md",
