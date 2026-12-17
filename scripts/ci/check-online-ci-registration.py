@@ -261,6 +261,8 @@ def select_execution_runner(repository: Path, environment: dict[str, str]) -> No
                        "engines/geopython-workflow/test_raster_compute.py"})
     # Spark jobs verify connector downloads. Retain direct Execution reads and imports.
     focused_ci.add("engines/spark-workflow/spark_dependencies.py")
+    # Site recovery is verified by test-k3s-release. Still follow direct reads.
+    focused_ci.update({"scripts/prod/k3s-lima-watch.py", "scripts/prod/k3s-release.md"})
     # Root browser specs are run by Console. Keep any explicitly read by Execution.
     focused_ci.update(path for path in files if re.fullmatch(r"console/frontend/e2e/[^/]+\.spec\.js", path))
     # Go package dependencies and dynamically provisioned services stay covered at their owners.

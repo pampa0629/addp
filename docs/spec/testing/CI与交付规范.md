@@ -28,6 +28,8 @@ main 镜像选路核对已在 Runner 上执行的同 workflow 主线祖先作业
 
 Platform 工作流变更按镜像实际消费的配置选路。产品构建作业、工作流公共配置、选路作业的共享准备、镜像输出或其生成步骤发生变化时，验证全部受支持镜像。其余变更按同一差异中的镜像输入选路。根 Makefile 的平台普通测试命令，以及可归属到单一测试目标的命令和专用参数，按实际调用路径选择。当构建、登记、Registry 和 Jupyter 入口均独立时，仅给前端测试和 SQL 连接池 Playwright 清单命令加 Node 包装，不扩大镜像范围。Node 运行时本身仍触发前端镜像。其他目标声明、依赖、共享设置及无法确认归属的语法仍触发镜像验证。同一差异中的其他镜像输入继续独立选路。生产归属登记命令 `common/authorization/cmd/manifest/` 使用原命令门禁和 Go 覆盖。
 
+根 Makefile 中的 `test-k3s-release`、`test-k3s-pilot` 和 `test-compose-release` 由 Platform consistency 执行。只有目标声明、平台调用和首条帮助或语法检查不变，且仅增删或调整后续直接调用的 Python 单测时，才从无关模块、实库与镜像的公共输入中排除本次 Makefile 改动。额外调用者、共享设置、目标依赖、未知命令或文件模式变化保留原检查。混合改动仍逐项选择其他输入。K3s Lima 监护脚本、发布说明及对应单测无需单独启动前端登记，Execution Online 按实际读取和导入判断。
+
 产品镜像在按目录和共享依赖选择前，逐文件排除模块前端的 `tests/`、`e2e/`，共享前端包的 `tests/` 和 `common-python/tests/`。Common、Gateway、DuckDB 和有 `go.mod` 的模块后端仅排除 Go 编译不使用的 `*_test.go`。直接打包的 Manager 插件、Model3D 测试夹具及其他镜像输入仍按原范围验证。混合变更和主线累计差异保留全部生产输入，测试本身继续由对应测试门禁选择。
 
 Infra MinIO、Infra PostgreSQL 和 Runtime Log 共用 `scripts/infra/` 下的部署目录。镜像选路按各自 Dockerfile、构建上下文过滤规则与实际打包的源码选择。运行时执行的初始化脚本通过直接调用的 Common Python 和对象存储验收覆盖。
