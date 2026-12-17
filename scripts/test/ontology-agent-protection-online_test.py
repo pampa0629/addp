@@ -282,6 +282,20 @@ class AgentEvidenceTests(unittest.TestCase):
                 with self.assertRaises(ONLINE.API.SuiteError):
                     ONLINE.validate_report(invalid, "test-run")
 
+    def test_prepare_ontology_uses_confirmed_activation_version(self):
+        client = Mock()
+        client.request.side_effect = [
+            ONLINE.API.Response(404, {}),
+            ONLINE.API.Response(201, {"version": 1, "digest": PIN["digest"]}),
+            ONLINE.API.Response(200, {"version": 2}),
+            ONLINE.API.Response(202, {"generation": PIN["generation"]}),
+        ]
+        head = {"active_revision": 1, "active_generation": PIN["generation"], "activation_version": 2}
+        with patch.object(ONLINE.LIFECYCLE, "wait_active", return_value=head):
+            binding = ONLINE.prepare_ontology(client, "test_ontology", {})
+        self.assertEqual(binding, {"revision": 1, "generation": PIN["generation"],
+                                   "activation_version": 2, "digest": PIN["digest"]})
+
     def test_unknown_requires_formal_result_version_and_persisted_steps(self):
         with patch.object(ONLINE.urllib.request, "urlopen", return_value=AgentResponse(trace())):
             receipt = ONLINE.run_agent(AgentClient(), "test_ontology", "unknown", PIN)
@@ -304,15 +318,15 @@ class AgentEvidenceTests(unittest.TestCase):
         self.assertNotIn(ONLINE.OBJECT_ID, json.dumps(report))
 
     def test_finished_sse_does_not_replace_owner_or_persistence_evidence(self):
-        for defect in ("missing_result", "wrong_ontology", "wrong_revision", "wrong_digest", "matched", "raw_value", "waiting", "extra_tool"):
+        for defect in ("missing_result", "wrong_ontology", "wrong_revision", "wrong_digest", "wrong_activation", "matched", "raw_value", "waiting", "extra_tool"):
             with self.subTest(defect=defect):
                 events = copy.deepcopy(trace())
                 if defect == "missing_result":
                     events = [e for e in events if e["type"] != "TOOL_CALL_RESULT"]
-                elif defect in ("wrong_ontology", "wrong_revision", "wrong_digest", "matched"):
+                elif defect in ("wrong_ontology", "wrong_revision", "wrong_digest", "wrong_activation", "matched"):
                     result = json.loads(events[3]["content"])
                     key, value = {"wrong_ontology": ("ontology_id", "other"), "wrong_revision": ("revision", 9), "wrong_digest": ("digest", "b" * 64),
-                                  "matched": ("outcome", "matched")}[defect]
+                                  "wrong_activation": ("activation_version", 1), "matched": ("outcome", "matched")}[defect]
                     result[key] = value
                     events[3]["content"] = json.dumps(result)
                 elif defect == "raw_value":
