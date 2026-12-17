@@ -67,13 +67,13 @@ Business 按 ID 核 hex、字节长、空值、文本及 PG 可空 BYTEA。按�
 
 结构冻结、Tenant 过滤及 unavailable 沿[字段级契约](../../addp数据血缘能力规范.md#61-字段级首期契约)。普通 User 有 `meta.lineage.read`／`manager.data_item.read`／`manager.content.read`，无 `catalog.entry.read`。编排仅补 Develop／Orchestrator 任务 CRUD／执行、Develop 数据读写、Monitor 读及 System 执行授权。
 
-**MongoDB 来源。** 准备者精确扫 `transfer_fixture.activities`，System 核身份。`ExactRecordGrants` 签前同路径 Meta 404／Manager 403，签后 200、指纹与 Grant 一致并记时。Mongo→PG 两轮各 3 行，撤后恢复 404／403，重启原传输须零读写／扫描。部分签发或后续失败均清，`mongodb-source-access.json` 自完整 suite v17 留证。SQL ETL／Continuous 同级项、祖先、扫描时间／深度／状态／统计限当轮 `addp_online` 正式只读事务，原值仅内存，拒绝用原普通 User API 取证。
+**MongoDB 来源。** 准备者精确扫 `transfer_fixture.activities`，System 核身份。`ExactRecordGrants` 签前同路径 Meta 404／Manager 403，签后 200、指纹与 Grant 一致并记时。用本次独占扫描登记的 ID 固定 Manager 集合预览地址，获权后逐一核对三个文档的 ID 与状态，撤权后复访原址。System 当前读取裁决单独留验。Mongo→PG 两轮各 3 行，撤后恢复 404／403，重启原传输须零读写／扫描。部分签发或后续失败均清，`mongodb-source-access.json` 自完整 suite v17 留证。SQL ETL／Continuous 同级项、祖先、扫描时间／深度／状态／统计限当轮 `addp_online` 正式只读事务，原值仅内存，拒绝用原普通 User API 取证。
 
 **目标许可。** 三表各核扫描／DataItem，普通 User 签前精确目录 404。准备者签单表 read 后核原 ID／指纹，依赖链结束再撤，逐表核许可 403、目录 404、Manager 预览 403。
 
 | 目标 | 扫描、读取与回执 |
 | --- | --- |
-| `public.addp_online_transfer_mongodb_ods` | 首轮自动 deep 后，以父子执行／Tenant／引擎和窗口只读核 DataItem。两轮核六映射，`mongodb-source-access.json` v2 分记源与目标。 |
+| `public.addp_online_transfer_mongodb_ods` | 首轮自动 deep 后，以父子执行／Tenant／引擎和窗口只读核 DataItem。两轮核六映射，`mongodb-source-access.json` v3 分记源与目标。 |
 | `public.addp_online_transfer_dim_activity` | 初始扫描。单步编排使 Develop 受控只读，核父子、空表 `activity_id` 及零行。`dim-table-access.json` 留授权、编排和撤权。 |
 | `public.addp_online_transfer_dwd_activity` | 同次初始深扫，编排核三子执行、DIM 3／DWD 2 行及字段／资源血缘。`dwd-table-access.json` 保失败前已取事实。 |
 
