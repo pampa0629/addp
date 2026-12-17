@@ -88,7 +88,12 @@ class MonolithSiteTest(unittest.TestCase):
             with tarfile.open(archive) as bundle:
                 bundle.extractall("unpacked site", filter="data")
             release = Path("unpacked site/addp-standalone-v1.2.3-linux-amd64")
-            for action in ("version", "preflight", "upgrade", "restore", "wizard", "install", "add", "start", "microservices", "stop", "status",
+            usage = subprocess.check_output([release / "addp"], text=True, stdin=subprocess.DEVNULL)
+            self.assertIn("menu", usage)
+            non_tty = subprocess.run([release / "addp", "menu"], input="5\ny\n", capture_output=True, text=True)
+            self.assertNotEqual(non_tty.returncode, 0)
+            self.assertIn("交互式终端", non_tty.stderr)
+            for action in ("menu", "version", "preflight", "upgrade", "restore", "wizard", "install", "add", "start", "microservices", "stop", "status",
                            "diagnose", "extension", "iam-prepare", "iam-apply"):
                 with self.subTest(action=action):
                     result = subprocess.run([release / "addp", action, "--help"], capture_output=True, text=True)
@@ -1008,6 +1013,110 @@ class MonolithSiteTest(unittest.TestCase):
                     self.assertEqual(argv[argv.index("--log-driver") + 1], "none")
                     self.assertEqual(run.call_args.kwargs["env"]["ADDP_PLATFORM_ADMIN_MODE"], mode)
                     self.assertNotIn("test-only", " ".join(argv))
+
+    def test_menu_routes_by_site_state_and_defaults_to_no_changes(self):
+        from contextlib import chdir
+        from unittest.mock import patch
+        site = self.site
+
+        def choose(*answers):
+            with patch("builtins.input", side_effect=answers):
+                return site.menu()
+
+        with tempfile.TemporaryDirectory() as directory, chdir(directory), patch("builtins.print"), \
+                patch.object(site.sys.stdin, "isatty", return_value=True), \
+                patch.object(site.sys.stdout, "isatty", return_value=True):
+            self.assertEqual(choose("2"), ["wizard"])
+            self.assertEqual(choose("8", "../Old Site", ""), ["upgrade", "--site", "../Old Site", "--check"])
+            site.STATE.mkdir()
+            self.assertEqual(choose("6", ""), ["microservices", "--check"])
+            self.assertEqual(choose("5", "y"), ["monolith"])
+            self.assertEqual(choose("7", "business", "status"), ["extension", "business", "status"])
+            for answers in [("q",), ("4", ""), ("7", "jupyter", "install", "n"), (EOFError(),)]:
+                with self.assertRaises(SystemExit) as error:
+                    choose(*answers)
+                self.assertEqual(error.exception.code, 0)
+            (site.STATE / "upgrade-pending").touch()
+            self.assertEqual(choose("5", "6", "9", "../Cold Backup", ""),
+                             ["restore", "--backup", "../Cold Backup", "--check"])
+            self.assertEqual(choose("7", "jupyter", "y"), ["extension", "jupyter", "stop"])
+
+    def test_mode_preflight_checks_offline_inputs_before_any_stop(self):
+        from contextlib import chdir
+        from unittest.mock import patch
+        site = self.site
+        with tempfile.TemporaryDirectory() as directory, chdir(directory), patch.object(site, "check_volumes"), \
+                patch.object(site, "run") as run, patch.object(site, "site_rows", return_value=[]) as rows, \
+                patch.object(site, "check_port") as port, patch.object(site, "switch") as switch:
+            aliases = ["system-backend", "gateway"]
+            images = {k: "image-" + k for k in (*site.INFRA, *aliases, "monolith", "nginx")}
+            services = {k: {"image": image} for k, image in images.items()}
+            services["monolith"]["networks"] = {"isolated": {"aliases": aliases}}
+            services["nginx"]["ports"] = [{"published": "18543", "target": 80, "host_ip": "127.0.0.1"}]
+            manifest = Path("images.json")
+            manifest.write_text(json.dumps(images))
+            sums = Path("SHA256SUMS")
+            sums.write_text(f"{site.digest(manifest)}  images.json\n")
+            stack = {"name": "test", "services": services, "x-addp-components": [], "x-addp-package": site.digest(sums)}
+            def preflight():
+                site.change_mode(stack, "microservices", True, False)
+            preflight()
+            port.assert_called_once_with(18543)
+            self.assertIn("image-gateway", run.call_args.args)
+            self.assertNotIn("image-monolith", run.call_args.args)
+            self.assertTrue(all("stop" not in c.args and "up" not in c.args for c in run.call_args_list))
+            rows.return_value = [{"name": "gateway", "image": "old", "status": "exited"}]
+            with self.assertRaisesRegex(SystemExit, "已有容器镜像"):
+                preflight()
+            rows.return_value = [{"name": "monolith", "image": "image-monolith", "status": "running",
+                                  "health": "healthy", "restarts": 0, "exit": 0, "oom": False}]
+            with self.assertRaisesRegex(SystemExit, "未完全就绪"):
+                preflight()
+            run.side_effect = [None, subprocess.CalledProcessError(1, "docker")]
+            with self.assertRaisesRegex(SystemExit, "目标镜像"):
+                preflight()
+            services["postgres"]["volumes"] = [{"type": "bind", "source": "/missing"}]
+            with self.assertRaisesRegex(SystemExit, "挂载文件"):
+                preflight()
+            manifest.write_text("{}")
+            with self.assertRaisesRegex(SystemExit, "镜像清单"):
+                preflight()
+            switch.assert_not_called()
+
+    def test_mode_change_confirms_rechecks_and_reports_only_verified_success(self):
+        from contextlib import redirect_stderr
+        from unittest.mock import patch
+        import io
+        site = self.site
+        with patch.object(site, "check_mode", return_value="monolith") as check, \
+                patch.object(site, "check_owner"), patch.object(site, "switch") as switch, \
+                patch.object(site, "site_report") as report, patch("builtins.input", return_value="") as answer:
+            site.change_mode({}, "monolith", False, False)
+            with self.assertRaises(SystemExit) as cancelled:
+                site.change_mode({}, "microservices", False, True)
+            self.assertEqual(cancelled.exception.code, 0)
+            answer.return_value = "y"
+            check.side_effect = ["monolith", "stopped"]
+            with self.assertRaisesRegex(SystemExit, "确认期间"):
+                site.change_mode({}, "microservices", False, True)
+            switch.assert_not_called()
+            check.side_effect = None
+            for mode, ok in (("mixed", False), ("monolith", True), ("microservices", False)):
+                report.return_value = {"mode": mode, "ok": ok}
+                with redirect_stderr(io.StringIO()) as err, self.assertRaisesRegex(SystemExit, "检查失败"):
+                    site.change_mode({}, "microservices", False, False)
+                self.assertIn("./addp monolith", err.getvalue())
+                switch.assert_called_once_with({}, "microservices")
+                switch.reset_mock()
+            report.return_value = {"mode": "microservices", "ok": True, "port": "18543"}
+            site.change_mode({}, "microservices", False, True)
+            switch.assert_called_once_with({}, "microservices")
+            switch.reset_mock()
+            switch.side_effect = subprocess.CalledProcessError(1, "docker")
+            with redirect_stderr(io.StringIO()) as err, self.assertRaises(subprocess.CalledProcessError):
+                site.change_mode({}, "microservices", False, False)
+            self.assertIn("./addp diagnose", err.getvalue())
+            switch.assert_called_once()
 
     def test_switch_excludes_independent_services_and_stops_system_last(self):
         from unittest.mock import patch

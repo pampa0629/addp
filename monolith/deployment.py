@@ -365,8 +365,14 @@ export DOCKER_HOST=unix:///var/run/docker.sock
 ./addp diagnose --json
 ```
 
+终端运行 `./addp` 进入菜单。未安装时可安装或从新版目录升级，已安装时可查看状态、
+诊断、启停、管理扩展和切换模式，失败升级可从原站点进入恢复。菜单每次执行一项。
 向导安装完成后站点已启动。`./addp stop` 停止站点，`./addp start` 以单体方式启动，
 `./addp microservices` 在本站点切换至同版本微服务。请保留解包目录和 state 下的站点数据。
+切换前暂停提交并结束在途任务，入口会短暂不可用。先执行 `./addp microservices --check`
+或 `./addp monolith --check`，确认后去掉 `--check`。切换后检查服务和入口，复核业务后再开放。
+失败时执行 `./addp diagnose` 并保留日志。排除故障、停稳任务后，必要时用 `./addp stop`
+停稳本站点再启动原模式。不删除卷，不用升级恢复命令回切。
 `./addp extension <geopython|jupyter|business> install` 用于按需安装独立扩展，
 管理员初始化使用 `./addp iam-prepare` 和 `./addp iam-apply --manifest <文件>`。
 计算引擎和业务扩展保持独立生命周期，未选择的组件不会启动。
@@ -603,13 +609,15 @@ def up(*services):
     run(*COMPOSE, "up", "-d", *flags, "--wait", "--wait-timeout", "120", *services)
 
 
-def ask(prompt):
+def ask(prompt, *, keep_case=False):
     try:
-        answer = input(prompt).strip().lower()
+        answer = input(prompt).strip()
+        if not keep_case:
+            answer = answer.lower()
     except (EOFError, KeyboardInterrupt):
         answer = "q"
     if answer == "q":
-        print("已取消安装。")
+        print("已取消。")
         raise SystemExit(0)
     return answer
 
@@ -767,7 +775,7 @@ def check_port(port):
             probe.bind(("127.0.0.1", port))
             probe.listen(1)
         except OSError as error:
-            raise SystemExit(f"无法绑定回环端口 {port}，请选择其他端口。{error}") from None
+            raise SystemExit(f"无法绑定回环端口 {port}，请检查端口占用。{error}") from None
 
 
 def install(args, env, daemon):
@@ -860,6 +868,10 @@ def stopped_volumes(stack):
     # The installer already requires an exclusive local engine. Reject any
     # writer, including independent extensions and active Notebook sessions.
     require(not output("docker", "ps", "-q"), "请先停止站点、独立扩展和所有在途任务")
+    return check_volumes(stack)
+
+
+def check_volumes(stack):
     names = sorted(v["name"] for v in stack["volumes"].values())
     project = stack["name"]
     require(names and names == sorted(project + "-" + k for k in stack["volumes"]), "站点卷名称异常")
@@ -1415,6 +1427,79 @@ def initialize_cdc(compose):
     run(*compose, "up", "-d", "--wait", "--wait-timeout", "150", "kafka-connect")
 
 
+def check_mode(stack, target):
+    require(stack["x-addp-package"] == digest(Path("SHA256SUMS")), "请使用本站点的原始包")
+    sums = checksums(Path("SHA256SUMS"))
+    manifest = Path("images.json")
+    require(digest(manifest) == sums["images.json"], "镜像清单校验失败")
+    images = json.loads(manifest.read_text())
+    services = stack["services"]
+    check_service_selection(services, images, ("core", *stack["x-addp-components"]))
+    aliases = services["monolith"]["networks"]["isolated"]["aliases"]
+    expected = set(services) - {*INFRA, *INDEPENDENT, *COMPONENTS["cdc"], "nginx", "monolith"}
+    require(set(aliases) == expected and len(aliases) == len(expected), "单体与微服务清单不一致")
+    for name, service in services.items():
+        require(service["image"] == images[name], f"站点镜像配置不符 {name}")
+        for mount in service.get("volumes", []):
+            if mount["type"] == "bind":
+                path = Path(mount["source"])
+                require(path.is_relative_to(Path.cwd() / "scripts/infra") and path.is_file() and
+                        digest(path) == sums.get(str(path.relative_to(Path.cwd()))), f"挂载文件缺失或不符 {name}")
+    port = services["nginx"]["ports"][0]
+    require(port["host_ip"] == "127.0.0.1" and port["target"] == 80, "本站点只允许回环入口")
+    check_volumes(stack)
+    run(*COMPOSE, "config", "--quiet")
+    selected = set(services) - {"redpanda-init"} - (set(aliases) if target == "monolith" else {"monolith"})
+    try:
+        run("docker", "image", "inspect", *sorted({images[name] for name in selected}), stdout=subprocess.DEVNULL)
+    except subprocess.CalledProcessError:
+        raise SystemExit("目标镜像检查失败，未切换。请核对 Docker 和原发行包所选镜像。") from None
+    rows = site_rows(stack)
+    require(len({row["name"] for row in rows}) == len(rows), "发现重复服务，请核查站点容器")
+    for row in rows:
+        if row["name"] in selected:
+            require(row["image"] == images[row["name"]], f"已有容器镜像不匹配 {row['name']}")
+    report = diagnosis(stack, rows)
+    current = report["mode"]
+    print(f"站点 {stack['name']} · {current} → {target} · 回环端口 {report['port']}", flush=True)
+    if current == "stopped":
+        check_port(int(report["port"]))
+    else:
+        require(report["ok"], "当前站点未完全就绪，已阻止切换。请用 ./addp diagnose 排查，"
+                              "必要时停稳任务后执行 ./addp stop，再启动原模式。")
+    return current
+
+
+def change_mode(stack, target, check_only, interactive):
+    current = check_mode(stack, target)
+    if check_only:
+        print("预检通过，未修改站点。切换前请暂停提交并结束在途任务，入口会短暂不可用。")
+        return
+    if current == target:
+        print("已处于目标模式，服务和入口正常，无需切换。")
+        return
+    if interactive:
+        confirm(f"启动 {target}" if current == "stopped" else
+                f"切换到 {target}，入口会短暂不可用，请先暂停提交并结束在途任务")
+        check_owner(stack)
+        require(check_mode(stack, target) == current, "确认期间站点模式变化，请重新检查")
+    if current != "stopped":
+        print("正在切换，请保持任务暂停，入口会短暂不可用。", flush=True)
+    try:
+        switch(stack, target)
+        report = site_report(stack)
+        require(report["mode"] == target and report["ok"], "目标模式、服务健康或回环入口检查失败")
+    except (subprocess.CalledProcessError, OSError, ValueError, KeyError, SystemExit, KeyboardInterrupt) as error:
+        recovery = target if current == "stopped" else current
+        print(f"未确认 {target} 就绪。请保持任务暂停，执行 ./addp diagnose 并保留日志。"
+              f"排除故障并确认任务已结束后，必要时执行 ./addp stop，再执行 ./addp {recovery}。"
+              "不要删除卷、重新安装或使用升级恢复命令。", file=sys.stderr)
+        if isinstance(error, KeyboardInterrupt):
+            raise SystemExit(130) from None
+        raise
+    print(f"{target} 已就绪，回环入口 http://127.0.0.1:{report['port']}。请复核业务后恢复提交。")
+
+
 def switch(stack, mode):
     services = stack["services"]
     aliases = services["monolith"]["networks"]["isolated"]["aliases"]
@@ -1497,7 +1582,7 @@ def diagnosis(stack, rows):
             "port": port, "bound": bound, "ready": reachable, "services": details, "ok": ok}
 
 
-def site_report(stack):
+def site_rows(stack):
     ids = output("docker", "ps", "-aq", "--no-trunc", "--filter", f"label={LABEL}={stack['name']}").split()
     # Only request operational fields. Neither configuration nor probe logs belong in a report.
     template = ('{"name":{{json (index .Config.Labels "com.docker.compose.service")}},'
@@ -1506,7 +1591,11 @@ def site_report(stack):
                 '"restarts":{{.RestartCount}},"oom":{{.State.OOMKilled}},"exit":{{.State.ExitCode}},'
                 '"ports":{{json .NetworkSettings.Ports}}}')
     rows = output("docker", "inspect", "--type", "container", "--format", template, *ids) if ids else ""
-    return diagnosis(stack, [json.loads(line) for line in rows.splitlines()])
+    return [json.loads(line) for line in rows.splitlines()]
+
+
+def site_report(stack):
+    return diagnosis(stack, site_rows(stack))
 
 
 def diagnose(stack, as_json):
@@ -1553,6 +1642,65 @@ def bootstrap(stack, env, manifest=None):
     run(*command, env={**env, **settings})
 
 
+def menu():
+    require(sys.stdin.isatty() and sys.stdout.isatty(), "运维菜单需要交互式终端，脚本请指定子命令。")
+    actions = {"1": ("版本信息", ["version"])}
+    pending = (STATE / "upgrade-pending").exists()
+    if STATE.exists():
+        actions.update({
+            "2": ("服务状态", ["status"]),
+            "3": ("基础诊断", ["diagnose"]),
+            "4": ("停止本站点（独立扩展保持原状）", ["stop"]),
+        })
+        if pending:
+            print("上次升级未完成。请先停稳站点和扩展，核对本次备份。")
+            actions["7"] = ("停止独立扩展", ["extension"])
+            actions["9"] = ("恢复失败升级前的站点", ["restore", "--backup"])
+        else:
+            actions.update({
+                "5": ("启动或切换到单体", ["monolith"]),
+                "6": ("启动或切换到微服务", ["microservices"]),
+                "7": ("管理独立扩展", ["extension"]),
+            })
+            print("升级请从新版解包目录进入菜单。")
+    else:
+        actions["2"] = ("安装向导", ["wizard"])
+        actions["8"] = ("升级已停止的旧站点", ["upgrade", "--site"])
+    print("ADDP 运维菜单 · 每次执行一项 · q 退出")
+    for key, (label, _) in actions.items():
+        print(key, label)
+    while (choice := ask("选择操作：")) not in actions:
+        print("请按菜单编号选择。")
+    label, argv = actions[choice]
+    command = argv[0]
+    if command in ("upgrade", "restore"):
+        prompt = "旧站点目录" if command == "upgrade" else "本次升级备份目录"
+        path = ask(prompt + "：", keep_case=True)
+        require(path, "目录不能为空")
+        argv.append(path)
+        if ask("先做只读预检。通过后是否进入执行确认？[y/N]：") != "y":
+            argv.append("--check")
+    elif command == "extension":
+        name = ask("扩展（" + " / ".join(EXTENSIONS) + "）：")
+        action = "stop" if pending else ask("操作（install / start / stop / status）：")
+        require(name in EXTENSIONS and action in ("install", "start", "stop", "status"), "未知扩展或操作")
+        argv.extend([name, action])
+        if action != "status":
+            confirm(f"{name} {action}")
+    elif command in ("monolith", "microservices"):
+        if ask("默认只预检。通过后是否进入执行确认？[y/N]：") != "y":
+            argv.append("--check")
+    elif command == "stop":
+        confirm(label + "，请先结束在途任务")
+    return argv
+
+
+def confirm(message):
+    if ask(message + "。确认执行？[y/N]：") != "y":
+        print("已取消，未执行变更。")
+        raise SystemExit(0)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -1590,9 +1738,15 @@ def main():
     ext = commands.add_parser("extension", help="单独安装和管理计算运行时或 Business")
     ext.add_argument("name", choices=tuple(EXTENSIONS))
     ext.add_argument("action", choices=("install", "start", "stop", "status"))
-    for name in ("monolith", "microservices", "stop", "status"):
+    commands.add_parser("menu", help="交互式运维菜单")
+    for name in ("stop", "status"):
         commands.add_parser(name)
+    for name in ("monolith", "microservices"):
+        commands.add_parser(name).add_argument("--check", action="store_true", help="只预检，不切换")
     args = parser.parse_args()
+    interactive = args.command == "menu"
+    if interactive:
+        args = parser.parse_args(menu())
     if args.command == "wizard":
         require(sys.stdin.isatty() and sys.stdout.isatty(), "安装向导需要交互式终端，自动部署请使用 install。")
     require(sys.version_info >= (3, 11), "需要 Python 3.11 或更高版本")
@@ -1618,15 +1772,26 @@ def main():
     sys.path.insert(0, str(Path.cwd()))
     require(Path("images.json").is_file(), "请从解包后的站点目录执行，缺少 images.json。")
     with Path("images.json").open() as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit("站点正在执行其他操作，请等待完成后再试。") from None
         daemon = output("docker", "info", "--format", "{{.ID}}")
         if args.command == "upgrade":
+            if interactive and not args.check:
+                upgrade_site(args.site, daemon, env, True)
+                confirm(f"升级 {args.site}，将替换原站点并迁移数据库")
             return upgrade_site(args.site, daemon, env, args.check)
         if args.command == "restore":
             require(not STATE.is_symlink() and (STATE / "engine").read_text() == daemon, "站点引擎不匹配")
+            if interactive and not args.check:
+                restore_site(args.backup, daemon, True)
+                confirm(f"从 {args.backup} 恢复，将覆盖本次升级的全部平台卷和状态")
             return restore_site(args.backup, daemon, args.check)
         if (STATE / "upgrade-pending").exists():
-            require(args.command in ("stop", "status", "diagnose"), "上次升级未完成，禁止启动，请核对备份及迁移状态")
+            require(args.command in ("stop", "status", "diagnose", "version") or
+                    (args.command == "extension" and args.action in ("status", "stop")),
+                    "上次升级未完成，禁止启动，请核对备份及迁移状态")
         if args.command == "preflight":
             return install(args, env, daemon)
         if args.command in ("install", "wizard"):
@@ -1644,6 +1809,8 @@ def main():
             show_version(args, stack)
         elif args.command == "diagnose":
             diagnose(stack, args.json)
+        elif args.command in ("monolith", "microservices"):
+            change_mode(stack, args.command, args.check, interactive)
         elif args.command == "status":
             print("Components:", "core", *stack["x-addp-components"], flush=True)
             run(*COMPOSE, "ps", "-a")
@@ -1668,6 +1835,8 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except KeyboardInterrupt:
+        raise SystemExit(130) from None
     except (OSError, ValueError, tarfile.TarError, KeyError) as error:
         raise SystemExit(str(error)) from None
     except subprocess.CalledProcessError as error:
