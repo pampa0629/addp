@@ -18,6 +18,7 @@ from .geometric_operators import (
 )
 from .building_fusion import building_fusion, OPERATORS as FUSION_OPERATORS
 from .building_split import OPERATORS as SPLIT_OPERATORS
+from .building_roof_sections import OPERATORS as ROOF_SECTION_OPERATORS
 from .building_regularize import building_regularize, OPERATORS as BUILDING_OPERATORS
 from .spatial_relations import contains, intersects, distance_to
 from .properties_operators import get_area, get_length, get_bounds
@@ -68,6 +69,7 @@ for ops_dict in [
     BUILDING_OPERATORS,
     FUSION_OPERATORS,
     SPLIT_OPERATORS,
+    ROOF_SECTION_OPERATORS,
     SPATIAL_OPERATORS,
     PROPERTIES_OPERATORS,
     FORMAT_OPERATORS,
