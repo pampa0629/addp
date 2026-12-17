@@ -102,6 +102,8 @@ Release/T2 按实际消费方处理模块内的专属输入。System Cleanup 的
 | `Frontend CI registration`／`make test-frontend-ci-registration` | Ubuntu24.04／10分钟，Runner Python3；所有Platform事件无路径或矩阵跳过。 |
 | `Execution online CI runner`／`make test-execution-online-ci-runner` | 独立确定性Graph/Cleanup编排、准入／报告／恢复／登记T0/T1，不启动产品／DB／T4；输入闭包、push/PR及schedule/manual选择沿统一检查，跳过须 `selected:false`。 |
 
+Execution 引用 Online 分派器时，`compose-public-origin` 的 Hosted 命令声明不代表执行该观察器。独立读取、导入或直接执行观察器仍触发 Execution。Platform 通过 `test-online-runner` 保留公开入口登记和 `test-protection-deployment-runner`，Hosted 场景沿原入口执行。
+
 固定 Redis HTTP 夹具、Notebook 存储编排及其 Go 探针、Online 全量登记由 Platform consistency 的 `make test-online-runner` 执行一次。它们的源码、测试和构建输入仍走 PR／push 的完整平台检查，定时和手工运行也执行。独立 Execution online 作业继续检查 Graph/Cleanup 与相关观察器和分发，使用同一 Make 入口与 10 分钟预算。在有比较基线的 PR、主线推送和定时检查中，`manager/docs/` 下的 Markdown 仅在该入口或其依赖实际读取时触发此作业。其他变更文件独立判断。两个作业分别报告实际结论。任一受影响作业失败或取消时，沿该作业继续核验。
 
 Platform consistency 对已识别的后端、前端、曲率夹具、栅格直方图、外部格式和指定 Go 测试专项，在 Git 空白检查后直接核对当前 Python 登记、镜像脚本语法和构建登记。构建登记脚本由平台预检验证，单改该脚本不启动 System、Develop、Transfer 的 Go T1。选择器专项按下述输入范围运行对应测试。发布事务和 Python、构建登记自身的模拟测试留给完整预检。完整范围和未知范围执行完整预检。本地完整入口不变。完整预检运行 `make test-platform-preflight`，仅用 Git、Bash、Make、Python 核 Python 作业登记、发布事务、构建登记和影响选择。PR 和主线推送若只修改 Common 的 client、execution、engine/plugin 或 System internal/api 包直属的 Go 测试文件，Git 空白检查和预检成功后结束本作业。Go workspace 与直接消费这些测试的实库作业仍独立选路。混合生产输入、脚本、登记或其他包时保留原检查。完整范围在预检成功后准备 Go、Node、Swagger 和前端依赖，再跑 `make test-platform-checks`。本地 `make test-platform` 先核 Node 主版本，再按同序各执行一次。前置失败摘要为 `preflight`，完整检查未运行。
@@ -140,6 +142,8 @@ PR 和主线推送若仅改动单体安装脚本或构建登记单测（`scripts
 新增独立的 `package-monolith-release` 入口时，若根 Makefile 仅在站点打包目标后增加该目标、对应的 `.PHONY` 和调用 `monolith/deployment.py release` 的命令，且原有入口未引用它，仍由上述构建登记和指南检查覆盖。可同时修改 `monolith/addp`、安装脚本、构建登记实现和单测、部署指南。模块选路保留显式登记的输入，其他业务作业不因这次打包登记启动。混入业务或编排文件时恢复原有模块选路。产品镜像独立比较构建输入，新增打包目标本身不改变微服务镜像，其他镜像输入照常选取。共享 Make 设置、已有目标、执行依赖或文件模式改变时保留原检查。
 
 PR 和主线推送只涉及已核对的 Console、Manager、System、Develop 页面、组件、API 和本地前端用例，或 Basic 资源树、引擎审批等前端输入时，Platform consistency 在空白检查及平台预检后，只准备根版本 Node 并执行 `make test-common-frontend`。Manager 预览说明可随页面修改，中英文词条变动时加验 IMG 浏览器定位文案。独立前端登记、模块测试与构建、IAM 等直接门禁仍按完整差异选择。Online 场景与夹具、工具链、其他平台消费者的输入或后端混合变更保留完整检查。没有比较基线时不启用该精简范围。
+
+Console 挂载其他模块的页面并复用部分浏览器夹具。System 的根级 `e2e/*.e2e.js`、Manager 和 Develop 的根级 `e2e/*.spec.js` 或 `*.spec.mjs` 由所属模块验证。只有在基线和当前版本都查不到前端引用时，矩阵才从 Console 的输入中排除这些独立用例。共享夹具、页面、Online 目录和混合改动中的其他输入仍按原规则验证。
 
 完整 Platform consistency 通过 `make test-platform-checks` 首先执行 `make test-common-frontend`，使用根 Node 版本，失败即终止该作业。本地可用同一入口单独验证共享前端契约。纯文档快检按已有选路执行。PR、主线推送和有基线的定时检查复用文档 T0 与书稿的纯变更判定，命中时不分配 Frontend CI registration Runner，原文档或书稿门禁照常执行。混入前端或 CI 输入时仍校验前端登记。System Cleanup PG实际消费Hosted唯一观察器，须经 `ADDP_T2_INPUT_FILES` 登记观察器／支持／机器契约；改名同步真消费者，无旧别名。
 
