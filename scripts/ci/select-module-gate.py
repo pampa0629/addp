@@ -839,6 +839,16 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
             return None
         return tree
     if path == CHANGE_SELECTOR:
+        if consumer in {"runtime", "frontend-matrix", "frontend-paths", "platform-python",
+                        "platform-checks", "go-workspace"}:
+            # Platform does not set Release selection. Compare the shared
+            # body, signature and every fallback, including any else branch.
+            for node in tree.body:
+                if isinstance(node, ast.FunctionDef) and node.name == "affected_modules":
+                    node.body = [stmt for stmt in node.body if not (
+                        isinstance(stmt, ast.If) and not stmt.orelse
+                        and isinstance(stmt.test, ast.Name) and stmt.test.id == "release_selection"
+                    )]
         # Platform and test-changed evaluate these predicates directly. The
         # runtime, Release and matrix commands never use them to filter files.
         predicates = {"documentation_only", "external_table_format_only"}
@@ -1591,14 +1601,6 @@ def frontend_change_selector_unchanged(repository: Path, base: str, head: str, *
         if any(isinstance(ref, ast.Name) and ref.id == "selector_checks_only" for ref in ast.walk(source_tree)):
             return False
         if matrix:
-            # Platform does not set Release selection. Compare the shared
-            # body, signature and every fallback, including any else branch.
-            for node in source_tree.body:
-                if isinstance(node, ast.FunctionDef) and node.name == "affected_modules":
-                    node.body = [stmt for stmt in node.body if not (
-                        isinstance(stmt, ast.If) and not stmt.orelse
-                        and isinstance(stmt.test, ast.Name) and stmt.test.id == "release_selection"
-                    )]
             # The frontend caller checks the actual path list against Git
             # before disregarding packaging-only changes.
             packaging = {"standalone_package_only", "standalone_release_added", "module_paths_between"}
