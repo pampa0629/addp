@@ -72,13 +72,6 @@ MODULE_DOCUMENTATION = frozenset({
     "system/CLAUDE.md",
     "common-frontend/docs/components/资源定位与树组件.md",
 })
-# Reviewed module guides have no directory-wide database consumer.
-MODULE_GUIDES = frozenset(f"{owner}/CLAUDE.md" for owner in {
-    "agent", "asset", "business", "catalog", "common-frontend", "common-python", "console",
-    "copilot", "develop", "engines", "gateway", "graph", "inference", "manager", "meta",
-    "model", "monitor", "nginx", "ontology", "orchestrator", "portal", "quality", "scripts",
-    "security", "service", "standard", "transfer", "workbench",
-})
 SUPERMAP_TABLE_SESSION = "common/engine/plugins/supermap_workflow/"
 SUPERMAP_TABLE_INPUTS = frozenset(SUPERMAP_TABLE_SESSION + filename for filename in (
     "table_session.go", "table_session_test.go",
@@ -354,10 +347,17 @@ def documentation_only(files: list[str], *, standalone: bool = True) -> bool:
         return True
     if len(files) == 1 and files[0] in DOCUMENTATION_GATES:
         return True
+    # Only reviewed module guides, never arbitrary Markdown or nested fixtures.
+    guides = {
+        "agent", "asset", "business", "catalog", "common-frontend", "common-python", "console",
+        "copilot", "develop", "engines", "gateway", "graph", "inference", "manager", "meta",
+        "model", "monitor", "nginx", "ontology", "orchestrator", "portal", "quality", "scripts",
+        "security", "service", "standard", "transfer", "workbench",
+    }
     return bool(files) and all(
         path in {"AGENTS.md", "CLAUDE.md", "docs/projects/hunan-bigdata/AGENTS.md",
                  "docs/projects/guoneng/AGENTS.md"} or path in MODULE_DOCUMENTATION
-        or path in MODULE_GUIDES
+        or (path.endswith("/CLAUDE.md") and path.rpartition("/")[0] in guides)
         or (path.startswith(NARRATIVE_DOCUMENTATION) and path.endswith(".md"))
         for path in files
     )
@@ -1190,7 +1190,7 @@ def affected_modules(
     owner_files = files
     if release_selection:
         owner_files = [path for path in files if not path.startswith("business/trino/")
-                       and path not in MODULE_GUIDES
+                       and path not in {"security/CLAUDE.md", "transfer/CLAUDE.md"}
                        and not (path.startswith("manager/docs/") and path.endswith(".md"))]
     affected = {
         path.split("/", 1)[0]
