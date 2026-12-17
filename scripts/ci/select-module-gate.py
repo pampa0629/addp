@@ -1816,6 +1816,14 @@ def select_owner_go_runners(repository: Path, environment: dict[str, str]) -> No
                 matches.update(iam_inputs)
             selected = not base or bool(matches)
             reason = ", ".join(sorted(matches)) if matches else ("full run" if selected else "no consumed input changed")
+            if (selected and event == "push" and environment.get("GITHUB_REF") == "refs/heads/main"
+                    and base and base == environment.get("ADDP_CI_BEFORE")
+                    and (source := environment.get(f"ADDP_CI_PR_{owner}_go"))):
+                selected = False
+                reason = f"reused successful same-tree PR job {source}"
+                if summary := environment.get("GITHUB_STEP_SUMMARY"):
+                    with Path(summary).open("a") as stream:
+                        print(f"- {owner} Go T1: {reason}", file=stream)
             print(f"{owner} Go CI runner {'selected' if selected else 'skipped'}: {reason}.")
             print(f"{owner}={str(selected).lower()}", file=output)
 

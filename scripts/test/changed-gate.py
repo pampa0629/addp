@@ -1376,6 +1376,18 @@ def main() -> int:
                     selector = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
                     if selector["frontend_change_selector_unchanged"](repository, base, head):
                         files.remove("scripts/test/changed-gate.py")
+                # Only the unforced Connect selector reads this list. A verified
+                # full PR run covers every input in this exact merge.
+                if (files and os.environ.get("ADDP_CI_EVENT") == "push"
+                        and os.environ.get("GITHUB_REF") == "refs/heads/main"
+                        and base == os.environ.get("ADDP_CI_BEFORE") and head == os.environ.get("ADDP_CI_HEAD")
+                        and (source := os.environ.get("ADDP_CI_PR_connect"))):
+                    message = f"Connect CDC authorization: reused successful same-tree PR job {source}"
+                    print(message, file=sys.stderr)
+                    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+                        with Path(summary).open("a") as stream:
+                            print(f"- {message}", file=stream)
+                    return 0
             elif not os.environ.get("ADDP_CI_OUTPUT_KEY") and "scripts/test/changed-gate.py" in files:
                 # Production Owner uses the default output of the Platform path selector.
                 selector = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))

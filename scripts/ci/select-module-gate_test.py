@@ -2732,6 +2732,31 @@ class SelectModuleGateTest(unittest.TestCase):
                     outputs = selected_outputs(registration=not backend_only)
                     self.assertEqual(outputs, {key: str(key in expected).lower() for key in keys})
 
+            covered = self.push("common/client/transfer_cdc_covered.go")
+            summary = Path(work) / "summary"
+            covered.update(GITHUB_REF="refs/heads/main", GITHUB_STEP_SUMMARY=str(summary),
+                           ADDP_CI_PR_BASE=covered["ADDP_CI_BEFORE"],
+                           ADDP_CI_PR_system_go="url/system", ADDP_CI_PR_connect="url/connect")
+            for updates, expected in (
+                ({}, {"develop", "transfer"}),
+                ({"ADDP_CI_PR_connect": ""}, {"develop", "transfer", "connect"}),
+                ({"ADDP_CI_PR_system_go": ""}, go_jobs),
+                ({"ADDP_CI_BEFORE": "0" * 40}, keys),
+                ({"GITHUB_REF": "refs/heads/other"}, keys),
+                ({"ADDP_CI_EVENT": "pull_request"}, keys),
+                ({"ADDP_CI_EVENT": "schedule"}, keys),
+                ({"ADDP_CI_EVENT": "workflow_dispatch"}, keys),
+            ):
+                with self.subTest(coverage=updates):
+                    summary.unlink(missing_ok=True)
+                    result = select(covered | updates)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                    self.assertEqual({key for key in keys if outputs[key] == "true"}, expected)
+                    report = summary.read_text() if summary.exists() else ""
+                    for key in ("system", "connect"):
+                        self.assertEqual("url/" + key in report, key not in expected)
+
             release_change = self.push("scripts/prod/release-images.py")
             release_change["ADDP_CI_PR_BASE"] = release_change["ADDP_CI_BEFORE"]
             for event_name, expected in (

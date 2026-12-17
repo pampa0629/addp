@@ -848,7 +848,16 @@ jobs:
           java-version: "17"
 
       - name: Verify the released Connect image and PostgreSQL capture cutoff
+        id: connect-gate
         run: make test-transfer-connect-management
+
+      - name: Summarize Connect CDC authorization
+        if: always()
+        uses: ./.github/actions/ci-gate-summary
+        with:
+          gate: Connect CDC authorization
+          status: ${{ job.status }}
+          gate-outcome: ${{ steps.connect-gate.outcome }}
 
   product-build:
     name: Product binary build
