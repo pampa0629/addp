@@ -303,13 +303,13 @@ class ComposePublicOriginOnlineTest(unittest.TestCase):
             "manager-backend": container("manager-backend", env=["SERVICE_HOST=manager-backend", "SYSTEM_URL=http://system-backend:8180", "META_URL=http://meta-backend:8082", "POSTGRES_HOST=postgres", "POSTGRES_DB=addp_online", "REDIS_HOST=redis", "MINIO_ENDPOINT=minio:9000", "SECURITY_URL=http://security-backend:8194"]),
             "manager-frontend": container("manager-frontend"),
             "security-backend": container("security-backend", env=["SERVICE_HOST=security-backend", "SYSTEM_URL=http://system-backend:8180", "POSTGRES_HOST=postgres", "POSTGRES_DB=addp_online"]),
-            "transfer-backend": container("transfer-backend", env=["SERVICE_HOST=transfer-backend", "SYSTEM_URL=http://system-backend:8180", "META_URL=http://meta-backend:8082", "POSTGRES_HOST=postgres", "POSTGRES_DB=addp_online", "REDIS_HOST=redis", "INFRA_KAFKA_BOOTSTRAP_SERVERS=platform-broker:29092", "KAFKA_CONNECT_URL=http://kafka-connect:8083", "SECURITY_URL=http://security-backend:8194"]),
+            "transfer-backend": container("transfer-backend", env=["SERVICE_HOST=transfer-backend", "SYSTEM_URL=http://system-backend:8180", "META_URL=http://meta-backend:8082", "POSTGRES_HOST=postgres", "POSTGRES_DB=addp_online", "INFRA_KAFKA_BOOTSTRAP_SERVERS=platform-broker:29092", "KAFKA_CONNECT_URL=http://kafka-connect:8083", "SECURITY_URL=http://security-backend:8194"]),
             "transfer-frontend": container("transfer-frontend"),
-            "orchestrator-backend": container("orchestrator-backend", env=["SERVICE_HOST=orchestrator-backend", "SYSTEM_URL=http://system-backend:8180", "POSTGRES_HOST=postgres", "POSTGRES_DB=addp_online", "REDIS_HOST=redis"]),
+            "orchestrator-backend": container("orchestrator-backend", env=["SERVICE_HOST=orchestrator-backend", "SYSTEM_URL=http://system-backend:8180", "POSTGRES_HOST=postgres", "POSTGRES_DB=addp_online"]),
             "orchestrator-frontend": container("orchestrator-frontend"),
             "workbench-backend": container("workbench-backend", env=["SERVICE_HOST=workbench-backend", "SYSTEM_URL=http://system-backend:8180", "POSTGRES_HOST=postgres", "POSTGRES_DB=addp_online"]),
             "asset-backend": container("asset-backend", env=["SERVICE_HOST=asset-backend", "SYSTEM_URL=http://system-backend:8180", "POSTGRES_HOST=postgres", "POSTGRES_DB=addp_online"]),
-            "portal-backend": container("portal-backend", env=["SERVICE_HOST=portal-backend", "SYSTEM_URL=http://system-backend:8180", "ASSET_URL=http://asset-backend:8183", "REDIS_HOST=redis"]),
+            "portal-backend": container("portal-backend", env=["SERVICE_HOST=portal-backend", "SYSTEM_URL=http://system-backend:8180", "ASSET_URL=http://asset-backend:8183"]),
             "workbench-frontend": container("workbench-frontend"),
             "portal-frontend": container("portal-frontend"),
             "addp-nginx": container("addp-nginx", {
@@ -319,6 +319,17 @@ class ComposePublicOriginOnlineTest(unittest.TestCase):
         }
         docker_json.side_effect = lambda *args: fixtures[args[-1]]
         MODULE.assert_platform_ports()
+        for name in ("transfer-backend", "orchestrator-backend", "portal-backend"):
+            config = fixtures[name][0]["Config"]
+            for key in ("REDIS_HOST", "REDIS_PORT", "REDIS_PASSWORD", "REDIS_DB"):
+                with self.subTest(name=name, key=key), patch.dict(config, Env=[*config["Env"], f"{key}=unexpected"]):
+                    with self.assertRaisesRegex(MODULE.AcceptanceError, f"{name}.*Redis"):
+                        MODULE.assert_platform_ports()
+        for name in ("gateway", "manager-backend"):
+            config = fixtures[name][0]["Config"]
+            with self.subTest(name=name), patch.dict(config, Env=[v for v in config["Env"] if not v.startswith("REDIS_HOST=")]):
+                with self.assertRaisesRegex(MODULE.AcceptanceError, "REDIS_HOST"):
+                    MODULE.assert_platform_ports()
         ports = fixtures["addp-nginx"][0]["HostConfig"]["PortBindings"]
         tile = ports.pop("8046/tcp")
         with self.assertRaisesRegex(MODULE.AcceptanceError, "addp-nginx published unexpected host ports"):
@@ -373,12 +384,13 @@ class ComposePublicOriginOnlineTest(unittest.TestCase):
             MODULE.assert_platform_ports()
         fixtures["transfer-backend"][0]["State"]["Health"]["Status"] = "healthy"
         transfer_env = fixtures["transfer-backend"][0]["Config"]["Env"]
+        broker_index = transfer_env.index("INFRA_KAFKA_BOOTSTRAP_SERVERS=platform-broker:29092")
         for wrong_broker in ("localhost:19092", "redpanda:29092", "platform-broker:19092"):
             with self.subTest(broker=wrong_broker):
-                transfer_env[6] = f"INFRA_KAFKA_BOOTSTRAP_SERVERS={wrong_broker}"
+                transfer_env[broker_index] = f"INFRA_KAFKA_BOOTSTRAP_SERVERS={wrong_broker}"
                 with self.assertRaisesRegex(MODULE.AcceptanceError, "Transfer INFRA_KAFKA_BOOTSTRAP_SERVERS"):
                     MODULE.assert_platform_ports()
-        transfer_env[6] = "INFRA_KAFKA_BOOTSTRAP_SERVERS=platform-broker:29092"
+        transfer_env[broker_index] = "INFRA_KAFKA_BOOTSTRAP_SERVERS=platform-broker:29092"
         fixtures["manager-backend"][0]["State"]["Health"]["Status"] = "unhealthy"
         with self.assertRaises(MODULE.AcceptanceError):
             MODULE.assert_platform_ports()
