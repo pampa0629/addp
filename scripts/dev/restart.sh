@@ -5,7 +5,7 @@ restart_started_at=$(date +%s)
 
 # 使用说明
 show_usage() {
-  echo "用法: $0 [-all] [-system] [-manager] [-meta] [-transfer] [-orchestrator] [-develop] [-service] [-monitor] [-gateway] [-model] [-quality] [-security] [-asset] [-catalog] [-ontology] [-workbench] [-portal] [-inference] [-geopython-workflow] [-math-workflow] [-model3d-workflow] [-pointcloud-workflow] [-document-workflow] [-supermap-workflow] [-copilot] [-agent] [-spark-workflow] [-jupyter] [-duckdb]"
+  echo "用法: $0 [-all] [-system] [-manager] [-meta] [-transfer] [-orchestrator] [-develop] [-service] [-monitor] [-gateway] [-model] [-quality] [-security] [-asset] [-catalog] [-ontology] [-workbench] [-portal] [-inference] [-geopython-workflow] [-math-workflow] [-model3d-workflow] [-pointcloud-workflow] [-document-workflow] [-ai-workflow] [-supermap-workflow] [-copilot] [-agent] [-spark-workflow] [-jupyter] [-duckdb]"
   echo ""
   echo "选项:"
   echo "  无参数        等同 -all，同步文档并按完整构建指纹增量编译"
@@ -35,6 +35,7 @@ show_usage() {
   echo "  -model3d-workflow  重启 Model3D Workflow Engine (Python 服务)"
   echo "  -pointcloud-workflow 重启 PointCloud Workflow Engine (原生 Python/PDAL runtime)"
   echo "  -document-workflow 重启 Document Workflow Engine (原生 Python/LibreOffice runtime)"
+  echo "  -ai-workflow       重启 AI Workflow Engine (需配置独立服务身份)"
   echo "  -supermap-workflow 重启 SuperMap Workflow Engine (C++ Docker runtime，需先构建基础镜像)"
   echo "  -copilot     重启 Copilot Backend (Python 服务)"
   echo "  -agent       重启 Agent Backend (Python 服务)"
@@ -93,6 +94,7 @@ fi
 export MODEL3D_WORKFLOW_PORT="${MODEL3D_WORKFLOW_PORT:-8101}"
 export POINTCLOUD_WORKFLOW_PORT="${POINTCLOUD_WORKFLOW_PORT:-8102}"
 export DOCUMENT_WORKFLOW_PORT="${DOCUMENT_WORKFLOW_PORT:-8105}"
+export AI_WORKFLOW_PORT="${AI_WORKFLOW_PORT:-8106}"
 export SUPERMAP_WORKFLOW_PORT="${SUPERMAP_WORKFLOW_PORT:-8103}"
 
 # 自动生成服务 URL（与 start.sh 保持一致）
@@ -154,7 +156,7 @@ for arg in "$@"; do
     -all)
       RESTART_ALL=true
       ;;
-    -system|-manager|-meta|-transfer|-orchestrator|-develop|-service|-monitor|-gateway|-standard|-model|-quality|-security|-asset|-ontology|-catalog|-workbench|-portal|-graph|-inference|-geopython-workflow|-math-workflow|-model3d-workflow|-pointcloud-workflow|-document-workflow|-supermap-workflow|-copilot|-agent|-spark-workflow|-jupyter|-duckdb)
+    -system|-manager|-meta|-transfer|-orchestrator|-develop|-service|-monitor|-gateway|-standard|-model|-quality|-security|-asset|-ontology|-catalog|-workbench|-portal|-graph|-inference|-geopython-workflow|-math-workflow|-model3d-workflow|-pointcloud-workflow|-document-workflow|-ai-workflow|-supermap-workflow|-copilot|-agent|-spark-workflow|-jupyter|-duckdb)
       module="${arg#-}"  # 移除前导的 -
       [[ " ${RESTART_MODULES[*]} " == *" $module "* ]] || RESTART_MODULES+=("$module")
       ;;
@@ -169,6 +171,9 @@ if [ "$RESTART_ALL" = true ] && [ ${#RESTART_MODULES[@]} -gt 0 ]; then
   echo "❌ -all 不能与模块参数同时使用" >&2
   exit 1
 fi
+
+# 停止任何服务之前核对可选运行时的身份配置。
+addp_select_ai_workflow "$RESTART_ALL" "${RESTART_MODULES[@]}" >/dev/null || exit 1
 
 if [ "${ADDP_ONLINE_HOSTED:-0}" != 1 ] && addp_selects_transfer_workers "$RESTART_ALL" "${RESTART_MODULES[@]}"; then
   python3 "${SCRIPT_DIR}/process-metrics-launch.py" --check-native-cdc-secret "$ROOT_DIR" || exit 1

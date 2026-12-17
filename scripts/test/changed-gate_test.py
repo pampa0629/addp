@@ -284,6 +284,7 @@ class ChangedGateTest(unittest.TestCase):
         self.assertEqual({"supermap_workflow"}, selected(["scripts/test/supermap-sgm-probe.py"], "schedule", based_schedule=True))
         self.assertEqual({"geopython_workflow"}, selected(["engines/geopython-workflow/operators/netcdf.py"]))
         self.assertEqual(set(), selected(["common/format/plugins/netcdf/plugin.go"]))
+        self.assertEqual({"ai_workflow"}, selected(["scripts/dev/ai-workflow.sh"]))
         self.assertEqual({"ai_workflow"}, selected(["engines/ai-workflow/segmentation.py"]))
         self.assertEqual({"ai_workflow"}, selected(["engines/ai-workflow/requirements.txt"], "schedule", based_schedule=True))
         self.assertEqual(python_jobs, selected(["common-python/pyproject.toml"]))

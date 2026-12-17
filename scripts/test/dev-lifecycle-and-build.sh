@@ -646,7 +646,7 @@ import subprocess
 import sys
 
 repository, temporary = map(Path, sys.argv[1:])
-runtimes = ('spark-workflow', 'geopython-workflow', 'pointcloud-workflow', 'document-workflow', 'model3d-workflow',
+runtimes = ('spark-workflow', 'geopython-workflow', 'pointcloud-workflow', 'document-workflow', 'model3d-workflow', 'ai-workflow',
             'math-workflow', 'supermap-workflow', 'jupyter', 'copilot', 'agent', 'duckdb')
 cases = [(name, args, failure) for name, args, failure in (
     ('all', ['-all'], ''), ('default', [], ''),
@@ -657,6 +657,9 @@ cases = [(name, args, failure) for name, args, failure in (
     ('cdc-hosted-transfer', ['-transfer'], ''),
     ('selected', ['-system', '-asset', '-meta'], ''), ('single', ['-system'], ''),
     ('mixed', ['-system', '-pointcloud-workflow', '-pointcloud-workflow'], ''),
+    ('ai-missing', ['-ai-workflow'], 'ai-missing'),
+    ('ai-short', ['-ai-workflow', '-system'], 'ai-short'),
+    ('ai-short-all', ['-all'], 'ai-short'),
     ('runtime-union', ['-pointcloud-workflow', '-document-workflow'], ''),
     ('python-union', ['-copilot', '-agent', '-copilot'], ''),
     ('python-mixed', ['-system', '-copilot'], ''),
@@ -673,7 +676,7 @@ for runtime in runtimes:
     cases += [(runtime, ['-' + runtime], ''),
               (runtime + '-stop-failure', ['-' + runtime], 'stop'),
               (runtime + '-prepare-failure', ['-' + runtime], runtime)]
-for runtime in (*runtimes[:5], 'agent', 'copilot'):
+for runtime in (*runtimes[:6], 'agent', 'copilot'):
     cases.append((runtime + '-prepare-failure-all', ['-all'], runtime))
 
 for name, args, failure in cases:
@@ -790,6 +793,7 @@ case "$FAIL_PHASE" in coverage) exit 1;; coverage-error) exit 2;; esac
     env['ADDP_ONLINE_HOSTED'] = '1' if name == 'cdc-hosted-transfer' else '0'
     env.update(ADDP_DATABASE_RUNTIME_USER='fixture-runtime', ADDP_DATABASE_RUNTIME_PASSWORD='fixture-password',
                FIXTURE_SERVICE_CLIENT_SECRET='synthetic', ADDP_ONLINE_HOST='0', PATH=str(root / 'tools') + os.pathsep + env['PATH'], FIXTURE_ROOT=str(root),
+               AI_WORKFLOW_SERVICE_CLIENT_SECRET={'ai-missing': '', 'ai-short': 'short-fixture'}.get(failure, 'x'*32),
                FIXTURE_RUNTIMES=' '.join(runtimes), FAIL_PHASE=failure,
                ALLOW_SWAGGER_FAILURE='1', SWAGGER_COVERAGE_WARN_ONLY='1',
                MEILISEARCH_PORT='17700', SERVICE_HOST='localhost')
@@ -798,6 +802,12 @@ case "$FAIL_PHASE" in coverage) exit 1;; coverage-error) exit 2;; esac
     assert (result.returncode != 0) == bool(failure), (name, result.stdout + result.stderr)
     assert not (root / 'go-calls').exists(), 'restart must not clear the global Go cache'
     assert all(p.stat().st_mtime_ns == 1_600_000_000_000_000_000 for p in sources), 'source timestamps changed'
+    if failure.startswith('ai-'):
+        assert 'AI_WORKFLOW_SERVICE_CLIENT_SECRET' in result.stderr, (name, result.stderr)
+        assert 'short-fixture' not in result.stdout + result.stderr
+        assert not (root / 'events').exists(), (name, 'restart stopped services before validating AI identity')
+        assert all((root / (runtime + '.active')).exists() for runtime in runtimes)
+        continue
     if failure.startswith('cdc-'):
         assert '.dev-state/transfer-continuous-worker.key' in result.stderr, (name, result.stderr)
         assert 'disposable-continuous-worker-fixture' not in result.stderr, name
@@ -1772,7 +1782,10 @@ end = source.index('\nstart_selected_runtimes\n', start)
 phase = source[start:end]
 assert source.index('✓ 后端就绪检查通过，选定 Worker 进程存活') < start < end < source.index('# 6. 启动 Gateway')
 rows = re.findall(r'"(\w+)\|(START_\w+)\|(\w+)\|([\w-]+)"', phase)
-assert len(rows) == 11
+assert sorted(name for name, *_ in rows) == sorted((
+    'duckdb', 'geopython', 'math', 'model3d', 'pointcloud', 'document', 'ai',
+    'supermap', 'spark', 'jupyter', 'copilot', 'agent',
+))
 assert {name for name, *_ in rows} == set(re.findall(r'^start_runtime_(\w+)\(\) \(', source, re.M))
 for mode in ('all', 'selected', 'none', 'failure'):
     workspace = temp / ('runtime-' + mode)
