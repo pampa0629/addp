@@ -753,7 +753,10 @@ def frontend_workflow_unchanged(repository: Path, base: str, head: str) -> bool:
         return False
     old, new = before.pop("jobs", {}), after.pop("jobs", {})
     scope = "platform-build-scope"
-    if (before != after or not old.get(scope) or old.get(scope) != new.get(scope)
+    # A cumulative diff may also contain unrelated selector edits. Only the
+    # two upstream outputs used by the registration guards must stay stable.
+    changed = changed_platform_outputs(old.get(scope, {}), new.get(scope, {}))
+    if (before != after or changed is None or changed & {"frontend_scope", "image_control"}
             or old.get("frontend-deterministic") != new.get("frontend-deterministic")
             or old.get("frontend-deterministic", {}).get("needs") != "frontend-ci-registration"):
         return False
@@ -764,6 +767,10 @@ def frontend_workflow_unchanged(repository: Path, base: str, head: str) -> bool:
     if previous.get("if") == guarded:
         previous, current = current, previous
     if previous.get("needs") != scope or previous.get("if") != guard or current.get("if") != guarded:
+        return False
+    if changed and re.search(r"\bneeds\b", json.dumps({
+        key: value for key, value in previous.items() if key not in {"if", "needs"}
+    })):
         return False
     # Moving the same image-only predicate upstream leaves ordinary PRs
     # and pushes with the exact original event and comparison base.
