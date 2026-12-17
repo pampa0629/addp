@@ -119,6 +119,7 @@ PR 和主线推送仅修改 DEM 平均、剖面、平面或切向曲率的 Onlin
 仅修改 `scripts/ci/select-module-gate.py` 中不影响前端输入的逻辑、`scripts/test/changed-gate.py` 中的文档判定、选择器专项判定或 Go workspace、Runtime 独立命令的函数体，`scripts/ci/check-online-ci-registration.py` 及这三个脚本的配套单测时，允许同时更新本规范。Platform consistency 统一承接前端登记，无需独立前端登记 Runner，内部按以下范围执行。
 
 - 单独修改模块选路或变更范围的单测，预检只追加对应测试。两份单测一起改动时保留完整选择器预检。以上情况在预检后只跑前端登记。
+- 前端登记改动经比较确认不影响矩阵选路时，保留镜像、模块、变更范围三组选路测试和完整前端登记。混入模块或变更范围选择器实现时，追加相应实现的登记与接线验证。工作流本身或 Online 登记同时变化时保留完整组合。
 - 仅改 Online 登记或其单测，预检追加变更范围测试以覆盖曲率选择，随后保留 Online 登记和单测。
 - 修改模块或变更范围选择器实现，可同时修改两者的测试。预检保留镜像、模块和变更范围测试。随后核对 Online、T2 真实登记，验证 Execution 选路、Release/T2 选路接线及平台作业启动条件。改到变更范围实现时，追加 Common 容量、System 清理和 Manager 实库归属测试，其中 System 清理测试已含完整 T2 登记校验，无需再次执行。
 - 混入 Online 登记改动、缺少或无法识别专项标记时，保留完整选择器预检、Online 和 T2 登记测试及模块门禁测试。
@@ -145,6 +146,8 @@ PR 和主线推送只涉及已核对的 Console、Manager、System、Develop 页
 
 Console 挂载其他模块的页面并复用部分浏览器夹具。System 的根级 `e2e/*.e2e.js`、Manager 和 Develop 的根级 `e2e/*.spec.js` 或 `*.spec.mjs` 由所属模块验证。只有在基线和当前版本都查不到前端引用时，矩阵才从 Console 的输入中排除这些独立用例。共享夹具、页面、Online 目录和混合改动中的其他输入仍按原规则验证。
 
+System 日志浏览器专项沿用 `make test-system-frontend`。PR、主线推送或有基线的定时差异只修改 `system/frontend/e2e/` 下的 `module-runtime-logs.e2e.js`、`module-log-sources.e2e.js`、`module-log-pipeline.e2e.js` 其中一份，且两端均为无其他前端引用的普通文件时，通过 `SYSTEM_FRONTEND_BROWSER_ARGS` 执行该文件全部用例，保留完整单元测试和构建。新增、删除、改名、混合变更、共享夹具及无有效范围时保留完整浏览器门禁。专项作业名带文件名，主线只复用同树、同文件、同命令的成功结果。定时验证不能把专项作业当作完整浏览器覆盖。
+
 完整 Platform consistency 通过 `make test-platform-checks` 首先执行 `make test-common-frontend`，使用根 Node 版本，失败即终止该作业。本地可用同一入口单独验证共享前端契约。纯文档快检按已有选路执行。PR、主线推送和有基线的定时检查复用文档 T0 与书稿的纯变更判定，命中时不分配 Frontend CI registration Runner，原文档或书稿门禁照常执行。混入前端或 CI 输入时仍校验前端登记。System Cleanup PG实际消费Hosted唯一观察器，须经 `ADDP_T2_INPUT_FILES` 登记观察器／支持／机器契约；改名同步真消费者，无旧别名。
 
 镜像专项由 Platform consistency 执行 `make test-frontend-ci-registration` 并检查结果，独立前端登记作业在分配 Runner 前跳过，不展开模块矩阵。其他范围的前端矩阵直接使用原事件和基线。
@@ -153,7 +156,7 @@ PR 自动触发并选中前端登记时，登记按 PR 分组，前端矩阵按 
 
 `Frontend CI registration` 在同一 Runner 上按已有共享影响选择生成前端矩阵，并记录本轮选中及跳过的模块。矩阵仅为选中的模块申请 Runner。模块来自 Git 跟踪的前端包，浏览器需求来自已有 `test:e2e` 声明。空选择跳过矩阵，登记或选路失败、取消时保留上游终态，矩阵随依赖阻断。选中作业沿原 Make 入口、浏览器证据和时限执行。
 
-`main` 单次合并推送时，在路径选中后、展开矩阵前，Asset、Catalog、Graph、Meta、Service 的无浏览器前端测试与构建，以及 Agent、Console、Develop、Inference、Orchestrator、Quality、System 的独立浏览器门禁可沿用同仓 PR 的成功结果。浏览器门禁还须核实 Chromium 安装步骤与命令、模块对应的浏览器入口和参数、唯一一组 Playwright 的实际执行数与全部通过数一致，以及构建命令。Develop 使用指定配置，Orchestrator 沿用路由门禁的排除条件，其他五项不带筛选参数。核对最新一轮实际 Runner、准备与测试步骤、锁定安装、Node 主版本、Make 目标和成功摘要，并验证实际检出提交与主线合并提交的双亲及源码树一致，覆盖工作流、构建入口和依赖锁文件。摘要逐项列出来源作业。前端与 Release 实库共用的 PR 作业日志下载只跟随 HTTPS 跳转，跨主机不转发令牌。下载失败只报告作业编号、阶段、状态码或错误类别，不输出令牌、签名地址和响应内容。缺证据的模块照常执行，其他浏览器、PR、定时和手工验证沿用原规则。
+`main` 单次合并推送时，在路径选中后、展开矩阵前，Asset、Catalog、Graph、Meta、Service 的无浏览器前端测试与构建，以及 Agent、Console、Develop、Inference、Orchestrator、Quality、System 的独立浏览器门禁可沿用同仓 PR 的成功结果。浏览器门禁还须核实 Chromium 安装步骤与命令、模块对应的浏览器入口和参数、唯一一组 Playwright 的实际执行数与全部通过数一致，以及构建命令。Develop 使用指定配置，Orchestrator 沿用路由门禁的排除条件，其余模块的完整门禁不带筛选参数。核对最新一轮实际 Runner、准备与测试步骤、锁定安装、Node 主版本、Make 目标和成功摘要，并验证实际检出提交与主线合并提交的双亲及源码树一致，覆盖工作流、构建入口和依赖锁文件。摘要逐项列出来源作业。前端与 Release 实库共用的 PR 作业日志下载只跟随 HTTPS 跳转，跨主机不转发令牌。下载失败只报告作业编号、阶段、状态码或错误类别，不输出令牌、签名地址和响应内容。缺证据的模块照常执行，其他浏览器、PR、定时和手工验证沿用原规则。
 
 主线复用前端和 Release 实库验证时，若同一次 PR 运行只重试部分作业，最新一轮中完成时间早于本轮作业创建时间的副本可追溯到紧邻的上一轮。两轮作业清单必须完整，同名作业各自唯一且成功，分支提交、Runner、执行起止时间、步骤和日志必须一致。核实原作业的轮次、摘要、检出树和有序双亲，记录原作业链接。多轮继承或取证不完整时执行对应门禁。
 

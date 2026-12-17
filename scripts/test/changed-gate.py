@@ -1061,6 +1061,8 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
             change = "scripts/test/changed-gate.py"
             tests = {"scripts/ci/select-module-gate_test.py": "module-test",
                      "scripts/test/changed-gate_test.py": "change-test"}
+            frontend = {"scripts/ci/check-frontend-ci-registration.py",
+                        "scripts/ci/check-frontend-ci-registration_test.py"}
             suite = "all"
             if controls and controls <= tests.keys():
                 suite = tests[next(iter(controls))] if len(controls) == 1 else "selector-tests"
@@ -1068,7 +1070,11 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
                                            "scripts/ci/check-online-ci-registration_test.py"}:
                 # changed-gate imports the Online curvature selector.
                 suite = "online"
-            elif controls.intersection({module, change}) and controls <= tests.keys() | {module, change}:
+            elif controls.intersection(frontend) and controls <= tests.keys() | frontend:
+                # Only matrix-neutral edits reach this branch. Preflight still checks
+                # all three selectors, including their registration consumers.
+                suite = "frontend-registration"
+            elif controls.intersection({module, change}) and controls <= tests.keys() | {module, change} | frontend:
                 # Only changed-gate is imported by the T2 owner/plan fixtures.
                 suite = "change-source" if change in controls else "module-source"
             output.write(f"selector_suite={suite}\n")

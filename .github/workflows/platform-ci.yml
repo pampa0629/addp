@@ -441,7 +441,7 @@ jobs:
           SELECTOR_SUITE: ${{ steps.changed-whitespace.outputs.selector_suite }}
         run: |
           case "$SELECTOR_SUITE" in
-            module-test|change-test|selector-tests) make test-frontend-ci-registration ;;
+            module-test|change-test|selector-tests|frontend-registration) make test-frontend-ci-registration ;;
             online) make test-frontend-ci-registration test-online-registration-unit ;;
             module-source|change-source)
               make test-frontend-ci-registration
