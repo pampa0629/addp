@@ -7,11 +7,18 @@ import (
 	ci "github.com/addp/common/inference"
 	"github.com/addp/inference/internal/modelpackage"
 	"github.com/addp/inference/internal/models"
+	"github.com/addp/inference/internal/repository"
 )
 
 type SemanticProfileLabel struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
+	// 当前模型包已通过部署探测 | The current package has passed a deployment probe.
+	Verified bool `json:"verified"`
+	// 已核验实例标记通道 | Verified instance marker plane.
+	InstanceMarkers bool `json:"instance_markers"`
+	// 已核验建筑前景 | Verified building foreground.
+	BuildingForeground bool `json:"building_foreground"`
 }
 
 // ListSemanticProfileLabels filters the catalog without loading weights or granting execution.
@@ -45,10 +52,14 @@ func (s *ControlPlane) ListSemanticProfileLabels(ctx context.Context, actor Acto
 	if err != nil {
 		return nil, err
 	}
-	eligible := make(map[string]bool)
+	eligible := make(map[string]*models.CPUVerification)
 	for _, d := range deployments {
 		if provider := visible[d.ProviderConnectionID]; provider != nil && activeCPU(provider, &d) {
-			eligible[d.ID] = true
+			verified := d.VerifiedCPU
+			if verified != nil && verified.Digest != d.UpstreamModel {
+				verified = nil
+			}
+			eligible[d.ID] = verified
 		}
 	}
 	profiles, err := s.store.ListProfiles(ctx)
@@ -56,9 +67,16 @@ func (s *ControlPlane) ListSemanticProfileLabels(ctx context.Context, actor Acto
 		return nil, err
 	}
 	for _, profile := range profiles {
-		if profile.Status == models.StatusActive && profileInTenantScope(&profile, actor.TenantID) && eligible[profile.ModelDeploymentID] {
-			labels = append(labels, SemanticProfileLabel{ID: profile.ID, Name: profile.Name})
+		verified, ok := eligible[profile.ModelDeploymentID]
+		if !ok || profile.Status != models.StatusActive || !profileInTenantScope(&profile, actor.TenantID) {
+			continue
 		}
+		label := SemanticProfileLabel{ID: profile.ID, Name: profile.Name, Verified: verified != nil}
+		if verified != nil {
+			label.InstanceMarkers = verified.InstanceMarkers
+			label.BuildingForeground = verified.BuildingForeground
+		}
+		labels = append(labels, label)
 	}
 	return labels, nil
 }
@@ -113,6 +131,16 @@ func (s *Runtime) probeCPU(ctx context.Context, actor Actor, p *models.ProviderC
 	}
 	info, _, err := s.runCPU(ctx, d.UpstreamModel, nil, check)
 	if err != nil {
+		return nil, err
+	}
+	if info.Digest != d.UpstreamModel || info.Label == "" {
+		return nil, ErrUpstreamUnavailable
+	}
+	verified := models.CPUVerification{Digest: info.Digest, InstanceMarkers: info.Instance != nil, BuildingForeground: info.Label == "building"}
+	if err := s.store.RecordCPUVerification(ctx, d.ID, verified); err != nil {
+		if repository.IsNotFound(err) {
+			return nil, ErrProfileUnavailable
+		}
 		return nil, err
 	}
 	return &ProbeResponse{Reachable: true, ProviderConnectionID: p.ID, ModelDeploymentID: d.ID, AdapterType: p.AdapterType, CPU: &info}, nil

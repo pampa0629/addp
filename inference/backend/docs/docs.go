@@ -536,8 +536,7 @@ const docTemplate = `{
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "type": "object",
-                            "additionalProperties": true
+                            "$ref": "#/definitions/github_com_addp_inference_internal_service.PageResult-github_com_addp_inference_internal_models_ModelDeployment"
                         }
                     }
                 },
@@ -578,8 +577,7 @@ const docTemplate = `{
                     "201": {
                         "description": "Created",
                         "schema": {
-                            "type": "object",
-                            "additionalProperties": true
+                            "$ref": "#/definitions/github_com_addp_inference_internal_models.ModelDeployment"
                         }
                     }
                 },
@@ -616,8 +614,7 @@ const docTemplate = `{
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "type": "object",
-                            "additionalProperties": true
+                            "$ref": "#/definitions/github_com_addp_inference_internal_models.ModelDeployment"
                         }
                     }
                 },
@@ -665,8 +662,7 @@ const docTemplate = `{
                     "200": {
                         "description": "OK",
                         "schema": {
-                            "type": "object",
-                            "additionalProperties": true
+                            "$ref": "#/definitions/github_com_addp_inference_internal_models.ModelDeployment"
                         }
                     }
                 },
@@ -718,7 +714,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "远程部署验证端点、凭据与模型，本机 CPU 部署验证平台包并运行合成样本 | Verify the endpoint, credential and model for remote deployments or validate the platform package and run its synthetic sample for local CPU deployments",
+                "description": "远程部署验证端点、凭据与模型，本机 CPU 部署验证平台包、运行合成样本并按包摘要记录核验能力 | Verify the endpoint, credential and model for remote deployments or validate the local CPU package, run its synthetic sample and record capabilities bound to its digest",
                 "produces": [
                     "application/json"
                 ],
@@ -1443,6 +1439,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
+                "description": "仅返回可见档案及已核验的兼容性，不触发推理或授予执行权 | Returns visible profiles and verified compatibility without running models or granting execution.",
                 "produces": [
                     "application/json"
                 ],
@@ -1524,6 +1521,88 @@ const docTemplate = `{
                 },
                 "width": {
                     "type": "integer"
+                }
+            }
+        },
+        "github_com_addp_inference_internal_models.CPUVerification": {
+            "type": "object",
+            "properties": {
+                "building_foreground": {
+                    "type": "boolean"
+                },
+                "digest": {
+                    "type": "string"
+                },
+                "instance_markers": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "github_com_addp_inference_internal_models.ModelDeployment": {
+            "type": "object",
+            "properties": {
+                "chat_max_output_tokens_parameter": {
+                    "type": "string"
+                },
+                "chat_temperature_mode": {
+                    "type": "string"
+                },
+                "chat_thinking_mode": {
+                    "type": "string",
+                    "enum": [
+                        "upstream_default",
+                        "disabled"
+                    ]
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "created_by": {
+                    "type": "integer"
+                },
+                "dimension": {
+                    "type": "integer"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "modalities": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "name": {
+                    "type": "string"
+                },
+                "operations": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "provider_connection_id": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "updated_at": {
+                    "type": "string"
+                },
+                "updated_by": {
+                    "type": "integer"
+                },
+                "upstream_model": {
+                    "type": "string"
+                },
+                "verified_cpu": {
+                    "description": "最近成功探测的本机模型包能力 | Capabilities of the last successfully probed local package.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/github_com_addp_inference_internal_models.CPUVerification"
+                        }
+                    ]
                 }
             }
         },
@@ -1629,6 +1708,29 @@ const docTemplate = `{
                 },
                 "upstream_model": {
                     "type": "string"
+                }
+            }
+        },
+        "github_com_addp_inference_internal_service.PageResult-github_com_addp_inference_internal_models_ModelDeployment": {
+            "type": "object",
+            "properties": {
+                "data": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_addp_inference_internal_models.ModelDeployment"
+                    }
+                },
+                "page": {
+                    "type": "integer"
+                },
+                "page_size": {
+                    "type": "integer"
+                },
+                "total": {
+                    "type": "integer"
+                },
+                "total_pages": {
+                    "type": "integer"
                 }
             }
         },
@@ -1806,11 +1908,23 @@ const docTemplate = `{
         "github_com_addp_inference_internal_service.SemanticProfileLabel": {
             "type": "object",
             "properties": {
+                "building_foreground": {
+                    "description": "已核验建筑前景 | Verified building foreground.",
+                    "type": "boolean"
+                },
                 "id": {
                     "type": "string"
                 },
+                "instance_markers": {
+                    "description": "已核验实例标记通道 | Verified instance marker plane.",
+                    "type": "boolean"
+                },
                 "name": {
                     "type": "string"
+                },
+                "verified": {
+                    "description": "当前模型包已通过部署探测 | The current package has passed a deployment probe.",
+                    "type": "boolean"
                 }
             }
         },

@@ -94,6 +94,7 @@ erDiagram
 - 平台管理上下文可在高级设置创建 `local_onnx_cpu` Provider。端点固定为 `local://cpu`，只选择本机受管进程，禁止配置凭据、网络地址或从其他适配器转换。租户按平台授权使用档案，无权创建平台推理进程。远端模板和模型发现规则保持不变。
 - 每个 Deployment 的 `upstream_model` 固定为预置平台包的 64 位小写十六进制 SHA-256。仅允许 `semantic_segment` 和 `image`。换版新建 Deployment，切换或回退通过编辑 Profile 完成，档案版本递增。配置启用只表示允许尝试调用，介质和运行条件通过实际探测确认。
 - 管理员沿用 `POST /model-deployments/{id}/probe` 和 `inference.deployment.execute` 权限。活动部署的探测运行核准包中的合成样本，响应中的 `cpu` 提供包摘要、来源版本、目标标签、窗口尺寸、预设阈值、步长和是否复用进程。本机探测没有上游 HTTP 状态，`status_code` 为 0。响应不包含权重或输入数据。推理进程使用预置依赖，不进行在线下载。
+- 本机 CPU 探测成功后，Inference 在对应部署的只读字段 `verified_cpu` 中保存整包摘要 `digest`、是否包含实例标记 `instance_markers` 和前景标签是否为 `building` 的 `building_foreground`。只写入仍启用且摘要一致的部署。未探测时字段为空，失败不覆盖同包上次成功记录。新部署不继承记录，档案切换部署后按新绑定读取。核验结果描述包的能力，不保证当前可用。
 - Inference 管理一个按需启动的独立 CPU 子进程。首次加载从私有存储读取摘要确定的包，并复用预置阶段的图校验和样本验证。按摘要复用，切换包时回收原进程。请求逐个处理，等候、加载和计算共用两分钟预算。任务取消、进程异常、服务退出时回收对应进程。缓存不提供额外权限。
 - 内部计算逐窗口绑定租户、档案版本和部署 ID。等候结束、装载后和返回结果前重新检查当前授权和绑定。输入为模型尺寸的连续 RGB 字节，输出为对应像元的前景概率。暂不新增外部数据面路由，已有 Manager 交互实例分割的调用方和语义保持不变。
 
@@ -197,7 +198,7 @@ Scenario Binding 的有效解析顺序固定为：
 
 已禁用但仍可见的 Profile 保留标签，供历史任务展示；该权限不授权管理列表、配置或推理执行。Manager 向量化任务页首次加载依赖此投影。
 
-Develop 的 AI Workflow 选择器使用同一租户权限访问 `GET /api/v1/inference/semantic-profile-labels`，仅返回当前租户可用的平台或本租户档案的 `id` 和 `name`。档案、部署及已授权的平台本地 CPU 服务都必须启用，部署必须符合图像语义分割契约。响应禁止缓存，不探测权重。列表不授予执行权，执行时仍须重新核验。
+Develop 的 AI Workflow 选择器使用同一租户权限访问 `GET /api/v1/inference/semantic-profile-labels`，仅返回当前租户可见的平台或本租户档案。档案、部署及已授权的平台本地 CPU 服务都必须启用，部署必须符合图像语义分割契约。每项只含 `id`、`name`、`verified`、`instance_markers` 和 `building_foreground`。后三项为布尔值。未核验或摘要不匹配时三项均为假，否则 `verified` 为真，其余两项取自[部署探测记录](#平台离线-cpu-部署)。响应禁止缓存，不返回包摘要、路径或权重。列表不触发探测，不授予执行权。
 
 ## 四、凭据
 
@@ -230,7 +231,7 @@ Provider credential 使用部署级 `ENCRYPTION_KEY` 进行认证加密。数据
 | `POST /provider-connections/{id}/discover-models` | 使用该 Provider 的服务端 Endpoint 和加密凭据发现 OpenAI-compatible 模型。结果与能力判定范围见[模型发现](#服务端模型发现)。 |
 | `GET/POST /model-deployments` | 列表或创建 Deployment；Chat 参数能力通过 `chat_max_output_tokens_parameter`、`chat_temperature_mode` 和 `chat_thinking_mode` 显式声明，映射与限制见[模型调用参数](#模型适配与调用参数)。 |
 | `GET/PUT/DELETE /model-deployments/{id}` | 读取、更新或删除 Deployment，包括显式的 Chat 参数能力映射。删除前提见[引用限制](#资源删除与引用限制)。 |
-| `POST /model-deployments/{id}/probe` | 显式执行无副作用可达性和能力探测。 |
+| `POST /model-deployments/{id}/probe` | 显式探测可达性和能力。本机 CPU 部署记录核验成功的包能力。 |
 | `GET/POST /model-profiles` | 列表或创建 Profile。 |
 | `GET/PUT /model-profiles/{id}` | 读取或更新 Profile；已创建 Profile 只允许禁用，不物理删除。原因与回收前提见[删除限制](#资源删除与引用限制)。 |
 | `GET /semantic-profile-labels` | 查询可选语义分割档案，见[标签投影](#窄模型标签投影)。 |
@@ -334,7 +335,7 @@ Inference 通过 `addp.configuration-management/v1` 向 System 发布配置管�
 
 Provider、Deployment 和 Profile 是强类型资源，使用独立 API、表、Permission 和生命周期约束，不作为通用键值配置。只有推理模块自身的限流、超时上限等普通运行策略才可以进入 Inference owner 的普通配置表。
 
-「AI 模型服务 → 模型目录」按可见部署汇总服务与模型档案，支持按操作能力筛选和按名称、标识或编码查找。目录沿用三类资源各自的读取权限，查看时不发起探测。服务、部署及档案的启用状态只代表配置。Manager 交互分割与 AI Workflow 批量分割分别展示，实例标记、前景标签和执行资格仍按[语义分割执行核验](#语义分割执行核验)检查。后续接入见[工作清单](../plan/专业模型接入与工作流编排.md)。
+「AI 模型服务 → 模型目录」按可见部署汇总服务与模型档案，支持按操作能力筛选和按名称、标识或编码查找。目录沿用三类资源各自的读取权限，查看时不发起探测。本机 CPU 部署展示与当前摘要一致的探测结果或提示待探测。服务、部署及档案的启用状态只代表配置。Manager 交互分割与 AI Workflow 批量分割分别展示，实例标记、前景标签和执行资格仍按[语义分割执行核验](#语义分割执行核验)检查。后续接入见[工作清单](../plan/专业模型接入与工作流编排.md)。
 
 ## 九、验证要求
 
@@ -371,7 +372,7 @@ Develop 在当前租约下冻结租户、执行 UUID、授权、尝试次数、�
 
 运行时将 `runtime.semantic_execution` 原样传给 check。window 使用同一绑定作为 `execution`，另传 `width`、`height`、`rgb`（逐行交错 RGB8 的 Base64，边长必须等于模型窗口且不超过 1024）。check 返回模型信息，window 另返回 `scores`（逐行小端 float32 概率的 Base64）。接口不接受模型路径、上游端点或存储凭据。
 
-`instance_segment` 是工作流算子。它与 `semantic_segment` 共用上述 CPU 像素推理接口、档案和服务权限。只有实例算子的执行绑定带有 `instance: true`。[建筑候选复核](workflow/智能计算工作流.md#建筑候选复核)使用语义前景平面，宿主检查前景标签，候选几何不传给 Inference。Develop 从已验证的工作流生成绑定并在回查时核对档案和推理模式，宿主同时检查派发摘要、算子和绑定。租户模型标签列表不加载模型包，也不承诺具有实例通道。
+`instance_segment` 是工作流算子。它与 `semantic_segment` 共用上述 CPU 像素推理接口、档案和服务权限。只有实例算子的执行绑定带有 `instance: true`。[建筑候选复核](workflow/智能计算工作流.md#建筑候选复核)使用语义前景平面，宿主检查前景标签，候选几何不传给 Inference。Develop 从已验证的工作流生成绑定并在回查时核对档案和推理模式，宿主同时检查派发摘要、算子和绑定。租户模型标签列表不加载模型包，选择时的能力记录不能代替执行时的模型预检。
 
 - 默认响应只含一个前景概率平面，原有任务和包保持原输出。实例任务要求核准包清单在 `output` 下显式声明 `"instance":{"channel":3,"marker":"center","threshold":0.4,"min_pixels":30}`，数值仅为示例。通道从 0 起算，须在输出范围内且与 `used_channel` 不同。标记类型限 `center` 或 `distance`，阈值严格介于 0 和 1 之间，最小工作像元数为正 Int32。导入时校验字段、真实图签名及所有通道样本。修改清单须更新整包摘要并重新核准。
 - 实例预检和窗口返回的 `model.instance` 仅含 `marker`、`threshold`、`min_pixels`。缺少声明时返回 409。窗口 `scores` 按前景、标记顺序连续编码两个经 sigmoid 转换的平面，每平面 `width × height` 个概率。各窗口的模型信息须与预检结果一致。工作流按[分块与实例编号规则](workflow/智能计算工作流.md#分块坐标和失败处理)生成栅格。

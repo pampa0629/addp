@@ -13,6 +13,7 @@ import (
 	commonauth "github.com/addp/common/middleware/auth"
 	commoni18n "github.com/addp/common/middleware/i18n"
 	inferencei18n "github.com/addp/inference/i18n"
+	_ "github.com/addp/inference/internal/models" // Deployment response schemas for Swag.
 	"github.com/addp/inference/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/gin-gonic/gin/binding"
@@ -56,6 +57,7 @@ func (h *Handler) ListModelLabels(c *gin.Context) {
 
 // ListSemanticProfileLabels godoc
 // @Summary 查询可选语义分割模型档案 | List eligible semantic segmentation profiles
+// @Description 仅返回可见档案及已核验的兼容性，不触发推理或授予执行权 | Returns visible profiles and verified compatibility without running models or granting execution.
 // @Tags Inference Model
 // @Produce json
 // @Success 200 {array} service.SemanticProfileLabel
@@ -248,7 +250,7 @@ func (h *Handler) DiscoverModels(c *gin.Context) {
 // @Produce json
 // @Param page query int false "页码 | Page number" default(1)
 // @Param page_size query int false "每页数量 | Page size" default(20)
-// @Success 200 {object} map[string]interface{}
+// @Success 200 {object} service.PageResult[models.ModelDeployment]
 // @Security BearerAuth
 // @x-addp-auth-mode "permission"
 // @x-addp-required-permissions ["inference.deployment.read"]
@@ -264,7 +266,7 @@ func (h *Handler) ListDeployments(c *gin.Context) {
 // @Tags Inference Deployment
 // @Produce json
 // @Param id path string true "Deployment ID"
-// @Success 200 {object} map[string]interface{}
+// @Success 200 {object} models.ModelDeployment
 // @Security BearerAuth
 // @x-addp-auth-mode "permission"
 // @x-addp-required-permissions ["inference.deployment.read"]
@@ -281,7 +283,7 @@ func (h *Handler) GetDeployment(c *gin.Context) {
 // @Accept json
 // @Produce json
 // @Param request body service.DeploymentInput true "Deployment"
-// @Success 201 {object} map[string]interface{}
+// @Success 201 {object} models.ModelDeployment
 // @Security BearerAuth
 // @x-addp-auth-mode "permission"
 // @x-addp-required-permissions ["inference.deployment.create"]
@@ -307,7 +309,7 @@ func (h *Handler) CreateDeployment(c *gin.Context) {
 // @Produce json
 // @Param id path string true "Deployment ID"
 // @Param request body service.DeploymentInput true "Deployment"
-// @Success 200 {object} map[string]interface{}
+// @Success 200 {object} models.ModelDeployment
 // @Security BearerAuth
 // @x-addp-auth-mode "permission"
 // @x-addp-required-permissions ["inference.deployment.update"]
@@ -341,7 +343,7 @@ func (h *Handler) DeleteDeployment(c *gin.Context) {
 
 // ProbeDeployment godoc
 // @Summary 探测 Model Deployment | Probe model deployment
-// @Description 远程部署验证端点、凭据与模型，本机 CPU 部署验证平台包并运行合成样本 | Verify the endpoint, credential and model for remote deployments or validate the platform package and run its synthetic sample for local CPU deployments
+// @Description 远程部署验证端点、凭据与模型，本机 CPU 部署验证平台包、运行合成样本并按包摘要记录核验能力 | Verify the endpoint, credential and model for remote deployments or validate the local CPU package, run its synthetic sample and record capabilities bound to its digest
 // @Tags Inference Deployment
 // @Produce json
 // @Param id path string true "Deployment ID"

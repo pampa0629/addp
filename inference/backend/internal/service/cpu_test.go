@@ -18,6 +18,7 @@ func (o *testSemanticOwner) ReadSemanticExecution(context.Context, uint, string)
 
 type testCPU struct {
 	instance     *modelpackage.InstanceSpec
+	label        string
 	calls        int
 	afterWait    func()
 	beforeResult func()
@@ -44,7 +45,7 @@ func (c *testCPU) Run(ctx context.Context, digest string, window *modelpackage.W
 			scores = append(scores, 0.2)
 		}
 	}
-	return modelpackage.ModelInfo{Instance: c.instance, Digest: digest, Reused: c.calls > 1}, scores, nil
+	return modelpackage.ModelInfo{Instance: c.instance, Label: c.label, Digest: digest, Reused: c.calls > 1}, scores, nil
 }
 
 func TestCPUDeploymentAndBinding(t *testing.T) {
@@ -105,7 +106,7 @@ func TestCPUDeploymentAndBinding(t *testing.T) {
 	if _, err := rt.Probe(ctx, admin, v1.ID); err != ErrUpstreamUnavailable {
 		t.Fatal(err)
 	}
-	runner := &testCPU{}
+	runner := &testCPU{label: "building"}
 	rt.cpu = runner
 	if _, err := rt.Probe(ctx, tenant, v1.ID); err != ErrNotFound || runner.calls != 0 {
 		t.Fatal("tenant probe", err)
@@ -122,7 +123,7 @@ func TestCPUDeploymentAndBinding(t *testing.T) {
 	checkLabels := func(want int) {
 		t.Helper()
 		labels, err := cp.ListSemanticProfileLabels(ctx, tenant)
-		if err != nil || len(labels) != want || (want == 1 && labels[0] != (SemanticProfileLabel{ID: profile.ID, Name: "roof"})) {
+		if err != nil || len(labels) != want || (want == 1 && labels[0] != (SemanticProfileLabel{ID: profile.ID, Name: "roof", Verified: true, BuildingForeground: true})) {
 			t.Fatalf("semantic labels %v err=%v", labels, err)
 		}
 	}
@@ -247,6 +248,21 @@ func TestCPUDeploymentAndBinding(t *testing.T) {
 	if err != nil || binding.ProfileVersion != 2 || binding.DeploymentID != v2.ID {
 		t.Fatal(binding, err)
 	}
+	// Rebinding an existing profile must not carry over its old deployment's capabilities.
+	checkBinding := func(verified, markers, building bool) {
+		t.Helper()
+		labels, err := cp.ListSemanticProfileLabels(ctx, tenant)
+		want := SemanticProfileLabel{ID: profile.ID, Name: "roof", Verified: verified, InstanceMarkers: markers, BuildingForeground: building}
+		if err != nil || len(labels) != 1 || labels[0] != want {
+			t.Fatalf("got labels %+v, want %+v, err %v", labels, want, err)
+		}
+	}
+	runner.label = ""
+	if _, err := rt.Probe(ctx, admin, v2.ID); err != ErrUpstreamUnavailable {
+		t.Fatalf("incomplete probe: %v", err)
+	}
+	checkBinding(false, false, false)
+	runner.label = "building"
 	owner.binding.Profile = *binding
 	infer(8, nil)
 	owner.binding.Instance = true
@@ -256,6 +272,24 @@ func TestCPUDeploymentAndBinding(t *testing.T) {
 		}
 	}
 	runner.instance = &modelpackage.InstanceSpec{Marker: "center", Threshold: 0.4, MinPixels: 30}
+	runner.label = "vehicle"
+	for i := 0; i < 2; i++ {
+		if _, err := rt.Probe(ctx, admin, v2.ID); err != nil {
+			t.Fatal(err)
+		}
+		checkBinding(true, true, false)
+	}
+	// An unavailable worker cannot revoke or manufacture pinned package facts.
+	rt.cpu = nil
+	if _, err := rt.Probe(ctx, admin, v2.ID); err != ErrUpstreamUnavailable {
+		t.Fatal(err)
+	}
+	checkBinding(true, true, false)
+	rt.cpu = runner
+	if err := store.SaveDeployment(ctx, v2); err != nil {
+		t.Fatal(err)
+	}
+	checkBinding(true, true, false)
 	if info, scores, err := rt.SemanticWindow(ctx, owner.binding, &window); err != nil || info.Instance == nil || len(scores) != 2 || scores[0] != 0.8 || scores[1] != 0.2 {
 		t.Fatal(info, scores, err)
 	}

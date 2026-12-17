@@ -31,6 +31,10 @@
     "scope": { "platform": "平台", "tenant": "租户" },
     "status": { "active": "启用", "disabled": "禁用" },
     "catalog": {
+      "unverified": "待探测",
+      "verified": "已核验语义分割",
+      "instance": "实例分割",
+      "building": "建筑候选复核",
       "title": "模型目录",
       "search": "搜索模型、服务、档案名称或编码",
       "all": "全部能力",
