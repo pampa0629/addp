@@ -1219,6 +1219,15 @@ class ChangedGateTest(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertIn(f"base={actual}", output.read_text().splitlines())
                     self.assertIn("platform_checks=documentation", output.read_text().splitlines())
+                    # test-platform-review also needs the recorded SHA:path,
+                    # which can predate both parents of the tested merge.
+                    source = f"{stale}:common/source.go"
+                    self.assertNotEqual(0, subprocess.run(
+                        ["git", "show", source], cwd=shallow, capture_output=True,
+                    ).returncode)
+                    git("-C", str(shallow), "fetch", "-q", "--unshallow", "origin", merged)
+                    self.assertEqual(merged, git("-C", str(shallow), "rev-parse", "HEAD"))
+                    self.assertEqual("package common", git("-C", str(shallow), "show", source))
         git("switch", "-q", "pr")
         git("mv", "common/source.go", "docs/plan/previous-input.md")
         git("commit", "-qm", "rename a shared input")

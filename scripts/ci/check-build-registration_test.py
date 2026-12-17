@@ -1109,6 +1109,12 @@ class GateSummaryTest(unittest.TestCase):
 
 
 class BuildRegistrationTest(unittest.TestCase):
+    HISTORY = (
+        "      - name: Restore PR history for test-platform-review\n"
+        "        if: github.event_name == 'pull_request' && steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true'\n"
+        "        uses: actions/checkout@sha\n"
+        "        with:\n          fetch-depth: 0\n          persist-credentials: false\n"
+    )
     # Reuse the real shell block in the isolated workflow. Mutations below
     # must still be rejected by the independent build registration check.
     PREFLIGHT = "        env:\n" + (
@@ -1270,7 +1276,7 @@ class BuildRegistrationTest(unittest.TestCase):
             "      - name: Select image-only CI scope\n        id: image_control\n"
             "        run: python3 scripts/ci/select-image-services.py --image-control-scope\n"
             "      - id: platform-preflight\n        if: steps.changed-whitespace.outputs.scope == 'full' && steps.changed-whitespace.outputs.platform_checks != 'build-registration'\n"
-            + self.PREFLIGHT +
+            + self.PREFLIGHT + self.HISTORY +
             "      - uses: actions/setup-go@sha\n        if: steps.changed-whitespace.outputs.platform_checks == 'full'\n"
             "      - run: |\n          sudo apt-get install -y --no-install-recommends ripgrep\n"
             "        if: steps.changed-whitespace.outputs.platform_checks == 'full'\n"
@@ -1674,6 +1680,23 @@ class BuildRegistrationTest(unittest.TestCase):
                 workflow.write_text(original.replace(old, new, 1))
                 self.assertTrue(any(message in error for error in MODULE.validate_registration(self.repository)))
 
+    def test_full_pr_checks_need_history_before_source_review(self):
+        workflow = self.repository / ".github/workflows/platform-ci.yml"
+        original = workflow.read_text()
+        without_history = original.replace(self.HISTORY, "")
+        for changed in (
+            without_history,
+            without_history.replace("  platform-build-scope:\n", self.HISTORY + "  platform-build-scope:\n"),
+            original.replace(self.HISTORY, self.HISTORY.replace("fetch-depth: 0", "fetch-depth: 2")),
+            original.replace(self.HISTORY, self.HISTORY.replace("persist-credentials: false", "persist-credentials: true")),
+            original.replace(self.HISTORY, self.HISTORY.replace(" != 'true'", " == 'true'")),
+            original.replace(self.HISTORY, self.HISTORY.replace("        with:", "        continue-on-error: true\n        with:")),
+        ):
+            with self.subTest(change=changed):
+                workflow.write_text(changed)
+                self.assertIn("Platform CI must restore full PR history for test-platform-review after preflight",
+                              MODULE.validate_registration(self.repository))
+
     def test_platform_preflight_is_required_before_toolchain_preparation(self) -> None:
         workflow = self.repository / ".github/workflows/platform-ci.yml"
         original = workflow.read_text()
@@ -1682,7 +1705,7 @@ class BuildRegistrationTest(unittest.TestCase):
         go_setup = "      - uses: actions/setup-go@sha\n        if: steps.changed-whitespace.outputs.platform_checks == 'full'\n"
         for changed in (
             original.replace(step, ""),
-            original.replace(step + go_setup, go_setup + step),
+            original.replace(step + self.HISTORY + go_setup, go_setup + step + self.HISTORY),
             original.replace("preflight|selector)", "preflight)"),
             original.replace("                    python3 scripts/ci/select-module-gate_test.py", "                    true"),
             original.replace("module-test) python3 scripts/ci/select-module-gate_test.py", "module-test) true"),

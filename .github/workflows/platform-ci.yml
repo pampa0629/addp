@@ -329,6 +329,13 @@ jobs:
             *) make test-platform-preflight ;;
           esac
 
+      - name: Restore PR history for test-platform-review
+        if: github.event_name == 'pull_request' && steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
       - name: Set up Go
         if: steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true'
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7

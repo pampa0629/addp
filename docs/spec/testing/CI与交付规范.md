@@ -116,7 +116,7 @@ Execution 引用 Online 分派器时，`compose-public-origin` 的 Hosted 命令
 
 固定 Redis HTTP 夹具、Notebook 存储编排及其 Go 探针、Online 全量登记由 Platform consistency 的 `make test-online-runner` 执行一次。它们的源码、测试和构建输入仍走 PR／push 的完整平台检查，定时和手工运行也执行。独立 Execution online 作业继续检查 Graph/Cleanup 与相关观察器和分发，使用同一 Make 入口与 10 分钟预算。在有比较基线的 PR、主线推送和定时检查中，`manager/docs/` 下的 Markdown 仅在该入口或其依赖实际读取时触发此作业。其他变更文件独立判断。两个作业分别报告实际结论。任一受影响作业失败或取消时，沿该作业继续核验。
 
-Platform consistency 在 PR 合并引用上只检出合成提交和双亲（深度 2），按实际第一父提交比较。缺少双亲时选路失败。其余事件和引用仍检出完整历史，独立构建选路作业继续保留累计基线。
+Platform consistency 在 PR 合并引用上先检出合成提交和双亲（深度 2），按实际第一父提交比较。缺少双亲时选路失败。文档、镜像专用和其他专项保留浅检出。需要运行 `make test-platform-checks` 的 PR 在预检通过后对同一提交补齐完整历史，供 `make test-platform-review` 按记录的提交逐项核验来源文件。补齐失败时停止执行。其余事件和引用仍检出完整历史，独立构建选路作业继续保留累计基线。
 
 仅修改镜像选择器的平台取证或计划分发逻辑时，可同时改它的单测和本规范。预检须同时确认镜像专用范围和共享选路代码未变，执行当前 Python 与构建登记、镜像构建脚本语法、全部镜像选择测试及 Release、Python 和合成提交基线的消费测试。前端登记仍在同一作业执行。共享入口变化、无法比对或混入其他改动时不走此专项。
 
