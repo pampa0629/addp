@@ -30,6 +30,30 @@
     },
     "scope": { "platform": "Platform", "tenant": "Tenant" },
     "status": { "active": "Active", "disabled": "Disabled" },
+    "catalog": {
+      "title": "Model catalog",
+      "search": "Search models, services, profile names or codes",
+      "all": "All capabilities",
+      "model": "Deployment and upstream ID",
+      "profiles": "Model profiles and versions",
+      "status": "Service and deployment",
+      "hint": "Each row represents one deployment. Enabled settings alone do not verify the model, access or runtime.",
+      "noProfile": "No visible profiles",
+      "notVisible": "Service not visible",
+      "enabled": "Both enabled",
+      "deploymentDisabled": "Deployment disabled",
+      "serviceDisabled": "Service disabled",
+      "empty": "No visible model deployments",
+      "noMatch": "No matching models",
+      "failed": "Could not load the model catalog. Refresh to try again.",
+      "operations": {
+        "chat": "Chat",
+        "embedding": "Embedding",
+        "rerank": "Rerank",
+        "segmentation": "Interactive segmentation (Manager)",
+        "semantic_segment": "Batch segmentation (AI Workflow)"
+      }
+    },
     "services": {
       "title": "Model Services",
       "empty": "No model service has been connected",
