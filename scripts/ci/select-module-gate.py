@@ -876,7 +876,7 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
                     node.body = [ast.Pass()]
                 elif any(isinstance(ref, ast.Name) and ref.id in recipes for ref in ast.walk(node)):
                     return None
-        if consumer in {"runtime", "frontend-matrix", "platform-python"}:
+        if consumer in {"runtime", "frontend-matrix", "platform-python", "go-workspace"}:
             # --runtime-paths is a separate CLI operation for shell gates.
             # Preserve its condition, the shared parser and all other dispatch.
             main = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main"), None)
