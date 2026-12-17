@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
+	"syscall"
 	"time"
 
 	"gorm.io/gorm"
@@ -185,7 +187,11 @@ func (pm *PoolManager) getOrCreatePool(ctx context.Context, resource *Engine, co
 	pm.mu.Unlock()
 	if pool != nil {
 		if err := closeManagedPool(pool.DB); err != nil {
-			return nil, fmt.Errorf("close replaced connection pool: %w", err)
+			// sql.DB 已关闭。旧驱动向断开的连接发送终止报文时可能收到 EPIPE。
+			if !errors.Is(err, syscall.EPIPE) {
+				return nil, fmt.Errorf("close replaced connection pool: %w", err)
+			}
+			slog.Warn("retired SQL pool disconnected during close", "engine_id", resource.ID)
 		}
 	}
 

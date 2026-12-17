@@ -6,10 +6,12 @@ import (
 	"database/sql/driver"
 	"encoding/json"
 	"errors"
+	"net"
 	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -802,5 +804,76 @@ func TestPoolManagerCloseAllBlocksNewCreationUntilSQLClose(t *testing.T) {
 	}
 	if calls.Load() != 2 || len(pm.GetPoolStats()) != 1 {
 		t.Fatal("waiting request did not resume after close")
+	}
+}
+
+type retiredConnector struct {
+	poolTestConnector
+	err error
+}
+
+func (c retiredConnector) Connect(context.Context) (driver.Conn, error) {
+	return retiredConn{err: c.err}, nil
+}
+
+type retiredConn struct {
+	poolTestConn
+	err error
+}
+
+func (c retiredConn) Close() error { return c.err }
+
+func TestPoolManagerRotatesAfterDisconnectedIdleConnection(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		closeErr error
+		proceed  bool
+	}{
+		{"broken pipe", &net.OpError{Op: "write", Net: "tcp", Err: syscall.EPIPE}, true},
+		{"unexpected error", errors.New("driver cleanup failed"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var old *sql.DB
+			created := 0
+			pm, engine := poolFixture(t, func(info ConnectionInfo, _ *PoolConfig) (*gorm.DB, error) {
+				created++
+				if created == 1 {
+					old = sql.OpenDB(retiredConnector{err: tc.closeErr})
+					return &gorm.DB{Config: &gorm.Config{ConnPool: old}}, old.Ping()
+				}
+				if info["password"] != "rotated" {
+					t.Fatal("attempted to reuse previous credentials")
+				}
+				db, native := poolTestDB()
+				return db, native.Ping()
+			})
+			engine.Version = 1
+			first, err := pm.GetOrCreatePool(engine, nil)
+			if err != nil || old.Stats().Idle != 1 {
+				t.Fatalf("expected one idle connection: %v", err)
+			}
+			next := *engine
+			next.Version++
+			next.ConnectionInfo = ConnectionInfo{"host": "first", "password": "rotated"}
+			second, err := pm.GetOrCreatePool(&next, nil)
+			if old.Stats().OpenConnections != 0 || old.Ping() == nil {
+				t.Fatal("previous pool remains open")
+			}
+			if !tc.proceed {
+				if !errors.Is(err, tc.closeErr) || created != 1 || second != nil {
+					t.Fatalf("lost unexpected close error: %v", err)
+				}
+				return
+			}
+			if err != nil || second == nil || second == first {
+				t.Fatalf("first request with rotated credentials failed: %v", err)
+			}
+			if same, err := pm.GetOrCreatePool(&next, nil); err != nil || same != second || created != 2 {
+				t.Fatalf("new pool not reused: %v", err)
+			}
+			if _, err := pm.GetOrCreatePool(engine, nil); !errors.Is(err, ErrStalePoolConfiguration) {
+				t.Fatalf("stale configuration accepted: %v", err)
+			}
+		})
 	}
 }
