@@ -12055,3 +12055,89 @@ def test_building_supplement_rejects_malformed_or_conflicting_inputs():
                     good.drop(columns='fusion_iou'), good.to_crs(32650)]:
         with pytest.raises(ValueError):
             op(base, invalid)
+
+
+def test_building_split_replaces_complete_group_only_and_keeps_lineage():
+    op = get_operator('building_split')
+    base = _judged_buildings(box(0, 0, 10, 10), box(10, 0, 20, 10)).assign(asset=[7, 2**60+1])
+    base.index = [5, 5]
+    parts = _judged_buildings(box(0, 0, 5, 10), box(5, 0, 10, 10)).assign(child=[2**60+3, 4])
+    original = base.copy()
+    result = op(base, parts, base.copy(), parts.copy(), parts.iloc[::-1])
+    assert result['review'].empty
+    rows = result['result']
+    assert rows.geometry.tolist() == [*parts.geometry, base.geometry.iloc[1]]
+    assert rows.split_parent.tolist() == [0, 0, 1]
+    assert rows.split_candidate.tolist() == [0, 1, -1]
+    assert rows.split_pair.tolist() == ['bc', 'bc', '']
+    assert rows.split_iou.tolist() == [1., 1., 0.]
+    assert rows.child.iloc[0] == 2**60+3 and pd.isna(rows.child.iloc[2])
+    assert rows.asset.iloc[2] == 2**60+1 and rows.asset.iloc[:2].isna().all()
+    assert rows.geometry.name == base.geometry.name and rows.crs == base.crs
+    assert_geodataframe_equal(base, original)
+
+
+def test_building_split_requires_same_complete_evidence_pair_for_all_children():
+    base = _judged_buildings(box(0, 0, 10, 10))
+    parts = _judged_buildings(box(0, 0, 5, 10), box(5, 0, 10, 10))
+    op = get_operator('building_split')
+    for a, b in [(parts.iloc[:1], parts.iloc[1:]),
+                 (parts.copy(), base.copy()),
+                 (parts.copy(), _judged_buildings(*parts.geometry, box(1, 1, 2, 2))),
+                 (parts.copy(), _judged_buildings(box(0, 0, 2.5, 10), parts.geometry.iloc[1]))]:
+        ports = op(base, parts, a, b)
+        assert ports['review'].review_reason.tolist() == ['missing_support']
+        assert ports['result'].geometry.tolist() == base.geometry.tolist()
+    # Neither mismatched pair can confirm the whole split, even with three layers.
+    ports = op(base, parts, parts.copy(), parts.iloc[:1], parts.iloc[1:])
+    assert ports['review'].review_reason.tolist() == ['missing_support']
+
+
+def test_building_split_rejects_partial_replacement_and_retains_original_in_review():
+    base = _judged_buildings(box(0, 0, 10, 10), box(10, 0, 20, 10))
+    left, right = box(0, 0, 5, 10), box(5, 0, 10, 10)
+    parts = _judged_buildings(left, right)
+    for candidates, reason in [
+        (parts.iloc[:1], 'missing_candidates'),
+        (parts.assign(building_decision=['pass', 'review']), 'image_review'),
+        (_judged_buildings(left, box(5, 0, 10.1, 10)), 'overlap'),
+        (_judged_buildings(left, box(4, 0, 10, 10)), 'overlap'),
+        (_judged_buildings(left, box(5, 0, 7, 10)), 'extent_change'),
+        (_judged_buildings(left, Polygon([(5, 0), (5, 10), (10, 0)])), 'boundary'),
+    ]:
+        ports = get_operator('building_split')(base, candidates, parts.copy(), parts.copy())
+        assert ports['result'].geometry.tolist() == base.geometry.tolist()
+        assert ports['review'].geometry.tolist() == [base.geometry.iloc[0]]
+        assert ports['review'].review_reason.tolist() == [reason]
+
+
+def test_building_split_requires_distinct_frames_and_valid_input_contract():
+    op = get_operator('building_split')
+    base = _judged_buildings(box(0, 0, 10, 10))
+    parts = _judged_buildings(box(0, 0, 5, 10), box(5, 0, 10, 10))
+    for bad in [base, parts.assign(split_parent=0), parts.assign(review_reason='conflict'),
+                parts.assign(building_score=False), parts.drop(columns='building_reason'),
+                parts.to_crs(32650)]:
+        with pytest.raises(ValueError):
+            op(base, bad, parts.copy(), parts.copy())
+    with pytest.raises(ValueError):
+        op(base, parts, parts.copy(), parts)
+    with pytest.raises(ValueError):
+        op(_judged_buildings(*list(base.geometry)*2), parts, parts.copy(), parts.copy())
+    assert all(frame.empty and frame.crs == base.crs for frame in
+               op(base.iloc[:0], parts.iloc[:0], parts.copy(), parts.copy()).values())
+
+
+
+def test_building_split_never_fills_a_courtyard_and_accepts_exact_extent_threshold():
+    outer = box(0, 0, 10, 10)
+    court = box(1, 1, 2, 2)
+    op = get_operator('building_split')
+    children = _judged_buildings(box(0, 0, 4, 10), box(4, 0, 8, 10))
+    accepted = op(_judged_buildings(outer), children, children.copy(), children.copy())
+    assert accepted['result'].geometry.tolist() == children.geometry.tolist()
+    filled = _judged_buildings(box(0, 0, 5, 10), box(5, 0, 10, 10))
+    original = _judged_buildings(outer.difference(court))
+    rejected = op(original, filled, filled.copy(), filled.copy())
+    assert rejected['review'].review_reason.tolist() == ['extent_change']
+    assert rejected['result'].geometry.tolist() == original.geometry.tolist()

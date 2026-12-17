@@ -185,3 +185,31 @@ def test_building_supplement_workflow_consumes_fusion_and_preserves_review():
     assert [f['properties']['id'] for f in json.loads(outputs['result'])['features']] == [0, 2, 4]
     review = json.loads(outputs['review'])['features']
     assert len(review) == 1 and review[0]['properties']['review_reason'] == 'overlap'
+
+
+def test_building_split_workflow_exposes_kept_and_reviewed_parents():
+    tasks = []
+    for name, intervals in [('base', [(0, 2), (3, 5)]), ('fit', [(0, 1), (1, 2)]),
+                            ('a', [(0, 1), (1, 2), (3, 4), (4, 5)]), ('b', [(0, 1), (1, 2)])]:
+        features = []
+        for x, y in intervals:
+            ring = [[x, 0], [y, 0], [y, 1], [x, 1], [x, 0]]
+            props = dict(id=x, building_decision='pass', building_reason='supported',
+                         building_threshold=.5, building_score=.9)
+            features.append({'type': 'Feature', 'properties': props,
+                             'geometry': {'type': 'Polygon', 'coordinates': [ring]}})
+        tasks.append({'id': name, 'operator': 'vector_reproject', 'depends_on': [],
+                      'params': {'input_gdf': {'type': 'FeatureCollection', 'features': features},
+                                 'target_crs': 'EPSG:3857'}})
+    tasks.append({'id': 'split', 'operator': 'building_split', 'depends_on': ['base', 'fit', 'a', 'b'],
+                  'params': {'input_gdf': {'$ref': 'base'}, 'candidates': {'$ref': 'fit'},
+                             'evidence_a': {'$ref': 'a'}, 'evidence_b': {'$ref': 'b'}}})
+    for port in ('result', 'review'):
+        tasks.append({'id': port, 'operator': 'get_area', 'depends_on': ['split'],
+                      'params': {'input_gdf': {'$ref': 'split', 'port': port}}})
+    outputs = GeoPythonWorkflowRunner().execute({'tasks': tasks}).all_results
+    assert [f['properties']['id'] for f in json.loads(outputs['result'])['features']] == [0, 1, 3]
+    review = json.loads(outputs['review'])['features']
+    assert len(review) == 1 and review[0]['properties']['review_reason'] == 'missing_candidates'
+    del tasks[4]['params']['evidence_b']
+    assert execute_workflow({'tasks': tasks})['status'] == 'failed'

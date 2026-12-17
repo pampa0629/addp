@@ -69,7 +69,7 @@ D8汇流累积`raster_flow_accumulation_d8`仅有一个`measure=count/area`选�
 | 通用处理 | 数据筛选 | 5 | `filter_by_attribute`、`sort_by_field`、`select_top_n`、`sample`、`random_split` |
 | 通用处理 | 数值统计 | 4 | `normalize_field`、`encode_categorical`、`bin_field`、`aggregate` |
 | 矢量处理 | 几何构造 | 8 | `buffer`、`centroid`、`representative_point`、`convex_hull`、`minimum_rotated_rectangle`、`envelope`、`voronoi`、`batch_buffer` |
-| 矢量处理 | 几何整理 | 14 | `building_regularize`、`building_fusion`、`building_supplement`、`simplify`、`dissolve`、`check_geometry`、`repair_geometry`、`snap_geometry`、`snap_line_endpoints`、`extend_line_endpoints`、`trim_line_endpoints`、`group_polygon_components`、`split_multipart`、`extract_vertices` |
+| 矢量处理 | 几何整理 | 15 | `building_regularize`、`building_fusion`、`building_supplement`、`building_split`、`simplify`、`dissolve`、`check_geometry`、`repair_geometry`、`snap_geometry`、`snap_line_endpoints`、`extend_line_endpoints`、`trim_line_endpoints`、`group_polygon_components`、`split_multipart`、`extract_vertices` |
 | 矢量处理 | 拓扑检查 | 9 | `check_polygon_overlap`、`check_polygon_adjacency`、`check_polygon_gap`、`check_dangling_points`、`check_line_proximity`、`check_line_overlap`、`check_line_self_overlap`、`check_line_intersection`、`check_line_self_intersection` |
 | 矢量处理 | 线网处理 | 7 | `polygonize`、`extract_polygon_rings`、`split_line_intersections`、`group_line_components`、`merge_line_chains`、`normalize_line_network`、`extract_line_nodes` |
 | 矢量处理 | 叠加分析 | 4 | `intersection`、`union`、`difference`、`clip` |
@@ -320,6 +320,8 @@ SPI只有`raster_spi`一个入口：显式m2汇流面积与degree/percent坡度�
 简化几何的 preserve_topology 发现类型为 boolean、默认 True，与实际函数一致；仅保单个几何拓扑。量测仍沿原平面坐标单位：面积为单位平方，长度为单位，bounds 为四个坐标列；返回保源几何的 GeoDataFrame 副本，不自动换算米制。简化准入见下文统一契约；量测的几何/CRS/空值政策保持既有范围。
 
 [建筑候选融合](../../../docs/spec/workflow/矢量算子契约.md#建筑候选融合) `building_fusion` 从两至三组实例面中选两组核对分界。[建筑补漏](../../../docs/spec/workflow/矢量算子契约.md#建筑补漏) `building_supplement` 保留基准建筑，从已核对分界并完成影像复核的候选中择优补入不重叠的建筑。两步均单独输出待复核面。
+
+[建筑分栋](../../../docs/spec/workflow/矢量算子契约.md#建筑分栋) `building_split` 只在同两组证据支持整组分界时用已复核子面替换原建筑。未确认的疑似粘连建筑在结果中保留，同时列入复核。
 
 [建筑轮廓规整](../../../docs/spec/workflow/矢量算子契约.md#建筑轮廓规整) `building_regularize` 按朝向拟合正交外墙，将规整面和需复核的原面分开输出。
 
