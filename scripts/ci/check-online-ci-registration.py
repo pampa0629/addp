@@ -108,6 +108,14 @@ def execution_command_inputs(repository: Path, commands: str, source_files: set[
                 r"(?ms)^def (?:select_execution_runner|validate_public_origin_browser_profile)\(.*?(?=^def |\Z)",
                 "", source,
             )
+        if relative == "scripts/test/online-gate.py":
+            # Execution imports the dispatcher for other suites. The public
+            # origin observer is launched by Hosted and tested by Platform.
+            source = re.sub(
+                r'(?m)^(    "compose-public-origin": Suite\(\n)'
+                r'        command=\(sys\.executable, "scripts/test/compose-public-origin-online\.py"\),\n',
+                r"\1", source, count=1,
+            )
         if path.suffix == ".py":
             for parent in path.relative_to(repository).parents:
                 initializer = str(parent / "__init__.py")

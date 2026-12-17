@@ -384,7 +384,7 @@ class FrontendCIRegistrationTest(unittest.TestCase):
     def test_browser_reuse_requires_install_exact_command_complete_suite_and_build(self):
         (self.repository / ".node-version").write_text("24\n")
         env = {"ADDP_CI_EVENT": "push"}
-        for module, args in (("agent", ""), ("console", ""), ("quality", ""), ("inference", ""),
+        for module, args in (("agent", ""), ("console", ""), ("quality", ""), ("inference", ""), ("system", ""),
                              ("develop", " --config=playwright.config.mjs"),
                              ("orchestrator", " --grep-invert 'responsive orchestration dialog snapshots'")):
             lock = self.repository / module / "frontend/package-lock.json"

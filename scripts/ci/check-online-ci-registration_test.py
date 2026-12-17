@@ -4960,6 +4960,19 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
                 test.write_text(code)
                 self.assertIn(missing, CHECK.execution_runner_ci_inputs(self.repository))
 
+    def test_execution_distinguishes_public_origin_dispatch_from_a_real_source_read(self):
+        observer = "scripts/test/compose-public-origin-online.py"
+        self.assertNotIn(observer, CHECK.execution_runner_ci_inputs(self.source))
+        dispatcher = self.repository / "scripts/test/online-gate.py"
+        dispatcher.parent.mkdir(parents=True)
+        dispatcher.write_text((self.source / "scripts/test/online-gate.py").read_text())
+        (self.repository / observer).touch()
+        (self.repository / "Makefile").write_text("test-execution-online-ci-runner:\n\t@python3 scripts/test/online-gate.py\n")
+        self.assertIn("scripts/test/online-gate.py", CHECK.execution_runner_ci_inputs(self.repository))
+        with dispatcher.open("a") as stream:
+            stream.write(f"\nPath('{observer}').read_text()\n")
+        self.assertIn(observer, CHECK.execution_runner_ci_inputs(self.repository))
+
     def test_execution_follows_direct_spark_connector_import(self):
         connector = "engines/spark-workflow/spark_dependencies.py"
         (self.repository / connector).parent.mkdir(parents=True, exist_ok=True)
