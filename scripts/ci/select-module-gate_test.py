@@ -162,6 +162,19 @@ class SelectModuleGateTest(unittest.TestCase):
         self.write(MODULE.PLATFORM_WORKFLOW, command)
         check(self.commit("sample/backend/service.go"), "full")
 
+    def test_release_make_helper_does_not_select_frontends_or_hide_shared_consumers(self):
+        source = SCRIPT.read_text()
+        changed = source.replace('if not workflow.is_file():', 'if not workflow.exists():')
+        self.assertNotEqual(source, changed)
+        shared = changed.replace('if frontend and not release_selection:',
+                                 'if frontend and not release_selection and release_reads_make_changes:')
+        self.assertNotEqual(shared, changed)
+        self.base = self.commit(MODULE.MODULE_SELECTOR, source)["ADDP_CI_HEAD"]
+        for variant, expected in ((changed, False), (shared, True)):
+            event = self.commit(MODULE.MODULE_SELECTOR, variant)
+            self.assertEqual(expected, MODULE.select_module(self.repository, "sample", event, frontend=True)[0])
+            self.assertTrue(MODULE.select_module(self.repository, "sample", self.prepare_release(event))[0])
+
     def test_release_uses_make_consumers_and_keeps_explicit_inputs(self):
         workflow = "    run: make test-sample-postgres\n"
         self.write(MODULE.RELEASE_WORKFLOW, workflow)

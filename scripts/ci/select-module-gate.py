@@ -1325,6 +1325,17 @@ if selector_path in files:
                 "scoped_selector_tree", "private_backend_go", "frontend_workflow_unchanged",
             }:
                 node.body = [ast.Pass()]
+        # Frontend and Platform do not enter Release selection. Keep the
+        # shared dispatcher and signatures, and reject new helper callers.
+        for node in list(tree.body):
+            if not isinstance(node, ast.FunctionDef):
+                continue
+            if node.name in {"prepare_release_inputs", "release_changed_paths"}:
+                node.body = [ast.Pass()]
+            elif node.name == "release_reads_make_changes" and not node.decorator_list:
+                tree.body.remove(node)
+        if any(isinstance(ref, ast.Name) and ref.id == "release_reads_make_changes" for ref in ast.walk(tree)):
+            return None
         evidence = {"release_gate_steps", "record_release_pr_coverage", "same_tree_pr_jobs", "actions_api", "release_api",
                     "schedule_push_coverage", "record_push_coverage"}
         if consumer == "frontend":
