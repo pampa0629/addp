@@ -208,9 +208,8 @@ def execution_targets(repository: Path, files: list[str]) -> list[str]:
         return full
     selected = []
     uncovered = {ONLINE_REGISTRATION} if scope == "registration" else set(files)
-    # System embeds the SQL in its Go fixture. Only the full parent test
-    # covers the repeated, individually filtered Raster subtests.
-    raster = "\t@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation"
+    # The raster_source_subtest calls are covered by the unfiltered Go parent.
+    raster = "\t@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation' -count=1"
     if scope == "go":
         commands = make_target_commands(source, full[0])
         if "go test" in body or execution_command_inputs(repository, commands, inventory).intersection(files):
@@ -222,11 +221,9 @@ def execution_targets(repository: Path, files: list[str]) -> list[str]:
         if not commands:
             return full
         if scope == "go":
-            lines = commands.splitlines()
-            if raster + "' -count=1" in lines:
+            if raster in commands.splitlines():
                 uncovered.clear()
-            if any("go test" in line and not re.fullmatch(re.escape(raster) + r"/[a-z0-9-]+' -count=1", line)
-                   for line in lines):
+            if "go test" in commands:
                 selected.append(target)
             continue
         hits = execution_command_inputs(repository, commands, inventory).intersection(files)

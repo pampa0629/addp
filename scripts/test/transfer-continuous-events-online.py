@@ -27,6 +27,8 @@ import uuid
 import urllib.error
 import urllib.parse
 
+from scripts.test import online_browser
+
 API = import_module('scripts.utils.online-api')
 FAULTS = import_module('scripts.test.continuous-execution-faults')
 REGISTRATION = import_module('scripts.test.online-engine-registration')
@@ -3164,7 +3166,7 @@ def run_browser(phase, execution_ids, subject, run_id, secret, action=None, *, f
     with tempfile.TemporaryDirectory(prefix='continuous-browser-', dir=secret) as temporary:
         control = Path(temporary)
         prefix = 'PARENT' if phase == 'revocation' else 'TEST'
-        environment = dict(os.environ, ADDP_CONTINUOUS_BROWSER_PHASE=phase,
+        environment = dict(online_browser.browser_env(os.environ, "ADDP_ONLINE_HOSTED", "ADDP_ONLINE_TEST"), ADDP_CONTINUOUS_BROWSER_PHASE=phase,
                            ADDP_CONTINUOUS_BROWSER_EXECUTIONS=json.dumps(execution_ids),
                            ADDP_CONTINUOUS_BROWSER_PRINCIPAL=str(subject['principal_id']),
                            ADDP_CONTINUOUS_BROWSER_CONTROL=str(control),

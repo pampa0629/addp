@@ -30,6 +30,8 @@ main 镜像选路核对已在 Runner 上执行的同 workflow 主线祖先作业
 
 Platform 工作流变更按镜像实际消费的配置选路。产品构建作业、工作流公共配置、选路作业的共享准备、镜像输出或其生成步骤发生变化时，验证全部受支持镜像。其余变更按同一差异中的镜像输入选路。根 Makefile 的平台普通测试命令，以及可归属到单一测试目标的命令和专用参数，按实际调用路径选择。当构建、登记、Registry 和 Jupyter 入口均独立时，仅给前端测试和 SQL 连接池 Playwright 清单命令加 Node 包装，不扩大镜像范围。Node 运行时本身仍触发前端镜像。其他目标声明、依赖、共享设置及无法确认归属的语法仍触发镜像验证。同一差异中的其他镜像输入继续独立选路。生产归属登记命令 `common/authorization/cmd/manifest/` 使用原命令门禁和 Go 覆盖。
 
+Release 在选择普通模块和按路径触发的检查前，核对工作流实际调用的 Make 目标及其依赖。仅改可识别的平台检查、平台预检、Python 登记或栅格准备测试命令，且 Release 不调用这些目标时，移除共享的 Makefile 触发条件。直接登记 Makefile 的门禁及其他变更路径仍独立判断。Release 工作流同时改动、调用无法识别或共享设置变化时保留原检查。
+
 根 Makefile 中的 `test-k3s-release`、`test-k3s-pilot` 和 `test-compose-release` 由 Platform consistency 执行。只有目标声明、平台调用和首条帮助或语法检查不变，且仅增删或调整后续直接调用的 Python 单测时，才从无关模块、实库与镜像的公共输入中排除本次 Makefile 改动。额外调用者、共享设置、目标依赖、未知命令或文件模式变化保留原检查。混合改动仍逐项选择其他输入。K3s Lima 监护脚本、发布说明及对应单测无需单独启动前端登记，Execution Online 按实际读取和导入判断。
 
 产品镜像在按目录和共享依赖选择前，逐文件排除模块前端的 `tests/`、`e2e/`，共享前端包的 `tests/` 和 `common-python/tests/`。Common、Gateway、DuckDB 和有 `go.mod` 的模块后端仅排除 Go 编译不使用的 `*_test.go`。直接打包的 Manager 插件、Model3D 测试夹具及其他镜像输入仍按原范围验证。混合变更和主线累计差异保留全部生产输入，测试本身继续由对应测试门禁选择。
@@ -114,13 +116,15 @@ Execution 引用 Online 分派器时，`compose-public-origin` 的 Hosted 命令
 
 Platform consistency 对已识别的后端、前端、曲率夹具、栅格直方图、外部格式和指定 Go 测试专项，在 Git 空白检查后直接核对当前 Python 登记、镜像脚本语法和构建登记。构建登记脚本由平台预检验证，单改该脚本不启动 System、Develop、Transfer 的 Go T1。选择器专项按下述输入范围运行对应测试。发布事务和 Python、构建登记自身的模拟测试留给完整预检。完整范围和未知范围执行完整预检。本地完整入口不变。完整预检运行 `make test-platform-preflight`，仅用 Git、Bash、Make、Python 核 Python 作业登记、发布事务、构建登记和影响选择。PR 和主线推送若只修改 Common 的 client、execution、engine/plugin 或 System internal/api 包直属的 Go 测试文件，Git 空白检查和预检成功后结束本作业。Go workspace 与直接消费这些测试的实库作业仍独立选路。混合生产输入、脚本、登记或其他包时保留原检查。完整范围在预检成功后准备 Go、Node、Swagger 和前端依赖，再跑 `make test-platform-checks`。本地 `make test-platform` 先核 Node 主版本，再按同序各执行一次。前置失败摘要为 `preflight`，完整检查未运行。
 
-PR 和主线推送仅修改 System 模块注册与轮询、引擎健康观测、心跳日志、Transfer 与 Common 的执行进度事件、Orchestrator 队列推进或 Gateway 模块发现与代理连接回收其中一组已登记的 Go 文件时，Platform consistency 在预检后核对 Engine Plugin 登记、执行测试夹具和保护投影表归属。System、Transfer、Orchestrator 另查对应模块 Swagger。System 可同时修改已登记的网关注册、日志说明和模块协作说明，并核对链接和锚点。文件范围以 `changed-gate.py` 的 `select_platform_scope` 为准。Go workspace、生产归属、IAM、审计和实库作业独立选路。跨组、混入其他输入或缺少比较基线时走完整平台检查。
+PR 和主线推送仅修改 System 模块注册与轮询、引擎健康观测、心跳日志、Transfer 与 Common 的执行进度事件、Orchestrator 队列推进、Common SQL 连接池管理实现及其单测或 Gateway 模块发现与代理连接回收其中一组已登记的 Go 文件时，Platform consistency 在预检后核对 Engine Plugin 登记、执行测试夹具和保护投影表归属。System、Transfer、Orchestrator 另查对应模块 Swagger。System 可同时修改已登记的网关注册、日志说明和模块协作说明，并核对链接和锚点。文件范围以 `changed-gate.py` 的 `select_platform_scope` 为准。Go workspace、生产归属、IAM、审计和实库作业独立选路。跨组、混入其他输入或缺少比较基线时走完整平台检查。
 
 仅改动 Spark 连接器依赖脚本 `engines/spark-workflow/spark_dependencies.py` 的 PR 和主线推送，Platform consistency 执行空白和直接登记预检。Spark Workflow、镜像与实库继续独立选路。Execution Online 仅在其 Make 入口读取或导入该脚本时因它启动。缺少基线时保留完整验证。
 
 PR 和主线推送仅改 GeoPython 的栅格直方图函数体及其专用分箱辅助函数时，可同时修改同一计算测试文件中的测试和栅格算子契约。Platform consistency 校验改动的文档、执行栅格工作流和容量入口的确定性测试。GDAL 执行完整的栅格计算与算子元数据测试文件，覆盖名称不含直方图的间接用例。公共签名、注册、共享函数、夹具、其他文件或无法判定的差异保留完整检查。
 
 System 内部迁移的 `catalog_test.go` 和 `mysql_source_grant_catalog/*.sql` 在变更两端均未被前端直接引用时跳过前端登记及矩阵。保留 System Go、权限和迁移相关实库选路。PR 和主线推送仅改这些文件时，Execution Online 保留调用 Go 测试的子目标。完整栅格准备测试只执行一次，已覆盖的同命令子用例不重复执行。存在其他显式读取、缺少父测试或范围不明时执行完整入口。
+
+完整的 `make test-execution-online-ci-runner` 通过栅格邻域准备目标执行一次 `RasterHostedSourcePreparation` 父测试，覆盖各套件的消费与准备权限断言。各专项目标保留脚本语法和 Python 测试，单独执行时仍按套件运行 Go 权限子测试。PR 和主线推送仅调整这些权限子测试的调用方式、保持用例名不变且聚合入口仍直接依赖父测试和所有变动目标时，Platform consistency 执行选路及登记检查，Execution 仍运行完整入口。可同时维护经核对的选路与 Online 登记文件。存在额外调用者、共享设置变动或无法识别的命令时，保留原有构建检查。
 
 Execution Online 在 PR 和主线推送中按 Make 子目标核对依赖。Online 登记脚本与配套选择器、单测及本规范一起维护时，Platform 保留登记验证，Execution 运行实际读取这些文件的子目标，包括 Trace。修改 Common 执行包及相关数据库测试辅助代码、包内测试和 MySQL／OceanBase 验证脚本时，保留 System 和 Develop 的 Go 夹具，完整栅格准备覆盖重复的同名子测试。出现额外显式读取、未识别的混合改动或缺少有效基线时保留完整入口。专项结果不作为完整入口的复用证据。
 
@@ -279,6 +283,8 @@ Workflow 管触发、选择、Runner／工具链／独占 Service、标准调用
 ### OceanBase 平台库候选三节点实库门禁
 
 `make test-platform-oceanbase-cluster` 使用现有固定 OceanBase CE 4.4.2 LTS 镜像，以 obshell 在同一 Docker 内部网络初始化三区三节点。每个 OBServer 配置 12 GiB 内存上限，每区分配一个 5 GiB 租户单元。各节点均一次性创建，客户端在对应节点内连接回环地址，不发布宿主端口。独占 MySQL 兼容租户验证表分区和全局唯一索引的实际副本、不同节点之间的读写、停止索引日志流主节点后的重新选主及跨节点读回。证据写入输出指定的私有临时目录，清理按本轮资源 ID 和标签核验。本门禁覆盖平台数据库候选能力，产品安装、模块迁移与真实业务流程沿各自入口验收。
+
+默认切主场景在原索引 Leader 保持一笔 60 秒的未提交事务，包含更新和插入。对端先核实只见已提交值。停止 Leader 后，写客户端应异常退出，主表与全局索引都只能读到原值。先用默认会话预算在同一分区、同一全局索引写入未占用的新键，由另一节点确认。随后新主只提交一次复用原主键和唯一键的插入。为区分可读与可写，在独立测试连接给这笔写入 90 秒观察时间，覆盖原事务期限和清理时间。任何报错均失败，不重放。`inflight-timing.tsv` 记录停止、选主、读回、新键写入及跨节点确认、原键写入应答的单调时间，`inflight-write.tsv` 记录实际会话预算。默认会话参数保存在 `inflight-defaults.tsv`。该观察时间不影响应用配置。
 
 Common 安装中断与续办分别从三个 OBServer 用运行身份检查版本及可见表。部署身份在第二个节点重复执行 `InitializeCommon`，按列定义、生成表达式和有序索引核对四张表的 `information_schema` 与 GORM Migrator 可读属性，并比较三节点结果。独立测试表通过 `MigrateMySQLVerified` 验升级，在新增列提交后中断、换节点续建复合唯一索引，再与直接建表比较。另在同版本移除测试索引，验证重新校验标记 pending、拒绝运行、修复后保留原行。这两版只属于测试表，不代表历史 Common 产品版本。原始结果见 `common-pending.log`、`common-ready.log` 和 `common-discovery.log`。Common Go T1 只以进程内目录数据验证 MySQL Migrator 读法和当前版本的漂移拒绝，不能代替多节点实测。
 

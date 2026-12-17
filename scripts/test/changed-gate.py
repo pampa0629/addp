@@ -264,6 +264,33 @@ def scoped_make_changes(repository: Path, base: str, head: str) -> frozenset[str
     def normalize(source: str) -> tuple[str, dict[str, tuple[str, str]]]:
         recipes = {}
         spans = []
+        # A dedicated permission helper may replace the final Go invocation
+        # in raster tests. Never discard a shared definition or another caller.
+        go = "cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run "
+        helper = ("override raster_source_subtest = $(if $(filter test-execution-online-ci-runner,"
+                  "$(MAKECMDGOALS)),," + go + "'$(1)' -count=1)\n\n")
+        definition = re.search(r"(?m)(?<!\\\n)^(?:# [^\\\n]*\n)*" + re.escape(helper), source)
+        raster = re.compile(
+            r"(?m)(?<!\\\n)^(test-raster-[a-z0-9-]+-preparation):\n"
+            r"(?:\t@(?:bash -n|python3 -m unittest) [a-zA-Z0-9_./ -]+\n)+"
+            r"(\t@(?:" + re.escape(go) + r"'RasterHostedSourcePreparation/raster-[a-z0-9-]+' -count=1"
+            r"|\$\(call raster_source_subtest,RasterHostedSourcePreparation/raster-[a-z0-9-]+\))\n)(?!\t)"
+        )
+        calls = 0
+        for match in raster.finditer(source):
+            target, command = match.groups()
+            if source.count("\n" + target + ":") != 1:
+                continue
+            if "raster_source_subtest" in command:
+                if not definition:
+                    continue
+                calls += 1
+            recipes[target] = (command, "")
+            # A different permission case is not a change of invocation style.
+            case = re.search(r"RasterHostedSourcePreparation/raster-[a-z0-9-]+", command)
+            spans.append((*match.span(2), case[0] + "\n"))
+        if definition and calls and source.count("raster_source_subtest") == calls + 1:
+            spans.append((*definition.span(), ""))
         # Only the bodies of known platform test targets can be isolated.
         # Preserve headers, prerequisites and all other Makefile content.
         for recipe in PLATFORM_TEST_RECIPES.finditer(source):
@@ -835,6 +862,20 @@ def selector_checks_only(repository: Path, base: str, head: str, files: list[str
     # Changes to Online registration itself retain its complete suite.
     controls.update(path for path in REGISTRATION_ONLY_FILES if path.startswith("scripts/ci/"))
     changed = set(files) - {"docs/spec/testing/CI与交付规范.md"}
+    if "Makefile" in changed:
+        # Only the dedicated permission invocations can change here. Execution
+        # runs the parent and all affected suites; Platform validates the plan.
+        if not changed <= controls | {"Makefile"}:
+            return False
+        targets = scoped_make_changes(repository, base, head)
+        if not targets or not all(re.fullmatch(r"test-raster-[a-z0-9-]+-preparation", t) for t in targets):
+            return False
+        source = (repository / "Makefile").read_text()
+        roots = re.findall(r"(?m)^test-execution-online-ci-runner:([^\n]*)", source)
+        required = targets | {"test-raster-focal-neighborhood-preparation"}
+        if len(roots) != 1 or not required <= set(roots[0].partition("#")[0].split()):
+            return False
+        controls.add("Makefile")
     workflow = ".github/workflows/platform-ci.yml"
     frontend = "scripts/ci/check-frontend-ci-registration.py"
     controls.update({workflow, frontend, "scripts/ci/check-frontend-ci-registration_test.py"})
@@ -1001,6 +1042,10 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
                 "orchestrator/backend/internal/service/execution_supervisor.go",
                 "orchestrator/backend/internal/service/execution_reliability_test.go",
             }
+            pool = {
+                "common/engine/plugin/pool_manager.go",
+                "common/engine/plugin/pool_manager_test.go",
+            }
             gateway = {
                 "gateway/internal/module_discovery.go",
                 "gateway/internal/module_renewal_test.go",
@@ -1024,6 +1069,9 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
                 platform_checks = "transfer"
             elif changed and changed <= queue:
                 platform_checks = "orchestrator"
+            elif changed and changed <= pool:
+                # Keep workspace, image, and database selection independent.
+                platform_checks = "common-pool"
             elif changed and changed <= gateway:
                 platform_checks = "gateway"
             elif histogram_only(changed):

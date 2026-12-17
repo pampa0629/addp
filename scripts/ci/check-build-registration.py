@@ -500,7 +500,7 @@ def validate_registration(repository: Path) -> list[str]:
             '          SELECTOR_SUITE: ${{ steps.changed-whitespace.outputs.selector_suite }}',
             '        run: |',
             '          case "$PLATFORM_CHECKS" in',
-            '            system|transfer|orchestrator|gateway|frontend|raster-curvature|raster-histogram|external-format|preflight|selector)',
+            '            system|transfer|orchestrator|gateway|common-pool|frontend|raster-curvature|raster-histogram|external-format|preflight|selector)',
             '              python3 scripts/ci/check-python-ci-registration.py --repository .',
             '              bash -n scripts/build/build-images.sh',
             '              python3 scripts/ci/check-build-registration.py --repository .',

@@ -1,5 +1,5 @@
+import { controlFixture } from './fixture-control.js'
 import { expect, request, test } from '@playwright/test'
-import { execFileSync } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
@@ -56,14 +56,6 @@ async function testEngineConnection(api, engineID, expectedStatus) {
     timeout: 60_000,
     intervals: [500, 1000, 2000]
   }).toBe(expectedStatus)
-}
-
-function controlFixture(repository, action) {
-  execFileSync(
-    'bash',
-    ['business/scripts/online-engine-fixture.sh', action],
-    { cwd: repository, env: process.env, stdio: 'inherit' }
-  )
 }
 
 async function login(page, username, password) {

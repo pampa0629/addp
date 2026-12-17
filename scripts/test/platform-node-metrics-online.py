@@ -26,6 +26,8 @@ from contextlib import contextmanager
 from importlib import import_module
 from pathlib import Path
 
+from scripts.test.online_browser import browser_env
+
 API = import_module("scripts.utils.online-api")
 FIXTURE = import_module("scripts.test.platform-node-metrics-fixture")
 PREFLIGHT = import_module("scripts.test.online-preflight")
@@ -1256,7 +1258,8 @@ def execute_resource_browser(artifacts):
         result = subprocess.run(["npm", "exec", "--", "playwright", "test", "--config=playwright.online.config.js",
                                  "e2e/online/platform-node-resources.spec.js",
                                  "--output=" + str(Path(os.environ["ADDP_ONLINE_SECRET_DIR"]) / "node-resource-browser-output")], cwd=FIXTURE.ROOT / "console/frontend",
-                                env=dict(os.environ), capture_output=True, text=True, timeout=runtime["subprocess_timeout_seconds"])
+                                env=browser_env(os.environ, *(f"ADDP_ONLINE_METRICS_{role}_{field}"
+                for role in ("ADMIN", "SECURITY") for field in ("USERNAME", "PASSWORD", "TOTP"))), capture_output=True, text=True, timeout=runtime["subprocess_timeout_seconds"])
         runtime["result"] = "passed" if result.returncode == 0 else "failed"
         # Classify captured output in memory only; never export login assertions or exception payloads.
         runtime["test_deadline_reported"] = any(re.search(r"\bTest timeout of [0-9]+ms exceeded", re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", stream or "")) is not None

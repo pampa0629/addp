@@ -16,6 +16,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterable, Mapping
 
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from scripts.test import online_browser
+
 
 SUPPORT_PATH = Path(__file__).with_name("security-transfer-protection-online.py")
 SUPPORT_SPEC = importlib.util.spec_from_file_location(
@@ -815,7 +819,7 @@ def run_plaintext_browser(repository: Path, environment: Mapping[str, str],
                    for name in ("pending", "expired", "revoked")]
     for path in [report_path, *screenshots]:
         path.unlink(missing_ok=True)
-    browser_environment = dict(environment,
+    browser_environment = dict(online_browser.browser_env(environment, *online_browser.USER_API, "ADDP_ONLINE_TEST_APPROVER_USERNAME", "ADDP_ONLINE_TEST_APPROVER_PASSWORD", "ADDP_ONLINE_TEST_APPROVER_ACCESS_TOKEN"),
         ADDP_ONLINE_SECURITY_PLAINTEXT_LOCATOR=api_report["fixture"]["source_locator"],
         ADDP_ONLINE_SECURITY_ASSESSMENT_ID=api_report["fixture"]["security_assessment_id"])
     result = subprocess.run(

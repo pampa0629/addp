@@ -11978,3 +11978,80 @@ def test_building_fusion_empty_support_and_invalid_inputs():
         op(source, a, a)
     with pytest.raises(ValueError):
         op(source, source, a)
+
+
+def test_building_fusion_chooses_best_independent_pair_per_row():
+    rooms = [box(x, 0, x+10, 8) for x in range(0, 60, 10)]
+    source, a = overlay_inputs(rooms, [box(0, 0, 20, 8), box(20, 0, 27, 8), rooms[3], rooms[4]])
+    _, b = overlay_inputs(b=[rooms[0], rooms[2], rooms[3], rooms[4], rooms[4], rooms[5]])
+    _, c = overlay_inputs(b=[rooms[0], rooms[1], rooms[2], rooms[3]])
+    op = get_operator('building_fusion')
+    ports = op(source, a, b, c)
+    assert ports['result'].index.tolist() == [0, 2, 3]
+    assert ports['result'].fusion_pair.tolist() == ['bc', 'bc', 'ab']
+    assert ports['result'].fusion_iou.tolist() == [1., 1., 1.]
+    assert ports['review'].review_reason.tolist() == ['ambiguous', 'ambiguous', 'missing_support']
+    assert ports['review'].fusion_pair.tolist() == ['', '', '']
+    assert 'fusion_pair' not in op(source, a, b)['result']
+    for invalid in [source, a, b, c.to_crs(32650)]:
+        with pytest.raises(ValueError):
+            op(source, a, b, invalid)
+    with pytest.raises(ValueError):
+        op(source.assign(fusion_pair='existing'), a, b, c)
+
+
+def _judged_buildings(*shapes):
+    frame, _ = overlay_inputs(list(shapes))
+    return frame.assign(building_decision='pass', building_reason='supported', building_threshold=.5,
+                        building_score=.8, fusion_iou=.75)
+
+
+def test_building_supplement_freezes_base_and_ranks_non_overlapping_candidates():
+    rooms = [box(x, 0, x+10, 10) for x in range(0, 60, 10)]
+    base = _judged_buildings(rooms[0])
+    a = _judged_buildings(*rooms).assign(fusion_iou=[1., .75, .75, .75, .75, .5])
+    a.index = [8] * len(a)
+    b = _judged_buildings(*rooms[1:4]).assign(fusion_iou=[.75, .75, .8], building_score=[.8, .9, .6])
+    original = a.copy()
+    ports = get_operator('building_supplement')(base, a, b)
+    result, review = ports['result'], ports['review']
+    assert result.geometry.tolist() == [rooms[i] for i in (0, 3, 2, 1, 4)]
+    assert result.supplement_source.tolist() == ['base', 'b', 'b', 'a', 'a']
+    assert result.source_row.tolist() == [0, 2, 1, 1, 4]
+    assert review.source_row.tolist() == [0, 2, 3, 5, 0]
+    assert review.review_reason.tolist() == ['overlap'] * 3 + ['missing_support', 'overlap']
+    assert result.crs == review.crs == base.crs
+    assert result.geometry.name == review.geometry.name == base.geometry.name
+    assert_geodataframe_equal(a, original)
+
+
+def test_building_supplement_keeps_unapproved_and_unbuildable_features_for_review():
+    outer = box(0, 0, 10, 10)
+    hole = Polygon(outer.exterior, [[(0, 5), (2, 4), (2, 6), (0, 5)]])
+    assert hole.is_valid
+    triangle = Polygon([(0, 0), (5, 5), (0, 5)])
+    candidates = _judged_buildings(outer, hole, triangle, outer).assign(
+        building_decision=['review', 'pass', 'pass', 'pass'], building_score=[None, .8, .8, .5])
+    op = get_operator('building_supplement')
+    empty = candidates.iloc[:0]
+    ports = op(empty, candidates)
+    assert ports['review'].review_reason.tolist() == ['image_review', 'boundary', 'boundary']
+    assert ports['result'].source_row.tolist() == [3]
+    assert all(frame.empty and frame.crs == empty.crs for frame in op(empty, empty.copy()).values())
+    for invalid in [candidates.iloc[:1], candidates.iloc[1:2], _judged_buildings(outer, outer)]:
+        with pytest.raises(ValueError):
+            op(invalid, candidates)
+
+
+def test_building_supplement_rejects_malformed_or_conflicting_inputs():
+    base = _judged_buildings(box(0, 0, 10, 10))
+    good = _judged_buildings(box(20, 0, 30, 10))
+    op = get_operator('building_supplement')
+    for invalid in [base, good.assign(source_row=2), good.assign(review_reason='overlap'),
+                    good.assign(building_decision=None), good.assign(building_reason='low_score'),
+                    good.assign(building_score=.49), good.assign(building_threshold=True),
+                    good.assign(building_threshold=0), good.assign(building_threshold=1),
+                    good.assign(fusion_iou=np.inf), good.assign(fusion_iou=1.1),
+                    good.drop(columns='fusion_iou'), good.to_crs(32650)]:
+        with pytest.raises(ValueError):
+            op(base, invalid)

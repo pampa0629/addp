@@ -108,6 +108,10 @@ class ConsumerEngineRecoveryOnlineTest(unittest.TestCase):
         result = ONLINE.run_browser(self.repository, self.environment)
 
         self.assertEqual(result["engine_id"], 7)
+        child = run.call_args.kwargs["env"]
+        self.assertNotIn("ADDP_ONLINE_TEST_ENGINE_PASSWORD", child)
+        self.assertEqual(child["ADDP_ONLINE_TEST_USER_PASSWORD"], "online-password")
+        self.assertFalse(Path(child["ADDP_ONLINE_FIXTURE_CONTROL"]).exists())
         self.assertEqual(run.call_args.kwargs["cwd"], self.repository / "console/frontend")
         self.assertIn("--config=playwright.online.config.js", run.call_args.args[0])
         self.assertEqual(

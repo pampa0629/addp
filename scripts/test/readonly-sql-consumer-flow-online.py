@@ -17,6 +17,10 @@ import time
 import uuid
 from urllib.parse import urlencode
 
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from scripts.test import online_browser
+
 API=import_module('scripts.utils.online-api')
 SUPPORT=import_module('scripts.test.security-transfer-protection-online')
 REGISTRATION=import_module('scripts.test.online-engine-registration')
@@ -286,7 +290,7 @@ def validate_preview(payload, profile):
 def run_browser(report):
     output=Path(SUPPORT.required_environment('ADDP_ONLINE_ARTIFACT_DIR'))/(report['engine_type']+'-console.json')
     output.unlink(missing_ok=True)
-    environment={**os.environ,'ADDP_ONLINE_READONLY_SQL_EXPECTATIONS':json.dumps(report),'ADDP_ONLINE_READONLY_SQL_BROWSER_REPORT':str(output)}
+    environment={**online_browser.browser_env(os.environ, *online_browser.USER_API),'ADDP_ONLINE_READONLY_SQL_EXPECTATIONS':json.dumps(report),'ADDP_ONLINE_READONLY_SQL_BROWSER_REPORT':str(output)}
     result=subprocess.run(['npm','exec','--','playwright','test','e2e/online/readonly-sql-consumer-flow.spec.js','--config=playwright.online.config.js'],cwd=Path(__file__).resolve().parents[2]/'console/frontend',env=environment)
     require(result.returncode==0 and output.is_file(), 'read-only SQL Console acceptance failed or omitted evidence')
     actual=json.loads(output.read_text())

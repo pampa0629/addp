@@ -16,6 +16,10 @@ import urllib.parse
 import urllib.request
 import uuid
 
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from scripts.test.online_browser import browser_env as select_browser_env
+
 
 class AcceptanceError(RuntimeError):
     pass
@@ -523,11 +527,12 @@ def run_published_workbench_browser() -> dict[str, object]:
 
 
 def run_browser(published_workbench: dict | None = None) -> dict[str, object]:
-    for key in ("ADDP_ONLINE_ARTIFACT_DIR", "ADDP_ONLINE_SECRET_DIR", "ADDP_ONLINE_TEST_RUN_ID",
+    required = ("ADDP_ONLINE_ARTIFACT_DIR", "ADDP_ONLINE_SECRET_DIR", "ADDP_ONLINE_TEST_RUN_ID",
                 "ADDP_ONLINE_READ_USER_USERNAME", "ADDP_ONLINE_READ_USER_PASSWORD",
                 "ADDP_ONLINE_PUBLIC_MFA_USERNAME", "ADDP_ONLINE_PUBLIC_MFA_PASSWORD", "ADDP_ONLINE_PUBLIC_MFA_TOTP",
                 "ADDP_ONLINE_PUBLIC_MFA_PRINCIPAL_ID", "ADDP_ONLINE_PUBLIC_MFA_MEMBERSHIP_ID",
-                "ADDP_ONLINE_PUBLIC_MFA_ALTERNATE_MEMBERSHIP_ID"):
+                "ADDP_ONLINE_PUBLIC_MFA_ALTERNATE_MEMBERSHIP_ID")
+    for key in required:
         if not os.environ.get(key):
             raise AcceptanceError(f"missing browser environment: {key}")
     artifacts = Path(os.environ["ADDP_ONLINE_ARTIFACT_DIR"]).resolve()
@@ -538,11 +543,12 @@ def run_browser(published_workbench: dict | None = None) -> dict[str, object]:
         path.unlink(missing_ok=True)
     # Playwright writes a DOM snapshot on failures even with screenshots off.
     private_output = Path(os.environ["ADDP_ONLINE_SECRET_DIR"]).resolve() / "public-origin-playwright"
-    browser_env = {**os.environ, "CONSOLE_URL": os.environ["ADDP_ONLINE_PUBLIC_ORIGIN"],
-                   "ADDP_ONLINE_PUBLIC_ORIGIN_BROWSER_REPORT": str(report_file)}
-    browser_env.pop(WORKBENCH_PREPARATION_TOKEN, None)
-    browser_env.pop(ASSET_PUBLISHER_TOKEN, None)
-    browser_env.pop("ADDP_ONLINE_PUBLIC_ORIGIN_WORKBENCH_FIXTURE", None)
+    browser_env = select_browser_env(os.environ, *required, "ADDP_ONLINE_PUBLIC_ORIGIN", "ADDP_PUBLISHED_SERVICE_ORIGIN")
+    profiles = private_output.parent / "public-origin-profiles"
+    profiles.mkdir(mode=0o700, exist_ok=True)
+    browser_env["ADDP_ONLINE_SECRET_DIR"] = str(profiles)
+    browser_env["CONSOLE_URL"] = os.environ["ADDP_ONLINE_PUBLIC_ORIGIN"]
+    browser_env["ADDP_ONLINE_PUBLIC_ORIGIN_BROWSER_REPORT"] = str(report_file)
     if published_workbench is not None:
         browser_env["ADDP_ONLINE_PUBLIC_ORIGIN_WORKBENCH_FIXTURE"] = json.dumps(published_workbench)
     result = subprocess.run(

@@ -342,13 +342,16 @@ class EnterpriseCatalogPublishingOnlineTest(unittest.TestCase):
     def test_owner_observation_uses_existing_cli_and_does_not_expose_diagnostics(self) -> None:
         request_id = "10000000-0000-0000-0000-000000000001"
         completed = SUITE.subprocess.CompletedProcess([], 0, '{"request_id":"' + request_id + '"}', "")
-        with patch.object(SUITE.subprocess, "run", return_value=completed) as run:
+        with (patch.dict(SUITE.os.environ, POSTGRES_PASSWORD="fixture-owner", ADDP_ONLINE_TEST_USER_PASSWORD="fixture-user"),
+              patch.object(SUITE.subprocess, "run", return_value=completed) as run):
             self.assertEqual(SUITE.observe_system_grant(request_id), {"request_id": request_id})
             args, options = run.call_args
             self.assertEqual(args[0], ["go", "run", "./cmd/online-test-fixture", "--suite",
                                        "enterprise-catalog-publishing", "--observe-catalog-grant", request_id])
             self.assertEqual(options["cwd"], SCRIPT.parents[2] / "system/backend")
             self.assertEqual(options["env"]["GOWORK"], "off")
+            self.assertEqual(options["env"]["POSTGRES_PASSWORD"], "fixture-owner")
+            self.assertNotIn("ADDP_ONLINE_TEST_USER_PASSWORD", options["env"])
         completed.returncode, completed.stderr = 1, "private-owner-secret"
         with patch.object(SUITE.subprocess, "run", return_value=completed):
             with self.assertRaises(SUITE.SuiteError) as raised:

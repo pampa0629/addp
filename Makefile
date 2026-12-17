@@ -830,11 +830,15 @@ test-raster-flow-length-d8-online-runner: test-gate-selection-unit test-raster-l
 .PHONY: test-raster-flow-accumulation-area-d8-online-runner
 test-raster-flow-accumulation-area-d8-online-runner: test-gate-selection-unit test-online-dispatcher-unit test-online-registration-unit test-raster-lineage-observer-unit test-raster-flow-accumulation-area-d8-preparation ## 验证D8 汇流面积独立 T4、完整 COG 与隔离生命周期
 
+# Full Execution runs the parent in test-raster-focal-neighborhood-preparation.
+# Focused targets still run their own permission subtest.
+override raster_source_subtest = $(if $(filter test-execution-online-ci-runner,$(MAKECMDGOALS)),,cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run '$(1)' -count=1)
+
 .PHONY: test-raster-flow-accumulation-area-d8-preparation
 test-raster-flow-accumulation-area-d8-preparation:
 	@bash -n scripts/test/online-hosted-raster-flow-accumulation-area-d8-gate.sh
 	@python3 -m unittest scripts/test/raster-flow-accumulation-area-d8-persistence-online_test.py scripts/test/online-raster-flow-accumulation-area-d8-fixture_test.py scripts/test/online-hosted-raster-flow-accumulation-area-d8-gate_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-flow-accumulation-area-d8-persistence' -count=1
+	@$(call raster_source_subtest,RasterHostedSourcePreparation/raster-flow-accumulation-area-d8-persistence)
 
 .PHONY: test-raster-distance-to-stream-d8-online-runner
 test-raster-distance-to-stream-d8-online-runner: test-gate-selection-unit test-online-dispatcher-unit test-online-registration-unit test-raster-lineage-observer-unit test-raster-distance-to-stream-d8-preparation ## 验证D8 到河网沿流距离独立 T4、完整 COG 与隔离生命周期
@@ -843,7 +847,7 @@ test-raster-distance-to-stream-d8-online-runner: test-gate-selection-unit test-o
 test-raster-distance-to-stream-d8-preparation:
 	@bash -n scripts/test/online-hosted-raster-distance-to-stream-d8-gate.sh
 	@python3 -m unittest scripts/test/raster-distance-to-stream-d8-persistence-online_test.py scripts/test/online-raster-distance-to-stream-d8-fixture_test.py scripts/test/online-hosted-raster-distance-to-stream-d8-gate_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-distance-to-stream-d8-persistence' -count=1
+	@$(call raster_source_subtest,RasterHostedSourcePreparation/raster-distance-to-stream-d8-persistence)
 
 .PHONY: test-raster-curvature-online-runner
 test-raster-curvature-online-runner: test-gate-selection-unit test-online-dispatcher-unit test-online-registration-unit ## 验证DEM 平均曲率独立 T4、完整 COG 与隔离生命周期
@@ -866,7 +870,7 @@ test-raster-surface-area-online-runner: test-raster-lineage-observer-unit test-o
 test-raster-surface-area-preparation:
 	@bash -n scripts/test/online-hosted-raster-surface-area-gate.sh
 	@python3 -m unittest scripts/test/raster-surface-area-persistence-online_test.py scripts/test/online-raster-surface-area-fixture_test.py scripts/test/online-hosted-raster-surface-area-gate_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-surface-area-persistence' -count=1
+	@$(call raster_source_subtest,RasterHostedSourcePreparation/raster-surface-area-persistence)
 
 .PHONY: test-raster-sight-orthogonal-online-runner
 test-raster-sight-orthogonal-online-runner: test-raster-lineage-observer-unit test-online-dispatcher-unit test-online-registration-unit test-raster-sight-orthogonal-scenario-unit ## 验证16成功、40双语拒绝、776次CSV/COG全检与600秒生命周期
@@ -884,7 +888,7 @@ test-raster-viewshed-online-runner: test-raster-lineage-observer-unit test-onlin
 test-raster-viewshed-preparation:
 	@bash -n scripts/test/online-hosted-raster-viewshed-gate.sh
 	@python3 -m unittest scripts/test/raster-viewshed-persistence-online_test.py scripts/test/online-raster-viewshed-fixture_test.py scripts/test/online-hosted-raster-viewshed-gate_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-viewshed-persistence' -count=1
+	@$(call raster_source_subtest,RasterHostedSourcePreparation/raster-viewshed-persistence)
 
 .PHONY: test-raster-line-of-sight-online-runner
 test-raster-line-of-sight-online-runner: test-raster-lineage-observer-unit test-online-registration-unit test-gate-selection-unit test-online-dispatcher-unit test-raster-line-of-sight-preparation ## 验证 DEM 两点通视独立 Hosted Runner
@@ -893,7 +897,7 @@ test-raster-line-of-sight-online-runner: test-raster-lineage-observer-unit test-
 test-raster-line-of-sight-preparation:
 	@bash -n scripts/test/online-hosted-raster-line-of-sight-gate.sh
 	@python3 -m unittest scripts/test/raster-line-of-sight-persistence-online_test.py scripts/test/online-hosted-raster-line-of-sight-gate_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-line-of-sight-persistence' -count=1
+	@$(call raster_source_subtest,RasterHostedSourcePreparation/raster-line-of-sight-persistence)
 
 .PHONY: test-raster-tangential-curvature-online-runner
 test-raster-tangential-curvature-online-runner: test-gate-selection-unit test-online-dispatcher-unit test-online-registration-unit ## 验证DEM 切向曲率独立 T4、完整 COG 与隔离生命周期
@@ -931,7 +935,7 @@ test-raster-spi-online-runner: test-raster-lineage-observer-unit test-online-reg
 test-raster-spi-preparation:
 	@bash -n scripts/test/online-hosted-raster-spi-gate.sh
 	@python3 -m unittest scripts/test/raster-spi-persistence-online_test.py scripts/test/online-raster-spi-fixture_test.py scripts/test/online-hosted-raster-spi-gate_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-spi-persistence' -count=1
+	@$(call raster_source_subtest,RasterHostedSourcePreparation/raster-spi-persistence)
 
 .PHONY: test-raster-sieve-online-runner
 test-raster-sieve-online-runner: test-raster-lineage-observer-unit test-online-registration-unit test-gate-selection-unit test-online-dispatcher-unit test-raster-sieve-preparation ## 验证分类栅格小斑块筛除独立 T4、完整 COG 与隔离生命周期
@@ -940,7 +944,7 @@ test-raster-sieve-online-runner: test-raster-lineage-observer-unit test-online-r
 test-raster-sieve-preparation:
 	@bash -n scripts/test/online-hosted-raster-sieve-gate.sh
 	@python3 -m unittest scripts/test/raster-sieve-persistence-online_test.py scripts/test/online-raster-sieve-fixture_test.py scripts/test/online-hosted-raster-sieve-gate_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-sieve-persistence' -count=1
+	@$(call raster_source_subtest,RasterHostedSourcePreparation/raster-sieve-persistence)
 
 .PHONY: test-raster-focal-percentile-online-runner
 test-raster-focal-percentile-online-runner: test-raster-lineage-observer-unit test-online-registration-unit test-gate-selection-unit test-online-dispatcher-unit test-raster-focal-percentile-preparation ## 验证邻域线性百分位独立 T4、完整 COG 与隔离生命周期
@@ -949,7 +953,7 @@ test-raster-focal-percentile-online-runner: test-raster-lineage-observer-unit te
 test-raster-focal-percentile-preparation:
 	@bash -n scripts/test/online-hosted-raster-focal-percentile-gate.sh
 	@python3 -m unittest scripts/test/raster-focal-percentile-persistence-online_test.py scripts/test/online-raster-focal-percentile-fixture_test.py scripts/test/online-hosted-raster-focal-percentile-gate_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-focal-percentile-persistence' -count=1
+	@$(call raster_source_subtest,RasterHostedSourcePreparation/raster-focal-percentile-persistence)
 
 .PHONY: test-raster-focal-variety-online-runner
 test-raster-focal-variety-online-runner: test-raster-lineage-observer-unit test-online-registration-unit test-gate-selection-unit test-online-dispatcher-unit test-raster-focal-variety-preparation ## 验证分类种类数16成功28失败584全检及600秒隔离生命周期
@@ -958,7 +962,7 @@ test-raster-focal-variety-online-runner: test-raster-lineage-observer-unit test-
 test-raster-focal-variety-preparation:
 	@bash -n scripts/test/online-hosted-raster-focal-variety-gate.sh
 	@python3 -m unittest scripts/test/raster-focal-variety-persistence-online_test.py scripts/test/online-raster-focal-variety-fixture_test.py scripts/test/online-hosted-raster-focal-variety-gate_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-focal-variety-persistence' -count=1
+	@$(call raster_source_subtest,RasterHostedSourcePreparation/raster-focal-variety-persistence)
 
 # Local fixtures only. Formal Hosted runs remain separate manual jobs.
 .PHONY: test-raster-focal-neighborhood-preparation
@@ -990,7 +994,7 @@ test-raster-boundary-clean-two-rounds-online-runner: test-raster-lineage-observe
 test-raster-boundary-clean-two-rounds-preparation:
 	@bash -n scripts/test/online-hosted-raster-boundary-clean-two-rounds-gate.sh
 	@python3 -m unittest scripts/test/raster-boundary-clean-two-rounds-persistence-online_test.py scripts/test/online-raster-boundary-clean-two-rounds-fixture_test.py scripts/test/online-hosted-raster-boundary-clean-two-rounds-gate_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-boundary-clean-two-rounds-persistence' -count=1
+	@$(call raster_source_subtest,RasterHostedSourcePreparation/raster-boundary-clean-two-rounds-persistence)
 
 .PHONY: test-raster-region-group-online-runner
 test-raster-region-group-online-runner: test-raster-lineage-observer-unit test-online-registration-unit test-gate-selection-unit test-online-dispatcher-unit test-raster-region-group-preparation ## 验证连通斑块编号18成功36失败819全检及600秒隔离生命周期
@@ -999,7 +1003,7 @@ test-raster-region-group-online-runner: test-raster-lineage-observer-unit test-o
 test-raster-region-group-preparation:
 	@bash -n scripts/test/online-hosted-raster-region-group-gate.sh
 	@python3 -m unittest scripts/test/raster-region-group-persistence-online_test.py scripts/test/online-raster-region-group-fixture_test.py scripts/test/online-hosted-raster-region-group-gate_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-region-group-persistence' -count=1
+	@$(call raster_source_subtest,RasterHostedSourcePreparation/raster-region-group-persistence)
 
 .PHONY: test-raster-focal-weighted-mean-online-runner
 test-raster-focal-weighted-mean-online-runner: test-raster-lineage-observer-unit test-online-registration-unit test-gate-selection-unit test-online-dispatcher-unit test-raster-focal-weighted-mean-preparation ## 验证邻域加权均值16成功56失败1032全检及600秒隔离生命周期
@@ -1008,7 +1012,7 @@ test-raster-focal-weighted-mean-online-runner: test-raster-lineage-observer-unit
 test-raster-focal-weighted-mean-preparation:
 	@bash -n scripts/test/online-hosted-raster-focal-weighted-mean-gate.sh
 	@python3 -m unittest scripts/test/raster-focal-weighted-mean-persistence-online_test.py scripts/test/online-raster-focal-weighted-mean-fixture_test.py scripts/test/online-hosted-raster-focal-weighted-mean-gate_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-focal-weighted-mean-persistence' -count=1
+	@$(call raster_source_subtest,RasterHostedSourcePreparation/raster-focal-weighted-mean-persistence)
 
 .PHONY: test-raster-focal-weighted-stddev-online-runner
 test-raster-focal-weighted-stddev-online-runner: test-raster-lineage-observer-unit test-online-registration-unit test-gate-selection-unit test-online-dispatcher-unit test-raster-focal-weighted-stddev-preparation ## 验证邻域加权总体标准差16成功56失败1032全检及600秒隔离生命周期
@@ -1017,7 +1021,7 @@ test-raster-focal-weighted-stddev-online-runner: test-raster-lineage-observer-un
 test-raster-focal-weighted-stddev-preparation:
 	@bash -n scripts/test/online-hosted-raster-focal-weighted-stddev-gate.sh
 	@python3 -m unittest scripts/test/raster-focal-weighted-stddev-persistence-online_test.py scripts/test/online-raster-focal-weighted-stddev-fixture_test.py scripts/test/online-hosted-raster-focal-weighted-stddev-gate_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-focal-weighted-stddev-persistence' -count=1
+	@$(call raster_source_subtest,RasterHostedSourcePreparation/raster-focal-weighted-stddev-persistence)
 
 .PHONY: test-raster-focal-weighted-sum-online-runner
 test-raster-focal-weighted-sum-online-runner: test-raster-lineage-observer-unit test-online-registration-unit test-gate-selection-unit test-online-dispatcher-unit test-raster-focal-weighted-sum-preparation ## 验证邻域加权求和16成功56失败1032全检及600秒隔离生命周期
@@ -1026,7 +1030,7 @@ test-raster-focal-weighted-sum-online-runner: test-raster-lineage-observer-unit 
 test-raster-focal-weighted-sum-preparation:
 	@bash -n scripts/test/online-hosted-raster-focal-weighted-sum-gate.sh
 	@python3 -m unittest scripts/test/raster-focal-weighted-sum-persistence-online_test.py scripts/test/online-raster-focal-weighted-sum-fixture_test.py scripts/test/online-hosted-raster-focal-weighted-sum-gate_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-focal-weighted-sum-persistence' -count=1
+	@$(call raster_source_subtest,RasterHostedSourcePreparation/raster-focal-weighted-sum-persistence)
 
 .PHONY: test-raster-proximity-rectangular-online-runner
 test-raster-proximity-rectangular-online-runner: test-raster-lineage-observer-unit test-online-registration-unit test-gate-selection-unit test-online-dispatcher-unit test-raster-proximity-rectangular-preparation ## 验证矩形像元邻近距离16成功52失败968全检及600秒隔离生命周期
@@ -1035,7 +1039,7 @@ test-raster-proximity-rectangular-online-runner: test-raster-lineage-observer-un
 test-raster-proximity-rectangular-preparation:
 	@bash -n scripts/test/online-hosted-raster-proximity-rectangular-gate.sh
 	@python3 -m unittest scripts/test/raster-proximity-rectangular-persistence-online_test.py scripts/test/online-raster-proximity-rectangular-fixture_test.py scripts/test/online-hosted-raster-proximity-rectangular-gate_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-proximity-rectangular-persistence' -count=1
+	@$(call raster_source_subtest,RasterHostedSourcePreparation/raster-proximity-rectangular-persistence)
 
 .PHONY: test-raster-proximity-orthogonal-online-runner
 test-raster-proximity-orthogonal-online-runner: test-raster-lineage-observer-unit test-online-registration-unit test-gate-selection-unit test-online-dispatcher-unit test-raster-proximity-orthogonal-preparation ## 验证正交旋转邻近距离18成功60失败1251全检及600秒隔离生命周期
@@ -1044,7 +1048,7 @@ test-raster-proximity-orthogonal-online-runner: test-raster-lineage-observer-uni
 test-raster-proximity-orthogonal-preparation:
 	@bash -n scripts/test/online-hosted-raster-proximity-orthogonal-gate.sh
 	@python3 -m unittest scripts/test/raster-proximity-orthogonal-persistence-online_test.py scripts/test/online-raster-proximity-orthogonal-fixture_test.py scripts/test/online-hosted-raster-proximity-orthogonal-gate_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-proximity-orthogonal-persistence' -count=1
+	@$(call raster_source_subtest,RasterHostedSourcePreparation/raster-proximity-orthogonal-persistence)
 
 .PHONY: test-raster-sieve-protected-online-runner
 test-raster-sieve-protected-online-runner: test-raster-lineage-observer-unit test-online-registration-unit test-gate-selection-unit test-online-dispatcher-unit test-raster-sieve-protected-preparation ## 验证分类保护16成功52失败968全检及600秒隔离生命周期
@@ -1053,7 +1057,7 @@ test-raster-sieve-protected-online-runner: test-raster-lineage-observer-unit tes
 test-raster-sieve-protected-preparation:
 	@bash -n scripts/test/online-hosted-raster-sieve-protected-gate.sh
 	@python3 -m unittest scripts/test/raster-sieve-protected-persistence-online_test.py scripts/test/online-raster-sieve-protected-fixture_test.py scripts/test/online-hosted-raster-sieve-protected-gate_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-sieve-protected-persistence' -count=1
+	@$(call raster_source_subtest,RasterHostedSourcePreparation/raster-sieve-protected-persistence)
 
 .PHONY: test-raster-sieve-area-online-runner
 test-raster-sieve-area-online-runner: test-raster-lineage-observer-unit test-online-registration-unit test-gate-selection-unit test-online-dispatcher-unit test-raster-sieve-area-preparation ## 验证分类保护16成功64失败1160全检及600秒隔离生命周期
@@ -1062,7 +1066,7 @@ test-raster-sieve-area-online-runner: test-raster-lineage-observer-unit test-onl
 test-raster-sieve-area-preparation:
 	@bash -n scripts/test/online-hosted-raster-sieve-area-gate.sh
 	@python3 -m unittest scripts/test/raster-sieve-area-persistence-online_test.py scripts/test/online-raster-sieve-area-fixture_test.py scripts/test/online-hosted-raster-sieve-area-gate_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-sieve-area-persistence' -count=1
+	@$(call raster_source_subtest,RasterHostedSourcePreparation/raster-sieve-area-persistence)
 
 .PHONY: test-raster-hand-d8-online-runner
 test-raster-hand-d8-online-runner: test-gate-selection-unit test-online-dispatcher-unit test-online-registration-unit test-raster-lineage-observer-unit test-raster-hand-d8-preparation ## 验证D8 到河网相对高程（HAND）独立 T4、完整 COG 与隔离生命周期
@@ -1071,7 +1075,7 @@ test-raster-hand-d8-online-runner: test-gate-selection-unit test-online-dispatch
 test-raster-hand-d8-preparation:
 	@bash -n scripts/test/online-hosted-raster-hand-d8-gate.sh
 	@python3 -m unittest scripts/test/raster-hand-d8-persistence-online_test.py scripts/test/online-raster-hand-d8-fixture_test.py scripts/test/online-hosted-raster-hand-d8-gate_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-hand-d8-persistence' -count=1
+	@$(call raster_source_subtest,RasterHostedSourcePreparation/raster-hand-d8-persistence)
 
 .PHONY: test-raster-flow-length-upstream-d8-online-runner
 test-raster-flow-length-upstream-d8-online-runner: test-gate-selection-unit test-online-dispatcher-unit test-online-registration-unit ## 验证D8 上游最长流长独立 T4、完整 COG 与隔离生命周期
@@ -1090,7 +1094,7 @@ test-raster-stream-shreve-d8-online-runner: test-gate-selection-unit test-online
 test-raster-stream-shreve-d8-preparation:
 	@bash -n scripts/test/online-hosted-raster-stream-shreve-d8-gate.sh
 	@python3 -m unittest scripts/test/raster-stream-shreve-d8-persistence-online_test.py scripts/test/online-raster-stream-shreve-d8-fixture_test.py scripts/test/online-hosted-raster-stream-shreve-d8-gate_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-stream-shreve-d8-persistence' -count=1
+	@$(call raster_source_subtest,RasterHostedSourcePreparation/raster-stream-shreve-d8-persistence)
 
 .PHONY: test-raster-stream-to-vector-d8-online-runner
 test-raster-stream-to-vector-d8-online-runner: test-gate-selection-unit test-online-dispatcher-unit test-online-registration-unit test-raster-lineage-observer-unit test-raster-stream-to-vector-d8-preparation ## 验证D8 河网转矢量线独立 T4、完整 GeoPackage 与隔离生命周期
@@ -1099,7 +1103,7 @@ test-raster-stream-to-vector-d8-online-runner: test-gate-selection-unit test-onl
 test-raster-stream-to-vector-d8-preparation:
 	@bash -n scripts/test/online-hosted-raster-stream-to-vector-d8-gate.sh
 	@python3 -m unittest scripts/test/raster-stream-to-vector-d8-persistence-online_test.py scripts/test/online-raster-stream-to-vector-d8-fixture_test.py scripts/test/online-hosted-raster-stream-to-vector-d8-gate_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-stream-to-vector-d8-persistence' -count=1
+	@$(call raster_source_subtest,RasterHostedSourcePreparation/raster-stream-to-vector-d8-persistence)
 
 .PHONY: test-raster-stream-link-d8-online-runner
 test-raster-stream-link-d8-online-runner: test-gate-selection-unit test-online-dispatcher-unit test-online-registration-unit test-raster-lineage-observer-unit test-raster-stream-link-d8-preparation ## 验证D8 河段编号独立 T4、完整 COG 与隔离生命周期
@@ -1108,7 +1112,7 @@ test-raster-stream-link-d8-online-runner: test-gate-selection-unit test-online-d
 test-raster-stream-link-d8-preparation:
 	@bash -n scripts/test/online-hosted-raster-stream-link-d8-gate.sh
 	@python3 -m unittest scripts/test/raster-stream-link-d8-persistence-online_test.py scripts/test/online-raster-stream-link-d8-fixture_test.py scripts/test/online-hosted-raster-stream-link-d8-gate_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-stream-link-d8-persistence' -count=1
+	@$(call raster_source_subtest,RasterHostedSourcePreparation/raster-stream-link-d8-persistence)
 
 .PHONY: test-raster-flow-accumulation-weighted-d8-online-runner
 test-raster-flow-accumulation-weighted-d8-online-runner: test-gate-selection-unit test-online-dispatcher-unit test-online-registration-unit test-raster-lineage-observer-unit test-raster-flow-accumulation-weighted-d8-preparation ## 验证D8 加权汇流累积独立 T4、完整 COG 与隔离生命周期
@@ -1117,7 +1121,7 @@ test-raster-flow-accumulation-weighted-d8-online-runner: test-gate-selection-uni
 test-raster-flow-accumulation-weighted-d8-preparation:
 	@bash -n scripts/test/online-hosted-raster-flow-accumulation-weighted-d8-gate.sh
 	@python3 -m unittest scripts/test/raster-flow-accumulation-weighted-d8-persistence-online_test.py scripts/test/online-raster-flow-accumulation-weighted-d8-fixture_test.py scripts/test/online-hosted-raster-flow-accumulation-weighted-d8-gate_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-flow-accumulation-weighted-d8-persistence' -count=1
+	@$(call raster_source_subtest,RasterHostedSourcePreparation/raster-flow-accumulation-weighted-d8-persistence)
 
 .PHONY: test-raster-watershed-d8-online-runner
 test-raster-watershed-d8-online-runner: test-gate-selection-unit test-online-dispatcher-unit test-online-registration-unit test-raster-lineage-observer-unit test-raster-watershed-d8-preparation ## 验证D8 指定汇水点汇水区独立 T4、完整 COG 与隔离生命周期
@@ -1126,7 +1130,7 @@ test-raster-watershed-d8-online-runner: test-gate-selection-unit test-online-dis
 test-raster-watershed-d8-preparation:
 	@bash -n scripts/test/online-hosted-raster-watershed-d8-gate.sh
 	@python3 -m unittest scripts/test/raster-watershed-d8-persistence-online_test.py scripts/test/online-raster-watershed-d8-fixture_test.py scripts/test/online-hosted-raster-watershed-d8-gate_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-watershed-d8-persistence' -count=1
+	@$(call raster_source_subtest,RasterHostedSourcePreparation/raster-watershed-d8-persistence)
 
 .PHONY: test-raster-subcatchments-d8-online-runner
 test-raster-subcatchments-d8-online-runner: test-gate-selection-unit test-online-dispatcher-unit test-online-registration-unit test-raster-lineage-observer-unit test-raster-subcatchments-d8-preparation ## 验证D8 增量子汇水区独立 T4、完整 COG 与隔离生命周期
@@ -1135,7 +1139,7 @@ test-raster-subcatchments-d8-online-runner: test-gate-selection-unit test-online
 test-raster-subcatchments-d8-preparation:
 	@bash -n scripts/test/online-hosted-raster-subcatchments-d8-gate.sh
 	@python3 -m unittest scripts/test/raster-subcatchments-d8-persistence-online_test.py scripts/test/online-raster-subcatchments-d8-fixture_test.py scripts/test/online-hosted-raster-subcatchments-d8-gate_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-subcatchments-d8-persistence' -count=1
+	@$(call raster_source_subtest,RasterHostedSourcePreparation/raster-subcatchments-d8-persistence)
 
 .PHONY: test-raster-snap-pour-points-online-runner
 test-raster-snap-pour-points-online-runner: test-gate-selection-unit test-online-dispatcher-unit test-online-registration-unit test-raster-lineage-observer-unit test-raster-snap-pour-points-preparation ## 验证汇水点吸附独立 T4、完整 COG 与隔离生命周期
@@ -1144,7 +1148,7 @@ test-raster-snap-pour-points-online-runner: test-gate-selection-unit test-online
 test-raster-snap-pour-points-preparation:
 	@bash -n scripts/test/online-hosted-raster-snap-pour-points-gate.sh
 	@python3 -m unittest scripts/test/raster-snap-pour-points-persistence-online_test.py scripts/test/online-raster-snap-pour-points-fixture_test.py scripts/test/online-hosted-raster-snap-pour-points-gate_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-snap-pour-points-persistence' -count=1
+	@$(call raster_source_subtest,RasterHostedSourcePreparation/raster-snap-pour-points-persistence)
 
 .PHONY: test-raster-band-recommendation-online-runner
 test-raster-band-recommendation-online-runner: test-gate-selection-unit test-online-dispatcher-unit test-online-registration-unit ## 验证OIF 三波段推荐只读工作流及隔离生命周期
@@ -1158,7 +1162,7 @@ test-raster-statistics-percentile-online-runner: test-gate-selection-unit test-o
 test-raster-statistics-percentile-preparation:
 	@bash -n scripts/test/online-hosted-raster-statistics-percentile-gate.sh
 	@python3 -m unittest scripts/test/raster-statistics-percentile-workflow-online_test.py scripts/test/online-raster-statistics-percentile-fixture_test.py scripts/test/online-hosted-raster-statistics-percentile-gate_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-statistics-percentile-workflow' -count=1
+	@$(call raster_source_subtest,RasterHostedSourcePreparation/raster-statistics-percentile-workflow)
 
 .PHONY: test-raster-statistics-percentiles-online-runner
 test-raster-statistics-percentiles-online-runner: test-gate-selection-unit test-online-dispatcher-unit test-online-registration-unit test-raster-lineage-observer-unit test-raster-statistics-percentiles-preparation ## 验证整幅百分位只读16成功40失败57次物理760次结果复核及600秒隔离生命周期
@@ -1167,7 +1171,7 @@ test-raster-statistics-percentiles-online-runner: test-gate-selection-unit test-
 test-raster-statistics-percentiles-preparation:
 	@bash -n scripts/test/online-hosted-raster-statistics-percentiles-gate.sh
 	@python3 -m unittest scripts/test/raster-statistics-percentiles-workflow-online_test.py scripts/test/online-raster-statistics-percentiles-fixture_test.py scripts/test/online-hosted-raster-statistics-percentiles-gate_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-statistics-percentiles-workflow' -count=1
+	@$(call raster_source_subtest,RasterHostedSourcePreparation/raster-statistics-percentiles-workflow)
 
 .PHONY: test-raster-zonal-percentile-online-runner
 test-raster-zonal-percentile-online-runner: test-gate-selection-unit test-raster-lineage-observer-unit test-online-dispatcher-unit test-online-registration-unit test-raster-zonal-percentile-preparation ## 验证分区百分位16成功56失败1032次CSV全检及600秒隔离生命周期
@@ -1176,7 +1180,7 @@ test-raster-zonal-percentile-online-runner: test-gate-selection-unit test-raster
 test-raster-zonal-percentile-preparation:
 	@bash -n scripts/test/online-hosted-raster-zonal-percentile-gate.sh
 	@python3 -m unittest scripts/test/raster-zonal-percentile-persistence-online_test.py scripts/test/online-raster-zonal-percentile-fixture_test.py scripts/test/online-hosted-raster-zonal-percentile-gate_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-zonal-percentile-persistence' -count=1
+	@$(call raster_source_subtest,RasterHostedSourcePreparation/raster-zonal-percentile-persistence)
 
 .PHONY: test-raster-zonal-percentiles-online-runner
 test-raster-zonal-percentiles-online-runner: test-gate-selection-unit test-raster-lineage-observer-unit test-online-dispatcher-unit test-online-registration-unit test-raster-zonal-percentiles-preparation ## 验证分区多百分位16成功80失败1416次CSV全检及600秒隔离生命周期
@@ -1185,7 +1189,7 @@ test-raster-zonal-percentiles-online-runner: test-gate-selection-unit test-raste
 test-raster-zonal-percentiles-preparation:
 	@bash -n scripts/test/online-hosted-raster-zonal-percentiles-gate.sh
 	@python3 -m unittest scripts/test/raster-zonal-percentiles-persistence-online_test.py scripts/test/online-raster-zonal-percentiles-fixture_test.py scripts/test/online-hosted-raster-zonal-percentiles-gate_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-zonal-percentiles-persistence' -count=1
+	@$(call raster_source_subtest,RasterHostedSourcePreparation/raster-zonal-percentiles-persistence)
 
 .PHONY: test-raster-zonal-class-frequency-online-runner
 test-raster-zonal-class-frequency-online-runner: test-gate-selection-unit test-raster-lineage-observer-unit test-online-dispatcher-unit test-online-registration-unit test-raster-zonal-class-frequency-preparation ## 验证分区分类频数16成功64失败1160次CSV全检及600秒隔离生命周期
@@ -1194,7 +1198,7 @@ test-raster-zonal-class-frequency-online-runner: test-gate-selection-unit test-r
 test-raster-zonal-class-frequency-preparation:
 	@bash -n scripts/test/online-hosted-raster-zonal-class-frequency-gate.sh
 	@python3 -m unittest scripts/test/raster-zonal-class-frequency-persistence-online_test.py scripts/test/online-raster-zonal-class-frequency-fixture_test.py scripts/test/online-hosted-raster-zonal-class-frequency-gate_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-zonal-class-frequency-persistence' -count=1
+	@$(call raster_source_subtest,RasterHostedSourcePreparation/raster-zonal-class-frequency-persistence)
 
 .PHONY: test-raster-zonal-weighted-online-runner
 test-raster-zonal-weighted-online-runner: test-gate-selection-unit test-raster-lineage-observer-unit test-online-dispatcher-unit test-online-registration-unit test-raster-zonal-weighted-preparation ## 验证分区加权16成功80失败1416次CSV全检及600秒隔离生命周期
@@ -1203,7 +1207,7 @@ test-raster-zonal-weighted-online-runner: test-gate-selection-unit test-raster-l
 test-raster-zonal-weighted-preparation:
 	@bash -n scripts/test/online-hosted-raster-zonal-weighted-gate.sh
 	@python3 -m unittest scripts/test/raster-zonal-weighted-persistence-online_test.py scripts/test/online-raster-zonal-weighted-fixture_test.py scripts/test/online-hosted-raster-zonal-weighted-gate_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-zonal-weighted-persistence' -count=1
+	@$(call raster_source_subtest,RasterHostedSourcePreparation/raster-zonal-weighted-persistence)
 
 .PHONY: test-raster-zonal-weighted-stddev-online-runner
 test-raster-zonal-weighted-stddev-online-runner: test-gate-selection-unit test-raster-lineage-observer-unit test-online-dispatcher-unit test-online-registration-unit test-raster-zonal-weighted-stddev-preparation ## 验证分区加权16成功98失败1704次CSV全检及600秒隔离生命周期
@@ -1212,7 +1216,7 @@ test-raster-zonal-weighted-stddev-online-runner: test-gate-selection-unit test-r
 test-raster-zonal-weighted-stddev-preparation:
 	@bash -n scripts/test/online-hosted-raster-zonal-weighted-stddev-gate.sh
 	@python3 -m unittest scripts/test/raster-zonal-weighted-stddev-persistence-online_test.py scripts/test/online-raster-zonal-weighted-stddev-fixture_test.py scripts/test/online-hosted-raster-zonal-weighted-stddev-gate_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-zonal-weighted-stddev-persistence' -count=1
+	@$(call raster_source_subtest,RasterHostedSourcePreparation/raster-zonal-weighted-stddev-persistence)
 
 .PHONY: test-vector-zonal-percentile-online-runner
 test-vector-zonal-percentile-online-runner: test-gate-selection-unit test-raster-lineage-observer-unit test-online-dispatcher-unit test-online-registration-unit ## 验证矢量面分区百分位16成功48失败904次GeoPackage全检及600秒隔离生命周期
@@ -1343,7 +1347,7 @@ test-raster-disk-pressure-online-runner: test-raster-lineage-observer-unit test-
 test-raster-disk-pressure-preparation:
 	@bash -n scripts/test/online-hosted-raster-disk-pressure-gate.sh
 	@python3 -m unittest scripts/test/raster-disk-pressure-online_test.py scripts/test/online-raster-disk-pressure-fixture_test.py scripts/test/online-hosted-raster-disk-pressure-gate_test.py
-	@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation/raster-disk-pressure' -count=1
+	@$(call raster_source_subtest,RasterHostedSourcePreparation/raster-disk-pressure)
 
 .PHONY: test-raster-nibble-capacity-online-runner
 test-raster-nibble-capacity-online-runner: test-gate-selection-unit test-online-dispatcher-unit test-online-registration-unit ## 验证分类蚕食容量矩阵、资源采样、完整成果与隔离生命周期

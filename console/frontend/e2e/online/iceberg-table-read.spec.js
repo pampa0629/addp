@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { execFileSync } from 'node:child_process'
+import { controlFixture } from './fixture-control.js'
 import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
@@ -14,9 +14,8 @@ const path = response => new URL(response.url()).pathname
 const expectedRows = Array.from({ length: 41 }, (_, i) => 'station-' + String(i + 1).padStart(3, '0'))
 const responseTimeout = { timeout: 180000 }
 
-function fixtureCommand(dir, ...args) {
-  execFileSync('bash', ['-ec', 'source "$1"; shift; python3 -m scripts.test.iceberg-table-read-online "$@"',
-    '_', resolve(dir, 'identity.env'), ...args], { cwd: resolve('../..'), stdio: ['ignore', 'inherit', 'inherit'] })
+function fixtureCommand(...args) {
+  controlFixture(resolve('../..'), args.join(' '))
 }
 
 async function bindWarehouse(browser, dir) {
@@ -86,14 +85,14 @@ async function bindWarehouse(browser, dir) {
     expect(error).toContain(draft.source.name)
     await expect(body.locator('.el-message--error')).toContainText(draft.source.name)
     console.log('System rejected the initial binding with the exact physical path')
-    fixtureCommand(dir, 'resolve-conflict')
+    fixtureCommand('resolve-conflict')
     const created = await save()
     expect(created.status()).toBe(201)
     console.log('System registered the Iceberg Catalog on ' + draft.storage_provider)
     const engine = await created.json()
     expect(engine.id).toBeGreaterThan(0)
     await expect(dialog).toBeHidden()
-    fixtureCommand(dir, 'complete-binding', String(engine.id))
+    fixtureCommand('complete-binding', String(engine.id))
     const transition = JSON.parse(readFileSync(resolve(dir, 'binding-transition.json')))
     expect(transition.catalog_engine).toBe(engine.id)
     const registration = { ...transition, registration_http: created.status() }
@@ -133,7 +132,7 @@ async function bindWarehouse(browser, dir) {
     await expect(body.locator('.el-message--error')).toContainText(draft.source.neighbor_name)
     await expect(editDialog).toBeVisible()
     expect(await binding()).toEqual(original)
-    fixtureCommand(dir, 'verify-edit-conflict')
+    fixtureCommand('verify-edit-conflict')
     const target = JSON.parse(readFileSync(resolve(dir, 'edit-conflict-target.json')))
     console.log('System rejected the Warehouse edit, retained the original binding and kept the target Grant effective')
     return {
@@ -250,7 +249,7 @@ async function verifyMetadataOnly(api, sample) {
 
 async function observeSnapshotLifecycle(page, duck, api, sample, dir, checkpoint) {
   const report = name => JSON.parse(readFileSync(resolve(dir, name)))
-  fixtureCommand(dir, 'stage-lifecycle')
+  fixtureCommand('stage-lifecycle')
   const lifecycle = report('lifecycle-case.json')
   const preview = page.waitForResponse(r => path(r) === '/api/v1/manager/preview' &&
     new URL(r.url()).searchParams.get('locator') === lifecycle.locator, responseTimeout)
@@ -304,7 +303,7 @@ async function observeSnapshotLifecycle(page, duck, api, sample, dir, checkpoint
   const initialPage = locator => '/api/v1/manager/preview?' + new URLSearchParams({ locator, page: '1', page_size: '20' })
   expect((await api.get(initialPage(lifecycle.locator))).status()).toBe(200)
 
-  fixtureCommand(dir, 'replace-lifecycle')
+  fixtureCommand('replace-lifecycle')
   const replacement = report('replacement-observed.json')
   expect(replacement.old_uuid).toBe(sample.uuid)
   expect(replacement.new_uuid).not.toBe(replacement.old_uuid)
@@ -318,7 +317,7 @@ async function observeSnapshotLifecycle(page, duck, api, sample, dir, checkpoint
   const rejected = await query(duck, sample.duck, replacementSQL, false)
   const replacementDenial = { ...replacement, manager_http: hidden.status(), develop: rejected }
   checkpoint({ result: 'incomplete', ...expiration, replacement: replacementDenial })
-  fixtureCommand(dir, 'grant-replacement')
+  fixtureCommand('grant-replacement')
   const readable = await json(await api.get(initialPage(replacement.locator)), 'replacement under its own Grant')
   expect(readable.data.rows).toEqual([{ station: 'new-table-only' }])
   const newRead = await query(duck, sample.duck, replacementSQL, true, ['new-table-only'])
@@ -335,13 +334,13 @@ async function observeNodeGrants(api, duck, spark, sample, dir, checkpoint) {
   const count = () => statSync(resolve(dir, 'lease-count')).size
   const executions = new Set()
   function start(phase) {
-    fixtureCommand(dir, 'issue-node', phase)
+    fixtureCommand('issue-node', phase)
     const record = evidence[phase] = report('node-' + phase)
     checkpoint(evidence)
     return record
   }
   function transition(phase, action) {
-    fixtureCommand(dir, action + '-node', phase)
+    fixtureCommand(action + '-node', phase)
     const key = action === 'seed' ? 'scan' : 'end'
     const record = evidence[phase]
     record[key] = report('node-' + phase + '-' + key)
@@ -483,7 +482,7 @@ async function observeGeoParquetMetadata(page, api, sample) {
 }
 
 async function observeParquetDataset(page, api, dir) {
-  fixtureCommand(dir, 'prepare-parquet-dataset')
+  fixtureCommand('prepare-parquet-dataset')
   const sample = JSON.parse(readFileSync(resolve(dir, 'parquet-dataset-case.json')))
   if (sample.grant_http !== 201) return { ...sample, result: 'failed', stage: 'grant' }
 
@@ -520,7 +519,7 @@ async function observeParquetDataset(page, api, dir) {
   const back = await observePage(1, () => previousButton.click())
   expect(await readPage(back, 1, 20, true)).toEqual(firstRows)
 
-  fixtureCommand(dir, 'append-parquet-dataset')
+  fixtureCommand('append-parquet-dataset')
   const append = JSON.parse(readFileSync(resolve(dir, 'parquet-dataset-append.json')))
   expect(append).toMatchObject({
     grant: sample.grant, item_id: sample.item_id, fingerprint: sample.fingerprint, scanned_at: sample.scanned_at, system_read_http: 200
@@ -539,7 +538,7 @@ async function observeParquetDataset(page, api, dir) {
   const neighborDenied = await api.get(neighborPath, { params: neighborParams })
   expect(neighborDenied.status()).toBe(404)
   expect((await neighborDenied.json()).data?.rows).toBeUndefined()
-  fixtureCommand(dir, 'grant-dataset-neighbor')
+  fixtureCommand('grant-dataset-neighbor')
   const neighborGrant = JSON.parse(readFileSync(resolve(dir, 'parquet-dataset-neighbor.json')))
   expect(neighborGrant.grant).not.toBe(sample.grant)
   const neighborAllowed = await api.get(neighborPath, { params: neighborParams })
@@ -553,7 +552,7 @@ async function observeParquetDataset(page, api, dir) {
   const expandedFirst = await observePage(1, () => previousButton.click())
   expect(await readPage(expandedFirst, 1, 20, true)).toEqual(firstRows)
 
-  fixtureCommand(dir, 'revoke-parquet-dataset')
+  fixtureCommand('revoke-parquet-dataset')
   const transition = JSON.parse(readFileSync(resolve(dir, 'parquet-dataset-revocation.json')))
   const denied = await observePage(2, () => nextButton.click())
   expect(denied.url()).toBe(next.url())
@@ -571,7 +570,7 @@ async function observeParquetDataset(page, api, dir) {
 
 async function observeGeoParquetTicket(page, api, dir) {
   const context = page.context()
-  fixtureCommand(dir, 'prepare-geoparquet')
+  fixtureCommand('prepare-geoparquet')
   const sample = JSON.parse(readFileSync(resolve(dir, 'geoparquet-case.json')))
   const gateway = process.env.GATEWAY_URL
   const map = new URL(sample.map_url, gateway)
@@ -684,7 +683,7 @@ async function observeGeoParquetTicket(page, api, dir) {
   console.log('GeoParquet GeoJSON baseline: ' + JSON.stringify(beforeGeoJSON))
   expect(beforeGeoJSON.http, 'GeoJSON before revocation').toBe(200)
 
-  fixtureCommand(dir, 'revoke-geoparquet')
+  fixtureCommand('revoke-geoparquet')
   const transition = JSON.parse(readFileSync(resolve(dir, 'geoparquet-revocation.json')))
   expect(transition).toEqual({
     metadata_grant: sample.metadata_grant, revoked_grant: sample.grant, system_after_revoke_http: 403
@@ -724,7 +723,7 @@ async function observeGeoParquetTicket(page, api, dir) {
 
 test('普通用户按 DataItem Grant 读取 Iceberg，撤权后拒绝后续读取', async ({ browser, page, context }) => {
   test.setTimeout(900000)
-  const dir = process.env.ADDP_ONLINE_SECRET_DIR
+  const dir = process.env.ADDP_ONLINE_ICEBERG_BROWSER_DIR
   const warehouseBinding = await bindWarehouse(browser, dir)
   const evidence = resolve(process.env.ADDP_ONLINE_ARTIFACT_DIR, 'iceberg-browser.json')
   writeFileSync(evidence, JSON.stringify({ commit: process.env.GITHUB_SHA, warehouse_binding: warehouseBinding }, null, 2))
@@ -757,7 +756,7 @@ test('普通用户按 DataItem Grant 读取 Iceberg，撤权后拒绝后续读�
     const duckRead = await query(duck, sample.duck, duckSQL, true)
     await openQuery(spark, 'IcebergSpark', sparkSQL)
     const sparkRead = await query(spark, sample.cluster, sparkSQL, true)
-    fixtureCommand(dir, 'append-iceberg')
+    fixtureCommand('append-iceberg')
     const versions = JSON.parse(readFileSync(resolve(dir, 'append-versions.json')))
     expect(versions.table_uuid).toBe(sample.uuid)
     expect(versions.appended).not.toBe(versions.original)
@@ -774,7 +773,7 @@ test('普通用户按 DataItem Grant 读取 Iceberg，撤权后拒绝后续读�
     append.result = 'passed'
     console.log('Iceberg original cursor delivered 41 stations, fresh Manager, DuckDB and Spark delivered all 61')
     writeFileSync(evidence, JSON.stringify({ commit: process.env.GITHUB_SHA, warehouse_binding: warehouseBinding, append }, null, 2))
-    fixtureCommand(dir, 'revoke')
+    fixtureCommand('revoke')
     const revocation = JSON.parse(readFileSync(resolve(dir, 'table-revocation.json')))
     expect(revocation).toEqual({ metadata_grant: sample.metadata_grant, revoked_grant: sample.grant, system_after_revoke_http: 403 })
     const next = page.waitForResponse(r => path(r) === '/api/v1/manager/preview' && new URL(r.url()).searchParams.get('page') === '2')
@@ -786,7 +785,7 @@ test('普通用户按 DataItem Grant 读取 Iceberg，撤权后拒绝后续读�
     const duckDenied = await query(duck, sample.duck, duckSQL, false)
     const sparkDenied = await query(spark, sample.cluster, sparkSQL, false)
     const structural = await verifyMetadataOnly(api, sample)
-    fixtureCommand(dir, 'finish-metadata-only')
+    fixtureCommand('finish-metadata-only')
     const current = await json(await api.get('/api/v1/system/auth/context'), 'ordinary user still signed in')
     expect(current.principal.id).toBe(sample.principal)
     expect(current.context.tenant_id).toBe(sample.tenant)

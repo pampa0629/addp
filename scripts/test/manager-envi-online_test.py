@@ -190,10 +190,13 @@ class ENVIHostedCaseTest(unittest.TestCase):
             return SimpleNamespace(payload={'data':rows,'total':len(rows)})
         auth.issuer=SimpleNamespace(request=request);client=SimpleNamespace(token='same-consumer')
         env=dict(ADDP_ONLINE_ARTIFACT_DIR=directory,ADDP_ONLINE_TEST_RUN_ID='manager-42-1',ADDP_ONLINE_TEST_TENANT_ID='2',
-            ADDP_ONLINE_MANAGER_MINIO_BUCKET='bucket',ADDP_ONLINE_MANAGER_AUTHORIZER_USERNAME='issuer',ADDP_ONLINE_MANAGER_AUTHORIZER_PASSWORD='private-issuer-password',
+            ADDP_ONLINE_MANAGER_MINIO_SECRET_KEY='fixture',ADDP_ONLINE_MANAGER_MINIO_BUCKET='bucket',ADDP_ONLINE_MANAGER_AUTHORIZER_USERNAME='issuer',ADDP_ONLINE_MANAGER_AUTHORIZER_PASSWORD='private-issuer-password',
             ADDP_ONLINE_TEST_USER_USERNAME='consumer',ADDP_ONLINE_TEST_USER_PASSWORD='private-consumer-password',ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN='must-not-pass')
         def runner(args,*,cwd,env,stdout,stderr,check):
             self.assertNotIn('ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN',env)
+            self.assertNotIn('ADDP_ONLINE_MANAGER_MINIO_SECRET_KEY',env)
+            self.assertEqual(env['ADDP_ONLINE_MANAGER_AUTHORIZER_USERNAME'], 'issuer')
+            self.assertEqual(env['ADDP_ONLINE_TEST_USER_USERNAME'], 'consumer')
             binding=json.loads(env['ADDP_MINIO_WORKSPACE_BINDING']);commands=[]
             for index,action in enumerate(('metadata_read','read')):
                 body=dict(request_id=f'00000000-0000-4000-8000-{index+1:012d}',catalog_path=dict(version='catalog.path/v1',engine_id=12,segments=[dict(term='service',kind='service',name='')]),

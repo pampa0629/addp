@@ -25,6 +25,10 @@ import uuid
 from pathlib import Path
 from typing import Mapping
 
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from scripts.test import online_browser
+
 
 SUPPORT_PATH = Path(__file__).with_name("security-transfer-protection-online.py")
 SUPPORT_SPEC = importlib.util.spec_from_file_location("transfer_sql_etl_support", SUPPORT_PATH)
@@ -187,10 +191,7 @@ def run_delimited_headers(client, initializer, repository, identity, target_engi
     artifact_dir = Path(required_environment("ADDP_ONLINE_ARTIFACT_DIR"))
     report_path = artifact_dir / "transfer-delimited-headers-browser.json"
     report_path.unlink(missing_ok=True)
-    browser_env = dict(os.environ, ADDP_ONLINE_TRANSFER_HEADER_FAILURES=json.dumps(proof["cases"]))
-    for variable in ("ADDP_ONLINE_TEST_USER_ACCESS_TOKEN", "ADDP_ONLINE_TRANSFER_CHECK_USER_ACCESS_TOKEN",
-                     "ADDP_ONLINE_IMPORT_OUTSIDER_ACCESS_TOKEN"):
-        browser_env.pop(variable, None)
+    browser_env = dict(online_browser.browser_env(os.environ, *online_browser.USER_LOGIN), ADDP_ONLINE_TRANSFER_HEADER_FAILURES=json.dumps(proof["cases"]))
     result = subprocess.run(
         ["npm", "exec", "--", "playwright", "test", "--config=playwright.online.config.js",
          "e2e/online/transfer-relational-sql-etl.spec.js", "--grep", "browser verifies CSV and TSV header failure details$"],
@@ -884,7 +885,8 @@ def run_object_upload(client, initializer, repository, identity, timeout):
     report_path.unlink(missing_ok=True)
     response = subprocess.run(["npm", "exec", "--", "playwright", "test", "--config=playwright.online.config.js",
         "e2e/online/transfer-relational-sql-etl.spec.js", "--grep", "Manager object upload submits its actual automatic Meta scan$"],
-        cwd=repository / "console/frontend", capture_output=True, text=True)
+        cwd=repository / "console/frontend", env=online_browser.browser_env(os.environ, "ADDP_ONLINE_TEST_USER_ACCESS_TOKEN"),
+        capture_output=True, text=True)
     if response.returncode:
         raise SuiteError("Manager public object upload API failed")
     report = _object(json.loads(report_path.read_text()), "object upload API proof")
@@ -938,7 +940,7 @@ def run_manager_import_browser(engine_id, identity, owned_ids, proof=None):
         (artifact_dir / "manager-import-points.zip").write_bytes(import_shapefile_zip())
     else:
         arguments.update({"transfer_task_id": proof["transfer_task_id"], "rejected_execution_id": proof["rejected_execution_id"]})
-    environment = dict(os.environ)
+    environment = online_browser.browser_env(os.environ, *online_browser.USER_API, "ADDP_ONLINE_TEST_ENGINE_NAME")
     environment.update({"ADDP_ONLINE_REPOSITORY": str(repository), "ADDP_ONLINE_TEST_ENGINE_ID": str(engine_id),
                         "ADDP_ONLINE_MANAGER_IMPORT_BROWSER": json.dumps(arguments)})
     try:
@@ -2723,7 +2725,8 @@ def run_browser(repository: Path, environment: Mapping[str, str], expected_task_
     artifact_dir = Path(required_environment("ADDP_ONLINE_ARTIFACT_DIR"))
     report_path = artifact_dir / "transfer-relational-sql-etl-browser.json"
     report_path.unlink(missing_ok=True)
-    browser_environment = dict(environment)
+    browser_environment = online_browser.browser_env(environment, *online_browser.USER_API,
+        "ADDP_ONLINE_TEST_ENGINE_ID", "ADDP_ONLINE_TEST_ENGINE_NAME", "ADDP_ONLINE_TRANSFER_CHECK_USER_USERNAME", "ADDP_ONLINE_TRANSFER_CHECK_USER_PASSWORD")
     browser_environment.update(
         {
             "ADDP_ONLINE_REPOSITORY": str(repository),

@@ -96,6 +96,17 @@ class WatchTest(unittest.TestCase):
             self.assertEqual(self.tick(), "cancelled")
         self.assertFalse(self.actions)
 
+    def test_guest_verification_is_read_only_even_on_failure(self):
+        good = "12\nyes\nactive\nactive\ncap_chown cap_setuid"
+        self.response = good
+        w.verify_guest(12)
+        for reply in (None, good.replace("12", "8"), good.replace("yes", "no"),
+                      good.replace("active", "inactive"), good + " cap_sys_time", "12\nyes"):
+            with self.subTest(reply=reply), self.assertRaises(SystemExit):
+                self.response = reply
+                w.verify_guest(12)
+        self.assertEqual(self.actions, [])
+
     def test_uncertain_stop(self):
         self.stop_ok = False
         self.tick()
