@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import re
+import runpy
 import shlex
 import importlib.util
 import json
@@ -13,11 +14,13 @@ import signal
 import time
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).with_name("check-build-registration.py")
@@ -1217,10 +1220,120 @@ class GateSummaryTest(unittest.TestCase):
                     self.assertEqual("Failure stage:" in markdown, phase is not None)
 
 
+class PlatformSourceTest(unittest.TestCase):
+    def test_shallow_gate_reads_exact_sources_or_requests_full_checkout(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp).resolve()
+            origin = directory / "origin"
+            checkout = directory / "shallow"
+
+            def git(*args, repo=origin, **env):
+                return subprocess.check_output(
+                    ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", *args],
+                    cwd=repo, text=True, env={**os.environ, **env},
+                ).strip()
+
+            origin.mkdir()
+            git("init", "-q")
+            git("config", "uploadpack.allowFilter", "true")
+            git("config", "uploadpack.allowAnySHA1InWant", "true")
+            fixture = ("common/lib.go", "system/backend/main.go", "former/authorization/policy.json")
+            for name in (*fixture, "unrelated"):
+                path = origin / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(name)
+            git("add", ".")
+            git("commit", "-qm", "pinned Redis product")
+            pinned = git("rev-parse", "HEAD")
+            for version in ("iam", "providers"):
+                (origin / "system/backend/main.go").write_text(version)
+                git("commit", "-qam", version)
+            iam, providers = git("rev-parse", "HEAD~1", "HEAD").splitlines()
+            for name in (*fixture, "unrelated"):
+                (origin / name).unlink()
+            (origin / "source").write_text("reviewed")
+            for value in ("legacy", "batched", "current", "head"):
+                (origin / "operator").write_text(value)
+                git("add", ".")
+                git("commit", "-qm", value)
+            legacy, batched = git("rev-parse", "HEAD~3", "HEAD~2").splitlines()
+            git("clone", "-q", "--depth=2", origin.as_uri(), str(checkout))
+            head = git("rev-parse", "HEAD", repo=checkout)
+            review = checkout / "ontology/backend/internal/platform/sample.review.json"
+            review.parent.mkdir(parents=True)
+            topology = checkout / "scripts/test/vector-topology-capacity.py"
+            topology.parent.mkdir(parents=True)
+            contract = topology.with_name("redis-core-http-contract.json")
+            contract.write_text(json.dumps({"product_sha": pinned}))
+            topology.write_text(f"LEGACY_COMMIT={legacy!r}\nBATCHED_COMMIT={batched!r}\nGEOMETRY_MODULE='operator'\n")
+            output = directory / "output"
+
+            pins = topology.with_name("pinned_identity.py")
+            pins.write_text(f"OBJECT_IAM={iam!r}\nOBJECT_PROVIDERS={providers!r}\n")
+            (checkout / "Makefile").write_text("test-execution-online-ci-runner: test-infra-object-online-runner\n")
+            identity_checkout = runpy.run_path(str(SCRIPT.resolve().parents[1] / "test/pinned_identity.py"))["checkout"]
+
+            def prepare(commit, path, targets="test-redis-core-online-runner"):
+                review.write_text(json.dumps({"sources": [{"commit": commit, "path": path}] * 2}))
+                output.write_text("")
+                return subprocess.run(
+                    [sys.executable, str(SCRIPT.resolve().parents[1] / "test/prepare-platform-sources.py")],
+                    cwd=checkout, text=True, capture_output=True, check=True,
+                    env={**os.environ, "GITHUB_OUTPUT": str(output), "RUNNER_TEMP": temp,
+                         "PLATFORM_ONLINE_TARGETS": targets},
+                ).stdout
+
+            self.assertIn("3 revisions, 3 paths, 3 identity files, 5 missing blobs", prepare(legacy, "source"))
+            key, objects = output.read_text().strip().split("=", 1)
+            self.assertEqual(key, "objects")
+            for commit, path, value in ((legacy, "source", "reviewed"), (legacy, "operator", "legacy"),
+                                        (batched, "operator", "batched")):
+                self.assertEqual(value, git("show", f"{commit}:{path}", repo=checkout,
+                                            GIT_ALTERNATE_OBJECT_DIRECTORIES=objects))
+
+            def check_identity(objects, revision, expected):
+                with tempfile.TemporaryDirectory(dir=directory) as nested:
+                    with patch.dict(os.environ, GIT_ALTERNATE_OBJECT_DIRECTORIES=objects):
+                        identity_checkout(checkout, nested, revision)
+                    for name in fixture:
+                        value = expected if name == "system/backend/main.go" else name
+                        self.assertEqual((Path(nested) / name).read_text(), value)
+                    self.assertFalse((Path(nested) / "unrelated").exists())
+
+            check_identity(objects, pinned, "system/backend/main.go")
+            for targets in ("", "test-redis-core-online-runner test-infra-object-online-runner",
+                            "test-redis-core-online-runner test-execution-online-ci-runner"):
+                with self.subTest(targets=targets):
+                    self.assertIn("5 revisions, 3 paths, 9 identity files, 7 missing blobs",
+                                  prepare(legacy, "source", targets))
+                    objects = output.read_text().strip().split("=", 1)[1]
+                    check_identity(objects, iam, "iam")
+                    check_identity(objects, providers, "providers")
+            pins.write_text(f"OBJECT_IAM={iam!r}\nOBJECT_PROVIDERS='invalid'\n")
+            self.assertIn("restoring full history", prepare(legacy, "source", ""))
+            self.assertEqual(output.read_text(), "")
+            self.assertEqual(head, git("rev-parse", "HEAD", repo=checkout))
+            self.assertEqual("true", git("rev-parse", "--is-shallow-repository", repo=checkout))
+            for commit, path in ((legacy, "missing"), ("--bad", "source"), (legacy, "../outside"),
+                                 ("a" * 40, "source")):
+                with self.subTest(commit=commit, path=path):
+                    self.assertIn("restoring full history", prepare(commit, path))
+                    self.assertEqual(output.read_text(), "")
+            contract.write_text(json.dumps({"product_sha": legacy}))
+            self.assertIn("restoring full history", prepare(legacy, "source"))
+            self.assertEqual(output.read_text(), "")
+
+
 class BuildRegistrationTest(unittest.TestCase):
     HISTORY = (
-        "      - name: Restore PR history for test-platform-review\n"
+        "      - name: Fetch historical sources for platform checks\n"
+        "        id: platform-sources\n"
         "        if: github.event_name == 'pull_request' && steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true'\n"
+        "        env:\n"
+        "          PLATFORM_ONLINE_TARGETS: ${{ steps.changed-whitespace.outputs.online_targets }}\n"
+        "        run: python3 scripts/test/prepare-platform-sources.py\n"
+        "      - name: Restore full PR history when source objects are unavailable\n"
+        "        if: steps.platform-sources.outcome == 'success' && steps.platform-sources.outputs.objects == ''\n"
         "        uses: actions/checkout@sha\n"
         "        with:\n          fetch-depth: 0\n          persist-credentials: false\n"
     )
@@ -1389,7 +1502,9 @@ class BuildRegistrationTest(unittest.TestCase):
             "      - uses: actions/setup-go@sha\n        if: steps.changed-whitespace.outputs.platform_checks == 'full'\n"
             "      - run: |\n          sudo apt-get install -y --no-install-recommends ripgrep\n"
             "        if: steps.changed-whitespace.outputs.platform_checks == 'full'\n"
-            "      - run: make test-platform-checks\n        env:\n          PLATFORM_ONLINE_TARGETS: ${{ steps.changed-whitespace.outputs.online_targets }}\n        if: steps.changed-whitespace.outputs.platform_checks == 'full'\n"
+            "      - run: make test-platform-checks\n        env:\n          PLATFORM_ONLINE_TARGETS: ${{ steps.changed-whitespace.outputs.online_targets }}\n"
+            "          GIT_ALTERNATE_OBJECT_DIRECTORIES: ${{ steps.platform-sources.outputs.objects }}\n"
+            "        if: steps.changed-whitespace.outputs.platform_checks == 'full'\n"
             "      - uses: actions/setup-go@sha\n        if: steps.changed-whitespace.outputs.platform_checks == 'external-format'\n"
             "      - name: Run external format documentation checks\n        id: external-format-gate\n        if: steps.changed-whitespace.outputs.platform_checks == 'external-format'\n"
             "        run: make test-format-documentation\n"
@@ -1795,6 +1910,9 @@ class BuildRegistrationTest(unittest.TestCase):
         without_history = original.replace(self.HISTORY, "")
         for changed in (
             without_history,
+            original.replace("prepare-platform-sources.py", "missing.py"),
+            original.replace("steps.changed-whitespace.outputs.online_targets", "other", 1),
+            original.replace("steps.platform-sources.outputs.objects == ''", "false"),
             without_history.replace("  platform-build-scope:\n", self.HISTORY + "  platform-build-scope:\n"),
             original.replace(self.HISTORY, self.HISTORY.replace("fetch-depth: 0", "fetch-depth: 2")),
             original.replace(self.HISTORY, self.HISTORY.replace("persist-credentials: false", "persist-credentials: true")),
@@ -1803,7 +1921,7 @@ class BuildRegistrationTest(unittest.TestCase):
         ):
             with self.subTest(change=changed):
                 workflow.write_text(changed)
-                self.assertIn("Platform CI must restore full PR history for test-platform-review after preflight",
+                self.assertIn("Platform CI must prepare historical sources after preflight with full checkout fallback",
                               MODULE.validate_registration(self.repository))
 
     def test_platform_preflight_is_required_before_toolchain_preparation(self) -> None:
@@ -1905,9 +2023,11 @@ python3() {
 
     def test_platform_checks_require_online_selection_from_scope_step(self) -> None:
         workflow = self.repository / ".github/workflows/platform-ci.yml"
-        workflow.write_text(workflow.read_text().replace("steps.changed-whitespace.outputs.online_targets", "other"))
-        self.assertIn("Platform CI must run the remaining checks once after a successful preflight",
-                      MODULE.validate_registration(self.repository))
+        original = workflow.read_text()
+        for field in ("steps.changed-whitespace.outputs.online_targets", "steps.platform-sources.outputs.objects"):
+            workflow.write_text(original.replace(field, "other"))
+            self.assertIn("Platform CI must run the remaining checks once after a successful preflight",
+                          MODULE.validate_registration(self.repository))
 
     def test_platform_job_cannot_skip_or_mask_shared_online_checks(self) -> None:
         workflow = self.repository / ".github/workflows/platform-ci.yml"

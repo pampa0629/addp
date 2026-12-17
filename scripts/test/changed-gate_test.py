@@ -812,7 +812,8 @@ class ChangedGateTest(unittest.TestCase):
         shared = [".github/workflows/platform-ci.yml", "docs/spec/testing/CI与交付规范.md",
                   "scripts/ci/check-online-ci-registration_test.py"]
         build = shared + ["scripts/ci/check-build-registration.py", "scripts/ci/check-build-registration_test.py",
-                          "scripts/test/changed-gate.py", "scripts/test/changed-gate_test.py"]
+                          "scripts/test/changed-gate.py", "scripts/test/changed-gate_test.py",
+                          "scripts/test/prepare-platform-sources.py"]
         online = shared + ["scripts/ci/check-online-ci-registration.py"]
         owners = {"test-online-registration-unit", "test-online-dispatcher-unit", "test-redis-core-online-runner",
                   "test-notebook-storage-online-runner", "test-workflow-runtime-health-online-runner"}
@@ -821,7 +822,11 @@ class ChangedGateTest(unittest.TestCase):
                      "test-raster-image-export-online-runner", "test-manager-sgm-local-runner",
                      "test-quality-online-runner"}
         for paths, expected in (
-            (build, owners), (online, owners | consumers), ([], set()),
+            (build, owners), (build + ["scripts/test/redis-core-http-online_test.py"], owners),
+            (build + ["scripts/test/pinned_identity.py"], owners | {"test-infra-object-online-runner"}),
+            (build + ["scripts/test/infra-object-storage-online_test.py"], owners | {"test-infra-object-online-runner"}),
+            (build + ["scripts/test/pinned_identity.py", "system/backend/main.go"], set()),
+            (online, owners | consumers), ([], set()),
             (online + ["Makefile"], set()), (build + ["scripts/test/online-gate.py"], set()),
             (build + ["common/execution/events.go"], set()), (online + ["unregistered"], set()),
         ):
