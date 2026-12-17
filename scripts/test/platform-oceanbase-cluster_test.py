@@ -551,6 +551,47 @@ docker() {
                            "ADDP_DATABASE_RUNTIME_USER=meta_runtime@addp_platform", "ADDP_TEST_CATALOG_FEED=1"):
                 self.assertIn(option, command)
 
+    def test_worker_lease_rejects_fencing_expiry_regression_and_reclaim(self):
+        scan = import_module("scripts.test.platform-oceanbase-meta-scan")
+        original = dict(token="a", owner="worker-1", deadline="10:02:00", remaining=120, status="running", attempt=1)
+        renewed = dict(original, deadline="10:02:30")
+        scan.verify_lease(renewed, original, original)
+        for change in [dict(token="b"), dict(owner="worker-2"), dict(remaining=0), dict(attempt=2),
+                       dict(deadline="10:02:00"), dict(status="failed")]:
+            with self.subTest(change=change), self.assertRaises(scan.claim.ClaimError):
+                scan.verify_lease(dict(renewed, **change), original, renewed)
+
+    def test_worker_failover_spans_initial_deadline_and_records_odp_gap(self):
+        scan = import_module("scripts.test.platform-oceanbase-meta-scan")
+        def sample(age, expiry):
+            return [dict(owner="worker-1", token="digest-only", status="running", attempt=1,
+                         age=age*10**6, remaining=(expiry-age)*10**6, lifetime=expiry*10**6, deadline=str(expiry))]
+        for renew in (True, False):
+            with self.subTest(renew=renew), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "worker-stop-ns").write_text("1")
+                (root / "worker-elected-ns").write_text("2")
+                readings = iter([sample(0, 120), sample(27, 120), subprocess.TimeoutExpired("query", 8),
+                                 sample(39, 159), sample(61, 180), sample(91, 210 if renew else 180),
+                                 sample(123, 210 if renew else 180)])
+                def read(_):
+                    value = next(readings)
+                    if isinstance(value, Exception):
+                        raise value
+                    return value
+                report = {}
+                with patch.object(scan, "source_count", return_value=1), patch.object(scan.time, "sleep"):
+                    if renew:
+                        scan.observe_renewals(read, "id", "worker-1", "source", root, report)
+                        self.assertEqual(report["held_past_initial_expiry_us"], 3_000_000)
+                    else:
+                        with self.assertRaisesRegex(scan.claim.ClaimError, "original lease"):
+                            scan.observe_renewals(read, "id", "worker-1", "source", root, report)
+                self.assertTrue((root / "worker-inject").exists())
+                log = (root / "worker-samples.jsonl").read_text()
+                self.assertNotIn("digest-only", log + json.dumps(report))
+                self.assertIn("TimeoutExpired", log)
+
     def test_meta_observer_requires_the_same_release_before_querying_worker(self):
         observer = import_module("scripts.test.platform-oceanbase-meta-scan")
         sha = "a" * 40
