@@ -1289,6 +1289,30 @@ class SelectModuleGateTest(unittest.TestCase):
             event = self.commit(MODULE.CHANGE_SELECTOR, source.replace(marker, branch + marker))
             self.assertEqual(expected, MODULE.select_module(self.repository, "sample", event, frontend=True)[0])
 
+    def test_release_owner_rules_do_not_change_independent_platform_inputs(self):
+        path = MODULE.CHANGE_SELECTOR
+        source = (self.repository / path).read_text()
+        marker = 'if not path.startswith("business/trino/")'
+        self.assertIn(marker, source)
+        edited = source.replace(marker, marker + ' and path != "security/CLAUDE.md"')
+        head = self.commit(path, edited)["ADDP_CI_HEAD"]
+        consumers = ("runtime", "go-workspace", "platform-checks", "platform-python",
+                     "frontend-paths", "frontend-matrix")
+        for consumer in consumers:
+            self.assertTrue(MODULE.scoped_selector_unchanged(self.repository, self.base, head, path,
+                                                            consumer=consumer), consumer)
+        self.assertEqual(set(), MODULE.runtime_selector_changes(self.repository, self.base, head))
+        self.assertTrue(MODULE.frontend_change_selector_unchanged(self.repository, self.base, head))
+        for consumer in ("release", "t2_execution_inputs", "selector-suite"):
+            self.assertFalse(MODULE.scoped_selector_unchanged(self.repository, self.base, head, path,
+                                                             consumer=consumer), consumer)
+        for guard in ("if not release_selection:", "if frontend:",
+                      "if release_selection:\n        pass\n    else:"):
+            other = self.commit(path, edited.replace("if release_selection:", guard, 1))["ADDP_CI_HEAD"]
+            for consumer in consumers:
+                self.assertFalse(MODULE.scoped_selector_unchanged(self.repository, self.base, other, path,
+                                                                 consumer=consumer), (guard, consumer))
+
     def test_backend_and_packaging_selector_maintenance_keeps_frontend_consumers(self):
         source = SCRIPT.read_text()
         self.base = self.commit(MODULE.MODULE_SELECTOR, source)["ADDP_CI_HEAD"]
