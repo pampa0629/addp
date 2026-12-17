@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 from unittest.mock import patch
 
 HIGHGO=import_module('scripts.test.online-hosted-highgo-gate_test')
@@ -170,6 +171,33 @@ class HostedStarRocksTest(HIGHGO.HostedHighGoTest):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('Hosted cleanup failed: fixture', result.stderr)
         self.assertIn('\ncleanup=failed\n', (self.host.artifacts/'summary.txt').read_text())
+
+    def test_trino_single_file_probes_start_without_repository(self):
+        # Both containers mount this file alone at /probe.py. Stop at the first
+        # external operation without binding a port or launching Go binaries.
+        directory = self.host.repository
+        shutil.copyfile(ROOT / 'scripts/test/trino-admission.py', directory / 'probe.py')
+        entry = """
+from pathlib import Path
+import sys
+from unittest.mock import patch
+source = compile(Path('probe.py').read_bytes(), '/probe.py', 'exec')
+sys.argv[0] = '/probe.py'
+class Started(Exception):
+    pass
+target = 'http.server.ThreadingHTTPServer' if sys.argv[1] == '--policy' else 'subprocess.Popen'
+with patch(target, side_effect=Started) as startup:
+    try:
+        exec(source, {'__name__': '__main__', '__file__': '/probe.py'})
+    except Started:
+        pass
+    startup.assert_called_once()
+"""
+        for mode in ('--policy', '--develop-authority'):
+            with self.subTest(mode=mode):
+                result = subprocess.run([sys.executable, '-I', '-c', entry, mode], cwd=directory,
+                                        capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_trino_worker_configuration_keeps_the_coordinator_key_private(self):
         trino = import_module('scripts.test.trino-admission')

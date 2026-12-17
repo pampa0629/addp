@@ -20,10 +20,6 @@ import urllib.parse
 import urllib.request
 import uuid
 
-if not __package__:
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from scripts.test import online_browser
-
 TRINO = "trinodb/trino:484@sha256:0d22d9d4333a49dbb3194118d9a14e6726ed90f7eb76afdfe883df90a8b6ece1"
 POSTGRES = "postgres:15@sha256:74e110c41804365e3915fcc09d5e7a1eff50161aaa94d5da0e58e0cd75ae509c"
 MYSQL = "mysql:8.0@sha256:7dcddc01f13bab2f15cde676d44d01f61fc9f99fe7785e86196dfc07d358ae2b"
@@ -1380,6 +1376,9 @@ def online(action):
                 ) source_reads
             """),
         }
+    # Only Online runs in the repository. Both container probes mount /probe.py alone.
+    from scripts.test import online_browser
+
     before = source_reads()
     subprocess.run(["npm", "exec", "--", "playwright", "test", "e2e/online/readonly-sql-consumer-flow.spec.js",
                     "--grep", "Business Trino", "--config=playwright.online.config.js"], cwd=root / "console/frontend",
