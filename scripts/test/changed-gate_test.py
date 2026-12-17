@@ -172,17 +172,36 @@ class ChangedGateTest(unittest.TestCase):
         case = "RasterHostedSourcePreparation/raster-viewshed-persistence"
         helper = next(line for line in current.splitlines() if line.startswith("override raster_source_subtest = "))
         before = (
-            f"test-execution-online-ci-runner: {owner}\n"
+            f"test-execution-online-ci-runner: test-raster-focal-neighborhood-preparation {owner}\n"
             f"{owner}:\n\t@bash -n scripts/test/online-hosted-raster-viewshed-gate.sh\n"
             f"\t@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run '{case}' -count=1\n"
         )
         after = helper + "\n\n" + before[:before.index("\t@cd")] + f"\t@$(call raster_source_subtest,{case})\n"
         base = self.commit_makefile(before)
-        changes = MODULE.scoped_make_changes(self.repository, base, self.commit_makefile(after))
+        head = self.commit_makefile(after)
+        changes = MODULE.scoped_make_changes(self.repository, base, head)
         self.assertEqual({owner}, changes)
         self.assertTrue(MODULE.make_targets_read_changes(self.repository, ("test-execution-online-ci-runner",), changes))
         self.assertFalse(MODULE.make_targets_read_changes(self.repository, ("build-images",), changes))
+        output = self.repository / ".git" / "scope"
+        for event, checks in (("pull_request", "selector"), ("push", "selector"), ("schedule", "full")):
+            with self.subTest(event=event):
+                output.write_text("")
+                MODULE.select_platform_scope(self.repository, {
+                    "ADDP_CI_PR_BASE": base, "ADDP_CI_BEFORE": base, "ADDP_CI_HEAD": head,
+                    "GITHUB_OUTPUT": str(output), "ADDP_CI_EVENT": event,
+                })
+                self.assertIn("platform_checks=" + checks + "\n", output.read_text())
+                if checks == "selector":
+                    self.assertIn("selector_suite=all\n", output.read_text())
+        for other in ("common/main.go", ".github/workflows/platform-ci.yml", "unknown"):
+            self.assertFalse(MODULE.selector_checks_only(self.repository, base, head, ["Makefile", other]))
+        for missing in ("test-raster-focal-neighborhood-preparation", owner):
+            old = self.commit_makefile(before.replace(missing, "", 1))
+            new = self.commit_makefile(after.replace(missing, "", 1))
+            self.assertFalse(MODULE.selector_checks_only(self.repository, old, new, ["Makefile"]))
         for mixed in (after + "SHELL := /bin/bash\n", after + "build: " + owner + "\n",
+                      after.replace(case, "RasterHostedSourcePreparation/raster-other"),
                       after + "build:\n\t@$(call raster_source_subtest,other)\n",
                       after.replace("go test", "go build"), after.replace("bash -n", "bash")):
             self.assertFalse(MODULE.scoped_make_changes(self.repository, base, self.commit_makefile(mixed)))
@@ -810,6 +829,23 @@ class ChangedGateTest(unittest.TestCase):
                     self.assertIn("platform_checks=" + scope, output.read_text().splitlines())
             git("checkout", "-q", "--detach", base)
 
+    def test_pool_checks_keep_schema_ownership_and_propagate_failure_without_swagger(self):
+        workflow = (SCRIPT.parents[2] / ".github/workflows/platform-ci.yml").read_text()
+        backend = workflow.split("        id: backend-gate\n", 1)[1].split("      - name:", 1)[0]
+        self.assertIn("platform_checks == 'common-pool'", backend.splitlines()[0])
+        command = backend.split("        run: |\n", 1)[1]
+        stub = 'rg() { :; }\nbash() { echo "$*"; }\nmake() { echo "$*"; return "$CODE"; }\n'
+        owners = "test-engine-plugin-registration test-execution-fixtures test-projection-store-ownership"
+        for module in ("common-pool", "gateway", "system"):
+            for code in (0, 17):
+                with self.subTest(module=module, code=code):
+                    result = subprocess.run(["bash", "-e", "-c", stub + command], capture_output=True,
+                                            env={**os.environ, "MODULE": module, "CODE": str(code)}, text=True)
+                    self.assertEqual(result.returncode, code)
+                    routes = ["scripts/swagger/check-route-coverage.sh system"] if module == "system" and not code else []
+                    self.assertEqual(result.stdout.splitlines(), ["rg", owners, *routes])
+        self.assertIn("common-pool) result=$BACKEND ;;", workflow)
+
     def test_backend_platform_checks_require_one_area_and_valid_documentation(self):
         def git(*args):
             return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
@@ -839,6 +875,10 @@ class ChangedGateTest(unittest.TestCase):
               "system/backend/internal/service/module_registry_configuration_test.go",
               "system/backend/internal/service/module_registry_watch.go",
               "system/backend/internal/service/module_registry_watch_test.go"), "system"),
+            (("common/engine/plugin/pool_manager.go",), "common-pool"),
+            (("common/engine/plugin/pool_manager.go", "common/engine/plugin/pool_manager_test.go"), "common-pool"),
+            (("common/engine/plugin/pool_manager.go", "common/engine/plugin/shared_sql_pool_config.go"), "full"),
+            (("common/engine/plugin/pool_manager.go", "common/go.mod"), "full"),
             (("gateway/internal/module_discovery.go", "gateway/internal/module_renewal_test.go",
               "gateway/internal/proxy/proxy.go"), "gateway"),
             (("gateway/internal/module_discovery.go", "gateway/internal/middleware/auth.go"), "full"),

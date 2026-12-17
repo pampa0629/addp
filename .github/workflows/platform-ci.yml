@@ -289,7 +289,7 @@ jobs:
           SELECTOR_SUITE: ${{ steps.changed-whitespace.outputs.selector_suite }}
         run: |
           case "$PLATFORM_CHECKS" in
-            system|transfer|orchestrator|gateway|frontend|raster-curvature|raster-histogram|external-format|preflight|selector)
+            system|transfer|orchestrator|gateway|common-pool|frontend|raster-curvature|raster-histogram|external-format|preflight|selector)
               python3 scripts/ci/check-python-ci-registration.py --repository .
               bash -n scripts/build/build-images.sh
               python3 scripts/ci/check-build-registration.py --repository .
@@ -469,7 +469,7 @@ jobs:
 
       - name: Check backend source contracts
         id: backend-gate
-        if: steps.changed-whitespace.outputs.platform_checks == 'system' || steps.changed-whitespace.outputs.platform_checks == 'orchestrator' || steps.changed-whitespace.outputs.platform_checks == 'gateway' || steps.changed-whitespace.outputs.platform_checks == 'transfer'
+        if: steps.changed-whitespace.outputs.platform_checks == 'system' || steps.changed-whitespace.outputs.platform_checks == 'orchestrator' || steps.changed-whitespace.outputs.platform_checks == 'gateway' || steps.changed-whitespace.outputs.platform_checks == 'common-pool' || steps.changed-whitespace.outputs.platform_checks == 'transfer'
         env:
           MODULE: ${{ steps.changed-whitespace.outputs.platform_checks }}
         run: |
@@ -480,7 +480,7 @@ jobs:
           fi
           rg --version
           make test-engine-plugin-registration test-execution-fixtures test-projection-store-ownership
-          if [[ "$MODULE" != gateway ]]; then
+          if [[ "$MODULE" != gateway && "$MODULE" != common-pool ]]; then
             bash scripts/swagger/check-route-coverage.sh "$MODULE"
           fi
 
@@ -534,7 +534,7 @@ jobs:
             documentation|book) result=$DOCUMENTATION ;;
             external-format) result=$FORMAT ;;
             frontend) result=$FRONTEND ;;
-            system|orchestrator|gateway|transfer) result=$BACKEND ;;
+            system|orchestrator|gateway|transfer|common-pool) result=$BACKEND ;;
             raster-histogram) result=$RASTER_HISTOGRAM ;;
             raster-curvature) result=$RASTER_CURVATURE ;;
             selector) result=$SELECTOR ;;
@@ -553,7 +553,7 @@ jobs:
         with:
           gate: Platform consistency
           status: ${{ job.status }}
-          gate-outcome: ${{ steps.image_control.outputs.only == 'true' && steps.image-registration.outcome || steps.changed-whitespace.outputs.platform_checks == 'build-registration' && steps.build-registration-gate.outcome || steps.changed-whitespace.outputs.scope == 'documentation' && steps.documentation-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'external-format' && steps.external-format-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'frontend' && steps.frontend-gate.outcome || (steps.changed-whitespace.outputs.platform_checks == 'system' || steps.changed-whitespace.outputs.platform_checks == 'orchestrator' || steps.changed-whitespace.outputs.platform_checks == 'gateway' || steps.changed-whitespace.outputs.platform_checks == 'transfer') && steps.backend-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'raster-histogram' && steps.raster-histogram-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'raster-curvature' && steps.raster-curvature-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'selector' && steps.selector-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'preflight' && steps.platform-preflight.outcome || steps.platform-gate.outcome }}
+          gate-outcome: ${{ steps.image_control.outputs.only == 'true' && steps.image-registration.outcome || steps.changed-whitespace.outputs.platform_checks == 'build-registration' && steps.build-registration-gate.outcome || steps.changed-whitespace.outputs.scope == 'documentation' && steps.documentation-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'external-format' && steps.external-format-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'frontend' && steps.frontend-gate.outcome || (steps.changed-whitespace.outputs.platform_checks == 'system' || steps.changed-whitespace.outputs.platform_checks == 'orchestrator' || steps.changed-whitespace.outputs.platform_checks == 'gateway' || steps.changed-whitespace.outputs.platform_checks == 'common-pool' || steps.changed-whitespace.outputs.platform_checks == 'transfer') && steps.backend-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'raster-histogram' && steps.raster-histogram-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'raster-curvature' && steps.raster-curvature-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'selector' && steps.selector-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'preflight' && steps.platform-preflight.outcome || steps.platform-gate.outcome }}
           failure-stage: >-
             ${{ steps.changed-whitespace.outcome == 'failure' && 'whitespace'
                 || steps.build-registration-gate.outcome == 'failure' && 'build-registration'
