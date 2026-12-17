@@ -836,7 +836,7 @@ WRAPPER
         sys_sql 0 -e "SET SESSION ob_query_timeout=3000000; $task_location"
       }
       task_leader >"$work/worker-initial.tsv"
-      [[ $(wc -l <"$work/worker-initial.tsv") == 1 ]]
+      [[ $(wc -l <"$work/worker-initial.tsv") -eq 1 ]]
       read -r task_ls task_old <"$work/worker-initial.tsv"
       [[ "$task_ls" =~ ^[0-9]+$ ]]
       # The first observer owns the application network namespace. Only a
@@ -885,7 +885,7 @@ WRAPPER
       deadline=$((SECONDS + 90))
       while true; do
         if task_leader >"$work/worker-after.tsv" 2>>"$work/worker-election.log" &&
-            [[ $(wc -l <"$work/worker-after.tsv") == 1 ]] &&
+            [[ $(wc -l <"$work/worker-after.tsv") -eq 1 ]] &&
             read -r observed_ls task_new <"$work/worker-after.tsv" &&
             [[ "$observed_ls" == "$task_ls" && "$task_new" != "$task_old" ]]; then
           for index in 0 1 2; do
@@ -897,17 +897,15 @@ WRAPPER
         sleep 0.3
       done
       python3 -c 'import time; print(time.monotonic_ns())' >"$work/worker-elected-ns"
-      if ! wait "$http_probe_pid"; then
-        http_probe_pid=
-        worker_logs
-        exit 1
-      fi
+      probe_status=0
+      wait "$http_probe_pid" || probe_status=$?
       http_probe_pid=
       worker_logs
       worker_sessions >"$work/worker-sessions-after.tsv"
       awk -v stopped="$task_old" '$1!=stopped && $2>0 { found=1 } END { exit !found }' "$work/worker-sessions-after.tsv"
       docker inspect --format "$process_format" "${processes[@]}" >"$work/worker-after.txt"
       cmp "$work/worker-before.txt" "$work/worker-after.txt"
+      [[ "$probe_status" == 0 ]] || exit "$probe_status"
       docker stop --time 10 "$peer_worker" >/dev/null
     elif ! "${driver[@]}" | tee "$work/$stage.log"; then
       if [[ "$http_mode" == manager-search ]]; then

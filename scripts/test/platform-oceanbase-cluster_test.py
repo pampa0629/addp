@@ -551,6 +551,74 @@ docker() {
                            "ADDP_DATABASE_RUNTIME_USER=meta_runtime@addp_platform", "ADDP_TEST_CATALOG_FEED=1"):
                 self.assertIn(option, command)
 
+    def test_worker_fault_rechecks_task_leader_and_preserves_processes(self):
+        stage = ENTRY.read_text().split("      stage=meta-worker-placement\n", 1)[1]
+        stage = stage.split('    elif ! "${driver[@]}"', 1)[0]
+        stubs = r"""
+work=$1
+result=$2
+tenant=1002
+system_http=system gateway_http=gateway meta_http=meta
+meta_worker=first peer_worker=second odp_http=odp meta_user=meta_runtime
+nodes=(namespace observer2 observer3)
+addresses=(192.0.2.10 192.0.2.11 192.0.2.12)
+iam_fault_node=
+sys_sql() {
+    [[ "$3" == *"TABLE_NAME='task_executions'"* && "$3" == *"DATABASE_NAME='common'"* ]] || return 7
+    local address=192.0.2.12
+    if [[ -s "$work/stopped" || ( "$result" == moved && -f "$work/worker-inject" ) ]]; then
+        address=192.0.2.11
+    fi
+    printf '1002\t%s\n' "$address"
+}
+sql() {
+    [[ "$5" == *"PROXY_SESSID > 0"* && "$5" == *"USER='meta_runtime'"* ]]
+    printf '192.0.2.11\t45\n'
+}
+docker() {
+    case "$1" in
+        inspect)
+            if [[ "$4" == observer3 ]]; then echo false; return; fi
+            [[ "${*:4}" == 'system gateway meta first second odp' ]] || return 8
+            for name in "${@:4}"; do
+                if [[ -s "$work/stopped" && "$result" == restarted && "$name" == first ]]; then
+                    echo "$name true 44 now 1"
+                else
+                    echo "$name true 22 before 0"
+                fi
+            done ;;
+        stop)
+            if [[ "$*" == 'stop --time 10 second' ]]; then return; fi
+            echo "$*" >>"$work/stopped"
+            [[ "$*" == 'stop --time 0 observer3' && -s "$work/worker-stop-ns" ]] ;;
+        logs) : ;;
+        *) return 9 ;;
+    esac
+}
+probe() {
+    [[ "$1" == --worker-failover ]]
+    touch "$work/worker-inject"
+    for i in {1..200}; do
+        if [[ -s "$work/worker-elected-ns" || -e "$work/finish" ]]; then return; fi
+        sleep .02
+    done
+    return 1
+}
+driver=(probe)
+trap 'touch "$work/finish"; wait' EXIT
+"""
+        for result in ("passed", "moved", "restarted"):
+            with self.subTest(result=result), tempfile.TemporaryDirectory() as directory:
+                run = subprocess.run(["bash", "-euo", "pipefail", "-c", stubs + stage, "worker", directory, result],
+                                     capture_output=True, text=True, timeout=8)
+                self.assertEqual(run.returncode == 0, result == "passed", run.stdout + run.stderr)
+                stopped = Path(directory) / "stopped"
+                if result == "moved":
+                    self.assertFalse(stopped.exists())
+                else:
+                    self.assertEqual(stopped.read_text().splitlines(), ["stop --time 0 observer3"])
+                    self.assertIn("192.0.2.11", (Path(directory) / "worker-after.tsv").read_text())
+
     def test_worker_lease_rejects_fencing_expiry_regression_and_reclaim(self):
         scan = import_module("scripts.test.platform-oceanbase-meta-scan")
         original = dict(token="a", owner="worker-1", deadline="10:02:00", remaining=120, status="running", attempt=1)

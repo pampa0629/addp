@@ -64,6 +64,18 @@ def observe_renewals(read_sql, execution, owner, source, evidence, report):
             sample = {k: v for k, v in current.items() if k != "token"}
             sample.update(at=time.monotonic_ns(), same_token=current["token"] == first["token"])
             print(json.dumps(sample), file=stream, flush=True)
+            if issued and current["status"] == "failed" and current["attempt"] == 1:
+                # Preserve this failure, but still measure whether the same pool
+                # can process a separate request after the leader election.
+                failure, = read_sql(f"""SELECT JSON_OBJECT('code',JSON_UNQUOTE(JSON_EXTRACT(error_details,'$.code')),
+                    'duration_us',TIMESTAMPDIFF(MICROSECOND,started_at,completed_at),
+                    'starts',(SELECT COUNT(*) FROM common.execution_events WHERE execution_id='{execution}'
+                              AND kind='started')) FROM common.task_executions WHERE execution_id='{execution}'""")
+                report["failed_scan"] = failure
+                claim.require(failure["code"] == "meta.execution.lease_expired_recovery_required"
+                              and failure["duration_us"] >= previous["lifetime"] and failure["starts"] == 1,
+                              "unexpected failed scan during renewal")
+                return
             verify_lease(current, first, previous)
             if current["deadline"] > previous["deadline"]:
                 renewals.append(sample)
@@ -186,6 +198,8 @@ def observe(private, evidence, gateway, observer, source, source_address, sha, r
             if fault:
                 report["phase"] = "renew"
                 observe_renewals(read_sql, execution, row["lease_owner"], source, evidence, report)
+                if "failed_scan" in report:
+                    return
 
         report["phase"] = "terminal"
         def terminal():
@@ -219,19 +233,23 @@ def observe(private, evidence, gateway, observer, source, source_address, sha, r
     if fault:
         report["phase"] = "recovery-scan"
         report["source_calls"] = [source_count(source)]
-        claim.require(report["source_calls"] == [1], "expected exactly one completed source enumeration")
+        lost = "failed_scan" in report
+        first_count = 0 if lost else 1
+        claim.require(report["source_calls"] == [first_count], "unexpected completed source enumeration count")
         report["recovery"] = {}
         scan(report["recovery"], 2, False)
         report["source_calls"].append(source_count(source))
-        claim.require(report["source_calls"] == [1, 2], "unexpected repeated source enumeration")
+        claim.require(report["source_calls"] == [first_count, first_count + 1], "unexpected repeated source enumeration")
         claim.require(workers() == pool, "Worker registration changed")
         rows = read_sql(f"""SELECT JSON_OBJECT('execution',execution_id,'status',status,'attempt',attempt,
                            'released',lease_token IS NULL AND lease_owner IS NULL AND lease_expires_at IS NULL)
             FROM common.task_executions WHERE tenant_id={tenant} AND module='meta' AND task_type='scan'
-            ORDER BY id""")
+            ORDER BY execution_id""")
         ids = [report["execution_id"], report["recovery"]["execution_id"]]
-        claim.require(len(set(ids)) == 2 and rows == [dict(execution=x, status="success", attempt=1, released=True)
-                                                     for x in ids], "terminal attempt or lease release differs")
+        expected = [dict(execution=ids[0], status="failed" if lost else "success", attempt=1, released=True),
+                    dict(execution=ids[1], status="success", attempt=1, released=True)]
+        claim.require(ids[0] != ids[1] and rows == sorted(expected, key=lambda row: row["execution"]),
+                      "terminal attempt or lease release differs")
         report["released"] = rows
     items = read_sql(f"""
         SELECT JSON_OBJECT('id',i.id,'full_name',i.full_name,'type',i.item_type,'fingerprint',i.fingerprint,
@@ -262,7 +280,11 @@ def observe(private, evidence, gateway, observer, source, source_address, sha, r
     """)
     claim.require(feed["first_seq"] == 1 and feed["last_seq"] == feed["position"] == feed["total"]
                   and feed["matching"] > 0, "scanned item and tenant Catalog sequence differ")
-    report.update(item=item, catalog_feed=feed, gateway_readback=200, phase="complete", result="passed")
+    report.update(item=item, catalog_feed=feed, gateway_readback=200)
+    if "failed_scan" in report:
+        report["phase"] = "expired-before-recovery-scan"
+        raise claim.ClaimError("original scan expired even though the independent recovery scan succeeded")
+    report.update(phase="complete", result="passed")
 
 
 if __name__ == "__main__":
