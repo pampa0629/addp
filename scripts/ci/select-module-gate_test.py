@@ -3035,6 +3035,41 @@ class SelectModuleGateTest(unittest.TestCase):
             self.repository, base, shared["ADDP_CI_HEAD"],
         ))
 
+    def test_console_scope_is_private_to_the_exact_frontend_caller(self):
+        source = SCRIPT.read_text()
+        self.base = self.commit(MODULE.MODULE_SELECTOR, source)["ADDP_CI_HEAD"]
+        caller = 'if module_name == "console":'
+        for updated, expected in (
+            (source.replace('"""Console mounts', '"""Only Console mounts'), False),
+            (source.replace(caller, 'if module_name != "console":'), True),
+            (source + "\nextra_consumer = console_frontend_inputs\n", True),
+        ):
+            self.assertNotEqual(source, updated)
+            change = self.commit(MODULE.MODULE_SELECTOR, updated)
+            self.assertEqual(expected, MODULE.select_module(self.repository, "other", change, frontend=True)[0])
+
+    def test_console_keeps_mounted_modules_but_not_their_private_browser_specs(self):
+        for owner in ("system", "manager", "develop", "console"):
+            self.write(f"{owner}/frontend/package.json", "{}")
+        self.base = self.commit("docs/browser.md")["ADDP_CI_HEAD"]
+        for owner, spec in (("system", "module-runtime-logs.e2e.js"), ("manager", "netcdf-preview.spec.js"),
+                            ("develop", "query-workbench.spec.mjs")):
+            event = self.commit(f"{owner}/frontend/e2e/{spec}")
+            self.assertTrue(MODULE.select_module(self.repository, owner, event, frontend=True)[0])
+            self.assertFalse(MODULE.select_module(self.repository, "console", event, frontend=True)[0])
+        with patch.object(MODULE, "frontend_literal_consumers", return_value=None):
+            self.assertTrue(MODULE.select_module(self.repository, "console", event, frontend=True)[0])
+        for path in ("system/frontend/e2e/module-query.fixture.js", "manager/frontend/src/preview.vue",
+                     "develop/frontend/e2e/online/acceptance.spec.js", "console/frontend/src/page.js"):
+            self.write(path)
+            mixed = self.commit_files(self.repository)
+            self.assertTrue(MODULE.select_module(self.repository, "console", event | {"ADDP_CI_HEAD": mixed}, frontend=True)[0])
+            (self.repository / path).unlink()
+        reference = "console/frontend/e2e/navigation.spec.js"
+        self.base = self.commit(reference, "import '../../../system/frontend/e2e/module-runtime-logs.e2e'")["ADDP_CI_HEAD"]
+        used = self.commit("system/frontend/e2e/module-runtime-logs.e2e.js", "updated")
+        self.assertTrue(MODULE.select_module(self.repository, "console", used, frontend=True)[0])
+
     def test_engine_approval_helper_selects_current_and_former_frontend_consumers(self) -> None:
         source = MODULE.ENGINE_APPROVAL_SOURCE
         helper = "export function readApproval() { return true }\n"

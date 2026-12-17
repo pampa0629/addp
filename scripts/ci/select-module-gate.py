@@ -1072,6 +1072,25 @@ if selector_path in files:
                 paths = node.value.args[0]
                 paths.elts = [x for x in paths.elts if not (isinstance(x, ast.Constant) and x.value in ignored)]
 
+        # Preflight tests the Console-only classifier. Keep its caller, signature
+        # and all other uses visible unless this is the isolated owner filter.
+        console_filter = ast.parse(
+            "if module_name == 'console':\n"
+            "    files = console_frontend_inputs(repository, base, head, files)"
+        ).body[0]
+        for node in list(tree.body):
+            if isinstance(node, ast.FunctionDef) and node.name == "console_frontend_inputs":
+                if (node.decorator_list or ast.unparse(node.args) !=
+                        "repository: Path, base: str, head: str, files: list[str]" or not node.returns
+                        or ast.unparse(node.returns) != "list[str]"):
+                    return None
+                tree.body.remove(node)
+                for block in function.body:
+                    if isinstance(block, ast.If) and ast.unparse(block.test) == "frontend" and not block.orelse:
+                        block.body = [stmt for stmt in block.body if ast.dump(stmt) != ast.dump(console_filter)]
+        if any(isinstance(ref, ast.Name) and ref.id == "console_frontend_inputs" for ref in ast.walk(tree)):
+            return None
+
         def self_filter(statement: ast.stmt) -> bool:
             if not isinstance(statement, ast.If) or statement.orelse:
                 return False
@@ -1857,6 +1876,20 @@ def frontend_literal_consumers(
     return consumers
 
 
+def console_frontend_inputs(repository: Path, base: str, head: str, files: list[str]) -> list[str]:
+    """Console mounts owner pages and imports fixtures, not standalone browser tests."""
+    specs = {path for path in files if re.fullmatch(
+        r"(?:system/frontend/e2e/[\w-]+\.e2e\.js|(?:manager|develop)/frontend/e2e/[\w-]+\.spec\.m?js)", path
+    )}
+    if not specs:
+        return files
+    names = sorted({Path(path).stem for path in specs})
+    for revision in (merge_base(repository, base, head), head):
+        if frontend_literal_consumers(repository, revision, names) != set():
+            return files
+    return [path for path in files if path not in specs]
+
+
 @lru_cache(maxsize=32)
 def resource_tree_consumers(repository: Path, base: str, head: str) -> frozenset[str]:
     markers = [
@@ -2169,6 +2202,8 @@ def select_module(
     if frontend:
         files = [path for path in files if path not in FRONTEND_OTHER_CI_FILES
                  and not private_backend_go(repository, base, head, path)]
+        if module_name == "console":
+            files = console_frontend_inputs(repository, base, head, files)
         if FRONTEND_REGISTRATION in files and scoped_selector_unchanged(
             repository, base, head, FRONTEND_REGISTRATION, consumer="frontend",
         ):
