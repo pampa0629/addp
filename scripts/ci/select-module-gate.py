@@ -861,9 +861,17 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
                 elif not (isinstance(node, ast.FunctionDef) and node.name == "select_platform_scope"):
                     if any(isinstance(ref, ast.Name) and ref.id == "selector_checks_only" for ref in ast.walk(node)):
                         return None
-        if consumer in {"runtime", "frontend-matrix"}:
-            # Both callers evaluate the current recipe parser for an actual
-            # Makefile diff. Editing the parser alone has no recipe to inspect.
+        if consumer in {"runtime", "frontend-matrix", "selector-suite", "go-workspace",
+                        "platform-python", "frontend-paths", "platform-checks", "release",
+                        "isolated_plugin_inputs", "t2_execution_inputs"}:
+            # Only the exact Makefile branch is independent of other paths.
+            # Mixed diffs still use the current parser before this comparison.
+            release_tests = ast.parse("""
+if "Makefile" in files and not MODULE_GATE.gate_input_covers(inputs, "Makefile"):
+    changes = scoped_make_changes(repository, base, head)
+    if changes and changes <= {"test-k3s-release", "test-k3s-pilot", "test-compose-release"}:
+        files.remove("Makefile")
+""").body[0]
             recipes = {"TEST_RECIPE", "PLATFORM_TEST_RECIPES", "PLATFORM_TEST_COMMAND"}
             for node in list(tree.body):
                 if (isinstance(node, ast.Assign) and len(node.targets) == 1
@@ -876,6 +884,10 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
                     node.body = [ast.Pass()]
                 elif any(isinstance(ref, ast.Name) and ref.id in recipes for ref in ast.walk(node)):
                     return None
+                elif (isinstance(node, ast.FunctionDef) and node.name == "module_paths_between"
+                      and len(node.body) >= 2 and ast.dump(node.body[-2]) == ast.dump(release_tests)
+                      and ast.unparse(node.body[-1]) == "return files"):
+                    node.body.pop(-2)
         if consumer in {"runtime", "frontend-matrix", "platform-python", "go-workspace"}:
             # --runtime-paths is a separate CLI operation for shell gates.
             # Preserve its condition, the shared parser and all other dispatch.
@@ -1798,6 +1810,8 @@ def select_owner_go_runners(repository: Path, environment: dict[str, str]) -> No
         internal = bool(inputs) and all(
             path in changed_gate.COMMON_GUIDES or path in changed_gate.BUILD_REGISTRATION_TESTS
             or path in {"monolith/Dockerfile.prebuilt", "monolith/deployment.py", "monolith/addp"}
+            or path in {"scripts/prod/k3s-lima-watch.py", "scripts/prod/k3s-release.md",
+                        "scripts/test/k3s-lima-watch_test.py"}
             or (path.endswith(".go") and path.startswith(changed_gate.FRONTEND_PRIVATE_STORAGE_INPUTS))
             or private_backend_go(repository, base, head, path)
             for path in inputs

@@ -116,6 +116,34 @@ class ChangedGateTest(unittest.TestCase):
                         "commit", "-qm", "CDC probe"], cwd=self.repository, check=True)
         self.assertEqual(["go=true", "cdc=true"], selected(base, "HEAD"))
 
+    def test_release_test_recipes_keep_platform_and_mixed_inputs(self):
+        source = (SCRIPT.parents[2] / "Makefile").read_text()
+        base = self.commit_makefile(source)
+        command = "\t@python3 scripts/test/site-watch_test.py\n"
+        for target in ("test-k3s-pilot", "test-compose-release", "test-k3s-release"):
+            with self.subTest(target=target):
+                pos = source.index("\n", source.index("\n"+target+":") + 1)
+                pos = source.index("\n", pos + 1) + 1
+                amended = source[:pos] + command + source[pos:]
+                head = self.commit_makefile(amended)
+                changes = MODULE.scoped_make_changes(self.repository, base, head)
+                self.assertEqual(changes, {target})
+                self.assertTrue(MODULE.make_targets_read_changes(self.repository, ("test-platform",), changes))
+                self.assertEqual([], MODULE.runtime_paths_between(self.repository, base, head))
+                self.assertEqual(["Makefile"], MODULE.module_paths_between(self.repository, base, head, ("Makefile",)))
+                self.assertEqual(["sample/backend/app.go"], MODULE.module_paths_between(
+                    self.repository, base, head, original=["Makefile", "sample/backend/app.go"]))
+        for unsafe in (amended + "SHELL := /bin/bash\n", amended.replace("--help >", "--help -v >"),
+                       amended.replace(command, command.rstrip() + " && echo done\n"),
+                       amended.replace("test-k3s-release:", "test-k3s-release: another"),
+                       amended + "test-go: test-k3s-release\n"):
+            self.assertIn("Makefile", MODULE.runtime_paths_between(
+                self.repository, base, self.commit_makefile(unsafe)))
+        # A second consumer in both revisions also invalidates isolation.
+        extra = "\ntest-go: test-k3s-release\n"
+        base = self.commit_makefile(source + extra)
+        self.assertFalse(MODULE.scoped_make_changes(self.repository, base, self.commit_makefile(amended + extra)))
+
     def test_standalone_make_arguments_belong_to_one_test_target(self):
         repository = self.repository
         makefile = repository / "Makefile"
