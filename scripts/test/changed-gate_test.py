@@ -217,8 +217,18 @@ class ChangedGateTest(unittest.TestCase):
             before += f"{owner}: syntax\n{command} {tests}\n"
             after += f"{owner}: syntax {shared}\n{command}\n"
         base = self.commit_makefile(before)
-        changes = MODULE.scoped_make_changes(self.repository, base, self.commit_makefile(after))
+        head = self.commit_makefile(after)
+        changes = MODULE.scoped_make_changes(self.repository, base, head)
         self.assertEqual({shared, *owners}, changes)
+        output = self.repository / ".git" / "scope"
+        for event in ("pull_request", "push"):
+            output.write_text("")
+            MODULE.select_platform_scope(self.repository, {
+                "ADDP_CI_PR_BASE": base, "ADDP_CI_BEFORE": base, "ADDP_CI_HEAD": head,
+                "GITHUB_OUTPUT": str(output), "ADDP_CI_EVENT": event,
+            })
+            fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            self.assertTrue({*owners, "test-online-registration-unit"} <= set(fields["online_targets"].split()))
         self.assertTrue(MODULE.make_targets_read_changes(self.repository, ("test-online-runner",), changes))
         self.assertFalse(MODULE.make_targets_read_changes(self.repository, ("build-images",), changes))
         for unsafe in (after.replace("syntax " + shared, "syntax", 1),

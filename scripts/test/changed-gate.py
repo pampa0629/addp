@@ -1130,7 +1130,14 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
         # changed filename into a Make argument. Empty output means full coverage.
         controls = set(files) - {"docs/spec/testing/CI与交付规范.md"}
         registration = "scripts/ci/check-online-ci-registration.py"
-        if not controls or not controls <= {
+        extra = []
+        if "Makefile" in controls:
+            # Only the proven extraction affects the two original Online consumers.
+            extra = ["test-raster-online-runner", "test-vector-topology-online-runner"]
+            if scoped_make_changes(repository, base, head) != {*extra, "test-raster-contour-fixture-unit"}:
+                return []
+            controls.remove("Makefile")
+        if not (controls or extra) or not controls <= {
             ".github/workflows/platform-ci.yml",
             "scripts/test/changed-gate.py", "scripts/test/changed-gate_test.py",
             "scripts/ci/check-build-registration.py", "scripts/ci/check-build-registration_test.py",
@@ -1152,7 +1159,7 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
                 "test-highgo-online-runner", "test-raster-image-export-online-runner",
                 "test-manager-sgm-local-runner", "test-quality-online-runner",
             ])
-        return targets
+        return targets + extra
 
     with Path(environment["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
         output.write(f"scope={scope}\nbase={base}\nplatform_checks={platform_checks}\n")
