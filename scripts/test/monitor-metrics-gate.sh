@@ -298,7 +298,26 @@ chmod 755 "$WORK_DIR/control.test"
 if [[ "$metrics_case" == target-budget ]]; then
   export ADDP_METRICS_TARGET_LIMIT=38
 fi
-python3 "$ROOT_DIR/scripts/infra/generate-metrics-config.py"
+if [[ -n "${ADDP_HTTP_BUDGET_RECEIPT:-}" ]]; then
+  # The renderer publishes by rename. Keep its temporary file out of a live du walk.
+  python3 - "$ROOT_DIR/scripts/test/metrics-http-budget.py" "$ROOT_DIR/scripts/infra/generate-metrics-config.py" <<'PUBLISH_CONFIG'
+import json, os, runpy, sys, time
+from pathlib import Path
+receipt = Path(os.environ["ADDP_HTTP_BUDGET_RECEIPT"])
+budget = runpy.run_path(sys.argv[1])
+renderer = sys.argv[2]
+deadline = min(time.monotonic() + 4, float(os.environ["ADDP_HTTP_BUDGET_WORK_DEADLINE"]))
+with budget["receipt_lock"](receipt, deadline, "deployment_publication"):
+    owner = json.loads(receipt.read_text())
+    if (owner.get("cleanup_started") or owner.get("work") != os.environ["METRICS_T2_WORK"]
+            or owner.get("project") != os.environ["METRICS_T2_PROJECT"]):
+        raise SystemExit("HTTP metrics configuration handoff refused")
+    sys.argv = [renderer]
+    runpy.run_path(renderer, run_name="__main__")
+PUBLISH_CONFIG
+else
+  python3 "$ROOT_DIR/scripts/infra/generate-metrics-config.py"
+fi
 if [[ "$metrics_case" == target-budget && "${ADDP_METRICS_T2_CAPACITY_SWEEP:-0}" == 1 ]]; then
   python3 - "$ADDP_METRICS_DEPLOYMENT_DIR/prometheus.yml" <<'CAPACITY'
 from pathlib import Path
