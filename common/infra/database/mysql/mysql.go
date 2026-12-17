@@ -2,6 +2,7 @@
 package mysql
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"strings"
@@ -61,4 +62,12 @@ type platformDialector struct {
 // IsOceanBase uses the server version negotiated during driver initialization.
 func (d *platformDialector) IsOceanBase() bool {
 	return strings.Contains(d.ServerVersion, "-OceanBase_")
+}
+
+// RequiresTransactionRollback recognizes OceanBase's explicit rollback request.
+// The caller must still confirm that ROLLBACK succeeded before trying again.
+func (d *platformDialector) RequiresTransactionRollback(err error) bool {
+	var server *driver.MySQLError
+	return d.IsOceanBase() && errors.As(err, &server) && server.Number == 6002 &&
+		server.SQLState == [5]byte{'2', '5', '0', '0', '0'}
 }
