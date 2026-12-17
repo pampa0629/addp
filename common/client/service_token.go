@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -77,7 +78,7 @@ type OAuthServiceTokenSource struct {
 
 type cachedServiceToken struct {
 	value     string
-	expiresAt time.Time
+	refreshAt time.Time
 	version   int64
 }
 
@@ -206,7 +207,7 @@ func (s *OAuthServiceTokenSource) tryToken(ctx context.Context, cacheKey string,
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now().UTC()
-	if cached, exists := s.cache[cacheKey]; exists && cached.version == version && cached.expiresAt.After(now.Add(30*time.Second)) {
+	if cached, exists := s.cache[cacheKey]; exists && cached.version == version && cached.refreshAt.After(now) {
 		return cached.value, 0, nil
 	}
 
@@ -344,6 +345,17 @@ func (s *OAuthServiceTokenSource) exchange(ctx context.Context, cacheKey string,
 		responseDiagnostics.ResponseReason = "scope"
 		return "", &responseDiagnostics
 	}
-	s.cache[cacheKey] = cachedServiceToken{value: payload.AccessToken, version: version, expiresAt: now.Add(time.Duration(payload.ExpiresIn) * time.Second)}
+	_, warm := s.cache[cacheKey]
+	refreshAt := now.Add(time.Duration(payload.ExpiresIn-30) * time.Second)
+	// Shift only the first renewal. Separate paired requests even when the
+	// caller polls every 30s, without increasing the steady-state issue rate.
+	if !warm && payload.ExpiresIn >= 240 {
+		advance := rand.IntN(15)
+		if cacheKey != "platform" {
+			advance = 45 + rand.IntN(30)
+		}
+		refreshAt = refreshAt.Add(-time.Duration(advance) * time.Second)
+	}
+	s.cache[cacheKey] = cachedServiceToken{value: payload.AccessToken, version: version, refreshAt: refreshAt}
 	return payload.AccessToken, nil
 }

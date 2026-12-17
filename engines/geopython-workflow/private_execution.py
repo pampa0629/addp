@@ -2,12 +2,16 @@
 from __future__ import annotations
 
 import json
-import multiprocessing
 import os
 import signal
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
+
+
+_WORKER_COMMAND = (sys.executable, str(Path(__file__).resolve()))
 
 
 def _project_private_result(value):
@@ -127,20 +131,21 @@ class PrivateWorkflowProcess:
                 self._report = {"status": "failed", "error_code": "EXECUTION_EXPIRED"}
                 self._terminal.set()
                 return
-            process = multiprocessing.get_context("spawn").Process(
-                target=_run_private_dag,
-                args=(str(self.directory), self.workflow, self.language, self.deadline, self.cache_bytes),
-            )
-            self._process = process
             try:
-                process.start()
-                self._monitor = threading.Thread(target=self._observe, daemon=True)
+                from operators import _native_process
+
+                # Keep private paths and the bound DAG off argv and out of the environment.
+                payload = json.dumps([str(self.directory), self.workflow, self.language,
+                                      self.deadline, self.cache_bytes], allow_nan=False).encode()
+                self._process = _native_process.start(_WORKER_COMMAND, stdin=subprocess.PIPE)
+                self._monitor = threading.Thread(target=self._observe, args=(payload,), daemon=True)
                 self._monitor.start()
             except Exception:
                 self._report = {"status": "failed", "error_code": "EXECUTION_FAILED"}
-                if process.is_alive():
-                    self._stop(process)
-                    self._report["cleanup_pending"] = process.is_alive()
+                if self._process is not None:
+                    self._stop(self._process)
+                    self._process.stdin.close()
+                    self._report["cleanup_pending"] = self._process.poll() is None
                 self._terminal.set()
                 raise
             self._report = {"status": "running"}
@@ -154,7 +159,7 @@ class PrivateWorkflowProcess:
             self.wait()
             process = self._process
             if process is not None:
-                process.join()
+                process.wait()
 
         def failed(_error):
             with self._lock:
@@ -163,19 +168,25 @@ class PrivateWorkflowProcess:
 
         admission.submit(tenant, run, on_start_failure=failed)
 
-    def _observe(self) -> None:
+    def _observe(self, payload: bytes) -> None:
         process = self._process
-        process.join(max(0, self.deadline - time.time()))
+        failure = None
+        try:
+            process.communicate(input=payload, timeout=max(0, self.deadline - time.time()))
+        except subprocess.TimeoutExpired:
+            failure = "EXECUTION_EXPIRED"
+        except Exception:
+            failure = "EXECUTION_FAILED"
+            self._stop(process)
+            process.stdin.close()
         with self._lock:
-            if process.is_alive():
-                self._stop_reason = self._stop_reason or "EXECUTION_EXPIRED"
-                self._stop(process)
-            if process.is_alive():
+            self._stop_reason = self._stop_reason or failure
+            if process.poll() is None:
                 self._report = {"status": "failed", "error_code": self._stop_reason,
                                 "cleanup_pending": True}
             elif self._stop_reason is not None or time.time() >= self.deadline:
                 self._report = {"status": "failed", "error_code": self._stop_reason or "EXECUTION_EXPIRED"}
-            elif process.exitcode != 0:
+            elif process.returncode != 0:
                 self._report = {"status": "failed", "error_code": "EXECUTION_FAILED"}
             else:
                 try:
@@ -187,10 +198,14 @@ class PrivateWorkflowProcess:
     @staticmethod
     def _stop(process) -> None:
         process.terminate()
-        process.join(1)
-        if process.is_alive():
+        try:
+            process.wait(1)
+        except subprocess.TimeoutExpired:
             process.kill()
-            process.join(1)
+            try:
+                process.wait(1)
+            except subprocess.TimeoutExpired:
+                pass  # Report cleanup_pending until the supervisor observes exit.
 
     def cancel(self) -> None:
         with self._lock:
@@ -200,7 +215,7 @@ class PrivateWorkflowProcess:
             if self._process is None:
                 self._report = {"status": "failed", "error_code": self._stop_reason}
                 self._terminal.set()
-            elif self._process.is_alive():
+            elif self._process.poll() is None:
                 self._process.terminate()
 
     def wait(self, timeout: float | None = None) -> bool:
@@ -213,4 +228,8 @@ class PrivateWorkflowProcess:
 
     def stopped(self) -> bool:
         with self._lock:
-            return self._terminal.is_set() and (self._process is None or not self._process.is_alive())
+            return self._terminal.is_set() and (self._process is None or self._process.poll() is not None)
+
+
+if __name__ == "__main__":
+    _run_private_dag(*json.load(sys.stdin.buffer))

@@ -299,6 +299,35 @@ class SelectModuleGateTest(unittest.TestCase):
             self.assertEqual(0, MODULE.main())
         return env | dict(line.split("=", 1) for line in env_file.read_text().splitlines())
 
+    def test_release_preserves_image_registration_but_not_platform_coverage(self):
+        image = "scripts/ci/select-image-services.py"
+        original = (SCRIPT.parents[2] / image).read_text()
+        self.base = self.commit(image, original)["ADDP_CI_HEAD"]
+        marker = "    repository_name = os.environ.get("
+        updated = original.replace(marker, "    print('platform plan')\n" + marker, 1)
+        if "def platform_pr_coverage(" not in original:
+            updated = updated.replace("def main() -> int:", "def platform_pr_coverage():\n    return {}\n\ndef main() -> int:")
+        self.assertNotEqual(updated, original)
+        event = self.commit(image, updated)
+        gate = MODULE.load_changed_gate(self.repository)
+        for kind in ("pull_request", "push", "schedule"):
+            env = event | {"ADDP_CI_EVENT": kind, "ADDP_CI_RELEASE_SELECTION": "true",
+                           "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base}
+            for e in (env, self.prepare_release(env)):
+                self.assertFalse(MODULE.select_module(self.repository, "sample", e)[0])
+            self.assertEqual([image], MODULE.release_changed_paths(gate, self.repository, self.base, self.head, (image,)))
+        mixed = self.commit("sample/backend/service.go") | {"ADDP_CI_RELEASE_SELECTION": "true"}
+        self.assertTrue(MODULE.select_module(self.repository, "sample", mixed)[0])
+        self.assertFalse(MODULE.select_module(self.repository, "other", mixed)[0])
+        for edit in (updated.replace("return registrations", "return []", 1),
+                     updated.replace("if args.image_control_scope:", "if not args.image_control_scope:"),
+                     updated.replace("return registrations", "return GO_STEPS", 1),
+                     updated.replace(marker, "    os = None\n" + marker, 1),
+                     updated.replace(marker, "    yield 0\n" + marker, 1),
+                     updated + "\nshared = True\n", updated + "\ninvalid !"):
+            event = self.commit(image, edit) | {"ADDP_CI_RELEASE_SELECTION": "true"}
+            self.assertTrue(MODULE.select_module(self.repository, "other", event)[0])
+
     def test_release_reads_each_fixed_selector_revision_once(self):
         path = MODULE.MODULE_SELECTOR
         source = SCRIPT.read_text()
@@ -752,6 +781,22 @@ class SelectModuleGateTest(unittest.TestCase):
                     self.assertIn(expected, errors.getvalue())
                 self.assertNotRegex(errors.getvalue(), "test-credential|storage.invalid|private response")
 
+    def test_combined_image_and_workspace_evidence_runs_all_selector_checks(self):
+        self.base = self.commit(MODULE.MODULE_SELECTOR, SCRIPT.read_text())["ADDP_CI_HEAD"]
+        changed = MODULE.load_changed_gate(self.repository)
+        source = (self.repository / MODULE.CHANGE_SELECTOR).read_text()
+        self.commit("scripts/ci/select-image-services.py")
+        self.commit("scripts/ci/select-image-services_test.py")
+        marker = "def select_go_workspace(repository: Path, environment: dict[str, str]) -> None:"
+        event = self.commit(MODULE.CHANGE_SELECTOR, source.replace(marker, marker + "\n    print('workspace')"))
+        output = self.repository / ".git" / "selection"
+        changed.select_platform_scope(self.repository, event | {"GITHUB_OUTPUT": str(output)})
+        self.assertIn("selector_suite=all", output.read_text().splitlines())
+        mixed = self.commit("sample/backend/service.go")
+        output.write_text("")
+        changed.select_platform_scope(self.repository, mixed | {"GITHUB_OUTPUT": str(output)})
+        self.assertIn("platform_checks=full", output.read_text().splitlines())
+
     def test_release_pr_coverage_requires_same_tree_and_complete_job_evidence(self) -> None:
         def git(*args):
             return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", *args],
@@ -768,7 +813,8 @@ class SelectModuleGateTest(unittest.TestCase):
         env["GITHUB_ENV"] = str(output)
         gates = MODULE.release_gate_steps(self.repository, merge, for_pr=True)
         extra = {"common-opengauss", "common-doris-decimal", "common-clickhouse-decimal",
-                 "common-oceanbase", "monitor-redis-source"}
+                 "common-oceanbase", "monitor-redis-source", "common-nfs-publication",
+                 "business-redis", "monitor-minio-observation"}
         self.assertEqual({entry[0] for entry in gates.values()}, set(MODULE.REUSABLE_RELEASE_GATES)
                          | extra | {"common-spark-table", "common-spark-federation"})
         scheduled = MODULE.release_gate_steps(self.repository, merge, for_pr=False)
@@ -856,6 +902,15 @@ class SelectModuleGateTest(unittest.TestCase):
                                ("common-spark-table", '"run_attempt": "1"', '"run_attempt": "2"')):
             index = jobs[gate]["id"]
             logs[index] = logs[index].replace(old, new, 1)
+        for gate, step_name in (("common-nfs-publication", "Upload NFS publication evidence"),
+                                ("monitor-minio-observation", "Prepare fixed MinIO build"),
+                                ("business-redis", "Run Business Redis gate")):
+            with self.subTest(gate=gate):
+                step = next(step for step in jobs[gate]["steps"] if step["name"] == step_name)
+                step["conclusion"] = "skipped"
+                step_result = coverage()
+                self.assertNotIn(key(gate), step_result)
+                step["conclusion"] = "success"
         jobs["common-oceanbase"]["steps"][0]["conclusion"] = "skipped"
         remaining = {"common-redis-core", "common-falkordb", "manager-mongodb-security"} | (extra - {"common-oceanbase"})
         self.assertEqual(coverage(), {key(g): expected[key(g)] for g in remaining})
@@ -1294,6 +1349,28 @@ class SelectModuleGateTest(unittest.TestCase):
         for kind in ("pull_request", "push", "schedule"):
             env = event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base}
             self.assertFalse(MODULE.select_module(self.repository, "other", env, frontend=True)[0])
+        # A schedule can span both the guard move and an unrelated selector edit.
+        start, execution = version(new).split("        id: execution_online\n", 1)
+        combined = start + "        id: execution_online\n" + execution.replace(
+            "          ADDP_CI_GH_TOKEN:", "          ADDP_CI_PREVIOUS_TOKEN:", 1)
+        self.assertNotEqual(combined, version(new))
+        event = self.commit(MODULE.PLATFORM_WORKFLOW, combined)
+        self.assertTrue(MODULE.frontend_workflow_unchanged(self.repository, self.base, event["ADDP_CI_HEAD"]))
+        for kind in ("pull_request", "push", "schedule"):
+            env = event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base}
+            self.assertFalse(MODULE.select_module(self.repository, "other", env, frontend=True)[0])
+        for original, replacement in (
+            ("steps.selection.outputs.frontend_scope", "steps.selection.outputs.system"),
+            ("steps.image_control.outputs.only }}", "steps.execution_online.outputs.run }}"),
+            ("--select-execution-runner", "--other-runner"),
+            ("name: Find the last successful Platform schedule", "name: Changed baseline"),
+        ):
+            with self.subTest(change=original):
+                altered = combined.replace(original, replacement)
+                self.assertNotEqual(altered, combined)
+                head = self.commit(MODULE.PLATFORM_WORKFLOW, altered)["ADDP_CI_HEAD"]
+                self.assertFalse(MODULE.frontend_workflow_unchanged(self.repository, self.base, head))
+        self.commit(MODULE.PLATFORM_WORKFLOW, combined)
         mixed = self.commit("other/frontend/src/view.js")
         self.assertTrue(MODULE.select_module(self.repository, "other", mixed, frontend=True)[0])
         self.assertFalse(MODULE.select_module(self.repository, "sample", mixed, frontend=True)[0])

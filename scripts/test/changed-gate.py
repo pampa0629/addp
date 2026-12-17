@@ -649,6 +649,14 @@ def select_runtime_jobs(repository: Path, environment: dict[str, str]) -> None:
             if make_changes and not make_targets_read_changes(repository, targets, make_changes):
                 matches = [path for path in matches if path != "Makefile"]
             selected = bool(matches) or not base
+            if (selected and base and environment["ADDP_CI_EVENT"] == "push"
+                    and environment.get("GITHUB_REF") == "refs/heads/main"
+                    and (source := environment.get("ADDP_CI_PR_" + runtime.replace("-", "_")))):
+                selected = False
+                matches = [f"reused successful same-tree PR job {source}"]
+                if summary := environment.get("GITHUB_STEP_SUMMARY"):
+                    with Path(summary).open("a") as stream:
+                        print(f"- {runtime}: {matches[0]}", file=stream)
             print(f"{runtime}: {', '.join(matches) if matches else ('full run' if not base else 'skipped')}")
             print(f"{runtime.replace('-', '_')}={str(selected).lower()}", file=output)
 
@@ -738,9 +746,16 @@ def select_go_workspace(repository: Path, environment: dict[str, str]) -> None:
             ):
                 matches.append("Makefile")
             selected = not base or bool(matches)
-            if (selected and event == "schedule" and base and (source := environment.get(f"ADDP_CI_PUSH_{key}"))):
+            source = None
+            if selected and base:
+                if event == "schedule":
+                    source = environment.get(f"ADDP_CI_PUSH_{key}")
+                elif event == "push" and environment.get("GITHUB_REF") == "refs/heads/main":
+                    source = environment.get(f"ADDP_CI_PR_{key}")
+            if source:
                 selected = False
-                matches = [f"reused successful main push {source}"]
+                origin = "main push" if event == "schedule" else "same-tree PR job"
+                matches = [f"reused successful {origin} {source}"]
                 if summary := environment.get("GITHUB_STEP_SUMMARY"):
                     with Path(summary).open("a") as stream:
                         print(f"- Go workspace {key}: {matches[0]}", file=stream)
@@ -785,6 +800,11 @@ def frontend_platform_only(files: list[str]) -> bool:
 def selector_checks_only(repository: Path, base: str, head: str, files: list[str]) -> bool:
     selector = "scripts/ci/select-module-gate.py"
     change = "scripts/test/changed-gate.py"
+    # Combined image and module/change maintenance runs the full selector suite.
+    # Pure image maintenance retains its dedicated scope.
+    images = {"scripts/ci/select-image-services.py", "scripts/ci/select-image-services_test.py"}
+    if selector in files or change in files:
+        files = [path for path in files if path not in images]
     controls = {selector, "scripts/ci/select-module-gate_test.py", change, "scripts/test/changed-gate_test.py"}
     # Changes to Online registration itself retain its complete suite.
     controls.update(path for path in REGISTRATION_ONLY_FILES if path.startswith("scripts/ci/"))

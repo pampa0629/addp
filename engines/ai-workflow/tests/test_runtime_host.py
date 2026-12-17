@@ -45,13 +45,15 @@ def identity(token):
                            expires_at=issued if token == "expired" else "2099-01-01T00:00:00Z"))
 
 
-def dispatch(src, dst, origin, *, instance=False, polygons=None):
+def dispatch(src, dst, origin, *, instance=False, polygons=None, multi_view=False):
     if polygons is None:
         _, body = plans(src, dst, MODEL, red)
     else:
         _, body = review_plans(src, polygons, dst)
     if instance:
         body["workflow_def"]["tasks"][1]["operator"] = "instance_segment"
+    if multi_view:
+        body["workflow_def"]["tasks"][1]["params"]["multi_view"] = True
     body["input_data"] = {}
     raw = httpx.Request("POST", origin, json=body["workflow_def"]).content
     binding = dict(tenant_id="8", authorization_id="7", execution_id=EXECUTION,
@@ -181,6 +183,8 @@ def test_host_dispatch_and_status(tmp_path, runtime):
     # The shared Go operator descriptor decodes enum into []string.
     params = {p["name"]: p for item in items for p in item["parameters"]}
     assert all(isinstance(v, str) for p in params.values() for v in p.get("enum", []))
+    assert [op["id"] for op in items if any(p["name"] == "multi_view" for p in op["parameters"])] == ["instance_segment"]
+    assert params["multi_view"]["type"] == "boolean" and params["multi_view"]["default"] is False
     assert params["scale"]["type"] == "integer" and params["scale"]["default"] == 1
     src, dst = tmp_path / "街区 & A.tif", tmp_path / "mask.tif"
     image(src)
@@ -228,11 +232,15 @@ def test_host_dispatch_and_status(tmp_path, runtime):
     assert client.get(path, headers=AUTH).status_code == 404
 
 
-def test_instance_binding_and_two_plane_windows(tmp_path, runtime):
+@pytest.mark.parametrize("multi_view", [False, True])
+def test_instance_binding_and_two_plane_windows(tmp_path, runtime, multi_view):
     state, client = runtime
     src, dst = tmp_path / "input.tif", tmp_path / "instances.tif"
     pixels = image(src)
-    body = dispatch(src, dst, state.origin, instance=True)
+    body = dispatch(src, dst, state.origin, instance=True, multi_view=multi_view)
+    altered = json.loads(json.dumps(body))
+    altered["workflow_def"]["tasks"][1]["params"]["multi_view"] = not multi_view
+    assert client.post("/api/workflow", json=altered, headers=AUTH).status_code == 403
     state.binding = body["runtime"]["semantic_execution"]
     forged = json.loads(json.dumps(body))
     del forged["runtime"]["semantic_execution"]["instance"]
@@ -251,10 +259,17 @@ def test_instance_binding_and_two_plane_windows(tmp_path, runtime):
             break
         time.sleep(.02)
     assert status["status"] == "success" and status["result"]["marker"] == "distance"
-    assert state.windows == 8
+    facts = status["result"]
     labels = gdal.Open(str(dst)).ReadAsArray()
     assert labels.dtype == np.int32 and labels.max() > 1
-    np.testing.assert_array_equal(labels > 0, pixels[0] >= 128)
+    if multi_view:
+        assert state.windows == facts["window_count"] == 40
+        assert facts["multi_view"] is True and facts["scales"] == [1, 2]
+        assert facts["rotations"] == [0, 90, 180, 270]
+        np.testing.assert_array_equal(labels == -1, pixels[0] == 0)
+    else:
+        assert state.windows == facts["window_count"] == 8 and "multi_view" not in facts
+        np.testing.assert_array_equal(labels > 0, pixels[0] >= 128)
 
 
 def test_host_cancellation_prevents_publication(tmp_path, runtime):

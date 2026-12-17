@@ -15,6 +15,7 @@ from typing import Any, Callable
 from urllib.parse import urlparse
 
 from addp_common.workflow_access import (
+    workflow_subprocess_environment,
     publish_target_file,
     require_access_plan,
     source_format as plan_source_format,
@@ -77,6 +78,7 @@ def converter_status(env: dict[str, str] | None = None) -> dict[str, Any]:
         try:
             probe = subprocess.run(
                 [executable, "--version"],
+                env=workflow_subprocess_environment(),
                 capture_output=True,
                 text=True,
                 timeout=5,
@@ -316,7 +318,7 @@ def _run_executable(
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
-            env=merged_env,
+            env=workflow_subprocess_environment(merged_env),
             cwd=str(work_dir),
             start_new_session=True,
         )

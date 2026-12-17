@@ -7,10 +7,10 @@ import pytest
 from osgeo import gdal, osr
 
 from addp_common.workflow_access import SCHEMA_VERSION
-from addp_common.workflow_runtime import WorkflowExecutionError
+from addp_common.workflow_runtime import WorkflowExecutionError, WorkflowValidationError
 from workflow_operator_contract import assert_operator_metadata_contract
 from api_server import create_app
-from segmentation import InstanceSpec
+from segmentation import InstanceSpec, predict_grid
 from workflow import Execution, Model, Pipeline
 
 gdal.UseExceptions()
@@ -186,7 +186,8 @@ def test_instances_join_windows_split_touching_foregrounds_and_keep_nodata(tmp_p
     assert failure.value.error_code == "TARGET_ALREADY_EXISTS"
 
 
-def test_instances_mask_before_watershed_and_reject_small_seeds(tmp_path):
+@pytest.mark.parametrize("multi_view", [False, True])
+def test_instances_mask_before_watershed_and_reject_small_seeds(tmp_path, multi_view):
     src, dst = tmp_path/"in.tif", tmp_path/"out.tif"
     image(src, 40, 18)
     ds = gdal.Open(str(src), gdal.GA_Update)
@@ -207,7 +208,9 @@ def test_instances_mask_before_watershed_and_reject_small_seeds(tmp_path):
 
     model = replace(MODEL, instance=InstanceSpec("distance", .5, 60))
     execution, body = plans(src, dst, model, infer)
+    execution = replace(execution, multi_view=multi_view)
     body["workflow_def"]["tasks"][1]["operator"] = "instance_segment"
+    body["workflow_def"]["tasks"][1]["params"]["multi_view"] = multi_view
     Pipeline(execution, body["runtime"]).execute(body["workflow_def"])
     labels = gdal.Open(str(dst)).ReadAsArray()
     assert np.all(labels[:, :18] == 1)
@@ -247,6 +250,74 @@ def test_instance_publication_guards(tmp_path, problem):
         assert not dst.exists() and len(calls) == {"size": 0, "revoked": 8}.get(problem, 1)
 
 
+@pytest.mark.parametrize("width,height,scale", [(37, 19, 1), (39, 25, 2), (91, 47, 4), (1, 17, 2), (1, 1, 4)])
+def test_multi_view_matches_whole_image_rotations(tmp_path, width, height, scale):
+    src = tmp_path/"in.tif"
+    image(src, width, height)
+    source = gdal.Open(str(src))
+    model = replace(MODEL, instance=InstanceSpec("center", .4, 1))
+    border = (model.width-model.step)//2
+    windows = []
+    means = []
+    for factor in (scale, 2*scale):
+        w, h = (width+factor-1)//factor, (height+factor-1)//factor
+        rgb = gdal.Translate("", source, format="MEM", width=w, height=h, resampleAlg="average").ReadAsArray()
+        means.append(rgb[:2].astype(np.float32)/512 + .15)
+        for turns in range(4):
+            view = np.rot90(rgb.transpose(1, 2, 0), turns)
+            padded = np.pad(view, ((border, model.width), (border, model.width), (0, 0)), mode="reflect")
+            for y in range(0, view.shape[0], model.step):
+                for x in range(0, view.shape[1], model.step):
+                    windows.append((turns, padded[y:y+model.width, x:x+model.width]))
+
+    def predict(m, data):
+        turns, expected = windows.pop(0)
+        pixels = np.frombuffer(data, np.uint8).reshape(m.width, m.width, 3)
+        np.testing.assert_array_equal(pixels, expected)
+        return m, pixels[:, :, :2].transpose(2, 0, 1).astype(np.float32)/512 + turns/10
+
+    total = len(windows)
+    planes, count = predict_grid(source, tmp_path, model, scale, predict, lambda: None, multi_view=True)
+    assert not windows and count == total
+    fine, coarse = means
+    layer = gdal.GetDriverByName("MEM").Create("", coarse.shape[2], coarse.shape[1], 1, gdal.GDT_Float32)
+    layer.GetRasterBand(1).WriteArray(coarse[0])
+    restored = layer.ReadAsArray(buf_xsize=fine.shape[2], buf_ysize=fine.shape[1],
+                                 resample_alg=gdal.GRIORA_Bilinear)
+    expected = np.maximum((fine[0]+restored)/2, (2*fine[0]+restored)/3)
+    np.testing.assert_allclose(planes[0], expected, atol=1e-6)
+    np.testing.assert_allclose(planes[1], fine[1], atol=1e-6)
+
+
+@pytest.mark.parametrize("problem", ["revoked", "drift", "type", "binding", "size"])
+def test_multi_view_rejects_invalid_or_interrupted_run(tmp_path, problem):
+    src, dst = tmp_path/"in.tif", tmp_path/"out.tif"
+    image(src, 2049, 2048) if problem == "size" else image(src)
+    model = replace(MODEL, instance=InstanceSpec("distance", .5, 1))
+    calls = 0
+
+    def check():
+        if problem == "revoked" and calls == 39:
+            raise PermissionError
+
+    def predict(m, data):
+        nonlocal calls
+        calls += 1
+        if problem == "drift" and calls == 40:
+            m = replace(m, profile_version=2)
+        return m, np.zeros((2, m.width, m.width), np.float32)
+
+    execution, body = plans(src, dst, model, predict, check)
+    task = body["workflow_def"]["tasks"][1]
+    task["operator"] = "instance_segment"
+    task["params"]["multi_view"] = 1 if problem == "type" else True
+    execution = replace(execution, multi_view=problem != "binding")
+    error = {"type": WorkflowValidationError, "binding": PermissionError}.get(problem, WorkflowExecutionError)
+    with pytest.raises(error):
+        Pipeline(execution, body["runtime"]).execute(body["workflow_def"])
+    assert not dst.exists() and calls == {"revoked": 39, "drift": 40}.get(problem, 0)
+
+
 def test_api_catalog_dispatch_and_status(tmp_path):
     src, dst = tmp_path/"in.tif", tmp_path/"out.tif"
     image(src)
@@ -274,6 +345,7 @@ def test_api_catalog_dispatch_and_status(tmp_path):
         (lambda req: req["runtime"]["execution_authorization"].update(effects=["read"]), 400),
         (lambda req: req["workflow_def"]["tasks"][1]["params"].update(model_profile_id="other"), 403),
         (lambda req: req["workflow_def"]["tasks"][1]["params"].update(url="https://example.invalid"), 400),
+        (lambda req: req["workflow_def"]["tasks"][1]["params"].update(multi_view=False), 400),
         (lambda req: req["workflow_def"]["tasks"][1]["params"].update(scale=True), 400),
         (lambda req: req["workflow_def"]["tasks"][1]["params"].update(scale=3), 400),
         (lambda req: req["workflow_def"]["tasks"][1]["params"].update(image={"$ref":"load","port":"missing"}), 400),

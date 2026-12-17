@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 import httpx
 
@@ -70,6 +71,46 @@ class ServiceTokenDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(error.response_reason, "unexpected_fields")
         self.assertGreater(error.response_body_bytes, 0)
         self.assertNotIn("addp_rt_sensitive", str(error))
+
+
+class RenewalTests(unittest.IsolatedAsyncioTestCase):
+    async def test_cold_and_steady_renewals(self):
+        requests = 0
+
+        def issue(request):
+            nonlocal requests
+            requests += 1
+            return httpx.Response(200, json={
+                "access_token": f"addp_at_{requests}", "token_type": "Bearer", "expires_in": ttl
+            })
+
+        for ttl in (30, 120, 239, 240, 299, 300):
+            for cls in (OAuthServiceTokenSource, SyncOAuthServiceTokenSource):
+                source = cls("https://system.test", "test", TEST_CLIENT_SECRET, transport=httpx.MockTransport(issue))
+                sync = isinstance(source, SyncOAuthServiceTokenSource)
+                try:
+                    for key in ("platform", "tenant:1"):
+                        async def get():
+                            token = source.platform_token() if key == "platform" else source.token(1)
+                            return token if sync else await token
+
+                        with patch("addp_common.client.service_token.time.time", return_value=1000) as clock:
+                            first = await get()
+                            deadline = source._cache[key].refresh_at
+                            advance = 1000 + ttl - 30 - deadline
+                            expected = range(15) if key == "platform" else range(45, 75)
+                            self.assertIn(advance, expected if ttl >= 240 else [0])
+                            if deadline > 1000:
+                                clock.return_value = deadline - 0.01
+                                self.assertEqual(await get(), first)
+                            clock.return_value = deadline
+                            self.assertNotEqual(await get(), first)
+                            self.assertEqual(source._cache[key].refresh_at, deadline + ttl - 30)
+                finally:
+                    if sync:
+                        source.close()
+                    else:
+                        await source.close()
 
 
 if __name__ == "__main__":

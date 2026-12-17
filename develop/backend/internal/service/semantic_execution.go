@@ -113,6 +113,9 @@ func segmentationFromDAG(def map[string]any) (segmentationRequest, error) {
 		segmentOp:     {"image", "model_profile_id", "scale", "threshold"},
 		saveOp:        {saveInput, "target_parent_locator", "target_name", "write_mode"},
 	}
+	if segmentOp == "instance_segment" {
+		fields[segmentOp] = append(fields[segmentOp], "multi_view")
+	}
 	parents := map[string][]string{segmentOp: {"raster_load"}, saveOp: {segmentOp}}
 	sources := map[string]format.FormatType{"raster_load": format.FormatTIFF}
 	if review {
@@ -169,6 +172,11 @@ func segmentationFromDAG(def map[string]any) (segmentationRequest, error) {
 	if v, ok := segment["scale"]; ok {
 		n, valid := positiveInt(v)
 		if !valid || (n != 1 && n != 2 && n != 4) {
+			return empty, errSemanticBinding
+		}
+	}
+	if v, ok := segment["multi_view"]; ok {
+		if _, valid := v.(bool); !valid {
 			return empty, errSemanticBinding
 		}
 	}

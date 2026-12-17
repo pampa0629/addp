@@ -91,6 +91,7 @@ addp_launch_model3d_workflow() {
     cd "$runtime_dir" || exit 1
     addp_model3d_native_environment || exit 1
     export PORT="$port" WORKFLOW_BIND_HOST=127.0.0.1 RUNTIME_HOST=localhost
+    export MODEL3D_WORKFLOW_SERVICE_CLIENT_SECRET || exit 1
     exec "$runtime_dir/venv/bin/python" api_server.py
   ) > "$ROOT_DIR/logs/model3d-workflow-engine.log" 2>&1 &
   pid=$!

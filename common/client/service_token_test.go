@@ -537,3 +537,55 @@ func TestTenantSweepDoesNotSpendSpareCapacityDuringForegroundBurst(t *testing.T)
 		t.Fatal("scan did not resume after foreground burst")
 	}
 }
+
+func TestServiceTokenRenewalPhases(t *testing.T) {
+	for _, ttl := range []int{30, 120, 239, 240, 299, 300} {
+		t.Run(fmt.Sprint(ttl), func(t *testing.T) {
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				fmt.Fprintf(w, `{"access_token":"addp_at_%d","token_type":"Bearer","expires_in":%d}`, requests.Add(1), ttl)
+			}))
+			defer server.Close()
+			source, err := NewOAuthServiceTokenSource(server.URL, "test", testServiceClientSecret, server.Client())
+			if err != nil {
+				t.Fatal(err)
+			}
+			start := time.Unix(1800000000, 0).UTC()
+			now := start
+			source.now = func() time.Time { return now }
+			for _, key := range []string{"platform", "tenant:1"} {
+				now = start
+				get := func() string {
+					var value string
+					var err error
+					if key == "platform" {
+						value, err = source.PlatformToken(t.Context())
+					} else {
+						value, err = source.Token(t.Context(), 1)
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					return value
+				}
+				first := get()
+				deadline := source.cache[key].refreshAt
+				period := time.Duration(ttl-30) * time.Second
+				early := start.Add(period).Sub(deadline)
+				if ttl < 240 && early != 0 || ttl >= 240 && (key == "platform" && (early < 0 || early >= 15*time.Second) || key != "platform" && (early < 45*time.Second || early >= 75*time.Second)) {
+					t.Fatalf("%s first renewal advanced by %s", key, early)
+				}
+				if deadline.After(start) {
+					now = deadline.Add(-time.Nanosecond)
+					if get() != first {
+						t.Fatal("renewed before deadline")
+					}
+				}
+				now = deadline
+				if get() == first || !source.cache[key].refreshAt.Equal(now.Add(period)) {
+					t.Fatal("renewal did not return to normal cadence")
+				}
+			}
+		})
+	}
+}

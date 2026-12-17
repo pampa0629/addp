@@ -47,6 +47,7 @@ func semanticDiscovery(t *testing.T) *OperatorDiscoveryService {
 		}
 		instance := ops[1]
 		instance.Name, instance.ID = "instance_segment", "instance_segment"
+		instance.Parameters = append(instance.Parameters, models.ParameterDescriptor{Name: "multi_view", Type: "boolean"})
 		load, review, save := ops[0], ops[1], ops[2]
 		load.Name, load.ID = "candidate_load", "candidate_load"
 		review.Name, review.ID = "building_review", "building_review"
@@ -110,6 +111,29 @@ func TestSemanticDesignerContract(t *testing.T) {
 	}
 }
 
+func TestInstanceMultiViewRequiresBooleanAndInstanceOperation(t *testing.T) {
+	def := semanticDAG()
+	nodes, _ := workflowTasksFromInterface(def["tasks"])
+	params := nodes[1]["params"].(map[string]any)
+	params["multi_view"] = true
+	if _, err := segmentationFromDAG(def); err == nil {
+		t.Fatal("multi_view accepted on semantic segmentation")
+	}
+	nodes[1]["operator"] = "instance_segment"
+	for _, v := range []any{nil, 1, "false", []any{true}} {
+		params["multi_view"] = v
+		if _, err := segmentationFromDAG(def); err == nil {
+			t.Fatalf("accepted multi_view=%v", v)
+		}
+	}
+	for _, v := range []bool{false, true} {
+		params["multi_view"] = v
+		if _, err := segmentationFromDAG(def); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestSemanticOrchestrationInputs(t *testing.T) {
 	for _, op := range []string{"semantic_segment", "instance_segment"} {
 		t.Run(op, func(t *testing.T) { testOrchestrationInputs(t, op) })
@@ -122,6 +146,9 @@ func testOrchestrationInputs(t *testing.T, op string) {
 	def := semanticDAG()
 	nodes, _ := workflowTasksFromInterface(def["tasks"])
 	nodes[1]["operator"] = op
+	if op == "instance_segment" {
+		nodes[1]["params"].(map[string]any)["multi_view"] = true
+	}
 	contract, err := d.WorkflowExecutionContractForTenant(ctx, 12, def, 7, true)
 	if err != nil {
 		t.Fatal(err)
@@ -143,6 +170,12 @@ func testOrchestrationInputs(t *testing.T, op string) {
 			firstTaskParams(t, got.Workflow)["locator"] != tc.want || firstTaskParams(t, def)["locator"] != saved {
 			t.Fatal(got, err)
 		}
+		if op == "instance_segment" {
+			resolved, _ := workflowTasksFromInterface(got.Workflow["tasks"])
+			if resolved[1]["params"].(map[string]any)["multi_view"] != true {
+				t.Fatal("saved multi_view setting lost")
+			}
+		}
 		executor := DevExecutor{operatorDiscovery: d}
 		task := &developmodels.DevTask{Content: developmodels.DevTaskContent{"workflow_definition": got.Workflow}, ExecutionConfig: developmodels.DevTaskContent{"engine_id": 12}}
 		plan, err := executor.buildWorkflowExecutionAuthorizationPlan(ctx, task, 7)
@@ -160,6 +193,7 @@ func testOrchestrationInputs(t *testing.T, op string) {
 		{"load": map[string]any{"source_resource": map[string]any{"locator": upstream, "engine_id": 3}}},
 		{"load": map[string]any{"locator": upstream}}, {"load": map[string]any{"access_plan": map[string]any{}}},
 		{"segment": map[string]any{"model_profile_id": "other"}}, {"segment": map[string]any{"threshold": 0.5}},
+		{"segment": map[string]any{"multi_view": false}},
 		{"segment": map[string]any{"scale": 4}}, {"save": map[string]any{"write_mode": "replace"}},
 		{"save": map[string]any{"target_resource": map[string]any{"parent_locator": "addp://engine/4/path/results?type=directory", "name": "other.tif"}}},
 	} {

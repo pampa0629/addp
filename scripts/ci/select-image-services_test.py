@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import importlib.util
+import json
+import runpy
 import os
 import subprocess
 import tempfile
@@ -533,6 +535,70 @@ class SelectImageServicesTest(unittest.TestCase):
         self.assertEqual(from_meta, MODULE.defer_active_images(
             self.repository, self.registrations, base, active_sha, from_meta, active,
         ))
+
+    def test_platform_coverage_needs_real_main_merge_and_complete_suites(self):
+        before = self.init_history()
+        workflow = (SCRIPT.parents[2] / MODULE.PLATFORM_WORKFLOW).read_text()
+        head = self.commit(MODULE.PLATFORM_WORKFLOW, workflow)
+        event_path = self.repository / "event"
+        event = dict(before=before, after=head, forced=False, ref="refs/heads/main")
+        env = dict(ADDP_CI_EVENT="push", ADDP_CI_HEAD=head, ADDP_CI_REPORT_IMAGE_PLAN="true",
+                   GITHUB_REF=event["ref"], GITHUB_EVENT_PATH=str(event_path), GH_TOKEN="test",
+                   GITHUB_ENV=str(self.repository / "env"))
+        selector = runpy.run_path(str(SCRIPT.with_name("select-module-gate.py")))
+        stamp = "2026-12-16T00:00:00Z "
+        self._write("common/go.mod", "go 1.24.2\n")
+
+        def jobs(repository, evidence, workflow_name, gates):
+            self.assertEqual(before, evidence["ADDP_CI_BEFORE"])
+            self.assertEqual("platform-ci.yml", workflow_name)
+            self.assertEqual(set(MODULE.RUNTIME_SUITES) | {"go-tests"}, {g[0] for g in gates.values()})
+            for name, title, required in gates.values():
+                steps = [{"name": step, "conclusion": "success"} for step in required]
+                record = dict(workflow="Platform CI", job=name)
+                logs = ""
+                if name == "go-tests":
+                    steps.append(dict(name="Run all tracked Go module tests", conclusion="success"))
+                    logs = stamp + "go version go1.24.2 linux/amd64\n" + stamp + "##[group]Run make test-go\n"
+                elif name in ("pointcloud-workflow-tests", "document-workflow-tests"):
+                    logs = stamp + "##[group]Run make test-" + MODULE.RUNTIME_SUITES[name] + "\n"
+                    if name.startswith("document"):
+                        logs += stamp + "##[group]Run make test-document-native\n"
+                yield dict(steps=steps), record, logs, "url/" + name
+
+        selector["same_tree_pr_jobs"] = jobs
+        with patch.object(MODULE.runpy, "run_path", return_value=selector):
+            for change in ({"forced": True}, {"after": before}, {"ref": "refs/heads/other"}):
+                event_path.write_text(json.dumps(event | change))
+                self.assertFalse(MODULE.platform_pr_coverage(self.repository, env, []))
+            event_path.write_text(json.dumps(event))
+            for change in ({"ADDP_CI_EVENT": "schedule"}, {"ADDP_CI_EVENT": "pull_request"}, {"GH_TOKEN": ""}):
+                self.assertFalse(MODULE.platform_pr_coverage(self.repository, env | change, []))
+            self.assertEqual({"go": "url/go-tests", "document_workflow": "url/document-workflow-tests"},
+                             MODULE.platform_pr_coverage(self.repository, env, []))
+
+    def test_pr_images_require_complete_exact_plan_and_actual_verification(self):
+        self._write(".node-version", "24\n")
+        self._write("common/go.mod", "go 1.24.2\n")
+        services = ["meta-backend", "jupyter-engine"]
+        marker = MODULE.PRODUCT_IMAGE_PLAN_STEP + MODULE.image_plan(services, True)
+        logs = "".join("2026-12-16T00:00:00Z " + line + "\n" for line in [
+            "node: v24.22.3", "go version go1.24.2 linux/amd64", "##[group]Run make check-node-runtime",
+            "##[group]Run make build BUILD_ARGS=--force", "##[group]Run make registry-start",
+            '##[group]Run make build-images IMAGE_BUILD_ARGS="--verify --services $IMAGE_SERVICES"',
+            "  IMAGE_SERVICES: meta-backend,jupyter-engine", "##[group]Run make test-jupyter-container",
+        ])
+
+        def verified(plan=marker, text=logs, selected=services):
+            steps = [{"name": plan, "conclusion": "success"}]
+            return MODULE.verified_platform_outputs(self.repository, "product-build", steps, text, selected)
+
+        self.assertEqual(["images"], verified())
+        self.assertFalse(verified(plan=marker.replace("complete", "partial")))
+        self.assertFalse(verified(selected=services[::-1]))
+        for token in ("meta-backend", "--verify", "test-jupyter-container", "go1.24.2", "v24.", "BUILD_ARGS=--force"):
+            with self.subTest(token=token):
+                self.assertFalse(verified(text=logs.replace(token, "other")))
 
     def test_workflow_records_partial_plan_without_claiming_complete_coverage(self) -> None:
         base = self.init_history()
