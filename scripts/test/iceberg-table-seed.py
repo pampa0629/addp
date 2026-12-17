@@ -29,8 +29,10 @@ try:
         if sys.argv[1] == "namespace-future":
             spark.sql("CREATE NAMESPACE lake.science.nested")
             spark.sql("CREATE NAMESPACE lake.outside")
-            samples = {"science.later": "direct-new", "science.nested.observations": "nested-only",
-                       "outside.observations": "outside-only"}
+            # A second page must exist when the recursive Grant is withdrawn.
+            spark.sql("CREATE TABLE lake.science.nested.observations (station STRING) USING iceberg TBLPROPERTIES ('format-version'='2')")
+            spark.sql("INSERT INTO lake.science.nested.observations SELECT concat('nested-', lpad(cast(id AS STRING), 2, '0')) FROM range(1, 22, 1, 1)")
+            samples = {"science.later": "direct-new", "outside.observations": "outside-only"}
         else:
             samples = {"outside.later": "engine-new"}
         for name, station in samples.items():
