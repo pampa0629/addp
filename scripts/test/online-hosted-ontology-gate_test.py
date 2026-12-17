@@ -2,6 +2,7 @@ import importlib
 import os
 import shutil
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -46,6 +47,42 @@ class HostedOntologyGateTest(unittest.TestCase):
         env.update(overrides)
         return subprocess.run(["bash", "scripts/test/online-hosted-ontology-gate.sh"] + (["--check-only"] if check else []),
                               cwd=self.host.repository, env=env, capture_output=True, text=True, timeout=20)
+
+    def test_manager_native_preparation_uses_discovered_runtime_search_target(self):
+        root = SCRIPT.resolve().parents[2]
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Path(directory)
+            for path in ("scripts/dev", "scripts/infra", "scripts/utils"):
+                (fixture/path).mkdir(parents=True, exist_ok=True)
+            (fixture/"scripts/dev/build-identity.sh").write_text("")
+            shutil.copy2(root/"scripts/utils/observability-env.sh", fixture/"scripts/utils/observability-env.sh")
+            ports = (root/"scripts/infra/ports.sh").read_text()
+            ports += '''
+addp_infra_verify_container() { return 0; }
+addp_infra_mapped_port() {
+  [ "${FAIL_MAPPING:-0}" != 1 ] || return 1
+  if [ "$1" = addp-meilisearch ]; then echo 24770; else echo 25432; fi
+}
+'''
+            (fixture/"scripts/infra/ports.sh").write_text(ports)
+            command = '''
+set -eu
+source "$1/scripts/test/hosted-platform-database.sh"
+ROOT_DIR="$2"
+hosted_prepare_registered_databases() { printf '%s|%s' "$MEILISEARCH_URL" "$POSTGRES_PORT"; }
+hosted_prepare_native_database manager
+'''
+            env = dict(os.environ, SERVICE_HOST="127.0.0.1", MEILISEARCH_URL="http://localhost:17700",
+                       ADDP_OBSERVABILITY_LOGS_ENABLED="false", ADDP_ONLINE_HOST="1",
+                       ADDP_INFRA_SEARCH_PROVIDER="meilisearch")
+            result = subprocess.run(["bash", "-c", command, "_", str(root), str(fixture)],
+                                    env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, "http://127.0.0.1:24770|25432")
+            rejected = subprocess.run(["bash", "-c", command, "_", str(root), str(fixture)],
+                                      env=dict(env, FAIL_MAPPING="1"), capture_output=True, text=True)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertNotIn("localhost:17700|", rejected.stdout)
 
     def test_preflight_rejects_personal_environment_and_old_graph_resources(self):
         for overrides in ({"GITHUB_ACTIONS": "false"}, {"RUNNER_OS": "macOS"}, {"ADDP_ONLINE_HOSTED": "0"},
