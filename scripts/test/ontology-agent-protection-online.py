@@ -8,6 +8,7 @@ import json
 import os
 import re
 import secrets
+import sys
 import threading
 import time
 import urllib.request
@@ -328,6 +329,38 @@ def prepare_ontology(client, ontology_id, d):
             "activation_version": head["activation_version"], "digest": draft["digest"]}
 
 
+def retire_resources(client, ontology_id, service_id, policy_id, report, checkpoint, cause=None):
+    def revoke_policy():
+        path = "/api/v1/security/protection-policies/" + policy_id
+        current = client.request("GET", path, (200,)).payload
+        if current["state"] == "active":
+            client.request("DELETE", path, (200,), {"version": current["version"],
+                           "rationale": "Retire isolated ontology protection fixture"})
+        final = client.request("GET", path, (200,)).payload
+        require(final["state"] == "revoked", "fixture policy remains active")
+
+    def withdraw():
+        path = "/api/v1/ontology/ontologies/" + ontology_id + "/revisions/1"
+        head = client.request("GET", path, (200,)).payload
+        client.request("POST", path + "/withdraw", (200,), {"version": head["version"]})
+
+    actions = ([ ("policy", revoke_policy)] if policy_id else []) + [
+        ("ontology", withdraw), ("service", lambda: SECURITY.cleanup_service(client, service_id))]
+    failures, first = [], None
+    for resource, action in actions:
+        try:
+            action()
+        except Exception as error:
+            first = first or error
+            failures.append({"resource": resource, "error_type": type(error).__name__,
+                             "error_sha256": hashlib.sha256(str(error).encode()).hexdigest()})
+    report["retirement_failures"] = failures
+    report["owned_resources_retired"] = not failures
+    checkpoint()
+    if first is not None and cause is None:
+        raise first
+
+
 def wait_service_projection(client, enrollment_id, deadline, previous=None):
     while time.monotonic() < deadline:
         enrollment = client.request("GET", "/api/v1/security/protection-enrollments/" + enrollment_id, (200,)).payload
@@ -443,14 +476,8 @@ def run_suite(preparer, reader, authorizer, tenant_id, engine_id, run_id, report
                     "controlled model did not drive both owner evaluations exactly once")
             report["result"] = "passed"
         finally:
-            if policy_id:
-                preparer.request("DELETE", "/api/v1/security/protection-policies/" + policy_id, (200,))
-            head = preparer.request("GET", "/api/v1/ontology/ontologies/" + ontology_id + "/revisions/1", (200,)).payload
-            preparer.request("POST", "/api/v1/ontology/ontologies/" + ontology_id + "/revisions/1/withdraw",
-                             (200,), {"version": head["version"]})
-            preparer.request("DELETE", "/api/v1/service/query/" + str(service["id"]), (200,))
-            report["owned_resources_retired"] = True
-            checkpoint()
+            retire_resources(preparer, ontology_id, service["id"], policy_id,
+                             report, checkpoint, sys.exc_info()[1])
 
 
 def validate_report(report, run_id):

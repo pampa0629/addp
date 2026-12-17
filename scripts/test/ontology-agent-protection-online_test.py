@@ -194,6 +194,43 @@ class SourcePreparationTests(unittest.TestCase):
         model.assert_not_called()
 
 
+class RetirementTests(unittest.TestCase):
+    def test_cleanup_preserves_primary_and_attempts_remaining_resources(self):
+        client, report = Mock(), {}
+        original = ONLINE.API.SuiteError("original protection failure")
+        cleanup_error = ONLINE.API.SuiteError("private cleanup detail")
+        client.request.side_effect = cleanup_error
+        with self.assertRaisesRegex(ONLINE.API.SuiteError, "original protection failure"), patch.object(ONLINE.SECURITY, "cleanup_service", side_effect=cleanup_error) as cleanup:
+            try:
+                raise original
+            finally:
+                ONLINE.retire_resources(client, "ontology", 1, "policy", report, lambda: None, original)
+                cleanup.assert_called_once_with(client, 1)
+                self.assertEqual([f["resource"] for f in report["retirement_failures"]],
+                                 ["policy", "ontology", "service"])
+                self.assertFalse(report["owned_resources_retired"])
+                self.assertNotIn("private cleanup detail", json.dumps(report))
+
+    def test_cleanup_uses_current_versions_and_fails_without_primary(self):
+        client, report = Mock(), {}
+        client.request.side_effect = [
+            ONLINE.API.Response(200, {"state": "active", "version": 7}),
+            ONLINE.API.Response(200, {}),
+            ONLINE.API.Response(200, {"state": "revoked"}),
+            ONLINE.API.Response(200, {"version": 4}), ONLINE.API.Response(200, {}),
+            ONLINE.API.Response(200, {"version": "current-service-version"}),
+            ONLINE.API.Response(200, {}), ONLINE.API.Response(404, {}),
+        ]
+        ONLINE.retire_resources(client, "ontology", 1, "policy", report, lambda: None)
+        deletes = [c for c in client.request.call_args_list if c.args[0] == "DELETE"]
+        self.assertEqual(deletes[0].args[3]["version"], 7)
+        self.assertEqual(deletes[1].args[3], {"version": "current-service-version"})
+        self.assertTrue(report["owned_resources_retired"])
+        client.request.side_effect = ONLINE.API.SuiteError("cleanup failed")
+        with patch.object(ONLINE.SECURITY, "cleanup_service"), self.assertRaisesRegex(ONLINE.API.SuiteError, "cleanup failed"):
+            ONLINE.retire_resources(client, "ontology", 1, None, {}, lambda: None)
+
+
 class ControlledModelTests(unittest.TestCase):
     def tools(self, *names):
         return [{"type": "function", "function": {"name": n, "parameters": {}}} for n in names]
