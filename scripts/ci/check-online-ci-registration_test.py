@@ -4865,6 +4865,32 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
         self.assertEqual(full, CHECK.execution_targets(self.repository, files))
         self.assertIn(registration, CHECK.execution_runner_ci_inputs(self.repository))
 
+    def test_execution_runs_raster_parent_once_and_keeps_focused_permissions(self):
+        def plan(*targets):
+            return subprocess.check_output(
+                ["make", "-n", *targets], cwd=self.source, text=True,
+            ).splitlines()
+
+        source = (self.source / "Makefile").read_text()
+        focused = {}
+        for name, _, body, _ in CHECK.make_target_definitions(source):
+            match = re.search(r"\$\(call raster_source_subtest,(RasterHostedSourcePreparation/raster-[a-z0-9-]+)\)", body)
+            if match:
+                focused[name] = match[1]
+        self.assertIn("test-raster-viewshed-preparation", focused)
+        command = "cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run '{}' -count=1"
+        individual = plan(*focused)
+        full = plan("test-execution-online-ci-runner")
+        self.assertEqual([command.format("RasterHostedSourcePreparation")],
+                         [line for line in full if "RasterHostedSourcePreparation" in line])
+        for name, case in focused.items():
+            with self.subTest(target=name):
+                self.assertIn(command.format(case), individual)
+        # Syntax checks and Python assertions still run in the aggregate.
+        for line in individual:
+            if line.startswith(("bash -n ", "python3 -m unittest ")):
+                self.assertIn(line, full)
+
     def test_execution_common_go_changes_keep_real_go_fixtures(self):
         files = ["common/execution/task_execution.go", "common/execution/id_backfill_test.go",
                  "common/infra/database/databasetest/commit.go", "common/schema/worker_recovery_test.go",

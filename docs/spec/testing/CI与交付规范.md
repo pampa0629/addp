@@ -122,6 +122,8 @@ PR 和主线推送仅改 GeoPython 的栅格直方图函数体及其专用分箱
 
 System 内部迁移的 `catalog_test.go` 和 `mysql_source_grant_catalog/*.sql` 在变更两端均未被前端直接引用时跳过前端登记及矩阵。保留 System Go、权限和迁移相关实库选路。PR 和主线推送仅改这些文件时，Execution Online 保留调用 Go 测试的子目标。完整栅格准备测试只执行一次，已覆盖的同命令子用例不重复执行。存在其他显式读取、缺少父测试或范围不明时执行完整入口。
 
+完整的 `make test-execution-online-ci-runner` 通过栅格邻域准备目标执行一次 `RasterHostedSourcePreparation` 父测试，覆盖各套件的消费与准备权限断言。各专项目标保留脚本语法和 Python 测试，单独执行时仍按套件运行 Go 权限子测试。若 Makefile 只调整这些测试的权限命令和专用辅助函数，按调用目标选择验证。存在额外调用者、共享设置变动或无法识别的命令时，保留原有构建检查。
+
 Execution Online 在 PR 和主线推送中按 Make 子目标核对依赖。Online 登记脚本与配套选择器、单测及本规范一起维护时，Platform 保留登记验证，Execution 运行实际读取这些文件的子目标，包括 Trace。修改 Common 执行包及相关数据库测试辅助代码、包内测试和 MySQL／OceanBase 验证脚本时，保留 System 和 Develop 的 Go 夹具，完整栅格准备覆盖重复的同名子测试。出现额外显式读取、未识别的混合改动或缺少有效基线时保留完整入口。专项结果不作为完整入口的复用证据。
 
 PR 和主线推送仅修改 DEM 平均、剖面、平面或切向曲率的 Online 夹具及对应 GeoPython 测试时，Platform consistency 在预检后一次调用对应的曲率 Make 目标，共用登记和分派检查。Execution Online 按 `test-execution-online-ci-runner` 各子目标的脚本读取和导入关系保留全部命中项。聚合目标自身读取变更、无法覆盖所有文件、混合改动或缺少基线时执行完整入口。GeoPython 复用同一份曲率范围，独立运行四类夹具、算法和元数据的原生回归（`-k curvature`）。仅在全部差异均属这组文件时省去 NetCDF 前置及完整回归。共享实现、混合输入、未知范围仍按完整路径执行。Console 的 `frontend/e2e/` 直属浏览器 spec 由前端门禁执行，Execution 保留 Make 依赖图直接读取的 spec 和共享辅助文件。Common schema 的 Go 测试文件按 Execution 实际读取关系选择，Go 与实库验证各自独立。

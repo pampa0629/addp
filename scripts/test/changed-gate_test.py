@@ -166,6 +166,27 @@ class ChangedGateTest(unittest.TestCase):
                        after + "test-common-iceberg-rest: test-other-frontend\n"):
             self.assertFalse(MODULE.scoped_make_changes(repository, base, self.commit_makefile(source)))
 
+    def test_raster_permission_helper_keeps_execution_and_excludes_unrelated_builds(self):
+        current = (SCRIPT.parents[2] / "Makefile").read_text()
+        owner = "test-raster-viewshed-preparation"
+        case = "RasterHostedSourcePreparation/raster-viewshed-persistence"
+        helper = next(line for line in current.splitlines() if line.startswith("override raster_source_subtest = "))
+        before = (
+            f"test-execution-online-ci-runner: {owner}\n"
+            f"{owner}:\n\t@bash -n scripts/test/online-hosted-raster-viewshed-gate.sh\n"
+            f"\t@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run '{case}' -count=1\n"
+        )
+        after = helper + "\n\n" + before[:before.index("\t@cd")] + f"\t@$(call raster_source_subtest,{case})\n"
+        base = self.commit_makefile(before)
+        changes = MODULE.scoped_make_changes(self.repository, base, self.commit_makefile(after))
+        self.assertEqual({owner}, changes)
+        self.assertTrue(MODULE.make_targets_read_changes(self.repository, ("test-execution-online-ci-runner",), changes))
+        self.assertFalse(MODULE.make_targets_read_changes(self.repository, ("build-images",), changes))
+        for mixed in (after + "SHELL := /bin/bash\n", after + "build: " + owner + "\n",
+                      after + "build:\n\t@$(call raster_source_subtest,other)\n",
+                      after.replace("go test", "go build"), after.replace("bash -n", "bash")):
+            self.assertFalse(MODULE.scoped_make_changes(self.repository, base, self.commit_makefile(mixed)))
+
     def test_extracted_readme_check_changes_only_its_make_targets(self):
         makefile = self.repository / "Makefile"
         assertion = "\t@grep -Fq 'bash scripts/start.sh -kingbase' business/README.md\n"
