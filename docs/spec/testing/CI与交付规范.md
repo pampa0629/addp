@@ -58,6 +58,8 @@ System、Develop、Transfer 的独立 Go T1 作业按各自 Go 模块、Common�
 
 Common 包自身的 Go 测试及独立的 `common/cmd/runtime-log` 和 `common/authorization/cmd/manifest` 命令由 Go workspace 和对应专项验证，不向 System、Develop、Transfer 的独立 Go T1 扩散。混合改动中的共享运行代码、模块依赖和各自的夹具仍参与选择。
 
+仅修改《一体化平台建设思路》的 Markdown 源稿、HTML、DOCX、PPTX、七章完整思维导图和文档索引中的一项或多项时，按登记文件执行文档 T0，检查差异空白及改动的 Markdown 链接与锚点。导出文件的内容验收由写作流程负责。未登记附件及混合代码变更保持原选路。
+
 工作流设计说明按 `documentation_only` 登记的具体路径选路，涵盖文档索引、引擎体系图、相关术语和接口说明。非空差异全部属于这组文件时，执行文档 T0，并在分配 Runner 前跳过前端登记。混入实现、工作流或未登记规范时保留原选路。更新文档范围仍须验证选择器本身。运行时、前端矩阵和 Release 不因独立文档判定的调整扩大范围，显式依赖和共享输入继续生效。
 
 已核实只由文本检查消费的模块说明文件在 `changed-gate.py` 按具体路径登记。当前 `business/README.md` 在纯说明变更时执行空白、链接、锚点和 `make test-business-readme`，该 Make 目标也是 `test-business-config` 的前置条件。PR 与 main push 共用文档范围及运行时路径排除规则。混合改动继续按其他输入选择相应作业。未登记的 Markdown 沿原属主路径选路，累计镜像验证仍按自己的基线补齐。
@@ -214,14 +216,15 @@ Monitor Trace、MinIO 观测和 Monitor 数据库入口不消费 CSV 插件实�
 
 主线单次合并推送时，Go、Connect CDC、Python、Runtime 和镜像选路共用一次 PR 作业查询。只复用同仓最新轮次中实际检出树、有序双亲与本次合并一致，且 Ubuntu 环境、门禁摘要、执行步骤及 Make 命令均核实成功的作业。强推、证据缺失或不一致时保留原验证。选路摘要记录实际复用来源。
 
-- Go 全仓与 CDC JVM 分别核对成功步骤及 Go 版本。Runtime 复用 AI、Math、Model3D、Spark、SuperMap、Raster Mosaic、Document 和 PointCloud 的完整验证，后两项同时要求原生测试。GeoPython 和 Jupyter 独立作业保留原选路。
+- Go 全仓与 CDC JVM 分别核对成功步骤及 Go 版本。Runtime 复用 AI、Math、Model3D、Spark、SuperMap、Raster Mosaic、Document 和 PointCloud 的完整验证，后两项同时要求原生测试。Jupyter 独立作业保留原选路。
+- GeoPython 仅在同树 PR 的同一作业明确选择完整范围、依次通过 NetCDF 原生组合和无筛选参数的完整 GDAL 回归时复用。核对 Python 版本、GDAL 与 Arrow 两种加载顺序及版本、两条 Make 命令各自的 pytest 通过结果。曲率、直方图专项和证据不完整的作业不抵扣主线验证。
 - Common Python、Agent 离线评估和 Copilot 后端按作业分别复用，核对实际 CPython 主次版本和完整测试命令。Common Python 要求 pytest 成功汇总，允许现有可选依赖的一项跳过。Agent 要求干净检出、报告版本与实际检出提交一致，场景契约、评估与持久化、Common Python 均通过。Copilot 要求 PostgreSQL 15 容器启动、健康和清理成功，连接指向独占测试库且 pytest 无跳过。缺证时只保留对应的已选作业，不影响前端、实库选路和定时验证。
 - System、Develop、Transfer 的 Go T1 按模块独立复用，核对各自 go.mod 指定的工具链、Node 主版本、完整模块命令及实际通过的包。Connect CDC 单独核对 Go、Temurin 17、完整管理门禁及成功摘要，要求实测停采、越权恢复拒绝、原位点恢复和丢失位点拒绝。任一项缺证时保留该项原选路。
 - 镜像复用要求已有主线基线，累计清单未扣除在途服务。优先核对当前 PR 完整计划与累计清单。若仅覆盖本次变更，可再核对紧邻的上一次主线合并。前一份完整计划须覆盖当时的累计清单，后一份须覆盖两次合并之间的全部受影响服务，重叠服务以后者为准。两份并集须恰好等于本次累计清单。涉及构建公共输入、工具链或镜像验证定义变化，或任一证据不全时，不合并复用。每份分别核对检出树、有序双亲、完整计划摘要、实际有序清单、Node 主版本、Go 版本、编译、临时仓库、镜像验证及适用的 Jupyter 隔离。复用仅免去本次构建，不推进主线镜像基线。定时和手工验证规则不变。
 
 Execution online 在主线单次合并推送命中后，申请 Runner 前核对同仓最新 Platform PR 的实际检出、代码树、双亲、比较基线、Ubuntu 环境、Node 主版本、Go 工具链和所有准备、执行及摘要步骤。主线按原始差异重新计算本次完整的 Make 命令。仅当 PR 实跑成功且唯一记录的命令与本次命令逐项同序一致时复用整项作业，并记录来源链接。专项不得替代全量或其他专项，不能拼接多次结果。证据不全、命令不同及定时任务仍按原规则执行。该规则不缓存 Make 子目标或 Hosted 结果。
 
-等高线夹具和 Hosted 模拟测试从栅格、矢量拓扑两个入口提取到共享依赖时，只有逐字还原原命令及其余 Makefile 后才按两个测试入口选路。混入构建或其他未识别改动时保留完整验证。
+等高线夹具和 Hosted 模拟测试从栅格、矢量拓扑两个入口提取到共享依赖时，只有逐字还原原命令及其余 Makefile 后才按两个测试入口选路。Release 检查工作流中所有 Make 入口的依赖，Common Python、Agent 离线评测和 Copilot 分别检查自身目标的依赖。未引用这些目标的作业不因这次提取启动。显式登记的输入、混合变更中的其他文件和无法识别的命令仍按原规则验证。
 
 Online聚合只沿Make依赖图串行复用分发／选择／栅格血缘观察／等高线夹具与 Hosted 模拟测试／登记，同进程共享目标执行一次、独立Owner仍完整可达；禁跨运行结果缓存、环境分支跳过或重复实现。登记负例先验有效基线再移除普通依赖边，`.PHONY`／`.NOTPARALLEL` 不是执行依赖；原JavaScript语法预检仍为首个串行依赖，保持失败阶段。独立Job／聚合各按原期限与重试语义。Online 登记在同一进程内按完整源码内容复用 Make 依赖和 Python 引用候选解析。每次校验重新读取文件内容和工作树清单，并按所属文件位置解析候选，保留变更后重新校验的能力。
 

@@ -175,6 +175,24 @@ class SelectModuleGateTest(unittest.TestCase):
             self.assertEqual(expected, MODULE.select_module(self.repository, "sample", event, frontend=True)[0])
             self.assertTrue(MODULE.select_module(self.repository, "sample", self.prepare_release(event))[0])
 
+    def test_release_make_allowlist_does_not_hide_product_inputs(self):
+        source = SCRIPT.read_text()
+        prefix, sep, helper = source.partition("def release_reads_make_changes(")
+        original = helper
+        for target in ("test-raster-contour-fixture-unit", "test-raster-online-runner",
+                       "test-vector-topology-online-runner"):
+            original = original.replace(f'"{target}",', "").replace(f'"{target}"', "")
+        self.assertNotEqual(original, helper)
+        self.base = self.commit(MODULE.MODULE_SELECTOR, prefix + sep + original)["ADDP_CI_HEAD"]
+        event = self.commit(MODULE.MODULE_SELECTOR, source)
+        self.assertFalse(MODULE.select_module(self.repository, "sample", self.prepare_release(event))[0])
+        mixed = self.commit("sample/backend/query.go")
+        self.assertTrue(MODULE.select_module(self.repository, "sample", self.prepare_release(mixed))[0])
+        self.base = mixed["ADDP_CI_HEAD"]
+        product = helper.replace('"test-raster-contour-fixture-unit"', '"test-sample-postgres"')
+        event = self.commit(MODULE.MODULE_SELECTOR, prefix + sep + product)
+        self.assertTrue(MODULE.select_module(self.repository, "sample", self.prepare_release(event))[0])
+
     def test_release_uses_make_consumers_and_keeps_explicit_inputs(self):
         workflow = "    run: make test-sample-postgres\n"
         self.write(MODULE.RELEASE_WORKFLOW, workflow)
@@ -205,6 +223,38 @@ class SelectModuleGateTest(unittest.TestCase):
         self.base = self.commit("Makefile", nested)["ADDP_CI_HEAD"]
         env = self.prepare_release(self.commit("Makefile", nested.replace("test-old", "test-new")))
         self.assertTrue(MODULE.select_module(self.repository, "sample", env)[0])
+
+    def test_shared_contour_tests_follow_release_and_python_make_dependencies(self):
+        shared = "test-raster-contour-fixture-unit"
+        self.write(MODULE.RELEASE_WORKFLOW, "    run: make test-sample-postgres\n")
+        self.write("common-python/pyproject.toml", "[project]\nname='common-python'\n")
+        self.write("copilot/backend/requirements.txt", "PyYAML\n")
+        targets = "test-sample-postgres:\ntest-agent-eval:\ntest-common-python:\ntest-copilot:\n"
+        before = targets
+        after = targets + f".PHONY: {shared}\n{shared}:\n\t@python3 -m unittest scripts/test/contour_test.py\n\n"
+        for owner in ("test-raster-online-runner", "test-vector-topology-online-runner"):
+            command = "\t@python3 -m unittest scripts/test/other_test.py"
+            before += f"{owner}: syntax\n{command} scripts/test/contour_test.py\n"
+            after += f"{owner}: syntax {shared}\n{command}\n"
+        self.base = self.commit("Makefile", before)["ADDP_CI_HEAD"]
+        self.write("scripts/ci/check-online-ci-registration_test.py")
+        event = self.commit("Makefile", after)
+        for kind in ("pull_request", "push", "schedule"):
+            env = event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base}
+            self.assertFalse(MODULE.select_module(self.repository, "sample", self.prepare_release(env))[0])
+        self.assert_python_control_isolated(event)
+        mixed = self.commit("sample/backend/service.go")
+        self.assertTrue(MODULE.select_module(self.repository, "sample", self.prepare_release(mixed))[0])
+        unknown = self.commit("Makefile", after + "EXTRA := changed\n")
+        self.assertTrue(MODULE.select_module(self.repository, "sample", self.prepare_release(unknown))[0])
+        self.assertEqual(set(MODULE.PLATFORM_PYTHON_JOBS), self.selected_platform_python(unknown))
+
+        direct = targets.replace("test-sample-postgres:", "test-sample-postgres: test-raster-online-runner").replace(
+            "test-agent-eval:", "test-agent-eval: test-vector-topology-online-runner")
+        self.base = self.commit("Makefile", before.replace(targets, direct))["ADDP_CI_HEAD"]
+        event = self.commit("Makefile", after.replace(targets, direct))
+        self.assertTrue(MODULE.select_module(self.repository, "sample", self.prepare_release(event))[0])
+        self.assertEqual({"agent"}, self.selected_platform_python(event))
 
     def test_release_test_registration_preserves_platform_and_real_consumers(self):
         makefile = (SCRIPT.parents[2] / "Makefile").read_text()
