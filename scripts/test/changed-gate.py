@@ -388,6 +388,17 @@ def make_targets_read_changes(repository: Path, targets: tuple[str, ...], change
 
 
 def documentation_only(files: list[str], *, standalone: bool = True) -> bool:
+    # The platform report and its exports are not runtime or test fixtures.
+    # Do not exempt other assets by directory or extension.
+    if standalone and files and set(files) <= {
+        "docs/README.md",
+        "docs/ppt/一体化平台建设思路.md",
+        "docs/ppt/一体化平台建设思路.html",
+        "docs/ppt/一体化平台建设思路.docx",
+        "docs/ppt/一体化平台建设思路.pptx",
+        "docs/ppt/一体化平台建设思路（七章完整思维导图）.xmind",
+    }:
+        return True
     # These design notes have no build or test consumer. Keep them out of
     # mixed code shortcuts, which have their own reviewed documentation.
     if standalone and files and set(files) <= {
