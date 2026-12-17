@@ -329,8 +329,13 @@ jobs:
             *) make test-platform-preflight ;;
           esac
 
-      - name: Restore PR history for test-platform-review
+      - name: Fetch platform review and topology source objects
+        id: platform-sources
         if: github.event_name == 'pull_request' && steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true'
+        run: python3 scripts/ci/prepare-platform-sources.py
+
+      - name: Restore full PR history when source objects are unavailable
+        if: steps.platform-sources.outcome == 'success' && steps.platform-sources.outputs.objects == ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
@@ -408,6 +413,7 @@ jobs:
         # Includes Backend-owned schema startup, Worker ordering, Swagger cache invalidation and lifecycle concurrency tests.
         env:
           PLATFORM_ONLINE_TARGETS: ${{ steps.changed-whitespace.outputs.online_targets }}
+          GIT_ALTERNATE_OBJECT_DIRECTORIES: ${{ steps.platform-sources.outputs.objects }}
         run: make test-platform-checks
 
       - name: Check frontend registration for image-only changes
