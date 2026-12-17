@@ -577,7 +577,7 @@ def select_runtime_jobs(repository: Path, environment: dict[str, str]) -> None:
               "scripts/test/changed-gate.py", "scripts/test/module-gate.py")
     python_setup = (".github/actions/prepare-python-gate/*", "scripts/ci/check-python-ci-registration.py")
     extra_inputs = {
-        "ai-workflow": ("scripts/dev/gdal-env.sh", "scripts/dev/lifecycle-lock.sh"),
+        "ai-workflow": ("scripts/dev/ai-workflow.sh", "scripts/dev/gdal-env.sh", "scripts/dev/lifecycle-lock.sh"),
         "document-workflow": ("scripts/dev/document-workflow.sh", "business/fixtures/manager/addp_online_preview_fixture.pptx"),
         "jupyter": ("scripts/dev/jupyter-env.sh", "scripts/dev/node-dependencies.sh", "scripts/utils/node-runtime.sh", ".node-version"),
         "geopython-workflow": ("engines/docs/*", "scripts/dev/geopython-workflow.sh", "scripts/dev/gdal-env.sh",

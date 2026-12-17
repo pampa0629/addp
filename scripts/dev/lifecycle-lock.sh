@@ -10,6 +10,26 @@ addp_require_dev_database_runtime() {
   fi
 }
 
+# 全量启动允许留空。显式选择或配置了非空值时，与 runtime_server.py 的要求一致。
+addp_select_ai_workflow() {
+  local all="$1" value="${AI_WORKFLOW_SERVICE_CLIENT_SECRET:-}"
+  shift
+  if [[ "$all" != true && " $* " != *" ai-workflow "* ]]; then
+    echo false
+    return 0
+  fi
+  value="${value#"${value%%[![:space:]]*}"}"
+  value="${value%"${value##*[![:space:]]}"}"
+  if [[ "$all" = true && -z "$value" ]]; then
+    echo false
+  elif [ "${#value}" -lt 32 ]; then
+    echo '✗ AI Workflow 需要独立的 AI_WORKFLOW_SERVICE_CLIENT_SECRET（至少 32 个字符）' >&2
+    return 1
+  else
+    echo true
+  fi
+}
+
 # Apply after every configuration load, including launch paths without a Go receiver.
 # Keep deployment paths local to this shell until the selected helper needs them.
 addp_clear_fixture_inputs() {
