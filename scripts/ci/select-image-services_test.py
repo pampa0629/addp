@@ -548,16 +548,44 @@ class SelectImageServicesTest(unittest.TestCase):
         selector = runpy.run_path(str(SCRIPT.with_name("select-module-gate.py")))
         stamp = "2026-12-16T00:00:00Z "
         self._write("common/go.mod", "go 1.24.2\n")
+        self._write(".node-version", "24\n")
+        owners = {"system": "1.24.7", "develop": "1.24.7", "transfer": "1.24.2"}
+        samples = {}
+        for owner, version in owners.items():
+            toolchain = "" if owner == "transfer" else "toolchain go1.24.7\n"
+            self._write(f"{owner}/backend/go.mod", "go 1.24.2\n" + toolchain)
+            samples[owner + "-go-ci-runner"] = [
+                "node: v24.22.3", f"go version go{version} linux/amd64",
+                f"##[group]Run make test-module MODULE={owner} GO_ONLY=1",
+                f"==> {owner} Go T1 ({owner}/backend): go test ./... (cwd=/work/{owner}/backend)",
+                f"ok  \tgithub.com/addp/{owner}/internal/api\t0.028s",
+            ]
+        connect = "connect-cdc-authorization"
+        samples[connect] = [
+            "go version go1.24.2 linux/amd64", "  Distribution: temurin", "  Version: 17.0.21+2",
+            "##[group]Run make test-transfer-connect-management",
+            "--- PASS: TestCDCSourceLeaseStopsPostgresReplication (20.35s)",
+            "PUT /connectors/name/resume -> 403", "Kafka event at offset 0: op=r order=1",
+            "    --- PASS: TestIntegrationPostgresCDCResumeSourceOffset/original_offset (1.30s)",
+            "Kafka event at offset 1: op=c order=2",
+            "    --- PASS: TestIntegrationPostgresCDCResumeSourceOffset/missing_offset (0.12s)",
+            "Transfer refused resume with lost source offset; original PostgreSQL slot remains inactive",
+        ]
+        outcome = "success"
 
         def jobs(repository, evidence, workflow_name, gates):
             self.assertEqual(before, evidence["ADDP_CI_BEFORE"])
             self.assertEqual("platform-ci.yml", workflow_name)
-            self.assertEqual(set(MODULE.RUNTIME_SUITES) | {"go-tests"}, {g[0] for g in gates.values()})
+            self.assertEqual(set(MODULE.RUNTIME_SUITES) | {"go-tests"} | set(samples), {g[0] for g in gates.values()})
             for name, title, required in gates.values():
                 steps = [{"name": step, "conclusion": "success"} for step in required]
                 record = dict(workflow="Platform CI", job=name)
                 logs = ""
-                if name == "go-tests":
+                if name in samples:
+                    logs = "".join(stamp + line + "\n" for line in samples[name])
+                    if name == connect:
+                        record["gate_outcome"] = outcome
+                elif name == "go-tests":
                     steps.append(dict(name="Run all tracked Go module tests", conclusion="success"))
                     logs = stamp + "go version go1.24.2 linux/amd64\n" + stamp + "##[group]Run make test-go\n"
                 elif name in ("pointcloud-workflow-tests", "document-workflow-tests"):
@@ -574,8 +602,20 @@ class SelectImageServicesTest(unittest.TestCase):
             event_path.write_text(json.dumps(event))
             for change in ({"ADDP_CI_EVENT": "schedule"}, {"ADDP_CI_EVENT": "pull_request"}, {"GH_TOKEN": ""}):
                 self.assertFalse(MODULE.platform_pr_coverage(self.repository, env | change, [], before))
-            self.assertEqual({"go": "url/go-tests", "document_workflow": "url/document-workflow-tests"},
+            expected = {"go": "url/go-tests", "document_workflow": "url/document-workflow-tests"}
+            expected.update({owner + "_go": f"url/{owner}-go-ci-runner" for owner in owners})
+            self.assertEqual(expected | {"connect": "url/" + connect},
                              MODULE.platform_pr_coverage(self.repository, env, [], None))
+            for outcome in (None, "skipped", "failure"):
+                self.assertEqual(expected, MODULE.platform_pr_coverage(self.repository, env, [], None))
+        for name, lines in samples.items():
+            for index, line in enumerate(lines):
+                with self.subTest(job=name, missing=line):
+                    logs = "".join(stamp + item + "\n" for i, item in enumerate(lines) if i != index)
+                    self.assertEqual([], MODULE.verified_platform_outputs(self.repository, name, [], logs, []))
+        logs = "".join(stamp + line + "\n" for line in samples["system-go-ci-runner"])
+        for bad in (logs.replace("1.24.7", "1.24.2"), logs.replace("v24.", "v22."), logs.replace("./...", "./api")):
+            self.assertFalse(MODULE.verified_platform_outputs(self.repository, "system-go-ci-runner", [], bad, []))
 
     def test_pr_images_require_complete_exact_plan_and_actual_verification(self):
         self._write(".node-version", "24\n")
