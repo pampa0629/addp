@@ -82,6 +82,7 @@ if [ -f ".env" ]; then
 fi
 source "${SCRIPT_DIR}/worker-units.sh"
 addp_check_native_cdc_secret_source || exit 1
+addp_clear_fixture_inputs || exit 1
 source "${ROOT_DIR}/scripts/infra/ports.sh"
 if addp_infra_ready core; then
     ADDP_INFRA_PORT_SCOPE=core addp_infra_read_actual_ports
@@ -253,4 +254,5 @@ if [ "$RESTART_ALL" = false ]; then
   START_ARGS=("${STOP_ARGS[@]}")
 fi
 export ADDP_DEV_RESTART_STARTED_AT="$restart_started_at"
+export ADDP_ONLINE_ENV_FILE ADDP_ONLINE_SECRET_DIR || exit 1
 exec env SKIP_MODTIDY=1 "${SCRIPT_DIR}/start.sh" "${START_ARGS[@]}"

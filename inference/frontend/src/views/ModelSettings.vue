@@ -83,6 +83,10 @@
         </div>
       </el-tab-pane>
 
+      <el-tab-pane :label="t('inference.catalog.title')" name="catalog" lazy>
+        <ModelCatalog :providers="providers" :deployments="deployments" :profiles="profiles" :loading="loading" :failed="loadFailed" />
+      </el-tab-pane>
+
       <el-tab-pane :label="t('inference.services.advanced')" name="advanced">
         <div class="advanced-toolbar">
           <span>{{ t('inference.services.advancedScope') }}</span>
@@ -420,6 +424,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowLeft, Cloudy, Connection, Cpu, Delete, Key, Link, Plus, Refresh, Setting } from '@element-plus/icons-vue'
 import { openConsoleRoute } from '@common-ui'
 import { deploymentAPI, profileAPI, providerAPI, providerTemplateAPI } from '../api/inference'
+import ModelCatalog from './ModelCatalog.vue'
 import { useAuthStore } from '../store/auth'
 import {
   CAPABILITY_PRESETS,
@@ -446,6 +451,7 @@ const pageMode = ref('services')
 const activeTab = ref('providers')
 const templateCategory = ref('cloud')
 const loading = ref(false)
+const loadFailed = ref(false)
 const submitting = ref(false)
 const templates = ref([])
 const providers = ref([])
@@ -535,20 +541,32 @@ function templateName(provider) {
 function templateIcon(template) { return template.category === 'cloud' ? Cloudy : template.category === 'local' ? Cpu : Connection }
 function providerIcon(provider) { return isCPU(provider) ? Cpu : templateIcon(templateForProvider(provider) || { category: 'custom' }) }
 
+async function listResources(api) {
+  const first = await api.list({ page: 1, page_size: 100 })
+  const items = first.data || []
+  for (let page = 2; page <= first.total_pages; page++) {
+    const next = await api.list({ page, page_size: 100 })
+    items.push(...(next.data || []))
+  }
+  return items
+}
+
 async function loadAll() {
   loading.value = true
   try {
-    const [templateValues, providerPage, deploymentPage, profilePage] = await Promise.all([
+    const [templateValues, services, models, bindings] = await Promise.all([
       providerTemplateAPI.list(),
-      providerAPI.list({ page: 1, page_size: 100 }),
-      deploymentAPI.list({ page: 1, page_size: 100 }),
-      profileAPI.list({ page: 1, page_size: 100 })
+      listResources(providerAPI),
+      listResources(deploymentAPI),
+      listResources(profileAPI)
     ])
     templates.value = Array.isArray(templateValues) ? templateValues : []
-    providers.value = providerPage.data || []
-    deployments.value = deploymentPage.data || []
-    profiles.value = profilePage.data || []
+    providers.value = services
+    deployments.value = models
+    profiles.value = bindings
+    loadFailed.value = false
   } catch (error) {
+    loadFailed.value = true
     ElMessage.error(errorMessage(error))
   } finally {
     loading.value = false
