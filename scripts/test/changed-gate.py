@@ -264,6 +264,31 @@ def scoped_make_changes(repository: Path, base: str, head: str) -> frozenset[str
     def normalize(source: str) -> tuple[str, dict[str, tuple[str, str]]]:
         recipes = {}
         spans = []
+        # A dedicated permission helper may replace the final Go invocation
+        # in raster tests. Never discard a shared definition or another caller.
+        go = "cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run "
+        helper = ("override raster_source_subtest = $(if $(filter test-execution-online-ci-runner,"
+                  "$(MAKECMDGOALS)),," + go + "'$(1)' -count=1)\n\n")
+        definition = re.search(r"(?m)(?<!\\\n)^(?:# [^\\\n]*\n)*" + re.escape(helper), source)
+        raster = re.compile(
+            r"(?m)(?<!\\\n)^(test-raster-[a-z0-9-]+-preparation):\n"
+            r"(?:\t@(?:bash -n|python3 -m unittest) [a-zA-Z0-9_./ -]+\n)+"
+            r"(\t@(?:" + re.escape(go) + r"'RasterHostedSourcePreparation/raster-[a-z0-9-]+' -count=1"
+            r"|\$\(call raster_source_subtest,RasterHostedSourcePreparation/raster-[a-z0-9-]+\))\n)(?!\t)"
+        )
+        calls = 0
+        for match in raster.finditer(source):
+            target, command = match.groups()
+            if source.count("\n" + target + ":") != 1:
+                continue
+            if "raster_source_subtest" in command:
+                if not definition:
+                    continue
+                calls += 1
+            recipes[target] = (command, "")
+            spans.append((*match.span(2), ""))
+        if definition and calls and source.count("raster_source_subtest") == calls + 1:
+            spans.append((*definition.span(), ""))
         # Only the bodies of known platform test targets can be isolated.
         # Preserve headers, prerequisites and all other Makefile content.
         for recipe in PLATFORM_TEST_RECIPES.finditer(source):
