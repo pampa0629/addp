@@ -36,6 +36,10 @@ elif a[0] == 'run':
     name = a[a.index('--name') + 1]
     (root / name).write_text('elasticsearch-consumer-flow')
     if os.environ.get('FAIL_RUN') == name: sys.exit(1)
+elif a[0] == 'exec':
+    assert a == ['exec', '-i', 'addp-elasticsearch-online-disposable', 'bash', '-s']
+    import subprocess
+    subprocess.run(['bash', '-s'], check=True, env=dict(os.environ, ELASTIC_PASSWORD='fixture-only'))
 elif a[0] == 'port': print(os.environ.get('FAKE_PORT', '127.0.0.1:34567'))
 elif a[0] == 'rm':
     if os.environ.get('FAIL_REMOVE') == '1': sys.exit(1)
@@ -97,6 +101,27 @@ with patch('socket.socket', MagicMock()), patch('urllib.request.urlopen', return
         self.assertNotIn('local[*]', commands)
         self.assertEqual(self.run_fixture('stop').returncode, 0)
         self.assertEqual(list(self.state.iterdir()), [])
+
+    def test_future_samples_only_in_owned_container(self):
+        owner = self.state / 'addp-elasticsearch-online-disposable'
+        owner.write_text('foreign')
+        self.assertNotEqual(self.run_fixture('seed-future').returncode, 0)
+        self.assertNotIn('"exec"', self.trace.read_text())
+        owner.write_text('elasticsearch-consumer-flow')
+        self.executable('curl', r"""#!/usr/bin/env bash
+set -eu
+read -r config
+[ "$config" = 'user = "elastic:fixture-only"' ]
+echo "$*" >> "$FAKE_TRACE"
+if [[ "$*" == *"_resolve/index/"* ]]; then echo '{"indices":[]}'; fi
+""")
+        result = self.run_fixture('seed-future')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {'indices': []})
+        trace = self.trace.read_text()
+        self.assertNotIn('fixture-only', trace + result.stdout + result.stderr)
+        for name in ('addp_future.v1/_create/1', 'addp_hidden.v1', 'index.hidden', 'addp_alias.v1', 'expand_wildcards=all'):
+            self.assertIn(name, trace)
 
     def test_personal_environment_is_rejected_before_docker(self):
         for flags in ({'GITHUB_ACTIONS': 'false'}, {'RUNNER_OS': 'macOS'}, {'FAKE_OS': 'Darwin'},
