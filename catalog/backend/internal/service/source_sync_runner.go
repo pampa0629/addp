@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/addp/catalog/internal/models"
+	"github.com/addp/common/client"
 	"gorm.io/gorm"
 )
 
@@ -108,6 +109,7 @@ func (r *SourceSyncRunner) run(ctx context.Context) {
 }
 
 func (r *SourceSyncRunner) syncObservedTenants(ctx context.Context) {
+	ctx = client.WithTenantSweep(ctx, nil)
 	if r.registry != nil {
 		if tenantIDs, err := r.registry.ListRuntimeTenantIDs(ctx); err != nil {
 			if ctx.Err() == nil {

@@ -28,7 +28,7 @@ MODULE_FRONTENDS = ("system", "meta", "manager", "transfer", "orchestrator", "wo
 LOGIN_BACKENDS = {
     "workbench-backend": {"POSTGRES_HOST": "postgres", "POSTGRES_DB": "addp_online"},
     "asset-backend": {"POSTGRES_HOST": "postgres", "POSTGRES_DB": "addp_online"},
-    "portal-backend": {"ASSET_URL": "http://asset-backend:8183", "REDIS_HOST": "redis"},
+    "portal-backend": {"ASSET_URL": "http://asset-backend:8183"},
 }
 PUBLISHED_WORKBENCH = "ADDP_ONLINE_PUBLIC_ORIGIN_PUBLISHED_WORKBENCH"
 WORKBENCH_PREPARATION_TOKEN = "ADDP_ONLINE_PUBLIC_WORKBENCH_PREPARATION_TOKEN"
@@ -106,6 +106,9 @@ def assert_platform_ports() -> None:
         elif bindings:
             raise AcceptanceError(f"{name} must not publish host ports")
         env = dict(item.split("=", 1) for item in container["Config"]["Env"] if "=" in item)
+        if name in {"transfer-backend", "orchestrator-backend", "portal-backend"}:
+            if {"REDIS_HOST", "REDIS_PORT", "REDIS_PASSWORD", "REDIS_DB"}.intersection(env):
+                raise AcceptanceError(f"{name} must not receive shared Redis settings")
         if name in login_backends:
             if container["State"].get("Health", {}).get("Status") != "healthy":
                 raise AcceptanceError(f"{name} is not healthy")
@@ -144,13 +147,13 @@ def assert_platform_ports() -> None:
         if name == "transfer-backend":
             if container["State"].get("Health", {}).get("Status") != "healthy":
                 raise AcceptanceError("Transfer Backend is not healthy")
-            for key, value in {"SERVICE_HOST": "transfer-backend", "SYSTEM_URL": "http://system-backend:8180", "META_URL": "http://meta-backend:8082", "POSTGRES_HOST": "postgres", "POSTGRES_DB": "addp_online", "REDIS_HOST": "redis", "INFRA_KAFKA_BOOTSTRAP_SERVERS": "platform-broker:29092", "KAFKA_CONNECT_URL": "http://kafka-connect:8083"}.items():
+            for key, value in {"SERVICE_HOST": "transfer-backend", "SYSTEM_URL": "http://system-backend:8180", "META_URL": "http://meta-backend:8082", "POSTGRES_HOST": "postgres", "POSTGRES_DB": "addp_online", "INFRA_KAFKA_BOOTSTRAP_SERVERS": "platform-broker:29092", "KAFKA_CONNECT_URL": "http://kafka-connect:8083"}.items():
                 if env.get(key) != value:
                     raise AcceptanceError(f"Transfer {key} differs from the internal topology")
         if name == "orchestrator-backend":
             if container["State"].get("Health", {}).get("Status") != "healthy":
                 raise AcceptanceError("Orchestrator Backend is not healthy")
-            for key, value in {"SERVICE_HOST": "orchestrator-backend", "SYSTEM_URL": "http://system-backend:8180", "POSTGRES_HOST": "postgres", "POSTGRES_DB": "addp_online", "REDIS_HOST": "redis"}.items():
+            for key, value in {"SERVICE_HOST": "orchestrator-backend", "SYSTEM_URL": "http://system-backend:8180", "POSTGRES_HOST": "postgres", "POSTGRES_DB": "addp_online"}.items():
                 if env.get(key) != value:
                     raise AcceptanceError(f"Orchestrator {key} differs from the internal topology")
 

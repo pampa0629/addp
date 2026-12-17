@@ -1580,6 +1580,11 @@ func (s *EngineService) probeAndRecordConnection(engineID uint, forceCapabilityR
 		return false, false
 	}
 
+	// A scheduled engine may have been disabled or deleted since the ID snapshot.
+	if !forceCapabilityRefresh && engine.LifecycleState != models.EngineLifecycleActive {
+		return false, false
+	}
+
 	// 2. 跳过模块 API 类型资源（api.xxx）的连接检测。
 	// 这类记录不属于外部数据/计算引擎，不能通过 EnginePlugin 做连接检测。
 	if strings.HasPrefix(engine.EngineType, "api.") {

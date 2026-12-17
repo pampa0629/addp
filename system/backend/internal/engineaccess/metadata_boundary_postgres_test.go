@@ -53,6 +53,14 @@ func exerciseMetadataOnlyGrants(t *testing.T, db *gorm.DB, tenantID, adminID int
 		}
 		operator := qualify(issuerRole.ID)
 		actor := Actor{TenantID: tenantID, PrincipalID: operator.PrincipalID, MembershipID: operator.MembershipID, AuthorizationVersion: operator.AuthorizationVersion, TokenExpiresAt: time.Now().Add(time.Hour)}
+		checkNavigation := func(t *testing.T, svc *Service, credential string, root plugin.EngineCatalogPath, visible bool) {
+			t.Helper()
+			q := shared.SourceNavigationCheckRequest{Targets: []plugin.EngineCatalogPath{root}}
+			got, err := svc.CheckManagerNavigation(ctx, credential, q)
+			if err != nil || !got.MatchesNavigation(q) || got.Targets[0].Visible != visible {
+				t.Fatalf("Manager navigation want %t, got %+v: %v", visible, got, err)
+			}
+		}
 		t.Run("HDFS exact file and directory grants preserve metadata", func(t *testing.T) {
 			tenant := uint(tenantID)
 			engine := models.Engine{Name: "HDFS single files", ConnectionStatus: "online", EngineType: "hdfs", TenantID: &tenant, Version: 1, LifecycleState: "active", ConnectionInfo: models.ConnectionInfo{"host": "hdfs.invalid"}, IdentityKey: models.JSONString(`{"host":"hdfs.invalid"}`)}
@@ -155,8 +163,10 @@ func exerciseMetadataOnlyGrants(t *testing.T, db *gorm.DB, tenantID, adminID int
 					t.Fatal(err)
 				}
 			}
+			engineRoot := plugin.EngineCatalogRootPath(plugin.FileCatalogModel(), engine.ID)
 			metadata := issue(first, "metadata_read", nil)
 			check(first, true, false)
+			checkNavigation(t, svc, token, engineRoot, true)
 			exact := issue(first, "read", nil)
 			check(first, true, true)
 			stale := request
@@ -167,8 +177,10 @@ func exerciseMetadataOnlyGrants(t *testing.T, db *gorm.DB, tenantID, adminID int
 
 			revoke(metadata)
 			check(first, true, true)
+			checkNavigation(t, svc, token, engineRoot, true)
 			revoke(exact)
 			check(first, false, false)
+			checkNavigation(t, svc, token, engineRoot, false)
 			directory := plugin.FileDirectoryPath(engine.ID, "samples")
 			recursive := false
 			direct := issue(directory, "read", &recursive)
@@ -662,6 +674,7 @@ func exerciseMetadataOnlyGrants(t *testing.T, db *gorm.DB, tenantID, adminID int
 			paths := []plugin.EngineCatalogPath{root}
 			check := func(want bool) {
 				t.Helper()
+				checkNavigation(t, svc, credential, plugin.EngineCatalogRootPath(plugin.ObjectCatalogModel(), engine.ID), want)
 				metadata, err := svc.CheckMetaMetadataRead(ctx, credential, shared.SourceMetadataCheckRequest{Targets: paths})
 				if err != nil || metadata.Targets[0].Visible != want {
 					t.Fatalf("dataset metadata visible=%v: %v, %v", want, metadata, err)

@@ -606,7 +606,7 @@ func (r *PreviewResolver) ResolveRequestFromURIWithSelection(ctx context.Context
 		}
 		req.ItemType = metaItem.ItemType
 		req.PhysicalPath, req.ScopePath = previewResourcePaths(attrs)
-		if req.IsMinIOSingleParquet() {
+		if req.requiresMinIOObjectCheck() {
 			// The authorization target and the bytes opened by the provider must
 			// refer to the same persisted object, even when item_id resolved it.
 			parts := strings.Split(metaItem.FullName, "/")
@@ -1326,8 +1326,18 @@ func (req *PreviewResolverRequest) RequiresObjectPreviewVisibility() bool {
 			return true
 		}
 	}
-	return (req.Engine.EngineType == "elasticsearch" && req.ItemType == "index") || (req.Engine.EngineType == "hdfs" && req.ItemType == "file") || (req.Engine.EngineType == "rustfs" && req.ItemType == "object") || req.IsMinIOSingleParquet() ||
+	return (req.Engine.EngineType == "elasticsearch" && req.ItemType == "index") || (req.Engine.EngineType == "hdfs" && req.ItemType == "file") || (req.Engine.EngineType == "rustfs" && req.ItemType == "object") || req.requiresMinIOObjectCheck() ||
 		externalObjectTable(req.Engine.EngineType, req.ItemType, req.MetadataAttributes())
+}
+
+// Keep preview and capability checks bound to the same physical object.
+// Native Parquet delivery has a separate, format-specific read contract.
+func (req *PreviewResolverRequest) requiresMinIOObjectCheck() bool {
+	if req.Engine.EngineType != "minio" || req.ItemType != plugin.EngineCatalogTermObject {
+		return false
+	}
+	attrs := req.MetadataAttributes()
+	return req.IsMinIOSingleParquet() || formatNameFromMetaAttributes(attrs) == string(format.FormatGeoJSON)
 }
 
 func (req *PreviewResolverRequest) IsMinIOSingleParquet() bool {

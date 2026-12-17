@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -39,7 +40,7 @@ func NewHealthChecker(resourceService *EngineService) *HealthChecker {
 // CheckAllResourcesOnStartup 启动时检测所有资源健康状态
 // 并发检测，限制并发数为10，避免同时检测过多资源导致资源耗尽
 func (h *HealthChecker) CheckAllResourcesOnStartup() {
-	h.checkAllResources(context.Background(), true)
+	h.checkAllResources(context.Background(), nil)
 }
 
 // Run performs the bounded startup check and then periodically refreshes the
@@ -53,20 +54,66 @@ func (h *HealthChecker) Run(ctx context.Context, interval time.Duration) {
 		interval = DefaultHealthCheckInterval
 	}
 
-	h.checkAllResources(ctx, true)
+	previous := h.checkAllResources(ctx, nil)
+	// Start half a period early so even the last slot meets the original
+	// deadline. Reserve the rest of each round for slow probes and reconciliation.
+	first := time.Now().Add(interval / 2)
+	if !waitUntilProbe(ctx, first) {
+		return
+	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
-	for {
+	for start := first; ; {
+		previous = h.checkAllResources(ctx, &probeRound{start, interval, previous})
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
-			h.checkAllResources(ctx, false)
+		case start = <-ticker.C:
 		}
 	}
 }
 
-func (h *HealthChecker) checkAllResources(ctx context.Context, retryOffline bool) {
+type probeRound struct {
+	start    time.Time
+	interval time.Duration
+	previous []uint // ListHealthCheckIDs returns IDs in ascending order.
+}
+
+// Keep each ID on its own tick-relative phase, independent of list changes.
+// Newly active engines need an immediate observation as they may have been
+// added just after the last snapshot. Retain the regular phase thereafter.
+func (r *probeRound) schedule(id uint) (time.Time, bool) {
+	due := r.start.Add((r.interval / 20) * time.Duration(id%10))
+	_, known := slices.BinarySearch(r.previous, id)
+	return due, !known && due.After(r.start)
+}
+
+func (r *probeRound) probe(ctx context.Context, id uint, check func() bool) bool {
+	due, firstSeen := r.schedule(id)
+	if firstSeen && time.Now().Before(due) {
+		online := check()
+		if !time.Now().Before(due) {
+			return online
+		}
+	}
+	return waitUntilProbe(ctx, due) && check()
+}
+
+func waitUntilProbe(ctx context.Context, at time.Time) bool {
+	if delay := time.Until(at); delay > 0 {
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return false
+		case <-timer.C:
+		}
+	}
+	return ctx.Err() == nil
+}
+
+func (h *HealthChecker) checkAllResources(ctx context.Context, round *probeRound) []uint {
+	retryOffline := round == nil
 	h.log.Info("开始检测所有资源健康状态...",
 		"retry_window", h.retryWindow,
 		"retry_interval", h.retryInterval,
@@ -76,12 +123,15 @@ func (h *HealthChecker) checkAllResources(ctx context.Context, retryOffline bool
 	ids, err := h.resourceService.repo.ListHealthCheckIDs(ctx)
 	if err != nil {
 		h.log.Error("获取引擎列表失败", "error", err)
-		return
+		if round != nil {
+			return round.previous
+		}
+		return nil
 	}
 
 	if len(ids) == 0 {
 		h.log.Info("没有资源需要检测")
-		return
+		return nil
 	}
 
 	// 并发检测，限制并发数为10
@@ -105,6 +155,9 @@ func (h *HealthChecker) checkAllResources(ctx context.Context, retryOffline bool
 					return false
 				}
 				defer func() { <-semaphore }()
+				if ctx.Err() != nil {
+					return false
+				}
 				if retryOffline {
 					// Startup retries can span a full minute. Do not hold a ready runtime behind them.
 					return h.resourceService.CheckAndUpdateConnectionStatus(engineID)
@@ -116,7 +169,13 @@ func (h *HealthChecker) checkAllResources(ctx context.Context, retryOffline bool
 				return online
 			}
 
-			if check() {
+			var online bool
+			if round == nil {
+				online = check()
+			} else {
+				online = round.probe(ctx, engineID, check)
+			}
+			if online {
 				onlineCount.Add(1)
 				return
 			}
@@ -141,6 +200,9 @@ func (h *HealthChecker) checkAllResources(ctx context.Context, retryOffline bool
 	}
 
 	wg.Wait()
+	if ctx.Err() != nil {
+		return nil
+	}
 	// Every runtime reconciles the same workspace set. Use this round's final observations once.
 	if reconcile.Load() {
 		if err := h.resourceService.reconcileSpatialWorkspaceRuntimeBindings(ctx); err != nil {
@@ -151,6 +213,7 @@ func (h *HealthChecker) checkAllResources(ctx context.Context, retryOffline bool
 		"total", len(ids),
 		"online", onlineCount.Load(),
 		"offline", offlineCount.Load())
+	return ids
 }
 
 // retryConnectionCheck retries a transiently failed probe within a bounded startup window.

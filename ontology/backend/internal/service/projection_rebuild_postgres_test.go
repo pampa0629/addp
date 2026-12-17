@@ -23,7 +23,7 @@ func testProjectionRebuild(t *testing.T, db *gorm.DB, s *RevisionService, actor 
 	failure := testProjectionGraph{build: func(context.Context) error { return errors.New("graph failure") }}
 	execute := func(t *testing.T, executionID string, graph ProjectionGraph) error {
 		t.Helper()
-		lease, err := repo.ClaimProjection(ctx, "rebuild-fixture", 30*time.Second)
+		lease, err := repo.PollProjection(ctx, "rebuild-fixture", 30*time.Second)
 		if err != nil || lease == nil || lease.ExecutionID != executionID {
 			t.Fatalf("claim: %v %v", lease, err)
 		}
@@ -79,7 +79,7 @@ func testProjectionRebuild(t *testing.T, db *gorm.DB, s *RevisionService, actor 
 		if p.Generation == *r.Generation || p.ExecutionID == *r.BuildExecutionID || p.PredecessorGeneration == nil || *p.PredecessorGeneration != *r.Generation || p.Digest != r.Digest {
 			t.Fatal("rebuild changed semantic identity or reused execution")
 		}
-		if lease, err := repo.ClaimProjection(ctx, "unauthorized", time.Minute); err != nil || lease != nil {
+		if lease, err := repo.PollProjection(ctx, "unauthorized", time.Minute); err != nil || lease != nil {
 			t.Fatal("unadmitted rebuild was claimable")
 		}
 		if err := s.AdmitProjection(ctx, actor, scope, r.Version, p.Generation, "addp_at_old_actor", runtimeFixtureIssuer(actor)); !errors.Is(err, repository.ErrConflict) {

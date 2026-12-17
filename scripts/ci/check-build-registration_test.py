@@ -681,6 +681,60 @@ class MonolithSiteTest(unittest.TestCase):
             for item in (".env", ".env.example"):
                 self.assertEqual((site.STATE / item).read_bytes(), keep)
 
+    def test_upgrade_inference_only_accepts_the_audited_template_pair(self):
+        from contextlib import chdir
+        site = self.site
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            old = Path("old")
+            old.mkdir()
+            for name in site.RUNTIME_TEMPLATES:
+                Path(name).write_text("unchanged")
+                (old / name).write_text("unchanged")
+            sums = {k: site.digest(old / k) for k in site.RUNTIME_TEMPLATES}
+            self.assertFalse(site.inference_transition(old, sums))
+            Path("docker-compose.yml").write_text("unexpected")
+            with self.assertRaisesRegex(SystemExit, "未核准"):
+                site.inference_transition(old, sums)
+            (old / "docker-compose.yml").write_text("unexpected")
+            with self.assertRaisesRegex(SystemExit, "原站点文件变化"):
+                site.inference_transition(old, sums)
+
+    def test_upgrade_inference_preserves_site_settings_and_optional_services(self):
+        site = self.site
+        def fixtures():
+            template = {site.OBSERVER_KEY: "${LOG_OBSERVER_SERVICE_CLIENT_SECRET}"}
+            contract = {"services": {"monolith": {"environment": template}}}
+            services = {k: {"environment": {site.OBSERVER_KEY: "", "ADDP_INFRA_OBJECTSTORE_PROVIDER": "minio",
+                                             "ADDP_PLATFORM_ADMIN_MODE": "simple"}}
+                        for k in ("monolith", "system-backend")}
+            return services, contract
+        for ai in (False, True):
+            services, contract = fixtures()
+            if ai:
+                services["inference-backend"] = {"environment": {}}
+            self.assertEqual(site.adapt_inference(services, contract), set(services))
+            self.assertEqual(contract["services"]["monolith"]["environment"],
+                             {site.WORKFLOW_KEY: "${AI_WORKFLOW_SERVICE_CLIENT_SECRET:-}"})
+            for name in ("monolith", "system-backend"):
+                self.assertEqual(services[name]["environment"], {
+                    site.WORKFLOW_KEY: "", "ADDP_INFRA_OBJECTSTORE_PROVIDER": "minio",
+                    "ADDP_PLATFORM_ADMIN_MODE": "simple"})
+            if ai:
+                self.assertEqual(services["inference-backend"]["environment"],
+                                 {"DEVELOP_URL": "http://develop-backend:8185"})
+            else:
+                self.assertNotIn("inference-backend", services)
+        for key, value in (("ADDP_INFRA_OBJECTSTORE_BINDINGS", "standard=inference"),
+                           ("ADDP_INFRA_OBJECTSTORE_PROVIDER", "rustfs"), (site.WORKFLOW_KEY, "custom")):
+            services, contract = fixtures()
+            services["monolith"]["environment"][key] = value
+            with self.assertRaises(SystemExit):
+                site.adapt_inference(services, contract)
+        services, contract = fixtures()
+        services["inference-backend"] = {"environment": {"DEVELOP_URL": "custom"}}
+        with self.assertRaisesRegex(SystemExit, "已自定义"):
+            site.adapt_inference(services, contract)
+
     def test_upgrade_rejects_running_engine_and_foreign_volumes(self):
         from unittest.mock import patch
         site = self.site
@@ -709,7 +763,7 @@ class MonolithSiteTest(unittest.TestCase):
             new = Path("new")
             new.mkdir()
             with chdir(new), patch.object(site, "check_owner"), patch.object(site, "upgrade_plan",
-                    return_value=(("core",), ["example-data"], ["monolith"])), \
+                    return_value=(("core",), ["example-data"], ["monolith"], False)), \
                     patch.object(site, "stopped_volumes", return_value=["example-data"]), \
                     patch.object(site, "load_images") as load, patch.object(site, "migrate") as migrate, \
                     patch.object(site, "backup_site", side_effect=OSError("disk full")) as backup:
@@ -738,7 +792,7 @@ class MonolithSiteTest(unittest.TestCase):
             Path("new").mkdir()
             Path("new/images.json").write_text("new")
             with chdir("new"), patch.object(site, "check_owner"), patch.object(site, "upgrade_plan",
-                    return_value=(("core",), ["example-data"], ["monolith"])), \
+                    return_value=(("core",), ["example-data"], ["monolith"], False)), \
                     patch.object(site, "stopped_volumes", return_value=["example-data"]), \
                     patch.object(site, "load_images"), patch.object(site, "backup_site",
                         side_effect=lambda *a: (a[-1] / "SHA256SUMS").write_text("backup checksum")), \
@@ -1192,7 +1246,7 @@ class BuildRegistrationTest(unittest.TestCase):
             "\t@python3 scripts/ci/select-module-gate_test.py\n\t@python3 scripts/test/changed-gate_test.py\n\n"
             "test-platform-checks:\n\t@python3 scripts/ci/update-cli-version_test.py\n"
             "\t@$(MAKE) test-format-documentation\n"
-            "\t@$(MAKE) test-dev-lifecycle test-online-runner -j1\n"
+            "\t@$(MAKE) test-dev-lifecycle $${PLATFORM_ONLINE_TARGETS:-test-online-runner} -j1\n"
             "\t@$(MAKE) test-execution-fixtures\n\t@$(MAKE) test-projection-store-ownership\n\n"
             "test-online-runner: test-redis-core-online-runner test-notebook-storage-online-runner test-online-registration-unit\n\n"
             "test-execution-fixtures:\n"
@@ -1217,7 +1271,7 @@ class BuildRegistrationTest(unittest.TestCase):
             "      - uses: actions/setup-go@sha\n        if: steps.changed-whitespace.outputs.platform_checks == 'full'\n"
             "      - run: |\n          sudo apt-get install -y --no-install-recommends ripgrep\n"
             "        if: steps.changed-whitespace.outputs.platform_checks == 'full'\n"
-            "      - run: make test-platform-checks\n        if: steps.changed-whitespace.outputs.platform_checks == 'full'\n"
+            "      - run: make test-platform-checks\n        env:\n          PLATFORM_ONLINE_TARGETS: ${{ steps.changed-whitespace.outputs.online_targets }}\n        if: steps.changed-whitespace.outputs.platform_checks == 'full'\n"
             "      - uses: actions/setup-go@sha\n        if: steps.changed-whitespace.outputs.platform_checks == 'external-format'\n"
             "      - name: Run external format documentation checks\n        id: external-format-gate\n        if: steps.changed-whitespace.outputs.platform_checks == 'external-format'\n"
             "        run: make test-format-documentation\n"
@@ -1453,7 +1507,7 @@ class BuildRegistrationTest(unittest.TestCase):
         makefile = self.repository / "Makefile"
         original = makefile.read_text(encoding="utf-8")
         for removed, expected in (
-            ("\t@$(MAKE) test-dev-lifecycle test-online-runner -j1\n",
+            ("\t@$(MAKE) test-dev-lifecycle $${PLATFORM_ONLINE_TARGETS:-test-online-runner} -j1\n",
              "Makefile test-platform must run dev lifecycle and Online checks together"),
             ("\t@bash scripts/test/dev-lifecycle-and-build.sh\n",
              "Makefile test-dev-lifecycle must run the dev lifecycle tests"),
@@ -1510,6 +1564,68 @@ class BuildRegistrationTest(unittest.TestCase):
             with self.subTest(workflow=changed):
                 workflow.write_text(changed)
                 self.assertIn("Platform CI must install ripgrep before make test-platform-checks", MODULE.validate_registration(self.repository))
+
+    def test_platform_tools_use_only_ubuntu_when_missing(self):
+        workflow = (SCRIPT.parents[2] / ".github/workflows/platform-ci.yml").read_text()
+        for step, tools, packages in (
+            ("Install platform check dependencies", ("rg", "openssl"), ("ripgrep", "openssl")),
+            ("Check backend source contracts", ("rg",), ("ripgrep",)),
+        ):
+            block = workflow.split(f"      - name: {step}\n", 1)[1].split("        run: |\n", 1)[1]
+            script = textwrap.dedent(block.split("\n      - ", 1)[0]).split("\nmake ", 1)[0]
+            for missing in (None, *tools):
+                with self.subTest(step=step, missing=missing), tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    for tool in tools:
+                        if tool != missing:
+                            (root / tool).symlink_to("/usr/bin/true")
+                    sudo = root / "sudo"
+                    sudo.write_text("#!/bin/bash\necho \"$@\"\n"
+                                    'if [[ $2 == install ]]; then /bin/ln -s /usr/bin/true "$MISSING"; fi\n')
+                    sudo.chmod(0o755)
+                    env = {"PATH": directory, "MISSING": str(missing or "")}
+                    result = subprocess.run(["/bin/bash", "-ec", script], cwd=root, env=env,
+                                            text=True, capture_output=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    calls = [line.split() for line in result.stdout.splitlines() if line.startswith("apt-get ")]
+                    self.assertEqual([args[1] for args in calls], ["update", "install"] if missing else [])
+                    for args in calls:
+                        self.assertIn("Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources", args)
+                        self.assertIn("Dir::Etc::sourceparts=-", args)
+                        self.assertNotIn("--allow-unauthenticated", args)
+                    if missing:
+                        self.assertEqual(calls[-1][-len(packages):], list(packages))
+                        sudo.write_text("#!/bin/bash\nexit 100\n")
+                        (root / missing).unlink()
+                        failed = subprocess.run(["/bin/bash", "-ec", script], cwd=root, env=env, capture_output=True)
+                        self.assertEqual(failed.returncode, 100)
+
+    def test_native_prerequisites_use_ubuntu_and_propagate_apt_errors(self):
+        for workflow, job, step, packages in (
+            ("platform-ci", "ai-workflow-tests", "Install GDAL system libraries",
+             ["-y", "gdal-bin", "libgdal-dev", "pkg-config"]),
+            ("release-and-t2-gates", "common-postgres", "Prepare PostgreSQL snapshot client",
+             ["-y", "--no-install-recommends", "postgresql-client"]),
+        ):
+            source = (SCRIPT.parents[2] / f".github/workflows/{workflow}.yml").read_text()
+            target = source.split(f"  {job}:\n", 1)[1].split(f"      - name: {step}\n", 1)[1]
+            script = textwrap.dedent(target.split("        run: |\n", 1)[1].split("\n      - ", 1)[0])
+            with self.subTest(job=job), tempfile.TemporaryDirectory() as directory:
+                sudo = Path(directory) / "sudo"
+                sudo.write_text('#!/bin/bash\necho "$@"\nif [[ $2 == "$FAIL" ]]; then exit 100; fi\n')
+                sudo.chmod(0o755)
+                options = ["-o", "Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources",
+                           "-o", "Dir::Etc::sourceparts=-"]
+                expected = [
+                    ["apt-get", "update", *options, "--error-on=any", "-o", "APT::Get::List-Cleanup=false"],
+                    ["apt-get", "install", *options, *packages],
+                ]
+                for fail in ("", "update", "install"):
+                    result = subprocess.run(["/bin/bash", "-ec", script], cwd=directory,
+                                            env={"PATH": directory, "FAIL": fail}, text=True, capture_output=True)
+                    self.assertEqual(result.returncode, 100 if fail else 0, result.stderr)
+                    self.assertEqual([line.split() for line in result.stdout.splitlines()],
+                                     expected[:1] if fail == "update" else expected)
 
     def test_platform_whitespace_step_runs_before_dependencies(self) -> None:
         workflow = self.repository / ".github/workflows/platform-ci.yml"
@@ -1574,7 +1690,7 @@ python3() { echo "$1"; }
 bash() { echo "$2"; }
 make() { echo "$1"; }
 """
-        for scope in ("system", "transfer", "orchestrator", "gateway", "frontend", "raster-curvature",
+        for scope in ("system", "transfer", "orchestrator", "gateway", "frontend", "raster-curvature", "raster-histogram",
                       "external-format", "preflight", "selector", "full", "", "unknown"):
             with self.subTest(scope=scope):
                 result = subprocess.run(["bash", "-e", "-c", stub + command], check=True,
@@ -1624,6 +1740,12 @@ python3() {
                 self.assertIn("Platform CI must run the remaining checks once after a successful preflight",
                               MODULE.validate_registration(self.repository))
 
+    def test_platform_checks_require_online_selection_from_scope_step(self) -> None:
+        workflow = self.repository / ".github/workflows/platform-ci.yml"
+        workflow.write_text(workflow.read_text().replace("steps.changed-whitespace.outputs.online_targets", "other"))
+        self.assertIn("Platform CI must run the remaining checks once after a successful preflight",
+                      MODULE.validate_registration(self.repository))
+
     def test_platform_job_cannot_skip_or_mask_shared_online_checks(self) -> None:
         workflow = self.repository / ".github/workflows/platform-ci.yml"
         original = workflow.read_text()
@@ -1637,7 +1759,7 @@ python3() {
     def test_platform_cannot_keep_lifecycle_while_omitting_online_checks(self) -> None:
         makefile = self.repository / "Makefile"
         original = makefile.read_text()
-        invocation = "$(MAKE) test-dev-lifecycle test-online-runner -j1"
+        invocation = "$(MAKE) test-dev-lifecycle $${PLATFORM_ONLINE_TARGETS:-test-online-runner} -j1"
         for replacement in ("$(MAKE) test-dev-lifecycle", invocation + " || true"):
             with self.subTest(replacement=replacement):
                 makefile.write_text(original.replace(invocation, replacement))

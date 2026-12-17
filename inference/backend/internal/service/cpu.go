@@ -157,5 +157,20 @@ func (s *Runtime) SemanticWindow(ctx context.Context, execution ci.SemanticExecu
 	if err := check(ctx); err != nil {
 		return modelpackage.ModelInfo{}, nil, err
 	}
-	return s.runCPU(ctx, digest, window, check)
+	info, scores, err := s.runCPU(ctx, digest, window, check)
+	if err != nil {
+		return modelpackage.ModelInfo{}, nil, err
+	}
+	// Only an instance DAG frozen by Develop may receive the marker plane.
+	if execution.Instance && info.Instance == nil {
+		return modelpackage.ModelInfo{}, nil, ErrProfileUnavailable
+	}
+	if !execution.Instance && info.Instance != nil {
+		info.Instance = nil
+		if window != nil {
+			n := window.Width * window.Height
+			scores = scores[:n:n]
+		}
+	}
+	return info, scores, nil
 }

@@ -25,7 +25,7 @@ CDC_SECRET_OWNERS = {
 }
 
 
-# A native unit may use only its own module identity. System also provisions
+# All launch modes share one module identity policy. System also provisions
 # the configured machine clients. The continuous worker key is handled below.
 BACKEND_MODULES = frozenset({
     "agent", "asset", "catalog", "copilot", "develop", "graph", "inference",
@@ -46,7 +46,7 @@ WORKER_MODULES = {
 }
 
 
-def native_service_clients(unit, module, role):
+def service_clients(unit, module, role):
     if (unit, module, role) == ("system", "system", "backend"):
         return SYSTEM_CLIENT_MODULES
     if ((role == "backend" and unit == module and module in BACKEND_MODULES)
@@ -124,12 +124,34 @@ def read_native_cdc_secret(root, *, optional=False):
     return value
 
 
+# Keep launch controls, never fixture users, test data sources or secret paths.
+ONLINE_CONTROLS = frozenset({
+    "ADDP_ONLINE_HOST", "ADDP_ONLINE_HOSTED", "ADDP_ONLINE_OWNER_MANAGED",
+    "ADDP_ONLINE_TEST", "ADDP_ONLINE_ARTIFACT_DIR", "ADDP_ONLINE_PG_CPU_ARM",
+    "ADDP_ONLINE_ORCHESTRATOR_CASE", "ADDP_ONLINE_DEVELOP_SYSTEM_OBSERVER",
+})
+TEST_CREDENTIAL_SUFFIXES = (
+    "_TEST_DSN", "_TEST_USER", "_TEST_PASSWORD", "_TEST_KEY", "_TEST_ACCESS_KEY", "_TEST_SECRET_KEY",
+)
+
+
+def fixture_keys(environment):
+    for key in environment:
+        if key in ONLINE_CONTROLS:
+            continue
+        name = key.upper()
+        if name.startswith(("ADDP_ONLINE_", "ADDP_TEST_")) or name.endswith(TEST_CREDENTIAL_SUFFIXES):
+            yield key
+
+
 def launch(argv, environment):
     if len(argv) < 5:
         print("Usage: process-metrics-launch.py UNIT MODULE ROLE RECEIVER PROGRAM [ARGS...]", file=sys.stderr)
         return 2
     unit, module, role, receiver, *program = argv
     child = dict(environment)
+    for key in fixture_keys(environment):
+        del child[key]
     if module not in ("system", "gateway", "manager", "meta"):
         child.pop("REDIS_PASSWORD", None)
         child.pop("REDIS_DB", None)
@@ -145,20 +167,23 @@ def launch(argv, environment):
         child.pop("DEVELOP_ADMISSION_REDIS_PASSWORD", None)
     child.pop("ADDP_DEV_WORKER_UNIT", None)
     child.pop("ADDP_DEV_ENV_READY", None)
-    if child.get("ADDP_ONLINE_HOST") != "1" and child.get("ADDP_ONLINE_HOSTED") != "1":
+    hosted = child.get("ADDP_ONLINE_HOSTED") == "1"
+    native = not hosted and child.get("ADDP_ONLINE_HOST") != "1"
+    if native:
         # start.sh has already exported the root .env. Do not let Go LoadEnv
         # fill removed keys back in after this unit's environment is final.
         child["ADDP_DEV_ENV_READY"] = "1"
         if role == "worker":
             child["ADDP_DEV_WORKER_UNIT"] = unit
-        allowed = {name.upper() + "_SERVICE_CLIENT_SECRET" for name in native_service_clients(unit, module, role)}
-        for name in list(child):
-            if name.upper().endswith("_SERVICE_CLIENT_SECRET") and name not in allowed:
-                child.pop(name)
+    # Separate the Hosted per-run credential before filtering module identities.
     cdc_secret = child.pop(CDC_SECRET_ENV, None)
+    allowed = {name.upper() + "_SERVICE_CLIENT_SECRET" for name in service_clients(unit, module, role)}
+    for name in list(child):
+        if name.upper().endswith("_SERVICE_CLIENT_SECRET") and name not in allowed:
+            child.pop(name)
     if (unit, module, role) in CDC_SECRET_OWNERS:
-        if child.get("ADDP_ONLINE_HOSTED") != "1":
-            # Never use the shared environment for the native CDC identity.
+        if not hosted:
+            # Native and dedicated runners use the private file, never an inherited key.
             try:
                 cdc_secret = read_native_cdc_secret(Path(child.get("PROJECT_ROOT") or "."), optional=unit == "system")
             except ValueError as error:
@@ -289,6 +314,14 @@ def background_check(specs, root, budget=5):
 
 
 def main(argv):
+    if argv == ["--list-fixture-keys"]:
+        keys = sorted(fixture_keys(os.environ))
+        if any(not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key) for key in keys):
+            print("Invalid fixture environment variable name", file=sys.stderr)
+            return 1
+        for key in keys:
+            print(key)
+        return 0
     if argv[:1] == ["--background-check"]:
         background_check(argv[1:], Path.cwd())
         return 0

@@ -81,74 +81,120 @@ func trustedSemanticEngine(engine *models.Engine) bool {
 	return selection.IsAvailable(engine) && engine.EngineType == "ai_workflow" && engine.IsBuiltin && engine.TenantID == nil && engine.RuntimeRegistrar == "addp-ai-workflow" && engine.ConnectionVersion > 0
 }
 
-func semanticProfileID(def map[string]any) (string, error) {
+type segmentationRequest struct {
+	profileID string
+	instance  bool
+}
+
+func segmentationFromDAG(def map[string]any) (segmentationRequest, error) {
+	var empty segmentationRequest
 	tasks, ok := workflowTasksFromInterface(def["tasks"])
-	if !ok || len(tasks) != 3 {
-		return "", errSemanticBinding
+	if !ok || (len(tasks) != 3 && len(tasks) != 4) {
+		return empty, errSemanticBinding
 	}
 	byOp := map[string]map[string]any{}
-	fields := map[string][]string{
-		"raster_load":      {"locator"},
-		"semantic_segment": {"image", "model_profile_id", "scale", "threshold"},
-		"raster_save":      {"input_raster", "target_parent_locator", "target_name", "write_mode"},
-	}
+	ids := map[string]bool{}
 	for _, task := range tasks {
-		op := stringParam(task, "operator")
+		op, id := stringParam(task, "operator"), stringParam(task, "id")
+		if task["operator"] != op || byOp[op] != nil || id == "" || ids[id] || task["id"] != id {
+			return empty, errSemanticBinding
+		}
+		byOp[op], ids[id] = task, true
+	}
+	review := byOp["building_review"] != nil
+	segmentOp, saveOp, saveInput := inference.OperationSemanticSegment, "raster_save", "input_raster"
+	if review {
+		segmentOp, saveOp, saveInput = "building_review", "candidate_save", "reviewed"
+	} else if byOp["instance_segment"] != nil {
+		segmentOp = "instance_segment"
+	}
+	fields := map[string][]string{
+		"raster_load": {"locator"},
+		segmentOp:     {"image", "model_profile_id", "scale", "threshold"},
+		saveOp:        {saveInput, "target_parent_locator", "target_name", "write_mode"},
+	}
+	if segmentOp == "instance_segment" {
+		fields[segmentOp] = append(fields[segmentOp], "multi_view")
+	}
+	parents := map[string][]string{segmentOp: {"raster_load"}, saveOp: {segmentOp}}
+	sources := map[string]format.FormatType{"raster_load": format.FormatTIFF}
+	if review {
+		fields["candidate_load"] = []string{"locator"}
+		fields[segmentOp] = append(fields[segmentOp], "candidates")
+		parents[segmentOp] = append(parents[segmentOp], "candidate_load")
+		sources["candidate_load"] = format.FormatGeoJSON
+	}
+	if len(byOp) != len(fields) {
+		return empty, errSemanticBinding
+	}
+	for op, allowed := range fields {
+		task := byOp[op]
 		params, ok := mapValue(task["params"])
-		if !ok || fields[op] == nil || byOp[op] != nil || stringParam(task, "id") == "" {
-			return "", errSemanticBinding
+		if !ok {
+			return empty, errSemanticBinding
 		}
 		for field := range params {
-			if !slices.Contains(fields[op], field) {
-				return "", errSemanticBinding
+			if !slices.Contains(allowed, field) {
+				return empty, errSemanticBinding
 			}
 		}
-		byOp[op] = task
-	}
-	// A reference without the matching dependency cannot run on the workflow host.
-	for op, parent := range map[string]string{"raster_load": "", "semantic_segment": "raster_load", "raster_save": "semantic_segment"} {
-		deps, ok := stringSliceFromInterface(byOp[op]["depends_on"])
-		if !ok || (parent == "" && len(deps) != 0) || (parent != "" && (len(deps) != 1 || deps[0] != byOp[parent]["id"])) {
-			return "", errSemanticBinding
+		deps, ok := stringSliceFromInterface(task["depends_on"])
+		if !ok || len(deps) != len(parents[op]) {
+			return empty, errSemanticBinding
+		}
+		for _, parent := range parents[op] {
+			if !slices.Contains(deps, stringParam(byOp[parent], "id")) {
+				return empty, errSemanticBinding
+			}
+		}
+		if expected, source := sources[op]; source {
+			locator, err := resourcetree.ParseURI(stringParam(params, "locator"))
+			if err != nil || (locator.Type != resourcetree.TypeFile && locator.Type != resourcetree.TypeObject) ||
+				format.DetectFormat(lastPathSegment(locator.Path), nil) != expected {
+				return empty, errSemanticBinding
+			}
 		}
 	}
-	load, _ := mapValue(byOp["raster_load"]["params"])
-	segment, _ := mapValue(byOp["semantic_segment"]["params"])
-	save, _ := mapValue(byOp["raster_save"]["params"])
+	segment, _ := mapValue(byOp[segmentOp]["params"])
+	save, _ := mapValue(byOp[saveOp]["params"])
 	ref := func(v any, parent string) bool {
 		m, ok := mapValue(v)
 		return ok && m["$ref"] == byOp[parent]["id"] && (len(m) == 1 || len(m) == 2 && m["port"] == "result")
 	}
 	id, _ := segment["model_profile_id"].(string)
-	if id == "" || strings.TrimSpace(id) != id || !ref(segment["image"], "raster_load") || !ref(save["input_raster"], "semantic_segment") ||
+	if id == "" || strings.TrimSpace(id) != id || !ref(segment["image"], "raster_load") || !ref(save[saveInput], segmentOp) ||
 		stringParam(save, "target_parent_locator") == "" || stringParam(save, "target_name") == "" || save["write_mode"] != "create" {
-		return "", errSemanticBinding
+		return empty, errSemanticBinding
 	}
-	source, err := resourcetree.ParseURI(stringParam(load, "locator"))
-	if err != nil || (source.Type != resourcetree.TypeFile && source.Type != resourcetree.TypeObject) ||
-		format.DetectFormat(lastPathSegment(source.Path), nil) != format.FormatTIFF {
-		return "", errSemanticBinding
+	if review && (!ref(segment["candidates"], "candidate_load") || !strings.HasSuffix(strings.ToLower(stringParam(save, "target_name")), ".geojson")) {
+		return empty, errSemanticBinding
 	}
 	if v, ok := segment["scale"]; ok {
 		n, valid := positiveInt(v)
 		if !valid || (n != 1 && n != 2 && n != 4) {
-			return "", errSemanticBinding
+			return empty, errSemanticBinding
+		}
+	}
+	if v, ok := segment["multi_view"]; ok {
+		if _, valid := v.(bool); !valid {
+			return empty, errSemanticBinding
 		}
 	}
 	if v, ok := segment["threshold"]; ok {
 		n, valid := v.(float64)
 		if !valid || !(n > 0 && n < 1) {
-			return "", errSemanticBinding
+			return empty, errSemanticBinding
 		}
 	}
-	return id, nil
+	return segmentationRequest{profileID: id, instance: segmentOp == "instance_segment"}, nil
 }
 
-func (s *WorkflowEngineService) bindSemantic(ctx context.Context, resolver *workflowEngineAccessResolver, engine *models.Engine, id string, definition map[string]any) (*inference.SemanticExecution, error) {
+func (s *WorkflowEngineService) bindSemantic(ctx context.Context, resolver *workflowEngineAccessResolver, engine *models.Engine, request segmentationRequest, definition map[string]any) (*inference.SemanticExecution, error) {
 	lease, ok := execution.LeaseFromContext(ctx)
 	if !ok || lease.ExecutionID != resolver.executionID.String() || lease.TenantID != int(resolver.tenantID) || resolver.authorization == nil {
 		return nil, errSemanticBinding
 	}
+	id := request.profileID
 	profile, origin, err := s.profiles.ResolveProfileAtRuntime(ctx, inference.ResolveProfileRequest{
 		SchemaVersion: inference.SchemaVersion, TenantID: resolver.tenantID, ModelProfileID: id,
 		Operation: inference.OperationSemanticSegment, Modality: inference.ModalityImage,
@@ -161,8 +207,8 @@ func (s *WorkflowEngineService) bindSemantic(ctx context.Context, resolver *work
 		return nil, errSemanticBinding
 	}
 	bound := inference.SemanticExecution{
-		DispatchSHA256: digest,
-		TenantID:       resolver.tenantID, ExecutionID: lease.ExecutionID, AuthorizationID: resolver.authorization.AuthorizationID,
+		Instance: request.instance, DispatchSHA256: digest,
+		TenantID: resolver.tenantID, ExecutionID: lease.ExecutionID, AuthorizationID: resolver.authorization.AuthorizationID,
 		Attempt: lease.Attempt, EngineID: engine.ID, ConnectionVersion: engine.ConnectionVersion, Profile: *profile,
 	}
 	if err := s.semantic.queue.FreezeSemantic(ctx, lease, bound); err != nil {
@@ -195,8 +241,8 @@ func (s *SemanticExecutions) Read(ctx context.Context, tenant uint, id string) (
 	}
 	content, _ := mapValue(item.ExecutionConfig["content"])
 	def, _ := mapValue(content["workflow_definition"])
-	profile, err := semanticProfileID(def)
-	if err != nil || profile != b.Profile.ModelProfileID || workflowEngineIDFromExecutionConfig(item.ExecutionConfig) != b.EngineID {
+	request, err := segmentationFromDAG(def)
+	if err != nil || request.profileID != b.Profile.ModelProfileID || request.instance != b.Instance || workflowEngineIDFromExecutionConfig(item.ExecutionConfig) != b.EngineID {
 		return empty, errSemanticBinding
 	}
 	system := s.system.WithTenantID(tenant)

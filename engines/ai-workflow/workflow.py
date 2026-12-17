@@ -17,6 +17,7 @@ from addp_common.workflow_runtime import (
     WorkflowExecutionError, WorkflowRunner, WorkflowValidationError,
     validate_execution_authorization, validate_workflow_def,
 )
+from building_review import review
 from segmentation import Model, open_rgb, segment, valid_threshold
 
 gdal.UseExceptions()
@@ -36,19 +37,40 @@ def operators(language="zh-cn"):
                     execution_modes=["workflow"], effects=[effect], parameters=params,
                     output_ports=[dict(name="result", type=output, is_default=True)])
 
+    def segmentation(key, title):
+        threshold = (tr("面内平均建筑分数阈值，留空沿用模型设置", "Mean building score threshold, defaults to model setting")
+                     if key == "building_review" else tr("前景概率阈值，留空沿用模型设置", "Foreground threshold, defaults to model setting"))
+        fields = [
+            param("image", "raster", tr("输入影像", "Input image"), param_type="input"),
+            param("model_profile_id", "string", tr("分割模型档案", "Segmentation model profile")),
+            param("scale", "integer", tr("采样倍率（1、2 或 4）", "Downsampling factor (1, 2 or 4)"),
+                  required=False, default=1, min=1, max=4),
+            param("threshold", "float", threshold, required=False),
+        ]
+        if key == "instance_segment":
+            fields.append(param("multi_view", "boolean", tr("多尺度、多方向", "Multiple scales and orientations"),
+                                required=False, default=False))
+        if key == "building_review":
+            fields.append(param("candidates", "vector", tr("候选面", "Candidate polygons"), param_type="input"))
+            return spec(key, title, "read", fields, "vector")
+        return spec(key, title, "read", fields, "raster")
+
     return [
         spec("raster_load", tr("读取 RGB GeoTIFF", "Read RGB GeoTIFF"), "read", [
             param("access_plan", "object", tr("单文件源读取计划", "Single-file read plan")),
         ], "raster"),
-        spec("semantic_segment", tr("影像语义分割", "Semantic segmentation"), "read", [
-            param("image", "raster", tr("输入影像", "Input image"), param_type="input"),
-            param("model_profile_id", "string", tr("语义分割模型档案", "Segmentation model profile")),
-            param("scale", "integer", tr("采样倍率（1、2 或 4）", "Downsampling factor (1, 2 or 4)"),
-                  required=False, default=1, min=1, max=4),
-            param("threshold", "float", tr("前景概率阈值，留空沿用模型设置", "Foreground threshold, defaults to model setting"), required=False),
-        ], "raster"),
-        spec("raster_save", tr("新建分类 GeoTIFF", "Create classification GeoTIFF"), "write", [
-            param("input_raster", "raster", tr("分类栅格", "Classification raster"), param_type="input"),
+        segmentation("semantic_segment", tr("影像语义分割", "Semantic segmentation")),
+        segmentation("instance_segment", tr("影像实例分割", "Instance segmentation")),
+        spec("candidate_load", tr("读取候选面 GeoJSON", "Read candidate GeoJSON"), "read", [
+            param("access_plan", "object", tr("单文件源读取计划", "Single-file read plan")),
+        ], "vector"),
+        segmentation("building_review", tr("建筑候选复核", "Review building candidates")),
+        spec("candidate_save", tr("新建复核 GeoJSON", "Create review GeoJSON"), "write", [
+            param("reviewed", "vector", tr("全部复核结果", "All reviewed candidates"), param_type="input"),
+            param("access_plan", "object", tr("新建目标计划", "Target creation plan")),
+        ], "object"),
+        spec("raster_save", tr("新建分割 GeoTIFF", "Create segmentation GeoTIFF"), "write", [
+            param("input_raster", "raster", tr("分割栅格", "Segmentation raster"), param_type="input"),
             param("access_plan", "object", tr("新建目标计划", "Target creation plan")),
         ], "object"),
     ]
@@ -66,6 +88,21 @@ class Execution:
     predict: Callable[[Model, bytes], tuple[Model, np.ndarray]]
     scale: int = 1
     threshold: float | None = None
+    candidate_plan: dict | None = None
+    multi_view: bool = False
+
+
+def workflow_shape(tasks, instance):
+    by_op = {task["operator"]: task for task in tasks}
+    op, save = ("instance_segment" if instance else "semantic_segment"), "raster_save"
+    expected = {"raster_load"}
+    if "building_review" in by_op and not instance:
+        expected.add("candidate_load")
+        op, save = "building_review", "candidate_save"
+    expected.update((op, save))
+    if len(tasks) != len(expected) or set(by_op) != expected:
+        raise WorkflowValidationError("invalid recognition workflow")
+    return by_op, op, save
 
 
 def validate(definition, runtime, execution):
@@ -73,42 +110,55 @@ def validate(definition, runtime, execution):
     validate_execution_authorization(definition, runtime=runtime,
                                      operator_effects={key: spec["effects"] for key, spec in specs.items()})
     tasks = validate_workflow_def(definition, operator_ids=specs)
-    by_op = {task["operator"]: task for task in tasks}
-    if len(tasks) != 3 or set(by_op) != set(specs):
-        raise WorkflowValidationError("expected one read, segment and save")
+    by_op, segment_op, save_op = workflow_shape(tasks, execution.model.instance)
+    reviewing = segment_op == "building_review"
+    if reviewing and execution.model.label != "building":
+        raise WorkflowValidationError("expected a building foreground model")
     for key, task in by_op.items():
         params = set(task["params"])
         fields = specs[key]["parameters"]
         if not {p["name"] for p in fields if p["required"]} <= params <= {p["name"] for p in fields}:
             raise WorkflowValidationError("invalid parameters")
-    load, infer, save = (by_op[key] for key in specs)
-    for task, field, parent in ((infer, "image", load), (save, "input_raster", infer)):
+    load, infer, save = by_op["raster_load"], by_op[segment_op], by_op[save_op]
+    links = [(infer, "image", load), (save, "reviewed" if reviewing else "input_raster", infer)]
+    if reviewing:
+        links.append((infer, "candidates", by_op["candidate_load"]))
+    for task in tasks:
+        if set(task["depends_on"]) != {p["id"] for child, _, p in links if child is task}:
+            raise WorkflowValidationError("incorrect dependencies")
+    for task, field, parent in links:
         ref = task["params"][field]
         if ref not in ({"$ref": parent["id"]}, {"$ref": parent["id"], "port": "result"}):
-            raise WorkflowValidationError("incorrect raster connection")
+            raise WorkflowValidationError("incorrect source connection")
     params = infer["params"]
     scale = params.get("scale", 1)
-    if (type(scale) is not int or scale not in (1, 2, 4)
+    multi_view = params.get("multi_view", False)
+    if (type(multi_view) is not bool or type(scale) is not int or scale not in (1, 2, 4)
             or not valid_threshold(params.get("threshold", execution.model.threshold))):
         raise WorkflowValidationError("invalid inference parameters")
     if (runtime["tenant_id"] != execution.tenant_id or runtime["execution_authorization"]["id"] != execution.authorization_id
-            or scale != execution.scale or params.get("threshold") != execution.threshold
+            or multi_view is not execution.multi_view or scale != execution.scale or params.get("threshold") != execution.threshold
             or params["model_profile_id"] != execution.model.profile_id
             or load["params"]["access_plan"] != execution.source_plan
+            or (by_op["candidate_load"]["params"]["access_plan"] if reviewing else None) != execution.candidate_plan
             or save["params"]["access_plan"] != execution.target_plan):
         raise PermissionError
     execution.model.validate()
     try:
         source = require_source_plan(load["params"])["source"]
+        if reviewing:
+            candidate = require_source_plan(by_op["candidate_load"]["params"])["source"]
+            if candidate["format"] != "geojson" or candidate.get("related_files"):
+                raise WorkflowValidationError("expected a single GeoJSON")
         target = require_target_plan(save["params"])["target"]
     except WorkflowAccessError:
         raise WorkflowValidationError("invalid access plan") from None
-    if (source["format"] != "tiff" or source.get("related_files") or target["format"] != "tiff"
+    if (source["format"] != "tiff" or source.get("related_files") or target["format"] != ("geojson" if reviewing else "tiff")
             or target["kind"] != "file" or target["write_mode"] != "create"
             or target["access"]["method"] != "mounted_path"
             or Path(target["access"]["path"]).name != target["name"]
-            or Path(target["name"]).suffix.lower() not in (".tif", ".tiff")):
-        raise WorkflowValidationError("expected single TIFF and create-only mounted TIFF destination")
+            or Path(target["name"]).suffix.lower() not in ((".geojson",) if reviewing else (".tif", ".tiff"))):
+        raise WorkflowValidationError("invalid source or create-only destination")
 
 
 class Pipeline:
@@ -141,16 +191,29 @@ class Pipeline:
                     raise ValueError("image too large")
                 facts.update(width=width, height=height)
                 return source
-            if name == "semantic_segment":
+            if name == "candidate_load":
+                return stage_source_file(ctx.candidate_plan, folder / "candidates", max_bytes=16 << 20)
+            if name in ("semantic_segment", "instance_segment", "building_review"):
                 scale = params.get("scale", 1)
                 threshold = params.get("threshold", model.threshold)
-                output, count = segment(params["image"], folder, model, scale, threshold, ctx.predict, self.check)
+                args = folder, model, scale, threshold, ctx.predict, self.check
+                if name == "building_review":
+                    output, count, summary = review(params["image"], params["candidates"], *args)
+                    facts.update(summary)
+                else:
+                    output, count = segment(params["image"], *args, multi_view=ctx.multi_view)
+                    if ctx.multi_view:
+                        facts.update(multi_view=True, scales=[scale, 2*scale], rotations=[0, 90, 180, 270])
+                    facts.update(nodata=-1 if model.instance else 255)
                 facts.update(model_profile_id=model.profile_id, profile_version=model.profile_version,
                              deployment_id=model.deployment_id, digest=model.digest, label=model.label,
                              scale=scale, threshold=threshold, window_count=count, window_size=model.width,
-                             step=model.step, device="cpu", nodata=255)
+                             step=model.step, device="cpu")
+                if model.instance:
+                    facts.update(marker=model.instance.marker, marker_threshold=model.instance.threshold,
+                                 min_pixels=model.instance.min_pixels)
                 return output
-            receipt = publish_target_file(params["input_raster"], ctx.target_plan)
+            receipt = publish_target_file(params["reviewed" if name == "candidate_save" else "input_raster"], ctx.target_plan)
             return dict(facts, uploaded_files=receipt["uploaded_files"], uploaded_bytes=receipt["uploaded_bytes"])
 
         def project(value):

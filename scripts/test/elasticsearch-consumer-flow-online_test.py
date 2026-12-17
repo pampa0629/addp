@@ -56,25 +56,18 @@ class ElasticsearchConsumerContractTest(unittest.TestCase):
             return SimpleNamespace(payload=dict(observed_at='now'))
 
         client = SimpleNamespace(request=observe)
-        with (
-            tempfile.TemporaryDirectory() as root,
-            patch.dict(os.environ, {'ADDP_ONLINE_SECRET_DIR': root, 'ADDP_ONLINE_ARTIFACT_DIR': root,
-                'ADDP_ONLINE_TEST_RUN_ID': 'test', 'GATEWAY_URL': 'http://localhost',
-                'ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN': 'fixture'}),
-            patch.object(reg, 'require_external_environment'),
-            patch.object(reg, 'source_grant_participants', return_value=('8', '7')),
-            patch.object(MODULE, 'verify_consumer', return_value=('7', 18)),
-            patch.object(MODULE.SUPPORT, 'GatewayClient', return_value=SimpleNamespace(request=issuer)),
-            patch.object(MODULE.SUPPORT, 'wait_for_scan', return_value='scan'),
-        ):
+        with patch.object(reg, 'source_grant_participants', return_value=('8', '7')):
+            pending = []
+            grants = reg.ExactRecordGrants(SimpleNamespace(request=issuer), client, 2, action='read',
+                                           on_change=lambda rows: pending.append(deepcopy(rows)))
             with self.assertRaisesRegex(MODULE.SuiteError, 'lost receipt'):
-                MODULE.data_access(client, 2, 17, 30, prepare=True)
+                for name in MODULE.INDICES:
+                    grants.grant(17, None, name, 'index', namespace_term='service')
             self.assertEqual(live, set(MODULE.INDICES))
-            MODULE.data_access(client, 2, 17, 30, cleanup=True)
+            self.assertEqual([row['confirmed'] for row in pending[-1]], [True, False])
+            grants.pending = pending[-1]
+            grants.cleanup()
             self.assertFalse(live)
-            cleanup = json.loads(Path(root, 'elasticsearch-cleanup.json').read_text())
-            self.assertEqual(cleanup['request_ids'], list(targets))
-            self.assertTrue(cleanup['read_denied'] and cleanup['metadata_hidden'])
 
     def test_dotted_index_locator_round_trip(self):
         self.assertEqual(MODULE.locator(91, {'id': 7, 'full_name': 'addp_orders.v1'}),
@@ -104,6 +97,159 @@ class ElasticsearchConsumerContractTest(unittest.TestCase):
         for items in [[], {'sku': 'SKU-001', 'quantity': 1}, [{'sku': 'SKU-001', 'quantity': 2}]]:
             with self.assertRaises(MODULE.SuiteError):
                 MODULE.validate_rows([dict(row, items=items)], 1)
+
+
+class ElasticsearchRootGrantTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, {
+            'ADDP_ONLINE_SECRET_DIR': str(self.root), 'ADDP_ONLINE_ARTIFACT_DIR': str(self.root),
+            'ADDP_ONLINE_TEST_RUN_ID': 'run', 'GATEWAY_URL': 'http://localhost',
+            'ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN': 'issuer'}))
+        self.enterContext(patch.object(MODULE.REGISTRATION, 'require_external_environment'))
+        self.enterContext(patch.object(MODULE.REGISTRATION, 'source_grant_participants', return_value=('8', '7')))
+        self.enterContext(patch.object(MODULE, 'verify_consumer', return_value=('7', 18)))
+        self.enterContext(patch.object(MODULE.SUPPORT, 'GatewayClient', return_value=SimpleNamespace(request=self.issue)))
+        self.enterContext(patch.object(MODULE.SUPPORT, 'wait_for_scan', return_value='scan'))
+        self.enterContext(patch.object(MODULE.time, 'sleep', side_effect=self.expire))
+        self.enterContext(patch.object(MODULE.SUPPORT, 'preview_rows', side_effect=self.rows))
+        self.client = SimpleNamespace(request=self.consume)
+        self.items = [dict(full_name=name, item_type='index', id=i+1, node_id=9, fingerprint='f'*64)
+                      for i, name in enumerate((*MODULE.INDICES, MODULE.FUTURE))]
+        self.native = dict(indices=[dict(name=MODULE.FUTURE, attributes=['open']),
+                                    dict(name='addp_hidden.v1', attributes=['hidden', 'open']),
+                                    dict(name='.security-7', attributes=['system', 'hidden', 'open'])],
+                           aliases=[dict(name='addp_alias.v1', indices=[MODULE.INDICES[0]])])
+        self.history, self.live, self.expired, self.queries = [], [], False, []
+        self.lost = None
+        self.bad_error = False
+
+    def issue(self, method, path, statuses, body=None):
+        if method == 'GET':
+            rows = self.history if path.endswith('/history') else self.live
+            return SimpleNamespace(payload=dict(total=len(rows), data=rows))
+        if path.endswith('/revoke'):
+            command = path.split('/')[-2]
+            self.assertEqual(command, self.history[-1]['request_id'])
+            if self.expired:
+                self.assertIn(409, statuses)
+                self.assertEqual(len(self.queries), 12, 'all expiry probes must precede cleanup')
+                return SimpleNamespace(status=409, payload=dict(error_code='engine_access_grant_expired'))
+            self.assertIn(200, statuses)
+            self.live.clear()
+            self.history[-1]['revocation'] = dict(request_id=command)
+            return SimpleNamespace(status=200, payload=dict(request_id=command, revoked_request_ids=[command]))
+        self.assertFalse(self.live)
+        self.assertEqual(len(body['catalog_path']['segments']), 1)
+        self.assertEqual(body['catalog_path']['segments'][0], dict(term='service', kind='service', name=''))
+        self.assertIs(body['node_recursive'], True)
+        self.assertNotIn('item_fingerprint', body)
+        self.assertEqual(body['expiry_mode'], 'at_time' if self.history else 'until_revoked')
+        self.assertEqual(body['recipient_id'], '7')
+        self.assertEqual(body['action'], 'read')
+        row = dict(body, operator_principal_id='8', engine_id='17', approval_mode='independent', granted_at='now')
+        self.history.append(row)
+        self.live.append(dict(row, grant_count=1))
+        if self.lost == len(self.history):
+            raise MODULE.SuiteError('lost receipt')
+        return SimpleNamespace(payload=row)
+
+    def expire(self, seconds):
+        self.assertTrue(0 < seconds <= 61)
+        self.assertEqual(len(self.queries), 9)
+        self.expired = True
+        self.live.clear()
+
+    def rows(self, client, target):
+        self.assertIs(client, self.client)
+        self.assertTrue(self.live)
+        if MODULE.FUTURE in target:
+            return [], [dict(marker='after-root-grant')]
+        return [], [dict(order_id=str(9007199254740993+i), customer=dict(name=f'customer-{i}'),
+                         items=[dict(sku='SKU-001', quantity=i+1)]) for i in range(25 if MODULE.INDICES[0] in target else 0)]
+
+    def consume(self, method, path, statuses, body=None):
+        if path.endswith('/catalog/children'):
+            return SimpleNamespace(payload=dict(nodes=[dict(name=row['full_name']) for row in self.items]))
+        if path.endswith('/items'):
+            return SimpleNamespace(payload=self.items)
+        if path.endswith('/meta-query'):
+            return SimpleNamespace(payload=dict(observed_at='2099-01-01T00:00:00Z',
+                                                 targets=[dict(target=body['targets'][0], visible=bool(self.live))]))
+        if path.endswith('/current-source'):
+            if body['targets'][0]['segments'][-1]['name'] not in (*MODULE.INDICES, MODULE.FUTURE):
+                self.assertEqual(statuses, (409,))
+                return SimpleNamespace(status=409, payload=dict(error_code='authorization_boundary_changed'))
+            self.assertEqual(statuses, (200,) if self.live else (403,))
+            return SimpleNamespace(payload=dict(observed_at='now'))
+        if '/manager/preview?' in path:
+            self.assertFalse(self.live)
+            self.assertEqual(statuses, (404,))
+            return SimpleNamespace(status=404, payload=dict(error='hidden'))
+        if path.endswith('/query-preflight'):
+            return SimpleNamespace(payload=dict(allowed=True, effect='read', requires_confirmation=False, diagnostics=[]))
+        if path.endswith('/executions'):
+            self.queries.append(body['content'])
+            return SimpleNamespace(payload=dict(execution_id=str(len(self.queries))))
+        self.assertTrue(path.endswith('/executions/' + str(len(self.queries))))
+        if self.live:
+            _, rows = self.rows(self.client, self.queries[-1]['target_locator'])
+            return SimpleNamespace(payload=dict(status='success', metadata=dict(result=dict(summary=dict(preview_rows=rows)))))
+        return SimpleNamespace(payload=dict(status='failed', error_details=dict(
+            code='timeout' if self.bad_error else 'develop.query.source_read_denied',
+            diagnostic=dict(stage='authorization', reason='permission_denied'))))
+
+    def flow(self):
+        try:
+            MODULE.data_access(self.client, 2, 17, 900, prepare=True)
+            (self.root / 'es-resolved.json').write_text(json.dumps(self.native))
+            (self.root / 'elasticsearch-consumer-flow.json').write_text(json.dumps(dict(
+                index_locator=MODULE.locator(17, self.items[0]), empty_index_locator=MODULE.locator(17, self.items[1]),
+                principal_id='7', read_grants=[self.history[0]['request_id']])))
+            MODULE.data_access(self.client, 2, 17, 900, verify=True)
+        finally:
+            MODULE.data_access(self.client, 2, 17, 900, cleanup=True)
+
+    def test_only_one_root_replays_same_queries_after_revoke_and_expiry(self):
+        self.flow()
+        self.assertEqual(len(self.history), 2)
+        self.assertEqual(self.queries, self.queries[:3]*4)
+        self.assertEqual(len(self.queries), 12)
+        self.assertFalse(self.live)
+        result = json.loads((self.root / 'elasticsearch-node-read.json').read_text())
+        self.assertEqual(set(result['excluded']), {'hidden', 'system', 'alias'})
+        self.assertEqual(result['result'], 'passed')
+        cleanup = json.loads((self.root / 'elasticsearch-cleanup.json').read_text())
+        self.assertEqual((cleanup['revoked'], cleanup['expired'], cleanup['current_count']), (1, 1, 0))
+
+    def test_lost_receipts_use_the_original_command_for_cleanup(self):
+        for self.lost in (1, 2):
+            with self.subTest(position=self.lost):
+                self.history.clear()
+                with self.assertRaisesRegex(MODULE.SuiteError, 'lost receipt'):
+                    self.flow()
+                self.assertFalse(self.live)
+                self.assertTrue(all(row['revocation'] for row in self.history))
+                (self.root / 'elasticsearch-grants.json').unlink()
+
+    def test_unrelated_failure_cannot_satisfy_denial(self):
+        self.bad_error = True
+        with self.assertRaisesRegex(MODULE.SuiteError, 'source authorization denial'):
+            self.flow()
+        self.assertEqual(len(self.history), 1)
+        self.assertFalse(self.live)
+
+    def test_missing_physical_proof_or_leaked_alias_fails(self):
+        for invalid in ('hidden', 'system', 'alias', 'visible'):
+            with self.subTest(invalid=invalid), self.assertRaises(MODULE.SuiteError):
+                physical = deepcopy(self.native)
+                if invalid == 'visible':
+                    self.items.append(dict(full_name='addp_alias.v1'))
+                elif invalid == 'alias':
+                    physical['aliases'].clear()
+                else:
+                    physical['indices'] = [row for row in physical['indices'] if invalid not in row['attributes']]
+                MODULE.excluded_indices(self.client, 17, physical)
 
 
 class ElasticsearchPreflightTest(unittest.TestCase):

@@ -6,12 +6,14 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import shlex
 import subprocess
 import sys
 import tempfile
 import textwrap
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -31,10 +33,12 @@ RUNTIME_JOBS = {
 
 
 class SelectModuleGateTest(unittest.TestCase):
-    def setUp(self) -> None:
-        self.temporary_directory = tempfile.TemporaryDirectory()
-        self.repository = Path(self.temporary_directory.name)
-        subprocess.run(["git", "init", "-q"], cwd=self.repository, check=True)
+    @classmethod
+    def setUpClass(cls) -> None:
+        seed = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(seed.cleanup)
+        cls.seed = Path(seed.name)
+        subprocess.run(["git", "init", "-q", "-b", "fixture"], cwd=cls.seed, check=True)
         files = {
             ".gitignore": "__pycache__/\n",
             "common/go.mod": "module github.com/addp/common\n",
@@ -49,37 +53,148 @@ class SelectModuleGateTest(unittest.TestCase):
                 encoding="utf-8"
             )
         for relative_path, content in files.items():
-            self.write(relative_path, content)
-        self.commit_files()
-        self.base = self.head
+            path = cls.seed / relative_path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        cls.initial_head = cls.commit_files(cls.seed)
 
-    def tearDown(self) -> None:
-        self.temporary_directory.cleanup()
+    def setUp(self) -> None:
+        # Copy the index, refs and working files together. No test writes to the seed.
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.repository = Path(work.name).resolve() / "repo"
+        shutil.copytree(self.seed, self.repository)
+        self.base = self.head = self.initial_head
 
     def write(self, relative_path: str, content: str = "change\n") -> None:
         path = self.repository / relative_path
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
 
-    def commit_files(self) -> None:
-        subprocess.run(["git", "add", "."], cwd=self.repository, check=True)
+    @staticmethod
+    def commit_files(repository: Path) -> str:
+        subprocess.run(["git", "add", "."], cwd=repository, check=True)
         subprocess.run(
             ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "fixture"],
-            cwd=self.repository, check=True,
+            cwd=repository, check=True,
         )
-        # Only this helper advances HEAD. A push uses the preceding commit,
-        # while a PR may still compare against an older fixture.
-        self.head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+        # The fixture owns this branch. Git normally writes a loose ref on
+        # commit. Let Git resolve HEAD on other ref backends (e.g. reftable).
+        branch = repository / ".git/refs/heads/fixture"
+        if branch.is_file():
+            return branch.read_text().strip()
+        return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repository, text=True).strip()
 
     def commit(self, relative_path: str, content: str = "change\n") -> dict[str, str]:
         self.write(relative_path, content)
-        self.commit_files()
+        self.head = self.commit_files(self.repository)
         return {
             "ADDP_CI_EVENT": "pull_request",
             "ADDP_CI_HEAD": self.head,
             "ADDP_CI_PR_BASE": self.base,
             "GITHUB_REF": "refs/pull/1/head",
         }
+
+    def test_frontend_evidence_maintenance_keeps_only_consumed_registration_tests(self):
+        registration = (SCRIPT.parents[2] / MODULE.FRONTEND_REGISTRATION).read_text()
+        self.write(MODULE.FRONTEND_REGISTRATION, registration)
+        self.base = self.commit(MODULE.MODULE_SELECTOR, SCRIPT.read_text())["ADDP_CI_HEAD"]
+        changed = MODULE.load_changed_gate(self.repository)
+        output = self.repository / ".git" / "selection"
+
+        def check(event, suite):
+            for kind in ("pull_request", "push"):
+                output.write_text("")
+                changed.select_platform_scope(self.repository, event | {
+                    "ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "GITHUB_OUTPUT": str(output)})
+                fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                self.assertEqual(fields.get("selector_suite"), suite)
+                self.assertEqual(fields["platform_checks"], "selector" if suite else "full")
+
+        self.write("scripts/ci/check-frontend-ci-registration_test.py")
+        lookup = registration.replace("    gates = {title:", "    print('lookup')\n    gates = {title:")
+        self.assertNotEqual(lookup, registration)
+        check(self.commit(MODULE.FRONTEND_REGISTRATION, lookup), "frontend-registration")
+        check(self.commit(MODULE.MODULE_SELECTOR, SCRIPT.read_text().replace('"common-opengauss",', '"common-new",', 1)),
+              "module-source")
+        check(self.commit("scripts/ci/check-online-ci-registration_test.py"), "all")
+        check(self.commit(MODULE.FRONTEND_REGISTRATION, lookup.replace("entries.append(entry)", "entries.clear()")), None)
+
+    def test_selector_workflow_maintenance_keeps_all_selector_consumers(self):
+        workflow = (SCRIPT.parents[2] / MODULE.PLATFORM_WORKFLOW).read_text()
+        self.write(MODULE.MODULE_SELECTOR, SCRIPT.read_text())
+        self.base = self.commit(MODULE.PLATFORM_WORKFLOW, workflow)["ADDP_CI_HEAD"]
+        changed = MODULE.load_changed_gate(self.repository)
+        output = self.repository / ".git" / "selection"
+
+        def check(event, expected):
+            output.write_text("")
+            env = event | {"GITHUB_OUTPUT": str(output)}
+            changed.select_platform_scope(self.repository, env)
+            MODULE.select_owner_go_runners(self.repository, env)
+            fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            self.assertEqual(fields["platform_checks"], expected)
+            self.assertEqual(fields.get("selector_suite"), "all" if expected == "selector" else None)
+            self.assertEqual(fields["frontend_scope"], "backend-only" if expected == "selector" else "standard")
+
+        command = workflow.replace('case "$SELECTOR_SUITE" in\n            module-test',
+                                   'case "$SELECTOR_SUITE" in\n            extra|module-test')
+        self.assertNotEqual(command, workflow)
+        check(self.commit(MODULE.PLATFORM_WORKFLOW, command), "selector")
+        rules = (self.repository / MODULE.CHANGE_SELECTOR).read_text()
+        revised = rules.replace('suite = "all"', 'suite = "extra" if controls == {"example"} else "all"')
+        self.assertNotEqual(rules, revised)
+        self.write("scripts/test/changed-gate_test.py")
+        self.write("scripts/ci/select-module-gate_test.py")
+        event = self.commit(MODULE.CHANGE_SELECTOR, revised)
+        check(event, "selector")
+        check(event | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": self.base}, "selector")
+        check(event | {"ADDP_CI_EVENT": "schedule"}, "full")
+        check(self.commit(MODULE.CHANGE_SELECTOR, revised.replace('scope = "full"', 'scope = "other"')), "full")
+        self.write(MODULE.CHANGE_SELECTOR, revised)
+        for old, new in (("id: selector-gate", "id: another-gate"),
+                         ("outputs.platform_checks == 'selector'", "outputs.platform_checks != 'selector'"),
+                         ("make test-platform-preflight", "make test-platform"),
+                         ("contents: read", "contents: write")):
+            with self.subTest(change=old):
+                self.assertIn(old, command)
+                check(self.commit(MODULE.PLATFORM_WORKFLOW, command.replace(old, new)), "full")
+        self.write(MODULE.PLATFORM_WORKFLOW, command)
+        check(self.commit("sample/backend/service.go"), "full")
+
+    def test_release_test_registration_preserves_platform_and_real_consumers(self):
+        makefile = (SCRIPT.parents[2] / "Makefile").read_text()
+        self.write("scripts/test/sample-db-gate.sh", "# ADDP_T2_INPUT_FILES=Makefile\n")
+        self.base = self.commit("Makefile", makefile)["ADDP_CI_HEAD"]
+        test = "scripts/test/k3s-lima-watch_test.py"
+        for path in ("scripts/prod/k3s-lima-watch.py", "scripts/prod/k3s-release.md", test):
+            self.write(path)
+        original = "\t@python3 scripts/test/k3s-release_test.py\n"
+        event = self.commit("Makefile", makefile.replace(original, original + f"\t@python3 {test}\n"))
+        gate = MODULE.load_changed_gate(self.repository)
+        output = self.repository / ".git" / "selection"
+        for kind in ("pull_request", "push", "schedule"):
+            output.write_text("")
+            env = event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base,
+                           "ADDP_CI_SCHEDULE_BASE": self.base, "GITHUB_OUTPUT": str(output)}
+            gate.select_platform_scope(self.repository, env)
+            gate.select_go_workspace(self.repository, env)
+            gate.select_runtime_jobs(self.repository, env)
+            MODULE.select_owner_go_runners(self.repository, env)
+            lines = output.read_text().splitlines()
+            self.assertIn("platform_checks=full", lines)
+            self.assertIn("frontend_scope=backend-only", lines)
+            self.assertFalse([line for line in lines if line.endswith("=true")])
+            self.assertFalse(MODULE.select_module(self.repository, "other", env, frontend=True)[0])
+            self.assertFalse(MODULE.select_module(self.repository, "sample", self.prepare_release(env))[0])
+            self.assertTrue(MODULE.select_module(self.repository, "sample", self.prepare_release(env),
+                                                 t2_gate="sample-db", t2_execution_inputs=True)[0])
+        mixed = self.commit("sample/backend/handler.go")
+        self.assertTrue(MODULE.select_module(self.repository, "sample", self.prepare_release(mixed))[0])
+        mixed = self.commit("other/frontend/src/App.vue")
+        self.assertTrue(MODULE.select_module(self.repository, "other", mixed, frontend=True)[0])
+        MODULE.select_owner_go_runners(self.repository, mixed | {"GITHUB_OUTPUT": str(output)})
+        self.assertIn("frontend_scope=standard", output.read_text().splitlines())
 
     def test_standalone_package_retains_build_checks_without_module_fanout(self):
         before = (self.repository / "Makefile").read_text() + (
@@ -216,7 +331,8 @@ class SelectModuleGateTest(unittest.TestCase):
         event = self.commit("common/schema/oceanbase_discovery_test.go")
         release = event | {"ADDP_CI_RELEASE_SELECTION": "true"}
         for kind in ("pull_request", "push", "schedule"):
-            env = release | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base}
+            env = self.prepare_release(release | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base,
+                                                  "ADDP_CI_SCHEDULE_BASE": self.base})
             for owner in ("common", "meta", "security", "inference", "quality", "standard"):
                 with self.subTest(event=kind, module=owner):
                     self.assertEqual(owner not in {"quality", "standard"}, MODULE.select_module(self.repository, owner, env)[0])
@@ -241,6 +357,84 @@ class SelectModuleGateTest(unittest.TestCase):
         ):
             self.assertEqual(0, MODULE.main())
         return env | dict(line.split("=", 1) for line in env_file.read_text().splitlines())
+
+    def test_release_preserves_image_registration_but_not_platform_coverage(self):
+        image = "scripts/ci/select-image-services.py"
+        original = (SCRIPT.parents[2] / image).read_text()
+        self.base = self.commit(image, original)["ADDP_CI_HEAD"]
+        marker = "    repository_name = os.environ.get("
+        updated = original.replace(marker, "    print('platform plan')\n" + marker, 1)
+        if "def platform_pr_coverage(" not in original:
+            updated = updated.replace("def main() -> int:", "def platform_pr_coverage():\n    return {}\n\ndef main() -> int:")
+        self.assertNotEqual(updated, original)
+        event = self.commit(image, updated)
+        gate = MODULE.load_changed_gate(self.repository)
+        for kind in ("pull_request", "push", "schedule"):
+            env = event | {"ADDP_CI_EVENT": kind, "ADDP_CI_RELEASE_SELECTION": "true",
+                           "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base}
+            for e in (env, self.prepare_release(env)):
+                self.assertFalse(MODULE.select_module(self.repository, "sample", e)[0])
+            self.assertEqual([image], MODULE.release_changed_paths(gate, self.repository, self.base, self.head, (image,)))
+        mixed = self.commit("sample/backend/service.go") | {"ADDP_CI_RELEASE_SELECTION": "true"}
+        self.assertTrue(MODULE.select_module(self.repository, "sample", mixed)[0])
+        self.assertFalse(MODULE.select_module(self.repository, "other", mixed)[0])
+        for edit in (updated.replace("return registrations", "return []", 1),
+                     updated.replace("if args.image_control_scope:", "if not args.image_control_scope:"),
+                     updated.replace("return registrations", "return GO_STEPS", 1),
+                     updated.replace(marker, "    os = None\n" + marker, 1),
+                     updated.replace(marker, "    yield 0\n" + marker, 1),
+                     updated + "\nshared = True\n", updated + "\ninvalid !"):
+            event = self.commit(image, edit) | {"ADDP_CI_RELEASE_SELECTION": "true"}
+            self.assertTrue(MODULE.select_module(self.repository, "other", event)[0])
+
+    def test_release_reads_each_fixed_selector_revision_once(self):
+        path = MODULE.MODULE_SELECTOR
+        source = SCRIPT.read_text()
+        self.base = self.commit(path, source)["ADDP_CI_HEAD"]
+        event = self.commit(path, source.replace('if isolated_plugin_inputs:', 'if isolated_plugin_inputs and files:'))
+        with patch.object(subprocess, "run", wraps=subprocess.run) as calls:
+            env = self.prepare_release(event)
+        reads = [call.args[0][2] for call in calls.call_args_list
+                 if call.args[0][:2] == ["git", "show"] and call.args[0][2].endswith(":" + path)]
+        self.assertCountEqual(reads, [ref + ":" + path for ref in (self.base, event["ADDP_CI_HEAD"])])
+        unchanged = MODULE.read_release_inputs(self.repository, env)["unchanged"]
+        self.assertIn(path, unchanged["release"])
+        self.assertNotIn(path, unchanged["isolated_plugin_inputs"])
+        self.assertIn(path, unchanged["t2_execution_inputs"])
+
+    def test_selector_comparison_follows_moving_head(self):
+        path = MODULE.MODULE_SELECTOR
+        source = SCRIPT.read_text()
+        self.base = self.commit(path, source)["ADDP_CI_HEAD"]
+        self.commit(path, source + "\n# comment\n")
+        self.assertTrue(MODULE.scoped_selector_unchanged(self.repository, self.base, "HEAD", path))
+        self.commit(path, source + "\nshared = same_tree_pr_jobs\n")
+        self.assertFalse(MODULE.scoped_selector_unchanged(self.repository, self.base, "HEAD", path))
+
+    def test_release_evidence_does_not_expand_selection_or_hide_real_inputs(self):
+        path = MODULE.MODULE_SELECTOR
+        source = SCRIPT.read_text()
+        self.write("scripts/test/agent-extra-gate.sh", f"# ADDP_T2_INPUT_FILES={path}\n")
+        self.base = self.commit(path, source)["ADDP_CI_HEAD"]
+        edited = source.replace("if not gates:", "if not len(gates):", 1).replace(
+            "if not token:", "if token is None:", 1)
+        self.assertNotEqual(source, edited)
+        event = self.commit(path, edited)
+        for kind in ("pull_request", "push", "schedule"):
+            env = self.prepare_release(event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base,
+                                                "ADDP_CI_SCHEDULE_BASE": self.base})
+            with self.subTest(kind=kind):
+                self.assertFalse(MODULE.select_module(self.repository, "sample", env)[0])
+                self.assertTrue(MODULE.select_module(self.repository, "agent", env, t2_gate="agent-extra")[0])
+        release = event | {"ADDP_CI_RELEASE_SELECTION": "true"}
+        self.assertFalse(MODULE.select_module(self.repository, "sample", release)[0])
+        self.assertTrue(MODULE.select_module(self.repository, "sample", release | {"ADDP_CI_EVENT": "workflow_dispatch"})[0])
+        for helper in ("same_tree_pr_jobs", "actions_api"):
+            ref = self.commit(path, edited + f"\nshared = {helper}\n")
+            self.assertTrue(MODULE.select_module(self.repository, "sample", self.prepare_release(ref))[0])
+        self.commit(path, edited)
+        mixed = self.prepare_release(self.commit("sample/backend/service.go"))
+        self.assertTrue(MODULE.select_module(self.repository, "sample", mixed)[0])
 
     def test_release_snapshot_keeps_explicit_and_shared_owners_without_rescanning(self):
         self.base = self.commit("scripts/test/agent-extra-gate.sh",
@@ -381,7 +575,6 @@ class SelectModuleGateTest(unittest.TestCase):
             changed.select_go_workspace(self.repository, env)
             return {line.split("=")[0] for line in output.read_text().splitlines() if line.endswith("=true")}
 
-        supermap = {"supermap_workflow"}
         all_jobs = selected({"ADDP_CI_EVENT": "workflow_dispatch", "ADDP_CI_HEAD": self.base})
         self.assertEqual(RUNTIME_JOBS | {"system", "develop", "transfer", "go", "cdc"}, all_jobs)
         frontend = workflow.replace("id: frontends\n        env:", "id: frontends\n        env:\n          ONLY_FRONTEND: yes")
@@ -394,13 +587,14 @@ class SelectModuleGateTest(unittest.TestCase):
         event = self.commit(MODULE.MODULE_SELECTOR, source.replace(
             "    parents = subprocess.check_output(", "    evidence = True\n    parents = subprocess.check_output(", 1))
         for kind in ("pull_request", "push", "schedule"):
-            self.assertEqual(supermap, selected(event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base,
+            self.assertEqual(set(), selected(event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base,
                                                         "ADDP_CI_SCHEDULE_BASE": self.base}))
         for old, new, expected in (
             ("Run System Go T1", "Run updated System Go T1", {"system"}),
             ("Run all tracked Go module tests", "Run updated Go tests", {"go", "cdc"}),
             ("Run production owner registration gate", "Run owner check", {"go"}),
             ("name: AI Workflow GDAL tests", "name: AI Workflow native", {"ai_workflow"}),
+            ("make test-supermap-workflow", "make test-supermap-workflow V=1", {"supermap_workflow"}),
             ("name: Document Workflow tests", "name: Document native", {"document_workflow"}),
             ("name: Jupyter Runtime deterministic tests", "name: Jupyter runtime", {"jupyter"}),
             ("contents: read", "contents: write", all_jobs),
@@ -409,14 +603,31 @@ class SelectModuleGateTest(unittest.TestCase):
             with self.subTest(change=old):
                 self.assertIn(old, frontend)
                 event = self.commit(MODULE.PLATFORM_WORKFLOW, frontend.replace(old, new))
-                self.assertEqual(supermap | expected, selected(event))
+                self.assertEqual(expected, selected(event))
         self.commit(MODULE.PLATFORM_WORKFLOW, frontend)
         event = self.commit("sample/backend/main.go")
-        self.assertEqual(supermap | {"go"}, selected(event))
+        self.assertEqual({"go"}, selected(event))
         event = self.commit("engines/math-workflow/api_server.py")
-        self.assertEqual(supermap | {"math_workflow", "go"}, selected(event))
+        self.assertEqual({"math_workflow", "go"}, selected(event))
         event = self.commit(MODULE.MODULE_SELECTOR, source.replace("go_roots = set()", "go_roots = set([])"))
-        self.assertEqual(supermap | {"math_workflow", "go", "system", "develop", "transfer"}, selected(event))
+        self.assertEqual({"math_workflow", "go", "system", "develop", "transfer"}, selected(event))
+
+    def test_supermap_manual_entry_checked_before_runtime_allocation(self) -> None:
+        changed = MODULE.load_changed_gate(self.repository)
+        output = self.repository / ".git" / "selection"
+        for suffix in ("yml", "yaml"):
+            path = f".github/workflows/other.{suffix}"
+            event = self.commit(path, "name: Other\n")
+            output.write_text("")
+            changed.select_runtime_jobs(self.repository, event | {"GITHUB_OUTPUT": str(output)})
+            self.assertIn("supermap_workflow=false\n", output.read_text())
+            self.assertFalse(any(line.endswith("=true") for line in output.read_text().splitlines()))
+            event = self.commit(path, "run: make test-engines-supermap-sgm\n")
+            output.write_text("")
+            with self.assertRaisesRegex(changed.MODULE_GATE.ModuleGateError, "test-engines-supermap-sgm"):
+                changed.select_runtime_jobs(self.repository, event | {"GITHUB_OUTPUT": str(output)})
+            self.assertEqual("", output.read_text())
+            self.commit(path, "name: Other\n")
 
     def test_platform_consumers_follow_their_selector_outputs(self) -> None:
         path = MODULE.PLATFORM_WORKFLOW
@@ -432,8 +643,7 @@ class SelectModuleGateTest(unittest.TestCase):
                            "ADDP_CI_SCHEDULE_BASE": self.base, "GITHUB_OUTPUT": str(output)}
             output.write_text("")
             changed.select_runtime_jobs(self.repository, env)
-            self.assertEqual(["supermap_workflow=true"], [line for line in output.read_text().splitlines()
-                                                          if line.endswith("=true")])
+            self.assertFalse(any(line.endswith("=true") for line in output.read_text().splitlines()))
             self.assertFalse(MODULE.select_module(self.repository, "other", env, frontend=True)[0])
             self.assertNotIn("connect-cdc-authorization", MODULE.unchanged_platform_jobs(
                 self.repository, self.base, event["ADDP_CI_HEAD"]))
@@ -502,15 +712,31 @@ class SelectModuleGateTest(unittest.TestCase):
                 self.assertEqual(expected, selected(event | {
                     "ADDP_CI_EVENT": "schedule", "ADDP_CI_SCHEDULE_BASE": self.base,
                 }))
-        self.base = self.head
+        makefile = (
+            "test-module: check-node-runtime\n\t@true\n"
+            "check-node-runtime:\n\t@true\n"
+            "test-sample-db:\n\t@bash scripts/test/sample-db-gate.sh\n"
+        )
+        self.base = self.commit("Makefile", makefile)["ADDP_CI_HEAD"]
         registration = self.commit("scripts/ci/check-build-registration.py", "# platform preflight\n")
+        image = self.commit("scripts/ci/select-image-services.py", "# image plan\n")
+        revised = makefile.replace("sample-db-gate.sh", "sample-db-review-gate.sh")
+        isolated = self.commit("Makefile", revised)
         mixed = self.commit("develop/backend/internal/service/runner.go", "package service\n")
-        for change, expected in ((registration, set()), (mixed, {"develop"})):
+        shared = self.commit("Makefile", revised + "SHELL := /bin/bash\n")
+        for change, expected in ((registration, set()), (image, set()), (isolated, set()),
+                                 (mixed, {"develop"}), (shared, set(owners))):
             for kind in ("pull_request", "push", "schedule"):
                 with self.subTest(kind=kind, expected=expected):
                     self.assertEqual(expected, selected(change | {
                         "ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base,
                     }))
+        for parent in ("test-module", "check-node-runtime"):
+            with self.subTest(parent=parent):
+                dependency = f"{parent}: test-sample-db"
+                self.base = self.commit("Makefile", makefile.replace(f"{parent}:", dependency))["ADDP_CI_HEAD"]
+                event = self.commit("Makefile", revised.replace(f"{parent}:", dependency))
+                self.assertEqual(set(owners), selected(event))
         self.assertEqual(set(owners), selected(event | {"ADDP_CI_EVENT": "schedule"}))
         self.assertEqual(set(owners), selected(event | {"ADDP_CI_EVENT": "workflow_dispatch"}))
 
@@ -575,6 +801,9 @@ class SelectModuleGateTest(unittest.TestCase):
         self.assertEqual(set(covered(candidate=frontend, role="frontend-ci-registration")), {"manager"})
         frontend["steps"].append({"name": "Install Chromium for Manager Playwright tests", "conclusion": "success"})
         self.assertIn("manager_browser", covered(candidate=frontend, role="frontend-ci-registration"))
+        scoped = "System [module-runtime-logs.e2e.js]"
+        partial = json.loads(json.dumps(frontend).replace("Manager", scoped))
+        self.assertFalse(covered(candidate=partial, role="frontend-ci-registration"))
         release = "release-and-t2-gates.yml"
         inputs = self.commit(MODULE.RELEASE_WORKFLOW, (SCRIPT.parents[2] / MODULE.RELEASE_WORKFLOW).read_text())
         env["ADDP_CI_HEAD"] = inputs["ADDP_CI_HEAD"]
@@ -614,6 +843,22 @@ class SelectModuleGateTest(unittest.TestCase):
                     self.assertIn(expected, errors.getvalue())
                 self.assertNotRegex(errors.getvalue(), "test-credential|storage.invalid|private response")
 
+    def test_combined_image_and_workspace_evidence_runs_all_selector_checks(self):
+        self.base = self.commit(MODULE.MODULE_SELECTOR, SCRIPT.read_text())["ADDP_CI_HEAD"]
+        changed = MODULE.load_changed_gate(self.repository)
+        source = (self.repository / MODULE.CHANGE_SELECTOR).read_text()
+        self.commit("scripts/ci/select-image-services.py")
+        self.commit("scripts/ci/select-image-services_test.py")
+        marker = "def select_go_workspace(repository: Path, environment: dict[str, str]) -> None:"
+        event = self.commit(MODULE.CHANGE_SELECTOR, source.replace(marker, marker + "\n    print('workspace')"))
+        output = self.repository / ".git" / "selection"
+        changed.select_platform_scope(self.repository, event | {"GITHUB_OUTPUT": str(output)})
+        self.assertIn("selector_suite=all", output.read_text().splitlines())
+        mixed = self.commit("sample/backend/service.go")
+        output.write_text("")
+        changed.select_platform_scope(self.repository, mixed | {"GITHUB_OUTPUT": str(output)})
+        self.assertIn("platform_checks=full", output.read_text().splitlines())
+
     def test_release_pr_coverage_requires_same_tree_and_complete_job_evidence(self) -> None:
         def git(*args):
             return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", *args],
@@ -630,7 +875,8 @@ class SelectModuleGateTest(unittest.TestCase):
         env["GITHUB_ENV"] = str(output)
         gates = MODULE.release_gate_steps(self.repository, merge, for_pr=True)
         extra = {"common-opengauss", "common-doris-decimal", "common-clickhouse-decimal",
-                 "common-oceanbase", "monitor-redis-source"}
+                 "common-oceanbase", "monitor-redis-source", "common-nfs-publication",
+                 "business-redis", "monitor-minio-observation"}
         self.assertEqual({entry[0] for entry in gates.values()}, set(MODULE.REUSABLE_RELEASE_GATES)
                          | extra | {"common-spark-table", "common-spark-federation"})
         scheduled = MODULE.release_gate_steps(self.repository, merge, for_pr=False)
@@ -648,12 +894,16 @@ class SelectModuleGateTest(unittest.TestCase):
             logs[i] = (f"{stamp} [command]/usr/bin/git log -1 --format=%H\r\n{stamp} {tested_sha}\r\n"
                        f"{stamp} ADDP_CI_GATE_RESULT {json.dumps(record)}\r\n")
 
-        def coverage(*, tested_tree=tree, parents=(self.base, branch), run=runs):
+        def coverage(*, tested_tree=tree, parents=(self.base, branch), run=runs, latest=None, previous=None):
             output.write_text("")
             def api(endpoint, environment):
                 if "/workflows/release-and-t2-gates.yml/runs?" in endpoint:
                     return json.dumps({"workflow_runs": [run]})
+                if "/runs/100/attempts/2/jobs?" in endpoint:
+                    return json.dumps({"total_count": len(latest), "jobs": latest})
                 if "/runs/100/attempts/1/jobs?" in endpoint:
+                    if previous is not None:
+                        return json.dumps(previous)
                     return json.dumps({"total_count": len(jobs), "jobs": list(jobs.values())})
                 if endpoint.endswith("/logs"):
                     return logs[int(endpoint.split("/")[-2])]
@@ -671,6 +921,35 @@ class SelectModuleGateTest(unittest.TestCase):
         expected = {key(gate): f"https://github.com/addp/test/actions/runs/100/job/{job['id']}"
                     for gate, job in jobs.items()}
         self.assertEqual(coverage(), expected)
+
+        # A partial rerun copies a completed Redis job while actually rerunning TiDB.
+        source = jobs["common-redis"] | {
+            "run_id": 100, "run_attempt": 1, "head_sha": branch,
+            "started_at": "2026-12-11T01:00:00Z", "completed_at": "2026-12-11T01:02:00Z",
+        }
+        copy = source | {"run_attempt": 2, "id": 101, "created_at": "2026-12-11T01:05:00Z"}
+        rerun = jobs["common-tidb"] | {"run_id": 100, "run_attempt": 2, "head_sha": branch, "id": 102}
+        logs[101] = logs[source["id"]]
+        logs[102] = logs[jobs["common-tidb"]["id"]].replace('"run_attempt": "1"', '"run_attempt": "2"')
+        direct = {key("common-tidb"): "https://github.com/addp/test/actions/runs/100/job/102"}
+
+        def retry(current=copy, originals=(source,), **overrides):
+            previous = {"total_count": len(originals), "jobs": originals} | overrides
+            return coverage(run=runs | {"run_attempt": 2}, latest=[current, rerun], previous=previous)
+
+        self.assertEqual(retry(), direct | {key("common-redis"): expected[key("common-redis")]})
+        for change in ({"runner_id": 45}, {"head_sha": "0" * 40}, {"completed_at": None},
+                       {"run_attempt": 2}, {"run_id": 101}, {"conclusion": "failure"},
+                       {"steps": source["steps"] + [{"name": "Other", "conclusion": "success"}]}):
+            with self.subTest(change=change):
+                self.assertEqual(retry(originals=[source | change]), direct)
+        self.assertEqual(retry(current=copy | {"conclusion": "cancelled"}), direct)
+        self.assertEqual(retry(current=copy | {"created_at": source["started_at"]}), direct)
+        self.assertEqual(retry(originals=[]), direct)
+        self.assertEqual(retry(originals=[source, source]), direct)
+        self.assertEqual(retry(total_count=101), direct)
+        logs[101] += "different log"
+        self.assertEqual(retry(), direct)
         self.assertFalse(coverage(tested_tree="0" * 40))
         self.assertFalse(coverage(parents=(branch, self.base)))
         self.assertFalse(coverage(run=runs | {"head_repository": {"full_name": "fork/test"}}))
@@ -685,6 +964,15 @@ class SelectModuleGateTest(unittest.TestCase):
                                ("common-spark-table", '"run_attempt": "1"', '"run_attempt": "2"')):
             index = jobs[gate]["id"]
             logs[index] = logs[index].replace(old, new, 1)
+        for gate, step_name in (("common-nfs-publication", "Upload NFS publication evidence"),
+                                ("monitor-minio-observation", "Prepare fixed MinIO build"),
+                                ("business-redis", "Run Business Redis gate")):
+            with self.subTest(gate=gate):
+                step = next(step for step in jobs[gate]["steps"] if step["name"] == step_name)
+                step["conclusion"] = "skipped"
+                step_result = coverage()
+                self.assertNotIn(key(gate), step_result)
+                step["conclusion"] = "success"
         jobs["common-oceanbase"]["steps"][0]["conclusion"] = "skipped"
         remaining = {"common-redis-core", "common-falkordb", "manager-mongodb-security"} | (extra - {"common-oceanbase"})
         self.assertEqual(coverage(), {key(g): expected[key(g)] for g in remaining})
@@ -951,6 +1239,8 @@ class SelectModuleGateTest(unittest.TestCase):
             ('if isolated_plugin_inputs:', 'if isolated_plugin_inputs:\n        pass\n    else:'),
             ('scope.add_argument("--isolated-plugin-inputs",', 'scope.add_argument("--other",'),
             ('def selection_range(', 'def changed_range('),
+            ('def selection_range(', 'external_reader = _selector_source\ndef selection_range('),
+            ('def selection_range(', 'external_scope = _selector_signature\ndef selection_range('),
             ('def select_module(', 'broken syntax ('),
         ):
             with self.subTest(change=new):
@@ -1023,10 +1313,17 @@ class SelectModuleGateTest(unittest.TestCase):
         check(self.commit(MODULE.CHANGE_SELECTOR, docs), "selector", "backend-only")
         check(self.commit(MODULE.CHANGE_SELECTOR, docs.replace('scope = "full"', 'scope = "other"')),
               "full", "standard")
-        self.commit(MODULE.CHANGE_SELECTOR, rules)
+        before_maintenance = self.commit(MODULE.CHANGE_SELECTOR, rules)["ADDP_CI_HEAD"]
         maintenance = self.commit(MODULE.MODULE_SELECTOR, source.replace('"common-opengauss",', '"common-new",', 1))
         check(maintenance, "selector", "backend-only")
+        # The original base includes Online registration edits. The immediate
+        # parent isolates the exact same module change from that mixed diff.
+        self.assertIn("selector_suite=all", output.read_text().splitlines())
         check(maintenance | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": self.base}, "selector", "backend-only")
+        for event in ("pull_request", "push"):
+            check(maintenance | {"ADDP_CI_EVENT": event, "ADDP_CI_BEFORE": before_maintenance,
+                                 "ADDP_CI_PR_BASE": before_maintenance}, "selector", "backend-only")
+            self.assertIn("selector_suite=module-source", output.read_text().splitlines())
         check(maintenance | {"ADDP_CI_EVENT": "workflow_dispatch"}, "full", "standard")
         check(maintenance | {"ADDP_CI_EVENT": "schedule"}, "full", "standard")
         check(self.commit(MODULE.MODULE_SELECTOR, source.replace("if frontend:", "if not frontend:")),
@@ -1041,6 +1338,126 @@ class SelectModuleGateTest(unittest.TestCase):
         check(self.commit("monolith/deployment.py"), "build-registration", "backend-only")
         check(self.commit("other/frontend/src/App.vue"), "full", "standard")
 
+    def test_platform_suite_keeps_independent_commands_and_shared_inputs_separate(self):
+        self.base = self.commit(MODULE.MODULE_SELECTOR, SCRIPT.read_text())["ADDP_CI_HEAD"]
+        changed = MODULE.load_changed_gate(self.repository)
+        path = MODULE.CHANGE_SELECTOR
+        source = (self.repository / path).read_text()
+        output = self.repository / ".git" / "selection"
+
+        def check(event, expected):
+            output.write_text("")
+            env = event | {"GITHUB_OUTPUT": str(output)}
+            changed.select_platform_scope(self.repository, env)
+            MODULE.select_owner_go_runners(self.repository, env)
+            fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            self.assertEqual(fields["platform_checks"], expected)
+            self.assertEqual(fields.get("selector_suite"), "change-source" if expected == "selector" else None)
+            self.assertEqual(fields["frontend_scope"], "backend-only" if expected == "selector" else "standard")
+
+        self.commit("docs/spec/testing/CI与交付规范.md")
+        self.commit("scripts/ci/select-module-gate_test.py")
+        for flag in ("go_workspace", "runtime_jobs"):
+            name = f"select_{flag}"
+            marker = f"def {name}(repository: Path, environment: dict[str, str]) -> None:"
+            edit = source.replace(marker, marker + "\n    print('changed')")
+            self.assertNotEqual(edit, source)
+            event = self.commit(path, edit)
+            check(event, "selector")
+            check(event | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": self.base}, "selector")
+            check(event | {"ADDP_CI_EVENT": "schedule"}, "full")
+            # The independent selector still sees its own implementation change.
+            output.write_text("")
+            getattr(changed, name)(self.repository, event | {"GITHUB_OUTPUT": str(output)})
+            self.assertIn("go=true" if flag == "go_workspace" else "geopython_workflow=true",
+                          output.read_text().splitlines())
+            self.assertFalse(MODULE.scoped_selector_unchanged(
+                self.repository, self.base, event["ADDP_CI_HEAD"], path, consumer="platform-checks"))
+            check(self.commit(path, edit + f"\nshared = {name}\n"), "full")
+            check(self.commit(path, edit.replace(f"if args.{flag}:", f"if not args.{flag}:")), "full")
+            check(self.commit(path, edit.replace(marker, marker.replace(" -> None", " -> int"))), "full")
+        check(self.commit(path, edit.replace("print('changed')", "select_go_workspace(repository, environment)")), "full")
+        self.commit(path, edit)
+        check(self.commit("sample/backend/service.go"), "full")
+
+    def test_frontend_registration_routing_does_not_expand_business_matrix(self):
+        # Both forms use the upstream image detector and the same matrix command.
+        workflow = (SCRIPT.parents[2] / MODULE.PLATFORM_WORKFLOW).read_text()
+        prefix, rest = workflow.split("  frontend-ci-registration:\n", 1)
+        registrar, suffix = rest.split("  platform-consistency:\n", 1)
+        detector = workflow.split("      - name: Select image-only CI scope\n")[-1].split("\n\n", 1)[0]
+        detector = "      - name: Select image-only CI scope\n" + detector + "\n\n"
+        guard = " && needs.platform-build-scope.outputs.image_control != 'true'"
+        plain = registrar.replace(detector, "").replace(guard, "")
+        for key, value, original in (("EVENT", "'push'", "github.event_name"),
+                                     ("BEFORE", "github.sha", "github.event.before")):
+            plain = plain.replace("ADDP_CI_" + key + ": ${{ steps.image_control.outputs.only == 'true' && "
+                                  + value + " || " + original + " }}", "ADDP_CI_" + key + ": ${{ " + original + " }}")
+        legacy = plain.replace("      - name: Run Frontend CI registration", detector + "      - name: Run Frontend CI registration")
+        start, env = legacy.split("        id: frontends", 1)
+        env = env.replace("${{ github.event.before }}", "${{ steps.image_control.outputs.only == 'true' && github.sha || github.event.before }}")
+        env = env.replace("${{ github.event_name }}", "${{ steps.image_control.outputs.only == 'true' && 'push' || github.event_name }}")
+        old = start + "        id: frontends" + env
+        new = plain.replace("outputs.frontend_scope != 'backend-only'", "outputs.frontend_scope != 'backend-only'" + guard)
+
+        def version(job):
+            return prefix + "  frontend-ci-registration:\n" + job + "  platform-consistency:\n" + suffix
+
+        registration = (SCRIPT.parents[2] / MODULE.FRONTEND_REGISTRATION).read_text()
+        self.write(MODULE.FRONTEND_REGISTRATION, registration)
+        self.base = self.commit(MODULE.PLATFORM_WORKFLOW, version(old))["ADDP_CI_HEAD"]
+        self.write(MODULE.FRONTEND_REGISTRATION, registration.replace("if not matrix:", "if not matrix or not jobs:"))
+        event = self.commit(MODULE.PLATFORM_WORKFLOW, version(new))
+        for kind in ("pull_request", "push", "schedule"):
+            env = event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base}
+            self.assertFalse(MODULE.select_module(self.repository, "other", env, frontend=True)[0])
+        # A schedule can span both the guard move and an unrelated selector edit.
+        start, execution = version(new).split("        id: execution_online\n", 1)
+        combined = start + "        id: execution_online\n" + execution.replace(
+            "          ADDP_CI_GH_TOKEN:", "          ADDP_CI_PREVIOUS_TOKEN:", 1)
+        self.assertNotEqual(combined, version(new))
+        event = self.commit(MODULE.PLATFORM_WORKFLOW, combined)
+        self.assertTrue(MODULE.frontend_workflow_unchanged(self.repository, self.base, event["ADDP_CI_HEAD"]))
+        for kind in ("pull_request", "push", "schedule"):
+            env = event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base}
+            self.assertFalse(MODULE.select_module(self.repository, "other", env, frontend=True)[0])
+        for original, replacement in (
+            ("steps.selection.outputs.frontend_scope", "steps.selection.outputs.system"),
+            ("steps.image_control.outputs.only }}", "steps.execution_online.outputs.run }}"),
+            ("--select-execution-runner", "--other-runner"),
+            ("name: Find the last successful Platform schedule", "name: Changed baseline"),
+        ):
+            with self.subTest(change=original):
+                altered = combined.replace(original, replacement)
+                self.assertNotEqual(altered, combined)
+                head = self.commit(MODULE.PLATFORM_WORKFLOW, altered)["ADDP_CI_HEAD"]
+                self.assertFalse(MODULE.frontend_workflow_unchanged(self.repository, self.base, head))
+        self.commit(MODULE.PLATFORM_WORKFLOW, combined)
+        mixed = self.commit("other/frontend/src/view.js")
+        self.assertTrue(MODULE.select_module(self.repository, "other", mixed, frontend=True)[0])
+        self.assertFalse(MODULE.select_module(self.repository, "sample", mixed, frontend=True)[0])
+        for marker in ("github.event.before", "matrix.target", "steps.frontends.outputs.matrix", "github.event.pull_request.base.sha"):
+            with self.subTest(marker=marker):
+                broken = version(new).replace(marker, "wrong")
+                self.assertNotEqual(version(new), broken)
+                event = self.commit(MODULE.PLATFORM_WORKFLOW, broken)
+                self.assertTrue(MODULE.select_module(self.repository, "sample", event, frontend=True)[0])
+
+    def test_system_browser_filter_preserves_matrix_selection(self):
+        source = (SCRIPT.parents[2] / MODULE.FRONTEND_REGISTRATION).read_text()
+        self.base = self.commit(MODULE.FRONTEND_REGISTRATION, source)["ADDP_CI_HEAD"]
+        for old, new, expands in (
+            ("module-log-sources.e2e.js", "module-log-detail.e2e.js", False),
+            ('module == "system" and entry.get', 'module == "other" and entry.get', True),
+            ("selected.append(entry)", "selected.clear()", True),
+            ("def main()", "other = system_browser_entry\n\ndef main()", True),
+        ):
+            with self.subTest(old=old):
+                changed = source.replace(old, new)
+                self.assertNotEqual(source, changed)
+                env = self.commit(MODULE.FRONTEND_REGISTRATION, changed)
+                self.assertEqual(MODULE.select_module(self.repository, "other", env, frontend=True)[0], expands)
+
     def test_reuse_and_workspace_maintenance_preserves_real_frontend_inputs(self):
         registration = (SCRIPT.parents[2] / MODULE.FRONTEND_REGISTRATION).read_text()
         change = (self.repository / MODULE.CHANGE_SELECTOR).read_text()
@@ -1051,6 +1468,9 @@ class SelectModuleGateTest(unittest.TestCase):
         self.commit(MODULE.FRONTEND_REGISTRATION, registration.replace(
             '    gates = {title:', '    print("lookup")\n    gates = {title:', 1))
         self.commit("scripts/ci/check-frontend-ci-registration_test.py")
+        changed = MODULE.load_changed_gate(self.repository)
+        self.assertTrue(changed.selector_checks_only(self.repository, self.base, self.head,
+                                                     changed.changed_files_between(self.repository, self.base, self.head)))
         marker = "def select_go_workspace(repository: Path, environment: dict[str, str]) -> None:"
         event = self.commit(MODULE.CHANGE_SELECTOR, change.replace(marker, marker + "\n    print('workspace')"))
         for kind in ("pull_request", "push", "schedule"):
@@ -1112,6 +1532,76 @@ class SelectModuleGateTest(unittest.TestCase):
                                                self.base, event["ADDP_CI_HEAD"])
         self.assertIn(path, changed)
 
+    def test_go_workspace_ignores_only_independent_platform_scope(self):
+        self.base = self.commit(MODULE.MODULE_SELECTOR, SCRIPT.read_text())["ADDP_CI_HEAD"]
+        path = MODULE.CHANGE_SELECTOR
+        source = (self.repository / path).read_text()
+        changed = MODULE.load_changed_gate(self.repository)
+        output = self.repository / ".git" / "workspace"
+
+        def check(event, go, cdc):
+            output.write_text("")
+            changed.select_go_workspace(self.repository, event | {"GITHUB_OUTPUT": str(output)})
+            self.assertEqual(output.read_text().splitlines(), [f"go={go}", f"cdc={cdc}"])
+
+        marker = "def select_platform_scope(repository: Path, environment: dict[str, str]) -> None:"
+        edited = source.replace(marker, marker + "\n    print('platform only')")
+        event = self.commit(path, edited)
+        self.assertFalse(changed.selector_checks_only(self.repository, self.base, self.head, [path]))
+        for kind in ("pull_request", "push", "schedule"):
+            check(event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base,
+                           "ADDP_CI_SCHEDULE_BASE": self.base}, "false", "false")
+        check(self.commit(path, edited + "\nshared = select_platform_scope\n"), "true", "true")
+        check(self.commit(path, edited.replace("if args.go_workspace:", "if not args.go_workspace:")), "true", "true")
+        runtime = marker.replace("select_platform_scope", "select_runtime_jobs")
+        edited = source.replace(runtime, runtime + "\n    print('runtime only')")
+        self.assertNotEqual(edited, source)
+        event = self.commit(path, edited)
+        for kind in ("pull_request", "push", "schedule"):
+            check(event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base,
+                           "ADDP_CI_SCHEDULE_BASE": self.base}, "false", "false")
+        check(self.commit(path, edited + "\nshared = select_runtime_jobs\n"), "true", "true")
+        check(self.commit(path, edited.replace("if args.runtime_jobs:", "if not args.runtime_jobs:")), "true", "true")
+        cli = source.replace("if args.runtime_paths:", "if args.runtime_paths:\n            print('shell only')")
+        self.assertNotEqual(cli, source)
+        event = self.commit(path, cli)
+        for kind in ("pull_request", "push", "schedule"):
+            check(event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base,
+                           "ADDP_CI_SCHEDULE_BASE": self.base}, "false", "false")
+        check(event | {"ADDP_CI_EVENT": "schedule"}, "true", "true")
+        check(self.commit(path, cli.replace("if args.runtime_paths:", "if not args.runtime_paths:")), "true", "true")
+        check(self.commit(path, cli.replace("if args.go_workspace:", "if not args.go_workspace:")), "true", "true")
+        self.commit(path, edited.replace("if args.runtime_paths:", "if args.runtime_paths:\n            print('shell only')"))
+        check(self.commit("transfer/connect/test/SourceLeaseProbe.java"), "false", "true")
+        check(self.commit("sample/backend/service.go"), "true", "true")
+
+    def test_module_ignores_frontend_comparison_only_inside_frontend_branch(self):
+        source = SCRIPT.read_text()
+        self.base = self.commit(MODULE.MODULE_SELECTOR, source)["ADDP_CI_HEAD"]
+        marker = "def frontend_workflow_unchanged(repository: Path, base: str, head: str) -> bool:"
+        self.assertIn(marker, source)
+        changed = source.replace(marker, marker + "\n    print('frontend comparison')")
+        event = self.commit(MODULE.MODULE_SELECTOR, changed)
+        for kind in ("pull_request", "push", "schedule"):
+            env = event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base}
+            self.assertFalse(MODULE.select_module(self.repository, "agent", env)[0])
+        event = self.commit(MODULE.MODULE_SELECTOR, changed + "\nshared = frontend_workflow_unchanged\n")
+        self.assertTrue(MODULE.select_module(self.repository, "agent", event)[0])
+        self.write(MODULE.MODULE_SELECTOR, changed)
+        event = self.commit("agent/backend/worker.py")
+        self.assertTrue(MODULE.select_module(self.repository, "agent", event)[0])
+
+    def test_runtime_self_filter_cannot_remove_business_inputs(self):
+        path = MODULE.CHANGE_SELECTOR
+        source = (self.repository / path).read_text()
+        marker = 'matches.remove(selector_path)' if 'matches.remove(selector_path)' in source else (
+            'files.remove("scripts/test/changed-gate.py")')
+        self.assertIn(marker, source)
+        for replacement in ("pass", 'files.remove("engines/math-workflow/api_server.py")'):
+            event = self.commit(path, source.replace(marker, replacement))
+            self.assertFalse(MODULE.scoped_selector_unchanged(
+                self.repository, self.base, event["ADDP_CI_HEAD"], path, consumer="runtime"))
+
     def test_runtime_retains_shared_inputs_and_ignores_only_other_commands(self):
         self.base = self.commit(MODULE.MODULE_SELECTOR, SCRIPT.read_text())["ADDP_CI_HEAD"]
         path = MODULE.CHANGE_SELECTOR
@@ -1123,6 +1613,25 @@ class SelectModuleGateTest(unittest.TestCase):
             output.write_text("")
             changed.select_runtime_jobs(self.repository, event | {"GITHUB_OUTPUT": str(output)})
             return {line.split("=")[0] for line in output.read_text().splitlines() if line.endswith("=true")}
+
+        parser = source.replace("scripts/test/[a-z0-9-]+-gate", "scripts/test/[a-z0-9_-]+-gate", 1)
+        self.assertNotEqual(source, parser)
+        parser = parser.replace("for recipe in TEST_RECIPE.finditer(source):",
+                                "TEST_RECIPE.fullmatch(source)\n        for recipe in TEST_RECIPE.finditer(source):")
+        event = self.commit(path, parser)
+        for kind in ("pull_request", "push", "schedule"):
+            scoped = event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base}
+            self.assertEqual(set(), selected(scoped))
+            self.assertFalse(MODULE.select_module(self.repository, "other", scoped, frontend=True)[0])
+        shared = self.commit(path, parser + "\nshared = TEST_RECIPE\n")
+        self.assertEqual(RUNTIME_JOBS, selected(shared))
+        self.assertTrue(MODULE.select_module(self.repository, "other", shared, frontend=True)[0])
+        self.commit(path, parser)
+        original = (self.repository / "Makefile").read_text()
+        mixed = self.commit("Makefile", original + "SHELL := /bin/bash\n")
+        self.assertEqual(RUNTIME_JOBS, selected(mixed))
+        self.assertTrue(MODULE.select_module(self.repository, "other", mixed, frontend=True)[0])
+        self.commit("Makefile", original)
 
         def edit(function):
             marker = f"def {function}(repository: Path, environment: dict[str, str]) -> None:"
@@ -1142,8 +1651,31 @@ class SelectModuleGateTest(unittest.TestCase):
         event = self.commit(path, cli.replace("if args.runtime_paths:", "if not args.runtime_paths:"))
         self.assertEqual(RUNTIME_JOBS, selected(event))
         self.assertTrue(MODULE.select_module(self.repository, "other", event, frontend=True)[0])
+        runtime, rest = source.split("def select_go_workspace(", 1)
+        for marker, expected in (
+            ("scripts/dev/jupyter-env.sh", {"jupyter"}),
+            ("scripts/dev/document-workflow.sh", {"document_workflow"}),
+            ("scripts/dev/gdal-env.sh", {"ai_workflow", "geopython_workflow", "raster_mosaic_runtime"}),
+            ("engines/spark-workflow/*", {"spark_workflow"}),
+            ("scripts/test/supermap-sgm-*.py", {"supermap_workflow"}),
+            ("test-pointcloud-native", {"pointcloud_workflow"}),
+            ("test-engines-supermap-sgm", RUNTIME_JOBS),
+            ("business/testdata/netcdf4/", {"geopython_workflow"}),
+            ("common-python/*", RUNTIME_JOBS),
+        ):
+            with self.subTest(marker=marker):
+                self.assertIn(marker, source)
+                event = self.commit(path, runtime.replace(marker, marker + "-changed") + "def select_go_workspace(" + rest)
+                for kind in ("pull_request", "push", "schedule"):
+                    self.assertEqual(expected, selected(event | {
+                        "ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base,
+                    }))
+        event = self.commit(path, source.replace('"math-workflow": ()', '"math-workflow": tuple()'))
+        self.assertEqual(RUNTIME_JOBS, selected(event))
+        self.commit(path, source.replace("scripts/dev/jupyter-env.sh", "scripts/dev/environment.sh", 1))
+        self.assertEqual({"jupyter", "math_workflow"}, selected(self.commit("engines/math-workflow/api_server.py")))
         self.commit(path, source)
-        self.assertEqual({"math_workflow"}, selected(self.commit("engines/math-workflow/api_server.py")))
+        self.assertEqual({"math_workflow"}, selected(self.commit("engines/math-workflow/api_server.py", "second edit")))
         self.assertEqual(RUNTIME_JOBS, selected(edit("select_runtime_jobs")))
         self.assertEqual(RUNTIME_JOBS, selected(self.commit(path, source.replace("if args.runtime_jobs:", "if not args.runtime_jobs:"))))
         self.assertEqual(RUNTIME_JOBS, selected(self.commit(path, source + "\nshared = True\n")))
@@ -1738,6 +2270,74 @@ class SelectModuleGateTest(unittest.TestCase):
                 self.assertTrue(select(positive))
                 positive_base = positive["ADDP_CI_HEAD"]
 
+    def test_frontend_wrapper_preserves_go_and_cdc_consumers(self):
+        self.write(MODULE.MODULE_SELECTOR, SCRIPT.read_text())
+        changed = MODULE.load_changed_gate(self.repository)
+        output = self.repository / ".git" / "job-scopes"
+        shell = "test-%-frontend: SHELL := /bin/bash scripts/utils/node-runtime.sh --frontend\n"
+        base = ("test-go:\n\t@go test ./...\n\ntest-transfer-cdc-source-guard:\n\t@javac Receiver.java\n")
+        self.base = self.commit("Makefile", base)["ADDP_CI_HEAD"]
+        self.commit("scripts/dev/node-dependencies.sh")
+        event = self.commit("Makefile", base + shell)
+
+        def check(event, go, cdc):
+            output.write_text("")
+            changed.select_go_workspace(self.repository, event | {"GITHUB_OUTPUT": str(output)})
+            self.assertEqual(output.read_text().splitlines(), [f"go={go}", f"cdc={cdc}"])
+
+        for kind in ("pull_request", "push", "schedule"):
+            check(event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base,
+                           "ADDP_CI_SCHEDULE_BASE": self.base}, "false", "false")
+        check(event | {"ADDP_CI_EVENT": "schedule"}, "true", "true")
+        check(self.commit("Makefile", base + shell + "SHELL := /bin/sh\n"), "true", "true")
+        check(self.commit("Makefile", base + shell.replace("test-%-frontend", "test-%")), "true", "true")
+        self.commit("Makefile", base + shell)
+        check(self.commit("transfer/connect/test/SourceLeaseProbe.java"), "false", "true")
+        check(self.commit("sample/backend/service.go"), "true", "true")
+        self.base = self.commit("sample/backend/fixture_test.go", 'const input = "start.sh"')["ADDP_CI_HEAD"]
+        check(self.commit("scripts/dev/start.sh"), "true", "false")
+        self.base = self.head
+        check(self.commit("scripts/dev/new-build-step.sh"), "true", "false")
+        for extra in ("test-go: test-other-frontend", "test-go:\n\t@$(MAKE) test-sql-pool-online-runner"):
+            dependency = base.replace("test-go:", extra)
+            self.base = self.commit("Makefile", dependency)["ADDP_CI_HEAD"]
+            check(self.commit("Makefile", dependency + shell), "true", "true")
+
+    def test_direct_execution_ignores_only_isolated_frontend_make_commands(self):
+        gate = "common-spark-table"
+        target = f"test-{gate}"
+        script = f"scripts/test/{gate}-gate.sh"
+        self.write(script, (SCRIPT.parents[2] / script).read_text())
+        command = "cd console/frontend && npm exec -- playwright test e2e/online/pool.spec.js --list"
+        shell = "test-%-frontend: SHELL := /bin/bash scripts/utils/node-runtime.sh --frontend\n"
+        base = (f"{target}:\n\t@bash {script}\n\n"
+                f"test-sql-pool-online-runner: check-node-runtime\n\t@{command}\n\n"
+                "test-other-frontend: check-node-runtime\n\t@npm test\n")
+        self.base = self.commit("Makefile", base)["ADDP_CI_HEAD"]
+        wrapped = base.replace(command, f"bash scripts/utils/node-runtime.sh --frontend -c '{command}'")
+        after = wrapped + "# Frontend only\n" + shell
+
+        def selected(event):
+            return MODULE.select_module(self.repository, "common", event, t2_gate=gate, t2_execution_inputs=True)[0]
+
+        event = self.commit("Makefile", after)
+        for kind in ("pull_request", "push", "schedule"):
+            self.assertFalse(selected(self.prepare_release(event | {
+                "ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base,
+            })))
+        self.assertTrue(MODULE.select_module(self.repository, "other", event, frontend=True)[0])
+        self.assertTrue(selected(event | {"ADDP_CI_FORCE": "true"}))
+        self.assertTrue(selected({"ADDP_CI_EVENT": "workflow_dispatch"}))
+        for unsafe in (after + "SHELL := /bin/bash\n", after.replace("test-%-frontend:", "test-%:"),
+                       after.replace(script, script + " --other"), after.replace("--list", "--changed"),
+                       after.replace(shell, shell.rstrip() + " $(shell echo side-effect)\n"),
+                       after.replace("check-node-runtime", "test-extra")):
+            with self.subTest(edit=unsafe):
+                self.assertTrue(selected(self.commit("Makefile", unsafe)))
+        self.assertFalse(selected(self.commit("Makefile", wrapped)))
+        self.assertTrue(selected(self.commit("engines/spark-workflow/spark_dependencies.py")))
+        self.assertTrue(selected(self.commit(script, "# ADDP_T2_INPUT_FILES=Makefile\n")))
+
     def test_hdfs_execution_selects_its_declared_publication_and_format_inputs(self) -> None:
         gate = "common-hdfs"
         runner = f"scripts/test/{gate}-gate.sh"
@@ -1768,8 +2368,9 @@ class SelectModuleGateTest(unittest.TestCase):
             base = self.commit(path, (SCRIPT.parents[2] / path).read_text())["ADDP_CI_HEAD"]
 
         def selected(env):
+            selection = self.prepare_release(env)
             return {gate for gate in gates if MODULE.select_module(
-                self.repository, gate.split("-")[0], env | {"ADDP_CI_RELEASE_SELECTION": "true"},
+                self.repository, gate.split("-")[0], selection,
                 t2_gate=gate, t2_execution_inputs=gate in redis)[0]}
 
         self.push("business/scripts/online-raster-profile-curvature-fixture.py")
@@ -1825,8 +2426,9 @@ class SelectModuleGateTest(unittest.TestCase):
         self.base = self.commit(path, workflow)["ADDP_CI_HEAD"]
 
         def selected(env):
+            selection = self.prepare_release(env)
             return {gate for gate in gates if MODULE.select_module(
-                self.repository, gate.split("-")[0], env | {"ADDP_CI_RELEASE_SELECTION": "true"},
+                self.repository, gate.split("-")[0], selection,
                 t2_gate=gate, t2_execution_inputs=True,
             )[0]}
 
@@ -2036,6 +2638,20 @@ class SelectModuleGateTest(unittest.TestCase):
                 )
                 self.assertEqual("run=true\n", output.read_text(encoding="utf-8"))
 
+    def selected_platform_python(self, env):
+        return {name for name in MODULE.PLATFORM_PYTHON_JOBS if MODULE.select_module(
+            self.repository, name, env | {"ADDP_CI_BACKEND_SELECTION": str(name != "common-python").lower()},
+        )[0]}
+
+    def assert_python_control_isolated(self, event):
+        for kind in ("pull_request", "push", "schedule"):
+            with self.subTest(kind=kind):
+                env = event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base}
+                self.assertEqual(set(), self.selected_platform_python(env))
+        unbased = event | {"ADDP_CI_EVENT": "schedule"}
+        self.assertEqual(set(MODULE.PLATFORM_PYTHON_JOBS), self.selected_platform_python(unbased))
+        self.assertEqual({"copilot"}, self.selected_platform_python(self.commit("copilot/backend/worker.py")))
+
     def test_platform_python_ignores_shell_path_output_but_keeps_shared_inputs(self):
         self.commit("common-python/pyproject.toml", "[project]\nname='common-python'\n")
         self.base = self.commit("copilot/backend/requirements.txt", "PyYAML\n")["ADDP_CI_HEAD"]
@@ -2044,21 +2660,27 @@ class SelectModuleGateTest(unittest.TestCase):
         self.commit("scripts/ci/check-build-registration.py")
         event = self.commit(MODULE.CHANGE_SELECTOR, cli)
 
-        def selected(env):
-            return {name for name in MODULE.PLATFORM_PYTHON_JOBS if MODULE.select_module(
-                self.repository, name, {**env, "ADDP_CI_BACKEND_SELECTION": str(name != "common-python").lower()},
-            )[0]}
-
-        for kind in ("pull_request", "push", "schedule"):
-            with self.subTest(kind=kind):
-                self.assertEqual(set(), selected({**event, "ADDP_CI_EVENT": kind,
-                                                  "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base}))
-        self.assertEqual(set(MODULE.PLATFORM_PYTHON_JOBS), selected({**event, "ADDP_CI_EVENT": "schedule"}))
-        self.assertEqual({"copilot"}, selected(self.commit("copilot/backend/worker.py")))
+        self.assert_python_control_isolated(event)
         shared = cli.replace("if standalone_package_only(repository, files, base, head):",
                              "if files and standalone_package_only(repository, files, base, head):")
         self.assertNotEqual(cli, shared)
-        self.assertEqual(set(MODULE.PLATFORM_PYTHON_JOBS), selected(self.commit(MODULE.CHANGE_SELECTOR, shared)))
+        self.assertEqual(set(MODULE.PLATFORM_PYTHON_JOBS), self.selected_platform_python(self.commit(MODULE.CHANGE_SELECTOR, shared)))
+
+    def test_platform_python_ignores_image_evidence_only(self):
+        self.commit("common-python/pyproject.toml", "[project]\nname='common-python'\n")
+        self.commit("copilot/backend/requirements.txt", "PyYAML\n")
+        image = "scripts/ci/select-image-services.py"
+        original = (SCRIPT.parents[2] / image).read_text()
+        self.base = self.commit(image, original)["ADDP_CI_HEAD"]
+        updated = original.replace('names = [*RUNTIME_SUITES,', 'names = [*RUNTIME_SUITES, "extra-job",', 1)
+        self.assertNotEqual(updated, original)
+        self.commit("scripts/ci/select-image-services_test.py")
+        event = self.commit(image, updated)
+
+        self.assert_python_control_isolated(event)
+        for edit in (updated.replace("if args.image_control_scope:", "if not args.image_control_scope:"),
+                     updated.replace("return registrations", "return []", 1), updated + "\ninvalid !"):
+            self.assertEqual(set(MODULE.PLATFORM_PYTHON_JOBS), self.selected_platform_python(self.commit(image, edit)))
 
     def test_platform_python_filter_only_affects_module_selection(self):
         source = SCRIPT.read_text()
@@ -2152,6 +2774,31 @@ class SelectModuleGateTest(unittest.TestCase):
                     }
                     outputs = selected_outputs(registration=not backend_only)
                     self.assertEqual(outputs, {key: str(key in expected).lower() for key in keys})
+
+            covered = self.push("common/client/transfer_cdc_covered.go")
+            summary = Path(work) / "summary"
+            covered.update(GITHUB_REF="refs/heads/main", GITHUB_STEP_SUMMARY=str(summary),
+                           ADDP_CI_PR_BASE=covered["ADDP_CI_BEFORE"],
+                           ADDP_CI_PR_system_go="url/system", ADDP_CI_PR_connect="url/connect")
+            for updates, expected in (
+                ({}, {"develop", "transfer"}),
+                ({"ADDP_CI_PR_connect": ""}, {"develop", "transfer", "connect"}),
+                ({"ADDP_CI_PR_system_go": ""}, go_jobs),
+                ({"ADDP_CI_BEFORE": "0" * 40}, keys),
+                ({"GITHUB_REF": "refs/heads/other"}, keys),
+                ({"ADDP_CI_EVENT": "pull_request"}, keys),
+                ({"ADDP_CI_EVENT": "schedule"}, keys),
+                ({"ADDP_CI_EVENT": "workflow_dispatch"}, keys),
+            ):
+                with self.subTest(coverage=updates):
+                    summary.unlink(missing_ok=True)
+                    result = select(covered | updates)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                    self.assertEqual({key for key in keys if outputs[key] == "true"}, expected)
+                    report = summary.read_text() if summary.exists() else ""
+                    for key in ("system", "connect"):
+                        self.assertEqual("url/" + key in report, key not in expected)
 
             release_change = self.push("scripts/prod/release-images.py")
             release_change["ADDP_CI_PR_BASE"] = release_change["ADDP_CI_BEFORE"]
@@ -2519,6 +3166,41 @@ class SelectModuleGateTest(unittest.TestCase):
             self.repository, base, shared["ADDP_CI_HEAD"],
         ))
 
+    def test_console_scope_is_private_to_the_exact_frontend_caller(self):
+        source = SCRIPT.read_text()
+        self.base = self.commit(MODULE.MODULE_SELECTOR, source)["ADDP_CI_HEAD"]
+        caller = 'if module_name == "console":'
+        for updated, expected in (
+            (source.replace('"""Console mounts', '"""Only Console mounts'), False),
+            (source.replace(caller, 'if module_name != "console":'), True),
+            (source + "\nextra_consumer = console_frontend_inputs\n", True),
+        ):
+            self.assertNotEqual(source, updated)
+            change = self.commit(MODULE.MODULE_SELECTOR, updated)
+            self.assertEqual(expected, MODULE.select_module(self.repository, "other", change, frontend=True)[0])
+
+    def test_console_keeps_mounted_modules_but_not_their_private_browser_specs(self):
+        for owner in ("system", "manager", "develop", "console"):
+            self.write(f"{owner}/frontend/package.json", "{}")
+        self.base = self.commit("docs/browser.md")["ADDP_CI_HEAD"]
+        for owner, spec in (("system", "module-runtime-logs.e2e.js"), ("manager", "netcdf-preview.spec.js"),
+                            ("develop", "query-workbench.spec.mjs")):
+            event = self.commit(f"{owner}/frontend/e2e/{spec}")
+            self.assertTrue(MODULE.select_module(self.repository, owner, event, frontend=True)[0])
+            self.assertFalse(MODULE.select_module(self.repository, "console", event, frontend=True)[0])
+        with patch.object(MODULE, "frontend_literal_consumers", return_value=None):
+            self.assertTrue(MODULE.select_module(self.repository, "console", event, frontend=True)[0])
+        for path in ("system/frontend/e2e/module-query.fixture.js", "manager/frontend/src/preview.vue",
+                     "develop/frontend/e2e/online/acceptance.spec.js", "console/frontend/src/page.js"):
+            self.write(path)
+            mixed = self.commit_files(self.repository)
+            self.assertTrue(MODULE.select_module(self.repository, "console", event | {"ADDP_CI_HEAD": mixed}, frontend=True)[0])
+            (self.repository / path).unlink()
+        reference = "console/frontend/e2e/navigation.spec.js"
+        self.base = self.commit(reference, "import '../../../system/frontend/e2e/module-runtime-logs.e2e'")["ADDP_CI_HEAD"]
+        used = self.commit("system/frontend/e2e/module-runtime-logs.e2e.js", "updated")
+        self.assertTrue(MODULE.select_module(self.repository, "console", used, frontend=True)[0])
+
     def test_engine_approval_helper_selects_current_and_former_frontend_consumers(self) -> None:
         source = MODULE.ENGINE_APPROVAL_SOURCE
         helper = "export function readApproval() { return true }\n"
@@ -2600,5 +3282,25 @@ class SelectModuleGateTest(unittest.TestCase):
         self.assertTrue(MODULE.select_module(self.repository, "develop", event, frontend=True)[0])
 
 
+def run_group(names):
+    # Tests patch the process environment and imported modules. Each group
+    # needs its own interpreter and fixture repository.
+    return subprocess.run(
+        [sys.executable, str(Path(__file__).resolve()), *names],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+
+
 if __name__ == "__main__":
-    unittest.main()
+    if len(sys.argv) > 1 or (os.cpu_count() or 1) < 2:
+        unittest.main()
+    suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
+    names = [case.id().removeprefix("__main__.") for group in suite for case in group]
+    if len(names) < 2:
+        unittest.main()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(run_group, (names[::2], names[1::2])))
+    for result in results:
+        sys.stderr.write(result.stdout)
+    if any(result.returncode for result in results):
+        sys.exit(1)

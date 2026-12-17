@@ -188,6 +188,8 @@ func SetupRouter(db *gorm.DB, cfg *config.Config, redisClient *redis.Client, mod
 		if err != nil {
 			panic("invalid System fulfillment credential configuration")
 		}
+		// Tenant initialization changes this principal across all tenants. Meta owner reads cannot replay a rejected request.
+		tokens.SetAuthorizationVersionReader(runtime.Repository.ServiceAuthorizationVersion)
 		developFileAuthorization.SetOwnerReader(commonClient.NewDevelopClient(cfg.DevelopServiceURL, tokens, nil))
 		fulfillmentService.WithFulfillmentBasisReader(commonClient.NewCatalogFulfillmentClient(cfg.CatalogServiceURL, tokens, nil))
 		metaClient := commonClient.NewMetaClient(cfg.MetaServiceURL, tokens)

@@ -25,7 +25,19 @@ func (w *ProjectionWork) Boundary() execution.InternalTaskScope {
 		Revision: strconv.FormatUint(w.Revision.Revision, 10), Digest: w.Revision.Digest, Generation: w.Projection.Generation}
 }
 
-func (r *RevisionRepository) ClaimProjection(ctx context.Context, owner string, duration time.Duration) (*execution.Lease, error) {
+func (r *RevisionRepository) PollProjection(ctx context.Context, owner string, duration time.Duration) (*execution.Lease, error) {
+	// This unlocked read only skips an empty poll. Recovery and claim still
+	// recheck ownership and eligibility under their original locks.
+	var active int
+	if err := r.db.WithContext(ctx).Model(&execution.TaskExecution{}).Select("1").
+		Where("module = ? AND source = ? AND task_type = ?", models.Module, models.Module, models.ProjectionTaskType).
+		Where("status = ? OR (status = ? AND execution_authorization_id IS NOT NULL)", execution.ExecutionStatusRunning, execution.ExecutionStatusPending).
+		Limit(1).Find(&active).Error; err != nil || active == 0 {
+		return nil, err
+	}
+	if err := r.recoverProjections(ctx); err != nil {
+		return nil, err
+	}
 	var lease *execution.Lease
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var err error
@@ -214,7 +226,7 @@ func (r *RevisionRepository) ProjectionTerminal(ctx context.Context, lease execu
 	return execution.AttemptIsTerminal(ctx, r.db, lease)
 }
 
-func (r *RevisionRepository) RecoverProjections(ctx context.Context) error {
+func (r *RevisionRepository) recoverProjections(ctx context.Context) error {
 	// Discovery takes no row lock. Each candidate is revalidated with the
 	// normal owner lock order; no side effects are retried on lease expiry.
 	var items []execution.TaskExecution
