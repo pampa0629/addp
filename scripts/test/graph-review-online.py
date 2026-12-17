@@ -7,7 +7,12 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+import sys
 from pathlib import Path
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from scripts.test import online_browser
 
 PERMISSIONS = {"graph.graph.read", "graph.review.read", "graph.review.approve", "graph.review.reject", "graph.review.update"}
 MATERIAL = "ADDP Hosted review fixture/v1"
@@ -67,7 +72,7 @@ def browser(suite, expected):
     screenshots = [artifacts / f"graph-review-{phase}-console.png" for phase in ("pending", "modified", "partial-failure")]
     for path in [output, visual, *screenshots]:
         path.unlink(missing_ok=True)
-    environment = {key: value for key, value in os.environ.items() if not key.endswith(("_ACCESS_TOKEN", "_USERNAME", "_PASSWORD"))}
+    environment = online_browser.browser_env(os.environ)
     environment.update(ADDP_ONLINE_GRAPH_REVIEW_USERNAME=env("ADDP_ONLINE_GRAPH_REVIEW_USERNAME"),
                        ADDP_ONLINE_GRAPH_REVIEW_PASSWORD=env("ADDP_ONLINE_GRAPH_REVIEW_PASSWORD"),
                        ADDP_ONLINE_GRAPH_REVIEW_EXPECTATIONS=json.dumps(expected), ADDP_ONLINE_GRAPH_REVIEW_REPORT=str(output))

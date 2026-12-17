@@ -868,7 +868,7 @@ test('ordinary-user queries and Manager export preserve protection diagnostics a
     for await (const chunk of stream) chunks.push(chunk)
     const rows = JSON.parse(execFileSync('python3', ['-c',
       'import csv, io, json, sys; print(json.dumps(list(csv.DictReader(io.StringIO(sys.stdin.buffer.read().decode("utf-8-sig"))))))'
-    ], { input: Buffer.concat(chunks), encoding: 'utf8' }))
+    ], { env: { PATH: process.env.PATH }, input: Buffer.concat(chunks), encoding: 'utf8' }))
     expect(rows).toHaveLength(5)
     expect(rows.map(row => String(row.id)).sort()).toEqual(['1', '2', '3', '4', '5'])
     for (const row of rows) {

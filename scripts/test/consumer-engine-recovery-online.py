@@ -14,6 +14,10 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from scripts.test.online_browser import USER_API, browser_env, ENGINE, fixture_control
+
 
 class SuiteError(RuntimeError):
     pass
@@ -144,19 +148,23 @@ def validate_browser_report(report: object, environment: dict[str, str]) -> dict
 def run_browser(repository: Path, environment: dict[str, str]) -> dict[str, object]:
     artifact_dir = Path(environment["ADDP_ONLINE_ARTIFACT_DIR"])
     report_path = artifact_dir / "consumer-engine-recovery-browser.json"
-    browser_environment = dict(environment)
-    browser_environment["ADDP_ONLINE_REPOSITORY"] = str(repository)
-    result = subprocess.run(
-        [
-            "npm", "exec", "--", "playwright", "test",
-            "--config=playwright.online.config.js",
-            "e2e/online/consumer-engine-recovery.spec.js",
-        ],
-        cwd=repository / "console/frontend",
-        env=browser_environment,
-        text=True,
-        capture_output=True,
+    browser_environment = browser_env(
+        environment, *USER_API, "ADDP_ONLINE_TEST_ENGINE_ID", "ADDP_ONLINE_TEST_ENGINE_NAME",
     )
+    browser_environment["ADDP_ONLINE_REPOSITORY"] = str(repository)
+    with fixture_control(repository, environment, ENGINE) as control:
+        browser_environment["ADDP_ONLINE_FIXTURE_CONTROL"] = control
+        result = subprocess.run(
+            [
+                "npm", "exec", "--", "playwright", "test",
+                "--config=playwright.online.config.js",
+                "e2e/online/consumer-engine-recovery.spec.js",
+            ],
+            cwd=repository / "console/frontend",
+            env=browser_environment,
+            text=True,
+            capture_output=True,
+        )
     if result.stdout:
         print(result.stdout, end="" if result.stdout.endswith("\n") else "\n")
     if result.stderr:

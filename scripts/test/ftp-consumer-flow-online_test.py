@@ -1294,20 +1294,23 @@ class FTPConsumerTest(unittest.TestCase):
             def browser_command(args, *, cwd, env):
                 observations['engine_credential'] = 'ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN' in env
                 observations['source_credential'] = 'ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN' in env
-                observations['consumer_credential'] = env.get('ADDP_ONLINE_TEST_USER_ACCESS_TOKEN') == 'consumer-test-token'
+                observations['consumer_token'] = 'ADDP_ONLINE_TEST_USER_ACCESS_TOKEN' in env
+                observations['consumer_login'] = (env.get('ADDP_ONLINE_TEST_USER_USERNAME'), env.get('ADDP_ONLINE_TEST_USER_PASSWORD'))
                 Path(env['ADDP_ONLINE_FTP_BROWSER_REPORT']).write_text('{}')
                 return SimpleNamespace(returncode=0)
 
             with patch.dict(os.environ, ADDP_ONLINE_ARTIFACT_DIR=directory,
                             ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN='engine-test-token',
                             ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN='source-test-token',
+                            ADDP_ONLINE_TEST_USER_USERNAME='test-reader', ADDP_ONLINE_TEST_USER_PASSWORD='test-login',
                             ADDP_ONLINE_TEST_USER_ACCESS_TOKEN='consumer-test-token'), \
                     patch.object(M.subprocess, 'run', side_effect=browser_command), \
                     patch.object(M, 'validate_browser_report') as validate:
                 M.run_browser({'run_id': 'owned-run'})
             self.assertFalse(observations['engine_credential'])
             self.assertFalse(observations['source_credential'])
-            self.assertTrue(observations['consumer_credential'])
+            self.assertFalse(observations['consumer_token'])
+            self.assertEqual(observations['consumer_login'], ('test-reader', 'test-login'))
             validate.assert_called_once_with({}, {'run_id': 'owned-run'}, Path(directory))
 
     def test_model_grants_use_distinct_user_and_server_snapshot_then_revoke_exact_commands(self):

@@ -87,7 +87,7 @@ test('platform node resources through real Console password MFA and Monitor ifra
     // Use a fresh TOTP time step, never replay the API phase's code or alter the clock.
     await new Promise(done => setTimeout(done, 30_000 - Date.now() % 30_000 + 150))
     const code = execFileSync('python3', ['-c', 'import importlib,os,time; print(importlib.import_module("scripts.test.platform-node-metrics-online").totp(os.environ["ADDP_BROWSER_TOTP"], time.time()))'], {
-      cwd: repository, env: { ...process.env, ADDP_BROWSER_TOTP: process.env[prefix + '_TOTP'] }, encoding: 'utf8'
+      cwd: repository, env: { PATH: process.env.PATH, ADDP_BROWSER_TOTP: process.env[prefix + '_TOTP'] }, encoding: 'utf8'
     }).trim()
     const mfaResponse = target.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/system/auth/mfa-verifications')
     await target.locator('input[autocomplete="one-time-code"]').fill(code)

@@ -26,6 +26,8 @@ import urllib.request
 from importlib import import_module
 from pathlib import Path
 
+from scripts.test.online_browser import browser_env
+
 API = import_module('scripts.utils.online-api')
 PREFLIGHT = import_module('scripts.test.online-preflight')
 ROOT = Path(__file__).resolve().parents[2]
@@ -654,7 +656,7 @@ class Scenario:
     def run_browser_case(self, title, receipt_name, proofs, roles, include_target=False):
         receipt = Path(self.env['ADDP_ONLINE_ARTIFACT_DIR'])/receipt_name
         require(not receipt.exists(), 'browser evidence path must be new')
-        env = {key: value for key, value in self.env.items() if not key.startswith('ADDP_ONLINE_GOV_')}
+        env = browser_env(self.env, 'ADDP_ONLINE_GOV_AUDIT_ID')
         for role in roles:
             for key, value in self.credentials[role].items():
                 env[f'ADDP_ONLINE_GOV_{role.upper()}_{key.upper()}'] = value

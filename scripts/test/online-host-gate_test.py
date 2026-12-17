@@ -26,6 +26,7 @@ class OnlineHostGateTest(unittest.TestCase):
         self.command_log = self.external / "commands.log"
         self.background_pids = self.external / "background-pids"
         (self.repository / "scripts/test").mkdir(parents=True)
+        shutil.copy2(SCRIPT.with_name("online_browser.py"), self.repository / "scripts/test")
         (self.repository / "scripts/infra").mkdir(parents=True)
         (self.repository / "scripts/dev").mkdir(parents=True)
         (self.repository / "business/scripts").mkdir(parents=True)
@@ -263,6 +264,8 @@ class OnlineHostGateTest(unittest.TestCase):
 
     def _write_executable(self, relative: str, content: str) -> None:
         path = self.repository / relative
+        if relative == "npm" or relative.startswith("business/scripts/"):
+            content = content.replace('$ADDP_TEST_COMMAND_LOG', str(self.command_log))
         path.write_text(content, encoding="utf-8")
         path.chmod(0o755)
 
@@ -308,15 +311,24 @@ class OnlineHostGateTest(unittest.TestCase):
     def test_machine_credentials_only_reach_deployment_commands(self):
         for name in ("scripts/dev/start.sh", "scripts/infra/up.sh", "scripts/dev/stop.sh", "make", "npm",
                      "business/scripts/online-workbench-mysql-fixture.sh"):
-            path = self.repository / name
             if name in ("scripts/dev/start.sh", "scripts/infra/up.sh"):
                 condition = '[[ -n "$MANAGER_SERVICE_CLIENT_SECRET" ]]'
             else:
                 condition = ('[[ -z "${SYSTEM_SERVICE_CLIENT_SECRET+x}${MANAGER_SERVICE_CLIENT_SECRET+x}'
                              '${foreign_service_client_secret+x}" ]]')
-            path.write_text(f'#!/bin/bash\n{condition} || exit 42\necho "{name}" >> "$ADDP_TEST_COMMAND_LOG"\n')
+            if name == "npm":
+                condition += (' && [[ -z "${ADDP_ONLINE_TEST_USER_PASSWORD+x}${ADDP_ONLINE_TEST_TENANT_ADMIN_ACCESS_TOKEN+x}'
+                              '${ADDP_ONLINE_WORKBENCH_MYSQL_ROOT_PASSWORD+x}${POSTGRES_PASSWORD+x}${ADDP_ONLINE_ENV_FILE+x}" ]]'
+                              ' && [[ "$PLAYWRIGHT_BROWSERS_PATH" == /fixture/cache ]]')
+            if name.endswith("mysql-fixture.sh"):
+                condition += (' && [[ -n "$ADDP_ONLINE_WORKBENCH_MYSQL_ROOT_PASSWORD"'
+                              ' && -z "${ADDP_ONLINE_TEST_USER_PASSWORD+x}${ADDP_ONLINE_TEST_TENANT_ADMIN_ACCESS_TOKEN+x}" ]]')
+            if name == "make":
+                condition += ' && [[ -n "$ADDP_ONLINE_TEST_USER_PASSWORD" && -n "$ADDP_ONLINE_TEST_TENANT_ADMIN_ACCESS_TOKEN" ]]'
+            self._write_executable(name, f'#!/bin/bash\n{condition} || exit 42\necho "{name}" >> "$ADDP_TEST_COMMAND_LOG"\n')
         subprocess.run(["git", "commit", "-qam", "deployment probes"], cwd=self.repository, check=True)
-        result = self._run("workbench-service-consumption", foreign_service_client_secret="synthetic")
+        result = self._run("workbench-service-consumption", foreign_service_client_secret="synthetic",
+                           PLAYWRIGHT_BROWSERS_PATH="/fixture/cache")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.command_log.read_text().splitlines(), [
             "scripts/dev/stop.sh", "scripts/infra/up.sh", "business/scripts/online-workbench-mysql-fixture.sh",

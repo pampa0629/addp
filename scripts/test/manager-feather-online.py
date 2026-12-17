@@ -10,6 +10,8 @@ import subprocess
 import time
 from urllib.parse import urlencode
 
+from scripts.test import online_browser
+
 FIXTURE = importlib.import_module('business.scripts.online-feather-fixture')
 REGISTRATION = importlib.import_module('scripts.test.online-engine-registration')
 PERMISSIONS = importlib.import_module('scripts.test.manager-orc-online').PERMISSIONS
@@ -171,7 +173,7 @@ def run(repository, environment, owner, *, physical_runner=None, browser_runner=
         if browser_runner:
             browser = browser_runner(context)
         else:
-            browser_env = {k: v for k, v in environment.items() if k not in {'ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN', 'ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN'}}
+            browser_env = online_browser.browser_env(environment, *online_browser.USER_LOGIN)
             subprocess.run(['npm', 'exec', '--', 'playwright', 'test', 'e2e/online/manager-feather.spec.js', '--config=playwright.online.config.js'],
                            cwd=Path(repository) / 'console/frontend', env=dict(browser_env, ADDP_ONLINE_MANAGER_FEATHER_JSON=json.dumps(context)), check=True)
             browser = json.loads((artifact / 'manager-feather-browser.json').read_text())

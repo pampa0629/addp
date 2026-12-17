@@ -20,6 +20,10 @@ import uuid
 from pathlib import Path
 from typing import Callable, Mapping
 
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from scripts.test import online_browser
+
 
 class RegistrationError(RuntimeError):
     pass
@@ -696,13 +700,8 @@ def verify_native_preview_metadata_only(authorizer, consumer, tenant_id, engine_
         artifacts = Path(os.environ['ADDP_ONLINE_ARTIFACT_DIR'])
         report = artifacts / f'native-preview-{engine_id}-metadata-only.json'
         report.unlink(missing_ok=True)
-        environment = dict(os.environ, ADDP_ONLINE_NATIVE_PREVIEW_EXPECTATIONS=json.dumps(expected),
+        environment = dict(online_browser.browser_env(os.environ, *online_browser.USER_LOGIN), ADDP_ONLINE_NATIVE_PREVIEW_EXPECTATIONS=json.dumps(expected),
                            ADDP_ONLINE_NATIVE_PREVIEW_REPORT=str(report))
-        # A browser never receives preparation identities, even in the preparation stage.
-        environment.pop('ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN', None)
-        environment.pop('ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN', None)
-        environment.pop('ADDP_ONLINE_POOL_OPERATOR_USERNAME', None)
-        environment.pop('ADDP_ONLINE_POOL_OPERATOR_PASSWORD', None)
         result = subprocess.run(['npm', 'exec', '--', 'playwright', 'test',
             'e2e/online/native-preview-authorization.spec.js', '--config=playwright.online.config.js'],
             cwd=root / 'console/frontend', env=environment)
