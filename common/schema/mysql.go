@@ -140,3 +140,53 @@ func readMySQLSchemaRevision(db *gorm.DB, table, owner string) (mysqlSchemaRevis
 func validMySQLSchemaOwner(owner string) bool {
 	return len(owner) <= 64 && namePattern.MatchString(owner)
 }
+
+// EnsureMySQLCheckedColumn installs a column and its named check under the
+// owner migration lock. All SQL fragments come from the owner's static DDL.
+// OceanBase commits the two changes separately, so a retry must check both.
+func EnsureMySQLCheckedColumn(conn *gorm.DB, table, column, definition, check, predicate string) error {
+	var hasColumn, hasCheck int
+	if err := conn.Raw(`SELECT
+ (SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name=? AND column_name=?),
+ (SELECT COUNT(*) FROM information_schema.table_constraints WHERE constraint_schema=DATABASE() AND table_name=? AND constraint_name=? AND constraint_type='CHECK')`,
+		table, column, table, check).Row().Scan(&hasColumn, &hasCheck); err != nil {
+		return err
+	}
+	alter := "ALTER TABLE " + table + " "
+	addCheck := "ADD CONSTRAINT " + check + " CHECK (" + predicate + ")"
+	if hasColumn == 0 {
+		addColumn := alter + "ADD COLUMN " + column + " " + definition
+		if !database.IsOceanBase(conn) {
+			return conn.Exec(addColumn + ", " + addCheck).Error
+		}
+		if err := conn.Exec(addColumn).Error; err != nil {
+			return err
+		}
+	}
+	if hasCheck == 0 {
+		return conn.Exec(alter + addCheck).Error
+	}
+	return nil
+}
+
+// ReplaceMySQLCheck keeps the old guard until the replacement is enforced.
+// The owner resolves both names from its catalog under the migration lock.
+func ReplaceMySQLCheck(conn *gorm.DB, table, previous, add string, installed bool) error {
+	if previous == "" {
+		if !installed {
+			return fmt.Errorf("no check to replace on %s", table)
+		}
+		return nil
+	}
+	alter := "ALTER TABLE " + table + " "
+	drop := "DROP CHECK `" + previous + "`"
+	if !installed {
+		if !database.IsOceanBase(conn) {
+			return conn.Exec(alter + drop + ", " + add).Error
+		}
+		if err := conn.Exec(alter + add).Error; err != nil {
+			return err
+		}
+	}
+	return conn.Exec(alter + "DROP CONSTRAINT `" + previous + "`").Error
+}
