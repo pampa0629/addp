@@ -1,5 +1,4 @@
 import { expect, request } from '@playwright/test'
-import { execFileSync } from 'node:child_process'
 
 export async function checkLabeledCheckbox(checkbox) {
   if (!await checkbox.isChecked()) {
@@ -113,10 +112,6 @@ export async function login(page, username, password, redirect) {
   await page.waitForURL(url => matchesRedirectURL(url, expectedRedirect))
   await expect.poll(() => browserAccessToken, { timeout: 20_000 }).not.toBe('')
   return browserAccessToken
-}
-
-export function controlFixture(repository, script, action) {
-  execFileSync('bash', [script, action], { cwd: repository, env: process.env, stdio: 'inherit' })
 }
 
 export function executionItems(payload) {

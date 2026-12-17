@@ -17,7 +17,7 @@ const systemModule = page => page.frameLocator('iframe[data-testid="module-ifram
 const freshStep = () => new Promise(done => setTimeout(done, 30_000 - Date.now() % 30_000 + 200))
 function code(secret) {
   return execFileSync('python3', ['-c', 'import importlib,os,time; print(importlib.import_module("scripts.test.platform-administrator-governance-online").totp(os.environ["ADDP_BROWSER_TOTP"],time.time()))'],
-    { cwd: resolve(process.cwd(), '../..'), env: { ...process.env, ADDP_BROWSER_TOTP: secret }, encoding: 'utf8' }).trim()
+    { cwd: resolve(process.cwd(), '../..'), env: { PATH: process.env.PATH, ADDP_BROWSER_TOTP: secret }, encoding: 'utf8' }).trim()
 }
 async function json(response) { expect(response.ok()).toBe(true); return response.json() }
 

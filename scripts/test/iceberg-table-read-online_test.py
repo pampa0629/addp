@@ -16,6 +16,27 @@ runner = importlib.import_module("scripts.test.iceberg-table-read-online")
 
 
 class IcebergHostedTest(unittest.TestCase):
+    def test_fixture_actions_do_not_export_preparer_or_warehouse_login_to_each_other(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
+            "ADDP_ONLINE_SECRET_DIR": folder, "ADDP_ONLINE_ICEBERG_AUTHORIZER_PASSWORD": "login",
+        }, clear=True), patch.object(runner.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as run:
+            runner.private("identity.env").write_text(
+                "export ADDP_ONLINE_TEST_USER_ACCESS_TOKEN='reader'\n"
+                "export ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN='issuer'\n"
+                "export ADDP_ONLINE_ICEBERG_POLICY_TOKEN='policy'\n"
+            )
+            self.assertNotEqual(runner.private("identity.env").parent, runner.browser_directory())
+            self.assertEqual(runner.private("cutover.json").parent, runner.browser_directory())
+            for action in ("cleanup", "complete-binding -1", "issue-node unknown", "revoke; cleanup"):
+                self.assertFalse(runner.browser_action(action))
+            run.assert_not_called()
+            self.assertTrue(runner.browser_action("complete-binding 12"))
+            self.assertEqual(run.call_args.args[0][-2:], ["complete-binding", "12"])
+            self.assertEqual(run.call_args.kwargs["env"], {
+                "ADDP_ONLINE_SECRET_DIR": folder, "ADDP_ONLINE_TEST_USER_ACCESS_TOKEN": "reader",
+                "ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN": "issuer",
+            })
+
     def test_storage_preparation_records_the_launcher_project(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {
                 "ADDP_ONLINE_SECRET_DIR": directory, "POLARIS_TEST_URI": "http://127.0.0.1:8111",
@@ -207,6 +228,11 @@ class IcebergHostedTest(unittest.TestCase):
                                                                   "metadata_only": {"result": "passed"}}}))
 
             def browser(*args, **kwargs):
+                env = kwargs["env"]
+                self.assertNotIn("ADDP_ONLINE_SECRET_DIR", env)
+                self.assertNotIn("ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN", env)
+                self.assertTrue(Path(env["ADDP_ONLINE_FIXTURE_CONTROL"]).is_socket())
+                self.assertEqual(Path(env["ADDP_ONLINE_ICEBERG_BROWSER_DIR"]), runner.browser_directory())
                 print("1 passed")
 
             with patch.object(sys, "argv", ["runner", "browser"]), patch.object(os, "umask"), \

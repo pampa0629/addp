@@ -13,6 +13,10 @@ import urllib.parse
 import uuid
 from pathlib import Path
 
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from scripts.test import online_browser
+
 SPEC = importlib.util.spec_from_file_location("graph_online_support", Path(__file__).with_name("security-transfer-protection-online.py"))
 SUPPORT = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = SUPPORT
@@ -94,7 +98,7 @@ def run_service_graph_browser(report, definition, tenant_id, phase):
                 "principal_id": user["principal_id"], "service_id": definition["id"],
                 "service_name": definition["service_name"], "dto_endpoint": definition["endpoints"]["execute"],
                 "phase": phase, "engine_type": "neo4j"}
-    environment = {key: value for key, value in os.environ.items() if not key.endswith("_ACCESS_TOKEN")}
+    environment = online_browser.browser_env(os.environ, "ADDP_ONLINE_GRAPH_SERVICE_USERNAME", "ADDP_ONLINE_GRAPH_SERVICE_PASSWORD")
     environment.update(ADDP_ONLINE_SERVICE_GRAPH_EXPECTATIONS=json.dumps(expected),
                        ADDP_ONLINE_SERVICE_GRAPH_REPORT=str(output))
     result = subprocess.run(["npm", "exec", "--", "playwright", "test", "e2e/online/graph-protection.spec.js",
@@ -409,7 +413,7 @@ def run_browser(report, graph_id, engine_id, tenant_id, native_ids, native_edges
                 "principal_id": report["identities"]["reader"]["principal_id"], "engine_id": engine_id, "graph_id": graph_id, "engine_type": engine_type(), "native_ids": native_ids, "native_edges": native_edges}
     # The browser authenticates the ordinary User through the formal login UI.
     # It must not inherit any API fixture's preparation or consumption tokens.
-    environment = {key: value for key, value in os.environ.items() if not key.endswith("_ACCESS_TOKEN")}
+    environment = online_browser.browser_env(os.environ, *online_browser.USER_LOGIN)
     environment.update(ADDP_ONLINE_GRAPH_BROWSER_EXPECTATIONS=json.dumps(expected), ADDP_ONLINE_GRAPH_BROWSER_REPORT=str(output))
     result = subprocess.run(["npm", "exec", "--", "playwright", "test", "e2e/online/graph-protection.spec.js",
                              "--config=playwright.online.config.js", "--grep", "ordinary Graph reader"],
@@ -712,7 +716,7 @@ def run_dense(preparer, reader, tenant_id, target_path, report, previous_control
         diagnostics = artifact / "graph-dense-browser-diagnostics.json"
         diagnostics.unlink(missing_ok=True)
         for path in artifact.glob("dense-*-console.png"): path.unlink()
-        env = {key: value for key, value in os.environ.items() if not key.endswith(("_ACCESS_TOKEN", "_USERNAME", "_PASSWORD"))}
+        env = online_browser.browser_env(os.environ)
         for key in ("ADDP_ONLINE_TEST_USER_USERNAME", "ADDP_ONLINE_TEST_USER_PASSWORD"):
             env[key] = SUPPORT.required_environment(key)
         env["ADDP_ONLINE_GRAPH_DENSE_EXPECTATIONS"] = json.dumps(expected)
@@ -774,8 +778,7 @@ def run_develop_browser(report, engine_id, tenant_id, phase):
     expected = {"run_id": env("ADDP_ONLINE_TEST_RUN_ID"), "tenant_id": str(tenant_id),
                 "principal_id": developer["principal_id"], "engine_id": engine_id, "phase": phase, "engine_type": engine_type(),
                 "targets": target_paths(engine_id)}
-    environment = {key: value for key, value in os.environ.items()
-                   if not key.endswith(("_ACCESS_TOKEN", "_USERNAME", "_PASSWORD"))}
+    environment = online_browser.browser_env(os.environ)
     environment.update(ADDP_ONLINE_GRAPH_DEVELOP_USERNAME=env("ADDP_ONLINE_GRAPH_DEVELOP_USERNAME"),
                        ADDP_ONLINE_GRAPH_DEVELOP_PASSWORD=env("ADDP_ONLINE_GRAPH_DEVELOP_PASSWORD"),
                        ADDP_ONLINE_DEVELOP_GRAPH_EXPECTATIONS=json.dumps(expected),
@@ -1143,7 +1146,7 @@ def run_endpoint_browser(expected):
     raw = artifact / (prefix + ".json")
     for pattern in (prefix+"*.json", ("same-color" if same_color else "endpoint")+"-*-console.png"):
         for path in artifact.glob(pattern): path.unlink()
-    environment = {k: v for k,v in os.environ.items() if not k.endswith(("_ACCESS_TOKEN", "_USERNAME", "_PASSWORD"))}
+    environment = online_browser.browser_env(os.environ)
     for key in ("ADDP_ONLINE_TEST_USER_USERNAME", "ADDP_ONLINE_TEST_USER_PASSWORD"):
         environment[key] = SUPPORT.required_environment(key)
     environment["ADDP_ONLINE_GRAPH_GEOMETRY_EXPECTATIONS"] = json.dumps(expected)

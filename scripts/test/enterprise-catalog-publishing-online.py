@@ -18,6 +18,10 @@ from importlib import import_module
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from scripts.test.online_browser import RUNTIME, USER_API, browser_env, select
+
 
 FIXTURE_TABLE = "addp_online_catalog_fixture"
 TERMINAL_EXECUTION_STATUSES = {"success", "failed", "timeout", "cancelled"}
@@ -685,7 +689,11 @@ def observe_system_grant(request_id: str) -> dict[str, object]:
         result = subprocess.run(
             ["go", "run", "./cmd/online-test-fixture", "--suite", "enterprise-catalog-publishing",
              "--observe-catalog-grant", request_id],
-            cwd=repository / "system/backend", env=dict(os.environ, GOWORK="off"),
+            cwd=repository / "system/backend", env=dict(select(os.environ, RUNTIME | {
+                "ADDP_ONLINE_HOST", "ADDP_ONLINE_TEST", "ADDP_ONLINE_TEST_TENANT_ID", "ADDP_ONLINE_TEST_ENGINE_ID",
+                "POSTGRES_HOST", "POSTGRES_PORT", "POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD",
+                "GOCACHE", "GOMODCACHE", "GOPATH", "GOROOT", "GOTOOLCHAIN", "GOPROXY",
+            }), GOWORK="off"),
             capture_output=True, text=True, timeout=45, check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as error:
@@ -1116,7 +1124,9 @@ def run_browser(
     artifact_dir = Path(required_environment("ADDP_ONLINE_ARTIFACT_DIR"))
     report_path = artifact_dir / "enterprise-catalog-publishing-browser.json"
     report_path.unlink(missing_ok=True)
-    browser_environment = dict(environment)
+    browser_environment = browser_env(
+        environment, *USER_API, "ADDP_ONLINE_TEST_CATALOG_DOMAIN_ID",
+    )
     browser_environment.update(
         {
             "ADDP_ONLINE_REPOSITORY": str(repository),

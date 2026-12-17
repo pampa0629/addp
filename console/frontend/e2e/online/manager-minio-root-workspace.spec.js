@@ -96,7 +96,7 @@ test('MinIO root workspace selects, submits and withdraws metadata and read Gran
         if (status === 200) {
           const raw = await download.body();writeFileSync(resolve(env.ADDP_ONLINE_ARTIFACT_DIR, 'minio-workspace-read.zip'), raw)
           const code = `import sys,json,importlib\nsys.path.insert(0,sys.argv[1])\nowner=importlib.import_module('scripts.test.manager-internal-artifact-lineage-online')\nprint(json.dumps(owner.validate_model_bundle(sys.stdin.buffer.read(),json.loads(sys.argv[2]))))`
-          observation.bundle = JSON.parse(execFileSync('python3', ['-c', code, resolve(process.cwd(), '../..'), JSON.stringify(binding.members)], { input: raw, timeout: 10000, maxBuffer: 65536 }).toString())
+          observation.bundle = JSON.parse(execFileSync('python3', ['-c', code, resolve(process.cwd(), '../..'), JSON.stringify(binding.members)], { env: { PATH: process.env.PATH }, input: raw, timeout: 10000, maxBuffer: 65536 }).toString())
         } else {
           const denied = await download.json();expect(Object.keys(denied).every(key => ['error', 'error_code'].includes(key))).toBe(true)
           expect(denied.error).toBeTruthy();expect(denied.error_code).not.toBe('security_protection_required')

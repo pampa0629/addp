@@ -52,7 +52,7 @@ class HostedMetricsGateTest(unittest.TestCase):
         self.host._executable("npm", '''
             #!/usr/bin/env bash
             echo "browser-prepare:$*" >> "$ADDP_TEST_GATE_TRACE"
-            [ "${ADDP_TEST_BROWSER_PREPARE_FAIL:-0}" != 1 ]
+            [ ! -e "${0%/*}/fail-install" ]
         ''')
         self.host._executable("make", '''
             #!/usr/bin/env bash
@@ -84,6 +84,7 @@ class HostedMetricsGateTest(unittest.TestCase):
                    RUNNER_TEMP=str(self.host.root), ADDP_ONLINE_HOST="1", ADDP_ONLINE_HOSTED="1", ONLINE_SUITE_INPUT="platform-node-metrics",
                    ADDP_ONLINE_ARTIFACT_DIR=str(self.host.artifacts), ADDP_ONLINE_SECRET_DIR=str(self.host.secrets),
                    ADDP_TEST_GATE_TRACE=str(self.host.trace), ADDP_TEST_BACKGROUND_PIDS=str(self.host.background_pids), ADDP_TEST_REAL_PYTHON=sys.executable)
+        self.host.fail_install(overrides.pop('ADDP_TEST_BROWSER_PREPARE_FAIL', '0') == '1')
         env.update(overrides)
         return subprocess.run(["bash", "scripts/test/"+SCRIPT.name] + (["--check-only"] if check else []), cwd=self.host.repository, env=env, capture_output=True, text=True, timeout=20)
 

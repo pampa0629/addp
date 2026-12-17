@@ -5,6 +5,7 @@ from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import re
 from importlib import import_module
 from pathlib import Path
 import subprocess
@@ -14,6 +15,8 @@ import time
 import uuid
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 from xml.etree import ElementTree
+
+from scripts.test import online_browser
 
 REG = import_module("scripts.test.online-engine-registration")
 API = import_module("scripts.test.security-transfer-protection-online")
@@ -47,8 +50,55 @@ def check(condition, message):
         raise RuntimeError(message)
 
 
+# Only browser inputs and receipts live here. The identity file, grant cleanup
+# records, backing store keys and Polaris bootstrap credentials stay private.
+BROWSER_FILES = {
+    "cutover.json", "binding-transition.json", "edit-conflict-target.json", "case.json",
+    "append-versions.json", "table-revocation.json", "lease-count", "lifecycle-armed",
+    "lifecycle-case.json", "lifecycle-versions.json", "lifecycle-first-lease.json", "lifecycle-expired.json",
+    "replacement-observed.json", "replacement-granted.json", "parquet-dataset-case.json",
+    "parquet-dataset-append.json", "parquet-dataset-neighbor.json", "parquet-dataset-revocation.json",
+    "geoparquet-case.json", "geoparquet-revocation.json",
+    *(f"node-{phase}{suffix}.json" for phase in ("direct", "root", "recursive") for suffix in ("", "-scan", "-end")),
+}
+
+
+def browser_directory():
+    directory = Path(os.environ["ADDP_ONLINE_SECRET_DIR"]) / "iceberg-browser"
+    directory.mkdir(mode=0o700, exist_ok=True)
+    return directory
+
+
 def private(name):
+    if name in BROWSER_FILES:
+        return browser_directory() / name
     return Path(os.environ["ADDP_ONLINE_SECRET_DIR"]) / name
+
+
+def browser_action(action):
+    if not (action in {
+        "resolve-conflict", "verify-edit-conflict", "stage-lifecycle", "replace-lifecycle", "grant-replacement",
+        "prepare-parquet-dataset", "append-parquet-dataset", "grant-dataset-neighbor", "revoke-parquet-dataset",
+        "prepare-geoparquet", "revoke-geoparquet", "append-iceberg", "revoke", "finish-metadata-only",
+    } or re.fullmatch(r"complete-binding [1-9][0-9]*|(?:issue|seed|finish)-node (?:direct|recursive|root)", action)):
+        return False
+    env = online_browser.select(os.environ, online_browser.RUNTIME | {
+        "ADDP_ONLINE_SECRET_DIR", "ADDP_ONLINE_ICEBERG_STORAGE", "ADDP_ONLINE_ICEBERG_COMPOSE_PROJECT",
+        "GATEWAY_URL", "ADDP_ONLINE_TEST_TENANT_ID",
+    })
+    # The existing fixture exports single-quoted values, one per line. Only
+    # these two API identities are consumed by the post-login actions.
+    keys = {"ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN", "ADDP_ONLINE_TEST_USER_ACCESS_TOKEN"}
+    for line in private("identity.env").read_text().splitlines():
+        key, _, value = line.removeprefix("export ").partition("=")
+        if key in keys and re.fullmatch(r"'[^']+'", value):
+            env[key] = value[1:-1]
+    if not keys.issubset(env):
+        return False
+    result = subprocess.run([sys.executable, "-m", "scripts.test.iceberg-table-read-online", *action.split()],
+                            env=env, cwd=Path(__file__).resolve().parents[2],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return result.returncode == 0
 
 
 def write(name, value):
@@ -63,7 +113,7 @@ def read(name):
 def polaris_lifecycle(operation, receipt):
     control = read("catalog-control.json")
     subprocess.run([sys.executable, "scripts/test/polaris-catalog.py", operation, str(private(receipt))],
-                   env={**os.environ, "POLARIS_TEST_URI": control["uri"], "POLARIS_BOOTSTRAP_SECRET": control["secret"]},
+                   env={**online_browser.select(os.environ, online_browser.RUNTIME), "POLARIS_TEST_URI": control["uri"], "POLARIS_BOOTSTRAP_SECRET": control["secret"]},
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=25)
 
 
@@ -576,7 +626,7 @@ def verify_edit_conflict():
 def write_iceberg_fixture(operation):
     storage = read("storage.json")["connection"]
     control = read("catalog-control.json")
-    env = {**os.environ, "AWS_ACCESS_KEY_ID": storage["access_key"], "AWS_SECRET_ACCESS_KEY": storage["secret_key"],
+    env = {**online_browser.select(os.environ, online_browser.RUNTIME), "AWS_ACCESS_KEY_ID": storage["access_key"], "AWS_SECRET_ACCESS_KEY": storage["secret_key"],
            "POLARIS_TEST_URI": control["uri"], "POLARIS_BOOTSTRAP_SECRET": control["secret"],
            "POLARIS_TEST_STORAGE_ENDPOINT": "http://" + storage["endpoint"]}
     with private(f"{operation}-seed.log").open("x") as log:
@@ -939,8 +989,13 @@ def main():
         spark = import_module("scripts.test.spark-online-evidence")
         master = "http://127.0.0.1:18080"
         write("spark-before.json", sorted(spark.application_ids(spark.application_snapshot(master))))
-        subprocess.run(["npm", "exec", "--", "playwright", "test", "e2e/online/iceberg-table-read.spec.js",
-                        "--config=playwright.online.config.js"], cwd="console/frontend", check=True)
+        env = online_browser.browser_env(os.environ, *online_browser.USER_LOGIN, "GITHUB_SHA",
+                                         "ADDP_ONLINE_ICEBERG_AUTHORIZER_USERNAME", "ADDP_ONLINE_ICEBERG_AUTHORIZER_PASSWORD")
+        env["ADDP_ONLINE_ICEBERG_BROWSER_DIR"] = str(browser_directory())
+        with online_browser.action_channel(browser_action) as control:
+            env["ADDP_ONLINE_FIXTURE_CONTROL"] = control
+            subprocess.run(["npm", "exec", "--", "playwright", "test", "e2e/online/iceberg-table-read.spec.js",
+                            "--config=playwright.online.config.js"], cwd="console/frontend", check=True, env=env)
         baseline = read("spark-baseline.json")
         provider = os.environ["ADDP_ONLINE_ICEBERG_STORAGE"]
         before = read("spark-before-node.json") if provider == "minio" else baseline

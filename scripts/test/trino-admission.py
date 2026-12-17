@@ -1376,10 +1376,13 @@ def online(action):
                 ) source_reads
             """),
         }
+    # Only Online runs in the repository. Both container probes mount /probe.py alone.
+    from scripts.test import online_browser
+
     before = source_reads()
     subprocess.run(["npm", "exec", "--", "playwright", "test", "e2e/online/readonly-sql-consumer-flow.spec.js",
                     "--grep", "Business Trino", "--config=playwright.online.config.js"], cwd=root / "console/frontend",
-                   env={**os.environ, "ADDP_ONLINE_TRINO_EXPECTATIONS": str(expected_file), "ADDP_ONLINE_TRINO_REPORT": str(report),
+                   env={**online_browser.browser_env(os.environ, *online_browser.USER_LOGIN), "ADDP_ONLINE_TRINO_EXPECTATIONS": str(expected_file), "ADDP_ONLINE_TRINO_REPORT": str(report),
                         "ADDP_ONLINE_TRINO_PHASE": action}, check=True, timeout=240)
     if not report.is_file():
         raise ValueError("missing Trino workbench evidence")

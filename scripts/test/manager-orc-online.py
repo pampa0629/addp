@@ -10,6 +10,8 @@ import subprocess
 import time
 from urllib.parse import urlencode, quote
 
+from scripts.test import online_browser
+
 PERMISSIONS = {
     "manager.content.read",
     "manager.data_item.read",
@@ -444,7 +446,7 @@ def run(repository, environment, owner, *, physical_runner=None, browser_runner=
             browser = browser_runner(browser_context)
         else:
             env = dict(
-                environment, ADDP_ONLINE_MANAGER_ORC_JSON=json.dumps(browser_context)
+                online_browser.browser_env(environment, *online_browser.USER_LOGIN), ADDP_ONLINE_MANAGER_ORC_JSON=json.dumps(browser_context)
             )
             subprocess.run(
                 [

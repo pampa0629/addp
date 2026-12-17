@@ -16,6 +16,10 @@ import uuid
 import urllib.request
 from types import SimpleNamespace
 
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from scripts.test import online_browser
+
 path = Path(__file__).with_name('security-transfer-protection-online.py')
 spec = importlib.util.spec_from_file_location('hdfs_online_support', path)
 support = importlib.util.module_from_spec(spec)
@@ -407,7 +411,7 @@ def run_browser(report):
     artifacts = Path(support.required_environment('ADDP_ONLINE_ARTIFACT_DIR')).resolve()
     output = artifacts / 'hdfs-console.json'
     output.unlink(missing_ok=True)
-    environment = dict(os.environ, ADDP_ONLINE_HDFS_EXPECTATIONS=json.dumps(report), ADDP_ONLINE_HDFS_BROWSER_REPORT=str(output))
+    environment = dict(online_browser.browser_env(os.environ, *online_browser.USER_LOGIN), ADDP_ONLINE_HDFS_EXPECTATIONS=json.dumps(report), ADDP_ONLINE_HDFS_BROWSER_REPORT=str(output))
     result = subprocess.run(['npm', 'exec', '--', 'playwright', 'test', 'e2e/online/hdfs-spark-consumer-flow.spec.js',
                              '--config=playwright.online.config.js'], cwd=Path(__file__).resolve().parents[2] / 'console/frontend', env=environment)
     if result.returncode != 0 or not output.is_file():
@@ -517,7 +521,7 @@ def run_multicluster_browser(client, report):
     artifacts = Path(support.required_environment('ADDP_ONLINE_ARTIFACT_DIR'))
     output = artifacts / 'spark-dual-console.json'
     output.unlink(missing_ok=True)
-    environment = dict(os.environ, ADDP_ONLINE_HDFS_EXPECTATIONS=json.dumps(report),
+    environment = dict(online_browser.browser_env(os.environ, *online_browser.USER_LOGIN), ADDP_ONLINE_HDFS_EXPECTATIONS=json.dumps(report),
                        ADDP_ONLINE_SPARK_DUAL_BROWSER_REPORT=str(output))
     result = subprocess.run(['npm', 'exec', '--', 'playwright', 'test', 'e2e/online/spark-multicluster.spec.js',
                              '--config=playwright.online.config.js'], cwd=Path(__file__).resolve().parents[2] / 'console/frontend', env=environment)

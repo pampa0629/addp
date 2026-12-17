@@ -112,6 +112,10 @@ class ComposePublicOriginOnlineTest(unittest.TestCase):
                 self.assertEqual(env["CONSOLE_URL"], "http://127.0.0.1:18080")
                 self.assertNotIn(MODULE.WORKBENCH_PREPARATION_TOKEN, env)
                 self.assertNotIn(MODULE.ASSET_PUBLISHER_TOKEN, env)
+                self.assertFalse(any(key.endswith("_ACCESS_TOKEN") for key in env))
+                self.assertEqual(env["ADDP_ONLINE_READ_USER_PASSWORD"], os.environ["ADDP_ONLINE_READ_USER_PASSWORD"])
+                self.assertEqual(env["ADDP_ONLINE_PUBLIC_MFA_TOTP"], os.environ["ADDP_ONLINE_PUBLIC_MFA_TOTP"])
+                self.assertEqual(Path(env["ADDP_ONLINE_SECRET_DIR"]), Path(secrets).resolve() / "public-origin-profiles")
                 self.assertEqual(json.loads(env.get("ADDP_ONLINE_PUBLIC_ORIGIN_WORKBENCH_FIXTURE", "null")), published)
                 Path(env["ADDP_ONLINE_PUBLIC_ORIGIN_BROWSER_REPORT"]).write_text(json.dumps(payload))
                 for name in ("console", "independent"):

@@ -9,6 +9,8 @@ import sys
 import time
 import uuid
 
+from scripts.test import online_browser
+
 API = import_module('scripts.utils.online-api')
 SUPPORT = import_module('scripts.test.security-transfer-protection-online')
 REGISTRATION = import_module('scripts.test.online-engine-registration')
@@ -131,7 +133,9 @@ def run():
     artifacts = Path(SUPPORT.required_environment('ADDP_ONLINE_ARTIFACT_DIR'))
     browser_path = artifacts / 'highgo-sql-timeout-browser.json'
     require(not browser_path.exists(), 'HighGo timeout refuses a previous browser result')
-    env = dict(os.environ, ADDP_ONLINE_HIGHGO_TIMEOUT_EXPECTATIONS=json.dumps(expected),
+    env = dict(online_browser.browser_env(os.environ, *online_browser.USER_API,
+        "GITHUB_ACTIONS", "RUNNER_OS", "ONLINE_SUITE", "POSTGRES_DB",
+        "ADDP_ONLINE_HOST", "ADDP_ONLINE_HOSTED", "ADDP_ONLINE_OWNER_MANAGED", "ADDP_ONLINE_HIGHGO_CASE", "ADDP_ONLINE_SECRET_DIR"), ADDP_ONLINE_HIGHGO_TIMEOUT_EXPECTATIONS=json.dumps(expected),
                ADDP_ONLINE_HIGHGO_TIMEOUT_BROWSER_REPORT=str(browser_path))
     finished = subprocess.run(['npm', 'exec', '--', 'playwright', 'test', 'e2e/online/highgo-sql-timeout.spec.js',
         '--config=playwright.online.config.js'], cwd=Path(__file__).resolve().parents[2] / 'console/frontend', env=env)

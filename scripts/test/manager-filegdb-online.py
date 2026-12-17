@@ -17,6 +17,8 @@ from urllib.parse import quote, urlencode
 import uuid
 import zipfile
 
+from scripts.test import online_browser
+
 API = importlib.import_module('scripts.utils.online-api')
 FILES = importlib.import_module('scripts.test.ftp-consumer-flow-online')
 REGISTRATION = importlib.import_module('scripts.test.online-engine-registration')
@@ -321,9 +323,7 @@ def run_browser(repository, environment, context):
     require(not report_path.exists() and not (artifact / context['download_file']).exists()
             and not (artifact / (context['download_file'] + '.response')).exists(),
             'FileGDB browser phase evidence already exists')
-    browser_env = {key: value for key, value in environment.items()
-                   if not key.startswith(('ADDP_ONLINE_FIXTURE_', 'ADDP_ONLINE_ADMIN_USER_'))
-                   and key != 'ADDP_ONLINE_TEST_USER_ACCESS_TOKEN'}
+    browser_env = online_browser.browser_env(environment, *online_browser.USER_LOGIN)
     browser_env['ADDP_ONLINE_MANAGER_FILEGDB_JSON'] = json.dumps(context)
     subprocess.run(['npm', 'exec', '--', 'playwright', 'test', 'e2e/online/manager-filegdb.spec.js',
                     '--config=playwright.online.config.js'], cwd=repository / 'console/frontend',
