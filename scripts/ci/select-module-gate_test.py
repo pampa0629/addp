@@ -162,6 +162,37 @@ class SelectModuleGateTest(unittest.TestCase):
         self.write(MODULE.PLATFORM_WORKFLOW, command)
         check(self.commit("sample/backend/service.go"), "full")
 
+    def test_release_uses_make_consumers_and_keeps_explicit_inputs(self):
+        workflow = "    run: make test-sample-postgres\n"
+        self.write(MODULE.RELEASE_WORKFLOW, workflow)
+        before = ("test-sample-postgres:\n\t@true\n"
+                  "test-platform-checks:\n\t@$(MAKE) test-old\n")
+        self.base = self.commit("Makefile", before)["ADDP_CI_HEAD"]
+        after = before.replace("test-old", "test-new")
+        event = self.commit("Makefile", after)
+        gate = MODULE.load_changed_gate(self.repository)
+        for kind in ("pull_request", "push", "schedule"):
+            env = self.prepare_release(event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base,
+                                                "ADDP_CI_SCHEDULE_BASE": self.base})
+            self.assertFalse(MODULE.select_module(self.repository, "sample", env)[0])
+            snapshot = MODULE.read_release_inputs(self.repository, env)
+            for data in (snapshot, None):
+                args = gate, self.repository, self.base, self.head
+                self.assertEqual([], MODULE.release_changed_paths(*args, snapshot=data))
+                self.assertEqual(["Makefile"], MODULE.release_changed_paths(*args, ("Makefile",), snapshot=data))
+        mixed = self.commit("sample/backend/handler.go")
+        self.assertTrue(MODULE.select_module(self.repository, "sample", self.prepare_release(mixed))[0])
+        for command in ("make test-platform-checks", "make $(TARGET)", "make test-sample-postgres test-extra"):
+            self.write(MODULE.RELEASE_WORKFLOW, "    run: " + command + "\n")
+            self.base = self.commit("Makefile", before)["ADDP_CI_HEAD"]
+            env = self.prepare_release(self.commit("Makefile", after))
+            self.assertTrue(MODULE.select_module(self.repository, "sample", env)[0])
+        self.write(MODULE.RELEASE_WORKFLOW, workflow)
+        nested = before.replace("test-sample-postgres:", "test-sample-postgres: test-platform-checks")
+        self.base = self.commit("Makefile", nested)["ADDP_CI_HEAD"]
+        env = self.prepare_release(self.commit("Makefile", nested.replace("test-old", "test-new")))
+        self.assertTrue(MODULE.select_module(self.repository, "sample", env)[0])
+
     def test_release_test_registration_preserves_platform_and_real_consumers(self):
         makefile = (SCRIPT.parents[2] / "Makefile").read_text()
         self.write("scripts/test/sample-db-gate.sh", "# ADDP_T2_INPUT_FILES=Makefile\n")

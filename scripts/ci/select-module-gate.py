@@ -1530,6 +1530,32 @@ def release_identity(repository: Path, environment: dict[str, str]) -> list[str]
     ))]
 
 
+def release_reads_make_changes(gate, repository: Path, base: str, head: str, files: list[str]) -> bool:
+    """Only isolate test recipes outside the Release workflow's Make graph."""
+    if "Makefile" not in files or RELEASE_WORKFLOW in files:
+        return True
+    changes = gate.scoped_make_changes(repository, base, head)
+    if not changes or not all(
+        target in {"test-platform-checks", "test-platform-preflight", "test-python-ci-registration"}
+        or re.fullmatch(r"test-raster-[a-z0-9-]+-preparation", target) for target in changes
+    ):
+        return True
+    workflow = repository / RELEASE_WORKFLOW
+    if not workflow.is_file():
+        return True
+    targets = set()
+    for line in workflow.read_text().splitlines():
+        if not re.search(r"\bmake\b", line):
+            continue
+        command = re.fullmatch(
+            r"\s*(?:run: )?make (test-[a-z0-9-]+)(?: [A-Z0-9_]+=(?:'[-a-z0-9 ]+'|[-a-z0-9]+))*", line,
+        )
+        if not command:
+            return True
+        targets.add(command[1])
+    return not targets or gate.make_targets_read_changes(repository, tuple(targets), changes)
+
+
 def prepare_release_inputs(repository: Path, environment: dict[str, str]) -> None:
     """Share inputs only between the read-only steps of one Release selection job."""
     if environment.get("ADDP_CI_RELEASE_SELECTION") != "true":
@@ -1543,6 +1569,7 @@ def prepare_release_inputs(repository: Path, environment: dict[str, str]) -> Non
     snapshot = {
         "identity": release_identity(repository, environment),
         "base": base, "original": original, "modules": sorted(registry.modules),
+        "release_make": release_reads_make_changes(gate, repository, base, head, original),
         "declarations": gate.declared_gate_inputs(registry.scripts),
         "common_go": sorted(gate.file_consumers(repository, "*/go.mod", "github.com/addp/common"))
         if any(path.startswith("common/") for path in original) else [],
@@ -1587,6 +1614,9 @@ def release_changed_paths(changed_gate, repository: Path, base: str, head: str,
     files = changed_gate.module_paths_between(repository, base, head, declared_inputs,
                                               original=snapshot["original"] if snapshot else None)
     ignored = set(RELEASE_OTHER_CI_FILES)
+    if "Makefile" in files and not (snapshot["release_make"] if snapshot else
+                                    release_reads_make_changes(changed_gate, repository, base, head, files)):
+        ignored.add("Makefile")
     for path in (CHANGE_SELECTOR, MODULE_SELECTOR, "scripts/ci/select-image-services.py"):
         if path in files and (path in snapshot["unchanged"][consumer] if snapshot else
                               scoped_selector_unchanged(repository, base, head, path, consumer=consumer)):
