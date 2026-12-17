@@ -1030,7 +1030,7 @@ def exercise_field_security(report):
                      revisions={k: v["current_revision"] for k, v in assessments.items()})
         masked = expected
     reader.request("POST", CHECK_PATH, (403,), {"targets": [target]})
-    report["system_after_revoke_http"] = revoke(file=FIELD_GRANT, consumer=applicant)
+    report["system_after_revoke_http"] = revoke(file=FIELD_GRANT, admin=admin, consumer=applicant)
     report["result"] = "passed"
 
 
@@ -1077,9 +1077,9 @@ def prepare_geoparquet():
                                   "metadata_grant": metadata_grant, "neighbor_locator": neighbor_locator})
 
 
-def revoke(*, cleanup=False, file="grant.json", consumer=None):
+def revoke(*, cleanup=False, file="grant.json", admin=None, consumer=None):
     grant = read(file)
-    admin = client("ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN")
+    admin = admin or client("ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN")
     result = admin.request("POST", f"/api/v1/system/engines/{grant['engine']}/access_grants/{grant['request']}/revoke",
                            (200, 404) if cleanup else (200,), {"reason": "Iceberg table acceptance finished"})
     if not cleanup:

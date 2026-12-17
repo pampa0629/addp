@@ -81,6 +81,31 @@ class IcebergHostedTest(unittest.TestCase):
                     with self.assertRaises(RuntimeError):
                         runner.catalog_fields(phase, prior)
 
+    def test_field_revoke_uses_private_clients_and_requires_the_actual_recipient_denial(self):
+        target = {"engine_id": 7, "segments": [{"kind": "table", "name": "contacts"}]}
+        calls = []
+        def issuer(method, path, statuses, body):
+            calls.append((path, statuses))
+            return SimpleNamespace(payload={"request_id": "owned", "revoked_request_ids": revoked})
+
+        def applicant(method, path, statuses, body):
+            self.assertEqual(body, {"targets": [target]})
+            calls.append((path, statuses))
+            return SimpleNamespace(status=403)
+
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"ADDP_ONLINE_SECRET_DIR": directory}, clear=True):
+            runner.write(runner.FIELD_GRANT, dict(engine=7, request="owned", target=target))
+            clients = dict(admin=SimpleNamespace(request=issuer), consumer=SimpleNamespace(request=applicant))
+            revoked = ["other"]
+            with self.assertRaisesRegex(RuntimeError, "missing revocation receipt"):
+                runner.revoke(file=runner.FIELD_GRANT, **clients)
+            self.assertTrue(runner.private(runner.FIELD_GRANT).exists())
+            revoked = ["owned"]
+            self.assertEqual(runner.revoke(file=runner.FIELD_GRANT, **clients), 403)
+            self.assertFalse(runner.private(runner.FIELD_GRANT).exists())
+            self.assertEqual(calls, [("/api/v1/system/engines/7/access_grants/owned/revoke", (200,))] * 2 +
+                             [(runner.CHECK_PATH, (403,))])
+
     def test_old_exception_must_be_superseded_while_unexpired(self):
         future = runner.datetime.now(runner.timezone.utc) + runner.timedelta(minutes=5)
         current = dict(assessment_revision=2, source_request_id="request", expires_at=future.isoformat())
