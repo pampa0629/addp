@@ -10,6 +10,20 @@ addp_require_dev_database_runtime() {
   fi
 }
 
+# Apply after every configuration load, including launch paths without a Go receiver.
+# Keep deployment paths local to this shell until the selected helper needs them.
+addp_clear_fixture_inputs() {
+  local keys key
+  keys=$(python3 "$SCRIPT_DIR/process-metrics-launch.py" --list-fixture-keys) || return 1
+  while IFS= read -r key; do
+    case "$key" in
+      '') continue ;;
+      ADDP_ONLINE_ENV_FILE|ADDP_ONLINE_SECRET_DIR) export -n "$key" || return 1 ;;
+      *) unset -v "$key" || return 1 ;;
+    esac
+  done <<< "$keys"
+}
+
 # Only in the selected runtime subshell. Keep values as non-exported shell
 # variables until the service exec. Never pass them as command arguments.
 addp_prepare_python_environment() {

@@ -1528,7 +1528,16 @@ class SelectModuleGateTest(unittest.TestCase):
                            "ADDP_CI_SCHEDULE_BASE": self.base}, "false", "false")
         check(self.commit(path, edited + "\nshared = select_runtime_jobs\n"), "true", "true")
         check(self.commit(path, edited.replace("if args.runtime_jobs:", "if not args.runtime_jobs:")), "true", "true")
-        self.commit(path, edited)
+        cli = source.replace("if args.runtime_paths:", "if args.runtime_paths:\n            print('shell only')")
+        self.assertNotEqual(cli, source)
+        event = self.commit(path, cli)
+        for kind in ("pull_request", "push", "schedule"):
+            check(event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base,
+                           "ADDP_CI_SCHEDULE_BASE": self.base}, "false", "false")
+        check(event | {"ADDP_CI_EVENT": "schedule"}, "true", "true")
+        check(self.commit(path, cli.replace("if args.runtime_paths:", "if not args.runtime_paths:")), "true", "true")
+        check(self.commit(path, cli.replace("if args.go_workspace:", "if not args.go_workspace:")), "true", "true")
+        self.commit(path, edited.replace("if args.runtime_paths:", "if args.runtime_paths:\n            print('shell only')"))
         check(self.commit("transfer/connect/test/SourceLeaseProbe.java"), "false", "true")
         check(self.commit("sample/backend/service.go"), "true", "true")
 
@@ -2595,6 +2604,20 @@ class SelectModuleGateTest(unittest.TestCase):
                 )
                 self.assertEqual("run=true\n", output.read_text(encoding="utf-8"))
 
+    def selected_platform_python(self, env):
+        return {name for name in MODULE.PLATFORM_PYTHON_JOBS if MODULE.select_module(
+            self.repository, name, env | {"ADDP_CI_BACKEND_SELECTION": str(name != "common-python").lower()},
+        )[0]}
+
+    def assert_python_control_isolated(self, event):
+        for kind in ("pull_request", "push", "schedule"):
+            with self.subTest(kind=kind):
+                env = event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base}
+                self.assertEqual(set(), self.selected_platform_python(env))
+        unbased = event | {"ADDP_CI_EVENT": "schedule"}
+        self.assertEqual(set(MODULE.PLATFORM_PYTHON_JOBS), self.selected_platform_python(unbased))
+        self.assertEqual({"copilot"}, self.selected_platform_python(self.commit("copilot/backend/worker.py")))
+
     def test_platform_python_ignores_shell_path_output_but_keeps_shared_inputs(self):
         self.commit("common-python/pyproject.toml", "[project]\nname='common-python'\n")
         self.base = self.commit("copilot/backend/requirements.txt", "PyYAML\n")["ADDP_CI_HEAD"]
@@ -2603,21 +2626,27 @@ class SelectModuleGateTest(unittest.TestCase):
         self.commit("scripts/ci/check-build-registration.py")
         event = self.commit(MODULE.CHANGE_SELECTOR, cli)
 
-        def selected(env):
-            return {name for name in MODULE.PLATFORM_PYTHON_JOBS if MODULE.select_module(
-                self.repository, name, {**env, "ADDP_CI_BACKEND_SELECTION": str(name != "common-python").lower()},
-            )[0]}
-
-        for kind in ("pull_request", "push", "schedule"):
-            with self.subTest(kind=kind):
-                self.assertEqual(set(), selected({**event, "ADDP_CI_EVENT": kind,
-                                                  "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base}))
-        self.assertEqual(set(MODULE.PLATFORM_PYTHON_JOBS), selected({**event, "ADDP_CI_EVENT": "schedule"}))
-        self.assertEqual({"copilot"}, selected(self.commit("copilot/backend/worker.py")))
+        self.assert_python_control_isolated(event)
         shared = cli.replace("if standalone_package_only(repository, files, base, head):",
                              "if files and standalone_package_only(repository, files, base, head):")
         self.assertNotEqual(cli, shared)
-        self.assertEqual(set(MODULE.PLATFORM_PYTHON_JOBS), selected(self.commit(MODULE.CHANGE_SELECTOR, shared)))
+        self.assertEqual(set(MODULE.PLATFORM_PYTHON_JOBS), self.selected_platform_python(self.commit(MODULE.CHANGE_SELECTOR, shared)))
+
+    def test_platform_python_ignores_image_evidence_only(self):
+        self.commit("common-python/pyproject.toml", "[project]\nname='common-python'\n")
+        self.commit("copilot/backend/requirements.txt", "PyYAML\n")
+        image = "scripts/ci/select-image-services.py"
+        original = (SCRIPT.parents[2] / image).read_text()
+        self.base = self.commit(image, original)["ADDP_CI_HEAD"]
+        updated = original.replace('names = [*RUNTIME_SUITES,', 'names = [*RUNTIME_SUITES, "extra-job",', 1)
+        self.assertNotEqual(updated, original)
+        self.commit("scripts/ci/select-image-services_test.py")
+        event = self.commit(image, updated)
+
+        self.assert_python_control_isolated(event)
+        for edit in (updated.replace("if args.image_control_scope:", "if not args.image_control_scope:"),
+                     updated.replace("return registrations", "return []", 1), updated + "\ninvalid !"):
+            self.assertEqual(set(MODULE.PLATFORM_PYTHON_JOBS), self.selected_platform_python(self.commit(image, edit)))
 
     def test_platform_python_filter_only_affects_module_selection(self):
         source = SCRIPT.read_text()

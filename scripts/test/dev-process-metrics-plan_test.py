@@ -17,6 +17,17 @@ CDC_SECRET_ENV = "TRANSFER_CONTINUOUS_WORKER_SERVICE_CLIENT_SECRET"
 DEDICATED = {"ADDP_ONLINE_HOST": "1"}
 OWNER_MANAGED = {**DEDICATED, "ADDP_ONLINE_OWNER_MANAGED": "1"}
 HOSTED = {**DEDICATED, "ADDP_ONLINE_HOSTED": "1"}
+FIXTURE_INPUTS = dict.fromkeys((
+    "ADDP_ONLINE_TEST_USER_USERNAME", "ADDP_ONLINE_TEST_USER_PASSWORD", "ADDP_ONLINE_TEST_USER_ACCESS_TOKEN",
+    "ADDP_ONLINE_TEST_TENANT_ADMIN_ACCESS_TOKEN", "ADDP_ONLINE_PLATFORM_ACCESS_TOKEN",
+    "ADDP_ONLINE_TEST_ENGINE_PASSWORD", "ADDP_ONLINE_TRANSFER_MYSQL_ROOT_PASSWORD",
+    "ADDP_ONLINE_WORKBENCH_MYSQL_USER", "ADDP_ONLINE_MANAGER_MINIO_SECRET_KEY",
+    "ADDP_ONLINE_SECURITY_MONGODB_PASSWORD", "ADDP_TEST_POSTGRES_DSN", "addp_online_future_key",
+    "ADDP_ONLINE_ENV_FILE", "ADDP_ONLINE_SECRET_DIR", "ADDP_ONLINE_FIXTURE_ENGINE_DESCRIPTOR_FILE",
+    "ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN", "ADDP_ONLINE_CLEANUP_IAM_ACCESS_TOKEN",
+    "ADDP_SYSTEM_POSTGRES_TEST_DSN", "MANAGER_OBJECT_TEST_USER", "MANAGER_OBJECT_TEST_PASSWORD",
+    "STANDARD_MINIO_TEST_ACCESS_KEY", "STANDARD_MINIO_TEST_SECRET_KEY", "MANAGER_MEILISEARCH_TEST_KEY",
+), "disposable-fixture-input")
 LAUNCH_MODES = ({}, DEDICATED, OWNER_MANAGED, HOSTED)
 CDC_SECRET_FIXTURE = "disposable-continuous-worker-fixture"
 
@@ -107,6 +118,7 @@ test "$OTHER_SERVICE_CLIENT_SECRET" = other-fixture
             private.write_text(CDC_SECRET_FIXTURE)
             private.chmod(0o600)
             env = {key: "fixture-" + key for key in declared | {"FUTURE" + suffix, "meta_service_client_secret"}}
+            env.update(FIXTURE_INPUTS)
             env.update(PROJECT_ROOT=root, SYSTEM_SERVICE_URL="http://example.invalid")
             for flags in (*LAUNCH_MODES, {"ADDP_ONLINE_HOSTED": "1"}):
                 hosted = flags.get("ADDP_ONLINE_HOSTED") == "1"
@@ -116,6 +128,8 @@ test "$OTHER_SERVICE_CLIENT_SECRET" = other-fixture
                         LAUNCH.launch([*binding, "receiver", "program"], deployment_env)
                         child = receiver.call_args.args[2]
                         self.assertEqual({name for name in child if name.upper().endswith(suffix)}, expected)
+                        self.assertFalse(FIXTURE_INPUTS.keys() & child.keys())
+                        self.assertTrue(FIXTURE_INPUTS.items() <= deployment_env.items())
                         for key in expected:
                             value = CDC_SECRET_FIXTURE if key == CDC_SECRET_ENV and not hosted else env[key]
                             self.assertEqual(child[key], value)
@@ -125,6 +139,56 @@ test "$OTHER_SERVICE_CLIENT_SECRET" = other-fixture
                         else:
                             self.assertEqual(child["ADDP_DEV_ENV_READY"], "1")
                         self.assertEqual(child["SYSTEM_SERVICE_URL"], env["SYSTEM_SERVICE_URL"])
+
+    def test_fixture_inputs_stop_at_business_launch_boundary(self):
+        for script, end in (("start.sh", "meta_units=$("), ("restart.sh", 'source "${ROOT_DIR}/scripts/infra/ports.sh"')):
+            source = (ROOT / "scripts/dev" / script).read_text()
+            preflight = source[source.index("# 加载 .env 配置"):source.index(end)]
+            for flags in LAUNCH_MODES:
+                with self.subTest(script=script, flags=flags), tempfile.TemporaryDirectory() as folder:
+                    if not flags:
+                        (Path(folder) / ".env").write_text("ADDP_TEST_RELOADED_DSN=disposable\n")
+                    required = dict(flags, ADDP_DATABASE_RUNTIME_PASSWORD="runtime", SYSTEM_SERVICE_CLIENT_SECRET="service",
+                                    ADDP_ONLINE_PG_CPU_ARM="comparison", ADDP_ONLINE_ORCHESTRATOR_CASE="scheduled-controlled-file",
+                                    ADDP_ONLINE_DEVELOP_SYSTEM_OBSERVER="http://127.0.0.1:9000")
+                    env = dict(FIXTURE_INPUTS, **required, PATH=os.environ["PATH"], SCRIPT_DIR=str(ROOT / "scripts/dev"))
+                    # Only compare names. The acceptance controller must still own its original inputs.
+                    probe = "import json, os; print(json.dumps(sorted(os.environ)))"
+                    command = ('source "$SCRIPT_DIR/lifecycle-lock.sh"\n(\n' + preflight +
+                               'python3 -c "$1"\n) || exit 1\npython3 -c "$1"')
+                    output = subprocess.check_output(["bash", "-ec", command, "probe", probe], cwd=folder, env=env, text=True)
+                    child, parent = map(json.loads, output.splitlines())
+                    self.assertTrue(required.keys() <= set(child))
+                    self.assertFalse((FIXTURE_INPUTS.keys() | {"ADDP_TEST_RELOADED_DSN"}) & set(child))
+                    self.assertTrue(FIXTURE_INPUTS.keys() <= set(parent))
+
+    def test_invalid_fixture_key_stops_before_shell_import(self):
+        env = {"ADDP_ONLINE_TEST_USER\nPATH": "disposable-fixture-input"}
+        with mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(io.StringIO()) as output, \
+                contextlib.redirect_stderr(io.StringIO()) as errors:
+            self.assertEqual(LAUNCH.main(["--list-fixture-keys"]), 1)
+        self.assertEqual(output.getvalue(), "")
+        self.assertEqual(errors.getvalue(), "Invalid fixture environment variable name\n")
+
+    def test_publisher_gets_private_directory_without_reexporting_it(self):
+        source = (ROOT / "scripts/dev/start.sh").read_text()
+        publish = source[source.index("publish_module_declarations()"):source.index("declaration_modules=()")]
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "scripts/prod").mkdir(parents=True)
+            script = Path("scripts/prod/publish-module-declarations.py")
+            (root / script).symlink_to(ROOT / script)
+            for online in (False, True):
+                with self.subTest(online=online):
+                    env = dict(PATH=os.environ["PATH"], SCRIPT_DIR=str(ROOT / "scripts/dev"))
+                    if online:
+                        env.update(HOSTED, ADDP_ONLINE_SECRET_DIR=str(root / "private"))
+                    command = ('source "$SCRIPT_DIR/lifecycle-lock.sh"\naddp_clear_fixture_inputs\n' +
+                               publish + 'publish_module_declarations --prepare system\n' +
+                               'python3 -c \'import os; assert "ADDP_ONLINE_SECRET_DIR" not in os.environ\'')
+                    subprocess.run(["bash", "-ec", command], env=env, cwd=root, check=True)
+                    expected = root / ("private/publishers" if online else ".dev-state/module-publishers")
+                    self.assertTrue((expected / "system").is_file())
 
     def test_hosted_missing_cdc_credential_never_reads_native_file(self):
         with mock.patch.object(LAUNCH, "read_native_cdc_secret") as read, mock.patch.object(os, "execvpe") as receiver:
@@ -316,6 +380,8 @@ Path(os.environ['TEST_OUTPUT']).write_text(json.dumps({
     'sdk': os.environ.get('ADDP_PROCESS_METRICS_DEPLOYMENTS'),
     'has_plan': 'ADDP_DEV_PROCESS_METRICS_PLAN' in os.environ,
     'business': os.environ.get('TEST_BUSINESS_VALUE'),
+    'fixture': any(key in os.environ for key in ('ADDP_ONLINE_TEST_USER_ACCESS_TOKEN',
+                   'ADDP_ONLINE_SECRET_DIR', 'ADDP_SYSTEM_POSTGRES_TEST_DSN')),
     'foreign': 'FUTURE_SERVICE_CLIENT_SECRET' in os.environ,
     'transfer': os.getenv('TRANSFER_SERVICE_CLIENT_SECRET') == 'transfer-fixture',
     'cdc_secret_present': 'TRANSFER_CONTINUOUS_WORKER_SERVICE_CLIENT_SECRET' in os.environ,
@@ -332,6 +398,7 @@ Path(os.environ['TEST_OUTPUT']).write_text(json.dumps({
             env = dict(os.environ, ADDP_DEV_PROCESS_METRICS_PLAN=plan,
                        ADDP_PROCESS_METRICS_DEPLOYMENTS=inherited,
                        TEST_OUTPUT=str(output), TEST_BUSINESS_VALUE="unchanged")
+            env.update(FIXTURE_INPUTS)
             env["PROJECT_ROOT"] = str(directory)
             for flag in ("ADDP_ONLINE_HOSTED", "ADDP_ONLINE_HOST", "ADDP_ONLINE_OWNER_MANAGED"):
                 env.pop(flag, None)
@@ -365,6 +432,7 @@ Path(os.environ['TEST_OUTPUT']).write_text(json.dumps({
                                              "--", "/owned/program", "argument with spaces"])
             self.assertTrue(result["has_sdk"])
             self.assertFalse(result["has_plan"])
+            self.assertFalse(result["fixture"])
             self.assertEqual(result["business"], "unchanged")
             return result, stderr
 
