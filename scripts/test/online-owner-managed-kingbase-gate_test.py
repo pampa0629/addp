@@ -26,6 +26,8 @@ class OnlineOwnerManagedKingbaseGateTest(unittest.TestCase):
         (self.repository / "scripts/test").mkdir(parents=True)
         (self.repository / "scripts/lib").mkdir(parents=True)
         (self.repository / "scripts/infra").mkdir(parents=True)
+        (self.repository / "scripts/utils").mkdir()
+        shutil.copy2(SCRIPT.parents[1] / "utils/node-runtime.sh", self.repository / "scripts/utils")
         self.bin.mkdir()
         shutil.copy2(SCRIPT, self.repository / "scripts/test/online-owner-managed-kingbase-gate.sh")
         shutil.copy2(MEDIA_HELPER, self.repository / "scripts/lib/kingbase-official-media.sh")
@@ -69,7 +71,7 @@ class OnlineOwnerManagedKingbaseGateTest(unittest.TestCase):
         path.write_text(textwrap.dedent(content).lstrip(), encoding="utf-8")
         path.chmod(0o755)
 
-    def run_check(self, **overrides: str) -> subprocess.CompletedProcess[str]:
+    def run_check(self, *, check_only=True, **overrides: str) -> subprocess.CompletedProcess[str]:
         environment = dict(os.environ)
         environment.update(
             {
@@ -87,7 +89,7 @@ class OnlineOwnerManagedKingbaseGateTest(unittest.TestCase):
         )
         environment.update(overrides)
         return subprocess.run(
-            ["bash", "scripts/test/online-owner-managed-kingbase-gate.sh", "--check-only"],
+            ["bash", "scripts/test/online-owner-managed-kingbase-gate.sh"] + (["--check-only"] if check_only else []),
             cwd=self.repository,
             env=environment,
             capture_output=True,
@@ -103,6 +105,30 @@ class OnlineOwnerManagedKingbaseGateTest(unittest.TestCase):
         self.assertIn("media_sha256=16a436608cc204", readiness)
         self.assertIn("license_sha256=", readiness)
         self.assertFalse(self.secrets.exists())
+
+    def test_machine_credentials_only_reach_deployment_commands(self) -> None:
+        (self.repository / ".env.example").write_text("SYSTEM_SERVICE_CLIENT_SECRET=synthetic\n")
+        for relative in ("scripts/dev/start.sh", "scripts/dev/stop.sh", "scripts/infra/up.sh",
+                         "scripts/infra/down.sh", "business/scripts/online-kingbase-consumer-fixture.sh"):
+            path = self.repository / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            condition = '-z "${SYSTEM_SERVICE_CLIENT_SECRET+x}"'
+            if relative in ("scripts/dev/start.sh", "scripts/infra/up.sh", "scripts/infra/down.sh"):
+                condition = '"$SYSTEM_SERVICE_CLIENT_SECRET" == synthetic'
+            path.write_text(f"[[ {condition} ]]\n")
+        (self.repository / "system/backend").mkdir(parents=True)
+        (self.repository / "system/backend/.keep").touch()
+        (self.repository / "scripts/test/online-engine-registration.py").write_text(
+            "import os, pathlib, sys\nassert 'SYSTEM_SERVICE_CLIENT_SECRET' not in os.environ\n"
+            "pathlib.Path(sys.argv[-1]).touch()\n"
+        )
+        self._executable("go", '#!/bin/bash\n[[ -z "${SYSTEM_SERVICE_CLIENT_SECRET+x}" ]] && touch "${!#}"\n')
+        self._executable("make", '#!/bin/bash\n[[ -z "${SYSTEM_SERVICE_CLIENT_SECRET+x}" ]]\n')
+        subprocess.run(["git", "add", "."], cwd=self.repository, check=True)
+        subprocess.run(["git", "commit", "-qm", "deployment probes"], cwd=self.repository, check=True)
+        result = self.run_check(check_only=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("cleanup=passed", (self.artifacts / "summary.txt").read_text())
 
     def test_rejects_group_readable_owner_environment(self) -> None:
         self.owner_environment.chmod(0o640)
