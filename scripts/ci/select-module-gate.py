@@ -1657,6 +1657,12 @@ SYSTEM_IAM_CATALOGS = frozenset(
 
 @lru_cache(maxsize=256)
 def private_backend_go(repository: Path, base: str, head: str, path: str) -> bool:
+    # The grant catalog SQL is embedded in Go. Keep direct UI fixture reads
+    # (including deleted inputs) and fall back to registration on grep errors.
+    if re.fullmatch(r"system/backend/internal/migration/(?:catalog_test\.go|mysql_source_grant_catalog/[^/]+\.sql)", path):
+        directory, _, name = path.rpartition("/")
+        return all(frontend_literal_consumers(repository, ref, [name, directory.split("/")[-1] + "/"]) == set()
+                   for ref in (base, head))
     if path.startswith("common/") and path.endswith(".go"):
         return True
     match = re.fullmatch(r"[a-z][a-z0-9-]*/backend/internal/(repository|service)/[^/]+\.go", path)

@@ -489,6 +489,33 @@ class SelectModuleGateTest(unittest.TestCase):
             MODULE.select_module(self.repository, "other", environment),
         )
 
+    def test_embedded_system_catalog_skips_only_unrelated_frontends(self):
+        self.write("system/backend/go.mod", "module example.com/system\n")
+        self.base = self.commit("system/frontend/package.json", "{}\n")["ADDP_CI_HEAD"]
+        root = "system/backend/internal/migration/"
+        self.write(root + "catalog_test.go")
+        self.write(root + "mysql_source_grant_catalog/001_fulfillment_outcomes.sql")
+        event = self.commit(root + "mysql_source_grant_catalog/002_source_grants.sql")
+        output = self.repository / ".git" / "owners"
+
+        def owners(env):
+            output.write_text("")
+            MODULE.select_owner_go_runners(self.repository, env | {"GITHUB_OUTPUT": str(output)})
+            return dict(line.split("=", 1) for line in output.read_text().splitlines())
+
+        for kind in ("pull_request", "push", "schedule"):
+            env = event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base, "ADDP_CI_SCHEDULE_BASE": self.base}
+            result = owners(env)
+            self.assertEqual("backend-only", result["frontend_scope"])
+            self.assertEqual("true", result["system"])
+            self.assertFalse(MODULE.select_module(self.repository, "system", env, frontend=True)[0])
+        self.assertEqual("standard", owners(event | {"ADDP_CI_EVENT": "workflow_dispatch"})["frontend_scope"])
+        self.assertEqual("standard", owners(self.commit(root + "catalog.go"))["frontend_scope"])
+        self.base = self.commit("system/frontend/spec.mjs", "read('002_source_grants.sql')\n")["ADDP_CI_HEAD"]
+        direct = self.commit(root + "mysql_source_grant_catalog/002_source_grants.sql", "updated\n")
+        self.assertEqual("standard", owners(direct)["frontend_scope"])
+        self.assertTrue(MODULE.select_module(self.repository, "system", direct, frontend=True)[0])
+
     def test_private_backend_go_skips_registration_and_preserves_contracts(self) -> None:
         service = "sample/backend/internal/service/worker.go"
         repo = "sample/backend/internal/repository/queue.go"
