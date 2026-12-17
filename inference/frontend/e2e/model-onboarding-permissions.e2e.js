@@ -59,6 +59,7 @@ async function openSettings(page, canDiscover, language = 'en', platform = false
         return reply(cpu)
       }
       if (platform && path === '/api/v1/inference/model-deployments/fixture-deployment/probe') {
+        deployments[0].verified_cpu = { digest: deployments[0].upstream_model, instance_markers: false, building_foreground: true }
         return reply({ reachable: true, cpu: {
           revision: 'fixture-version', label: 'building', threshold: 0.5, step: 192,
           width: 256, height: 256, digest: deployments[0].upstream_model, reused: true
@@ -178,9 +179,15 @@ test('platform CPU provider pins a package without credentials or remote discove
   const catalog = page.getByRole('tabpanel', { name: 'Model catalog' })
   await expect(catalog.getByText('Batch segmentation (AI Workflow)')).toBeVisible()
   await expect(catalog.getByText('No visible profiles')).toBeVisible()
+  await expect(catalog.getByText('Probe required')).toBeVisible()
   await page.getByRole('tab', { name: 'Advanced settings' }).click()
   await page.getByRole('button', { name: 'Probe' }).click()
   await expect(page.getByText(/Process reused.*building.*fixture-version/)).toBeVisible()
+  await page.locator('.el-message-box__btns button').last().click()
+  await page.getByRole('tab', { name: 'Model catalog' }).click()
+  await expect(catalog.getByText('Semantic segmentation verified')).toBeVisible()
+  await expect(catalog.getByText('Building candidate review')).toBeVisible()
+  await expect(catalog.getByText('Instance segmentation')).toHaveCount(0)
   expect(calls.map(call => call.path)).toEqual([
     '/api/v1/inference/provider-connections', '/api/v1/inference/model-deployments',
     '/api/v1/inference/model-deployments/fixture-deployment/probe'
@@ -200,8 +207,8 @@ test('catalog joins visible model profiles across pages and separates interactiv
   )
   deployments.push(
     { id: 'a', name: 'SAM 3 本机影像分割', provider_connection_id: 'sam', upstream_model: 'sam3', operations: ['segmentation'], status: 'active' },
-    { id: 'b', name: '建筑物分割', provider_connection_id: 'onnx', upstream_model: '1'.repeat(64), operations: ['semantic_segment'], status: 'active' },
-    { id: 'c', name: '建筑候选复核', provider_connection_id: 'onnx', upstream_model: '2'.repeat(64), operations: ['semantic_segment'], status: 'disabled' },
+    { id: 'b', name: '建筑物分割', provider_connection_id: 'onnx', upstream_model: '1'.repeat(64), verified_cpu: { digest: '1'.repeat(64), instance_markers: true, building_foreground: true }, operations: ['semantic_segment'], status: 'active' },
+    { id: 'c', name: '建筑候选复核', provider_connection_id: 'onnx', upstream_model: '2'.repeat(64), verified_cpu: { digest: '1'.repeat(64), instance_markers: true, building_foreground: true }, operations: ['semantic_segment'], status: 'disabled' },
     { id: 'd', name: '对话模型', provider_connection_id: provider.id, upstream_model: 'chat-model', operations: ['chat'], status: 'active' }
   )
   profiles.push(
@@ -218,10 +225,15 @@ test('catalog joins visible model profiles across pages and separates interactiv
   await expect(batch).toHaveCount(1)
   await expect(batch).toContainText('离线推理 · CPU')
   await expect(batch).toContainText('批量分割（AI Workflow）')
+  await expect(batch).toContainText('实例分割')
+  await expect(batch).toContainText('建筑候选复核')
   await expect(batch).toContainText('roofs · v3')
   await expect(batch).toContainText('历史方案 · 租户 · 禁用')
   await expect(catalog.getByRole('row').filter({ hasText: 'SAM 3 本机影像分割' })).toContainText('交互分割（Manager）')
-  await expect(catalog.getByRole('row').filter({ hasText: '建筑候选复核' })).toContainText('部署已禁用')
+  const pending = catalog.getByRole('row').filter({ hasText: '部署已禁用' })
+  await expect(pending).toContainText('建筑候选复核')
+  await expect(pending).toContainText('待探测')
+  await expect(pending).not.toContainText('实例分割')
   await expect(catalog.getByRole('row').filter({ hasText: '对话模型' })).toContainText('服务已禁用')
   await expect(catalog.getByRole('button', { name: /探测|编辑|删除/ })).toHaveCount(0)
   await expect(catalog.getByText('SHA-256 · 111111111111…')).toBeVisible()
@@ -230,7 +242,7 @@ test('catalog joins visible model profiles across pages and separates interactiv
   await expect(catalog.getByText('SAM 3 本机影像分割')).toHaveCount(0)
   await catalog.getByRole('textbox').fill(' ROOF-OLD ')
   await expect(batch).toBeVisible()
-  await expect(catalog.getByText('建筑候选复核')).toHaveCount(0)
+  await expect(pending).toHaveCount(0)
   await expect(page.getByRole('option', { name: '批量分割（AI Workflow）' })).toBeHidden()
   await page.setViewportSize({ width: 690, height: 900 })
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)

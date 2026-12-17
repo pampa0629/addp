@@ -124,6 +124,7 @@ import {
   resourceBindingNameParam,
   resourceBindingTargetExtension
 } from '@/utils/workflowResourceBindings'
+import { semanticSelection } from './useSemanticWorkflow'
 import { workflowExternalParameterSummaries } from '@/utils/workflowParameterPresentation'
 import {
   WORKFLOW_EDGE_TYPE,
@@ -327,7 +328,7 @@ watch([() => props.resourceEnginesById, () => props.semanticCatalog, locale], ()
     const model = node.getModel()
     graph.value.updateItem(node, {
       ...model,
-      parameterSummaries: externalParameterSummaries(model.publicParameters, model.params)
+      parameterSummaries: externalParameterSummaries(model.publicParameters, model.params, model.operator)
     })
   })
   graph.value.refreshPositions()
@@ -554,7 +555,7 @@ function buildNodeModel(operator, id, point = null, params = null) {
     operator: operator.name,
     params: nodeParams,
     publicParameters: operator.public_parameters || [],
-    parameterSummaries: externalParameterSummaries(operator.public_parameters || [], nodeParams),
+    parameterSummaries: externalParameterSummaries(operator.public_parameters || [], nodeParams, operator.name),
     inputPorts,
     outputPorts,
     ...(point ? { x: point.x, y: point.y } : {})
@@ -725,7 +726,7 @@ function updateNodeParams(nodeId, params, publicParameters = null) {
   for (const { name } of model.publicParameters) {
     if (!Object.hasOwn(params, name)) delete current.params[name]
   }
-  model.parameterSummaries = externalParameterSummaries(model.publicParameters, model.params)
+  model.parameterSummaries = externalParameterSummaries(model.publicParameters, model.params, model.operator)
   graph.value.updateItem(node, model)
   graph.value.refreshPositions()
   recordHistory({ mergeKey: `params:${nodeId}` })
@@ -1009,7 +1010,7 @@ function nodeViewModel(model) {
   }
 }
 
-function externalParameterSummaries(parameters, params) {
+function externalParameterSummaries(parameters, params, operator) {
   const summaries = workflowExternalParameterSummaries(
     parameters,
     params,
@@ -1019,9 +1020,8 @@ function externalParameterSummaries(parameters, params) {
   if (props.semanticCatalog) {
     for (const summary of summaries) {
       if (summary.key === 'model_profile_id' && summary.configured) {
-        const { profiles, status } = props.semanticCatalog
-        summary.value = profiles.find(profile => profile.id === params.model_profile_id)?.name ||
-          t(`develop.semantic.${status || 'unavailable'}`)
+        const { selected, problem } = semanticSelection(props.semanticCatalog, operator, params.model_profile_id)
+        summary.value = selected?.name || t(`develop.semantic.${problem}`)
       }
       if (['model_profile_id', 'threshold', 'scale'].includes(summary.key)) {
         summary.label = t(`develop.semantic.${summary.key}`)

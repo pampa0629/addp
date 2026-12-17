@@ -93,7 +93,22 @@ func (s *Store) CreateDeployment(ctx context.Context, value *models.ModelDeploym
 	return s.db.WithContext(ctx).Create(value).Error
 }
 func (s *Store) SaveDeployment(ctx context.Context, value *models.ModelDeployment) error {
-	return s.db.WithContext(ctx).Save(value).Error
+	// An ordinary edit may have read the deployment before a concurrent probe.
+	return s.db.WithContext(ctx).Omit("VerifiedCPU").Save(value).Error
+}
+
+// RecordCPUVerification only updates the deployment that was actually probed.
+func (s *Store) RecordCPUVerification(ctx context.Context, id string, verification models.CPUVerification) error {
+	result := s.db.WithContext(ctx).Model(&models.ModelDeployment{}).
+		Where("id = ? AND upstream_model = ? AND status = ?", id, verification.Digest, models.StatusActive).
+		Select("VerifiedCPU").UpdateColumns(&models.ModelDeployment{VerifiedCPU: &verification})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
 }
 func (s *Store) DeleteDeployment(ctx context.Context, id string) error {
 	return s.db.WithContext(ctx).Delete(&models.ModelDeployment{}, "id = ?", id).Error
