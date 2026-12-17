@@ -9,9 +9,9 @@ import (
 
 	"github.com/addp/asset/internal/models"
 	commonClient "github.com/addp/common/client"
+	"github.com/addp/common/infra/database"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 const (
@@ -131,14 +131,13 @@ func (s *GrantFulfillmentService) claimOne(ctx context.Context) (*models.Authori
 	now := s.now()
 	var claimed models.Authorization
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		query := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
-			Where(`((status IN ? AND (next_attempt_at IS NULL OR next_attempt_at <= ?))
+		query := tx.Where(`((status IN ? AND (next_attempt_at IS NULL OR next_attempt_at <= ?))
 			       OR (status = ? AND expires_at IS NOT NULL AND expires_at <= ?))`,
-				[]string{models.AuthorizationStatusPending, models.AuthorizationStatusRevocationPending}, now,
-				models.AuthorizationStatusEffective, now).
-			Order("updated_at ASC, id ASC").Limit(1).Find(&claimed)
-		if query.Error != nil {
-			return query.Error
+			[]string{models.AuthorizationStatusPending, models.AuthorizationStatusRevocationPending}, now,
+			models.AuthorizationStatusEffective, now)
+		order := database.QueueOrder[int64, time.Time]{Key: "id", Position: "updated_at"}
+		if found, err := database.LockFirstQueued(query, order, &claimed); err != nil || !found {
+			return err
 		}
 		if claimed.Status == models.AuthorizationStatusEffective {
 			claimed.Status = models.AuthorizationStatusRevocationPending

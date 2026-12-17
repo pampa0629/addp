@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS engine_access_fulfillment_outcomes (
     CHECK (REGEXP_LIKE(request_id,'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$','c')
         AND request_id <> '00000000-0000-0000-0000-000000000000'),
     CHECK ((JSON_TYPE(catalog_path)='OBJECT' AND JSON_TYPE(binding)='OBJECT'
-        AND catalog_path->>'$.engine_id'=CAST(engine_id AS CHAR)
+        AND (catalog_path->>'$.engine_id') COLLATE utf8mb4_0900_bin = CAST(engine_id AS CHAR)
         AND REGEXP_LIKE(binding->>'$.item_fingerprint','^[0-9a-f]{64}$','c')
         AND REGEXP_LIKE(binding->>'$.boundary_hash','^[0-9a-f]{64}$','c')) IS TRUE),
     CHECK (((binding->>'$.expiry_mode') COLLATE utf8mb4_0900_bin = expiry_mode AND
