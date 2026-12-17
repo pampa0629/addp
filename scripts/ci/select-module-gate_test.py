@@ -2821,6 +2821,27 @@ class SelectModuleGateTest(unittest.TestCase):
                 self.repository, self.base, event["ADDP_CI_HEAD"], MODULE.MODULE_SELECTOR, consumer=consumer,
             ))
 
+    def test_platform_python_reuses_only_matching_main_push_evidence(self):
+        self.write("common-python/pyproject.toml", "[project]\nname='common-python'\n")
+        self.write("copilot/backend/requirements.txt", "PyYAML\n")
+        self.base = self.commit("Makefile", "test-agent-eval:\n\t@true\ntest-copilot:\n\t@true\ntest-common-python:\n\t@true\n")["ADDP_CI_HEAD"]
+        for module, path in (("agent", "agent/backend/service.py"), ("copilot", "copilot/backend/service.py"),
+                             ("common-python", "common-python/addp/utils.py")):
+            with self.subTest(module=module):
+                pr = self.commit(path)
+                key = "ADDP_CI_PR_python_" + module.replace("-", "_")
+                env = dict(pr, ADDP_CI_BEFORE=self.base, ADDP_CI_EVENT="push", GITHUB_REF="refs/heads/main")
+                if module != "common-python":
+                    env["ADDP_CI_BACKEND_SELECTION"] = "true"
+                self.assertTrue(MODULE.select_module(self.repository, module, env)[0])
+                env[key] = "url/" + module
+                run, reason = MODULE.select_module(self.repository, module, env)
+                self.assertFalse(run)
+                self.assertIn(env[key], reason)
+                for change in (pr, {"GITHUB_REF": "refs/heads/topic"}, {"ADDP_CI_EVENT": "schedule"},
+                               {"ADDP_CI_FORCE": "true"}):
+                    self.assertTrue(MODULE.select_module(self.repository, module, env | change)[0], change)
+
     def test_platform_python_keeps_own_job_shared_controls_and_mixed_inputs(self):
         workflow = (SCRIPT.resolve().parents[2] / MODULE.PLATFORM_WORKFLOW).read_text()
         self.base = self.commit(MODULE.PLATFORM_WORKFLOW, workflow)["ADDP_CI_HEAD"]
