@@ -799,8 +799,8 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
     if path == "scripts/ci/select-image-services.py":
         # Release invokes --image-control-scope and imports registered_services
         # through release-images.py. Only Platform looks up prior PR jobs.
-        private = {"platform_pr_coverage", "platform_pr_gates", "verified_platform_outputs",
-                   "RUNTIME_SUITES", "GO_STEPS"}
+        constants = {"RUNTIME_SUITES", "GO_STEPS", "PYTHON_GATES"}
+        private = {"platform_pr_coverage", "platform_pr_gates", "verified_platform_outputs"} | constants
         mains = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main"]
         if len(mains) != 1:
             return None
@@ -824,12 +824,12 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
                     return None
         for node in list(tree.body):
             if (isinstance(node, ast.FunctionDef) and node.name in private
-                    and node.name not in {"RUNTIME_SUITES", "GO_STEPS"}):
+                    and node.name not in constants):
                 if node.decorator_list or node.args.defaults or any(node.args.kw_defaults):
                     return None
                 tree.body.remove(node)
             elif (isinstance(node, ast.Assign) and len(node.targets) == 1
-                  and ast.unparse(node.targets[0]) in {"RUNTIME_SUITES", "GO_STEPS"}):
+                  and ast.unparse(node.targets[0]) in constants):
                 try:
                     ast.literal_eval(node.value)
                 except (ValueError, TypeError):
@@ -2467,6 +2467,16 @@ def select_module(
         repository, files, frontend=frontend, include_t2_inputs=t2_gate is None, release_selection=release_selection,
         registry=registry, release_inputs=snapshot,
     )
+    if not (frontend or release_selection or t2_gate) and module_name in PLATFORM_PYTHON_JOBS:
+        source = environment.get("ADDP_CI_PR_python_" + module_name.replace("-", "_"))
+        if (source and module_name in affected and (module_name == "common-python" or backend_selection)
+                and environment.get("ADDP_CI_EVENT") == "push" and environment.get("GITHUB_REF") == "refs/heads/main"
+                and environment.get("ADDP_CI_BEFORE") == base):
+            reason = f"reused successful same-tree PR job {source}"
+            if summary := environment.get("GITHUB_STEP_SUMMARY"):
+                with Path(summary).open("a") as stream:
+                    print(f"- {module_name}: {reason}", file=stream)
+            return False, reason
     if module_name in frontend_owners:
         return True, f"{module_name} consumes the new connection field labels"
     if module_name in route_owners:
