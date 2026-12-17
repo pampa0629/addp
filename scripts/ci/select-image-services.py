@@ -498,13 +498,15 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def platform_pr_coverage(repository: Path, environment: dict[str, str], services: list[str]) -> dict[str, str]:
-    """Fetch one PR attempt for the independent consumers of platform-build-scope."""
+def platform_pr_coverage(repository: Path, environment: dict[str, str], services: list[str],
+                         image_base: str | None) -> dict[str, str]:
+    """Verify the current merge first. Only image coverage can span the preceding merge."""
     if (environment.get("ADDP_CI_EVENT") != "push" or environment.get("GITHUB_REF") != "refs/heads/main"
             or not environment.get("GH_TOKEN") or not environment.get("GITHUB_ENV")
             or environment.get("ADDP_CI_REPORT_IMAGE_PLAN") != "true"):
         return {}
     head = environment["ADDP_CI_HEAD"]
+    coverage = {}
     try:
         event = json.loads(Path(environment["GITHUB_EVENT_PATH"]).read_text())
         if (event["ref"] != environment["GITHUB_REF"] or event["after"] != head
@@ -514,19 +516,64 @@ def platform_pr_coverage(repository: Path, environment: dict[str, str], services
         workflow = selector["workflow_snapshots"](repository, head, head, PLATFORM_WORKFLOW)[0]
         if not workflow:
             return {}
-        gates = platform_pr_gates(workflow, services)
+        before = event["before"]
+        current = []
+        if services and image_base and image_base != before:
+            paths = changed_image_paths(repository, before, head)
+            shared = FULL_BUILD_INPUTS | {
+                ".node-version", "common/go.mod", "scripts/utils/node-runtime.sh", "scripts/ci/select-image-services.py",
+            }
+            if paths.isdisjoint(shared) and not any(path.startswith(".github/actions/") for path in paths):
+                registrations = registered_services(repository)
+                current = select_services(repository, registrations, paths)
+        # The conditional Jupyter step belongs to the actual plan. Check it
+        # against that plan below, including when it ran only on the prior PR.
+        gates = platform_pr_gates(workflow, current or services)
         evidence = dict(environment, ADDP_CI_BEFORE=event["before"], ADDP_CI_GH_TOKEN=environment["GH_TOKEN"])
-        coverage = {}
-        for job, record, logs, url in selector["same_tree_pr_jobs"](repository, evidence, "platform-ci.yml", gates):
-            if (record.get("workflow") != workflow["name"] or record.get("failure_stage") is not None
-                    or record.get("gate_outcome") not in (None, "success")):
-                continue
-            for key in verified_platform_outputs(repository, record["job"], job["steps"], logs, services):
+
+        def verified(inputs, targets):
+            for job, record, logs, url in selector["same_tree_pr_jobs"](repository, inputs, "platform-ci.yml", targets):
+                if (record.get("workflow") == workflow["name"] and record.get("failure_stage") is None
+                        and record.get("gate_outcome") in (None, "success")):
+                    yield record["job"], job["steps"], logs, url
+
+        product = None
+        for name, steps, logs, url in verified(evidence, gates):
+            if name == "product-build":
+                product = steps, logs, url
+            for key in verified_platform_outputs(repository, name, steps, logs, services):
                 coverage[key] = url
+        if not product or not current or "images" in coverage:
+            return coverage
+
+        # The latest PR may have verified just the delta since a preceding
+        # same-tree PR. Never use the earlier run for a changed service.
+        parents = subprocess.check_output(
+            ["git", "show", "-s", "--format=%P", before], cwd=repository, text=True,
+        ).split()
+        if len(parents) != 2 or subprocess.run(
+            ["git", "merge-base", "--is-ancestor", image_base, parents[0]], cwd=repository,
+        ).returncode:
+            return coverage
+        steps, logs, url = product
+        if not verified_platform_outputs(repository, "product-build", steps, logs, current):
+            return coverage
+        previous = select_services(repository, registrations, changed_image_paths(repository, image_base, before))
+        if not previous or set(services) != (set(previous) | set(current)):
+            return coverage
+        previous_workflow = selector["workflow_snapshots"](repository, before, before, PLATFORM_WORKFLOW)[0]
+        if image_workflow_inputs(previous_workflow) != image_workflow_inputs(workflow):
+            return coverage
+        targets = {title: spec for title, spec in platform_pr_gates(previous_workflow, previous).items()
+                   if spec[0] == "product-build"}
+        prior = dict(evidence, ADDP_CI_HEAD=before, ADDP_CI_BEFORE=parents[0])
+        for name, steps, logs, previous_url in verified(prior, targets):
+            if verified_platform_outputs(repository, name, steps, logs, previous) == ["images"]:
+                coverage["images"] = f"{previous_url} + {url}"
         return coverage
     except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as error:
         print(f"Platform PR evidence unavailable ({type(error).__name__}), running selected jobs.", file=sys.stderr)
-        return {}
+        return coverage
 
 
 # Only unconditional, complete Runtime suites. GeoPython has multiple scopes
@@ -594,6 +641,9 @@ def verified_platform_outputs(repository: Path, name: str, steps: list[dict], lo
     if re.findall(r"(?m)^\S+Z node: v(\d+)\.\d+\.\d+\r?$", logs) != [node]:
         return []
     if "jupyter-engine" in services:
+        if not any(step["name"] == "Verify Jupyter container isolation with real kernels"
+                   and step["conclusion"] == "success" for step in steps):
+            return []
         expected.append("test-jupyter-container")
     actual = re.findall(r"(?m)^\S+Z +IMAGE_SERVICES: ([^\r\n]+)\r?$", logs)
     return ["images"] if commands == expected and actual == [",".join(services)] else []
@@ -625,7 +675,9 @@ def main() -> int:
             remaining = services
         # This step runs before Go and Runtime selection. Only publish verified
         # job URLs. A skipped build never advances the cumulative main baseline.
-        coverage = platform_pr_coverage(repository, os.environ, services if image_base and remaining == services else [])
+        coverage = platform_pr_coverage(
+            repository, os.environ, services if image_base and remaining == services else [], image_base,
+        )
         if source := coverage.pop("images", None):
             remaining = []
             print(f"Product images: reused successful same-tree PR job {source}", file=sys.stderr)
