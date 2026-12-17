@@ -5354,10 +5354,17 @@ test-comment:
         root = SCRIPT.parents[2]
         plan = subprocess.run(["make", "--no-print-directory", "-n", "test-online-runner"],
                               cwd=root, check=True, capture_output=True, text=True, timeout=60).stdout
+        contour = ("scripts/test/online-raster-contour-fixture_test.py",
+                   "scripts/test/online-hosted-raster-contour-gate_test.py")
         for module in ("scripts/test/online-gate_test.py", "scripts/test/changed-gate_test.py",
-                       "scripts/test/online-raster-lineage_test.py", "scripts/ci/check-online-ci-registration_test.py"):
+                       "scripts/test/online-raster-lineage_test.py", "scripts/ci/check-online-ci-registration_test.py",
+                       *contour):
             with self.subTest(module=module):
                 self.assertEqual(plan.count(module), 1)
+        for owner in ("test-vector-topology-online-runner", "test-raster-online-runner"):
+            commands = CHECK.make_target_commands((root / "Makefile").read_text(), owner)
+            for module in contour:
+                self.assertIn(module, commands, owner)
         self.assertEqual(plan.count('python3 scripts/ci/check-online-ci-registration.py --repository'), 1)
         for owner in ("test-raster-tpi-online-runner", "test-workflow-runtime-health-online-runner"):
             commands = CHECK.make_target_commands((root / "Makefile").read_text(), owner)
