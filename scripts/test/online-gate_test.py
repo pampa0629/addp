@@ -1,6 +1,8 @@
 import importlib.util
 import fcntl
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -598,6 +600,28 @@ class OnlineGateTest(unittest.TestCase):
             "owner-scenario", self.repository, self.environment, self.suites
         )
         self.assertEqual(self.environment["ADDP_ONLINE_TEST_RUN_ID"], "nightly-42")
+
+    def test_direct_script_path_can_load_owner_validator_without_pythonpath(self):
+        code = """
+import sys,runpy,importlib,json
+from pathlib import Path
+script=Path(sys.argv[1]).resolve()
+sys.path[0]=str(script.parent)
+runpy.run_path(str(script))
+owner=importlib.import_module('scripts.test.ontology-agent-protection-online')
+try:
+    owner.validate_report({'result':'passed'},'fixture')
+except owner.API.SuiteError:
+    print('incomplete evidence rejected')
+else:
+    raise AssertionError('incomplete evidence accepted')
+"""
+        env = dict(os.environ)
+        env.pop("PYTHONPATH", None)
+        result = subprocess.run([sys.executable, "-c", code, str(SCRIPT.resolve())],
+                                cwd=self.root, env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "incomplete evidence rejected")
 
     def test_rejects_unregistered_suite(self):
         with self.assertRaisesRegex(ONLINE_GATE.OnlineGateError, "registered suites"):
