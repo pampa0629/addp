@@ -301,6 +301,63 @@ class FrontendCIRegistrationTest(unittest.TestCase):
         self.assertEqual(MODULE.reused_frontends(self.repository, env, selected, {}),
                          {"graph": "graph-link", "manager": "manager-link"})
 
+    def test_system_log_scope_uses_only_one_existing_independent_spec(self):
+        (self.repository / ".gitignore").write_text("__pycache__/\n")
+
+        def commit():
+            subprocess.run(["git", "add", "."], cwd=self.repository, check=True)
+            subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                            "commit", "-qm", "system spec"], cwd=self.repository, check=True)
+            return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+
+        scripts = self.repository / "scripts/test"
+        scripts.mkdir(parents=True)
+        for name in ("changed-gate.py", "module-gate.py"):
+            (scripts / name).write_bytes((SCRIPT.parents[1] / "test" / name).read_bytes())
+        directory = self.repository / "system/frontend/e2e"
+        directory.mkdir(parents=True)
+        (directory.parent / "package.json").write_text(json.dumps({
+            "scripts": {"build": "vite build", "test:e2e": MODULE.BROWSER_LAUNCHER}}))
+        output = self.repository / ".git/matrix"
+        full = {"module": "system", "name": "System", "target": "test-system-frontend", "playwright": True}
+
+        def system(base, head, event="pull_request"):
+            output.write_text("")
+            MODULE.select_frontend_matrix(self.repository, {
+                "ADDP_CI_EVENT": event, "ADDP_CI_HEAD": head, "ADDP_CI_PR_BASE": base,
+                "ADDP_CI_BEFORE": base, "ADDP_CI_SCHEDULE_BASE": base, "GITHUB_OUTPUT": str(output)})
+            entries = json.loads(output.read_text().splitlines()[0].removeprefix("matrix="))["include"]
+            return next(entry for entry in entries if entry["module"] == "system")
+
+        base = commit()
+        for spec in ("module-log-sources.e2e.js", "module-log-pipeline.e2e.js", "module-runtime-logs.e2e.js"):
+            path = directory / spec
+            path.write_text("initial")
+            added = commit()
+            self.assertEqual(system(base, added), full)
+            path.write_text("edited")
+            base = commit()
+            for event in ("pull_request", "push", "schedule"):
+                self.assertEqual(system(added, base, event), {
+                    **full, "name": f"System [{spec}]", "spec": spec,
+                    "target": f"test-system-frontend SYSTEM_FRONTEND_BROWSER_ARGS={spec}"})
+        self.assertEqual(system("", base, "schedule"), full)
+        self.assertEqual(system(added, base, "workflow_dispatch"), full)
+        fixture = directory / "module-query.fixture.js"
+        fixture.write_text("import './module-runtime-logs.e2e.js'")
+        referenced = commit()
+        self.assertEqual(system(added, referenced), full)
+        path.write_text("changed again")
+        self.assertEqual(system(referenced, commit()), full)
+        fixture.unlink()
+        before = commit()
+        path.unlink()
+        self.assertEqual(system(before, commit()), full)
+        path.symlink_to("module-log-sources.e2e.js")
+        self.assertEqual(system(before, commit()), full)
+        path.rename(directory / "module-logs;exit.e2e.js")
+        self.assertEqual(system(before, commit()), full)
+
     def test_main_matrix_reuses_only_proven_deterministic_frontends(self) -> None:
         def git(*args):
             return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
@@ -412,6 +469,18 @@ class FrontendCIRegistrationTest(unittest.TestCase):
                     self.assertEqual(reuse(logs.replace(marker, "44 passed")), {})
                 self.assertEqual(reuse(logs.replace(".mjs", ".mjs --grep subset")), {})
                 self.assertEqual(reuse(logs + "\n" + logs), {})
+                if module == "system":
+                    spec = "module-runtime-logs.e2e.js"
+                    scoped = logs.replace(".mjs", ".mjs " + spec)
+                    self.assertEqual(reuse(scoped), {})
+                    name = f"System [{spec}]"
+                    title = f"{name} frontend (test, build)"
+                    entry.update(name=name, spec=spec, target=f"test-system-frontend SYSTEM_FRONTEND_BROWSER_ARGS={spec}")
+                    scoped = scoped.replace("test-system-frontend", entry["target"])
+                    self.assertEqual(reuse(scoped), {"system": "pr-source"})
+                    self.assertEqual(reuse(logs), {})
+                    self.assertEqual(reuse(scoped.replace(".mjs " + spec, ".mjs module-log-sources.e2e.js")), {})
+                    self.assertEqual(reuse(scoped.replace("logs.e2e", "logsXe2e", 1)), {})
                 lock.unlink()
                 self.assertEqual(reuse(logs), {})
 

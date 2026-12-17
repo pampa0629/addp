@@ -69,6 +69,28 @@ def frontend_matrix_entries(repository: Path) -> list[dict]:
     return entries
 
 
+def system_browser_entry(repository: Path, inputs, selector: dict, entry: dict) -> dict:
+    """Only a modified, unreferenced log spec can use the single-file gate."""
+    if not re.fullmatch(r"[0-9a-f]{40}", inputs.base or "") or len(inputs.original) != 1:
+        return entry
+    path = inputs.original[0]
+    # These constants enter a Make command. Never interpolate an arbitrary Git path.
+    specs = ("module-runtime-logs.e2e.js", "module-log-pipeline.e2e.js", "module-log-sources.e2e.js")
+    spec = next((name for name in specs if path == f"system/frontend/e2e/{name}"), "")
+    if not spec or inputs.base != selector["merge_base"](repository, inputs.base, inputs.head):
+        return entry
+    for revision in (inputs.base, inputs.head):
+        mode = subprocess.check_output(["git", "ls-tree", revision, "--", path], cwd=repository)
+        if not mode.startswith(b"100644 blob "):
+            return entry
+    if selector["console_frontend_inputs"](repository, inputs.base, inputs.head, [path]):
+        return entry
+    # Only full jobs have the plain module name recognized by schedule_push_coverage.
+    print(f"System Playwright file: {spec}", flush=True)
+    return {**entry, "name": f"System [{spec}]", "spec": spec,
+            "target": f"{entry['target']} SYSTEM_FRONTEND_BROWSER_ARGS={spec}"}
+
+
 def reused_frontends(repository: Path, environment: dict[str, str], selected: list[dict], selector: dict) -> dict[str, str]:
     if environment.get("ADDP_CI_EVENT") == "schedule" and environment.get("ADDP_CI_SCHEDULE_BASE"):
         return {entry["module"]: source for entry in selected
@@ -104,14 +126,15 @@ def reused_frontends(repository: Path, environment: dict[str, str], selected: li
             started = re.findall(r"(?m)^\S+Z Running ([1-9]\d*) tests? using ", logs)
             passed = re.findall(r"(?m)^\S+Z +([1-9]\d*) passed \(", logs)
             commands = re.findall(r"(?m)^\S+Z > node \.\./\.\./scripts/test/frontend-browser-gate\.mjs([^\r\n]*)", logs)
-            if (commands != [browser_args[entry["module"]]] or len(started) != 1 or started != passed
+            expected = " " + entry["spec"] if "spec" in entry else browser_args[entry["module"]]
+            if (commands != [expected] or len(started) != 1 or started != passed
                     or not re.search(r"(?m)^\S+Z ##\[group\]Run npx playwright install --with-deps chromium\r?$", logs)
                     or not re.search(r"(?m)^\S+Z > vite build\r?$", logs)):
                 continue
         if (record.get("gate_outcome") == "success"
                 and re.findall(r"(?m)^\S+Z node: v(\d+)\.\d+\.\d+\r?$", logs) == [node]
                 and re.search(r"(?m)^\S+Z ##\[group\]Run npm ci\r?$", logs)
-                and re.search(rf"(?m)^\S+Z ##\[group\]Run make {entry['target']}\r?$", logs)):
+                and re.search(rf"(?m)^\S+Z ##\[group\]Run make {re.escape(entry['target'])}\r?$", logs)):
             reused[entry["module"]] = url
     return reused
 
@@ -134,6 +157,8 @@ def select_frontend_matrix(repository: Path, environment: dict[str, str]) -> Non
             raise RegistrationError(str(error)) from error
         print(f"{module} frontend {'selected' if run else 'skipped'}: {reason}.", flush=True)
         if run:
+            if module == "system" and entry.get("playwright"):
+                entry = system_browser_entry(repository, matrix_inputs, selector, entry)
             selected.append(entry)
         else:
             skipped.append(module)
