@@ -581,6 +581,7 @@ class ChangedGateTest(unittest.TestCase):
             "scripts.test.manager-postgres-gate_test.ManagerPostgresGateTest.test_real_manager_build_inputs_select_the_canonical_gate",
         ]
         for suite, expected in (("module-test", frontend), ("change-test", frontend), ("selector-tests", frontend),
+                                ("frontend-registration", frontend),
                                 ("module-source", shared + ["python3 scripts/ci/check-t2-ci-registration.py --repository ."]),
                                 ("change-source", shared + owners),
                                 ("online", ["make test-frontend-ci-registration test-online-registration-unit"]),
@@ -610,11 +611,14 @@ class ChangedGateTest(unittest.TestCase):
         module = "scripts/ci/select-module-gate_test.py"
         change = "scripts/test/changed-gate_test.py"
         online = "scripts/ci/check-online-ci-registration.py"
+        frontend = "scripts/ci/check-frontend-ci-registration_test.py"
         spec = "docs/spec/testing/CI与交付规范.md"
         output = self.repository / ".git" / "selection"
         for names, expected in (
             ((module,), "module-test"), ((change, spec), "change-test"),
             ((online, "scripts/ci/check-online-ci-registration_test.py", spec), "online"),
+            ((frontend, spec), "frontend-registration"), ((frontend, module, change), "frontend-registration"),
+            ((frontend, online), "all"), ((frontend, "sample/backend/service.go"), None),
             ((module, change), "selector-tests"), ((online, module), "all"), ((module, "sample/backend/service.go"), None),
         ):
             base = git("rev-parse", "HEAD")
