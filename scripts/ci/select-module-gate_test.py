@@ -162,6 +162,40 @@ class SelectModuleGateTest(unittest.TestCase):
         self.write(MODULE.PLATFORM_WORKFLOW, command)
         check(self.commit("sample/backend/service.go"), "full")
 
+    def test_release_test_registration_preserves_platform_and_real_consumers(self):
+        makefile = (SCRIPT.parents[2] / "Makefile").read_text()
+        self.write("scripts/test/sample-db-gate.sh", "# ADDP_T2_INPUT_FILES=Makefile\n")
+        self.base = self.commit("Makefile", makefile)["ADDP_CI_HEAD"]
+        test = "scripts/test/k3s-lima-watch_test.py"
+        for path in ("scripts/prod/k3s-lima-watch.py", "scripts/prod/k3s-release.md", test):
+            self.write(path)
+        original = "\t@python3 scripts/test/k3s-release_test.py\n"
+        event = self.commit("Makefile", makefile.replace(original, original + f"\t@python3 {test}\n"))
+        gate = MODULE.load_changed_gate(self.repository)
+        output = self.repository / ".git" / "selection"
+        for kind in ("pull_request", "push", "schedule"):
+            output.write_text("")
+            env = event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base,
+                           "ADDP_CI_SCHEDULE_BASE": self.base, "GITHUB_OUTPUT": str(output)}
+            gate.select_platform_scope(self.repository, env)
+            gate.select_go_workspace(self.repository, env)
+            gate.select_runtime_jobs(self.repository, env)
+            MODULE.select_owner_go_runners(self.repository, env)
+            lines = output.read_text().splitlines()
+            self.assertIn("platform_checks=full", lines)
+            self.assertIn("frontend_scope=backend-only", lines)
+            self.assertFalse([line for line in lines if line.endswith("=true")])
+            self.assertFalse(MODULE.select_module(self.repository, "other", env, frontend=True)[0])
+            self.assertFalse(MODULE.select_module(self.repository, "sample", self.prepare_release(env))[0])
+            self.assertTrue(MODULE.select_module(self.repository, "sample", self.prepare_release(env),
+                                                 t2_gate="sample-db", t2_execution_inputs=True)[0])
+        mixed = self.commit("sample/backend/handler.go")
+        self.assertTrue(MODULE.select_module(self.repository, "sample", self.prepare_release(mixed))[0])
+        mixed = self.commit("other/frontend/src/App.vue")
+        self.assertTrue(MODULE.select_module(self.repository, "other", mixed, frontend=True)[0])
+        MODULE.select_owner_go_runners(self.repository, mixed | {"GITHUB_OUTPUT": str(output)})
+        self.assertIn("frontend_scope=standard", output.read_text().splitlines())
+
     def test_standalone_package_retains_build_checks_without_module_fanout(self):
         before = (self.repository / "Makefile").read_text() + (
             "package-monolith-site: package-monolith\n\t@python3 monolith/deployment.py package\n\n"
@@ -1620,6 +1654,7 @@ class SelectModuleGateTest(unittest.TestCase):
         runtime, rest = source.split("def select_go_workspace(", 1)
         for marker, expected in (
             ("scripts/dev/jupyter-env.sh", {"jupyter"}),
+            ("scripts/dev/ai-workflow.sh", {"ai_workflow"}),
             ("scripts/dev/document-workflow.sh", {"document_workflow"}),
             ("scripts/dev/gdal-env.sh", {"ai_workflow", "geopython_workflow", "raster_mosaic_runtime"}),
             ("engines/spark-workflow/*", {"spark_workflow"}),

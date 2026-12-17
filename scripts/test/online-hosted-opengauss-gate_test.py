@@ -197,6 +197,10 @@ class OnlineHostedOpenGaussGateTest(unittest.TestCase):
         self._write_repository_script("scripts/infra/ports.sh", """
             addp_infra_verify_container() { [ "$1:$2" = postgres:addp-postgres ] && [ "${ADDP_TEST_FOREIGN_DATABASE:-0}" = 0 ]; }
             addp_infra_mapped_port() { [ "$1:$2" = addp-postgres:5432 ] && echo 25432; }
+            addp_infra_read_actual_ports() {
+              [ "${ADDP_INFRA_PORT_SCOPE:-}" = core ] || return 1
+              export POSTGRES_PORT=25432 MEILISEARCH_URL=http://127.0.0.1:27700
+            }
         """)
         self._write_repository_script("scripts/dev/lifecycle-lock.sh", """
             addp_prepare_python_backend() {

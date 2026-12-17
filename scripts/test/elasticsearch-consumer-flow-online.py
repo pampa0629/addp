@@ -2,6 +2,7 @@
 """Verify an authenticated ES index through System, Meta, Manager and Develop."""
 from __future__ import annotations
 import argparse
+from datetime import datetime, timedelta, timezone
 import importlib.util
 import tempfile
 import uuid
@@ -26,6 +27,7 @@ spec = importlib.util.spec_from_file_location('es_online_registration', Path(__f
 REGISTRATION = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(REGISTRATION)
 
+FUTURE = 'addp_future.v1'
 INDICES = ('addp_orders.v1', 'addp_empty.v1')
 
 
@@ -59,7 +61,7 @@ def validate_rows(rows, expected_count, projected=False, ordered=False):
         raise SuiteError('Elasticsearch sorting differs from fixture')
 
 
-def execute_query(client, engine_id, target, query, deadline):
+def execute_query(client, engine_id, target, query, deadline, *, denied=False):
     content = {'query_type': 'es_dsl', 'query': json.dumps(query), 'target_locator': target, 'query_parameters': []}
     preflight = SUPPORT._object(client.request('POST', '/api/v1/develop/query-preflight', (200,),
         dict(content, engine_id=engine_id, parameters={})).payload, 'Develop query preflight')
@@ -77,6 +79,15 @@ def execute_query(client, engine_id, target, query, deadline):
         raise SuiteError('Develop execution ID is missing')
     while time.monotonic() < deadline:
         execution = SUPPORT._object(client.request('GET', '/api/v1/develop/executions/' + urllib.parse.quote(execution_id), (200,)).payload, 'Develop execution')
+        if denied and execution.get('status') in SUPPORT.TERMINAL_STATUSES:
+            details = execution.get('error_details') or {}
+            diagnostic = details.get('diagnostic') or {}
+            if (execution.get('status') != 'failed' or details.get('code') != 'develop.query.source_read_denied'
+                    or diagnostic.get('stage') != 'authorization' or diagnostic.get('reason') != 'permission_denied'
+                    or (execution.get('metadata') or {}).get('result') is not None or execution.get('rows_affected')
+                    or execution.get('outputs')):
+                raise SuiteError(f'Develop execution {execution_id} did not prove a source authorization denial')
+            return execution_id, []
         if execution.get('status') == 'success':
             result = SUPPORT._object(execution.get('metadata', {}).get('result'), 'Develop result')
             summary = SUPPORT._object(result.get('summary'), 'Develop summary')
@@ -189,26 +200,212 @@ def verify_consumer(client, tenant_id, engine_id):
     return str(principal['id']), cluster_id
 
 
-def data_access(client, tenant, engine, timeout, *, prepare=False, cleanup=False):
+def index_path(engine, name):
+    return REGISTRATION.ExactRecordGrants.target(engine, None, name, 'index', 'service')
+
+
+def scope(engine):
+    target = index_path(engine, INDICES[0])
+    return dict(target, segments=target['segments'][:1])
+
+
+def current(grants, engine, request_id=None):
+    # Unfiltered direct relations include every recipient and every action on
+    # this otherwise empty, disposable engine. A merged row can hide duplicates.
+    page = grants.authorizer.request('GET', f'/api/v1/system/engines/{engine}/access_grants', (200,)).payload
+    count = int(request_id is not None)
+    if page.get('total') != count or len(page['data']) != count:
+        raise SuiteError('unexpected current Elasticsearch Grant count')
+    if request_id:
+        row, = page['data']
+        expected = dict(request_id=request_id, catalog_path=scope(engine), grant_count=1,
+                        action='read', recipient_type='user', recipient_id=grants.recipient)
+        if any(row.get(k) != v for k, v in expected.items()) or row.get('node_recursive') is not True or row.get('item_fingerprint'):
+            raise SuiteError('sole current rule must be the confirmed recursive engine read')
+
+
+def issue_root(grants, state, save, *, expiry=False):
+    engine = state['engine_id']
+    current(grants, engine)
+    command = str(uuid.uuid4())
+    body = dict(request_id=command, catalog_path=scope(engine), action='read', node_recursive=True,
+                recipient_type='user', recipient_id=grants.recipient, expiry_mode='until_revoked',
+                reason='Disposable Elasticsearch service root acceptance')
+    expires = None
+    if expiry:
+        expires = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(seconds=60)
+        body.update(expiry_mode='at_time', expires_at=expires.isoformat())
+    entry = dict(request_id=command, expires_at=body.get('expires_at'), confirmed=False)
+    state['grants'].append(entry)
+    save()  # Also cover a committed request whose response never arrives.
+    receipt = grants.authorizer.request('POST', f'/api/v1/system/engines/{engine}/access_grants', (201,), body).payload
+    actual_expiry = receipt.get('expires_at')
+    if actual_expiry:
+        actual_expiry = datetime.fromisoformat(actual_expiry.replace('Z', '+00:00'))
+    if (any(receipt.get(k) != v for k, v in body.items() if k not in ('expires_at', 'reason'))
+            or receipt.get('node_recursive') is not True or receipt.get('engine_id') != str(engine)
+            or receipt.get('operator_principal_id') != grants.operator or receipt.get('approval_mode') != 'independent'
+            or receipt.get('item_fingerprint') or receipt.get('boundary_hash') or receipt.get('revocation')
+            or actual_expiry != expires):
+        raise SuiteError('unexpected Elasticsearch root Grant receipt')
+    entry.update(confirmed=True, granted_at=receipt['granted_at'], catalog_path=receipt['catalog_path'],
+                 node_recursive=receipt['node_recursive'], action=receipt['action'], operator=receipt['operator_principal_id'])
+    save()
+    current(grants, engine, command)
+
+
+def close_root(grants, state, save, *, cleanup=False):
+    engine = state['engine_id']
+    entry = state['grants'][-1]
+    command = entry['request_id']
+    expiry = entry['expires_at']
+    statuses = [409 if expiry else 200]
+    if cleanup and expiry:
+        statuses.append(200)
+    if cleanup and not entry['confirmed']:
+        statuses.append(404)
+    reply = grants.authorizer.request('POST', f'/api/v1/system/engines/{engine}/access_grants/{command}/revoke',
+                                      tuple(statuses), {'reason': 'Disposable Elasticsearch acceptance finished'})
+    if reply.status == 200 and (reply.payload.get('request_id') != command or reply.payload.get('revoked_request_ids') != [command]):
+        raise SuiteError('unexpected Elasticsearch revocation receipt')
+    if reply.status == 409 and reply.payload.get('error_code') != 'engine_access_grant_expired':
+        raise SuiteError('expected natural Elasticsearch Grant expiry')
+    entry['close_http'] = reply.status
+    save()
+    current(grants, engine)
+
+
+def excluded_indices(client, engine, physical):
+    native = {row['name']: row['attributes'] for row in physical['indices']}
+    systems = sorted(name for name, attrs in native.items() if 'system' in attrs)
+    aliases = {row['name']: row['indices'] for row in physical['aliases']}
+    if (not systems or 'hidden' not in native.get('addp_hidden.v1', [])
+            or aliases.get('addp_alias.v1') != [INDICES[0]] or 'open' not in native.get(FUTURE, [])):
+        raise SuiteError('missing real Elasticsearch exclusion fixtures')
+    leaves = client.request('POST', f'/api/v1/system/engines/{engine}/catalog/children', (200,),
+                            {'path': scope(engine)}).payload['nodes']
+    items = client.request('GET', f'/api/v1/meta/engines/{engine}/items', (200,)).payload
+    expected = sorted((*INDICES, FUTURE))
+    if sorted(row['name'] for row in leaves) != expected or sorted(row['full_name'] for row in items) != expected:
+        raise SuiteError('live catalog and authorized Meta items must contain only the ordinary indices')
+    evidence = {}
+    for kind, name in [('hidden', 'addp_hidden.v1'), ('alias', 'addp_alias.v1'), ('system', systems[0])]:
+        # A real system index is not a valid ordinary index name. Send its
+        # actual path as a negative observation, never invent a Meta item ID.
+        target = scope(engine)
+        target['segments'].append(dict(term='index', kind='index', name=name))
+        reply = client.request('POST', REGISTRATION.ExactRecordGrants.read_check_path, (409,), {'targets': [target]})
+        if reply.payload.get('error_code') != 'authorization_boundary_changed' or reply.payload.get('observed_at'):
+            raise SuiteError(f'{kind} must have no registered index read boundary')
+        evidence[kind] = dict(name=name, system_http=reply.status, error_code=reply.payload['error_code'])
+    return evidence
+
+
+def probe_indices(grants, state, locators, allowed):
+    client, engine = grants.consumer, state['engine_id']
+    checks = {}
+    for name, target in locators.items():
+        grants.observe(index_path(engine, name), allowed)
+        if allowed:
+            _, rows = SUPPORT.preview_rows(client, target)
+            manager_http = 200
+        else:
+            query = urllib.parse.urlencode(dict(locator=target, page=1, page_size=100))
+            response = client.request('GET', '/api/v1/manager/preview?' + query, (404,))
+            if 'data' in response.payload or 'rows' in response.payload:
+                raise SuiteError('hidden Elasticsearch preview returned data')
+            manager_http, rows = response.status, []
+        dsl = {'query': {'match_all': {}}, 'size': 25}
+        execution, queried = execute_query(client, engine, target, dsl, state['deadline'], denied=not allowed)
+        if allowed:
+            for result in (rows, queried):
+                if name == FUTURE:
+                    if [row.get('marker') for row in result] != ['after-root-grant']:
+                        raise SuiteError('new index document differs from the seed')
+                else:
+                    validate_rows(result, 25 if name == INDICES[0] else 0)
+        checks[name] = dict(locator=target, manager_http=manager_http, manager_rows=len(rows),
+                            execution_id=execution, develop_rows=len(queried), system_http=200 if allowed else 403,
+                            develop_status='success' if allowed else 'develop.query.source_read_denied')
+    return checks
+
+
+def verify_node(grants, state, save, directory):
+    engine = state['engine_id']
+    report = dict(engine_id=engine, principal_id=grants.recipient, run_id=state['run_id'], grants=state['grants'])
+    def record():
+        (directory / 'elasticsearch-node-read.json').write_text(json.dumps(report, indent=2))
+
+    current(grants, engine, state['grants'][0]['request_id'])
+    report['scan'] = SUPPORT.wait_for_scan(grants.consumer, engine, state['deadline'])
+    physical = json.loads(Path(SUPPORT.required_environment('ADDP_ONLINE_SECRET_DIR'), 'es-resolved.json').read_text())
+    report['excluded'] = excluded_indices(grants.consumer, engine, physical)
+    locators = {name: locator(engine, SUPPORT.find_item(grants.consumer, engine, name, 'index')) for name in (*INDICES, FUTURE)}
+    baseline = json.loads((directory / 'elasticsearch-consumer-flow.json').read_text())
+    if (locators[INDICES[0]] != baseline['index_locator'] or locators[INDICES[1]] != baseline['empty_index_locator']
+            or baseline['read_grants'] != [state['grants'][0]['request_id']] or baseline['principal_id'] != grants.recipient):
+        raise SuiteError('consumer, original indices or Grant changed on rescan')
+    state['rescanned'] = True
+    save()
+    record()
+    report['granted'] = probe_indices(grants, state, locators, True)
+    record()
+    close_root(grants, state, save)
+    report['revoked'] = probe_indices(grants, state, locators, False)
+    record()
+
+    issue_root(grants, state, save, expiry=True)
+    report['time_limited'] = probe_indices(grants, state, locators, True)
+    record()
+    expires = datetime.fromisoformat(state['grants'][-1]['expires_at'])
+    delay = (expires - datetime.now(timezone.utc)).total_seconds() + 1
+    if delay <= 0 or time.monotonic() + delay >= state['deadline']:
+        raise SuiteError('natural expiry is outside the remaining test window')
+    time.sleep(delay)
+    # No revoke call until the same consumer has failed both real reads and
+    # the database clock has crossed the deadline.
+    report['expired'] = probe_indices(grants, state, locators, False)
+    target = index_path(engine, FUTURE)
+    observed = grants.consumer.request('POST', '/api/v1/system/engine-access/metadata-checks/meta-query',
+                                       (200,), {'targets': [target]}).payload
+    if (observed['targets'] != [dict(target=target, visible=False)]
+            or datetime.fromisoformat(observed['observed_at'].replace('Z', '+00:00')) < expires):
+        raise SuiteError('System has not confirmed expiry')
+    report['observed_at'] = observed['observed_at']
+    current(grants, engine)
+    close_root(grants, state, save)
+    history = grants.authorizer.request('GET', f'/api/v1/system/engines/{engine}/access_grants/history', (200,)).payload
+    rows = {row['request_id']: row for row in history['data']}
+    first, second = [rows[g['request_id']] for g in state['grants']]
+    if (history['total'] != 2 or len(rows) != 2 or not first['revocation'] or second.get('revocation') is not None
+            or first['revocation']['request_id'] != first['request_id']
+            or datetime.fromisoformat(second['expires_at'].replace('Z', '+00:00')) != expires):
+        raise SuiteError('expected exactly one revoked and one naturally expired Grant')
+    ids = [item['execution_id'] for phase in ('granted', 'revoked', 'time_limited', 'expired') for item in report[phase].values()]
+    if len(set(ids)) != len(ids) or time.monotonic() >= state['deadline']:
+        raise SuiteError('expected independent executions inside the original budget')
+    report.update(history_count=2, current_count=0, natural_expiry_without_revocation=True, result='passed')
+    record()
+
+
+def data_access(client, tenant, engine, timeout, *, prepare=False, cleanup=False, verify=False):
     require = SUPPORT.required_environment
     path = Path(require('ADDP_ONLINE_SECRET_DIR'), 'elasticsearch-grants.json')
     identity = dict(run_id=require('ADDP_ONLINE_TEST_RUN_ID'), engine_id=engine, tenant_id=tenant)
-    targets = [REGISTRATION.ExactRecordGrants.target(engine, None, name, 'index', 'service') for name in INDICES]
 
-    def checkpoint(pending):
-        state['pending'] = pending
+    def save():
         with tempfile.NamedTemporaryFile(dir=path.parent, mode='w', delete=False) as stream:
             json.dump(state, stream)
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(stream.name, path)
 
-    if prepare or cleanup:
+    if prepare or cleanup or verify:
         REGISTRATION.require_external_environment(os.environ)
         if cleanup and not path.exists():
-            return  # Preparation failed before the first possible Grant write.
+            return
         issuer = SUPPORT.GatewayClient(require('GATEWAY_URL'), require('ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN'), min(timeout, 30))
-        grants = REGISTRATION.ExactRecordGrants(issuer, client, tenant, action='read', on_change=checkpoint)
+        grants = REGISTRATION.ExactRecordGrants(issuer, client, tenant, action='read')
         identity.update(operator=grants.operator, principal=grants.recipient)
     else:
         if any(os.environ.get(key) for key in ('ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN', 'ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN')):
@@ -219,29 +416,41 @@ def data_access(client, tenant, engine, timeout, *, prepare=False, cleanup=False
         if path.exists() or verify_consumer(client, tenant, engine)[0] != grants.recipient:
             raise SuiteError('preparation must be new and bound to the same consumer')
         deadline = time.monotonic() + timeout
-        state = dict(identity, deadline=deadline, scan=SUPPORT.wait_for_scan(client, engine, deadline))
+        state = dict(identity, deadline=deadline, scan=SUPPORT.wait_for_scan(client, engine, deadline), grants=[])
         for name in INDICES:
-            grants.grant(engine, None, name, 'index', namespace_term='service')
+            grants.observe(index_path(engine, name), False)
+        issue_root(grants, state, save)
+        for name in INDICES:
+            grants.observe(index_path(engine, name), True)
         return
 
     state = json.loads(path.read_text())
     if any(state.get(k) != v for k, v in identity.items()):
         raise SuiteError('Elasticsearch preparation identity changed')
-    pending = state['pending']
-    commands = [row['request_id'] for row in pending]
-    if (len(set(commands)) != len(commands) or len(pending) > len(targets)
-            or any(row['engine'] != engine or row['action'] != 'read' or row['target'] not in targets
-                   or str(uuid.UUID(row['request_id'])) != row['request_id'] for row in pending)):
+    entries = state['grants']
+    commands = [row['request_id'] for row in entries]
+    if (not 1 <= len(commands) <= 2 or len(set(commands)) != len(commands)
+            or any(str(uuid.UUID(key)) != key for key in commands)
+            or entries[0]['expires_at'] or (len(entries) == 2 and (entries[0].get('close_http') != 200 or not entries[1]['expires_at']))):
         raise SuiteError('invalid Elasticsearch Grant checkpoint')
     if cleanup:
-        grants.pending = pending
-        result = grants.cleanup()
-        result.update(request_ids=commands, read_denied=True)
+        if 'close_http' not in entries[-1]:
+            close_root(grants, state, save, cleanup=True)
+        current(grants, engine)
+        names = (*INDICES, FUTURE) if state.get('rescanned') else INDICES
+        for name in names:
+            grants.observe(index_path(engine, name), False)
+        result = dict(request_ids=commands, revoked=sum(g['close_http'] == 200 for g in entries),
+                      expired=sum(g['close_http'] == 409 for g in entries), checked_indices=names,
+                      read_denied=True, metadata_hidden=True, current_count=0)
         Path(require('ADDP_ONLINE_ARTIFACT_DIR'), 'elasticsearch-cleanup.json').write_text(json.dumps(result))
         return
-    if ([row['target'] for row in pending] != targets or not all(row['confirmed'] for row in pending)
-            or time.monotonic() >= state['deadline']):
-        raise SuiteError('both confirmed index Grants must be available within the original budget')
+    if len(entries) != 1 or not entries[0]['confirmed'] or 'close_http' in entries[0] or time.monotonic() >= state['deadline']:
+        raise SuiteError('one confirmed engine Grant must be available within the original budget')
+    if verify:
+        if verify_consumer(client, tenant, engine)[0] != grants.recipient:
+            raise SuiteError('node verification requires the original consumer')
+        return verify_node(grants, state, save, Path(require('ADDP_ONLINE_ARTIFACT_DIR')))
     return identity['principal'], cluster, state['scan'], state['deadline'], commands
 
 
@@ -302,9 +511,10 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--prepare-data-access', action='store_true')
     mode.add_argument('--cleanup-data-access', action='store_true')
+    mode.add_argument('--verify-node-access', action='store_true')
     args = parser.parse_args()
-    if args.prepare_data_access or args.cleanup_data_access:
-        data_access(client, tenant, engine, timeout, prepare=args.prepare_data_access, cleanup=args.cleanup_data_access)
+    if args.prepare_data_access or args.cleanup_data_access or args.verify_node_access:
+        data_access(client, tenant, engine, timeout, prepare=args.prepare_data_access, cleanup=args.cleanup_data_access, verify=args.verify_node_access)
         return 0
     report = run(client, tenant, engine, timeout)
     report['browser'] = run_browser(report)

@@ -160,6 +160,13 @@ func (s *ResourceTreeService) getAncestors(ctx context.Context, tenantID, engine
 		if err != nil {
 			return nil, err
 		}
+		// Only ordinary users have navigation checks. Use the resolved item type,
+		// since the incoming locator can be stale.
+		navigate, _ := ctx.Value(navigationVisibilityKey{}).(NavigationVisibilityCheck)
+		if includeChildren && navigate != nil && canonical.TargetKind == "item" &&
+			canonical.Ancestors[len(canonical.Ancestors)-1].Type == string(resourcetree.TypeFile) {
+			ctx = context.WithValue(ctx, expandedFileKey{}, true)
+		}
 		tree, err := s.GetTree(ctx, tenantID, engineID, -1)
 		if err != nil {
 			return nil, err

@@ -41,6 +41,13 @@ class HostedManagerGateTest(unittest.TestCase):
         self.host._write_repository_script("scripts/infra/ports.sh", '''
             addp_infra_verify_container() { [[ "$*" = "postgres addp-postgres" || "$*" = "meilisearch addp-meilisearch" ]]; }
             addp_infra_mapped_port() { if [ "$*" = "addp-postgres 5432" ]; then echo 25432; return; fi; [ "$*" = "addp-meilisearch 7700" ] && printf '%s\n' 17700; }
+            addp_infra_read_actual_ports() {
+              [ "${ADDP_INFRA_PORT_SCOPE:-}" = core ] || return 1
+              POSTGRES_PORT=$(addp_infra_mapped_port addp-postgres 5432) || return 1
+              MEILISEARCH_PORT=$(addp_infra_mapped_port addp-meilisearch 7700) || return 1
+              export POSTGRES_PORT MEILISEARCH_PORT
+              export MEILISEARCH_URL="http://${SERVICE_HOST:-localhost}:$MEILISEARCH_PORT"
+            }
         ''')
         self.host._write_repository_script("business/scripts/online-manager-nfs-fixture.sh", """
             #!/usr/bin/env bash

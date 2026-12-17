@@ -354,12 +354,26 @@ import sys
 root = Path(sys.argv[1])
 source = (root / 'scripts/dev/start.sh').read_text()
 selection = source[source.index('# 解析命令行参数'):source.index('source "${SCRIPT_DIR}/platform-database.sh"')]
-script = 'source ' + shlex.quote(str(root / 'scripts/dev/worker-units.sh')) + '\nshow_usage() { exit 1; }\n' + selection + '''
+helpers = ('lifecycle-lock.sh', 'worker-units.sh')
+script = '\n'.join('source ' + shlex.quote(str(root / 'scripts/dev' / helper)) for helper in helpers) + '\nshow_usage() { exit 1; }\n' + selection + '''
 for flag in START_SYSTEM_BACKEND START_META_BACKEND START_META_WORKER START_GATEWAY START_CONSOLE START_ASSET_BACKEND START_ASSET_FRONTEND START_QUALITY_BACKEND START_QUALITY_WORKER START_STANDARD_BACKEND START_CATALOG_BACKEND; do
     echo "$flag=${!flag}"
 done
 '''
-env = dict(os.environ, ADDP_ONLINE_HOST='0')
+env = dict(os.environ, ADDP_ONLINE_HOST='0', AI_WORKFLOW_SERVICE_CLIENT_SECRET='')
+for args, value, expected in [
+    ([], '', 'false'), (['-all'], '  ', 'false'), (['-all'], 'x'*32, 'true'),
+    (['-develop', '-inference'], 'x'*32, 'false'), (['-develop', '-ai-workflow'], 'x'*32, 'true'),
+    (['-ai-workflow'], '', None), ([], ' ' + 'x'*31 + ' ', None),
+]:
+    check = '\necho "$START_AI_WORKFLOW"\n'
+    result = subprocess.run(['bash', '-c', script + check, '_', *args],
+                            env=dict(env, AI_WORKFLOW_SERVICE_CLIENT_SECRET=value), capture_output=True, text=True)
+    assert result.returncode == (1 if expected is None else 0), (args, result.stderr)
+    if expected is None:
+        assert 'AI_WORKFLOW_SERVICE_CLIENT_SECRET' in result.stderr, result.stderr
+    else:
+        assert result.stdout.splitlines()[-1] == expected, (args, result.stdout)
 for args in (['-asset'], ['-asset', '-quality'], ['-quality', '-asset'], ['-asset', '-meta'], ['-meta', '-asset'], ['-catalog', '-asset'], ['-asset', '-catalog'], ['-asset', '-asset'], ['-catalog']):
     result = subprocess.run(['bash', '-c', script, '_', *args], env=env, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
@@ -646,7 +660,7 @@ import subprocess
 import sys
 
 repository, temporary = map(Path, sys.argv[1:])
-runtimes = ('spark-workflow', 'geopython-workflow', 'pointcloud-workflow', 'document-workflow', 'model3d-workflow',
+runtimes = ('spark-workflow', 'geopython-workflow', 'pointcloud-workflow', 'document-workflow', 'model3d-workflow', 'ai-workflow',
             'math-workflow', 'supermap-workflow', 'jupyter', 'copilot', 'agent', 'duckdb')
 cases = [(name, args, failure) for name, args, failure in (
     ('all', ['-all'], ''), ('default', [], ''),
@@ -657,6 +671,9 @@ cases = [(name, args, failure) for name, args, failure in (
     ('cdc-hosted-transfer', ['-transfer'], ''),
     ('selected', ['-system', '-asset', '-meta'], ''), ('single', ['-system'], ''),
     ('mixed', ['-system', '-pointcloud-workflow', '-pointcloud-workflow'], ''),
+    ('ai-missing', ['-ai-workflow'], 'ai-missing'),
+    ('ai-short', ['-ai-workflow', '-system'], 'ai-short'),
+    ('ai-short-all', ['-all'], 'ai-short'),
     ('runtime-union', ['-pointcloud-workflow', '-document-workflow'], ''),
     ('python-union', ['-copilot', '-agent', '-copilot'], ''),
     ('python-mixed', ['-system', '-copilot'], ''),
@@ -673,7 +690,7 @@ for runtime in runtimes:
     cases += [(runtime, ['-' + runtime], ''),
               (runtime + '-stop-failure', ['-' + runtime], 'stop'),
               (runtime + '-prepare-failure', ['-' + runtime], runtime)]
-for runtime in (*runtimes[:5], 'agent', 'copilot'):
+for runtime in (*runtimes[:6], 'agent', 'copilot'):
     cases.append((runtime + '-prepare-failure-all', ['-all'], runtime))
 
 for name, args, failure in cases:
@@ -793,6 +810,7 @@ case "$FAIL_PHASE" in coverage) exit 1;; coverage-error) exit 2;; esac
     env['ADDP_ONLINE_HOSTED'] = '1' if name == 'cdc-hosted-transfer' else '0'
     env.update(ADDP_DATABASE_RUNTIME_USER='fixture-runtime', ADDP_DATABASE_RUNTIME_PASSWORD='fixture-password',
                FIXTURE_SERVICE_CLIENT_SECRET='synthetic', ADDP_ONLINE_HOST='0', PATH=str(root / 'tools') + os.pathsep + env['PATH'], FIXTURE_ROOT=str(root),
+               AI_WORKFLOW_SERVICE_CLIENT_SECRET={'ai-missing': '', 'ai-short': 'short-fixture'}.get(failure, 'x'*32),
                ADDP_ONLINE_TEST_USER_ACCESS_TOKEN='fixture', ADDP_TEST_MYSQL_DSN='fixture',
                ADDP_ONLINE_ENV_FILE='/fixture/online.env', ADDP_ONLINE_SECRET_DIR='/fixture/private',
                FIXTURE_RUNTIMES=' '.join(runtimes), FAIL_PHASE=failure,
@@ -803,6 +821,12 @@ case "$FAIL_PHASE" in coverage) exit 1;; coverage-error) exit 2;; esac
     assert (result.returncode != 0) == bool(failure), (name, result.stdout + result.stderr)
     assert not (root / 'go-calls').exists(), 'restart must not clear the global Go cache'
     assert all(p.stat().st_mtime_ns == 1_600_000_000_000_000_000 for p in sources), 'source timestamps changed'
+    if failure in ('ai-missing', 'ai-short'):
+        assert 'AI_WORKFLOW_SERVICE_CLIENT_SECRET' in result.stderr, (name, result.stderr)
+        assert 'short-fixture' not in result.stdout + result.stderr
+        assert not (root / 'events').exists(), (name, 'restart stopped services before validating AI identity')
+        assert all((root / (runtime + '.active')).exists() for runtime in runtimes)
+        continue
     if failure.startswith('cdc-'):
         assert '.dev-state/transfer-continuous-worker.key' in result.stderr, (name, result.stderr)
         assert 'disposable-continuous-worker-fixture' not in result.stderr, name
@@ -1778,7 +1802,10 @@ end = source.index('\nstart_selected_runtimes\n', start)
 phase = source[start:end]
 assert source.index('✓ 后端就绪检查通过，选定 Worker 进程存活') < start < end < source.index('# 6. 启动 Gateway')
 rows = re.findall(r'"(\w+)\|(START_\w+)\|(\w+)\|([\w-]+)"', phase)
-assert len(rows) == 11
+assert sorted(name for name, *_ in rows) == sorted((
+    'duckdb', 'geopython', 'math', 'model3d', 'pointcloud', 'document', 'ai',
+    'supermap', 'spark', 'jupyter', 'copilot', 'agent',
+))
 assert {name for name, *_ in rows} == set(re.findall(r'^start_runtime_(\w+)\(\) \(', source, re.M))
 for mode in ('all', 'selected', 'none', 'failure'):
     workspace = temp / ('runtime-' + mode)
@@ -2745,6 +2772,172 @@ print('PASS: every frontend has its registered default in Hosted and preserves e
 PY
 }
 
+test_python_backend_build_identity() {
+  python3 - "$ROOT_DIR" "$TEST_ROOT" <<'PY'
+from pathlib import Path
+import json, os, re, shutil, subprocess, sys
+root, scratch = map(Path, sys.argv[1:])
+work = scratch/'python-build-identity'
+for module in ('agent', 'copilot'):
+    backend = work/module/'backend'
+    (backend/'venv/bin').mkdir(parents=True)
+    (backend/'venv/bin/python').symlink_to(sys.executable)
+    (backend/'main.py').write_text('VALUE = 1\n')
+    (backend/'requirements.txt').write_text('-r extra.txt\n')
+    (backend/'extra.txt').write_text('example==1.0\n')
+(work/'common-python/addp_common').mkdir(parents=True)
+(work/'common-python/addp_common/source.py').write_text('SHARED = 1\n')
+(work/'skills/fixture/agents').mkdir(parents=True)
+(work/'skills/fixture/SKILL.md').write_text('fixture skill')
+(work/'skills/fixture/agents/addp.yaml').write_text('schema: fixture')
+(work/'scripts/dev').mkdir(parents=True)
+for name in ('build-identity.sh','lifecycle-lock.sh','start.sh','process-metrics-launch.py'):
+    shutil.copy2(root/'scripts/dev'/name, work/'scripts/dev'/name)
+subprocess.run(['git','init','-q',str(work)], check=True)
+subprocess.run(['git','-C',str(work),'-c','user.name=fixture','-c','user.email=fixture@example.invalid',
+                'commit','--allow-empty','-qm','identity fixture'], check=True)
+commit = subprocess.check_output(['git','-C',str(work),'rev-parse','HEAD'],text=True).strip()
+script = '''set -eu
+source "$1/scripts/dev/lifecycle-lock.sh"
+source "$1/scripts/dev/build-identity.sh"
+cd /
+addp_prepare_python_build_identity "$1" "$2"
+"$1/$2/backend/venv/bin/python" - <<'IDENTITY'
+import json, os
+print(json.dumps({key:os.environ[key] for key in (
+ 'ADDP_BUILD_ID','ADDP_GIT_COMMIT','ADDP_SOURCE_FINGERPRINT','ADDP_BUILT_AT')}))
+IDENTITY
+'''
+def run(module='agent', check=True, **overrides):
+    env = dict(os.environ, ADDP_BUILD_ID='inherited-fake', ADDP_GIT_COMMIT='inherited-fake',
+               ADDP_SOURCE_FINGERPRINT='inherited-fake', ADDP_BUILT_AT='inherited-fake', **overrides)
+    result = subprocess.run(['bash','-c',script,'_',str(work),module],env=env,text=True,capture_output=True)
+    if not check:
+        return result
+    assert result.returncode == 0, result.stdout+result.stderr
+    data = json.loads(result.stdout)
+    assert data['ADDP_GIT_COMMIT'] == commit, data
+    assert re.fullmatch(module+r'-[a-f0-9]{32}',data['ADDP_BUILD_ID']), data
+    assert re.fullmatch(r'sha256:[a-f0-9]{64}',data['ADDP_SOURCE_FINGERPRINT']), data
+    assert re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ',data['ADDP_BUILT_AT']), data
+    return data
+first, second = run(), run()
+assert first['ADDP_BUILD_ID'] != second['ADDP_BUILD_ID']
+assert first['ADDP_SOURCE_FINGERPRINT'] == second['ADDP_SOURCE_FINGERPRINT']
+for path in (work/'agent/backend/main.py', work/'agent/backend/extra.txt',
+             work/'agent/backend/prompts/template.txt', work/'agent/backend/migrations/001.sql',
+             work/'common-python/addp_common/source.py', work/'skills/fixture/SKILL.md',
+             work/'skills/fixture/agents/addp.yaml', work/'scripts/dev/process-metrics-launch.py'):
+    before = run()['ADDP_SOURCE_FINGERPRINT']
+    path.parent.mkdir(parents=True,exist_ok=True)
+    path.write_text(path.read_text()+'\n# changed' if path.exists() else 'new runtime input')
+    assert run()['ADDP_SOURCE_FINGERPRINT'] != before, path
+    path.unlink()
+    # Keep required declarations and launch inputs present for subsequent cases.
+    if path.name in ('extra.txt','main.py','source.py','SKILL.md','addp.yaml','process-metrics-launch.py'):
+        path.write_text('restored input')
+# Deletions and installed dependency metadata must change the real fingerprint.
+path = work/'agent/backend/new.py'
+path.write_text('new')
+before = run()['ADDP_SOURCE_FINGERPRINT']
+path.unlink()
+assert run()['ADDP_SOURCE_FINGERPRINT'] != before
+site = work/'installed'
+metadata = site/'fixture-1.0.dist-info'
+metadata.mkdir(parents=True)
+(metadata/'METADATA').write_text('Name: fixture\nVersion: 1.0\n')
+before = run(PYTHONPATH=str(site))['ADDP_SOURCE_FINGERPRINT']
+(metadata/'METADATA').write_text('Name: fixture\nVersion: 2.0\n')
+assert run(PYTHONPATH=str(site))['ADDP_SOURCE_FINGERPRINT'] != before
+before = run()['ADDP_SOURCE_FINGERPRINT']
+for relative in ('agent/backend/__pycache__/cache.pyc','agent/backend/logs/process.log',
+                 'agent/backend/.env','agent/backend/tests/test_example.py',
+                 'agent/backend/venv/cache.txt','common-python/addp_common.egg-info/PKG-INFO'):
+    path = work/relative
+    path.parent.mkdir(parents=True,exist_ok=True)
+    path.write_text('generated or secret')
+assert run()['ADDP_SOURCE_FINGERPRINT'] == before
+copilot = run('copilot')
+assert copilot['ADDP_SOURCE_FINGERPRINT'] != run()['ADDP_SOURCE_FINGERPRINT']
+(work/'skills/fixture/SKILL.md').write_text('agent only changed')
+assert run('copilot')['ADDP_SOURCE_FINGERPRINT'] == copilot['ADDP_SOURCE_FINGERPRINT']
+(work/'agent/backend/requirements.txt').unlink()
+assert run(check=False).returncode != 0
+assert run('unknown',check=False).returncode != 0
+# Exercise the real shared health consumer in a new process; registry transport is not part of this unit test.
+health = '''
+import importlib.util,json,os,sys,types
+from types import SimpleNamespace
+registry=types.ModuleType('addp_common.client.module_registry')
+registry.PROCESS_STARTED_AT='process-started'
+registry.ModuleRegistration=object
+registry.ModuleRegistryClient=object
+registry._process_instance_id=lambda:'process-instance'
+sys.modules[registry.__name__]=registry
+spec=importlib.util.spec_from_file_location('addp_common.module_lifecycle',sys.argv[1])
+module=importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+live=module.live_response('copilot')
+ready,ok=module.ready_response('copilot',SimpleNamespace(role='business',instance_id='process-instance'),None)
+assert ok
+for key,value in json.loads(sys.argv[2]).items():
+    field={'ADDP_BUILD_ID':'build_id','ADDP_GIT_COMMIT':'git_commit',
+           'ADDP_SOURCE_FINGERPRINT':'source_fingerprint','ADDP_BUILT_AT':'built_at'}[key]
+    assert live[field]==ready[field]==value
+assert live['started_at']==ready['started_at']=='process-started'
+'''
+subprocess.run([sys.executable,'-c',health,str(root/'common-python/addp_common/module_lifecycle.py'),json.dumps(copilot)],
+               env=dict(os.environ,**copilot),check=True)
+print('PASS: Python identity derives real source/dependency/skill inputs, overrides inherited identity and reaches shared health')
+PY
+}
+
+test_python_identity_start_boundary() {
+  python3 - "$ROOT_DIR" "$TEST_ROOT" <<'PY'
+from pathlib import Path
+import os, subprocess, sys
+root, scratch = map(Path, sys.argv[1:])
+source = (root/'scripts/dev/start.sh').read_text()
+for module in ('agent','copilot'):
+    block = source.split('start_runtime_'+module+'() (',1)[1].split('\n)\n',1)[0]
+    for running, failed in ((False,False),(False,True),(True,False)):
+        work = scratch/f'identity-start-{module}-{running}-{failed}'
+        (work/module/'backend').mkdir(parents=True)
+        (work/'.dev-pids').mkdir()
+        (work/'.dev-pids'/f'{module}-backend.pid').write_text('existing')
+        (work/'mock-bin').mkdir()
+        launcher = work/'mock-bin/python3'
+        launcher.write_text('#!/bin/bash\necho "spawn:$ADDP_BUILD_ID" >> "$ROOT_DIR/events"\n')
+        launcher.chmod(0o755)
+        harness = '''set -eu
+YELLOW= GREEN= NC= RED=
+export ROOT_DIR="$1"; PROJECT_ROOT="$1"
+export PATH="$ROOT_DIR/mock-bin:$PATH"
+AGENT_BACKEND_PORT=8190; COPILOT_BACKEND_PORT=8087
+cd "$ROOT_DIR"
+check_service_running() { [ "$RUNNING" = false ]; }
+addp_prepare_python_environment() { return 0; }
+addp_prepare_python_backend() { echo deps >> "$ROOT_DIR/events"; }
+addp_dev_prepare_database() { echo database >> "$ROOT_DIR/events"; }
+addp_prepare_python_build_identity() {
+ echo "identity:$2" >> "$ROOT_DIR/events"
+ [ "$FAILED" = false ] || return 1
+ export ADDP_BUILD_ID="formal-$2"
+}
+curl() { return 0; }
+'''+block+'\nwait\n'
+        result = subprocess.run(['bash','-c',harness,'_',str(work)],capture_output=True,text=True,
+             env=dict(os.environ,RUNNING=str(running).lower(),FAILED=str(failed).lower()))
+        events = (work/'events').read_text().splitlines() if (work/'events').exists() else []
+        expected = [] if running else ['deps','database','identity:'+module]+([] if failed else ['spawn:formal-'+module])
+        assert events == expected, (module,running,failed,events,result.stdout,result.stderr)
+        assert bool(result.returncode) == failed, (module,result.stdout,result.stderr)
+print('PASS: Python startup prepares identity after dependencies/database, refuses failure and leaves running processes untouched')
+PY
+}
+
+test_python_backend_build_identity
+test_python_identity_start_boundary
 test_frontend_defaults_match_port_registry
 test_build_only_stopped_processes
 test_model3d_python_dependency_sync

@@ -65,6 +65,7 @@ func TestSingleObjectAuthorizationFactsAgainstPostgres(t *testing.T) {
 }
 
 func TestDataItemAuthorizationFactsAgainstPostgres(t *testing.T) {
+	t.Run("expanded_file_batches", func(t *testing.T) { exerciseExpandedFileBatches(t, authorizationFactsPostgresDB(t)) })
 	t.Run("HDFS single table files", func(t *testing.T) { exerciseHDFSSingleFileReadProof(t, authorizationFactsPostgresDB(t)) })
 	tx := authorizationFactsPostgresDB(t)
 	exerciseAuthorizationFacts(t, tx)
