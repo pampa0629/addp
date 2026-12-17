@@ -2,6 +2,7 @@ package protection
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/addp/common/dataprotection"
@@ -13,7 +14,11 @@ func (g *Gate) RoleOptions(ctx context.Context, tenant int64, target dataprotect
 		return nil, err
 	}
 	defer end()
-	return g.store.RoleOptions(ctx, tenant, target, "service_execute", roles, time.Now().UTC())
+	options, err := g.store.RoleOptions(ctx, tenant, target, "service_execute", roles, time.Now().UTC())
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrRequired, err)
+	}
+	return options, nil
 }
 
 func (g *Gate) ValidateRoleChoices(ctx context.Context, tenant int64, selection *dataprotection.QueryRoleSelection) error {

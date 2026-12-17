@@ -1,5 +1,58 @@
 #!/bin/bash
-# build-identity.sh - ADDP Go 构建身份和原子发布辅助函数
+# build-identity.sh - ADDP 构建身份和 Go 原子发布辅助函数
+
+# 依赖同步后、真正启动前调用；不信任父进程继承的构建身份。
+addp_prepare_python_build_identity() {
+  local project_root="$1" module="$2" dependency_fingerprint identity
+  case "$module" in agent|copilot) ;; *) echo "✗ 未知 Python Backend: $module" >&2; return 1;; esac
+  dependency_fingerprint=$(addp_python_dependency_fingerprint "$project_root" "$project_root/$module/backend" "$project_root/common-python") || return 1
+  identity=$("$project_root/$module/backend/venv/bin/python" - "$project_root" "$module" "$dependency_fingerprint" <<'PY'
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import uuid
+
+root = Path(sys.argv[1]).resolve()
+module, dependencies = sys.argv[2:]
+directories = [root / module / 'backend']
+if module == 'agent':
+    directories.append(root / 'skills')
+files = {root / 'scripts/dev' / name for name in (
+    'build-identity.sh', 'lifecycle-lock.sh', 'start.sh', 'process-metrics-launch.py')}
+excluded = {'.git', 'venv', '.venv', '__pycache__', '.cache', '.pytest_cache',
+            '.mypy_cache', '.ruff_cache', 'build', 'dist', 'logs', 'tests'}
+for directory in directories:
+    if not directory.is_dir():
+        raise NotADirectoryError(directory)
+    for current, children, names in os.walk(directory):
+        children[:] = sorted(name for name in children if name not in excluded
+                             and not name.endswith(('.egg-info', '.dist-info')))
+        files.update(Path(current) / name for name in names
+                     if not name.endswith(('.pyc', '.pyo', '.log'))
+                     and name != '.env' and not name.startswith('.env.'))
+inputs = [(str(path.relative_to(root)), hashlib.sha256(path.read_bytes()).hexdigest())
+          for path in sorted(files)]
+fingerprint = hashlib.sha256(json.dumps(
+    ['addp-python-backend-v1', module, dependencies, inputs],
+    ensure_ascii=True, separators=(',', ':')).encode()).hexdigest()
+commit = subprocess.run(['git', '-C', str(root), 'rev-parse', 'HEAD'],
+                        capture_output=True, text=True)
+print(f'{module}-{uuid.uuid4().hex}')
+print(commit.stdout.strip() if commit.returncode == 0 else 'unknown')
+print(f'sha256:{fingerprint}')
+print(datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z'))
+PY
+  ) || return 1
+  ADDP_BUILD_ID=$(printf '%s\n' "$identity" | sed -n '1p')
+  ADDP_GIT_COMMIT=$(printf '%s\n' "$identity" | sed -n '2p')
+  ADDP_SOURCE_FINGERPRINT=$(printf '%s\n' "$identity" | sed -n '3p')
+  ADDP_BUILT_AT=$(printf '%s\n' "$identity" | sed -n '4p')
+  export ADDP_BUILD_ID ADDP_GIT_COMMIT ADDP_SOURCE_FINGERPRINT ADDP_BUILT_AT
+}
 
 addp_hash_files() {
   if command -v shasum >/dev/null 2>&1; then

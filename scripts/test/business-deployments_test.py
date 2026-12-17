@@ -333,6 +333,16 @@ bash() { echo "called ${1##*/}"; }
 
 
 class StartupResultsTest(unittest.TestCase):
+    @staticmethod
+    def install_publisher(case):
+        # The launcher execs Python directly, so stub only the publisher it runs.
+        publisher = case / 'scripts/prod/publish-module-declarations.py'
+        publisher.parent.mkdir(parents=True)
+        publisher.write_text('''import sys
+with open("publisher-calls", "a") as calls:
+    print(*sys.argv, file=calls)
+''')
+
     def test_every_selected_backend_reaches_the_health_barrier(self):
         source = (ROOT / 'scripts/dev/start.sh').read_text()
         launch = source[source.index('BACKEND_STARTS=()'):source.index('# Phase 3:')]
@@ -363,6 +373,8 @@ class StartupResultsTest(unittest.TestCase):
                     (case / '.dev-pids/system.pid').write_text(str(os.getpid()))
                     (case / 'system').mkdir()
                     (case / 'system/module-declaration.json').touch()
+                    if selected == ['system']:
+                        self.install_publisher(case)
                     script = '''
 set -eu
 RED= GREEN= YELLOW= NC=
@@ -376,7 +388,6 @@ META_WORKER_UNITS=(meta-worker-1) QUALITY_WORKER_UNITS=(quality-worker-1)
 TRANSFER_BOUNDED_WORKER_UNITS=(transfer-bounded-worker-1)
 require_started_process() { kill -0 "$2"; }
 EXACT_PROCESS=false
-python3() { [ "$1" = scripts/prod/publish-module-declarations.py ] && [ "$2" = --prepare ]; }
 check_service_running() { return 1; }
 sleep() { SECONDS=$((SECONDS + 1)); }
 curl() {
@@ -416,6 +427,10 @@ report_backend_startup_failure() {
                     self.assertEqual(result.returncode, int(bool(failed) and mode == 'failed'),
                                      result.stdout + result.stderr)
                     self.assertEqual((case / 'completed').exists(), result.returncode == 0)
+                    if selected == ['system']:
+                        self.assertEqual((case / 'publisher-calls').read_text().splitlines(), [
+                            'scripts/prod/publish-module-declarations.py --prepare system',
+                        ])
                     requests = (case / 'requests').read_text().splitlines() if (case / 'requests').exists() else []
                     expected = {'http://localhost:' + ports[module] + '/health/' + ('live' if live else 'ready')
                                 for module in selected}
@@ -515,9 +530,8 @@ curl() {
             (case / '.dev-pids/system.pid').write_text(str(os.getpid()))
             (case / 'system').mkdir()
             (case / 'system/module-declaration.json').write_text('{"module_name":"system"}')
+            self.install_publisher(case)
             script = ('set -eu\nRED= GREEN= YELLOW= NC=\nSTART_SYSTEM_BACKEND=true\nEXACT_PROCESS=false\n'
-                      'python3(){ if [ "$1" = scripts/prod/publish-module-declarations.py ]; then '
-                      'echo "$*" >> publisher-calls; else command python3 "$@"; fi; }\n'
                       'check_service_running(){ return 1; }\ncurl(){ printf "%s\\n" "$*" >> requests; return 0; }\n' +
                       self.readiness_helpers() + '\n' + match[-1].group() + '\n' + block)
             environment = dict(os.environ); environment.pop('MAX_WAIT', None)

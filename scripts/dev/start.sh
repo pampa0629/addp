@@ -37,6 +37,7 @@ show_usage() {
   echo "  -model3d-workflow   启动 Model3D Workflow Engine (公共依赖: System Backend + Meta Backend/Worker + Gateway + Console)"
   echo "  -pointcloud-workflow 启动 PointCloud Workflow Engine (公共依赖: System Backend + Meta Backend/Worker + Gateway + Console)"
   echo "  -document-workflow 启动 Document Workflow Engine (公共依赖: System Backend + Meta Backend/Worker + Gateway + Console)"
+  echo "  -ai-workflow       启动 AI Workflow Engine (需配置独立服务身份)"
   echo "  -supermap-workflow  启动 SuperMap Workflow Engine (公共依赖: System Backend + Meta Backend/Worker + Gateway + Console，需先构建 C++ 基础镜像)"
   echo "  -spark-workflow     启动 Spark 工作流引擎 (公共依赖: System Backend + Meta Backend/Worker + Gateway + Console)"
   echo "  -jupyter      启动 Jupyter Engine (公共依赖: System Backend + Meta Backend/Worker + Gateway + Console)"
@@ -111,6 +112,7 @@ while IFS= read -r unit; do TRANSFER_CONTINUOUS_WORKER_UNITS+=("$unit"); done <<
 export MODEL3D_WORKFLOW_PORT="${MODEL3D_WORKFLOW_PORT:-8101}"
 export POINTCLOUD_WORKFLOW_PORT="${POINTCLOUD_WORKFLOW_PORT:-8102}"
 export DOCUMENT_WORKFLOW_PORT="${DOCUMENT_WORKFLOW_PORT:-8105}"
+export AI_WORKFLOW_PORT="${AI_WORKFLOW_PORT:-8106}"
 export SUPERMAP_WORKFLOW_PORT="${SUPERMAP_WORKFLOW_PORT:-8103}"
 export DUCKDB_RUNTIME_PORT="${DUCKDB_RUNTIME_PORT:-8104}"
 export CATALOG_BACKEND_PORT="${CATALOG_BACKEND_PORT:-8192}"
@@ -237,7 +239,7 @@ for arg in "$@"; do
       START_ALL=true
       EXPLICIT_ALL=true
       ;;
-    -system|-manager|-meta|-transfer|-orchestrator|-develop|-service|-monitor|-copilot|-agent|-inference|-standard|-model|-quality|-security|-asset|-ontology|-catalog|-workbench|-portal|-graph|-geopython-workflow|-math-workflow|-model3d-workflow|-pointcloud-workflow|-document-workflow|-supermap-workflow|-spark-workflow|-jupyter|-duckdb|-gateway|-console)
+    -system|-manager|-meta|-transfer|-orchestrator|-develop|-service|-monitor|-copilot|-agent|-inference|-standard|-model|-quality|-security|-asset|-ontology|-catalog|-workbench|-portal|-graph|-geopython-workflow|-math-workflow|-model3d-workflow|-pointcloud-workflow|-document-workflow|-ai-workflow|-supermap-workflow|-spark-workflow|-jupyter|-duckdb|-gateway|-console)
       SELECTED_MODULE="${arg#-}"
       if [[ " ${SELECTED_MODULES[*]} " != *" $SELECTED_MODULE "* ]]; then
         SELECTED_MODULES+=("$SELECTED_MODULE")
@@ -343,6 +345,7 @@ START_MATH_WORKFLOW=false
 START_MODEL3D_WORKFLOW=false
 START_POINTCLOUD_WORKFLOW=false
 START_DOCUMENT_WORKFLOW=false
+START_AI_WORKFLOW=false
 START_SUPERMAP_WORKFLOW=false
 START_SPARK_WORKFLOW=false
 START_JUPYTER=false
@@ -551,6 +554,9 @@ else
     document-workflow)
       START_DOCUMENT_WORKFLOW=true
       ;;
+    ai-workflow)
+      START_AI_WORKFLOW=true
+      ;;
     supermap-workflow)
       START_SUPERMAP_WORKFLOW=true
       ;;
@@ -625,6 +631,10 @@ else
       START_META_WORKER=false
     fi
   fi
+fi
+
+if [ "$START_ALL" = true ] || [ "$START_AI_WORKFLOW" = true ]; then
+  START_AI_WORKFLOW=$(addp_select_ai_workflow "$START_ALL" "${SELECTED_MODULES[@]}") || exit 1
 fi
 
 source "${SCRIPT_DIR}/platform-database.sh"
@@ -2061,6 +2071,12 @@ start_runtime_document() (
   fi
 )
 
+start_runtime_ai() (
+  addp_prepare_python_environment || exit 1
+  source "$ROOT_DIR/scripts/dev/ai-workflow.sh"
+  addp_start_ai_workflow || exit 1
+)
+
 start_runtime_supermap() (
   echo -e "${BLUE}Step 4.45/5: 启动 SuperMap Workflow Engine${NC}"
 
@@ -2138,6 +2154,7 @@ start_runtime_copilot() (
 if check_service_running "copilot-backend" "$COPILOT_BACKEND_PORT"; then
   addp_prepare_python_backend "$ROOT_DIR" copilot || exit 1
   addp_dev_prepare_database copilot || exit 1
+  addp_prepare_python_build_identity "$ROOT_DIR" copilot || exit 1
   echo "启动 Copilot Backend..."
   cd copilot/backend
 
@@ -2185,6 +2202,7 @@ start_runtime_agent() (
   if check_service_running "agent-backend" "$AGENT_BACKEND_PORT"; then
     addp_prepare_python_backend "$ROOT_DIR" agent || exit 1
     addp_dev_prepare_database agent || exit 1
+    addp_prepare_python_build_identity "$ROOT_DIR" agent || exit 1
     echo "启动 Agent Backend..."
     cd agent/backend
     export PORT=$AGENT_BACKEND_PORT
@@ -2229,6 +2247,7 @@ start_selected_runtimes() {
     "model3d|START_MODEL3D_WORKFLOW|MODEL3D_WORKFLOW_PID|model3d-workflow-engine"
     "pointcloud|START_POINTCLOUD_WORKFLOW|POINTCLOUD_WORKFLOW_PID|pointcloud-workflow-engine"
     "document|START_DOCUMENT_WORKFLOW|DOCUMENT_WORKFLOW_PID|document-workflow-engine"
+    "ai|START_AI_WORKFLOW|AI_WORKFLOW_PID|ai-workflow-engine"
     "supermap|START_SUPERMAP_WORKFLOW|SUPERMAP_WORKFLOW_PID|supermap-workflow-engine"
     "spark|START_SPARK_WORKFLOW|SPARK_WORKFLOW_PID|spark-workflow-engine"
     "jupyter|START_JUPYTER|API_SERVER_PID|jupyter-api-server"
@@ -2576,6 +2595,7 @@ echo "  GeoPython Workflow:    http://localhost:${GEOPYTHON_WORKFLOW_PORT}"
 echo "  Model3D Workflow Engine:   http://localhost:${MODEL3D_WORKFLOW_PORT}"
 echo "  PointCloud Workflow Engine: http://localhost:${POINTCLOUD_WORKFLOW_PORT}"
 echo "  Document Workflow Engine:   http://localhost:${DOCUMENT_WORKFLOW_PORT}"
+if [ "$START_AI_WORKFLOW" = true ]; then echo "  AI Workflow Engine:         http://localhost:${AI_WORKFLOW_PORT}"; fi
 echo "  SuperMap Workflow Engine:  http://localhost:${SUPERMAP_WORKFLOW_PORT}"
 echo "  DuckDB Runtime:            http://localhost:${DUCKDB_RUNTIME_PORT}"
 echo "  Raster Mosaic Runtime:     http://localhost:${RASTER_MOSAIC_RUNTIME_PORT}"
@@ -2607,6 +2627,7 @@ echo "  GeoPython Workflow:     $GEOPYTHON_WORKFLOW_PID"
 echo "  Model3D Workflow Engine:    $MODEL3D_WORKFLOW_PID"
 echo "  PointCloud Workflow Engine: $POINTCLOUD_WORKFLOW_PID"
 echo "  Document Workflow Engine:   $DOCUMENT_WORKFLOW_PID"
+if [ "$START_AI_WORKFLOW" = true ]; then echo "  AI Workflow Engine:         $AI_WORKFLOW_PID"; fi
 echo "  SuperMap Workflow Engine:  $SUPERMAP_WORKFLOW_PID"
 echo "  Spark 工作流引擎:  $SPARK_WORKFLOW_PID"
 echo "  Jupyter Engine:       $API_SERVER_PID"
@@ -2647,6 +2668,7 @@ echo "  Math Workflow Engine: logs/math-workflow-engine.log (显式 -math-workfl
 echo "  Model3D Workflow Engine: logs/model3d-workflow-engine.log"
 echo "  PointCloud Workflow Engine: tail -f logs/pointcloud-workflow-engine.log"
 echo "  Document Workflow Engine: tail -f logs/document-workflow-engine.log"
+if [ "$START_AI_WORKFLOW" = true ]; then echo "  AI Workflow Engine:         tail -f logs/ai-workflow-engine.log"; fi
 echo "  SuperMap Workflow Engine: docker logs supermap-workflow-engine"
 echo "  Spark 工作流引擎: logs/spark-workflow-engine.log"
 echo "  Jupyter Engine: logs/jupyter-engine.log"

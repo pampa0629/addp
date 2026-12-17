@@ -19,6 +19,10 @@ from pathlib import Path
 from typing import Iterator, Mapping
 from urllib.parse import urlsplit
 
+# Direct script execution puts scripts/test, not the checkout, on sys.path.
+# Owner report validators use the repository's scripts namespace in this process.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
 
 SUITE_PATTERN = re.compile(r"^[a-z][a-z0-9-]*$")
 RUN_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")

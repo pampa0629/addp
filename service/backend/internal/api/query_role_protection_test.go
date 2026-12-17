@@ -57,6 +57,24 @@ func TestServiceRoleRefusalsAreTypedLocalizedAndDoNotLeakDetails(t *testing.T) {
 	}
 }
 
+func TestProtectionOptionsNotReadyRemainsAProtectionRefusal(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.Use(commoni18n.I18nMiddleware())
+	router.GET("/options", func(c *gin.Context) {
+		err := errors.Join(protection.ErrRequired, dataprotection.ErrNotReady, errors.New("private-source-detail"))
+		if !writeQueryProtectionError(c, err) {
+			t.Fatal("typed readiness refusal fell through to generic 503")
+		}
+	})
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/options", nil))
+	body := response.Body.String()
+	if response.Code != http.StatusForbidden || !strings.Contains(body, "data_protection_required") || strings.Contains(body, "private-source-detail") {
+		t.Fatalf("readiness refusal = %d %s", response.Code, body)
+	}
+}
+
 type apiRoleTestTokens struct{}
 
 func (apiRoleTestTokens) Token(context.Context, uint) (string, error) { return "addp_at_owner", nil }

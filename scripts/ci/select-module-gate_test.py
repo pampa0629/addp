@@ -1654,6 +1654,7 @@ class SelectModuleGateTest(unittest.TestCase):
         runtime, rest = source.split("def select_go_workspace(", 1)
         for marker, expected in (
             ("scripts/dev/jupyter-env.sh", {"jupyter"}),
+            ("scripts/dev/ai-workflow.sh", {"ai_workflow"}),
             ("scripts/dev/document-workflow.sh", {"document_workflow"}),
             ("scripts/dev/gdal-env.sh", {"ai_workflow", "geopython_workflow", "raster_mosaic_runtime"}),
             ("engines/spark-workflow/*", {"spark_workflow"}),
