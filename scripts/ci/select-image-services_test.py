@@ -570,12 +570,12 @@ class SelectImageServicesTest(unittest.TestCase):
         with patch.object(MODULE.runpy, "run_path", return_value=selector):
             for change in ({"forced": True}, {"after": before}, {"ref": "refs/heads/other"}):
                 event_path.write_text(json.dumps(event | change))
-                self.assertFalse(MODULE.platform_pr_coverage(self.repository, env, []))
+                self.assertFalse(MODULE.platform_pr_coverage(self.repository, env, [], None))
             event_path.write_text(json.dumps(event))
             for change in ({"ADDP_CI_EVENT": "schedule"}, {"ADDP_CI_EVENT": "pull_request"}, {"GH_TOKEN": ""}):
-                self.assertFalse(MODULE.platform_pr_coverage(self.repository, env | change, []))
+                self.assertFalse(MODULE.platform_pr_coverage(self.repository, env | change, [], before))
             self.assertEqual({"go": "url/go-tests", "document_workflow": "url/document-workflow-tests"},
-                             MODULE.platform_pr_coverage(self.repository, env, []))
+                             MODULE.platform_pr_coverage(self.repository, env, [], None))
 
     def test_pr_images_require_complete_exact_plan_and_actual_verification(self):
         self._write(".node-version", "24\n")
@@ -589,16 +589,90 @@ class SelectImageServicesTest(unittest.TestCase):
             "  IMAGE_SERVICES: meta-backend,jupyter-engine", "##[group]Run make test-jupyter-container",
         ])
 
-        def verified(plan=marker, text=logs, selected=services):
-            steps = [{"name": plan, "conclusion": "success"}]
+        def verified(plan=marker, text=logs, selected=services, isolation="success"):
+            steps = [{"name": plan, "conclusion": "success"},
+                     {"name": "Verify Jupyter container isolation with real kernels", "conclusion": isolation}]
             return MODULE.verified_platform_outputs(self.repository, "product-build", steps, text, selected)
 
         self.assertEqual(["images"], verified())
+        self.assertFalse(verified(isolation="skipped"))
         self.assertFalse(verified(plan=marker.replace("complete", "partial")))
         self.assertFalse(verified(selected=services[::-1]))
         for token in ("meta-backend", "--verify", "test-jupyter-container", "go1.24.2", "v24.", "BUILD_ARGS=--force"):
             with self.subTest(token=token):
                 self.assertFalse(verified(text=logs.replace(token, "other")))
+
+    def test_adjacent_merges_require_two_complete_plans_and_recheck_changed_images(self):
+        self.init_history()
+        self._write(".node-version", "24\n")
+        self._write("common/go.mod", "go 1.24.2\n")
+        base = self.commit(MODULE.PLATFORM_WORKFLOW, (SCRIPT.parents[2] / MODULE.PLATFORM_WORKFLOW).read_text())
+
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=self.repository, text=True).strip()
+
+        def merge(parent, branch, files):
+            git("switch", "-qc", branch)
+            for path in files:
+                self._write(path, branch)
+            topic = self.commit("docs/readme", branch)
+            git("switch", "-q", "--detach", parent)
+            git("merge", "-q", "--no-ff", "-m", branch, topic)
+            return git("rev-parse", "HEAD")
+
+        previous = merge(base, "previous", ["meta/backend/input", "engines/jupyter/input"])
+        head = merge(previous, "current", ["meta/backend/input", "console/frontend/input"])
+        previous_plan = ["meta-backend", "meta-worker", "jupyter-engine"]
+        current_plan = ["meta-backend", "meta-worker", "console"]
+        cumulative = previous_plan + ["console"]
+        event = self.repository / ".git" / "event"
+        env = dict(ADDP_CI_EVENT="push", ADDP_CI_HEAD=head, GITHUB_REF="refs/heads/main",
+                   ADDP_CI_REPORT_IMAGE_PLAN="true", GH_TOKEN="fixture", GITHUB_ENV="env", GITHUB_EVENT_PATH=str(event))
+        selector = runpy.run_path(str(SCRIPT.with_name("select-module-gate.py")))
+
+        def check(earlier=previous_plan, latest=current_plan, missing=None, selected=cumulative, anchor=base,
+                  revision=head, partial=None):
+            event.write_text(json.dumps(dict(ref=env["GITHUB_REF"], before=previous, after=revision, forced=False)))
+
+            def jobs(repository, inputs, workflow, gates):
+                sha = inputs["ADDP_CI_HEAD"]
+                if sha == missing:
+                    return
+                plan = latest if sha == revision else earlier
+                if sha == previous:
+                    self.assertEqual(inputs["ADDP_CI_BEFORE"], base)
+                    self.assertEqual(set(gates), {"Product binary build"})
+                required = gates["Product binary build"][2]
+                if anchor == base and revision == head:
+                    self.assertEqual("Verify Jupyter container isolation with real kernels" in required, sha == previous)
+                steps = [dict(name=name, conclusion="success") for name in required]
+                steps.append(dict(name=MODULE.PRODUCT_IMAGE_PLAN_STEP + MODULE.image_plan(plan, sha != partial),
+                                  conclusion="success"))
+                lines = ["node: v24.22.3", "go version go1.24.2 linux/amd64", "##[group]Run make check-node-runtime",
+                         "##[group]Run make build BUILD_ARGS=--force", "##[group]Run make registry-start",
+                         '##[group]Run make build-images IMAGE_BUILD_ARGS="--verify --services $IMAGE_SERVICES"',
+                         "  IMAGE_SERVICES: " + ",".join(plan)]
+                if "jupyter-engine" in plan:
+                    lines.append("##[group]Run make test-jupyter-container")
+                logs = "".join("2026-12-16T00:00:00Z " + line + "\n" for line in lines)
+                yield dict(steps=steps), dict(workflow="Platform CI", job="product-build"), logs, sha
+
+            selector["same_tree_pr_jobs"] = jobs
+            with (patch.object(MODULE.runpy, "run_path", return_value=selector),
+                  patch.object(MODULE, "registered_services", return_value=self.registrations)):
+                return MODULE.platform_pr_coverage(self.repository, env | {"ADDP_CI_HEAD": revision}, selected, anchor)
+
+        self.assertEqual({"images": previous + " + " + head}, check())
+        for sha in (previous, head):
+            self.assertFalse(check(missing=sha))
+            self.assertFalse(check(partial=sha))
+        self.assertFalse(check(latest=["console"]))  # Meta changed again after the first PR.
+        self.assertFalse(check(earlier=previous_plan[:-1]))
+        self.assertFalse(check(selected=cumulative + ["gateway"]))
+        self.assertFalse(check(anchor=None))
+        self.assertFalse(check(anchor=previous))
+        other = merge(previous, "toolchain", ["console/frontend/input", ".node-version"])
+        self.assertFalse(check(revision=other))
 
     def test_workflow_records_partial_plan_without_claiming_complete_coverage(self) -> None:
         base = self.init_history()
