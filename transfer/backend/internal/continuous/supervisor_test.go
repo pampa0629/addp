@@ -321,6 +321,9 @@ func (f *fakeLeaseStore) ClaimNext(context.Context, string, time.Duration) (*rep
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	claim := f.claim
+	if claim != nil && claim.Lease.LeaseUntil.IsZero() {
+		claim.Lease.LeaseUntil = time.Now().Add(time.Minute)
+	}
 	f.claim = nil
 	return claim, nil
 }
@@ -488,5 +491,40 @@ func TestLiveCDCWorkerAuthorization(t *testing.T) {
 				t.Fatal("earlier deadline ignored")
 			}
 		})
+	}
+}
+
+type stalledRenewalStore struct {
+	*fakeLeaseStore
+	attempts int
+}
+
+func (s *stalledRenewalStore) Renew(ctx context.Context, _ uint, _ string, _ uint64, _ time.Duration) error {
+	s.attempts++
+	<-ctx.Done()
+	return nil // Late success must not start a new window.
+}
+
+func TestSupervisorKeepsLastConfirmedLeaseWhileRenewalStalls(t *testing.T) {
+	claim := continuousRunnerClaim()
+	claim.Lease.LeaseUntil = time.Now().Add(time.Minute)
+	store := &stalledRenewalStore{fakeLeaseStore: &fakeLeaseStore{}}
+	started := 0
+	s := Supervisor{repo: store, cfg: Config{LeaseDuration: time.Second, HeartbeatInterval: 20 * time.Millisecond},
+		runner: SessionRunnerFunc(func(ctx context.Context, _ repository.RuntimeLeaseClaim) error {
+			started++
+			<-ctx.Done()
+			return ctx.Err()
+		})}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	claim.LocalDeadline = time.Now().Add(-time.Second)
+	if err := s.runClaim(ctx, claim); !errors.Is(err, repository.ErrRuntimeLeaseLost) || started != 0 {
+		t.Fatalf("late claim started=%d err=%v", started, err)
+	}
+	claim.LocalDeadline = time.Now().Add(300 * time.Millisecond)
+	err := s.runClaim(ctx, claim)
+	if !errors.Is(err, repository.ErrRuntimeLeaseLost) || started != 1 || store.attempts != 1 || time.Now().Before(claim.LocalDeadline) {
+		t.Fatalf("started=%d renewals=%d cause=%v", started, store.attempts, err)
 	}
 }

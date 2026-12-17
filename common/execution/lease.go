@@ -222,6 +222,13 @@ func RenewLease(ctx context.Context, db *gorm.DB, lease Lease, duration time.Dur
 		})
 		return requireOwnedRow(result, lease.ExecutionID, "renew")
 	}
+	return RunLeaseRenewal(ctx, db, renew)
+}
+
+// RunLeaseRenewal is exclusively for heartbeat DML. Each invocation must
+// reacquire its locks, sample database time and validate the live owner.
+// Never include a claim, an external write or task completion in renew.
+func RunLeaseRenewal(ctx context.Context, db *gorm.DB, renew func(*gorm.DB) error) error {
 	session := db.WithContext(ctx)
 	_, nested := session.Statement.ConnPool.(gorm.TxCommitter)
 	if nested || !database.IsOceanBase(db) {
