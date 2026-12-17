@@ -354,12 +354,26 @@ import sys
 root = Path(sys.argv[1])
 source = (root / 'scripts/dev/start.sh').read_text()
 selection = source[source.index('# 解析命令行参数'):source.index('source "${SCRIPT_DIR}/platform-database.sh"')]
-script = 'source ' + shlex.quote(str(root / 'scripts/dev/worker-units.sh')) + '\nshow_usage() { exit 1; }\n' + selection + '''
+helpers = ('lifecycle-lock.sh', 'worker-units.sh')
+script = '\n'.join('source ' + shlex.quote(str(root / 'scripts/dev' / helper)) for helper in helpers) + '\nshow_usage() { exit 1; }\n' + selection + '''
 for flag in START_SYSTEM_BACKEND START_META_BACKEND START_META_WORKER START_GATEWAY START_CONSOLE START_ASSET_BACKEND START_ASSET_FRONTEND START_QUALITY_BACKEND START_QUALITY_WORKER START_STANDARD_BACKEND START_CATALOG_BACKEND; do
     echo "$flag=${!flag}"
 done
 '''
-env = dict(os.environ, ADDP_ONLINE_HOST='0')
+env = dict(os.environ, ADDP_ONLINE_HOST='0', AI_WORKFLOW_SERVICE_CLIENT_SECRET='')
+for args, value, expected in [
+    ([], '', 'false'), (['-all'], '  ', 'false'), (['-all'], 'x'*32, 'true'),
+    (['-develop', '-inference'], 'x'*32, 'false'), (['-develop', '-ai-workflow'], 'x'*32, 'true'),
+    (['-ai-workflow'], '', None), ([], ' ' + 'x'*31 + ' ', None),
+]:
+    check = '\necho "$START_AI_WORKFLOW"\n'
+    result = subprocess.run(['bash', '-c', script + check, '_', *args],
+                            env=dict(env, AI_WORKFLOW_SERVICE_CLIENT_SECRET=value), capture_output=True, text=True)
+    assert result.returncode == (1 if expected is None else 0), (args, result.stderr)
+    if expected is None:
+        assert 'AI_WORKFLOW_SERVICE_CLIENT_SECRET' in result.stderr, result.stderr
+    else:
+        assert result.stdout.splitlines()[-1] == expected, (args, result.stdout)
 for args in (['-asset'], ['-asset', '-quality'], ['-quality', '-asset'], ['-asset', '-meta'], ['-meta', '-asset'], ['-catalog', '-asset'], ['-asset', '-catalog'], ['-asset', '-asset'], ['-catalog']):
     result = subprocess.run(['bash', '-c', script, '_', *args], env=env, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
@@ -802,7 +816,7 @@ case "$FAIL_PHASE" in coverage) exit 1;; coverage-error) exit 2;; esac
     assert (result.returncode != 0) == bool(failure), (name, result.stdout + result.stderr)
     assert not (root / 'go-calls').exists(), 'restart must not clear the global Go cache'
     assert all(p.stat().st_mtime_ns == 1_600_000_000_000_000_000 for p in sources), 'source timestamps changed'
-    if failure.startswith('ai-'):
+    if failure in ('ai-missing', 'ai-short'):
         assert 'AI_WORKFLOW_SERVICE_CLIENT_SECRET' in result.stderr, (name, result.stderr)
         assert 'short-fixture' not in result.stdout + result.stderr
         assert not (root / 'events').exists(), (name, 'restart stopped services before validating AI identity')

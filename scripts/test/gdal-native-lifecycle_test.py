@@ -45,17 +45,6 @@ addp_prepare_ai_workflow() {
                               SOURCE_ROOT=str(ROOT), AI_WORKFLOW_PORT="18106", MAX_WAIT="1",
                               OTHER_SERVICE_CLIENT_SECRET="unrelated", **env))
 
-    def test_optional_identity_and_explicit_selection(self):
-        for args, value, expected in [
-            ("true", "", "false"), ("true", "  ", "false"), ("true", "x"*32, "true"),
-            ("false develop inference", "x"*32, "false"), ("false develop ai-workflow", "x"*32, "true"),
-            ("false ai-workflow", "", None), ("true", " " + "x"*31 + " ", None),
-        ]:
-            with self.subTest(args=args, expected=expected):
-                r = self.shell("addp_select_ai_workflow " + args, AI_WORKFLOW_SERVICE_CLIENT_SECRET=value)
-                self.assertEqual(r.returncode, 1 if expected is None else 0, r.stderr)
-                self.assertEqual(r.stdout.strip(), expected or "")
-
     def test_external_listener_or_live_pid_blocks_mutation(self):
         for command in ('addp_dev_port_busy() { return 0; }', 'echo $$ > "$ROOT_DIR/.dev-pids/ai-workflow-engine.pid"'):
             r = self.shell(command + "\naddp_start_ai_workflow")
