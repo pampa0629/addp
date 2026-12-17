@@ -876,7 +876,7 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
                     node.body = [ast.Pass()]
                 elif any(isinstance(ref, ast.Name) and ref.id in recipes for ref in ast.walk(node)):
                     return None
-        if consumer in {"runtime", "frontend-matrix", "platform-python"}:
+        if consumer in {"runtime", "frontend-matrix", "platform-python", "go-workspace"}:
             # --runtime-paths is a separate CLI operation for shell gates.
             # Preserve its condition, the shared parser and all other dispatch.
             main = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main"), None)
@@ -1816,6 +1816,14 @@ def select_owner_go_runners(repository: Path, environment: dict[str, str]) -> No
                 matches.update(iam_inputs)
             selected = not base or bool(matches)
             reason = ", ".join(sorted(matches)) if matches else ("full run" if selected else "no consumed input changed")
+            if (selected and event == "push" and environment.get("GITHUB_REF") == "refs/heads/main"
+                    and base and base == environment.get("ADDP_CI_BEFORE")
+                    and (source := environment.get(f"ADDP_CI_PR_{owner}_go"))):
+                selected = False
+                reason = f"reused successful same-tree PR job {source}"
+                if summary := environment.get("GITHUB_STEP_SUMMARY"):
+                    with Path(summary).open("a") as stream:
+                        print(f"- {owner} Go T1: {reason}", file=stream)
             print(f"{owner} Go CI runner {'selected' if selected else 'skipped'}: {reason}.")
             print(f"{owner}={str(selected).lower()}", file=output)
 
@@ -2241,6 +2249,10 @@ def select_module(
             FRONTEND_REGISTRATION, "scripts/ci/check-frontend-ci-registration_test.py",
             "scripts/test/changed-gate_test.py", "scripts/test/module-gate_test.py",
         }]
+        # The three jobs see --image-control-scope, never the PR evidence lookup.
+        image = "scripts/ci/select-image-services.py"
+        if image in files and scoped_selector_unchanged(repository, base, head, image, consumer="platform-python"):
+            files.remove(image)
         if PLATFORM_WORKFLOW in files and PLATFORM_PYTHON_JOBS[module_name] in unchanged_platform_jobs(repository, base, head):
             files.remove(PLATFORM_WORKFLOW)
         if CHANGE_SELECTOR in files and scoped_selector_unchanged(
