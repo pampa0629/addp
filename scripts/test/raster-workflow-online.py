@@ -15,6 +15,8 @@ import sys
 import time
 import urllib.parse
 
+from scripts.test import online_browser
+
 support = importlib.import_module('scripts.test.manager-internal-artifact-lineage-online')
 fixture = importlib.import_module('business.scripts.online-raster-minio-fixture')
 GatewayClient, SuiteError = support.GatewayClient, support.SuiteError
@@ -799,7 +801,10 @@ def physical(repository, env, action):
 def raster_browser_report(repository, env, evidence, kind, test_name):
     report_path = Path(env['ADDP_ONLINE_ARTIFACT_DIR']) / f'raster-workflow-{evidence["case_name"]}-{kind}.json'
     report_path.unlink(missing_ok=True)
-    browser_env = dict(env, ADDP_ONLINE_RASTER_EVIDENCE=json.dumps(evidence))
+    roles = (('ADDP_ONLINE_READ_USER_USERNAME', 'ADDP_ONLINE_READ_USER_PASSWORD', 'ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN')
+             if kind == 'permissions' else online_browser.USER_LOGIN)
+    browser_env = online_browser.browser_env(env, *roles)
+    browser_env['ADDP_ONLINE_RASTER_EVIDENCE'] = json.dumps(evidence)
     result = subprocess.run(['npm', 'exec', '--', 'playwright', 'test', 'e2e/online/raster-workflow.spec.js',
                              '--config=playwright.online.config.js', '--grep', test_name], cwd=repository / 'console/frontend',
                             env=browser_env, stdout=sys.stderr, stderr=sys.stderr, timeout=240)

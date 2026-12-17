@@ -22,6 +22,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from scripts.test import online_browser
+
 
 TERMINAL_STATUSES = {"success", "failed", "timeout", "cancelled"}
 POINTCLOUD_TASK_TYPE = "point_cloud_copc_generation"
@@ -1863,7 +1867,7 @@ def run_browser(
     artifact_dir = Path(environment["ADDP_ONLINE_ARTIFACT_DIR"])
     report_path = artifact_dir / f"manager-internal-artifact-lineage-browser-{phase}.json"
     report_path.unlink(missing_ok=True)
-    browser_environment = {key:value for key,value in environment.items() if key not in {"ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN", "ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN"}}
+    browser_environment = online_browser.browser_env(environment, *online_browser.USER_API)
     browser_environment.update(
         {
             "ADDP_ONLINE_MANAGER_LINEAGE_EXECUTION_ID": execution_id,

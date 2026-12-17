@@ -122,7 +122,7 @@ class HostedPGAuthorizationTest(unittest.TestCase):
             #!/usr/bin/env bash
             [ "$*" = '--prefix console/frontend exec -- playwright install --with-deps chromium' ] || exit 2
             echo 'browser-install' >> "$ADDP_TEST_GATE_TRACE"
-            [ "${ADDP_TEST_BROWSER_INSTALL_FAIL:-0}" != 1 ]
+            [ ! -e "${0%/*}/fail-install" ]
         ''')
         subprocess.run(['git', 'add', '.'], cwd=self.host.repository, check=True)
         subprocess.run(['git', 'commit', '-qm', 'PG fixture'], cwd=self.host.repository, check=True)
@@ -133,6 +133,7 @@ class HostedPGAuthorizationTest(unittest.TestCase):
                    ONLINE_SUITE_INPUT='pg-source-authorization', ADDP_ONLINE_ARTIFACT_DIR=str(self.host.artifacts),
                    ADDP_ONLINE_SECRET_DIR=str(self.host.secrets), ADDP_TEST_GATE_TRACE=str(self.host.trace),
                    ADDP_TEST_BACKGROUND_PIDS=str(self.host.background_pids))
+        self.host.fail_install(overrides.pop('ADDP_TEST_BROWSER_INSTALL_FAIL', '0') == '1')
         env.update(overrides)
         return subprocess.run(['bash', 'scripts/test/' + SCRIPT.name] + (['--check-only'] if check else []),
                               cwd=self.host.repository, env=env, capture_output=True, text=True, timeout=20)

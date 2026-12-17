@@ -16,6 +16,8 @@ from threading import Barrier, Event
 from urllib.parse import urlencode
 import uuid
 
+from scripts.test import online_browser
+
 SUPPORT = import_module("scripts.test.security-transfer-protection-online")
 REGISTRATION = import_module("scripts.test.online-engine-registration")
 ROOT = Path(__file__).resolve().parents[2]
@@ -1248,7 +1250,11 @@ def run(private, artifacts):
         ["npm", "exec", "--", "playwright", "test", "e2e/online/sql-pool-consumer-flow.spec.js",
          "--config=playwright.online.config.js"],
         cwd=ROOT / "console/frontend",
-        env={**os.environ, "ADDP_ONLINE_POOL_EXPECTATIONS": str(source), "ADDP_ONLINE_POOL_REPORT": str(report),
+        env={**online_browser.browser_env(os.environ, *online_browser.USER_API,
+                "ADDP_ONLINE_POOL_OPERATOR_USERNAME", "ADDP_ONLINE_POOL_OPERATOR_PASSWORD",
+                "ADDP_ONLINE_SECRET_DIR", "GITHUB_ACTIONS", "ADDP_ONLINE_HOSTED", "ADDP_ONLINE_TEST",
+                "ONLINE_SUITE", "ADDP_POOL_META_GATE", "ADDP_SQL_POOL_LOCAL_RUN_ID", "ADDP_ONLINE_OWNER_MANAGED"),
+             "ADDP_ONLINE_POOL_EXPECTATIONS": str(source), "ADDP_ONLINE_POOL_REPORT": str(report),
              "ADDP_ONLINE_POOL_PRIVATE": str(private)},
     )
     require(result.returncode == 0 and report.is_file(), "SQL pool Console flow failed or omitted evidence")

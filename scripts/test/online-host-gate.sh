@@ -259,6 +259,13 @@ run_infra_logged() {
 # Fixture, installation and test commands never provision service identities.
 run_logged() (
   addp_clear_node_service_credentials || exit 1
+  case "$1 ${2:-}" in
+    "npm "*|\
+    "bash business/scripts/online-engine-fixture.sh"|\
+    "bash business/scripts/online-transfer-insert-only-fixture.sh"|\
+    "bash business/scripts/online-workbench-mysql-fixture.sh")
+      set -- python3 -I "$ROOT_DIR/scripts/test/online_browser.py" "$@" ;;
+  esac
   "$@" 2>&1 | tee -a "$GATE_LOG"
 )
 

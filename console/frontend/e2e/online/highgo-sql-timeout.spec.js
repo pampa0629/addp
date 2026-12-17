@@ -1,3 +1,4 @@
+import { fixtureEnvironment } from './fixture-control.js'
 import { expect, request, test } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
 import { appendFileSync, writeFileSync } from 'node:fs'
@@ -16,7 +17,10 @@ function artifact(name) {
 
 function barrier(operation, phase) {
   const result = JSON.parse(execFileSync('python3', ['business/scripts/online-highgo-consumer-fixture.py',
-    'barrier', operation, phase], { cwd: root, encoding: 'utf8', timeout: 25_000 }))
+    'barrier', operation, phase], {
+      cwd: root, encoding: 'utf8', timeout: 25_000,
+      env: fixtureEnvironment('RUNNER_OS', 'ADDP_ONLINE_HOST', 'POSTGRES_DB', 'ADDP_ONLINE_HIGHGO_CASE')
+    }))
   appendFileSync(artifact('highgo-timeout-native.jsonl'), JSON.stringify(result) + '\n')
   return result
 }

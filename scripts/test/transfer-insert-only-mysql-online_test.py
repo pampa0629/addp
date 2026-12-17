@@ -115,6 +115,9 @@ class TransferInsertOnlyMySQLOnlineTest(unittest.TestCase):
             )
             environment = {
                 "ADDP_ONLINE_ARTIFACT_DIR": str(artifacts),
+                "ADDP_ONLINE_TRANSFER_MYSQL_ROOT_PASSWORD": "not-for-browser",
+                "ADDP_ONLINE_TEST_ENGINE_PASSWORD": "not-for-browser",
+                "ADDP_ONLINE_TEST_USER_ACCESS_TOKEN": "browser-api",
                 "ADDP_ONLINE_TEST_RUN_ID": "run-123",
                 "ADDP_ONLINE_TEST_TENANT_ID": "42",
             }
@@ -123,6 +126,9 @@ class TransferInsertOnlyMySQLOnlineTest(unittest.TestCase):
                 (artifacts / "transfer-insert-only-mysql-browser.json").write_text(
                     json.dumps(payload), encoding="utf-8"
                 )
+                self.assertNotIn("ADDP_ONLINE_TRANSFER_MYSQL_ROOT_PASSWORD", kwargs["env"])
+                self.assertNotIn("ADDP_ONLINE_TEST_ENGINE_PASSWORD", kwargs["env"])
+                self.assertEqual(kwargs["env"]["ADDP_ONLINE_TEST_USER_ACCESS_TOKEN"], "browser-api")
                 self.assertIn("e2e/online/transfer-insert-only-mysql.spec.js", command)
                 self.assertEqual(kwargs["cwd"], root / "console/frontend")
                 self.assertEqual(kwargs["env"]["ADDP_ONLINE_TRANSFER_TASK_NAME"], name)

@@ -9,6 +9,8 @@ import signal
 import subprocess
 import tempfile
 
+from scripts.test import online_browser
+
 BASE=import_module('scripts.test.execution-retention-readonly-online')
 API=BASE.API
 ROOT=BASE.ROOT
@@ -95,7 +97,7 @@ def browser(secret,artifact,state):
          'all_page_ids_and_dom_projection','refresh_and_reload_reset_first_page','close_and_reopen_reset_first_page','safe_diagnostics']
  with tempfile.TemporaryDirectory(prefix='event-pagination-browser-',dir=secret) as directory:
   private=Path(directory)
-  environment=dict(os.environ,ADDP_EVENTS_PAGINATION_INPUT=json.dumps({'run_id':os.environ['ADDP_ONLINE_TEST_RUN_ID'],
+  environment=dict(online_browser.browser_env(os.environ, *online_browser.USER_LOGIN, "ADDP_ONLINE_HOSTED", "ADDP_ONLINE_TEST"),ADDP_EVENTS_PAGINATION_INPUT=json.dumps({'run_id':os.environ['ADDP_ONLINE_TEST_RUN_ID'],
        'tenant_id':str(state['tenant_id']),'principal_id':state['principal_id'],'execution_ids':state['execution_ids'],
        'ids':state['ids'],'nonce':state['nonce']}))
   code=run_private(['npm','exec','--','playwright','test','--config=playwright.online.config.js','--output='+str(private/'output'),

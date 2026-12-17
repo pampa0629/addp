@@ -1,3 +1,4 @@
+import { fixtureEnvironment } from './fixture-control.js'
 import { expect, request, test } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
@@ -5,6 +6,10 @@ import { resolve } from 'node:path'
 import { browserAPIFromResponse, identity, json, login, selectSearchResult } from './transfer-browser-support.js'
 
 const root = resolve(process.cwd(), '../..')
+const fixtureOptions = {
+  cwd: root, encoding: 'utf8', timeout: 30_000,
+  env: fixtureEnvironment('ADDP_ONLINE_TEST', 'ADDP_SQL_POOL_LOCAL_RUN_ID')
+}
 const setChineseLocale = () => localStorage.setItem('addp-lang', 'zh-cn')
 const frameOf = page => page.frameLocator('iframe[data-testid="module-iframe"]')
 const previewRoute = sample => `/manager/data-explorer?locator=${encodeURIComponent(sample.locator)}`
@@ -24,7 +29,7 @@ const phases = ['address', 'account', 'password', 'pool']
 
 function observe(engine, reader) {
   return JSON.parse(execFileSync('python3', ['-m', 'scripts.test.sql-pool-consumer-flow-online', 'observe', '--engine', engine, '--reader', reader],
-    { cwd: root, encoding: 'utf8', timeout: 30_000 }))
+    fixtureOptions))
 }
 
 function poolSnapshot(sample) {
@@ -436,7 +441,7 @@ async function connectionObservation(page, sample, available, credentials) {
 function faultAction(engine, restore) {
   return JSON.parse(execFileSync('python3', ['-m', 'scripts.test.sql-pool-consumer-flow-online',
     restore ? 'restore-password' : 'invalidate-password', '--engine', engine],
-  { cwd: root, encoding: 'utf8', timeout: 30_000 }))
+  fixtureOptions))
 }
 
 async function credentialRecovery(page, operatorPage, sample, consumer, credentials, lastChange) {
@@ -527,7 +532,7 @@ async function credentialRecovery(page, operatorPage, sample, consumer, credenti
 function barrierAction(engine, operation, purpose = 'concurrency') {
   return JSON.parse(execFileSync('python3', ['-m', 'scripts.test.sql-pool-consumer-flow-online',
     'barrier', '--engine', engine, '--barrier-operation', operation, '--barrier-purpose', purpose],
-  { cwd: root, encoding: 'utf8', timeout: 30_000 }))
+  fixtureOptions))
 }
 
 async function concurrentUpdate(page, operatorPage, sample, consumer, credentials) {
@@ -982,7 +987,7 @@ test(localRun ? 'Local MySQL pool timeout and recovery' :
         let passwordProof
         if (phase === 'password') {
           passwordProof = JSON.parse(execFileSync('python3', ['-m', 'scripts.test.sql-pool-consumer-flow-online',
-            'rotate-password', '--engine', engine], { cwd: root, encoding: 'utf8', timeout: 30_000 }))
+            'rotate-password', '--engine', engine], fixtureOptions))
           expect(passwordProof.old_password_rejected).toBe(true)
           expect(passwordProof.new_password_accepted).toBe(true)
           expect(passwordProof.source_identity).toEqual(source)

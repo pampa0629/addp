@@ -10,6 +10,8 @@ import sys
 import time
 import urllib.parse
 
+from scripts.test import online_browser
+
 raster = importlib.import_module('scripts.test.raster-workflow-online')
 support = raster.support
 obj, array, positive, SuiteError = raster.obj, raster.array, raster.positive, raster.SuiteError
@@ -38,7 +40,8 @@ def browser(repository, env, evidence):
     path.unlink(missing_ok=True)
     result = subprocess.run(['npm', 'exec', '--', 'playwright', 'test', 'e2e/online/vector-pmtiles-workflow.spec.js',
         '--config=playwright.online.config.js'], cwd=repository/'console/frontend',
-        env=dict(env, ADDP_ONLINE_PMTILES_EVIDENCE=json.dumps(evidence)), stdout=sys.stderr, stderr=sys.stderr, timeout=240)
+        env=dict(online_browser.browser_env(env, *online_browser.USER_LOGIN, "ADDP_ONLINE_PMTILES_CASE",
+                "ADDP_ONLINE_PMTILES_PLATFORM_ORIGIN", "ADDP_PUBLISHED_SERVICE_ORIGIN"), ADDP_ONLINE_PMTILES_EVIDENCE=json.dumps(evidence)), stdout=sys.stderr, stderr=sys.stderr, timeout=240)
     if result.returncode or not path.is_file(): raise SuiteError('PMTiles Console evidence missing or failed')
     report = obj(json.loads(path.read_text()), 'browser evidence')
     if report != {**evidence, 'schema_version': 'addp.pmtiles-browser/v1', 'result': 'passed'}:

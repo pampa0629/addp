@@ -297,7 +297,7 @@ owner=importlib.import_module('scripts.test.manager-internal-artifact-lineage-on
 with open(sys.argv[2],'rb')as content:raw=content.read(65537)
 print(json.dumps(owner.validate_model_bundle(raw,json.loads(sys.argv[3]))))`
         actual.download_bundle = JSON.parse(execFileSync('python3', ['-c', code, resolve(process.cwd(), '../..'),
-          await download.path(), JSON.stringify(source.download_members)], { encoding: 'utf8', timeout: 10000, maxBuffer: 65536 }))
+          await download.path(), JSON.stringify(source.download_members)], { env: { PATH: process.env.PATH }, encoding: 'utf8', timeout: 10000, maxBuffer: 65536 }))
         actual.download_sha256 = actual.download_bundle.members[source.name].sha256
         writeFileSync(resolve(env.ADDP_ONLINE_ARTIFACT_DIR, `envi-${source.case}-button.zip`), raw)
       } else {

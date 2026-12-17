@@ -220,6 +220,9 @@ application_owned=0
 fixture_owned=0
 
 run_logged() {
+  if [ "$1" = npm ]; then
+    set -- python3 -I "$ROOT_DIR/scripts/test/online_browser.py" "$@"
+  fi
   "$@" 2>&1 | tee -a "$GATE_LOG"
 }
 

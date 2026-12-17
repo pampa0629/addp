@@ -11,6 +11,10 @@ import sys
 import time
 import urllib.parse
 
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from scripts.test import online_browser
+
 path = Path(__file__).with_name('security-transfer-protection-online.py')
 spec = importlib.util.spec_from_file_location('redis_online_support', path)
 SUPPORT = importlib.util.module_from_spec(spec)
@@ -183,7 +187,7 @@ def run_browser(report):
     artifacts = Path(SUPPORT.required_environment('ADDP_ONLINE_ARTIFACT_DIR')).resolve()
     report_file = artifacts / 'redis-console.json'
     report_file.unlink(missing_ok=True)
-    environment = dict(os.environ, ADDP_ONLINE_REDIS_EXPECTATIONS=json.dumps(report), ADDP_ONLINE_REDIS_BROWSER_REPORT=str(report_file))
+    environment = dict(online_browser.browser_env(os.environ, *online_browser.USER_API), ADDP_ONLINE_REDIS_EXPECTATIONS=json.dumps(report), ADDP_ONLINE_REDIS_BROWSER_REPORT=str(report_file))
     result = subprocess.run(['npm', 'exec', '--', 'playwright', 'test', 'e2e/online/redis-consumer-flow.spec.js',
                              '--config=playwright.online.config.js'], cwd=Path(__file__).resolve().parents[2] / 'console/frontend', env=environment)
     require(result.returncode == 0 and report_file.is_file(), 'Real Console Redis browser acceptance failed or omitted evidence')
