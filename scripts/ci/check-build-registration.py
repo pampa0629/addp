@@ -478,20 +478,23 @@ def validate_registration(repository: Path) -> list[str]:
                            " && steps.changed-whitespace.outputs.platform_checks != 'build-registration'")
         full_platform_scope = "        if: steps.changed-whitespace.outputs.platform_checks == 'full'"
         full_platform_scopes = {full_platform_scope, full_platform_scope + " && steps.image_control.outputs.only != 'true'"}
-        # test-platform-review reads committed sources beyond the merge parents.
-        # Only the full PR gate needs to deepen the original checkout.
+        # Full PR checks also need the pinned Redis identity fixture.
         checkouts = [step for step in consistency_steps if "uses: actions/checkout@" in step]
         history_scope = ("        if: github.event_name == 'pull_request' && "
                          "steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true'")
-        if (len(checkouts) != 2 or len(consistency_steps) < 5 or consistency_steps[4] != checkouts[1]
+        if (len(checkouts) != 2 or len(consistency_steps) < 6 or consistency_steps[5] != checkouts[1]
+                or consistency_steps[4].strip().splitlines()[1:] != [
+                    "        id: platform-sources", history_scope,
+                    "        run: python3 scripts/test/prepare-platform-sources.py",
+                ]
                 or checkouts[1].strip().splitlines()[1:] != [
-                    history_scope,
+                    "        if: steps.platform-sources.outcome == 'success' && steps.platform-sources.outputs.objects == ''",
                     "        " + next(line.strip() for line in checkouts[0].splitlines() if "uses: actions/checkout@" in line),
                     "        with:",
                     "          fetch-depth: 0",
                     "          persist-credentials: false",
                 ]):
-            errors.append("Platform CI must restore full PR history for test-platform-review after preflight")
+            errors.append("Platform CI must prepare historical sources after preflight with full checkout fallback")
         external_format_scope = "        if: steps.changed-whitespace.outputs.platform_checks == 'external-format'"
         documentation_scope = "        if: steps.changed-whitespace.outputs.scope == 'documentation'"
         if (
@@ -566,7 +569,8 @@ def validate_registration(repository: Path) -> list[str]:
         )]
         if (
             len(checks_steps) != 1
-            or consistency_steps.index(checks_steps[0]) <= 4
+            or consistency_steps.index(checks_steps[0]) <= 5
+            or "          GIT_ALTERNATE_OBJECT_DIRECTORIES: ${{ steps.platform-sources.outputs.objects }}" not in checks_steps[0].splitlines()
             or "          PLATFORM_ONLINE_TARGETS: ${{ steps.changed-whitespace.outputs.online_targets }}" not in checks_steps[0].splitlines()
             or not any(re.findall(r"(?m)^        if:.*$", checks_steps[0]) == [scope] for scope in full_platform_scopes)
             or re.search(r"(?m)^        continue-on-error:", checks_steps[0])
@@ -574,7 +578,7 @@ def validate_registration(repository: Path) -> list[str]:
         ):
             errors.append("Platform CI must run the remaining checks once after a successful preflight")
         elif any(full_platform_scopes.isdisjoint(step.splitlines())
-                 for step in consistency_steps[5:consistency_steps.index(checks_steps[0])]):
+                 for step in consistency_steps[6:consistency_steps.index(checks_steps[0])]):
             errors.append("Platform CI must restrict toolchain preparation to the full scope")
         install = re.search(r"(?m)^\s*sudo apt-get install[^\n]*\bripgrep\b[^\n]*$", consistency_job)
         format_steps = [step for step in consistency_steps if external_format_scope in step.splitlines()]
