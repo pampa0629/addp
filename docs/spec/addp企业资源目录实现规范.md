@@ -443,6 +443,8 @@ GET /api/v1/meta/data-items/changes?after_cursor={opaque}&limit=200
 
 change_id 与 cursor 原样保存回传，source_version 为 20 位零填充十进制字符串，只比较等值与顺序。
 
+物理 ID 只标识变化。六个来源各自在业务事务中按租户和变化流更新计数行，持锁至事务结束，用同一行产生的 feed_seq 作为分页进度和 source_version。共享检查点的资源类型共用一个序号空间。历史记录沿用原 ID 的数值，升级时暂停写入及拉取，按租户初始化已提交的最大序号，不重排历史。精确引用的摘要与变化版本须从同一读快照获取。计数更新和日志写入随业务一起回滚，不跨模块持锁。
+
 日志暂无时间保留窗口，首次迁移原子回填 upsert，新库通过同一 feed 重建。
 
 PostgreSQL／MySQL 的 `meta_item` 行级 trigger 是唯一捕获点。Repository、批量 SQL、软删、恢复和硬删均同事务自动追加最小当前行快照；不远查 System 或增加应用层 append、回调或双写。
@@ -493,7 +495,7 @@ Model 在聚合根创建、版本推进或删除的同一事务由 PostgreSQL tr
 
 持久化 Glossary／Element／CodeSet／Document／MetricDefinition 分别建 glossary／element／code_set／standard_document／metric，含草稿。文档来源类型 document，Meta 文件身份独立。修订、码项、文件与提炼候选不另建档。
 
-`GET /api/v1/standard/catalog-resources/changes` 拉 `standard.catalog_resource_changes/v1`。身份及影响摘要的修订／子项由 Owner 同事务捕获。补发存量、保留原指标绑定及 checkpoint，日志 ID 单调。[幂等消费](#52-幂等消费与检查点)。
+`GET /api/v1/standard/catalog-resources/changes` 拉 `standard.catalog_resource_changes/v1`。身份及影响摘要的修订／子项由 Owner 同事务捕获。补发存量、保留原指标绑定及 checkpoint，租户内变化序号单调。[幂等消费](#52-幂等消费与检查点)。
 
 `POST /api/v1/standard/runtime/catalog-references/resolve` 使用 addp-catalog／standard.catalog.read，按[共用约束](#53-其他-owner-读取契约)解析 1–200 个类型与身份，返回最小摘要和路径。语义关联仍用 /references/resolve，完整定义、修订、下载或关系用当前 User。
 
@@ -503,7 +505,7 @@ Model 在聚合根创建、版本推进或删除的同一事务由 PostgreSQL tr
 
 QueryService 创建即凭正式快照、稳定 ID 和 Consumer Descriptor 建 data_service。active／inactive／error 沿同一身份，仅物理删除发 missing。GraphQueryService、TileService、RegisteredService 待稳定消费契约，不从管理 DTO 推断。
 
-PG trigger 捕获 service.query_services，首次回填 `service.catalog_resource_changes`。以日志 ID 作版本，独立 `service/catalog_resource_changes` checkpoint。下列接口限 addp-catalog 与不可委派、不可定制的 service.catalog.read。
+PG trigger 捕获 service.query_services，首次回填 `service.catalog_resource_changes`。以变化序号作版本，独立 `service/catalog_resource_changes` checkpoint。下列接口限 addp-catalog 与不可委派、不可定制的 service.catalog.read。
 
 - `GET /api/v1/service/catalog-resources/changes?after_cursor={opaque}&limit=200` 拉取变化。
 - `POST /api/v1/service/runtime/catalog-references/resolve` 按[共享规则](#53-其他-owner-读取契约)解析 query_service，返状态、版本、摘要及 `/service/published-services/{id}`。
@@ -516,7 +518,7 @@ Develop 已持久化且可复用的 `dev_tasks.dev_type=query|workflow` 自动�
 
 script／Notebook（交互会话、私有文件及当前空的闭合执行契约）不建档。即时查询、`common.task_executions`、历史、结果、Notebook Session、ToolApproval 亦不建档。
 
-PG trigger 捕获 query／workflow 变化（含软、硬删除），首次回填 `develop.catalog_resource_changes`。日志 ID 作版本，独立 `develop/catalog_resource_changes` checkpoint。两入口限 addp-catalog 与不可委派、不可定制的 develop.catalog.read。
+PG trigger 捕获 query／workflow 变化（含软、硬删除），首次回填 `develop.catalog_resource_changes`。变化序号作版本，独立 `develop/catalog_resource_changes` checkpoint。两入口限 addp-catalog 与不可委派、不可定制的 develop.catalog.read。
 
 - `GET /api/v1/develop/catalog-resources/changes?after_cursor={opaque}&limit=200` 拉取变化。
 - `POST /api/v1/develop/runtime/catalog-references/resolve` 只解有效 dev_task，返状态、版本、摘要及 `/develop/sql?action=edit&id={id}` 或 `/develop/workflow?action=edit&id={id}`。删除或 script 同 found=false，租户边界沿[共享规则](#53-其他-owner-读取契约)。
@@ -612,7 +614,7 @@ limit 默认 100、最大 200。 `addp.professional_relations/v1` 返回 subject
 
 仅首次发布不可变 Application Revision 时为稳定 Data Application 聚合建档。私有未发布草稿不进入盘点；重新发布推进同一观察版本，下线只改专业状态为 offline，均保留来源 active 及 Catalog 治理状态。
 
-PG trigger 在首发、重发、下线事务写 `workbench.catalog_resource_changes`，草稿不改 current_revision_number／publication_status 时无变化。仅回填已发布过的应用，日志 ID 作版本，独立 `workbench/catalog_resource_changes` checkpoint。
+PG trigger 在首发、重发、下线事务写 `workbench.catalog_resource_changes`，草稿不改 current_revision_number／publication_status 时无变化。仅回填已发布过的应用，变化序号作版本，独立 `workbench/catalog_resource_changes` checkpoint。
 
 ```http
 GET /api/v1/workbench/catalog-resources/changes?after_cursor={opaque}&limit=200

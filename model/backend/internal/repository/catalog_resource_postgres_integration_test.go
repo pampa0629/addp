@@ -73,7 +73,7 @@ func TestPostgresCatalogResourceChangeFeedCapturesOwnerLifecycle(t *testing.T) {
 	if err := db.Delete(&logicalTable).Error; err != nil {
 		t.Fatalf("delete logical table: %v", err)
 	}
-	changes, err = repository.ListChanges(context.Background(), tenantID, changes[len(changes)-1].ID, 20)
+	changes, err = repository.ListChanges(context.Background(), tenantID, changes[len(changes)-1].FeedSeq, 20)
 	if err != nil {
 		t.Fatal(err)
 	}

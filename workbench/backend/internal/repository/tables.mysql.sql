@@ -43,9 +43,7 @@ CREATE TABLE IF NOT EXISTS catalog_resource_changes (
     source_identity CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
     operation VARCHAR(16) NOT NULL,
     snapshot JSON NOT NULL,
-    observed_at DATETIME(6) NOT NULL,
-    KEY idx_workbench_catalog_changes_tenant_id (tenant_id, id),
-    KEY idx_workbench_catalog_changes_source (tenant_id, source_type, source_identity, id DESC)
+    observed_at DATETIME(6) NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
 
 CREATE TABLE IF NOT EXISTS resource_access_rules (

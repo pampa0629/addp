@@ -26,7 +26,7 @@ func TestCatalogResourceRoutesRequireCatalogServiceAndResolveReusableTask(t *tes
 	for _, statement := range []string{
 		`ATTACH DATABASE ':memory:' AS develop`,
 		`CREATE TABLE develop.catalog_resource_changes (
-			id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id INTEGER NOT NULL, source_type TEXT NOT NULL,
+			id INTEGER PRIMARY KEY AUTOINCREMENT, feed_seq INTEGER NOT NULL DEFAULT 42, tenant_id INTEGER NOT NULL, source_type TEXT NOT NULL,
 			source_identity INTEGER NOT NULL, operation TEXT NOT NULL, snapshot JSON NOT NULL, observed_at DATETIME NOT NULL)`,
 		`CREATE TABLE develop.dev_tasks (
             version INTEGER NOT NULL DEFAULT 1,

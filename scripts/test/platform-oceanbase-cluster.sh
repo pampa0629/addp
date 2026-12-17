@@ -105,16 +105,26 @@ arch=$(docker image inspect --format '{{.Architecture}}' "$image")
 stage=compile-iam
 iam_build_image=golang:1.24.2-bookworm@sha256:79390b5e5af9ee6e7b1173ee3eac7fadf6751a545297672916b59bfa0ecf6f71
 if ! docker image inspect "$iam_build_image" >/dev/null 2>&1; then docker pull --platform "linux/$arch" "$iam_build_image"; fi
-iam_builder=$(docker create --pull never --platform "linux/$arch" --label "$label" \
-  -v "$root:/workspace:ro" -v "$work:/acceptance" \
-  -v "${ADDP_BUILD_GOMODCACHE:-$(go env GOMODCACHE)}:/go/pkg/mod" \
-  -v "${ADDP_BUILD_GOCACHE:-$(go env GOCACHE)}:/root/.cache/go-build" \
-  -e CGO_ENABLED=1 -e GOWORK=off -e GOTOOLCHAIN=local -w /workspace/system/backend "$iam_build_image" \
-  go test -mod=readonly -c -tags netgo,osusergo -ldflags '-linkmode external -extldflags -static' \
-  -o /acceptance/ ./internal/iam ./internal/migration ./cmd/server)
-docker start -a "$iam_builder" >"$work/system-iam-build.log" 2>&1
-docker rm -v "$iam_builder" >/dev/null
-iam_builder=
+compile_gate() {
+  local module=$1 log=$2
+  shift 2
+  iam_builder=$(docker create --pull never --platform "linux/$arch" --label "$label" \
+    -v "$root:/workspace:ro" -v "$work:/acceptance" \
+    -v "${ADDP_BUILD_GOMODCACHE:-$(go env GOMODCACHE)}:/go/pkg/mod" \
+    -v "${ADDP_BUILD_GOCACHE:-$(go env GOCACHE)}:/root/.cache/go-build" \
+    -e CGO_ENABLED=1 -e GOWORK=off -e GOTOOLCHAIN=local -w "/workspace/$module/backend" "$iam_build_image" \
+    go test -mod=readonly -c -tags netgo,osusergo -ldflags '-linkmode external -extldflags -static' \
+    -o /acceptance/ "$@")
+  docker start -a "$iam_builder" >"$work/$log" 2>&1
+  docker rm -v "$iam_builder" >/dev/null
+  iam_builder=
+}
+compile_gate system system-iam-build.log ./internal/iam ./internal/migration ./cmd/server
+if [[ "$http_mode" == meta-scan ]]; then
+  stage=compile-meta
+  compile_gate meta meta-build.log ./internal/service
+  [[ -x "$work/service.test" ]]
+fi
 [[ -x "$work/iam.test" && -x "$work/migration.test" && -x "$work/server.test" ]]
 
 stage=bootstrap
@@ -790,6 +800,21 @@ WRAPPER
       exit 1
     fi
     docker stop --time 10 "$meta_worker" "$meta_http" >/dev/null
+    if [[ "$http_mode" == meta-scan ]]; then
+      # Exercise the same installed schema after the Gateway scan. Direct
+      # endpoints keep both writers and the observer on distinct OBServers.
+      stage=meta-inventory-locks
+      docker cp "$work/service.test" "${nodes[0]}:$observer_home/service.test"
+      awk '/^(ENV|TZ|ADDP_INFRA_DATABASE_PROVIDER|ADDP_MYSQL_SSLMODE|ADDP_DATABASE_RUNTIME_PASSWORD)=/' \
+        "$credentials/meta.env" >"$credentials/inventory.env"
+      docker exec --env-file "$credentials/inventory.env" -e ADDP_TEST_CATALOG_FEED=1 \
+        -e "ADDP_DATABASE_RUNTIME_USER=$meta_user@addp_platform" -e ADDP_MYSQL_PORT=2881 \
+        -e "ADDP_MYSQL_HOST=${addresses[0]}" -e "ADDP_TEST_META_PEER=${addresses[1]}" \
+        -e "ADDP_TEST_META_READER=${addresses[2]}" "${nodes[0]}" "$observer_home/service.test" \
+        -test.run '^TestCatalogFeedConcurrentAppend$' -test.v -test.timeout 360s >"$work/$stage.log" 2>&1
+      grep -F -- '--- PASS: TestCatalogFeedConcurrentAppend/inventory ' "$work/$stage.log"
+      grep -F -- '--- PASS: TestCatalogFeedConcurrentAppend ' "$work/$stage.log"
+    fi
   else
   verify_http() {
     if ! python3 "$root/scripts/test/platform-oceanbase-system-http.py" "$1" "$credentials" "$gateway_http" | tee -a "$work/http-oauth.jsonl"; then

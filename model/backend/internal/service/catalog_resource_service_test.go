@@ -27,13 +27,13 @@ func (s *catalogResourceRepositoryStub) ListLogicalTables(context.Context, int64
 
 func TestCatalogResourceServiceListsOpaqueVersionedChanges(t *testing.T) {
 	service := NewCatalogResourceService(&catalogResourceRepositoryStub{changes: []repository.CatalogResourceChangeRow{
-		{ID: 42, SourceType: models.CatalogSourceTypeEntity, SourceIdentity: 9, Operation: "upsert", Snapshot: models.JSONB{"name": "Order"}, ObservedAt: time.Now().UTC()},
+		{ID: 13, FeedSeq: 42, SourceType: models.CatalogSourceTypeEntity, SourceIdentity: 9, Operation: "upsert", Snapshot: models.JSONB{"name": "Order"}, ObservedAt: time.Now().UTC()},
 	}})
 	result, err := service.ListChanges(context.Background(), 7, "", 200)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(result.Changes) != 1 || result.Changes[0].SourceIdentity != "9" || result.Changes[0].SourceVersion != "00000000000000000042" || result.NextCursor == "" {
+	if len(result.Changes) != 1 || result.Changes[0].ChangeID != "MTM" || result.Changes[0].SourceIdentity != "9" || result.Changes[0].SourceVersion != "00000000000000000042" || result.NextCursor != "NDI" {
 		t.Fatalf("result = %#v", result)
 	}
 }

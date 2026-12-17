@@ -5,6 +5,7 @@ import (
 	"log"
 
 	"github.com/addp/common/cleanup"
+	"github.com/addp/common/schema"
 	"github.com/addp/service/internal/models"
 	"gorm.io/gorm"
 )
@@ -55,16 +56,15 @@ func migrateCatalogQueryServiceChanges(db *gorm.DB) error {
 		if err := tx.Exec("SELECT pg_advisory_xact_lock(?)", int64(2026082604)).Error; err != nil {
 			return fmt.Errorf("acquire Service catalog schema lock: %w", err)
 		}
+		if err := schema.PreparePostgresCatalogFeed(tx, "service"); err != nil {
+			return err
+		}
 		statements := []string{
 			`CREATE TABLE IF NOT EXISTS service.data_migrations (
 				version BIGINT PRIMARY KEY,
 				name TEXT NOT NULL,
 				applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 			)`,
-			`CREATE INDEX IF NOT EXISTS idx_service_catalog_changes_tenant_id
-				ON service.catalog_resource_changes (tenant_id, id)`,
-			`CREATE INDEX IF NOT EXISTS idx_service_catalog_changes_source
-				ON service.catalog_resource_changes (tenant_id, source_type, source_identity, id DESC)`,
 			`INSERT INTO service.catalog_resource_changes (
 				tenant_id, source_type, source_identity, operation, snapshot, observed_at
 			)
