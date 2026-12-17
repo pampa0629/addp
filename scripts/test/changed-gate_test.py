@@ -823,6 +823,9 @@ class ChangedGateTest(unittest.TestCase):
                      "test-quality-online-runner"}
         for paths, expected in (
             (build, owners), (build + ["scripts/test/redis-core-http-online_test.py"], owners),
+            (build + ["scripts/test/pinned_identity.py"], owners | {"test-infra-object-online-runner"}),
+            (build + ["scripts/test/infra-object-storage-online_test.py"], owners | {"test-infra-object-online-runner"}),
+            (build + ["scripts/test/pinned_identity.py", "system/backend/main.go"], set()),
             (online, owners | consumers), ([], set()),
             (online + ["Makefile"], set()), (build + ["scripts/test/online-gate.py"], set()),
             (build + ["common/execution/events.go"], set()), (online + ["unregistered"], set()),

@@ -36,13 +36,32 @@ def git(root, *args, lines=(), **env):
     ).stdout.splitlines()
 
 
+def identity_blobs(store, revision):
+    # Enumerate owners at the pinned revision, including those removed since.
+    directories = git(store, "ls-tree", "-rd", "--name-only", revision)
+    owners = [path for path in directories if re.fullmatch(r"[^/]+/authorization", path)]
+    if not owners or not {"common", "system/backend"}.issubset(directories):
+        raise ValueError("incomplete identity fixture tree")
+    blobs = git(store, "ls-tree", "-r", "--format=%(objectname)", revision, "--",
+                "common", "system/backend", *owners)
+    if not blobs:
+        raise ValueError("empty identity fixture tree")
+    return blobs
+
+
 def prepare(root, store):
     pairs = sources(root)
     contract = root / "scripts/test/redis-core-http-contract.json"
-    redis = json.loads(contract.read_text(encoding="utf-8"))["product_sha"]
-    if not re.fullmatch(r"[0-9a-f]{40}", redis):
-        raise ValueError("invalid Redis fixture revision")
-    revisions = sorted({commit for commit, _ in pairs} | {redis})
+    fixtures = {json.loads(contract.read_text(encoding="utf-8"))["product_sha"]}
+    # Full Online reaches both object-storage fixtures through Security → Graph → Execution.
+    targets = tuple(os.environ.get("PLATFORM_ONLINE_TARGETS", "").split())
+    reads = runpy.run_path(str(Path(__file__).with_name("changed-gate.py")))["make_targets_read_changes"]
+    if not targets or reads(root, targets, frozenset({"test-infra-object-online-runner"})):
+        pins = runpy.run_path(str(root / "scripts/test/pinned_identity.py"))
+        fixtures.update((pins["OBJECT_IAM"], pins["OBJECT_PROVIDERS"]))
+    if not all(re.fullmatch(r"[0-9a-f]{40}", revision) for revision in fixtures):
+        raise ValueError("invalid identity fixture revision")
+    revisions = sorted({commit for commit, _ in pairs} | fixtures)
     specs = [f"{commit}:{path}" for commit, path in pairs]
     # Keep partial-clone settings and shallow boundaries out of the PR checkout.
     remote, = git(root, "remote", "get-url", "origin")
@@ -53,16 +72,7 @@ def prepare(root, store):
     if len(blobs) != len(specs) or not all(re.fullmatch(r"[0-9a-f]{40}", oid) for oid in blobs):
         raise ValueError("unresolved platform source revisions")
 
-    # RedisPinnedFixtureTest checks out this sparse tree in a nested clone.
-    # Enumerate owners at the pinned revision, including those removed since.
-    directories = git(store, "ls-tree", "-rd", "--name-only", redis)
-    owners = [path for path in directories if re.fullmatch(r"[^/]+/authorization", path)]
-    if not owners or not {"common", "system/backend"}.issubset(directories):
-        raise ValueError("incomplete Redis fixture tree")
-    fixture = git(store, "ls-tree", "-r", "--format=%(objectname)", redis, "--",
-                  "common", "system/backend", *owners)
-    if not fixture:
-        raise ValueError("empty Redis fixture tree")
+    fixture = [oid for revision in sorted(fixtures) for oid in identity_blobs(store, revision)]
     blobs.extend(fixture)
 
     # Only reuse content whose object ID is proven by the recorded tree.
@@ -75,7 +85,8 @@ def prepare(root, store):
     resolved = git(root, *types, lines=specs + fixture, GIT_ALTERNATE_OBJECT_DIRECTORIES=str(objects))
     if resolved != ["blob"] * len(blobs):
         raise ValueError("incomplete historical platform sources")
-    print(f"Platform sources: {len(revisions)} revisions, {len(specs)} paths, {len(fixture)} Redis files, {len(missing)} missing blobs")
+    print(f"Platform sources: {len(revisions)} revisions, {len(specs)} paths, "
+          f"{len(fixture)} identity files, {len(missing)} missing blobs")
     return objects
 
 

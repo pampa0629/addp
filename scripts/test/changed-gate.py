@@ -1141,6 +1141,7 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
         # changed filename into a Make argument. Empty output means full coverage.
         controls = set(files) - {"docs/spec/testing/CI与交付规范.md"}
         registration = "scripts/ci/check-online-ci-registration.py"
+        identity = {"scripts/test/pinned_identity.py", "scripts/test/infra-object-storage-online_test.py"}
         extra = []
         if "Makefile" in controls:
             # Only the proven extraction affects the two original Online consumers.
@@ -1151,7 +1152,7 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
         if not (controls or extra) or not controls <= {
             ".github/workflows/platform-ci.yml",
             # Review and topology run unconditionally in the full gate.
-            # The pinned Redis fixture stays in the Online targets below.
+            *identity,
             "scripts/test/prepare-platform-sources.py",
             "scripts/test/redis-core-http-online_test.py",
             "scripts/test/changed-gate.py", "scripts/test/changed-gate_test.py",
@@ -1165,6 +1166,8 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
             "test-redis-core-online-runner", "test-notebook-storage-online-runner",
             "test-workflow-runtime-health-online-runner",
         ]
+        if controls & identity:
+            targets.append("test-infra-object-online-runner")
         if registration in controls:
             # Direct imports of the registration module. HTTP and Trace already
             # run through test-dev-lifecycle in the same Make invocation.

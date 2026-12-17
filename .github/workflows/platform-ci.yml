@@ -332,6 +332,8 @@ jobs:
       - name: Fetch historical sources for platform checks
         id: platform-sources
         if: github.event_name == 'pull_request' && steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true'
+        env:
+          PLATFORM_ONLINE_TARGETS: ${{ steps.changed-whitespace.outputs.online_targets }}
         run: python3 scripts/test/prepare-platform-sources.py
 
       - name: Restore full PR history when source objects are unavailable
