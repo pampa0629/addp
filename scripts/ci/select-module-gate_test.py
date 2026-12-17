@@ -1289,6 +1289,35 @@ class SelectModuleGateTest(unittest.TestCase):
             event = self.commit(MODULE.CHANGE_SELECTOR, source.replace(marker, branch + marker))
             self.assertEqual(expected, MODULE.select_module(self.repository, "sample", event, frontend=True)[0])
 
+    def test_release_guide_exclusions_keep_explicit_inputs_and_mixed_code(self):
+        path = MODULE.CHANGE_SELECTOR
+        source = (self.repository / path).read_text()
+        rule = 'and path not in {"security/CLAUDE.md", "transfer/CLAUDE.md"}'
+        self.assertIn(rule, source)
+        self.base = self.commit(path, source.replace(rule, ""))["ADDP_CI_HEAD"]
+        event = self.commit(path, source) | {"ADDP_CI_RELEASE_SELECTION": "true"}
+        gate = MODULE.load_changed_gate(self.repository)
+        for consumer in ("release", "isolated_plugin_inputs", "t2_execution_inputs"):
+            self.assertEqual([], MODULE.release_changed_paths(
+                gate, self.repository, self.base, self.head, consumer=consumer))
+            self.assertEqual([path], MODULE.release_changed_paths(
+                gate, self.repository, self.base, self.head, (path,), consumer=consumer))
+        self.assertFalse(MODULE.scoped_selector_unchanged(
+            self.repository, self.base, self.head, path, consumer="selector-suite"))
+        self.assertFalse(MODULE.select_module(self.repository, "sample", event)[0])
+        with self.assertRaisesRegex(MODULE.SelectionError, "ADDP_CI_PR_BASE"):
+            MODULE.select_module(self.repository, "sample", event | {"ADDP_CI_PR_BASE": ""})
+        self.write(path, source.replace("security/CLAUDE.md", "asset/CLAUDE.md"))
+        mixed = self.commit("sample/backend/service.go") | {"ADDP_CI_RELEASE_SELECTION": "true"}
+        for env in (mixed, mixed | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": self.base},
+                    mixed | {"ADDP_CI_EVENT": "schedule", "ADDP_CI_SCHEDULE_BASE": self.base}):
+            self.assertTrue(MODULE.select_module(self.repository, "sample", env)[0])
+            self.assertFalse(MODULE.select_module(self.repository, "other", env)[0])
+        for other in ('"unknown/CLAUDE.md"', '"agent/fixtures/CLAUDE.md"', '"security/backend/auth.go"', "variable"):
+            changed = self.commit(path, source.replace('"security/CLAUDE.md"', other))
+            self.assertFalse(MODULE.scoped_selector_unchanged(
+                self.repository, self.base, changed["ADDP_CI_HEAD"], path), other)
+
     def test_release_owner_rules_do_not_change_independent_platform_inputs(self):
         path = MODULE.CHANGE_SELECTOR
         source = (self.repository / path).read_text()
