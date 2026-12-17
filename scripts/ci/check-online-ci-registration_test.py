@@ -4754,7 +4754,9 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
     def test_execution_runner_has_independent_canonical_job(self):
         CHECK.validate_execution_runner_ci(self.repository)
 
-    def test_execution_push_requires_matching_full_pr_run(self):
+    def test_execution_push_requires_matching_pr_plan(self):
+        from unittest.mock import patch
+
         (self.repository / ".node-version").write_text("24\n")
         go = self.repository / "system/backend/go.mod"
         go.parent.mkdir(parents=True)
@@ -4779,7 +4781,22 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
                     yield {}, result, text, "source"
             return CHECK.execution_pr_source(self.repository, event, {"same_tree_pr_jobs": evidence})
 
+        full = ["make", "test-execution-online-ci-runner"]
+        plan = patch.object(CHECK, "execution_plan", return_value=full)
+        expected = plan.start()
+        self.addCleanup(plan.stop)
         self.assertEqual(source(), "source")
+        expected.assert_called_once_with(self.repository, env)
+        scoped = ["make", "test-monitor-traces-local-runner", "test-raster-sample-points-preparation"]
+        focused = logs.replace(" ".join(full), " ".join(scoped))
+        self.assertFalse(source(focused))
+        expected.return_value = scoped
+        self.assertEqual(source(focused), "source")
+        for actual in (full, scoped[:-1], [*scoped, "test-extra"], [scoped[0], *reversed(scoped[1:])]):
+            self.assertFalse(source(logs.replace(" ".join(full), " ".join(actual))))
+        expected.return_value = ["make"]
+        self.assertFalse(source(logs.replace(" ".join(full), "make")))
+        expected.return_value = full
         for before, after in (("v24.", "v22."), ("go1.24.7", "go1.24.6"), ("linux/amd64", "linux/arm64"),
                               ("check-node-runtime", "true"), ("pull_request", "push"),
                               ("c"*40, "d"*40), ("b"*40, "a"*40),
