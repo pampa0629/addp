@@ -583,6 +583,13 @@ class SelectImageServicesTest(unittest.TestCase):
                 f"ok  \tgithub.com/addp/{owner}/internal/api\t0.028s",
             ]
         connect = "connect-cdc-authorization"
+        registration = "production-owner-registration"
+        samples[registration] = [
+            "go version go1.24.2 linux/amd64", "##[group]Run make test-production-owner-registration",
+            *(f"ok  \tgithub.com/addp/{package}\t0.024s" for package in (
+                "common/production", "common/client", "common/authorization", "common/authorization/cmd/manifest",
+                "system/internal/api", "meta/cmd/worker", "meta/internal/service")),
+        ]
         samples[connect] = [
             "go version go1.24.2 linux/amd64", "  Distribution: temurin", "  Version: 17.0.21+2",
             "##[group]Run make test-transfer-connect-management",
@@ -622,6 +629,10 @@ class SelectImageServicesTest(unittest.TestCase):
             "22440 passed, 141 warnings in 1483.92s (0:24:43)",
         ]
         for name, old, new in (
+            (registration, "1.24.2", "1.24.3"),
+            (registration, "test-production-owner-registration", "test-production-owner-registration -n"),
+            (registration, "common/client", "common/production"),
+            (registration, "0.024s", "(cached)"),
             (geo, "scope: full", "scope: raster-curvature"),
             (geo, "scope: full", "scope: raster-histogram"),
             (geo, "3.12.16", "3.11.18"),
@@ -675,6 +686,7 @@ class SelectImageServicesTest(unittest.TestCase):
             for change in ({"ADDP_CI_EVENT": "schedule"}, {"ADDP_CI_EVENT": "pull_request"}, {"GH_TOKEN": ""}):
                 self.assertFalse(MODULE.platform_pr_coverage(self.repository, env | change, [], before))
             expected = {"go": "url/go-tests", "document_workflow": "url/document-workflow-tests"}
+            expected["production_owner"] = "url/" + registration
             expected["geopython_workflow"] = "url/" + geo
             expected.update(python_agent="url/agent-offline-evaluation", python_copilot="url/copilot-tests",
                             python_common_python="url/common-python-tests")

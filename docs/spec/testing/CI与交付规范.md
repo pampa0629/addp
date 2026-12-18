@@ -172,6 +172,10 @@ Console 挂载其他模块的页面并复用部分浏览器夹具。System 的�
 
 System 日志浏览器专项沿用 `make test-system-frontend`。PR、主线推送或有基线的定时差异只修改 `system/frontend/e2e/` 下的 `module-runtime-logs.e2e.js`、`module-log-sources.e2e.js`、`module-log-pipeline.e2e.js` 其中一份，且两端均为无其他前端引用的普通文件时，通过 `SYSTEM_FRONTEND_BROWSER_ARGS` 执行该文件全部用例，保留完整单元测试和构建。新增、删除、改名、混合变更、共享夹具及无有效范围时保留完整浏览器门禁。专项作业名带文件名，主线只复用同树、同文件、同命令的成功结果。定时验证不能把专项作业当作完整浏览器覆盖。
 
+完整平台检查中的格式文档校验用 `GOWORK=off` 编译 Common 并读取格式规范。仅在 PR 或推送有有效差异，且只涉及 CI 与测试脚本、计划或测试规范、模块后端 Go 文件、经登记核对的 Platform 历史对象准备时，才省略这一项。Common、格式规范、Makefile、Go 环境、未知路径、定时及手动全量检查保留校验。单独的外部格式专项和本地默认入口不变。
+
+主线普通合并推送可复用同树且双亲顺序一致的 PR 独立生产归属登记。必须核对成功步骤、摘要、Linux Go 版本、完整 `make test-production-owner-registration` 命令以及 Common、System、Meta 七个测试包的通过记录。选路日志给出原作业链接。强制检查、证据不完整及其他事件按原规则执行。完整平台授权检查仍独立验证生产归属。
+
 完整 Platform consistency 通过 `make test-platform-checks` 首先执行 `make test-common-frontend`，使用根 Node 版本，失败即终止该作业。本地可用同一入口单独验证共享前端契约。纯文档快检按已有选路执行。PR、主线推送和有基线的定时检查复用文档 T0 与书稿的纯变更判定，命中时不分配 Frontend CI registration Runner，原文档或书稿门禁照常执行。混入前端或 CI 输入时仍校验前端登记。System Cleanup PG实际消费Hosted唯一观察器，须经 `ADDP_T2_INPUT_FILES` 登记观察器／支持／机器契约；改名同步真消费者，无旧别名。
 
 镜像专项由 Platform consistency 执行 `make test-frontend-ci-registration` 并检查结果，独立前端登记作业在分配 Runner 前跳过，不展开模块矩阵。其他范围的前端矩阵直接使用原事件和基线。
@@ -183,6 +187,8 @@ PR 自动触发并选中前端登记时，登记按 PR 分组，前端矩阵按 
 `main` 单次合并推送时，在路径选中后、展开矩阵前，Asset、Catalog、Graph、Meta、Service 的无浏览器前端测试与构建，以及 Agent、Console、Develop、Inference、Orchestrator、Quality、System 的独立浏览器门禁可沿用同仓 PR 的成功结果。浏览器门禁还须核实 Chromium 安装步骤与命令、模块对应的浏览器入口和参数、唯一一组 Playwright 的实际执行数与全部通过数一致，以及构建命令。Develop 使用指定配置，Orchestrator 沿用路由门禁的排除条件，其余模块的完整门禁不带筛选参数。核对最新一轮实际 Runner、准备与测试步骤、锁定安装、Node 主版本、Make 目标和成功摘要，并验证实际检出提交与主线合并提交的双亲及源码树一致，覆盖工作流、构建入口和依赖锁文件。摘要逐项列出来源作业。前端与 Release 实库共用的 PR 作业日志下载只跟随 HTTPS 跳转，跨主机不转发令牌。下载失败只报告作业编号、阶段、状态码或错误类别，不输出令牌、签名地址和响应内容。缺证据的模块照常执行，其他浏览器、PR、定时和手工验证沿用原规则。
 
 主线复用前端和 Release 实库验证时，若同一次 PR 运行只重试部分作业，最新一轮中完成时间早于本轮作业创建时间的副本可追溯到紧邻的上一轮。两轮作业清单必须完整，同名作业各自唯一且成功，分支提交、Runner、执行起止时间、步骤和日志必须一致。核实原作业的轮次、摘要、检出树和有序双亲，记录原作业链接。多轮继承或取证不完整时执行对应门禁。
+
+路径选择脚本 `scripts/ci/select-gate-by-paths.sh` 由登记该路径的 Shell 门禁直接验证，单独修改它不展开前端矩阵、三个模块 Go T1 和全模块实库。混合改动保留其他路径的影响范围。
 
 Platform 工作流差异按消费者读取的上游输出、前端登记、矩阵作业及工作流公共设置比较。独立选择步骤的变化只影响消费其输出的作业。与 Go 共用步骤的 Connect 开关单独比较，保留 Connect 实库验证。共享准备、未知依赖和无法识别的命令按原范围验证。仅变更其他作业，或仅维护独立的 Runtime、Go 工作区、实库选择分支或结果复用逻辑时，前端继续按同一差异中的实际输入选路。Python 登记及通用选路测试由平台预检验证。前端登记仍执行实际选路和矩阵生成，复用取证和登记测试本身不展开业务矩阵。前端选路、公共编排、前端准备或消费者输入变化仍扩大到适用矩阵。PR、主线推送及有基线的定时沿同一规则。
 

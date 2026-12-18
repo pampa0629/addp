@@ -839,6 +839,14 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
             return None
         return tree
     if path == CHANGE_SELECTOR:
+        # Only normalize this literal. Keep every other input and the
+        # global fallback visible to all consumers of the path classifier.
+        for node in tree.body:
+            if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                    and ast.unparse(node.targets[0]) == "SCOPED_CI_CONTROL_FILES"
+                    and isinstance(node.value, ast.Set)):
+                node.value.elts = [item for item in node.value.elts if not (
+                    isinstance(item, ast.Constant) and item.value == "scripts/ci/select-gate-by-paths.sh")]
         if consumer in {"runtime", "frontend-matrix", "frontend-paths", "platform-python",
                         "platform-checks", "go-workspace"}:
             # Platform does not set Release selection. Compare the shared
@@ -1892,6 +1900,9 @@ def select_owner_go_runners(repository: Path, environment: dict[str, str]) -> No
                                   "scripts/test/changed-gate.py"))}
     shared.difference_update(changed_gate.COMMON_GUIDES)
     shared.difference_update(changed_gate.BUILD_REGISTRATION_TESTS)
+    # Only Connect uses the shell selector in this step. Its own paths
+    # still include the script, independently of the three Go suites.
+    shared.discard("scripts/ci/select-gate-by-paths.sh")
     # Image plans and build registration are checked by platform preflight.
     shared.difference_update({"scripts/ci/check-build-registration.py", "scripts/ci/select-image-services.py"})
     if "Makefile" in shared:

@@ -340,6 +340,45 @@ class SelectModuleGateTest(unittest.TestCase):
         self.assertIn("Makefile", changed.runtime_paths_between(self.repository, self.base, mixed["ADDP_CI_HEAD"]))
         self.assertTrue(MODULE.select_module(self.repository, "sample", mixed | {"ADDP_CI_RELEASE_SELECTION": "true"})[0])
 
+    def test_shell_selector_keeps_direct_consumers_without_module_fanout(self):
+        gate = "scripts/ci/select-gate-by-paths.sh"
+        self.base = self.commit(MODULE.MODULE_SELECTOR, SCRIPT.read_text())["ADDP_CI_HEAD"]
+        event = self.commit(gate, SCRIPT.with_name("select-gate-by-paths.sh").read_text())
+        output = self.repository / ".git" / "selection"
+        for kind in ("pull_request", "push", "schedule"):
+            env = event | dict(ADDP_CI_EVENT=kind, ADDP_CI_BEFORE=self.base, ADDP_CI_SCHEDULE_BASE=self.base)
+            self.assertFalse(MODULE.select_module(self.repository, "other", env, frontend=True)[0])
+            release = env | {"ADDP_CI_RELEASE_SELECTION": "true"}
+            self.assertFalse(MODULE.select_module(self.repository, "sample", release)[0])
+            output.write_text("")
+            subprocess.run(["bash", gate, "CLI product", gate], cwd=self.repository, check=True,
+                           env=os.environ | release | {"GITHUB_OUTPUT": str(output)}, capture_output=True)
+            self.assertEqual(output.read_text().strip(), "run=true")
+        mixed = self.commit("other/frontend/src/main.js")
+        self.assertTrue(MODULE.select_module(self.repository, "other", mixed, frontend=True)[0])
+        backend = self.commit("sample/backend/main.go")
+        self.assertTrue(MODULE.select_module(
+            self.repository, "sample", backend | {"ADDP_CI_RELEASE_SELECTION": "true"})[0])
+
+    def test_owner_registration_only_reuses_matching_main_push(self):
+        event = self.commit("sample/backend/service.go")
+        output = self.repository / ".git" / "owner"
+        env = os.environ | event | dict(
+            ADDP_CI_EVENT="push", ADDP_CI_BEFORE=self.base, GITHUB_OUTPUT=str(output),
+            GITHUB_REF="refs/heads/main", GITHUB_REPOSITORY="test/repo",
+            ADDP_CI_PR_production_owner="https://github.com/test/repo/actions/runs/12/job/34",
+        )
+        for change in ({}, {"ADDP_CI_PR_production_owner": ""}, {"GITHUB_REPOSITORY": "other/repo"},
+                       {"ADDP_CI_EVENT": "schedule"}, {"ADDP_CI_EVENT": "pull_request"},
+                       {"ADDP_CI_FORCE": "true"}, {"GITHUB_REF": "refs/heads/dev"}, {"ADDP_CI_BEFORE": ""}):
+            for name in ("Production owner registration", "Other"):
+                with self.subTest(change=change, gate=name):
+                    output.write_text("")
+                    subprocess.run(["bash", str(SCRIPT.with_name("select-gate-by-paths.sh")), name, "*/backend/*"],
+                                   cwd=self.repository, env=env | change, check=True, capture_output=True)
+                    reuse = not change and name == "Production owner registration"
+                    self.assertEqual(output.read_text().strip(), "run=false" if reuse else "run=true")
+
     def test_documentation_rules_do_not_expand_independent_consumers(self):
         self.base = self.commit(MODULE.MODULE_SELECTOR, SCRIPT.read_text())["ADDP_CI_HEAD"]
         path = MODULE.CHANGE_SELECTOR
@@ -2970,6 +3009,11 @@ class SelectModuleGateTest(unittest.TestCase):
                     }
                     outputs = selected_outputs(registration=not backend_only)
                     self.assertEqual(outputs, {key: str(key in expected).lower() for key in keys})
+
+            shell_change = self.push("scripts/ci/select-gate-by-paths.sh", selector.read_text() + "\n# path edit\n")
+            result = select(shell_change)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(selected_outputs(), {key: str(key == "connect").lower() for key in keys})
 
             covered = self.push("common/client/transfer_cdc_covered.go")
             summary = Path(work) / "summary"
