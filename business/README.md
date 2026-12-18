@@ -22,7 +22,7 @@ bash business/scripts/restart.sh -rustfs
 
 按 [Business 部署](docker-compose.yml) 的独立存储实例统计。SuperMap SDX+ 与普通 PostgreSQL 分列，Polaris 按 Iceberg REST Catalog 计一项。Kafka 的 Redpanda 实例、HDFS 与 TiDB 的多个进程各计一项。Spark、Trino、DuckDB 属于消费入口。
 
-截至 2026-12-18，26 项中有 21 项接入内容读取的精确 DataItem 和递归根授权，其中 20 项还有可授权的中间节点。依据为 [DataItem 边界](../common/dataitem/authorizationfacts/facts.go)、[节点模型](../common/dataitem/authorizationfacts/node_identity.go)和 [System 节点回归](../system/backend/internal/engineaccess/node_grant_postgres_test.go)。这里只统计 `read`。元数据可见、字段脱敏、新建权限都不能证明具备内容读取权。
+截至 2026-12-18，26 项中有 22 项接入内容读取的精确 DataItem 和递归根授权，其中 20 项还有可授权的中间节点。依据为 [DataItem 边界](../common/dataitem/authorizationfacts/facts.go)、[节点模型](../common/dataitem/authorizationfacts/node_identity.go)和 [System 节点回归](../system/backend/internal/engineaccess/node_grant_postgres_test.go)。这里只统计 `read`。元数据可见、字段脱敏、新建权限都不能证明具备内容读取权。
 
 前三个授权列表示可裁决范围。整引擎仅覆盖本引擎中已登记、能证明当前身份且允许继承的项，包括后来新增的项。表中“无此层”表示插件根下直接挂 DataItem。“用例”表示已核对验收脚本，“待核”表示本次未取得对应的完整消费证据。实测仅限所列版本、入口及场景。链接指向历史作业，不能代替后续变更的回归。
 
@@ -49,15 +49,15 @@ bash business/scripts/restart.sh -rustfs
 | HDFS | CSV、JSON、Parquet 单文件 | 目录 | 支持 | [Manager 和 Spark 实测](https://github.com/pampa0629/addp/actions/runs/49762888625/job/153301982687)含成果预览、撤权及清理。待补目录和根的跨服务生命周期 |
 | Polaris / Iceberg REST | 逻辑表 UUID | namespace 直属或递归 | 支持 | [Manager、DuckDB、Spark 实测](https://github.com/pampa0629/addp/actions/runs/49456014305/job/152241108900)含撤权、到期、底层对象隔离和清理 |
 | Elasticsearch | 普通索引 | 无此层 | 支持 | [Manager、Develop、Spark 实测](https://github.com/pampa0629/addp/actions/runs/50082773934/job/154407756660)。Manager 与 Develop 核已有及新增索引、撤权和到期，排除隐藏、系统索引和别名 |
+| Redis | 连接指定逻辑库的唯一 keyspace | 无此层 | 支持 | [Manager 列表、游标与详情](../manager/backend/internal/api/preview_redis_source_test.go)和两种平台库的授权回归已核。[普通用户精确读取与撤权用例](../scripts/test/redis-consumer-flow-online.py)待 Hosted，根授权与自然到期待补跨服务验证 |
 | KingbaseES | 未确认 | 未接入 | 未接入 | 待持证 Linux x86_64 实库先验普通表与 JOIN，不能从 PG 协议推定 |
 | Neo4j | graph 仅元数据边界 | database 未接入 | 未接入 | 图样本和查询的来源集合待核 |
 | FalkorDB | graph 仅元数据边界 | 无此层 | 未接入 | 待核独立业务图的样本和查询，不引用 Infra 图服务结果 |
-| Redis | keyspace 仅元数据边界 | 无此层 | 未接入 | 待核键列表、值样本及详情的读取边界 |
 | Kafka | topic 仅元数据边界 | 无此层 | 未接入 | 待核消息预览及实际消费范围 |
 
 补验优先顺序如下。
 
-1. 先核已有内容消费的入口。MongoDB 以同一集合的签发前拒绝、获权后可读和撤权后拒绝为起点，再补 database 与根。Redis、Kafka、Neo4j、FalkorDB 先逐项确认[元数据边界](../common/dataitem/authorizationfacts/metadata_boundary.go)与业务内容的分界，再接入精确读取和继承。
+1. 先核已有内容消费的入口。MongoDB 和 Redis 补跨服务授权与撤权实测。Kafka、Neo4j、FalkorDB 先逐项确认[元数据边界](../common/dataitem/authorizationfacts/metadata_boundary.go)与业务内容的分界，再接入精确读取和继承。
 2. 优先补 HighGo、HDFS 及 MySQL 系列缺少的整引擎或节点场景，再逐格式对账文件与对象入口。先找固定版本原件，已覆盖的场景不重复派发。KingbaseES 待持证环境就绪后单列办理。
 3. 用隔离账号分别核已有项、授权后新增项、范围外拒绝、撤权、自然到期和清理。拒绝时独立观察源端业务读取。SQL 的[逐表及节点用例](../scripts/test/readonly-sql-consumer-flow-online.py)与[数据库节点五项](../scripts/test/database-node-read-online.py)分别计证。五项依次为已有表、新增表、库外同名表、无权 JOIN、撤权重跑。
 
@@ -758,7 +758,7 @@ Manager 内部产物验收 `manager-internal-artifact-lineage` 使用 GitHub Hos
 
 Transfer SQL ETL 与字段血缘验收 `transfer-relational-sql-etl` 唯一使用 GitHub Hosted Ubuntu x86_64 临时部署，由 `scripts/test/online-hosted-transfer-gate.sh` 编排。Business owner `scripts/online-transfer-relational-sql-etl-fixture.sh` 从零创建独占 tmpfs PostgreSQL 容器、5 行固定源表及只读取源表/创建目标表的数据库用户，输出 owner-only Engine 描述；System 负责临时身份和正式 Engine API 注册。业务断言沿用 `make test-online`，owner 核对 SQL 投影过滤、原生 replace/两跳结果和 decimal 精度，退出删除容器并验证零残留，不接管本地 `business-postgres` 或读取 Business `.env`。
 
-Redis 业务消费的正式 Online 入口为 `make test-online ONLINE_SUITE=redis-consumer-flow`，由 `online-t4-gates.yml` 人工触发 `redis-hosted-t4` Job，经 `scripts/test/online-hosted-redis-gate.sh` 准备一次性 Ubuntu x86_64 部署。物理夹具复用上面的固定镜像、ACL 与九个样例，使用随机回环端口、随机密码和 tmpfs；System helper 建立非默认 Tenant、最小权限普通用户与独立引擎登记身份。断言覆盖 System 实时目录/事实、Meta keyspace 身份及重扫稳定性、Manager 九个原生预览、大整数/二进制/TTL，并实际登录 Console 从 Meta 页面重扫及打开 Manager 预览，归档截图和同一身份的报告。成功、失败及中断都销毁当次业务容器、平台 Infra 和凭据目录；不接管个人开发环境。脚本确定性验证纳入 `make test-online-runner`，仅人工触发，不登记 schedule。
+Redis 业务消费的正式 Online 入口为 `make test-online ONLINE_SUITE=redis-consumer-flow`，由 `online-t4-gates.yml` 人工触发 `redis-hosted-t4` Job，经 `scripts/test/online-hosted-redis-gate.sh` 准备一次性 Ubuntu x86_64 部署。物理夹具复用上面的固定镜像、ACL 与九个样例，使用随机回环端口、随机密码和 tmpfs；System helper 建立非默认 Tenant、最小权限普通用户、独立引擎登记身份和授权办理人。扫描后只签发一条精确 keyspace 读取授权，消费前移除两种办理凭据。断言覆盖 System 实时目录/事实、Meta keyspace 身份及重扫稳定性、Manager 九个原生预览、大整数/二进制/TTL，并实际登录 Console 从 Meta 页面重扫及打开 Manager 预览，归档截图和同一身份的报告。停止应用前按原请求撤权，核对元数据不可见和内容拒读，已获得定位符时复查 Manager 列表、续页和详情。成功、失败及中断都销毁当次业务容器、平台 Infra 和凭据目录；不接管个人开发环境。脚本确定性验证纳入 `make test-online-runner`，仅人工触发，不登记 schedule。
 
 业务消费 Hosted T4 已于 2026-10-04（北京时间）复验通过：[运行 37169297656](https://github.com/pampa0629/addp/actions/runs/37169297656)，提交 `7398d24d743b96316a338dce4a4b39675b979d7b`。归档报告确认同一租户、普通用户和引擎完成 Meta 页面重扫及九个原生预览，并保留重扫和各样例共十张 Console 截图。该记录只证明对应提交的消费链路，不替代后续变更的重新验收。
 

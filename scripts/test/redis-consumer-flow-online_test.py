@@ -1,4 +1,5 @@
 import copy
+import hashlib
 import importlib.util
 import json
 import os
@@ -63,6 +64,82 @@ class FakeClient:
 
 
 class RedisConsumerContractTest(unittest.TestCase):
+    def test_exact_read_lifecycle_and_uncertain_post_cleanup(self):
+        reg = MODULE.REGISTRATION
+        target = reg.ExactRecordGrants.target(17, None, 'keyspace', 'keyspace', 'server')
+        for name in ('', 'customer', 'keyspace/user'):
+            with self.assertRaises(reg.MetadataGrantError):
+                reg.ExactRecordGrants.target(17, None, name, 'keyspace', 'server')
+        fingerprint = hashlib.sha256(b'17:keyspace').hexdigest()
+        meta = dict(target=target, layout='single', data_type='key_value', composition_digest='a'*64)
+        facts = dict(schema_version='meta.data_item_authorization_facts/v1', engine_id='17',
+                     item_fingerprint=fingerprint, item_type='keyspace', full_name='keyspace', basis_state='complete',
+                     boundary=dict(layout='single', metadata_target=meta), observed_at='now', boundary_hash='b'*64)
+        for case in ('success', 'lost_receipt', 'metadata_only'):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
+                client = FakeClient()
+                client.items[0]['fingerprint'] = fingerprint
+                original = client.request
+                state = Path(directory, 'redis-grants.json')
+                denied = []
+                reads = []
+                active = []
+                def consume(method, url, statuses, body=None):
+                    if url.endswith('/meta-query'):
+                        self.assertEqual(body['targets'], [target])
+                        return SimpleNamespace(payload=dict(observed_at='now', targets=[dict(target=target, visible=bool(active))]))
+                    if url.endswith('/current-source'):
+                        self.assertEqual(body['targets'], [target])
+                        self.assertEqual(statuses, (200,) if active else (403,))
+                        reads.append(bool(active))
+                        return SimpleNamespace(payload=dict(observed_at='now'))
+                    if '/manager/preview?' in url:
+                        self.assertEqual(statuses, (403,))
+                        self.assertFalse(active)
+                        denied.append(url)
+                        return SimpleNamespace(payload=dict(error='denied'))
+                    return original(method, url, statuses, body)
+
+                def issue(method, url, statuses, body=None):
+                    if url.endswith('/authorization-facts'):
+                        self.assertIn(fingerprint, url)
+                        if case == 'metadata_only':
+                            return SimpleNamespace(payload=facts)
+                        return SimpleNamespace(payload=dict(facts, keyspace_read=dict(item_fingerprint=fingerprint,
+                                                   native_target=target, boundary_hash='c'*64)))
+                    if url.endswith('/access_grants'):
+                        self.assertEqual(body['expected_boundary_hash'], 'c'*64)
+                        self.assertEqual(body['catalog_path'], target)
+                        self.assertEqual(json.loads(state.read_text())['grants'][0]['confirmed'], False)
+                        active.append(body['request_id'])
+                        if case == 'lost_receipt':
+                            raise MODULE.SuiteError('lost receipt')
+                        return SimpleNamespace(payload=dict(body, engine_id='17', boundary_hash='c'*64,
+                            approval_mode='independent', operator_principal_id='9', revocation=None, expires_at=None))
+                    self.assertTrue(url.endswith('/' + active.pop() + '/revoke'))
+                    return SimpleNamespace(payload={})
+
+                client.request = consume
+                with patch.dict(os.environ, ADDP_ONLINE_SECRET_DIR=directory, ADDP_ONLINE_ARTIFACT_DIR=directory,
+                        GATEWAY_URL='http://localhost', ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN='fixture'), \
+                        patch.object(reg, 'require_external_environment'), \
+                        patch.object(reg, 'source_grant_participants', return_value=('9', '8')), \
+                        patch.object(MODULE.SUPPORT, 'GatewayClient', return_value=SimpleNamespace(request=issue)), \
+                        patch.object(MODULE.SUPPORT, 'wait_for_scan'):
+                    if case == 'success':
+                        MODULE.data_access(client, 2, 17, 30, cleanup=False)
+                    else:
+                        error = reg.MetadataGrantError if case == 'metadata_only' else MODULE.SuiteError
+                        with self.assertRaises(error):
+                            MODULE.data_access(client, 2, 17, 30, cleanup=False)
+                    MODULE.data_access(client, 2, 17, 30, cleanup=True)
+                    self.assertFalse(active)
+                    self.assertEqual(reads, {'success': [False, True, False], 'lost_receipt': [False, False], 'metadata_only': []}[case])
+                    self.assertEqual(len(set(denied)), 3 if case == 'success' else 0)
+                    if case != 'metadata_only':
+                        self.assertEqual(json.loads(state.read_text())['grants'], [])
+                        self.assertTrue(json.loads(Path(directory, 'redis-cleanup.json').read_text())['content_read_denied'])
+
     def test_key_list_must_include_native_value_samples(self):
         client = FakeClient()
         original = client.request
