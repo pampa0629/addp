@@ -214,6 +214,8 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .image-preview-container {
+  flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -230,7 +232,9 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  min-height: 200px;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
   padding: 20px;
   background: var(--el-fill-color);
   border: 1px dashed var(--el-border-color);
@@ -238,6 +242,7 @@ onBeforeUnmount(() => {
 }
 
 .image-wrapper {
+  height: 100%;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -247,7 +252,7 @@ onBeforeUnmount(() => {
 .image-wrapper img,
 .tiff-canvas {
   max-width: 100%;
-  max-height: 500px;
+  max-height: 100%;
   border-radius: 4px;
   box-shadow: var(--el-box-shadow-light);
   cursor: zoom-in;

@@ -219,6 +219,33 @@ function selfContainedTriangleGLB() {
   return Buffer.concat([header, paddedJSON, binaryHeader, binary])
 }
 
+test('direct GLB canvas fits below the related files toolbar as the viewport resizes', async ({ page }) => {
+  const locator = 'addp://engine/12/path/doc/model.glb?type=file&item_id=1203'
+  await installMockBackend(page, { exchangeModel: {
+    format: 'glb', locator, bytes: selfContainedTriangleGLB(), refs: [{ path: 'doc/model.glb', primary: true }]
+  } })
+  await page.goto(`/data-explorer?locator=${encodeURIComponent(locator)}`)
+  const canvas = page.locator('.model-preview canvas')
+  await expect(canvas).toBeVisible()
+  await expect(page.locator('.preview-ref-toolbar')).toBeVisible()
+  await expect(page.locator('.three-status')).toHaveCount(0)
+  for (const [width, height] of [[1920, 1440], [1100, 600], [1440, 960]]) {
+    await page.setViewportSize({ width, height })
+    await expect.poll(() => canvas.evaluate(el => {
+      const panel = el.closest('.preview-content').getBoundingClientRect()
+      const rect = el.getBoundingClientRect()
+      const toolbar = document.querySelector('.preview-ref-toolbar').getBoundingClientRect()
+      return {
+        belowToolbar: rect.top >= toolbar.bottom,
+        fillsHeight: Math.abs(panel.bottom - rect.bottom) <= 2,
+        fillsWidth: Math.abs(panel.width - rect.width) <= 2,
+        bufferMatches: el.width === el.clientWidth && el.height === el.clientHeight
+      }
+    })).toEqual({ belowToolbar: true, fillsHeight: true, fillsWidth: true, bufferMatches: true })
+  }
+  await expectColoredModel(page, canvas, expect)
+})
+
 test('reads managed GLB with the current User and clears content after denial', async ({ page }) => {
   const locator = 'addp://engine/12/path/doc/model.ifc?type=file&item_id=1203'
   const backend = await installMockBackend(page, { exchangeModel: { format: 'ifc', locator, bytes: selfContainedTriangleGLB(), managed: true } })
@@ -948,7 +975,7 @@ async function installMockBackend(page, options = {}) {
             content: exchangeModel.bytes ? {
               kind: 'model_3d', frontend_renderer: 'model_3d', preview_material: 'url',
               url: exchangeModel.managed ? '/api/v1/manager/model_3d_glb/91/content' : '/api/v1/manager/storage-stream?' + new URLSearchParams({ locator: exchangeModel.locator, storage_ref: modelNode.path }),
-              metadata: { format: exchangeModel.format, ...(exchangeModel.managed ? { render_source: 'model_3d_glb' } : {}) }
+              metadata: { format: exchangeModel.format, refs: exchangeModel.refs, ...(exchangeModel.managed ? { render_source: 'model_3d_glb' } : {}) }
             } : { kind: 'unsupported' }
           }
         }

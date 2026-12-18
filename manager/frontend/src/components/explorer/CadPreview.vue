@@ -165,8 +165,8 @@ onBeforeUnmount(() => {
 <style scoped>
 .cad-preview {
   position: relative;
-  min-height: 460px;
-  height: min(68vh, 760px);
+  flex: 1;
+  min-height: 0;
   overflow: hidden;
   background: var(--addp-bg-primary);
   border: 1px solid var(--addp-border-color-light);

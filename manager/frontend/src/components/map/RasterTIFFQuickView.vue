@@ -740,7 +740,7 @@ watch(rasterOpacity, (opacity) => {
   display: flex;
   flex-direction: column;
   height: 100%;
-  min-height: 320px;
+  min-height: 0;
 }
 
 .grib-legend { width: min(100%, 360px); padding: 0 12px 8px; }

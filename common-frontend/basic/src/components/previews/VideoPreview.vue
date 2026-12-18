@@ -169,6 +169,9 @@ onMounted(() => {
 
 <style scoped>
 .video-preview {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
   display: flex;
   flex-direction: column;
   gap: 20px;
@@ -177,6 +180,7 @@ onMounted(() => {
 }
 
 .video-wrapper {
+  flex: 1 0 200px;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -190,8 +194,9 @@ onMounted(() => {
 
 video {
   width: 100%;
-  max-width: 960px;
-  max-height: 540px;
+  flex: 1;
+  min-height: 0;
+  object-fit: contain;
   border-radius: 4px;
   box-shadow: 0 2px 12px rgba(0, 0, 0, 0.1);
   background: #000;
