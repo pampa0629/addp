@@ -195,7 +195,7 @@ class ReleaseCIRegistrationTest(unittest.TestCase):
             ("Makefile", "scripts/test/workflow-security-gate_test.py", "", "must run scripts/test/workflow-security-gate_test.py"),
             (".github/workflows/release-and-t2-gates.yml", "run: make test-workflow-security", "run: true", "Release selection must call"),
             (".github/workflows/release-and-t2-gates.yml", "steps.audit.outputs.run != 'false'", "false", "Release selection must call"),
-            (".github/workflows/release-and-t2-gates.yml", "ADDP_CI_FORCE: ${{ steps.system.outputs.run }}", "", "Release selection must call"),
+            (".github/workflows/release-and-t2-gates.yml", "id: audit\n", "id: audit\n          ADDP_CI_FORCE: ${{ steps.system.outputs.run }}\n", "Release audit must be selected"),
             (".github/workflows/release-and-t2-gates.yml", "run: make test-workflow-security", "uses: zizmorcore/zizmor-action@sha", "must not duplicate"),
         )
         for relative, old, new, expected in cases:

@@ -811,7 +811,6 @@ jobs:
           ADDP_CI_BEFORE: ${{ github.event.before }}
           ADDP_CI_HEAD: ${{ github.sha }}
           ADDP_CI_PR_BASE: ${{ github.event.pull_request.base.sha }}
-          ADDP_CI_FORCE: ${{ steps.system.outputs.run }}
         run: bash scripts/ci/select-gate-by-paths.sh "Release audit" '.github/workflows/release-and-t2-gates.yml' 'scripts/test/workflow-security-gate.py'
 
       - name: Audit release workflow
