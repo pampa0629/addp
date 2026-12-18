@@ -58,6 +58,9 @@ class MonolithSiteTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, chdir(directory):
             Path("dist").mkdir()
             Path("monolith").mkdir()
+            Path("docs/guide").mkdir(parents=True)
+            for guide in ("addp部署和开发步骤.md", "addp IAM三员初始化操作指南.md"):
+                shutil.copy(root / "docs/guide" / guide, "docs/guide")
             shutil.copy(root / "monolith/addp", "monolith/addp")
             shutil.copy(root / "monolith/deployment.py", "monolith/deployment.py")
             Path("images.json").write_text('{"monolith": "base-id"}')
@@ -65,6 +68,7 @@ class MonolithSiteTest(unittest.TestCase):
             Path("site-version.json").write_text(json.dumps({
                 "version": "v1.2.3", "platform": "linux/amd64", "source_commit": "test-commit"}))
             files = ["images.json", "images-core.tar", "monolith/deployment.py", "site-version.json"]
+            files.append("docs/guide/addp IAM三员初始化操作指南.md")
             sums = "".join(f"{site.digest(Path(path))}  {path}\n" for path in files)
             Path("SHA256SUMS").write_text(sums)
             with tarfile.open("dist/addp-monolith-site-linux-amd64.tar", "w") as bundle:
@@ -93,6 +97,19 @@ class MonolithSiteTest(unittest.TestCase):
             release = Path("unpacked site/addp-standalone-v1.2.3-linux-amd64")
             usage = subprocess.check_output([release / "addp"], text=True, stdin=subprocess.DEVNULL)
             self.assertIn("menu", usage)
+            manual = (release / "README.md").read_text()
+            for command in ("./addp wizard", "./addp iam-apply", "./addp diagnose --bundle",
+                            "./addp microservices --check", "./addp upgrade --site", "./addp restore --backup"):
+                self.assertIn(command, manual)
+            self.assertNotIn("常规微服务部署", manual)
+            from urllib.parse import unquote
+            links = re.findall(r"\]\(([^)]+)\)", manual)
+            self.assertTrue(links)
+            for link in links:
+                target = (release / unquote(link)).resolve()
+                self.assertTrue(target.is_relative_to(release.resolve()) and target.is_file(), link)
+            conflict = subprocess.run([release / "addp", "diagnose", "--json", "--bundle"], capture_output=True)
+            self.assertEqual(conflict.returncode, 2)
             non_tty = subprocess.run([release / "addp", "menu"], input="5\ny\n", capture_output=True, text=True)
             self.assertNotEqual(non_tty.returncode, 0)
             self.assertIn("交互式终端", non_tty.stderr)
@@ -444,6 +461,68 @@ class MonolithSiteTest(unittest.TestCase):
         with patch.object(site.http.client, "HTTPConnection") as connection:
             connection.return_value.request.side_effect = TimeoutError()
             self.assertFalse(site.ready(18543))
+
+    def test_bundle_projects_only_owned_counters_and_probe_metadata(self):
+        import gzip
+        from contextlib import chdir
+
+        site = self.site
+        with tempfile.TemporaryDirectory() as directory, chdir(directory), patch("builtins.print"):
+            services = {k: {"image": "private-image"} for k in (*site.INFRA, "monolith", "nginx", "gateway")}
+            services["monolith"]["networks"] = {"isolated": {"aliases": ["gateway"]}}
+            services["nginx"]["ports"] = [{"published": "18543"}]
+            Path("images.json").write_text(json.dumps({k: v["image"] for k, v in services.items()}))
+            Path("site-version.json").write_text(json.dumps({"version": "v1", "source_commit": "a" * 40,
+                                                             "platform": "linux/arm64", "extra": "private"}))
+            sums = Path("SHA256SUMS")
+            sums.write_text("".join(f"{site.digest(Path(k))}  {k}\n" for k in ("images.json", "site-version.json")))
+            stack = {"name": "private-site", "services": services, "x-addp-components": [],
+                     "x-addp-package": site.digest(sums)}
+            site.STATE.mkdir()
+            (site.STATE / "upgrade-pending").write_text("private-backup")
+            extension = site.STATE / "extensions/business"
+            extension.mkdir(parents=True)
+            (extension / "stack.json").write_text("private-extension")
+            row = {"id": "private-id", "name": "monolith", "image": "private-image", "health": "unhealthy",
+                   "status": "running", "restarts": 2, "exit": 137, "oom": True, "ports": {"private": []},
+                   "probes": [{"end": "2026-12-17T00:00:00Z", "exit": 1, "Output": "private-probe"}]}
+            info = "4 8192 ."
+            with patch.object(site, "output", side_effect=["private-id", json.dumps(row), info,
+                             "private-id 115.1% 3.2%\nforeign-id 10% 2%"]) as inspect, self.assertRaises(SystemExit) as err:
+                site.diagnostic_bundle(stack)
+            self.assertEqual(err.exception.code, 1)
+            projection = inspect.call_args_list[1].args[-2]
+            self.assertIn("{{json .ID}}", projection)
+            self.assertNotIn("Output", projection)
+            self.assertNotIn(".Config.Env", projection)
+            self.assertEqual(inspect.call_args.args[-1], "private-id")
+            [bundle] = Path(".").glob("addp-diagnose-*.json.gz")
+            self.assertEqual(bundle.stat().st_mode & 0o777, 0o600)
+            data = gzip.decompress(bundle.read_bytes())
+            for forbidden in (b"private", b"foreign", b"18543", b"Output"):
+                self.assertNotIn(forbidden, data)
+            report = json.loads(data)
+            self.assertTrue(report["upgrade_pending"])
+            self.assertEqual(report["installed_extensions"], ["business"])
+            self.assertFalse(report["site"]["ok"])
+            self.assertEqual(report["site"]["services"]["monolith"]["probes"],
+                             [{"end": "2026-12-17T00:00:00+00:00", "exit": 1}])
+            self.assertEqual(report["resources"]["usage"], {"monolith": {"cpu_pct": 115.1, "memory_pct": 3.2}})
+            with patch.object(site, "output", side_effect=["", info]) as calls, self.assertRaises(SystemExit):
+                site.diagnostic_bundle(stack)
+            self.assertEqual(calls.call_count, 2)
+            self.assertEqual(len(list(Path(".").glob("addp-diagnose-*.json.gz"))), 2)
+            Path("images.json").write_text("{}")
+            with patch.object(site, "output") as calls, self.assertRaisesRegex(SystemExit, "清单校验失败"):
+                site.diagnostic_bundle(stack)
+            calls.assert_not_called()
+
+    def test_bundle_unavailable_stats_do_not_imply_zero(self):
+        for sample in (subprocess.TimeoutExpired("docker", 15), "id -- --", "id malformed"):
+            with self.subTest(sample=sample), patch.object(self.site, "output", side_effect=["4 8192 .", sample]):
+                result = self.site.resource_snapshot({"id": "postgres"})
+                self.assertEqual(result["missing_usage"], ["postgres"])
+                self.assertEqual(result["usage"], {})
 
     def test_diagnose_json_never_exports_container_or_site_secrets(self):
         import io
@@ -1032,6 +1111,7 @@ class MonolithSiteTest(unittest.TestCase):
             self.assertEqual(choose("2"), ["wizard"])
             self.assertEqual(choose("8", "../Old Site", ""), ["upgrade", "--site", "../Old Site", "--check"])
             site.STATE.mkdir()
+            self.assertEqual(choose("10"), ["diagnose", "--bundle"])
             self.assertEqual(choose("6", ""), ["microservices", "--check"])
             self.assertEqual(choose("5", "y"), ["monolith"])
             self.assertEqual(choose("7", "business", "status"), ["extension", "business", "status"])
@@ -1040,6 +1120,7 @@ class MonolithSiteTest(unittest.TestCase):
                     choose(*answers)
                 self.assertEqual(error.exception.code, 0)
             (site.STATE / "upgrade-pending").touch()
+            self.assertEqual(choose("10"), ["diagnose", "--bundle"])
             self.assertEqual(choose("5", "6", "9", "../Cold Backup", ""),
                              ["restore", "--backup", "../Cold Backup", "--check"])
             self.assertEqual(choose("7", "jupyter", "y"), ["extension", "jupyter", "stop"])
