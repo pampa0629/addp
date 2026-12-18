@@ -18,16 +18,6 @@ func NewDocumentRecordSetPreviewProvider() PreviewProvider {
 }
 func (*documentRecordSetPreviewProvider) Name() string { return "builtin:document-record-set" }
 
-func (req *PreviewRequest) checkCollectionRead(ctx context.Context) error {
-	if req.EnginePlugin.Type() != "mongodb" {
-		return nil
-	}
-	if req.CheckNativeTableRead == nil {
-		return ErrSourceAuthorizationRequired
-	}
-	return req.CheckNativeTableRead(ctx, req.ProviderPath)
-}
-
 func (*documentRecordSetPreviewProvider) Preview(ctx context.Context, req *PreviewRequest) (result *models.TablePreview, err error) {
 	provider, ok := req.EnginePlugin.(plugin.RecordReadSessionProvider)
 	if !ok {
@@ -50,8 +40,10 @@ func (*documentRecordSetPreviewProvider) Preview(ctx context.Context, req *Previ
 	}
 	// MongoDB infers the schema by reading documents. Elasticsearch indices
 	// already use the separate object visibility check at the HTTP boundary.
-	if err := req.checkCollectionRead(ctx); err != nil {
-		return nil, err
+	if req.EnginePlugin.Type() == "mongodb" {
+		if err := req.checkNativeItemRead(ctx); err != nil {
+			return nil, err
+		}
 	}
 	conn := plugin.ConnectionInfo(req.Engine.ConnectionInfo)
 	facts, err := factsProvider.DescribeEngineCatalogFacts(ctx, conn, req.ProviderPath, plugin.EngineCatalogFactsOptions{SampleSize: 100})
@@ -74,8 +66,10 @@ func (*documentRecordSetPreviewProvider) Preview(ctx context.Context, req *Previ
 	if total == nil && page < maxPreviewPage {
 		readLimit++
 	}
-	if err := req.checkCollectionRead(ctx); err != nil {
-		return nil, err
+	if req.EnginePlugin.Type() == "mongodb" {
+		if err := req.checkNativeItemRead(ctx); err != nil {
+			return nil, err
+		}
 	}
 	session, err := provider.OpenRecordReadSession(ctx, conn, req.ProviderPath, plugin.RecordReadSessionOptions{})
 	if err != nil {

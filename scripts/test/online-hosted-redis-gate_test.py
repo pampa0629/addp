@@ -32,6 +32,7 @@ class HostedRedisGateTest(unittest.TestCase):
               if [ "$previous" = --output ]; then
                 cat > "$argument" <<'EOF'
             export ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN=provisioner-token
+            export ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN=issuer-token
             export ADDP_ONLINE_TEST_TENANT_ID=2
             export ADDP_ONLINE_TEST_USER_ACCESS_TOKEN=consumer-token
             export ADDP_ONLINE_TEST_USER_USERNAME=external-online-consumer
@@ -53,12 +54,22 @@ class HostedRedisGateTest(unittest.TestCase):
             assert os.environ['ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN'] == 'provisioner-token'
             Path(sys.argv[-1]).write_text('export ADDP_ONLINE_CONSUMER_ENGINE_ID=17\\n')
         ''')
+        self.host._write_repository_script('scripts/test/redis-consumer-flow-online.py', '''
+            import os, sys
+            assert os.environ['ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN'] == 'issuer-token'
+            assert os.environ['ADDP_ONLINE_REDIS_ENGINE_ID'] == '17'
+            with open(os.environ['ADDP_TEST_GATE_TRACE'], 'a') as trace:
+                trace.write(sys.argv[1] + '\\n')
+            sys.exit(int(os.environ.get('ADDP_TEST_ACCESS_FAIL') == sys.argv[1]))
+        ''')
         self.host._executable('make', '''
             #!/usr/bin/env bash
             echo "make:$*" >> "$ADDP_TEST_GATE_TRACE"
+            [ "$SECURITY_URL" = http://127.0.0.1:8194 ] &&
             [ "$ADDP_ONLINE_REDIS_ENGINE_ID" = 17 ] &&
               [ "$ADDP_ONLINE_TEST_USER_USERNAME" = external-online-consumer ] &&
               [ -z "${ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN:-}" ] &&
+              [ -z "${ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN:-}" ] &&
               [ -z "${BUSINESS_REDIS_ADMIN_PASSWORD:-}" ] || exit 1
             [ "${ADDP_TEST_SUITE_FAIL:-0}" != 1 ]
         ''')
@@ -98,9 +109,10 @@ class HostedRedisGateTest(unittest.TestCase):
         result = self.run_gate()
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         trace = self.host.trace.read_text()
-        sequence = ('infra-up', 'redis-fixture:start', 'start:-meta', 'start:-manager',
-                    'playwright install --with-deps chromium', '--suite redis-consumer-flow',
-                    'engine-register', 'make:test-online ONLINE_SUITE=redis-consumer-flow',
+        sequence = ('infra-up', 'redis-fixture:start', 'start:-security', 'start:-meta', 'start:-manager',
+                    'playwright install --with-deps chromium', '--suite redis-consumer-flow --wait-protection-owners manager',
+                    'engine-register', '--prepare-data-access', 'make:test-online ONLINE_SUITE=redis-consumer-flow',
+                    '--cleanup-data-access',
                     'application-stop', 'redis-fixture:stop', 'infra-down')
         indices = [trace.index(step) for step in sequence]
         self.assertEqual(indices, sorted(indices))
@@ -112,12 +124,16 @@ class HostedRedisGateTest(unittest.TestCase):
 
     def test_failures_destroy_owned_resources(self):
         for flags in ({'ADDP_TEST_FIXTURE_FAIL': 'start'}, {'ADDP_TEST_IDENTITY_FAIL': '1'},
-                      {'ADDP_TEST_REGISTRATION_FAIL': '1'}, {'ADDP_TEST_SUITE_FAIL': '1'}):
+                      {'ADDP_TEST_REGISTRATION_FAIL': '1'}, {'ADDP_TEST_SUITE_FAIL': '1'},
+                      {'ADDP_TEST_ACCESS_FAIL': '--prepare-data-access'}, {'ADDP_TEST_ACCESS_FAIL': '--cleanup-data-access'}):
             with self.subTest(flags=flags):
                 self.host.trace.unlink(missing_ok=True)
                 result = self.run_gate(**flags)
                 self.assertNotEqual(result.returncode, 0)
                 trace = self.host.trace.read_text()
+                if '--prepare-data-access' in trace:
+                    self.assertEqual(trace.count('--cleanup-data-access'), 1)
+                    self.assertLess(trace.index('--cleanup-data-access'), trace.index('application-stop'))
                 self.assertIn('redis-fixture:stop', trace)
                 self.assertIn('infra-down', trace)
                 self.assertFalse(self.host.secrets.exists())

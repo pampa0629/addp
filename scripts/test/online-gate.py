@@ -822,7 +822,7 @@ SUITES: Mapping[str, Suite] = {
     ),
     "redis-consumer-flow": Suite(
         command=(sys.executable, "scripts/test/redis-consumer-flow-online.py"),
-        services=(("gateway", "GATEWAY_URL"), ("system", "SYSTEM_URL"), ("meta", "META_URL"), ("manager", "MANAGER_URL")),
+        services=(("gateway", "GATEWAY_URL"), ("system", "SYSTEM_URL"), ("meta", "META_URL"), ("manager", "MANAGER_URL"), ("security", "SECURITY_URL")),
     ),
     "elasticsearch-consumer-flow": Suite(
         command=(sys.executable, "scripts/test/elasticsearch-consumer-flow-online.py"),

@@ -1742,14 +1742,9 @@ func TestFTPFixtureSeparatesModelConsumerAndSourceAuthorization(t *testing.T) {
 	if !slices.Equal(suiteSourceInitializerPermissions("ftp-consumer-flow"), wantIssuer) || len(sourceInitializerPermissions) != 11 {
 		t.Fatal("FTP-specific lifecycle permissions must not mutate the shared initializer")
 	}
-	for _, suite := range []string{"security-plaintext-access"} {
+	for _, suite := range []string{"security-plaintext-access", "redis-consumer-flow"} {
 		if !slices.Equal(suiteSourceInitializerPermissions(suite), sourceInitializerPermissions) {
 			t.Fatalf("FTP issuer permissions leaked into %s", suite)
-		}
-	}
-	for _, suite := range []string{"redis-consumer-flow"} {
-		if len(suiteSourceInitializerPermissions(suite)) != 0 {
-			t.Fatalf("FTP unexpectedly created a source initializer for %s", suite)
 		}
 	}
 }

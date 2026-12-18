@@ -22,12 +22,15 @@ func (f independentEngineLookup) GetForConnection(uint, uint) (*models.Engine, e
 }
 
 func TestIndependentReadTargetVerifiesExactLeafAndEngineState(t *testing.T) {
-	for _, kind := range []string{"table", "collection"} {
+	for _, kind := range []string{"table", "collection", "keyspace"} {
 		t.Run(kind, func(t *testing.T) {
 			tenant := uint(7)
 			path := plugin.EngineCatalogPath{Version: plugin.EngineCatalogPathVersion, EngineID: 3, Segments: []plugin.EngineCatalogSegment{
 				{Term: "server", Kind: "server"}, {Term: "database", Kind: "namespace", Name: "Outdoor"}, {Term: kind, Kind: kind, Name: "Persons"},
 			}}
+			if kind == "keyspace" {
+				path = plugin.KeyspacePath(3)
+			}
 			for _, tc := range []struct {
 				name                 string
 				change               func(*models.Engine, *plugin.EngineCatalogEntry)
@@ -44,6 +47,9 @@ func TestIndependentReadTargetVerifiesExactLeafAndEngineState(t *testing.T) {
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					engine := &models.Engine{ID: 3, TenantID: &tenant, LifecycleState: models.EngineLifecycleActive, Version: 23}
+					if kind == "keyspace" {
+						engine.EngineType = "redis"
+					}
 					entry := &plugin.EngineCatalogEntry{Path: path, Term: kind, Kind: kind, Role: "leaf"}
 					if tc.change != nil {
 						tc.change(engine, entry)
