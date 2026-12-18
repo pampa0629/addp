@@ -408,7 +408,11 @@ func (r *Repository) ListEffectiveRoleAssignmentPermissions(
 	tenantMembershipID *int64,
 	at time.Time,
 ) ([]RoleAssignmentPermissionProjection, error) {
-	var rows []RoleAssignmentPermissionProjection
+	grouped := r.db.Dialector.Name() == "postgres"
+	keys := "permission.permission_key"
+	if grouped {
+		keys = "array_agg(permission.permission_key ORDER BY permission.permission_key) AS permission_keys"
+	}
 	principalAllowed := "? = ANY(role.allowed_principal_types)"
 	if r.db.Dialector.Name() == "mysql" {
 		principalAllowed = "JSON_CONTAINS(role.allowed_principal_types, JSON_QUOTE(?))"
@@ -422,7 +426,7 @@ func (r *Repository) ListEffectiveRoleAssignmentPermissions(
 			assignment.source_type,
 			assignment.valid_from,
 			assignment.valid_until,
-			permission.permission_key
+			` + keys + `
 		FROM system.role_assignments assignment
 		JOIN system.roles role ON role.id = assignment.role_id
 		JOIN system.role_permissions role_permission ON role_permission.role_id = role.id
@@ -447,20 +451,36 @@ func (r *Repository) ListEffectiveRoleAssignmentPermissions(
 	} else {
 		return nil, commonapi.ErrBadRequest
 	}
-	query += `
-		ORDER BY
-			CASE assignment.scope_type
-				WHEN 'platform' THEN 0
-				WHEN 'tenant' THEN 1
-			END,
-			CASE assignment.scope_type
-				WHEN 'tenant' THEN assignment.tenant_id
-				ELSE 0
-			END,
-			role.role_key,
-			assignment.id,
-			permission.permission_key
-	`
+	// Each request selects one scope and (for tenant requests) one tenant.
+	// Send the repeated assignment metadata once per assignment on PostgreSQL.
+	var rows []RoleAssignmentPermissionProjection
+	if grouped {
+		query += ` GROUP BY assignment.id, role.role_key ORDER BY role.role_key, assignment.id`
+		var groups []struct {
+			RoleAssignmentPermissionProjection `gorm:"embedded"`
+			PermissionKeys                     pq.StringArray `gorm:"type:text[]"`
+		}
+		if err := r.db.WithContext(ctx).Raw(query, arguments...).Scan(&groups).Error; err != nil {
+			return nil, wrapRepositoryError(err)
+		}
+		if len(groups) == 0 {
+			return nil, nil
+		}
+		count := 0
+		for _, group := range groups {
+			count += len(group.PermissionKeys)
+		}
+		rows = make([]RoleAssignmentPermissionProjection, 0, count)
+		for _, group := range groups {
+			for _, key := range group.PermissionKeys {
+				row := group.RoleAssignmentPermissionProjection
+				row.PermissionKey = key
+				rows = append(rows, row)
+			}
+		}
+		return rows, nil
+	}
+	query += ` ORDER BY role.role_key, assignment.id, permission.permission_key`
 	if err := r.db.WithContext(ctx).Raw(query, arguments...).Scan(&rows).Error; err != nil {
 		return nil, wrapRepositoryError(err)
 	}
