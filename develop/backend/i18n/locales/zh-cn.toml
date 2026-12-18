@@ -314,6 +314,12 @@ other = "立面样式字段"
 [develop.workflow.parameters.facade_style_field.description]
 other = "可选属性，取值为 residential、office、campus 或 industrial。空值由 auto 按建筑形态选取。"
 
+[develop.workflow.parameters.vehicle_style.label]
+other = "示意车型"
+
+[develop.workflow.parameters.vehicle_style.description]
+other = "auto 按车辆类别和投影尺寸匹配。可统一选用轿车 saloon、轿跑 sport、旅行车 estate、SUV utility、商务车 shuttle 或客车 coach。配色与车头方向仅作示意。"
+
 [develop.workflow.parameters.facade_style.label]
 other = "示意立面样式"
 

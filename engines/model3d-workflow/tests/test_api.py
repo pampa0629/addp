@@ -43,7 +43,7 @@ def test_health_requires_complete_catalog(client, monkeypatch, ifc_available, ex
     assert data["status"] == status
     assert data["service"] == "model3d-workflow-engine"
     assert data["version"] == "1.0.0"
-    assert data["operators_count"] == 15
+    assert data["operators_count"] == 16
     assert "conversion_ready" not in data
     assert data["dependencies"]["ifcconvert"]["available"] == ifc_available
 
@@ -53,7 +53,7 @@ def test_get_operators(client):
     assert response.status_code == 200
     data = response.get_json()
     assert data["status"] == "success"
-    assert data["count"] == 15
+    assert data["count"] == 16
     assert_operator_metadata_contract(data["operators"], expected_engine_type="model3d_workflow")
 
 
@@ -257,8 +257,8 @@ def test_script_entry_defers_registration_until_listener(monkeypatch):
     run.assert_called_once()
 
 
-@pytest.mark.parametrize("name", ["building_extrude", "building_texture", "building_facade"])
-def test_building_requires_workflow_and_write_effect(client, name):
+@pytest.mark.parametrize("name", ["building_extrude", "building_texture", "building_facade", "vehicle_model"])
+def test_scene_requires_workflow_and_write_effect(client, name):
     denied = client.post(f"/api/operators/{name}/invoke", json={"params": {}})
     assert denied.status_code == 403
     assert denied.get_json()["error_code"] == "DIRECT_NOT_SUPPORTED"
@@ -270,24 +270,43 @@ def test_building_requires_workflow_and_write_effect(client, name):
     assert denied.get_json()["error_code"] == "WORKFLOW_INVALID"
 
 
-def test_building_workflow_publishes_a_valid_glb(client, tmp_path):
+def test_vehicle_operator_language_and_category(client):
+    response = client.get("/api/operators", query_string={"category": "3D modeling"},
+                          headers={"Accept-Language": "en"})
+    vehicle = next(op for op in response.get_json()["operators"] if op["id"] == "vehicle_model")
+    assert vehicle["display_name"] == "Vehicle instance modeling"
+    assert vehicle["category_path"] == ["3D modeling", "Vehicles"]
+
+
+@pytest.mark.parametrize("operator", ["building_extrude", "vehicle_model"])
+def test_model_workflow_publishes_a_valid_glb(client, tmp_path, operator):
     import json
     from glb_validation import validate_glb
     from .test_operators import file_plan
 
     source = tmp_path / "footprint.geojson"
     target = tmp_path / "building.glb"
-    source.write_text(json.dumps({
-        "type": "FeatureCollection",
-        "crs": {"type": "name", "properties": {"name": "urn:ogc:def:crs:EPSG::3857"}},
-        "features": [{"type": "Feature", "properties": {"floors": 4},
-                      "geometry": {"type": "Polygon", "coordinates": [
-                          [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]],
-                      ]}}],
-    }))
-    params = {"access_plan": file_plan(source, target, "geojson", "glb"), "options": {"floors_field": "floors"}}
+    params = {"access_plan": file_plan(source, target, "geojson", "glb")}
+    if operator == "vehicle_model":
+        source.write_text(json.dumps({
+            "type": "FeatureCollection",
+            "features": [{"type": "Feature", "properties": {"label": "small-vehicle", "score": .8},
+                          "geometry": {"type": "Polygon", "coordinates": [
+                              [[114, 22], [114.00005, 22], [114.00005, 22.00002], [114, 22.00002], [114, 22]],
+                          ]}}],
+        }))
+    else:
+        source.write_text(json.dumps({
+            "type": "FeatureCollection",
+            "crs": {"type": "name", "properties": {"name": "urn:ogc:def:crs:EPSG::3857"}},
+            "features": [{"type": "Feature", "properties": {"floors": 4},
+                          "geometry": {"type": "Polygon", "coordinates": [
+                              [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]],
+                          ]}}],
+        }))
+        params["options"] = {"floors_field": "floors"}
     response = client.post("/api/workflow", json={
-        "workflow_def": {"tasks": [{"id": "build", "operator": "building_extrude", "params": params, "depends_on": []}]},
+        "workflow_def": {"tasks": [{"id": "build", "operator": operator, "params": params, "depends_on": []}]},
         "runtime": WRITE_RUNTIME,
     })
     assert response.status_code == 202
@@ -299,5 +318,9 @@ def test_building_workflow_publishes_a_valid_glb(client, tmp_path):
             break
         time.sleep(0.01)
     assert status["status"] == "success", status
+    if operator == "vehicle_model":
+        assert status["result"]["conversion"]["vehicle_count"] == 1
+        assert validate_glb(target, basic_static=True)["nodes"][0]["extras"]["score"] == .8
+        return
     assert status["result"]["conversion"]["building_count"] == 1
     assert validate_glb(target, basic_static=True)["nodes"][0]["extras"]["height_m"] == 12

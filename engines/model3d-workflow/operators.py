@@ -17,6 +17,8 @@ from urllib.parse import urlparse
 import building_facade
 import building_model
 import building_texture
+import scene_polygons
+import vehicle_model
 from exchange_model import validate_source
 from fbx_model import stage_fbx_source
 from gltf_model import validate_source as validate_gltf_source, has_used_textures, prepare_converter_source
@@ -95,7 +97,7 @@ def converter_dependencies(env: dict[str, str] | None = None) -> dict[str, Any]:
             for name, available in checks.items()}
 
 
-def list_operators() -> list[dict[str, Any]]:
+def list_operators(language: str = "zh-cn") -> list[dict[str, Any]]:
     operators = [
         {
             "id": "osgb_to_glb",
@@ -429,6 +431,26 @@ def list_operators() -> list[dict[str, Any]]:
         "output_ports": [{"name": "result", "type": "object", "is_default": True,
                           "description": "GLB 发布结果、示意材质参数及贴图墙面数量。"}],
     })
+
+    def tr(zh, en):
+        return en if language == "en" else zh
+
+    group = tr("三维建模", "3D modeling")
+    operators.append({
+        "id": "vehicle_model", "name": "vehicle_model",
+        "display_name": tr("车辆实例建模", "Vehicle instance modeling"), "engine_type": ENGINE_TYPE,
+        "category": group, "category_path": [group, tr("车辆", "Vehicles")],
+        "description": tr("按 GeoJSON 车辆四角框的投影尺寸和类别放置带纹理的示意车模，长轴不代表车头。", "Place textured models by projected vehicle box size and class. The long axis does not identify the front."),
+        "execution_modes": ["workflow"], "effects": ["read", "write"],
+        "parameters": [
+            {"name": "access_plan", "type": "object", "required": True,
+             "description": tr("源 GeoJSON 和新建 GLB 的访问计划。", "Access plan for the input GeoJSON and new GLB.")},
+            {"name": "options", "type": "object", "required": False,
+             "description": tr("vehicle_style 可自动匹配或指定内置车型。", "Set vehicle_style to auto or select a built-in vehicle style.")},
+        ],
+        "output_ports": [{"name": "result", "type": "object", "is_default": True,
+                          "description": tr("带纹理的 GLB 发布结果、车辆数量与定位信息。", "Textured GLB publication, vehicle count and spatial reference.")}],
+    })
     return operators
 
 
@@ -446,8 +468,8 @@ def invoke_operator(
 ) -> dict[str, Any]:
     if get_operator(name) is None:
         raise ConverterError("OPERATOR_NOT_FOUND", f"Operator not found: {name}", http_status=404)
-    if name in {"building_extrude", "building_texture", "building_facade"}:
-        return _building_glb(params, name)
+    if name in {"building_extrude", "building_texture", "building_facade", "vehicle_model"}:
+        return _scene_glb(params, name)
     if name == "osgb_to_glb":
         return osgb_to_glb(params, runner=runner, env=env, timeout_seconds=timeout_seconds)
     if name == "gltf_to_glb":
@@ -473,17 +495,17 @@ def invoke_operator(
     raise ConverterError("OPERATOR_NOT_FOUND", f"Operator not found: {name}", http_status=404)
 
 
-def _building_glb(params: dict[str, Any], operator: str) -> dict[str, Any]:
+def _scene_glb(params: dict[str, Any], operator: str) -> dict[str, Any]:
     plan = require_access_plan(params)
     source, target = plan["source"], plan["target"]
     name = target_name(plan)
-    expected = "geojson" if operator == "building_extrude" else "glb"
+    expected = "geojson" if operator in {"building_extrude", "vehicle_model"} else "glb"
     if (source["kind"] != "file" or plan_source_format(plan) != expected or source.get("related_files")
             or target["kind"] != "file" or target.get("format") != "glb"
             or target["write_mode"] != "create" or target["access"]["method"] != "mounted_path"
             or not name.lower().endswith(".glb") or Path(target["access"]["path"]).name != name):
         raise ConverterError("INVALID_PARAMS", f"Expected a {expected} file and a new mounted GLB file")
-    with tempfile.TemporaryDirectory(prefix="addp-buildings-") as folder:
+    with tempfile.TemporaryDirectory(prefix="addp-model3d-") as folder:
         work = Path(folder)
         if operator == "building_facade":
             model = stage_source_file(plan, work, max_bytes=building_texture.MAX_BYTES)
@@ -497,9 +519,10 @@ def _building_glb(params: dict[str, Any], operator: str) -> dict[str, Any]:
             raster = stage_source_file(image, work / "image", max_bytes=building_texture.MAX_BYTES)
             doc, binary, facts = building_texture.texture_scene(model, raster)
         else:
-            path = stage_source_file(plan, work, max_bytes=building_model.MAX_BYTES)
-            doc, binary, facts = building_model.build_scene(path, params.get("options", {}))
-        output = work / "buildings.glb"
+            path = stage_source_file(plan, work, max_bytes=scene_polygons.MAX_BYTES)
+            build = vehicle_model.build_scene if operator == "vehicle_model" else building_model.build_scene
+            doc, binary, facts = build(path, params.get("options", {}))
+        output = work / "scene.glb"
         _write_glb(output, doc, [(b"BIN\0", binary)])
         _validate_glb_artifact(output, basic_static=True)
         publication = publish_target_file(output, plan)

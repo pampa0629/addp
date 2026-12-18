@@ -2,6 +2,16 @@
 
 `model3d_workflow` 是 ADDP 三维建模与格式转换工作流运行时，遵循 `addp.workflow/v1` HTTP 接口。
 
+## 车辆实例建模
+
+`vehicle_model` 仅用于 workflow。在 Develop 的 Model3D 画布选择「三维建模 → 车辆 → 车辆实例建模」，选择单个 GeoJSON、挂载目录与新的 GLB 文件名。保存的输入可由 Orchestrator 按次绑定 `source_resource.locator`。读授权、目标授权、新建及 Meta 补扫同[建筑轮廓建模](#建筑轮廓建模)。输入可来自 [AI Workflow 旋转框检测](../../docs/spec/workflow/智能计算工作流.md#旋转框处理)，本算子不执行检测或筛除低分候选。
+
+- 输入沿用建筑面的投影和规模限制，每辆车必须是无孔、四个凸角、具有长轴的二维 Polygon。属性 `label` 取 `small-vehicle` 或 `large-vehicle`，`score` 为 0 至 1 的数值。空集合、非车辆和非法框均拒绝整批发布。可传字符串或整数 `id`。可选的 `color` 分类 white、silver、dark、green 限定示意色系，其他情况按位置稳定配色。
+- `vehicle_style` 默认 auto。用投影后最小外接矩形量取长宽。大车长达 8 米选客车 coach，其余选商务车 shuttle。小车长达 5.6 米优先选旅行车 estate，否则宽达 2.2 米选 SUV utility，其余按长度小于 4.7 米选轿跑 sport，其他选轿车 saloon。也可指定上述任一车型用于全部要素。按车模含后视镜的占地等比缩放，最多放大至 1.1 倍。
+- 输出位于局部零高程，使用与建筑相同的轴向与定位约定。合场景时应按各自的 `crs` 和 `origin_m` 对齐。节点记录原始 `feature_index`、类别、分数、框长宽、`axis_deg`（投影东向逆时针，模 180 度）、`visual_style`、`visual_paint`。不使用像素角代替地面方位。车头未知，`heading_known=false`。车型、漆色、车牌标记和高度仅作示意。结果 `conversion` 含 `vehicle_count`、`style_counts` 和定位信息。
+
+[内置车模库](assets/vehicles.glb) 为本项目原创参数化模型，含六种网格及八张程序化 PNG，未嵌入航片和业务记录。引擎仅加载随包资产，不接受任务指定路径或 URL。新增车款时按米制、车头 +X、上方 +Y、轮胎底面 Y=0 制作静态 mesh。用唯一网格名作为车款标识，`extras.footprint_m` 记录以中心对称包围车身、后视镜和灯组的长宽，排除接地阴影。车漆面使用 pearl 材质槽。同步调整匹配规则、Develop 枚举、双语说明和测试。相同车型共享几何缓冲，相同车型和漆色共享网格。
+
 ## 建筑轮廓建模
 
 `building_extrude` 只支持 workflow。Develop 根据已登记的运行时目录展示资源选择器和参数。可保存默认 GeoJSON，也可由 Orchestrator 将上游已登记的面数据定位绑定到该节点的 `source_resource.locator`。输入按单文件读取授权，输出按目标目录写入授权，二者通过 `addp.workflow.access-plan/v1` 派发。只在支持硬链接的挂载目录中新建 `.glb`，同名冲突失败。校验通过后发布，沿用 Develop 的 Meta 补扫和资源输出。

@@ -314,6 +314,12 @@ other = "Facade style field"
 [develop.workflow.parameters.facade_style_field.description]
 other = "Optional attribute containing residential, office, campus or industrial. Blank values let auto use building geometry."
 
+[develop.workflow.parameters.vehicle_style.label]
+other = "Illustrative vehicle style"
+
+[develop.workflow.parameters.vehicle_style.description]
+other = "Auto uses vehicle labels and projected dimensions. Choose saloon, sport, estate, utility (SUV), shuttle or coach to use one style. Paint and heading are illustrative."
+
 [develop.workflow.parameters.facade_style.label]
 other = "Illustrative facade style"
 
