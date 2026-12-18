@@ -984,20 +984,25 @@ def probe_develop(security, applicant, sample, *, baseline=False):
 
 
 def observe_prior_results(applicant, baseline):
-    # Pre-enrollment defaults are not plaintext exemptions. Record their
-    # visibility separately, without copying any row values into the artifact.
+    # Preserve the original execution as audit evidence, never its old rows.
     evidence = {}
     for name, record in baseline.items():
         execution = record["execution"]
         views = evidence[name] = {}
-        for view, suffix in (("history", ""), ("current", "/result")):
-            reply = applicant.request("GET", f"{FIELD_EXECUTIONS}/{execution}{suffix}", (200, 403, 404))
+        for view, suffix, status in (("history", "", 200), ("current", "/result", 403)):
+            reply = applicant.request("GET", f"{FIELD_EXECUTIONS}/{execution}{suffix}", (status,))
             body = reply.payload
-            if reply.status == 200:
+            if view == "history":
                 check(body.get("execution_id") == execution and body.get("status") == "success",
                       "prior execution identity changed")
+            else:
+                check(body.get("error_code") == "data_protection_required",
+                      "expected a blocked prior Iceberg result")
             encoded = json.dumps(body)
-            views[view] = dict(http=reply.status, original_visible=any(v in encoded for v in FIELD_VALUES.values()))
+            check("result" not in (body.get("metadata") or {}) and "preview_rows" not in encoded and
+                  all(value not in encoded for value in FIELD_VALUES.values()),
+                  "prior Iceberg execution still exposes result data")
+            views[view] = dict(http=reply.status, original_visible=False)
     return evidence
 
 
