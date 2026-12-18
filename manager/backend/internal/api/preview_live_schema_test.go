@@ -39,7 +39,7 @@ func TestPreviewRejectsLiveSchemaDriftBeforeReadingAndRecovers(t *testing.T) {
 		t.Fatal(err)
 	}
 	registry := preview.NewPreviewRegistry()
-	registry.Register(preview.NewDatabaseTablePreviewProvider(nil, nil))
+	registry.Register(preview.NewDatabaseTablePreviewProvider())
 	resolver := preview.NewPreviewResolver(registry, apiDownloadTestSystemClient(t, 9, provider.Type()), apiDownloadTestMetaItemClient(t, string(itemJSON)))
 	now := time.Now().UTC()
 	component := dataprotection.Component{Key: "phone", ValueType: "string", Path: []dataprotection.PathSegment{{Name: "phone", Container: "scalar"}}}

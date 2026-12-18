@@ -18,8 +18,8 @@ var builtinProviderFactoriesWithContent = map[string]func(*repository.MetadataRe
 	"key-value": func(_ *repository.MetadataRepository, _ *commonClient.MetaClient, _ *objectcontent.ObjectContentRegistry) (PreviewProvider, error) {
 		return NewKeyValuePreviewProvider(), nil
 	},
-	"database-table": func(repo *repository.MetadataRepository, metaClient *commonClient.MetaClient, _ *objectcontent.ObjectContentRegistry) (PreviewProvider, error) {
-		return NewDatabaseTablePreviewProvider(repo, metaClient), nil
+	"database-table": func(_ *repository.MetadataRepository, _ *commonClient.MetaClient, _ *objectcontent.ObjectContentRegistry) (PreviewProvider, error) {
+		return NewDatabaseTablePreviewProvider(), nil
 	},
 	"document-record-set": func(_ *repository.MetadataRepository, _ *commonClient.MetaClient, _ *objectcontent.ObjectContentRegistry) (PreviewProvider, error) {
 		return NewDocumentRecordSetPreviewProvider(), nil
