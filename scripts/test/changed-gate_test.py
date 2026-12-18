@@ -804,6 +804,53 @@ class ChangedGateTest(unittest.TestCase):
                     expected = eligible and event in {"pull_request", "push"}
                     self.assertEqual(fields.get("selector_suite"), "image-evidence" if expected else None)
 
+    def test_format_documentation_only_skips_reviewed_non_consumers(self):
+        base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+        output = self.repository / ".git" / "scope"
+        env = dict(ADDP_CI_PR_BASE=base, ADDP_CI_BEFORE=base, ADDP_CI_HEAD="HEAD", GITHUB_OUTPUT=str(output))
+        ci = ["scripts/test/prepare-platform-sources.py",
+              "scripts/ci/check-build-registration.py", "docs/spec/testing/CI与交付规范.md"]
+        for extra, skip in (([], True), (["system/backend/cmd/online-test-fixture/main.go"], True),
+                            (["common/client/catalog.go"], False), (["common/go.mod"], False),
+                            (["common/format/builtin/registry.go"], False), (["Makefile"], False),
+                            (["docs/spec/builtin-formats/a.md"], False), (["unknown"], False)):
+            for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
+                with self.subTest(extra=extra, event=event), patch.object(
+                        MODULE, "changed_files_between", return_value=ci + extra):
+                    output.write_text("")
+                    MODULE.select_platform_scope(self.repository, env | {"ADDP_CI_EVENT": event})
+                    fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                    self.assertEqual(fields["platform_checks"], "full")
+                    expected = skip and event in ("pull_request", "push")
+                    self.assertEqual(fields.get("format_docs"), "unaffected" if expected else None)
+
+    def test_format_documentation_keeps_workflow_setup_changes(self):
+        path = ".github/workflows/platform-ci.yml"
+        target = self.repository / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        source = (SCRIPT.parents[2] / path).read_text()
+
+        def commit(content):
+            target.write_text(content)
+            subprocess.run(["git", "add", path], cwd=self.repository, check=True)
+            subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                            "commit", "-qm", "workflow"], cwd=self.repository, check=True)
+            return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+
+        base = commit(source)
+        output = self.repository / ".git" / "scope"
+        for old, new, expected in (
+            ("Fetch historical sources for platform checks", "Prepare historical objects", "unaffected"),
+            ("go-version-file: common/go.mod", "go-version-file: other/go.mod", None),
+            ("make test-platform-checks", "make test-platform-checks -n", None),
+        ):
+            output.write_text("")
+            MODULE.select_platform_scope(self.repository, dict(
+                ADDP_CI_EVENT="push", ADDP_CI_BEFORE=base, ADDP_CI_HEAD=commit(source.replace(old, new)),
+                GITHUB_OUTPUT=str(output)))
+            fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            self.assertEqual(fields.get("format_docs"), expected)
+
     def test_full_platform_scopes_only_online_for_reviewed_ci_inputs(self):
         base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
         output = self.repository / ".git" / "scope"

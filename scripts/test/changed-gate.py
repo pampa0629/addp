@@ -47,6 +47,8 @@ BUILD_REGISTRATION_TESTS = frozenset({
 })
 SCOPED_CI_CONTROL_FILES = {
     *BUILD_REGISTRATION_TESTS,
+    # Shell callers match their own input patterns against the original paths.
+    "scripts/ci/select-gate-by-paths.sh",
     ".github/workflows/infra-minio-cache.yml",
     "scripts/ci/minio-build-cache_test.py",
     "scripts/ci/check-engine-startup-isolation.py",
@@ -207,6 +209,7 @@ PLATFORM_TEST_RECIPES = re.compile(
 PLATFORM_TEST_COMMAND = re.compile(
     r"\t@(?:\$\(MAKE\)(?: test-[a-z0-9-]+)+(?: -j1)?"
     r"|\$\(MAKE\) test-dev-lifecycle \$\$\{PLATFORM_ONLINE_TARGETS:-test-online-runner\} -j1"
+    r'|\[ "\$\$\{PLATFORM_FORMAT_DOCS:-\}" = unaffected \] \|\| \$\(MAKE\) test-format-documentation'
     r"|python3 scripts/(?:ci|test)/[a-z0-9-]+_test\.py"
     r'|python3 scripts/ci/check-python-ci-registration\.py --repository "\$\(CURDIR\)")'
 )
@@ -1136,6 +1139,24 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
     else:
         subprocess.run(["git", "show", "--check", "--format=", head], cwd=repository, check=True)
 
+    def format_workflow_unchanged() -> bool:
+        # Only the history preparation validated by build registration is
+        # independent of the Go toolchain and the format command.
+        selector = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
+        before, after = selector["workflow_snapshots"](repository, base, head, ".github/workflows/platform-ci.yml")
+        for workflow in (before, after):
+            job = (workflow or {}).get("jobs", {}).get("platform-consistency", {})
+            steps = job.get("steps", [])
+            gates = [s for s in steps if s.get("id") == "platform-gate"]
+            if len(gates) != 1:
+                return False
+            gates[0].get("env", {}).pop("GIT_ALTERNATE_OBJECT_DIRECTORIES", None)
+            job["steps"] = [s for i, s in enumerate(steps) if not (
+                s.get("id") == "platform-sources" or
+                (i > 0 and s.get("uses", "").startswith("actions/checkout@")
+                 and s.get("with", {}).get("fetch-depth") == "0"))]
+        return before == after
+
     def platform_online_targets(files: list[str]) -> list[str]:
         # Only narrow the Online part of the full platform gate. Never turn a
         # changed filename into a Make argument. Empty output means full coverage.
@@ -1190,6 +1211,15 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
             selector = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
             if selector["scoped_selector_unchanged"](repository, base, head, image):
                 output.write("selector_suite=image-evidence\n")
+        # TestFormatDocumentation builds Common with GOWORK=off and reads
+        # the format specifications. Keep unknown paths and all Common inputs.
+        if (base and platform_checks == "full" and files
+                and environment["ADDP_CI_EVENT"] in {"pull_request", "push"}
+                and all(path.startswith(("scripts/ci/", "scripts/test/", "docs/plan/", "docs/spec/testing/"))
+                        or (path == ".github/workflows/platform-ci.yml" and format_workflow_unchanged())
+                        or re.fullmatch(r"(?!common/)[a-z][a-z0-9-]*/backend/.+\.go", path)
+                        for path in files)):
+            output.write("format_docs=unaffected\n")
         if base and platform_checks == "full" and (targets := platform_online_targets(files)):
             output.write(f"online_targets={' '.join(targets)}\n")
         if platform_checks == "selector":
