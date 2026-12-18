@@ -415,6 +415,7 @@ jobs:
         # Includes Backend-owned schema startup, Worker ordering, Swagger cache invalidation and lifecycle concurrency tests.
         env:
           PLATFORM_ONLINE_TARGETS: ${{ steps.changed-whitespace.outputs.online_targets }}
+          PLATFORM_FORMAT_DOCS: ${{ steps.changed-whitespace.outputs.format_docs }}
           GIT_ALTERNATE_OBJECT_DIRECTORIES: ${{ steps.platform-sources.outputs.objects }}
         run: make test-platform-checks
 

@@ -1554,7 +1554,7 @@ class BuildRegistrationTest(unittest.TestCase):
             "test-platform-preflight:\n\t@$(MAKE) test-python-ci-registration\n\t@$(MAKE) test-main-publication\n\t@$(MAKE) test-build-registration\n"
             "\t@python3 scripts/ci/select-module-gate_test.py\n\t@python3 scripts/test/changed-gate_test.py\n\n"
             "test-platform-checks:\n\t@python3 scripts/ci/update-cli-version_test.py\n"
-            "\t@$(MAKE) test-format-documentation\n"
+            '\t@[ "$${PLATFORM_FORMAT_DOCS:-}" = unaffected ] || $(MAKE) test-format-documentation\n'
             "\t@$(MAKE) test-dev-lifecycle $${PLATFORM_ONLINE_TARGETS:-test-online-runner} -j1\n"
             "\t@$(MAKE) test-execution-fixtures\n\t@$(MAKE) test-projection-store-ownership\n\n"
             "test-online-runner: test-redis-core-online-runner test-notebook-storage-online-runner test-online-registration-unit\n\n"
@@ -1584,6 +1584,7 @@ class BuildRegistrationTest(unittest.TestCase):
             "      - run: |\n          sudo apt-get install -y --no-install-recommends ripgrep\n"
             "        if: steps.changed-whitespace.outputs.platform_checks == 'full'\n"
             "      - run: make test-platform-checks\n        env:\n          PLATFORM_ONLINE_TARGETS: ${{ steps.changed-whitespace.outputs.online_targets }}\n"
+            "          PLATFORM_FORMAT_DOCS: ${{ steps.changed-whitespace.outputs.format_docs }}\n"
             "          GIT_ALTERNATE_OBJECT_DIRECTORIES: ${{ steps.platform-sources.outputs.objects }}\n"
             "        if: steps.changed-whitespace.outputs.platform_checks == 'full'\n"
             "      - uses: actions/setup-go@sha\n        if: steps.changed-whitespace.outputs.platform_checks == 'external-format'\n"
@@ -1825,7 +1826,7 @@ class BuildRegistrationTest(unittest.TestCase):
              "Makefile test-platform must run dev lifecycle and Online checks together"),
             ("\t@bash scripts/test/dev-lifecycle-and-build.sh\n",
              "Makefile test-dev-lifecycle must run the dev lifecycle tests"),
-            ("\t@$(MAKE) test-format-documentation\n",
+            ('\t@[ "$${PLATFORM_FORMAT_DOCS:-}" = unaffected ] || $(MAKE) test-format-documentation\n',
              "Makefile test-platform must run test-format-documentation"),
             ("\t@cd common && GOWORK=off go test ./format/builtin -run '^TestFormatDocumentation$$' -count=1\n",
              "Makefile test-format-documentation must run the builtin registry/documentation contract"),
@@ -2105,7 +2106,8 @@ python3() {
     def test_platform_checks_require_online_selection_from_scope_step(self) -> None:
         workflow = self.repository / ".github/workflows/platform-ci.yml"
         original = workflow.read_text()
-        for field in ("steps.changed-whitespace.outputs.online_targets", "steps.platform-sources.outputs.objects"):
+        for field in ("steps.changed-whitespace.outputs.online_targets", "steps.changed-whitespace.outputs.format_docs",
+                      "steps.platform-sources.outputs.objects"):
             workflow.write_text(original.replace(field, "other"))
             self.assertIn("Platform CI must run the remaining checks once after a successful preflight",
                           MODULE.validate_registration(self.repository))

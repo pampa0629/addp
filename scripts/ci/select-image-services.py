@@ -600,7 +600,7 @@ GO_STEPS = {
 def platform_pr_gates(workflow: dict, services: list[str]) -> dict[str, tuple[str, str, set[str]]]:
     gates = {}
     names = [*RUNTIME_SUITES, "geopython-workflow-tests", *PYTHON_GATES, "go-tests", "system-go-ci-runner", "develop-go-ci-runner",
-             "transfer-go-ci-runner", "connect-cdc-authorization"]
+             "transfer-go-ci-runner", "connect-cdc-authorization", "production-owner-registration"]
     if services and image_workflow_inputs(workflow):
         names.append("product-build")
     for name in names:
@@ -657,6 +657,16 @@ def platform_pr_gates(workflow: dict, services: list[str]) -> dict[str, tuple[st
                         or not test.get("env", {}).get("COPILOT_POSTGRES_TEST_DSN")):
                     continue
                 required.update({"Initialize containers", "Stop containers"})
+        if name == "production-owner-registration":
+            if len(steps) != 4 or "env" in job or any("if" in s or "env" in s for s in steps[:-1]):
+                continue
+            checkout, setup, test, summary = steps
+            if (not checkout.get("uses", "").startswith("actions/checkout@")
+                    or not setup.get("uses", "").startswith("actions/setup-go@")
+                    or setup.get("with", {}).get("go-version-file") != "common/go.mod"
+                    or test.get("run") != "make test-production-owner-registration"
+                    or summary.get("uses") != "./.github/actions/ci-gate-summary"):
+                continue
         if name.endswith("-go-ci-runner") or name == "connect-cdc-authorization":
             owner = name.removesuffix("-go-ci-runner")
             setup = "Set up JVM" if name == "connect-cdc-authorization" else "Set up Node.js"
@@ -766,6 +776,14 @@ def verified_platform_outputs(repository: Path, name: str, steps: list[dict], lo
                 == [f"{owner} Go T1 ({owner}/backend): go test ./..."]
                 and re.search(rf"(?m)^\S+Z ok\s+github\.com/addp/{owner}/", logs)):
             return [f"{owner}_go"]
+        return []
+    if name == "production-owner-registration":
+        packages = re.findall(r"(?m)^\S+Z ok[ \t]+github\.com/addp/(\S+)[ \t]+[0-9.]+s\r?$", logs)
+        if commands == ["test-production-owner-registration"] and sorted(packages) == [
+            "common/authorization", "common/authorization/cmd/manifest", "common/client", "common/production",
+            "meta/cmd/worker", "meta/internal/service", "system/internal/api",
+        ]:
+            return ["production_owner"]
         return []
     if name == "connect-cdc-authorization":
         if (commands == ["test-transfer-connect-management"]

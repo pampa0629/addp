@@ -5088,6 +5088,16 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
         (self.repository / "Makefile").write_text("test-execution-online-ci-runner:\n\t@python3 scripts/reader.py\n")
         self.assertIn(connector, CHECK.execution_runner_ci_inputs(self.repository))
 
+    def test_execution_keeps_direct_ci_tool_inputs(self):
+        build = "scripts/ci/check-build-registration.py"
+        selector = "scripts/ci/select-gate-by-paths.sh"
+        for path in (build, selector):
+            (self.repository / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.repository / path).touch()
+        (self.repository / "Makefile").write_text(
+            f"test-execution-online-ci-runner:\n\t@python3 {build}\n\t@bash {selector}\n")
+        self.assertTrue({build, selector} <= CHECK.execution_runner_ci_inputs(self.repository))
+
     def test_execution_distinguishes_raster_fixture_source_from_executed_imports(self):
         makefile = self.repository / "Makefile"
         fixture = "engines/geopython-workflow/test_online_surface_area_fixture.py"
@@ -5204,6 +5214,7 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
                          "transfer/backend/internal/continuous/data_runner_test.go",
                          "scripts/ci/select-module-gate.py", "scripts/ci/select-image-services.py",
                          "scripts/ci/check-build-registration_test.py", "scripts/ci/select-image-services_test.py",
+                         "scripts/ci/check-build-registration.py", "scripts/ci/select-gate-by-paths.sh",
                          "scripts/test/iceberg-table-read-online.py", "business/trino/config.py"):
             before = git("rev-parse", "HEAD")
             doc = self.repository / relative

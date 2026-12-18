@@ -574,6 +574,7 @@ def validate_registration(repository: Path) -> list[str]:
             or consistency_steps.index(checks_steps[0]) <= 5
             or "          GIT_ALTERNATE_OBJECT_DIRECTORIES: ${{ steps.platform-sources.outputs.objects }}" not in checks_steps[0].splitlines()
             or "          PLATFORM_ONLINE_TARGETS: ${{ steps.changed-whitespace.outputs.online_targets }}" not in checks_steps[0].splitlines()
+            or "          PLATFORM_FORMAT_DOCS: ${{ steps.changed-whitespace.outputs.format_docs }}" not in checks_steps[0].splitlines()
             or not any(re.findall(r"(?m)^        if:.*$", checks_steps[0]) == [scope] for scope in full_platform_scopes)
             or re.search(r"(?m)^        continue-on-error:", checks_steps[0])
             or re.search(r"(?m)^\s*(?:-\s*)?run: make test-platform[ \t]*$", consistency_job)
@@ -760,7 +761,7 @@ def validate_registration(repository: Path) -> list[str]:
     format_docs_recipe = make_recipe(makefile, "test-format-documentation") or ""
     if "cd common && GOWORK=off go test ./format/builtin -run '^TestFormatDocumentation$$' -count=1" not in format_docs_recipe:
         errors.append("Makefile test-format-documentation must run the builtin registry/documentation contract")
-    if "$(MAKE) test-format-documentation" not in platform_recipe:
+    if '\t@[ "$${PLATFORM_FORMAT_DOCS:-}" = unaffected ] || $(MAKE) test-format-documentation' not in platform_recipe.splitlines():
         errors.append("Makefile test-platform must run test-format-documentation")
     format_docs_test = repository / "common/format/builtin/documentation_test.go"
     if not format_docs_test.is_file() or not re.search(

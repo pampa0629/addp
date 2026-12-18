@@ -64,6 +64,15 @@ while IFS= read -r -d '' changed_path; do
           break
         fi
       fi
+      # Only the Platform image selector publishes this verified PR job URL.
+      if [[ "$gate_name" == "Production owner registration" && "$event_name" == "push" &&
+            "${GITHUB_REF:-}" == refs/heads/main && "${ADDP_CI_RELEASE_SELECTION:-}" != true &&
+            "$diff_base" == "${ADDP_CI_BEFORE:-}" && -n "${GITHUB_REPOSITORY:-}" &&
+            "${ADDP_CI_PR_production_owner:-}" =~ ^"https://github.com/$GITHUB_REPOSITORY/actions/runs/"[0-9]+/job/[0-9]+$ ]]; then
+        echo "$output_key=false" >> "$github_output"
+        echo "$gate_name gate: reused successful same-tree PR job $ADDP_CI_PR_production_owner"
+        exit 0
+      fi
       select_gate "$changed_path matches $registered_pattern"
     fi
   done
