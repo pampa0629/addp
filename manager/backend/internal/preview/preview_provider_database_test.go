@@ -181,6 +181,9 @@ func TestDatabaseTablePreviewProviderPreviewUsesPreparedQueryAndAttributeRowCoun
 	}()
 
 	provider := &DatabaseTablePreviewProvider{}
+	bounds := datatype.BoundingBox{10, 20, 30, 40}
+	spatial := datatype.NewSingleGeometrySpatialInfo("SmGeometry", "MultiPolygon", srid, 2)
+	spatial.Extent = &bounds
 	metaRowCount := int64(321)
 	metaTable := datatype.TableInfoPayload(&datatype.TableInfo{
 		RowCount: &metaRowCount,
@@ -214,6 +217,7 @@ func TestDatabaseTablePreviewProviderPreviewUsesPreparedQueryAndAttributeRowCoun
 			"type_info": map[string]interface{}{
 				"table": metaTable,
 			},
+			"capabilities": map[string]interface{}{"spatial": datatype.SpatialInfoPayload(spatial)},
 		},
 	}
 
@@ -222,6 +226,10 @@ func TestDatabaseTablePreviewProviderPreviewUsesPreparedQueryAndAttributeRowCoun
 		t.Fatalf("Preview() error = %v", err)
 	}
 
+	if !reflect.DeepEqual(preview.Extent, bounds[:]) || len(preview.ColumnMetadata) != 3 ||
+		preview.ColumnMetadata[1].Type != "GEOMETRY(MultiPolygon, 2360)" || !preview.ColumnMetadata[0].IsPrimaryKey {
+		t.Fatalf("preview lost scanned columns or geometry: %#v, extent %v", preview.ColumnMetadata, preview.Extent)
+	}
 	if preview.Total == nil || *preview.Total != 321 {
 		t.Fatalf("Total = %v, want 321 from request attributes", preview.Total)
 	}

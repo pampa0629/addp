@@ -2054,7 +2054,7 @@ make() { echo "$1"; }
         failed = subprocess.run(["bash", "-e", "-c", stub + reject + command], env=image_env, capture_output=True)
         self.assertEqual(failed.returncode, 31)
         for scope in ("system", "transfer", "orchestrator", "gateway", "frontend", "raster-curvature", "raster-histogram",
-                      "external-format", "preflight", "selector", "full", "", "unknown"):
+                      "online-contracts", "external-format", "preflight", "selector", "full", "", "unknown"):
             with self.subTest(scope=scope):
                 result = subprocess.run(["bash", "-e", "-c", stub + command], check=True,
                                         env={**os.environ, "PLATFORM_CHECKS": scope, "SELECTOR_SUITE": ""}, text=True, capture_output=True)

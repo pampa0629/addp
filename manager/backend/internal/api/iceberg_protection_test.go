@@ -69,7 +69,7 @@ func TestIcebergPreviewRequiresOriginalColumnIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	gate := projectionstore.GateResult{Managed: true, State: d.ProjectionStateActive, Projections: []d.Projection{proj}}
-	provider := preview.NewDatabaseTablePreviewProvider(nil, nil)
+	provider := preview.NewDatabaseTablePreviewProvider()
 	rebuilt := datatype.CloneFieldInfos(original)
 	for i := range rebuilt {
 		rebuilt[i].Iceberg.TableUUID = "01234567-0000-4000-8000-111111111112"

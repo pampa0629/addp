@@ -55,6 +55,14 @@ fi
 while IFS= read -r -d '' changed_path; do
   for registered_pattern in "$@"; do
     if [[ "$changed_path" == $registered_pattern ]]; then
+      # Service installs System cmd/server, never the standalone Online test command.
+      # Keep explicit registrations and check every other path in a mixed change.
+      if [[ "${ADDP_CI_RELEASE_WORKFLOW_JOB:-}" == service-postgres &&
+            "$registered_pattern" == 'system/backend/*' &&
+            "$changed_path" == system/backend/cmd/online-test-fixture/main.go &&
+            ( "$event_name" != push || "$diff_base" == "${ADDP_CI_BEFORE:-}" ) ]]; then
+        continue
+      fi
       if [[ "$changed_path" == ".github/workflows/release-and-t2-gates.yml" &&
             -n "${ADDP_CI_RELEASE_WORKFLOW_JOB:-}" ]]; then
         unchanged=$(python3 "$(dirname "${BASH_SOURCE[0]}")/select-module-gate.py" \

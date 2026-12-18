@@ -6028,7 +6028,7 @@ def test_raster_proximity_overflow_fails_only_for_valid_distance_values(tmp_path
             assert not list(loaded.workspace.glob('*.distance'))
 
 
-@pytest.mark.parametrize('window_size',[3,5])
+@pytest.mark.parametrize('window_size',[3,5,7])
 @pytest.mark.parametrize('values',[
     [[0,0,7],[0,7,7],[-3,-3,9]],
     [[0,0,7],[0,9,7],[7,-3,-3]],
@@ -6049,6 +6049,52 @@ def test_focal_mode_exact_classes_ties_center_preference_then_smaller(tmp_path,w
     counts=__import__('collections').Counter(values.flat)
     modes=[v for v,c in counts.items() if c==max(counts.values())]
     assert expected[1,1]==(values[1,1] if values[1,1] in modes else min(modes))
+
+
+@pytest.mark.parametrize('method', ['mode', 'variety'])
+@pytest.mark.parametrize('circle', [False, True])
+@pytest.mark.parametrize('low,high', [(-2**31, 2**31-2), (-1, 2**31-1), (-(2**53-1), 2**53-1)])
+def test_focal_sparse_class_ties_across_batches(tmp_path, method, circle, low, high):
+    values = np.full((67, 17), -9999.)
+    values[:16] = np.arange(272).reshape(16, 17)
+    # Equal top counts on either side of a batch boundary, with and without a tied center.
+    values[31, 2:6] = [low, low, high, high]
+    values[32, 10:15] = [high, low, 0, high, low]
+    values[66, 0] = high
+    valid = values != -9999.
+    transform = (100., 3., 4., 200., 4., -3.)
+    path = create_raster(tmp_path/'classes.tif', values, transform, 'EPSG:3857')
+    if circle:
+        params = dict(window_type='circle_metres', radius_metres=15.)
+        expected = _focal_circle_oracle(values, valid, transform, 1., 15., method)
+    else:
+        params = dict(window_size=7)
+        expected = _focal_oracle(values, valid, 7, method)
+    with raster_workspace():
+        result = raster_focal_statistics(raster_load(source_plan(path)), 1, method=method, **params)
+        ds = gdal.Open(str(result.path))
+        actual = ds.ReadAsArray()
+        np.testing.assert_array_equal(actual, expected)
+        np.testing.assert_array_equal(ds.GetRasterBand(1).GetMaskBand().ReadAsArray() != 0, valid)
+        ds = None
+    assert (actual[31, 4], actual[32, 12], actual[66, 0]) == ((high, low, high) if method == 'mode' else (2, 3, 1))
+
+
+@pytest.mark.parametrize('circle', [False, True])
+def test_focal_mode_first_valid_signed_zero(tmp_path, circle):
+    values = np.array([[0., -0., 1., 1., +0., -0., -0.]])
+    path = create_raster(tmp_path/'zeros.tif', np.stack([values, np.array([[0., 1., 1., 1., 1., 1., 1.]])]), crs='EPSG:3857')
+    ds = gdal.Open(str(path), gdal.GA_Update)
+    ds.GetRasterBand(2).SetColorInterpretation(gdal.GCI_AlphaBand)
+    ds = None
+    params = dict(window_type='circle_metres', radius_metres=3.) if circle else dict(window_size=7)
+    with raster_workspace():
+        result = raster_focal_statistics(raster_load(source_plan(path)), 1, method='mode', **params)
+        ds = gdal.Open(str(result.path))
+        actual = ds.ReadAsArray()
+        ds = None
+    np.testing.assert_array_equal(actual, [[np.nan, 0., 0., 0., 0., 0., 0.]])
+    np.testing.assert_array_equal(np.signbit(actual[0, 1:]), [True, True, True, True, False, False])
 
 
 @pytest.mark.parametrize('window_size',[3,5])
@@ -15097,7 +15143,7 @@ def test_vector_percentile_async_invalid_parameter_bilingual_no_publication_and_
     assert paths and all(not root.exists() for root in paths) and not compute._DISK_RESERVATIONS
 
 
-@pytest.mark.parametrize('window_size',[3,5])
+@pytest.mark.parametrize('window_size',[3,5,7])
 @pytest.mark.parametrize('seed',[0,7,93])
 def test_focal_variety_complete_scalar_sets_counts_zero_negative_and_safe_endpoints(tmp_path,window_size,seed):
     rng=np.random.default_rng(seed);codes=np.array([-(2**53-1),-(2**53-2),-3.,0.,7.,2**53-2,2**53-1])
@@ -15258,7 +15304,7 @@ def test_focal_variety_async_cog_exact_results_failure_source_old_artifact_and_c
         return original(name,params)
     if case=='sort-failure':
         def fail(*a,**kw):raise OSError('injected variety sorting I/O')
-        monkeypatch.setattr(compute,'_focal_ordered_values',fail)
+        monkeypatch.setattr(compute,'_focal_class_order',fail)
     monkeypatch.setattr(workflow_engine,'_execute_operator',track);client=api_server.app.test_client()
     response=client.post('/api/workflow',headers={'Accept-Language':language},json={'workflow_def':{'tasks':tasks},'input_data':{},'runtime':{'tenant_id':7,'execution_authorization':{'id':1,'effects':['read','write']}}});assert response.status_code==202,response.json
     deadline=time.monotonic()+15

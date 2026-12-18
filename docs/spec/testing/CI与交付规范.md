@@ -72,7 +72,7 @@ Release/T2 不按目录归属为 `security/CLAUDE.md` 和 `transfer/CLAUDE.md` �
 
 `common/CLAUDE.md` 和 `common/README.md` 只改说明时执行文档 T0。两份说明不触发前端登记，也不参与前端矩阵、Go、实库、Online 和产品镜像的依赖选择。混合变更逐路径保留其余输入，未登记的子目录说明和无基线的完整验证保持原规则。
 
-Service 实库作业在 Release/T2 选路阶段按 Service 和 System 后端、Common 运行时 Go 输入、Go 工作区及 PostgreSQL／MySQL 安装和实库夹具申请 Runner。Release/T2 YAML 差异只计入 Service 作业、自身与共享选择配置及工作流公共配置的变化。Service、Console 的纯前端改动沿现有前端门禁验证。全量手工和首次无定时基线时保留 Service 实库。
+Service 实库作业在 Release/T2 选路阶段按 Service 和 System 后端、Common 运行时 Go 输入、Go 工作区及 PostgreSQL／MySQL 安装和实库夹具申请 Runner。Release/T2 YAML 差异只计入 Service 作业、自身与共享选择配置及工作流公共配置的变化。Service PostgreSQL 启动 System 的 `cmd/server`，通配后端输入排除独立的 `system/backend/cmd/online-test-fixture/main.go`。显式登记及混合改动中的其他输入仍逐项判断。Service、Console 的纯前端改动沿现有前端门禁验证。全量手工和首次无定时基线时保留 Service 实库。
 
 仅调整 `changed-gate.py` 中 `--runtime-paths` 的 Connect 专用分支时，保留 Connect 实库验证。Platform 在选择器专项内检查前端登记，不再单独申请前端登记、System／Develop／Transfer Go T1 和生产归属登记作业。入口条件、共享路径计算、其他输出或可能改变整个函数行为的修改不能按 Connect 专项排除。混合变更仍逐项检查其他输入。
 
@@ -131,6 +131,8 @@ Platform consistency 对已识别的后端、前端、曲率夹具、栅格直�
 PR 和主线推送仅修改 System 模块注册与轮询、引擎健康观测、心跳日志、Transfer 与 Common 的执行进度事件、Orchestrator 队列推进、Common SQL 连接池管理实现及其单测或 Gateway 模块发现与代理连接回收其中一组已登记的 Go 文件时，Platform consistency 在预检后核对 Engine Plugin 登记、执行测试夹具和保护投影表归属。System、Transfer、Orchestrator 另查对应模块 Swagger。System 可同时修改已登记的网关注册、日志说明和模块协作说明，并核对链接和锚点。文件范围以 `changed-gate.py` 的 `select_platform_scope` 为准。Go workspace、生产归属、IAM、审计和实库作业独立选路。跨组、混入其他输入或缺少比较基线时走完整平台检查。
 
 仅改动 Spark 连接器依赖脚本 `engines/spark-workflow/spark_dependencies.py` 的 PR 和主线推送，Platform consistency 执行空白和直接登记预检。Spark Workflow、镜像与实库继续独立选路。Execution Online 仅在其 Make 入口读取或导入该脚本时因它启动。缺少基线时保留完整验证。
+
+PR 和主线推送中，Iceberg 读表 Online 脚本及其测试、专属申请人和审核人的权限字面量清单，按 Iceberg 专项验证，可随附接入验收清单。GeoPython 仅改 `_focal_moments` 函数体、专用 `_focal_kernel_sum` 和同文件组的计算测试时，执行栅格血缘、邻域与加权统计准备测试，保留独立完整 GDAL 回归。两类合批取并集，在同一 Platform 作业内共用 Online 登记、分派和 System 夹具全包测试。身份绑定、公共函数、签名、文件增删或范围不明均保留完整检查。权限清单变化仍需直接核验相应角色，专项不代替 Hosted 验收。
 
 PR 和主线推送仅改 GeoPython 的栅格直方图函数体及其专用分箱辅助函数时，可同时修改同一计算测试文件中的测试和栅格算子契约。Platform consistency 校验改动的文档、执行栅格工作流和容量入口的确定性测试。GDAL 执行完整的栅格计算与算子元数据测试文件，覆盖名称不含直方图的间接用例。公共签名、注册、共享函数、夹具、其他文件或无法判定的差异保留完整检查。
 

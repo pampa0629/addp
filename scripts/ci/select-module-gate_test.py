@@ -2231,6 +2231,8 @@ class SelectModuleGateTest(unittest.TestCase):
             ("common-frontend/components/Map.vue", False),
             ("docs/acceptance.md", False),
             ("service/backend/internal/service/map_service.go", True),
+            ("system/backend/cmd/online-test-fixture/main.go", False),
+            ("system/backend/cmd/server/main.go", True),
             ("system/backend/internal/migration/sql/map_publish.up.sql", True),
             ("common/infra/bootstrap/startup.go", True),
             ("common/authorization/cmd/manifest/production_owners.go", False),
@@ -2256,6 +2258,9 @@ class SelectModuleGateTest(unittest.TestCase):
             events.append((path, {
                 **event, "ADDP_CI_EVENT": "schedule", "ADDP_CI_SCHEDULE_BASE": event["ADDP_CI_BEFORE"],
             }, selected))
+        self.write("system/backend/cmd/online-test-fixture/main.go", "package main\n")
+        mixed = self.push("system/backend/internal/service/grant.go")
+        events.append(("mixed fixture and System service", mixed, True))
         for event in ("schedule", "workflow_dispatch"):
             events.append((event, {**events[0][1], "ADDP_CI_EVENT": event}, True))
 
