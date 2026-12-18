@@ -454,3 +454,33 @@ func TestIndexReadUsesExactMappingAndRetainsMetadata(t *testing.T) {
 		t.Fatal("wildcard acquired index read")
 	}
 }
+
+func TestKeyspaceReadUsesExactMappingAndRetainsMetadata(t *testing.T) {
+	item := models.MetaItem{ID: 1, TenantID: 7, EngineID: 14, NodeID: 9, Name: "keyspace", FullName: "keyspace", ItemType: "keyspace", Fingerprint: commonModels.GenerateItemFingerprint(14, "keyspace"), Attributes: models.JSONMap(metaattr.BuildAttributes(metaattr.DataItemAttributesInput{Layout: "single", DataType: datatype.Unknown}))}
+	project := func() *authorizationfacts.AuthorizationFacts {
+		f, err := projectDataItemAuthorizationFacts(item, time.Now(), func(tenant, engine, id uint) (models.MetaNode, error) {
+			return models.MetaNode{ID: id, TenantID: tenant, EngineID: engine, NodeType: "server"}, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	if project().KeyspaceRead != nil {
+		t.Fatal("unconfirmed keyspace")
+	}
+	item.Attributes = models.JSONMap(metaattr.BuildAttributes(metaattr.DataItemAttributesInput{Layout: "single", DataType: datatype.KeyValue}))
+	f := project()
+	if f.SingleRead() == nil || f.Boundary.MetadataTarget == nil || f.SingleRead().BoundaryHash == *f.BoundaryHash || !plugin.IsExactKeyspacePath(f.SingleRead().NativeTarget) {
+		t.Fatalf("keyspace facts %+v", f)
+	}
+	f.KeyspaceRead.NativeTarget = plugin.KeyspacePath(15)
+	if f.Validate() == nil {
+		t.Fatal("different engine accepted")
+	}
+	item.Name, item.FullName = "prefix", "prefix"
+	item.Fingerprint = commonModels.GenerateItemFingerprint(14, item.Name)
+	if project().SingleRead() != nil {
+		t.Fatal("prefix acquired read")
+	}
+}

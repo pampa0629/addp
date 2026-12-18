@@ -181,3 +181,10 @@ func (r *PreviewRegistry) Providers() []string {
 func sanitizeEngineType(engineType string) string {
 	return strings.ToLower(strings.TrimSpace(engineType))
 }
+
+func (req *PreviewRequest) checkNativeItemRead(ctx context.Context) error {
+	if req.CheckNativeTableRead == nil {
+		return ErrSourceAuthorizationRequired
+	}
+	return req.CheckNativeTableRead(ctx, req.ProviderPath)
+}

@@ -97,7 +97,7 @@ const mysqlCurrentSourceReadRulesSQL = mysqlSourceSubjectInput + sourceReadSubje
  CASE WHEN NOT EXISTS (SELECT 1 FROM current_source) THEN 'source_unavailable'
       WHEN NOT EXISTS (SELECT 1 FROM system.engines e WHERE e.tenant_id=input.tenant_id AND e.id=t.engine_id
         AND e.lifecycle_state='active' AND (e.engine_type='iceberg_rest')=t.iceberg AND (NOT t.parquet OR e.engine_type='minio') AND (t.action='metadata_read' OR
-        ((t.term='index')=(e.engine_type='elasticsearch') AND (NOT t.exact_nfs_read OR e.engine_type='nfs') AND (t.term<>'file' OR IF(t.table_file,e.engine_type='hdfs',e.engine_type IN ('ftp','nfs'))) AND (t.term<>'object' OR e.engine_type IN ('minio','rustfs'))))) THEN 'target_unavailable'
+        ((t.term='index')=(e.engine_type='elasticsearch') AND (t.term='keyspace')=(e.engine_type='redis') AND (NOT t.exact_nfs_read OR e.engine_type='nfs') AND (t.term<>'file' OR IF(t.table_file,e.engine_type='hdfs',e.engine_type IN ('ftp','nfs'))) AND (t.term<>'object' OR e.engine_type IN ('minio','rustfs'))))) THEN 'target_unavailable'
       WHEN d.position IS NOT NULL THEN 'grant' ELSE 'no_grant' END AS reason
  FROM targets t CROSS JOIN input LEFT JOIN deadlines d ON d.position=t.position
 ) SELECT position,observed_at,reason,CASE WHEN reason='grant' THEN expires_at END AS expires_at
