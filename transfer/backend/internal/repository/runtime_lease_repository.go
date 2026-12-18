@@ -23,10 +23,12 @@ import (
 var ErrRuntimeLeaseLost = errors.New("continuous runtime lease lost")
 
 type RuntimeLeaseClaim struct {
-	Task          models.TransferTask
-	Execution     commonExecution.TaskExecution
-	Lease         models.RuntimeLease
-	CDCClaimProof string `json:"-"`
+	Task      models.TransferTask
+	Execution commonExecution.TaskExecution
+	Lease     models.RuntimeLease
+	// LocalDeadline bounds a delayed claim response using the local monotonic clock.
+	LocalDeadline time.Time `json:"-"`
+	CDCClaimProof string    `json:"-"`
 }
 
 func RuntimeClaimProofHash(proof string) string {
@@ -142,6 +144,8 @@ func (r *RuntimeLeaseRepository) ClaimNext(ctx context.Context, owner string, du
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
+		// Measure only the confirmed lease window, excluding queue and lock waits.
+		clockStart := time.Now()
 		now, clockErr := commonExecution.DatabaseNow(tx)
 		if clockErr != nil {
 			return clockErr
@@ -158,12 +162,15 @@ func (r *RuntimeLeaseRepository) ClaimNext(ctx context.Context, owner string, du
 			TaskID: taskID, ExecutionID: execution.ExecutionID, OwnerInstanceID: owner,
 			LeaseUntil: now.Add(duration), HeartbeatAt: now, FencingToken: token, ClaimedAt: claimedAt,
 		}
+		// A rollback can leave the same execution, owner and token available
+		// for another claim. Bind reconciliation to this invocation alone.
+		nonce := uuid.NewString()
+		hash := RuntimeClaimProofHash(nonce)
+		lease.ClaimProofHash = &hash
 		var proof string
 		if planner.IsDatabaseCDCTaskConfig(task.Config) {
 			lease.LeaseUntil = now.Add(min(duration, 30*time.Second))
-			proof = uuid.NewString()
-			hash := RuntimeClaimProofHash(proof)
-			lease.ClaimProofHash = &hash
+			proof = nonce
 		}
 		if err == nil {
 			lease.ID = existing.ID
@@ -197,11 +204,23 @@ func (r *RuntimeLeaseRepository) ClaimNext(ctx context.Context, owner string, du
 		if err := appendContinuousRuntimeEvent(tx, task, execution, lease, commonExecution.EventInput{Kind: "started"}, true); err != nil {
 			return err
 		}
-		claim = &RuntimeLeaseClaim{Task: task, Execution: execution, Lease: lease, CDCClaimProof: proof}
+		claim = &RuntimeLeaseClaim{Task: task, Execution: execution, Lease: lease, CDCClaimProof: proof,
+			LocalDeadline: clockStart.Add(lease.LeaseUntil.Sub(now)),
+		}
 		claim.Execution.Status = commonExecution.ExecutionStatusRunning
 		claim.Execution.Metadata = metadata
 		return nil
 	})
+	if err != nil && claim != nil {
+		// All statements completed but COMMIT was not acknowledged. No
+		// runner received this claim. Preserve the error and never replay.
+		check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if checkErr := r.closeUndeliveredClaim(check, *claim); checkErr != nil {
+			return nil, errors.Join(err, fmt.Errorf("confirm undelivered continuous claim: %w", checkErr))
+		}
+		return nil, err
+	}
 	return claim, err
 }
 
@@ -479,7 +498,7 @@ func (r *RuntimeLeaseRepository) Renew(ctx context.Context, taskID uint, owner s
 	if taskID == 0 || owner == "" || token == 0 || duration <= 0 {
 		return ErrRuntimeLeaseLost
 	}
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return commonExecution.RunLeaseRenewal(ctx, r.db, func(tx *gorm.DB) error {
 		var task models.TransferTask
 		// Renewal only reads the task. SHARE still serializes pause, stop,
 		// approval changes and cleanup without blocking an in-flight batch.
@@ -504,13 +523,14 @@ func (r *RuntimeLeaseRepository) Renew(ctx context.Context, taskID uint, owner s
 		if err != nil {
 			return err
 		}
-		if limit, ok := ctx.Deadline(); ok && lease.ClaimProofHash != nil {
-			duration = min(duration, time.Until(limit))
-			if duration <= 0 {
+		remaining := duration
+		if limit, ok := ctx.Deadline(); ok {
+			remaining = min(duration, time.Until(limit))
+			if remaining <= 0 {
 				return ErrRuntimeLeaseLost
 			}
 		}
-		leaseUntil := now.Add(duration)
+		leaseUntil := now.Add(remaining)
 		query := tx.Model(&lease)
 		if tx.Dialector.Name() == "sqlite" {
 			query = query.Where("lease_until > ?", now)

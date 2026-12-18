@@ -2,12 +2,14 @@ package mysql
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/addp/common/infra/database"
+	driver "github.com/go-sql-driver/mysql"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -191,6 +193,34 @@ func TestPrimaryBatchSQL(t *testing.T) {
 				(q == write && !strings.HasPrefix(sql, "UPDATE "+table+" SET ")) {
 				t.Fatalf("%s: %s %v", version, sql, q.Error)
 			}
+		}
+	}
+}
+
+func TestOceanBaseRollbackRequired(t *testing.T) {
+	dial, err := Dialector(database.Config{DBName: "common"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := dial.(*platformDialector)
+	state := [5]byte{'2', '5', '0', '0', '0'}
+	rollback := &driver.MySQLError{Number: 6002, SQLState: state, Message: "transaction needs rollback"}
+	d.ServerVersion = "8.0.46"
+	if d.RequiresTransactionRollback(rollback) {
+		t.Fatal("native MySQL matched OceanBase rollback")
+	}
+	d.ServerVersion = "5.7.25-OceanBase_CE-v4.4.2.1"
+	if !d.RequiresTransactionRollback(fmt.Errorf("lock: %w", rollback)) {
+		t.Fatal("missed wrapped OceanBase rollback")
+	}
+	for _, other := range []error{
+		errors.New(rollback.Error()),
+		&driver.MySQLError{Number: 6002},
+		&driver.MySQLError{Number: 1205, SQLState: state},
+		&driver.MySQLError{Number: 1213, SQLState: state},
+	} {
+		if d.RequiresTransactionRollback(other) {
+			t.Fatalf("matched %v", other)
 		}
 	}
 }
