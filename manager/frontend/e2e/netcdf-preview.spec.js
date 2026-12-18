@@ -189,6 +189,42 @@ async function openGlobeFixture(page, depth = [400, 400.010009765625], compare =
   return { selections, batches, shaderErrors, treeReads, get state() { return state }, get lastPoint() { return lastPoint } }
 }
 
+for (const outcome of ['online', 'offline', 'error']) {
+  test(`cold file URL overlaps ancestors with engine loading and gates preview (${outcome})`, async ({ page }) => {
+    const fixture = await openGlobeFixture(page)
+    const globe = page.getByRole('button', { name: '3D globe' })
+    await expect(globe).toBeVisible()
+    const engines = Promise.withResolvers()
+    const reads = []
+    let engineRequests = 0
+    await page.route('**/manager/engines', async route => {
+      engineRequests++
+      await engines.promise
+      if (outcome === 'online') return route.fallback()
+      if (outcome === 'error') return route.fulfill({ status: 403, json: { error: 'denied' } })
+      return route.fulfill({ json: { data: [{ id: 14, name: 'Mantle fixture', engine_type: 'nfs', lifecycle_state: 'active', connection_status: 'offline' }] } })
+    })
+    page.on('request', request => {
+      const url = new URL(request.url())
+      if (url.pathname.endsWith('/manager/preview')) reads.push(url.searchParams.get('locator'))
+    })
+    try {
+      await page.reload()
+      await expect.poll(() => engineRequests).toBe(1)
+      await expect.poll(() => fixture.treeReads).toEqual([['ancestors', 'true'], ['ancestors', 'true']])
+      await expect(page.getByTestId('data-explorer')).toHaveAttribute('data-engine-load-state', 'loading')
+      expect(reads).toEqual([])
+    } finally {
+      engines.resolve()
+    }
+    if (outcome === 'online') await expect(globe).toBeVisible()
+    if (outcome === 'offline') await expect(page.locator('.engine-unavailable-panel')).toBeVisible()
+    if (outcome === 'error') await expect(page.getByTestId('data-explorer')).toHaveAttribute('data-engine-load-state', 'error')
+    expect(reads).toEqual(outcome === 'online' ? ['addp://engine/14/path/mantle.nc?type=file&item_id=31'] : [])
+    expect(engineRequests).toBe(1)
+  })
+}
+
 test('depth profile uses the exact grid column, updates the globe on click and follows the original layers', async ({ page }) => {
   const fixture = await openGlobeFixture(page)
   await page.getByRole('button', { name: '3D globe' }).click()
