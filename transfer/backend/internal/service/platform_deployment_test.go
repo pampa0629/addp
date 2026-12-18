@@ -21,6 +21,7 @@ func TestInstalledTransferApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = pool.Close() })
+	t.Run("cdc_target_approval", func(t *testing.T) { checkCDCTargetApprovalAndClaim(t, db) })
 	svc, task := seedStoredApprovalTask(t, db)
 	checkApprovalConsumption(t, db, svc, task)
 }
