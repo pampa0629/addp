@@ -81,6 +81,11 @@ func (r *TaskRepository) WithCDCTargetWrite(ctx context.Context, task *models.Tr
 		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Where("id = ? AND tenant_id = ?", task.ID, task.TenantID).Take(&current).Error; err != nil {
 			return err
 		}
+		// A pause or stop can commit after the worker obtained its connection
+		// but before this batch acquired the task lock.
+		if current.DesiredState != models.TaskDesiredStateRunning {
+			return ErrRuntimeLeaseLost
+		}
 		return WithLockedCDCTargetWrite(ctx, tx, &current, task, engineID, operation)
 	})
 }
