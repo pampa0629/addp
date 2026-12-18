@@ -2909,6 +2909,33 @@ class SelectModuleGateTest(unittest.TestCase):
         mixed = self.commit("agent/backend/worker.py")
         self.assertTrue(MODULE.select_module(self.repository, "agent", mixed)[0])
 
+    def test_connect_filters_only_unrelated_make_recipes(self):
+        makefile = ("test-platform-checks:\n\t@$(MAKE) test-format-documentation\n"
+                    "test-transfer-connect-management:\n\t@bash scripts/test/transfer-connect-management-gate.sh\n")
+        self.base = self.commit("Makefile", makefile)["ADDP_CI_HEAD"]
+        output = self.repository / ".git" / "selection"
+
+        def check(event, expected, key="connect", **settings):
+            output.write_text("")
+            env = {k: v for k, v in os.environ.items() if not k.startswith("ADDP_CI_")}
+            env.update(event, ADDP_CI_BEFORE=self.base, ADDP_CI_OUTPUT_KEY=key, GITHUB_OUTPUT=str(output))
+            env.update(settings)
+            subprocess.run(["bash", str(SCRIPT.with_name("select-gate-by-paths.sh")),
+                            "Connect CDC authorization", "Makefile", "transfer/connect/*"],
+                           cwd=self.repository, env=env, check=True, capture_output=True)
+            self.assertEqual(output.read_text().strip(), f"{key}={expected}")
+
+        platform = makefile.replace("test-format-documentation", "test-book")
+        unrelated = self.commit("Makefile", platform)
+        check(unrelated, "false")
+        check(unrelated, "false", ADDP_CI_EVENT="push", GITHUB_REF="refs/heads/main")
+        check(unrelated, "true", key="run")
+        check(unrelated, "true", ADDP_CI_FORCE="true")
+        check(self.commit("Makefile", platform.replace("management-gate.sh", "other-gate.sh")), "true")
+        check(self.commit("Makefile", "SHELL := /bin/bash\n" + platform), "true")
+        self.write("Makefile", platform)
+        check(self.commit("transfer/connect/Dockerfile"), "true")
+
     def test_platform_go_and_connect_selection_runs_before_runner_allocation(self) -> None:
         workflow = (SCRIPT.resolve().parents[2] / ".github/workflows/platform-ci.yml").read_text()
         step = workflow.split("      - name: Select affected jobs\n", 1)[1].split("\n      - name:", 1)[0]

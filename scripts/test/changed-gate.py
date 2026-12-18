@@ -1508,6 +1508,12 @@ def main() -> int:
                 # Only the Connect path selector uses this output. Forced runs
                 # never reach this branch. Keep all other matching paths.
                 base, head = args.runtime_paths
+                if "Makefile" in files:
+                    changes = scoped_make_changes(repository, base, head)
+                    if changes and not make_targets_read_changes(
+                        repository, ("test-transfer-connect-management",), changes
+                    ):
+                        files.remove("Makefile")
                 if "connect-cdc-authorization" in unchanged_platform_consumers(repository, base, head, files):
                     files.remove(".github/workflows/platform-ci.yml")
                 if "scripts/test/changed-gate.py" in files:
