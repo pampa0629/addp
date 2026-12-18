@@ -64,7 +64,7 @@ func (v *IndependentGrantTargetVerifier) VerifyIndependentReadTarget(ctx context
 		return 0, commonapi.ErrForbidden
 	}
 	objectEngine := engine.EngineType == "minio" || engine.EngineType == "rustfs" || engine.EngineType == "s3"
-	if (engine.EngineType == "elasticsearch") != engineplugin.IsExactIndexPath(path) {
+	if (engine.EngineType == "redis") != engineplugin.IsExactKeyspacePath(path) || (engine.EngineType == "elasticsearch") != engineplugin.IsExactIndexPath(path) {
 		return 0, commonapi.ErrForbidden
 	}
 	if identity.SingleTableFile != (engine.EngineType == "hdfs") {
@@ -88,7 +88,7 @@ func (v *IndependentGrantTargetVerifier) VerifyIndependentReadTarget(ctx context
 			return 0, commonapi.ErrBadRequest
 		}
 	} else if entry == nil || entry.Role != engineplugin.EngineCatalogRoleLeaf ||
-		(entry.Kind != engineplugin.EngineCatalogKindTable && entry.Kind != engineplugin.EngineCatalogKindCollection && !(entry.Kind == "index" && engine.EngineType == "elasticsearch") && !(file && (entry.Kind == engineplugin.EngineCatalogKindFile || entry.Kind == engineplugin.EngineCatalogKindObject))) || entry.Term != entry.Kind {
+		(entry.Kind != engineplugin.EngineCatalogKindTable && entry.Kind != engineplugin.EngineCatalogKindCollection && !(entry.Kind == engineplugin.EngineCatalogTermKeyspace && engine.EngineType == "redis") && !(entry.Kind == "index" && engine.EngineType == "elasticsearch") && !(file && (entry.Kind == engineplugin.EngineCatalogKindFile || entry.Kind == engineplugin.EngineCatalogKindObject))) || entry.Term != entry.Kind {
 		return 0, commonapi.ErrBadRequest
 	}
 	actual, actualErr := shared.EncodeSharingTarget(entry.Path)

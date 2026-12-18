@@ -35,7 +35,13 @@ func TestIntegrationRedisPreview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	listReq := &PreviewRequest{Engine: &models.Engine{ID: 42, EngineType: "redis", ConnectionInfo: c}, EnginePlugin: p, ProviderPath: path, Page: 1, PageSize: 100, ItemType: "keyspace", KeyValueOptions: plugin.KeyValueReadOptions{Prefix: "addp:sample:counter"}}
+	check := func(_ context.Context, target plugin.EngineCatalogPath) error {
+		if target.EngineID != 42 || !plugin.IsExactKeyspacePath(target) {
+			t.Fatalf("unexpected Redis target %+v", target)
+		}
+		return nil
+	}
+	listReq := &PreviewRequest{Engine: &models.Engine{ID: 42, EngineType: "redis", ConnectionInfo: c}, EnginePlugin: p, CheckNativeTableRead: check, ProviderPath: path, Page: 1, PageSize: 100, ItemType: "keyspace", KeyValueOptions: plugin.KeyValueReadOptions{Prefix: "addp:sample:counter"}}
 	list, err := provider.Preview(ctx, listReq)
 	if err != nil || list.Keyspace == nil || len(list.Keyspace.Keys) != 1 || list.Keyspace.Keys[0].Name.Value != "addp:sample:counter" {
 		t.Fatalf("Manager prefix was not passed to Redis: %v %v", list, err)
@@ -48,7 +54,7 @@ func TestIntegrationRedisPreview(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		req := &PreviewRequest{Engine: &models.Engine{ID: 42, EngineType: "redis", ConnectionInfo: c}, EnginePlugin: p, ProviderPath: path, Page: 1, PageSize: 1, ItemType: "keyspace", KeyValueOptions: plugin.KeyValueReadOptions{Key: name}}
+		req := &PreviewRequest{Engine: &models.Engine{ID: 42, EngineType: "redis", ConnectionInfo: c}, EnginePlugin: p, CheckNativeTableRead: check, ProviderPath: path, Page: 1, PageSize: 1, ItemType: "keyspace", KeyValueOptions: plugin.KeyValueReadOptions{Key: name}}
 		value, err := provider.Preview(ctx, req)
 		if err != nil || value.Mode != PreviewModeKeyValue || value.KeyValue == nil || len(value.Fields) != 0 || len(value.Columns) != 0 {
 			t.Fatalf("native Manager result %s: %v", key, err)

@@ -376,6 +376,50 @@ func TestCatalogFulfillmentServiceAgainstMySQL(t *testing.T) {
 			check(false)
 		}
 	})
+	t.Run("Redis keyspace read and metadata visibility", func(t *testing.T) {
+		path := engineplugin.KeyspacePath(89)
+		facts := keyspaceReadFacts(t, path)
+		metadata, err := facts.MetadataBinding()
+		if err != nil {
+			t.Fatal(err)
+		}
+		current := facts.KeyspaceRead
+		source := userProvenance{PrincipalID: confirmer.PrincipalID, MembershipID: confirmer.MembershipID, AuthorizationVersion: confirmer.AuthorizationVersion}
+		operator, reason := actorFor(50001), "read Redis keyspace"
+		for _, root := range []bool{false, true} {
+			target := path
+			grant := sourceGrant{RequestID: uuid.New(), ApprovalMode: approvalModeIndependent, TenantID: 7, EngineID: int64(path.EngineID),
+				RecipientType: "user", RecipientID: confirmer.PrincipalID, Action: shared.SourceAccessRead, ExpiryMode: shared.SharingExpiryUntilRevoked, Reason: &reason,
+				OperatorPrincipalID: operator.PrincipalID, OperatorMembershipID: operator.MembershipID, OperatorAuthorizationVersion: operator.AuthorizationVersion}
+			if root {
+				target.Segments = target.Segments[:1]
+				recursive := true
+				grant.NodeRecursive = &recursive
+			} else {
+				grant.ItemFingerprint, grant.BoundaryHash = current.ItemFingerprint, current.BoundaryHash
+			}
+			grant.CatalogPath, err = json.Marshal(target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := repo.transaction(ctx, func(tx *Repository) error { return tx.insertSourceGrant(ctx, &grant) }); err != nil {
+				t.Fatal(err)
+			}
+			check := func(active bool) {
+				t.Helper()
+				rules, err := repo.queryCurrentSourceRules(ctx, sourceReadRequest{TenantID: 7, Source: source, Action: shared.SourceAccessRead},
+					[]engineplugin.EngineCatalogPath{path, path}, []sourceRuleTarget{{Binding: *current, Action: shared.SourceAccessRead}, {Binding: metadata, WholeReadHash: current.BoundaryHash, Action: shared.SourceAccessMetadataRead}})
+				if err != nil || len(rules.Targets) != 2 || rules.Targets[0].Covered != active || rules.Targets[1].Covered != active {
+					t.Fatalf("root=%v active=%v: %+v, %v", root, active, rules, err)
+				}
+			}
+			check(true)
+			if _, err := svc.RevokeGrant(ctx, RevokeGrantInput{Actor: operator, EngineID: grant.EngineID, RequestID: grant.RequestID, Reason: "withdraw Redis read"}); err != nil {
+				t.Fatal(err)
+			}
+			check(false)
+		}
+	})
 	t.Run("Elasticsearch index read and metadata visibility", func(t *testing.T) {
 		path := engineplugin.IndexItemPath(88, "orders.v1")
 		sibling := engineplugin.IndexItemPath(88, "orders.v2")
