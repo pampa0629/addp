@@ -150,6 +150,12 @@ func (e *Executor) submitTaskProviderStep(ctx context.Context, step *models.Step
 		if resp.StatusCode >= 400 && resp.StatusCode < 500 {
 			result.ErrorCode = "orchestrator.execution.dispatch_rejected"
 		}
+		// Evict only the rejected credential for future reads. This step is never re-submitted.
+		if resp.StatusCode == http.StatusUnauthorized {
+			if invalidator, ok := e.serviceTokens.(commonClient.ServiceTokenInvalidator); ok {
+				invalidator.InvalidateToken(uint(tenantID), token)
+			}
+		}
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 			result.ErrorCode = "orchestrator.execution.dispatch_denied"
 		}

@@ -41,11 +41,11 @@ Inference 是 ADDP 统一 AI 推理 owner。正式契约见 [AI 推理接口规�
 "$INFERENCE_BINARY" model-package stage-platform "$PACKAGE" "$APPROVED_SHA256" "$PYTHON"
 ```
 
-- `verify` 只检查本地包，支持 RGB 二分类及[显式声明实例标记的模型包](<../docs/spec/addp AI推理接口规范.md#语义分割执行核验>)，ZIP 上限 128 MiB。验证压缩包摘要、清单、成员摘要、来源及许可字段、ONNX 自包含性和图签名，使用合成样本核对各通道原始输出。绝对和相对容差均为 0.0001，试算和入库共用两分钟预算。失败时不启用任何模型。
+- `verify` 只检查本地包，支持 RGB 二分类、[显式声明实例标记的模型包](<../docs/spec/addp AI推理接口规范.md#语义分割执行核验>)和[离线旋转框检测包](<../docs/spec/addp AI推理接口规范.md#离线旋转框检测包>)，ZIP 上限 128 MiB。验证压缩包摘要、清单、成员摘要、来源及许可字段、ONNX 自包含性和图签名，使用合成样本核对各通道原始输出。绝对和相对容差均为 0.0001，试算和入库共用两分钟预算。失败时不启用任何模型。
 - `PYTHON` 是运维预置的隔离解释器绝对路径。已测 Python 3.12、numpy 1.26.4、onnx 1.18.0、protobuf 7.37.0、onnxruntime 1.30.0。通用 Inference 镜像不带这些依赖。CPU 检查进程只接收包内容和固定校验程序，不继承存储凭据。进程隔离参数不提供系统级网络或内存限制，部署方应限制外网访问及资源用量。无模型任务的普通启动不依赖该环境。
 - `stage-platform` 重新完成全部校验后才使用[平台对象存储配置](../docs/spec/configuration/部署环境与密钥.md)。要求显式提供 MINIO_ENDPOINT、MINIO_ROOT_USER、MINIO_ROOT_PASSWORD，凭据由部署系统注入并限制在所需管理范围。使用专用私有桶，首期只支持无桶策略、通过身份授权的配置。无法核实、存在自定义桶策略或条件创建冲突时均拒绝写入。确认部署后端支持条件创建。新包使用 `If-None-Match: *` 单次写入 `inference` 区域下的 `platform/models/<整包 SHA-256>.zip`。同版本只读校验。回读失败保留现场，核查后再试，禁止覆盖。
 - 包根目录只允许 `manifest.json`、`model.onnx`、`smoke.rgb`、`smoke.json`、`LICENSE.txt`、`NOTICE.txt`、`MODEL_CARD.md`、`README.md`、`SHA256SUMS`。清单 files 列出除清单自身和摘要表外的文件，摘要表另含清单。字段与实际校验见[CPU 检查程序](backend/internal/modelpackage/probe.py)。不解压到文件系统，不执行包内代码。
-- 本地复核可显式设置 ADDP_TEST_MODEL_ARCHIVE、ADDP_TEST_MODEL_SHA256、ADDP_TEST_MODEL_PYTHON 并运行 `make test-module MODULE=inference GO_ONLY=1`。测试仅使用内存存储，不执行真实预置。部署验收须另核真实对象存储、授权、冷启动和版本绑定。
+- 本地复核可显式设置 ADDP_TEST_MODEL_ARCHIVE、ADDP_TEST_MODEL_SHA256、ADDP_TEST_MODEL_PYTHON 并运行 `make test-module MODULE=inference GO_ONLY=1`。旋转检测包另设 `ADDP_TEST_MODEL_OPERATION=oriented_detection`。测试仅使用内存存储，不执行真实预置。部署验收须另核真实对象存储、授权、冷启动和版本绑定。
 
 ## 启用本机 CPU 推理
 

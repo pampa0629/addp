@@ -3,7 +3,7 @@ import { managerAuthContext } from './managerAuthContext.js'
 const locator = 'addp://engine/39/path/addp-demo/media/demo.png?type=object&item_id=1201'
 const rootLocator = 'addp://engine/39/path/?type=service&node_id=200'
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII=', 'base64')
-async function install(page, denied = false) {
+async function install(page, denied = false, pixels = png) {
   const requests = []
   const engine = { id: 39, name: 'Business RustFS', engine_type: 'rustfs', lifecycle_state: 'active', connection_status: 'online' }
   const item = { id: locator, locator, label: 'demo.png', type: 'object', path: 'addp-demo/media/demo.png', children: [], metadata: { item_id: 1201, data_type: 'media', format: 'png' } }
@@ -25,7 +25,7 @@ async function install(page, denied = false) {
       const auth = route.request().headers().authorization
       requests.push(auth || null)
       if (denied || auth !== 'Bearer addp_at_image_user') return route.fulfill({ status: 401, json: { error: 'Unauthorized' } })
-      return route.fulfill({ contentType: 'image/png', body: png })
+      return route.fulfill({ contentType: 'image/png', body: pixels })
     }
     return json({})
   })
@@ -50,4 +50,27 @@ test('PNG denied stream shows failure without bare-image fallback or retry', asy
   await expect(page.locator('.image-preview .placeholder')).toContainText('解码失败')
   await expect(page.getByRole('img', { name: 'media/demo.png', exact: true })).toHaveCount(0)
   expect(requests).toEqual(['Bearer addp_at_image_user'])
+})
+
+test('large image fits the panel without cropping or changing its aspect ratio', async ({ page }) => {
+  const pixels = await page.evaluate(() => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 900
+    canvas.height = 1800
+    return canvas.toDataURL().split(',')[1]
+  })
+  await install(page, false, Buffer.from(pixels, 'base64'))
+  await page.goto(`/data-explorer?locator=${encodeURIComponent(locator)}`)
+  const image = page.locator('.image-wrapper img')
+  await expect.poll(() => image.evaluate(el => el.naturalHeight)).toBe(1800)
+  for (const height of [1440, 600]) {
+    await page.setViewportSize({ width: 1440, height })
+    await expect.poll(() => image.evaluate(el => {
+      const panel = el.closest('.preview-content')
+      const wrapper = el.parentElement
+      return wrapper.clientHeight >= panel.clientHeight - 50 &&
+        el.clientHeight === wrapper.clientHeight && Math.abs(2 * el.clientWidth - el.clientHeight) <= 1
+    })).toBe(true)
+    await expect(image).toBeInViewport({ ratio: 1 })
+  }
 })

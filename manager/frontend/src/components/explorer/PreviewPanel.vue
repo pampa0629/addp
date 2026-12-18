@@ -3317,6 +3317,7 @@ const handleNavigate = (path) => {
 }
 
 .preview-content {
+  --addp-preview-text-max-height: none;
   flex: 1;
   min-height: 0;
   overflow: hidden;

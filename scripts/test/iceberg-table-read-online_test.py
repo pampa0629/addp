@@ -101,16 +101,25 @@ class IcebergHostedTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "storage lease"):
                 runner.probe_develop(security, user, sample)
 
-    def test_prior_execution_reports_original_visibility_without_retaining_values(self):
+    def test_prior_execution_must_keep_audit_and_deny_delivery(self):
         def get(method, path, expected):
-            self.assertIn(path, ("/api/v1/develop/executions/id", "/api/v1/develop/executions/id/result"))
-            rows = [] if path.endswith("/result") else [runner.FIELD_VALUES]
-            return SimpleNamespace(status=200, payload=dict(execution_id="id", status="success", rows=rows))
-        report = runner.observe_prior_results(SimpleNamespace(request=get), {"duckdb": {"execution": "id"}})
-        self.assertTrue(report["duckdb"]["history"]["original_visible"])
-        self.assertFalse(report["duckdb"]["current"]["original_visible"])
-        for value in runner.FIELD_VALUES.values():
-            self.assertNotIn(value, json.dumps(report))
+            result = path.endswith("/result")
+            self.assertEqual(expected, (403,) if result else (200,))
+            return SimpleNamespace(status=expected[0], payload=current if result else history)
+
+        user = SimpleNamespace(request=get)
+        baseline = {"duckdb": {"execution": "id"}}
+        audit = dict(execution_id="id", status="success")
+        refusal = dict(error_code="data_protection_required")
+        history, current = audit, refusal
+        report = runner.observe_prior_results(user, baseline)
+        self.assertEqual(report["duckdb"], {"history": dict(http=200, original_visible=False),
+                                           "current": dict(http=403, original_visible=False)})
+        for history, current in ((dict(audit, metadata={"result": {}}), refusal),
+                                 (dict(audit, execution_id="other"), refusal), (audit, audit),
+                                 (audit, dict(refusal, rows=[runner.FIELD_VALUES]))):
+            with self.assertRaises(RuntimeError):
+                runner.observe_prior_results(user, baseline)
 
     def test_projection_rejection_is_not_an_arbitrary_gateway_failure(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, ADDP_ONLINE_SECRET_DIR=directory):

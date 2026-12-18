@@ -63,7 +63,12 @@ type worker struct {
 	in   io.WriteCloser
 	out  io.ReadCloser
 	done chan struct{}
-	info ModelInfo
+	info workerInfo
+}
+
+type workerInfo struct {
+	ModelInfo
+	Targets []string `json:"targets,omitempty"`
 }
 
 func (w *worker) stop() {
@@ -166,12 +171,35 @@ func (c *CPU) start(ctx context.Context, digest string) error {
 	return nil
 }
 
-// Run checks the caller's current binding after waiting and again before
-// using a newly loaded model. A nil window runs the built-in sample.
 func (c *CPU) Run(ctx context.Context, digest string, window *Window, authorize func(context.Context) error) (ModelInfo, []float32, error) {
-	var empty ModelInfo
+	info, result, err := c.run(ctx, digest, window, authorize, false)
+	return info.ModelInfo, result.scores, err
+}
+
+type windowResult struct {
+	scores []float32
+	boxes  []Box
+}
+
+func decodeScores(data []byte) ([]float32, error) {
+	scores := make([]float32, len(data)/4)
+	for i := range scores {
+		value := math.Float32frombits(binary.LittleEndian.Uint32(data[i*4:]))
+		if !(value >= 0 && value <= 1) {
+			return nil, ErrUnavailable
+		}
+		scores[i] = value
+	}
+	return scores, nil
+}
+
+// run checks the caller's current binding after waiting and again before
+// using a newly loaded model. A nil window runs the built-in sample.
+func (c *CPU) run(ctx context.Context, digest string, window *Window, authorize func(context.Context) error, detection bool) (workerInfo, windowResult, error) {
+	var result windowResult
+	var empty workerInfo
 	if !ValidDigest(digest) || c.python == "" || authorize == nil {
-		return empty, nil, ErrUnavailable
+		return empty, windowResult{}, ErrUnavailable
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
@@ -181,18 +209,18 @@ func (c *CPU) Run(ctx context.Context, digest string, window *Window, authorize 
 	case c.slot <- struct{}{}:
 		defer func() { <-c.slot }()
 	case <-ctx.Done():
-		return empty, nil, ctx.Err()
+		return empty, windowResult{}, ctx.Err()
 	case <-c.lifetime.Done():
-		return empty, nil, ErrUnavailable
+		return empty, windowResult{}, ErrUnavailable
 	}
 	if c.lifetime.Err() != nil {
-		return empty, nil, ErrUnavailable
+		return empty, windowResult{}, ErrUnavailable
 	}
 	if err := ctx.Err(); err != nil {
-		return empty, nil, err
+		return empty, windowResult{}, err
 	}
 	if err := authorize(ctx); err != nil {
-		return empty, nil, err
+		return empty, windowResult{}, err
 	}
 	if c.active != nil {
 		select {
@@ -206,55 +234,61 @@ func (c *CPU) Run(ctx context.Context, digest string, window *Window, authorize 
 		c.drop()
 		if err := c.start(ctx, digest); err != nil {
 			if ctx.Err() != nil {
-				return empty, nil, ctx.Err()
+				return empty, windowResult{}, ctx.Err()
 			}
-			return empty, nil, ErrUnavailable
+			return empty, windowResult{}, ErrUnavailable
 		}
 		if err := authorize(ctx); err != nil {
 			c.drop()
-			return empty, nil, err
+			return empty, windowResult{}, err
 		}
 	}
 	info := c.active.info
 	info.Reused = reused
+	// Refuse a different operation before any caller pixels enter the process,
+	// including on a cached model and during a metadata-only check.
+	if detection != (len(info.Targets) != 0) {
+		return empty, windowResult{}, ErrUnavailable
+	}
 	// A new process produces metadata only after its sample has passed.
 	if !reused && window == nil {
-		return info, nil, nil
+		return info, result, nil
 	}
 	var pixels []byte
 	expected := 2
 	if window != nil {
 		if window.Width != info.Width || window.Height != info.Height || len(window.RGB) != 3*info.Width*info.Height {
-			return empty, nil, ErrWindow
+			return empty, windowResult{}, ErrWindow
 		}
 		pixels = window.RGB
 		expected = info.Width * info.Height * 4
-		if info.Instance != nil {
+		if detection {
+			expected = 4 + 4096*28
+		} else if info.Instance != nil {
 			expected *= 2
 		}
 	}
 	data, err := c.active.exchange(ctx, pixels, uint32(expected))
-	if err != nil || len(data) != expected || window == nil && string(data) != "ok" {
+	if err != nil || (window == nil && string(data) != "ok") || (window != nil && !detection && len(data) != expected) {
 		c.drop()
 		if ctx.Err() != nil {
-			return empty, nil, ctx.Err()
+			return empty, windowResult{}, ctx.Err()
 		}
-		return empty, nil, ErrUnavailable
+		return empty, windowResult{}, ErrUnavailable
+	}
+	if window != nil {
+		if detection {
+			result.boxes, err = decodeBoxes(data, info.Targets)
+		} else {
+			result.scores, err = decodeScores(data)
+		}
+		if err != nil {
+			c.drop()
+			return empty, windowResult{}, err
+		}
 	}
 	if err := authorize(ctx); err != nil {
-		return empty, nil, err
+		return empty, windowResult{}, err
 	}
-	if window == nil {
-		return info, nil, nil
-	}
-	scores := make([]float32, expected/4)
-	for i := range scores {
-		value := math.Float32frombits(binary.LittleEndian.Uint32(data[i*4:]))
-		if !(value >= 0 && value <= 1) {
-			c.drop()
-			return empty, nil, ErrUnavailable
-		}
-		scores[i] = value
-	}
-	return info, scores, nil
+	return info, result, nil
 }

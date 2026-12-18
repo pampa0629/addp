@@ -171,6 +171,7 @@ onMounted(() => {
   flex-direction: column;
   gap: 12px;
   height: 100%;
+  min-height: 0;
 }
 
 .controls {
@@ -188,6 +189,12 @@ onMounted(() => {
   gap: 6px;
   font-size: 12px;
   color: var(--el-text-color-secondary);
+}
+
+.map-container,
+.map-placeholder {
+  flex-grow: 1;
+  min-height: 0;
 }
 
 .map-placeholder {
@@ -227,11 +234,12 @@ onMounted(() => {
   border: 1px solid var(--el-border-color-light);
   border-radius: 6px;
   overflow: auto;
-  max-height: 400px;
+  flex: 1 1 auto;
 }
 
 .json-content.collapsed {
-  max-height: 200px;
+  flex: 0 0 auto;
+  max-height: min(30%, 200px);
 }
 
 .truncate-tip {

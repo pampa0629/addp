@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/addp/common/client"
 	execution "github.com/addp/common/execution"
 	"github.com/addp/common/httptrace"
 	"github.com/addp/orchestrator/internal/models"
@@ -173,21 +174,17 @@ func (e *Executor) observeChild(ctx context.Context, step *models.Step, id strin
 		return nil, err
 	}
 	endpoint := replaceTaskProviderEndpoint(provider.TaskStatusEndpoint, "", "", id)
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, provider.ResolvedBaseURL+endpoint, nil)
-	if err != nil {
-		return nil, err
+	if tenant <= 0 {
+		return nil, fmt.Errorf("invalid child execution tenant")
 	}
-	token, err := e.serviceToken(ctx, tenant)
-	if err != nil {
-		return nil, err
-	}
-	request.Header.Set("Authorization", "Bearer "+token)
-	response, err := (&http.Client{Timeout: 10 * time.Second}).Do(request)
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	response, err := client.GetTenantService(ctx, http.DefaultClient, e.serviceTokens, uint(tenant), provider.ResolvedBaseURL+endpoint)
 	if err != nil {
 		return nil, err
 	}
 	defer response.Body.Close()
-	if response.StatusCode >= 400 {
+	if response.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("child status unavailable")
 	}
 	var data map[string]interface{}
