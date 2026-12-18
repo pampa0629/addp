@@ -18858,6 +18858,36 @@ _CIRCLE_WEIGHTED_REFERENCES = {
 
 
 @pytest.mark.parametrize('method', _CIRCLE_WEIGHTED_REFERENCES)
+@pytest.mark.parametrize('weights', [
+    # Same column offsets in separated rows, and a different row with the same count.
+    [[0, 1, 0, 1, 0], [1, 0, 1, 0, 0], [0, 0, 0, 0, 0],
+     [0, 1, 0, 1, 0], [0, 0, 0, 0, 0]],
+    # Exact signed limits and the first larger mass after reducing common factors.
+    [[0, 2**30, 0], [2**30 - 1, 0, 0], [0, 0, 0]],
+    [[0, 2**30, 0], [2**30 - 1, 1, 0], [0, 0, 0]],
+    [[0, 2**62, 0], [2**62 - 1024, 1023, 0], [0, 0, 0]],
+    [[0, 2**62, 0], [2**62 - 1024, 1023, 1], [0, 0, 0]],
+    # Equal positive coefficients remain separate from an adjacent binary64 value.
+    [[0, .5, 0], [math.nextafter(.5, 1.), 0, .5], [0, .125, 0]],
+])
+def test_focal_grouped_weight_positions_and_exact_mass(tmp_path, method, weights):
+    values = np.array([[1e16, -.25, -1e16, 3., -9999.], [1., -9999., 1., .125, 4.],
+                       [-1., .5, 0., -5., 1.], [2., .25, -.25, 1., 0.]])
+    valid = values != -9999.
+    expected = _CIRCLE_WEIGHTED_REFERENCES[method](values, valid, weights)
+    path = create_raster(tmp_path/'grouped.tif', values, crs='EPSG:3857')
+    with raster_workspace():
+        source = raster_load(source_plan(path))
+        for options in [dict(window_size=len(weights)),
+                        dict(window_type='circle_metres', radius_metres=math.sqrt(5) if len(weights) == 5 else 1.)]:
+            result = raster_focal_statistics(source, 1, method=method, weights=weights, **options)
+            ds = gdal.Open(str(result.path))
+            np.testing.assert_array_equal(ds.ReadAsArray(), expected)
+            np.testing.assert_array_equal(ds.GetRasterBand(1).GetMaskBand().ReadAsArray(), np.isfinite(expected)*255)
+            ds = None
+
+
+@pytest.mark.parametrize('method', _CIRCLE_WEIGHTED_REFERENCES)
 def test_focal_circle_weighted_asymmetric_full_oracle_crosses_both_block_axes(tmp_path, monkeypatch, method):
     import operators.raster_compute as c
     rows, columns = np.indices((511, 513))
