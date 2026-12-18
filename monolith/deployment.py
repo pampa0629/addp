@@ -2,6 +2,7 @@
 import argparse
 from datetime import datetime, timezone
 import fcntl
+import gzip
 import hashlib
 import http.client
 import importlib
@@ -348,44 +349,12 @@ def package_release(env):
         wrapper = staging / "addp"
         shutil.copyfile("monolith/addp", wrapper)
         wrapper.chmod(0o755)
-        (staging / "README.md").write_text(
-            """# ADDP 单体离线发行包
-
-在同架构 Linux 主机上准备 Python 3.11+、Bash、OpenSSL、Docker 和 Compose v2。
-首次安装要求独占的空引擎，无容器和数据卷。确认套接字归属后在本目录运行以下命令。
-Jupyter 需要 Docker Engine 28+ 和本机 /var/run/docker.sock。
-
-```bash
-./addp version --verify
-unset DOCKER_CONTEXT
-export DOCKER_HOST=unix:///var/run/docker.sock
-./addp preflight --profile standard
-./addp wizard
-./addp status
-./addp diagnose --json
-```
-
-终端运行 `./addp` 进入菜单。未安装时可安装或从新版目录升级，已安装时可查看状态、
-诊断、启停、管理扩展和切换模式，失败升级可从原站点进入恢复。菜单每次执行一项。
-向导安装完成后站点已启动。`./addp stop` 停止站点，`./addp start` 以单体方式启动，
-`./addp microservices` 在本站点切换至同版本微服务。请保留解包目录和 state 下的站点数据。
-切换前暂停提交并结束在途任务，入口会短暂不可用。先执行 `./addp microservices --check`
-或 `./addp monolith --check`，确认后去掉 `--check`。切换后检查服务和入口，复核业务后再开放。
-失败时执行 `./addp diagnose` 并保留日志。排除故障、停稳任务后，必要时用 `./addp stop`
-停稳本站点再启动原模式。不删除卷，不用升级恢复命令回切。
-`./addp extension <geopython|jupyter|business> install` 用于按需安装独立扩展，
-管理员初始化使用 `./addp iam-prepare` 和 `./addp iam-apply --manifest <文件>`。
-计算引擎和业务扩展保持独立生命周期，未选择的组件不会启动。
-
-升级时先结束任务，停止原站点和所有扩展。把新版解到原站点的同级空目录。
-在新版目录执行 ./addp upgrade --site ../原站点 --check，确认后去掉 --check。
-升级会备份平台卷和 state，新目录接替原路径，旧目录移入旁边的私有备份。
-独立扩展仍需单独备份、启停。失败时保留现场，禁止直接用旧程序连接迁移后的库。
-若升级未完成且已停稳，在原站点路径执行 ./addp restore --backup ../本次备份目录 --check。
-确认后去掉 --check，将以冷备覆盖所有平台卷。恢复后重新进入原路径，执行 ./addp start。
-""",
-            encoding="utf-8",
-        )
+        guide = Path("docs/guide/addp部署和开发步骤.md").read_text(encoding="utf-8")
+        _, start, remainder = guide.partition("<!-- standalone-manual -->")
+        manual, end, _ = remainder.partition("<!-- /standalone-manual -->")
+        require(start and end and manual.strip(), "缺少单体安装运维手册")
+        manual = manual.strip().replace("#### ", "## ").replace("](addp%20IAM", "](docs/guide/addp%20IAM")
+        (staging / "README.md").write_text("# ADDP 单体离线发行包安装运维手册\n\n" + manual + "\n", encoding="utf-8")
         manifest = {
             "schema": "addp.monolith-release/v1",
             **identity,
@@ -1582,7 +1551,7 @@ def diagnosis(stack, rows):
             "port": port, "bound": bound, "ready": reachable, "services": details, "ok": ok}
 
 
-def site_rows(stack):
+def site_rows(stack, *, history=False):
     ids = output("docker", "ps", "-aq", "--no-trunc", "--filter", f"label={LABEL}={stack['name']}").split()
     # Only request operational fields. Neither configuration nor probe logs belong in a report.
     template = ('{"name":{{json (index .Config.Labels "com.docker.compose.service")}},'
@@ -1590,12 +1559,95 @@ def site_rows(stack):
                 '"health":{{if .State.Health}}{{json .State.Health.Status}}{{else}}"none"{{end}},'
                 '"restarts":{{.RestartCount}},"oom":{{.State.OOMKilled}},"exit":{{.State.ExitCode}},'
                 '"ports":{{json .NetworkSettings.Ports}}}')
+    if history:
+        # Project only probe times and exit codes. Never ask Docker for Output.
+        template = ('{"id":{{json .ID}},"probes":[{{if .State.Health}}'
+                    '{{range $i,$v := .State.Health.Log}}{{if $i}},{{end}}'
+                    '{"end":{{json $v.End}},"exit":{{json $v.ExitCode}}}{{end}}{{end}}],'
+                    + template[1:])
     rows = output("docker", "inspect", "--type", "container", "--format", template, *ids) if ids else ""
     return [json.loads(line) for line in rows.splitlines()]
 
 
 def site_report(stack):
     return diagnosis(stack, site_rows(stack))
+
+
+def resource_snapshot(containers):
+    cpus, memory, root = output("docker", "info", "--format",
+                                "{{.NCPU}} {{.MemTotal}} {{.DockerRootDir}}").split(maxsplit=2)
+    result = {"cpus": int(cpus), "memory_bytes": int(memory), "usage": {}, "missing_usage": [],
+              "site_free_bytes": shutil.disk_usage(".").free, "docker_free_bytes": shutil.disk_usage(root).free}
+    if not containers:  # docker stats without IDs would include unrelated containers.
+        return result
+    try:
+        stats = output("docker", "stats", "--no-stream", "--no-trunc", "--format",
+                       "{{.ID}} {{.CPUPerc}} {{.MemPerc}}", *containers, timeout=15, stderr=subprocess.DEVNULL)
+        for line in stats.splitlines():
+            fields = line.split()
+            if len(fields) != 3 or fields[0] not in containers:
+                continue
+            identifier, cpu, mem = fields
+            if all(re.fullmatch(r"[0-9]+(?:[.][0-9]+)?%", v) for v in (cpu, mem)):
+                result["usage"][containers[identifier]] = {"cpu_pct": float(cpu[:-1]), "memory_pct": float(mem[:-1])}
+    except subprocess.SubprocessError:
+        pass  # Report unavailable samples below, never substitute zero.
+    result["missing_usage"] = sorted(set(containers.values()) - result["usage"].keys())
+    return result
+
+
+def diagnostic_bundle(stack):
+    # Use the installed package as the vocabulary, never free-form labels or site configuration.
+    require(stack.get("x-addp-package") == digest(Path("SHA256SUMS")), "站点与诊断清单不匹配")
+    sums = checksums(Path("SHA256SUMS"))
+    for name in ("images.json", "site-version.json"):
+        require(digest(Path(name)) == sums[name], "诊断清单校验失败")
+    version = json.loads(Path("site-version.json").read_text())
+    require(version["platform"] in ("linux/arm64", "linux/amd64") and
+            re.fullmatch(r"[a-f0-9]{40}", version["source_commit"]) and
+            re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", version["version"]), "发行版本信息异常")
+    components = stack["x-addp-components"]
+    require(set(components) <= COMPONENTS.keys(), "未知站点组件")
+    check_service_selection(stack["services"], json.loads(Path("images.json").read_text()), ("core", *components))
+    rows = site_rows(stack, history=True)
+    report = diagnosis(stack, rows)
+    require(len({row["name"] for row in rows}) == len(rows), "发现重复服务，请核查站点容器")
+    services = report["services"]
+    containers = {}
+    for row in rows:
+        name = row["name"]
+        if name not in services:
+            continue
+        item = services[name]
+        require(item["status"] in ("created", "running", "paused", "restarting", "removing", "exited", "dead")
+                and item["health"] in ("starting", "healthy", "unhealthy", "none")
+                and type(item["oom"]) is bool and type(item["exit"]) is int and type(item["restarts"]) is int,
+                "容器诊断字段异常")
+        item["probes"] = [{"end": datetime.fromisoformat(probe["end"]).isoformat(), "exit": int(probe["exit"])}
+                          for probe in row["probes"]]
+        if item["status"] == "running":
+            containers[row["id"]] = name
+    snapshot = {
+        "captured_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "release": {key: version[key] for key in ("platform", "source_commit", "version")},
+        "site": {key: report[key] for key in ("mode", "ok", "components", "bound", "ready", "services")},
+        "upgrade_pending": (STATE / "upgrade-pending").exists(),
+        "installed_extensions": [name for name in EXTENSIONS if (STATE / "extensions" / name / "stack.json").is_file()],
+        "resources": resource_snapshot(containers),
+    }
+    payload = gzip.compress(json.dumps(snapshot, ensure_ascii=False, indent=2).encode())
+    stream = tempfile.NamedTemporaryFile(dir=".", prefix="addp-diagnose-", suffix=".json.gz", delete=False)
+    path = Path(stream.name)
+    try:
+        with stream:
+            stream.write(payload)
+    except (OSError, KeyboardInterrupt):
+        path.unlink()
+        raise
+    print(f"已生成 {path.name}，请先核对内容再按需提供。")
+    if not report["ok"]:
+        print("站点未就绪，请执行 ./addp diagnose 查看详情。", file=sys.stderr)
+        raise SystemExit(1)
 
 
 def diagnose(stack, as_json):
@@ -1663,6 +1715,7 @@ def menu():
                 "7": ("管理独立扩展", ["extension"]),
             })
             print("升级请从新版解包目录进入菜单。")
+        actions["10"] = ("导出脱敏诊断包", ["diagnose", "--bundle"])
     else:
         actions["2"] = ("安装向导", ["wizard"])
         actions["8"] = ("升级已停止的旧站点", ["upgrade", "--site"])
@@ -1726,7 +1779,9 @@ def main():
         command.add_argument("--project", default="addp-mono-" + secrets.token_hex(8))
         command.add_argument("--database", choices=("addp", "addp_test"), default="addp")
     diag = commands.add_parser("diagnose", help="只读检查站点和回环入口")
-    diag.add_argument("--json", action="store_true", help="输出结构化诊断结果")
+    formats = diag.add_mutually_exclusive_group()
+    formats.add_argument("--bundle", action="store_true", help="在站点目录导出脱敏诊断包，包含探针时间和退出码")
+    formats.add_argument("--json", action="store_true", help="输出结构化诊断结果")
     add = commands.add_parser("add", help="Add components to a stopped site")
     add.add_argument("components", choices=tuple(COMPONENTS), nargs="+")
     commands.add_parser("iam-prepare")
@@ -1808,6 +1863,8 @@ def main():
         elif args.command == "version":
             show_version(args, stack)
         elif args.command == "diagnose":
+            if args.bundle:
+                return diagnostic_bundle(stack)
             diagnose(stack, args.json)
         elif args.command in ("monolith", "microservices"):
             change_mode(stack, args.command, args.check, interactive)
