@@ -208,7 +208,7 @@ func (s *QueryExportService) currentExportSession(ctx context.Context, id, tenan
 	if err != nil {
 		return nil, nil, err
 	}
-	original, err := s.executor.GetExecution(ctx, response.SourceRef, tenantID)
+	original, err := s.executor.GetExecution(ctx, response.SourceRef, tenantID, "")
 	if err != nil {
 		return nil, nil, exportartifact.ErrSessionNotFound
 	}
