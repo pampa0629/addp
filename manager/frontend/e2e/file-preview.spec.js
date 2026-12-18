@@ -1,8 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { managerAuthContext } from './managerAuthContext.js'
 
-const locator = 'addp://engine/2/path/example/cache.pdf?type=file&item_id=8'
-
 test('PDF page cache preserves rendered pages without Canvas readback warnings', async ({ page }) => {
   const diagnostics = []
   page.on('console', message => {
@@ -36,7 +34,9 @@ test('PDF page cache preserves rendered pages without Canvas readback warnings',
       })
     }
   })
-  await installBackend(page)
+  const locator = await installBackend(page, 'pdf', {
+    kind: 'pdf', frontend_renderer: 'pdf', preview_material: 'url', url: '/fixture/cache.pdf'
+  })
   await page.goto(`/data-explorer?locator=${encodeURIComponent(locator)}`)
   const preview = page.locator('.pdf-preview')
   const canvas = preview.locator('canvas')
@@ -44,6 +44,8 @@ test('PDF page cache preserves rendered pages without Canvas readback warnings',
   const buttons = preview.locator('.toolbar-left .el-button-group .el-button')
   await expect(preview.locator('.page-info')).toContainText('/ 3')
   await expect(canvas).toBeVisible()
+  await page.setViewportSize({ width: 1280, height: 600 })
+  await expect(preview.locator('.pdf-container')).toBeInViewport({ ratio: 1 })
   await expect.poll(() => page.evaluate(() => window.pdfFixtureRenders)).toEqual([1])
   const first = await canvas.evaluate(element => element.toDataURL())
 
@@ -69,30 +71,63 @@ test('PDF page cache preserves rendered pages without Canvas readback warnings',
   expect(diagnostics).toEqual([])
 })
 
-async function installBackend(page) {
+for (const kind of ['text', 'json', 'geojson']) {
+  test(`${kind} uses available height and keeps long content scrollable`, async ({ page }) => {
+    const values = Array.from({ length: 200 }, (_, index) => index)
+    const geojson = { type: 'Feature', geometry: { type: 'Point', coordinates: [110, 25] }, properties: { values } }
+    const content = kind === 'geojson'
+      ? { kind, geojson, metadata: { source_crs: 'EPSG:4326' } }
+      : { kind, text: JSON.stringify(values, null, 2) }
+    const file = await installBackend(page, kind, content)
+    await page.setViewportSize({ width: 1440, height: 1440 })
+    await page.goto(`/data-explorer?locator=${encodeURIComponent(file)}`)
+    const text = page.locator('.preview-content pre')
+    await expect(text).toContainText('199')
+    if (kind === 'geojson') {
+      const map = page.locator('.geojson-preview .map-container')
+      await expect(map).toBeVisible()
+      expect((await map.boundingBox()).height).toBeGreaterThan(700)
+      await page.locator('.geojson-preview .el-switch').click()
+      await expect(map).toHaveCount(0)
+    }
+    for (const height of [1440, 600]) {
+      await page.setViewportSize({ width: 1440, height })
+      await expect.poll(() => text.evaluate(el => {
+        const panel = el.closest('.preview-content')
+        el.scrollTop = el.scrollHeight
+        return el.scrollTop > 0 && Math.abs(el.getBoundingClientRect().bottom - panel.getBoundingClientRect().bottom) <= 1
+      })).toBe(true)
+    }
+  })
+}
+
+async function installBackend(page, format, content) {
+  const name = `cache.${format}`
+  const locator = `addp://engine/2/path/example/${name}?type=file&item_id=8`
+  const plugin = format === 'geojson' ? 'map' : format
   const rootLocator = 'addp://engine/2/path/?type=root&node_id=20'
   const directoryLocator = 'addp://engine/2/path/example?type=directory&node_id=21'
-  const root = { id: rootLocator, locator: rootLocator, label: 'PDF fixture', type: 'root', hasChildren: true, loaded: true }
-  const item = { id: locator, locator, label: 'cache.pdf', type: 'file', path: 'example/cache.pdf', hasChildren: false,
-    metadata: { item_id: 8, data_type: 'document', format: 'pdf' } }
+  const root = { id: rootLocator, locator: rootLocator, label: 'File preview fixture', type: 'root', hasChildren: true, loaded: true }
+  const item = { id: locator, locator, label: name, type: 'file', path: `example/${name}`, hasChildren: false,
+    metadata: { item_id: 8, data_type: 'document', format } }
   const directory = { id: directoryLocator, locator: directoryLocator, label: 'example', type: 'directory',
     path: 'example', hasChildren: true, loaded: true, children: [item] }
-  await page.route('**/plugins/manifest.json', route => json(route, { scripts: ['/plugins/pdf-preview.js'] }))
+  await page.route('**/plugins/manifest.json', route => json(route, { scripts: [`/plugins/${plugin}-preview.js`] }))
   await page.route('**/api/v1/**', route => {
     const path = new URL(route.request().url()).pathname
-    if (path.endsWith('/system/refresh')) return json(route, { access_token: 'pdf-e2e-token', expires_in: 3600 })
-    if (path.endsWith('/system/users/me')) return json(route, { id: '1', display_name: 'pdf-e2e', local_account: { username: 'pdf-e2e' } })
+    if (path.endsWith('/system/refresh')) return json(route, { access_token: 'file-preview-e2e-token', expires_in: 3600 })
+    if (path.endsWith('/system/users/me')) return json(route, { id: '1', display_name: 'file-preview-e2e', local_account: { username: 'file-preview-e2e' } })
     if (path.endsWith('/system/auth/context')) return json(route, managerAuthContext)
     if (path.endsWith('/manager/engines')) return json(route, { data: [{ id: 2, name: root.label, engine_type: 'nfs', lifecycle_state: 'active', connection_status: 'online' }] })
     if (path.endsWith('/ancestors')) return json(route, { target_locator: locator, ancestors: [root, directory, item] })
     if (path.endsWith('/meta/resource-tree/2')) return json(route, { ...root, children: [directory] })
     if (path.endsWith('/meta/resource-tree/2/node')) return json(route, { parent_locator: directoryLocator, children: [item] })
     if (path.endsWith('/manager/preview')) return json(route, {
-      preview_type: 'object', data: { mode: 'object', object: { name: 'cache.pdf', path: 'example/cache.pdf', extension: 'pdf',
-        content: { kind: 'pdf', frontend_renderer: 'pdf', preview_material: 'url', url: '/fixture/cache.pdf' } } }
+      preview_type: 'object', data: { mode: 'object', object: { name, path: item.path, extension: format, content } }
     })
     return json(route, {})
   })
+  return locator
 }
 
 function json(route, body) {

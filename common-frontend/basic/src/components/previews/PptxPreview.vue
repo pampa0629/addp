@@ -163,13 +163,13 @@ onUnmounted(() => {
 .pptx-preview {
   width: 100%;
   height: 100%;
-  min-height: 420px;
+  min-height: 0;
   background: var(--addp-bg-secondary);
 }
 
 .pptx-state {
   height: 100%;
-  min-height: 420px;
+  overflow: auto;
   display: flex;
   flex-direction: column;
   align-items: center;
