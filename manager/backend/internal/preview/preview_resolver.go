@@ -220,18 +220,22 @@ func (r *PreviewResolver) PreviewWithQueryExecutor(ctx context.Context, req *Pre
 	if err != nil {
 		return nil, err
 	}
-	if providerReq.EnginePlugin.Type() == "mongodb" && req.ItemType == plugin.EngineCatalogTermCollection {
+	if (providerReq.EnginePlugin.Type() == "mongodb" && req.ItemType == plugin.EngineCatalogTermCollection) || providerReq.EnginePlugin.Type() == "redis" {
 		// The locator selects the cursor, while Meta selects the protection
-		// rules. Both must refer to the same collection, including dotted names.
+		// rules. Both must refer to the same collection or keyspace.
 		item := req.MetaItem
-		identity, err := resourcetree.DataItemIdentityFromCatalogPath(plugin.DynamicSchemaCatalogModel(), providerReq.ProviderPath)
+		provider, ok := providerReq.EnginePlugin.(plugin.EngineCatalogModelProvider)
+		if !ok {
+			return nil, ErrPreviewRequiresScannedMeta
+		}
+		identity, err := resourcetree.DataItemIdentityFromCatalogPath(provider.EngineCatalogModel(), providerReq.ProviderPath)
 		if err != nil || item == nil || item.ID == 0 || req.TenantID == nil || *req.TenantID == 0 ||
 			item.TenantID != *req.TenantID || item.EngineID != req.Engine.ID || item.EngineID != identity.EngineID ||
 			item.ItemType != identity.ItemType || item.Name != providerReq.Table || item.FullName != identity.FullName ||
 			item.Fingerprint != identity.Fingerprint || req.ItemFingerprint != identity.Fingerprint {
 			return nil, ErrPreviewRequiresScannedMeta
 		}
-		req.CheckDatasetRead = providerReq.checkCollectionRead
+		req.CheckDatasetRead = providerReq.checkNativeItemRead
 	}
 	providerReq.executePrepared = execute
 	if execute != nil && plugin.SupportsSharedSQLPoolPolicy(providerReq.EnginePlugin) {

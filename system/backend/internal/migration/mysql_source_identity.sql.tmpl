@@ -1,4 +1,4 @@
-CREATE TRIGGER IF NOT EXISTS {{if .Index}}source_grant_index_item_target{{else if .TableFile}}source_grant_table_file_item_target{{else if .NetCDF}}source_grant_netcdf_item_target{{else if .OceanBase}}{{if .Grant}}source_grant_exact_item_target{{else}}source_receipt_exact_item_target{{end}}{{else if .NativeDataset}}source_grant_whole_item_target{{else if .Parquet}}source_grant_dataset_item_target{{else if .Iceberg}}source_grant_native_item_target{{else if .Grant}}source_grant_item_target{{else}}source_receipt_item_target{{end}}
+CREATE TRIGGER IF NOT EXISTS {{if .Keyspace}}source_grant_keyspace_item_target{{else if .Index}}source_grant_index_item_target{{else if .TableFile}}source_grant_table_file_item_target{{else if .NetCDF}}source_grant_netcdf_item_target{{else if .OceanBase}}{{if .Grant}}source_grant_exact_item_target{{else}}source_receipt_exact_item_target{{end}}{{else if .NativeDataset}}source_grant_whole_item_target{{else if .Parquet}}source_grant_dataset_item_target{{else if .Iceberg}}source_grant_native_item_target{{else if .Grant}}source_grant_item_target{{else}}source_receipt_item_target{{end}}
 BEFORE INSERT ON {{if .Grant}}engine_access_grants{{else}}engine_access_fulfillment_outcomes{{end}} FOR EACH ROW
 item_guard: BEGIN
     DECLARE v_path, v_parts, v_part, v_leaf, v_refs, v_ref, v_meta, v_comp, v_scope JSON;
@@ -74,7 +74,15 @@ item_guard: BEGIN
             AND JSON_TYPE(v_parts)='ARRAY' AND v_count BETWEEN 2 AND 64) IS NOT TRUE THEN
             SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='source_item_path';
         END IF;
-        IF v_meta IS NULL AND v_root='server' THEN
+        {{if .Keyspace}}IF v_meta IS NULL AND v_leaf_term='keyspace' THEN
+            IF (NEW.action='read' AND NEW.approval_mode='independent' AND v_comp IS NULL AND v_scope IS NULL
+                AND JSON_TYPE(JSON_EXTRACT(v_path,'$.engine_id'))='INTEGER'
+                AND v_path=JSON_OBJECT('version','catalog.path/v1','engine_id',NEW.engine_id,'segments',JSON_ARRAY(
+                  JSON_OBJECT('term','server','kind','server','name',''),
+                  JSON_OBJECT('term','keyspace','kind','keyspace','name','keyspace')))) IS NOT TRUE THEN
+                SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='source_item_keyspace';
+            END IF;
+        ELSE{{end}}IF v_meta IS NULL AND v_root='server' THEN
             IF (v_count=3 AND JSON_UNQUOTE(JSON_EXTRACT(v_parts,'$[0].kind'))='server'
                 AND JSON_UNQUOTE(JSON_EXTRACT(v_parts,'$[0].name'))=''
                 AND JSON_UNQUOTE(JSON_EXTRACT(v_parts,'$[1].kind'))='namespace'

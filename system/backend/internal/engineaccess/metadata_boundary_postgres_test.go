@@ -18,6 +18,7 @@ import (
 	"github.com/addp/common/dataitem/authorizationfacts"
 	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
+	_ "github.com/addp/common/engine/plugins/redis"
 	commonmodels "github.com/addp/common/models"
 	"github.com/addp/system/internal/iam"
 	"github.com/addp/system/internal/models"
@@ -61,6 +62,82 @@ func exerciseMetadataOnlyGrants(t *testing.T, db *gorm.DB, tenantID, adminID int
 				t.Fatalf("Manager navigation want %t, got %+v: %v", visible, got, err)
 			}
 		}
+		t.Run("Redis keyspace exact and recursive root grants", func(t *testing.T) {
+			tenant := uint(tenantID)
+			engine := models.Engine{Name: "Redis keyspace", ConnectionStatus: "online", EngineType: "redis", TenantID: &tenant, Version: 1, LifecycleState: "active", ConnectionInfo: models.ConnectionInfo{"host": "redis.invalid"}, IdentityKey: models.JSONString(`{"host":"redis.invalid"}`)}
+			if err := db.Table("system.engines").Create(&engine).Error; err != nil {
+				t.Fatal(err)
+			}
+			target := plugin.KeyspacePath(engine.ID)
+			root, ok := authorizationfacts.NavigationRoot("redis", engine.ID)
+			if !ok {
+				t.Fatal("missing Redis root")
+			}
+			facts := keyspaceReadFacts(t, target)
+			svc := NewService(NewRepository(db), func(*models.Engine) bool { return true }).WithAuthorizationFactsReader(bindingFactsReaderFunc(func(_ context.Context, want uint, fp string) (*authorizationfacts.AuthorizationFacts, error) {
+				if want != tenant || fp != facts.ItemFingerprint {
+					t.Fatal("unexpected keyspace")
+				}
+				return facts, nil
+			}))
+			svc.WithNodeIdentityReader(nodeIdentityReaderFunc(func(_ context.Context, want uint, q authorizationfacts.NodeIdentityQuery) (*authorizationfacts.NodeIdentity, error) {
+				if want != tenant || q.Target.EngineID != engine.ID || len(q.Target.Segments) != 1 {
+					t.Fatal("wrong Redis root")
+				}
+				return &authorizationfacts.NodeIdentity{TenantID: tenant, Target: q.Target, Exists: true}, nil
+			}))
+			svc.WithIndependentTargetVerifier(independentVerifierFunc(func(_ context.Context, want int64, p plugin.EngineCatalogPath) (int64, error) {
+				if want != tenantID || p.EngineID != engine.ID || !plugin.IsExactKeyspacePath(p) {
+					t.Fatal("unexpected Redis verifier path")
+				}
+				return engine.Version, nil
+			}))
+			page, err := svc.ListAuthorizationNodes(ctx, actor, int64(engine.ID), authorizationfacts.NodeIdentityPageQuery{Target: root, Page: 1, PageSize: 20})
+			if err != nil || !page.Parent.Exists || page.Total != 0 {
+				t.Fatalf("Redis root: %+v %v", page, err)
+			}
+			reader := qualify(readerRole.ID)
+			token := metadataFixtureUserToken(t, db, reader)
+			check := func(visible, allowed bool) {
+				t.Helper()
+				targets := []plugin.EngineCatalogPath{target}
+				obs, err := svc.CheckMetaMetadataRead(ctx, token, shared.SourceMetadataCheckRequest{Targets: targets})
+				if err != nil || len(obs.Targets) != 1 || obs.Targets[0].Visible != visible {
+					t.Fatalf("metadata %v: %+v %v", visible, obs, err)
+				}
+				result, err := svc.ObserveCurrentSourceRead(authenticatedManagerReadRequest(ctx, svc, token), token, SourceReadCheckRequest{Targets: targets})
+				if allowed && (err != nil || result == nil) || !allowed && (result != nil || !errors.Is(err, commonapi.ErrForbidden)) {
+					t.Fatalf("read %v: %+v %v", allowed, result, err)
+				}
+			}
+			check(false, false)
+			for _, mode := range []string{"metadata_read", "read", "root"} {
+				cmd := CreateIndependentGrantInput{Actor: actor, RequestID: uuid.New(), EngineID: int64(engine.ID), RecipientType: "user", RecipientID: reader.PrincipalID, ExpiryMode: shared.SharingExpiryUntilRevoked, Reason: "Redis grant", Action: mode, CatalogPath: target}
+				if mode == "root" {
+					recursive := false
+					cmd.CatalogPath, cmd.Action, cmd.NodeRecursive = root, "read", &recursive
+					if _, err := svc.CreateIndependentGrant(ctx, cmd); err == nil {
+						t.Fatal("nonrecursive engine grant accepted")
+					}
+					recursive = true
+					cmd.RequestID = uuid.New()
+				} else {
+					cmd.ItemFingerprint, cmd.ExpectedBoundaryHash = facts.ItemFingerprint, *facts.BoundaryHash
+					if mode == "read" {
+						cmd.ExpectedBoundaryHash = facts.KeyspaceRead.BoundaryHash
+					}
+				}
+				grant, err := svc.CreateIndependentGrant(ctx, cmd)
+				if err != nil {
+					t.Fatalf("issue %s: %v", mode, err)
+				}
+				check(true, mode != "metadata_read")
+				if _, err := svc.RevokeGrant(ctx, RevokeGrantInput{Actor: actor, EngineID: cmd.EngineID, RequestID: grant.RequestID, Reason: "withdraw Redis"}); err != nil {
+					t.Fatal(err)
+				}
+				check(false, false)
+			}
+		})
 		t.Run("HDFS exact file and directory grants preserve metadata", func(t *testing.T) {
 			tenant := uint(tenantID)
 			engine := models.Engine{Name: "HDFS single files", ConnectionStatus: "online", EngineType: "hdfs", TenantID: &tenant, Version: 1, LifecycleState: "active", ConnectionInfo: models.ConnectionInfo{"host": "hdfs.invalid"}, IdentityKey: models.JSONString(`{"host":"hdfs.invalid"}`)}
@@ -1041,6 +1118,25 @@ func indexReadFacts(t *testing.T, target plugin.EngineCatalogPath) *authorizatio
 	}
 	m := &authorizationfacts.MetadataBoundary{Target: target, DataType: "table", Layout: "single", CompositionDigest: strings.Repeat("a", 64)}
 	f := &authorizationfacts.AuthorizationFacts{SchemaVersion: authorizationfacts.AuthorizationFactsSchemaV1, EngineID: target.EngineID, ItemType: "index", FullName: target.StringPath(), ItemFingerprint: b.ItemFingerprint, ObservedAt: time.Now(), BasisState: authorizationfacts.AuthorizationBasisComplete, Boundary: &authorizationfacts.AuthorizationBoundary{Layout: "single", MetadataTarget: m}, IndexRead: &b}
+	hash, err := f.ComputeBoundaryHash()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.BoundaryHash = &hash
+	if err := f.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func keyspaceReadFacts(t *testing.T, target plugin.EngineCatalogPath) *authorizationfacts.AuthorizationFacts {
+	t.Helper()
+	b, err := authorizationfacts.NativeCandidateBinding(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &authorizationfacts.MetadataBoundary{Target: target, DataType: "key_value", Layout: "single", CompositionDigest: strings.Repeat("a", 64)}
+	f := &authorizationfacts.AuthorizationFacts{SchemaVersion: authorizationfacts.AuthorizationFactsSchemaV1, EngineID: target.EngineID, ItemType: "keyspace", FullName: target.StringPath(), ItemFingerprint: b.ItemFingerprint, ObservedAt: time.Now(), BasisState: authorizationfacts.AuthorizationBasisComplete, Boundary: &authorizationfacts.AuthorizationBoundary{Layout: "single", MetadataTarget: m}, KeyspaceRead: &b}
 	hash, err := f.ComputeBoundaryHash()
 	if err != nil {
 		t.Fatal(err)
