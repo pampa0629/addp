@@ -299,6 +299,8 @@ def select_execution_runner(repository: Path, environment: dict[str, str]) -> No
         files.remove(platform)
     focused_ci = registration["frontend_and_evidence_paths"](repository, base, head, files)
     focused_ci.update(selection["BUILD_REGISTRATION_TESTS"])
+    # Platform checks these tools. Execution still follows direct reads and imports below.
+    focused_ci.update({"scripts/ci/check-build-registration.py", "scripts/ci/select-gate-by-paths.sh"})
     focused_ci.update(registration["ENGINE_APPROVAL_PATHS"])
     focused_ci.update(registration["CSV_PLUGIN_FILES"])
     focused_ci.update(registration["RELEASE_REGISTRATION"])
