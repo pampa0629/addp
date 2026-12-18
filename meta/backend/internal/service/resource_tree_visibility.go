@@ -233,13 +233,45 @@ func findVisibleTreePath(root *resourcetree.TreeNode, locator string) []*resourc
 
 const metadataBatchSize = 200
 
+// Keep the minimum number of System checks. A 200-target check costs four
+// facts reads (64+64+64+8). Pack 192 where possible and use the spare slots
+// in the earliest checks only when needed to avoid adding a System call.
+func expandedFileBatches(targets []plugin.EngineCatalogPath) [][]plugin.EngineCatalogPath {
+	const aligned = metadataBatchSize - metadataBatchSize%authorizationfacts.MaxAuthorizationFactsQueryItems
+	batches := slices.Collect(slices.Chunk(targets, metadataBatchSize))
+	count := len(batches)
+	if count < 2 || len(targets) >= (count-1)*metadataBatchSize+aligned {
+		return batches
+	}
+	// Invalid or shared fingerprints can change per-check validation or
+	// deduplication when moved across boundaries. Leave those batches intact.
+	seen := make(map[string]struct{}, len(targets))
+	for _, target := range targets {
+		fp, err := authorizationfacts.PrimaryCandidateFingerprint(target)
+		if _, duplicate := seen[fp]; err != nil || duplicate {
+			return batches
+		}
+		seen[fp] = struct{}{}
+	}
+	extra := max(0, len(targets)-count*aligned)
+	for i := range batches {
+		add := min(extra, metadataBatchSize-aligned)
+		size := min(len(targets), aligned+add)
+		extra -= add
+		batches[i] = targets[:size:size]
+		targets = targets[size:]
+	}
+	return batches
+}
+
 // Only the System calls overlap. Identity resolution is already complete and
 // navigation waits for every validated batch. Merge in candidate order even
 // if the same identity occurs in different batches.
 func observeExpandedFileVisibility(ctx context.Context, targets []plugin.EngineCatalogPath, check MetadataVisibilityCheck) (map[string]bool, error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	parts := make([]map[string]bool, (len(targets)+metadataBatchSize-1)/metadataBatchSize)
+	batches := expandedFileBatches(targets)
+	parts := make([]map[string]bool, len(batches))
 	var next atomic.Int64
 	var wg sync.WaitGroup
 	for range 2 {
@@ -251,9 +283,7 @@ func observeExpandedFileVisibility(ctx context.Context, targets []plugin.EngineC
 				if i >= len(parts) {
 					return
 				}
-				start := i * metadataBatchSize
-				end := min(start+metadataBatchSize, len(targets))
-				part, err := observeMetadataVisibility(ctx, targets[start:end:end], check)
+				part, err := observeMetadataVisibility(ctx, batches[i], check)
 				if err != nil {
 					cancel(err)
 					return
