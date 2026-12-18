@@ -23,6 +23,21 @@ type SemanticProfileLabel struct {
 
 // ListSemanticProfileLabels filters the catalog without loading weights or granting execution.
 func (s *ControlPlane) ListSemanticProfileLabels(ctx context.Context, actor Actor) ([]SemanticProfileLabel, error) {
+	return s.listImageProfiles(ctx, actor, OperationSemanticSegment)
+}
+func (s *ControlPlane) ListDetectionProfileLabels(ctx context.Context, actor Actor) ([]SemanticProfileLabel, error) {
+	return s.listImageProfiles(ctx, actor, OperationOrientedDetection)
+}
+
+func cpuOperation(d *models.ModelDeployment) string {
+	ops, err := decodeStrings(d.Operations)
+	if err != nil || len(ops) != 1 {
+		return ""
+	}
+	return ops[0]
+}
+
+func (s *ControlPlane) listImageProfiles(ctx context.Context, actor Actor, operation string) ([]SemanticProfileLabel, error) {
 	if validateActor(actor) != nil || actor.ContextType != models.ScopeTenant {
 		return nil, ErrForbidden
 	}
@@ -54,9 +69,9 @@ func (s *ControlPlane) ListSemanticProfileLabels(ctx context.Context, actor Acto
 	}
 	eligible := make(map[string]*models.CPUVerification)
 	for _, d := range deployments {
-		if provider := visible[d.ProviderConnectionID]; provider != nil && activeCPU(provider, &d) {
+		if provider := visible[d.ProviderConnectionID]; provider != nil && activeCPU(provider, &d) && cpuOperation(&d) == operation {
 			verified := d.VerifiedCPU
-			if verified != nil && verified.Digest != d.UpstreamModel {
+			if verified != nil && (verified.Digest != d.UpstreamModel || verified.OrientedDetection != (operation == OperationOrientedDetection)) {
 				verified = nil
 			}
 			eligible[d.ID] = verified
@@ -82,6 +97,7 @@ func (s *ControlPlane) ListSemanticProfileLabels(ctx context.Context, actor Acto
 }
 
 type cpuRunner interface {
+	Detect(context.Context, string, *modelpackage.Window, func(context.Context) error) (modelpackage.DetectionInfo, []modelpackage.Box, error)
 	Run(context.Context, string, *modelpackage.Window, func(context.Context) error) (modelpackage.ModelInfo, []float32, error)
 }
 
@@ -103,6 +119,10 @@ func (s *Runtime) runCPU(ctx context.Context, digest string, window *modelpackag
 		return modelpackage.ModelInfo{}, nil, ErrUpstreamUnavailable
 	}
 	info, scores, err := s.cpu.Run(ctx, digest, window, check)
+	return info, scores, cpuError(err)
+}
+
+func cpuError(err error) error {
 	switch {
 	case errors.Is(err, modelpackage.ErrWindow):
 		err = ErrInvalidRequest
@@ -111,7 +131,7 @@ func (s *Runtime) runCPU(ctx context.Context, digest string, window *modelpackag
 	case errors.Is(err, modelpackage.ErrUnavailable):
 		err = ErrUpstreamUnavailable
 	}
-	return info, scores, err
+	return err
 }
 
 func (s *Runtime) probeCPU(ctx context.Context, actor Actor, p *models.ProviderConnection, d *models.ModelDeployment) (*ProbeResponse, error) {
@@ -120,7 +140,7 @@ func (s *Runtime) probeCPU(ctx context.Context, actor Actor, p *models.ProviderC
 	}
 	check := func(ctx context.Context) error {
 		current, err := s.store.GetDeployment(ctx, d.ID)
-		if err != nil || current.UpstreamModel != d.UpstreamModel {
+		if err != nil || current.UpstreamModel != d.UpstreamModel || cpuOperation(current) != cpuOperation(d) {
 			return ErrProfileUnavailable
 		}
 		provider, err := s.store.GetProvider(ctx, p.ID, false)
@@ -129,24 +149,44 @@ func (s *Runtime) probeCPU(ctx context.Context, actor Actor, p *models.ProviderC
 		}
 		return nil
 	}
-	info, _, err := s.runCPU(ctx, d.UpstreamModel, nil, check)
-	if err != nil {
-		return nil, err
-	}
-	if info.Digest != d.UpstreamModel || info.Label == "" {
+	if s.cpu == nil {
 		return nil, ErrUpstreamUnavailable
 	}
-	verified := models.CPUVerification{Digest: info.Digest, InstanceMarkers: info.Instance != nil, BuildingForeground: info.Label == "building"}
+	result := &ProbeResponse{Reachable: true, ProviderConnectionID: p.ID, ModelDeploymentID: d.ID, AdapterType: p.AdapterType}
+	verified := models.CPUVerification{Digest: d.UpstreamModel}
+	if cpuOperation(d) == OperationOrientedDetection {
+		info, _, err := s.cpu.Detect(ctx, d.UpstreamModel, nil, check)
+		if err != nil {
+			return nil, cpuError(err)
+		}
+		if info.Digest != d.UpstreamModel || len(info.Targets) == 0 {
+			return nil, ErrUpstreamUnavailable
+		}
+		result.Detection = &info
+		verified.OrientedDetection = true
+	} else {
+		info, _, err := s.runCPU(ctx, d.UpstreamModel, nil, check)
+		if err != nil {
+			return nil, err
+		}
+		if info.Digest != d.UpstreamModel || info.Label == "" {
+			return nil, ErrUpstreamUnavailable
+		}
+		result.CPU = &info
+		verified.InstanceMarkers = info.Instance != nil
+		verified.BuildingForeground = info.Label == "building"
+	}
 	if err := s.store.RecordCPUVerification(ctx, d.ID, verified); err != nil {
 		if repository.IsNotFound(err) {
 			return nil, ErrProfileUnavailable
 		}
 		return nil, err
 	}
-	return &ProbeResponse{Reachable: true, ProviderConnectionID: p.ID, ModelDeploymentID: d.ID, AdapterType: p.AdapterType, CPU: &info}, nil
+	return result, nil
 }
 
 type SemanticExecutionReader interface {
+	ReadDetectionExecution(context.Context, uint, string) (ci.SemanticExecution, error)
 	ReadSemanticExecution(context.Context, uint, string) (ci.SemanticExecution, error)
 }
 
@@ -157,32 +197,8 @@ func (s *Runtime) ConfigureSemanticExecutions(reader SemanticExecutionReader) {
 // SemanticWindow uses nil for preflight. Recheck the owner and model at
 // admission, after waiting for the CPU, after loading and before release.
 func (s *Runtime) SemanticWindow(ctx context.Context, execution ci.SemanticExecution, window *modelpackage.Window) (modelpackage.ModelInfo, []float32, error) {
-	if !execution.Valid() || window != nil && (window.Width < 1 || window.Width > 1024 || window.Height != window.Width || len(window.RGB) != 3*window.Width*window.Height) {
-		return modelpackage.ModelInfo{}, nil, ErrInvalidRequest
-	}
-	if s.semanticExecutions == nil {
-		return modelpackage.ModelInfo{}, nil, ErrForbidden
-	}
-	tenantID, binding := execution.TenantID, execution.Profile
-	var digest string
-	check := func(ctx context.Context) error {
-		live, err := s.semanticExecutions.ReadSemanticExecution(ctx, tenantID, execution.ExecutionID)
-		if err != nil || live != execution {
-			return ErrForbidden
-		}
-		current, err := s.resolve(ctx, tenantID, binding.ModelProfileID, OperationSemanticSegment, ci.ModalityImage)
-		if err != nil {
-			return err
-		}
-		d := current.deployment
-		if int64(current.profile.Version) != binding.ProfileVersion || d.ID != binding.DeploymentID ||
-			!activeCPU(current.provider, d) || (digest != "" && digest != d.UpstreamModel) {
-			return ErrProfileUnavailable
-		}
-		digest = d.UpstreamModel
-		return nil
-	}
-	if err := check(ctx); err != nil {
+	digest, check, err := s.windowCheck(ctx, execution, window, OperationSemanticSegment)
+	if err != nil {
 		return modelpackage.ModelInfo{}, nil, err
 	}
 	info, scores, err := s.runCPU(ctx, digest, window, check)
@@ -201,4 +217,61 @@ func (s *Runtime) SemanticWindow(ctx context.Context, execution ci.SemanticExecu
 		}
 	}
 	return info, scores, nil
+}
+
+func (s *Runtime) DetectionWindow(ctx context.Context, execution ci.SemanticExecution, window *modelpackage.Window) (modelpackage.DetectionInfo, []modelpackage.Box, error) {
+	digest, check, err := s.windowCheck(ctx, execution, window, OperationOrientedDetection)
+	if err != nil {
+		return modelpackage.DetectionInfo{}, nil, err
+	}
+	if s.cpu == nil {
+		return modelpackage.DetectionInfo{}, nil, ErrUpstreamUnavailable
+	}
+	info, boxes, err := s.cpu.Detect(ctx, digest, window, check)
+	if err != nil {
+		return modelpackage.DetectionInfo{}, nil, cpuError(err)
+	}
+	if info.Digest != digest || len(info.Targets) == 0 || window != nil && boxes == nil {
+		return modelpackage.DetectionInfo{}, nil, ErrUpstreamUnavailable
+	}
+	return info, boxes, nil
+}
+
+func (s *Runtime) windowCheck(ctx context.Context, execution ci.SemanticExecution, window *modelpackage.Window, operation string) (string, func(context.Context) error, error) {
+	if !execution.Valid() || execution.Detection != (operation == OperationOrientedDetection) || window != nil && (window.Width < 1 || window.Width > 1024 || window.Height != window.Width || len(window.RGB) != 3*window.Width*window.Height) {
+		return "", nil, ErrInvalidRequest
+	}
+	if s.semanticExecutions == nil {
+		return "", nil, ErrForbidden
+	}
+	tenantID, binding := execution.TenantID, execution.Profile
+	var digest string
+	check := func(ctx context.Context) error {
+		read := s.semanticExecutions.ReadSemanticExecution
+		if execution.Detection {
+			read = s.semanticExecutions.ReadDetectionExecution
+		}
+		live, err := read(ctx, tenantID, execution.ExecutionID)
+		if err != nil || live != execution {
+			return ErrForbidden
+		}
+		current, err := s.resolve(ctx, tenantID, binding.ModelProfileID, operation, ci.ModalityImage)
+		if err != nil {
+			return err
+		}
+		d := current.deployment
+		if int64(current.profile.Version) != binding.ProfileVersion || d.ID != binding.DeploymentID ||
+			!activeCPU(current.provider, d) || (digest != "" && digest != d.UpstreamModel) {
+			return ErrProfileUnavailable
+		}
+		if execution.Detection && (d.VerifiedCPU == nil || !d.VerifiedCPU.OrientedDetection || d.VerifiedCPU.Digest != d.UpstreamModel) {
+			return ErrProfileUnavailable
+		}
+		digest = d.UpstreamModel
+		return nil
+	}
+	if err := check(ctx); err != nil {
+		return "", nil, err
+	}
+	return digest, check, nil
 }

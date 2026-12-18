@@ -92,11 +92,11 @@ erDiagram
 #### 平台离线 CPU 部署
 
 - 平台管理上下文可在高级设置创建 `local_onnx_cpu` Provider。端点固定为 `local://cpu`，只选择本机受管进程，禁止配置凭据、网络地址或从其他适配器转换。租户按平台授权使用档案，无权创建平台推理进程。远端模板和模型发现规则保持不变。
-- 每个 Deployment 的 `upstream_model` 固定为预置平台包的 64 位小写十六进制 SHA-256。仅允许 `semantic_segment` 和 `image`。换版新建 Deployment，切换或回退通过编辑 Profile 完成，档案版本递增。配置启用只表示允许尝试调用，介质和运行条件通过实际探测确认。
-- 管理员沿用 `POST /model-deployments/{id}/probe` 和 `inference.deployment.execute` 权限。活动部署的探测运行核准包中的合成样本，响应中的 `cpu` 提供包摘要、来源版本、目标标签、窗口尺寸、预设阈值、步长和是否复用进程。本机探测没有上游 HTTP 状态，`status_code` 为 0。响应不包含权重或输入数据。推理进程使用预置依赖，不进行在线下载。
-- 本机 CPU 探测成功后，Inference 在对应部署的只读字段 `verified_cpu` 中保存整包摘要 `digest`、是否包含实例标记 `instance_markers` 和前景标签是否为 `building` 的 `building_foreground`。只写入仍启用且摘要一致的部署。未探测时字段为空，失败不覆盖同包上次成功记录。新部署不继承记录，档案切换部署后按新绑定读取。核验结果描述包的能力，不保证当前可用。
+- 每个 Deployment 的 `upstream_model` 固定为预置平台包的 64 位小写十六进制 SHA-256。模态固定为 `image`，操作从 `semantic_segment` 与 `oriented_detection` 中选一项，保存后不可更换。换版新建 Deployment，切换或回退通过编辑 Profile 完成，档案版本递增。配置启用只表示允许尝试调用，介质和运行条件通过实际探测确认。
+- 管理员沿用 `POST /model-deployments/{id}/probe` 和 `inference.deployment.execute` 权限。活动部署的探测运行核准包中的合成样本，分割响应中的 `cpu` 或检测响应中的 `detection` 提供包摘要、来源版本、目标标签、窗口尺寸、预设阈值、步长和是否复用进程。本机探测没有上游 HTTP 状态，`status_code` 为 0。响应不包含权重或输入数据。推理进程使用预置依赖，不进行在线下载。
+- 本机 CPU 探测成功后，Inference 在对应部署的只读字段 `verified_cpu` 中保存整包摘要 `digest`、是否包含实例标记 `instance_markers` 和前景标签是否为 `building` 的 `building_foreground`。旋转检测包另记 `oriented_detection: true`，两个分割标志均为假。只写入仍启用且摘要一致的部署。未探测时字段为空，失败不覆盖同包上次成功记录。新部署不继承记录，档案切换部署后按新绑定读取。核验结果描述包的能力，不保证当前可用。
 - Inference 管理一个按需启动的独立 CPU 子进程。首次加载从私有存储读取摘要确定的包，并复用预置阶段的图校验和样本验证。按摘要复用，切换包时回收原进程。请求逐个处理，等候、加载和计算共用两分钟预算。任务取消、进程异常、服务退出时回收对应进程。缓存不提供额外权限。
-- 内部计算逐窗口绑定租户、档案版本和部署 ID。等候结束、装载后和返回结果前重新检查当前授权和绑定。输入为模型尺寸的连续 RGB 字节，输出为对应像元的前景概率。暂不新增外部数据面路由，已有 Manager 交互实例分割的调用方和语义保持不变。
+- 内部计算逐窗口绑定租户、档案版本和部署 ID。等候结束、装载后和返回结果前重新检查当前授权和绑定。输入为模型尺寸的连续 RGB 字节，输出为对应像元的前景概率或[旋转目标框](#离线旋转框检测包)。已有 Manager 交互实例分割的调用方和语义保持不变。
 
 #### Chat 输出上限
 
@@ -234,6 +234,7 @@ Provider credential 使用部署级 `ENCRYPTION_KEY` 进行认证加密。数据
 | `POST /model-deployments/{id}/probe` | 显式探测可达性和能力。本机 CPU 部署记录核验成功的包能力。 |
 | `GET/POST /model-profiles` | 列表或创建 Profile。 |
 | `GET/PUT /model-profiles/{id}` | 读取或更新 Profile；已创建 Profile 只允许禁用，不物理删除。原因与回收前提见[删除限制](#资源删除与引用限制)。 |
+| `GET /detection-profile-labels` | 查询当前租户可选的旋转目标检测档案，见[检测执行核验](#检测执行核验)。 |
 | `GET /semantic-profile-labels` | 查询可选语义分割档案，见[标签投影](#窄模型标签投影)。 |
 | `GET /model-labels` | 查询当前 Context 可见的窄模型标签投影。字段、权限与历史展示限制见[标签投影](#窄模型标签投影)。 |
 
@@ -335,7 +336,7 @@ Inference 通过 `addp.configuration-management/v1` 向 System 发布配置管�
 
 Provider、Deployment 和 Profile 是强类型资源，使用独立 API、表、Permission 和生命周期约束，不作为通用键值配置。只有推理模块自身的限流、超时上限等普通运行策略才可以进入 Inference owner 的普通配置表。
 
-「AI 模型服务 → 模型目录」按可见部署汇总服务与模型档案，支持按操作能力筛选和按名称、标识或编码查找。目录沿用三类资源各自的读取权限，查看时不发起探测。本机 CPU 部署展示与当前摘要一致的探测结果或提示待探测。服务、部署及档案的启用状态只代表配置。Manager 交互分割与 AI Workflow 批量分割分别展示，实例标记、前景标签和执行资格仍按[语义分割执行核验](#语义分割执行核验)检查。后续接入见[工作清单](../plan/专业模型接入与工作流编排.md)。
+「AI 模型服务 → 模型目录」按可见部署汇总服务与模型档案，支持按操作能力筛选和按名称、标识或编码查找。目录沿用三类资源各自的读取权限，查看时不发起探测。本机 CPU 部署展示与当前摘要一致的探测结果或提示待探测。服务、部署及档案的启用状态只代表配置。Manager 交互分割、AI Workflow 批量分割与旋转目标检测分别展示，实例标记、前景标签和执行资格仍按[语义分割执行核验](#语义分割执行核验)检查。后续接入见[工作清单](../plan/专业模型接入与工作流编排.md)。
 
 ## 九、验证要求
 
@@ -378,6 +379,19 @@ Develop 在当前租约下冻结租户、执行 UUID、授权、尝试次数、�
 - 实例预检和窗口返回的 `model.instance` 仅含 `marker`、`threshold`、`min_pixels`。缺少声明时返回 409。窗口 `scores` 按前景、标记顺序连续编码两个经 sigmoid 转换的平面，每平面 `width × height` 个概率。各窗口的模型信息须与预检结果一致。工作流按[分块与实例编号规则](workflow/智能计算工作流.md#分块坐标和失败处理)生成栅格。
 
 Inference 根据租户和 UUID 回查 Develop，逐项核验绑定。Develop 核验工作流快照及当前尝试，对[编排子执行](workflow/Develop资源与执行.md#智能识别工作流)还核验入队时固定的父执行身份与当前有效租约，向 System 核验登记的引擎、读写授权、用户授权版本和租约。Inference 另核验当前模型、部署状态、租户可用范围及包摘要。排队后、冷加载后与交付结果前再次核验，任一环节失效或回查失败均丢弃结果。回查不返回租约令牌、主体角色、连接或资源路径。窗口授权只约束本次模型计算，源与目标的访问仍由 Develop 和受信工作流宿主控制。
+
+### 检测执行核验
+
+`oriented_detection/image` 仅使用[离线旋转框检测包](#离线旋转框检测包)。Develop 以租户的 `inference.model_label.read` 查询 `GET /api/v1/inference/detection-profile-labels`，沿用[标签投影](#窄模型标签投影)的五个字段和可见性约束。只返回检测部署对应的档案。探测记录的操作及摘要同时匹配才可用。部署探测返回的 `targets` 不进入选择器。
+
+| 服务调用方 | 接口 | 专用租户权限 |
+| --- | --- | --- |
+| Develop | POST `/api/v1/inference/internal/detection/profiles/resolve` | `inference.detection_profile.read` |
+| AI Workflow | GET `/api/v1/system/runtime/detection-inference` | `inference.oriented_detection.execute` |
+| AI Workflow | POST `/api/v1/inference/internal/detection/check`、`/window` | `inference.oriented_detection.execute` |
+| Inference | GET `/api/v1/develop/runtime/detection-executions/{execution_id}` | `develop.detection_execution.read` |
+
+System 的 PostgreSQL 352、MySQL v46 将三项权限分别加入现有租户服务角色，不新增角色或业务资源授权。分割和检测权限不可互代。沿用[执行冻结、地址核验、派发摘要和窗口输入](#语义分割执行核验)，检测绑定的 `runtime.semantic_execution.detection` 固定为真，与 `instance` 互斥。派发、查询状态、逐窗执行及回查均校验对应操作。模型预检返回 `model`，包含 `targets`。窗口响应另含 `boxes` 数组，无目标时为空数组。每项含 `x`、`y`、`width`、`height`、`angle`、`label` 和 `score`，单位同检测包。地理配准和跨窗去重由 [AI Workflow](workflow/智能计算工作流.md#旋转框处理) 完成。
 
 ### 本机交互式影像分割
 
@@ -423,6 +437,22 @@ Inference 负责模型包核准、版本、试算、加载、模型部署、模�
 | 执行条件 | 格式与 opset、引擎及设备要求、并发预算、可复验的输入样本和结果容差。 |
 
 首条路线使用自包含 ONNX 和显式 CPU 后端。离线介质预置平台依赖、模型包和许可材料，导入时验证清单与真实图签名，并执行受限样本试算后再启用部署。首期不加载包内脚本、自定义动态库或外部权重引用。不得在首次请求时下载模型或在线补齐依赖。设备不满足或模型不可用时明确失败。换版先校验新部署，再切换档案，回退也必须显式切换并保留历史版本。
+
+### 离线旋转框检测包
+
+沿用[平台离线介质的预置与摘要校验](../../inference/CLAUDE.md#平台离线模型包预置)。检测档案和服务调用见[检测执行核验](#检测执行核验)。已有分割调用在发送业务像素前拒绝检测包，反向也拒绝。
+
+- 在清单显式声明 `"operation":"oriented_detection"`。输入沿用正方形 RGB8 窗口，边长最大 1024。仅 `smoke.rgb` 的上限按最大像素数调整为 3 MiB，实际长度必须等于高 × 宽 × 3。其他文件、整包大小和运行预算保持原限制。
+- `tiling` 只包含正整数 `step`、非负整数 `border`、`padding=reflect`、`resampling=average`。窗口边长等于步长加两倍边距。
+- 单个 float32 输出的清单形状为 `[1,5+C,N]`。C 为 1 至 64 个类别，N 为 1 至 65536 个预测框。真实模型仅允许批次维动态，运行批次为 1。合成样本按三维索引核验每个通道。下例仅展示三类模型的 `output` 字段。
+
+```json
+{"name":"output","shape":[1,8,21504],"decoder":"cxcywh_scores_radians","labels":["other","large-vehicle","small-vehicle"],"targets":["large-vehicle","small-vehicle"],"threshold":0.25}
+```
+
+每列依次为中心横纵坐标、宽、高、C 个已激活的类别分数、顺时针弧度角。坐标从窗口左上角起算，横轴向右，纵轴向下，长度单位为像素。类别名按通道顺序排列，非空且唯一，每项最长 64 个 UTF-8 字节。`targets` 是无重复的非空子集。每列先在全部类别中取最高分，同分取首项，再保留目标类别且分数达到包阈值的框。阈值严格介于 0 和 1 之间。
+
+常驻进程只回传选中框的几何、分数与对应目标类别。零框是有效结果。整帧非有限值、越界分数、选中框非正尺寸或单窗超过 4096 个选中框均拒绝。计算前后核验调用授权，撤权时丢弃结果。空间拼接与去重见[旋转框处理](workflow/智能计算工作流.md#旋转框处理)。
 
 ### 调用边界
 

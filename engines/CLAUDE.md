@@ -39,7 +39,7 @@ engines/
 
 ## AI Workflow 计算与验证
 
-`ai-workflow/` 提供 `ai_workflow` 的正式宿主与七个仅支持 workflow 的算子。支持[建筑候选复核](../docs/spec/workflow/智能计算工作流.md#建筑候选复核)。读取已授权自包含的 8 位 RGB GeoTIFF，按模型指定的窗口和步长进行二分类或单类实例分割，保存到支持原子硬链接的挂载目录。只允许新建，目标冲突或不支持该操作时失败。输入上限 512 MiB、128 Mi 像元。缩小倍率为 1、2 或 4，保留源网格。二分类 0 为背景、1 为目标、255 为无效像元。实例编号及工作网格上限见[智能计算工作流](../docs/spec/workflow/智能计算工作流.md#分块坐标和失败处理)。
+`ai-workflow/` 提供 `ai_workflow` 的正式宿主与八个仅支持 workflow 的算子。支持[建筑候选复核](../docs/spec/workflow/智能计算工作流.md#建筑候选复核)。读取已授权自包含的 8 位 RGB GeoTIFF，按模型指定的窗口和步长进行二分类、单类实例分割或[旋转目标检测](../docs/spec/workflow/智能计算工作流.md#旋转框处理)，保存到支持原子硬链接的挂载目录。只允许新建，目标冲突或不支持该操作时失败。输入上限 512 MiB、128 Mi 像元。缩小倍率为 1、2 或 4，保留源网格。二分类 0 为背景、1 为目标、255 为无效像元。实例编号及工作网格上限见[智能计算工作流](../docs/spec/workflow/智能计算工作流.md#分块坐标和失败处理)。
 
 入口和依赖见 [AI Workflow 独立部署](README.md#ai-workflow-独立部署)。仅提供 DAG 和效果摘要不能运行，必须通过 [Develop 的派发和回查](<../docs/spec/addp AI推理接口规范.md#语义分割执行核验>)。`make test-ai-workflow` 使用隔离环回服务启动正式 Gunicorn 入口，覆盖登记、租户鉴权、撤权和发布，不下载模型。
 

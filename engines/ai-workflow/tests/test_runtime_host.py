@@ -39,19 +39,25 @@ def identity(token):
                 authorization=dict(authorization_version="3", role_assignments=[dict(
                     assignment_id="13", role_key="tenant.develop_runtime",
                     scope=dict(type="tenant", tenant_id=tenant),
-                    permissions=["develop.task.read" if token == "missing" else "inference.semantic_profile.read"],
+                    permissions=["develop.task.read" if token == "missing" else "inference.detection_profile.read" if token == "detection" else "inference.semantic_profile.read"],
                     valid_from=issued, valid_until=None, source_type="bootstrap")]),
                 token=dict(type="service_access_token", issued_at=issued,
                            expires_at=issued if token == "expired" else "2099-01-01T00:00:00Z"))
 
 
-def dispatch(src, dst, origin, *, instance=False, polygons=None, multi_view=False):
+def dispatch(src, dst, origin, *, instance=False, polygons=None, multi_view=False, detection=False):
     if polygons is None:
         _, body = plans(src, dst, MODEL, red)
     else:
         _, body = review_plans(src, polygons, dst)
     if instance:
         body["workflow_def"]["tasks"][1]["operator"] = "instance_segment"
+    if detection:
+        _, step, save = body["workflow_def"]["tasks"]
+        step["operator"] = "oriented_object_detect"
+        save["operator"] = "candidate_save"
+        save["params"]["reviewed"] = save["params"].pop("input_raster")
+        save["params"]["access_plan"]["target"]["format"] = "geojson"
     if multi_view:
         body["workflow_def"]["tasks"][1]["params"]["multi_view"] = True
     body["input_data"] = {}
@@ -61,6 +67,8 @@ def dispatch(src, dst, origin, *, instance=False, polygons=None, multi_view=Fals
                    dispatch_sha256=hashlib.sha256(origin.encode() + b"\n" + raw).hexdigest(),
                    profile=dict(schema_version="addp.inference/v1", model_profile_id=MODEL.profile_id,
                                 deployment_id=MODEL.deployment_id, profile_version=1, dimension=0))
+    if detection:
+        binding["detection"] = True
     if instance:
         binding["instance"] = True
     body["runtime"]["semantic_execution"] = binding
@@ -73,7 +81,7 @@ def fixture_services(state):
     @app.get("/api/v1/system/auth/context")
     def context():
         token = request.headers.get("Authorization", "").removeprefix("Bearer ")
-        if token not in {"develop-fixture", "other", "other-tenant", "missing", "expired"}:
+        if token not in {"develop-fixture", "detection", "other", "other-tenant", "missing", "expired"}:
             return "", 401
         return jsonify(identity(token))
 
@@ -94,6 +102,7 @@ def fixture_services(state):
         state.registration = payload
         return "", 202
 
+    @app.get("/api/v1/system/runtime/detection-inference")
     @app.get("/api/v1/system/runtime/semantic-inference")
     def discover():
         assert request.headers.get("Authorization") == "Bearer addp_at_8"
@@ -101,6 +110,7 @@ def fixture_services(state):
             return "", 503
         return jsonify(origin=state.origin)
 
+    @app.post("/api/v1/inference/internal/detection/<action>")
     @app.post("/api/v1/inference/internal/semantic/<action>")
     def inference(action):
         assert request.headers.get("Authorization") == "Bearer addp_at_8"
@@ -115,6 +125,13 @@ def fixture_services(state):
             return "", 307, {"Location": state.origin + "/unexpected"}
         model = dict(digest=MODEL.digest, revision="fixture", label=MODEL.label, width=MODEL.width,
                      height=MODEL.width, step=MODEL.step, threshold=MODEL.threshold, reused=True)
+        assert ("/detection/" in request.path) == b.get("detection", False)
+        if b.get("detection"):
+            model["targets"] = ["car"]
+            if action == "check":
+                return jsonify(model=model, boxes=None)
+            state.windows += 1
+            return jsonify(model=model, boxes=[dict(x=6, y=6, width=4, height=2, score=.88, angle=.2, label="car")])
         if b.get("instance") and not getattr(state, "undeclared", False):
             model["instance"] = dict(marker="distance", threshold=.5, min_pixels=1)
         if action == "check":
@@ -178,12 +195,12 @@ def test_host_dispatch_and_status(tmp_path, runtime):
     assert payload["connection_info"]["port"] == client.base_url.port
     items = client.get("/api/operators").json()["operators"]
     assert {op["id"] for op in items} == {"raster_load", "semantic_segment", "instance_segment", "raster_save",
-                                              "candidate_load", "building_review", "candidate_save"}
-    assert len(items) == 7
+                                              "candidate_load", "building_review", "candidate_save", "oriented_object_detect"}
+    assert len(items) == 8
     # The shared Go operator descriptor decodes enum into []string.
     params = {p["name"]: p for item in items for p in item["parameters"]}
     assert all(isinstance(v, str) for p in params.values() for v in p.get("enum", []))
-    assert [op["id"] for op in items if any(p["name"] == "multi_view" for p in op["parameters"])] == ["instance_segment"]
+    assert [op["id"] for op in items if any(p["name"] == "multi_view" for p in op["parameters"])] == ["instance_segment", "oriented_object_detect"]
     assert params["multi_view"]["type"] == "boolean" and params["multi_view"]["default"] is False
     assert params["scale"]["type"] == "integer" and params["scale"]["default"] == 1
     src, dst = tmp_path / "街区 & A.tif", tmp_path / "mask.tif"
@@ -317,3 +334,33 @@ def test_review_binds_both_inputs_and_publishes_only_counts(tmp_path, runtime):
     assert status["status"] == "success" and state.windows == 1
     assert status["result"]["candidate_count"] == 1 and "geometry" not in json.dumps(status)
     assert json.loads(dst.read_text())["features"][0]["properties"]["building_pixels"] == 20
+
+
+def test_detection_service_and_vector_result(tmp_path, runtime):
+    state, client = runtime
+    src, dst = tmp_path / "source.tif", tmp_path / "vehicles.geojson"
+    image(src, 9, 9)
+    body = dispatch(src, dst, state.origin, detection=True)
+    state.binding = body["runtime"]["semantic_execution"]
+    auth = {"Authorization": "Bearer detection"}
+    assert client.post("/api/workflow", json=body, headers=AUTH).status_code == 403
+    assert client.post("/api/workflow", json=dict(body, timeout_seconds=9999), headers=auth).status_code == 400
+    forged = json.loads(json.dumps(body))
+    forged["runtime"]["semantic_execution"]["instance"] = True
+    assert client.post("/api/workflow", json=forged, headers=auth).status_code == 403
+    assert not dst.exists() and state.windows == 0
+    r = client.post("/api/workflow", json=body, headers=auth)
+    assert r.status_code == 202, r.text
+    path = "/api/executions/" + r.json()["execution_id"]
+    assert client.get(path, headers=AUTH).status_code == 404
+    for _ in range(200):
+        status = client.get(path, headers=auth).json()
+        if status["status"] not in ("pending", "running"):
+            break
+        time.sleep(.02)
+    assert status["status"] == "success" and status["result"]["detection_count"] == 1
+    assert state.windows == 1 and status["result"]["targets"] == ["car"]
+    feature, = json.loads(dst.read_text())["features"]
+    assert feature["properties"]["label"] == "car" and feature["geometry"]["type"] == "Polygon"
+    state.revoked = True
+    assert client.get(path, headers=auth).status_code == 404

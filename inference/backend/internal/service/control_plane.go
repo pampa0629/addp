@@ -21,6 +21,7 @@ import (
 const (
 	AdapterLocalCPU            = "local_onnx_cpu"
 	localCPUEndpoint           = "local://cpu"
+	OperationOrientedDetection = inference.OperationOrientedDetection
 	OperationSemanticSegment   = inference.OperationSemanticSegment
 	AdapterLocalSegment        = "local_image_segmentation"
 	AdapterOpenAICompatible    = "openai_compatible"
@@ -329,8 +330,8 @@ func (s *ControlPlane) UpdateDeployment(ctx context.Context, actor Actor, id str
 	if next.ProviderConnectionID != current.ProviderConnectionID {
 		return nil, fmt.Errorf("%w: provider_connection_id is immutable", ErrInvalidRequest)
 	}
-	if provider.AdapterType == AdapterLocalCPU && next.UpstreamModel != current.UpstreamModel {
-		return nil, fmt.Errorf("%w: CPU model digest is immutable", ErrInvalidRequest)
+	if provider.AdapterType == AdapterLocalCPU && (next.UpstreamModel != current.UpstreamModel || cpuOperation(current) != cpuOperation(next)) {
+		return nil, fmt.Errorf("%w: CPU model digest and operation are immutable", ErrInvalidRequest)
 	}
 	current.Name, current.UpstreamModel, current.Operations, current.Modalities, current.Dimension, current.ChatMaxOutputTokensParameter, current.ChatTemperatureMode, current.ChatThinkingMode, current.Status, current.UpdatedBy = next.Name, next.UpstreamModel, next.Operations, next.Modalities, next.Dimension, next.ChatMaxOutputTokensParameter, next.ChatTemperatureMode, next.ChatThinkingMode, next.Status, actor.PrincipalID
 	if err := s.store.SaveDeployment(ctx, current); err != nil {
@@ -534,7 +535,7 @@ func (s *ControlPlane) normalizeDeployment(ctx context.Context, actor Actor, inp
 	if input.ChatThinkingMode == "" {
 		input.ChatThinkingMode = ChatThinkingModeUpstreamDefault
 	}
-	operations, err := normalizeEnumSet(input.Operations, map[string]bool{"chat": true, "embedding": true, "rerank": true, "segmentation": true, OperationSemanticSegment: true})
+	operations, err := normalizeEnumSet(input.Operations, map[string]bool{"chat": true, "embedding": true, "rerank": true, "segmentation": true, OperationOrientedDetection: true, OperationSemanticSegment: true})
 	if err != nil {
 		return nil, err
 	}
@@ -557,7 +558,7 @@ func (s *ControlPlane) normalizeDeployment(ctx context.Context, actor Actor, inp
 	if input.ChatThinkingMode == ChatThinkingModeDisabled && provider.AdapterType != AdapterOpenAICompatible {
 		return nil, fmt.Errorf("%w: thinking control requires openai_compatible adapter", ErrInvalidRequest)
 	}
-	if contains(operations, OperationSemanticSegment) || provider.AdapterType == AdapterLocalCPU {
+	if contains(operations, OperationOrientedDetection) || contains(operations, OperationSemanticSegment) || provider.AdapterType == AdapterLocalCPU {
 		if !validCPUModel(provider, input.UpstreamModel, operations, modalities, input.Dimension) {
 			return nil, ErrInvalidRequest
 		}
@@ -617,7 +618,7 @@ func (s *ControlPlane) normalizeProfile(ctx context.Context, actor Actor, input 
 func validCPUModel(p *models.ProviderConnection, digest string, ops, modes []string, dimension int) bool {
 	return p.ScopeType == models.ScopePlatform && p.TenantID == nil && p.AdapterType == AdapterLocalCPU &&
 		p.Endpoint == localCPUEndpoint && p.CredentialCiphertext == "" && modelpackage.ValidDigest(digest) &&
-		len(ops) == 1 && ops[0] == OperationSemanticSegment && len(modes) == 1 && modes[0] == "image" && dimension == 0
+		len(ops) == 1 && (ops[0] == OperationSemanticSegment || ops[0] == OperationOrientedDetection) && len(modes) == 1 && modes[0] == "image" && dimension == 0
 }
 
 func validateActor(actor Actor) error {

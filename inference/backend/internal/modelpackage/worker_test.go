@@ -157,6 +157,26 @@ func TestOfflineResidentCPU(t *testing.T) {
 	opens := 0
 	cpu.open = func(context.Context) (packageArea, error) { opens++; return &fixtureArea{data: data}, nil }
 	digest := os.Getenv("ADDP_TEST_MODEL_SHA256")
+	switch os.Getenv("ADDP_TEST_MODEL_OPERATION") {
+	case "oriented_detection":
+		var previous []Box
+		for i := range 2 {
+			model, _, err := cpu.Detect(life, digest, nil, allow)
+			if err != nil || model.Reused != (i == 1) || model.Digest != digest || opens != 1 || len(model.Targets) == 0 {
+				t.Fatal(model, err)
+			}
+			window := &Window{model.Width, model.Height, make([]byte, 3*model.Width*model.Height)}
+			info, boxes, err := cpu.Detect(life, digest, window, allow)
+			if err != nil || !info.Reused || boxes == nil || i == 1 && !slices.Equal(previous, boxes) {
+				t.Fatal(info, err)
+			}
+			previous = boxes
+		}
+		return
+	case "", "semantic_segment":
+	default:
+		t.Fatal("unknown offline model operation")
+	}
 	var previous []float32
 	for i := range 2 {
 		start := time.Now()

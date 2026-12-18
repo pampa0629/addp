@@ -124,7 +124,7 @@ import {
   resourceBindingNameParam,
   resourceBindingTargetExtension
 } from '@/utils/workflowResourceBindings'
-import { semanticSelection } from './useSemanticWorkflow'
+import { profileField, semanticSelection } from './useSemanticWorkflow'
 import { workflowExternalParameterSummaries } from '@/utils/workflowParameterPresentation'
 import {
   WORKFLOW_EDGE_TYPE,
@@ -1024,7 +1024,7 @@ function externalParameterSummaries(parameters, params, operator) {
         summary.value = selected?.name || t(`develop.semantic.${problem}`)
       }
       if (['model_profile_id', 'threshold', 'scale'].includes(summary.key)) {
-        summary.label = t(`develop.semantic.${summary.key}`)
+        summary.label = t(`develop.semantic.${profileField(operator, summary.key)}`)
       }
     }
   }

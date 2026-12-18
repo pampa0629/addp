@@ -55,8 +55,10 @@
         "embedding": "向量化",
         "rerank": "重排",
         "segmentation": "交互分割（Manager）",
-        "semantic_segment": "批量分割（AI Workflow）"
-      }
+        "semantic_segment": "批量分割（AI Workflow）",
+        "oriented_detection": "旋转目标检测（AI Workflow）"
+      },
+      "verifiedDetection": "已核验旋转目标检测"
     },
     "services": {
       "title": "模型服务",
@@ -119,7 +121,7 @@
       "noCredential": "无需凭据",
       "hint": "使用本机预置的 CPU 环境。默认不向租户开放。",
       "digest": "模型包 SHA-256",
-      "binding": "图像语义分割 · 填入 Infra 已预置的整包摘要。换版时新建部署，再切换模型档案。",
+      "binding": "填入 Infra 已预置的整包摘要。换版时新建部署，再切换模型档案。",
       "invalidDigest": "请输入 64 位小写十六进制摘要。",
       "passed": "合成样本验证通过",
       "reused": "已复用进程",

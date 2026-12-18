@@ -39,7 +39,8 @@ def unpack(stream):
             require(entry.orig_filename == entry.filename)
             require(stat.S_IFMT(entry.external_attr >> 16) in (0, stat.S_IFREG))
             require(entry.compress_type in (zipfile.ZIP_DEFLATED, zipfile.ZIP_STORED))
-            require(0 < entry.file_size <= (128 * MIB if entry.filename == "model.onnx" else MIB))
+            limit = {"model.onnx": 128 * MIB, "smoke.rgb": 3 * MIB}.get(entry.filename, MIB)
+            require(0 < entry.file_size <= limit)
         files = {name: archive.read(name) for name in archive.namelist()}
     manifest = json.loads(files["manifest.json"], object_pairs_hook=unique)
     listed = manifest["files"]
@@ -89,6 +90,42 @@ def instance_spec(out, channels):
     return spec
 
 
+def detection_spec(out):
+    """One box per column. Class scores are probabilities, without objectness."""
+    require(set(out) == {"name", "shape", "decoder", "labels", "targets", "threshold"})
+    require(out["decoder"] == "cxcywh_scores_radians")
+    batch, channels, boxes = out["shape"]
+    require(integer(batch, 2) and batch == 1 and integer(channels, 70) and channels >= 6)
+    require(integer(boxes, 65537) and boxes > 0)
+    labels = out["labels"]
+    require(isinstance(labels, list) and len(labels) == channels - 5)
+    require(all(isinstance(x, str) and x.strip() == x and 0 < len(x.encode()) <= 64 for x in labels))
+    require(len(set(labels)) == len(labels))
+    targets = out["targets"]
+    require(isinstance(targets, list) and targets and all(t in labels for t in targets))
+    require(len(set(targets)) == len(targets))
+    return [labels.index(t) for t in targets]
+
+
+def detection_bytes(result, indices, threshold):
+    import numpy as np
+
+    rows = result[0].T
+    scores = rows[:, 4:-1]
+    require(scores.min() >= 0 and scores.max() <= 1)
+    # Pick the best class across the whole vocabulary *before* filtering.
+    classes = scores.argmax(axis=1)
+    confidence = scores.max(axis=1)
+    selected = np.flatnonzero((confidence >= threshold) & np.isin(classes, indices))
+    require(len(selected) <= 4096)
+    data = bytearray(struct.pack("<I", len(selected)))
+    for i in selected:
+        x, y, w, h = rows[i, :4]
+        require(w > 0 and h > 0)
+        data.extend(struct.pack("<6fI", x, y, w, h, rows[i, -1], confidence[i], indices.index(classes[i])))
+    return bytes(data)
+
+
 def load_model(manifest, files):
     import numpy as np
     import onnx
@@ -96,7 +133,7 @@ def load_model(manifest, files):
 
     inp, out = manifest["input"], manifest["output"]
     require(inp["layout"] == "NCHW" and inp["channels"] == "RGB" and inp["dtype"] == "float32")
-    require(inp["shape"][:2] == [1, 3] and len(inp["shape"]) == 4)
+    require(inp["shape"][:2] == [1, 3] and len(inp["shape"]) == 4 and all(type(x) is int for x in inp["shape"]))
     height, width = inp["shape"][2:]
     require(all(integer(d, 1025) and d > 0 for d in (height, width)))
     require(finite(inp["divisor"]) and inp["divisor"] > 0)
@@ -104,18 +141,28 @@ def load_model(manifest, files):
         require(len(inp[key]) == 3 and all(finite(v) for v in inp[key]))
     require(min(inp["std"]) > 0)
     channels = out["shape"][1]
-    require(integer(channels, 65) and channels > 0 and out["shape"] == [1, channels, height, width])
-    require(integer(out["used_channel"], channels) and out["activation"] == "sigmoid")
     require(finite(out["threshold"]) and 0 < out["threshold"] < 1)
-    require(set(out["labels"]) == {"0", "1"} and out["labels"]["0"] == "background")
-    require(isinstance(out["labels"]["1"], str) and out["labels"]["1"].strip() not in ("", "background"))
-    instance = instance_spec(out, channels)
+    operation = manifest.get("operation", "semantic_segment")
+    require(operation in ("semantic_segment", "oriented_detection"))
+    detection = operation == "oriented_detection"
+    if detection:
+        indices = detection_spec(out)
+    else:
+        require("decoder" not in out and "targets" not in out)
+        require(integer(channels, 65) and channels > 0 and out["shape"] == [1, channels, height, width])
+        require(integer(out["used_channel"], channels) and out["activation"] == "sigmoid")
+        require(set(out["labels"]) == {"0", "1"} and out["labels"]["0"] == "background")
+        require(isinstance(out["labels"]["1"], str) and out["labels"]["1"].strip() not in ("", "background"))
+        instance = instance_spec(out, channels)
     tiling = manifest["tiling"]
     step, border = tiling["step"], tiling["border"]
     require(integer(step, width + 1) and step > 0 and integer(border, width))
     require(width == height == step + 2 * border)
     require(tiling["padding"] == "reflect" and tiling["resampling"] == "average")
-    require(tiling["probability_resampling"] == "bilinear")
+    if detection:
+        require(set(tiling) == {"step", "border", "padding", "resampling"})
+    else:
+        require(tiling["probability_resampling"] == "bilinear")
     sample = json.loads(files["smoke.json"], object_pairs_hook=unique)
     require(sample["generated_input"] == "smoke.rgb" and sample["layout"] == "HWC")
     require(sample["dtype"] == "uint8" and sample["shape"] == [height, width, 3])
@@ -136,7 +183,7 @@ def load_model(manifest, files):
     for ports, spec in ((session.get_inputs(), inp), (session.get_outputs(), out)):
         require(len(ports) == 1 and ports[0].name == spec["name"] and ports[0].type == "tensor(float)")
         shape = ports[0].shape
-        require(len(shape) == 4 and (shape[0] == 1 or isinstance(shape[0], str)))
+        require(len(shape) == len(spec["shape"]) and (shape[0] == 1 or isinstance(shape[0], str)))
         require(shape[1:] == spec["shape"][1:])
     def predict(rgb):
         pixels = np.frombuffer(rgb, np.uint8).reshape(sample["shape"])
@@ -153,11 +200,21 @@ def load_model(manifest, files):
         result = predict(smoke)
         tested = set()
         for index, expected in sample["indices_and_values"]:
-            require(len(index) == 4 and all(integer(i, n) for i, n in zip(index, result.shape)))
+            require(len(index) == result.ndim and all(integer(i, n) for i, n in zip(index, result.shape)))
             require(finite(expected) and math.isclose(float(result[tuple(index)]), expected, rel_tol=1e-4, abs_tol=1e-4))
             tested.add(index[1])
         require(tested == set(range(channels)))
 
+        if detection:
+            detection_bytes(result, indices, out["threshold"])
+
+    check_sample()
+    meta = dict(width=width, height=height, threshold=out["threshold"], step=step, revision=manifest["revision"])
+    if detection:
+        meta["targets"] = out["targets"]
+        return meta, check_sample, lambda rgb: detection_bytes(predict(rgb), indices, out["threshold"])
+
+    meta["label"] = out["labels"]["1"]
     planes = [out["used_channel"]]
     if instance:
         planes.append(instance["channel"])
@@ -166,9 +223,6 @@ def load_model(manifest, files):
         logits = predict(rgb)[0, planes]
         return (1 / (1 + np.exp(-np.clip(logits, -50, 50)))).astype("<f4").tobytes()
 
-    check_sample()
-    meta = dict(width=width, height=height, label=out["labels"]["1"], threshold=out["threshold"],
-                step=step, revision=manifest["revision"])
     if instance:
         meta["instance"] = {k: v for k, v in instance.items() if k != "channel"}
     return meta, check_sample, segment
@@ -184,7 +238,7 @@ def serve():
     stream = sys.stdin.buffer
     size, = struct.unpack(">I", stream.read(4))
     require(0 < size <= 128 * MIB)
-    meta, check_sample, segment = load_model(*unpack(io.BytesIO(stream.read(size))))
+    meta, check_sample, infer = load_model(*unpack(io.BytesIO(stream.read(size))))
     reply(json.dumps(meta, ensure_ascii=False).encode())
     while header := stream.read(4):
         length, = struct.unpack(">I", header)
@@ -193,7 +247,7 @@ def serve():
             reply(b"ok")
         else:
             require(length == 3 * meta["width"] * meta["height"])
-            reply(segment(stream.read(length)))
+            reply(infer(stream.read(length)))
 
 
 if __name__ == "__main__":

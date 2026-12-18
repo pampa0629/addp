@@ -20,6 +20,7 @@ from addp_common.client.runtime_registration import (
 )
 from addp_common.httptrace.client import trace_sync_transport
 from addp_common.workflow_runtime import WorkflowValidationError, validate_workflow_def
+from detection import Box, DetectionModel
 from segmentation import InstanceSpec, Model
 from workflow import Execution, operators, workflow_shape
 
@@ -76,7 +77,7 @@ def registration(port):
     if not host:
         raise ValueError("missing RUNTIME_HOST")
     return dict(engine_type="ai_workflow", name="AI Workflow", is_builtin=True,
-                description="本地影像语义分割、实例分割与建筑候选复核",
+                description="本地影像分割、旋转目标检测与建筑候选复核",
                 connection_info=dict(protocol="http", host=host, port=runtime_advertised_port(port)),
                 capabilities=dict(schema_version="engine.capabilities/v1", engine_type="ai_workflow",
                                   engine_family="workflow", compute=dict(workflow=workflow)))
@@ -106,7 +107,7 @@ class Host:
 
         register_after_listener(lambda: retry_runtime_registration(attempt, "ai_workflow", LOG), self.port)
 
-    def require_develop(self, request, tenant):
+    def require_develop(self, request, tenant, detection=False):
         parts = request.headers.get("Authorization", "").split()
         if len(parts) != 2 or parts[0] != "Bearer" or type(tenant) is not int or tenant < 1:
             raise PermissionError
@@ -125,7 +126,7 @@ class Host:
                 or identity.principal_type != "service_principal"
                 or identity.client_id != "addp-develop" or identity.context_type != "tenant"
                 or identity.tenant_id != tenant or "addp.api" not in identity.audiences
-                or "inference.semantic_profile.read" not in identity.permissions):
+                or ("inference.detection_profile.read" if detection else "inference.semantic_profile.read") not in identity.permissions):
             raise PermissionError
 
     def call(self, tenant, url, body=None, *, limit=4096):
@@ -155,8 +156,12 @@ class Host:
         body = request.get_json()
         runtime = body["runtime"]
         tenant = runtime.get("tenant_id")
-        self.require_develop(request, tenant)
         binding = runtime.get("semantic_execution")
+        detection = binding.get("detection", False) if isinstance(binding, dict) else False
+        if type(detection) is not bool:
+            raise PermissionError
+        self.require_develop(request, tenant, detection)
+        operation = "detection" if detection else "semantic"
         auth = runtime.get("execution_authorization")
         if (set(runtime) != {"tenant_id", "execution_authorization", "semantic_execution"}
                 or not isinstance(binding, dict) or not isinstance(auth, dict)
@@ -165,7 +170,7 @@ class Host:
                 or binding.get("authorization_id") != str(auth["id"])):
             raise PermissionError
         raw = workflow_bytes(request)
-        endpoint = self.call(tenant, self.system + "/api/v1/system/runtime/semantic-inference")
+        endpoint = self.call(tenant, self.system + f"/api/v1/system/runtime/{operation}-inference")
         try:
             inference = origin(endpoint.get("origin"))
         except ValueError:
@@ -178,7 +183,7 @@ class Host:
         if type(instance) is not bool:
             raise PermissionError
         try:
-            by_op, op, save = workflow_shape(tasks, instance)
+            by_op, op, save = workflow_shape(tasks, instance, detection)
         except WorkflowValidationError:
             raise PermissionError from None
         params = {key: task["params"] for key, task in by_op.items()}
@@ -189,17 +194,24 @@ class Host:
             raise PermissionError
 
         def post(action, data):
-            return self.call(tenant, inference + "/api/v1/inference/internal/semantic/" + action,
-                             data, limit=(12 if instance else 6) << 20 if action == "window" else 4096)
+            return self.call(tenant, inference + f"/api/v1/inference/internal/{operation}/" + action,
+                             data, limit=(12 if instance else 6) << 20 if action == "window" else (16384 if detection else 4096))
 
         def model_info(response):
             try:
                 info = response["model"]
                 if info["height"] != info["width"] or ("instance" in info) != instance:
                     raise Unavailable
-                spec = InstanceSpec(**info["instance"]) if instance else None
-                model = Model(profile["model_profile_id"], profile["profile_version"], profile["deployment_id"],
-                              info["digest"], info["label"], info["width"], info["step"], info["threshold"], spec)
+                if detection:
+                    if not isinstance(info["targets"], list):
+                        raise Unavailable
+                    model = DetectionModel(profile["model_profile_id"], profile["profile_version"],
+                                           profile["deployment_id"], info["digest"], info["width"],
+                                           info["step"], info["threshold"], tuple(info["targets"]))
+                else:
+                    spec = InstanceSpec(**info["instance"]) if instance else None
+                    model = Model(profile["model_profile_id"], profile["profile_version"], profile["deployment_id"],
+                                  info["digest"], info["label"], info["width"], info["step"], info["threshold"], spec)
                 model.validate()
                 return model
             except (KeyError, TypeError, ValueError):
@@ -217,6 +229,10 @@ class Host:
             window = dict(execution=binding, width=size, height=size, rgb=base64.b64encode(rgb).decode("ascii"))
             response = post("window", window)
             try:
+                if detection:
+                    if not isinstance(response["boxes"], list) or len(response["boxes"]) > 4096:
+                        raise Unavailable
+                    return model_info(response), [Box(**box) for box in response["boxes"]]
                 data = base64.b64decode(response["scores"], validate=True)
                 shape = (2, size, size) if instance else (size, size)
                 scores = np.frombuffer(data, dtype="<f4").reshape(shape)
