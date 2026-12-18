@@ -74,6 +74,8 @@ Release/T2 不按目录归属为 `security/CLAUDE.md` 和 `transfer/CLAUDE.md` �
 
 Service 实库作业在 Release/T2 选路阶段按 Service 和 System 后端、Common 运行时 Go 输入、Go 工作区及 PostgreSQL／MySQL 安装和实库夹具申请 Runner。Release/T2 YAML 差异只计入 Service 作业、自身与共享选择配置及工作流公共配置的变化。Service、Console 的纯前端改动沿现有前端门禁验证。全量手工和首次无定时基线时保留 Service 实库。
 
+仅调整 `changed-gate.py` 中 `--runtime-paths` 的 Connect 专用分支时，保留 Connect 实库验证。Platform 在选择器专项内检查前端登记，不再单独申请前端登记、System／Develop／Transfer Go T1 和生产归属登记作业。入口条件、共享路径计算、其他输出或可能改变整个函数行为的修改不能按 Connect 专项排除。混合变更仍逐项检查其他输入。
+
 Online 登记脚本及配套单测由 Platform 的 Online 登记验证，不单独触发 System、Develop、Transfer 的 Go T1。生产归属登记的 `production_owners.go` 和配套单测由独立 Production Owner 作业及 Go workspace 验证。这四个固定输入在按差异选择的前端矩阵和 Release/T2 运行时门禁中排除。同一差异中其他文件逐路径选择，Common 运行时授权代码、权限登记、服务和夹具仍按实际消费者验证。
 
 Document、Jupyter、Math、Model3D、PointCloud、GeoPython 和 Raster Mosaic 的确定性和配套原生测试，在现有 Platform 选路作业中按各 Runtime 的源代码、共享 Python 包、测试夹具和实际准备脚本选择；选中后使用原 Make 入口和预算。手工和无增量基线的定时或推送覆盖全部七项。GeoPython 的共享夹具与本地影响选择共用登记，并覆盖 NetCDF 原生文件、GDAL 开发脚本及 `engines/docs` 契约。选路出错导致上游失败。界面可显示跳过的作业，这些作业不分配 Runner。引擎启动隔离校验脚本及其单测由 Platform consistency 和 Execution online 验证；同时修改业务代码时，业务门禁按其余输入选择。
