@@ -1512,6 +1512,57 @@ class SelectModuleGateTest(unittest.TestCase):
         check(self.commit("monolith/deployment.py"), "build-registration", "backend-only")
         check(self.commit("other/frontend/src/App.vue"), "full", "standard")
 
+    def test_connect_only_change_keeps_its_gate_and_scopes_platform_checks(self):
+        path = MODULE.CHANGE_SELECTOR
+        source = (self.repository / path).read_text()
+        guard = 'if os.environ.get("ADDP_CI_OUTPUT_KEY") == "connect":'
+        self.assertEqual(source.count(guard), 1)
+        self.write("system/backend/go.mod", "module example.com/system\n")
+        self.base = self.commit(MODULE.MODULE_SELECTOR, SCRIPT.read_text())["ADDP_CI_HEAD"]
+        changed = MODULE.load_changed_gate(self.repository)
+        output = self.repository / ".git" / "selection"
+
+        def select(event):
+            output.write_text("")
+            env = event | {"GITHUB_OUTPUT": str(output)}
+            MODULE.select_owner_go_runners(self.repository, env)
+            changed.select_platform_scope(self.repository, env)
+            return dict(line.split("=", 1) for line in output.read_text().splitlines())
+
+        edit = source.replace(guard, guard + '\n                files = list(files)')
+        self.write("scripts/ci/check-online-ci-registration.py")
+        self.write("scripts/ci/check-online-ci-registration_test.py")
+        self.write("scripts/ci/select-module-gate_test.py")
+        event = self.commit(path, edit)
+        for kind in ("pull_request", "push"):
+            selected = select(event | {"ADDP_CI_EVENT": kind, "ADDP_CI_BEFORE": self.base})
+            self.assertEqual(selected["platform_checks"], "selector")
+            self.assertEqual(selected["selector_suite"], "all")
+            self.assertEqual(selected["frontend_scope"], "backend-only")
+            for owner in ("system", "develop", "transfer"):
+                self.assertEqual(selected[owner], "false")
+        self.assertTrue(MODULE.scoped_selector_unchanged(
+            self.repository, self.base, self.head, path, consumer="platform-checks"))
+        # Connect compares the unmasked branch to select its own integration job.
+        self.assertFalse(MODULE.frontend_change_selector_unchanged(self.repository, self.base, self.head))
+        for mutation in (edit.replace(guard, guard.replace("==", "!=")),
+                         edit.replace("if args.runtime_paths:", "if not args.runtime_paths:"),
+                         edit.replace("files = list(files)", "print = list(files)"),
+                         edit.replace("files = list(files)", "yield files"),
+                         edit.replace("elif not os.environ.get", "elif os.environ.get"),
+                         edit.replace("runtime_paths_between(repository, *args.runtime_paths)", "[]")):
+            self.assertNotEqual(mutation, edit)
+            selected = select(self.commit(path, mutation))
+            self.assertEqual(selected["system"], "true")
+            self.assertEqual(selected["platform_checks"], "full")
+            self.assertFalse(MODULE.scoped_selector_unchanged(
+                self.repository, self.base, self.head, path, consumer="platform-checks"))
+        self.write(path, edit)
+        selected = select(self.commit("system/backend/service.go"))
+        self.assertEqual(selected["system"], "true")
+        self.assertEqual(selected["platform_checks"], "full")
+        self.assertEqual(select(event | {"ADDP_CI_EVENT": "schedule"})["transfer"], "true")
+
     def test_platform_suite_keeps_independent_commands_and_shared_inputs_separate(self):
         self.base = self.commit(MODULE.MODULE_SELECTOR, SCRIPT.read_text())["ADDP_CI_HEAD"]
         changed = MODULE.load_changed_gate(self.repository)

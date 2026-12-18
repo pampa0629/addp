@@ -795,7 +795,40 @@ def frontend_workflow_unchanged(repository: Path, base: str, head: str) -> bool:
 
 
 def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | None:
+    def independent_body(main: ast.FunctionDef, omitted: list[ast.stmt]) -> bool:
+        # Bindings can shadow a global used elsewhere in main. A yield would
+        # turn every invocation into a generator, even on an inactive branch.
+        referenced = {n.id for n in ast.walk(main) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+        referenced -= {n.id for n in ast.walk(main) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+        for stmt in omitted:
+            for n in ast.walk(stmt):
+                if isinstance(n, (ast.Yield, ast.YieldFrom, ast.Global, ast.Nonlocal, ast.Import, ast.ImportFrom,
+                                  ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ExceptHandler, ast.Match)):
+                    return False
+                if isinstance(n, ast.Name) and n.id in referenced and isinstance(n.ctx, (ast.Store, ast.Del)):
+                    return False
+        return True
+
     tree = ast.parse(source)
+    if path == CHANGE_SELECTOR and consumer in {"owner-go", "selector-suite", "platform-checks"}:
+        # Only Connect sets this output key. Keep the shared path computation,
+        # the guard and the Production Owner elif in the comparison.
+        mains = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main"]
+        if len(mains) != 1:
+            return None
+        main = mains[0]
+        guard = "os.environ.get('ADDP_CI_OUTPUT_KEY') == 'connect'"
+        branches = [branch for block in main.body if isinstance(block, ast.Try)
+                    for dispatch in block.body if isinstance(dispatch, ast.If) and not dispatch.orelse
+                    and ast.unparse(dispatch.test) == "args.runtime_paths"
+                    for branch in dispatch.body if isinstance(branch, ast.If) and ast.unparse(branch.test) == guard]
+        if len(branches) == 1:
+            branch = branches[0]
+            body, branch.body = branch.body, [ast.Pass()]
+            if not independent_body(main, body):
+                return None
+        if consumer == "owner-go":
+            return tree
     if path == "scripts/ci/select-image-services.py":
         # Release invokes --image-control-scope and imports registered_services
         # through release-images.py. Only Platform looks up prior PR jobs.
@@ -809,19 +842,10 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
                   and ast.unparse(n.test) == "args.image_control_scope" and isinstance(n.body[-1], ast.Return)]
         if len(guards) != 1:
             return None
-        # A later assignment can shadow a global used before the early return.
-        # Generators and scope declarations also affect the entire function.
         tail = main.body[guards[0] + 1:]
         main.body = main.body[:guards[0] + 1]
-        referenced = {n.id for n in ast.walk(main) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
-        referenced -= {n.id for n in ast.walk(main) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
-        for stmt in tail:
-            for n in ast.walk(stmt):
-                if isinstance(n, (ast.Yield, ast.YieldFrom, ast.Global, ast.Nonlocal, ast.Import, ast.ImportFrom,
-                                  ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ExceptHandler, ast.Match)):
-                    return None
-                if isinstance(n, ast.Name) and n.id in referenced and isinstance(n.ctx, (ast.Store, ast.Del)):
-                    return None
+        if not independent_body(main, tail):
+            return None
         for node in list(tree.body):
             if (isinstance(node, ast.FunctionDef) and node.name in private
                     and node.name not in constants):
@@ -1903,7 +1927,10 @@ def select_owner_go_runners(repository: Path, environment: dict[str, str]) -> No
         ):
             shared.remove("Makefile")
     shared.difference_update(path for path in changed_gate.REGISTRATION_ONLY_FILES if path.startswith("scripts/ci/"))
-    if CHANGE_SELECTOR in shared and frontend_change_selector_unchanged(repository, base, head):
+    if CHANGE_SELECTOR in shared and (
+        frontend_change_selector_unchanged(repository, base, head)
+        or scoped_selector_unchanged(repository, base, head, CHANGE_SELECTOR, consumer="owner-go")
+    ):
         shared.remove(CHANGE_SELECTOR)
     shared.difference_update(RELEASE_REGISTRATION)
     shared.difference_update(frontend_and_evidence_paths(repository, base, head, files))
