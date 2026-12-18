@@ -63,6 +63,68 @@ class IcebergHostedTest(unittest.TestCase):
             payload["data"]["rows"] = [expected]
             self.assertEqual(runner.protected_preview(user, "locator", expected)["rows"], 1)
 
+    def test_develop_requires_both_refusals_and_no_storage_lease(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, ADDP_ONLINE_SECRET_DIR=directory):
+            counter = runner.private("lease-count")
+            counter.touch()
+            sample = {"duck": 8, "cluster": 17}
+            denial = dict(execution_id="exec", status="failed", error_details={
+                "diagnostic": dict(stage="preparation", reason="protection_operation_unsupported")})
+            calls = []
+
+            def execute(user, engine, locator, deadline, sql, language):
+                calls.append((engine, sql))
+                return history
+
+            def get(method, path, expected):
+                self.assertEqual((method, path, expected), ("GET", f"/api/v1/develop/executions/{history['execution_id']}/result", (200,)))
+                return SimpleNamespace(payload=current)
+
+            security = SimpleNamespace(DEVELOP=SimpleNamespace(develop_execution=execute))
+            user = SimpleNamespace(request=get)
+            history = current = denial
+            report = runner.probe_develop(security, user, sample)
+            self.assertEqual(calls, [(8, 'SELECT * FROM "IcebergLake"."science"."contacts" LIMIT 1'),
+                                     (17, 'SELECT * FROM `IcebergLake`.`science`.`contacts` LIMIT 1')])
+            self.assertEqual(set(report), {"duckdb", "spark"})
+            for wrong in (dict(denial, execution_id="other"), dict(denial, status="success"),
+                          dict(denial, metadata={"result": {}}), dict(denial, payload="13711112222"),
+                          dict(denial, error_details={"diagnostic": dict(stage="authorization", reason="permission_denied")})):
+                for history, current in ((wrong, denial), (denial, wrong)):
+                    with self.assertRaises(RuntimeError):
+                        runner.probe_develop(security, user, sample)
+            history = current = denial
+            def lease(*args):
+                counter.write_bytes(b"1")
+                return denial
+            security.DEVELOP.develop_execution = lease
+            with self.assertRaisesRegex(RuntimeError, "storage lease"):
+                runner.probe_develop(security, user, sample)
+
+    def test_prior_execution_reports_original_visibility_without_retaining_values(self):
+        def get(method, path, expected):
+            self.assertIn(path, ("/api/v1/develop/executions/id", "/api/v1/develop/executions/id/result"))
+            rows = [] if path.endswith("/result") else [runner.FIELD_VALUES]
+            return SimpleNamespace(status=200, payload=dict(execution_id="id", status="success", rows=rows))
+        report = runner.observe_prior_results(SimpleNamespace(request=get), {"duckdb": {"execution": "id"}})
+        self.assertTrue(report["duckdb"]["history"]["original_visible"])
+        self.assertFalse(report["duckdb"]["current"]["original_visible"])
+        for value in runner.FIELD_VALUES.values():
+            self.assertNotIn(value, json.dumps(report))
+
+    def test_projection_rejection_is_not_an_arbitrary_gateway_failure(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, ADDP_ONLINE_SECRET_DIR=directory):
+            runner.private("lease-count").touch()
+            def post(method, path, expected, body):
+                return SimpleNamespace(status=500, payload=payload)
+            sample = {"duck": 8, "cluster": 17}
+            user = SimpleNamespace(request=post)
+            payload = {"error": "query read set unresolved"}
+            self.assertEqual(len(runner.observe_field_projections(user, sample)), 2)
+            for payload in ({"error": "service unavailable"}, dict(payload, execution_id="unexpected")):
+                with self.assertRaises(RuntimeError):
+                    runner.observe_field_projections(user, sample)
+
     def test_evolution_requires_the_expected_native_ids_and_snapshot(self):
         base = dict(table_uuid="same", schema_id=1, snapshot_id="12", fields={"phone": 1, "telephone": 2})
         rename = dict(base, schema_id=2, fields={"mobile": 1, "telephone": 2})
@@ -112,7 +174,13 @@ class IcebergHostedTest(unittest.TestCase):
         grant = dict(assessment_id="assessment", effective_state="superseded", subject_id="11",
                      consumer_owner="manager", action="preview", current=current)
         reviewer = SimpleNamespace(request=lambda *args: SimpleNamespace(payload=grant))
-        args = (reviewer, "11", dict(id="assessment", current_revision=2), "request", "grant", future, "superseded")
+        args = (reviewer, "11", dict(id="assessment", current_revision=2), "request", "grant", future,
+                "superseded", ("manager", "preview"))
+        runner.verify_exception(*args)
+        grant.update(consumer_owner="develop", action="query")
+        with self.assertRaises(RuntimeError):
+            runner.verify_exception(*args)
+        args = (*args[:-1], ("develop", "query"))
         runner.verify_exception(*args)
         for grant["current"] in (dict(current, source_request_id="other"), dict(current, assessment_revision=3),
                                  dict(current, expires_at="2000-01-01T00:00:00Z")):

@@ -259,6 +259,7 @@ var pgAuthorizationConfirmerPermissions = []string{
 // review and warehouse administration separate from the original reader.
 var icebergApplicantPermissions = []string{
 	"manager.data_item.read", "meta.catalog.read", "security.protection_access_request.create",
+	"develop.task.read", "develop.task.execute", "develop.data_read.execute", "system.execution_authorization.create",
 }
 var icebergReviewerPermissions = []string{
 	"security.enrollment.create", "security.enrollment.read", "security.enrollment.update",
