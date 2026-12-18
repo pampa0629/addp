@@ -353,21 +353,12 @@ func (r *TaskProviderResolver) getTaskDetailPayload(
 		return nil, fmt.Errorf("task_id and tenant_id are required")
 	}
 	endpoint := replaceTaskProviderEndpoint(provider.TaskDetailEndpoint, taskType, strconv.FormatUint(uint64(taskID), 10), "")
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, provider.ResolvedBaseURL+endpoint, nil)
-	if err != nil {
-		return nil, fmt.Errorf("create task detail request: %w", err)
-	}
-	token, err := r.systemClient.TenantServiceAccessToken(ctx, tenantID)
-	if err != nil {
-		return nil, fmt.Errorf("get task detail service token: %w", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err := r.httpClient.Do(req)
+	resp, err := r.systemClient.GetTenantService(ctx, r.httpClient, tenantID, provider.ResolvedBaseURL+endpoint)
 	if err != nil {
 		return nil, fmt.Errorf("request task detail: %w", err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode >= http.StatusBadRequest {
+	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
 		return nil, fmt.Errorf("task detail API returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
