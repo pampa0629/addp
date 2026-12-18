@@ -912,6 +912,97 @@ class ChangedGateTest(unittest.TestCase):
         MODULE.select_platform_scope(self.repository, env | {"ADDP_CI_EVENT": "workflow_dispatch"})
         self.assertIn("platform_checks=full", output.read_text())
 
+    def test_online_contracts_preserve_shared_inputs_and_independent_jobs(self):
+        def git(*args):
+            return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                                            *args], cwd=self.repository, text=True).strip()
+
+        def commit(files):
+            for name, body in files.items():
+                path = self.repository / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(body)
+            git("add", ".")
+            git("commit", "-qm", "sample")
+            return git("rev-parse", "HEAD")
+
+        source = "engines/geopython-workflow/operators/raster_compute.py"
+        tests = "engines/geopython-workflow/test_raster_compute.py"
+        fixture = "system/backend/cmd/online-test-fixture/main.go"
+        runner = "scripts/test/iceberg-table-read-online.py"
+        unit = "scripts/test/iceberg-table-read-online_test.py"
+        doc = "docs/plan/Iceberg接入验收清单.md"
+        code = "def _focal_moments(x): return x\n"
+        focal = "def _focal_kernel_sum(x): return x+1\ndef _focal_moments(x): return _focal_kernel_sum(x)\n"
+        roles = ('var icebergApplicantPermissions = []string{\n\t"meta.read",\n}\n'
+                 'var icebergReviewerPermissions = []string{\n\t"security.review",\n}\n'
+                 'var roles = [][]string{icebergApplicantPermissions, icebergReviewerPermissions}\n')
+        revised = roles.replace('"meta.read",', '"meta.read", "develop.task.execute",')
+        base = commit({source: code, tests: "def test_focal(): assert True\n", fixture: roles, runner: "pass\n", unit: "pass\n", doc: "# A\n"})
+        iceberg = {fixture: revised, runner: "x = 1\n", unit: "assert True\n", doc: "# B\n"}
+        raster = {source: focal, tests: "def test_focal(): pass\n"}
+        out = self.repository / ".git" / "scope"
+        for changes, expected in (
+            (iceberg, "iceberg"), (raster, "focal"), (iceberg | raster, "both"),
+            ({fixture: revised + "func shared() {}\n"}, ""),
+            ({fixture: revised.replace('"meta.read"', 'external')}, ""),
+            ({fixture: revised + "var other = icebergReviewerPermissions\n"}, ""),
+            ({source: focal.replace("moments(x)", "moments(x, y)")}, ""),
+            ({source: focal + "def shared(x): return _focal_kernel_sum(x)\n"}, ""),
+            (iceberg | {tests: "def shared(): pass\n"}, ""),
+            (iceberg | {"unknown.py": "pass\n"}, ""),
+        ):
+            head = commit(changes)
+            events = ["pull_request", "push"]
+            if expected == "both":
+                events.extend(["schedule", "workflow_dispatch", "push-no-base"])
+            for event in events:
+                with self.subTest(head=head, event=event):
+                    out.write_text("")
+                    MODULE.select_platform_scope(self.repository, {
+                        "ADDP_CI_EVENT": event.split("-")[0], "ADDP_CI_HEAD": head,
+                        "ADDP_CI_BEFORE": base if event != "push-no-base" else "0" * 40,
+                        "ADDP_CI_PR_BASE": base, "GITHUB_OUTPUT": str(out),
+                    })
+                    values = dict(line.split("=", 1) for line in out.read_text().splitlines())
+                    suite = expected if event in {"pull_request", "push"} else ""
+                    self.assertEqual(values["scope"], "full")
+                    self.assertEqual(values["platform_checks"], "online-contracts" if suite else "full")
+                    self.assertEqual(values.get("online_suite", ""), suite)
+            git("checkout", "-q", "--detach", base)
+
+    def test_online_contracts_execute_only_selected_targets_and_propagate_failures(self):
+        workflow = (SCRIPT.parents[2] / ".github/workflows/platform-ci.yml").read_text()
+        step = workflow.split("        id: online-contracts-gate\n", 1)[1].split("      - name:", 1)[0]
+        command = step.split("        run: |\n", 1)[1]
+        stub = 'python3() { echo "$@"; return "$PY_CODE"; }\n'
+        stub += 'make() { echo "$@"; return "$MAKE_CODE"; }\ngo() { echo "$@"; return "$GO_CODE"; }\n'
+        for suite in ("iceberg", "focal", "both", "", "unknown"):
+            for py_code, make_code, go_code in ((0, 0, 0), (16, 0, 0), (0, 17, 0), (0, 0, 19)):
+                with self.subTest(suite=suite, py=py_code, make=make_code, go=go_code):
+                    result = subprocess.run(["bash", "-e", "-c", stub + command], cwd=SCRIPT.parents[2],
+                                            env={**os.environ, "SUITE": suite, "PY_CODE": str(py_code),
+                                                 "MAKE_CODE": str(make_code),
+                                                 "GO_CODE": str(go_code)}, text=True, capture_output=True)
+                    if suite in ("", "unknown"):
+                        self.assertEqual((result.returncode, result.stdout), (1, ""))
+                        continue
+                    self.assertEqual(result.returncode, py_code or make_code or go_code, result.stderr)
+                    lines = result.stdout.splitlines()
+                    self.assertEqual(lines[0], "scripts/ci/check-online-ci-registration.py --repository .")
+                    if py_code:
+                        self.assertEqual(len(lines), 1)
+                        continue
+                    self.assertEqual("circle-weighted-persistence-online_test.py" in result.stdout, suite != "iceberg")
+                    self.assertNotIn("percentiles", result.stdout)
+                    targets = lines[1 if suite == "iceberg" else 2].split()
+                    self.assertNotIn("test-online-registration-unit", targets)
+                    self.assertIn("test-online-dispatcher-unit", targets)
+                    self.assertEqual("test-iceberg-online-runner" in targets, suite != "focal")
+                    self.assertEqual("test-raster-lineage-observer-unit" in targets, suite != "iceberg")
+                    self.assertEqual("test-raster-focal-weighted-stddev-preparation" in targets, suite != "iceberg")
+                    self.assertEqual("test ./cmd/online-test-fixture" in result.stdout, not make_code)
+
     def test_histogram_scope_keeps_shared_inputs_and_unproven_changes_full(self):
         def git(*args):
             return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",

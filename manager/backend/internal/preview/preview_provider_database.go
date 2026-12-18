@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	commonClient "github.com/addp/common/client"
 	"github.com/addp/common/dataprotection"
 	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
@@ -20,22 +19,14 @@ import (
 	"github.com/addp/manager/internal/dataprofile"
 	"github.com/addp/manager/internal/models"
 	"github.com/addp/manager/internal/profilefilter"
-	"github.com/addp/manager/internal/repository"
 )
 
 // DatabaseTablePreviewProvider 通用数据库表预览 Provider。
 // PostgreSQL 只消费受控 PreparedQuery；其他数据库使用原生表读取接口。
-type DatabaseTablePreviewProvider struct {
-	metadataRepo *repository.MetadataRepository
-	metaClient   *commonClient.MetaClient
-}
+type DatabaseTablePreviewProvider struct{}
 
-// NewDatabaseTablePreviewProvider 创建通用数据库表预览 Provider
-func NewDatabaseTablePreviewProvider(metadataRepo *repository.MetadataRepository, metaClient *commonClient.MetaClient) PreviewProvider {
-	return &DatabaseTablePreviewProvider{
-		metadataRepo: metadataRepo,
-		metaClient:   metaClient,
-	}
+func NewDatabaseTablePreviewProvider() PreviewProvider {
+	return &DatabaseTablePreviewProvider{}
 }
 
 func (p *DatabaseTablePreviewProvider) Name() string {
@@ -124,39 +115,43 @@ func (p *DatabaseTablePreviewProvider) Preview(ctx context.Context, req *Preview
 		}
 	}
 	catalogSpatial := plugin.EngineCatalogFactsSpatialInfo(catalogFacts)
-	profileFields := append([]datatype.FieldInfo(nil), columns...)
-	if metaTable := tableInfoFromMetaAttributes(req.Attributes, tableName); metaTable != nil && len(metaTable.Fields) > 0 {
-		profileFields = append([]datatype.FieldInfo(nil), metaTable.Fields...)
-	}
-
-	// 3. 尝试从 Meta 获取列元数据（优先用于展示，包含更准确的几何类型）。
-	columnMetadata, geometryColumns, srid, sourceCRS, sourceCRSDefinition, extent, metaErr := p.getColumnMetadataFromMeta(ctx, req.TenantID, req.Engine.ID, req.Schema, tableName)
-	var columnNames []string
-
-	if metaErr == nil && len(columnMetadata) > 0 {
-		// Meta 元数据可用，使用 Meta 的数据
-		columnNames = make([]string, len(columnMetadata))
-		for i, meta := range columnMetadata {
-			columnNames[i] = meta.ColumnName
+	// 表示层只使用本次解析出的 Meta 快照。准备查询和保护校验仍使用实时列。
+	metaTable := tableInfoFromMetaAttributes(req.Attributes, tableName)
+	profileFields := columns
+	var columnMetadata []models.ColumnMetadata
+	var geometryColumns []string
+	var srid int
+	var sourceCRS string
+	var sourceCRSDefinition *datatype.CRSDefinition
+	var extent []float64
+	if metaTable != nil && len(metaTable.Fields) > 0 {
+		profileFields = metaTable.Fields
+		spatialInfo := spatialInfoFromMetaAttributes(req.Attributes)
+		srid = spatialInfo.PrimarySRIDValue()
+		if spatialInfo != nil {
+			if srid == 0 && spatialInfo.SRID != nil {
+				srid = *spatialInfo.SRID
+			}
+			sourceCRS = spatialInfo.PrimaryCRSRef()
+			sourceCRSDefinition = spatialInfo.CRSDefinitionByID(sourceCRS)
+			if spatialInfo.Extent != nil {
+				extent = spatialInfo.Extent[:]
+			}
 		}
-		if len(geometryColumns) == 0 {
-			geometryColumns = databaseGeometryColumns(catalogSpatial, columns)
-		}
+		columnMetadata, geometryColumns = scannedColumnMetadata(profileFields, spatialInfo, srid)
 	} else {
-		// Meta 不可用或无数据，回退到 EngineCatalogFactsProvider。
-		columnNames = make([]string, len(columns))
-		for i, col := range columns {
-			columnNames[i] = col.Name
-		}
-
-		// 检测几何列
-		geometryColumns = databaseGeometryColumns(catalogSpatial, columns)
-
 		columnMetadata = databasePreviewColumnMetadata(columns)
+	}
+	if len(geometryColumns) == 0 {
+		geometryColumns = databaseGeometryColumns(catalogSpatial, columns)
+	}
+	columnNames := make([]string, len(columnMetadata))
+	for i, meta := range columnMetadata {
+		columnNames[i] = meta.ColumnName
 	}
 
 	// 4. 复用已知的精确总行数。
-	total := p.resolveTableRowCount(req, catalogFacts)
+	total := p.resolveTableRowCount(req, metaTable, catalogFacts)
 	if srid == 0 {
 		srid = databasePreviewSourceSRID(columns, geometryColumns)
 		if srid == 0 && catalogSpatial != nil {
@@ -799,6 +794,7 @@ func (p *DatabaseTablePreviewProvider) describeDatabaseTable(
 
 func (p *DatabaseTablePreviewProvider) resolveTableRowCount(
 	req *PreviewRequest,
+	metaTable *datatype.TableInfo,
 	catalogFacts *plugin.EngineCatalogFacts,
 ) *int {
 	if req.DataScope.Kind == dataprofile.DataScopeKindCondition {
@@ -807,7 +803,7 @@ func (p *DatabaseTablePreviewProvider) resolveTableRowCount(
 	if req.ItemRowCount != nil && *req.ItemRowCount >= 0 {
 		return models.ExactPreviewTotal(int(*req.ItemRowCount))
 	}
-	for _, table := range []*datatype.TableInfo{tableInfoFromMetaAttributes(req.Attributes, ""), plugin.EngineCatalogFactsTableInfo(catalogFacts)} {
+	for _, table := range []*datatype.TableInfo{metaTable, plugin.EngineCatalogFactsTableInfo(catalogFacts)} {
 		if table != nil && table.RowCount != nil && *table.RowCount >= 0 {
 			return models.ExactPreviewTotal(int(*table.RowCount))
 		}
@@ -815,75 +811,27 @@ func (p *DatabaseTablePreviewProvider) resolveTableRowCount(
 	return nil
 }
 
-// getColumnMetadataFromMeta 从 Meta 服务获取列元数据（包含准确的几何类型）
-func (p *DatabaseTablePreviewProvider) getColumnMetadataFromMeta(
-	ctx context.Context,
-	tenantID *uint,
-	engineID uint,
-	schema, table string,
-) ([]models.ColumnMetadata, []string, int, string, *datatype.CRSDefinition, []float64, error) {
-	// 检查 MetaClient 是否可用
-	if p.metaClient == nil {
-		return nil, nil, 0, "", nil, nil, fmt.Errorf("meta client not available")
-	}
-
-	metaClient := p.metaClient
-	if tenantID != nil {
-		metaClient = metaClient.WithTenantID(*tenantID)
-	}
-
-	// 调用 Meta API 获取表的空间元数据（包含字段列表和几何信息）
-	spatialMeta, err := metaClient.GetItemSpatialMetadataByCatalogPath(ctx, engineID, fmt.Sprintf("%s.%s", schema, table))
-	if err != nil {
-		return nil, nil, 0, "", nil, nil, fmt.Errorf("failed to get spatial metadata from Meta: %w", err)
-	}
-
-	// 如果没有字段信息，返回错误
-	if len(spatialMeta.Fields) == 0 {
-		return nil, nil, 0, "", nil, nil, fmt.Errorf("no field metadata in Meta")
-	}
-
-	// 转换字段信息为 ColumnMetadata
-	columnMetadata := make([]models.ColumnMetadata, len(spatialMeta.Fields))
-	geometryColumns := []string{}
-
-	for i, field := range spatialMeta.Fields {
-		dataType := string(field.Type)
-
-		// 对于几何列，使用 Meta 返回的标准空间能力信息来丰富 type
-		if field.Name == spatialMeta.GeometryColumn && spatialMeta.GeometryColumn != "" {
-			// 将几何列添加到列表
-			geometryColumns = append(geometryColumns, field.Name)
-
-			// 使用更精确的几何类型描述
-			// 例如: "GEOMETRY(MULTIPOLYGON, 4326)" 而不是 "USER-DEFINED"
-			if len(spatialMeta.Extent) > 0 {
-				// geometry_types 已是标准 OGC 写法，例如 MultiPolygon
-				geomType := ""
-				if len(spatialMeta.GeometryTypes) > 0 {
-					geomType = spatialMeta.GeometryTypes[0]
-				}
-
-				// 构建完整的几何类型描述
-				if geomType != "" {
-					dataType = fmt.Sprintf("GEOMETRY(%s, %d)", geomType, spatialMeta.SRID)
+// scannedColumnMetadata preserves the Meta display types. Live source
+// types are used only when the scanned table has no field information.
+func scannedColumnMetadata(fields []datatype.FieldInfo, info *datatype.SpatialInfo, srid int) ([]models.ColumnMetadata, []string) {
+	columns := make([]models.ColumnMetadata, len(fields))
+	var geometryColumns []string
+	primary := info.PrimaryGeometryName()
+	for i, field := range fields {
+		typ := string(field.Type)
+		if primary != "" && field.Name == primary {
+			geometryColumns = append(geometryColumns, primary)
+			if info.Extent != nil {
+				if geomType := info.PrimaryGeometryType(); geomType != "" {
+					typ = fmt.Sprintf("GEOMETRY(%s, %d)", geomType, srid)
 				} else {
-					dataType = fmt.Sprintf("GEOMETRY(SRID %d)", spatialMeta.SRID)
+					typ = fmt.Sprintf("GEOMETRY(SRID %d)", srid)
 				}
 			}
 		}
-
-		columnMetadata[i] = models.ColumnMetadata{
-			ColumnName:   field.Name,
-			Type:         dataType,
-			IsNullable:   true, // Meta 当前不存储 nullable 信息，默认为 true
-			IsPrimaryKey: field.PrimaryKey,
-			Comment:      "", // Meta 当前不存储 comment 信息
-		}
+		columns[i] = models.ColumnMetadata{ColumnName: field.Name, Type: typ, IsNullable: true, IsPrimaryKey: field.PrimaryKey}
 	}
-
-	// 返回 SRID 和 Extent（用于前端显示）
-	return columnMetadata, geometryColumns, spatialMeta.SRID, spatialMeta.CRSRef, spatialMeta.CRSDefinition, spatialMeta.Extent, nil
+	return columns, geometryColumns
 }
 
 // TableNotFoundError 表不存在错误

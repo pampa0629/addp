@@ -175,6 +175,7 @@ onBeforeUnmount(clear)
 .grid-container-preview :deep(.container-body) { overflow: auto; }
 .grid-container-preview :deep(.container-body > *) { flex-shrink: 0; }
 .grid-container-preview :deep(.child-preview) { flex: 0 0 auto; overflow: visible; }
+.grid-container-preview :deep(.child-preview:has(> :only-child)) { flex-grow: 1; }
 .grid-container-preview :deep(.child-preview > *) { flex-shrink: 0; }
 .grid-details { margin-bottom: 12px; overflow-wrap: anywhere; }
 .grid-controls { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }

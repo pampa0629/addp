@@ -123,7 +123,8 @@ async function select(row) {
 </script>
 
 <style scoped>
-.key-value-preview { padding: 12px; display: flex; flex-direction: column; gap: 12px; }
+.key-value-preview { flex: 1; min-height: 0; overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 12px; }
+.key-value-preview > * { flex-shrink: 0; }
 .dataset-toolbar { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
 .prefix-input { flex: 1 1 180px; max-width: 320px; }
 .native-value { white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--el-font-family-monospace, monospace); }

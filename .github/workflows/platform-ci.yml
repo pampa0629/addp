@@ -310,7 +310,7 @@ jobs:
             exit 0
           fi
           case "$PLATFORM_CHECKS" in
-            system|transfer|orchestrator|gateway|common-pool|frontend|raster-curvature|raster-histogram|external-format|preflight|selector)
+            system|transfer|orchestrator|gateway|common-pool|frontend|raster-curvature|raster-histogram|online-contracts|external-format|preflight|selector)
               python3 scripts/ci/check-python-ci-registration.py --repository .
               bash -n scripts/build/build-images.sh
               python3 scripts/ci/check-build-registration.py --repository .
@@ -512,8 +512,8 @@ jobs:
             bash scripts/swagger/check-route-coverage.sh "$MODULE"
           fi
 
-      - name: Set up Go for raster workflow contracts
-        if: steps.changed-whitespace.outputs.platform_checks == 'raster-histogram'
+      - name: Set up Go for Online contracts
+        if: steps.changed-whitespace.outputs.platform_checks == 'raster-histogram' || steps.changed-whitespace.outputs.platform_checks == 'online-contracts'
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
           go-version-file: common/go.mod
@@ -523,6 +523,44 @@ jobs:
         id: raster-histogram-gate
         if: steps.changed-whitespace.outputs.platform_checks == 'raster-histogram'
         run: make test-raster-workflow-online-runner test-vector-topology-capacity-runner
+
+      - name: Set up Node.js for Iceberg browser syntax
+        if: steps.changed-whitespace.outputs.platform_checks == 'online-contracts' && steps.changed-whitespace.outputs.online_suite != 'focal'
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
+
+      - name: Check selected Online contracts
+        id: online-contracts-gate
+        if: steps.changed-whitespace.outputs.platform_checks == 'online-contracts'
+        env:
+          SUITE: ${{ steps.changed-whitespace.outputs.online_suite }}
+        run: |
+          case "$SUITE" in
+            iceberg|focal|both) ;;
+            *) exit 1 ;;
+          esac
+          python3 scripts/ci/check-online-ci-registration.py --repository .
+          targets=(test-online-dispatcher-unit)
+          if [[ "$SUITE" != focal ]]; then
+            targets+=(test-iceberg-online-runner)
+          fi
+          if [[ "$SUITE" != iceberg ]]; then
+            # Percentiles use rank selection, not the moments kernel.
+            python3 -m unittest \
+              scripts/test/raster-focal-circle-persistence-online_test.py \
+              scripts/test/raster-focal-circle-orthogonal-persistence-online_test.py \
+              scripts/test/raster-focal-square-seven-persistence-online_test.py \
+              scripts/test/raster-focal-circle-weighted-persistence-online_test.py \
+              scripts/test/online-raster-focal-circle-weighted-fixture_test.py \
+              scripts/test/raster-focal-statistics-persistence-online_test.py \
+              scripts/test/online-raster-focal-statistics-fixture_test.py
+            targets+=(test-raster-lineage-observer-unit
+                      test-raster-focal-weighted-mean-preparation test-raster-focal-weighted-sum-preparation
+                      test-raster-focal-weighted-stddev-preparation)
+          fi
+          make "${targets[@]}"
+          (cd system/backend && GOWORK=off go test ./cmd/online-test-fixture)
 
       - name: Check affected raster curvature fixtures
         id: raster-curvature-gate
@@ -547,6 +585,7 @@ jobs:
           FORMAT: ${{ steps.external-format-gate.outcome }}
           FRONTEND: ${{ steps.frontend-gate.outcome }}
           BACKEND: ${{ steps.backend-gate.outcome }}
+          ONLINE_CONTRACTS: ${{ steps.online-contracts-gate.outcome }}
           RASTER_HISTOGRAM: ${{ steps.raster-histogram-gate.outcome }}
           RASTER_CURVATURE: ${{ steps.raster-curvature-gate.outcome }}
           SELECTOR: ${{ steps.selector-gate.outcome }}
@@ -563,6 +602,7 @@ jobs:
             external-format) result=$FORMAT ;;
             frontend) result=$FRONTEND ;;
             system|orchestrator|gateway|transfer|common-pool) result=$BACKEND ;;
+            online-contracts) result=$ONLINE_CONTRACTS ;;
             raster-histogram) result=$RASTER_HISTOGRAM ;;
             raster-curvature) result=$RASTER_CURVATURE ;;
             selector) result=$SELECTOR ;;
@@ -581,14 +621,14 @@ jobs:
         with:
           gate: Platform consistency
           status: ${{ job.status }}
-          gate-outcome: ${{ steps.image_control.outputs.only == 'true' && steps.image-registration.outcome || steps.changed-whitespace.outputs.platform_checks == 'build-registration' && steps.build-registration-gate.outcome || steps.changed-whitespace.outputs.scope == 'documentation' && steps.documentation-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'external-format' && steps.external-format-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'frontend' && steps.frontend-gate.outcome || (steps.changed-whitespace.outputs.platform_checks == 'system' || steps.changed-whitespace.outputs.platform_checks == 'orchestrator' || steps.changed-whitespace.outputs.platform_checks == 'gateway' || steps.changed-whitespace.outputs.platform_checks == 'common-pool' || steps.changed-whitespace.outputs.platform_checks == 'transfer') && steps.backend-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'raster-histogram' && steps.raster-histogram-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'raster-curvature' && steps.raster-curvature-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'selector' && steps.selector-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'preflight' && steps.platform-preflight.outcome || steps.platform-gate.outcome }}
+          gate-outcome: ${{ steps.image_control.outputs.only == 'true' && steps.image-registration.outcome || steps.changed-whitespace.outputs.platform_checks == 'build-registration' && steps.build-registration-gate.outcome || steps.changed-whitespace.outputs.scope == 'documentation' && steps.documentation-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'external-format' && steps.external-format-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'frontend' && steps.frontend-gate.outcome || (steps.changed-whitespace.outputs.platform_checks == 'system' || steps.changed-whitespace.outputs.platform_checks == 'orchestrator' || steps.changed-whitespace.outputs.platform_checks == 'gateway' || steps.changed-whitespace.outputs.platform_checks == 'common-pool' || steps.changed-whitespace.outputs.platform_checks == 'transfer') && steps.backend-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'online-contracts' && steps.online-contracts-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'raster-histogram' && steps.raster-histogram-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'raster-curvature' && steps.raster-curvature-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'selector' && steps.selector-gate.outcome || steps.changed-whitespace.outputs.platform_checks == 'preflight' && steps.platform-preflight.outcome || steps.platform-gate.outcome }}
           failure-stage: >-
             ${{ steps.changed-whitespace.outcome == 'failure' && 'whitespace'
                 || steps.build-registration-gate.outcome == 'failure' && 'build-registration'
                 || steps.documentation-gate.outcome == 'failure' && 'documentation'
                 || steps.platform-preflight.outcome == 'failure' && 'preflight'
                 || steps.image-registration.outcome == 'failure' && 'frontend-registration'
-                || (steps.backend-gate.outcome == 'failure' || steps.raster-histogram-gate.outcome == 'failure' || steps.raster-curvature-gate.outcome == 'failure' || steps.selector-gate.outcome == 'failure' || steps.platform-gate.outcome == 'failure' || steps.external-format-gate.outcome == 'failure' || steps.frontend-gate.outcome == 'failure') && 'gate'
+                || (steps.backend-gate.outcome == 'failure' || steps.online-contracts-gate.outcome == 'failure' || steps.raster-histogram-gate.outcome == 'failure' || steps.raster-curvature-gate.outcome == 'failure' || steps.selector-gate.outcome == 'failure' || steps.platform-gate.outcome == 'failure' || steps.external-format-gate.outcome == 'failure' || steps.frontend-gate.outcome == 'failure') && 'gate'
                 || job.status == 'failure' && steps.platform-gate.outcome != 'success' && 'preparation'
                 || '' }}
 

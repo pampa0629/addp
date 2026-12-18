@@ -102,7 +102,7 @@
             :loading="activeChildLoading"
             :rows="activeRows"
             :columns="activeColumns"
-            :height="420"
+            height="100%"
             border
             stripe
             class="child-table"

@@ -56,13 +56,17 @@ func (c tenantHTTPClient) doStrictJSONWithToken(ctx context.Context, method, pat
 	if err != nil {
 		return &TenantTransportError{Method: method, Path: path, Cause: err}
 	}
+	if response.StatusCode == http.StatusUnauthorized {
+		if invalidator, ok := c.tokenSource.(ServiceTokenInvalidator); ok {
+			invalidator.InvalidateToken(*c.tenantID, token)
+		}
+	}
+	return decodeStrictTenantResponse(response, method, path, result, limit)
+}
+
+func decodeStrictTenantResponse(response *http.Response, method, path string, result any, limit int64) error {
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		if response.StatusCode == http.StatusUnauthorized {
-			if invalidator, ok := c.tokenSource.(ServiceTokenInvalidator); ok {
-				invalidator.InvalidateToken(*c.tenantID, token)
-			}
-		}
 		var failure struct {
 			ErrorCode string `json:"error_code"`
 		}

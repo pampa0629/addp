@@ -1015,17 +1015,15 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.netcdf-globe { container-type: inline-size; margin-block: 12px; background: var(--el-bg-color); color: var(--el-text-color-primary); }
+.netcdf-globe { display: flex; flex-direction: column; flex-grow: 1; container-type: inline-size; margin-block: 12px; background: var(--el-bg-color); color: var(--el-text-color-primary); }
 .netcdf-globe:fullscreen {
-  display: flex;
-  flex-direction: column;
   margin: 0;
   padding: 1rem;
   overflow: auto;
 }
 .netcdf-globe:fullscreen > * { flex-shrink: 0; }
 .netcdf-globe:fullscreen .globe-workspace { flex: 1 0 20rem; height: auto; }
-.globe-workspace { display: flex; gap: .75rem; height: clamp(320px, 56vh, 700px); }
+.globe-workspace { display: flex; gap: .75rem; flex: 1 0 auto; height: clamp(320px, 56vh, 700px); }
 .globe-workspace:has(.comparisons) { min-height: 31rem; }
 @container (max-width: 44rem) {
   .globe-workspace:has(.depth-profile, .path-section) { flex-direction: column; height: auto; min-height: 42rem; }
