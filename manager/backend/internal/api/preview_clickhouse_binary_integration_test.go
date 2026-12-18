@@ -122,7 +122,7 @@ func TestIntegrationManagerClickHouseBinaryPreview(t *testing.T) {
 		}
 		metaClient := apiDownloadTestMetaItemClient(t, string(metadata))
 		registry := preview.NewPreviewRegistry()
-		registry.Register(preview.NewDatabaseTablePreviewProvider(nil, metaClient))
+		registry.Register(preview.NewDatabaseTablePreviewProvider())
 		resolver := preview.NewPreviewResolver(registry, systemClient, metaClient)
 		handler := NewExplorerHandler(nil, resolver, nil, gate, nil)
 		handler.previewSourceChecker = managerprotection.PreviewSourceCheckFunc(func(_ context.Context, credential string, paths []plugin.EngineCatalogPath) error {
