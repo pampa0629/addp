@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/addp/common/client"
 	commonExecution "github.com/addp/common/execution"
 	"github.com/addp/transfer/internal/models"
 	"github.com/addp/transfer/internal/repository"
@@ -168,6 +169,16 @@ func TestSupervisorClassifiesRunnerFencingAfterPauseAsCancelled(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("supervisor did not classify fenced paused session")
+	}
+}
+
+func TestSupervisorStopsDeniedTopicBeforeRecovery(t *testing.T) {
+	store := &fakeLeaseStore{desiredState: models.TaskDesiredStateRunning, finished: make(chan finishCall, 1)}
+	s := Supervisor{repo: store}
+	s.finishSession(repository.RuntimeLeaseClaim{Task: models.TransferTask{ID: 42}}, client.ErrTopicReadDenied)
+	got := <-store.finished
+	if got.status != commonExecution.ExecutionStatusFailed || got.reason != "transfer_topic_read_denied" || got.code != got.reason {
+		t.Fatalf("finish %+v", got)
 	}
 }
 

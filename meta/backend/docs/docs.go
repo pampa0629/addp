@@ -4833,6 +4833,9 @@ const docTemplatemeta = `{
                     "type": "string",
                     "format": "uuid"
                 },
+                "topic_read": {
+                    "$ref": "#/definitions/authorizationfacts.Binding"
+                },
                 "whole_table_read": {
                     "$ref": "#/definitions/authorizationfacts.Binding"
                 }

@@ -13,7 +13,7 @@ import (
 )
 
 func TestServerRootGrantUsesCatalogLevels(t *testing.T) {
-	if !authorizationfacts.ServerHasDirectItems("redis") || authorizationfacts.ServerHasDirectItems("postgresql") {
+	if !authorizationfacts.RootHasDirectItems("redis") || authorizationfacts.RootHasDirectItems("postgresql") {
 		t.Fatal("only the direct leaf model skips namespace enumeration")
 	}
 	if authorizationfacts.NodeIdentityMatchesEngine("redis", plugin.TabularNamespacePath(8, "database", "db")) {

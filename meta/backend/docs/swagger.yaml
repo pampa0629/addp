@@ -130,6 +130,8 @@ definitions:
           commits.
         format: uuid
         type: string
+      topic_read:
+        $ref: '#/definitions/authorizationfacts.Binding'
       whole_table_read:
         $ref: '#/definitions/authorizationfacts.Binding'
     type: object

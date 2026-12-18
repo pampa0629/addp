@@ -47,6 +47,21 @@ func (p *KafkaPlugin) ListChildren(ctx context.Context, connInfo plugin.Connecti
 	return entries[start:end], nil
 }
 
+func requireBusinessTopic(ctx context.Context, admin *kadm.Client, topic string) error {
+	details, err := admin.ListTopics(ctx, topic)
+	if err != nil {
+		return fmt.Errorf("resolve kafka topic %q: %w", topic, err)
+	}
+	detail, ok := details[topic]
+	if ok && detail.Err != nil {
+		return fmt.Errorf("resolve kafka topic %q: %w", topic, detail.Err)
+	}
+	if !ok || detail.IsInternal {
+		return fmt.Errorf("kafka topic %q not found", topic)
+	}
+	return nil
+}
+
 func (p *KafkaPlugin) ResolvePath(ctx context.Context, connInfo plugin.ConnectionInfo, path plugin.EngineCatalogPath) (*plugin.EngineCatalogEntry, error) {
 	if plugin.IsEngineCatalogRootPath(path) {
 		entry := plugin.EngineCatalogRootEntry(p.EngineCatalogModel(), path.EngineID, "")
@@ -61,16 +76,8 @@ func (p *KafkaPlugin) ResolvePath(ctx context.Context, connInfo plugin.Connectio
 		return nil, err
 	}
 	defer client.Close()
-	details, err := kadm.NewClient(client).ListTopics(ctx, topic)
-	if err != nil {
-		return nil, fmt.Errorf("resolve kafka topic %q: %w", topic, err)
-	}
-	detail, ok := details[topic]
-	if !ok || detail.Err != nil {
-		if ok {
-			return nil, fmt.Errorf("resolve kafka topic %q: %w", topic, detail.Err)
-		}
-		return nil, fmt.Errorf("kafka topic %q not found", topic)
+	if err := requireBusinessTopic(ctx, kadm.NewClient(client), topic); err != nil {
+		return nil, err
 	}
 	entry := kafkaTopicEntry(plugin.EngineCatalogRootPath(p.EngineCatalogModel(), path.EngineID), topic)
 	return &entry, nil
@@ -92,8 +99,8 @@ func (p *KafkaPlugin) DescribeEngineCatalogFacts(ctx context.Context, connInfo p
 		return nil, fmt.Errorf("describe kafka topic %q: %w", topic, err)
 	}
 	detail, ok := details[topic]
-	if !ok || detail.Err != nil {
-		if ok {
+	if !ok || detail.IsInternal || detail.Err != nil {
+		if ok && detail.Err != nil {
 			return nil, fmt.Errorf("describe kafka topic %q: %w", topic, detail.Err)
 		}
 		return nil, fmt.Errorf("kafka topic %q not found", topic)

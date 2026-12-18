@@ -19,6 +19,8 @@ import (
 
 type sourceReadCheckService interface {
 	AuthorizeTransferFieldConnection(context.Context, int64, client.TransferFieldConnectionRequest) (*models.Engine, error)
+	CheckTransferTopicRead(context.Context, string, engineaccess.SourceReadCheckRequest) (*engineaccess.SourceReadCheck, error)
+	CheckTransferTopicExecution(context.Context, engineaccess.Actor, client.TransferTopicReadRequest) (*engineaccess.SourceReadCheck, error)
 	CheckTransferFieldRecommendationRead(context.Context, string, engineaccess.SourceReadCheckRequest) (*engineaccess.SourceReadCheck, error)
 	ObserveCurrentSourceRead(context.Context, string, engineaccess.SourceReadCheckRequest) (*engineaccess.SourceReadCheck, error)
 	CheckManagerPGRead(context.Context, int64, client.ManagerPGReadCheckRequest, bool) (*engineaccess.SourceReadCheck, error)
@@ -95,6 +97,16 @@ func RegisterEngineAccessSourceReadCheckRoutes(api *gin.RouterGroup, runtime *IA
 		return err
 	}
 	api.POST("/engine-access/connections/transfer-field-recommendation", runtime.Authentication, runtime.ServiceCredential, service, transfer, connectionPermission, handler.OpenTransferFieldConnection)
+	execute, err := middleware.NewIAMPermissionGuard("transfer.task.execute")
+	if err != nil {
+		return err
+	}
+	runtimeExecute, err := middleware.NewIAMPermissionGuard("system.execution_authorization.execute")
+	if err != nil {
+		return err
+	}
+	routes.POST("/transfer-topic", runtime.Authentication, runtime.UserAccessCredential, tenant, execute, handler.CheckTransferTopic)
+	routes.POST("/transfer-topic-execution", runtime.Authentication, runtime.ServiceCredential, service, transfer, runtimeExecute, handler.CheckTransferTopicExecution)
 	routes.POST("/transfer-field-recommendation", runtime.Authentication, runtime.UserAccessCredential, tenant, transferPermission, handler.CheckTransferFieldRecommendation)
 	api.POST("/engine-access/read-checks/develop-workflow-result", runtime.Authentication, runtime.UserAccessCredential, tenant, developPermission, handler.CheckDevelopWorkflowResult)
 	firstParty, err := middleware.NewIAMCredentialGuard(middleware.IAMTokenTypeFirstPartyAccess)
@@ -212,6 +224,56 @@ func (h *EngineAccessSourceReadCheckHandler) check(c *gin.Context, check func(co
 // @Router /engine-access/read-checks/develop-workflow-result [post]
 func (h *EngineAccessSourceReadCheckHandler) CheckDevelopWorkflowResult(c *gin.Context) {
 	h.check(c, h.service.CheckDevelopWorkflowResultRead)
+}
+
+// CheckTransferTopic godoc
+// @Summary 检查 Kafka 主题读取权 | Check Kafka topic read access
+// @Description 持续消费或回放准备前检查当前用户读权。 | Check current user access before starting consumption or preparing replay.
+// @Tags 源数据读取检查 | Source Data Read Checks
+// @Accept json
+// @Produce json
+// @Security BearerAuth
+// @Param request body engineaccess.SourceReadCheckRequest true "单个主题 | One topic"
+// @Success 200 {object} engineaccess.SourceReadCheck
+// @Failure 400,401,403,409,500,503 {object} IAMErrorResponse
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["transfer.task.execute"]
+// @Router /engine-access/read-checks/transfer-topic [post]
+func (h *EngineAccessSourceReadCheckHandler) CheckTransferTopic(c *gin.Context) {
+	h.check(c, h.service.CheckTransferTopicRead)
+}
+
+// CheckTransferTopicExecution godoc
+// @Summary 复核消费或回放的主题读取权 | Verify topic read access during consumption or replay
+// @Description 仅 Transfer 根据当前执行租约重核原用户的主题读取权。 | Only Transfer may check the original user's topic access for the current execution lease.
+// @Tags 源数据读取检查 | Source Data Read Checks
+// @Accept json
+// @Produce json
+// @Security BearerAuth
+// @Param request body client.TransferTopicReadRequest true "当前执行和主题 | Current execution and topic"
+// @Success 200 {object} engineaccess.SourceReadCheck
+// @Failure 400,401,403,404,409,500,503 {object} IAMErrorResponse
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["system.execution_authorization.execute"]
+// @Router /engine-access/read-checks/transfer-topic-execution [post]
+func (h *EngineAccessSourceReadCheckHandler) CheckTransferTopicExecution(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	actor, ok := sourceServiceActor(c, "addp-transfer")
+	if !ok {
+		return
+	}
+	var request client.TransferTopicReadRequest
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
+	if c.Request.URL.RawQuery != "" || commonapi.BindOptionalJSONStrict(c, &request) != nil {
+		respondIAMError(c, commonapi.ErrBadRequest)
+		return
+	}
+	result, err := h.service.CheckTransferTopicExecution(c.Request.Context(), actor.Actor, request)
+	if err != nil {
+		respondIAMError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, result)
 }
 
 // CheckTransferFieldRecommendation godoc

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/addp/common/client"
 	"github.com/addp/common/engine/plugins/postgresql"
 	commonExecution "github.com/addp/common/execution"
 	commonModels "github.com/addp/common/models"
@@ -48,6 +49,25 @@ func TestIntegrationPostgresContinuousExecutionEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 	repo := NewRuntimeLeaseRepository(db, testContinuousRecoveryPolicy())
+
+	t.Run("topic_denial_pauses_without_recovery", func(t *testing.T) {
+		claim := continuousEventFixture(t, db, true)
+		code := client.ErrTopicReadDenied.Error()
+		if err := repo.Finish(t.Context(), claim, commonExecution.ExecutionStatusFailed, code, code, code); err != nil {
+			t.Fatal(err)
+		}
+		var saved models.TransferTask
+		if err := db.First(&saved, claim.Task.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if saved.DesiredState != models.TaskDesiredStatePaused || saved.Status != models.TaskStatusIdle || saved.LastExecutionStatus == nil || *saved.LastExecutionStatus != commonExecution.ExecutionStatusFailed {
+			t.Fatalf("unexpected task after denial: desired=%v status=%v last=%v", saved.DesiredState, saved.Status, saved.LastExecutionStatus)
+		}
+		var count int64
+		if err := db.Model(&commonExecution.TaskExecution{}).Where("retry_of_execution_id = ?", claim.Execution.ExecutionID).Count(&count).Error; err != nil || count != 0 {
+			t.Fatalf("recovery executions after denial: %d %v", count, err)
+		}
+	})
 
 	t.Run("failed_capture_rechecks_buffer_position", func(t *testing.T) {
 		tx := db.Begin()

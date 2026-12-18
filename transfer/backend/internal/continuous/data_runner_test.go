@@ -35,6 +35,49 @@ func (allowSourceProtectionGate) RequireSourceConfig(context.Context, uint, map[
 	return nil
 }
 
+func allowTestTopic(context.Context, repository.RuntimeLeaseClaim, planner.ContinuousSourcePlan) error {
+	return nil
+}
+
+func TestTopicLossDoesNotDeliverOrAdvance(t *testing.T) {
+	for _, mode := range []string{"continuous", "replay"} {
+		for _, stage := range []string{"before-open", "after-poll"} {
+			t.Run(mode+"/"+stage, func(t *testing.T) {
+				denied := errors.New("topic grant no longer effective")
+				reader := &fakeChangeStreamReader{batch: &plugin.ChangeRecordBatch{Records: []plugin.ChangeRecord{
+					{Topic: "orders.events", Partition: "0", Offset: 4, Value: []byte(`{"id":4,"name":"a"}`), Position: kafkaOffsetPosition("0", 5)},
+				}}}
+				target := &fakeChangeApplyProvider{}
+				states := &fakeContinuousStateStore{target: target}
+				runner := continuousTestRunner(reader, target, states, &fakeContinuousProgressStore{})
+				check := func(context.Context) error {
+					if stage == "before-open" || reader.sent {
+						return denied
+					}
+					return nil
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+				defer cancel()
+				var err error
+				if mode == "continuous" {
+					runner.CheckTopicRead = func(ctx context.Context, _ repository.RuntimeLeaseClaim, _ planner.ContinuousSourcePlan) error {
+						return check(ctx)
+					}
+					err = runner.Run(ctx, continuousRunnerClaim())
+				} else {
+					plan := replayTestPlan()
+					plan.CheckTopicRead = check
+					replay := BoundedReplayRunner{GetPlugin: runner.GetPlugin, AssertTargetAbsent: func(context.Context, *planner.ContinuousTargetPlan) error { return nil }}
+					_, err = replay.Run(ctx, plan, []ReplayOffsetRange{{Partition: "0", StartOffset: 4, EndOffset: 5}}, uuid.NewString())
+				}
+				if !errors.Is(err, denied) || reader.sent != (stage == "after-poll") || target.applied || states.commitCalls != 0 || stage == "before-open" && target.prepared {
+					t.Fatalf("err=%v polled=%t applied=%t commits=%d", err, reader.sent, target.applied, states.commitCalls)
+				}
+			})
+		}
+	}
+}
+
 func TestDataSessionRunnerAppliesThenCommitsPartitionPosition(t *testing.T) {
 	sourceCaps := (&kafka.KafkaPlugin{}).Capabilities()
 	targetCaps := (&postgresql.PostgreSQLPlugin{}).Capabilities()
@@ -50,6 +93,7 @@ func TestDataSessionRunnerAppliesThenCommitsPartitionPosition(t *testing.T) {
 	states := &fakeContinuousStateStore{target: target}
 	progress := &fakeContinuousProgressStore{committed: make(chan repository.ContinuousProgress, 1)}
 	runner := &DataSessionRunner{
+		CheckTopicRead: allowTestTopic,
 		ProtectionGate: allowSourceProtectionGate{},
 		Resolver:       resolver, States: states, Progress: progress, PollTimeout: time.Millisecond,
 		GetPlugin: func(engineType string) (plugin.EnginePlugin, error) {
@@ -141,6 +185,7 @@ func TestDataSessionRunnerConsumesRegisteredPostgreSQLCDCGeneration(t *testing.T
 	states := &fakeContinuousStateStore{target: target}
 	progress := &fakeContinuousProgressStore{committed: make(chan repository.ContinuousProgress, 1)}
 	runner := &DataSessionRunner{
+		CheckTopicRead: allowTestTopic,
 		ProtectionGate: allowSourceProtectionGate{},
 		Resolver:       resolver, States: states, Progress: progress,
 		WithCDCTargetWrite: allowTestCDCTarget, ReadCDCTargetConnection: fixtureCDCTargetConnection(resolver), CheckCDCSource: acceptTestCDCSource, Captures: &fakeCaptureStore{resource: &models.CaptureResource{
@@ -208,6 +253,7 @@ func snapshotTestRunner(source *fakeChangeStreamProvider, target *fakeChangeAppl
 	caps := (&postgresql.PostgreSQLPlugin{}).Capabilities()
 	resolver := planner.StaticEngineResolver{20: {Type: "postgresql", Capabilities: &caps, ConnInfo: plugin.ConnectionInfo{"host": "unused"}}}
 	return &DataSessionRunner{
+		CheckTopicRead: allowTestTopic,
 		ProtectionGate: allowSourceProtectionGate{}, States: states, Progress: progress, MetadataScanner: scanner,
 		Resolver: resolver, WithCDCTargetWrite: allowTestCDCTarget, ReadCDCTargetConnection: fixtureCDCTargetConnection(resolver), CheckCDCSource: acceptTestCDCSource,
 		Captures: &fakeCaptureStore{resource: &models.CaptureResource{
@@ -425,6 +471,7 @@ func TestDataSessionRunnerConsumesRegisteredMySQLCDCGeneration(t *testing.T) {
 	target := &fakeChangeApplyProvider{}
 	progress := &fakeContinuousProgressStore{committed: make(chan repository.ContinuousProgress, 1)}
 	runner := &DataSessionRunner{
+		CheckTopicRead: allowTestTopic,
 		ProtectionGate: allowSourceProtectionGate{},
 		Resolver:       resolver, States: &fakeContinuousStateStore{target: target}, Progress: progress,
 		WithCDCTargetWrite: allowTestCDCTarget, ReadCDCTargetConnection: fixtureCDCTargetConnection(resolver), CheckCDCSource: acceptTestCDCSource, Captures: &fakeCaptureStore{resource: &models.CaptureResource{
@@ -480,6 +527,7 @@ func TestDataSessionRunnerRecordsIncompatiblePostgreSQLCDCSchemaField(t *testing
 	target := &fakeChangeApplyProvider{}
 	progress := &fakeContinuousProgressStore{schemaChange: make(chan repository.ContinuousSchemaChange, 1)}
 	runner := &DataSessionRunner{
+		CheckTopicRead: allowTestTopic,
 		ProtectionGate: allowSourceProtectionGate{},
 		Resolver:       resolver, States: &fakeContinuousStateStore{target: target}, Progress: progress,
 		WithCDCTargetWrite: allowTestCDCTarget, ReadCDCTargetConnection: fixtureCDCTargetConnection(resolver), CheckCDCSource: acceptTestCDCSource, Captures: &fakeCaptureStore{resource: &models.CaptureResource{
@@ -658,6 +706,7 @@ func continuousTestRunner(reader *fakeChangeStreamReader, target *fakeChangeAppl
 	sourceCaps := (&kafka.KafkaPlugin{}).Capabilities()
 	targetCaps := (&postgresql.PostgreSQLPlugin{}).Capabilities()
 	return &DataSessionRunner{
+		CheckTopicRead: allowTestTopic,
 		ProtectionGate: allowSourceProtectionGate{},
 		Resolver: planner.StaticEngineResolver{
 			30: {Type: "kafka", ConnInfo: plugin.ConnectionInfo{"bootstrap_servers": "unused"}, Capabilities: &sourceCaps},

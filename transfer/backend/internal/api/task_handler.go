@@ -359,11 +359,12 @@ func (h *TaskHandler) StartTask(c *gin.Context) {
 // @Param id path int true "任务ID | Task ID"
 // @Param request body models.ReplayTaskRequest true "回放范围与新目标 | Replay ranges and new target"
 // @Success 202 {object} ExecutionResponse "已创建独立回放执行 | Independent replay execution created"
-// @Failure 403 {object} map[string]string "需要当前租户用户身份 | Current tenant User identity required"
+// @Failure 401 {object} map[string]string "用户凭据无效 | Invalid user credential"
+// @Failure 403 {object} map[string]string "需要当前租户用户身份及源主题读取权 | Current tenant user and source topic read access required"
 // @Failure 400 {object} map[string]string "请求不符合 bounded replay v1 契约 | Request violates the bounded replay v1 contract"
 // @Failure 404 {object} map[string]string "任务不存在 | Task not found"
 // @Failure 409 {object} map[string]string "范围超出保留边界或目标已存在 | Range is outside retention or target already exists"
-// @Failure 503 {object} map[string]string "回放运行时不可用 | Replay runtime unavailable"
+// @Failure 503 {object} map[string]string "授权服务或回放运行时不可用 | Authorization service or replay runtime unavailable"
 // @Failure 500 {object} map[string]string "服务器内部错误 | Internal server error"
 // @x-addp-auth-mode "permission"
 // @x-addp-required-permissions ["transfer.task.execute"]
@@ -379,7 +380,7 @@ func (h *TaskHandler) ReplayTask(c *gin.Context) {
 		commonAPI.BadRequestError(c, i18nmiddleware.T(c, transferI18n.MsgReplayInvalid))
 		return
 	}
-	execution, err := h.taskService.ReplayTask(transferUserOriginContext(c), id, commonAuth.GetTenantID(c), commonAuth.GetUserID(c), req)
+	execution, err := h.taskService.ReplayTask(transferTaskAuthorizationContext(c), id, commonAuth.GetTenantID(c), commonAuth.GetUserID(c), req)
 	if err != nil {
 		respondReplayTaskError(c, err)
 		return
@@ -865,12 +866,9 @@ func respondTaskServiceError(c *gin.Context, err error) {
 }
 
 func respondReplayTaskError(c *gin.Context, err error) {
-	if errors.Is(err, commonAPI.ErrForbidden) {
-		commonAPI.ForbiddenError(c, i18nmiddleware.T(c, i18nmiddleware.MsgForbidden))
-		return
-	}
-	if errors.Is(err, commonAPI.ErrNotFound) {
-		commonAPI.NotFoundError(c, i18nmiddleware.T(c, transferI18n.MsgTaskNotFound))
+	if errors.Is(err, commonAPI.ErrUnauthorized) || errors.Is(err, commonAPI.ErrForbidden) ||
+		errors.Is(err, service.ErrTaskAuthorizationUnavailable) || errors.Is(err, commonAPI.ErrNotFound) {
+		respondTaskServiceError(c, err)
 		return
 	}
 	if errors.Is(err, service.ErrInvalidReplayRequest) {
