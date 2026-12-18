@@ -38,13 +38,19 @@ class Model:
     def validate(self):
         if self.instance is not None:
             self.instance.validate()
-        if (not all(isinstance(v, str) and v.strip() for v in (self.profile_id, self.deployment_id, self.label))
-                or type(self.profile_version) is not int or self.profile_version < 1
-                or not re.fullmatch(r"[0-9a-f]{64}", self.digest)
-                or type(self.width) is not int or type(self.step) is not int
-                or not 0 < self.step <= self.width <= 1024 or (self.width - self.step) % 2
-                or not valid_threshold(self.threshold)):
+        validate_image_model(self)
+        if not isinstance(self.label, str) or not self.label.strip():
             raise ValueError("invalid semantic segmentation profile")
+
+
+def validate_image_model(model):
+    if (not all(isinstance(v, str) and v.strip() for v in (model.profile_id, model.deployment_id))
+            or type(model.profile_version) is not int or model.profile_version < 1
+            or not re.fullmatch(r"[0-9a-f]{64}", model.digest)
+            or type(model.width) is not int or type(model.step) is not int
+            or not 0 < model.step <= model.width <= 1024 or (model.width - model.step) % 2
+            or not valid_threshold(model.threshold)):
+        raise ValueError("invalid image model")
 
 
 def valid_threshold(value):
