@@ -95,6 +95,47 @@ class SelectModuleGateTest(unittest.TestCase):
             "GITHUB_REF": "refs/pull/1/head",
         }
 
+    def test_redis_online_browser_needs_no_deterministic_frontend(self):
+        spec = "console/frontend/e2e/online/redis-consumer-flow.spec.js"
+        config = "console/frontend/playwright.config.js"
+        self.write(MODULE.MODULE_SELECTOR, SCRIPT.read_text())
+        self.write("console/frontend/package.json", "{}\n")
+        self.write(config, (SCRIPT.parents[2] / config).read_text())
+        self.base = self.commit(spec, "test('old')\n")["ADDP_CI_HEAD"]
+        event = self.commit(spec, "test('new')\n")
+        gate = MODULE.load_changed_gate(self.repository)
+        out = self.repository / ".git" / "selection"
+
+        def check(env, skip, suite=False):
+            out.write_text("")
+            env = env | {"GITHUB_OUTPUT": str(out)}
+            gate.select_platform_scope(self.repository, env)
+            MODULE.select_owner_go_runners(self.repository, env)
+            result = dict(line.split("=", 1) for line in out.read_text().splitlines())
+            self.assertEqual(result["platform_checks"], "online-contracts" if suite else "full")
+            self.assertEqual(result.get("online_suite"), "redis" if suite else None)
+            self.assertEqual(result["frontend_scope"], "backend-only" if skip else "standard")
+            self.assertEqual(MODULE.select_module(self.repository, "console", env, frontend=True)[0], not skip)
+
+        check(event, True, True)
+        check(event | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": self.base}, True, True)
+        check(event | {"ADDP_CI_EVENT": "schedule", "ADDP_CI_SCHEDULE_BASE": self.base}, True)
+        check(event | {"ADDP_CI_FORCE": "true"}, False, True)
+        check(event | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": "0" * 40}, False)
+        check(event | {"ADDP_CI_EVENT": "workflow_dispatch"}, False)
+        check(event | {"ADDP_CI_EVENT": "schedule"}, False)
+        check(self.commit("console/frontend/e2e/online/transfer-browser-support.js"), False)
+        (self.repository / spec).unlink()
+        deleted = self.commit_files(self.repository)
+        check(event | {"ADDP_CI_HEAD": deleted}, False)
+        self.base = deleted
+        check(self.commit(spec, "test('added')\n"), False)
+        self.base = self.commit("console/frontend/tests/also.test.js", "import '../e2e/online/redis-consumer-flow.spec.js'\n")["ADDP_CI_HEAD"]
+        check(self.commit(spec, "test('shared')\n"), False)
+        self.write("console/frontend/tests/also.test.js", "")
+        self.base = self.commit(config, "export default {}\n")["ADDP_CI_HEAD"]
+        check(self.commit(spec, "test('local')\n"), False)
+
     def test_frontend_evidence_maintenance_keeps_only_consumed_registration_tests(self):
         registration = (SCRIPT.parents[2] / MODULE.FRONTEND_REGISTRATION).read_text()
         self.write(MODULE.FRONTEND_REGISTRATION, registration)
