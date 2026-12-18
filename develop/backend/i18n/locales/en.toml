@@ -782,13 +782,13 @@ other = "Candidate buildings"
 other = "Select a GeoJSON file containing candidate polygons and their attributes."
 
 [develop.candidate.target_label]
-other = "Review output directory"
+other = "Candidate output directory"
 
 [develop.candidate.target_description]
-other = "Create a .geojson file in a mounted directory with every candidate and its review decision."
+other = "Create a .geojson file in a mounted directory with the detection or review results."
 
 [develop.semantic.workflow_invalid]
-other = "Connect the image reader to a segmentation operator and a raster writer. For building review, connect both the image and candidate readers and save as GeoJSON. Select a model and a downsampling factor of 1, 2 or 4. Leave the threshold blank or enter a value strictly between 0 and 1."
+other = "Connect the image reader to a segmentation operator and a raster writer. Save oriented detections as GeoJSON. For building review, connect both the image and candidate readers and save as GeoJSON. Select a model and a downsampling factor of 1, 2 or 4. Leave the threshold blank or enter a value strictly between 0 and 1."
 
 [develop.semantic.source_label]
 other = "Input image"

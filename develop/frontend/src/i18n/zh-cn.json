@@ -487,7 +487,8 @@
       "add": {
         "semantic_segment": "添加语义分割流程",
         "instance_segment": "添加实例分割流程",
-        "building_review": "添加建筑复核流程"
+        "building_review": "添加建筑复核流程",
+        "oriented_object_detect": "添加旋转目标检测流程"
       },
       "reviewHint": "选择前景标签为 building 的模型。按面内平均建筑分数判定，低分或覆盖不完整的面标记为待复核，结果保留全部候选面。",
       "multi_view": "多尺度、多方向",
@@ -508,7 +509,15 @@
       "failed": "模型列表加载失败，请刷新重试。",
       "unavailable": "原模型已不可用，请重新选择。",
       "invalidThreshold": "留空或输入大于 0 且小于 1 的数值。",
-      "invalidScale": "请选择 1、2 或 4 倍降采样。"
+      "invalidScale": "请选择 1、2 或 4 倍降采样。",
+      "taskTimeout": "检测任务超时（秒）",
+      "timeoutHint": "多尺度、多方向可能超过默认的 300 秒。请按影像大小和设备速度预留时间，最长 3600 秒。",
+      "detectionModel": "检测模型",
+      "detectionThreshold": "最低检测分数",
+      "detectionHint": "输出为 GeoJSON 候选面。长轴角度相对影像横轴计算，无法判断车头朝向。",
+      "detectionMulti": "按当前倍率的 0.75、1、1.25 倍各推理四个方向，再合并重叠框。计算量显著增加。",
+      "detectionLimit": "留空沿用模型阈值，填写时不能低于模型阈值且须小于 1。",
+      "detectionEmpty": "当前租户没有可用的检测模型。"
     },
     "operatorParams": {
       "createDirectories": "我可新建文件的目录",

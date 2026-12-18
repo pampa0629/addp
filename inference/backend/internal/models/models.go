@@ -43,6 +43,7 @@ func (ProviderTenantGrant) TableName() string { return "inference.provider_tenan
 // CPUVerification is produced only by a successful local CPU deployment probe.
 // It describes pinned package metadata, not availability or execution authority.
 type CPUVerification struct {
+	OrientedDetection  bool   `json:"oriented_detection,omitempty"`
 	Digest             string `json:"digest"`
 	InstanceMarkers    bool   `json:"instance_markers"`
 	BuildingForeground bool   `json:"building_foreground"`

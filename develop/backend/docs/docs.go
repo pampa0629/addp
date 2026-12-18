@@ -2876,6 +2876,80 @@ const docTemplatedevelop = `{
                 ]
             }
         },
+        "/runtime/detection-executions/{execution_id}": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "仅同租户 Inference 可回查当前工作流尝试及其冻结档案。 | Only same-tenant Inference may check the current workflow attempt and pinned profile.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Execution authorization"
+                ],
+                "summary": "核验目标检测执行绑定 | Verify a live detection execution binding",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "执行 UUID | Execution UUID",
+                        "name": "execution_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/inference.SemanticExecution"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "develop.detection_execution.read"
+                ]
+            }
+        },
         "/runtime/export-sessions/{id}/execution-source": {
             "post": {
                 "security": [
@@ -7527,6 +7601,9 @@ const docTemplatedevelop = `{
                 "connection_version": {
                     "type": "string",
                     "example": "0"
+                },
+                "detection": {
+                    "type": "boolean"
                 },
                 "dispatch_sha256": {
                     "type": "string"

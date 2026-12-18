@@ -59,6 +59,14 @@ async function openSettings(page, canDiscover, language = 'en', platform = false
         return reply(cpu)
       }
       if (platform && path === '/api/v1/inference/model-deployments/fixture-deployment/probe') {
+        if (deployments[0].operations[0] === 'oriented_detection') {
+          const digest = deployments[0].upstream_model
+          deployments[0].verified_cpu = { digest, oriented_detection: true }
+          return reply({ reachable: true, detection: {
+            revision: 'fixture-version', targets: ['small', 'large'], threshold: 0.25, step: 768,
+            width: 1024, height: 1024, digest, reused: true
+          } })
+        }
         deployments[0].verified_cpu = { digest: deployments[0].upstream_model, instance_markers: false, building_foreground: true }
         return reply({ reachable: true, cpu: {
           revision: 'fixture-version', label: 'building', threshold: 0.5, step: 192,
@@ -148,7 +156,14 @@ test('the same discoverable provider requests its model list with execution perm
   expect(unexpected).toEqual([])
 })
 
-test('platform CPU provider pins a package without credentials or remote discovery', async ({ page }) => {
+for (const operation of ['semantic_segment', 'oriented_detection']) {
+  test(`platform CPU provider pins a ${operation} package without credentials or remote discovery`, async ({ page }) => {
+    await checkCPU(page, operation)
+  })
+}
+
+async function checkCPU(page, operation) {
+  const detection = operation === 'oriented_detection'
   const { calls, deployments, unexpected } = await openSettings(page, true, 'en', true)
   await page.getByRole('tab', { name: 'Advanced settings' }).click()
   await page.getByRole('button', { name: 'New Provider' }).click()
@@ -166,6 +181,7 @@ test('platform CPU provider pins a package without credentials or remote discove
   await page.getByRole('button', { name: 'Add model', exact: true }).click()
   await dialog.getByRole('textbox', { name: 'Name' }).fill('Roofs')
   const digest = dialog.getByRole('textbox', { name: 'Package SHA-256' })
+  if (detection) await dialog.getByText('Oriented detection (AI Workflow)').click()
   await digest.fill('not-a-hash')
   await dialog.getByRole('button', { name: 'Save' }).click()
   await expect(page.getByText('Enter a 64-character lowercase hexadecimal digest.')).toBeVisible()
@@ -173,27 +189,28 @@ test('platform CPU provider pins a package without credentials or remote discove
   await dialog.getByRole('button', { name: 'Save' }).click()
   await page.getByRole('button', { name: 'Edit', exact: true }).click()
   await expect(digest).toBeDisabled()
+  await expect(dialog.getByRole('radio').first()).toBeDisabled()
   await dialog.getByRole('button', { name: 'Cancel' }).click()
-  expect(deployments[0]).toMatchObject({ operations: ['semantic_segment'], modalities: ['image'], upstream_model: 'a'.repeat(64) })
+  expect(deployments[0]).toMatchObject({ operations: [operation], modalities: ['image'], upstream_model: 'a'.repeat(64) })
   await page.getByRole('tab', { name: 'Model catalog' }).click()
   const catalog = page.getByRole('tabpanel', { name: 'Model catalog' })
-  await expect(catalog.getByText('Batch segmentation (AI Workflow)')).toBeVisible()
+  await expect(catalog.getByText(detection ? 'Oriented detection (AI Workflow)' : 'Batch segmentation (AI Workflow)')).toBeVisible()
   await expect(catalog.getByText('No visible profiles')).toBeVisible()
   await expect(catalog.getByText('Probe required')).toBeVisible()
   await page.getByRole('tab', { name: 'Advanced settings' }).click()
   await page.getByRole('button', { name: 'Probe' }).click()
-  await expect(page.getByText(/Process reused.*building.*fixture-version/)).toBeVisible()
+  await expect(page.getByText(detection ? /Process reused.*small, large.*fixture-version/ : /Process reused.*building.*fixture-version/)).toBeVisible()
   await page.locator('.el-message-box__btns button').last().click()
   await page.getByRole('tab', { name: 'Model catalog' }).click()
-  await expect(catalog.getByText('Semantic segmentation verified')).toBeVisible()
-  await expect(catalog.getByText('Building candidate review')).toBeVisible()
+  await expect(catalog.getByText(detection ? 'Oriented detection verified' : 'Semantic segmentation verified')).toBeVisible()
+  await expect(catalog.getByText('Building candidate review')).toHaveCount(detection ? 0 : 1)
   await expect(catalog.getByText('Instance segmentation')).toHaveCount(0)
   expect(calls.map(call => call.path)).toEqual([
     '/api/v1/inference/provider-connections', '/api/v1/inference/model-deployments',
     '/api/v1/inference/model-deployments/fixture-deployment/probe'
   ])
   expect(unexpected).toEqual([])
-})
+}
 
 test('catalog joins visible model profiles across pages and separates interactive from batch inference', async ({ page }) => {
   const { calls, unexpected, deployments, providers, profiles } = await openSettings(page, false, 'zh-cn')

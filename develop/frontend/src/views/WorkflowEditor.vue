@@ -476,6 +476,10 @@
         <el-form-item :label="t('develop.workflow.displayName')">
           <el-input v-model="saveForm.display_name" :placeholder="t('develop.workflow.optional')" />
         </el-form-item>
+        <el-form-item v-if="isDetectionWorkflow" :label="t('develop.semantic.taskTimeout')">
+          <el-input-number v-model="saveForm.timeout" :min="1" :max="3600" :precision="0" />
+          <small>{{ t('develop.semantic.timeoutHint') }}</small>
+        </el-form-item>
         <el-form-item :label="t('develop.workflow.description')">
           <el-input
             v-model="saveForm.description"
@@ -794,7 +798,9 @@ const saveDialogVisible = ref(false)
 const saveAsMode = ref(false)
 const pendingAction = ref(null)
 const saving = ref(false)
-const saveForm = reactive({ name: '', display_name: '', description: '' })
+const saveForm = reactive({ name: '', display_name: '', description: '', timeout: 300 })
+const isDetectionWorkflow = computed(() => catalog.value &&
+  workflowData.value.tasks.some(task => task.operator === 'oriented_object_detect'))
 const engineSwitchDialogVisible = ref(false)
 const pendingWorkflowEngineId = ref(null)
 const switchingEngine = ref(false)
@@ -1351,6 +1357,7 @@ async function handleSave() {
 function openSaveDialog(asCopy) {
   saveAsMode.value = asCopy
   Object.assign(saveForm, {
+    timeout: currentTask.value?.timeout || 300,
     name: asCopy && currentTaskName.value
       ? `${currentTaskName.value}${t('develop.workflow.copySuffix')}`
       : currentTaskName.value,
@@ -1413,6 +1420,7 @@ async function confirmSave() {
         description: saveForm.description
       })
       const savedSignature = editorStateSignature()
+      if (isDetectionWorkflow.value) taskData.timeout = saveForm.timeout || 300
       const task = await saveWorkflowTask(taskData)
       currentTaskId.value = task.id
       currentTaskName.value = task.name

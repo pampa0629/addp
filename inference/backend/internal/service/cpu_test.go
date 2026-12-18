@@ -313,3 +313,96 @@ func TestCPUDeploymentAndBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func (o *testSemanticOwner) ReadDetectionExecution(context.Context, uint, string) (ci.SemanticExecution, error) {
+	if !o.binding.Detection {
+		return ci.SemanticExecution{}, ErrForbidden
+	}
+	return o.binding, nil
+}
+func (c *testCPU) Detect(ctx context.Context, digest string, window *modelpackage.Window, check func(context.Context) error) (modelpackage.DetectionInfo, []modelpackage.Box, error) {
+	info, _, err := c.Run(ctx, digest, window, check)
+	if err != nil {
+		return modelpackage.DetectionInfo{}, nil, err
+	}
+	return modelpackage.DetectionInfo{ModelInfo: info, Targets: []string{"car"}}, []modelpackage.Box{{Width: 2, Height: 1, Label: "car", Score: .9}}, nil
+}
+
+func TestDetectionProfileAndRevocation(t *testing.T) {
+	ctx := t.Context()
+	store := newTestStore(t)
+	cp := NewControlPlane(store, testEncryptionKey)
+	rt := NewRuntime(store, testEncryptionKey)
+	admin := Actor{ContextType: "platform", PrincipalID: 1}
+	tenant := Actor{ContextType: "tenant", PrincipalID: 2, TenantID: 8}
+	provider := ProviderInput{Name: "CPU", ScopeType: "platform", AdapterType: AdapterLocalCPU, Endpoint: localCPUEndpoint, AllowedTenantIDs: []uint{8}}
+	p, err := cp.CreateProvider(ctx, admin, provider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := DeploymentInput{Name: "objects", ProviderConnectionID: p.ID, UpstreamModel: strings.Repeat("a", 64), Operations: []string{OperationOrientedDetection}, Modalities: []string{"image"}}
+	d, err := cp.CreateDeployment(ctx, admin, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input.Operations = []string{OperationSemanticSegment}
+	if _, err := cp.UpdateDeployment(ctx, admin, d.ID, input); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatal("changed operation", err)
+	}
+	profile, err := cp.CreateProfile(ctx, admin, ProfileInput{Name: "objects", Code: "objects", ScopeType: "platform", ModelDeploymentID: d.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := ci.ResolveProfileRequest{SchemaVersion: ci.SchemaVersion, TenantID: 8, ModelProfileID: profile.ID, Operation: OperationOrientedDetection, Modality: "image"}
+	binding, err := rt.ResolveProfile(ctx, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := &testSemanticOwner{binding: ci.SemanticExecution{Detection: true, DispatchSHA256: strings.Repeat("a", 64), TenantID: 8, ExecutionID: "142bb54f-cb44-4614-b57a-ea2a114b3037", Attempt: 1, AuthorizationID: 10, EngineID: 5, ConnectionVersion: 2, Profile: *binding}}
+	runner := &testCPU{}
+	rt.cpu = runner
+	rt.ConfigureSemanticExecutions(owner)
+	if _, _, err := rt.DetectionWindow(ctx, owner.binding, nil); err != ErrProfileUnavailable || runner.calls != 0 {
+		t.Fatal("used unverified detector", err)
+	}
+	if probe, err := rt.Probe(ctx, admin, d.ID); err != nil || probe.Detection == nil || probe.CPU != nil {
+		t.Fatal(probe, err)
+	}
+	if labels, err := cp.ListDetectionProfileLabels(ctx, tenant); err != nil || len(labels) != 1 || !labels[0].Verified {
+		t.Fatal(labels, err)
+	}
+	if labels, err := cp.ListSemanticProfileLabels(ctx, tenant); err != nil || len(labels) != 0 {
+		t.Fatal(labels, err)
+	}
+	tenant.TenantID = 9
+	if labels, err := cp.ListDetectionProfileLabels(ctx, tenant); err != nil || len(labels) != 0 {
+		t.Fatal(labels, err)
+	}
+	if _, _, err := rt.SemanticWindow(ctx, owner.binding, nil); err != ErrInvalidRequest {
+		t.Fatal("cross-operation request", err)
+	}
+	for _, field := range []string{"tenant", "operation", "instance", "digest"} {
+		bad := owner.binding
+		switch field {
+		case "tenant":
+			bad.TenantID++
+		case "operation":
+			bad.Detection = false
+		case "instance":
+			bad.Instance = true
+		case "digest":
+			bad.DispatchSHA256 = strings.Repeat("b", 64)
+		}
+		if _, _, err := rt.DetectionWindow(ctx, bad, nil); err == nil {
+			t.Fatal(field)
+		}
+	}
+	window := &modelpackage.Window{Width: 1, Height: 1, RGB: make([]byte, 3)}
+	if _, boxes, err := rt.DetectionWindow(ctx, owner.binding, window); err != nil || len(boxes) != 1 || boxes[0].Label != "car" {
+		t.Fatal(boxes, err)
+	}
+	runner.beforeResult = func() { owner.binding.Attempt++ }
+	if _, boxes, err := rt.DetectionWindow(ctx, owner.binding, window); err != ErrForbidden || boxes != nil {
+		t.Fatal("stale execution returned boxes", boxes, err)
+	}
+}

@@ -55,8 +55,10 @@
         "embedding": "Embedding",
         "rerank": "Rerank",
         "segmentation": "Interactive segmentation (Manager)",
-        "semantic_segment": "Batch segmentation (AI Workflow)"
-      }
+        "semantic_segment": "Batch segmentation (AI Workflow)",
+        "oriented_detection": "Oriented detection (AI Workflow)"
+      },
+      "verifiedDetection": "Oriented detection verified"
     },
     "services": {
       "title": "Model Services",
@@ -119,7 +121,7 @@
       "noCredential": "Not required",
       "hint": "Uses the preinstalled local CPU environment. Tenant access is off by default.",
       "digest": "Package SHA-256",
-      "binding": "Image semantic segmentation · Enter the digest of the package staged in Infra. To change versions, create a deployment and switch the profile.",
+      "binding": "Enter the digest of the package staged in Infra. To change versions, create a deployment and switch the profile.",
       "invalidDigest": "Enter a 64-character lowercase hexadecimal digest.",
       "passed": "Synthetic sample passed",
       "reused": "Process reused",

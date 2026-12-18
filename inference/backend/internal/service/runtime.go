@@ -61,11 +61,12 @@ type dashScopeEmbeddingResponse struct {
 }
 
 type ProbeResponse struct {
-	CPU                  *modelpackage.ModelInfo `json:"cpu,omitempty"`
-	Reachable            bool                    `json:"reachable"`
-	ProviderConnectionID string                  `json:"provider_connection_id"`
-	ModelDeploymentID    string                  `json:"model_deployment_id"`
-	AdapterType          string                  `json:"adapter_type"`
+	Detection            *modelpackage.DetectionInfo `json:"detection,omitempty"`
+	CPU                  *modelpackage.ModelInfo     `json:"cpu,omitempty"`
+	Reachable            bool                        `json:"reachable"`
+	ProviderConnectionID string                      `json:"provider_connection_id"`
+	ModelDeploymentID    string                      `json:"model_deployment_id"`
+	AdapterType          string                      `json:"adapter_type"`
 	// 上游 HTTP 状态，本机 CPU 无上游 HTTP 请求时为 0 | Upstream HTTP status, zero for a local CPU probe.
 	StatusCode int `json:"status_code"`
 }

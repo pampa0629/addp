@@ -306,8 +306,22 @@ func TestAuthContextServiceAgainstPostgres(t *testing.T) {
 		membership := establishContextSelectionMembership(t, ctx, membershipService, tenant.ID, user.PrincipalID, audit)
 		validFrom := currentTime.Add(time.Minute)
 		validUntil := validFrom.Add(time.Minute)
-		insertRoleAssignment(t, db, user.PrincipalID, "tenant.data_viewer", "tenant", &tenant.ID, nil, nil, currentTime, nil, "manual")
-		insertRoleAssignment(t, db, user.PrincipalID, "tenant.ai_user", "tenant", &tenant.ID, nil, nil, validFrom, &validUntil, "manual")
+		viewerID := insertRoleAssignment(t, db, user.PrincipalID, "tenant.data_viewer", "tenant", &tenant.ID, nil, nil, currentTime, nil, "manual")
+		aiID := insertRoleAssignment(t, db, user.PrincipalID, "tenant.ai_user", "tenant", &tenant.ID, nil, nil, validFrom, &validUntil, "manual")
+		// Fetch the independent, flat catalog for each assignment. No permission
+		// may move between assignments, including when their lifetimes overlap.
+		expected := make(map[int64][]string)
+		for _, id := range []int64{viewerID, aiID} {
+			var keys []string
+			if err := db.Raw(`
+				SELECT p.permission_key FROM system.role_assignments a
+				JOIN system.role_permissions rp ON rp.role_id = a.role_id
+				JOIN system.permissions p ON p.id = rp.permission_id
+				WHERE a.id = ? AND p.status = 'active' ORDER BY p.permission_key`, id).Scan(&keys).Error; err != nil || len(keys) == 0 {
+				t.Fatalf("assignment %d catalog: keys=%v err=%v", id, keys, err)
+			}
+			expected[id] = keys
+		}
 		for _, boundary := range []struct {
 			name      string
 			at        time.Time
@@ -324,6 +338,17 @@ func TestAuthContextServiceAgainstPostgres(t *testing.T) {
 					ContextTypeTenant, &tenant.ID, &membership.Membership.ID, boundary.at)
 				if err != nil {
 					t.Fatalf("read effective roles: %v", err)
+				}
+				actual := make(map[int64][]string)
+				for _, row := range rows {
+					actual[row.AssignmentID] = append(actual[row.AssignmentID], row.PermissionKey)
+				}
+				want := map[int64][]string{viewerID: expected[viewerID]}
+				if boundary.effective {
+					want[aiID] = expected[aiID]
+				}
+				if !reflect.DeepEqual(actual, want) {
+					t.Fatalf("assignment permissions at %s: got %v, want %v", boundary.name, actual, want)
 				}
 				assignments, err := buildRoleAssignments(rows)
 				if err != nil {

@@ -782,13 +782,13 @@ other = "候选建筑面"
 other = "选择包含候选面及其属性的 GeoJSON 文件。"
 
 [develop.candidate.target_label]
-other = "复核结果目录"
+other = "候选面结果目录"
 
 [develop.candidate.target_description]
-other = "在挂载目录中新建 .geojson 文件，保留全部候选面和复核判定。"
+other = "在挂载目录中新建 .geojson 文件，保存检测或复核结果。"
 
 [develop.semantic.workflow_invalid]
-other = "分割流程需要影像读取、分割和栅格保存节点。建筑复核需要另接候选面读取节点，并保存为 GeoJSON。请选择模型和降采样倍率（1、2 或 4），阈值可留空或填写大于 0 且小于 1 的数值。"
+other = "分割流程需要影像读取、分割和栅格保存节点。旋转目标检测保存为 GeoJSON。建筑复核需要另接候选面读取节点，并保存为 GeoJSON。请选择模型和降采样倍率（1、2 或 4），阈值可留空或填写大于 0 且小于 1 的数值。"
 
 [develop.semantic.source_label]
 other = "输入影像"

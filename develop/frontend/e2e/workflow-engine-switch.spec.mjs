@@ -1228,7 +1228,8 @@ test('locks the editor while AI generation replaces the workflow', async ({ page
 const segmentationNodes = {
   semantic_segment: '影像语义分割',
   instance_segment: '影像实例分割',
-  building_review: '建筑候选复核'
+  building_review: '建筑候选复核',
+  oriented_object_detect: '旋转目标检测'
 }
 
 const roofProfile = {
@@ -1255,6 +1256,11 @@ async function setupSemanticDesigner(page, { permitted = true, operator = 'seman
     catalog.requests++
     return fulfillJSON(route, catalog.profiles, catalog.profiles ? 200 : 503)
   })
+  const detecting = operator === 'oriented_object_detect'
+  const vehicles = { ...roofProfile, id: 'vehicle-v1', name: '大小车辆检测', instance_markers: false, building_foreground: false }
+  const detectors = { profiles: [vehicles, { ...vehicles, id: 'unverified', name: '待核验检测', verified: false }] }
+  await page.route('**/api/v1/inference/detection-profile-labels', route =>
+    fulfillJSON(route, detectors.profiles))
   const directory = 'addp://engine/7/path/results?type=directory&node_id=704'
   const polygons = { ...rasterResource(7, '候选面.geojson', 707, 'file'), metadata: { format: 'geojson', data_type: 'vector' } }
   const source = rasterResource(7, '九龙塘.tif', 701, 'file')
@@ -1267,7 +1273,7 @@ async function setupSemanticDesigner(page, { permitted = true, operator = 'seman
   const op = (id, title, params) => ({
     ...createOperator(id, title, '智能识别', engine.engine_type, params),
     description: title, effects: [id.endsWith('_save') ? 'write' : 'read'],
-    output_ports: [{ name: 'result', type: id.endsWith('_save') ? 'object' : ['candidate_load', 'building_review'].includes(id) ? 'vector' : 'raster', is_default: true }]
+    output_ports: [{ name: 'result', type: id.endsWith('_save') ? 'object' : ['candidate_load', 'building_review', 'oriented_object_detect'].includes(id) ? 'vector' : 'raster', is_default: true }]
   })
   const picker = (name, display_name, config) => ({
     name, display_name, type: 'ui', param_type: 'ui', ui_type: 'resource_tree_picker',
@@ -1289,14 +1295,15 @@ async function setupSemanticDesigner(page, { permitted = true, operator = 'seman
       }), resource('locator')
     ]),
     ...Object.entries(segmentationNodes)
+      .filter(([id]) => detecting || id !== 'oriented_object_detect')
       .filter(([id]) => instanceAvailable || id !== 'instance_segment')
       .map(([id, title]) => op(id, title, [
         raster('image'), ...(id === 'building_review' ? [{ ...raster('candidates'), type: 'vector' }] : []),
         { name: 'model_profile_id', type: 'string', required: true },
         { name: 'scale', type: 'integer', default: 1 }, { name: 'threshold', type: 'float' },
-        ...(id === 'instance_segment' ? [{ name: 'multi_view', type: 'boolean', default: false }] : [])
+        ...(['instance_segment', 'oriented_object_detect'].includes(id) ? [{ name: 'multi_view', type: 'boolean', default: false }] : [])
       ])),
-    ...(instanceAvailable ? [op('candidate_save', '新建复核 GeoJSON', [
+    ...(instanceAvailable ? [op('candidate_save', '新建候选面 GeoJSON', [
       { ...raster('reviewed'), type: 'vector' }, picker('target_resource', '复核结果目录', {
         storage_operation: 'write', selectable_parent_node_types: ['root', 'directory'], target_name_extension: '.geojson',
         resource_binding: { mode: 'target', parent_locator_param: 'target_parent_locator', name_param: 'target_name', default_params: { write_mode: 'create' } }
@@ -1328,11 +1335,13 @@ async function setupSemanticDesigner(page, { permitted = true, operator = 'seman
   await expect(instance).toHaveCount(instanceAvailable ? 1 : 0)
   const review = page.getByRole('button', { name: '添加建筑复核流程', exact: true })
   await expect(review).toHaveCount(instanceAvailable ? 1 : 0)
-  await ({ semantic_segment: semantic, instance_segment: instance, building_review: review })[operator].click()
+  const detection = page.getByRole('button', { name: '添加旋转目标检测流程', exact: true })
+  await expect(detection).toHaveCount(detecting ? 1 : 0)
+  await ({ oriented_object_detect: detection, semantic_segment: semantic, instance_segment: instance, building_review: review })[operator].click()
   await expect(semantic).not.toBeVisible()
   await expect(instance).not.toBeVisible()
   await expect(primarySaveButton(page)).toBeEnabled()
-  return { backend, catalog, source, polygons, directory }
+  return { backend, catalog: detecting ? detectors : catalog, source, polygons, directory, chosen: detecting ? vehicles : roofProfile }
 }
 
 async function nextSemanticNode(page, name) {
@@ -1350,9 +1359,12 @@ for (const operator of Object.keys(segmentationNodes)) {
 
 async function checkSegmentationWorkflow(page, operator) {
   await page.setViewportSize({ width: 1900, height: 1040 })
-  const { backend, catalog, source, polygons, directory } = await setupSemanticDesigner(page, { operator })
+  const { backend, catalog, source, polygons, directory, chosen } = await setupSemanticDesigner(page, { operator })
   const review = operator === 'building_review'
-  const filename = review ? 'review.geojson' : 'buildings.tif'
+  const detection = operator === 'oriented_object_detect'
+  const vector = detection || review
+  const multiple = detection || operator === 'instance_segment'
+  const filename = detection ? 'vehicles.geojson' : review ? 'review.geojson' : 'buildings.tif'
   const selectResource = async label => {
     await page.getByRole('button', { name: '选择资源', exact: true }).click()
     const picker = page.locator('.workflow-resource-picker-dialog:visible')
@@ -1381,17 +1393,20 @@ async function checkSegmentationWorkflow(page, operator) {
     await expect(hint).not.toBeVisible()
   }
   await profile.locator('.el-select__wrapper').click()
-  await expect(page.getByRole('option', { name: '建筑物轮廓' })).toBeVisible()
-  await expect(page.getByRole('option', { name: '建筑前景' })).toHaveCount(operator === 'instance_segment' ? 0 : 1)
-  await expect(page.getByRole('option', { name: '车辆实例' })).toHaveCount(review ? 0 : 1)
+  if (detection) await expect(profile).toContainText('无法判断车头朝向')
+  await expect(page.getByRole('option', { name: '建筑物轮廓' })).toHaveCount(detection ? 0 : 1)
+  await expect(page.getByRole('option', { name: '待核验检测' })).toHaveCount(0)
+  await expect(page.getByRole('option', { name: chosen.name })).toBeVisible()
+  await expect(page.getByRole('option', { name: '建筑前景' })).toHaveCount(multiple ? 0 : 1)
+  await expect(page.getByRole('option', { name: '车辆实例' })).toHaveCount(vector ? 0 : 1)
   await expect(page.getByRole('option', { name: '建筑分栋（待探测）' })).toHaveCount(0)
-  await page.getByRole('option', { name: '建筑物轮廓' }).click()
+  await page.getByRole('option', { name: chosen.name }).click()
   const scale = page.locator('[data-param-name="scale"]')
   await scale.locator('.el-select__wrapper').click()
   await page.getByRole('option', { name: '2×', exact: true }).click()
   const multiView = page.locator('[data-param-name="multi_view"]')
-  if (operator === 'instance_segment') {
-    await expect(multiView).toContainText('2× 和 4×')
+  if (multiple) {
+    await expect(multiView).toContainText(detection ? '各推理四个方向' : '2× 和 4×')
     await expect(multiView.getByRole('switch')).not.toBeChecked()
     await multiView.locator('.el-switch').click()
   } else {
@@ -1400,36 +1415,46 @@ async function checkSegmentationWorkflow(page, operator) {
   const threshold = page.locator('[data-param-name="threshold"] input')
   await threshold.fill('0.6345')
   await threshold.blur()
-  await nextSemanticNode(page, review ? '新建复核 GeoJSON' : '新建分割 GeoTIFF')
+  await nextSemanticNode(page, vector ? '新建候选面 GeoJSON' : '新建分割 GeoTIFF')
   await selectResource('results')
   await page.locator('[data-param-name="target_name"] input').fill(filename)
   await primarySaveButton(page).click()
   const dialog = page.getByRole('dialog', { name: '保存工作流', exact: true })
-  await dialog.getByRole('textbox', { name: /工作流名称$/ }).fill('九龙塘建筑物识别')
+  const timeout = dialog.getByRole('spinbutton')
+  if (detection) {
+    await expect(timeout).toHaveValue('300')
+    await timeout.fill('1200')
+    await timeout.blur()
+  } else {
+    await expect(timeout).toHaveCount(0)
+  }
+  await dialog.getByRole('textbox', { name: /工作流名称$/ }).fill(detection ? '九龙塘车辆检测' : '九龙塘建筑物识别')
   await dialog.getByRole('button', { name: '保存', exact: true }).click()
   await expect.poll(() => backend.validationRequests).toBe(1)
+  if (detection) expect(backend.creates[0].timeout).toBe(1200)
+  else expect(backend.creates[0]).not.toHaveProperty('timeout')
   const tasks = backend.creates[0].content.workflow_definition.tasks
   expect(tasks).toHaveLength(review ? 4 : 3)
   const [load, segment, save] = [tasks[0], tasks.at(-2), tasks.at(-1)]
   if (review) expect(tasks[1].params).toEqual({ locator: polygons.locator })
-  expect(save.operator).toBe(review ? 'candidate_save' : 'raster_save')
+  expect(save.operator).toBe(vector ? 'candidate_save' : 'raster_save')
   expect(load.params).toEqual({ locator: source.locator })
   expect(segment.operator).toBe(operator)
   expect(segment.depends_on).toEqual(review ? [load.id, tasks[1].id] : [load.id])
-  expect(segment.params).toEqual({ ...(operator === 'instance_segment' ? { multi_view: true } : {}), ...(review ? { candidates: { $ref: tasks[1].id, port: 'result' } } : {}), image: { $ref: load.id, port: 'result' }, model_profile_id: 'roof-v1', scale: 2, threshold: 0.6345 })
+  expect(segment.params).toEqual({ ...(multiple ? { multi_view: true } : {}), ...(review ? { candidates: { $ref: tasks[1].id, port: 'result' } } : {}), image: { $ref: load.id, port: 'result' }, model_profile_id: chosen.id, scale: 2, threshold: 0.6345 })
   expect(save.depends_on).toEqual([segment.id])
-  expect(save.params).toEqual({ [review ? 'reviewed' : 'input_raster']: { $ref: segment.id, port: 'result' }, target_parent_locator: directory, target_name: filename, write_mode: 'create' })
+  expect(save.params).toEqual({ [vector ? 'reviewed' : 'input_raster']: { $ref: segment.id, port: 'result' }, target_parent_locator: directory, target_name: filename, write_mode: 'create' })
   await page.reload()
   await expect(primarySaveButton(page)).toBeEnabled()
   await nextSemanticNode(page, '读取 RGB GeoTIFF')
   if (review) await nextSemanticNode(page, '读取候选面 GeoJSON')
   await nextSemanticNode(page, segmentationNodes[operator])
-  await expect(profile).toContainText('建筑物轮廓')
+  await expect(profile).toContainText(chosen.name)
   await expect(scale).toContainText('2×')
-  if (operator === 'instance_segment') await expect(multiView.getByRole('switch')).toBeChecked()
+  if (multiple) await expect(multiView.getByRole('switch')).toBeChecked()
   await expect(threshold).toHaveValue('0.6345')
   await expect(page.locator('.workflow-output-target')).toContainText(filename)
-  expect(JSON.stringify(backend.creates[0])).not.toContain('建筑物轮廓')
+  expect(JSON.stringify(backend.creates[0])).not.toContain(chosen.name)
   await threshold.fill('1')
   await threshold.blur()
   await primaryExecuteButton(page).click()
@@ -1438,22 +1463,22 @@ async function checkSegmentationWorkflow(page, operator) {
   expect(backend.executions).toHaveLength(0)
   await threshold.fill('')
   await threshold.blur()
-  if (operator !== 'semantic_segment') {
+  if (!detection && operator !== 'semantic_segment') {
     catalog.profiles = [{ ...roofProfile, instance_markers: false, building_foreground: false }]
     await primaryExecuteButton(page).click()
     await expect(profile).toContainText('与当前算子不兼容')
     expect(backend.executions).toHaveLength(0)
-    catalog.profiles = [roofProfile]
+    catalog.profiles = [chosen]
     await profile.getByText('刷新模型列表').click()
-    await expect(profile).toContainText('建筑物轮廓')
+    await expect(profile).toContainText(chosen.name)
   }
   catalog.profiles = [{ ...roofProfile, id: 'other', name: '其他模型' }]
   await primaryExecuteButton(page).click()
   await expect(profile).toContainText('原模型已不可用')
   expect(backend.executions).toHaveLength(0)
-  catalog.profiles = [roofProfile]
+  catalog.profiles = [chosen]
   await profile.getByText('刷新模型列表').click()
-  await expect(profile).toContainText('建筑物轮廓')
+  await expect(profile).toContainText(chosen.name)
   await primaryExecuteButton(page).click()
   const execute = page.getByRole('dialog', { name: '执行工作流', exact: true })
   await execute.getByRole('button', { name: '执行', exact: true }).click()
@@ -1461,7 +1486,7 @@ async function checkSegmentationWorkflow(page, operator) {
   const updated = backend.updates.at(-1).payload.content.workflow_definition.tasks.at(-2)
   expect(updated.operator).toBe(operator)
   expect(updated.params).not.toHaveProperty('threshold')
-  if (operator === 'instance_segment') expect(updated.params.multi_view).toBe(true)
+  if (multiple) expect(updated.params.multi_view).toBe(true)
 }
 
 test('AI Workflow handles empty and failed discovery without selecting a default model', async ({ page }) => {
