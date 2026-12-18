@@ -101,7 +101,7 @@ import { ref, computed, onBeforeUnmount, onMounted, watch, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { useI18n } from 'vue-i18n'
-import { engineSelectionState, isEngineSelectable, parseLocator } from '@addp/common-frontend'
+import { engineSelectionState, isEngineSelectable, parseLocator, parseLocatorSafe } from '@addp/common-frontend'
 import ExplorerTree from '@/components/explorer/ExplorerTree.vue'
 import ExplorerSearch from '@/components/explorer/ExplorerSearch.vue'
 import EnginePanel from '@/components/explorer/EnginePanel.vue'
@@ -465,7 +465,7 @@ const locateRouteLocator = async (targetLocator, options = {}) => {
   pendingRouteReveal = pending
   let revealed
   try {
-    revealed = await store.revealLocator(targetLocator)
+    revealed = await store.revealLocator(targetLocator, { enginesReady: options.enginesReady, signal: options.signal })
   } finally {
     if (pendingRouteReveal === pending) pendingRouteReveal = null
   }
@@ -547,7 +547,7 @@ watch(() => route.query, async (query) => {
 }, { immediate: true })
 
 // 监听 locator 变化，根据标准资源身份定位和选中对象。
-watch(() => route.query.locator, async (locator) => {
+watch(() => route.query.locator, async (locator, _, onCleanup) => {
   if (route.name !== 'DataExplorer') return
   const targetLocator = String(locator || '').trim()
   if (!targetLocator) {
@@ -558,16 +558,24 @@ watch(() => route.query.locator, async (locator) => {
     return
   }
 
-  try {
-    await ensureEnginesLoaded()
-  } catch {
-    return
-  }
+  // 文件直达时，两项读取只依赖已登录的用户和 locator。
+  // 树合并、选择和内容读取仍须等待引擎初始化及 Meta 定位均成功。
   if (route.query.locator !== targetLocator) return
-
+  const controller = new AbortController()
+  onCleanup(() => controller.abort())
+  const loc = parseLocatorSafe(targetLocator)
+  const parallel = !store.engines.length && activeTab.value === 'preview' &&
+    loc.engineId > 0 && loc.type === 'file' && loc.itemId
   try {
-    await locateRouteLocator(targetLocator)
+    const enginesReady = ensureEnginesLoaded()
+    if (!parallel) await enginesReady
+    if (controller.signal.aborted) return
+    await locateRouteLocator(targetLocator, {
+      enginesReady: parallel ? enginesReady : undefined,
+      signal: controller.signal
+    })
   } catch (error) {
+    if (controller.signal.aborted || engineInitializationErrorShown.value || route.query.locator !== targetLocator) return
     console.error('[DataExplorer] 定位失败:', error)
     recordPreviewFailure(error)
   }

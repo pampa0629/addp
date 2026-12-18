@@ -840,7 +840,7 @@ export const useExplorerStore = defineStore('explorer', {
     },
 
     // 定位与强制重载共用同一事实合并路径；本动作不改变选择或展开状态。
-    async loadAncestorFacts(locator, { current = () => true, includeChildren = false } = {}) {
+    async loadAncestorFacts(locator, { current = () => true, includeChildren = false, enginesReady } = {}) {
       const revision = this.treeRevision
       const loc = parseLocator(locator)
       if (!loc?.engineId) {
@@ -853,9 +853,10 @@ export const useExplorerStore = defineStore('explorer', {
       if (!current() || revision !== this.treeRevision) return { chain: [], merged: null }
       const engineSeq = this.engineTreeRequestSeq[loc.engineId]
       const nodeSeq = includeChildren ? { ...this.nodeChildrenRequestSeq } : null
-      const response = includeChildren
-        ? await dataExplorerAPI.getTreeAncestors(loc.engineId, locator, { includeChildren })
-        : await dataExplorerAPI.getTreeAncestors(loc.engineId, locator)
+      const request = includeChildren
+        ? dataExplorerAPI.getTreeAncestors(loc.engineId, locator, { includeChildren })
+        : dataExplorerAPI.getTreeAncestors(loc.engineId, locator)
+      const [response] = await Promise.all([request, enginesReady])
       if (!current() || revision !== this.treeRevision) return { response, chain: [], merged: null }
       const chain = Array.isArray(response?.ancestors) ? response.ancestors : []
       if (chain.length === 0) {
@@ -920,14 +921,14 @@ export const useExplorerStore = defineStore('explorer', {
      * 根据 locator 展开资源树并选中目标节点。
      * 后端负责返回 catalog root 到目标自身的事实链，前端只合并树节点。
      */
-    async revealLocator(locator) {
+    async revealLocator(locator, { enginesReady, signal } = {}) {
       const requestSeq = ++this.selectionRequestSeq
       const revision = this.treeRevision
-      const current = () => revision === this.treeRevision && requestSeq === this.selectionRequestSeq
+      const current = () => !signal?.aborted && revision === this.treeRevision && requestSeq === this.selectionRequestSeq
       try {
         const loc = parseLocator(locator)
         const { response, chain, merged, expanded: childrenIncluded } = await this.loadAncestorFacts(locator, {
-          current, includeChildren: true
+          current, includeChildren: true, enginesReady
         })
         if (!current() || !merged) return null
 
