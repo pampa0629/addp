@@ -2434,6 +2434,24 @@ func TestIcebergOnlineIdentityFile(t *testing.T) {
 	}
 }
 
+func TestIcebergOnlineIdentityRoleSeparation(t *testing.T) {
+	applicant := []string{
+		"manager.data_item.read", "meta.catalog.read", "security.protection_access_request.create",
+		"develop.task.read", "develop.task.execute", "develop.data_read.execute", "system.execution_authorization.create",
+	}
+	reviewer := []string{
+		"security.enrollment.create", "security.enrollment.read", "security.enrollment.update",
+		"security.finding.read", "security.finding.update", "security.assessment.update",
+		"security.protection_access_request.update", "security.protection_exemption.read",
+	}
+	if !slices.Equal(icebergApplicantPermissions, applicant) {
+		t.Fatal("unexpected Iceberg applicant permissions")
+	}
+	if !slices.Equal(icebergReviewerPermissions, reviewer) {
+		t.Fatal("unexpected Iceberg reviewer permissions")
+	}
+}
+
 func TestIcebergOnlineIdentity(t *testing.T) {
 	const suite = "iceberg-table-read"
 	permissions, err := suitePermissions(suite)

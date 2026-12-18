@@ -988,15 +988,15 @@ def selector_checks_only(repository: Path, base: str, head: str, files: list[str
 
 
 def select_platform_scope(repository: Path, environment: dict[str, str]) -> None:
-    def histogram_only(changed: set[str]) -> bool:
+    source = "engines/geopython-workflow/operators/raster_compute.py"
+    cases = "engines/geopython-workflow/test_raster_compute.py"
+    contract = "docs/spec/workflow/栅格算子契约.md"
+    iceberg_doc = "docs/plan/Iceberg接入验收清单.md"
+
+    def raster_body_only(changed: set[str], function: str, helper: str) -> bool:
         import ast
 
-        source = "engines/geopython-workflow/operators/raster_compute.py"
-        cases = "engines/geopython-workflow/test_raster_compute.py"
-        contract = "docs/spec/workflow/栅格算子契约.md"
-        if source not in changed or not changed <= {source, cases, contract}:
-            return False
-        if subprocess.check_output(["git", "diff", "--summary", "--no-renames", base, head], cwd=repository):
+        if source not in changed:
             return False
 
         def shared_code(revision: str, path: str) -> str:
@@ -1010,20 +1010,20 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
                         isinstance(ref, ast.Attribute) and ref.attr == "fixture" for ref in ast.walk(node)
                     ):
                         continue
-                    if path == source and node.name in {"raster_histogram", "_histogram_edges"}:
+                    if path == source and node.name in {function, helper}:
                         if node.name in names or node.decorator_list:
-                            raise ValueError("ambiguous histogram implementation")
+                            raise ValueError("ambiguous raster implementation")
                         names.add(node.name)
-                        if node.name == "_histogram_edges":
+                        if node.name == helper:
                             continue
                         # Keep the public signature and operator registration in the comparison.
                         node.body = []
                 shared.append(node)
             tree.body = shared
-            if path == source and ("raster_histogram" not in names or any(
-                isinstance(ref, ast.Name) and ref.id == "_histogram_edges" for ref in ast.walk(tree)
+            if path == source and (function not in names or any(
+                isinstance(ref, ast.Name) and ref.id == helper for ref in ast.walk(tree)
             )):
-                raise ValueError("missing histogram or shared helper")
+                raise ValueError("missing raster function or shared helper")
             return ast.dump(tree)
 
         try:
@@ -1031,6 +1031,40 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
                        for path in (source, cases) if path in changed)
         except (SyntaxError, ValueError):
             return False
+
+    def modified_only() -> bool:
+        return not subprocess.check_output(
+            ["git", "diff", "--summary", "--no-renames", base, head], cwd=repository)
+
+    def online_contracts(changed: set[str]) -> str:
+        fixture = "system/backend/cmd/online-test-fixture/main.go"
+        iceberg = {fixture, "scripts/test/iceberg-table-read-online.py", "scripts/test/iceberg-table-read-online_test.py"}
+        raster = changed & {source, cases}
+        if not changed <= iceberg | raster | {iceberg_doc} or not changed & (iceberg | raster):
+            return ""
+        if not modified_only() or (iceberg_doc in changed and not changed & iceberg):
+            return ""
+        if raster and not raster_body_only(raster, "_focal_moments", "_focal_kernel_sum"):
+            return ""
+        if fixture in changed:
+            # Accept only literal permission lists with one consumer per role.
+            # Compare all other bytes, including account binding and lifecycle.
+            snapshots = []
+            for revision in (base, head):
+                code = subprocess.check_output(["git", "show", f"{revision}:{fixture}"], cwd=repository)
+                for name in (b"icebergApplicantPermissions", b"icebergReviewerPermissions"):
+                    declaration = rb'(?m)^var ' + name + rb' = \[\]string\{\n(?:\s*"[a-z0-9_.]+",)+\n\}$'
+                    code, count = re.subn(declaration, name, code)
+                    if count != 1 or code.count(name) != 2:
+                        return ""
+                snapshots.append(code)
+            if snapshots[0] != snapshots[1]:
+                return ""
+        if iceberg_doc in changed:
+            validate_documentation(repository, base, [iceberg_doc])
+        if not raster:
+            return "iceberg"
+        return "both" if changed & iceberg else "focal"
 
     head = environment["ADDP_CI_HEAD"]
     base = ci_change_base(repository, environment)
@@ -1117,10 +1151,13 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
                 platform_checks = "common-pool"
             elif changed and changed <= gateway:
                 platform_checks = "gateway"
-            elif histogram_only(changed):
-                if "docs/spec/workflow/栅格算子契约.md" in changed:
-                    validate_documentation(repository, base, ["docs/spec/workflow/栅格算子契约.md"])
+            elif (source in changed and changed <= {source, cases, contract} and modified_only()
+                  and raster_body_only(changed, "raster_histogram", "_histogram_edges")):
+                if contract in changed:
+                    validate_documentation(repository, base, [contract])
                 platform_checks = "raster-histogram"
+            elif suite := online_contracts(changed):
+                platform_checks = "online-contracts"
             elif curvature:
                 platform_checks = "raster-curvature"
             elif environment["ADDP_CI_EVENT"] == "pull_request" and external_table_format_only(files):
@@ -1245,6 +1282,8 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
                 # Only changed-gate is imported by the T2 owner/plan fixtures.
                 suite = "change-source" if change in controls else "module-source"
             output.write(f"selector_suite={suite}\n")
+        if platform_checks == "online-contracts":
+            output.write(f"online_suite={suite}\n")
         if platform_checks == "raster-curvature":
             output.write("curvature_targets=" + " ".join(curvature) + "\n")
         if platform_checks == "frontend":
