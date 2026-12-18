@@ -37,7 +37,9 @@ func additionalConversionDiscovery(t *testing.T, engineType, operator string) *O
 	}
 	discovery.listWorkflowOperators = func(context.Context, *commonModels.Engine) ([]commonModels.OperatorDescriptor, error) {
 		parameters := []commonModels.ParameterDescriptor{{Name: "access_plan", Type: "object", Required: true}}
-		if operator == "building_texture" {
+		if operator == "scene_compose" {
+			parameters = append(parameters, commonModels.ParameterDescriptor{Name: "layer_access_plan", Type: "object", Required: true})
+		} else if operator == "building_texture" {
 			parameters = append(parameters, commonModels.ParameterDescriptor{Name: "image_access_plan", Type: "object", Required: true})
 		} else if operator != "sgm_to_osgb" {
 			parameters = append(parameters, commonModels.ParameterDescriptor{Name: "options", Type: "object"})
@@ -212,6 +214,7 @@ func TestConversionOptionLocalizationDoesNotMutateRegistry(t *testing.T) {
 		{"model3d_workflow", "vehicle_model", "vehicle_style", "示意车型", "Illustrative vehicle style"},
 		{"model3d_workflow", "building_facade", "facade_style", "示意立面样式", "Illustrative facade style"},
 		{"model3d_workflow", "building_facade", "bay_width_m", "参考开间宽度（米）", "Reference bay width (m)"},
+		{"model3d_workflow", "scene_compose", "layer_resource", "待合成图层", "Layer to add"},
 		{"model3d_workflow", "building_texture", "image_resource", "屋顶影像", "Roof imagery"},
 		{"model3d_workflow", "building_extrude", "height_field", "高度字段", "Height field"},
 		{"model3d_workflow", "building_extrude", "facade_style_field", "立面样式字段", "Facade style field"},
@@ -354,29 +357,36 @@ func (g *textureReadGate) BeginCatalogPath(_ context.Context, _ uint, _ plugin.E
 	return func() {}, nil
 }
 
-func TestBuildingTextureBindsAndAuthorizesBothActualInputs(t *testing.T) {
+func TestModelBindsAndAuthorizesBothActualInputs(t *testing.T) {
+	t.Run("building_texture", func(t *testing.T) { testModelInputs(t, "building_texture", "image", "tif", "glb") })
+	t.Run("scene_compose", func(t *testing.T) { testModelInputs(t, "scene_compose", "layer", "glb", "tif") })
+}
+
+func testModelInputs(t *testing.T, operator, port, extension, invalid string) {
+	t.Helper()
+	locator, private := port+"_locator", port+"_access_plan"
 	ctx := context.Background()
-	discovery := additionalConversionDiscovery(t, "model3d_workflow", "building_texture")
-	workflow := additionalConversionWorkflow("building_texture", "glb", "roof.glb")
+	discovery := additionalConversionDiscovery(t, "model3d_workflow", operator)
+	workflow := additionalConversionWorkflow(operator, "glb", "roof.glb")
 	saved := firstTaskParams(t, workflow)
 	saved["target_parent_locator"] = "addp://engine/2/path/out?type=directory"
-	saved["image_locator"] = "addp://engine/1/path/default.tif?type=file"
+	saved[locator] = "addp://engine/1/path/default." + extension + "?type=file"
 	model := "addp://engine/1/path/new.glb?type=file"
-	image := "addp://engine/3/path/image.tif?type=file"
+	image := "addp://engine/3/path/image." + extension + "?type=file"
 	resolved, err := discovery.resolveWorkflowExecutionParameters(ctx, 12, workflow, map[string]interface{}{
 		"convert": map[string]interface{}{
-			"source_resource": map[string]interface{}{"locator": model},
-			"image_resource":  map[string]interface{}{"locator": image},
+			"source_resource":  map[string]interface{}{"locator": model},
+			port + "_resource": map[string]interface{}{"locator": image},
 		},
 	}, 7, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if saved["image_locator"] == image || saved["locator"] == model {
+	if saved[locator] == image || saved["locator"] == model {
 		t.Fatal("saved defaults changed")
 	}
 	params := firstTaskParams(t, resolved.Workflow)
-	if params["image_locator"] != image || params["locator"] != model {
+	if params[locator] != image || params["locator"] != model {
 		t.Fatalf("bindings: %#v", params)
 	}
 	executor := &DevExecutor{operatorDiscovery: discovery}
@@ -412,8 +422,8 @@ func TestBuildingTextureBindsAndAuthorizesBothActualInputs(t *testing.T) {
 		t.Fatalf("protected = %v", gate.seen)
 	}
 	runtime := firstTaskParams(t, prepared)
-	photo := runtime["image_access_plan"].(commonModels.JSONMap)
-	if len(runtime) != 2 || photo["target"] != nil || photo["source"].(commonModels.JSONMap)["access"].(commonModels.JSONMap)["path"] != "/images/image.tif" {
+	photo := runtime[private].(commonModels.JSONMap)
+	if len(runtime) != 2 || photo["target"] != nil || photo["source"].(commonModels.JSONMap)["access"].(commonModels.JSONMap)["path"] != "/images/image."+extension {
 		t.Fatal("expected private source-only image plan")
 	}
 	facts := workflowLineageFacts(resolved.Workflow, workflowExecutionOutputs(targets))
@@ -426,14 +436,14 @@ func TestBuildingTextureBindsAndAuthorizesBothActualInputs(t *testing.T) {
 		}
 	}
 	gate.deny = 0
-	for _, bad := range []string{"", model, "addp://engine/4/path/other.tif?type=file"} {
-		params["image_locator"] = bad
+	for _, bad := range []string{"", "addp://engine/1/path/new." + invalid + "?type=file", "addp://engine/4/path/other." + extension + "?type=file"} {
+		params[locator] = bad
 		if _, _, err := run(); err == nil {
 			t.Fatalf("unexpected image %q", bad)
 		}
 	}
-	params["image_locator"] = image
-	params["image_access_plan"] = map[string]interface{}{}
+	params[locator] = image
+	params[private] = map[string]interface{}{}
 	if _, _, err := run(); err == nil {
 		t.Fatal("accepted injected image access plan")
 	}

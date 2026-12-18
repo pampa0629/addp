@@ -35,12 +35,13 @@ func workflowLineageFacts(definition interface{}, outputs commonModels.JSONMap) 
 		if strings.TrimSpace(locator) != "" {
 			ref := commonExecution.LineageResourceRef{Port: "input." + id, Locator: locator}
 			directInputs[id] = []commonExecution.LineageResourceRef{ref}
-			if byID[id]["operator"] == "building_texture" {
-				image, _ := params["image_locator"].(string)
-				if strings.TrimSpace(image) == "" {
+			operator, _ := byID[id]["operator"].(string)
+			if input, ok := modelLayerInputs[operator]; ok {
+				secondary, _ := params[input.port+"_locator"].(string)
+				if strings.TrimSpace(secondary) == "" {
 					return nil
 				}
-				directInputs[id] = append(directInputs[id], commonExecution.LineageResourceRef{Port: "image." + id, Locator: image})
+				directInputs[id] = append(directInputs[id], commonExecution.LineageResourceRef{Port: input.port + "." + id, Locator: secondary})
 			}
 		}
 	}

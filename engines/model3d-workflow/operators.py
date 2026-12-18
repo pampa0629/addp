@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 import building_facade
 import building_model
 import building_texture
+import scene_compose
 import scene_polygons
 import vehicle_model
 from exchange_model import validate_source
@@ -451,6 +452,22 @@ def list_operators(language: str = "zh-cn") -> list[dict[str, Any]]:
         "output_ports": [{"name": "result", "type": "object", "is_default": True,
                           "description": tr("带纹理的 GLB 发布结果、车辆数量与定位信息。", "Textured GLB publication, vehicle count and spatial reference.")}],
     })
+    operators.append({
+        "id": "scene_compose", "name": "scene_compose", "engine_type": ENGINE_TYPE,
+        "display_name": tr("三维场景合成", "Compose 3D scene"),
+        "category": group, "category_path": [group, tr("场景", "Scenes")],
+        "description": tr("将带定位的 GLB 图层对齐到底图，车辆随地形坡度放置。",
+                          "Align a georeferenced GLB layer with a base scene and seat vehicles on terrain."),
+        "execution_modes": ["workflow"], "effects": ["read", "write"],
+        "parameters": [
+            {"name": "access_plan", "type": "object", "required": True,
+             "description": tr("底图与新建 GLB 的访问计划。", "Base scene and new GLB access plan.")},
+            {"name": "layer_access_plan", "type": "object", "required": True,
+             "description": tr("待合成 GLB 的只读计划。", "Read-only plan for the added GLB.")},
+        ],
+        "output_ports": [{"name": "result", "type": "object", "is_default": True,
+                          "description": tr("合成场景与定位信息。", "Composed scene and alignment details.")}],
+    })
     return operators
 
 
@@ -468,7 +485,7 @@ def invoke_operator(
 ) -> dict[str, Any]:
     if get_operator(name) is None:
         raise ConverterError("OPERATOR_NOT_FOUND", f"Operator not found: {name}", http_status=404)
-    if name in {"building_extrude", "building_texture", "building_facade", "vehicle_model"}:
+    if name in {"building_extrude", "building_texture", "building_facade", "vehicle_model", "scene_compose"}:
         return _scene_glb(params, name)
     if name == "osgb_to_glb":
         return osgb_to_glb(params, runner=runner, env=env, timeout_seconds=timeout_seconds)
@@ -510,14 +527,16 @@ def _scene_glb(params: dict[str, Any], operator: str) -> dict[str, Any]:
         if operator == "building_facade":
             model = stage_source_file(plan, work, max_bytes=building_texture.MAX_BYTES)
             doc, binary, facts = building_facade.facade_scene(model, params.get("options", {}))
-        elif operator == "building_texture":
-            image = require_source_plan({"access_plan": params.get("image_access_plan")})
-            if (image["source"]["kind"] != "file" or plan_source_format(image) != "tiff"
-                    or image["source"].get("related_files")):
-                raise ConverterError("INVALID_PARAMS", "Expected a single GeoTIFF")
-            model = stage_source_file(plan, work, max_bytes=building_texture.MAX_BYTES)
-            raster = stage_source_file(image, work / "image", max_bytes=building_texture.MAX_BYTES)
-            doc, binary, facts = building_texture.texture_scene(model, raster)
+        elif operator in {"building_texture", "scene_compose"}:
+            port, fmt = ("image", "tiff") if operator == "building_texture" else ("layer", "glb")
+            other = require_source_plan({"access_plan": params.get(port + "_access_plan")})
+            if (other["source"]["kind"] != "file" or plan_source_format(other) != fmt
+                    or other["source"].get("related_files")):
+                raise ConverterError("INVALID_PARAMS", f"Expected a single {fmt} input")
+            model = stage_source_file(plan, work / "base", max_bytes=building_texture.MAX_BYTES)
+            path = stage_source_file(other, work / port, max_bytes=building_texture.MAX_BYTES)
+            build = building_texture.texture_scene if operator == "building_texture" else scene_compose.compose
+            doc, binary, facts = build(model, path)
         else:
             path = stage_source_file(plan, work, max_bytes=scene_polygons.MAX_BYTES)
             build = vehicle_model.build_scene if operator == "vehicle_model" else building_model.build_scene

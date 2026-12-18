@@ -335,6 +335,12 @@ other = "参考开间宽度（米）"
 [develop.workflow.parameters.bay_width_m.description]
 other = "参考开间为 1 至 12 米，过窄墙段保留素色。"
 
+[develop.workflow.parameters.layer_resource.label]
+other = "待合成图层"
+
+[develop.workflow.parameters.layer_resource.description]
+other = "选择与底图同一 UTM 投影的带定位 GLB。地形就绪后再添加车辆。"
+
 [develop.workflow.parameters.image_resource.label]
 other = "屋顶影像"
 

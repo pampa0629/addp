@@ -335,6 +335,12 @@ other = "Reference bay width (m)"
 [develop.workflow.parameters.bay_width_m.description]
 other = "Use 1 to 12 metres per bay. Narrow returns remain plain."
 
+[develop.workflow.parameters.layer_resource.label]
+other = "Layer to add"
+
+[develop.workflow.parameters.layer_resource.description]
+other = "Select a georeferenced GLB in the same UTM zone as the base scene. Add vehicles after terrain."
+
 [develop.workflow.parameters.image_resource.label]
 other = "Roof imagery"
 

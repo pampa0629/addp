@@ -289,7 +289,7 @@ func geoJSONModelAdapter(id string, options []commonModels.ParameterDescriptor) 
 	return spec
 }
 
-func buildingGLBAdapter(id string, options []commonModels.ParameterDescriptor) workflowOperatorAdapterSpec {
+func modelGLBAdapter(id string, options []commonModels.ParameterDescriptor) workflowOperatorAdapterSpec {
 	spec := conversionAdapterSpec(id, "GLB", "glb", "file", "file", nil,
 		"glb", "file", ".glb", "model/gltf-binary", options)
 	spec.AccessPlan.SourceFormats = []string{"glb"}
@@ -300,24 +300,35 @@ func buildingGLBAdapter(id string, options []commonModels.ParameterDescriptor) w
 }
 
 func buildingFacadeAdapter() workflowOperatorAdapterSpec {
-	return buildingGLBAdapter("building_facade", []commonModels.ParameterDescriptor{
+	return modelGLBAdapter("building_facade", []commonModels.ParameterDescriptor{
 		{Name: "facade_style", Type: "string", Default: "residential", Enum: []string{"auto", "residential", "office", "campus", "industrial"}, DisplayName: developi18n.MsgFacadeStyleLabel, Description: developi18n.MsgFacadeStyleDescription},
 		{Name: "floor_height_m", Type: "number", Default: 3.2, DisplayName: developi18n.MsgBuildingFloorHeightMLabel, Description: developi18n.MsgFacadeFloorDescription},
 		{Name: "bay_width_m", Type: "number", Default: 3, DisplayName: developi18n.MsgBayWidthLabel, Description: developi18n.MsgBayWidthDescription},
 	})
 }
 
-func buildingTextureAdapter() workflowOperatorAdapterSpec {
-	spec := buildingGLBAdapter("building_texture", nil)
-	spec.RuntimeParams = []string{"access_plan", "image_access_plan"}
-	spec.ResourceInputs = []workflowResourceInputSpec{{PublicParam: "image_locator"}}
-	image := resourcePickerParameter("image_resource", developi18n.MsgBuildingImageLabel, developi18n.MsgBuildingImageDescription, nil, map[string]interface{}{
+// Each secondary file has its own read-only plan, authorization and lineage port.
+type modelLayerInput struct {
+	port, format, label, description string
+}
+
+var modelLayerInputs = map[string]modelLayerInput{
+	"building_texture": {"image", "tiff", developi18n.MsgBuildingImageLabel, developi18n.MsgBuildingImageDescription},
+	"scene_compose":    {"layer", "glb", developi18n.MsgSceneLayerLabel, developi18n.MsgSceneLayerDescription},
+}
+
+func twoFileModelAdapter(operator string) workflowOperatorAdapterSpec {
+	input := modelLayerInputs[operator]
+	locator := input.port + "_locator"
+	spec := modelGLBAdapter(operator, nil)
+	spec.RuntimeParams = []string{"access_plan", input.port + "_access_plan"}
+	spec.ResourceInputs = []workflowResourceInputSpec{{PublicParam: locator}}
+	picker := resourcePickerParameter(input.port+"_resource", input.label, input.description, nil, map[string]interface{}{
 		"api_base_url": "/api/v1/meta", "engine_families": []string{"file", "object"},
-		"selectable_node_types": []string{"file", "object"}, "file_formats": []string{"tiff"},
-		"resource_binding": map[string]interface{}{"mode": "existing", "locator_param": "image_locator"},
+		"selectable_node_types": []string{"file", "object"}, "file_formats": []string{input.format},
+		"resource_binding": map[string]interface{}{"mode": "existing", "locator_param": locator},
 	})
-	spec.PublicParameters = slices.Insert(spec.PublicParameters, 2, image,
-		resourceIdentityParameter("image_locator", developi18n.MsgBuildingImageDescription))
+	spec.PublicParameters = slices.Insert(spec.PublicParameters, 2, picker, resourceIdentityParameter(locator, input.description))
 	return spec
 }
 
@@ -325,7 +336,8 @@ func model3DWorkflowAdapterSpecs() map[string]workflowOperatorAdapterSpec {
 	return map[string]workflowOperatorAdapterSpec{
 		"building_extrude": buildingExtrudeAdapter(),
 		"vehicle_model":    vehicleModelAdapter(),
-		"building_texture": buildingTextureAdapter(),
+		"building_texture": twoFileModelAdapter("building_texture"),
+		"scene_compose":    twoFileModelAdapter("scene_compose"),
 		"building_facade":  buildingFacadeAdapter(),
 		"osgb_to_glb":      conversionAdapterSpec("osgb_to_glb", "OSGB 模型", "osgb", "file", "file", nil, "glb", "file", ".glb", "model/gltf-binary", nil),
 		"gltf_to_glb":      conversionAdapterSpec("gltf_to_glb", "glTF 模型", "gltf", "directory", "parent", nil, "glb", "file", ".glb", "model/gltf-binary", nil),
