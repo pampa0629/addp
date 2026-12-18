@@ -409,7 +409,7 @@ System 启动顺序固定为：
 
 `POST /runtime/meta_collection_checks` 只接受 Meta Runtime 的独立机器 Permission `system.meta_collection.execute`，核验 PG basic 冻结计划、当前引擎版本和可用性、Common execution／lease 与取消意图。租户定时任务不依赖创建人当前角色；只支持 Meta 人员手动和自身定时触发，编排入口本期拒绝。所有路径相对 `/api/v1/system`。不签发数据 Grant，不取消 Security 或源读取执行边界。
 
-Meta Worker 每次调用采集检查前，先用同一租户的服务令牌请求 `GET /auth/context`，核对 `addp-meta` 服务身份、租户和采集权限。其他租户的角色分配也会推进同一服务主体的授权版本，令牌在本地刷新时间之前就可能失效。只有此只读请求返回 401 时，才按租户和被拒令牌精确清除缓存，沿原 OAuth 限流规则至多换取一次替代令牌并重新核验。核验失败、撤权、限流或依赖不可用均不得继续读取。核验成功后使用已核验的同一令牌发送一次采集 POST，由 System 独立判定。若此时令牌已失效，401 仅清除匹配缓存，当次失败，不重放 POST。后续读取仍逐次核验。
+Meta Worker 每次调用采集检查前都要核对 `addp-meta` 服务身份、租户和采集权限。令牌失效时的只读复核和单次提交规则见[登录认证统一要求](../../docs/spec/addp登录认证的统一要求.md)。
 
 旧审批退出及 Meta 启动迁移的持久约束统一见[Meta 逐任务采集批准退役](#meta-逐任务采集批准退役)，不在管理端章节重复维护迁移规则。
 

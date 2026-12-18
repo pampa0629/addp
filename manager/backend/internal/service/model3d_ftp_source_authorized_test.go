@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/addp/common/authorization/authtest"
 	commonClient "github.com/addp/common/client"
 	"github.com/addp/common/engine/plugin"
 	ftpPlugin "github.com/addp/common/engine/plugins/ftp"
@@ -164,7 +165,7 @@ func fileModelAuthorizedFixture(t *testing.T, engineType, format string, denied 
 	calls := &atomic.Int32{}
 	var expectedScope *commonExecution.ManagerFileReadScope
 	var expectedExecution, expectedToken string
-	system := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	system := authtest.NewExecutionServiceServer(t, "7", "addp-manager", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		if r.Method != "POST" || r.URL.Path != "/api/v1/system/execution-authorizations/51/manager-model3d-glb-accesses" || r.Header.Get("Authorization") != "Bearer addp_at_model3d_manager_service" {
 			t.Error("unexpected authorization protocol or identity")
@@ -187,7 +188,7 @@ func fileModelAuthorizedFixture(t *testing.T, engineType, format string, denied 
 		current.ConnectionInfo = commonModels.ConnectionInfo{"host": "127.0.0.1", "port": 2121, "user": "readonly", "security": "plain", "password": "current-consumption-connection"}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{"observed_at": time.Now().UTC(), "engine": &current})
-	}))
+	}), "addp_at_model3d_manager_service")
 	t.Cleanup(system.Close)
 	executionID, token, owner := uuid.NewString(), uuid.NewString(), "model3d-worker"
 	expires := time.Now().Add(time.Hour)

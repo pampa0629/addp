@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/addp/common/authorization"
+	"github.com/addp/common/authorization/authtest"
 	"github.com/addp/common/client"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/execution"
@@ -264,7 +265,7 @@ func TestDevelopFileSDKConsumesFormalSystemRouteShapes(t *testing.T) {
 	if err != nil || value == nil || fixture.issue.SourceAccessToken != "addp_at_user" {
 		t.Fatal(value, err)
 	}
-	serviceServer := httptest.NewServer(developFileHTTPRouter(t, developFileHTTPAuth(true), fixture))
+	serviceServer := authtest.NewExecutionServiceServer(t, issued.Authorization.TenantID, "addp-develop", developFileHTTPRouter(t, developFileHTTPAuth(true), fixture), "addp_at_service")
 	defer serviceServer.Close()
 	tenant, _ := strconv.ParseUint(issued.Authorization.TenantID, 10, 64)
 	system := client.NewSystemServiceClient(serviceServer.URL, developFileHTTPToken{}, serviceServer.Client()).WithTenantID(uint(tenant))

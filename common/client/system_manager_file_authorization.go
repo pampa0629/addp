@@ -92,11 +92,11 @@ func (c *SystemServiceClient) checkManagerFileAccess(ctx context.Context, id str
 	if !canonicalExecutionUUID(request.ExecutionID) || !canonicalExecutionUUID(request.LeaseToken) || request.Attempt <= 0 || request.SourceReadScope.Validate() != nil || request.SourceReadScope.Purpose() != purpose {
 		return nil, errors.New("invalid Manager model3d consumption input")
 	}
-	credential, err := c.tenantTokens.Token(ctx, *c.tenantID)
-	if err != nil || !validExecutionBearer(credential) {
-		return nil, errors.New("Manager model3d Service credential unavailable")
-	}
 	request.SourceReadScope = *request.SourceReadScope.Clone()
+	credential, err := c.executionServiceCredential(ctx, "addp-manager")
+	if err != nil {
+		return nil, err
+	}
 	var response ManagerFileAccessObservation
 	path := "/api/v1/system/execution-authorizations/" + id + "/" + route
 	if err := c.executionAuthorizationJSON(ctx, path, credential, request, &response, http.StatusOK); err != nil {

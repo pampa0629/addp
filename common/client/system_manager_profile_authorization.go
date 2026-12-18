@@ -69,9 +69,9 @@ func (c *SystemServiceClient) CheckManagerProfileAccess(ctx context.Context, id 
 	if !canonicalExecutionUUID(request.ExecutionID) || !canonicalExecutionUUID(request.LeaseToken) || request.Attempt <= 0 || request.SourceReadScope.Validate() != nil {
 		return nil, errors.New("invalid Manager profile consumption input")
 	}
-	credential, err := c.tenantTokens.Token(ctx, *c.tenantID)
-	if err != nil || !validExecutionBearer(credential) {
-		return nil, errors.New("Manager profile Service credential unavailable")
+	credential, err := c.executionServiceCredential(ctx, "addp-manager")
+	if err != nil {
+		return nil, err
 	}
 	var response ManagerProfileAccessObservation
 	path := "/api/v1/system/execution-authorizations/" + id + "/manager-profile-accesses"

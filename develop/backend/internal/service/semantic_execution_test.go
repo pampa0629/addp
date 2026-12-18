@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/addp/common/authorization/authtest"
 	"github.com/addp/common/client"
 	"github.com/addp/common/execution"
 	"github.com/addp/common/inference"
@@ -320,7 +321,7 @@ func TestSemanticLiveOwner(t *testing.T) {
 	q := &semanticQueueTest{operation: inference.OperationSemanticSegment, item: execution.TaskExecution{TenantID: 7, ExecutionID: id.String(), Module: "develop", Source: "develop", TaskType: "workflow", TriggerType: "manual", ExecutionBoundary: "bounded", Status: "running", Attempt: 2, LeaseToken: &token, LeaseExpiresAt: &until, ExecutionAuthorizationID: &auth, AuthorizationExpiresAt: &until, ActorPrincipalID: &actor, ActorTenantMembershipID: &membership, IssuedAuthorizationVersion: &version, ExecutionConfig: models.JSONMap{"engine_id": 5, "content": map[string]any{"workflow_definition": semanticDAG()}}}}
 	engine := models.Engine{ID: 5, EngineType: "ai_workflow", IsBuiltin: true, LifecycleState: "active", ConnectionStatus: "online", RuntimeRegistrar: "addp-ai-workflow", ConnectionVersion: 8}
 	revoked := false
-	system := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	system := authtest.NewExecutionServiceServer(t, "7", "addp-develop", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "POST" || r.Header.Get("Authorization") != "Bearer addp_at_develop" {
 			t.Error("unexpected owner request")
 		}
@@ -341,7 +342,7 @@ func TestSemanticLiveOwner(t *testing.T) {
 			t.Error(r.URL.Path)
 			w.WriteHeader(404)
 		}
-	}))
+	}), "addp_at_develop")
 	defer system.Close()
 	c := client.NewSystemServiceClient(system.URL, staticServiceTokenSource("addp_at_develop"), nil)
 	s := NewWorkflowEngineService(c)
