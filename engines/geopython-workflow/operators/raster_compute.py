@@ -3264,6 +3264,99 @@ def _focal_linear_values(lower, upper, weight):
     return np.asarray(total / (denominator << shift), dtype=np.float64)
 
 
+def _focal_class_mode(ordered, centers, missing):
+    """Scan ascending runs. Among equal maxima only the center may replace the first."""
+    winner = centers.copy()
+    best = np.ones(centers.size, dtype=np.uint8)
+    length = best.copy()
+    # Contiguous planes keep the per-rank comparisons local to this batch.
+    ranks = ordered.T.copy()
+    for previous, current in pairwise(ranks):
+        length *= current == previous
+        length += 1
+        take = (current != missing) & ((length > best) | ((length == best) & (current == centers)))
+        np.copyto(winner, current, where=take)
+        np.copyto(best, length, where=take)
+    return winner
+
+
+def _focal_class_variety(ordered, missing):
+    """A trailing missing run contributes a transition but no class."""
+    if ordered.shape[1] <= 9:
+        # Short rows cost more to reduce individually than to compare by column.
+        counts = (ordered[:, -1] != missing).astype(np.uint8)
+        for previous, current in pairwise(ordered.T):
+            counts += previous != current
+        return counts
+    changes = np.sum(ordered[:, 1:] != ordered[:, :-1], axis=1, dtype=np.uint8)
+    return changes + (ordered[:, -1] != missing)
+
+
+def _focal_class_order(samples, members):
+    """Sort the gathered copy, excluding positions outside a circular window."""
+    if members.all():
+        ordered = samples.reshape(len(samples), -1)
+    else:
+        ordered = np.ascontiguousarray(samples[:, members])
+    ordered.sort(axis=1)
+    return ordered
+
+
+def _focal_class_statistics(values, valid, cx, cy, active, window_size, offsets, method):
+    """Count sorted runs in bounded batches of valid centers."""
+    selected = _safe_classification_values(values, valid)
+    result = np.full(active.shape, np.nan)
+    if not active.any():
+        return result
+    # Reserve the largest code for invalid positions. Safe integers always fit in Int64.
+    limits = np.iinfo(np.int32)
+    dtype = np.int32 if selected.min() >= limits.min and selected.max() < limits.max else np.int64
+    missing = np.iinfo(dtype).max
+    codes = np.full(valid.shape, missing, dtype=dtype)
+    codes[valid] = selected
+    radius = window_size // 2
+    padded = np.pad(codes, radius, constant_values=missing)
+    windows = np.lib.stride_tricks.sliding_window_view(padded, (window_size, window_size))
+    members = np.zeros((window_size, window_size), dtype=bool)
+    for dy, dx in offsets:
+        members[dy+radius, dx+radius] = True
+    # Limit the gathered neighborhoods to 32 rows, including partial edge blocks.
+    height, width = active.shape
+    batch_rows = 32
+    for y in range(0, height, batch_rows):
+        mask = active[y:y+batch_rows]
+        if not mask.any():
+            continue
+        region = np.s_[cy+y:cy+y+len(mask), cx:cx+width]
+        # Sorting requires a private copy. Dense strips can skip boolean gathering.
+        dense = mask.all()
+        samples = windows[region].copy() if dense else windows[region][mask]
+        ordered = _focal_class_order(samples.reshape(-1, window_size, window_size), members)
+        if method == 'variety':
+            reduced = _focal_class_variety(ordered, missing)
+        else:
+            centers = codes[region].ravel() if dense else codes[region][mask]
+            reduced = _focal_class_mode(ordered, centers, missing)
+        strip = result[y:y+batch_rows]
+        if dense:
+            strip[:] = reduced.reshape(mask.shape)
+        else:
+            strip[mask] = reduced
+    if method == 'mode' and values.dtype.kind == 'f' and np.any(valid & (values == 0) & np.signbit(values)):
+        # Signed zeros are one class. Keep the first valid zero in the original row-major scan.
+        pending = result == 0
+        raw = np.pad(np.where(valid, values, np.nan), radius, constant_values=np.nan)
+        for dy, dx in offsets:
+            if not pending.any():
+                break
+            top, left = cy + radius + dy, cx + radius + dx
+            sample = raw[top:top+height, left:left+width]
+            take = pending & (sample == 0)
+            np.copyto(result, sample, where=take)
+            pending[take] = False
+    return result
+
+
 def _focal_ordered_values(neighbours, shape, window_size):
     """Sort one bounded halo window per core pixel; invalid slots sort last."""
     ordered = np.full((window_size * window_size, *shape), np.inf)
@@ -3550,20 +3643,8 @@ def raster_focal_statistics(input_raster, band, window_size=_FOCAL_WINDOW_UNSET,
                 bottom = min(dataset.RasterYSize, y + height + radius)
                 _, _, arrays, masks = next(_blocks(dataset, [band], window=(left, top, right-left, bottom-top),
                                                    native=True))
-                if reduce_method in ('mode', 'variety'):
-                    _safe_classification_values(arrays[0], masks[0])
-                arrays[0] = arrays[0].astype(np.float64)
-                # Padding supplies only invalid placeholders, never contributing zeros.
-                values = np.pad(np.where(masks[0], arrays[0], 0.), radius)
-                valid = np.pad(masks[0], radius, constant_values=False)
-                cx, cy = x-left+radius, y-top+radius
-                center = values[cy:cy+height, cx:cx+width]
-                center_valid = valid[cy:cy+height, cx:cx+width]
-
-                def neighbours():
-                    for dy, dx in offsets:
-                        yield (values[cy+dy:cy+dy+height, cx+dx:cx+dx+width],
-                               valid[cy+dy:cy+dy+height, cx+dx:cx+dx+width])
+                cx, cy = x-left, y-top
+                center_valid = masks[0][cy:cy+height, cx:cx+width]
 
                 def write_result(result, index=1):
                     nonlocal destination
@@ -3573,30 +3654,25 @@ def raster_focal_statistics(input_raster, band, window_size=_FOCAL_WINDOW_UNSET,
                                                buf_type=gdal.GDT_Float64) != gdal.CE_None:
                         raise _focal_error('write')
 
+                if reduce_method in ('mode', 'variety'):
+                    write_result(_focal_class_statistics(arrays[0], masks[0], cx, cy, center_valid,
+                                                         window_size, offsets, reduce_method))
+                    continue
+                arrays[0] = arrays[0].astype(np.float64)
+                # Padding supplies only invalid placeholders, never contributing zeros.
+                values = np.pad(np.where(masks[0], arrays[0], 0.), radius)
+                valid = np.pad(masks[0], radius, constant_values=False)
+                cx, cy = cx+radius, cy+radius
+                center = values[cy:cy+height, cx:cx+width]
+
+                def neighbours():
+                    for dy, dx in offsets:
+                        yield (values[cy+dy:cy+dy+height, cx+dx:cx+dx+width],
+                               valid[cy+dy:cy+dy+height, cx+dx:cx+dx+width])
+
                 if reduce_method in ('weighted_mean', 'weighted_stddev', 'weighted_sum'):
                     result = _focal_weighted_values(values, valid, cx, cy, center.shape, window_size, kernel_units, center_valid,
                                                     method=reduce_method, weight_scale=weight_scale)
-                elif reduce_method == 'mode':
-                    result = center.copy()
-                    best_count = np.zeros(center.shape, dtype=np.uint8)
-                    for candidate, candidate_valid in neighbours():
-                        frequency = np.zeros(center.shape, dtype=np.uint8)
-                        for sample, mask in neighbours():
-                            frequency += mask & (sample == candidate)
-                        # Order by count, then membership of the original center
-                        # class, then smaller class; invalid placeholders cannot win.
-                        tie_better = (result != center) & ((candidate == center) | (candidate < result))
-                        take = candidate_valid & ((frequency > best_count)
-                            | ((frequency == best_count) & tie_better))
-                        np.copyto(result, candidate, where=take)
-                        np.copyto(best_count, frequency, where=take)
-                elif reduce_method == 'variety':
-                    ordered, _ = _focal_ordered_values(neighbours, center.shape, window_size)
-                    # Safe integer classes remain exact Float64 values. Count only
-                    # finite run starts; repeated classes and invalid slots add zero.
-                    result = np.isfinite(ordered[0]).astype(np.float64)
-                    for index in range(1, window_size * window_size):
-                        result += np.isfinite(ordered[index]) & (ordered[index] != ordered[index-1])
                 elif reduce_method in ('median', 'percentile'):
                     ordered, count = _focal_ordered_values(neighbours, center.shape, window_size)
                     for index, percentile in enumerate(percentiles if reduce_method == 'percentile' else [50.], 1):
