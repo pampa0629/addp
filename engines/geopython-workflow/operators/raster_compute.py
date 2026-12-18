@@ -3329,7 +3329,20 @@ def _focal_weighted_values(values, valid, cx, cy, shape, window_size, units, cen
                           method=method.removeprefix('weighted_'), weight_scale=weight_scale)
 
 
-def _focal_moments(values, valid, cx, cy, shape, terms, center_valid, *, method, weight_scale=Fraction(1)):
+def _focal_box_sum(block, size):
+    """Sum a unit-weight square in two passes, never accumulating beyond one window."""
+    height, width = (length - size + 1 for length in block.shape)
+    rows = block[:, :width].copy()
+    for offset in range(1, size):
+        rows += block[:, offset:offset+width]
+    result = rows[:height].copy()
+    for offset in range(1, size):
+        result += rows[offset:offset+height]
+    return result
+
+
+def _focal_moments(values, valid, cx, cy, shape, terms, center_valid, *, method, weight_scale=Fraction(1),
+                   square_size=None):
     """Accumulate bounded exact moments for ordinary and weighted windows."""
     stddev = method == 'stddev'
     terms = tuple(terms)
@@ -3340,17 +3353,26 @@ def _focal_moments(values, valid, cx, cy, shape, terms, center_valid, *, method,
     native = (mass_bound <= bound and np.abs(values).max() <= bound // mass_bound
               and np.equal(values, np.trunc(values)).all())
     encoded, shift = (values.astype(np.int64), 0) if native else _dyadic_units(values)
-    numerator = np.zeros(shape, dtype=encoded.dtype)
-    denominator = np.zeros_like(numerator)
-    squared = encoded * encoded if stddev else None
-    squares = np.zeros_like(numerator) if stddev else None
     height, width = shape
-    for dy, dx, weight in terms:
-        region = np.s_[cy+dy:cy+dy+height, cx+dx:cx+dx+width]
-        numerator += encoded[region] * weight
+    if square_size is not None:
+        radius = square_size // 2
+        halo = np.s_[cy-radius:cy+height+radius, cx-radius:cx+width+radius]
+        block = encoded[halo]
+        numerator = _focal_box_sum(block, square_size)
+        denominator = _focal_box_sum(valid[halo].astype(np.int64), square_size)
         if stddev:
-            squares += squared[region] * weight
-        denominator += valid[region].astype(encoded.dtype, copy=False) * weight
+            squares = _focal_box_sum(block * block, square_size)
+    else:
+        numerator = np.zeros(shape, dtype=encoded.dtype)
+        denominator = np.zeros_like(numerator)
+        squared = encoded * encoded if stddev else None
+        squares = np.zeros_like(numerator) if stddev else None
+        for dy, dx, weight in terms:
+            region = np.s_[cy+dy:cy+dy+height, cx+dx:cx+dx+width]
+            numerator += encoded[region] * weight
+            if stddev:
+                squares += squared[region] * weight
+            denominator += valid[region].astype(encoded.dtype, copy=False) * weight
     result = np.full(shape, np.nan)
     selected = center_valid & (denominator != 0)
     if native and not stddev and weight_scale == 1:
@@ -3361,9 +3383,9 @@ def _focal_moments(values, valid, cx, cy, shape, terms, center_valid, *, method,
     def deviation(variance_numerator, mass):
         if variance_numerator < 0:
             raise _focal_error('weighted_stddev_numeric')
-        variance = Fraction(variance_numerator, mass * mass << (2 * shift))
-        return _sqrt_fraction(variance, error=lambda: _focal_error('weighted_stddev_numeric'),
-                              allow_rounded_zero=True)
+        # Midpoint comparison is invariant under a common factor. Avoid a GCD per cell.
+        return _sqrt_ratio(variance_numerator, mass * mass << (2 * shift),
+                           error=lambda: _focal_error('weighted_stddev_numeric'), allow_rounded_zero=True)
 
     if stddev:
         squares *= denominator
@@ -3548,7 +3570,8 @@ def raster_focal_statistics(input_raster, band, window_size=_FOCAL_WINDOW_UNSET,
                 else:
                     terms = ((dy, dx, 1) for dy, dx in offsets)
                     result = _focal_moments(values, valid, cx, cy, center.shape, terms, center_valid,
-                                            method=reduce_method)
+                                            method=reduce_method,
+                                            square_size=window_size if window_type == 'square_pixels' else None)
                 write_result(result)
         destination = None
         output.FlushCache()
@@ -6817,14 +6840,17 @@ def _tri_error(code):
 
 
 def _sqrt_fraction(squared, *, error, allow_rounded_zero=False):
+    return _sqrt_ratio(squared.numerator, squared.denominator, error=error, allow_rounded_zero=allow_rounded_zero)
+
+
+def _sqrt_ratio(numerator, denominator, *, error, allow_rounded_zero=False):
     """Round an exact nonnegative square root to binary64, ties to even.
 
     Scale before integer square root so no intermediate float can overflow or
     erase a representable subnormal. Compare the exact squared midpoint once.
     """
-    if not squared:
+    if not numerator:
         return 0.
-    numerator, denominator = squared.numerator, squared.denominator
     exponent = numerator.bit_length() - denominator.bit_length()
     if ((numerator < denominator << exponent) if exponent >= 0
             else (numerator << -exponent) < denominator):
