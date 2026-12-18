@@ -111,7 +111,7 @@ Release/T2 按实际消费方处理模块内的专属输入。System Cleanup 的
 | Platform CI Job／入口 | 环境、预算与选择 |
 | --- | --- |
 | `System Go CI runner`／`make test-module MODULE=system GO_ONLY=1`；`Transfer Go CI runner`／`make test-module MODULE=transfer GO_ONLY=1` | 各Ubuntu24.04／20分钟，按Owner、Common及标准入口依赖选择；Go取各backend/go.mod，Node取根 `.node-version`（根Make仍须校验），输入登记不绕过。不启动DB／个人服务／T4，不算完整模块；Go workspace聚合仍验证组合依赖。 |
-| `Frontend CI registration`／`make test-frontend-ci-registration` | Ubuntu24.04／10分钟，Runner Python3；所有Platform事件无路径或矩阵跳过。 |
+| `Frontend CI registration`／`make test-frontend-ci-registration` | Ubuntu24.04／10分钟，Runner Python3。先按完整差异判断是否需要登记，再展开受影响模块矩阵。 |
 | `Execution online CI runner`／`make test-execution-online-ci-runner` | 独立确定性Graph/Cleanup编排、准入／报告／恢复／登记T0/T1，不启动产品／DB／T4；输入闭包、push/PR及schedule/manual选择沿统一检查，跳过须 `selected:false`。 |
 
 Execution 引用 Online 分派器时，`compose-public-origin` 的 Hosted 命令声明不代表执行该观察器。独立读取、导入或直接执行观察器仍触发 Execution。Platform 通过 `test-online-runner` 保留公开入口登记和 `test-protection-deployment-runner`，Hosted 场景沿原入口执行。
@@ -170,7 +170,9 @@ PR 和主线推送若仅改动单体安装脚本或构建登记单测（`scripts
 
 新增独立的 `package-monolith-release` 入口时，若根 Makefile 仅在站点打包目标后增加该目标、对应的 `.PHONY` 和调用 `monolith/deployment.py release` 的命令，且原有入口未引用它，仍由上述构建登记和指南检查覆盖。可同时修改 `monolith/addp`、安装脚本、构建登记实现和单测、部署指南。模块选路保留显式登记的输入，其他业务作业不因这次打包登记启动。混入业务或编排文件时恢复原有模块选路。产品镜像独立比较构建输入，新增打包目标本身不改变微服务镜像，其他镜像输入照常选取。共享 Make 设置、已有目标、执行依赖或文件模式改变时保留原检查。
 
-PR 和主线推送只涉及已核对的 Console、Manager、System、Develop 页面、组件、API 和本地前端用例，或 Basic 资源树、引擎审批等前端输入时，Platform consistency 在空白检查及平台预检后，只准备根版本 Node 并执行 `make test-common-frontend`。Manager 预览说明可随页面修改，中英文词条变动时加验 IMG 浏览器定位文案。独立前端登记、模块测试与构建、IAM 等直接门禁仍按完整差异选择。Online 场景与夹具、工具链、其他平台消费者的输入或后端混合变更保留完整检查。没有比较基线时不启用该精简范围。
+PR 和主线推送只涉及已核对的 Console、Manager、System、Develop 页面、组件、API 和本地前端用例，或 Manager 资源树状态、Basic 资源树、引擎审批、图片和文件预览组件、Map 的 GeoJSON 预览组件时，Platform consistency 在空白检查及平台预检后，只准备根版本 Node 并执行 `make test-common-frontend`。Manager 预览说明可随页面修改，中英文词条变动时加验 IMG 浏览器定位文案。独立前端登记、模块测试与构建、IAM 等直接门禁仍按完整差异选择。涉及其他平台消费者、工具链或后端的混合变更保留完整检查。没有比较基线时不启用该精简范围。
+
+仅修改 `console/frontend/e2e/online/redis-consumer-flow.spec.js` 时，先核实变更前后均为普通文件、其他前端没有引用，且 Console 的常规 Playwright 配置仍排除 Online。PR 和主线推送在 Platform consistency 内验证 Online 登记、脚本语法、Redis 流程、Hosted 脚本的离线测试、夹具和分派器。该专项不启动 Hosted，也不能代替真实环境验收。PR、主线推送和有有效基线的定时任务可跳过独立前端登记及普通模块矩阵。新增、删除、混合变更或无法确认排除条件时保留原选路。
 
 Console 挂载其他模块的页面并复用部分浏览器夹具。System 的根级 `e2e/*.e2e.js`、Manager 和 Develop 的根级 `e2e/*.spec.js` 或 `*.spec.mjs` 由所属模块验证。只有在基线和当前版本都查不到前端引用时，矩阵才从 Console 的输入中排除这些独立用例。共享夹具、页面、Online 目录和混合改动中的其他输入仍按原规则验证。
 

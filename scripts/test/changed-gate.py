@@ -859,6 +859,27 @@ def select_go_workspace(repository: Path, environment: dict[str, str]) -> None:
             print(f"{key}={str(selected).lower()}", file=output)
 
 
+def redis_browser_only(repository: Path, base: str, head: str, files: list[str]) -> bool:
+    """The Hosted Redis spec is excluded from the ordinary Console browser gate."""
+    spec = "console/frontend/e2e/online/redis-consumer-flow.spec.js"
+    if files != [spec] or not base:
+        return False
+    for revision in (base, head):
+        entry = subprocess.check_output(["git", "ls-tree", revision, "--", spec], cwd=repository)
+        if not entry.startswith(b"100644 blob "):
+            return False
+    # A mixed change (including the Playwright config) never reaches here.
+    config = subprocess.run(
+        ["git", "show", f"{head}:console/frontend/playwright.config.js"], cwd=repository, text=True, capture_output=True,
+    )
+    if (config.returncode or config.stdout.count("testIgnore") != 1
+            or "  testIgnore: '**/online/**'," not in config.stdout.splitlines()):
+        return False
+    selector = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
+    return all(selector["frontend_literal_consumers"](repository, revision, [Path(spec).stem]) == set()
+               for revision in (base, head))
+
+
 def frontend_platform_only(files: list[str]) -> bool:
     # Local browser specs are distinct from Online scenarios, support modules
     # and discovery fixtures read by test-online-runner.
@@ -868,12 +889,17 @@ def frontend_platform_only(files: list[str]) -> bool:
     for path in files:
         if path in {
             preview_doc,
+            "manager/frontend/src/stores/explorer.js",
+            "common-frontend/basic/src/components/ImagePreview.vue",
+            "common-frontend/map/src/components/GeoJsonPreview.vue",
             "common-frontend/basic/src/index.js",
             "common-frontend/basic/src/api/resourceTree.js",
             "common-frontend/basic/src/components/ResourceTreePicker.vue",
             "common-frontend/basic/src/utils/engineApprovalInitialization.mjs",
             "common-frontend/basic/tests/engineApprovalInitialization.test.mjs",
         }:
+            continue
+        if re.fullmatch(r"common-frontend/basic/src/components/previews/\w+Preview\.vue", path):
             continue
         owner, sep, relative = path.partition("/frontend/")
         if not sep or owner not in {"console", "manager", "system", "develop"}:
@@ -1037,6 +1063,8 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
             ["git", "diff", "--summary", "--no-renames", base, head], cwd=repository)
 
     def online_contracts(changed: set[str]) -> str:
+        if redis_browser_only(repository, base, head, files):
+            return "redis"
         fixture = "system/backend/cmd/online-test-fixture/main.go"
         iceberg = {fixture, "scripts/test/iceberg-table-read-online.py", "scripts/test/iceberg-table-read-online_test.py"}
         raster = changed & {source, cases}
