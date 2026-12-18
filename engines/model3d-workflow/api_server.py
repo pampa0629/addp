@@ -59,7 +59,7 @@ def health():
 @app.route("/api/operators", methods=["GET"])
 def get_operators():
     category = request.args.get("category")
-    operators = list_operators()
+    operators = list_operators(request.accept_languages.best_match(["zh-cn", "en"]) or "zh-cn")
     if category:
         operators = [operator for operator in operators if operator.get("category") == category]
     return jsonify({"status": "success", "operators": operators, "count": len(operators)}), 200

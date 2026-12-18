@@ -42,6 +42,8 @@ System 只保存 BCrypt Hash；Secret 轮换使旧 Client Credential 立即失�
 的 Membership、Role、Tenant 或 `authorization_version` 变化使已签发 Token 立即失效。
 owner 路由不得接受共享 Internal API Key、`X-Tenant-ID` 或 User Token 代传来构造服务身份。
 
+Meta 采集检查、Develop 文件授权、Manager 画像与文件和影像处理、Transfer 对象导入与 FileGDB 导出，以及 Develop 和 Transfer 的执行主体角色解析，在提交前通过 `GET /api/v1/system/auth/context` 核验当前租户、机器主体、服务客户端与对应执行权限。其他租户的角色分配也可能使同一主体的缓存令牌失效。只有身份查询返回 401 时，才允许按租户和被拒令牌精确清除缓存、重新取票并用不同令牌复查一次。拒绝、限流、核验失败或身份不匹配时不得提交。业务请求使用核验通过的同一令牌，仍由 System 在执行时裁决。业务 POST 遇到 401 只清除对应的缓存令牌并返回失败，禁止自动重发。
+
 服务代发导出时，机器认证主体与原始发起用户分别记录。Manager／Develop 的导出会话从已验证 User AuthContext 保存用户，派发前冻结 execution UUID 与完整请求摘要；Transfer 仅用自身 tenant Service Access Token 调用导出 owner 的来源核验接口，不能接受请求自报用户或回调地址。owner 必须同时校验固定 `addp-transfer` Service Client、不可委托且不可租户定制的 `<owner>.export_provenance.read` Permission，以及会话租户、UUID、摘要和有效待执行状态。该 Permission 只授予 `tenant.transfer_runtime`，不授予 User Role；`platform.transfer_runtime` 的 `system.runtime_registry.read` 只用于通过 System 获取受信 owner Backend 地址。响应只提供匹配会话的发起用户事实，不返回源数据、文件或凭据；Transfer 只用于 `triggered_by` 与 Monitor 本人读取隔离，不能作为 Execution Authorization 使用。普通机器执行保持无人类归属。
 
 Tenant 管理员创建“服务账号”时，System 必须在同一事务内创建 Tenant-owned Service Principal、

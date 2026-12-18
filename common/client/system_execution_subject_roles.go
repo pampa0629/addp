@@ -30,12 +30,9 @@ func (c *SystemServiceClient) ResolveExecutionSubjectRoles(ctx context.Context, 
 			return nil, invalid
 		}
 	}
-	credential, err := c.tenantTokens.Token(ctx, *c.tenantID)
+	credential, err := c.executionServiceCredential(ctx, "addp-"+owner)
 	if err != nil {
 		return nil, err
-	}
-	if !validExecutionBearer(credential) {
-		return nil, invalid
 	}
 	var result execution.SubjectRoles
 	path := fmt.Sprintf("/api/v1/system/execution-authorizations/%s/subject-roles", authorization.ID)

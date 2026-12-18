@@ -2,6 +2,30 @@
 
 `model3d_workflow` 是 ADDP 三维建模与格式转换工作流运行时，遵循 `addp.workflow/v1` HTTP 接口。
 
+## 车辆实例建模
+
+`vehicle_model` 仅用于 workflow。在 Develop 的 Model3D 画布选择「三维建模 → 车辆 → 车辆实例建模」，选择单个 GeoJSON、挂载目录与新的 GLB 文件名。保存的输入可由 Orchestrator 按次绑定 `source_resource.locator`。读授权、目标授权、新建及 Meta 补扫同[建筑轮廓建模](#建筑轮廓建模)。输入可来自 [AI Workflow 旋转框检测](../../docs/spec/workflow/智能计算工作流.md#旋转框处理)，本算子不执行检测或筛除低分候选。
+
+- 输入沿用建筑面的投影和规模限制，每辆车必须是无孔、四个凸角、具有长轴的二维 Polygon。属性 `label` 取 `small-vehicle` 或 `large-vehicle`，`score` 为 0 至 1 的数值。空集合、非车辆和非法框均拒绝整批发布。可传字符串或整数 `id`。可选的 `color` 分类 white、silver、dark、green 限定示意色系，其他情况按位置稳定配色。
+- `vehicle_style` 默认 auto。用投影后最小外接矩形量取长宽。大车长达 8 米选客车 coach，其余选商务车 shuttle。小车长达 5.6 米优先选旅行车 estate，否则宽达 2.2 米选 SUV utility，其余按长度小于 4.7 米选轿跑 sport，其他选轿车 saloon。也可指定上述任一车型用于全部要素。按车模含后视镜的占地等比缩放，最多放大至 1.1 倍。
+- 输出位于局部零高程，使用与建筑相同的轴向与定位约定。合场景时应按各自的 `crs` 和 `origin_m` 对齐。节点记录原始 `feature_index`、类别、分数、框长宽、`axis_deg`（投影东向逆时针，模 180 度）、`visual_style`、`visual_paint`。不使用像素角代替地面方位。车头未知，`heading_known=false`。车型、漆色、车牌标记和高度仅作示意。结果 `conversion` 含 `vehicle_count`、`style_counts` 和定位信息。
+
+[内置车模库](assets/vehicles.glb) 为本项目原创参数化模型，含六种网格及八张程序化 PNG，未嵌入航片和业务记录。引擎仅加载随包资产，不接受任务指定路径或 URL。新增车款时按米制、车头 +X、上方 +Y、轮胎底面 Y=0 制作静态 mesh。用唯一网格名作为车款标识，`extras.footprint_m` 记录以中心对称包围车身、后视镜和灯组的长宽，排除接地阴影。车漆面使用 pearl 材质槽。同步调整匹配规则、Develop 枚举、双语说明和测试。相同车型共享几何缓冲，相同车型和漆色共享网格。
+
+## 三维场景合成
+
+`scene_compose` 仅用于 workflow。Develop 的「三维建模 → 场景 → 三维场景合成」每次向一个底图添加一个图层。将前次结果作为下一次的底图即可继续添加。Orchestrator 可按次绑定底图 `source_resource.locator` 和图层 `layer_resource.locator`，未覆盖的参数沿用保存值。Develop 对两个实际来源独立核验读取权限与数据保护，派发底图和目标的 `access_plan` 与图层只读 `layer_access_plan`，记录两条输入血缘。每个输入限 64 MiB 单文件。输出仅允许在挂载目录下新建 GLB，校验后发布，同名失败。
+
+两份模型均须为单场景、自包含的静态 GLB。场景 `extras` 必须给出相同的 WGS84 UTM `crs`、`axes=east,up,south` 和各自的 `origin_m=[东,北]`。以底图为准，按东坐标差和北坐标差的相反数平移新增图层根节点，保留子节点相对变换。各轴原点差不超过 100 千米。仅接受静态三角网、稠密访问器和内嵌基础色贴图，允许车辆清漆材质。不同投影、重复图层、动画、外链资源或无定位模型拒绝发布。
+
+| 输入场景 | 合成约定 |
+|---|---|
+| 建筑与车辆均以零为地面 | 直接用建筑拉伸、屋顶贴图或立面输出作底图，叠加车辆实例建模结果。 |
+| 已准备高程的街区 | 以地形为底，依次加入道路、建筑、树木，再加车辆。输入场景 `extras.layer` 可声明 Roads、Buildings、TreeCandidates、Vehicles。已定位层用 `datum_offset_m` 表示实际高程减去模型 Y，须采用同一垂直基准。算子按偏移差对齐。未提供高程的建筑、道路和树木需要先做地形适配。 |
+| 车辆贴地 | 底图根节点 Aerial 为地形，Roads 为可选路面。两者分别使用单个紧密排列的非索引三角网，允许平移，每层最多 20 万个三角面。未设置高程偏移的 vehicle_model 车辆取四个轮胎底部中心，在地形与路面中取较高者，以最小二乘平面拟合车身坡度。车体保持刚性，崎岖地面可能有局部间隙。超出地形或同一表面有多种高度时失败。 |
+
+合成保留节点、纹理、原图层定位及来源署名，结果场景 `extras.layers` 按顺序记录添加的层。输出 `conversion` 记录投影、原点、新增图层、根节点数、平移量和是否执行车辆贴地。图层根节点数不代表道路段数。合成不会重跑识别、自动纠正误检或生成缺失的树木和地形。
+
 ## 建筑轮廓建模
 
 `building_extrude` 只支持 workflow。Develop 根据已登记的运行时目录展示资源选择器和参数。可保存默认 GeoJSON，也可由 Orchestrator 将上游已登记的面数据定位绑定到该节点的 `source_resource.locator`。输入按单文件读取授权，输出按目标目录写入授权，二者通过 `addp.workflow.access-plan/v1` 派发。只在支持硬链接的挂载目录中新建 `.glb`，同名冲突失败。校验通过后发布，沿用 Develop 的 Meta 补扫和资源输出。

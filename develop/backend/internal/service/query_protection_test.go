@@ -101,7 +101,7 @@ func TestQueryExecutionChoiceRolesAreBoundToActualAttempt(t *testing.T) {
 	executionID := "00000000-0000-0000-0000-000000000041"
 	leaseToken := "00000000-0000-0000-0000-000000000042"
 	calls := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := authtest.NewExecutionServiceServer(t, "7", "addp-develop", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
 		if r.URL.Path != "/api/v1/system/execution-authorizations/81/subject-roles" || r.Header.Get("Authorization") != "Bearer addp_at_service" {
 			t.Error("wrong role observation credential or binding")
@@ -112,7 +112,7 @@ func TestQueryExecutionChoiceRolesAreBoundToActualAttempt(t *testing.T) {
 			t.Error("wrong execution binding")
 		}
 		json.NewEncoder(w).Encode(commonExecution.SubjectRoles{AuthorizationID: "81", ExecutionID: executionID, Attempt: 2, Owner: "develop", TenantID: "7", ActorPrincipalID: "9", TenantMembershipID: "1", AuthorizationVersion: "1", RoleKeys: []string{"custom.analytics"}, ObservedAt: time.Now().UTC(), ExpiresAt: time.Now().Add(time.Minute)})
-	}))
+	}), "addp_at_service")
 	defer server.Close()
 	sql := NewSQLEngineService(nil, commonClient.NewSystemServiceClient(server.URL, staticServiceTokenSource("addp_at_service"), server.Client()), nil)
 	task := &models.DevTask{Content: models.DevTaskContent{"query_type": "sql", "protection_choices": []dataprotection.FieldRoleChoice{{Target: dataprotection.ResourceReference{OwnerModule: "meta", ResourceType: "data_item", ResourceIdentity: "target"}, ComponentKey: "phone", Selection: dataprotection.RoleOptionSelection{PolicyID: "policy", AssessmentRevision: 1, PolicyRevision: 1, OptionID: "hash"}}}}}

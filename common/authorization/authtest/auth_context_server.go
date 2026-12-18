@@ -152,3 +152,31 @@ func tenantAuthContext(principalType, clientID, tenantID, permission string) com
 		Token: commonauth.TokenFacts{Type: tokenType, IssuedAt: now, ExpiresAt: now.Add(time.Hour)},
 	}
 }
+
+// NewExecutionServiceServer checks the machine token on the identity endpoint
+// and leaves business requests to the caller's contract assertions.
+func NewExecutionServiceServer(t testing.TB, tenantID, clientID string, next http.Handler, tokens ...string) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/system/auth/context" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		valid := false
+		for _, token := range tokens {
+			if token != "" && r.Header.Get("Authorization") == "Bearer "+token {
+				valid = true
+				break
+			}
+		}
+		if r.Method != http.MethodGet || r.URL.RawQuery != "" || !valid || r.ContentLength != 0 {
+			t.Error("unexpected service identity request")
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(tenantAuthContext("service_principal", clientID, tenantID, "system.execution_authorization.execute")); err != nil {
+			t.Error(err)
+		}
+	}))
+}

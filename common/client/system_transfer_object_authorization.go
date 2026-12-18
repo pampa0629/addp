@@ -68,11 +68,11 @@ func (c *SystemServiceClient) CheckTransferObjectAccess(ctx context.Context, id 
 		request.Attempt <= 0 || request.SourceReadScope.Validate() != nil {
 		return nil, errors.New("invalid Transfer object import access input")
 	}
-	credential, err := c.tenantTokens.Token(ctx, *c.tenantID)
-	if err != nil || !validExecutionBearer(credential) {
-		return nil, errors.New("Transfer object import Service credential unavailable")
-	}
 	request.SourceReadScope = *request.SourceReadScope.Clone()
+	credential, err := c.executionServiceCredential(ctx, "addp-transfer")
+	if err != nil {
+		return nil, err
+	}
 	var response ManagerFileAccessObservation
 	if err := c.executionAuthorizationJSON(ctx, "/api/v1/system/execution-authorizations/"+id+"/transfer-object-accesses",
 		credential, request, &response, http.StatusOK); err != nil {

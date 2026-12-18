@@ -1082,18 +1082,19 @@ func (s *WorkflowEngineService) deriveWorkflowAccessPlan(
 			return nil, err
 		}
 	}
-	if adapter.OperatorID == "building_texture" {
-		image, err := s.resolveWorkflowSource(ctx, tenantID, params, adapter.OperatorID, "image_locator",
-			&workflowAccessPlanSpec{SourceKind: "file", SingleFile: true, SourceFormats: []string{"tiff"}}, resolver)
+	if input, ok := modelLayerInputs[adapter.OperatorID]; ok {
+		locator := input.port + "_locator"
+		secondary, err := s.resolveWorkflowSource(ctx, tenantID, params, adapter.OperatorID, locator,
+			&workflowAccessPlanSpec{SourceKind: "file", SingleFile: true, SourceFormats: []string{input.format}}, resolver)
 		if err != nil {
 			return nil, err
 		}
-		imagePlan, err := workflowaccess.NewSourcePlan(image)
+		readPlan, err := workflowaccess.NewSourcePlan(secondary)
 		if err != nil {
 			return nil, err
 		}
-		params["image_access_plan"] = imagePlan.JSONMap()
-		delete(params, "image_locator")
+		params[input.port+"_access_plan"] = readPlan.JSONMap()
+		delete(params, locator)
 	}
 	if spec.TargetKind != "" {
 		targetFormat, contentType := spec.TargetFormat, spec.TargetContentType

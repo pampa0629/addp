@@ -16,3 +16,5 @@
 !common-python/addp_common/
 !common-python/addp_common/**
 common-python/**/__pycache__/
+!engines/model3d-workflow/assets/
+!engines/model3d-workflow/assets/vehicles.glb
