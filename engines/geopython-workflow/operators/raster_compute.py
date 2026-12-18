@@ -3341,6 +3341,43 @@ def _focal_box_sum(block, size):
     return result
 
 
+def _focal_kernel_sum(block, cx, cy, shape, terms):
+    """Group equal integer coefficients without changing the selected offsets."""
+    height, width = shape
+    total = np.zeros(shape, dtype=block.dtype)
+    if all(weight == 1 for _, _, weight in terms):
+        # Circular windows often have several rows with identical column offsets.
+        # Compare actual membership, including gaps in a sparse unit-weight kernel.
+        rows = {}
+        for dy, dx, _ in terms:
+            rows.setdefault(dy, []).append(dx)
+        groups = {}
+        for dy, columns in rows.items():
+            groups.setdefault(tuple(columns), []).append(dy)
+        for columns, offsets in groups.items():
+            start = cy + offsets[0]
+            strip = block[start:start+height]
+            if len(offsets) > 1:
+                strip = strip.copy()
+                for dy in offsets[1:]:
+                    strip += block[cy+dy:cy+dy+height]
+            for dx in columns:
+                total += strip[:, cx+dx:cx+dx+width]
+        return total
+
+    regions = {}
+    for dy, dx, weight in terms:
+        regions.setdefault(weight, []).append(np.s_[cy+dy:cy+dy+height, cx+dx:cx+dx+width])
+    for weight, positions in regions.items():
+        part = block[positions[0]]
+        if len(positions) > 1:
+            part = part.copy()
+            for region in positions[1:]:
+                part += block[region]
+        total += part if weight == 1 else part * weight
+    return total
+
+
 def _focal_moments(values, valid, cx, cy, shape, terms, center_valid, *, method, weight_scale=Fraction(1),
                    square_size=None):
     """Accumulate bounded exact moments for ordinary and weighted windows."""
@@ -3363,16 +3400,15 @@ def _focal_moments(values, valid, cx, cy, shape, terms, center_valid, *, method,
         if stddev:
             squares = _focal_box_sum(block * block, square_size)
     else:
-        numerator = np.zeros(shape, dtype=encoded.dtype)
-        denominator = np.zeros_like(numerator)
-        squared = encoded * encoded if stddev else None
-        squares = np.zeros_like(numerator) if stddev else None
-        for dy, dx, weight in terms:
-            region = np.s_[cy+dy:cy+dy+height, cx+dx:cx+dx+width]
-            numerator += encoded[region] * weight
-            if stddev:
-                squares += squared[region] * weight
-            denominator += valid[region].astype(encoded.dtype, copy=False) * weight
+        # The valid weight sum is bounded independently of the sample magnitudes.
+        if mass_bound <= 2**31 - 1:
+            mass_type = np.int32
+        else:
+            mass_type = np.int64 if mass_bound <= 2**63 - 1 else object
+        denominator = _focal_kernel_sum(valid.astype(mass_type), cx, cy, shape, terms)
+        numerator = _focal_kernel_sum(encoded, cx, cy, shape, terms)
+        if stddev:
+            squares = _focal_kernel_sum(encoded * encoded, cx, cy, shape, terms)
     result = np.full(shape, np.nan)
     selected = center_valid & (denominator != 0)
     if native and not stddev and weight_scale == 1:
@@ -3390,14 +3426,18 @@ def _focal_moments(values, valid, cx, cy, shape, terms, center_valid, *, method,
     if stddev:
         squares *= denominator
         squares -= numerator * numerator
+    # Reuse contiguous views instead of building flat iterators for every cell.
+    totals = (squares if stddev else numerator).ravel()
+    masses = denominator.ravel()
+    output = result.ravel()
     for index in np.flatnonzero(selected):
         try:
             if stddev:
-                value = deviation(int(squares.flat[index]), int(denominator.flat[index]))
+                value = deviation(int(totals[index]), int(masses[index]))
             elif method == 'sum':
-                value = (int(numerator.flat[index]) * weight_scale.numerator) / (weight_scale.denominator << shift)
+                value = (int(totals[index]) * weight_scale.numerator) / (weight_scale.denominator << shift)
             else:
-                value = int(numerator.flat[index]) / (int(denominator.flat[index]) << shift)
+                value = int(totals[index]) / (int(masses[index]) << shift)
         except OverflowError as cause:
             if method == 'sum':
                 # Like sum, a genuinely unrepresentable cell is NoData.
@@ -3405,7 +3445,7 @@ def _focal_moments(values, valid, cx, cy, shape, terms, center_valid, *, method,
             raise _focal_error('weighted_stddev_numeric' if stddev else 'weighted_numeric') from cause
         if not math.isfinite(value):
             raise _focal_error('weighted_stddev_numeric' if stddev else 'weighted_numeric')
-        result.flat[index] = value
+        output[index] = value
     return result
 
 
