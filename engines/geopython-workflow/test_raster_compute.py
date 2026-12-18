@@ -805,6 +805,26 @@ def test_focal_exact_reduction_integer_bound(tmp_path, method, step):
         assert _twi_read(result)[1, 1] == _expected_reduction(values, method)
 
 
+@pytest.mark.parametrize('size, seam', [(3, 510), (5, 508), (7, 360)])
+@pytest.mark.parametrize('method', ['sum', 'mean', 'stddev'])
+def test_focal_square_exact_masked_float_halo(tmp_path, size, seam, method):
+    # A short final block, invalid centres, and cancellation on both sides of the seam.
+    data = np.full((7, seam + 2), -9999.)
+    samples = np.array([1e16, .1, -1e16, .3, -9999., -.25, 1., -1.])
+    data[:, -9:] = np.resize(samples, (7, 9))
+    valid = data != -9999.
+    expected = np.full(data.shape, np.nan)
+    radius = size // 2
+    for y, x in zip(*np.nonzero(valid)):
+        window = data[max(0, y-radius):y+radius+1, x-radius:x+radius+1]
+        expected[y, x] = _expected_reduction(window[window != -9999.].tolist(), method)
+    with raster_workspace():
+        for name, values, answer in [('horizontal', data, expected), ('vertical', data.T, expected.T)]:
+            source = raster_load(source_plan(create_raster(tmp_path/f'{name}.tif', values)))
+            result = raster_focal_statistics(source, 1, size, method)
+            np.testing.assert_array_equal(_twi_read(result), answer)
+
+
 def test_focal_exact_interpolation_rounds_once(tmp_path):
     with raster_workspace():
         source = raster_load(source_plan(create_raster(tmp_path/'ranks.tif', np.array([[1., 10.]]))))
@@ -16160,6 +16180,10 @@ def test_focal_weighted_stddev_shared_exact_root_nearest_even_preserves_tri_poli
     upper=np.nextafter(lower,np.inf);a=Fraction(float(lower));b=Fraction(float(upper));root=(a+b)/2+(b-a)*Fraction(offset,2**100)
     even=not(struct.unpack('>Q',struct.pack('>d',lower))[0]&1);expected=lower if offset<0 or(offset==0 and even)else upper
     actual=compute._sqrt_fraction(root**2,error=lambda:ValueError('numeric'),allow_rounded_zero=True);assert actual==expected
+    squared = root**2
+    common = 49 << 1074
+    assert compute._sqrt_ratio(squared.numerator * common, squared.denominator * common,
+                               error=lambda: ValueError('numeric'), allow_rounded_zero=True) == expected
     if expected==0:
         with pytest.raises(ValueError):compute._tri_root(root**2)
     else:assert compute._tri_root(root**2)==expected
