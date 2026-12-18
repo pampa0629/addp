@@ -546,7 +546,16 @@ jobs:
             targets+=(test-iceberg-online-runner)
           fi
           if [[ "$SUITE" != iceberg ]]; then
-            targets+=(test-raster-lineage-observer-unit test-raster-focal-neighborhood-preparation
+            # Percentiles use rank selection, not the moments kernel.
+            python3 -m unittest \
+              scripts/test/raster-focal-circle-persistence-online_test.py \
+              scripts/test/raster-focal-circle-orthogonal-persistence-online_test.py \
+              scripts/test/raster-focal-square-seven-persistence-online_test.py \
+              scripts/test/raster-focal-circle-weighted-persistence-online_test.py \
+              scripts/test/online-raster-focal-circle-weighted-fixture_test.py \
+              scripts/test/raster-focal-statistics-persistence-online_test.py \
+              scripts/test/online-raster-focal-statistics-fixture_test.py
+            targets+=(test-raster-lineage-observer-unit
                       test-raster-focal-weighted-mean-preparation test-raster-focal-weighted-sum-preparation
                       test-raster-focal-weighted-stddev-preparation)
           fi

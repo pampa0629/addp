@@ -975,19 +975,27 @@ class ChangedGateTest(unittest.TestCase):
         workflow = (SCRIPT.parents[2] / ".github/workflows/platform-ci.yml").read_text()
         step = workflow.split("        id: online-contracts-gate\n", 1)[1].split("      - name:", 1)[0]
         command = step.split("        run: |\n", 1)[1]
-        stub = 'python3() { [[ "$*" == "scripts/ci/check-online-ci-registration.py --repository ." ]]; }\n'
+        stub = 'python3() { echo "$@"; return "$PY_CODE"; }\n'
         stub += 'make() { echo "$@"; return "$MAKE_CODE"; }\ngo() { echo "$@"; return "$GO_CODE"; }\n'
         for suite in ("iceberg", "focal", "both", "", "unknown"):
-            for make_code, go_code in ((0, 0), (17, 0), (0, 19)):
-                with self.subTest(suite=suite, make=make_code, go=go_code):
+            for py_code, make_code, go_code in ((0, 0, 0), (16, 0, 0), (0, 17, 0), (0, 0, 19)):
+                with self.subTest(suite=suite, py=py_code, make=make_code, go=go_code):
                     result = subprocess.run(["bash", "-e", "-c", stub + command], cwd=SCRIPT.parents[2],
-                                            env={**os.environ, "SUITE": suite, "MAKE_CODE": str(make_code),
+                                            env={**os.environ, "SUITE": suite, "PY_CODE": str(py_code),
+                                                 "MAKE_CODE": str(make_code),
                                                  "GO_CODE": str(go_code)}, text=True, capture_output=True)
                     if suite in ("", "unknown"):
                         self.assertEqual((result.returncode, result.stdout), (1, ""))
                         continue
-                    self.assertEqual(result.returncode, make_code or go_code, result.stderr)
-                    targets = result.stdout.splitlines()[0].split()
+                    self.assertEqual(result.returncode, py_code or make_code or go_code, result.stderr)
+                    lines = result.stdout.splitlines()
+                    self.assertEqual(lines[0], "scripts/ci/check-online-ci-registration.py --repository .")
+                    if py_code:
+                        self.assertEqual(len(lines), 1)
+                        continue
+                    self.assertEqual("circle-weighted-persistence-online_test.py" in result.stdout, suite != "iceberg")
+                    self.assertNotIn("percentiles", result.stdout)
+                    targets = lines[1 if suite == "iceberg" else 2].split()
                     self.assertNotIn("test-online-registration-unit", targets)
                     self.assertIn("test-online-dispatcher-unit", targets)
                     self.assertEqual("test-iceberg-online-runner" in targets, suite != "focal")
