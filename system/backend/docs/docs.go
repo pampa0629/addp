@@ -21717,6 +21717,9 @@ const docTemplatesystem = `{
                 "item_type": {
                     "type": "string"
                 },
+                "keyspace_read": {
+                    "$ref": "#/definitions/authorizationfacts.Binding"
+                },
                 "native_object_format": {
                     "description": "NativeObjectFormat is the current scanned format of an exact native object.\nIt is descriptive evidence, separate from the stable physical identity.",
                     "type": "string"

@@ -2,7 +2,10 @@
 """Authenticated Redis keyspace dataset, cursor browsing and native Console preview."""
 from __future__ import annotations
 import base64
+from importlib import import_module
 import importlib.util
+import tempfile
+import uuid
 import json
 import os
 from pathlib import Path
@@ -21,6 +24,7 @@ SUPPORT = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = SUPPORT
 spec.loader.exec_module(SUPPORT)
 SuiteError = SUPPORT.SuiteError
+REGISTRATION = import_module('scripts.test.online-engine-registration')
 
 
 def require(condition, message):
@@ -199,12 +203,72 @@ def run_browser(report):
     return evidence
 
 
+def data_access(client, tenant, engine, timeout, *, cleanup):
+    REGISTRATION.require_external_environment(os.environ)
+    env = SUPPORT.required_environment
+    path = Path(env('ADDP_ONLINE_SECRET_DIR'), 'redis-grants.json')
+    if cleanup and not path.exists():
+        return  # No POST was attempted.
+    issuer = SUPPORT.GatewayClient(env('GATEWAY_URL'), env('ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN'), min(timeout, 30))
+    grants = REGISTRATION.ExactRecordGrants(issuer, client, tenant, action='read')
+    identity = dict(tenant=tenant, engine=engine, operator=grants.operator, principal=grants.recipient)
+    state = dict(identity)
+
+    def save(rows):
+        state['grants'] = rows
+        with tempfile.NamedTemporaryFile(dir=path.parent, mode='w', delete=False) as stream:
+            json.dump(state, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(stream.name, path)
+
+    grants.on_change = save
+    if not cleanup:
+        require(not path.exists(), 'Redis preparation must be new')
+        SUPPORT.wait_for_scan(client, engine, time.monotonic() + timeout)
+        receipt = grants.grant(engine, None, 'keyspace', 'keyspace', namespace_term='server')
+        items = client.request('GET', f'/api/v1/meta/engines/{engine}/items', (200,)).payload
+        item = validate_items(items, sample_contract())['keyspace']
+        require(item['fingerprint'] == receipt['item_fingerprint'], 'Redis Grant and scanned item differ')
+        state['item_id'] = item['id']
+        grants.checkpoint()
+        return
+
+    state = json.loads(path.read_text())
+    require(all(state.get(k) == v for k, v in identity.items()), 'Redis cleanup identity mismatch')
+    rows = state['grants']
+    require(isinstance(rows, list) and len(rows) == 1, 'Expected one Redis Grant')
+    row = rows[0]
+    target = grants.target(engine, None, 'keyspace', 'keyspace', 'server')
+    require(row['engine'] == engine and row['target'] == target and row['action'] == 'read'
+            and type(row['confirmed']) is bool and str(uuid.UUID(row['request_id'])) == row['request_id'],
+            'Unexpected Redis cleanup target')
+    grants.pending = rows
+    evidence = grants.cleanup()
+    evidence.update(identity, request_id=row['request_id'], confirmed=row['confirmed'], content_read_denied=True)
+    if 'item_id' in state:
+        item_id = SUPPORT.positive_int(state['item_id'], 'Redis cleanup DataItem ID')
+        resource = locator(engine, dict(full_name='keyspace', id=item_id))
+        for query in ({}, {'key_cursor': '2'}, {'key_name': sample_contract()[0]['key']}):
+            url = '/api/v1/manager/preview?' + urllib.parse.urlencode(dict(query, locator=resource))
+            denied = client.request('GET', url, (403,))
+            require(isinstance(denied.payload, dict) and not denied.payload.get('data'), 'Revoked preview returned data')
+        evidence.update(item_id=item_id, list_cursor_detail_denied=True)
+    Path(env('ADDP_ONLINE_ARTIFACT_DIR'), 'redis-cleanup.json').write_text(json.dumps(evidence, indent=2))
+
+
 def main():
     require(os.environ.get('ADDP_ONLINE_TEST') == '1' and os.environ.get('ADDP_ONLINE_HOSTED') == '1', 'Redis suite requires the Hosted Online entry')
     tenant = SUPPORT.positive_int(SUPPORT.required_environment('ADDP_ONLINE_TEST_TENANT_ID'), 'tenant')
     engine = SUPPORT.positive_int(SUPPORT.required_environment('ADDP_ONLINE_REDIS_ENGINE_ID'), 'engine')
     timeout = float(os.environ.get('ADDP_ONLINE_TEST_TIMEOUT_SECONDS', '900'))
     client = SUPPORT.GatewayClient(SUPPORT.required_environment('GATEWAY_URL'), SUPPORT.required_environment('ADDP_ONLINE_TEST_USER_ACCESS_TOKEN'), min(timeout, 30))
+    if sys.argv[1:] in (['--prepare-data-access'], ['--cleanup-data-access']):
+        data_access(client, tenant, engine, timeout, cleanup=sys.argv[1] == '--cleanup-data-access')
+        return 0
+    require(not sys.argv[1:] and not any(os.environ.get(key) for key in
+            ('ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN', 'ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN')),
+            'Redis consumer must run without issuer credentials')
     report = run(client, tenant, engine, timeout)
     report['browser'] = run_browser(report)
     Path(SUPPORT.required_environment('ADDP_ONLINE_ARTIFACT_DIR'), 'redis-consumer-flow.json').write_text(json.dumps(report, ensure_ascii=False, indent=2))
@@ -215,6 +279,6 @@ def main():
 if __name__ == '__main__':
     try:
         raise SystemExit(main())
-    except (SuiteError, OSError, ValueError, KeyError) as error:
+    except (SuiteError, REGISTRATION.RegistrationError, OSError, ValueError, KeyError) as error:
         print(str(error), file=sys.stderr)
         raise SystemExit(1)
