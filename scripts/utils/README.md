@@ -148,3 +148,16 @@ make ports-validate
 ### 外部格式插件的 OCI 镜像核对
 
 平台部署操作员在容器所在的宿主机执行 `python3 scripts/prod/release-images.py verify-format-image --container <完整容器ID> --digest sha256:<64位小写十六进制>`。摘要取自发布制品中目标平台的 OCI image manifest。命令通过当前本地 Unix Docker context 读取运行状态和实际 manifest，输出 Docker Engine ID、容器 ID、启动时间、平台和已核对摘要。拒绝索引、配置对象、标签、已停止的容器和摘要不匹配。此结果记录检查当时的镜像身份；System 的核准、租户启用及调用时的实例身份另行裁决。复验入口为 `make test-compose-release`。
+
+### Compose 站点的本机 SSH 转发
+
+当多个浏览器通过单条 SSH 连接访问远端回环端口时，每个并行 TCP 连接都要占用远端 SSH 进程的文件描述符。若单进程限额为 256，可在客户端运行 [compose-web-forward.py](compose-web-forward.py)。需要 Unix、Python 3.9+、支持本地 Unix 套接字转发的 OpenSSH，以及已核对的主机公钥。
+
+```bash
+python3 scripts/utils/compose-web-forward.py --port 18073 --remote-port 18073 \
+  --key "$SSH_KEY" --known-hosts "$KNOWN_HOSTS" "$SSH_TARGET"
+```
+
+将变量分别设为本站 SSH 私钥路径、已核对的 known_hosts 文件路径和 user@host。确保本机入口端口空闲，保留原来解析到 127.0.0.1 的站点域名。前台运行，按 Ctrl+C 停止。首次启动等待三条独立 SSH 连接就绪，随后只监听本机 IPv4 回环地址。工具仅按需提高自身文件描述符软限制，硬限制至少需要 1216。
+
+每条 SSH 连接最多承载 192 条转发流，预留描述符给 SSH 本身。新连接优先使用负载最少的可用通道，全部占满时关闭新连接。单条 SSH 断开后会自动重连，原有流可能中断，不自动重放登录或写入请求。该容量按 TCP 连接计，浏览器会话可能各占多个连接。运行 `make test-compose-release` 可在本机用临时套接字验证分流、半关闭及容量边界，无需登录远端。
