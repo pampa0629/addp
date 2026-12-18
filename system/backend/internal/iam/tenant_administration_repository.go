@@ -8,7 +8,8 @@ import (
 
 	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/infra/database"
-	mysqldriver "github.com/go-sql-driver/mysql"
+	platformmysql "github.com/addp/common/infra/database/mysql"
+
 	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -290,15 +291,19 @@ func (r *Repository) CreateTenantRoleAssignment(ctx context.Context, assignment 
 	if assignment == nil {
 		return commonapi.ErrBadRequest
 	}
-	if database.IsOceanBase(r.db) {
-		return wrapRepositoryError(r.db.WithContext(ctx).Raw("CALL system.create_iam_tenant_role_assignment(?,?,?,?,?,?,?,?)",
+	db := r.db.WithContext(ctx)
+	var err error
+	if database.IsOceanBase(db) {
+		err = db.Raw("CALL system.create_iam_tenant_role_assignment(?,?,?,?,?,?,?,?)",
 			assignment.TenantID, assignment.PrincipalID, assignment.RoleID, assignment.SourceType,
-			assignment.ValidFrom, assignment.ValidUntil, assignment.CreatedByPrincipalID, assignment.GrantReason).Row().Scan(&assignment.ID))
+			assignment.ValidFrom, assignment.ValidUntil, assignment.CreatedByPrincipalID, assignment.GrantReason).Row().Scan(&assignment.ID)
+	} else {
+		err = db.Create(assignment).Error
 	}
-	err := r.db.WithContext(ctx).Create(assignment).Error
 	var postgresError *pgconn.PgError
-	if errors.As(err, &postgresError) && postgresError.Code == "23505" &&
-		postgresError.ConstraintName == "role_assignments_effective_interval_overlap" {
+	if platformmysql.IsDuplicateSignal(err, "role assignment validity interval overlaps an existing assignment") ||
+		(errors.As(err, &postgresError) && postgresError.Code == "23505" &&
+			postgresError.ConstraintName == "role_assignments_effective_interval_overlap") {
 		return ErrTenantRoleAssignmentAlreadyExists
 	}
 	return wrapRepositoryError(err)
@@ -565,12 +570,8 @@ func (r *Repository) RevokeTenantRoleAssignment(ctx context.Context, assignmentI
 	db := r.db.WithContext(ctx)
 	if database.IsOceanBase(db) {
 		err := db.Exec("CALL system.revoke_tenant_role_assignment(?, ?, ?, ?)", assignmentID, actorID, reason, at).Error
-		var mysqlError *mysqldriver.MySQLError
-		if errors.As(err, &mysqlError) {
-			switch mysqlError.Number {
-			case 30003:
-				return ErrTenantRoleAssignmentExpired
-			}
+		if e := platformmysql.Diagnostic(err); e != nil && e.Number == 30003 {
+			return ErrTenantRoleAssignmentExpired
 		}
 		return wrapRepositoryError(err)
 	}

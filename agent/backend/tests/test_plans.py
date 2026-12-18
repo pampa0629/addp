@@ -73,3 +73,30 @@ class MigrationCatalogTests(unittest.TestCase):
             before=migration_catalog(root)
             (root/'000001_initial.sql').write_text('SELECT 2;')
             self.assertNotEqual(before[0][2],migration_catalog(root)[0][2])
+
+
+class DatabaseStartupTests(unittest.IsolatedAsyncioTestCase):
+    async def test_startup_checks_the_history_for_the_selected_dialect(self):
+        import database
+        from addp_common.infra import database as infra
+
+        env = dict(ADDP_MYSQL_HOST="odp.invalid", ADDP_MYSQL_PORT="2883", ADDP_MYSQL_SSLMODE="disable",
+                   POSTGRES_HOST="pg.invalid", POSTGRES_PORT="5432", POSTGRES_DB="fixture",
+                   ADDP_DATABASE_RUNTIME_USER="fixture", ADDP_DATABASE_RUNTIME_PASSWORD="unused")
+        for provider, root in (("postgres", database.MIGRATION_ROOT), ("mysql", database.MYSQL_ROOT),
+                               ("oceanbase", database.MYSQL_ROOT)):
+            with self.subTest(provider=provider), patch.dict("os.environ", env, ADDP_INFRA_DATABASE_PROVIDER=provider):
+                engine = infra.open_async_database(infra.platform_target("agent"))
+                conn = AsyncMock()
+                catalog = migration_catalog(root)
+                with patch.object(database, "open_async_database", return_value=engine), \
+                        patch.object(type(engine), "connect") as connect, \
+                        patch.object(database, "verify_history", new_callable=AsyncMock) as verify, \
+                        patch.object(database, "AsyncSessionLocal"):
+                    connect.return_value.__aenter__.return_value = conn
+                    try:
+                        await database.init_db()
+                        conn.run_sync.assert_awaited_once_with(database.require_version, "agent", len(catalog))
+                        verify.assert_awaited_once_with(conn, catalog, len(catalog))
+                    finally:
+                        await engine.dispose()

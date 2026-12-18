@@ -50,7 +50,7 @@ func (r *PPTXPDFRepository) ListTasks(ctx context.Context, tenantID uint, page, 
 	}
 	page, pageSize = normalizePage(page, pageSize)
 	var tasks []*models.PPTXPDFTask
-	err := query.Order("updated_at DESC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&tasks).Error
+	err := query.Order("updated_at DESC, id DESC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&tasks).Error
 	return tasks, total, err
 }
 

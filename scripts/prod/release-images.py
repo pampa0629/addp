@@ -95,7 +95,7 @@ def selection(env):
         values["ADDP_DEPLOYMENT_MODULES"] = ",".join(sorted(modules))
     for key, supported in INFRA_PROVIDERS.items():
         configured = env.get(key, supported)
-        supported_mysql = key == "ADDP_INFRA_DATABASE_PROVIDER" and configured == "mysql"
+        supported_mysql = key == "ADDP_INFRA_DATABASE_PROVIDER" and configured in ("mysql", "oceanbase")
         supported_rustfs = key == "ADDP_INFRA_OBJECTSTORE_PROVIDER" and configured == "rustfs"
         supported_search = (
             key == "ADDP_INFRA_SEARCH_PROVIDER" and configured == "elasticsearch"
@@ -175,7 +175,7 @@ def compose_model(project, env, override=None):
         command += ["-f", str(override)]
     active = output(command + ["config", "--services"], env).splitlines()
     model = json.loads(output(command + ["config", "--format", "json"], env))
-    if project == "infra" and override is None and selection(env)["ADDP_INFRA_DATABASE_PROVIDER"] == "mysql":
+    if project == "infra" and override is None and selection(env)["ADDP_INFRA_DATABASE_PROVIDER"] != "postgres":
         active.remove("postgres")
     return {name: model["services"][name] for name in active}
 
@@ -384,7 +384,7 @@ def prepare(version, registry):
             write_override(
                 directory / (project + "-images.yml"),
                 {name: image_ids[ref] for name, ref in services.items()},
-                external_mysql=project == "infra" and bool(services) and selection(env)["ADDP_INFRA_DATABASE_PROVIDER"] == "mysql",
+                external_mysql=project == "infra" and bool(services) and selection(env)["ADDP_INFRA_DATABASE_PROVIDER"] != "postgres",
             )
         manifest = {"schema": "addp.compose-release/v1", "source_commit": commit, "build_root": str(ROOT),
                     "platform": platform, "version": version, "registry": registry,

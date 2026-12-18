@@ -50,7 +50,7 @@ addp_select_release_database() {
     }
     provider=$(docker inspect --format '{{range .Config.Env}}{{if eq (index (split . "=") 0) "ADDP_INFRA_DATABASE_PROVIDER"}}{{println (index (split . "=") 1)}}{{end}}{{end}}' "$id") || return 1
     provider="${provider:-$default_provider}"
-    case "$provider" in postgres|mysql) ;; *) echo "无法识别已有 System 的平台数据库。" >&2; return 1 ;; esac
+    case "$provider" in postgres|mysql|oceanbase) ;; *) echo "无法识别已有 System 的平台数据库。" >&2; return 1 ;; esac
     if [[ -n "$selected" && "$selected" != "$provider" ]]; then
       echo "部署中 System 容器的平台数据库选型不一致。" >&2; return 1
     fi
@@ -61,20 +61,20 @@ addp_select_release_database() {
   fi
   export ADDP_INFRA_DATABASE_PROVIDER="${selected:-${ADDP_INFRA_DATABASE_PROVIDER:-$default_provider}}"
   case "$ADDP_INFRA_DATABASE_PROVIDER" in
-    postgres|mysql) ;;
-    *) echo "部署须指定平台数据库 postgres 或 mysql。" >&2; return 1 ;;
+    postgres|mysql|oceanbase) ;;
+    *) echo "部署须指定平台数据库 postgres、mysql 或 oceanbase。" >&2; return 1 ;;
   esac
-  if [[ "$scope" == full && "$ADDP_INFRA_DATABASE_PROVIDER" == mysql ]]; then
+  if [[ ( "$scope" == full && "$ADDP_INFRA_DATABASE_PROVIDER" == mysql ) || "$ADDP_INFRA_DATABASE_PROVIDER" == oceanbase ]]; then
     if [[ -z "${ADDP_MYSQL_HOST:-}" || ! "${ADDP_MYSQL_PORT:-}" =~ ^[1-9][0-9]{0,4}$ ]] ||
       (( ADDP_MYSQL_PORT > 65535 )); then
-      echo "全量 MySQL 发布需要外置实例的 ADDP_MYSQL_HOST 和有效 ADDP_MYSQL_PORT。" >&2
+      echo "外置平台库必须配置 ADDP_MYSQL_HOST 和有效 ADDP_MYSQL_PORT。" >&2
       return 1
     fi
   fi
   echo "平台数据库 · $project · $ADDP_INFRA_DATABASE_PROVIDER"
 }
 
-# Check the managed project before starting Infra. A full MySQL release
+# Check the managed project before starting Infra. A full MySQL or OceanBase release
 # manages the other Infra services and connects to its pre-provisioned database.
 addp_select_managed_database() {
   local inventory service selected=""
@@ -91,7 +91,7 @@ addp_select_managed_database() {
     echo "已有 Infra 数据库 $selected 与配置 $ADDP_INFRA_DATABASE_PROVIDER 不一致。" >&2; return 1
   fi
   export ADDP_INFRA_DATABASE_PROVIDER="${selected:-${ADDP_INFRA_DATABASE_PROVIDER:-postgres}}"
-  if [[ "$ADDP_INFRA_DATABASE_PROVIDER" == mysql && -n "${ADDP_RELEASE_MANIFEST:-}" && "${ADDP_DEPLOYMENT_SCOPE:-full}" == full ]]; then
+  if [[ ( "$ADDP_INFRA_DATABASE_PROVIDER" == mysql || "$ADDP_INFRA_DATABASE_PROVIDER" == oceanbase ) && -n "${ADDP_RELEASE_MANIFEST:-}" && "${ADDP_DEPLOYMENT_SCOPE:-full}" == full ]]; then
     return 0
   fi
   if [[ "$ADDP_INFRA_DATABASE_PROVIDER" != postgres ]]; then

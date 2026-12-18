@@ -102,12 +102,19 @@ func ClaimPending(ctx context.Context, db *gorm.DB, identity PendingIdentity, op
 	if identity.ExecutionID == "" || identity.TenantID <= 0 || identity.Module != options.Module || identity.TaskType == "" || identity.Source == "" {
 		return nil, nil, fmt.Errorf("execution claim requires an exact pending identity")
 	}
+	if notAfter != nil {
+		deadline := notAfter.UTC().Truncate(time.Microsecond)
+		notAfter = &deadline
+	}
 	return claim(ctx, db, options, &identity, notAfter)
 }
 
 func claim(ctx context.Context, db *gorm.DB, options ClaimOptions, identity *PendingIdentity, notAfter *time.Time) (*TaskExecution, *Lease, error) {
+	// Both platform timestamp types persist microseconds. Return exactly the
+	// deadline stored for the worker, including for fractional durations.
+	options.LeaseDuration = options.LeaseDuration.Truncate(time.Microsecond)
 	if db == nil || options.Module == "" || options.WorkerID == "" || options.LeaseDuration <= 0 {
-		return nil, nil, fmt.Errorf("execution claim database, module, worker and positive lease duration are required")
+		return nil, nil, fmt.Errorf("execution claim database, module, worker and lease duration of at least one microsecond are required")
 	}
 	if err := validateTaskTypeSelector(options.TaskType, options.TaskTypes); err != nil {
 		return nil, nil, err
@@ -205,8 +212,9 @@ func lockQueueRows(query *gorm.DB, orderColumn string, limit int) ([]TaskExecuti
 }
 
 func RenewLease(ctx context.Context, db *gorm.DB, lease Lease, duration time.Duration) error {
+	duration = duration.Truncate(time.Microsecond)
 	if duration <= 0 {
-		return fmt.Errorf("execution lease duration must be positive")
+		return fmt.Errorf("execution lease duration must be at least one microsecond")
 	}
 	return withLockedAttempt(ctx, db, lease, false, func(tx *gorm.DB, item TaskExecution, now time.Time) error {
 		return requireOwnedRow(ownedActiveExecution(tx, lease, now).Updates(map[string]interface{}{"lease_expires_at": now.Add(duration), "updated_at": now}), lease.ExecutionID, "renew")

@@ -964,3 +964,53 @@ func assertCDCWorkerUpgradeFromMySQL37(t *testing.T, db *gorm.DB) {
 		t.Fatalf("unexpected CDC Worker catalog: role=%q permissions=%q client=%q", role, permissions, state)
 	}
 }
+
+type iamDDLDialect struct {
+	gorm.Dialector
+	oceanBase bool
+}
+
+func (d iamDDLDialect) IsOceanBase() bool { return d.oceanBase }
+
+func TestIAMDigestUniqueKeys(t *testing.T) {
+	// Check the rendered physical keys, including the scope and NULL release
+	// predicates. A unique digest alone would merge separate tenants or families.
+	for _, tc := range []struct{ file, column, expression, key, scope string }{
+		{"005_tenants", "code_digest", "UNHEX(SHA2(code,256))", "UNIQUE KEY uq_tenants_code_digest (code_digest)", ""},
+		{"012_local_accounts", "normalized_username_digest", "UNHEX(SHA2(normalized_username,256))", "UNIQUE KEY uq_local_accounts_username_digest (normalized_username_digest)", ""},
+		{"017_roles", "role_key_digest", "UNHEX(SHA2(role_key,256))", "UNIQUE KEY uq_roles_tenant_role_key (tenant_key,role_key_digest)", "tenant_key BIGINT GENERATED ALWAYS AS (COALESCE(tenant_id,0)) STORED NOT NULL"},
+		{"032_service_principals", "name_digest", "UNHEX(SHA2(CASE WHEN owner_scope='tenant' THEN LOWER(TRIM(name)) ELSE name END,256))", "UNIQUE KEY uq_service_principals_owner_name (owner_key,name_digest)", "owner_key BIGINT GENERATED ALWAYS AS (COALESCE(owner_tenant_id,0)) STORED NOT NULL"},
+		{"060_resource_access_tickets", "active_owner_hash", "CASE WHEN revoked_at IS NULL THEN UNHEX(SHA2(owner,256)) END", "UNIQUE KEY uq_resource_ticket_active_owner (family_id,active_owner_hash)", ""},
+		{"073_permissions", "permission_key_digest", "UNHEX(SHA2(permission_key,256))", "", ""},
+		{"089_departments", "code_digest", "UNHEX(SHA2(code,256))", "UNIQUE (tenant_id,code_digest)", ""},
+		{"090_project_groups", "code_digest", "UNHEX(SHA2(code,256))", "UNIQUE (tenant_id,code_digest)", ""},
+		{"119_tenant_invitations", "pending_email_digest", "CASE WHEN status='pending' THEN UNHEX(SHA2(normalized_email,256)) END", "UNIQUE KEY uq_tenant_invitations_pending_email (tenant_id,pending_email_digest)", ""},
+	} {
+		for _, oceanBase := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/oceanbase=%t", tc.file, oceanBase), func(t *testing.T) {
+				raw, err := mysqlIAMFoundationSQL.ReadFile("mysql_iam/" + tc.file + ".sql")
+				if err != nil {
+					t.Fatal(err)
+				}
+				db := &gorm.DB{Config: &gorm.Config{Dialector: iamDDLDialect{oceanBase: oceanBase}}}
+				ddl, err := database.RenderMySQLDDL(db, string(raw))
+				if err != nil {
+					t.Fatal(err)
+				}
+				column := tc.column + " BINARY(32) GENERATED ALWAYS AS (" + tc.expression + ") STORED"
+				if !strings.HasPrefix(tc.expression, "CASE WHEN") {
+					column += " NOT NULL"
+				}
+				if tc.key == "" {
+					column += " UNIQUE"
+				}
+				compact := func(s string) string { return strings.Join(strings.Fields(s), "") }
+				for _, part := range []string{column + ",", tc.key, tc.scope} {
+					if part != "" && !strings.Contains(compact(ddl), compact(part)) {
+						t.Errorf("missing IAM uniqueness contract: %s", part)
+					}
+				}
+			})
+		}
+	}
+}

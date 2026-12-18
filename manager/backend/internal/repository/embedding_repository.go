@@ -216,7 +216,7 @@ func (r *EmbeddingRepository) ListEmbeddings(ctx context.Context, filter Embeddi
 	var items []*models.Embedding
 	err := query.
 		Select("id", "tenant_id", "item_fingerprint", "item_id", "engine_id", "locator", "source_version", "model_profile_id", "profile_version", "deployment_id", "dimension", "status", "status_reason", "error_message", "last_execution_id", "vectorized_at", "created_at", "updated_at").
-		Order("updated_at DESC").
+		Order("updated_at DESC, id DESC").
 		Offset((filter.Page - 1) * filter.PageSize).
 		Limit(filter.PageSize).
 		Find(&items).Error
@@ -320,7 +320,7 @@ func (r *EmbeddingRepository) ListEmbeddingTasks(ctx context.Context, tenantID u
 
 	var tasks []*models.EmbeddingTask
 	err := query.
-		Order("created_at DESC").
+		Order("created_at DESC, id DESC").
 		Offset((page - 1) * pageSize).
 		Limit(pageSize).
 		Find(&tasks).Error

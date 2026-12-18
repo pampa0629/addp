@@ -42,13 +42,7 @@ func (r *DataProfileExecutionRepository) SuppressConditionalScopesByItemFingerpr
 		commonExecution.ModuleManager,
 		commonExecution.TaskTypeDataProfiling,
 	)
-	if tx.Dialector.Name() == "mysql" {
-		query = query.Where("BINARY JSON_UNQUOTE(JSON_EXTRACT(execution_config, '$.item_fingerprint')) IN ?", itemFingerprints)
-	} else if tx.Dialector.Name() == "postgres" {
-		query = query.Where("execution_config ->> 'item_fingerprint' IN ?", itemFingerprints)
-	} else {
-		query = query.Where("json_extract(execution_config, '$.item_fingerprint') IN ?", itemFingerprints)
-	}
+	query = commonExecution.WithConfigString(query, "item_fingerprint", itemFingerprints...)
 	var executions []commonExecution.TaskExecution
 	if err := query.Find(&executions).Error; err != nil {
 		return err
@@ -141,7 +135,7 @@ func (r *DataProfileExecutionRepository) GetLatest(
 			commonExecution.ModuleManager,
 			commonExecution.TaskTypeDataProfiling,
 		)
-	query = filterProfileTarget(query, targetKey)
+	query = commonExecution.WithConfigString(query, "target_key", targetKey)
 	err := query.Order("created_at DESC").First(&execution).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil
@@ -335,23 +329,12 @@ func findActiveDataProfileExecution(db *gorm.DB, tenantID int, targetKey string)
 	if db.Dialector.Name() != "mysql" {
 		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
 	}
-	query = filterProfileTarget(query, targetKey)
+	query = commonExecution.WithConfigString(query, "target_key", targetKey)
 	err := query.Order("created_at DESC").First(&execution).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil
 	}
 	return &execution, err
-}
-
-func filterProfileTarget(db *gorm.DB, key string) *gorm.DB {
-	switch db.Dialector.Name() {
-	case "mysql":
-		return db.Where("BINARY JSON_UNQUOTE(JSON_EXTRACT(execution_config, '$.target_key')) = ?", key)
-	case "postgres":
-		return db.Where("execution_config ->> 'target_key' = ?", key)
-	default:
-		return db.Where("json_extract(execution_config, '$.target_key') = ?", key)
-	}
 }
 
 func dataProfileLockID(tenantID int, targetKey string) int64 {

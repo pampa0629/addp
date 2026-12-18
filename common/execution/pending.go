@@ -98,6 +98,7 @@ func finishPending(ctx context.Context, db *gorm.DB, identity PendingIdentity, s
 // AttachAuthorizationWithLease attaches a System-issued reference once. Actor
 // lineage is immutable; issuance and permission checking remain in System.
 func AttachAuthorizationWithLease(ctx context.Context, db *gorm.DB, lease Lease, authorizationID int64, expiresAt time.Time) error {
+	expiresAt = expiresAt.UTC().Truncate(time.Microsecond)
 	if authorizationID <= 0 || expiresAt.IsZero() {
 		return fmt.Errorf("execution authorization reference is invalid")
 	}
@@ -109,7 +110,7 @@ func AttachAuthorizationWithLease(ctx context.Context, db *gorm.DB, lease Lease,
 		if executionClockSQL(tx) != "" {
 			query = query.Where("? < ?", leaseClockValue(tx, now), expiresAt)
 		}
-		return requireOwnedRow(query.Updates(map[string]interface{}{"execution_authorization_id": authorizationID, "authorization_expires_at": expiresAt.UTC(), "updated_at": now}), lease.ExecutionID, "attach authorization")
+		return requireOwnedRow(query.Updates(map[string]interface{}{"execution_authorization_id": authorizationID, "authorization_expires_at": expiresAt, "updated_at": now}), lease.ExecutionID, "attach authorization")
 	})
 }
 
@@ -124,7 +125,7 @@ type PendingAuthorization struct {
 }
 
 func AttachPendingAuthorization(ctx context.Context, db *gorm.DB, identity PendingIdentity, authorization PendingAuthorization) error {
-	authorizationID, expiresAt := authorization.ID, authorization.ExpiresAt
+	authorizationID, expiresAt := authorization.ID, authorization.ExpiresAt.UTC().Truncate(time.Microsecond)
 	if db == nil || identity.ExecutionID == "" || identity.TenantID <= 0 || identity.Module == "" || identity.TaskType == "" || identity.Source == "" || authorizationID <= 0 || expiresAt.IsZero() || authorization.ActorPrincipalID <= 0 || authorization.ActorTenantMembershipID <= 0 || authorization.IssuedAuthorizationVersion <= 0 {
 		return fmt.Errorf("pending authorization requires complete identity and reference")
 	}
@@ -153,7 +154,7 @@ func AttachPendingAuthorization(ctx context.Context, db *gorm.DB, identity Pendi
 		if executionClockSQL(tx) != "" {
 			update = update.Where("? < ?", leaseClockValue(tx, now), expiresAt)
 		}
-		return requireOwnedRow(update.Updates(map[string]interface{}{"execution_authorization_id": authorizationID, "authorization_expires_at": expiresAt.UTC(), "updated_at": now, "actor_principal_id": authorization.ActorPrincipalID, "actor_tenant_membership_id": authorization.ActorTenantMembershipID, "issued_authorization_version": authorization.IssuedAuthorizationVersion, "triggered_by": authorization.ActorPrincipalID}), identity.ExecutionID, "attach pending authorization")
+		return requireOwnedRow(update.Updates(map[string]interface{}{"execution_authorization_id": authorizationID, "authorization_expires_at": expiresAt, "updated_at": now, "actor_principal_id": authorization.ActorPrincipalID, "actor_tenant_membership_id": authorization.ActorTenantMembershipID, "issued_authorization_version": authorization.IssuedAuthorizationVersion, "triggered_by": authorization.ActorPrincipalID}), identity.ExecutionID, "attach pending authorization")
 	})
 }
 

@@ -1,18 +1,27 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"io"
+	"net"
 	"os"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/infra/bootstrap"
 	"github.com/addp/common/infra/database"
 	platformmysql "github.com/addp/common/infra/database/mysql"
+	"github.com/addp/system/internal/config"
 	"github.com/addp/system/internal/iam"
+	"github.com/addp/system/internal/infraconfig"
 	"github.com/addp/system/internal/migration"
 	"github.com/addp/system/internal/models"
 	mysqldriver "github.com/go-sql-driver/mysql"
@@ -125,6 +134,16 @@ func TestOceanBaseSystemInstallation(t *testing.T) {
 	if err := migration.CheckMySQLSystemStartup(runtime); err != nil {
 		t.Fatal(err)
 	}
+	settings := infraconfig.New(&config.Config{InfraDatabaseProvider: os.Getenv("ADDP_INFRA_DATABASE_PROVIDER")}, runtime)
+	component := settings.Read(t.Context())[0]
+	if component.Provider != "oceanbase" || component.Status != "available" || len(component.Parameters) != 3 {
+		t.Fatalf("OceanBase configuration unavailable: %+v", component)
+	}
+	for _, param := range component.Parameters {
+		if _, err := settings.Apply(t.Context(), "database", param.Name, param.Value, nil); param.Editable || !errors.Is(err, infraconfig.ErrReadOnly) {
+			t.Fatalf("unexpected write access to %s: %v", param.Name, err)
+		}
+	}
 	if !deploy.Migrator().HasConstraint("principals", "security_lock_user_only") || !deploy.Migrator().HasConstraint("engines", "ck_engine_pool_version") {
 		t.Fatal("missing security lock or engine pool version check after installation")
 	}
@@ -154,6 +173,8 @@ func TestOceanBaseSystemInstallation(t *testing.T) {
 	if err := runtime.Exec("CREATE TABLE addp_test_runtime_installation_denied (id BIGINT PRIMARY KEY)").Error; !errors.As(err, &denied) || denied.Number != 1142 {
 		t.Fatalf("expected runtime DDL denial: %v", err)
 	}
+	t.Run("registry_restrict", func(t *testing.T) { verifyRegistryRestrict(t, runtime) })
+	t.Run("registry_queries", func(t *testing.T) { checkRegistryQueries(t, runtime) })
 	t.Logf("%s system installation and repeat validation succeeded with restricted runtime", mode)
 	if mode == "clean" {
 		t.Run("simple_platform_administrator", func(t *testing.T) { verifyOceanBaseSimpleAdmin(t, deploy, runtime) })
@@ -214,6 +235,22 @@ func verifyOceanBaseSimpleAdmin(t *testing.T, deploy, runtime *gorm.DB) {
 		}
 		return session.Session.AccessToken
 	}
+	// Lookup must use the canonical digest and the full normalized value.
+	identity, err := service.GetLocalUserIdentityByUsername(ctx, "　ＳＩＭＰＬＥ-Admin　")
+	if err != nil || identity.NormalizedUsername != "simple-admin" {
+		t.Fatalf("normalized bootstrap username: %v", err)
+	}
+	var columns, uniqueDigest int
+	if err := deploy.Raw(`SELECT COUNT(*), SUM(non_unique=0 AND column_name='normalized_username_digest' AND sub_part IS NULL)
+        FROM information_schema.statistics
+        WHERE table_schema='system' AND table_name='local_accounts' AND index_name='uq_local_accounts_username_digest'`).Row().Scan(&columns, &uniqueDigest); err != nil || columns != 1 || uniqueDigest != 1 {
+		t.Fatalf("username digest index columns=%d unique=%d: %v", columns, uniqueDigest, err)
+	}
+	for _, name := range []string{"simplé-admin", "simple- admin", "simple-admin🧭"} {
+		if _, err := service.GetLocalUserIdentityByUsername(ctx, name); !errors.Is(err, commonapi.ErrNotFound) {
+			t.Fatalf("distinct username %q: %v", name, err)
+		}
+	}
 	access := signIn(password)
 	resolve, err := iam.NewAuthContextService(service)
 	if err != nil {
@@ -239,6 +276,25 @@ func verifyOceanBaseSimpleAdmin(t *testing.T, deploy, runtime *gorm.DB) {
 	if err != nil || len(targets.Targets) != 1 {
 		t.Fatalf("validate recovery: %v", err)
 	}
+	// Query the original bootstrap grant through the restricted runtime.
+	// Rebind its local DATETIME(6) as a UTC instant across the lower bound.
+	principalID := targets.Targets[0].PrincipalID
+	var validFrom time.Time
+	if err := runtime.WithContext(ctx).Raw("SELECT valid_from FROM system.role_assignments WHERE principal_id = ? AND scope_type = 'platform' AND status = 'active'", principalID).Row().Scan(&validFrom); err != nil {
+		t.Fatal(err)
+	}
+	for _, delta := range []time.Duration{-time.Microsecond, 0, time.Microsecond} {
+		rows, err := service.ListEffectiveRoleAssignmentPermissions(ctx, principalID, iam.PrincipalTypeUser, iam.ContextTypePlatform, nil, nil, validFrom.UTC().Add(delta))
+		if err != nil || (len(rows) > 0) != (delta >= 0) {
+			t.Fatalf("bootstrap grant at %s: permissions=%d err=%v", delta, len(rows), err)
+		}
+		for _, row := range rows {
+			if row.RoleKey != iam.PlatformSimpleAdministratorRole || !row.ValidFrom.Equal(validFrom) || row.ValidUntil != nil {
+				t.Fatal("bootstrap grant identity or validity changed")
+			}
+		}
+	}
+	t.Log("bootstrap grant excluded before valid_from, included at and after valid_from")
 	submissionID := uuid.New()
 	const newPassword = "Recovered-platform-password!"
 	if _, err := recovery.Apply(ctx, iam.RecoveryApplyInput{
@@ -257,4 +313,398 @@ func verifyOceanBaseSimpleAdmin(t *testing.T, deploy, runtime *gorm.DB) {
 		t.Fatal("old platform access survived password recovery")
 	}
 	signIn(newPassword)
+	t.Run("identity_integrity", func(t *testing.T) {
+		checkIdentityIntegrity(t, targets.Targets[0].PrincipalID, token)
+	})
+}
+
+// Use separate pools so the account race cannot be serialized by one connection.
+// The clean installation (including its simple admin) is discarded after this test.
+func checkIdentityIntegrity(t *testing.T, platformID int64, tokens *iam.TokenFamilyService) {
+	hosts := strings.Split(os.Getenv("ADDP_TEST_OCEANBASE_IAM_HOSTS"), ",")
+	if len(hosts) != 3 {
+		t.Fatal("require three IAM nodes")
+	}
+	var nodes [3]*gorm.DB
+	seen := map[string]bool{}
+	for i, endpoint := range hosts {
+		host, port, err := net.SplitHostPort(endpoint)
+		if err != nil || net.ParseIP(host) == nil || port != "2881" || seen[host] {
+			t.Fatal("require distinct OBServer addresses")
+		}
+		seen[host] = true
+		t.Setenv("ADDP_MYSQL_HOST", host)
+		db, err := bootstrap.OpenPlatformRuntime(database.Config{}, "system", &gorm.Config{Logger: logger.Discard})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pool, err := db.DB()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { pool.Close() })
+		if !database.IsOceanBase(db) {
+			t.Fatal("expected an OceanBase runtime connection")
+		}
+		nodes[i] = db
+	}
+	ctx := t.Context()
+	read := nodes[2]
+	counts := func() [4]int {
+		t.Helper()
+		var c [4]int
+		if err := read.Raw(`SELECT (SELECT COUNT(*) FROM principals),(SELECT COUNT(*) FROM users),
+ (SELECT COUNT(*) FROM local_accounts),(SELECT COUNT(*) FROM audit_logs WHERE event_name='iam.identity.created')`).Row().Scan(&c[0], &c[1], &c[2], &c[3]); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	before := counts()
+	adminID := raceLocalAccount(t, nodes[0], nodes[1])
+	after := counts()
+	for i := range before {
+		if after[i] != before[i]+1 {
+			t.Fatalf("principal/user/account/audit before=%v after=%v", before, after)
+		}
+	}
+	verifyDigest := func(query string, id int64, value string) {
+		t.Helper()
+		var stored string
+		var digest []byte
+		want := sha256.Sum256([]byte(value))
+		if err := read.Raw(query, id).Row().Scan(&stored, &digest); err != nil || stored != value || !bytes.Equal(digest, want[:]) {
+			t.Fatalf("canonical value or digest mismatch for %s: %v", query, err)
+		}
+	}
+	verifyDigest("SELECT normalized_username,normalized_username_digest FROM local_accounts WHERE user_id=?", adminID, "strasse数据")
+	// The machine catalog and simple administrator sign-in provide real
+	// rows. Compare bytes outside SQL, independently of the generated column.
+	for _, query := range []string{
+		"SELECT role_key,role_key_digest FROM roles",
+		"SELECT permission_key,permission_key_digest FROM permissions",
+		"SELECT name,name_digest FROM service_principals WHERE owner_scope='platform'",
+		"SELECT owner,active_owner_hash FROM resource_access_tickets WHERE revoked_at IS NULL",
+	} {
+		rows, err := read.Raw(query).Rows()
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for rows.Next() {
+			var value string
+			var digest []byte
+			if err := rows.Scan(&value, &digest); err != nil {
+				rows.Close()
+				t.Fatal(err)
+			}
+			want := sha256.Sum256([]byte(value))
+			if !bytes.Equal(digest, want[:]) {
+				rows.Close()
+				t.Fatalf("wrong stored SHA-256: %s", query)
+			}
+			n++
+		}
+		rows.Close()
+		if n == 0 || rows.Err() != nil {
+			t.Fatalf("%s: rows=%d err=%v", query, n, rows.Err())
+		}
+	}
+	repo := iam.NewRepository(nodes[0])
+	tenants := iam.NewPlatformTenantService(repo, nil)
+	input := iam.CreateTenantInput{ActorPrincipalID: platformID, InitialAdministratorPrincipalID: adminID, Name: "Identity", Code: " Identity-A "}
+	first, err := tenants.Create(ctx, input)
+	if err != nil || !first.Initialized {
+		t.Fatalf("first tenant: %v", err)
+	}
+	verifyDigest("SELECT code,code_digest FROM tenants WHERE id=?", first.ID, "identity-a")
+	input.Code = "identity-a"
+	if _, err := iam.NewPlatformTenantService(iam.NewRepository(nodes[1]), nil).Create(ctx, input); !errors.Is(err, commonapi.ErrConflict) {
+		t.Fatalf("duplicate tenant: %v", err)
+	}
+	input.Code = "identity-b"
+	second, err := tenants.Create(ctx, input)
+	if err != nil || !second.Initialized || second.ID == first.ID {
+		t.Fatalf("second tenant: %v", err)
+	}
+	org := iam.NewOrganizationService(repo, nil)
+	for _, tenantID := range []int64{first.ID, second.ID} {
+		dept, err := org.CreateDepartment(ctx, iam.CreateDepartmentInput{TenantID: tenantID, ActorPrincipalID: adminID, Code: "Identity_Dept", Name: "Department"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		verifyDigest("SELECT code,code_digest FROM departments WHERE id=?", dept.ID, "identity_dept")
+		group, err := org.CreateProjectGroup(ctx, iam.CreateProjectGroupInput{TenantID: tenantID, ActorPrincipalID: adminID, Code: "Identity_Group", Name: "Group"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		verifyDigest("SELECT code,code_digest FROM project_groups WHERE id=?", group.ID, "identity_group")
+	}
+	if _, err := org.CreateDepartment(ctx, iam.CreateDepartmentInput{TenantID: first.ID, ActorPrincipalID: adminID, Code: "identity_dept", Name: "Duplicate"}); !errors.Is(err, commonapi.ErrConflict) {
+		t.Fatalf("duplicate department: %v", err)
+	}
+	if _, err := org.CreateProjectGroup(ctx, iam.CreateProjectGroupInput{TenantID: first.ID, ActorPrincipalID: adminID, Code: "identity_group", Name: "Duplicate"}); !errors.Is(err, commonapi.ErrConflict) {
+		t.Fatalf("duplicate project group: %v", err)
+	}
+	invites, err := iam.NewTenantInvitationService(repo, iam.NewIdentityService(repo, nil), tokens, iam.TenantInvitationServiceConfig{InvitationTTL: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	invitation := iam.CreateTenantInvitationInput{TenantID: first.ID, CreatedByPrincipalID: adminID, Email: "Identity@example.test"}
+	initial, err := invites.Create(ctx, invitation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const pending = "SELECT normalized_email,pending_email_digest FROM tenant_invitations WHERE id=?"
+	invitation.Email = "identity@example.test"
+	verifyDigest(pending, initial.Invitation.ID, invitation.Email)
+	if _, err := invites.Create(ctx, invitation); !errors.Is(err, commonapi.ErrConflict) {
+		t.Fatalf("pending invitation duplicate: %v", err)
+	}
+	if _, err := invites.Revoke(ctx, first.ID, initial.Invitation.ID, adminID, iam.AuditMetadata{}); err != nil {
+		t.Fatal(err)
+	}
+	next, err := invites.Create(ctx, invitation)
+	if err != nil || next.Invitation.ID == initial.Invitation.ID {
+		t.Fatalf("new invitation: %v", err)
+	}
+	verifyDigest(pending, next.Invitation.ID, invitation.Email)
+	var released int
+	if err := read.Raw("SELECT COUNT(*) FROM tenant_invitations WHERE id=? AND status='revoked' AND pending_email_digest IS NULL", initial.Invitation.ID).Row().Scan(&released); err != nil || released != 1 {
+		t.Fatalf("revoked invitation retained digest: %v", err)
+	}
+	t.Log("one committed account and audit, tenant and scoped organization digests, invitation release and reuse verified")
+	checkRoleRegrant(t, nodes[0], nodes[1], read, first.ID, adminID)
+}
+
+func raceLocalAccount(t *testing.T, first, second *gorm.DB) int64 {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	// Meet inside both transactions before create_iam_user_principal takes
+	// the bootstrap singleton lock. Waiting after that lock would deadlock.
+	var arrived, inserts atomic.Int32
+	ready := make(chan struct{})
+	now := func(ctx context.Context, tx *iam.Repository) (time.Time, error) {
+		if arrived.Add(1) == 2 {
+			close(ready)
+		}
+		select {
+		case <-ready:
+			return tx.CurrentDatabaseTime(ctx)
+		case <-ctx.Done():
+			return time.Time{}, ctx.Err()
+		}
+	}
+	type outcome struct {
+		user *iam.CreatedLocalUser
+		err  error
+	}
+	results := make(chan outcome, 2)
+	for i, db := range []*gorm.DB{first, second} {
+		if err := db.Callback().Create().Before("gorm:create").Register("test:account_overlap", func(tx *gorm.DB) {
+			if _, ok := tx.Statement.Dest.(*iam.LocalAccount); ok {
+				inserts.Add(1)
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		name := []string{" Ｓtraße数据 ", "STRASSE数据"}[i]
+		go func() {
+			user, err := iam.NewIdentityService(iam.NewRepository(db), now).CreateLocalUser(ctx, iam.CreateLocalUserInput{Username: name, Password: rand.Text(), DisplayName: "Identity"})
+			results <- outcome{user, err}
+		}()
+	}
+
+	var id int64
+	conflicts := 0
+	for range 2 {
+		result := <-results
+		if errors.Is(result.err, commonapi.ErrConflict) && result.user == nil {
+			conflicts++
+			continue
+		}
+		if result.err != nil || result.user == nil {
+			t.Errorf("account race: %v", result.err)
+			cancel()
+			continue
+		}
+		id = result.user.PrincipalID
+	}
+	if id <= 0 || conflicts != 1 || inserts.Load() != 2 {
+		t.Fatalf("account winner=%d conflicts=%d attempts=%d", id, conflicts, inserts.Load())
+	}
+	return id
+}
+
+func checkRoleRegrant(t *testing.T, first, second, read *gorm.DB, tenantID, principalID int64) {
+	t.Helper()
+	ctx := t.Context()
+	var membership int64
+	if err := read.Raw("SELECT id FROM tenant_memberships WHERE tenant_id=? AND principal_id=? AND status='active'", tenantID, principalID).Row().Scan(&membership); err != nil {
+		t.Fatal(err)
+	}
+	// Self-assignment requires step-up for high-risk roles. Pick ordinary user
+	// roles from the installed catalog, never alter risk or grant a test role.
+	var roles []int64
+	if err := read.Raw(`SELECT r.id FROM roles r
+ WHERE r.tenant_id IS NULL AND r.status='active' AND r.role_type='tenant_builtin'
+ AND r.role_key<>'tenant.administrator' AND JSON_CONTAINS(r.allowed_scope_types,JSON_QUOTE('tenant'))
+ AND JSON_CONTAINS(r.allowed_principal_types,JSON_QUOTE('user'))
+ AND EXISTS (SELECT 1 FROM role_permissions b JOIN permissions p ON b.permission_id=p.id
+ WHERE b.role_id=r.id AND p.status='active')
+ AND NOT EXISTS (SELECT 1 FROM role_permissions b JOIN permissions p ON b.permission_id=p.id
+ WHERE b.role_id=r.id AND p.status='active' AND p.risk_level IN ('high','critical'))
+ ORDER BY r.id LIMIT 2`).Scan(&roles).Error; err != nil || len(roles) != 2 {
+		t.Fatalf("two low-risk roles required: %v %v", roles, err)
+	}
+	var version int64
+	var initialCreates int
+	if err := read.Raw(`SELECT authorization_version,(SELECT COUNT(*) FROM audit_logs WHERE tenant_id=? AND event_name='iam.tenant_role_assignment.created') FROM principals WHERE id=?`, tenantID, principalID).Row().Scan(&version, &initialCreates); err != nil {
+		t.Fatal(err)
+	}
+	actor, scope := iam.PrincipalTypeUser, iam.ContextTypeTenant
+	audit := iam.AuditMetadata{PrincipalID: &principalID, PrincipalType: &actor, TenantID: &tenantID, ContextType: &scope}
+	issue := func(node *gorm.DB, ids ...int64) ([]iam.ManagedTenantRoleAssignment, error) {
+		return iam.NewTenantRoleService(iam.NewRepository(node), nil).CreateAssignments(ctx, iam.CreateTenantRoleAssignmentsInput{
+			TenantID: tenantID, MembershipID: membership, RoleIDs: ids, ActorPrincipalID: principalID, Reason: "identity integrity check", Audit: audit,
+		})
+	}
+	// Read authorization through the same projection as auth context. The
+	// tenant administrator can have overlapping permissions via other roles.
+	var roleKey string
+	var expected []string
+	if err := read.Raw("SELECT role_key FROM roles WHERE id=?", roles[1]).Row().Scan(&roleKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := read.Raw(`SELECT p.permission_key FROM permissions p JOIN role_permissions b ON b.permission_id=p.id
+ WHERE b.role_id=? AND p.status='active' ORDER BY p.permission_key`, roles[1]).Scan(&expected).Error; err != nil || len(expected) == 0 {
+		t.Fatalf("role permissions: %v", err)
+	}
+	reader := iam.NewRepository(read)
+	check := func(delta int64, activeID int64, revoked int) {
+		active := 0
+		if activeID != 0 {
+			active = 1
+		}
+		t.Helper()
+		var gotVersion int64
+		var gotActive, gotRevoked, other, creates, revokes int
+		err := read.Raw(`SELECT
+  (SELECT authorization_version FROM principals WHERE id=?),
+  (SELECT COUNT(*) FROM role_assignments WHERE tenant_id=? AND principal_id=? AND role_id=? AND status='active'),
+  (SELECT COUNT(*) FROM role_assignments WHERE tenant_id=? AND principal_id=? AND role_id=? AND status='revoked'),
+  (SELECT COUNT(*) FROM role_assignments WHERE tenant_id=? AND principal_id=? AND role_id=?),
+  (SELECT COUNT(*) FROM audit_logs WHERE tenant_id=? AND event_name='iam.tenant_role_assignment.created'),
+  (SELECT COUNT(*) FROM audit_logs WHERE tenant_id=? AND event_name='iam.tenant_role_assignment.revoked')`,
+			principalID, tenantID, principalID, roles[1], tenantID, principalID, roles[1], tenantID, principalID, roles[0], tenantID, tenantID).
+			Row().Scan(&gotVersion, &gotActive, &gotRevoked, &other, &creates, &revokes)
+		if err != nil || gotVersion != version+delta || gotActive != active || gotRevoked != revoked || other != 0 || creates != initialCreates+active+revoked || revokes != revoked {
+			t.Fatalf("version %d want %d active=%d revoked=%d partial=%d audits=%d/%d: %v", gotVersion, version+delta, gotActive, gotRevoked, other, creates, revokes, err)
+		}
+		at, err := reader.CurrentDatabaseTime(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		effective, err := reader.ListEffectiveRoleAssignmentPermissions(ctx, principalID, actor, scope, &tenantID, &membership, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var keys []string
+		for _, row := range effective {
+			if row.RoleKey != roleKey {
+				continue
+			}
+			if activeID == 0 || row.AssignmentID != activeID {
+				t.Fatalf("unexpected effective assignment %d", row.AssignmentID)
+			}
+			keys = append(keys, row.PermissionKey)
+		}
+		if activeID != 0 && !slices.Equal(keys, expected) {
+			t.Fatal("effective permissions differ from catalog")
+		}
+	}
+	check(0, 0, 0)
+	grant, err := issue(first, roles[1])
+	if err != nil || len(grant) != 1 || grant[0].EffectiveState != "effective" {
+		t.Fatalf("grant: %v", err)
+	}
+	check(1, grant[0].ID, 0)
+	// The service inserts in ascending ID order. The second row conflicts
+	// after the first assignment, trigger and audit have executed.
+	var partialAudits int
+	if err := second.Callback().Create().After("gorm:create").Register("test:partial_assignment", func(tx *gorm.DB) {
+		if entry, ok := tx.Statement.Dest.(*iam.AuditLog); ok && entry.EventName == "iam.tenant_role_assignment.created" && tx.Error == nil && tx.RowsAffected == 1 {
+			partialAudits++
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := issue(second, roles...); !errors.Is(err, iam.ErrTenantRoleAssignmentAlreadyExists) || len(got) != 0 {
+		t.Fatalf("batch overlap: %v", err)
+	}
+	if partialAudits != 1 {
+		t.Fatalf("expected one successful audit insert before conflict, got %d", partialAudits)
+	}
+	check(1, grant[0].ID, 0)
+	old := grant[0].ID
+	revoked, err := iam.NewTenantRoleService(iam.NewRepository(second), nil).RevokeAssignment(ctx, iam.RevokeTenantRoleAssignmentInput{TenantID: tenantID, ActorPrincipalID: principalID, AssignmentID: old, Reason: "reissue", Audit: audit})
+	if err != nil || revoked.EffectiveState != "revoked" {
+		t.Fatalf("revoke: %v", err)
+	}
+	check(2, 0, 1)
+	fresh, err := issue(first, roles[1])
+	if err != nil || len(fresh) != 1 || fresh[0].ID == old || fresh[0].EffectiveState != "effective" {
+		t.Fatalf("regrant: %v", err)
+	}
+	check(3, fresh[0].ID, 1)
+	prior, err := iam.NewTenantRoleService(iam.NewRepository(read), nil).GetAssignment(ctx, tenantID, old)
+	if err != nil || prior.EffectiveState != "revoked" || prior.SameScopeActiveAssignmentID == nil || *prior.SameScopeActiveAssignmentID != fresh[0].ID {
+		t.Fatalf("old assignment lost revocation or replacement: %v", err)
+	}
+	t.Logf("assignment %d revoked, replacement %d, version %d -> %d, batch rollback verified", old, fresh[0].ID, version, version+3)
+}
+
+// Both clean installation and resumption must enforce the installed
+// definition -> instance RESTRICT key with the standard runtime grants.
+func verifyRegistryRestrict(t *testing.T, runtime *gorm.DB) {
+	pool, err := runtime.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	tx, err := pool.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	name := "probe-" + uuid.NewString()
+	if _, err := tx.ExecContext(ctx, "INSERT INTO module_definitions(module_name,route_prefix) VALUES (?,?)", name, "/"+name); err != nil {
+		t.Fatal(err)
+	}
+	var id int64
+	if err := tx.QueryRowContext(ctx, "SELECT id FROM module_definitions WHERE module_name=?", name).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO module_runtime_instances
+   (module_definition_id,instance_id,role,last_heartbeat,lease_expires_at,registered_at,host_node_ips)
+   VALUES (?,?,'worker',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,'[]')`, id, uuid.NewString()); err != nil {
+		t.Fatal(err)
+	}
+	const remove = "DELETE FROM module_definitions WHERE id=?"
+	var denied *mysqldriver.MySQLError
+	if _, err := tx.ExecContext(ctx, remove, id); !errors.As(err, &denied) || denied.Number != 1451 {
+		t.Fatalf("expected referenced definition delete to fail with 1451: %v", err)
+	}
+	for _, query := range []string{"DELETE FROM module_runtime_instances WHERE module_definition_id=?", remove} {
+		result, err := tx.ExecContext(ctx, query, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, err := result.RowsAffected(); err != nil || n != 1 {
+			t.Fatalf("expected one row for %s: n=%d err=%v", query, n, err)
+		}
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
 }

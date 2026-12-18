@@ -55,3 +55,64 @@ func TestConnectionInfoScansStringAndBytes(t *testing.T) {
 		t.Fatalf("database = %#v, want gisdb", got)
 	}
 }
+
+func TestStoredJSONReplacesPreviousRow(t *testing.T) {
+	conn := ConnectionInfo{"host": "previous", "port": 3333}
+	if err := conn.Scan([]byte(`{"host":"current"}`)); err != nil || len(conn) != 1 || conn["host"] != "current" {
+		t.Errorf("previous columns survived: %v, %v", conn, err)
+	}
+	if err := conn.Scan(nil); err != nil || conn != nil {
+		t.Errorf("SQL NULL retained fields: %v", err)
+	}
+	raw := JSONString(`{"previous":true}`)
+	if err := raw.Scan(nil); err != nil || raw != "" {
+		t.Errorf("SQL NULL retained JSONString: %v", err)
+	}
+}
+
+func TestStoredJSONNumbers(t *testing.T) {
+	const input = `{"ordinary":42,"fraction":1.25,"engine_id":9007199254740993,"nested":[{"min":-9223372036854775808,"max":9223372036854775807,"decimal":1234567890.1234567891,"zero":0,"null":null}]}`
+	for _, src := range []any{input, []byte(input)} {
+		var m JSONMap
+		if err := m.Scan(src); err != nil {
+			t.Fatal(err)
+		}
+		if m["ordinary"] != float64(42) || m["fraction"] != 1.25 {
+			t.Fatal("ordinary number type changed")
+		}
+		if v, ok := m.GetInt("engine_id"); !ok || int64(v) != 9007199254740993 {
+			t.Errorf("engine_id=%v ok=%v", v, ok)
+		}
+		got, err := m.Clone().Value()
+		if err != nil {
+			t.Fatal(err)
+		}
+		const want = `{"engine_id":9007199254740993,"fraction":1.25,"nested":[{"decimal":1234567890.1234567891,"max":9223372036854775807,"min":-9223372036854775808,"null":null,"zero":0}],"ordinary":42}`
+		if string(got.([]byte)) != want {
+			t.Errorf("numeric round trip: %s", got)
+		}
+		if err := m.Scan(input + " {}"); err == nil {
+			t.Fatal("accepted trailing object")
+		}
+		if err := m.Scan(nil); err != nil || m == nil || len(m) != 0 {
+			t.Fatal("SQL NULL must produce an empty JSONMap")
+		}
+	}
+}
+
+func TestStoredJSONIntBounds(t *testing.T) {
+	var m JSONMap
+	if err := m.Scan(`{"negative":-9007199254740993,"max":9223372036854775807,"overflow":9223372036854775808,"fraction":1.25,"scientific":1.0e3,"plain":1.00}`); err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string]int64{"negative": -9007199254740993, "max": 9223372036854775807, "scientific": 1000, "plain": 1} {
+		if n, ok := m.GetInt(key); !ok || int64(n) != want {
+			t.Errorf("%s=%d ok=%v", key, n, ok)
+		}
+	}
+	for _, key := range []string{"fraction", "overflow"} {
+		if n, ok := m.GetInt(key); ok || n != 0 {
+			t.Errorf("%s became %d ok=%v", key, n, ok)
+		}
+	}
+}

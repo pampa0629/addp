@@ -2,7 +2,12 @@ package mysql
 
 import (
 	"errors"
+	"fmt"
+	driver "github.com/go-sql-driver/mysql"
+	dialect "gorm.io/driver/mysql"
+	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -19,8 +24,34 @@ func TestConnectionConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	parsed := value.(*platformDialector).DSNConfig
-	if parsed.Addr != "[::1]:3306" || parsed.Passwd != cfg.Password || parsed.DBName != cfg.DBName ||
+	// GORM opens the serialized DSN. A charset alone inherits the server's
+	// default collation and does not guarantee binary comparison of literals.
+	_, raw, ok := strings.Cut(value.(*platformDialector).DSN, "?")
+	params, err := url.ParseQuery(raw)
+	if !ok || err != nil || !slices.Equal(params["charset"], []string{"utf8mb4"}) ||
+		params.Has("collation") || !slices.Equal(params["collation_connection"], []string{"'utf8mb4_0900_bin'"}) {
+		t.Fatalf("session charset=%q handshake=%q connection=%q", params["charset"], params["collation"], params["collation_connection"])
+	}
+	parsed, err := driver.ParseDSN(value.(*platformDialector).DSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if params.Get("timeTruncate") != time.Microsecond.String() {
+		t.Errorf("bound time precision = %q, want microseconds", params.Get("timeTruncate"))
+	}
+	d := value.(*platformDialector)
+	options := &gorm.Config{}
+	if err := d.Apply(options); err != nil {
+		t.Fatal(err)
+	}
+	if d.DefaultDatetimePrecision == nil || *d.DefaultDatetimePrecision != 6 {
+		t.Error("automatic timestamps must match DATETIME(6)")
+	}
+	if err != nil || !parsed.ParseTime || !parsed.ClientFoundRows || parsed.Params["time_zone"] != "'Asia/Tokyo'" || params.Get("charset") != "utf8mb4" || parsed.Params["transaction_isolation"] != "'READ-COMMITTED'" {
+		t.Fatal("driver DSN lost time, charset, matched row or isolation settings")
+	}
+	if !parsed.ClientFoundRows || parsed.Addr != "[::1]:3306" || parsed.Passwd != cfg.Password || parsed.DBName != cfg.DBName ||
 		parsed.TLSConfig != "true" || parsed.Timeout != cfg.ConnectTimeout || parsed.Loc.String() != "Asia/Tokyo" {
 		t.Fatal("platform MySQL connection settings changed")
 	}
@@ -56,16 +87,16 @@ func TestPlatformConnectionAgainstMySQL(t *testing.T) {
 	db = db.WithContext(t.Context())
 	check := func(conn *gorm.DB) (int64, error) {
 		var id int64
-		var physicalDB, zone, charset string
+		var physicalDB, zone, charset, collation string
 		var value time.Time
-		err := conn.Raw("SELECT CONNECTION_ID(), DATABASE(), @@SESSION.time_zone, @@SESSION.character_set_connection, CAST('2026-01-01 12:00:00' AS DATETIME)").
-			Row().Scan(&id, &physicalDB, &zone, &charset, &value)
+		err := conn.Raw("SELECT CONNECTION_ID(), DATABASE(), @@SESSION.time_zone, @@SESSION.character_set_connection, @@SESSION.collation_connection, CAST('2026-01-01 12:00:00' AS DATETIME)").
+			Row().Scan(&id, &physicalDB, &zone, &charset, &collation, &value)
 		if err != nil {
 			return 0, err
 		}
-		if physicalDB != name || zone != "Asia/Tokyo" || charset != "utf8mb4" ||
+		if physicalDB != name || zone != "Asia/Tokyo" || charset != "utf8mb4" || collation != "utf8mb4_0900_bin" ||
 			value.Format(time.RFC3339) != "2026-01-01T12:00:00+09:00" {
-			t.Fatalf("session %d database=%q zone=%q charset=%q datetime=%v", id, physicalDB, zone, charset, value)
+			t.Fatalf("session %d database=%q zone=%q charset=%q collation=%q datetime=%v", id, physicalDB, zone, charset, collation, value)
 		}
 		return id, nil
 	}
@@ -121,6 +152,48 @@ func TestPlatformConnectionAgainstMySQL(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDeploymentProductAndConnectionDefaults(t *testing.T) {
+	t.Setenv("TZ", "Asia/Shanghai")
+	for _, provider := range []string{"mysql", "oceanbase"} {
+		d, err := dialector(database.Config{DBName: "system", Host: "db", Port: "2883"}, provider)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d.matches(provider) {
+			t.Fatal("accepted an empty server version")
+		}
+		params := d.DSNConfig.Params
+		if params["transaction_isolation"] != "'READ-COMMITTED'" || params["time_zone"] != "'Asia/Shanghai'" {
+			t.Fatal(params)
+		}
+		if (params["ob_read_consistency"] == "3") != (provider == "oceanbase") {
+			t.Fatal(params)
+		}
+		for product, version := range map[string]string{"mysql": "8.0.46", "oceanbase": "5.7.25-OceanBase_CE-v4.4.2.1"} {
+			d.ServerVersion = version
+			if d.matches(provider) != (provider == product) {
+				t.Fatalf("server %s, deployment %s", version, provider)
+			}
+		}
+	}
+}
+
+func TestNowaitConflict(t *testing.T) {
+	for _, version := range []string{"8.0.46", "5.7.25-OceanBase_CE-v4.4.2.1"} {
+		db := &gorm.DB{Config: &gorm.Config{Dialector: &platformDialector{&dialect.Dialector{Config: &dialect.Config{ServerVersion: version}}}}}
+		for _, code := range []uint16{3572, 1205, 1213, 1062, 2013} {
+			err := fmt.Errorf("lock: %w", &driver.MySQLError{Number: code})
+			want := code == 3572 || (code == 1205 && version != "8.0.46")
+			if IsNowaitConflict(db, err) != want {
+				t.Errorf("version %s code %d want busy=%v", version, code, want)
+			}
+		}
+		if IsNowaitConflict(db, nil) || IsNowaitConflict(db, errors.New("Error 1205")) {
+			t.Error("unexpected NOWAIT conflict")
+		}
 	}
 }
 

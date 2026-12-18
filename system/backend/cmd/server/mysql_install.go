@@ -26,7 +26,7 @@ func prepareDatabase(target string, output io.Writer, requireCompleteHistory boo
 		return fmt.Errorf("expected database owner common or system")
 	}
 	provider := commonConfig.GetEnv("ADDP_INFRA_DATABASE_PROVIDER", "postgres")
-	if provider == "mysql" {
+	if database.UsesMySQLDialect(provider) {
 		if requireCompleteHistory {
 			return errors.New("--require-complete-history applies to PostgreSQL System migration checksums")
 		}

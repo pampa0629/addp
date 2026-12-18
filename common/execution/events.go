@@ -281,7 +281,9 @@ func (r *TaskExecutionRepository) ListEvents(ctx context.Context, executionID st
 		return nil, err
 	}
 	page := &EventPage{Items: []Event{}, RetainedAfter: time.Now().UTC().Add(-EventRetention)}
-	err := r.db.Session(&gorm.Session{NewDB: true}).WithContext(ctx).Where("execution_id = ? AND tenant_id = ? AND id > ? AND occurred_at >= ?", executionID, tenantID, after, page.RetainedAfter).Order("id ASC").Limit(limit + 1).Find(&page.Items).Error
+	// The actor predicates belong to task_executions only. Keep the current
+	// transaction and context while starting a clean event query.
+	err := r.db.Session(&gorm.Session{NewDB: true, Context: ctx}).Where("execution_id = ? AND tenant_id = ? AND id > ? AND occurred_at >= ?", executionID, tenantID, after, page.RetainedAfter).Order("id ASC").Limit(limit + 1).Find(&page.Items).Error
 	if err != nil {
 		return nil, err
 	}

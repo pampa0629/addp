@@ -43,3 +43,19 @@ func TestIsTOTPCodeFormat(t *testing.T) {
 		})
 	}
 }
+
+func TestOfflineCredentialScope(t *testing.T) {
+	for _, provider := range []string{"mysql", "postgres", "oceanbase"} {
+		t.Setenv("ADDP_INFRA_DATABASE_PROVIDER", provider)
+		t.Setenv("ADDP_DATABASE_BOOTSTRAP_USER", "offline")
+		t.Setenv("ADDP_DATABASE_BOOTSTRAP_PASSWORD", "fixture")
+		want := "offline bootstrap credentials require OceanBase"
+		if provider == "oceanbase" {
+			t.Setenv("ADDP_DATABASE_BOOTSTRAP_PASSWORD", "")
+			want = "OceanBase requires dedicated ADDP_DATABASE_BOOTSTRAP credentials"
+		}
+		if db, err := openBootstrapDatabase(); db != nil || err == nil || err.Error() != want {
+			t.Fatalf("provider %s: %v", provider, err)
+		}
+	}
+}

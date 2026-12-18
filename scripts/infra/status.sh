@@ -52,8 +52,8 @@ KAFKA_PORT=$(get_port "$broker" 9092 || true)
 KAFKA_CONNECT_PORT=$(get_port kafka-connect 8083 || true)
 FALKORDB_PORT=$(get_port falkordb 6379 || true)
 
-if [[ "${ADDP_INFRA_DATABASE_PROVIDER:-postgres}" == mysql ]]; then
-  echo "- MySQL 平台库为外置实例 (${ADDP_MYSQL_HOST:-未配置}:${ADDP_MYSQL_PORT:-未配置})"
+if [[ "${ADDP_INFRA_DATABASE_PROVIDER:-postgres}" == mysql || "${ADDP_INFRA_DATABASE_PROVIDER:-postgres}" == oceanbase ]]; then
+  echo "- $ADDP_INFRA_DATABASE_PROVIDER 平台库为外置实例 (${ADDP_MYSQL_HOST:-未配置}:${ADDP_MYSQL_PORT:-未配置})"
 else
   PG_PORT=$(get_port postgres 5432 || true)
   printf "%s" "- PostgreSQL (localhost:${PG_PORT}):  "

@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	platformmysql "github.com/addp/common/infra/database/mysql"
 	"github.com/addp/meta/internal/models"
 	"gorm.io/gorm"
 )
@@ -64,7 +65,7 @@ func composeNodeFullName(name string, parent *models.MetaNode, separator string)
 }
 
 // UpsertNode 创建或更新节点
-// 使用 (tenant_id, engine_id, parent_node_id, name) 作为唯一标识（不包含 node_type）
+// 同租户、引擎和节点类型下，按显式全名或父节点和名称确认身份。
 func (r *ScanRepository) UpsertNode(
 	tenantID, engineID uint,
 	parent *models.MetaNode,
@@ -85,21 +86,24 @@ func (r *ScanRepository) UpsertNode(
 	// 查询现有节点（包括软删除的记录）
 	// 显式 full_name 表示调用方已经给出资源语义路径，优先用它做幂等键。
 	// 这能覆盖 NFS 根节点显示名变化（"" -> "."）后刷新出两套相同目录树的问题。
-	query := r.db.Unscoped().Where("engine_id = ? AND tenant_id = ? AND node_type = ?", engineID, tenantID, nodeType)
-	if fullName != nil {
-		query = query.Where("full_name = ?", *fullName)
-	} else {
-		query = query.Where("name = ?", name)
-	}
-	if parentID == nil {
-		query = query.Where("parent_node_id IS NULL")
-	} else if fullName == nil {
-		query = query.Where("parent_node_id = ?", *parentID)
-	}
+	find := func(db *gorm.DB) (models.MetaNode, error) {
+		query := db.Where("engine_id = ? AND tenant_id = ? AND node_type = ?", engineID, tenantID, nodeType)
+		if fullName != nil {
+			query = query.Where("full_name = ?", *fullName)
+		} else {
+			query = query.Where("name = ?", name)
+		}
+		if parentID == nil {
+			query = query.Where("parent_node_id IS NULL")
+		} else if fullName == nil {
+			query = query.Where("parent_node_id = ?", *parentID)
+		}
 
-	var node models.MetaNode
-	err := query.First(&node).Error
-
+		var node models.MetaNode
+		err := query.First(&node).Error
+		return node, err
+	}
+	node, err := find(r.db.Unscoped())
 	if err == gorm.ErrRecordNotFound {
 		// 创建新节点
 		node = models.MetaNode{
@@ -121,31 +125,31 @@ func (r *ScanRepository) UpsertNode(
 			node.Attributes = attrs
 		}
 
-		if err := r.db.Create(&node).Error; err != nil {
-			if !errors.Is(err, gorm.ErrDuplicatedKey) {
+		insertErr := r.db.Create(&node).Error
+		if insertErr == nil {
+			node.Path = composeNodePath(node.ID, parent)
+			if err := r.db.Model(&node).Updates(map[string]interface{}{"path": node.Path, "full_name": node.FullName}).Error; err != nil {
 				return nil, err
 			}
-			if existing, findErr := r.findNodeBySemanticOrHierarchy(tenantID, engineID, parentID, nodeType, name, fullName); findErr == nil {
-				node = *existing
-			} else {
-				return nil, err
-			}
+			return &node, nil
 		}
 
-		// 更新 path 和 full_name
-		path := composeNodePath(node.ID, parent)
-		update := map[string]interface{}{
-			"path":      path,
-			"full_name": node.FullName,
+		// 进程内互斥不能覆盖其他 Worker。冲突后只重读相同身份的活跃节点。
+		hierarchyKey := "uq_meta_node_root"
+		if parentID != nil {
+			hierarchyKey = "uq_meta_node_child"
 		}
-		node.Path = path
-
-		if err := r.db.Model(&node).Updates(update).Error; err != nil {
-			return nil, err
+		if !errors.Is(insertErr, gorm.ErrDuplicatedKey) &&
+			!platformmysql.IsDuplicateKey(insertErr, "meta_node", hierarchyKey) &&
+			!platformmysql.IsDuplicateKey(insertErr, "meta_node", "uq_meta_node_full_name") {
+			return nil, insertErr
 		}
-
-		return &node, nil
-	} else if err != nil {
+		node, err = find(r.db)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, insertErr
+		}
+	}
+	if err != nil {
 		return nil, err
 	}
 
@@ -201,31 +205,6 @@ func (r *ScanRepository) UpsertNode(
 		}
 	}
 
-	return &node, nil
-}
-
-func (r *ScanRepository) findNodeBySemanticOrHierarchy(
-	tenantID, engineID uint,
-	parentID *uint,
-	nodeType, name string,
-	fullName *string,
-) (*models.MetaNode, error) {
-	query := r.db.Unscoped().Where("engine_id = ? AND tenant_id = ? AND node_type = ?", engineID, tenantID, nodeType)
-	if fullName != nil {
-		query = query.Where("full_name = ?", *fullName)
-	} else {
-		query = query.Where("name = ?", name)
-	}
-	if parentID == nil {
-		query = query.Where("parent_node_id IS NULL")
-	} else if fullName == nil {
-		query = query.Where("parent_node_id = ?", *parentID)
-	}
-
-	var node models.MetaNode
-	if err := query.First(&node).Error; err != nil {
-		return nil, err
-	}
 	return &node, nil
 }
 
