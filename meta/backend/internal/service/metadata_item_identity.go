@@ -144,6 +144,13 @@ func projectMetadataAuthorizationFacts(lookup metadataNodeLookup, item models.Me
 	}
 	facts.BoundaryHash = &hash
 	facts.BasisState = authorizationfacts.AuthorizationBasisComplete
+	if plugin.IsExactTopicPath(target) && len(identity) == 0 && m.DataType == "unknown" {
+		b, err := authorizationfacts.NativeCandidateBinding(target)
+		if err != nil {
+			return err
+		}
+		facts.TopicRead = &b
+	}
 	if plugin.IsExactKeyspacePath(target) && len(identity) == 0 && m.DataType == "key_value" {
 		b, err := authorizationfacts.NativeCandidateBinding(target)
 		if err != nil {

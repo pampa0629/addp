@@ -220,9 +220,9 @@ func (r *PreviewResolver) PreviewWithQueryExecutor(ctx context.Context, req *Pre
 	if err != nil {
 		return nil, err
 	}
-	if (providerReq.EnginePlugin.Type() == "mongodb" && req.ItemType == plugin.EngineCatalogTermCollection) || providerReq.EnginePlugin.Type() == "redis" {
+	if (providerReq.EnginePlugin.Type() == "mongodb" && req.ItemType == plugin.EngineCatalogTermCollection) || providerReq.EnginePlugin.Type() == "redis" || providerReq.EnginePlugin.Type() == "kafka" {
 		// The locator selects the cursor, while Meta selects the protection
-		// rules. Both must refer to the same collection or keyspace.
+		// rules. Both must refer to the same collection, keyspace or topic.
 		item := req.MetaItem
 		provider, ok := providerReq.EnginePlugin.(plugin.EngineCatalogModelProvider)
 		if !ok {

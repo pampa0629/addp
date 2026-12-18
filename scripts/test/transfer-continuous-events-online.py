@@ -4314,6 +4314,26 @@ def verify_kafka_dlq_online(client, foreign, tenant, task_id, other_task_id, exe
             'other_task_list_empty_and_detail_denied': True, 'foreign_list_and_detail_denied': True}
 
 
+class TransferTopicGrants(REGISTRATION.ExactRecordGrants):
+    # This consumer has transfer.task.execute, never Manager preview permission.
+    read_check_path = '/api/v1/system/engine-access/read-checks/transfer-topic'
+
+
+def prepare_topic_source(grants, mutate, engine):
+    scan = mutate(grants.authorizer, '/api/v1/meta/scan/run/manual',
+                  {'engine_id': engine, 'scan_depth': 'deep', 'trigger_type': 'manual', 'force': True}, (201,))
+    scan_id = canonical_uuid(scan.get('execution_id'))
+
+    def ready():
+        item = grants.authorizer.request('GET', f'/api/v1/meta/executions/{scan_id}', (200,)).payload
+        require(item.get('triggered_by') == int(grants.operator), 'Kafka source scan lost its preparing User')
+        require(item.get('status') not in {'failed', 'cancelled', 'timeout'}, 'Kafka topic scan failed')
+        return item.get('status') == 'success'
+
+    until(ready)
+    grants.grant(engine, None, 'continuous_events', 'topic', namespace_term='service')
+
+
 def run_suite(client, denied, foreign, peer, reader, admin, login, tenant, run_id, pg, kafka, report, checkpoint, faults, *, preparer):
     report.update(schema_version='addp.online-suite/v1', suite=SUITE, run_id=run_id, tenant_id=str(tenant),
                   result='failed', checks=[], resources=[], executions=[], cleanup='not_started',
@@ -4323,6 +4343,7 @@ def run_suite(client, denied, foreign, peer, reader, admin, login, tenant, run_i
     continuous_case = os.environ.get('ADDP_ONLINE_CONTINUOUS_CASE', 'full')
     hard_task = None
     graceful = None
+    topic_grants = None
     source_grants = []
 
     def grant_source(names, expires_at=None):
@@ -4442,6 +4463,10 @@ def run_suite(client, denied, foreign, peer, reader, admin, login, tenant, run_i
             'ancestor_nodes_verified': len(boundary['ancestors']), 'scans': [], 'target_only_verified': False}
         def target_scan(kind, fields={'id', 'label'}):
             return wait_target_scan(pg, tenant, f'continuous_{kind}_target', fields, boundary)
+        if continuous_case in {'full', 'infra-broker-dlq'}:
+            topic_grants = TransferTopicGrants(preparer, client, tenant, action='read',
+                                               scan_preparation=True, cdc_target_approval=True)
+            prepare_topic_source(topic_grants, mutate, kafka)
         if continuous_case == 'infra-broker-dlq':
             report['infra_broker_dlq'] = {'provider': os.environ['ADDP_INFRA_MESSAGE_PROVIDER'],
                                           'source_commit': os.environ['GITHUB_SHA'],
@@ -4806,7 +4831,11 @@ def run_suite(client, denied, foreign, peer, reader, admin, login, tenant, run_i
         else:
             clean = cleanup_owned_tasks(client, tasks, mutate, report, checkpoint, hard_task=hard_task, graceful=graceful)
         try:
-            revoke_sources()
+            try:
+                revoke_sources()
+            finally:
+                if topic_grants is not None:
+                    topic_grants.cleanup()
         except Exception:
             report.update(cleanup='failed')
             checkpoint()

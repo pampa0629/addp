@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/addp/common/client"
 	commonExecution "github.com/addp/common/execution"
 	"github.com/addp/common/infra/database"
 	commonModels "github.com/addp/common/models"
@@ -656,6 +657,14 @@ func (r *RuntimeLeaseRepository) finish(ctx context.Context, claim RuntimeLeaseC
 			if task.DesiredState != models.TaskDesiredStateStopped {
 				taskStatus = models.TaskStatusBlocked
 			}
+		}
+		// A new operator must explicitly resume after losing topic access.
+		// Preserve a concurrent user stop and the last committed partition positions.
+		if task.DesiredState == models.TaskDesiredStateRunning && stopReason == client.ErrTopicReadDenied.Error() {
+			if err := tx.Model(&task).Updates(map[string]any{"desired_state": models.TaskDesiredStatePaused, "status": models.TaskStatusIdle, "last_execution_status": status}).Error; err != nil {
+				return err
+			}
+			return complete()
 		}
 		if task.DesiredState == models.TaskDesiredStateRunning && stopReason != "schema_change_blocked" {
 			recoveryReason := ""

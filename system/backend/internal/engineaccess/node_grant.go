@@ -39,7 +39,7 @@ func (s *Service) ListAuthorizationNodes(ctx context.Context, actor Actor, engin
 			if err != nil {
 				return err
 			}
-			leafOnly = authorizationfacts.ServerHasDirectItems(engine.EngineType)
+			leafOnly = authorizationfacts.RootHasDirectItems(engine.EngineType)
 			if leafOnly {
 				if !authorizationfacts.NodeIdentityMatchesEngine(engine.EngineType, query.Target) {
 					return commonapi.ErrBadRequest

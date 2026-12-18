@@ -138,6 +138,9 @@ func main() {
 				return operation(writeCtx, approvedVersion)
 			})
 		},
+		CheckTopicRead: func(ctx context.Context, claim repository.RuntimeLeaseClaim, source planner.ContinuousSourcePlan) error {
+			return systemRuntimeClient.WithTenantID(claim.Task.TenantID).CheckTransferTopicExecution(ctx, commonClient.TransferTopicReadRequest{Target: source.Path, EngineVersion: source.EngineVersion, ExecutionID: claim.Execution.ExecutionID, OwnerInstanceID: claim.Lease.OwnerInstanceID, FencingToken: claim.Lease.FencingToken})
+		},
 		CheckCDCSource: func(ctx context.Context, tenant, engine uint, expected commonClient.CDCSourceCheck) error {
 			return systemRuntimeClient.WithTenantID(tenant).CheckCDCSource(ctx, engine, expected)
 		},

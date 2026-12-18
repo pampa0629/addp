@@ -3158,8 +3158,17 @@ const docTemplatetransfer = `{
                             }
                         }
                     },
+                    "401": {
+                        "description": "用户凭据无效 | Invalid user credential",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
                     "403": {
-                        "description": "需要当前租户用户身份 | Current tenant User identity required",
+                        "description": "需要当前租户用户身份及源主题读取权 | Current tenant user and source topic read access required",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -3195,7 +3204,7 @@ const docTemplatetransfer = `{
                         }
                     },
                     "503": {
-                        "description": "回放运行时不可用 | Replay runtime unavailable",
+                        "description": "授权服务或回放运行时不可用 | Authorization service or replay runtime unavailable",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {

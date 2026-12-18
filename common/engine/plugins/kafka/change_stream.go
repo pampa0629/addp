@@ -106,6 +106,12 @@ func (p *KafkaPlugin) OpenChangeStream(ctx context.Context, connInfo plugin.Conn
 		client.Close()
 		return nil, fmt.Errorf("open kafka change stream: %w", err)
 	}
+	if !strict {
+		if err := requireBusinessTopic(ctx, kadm.NewClient(client), topic); err != nil {
+			client.Close()
+			return nil, err
+		}
+	}
 	if err := validateKafkaStartPositions(ctx, client, topic, opts.CommittedPositions, strict); err != nil {
 		client.Close()
 		return nil, err

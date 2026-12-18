@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/addp/common/client"
 	commonExecution "github.com/addp/common/execution"
 	"github.com/addp/transfer/internal/models"
 	"github.com/addp/transfer/internal/planner"
@@ -274,6 +275,10 @@ func (s *Supervisor) finishSession(claim repository.RuntimeLeaseClaim, err error
 				errorCode = err.Error()
 			}
 			switch {
+			case errors.Is(err, client.ErrTopicReadDenied):
+				stopReason, errorCode, errorMessage = client.ErrTopicReadDenied.Error(), client.ErrTopicReadDenied.Error(), client.ErrTopicReadDenied.Error()
+			case errors.Is(err, client.ErrTopicReadUnavailable):
+				errorCode, errorMessage = client.ErrTopicReadUnavailable.Error(), client.ErrTopicReadUnavailable.Error()
 			case errors.Is(err, errTargetConnection):
 				errorCode, errorMessage = errTargetConnection.Error(), errTargetConnection.Error()
 			case errors.Is(err, ErrTargetChanged):

@@ -363,3 +363,28 @@ func ValidIndexName(name string) bool {
 	return name != "" && len(name) <= 255 && utf8.ValidString(name) && !strings.ContainsAny(name[:1], "._-+") &&
 		!strings.ContainsAny(name, "*?,:/\\#% \"<>|") && strings.IndexFunc(name, func(c rune) bool { return c < 32 || c == 127 }) < 0 && name == strings.ToLower(name)
 }
+
+// TopicItemPath preserves dotted Kafka names as a single catalog leaf.
+func TopicItemPath(id uint, name string) EngineCatalogPath {
+	return EngineCatalogPath{EngineID: id, Version: EngineCatalogPathVersion, Segments: []EngineCatalogSegment{
+		{Term: EngineCatalogTermService, Kind: EngineCatalogTermService}, {Term: "topic", Kind: "topic", Name: name},
+	}}
+}
+
+func IsExactTopicPath(p EngineCatalogPath) bool {
+	if p.EngineID == 0 || p.Version != EngineCatalogPathVersion || len(p.Segments) != 2 ||
+		p.Segments[0] != (EngineCatalogSegment{Term: EngineCatalogTermService, Kind: EngineCatalogTermService}) ||
+		p.Segments[1].Term != "topic" || p.Segments[1].Kind != "topic" {
+		return false
+	}
+	name := p.Segments[1].Name
+	if name == "" || name == "." || name == ".." || len(name) > 249 {
+		return false
+	}
+	for _, c := range name {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
