@@ -54,7 +54,9 @@ func semanticDiscovery(t *testing.T) *OperatorDiscoveryService {
 		review.Parameters = append(review.Parameters, models.ParameterDescriptor{Name: "candidates", Type: "vector", ParamType: "input", Required: true})
 		save.Name, save.ID = "candidate_save", "candidate_save"
 		save.Parameters = []models.ParameterDescriptor{{Name: "reviewed", Type: "vector", ParamType: "input", Required: true}, access}
-		return append(ops, instance, load, review, save), nil
+		detection := instance
+		detection.Name, detection.ID = "oriented_object_detect", "oriented_object_detect"
+		return append(ops, instance, detection, load, review, save), nil
 	}
 	return discovery
 }
@@ -134,8 +136,16 @@ func TestInstanceMultiViewRequiresBooleanAndInstanceOperation(t *testing.T) {
 	}
 }
 
+func configureDetection(nodes []map[string]any) {
+	nodes[1]["operator"] = "oriented_object_detect"
+	nodes[2]["operator"] = "candidate_save"
+	save := nodes[2]["params"].(map[string]any)
+	save["reviewed"], save["target_name"] = save["input_raster"], "vehicles.geojson"
+	delete(save, "input_raster")
+}
+
 func TestSemanticOrchestrationInputs(t *testing.T) {
-	for _, op := range []string{"semantic_segment", "instance_segment"} {
+	for _, op := range []string{"semantic_segment", "instance_segment", "oriented_object_detect"} {
 		t.Run(op, func(t *testing.T) { testOrchestrationInputs(t, op) })
 	}
 }
@@ -146,8 +156,15 @@ func testOrchestrationInputs(t *testing.T, op string) {
 	def := semanticDAG()
 	nodes, _ := workflowTasksFromInterface(def["tasks"])
 	nodes[1]["operator"] = op
-	if op == "instance_segment" {
+	if op == "oriented_object_detect" || op == "instance_segment" {
 		nodes[1]["params"].(map[string]any)["multi_view"] = true
+	}
+	if op == "oriented_object_detect" {
+		configureDetection(nodes)
+		req, err := segmentationFromDAG(def)
+		if err != nil || !req.detection || req.instance {
+			t.Fatal(req, err)
+		}
 	}
 	contract, err := d.WorkflowExecutionContractForTenant(ctx, 12, def, 7, true)
 	if err != nil {
@@ -170,7 +187,7 @@ func testOrchestrationInputs(t *testing.T, op string) {
 			firstTaskParams(t, got.Workflow)["locator"] != tc.want || firstTaskParams(t, def)["locator"] != saved {
 			t.Fatal(got, err)
 		}
-		if op == "instance_segment" {
+		if op == "oriented_object_detect" || op == "instance_segment" {
 			resolved, _ := workflowTasksFromInterface(got.Workflow["tasks"])
 			if resolved[1]["params"].(map[string]any)["multi_view"] != true {
 				t.Fatal("saved multi_view setting lost")
@@ -225,6 +242,23 @@ func TestSemanticAccessPlans(t *testing.T) {
 	if !strings.Contains(string(raw), "/data/results/mask.tif") || !strings.Contains(string(raw), "/data/image.tif") {
 		t.Fatal(string(raw))
 	}
+	detection := semanticDAG()
+	steps, _ := workflowTasksFromInterface(detection["tasks"])
+	configureDetection(steps)
+	detected, targets, err := svc.preprocessWorkflowParamsWithTargets(t.Context(), 7, "ai_workflow", detection)
+	if err != nil || len(targets) != 1 || targets[0].WriteMode != "create" {
+		t.Fatal(targets, err)
+	}
+	raw, _ = json.Marshal(detected)
+	if !strings.Contains(string(raw), "/data/results/vehicles.geojson") || !strings.Contains(string(raw), `"format":"geojson"`) {
+		t.Fatal(string(raw))
+	}
+	mixed := reviewDAG()
+	extra, _ := workflowTasksFromInterface(mixed["tasks"])
+	configureDetection(extra)
+	if _, err := segmentationFromDAG(mixed); err == nil {
+		t.Fatal("accepted extra candidate source in detection")
+	}
 	review := reviewDAG()
 	nodes, _ := workflowTasksFromInterface(review["tasks"])
 	nodes[3]["params"].(map[string]any)["locator"] = "addp://engine/1/path/candidates.geojson?type=file"
@@ -260,8 +294,9 @@ func TestSemanticAccessPlans(t *testing.T) {
 }
 
 type semanticQueueTest struct {
-	item    execution.TaskExecution
-	binding inference.SemanticExecution
+	operation string
+	item      execution.TaskExecution
+	binding   inference.SemanticExecution
 }
 
 func (q *semanticQueueTest) FreezeSemantic(_ context.Context, _ execution.Lease, b inference.SemanticExecution) error {
@@ -272,7 +307,7 @@ func (q *semanticQueueTest) SemanticAttempt(context.Context, uint, string) (*exe
 	return &q.item, q.binding, nil
 }
 func (q *semanticQueueTest) ResolveProfileAtRuntime(_ context.Context, req inference.ResolveProfileRequest) (*inference.ResolveProfileResponse, string, error) {
-	if req.Operation != "semantic_segment" || req.Modality != "image" || req.TenantID != 7 {
+	if req.Operation != q.operation || req.Modality != "image" || req.TenantID != 7 {
 		return nil, "", errSemanticBinding
 	}
 	return &inference.ResolveProfileResponse{SchemaVersion: inference.SchemaVersion, ModelProfileID: req.ModelProfileID, ProfileVersion: 2, DeploymentID: "cpu"}, "http://inference:8191", nil
@@ -282,7 +317,7 @@ func TestSemanticLiveOwner(t *testing.T) {
 	id, token := uuid.New(), uuid.NewString()
 	actor, membership, version, auth := int64(22), int64(23), int64(4), int64(12)
 	until := time.Now().Add(time.Hour)
-	q := &semanticQueueTest{item: execution.TaskExecution{TenantID: 7, ExecutionID: id.String(), Module: "develop", Source: "develop", TaskType: "workflow", TriggerType: "manual", ExecutionBoundary: "bounded", Status: "running", Attempt: 2, LeaseToken: &token, LeaseExpiresAt: &until, ExecutionAuthorizationID: &auth, AuthorizationExpiresAt: &until, ActorPrincipalID: &actor, ActorTenantMembershipID: &membership, IssuedAuthorizationVersion: &version, ExecutionConfig: models.JSONMap{"engine_id": 5, "content": map[string]any{"workflow_definition": semanticDAG()}}}}
+	q := &semanticQueueTest{operation: inference.OperationSemanticSegment, item: execution.TaskExecution{TenantID: 7, ExecutionID: id.String(), Module: "develop", Source: "develop", TaskType: "workflow", TriggerType: "manual", ExecutionBoundary: "bounded", Status: "running", Attempt: 2, LeaseToken: &token, LeaseExpiresAt: &until, ExecutionAuthorizationID: &auth, AuthorizationExpiresAt: &until, ActorPrincipalID: &actor, ActorTenantMembershipID: &membership, IssuedAuthorizationVersion: &version, ExecutionConfig: models.JSONMap{"engine_id": 5, "content": map[string]any{"workflow_definition": semanticDAG()}}}}
 	engine := models.Engine{ID: 5, EngineType: "ai_workflow", IsBuiltin: true, LifecycleState: "active", ConnectionStatus: "online", RuntimeRegistrar: "addp-ai-workflow", ConnectionVersion: 8}
 	revoked := false
 	system := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -364,6 +399,26 @@ func TestSemanticLiveOwner(t *testing.T) {
 	if _, err := s.semantic.Read(ctx, 7, id.String()); err != nil {
 		t.Fatal(err)
 	}
+	configureDetection(nodes)
+	deny(7)
+	q.operation = inference.OperationOrientedDetection
+	detection, err := segmentationFromDAG(def)
+	if err != nil {
+		t.Fatal(err)
+	}
+	detected, err := s.bindSemantic(ctx, resolver, &engine, detection, def)
+	if err != nil || !detected.Detection || detected.Instance || detected.DispatchSHA256 == bound.DispatchSHA256 {
+		t.Fatal(detected, err)
+	}
+	q.binding.Detection = false
+	deny(7)
+	q.binding.Detection = true
+	if _, err := s.semantic.Read(ctx, 7, id.String()); err != nil {
+		t.Fatal(err)
+	}
+	// Restore the segmentation attempt to retain the trigger and revocation checks below.
+	q.item.ExecutionConfig["content"].(map[string]any)["workflow_definition"] = semanticDAG()
+	q.binding = *bound
 	q.item.TriggerType = "scheduled"
 	deny(7)
 	q.item.TriggerType = "manual"

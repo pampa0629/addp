@@ -46,8 +46,8 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 		t.Fatalf("LoadRepositoryAuthorizationCatalog() error = %v", err)
 	}
 	descriptors := report.Permissions
-	if len(descriptors) != 575 {
-		t.Fatalf("descriptor count = %d, want 575", len(descriptors))
+	if len(descriptors) != 578 {
+		t.Fatalf("descriptor count = %d, want 578", len(descriptors))
 	}
 	for _, descriptor := range descriptors {
 		if strings.HasPrefix(descriptor.Key, "system.infra_configuration.") &&
@@ -217,10 +217,10 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 	assertRepositoryRolePermissions(t, roles, "platform.ai_workflow_runtime", []string{"system.runtime_registry.update"})
 	assertRepositoryRolePrincipalTypes(t, roles, "tenant.ai_workflow_runtime", []string{"service_principal"})
 	assertRepositoryRoleScopes(t, roles, "tenant.ai_workflow_runtime", []string{"tenant"})
-	assertRepositoryRolePermissions(t, roles, "tenant.ai_workflow_runtime", []string{"inference.semantic_segment.execute"})
+	assertRepositoryRolePermissions(t, roles, "tenant.ai_workflow_runtime", []string{"inference.oriented_detection.execute", "inference.semantic_segment.execute"})
 	assertRepositoryRolePrincipalTypes(t, roles, "tenant.inference_runtime", []string{"service_principal"})
 	assertRepositoryRoleScopes(t, roles, "tenant.inference_runtime", []string{"tenant"})
-	assertRepositoryRolePermissions(t, roles, "tenant.inference_runtime", []string{"develop.semantic_execution.read"})
+	assertRepositoryRolePermissions(t, roles, "tenant.inference_runtime", []string{"develop.detection_execution.read", "develop.semantic_execution.read"})
 	if len(roles) != 84 {
 		t.Fatalf("role count = %d, want 84", len(roles))
 	}
@@ -573,6 +573,7 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 	assertRepositoryRolePrincipalTypes(t, roles, "tenant.develop_runtime", []string{"service_principal"})
 	assertRepositoryRolePermissions(t, roles, "tenant.develop_runtime", []string{
 		"audit.tenant_event.create",
+		"inference.detection_profile.read",
 		"inference.semantic_profile.read",
 		"meta.catalog.read",
 		"meta.lineage.create",

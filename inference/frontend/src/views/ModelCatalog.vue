@@ -23,7 +23,7 @@
             <template v-if="isCPU(row.provider)">
               <div v-if="!row.verification" class="secondary">{{ t('inference.catalog.unverified') }}</div>
               <template v-else>
-                <div class="secondary">{{ t('inference.catalog.verified') }}</div>
+                <div class="secondary">{{ t(row.verification.oriented_detection ? 'inference.catalog.verifiedDetection' : 'inference.catalog.verified') }}</div>
                 <div v-if="row.verification.instance_markers">{{ t('inference.catalog.instance') }}</div>
                 <div v-if="row.verification.building_foreground">{{ t('inference.catalog.building') }}</div>
               </template>
@@ -74,7 +74,7 @@ const props = defineProps({
 const { t, te } = useI18n()
 const search = ref('')
 const operation = ref('all')
-const operations = ['chat', 'embedding', 'rerank', 'segmentation', 'semantic_segment']
+const operations = ['chat', 'embedding', 'rerank', 'segmentation', 'semantic_segment', 'oriented_detection']
 function operationLabel(op) {
   const key = 'inference.catalog.operations.' + op
   return te(key) ? t(key) : op
@@ -94,7 +94,8 @@ const catalog = computed(() => {
   }
   return props.deployments.map(item => {
     const provider = services.get(item.provider_connection_id)
-    const verification = item.verified_cpu?.digest === item.upstream_model ? item.verified_cpu : null
+    const verification = item.verified_cpu?.digest === item.upstream_model &&
+      Boolean(item.verified_cpu?.oriented_detection) === item.operations?.includes('oriented_detection') ? item.verified_cpu : null
     return { ...item, provider, verification, configState: configState(provider, item), profiles: profiles.get(item.id) || [] }
   })
 })

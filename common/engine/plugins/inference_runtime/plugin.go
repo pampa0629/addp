@@ -63,7 +63,9 @@ func (p *Plugin) Chat(ctx context.Context, connInfo plugin.ConnectionInfo, req c
 func (p *Plugin) ResolveProfile(ctx context.Context, connInfo plugin.ConnectionInfo, req commoninference.ResolveProfileRequest) (*commoninference.ResolveProfileResponse, error) {
 	var response commoninference.ResolveProfileResponse
 	path := "/api/v1/inference/internal/profiles/resolve"
-	if req.Operation == commoninference.OperationSemanticSegment {
+	if req.Operation == commoninference.OperationOrientedDetection {
+		path = "/api/v1/inference/internal/detection/profiles/resolve"
+	} else if req.Operation == commoninference.OperationSemanticSegment {
 		path = "/api/v1/inference/internal/semantic/profiles/resolve"
 	}
 	if err := post(ctx, connInfo, path, req.CallerToken, req, &response); err != nil {

@@ -13335,6 +13335,58 @@ const docTemplatesystem = `{
                 ]
             }
         },
+        "/runtime/detection-inference": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "仅限 AI Workflow 租户服务。只返回唯一可用的内置推理服务地址。 | Restricted to the AI Workflow tenant service. Returns only the unique active and online built-in Inference origin.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "运行时控制面 | Runtime Control Plane"
+                ],
+                "summary": "获取目标检测推理服务地址 | Resolve the detection inference origin",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "origin": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "inference.oriented_detection.execute"
+                ]
+            }
+        },
         "/runtime/engine-access-fulfillments/{request_id}/accept": {
             "post": {
                 "security": [

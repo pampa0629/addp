@@ -403,9 +403,12 @@ func TestIAMOAuthClientCredentialsAuthContextAgainstPostgres(t *testing.T) {
 		t.Fatal("AI Workflow obtained a tenant token")
 	}
 
-	for _, machine := range []struct{ clientID, role, permission string }{
-		{aiClient, "tenant.ai_workflow_runtime", "inference.semantic_segment.execute"},
-		{"addp-inference", "tenant.inference_runtime", "develop.semantic_execution.read"},
+	for _, machine := range []struct {
+		clientID, role string
+		permissions    []string
+	}{
+		{aiClient, "tenant.ai_workflow_runtime", []string{"inference.oriented_detection.execute", "inference.semantic_segment.execute"}},
+		{"addp-inference", "tenant.inference_runtime", []string{"develop.detection_execution.read", "develop.semantic_execution.read"}},
 	} {
 		if err := db.Exec(`INSERT INTO system.tenant_memberships
 				(tenant_id,principal_id,status,source_type,joined_at,created_by_principal_id)
@@ -421,7 +424,7 @@ func TestIAMOAuthClientCredentialsAuthContextAgainstPostgres(t *testing.T) {
 		}
 		token := decodeIAMAccessToken(t, performIAMOAuthClientCredentialsFormRequest(t, router, machine.clientID, secrets[machine.clientID], url.Values{"tenant_id": {strconv.FormatInt(tenantID, 10)}}))
 		actor, err := runtime.AuthContextService.ResolveAccessToken(ctx, token)
-		if err != nil || actor.Context.Type != "tenant" || len(actor.Authorization.RoleAssignments) != 1 || !slices.Equal(actor.Authorization.RoleAssignments[0].Permissions, []string{machine.permission}) {
+		if err != nil || actor.Context.Type != "tenant" || len(actor.Authorization.RoleAssignments) != 1 || !slices.Equal(actor.Authorization.RoleAssignments[0].Permissions, machine.permissions) {
 			t.Fatalf("unexpected tenant authority for %s: %v", machine.clientID, err)
 		}
 		if r := performIAMOAuthClientCredentialsFormRequest(t, router, machine.clientID, secrets[machine.clientID], url.Values{"tenant_id": {strconv.FormatInt(otherTenantID, 10)}}); r.Code == http.StatusOK {

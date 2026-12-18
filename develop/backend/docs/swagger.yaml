@@ -1972,6 +1972,8 @@ definitions:
       connection_version:
         example: "0"
         type: string
+      detection:
+        type: boolean
       dispatch_sha256:
         type: string
       engine_id:
@@ -4648,6 +4650,55 @@ paths:
       x-addp-auth-mode: permission
       x-addp-required-permissions:
       - develop.catalog.read
+  /runtime/detection-executions/{execution_id}:
+    get:
+      description: 仅同租户 Inference 可回查当前工作流尝试及其冻结档案。 | Only same-tenant Inference may
+        check the current workflow attempt and pinned profile.
+      parameters:
+      - description: 执行 UUID | Execution UUID
+        in: path
+        name: execution_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/inference.SemanticExecution'
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "401":
+          description: Unauthorized
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "403":
+          description: Forbidden
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      security:
+      - BearerAuth: []
+      summary: 核验目标检测执行绑定 | Verify a live detection execution binding
+      tags:
+      - Execution authorization
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - develop.detection_execution.read
   /runtime/export-sessions/{id}/execution-source:
     post:
       consumes:

@@ -217,7 +217,7 @@
                 <!-- 根据参数类型渲染不同的输入组件 -->
                 <template v-if="semanticCatalog && param.name === 'model_profile_id'">
                   <el-select v-model="formData.model_profile_id" filterable
-                    :loading="semanticCatalog.status === 'loading'" :disabled="!selection.choices.length"
+                    :loading="selection.status === 'loading'" :disabled="!selection.choices.length"
                     :placeholder="t('develop.semantic.choose')">
                     <el-option v-if="formData.model_profile_id && !selection.selected" disabled :value="formData.model_profile_id"
                       :label="t(`develop.semantic.${selection.problem}`)" />
@@ -227,11 +227,14 @@
                   <span v-if="selection.problem && !formData.model_profile_id" class="field-hint" role="status">
                     {{ t(`develop.semantic.${selection.problem}`) }}
                   </span>
-                  <el-button v-if="!['denied', 'loading'].includes(semanticCatalog.status)"
+                  <el-button v-if="!['denied', 'loading'].includes(selection.status)"
                     link type="primary" @click="emit('refresh-profiles')">
                     {{ t('develop.semantic.refresh') }}
                   </el-button>
-                  <div v-if="operator === 'instance_segment'" class="field-hint">
+                  <div v-if="operator === 'oriented_object_detect'" class="field-hint">
+                    {{ t('develop.semantic.detectionHint') }}
+                  </div>
+                  <div v-else-if="operator === 'instance_segment'" class="field-hint">
                     {{ t('develop.semantic.instanceHint') }}
                   </div>
                   <div v-else-if="operator === 'building_review'" class="field-hint">
@@ -244,14 +247,14 @@
                 </el-select>
                 <template v-else-if="semanticCatalog && param.name === 'multi_view'">
                   <el-switch v-model="formData.multi_view" :aria-label="t('develop.semantic.multi_view')" />
-                  <div class="field-hint">{{ t('develop.semantic.multiViewHint', {
+                  <div class="field-hint">{{ t(operator === 'oriented_object_detect' ? 'develop.semantic.detectionMulti' : 'develop.semantic.multiViewHint', {
                     scale: formData.scale ?? 1, coarse: (formData.scale ?? 1) * 2
                   }) }}</div>
                 </template>
                 <template v-else-if="semanticCatalog && param.name === 'threshold'">
                   <el-input-number v-model="formData.threshold" :controls="false"
                     :placeholder="t('develop.semantic.modelDefault')" />
-                  <div v-if="!validationMessageFor(param.name)" class="field-hint">{{ t('develop.semantic.invalidThreshold') }}</div>
+                  <div v-if="!validationMessageFor(param.name)" class="field-hint">{{ t(operator === 'oriented_object_detect' ? 'develop.semantic.detectionLimit' : 'develop.semantic.invalidThreshold') }}</div>
                 </template>
                 <component
                   v-else
@@ -340,7 +343,7 @@
 
 <script setup>
 import { ref, watch, computed, nextTick, onBeforeUnmount } from 'vue'
-import { semanticScales, semanticSelection } from './useSemanticWorkflow'
+import { profileField, semanticScales, semanticSelection } from './useSemanticWorkflow'
 import { useI18n } from 'vue-i18n'
 import { QuestionFilled, InfoFilled, ArrowUp, ArrowDown, Delete } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
@@ -481,7 +484,7 @@ const effectiveParameters = computed(() => {
 
   if (props.semanticCatalog) {
     return params.map(param => ['model_profile_id', 'scale', 'threshold', 'multi_view'].includes(param.name)
-      ? { ...param, display_name: t(`develop.semantic.${param.name}`) } : param)
+      ? { ...param, display_name: t(`develop.semantic.${profileField(props.operator, param.name)}`) } : param)
   }
   return params
 })

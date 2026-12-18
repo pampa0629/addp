@@ -40,7 +40,7 @@ engines/
 
 ### AI Workflow 独立部署
 
-AI Workflow 提供 `raster_load → 识别 → raster_save`。中间节点可选 `semantic_segment` 或 `instance_segment`。也可同时读取影像和 GeoJSON 执行[建筑候选复核](../docs/spec/workflow/智能计算工作流.md#建筑候选复核)，输出逐面评分。由 Develop 负责手动执行与[编排派发](../docs/spec/workflow/Develop资源与执行.md#智能识别工作流)。Inference 在内网 CPU 上运行核准的模型，模型包留在 Inference 管理的 Infra 私有区域。AI Workflow 只接触本次执行的资源计划、模型信息和窗口结果。
+AI Workflow 提供 `raster_load → 识别 → raster_save`。中间节点可选 `semantic_segment` 或 `instance_segment`。[旋转目标检测](../docs/spec/workflow/智能计算工作流.md#旋转框处理)通过 `raster_load → oriented_object_detect → candidate_save` 输出 GeoJSON。也可同时读取影像和 GeoJSON 执行[建筑候选复核](../docs/spec/workflow/智能计算工作流.md#建筑候选复核)，输出逐面评分。由 Develop 负责手动执行与[编排派发](../docs/spec/workflow/Develop资源与执行.md#智能识别工作流)。Inference 在内网 CPU 上运行核准的模型，模型包留在 Inference 管理的 Infra 私有区域。AI Workflow 只接触本次执行的资源计划、模型信息和窗口结果。
 
 开发环境可使用[标准启停脚本](../scripts/dev/README.md)。先准备 Python 3.12、GDAL、PROJ 和 pkg-config 并按下文第 2 步配置服务身份。由 `scripts/dev/start.sh -ai-workflow` 准备独立环境并启动宿主，配置变更须让 System 加载同一份身份。局部启动不包括 Develop 或 Inference。以下为独立部署步骤。
 
@@ -67,7 +67,7 @@ AI Workflow 提供 `raster_load → 识别 → raster_save`。中间节点可选
 通过 `EnginePlugin + WorkflowRuntimeProvider` 纳入统一引擎体系，能力声明为 `compute.workflow.supported=true`。
 
 **已有引擎**：
-- `ai_workflow` - [AI Workflow](#ai-workflow-独立部署)，按租户执行授权调用本地分割模型。
+- `ai_workflow` - [AI Workflow](#ai-workflow-独立部署)，按租户执行授权调用本地分割或检测模型。
 - `geopython_workflow` - GeoPython Workflow，适合中小规模空间与数据处理。
 - `spark_workflow` - Spark Workflow 引擎，适合分布式计算。
 - `math_workflow` - Math Workflow 参考实现，手动注册后可用；启动与连接配置见 [Math README](math-workflow/README.md)。

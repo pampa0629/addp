@@ -13,11 +13,14 @@ import (
 	"github.com/google/uuid"
 )
 
-type semanticReaderTest struct{ calls int }
+type semanticReaderTest struct {
+	calls     int
+	detection bool
+}
 
 func (r *semanticReaderTest) Read(ctx context.Context, tenant uint, id string) (inference.SemanticExecution, error) {
 	r.calls++
-	return inference.SemanticExecution{TenantID: tenant, ExecutionID: id}, nil
+	return inference.SemanticExecution{Detection: r.detection, TenantID: tenant, ExecutionID: id}, nil
 }
 func TestSemanticOwnerRoute(t *testing.T) {
 	auth := authtest.NewTenantServiceAuthContextServer(t, "7", map[string]authtest.TenantServiceIdentity{
@@ -45,5 +48,33 @@ func TestSemanticOwnerRoute(t *testing.T) {
 	}
 	if reader.calls != 1 {
 		t.Fatal(reader.calls)
+	}
+}
+
+func TestDetectionOwnerRoute(t *testing.T) {
+	auth := authtest.NewTenantServiceAuthContextServer(t, "7", map[string]authtest.TenantServiceIdentity{
+		"Bearer detection": {ClientID: "addp-inference", Permissions: []string{"develop.detection_execution.read"}},
+		"Bearer wrong":     {ClientID: "addp-ai-workflow", Permissions: []string{"develop.detection_execution.read"}},
+		"Bearer segment":   {ClientID: "addp-inference", Permissions: []string{"develop.semantic_execution.read"}},
+	})
+	defer auth.Close()
+	router := gin.New()
+	api := router.Group("/api/v1/develop")
+	api.Use(commonauth.MustNewMiddleware(commonauth.MiddlewareConfig{SystemURL: auth.URL}), commonauth.MustNewContextGuard("tenant"))
+	reader := &semanticReaderTest{}
+	registerSemanticExecutionRoutes(api, reader)
+	path := "/api/v1/develop/runtime/detection-executions/" + uuid.NewString()
+	for _, tc := range []struct {
+		token     string
+		detection bool
+		code      int
+	}{
+		{"segment", true, 403}, {"wrong", true, 403}, {"detection", false, 404}, {"detection", true, 200},
+	} {
+		reader.detection = tc.detection
+		w := performDevelopCatalogRequest(router, http.MethodGet, path, tc.token, "")
+		if w.Code != tc.code {
+			t.Fatal(tc, w.Code)
+		}
 	}
 }
