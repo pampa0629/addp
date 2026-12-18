@@ -225,6 +225,27 @@ Orchestrator 可以调用 Develop 模块已经创建好的工作流任务作为�
 }
 ```
 
+### 三维建模链路
+
+车辆检测、车辆建模和三维场景合成遵循同一层次边界。检测和 Model3D 算子先在 Develop 中保存为工作流任务，Orchestrator 再以任务步骤编排它们。Infra 中的车辆、树木和建筑构件模型包由 Model3D Runtime 内部选择，Orchestrator 不持有模型部件，也不把部件注册到 Asset。
+
+```mermaid
+flowchart LR
+    Detect[Develop 工作流<br/>车辆检测<br/>输出候选 GeoJSON]
+    Vehicle[Develop 工作流<br/>vehicle_model<br/>输出车辆图层]
+    Compose[Develop 工作流<br/>scene_compose<br/>输出场景 GLB]
+    Infra[(Infra<br/>Model3D 内置部件包)]
+    Asset[Asset\n业务成果目录]
+
+    Detect -->|outputs.save.resource.locator| Vehicle
+    Vehicle -->|outputs.save.resource.locator| Compose
+    Infra -.Runtime 内部选择.-> Vehicle
+    Infra -.Runtime 内部选择.-> Compose
+    Compose -->|最终业务结果| Asset
+```
+
+编排只在步骤之间传递已声明的 ResourceLocator。`vehicle_model` 接收检测步骤的候选 GeoJSON，`scene_compose` 接收底图和车辆图层，二者均可按次覆盖 Develop 任务保存的默认输入。只有最终三维场景成果作为业务结果继续进入存储和 Meta 扫描，模型部件仍属于 Infra 的运行时实现细节。
+
 ---
 
 ## 编排 DAG 示例

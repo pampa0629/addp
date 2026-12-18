@@ -176,6 +176,70 @@ func TestValidateStepTaskReferencesAcceptsOnlyDeclaredTypeCompatibleOutputs(t *t
 	}
 }
 
+func TestValidateStepTaskReferencesAcceptsModel3DVehicleAndSceneChain(t *testing.T) {
+	registry := taskProviderResolverForTest(t, map[uint]string{
+		101: `{
+			"input_schema":{"type":"object","additionalProperties":false},
+			"input_defaults":{},"input_ui_schema":{},
+			"output_schema":{"type":"object","properties":{"save":{"type":"object","properties":{"resource":{"type":"object","properties":{"locator":{"type":"string"}},"required":["locator"],"additionalProperties":false}},"required":["resource"],"additionalProperties":false}},"required":["save"],"additionalProperties":false}
+		}`,
+		102: `{
+			"input_schema":{"type":"object","properties":{"vehicle_model":{"type":"object","properties":{"source_resource":{"type":"object","properties":{"locator":{"type":"string"}},"required":["locator"],"additionalProperties":false}},"required":["source_resource"],"additionalProperties":false}},"required":["vehicle_model"],"additionalProperties":false},
+			"input_defaults":{},"input_ui_schema":{},
+			"output_schema":{"type":"object","properties":{"save":{"type":"object","properties":{"resource":{"type":"object","properties":{"locator":{"type":"string"}},"required":["locator"],"additionalProperties":false}},"required":["resource"],"additionalProperties":false}},"required":["save"],"additionalProperties":false}
+		}`,
+		103: `{
+			"input_schema":{"type":"object","properties":{"scene_compose":{"type":"object","properties":{"source_resource":{"type":"object","properties":{"locator":{"type":"string"}},"required":["locator"],"additionalProperties":false},"layer_resource":{"type":"object","properties":{"locator":{"type":"string"}},"required":["locator"],"additionalProperties":false}},"required":["source_resource","layer_resource"],"additionalProperties":false}},"required":["scene_compose"],"additionalProperties":false},
+			"input_defaults":{},"input_ui_schema":{},
+			"output_schema":{"type":"object","properties":{"save":{"type":"object","properties":{"resource":{"type":"object","properties":{"locator":{"type":"string"}},"required":["locator"],"additionalProperties":false}},"required":["resource"],"additionalProperties":false}},"required":["save"],"additionalProperties":false}
+		}`,
+	})
+	steps := models.Steps{
+		{ID: "detect", Name: "车辆检测", Provider: "develop", TaskType: "workflow", TaskID: 101},
+		{ID: "vehicle", Name: "车辆建模", Provider: "develop", TaskType: "workflow", TaskID: 102, DependsOn: []string{"detect"}, Parameters: map[string]interface{}{
+			"vehicle_model": map[string]interface{}{
+				"source_resource": map[string]interface{}{"locator": "{{detect.outputs.save.resource.locator}}"},
+			},
+		}},
+		{ID: "compose", Name: "场景合成", Provider: "develop", TaskType: "workflow", TaskID: 103, DependsOn: []string{"vehicle"}, Parameters: map[string]interface{}{
+			"scene_compose": map[string]interface{}{
+				"source_resource": map[string]interface{}{"locator": "addp://infra/default-scene.glb?type=resource"},
+				"layer_resource":  map[string]interface{}{"locator": "{{vehicle.outputs.save.resource.locator}}"},
+			},
+		}},
+	}
+	if err := models.ValidateSteps(steps); err != nil {
+		t.Fatalf("Model3D chain should be a valid DAG: %v", err)
+	}
+	if err := registry.ValidateStepTaskReferences(context.Background(), 7, steps); err != nil {
+		t.Fatalf("Model3D vehicle and scene chain should validate: %v", err)
+	}
+
+	steps[2].DependsOn = nil
+	if err := models.ValidateSteps(steps); err == nil || !strings.Contains(err.Error(), "depends_on does not include") {
+		t.Fatalf("missing direct dependency should fail before provider validation: %v", err)
+	}
+	steps[2].DependsOn = []string{"vehicle"}
+	steps[2].Parameters["scene_compose"].(map[string]interface{})["layer_resource"].(map[string]interface{})["locator"] = "{{vehicle.metadata.result.produced_targets.0.locator}}"
+	if err := registry.ValidateStepTaskReferences(context.Background(), 7, steps); err == nil || !strings.Contains(err.Error(), "declared output") {
+		t.Fatalf("metadata output path should be rejected: %v", err)
+	}
+	steps[2].Parameters["scene_compose"].(map[string]interface{})["layer_resource"].(map[string]interface{})["locator"] = "{{vehicle.outputs.unknown.resource.locator}}"
+	if err := registry.ValidateStepTaskReferences(context.Background(), 7, steps); err == nil || !strings.Contains(err.Error(), "declared output") {
+		t.Fatalf("undeclared output name should be rejected: %v", err)
+	}
+	steps[2].Parameters["scene_compose"].(map[string]interface{})["unknown_resource"] = map[string]interface{}{"locator": "{{vehicle.outputs.save.resource.locator}}"}
+	if err := registry.ValidateStepTaskReferences(context.Background(), 7, steps); err == nil || !strings.Contains(err.Error(), "not allowed by input_schema") {
+		t.Fatalf("unknown target input should be rejected: %v", err)
+	}
+	delete(steps[2].Parameters["scene_compose"].(map[string]interface{}), "unknown_resource")
+	steps[2].Parameters["scene_compose"].(map[string]interface{})["layer_resource"].(map[string]interface{})["locator"] = "{{vehicle.outputs.save.resource.locator}}"
+	steps[1].Parameters["vehicle_model"].(map[string]interface{})["source_resource"].(map[string]interface{})["locator"] = "{{detect.outputs.save}}"
+	if err := registry.ValidateStepTaskReferences(context.Background(), 7, steps); err == nil || !strings.Contains(err.Error(), "type") {
+		t.Fatalf("type-mismatched binding should be rejected: %v", err)
+	}
+}
+
 func TestGetTaskExecutionContractRequiresValidTaskDetailContract(t *testing.T) {
 	registry := taskProviderResolverForTest(t, map[uint]string{
 		1: `{"input_schema":{"type":"object"}}`,
