@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -216,9 +217,61 @@ func RenewLease(ctx context.Context, db *gorm.DB, lease Lease, duration time.Dur
 	if duration <= 0 {
 		return fmt.Errorf("execution lease duration must be at least one microsecond")
 	}
-	return withLockedAttempt(ctx, db, lease, false, func(tx *gorm.DB, item TaskExecution, now time.Time) error {
-		return requireOwnedRow(ownedActiveExecution(tx, lease, now).Updates(map[string]interface{}{"lease_expires_at": now.Add(duration), "updated_at": now}), lease.ExecutionID, "renew")
-	})
+	if db == nil {
+		return fmt.Errorf("execution lease database is required")
+	}
+	renew := func(tx *gorm.DB) error {
+		_, now, err := lockAttempt(ctx, tx, lease, false)
+		if err != nil {
+			return err
+		}
+		result := ownedActiveExecution(tx, lease, now).Updates(map[string]any{
+			"lease_expires_at": now.Add(duration), "updated_at": now,
+		})
+		return requireOwnedRow(result, lease.ExecutionID, "renew")
+	}
+	return RunLeaseRenewal(ctx, db, renew)
+}
+
+// RunLeaseRenewal is exclusively for heartbeat DML. Each invocation must
+// reacquire its locks, sample database time and validate the live owner.
+// Never include a claim, an external write or task completion in renew.
+func RunLeaseRenewal(ctx context.Context, db *gorm.DB, renew func(*gorm.DB) error) error {
+	session := db.WithContext(ctx)
+	_, nested := session.Statement.ConnPool.(gorm.TxCommitter)
+	if nested || !database.IsOceanBase(db) {
+		return session.Transaction(renew)
+	}
+
+	// Only this standalone heartbeat owns its rollback. GORM's Transaction
+	// returns the statement error even if ROLLBACK itself failed.
+	tx := session.Begin()
+	if tx.Error != nil {
+		return tx.Error
+	}
+	finished := false
+	defer func() {
+		if !finished {
+			tx.Rollback()
+		}
+	}()
+	err := renew(tx)
+	finished = true
+	if err == nil {
+		return tx.Commit().Error
+	}
+	if rollbackErr := tx.Rollback().Error; rollbackErr != nil {
+		return errors.Join(err, rollbackErr)
+	}
+	dialect, ok := db.Dialector.(interface{ RequiresTransactionRollback(error) bool })
+	if !ok || !dialect.RequiresTransactionRollback(err) {
+		return err
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	// One fresh lock and clock sample. Never replay a commit or owner work.
+	return session.Transaction(renew)
 }
 
 // AttemptIsTerminal reports whether the exact claimed attempt has already

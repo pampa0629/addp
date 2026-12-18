@@ -114,3 +114,11 @@ func IsNowaitConflict(db *gorm.DB, err error) bool {
 	e := Diagnostic(err)
 	return e != nil && (e.Number == 3572 || (e.Number == 1205 && database.IsOceanBase(db)))
 }
+
+// RequiresTransactionRollback recognizes OceanBase's explicit rollback request.
+// The caller must still confirm that ROLLBACK succeeded before trying again.
+func (d *platformDialector) RequiresTransactionRollback(err error) bool {
+	server := Diagnostic(err)
+	return d.IsOceanBase() && server != nil && server.Number == 6002 &&
+		server.SQLState == [5]byte{'2', '5', '0', '0', '0'}
+}
