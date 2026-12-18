@@ -831,7 +831,11 @@ def finish_node(phase, *, cleanup=False):
 FIELD_GRANT = "iceberg-field-grant.json"
 FIELD_TABLE = "science/contacts"
 SECURITY = "/api/v1/security"
-FIELD_PERMISSIONS = {"manager.data_item.read", "meta.catalog.read", "security.protection_access_request.create"}
+FIELD_PERMISSIONS = {"manager.data_item.read", "meta.catalog.read", "security.protection_access_request.create",
+                     "develop.task.read", "develop.task.execute", "develop.data_read.execute", "system.execution_authorization.create"}
+FIELD_SCOPES = (("manager", "preview"), ("develop", "query"))
+FIELD_VALUES = {"phone": "13812345678", "telephone": "13987654321"}
+FIELD_EXECUTIONS = "/api/v1/develop/executions"
 REVIEW_PERMISSIONS = {"security.enrollment.create", "security.enrollment.read", "security.enrollment.update",
                       "security.finding.read", "security.finding.update", "security.assessment.update",
                       "security.protection_access_request.update", "security.protection_exemption.read"}
@@ -919,14 +923,99 @@ def review_fields(security, reviewer, enrollment, names, previous):
     return current
 
 
-def verify_exception(reviewer, subject, assessment, request_id, exemption_id, expires, state):
+def verify_exception(reviewer, subject, assessment, request_id, exemption_id, expires, state, scope):
     grant = reviewer.request("GET", SECURITY + "/protection-exemptions/" + exemption_id, (200,)).payload
     check(grant["effective_state"] == state and grant["assessment_id"] == assessment["id"] and
           grant["current"]["assessment_revision"] == assessment["current_revision"] and
           grant["current"]["source_request_id"] == request_id and grant["subject_id"] == subject and
-          grant["consumer_owner"] == "manager" and grant["action"] == "preview" and
+          (grant["consumer_owner"], grant["action"]) == scope and
           min(expires, datetime.fromisoformat(grant["current"]["expires_at"].replace("Z", "+00:00"))) > datetime.now(timezone.utc),
-          "expected the unexpired Manager exception for this user and assessment revision")
+          f"expected the unexpired {scope[0]} exception for this user and assessment revision")
+
+
+def field_queries(sample):
+    for name, engine, delimiter in (("duckdb", sample["duck"], '"'), ("spark", sample["cluster"], "`")):
+        relation = ".".join(delimiter + part + delimiter for part in ("IcebergLake", *FIELD_TABLE.split("/")))
+        yield name, engine, relation
+
+
+def verify_protected_execution(payload, execution):
+    diagnostic = payload.get("error_details", {}).get("diagnostic", {})
+    check(payload.get("execution_id") == execution and payload.get("status") == "failed" and
+          diagnostic.get("stage") == "preparation" and diagnostic.get("reason") == "protection_operation_unsupported",
+          "expected a managed Iceberg refusal at Develop preparation")
+    encoded = json.dumps(payload)
+    check("result" not in (payload.get("metadata") or {}) and "protected_query_history" not in encoded and
+          all(value not in encoded for value in (*FIELD_VALUES.values(), "13711112222")),
+          "protected execution exposed result data")
+
+
+def probe_develop(security, applicant, sample, *, baseline=False):
+    # Iceberg supports a fixed single-table reader. A managed target must be
+    # refused before vending, even with an active Develop plaintext exemption.
+    evidence = {}
+    for name, engine, relation in field_queries(sample):
+        if baseline and name == "spark":
+            spark = import_module("scripts.test.spark-online-evidence")
+            master = "http://127.0.0.1:18080"
+            apps = spark.application_ids(spark.application_snapshot(master))
+        before = private("lease-count").stat().st_size
+        history = security.DEVELOP.develop_execution(applicant, engine, "", time.monotonic() + 120,
+                                                     "SELECT * FROM " + relation + " LIMIT 1", "sql")
+        execution = history["execution_id"]
+        current = applicant.request("GET", f"{FIELD_EXECUTIONS}/{execution}/result", (200,)).payload
+        leases = private("lease-count").stat().st_size - before
+        record = evidence[name] = dict(execution=execution, engine=engine, leases=leases)
+        if baseline:
+            for result in (history, current):
+                check(result["execution_id"] == execution and result["status"] == "success" and
+                      result["metadata"]["result"]["summary"]["preview_rows"] == [FIELD_VALUES] and leases > 0,
+                      "expected one contact from the unmanaged Iceberg table")
+            record.update(current_rows=1, history_rows=1)
+            if name == "spark":
+                record["application_id"] = spark.completed_application(
+                    spark.application_snapshot(master), apps, "ADDP Iceberg table read")["id"]
+        else:
+            for result in (history, current):
+                verify_protected_execution(result, execution)
+            check(leases == 0, "protected execution requested a storage lease")
+            record.update(current_rows=0, history_rows=0, reason="protection_operation_unsupported")
+    return evidence
+
+
+def observe_prior_results(applicant, baseline):
+    # Pre-enrollment defaults are not plaintext exemptions. Record their
+    # visibility separately, without copying any row values into the artifact.
+    evidence = {}
+    for name, record in baseline.items():
+        execution = record["execution"]
+        views = evidence[name] = {}
+        for view, suffix in (("history", ""), ("current", "/result")):
+            reply = applicant.request("GET", f"{FIELD_EXECUTIONS}/{execution}{suffix}", (200, 403, 404))
+            body = reply.payload
+            if reply.status == 200:
+                check(body.get("execution_id") == execution and body.get("status") == "success",
+                      "prior execution identity changed")
+            encoded = json.dumps(body)
+            views[view] = dict(http=reply.status, original_visible=any(v in encoded for v in FIELD_VALUES.values()))
+    return evidence
+
+
+def observe_field_projections(applicant, sample):
+    # Record submission behavior separately from the protection decision.
+    evidence = {}
+    for name, engine, relation in field_queries(sample):
+        before = private("lease-count").stat().st_size
+        evidence[name] = {}
+        for kind, projection in (("alias", "phone AS contact"), ("expression", "length(phone) AS digits")):
+            reply = applicant.request("POST", FIELD_EXECUTIONS, (400, 500), {
+                "dev_type": "query", "trigger_type": "manual", "execution_config": {"engine_id": engine},
+                "content": {"query_type": "sql", "query": f"SELECT {projection} FROM {relation}"},
+            })
+            check(reply.payload == {"error": "query read set unresolved"} and
+                  private("lease-count").stat().st_size == before, "unexpected Iceberg projection response")
+            evidence[name][kind] = dict(http=reply.status, unresolved=True, leases=0)
+    return evidence
 
 
 def exercise_field_security(report):
@@ -964,6 +1053,8 @@ def exercise_field_security(report):
     check(item["fingerprint"] == facts["item_fingerprint"], "wrong field protection DataItem")
     locator = API.build_item_locator(engine, item)
     verify_meta_fields(applicant, item, live)
+    develop = report["develop"] = {}
+    develop["unmanaged"] = probe_develop(security, applicant, sample, baseline=True)
     base = SECURITY + "/protection-enrollments"
     created = reviewer.request("POST", base, (201,), {"locator": locator}).payload
     check(created["target"]["resource_identity"] == item["fingerprint"], "wrong enrollment target")
@@ -978,11 +1069,10 @@ def exercise_field_security(report):
                 progress = status["owner_progress"]
                 check({p["consumer_owner"] for p in progress} == {"manager", "develop", "graph", "service", "transfer"},
                       "missing protection owner")
-                manager, = [p for p in progress if p["consumer_owner"] == "manager"]
-                if manager["acknowledged"]:
+                if all(p["acknowledged"] for p in progress if p["consumer_owner"] in {"manager", "develop"}):
                     return status
             time.sleep(1)
-        raise RuntimeError("Security discovery or Manager acknowledgement did not converge")
+        raise RuntimeError("Security discovery or Manager/Develop acknowledgement did not converge")
 
     enrollment = acknowledged()
     assessments = review_fields(security, reviewer, enrollment, live["fields"], {})
@@ -991,6 +1081,9 @@ def exercise_field_security(report):
     report.update(applicant=subject, reviewer=reviewer_id, item_id=item["id"], fingerprint=item["fingerprint"],
                   grant=grant, enrollment=created["id"], initial=dict(scan=scan, **live,
                   masked=protected_preview(applicant, locator, masked)))
+    develop["managed"] = probe_develop(security, applicant, sample)
+    develop["prior_after_enrollment"] = observe_prior_results(applicant, develop["unmanaged"])
+    develop["projections"] = observe_field_projections(applicant, sample)
     for phase, column, raw, expected in (
         ("rename", "phone", "13812345678", {"mobile": "138****5678", "telephone": "139****4321"}),
         ("recreate", "mobile", "13812345678", {"mobile": "137****2222", "telephone": "139****4321"}),
@@ -998,11 +1091,23 @@ def exercise_field_security(report):
     ):
         stage = report[phase] = dict(column=column)
         assessment = assessments[column]
-        approval = security.approve_access_request(applicant, reviewer, assessment["id"], 600)
+        request_id, manager_id, expires = security.approve_access_request(
+            applicant, reviewer, assessment["id"], 600, FIELD_SCOPES)
         acknowledged()
-        verify_exception(reviewer, subject, assessment, *approval, "active")
-        stage.update(request=approval[0], exception=approval[1], assessment_revision=assessment["current_revision"],
+        detail = reviewer.request("GET", SECURITY + "/protection-access-requests/" + request_id, (200,)).payload
+        grants = {(g["consumer_owner"], g["action"]): g["exemption_id"] for g in detail["authorizations"]}
+        check(grants.keys() == set(FIELD_SCOPES) and grants[FIELD_SCOPES[0]] == manager_id and
+              len(set(grants.values())) == 2, "expected separate Manager and Develop approvals")
+
+        def verify_both(state):
+            for scope, exemption in grants.items():
+                verify_exception(reviewer, subject, assessment, request_id, exemption, expires, state, scope)
+
+        verify_both("active")
+        stage.update(request=request_id, exception=manager_id, assessment_revision=assessment["current_revision"],
                      plaintext=protected_preview(applicant, locator, {**masked, column: raw}))
+        query = stage["develop"] = dict(exception=grants[FIELD_SCOPES[1]])
+        query["active"] = probe_develop(security, applicant, sample)
         previous = live
         live = catalog_fields(phase, previous)
         stage.update(live)
@@ -1010,8 +1115,9 @@ def exercise_field_security(report):
         observe_preserved_grant(admin, applicant, subject, read(FIELD_GRANT), grant, item["fingerprint"])
         stage["stale_meta"] = protected_preview(applicant, locator)
         check(stage["stale_meta"]["leases"] > 0, "denial must cover the live page, not just Meta admission")
+        query["stale_meta"] = probe_develop(security, applicant, sample)
         verify_meta_fields(applicant, item, previous)
-        verify_exception(reviewer, subject, assessment, *approval, "active")
+        verify_both("active")
         stage["stale_meta"]["schema_id"] = previous["schema_id"]
         stage["scan"] = API.wait_for_scan(admin, engine, time.monotonic() + 120)
         verify_meta_fields(applicant, item, live)
@@ -1025,12 +1131,15 @@ def exercise_field_security(report):
         stage["pending_review"] = protected_preview(applicant, locator)
         assessments = review_fields(security, reviewer, current, live["fields"], assessments)
         enrollment = acknowledged(execution)
-        verify_exception(reviewer, subject, assessment, *approval, "superseded")
+        verify_both("superseded")
+        query["reviewed"] = probe_develop(security, applicant, sample)
+        query.update(old_exception="superseded", unexpired=True)
         stage.update(old_exception="superseded", unexpired=True, masked=protected_preview(applicant, locator, expected),
                      revisions={k: v["current_revision"] for k, v in assessments.items()})
         masked = expected
     reader.request("POST", CHECK_PATH, (403,), {"targets": [target]})
     report["system_after_revoke_http"] = revoke(file=FIELD_GRANT, admin=admin, consumer=applicant)
+    develop["prior_after_revoke"] = observe_prior_results(applicant, develop["unmanaged"])
     report["result"] = "passed"
 
 
