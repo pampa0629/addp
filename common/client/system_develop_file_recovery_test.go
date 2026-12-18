@@ -4,11 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/addp/common/authorization/authtest"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/models"
 )
@@ -20,7 +20,7 @@ func TestDevelopFileRecoveryAfterOriginalExpiry(t *testing.T) {
 	digest, _ := DevelopFilePublicationRequestDigest(original)
 	for _, fault := range []string{"valid", "version", "digest", "expired"} {
 		t.Run(fault, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := authtest.NewExecutionServiceServer(t, "3", "addp-develop", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != "POST" || r.ContentLength != 0 || r.URL.RawQuery != "" || r.Header.Get("Authorization") != "Bearer addp_at_service" {
 					t.Error("invalid recovery transport")
 				}
@@ -39,7 +39,7 @@ func TestDevelopFileRecoveryAfterOriginalExpiry(t *testing.T) {
 					response.ExpiresAt = now.Add(-time.Second)
 				}
 				_ = json.NewEncoder(w).Encode(response)
-			}))
+			}), "addp_at_service")
 			defer server.Close()
 			service := NewSystemServiceClient(server.URL, staticSystemServiceTokenSource("addp_at_service"), server.Client()).WithTenantID(3)
 			result, err := service.RecoverDevelopFilePublication(context.Background(), issued, developFileClientApproval, original)

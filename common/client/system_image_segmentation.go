@@ -28,9 +28,9 @@ func (c *SystemServiceClient) CheckImageSegmentationAccess(ctx context.Context, 
 		!canonicalExecutionUUID(request.ExecutionID) || !canonicalExecutionUUID(request.LeaseToken) || request.Attempt != 1 {
 		return nil, errors.New("invalid Manager image segmentation access request")
 	}
-	token, err := c.tenantTokens.Token(ctx, *c.tenantID)
-	if err != nil || !validExecutionBearer(token) {
-		return nil, errors.New("Manager tenant service credential unavailable")
+	token, err := c.executionServiceCredential(ctx, "addp-manager")
+	if err != nil {
+		return nil, err
 	}
 	var observation ImageSegmentationAccessObservation
 	if err := c.executionAuthorizationJSON(ctx, ImageSegmentationAccessEndpoint, token, request, &observation, http.StatusOK); err != nil {

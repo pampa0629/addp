@@ -360,7 +360,7 @@ func TestTIFFAuthorizedStagingVerifiesBytesAndCleansWholeComposition(t *testing.
 				if err != nil {
 					t.Fatal(err)
 				}
-				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				server := authtest.NewExecutionServiceServer(t, "7", "addp-manager", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if r.URL.Path != "/api/v1/system/execution-authorizations/51/manager-raster-cog-accesses" {
 						t.Error("wrong execution purpose", r.URL.Path)
 					}
@@ -373,7 +373,7 @@ func TestTIFFAuthorizedStagingVerifiesBytesAndCleansWholeComposition(t *testing.
 						return
 					}
 					json.NewEncoder(w).Encode(commonClient.ManagerFileAccessObservation{ObservedAt: time.Now().UTC(), Engine: engine})
-				}))
+				}), "addp_at_model3d_manager_service")
 				defer server.Close()
 				auth := &rasterCOGSourceAuthorization{expected: cfg, fileSourceAuthorization: &fileSourceAuthorization{scope: *scope, client: commonClient.NewSystemServiceClient(server.URL, ftpModelServiceTokens{}, server.Client()), lease: lease, authorizationID: "51", expiresAt: time.Now().Add(time.Hour)}}
 				store := &stagingModelStore{}

@@ -84,11 +84,11 @@ func (c *SystemServiceClient) CheckFileGDBExportAccess(ctx context.Context, id s
 		request.Attempt <= 0 || request.SourceReadScope.Validate() != nil {
 		return nil, errors.New("invalid FileGDB export access input")
 	}
-	credential, err := c.tenantTokens.Token(ctx, *c.tenantID)
-	if err != nil || !validExecutionBearer(credential) {
-		return nil, errors.New("FileGDB export Service credential unavailable")
-	}
 	request.SourceReadScope = *request.SourceReadScope.Clone()
+	credential, err := c.executionServiceCredential(ctx, "addp-transfer")
+	if err != nil {
+		return nil, err
+	}
 	var response ManagerFileAccessObservation
 	if err := c.executionAuthorizationJSON(ctx, "/api/v1/system/execution-authorizations/"+id+"/filegdb-export-accesses",
 		credential, request, &response, http.StatusOK); err != nil {

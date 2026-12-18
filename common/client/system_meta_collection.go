@@ -4,9 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strconv"
 
-	"github.com/addp/common/authorization"
 	"github.com/addp/common/execution"
 )
 
@@ -17,7 +15,7 @@ func (c *SystemServiceClient) CheckMetaCollection(ctx context.Context, tenantID 
 		return nil, errors.New("invalid Meta collection authorization request")
 	}
 	transport := newTenantHTTPClient(c.baseURL, c.tenantTokens, c.httpClient).withTenantID(tenantID)
-	token, err := transport.metaCollectionToken(ctx)
+	token, err := transport.verifiedServiceToken(ctx, "addp-meta", "system.meta_collection.execute", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -30,27 +28,4 @@ func (c *SystemServiceClient) CheckMetaCollection(ctx context.Context, tenantID 
 		return nil, errors.New("invalid Meta collection authorization response")
 	}
 	return &result, nil
-}
-
-// A role change in another tenant can invalidate a cached service credential.
-// Only the read-only context probe may repeat, never the lease-bearing POST.
-func (c tenantHTTPClient) metaCollectionToken(ctx context.Context) (string, error) {
-	const path = "/api/v1/system/auth/context"
-	response, token, err := getTenantService(ctx, c.httpClient, c.tokenSource, *c.tenantID, c.baseURL+path)
-	if err != nil {
-		return "", err
-	}
-	var ac authorization.AuthContext
-	if err := decodeStrictTenantResponse(response, http.MethodGet, path, &ac, 1<<20); err != nil {
-		return "", err
-	}
-	if authorization.ValidateAuthContext(ac) != nil || ac.Principal.Type != "service_principal" ||
-		ac.Token.Type != "service_access_token" || ac.Client.ClientID == nil || *ac.Client.ClientID != "addp-meta" ||
-		ac.Context.Type != "tenant" || ac.Context.TenantID == nil || *ac.Context.TenantID != strconv.FormatUint(uint64(*c.tenantID), 10) {
-		return "", errors.New("unexpected Meta collection service identity")
-	}
-	if !authorization.HasContextPermissions(ac, "system.meta_collection.execute") {
-		return "", &TenantAPIError{Method: http.MethodGet, Path: path, StatusCode: http.StatusForbidden}
-	}
-	return token, nil
 }
