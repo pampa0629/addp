@@ -71,6 +71,7 @@ func TestPlatformMySQLExecutionLifecycle(t *testing.T) {
 	if err := execution.CreatePending(ctx, db, &pending); err != nil {
 		t.Fatal(err)
 	}
+	CheckMySQLExecutionErrors(t, db, id)
 	identity := execution.PendingIdentity{
 		ExecutionID: id, TenantID: pending.TenantID, Module: pending.Module, TaskType: pending.TaskType, Source: pending.Source,
 	}
