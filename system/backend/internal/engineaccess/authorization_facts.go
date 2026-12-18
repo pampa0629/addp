@@ -116,6 +116,12 @@ func (s *Service) resolveReadBindingFacts(ctx context.Context, tenantID int64, p
 				return nil, ErrAuthorizationBoundaryChanged
 			}
 		}
+		if plugin.IsExactKeyspacePath(path) {
+			if facts.KeyspaceRead == nil {
+				return nil, commonapi.ErrForbidden
+			}
+			engineType = "redis"
+		}
 		if plugin.IsExactIndexPath(path) {
 			if facts.IndexRead == nil {
 				return nil, commonapi.ErrForbidden
@@ -135,7 +141,7 @@ func (s *Service) resolveReadBindingFacts(ctx context.Context, tenantID int64, p
 			if !allowDatasetScope {
 				return nil, commonapi.ErrForbidden
 			}
-		} else if facts.IndexRead != nil || binding.Scope != nil || binding.FileComposition.RequiresExactNFSRead() || binding.FileComposition.SingleTableFile() {
+		} else if facts.KeyspaceRead != nil || facts.IndexRead != nil || binding.Scope != nil || binding.FileComposition.RequiresExactNFSRead() || binding.FileComposition.SingleTableFile() {
 			engine, engineErr := s.repository.engine(ctx, tenantID, int64(path.EngineID), false)
 			if engineErr != nil {
 				return nil, engineErr

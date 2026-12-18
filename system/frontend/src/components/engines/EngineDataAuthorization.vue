@@ -53,7 +53,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ResourceTreePicker, serializeEngineCatalogTarget, readNativeApprovalFacts } from '@common-ui'
+import { ResourceTreePicker, parseEngineCapabilities, serializeEngineCatalogTarget, readNativeApprovalFacts } from '@common-ui'
 import { enginesAPI } from '../../api/engines'
 import { useAuthStore } from '../../store/auth'
 import { independentGrantBinding } from '../../utils/independentGrant'
@@ -85,10 +85,10 @@ const busy = computed(() => !props.authorizationReady || operating.value)
 // Health polling replaces the engine projection every ten seconds. Keep
 // navigation stable unless one of its actual inputs changes; authorization
 // identity and availability continue to be checked by the session boundary.
-const catalogEngineKey = computed(() => JSON.stringify([props.engine.id, props.engine.name, props.engine.engine_type, props.engine.lifecycle_state, props.engine.connection_status, props.engine.node_grant_root]))
+const catalogEngineKey = computed(() => JSON.stringify([props.engine.id, props.engine.name, props.engine.engine_type, props.engine.lifecycle_state, props.engine.connection_status, props.engine.node_grant_root, parseEngineCapabilities(props.engine)?.storage?.catalog_model]))
 const catalogEngine = computed(() => {
-  const [id, name, engine_type, lifecycle_state, connection_status, node_grant_root] = JSON.parse(catalogEngineKey.value)
-  return { id, name, engine_type, lifecycle_state, connection_status, node_grant_root }
+  const [id, name, engine_type, lifecycle_state, connection_status, node_grant_root, catalogModel] = JSON.parse(catalogEngineKey.value)
+  return { id, name, engine_type, lifecycle_state, connection_status, node_grant_root, catalogModel }
 })
 const itemAdapter = computed(() => {
   if (!canBrowse.value || catalogEngine.value.lifecycle_state !== 'active' || catalogEngine.value.connection_status !== 'online') return null
