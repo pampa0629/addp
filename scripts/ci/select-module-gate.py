@@ -1447,7 +1447,8 @@ if selector_path in files:
 
     if change:
         excluded = {"FRONTEND_PRIVATE_STORAGE_INPUTS", "unchanged_platform_consumers",
-                    "select_go_workspace", "select_runtime_jobs", "select_platform_scope", "selector_checks_only"}
+                    "select_go_workspace", "select_runtime_jobs", "select_platform_scope", "selector_checks_only",
+                    "redis_browser_only"}
         commands = {"go_workspace": "select_go_workspace", "runtime_jobs": "select_runtime_jobs",
                     "platform_ci": "select_platform_scope"}
         tree.body = [node for node in tree.body if not (isinstance(node, ast.Import)
@@ -1910,7 +1911,8 @@ def select_owner_go_runners(repository: Path, environment: dict[str, str]) -> No
     head = required_environment(environment, "ADDP_CI_HEAD")
     base = (environment.get("ADDP_CI_SCHEDULE_BASE") if event == "schedule"
             else changed_gate.ci_change_base(repository, environment))
-    files = changed_gate.module_paths_between(repository, base, head) if base else []
+    original = changed_gate.changed_files_between(repository, base, head) if base else []
+    files = changed_gate.module_paths_between(repository, base, head, original=original) if base else []
     go_roots = set()
     if files:
         base = merge_base(repository, base, head)
@@ -1960,6 +1962,8 @@ def select_owner_go_runners(repository: Path, environment: dict[str, str]) -> No
             for path in inputs
         )
         skip_registration = internal or changed_gate.documentation_only(files) or changed_gate.book_only(files)
+        if not skip_registration and environment.get("ADDP_CI_FORCE", "false").lower() != "true":
+            skip_registration = changed_gate.redis_browser_only(repository, base, head, original)
         if not skip_registration:
             skip_registration = changed_gate.selector_checks_only(repository, base, head, files)
         print(f"frontend_scope={'backend-only' if skip_registration else 'standard'}", file=output)
@@ -2389,6 +2393,12 @@ def select_module(
     if frontend:
         files = [path for path in files if path not in FRONTEND_OTHER_CI_FILES
                  and not private_backend_go(repository, base, head, path)]
+        # A fallback parent on an initial push does not prove a single-file change.
+        if (module_name == "console" and not release_selection
+                and environment.get("ADDP_CI_EVENT") in {"pull_request", "push", "schedule"}
+                and (environment["ADDP_CI_EVENT"] != "push" or environment.get("ADDP_CI_BEFORE", "").strip("0"))
+                and changed_gate.redis_browser_only(repository, base, head, original)):
+            return False, "Redis browser spec runs only in Online"
         if module_name == "console":
             files = console_frontend_inputs(repository, base, head, files)
         if FRONTEND_REGISTRATION in files and scoped_selector_unchanged(

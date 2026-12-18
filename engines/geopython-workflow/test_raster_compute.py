@@ -14213,7 +14213,7 @@ def test_sieve_native64_adjacent_to_nodata_unsafe_valid_class_is_not_hidden(tmp_
         with pytest.raises(ValueError)as error:compute.raster_sieve(source,1,2,4)
         assert str(error.value)==str(compute._sieve_error('classes'))and set(source.workspace.iterdir())==before
 
-@pytest.mark.parametrize('window_size',[3,5])
+@pytest.mark.parametrize('window_size',[3,5,7])
 @pytest.mark.parametrize('case', ['odd','even','duplicates','single','zero','negative','max_same','max_adjacent','opposite_max','cancellation','subnormal_odd','subnormal_even','subnormal_tie','subnormal_signed'])
 def test_focal_median_exact_rank_and_stable_middle_pair(tmp_path,window_size,case):
     from fractions import Fraction
@@ -14381,7 +14381,7 @@ def _focal_percentile_oracle(values, valid, window_size, percentile):
     return expected
 
 
-@pytest.mark.parametrize('window_size',[3,5])
+@pytest.mark.parametrize('window_size',[3,5,7])
 @pytest.mark.parametrize('percentile',[0,1,12.5,25,33.3,50,75,90,99.9,100])
 def test_focal_percentile_complete_random_pixels_mask_and_median_equivalence(tmp_path,window_size,percentile):
     rng=np.random.default_rng(623);values=rng.normal(size=(9,13))*17.25;valid=rng.random(values.shape)>.2
@@ -14403,7 +14403,7 @@ def test_focal_percentile_complete_random_pixels_mask_and_median_equivalence(tmp
     assert source.read_bytes()==before
 
 
-@pytest.mark.parametrize('window_size',[3,5])
+@pytest.mark.parametrize('window_size',[3,5,7])
 @pytest.mark.parametrize('case',['max_same','max_adjacent','opposite','cancellation','subnormal','subnormal_signed','tiny_percentile','near_100','near_zero_endpoint','single'])
 def test_focal_percentile_numerical_extremes_exact_oracle_no_intermediate_overflow(tmp_path,window_size,case):
     limit=np.finfo(float).max;tiny=np.nextafter(0.,1.)
@@ -15304,7 +15304,7 @@ def test_focal_variety_async_cog_exact_results_failure_source_old_artifact_and_c
         return original(name,params)
     if case=='sort-failure':
         def fail(*a,**kw):raise OSError('injected variety sorting I/O')
-        monkeypatch.setattr(compute,'_focal_class_order',fail)
+        monkeypatch.setattr(compute,'_focal_ordered_values',fail)
     monkeypatch.setattr(workflow_engine,'_execute_operator',track);client=api_server.app.test_client()
     response=client.post('/api/workflow',headers={'Accept-Language':language},json={'workflow_def':{'tasks':tasks},'input_data':{},'runtime':{'tenant_id':7,'execution_authorization':{'id':1,'effects':['read','write']}}});assert response.status_code==202,response.json
     deadline=time.monotonic()+15
@@ -20675,19 +20675,29 @@ def test_focal_percentiles_share_bounded_reads_and_sort_per_block_and_full_cog(t
     source=create_raster(tmp_path/'cross.tif',values,(100.,2.,.5,200.,.25,-3.));before=source.read_bytes();reads=[];sorts=[];read=c._blocks;sort=c._focal_ordered_values
     def bounded(ds,bands,**kwargs):
         assert kwargs['native']and max(kwargs['window'][2:]) <= (366 if size == 7 else 512);reads.append(kwargs['window']);yield from read(ds,bands,**kwargs)
-    def ordered(*args):
-        samples, count = sort(*args)
-        sorts.append(samples.nbytes)
-        assert samples.shape[0] == size**2
-        if size == 7:
-            assert samples.nbytes <= 49 * 360 * 360 * 8
-        return samples, count
+    strips = c._focal_sorted_strips
+    def track_strips(*args):
+        sorts.append([])
+        yield from strips(*args)
+    def ordered(windows, mask, members):
+        samples = sort(windows, mask, members)
+        assert samples.shape == (np.count_nonzero(mask), size**2)
+        assert samples.dtype == np.int32 and samples.nbytes <= size**2 * 32 * seam * 4
+        sorts[-1].append(samples.shape[0])
+        return samples
     with raster_workspace():
         loaded=raster_load(source_plan(source))
         with monkeypatch.context()as patch:
             patch.setattr(c,'_blocks',bounded);patch.setattr(c,'_focal_ordered_values',ordered)
+            patch.setattr(c, '_focal_sorted_strips', track_strips)
             many=raster_focal_statistics(loaded,1,size,'percentile',[0.,25.,50.,100.])
         assert len(reads)==len(sorts)==4 and any(w[0]>0 for w in reads)and any(w[1]>0 for w in reads)
+        # One read per block and one sort per valid center, shared across all four bands.
+        blocks = [values[y:y+seam,x:x+seam] for y in range(0,height,seam) for x in range(0,width,seam)]
+        for block, batches in zip(blocks, sorts, strict=True):
+            expected_counts = [np.count_nonzero(block[y:y+32] != -9999.) for y in range(0,len(block),32)]
+            assert batches == expected_counts
+            assert sum(batches) * size**2 * 4 <= size**2 * seam**2 * 8
         path=tmp_path/'many.cog.tif';artifact=raster_save(many,target_plan(path),profile='cog',blocksize=128);ds=gdal.Open(str(path))
         assert ds.RasterCount==4 and artifact['size_bytes']==path.stat().st_size>0 and validate_cog(raster_load(source_plan(path)))['valid']
         for index,p in enumerate((0.,25.,50.,100.),1):
@@ -20709,23 +20719,57 @@ def test_focal_percentiles_share_bounded_reads_and_sort_per_block_and_full_cog(t
     assert source.read_bytes()==before
 
 
+@pytest.mark.parametrize('circle', [False, True])
+@pytest.mark.parametrize('signed_zero', [False, True])
+def test_focal_percentiles_exact_sparse_strips_and_p50_bits(tmp_path, circle, signed_zero):
+    # Multiple complete strips, an empty middle strip and a short last strip.
+    rng = np.random.default_rng(532)
+    values = rng.choice([0., 0., 1., np.nextafter(1., 2.), -7., 19., -9999.], (69, 11))
+    values[32:64] = -9999.
+    if signed_zero:
+        values[0:7] = 0.
+        values[3, 3] = -0.
+    grid = (10., 3., 4., 20., 4., -3.)
+    source = create_raster(tmp_path/'strips.tif', values, grid, 'EPSG:3857')
+    params = dict(window_type='circle_metres', radius_metres=15.) if circle else dict(window_size=7)
+    requested = [0., 12.5, 33.3, 50., 90., 100.]
+    valid = values != -9999.
+    with raster_workspace():
+        loaded = raster_load(source_plan(source))
+        many = raster_focal_statistics(loaded, 1, method='percentile', percentiles=requested, **params)
+        median = raster_focal_statistics(loaded, 1, method='median', **params)
+        ds = gdal.Open(str(many.path))
+        for index, p in enumerate(requested, 1):
+            expected = (_focal_circle_oracle(values, valid, grid, 1., 15., 'percentile', p)
+                        if circle else _focal_percentile_oracle(values, valid, 7, p))
+            band = ds.GetRasterBand(index)
+            np.testing.assert_array_equal(band.ReadAsArray(), expected)
+            np.testing.assert_array_equal(band.GetMaskBand().ReadAsArray() != 0, valid)
+        mid = ds.GetRasterBand(4).ReadAsArray()
+        np.testing.assert_array_equal(mid.view(np.uint64), _twi_read(median).view(np.uint64))
+        if signed_zero:
+            assert np.signbit(mid[3, 3])
+        band = ds = None
+
+
 @pytest.mark.parametrize('language',['zh-cn','en'])
 @pytest.mark.parametrize('fault',['rank','write'])
 @pytest.mark.parametrize('size', [3, 7])
-def test_focal_percentiles_later_band_failure_no_partial_file_and_preserves_source(tmp_path,monkeypatch,language,fault,size):
+@pytest.mark.parametrize('height,fail_at', [(1, 2), (35, 4)])
+def test_focal_percentiles_later_band_failure_no_partial_file_and_preserves_source(tmp_path,monkeypatch,language,fault,size,height,fail_at):
     import operators.raster_compute as c
-    source=create_raster(tmp_path/'late.tif',np.array([[0.,1.,7.]]));before=source.read_bytes();calls=[]
+    source=create_raster(tmp_path/'late.tif',np.tile([0.,1.,7.],(height,1)));before=source.read_bytes();calls=[]
     with raster_workspace(),raster_error_language(language):
         loaded=raster_load(source_plan(source));files=set(loaded.workspace.iterdir());original=c._focal_rank_values if fault=='rank'else gdal.Band.WriteRaster
         def fail_second(*args,**kwargs):
             calls.append(1)
-            if len(calls)==2:
+            if len(calls)==fail_at:
                 if fault=='rank':raise RuntimeError('second percentile failed')
                 return gdal.CE_Failure
             return original(*args,**kwargs)
         monkeypatch.setattr(c if fault=='rank'else gdal.Band,'_focal_rank_values'if fault=='rank'else'WriteRaster',fail_second)
         with pytest.raises(RuntimeError if fault=='rank'else ValueError)as error:raster_focal_statistics(loaded,1,size,'percentile',[25.,75.])
-        assert len(calls)==2 and set(loaded.workspace.iterdir())==files
+        assert len(calls)==fail_at and set(loaded.workspace.iterdir())==files
         assert str(error.value)==('second percentile failed'if fault=='rank'else str(c._focal_error('write')))
     assert source.read_bytes()==before
 

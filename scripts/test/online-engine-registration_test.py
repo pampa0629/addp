@@ -23,6 +23,15 @@ SPEC.loader.exec_module(REGISTRATION)
 
 
 class OnlineEngineRegistrationTest(unittest.TestCase):
+    def test_kafka_exact_source_is_a_single_service_leaf(self):
+        target = REGISTRATION.ExactRecordGrants.target
+        path = target(14, None, 'Orders.v1', 'topic', 'service')
+        self.assertEqual(path['segments'], [{'term': 'service', 'kind': 'service', 'name': ''},
+                                            {'term': 'topic', 'kind': 'topic', 'name': 'Orders.v1'}])
+        for name in ('.', '..', 'foo/bar', 'foo*', 'foo ', 'a' * 250):
+            with self.assertRaises(REGISTRATION.MetadataGrantError):
+                target(14, None, name, 'topic', 'service')
+
     def test_exact_tiff_content_grant_needs_one_primary_image_and_revokes(self):
         for source_layout, sidecar in (('single', False), ('multi', True), (None, False), ('multi', False)):
             with self.subTest(source_layout=source_layout, sidecar=sidecar):

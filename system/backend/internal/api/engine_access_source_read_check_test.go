@@ -199,7 +199,7 @@ func sourceReadCheckAuth() auth.AuthContext {
 }
 
 func TestSourceReadCheckRouteContract(t *testing.T) {
-	for _, path := range []string{"/api/v1/system/engine-access/read-observations/current-source", "/api/v1/system/engine-access/read-checks/develop-workflow-result", "/api/v1/system/engine-access/read-checks/transfer-field-recommendation"} {
+	for _, path := range []string{"/api/v1/system/engine-access/read-observations/current-source", "/api/v1/system/engine-access/read-checks/develop-workflow-result", "/api/v1/system/engine-access/read-checks/transfer-field-recommendation", "/api/v1/system/engine-access/read-checks/transfer-topic"} {
 		t.Run(path, func(t *testing.T) { testSourceReadCheckRouteContract(t, path) })
 	}
 }
@@ -231,6 +231,9 @@ func testSourceReadCheckRouteContract(t *testing.T, path string) {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := &sourceReadCheckFixture{err: tc.err, incomplete: tc.incomplete}
 			current := sourceReadCheckAuth()
+			if strings.HasSuffix(path, "transfer-topic") {
+				current.Authorization.RoleAssignments[0].Permissions = []string{"transfer.task.execute"}
+			}
 			if strings.HasSuffix(path, "transfer-field-recommendation") {
 				current.Authorization.RoleAssignments[0].Permissions = []string{"transfer.task.create"}
 			}
@@ -290,6 +293,58 @@ func TestProfileResultRouteDoesNotAcceptPreviewDelegate(t *testing.T) {
 
 func (f *sourceReadCheckFixture) CheckDevelopWorkflowResultRead(ctx context.Context, credential string, request engineaccess.SourceReadCheckRequest) (*engineaccess.SourceReadCheck, error) {
 	return f.ObserveCurrentSourceRead(ctx, credential, request)
+}
+
+func (f *sourceReadCheckFixture) CheckTransferTopicRead(ctx context.Context, credential string, request engineaccess.SourceReadCheckRequest) (*engineaccess.SourceReadCheck, error) {
+	return f.CheckTransferFieldRecommendationRead(ctx, credential, request)
+}
+func (f *sourceReadCheckFixture) CheckTransferTopicExecution(ctx context.Context, actor engineaccess.Actor, request client.TransferTopicReadRequest) (*engineaccess.SourceReadCheck, error) {
+	f.calls++
+	return &engineaccess.SourceReadCheck{ObservedAt: time.Now()}, f.err
+}
+
+func TestTransferTopicExecutionIdentity(t *testing.T) {
+	for _, scenario := range []string{"allowed", "other-client", "human", "no-permission", "wrong-field", "query", "denied"} {
+		t.Run(scenario, func(t *testing.T) {
+			current := sourceReadCheckAuth()
+			current.Principal.Type = "service_principal"
+			current.Token.Type = middleware.IAMTokenTypeServiceAccess
+			id := "addp-transfer"
+			current.Client.ClientID = &id
+			current.Authorization.RoleAssignments[0].Permissions = []string{"system.execution_authorization.execute"}
+			f := &sourceReadCheckFixture{}
+			body := `{"execution_id":"abc"}`
+			route := "/api/v1/system/engine-access/read-checks/transfer-topic-execution"
+			status, calls := 403, 0
+			switch scenario {
+			case "allowed":
+				status, calls = 200, 1
+			case "other-client":
+				id = "addp-manager"
+			case "human":
+				current = sourceReadCheckAuth()
+				current.Authorization.RoleAssignments[0].Permissions = []string{"system.execution_authorization.execute"}
+			case "no-permission":
+				current.Authorization.RoleAssignments[0].Permissions = []string{"system.engine.read"}
+			case "query":
+				route += "?tenant_id=2"
+				status = 400
+			case "wrong-field":
+				body = `{"principal_id":7}`
+				status = 400
+			case "denied":
+				f.err = commonapi.ErrForbidden
+				calls = 1
+			}
+			req := httptest.NewRequest("POST", route, strings.NewReader(body))
+			req.Header.Set("Authorization", "Bearer addp_at_test")
+			resp := httptest.NewRecorder()
+			sourceReadCheckRouter(t, f, current).ServeHTTP(resp, req)
+			if resp.Code != status || f.calls != calls {
+				t.Fatalf("status %d calls %d", resp.Code, f.calls)
+			}
+		})
+	}
 }
 
 func (f *sourceReadCheckFixture) CheckTransferFieldRecommendationRead(ctx context.Context, credential string, request engineaccess.SourceReadCheckRequest) (*engineaccess.SourceReadCheck, error) {

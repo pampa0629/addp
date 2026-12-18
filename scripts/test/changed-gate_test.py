@@ -1003,6 +1003,27 @@ class ChangedGateTest(unittest.TestCase):
                     self.assertEqual("test-raster-focal-weighted-stddev-preparation" in targets, suite != "iceberg")
                     self.assertEqual("test ./cmd/online-test-fixture" in result.stdout, not make_code)
 
+    def test_redis_browser_contract_runs_real_consumers_and_stops_on_failure(self):
+        root = SCRIPT.parents[2]
+        workflow = (root / ".github/workflows/platform-ci.yml").read_text()
+        step = workflow.split("        id: online-contracts-gate\n", 1)[1].split("      - name:", 1)[0]
+        command = step.split("        run: |\n", 1)[1]
+        tests = next(line.strip()[1:] for line in (root / "Makefile").read_text().splitlines()
+                     if line.startswith("\t@python3 -m unittest scripts/test/redis-consumer-flow-online_test.py"))
+        expected = [
+            "python3 scripts/ci/check-online-ci-registration.py --repository .",
+            "node --check console/frontend/e2e/online/redis-consumer-flow.spec.js",
+            tests, "make test-online-dispatcher-unit",
+        ]
+        stub = 'call() { echo "$@"; if [[ "$1 $2" == "$FAIL" ]]; then return 17; fi; }\n'
+        stub += ''.join(f'{exe}() {{ call {exe} "$@"; }}\n' for exe in ("python3", "node", "make", "go"))
+        for count in range(len(expected) + 1):
+            fail = " ".join(expected[count - 1].split()[:2]) if count else ""
+            result = subprocess.run(["bash", "-e", "-c", stub + command], cwd=root, text=True,
+                                    env={**os.environ, "SUITE": "redis", "FAIL": fail}, capture_output=True)
+            self.assertEqual(result.returncode, 17 if fail else 0, result.stderr)
+            self.assertEqual(result.stdout.splitlines(), expected[:count or None])
+
     def test_histogram_scope_keeps_shared_inputs_and_unproven_changes_full(self):
         def git(*args):
             return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
@@ -1167,6 +1188,12 @@ class ChangedGateTest(unittest.TestCase):
         env = {"ADDP_CI_PR_BASE": base, "ADDP_CI_BEFORE": base, "ADDP_CI_HEAD": "HEAD", "GITHUB_OUTPUT": str(output)}
         for files, expected in (
             (("manager/frontend/e2e/netcdf-preview.spec.js",
+              "manager/frontend/src/stores/explorer.js", "manager/frontend/src/views/DataExplorer.vue",
+              "manager/frontend/tests/explorer/revealLocator.test.js",
+              "manager/docs/数据预览与资源树实现规范.md"), "frontend\nmanager_labels=false"),
+            (("common-frontend/basic/src/components/ImagePreview.vue",
+              "common-frontend/basic/src/components/previews/OfficePreview.vue",
+              "common-frontend/map/src/components/GeoJsonPreview.vue",
               "manager/frontend/src/components/explorer/NetCDFGlobePreview.vue"), "frontend\nmanager_labels=false"),
             (("manager/docs/数据预览与资源树实现规范.md", "manager/frontend/src/i18n/en.json",
               "manager/frontend/tests/explorer/netcdfGlobe.test.js"), "frontend\nmanager_labels=true"),
@@ -1189,6 +1216,7 @@ class ChangedGateTest(unittest.TestCase):
                     "system/frontend/e2e/engine-data-authorization.e2e.js"]
         self.assertTrue(MODULE.frontend_platform_only(approval))
         for name in ("console/frontend/e2e/online/compose-public-origin.spec.js",
+                     "manager/frontend/src/stores/other.js", "common-frontend/basic/src/components/previews/loader.js",
                      "console/frontend/e2e/catalog-domain-overview.spec.js",
                      "manager/frontend/e2e/geometry-preview-support.js", "manager/frontend/tests/previewGeometryWire.test.js",
                      "common-frontend/basic/src/utils/executionFailure.mjs", "common-frontend/basic/src/i18n/en.json",

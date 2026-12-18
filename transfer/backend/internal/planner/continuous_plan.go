@@ -1,6 +1,7 @@
 package planner
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -27,6 +28,7 @@ const (
 )
 
 type ContinuousSourcePlan struct {
+	EngineVersion   int64
 	ConnInfo        engineplugin.ConnectionInfo
 	Path            engineplugin.EngineCatalogPath
 	SourceIdentity  string
@@ -72,6 +74,7 @@ type ContinuousTargetPlan struct {
 }
 
 type ContinuousPlan struct {
+	CheckTopicRead    func(context.Context) error
 	Source            ContinuousSourcePlan
 	Target            ContinuousTargetPlan
 	Mappings          []ContinuousFieldPlan
@@ -81,6 +84,17 @@ type ContinuousPlan struct {
 	Envelope          string
 	RecordFailureMode string
 	CDC               *DatabaseCDCSourcePlan
+}
+
+// RequireTopicRead is bound to one attempt. Database CDC uses its own capture admission.
+func (p *ContinuousPlan) RequireTopicRead(ctx context.Context) error {
+	if p.CDC != nil {
+		return nil
+	}
+	if p.CheckTopicRead == nil {
+		return fmt.Errorf("Kafka topic read check is required")
+	}
+	return p.CheckTopicRead(ctx)
 }
 
 func BuildContinuousPlan(spec ContinuousTaskSpec, resolver EngineResolver) (*ContinuousPlan, error) {
@@ -147,7 +161,7 @@ func BuildContinuousPlan(spec ContinuousTaskSpec, resolver EngineResolver) (*Con
 	}
 	return &ContinuousPlan{
 		Source: ContinuousSourcePlan{
-			ConnInfo: source.ConnInfo, Path: sourcePath, SourceIdentity: strings.TrimSpace(spec.Source.Locator),
+			EngineVersion: source.EngineVersion, ConnInfo: source.ConnInfo, Path: sourcePath, SourceIdentity: strings.TrimSpace(spec.Source.Locator),
 			InitialPosition: spec.Source.ChangeStream.Start.Initial, PollBatchSize: spec.Source.ChangeStream.PollBatchSize,
 		},
 		Target: ContinuousTargetPlan{

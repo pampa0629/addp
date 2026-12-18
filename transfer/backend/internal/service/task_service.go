@@ -13,6 +13,7 @@ import (
 	commonAuthorization "github.com/addp/common/authorization"
 	commonClient "github.com/addp/common/client"
 	"github.com/addp/common/dataprotection"
+	"github.com/addp/common/engine/plugin"
 	commonExecution "github.com/addp/common/execution"
 	"github.com/addp/common/logger"
 	commonModels "github.com/addp/common/models"
@@ -58,8 +59,13 @@ type TaskExecutionEngine interface {
 	PrepareReplayExecution(ctx context.Context, tenantID uint, taskConfig map[string]interface{}, request ReplayExecutionRequest, executionApplyIdentity string) (*ReplayExecutionPreparation, error)
 }
 
+func (s *TaskService) SetTopicReadChecker(check func(context.Context, string, plugin.EngineCatalogPath) error) {
+	s.checkTopicRead = check
+}
+
 // TaskService 任务服务
 type TaskService struct {
+	checkTopicRead      func(context.Context, string, plugin.EngineCatalogPath) error
 	cdcSourceAuthorize  func(context.Context, uint, uint, commonClient.CDCCaptureSourceRequest) (*commonClient.CDCCaptureSourceConnection, error)
 	cdcApprovalScope    CDCTargetScopeReader
 	objectAuthorization transferObjectAuthorizationIssuer
@@ -711,11 +717,19 @@ func (s *TaskService) ReplayTask(ctx context.Context, id, tenantID, userID uint,
 	if err := commonExecution.ApplyUserOrigin(ctx, executionRecord); err != nil {
 		return nil, err
 	}
+	if err := s.authorizeTopic(ctx, task.Config); err != nil {
+		return nil, err
+	}
 	preparation, err := s.executionEngine.PrepareReplayExecution(ctx, task.TenantID, task.Config, ReplayExecutionRequest{
 		Ranges: ranges,
 		Target: planner.ReplayTargetSpec{ParentLocator: req.Target.ParentLocator, Name: req.Target.Name},
 	}, applyIdentity)
 	if err != nil {
+		return nil, err
+	}
+	// Retention inspection may outlive the initiating grant. Do not persist
+	// its offsets or enqueue work after the user has lost access.
+	if err := s.authorizeTopic(ctx, task.Config); err != nil {
 		return nil, err
 	}
 	executionRecord.ExecutionConfig, executionRecord.Metadata = preparation.ExecutionConfig, preparation.Metadata
@@ -846,6 +860,11 @@ func (s *TaskService) startTaskWithContext(
 	if boundary == planner.RuntimeBoundaryContinuous {
 		if task.Schedule != "" || task.Enabled {
 			return nil, fmt.Errorf("continuous tasks do not support task-owned schedules")
+		}
+		if !isDatabaseCDC {
+			if err := s.authorizeTopic(ctx, task.Config); err != nil {
+				return nil, err
+			}
 		}
 		if isDatabaseCDC {
 			target, err := cdcTargetBinding(task)

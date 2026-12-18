@@ -26,12 +26,19 @@ test "$result" = 3
 admin < "$work/source-triggers.sql"
 "$work/system-server" prepare-database system > "$work/source-replay.sql"
 test ! -s "$work/source-replay.sql"
+# Preserve the exact v16 keyspace definition during the upgrade.
+awk '/^CREATE DEFINER=.* TRIGGER IF NOT EXISTS source_grant_topic_item_target$/{emit=1}
+    emit && /OR \(v_root=.service. AND v_count=2 AND v_leaf_term=.topic./{skip=1}
+    skip && /AND NOT REGEXP_LIKE/{skip=0;next}
+    emit && !skip {sub("source_grant_topic_item_target","source_grant_keyspace_item_target"); print}
+    emit && /^END\$\$/{exit}' "$work/source-triggers.sql" > "$work/keyspace-v16.sql"
+test -s "$work/keyspace-v16.sql"
 # Reconstruct v15 without the keyspace guard.
 awk '/^CREATE DEFINER=.* TRIGGER IF NOT EXISTS source_grant_keyspace_item_target$/{emit=1}
     emit && /IF v_meta IS NULL AND v_leaf_term=.keyspace. THEN/{skip=1}
     skip && /ELSEIF v_meta IS NULL AND v_root=.server. THEN/{skip=0;sub("ELSEIF","IF")}
     emit && !skip {sub("source_grant_keyspace_item_target","source_grant_index_item_target"); print}
-    emit && /^END\$\$/{exit}' "$work/source-triggers.sql" > "$work/index-v15.sql"
+    emit && /^END\$\$/{exit}' "$work/keyspace-v16.sql" > "$work/index-v15.sql"
 test -s "$work/index-v15.sql"
 # Reconstruct v14 without the new ordinary index clause.
 awk '/^CREATE DEFINER=.* TRIGGER IF NOT EXISTS source_grant_index_item_target$/{emit=1}
@@ -85,13 +92,16 @@ awk '/^CREATE DEFINER=.* TRIGGER IF NOT EXISTS source_grant_native_item_target$/
     emit && !skip {sub("source_grant_native_item_target","source_grant_item_target"); print}
     emit && /^END\$\$/{exit}' "$work/native-item-v7.sql" > "$work/old-item.sql"
 test -s "$work/old-item.sql"
-for revision in 4 5 6 7 8 9 10 12 13 14 15; do
-    admin <<<"DROP TRIGGER source_grant_multipart_node; DROP TRIGGER source_grant_keyspace_item_target"
+for revision in 4 5 6 7 8 9 10 12 13 14 15 16; do
+    admin <<<"DROP TRIGGER source_grant_multipart_node; DROP TRIGGER source_grant_topic_item_target"
     if [ "$revision" -ge 7 ] && [ "$revision" -lt 13 ]; then
         { echo 'DELIMITER $$'; sed '1s/CREATE TRIGGER/CREATE DEFINER=`source_installer`@`%` TRIGGER/' "$system_backend/internal/migration/mysql_source_grant_node_v12.sql"; echo '$$'; } | admin
     fi
     old_guard=source_grant_item_target
-    if [ "$revision" = 15 ]; then
+    if [ "$revision" = 16 ]; then
+        old_guard=source_grant_keyspace_item_target
+        { echo 'DELIMITER $$'; cat "$work/keyspace-v16.sql"; sed '1s/CREATE TRIGGER/CREATE DEFINER=`source_installer`@`%` TRIGGER/' "$system_backend/internal/migration/mysql_source_grant_node.sql"; echo '$$'; } | admin
+    elif [ "$revision" = 15 ]; then
         old_guard=source_grant_index_item_target
         { echo 'DELIMITER $$'; cat "$work/index-v15.sql"; sed '1s/CREATE TRIGGER/CREATE DEFINER=`source_installer`@`%` TRIGGER/' "$system_backend/internal/migration/mysql_source_grant_node.sql"; echo '$$'; } | admin
     elif [ "$revision" = 14 ]; then
@@ -147,7 +157,7 @@ for revision in 4 5 6 7 8 9 10 12 13 14 15; do
     done
     test "$result" = 0
     test "$(admin <<<"$guard_count")" = 0
-    test "$(admin <<<"SELECT version FROM startup_schema_revision WHERE owner='system_source_grant_catalog' AND pending_version=0")" = 16
+    test "$(admin <<<"SELECT version FROM startup_schema_revision WHERE owner='system_source_grant_catalog' AND pending_version=0")" = 17
     "$work/system-server" prepare-database system > "$work/node-replay.sql"
     test ! -s "$work/node-replay.sql"
 done
@@ -167,6 +177,7 @@ VALUES (12,7,'Grant records','postgresql',JSON_OBJECT(),JSON_OBJECT('id',12)),
        (99,7,'Grant files','nfs',JSON_OBJECT(),JSON_OBJECT('id',99)),
        (98,7,'Grant objects','minio',JSON_OBJECT(),JSON_OBJECT('id',98)),
        (81,7,'Catalog schema','gaussdb',JSON_OBJECT(),JSON_OBJECT('id',81)),
+       (90,7,'Topics','kafka',JSON_OBJECT(),JSON_OBJECT('id',90)),
        (89,7,'Keyspace','redis',JSON_OBJECT(),JSON_OBJECT('id',89)),
        (88,7,'Ordinary indices','elasticsearch',JSON_OBJECT(),JSON_OBJECT('id',88)),
        (87,7,'HDFS files','hdfs',JSON_OBJECT(),JSON_OBJECT('id',87)),
@@ -500,6 +511,6 @@ for stmt in "UPDATE $revocations SET reason='rewrite'" "DELETE FROM $revocations
     grep -q '^ERROR 1644 ' "$work/immutable.err"
 done
 expect_error system_gate 1142 "TRUNCATE TABLE $revocations;"
-# Preserve the one prior revocation and independently account for HDFS, index and keyspace withdrawals.
-test "$(admin <<<"SELECT COUNT(*),SUM(g.engine_id NOT IN (87,88,89)),SUM(g.engine_id=89 AND g.node_recursive IS NULL),SUM(g.engine_id=89 AND g.node_recursive IS TRUE),SUM(g.engine_id=88 AND g.node_recursive IS NULL),SUM(g.engine_id=88 AND g.node_recursive IS TRUE),SUM(g.engine_id=87 AND g.node_recursive IS NULL),SUM(g.engine_id=87 AND g.node_recursive IS FALSE) FROM audit_logs a JOIN engine_access_grant_revocations r ON r.request_id=a.entity_id JOIN engine_access_grants g ON g.request_id=r.request_id WHERE a.event_name='system.engine_access_grant.revoked' AND a.principal_id=r.revoked_by_principal_id AND a.tenant_id=7")" = $'7\t1\t1\t1\t1\t1\t1\t1'
+# Preserve the one prior revocation and independently account for HDFS, index, keyspace and topic withdrawals.
+test "$(admin <<<"SELECT COUNT(*),SUM(g.engine_id NOT IN (87,88,89,90)),SUM(g.engine_id=90 AND g.node_recursive IS NULL),SUM(g.engine_id=90 AND g.node_recursive IS TRUE),SUM(g.engine_id=89 AND g.node_recursive IS NULL),SUM(g.engine_id=89 AND g.node_recursive IS TRUE),SUM(g.engine_id=88 AND g.node_recursive IS NULL),SUM(g.engine_id=88 AND g.node_recursive IS TRUE),SUM(g.engine_id=87 AND g.node_recursive IS NULL),SUM(g.engine_id=87 AND g.node_recursive IS FALSE) FROM audit_logs a JOIN engine_access_grant_revocations r ON r.request_id=a.entity_id JOIN engine_access_grants g ON g.request_id=r.request_id WHERE a.event_name='system.engine_access_grant.revoked' AND a.principal_id=r.revoked_by_principal_id AND a.tenant_id=7")" = $'9\t1\t1\t1\t1\t1\t1\t1\t1\t1'
 test "$(admin <<<"SELECT COUNT(*) FROM audit_logs a JOIN engine_access_grants g ON g.request_id=a.entity_id WHERE a.event_name='system.engine_access_grant.issued' AND a.principal_id=$catalog_id AND a.tenant_id=7 AND g.approval_mode='catalog'")" = 2

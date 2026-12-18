@@ -57,6 +57,7 @@ type ContinuousDeadLetterRecorder interface {
 type PluginGetter func(engineType string) (engineplugin.EnginePlugin, error)
 
 type DataSessionRunner struct {
+	CheckTopicRead           func(context.Context, repository.RuntimeLeaseClaim, planner.ContinuousSourcePlan) error
 	readBufferOffsets        func(context.Context, engineplugin.ConnectionInfo, string) (int64, int64, error)
 	WithCDCTargetWrite       func(context.Context, *models.TransferTask, uint, func(context.Context, int64) error) error
 	ReadCDCTargetConnection  func(context.Context, repository.RuntimeLeaseClaim) (*client.CDCTargetConnection, error)
@@ -127,6 +128,9 @@ func (r *DataSessionRunner) Run(ctx context.Context, claim repository.RuntimeLea
 	if err != nil {
 		return err
 	}
+	if plan.CDC == nil && r.CheckTopicRead != nil {
+		plan.CheckTopicRead = func(ctx context.Context) error { return r.CheckTopicRead(ctx, claim, plan.Source) }
+	}
 	if plan.RecordFailureMode == planner.RecordFailureModeDeadLetter && r.DeadLetters == nil {
 		return fmt.Errorf("continuous dead-letter mode requires a dead-letter recorder")
 	}
@@ -157,6 +161,9 @@ func (r *DataSessionRunner) Run(ctx context.Context, claim repository.RuntimeLea
 	}
 	applyTarget := func(operation func(context.Context) error) error {
 		if plan.CDC == nil {
+			if err := plan.RequireTopicRead(ctx); err != nil {
+				return err
+			}
 			return operation(ctx)
 		}
 		return r.WithCDCTargetWrite(ctx, &claim.Task, plan.Target.EngineID, func(writeCtx context.Context, approvedVersion int64) error {
@@ -203,6 +210,9 @@ func (r *DataSessionRunner) Run(ctx context.Context, claim repository.RuntimeLea
 	consumerGroup := strings.TrimSpace(plan.Source.ConsumerGroup)
 	if consumerGroup == "" {
 		consumerGroup = "addp-transfer-" + claim.Task.ApplyIdentity
+	}
+	if err := plan.RequireTopicRead(ctx); err != nil {
+		return err
 	}
 	reader, err := source.OpenChangeStream(ctx, plan.Source.ConnInfo, plan.Source.Path, engineplugin.ChangeStreamReadOptions{
 		ConsumerGroup: consumerGroup, CommittedPositions: committed,
@@ -280,12 +290,18 @@ func (r *DataSessionRunner) Run(ctx context.Context, claim repository.RuntimeLea
 			latestSamples = nextSamples
 			nextDiagnosticsAt = currentTime.Add(diagnosticsInterval)
 		}
+		if err := plan.RequireTopicRead(ctx); err != nil {
+			return err
+		}
 		batch, err := reader.Poll(ctx, plan.Source.PollBatchSize)
 		if err != nil {
 			return classifySourceError(plan, fmt.Errorf("poll continuous source: %w", err))
 		}
 		if batch == nil || len(batch.Records) == 0 {
 			continue
+		}
+		if err := plan.RequireTopicRead(ctx); err != nil {
+			return err
 		}
 		groups := groupRecordsByPartition(batch.Records)
 		for _, group := range groups {
@@ -499,6 +515,9 @@ func (r *DataSessionRunner) mapPartitionRecords(
 		}
 		var dataErr *RecordDataError
 		if !errors.As(err, &dataErr) {
+			return nil, err
+		}
+		if err := plan.RequireTopicRead(ctx); err != nil {
 			return nil, err
 		}
 		if _, recordErr := r.DeadLetters.Record(ctx, deadletter.RecordRequest{

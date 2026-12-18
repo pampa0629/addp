@@ -378,7 +378,7 @@ func TestCatalogFulfillmentServiceAgainstMySQL(t *testing.T) {
 	})
 	t.Run("Redis keyspace read and metadata visibility", func(t *testing.T) {
 		path := engineplugin.KeyspacePath(89)
-		facts := keyspaceReadFacts(t, path)
+		facts := directReadFacts(t, path)
 		metadata, err := facts.MetadataBinding()
 		if err != nil {
 			t.Fatal(err)
@@ -420,53 +420,61 @@ func TestCatalogFulfillmentServiceAgainstMySQL(t *testing.T) {
 			check(false)
 		}
 	})
-	t.Run("Elasticsearch index read and metadata visibility", func(t *testing.T) {
-		path := engineplugin.IndexItemPath(88, "orders.v1")
-		sibling := engineplugin.IndexItemPath(88, "orders.v2")
-		facts := indexReadFacts(t, path)
-		other := indexReadFacts(t, sibling)
-		metadata, err := facts.MetadataBinding()
-		if err != nil {
-			t.Fatal(err)
-		}
-		current := facts.IndexRead
-		source := userProvenance{PrincipalID: confirmer.PrincipalID, MembershipID: confirmer.MembershipID, AuthorizationVersion: confirmer.AuthorizationVersion}
-		operator, reason := actorFor(50001), "read Elasticsearch indexs"
-		for _, root := range []bool{false, true} {
-			target := path
-			grant := sourceGrant{RequestID: uuid.New(), ApprovalMode: approvalModeIndependent, TenantID: 7, EngineID: int64(path.EngineID),
-				RecipientType: "user", RecipientID: confirmer.PrincipalID, Action: shared.SourceAccessRead, ExpiryMode: shared.SharingExpiryUntilRevoked, Reason: &reason,
-				OperatorPrincipalID: operator.PrincipalID, OperatorMembershipID: operator.MembershipID, OperatorAuthorizationVersion: operator.AuthorizationVersion}
-			if root {
-				target.Segments = target.Segments[:1]
-				recursive := true
-				grant.NodeRecursive = &recursive
-			} else {
-				grant.ItemFingerprint, grant.BoundaryHash = current.ItemFingerprint, current.BoundaryHash
-
+	for _, kind := range []string{"elasticsearch", "kafka"} {
+		t.Run(kind+" leaf read and metadata visibility", func(t *testing.T) {
+			path := engineplugin.IndexItemPath(88, "orders.v1")
+			sibling := engineplugin.IndexItemPath(88, "orders.v2")
+			makeFacts := indexReadFacts
+			if kind == "kafka" {
+				path = engineplugin.TopicItemPath(90, "orders.v1")
+				sibling = engineplugin.TopicItemPath(90, "orders.v2")
+				makeFacts = directReadFacts
 			}
-			grant.CatalogPath, err = json.Marshal(target)
+			facts := makeFacts(t, path)
+			other := makeFacts(t, sibling)
+			metadata, err := facts.MetadataBinding()
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := repo.transaction(ctx, func(tx *Repository) error { return tx.insertSourceGrant(ctx, &grant) }); err != nil {
-				t.Fatal(err)
-			}
-			check := func(active bool) {
-				t.Helper()
-				rules, err := repo.queryCurrentSourceRules(ctx, sourceReadRequest{TenantID: 7, Source: source, Action: shared.SourceAccessRead},
-					[]engineplugin.EngineCatalogPath{path, path, sibling}, []sourceRuleTarget{{Binding: *current, Action: shared.SourceAccessRead}, {Binding: metadata, WholeReadHash: current.BoundaryHash, Action: shared.SourceAccessMetadataRead}, {Binding: *other.IndexRead, Action: shared.SourceAccessRead}})
-				if err != nil || len(rules.Targets) != 3 || rules.Targets[0].Covered != active || rules.Targets[1].Covered != active || rules.Targets[2].Covered != (root && active) {
-					t.Fatalf("root=%v active=%v: %+v, %v", root, active, rules, err)
+			current := facts.SingleRead()
+			source := userProvenance{PrincipalID: confirmer.PrincipalID, MembershipID: confirmer.MembershipID, AuthorizationVersion: confirmer.AuthorizationVersion}
+			operator, reason := actorFor(50001), "read "+kind
+			for _, root := range []bool{false, true} {
+				target := path
+				grant := sourceGrant{RequestID: uuid.New(), ApprovalMode: approvalModeIndependent, TenantID: 7, EngineID: int64(path.EngineID),
+					RecipientType: "user", RecipientID: confirmer.PrincipalID, Action: shared.SourceAccessRead, ExpiryMode: shared.SharingExpiryUntilRevoked, Reason: &reason,
+					OperatorPrincipalID: operator.PrincipalID, OperatorMembershipID: operator.MembershipID, OperatorAuthorizationVersion: operator.AuthorizationVersion}
+				if root {
+					target.Segments = target.Segments[:1]
+					recursive := true
+					grant.NodeRecursive = &recursive
+				} else {
+					grant.ItemFingerprint, grant.BoundaryHash = current.ItemFingerprint, current.BoundaryHash
+
 				}
+				grant.CatalogPath, err = json.Marshal(target)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := repo.transaction(ctx, func(tx *Repository) error { return tx.insertSourceGrant(ctx, &grant) }); err != nil {
+					t.Fatal(err)
+				}
+				check := func(active bool) {
+					t.Helper()
+					rules, err := repo.queryCurrentSourceRules(ctx, sourceReadRequest{TenantID: 7, Source: source, Action: shared.SourceAccessRead},
+						[]engineplugin.EngineCatalogPath{path, path, sibling}, []sourceRuleTarget{{Binding: *current, Action: shared.SourceAccessRead}, {Binding: metadata, WholeReadHash: current.BoundaryHash, Action: shared.SourceAccessMetadataRead}, {Binding: *other.SingleRead(), Action: shared.SourceAccessRead}})
+					if err != nil || len(rules.Targets) != 3 || rules.Targets[0].Covered != active || rules.Targets[1].Covered != active || rules.Targets[2].Covered != (root && active) {
+						t.Fatalf("root=%v active=%v: %+v, %v", root, active, rules, err)
+					}
+				}
+				check(true)
+				if _, err := svc.RevokeGrant(ctx, RevokeGrantInput{Actor: operator, EngineID: grant.EngineID, RequestID: grant.RequestID, Reason: "withdraw " + kind + " read"}); err != nil {
+					t.Fatal(err)
+				}
+				check(false)
 			}
-			check(true)
-			if _, err := svc.RevokeGrant(ctx, RevokeGrantInput{Actor: operator, EngineID: grant.EngineID, RequestID: grant.RequestID, Reason: "withdraw Elasticsearch read"}); err != nil {
-				t.Fatal(err)
-			}
-			check(false)
-		}
-	})
+		})
+	}
 	t.Run("exact Iceberg UUID grant", func(t *testing.T) {
 		path := engineplugin.EngineCatalogRootPath(engineplugin.IcebergCatalogModel(), 86)
 		path.Segments = append(path.Segments, engineplugin.EngineCatalogSegment{Term: "namespace", Kind: "namespace", Name: "team/data"}, engineplugin.EngineCatalogSegment{Term: "table", Kind: "table", Name: "表"})

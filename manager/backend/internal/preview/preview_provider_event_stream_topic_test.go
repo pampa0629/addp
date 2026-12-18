@@ -50,7 +50,7 @@ func TestEventStreamTopicPreviewReadsTailWithoutCommittedConsumerPosition(t *tes
 
 	provider := NewEventStreamTopicPreviewProvider()
 	path := eventStreamPreviewTestPath(42, "orders")
-	result, err := provider.Preview(context.Background(), &PreviewRequest{
+	req := &PreviewRequest{
 		Engine: &models.Engine{
 			ID:             42,
 			EngineType:     engineType,
@@ -59,7 +59,18 @@ func TestEventStreamTopicPreviewReadsTailWithoutCommittedConsumerPosition(t *tes
 		ItemType:     "topic",
 		PageSize:     10,
 		ProviderPath: path,
-	})
+	}
+	ctx := t.Context()
+	if got, err := provider.Preview(ctx, req); got != nil || err != ErrSourceAuthorizationRequired || len(enginePlugin.openOptions) != 0 {
+		t.Fatalf("unauthorized preview opened stream: %v", err)
+	}
+	req.CheckNativeTableRead = func(_ context.Context, target plugin.EngineCatalogPath) error {
+		if !reflect.DeepEqual(path, target) {
+			t.Fatalf("unexpected topic: %v", target)
+		}
+		return nil
+	}
+	result, err := provider.Preview(ctx, req)
 	if err != nil {
 		t.Fatalf("Preview() error = %v", err)
 	}
@@ -93,6 +104,16 @@ func TestEventStreamTopicPreviewReadsTailWithoutCommittedConsumerPosition(t *tes
 	}
 	if !enginePlugin.reader.closed {
 		t.Fatal("preview reader was not closed")
+	}
+	enginePlugin.reader.closed = false
+	req.CheckNativeTableRead = func(context.Context, plugin.EngineCatalogPath) error {
+		if len(enginePlugin.openOptions) > 1 {
+			return ErrSourceAuthorizationRequired
+		}
+		return nil
+	}
+	if got, err := provider.Preview(ctx, req); got != nil || err != ErrSourceAuthorizationRequired || !enginePlugin.reader.closed {
+		t.Fatalf("released messages after loss of access: %v", err)
 	}
 }
 

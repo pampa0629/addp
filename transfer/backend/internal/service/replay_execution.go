@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/addp/common/client"
+	"github.com/addp/common/execution"
 	commonModels "github.com/addp/common/models"
 	"github.com/addp/transfer/internal/models"
 	"github.com/addp/transfer/internal/planner"
@@ -119,6 +121,13 @@ func (s *ExecutionEngineService) executeBoundedReplay(ctx context.Context, task 
 	plan, err := planner.BuildReplayContinuousPlan(spec, config.Replay.Target, resolver)
 	if err != nil {
 		return s.failReplayExecution(executionID, fmt.Errorf("build bounded replay plan: %w", err))
+	}
+	plan.CheckTopicRead = func(ctx context.Context) error {
+		lease, ok := execution.LeaseFromContext(ctx)
+		if !ok || lease.TenantID != int(task.TenantID) || s.systemRuntime == nil {
+			return ErrTaskAuthorizationUnavailable
+		}
+		return s.systemRuntime.WithTenantID(task.TenantID).CheckTransferTopicExecution(ctx, client.TransferTopicReadRequest{Target: plan.Source.Path, EngineVersion: plan.Source.EngineVersion, ExecutionID: lease.ExecutionID, Attempt: lease.Attempt, LeaseToken: lease.Token})
 	}
 	recordProgress := func(progressCtx context.Context, progress planner.ReplayProgress) error {
 		if err := s.executionService.UpdateMetrics(progressCtx, executionID, map[string]interface{}{

@@ -12,8 +12,10 @@ import (
 
 	commonauth "github.com/addp/common/authorization"
 	"github.com/addp/common/dataitem/authorizationfacts"
+	"github.com/addp/common/logger"
 	commonAuth "github.com/addp/common/middleware/auth"
 	commoni18n "github.com/addp/common/middleware/i18n"
+	"github.com/addp/common/middleware/logging"
 	commonmodels "github.com/addp/common/models"
 	"github.com/addp/meta/internal/metatest"
 	"github.com/addp/meta/internal/models"
@@ -112,7 +114,12 @@ func TestMetaAuthorizationFactsRuntimeGuardAndReadOnlyQuery(t *testing.T) {
 	if err := db.Model(&models.MetaItem{}).Count(&count).Error; err != nil || count != 1 {
 		t.Fatal("query changed metadata", err)
 	}
+	var logs bytes.Buffer
+	logger.Init(logger.Options{Writer: &logs})
+	t.Cleanup(func() { logger.Init(logger.Options{}) })
 	router := gin.New()
+	router.Use(logging.LoggingMiddleware())
+
 	router.Use(commoni18n.I18nMiddleware(), func(c *gin.Context) {
 		if err := commonAuth.SetAuthContextForGin(c, authorizationFactsProjection("addp-system", "7", "service_access_token", "meta.authorization_facts.read")); err != nil {
 			t.Fatal(err)
@@ -131,6 +138,12 @@ func TestMetaAuthorizationFactsRuntimeGuardAndReadOnlyQuery(t *testing.T) {
 	response := httptest.NewRecorder()
 	padding := strings.Repeat(" ", authorizationfacts.MaxAuthorizationFactsQueryBytes-len(fullBody))
 	router.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/v1/meta/runtime/data-items/authorization-facts/query", strings.NewReader(padding+string(fullBody))))
+	var entry struct {
+		Diagnostics map[string]int `json:"diagnostics"`
+	}
+	if json.Unmarshal(logs.Bytes(), &entry) != nil || len(entry.Diagnostics) != 1 || entry.Diagnostics["fingerprint_count"] != len(query.Fingerprints) || strings.Contains(logs.String(), item.Fingerprint) {
+		t.Fatal("expected only the batch size in facts diagnostics")
+	}
 	var fullBatch authorizationfacts.AuthorizationFactsBatch
 	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &fullBatch) != nil || fullBatch.Validate(query) != nil || fullBatch.Data[0].Facts == nil {
 		t.Fatalf("full batch rejected at the wire budget: status=%d", response.Code)

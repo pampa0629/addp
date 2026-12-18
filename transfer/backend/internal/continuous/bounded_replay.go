@@ -87,6 +87,9 @@ func (r *BoundedReplayRunner) Run(
 	if err != nil {
 		return nil, err
 	}
+	if err := plan.RequireTopicRead(ctx); err != nil {
+		return nil, err
+	}
 	getPlugin := r.pluginGetter()
 	targetPlugin, err := getPlugin(plan.TargetType)
 	if err != nil {
@@ -125,15 +128,24 @@ func (r *BoundedReplayRunner) Run(
 		Fields: plan.Target.Fields, SpatialInfo: plan.Target.SpatialInfo, Keys: plan.Target.Keys,
 		RequireTargetAbsent: true,
 	}
+	if err := plan.RequireTopicRead(ctx); err != nil {
+		return nil, err
+	}
 	if err := target.PreparePartitionedTableChangeApply(ctx, plan.Target.ConnInfo, plan.Target.Path, applyOptions); err != nil {
 		return nil, fmt.Errorf("prepare bounded replay target: %w", err)
 	}
 
 	result := &ReplayResult{Positions: positions}
 	for !replayComplete(result.Positions, rangesByPartition) {
+		if err := plan.RequireTopicRead(ctx); err != nil {
+			return nil, err
+		}
 		batch, err := reader.Poll(ctx, plan.Source.PollBatchSize)
 		if err != nil {
 			return nil, fmt.Errorf("poll bounded replay source: %w", err)
+		}
+		if err := plan.RequireTopicRead(ctx); err != nil {
+			return nil, err
 		}
 		if batch == nil || len(batch.Records) == 0 {
 			assigned := make(map[string]bool)
@@ -188,6 +200,9 @@ func (r *BoundedReplayRunner) Run(
 			changeBatch := &engineplugin.PartitionedTableChangeBatch{
 				Partition: group.partition, StartPosition: start,
 				EndPosition: changes[len(changes)-1].Position, Changes: changes,
+			}
+			if err := plan.RequireTopicRead(ctx); err != nil {
+				return nil, err
 			}
 			applied, err := target.ApplyPartitionedTableChanges(ctx, plan.Target.ConnInfo, plan.Target.Path, changeBatch, applyOptions)
 			if err != nil {

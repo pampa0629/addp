@@ -9,12 +9,45 @@ import (
 
 	commonAPI "github.com/addp/common/api"
 	commonClient "github.com/addp/common/client"
+	"github.com/addp/common/engine/plugin"
 	commonExecution "github.com/addp/common/execution"
+	"github.com/addp/common/resourcetree"
 	"github.com/addp/transfer/internal/models"
+	"github.com/addp/transfer/internal/planner"
 	"github.com/google/uuid"
 )
 
 var ErrTaskAuthorizationUnavailable = errors.New("task authorization service is unavailable")
+
+func (s *TaskService) authorizeTopic(ctx context.Context, config map[string]interface{}) error {
+	spec, err := planner.ParseContinuousTaskSpec(config)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidTaskConfig, err)
+	}
+	loc, err := resourcetree.ParseURI(strings.TrimSpace(spec.Source.Locator))
+	if err != nil || loc.Type != "topic" || len(loc.Path) != 1 {
+		return ErrInvalidTaskConfig
+	}
+	path := plugin.TopicItemPath(loc.EngineID, loc.Path[0])
+	if !plugin.IsExactTopicPath(path) {
+		return ErrInvalidTaskConfig
+	}
+	if s.checkTopicRead == nil {
+		return ErrTaskAuthorizationUnavailable
+	}
+	credential, _ := ctx.Value(taskAuthorizationTokenKey{}).(string)
+	err = s.checkTopicRead(ctx, credential, path)
+	if errors.Is(err, commonClient.ErrManagerPreviewCredentialRejected) {
+		return commonAPI.ErrUnauthorized
+	}
+	if errors.Is(err, commonClient.ErrManagerPreviewReadDenied) {
+		return commonAPI.ErrForbidden
+	}
+	if err != nil {
+		return ErrTaskAuthorizationUnavailable
+	}
+	return nil
+}
 
 type TaskSubjectAuthorizer interface {
 	AuthorizeTaskSubject(context.Context, string, commonClient.TaskAuthorizationSubjectRequest) (*commonClient.TaskAuthorizationSubject, error)

@@ -455,6 +455,20 @@ func TestIndexReadUsesExactMappingAndRetainsMetadata(t *testing.T) {
 	}
 }
 
+func TestTopicReadUsesOneDirectTopic(t *testing.T) {
+	item := models.MetaItem{ID: 1, TenantID: 7, EngineID: 14, NodeID: 9, Name: "orders.v1", FullName: "orders.v1", ItemType: "topic", Fingerprint: commonModels.GenerateItemFingerprint(14, "orders.v1"), Attributes: models.JSONMap(metaattr.BuildAttributes(metaattr.DataItemAttributesInput{Layout: "single", DataType: datatype.Unknown}))}
+	f, err := projectDataItemAuthorizationFacts(item, time.Now(), func(tenant, engine, id uint) (models.MetaNode, error) {
+		return models.MetaNode{ID: id, TenantID: tenant, EngineID: engine, NodeType: "service"}, nil
+	})
+	if err != nil || f.TopicRead == nil || f.SingleRead() == nil || f.SingleRead().BoundaryHash == *f.BoundaryHash || !plugin.IsExactTopicPath(f.TopicRead.NativeTarget) {
+		t.Fatalf("topic boundary: %+v %v", f, err)
+	}
+	f.TopicRead.NativeTarget = plugin.TopicItemPath(14, "other")
+	if f.Validate() == nil {
+		t.Fatal("another topic accepted")
+	}
+}
+
 func TestKeyspaceReadUsesExactMappingAndRetainsMetadata(t *testing.T) {
 	item := models.MetaItem{ID: 1, TenantID: 7, EngineID: 14, NodeID: 9, Name: "keyspace", FullName: "keyspace", ItemType: "keyspace", Fingerprint: commonModels.GenerateItemFingerprint(14, "keyspace"), Attributes: models.JSONMap(metaattr.BuildAttributes(metaattr.DataItemAttributesInput{Layout: "single", DataType: datatype.Unknown}))}
 	project := func() *authorizationfacts.AuthorizationFacts {

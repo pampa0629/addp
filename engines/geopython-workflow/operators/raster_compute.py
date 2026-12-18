@@ -3292,14 +3292,36 @@ def _focal_class_variety(ordered, missing):
     return changes + (ordered[:, -1] != missing)
 
 
-def _focal_class_order(samples, members):
-    """Sort the gathered copy, excluding positions outside a circular window."""
+def _focal_ordered_values(windows, mask, members):
+    """Sort each valid center once in a private, contiguous row."""
+    samples = windows.copy() if mask.all() else windows[mask]
+    samples = samples.reshape(-1, *members.shape)
     if members.all():
         ordered = samples.reshape(len(samples), -1)
     else:
         ordered = np.ascontiguousarray(samples[:, members])
-    ordered.sort(axis=1)
+    # Only the raw floating path can contain both signs of zero. Keep their scan order.
+    ordered.sort(axis=1, kind='stable' if ordered.dtype.kind == 'f' else 'quicksort')
     return ordered
+
+
+def _focal_sorted_strips(values, missing, cx, cy, active, window_size, offsets):
+    """Share the halo and bound the sort buffer independently of the band count."""
+    radius = window_size // 2
+    padded = np.pad(values, radius, constant_values=missing)
+    windows = np.lib.stride_tricks.sliding_window_view(padded, (window_size, window_size))
+    members = np.zeros((window_size, window_size), dtype=bool)
+    for dy, dx in offsets:
+        members[dy+radius, dx+radius] = True
+    height, width = active.shape
+    batch_rows = 32
+    for y in range(0, height, batch_rows):
+        mask = active[y:y+batch_rows]
+        region = np.s_[cy+y:cy+y+len(mask), cx:cx+width]
+        if mask.any():
+            yield y, mask, _focal_ordered_values(windows[region], mask, members)
+        else:
+            yield y, mask, None
 
 
 def _focal_class_statistics(values, valid, cx, cy, active, window_size, offsets, method):
@@ -3314,36 +3336,25 @@ def _focal_class_statistics(values, valid, cx, cy, active, window_size, offsets,
     missing = np.iinfo(dtype).max
     codes = np.full(valid.shape, missing, dtype=dtype)
     codes[valid] = selected
-    radius = window_size // 2
-    padded = np.pad(codes, radius, constant_values=missing)
-    windows = np.lib.stride_tricks.sliding_window_view(padded, (window_size, window_size))
-    members = np.zeros((window_size, window_size), dtype=bool)
-    for dy, dx in offsets:
-        members[dy+radius, dx+radius] = True
-    # Limit the gathered neighborhoods to 32 rows, including partial edge blocks.
-    height, width = active.shape
-    batch_rows = 32
-    for y in range(0, height, batch_rows):
-        mask = active[y:y+batch_rows]
-        if not mask.any():
+    for y, mask, ordered in _focal_sorted_strips(codes, missing, cx, cy, active, window_size, offsets):
+        if ordered is None:
             continue
-        region = np.s_[cy+y:cy+y+len(mask), cx:cx+width]
-        # Sorting requires a private copy. Dense strips can skip boolean gathering.
         dense = mask.all()
-        samples = windows[region].copy() if dense else windows[region][mask]
-        ordered = _focal_class_order(samples.reshape(-1, window_size, window_size), members)
+        strip = result[y:y+len(mask)]
         if method == 'variety':
             reduced = _focal_class_variety(ordered, missing)
         else:
-            centers = codes[region].ravel() if dense else codes[region][mask]
-            reduced = _focal_class_mode(ordered, centers, missing)
-        strip = result[y:y+batch_rows]
+            centers = codes[cy+y:cy+y+len(mask), cx:cx+mask.shape[1]]
+            reduced = _focal_class_mode(ordered, centers.ravel() if dense else centers[mask], missing)
         if dense:
             strip[:] = reduced.reshape(mask.shape)
         else:
             strip[mask] = reduced
+        del ordered
     if method == 'mode' and values.dtype.kind == 'f' and np.any(valid & (values == 0) & np.signbit(values)):
         # Signed zeros are one class. Keep the first valid zero in the original row-major scan.
+        height, width = active.shape
+        radius = window_size // 2
         pending = result == 0
         raw = np.pad(np.where(valid, values, np.nan), radius, constant_values=np.nan)
         for dy, dx in offsets:
@@ -3357,27 +3368,52 @@ def _focal_class_statistics(values, valid, cx, cy, active, window_size, offsets,
     return result
 
 
-def _focal_ordered_values(neighbours, shape, window_size):
-    """Sort one bounded halo window per core pixel; invalid slots sort last."""
-    ordered = np.full((window_size * window_size, *shape), np.inf)
-    count = np.zeros(shape, dtype=np.uint8)
-    for index, (sample, mask) in enumerate(neighbours()):
-        np.copyto(ordered[index], sample, where=mask)
-        count += mask
-    ordered.sort(axis=0)
-    return ordered, count
-
-
-def _focal_rank_values(ordered, count, percentile):
-    result = np.full(count.shape, np.nan)
-    for size in np.unique(count):
-        if size == 0:
-            continue
-        lower_rank, upper_rank, weight = _percentile_ranks(int(size), percentile)
-        selected = count == size
-        result[selected] = _focal_linear_values(ordered[lower_rank][selected],
-                                                ordered[upper_rank][selected], weight)
+def _focal_rank_values(ordered, groups, percentile, levels, ranks):
+    result = np.empty(len(ordered))
+    for size, rows in groups:
+        lower, upper, weight = ranks(size, percentile)
+        first = ordered[rows, lower]
+        left = first if levels is None else levels[first]
+        if lower != upper:
+            right = ordered[rows, upper]
+            if levels is None:
+                left = _focal_linear_values(left, right, weight)
+            else:
+                # Repeated endpoints already give the exact answer, regardless of weight.
+                different = first != right
+                if different.any():
+                    left[different] = _focal_linear_values(left[different], levels[right[different]], weight)
+        result[rows] = left
     return result
+
+
+def _focal_percentile_strips(values, valid, cx, cy, active, window_size, offsets, percentiles):
+    # Sorting compact IDs pays for the block dictionary on large windows.
+    # Keep raw Float64 for signed zero, which unique would coalesce.
+    levels = None
+    if len(offsets) >= 25 and active.any() and not np.any(valid & (values == 0) & np.signbit(values)):
+        levels, inverse = np.unique(values[valid], return_inverse=True)
+        missing = len(levels)
+        samples = np.full(values.shape, missing, dtype=np.int32)
+        samples[valid] = inverse
+        del inverse
+    else:
+        missing = np.inf
+        samples = np.where(valid, values, missing)
+    ranks = lru_cache(maxsize=512)(_percentile_ranks)
+    for y, mask, ordered in _focal_sorted_strips(samples, missing, cx, cy, active, window_size, offsets):
+        strip = np.full(mask.shape, np.nan)
+        if ordered is None:
+            for index in range(1, len(percentiles) + 1):
+                yield y, index, strip
+            continue
+        counts = (ordered != missing).sum(axis=1, dtype=np.uint8)
+        # The same valid-count groups apply to every requested percentile.
+        groups = [(int(n), np.flatnonzero(counts == n)) for n in np.flatnonzero(np.bincount(counts))]
+        for index, percentile in enumerate(percentiles, 1):
+            strip[mask] = _focal_rank_values(ordered, groups, percentile, levels, ranks)
+            yield y, index, strip
+        del ordered
 
 
 def _focal_weight_kernel(weights, window_size, *, method='weighted_mean', circle_offsets=None):
@@ -3632,7 +3668,7 @@ def raster_focal_statistics(input_raster, band, window_size=_FOCAL_WINDOW_UNSET,
                 destination.SetDescription('percentile=' + repr(percentile))
             destination = None
         radius = window_size // 2
-        # Keep the 49-plane sort buffer within the old 25-plane block bound.
+        # Keep the existing core and halo bounds for every method.
         core_size = 360 if window_size == 7 else 512 - 2 * radius
         for y in range(0, dataset.RasterYSize, core_size):
             for x in range(0, dataset.RasterXSize, core_size):
@@ -3646,11 +3682,11 @@ def raster_focal_statistics(input_raster, band, window_size=_FOCAL_WINDOW_UNSET,
                 cx, cy = x-left, y-top
                 center_valid = masks[0][cy:cy+height, cx:cx+width]
 
-                def write_result(result, index=1):
+                def write_result(result, index=1, row=0):
                     nonlocal destination
-                    result[~center_valid | ~np.isfinite(result)] = np.nan
+                    result[~center_valid[row:row+len(result)] | ~np.isfinite(result)] = np.nan
                     destination = output.GetRasterBand(index)
-                    if destination.WriteRaster(x, y, width, height, np.ascontiguousarray(result).tobytes(),
+                    if destination.WriteRaster(x, y+row, width, len(result), np.ascontiguousarray(result).tobytes(),
                                                buf_type=gdal.GDT_Float64) != gdal.CE_None:
                         raise _focal_error('write')
 
@@ -3659,6 +3695,12 @@ def raster_focal_statistics(input_raster, band, window_size=_FOCAL_WINDOW_UNSET,
                                                          window_size, offsets, reduce_method))
                     continue
                 arrays[0] = arrays[0].astype(np.float64)
+                if reduce_method in ('median', 'percentile'):
+                    requests = percentiles if reduce_method == 'percentile' else (50.,)
+                    for row, index, strip in _focal_percentile_strips(
+                            arrays[0], masks[0], cx, cy, center_valid, window_size, offsets, requests):
+                        write_result(strip, index, row)
+                    continue
                 # Padding supplies only invalid placeholders, never contributing zeros.
                 values = np.pad(np.where(masks[0], arrays[0], 0.), radius)
                 valid = np.pad(masks[0], radius, constant_values=False)
@@ -3673,11 +3715,6 @@ def raster_focal_statistics(input_raster, band, window_size=_FOCAL_WINDOW_UNSET,
                 if reduce_method in ('weighted_mean', 'weighted_stddev', 'weighted_sum'):
                     result = _focal_weighted_values(values, valid, cx, cy, center.shape, window_size, kernel_units, center_valid,
                                                     method=reduce_method, weight_scale=weight_scale)
-                elif reduce_method in ('median', 'percentile'):
-                    ordered, count = _focal_ordered_values(neighbours, center.shape, window_size)
-                    for index, percentile in enumerate(percentiles if reduce_method == 'percentile' else [50.], 1):
-                        write_result(_focal_rank_values(ordered, count, percentile), index)
-                    continue
                 elif reduce_method in ('min', 'max'):
                     result = np.full(center.shape, np.inf if reduce_method == 'min' else -np.inf)
                     reduce = np.minimum if reduce_method == 'min' else np.maximum

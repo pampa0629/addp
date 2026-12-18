@@ -2270,6 +2270,7 @@ test-raster-hillshade-orthogonal-scenario-unit:
 test-compose-release: ## 验证 Compose 发布清单、固定镜像与生产无构建边界
 	@bash -n scripts/prod/deploy.sh scripts/prod/start.sh scripts/infra/up.sh scripts/build/package.sh
 	@python3 scripts/test/compose-release_test.py
+	@python3 scripts/test/compose-web-forward_test.py
 
 .PHONY: test-k3s-pilot
 test-k3s-pilot: ## 验证 K3s 试点制品、调度、凭据和空库检查

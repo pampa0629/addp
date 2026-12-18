@@ -281,6 +281,16 @@ func transferFieldTable(path engineplugin.EngineCatalogPath) bool {
 	return len(segments) == 3 && (segments[1].Term == engineplugin.EngineCatalogTermSchema || segments[1].Term == engineplugin.EngineCatalogTermDatabase) && segments[2].Term == engineplugin.EngineCatalogTermTable
 }
 
+// CheckTransferTopicRead checks the initiating user before start, resume or replay.
+func (s *Service) CheckTransferTopicRead(ctx context.Context, credential string, request SourceReadCheckRequest) (*SourceReadCheck, error) {
+	if request.ExpectedSource != nil || len(request.Targets) != 1 || !engineplugin.IsExactTopicPath(request.Targets[0]) {
+		return nil, commonapi.ErrBadRequest
+	}
+	return s.checkSourceRead(ctx, credential, request, false, func(current commonauth.AuthContext) error {
+		return qualifyOrdinarySourceUser(current, "transfer.task.execute")
+	}, nil)
+}
+
 // CheckTransferFieldRecommendationRead covers only the native table being scanned.
 func (s *Service) CheckTransferFieldRecommendationRead(ctx context.Context, credential string, request SourceReadCheckRequest) (*SourceReadCheck, error) {
 	if request.ExpectedSource != nil || len(request.Targets) != 1 {

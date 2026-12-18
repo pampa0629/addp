@@ -1,4 +1,4 @@
-CREATE TRIGGER IF NOT EXISTS {{if .Keyspace}}source_grant_keyspace_item_target{{else if .Index}}source_grant_index_item_target{{else if .TableFile}}source_grant_table_file_item_target{{else if .NetCDF}}source_grant_netcdf_item_target{{else if .OceanBase}}{{if .Grant}}source_grant_exact_item_target{{else}}source_receipt_exact_item_target{{end}}{{else if .NativeDataset}}source_grant_whole_item_target{{else if .Parquet}}source_grant_dataset_item_target{{else if .Iceberg}}source_grant_native_item_target{{else if .Grant}}source_grant_item_target{{else}}source_receipt_item_target{{end}}
+CREATE TRIGGER IF NOT EXISTS {{if .Topic}}source_grant_topic_item_target{{else if .Keyspace}}source_grant_keyspace_item_target{{else if .Index}}source_grant_index_item_target{{else if .TableFile}}source_grant_table_file_item_target{{else if .NetCDF}}source_grant_netcdf_item_target{{else if .OceanBase}}{{if .Grant}}source_grant_exact_item_target{{else}}source_receipt_exact_item_target{{end}}{{else if .NativeDataset}}source_grant_whole_item_target{{else if .Parquet}}source_grant_dataset_item_target{{else if .Iceberg}}source_grant_native_item_target{{else if .Grant}}source_grant_item_target{{else}}source_receipt_item_target{{end}}
 BEFORE INSERT ON {{if .Grant}}engine_access_grants{{else}}engine_access_fulfillment_outcomes{{end}} FOR EACH ROW
 item_guard: BEGIN
     DECLARE v_path, v_parts, v_part, v_leaf, v_refs, v_ref, v_meta, v_comp, v_scope JSON;
@@ -107,7 +107,13 @@ item_guard: BEGIN
                 END IF;
             ELSEIF ((v_root='root' AND (v_leaf_term='file' OR (v_leaf_term='directory'
                     AND LOWER(JSON_UNQUOTE(JSON_EXTRACT(v_leaf,'$.name'))) LIKE '%.gdb')))
-                OR (v_root='service' AND v_count>=3 AND v_leaf_term='object'){{if .Index}}
+                OR (v_root='service' AND v_count>=3 AND v_leaf_term='object'){{if .Topic}}
+                OR (v_root='service' AND v_count=2 AND v_leaf_term='topic'
+                    AND JSON_TYPE(JSON_EXTRACT(v_path,'$.engine_id'))='INTEGER'
+                    AND NEW.approval_mode='independent' AND NEW.action='read' AND v_comp IS NULL AND v_scope IS NULL
+                    AND JSON_UNQUOTE(JSON_EXTRACT(v_leaf,'$.name')) NOT IN ('.','..')
+                    AND OCTET_LENGTH(JSON_UNQUOTE(JSON_EXTRACT(v_leaf,'$.name'))) BETWEEN 1 AND 249
+                    AND NOT REGEXP_LIKE(JSON_UNQUOTE(JSON_EXTRACT(v_leaf,'$.name')),'[^A-Za-z0-9._-]','c')){{end}}{{if .Index}}
                 OR (v_root='service' AND v_count=2 AND v_leaf_term='index'
                     AND JSON_TYPE(JSON_EXTRACT(v_path,'$.engine_id'))='INTEGER'
                     AND NEW.approval_mode='independent' AND NEW.action='read' AND v_comp IS NULL AND v_scope IS NULL

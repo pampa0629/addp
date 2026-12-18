@@ -1052,6 +1052,7 @@ class ContinuousRunnerTest(unittest.TestCase):
                     return SimpleNamespace(payload={'status': 'success', 'triggered_by': 34})
                 return super().request(method, path, expected, body)
         with patch.object(M.REGISTRATION, 'source_grant_participants', return_value=('34', '31')), \
+                patch.object(M, 'prepare_topic_source'), \
                 patch.object(M, 'read_scan_catalog', return_value=({}, {'sibling': {'id': 9}, 'ancestors': [{}, {}]})), \
                 patch.object(M.API, 'wait_meta_scan_tick'), \
                 patch.object(M, 'wait_status', side_effect=M.SuiteError('execution reached an unexpected terminal status')), \
@@ -1244,6 +1245,20 @@ class ContinuousRunnerTest(unittest.TestCase):
                     self.assertRaises(M.SuiteError):
                 M.read_scan_catalog(10, 2)
 
+    def test_topic_preparation_uses_physical_scan_then_exact_topic(self):
+        grants = Mock(operator="34")
+        grants.authorizer.request.return_value = SimpleNamespace(payload={'status':'success','triggered_by':34})
+        mutate = Mock(return_value={'execution_id':UUID})
+        M.prepare_topic_source(grants, mutate, 11)
+        mutate.assert_called_once_with(grants.authorizer, '/api/v1/meta/scan/run/manual',
+            {'engine_id':11, 'scan_depth':'deep', 'trigger_type':'manual', 'force':True}, (201,))
+        grants.grant.assert_called_once_with(11, None, 'continuous_events', 'topic', namespace_term='service')
+        grants.reset_mock()
+        grants.authorizer.request.return_value = SimpleNamespace(payload={'status':'failed','triggered_by':34})
+        with self.assertRaises(M.SuiteError):
+            M.prepare_topic_source(grants, mutate, 11)
+        grants.grant.assert_not_called()
+
     def test_suite_enables_auto_scan_only_after_complete_absent_target_baseline(self):
         snapshot, sibling, _, observer = self.scan_fixture()
         snapshot['items'] = [sibling]
@@ -1273,7 +1288,7 @@ class ContinuousRunnerTest(unittest.TestCase):
                 return SimpleNamespace(payload={'execution_id': UUID})
         self_case = self
         with patch.object(M.REGISTRATION, 'source_grant_participants', return_value=('34', '31')), \
-                patch.object(M.API, 'wait_meta_scan_tick') as tick, self.assertRaisesRegex(M.SuiteError, 'verified creation'):
+                patch.object(M, 'prepare_topic_source'), patch.object(M.API, 'wait_meta_scan_tick') as tick, self.assertRaisesRegex(M.SuiteError, 'verified creation'):
             M.run_suite(FixtureClient(), None, None, FixtureClient(), None, None, None, 2, 'run-1', 10, 11,
                         report, lambda: None, None, preparer=Preparer())
         tick.assert_called_once()

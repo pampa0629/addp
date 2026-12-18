@@ -329,6 +329,7 @@ CASE WHEN NOT EXISTS (SELECT 1 FROM current_source) THEN 'source_unavailable'
                       AND (target.proven_boundary->'scope'->>'format' IS DISTINCT FROM 'parquet' OR e.engine_type='minio')
                       AND (target.requested_action = 'metadata_read' OR
                        ((target.path->'segments'->-1->>'term'='index') = (e.engine_type='elasticsearch')
+                       AND (target.path->'segments'->-1->>'term'='topic') = (e.engine_type='kafka')
                        AND (target.path->'segments'->-1->>'term'='keyspace') = (e.engine_type='redis') AND (NOT target.exact_nfs_read OR e.engine_type='nfs')
                        AND (target.path->'segments'->-1->>'term' <> 'file' OR
                             CASE WHEN target.proven_boundary->'file_composition'->>'format' IN ('csv','json','parquet')
