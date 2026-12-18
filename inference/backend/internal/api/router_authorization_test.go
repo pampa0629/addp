@@ -146,10 +146,13 @@ func TestModelLabelRouteEnforcesNarrowTenantPermission(t *testing.T) {
 
 func TestSemanticServiceSeparation(t *testing.T) {
 	auth := authtest.NewTenantServiceAuthContextServer(t, "7", map[string]authtest.TenantServiceIdentity{
-		"Bearer workflow": {ClientID: "addp-ai-workflow", Permissions: []string{"inference.semantic_segment.execute"}},
-		"Bearer other":    {ClientID: "addp-manager", Permissions: []string{"inference.semantic_segment.execute"}},
-		"Bearer generic":  {ClientID: "addp-ai-workflow", Permissions: []string{"inference.runtime.execute"}},
-		"Bearer develop":  {ClientID: "addp-develop", Permissions: []string{"inference.semantic_profile.read"}},
+		"Bearer detector":         {ClientID: "addp-ai-workflow", Permissions: []string{"inference.oriented_detection.execute"}},
+		"Bearer detection-reader": {ClientID: "addp-develop", Permissions: []string{"inference.detection_profile.read"}},
+		"Bearer wrong-client":     {ClientID: "addp-manager", Permissions: []string{"inference.oriented_detection.execute"}},
+		"Bearer workflow":         {ClientID: "addp-ai-workflow", Permissions: []string{"inference.semantic_segment.execute"}},
+		"Bearer other":            {ClientID: "addp-manager", Permissions: []string{"inference.semantic_segment.execute"}},
+		"Bearer generic":          {ClientID: "addp-ai-workflow", Permissions: []string{"inference.runtime.execute"}},
+		"Bearer develop":          {ClientID: "addp-develop", Permissions: []string{"inference.semantic_profile.read"}},
 	})
 	defer auth.Close()
 	router := SetupRouter(&config.Config{SystemURL: auth.URL}, NewHandler(nil, service.NewRuntime(nil, nil)), modulelifecycle.NewStandalone("inference"))
@@ -157,6 +160,16 @@ func TestSemanticServiceSeparation(t *testing.T) {
 		token, path, body string
 		want              int
 	}{
+		{"workflow", "detection/check", "{}", 403},
+		{"detector", "semantic/window", "{}", 403},
+		{"detector", "detection/check", `{"tenant_id":"8"}`, 403},
+		{"detector", "detection/check", `{"tenant_id":"7"}`, 400},
+		{"detector", "detection/window", `{"execution":{"tenant_id":"7"},"path":"not-allowed"}`, 400},
+		{"wrong-client", "detection/window", "{}", 403},
+		{"generic", "detection/window", "{}", 403},
+		{"generic", "profiles/resolve", `{"tenant_id":7,"operation":"oriented_detection"}`, 400},
+		{"develop", "detection/profiles/resolve", "{}", 403},
+		{"detection-reader", "detection/profiles/resolve", `{"tenant_id":7,"operation":"semantic_segment","modality":"image"}`, 400},
 		{"workflow", "semantic/check", `{"tenant_id":"7"}`, 400},
 		{"workflow", "semantic/check", `{"tenant_id":"8"}`, 403},
 		{"workflow", "semantic/window", `{"execution":{"tenant_id":"7"},"path":"/tmp/input"}`, 400},

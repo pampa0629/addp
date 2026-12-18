@@ -7,6 +7,7 @@ from osgeo import gdal
 from addp_common.workflow_runtime import ExecutionRegistry
 from addp_common.workflow_runtime.admission import AdmissionLimits, ExecutionAdmission, RuntimeBusy
 from addp_common.workflow_runtime.health import health_dependency, runtime_health
+from detection import DetectionModel
 from workflow import Pipeline, operators, validate
 from runtime_host import Unavailable
 
@@ -61,18 +62,19 @@ def create_app(authorize, require_dispatcher):
         if (not isinstance(body, dict) or body.get("input_data", {}) != {} or "engine_id" in body
                 or not isinstance(body.get("runtime"), dict) or not isinstance(body.get("workflow_def"), dict)):
             return failure("WORKFLOW_INVALID", 400)
-        timeout = body.get("timeout_seconds", 120)
-        if type(timeout) is not int or not 0 < timeout <= 86400:
-            return failure("INVALID_PARAMS", 400)
         definition, runtime = body["workflow_def"], body["runtime"]
         try:
             execution = authorize(request)
             if execution is None:
                 raise PermissionError
             validate(definition, runtime, execution)
+            # Develop bounds the live attempt. A multiview detector can take
+            # longer than two minutes, but never outlive the authorization cap.
+            detection = isinstance(execution.model, DetectionModel)
+            timeout = 3600 if detection else 120
             runner = Pipeline(execution, runtime, language(), start + timeout)
             snapshot = registry.submit(runner, definition, admission=admission, tenant_id=execution.tenant_id)
-            scopes[snapshot.execution_id] = (execution.tenant_id, execution.check)
+            scopes[snapshot.execution_id] = (execution.tenant_id, execution.check, detection)
         except PermissionError:
             return failure("FORBIDDEN", 403)
         except ValueError:
@@ -88,8 +90,8 @@ def create_app(authorize, require_dispatcher):
         if scope is None:
             return failure("EXECUTION_NOT_FOUND", 404)
         try:
-            tenant, check = scope
-            require_dispatcher(request, tenant)
+            tenant, check, detection = scope
+            require_dispatcher(request, tenant, detection)
             check()
         except PermissionError:
             return failure("EXECUTION_NOT_FOUND", 404)

@@ -373,7 +373,14 @@
               <el-input v-model.trim="form.upstream_model" :disabled="cpuDeployment && dialog.editing" />
             </el-form-item>
           </div>
-          <el-alert v-if="cpuDeployment" type="info" :closable="false" :title="t('inference.cpu.binding')" />
+          <template v-if="cpuDeployment">
+            <el-form-item :label="t('inference.deployment.operations')" required>
+              <el-radio-group v-model="form.operations[0]" :disabled="dialog.editing">
+                <el-radio v-for="op in cpuOperations" :key="op" :value="op">{{ t('inference.catalog.operations.' + op) }}</el-radio>
+              </el-radio-group>
+            </el-form-item>
+            <el-alert type="info" :closable="false" :title="t('inference.cpu.binding')" />
+          </template>
           <el-form-item v-else :label="t('inference.deployment.operations')" required><el-checkbox-group v-model="form.operations"><el-checkbox value="chat">chat</el-checkbox><el-checkbox value="embedding">embedding</el-checkbox><el-checkbox value="segmentation">segmentation</el-checkbox><el-checkbox value="rerank">rerank</el-checkbox></el-checkbox-group></el-form-item>
           <el-form-item v-if="!cpuDeployment" :label="t('inference.deployment.modalities')" required><el-checkbox-group v-model="form.modalities"><el-checkbox value="text">text</el-checkbox><el-checkbox value="image">image</el-checkbox></el-checkbox-group></el-form-item>
           <el-form-item v-if="form.operations.includes('chat')" :label="t('inference.deployment.chatMaxOutputTokensParameter')" required>
@@ -527,8 +534,10 @@ function credentialLabel(provider) {
     : t('inference.provider.notConfigured')
 }
 
+const cpuOperations = ['semantic_segment', 'oriented_detection']
+
 function deploymentLabel(deployment) {
-  return deployment.operations?.includes('semantic_segment')
+  return cpuOperations.includes(deployment.operations?.[0])
     ? `${deployment.name} · ${deployment.upstream_model.slice(0, 12)}`
     : deployment.name
 }
@@ -816,7 +825,7 @@ function changeAdapter() {
 }
 
 function changeDeploymentProvider() {
-  if (cpuDeployment.value || form.operations.includes('semantic_segment')) {
+  if (cpuDeployment.value || cpuOperations.includes(form.operations[0])) {
     Object.assign(form, deploymentDefaults(deploymentProvider.value))
   }
 }
@@ -910,10 +919,11 @@ function removeCredential(row) { return confirmDelete('inference.provider.delete
 async function probe(row) {
   try {
     const result = await deploymentAPI.probe(row.id)
-    if (result.cpu) {
+    const info = result.detection ?? result.cpu
+    if (info) {
       await loadAll()
-      const state = t(result.cpu.reused ? 'inference.cpu.reused' : 'inference.cpu.loaded')
-      await ElMessageBox.alert(t('inference.cpu.details', { ...result.cpu, state }), t('inference.cpu.passed'), {
+      const state = t(info.reused ? 'inference.cpu.reused' : 'inference.cpu.loaded')
+      await ElMessageBox.alert(t('inference.cpu.details', { ...info, label: info.targets?.join(', ') ?? info.label, state }), t('inference.cpu.passed'), {
         type: 'success',
         callback: () => {}
       })

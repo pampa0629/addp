@@ -36,6 +36,50 @@ const docTemplate = `{
                 "x-addp-auth-mode": "public"
             }
         },
+        "/detection-profile-labels": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "仅返回可见档案及已核验的兼容性，不触发推理或授予执行权 | Returns visible profiles and verified compatibility without running models or granting execution.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Inference Model"
+                ],
+                "summary": "查询可选旋转目标检测模型档案 | List eligible oriented detection profiles",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/github_com_addp_inference_internal_service.SemanticProfileLabel"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/inference.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/inference.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "inference.model_label.read"
+                ]
+            }
+        },
         "/internal/chat": {
             "post": {
                 "security": [
@@ -89,6 +133,205 @@ const docTemplate = `{
                 "x-addp-auth-mode": "permission",
                 "x-addp-required-permissions": [
                     "inference.runtime.execute"
+                ]
+            }
+        },
+        "/internal/detection/check": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Inference Runtime"
+                ],
+                "summary": "核验旋转目标检测执行与模型 | Check detection execution and model",
+                "parameters": [
+                    {
+                        "description": "请求 | Request",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/inference.SemanticExecution"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.DetectionResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/inference.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/inference.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/inference.ErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/inference.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "inference.oriented_detection.execute"
+                ]
+            }
+        },
+        "/internal/detection/profiles/resolve": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Inference Runtime"
+                ],
+                "summary": "解析旋转目标检测档案 | Resolve an oriented detection profile",
+                "parameters": [
+                    {
+                        "description": "请求 | Request",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/inference.ResolveProfileRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/inference.ResolveProfileResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/inference.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/inference.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/inference.ErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/inference.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "inference.detection_profile.read"
+                ]
+            }
+        },
+        "/internal/detection/window": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "返回窗口像素坐标的中心、宽高、顺时针弧度角、类别和分数。 | Returns centers and dimensions in window pixels, clockwise radians, labels and scores.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Inference Runtime"
+                ],
+                "summary": "检测授权影像窗口中的旋转目标 | Detect objects in an authorized RGB window",
+                "parameters": [
+                    {
+                        "description": "请求 | Request",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.SemanticWindowRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.DetectionResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/inference.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/inference.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/inference.ErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/inference.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "inference.oriented_detection.execute"
                 ]
             }
         },
@@ -1478,6 +1721,70 @@ const docTemplate = `{
         }
     },
     "definitions": {
+        "github_com_addp_inference_internal_modelpackage.Box": {
+            "type": "object",
+            "properties": {
+                "angle": {
+                    "type": "number"
+                },
+                "height": {
+                    "type": "number"
+                },
+                "label": {
+                    "type": "string"
+                },
+                "score": {
+                    "type": "number"
+                },
+                "width": {
+                    "type": "number"
+                },
+                "x": {
+                    "type": "number"
+                },
+                "y": {
+                    "type": "number"
+                }
+            }
+        },
+        "github_com_addp_inference_internal_modelpackage.DetectionInfo": {
+            "type": "object",
+            "properties": {
+                "digest": {
+                    "type": "string"
+                },
+                "height": {
+                    "type": "integer"
+                },
+                "instance": {
+                    "$ref": "#/definitions/github_com_addp_inference_internal_modelpackage.InstanceSpec"
+                },
+                "label": {
+                    "type": "string"
+                },
+                "reused": {
+                    "type": "boolean"
+                },
+                "revision": {
+                    "type": "string"
+                },
+                "step": {
+                    "type": "integer"
+                },
+                "targets": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "threshold": {
+                    "type": "number"
+                },
+                "width": {
+                    "type": "integer"
+                }
+            }
+        },
         "github_com_addp_inference_internal_modelpackage.InstanceSpec": {
             "type": "object",
             "properties": {
@@ -1534,6 +1841,9 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "instance_markers": {
+                    "type": "boolean"
+                },
+                "oriented_detection": {
                     "type": "boolean"
                 }
             }
@@ -1742,6 +2052,9 @@ const docTemplate = `{
                 },
                 "cpu": {
                     "$ref": "#/definitions/github_com_addp_inference_internal_modelpackage.ModelInfo"
+                },
+                "detection": {
+                    "$ref": "#/definitions/github_com_addp_inference_internal_modelpackage.DetectionInfo"
                 },
                 "model_deployment_id": {
                     "type": "string"
@@ -2372,6 +2685,9 @@ const docTemplate = `{
                     "type": "string",
                     "example": "0"
                 },
+                "detection": {
+                    "type": "boolean"
+                },
                 "dispatch_sha256": {
                     "type": "string"
                 },
@@ -2439,6 +2755,20 @@ const docTemplate = `{
                 },
                 "total_tokens": {
                     "type": "integer"
+                }
+            }
+        },
+        "internal_api.DetectionResponse": {
+            "type": "object",
+            "properties": {
+                "boxes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_addp_inference_internal_modelpackage.Box"
+                    }
+                },
+                "model": {
+                    "$ref": "#/definitions/github_com_addp_inference_internal_modelpackage.DetectionInfo"
                 }
             }
         },

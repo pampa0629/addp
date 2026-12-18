@@ -928,11 +928,11 @@ func assertCDCWorkerUpgradeFromMySQL37(t *testing.T, db *gorm.DB) {
 	})
 	t.Run("revision 44 to 45 grants only scoped inference and execution reads", func(t *testing.T) {
 		for range 2 {
-			if err := MigrateMySQLIAMFoundation(db); err != nil {
+			if err := migrateSystemMySQL(db, mysqlIAMFoundationOwner, 45, "mysql_iam", installMySQLIAMCatalogThrough45); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if err := RequireMySQLIAMFoundation(db); err != nil {
+		if err := schema.RequireMySQL(db, mysqlIAMFoundationOwner, 45); err != nil {
 			t.Fatal(err)
 		}
 		// The v37 fixture starts with only its administrator. The v38 and v45
@@ -944,6 +944,23 @@ func assertCDCWorkerUpgradeFromMySQL37(t *testing.T, db *gorm.DB) {
             AND s.name IN ('addp-ai-workflow','addp-inference')`).Row().Scan(&count); err != nil || count != 0 {
 			t.Fatalf("semantic memberships on uninitialized tenants=%d err=%v", count, err)
 		}
+	})
+	t.Run("revision 45 to 46 adds only detection grants", func(t *testing.T) {
+		pool, err := db.DB()
+		if err != nil {
+			t.Fatal(err)
+		}
+		verify := detectionUpgrade(t, pool)
+		for range 2 {
+			if err := MigrateMySQLIAMFoundation(db); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := RequireMySQLIAMFoundation(db); err != nil {
+			t.Fatal(err)
+		}
+		verify()
+		assertMySQLTenantRuntimes(t, db, tenantID, mysqlIAMTransferCDCWorkerV38, mysqlIAMSemanticV45)
 	})
 	if got, changedAt := wmsPermission(); got != id || !changedAt.Equal(updatedAt) {
 		t.Fatal("the existing WMS permission or binding changed")

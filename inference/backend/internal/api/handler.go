@@ -73,6 +73,24 @@ func (h *Handler) ListSemanticProfileLabels(c *gin.Context) {
 	respond(c, labels, err)
 }
 
+// ListDetectionProfileLabels godoc
+// @Summary 查询可选旋转目标检测模型档案 | List eligible oriented detection profiles
+// @Description 仅返回可见档案及已核验的兼容性，不触发推理或授予执行权 | Returns visible profiles and verified compatibility without running models or granting execution.
+// @Tags Inference Model
+// @Produce json
+// @Success 200 {array} service.SemanticProfileLabel
+// @Failure 401 {object} commoninference.ErrorResponse
+// @Failure 403 {object} commoninference.ErrorResponse
+// @Security BearerAuth
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["inference.model_label.read"]
+// @Router /detection-profile-labels [get]
+func (h *Handler) ListDetectionProfileLabels(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	labels, err := h.control.ListDetectionProfileLabels(c.Request.Context(), actor(c))
+	respond(c, labels, err)
+}
+
 // ListProviderTemplates godoc
 // @Summary 查询模型服务模板 | List provider templates
 // @Tags Inference Provider
@@ -516,7 +534,7 @@ func (h *Handler) ResolveProfile(c *gin.Context) {
 	if c.IsAborted() {
 		return
 	}
-	if input.Operation == commoninference.OperationSemanticSegment {
+	if input.Operation == commoninference.OperationSemanticSegment || input.Operation == commoninference.OperationOrientedDetection {
 		invalidRequest(c)
 		return
 	}
