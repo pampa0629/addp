@@ -773,7 +773,7 @@ func (s *encodedContentTableSource) Open(ctx context.Context) (TableBatchReader,
 				}
 			}
 		}
-		return &multiTableBatchReader{tableReader: reader, tableInfo: actual}, nil
+		return &multiTableBatchReader{tableReader: reader, tableInfo: actual, batchFields: tableInfoFields(actual)}, nil
 	}
 
 	if s.scopeReaderProvider != nil {
@@ -795,6 +795,7 @@ func (s *encodedContentTableSource) Open(ctx context.Context) (TableBatchReader,
 			tableReader: tableReader,
 			tableInfo:   tableInfo,
 			spatialInfo: spatialInfo,
+			batchFields: tableInfoFields(tableInfo),
 		}, nil
 	}
 
@@ -835,6 +836,7 @@ func (s *encodedContentTableSource) Open(ctx context.Context) (TableBatchReader,
 			privateImport: proof,
 			tableInfo:     tableInfo,
 			spatialInfo:   spatialInfo,
+			batchFields:   tableInfoFields(tableInfo),
 		}, nil
 	}
 
@@ -898,7 +900,7 @@ func (s *encodedContentTableSource) Open(ctx context.Context) (TableBatchReader,
 	if spatialInfo == nil {
 		spatialInfo = spatialInfoFromFormatReader(tableReader)
 	}
-	return &encodedTableBatchReader{input: input, tableReader: tableReader, tableInfo: tableInfo, spatialInfo: spatialInfo}, nil
+	return &encodedTableBatchReader{input: input, tableReader: tableReader, tableInfo: tableInfo, spatialInfo: spatialInfo, batchFields: tableInfoFields(tableInfo)}, nil
 }
 
 func validateEncodedTableFields(info *datatype.TableInfo, actual []datatype.FieldInfo, options *format.ParseOptions, checkIntegerTypes bool) error {
@@ -952,7 +954,10 @@ type multiTableBatchReader struct {
 	tableReader   format.TableReader
 	tableInfo     *datatype.TableInfo
 	spatialInfo   *datatype.SpatialInfo
-	offset        int64
+	// Batch metadata is frozen after the first reader call. Some format readers
+	// only expose spatial facts after that call.
+	batchFields []datatype.FieldInfo
+	offset      int64
 }
 
 func (r *multiTableBatchReader) TableInfo() *datatype.TableInfo {
@@ -974,10 +979,16 @@ func (r *multiTableBatchReader) ReadBatch(ctx context.Context, limit int) (*engi
 	if err != nil {
 		return nil, fmt.Errorf("read encoded source multi table rows at offset %d: %w", r.offset, err)
 	}
+	if r.batchFields == nil && !tableInfoEmpty(r.TableInfo()) {
+		r.batchFields = tableInfoFields(r.TableInfo())
+	}
+	if r.spatialInfo == nil {
+		r.spatialInfo = spatialInfoFromFormatReader(r.tableReader)
+	}
 	batch := &engineplugin.BatchData{
 		Rows:    rows,
-		Fields:  tableInfoFields(r.TableInfo()),
-		Spatial: r.SpatialInfo(),
+		Fields:  r.batchFields,
+		Spatial: r.spatialInfo,
 		Offset:  r.offset,
 	}
 	r.offset += int64(len(rows))
@@ -1051,6 +1062,9 @@ type encodedTableBatchReader struct {
 	tableReader format.TableReader
 	tableInfo   *datatype.TableInfo
 	spatialInfo *datatype.SpatialInfo
+	// Batch metadata is frozen after the first reader call. Some format readers
+	// only expose spatial facts after that call.
+	batchFields []datatype.FieldInfo
 	offset      int64
 }
 
@@ -1073,10 +1087,16 @@ func (r *encodedTableBatchReader) ReadBatch(ctx context.Context, limit int) (*en
 	if err != nil {
 		return nil, fmt.Errorf("read encoded source rows at offset %d: %w", r.offset, err)
 	}
+	if r.batchFields == nil && !tableInfoEmpty(r.TableInfo()) {
+		r.batchFields = tableInfoFields(r.TableInfo())
+	}
+	if r.spatialInfo == nil {
+		r.spatialInfo = spatialInfoFromFormatReader(r.tableReader)
+	}
 	batch := &engineplugin.BatchData{
 		Rows:    rows,
-		Fields:  tableInfoFields(r.TableInfo()),
-		Spatial: r.SpatialInfo(),
+		Fields:  r.batchFields,
+		Spatial: r.spatialInfo,
 		Offset:  r.offset,
 	}
 	r.offset += int64(len(rows))
