@@ -33,12 +33,10 @@ func (r *DevTaskRepository) SubmitRevision(ctx context.Context, tenant, id, user
 		if err != nil {
 			return err
 		}
-		draft := models.TaskDraft{ProductionBindings: task.ProductionBindings, DevType: task.DevType, Content: task.Content, ExecutionConfig: task.ExecutionConfig, EditorLayout: task.EditorLayout, Timeout: task.Timeout}
-		data, err := json.Marshal(draft)
+		data, digest, err := draftSnapshot(task)
 		if err != nil {
 			return err
 		}
-		digest := fmt.Sprintf("%x", sha256.Sum256(data))
 		var previous models.DevTaskRevision
 		last := tx.Select("revision_number", "content_hash").Where("tenant_id = ? AND task_id = ?", tenant, id).Order("revision_number DESC").Limit(1).Find(&previous)
 		if last.Error != nil {
@@ -91,4 +89,10 @@ func (r *DevTaskRepository) Revision(ctx context.Context, tenant, id uint, numbe
 		return nil, err
 	}
 	return detail, nil
+}
+
+func draftSnapshot(task *models.DevTask) ([]byte, string, error) {
+	draft := models.TaskDraft{ProductionBindings: task.ProductionBindings, DevType: task.DevType, Content: task.Content, ExecutionConfig: task.ExecutionConfig, EditorLayout: task.EditorLayout, Timeout: task.Timeout}
+	data, err := json.Marshal(draft)
+	return data, fmt.Sprintf("%x", sha256.Sum256(data)), err
 }

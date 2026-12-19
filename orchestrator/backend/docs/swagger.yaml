@@ -166,6 +166,23 @@ definitions:
       version:
         type: integer
     type: object
+  github_com_addp_orchestrator_internal_repository.Impact:
+    properties:
+      enabled:
+        type: boolean
+      id:
+        type: integer
+      name:
+        type: string
+      release_number:
+        type: integer
+      schedule:
+        type: string
+      target_number:
+        type: integer
+      target_revision:
+        type: integer
+    type: object
   internal_api.orchestrationChildReference:
     properties:
       execution_id:
@@ -887,6 +904,49 @@ paths:
       security:
       - BearerAuth: []
       summary: 查看固定版本 | Inspect a revision
+      tags:
+      - Orchestrator
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - orchestrator.workflow.read
+  /production-dependencies/{module}/{id}:
+    get:
+      description: 包含间接引用和暂停调度的线上编排 | Includes transitive references and paused online
+        schedules
+      parameters:
+      - description: 任务模块 | Task module
+        enum:
+        - develop
+        - orchestrator
+        in: path
+        name: module
+        required: true
+        type: string
+      - description: 任务编号 | Task ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/github_com_addp_orchestrator_internal_repository.Impact'
+            type: array
+        "400":
+          description: 任务引用无效 | Invalid reference
+          schema:
+            $ref: '#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse'
+        "500":
+          description: 依赖读取失败 | Dependency lookup failed
+          schema:
+            $ref: '#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 查询在线编排对任务的固定引用 | Inspect online production dependencies
       tags:
       - Orchestrator
       x-addp-auth-mode: permission

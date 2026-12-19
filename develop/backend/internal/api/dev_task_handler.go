@@ -371,6 +371,7 @@ func isDevelopTaskType(taskType string) bool {
 // @Param page_size query int false "每页数量 | Page size"
 // @Param dev_type query string false "Develop 内部类型过滤：query/workflow/script | Develop internal type filter: query/workflow/script"
 // @Param status query string false "状态过滤 | Filter by status"
+// @Param production query string false "附生产状态，可筛选在线、下线或未发布 | Include production state, optionally filtered" Enums(all,online,offline,unpublished)
 // @Param engine_id query int false "资源ID过滤 | Filter by engine ID"
 // @Param tag query string false "标签过滤 | Filter by tag"
 // @Param keyword query string false "关键词搜索 | Keyword search"

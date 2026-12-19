@@ -77,6 +77,16 @@
             {{ t('orchestrator.executionList.viewMonitorTreeBtn') }}
           </el-button>
         </div>
+        <p v-if="currentExecution.parent_execution_id">{{ t('orchestrator.versions.parent') }} · {{ currentExecution.parent_execution_id }}</p>
+        <details v-if="currentExecution.environment === 'production'">
+          <summary>{{ t('orchestrator.versions.trace') }} · #{{ currentExecution.release_number }} / V{{ currentExecution.revision }}</summary>
+          <p v-if="referenceError">{{ t('orchestrator.versions.checks.unknown') }}</p>
+          <ul v-else-if="references">
+            <li v-for="step in references.definition.steps" :key="step.id">
+              {{ step.name }} · {{ step.provider }}/{{ step.task_type }} #{{ step.task_id }} · #{{ references.pins[step.id].number }} / V{{ references.pins[step.id].revision }}
+            </li>
+          </ul>
+        </details>
         <OrchestrationExecutionResult :current-execution="currentExecution" />
       </div>
     </el-dialog>
@@ -153,12 +163,27 @@ async function loadExecutions(showLoading = true) {
   }
 }
 
+const references = ref(null)
+const referenceError = ref(false)
+let detailRequest = 0
 async function handleViewDetail(row) {
+  const request = ++detailRequest
   try {
     const execution = await orchestrationAPI.getExecution(row.id)
+    if (request !== detailRequest) return
+    references.value = null
+    referenceError.value = false
     currentExecution.value = execution
     updateExecutionInList(execution)
     detailVisible.value = true
+    if (execution.environment === 'production' && execution.revision) {
+      try {
+        const version = await orchestrationAPI.version(route.params.id, execution.revision)
+        if (request === detailRequest) references.value = version
+      } catch {
+        if (request === detailRequest) referenceError.value = true
+      }
+    }
   } catch (error) {
     ElMessage.error(t('orchestrator.executionList.detailLoadFailed'))
   }

@@ -10,6 +10,8 @@
         <el-button v-if="online && editable" @click="select('offline')">{{ label('withdraw') }}</el-button>
         <el-button @click="refresh">{{ label('reload') }}</el-button>
       </div>
+      <ProductionImpact v-if="online && !stale" :key="latest.number" :api="orchestration" module="develop" :task-id="id"
+        :can-read="auth.hasPermission('orchestrator.workflow.read')" />
       <el-alert v-if="error" type="error" :closable="false" :title="error" />
       <el-alert v-if="receipt" type="success" :closable="false" :title="label('accepted') + ' ' + receipt" />
       <template v-if="editable && (executable || action === 'offline')">
@@ -34,8 +36,11 @@
           <template v-if="preview">
             <strong>{{ label('plan') }} · V{{ preview.release.revision_number }}</strong>
             <div>{{ label('effects') }} · {{ preview.effects.map(effect => label(effect)).join(' / ') }}</div>
+            <div>{{ label('test') }} · {{ preview.release.test_execution_id }}</div>
+            <el-alert v-if="preview.release.manual_only" type="info" :closable="false" :title="label('manualOnly')" />
             <div v-for="(slot, index) in preview.slots" :key="index" class="resource">
               <strong>{{ slot.node || label(slot.role) }} · {{ slot.field }}</strong>
+              <span>{{ label(sameResource(slot) ? 'sharedResource' : 'mapped') }}</span>
               <span>{{ location(slot.development) }} → {{ location(slot.production) }}</span>
               <el-alert v-if="slot.shared_write" type="warning" :closable="false" :title="label('shared')" />
             </div>
@@ -72,6 +77,12 @@ import { useI18n } from 'vue-i18n'
 import { ElMessageBox } from 'element-plus'
 import { listTaskRevisions, listTaskReleases, checkTaskRelease, changeTaskRelease, runTaskRelease } from '@/api/devTask'
 
+import { ProductionImpact, createOrchestrationAPI } from '@common-ui'
+import client from '@/api/client'
+import { useAuthStore } from '@/store/auth'
+
+const auth = useAuthStore()
+const orchestration = createOrchestrationAPI(client)
 const props = defineProps({ task: { type: Object, required: true }, editable: Boolean, executable: Boolean })
 const emit = defineEmits(['changed', 'close'])
 const { t } = useI18n()
@@ -99,6 +110,9 @@ const canCheck = computed(() => !stale.value && message.value.trim() && (from.va
 
 function close(done) {
   if (!busy.value) done()
+}
+function sameResource({ development, production }) {
+  return ['engine_id', 'locator', 'name'].every(key => development[key] === production[key])
 }
 function location(resource) {
   return resource.engine_id ? label('engine') + ' #' + resource.engine_id : [resource.locator, resource.name].filter(Boolean).join(' / ')

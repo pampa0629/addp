@@ -230,6 +230,7 @@ Develop 平台库版本 3 为存量任务初始化并发字段 `version=1`，不
 - `status`：按状态过滤
 - `tag`：按标签过滤
 - `keyword`：搜索名称或描述
+- `production` 可选。传 `all` 时在查询和工作流的列表项中附加生产状态，传 `online`、`offline` 或 `unpublished` 时在统计和分页前筛选。省略时不读取生产状态。在线项提供发布号、版本号以及已保存草稿与线上内容是否不同，见[生产发布视图与追溯](../../../../docs/spec/tasks/任务定义与授权.md#生产发布视图与追溯)。
 
 返回 `{items,total,page,page_size}`；当前请求 DTO 没有 `engine_id` 筛选字段，不能据 Swagger 参数列表推定已经生效。
 

@@ -149,6 +149,18 @@ func (r *DevTaskRepository) List(req *models.ListDevTasksRequest, tenantID uint)
 		query = query.Where("LOWER(name) LIKE LOWER(?) OR LOWER(description) LIKE LOWER(?)", keyword, keyword)
 	}
 
+	if req.Production != "" && req.Production != "all" {
+		query = query.Where("dev_type IN ?", []string{"query", "workflow"})
+		heads := currentEvents(r.db, tenantID)
+		switch req.Production {
+		case "online":
+			query = query.Where("id IN (?)", heads.Select("task_id").Where("action <> ?", "offline"))
+		case "offline":
+			query = query.Where("id IN (?)", heads.Select("task_id").Where("action = ?", "offline"))
+		case "unpublished":
+			query = query.Where("id NOT IN (?)", heads.Select("task_id"))
+		}
+	}
 	// 查询总数
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err
@@ -163,6 +175,11 @@ func (r *DevTaskRepository) List(req *models.ListDevTasksRequest, tenantID uint)
 		return nil, 0, err
 	}
 
+	if req.Production != "" {
+		if err := r.populateProduction(items, tenantID); err != nil {
+			return nil, 0, err
+		}
+	}
 	return items, total, nil
 }
 

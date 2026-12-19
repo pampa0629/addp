@@ -38,7 +38,7 @@ func (r *OrchestrationRepository) Version(ctx context.Context, o *models.Orchest
 }
 
 func draft(db *gorm.DB, o *models.Orchestration) (models.VersionContent, map[string]execution.ReleaseRef, error) {
-	v := models.VersionContent{Definition: models.OrchestrationDefinitionRequest{Name: o.Name, Description: o.Description, Steps: o.Steps, EditorLayout: o.EditorLayout, Enabled: o.DraftEnabled, Schedule: o.DraftSchedule}, Pins: map[string]execution.ReleaseRef{}}
+	v := models.VersionContent{Definition: definition(o), Pins: map[string]execution.ReleaseRef{}}
 	var base models.VersionContent
 	if o.BaseRevision > 0 {
 		var err error
@@ -47,22 +47,27 @@ func draft(db *gorm.DB, o *models.Orchestration) (models.VersionContent, map[str
 			return v, nil, err
 		}
 	}
-	latest := map[string]execution.ReleaseRef{}
-	for _, s := range o.Steps {
-		if len(s.Parameters) > 0 || (s.Provider != execution.ModuleDevelop && s.Provider != execution.ModuleOrchestrator) {
-			continue
-		}
-		head, err := execution.LatestProduction(db, o.TenantID, s.Provider, s.TaskID)
-		if err != nil {
-			return v, nil, err
-		}
-		if head.TaskType == s.TaskType && !head.ManualOnly && head.Number > 0 {
-			latest[s.ID] = head
-		}
-		if p := base.Pins[s.ID]; p.Module == s.Provider && p.TaskType == s.TaskType && p.TaskID == s.TaskID {
-			v.Pins[s.ID] = p
+	var targets []execution.ReleaseRef
+	for _, step := range o.Steps {
+		if supportedStep(step) {
+			targets = append(targets, execution.ReleaseRef{Module: step.Provider, TaskID: step.TaskID})
 		}
 	}
+	heads, err := execution.InspectProduction(db, o.TenantID, targets)
+	if err != nil {
+		return v, nil, err
+	}
+	latest := map[string]execution.ReleaseRef{}
+	for _, s := range o.Steps {
+		if !supportedStep(s) {
+			continue
+		}
+		h := heads[s.Provider][s.TaskID]
+		if h.Latest.TaskType == s.TaskType && h.Accepts(h.Latest) {
+			latest[s.ID] = h.Latest
+		}
+	}
+	v.Pins = matchingPins(o.Steps, base.Pins)
 	return v, latest, nil
 }
 
@@ -166,7 +171,7 @@ func ValidPins(steps models.Steps, pins map[string]execution.ReleaseRef) bool {
 		if p.Module != s.Provider || p.TaskType != s.TaskType || p.TaskID != s.TaskID || len(s.Parameters) != 0 || p.ManualOnly || p.Number < 1 || p.Revision < 1 || len(p.Digest) != 64 {
 			return false
 		}
-		if !(s.Provider == "develop" && (s.TaskType == "query" || s.TaskType == "workflow") || s.Provider == "orchestrator" && s.TaskType == "orchestration") {
+		if !supportedStep(s) {
 			return false
 		}
 	}
@@ -308,6 +313,9 @@ func (r *OrchestrationRepository) Activate(ctx context.Context, o *models.Orches
 			return err
 		}
 		if err := tx.Create(&row).Error; err != nil {
+			return err
+		}
+		if err := replaceDependencies(tx, row.TenantID, row.TaskID, current); err != nil {
 			return err
 		}
 		o.Online = !offline

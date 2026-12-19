@@ -257,12 +257,15 @@ test('production versions keep existing pins until explicitly upgraded', async (
     }
     return route.fulfill({ json: { task, draft, latest: { s: { number: '3', revision: '2' } }, revisions: [revision], releases: [{ ...revision, action: 'publish', revision: 1, number: 2 }] } })
   })
-  await page.route('**/orchestrator/orchestrations/11/versions/1', route => route.fulfill({ json: draft }))
+  let withdrawn = false
+  await page.route('**/orchestrator/production-dependencies/orchestrator/11', route => route.fulfill({ json: [{ id: 9, name: 'Monthly', release_number: 4, target_number: 1, target_revision: 1 }] }))
+  await page.route('**/orchestrator/orchestrations/11/versions/1', route => route.fulfill({ json: { ...draft, checks: { s: withdrawn ? 'withdrawn' : 'newer' } } }))
   await page.goto('/orchestrations')
   await page.getByRole('button', { name: '版本与发布' }).click()
   const drawer = page.locator('.versions')
   await expect(drawer.getByText('已上线 #2')).toBeVisible()
   const option = drawer.getByRole('checkbox')
+  await expect(drawer).toContainText('Monthly')
   await expect(option).not.toBeChecked()
   await drawer.getByText('#3 · v2').click()
   await expect(option).toBeChecked()
@@ -272,4 +275,8 @@ test('production versions keep existing pins until explicitly upgraded', async (
   await expect.poll(() => submitted).toEqual({ action: 'submit', version: 8, message: 'Upgrade', upgrade: { s: 3 } })
   await drawer.getByRole('button', { name: '查看与比较' }).click()
   await expect(drawer.getByRole('button', { name: '发布上线' })).toBeEnabled()
+  withdrawn = true
+  await drawer.getByRole('button', { name: '查看与比较' }).click()
+  await expect(drawer).toContainText('原发布或嵌套依赖已撤下')
+  await expect(drawer.getByRole('button', { name: '发布上线' })).toBeDisabled()
 })

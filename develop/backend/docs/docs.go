@@ -3358,6 +3358,18 @@ const docTemplatedevelop = `{
                         "in": "query"
                     },
                     {
+                        "enum": [
+                            "all",
+                            "online",
+                            "offline",
+                            "unpublished"
+                        ],
+                        "type": "string",
+                        "description": "附生产状态，可筛选在线、下线或未发布 | Include production state, optionally filtered",
+                        "name": "production",
+                        "in": "query"
+                    },
+                    {
                         "type": "integer",
                         "description": "资源ID过滤 | Filter by engine ID",
                         "name": "engine_id",
@@ -7512,6 +7524,9 @@ const docTemplatedevelop = `{
                 },
                 "created_at": {
                     "type": "string"
+                },
+                "manual_only": {
+                    "type": "boolean"
                 },
                 "message": {
                     "type": "string"

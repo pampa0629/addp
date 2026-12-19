@@ -720,6 +720,70 @@
                 ]
             }
         },
+        "/production-dependencies/{module}/{id}": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "包含间接引用和暂停调度的线上编排 | Includes transitive references and paused online schedules",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Orchestrator"
+                ],
+                "summary": "查询在线编排对任务的固定引用 | Inspect online production dependencies",
+                "parameters": [
+                    {
+                        "enum": [
+                            "develop",
+                            "orchestrator"
+                        ],
+                        "type": "string",
+                        "description": "任务模块 | Task module",
+                        "name": "module",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "任务编号 | Task ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/github_com_addp_orchestrator_internal_repository.Impact"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "任务引用无效 | Invalid reference",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "依赖读取失败 | Dependency lookup failed",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "orchestrator.workflow.read"
+                ]
+            }
+        },
         "/task-provider/executions/{execution_id}": {
             "get": {
                 "security": [
@@ -1438,6 +1502,32 @@
                     }
                 },
                 "version": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_addp_orchestrator_internal_repository.Impact": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "type": "boolean"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "release_number": {
+                    "type": "integer"
+                },
+                "schedule": {
+                    "type": "string"
+                },
+                "target_number": {
+                    "type": "integer"
+                },
+                "target_revision": {
                     "type": "integer"
                 }
             }

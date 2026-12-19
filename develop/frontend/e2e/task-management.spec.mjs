@@ -557,3 +557,30 @@ test('read-only release history never offers publication or execution', async ({
   await expect(drawer).toContainText('known release')
   await expect(drawer.getByRole('button', { name: /检查发布|生产运行|下线|回滚/ })).toHaveCount(0)
 })
+
+test('production list and release dependents use saved versions and respect workflow read', async ({ page }) => {
+  const task = { id: 41, name: 'roads', dev_type: 'query', status: 'active', production: { state: 'online', number: 5, revision: 3, changed: true } }
+  await installMockBackend(page, { taskItems: [task] })
+  const ctx = structuredClone(developAuthContext)
+  const perms = ctx.authorization.role_assignments[0]
+  perms.permissions = ['develop.task.read']
+  await page.route('**/system/auth/context', route => fulfillJSON(route, ctx))
+  await page.route('**/task-definitions/41/releases', route => fulfillJSON(route, { data: [{ number: 5, action: 'publish', revision_number: 3 }] }))
+  let calls = 0
+  await page.route('**/production-dependencies/develop/41', route => {
+    calls++
+    return fulfillJSON(route, [{ name: 'Daily', id: 11, release_number: 3, target_number: 2, target_revision: 1 }])
+  })
+  await page.goto('/tasks')
+  await expect(page.getByText('草稿有差异')).toBeVisible()
+  const open = () => page.getByRole('button', { name: /已上线.*#5/ }).click()
+  await open()
+  await expect(page.locator('.production-impact')).toContainText('无编排读取权限')
+  expect(calls).toBe(0)
+  perms.permissions.push('orchestrator.workflow.read')
+  await page.reload()
+  await open()
+  await expect(page.locator('.production-impact')).toContainText('Daily')
+  await expect(page.locator('.production-impact')).toContainText('引用 #2 / V1')
+  expect(calls).toBe(1)
+})

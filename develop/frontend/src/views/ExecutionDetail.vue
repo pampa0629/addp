@@ -52,6 +52,16 @@
       <span>{{ executionId }}</span>
     </p>
 
+    <details v-if="taskOrigin?.environment === 'production'" class="production-origin">
+      <summary>{{ t('develop.releases.bound') }} · #{{ taskOrigin.release_number }} / V{{ taskOrigin.revision_number }}</summary>
+      <p>{{ t('develop.releases.digest') }} · {{ taskOrigin.content_hash }}</p>
+      <p>{{ t('develop.releases.plan') }} · {{ taskOrigin.plan_hash }}</p>
+      <p v-if="execution.parent_execution_id">{{ t('develop.releases.parent') }} · {{ execution.parent_execution_id }}</p>
+      <ul v-if="executionInputs.production_resources?.length">
+        <li v-for="(resource, i) in executionInputs.production_resources" :key="i">{{ resource.engine_id ? t('develop.releases.engine') + ' #' + resource.engine_id : [resource.locator, resource.name].filter(Boolean).join(' / ') }}</li>
+      </ul>
+    </details>
+
     <div v-if="execution?.file_approval_pending" class="file-approval-pending">
       <el-alert :title="t('develop.executionDetail.awaitingFileApproval')" type="info" :closable="false">
         <p>{{ t('develop.executionDetail.fileApprovalProgress', {
@@ -661,6 +671,8 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+.production-origin { overflow-wrap: anywhere; padding: 12px; background: var(--el-fill-color-light); }
+.production-origin summary { cursor: pointer; }
 .execution-result-identity { display: flex; flex-wrap: wrap; gap: 16px; color: var(--addp-text-secondary); }
 
 .execution-detail-page {

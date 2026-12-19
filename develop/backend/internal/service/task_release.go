@@ -216,6 +216,13 @@ func (s *DevTaskService) buildRelease(ctx context.Context, e *DevExecutor, row m
 	if pin != nil && (row.ManualOnly || row.PlanHash != pin.Digest || task.DevType != pin.TaskType) {
 		return nil, nil, ErrReleasePlan
 	}
+	// Add provenance only after computing the release digest. Freeze production
+	// resources without the development mappings or current credentials.
+	resources := make([]models.EnvironmentResource, 0, len(view.Slots))
+	for _, slot := range view.Slots {
+		resources = append(resources, slot.Production)
+	}
+	prepared.inputs["production_resources"] = resources
 	return &models.TaskReleasePreview{Release: row, Slots: view.Slots, Effects: effects}, prepared, nil
 }
 

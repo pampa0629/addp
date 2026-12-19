@@ -147,7 +147,7 @@ func (s *MaterializationService) EnqueueMaterialization(ctx context.Context, id,
 }
 
 // StartMaterializationRunner runs a supervised bounded queue in the Model backend.
-func (s *MaterializationService) StartMaterializationRunner(ctx context.Context) <-chan struct{} {
+func (s *MaterializationService) StartMaterializationRunner(ctx context.Context, canClaim func() bool) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -161,13 +161,7 @@ func (s *MaterializationService) StartMaterializationRunner(ctx context.Context)
 			case <-ticker.C:
 			}
 			s.recoverMaterializationExecutions(ctx)
-			var item *execution.TaskExecution
-			var lease *execution.Lease
-			err := s.logicalTableRepo.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-				var e error
-				item, lease, e = execution.ClaimNext(ctx, tx, execution.ClaimOptions{Module: execution.ModuleModel, TaskType: MaterializationTaskType, WorkerID: owner, LeaseDuration: materializationLeaseDuration, RequireAuthorization: true})
-				return e
-			})
+			item, lease, err := s.claimMaterialization(ctx, owner, canClaim)
 			if err != nil {
 				log.Printf("model materialization claim: %v", err)
 				continue
@@ -179,6 +173,36 @@ func (s *MaterializationService) StartMaterializationRunner(ctx context.Context)
 		}
 	}()
 	return done
+}
+
+var errMaterializationRegistrationLost = errors.New("model registration lost during claim")
+
+func (s *MaterializationService) claimMaterialization(ctx context.Context, owner string, canClaim func() bool) (*execution.TaskExecution, *execution.Lease, error) {
+	if ctx.Err() != nil || canClaim == nil || !canClaim() {
+		return nil, nil, nil
+	}
+	var item *execution.TaskExecution
+	var lease *execution.Lease
+	err := s.logicalTableRepo.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var err error
+		item, lease, err = execution.ClaimNext(ctx, tx, execution.ClaimOptions{
+			Module: execution.ModuleModel, TaskType: MaterializationTaskType, WorkerID: owner,
+			LeaseDuration: materializationLeaseDuration, RequireAuthorization: true,
+		})
+		// A pool or row-lock wait may outlast our registration. Roll back
+		// the tentative claim before exposing an attempt to the runner.
+		if err == nil && item != nil && !canClaim() {
+			return errMaterializationRegistrationLost
+		}
+		return err
+	})
+	if errors.Is(err, errMaterializationRegistrationLost) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	return item, lease, nil
 }
 
 func (s *MaterializationService) runMaterialization(ctx context.Context, item *execution.TaskExecution, lease execution.Lease) {

@@ -74,8 +74,10 @@ func TestEngineCapabilityRefreshPreservesObservationAgainstPostgres(t *testing.T
 		t.Fatal(err)
 	}
 	checkedAt := time.Now().UTC().Truncate(time.Microsecond)
-	if updated, err := repo.UpdateConnectionObservation(instance.ID, models.EngineConnectionOnline, checkedAt, "fresh observation", &stale.IdentityKey, "HighGo fixture 4.5"); err != nil || !updated {
-		t.Fatalf("observation: %v updated=%v", err, updated)
+	if updated, current, err := repo.UpdateConnectionObservation(instance.ID, models.EngineConnectionOnline, checkedAt, "fresh observation", &stale.IdentityKey, "HighGo fixture 4.5"); err != nil || !updated || current == nil ||
+		current.ID != instance.ID || current.EngineType != instance.EngineType || current.Name != instance.Name ||
+		current.Capabilities == nil || *current.Capabilities != *stale.Capabilities || current.ConnectionInfo["host"] != "localhost" {
+		t.Fatalf("observation missing current runtime fields: %v updated=%v", err, updated)
 	}
 	if observed, err := repo.GetByID(instance.ID); err != nil || observed.Version != stale.Version || !observed.UpdatedAt.Equal(stale.UpdatedAt) {
 		t.Fatalf("probe advanced administrative revision: %+v err=%v", observed, err)
@@ -99,7 +101,7 @@ func TestEngineCapabilityRefreshPreservesObservationAgainstPostgres(t *testing.T
 		t.Fatalf("JSONB declaration did not round trip: %v", err)
 	}
 	// An offline probe must retain the time of the last successful version observation.
-	if updated, err := repo.UpdateConnectionObservation(instance.ID, models.EngineConnectionOffline, checkedAt.Add(time.Minute), "offline", nil, "untrusted failed result"); err != nil || !updated {
+	if updated, current, err := repo.UpdateConnectionObservation(instance.ID, models.EngineConnectionOffline, checkedAt.Add(time.Minute), "offline", nil, "untrusted failed result"); err != nil || !updated || current != nil {
 		t.Fatal(updated, err)
 	}
 	oldVersion := *stored
@@ -114,7 +116,7 @@ func TestEngineCapabilityRefreshPreservesObservationAgainstPostgres(t *testing.T
 		t.Fatalf("administrative update overwrote native version: %+v err=%v", fresh, err)
 	}
 	staleKey := models.JSONString(`{"host":"old-host"}`)
-	if applied, err := repo.UpdateConnectionObservation(instance.ID, models.EngineConnectionOnline, checkedAt.Add(2*time.Minute), "stale", &staleKey, "stale version"); err != nil || applied {
+	if applied, current, err := repo.UpdateConnectionObservation(instance.ID, models.EngineConnectionOnline, checkedAt.Add(2*time.Minute), "stale", &staleKey, "stale version"); err != nil || applied || current != nil {
 		t.Fatal("stale address probe was accepted", applied, err)
 	}
 	if err := repo.UpdateCapabilities(&oldVersion); !errors.Is(err, repository.ErrEngineVersionConflict) {

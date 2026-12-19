@@ -1,6 +1,17 @@
 {
   "develop": {
     "releases": {
+      "all": "全部发布状态",
+      "withdrawn": "已下线",
+      "unpublished": "未发布",
+      "changed": "草稿有差异",
+      "aligned": "与线上一致",
+      "sharedResource": "共用资源",
+      "mapped": "已映射",
+      "manualOnly": "此版本仅可手动运行，不能用于生产编排。",
+      "bound": "本次生产资源",
+      "parent": "上游编排执行",
+      "digest": "版本内容摘要",
       "title": "生产发布",
       "online": "已上线",
       "offline": "下线",

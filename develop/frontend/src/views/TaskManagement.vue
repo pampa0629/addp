@@ -26,6 +26,10 @@
       </div>
       <div class="toolbar-right">
         <!-- 筛选器 -->
+        <el-select v-model="filters.production" style="width: 158px" :aria-label="t('develop.releases.title')">
+          <el-option v-for="state in ['all','online','offline','unpublished']" :key="state" :value="state"
+            :label="t('develop.releases.' + (state === 'offline' ? 'withdrawn' : state))" />
+        </el-select>
         <el-input
           v-model="filters.keyword"
           :placeholder="t('develop.taskManagement.searchPlaceholder')"
@@ -68,7 +72,18 @@
         style="width: 100%"
       >
         <el-table-column prop="id" label="ID" width="80" />
-        <el-table-column prop="name" :label="t('develop.taskManagement.colName')" min-width="150" show-overflow-tooltip />
+        <el-table-column prop="name" :label="t('develop.taskManagement.colName')" min-width="180">
+          <template #default="{ row }">
+            <div>{{ row.name }}</div>
+            <el-button v-if="row.production" link type="primary" size="small" @click="releaseTask = row">
+              {{ t('develop.releases.' + (row.production.state === 'offline' ? 'withdrawn' : row.production.state)) }}
+              <span v-if="row.production.state === 'online'">&nbsp;#{{ row.production.number }} · V{{ row.production.revision }}</span>
+            </el-button>
+            <div v-if="row.production?.state === 'online'">
+              <el-tag size="small" :type="row.production.changed ? 'warning' : 'success'">{{ t('develop.releases.' + (row.production.changed ? 'changed' : 'aligned')) }}</el-tag>
+            </div>
+          </template>
+        </el-table-column>
         <el-table-column :label="t('develop.taskManagement.colType')" width="100">
           <template #default="{ row }">
             <el-tag :type="getTypeColor(row.dev_type)">
@@ -255,6 +270,7 @@ const engines = ref([])
 
 // 筛选器
 const filters = reactive({
+  production: 'all',
   keyword: '',
   dev_type: '',
   status: '',
@@ -280,7 +296,9 @@ const executeOverrides = ref({})
 const executing = ref(false)
 
 // 加载任务列表
+let taskRequest = 0
 const loadTasks = async () => {
+  const current = ++taskRequest
   loading.value = true
   try {
     const params = {
@@ -289,13 +307,17 @@ const loadTasks = async () => {
       ...filters
     }
     const data = await listDevTasks(params)
+    if (current !== taskRequest) return
     tasks.value = data.items || []
     pagination.total = data.total || 0
   } catch (error) {
+    if (current !== taskRequest) return
+    tasks.value = []
+    pagination.total = 0
     console.error('加载任务失败:', error)
     ElMessage.error(t('develop.taskManagement.loadFailed') + (error.response?.data?.error || error.message))
   } finally {
-    loading.value = false
+    if (current === taskRequest) loading.value = false
   }
 }
 

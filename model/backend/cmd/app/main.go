@@ -94,8 +94,6 @@ func Run(parent context.Context) error {
 	materializationSvc := service.NewMaterializationService(systemClient, logicalTableRepo, logicalTableSvc)
 	materializationSvc.SetExecutionAuthorizationIssuer(commonClient.NewSystemExecutionAuthorizationClient(cfg.SystemURL, nil))
 	catalogResourceSvc := service.NewCatalogResourceService(catalogResourceRepo)
-	materializationDone := materializationSvc.StartMaterializationRunner(runtimeContext)
-	defer func() { stopRuntime(); <-materializationDone }()
 	cleanupSvc := service.NewCleanupService(db, systemClient)
 	if err := cleanupSvc.Start(runtimeContext); err != nil {
 		log.Printf("Model 资源回收执行方启动失败: %v", err)
@@ -150,6 +148,9 @@ func Run(parent context.Context) error {
 	})
 	lifecycleController.AttachRegistration(registration)
 	modulelifecycle.CancelRuntimeOnFatal(registration, stopRuntime)
+
+	materializationDone := materializationSvc.StartMaterializationRunner(runtimeContext, registration.IsRegistered)
+	defer func() { stopRuntime(); <-materializationDone }()
 
 	// 阻塞主 goroutine
 	<-runtimeContext.Done()

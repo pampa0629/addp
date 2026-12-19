@@ -131,7 +131,7 @@ func (h *OrchestrationHandler) List(c *gin.Context) {
 		return
 	}
 
-	orchs, err := h.orchRepo.List(tenantID)
+	orchs, err := h.orchRepo.ProductionList(c.Request.Context(), tenantID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
