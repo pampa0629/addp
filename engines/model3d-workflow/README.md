@@ -2,6 +2,14 @@
 
 `model3d_workflow` 是 ADDP 三维建模与格式转换工作流运行时，遵循 `addp.workflow/v1` HTTP 接口。
 
+## 树木实例建模
+
+`tree_model` 仅用于 workflow。输入为 GeoJSON 树冠候选面，输出带程序化树干和树冠的定位 GLB。`height_field` 可读取上游高度估计结果，缺少高度时使用 `height_m` 并把 `height_confidence=low` 写入节点。树种和真实立面纹理不会从单幅正射影像推断，模型包属于 Infra 私有运行时资产。
+
+## 道路实体建模
+
+`road_model` 仅用于 workflow。输入为 GeoJSON 道路面，输出薄实体道路 GLB，场景层标记为 `Roads`。道路应在 `scene_compose` 中先于车辆加入，车辆贴地逻辑会优先使用道路表面。算子只生成几何和素色材质，不把道路识别、路网匹配或外部数据自动写入结果。
+
 ## 车辆实例建模
 
 `vehicle_model` 仅用于 workflow。在 Develop 的 Model3D 画布选择「三维建模 → 车辆 → 车辆实例建模」，选择单个 GeoJSON、挂载目录与新的 GLB 文件名。保存的输入可由 Orchestrator 按次绑定 `source_resource.locator`。读授权、目标授权、新建及 Meta 补扫同[建筑轮廓建模](#建筑轮廓建模)。输入可来自 [AI Workflow 旋转框检测](../../docs/spec/workflow/智能计算工作流.md#旋转框处理)，本算子不执行检测或筛除低分候选。
