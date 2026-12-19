@@ -77,6 +77,10 @@
         "source_task_id": "Task Definition ID",
         "source_task_id_placeholder": "Select execution module and task type too",
         "source_task_id_requires_scope": "Select execution module and task type when filtering by task definition ID",
+        "task_name": "Task name",
+        "task_name_placeholder": "Search by name",
+        "execution_id": "Execution UUID",
+        "execution_id_placeholder": "Paste the complete execution UUID",
         "source": "Initiating Source",
         "source_placeholder": "All Initiating Sources",
         "status": "Status",
@@ -84,7 +88,8 @@
         "trigger_type": "Trigger",
         "trigger_placeholder": "All Triggers",
         "search": "Search",
-        "reset": "Reset"
+        "reset": "Reset",
+        "retry": "Retry query"
       },
       "preset": {
         "all": "All Executions",
@@ -332,6 +337,8 @@
         "open_professional_details": "View execution results",
         "open_task_definition": "Open task definition",
         "open_task_unavailable": "No task definition entry is available for this execution",
+        "copy_uuid": "Copy UUID",
+        "uuid_copied": "UUID copied",
         "overview": "Overview",
         "technical": "Technical diagnostics",
         "read_forbidden": "You cannot read this execution",
@@ -339,6 +346,7 @@
         "owner_unavailable": "The execution owner is temporarily unavailable; retry this execution read later"
       },
       "load_failed": "Failed to load execution records",
+      "list_read_failed": "Execution records could not be refreshed. Retry the query. Transient failures keep the last successful result, while authorization failures clear protected rows.",
       "detail_failed": "Failed to load execution detail",
       "traceStages": {
         "title": "Stage observations",
@@ -380,6 +388,7 @@
     },
     "table": {
       "id": "ID",
+      "task_name": "Task name",
       "module": "Execution Module",
       "task_type": "Task Type",
       "source_task_id": "Task Definition ID",
