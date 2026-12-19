@@ -16,7 +16,7 @@ import (
 )
 
 const mysqlIAMFoundationOwner = "system_iam_foundation"
-const mysqlIAMFoundationVersion int64 = 46
+const mysqlIAMFoundationVersion int64 = 47
 
 //go:embed mysql_iam/*.sql mysql_module_registry/*.sql mysql_engine_catalog/*.sql mysql_target_locks/*.sql mysql_source_grant_catalog/*.sql mysql_engine_delegations/*.sql mysql_cleanup/*.sql mysql_execution_authorization/*.sql mysql_search_authorization/*.sql oceanbase_iam/*.sql
 var mysqlIAMFoundationSQL embed.FS
@@ -202,6 +202,9 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 		var triggers []string
 		var retiredAdministratorModeTriggers []string
 		for _, migration := range migrations {
+			if owner == mysqlIAMFoundationOwner && migration.Name() == "149_login_rate_limit.sql" && conn.Migrator().HasColumn("iam_security_policy", "login_rate_limit_per_minute") {
+				continue
+			}
 			ddl, err := mysqlIAMFoundationSQL.ReadFile(directory + "/" + migration.Name())
 			if err != nil {
 				return err

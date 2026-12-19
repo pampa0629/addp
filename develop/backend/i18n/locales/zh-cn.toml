@@ -52,6 +52,9 @@ other = "查询分析服务暂时不可用，请稍后重试"
 [develop.query.execution_failed]
 other = "SQL 执行失败"
 
+[develop.query.iceberg_query_unsupported]
+other = "Iceberg 查询当前仅支持单表全列查询，可附带 LIMIT。字段选择、字段别名、计算表达式、WHERE、JOIN、OFFSET 和多表查询暂不支持。"
+
 [develop.query.connection_test_success]
 other = "连接测试成功"
 

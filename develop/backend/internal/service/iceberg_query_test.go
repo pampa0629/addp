@@ -57,6 +57,21 @@ func TestIcebergTableQueryExecutesOnlyItsFrozenReadSet(t *testing.T) {
 	}
 }
 
+func TestIcebergQueryRejectsUnsupportedProjectionWithStableCode(t *testing.T) {
+	for _, query := range []string{
+		`SELECT phone FROM "lake"."a.b"."events"`,
+		`SELECT phone AS contact FROM "lake"."a.b"."events"`,
+		`SELECT length(phone) AS digits FROM "lake"."a.b"."events"`,
+		`SELECT * FROM "lake"."a.b"."events" WHERE phone IS NOT NULL`,
+		`SELECT * FROM "lake"."a.b"."events" OFFSET 1`,
+	} {
+		_, _, err := icebergQueryParts(query, "duckdb")
+		if plugin.QueryErrorCodeOf(err) != plugin.QueryErrorCodeIcebergQueryUnsupported {
+			t.Fatalf("query %q returned %v", query, err)
+		}
+	}
+}
+
 func TestDevelopIcebergExecutionRechecksBeforeDelivery(t *testing.T) {
 	registered, _ := plugin.Get("duckdb")
 	capBytes, _ := json.Marshal(registered.Capabilities())
