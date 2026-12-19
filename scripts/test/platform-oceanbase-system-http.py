@@ -1,5 +1,6 @@
 """Verify IAM through Gateway before and after the OceanBase log stream switches leaders."""
 import base64
+import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from http.cookies import SimpleCookie
 import json
@@ -8,6 +9,7 @@ from pathlib import Path
 import re
 import runpy
 import secrets
+import stat
 import subprocess
 import sys
 from threading import Event
@@ -200,6 +202,7 @@ def verify_after_switch(work, system):
     print(json.dumps({"result": "passed", "tenant_id": context["context"]["tenant_id"],
                       "principal_id": context["principal"]["id"],
                       "membership_id": context["context"]["tenant_membership_id"],
+                      "administrator_assignment_id": state["administrator_id"],
                       "revoked_assignment_id": state["revoked_id"], "old_token_remaining_seconds": remaining_seconds,
                       "authorization_version_before": int(context["authorization"]["authorization_version"]),
                       "authorization_version_after": int(fresh_context["authorization"]["authorization_version"])}))
@@ -301,11 +304,185 @@ def observe_failover(work, system, evidence):
                       "samples_from_fault": by_status}))
 
 
+# Run inside the deployed Agent with its existing runtime connection settings.
+# No deploy credentials, writes, or secrets in stdout.
+RELEASE_QUERY = """
+import hashlib, json, sys
+from addp_common.infra.database import open_sync_database, platform_target
+
+engine = open_sync_database(platform_target("system"))
+databases = {}
+with engine.connect() as conn:
+    version, mode, isolation, consistency = conn.exec_driver_sql(
+        "SELECT VERSION(),@@ob_compatibility_mode,@@session.transaction_isolation,@@session.ob_read_consistency").one()
+    for owner in sys.argv[1:]:
+        revisions = [list(r) for r in conn.exec_driver_sql(
+            f"SELECT owner,version,pending_version FROM `{owner}`.startup_schema_revision ORDER BY owner")]
+        columns = [list(r) for r in conn.exec_driver_sql(
+            "SELECT table_name,ordinal_position,column_name,column_type,is_nullable,column_default,extra,"
+            "generation_expression FROM information_schema.columns WHERE table_schema=%s "
+            "ORDER BY table_name,ordinal_position", (owner,))]
+        indexes = [list(r) for r in conn.exec_driver_sql(
+            "SELECT table_name,index_name,non_unique,seq_in_index,column_name FROM information_schema.statistics "
+            "WHERE table_schema=%s ORDER BY table_name,index_name,seq_in_index", (owner,))]
+        if not columns or not indexes:
+            raise RuntimeError("Missing schema metadata for " + owner)
+        databases[owner] = {"revisions": revisions, "schema": hashlib.sha256(
+            json.dumps([columns, indexes], default=str).encode()).hexdigest()}
+    registrations = [list(r) for r in conn.exec_driver_sql(
+        "SELECT d.module_name, JSON_UNQUOTE(JSON_EXTRACT(i.metadata, '$.runtime_name')), "
+        "i.runtime_hostname, i.instance_id FROM module_runtime_instances i "
+        "JOIN module_definitions d ON d.id=i.module_definition_id "
+        "WHERE i.role='worker' AND i.status='up' AND i.stopped_at IS NULL "
+        "AND i.lease_expires_at>UTC_TIMESTAMP(6)")]
+print(json.dumps(dict(version=version, mode=mode, isolation=isolation, consistency=consistency,
+                      databases=databases, registrations=registrations)))
+"""
+
+WORKER_ROLES = {
+    "meta-worker": ("meta", "scan"),
+    "quality-worker": ("quality", "quality-bounded"),
+    "security-worker": ("security", "sensitive_data_discovery"),
+    "transfer-bounded-worker": ("transfer", "sync"),
+    "transfer-continuous-worker": ("transfer", "continuous_sync"),
+}
+
+
+def inspect_release(manifest, owners, projects, query):
+    processes = {}
+    workers = {}
+    binding = None
+    consumers = {"gateway", *WORKER_ROLES} | {name + "-backend" for name in owners if name not in {"common", "gateway"}}
+    if (len(set(owners)) != 22 or not (consumers | {"portal-backend", "nginx"}) <= manifest["projects"]["platform"].keys()
+            or {"postgres", "mysql", "oceanbase"} & manifest["projects"]["infra"].keys()):
+        raise ValueError("Expected a full release with an external platform database")
+    for project, expected in manifest["projects"].items():
+        containers = projects[project]
+        if len(containers) != len(expected) or not expected:
+            raise ValueError("Incomplete project " + project)
+        processes[project] = {}
+        for c in containers:
+            config = c["Config"]
+            name = config["Labels"]["com.docker.compose.service"]
+            if name in processes[project] or name not in expected or c["Image"] != manifest["image_ids"][expected[name]]:
+                raise ValueError("Unexpected or duplicate release container " + name)
+            state = c["State"]
+            if project == "infra" and name.endswith("-init"):
+                if state["Status"] != "exited" or state["ExitCode"] != 0:
+                    raise ValueError("Unfinished initializer " + name)
+            elif not state["Running"] or state.get("Health", {}).get("Status", "healthy") != "healthy":
+                raise ValueError("Unhealthy service " + name)
+            settings = dict(value.split("=", 1) for value in config.get("Env") or [] if "=" in value)
+            if any(key.startswith(("ADDP_DATABASE_DEPLOY_", "ADDP_DATABASE_BOOTSTRAP_")) for key in settings):
+                raise ValueError("Privileged database identity in " + name)
+            if project == "platform" and name in consumers:
+                current = tuple(settings.get(key) for key in ("ADDP_MYSQL_HOST", "ADDP_MYSQL_PORT", "ADDP_MYSQL_SSLMODE",
+                                                             "ADDP_DATABASE_RUNTIME_USER", "ADDP_DATABASE_RUNTIME_PASSWORD"))
+                if (settings.get("ADDP_INFRA_DATABASE_PROVIDER") != "oceanbase" or not all(current)
+                        or not re.fullmatch(r"[^@#]+@[^@#]+#[^@#]+", current[3]) or (binding and binding != current)):
+                    raise ValueError("Unexpected platform database binding in " + name)
+                binding = current
+                if name in WORKER_ROLES:
+                    workers[name] = config["Hostname"]
+            if (project == "runtimes" or project == "platform" and (name.endswith("-backend") or name == "gateway")):
+                if state.get("Health", {}).get("Status") != "healthy":
+                    raise ValueError("Missing readiness proof for " + name)
+            processes[project][name] = c["Id"]
+
+    readback = dict(query(processes["platform"]["agent-backend"], owners))
+    if (not re.match(r"^5\.7\.25-OceanBase_CE-v4\.4\.2(?:\.|$)", readback["version"])
+            or readback["isolation"] != "READ-COMMITTED" or readback["consistency"] != "STRONG"
+            or readback["mode"] != "MYSQL"
+            or set(readback["databases"]) != set(owners)):
+        raise ValueError("Unexpected OceanBase session or database list")
+    for db, metadata in readback["databases"].items():
+        if (not re.fullmatch("[0-9a-f]{64}", metadata["schema"]) or not metadata["revisions"]
+                or any(not owner or version <= 0 or pending != 0 for owner, version, pending in metadata["revisions"])):
+            raise ValueError("Incomplete database revision " + db)
+    registered = {}
+    rows = readback.pop("registrations")
+    for name, (module, runtime) in WORKER_ROLES.items():
+        matches = [row[3] for row in rows if row[:3] == [module, runtime, workers[name]]]
+        if len(matches) != 1 or not matches[0]:
+            raise ValueError("Missing or duplicate live Worker " + name)
+        registered[name] = matches[0]
+    if len(set(registered.values())) != len(WORKER_ROLES):
+        raise ValueError("Duplicate live worker ID")
+    return dict(readback, processes=processes, workers=registered, database_processes=sorted(consumers),
+                endpoint=hashlib.sha256(json.dumps(binding[:4]).encode()).hexdigest())
+
+
+def compare_release(previous, current):
+    for key in ("manifest", "commit", "endpoint", "version", "databases", "database_processes"):
+        if previous[key] != current[key]:
+            raise ValueError("OceanBase restart changed " + key)
+    for project in ("platform", "runtimes"):
+        old, new = previous["processes"][project], current["processes"][project]
+        if old.keys() != new.keys() or not set(old.values()).isdisjoint(new.values()):
+            raise ValueError("Incomplete process replacement for " + project)
+    if previous["workers"].keys() != current["workers"].keys() or not set(previous["workers"].values()).isdisjoint(
+            current["workers"].values()):
+        raise ValueError("Incomplete Worker registration replacement")
+
+
+def release_snapshot(directory, phase):
+    if phase not in {"installed", "restarted"} or not directory.is_absolute():
+        raise ValueError("Expected installed or restarted and a private absolute evidence directory")
+    if phase == "installed":
+        directory.mkdir(mode=0o700)
+    info = directory.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError("Unsafe evidence directory")
+    data = (ROOT / "dist/compose-release/manifest.json").read_bytes()
+    manifest = json.loads(data)
+    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    if (manifest["schema"] != "addp.compose-release/v1" or manifest["source_commit"] != commit
+            or manifest["selection"]["ADDP_INFRA_DATABASE_PROVIDER"] != "oceanbase"
+            or manifest["selection"]["ADDP_DEPLOYMENT_SCOPE"] != "full"
+            or set(manifest["projects"]) != {"infra", "platform", "runtimes"}):
+        raise ValueError("Expected this commit's full OceanBase release")
+    subprocess.check_output(["git", "diff", "--quiet", "HEAD"])
+    services = "\n".join(manifest["projects"]["platform"])
+    owners = subprocess.check_output(["bash", "-ec", """
+source scripts/infra/platform-database.sh
+collect() { echo "$1"; }
+addp_prepare_module_database system collect
+addp_prepare_selected_databases collect "$1"
+""", "_", services], text=True).splitlines()
+    # Both System and Common use the System binary.
+    if owners[:2] != ["system", "system"]:
+        raise ValueError("System/Common preparation order changed")
+    owners[1] = "common"
+    if len(owners) != 22 or any(not re.fullmatch("[a-z]+", name) for name in owners):
+        raise ValueError("Unexpected database owner")
+    projects = {}
+    for project in manifest["projects"]:
+        ids = subprocess.check_output(["docker", "ps", "-aq", "--no-trunc", "--filter",
+                                       "label=com.docker.compose.project=addp-" + project], text=True).split()
+        if not ids:
+            raise ValueError("Missing project " + project)
+        projects[project] = json.loads(subprocess.check_output(["docker", "inspect", *ids], text=True))
+
+    def query(agent, databases):
+        return json.loads(subprocess.check_output(["docker", "exec", "-i", agent, "python", "-", *databases],
+                                                  input=RELEASE_QUERY, text=True, timeout=90, stderr=subprocess.PIPE))
+
+    snapshot = inspect_release(manifest, owners, projects, query)
+    snapshot.update(commit=commit, manifest=hashlib.sha256(data).hexdigest())
+    if phase == "restarted":
+        compare_release(json.loads((directory / "installed.json").read_text()), snapshot)
+    with (directory / (phase + ".json")).open("x") as output:
+        json.dump(snapshot, output, sort_keys=True, indent=2)
+    print("OceanBase", phase, commit, len(snapshot["databases"]), "databases,", len(snapshot["workers"]), "workers")
+
+
 def main():
     os.umask(0o077)
     stage, directory = sys.argv[1:3]
     work = Path(directory)
-    if stage == "bootstrap":
+    if stage in {"installed", "restarted"}:
+        release_snapshot(work, stage)
+    elif stage == "bootstrap":
         admins = CLI["main"](work, return_administrators=True)
         (work / "oauth-test-administrators.json").write_text(json.dumps(admins))
         (work / "bootstrap-totp-next-window").write_text(str((int(time.time()) // 30 + 1) * 30))
