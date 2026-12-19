@@ -217,6 +217,12 @@ class SelectImageServicesTest(unittest.TestCase):
         self.assertIn("gateway", selected)
         self.assertNotIn("meta-frontend", selected)
 
+    def test_trino_inputs_select_only_their_backend_consumers(self) -> None:
+        self.registrations.extend((("develop-backend", "develop/backend"), ("meta-backend", "meta/backend")))
+        selected = self._select("common/engine/plugins/trino/plugin.go", "develop/backend/internal/service/trino_query.go")
+        self.assertEqual({"system-backend", "develop-backend"}, set(selected))
+        self.assertNotIn("meta-backend", selected)
+
     def test_glb_format_plugin_selects_only_registered_builtin_consumers(self) -> None:
         self.registrations.extend((name, f"{name.removesuffix('-backend')}/backend") for name in (
             "manager-backend", "transfer-backend", "transfer-bounded-worker",
