@@ -5,7 +5,9 @@
     style="width: 100%"
     @row-click="handleRowClick"
   >
-    <el-table-column prop="id" :label="t('monitor.table.id')" width="80" />
+    <el-table-column :label="t('monitor.table.task_name')" min-width="220" show-overflow-tooltip>
+      <template #default="{ row }">{{ row.source_task_name || row.source_task_id || row.execution_id }}</template>
+    </el-table-column>
     <el-table-column prop="module" :label="t('monitor.table.module')" width="140">
       <template #default="{ row }">
         <el-tag size="small">{{ row.module }}</el-tag>
