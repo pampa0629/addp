@@ -31,9 +31,10 @@ func (capture *projectionRecordNotFoundCaptureLogger) Trace(_ context.Context, _
 }
 
 type fakeCatalogSearchProjection struct {
-	document *CatalogSearchDocument
-	deleted  string
-	err      error
+	document  *CatalogSearchDocument
+	documents []CatalogSearchDocument
+	deleted   string
+	err       error
 }
 
 func (f *fakeCatalogSearchProjection) Upsert(_ context.Context, document CatalogSearchDocument) error {
@@ -41,6 +42,7 @@ func (f *fakeCatalogSearchProjection) Upsert(_ context.Context, document Catalog
 		return f.err
 	}
 	f.document = &document
+	f.documents = append(f.documents, document)
 	return nil
 }
 
@@ -109,6 +111,36 @@ func TestProjectionWorkerEmptyQueueDoesNotTraceRecordNotFound(t *testing.T) {
 	}
 	if capture.recordNotFoundCount != 0 {
 		t.Fatalf("empty projection queue traced record not found %d times", capture.recordNotFoundCount)
+	}
+}
+
+func TestProjectionWorkerDrainsAvailableQueueWithoutPollingDelay(t *testing.T) {
+	db := openCatalogServiceTestDB(t)
+	first, _ := createEditableCatalogEntry(t, db, 7)
+	second, _ := createEditableCatalogEntry(t, db, 7)
+	for _, entry := range []models.Entry{first, second} {
+		if err := db.Create(&models.ProjectionTask{
+			TenantID: entry.TenantID, CatalogEntryID: entry.ID, Projection: "search", Status: "pending",
+			AvailableAt: time.Now().UTC().Add(-time.Second),
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	projection := &fakeCatalogSearchProjection{}
+	worker := NewProjectionWorker(db, projection, time.Hour)
+	for range 2 {
+		processed, err := worker.processNext(context.Background())
+		if err != nil || !processed {
+			t.Fatalf("process projection: processed=%v err=%v", processed, err)
+		}
+	}
+	processed, err := worker.processNext(context.Background())
+	if err != nil || processed {
+		t.Fatalf("empty projection queue: processed=%v err=%v", processed, err)
+	}
+	if len(projection.documents) != 2 {
+		t.Fatalf("projected documents = %d, want 2", len(projection.documents))
 	}
 }
 
