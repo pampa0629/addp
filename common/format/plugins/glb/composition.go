@@ -22,6 +22,12 @@ const (
 	glbBINChunkType               = 0x004E4942
 )
 
+// This material extension only references resources already declared by the
+// core glTF document. URI fields remain rejected by readCompositionJSON.
+var supportedCompositionExtensions = map[string]struct{}{
+	"KHR_materials_clearcoat": {},
+}
+
 var _ format.Model3DCompositionProvider = (*Plugin)(nil)
 
 // ReadModel3DComposition proves the bounded primary has no external resources
@@ -152,12 +158,6 @@ func readCompositionJSON(ctx context.Context, raw []byte) (map[string]any, error
 				if name == "uri" {
 					return nil, fmt.Errorf("GLB composition does not accept URI fields")
 				}
-				if name == "extensions" {
-					extensions, ok := child.(map[string]any)
-					if !ok || len(extensions) != 0 {
-						return nil, fmt.Errorf("GLB composition extensions are unsupported")
-					}
-				}
 				object[name] = child
 			}
 			if end, err := next(); err != nil || end != json.Delim('}') {
@@ -217,10 +217,22 @@ func validateCompositionResources(doc map[string]any, binLength int64) (int64, e
 	for _, name := range []string{"extensionsUsed", "extensionsRequired"} {
 		if declarations, exists := doc[name]; exists {
 			array, ok := declarations.([]any)
-			if !ok || len(array) != 0 {
-				return 0, fmt.Errorf("GLB composition extensions are unsupported")
+			if !ok {
+				return 0, fmt.Errorf("invalid GLB composition %s", name)
+			}
+			for _, declaration := range array {
+				extension, ok := declaration.(string)
+				if !ok {
+					return 0, fmt.Errorf("invalid GLB composition %s declaration", name)
+				}
+				if _, supported := supportedCompositionExtensions[extension]; !supported {
+					return 0, fmt.Errorf("unsupported GLB composition extension %q", extension)
+				}
 			}
 		}
+	}
+	if err := validateCompositionExtensions(doc); err != nil {
+		return 0, err
 	}
 	buffers, err := compositionEntries(doc, "buffers")
 	if err != nil {
@@ -274,6 +286,38 @@ func validateCompositionResources(doc map[string]any, binLength int64) (int64, e
 		}
 	}
 	return length, nil
+}
+
+func validateCompositionExtensions(value any) error {
+	switch current := value.(type) {
+	case map[string]any:
+		for name, child := range current {
+			if name == "extensions" {
+				declarations, ok := child.(map[string]any)
+				if !ok {
+					return fmt.Errorf("invalid GLB composition extensions")
+				}
+				for extension, payload := range declarations {
+					if _, supported := supportedCompositionExtensions[extension]; !supported {
+						return fmt.Errorf("unsupported GLB composition extension %q", extension)
+					}
+					if _, ok := payload.(map[string]any); !ok {
+						return fmt.Errorf("invalid GLB composition extension %q payload", extension)
+					}
+				}
+			}
+			if err := validateCompositionExtensions(child); err != nil {
+				return err
+			}
+		}
+	case []any:
+		for _, child := range current {
+			if err := validateCompositionExtensions(child); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func compositionEntries(doc map[string]any, name string) ([]map[string]any, error) {
