@@ -1282,9 +1282,10 @@ func batchWithTargetFields(batch *engineplugin.BatchData, fields []datatype.Fiel
 	}
 	copyBatch := *batch
 	if len(fields) > 0 {
-		copyBatch.Fields = append([]datatype.FieldInfo(nil), fields...)
+		// Target providers consume these frozen definitions and do not mutate them.
+		copyBatch.Fields = fields
 	}
-	copyBatch.Spatial = spatialInfo.Clone()
+	copyBatch.Spatial = spatialInfo
 	return &copyBatch
 }
 
