@@ -72,6 +72,13 @@ INFRA_IMAGE_INPUTS = {
         "scripts/infra/Dockerfile.runtime-log.dockerignore",
     ),
 }
+# A format plugin is linked through the builtin registry by a small, explicit
+# set of product images. Keep this mapping narrow so a private plugin change
+# does not fan out to every Common consumer. Unknown Common paths retain the
+# broad fallback below.
+FORMAT_PLUGIN_IMAGE_CONSUMERS = {
+    "glb": {"manager-backend", "meta-backend", "system-backend", "transfer-backend"},
+}
 
 
 def registered_services(repository: Path) -> list[tuple[str, str]]:
@@ -140,7 +147,25 @@ def select_services(
             elif changed_path == directory or changed_path.startswith(directory + "/"):
                 selected.add(name)
 
-    if {"go.work", "go.work.sum"}.intersection(changed_paths) or any(
+    format_plugins = {
+        parts[3]
+        for path in changed_paths
+        if (parts := path.split("/", 4))[:3] == ["common", "format", "plugins"]
+        and len(parts) > 3
+    }
+    format_only = bool(format_plugins) and all(
+        len(path.split("/", 4)) >= 4
+        and path.split("/", 4)[:3] == ["common", "format", "plugins"]
+        and path.split("/", 4)[3] in FORMAT_PLUGIN_IMAGE_CONSUMERS
+        for path in changed_paths
+    )
+    if format_only:
+        selected.update(
+            name for plugin in format_plugins
+            for name in FORMAT_PLUGIN_IMAGE_CONSUMERS[plugin]
+            if name in hosted
+        )
+    elif {"go.work", "go.work.sum"}.intersection(changed_paths) or any(
         (path == "common" or path.startswith("common/"))
         and not path.startswith("common/authorization/cmd/manifest/")
         for path in changed_paths
