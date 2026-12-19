@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { frontendMetrics } from '../src/utils/frontendResources.js'
+import { frontendIssuesByModule, frontendMetrics } from '../src/utils/frontendResources.js'
 import { resolveProcessRoute, processInstanceParameters, validateProcessInstances, validateProcessSummaries, processMetrics, processRoleLabelKey, processTrendParameters, validateProcessTrend } from '../src/utils/processResources.js'
 
 const owner = { id: 7, module_name: 'monitor', instance_id: 'native-a', role: 'worker', status: 'up', node_id: '', process_metrics_declared: true }
@@ -189,4 +189,15 @@ test('frontend CPU and memory coverage are independent across container deployme
   assert.equal(missing.cpu, 0.25)
   assert.equal(missing.memory, null)
   assert.equal(missing.incomplete, true)
+})
+
+test('frontend collection gaps stay attached to affected modules', () => {
+  const sources = [
+    { status: '', data: [{ module: 'console' }] },
+    { status: 'monitor.frontend.states.no_sample', data: [{ module: 'monitor' }] }
+  ]
+  const issues = frontendIssuesByModule(sources)
+  assert.equal(issues.has('console'), false)
+  assert.equal(issues.has('monitor'), true)
+  assert.equal(frontendIssuesByModule([{ status: 'monitor.frontend.states.disabled', data: [] }], 'console').has('console'), true)
 })

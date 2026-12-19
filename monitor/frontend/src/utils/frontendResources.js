@@ -18,13 +18,20 @@ function validateObservation(result, node) {
 
 // Keep each node's inventory until its projected samples arrive. A missing sample
 // must not shrink the denominator, and a module need not run on every node.
-export async function readFrontendNodes(api, requests, ticket, view, modules, inventory) {
+export async function readFrontendNodes(api, requests, ticket, view, modules, inventory, previousSources) {
   const sources = []
   try {
     if (!inventory) {
       const { data } = await requests.request(api.frontendNodes)
       validateNodes(data)
-      inventory = data.map(node => ({ node, data: [], status: node.enabled ? '' : 'monitor.frontend.states.disabled' }))
+      const previous = new Map((previousSources || []).map(source => [source.node?.node_id, source]))
+      inventory = data.map(node => {
+        const old = previous.get(node.node_id)
+        const known = Array.isArray(old?.modules)
+          ? old.modules.map(module => ({ module, mode: old.data?.find(row => row.module === module)?.mode }))
+          : (Array.isArray(old?.data) ? old.data.map(row => ({ module: row.module, mode: row.mode })) : [])
+        return { node, data: known, modules: known.map(row => row.module), status: node.enabled ? '' : 'monitor.frontend.states.disabled' }
+      })
     }
     // Serial reads share the observation budget with instance and totals requests.
     for (const source of inventory) {
@@ -32,7 +39,7 @@ export async function readFrontendNodes(api, requests, ticket, view, modules, in
       const { node, status } = source
       const expected = source.data.filter(row => modules?.includes(row.module))
       const selected = view === 'cards' ? expected.map(row => row.module) : modules
-      const item = { node, status, data: expected.map(({ module, mode }) => ({ module, mode })) }
+      const item = { node, status, modules: source.modules || expected.map(({ module }) => module), data: view === 'cards' ? expected.map(({ module, mode }) => ({ module, mode })) : [] }
       sources.push(item)
       if (status || selected?.length === 0) continue
       try {
@@ -46,6 +53,7 @@ export async function readFrontendNodes(api, requests, ticket, view, modules, in
         } else {
           item.data = result.data.filter(row => !selected || selected.includes(row.module))
         }
+        item.modules = item.data.map(row => row.module)
       } catch (error) {
         if ([401, 403, 404].includes(error.response?.status)) throw error
         item.status = resourceErrorKey(error)
@@ -67,4 +75,17 @@ export function frontendMetrics(rows = []) {
     waiting: cpu == null && rows.length > 0 && rows.every(row => row.memory_bytes != null),
     incomplete: rows.length > 1 && rows.some(row => row.cpu_cores == null || row.memory_bytes == null)
   }
+}
+
+// Keep collection gaps attached to the modules that were present on the
+// affected node. A failure on one node must not label unrelated module cards.
+export function frontendIssuesByModule(sources = [], detailModule = '') {
+  const issues = new Set()
+  for (const source of sources) {
+    if (!source?.status) continue
+    const modules = new Set((Array.isArray(source.modules) ? source.modules : (Array.isArray(source.data) ? source.data.map(row => row?.module) : [])).filter(Boolean))
+    if (!modules.size && detailModule) modules.add(detailModule)
+    for (const module of modules) issues.add(module)
+  }
+  return issues
 }
