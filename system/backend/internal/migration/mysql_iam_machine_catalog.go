@@ -55,33 +55,38 @@ var mysqlIAMSemanticV45 []byte
 var mysqlIAMDetectionV46 []byte
 
 func installMySQLIAMCatalog(tx *gorm.DB, from int64) error {
-	if err := installMySQLIAMCatalogThrough45(tx, from); err != nil || from >= 46 {
+	if err := installMySQLIAMCatalogThrough45(tx, from); err != nil {
 		return err
 	}
-	if err := installMySQLCatalogRevision(tx, mysqlIAMDetectionV46); err != nil {
-		return err
-	}
-	for _, binding := range [][2]string{
-		{"tenant.inference_runtime", "develop.detection_execution.read"},
-		{"tenant.develop_runtime", "inference.detection_profile.read"},
-		{"tenant.ai_workflow_runtime", "inference.oriented_detection.execute"},
-	} {
-		result := tx.Exec(`INSERT INTO role_permissions (role_id,permission_id,source_type)
+	if from < 46 {
+		if err := installMySQLCatalogRevision(tx, mysqlIAMDetectionV46); err != nil {
+			return err
+		}
+		for _, binding := range [][2]string{
+			{"tenant.inference_runtime", "develop.detection_execution.read"},
+			{"tenant.develop_runtime", "inference.detection_profile.read"},
+			{"tenant.ai_workflow_runtime", "inference.oriented_detection.execute"},
+		} {
+			result := tx.Exec(`INSERT INTO role_permissions (role_id,permission_id,source_type)
             SELECT r.id,p.id,'product' FROM roles r JOIN permissions p ON p.permission_key=?
             WHERE r.tenant_id IS NULL AND r.role_key=? AND r.status='active'`, binding[1], binding[0])
-		if result.Error != nil {
-			return result.Error
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected != 1 {
+				return fmt.Errorf("missing detection runtime role %s", binding[0])
+			}
 		}
-		if result.RowsAffected != 1 {
-			return fmt.Errorf("missing detection runtime role %s", binding[0])
-		}
-	}
-	return tx.Exec(`UPDATE refresh_token_families f
+		if err := tx.Exec(`UPDATE refresh_token_families f
         SET revoked_at=CURRENT_TIMESTAMP(6),revoked_reason='authorization_catalog_changed',updated_at=CURRENT_TIMESTAMP(6)
         WHERE f.revoked_at IS NULL AND EXISTS (
             SELECT 1 FROM role_assignments a JOIN roles r ON r.id=a.role_id
             WHERE a.principal_id=f.principal_id AND a.status='active' AND r.tenant_id IS NULL
-              AND r.role_key IN ('tenant.ai_workflow_runtime','tenant.inference_runtime','tenant.develop_runtime'))`).Error
+              AND r.role_key IN ('tenant.ai_workflow_runtime','tenant.inference_runtime','tenant.develop_runtime'))`).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func installMySQLIAMCatalogThrough45(tx *gorm.DB, from int64) error {
