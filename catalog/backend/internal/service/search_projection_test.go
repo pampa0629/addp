@@ -31,16 +31,24 @@ func (capture *projectionRecordNotFoundCaptureLogger) Trace(_ context.Context, _
 }
 
 type fakeCatalogSearchProjection struct {
-	document *CatalogSearchDocument
-	deleted  string
-	err      error
+	document   *CatalogSearchDocument
+	documents  []CatalogSearchDocument
+	deleted    string
+	err        error
+	upsertHook func(CatalogSearchDocument) error
 }
 
 func (f *fakeCatalogSearchProjection) Upsert(_ context.Context, document CatalogSearchDocument) error {
 	if f.err != nil {
 		return f.err
 	}
+	if f.upsertHook != nil {
+		if err := f.upsertHook(document); err != nil {
+			return err
+		}
+	}
 	f.document = &document
+	f.documents = append(f.documents, document)
 	return nil
 }
 
@@ -152,6 +160,52 @@ func TestProjectionWorkerDeletesMergedEntryAndRetriesFailure(t *testing.T) {
 			t.Fatalf("retry task = %#v", task)
 		}
 	})
+}
+
+func TestProjectionWorkerRequeuesStaleDocumentAndCoalescesPendingTasks(t *testing.T) {
+	db := openCatalogServiceTestDB(t)
+	entry, _ := createEditableCatalogEntry(t, db, 7)
+	now := time.Now().UTC().Add(-time.Second)
+	for _, projection := range []string{"search", "catalog_entries"} {
+		if err := db.Create(&models.ProjectionTask{
+			TenantID: 7, CatalogEntryID: entry.ID, Projection: projection, Status: "pending", AvailableAt: now,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	changed := false
+	projection := &fakeCatalogSearchProjection{}
+	projection.upsertHook = func(CatalogSearchDocument) error {
+		if changed {
+			return nil
+		}
+		changed = true
+		return db.Model(&models.Entry{}).Where("tenant_id = ? AND id = ?", 7, entry.ID).
+			Updates(map[string]interface{}{"version": 2, "updated_at": time.Now().UTC()}).Error
+	}
+	worker := NewProjectionWorker(db, projection, time.Second)
+	if err := worker.ProcessNext(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var pending int64
+	if err := db.Model(&models.ProjectionTask{}).Where("catalog_entry_id = ? AND status = ?", entry.ID, "pending").Count(&pending).Error; err != nil {
+		t.Fatal(err)
+	}
+	if pending != 2 {
+		t.Fatalf("stale projection tasks = %d, want 2", pending)
+	}
+	if err := worker.ProcessNext(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&models.ProjectionTask{}).Where("catalog_entry_id = ?", entry.ID).Count(&pending).Error; err != nil {
+		t.Fatal(err)
+	}
+	if pending != 0 {
+		t.Fatalf("coalesced projection tasks = %d, want 0", pending)
+	}
+	if len(projection.documents) != 2 {
+		t.Fatalf("projected documents = %d, want 2", len(projection.documents))
+	}
 }
 
 func TestProjectionSkipsBusyPageAndRecoversStaleTask(t *testing.T) {
