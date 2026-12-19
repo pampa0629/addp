@@ -91,4 +91,6 @@ export ADDP_TEST_OCEANBASE_SOURCE_POSTGRES_IMAGE=addp-oceanbase/postgres:fixed
 export ADDP_TEST_OCEANBASE_ODP_IMAGE=addp-oceanbase/obproxy:fixed
 bash /opt/addp-oceanbase-harness/scripts/test/platform-oceanbase-cluster.sh
 VM_RUN
-limactl shell "$name" sudo cp /tmp/addp-oceanbase-platform.*/* "$evidence/" 2>/dev/null || true
+for remote_work in $(limactl shell "$name" sudo sh -c "printf '%s\n' /tmp/addp-oceanbase-platform.*"); do
+  limactl shell "$name" sudo tar -czf - -C / "${remote_work#/}" | tar -xzf - -C "$evidence" --strip-components=1 2>/dev/null || true
+ done

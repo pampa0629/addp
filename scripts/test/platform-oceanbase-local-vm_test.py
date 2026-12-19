@@ -21,6 +21,7 @@ class PlatformOceanBaseLocalVMTest(unittest.TestCase):
         self.assertIn("vm-containers.txt", vm)
         self.assertIn("vm-networks.txt", vm)
         self.assertIn("vm-volumes.txt", vm)
+        self.assertIn("tar -czf -", vm)
 
     def test_package_requires_offline_image_and_builder(self):
         source = PACKAGE.read_text()
