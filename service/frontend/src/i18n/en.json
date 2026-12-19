@@ -969,6 +969,12 @@
       "viewObject": "View Object",
       "graphDataSummary": "Graph data: {nodes} nodes, {rels} relationships",
       "viewRawGraphData": "View raw graph data (JSON)"
+    },
+    "queryMemberAccess": {
+      "title": "Member access",
+      "scope": "Only authorized members can call this query service. This does not grant other tenant data permissions.",
+      "empty": "No authorized members",
+      "confirm": "Revoke query service access for membership {id}?"
     }
   }
 }

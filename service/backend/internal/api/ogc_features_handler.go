@@ -22,6 +22,7 @@ import (
 type OGCFeaturesHandler struct {
 	svc         *svc.QueryServiceService
 	executorSvc *svc.QueryExecutorService
+	queryAccess *svc.QueryAccess
 	baseURL     string
 }
 
@@ -33,6 +34,10 @@ func NewOGCFeaturesHandler(s *svc.QueryServiceService, executorSvc *svc.QueryExe
 		baseURL:     baseURL,
 	}
 }
+
+// SetQueryAccess supplies the service-scoped member grant checker used by all
+// non-public query protocols.
+func (h *OGCFeaturesHandler) SetQueryAccess(access *svc.QueryAccess) { h.queryAccess = access }
 
 // GetLandingPage 获取 OGC API Features Landing Page
 // @Summary OGC API Features Landing Page | OGC API Features Landing Page
@@ -453,6 +458,10 @@ func (h *OGCFeaturesHandler) getAndValidateService(c *gin.Context, serviceName s
 	// 检查访问权限
 	if !requireJSONServiceAccess(c, service.PublicAccess, service.TenantID) {
 		return nil, errors.New("service access denied")
+	}
+	if !service.PublicAccess && !hasQueryExecutionAccess(c, service, h.queryAccess) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "Access denied"})
+		return nil, errors.New("query execution access denied")
 	}
 
 	return service, nil

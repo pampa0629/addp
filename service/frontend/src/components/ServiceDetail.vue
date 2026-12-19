@@ -19,6 +19,7 @@
           name="members" :label="t('service.memberAccess.title')" lazy>
           <MapMemberAccess :key="service.id" :service-id="service.id" />
         </el-tab-pane>
+        <el-tab-pane v-if="kind === 'query' && (service.creator_self || service.access_manager_self) && auth.hasPermission('service.query_access.update')" name="members" :label="t('service.queryMemberAccess.title')" lazy><QueryMemberAccess :key="service.id" :service-id="service.id" /></el-tab-pane>
         <el-tab-pane v-if="mayCheckAccess && showAccess" name="access" :label="t('service.access.title')" />
       </el-tabs>
       <ServiceApplicationAccess v-if="mayCheckAccess" :key="kind + service.id" v-show="tab === 'access'" :kind="kind" :service-id="service.id"
@@ -32,6 +33,7 @@
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import MapMemberAccess from './MapMemberAccess.vue'
+import QueryMemberAccess from './QueryMemberAccess.vue'
 import ServiceApplicationAccess from './ServiceApplicationAccess.vue'
 import ServiceStatus from './ServiceStatus.vue'
 import { useAuthStore } from '../store/auth'

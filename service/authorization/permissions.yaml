@@ -146,3 +146,11 @@ permissions:
     status: active
     name_i18n_key: permissions.service.ontology_fact.read.name
     description_i18n_key: permissions.service.ontology_fact.read.description
+  - key: service.query_access.update
+    allowed_scope_types: [tenant]
+    risk_level: high
+    tenant_customizable: true
+    delegable: false
+    status: active
+    name_i18n_key: permissions.service.query_access.update.name
+    description_i18n_key: permissions.service.query_access.update.description
