@@ -370,11 +370,20 @@ func (s *AssetService) Publish(ctx context.Context, tenantID uint, id int64) err
 		return err
 	}
 	now := time.Now()
+	result := s.db.Model(&models.Asset{}).
+		Where("id = ? AND tenant_id = ? AND status IN ('draft','offline')", id, tenantID).
+		Updates(map[string]interface{}{
+			"status":       "published",
+			"published_at": now,
+		})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return fmt.Errorf("只有草稿或已下架的资产可以上架")
+	}
 	asset.Status = "published"
 	asset.PublishedAt = &now
-	if err := s.db.Save(&asset).Error; err != nil {
-		return err
-	}
 	// 同步已上架资产的检索投影
 	go s.indexer.UpsertAsset(s.toIndexDoc(&asset))
 	return nil
@@ -389,10 +398,16 @@ func (s *AssetService) Offline(tenantID uint, id int64) error {
 	if asset.Status != "published" {
 		return fmt.Errorf("只有已上架的资产可以下架")
 	}
-	asset.Status = "offline"
-	if err := s.db.Save(&asset).Error; err != nil {
-		return err
+	result := s.db.Model(&models.Asset{}).
+		Where("id = ? AND tenant_id = ? AND status = 'published'", id, tenantID).
+		Update("status", "offline")
+	if result.Error != nil {
+		return result.Error
 	}
+	if result.RowsAffected != 1 {
+		return fmt.Errorf("只有已上架的资产可以下架")
+	}
+	asset.Status = "offline"
 	// 异步更新索引状态（文档保留，仅改 status）
 	go s.indexer.UpdateStatus(id, "offline")
 	return nil
