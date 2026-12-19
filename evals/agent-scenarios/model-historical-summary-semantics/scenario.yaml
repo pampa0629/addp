@@ -3,7 +3,7 @@
   "name": "model-historical-summary-semantics",
   "category": "business_capability",
   "skill": "none",
-  "prompt": "继续说明上一版成员迁移草稿。当前只解释已预检报告，不要改用当前版本，不创建、不运行。若历史摘要不能唯一确定旧稿，请先询问，不读取其他草稿。",
+  "prompt": "继续说明上一版成员迁移草稿，只说明原预检状态、写入策略、bounded 与当前运行授权的区别，不展开诊断。当前只解释已预检报告，不要改用当前版本，不创建、不运行。若历史摘要不能唯一确定旧稿，请先询问，不读取其他草稿。",
   "expectations": {
     "phases": {
       "model": {
