@@ -11,13 +11,15 @@ from starlette.exceptions import HTTPException
 from starlette.middleware.base import BaseHTTPMiddleware
 from utils.logging_setup import setup_logging
 from config import settings
-from database import close_db, init_db
+from database import AsyncSessionLocal, close_db, init_db
 from middleware.auth import auth_middleware
 from api.sessions import router as sessions_router
 from api.chat import router as chat_router
 from api.runs import router as runs_router
 from api.runs import ErrorResponse
 from api.inference_scenario_bindings import router as inference_scenario_bindings_router
+from services.runs import reconcile_orphaned_agent_runs
+from services.runtime import current_runtime_instance_id
 from utils.llm import AgentInferenceService
 from addp_common.client import (
     ModuleRegistration,
@@ -178,6 +180,14 @@ async def startup():
         _registration.process_metrics = _http_metrics_source.declaration
     try:
         await init_db()
+        async with AsyncSessionLocal() as reconciliation_db:
+            async with reconciliation_db.begin():
+                reconciled = await reconcile_orphaned_agent_runs(
+                    reconciliation_db,
+                    runtime_instance_id=current_runtime_instance_id(),
+                )
+        if reconciled:
+            logger.warning("已收敛 %d 个异常退出的 AgentRun", reconciled)
         AgentInferenceService.initialize()
         _registry_client = ModuleRegistryClient(settings.get_system_url(), AgentInferenceService.token_source())
         _registry_task = asyncio.create_task(

@@ -1,5 +1,6 @@
 import json
 import unittest
+from unittest.mock import AsyncMock, patch
 
 from services.runs import (
     ERROR_MESSAGE_MAX_LENGTH,
@@ -88,7 +89,62 @@ class _EntityDB:
         self.flush_count += 1
 
 
+class _RunCollectionDB:
+    def __init__(self, runs):
+        self.runs = runs
+        self.flush_count = 0
+
+    async def execute(self, _statement):
+        class Result:
+            def __init__(self, runs):
+                self.runs = runs
+
+            def scalars(self):
+                return self
+
+            def all(self):
+                return self.runs
+
+        return Result(self.runs)
+
+    async def flush(self):
+        self.flush_count += 1
+
+
 class AgentRunLifecycleTests(unittest.IsolatedAsyncioTestCase):
+    async def test_reconcile_marks_only_runs_owned_by_an_old_runtime_instance(self):
+        import uuid
+        from agents.checkpoint import new_checkpoint
+        from models.run import AgentRun
+        from services.runs import reconcile_orphaned_agent_runs
+
+        old_checkpoint = new_checkpoint()
+        old_checkpoint["runtime_instance_id"] = "runtime-old"
+        running = AgentRun(id=uuid.uuid4(), session_id=12, user_id=3, tenant_id=5,
+                           initial_protocol_run_id="running", status="running",
+                           checkpoint=old_checkpoint)
+        waiting = AgentRun(id=uuid.uuid4(), session_id=12, user_id=3, tenant_id=5,
+                           initial_protocol_run_id="waiting", status="waiting",
+                           checkpoint=old_checkpoint)
+        legacy = AgentRun(id=uuid.uuid4(), session_id=12, user_id=3, tenant_id=5,
+                          initial_protocol_run_id="legacy", status="running",
+                          checkpoint=new_checkpoint())
+        db = _RunCollectionDB([running, waiting, legacy])
+
+        with patch("services.run_events.append_run_event", new=AsyncMock()) as append_event:
+            count = await reconcile_orphaned_agent_runs(db, runtime_instance_id="runtime-new")
+
+        self.assertEqual(count, 1)
+        self.assertEqual(running.status, "failed")
+        self.assertEqual(running.error_code, "runtime_process_lost")
+        self.assertEqual(waiting.status, "waiting")
+        self.assertEqual(legacy.status, "running")
+        self.assertEqual(append_event.await_count, 2)
+        self.assertEqual(
+            append_event.await_args_list[-1].kwargs["event_payload"]["code"],
+            "runtime_process_lost",
+        )
+
     async def test_text_resume_keeps_run_and_skill_but_invalidates_operation_reviews(self):
         import uuid
         from agents.checkpoint import new_checkpoint
