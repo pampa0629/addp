@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/addp/catalog/internal/models"
 	"github.com/addp/catalog/internal/repository"
@@ -82,6 +83,35 @@ func TestPostgresLifecycleRoutesUseCurrentVisibilityAndIndependentPermissions(t 
 			t.Fatalf("%s status=%d want=%d body=%s", path, response.Code, want, response.Body.String())
 		}
 	}
+	curationID := uuid.New()
+	if err := db.Create(&models.Entry{ID: curationID, TenantID: 7, EntryType: models.EntryTypeDataItem, EntryStatus: models.EntryStatusActive,
+		GovernanceStatus: models.GovernanceStatusDiscovered, Visibility: models.VisibilityInventory, Version: 1}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&models.SourceBinding{ID: uuid.New(), TenantID: 7, CatalogEntryID: curationID, SourceModule: models.SourceModuleMeta,
+		SourceType: models.SourceTypeDataItem, SourceIdentity: uuid.NewString(), SourceStatus: models.SourceStatusActive,
+		SourceVersion: "00000000000000000001", IsCurrent: true, ObservedSnapshot: map[string]interface{}{"name": "Discovered"}, ObservedAt: time.Now().UTC()}).Error; err != nil {
+		t.Fatal(err)
+	}
+	ordinaryUpdate := func(granted []string, want int) {
+		t.Helper()
+		permissions = granted
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/catalog/entries/"+curationID.String(), strings.NewReader(`{"version":1,"governance_status":"discovered","visibility":"inventory"}`))
+		req.Header.Set("Authorization", "Bearer addp_at_test")
+		req.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, req)
+		if response.Code != want {
+			t.Fatalf("ordinary update permissions=%v status=%d want=%d body=%s", granted, response.Code, want, response.Body.String())
+		}
+	}
+	// The ordinary curation route follows the manifest and requires the update
+	// permission. Governance routes below add their independent read and state
+	// transition permissions.
+	ordinaryUpdate(nil, http.StatusForbidden)
+	ordinaryUpdate([]string{"catalog.entry.read"}, http.StatusForbidden)
+	ordinaryUpdate([]string{"catalog.entry.update"}, http.StatusOK)
+
 	withdraw := `{"version":1,"governance_status":"curated","reason":"Restore use"}`
 	transfer := `{"version":1,"reason":"Transfer","responsibilities":[{"role":"accountable_department","subject_type":"department","subject_id":"30"},{"role":"business_owner","subject_type":"user","subject_id":"40"},{"role":"data_steward","subject_type":"user","subject_id":"41"}]}`
 	for _, granted := range [][]string{{}, {"catalog.entry.read"}, {"catalog.entry.update"}} {
