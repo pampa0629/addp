@@ -3710,7 +3710,14 @@ def raster_focal_statistics(input_raster, band, window_size=_FOCAL_WINDOW_UNSET,
                     write_result(_focal_class_statistics(arrays[0], masks[0], cx, cy, center_valid,
                                                          window_size, offsets, reduce_method))
                     continue
-                arrays[0] = arrays[0].astype(np.float64)
+                # Keep integral source blocks integral for exact ordinary and
+                # weighted reductions.  The moment kernel has a bounded native
+                # integer path, while the previous unconditional conversion
+                # forced every integer raster through dyadic object arithmetic.
+                # Floating inputs still use Float64 so Float32 source values
+                # retain the established calculation precision.
+                if arrays[0].dtype.kind not in 'iu' or reduce_method in ('median', 'percentile'):
+                    arrays[0] = arrays[0].astype(np.float64)
                 if reduce_method in ('median', 'percentile'):
                     requests = percentiles if reduce_method == 'percentile' else (50.,)
                     for row, index, strip in _focal_percentile_strips(
