@@ -24,6 +24,7 @@ type IAMSecurityPolicyResponse struct {
 	OAuthDeviceCodeTTLMinutes        int       `json:"oauth_device_code_ttl_minutes"`
 	OAuthDevicePollIntervalSeconds   int       `json:"oauth_device_poll_interval_seconds"`
 	TenantInvitationTTLHours         int       `json:"tenant_invitation_ttl_hours"`
+	LoginRateLimitPerMinute          int       `json:"login_rate_limit_per_minute"`
 	OAuthPublicRateLimitPerMinute    int       `json:"oauth_public_rate_limit_per_minute"`
 	OAuthUserRateLimitPerMinute      int       `json:"oauth_user_rate_limit_per_minute"`
 	UpdatedByPrincipalID             *string   `json:"updated_by_principal_id,omitempty"`
@@ -40,6 +41,7 @@ type IAMUpdateSecurityPolicyRequest struct {
 	OAuthDeviceCodeTTLMinutes        int   `json:"oauth_device_code_ttl_minutes"`
 	OAuthDevicePollIntervalSeconds   int   `json:"oauth_device_poll_interval_seconds"`
 	TenantInvitationTTLHours         int   `json:"tenant_invitation_ttl_hours"`
+	LoginRateLimitPerMinute          int   `json:"login_rate_limit_per_minute"`
 	OAuthPublicRateLimitPerMinute    int   `json:"oauth_public_rate_limit_per_minute"`
 	OAuthUserRateLimitPerMinute      int   `json:"oauth_user_rate_limit_per_minute"`
 }
@@ -139,6 +141,7 @@ func mapIAMSecurityPolicy(policy iam.SecurityPolicy) IAMSecurityPolicyResponse {
 		OAuthDeviceCodeTTLMinutes:        policy.OAuthDeviceCodeTTLMinutes,
 		OAuthDevicePollIntervalSeconds:   policy.OAuthDevicePollIntervalSeconds,
 		TenantInvitationTTLHours:         policy.TenantInvitationTTLHours,
+		LoginRateLimitPerMinute:          policy.LoginRateLimitPerMinute,
 		OAuthPublicRateLimitPerMinute:    policy.OAuthPublicRateLimitPerMinute,
 		OAuthUserRateLimitPerMinute:      policy.OAuthUserRateLimitPerMinute,
 		UpdatedAt:                        policy.UpdatedAt.UTC(),
