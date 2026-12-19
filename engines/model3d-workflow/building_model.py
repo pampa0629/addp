@@ -21,7 +21,8 @@ def _number(value, name, *, positive=True):
 
 def _settings(options):
     if not isinstance(options, dict) or options.keys() - {
-        'height_m', 'height_field', 'floors_field', 'floor_height_m', 'min_area_m2', 'facade_style_field'
+        'height_m', 'height_field', 'floors_field', 'floor_height_m', 'min_area_m2',
+        'facade_style_field', 'height_strategy'
     }:
         raise ValueError("Invalid building options")
     if not isinstance(options.get('facade_style_field', ''), str):
@@ -33,6 +34,13 @@ def _settings(options):
     height = _number(options.get('height_m', 10), 'height_m')
     floor_height = _number(options.get('floor_height_m', 3), 'floor_height_m')
     minimum = _number(options.get('min_area_m2', 0), 'min_area_m2', positive=False)
+    strategy = options.get('height_strategy', 'attribute' if field or floors else 'fixed')
+    if strategy not in {'fixed', 'attribute', 'floors', 'footprint_heuristic'}:
+        raise ValueError("Invalid height_strategy")
+    if strategy == 'footprint_heuristic' and (field or floors):
+        raise ValueError("height_strategy cannot be combined with height_field or floors_field")
+    if strategy in {'attribute', 'floors'} and not (field or floors):
+        raise ValueError("height_strategy requires its corresponding field")
 
     def resolve(properties):
         if field:
@@ -44,7 +52,28 @@ def _settings(options):
             return _number(count * floor_height, 'calculated height')
         return height
 
-    return resolve, minimum, 'attribute' if field else 'floors' if floors else 'fixed'
+    return resolve, minimum, strategy
+
+
+def _footprint_height(shape, properties):
+    """Estimate a display height continuously from footprint evidence.
+
+    A single orthophoto has no elevation signal. This intentionally remains a
+    bounded, low-confidence heuristic and is recorded as such in the GLB.
+    The logarithmic area term avoids putting most city blocks into one height
+    bucket, while compactness and detector score only make small adjustments.
+    """
+    area = max(float(shape.area), 1e-6)
+    minx, miny, maxx, maxy = shape.bounds
+    short, long = sorted((maxx - minx, maxy - miny))
+    aspect = long / max(short, 1e-6)
+    compactness = min(1.0, 4.0 * math.pi * area / max(float(shape.length) ** 2, 1e-6))
+    score = properties.get('score', 0.8)
+    score = float(score) if type(score) in (int, float) and math.isfinite(score) else 0.8
+    score_factor = 0.96 + 0.08 * min(max(score, 0.0), 1.0)
+    shape_factor = 0.92 + 0.08 * min(aspect / 4.0, 1.0) + 0.04 * compactness
+    height = (4.0 + 2.5 * math.log1p(area / 100.0)) * shape_factor * score_factor
+    return min(24.0, max(4.0, height))
 
 
 def _solid(shape, height):
@@ -96,13 +125,22 @@ def build_scene(path: Path, options: dict):
         props = features[i].get('properties')
         if props is not None and not isinstance(props, dict):
             raise ValueError(f"Invalid properties at feature {i}")
-        height = resolve(props or {})
+        properties = props or {}
+        height = (_footprint_height(shape, properties) if mode == 'footprint_heuristic'
+                  else resolve(properties))
         vertices, faces = _solid(shape, height)
         primitive = dict(attributes=dict(POSITION=accessor(vertices)), indices=accessor(faces, index=True))
         node = len(doc['nodes'])
         doc['meshes'].append(dict(primitives=[primitive]))
-        doc['nodes'].append(dict(name=f'Building-{i+1}', mesh=node,
-                                 extras=dict(feature_index=i, height_m=height, area_m2=float(areas[i]))))
+        node_extras = dict(feature_index=i, height_m=height, area_m2=float(areas[i]))
+        if mode == 'footprint_heuristic':
+            node_extras.update(height_source='footprint_heuristic', height_confidence=0.35,
+                               height_method='bounded_area_shape_estimate')
+        elif properties.get('height_source'):
+            node_extras['height_source'] = properties['height_source']
+            if properties.get('height_confidence') is not None:
+                node_extras['height_confidence'] = properties['height_confidence']
+        doc['nodes'].append(dict(name=f'Building-{i+1}', mesh=node, extras=node_extras))
         field = options.get('facade_style_field')
         if field:
             hint = (props or {}).get(field)

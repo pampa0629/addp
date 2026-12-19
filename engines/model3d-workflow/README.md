@@ -43,6 +43,7 @@
 | Develop 参数 | 处理规则 |
 |---|---|
 | `height_m` | 高度字段和楼层字段均留空时采用的固定示意高度，默认 10 米。 |
+| `height_strategy` | 可选 `fixed`、`attribute`、`floors` 或 `footprint_heuristic`。后者根据面积、形状和识别置信度生成连续的有界展示估计，并将低置信度及估计方法写入节点元数据。 |
 | `height_field` | 高度属性名，字段值必须为正数，单位米。 |
 | `floors_field` 和 `floor_height_m` | 楼层数属性名与每层高度。正整数层数乘以层高，默认每层 3 米。 |
 | `facade_style_field` | 可选的立面样式属性名。只向节点 `extras.facade_hint` 写入下述四种模板之一。缺值、空字符串或 null 时不写入，其他非法值使任务失败。 |

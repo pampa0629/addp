@@ -9,6 +9,7 @@ from glb_validation import read_glb, validate_glb_chunks
 
 TABLES = ("nodes", "meshes", "materials", "textures", "images", "samplers", "accessors", "bufferViews")
 LAYER_NAMES = {"Buildings", "TreeCandidates", "Roads", "Vehicles"}
+GROUND_CLEARANCE_M = 0.04
 
 
 def _read(path):
@@ -238,8 +239,21 @@ def compose(base_path, layer_path):
     notice = layer['asset'].get('copyright')
     if notice and notice != base['asset'].get('copyright'):
         base['asset']['copyright'] = (base['asset'].get('copyright', '') + ' ' + notice).strip()
+    has_aerial = any(base['nodes'][i].get('name') == 'Aerial' for i in scene['nodes'])
     scene['nodes'].append(len(base['nodes']))
-    base['nodes'].append(dict(name=kind, children=children, extras=source))
+    root = dict(name=kind, children=children, extras=source)
+    # Keep every draped/relative layer a small, explicit distance above the
+    # orthophoto. This removes depth-buffer competition between coplanar faces
+    # while remaining visually imperceptible at city scale.
+    if has_aerial and kind in LAYER_NAMES and kind != 'Aerial' and 'datum_offset_m' not in source:
+        root['translation'] = [0.0, GROUND_CLEARANCE_M, 0.0]
+        root['extras'] = dict(source, vertical_clearance_m=GROUND_CLEARANCE_M)
+    base['nodes'].append(root)
+    if kind == 'Vehicles':
+        # Older scenes could contain a duplicate legacy vehicle root. Keep the
+        # old nodes in the GLB for provenance, but remove them from rendering.
+        scene['nodes'][:] = [i for i in scene['nodes'] if base['nodes'][i].get('name') != 'LegacyVehicles']
+        frame['legacy_vehicle_layer_suppressed'] = True
     frame.setdefault('layers', []).append(kind)
     base['buffers'][0]['byteLength'] = len(binary) + len(extra)
     facts = dict(crs=frame['crs'], origin_m=frame['origin_m'], layer=kind, root_count=len(children),

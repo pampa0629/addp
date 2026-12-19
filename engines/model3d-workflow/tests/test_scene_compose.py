@@ -63,6 +63,9 @@ def test_seats_vehicle_on_sloped_road_and_preserves_mesh_references(scene_files)
     assert car["extras"]["heading_known"] is False
     assert car["mesh"] == 2 and len(doc["images"]) == 8
     assert read_glb(target)[1][1][1] == read_glb(street)[1][1][1] + read_glb(layer)[1][1][1]
+    roots = [doc["nodes"][i] for i in doc["scenes"][0]["nodes"]]
+    assert next(root for root in roots if root.get("name") == "Vehicles").get(
+        "extras", {}).get("vertical_clearance_m") == pytest.approx(0.04)
     saved = target.read_bytes()
     with pytest.raises(WorkflowTargetExistsError):
         invoke_operator("scene_compose", plans(base, layer, target))
@@ -131,3 +134,16 @@ def test_flat_building_and_vehicle_models_can_be_composed(scene_files):
     doc = validate_glb(target, basic_static=True)
     assert doc["nodes"][0]["extras"]["height_m"] == 10
     assert doc["nodes"][1]["translation"] == [0, 0, 0]
+
+
+def test_vehicle_layer_suppresses_legacy_duplicate_when_terrain_is_present(scene_files):
+    base, layer, target = scene_files
+    doc, chunks = read_glb(base)
+    doc["nodes"].append(dict(name="LegacyVehicles", mesh=0))
+    doc["scenes"][0]["nodes"].append(len(doc["nodes"]) - 1)
+    _write_glb(base, doc, chunks)
+    invoke_operator("scene_compose", plans(base, layer, target))
+    result = validate_glb(target, basic_static=True)
+    names = [result["nodes"][i]["name"] for i in result["scenes"][0]["nodes"]]
+    assert "LegacyVehicles" not in names
+    assert result["scenes"][0]["extras"]["legacy_vehicle_layer_suppressed"] is True
