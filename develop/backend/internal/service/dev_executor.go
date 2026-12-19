@@ -1394,7 +1394,7 @@ func (e *DevExecutor) ExecuteWithParamsWithContext(
 func (e *DevExecutor) enqueuePreparedTask(ctx context.Context, preparedTask *preparedParameterizedDevTask, tenantID, userID uint, userAccessToken, normalizedTriggerType, normalizedSource string, parentExecutionID *string, release *models.TaskRelease) (string, error) {
 	itemID := preparedTask.template.ID
 	if release != nil {
-		preparedTask.inputs["task_origin"] = commonModels.JSONMap{"environment": "production", "revision_number": release.RevisionNumber, "release_number": release.Number, "content_hash": release.ContentHash, "plan_hash": release.PlanHash, "parameter_source": "release"}
+		preparedTask.inputs["task_origin"] = productionOrigin(release)
 	} else if parentExecutionID == nil && normalizedSource == commonExecution.ModuleDevelop && normalizedTriggerType == commonExecution.TriggerTypeManual && preparedTask.template.DevType != "script" {
 		digest, err := developmentDigest(preparedTask.template)
 		if err != nil {
@@ -1632,14 +1632,6 @@ func (e *DevExecutor) ExecuteWithParamsFromParentExecution(
 	if err != nil {
 		return "", fmt.Errorf("父执行 ID 无效: %w", err)
 	}
-	preparedTask, err := e.prepareParameterizedDevTask(ctx, itemID, params, tenantID, expectedTaskType, true)
-	if err != nil {
-		return "", err
-	}
-	if preparedTask.task.DevType != commonExecution.TaskTypeQuery &&
-		preparedTask.task.DevType != commonExecution.TaskTypeWorkflow {
-		return "", fmt.Errorf("任务类型 %s 尚未接入父执行授权", preparedTask.task.DevType)
-	}
 	parent, err := e.taskExecutionRepo.GetByExecutionID(ctx, parsedParentExecutionID.String(), int(tenantID))
 	if err != nil || parent.Module != commonExecution.ModuleOrchestrator ||
 		parent.Status != commonExecution.ExecutionStatusRunning || parent.ActorPrincipalID == nil ||
@@ -1648,6 +1640,35 @@ func (e *DevExecutor) ExecuteWithParamsFromParentExecution(
 		return "", fmt.Errorf("父执行授权主体不可用")
 	}
 
+	pin, err := commonExecution.ProductionStep(parent, "develop", expectedTaskType, itemID, normalizedTriggerType)
+	if err != nil {
+		return "", err
+	}
+	var preparedTask *preparedParameterizedDevTask
+	if pin != nil {
+		if len(params) != 0 || e.sqlEngine == nil || e.sqlEngine.systemService == nil {
+			return "", ErrReleasePlan
+		}
+		row, err := e.devTaskRepo.Release(ctx, tenantID, itemID, pin.Number)
+		if err != nil || row.Action == "offline" || row.PlanHash != pin.Digest || row.RevisionNumber != pin.Revision {
+			return "", ErrReleasePlan
+		}
+		svc := DevTaskService{devTaskRepo: e.devTaskRepo, systemClient: e.sqlEngine.systemService, operatorDiscovery: e.operatorDiscovery}
+		_, preparedTask, err = svc.buildRelease(ctx, e, *row, uint(*parent.ActorPrincipalID), "", false, pin)
+		if err != nil {
+			return "", err
+		}
+		preparedTask.inputs["task_origin"] = productionOrigin(row)
+	} else {
+		preparedTask, err = e.prepareParameterizedDevTask(ctx, itemID, params, tenantID, expectedTaskType, true)
+		if err != nil {
+			return "", err
+		}
+	}
+	if preparedTask.task.DevType != commonExecution.TaskTypeQuery &&
+		preparedTask.task.DevType != commonExecution.TaskTypeWorkflow {
+		return "", fmt.Errorf("任务类型 %s 尚未接入父执行授权", preparedTask.task.DevType)
+	}
 	executionUUID := uuid.New()
 	executionID := executionUUID.String()
 	parentID := parsedParentExecutionID.String()
@@ -1668,6 +1689,9 @@ func (e *DevExecutor) ExecuteWithParamsFromParentExecution(
 		ExecutionConfig:            devTaskExecutionRecordConfig(preparedTask.task, preparedTask.inputs),
 		CreatedAt:                  now, UpdatedAt: now,
 	}
+	if pin != nil {
+		execution.ExecutionConfig["production_step"] = *parent.CurrentStep
+	}
 	if err := commonExecution.InheritDisplayLanguage(execution, parent); err != nil {
 		return "", err
 	}
@@ -1682,6 +1706,11 @@ func (e *DevExecutor) ExecuteWithParamsFromParentExecution(
 	create := func() error {
 		if len(privateSources) != 0 {
 			return e.submitPrivateFileWorkflow(ctx, execution, privateSources, "", nil)
+		}
+		if pin != nil {
+			return e.devTaskRepo.EnqueueProductionChild(ctx, execution, func(repo *commonExecution.TaskExecutionRepository) error {
+				return createDevelopExecution(ctx, repo, execution)
+			})
 		}
 		return createDevelopExecution(ctx, e.taskExecutionRepo, execution)
 	}
@@ -1749,4 +1778,8 @@ func (e *DevExecutor) compileRelationQueryPreview(
 		return nil, fmt.Errorf("获取查询引擎描述失败: %w", err)
 	}
 	return compileRelationPreviewQuery(task, effectiveInputs, descriptor.EngineType)
+}
+
+func productionOrigin(release *models.TaskRelease) commonModels.JSONMap {
+	return commonModels.JSONMap{"environment": "production", "revision_number": release.RevisionNumber, "release_number": release.Number, "content_hash": release.ContentHash, "plan_hash": release.PlanHash, "parameter_source": "release"}
 }

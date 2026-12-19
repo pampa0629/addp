@@ -18,11 +18,15 @@ import (
 	"github.com/addp/develop/backend/internal/repository"
 	"github.com/addp/develop/backend/internal/service"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 )
 
 func TestTaskReleaseLifecycle(t *testing.T) {
 	db := newNotebookHandlerTestDB(t)
 	if err := db.AutoMigrate(&models.DevTaskRevision{}, &models.TaskRelease{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := execution.EnsureReleaseStore(db); err != nil {
 		t.Fatal(err)
 	}
 	tasks := repository.NewDevTaskRepository(db)
@@ -66,7 +70,7 @@ func TestTaskReleaseLifecycle(t *testing.T) {
 	}))
 	defer system.Close()
 	svc := service.NewDevTaskService(tasks, client.NewSystemServiceClient(system.URL, staticDevelopServiceTokens("tenant-token"), system.Client()))
-	sql := service.NewSQLEngineService(&config.Config{}, nil, client.NewSystemExecutionAuthorizationClient(system.URL, system.Client()))
+	sql := service.NewSQLEngineService(&config.Config{}, client.NewSystemServiceClient(system.URL, staticDevelopServiceTokens("tenant-token"), system.Client()), client.NewSystemExecutionAuthorizationClient(system.URL, system.Client()))
 	exec := service.NewDevExecutor(tasks, executions, nil, nil, nil, sql, nil, nil)
 	h := releaseHandler{tasks: svc, executor: exec}
 	handler := NewExecutionHandler(exec, nil, nil)
@@ -193,5 +197,42 @@ func TestTaskReleaseLifecycle(t *testing.T) {
 	stored, err := executions.GetByExecutionID(ctx, runID, 7)
 	if err != nil || stored.Status != execution.ExecutionStatusPending {
 		t.Fatal("offline cancelled old admission", err)
+	}
+
+	// A parent already admitted against release 1 still owns its frozen read
+	// after the draft, the online head and even the withdrawal have changed.
+	original, err := tasks.Release(ctx, 7, 42, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	step, token := "read", uuid.NewString()
+	until := time.Now().UTC().Add(time.Minute)
+	principal, membership, version := int64(9), int64(1), int64(1)
+	triggered := 9
+	parent := &execution.TaskExecution{TenantID: 7, ExecutionID: uuid.NewString(), Module: "orchestrator", TaskType: "orchestration", Source: "orchestrator", SourceTaskID: execution.NewSourceTaskIDFromUint(18), Status: "running", TriggerType: "manual", CurrentStep: &step, LeaseToken: &token, LeaseExpiresAt: &until, ActorPrincipalID: &principal, ActorTenantMembershipID: &membership, IssuedAuthorizationVersion: &version, TriggeredBy: &triggered,
+		ExecutionConfig: common.JSONMap{"schema_version": execution.ProductionSchema, "production": execution.ProductionPlan{Release: execution.ReleaseRef{Module: "orchestrator", TaskType: "orchestration", TaskID: 18, Number: 1, Revision: 1, Digest: original.PlanHash}, Steps: map[string]execution.ReleaseRef{step: {Module: "develop", TaskType: "query", TaskID: 42, Number: 1, Revision: 1, Digest: original.PlanHash}}}},
+		Metadata:        common.JSONMap{"step_results": map[string]any{step: gin.H{"phase": "dispatching", "status": "running"}}}}
+	if err = execution.FreezeDisplayLanguage(parent, "zh-cn"); err != nil {
+		t.Fatal(err)
+	}
+	if err = executions.Create(ctx, parent); err != nil {
+		t.Fatal(err)
+	}
+	submit := func(params map[string]any) (string, error) {
+		return exec.ExecuteWithParamsFromParentExecution(ctx, 42, params, 7, "manual", "orchestrator", parent.ExecutionID, "query")
+	}
+	if _, err = submit(gin.H{"engine_id": 7}); err == nil {
+		t.Fatal("production accepted overrides")
+	}
+	child, err := submit(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frozen, err := executions.GetByExecutionID(ctx, child, 7)
+	if err != nil || fmt.Sprint(frozen.ExecutionConfig["engine_id"]) != "8" || frozen.ExecutionConfig["content"].(map[string]any)["query"] != "SELECT 1" || calls.Load() != 6 {
+		t.Fatalf("pinned child drift or extra issuance: %v", err)
+	}
+	if _, err = submit(nil); err == nil {
+		t.Fatal("duplicate production dispatch")
 	}
 }

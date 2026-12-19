@@ -1,65 +1,55 @@
 package models
 
 import (
-	"crypto/sha256"
 	"database/sql/driver"
 	"encoding/json"
-	"fmt"
+
 	"strings"
 	"time"
 
+	"github.com/addp/common/execution"
 	commonModels "github.com/addp/common/models"
-	"gorm.io/gorm"
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 )
 
 // Orchestration 编排定义
 type Orchestration struct {
-	ID                  uint                 `gorm:"primaryKey" json:"id"`
-	TenantID            uint                 `gorm:"index;not null" json:"tenant_id"`
-	Name                string               `gorm:"size:128;not null" json:"name"`
-	Description         string               `gorm:"size:512" json:"description"`
-	Steps               Steps                `gorm:"type:jsonb;not null" json:"steps"`
-	EditorLayout        commonModels.JSONMap `gorm:"type:jsonb;not null;default:'{}'" json:"editor_layout"`
-	Enabled             bool                 `gorm:"default:false" json:"enabled"`
-	Schedule            string               `gorm:"size:128;column:schedule" json:"schedule,omitempty"`
-	LastRunAt           *time.Time           `json:"last_run_at,omitempty"`
-	NextRunAt           *time.Time           `json:"next_run_at,omitempty"`
-	LastExecutionID     *string              `gorm:"size:36" json:"last_execution_id,omitempty"`
-	LastExecutionStatus *string              `gorm:"size:20" json:"last_execution_status,omitempty"`
-	CreatedBy           *uint                `json:"created_by,omitempty"`
-	AuthorizationRef            *uuid.UUID `gorm:"column:authorization_ref;type:uuid" json:"authorization_ref,omitempty"`
-	AuthorizationSubjectID      *int64     `gorm:"column:authorization_subject_id" json:"authorization_subject_id,omitempty"`
-	AuthorizationDefinitionHash *string    `gorm:"column:authorization_definition_hash;size:64" json:"authorization_definition_hash,omitempty"`
-	AuthorizationPrincipalID    *int64     `gorm:"column:authorization_principal_id" json:"authorization_principal_id,omitempty"`
-	AuthorizationMembershipID   *int64     `gorm:"column:authorization_membership_id" json:"authorization_membership_id,omitempty"`
-	AuthorizationVersion        *int64     `gorm:"column:authorization_version" json:"authorization_version,omitempty"`
-	AuthorizedAt                *time.Time `gorm:"column:authorized_at" json:"authorized_at,omitempty"`
-	CreatedAt           time.Time            `json:"created_at"`
-	UpdatedAt           time.Time            `json:"updated_at"`
-	DeletedAt           gorm.DeletedAt       `gorm:"index" json:"deleted_at,omitempty"`
-}
-
-func (r OrchestrationDefinitionRequest) AuthorizationHash() (string, error) {
-	encoded, err := json.Marshal(struct {
-		Name        string `json:"name"`
-		Description string `json:"description"`
-		Steps       Steps  `json:"steps"`
-		Enabled     bool   `json:"enabled"`
-		Schedule    string `json:"schedule"`
-	}{
-		Name: r.Name, Description: r.Description, Steps: r.Steps,
-		Enabled: r.Enabled, Schedule: r.Schedule,
-	})
-	if err != nil {
-		return "", fmt.Errorf("marshal orchestration authorization definition: %w", err)
-	}
-	digest := sha256.Sum256(encoded)
-	return fmt.Sprintf("%x", digest[:]), nil
+	Version                     int64                     `gorm:"not null;default:1" json:"version"`
+	BaseRevision                int64                     `gorm:"not null;default:0" json:"base_revision"`
+	ReleaseNumber               int64                     `gorm:"not null;default:0" json:"release_number"`
+	Online                      bool                      `gorm:"not null;default:false" json:"online"`
+	DraftEnabled                bool                      `gorm:"not null;default:false" json:"enabled"`
+	DraftSchedule               string                    `gorm:"size:128" json:"schedule"`
+	Production                  *execution.ProductionPlan `gorm:"-" json:"-"`
+	ID                          uint                      `gorm:"primaryKey" json:"id"`
+	TenantID                    uint                      `gorm:"index;not null" json:"tenant_id"`
+	Name                        string                    `gorm:"size:128;not null" json:"name"`
+	Description                 string                    `gorm:"size:512" json:"description"`
+	Steps                       Steps                     `gorm:"type:jsonb;not null" json:"steps"`
+	EditorLayout                commonModels.JSONMap      `gorm:"type:jsonb;not null;default:'{}'" json:"editor_layout"`
+	Enabled                     bool                      `gorm:"default:false" json:"production_enabled"`
+	Schedule                    string                    `gorm:"size:128;column:schedule" json:"production_schedule,omitempty"`
+	LastRunAt                   *time.Time                `json:"last_run_at,omitempty"`
+	NextRunAt                   *time.Time                `json:"next_run_at,omitempty"`
+	LastExecutionID             *string                   `gorm:"size:36" json:"last_execution_id,omitempty"`
+	LastExecutionStatus         *string                   `gorm:"size:20" json:"last_execution_status,omitempty"`
+	CreatedBy                   *uint                     `json:"created_by,omitempty"`
+	AuthorizationRef            *uuid.UUID                `gorm:"column:authorization_ref;type:uuid" json:"authorization_ref,omitempty"`
+	AuthorizationSubjectID      *int64                    `gorm:"column:authorization_subject_id" json:"authorization_subject_id,omitempty"`
+	AuthorizationDefinitionHash *string                   `gorm:"column:authorization_definition_hash;size:64" json:"authorization_definition_hash,omitempty"`
+	AuthorizationPrincipalID    *int64                    `gorm:"column:authorization_principal_id" json:"authorization_principal_id,omitempty"`
+	AuthorizationMembershipID   *int64                    `gorm:"column:authorization_membership_id" json:"authorization_membership_id,omitempty"`
+	AuthorizationVersion        *int64                    `gorm:"column:authorization_version" json:"authorization_version,omitempty"`
+	AuthorizedAt                *time.Time                `gorm:"column:authorized_at" json:"authorized_at,omitempty"`
+	CreatedAt                   time.Time                 `json:"created_at"`
+	UpdatedAt                   time.Time                 `json:"updated_at"`
+	DeletedAt                   gorm.DeletedAt            `gorm:"index" json:"deleted_at,omitempty"`
 }
 
 // OrchestrationDefinitionRequest contains only user-editable orchestration fields.
 type OrchestrationDefinitionRequest struct {
+	Version      int64                `json:"version,omitempty"`
 	Name         string               `json:"name"`
 	Description  string               `json:"description"`
 	Steps        Steps                `json:"steps"`
@@ -314,8 +304,8 @@ func (r *StepResults) Scan(value interface{}) error {
 
 // StepResult 单个步骤结果
 type StepResult struct {
- Phase string `json:"phase,omitempty"`
- ErrorCode string `json:"error_code,omitempty"`
+	Phase     string                 `json:"phase,omitempty"`
+	ErrorCode string                 `json:"error_code,omitempty"`
 	Status    string                 `json:"status"` // "success"/"failed"
 	Result    map[string]interface{} `json:"result"`
 	Error     string                 `json:"error,omitempty"`

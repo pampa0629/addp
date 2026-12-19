@@ -8,6 +8,8 @@
       </div>
     </div>
 
+    <ProductionVersions ref="versions" @changed="loadOrchestrations" />
+    <p>{{ t('orchestrator.versions.draftHint') }}</p>
     <el-alert v-if="filterState.error" :title="t('orchestrator.orchestrationList.invalidTaskFilter')" type="error" :closable="false" show-icon>
       <el-button link type="primary" @click="clearTaskFilter">{{ t('orchestrator.orchestrationList.showAll') }}</el-button>
     </el-alert>
@@ -23,15 +25,15 @@
       <el-table-column prop="description" :label="t('orchestrator.orchestrationList.colDescription')"></el-table-column>
       <el-table-column :label="t('orchestrator.orchestrationList.colStatus')" width="100">
         <template #default="scope">
-          <el-tag :type="scope.row.enabled ? 'success' : 'info'">
-            {{ scope.row.enabled ? t('orchestrator.orchestrationList.enabled') : t('orchestrator.orchestrationList.disabled') }}
+          <el-tag :type="scope.row.online ? 'success' : 'info'">
+            {{ scope.row.online ? t('orchestrator.versions.online') : t('orchestrator.versions.notOnline') }}
           </el-tag>
         </template>
       </el-table-column>
       <el-table-column :label="t('orchestrator.orchestrationList.colSchedule')" width="200">
         <template #default="scope">
-          <el-tag v-if="scope.row.schedule" type="success" size="small">
-            {{ describeCron(scope.row.schedule) }}
+          <el-tag v-if="scope.row.production_enabled && scope.row.production_schedule" type="success" size="small">
+            {{ describeCron(scope.row.production_schedule) }}
           </el-tag>
           <el-tag v-else type="info" size="small">{{ t('orchestrator.orchestrationList.manualTrigger') }}</el-tag>
         </template>
@@ -41,12 +43,13 @@
           {{ scope.row.steps?.length || 0 }}
         </template>
       </el-table-column>
-      <el-table-column :label="t('orchestrator.orchestrationList.colActions')" width="300">
+      <el-table-column :label="t('orchestrator.orchestrationList.colActions')" width="430">
         <template #default="scope">
           <el-button v-if="authStore.hasPermission('orchestrator.workflow.update')" size="small" @click="handleEdit(scope.row)">{{ t('orchestrator.orchestrationList.editBtn') }}</el-button>
+          <el-button size="small" type="primary" plain @click="versions.open(scope.row)">{{ t('orchestrator.versions.title') }}</el-button>
           <OrchestrationExecuteButton v-if="authStore.hasPermission('orchestrator.workflow.execute')" size="small" :orchestration="scope.row" :execute="orchestrationAPI.execute" :disabled="executingId !== null" @busy="executingId = $event ? scope.row.id : null" />
           <el-button size="small" type="info" @click="handleViewExecutions(scope.row)">{{ t('orchestrator.orchestrationList.recordsBtn') }}</el-button>
-          <el-button v-if="authStore.hasPermission('orchestrator.workflow.delete')" size="small" type="danger" @click="handleDelete(scope.row)">{{ t('orchestrator.orchestrationList.deleteBtn') }}</el-button>
+          <el-button v-if="authStore.hasPermission('orchestrator.workflow.delete')" size="small" type="danger" :disabled="scope.row.online" @click="handleDelete(scope.row)">{{ t('orchestrator.orchestrationList.deleteBtn') }}</el-button>
         </template>
       </el-table-column>
     </el-table>
@@ -54,6 +57,7 @@
 </template>
 
 <script setup>
+import ProductionVersions from '../components/ProductionVersions.vue'
 import { ref, computed, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -64,6 +68,7 @@ import { describeCron, MonitorExecutionsButton, resolveOrchestrationTaskFilter, 
 import { navigateOrchestratorRoute } from '@/utils/moduleNavigation'
 
 const { t } = useI18n()
+const versions = ref()
 const router = useRouter()
 const authStore = useAuthStore()
 const route = useRoute()
