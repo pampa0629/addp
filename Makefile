@@ -1664,8 +1664,12 @@ test-platform-checks:
 	@$(MAKE) test-business-config
 	@$(MAKE) test-book
 	@$(MAKE) test-local-ci-runner
-	@$(MAKE) test-node-runtime
-	@$(MAKE) test-dev-environment
+	@if [ "$${ADDP_PLATFORM_PREPARED:-}" = true ]; then \
+		echo "Platform workflow already completed Node runtime and development-environment checks"; \
+	else \
+		$(MAKE) test-node-runtime; \
+		$(MAKE) test-dev-environment; \
+	fi
 	@$(MAKE) test-node-dependencies
 	@$(MAKE) test-infra-postgresql-init
 	@$(MAKE) test-system-iam-runner
