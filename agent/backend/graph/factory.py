@@ -37,7 +37,14 @@ from i18n import ontology_evaluation_result, transfer_run_result
 from graph.state import TaskContext
 from i18n import bound_draft_review_error, invocation_stopped, transfer_config_check_completed, transfer_config_check_details, transfer_config_check_error, transfer_config_check_unsupported, transfer_create_review_messages, transfer_creation_completed, transfer_creation_stopped
 from services.drafts import validate_draft_arguments
-from agents.transfer_parameters import BUILD_TOOL, explicit_user_arguments, build_parameter_evidence, validate_parameter_arguments, parameter_reference
+from agents.transfer_parameters import (
+    BUILD_TOOL,
+    build_parameter_evidence,
+    canonicalize_build_field_paths,
+    explicit_user_arguments,
+    parameter_reference,
+    validate_parameter_arguments,
+)
 from services.plans import PLAN_TOOL, PlanInput, plan_todos
 from i18n import (
     workspace_message, transfer_parameter_error, transfer_parameter_clarification,
@@ -283,6 +290,8 @@ class _PlatformBoundary(AgentMiddleware):
                 _emit("tool_result", tool_call_id=call["id"], tool_name=name, content=content, is_error=True,
                       error_source="runtime", error_code="transfer_source_selection_required")
                 return await self._ask_transfer_source(call, content, failed=True)
+            source_fact = self.checkpoint["observed"]["resources"].get(locator)
+            call = {**call, "args": canonicalize_build_field_paths(call["args"], source_fact)}
             if self.draft_arguments is not None or self.build_used or (self.checkpoint["parameter_source"] or {}).get("kind") == "user":
                 return self._error(call, name, "transfer_parameter_rebuild_requires_user", transfer_parameter_error(self.accept_language))
             self.build_used = True
