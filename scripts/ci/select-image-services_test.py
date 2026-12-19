@@ -217,6 +217,39 @@ class SelectImageServicesTest(unittest.TestCase):
         self.assertIn("gateway", selected)
         self.assertNotIn("meta-frontend", selected)
 
+    def test_glb_format_plugin_selects_only_registered_builtin_consumers(self) -> None:
+        self.registrations.extend((name, f"{name.removesuffix('-backend')}/backend") for name in (
+            "manager-backend", "transfer-backend", "transfer-bounded-worker",
+            "transfer-continuous-worker",
+        ))
+        selected = self._select("common/format/plugins/glb/composition.go")
+        self.assertEqual(
+            {"system-backend", "manager-backend", "meta-backend", "meta-worker",
+             "transfer-backend", "transfer-bounded-worker", "transfer-continuous-worker"},
+            set(selected),
+        )
+        self.assertNotIn("agent-backend", selected)
+
+    def test_other_builtin_format_plugins_use_the_same_registry_consumers(self) -> None:
+        self.registrations.extend((name, f"{name.removesuffix('-backend')}/backend") for name in (
+            "manager-backend", "transfer-backend", "transfer-bounded-worker",
+            "transfer-continuous-worker",
+        ))
+        for path in ("common/format/plugins/netcdf/reader.go", "common/format/plugins/pdf/plugin.go"):
+            with self.subTest(path=path):
+                self.assertEqual(
+                    {"system-backend", "manager-backend", "meta-backend", "meta-worker",
+                     "transfer-backend", "transfer-bounded-worker", "transfer-continuous-worker"},
+                    set(self._select(path)),
+                )
+
+    def test_unknown_common_format_plugin_keeps_conservative_fallback(self) -> None:
+        self.registrations.extend((("manager-backend", "manager/backend"), ("meta-worker", "meta/backend")))
+        selected = self._select("common/format/plugins/unknown/plugin.go")
+        self.assertIn("system-backend", selected)
+        self.assertIn("manager-backend", selected)
+        self.assertIn("meta-worker", selected)
+
     def test_production_owner_registration_command_has_no_product_image(self) -> None:
         command = "common/authorization/cmd/manifest/production_owners.go"
         self.assertEqual([], self._select(command))
