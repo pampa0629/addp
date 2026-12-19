@@ -263,6 +263,27 @@ func TestTrinoSourceFailureDoesNotExposeDriverDetail(t *testing.T) {
 	}
 }
 
+func TestIcebergUnsupportedQueryReturnsControlledSyntaxBoundary(t *testing.T) {
+	router := gin.New()
+	router.Use(commoni18n.I18nMiddleware())
+	router.GET("/", func(c *gin.Context) {
+		(&QueryHandler{}).writeSQLExecutionError(c, plugin.NewQueryError(plugin.QueryErrorCodeIcebergQueryUnsupported, fmt.Errorf("private query")))
+	})
+	for _, lang := range []string{"zh-cn", "en"} {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Set("Accept-Language", lang)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		var body map[string]string
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if w.Code != http.StatusUnprocessableEntity || body["error_code"] != string(plugin.QueryErrorCodeIcebergQueryUnsupported) || body["error"] == "" || strings.Contains(body["error"], "private") {
+			t.Fatalf("lang=%s status=%d body=%#v", lang, w.Code, body)
+		}
+	}
+}
+
 func TestSampleJoinRequiresCompleteFieldsAndFiniteDistance(t *testing.T) {
 	const locator = "addp://engine/12/path/fake?type=table&item_id=7"
 	for _, test := range []struct {
