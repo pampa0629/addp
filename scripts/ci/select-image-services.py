@@ -77,7 +77,12 @@ INFRA_IMAGE_INPUTS = {
 # does not fan out to every Common consumer. Unknown Common paths retain the
 # broad fallback below.
 FORMAT_PLUGIN_IMAGE_CONSUMERS = {
-    "glb": {"manager-backend", "meta-backend", "system-backend", "transfer-backend"},
+    # These binaries import common/format/builtin directly. Keep the worker
+    # images because Meta and Transfer ship the same registry in their workers.
+    "glb": {
+        "manager-backend", "meta-backend", "meta-worker", "system-backend",
+        "transfer-backend", "transfer-bounded-worker", "transfer-continuous-worker",
+    },
 }
 
 
