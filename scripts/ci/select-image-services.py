@@ -92,6 +92,7 @@ BUILTIN_FORMAT_PLUGINS = {
     "ply", "pmtiles", "pptx", "rastermosaic", "rtf", "s3m", "sgm", "shapefile", "skp", "smwu", "splat",
     "sqlite", "stl", "text", "threeds", "tiles3d", "topojson", "udb", "unknown", "wps", "xml", "xyz", "zip",
 }
+TRINO_IMAGE_CONSUMERS = {"system-backend", "develop-backend"}
 
 
 def registered_services(repository: Path) -> list[tuple[str, str]]:
@@ -177,6 +178,11 @@ def select_services(
             name for name in FORMAT_PLUGIN_IMAGE_CONSUMERS["__builtin__"]
             if name in hosted
         )
+    elif all(path.startswith(("business/trino/", "common/engine/plugins/trino/", "develop/backend/internal/trino/",
+                             "develop/backend/internal/service/trino", "develop/backend/internal/service/federated_query",
+                             "common/client/system_develop_query_read.go", "system/backend/internal/engineaccess/trino_admission_test.go"))
+             for path in changed_paths) and changed_paths:
+        selected.update(name for name in TRINO_IMAGE_CONSUMERS if name in hosted)
     elif {"go.work", "go.work.sum"}.intersection(changed_paths) or any(
         (path == "common" or path.startswith("common/"))
         and not path.startswith("common/authorization/cmd/manifest/")
