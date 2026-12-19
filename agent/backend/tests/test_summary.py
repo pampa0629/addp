@@ -159,6 +159,13 @@ class SummaryPersistenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('cancelled-private-prefix', str(messages))
         self.assertNotIn('foreign-session-secret', str(messages))
 
+    async def test_history_loader_can_bound_retry_context_before_later_messages(self):
+        async with self.database() as database:
+            messages, total = await _load_agent_history(database, 1, max_message_id=12)
+        self.assertEqual(total, 11)
+        self.assertEqual(messages[-1]['content'], 'complete-message-12')
+        self.assertNotIn('complete-message-13', str(messages))
+
 
 if __name__ == "__main__":
     unittest.main()

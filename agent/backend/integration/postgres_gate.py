@@ -266,7 +266,7 @@ async def main():
                             assert stale_delete.status_code == 409
                             page = await list_sessions(request(),session,search='%_',archived=True)
                             assert page['total'] == 1 and page['data'][0]['title'] == '100%_renamed'
-                            run = await create_agent_run(session,session_id=1,user_id=7,tenant_id=10,protocol_run_id='plan-fixture',reply_detail='concise')
+                            run = await create_agent_run(session,session_id=1,user_id=7,tenant_id=10,protocol_run_id='plan-fixture',reply_detail='concise',submitted_message_id='plan-user-message')
                             await check_partial_messages(session, run)
                             await check_history_windows(session)
                             await session.refresh(run)

@@ -341,13 +341,21 @@ async def _save_user_input(
     return []
 
 
-async def _load_agent_history(db: AsyncSession, session_id: int) -> tuple[list[dict[str, Any]], int]:
+async def _load_agent_history(
+    db: AsyncSession,
+    session_id: int,
+    *,
+    max_message_id: int | None = None,
+) -> tuple[list[dict[str, Any]], int]:
+    conditions = [Message.session_id == session_id, Message.is_complete.is_(True)]
+    if max_message_id is not None:
+        conditions.append(Message.id <= max_message_id)
     total_result = await db.execute(
-        select(func.count(Message.id)).where(Message.session_id == session_id, Message.is_complete.is_(True))
+        select(func.count(Message.id)).where(*conditions)
     )
     result = await db.execute(
         select(Message)
-        .where(Message.session_id == session_id, Message.is_complete.is_(True))
+        .where(*conditions)
         .order_by(Message.created_at.desc(), Message.id.desc())
         .limit(HISTORY_MESSAGE_LIMIT)
     )
@@ -358,6 +366,31 @@ async def _load_agent_history(db: AsyncSession, session_id: int) -> tuple[list[d
         if row.role in {"user", "assistant"} and row.content
     ]
     return messages, int(total_result.scalar_one())
+
+
+async def _load_retry_boundary_message(
+    db: AsyncSession,
+    *,
+    agent_run: AgentRun,
+    session_id: int,
+) -> Message:
+    submitted_message_id = (agent_run.checkpoint or {}).get("submitted_message_id")
+    if not isinstance(submitted_message_id, str) or not submitted_message_id:
+        raise AgentRunStateError("历史 AgentRun 缺少原始用户消息，无法自动重试，请重新发起请求")
+    result = await db.execute(
+        select(Message)
+        .where(
+            Message.session_id == session_id,
+            Message.role == "user",
+            Message.protocol_message_id == submitted_message_id,
+        )
+        .order_by(Message.id.asc())
+        .limit(1)
+    )
+    message = result.scalar_one_or_none()
+    if message is None:
+        raise AgentRunStateError("原始用户消息已不存在，无法自动重试，请重新发起请求")
+    return message
 
 
 async def _persist_checkpoint_event(
@@ -516,10 +549,21 @@ async def chat(request: Request, body: AgentRunInput, db: AsyncSession = Depends
     except (AgentRunStateError, ValueError) as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     await db.commit()
-    raw_history, total_message_count = await _load_agent_history(db, session_id)
+    retry_boundary = None
+    if retry_run_id is not None:
+        retry_boundary = await _load_retry_boundary_message(
+            db,
+            agent_run=agent_run,
+            session_id=session_id,
+        )
+    raw_history, total_message_count = await _load_agent_history(
+        db,
+        session_id,
+        max_message_id=retry_boundary.id if retry_boundary is not None else None,
+    )
     history, session_summary, context_metrics = build_context_window(
         raw_history,
-        session.summary or None,
+        None if retry_boundary is not None else session.summary or None,
         input_message_count=total_message_count,
     )
     agent_run_id = agent_run.id
@@ -623,7 +667,7 @@ async def chat(request: Request, body: AgentRunInput, db: AsyncSession = Depends
                 str(agent_run_id),
                 session_summary=session_summary,
                 checkpoint=run_checkpoint,
-                forced_skill_name=(agent_run.skill_name if resumed_from_interaction else None),
+                forced_skill_name=(agent_run.skill_name if (resumed_from_interaction or retry_run_id) else None),
                 accept_language=request.headers.get("accept-language", "zh-cn"),
                 draft_catalog=draft_catalog, draft_reader=draft_reader, parameter_reader=parameter_reader, plan=current_plan,
             ), cancellation_signal)

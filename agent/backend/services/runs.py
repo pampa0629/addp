@@ -97,7 +97,11 @@ async def create_agent_run(
         tenant_id=tenant_id,
         initial_protocol_run_id=protocol_run_id,
         status="running",
-        checkpoint=normalize_checkpoint({**new_checkpoint(), "reply_detail": reply_detail}),
+        checkpoint=normalize_checkpoint({
+            **new_checkpoint(),
+            "reply_detail": reply_detail,
+            "submitted_message_id": submitted_message_id,
+        }),
     )
     if submitted_message_id is not None and submitted_content is not None:
         from agents.transfer_parameters import explicit_user_arguments, parameter_reference
@@ -207,6 +211,10 @@ async def retry_agent_run(
     )
     if run.status != "failed":
         raise AgentRunStateError(f"只有失败的 AgentRun 可以重试: {run.status}")
+    checkpoint = normalize_checkpoint(run.checkpoint)
+    if checkpoint["submitted_message_id"] is None:
+        raise AgentRunStateError("历史 AgentRun 缺少原始用户消息，无法自动重试，请重新发起请求")
+    run.checkpoint = checkpoint
     run.status = "running"
     run.error_source = None
     run.error_code = None
