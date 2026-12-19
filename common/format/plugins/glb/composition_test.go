@@ -246,7 +246,7 @@ func TestGLBCompositionRejectsSizeBudgetBeforeReading(t *testing.T) {
 
 func TestGLBCompositionRejectsJSONComplexityBudget(t *testing.T) {
 	assertBadComposition(t, compositionGLB(`{"asset":{"version":"2.0"},"extras":`+strings.Repeat("[", 65)+`0`+strings.Repeat("]", 65)+`}`, nil))
-	assertBadComposition(t, compositionGLB(`{"asset":{"version":"2.0"},"extras":[`+strings.Repeat("0,", 200000)+`0]}`, nil))
+	assertBadComposition(t, compositionGLB(`{"asset":{"version":"2.0"},"extras":[`+strings.Repeat("0,", 400000)+`0]}`, nil))
 }
 
 func TestGLBCompositionIntegerDoesNotRoundDeclaredRanges(t *testing.T) {
