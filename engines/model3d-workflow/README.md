@@ -2,6 +2,14 @@
 
 `model3d_workflow` 是 ADDP 三维建模与格式转换工作流运行时，遵循 `addp.workflow/v1` HTTP 接口。
 
+## 树木实例建模
+
+`tree_model` 仅用于 workflow。输入为 GeoJSON 树冠候选面，输出带程序化树干和树冠的定位 GLB。`height_field` 可读取上游高度估计结果，缺少高度时使用 `height_m` 并把 `height_confidence=low` 写入节点。树种和真实立面纹理不会从单幅正射影像推断，模型包属于 Infra 私有运行时资产。
+
+## 道路实体建模
+
+`road_model` 仅用于 workflow。输入为 GeoJSON 道路面，输出薄实体道路 GLB，场景层标记为 `Roads`。道路应在 `scene_compose` 中先于车辆加入，车辆贴地逻辑会优先使用道路表面。算子只生成几何和素色材质，不把道路识别、路网匹配或外部数据自动写入结果。
+
 ## 车辆实例建模
 
 `vehicle_model` 仅用于 workflow。在 Develop 的 Model3D 画布选择「三维建模 → 车辆 → 车辆实例建模」，选择单个 GeoJSON、挂载目录与新的 GLB 文件名。保存的输入可由 Orchestrator 按次绑定 `source_resource.locator`。读授权、目标授权、新建及 Meta 补扫同[建筑轮廓建模](#建筑轮廓建模)。输入可来自 [AI Workflow 旋转框检测](../../docs/spec/workflow/智能计算工作流.md#旋转框处理)，本算子不执行检测或筛除低分候选。
@@ -35,6 +43,7 @@
 | Develop 参数 | 处理规则 |
 |---|---|
 | `height_m` | 高度字段和楼层字段均留空时采用的固定示意高度，默认 10 米。 |
+| `height_strategy` | 可选 `fixed`、`attribute`、`floors` 或 `footprint_heuristic`。后者根据面积、形状和识别置信度生成连续的有界展示估计，并将低置信度及估计方法写入节点元数据。 |
 | `height_field` | 高度属性名，字段值必须为正数，单位米。 |
 | `floors_field` 和 `floor_height_m` | 楼层数属性名与每层高度。正整数层数乘以层高，默认每层 3 米。 |
 | `facade_style_field` | 可选的立面样式属性名。只向节点 `extras.facade_hint` 写入下述四种模板之一。缺值、空字符串或 null 时不写入，其他非法值使任务失败。 |

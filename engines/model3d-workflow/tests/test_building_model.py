@@ -79,11 +79,30 @@ def test_wgs84_defaults_to_geographic_and_publishes_once(buildings):
     assert target.read_bytes() == original
 
 
+def test_footprint_heuristic_is_continuous_and_records_low_confidence(buildings):
+    _, target, plan = buildings
+    result = invoke_operator("building_extrude", {
+        "access_plan": plan,
+        "options": {"height_strategy": "footprint_heuristic"},
+    })
+    assert result["conversion"]["height_mode"] == "footprint_heuristic"
+    doc, _ = read_glb(target)
+    heights = [node["extras"]["height_m"] for node in doc["nodes"]]
+    assert len(set(heights)) == 2
+    assert all(4 <= height <= 24 for height in heights)
+    assert all(node["extras"]["height_source"] == "footprint_heuristic"
+               and node["extras"]["height_confidence"] == 0.35
+               for node in doc["nodes"])
+
+
 @pytest.mark.parametrize("options", [
     {"facade_style_field": 1}, {"facade_style_field": "h"},
     {"height_field": "h"}, {"height_field": "h", "floors_field": "levels"},
     {"height_m": True}, {"height_m": 0}, {"height_m": 1e-60}, {"floors_field": "h"},
     {"min_area_m2": -1}, {"min_area_m2": 69}, {"floor_height_m": float("inf")}, {"extra": 1},
+    {"height_strategy": "attribute"}, {"height_strategy": "floors"},
+    {"height_strategy": "fixed", "height_field": "h"},
+    {"height_strategy": "attribute", "floors_field": "levels"},
 ])
 def test_bad_options_missing_attributes_or_empty_output_never_publish(buildings, options):
     _, target, plan = buildings

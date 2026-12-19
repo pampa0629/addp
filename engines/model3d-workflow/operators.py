@@ -20,6 +20,8 @@ import building_texture
 import scene_compose
 import scene_polygons
 import vehicle_model
+import tree_model
+import road_model
 from exchange_model import validate_source
 from fbx_model import stage_fbx_source
 from gltf_model import validate_source as validate_gltf_source, has_used_textures, prepare_converter_source
@@ -391,13 +393,13 @@ def list_operators(language: str = "zh-cn") -> list[dict[str, Any]]:
         "id": "building_extrude", "name": "building_extrude",
         "display_name": "建筑轮廓拉伸建模", "engine_type": ENGINE_TYPE,
         "category": "三维建模", "category_path": ["三维建模", "建筑"],
-        "description": "将 GeoJSON 建筑面按固定高度、高度字段或楼层数拉伸为 GLB，保留内孔。",
+        "description": "将 GeoJSON 建筑面按固定高度、高度字段、楼层数或受限的轮廓启发式高度拉伸为 GLB，保留内孔。",
         "execution_modes": ["workflow"], "effects": ["read", "write"],
         "parameters": [
             {"name": "access_plan", "type": "object", "required": True,
              "description": "源 GeoJSON 和新建 GLB 的访问计划。"},
             {"name": "options", "type": "object", "required": False,
-             "description": "建筑高度、楼层、最小面积及可选的立面样式字段。"},
+             "description": "建筑高度、楼层、height_strategy（fixed、attribute、floors 或 footprint_heuristic）、最小面积及可选的立面样式字段。"},
         ],
         "output_ports": [{"name": "result", "type": "object", "is_default": True,
                           "description": "GLB 发布结果、建模要素数、面积与定位信息。"}],
@@ -437,6 +439,36 @@ def list_operators(language: str = "zh-cn") -> list[dict[str, Any]]:
         return en if language == "en" else zh
 
     group = tr("三维建模", "3D modeling")
+    operators.append({
+        "id": "tree_model", "name": "tree_model",
+        "display_name": tr("树木实例建模", "Tree instance modeling"), "engine_type": ENGINE_TYPE,
+        "category": group, "category_path": [group, tr("树木", "Trees")],
+        "description": tr("按树冠候选面生成带树干和树冠的程序化树木实例，保留高度置信度。", "Generate procedural trunk and crown instances from crown polygons, retaining height confidence."),
+        "execution_modes": ["workflow"], "effects": ["read", "write"],
+        "parameters": [
+            {"name": "access_plan", "type": "object", "required": True,
+             "description": tr("源 GeoJSON 和新建 GLB 的访问计划。", "Access plan for the input GeoJSON and a new GLB.")},
+            {"name": "options", "type": "object", "required": False,
+             "description": tr("可选 height_m、height_field、min_area_m2、trunk_radius_m 和 segments。", "Optional height_m, height_field, min_area_m2, trunk_radius_m and segments.")},
+        ],
+        "output_ports": [{"name": "result", "type": "object", "is_default": True,
+                          "description": tr("程序化树木 GLB 发布结果、数量和空间参考。", "Procedural tree GLB publication, count and spatial reference.")}],
+    })
+    operators.append({
+        "id": "road_model", "name": "road_model",
+        "display_name": tr("道路实体建模", "Road solid modeling"), "engine_type": ENGINE_TYPE,
+        "category": group, "category_path": [group, tr("道路", "Roads")],
+        "description": tr("将道路候选面生成薄实体道路图层，供场景合成和车辆贴地使用。", "Generate a thin road solid layer for scene composition and vehicle placement."),
+        "execution_modes": ["workflow"], "effects": ["read", "write"],
+        "parameters": [
+            {"name": "access_plan", "type": "object", "required": True,
+             "description": tr("源 GeoJSON 和新建 GLB 的访问计划。", "Access plan for the input GeoJSON and a new GLB.")},
+            {"name": "options", "type": "object", "required": False,
+             "description": tr("可选道路厚度和最小面积。", "Optional road thickness and minimum area.")},
+        ],
+        "output_ports": [{"name": "result", "type": "object", "is_default": True,
+                          "description": tr("道路 GLB 发布结果、数量和空间参考。", "Road GLB publication, count and spatial reference.")}],
+    })
     operators.append({
         "id": "vehicle_model", "name": "vehicle_model",
         "display_name": tr("车辆实例建模", "Vehicle instance modeling"), "engine_type": ENGINE_TYPE,
@@ -485,7 +517,7 @@ def invoke_operator(
 ) -> dict[str, Any]:
     if get_operator(name) is None:
         raise ConverterError("OPERATOR_NOT_FOUND", f"Operator not found: {name}", http_status=404)
-    if name in {"building_extrude", "building_texture", "building_facade", "vehicle_model", "scene_compose"}:
+    if name in {"building_extrude", "building_texture", "building_facade", "tree_model", "road_model", "vehicle_model", "scene_compose"}:
         return _scene_glb(params, name)
     if name == "osgb_to_glb":
         return osgb_to_glb(params, runner=runner, env=env, timeout_seconds=timeout_seconds)
@@ -516,7 +548,7 @@ def _scene_glb(params: dict[str, Any], operator: str) -> dict[str, Any]:
     plan = require_access_plan(params)
     source, target = plan["source"], plan["target"]
     name = target_name(plan)
-    expected = "geojson" if operator in {"building_extrude", "vehicle_model"} else "glb"
+    expected = "geojson" if operator in {"building_extrude", "tree_model", "road_model", "vehicle_model"} else "glb"
     if (source["kind"] != "file" or plan_source_format(plan) != expected or source.get("related_files")
             or target["kind"] != "file" or target.get("format") != "glb"
             or target["write_mode"] != "create" or target["access"]["method"] != "mounted_path"
@@ -539,7 +571,14 @@ def _scene_glb(params: dict[str, Any], operator: str) -> dict[str, Any]:
             doc, binary, facts = build(model, path)
         else:
             path = stage_source_file(plan, work, max_bytes=scene_polygons.MAX_BYTES)
-            build = vehicle_model.build_scene if operator == "vehicle_model" else building_model.build_scene
+            if operator == "vehicle_model":
+                build = vehicle_model.build_scene
+            elif operator == "tree_model":
+                build = tree_model.build_scene
+            elif operator == "road_model":
+                build = road_model.build_scene
+            else:
+                build = building_model.build_scene
             doc, binary, facts = build(path, params.get("options", {}))
         output = work / "scene.glb"
         _write_glb(output, doc, [(b"BIN\0", binary)])
