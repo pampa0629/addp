@@ -5382,6 +5382,27 @@ def test_focal_statistics_selected_band_rotated_validity_edges_and_scalar_oracle
 
 
 @pytest.mark.parametrize('window_size', [3, 5, 7])
+@pytest.mark.parametrize('method', ['min', 'max'])
+def test_focal_square_extrema_matches_scalar_oracle_with_sparse_and_signed_values(tmp_path, window_size, method):
+    values = np.array([[0., -0., -7., 4., 4., np.nan, 8.],
+                       [9., -9999., 2., 4., -3., 6., 8.],
+                       [1., -5., 2., np.inf, -3., 6., 8.],
+                       [1., -5., 2., 4., -3., 6., 8.],
+                       [np.nan, -5., 2., 4., -3., 6., 8.]])
+    path = create_raster(tmp_path/'extrema.tif', values)
+    valid = np.isfinite(values) & (values != -9999.)
+    expected = _focal_oracle(values, valid, window_size, method)
+    before = path.read_bytes()
+    with raster_workspace():
+        result = raster_focal_statistics(raster_load(source_plan(path)), 1, window_size, method)
+        ds = gdal.Open(str(result.path)); actual = ds.ReadAsArray()
+        np.testing.assert_array_equal(actual, expected)
+        np.testing.assert_array_equal(ds.GetRasterBand(1).GetMaskBand().ReadAsArray() != 0, valid)
+        ds = None
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize('window_size', [3, 5, 7])
 @pytest.mark.parametrize('method', ['sum','mean','min','max','stddev','median'])
 def test_focal_statistics_full_image_analytic_plane_across_both_block_axes(tmp_path,monkeypatch,window_size,method):
     height,width = 515,519

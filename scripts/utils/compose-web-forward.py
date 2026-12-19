@@ -62,7 +62,7 @@ class Tunnel:
 
 
 async def pump(reader, writer):
-    while data := await reader.read(65536):
+    while data := await reader.read(1024 * 1024):
         writer.write(data)
         await writer.drain()
     writer.write_eof()

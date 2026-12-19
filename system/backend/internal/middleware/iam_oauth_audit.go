@@ -41,6 +41,14 @@ func NewIAMOAuthFailureAuditMiddleware(writer IAMOAuthAuditWriter) (gin.HandlerF
 		if OAuthSecurityAuditWasPersisted(c) {
 			return
 		}
+		if c.Request.URL.Path == "/api/v1/system/login" {
+			if _, explicitlyMarked := OAuthSecurityAuditFromContext(c); !explicitlyMarked {
+				// Password authentication writes its own success and failure audit inside
+				// the IAM transaction. Only a login rate-limit marker reaches this
+				// middleware and needs the generic security-event writer.
+				return
+			}
+		}
 
 		audit := ResolveOAuthSecurityAudit(c)
 		mergeIAMOAuthAuditFacts(&audit, facts)
