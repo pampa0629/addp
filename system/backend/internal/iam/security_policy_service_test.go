@@ -63,6 +63,7 @@ func TestSecurityPolicyServiceUpdateAuditsAndRequiresRestart(t *testing.T) {
 		OAuthDeviceCodeTTLMinutes:        10,
 		OAuthDevicePollIntervalSeconds:   5,
 		TenantInvitationTTLHours:         168,
+		LoginRateLimitPerMinute:          60,
 		OAuthPublicRateLimitPerMinute:    60,
 		OAuthUserRateLimitPerMinute:      30,
 		UpdatedByPrincipalID:             42,
