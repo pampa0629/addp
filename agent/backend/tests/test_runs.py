@@ -2,6 +2,7 @@ import json
 import unittest
 
 from services.runs import (
+    AgentRunStateError,
     ERROR_MESSAGE_MAX_LENGTH,
     STEP_FACTS_MAX_BYTES,
     attach_step_facts,
@@ -166,7 +167,7 @@ class AgentRunLifecycleTests(unittest.IsolatedAsyncioTestCase):
             tenant_id=5,
             initial_protocol_run_id="initial-1",
             status="failed",
-            checkpoint={},
+            checkpoint={"schema": "addp.agent-checkpoint/v1", "submitted_message_id": "user-message-1"},
             error_source="client",
             error_code="client_disconnected",
             error_message="断线",
@@ -187,6 +188,28 @@ class AgentRunLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(run.error_source)
         self.assertIsNone(run.error_code)
         self.assertEqual(db.flush_count, 1)
+
+    async def test_retry_rejects_legacy_run_without_original_message_binding(self):
+        from models.run import AgentRun
+
+        run = AgentRun(
+            session_id=12,
+            user_id=3,
+            tenant_id=5,
+            initial_protocol_run_id="initial-legacy",
+            status="failed",
+            checkpoint={},
+        )
+        run.id = __import__("uuid").uuid4()
+
+        with self.assertRaisesRegex(AgentRunStateError, "缺少原始用户消息"):
+            await retry_agent_run(
+                _DB(run),
+                agent_run_id=run.id,
+                session_id=12,
+                user_id=3,
+                tenant_id=5,
+            )
 
     async def test_run_error_message_is_limited_at_persistence_boundary(self):
         from models.run import AgentRun
