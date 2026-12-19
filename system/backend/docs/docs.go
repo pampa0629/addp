@@ -29798,6 +29798,9 @@ const docTemplatesystem = `{
                 "delegated_access_token_ttl_minutes": {
                     "type": "integer"
                 },
+                "login_rate_limit_per_minute": {
+                    "type": "integer"
+                },
                 "oauth_authorization_code_ttl_minutes": {
                     "type": "integer"
                 },
@@ -30405,6 +30408,9 @@ const docTemplatesystem = `{
                     "type": "integer"
                 },
                 "delegated_access_token_ttl_minutes": {
+                    "type": "integer"
+                },
+                "login_rate_limit_per_minute": {
                     "type": "integer"
                 },
                 "oauth_authorization_code_ttl_minutes": {

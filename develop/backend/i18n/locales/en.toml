@@ -52,6 +52,9 @@ other = "The query analysis service is temporarily unavailable. Please retry lat
 [develop.query.execution_failed]
 other = "SQL execution failed"
 
+[develop.query.iceberg_query_unsupported]
+other = "Iceberg queries currently support only a single table with all columns and an optional LIMIT. Column selection, aliases, computed expressions, WHERE, JOIN, OFFSET, and multi-table queries are not supported."
+
 [develop.query.connection_test_success]
 other = "Connection test succeeded"
 

@@ -64,7 +64,7 @@ func (p *Plugin) SensitiveFields() []string          { return p.ConnectionSpec()
 func (p *Plugin) ConnectionIdentityFields() []string { return p.ConnectionSpec().IdentityFields() }
 
 func (*Plugin) Capabilities() plugin.EngineCapabilities {
-	caps := plugin.NewFederatedQueryCapabilities(Type, RuntimeAPI, []string{"postgresql", "mysql", "clickhouse"}, nil)
+	caps := plugin.NewFederatedQueryCapabilities(Type, RuntimeAPI, []string{"postgresql", "mysql", "clickhouse", "starrocks"}, nil)
 	caps.EngineFamily = "compute"
 	return caps
 }
