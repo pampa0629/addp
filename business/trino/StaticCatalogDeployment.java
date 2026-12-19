@@ -157,7 +157,11 @@ public final class StaticCatalogDeployment {
         String url = settings.get("connection-url");
         require(url != null && url.startsWith("jdbc:" + (mysql ? "mysql" : kind) + "://"), label + "catalog endpoint differs from registered source");
         URI uri = new URI(url.substring("jdbc:".length()));
-        String expectedPath = kind.equals("mysql") ? "" : "/" + source.database();
+        // Trino's MySQL connector owns the database selection through
+        // `setCatalog` after connecting.  This also applies to StarRocks,
+        // which speaks the MySQL protocol and must use a URL without a
+        // database path.
+        String expectedPath = (kind.equals("mysql") || starRocks) ? "" : "/" + source.database();
         require(uri.getHost() != null && uri.getHost().equalsIgnoreCase(source.jdbc_host()) &&
                 validJdbcHost(source.host(), source.jdbc_host()) && uri.getPort() == (clickHouse ? source.jdbc_port() : source.port()) &&
                 uri.getUserInfo() == null && uri.getFragment() == null && expectedPath.equals(uri.getRawPath()) &&
