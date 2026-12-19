@@ -1,7 +1,12 @@
 import copy
 import json
 import unittest
-from agents.transfer_parameters import explicit_user_arguments, BUILD_TOOL, parameter_reference
+from agents.transfer_parameters import (
+    BUILD_TOOL,
+    canonicalize_build_field_paths,
+    explicit_user_arguments,
+    parameter_reference,
+)
 from agents.platform_conditions import CHECK_TOOL, CREATE_TOOL
 from addp_common.client import Message
 from tests.test_deerflow_runtime import _call
@@ -10,6 +15,22 @@ from tests.test_platform_conditions import platform_fixture
 
 
 class ExplicitTransferParameterTests(unittest.TestCase):
+    def test_canonicalizes_dotted_nested_names_from_observed_paths(self):
+        arguments = {'fields': [
+            {'path': ['career.topn'], 'target': 'career_topn'},
+            {'path': ['entriedOutdoors', 'id'], 'target': 'entried_id'},
+            {'path': ['unknown.dotted'], 'target': 'unknown'},
+        ]}
+        source = {'fields': [
+            {'name': 'career.topn', 'path': ['career', 'topn']},
+            {'name': 'entriedOutdoors.id', 'path': ['entriedOutdoors', 'id']},
+        ]}
+        normalized = canonicalize_build_field_paths(arguments, source)
+        self.assertEqual(normalized['fields'][0]['path'], ['career', 'topn'])
+        self.assertEqual(normalized['fields'][1]['path'], ['entriedOutdoors', 'id'])
+        self.assertEqual(normalized['fields'][2]['path'], ['unknown.dotted'])
+        self.assertEqual(arguments['fields'][0]['path'], ['career.topn'])
+
     def test_unique_complete_request_without_nested_recovery(self):
         arguments = platform_fixture()[3]
         text = json.dumps(arguments, ensure_ascii=False)
@@ -39,6 +60,26 @@ class TransferParameterRuntimeTests(unittest.IsolatedAsyncioTestCase):
 
     def owner_checks(self):
         return [r for r in self.h.requests if r[1] == '/api/v1/transfer/task-config-checks']
+
+    async def test_build_sends_observed_nested_path_segments_to_owner(self):
+        locator = self.choices['source_locator']
+        self.h.checkpoint['observed']['resources'][locator]['fields'] = [
+            {'name': 'career.topn', 'path': ['career', 'topn'], 'type': 'array'},
+            {'name': 'entriedOutdoors.id', 'path': ['entriedOutdoors', 'id'], 'type': 'string'},
+        ]
+        self.choices['fields'] = [
+            {'path': ['career.topn'], 'target': 'career_topn'},
+            {'path': ['entriedOutdoors', 'id'], 'target': 'entried_id'},
+        ]
+        self.choices['row_grain'] = {'mode': 'array_element', 'path': ['entriedOutdoors']}
+        events, _ = await self.h.run_factory([
+            Message(role='assistant', tool_calls=[self.build_call()]),
+            Message(role='assistant', content='已完成草稿构建。'),
+        ], allowed=['platform.capability.context', BUILD_TOOL, CHECK_TOOL, CREATE_TOOL])
+        build = next(request for request in self.h.requests if request[1] == '/api/v1/transfer/task-config-drafts')
+        self.assertEqual(build[2]['json']['fields'][0]['path'], ['career', 'topn'])
+        self.assertEqual(build[2]['json']['fields'][1]['path'], ['entriedOutdoors', 'id'])
+        self.assertFalse(any(event.kind == 'run_failed' for event in events))
 
     async def test_constructed_arguments_remain_exact_and_audited(self):
         for present in (False,True):

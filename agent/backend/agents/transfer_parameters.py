@@ -73,3 +73,27 @@ def build_parameter_evidence(arguments: dict, call_id: str) -> tuple[dict, dict]
     reference = parameter_reference("build", call_id, arguments)
     validate_parameter_arguments(reference, arguments)
     return reference, {"reference": reference, "arguments": copy.deepcopy(arguments)}
+
+
+def canonicalize_build_field_paths(arguments: dict, source_fact: dict | None) -> dict:
+    """Canonicalize dotted field names using the current observed paths."""
+    if not isinstance(arguments, dict) or not isinstance(source_fact, dict):
+        return arguments
+    observed = {
+        field.get("name"): field.get("path")
+        for field in source_fact.get("fields", [])
+        if isinstance(field, dict)
+        and isinstance(field.get("name"), str)
+        and isinstance(field.get("path"), list)
+        and all(isinstance(part, str) and part for part in field["path"])
+    }
+    if not observed:
+        return arguments
+    normalized = copy.deepcopy(arguments)
+    for field in normalized.get("fields", []):
+        path = field.get("path") if isinstance(field, dict) else None
+        if isinstance(path, list) and len(path) == 1:
+            canonical = observed.get(path[0])
+            if canonical is not None and canonical != path:
+                field["path"] = list(canonical)
+    return normalized

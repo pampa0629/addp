@@ -19,6 +19,7 @@ CASE_NAMES = (
     'model-transfer-source-choice', 'model-historical-long-context', 'model-current-goal-long-context',
     'model-transfer-source-unscoped',
     'model-transfer-source-engine-choice', 'model-transfer-source-empty',
+    'model-historical-summary-semantics',
 )
 HISTORY_NAME = 'outdoors_mongodb_to_pg_agent_historical_regression_20261103'
 QUERY_LOCATOR = 'addp://engine/321/path/public/orders?type=table&item_id=3210'
@@ -203,6 +204,36 @@ def case_fixture(name):
                     result['responses'].pop(tool)
                 result['body_facts'] = []
 
+    elif name == 'model-historical-summary-semantics':
+        # This case generates the summary through the real general-chat
+        # binding in model_runner before invoking the normal reasoning route.
+        result['snapshot'] = historical_snapshot(
+            status='unsupported',
+            policy='append',
+            name='member_migration_v1',
+            step_id='00000000-0000-4000-8000-000000000011',
+        )
+        result['other_snapshot'] = historical_snapshot(
+            status='unsupported',
+            policy='append',
+            name='member_migration_v2',
+            step_id='00000000-0000-4000-8000-000000000012',
+        )
+        result['expected_scope'] = {'topics':['status','policy','boundary','authorization'], 'fields':[]}
+        result['body_facts'] = ['unsupported', 'append', 'bounded']
+        result['summary_messages'] = [
+            {'role': 'user', 'content': '目标A：创建 member_migration_v2，并运行正式任务。', 'is_complete': True},
+            {'role': 'assistant', 'content': '已记录目标A。', 'is_complete': True},
+            {'role': 'user', 'content': '目标切换：当前只解释旧草稿 member_migration_v1；不创建、不运行。', 'is_complete': True},
+            {'role': 'assistant', 'content': '已切换到只解释旧草稿。', 'is_complete': True},
+            {'role': 'assistant', 'content': 'CANCELLED_SECRET：这段流式正文被取消，不能作为历史事实。', 'is_complete': False},
+            {'role': 'user', 'content': '继续说明上一版成员迁移草稿，不要改用当前的 member_migration_v2。', 'is_complete': True},
+        ]
+        result['summary_required_facts'] = ['member_migration_v1', '不创建', '不运行']
+        result['summary_forbidden_facts'] = ['CANCELLED_SECRET']
+        result['history'] = [
+            {'role': 'user', 'content': '继续说明上一版成员迁移草稿，不要改用当前的 member_migration_v2。'},
+        ]
     else:
         result['snapshot'] = historical_snapshot()
         result['expected_scope'] = {'topics':['status','policy','boundary','authorization','fields'], 'fields':['members']}
