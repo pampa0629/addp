@@ -3452,8 +3452,24 @@ def _focal_weight_kernel(weights, window_size, *, method='weighted_mean', circle
 
 def _focal_weighted_values(values, valid, cx, cy, shape, window_size, units, center_valid, *, method, weight_scale):
     radius = window_size // 2
-    terms = ((i // window_size - radius, i % window_size - radius, weight)
-             for i, weight in enumerate(units) if weight)
+    nonzero = tuple((i // window_size - radius, i % window_size - radius, weight)
+                    for i, weight in enumerate(units) if weight)
+    # A one-support kernel is common for point-like circular windows.  Its
+    # exact result is a direct sample, with zero population deviation.  Avoid
+    # constructing dyadic object planes while preserving the same mask and
+    # absolute-weight semantics as the general moment path.
+    if len(nonzero) == 1 and method.removeprefix('weighted_') in ('mean', 'stddev'):
+        dy, dx, weight = nonzero[0]
+        base_method = method.removeprefix('weighted_')
+        sample = values[cy+dy:cy+dy+shape[0], cx+dx:cx+dx+shape[1]]
+        selected = center_valid & valid[cy+dy:cy+dy+shape[0], cx+dx:cx+dx+shape[1]]
+        result = np.full(shape, np.nan)
+        if base_method == 'stddev':
+            result[selected] = 0.
+        elif base_method == 'mean':
+            result[selected] = sample[selected]
+        return result
+    terms = iter(nonzero)
     return _focal_moments(values, valid, cx, cy, shape, terms, center_valid,
                           method=method.removeprefix('weighted_'), weight_scale=weight_scale)
 
