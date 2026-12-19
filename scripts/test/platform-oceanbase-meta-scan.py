@@ -16,7 +16,89 @@ iam = import_module("scripts.test.platform-oceanbase-system-http")
 preflight = import_module("scripts.test.online-preflight")
 
 
-def observe(private, evidence, gateway, observer, source, source_address, sha, report):
+def source_count(source, *, waiting=False):
+    if waiting:
+        sql = """SELECT count(*) FROM pg_stat_activity
+          WHERE usename='meta_scan_reader' AND wait_event_type='Lock'
+            AND query ILIKE '%pg_total_relation_size%' AND cardinality(pg_blocking_pids(pid))>0"""
+    else:
+        sql = """SELECT COALESCE(sum(calls),0) FROM observation.pg_stat_statements
+          WHERE userid='meta_scan_reader'::regrole AND query ILIKE '%pg_total_relation_size%'"""
+    return int(subprocess.check_output(["docker", "exec", source, "psql", "-XqAt", "-v", "ON_ERROR_STOP=1",
+                                        "-U", "postgres", "-d", "metric_fixture", "-c", sql], timeout=6))
+
+
+def verify_lease(sample, original, previous):
+    claim.require(sample["status"] == "running" and sample["attempt"] == 1
+                  and sample["owner"] == original["owner"] and sample["token"] == original["token"]
+                  and sample["remaining"] > 0 and sample["deadline"] >= previous["deadline"],
+                  "scan lost its current lease, changed attempts or moved its deadline backwards")
+
+
+def observe_renewals(read_sql, execution, owner, source, evidence, report):
+    query = f"""SELECT JSON_OBJECT('owner',lease_owner,'token',SHA2(lease_token,256),
+        'status',status,'attempt',attempt,'deadline',lease_expires_at,
+        'age',TIMESTAMPDIFF(MICROSECOND,started_at,CURRENT_TIMESTAMP(6)),
+        'remaining',TIMESTAMPDIFF(MICROSECOND,CURRENT_TIMESTAMP(6),lease_expires_at),
+        'lifetime',TIMESTAMPDIFF(MICROSECOND,started_at,lease_expires_at))
+        FROM common.task_executions WHERE execution_id='{execution}'"""
+    first, = read_sql(query)
+    claim.require(first["owner"] == owner and first["token"] and first["lifetime"] == 120_000_000,
+                  "expected the original two-minute lease")
+    claim.wait_for(lambda: source_count(source, waiting=True) == 1, 12, "scan did not reach the source lock")
+    previous = first
+    renewals = report["renewals"] = []
+    issued = False
+    deadline = time.monotonic() + 165
+    samples = evidence / "worker-samples.jsonl"
+    with samples.open("x") as stream:
+        while time.monotonic() < deadline:
+            try:
+                current, = read_sql(query)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+                if not issued or renewals:
+                    raise
+                print(json.dumps(dict(at=time.monotonic_ns(), unavailable=type(error).__name__)), file=stream, flush=True)
+                time.sleep(.5)
+                continue
+            sample = {k: v for k, v in current.items() if k != "token"}
+            sample.update(at=time.monotonic_ns(), same_token=current["token"] == first["token"])
+            print(json.dumps(sample), file=stream, flush=True)
+            if issued and current["status"] == "failed" and current["attempt"] == 1:
+                # Preserve this failure, but still measure whether the same pool
+                # can process a separate request after the leader election.
+                failure, = read_sql(f"""SELECT JSON_OBJECT('code',JSON_UNQUOTE(JSON_EXTRACT(error_details,'$.code')),
+                    'duration_us',TIMESTAMPDIFF(MICROSECOND,started_at,completed_at),
+                    'starts',(SELECT COUNT(*) FROM common.execution_events WHERE execution_id='{execution}'
+                              AND kind='started')) FROM common.task_executions WHERE execution_id='{execution}'""")
+                report["failed_scan"] = failure
+                claim.require(failure["code"] == "meta.execution.lease_expired_recovery_required"
+                              and failure["duration_us"] >= previous["lifetime"] and failure["starts"] == 1,
+                              "unexpected failed scan during renewal")
+                return
+            verify_lease(current, first, previous)
+            if current["deadline"] > previous["deadline"]:
+                renewals.append(sample)
+            if not issued and current["age"] >= 27_000_000:
+                claim.require(current["age"] < 30_000_000 and not renewals, "missed first renewal window")
+                (evidence / "worker-inject").touch()
+                issued = True
+            if current["age"] > first["lifetime"] + 2_000_000:
+                claim.require(len(renewals) >= 3 and source_count(source, waiting=True) == 1,
+                              "scan did not retain the source query across the original lease")
+                stop = int((evidence / "worker-stop-ns").read_text())
+                elected = int((evidence / "worker-elected-ns").read_text())
+                claim.require(stop < elected < sample["at"] and stop < renewals[0]["at"],
+                              "renewal and election were not observed in the fault window")
+                report.update(election_ms=(elected-stop)/1e6, first_renewal_ms=(renewals[0]["at"]-stop)/1e6,
+                              held_past_initial_expiry_us=current["age"] - first["lifetime"])
+                return
+            previous = current
+            time.sleep(.5)
+    raise claim.ClaimError("renewal observation did not span the initial deadline")
+
+
+def observe(private, evidence, gateway, observer, source, source_address, sha, report, fault=False):
     settings = dict(line.split("=", 1) for line in (private / "meta.env").read_text().splitlines())
 
     def read_sql(query):
@@ -36,13 +118,22 @@ def observe(private, evidence, gateway, observer, source, source_address, sha, r
         ready = json.loads((evidence / f"{name}.json").read_text())
         service = preflight.parse_service(f"{module}=http://127.0.0.1:{port}")
         preflight.validate_health(service, ready, sha, "ready")
-    worker, = claim.wait_for(lambda: read_sql("""
+    def workers():
+        rows = read_sql("""
         SELECT JSON_OBJECT('instance',instance_id,'capacity',capacity,'started_at',started_at)
         FROM common.background_runtime_heartbeats WHERE module='meta' AND role='execution_worker'
           AND runtime_name='scan' AND stopped_at IS NULL AND expires_at>CURRENT_TIMESTAMP(6)
-    """), 30, "Meta Worker heartbeat missing")
-    claim.require(worker["capacity"] == 1, "expected one declared Worker slot")
-    report["worker"] = worker
+            ORDER BY instance_id
+        """)
+        return rows if len(rows) == (2 if fault else 1) else None
+
+    pool = claim.wait_for(workers, 30, "Meta Worker heartbeat missing")
+    claim.require(all(w["capacity"] == 1 for w in pool), "expected one declared slot per Worker")
+    if fault:
+        claim.require(settings["ADDP_MYSQL_PORT"] == "2883", "Meta must use ODP")
+        report["workers"] = pool
+    else:
+        report["worker"] = pool[0]
 
     report["phase"] = "identity"
     system = iam.SystemAPI(gateway, browser_session=True)
@@ -81,56 +172,85 @@ def observe(private, evidence, gateway, observer, source, source_address, sha, r
                                WHERE tenant_id={tenant} AND module='meta' AND task_type='scan'""") == [{"existing": 0}],
                   "Meta queued a scan before the single Gateway submission")
 
-    with claim.hold_source(source):
-        submitted = meta.call("submit-scan", "POST", "/scan/run/manual", 201, token=token, data={
-            "engine_id": engine_id, "catalog_paths": ["public"], "scan_depth": "basic", "trigger_type": "manual",
-        })
-        execution = str(UUID(submitted["execution_id"]))
-        claim.require(execution == submitted["execution_id"], "unexpected execution UUID")
-        report.update(execution_id=execution, phase="claim")
-        row, = claim.wait_for(lambda: read_sql(f"""
-            SELECT JSON_OBJECT('execution_id',e.execution_id,'tenant_id',e.tenant_id,
-                'status',e.status,'attempt',e.attempt,'lease_owner',e.lease_owner,
-                'lease_valid',e.lease_token IS NOT NULL AND e.lease_expires_at>CURRENT_TIMESTAMP(6),
-                'started_at',e.started_at,'event_id',v.id,'event_attempt',v.attempt,'event_at',v.occurred_at)
-            FROM common.task_executions e JOIN common.execution_events v
-              ON v.execution_id=e.execution_id AND v.tenant_id=e.tenant_id AND v.kind='started'
-            WHERE e.execution_id='{execution}' AND e.module='meta' AND e.task_type='scan'
-              AND e.execution_boundary='bounded' AND e.status='running'
-        """), 20, "live claimed execution and started event did not appear")
-        claim.require(row["tenant_id"] == tenant and row["attempt"] == row["event_attempt"] == 1
-                      and row["lease_owner"] == worker["instance"] + "-1" and row["lease_valid"] == 1
-                      and row["event_id"] > 0 and row["started_at"] <= row["event_at"],
-                      "claim was not made by the registered slot under a valid lease")
-        report["claim"] = row
+    def scan(report, number, fault):
+        with claim.hold_source(source, hold_seconds=210 if fault else 30):
+            submitted = meta.call("submit-scan", "POST", "/scan/run/manual", 201, token=token, data={
+                "engine_id": engine_id, "catalog_paths": ["public"], "scan_depth": "basic", "trigger_type": "manual",
+            })
+            execution = str(UUID(submitted["execution_id"]))
+            claim.require(execution == submitted["execution_id"], "unexpected execution UUID")
+            report.update(execution_id=execution, phase="claim")
+            row, = claim.wait_for(lambda: read_sql(f"""
+                SELECT JSON_OBJECT('execution_id',e.execution_id,'tenant_id',e.tenant_id,
+                    'status',e.status,'attempt',e.attempt,'lease_owner',e.lease_owner,
+                    'lease_valid',e.lease_token IS NOT NULL AND e.lease_expires_at>CURRENT_TIMESTAMP(6),
+                    'started_at',e.started_at,'event_id',v.id,'event_attempt',v.attempt,'event_at',v.occurred_at)
+                FROM common.task_executions e JOIN common.execution_events v
+                  ON v.execution_id=e.execution_id AND v.tenant_id=e.tenant_id AND v.kind='started'
+                WHERE e.execution_id='{execution}' AND e.module='meta' AND e.task_type='scan'
+                  AND e.execution_boundary='bounded' AND e.status='running'
+            """), 20, "live claimed execution and started event did not appear")
+            claim.require(row["tenant_id"] == tenant and row["attempt"] == row["event_attempt"] == 1
+                          and row["lease_owner"] in {w["instance"] + "-1" for w in pool} and row["lease_valid"] == 1
+                          and row["event_id"] > 0 and row["started_at"] <= row["event_at"],
+                          "claim was not made by the registered slot under a valid lease")
+            report["claim"] = row
+            if fault:
+                report["phase"] = "renew"
+                observe_renewals(read_sql, execution, row["lease_owner"], source, evidence, report)
+                if "failed_scan" in report:
+                    return
 
-    report["phase"] = "terminal"
-    def terminal():
-        status, body = meta.request("GET", f"/executions/{execution}", token=token)
-        claim.require(status == 200, f"execution read returned HTTP {status}")
-        run = json.loads(body)
-        return run if run["status"] not in {"pending", "running"} else None
+        report["phase"] = "terminal"
+        def terminal():
+            status, body = meta.request("GET", f"/executions/{execution}", token=token)
+            claim.require(status == 200, f"execution read returned HTTP {status}")
+            run = json.loads(body)
+            return run if run["status"] not in {"pending", "running"} else None
 
-    run = claim.wait_for(terminal, 60, "scan did not reach a terminal state")
-    report["terminal"] = {key: run.get(key) for key in
-                          ("execution_id", "status", "attempt", "tenant_id", "triggered_by",
-                           "started_at", "completed_at", "scan_context")}
-    report["terminal"]["error_category"] = run.get("error_details", {}).get("category")
-    claim.require(run["execution_id"] == execution and run["status"] == "success" and run["attempt"] == 1
-                  and run["tenant_id"] == tenant and run["triggered_by"] == principal
-                  and run["scan_context"] == {"engine_id": engine_id, "scan_depth": "basic"}
-                  and run["completed_at"] >= run["started_at"], "Gateway terminal observation differs")
-    events = read_sql(f"""
-        SELECT JSON_OBJECT('id',id,'kind',kind,'attempt',attempt)
-        FROM common.execution_events WHERE execution_id='{execution}' AND tenant_id={tenant}
-          AND kind IN ('started','completed','failed','cancelled','timeout') ORDER BY id
-    """)
-    claim.require([(event["kind"], event["attempt"]) for event in events] == [("started", 1), ("completed", 1)]
-                  and events[0]["id"] == row["event_id"], "durable terminal event differs")
-    claim.require(read_sql(f"""SELECT JSON_OBJECT('total',COUNT(*)) FROM common.task_executions
-                               WHERE tenant_id={tenant} AND module='meta' AND task_type='scan'""") == [{"total": 1}],
-                  "expected exactly one persisted scan")
-    report.update(events=events, phase="readback")
+        run = claim.wait_for(terminal, 60, "scan did not reach a terminal state")
+        report["terminal"] = {key: run.get(key) for key in
+                              ("execution_id", "status", "attempt", "tenant_id", "triggered_by",
+                               "started_at", "completed_at", "scan_context")}
+        report["terminal"]["error_category"] = run.get("error_details", {}).get("category")
+        claim.require(run["execution_id"] == execution and run["status"] == "success" and run["attempt"] == 1
+                      and run["tenant_id"] == tenant and run["triggered_by"] == principal
+                      and run["scan_context"] == {"engine_id": engine_id, "scan_depth": "basic"}
+                      and run["completed_at"] >= run["started_at"], "Gateway terminal observation differs")
+        events = read_sql(f"""
+            SELECT JSON_OBJECT('id',id,'kind',kind,'attempt',attempt)
+            FROM common.execution_events WHERE execution_id='{execution}' AND tenant_id={tenant}
+              AND kind IN ('started','completed','failed','cancelled','timeout') ORDER BY id
+        """)
+        claim.require([(event["kind"], event["attempt"]) for event in events] == [("started", 1), ("completed", 1)]
+                      and events[0]["id"] == row["event_id"], "durable terminal event differs")
+        claim.require(read_sql(f"""SELECT JSON_OBJECT('total',COUNT(*)) FROM common.task_executions
+                                   WHERE tenant_id={tenant} AND module='meta' AND task_type='scan'""") == [{"total": number}],
+                      "unexpected scan count")
+        report.update(events=events, phase="readback")
+
+    scan(report, 1, fault)
+    if fault:
+        report["phase"] = "recovery-scan"
+        report["source_calls"] = [source_count(source)]
+        lost = "failed_scan" in report
+        first_count = 0 if lost else 1
+        claim.require(report["source_calls"] == [first_count], "unexpected completed source enumeration count")
+        report["recovery"] = {}
+        scan(report["recovery"], 2, False)
+        report["source_calls"].append(source_count(source))
+        claim.require(report["source_calls"] == [first_count, first_count + 1], "unexpected repeated source enumeration")
+        claim.require(workers() == pool, "Worker registration changed")
+        rows = read_sql(f"""SELECT JSON_OBJECT('execution',execution_id,'status',status,'attempt',attempt,
+                           'released',lease_token IS NULL AND lease_owner IS NULL AND lease_expires_at IS NULL)
+            FROM common.task_executions WHERE tenant_id={tenant} AND module='meta' AND task_type='scan'
+            ORDER BY execution_id""")
+        ids = [report["execution_id"], report["recovery"]["execution_id"]]
+        expected = [dict(execution=ids[0], status="failed" if lost else "success", attempt=1, released=True),
+                    dict(execution=ids[1], status="success", attempt=1, released=True)]
+        claim.require(ids[0] != ids[1] and rows == sorted(expected, key=lambda row: row["execution"]),
+                      "terminal attempt or lease release differs")
+        report["released"] = rows
     items = read_sql(f"""
         SELECT JSON_OBJECT('id',i.id,'full_name',i.full_name,'type',i.item_type,'fingerprint',i.fingerprint,
                            'schema',n.name,'depth',i.scanned_depth,
@@ -160,14 +280,19 @@ def observe(private, evidence, gateway, observer, source, source_address, sha, r
     """)
     claim.require(feed["first_seq"] == 1 and feed["last_seq"] == feed["position"] == feed["total"]
                   and feed["matching"] > 0, "scanned item and tenant Catalog sequence differ")
-    report.update(item=item, catalog_feed=feed, gateway_readback=200, phase="complete", result="passed")
+    report.update(item=item, catalog_feed=feed, gateway_readback=200)
+    if "failed_scan" in report:
+        report["phase"] = "expired-before-recovery-scan"
+        raise claim.ClaimError("original scan expired even though the independent recovery scan succeeded")
+    report.update(phase="complete", result="passed")
 
 
 if __name__ == "__main__":
-    private, evidence, gateway, observer, source, address, sha = sys.argv[1:]
+    private, evidence, gateway, observer, source, address, sha, *options = sys.argv[1:]
+    claim.require(options in ([], ["--worker-failover"]), "unexpected scan options")
     evidence = Path(evidence)
     report = {"result": "failed", "sha": sha}
     try:
-        observe(Path(private), evidence, gateway, observer, source, address, sha, report)
+        observe(Path(private), evidence, gateway, observer, source, address, sha, report, fault=bool(options))
     finally:
         (evidence / "meta-scan.json").write_text(json.dumps(report, indent=2) + "\n")

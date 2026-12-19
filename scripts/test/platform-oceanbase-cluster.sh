@@ -20,6 +20,7 @@ system_http=
 gateway_http=
 meta_http=
 meta_worker=
+peer_worker=
 meta_source=
 manager_http=
 security_http=
@@ -32,7 +33,7 @@ http_probe_pid=
 iam_fault_node=
 http_mode=${ADDP_TEST_OCEANBASE_SYSTEM_HTTP:-0}
 meta_mode=false
-if [[ "$http_mode" == meta-scan || "$http_mode" == manager-search ]]; then meta_mode=true; fi
+if [[ "$http_mode" == meta-scan || "$http_mode" == meta-worker-failover || "$http_mode" == manager-search ]]; then meta_mode=true; fi
 stage=image
 root_password=$(openssl rand -hex 20)
 runtime_password=$(openssl rand -hex 20)
@@ -67,6 +68,7 @@ PY_CLEAN
     if [[ -n "$container" ]]; then docker rm -fv "$container" >/dev/null || cleanup_status=failed; fi
   done
   if [[ -n "$gateway_http" ]]; then docker rm -fv "$gateway_http" >/dev/null || cleanup_status=failed; fi
+  if [[ -n "$peer_worker" ]]; then docker rm -fv "$peer_worker" >/dev/null || cleanup_status=failed; fi
   if [[ -n "$meta_worker" ]]; then docker rm -fv "$meta_worker" >/dev/null || cleanup_status=failed; fi
   if [[ -n "$meta_http" ]]; then docker rm -fv "$meta_http" >/dev/null || cleanup_status=failed; fi
   if [[ -n "$meta_source" ]]; then docker rm -fv "$meta_source" >/dev/null || cleanup_status=failed; fi
@@ -779,15 +781,23 @@ WRAPPER
       fi
       sleep 1
     done
-    meta_worker=$(docker run -d --pull never --label "$label" --network "container:${nodes[0]}" \
-      --env-file "$credentials/meta.env" -v "$product:/release:ro" "$iam_build_image" /release/meta-worker)
+    start_scan_worker() {
+      docker run -d --pull never --label "$label" --network "container:${nodes[0]}" \
+        --env-file "$credentials/meta.env" -v "$product:/release:ro" "$iam_build_image" /release/meta-worker
+    }
+    meta_worker=$(start_scan_worker)
+    source_args=()
+    if [[ "$http_mode" == meta-worker-failover ]]; then
+      peer_worker=$(start_scan_worker)
+      source_args=(-c shared_preload_libraries=pg_stat_statements)
+    fi
 
     stage=meta-source
     source_image=public.ecr.aws/docker/library/postgres:15@sha256:74e110c41804365e3915fcc09d5e7a1eff50161aaa94d5da0e58e0cd75ae509c
     if ! docker image inspect "$source_image" >/dev/null 2>&1; then docker pull "$source_image"; fi
     source_password=$(openssl rand -hex 24)
     POSTGRES_PASSWORD="$(openssl rand -hex 24)" docker run -d --pull never --label "$label" --network "$network" \
-      -e POSTGRES_PASSWORD -e POSTGRES_DB=metric_fixture "$source_image" >"$work/meta-source-id.txt"
+      -e POSTGRES_PASSWORD -e POSTGRES_DB=metric_fixture "$source_image" "${source_args[@]}" >"$work/meta-source-id.txt"
     meta_source=$(cat "$work/meta-source-id.txt")
     source_address=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$meta_source")
     deadline=$((SECONDS + 60))
@@ -801,6 +811,9 @@ WRAPPER
     source_tables=(metric_people)
     if [[ "$http_mode" == manager-search ]]; then source_tables=(hostedcursor_orders hostedcursor_shipments); fi
     {
+      if [[ "$http_mode" == meta-worker-failover ]]; then
+        echo 'CREATE SCHEMA observation; CREATE EXTENSION pg_stat_statements WITH SCHEMA observation;'
+      fi
       printf "CREATE ROLE meta_scan_reader LOGIN PASSWORD '%s';\n" "$source_password"
       for table in "${source_tables[@]}"; do
         printf "CREATE TABLE public.%s (id bigint PRIMARY KEY, label text NOT NULL);\n" "$table"
@@ -817,7 +830,90 @@ WRAPPER
       driver=(python3 "$root/scripts/test/platform-oceanbase-meta-scan.py" "$credentials" "$work" \
       "$gateway_http" "${nodes[0]}" "$meta_source" "$source_address" "$(git -C "$root" rev-parse HEAD)")
     fi
-    if ! "${driver[@]}" | tee "$work/$stage.log"; then
+    if [[ "$http_mode" == meta-worker-failover ]]; then
+      stage=meta-worker-placement
+      processes=("$system_http" "$gateway_http" "$meta_http" "$meta_worker" "$peer_worker" "$odp_http")
+      process_format='{{.Id}} {{.State.Running}} {{.State.Pid}} {{.State.StartedAt}} {{.RestartCount}}'
+      docker inspect --format "$process_format" "${processes[@]}" >"$work/worker-before.txt"
+      [[ $(grep -c ' true [1-9][0-9]* ' "$work/worker-before.txt") == 6 ]]
+      task_location="SELECT DISTINCT LS_ID, SVR_IP FROM oceanbase.CDB_OB_TABLE_LOCATIONS
+        WHERE TENANT_ID=$tenant AND DATABASE_NAME='common' AND TABLE_NAME='task_executions' AND ROLE='LEADER'"
+      task_leader() {
+        sys_sql 0 -e "SET SESSION ob_query_timeout=3000000; $task_location"
+      }
+      task_leader >"$work/worker-initial.tsv"
+      [[ $(wc -l <"$work/worker-initial.tsv") -eq 1 ]]
+      read -r task_ls task_old <"$work/worker-initial.tsv"
+      [[ "$task_ls" =~ ^[0-9]+$ ]]
+      # The first observer owns the application network namespace. Only a
+      # replica on one of the other two nodes may be the fault target.
+      if [[ "$task_old" == "${addresses[0]}" ]]; then
+        task_old=${addresses[1]}
+        sys_sql 0 -e "ALTER SYSTEM SWITCH REPLICA LEADER LS = $task_ls SERVER = '$task_old:2882' TENANT = addp_platform;"
+      fi
+      for index in 1 2; do
+        if [[ "${addresses[index]}" == "$task_old" ]]; then iam_fault_node=$index; fi
+      done
+      [[ -n "$iam_fault_node" ]]
+      printf '%s\t%s\n' "$task_ls" "$task_old" >"$work/worker-expected.tsv"
+      deadline=$((SECONDS + 60))
+      until task_leader >"$work/worker-before.tsv" && cmp -s "$work/worker-expected.tsv" "$work/worker-before.tsv"; do
+        if (( SECONDS >= deadline )); then exit 1; fi
+        sleep 1
+      done
+      worker_sessions() {
+        sql 0 root@addp_platform '' -e "SELECT SVR_IP, PROXY_SESSID FROM oceanbase.GV\$OB_PROCESSLIST
+          WHERE USER='$meta_user' AND PROXY_SESSID > 0 ORDER BY SVR_IP, PROXY_SESSID"
+      }
+      worker_logs() {
+        docker logs "$meta_worker" >"$work/meta-worker.log" 2>&1
+        docker logs "$peer_worker" >"$work/peer-worker.log" 2>&1
+      }
+      stage=meta-worker-renewal
+      "${driver[@]}" --worker-failover >"$work/$stage.log" 2>&1 &
+      http_probe_pid=$!
+      deadline=$((SECONDS + 180))
+      until [[ -f "$work/worker-inject" ]]; do
+        if (( SECONDS >= deadline )) || ! kill -0 "$http_probe_pid" 2>/dev/null; then
+          worker_logs
+          exit 1
+        fi
+        sleep 0.1
+      done
+      worker_sessions >"$work/worker-sessions-before.tsv"
+      [[ -s "$work/worker-sessions-before.tsv" ]]
+      task_leader >"$work/worker-at-stop.tsv"
+      cmp "$work/worker-expected.tsv" "$work/worker-at-stop.tsv"
+      kill -0 "$http_probe_pid"
+      python3 -c 'import time; print(time.monotonic_ns())' >"$work/worker-stop-ns"
+      docker stop --time 0 "${nodes[iam_fault_node]}" >"$work/worker-stopped.txt"
+      [[ $(docker inspect --format '{{.State.Running}}' "${nodes[iam_fault_node]}") == false ]]
+      deadline=$((SECONDS + 90))
+      while true; do
+        if task_leader >"$work/worker-after.tsv" 2>>"$work/worker-election.log" &&
+            [[ $(wc -l <"$work/worker-after.tsv") -eq 1 ]] &&
+            read -r observed_ls task_new <"$work/worker-after.tsv" &&
+            [[ "$observed_ls" == "$task_ls" && "$task_new" != "$task_old" ]]; then
+          for index in 0 1 2; do
+            if [[ "${addresses[index]}" == "$task_new" ]]; then iam_new_node=$index; fi
+          done
+          [[ -z "${iam_new_node:-}" ]] || break
+        fi
+        if (( SECONDS >= deadline )); then exit 1; fi
+        sleep 0.3
+      done
+      python3 -c 'import time; print(time.monotonic_ns())' >"$work/worker-elected-ns"
+      probe_status=0
+      wait "$http_probe_pid" || probe_status=$?
+      http_probe_pid=
+      worker_logs
+      worker_sessions >"$work/worker-sessions-after.tsv"
+      awk -v stopped="$task_old" '$1!=stopped && $2>0 { found=1 } END { exit !found }' "$work/worker-sessions-after.tsv"
+      docker inspect --format "$process_format" "${processes[@]}" >"$work/worker-after.txt"
+      cmp "$work/worker-before.txt" "$work/worker-after.txt"
+      [[ "$probe_status" == 0 ]] || exit "$probe_status"
+      docker stop --time 10 "$peer_worker" >/dev/null
+    elif ! "${driver[@]}" | tee "$work/$stage.log"; then
       if [[ "$http_mode" == manager-search ]]; then
         docker logs "$manager_http" >"$work/manager-backend.log" 2>&1
         docker logs "$security_http" >"$work/security-backend.log" 2>&1
