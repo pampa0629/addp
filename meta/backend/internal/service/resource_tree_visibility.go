@@ -236,11 +236,34 @@ const metadataBatchSize = 200
 // Keep the minimum number of System checks. A 200-target check costs four
 // facts reads (64+64+64+8). Pack 192 where possible and use the spare slots
 // in the earliest checks only when needed to avoid adding a System call.
-func expandedFileBatches(targets []plugin.EngineCatalogPath) [][]plugin.EngineCatalogPath {
+func expandedFileBatchSizes(total int) []int {
 	const aligned = metadataBatchSize - metadataBatchSize%authorizationfacts.MaxAuthorizationFactsQueryItems
+	count := (total + metadataBatchSize - 1) / metadataBatchSize
+	if count < 2 || total >= (count-1)*metadataBatchSize+aligned {
+		sizes := make([]int, count)
+		remaining := total
+		for i := range sizes {
+			sizes[i] = min(remaining, metadataBatchSize)
+			remaining -= sizes[i]
+		}
+		return sizes
+	}
+	extra := max(0, total-count*aligned)
+	sizes := make([]int, count)
+	remaining := total
+	for i := range sizes {
+		add := min(extra, metadataBatchSize-aligned)
+		sizes[i] = min(remaining, aligned+add)
+		extra -= add
+		remaining -= sizes[i]
+	}
+	return sizes
+}
+
+func expandedFileBatches(targets []plugin.EngineCatalogPath) [][]plugin.EngineCatalogPath {
 	batches := slices.Collect(slices.Chunk(targets, metadataBatchSize))
 	count := len(batches)
-	if count < 2 || len(targets) >= (count-1)*metadataBatchSize+aligned {
+	if count < 2 {
 		return batches
 	}
 	// Invalid or shared fingerprints can change per-check validation or
@@ -253,11 +276,8 @@ func expandedFileBatches(targets []plugin.EngineCatalogPath) [][]plugin.EngineCa
 		}
 		seen[fp] = struct{}{}
 	}
-	extra := max(0, len(targets)-count*aligned)
-	for i := range batches {
-		add := min(extra, metadataBatchSize-aligned)
-		size := min(len(targets), aligned+add)
-		extra -= add
+	offsets := expandedFileBatchSizes(len(targets))
+	for i, size := range offsets {
 		batches[i] = targets[:size:size]
 		targets = targets[size:]
 	}
