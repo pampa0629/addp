@@ -438,6 +438,43 @@ def build_registration_only(files: list[str]) -> bool:
     return bool(inputs.intersection(files)) and set(files) <= inputs | {DEPLOYMENT_GUIDE}
 
 
+LOCAL_OCEANBASE_VM_FILES = frozenset({
+    "Makefile",
+    "docs/spec/testing/CI与交付规范.md",
+    "scripts/test/platform-oceanbase-cluster.sh",
+    "scripts/test/platform-oceanbase-local-vm-package.sh",
+    "scripts/test/platform-oceanbase-local-vm.sh",
+    "scripts/test/platform-oceanbase-local-vm_test.py",
+})
+
+
+def local_oceanbase_vm_only(repository: Path, files: list[str], base: str, head: str) -> bool:
+    """Recognize the offline OceanBase fallback without widening product CI."""
+    if not set(files) <= LOCAL_OCEANBASE_VM_FILES or not any(
+        path.startswith("scripts/test/platform-oceanbase-local-vm") for path in files
+    ):
+        return False
+    if "Makefile" not in files:
+        return True
+    diff = subprocess.check_output(
+        ["git", "diff", "--unified=0", base, head, "--", "Makefile"],
+        cwd=repository, text=True,
+    )
+    changed = {
+        line for line in diff.splitlines()
+        if line.startswith(("+", "-")) and not line.startswith(("+++", "---"))
+    }
+    allowed = {
+        "+.PHONY: test-platform-oceanbase-cluster test-platform-oceanbase-cluster-runner test-platform-oceanbase-local-vm-runner",
+        "-.PHONY: test-platform-oceanbase-cluster test-platform-oceanbase-cluster-runner",
+        "+test-platform-oceanbase-local-vm-runner: ## 验证本机 Linux VM OceanBase 备用入口的参数和清理契约",
+        "+\t@bash -n scripts/test/platform-oceanbase-local-vm.sh scripts/test/platform-oceanbase-local-vm-package.sh",
+        "+\t@python3 -m unittest scripts/test/platform-oceanbase-local-vm_test.py",
+        "+",
+    }
+    return changed <= allowed
+
+
 def book_only(files: list[str]) -> bool:
     return bool(files) and all(path.startswith(BOOKS_ROOT) for path in files)
 
@@ -1106,6 +1143,10 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
             platform_checks = "documentation"
         elif build_registration_only(files) or standalone_package_only(repository, files, base, head):
             platform_checks = "build-registration"
+        elif local_oceanbase_vm_only(repository, files, base, head):
+            # The fallback is a local-only helper. Validate its shell, unit tests,
+            # and registration without allocating the full hosted platform matrix.
+            platform_checks = "preflight"
         elif book_only(files):
             scope = "documentation"
             platform_checks = "book"
