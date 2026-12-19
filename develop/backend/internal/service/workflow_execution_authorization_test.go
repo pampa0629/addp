@@ -257,3 +257,56 @@ func TestPrepareWorkflowParentAuthorizationRequiresCurrentClaimIdentity(t *testi
 		t.Fatal("invalid claim reached IAM")
 	}
 }
+
+func TestPrepareWorkflowParentAuthorizationCarriesExistingTableWriteScope(t *testing.T) {
+	parentID, executionID := uuid.New(), uuid.New()
+	lease := commonExecution.Lease{ExecutionID: executionID.String(), TenantID: 7, Attempt: 1, Owner: "owner", Token: uuid.NewString()}
+	var captured commonClient.IssueExecutionAuthorizationFromExecutionRequest
+	system := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/system/runtime/execution-authorizations" || r.Header.Get("Authorization") != "Bearer addp_at_service" {
+			t.Errorf("authorization did not use the dedicated service")
+		}
+		if err := json.NewDecoder(r.Body).Decode(&captured); err != nil {
+			t.Fatal(err)
+		}
+		_ = json.NewEncoder(w).Encode(commonClient.IssuedExecutionAuthorization{
+			ID: "82", ExecutionID: captured.ExecutionID, Audience: captured.Audience,
+			Accesses: captured.Accesses, ExpiresAt: time.Now().Add(time.Minute),
+			ActorPrincipalID: "11", TenantID: "7", TenantMembershipID: "12", IssuedAuthorizationVersion: "4",
+		})
+	}))
+	t.Cleanup(system.Close)
+
+	discovery := newWorkflowValidationTestService(t)
+	discovery.listWorkflowOperators = func(context.Context, *commonModels.Engine) ([]commonModels.OperatorDescriptor, error) {
+		return []commonModels.OperatorDescriptor{
+			{ID: "load", Name: "load", EngineType: "geopython_workflow", ExecutionModes: []string{"workflow"}, Effects: []string{"read"}, Parameters: []commonModels.ParameterDescriptor{{Name: "connection_info"}, {Name: "schema"}, {Name: "table"}, {Name: "path"}}},
+			{ID: "save", Name: "save", EngineType: "geopython_workflow", ExecutionModes: []string{"workflow"}, Effects: []string{"write"}, Parameters: []commonModels.ParameterDescriptor{{Name: "connection_info"}, {Name: "schema"}, {Name: "table"}, {Name: "path"}, {Name: "mode"}}},
+		}, nil
+	}
+	executor := &DevExecutor{
+		operatorDiscovery: discovery,
+		sqlEngine:         NewSQLEngineService(&config.Config{}, commonClient.NewSystemServiceClient(system.URL, staticServiceTokenSource("addp_at_service"), system.Client()), nil),
+	}
+	task := &models.DevTask{
+		DevType: "workflow", Timeout: 30, ExecutionConfig: models.DevTaskContent{"engine_id": float64(12)},
+		Content: models.DevTaskContent{"workflow_definition": map[string]interface{}{"tasks": []interface{}{
+			map[string]interface{}{"id": "load", "operator": "load", "params": map[string]interface{}{"locator": "addp://engine/12/path/public/source?type=table"}},
+			map[string]interface{}{"id": "save", "operator": "save", "depends_on": []interface{}{"load"}, "params": map[string]interface{}{"input_df": map[string]interface{}{"$ref": "load"}, "target_parent_locator": "addp://engine/13/path/analytics?type=schema", "target_name": "result"}},
+		}}},
+	}
+	issued, err := executor.prepareWorkflowExecutionAuthorizationFromExecution(t.Context(), task, 7, parentID, executionID, lease)
+	if err != nil {
+		t.Fatalf("prepareWorkflowExecutionAuthorizationFromExecution() error = %v", err)
+	}
+	if issued == nil || issued.AuthorizationID != 82 {
+		t.Fatalf("issued authorization = %#v", issued)
+	}
+	wantAccesses := []commonClient.ExecutionEngineAccessScope{
+		{EngineID: "12", Effects: []string{"read", "write"}},
+		{EngineID: "13", Effects: []string{"write"}},
+	}
+	if !reflect.DeepEqual(captured.Accesses, wantAccesses) {
+		t.Fatalf("accesses = %#v, want %#v", captured.Accesses, wantAccesses)
+	}
+}

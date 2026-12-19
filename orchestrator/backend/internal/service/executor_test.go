@@ -298,6 +298,56 @@ func TestExecuteWithTaskProviderUsesTenantServiceBearer(t *testing.T) {
 	assert.Equal(t, "Bearer addp_at_orchestrator", statusAuthorization)
 }
 
+func TestExecuteScheduledDevelopWorkflowWithTableWriteUsesTaskProviderPath(t *testing.T) {
+	var executePayload map[string]interface{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/develop/task-provider/tasks/workflow/42/execute" {
+			http.NotFound(w, r)
+			return
+		}
+		if err := json.NewDecoder(r.Body).Decode(&executePayload); err != nil {
+			t.Fatal(err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusAccepted)
+		_ = json.NewEncoder(w).Encode(map[string]string{"execution_id": "develop-child"})
+	}))
+	defer server.Close()
+
+	contract := `{"type":"object","properties":{"target_locator":{"type":"string"},"write_mode":{"type":"string","enum":["append","overwrite"]}},"additionalProperties":false}`
+	executor := &Executor{
+		taskProviderResolver: taskProviderResolverWithProvider(&commonModels.TaskProvider{
+			ModuleName: "develop", Backends: taskProviderBackendsForTest(server.URL), Available: true,
+			TaskProviderDeclaration: commonModels.TaskProviderDeclaration{
+				TaskExecuteEndpoint: "/api/v1/develop/task-provider/tasks/{task_type}/{id}/execute",
+				TaskStatusEndpoint:  "/api/v1/develop/task-provider/executions/{execution_id}",
+				Capabilities:        jsonStringPtr(taskCapabilitiesForTest("workflow", false, contract)),
+			},
+		}, contract),
+		serviceTokens: commonClient.ServiceTokenProviderFunc(func(context.Context, uint) (string, error) {
+			return "addp_at_orchestrator", nil
+		}),
+	}
+
+	ctx := submissionLeaseForTest(t, executor)
+	result, err := executor.submitTaskProviderStep(ctx,
+		&models.Step{Provider: "develop", TaskType: "workflow", TaskID: 42, Timeout: 10},
+		map[string]interface{}{
+			"target_locator": "addp://engine/8/path/public/roads_buffer?type=table",
+			"write_mode":     "append",
+		}, time.Now(), "parent-exec", "scheduled", 7)
+
+	assert.NoError(t, err)
+	assert.Equal(t, "running", result.Status)
+	assert.Equal(t, "scheduled", executePayload["trigger_type"])
+	assert.Equal(t, "orchestrator", executePayload["source"])
+	assert.Equal(t, "parent-exec", executePayload["parent_execution_id"])
+	assert.Equal(t, map[string]interface{}{
+		"target_locator": "addp://engine/8/path/public/roads_buffer?type=table",
+		"write_mode":     "append",
+	}, executePayload["parameters"])
+}
+
 func TestExecuteWithTaskProviderForwardsScheduledExistingResultActionWithoutOwnerScheduleFields(t *testing.T) {
 	var executePayload map[string]interface{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
