@@ -60,6 +60,8 @@ Transfer 运行审批的合法状态检查收到 Owner 正式 `expired` 时，�
 
 Transfer 决定请求失败时，Agent 只按公开契约中的 HTTP 状态与稳定错误码展示安全的本地化原因：`409 + approval_request_mismatch` 表示审批请求／任务配置不匹配，`410 + approval_expired` 表示本次审批已过期。两者均不得被通用失败提示遮蔽；未知码、状态与码不符、网络错误或非法响应仍使用通用失败，不直接显示任意 Owner 正文，也不解析本地化文案。错误展示不改变 Owner 或 Agent Interaction 状态，不隐藏卡片、不额外发起检查、resume、业务重试、重新申请或启动；共享客户端既有 401 认证刷新流程保持。用户单独检查审批状态是另一操作；随后读到 pending 或 expired，不能倒推前一次决定的拒绝原因。原始拒绝码缺失的现场必须保留证据缺口，受控浏览器反例不能替代该现场验收。
 
+运行错误统一使用 `error_source + error_code` 归因。Agent 只把自身维护的双语安全提示写入公开 `RUN_ERROR`、AgentRun 和 AgentRunStep 的 `error_message`，不保存或展示 owner 原始正文、异常堆栈或网络响应正文。`client_disconnected`、`inference_upstream_unavailable` 和可确认未产生业务副作用的运行错误可提供显式“重试”入口；业务条件不满足、owner 调用失败、结果不明和运行进程丢失只提供“查看过程”或“重新发起”提示。所有恢复动作均由用户显式触发，不自动调用 Tool、resume、业务重试或启动。
+
 ### 3.3 检查点与步骤
 
 语义检查点 Schema 固定为 `addp.agent-checkpoint/v1`，只保存已经观察和用户确认的紧凑事实，不保存模型私有状态、Token、完整 Tool 结果或审批 payload。检查点最大 256 KiB。
