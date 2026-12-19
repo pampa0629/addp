@@ -652,6 +652,22 @@ class SelectModuleGateTest(unittest.TestCase):
             self.assertTrue(MODULE.select_module(self.repository, "agent", env)[0])
             self.assertFalse(MODULE.select_module(self.repository, "common", env)[0])
 
+    def test_release_audit_is_independent_of_other_gate_inputs(self):
+        selection = {
+            "outputs": {
+                "audit": "${{ steps.audit.outputs.run }}",
+                "common": "${{ steps.common.outputs.run }}",
+            },
+            "steps": [
+                {"id": "audit", "name": "Select release workflow audit", "env": {"ADDP_CI_EVENT": "push"},
+                 "run": 'bash scripts/ci/select-gate-by-paths.sh "Release audit" \' .github/workflows/release-and-t2-gates.yml\' \'scripts/test/workflow-security-gate.py\''},
+                {"id": "common", "name": "Select Common", "env": {"ADDP_CI_EVENT": "push"},
+                 "run": "python3 scripts/ci/select-module-gate.py --module common"},
+            ],
+        }
+        scoped = MODULE.selection_inputs(selection, {"common"})
+        self.assertEqual(["common"], [step["id"] for step in scoped["steps"]])
+
     def test_selects_only_affected_module(self) -> None:
         environment = self.commit("sample/backend/main.go")
         self.assertEqual(

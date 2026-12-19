@@ -569,6 +569,9 @@ def selection_inputs(selection: dict, consumer_outputs: set[str], *, execution_i
             r"(?: --t2-gate [a-z0-9-]+(?: --(?:isolated-plugin-inputs|t2-execution-inputs|t2-inputs-only|t2-case [a-z0-9-]+(?: --t2-execution-inputs)?))?"
             r"(?: --runtime-engine-messages(?: [a-z0-9_-]+)*)?)?)", command,
         )
+        ordinary_selector = ordinary_selector or command.startswith(
+            'bash scripts/ci/select-gate-by-paths.sh "Release audit" '
+        )
         if execution_inputs and command.startswith("[4,") and step.get("env", {}).get("ADDP_CI_OUTPUT_KEY", "run") == "run":
             # Psych stores a literal block as [4, content]. A plain invocation
             # of the shared path selector writes only its own run output.
