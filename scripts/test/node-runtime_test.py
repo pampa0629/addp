@@ -286,6 +286,15 @@ printf '%s\n' "$ADDP_TEST_NODE_VERSION"
         self.assertIn('node-version-file: .node-version', action)
         self.assertLess(action.index('node-runtime.sh'), action.index('run: npm ci'))
 
+    def test_platform_gate_reuses_only_the_workflow_preparation(self):
+        make = (ROOT / 'Makefile').read_text()
+        workflow = (ROOT / '.github/workflows/platform-ci.yml').read_text()
+        self.assertIn('ADDP_PLATFORM_PREPARED: "true"', workflow)
+        self.assertIn('if [ "$${ADDP_PLATFORM_PREPARED:-}" = true ]', make)
+        self.assertIn('$(MAKE) test-node-runtime;', make)
+        self.assertIn('$(MAKE) test-dev-environment;', make)
+        self.assertLess(workflow.index('ADDP_PLATFORM_PREPARED'), workflow.index('run: make test-platform-checks'))
+
 
 if __name__ == '__main__':
     unittest.main()
