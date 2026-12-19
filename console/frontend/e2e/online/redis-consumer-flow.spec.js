@@ -1,7 +1,6 @@
 import { expect, request, test } from '@playwright/test'
 import { writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { prepareEngineRescan } from './meta-engine-scan.js'
 import { identity, json, login } from './transfer-browser-support.js'
 
 function required(name) {
@@ -42,13 +41,22 @@ test('Redis live catalog and scan converge to keyspace contents and native previ
     const catalog = await json(await catalogResponse, 'Meta UI live System catalog')
     expect(catalog.nodes.map(node => node.name).sort()).toEqual(['keyspace'])
     await expect(meta.locator('.right-panel .el-table__body-wrapper tr')).toHaveCount(1)
-    const confirm = await prepareEngineRescan(meta, 'Hosted Redis')
+    const scanEntry = meta.locator('.right-panel .el-table__body-wrapper tr').filter({ hasText: 'keyspace' })
+      .getByTestId('scan-catalog-entry')
+    await scanEntry.click()
+    const scopeDialog = meta.getByRole('dialog', { name: /^(确认扫描范围与深度|Confirm scan scope and depth)$/i })
+    await expect(scopeDialog).toBeVisible()
+    await expect(scopeDialog).toContainText('Hosted Redis')
+    await expect(scopeDialog).toContainText('keyspace')
+    await expect(scopeDialog.getByRole('radio', { name: /^(基础扫描|Basic Scan)/i })).toBeChecked()
+    const confirm = scopeDialog.getByRole('button', { name: /^(确认并开始扫描|Confirm and start scan)$/i })
     const [submitted] = await Promise.all([
       page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/meta/scan/run/manual' && response.request().method() === 'POST'),
       confirm.click()
     ])
     expect(submitted.request().postDataJSON()).toEqual({
-      engine_id: expected.engine_id, scan_depth: 'basic', force: true, trigger_type: 'manual', source: 'meta'
+      engine_id: expected.engine_id, scan_depth: 'basic', force: true, trigger_type: 'manual', source: 'meta',
+      targets: [`addp://engine/${expected.engine_id}/path/keyspace?type=keyspace`]
     })
     const scan = await json(submitted, 'Meta UI manual scan')
     expect(scan.execution_id).toBeTruthy()
