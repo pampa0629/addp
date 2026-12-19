@@ -140,3 +140,34 @@ func TestClickHouseDeploymentRequiresDistinctEndpointAndInstance(t *testing.T) {
 		}
 	}
 }
+
+func TestStarRocksDeploymentRequiresPinnedFECertificate(t *testing.T) {
+	source := Source{Catalog: "sr", EngineID: 14, Version: 2, EngineType: "starrocks",
+		Host: "starrocks", Port: 9030, Database: "default_catalog", User: "registered", JDBCHost: "starrocks", JDBCUser: "reader",
+		ServerCertificateSHA256: "d168a31e5f3e9ee531bdcb7a645f55ff0385d2ee4074936e5e826987caddd613"}
+	read := func(s Source) (*Deployment, error) {
+		t.Helper()
+		raw, err := json.Marshal([]Source{s})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ReadDeployment(raw)
+	}
+	deployment, err := read(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := deployment.Source(Table{"sr", "default_catalog", "orders"}); !ok || got != source {
+		t.Fatalf("StarRocks binding changed: %+v", got)
+	}
+	if _, ok := deployment.Source(Table{"sr", "other_catalog", "orders"}); ok {
+		t.Fatal("different StarRocks database admitted")
+	}
+	for _, bad := range []string{"", "not-a-fingerprint", "000000000000000000000000000000000000000000000000000000000000000g"} {
+		other := source
+		other.ServerCertificateSHA256 = bad
+		if _, err := read(other); err == nil {
+			t.Fatalf("invalid StarRocks certificate fingerprint admitted: %q", bad)
+		}
+	}
+}

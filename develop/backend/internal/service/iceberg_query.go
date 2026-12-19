@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"regexp"
 	"slices"
 	"strconv"
@@ -13,6 +14,8 @@ import (
 	"github.com/addp/develop/backend/internal/models"
 )
 
+var errIcebergQueryUnsupported = plugin.NewQueryError(plugin.QueryErrorCodeIcebergQueryUnsupported, errors.New("Iceberg query supports one table, SELECT *, and optional LIMIT only"))
+
 // This is the complete language executed by the fixed single-table reader.
 // Match the whole statement before deriving its sole read target.
 const icebergQuotedIdentifier = "\"(?:[^\"]|\"\")+\"|`(?:[^`]|``)+`"
@@ -23,18 +26,18 @@ var icebergSelect = regexp.MustCompile(`(?is)^\s*select\s+\*\s+from\s+((?:` + ic
 func icebergQueryParts(query, audience string) ([]string, int, error) {
 	match := icebergSelect.FindStringSubmatch(query)
 	if match == nil {
-		return nil, 0, plugin.ErrQueryReadSetUnresolved
+		return nil, 0, errIcebergQueryUnsupported
 	}
 	quote := "\""
 	if audience == "spark" {
 		quote = "`"
 	} else if audience != "duckdb" {
-		return nil, 0, plugin.ErrQueryReadSetUnresolved
+		return nil, 0, errIcebergQueryUnsupported
 	}
 	var names []string
 	for _, token := range icebergIdentifier.FindAllString(match[1], -1) {
 		if token[:1] != quote {
-			return nil, 0, plugin.ErrQueryReadSetUnresolved
+			return nil, 0, errIcebergQueryUnsupported
 		}
 		names = append(names, strings.ReplaceAll(token[1:len(token)-1], quote+quote, quote))
 	}
@@ -42,7 +45,7 @@ func icebergQueryParts(query, audience string) ([]string, int, error) {
 	if match[2] != "" {
 		n, err := strconv.Atoi(match[2])
 		if err != nil {
-			return nil, 0, plugin.ErrQueryReadSetUnresolved
+			return nil, 0, errIcebergQueryUnsupported
 		}
 		limit = n
 	}
@@ -59,7 +62,10 @@ type icebergQuery struct {
 func prepareIcebergQuery(sql string, limit int, frozen *models.FederatedQueryBinding, binding *federatedquery.ExecutionBinding) (plugin.PreparedFederatedQuery, error) {
 	names, requested, err := icebergQueryParts(sql, binding.Audience)
 	table := frozen.Iceberg
-	if err != nil || len(table.Target.Segments) != len(names) || names[0] != table.Alias || !slices.Equal(frozen.SourceEngineIDs, []uint{table.Target.EngineID}) {
+	if err != nil {
+		return nil, err
+	}
+	if len(table.Target.Segments) != len(names) || names[0] != table.Alias || !slices.Equal(frozen.SourceEngineIDs, []uint{table.Target.EngineID}) {
 		return nil, plugin.ErrQueryReadSetUnresolved
 	}
 	for i, segment := range table.Target.Segments[1:] {

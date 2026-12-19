@@ -107,6 +107,8 @@ bash business/scripts/restart.sh -trino
 
 **ClickHouse 只接入满足[联邦读取条件](../docs/spec/providers/查询运行与联邦执行.md#联邦查询准备与保护读取计划)的专用实例。** 保留 System 登记的原生端口 `port`，通过该端口执行 `SELECT serverUUID()`，将结果写入该项的 `server_uuid`。另填不同的 HTTP 端口 `jdbc_port`。例如 `jdbc_port` 为 8123，目录配置使用 `connector.name=clickhouse` 和 `connection-url=jdbc:clickhouse://clickhouse:8123/default`。主机和数据库与清单一致，主机只用小写字母、数字、点和短横线，库名使用小写字母、数字和下划线且不能以数字开头。镜像启动和 Worker 读取时均通过 JDBC 核对实例 UUID。
 
+**StarRocks 只接入启用 FE TLS 的专用只读实例。** StarRocks 使用 MySQL 协议，来源清单中的 `engine_type` 仍填 `starrocks`，原生 `port` 填 FE 的 MySQL 端口（通常为 9030），目录配置使用 `connector.name=mysql` 和 `jdbc:mysql://.../<数据库>`。清单另填 FE 叶证书 DER SHA-256 `server_certificate_sha256`，目录中放与 `catalog` 同名的 PKCS#12 信任库 `<catalog>.p12`，使用空密码并只包含批准的 FE 证书。JDBC URL 固定 `sslMode=VERIFY_IDENTITY`、该信任库路径和空密码。启动器先校验证书主机名及指纹，再用同一 URL 核对数据库和只读账号；表 ID、分片 ID 不作为实例身份。替换同名 StarRocks 实例或证书后，启动在任何业务表读取前失败。普通账号无法读取 `SHOW FRONTENDS` 时，不得用集群管理权限绕过这项校验。
+
 为 `jdbc_user` 固定 `readonly=1`，仅授予所需业务表和 `system` 库中 `tables`、`databases`、`columns`、`user_directories`、`grants`、`row_policies` 的 SELECT，须能完整核对全实例授权。服务期间禁止热更配置、切换实例或执行集群 DDL。普通可改表的 Business ClickHouse 保持原状，不能直接作为此类来源。
 
 镜像启动时逐项核对连接器、JDBC 主机、显式端口和专用账号。PostgreSQL 还核对 JDBC 地址中的数据库。MySQL 的 JDBC 地址连接服务，镜像以原登记库名选择数据库，Develop 在每次表读取回调中核对数据库名。实际登录得到的数据库须与登记一致，账号须与 `jdbc_user` 一致。核对成功的 catalog 配置复制到容器私有的内存目录，协调器从该目录加载，并在回调地址中携带清单摘要。名称、描述、能力刷新和连接池策略不影响来源批准。迁移时连接版本初始化为当时的登记版本，既有过期批准须重新核对。来源连接版本变化后，System 拒绝旧版本的查询授权观察，部署者应按当前登记更新清单并重新部署。只改 JDBC 目的地并保留原清单时，镜像拒绝启动。

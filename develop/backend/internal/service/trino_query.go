@@ -142,7 +142,7 @@ func newTrinoQuery(plan *trino.Prepared, targetID uint, targetVersion int64, sou
 			return nil, plugin.ErrQueryReadSetUnresolved
 		}
 		term := "schema"
-		if source.EngineType == "mysql" || source.EngineType == "clickhouse" {
+		if source.EngineType == "mysql" || source.EngineType == "clickhouse" || source.EngineType == "starrocks" {
 			term = "database"
 		}
 		paths = append(paths, plugin.TabularItemPath(source.EngineID, term, item.Table.Schema, item.Table.Name))
