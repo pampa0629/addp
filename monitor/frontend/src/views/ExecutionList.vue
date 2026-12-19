@@ -619,6 +619,7 @@ let executionListRefreshTimer = null
 let executionDetailRefreshTimer = null
 let executionListRefreshInFlight = false
 let executionDetailRefreshInFlight = false
+let pendingListRouteKey = ''
 let executionListRequestToken = 0
 let detailRequestToken = 0
 const executionTreeProps = {
@@ -1025,7 +1026,16 @@ function syncListRoute() {
   }
   if (pagination.value.page !== 1) query.page = String(pagination.value.page)
   if (pagination.value.page_size !== 20) query.page_size = String(pagination.value.page_size)
+  pendingListRouteKey = new URLSearchParams(query).toString()
   void router.replace({ path: route.path, query })
+}
+
+function listRouteKey(query) {
+  return new URLSearchParams(
+    Object.entries(query || {})
+      .filter(([, value]) => hasValue(firstQueryValue(value)))
+      .map(([key, value]) => [key, String(firstQueryValue(value))])
+  ).toString()
 }
 
 function applyFilters(options = {}) {
@@ -1177,6 +1187,11 @@ function findExecutionTreeNodeByID(node, executionID) {
 
 function handleExecutionTreeNodeClick(node) {
   currentExecution.value = node.execution
+  // Move the refresh identity with the selected node before the route watcher
+  // starts loading the same UUID. This prevents an in-flight parent refresh
+  // from replacing the child detail during the handoff.
+  openedExecutionID.value = node.execution.execution_id
+  detailRequestToken += 1
   void router.replace({
     path: route.path,
     query: { ...route.query, execution_id: node.execution.execution_id }
@@ -1432,6 +1447,12 @@ watch(
 watch(
   () => route.query,
   query => {
+    const routeKey = listRouteKey(query)
+    if (pendingListRouteKey && routeKey === pendingListRouteKey) {
+      pendingListRouteKey = ''
+      return
+    }
+    pendingListRouteKey = ''
     if (applyQueryFilters(query)) {
       filterInput.submit()
     }
