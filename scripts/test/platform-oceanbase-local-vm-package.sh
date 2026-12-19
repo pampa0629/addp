@@ -7,6 +7,11 @@ package=${1:?package directory}
 product_source=${ADDP_OCEANBASE_VM_PRODUCT_DIR:-}
 model3d_image_ref=${ADDP_OCEANBASE_VM_MODEL3D_IMAGE_REF:-addp/model3d-workflow:linux-arm64-zlib-20261219}
 model3d_image_digest=${ADDP_OCEANBASE_VM_MODEL3D_IMAGE_DIGEST:-sha256:0f37d1a4a53b8ebb7d7b2e8749fbf73c1ed0f2ab65c331c01304993dae0fc9f8}
+redis_image=${ADDP_OCEANBASE_VM_REDIS_IMAGE:-redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe}
+meili_image=${ADDP_OCEANBASE_VM_MEILI_IMAGE:-getmeili/meilisearch:v1.54.3@sha256:e68913ab7d6f5b159529e472cfd362ce3c741fafd3c127961b2142abbe41b3c9}
+rustfs_image=${ADDP_OCEANBASE_VM_RUSTFS_IMAGE:-rustfs/rustfs:1.0.5@sha256:b81d16a90ee25bd9511280127ca1471788c6e874cf0f0da759645f46b2dc1d74}
+source_postgres_image=${ADDP_OCEANBASE_VM_SOURCE_POSTGRES_IMAGE:-public.ecr.aws/docker/library/postgres:15@sha256:74e110c41804365e3915fcc09d5e7a1eff50161aaa94d5da0e58e0cd75ae509c}
+odp_image=${ADDP_OCEANBASE_VM_ODP_IMAGE:-ghcr.io/oceanbase/obproxy-ce:4.4.1.0-1@sha256:e54b71bebc837fcda3f3d15cfb601e72d906a344cbb75d9af59ae77d1a51ed3c}
 image_ref=${ADDP_OCEANBASE_VM_IMAGE_REF:-oceanbase/oceanbase-ce:4.4.2-lts}
 image_digest=${ADDP_OCEANBASE_VM_IMAGE_DIGEST:-sha256:eaa2c3b3513fa21e4a658f197c1deb93c9d6b6eb742cfa5ef0f085f82b9cec54}
 builder=${ADDP_OCEANBASE_VM_GO_IMAGE:-golang:1.24.2-bookworm@sha256:79390b5e5af9ee6e7b1173ee3eac7fadf6751a545297672916b59bfa0ecf6f71}
@@ -26,13 +31,16 @@ command -v docker >/dev/null || { echo 'docker is required' >&2; exit 2; }
 docker image inspect "$image_ref" >/dev/null || { echo "image is not loaded: $image_ref" >&2; exit 2; }
 docker image inspect "$builder" >/dev/null || { echo "builder is not loaded: $builder" >&2; exit 2; }
 docker image inspect "$model3d_image_ref" >/dev/null || { echo "Model3D image is not loaded: $model3d_image_ref" >&2; exit 2; }
+for dependency in "$redis_image" "$meili_image" "$rustfs_image" "$source_postgres_image" "$odp_image"; do
+  docker image inspect "$dependency" >/dev/null || { echo "dependency image is not loaded: $dependency" >&2; exit 2; }
+done
 actual=$(docker image inspect "$image_ref" --format '{{.Id}} {{.Architecture}} {{.Os}} {{.RepoDigests}}')
 [[ "$actual" == *"$image_digest"* && "$actual" == *'arm64 linux'* ]] || { echo 'OceanBase image identity mismatch' >&2; exit 2; }
 model3d_actual=$(docker image inspect "$model3d_image_ref" --format '{{.Id}} {{.Architecture}} {{.Os}} {{.RepoDigests}}')
 [[ "$model3d_actual" == *"$model3d_image_digest"* && "$model3d_actual" == *'arm64 linux'* ]] || { echo 'Model3D image identity mismatch' >&2; exit 2; }
 git -C "$root" archive --format=tar --prefix=addp/ HEAD >"$package/harness.tar"
 docker save "$image_ref" -o "$package/oceanbase-image.tar"
-docker save "$model3d_image_ref" -o "$package/model3d-workflow-image.tar"
+docker save "$model3d_image_ref" "$redis_image" "$meili_image" "$rustfs_image" "$source_postgres_image" "$odp_image" -o "$package/model3d-workflow-image.tar"
 work=$(mktemp -d "${TMPDIR:-/tmp}/addp-oceanbase-local-vm-package.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 docker run --rm --pull never --platform linux/arm64 \
