@@ -115,7 +115,10 @@ func TestDevelopIcebergExecutionRechecksBeforeDelivery(t *testing.T) {
 	lake := commonmodels.EngineRuntimeDescriptor{ID: 11, EngineType: "iceberg_rest", Name: "lake", LifecycleState: "active", ConnectionStatus: "online", Version: 6, Capabilities: &sc}
 	execution := uuid.New()
 	tableUUID := uuid.NewString()
-	item := commonmodels.MetaItem{ID: 17, EngineID: 11, TenantID: 7, NodeID: 15, ItemType: "table", Name: "events", FullName: "a.b/events", Attributes: map[string]any{"type_info": map[string]any{"table": map[string]any{"native": map[string]any{"table_uuid": tableUUID}}}}}
+	item := commonmodels.MetaItem{ID: 17, EngineID: 11, TenantID: 7, NodeID: 15, ItemType: "table", Name: "events", FullName: "a.b/events", Attributes: map[string]any{"type_info": map[string]any{"table": map[string]any{
+		"native": map[string]any{"table_uuid": tableUUID},
+		"fields": datatype.FieldInfoPayload([]datatype.FieldInfo{{Name: "id", Type: datatype.FieldTypeBigInt, Iceberg: &datatype.IcebergFieldIdentity{TableUUID: tableUUID, FieldID: 1}}}),
+	}}}}
 	facts := commonmodels.MetaItemAncestors{Item: item, Ancestors: []commonmodels.MetaNode{{ID: 15, EngineID: 11, TenantID: 7, Name: "a.b", FullName: "a.b", NodeType: "namespace"}}}
 	checks, issues, pages := 0, 0, 0
 	stopAt := 0
