@@ -468,6 +468,8 @@ SQL
 done
 
 stage=system-http
+iam_build_image=${ADDP_TEST_OCEANBASE_BUILD_IMAGE:-golang:1.24.2-bookworm@sha256:79390b5e5af9ee6e7b1173ee3eac7fadf6751a545297672916b59bfa0ecf6f71}
+if ! docker image inspect "$iam_build_image" >/dev/null 2>&1; then docker pull --platform "linux/$arch" "$iam_build_image"; fi
 if [[ "$http_mode" == 1 || "$http_mode" == failover || "$http_mode" == odp-failover || "$meta_mode" == true ]]; then
   build_args='--services system-backend,gateway'
   if [[ "$meta_mode" == true ]]; then build_args+=',meta-backend,meta-worker'; fi

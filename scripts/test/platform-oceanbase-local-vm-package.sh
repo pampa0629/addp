@@ -40,7 +40,7 @@ model3d_actual=$(docker image inspect "$model3d_image_ref" --format '{{.Id}} {{.
 [[ "$model3d_actual" == *"$model3d_image_digest"* && "$model3d_actual" == *'arm64 linux'* ]] || { echo 'Model3D image identity mismatch' >&2; exit 2; }
 git -C "$root" archive --format=tar --prefix=addp/ HEAD >"$package/harness.tar"
 docker save "$image_ref" -o "$package/oceanbase-image.tar"
-docker save "$model3d_image_ref" "$redis_image" "$meili_image" "$rustfs_image" "$source_postgres_image" "$odp_image" -o "$package/model3d-workflow-image.tar"
+docker save "$model3d_image_ref" "$builder" "$redis_image" "$meili_image" "$rustfs_image" "$source_postgres_image" "$odp_image" -o "$package/model3d-workflow-image.tar"
 work=$(mktemp -d "${TMPDIR:-/tmp}/addp-oceanbase-local-vm-package.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 docker run --rm --pull never --platform linux/arm64 \
