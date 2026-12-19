@@ -34,13 +34,15 @@ def _settings(options):
     height = _number(options.get('height_m', 10), 'height_m')
     floor_height = _number(options.get('floor_height_m', 3), 'floor_height_m')
     minimum = _number(options.get('min_area_m2', 0), 'min_area_m2', positive=False)
-    strategy = options.get('height_strategy', 'attribute' if field or floors else 'fixed')
+    strategy = options.get('height_strategy', 'attribute' if field else 'floors' if floors else 'fixed')
     if strategy not in {'fixed', 'attribute', 'floors', 'footprint_heuristic'}:
         raise ValueError("Invalid height_strategy")
-    if strategy == 'footprint_heuristic' and (field or floors):
+    if strategy in {'fixed', 'footprint_heuristic'} and (field or floors):
         raise ValueError("height_strategy cannot be combined with height_field or floors_field")
-    if strategy in {'attribute', 'floors'} and not (field or floors):
-        raise ValueError("height_strategy requires its corresponding field")
+    if strategy == 'attribute' and not field:
+        raise ValueError("height_strategy=attribute requires height_field")
+    if strategy == 'floors' and not floors:
+        raise ValueError("height_strategy=floors requires floors_field")
 
     def resolve(properties):
         if field:

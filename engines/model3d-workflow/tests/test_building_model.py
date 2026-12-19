@@ -100,6 +100,9 @@ def test_footprint_heuristic_is_continuous_and_records_low_confidence(buildings)
     {"height_field": "h"}, {"height_field": "h", "floors_field": "levels"},
     {"height_m": True}, {"height_m": 0}, {"height_m": 1e-60}, {"floors_field": "h"},
     {"min_area_m2": -1}, {"min_area_m2": 69}, {"floor_height_m": float("inf")}, {"extra": 1},
+    {"height_strategy": "attribute"}, {"height_strategy": "floors"},
+    {"height_strategy": "fixed", "height_field": "h"},
+    {"height_strategy": "attribute", "floors_field": "levels"},
 ])
 def test_bad_options_missing_attributes_or_empty_output_never_publish(buildings, options):
     _, target, plan = buildings
