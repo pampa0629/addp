@@ -81,6 +81,7 @@
         "openrouter": { "name": "OpenRouter", "description": "通过统一 OpenAI 兼容接口使用多个在线模型提供方。" },
         "ollama": { "name": "Ollama", "description": "连接 Ollama 的 OpenAI 兼容接口并发现本地模型。" },
         "vllm": { "name": "vLLM", "description": "连接 vLLM OpenAI Compatible Server。" },
+        "strata": { "name": "Strata", "description": "连接本机 Strata Metal 推理服务，预置 Qwen4-35B-A3B Balanced 文本模型。" },
         "lm-studio": { "name": "LM Studio", "description": "连接 LM Studio 本地 OpenAI 兼容服务。" },
         "xinference": { "name": "Xinference", "description": "连接 Xinference OpenAI 兼容服务。" },
         "custom-openai-compatible": { "name": "自定义 OpenAI Compatible", "description": "填写自建或其他厂商的 OpenAI 兼容 Base URL。" }
