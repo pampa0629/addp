@@ -99,6 +99,13 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 [[ "$image" =~ ^oceanbase/oceanbase-ce:4[.]4[.]2-lts@sha256:[0-9a-f]{64}$ ]]
 if ! docker image inspect "$image" >/dev/null 2>&1; then docker pull "$image"; fi
+arch=$(docker image inspect --format '{{.Architecture}}' "$image")
+if [[ -n "${ADDP_TEST_OCEANBASE_PRECOMPILED_DIR:-}" ]]; then
+  stage=precompiled-binaries
+  for binary in oceanbase-common.test oceanbase-claim.test iam.test migration.test server.test engineaccess.test; do
+    install -m 0700 "$ADDP_TEST_OCEANBASE_PRECOMPILED_DIR/$binary" "$work/$binary"
+  done
+else
 stage=compile-common
 arch=$(docker image inspect --format '{{.Architecture}}' "$image")
 (
@@ -132,6 +139,8 @@ if [[ "$http_mode" == meta-scan ]]; then
   [[ -x "$work/service.test" ]]
 fi
 [[ -x "$work/iam.test" && -x "$work/migration.test" && -x "$work/server.test" ]]
+fi
+[[ -x "$work/oceanbase-common.test" && -x "$work/oceanbase-claim.test" && -x "$work/iam.test" && -x "$work/migration.test" && -x "$work/server.test" && -x "$work/engineaccess.test" ]]
 
 stage=bootstrap
 network=$(docker network create --internal --label "$label" "$name")
