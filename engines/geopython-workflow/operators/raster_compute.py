@@ -3470,6 +3470,22 @@ def _focal_box_sum(block, size):
     return result
 
 
+def _focal_square_extrema(values, valid, cx, cy, shape, window_size, method):
+    """Reduce a square window through a strided view without copying planes."""
+    fill = np.inf if method == 'min' else -np.inf
+    bounded = np.where(valid, values, fill)
+    required_y = cy + shape[0] + window_size - 1
+    required_x = cx + shape[1] + window_size - 1
+    extra_y = max(0, required_y - bounded.shape[0])
+    extra_x = max(0, required_x - bounded.shape[1])
+    if extra_y or extra_x:
+        bounded = np.pad(bounded, ((0, extra_y), (0, extra_x)), constant_values=fill)
+    windows = np.lib.stride_tricks.sliding_window_view(bounded, (window_size, window_size))
+    window = windows[cy:cy+shape[0], cx:cx+shape[1]]
+    reduce = np.min if method == 'min' else np.max
+    return reduce(window, axis=(-2, -1))
+
+
 def _focal_kernel_sum(block, cx, cy, shape, terms):
     """Group equal integer coefficients without changing the selected offsets."""
     height, width = shape
@@ -3715,6 +3731,8 @@ def raster_focal_statistics(input_raster, band, window_size=_FOCAL_WINDOW_UNSET,
                 if reduce_method in ('weighted_mean', 'weighted_stddev', 'weighted_sum'):
                     result = _focal_weighted_values(values, valid, cx, cy, center.shape, window_size, kernel_units, center_valid,
                                                     method=reduce_method, weight_scale=weight_scale)
+                elif reduce_method in ('min', 'max') and window_type == 'square_pixels':
+                    result = _focal_square_extrema(values, valid, cx - radius, cy - radius, center.shape, window_size, reduce_method)
                 elif reduce_method in ('min', 'max'):
                     result = np.full(center.shape, np.inf if reduce_method == 'min' else -np.inf)
                     reduce = np.minimum if reduce_method == 'min' else np.maximum
