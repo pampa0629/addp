@@ -92,6 +92,8 @@ func queryFailureDiagnostic(code, message string, cause error) *commonExecution.
 		reason = "relation_binding_invalid"
 	case "develop.query.relation_compile_failed":
 		stage, reason = "preparation", "query_template_invalid"
+	case string(plugin.QueryErrorCodeIcebergQueryUnsupported):
+		stage, reason = "preparation", string(plugin.QueryErrorCodeIcebergQueryUnsupported)
 	case "develop.query.source_invalid", "develop.query.parent_invalid", "develop.query.execution_invalid", "develop.query.engine_invalid":
 	default:
 		stage, reason = "execution", "query_failed"
