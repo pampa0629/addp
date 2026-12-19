@@ -48,7 +48,7 @@ from authorization_permissions_generated import (
 )
 from database import AsyncSessionLocal, get_db
 from middleware.auth import require_permissions
-from i18n import clarification_text_error, workspace_message
+from i18n import clarification_text_error, run_error_message, workspace_message
 from models.interaction import Interaction
 from models.message import Message
 from models.run import AgentRun
@@ -655,8 +655,11 @@ async def chat(request: Request, body: AgentRunInput, db: AsyncSession = Depends
 
                 if event.kind == "run_failed":
                     # 失败由 Runtime 边界确定，不再让模型决定是否换路或宣称成功。
-                    error_message = str(event.payload["message"])[:1000]
+                    raw_message = str(event.payload.get("message") or "")
                     error_code = str(event.payload["error_code"])
+                    if error_code == "runtime_exception" and raw_message.startswith("inference_upstream_unavailable:"):
+                        error_code = "inference_upstream_unavailable"
+                    error_message = run_error_message(request.headers.get("accept-language", "zh-cn"), error_code)
                     if not text_started:
                         yield await emit(TextMessageStartEvent(message_id=assistant_message_id, role="assistant"))
                     delta = ("\n\n" if full_text else "") + error_message
@@ -758,11 +761,10 @@ async def chat(request: Request, body: AgentRunInput, db: AsyncSession = Depends
                                     ),
                                     error_source=event.payload.get("error_source"),
                                     error_code=event.payload.get("error_code"),
-                                    error_message=(
-                                        str(event.payload.get("content") or "")
-                                        if event.payload.get("is_error")
-                                        else None
-                                    ),
+                                    error_message=(run_error_message(
+                                        request.headers.get("accept-language", "zh-cn"),
+                                        event.payload.get("error_code"),
+                                    ) if event.payload.get("is_error") else None),
                                 )
                     yield await emit(
                         ToolCallResultEvent(
@@ -970,6 +972,8 @@ async def chat(request: Request, body: AgentRunInput, db: AsyncSession = Depends
                 body.run_id,
                 type(exc).__name__,
             )
+            error_code = "client_disconnected" if client_disconnected else "runtime_exception"
+            error_message = run_error_message(request.headers.get("accept-language", "zh-cn"), error_code)
             async with AsyncSessionLocal() as run_db:
                 async with run_db.begin():
                     run = (await run_db.execute(select(AgentRun).where(
@@ -981,16 +985,13 @@ async def chat(request: Request, body: AgentRunInput, db: AsyncSession = Depends
                         agent_run_id=agent_run_id,
                         status="failed",
                         error_source="client" if client_disconnected else "runtime",
-                        error_code="client_disconnected" if client_disconnected else "runtime_exception",
-                        error_message=str(exc),
+                        error_code=error_code,
+                        error_message=error_message,
                     )
             failed_state = await emit(StateSnapshotEvent(snapshot={
                 "sessionId": session_id, "agentRunId": str(agent_run_id), "status": "failed",
             }))
-            failed_event = await emit(RunErrorEvent(
-                message="客户端流连接已断开，请重试该 AgentRun" if client_disconnected else "智能体运行失败",
-                code="ClientDisconnected" if client_disconnected else type(exc).__name__,
-            ))
+            failed_event = await emit(RunErrorEvent(message=error_message, code=error_code))
             invocation_finished = True
             yield failed_state
             yield failed_event
