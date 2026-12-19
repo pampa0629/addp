@@ -492,7 +492,7 @@ if [[ "$http_mode" == 1 || "$http_mode" == failover || "$http_mode" == odp-failo
   http_user_suffix=@addp_platform
   if [[ "$http_mode" == odp-failover || "$meta_mode" == true ]]; then
     stage=system-http-odp
-    odp_image=ghcr.io/oceanbase/obproxy-ce:4.4.1.0-1@sha256:e54b71bebc837fcda3f3d15cfb601e72d906a344cbb75d9af59ae77d1a51ed3c
+    odp_image=${ADDP_TEST_OCEANBASE_ODP_IMAGE:-ghcr.io/oceanbase/obproxy-ce:4.4.1.0-1@sha256:e54b71bebc837fcda3f3d15cfb601e72d906a344cbb75d9af59ae77d1a51ed3c}
     if ! docker image inspect "$odp_image" >/dev/null 2>&1; then docker pull "$odp_image"; fi
     proxyro_password=$(openssl rand -hex 24)
     {
@@ -524,7 +524,7 @@ if [[ "$http_mode" == 1 || "$http_mode" == failover || "$http_mode" == odp-failo
   fi
 
   stage=system-http
-  redis_image=$(docker compose --env-file /dev/null -f "$root/scripts/test/docker-compose.system-infra-configuration-t2.yml" config --no-interpolate --images redis)
+  redis_image=${ADDP_TEST_OCEANBASE_REDIS_IMAGE:-$(docker compose --env-file /dev/null -f "$root/scripts/test/docker-compose.system-infra-configuration-t2.yml" config --no-interpolate --images redis)}
   if ! docker image inspect "$redis_image" >/dev/null 2>&1; then docker pull "$redis_image"; fi
   redis_password=$(openssl rand -hex 24)
   manager_redis_password=$(openssl rand -hex 24)
@@ -622,8 +622,8 @@ SQL
   fi
   if [[ "$http_mode" == manager-search ]]; then
     stage=manager-search-infra
-    meili_image=$(awk '/image: getmeili\/meilisearch:/ {print $2}' "$root/docker-compose.infra.yml")
-    objectstore_image=$(awk '/image: rustfs\/rustfs:/ {print $2}' "$root/scripts/infra/rustfs-platform.yml")
+    meili_image=${ADDP_TEST_OCEANBASE_MEILI_IMAGE:-$(awk '/image: getmeili\/meilisearch:/ {print $2}' "$root/docker-compose.infra.yml")}
+    objectstore_image=${ADDP_TEST_OCEANBASE_RUSTFS_IMAGE:-$(awk '/image: rustfs\/rustfs:/ {print $2}' "$root/scripts/infra/rustfs-platform.yml")}
     for dependency in "$meili_image" "$objectstore_image"; do
       if ! docker image inspect "$dependency" >/dev/null 2>&1; then docker pull "$dependency"; fi
     done
@@ -807,7 +807,7 @@ WRAPPER
       --env-file "$credentials/meta.env" -v "$product:/release:ro" "$iam_build_image" /release/meta-worker)
 
     stage=meta-source
-    source_image=public.ecr.aws/docker/library/postgres:15@sha256:74e110c41804365e3915fcc09d5e7a1eff50161aaa94d5da0e58e0cd75ae509c
+    source_image=${ADDP_TEST_OCEANBASE_SOURCE_POSTGRES_IMAGE:-public.ecr.aws/docker/library/postgres:15@sha256:74e110c41804365e3915fcc09d5e7a1eff50161aaa94d5da0e58e0cd75ae509c}
     if ! docker image inspect "$source_image" >/dev/null 2>&1; then docker pull "$source_image"; fi
     source_password=$(openssl rand -hex 24)
     POSTGRES_PASSWORD="$(openssl rand -hex 24)" docker run -d --pull never --label "$label" --network "$network" \

@@ -54,6 +54,11 @@ fi
 vm_docker() { limactl shell "$name" sudo docker "$@"; }
 vm_docker load <"$image_tar" >"$evidence/image-load.log"
 vm_docker load <"$model3d_image_tar" >"$evidence/model3d-image-load.log"
+vm_docker tag sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe addp-oceanbase/redis:fixed
+vm_docker tag sha256:e68913ab7d6f5b159529e472cfd362ce3c741fafd3c127961b2142abbe41b3c9 addp-oceanbase/meilisearch:fixed
+vm_docker tag sha256:b81d16a90ee25bd9511280127ca1471788c6e874cf0f0da759645f46b2dc1d74 addp-oceanbase/rustfs:fixed
+vm_docker tag sha256:74e110c41804365e3915fcc09d5e7a1eff50161aaa94d5da0e58e0cd75ae509c addp-oceanbase/postgres:fixed
+vm_docker tag sha256:e54b71bebc837fcda3f3d15cfb601e72d906a344cbb75d9af59ae77d1a51ed3c addp-oceanbase/obproxy:fixed
 actual=$(vm_docker image inspect "$image_ref" --format '{{.Id}} {{.Architecture}} {{.Os}} {{.RepoDigests}}')
 printf '%s\n' "$actual" >"$evidence/image-inspect.txt"
 [[ "$actual" == *"sha256:eaa2c3b3513fa21e4a658f197c1deb93c9d6b6eb742cfa5ef0f085f82b9cec54"* ]] || fail 'loaded image digest does not match fixed OceanBase digest'
@@ -77,6 +82,11 @@ export ADDP_TEST_OCEANBASE_HARNESS_ROOT=/opt/addp-oceanbase-harness
 export ADDP_TEST_OCEANBASE_PRODUCT_DIR=/opt/addp-oceanbase-product
 export ADDP_TEST_OCEANBASE_SYSTEM_HTTP=${ADDP_OCEANBASE_VM_HTTP_MODE:-manager-search}
 export ADDP_TEST_OCEANBASE_MODEL3D_IMAGE=${ADDP_OCEANBASE_VM_MODEL3D_IMAGE_REF:-addp/model3d-workflow:linux-arm64-zlib-20261219}
+export ADDP_TEST_OCEANBASE_REDIS_IMAGE=addp-oceanbase/redis:fixed
+export ADDP_TEST_OCEANBASE_MEILI_IMAGE=addp-oceanbase/meilisearch:fixed
+export ADDP_TEST_OCEANBASE_RUSTFS_IMAGE=addp-oceanbase/rustfs:fixed
+export ADDP_TEST_OCEANBASE_SOURCE_POSTGRES_IMAGE=addp-oceanbase/postgres:fixed
+export ADDP_TEST_OCEANBASE_ODP_IMAGE=addp-oceanbase/obproxy:fixed
 bash /opt/addp-oceanbase-harness/scripts/test/platform-oceanbase-cluster.sh
 VM_RUN
 limactl shell "$name" sudo cp /tmp/addp-oceanbase-platform.*/* "$evidence/" 2>/dev/null || true

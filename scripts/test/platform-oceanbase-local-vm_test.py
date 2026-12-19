@@ -36,6 +36,8 @@ class PlatformOceanBaseLocalVMTest(unittest.TestCase):
         self.assertIn('ADDP_TEST_OCEANBASE_HARNESS_ROOT=/opt/addp-oceanbase-harness', vm)
         self.assertIn('model3d-workflow-image.tar', source)
         self.assertIn('ADDP_TEST_OCEANBASE_SYSTEM_HTTP=${ADDP_OCEANBASE_VM_HTTP_MODE:-manager-search}', vm)
+        for image in ('ADDP_TEST_OCEANBASE_REDIS_IMAGE', 'ADDP_TEST_OCEANBASE_MEILI_IMAGE', 'ADDP_TEST_OCEANBASE_RUSTFS_IMAGE', 'ADDP_TEST_OCEANBASE_SOURCE_POSTGRES_IMAGE', 'ADDP_TEST_OCEANBASE_ODP_IMAGE'):
+            self.assertIn(image, vm)
 
 if __name__ == "__main__":
     unittest.main()
