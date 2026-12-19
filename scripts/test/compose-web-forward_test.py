@@ -58,7 +58,7 @@ class WebForwardTest(unittest.IsolatedAsyncioTestCase):
         self.assertCountEqual([tag for tag, _, _ in clients], [b"0", b"1", b"2"] * 2)
         self.assertEqual([t.active for t in self.pool], [2, 2, 2])
         for i, (_, reader, writer) in enumerate(clients):
-            payload = bytes([i]) * 70000
+            payload = bytes([i]) * (2 * 1024 * 1024 + 70000)
             writer.write(payload)
             writer.write_eof()
             self.assertEqual(await asyncio.wait_for(reader.read(), 3), payload)
