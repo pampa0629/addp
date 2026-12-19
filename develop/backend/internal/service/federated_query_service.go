@@ -167,7 +167,7 @@ func (s *FederatedQueryService) FreezeBinding(ctx context.Context, tenantID, sel
 	}
 	frozen := &models.FederatedQueryBinding{SchemaVersion: federatedBindingSchema, SelectedEngineID: selectedID, RuntimeEngineID: binding.Runtime.ID, Audience: binding.Audience, SourceEngineIDs: append([]uint(nil), sources...)}
 	if native != nil {
-		names, _, err := icebergQueryParts(query, binding.Audience)
+		names, projections, _, err := icebergQuerySelection(query, binding.Audience)
 		if err != nil {
 			return nil, err
 		}
@@ -185,7 +185,13 @@ func (s *FederatedQueryService) FreezeBinding(ctx context.Context, tenantID, sel
 		if err != nil {
 			return nil, err
 		}
-		frozen.Iceberg = &models.IcebergQueryTable{Target: table.NativeTarget, TableUUID: table.TableUUID, EngineVersion: descriptor.Version, Alias: names[0]}
+		frozen.Iceberg = &models.IcebergQueryTable{Target: table.NativeTarget, TableUUID: table.TableUUID, EngineVersion: descriptor.Version, Alias: names[0], IcebergFields: append([]datatype.FieldInfo(nil), table.IcebergFields...)}
+		fields, err := freezeIcebergFields(frozen.Iceberg, projections)
+		if err != nil {
+			return nil, err
+		}
+		frozen.Iceberg.Fields = fields
+		frozen.Iceberg.IcebergFields = nil
 	}
 	if err := validateFederatedBinding(frozen, selectedID); err != nil {
 		return nil, federatedBindingError(ctx)

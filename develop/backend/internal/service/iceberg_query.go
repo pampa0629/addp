@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/addp/common/client"
+	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/federatedquery"
 	"github.com/addp/develop/backend/internal/models"
@@ -21,33 +22,72 @@ var errIcebergQueryUnsupported = plugin.NewQueryError(plugin.QueryErrorCodeIcebe
 const icebergQuotedIdentifier = "\"(?:[^\"]|\"\")+\"|`(?:[^`]|``)+`"
 
 var icebergIdentifier = regexp.MustCompile(icebergQuotedIdentifier)
-var icebergSelect = regexp.MustCompile(`(?is)^\s*select\s+\*\s+from\s+((?:` + icebergQuotedIdentifier + `)(?:\s*\.\s*(?:` + icebergQuotedIdentifier + `)){2,})(?:\s+limit\s+([0-9]+))?\s*;?\s*$`)
+var icebergSelect = regexp.MustCompile(`(?is)^\s*select\s+(.+?)\s+from\s+((?:` + icebergQuotedIdentifier + `)(?:\s*\.\s*(?:` + icebergQuotedIdentifier + `)){2,})(?:\s+limit\s+([0-9]+))?\s*;?\s*$`)
 
-func icebergQueryParts(query, audience string) ([]string, int, error) {
+type icebergProjection struct {
+	Name  string
+	Alias string
+}
+
+func parseIcebergProjection(raw, quote string) (icebergProjection, error) {
+	parts := regexp.MustCompile(`(?is)^(` + icebergQuotedIdentifier + `)(?:\s+as\s+(` + icebergQuotedIdentifier + `))?$`).FindStringSubmatch(strings.TrimSpace(raw))
+	if parts == nil || parts[1][:1] != quote || (parts[2] != "" && parts[2][:1] != quote) {
+		return icebergProjection{}, errIcebergQueryUnsupported
+	}
+	name := strings.ReplaceAll(parts[1][1:len(parts[1])-1], quote+quote, quote)
+	alias := ""
+	if parts[2] != "" {
+		alias = strings.ReplaceAll(parts[2][1:len(parts[2])-1], quote+quote, quote)
+	}
+	return icebergProjection{Name: name, Alias: alias}, nil
+}
+
+func icebergQuerySelection(query, audience string) ([]string, []icebergProjection, int, error) {
 	match := icebergSelect.FindStringSubmatch(query)
 	if match == nil {
-		return nil, 0, errIcebergQueryUnsupported
+		return nil, nil, 0, errIcebergQueryUnsupported
 	}
-	quote := "\""
+	quote := `"`
 	if audience == "spark" {
 		quote = "`"
 	} else if audience != "duckdb" {
-		return nil, 0, errIcebergQueryUnsupported
+		return nil, nil, 0, errIcebergQueryUnsupported
 	}
-	var names []string
-	for _, token := range icebergIdentifier.FindAllString(match[1], -1) {
+	names := make([]string, 0)
+	for _, token := range icebergIdentifier.FindAllString(match[2], -1) {
 		if token[:1] != quote {
-			return nil, 0, errIcebergQueryUnsupported
+			return nil, nil, 0, errIcebergQueryUnsupported
 		}
 		names = append(names, strings.ReplaceAll(token[1:len(token)-1], quote+quote, quote))
 	}
-	limit := -1
-	if match[2] != "" {
-		n, err := strconv.Atoi(match[2])
-		if err != nil {
-			return nil, 0, errIcebergQueryUnsupported
+	projectionText := strings.TrimSpace(match[1])
+	projections := make([]icebergProjection, 0)
+	if projectionText == "*" {
+		projections = append(projections, icebergProjection{})
+	} else {
+		for _, raw := range strings.Split(projectionText, ",") {
+			projection, err := parseIcebergProjection(raw, quote)
+			if err != nil {
+				return nil, nil, 0, err
+			}
+			projections = append(projections, projection)
 		}
-		limit = n
+	}
+	limit := -1
+	if match[3] != "" {
+		var err error
+		limit, err = strconv.Atoi(match[3])
+		if err != nil {
+			return nil, nil, 0, errIcebergQueryUnsupported
+		}
+	}
+	return names, projections, limit, nil
+}
+
+func icebergQueryParts(query, audience string) ([]string, int, error) {
+	names, projections, limit, err := icebergQuerySelection(query, audience)
+	if err != nil || len(projections) != 1 || projections[0].Name != "" || projections[0].Alias != "" {
+		return nil, 0, errIcebergQueryUnsupported
 	}
 	return names, limit, nil
 }
@@ -60,7 +100,7 @@ type icebergQuery struct {
 }
 
 func prepareIcebergQuery(sql string, limit int, frozen *models.FederatedQueryBinding, binding *federatedquery.ExecutionBinding) (plugin.PreparedFederatedQuery, error) {
-	names, requested, err := icebergQueryParts(sql, binding.Audience)
+	names, projections, requested, err := icebergQuerySelection(sql, binding.Audience)
 	table := frozen.Iceberg
 	if err != nil {
 		return nil, err
@@ -80,7 +120,83 @@ func prepareIcebergQuery(sql string, limit int, frozen *models.FederatedQueryBin
 	if binding.TargetEngineID != 0 {
 		versions[binding.TargetEngineID] = strconv.FormatInt(binding.Target.Version, 10)
 	}
+	fields, err := selectFrozenIcebergFields(table, projections)
+	if err != nil {
+		return nil, err
+	}
+	table = cloneIcebergTable(table)
+	table.Fields = fields
 	return &icebergQuery{table: table, versions: versions, limit: limit}, nil
+}
+
+func cloneIcebergTable(table *models.IcebergQueryTable) *models.IcebergQueryTable {
+	copy := *table
+	copy.Fields = append([]datatype.IcebergReadField(nil), table.Fields...)
+	return &copy
+}
+
+func freezeIcebergFields(table *models.IcebergQueryTable, projections []icebergProjection) ([]datatype.IcebergReadField, error) {
+	if len(table.IcebergFields) == 0 {
+		return nil, errIcebergQueryUnsupported
+	}
+	if len(projections) == 1 && projections[0].Name == "" {
+		projections = make([]icebergProjection, 0, len(table.IcebergFields))
+		for _, field := range table.IcebergFields {
+			projections = append(projections, icebergProjection{Name: field.Name})
+		}
+	}
+	byName := make(map[string]datatype.FieldInfo, len(table.IcebergFields))
+	for _, field := range table.IcebergFields {
+		if field.Iceberg == nil || field.Iceberg.TableUUID != table.TableUUID || field.Name == "" {
+			return nil, errIcebergQueryUnsupported
+		}
+		byName[field.Name] = field
+	}
+	result := make([]datatype.IcebergReadField, 0, len(projections))
+	seen := make(map[string]struct{}, len(projections))
+	for _, projection := range projections {
+		field, ok := byName[projection.Name]
+		if !ok || projection.Alias != "" && projection.Alias == projection.Name {
+			return nil, errIcebergQueryUnsupported
+		}
+		if _, exists := seen[field.Name]; exists {
+			return nil, errIcebergQueryUnsupported
+		}
+		seen[field.Name] = struct{}{}
+		result = append(result, datatype.IcebergReadField{TableUUID: table.TableUUID, FieldID: field.Iceberg.FieldID, Name: field.Name, Type: field.Type, Nullable: field.Nullable, Alias: projection.Alias})
+	}
+	return result, nil
+}
+
+func selectFrozenIcebergFields(table *models.IcebergQueryTable, projections []icebergProjection) ([]datatype.IcebergReadField, error) {
+	if table == nil || len(table.Fields) == 0 || table.TableUUID == "" {
+		return nil, errIcebergQueryUnsupported
+	}
+	if len(projections) == 1 && projections[0].Name == "" {
+		return append([]datatype.IcebergReadField(nil), table.Fields...), nil
+	}
+	byName := make(map[string]datatype.IcebergReadField, len(table.Fields))
+	for _, field := range table.Fields {
+		if field.TableUUID != table.TableUUID || field.FieldID <= 0 || field.Name == "" {
+			return nil, errIcebergQueryUnsupported
+		}
+		byName[field.Name] = field
+	}
+	result := make([]datatype.IcebergReadField, 0, len(projections))
+	seen := make(map[string]struct{}, len(projections))
+	for _, projection := range projections {
+		field, ok := byName[projection.Name]
+		if !ok || projection.Alias != "" && projection.Alias == projection.Name {
+			return nil, errIcebergQueryUnsupported
+		}
+		if _, exists := seen[field.Name]; exists {
+			return nil, errIcebergQueryUnsupported
+		}
+		seen[field.Name] = struct{}{}
+		field.Alias = projection.Alias
+		result = append(result, field)
+	}
+	return result, nil
 }
 func (q *icebergQuery) Analysis(context.Context) (*plugin.QueryAnalysis, error) {
 	return plugin.NewQueryAnalysis("sql", plugin.QuerySchemaCoverageUnknown)
