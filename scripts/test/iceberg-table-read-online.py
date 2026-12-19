@@ -1013,11 +1013,13 @@ def observe_field_projections(applicant, sample):
         before = private("lease-count").stat().st_size
         evidence[name] = {}
         for kind, projection in (("alias", "phone AS contact"), ("expression", "length(phone) AS digits")):
-            reply = applicant.request("POST", FIELD_EXECUTIONS, (400, 500), {
+            reply = applicant.request("POST", FIELD_EXECUTIONS, (422,), {
                 "dev_type": "query", "trigger_type": "manual", "execution_config": {"engine_id": engine},
                 "content": {"query_type": "sql", "query": f"SELECT {projection} FROM {relation}"},
             })
-            check(reply.payload == {"error": "query read set unresolved"} and
+            check(set(reply.payload) == {"error", "error_code"} and
+                  reply.payload.get("error_code") == "iceberg_query_unsupported" and
+                  "Iceberg" in reply.payload.get("error", "") and
                   private("lease-count").stat().st_size == before, "unexpected Iceberg projection response")
             evidence[name][kind] = dict(http=reply.status, unresolved=True, leases=0)
     return evidence

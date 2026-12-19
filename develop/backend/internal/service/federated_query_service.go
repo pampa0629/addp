@@ -168,7 +168,10 @@ func (s *FederatedQueryService) FreezeBinding(ctx context.Context, tenantID, sel
 	frozen := &models.FederatedQueryBinding{SchemaVersion: federatedBindingSchema, SelectedEngineID: selectedID, RuntimeEngineID: binding.Runtime.ID, Audience: binding.Audience, SourceEngineIDs: append([]uint(nil), sources...)}
 	if native != nil {
 		names, _, err := icebergQueryParts(query, binding.Audience)
-		if err != nil || names[0] != federatedquery.SanitizeIdentifier(native.Name) {
+		if err != nil {
+			return nil, err
+		}
+		if names[0] != federatedquery.SanitizeIdentifier(native.Name) {
 			return nil, plugin.ErrQueryReadSetUnresolved
 		}
 		descriptor, err := s.systemClient.WithTenantID(tenantID).GetEngineRuntimeDescriptor(ctx, native.ID)

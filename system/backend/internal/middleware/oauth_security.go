@@ -71,7 +71,7 @@ func ResolveOAuthSecurityAudit(c *gin.Context) OAuthSecurityAudit {
 }
 
 func IsOAuthSecurityPath(path string) bool {
-	return strings.HasPrefix(path, "/api/v1/system/oauth/")
+	return strings.HasPrefix(path, "/api/v1/system/oauth/") || path == "/api/v1/system/login"
 }
 
 func oauthFailureEvent(path string) string {
@@ -88,6 +88,8 @@ func oauthFailureEvent(path string) string {
 		return "oauth.token.failed"
 	case strings.HasSuffix(path, "/revoke"):
 		return "oauth.token.revoke_ignored"
+	case path == "/api/v1/system/login":
+		return "iam.authentication.failed"
 	default:
 		return "oauth.request.failed"
 	}
@@ -113,12 +115,12 @@ func newOAuthRateLimitMiddleware(client redisv9.Scripter, limit int64, keyGetter
 	middleware, err := commonratelimit.RedisFixedWindowMiddleware(client, commonratelimit.RedisFixedWindowOptions{
 		Prefix: "addp:oauth:rate", Period: time.Minute, Limit: limit, KeyGetter: keyGetter,
 		OnLimitReached: func(c *gin.Context, _ int64) {
-			SetOAuthSecurityAudit(c, "oauth.rate_limit.exceeded", "rejected", oauthRequestClientID(c), c.PostForm("grant_type"), "", c.PostForm("scope"), "temporarily_unavailable")
+			SetOAuthSecurityAudit(c, rateLimitEvent(c, "exceeded"), "rejected", oauthRequestClientID(c), c.PostForm("grant_type"), "", c.PostForm("scope"), "temporarily_unavailable")
 			c.JSON(http.StatusTooManyRequests, gin.H{"error": "temporarily_unavailable"})
 			c.Abort()
 		},
 		OnUnavailable: func(c *gin.Context, _ error) {
-			SetOAuthSecurityAudit(c, "oauth.rate_limit.unavailable", "failed", oauthRequestClientID(c), c.PostForm("grant_type"), "", c.PostForm("scope"), "temporarily_unavailable")
+			SetOAuthSecurityAudit(c, rateLimitEvent(c, "unavailable"), "failed", oauthRequestClientID(c), c.PostForm("grant_type"), "", c.PostForm("scope"), "temporarily_unavailable")
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "temporarily_unavailable"})
 			c.Abort()
 		},
@@ -159,4 +161,11 @@ func oauthRequestClientID(c *gin.Context) string {
 		return ""
 	}
 	return strings.TrimSpace(request.ClientID)
+}
+
+func rateLimitEvent(c *gin.Context, suffix string) string {
+	if c.Request.URL.Path == "/api/v1/system/login" {
+		return "iam.login.rate_limit." + suffix
+	}
+	return "oauth.rate_limit." + suffix
 }

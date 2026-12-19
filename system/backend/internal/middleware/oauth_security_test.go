@@ -15,6 +15,59 @@ import (
 	redisv9 "github.com/redis/go-redis/v9"
 )
 
+func TestLoginRateLimitPreservesJSONAndReturns429(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	redisServer := miniredis.RunT(t)
+	client := redisv9.NewClient(&redisv9.Options{Addr: redisServer.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	router := gin.New()
+	router.POST("/api/v1/system/login", OAuthPublicRateLimitMiddleware(client, 1), func(c *gin.Context) {
+		var request struct {
+			Username string `json:"username"`
+			Password string `json:"password"`
+		}
+		if err := c.ShouldBindJSON(&request); err != nil || request.Username != "alice" || request.Password != "secret" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "body_lost"})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"next_action": "session_issued"})
+	})
+	body := []byte(`{"username":"alice","password":"secret"}`)
+	firstRequest := httptest.NewRequest(http.MethodPost, "/api/v1/system/login", bytes.NewReader(body))
+	firstRequest.Header.Set("Content-Type", "application/json")
+	firstResponse := httptest.NewRecorder()
+	router.ServeHTTP(firstResponse, firstRequest)
+	first := firstResponse
+	if first.Code != http.StatusOK {
+		t.Fatalf("first status = %d, body = %s", first.Code, first.Body.String())
+	}
+	secondRequest := httptest.NewRequest(http.MethodPost, "/api/v1/system/login", bytes.NewReader(body))
+	secondRequest.Header.Set("Content-Type", "application/json")
+	secondResponse := httptest.NewRecorder()
+	router.ServeHTTP(secondResponse, secondRequest)
+	second := secondResponse
+	if second.Code != http.StatusTooManyRequests || !strings.Contains(second.Body.String(), `"error":"temporarily_unavailable"`) {
+		t.Fatalf("second response = %d %s", second.Code, second.Body.String())
+	}
+	if second.Header().Get("Retry-After") == "" {
+		t.Fatal("missing Retry-After")
+	}
+}
+
+func TestLoginRateLimitFailsClosedWithoutRedis(t *testing.T) {
+	router := gin.New()
+	router.POST("/api/v1/system/login", OAuthPublicRateLimitMiddleware(nil, 60), func(c *gin.Context) {
+		c.Status(http.StatusOK)
+	})
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/system/login", strings.NewReader(`{"username":"alice","password":"secret"}`))
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, request)
+	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"error":"temporarily_unavailable"`) {
+		t.Fatalf("response = %d %s", response.Code, response.Body.String())
+	}
+}
+
 func TestOAuthUserRateLimitPreservesJSONAndReturnsOAuth429(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	redisServer := miniredis.RunT(t)

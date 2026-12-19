@@ -125,12 +125,15 @@ class IcebergHostedTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, ADDP_ONLINE_SECRET_DIR=directory):
             runner.private("lease-count").touch()
             def post(method, path, expected, body):
-                return SimpleNamespace(status=500, payload=payload)
+                return SimpleNamespace(status=422, payload=payload)
             sample = {"duck": 8, "cluster": 17}
             user = SimpleNamespace(request=post)
-            payload = {"error": "query read set unresolved"}
+            payload = {"error": "Iceberg queries currently support only a single table", "error_code": "iceberg_query_unsupported"}
             self.assertEqual(len(runner.observe_field_projections(user, sample)), 2)
-            for payload in ({"error": "service unavailable"}, dict(payload, execution_id="unexpected")):
+            for bad in ({"error": "service unavailable", "error_code": "service_unavailable"}, dict(payload, execution_id="unexpected")):
+                def bad_post(method, path, expected, body, bad=bad):
+                    return SimpleNamespace(status=422, payload=bad)
+                user = SimpleNamespace(request=bad_post)
                 with self.assertRaises(RuntimeError):
                     runner.observe_field_projections(user, sample)
 

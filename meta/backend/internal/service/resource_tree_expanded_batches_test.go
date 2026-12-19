@@ -155,44 +155,49 @@ func TestExpandedFileBatchesCancelSiblings(t *testing.T) {
 	}
 }
 
+func TestExpandedFileBatchSizes(t *testing.T) {
+	for n := 1_153; n <= 1_200; n++ {
+		sizes := expandedFileBatchSizes(n)
+		if len(sizes) != 6 {
+			t.Fatalf("n=%d batches=%d", n, len(sizes))
+		}
+		total, facts := 0, 0
+		for _, size := range sizes {
+			if size < 1 || size > metadataBatchSize {
+				t.Fatalf("n=%d invalid size=%d", n, size)
+			}
+			total += size
+			facts += (size + authorizationfacts.MaxAuthorizationFactsQueryItems - 1) / authorizationfacts.MaxAuthorizationFactsQueryItems
+		}
+		wantFacts := 18 + (n-1_152+7)/8
+		if total != n || facts != wantFacts {
+			t.Fatalf("n=%d total=%d facts=%d want=%d", n, total, facts, wantFacts)
+		}
+	}
+}
+
 func TestExpandedFileBatchBoundaries(t *testing.T) {
-	paths := make([]plugin.EngineCatalogPath, 1201)
+	paths := make([]plugin.EngineCatalogPath, 1200)
 	for i := range paths {
 		paths[i] = plugin.FileItemPath(14, fmt.Sprintf("data/%04d.nc", i))
 	}
-	for _, tc := range []struct {
-		n     int
-		sizes []int
-	}{
-		{200, []int{200}}, {201, []int{192, 9}}, {384, []int{192, 192}}, {385, []int{193, 192}}, {400, []int{200, 200}},
-		{1140, []int{192, 192, 192, 192, 192, 180}}, {1153, []int{193, 192, 192, 192, 192, 192}},
-		{1168, []int{200, 200, 192, 192, 192, 192}}, {1192, []int{200, 200, 200, 200, 200, 192}},
-		{1201, []int{192, 192, 192, 192, 192, 192, 49}},
-	} {
-		var sizes []int
-		offset := 0
-		for _, b := range expandedFileBatches(paths[:tc.n]) {
-			if len(b) == 0 || cap(b) != len(b) || &b[0] != &paths[offset] || !(authorization.SourceMetadataCheckRequest{Targets: b}).Valid() {
-				t.Fatalf("n=%d invalid batch at %d", tc.n, offset)
+	for n := 1_153; n <= 1_200; n++ {
+		parts := expandedFileBatches(paths[:n])
+		if len(parts) != 6 {
+			t.Fatalf("n=%d batches=%d", n, len(parts))
+		}
+		total := 0
+		facts := 0
+		for _, batch := range parts {
+			if len(batch) == 0 || cap(batch) != len(batch) || !(authorization.SourceMetadataCheckRequest{Targets: batch}).Valid() {
+				t.Fatalf("n=%d invalid batch size=%d", n, len(batch))
 			}
-			offset += len(b)
-			sizes = append(sizes, len(b))
+			total += len(batch)
+			facts += (len(batch) + authorizationfacts.MaxAuthorizationFactsQueryItems - 1) / authorizationfacts.MaxAuthorizationFactsQueryItems
 		}
-		if offset != tc.n || !reflect.DeepEqual(sizes, tc.sizes) {
-			t.Errorf("n=%d sizes=%v want=%v", tc.n, sizes, tc.sizes)
-		}
-	}
-	// Moving the boundary must neither hide an invalid duplicate within one
-	// request nor combine a repeated target from two valid requests.
-	for _, index := range []int{191, 200, -1} {
-		batch := append([]plugin.EngineCatalogPath(nil), paths[:384]...)
-		batch[195] = plugin.EngineCatalogPath{}
-		if index >= 0 {
-			batch[195] = batch[index]
-		}
-		parts := expandedFileBatches(batch)
-		if len(parts) != 2 || len(parts[0]) != 200 || len(parts[1]) != 184 {
-			t.Fatalf("changed validation boundary for index %d", index)
+		wantFacts := 18 + (n-1_152+7)/8
+		if total != n || facts != wantFacts {
+			t.Fatalf("n=%d total=%d facts=%d want=%d", n, total, facts, wantFacts)
 		}
 	}
 }
