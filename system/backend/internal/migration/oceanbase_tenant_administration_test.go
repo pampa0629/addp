@@ -193,9 +193,8 @@ func TestOceanBaseTenantRoleRevocation(t *testing.T) {
 		t.Fatalf("revoke finished before the first transaction committed: %v", err)
 	case <-time.After(300 * time.Millisecond):
 	}
-	if err := runtime[2].Transaction(func(tx *gorm.DB) error { return revoke(tx, 3, 20) }); err != nil {
-		t.Fatalf("unrelated tenant revocation: %v", err)
-	}
+	// Tenant 2 must remain writable while the two administrators of tenant 1 contend.
+	checkAuthorizationVisibility(t, runtime[0], runtime[2])
 	if err := first.Commit().Error; err != nil {
 		t.Fatal(err)
 	}

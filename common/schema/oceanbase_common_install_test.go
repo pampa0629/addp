@@ -119,6 +119,16 @@ func TestOceanBaseCommonRuntime(t *testing.T) {
 	if err := execution.AppendBoundedEvent(ctx, db, *lease, execution.EventInput{Kind: "started"}); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("read_consistency", func(t *testing.T) {
+		peer := os.Getenv("ADDP_TEST_OB_SECOND")
+		if peer == "" || peer == os.Getenv("ADDP_MYSQL_HOST") {
+			t.Fatal("read consistency requires a different OBServer")
+		}
+		t.Setenv("ADDP_MYSQL_HOST", peer)
+		writer, err := bootstrap.OpenPlatformRuntime(database.Config{}, "common", &gorm.Config{Logger: logger.Discard})
+		writer = checkOceanBaseCommonConnection(t, writer, err)
+		schema.CheckExecutionReadConsistency(t, db, writer)
+	})
 	var kind string
 	var entries int
 	if err := db.Raw(`SELECT JSON_TYPE(counters), JSON_LENGTH(counters) FROM common.execution_events

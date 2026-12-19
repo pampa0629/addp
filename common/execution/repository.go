@@ -162,65 +162,48 @@ func (r *TaskExecutionRepository) ListChildrenByParentExecutionID(ctx context.Co
 
 // List 分页查询（支持多种过滤条件）
 func (r *TaskExecutionRepository) List(ctx context.Context, filter TaskExecutionFilter) ([]*TaskExecution, int64, error) {
-	query := r.buildFilterQuery(ctx, filter)
-
-	// 计算总数
 	var total int64
-	if err := query.Count(&total).Error; err != nil {
-		return nil, 0, err
+	var executions []*TaskExecution
+	read := func(tx *gorm.DB) error {
+		query := NewTaskExecutionRepository(tx).buildFilterQuery(ctx, filter)
+		if err := query.Count(&total).Error; err != nil {
+			return err
+		}
+		return query.Order("created_at DESC, id DESC").
+			Offset((filter.Page - 1) * filter.PageSize).
+			Limit(filter.PageSize).
+			Find(&executions).Error
 	}
 
-	// 分页查询
-	var executions []*TaskExecution
-	err := query.
-		Order("created_at DESC, id DESC").
-		Offset((filter.Page - 1) * filter.PageSize).
-		Limit(filter.PageSize).
-		Find(&executions).Error
-
-	return executions, total, err
+	// Monitor 已持有整次观察的快照。调用方已有事务时沿用其视图及未提交写入。
+	var err error
+	if _, inTx := r.db.Statement.ConnPool.(gorm.TxCommitter); inTx {
+		err = read(r.db)
+	} else {
+		err = r.db.WithContext(ctx).Transaction(read, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	return executions, total, nil
 }
 
 // GetStatistics 获取执行统计信息
 func (r *TaskExecutionRepository) GetStatistics(ctx context.Context, filter TaskExecutionFilter) (*ExecutionStatistics, error) {
 	stats := &ExecutionStatistics{}
 
-	// 总数和状态分布
-	var statusCounts []struct {
-		Status string
-		Count  int64
-	}
-	err := r.buildFilterQuery(ctx, filter).Select("status, COUNT(*) as count").
-		Group("status").
-		Scan(&statusCounts).Error
+	// 同一次读取中状态计数与耗时必须来自同一批可见记录。
+	err := r.buildFilterQuery(ctx, filter).Select(`
+		COUNT(*) AS total,
+		COUNT(CASE WHEN status = ? THEN 1 END) AS success_count,
+		COUNT(CASE WHEN status = ? THEN 1 END) AS failed_count,
+		COUNT(CASE WHEN status = ? THEN 1 END) AS running_count,
+		COUNT(CASE WHEN status = ? THEN 1 END) AS pending_count,
+		COALESCE(AVG(execution_time_ms), 0) AS avg_execution_time_ms`,
+		ExecutionStatusSuccess, ExecutionStatusFailed, ExecutionStatusRunning, ExecutionStatusPending).
+		Scan(stats).Error
 	if err != nil {
 		return nil, err
-	}
-
-	for _, sc := range statusCounts {
-		stats.Total += sc.Count
-		switch sc.Status {
-		case ExecutionStatusSuccess:
-			stats.SuccessCount = sc.Count
-		case ExecutionStatusFailed:
-			stats.FailedCount = sc.Count
-		case ExecutionStatusRunning:
-			stats.RunningCount = sc.Count
-		case ExecutionStatusPending:
-			stats.PendingCount = sc.Count
-		}
-	}
-
-	// 平均执行时间
-	var avgTime sql.NullFloat64
-	err = r.buildFilterQuery(ctx, filter).Where("execution_time_ms IS NOT NULL").
-		Select("AVG(execution_time_ms)").
-		Scan(&avgTime).Error
-	if err != nil {
-		return nil, err
-	}
-	if avgTime.Valid {
-		stats.AvgExecutionTimeMs = avgTime.Float64
 	}
 
 	// 成功率

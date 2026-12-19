@@ -313,6 +313,9 @@ docker() {
             printf -- '--- PASS: TestOceanBaseCommonInstallation (0.01s)\\n'
             ;;
         *'-test.run ^TestOceanBaseCommonRuntime$'*)
+            if [[ "$*" == *'ADDP_TEST_OCEANBASE_COMMON_PHASE=ready'* && "$result" != SKIP_READ ]]; then
+                printf -- '    --- PASS: TestOceanBaseCommonRuntime/read_consistency (0.01s)\\n'
+            fi
             test -n "${ADDP_DATABASE_RUNTIME_PASSWORD:-}" && test -z "${ADDP_DATABASE_DEPLOY_PASSWORD:-}"
             printf -- '--- PASS: TestOceanBaseCommonRuntime (0.01s)\\n'
             if [[ "$*" == *'ADDP_TEST_OCEANBASE_COMMON_PHASE=ready'* ]]; then
@@ -345,6 +348,14 @@ docker() {
                 run = subprocess.run(["bash", "-euo", "pipefail", "-c", script + stage, "claim", ROOT, work, result],
                                      text=True, capture_output=True, env=env)
                 self.assertEqual(run.returncode == 0, result in ("PASS", "RETRY"), run.stderr)
+                if result == "PASS":
+                    with tempfile.TemporaryDirectory() as skipped:
+                        missing = subprocess.run(["bash", "-euo", "pipefail", "-c", script + stage,
+                                                  "claim", ROOT, skipped, "SKIP_READ"],
+                                                 text=True, capture_output=True, env=env)
+                        self.assertNotEqual(missing.returncode, 0)
+                        self.assertIn("--- PASS: TestOceanBaseCommonRuntime ", (Path(skipped) / "common-ready.log").read_text())
+                        self.assertFalse((Path(skipped) / "claim.log").exists())
                 system_sql = (work / "sys.sql").read_text()
                 self.assertIn("SET SESSION ob_query_timeout=100000000;", system_sql)
                 self.assertIn("module=timezone tenant='addp_platform' infile='etc/'", system_sql)
@@ -396,6 +407,7 @@ docker() {
                         self.assertNotIn("ADDP_DATABASE_RUNTIME_", call)
                     else:
                         self.assertIn("ADDP_DATABASE_RUNTIME_USER=addp_common_runtime@addp_platform", call)
+                        self.assertIn("ADDP_TEST_OB_SECOND=192.0.2.11", call)
                         self.assertNotIn("ADDP_DATABASE_DEPLOY_", call)
                         self.assertIn("ADDP_TEST_OB_SECOND=192.0.2.11", call)
                 claim, = [call for call in calls if "ADDP_TEST_OCEANBASE_CLAIM=1" in call]

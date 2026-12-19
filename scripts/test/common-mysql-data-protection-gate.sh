@@ -345,6 +345,7 @@ if [ "$test_group" = platform-execution ]; then
         grep -Fq -- "--- PASS: TestPlatformMySQLExecutionLifecycle/worker_commit_recovery/$outcome " "$WORK_DIR/platform-execution.log"
     done
     grep -q '^--- PASS: TestCleanupScanReceiptAgainstMySQL ' "$WORK_DIR/platform-execution.log"
+    grep -Fq -- '--- PASS: TestPlatformMySQLExecutionLifecycle/read_consistency ' "$WORK_DIR/platform-execution.log"
     grep -q '^--- PASS: TestExecutionRetentionAssessmentAgainstMySQL ' "$WORK_DIR/platform-execution.log"
     (cd "$ROOT_DIR/system/backend" && GOWORK=off go build -o "$WORK_DIR/system-server" ./cmd/server)
     (cd "$ROOT_DIR/manager/backend" && GOWORK=off go build -o "$WORK_DIR/manager-backend" ./cmd/server)
