@@ -353,3 +353,7 @@ make test-changed
 指定 Owner 用 `make test-module MODULE=<module>`，已提交区间用 `make test-changed BASE_REF=<ref>`。环境受限列未验项、原因及对应既有 CI。
 
 完成须同时满足：唯一标准入口且旧变量／旁路删除；Owner／层级／数据身份边界明确；本地／CI／登记／文档同步；真实执行、不借旧进程或错误环境；产物只在系统临时目录／CI Artifact，仓库无残留。
+
+### 本机 OceanBase 三节点备用验收
+
+102 或其他独占验收环境不可用时，ARM64 macOS 主机可以使用 `scripts/test/platform-oceanbase-local-vm-package.sh` 生成离线包，再用 `scripts/test/platform-oceanbase-local-vm.sh` 启动独立 Lima Linux VM。入口固定使用 8 vCPU、48 GiB 内存和 80 GiB 磁盘，关闭主机目录挂载，导入固定 OceanBase ARM64 镜像和六个预编译静态测试二进制。入口在加载镜像后核对摘要和架构，在执行三节点门禁前核对每个二进制的 SHA 清单和 ARM64 ELF 头。三节点业务断言复用 `platform-oceanbase-cluster.sh`，退出时记录 VM 内带验收标签的容器、网络和卷，并停止临时 VM。完整运行证据由 `ADDP_OCEANBASE_VM_EVIDENCE` 指定，离线包包含源码快照、镜像归档、二进制归档、`SHA256SUMS` 和 manifest。CI 只运行入口语法、输入校验和清理契约，不把 GitHub Runner 上的模拟结果计为三节点产品验收。
