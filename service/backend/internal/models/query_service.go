@@ -398,9 +398,11 @@ type QueryServiceDTO struct {
 	Endpoints map[string]string `json:"endpoints"`
 
 	// 审计
-	CreatedBy uint      `json:"created_by"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	CreatedBy         uint      `json:"created_by"`
+	CreatorSelf       bool      `json:"creator_self"`
+	AccessManagerSelf bool      `json:"access_manager_self"`
+	CreatedAt         time.Time `json:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at"`
 }
 
 func (q *QueryService) MetricPlan() *MetricSourceSnapshot {

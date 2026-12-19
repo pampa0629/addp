@@ -969,6 +969,12 @@
       "viewObject": "查看对象",
       "graphDataSummary": "图结构数据：{nodes} 个节点，{rels} 条关系",
       "viewRawGraphData": "查看原始图数据（JSON）"
+    },
+    "queryMemberAccess": {
+      "title": "成员调用权",
+      "scope": "仅允许已授权成员调用当前查询服务，不授予租户其他数据权限。",
+      "empty": "暂无已授权成员",
+      "confirm": "撤销租户成员 {id} 对当前查询服务的调用权？"
     }
   }
 }
