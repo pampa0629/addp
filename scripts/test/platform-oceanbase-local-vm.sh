@@ -9,6 +9,7 @@ evidence=${ADDP_OCEANBASE_VM_EVIDENCE:-"${TMPDIR:-/tmp}/addp-oceanbase-local-vm-
 package=${ADDP_OCEANBASE_VM_PACKAGE:-}
 image_tar=${ADDP_OCEANBASE_VM_IMAGE_TAR:-}
 binaries_tar=${ADDP_OCEANBASE_VM_BINARIES_TAR:-}
+model3d_image_tar=${ADDP_OCEANBASE_VM_MODEL3D_IMAGE_TAR:-}
 image_ref=${ADDP_OCEANBASE_VM_IMAGE_REF:-oceanbase/oceanbase-ce:4.4.2-lts}
 image_digest=${ADDP_OCEANBASE_VM_IMAGE_DIGEST:-sha256:eaa2c3b3513fa21e4a658f197c1deb93c9d6b6eb742cfa5ef0f085f82b9cec54}
 keep_vm=${ADDP_OCEANBASE_VM_KEEP:-0}
@@ -20,6 +21,7 @@ command -v limactl >/dev/null || fail 'limactl is required'
 [[ -n "$package" && -d "$package" ]] || fail 'ADDP_OCEANBASE_VM_PACKAGE must point to an unpacked package'
 [[ -n "$image_tar" && -f "$image_tar" ]] || fail 'ADDP_OCEANBASE_VM_IMAGE_TAR must point to an image archive'
 [[ -n "$binaries_tar" && -f "$binaries_tar" ]] || fail 'ADDP_OCEANBASE_VM_BINARIES_TAR must point to a binary archive'
+[[ -n "$model3d_image_tar" && -f "$model3d_image_tar" ]] || fail 'ADDP_OCEANBASE_VM_MODEL3D_IMAGE_TAR must point to a Model3D image archive'
 [[ -f "$package/SHA256SUMS" ]] || fail 'offline package is missing SHA256SUMS'
 ( cd "$package" && shasum -a 256 -c SHA256SUMS >/dev/null ) || fail 'offline package checksum verification failed'
 mkdir -m 700 -p "$evidence"
@@ -51,14 +53,19 @@ if ! limactl list --format '{{.Name}}\t{{.Status}}' | grep -q "^${name}\tRunning
 fi
 vm_docker() { limactl shell "$name" sudo docker "$@"; }
 vm_docker load <"$image_tar" >"$evidence/image-load.log"
+vm_docker load <"$model3d_image_tar" >"$evidence/model3d-image-load.log"
 actual=$(vm_docker image inspect "$image_ref" --format '{{.Id}} {{.Architecture}} {{.Os}} {{.RepoDigests}}')
 printf '%s\n' "$actual" >"$evidence/image-inspect.txt"
 [[ "$actual" == *"sha256:eaa2c3b3513fa21e4a658f197c1deb93c9d6b6eb742cfa5ef0f085f82b9cec54"* ]] || fail 'loaded image digest does not match fixed OceanBase digest'
 [[ "$actual" == *'arm64 linux'* ]] || fail 'loaded image is not linux/arm64'
+model3d_actual=$(vm_docker image inspect "${ADDP_OCEANBASE_VM_MODEL3D_IMAGE_REF:-addp/model3d-workflow:linux-arm64-zlib-20261219}" --format '{{.Id}} {{.Architecture}} {{.Os}} {{.RepoDigests}}')
+[[ "$model3d_actual" == *'sha256:0f37d1a4a53b8ebb7d7b2e8749fbf73c1ed0f2ab65c331c01304993dae0fc9f8'* && "$model3d_actual" == *'arm64 linux'* ]] || fail 'loaded Model3D image digest does not match fixed image'
 
 limactl shell "$name" sudo mkdir -m 700 -p /opt/addp-oceanbase-precompiled /opt/addp-oceanbase-harness
 limactl shell "$name" sudo tar -xzf - -C /opt/addp-oceanbase-precompiled <"$binaries_tar"
 limactl shell "$name" sudo tar -xf - -C /opt/addp-oceanbase-harness --strip-components=1 <"$package/harness.tar"
+limactl shell "$name" sudo mkdir -m 700 -p /opt/addp-oceanbase-product
+tar -cf - -C "$package/product" . | limactl shell "$name" sudo tar -xf - -C /opt/addp-oceanbase-product
 limactl shell "$name" sudo env PRECOMPILED=/opt/addp-oceanbase-precompiled bash -s >"$evidence/gate.log" 2>&1 <<'VM_RUN'
 set -euo pipefail
 for binary in oceanbase-common.test oceanbase-claim.test iam.test migration.test server.test engineaccess.test; do
@@ -66,6 +73,10 @@ for binary in oceanbase-common.test oceanbase-claim.test iam.test migration.test
   file "/opt/addp-oceanbase-precompiled/$binary" | grep -F 'ARM aarch64' >/dev/null
  done
 export ADDP_TEST_OCEANBASE_PRECOMPILED_DIR=/opt/addp-oceanbase-precompiled
+export ADDP_TEST_OCEANBASE_HARNESS_ROOT=/opt/addp-oceanbase-harness
+export ADDP_TEST_OCEANBASE_PRODUCT_DIR=/opt/addp-oceanbase-product
+export ADDP_TEST_OCEANBASE_SYSTEM_HTTP=${ADDP_OCEANBASE_VM_HTTP_MODE:-manager-search}
+export ADDP_TEST_OCEANBASE_MODEL3D_IMAGE=${ADDP_OCEANBASE_VM_MODEL3D_IMAGE_REF:-addp/model3d-workflow:linux-arm64-zlib-20261219}
 bash /opt/addp-oceanbase-harness/scripts/test/platform-oceanbase-cluster.sh
 VM_RUN
 limactl shell "$name" sudo cp /tmp/addp-oceanbase-platform.*/* "$evidence/" 2>/dev/null || true

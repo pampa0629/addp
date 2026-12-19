@@ -30,6 +30,12 @@ class PlatformOceanBaseLocalVMTest(unittest.TestCase):
         self.assertIn("binaries.tar.gz", source)
         self.assertIn("SHA256SUMS", source)
         self.assertIn("linux/arm64", source)
+        self.assertIn("product_source=${ADDP_OCEANBASE_VM_PRODUCT_DIR:-}", source)
+        vm = VM.read_text()
+        self.assertIn('ADDP_TEST_OCEANBASE_PRODUCT_DIR=/opt/addp-oceanbase-product', vm)
+        self.assertIn('ADDP_TEST_OCEANBASE_HARNESS_ROOT=/opt/addp-oceanbase-harness', vm)
+        self.assertIn('model3d-workflow-image.tar', source)
+        self.assertIn('ADDP_TEST_OCEANBASE_SYSTEM_HTTP=${ADDP_OCEANBASE_VM_HTTP_MODE:-manager-search}', vm)
 
 if __name__ == "__main__":
     unittest.main()

@@ -4,6 +4,9 @@ set -euo pipefail
 umask 077
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+if [[ -n "${ADDP_TEST_OCEANBASE_HARNESS_ROOT:-}" ]]; then
+  root=$(cd "$ADDP_TEST_OCEANBASE_HARNESS_ROOT" && pwd)
+fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/addp-oceanbase-platform.XXXXXXXX")
 echo "OceanBase evidence: $work"
 name="addp-ob-platform-${work##*.}"
@@ -31,6 +34,7 @@ tx_pid=
 http_probe_pid=
 iam_fault_node=
 http_mode=${ADDP_TEST_OCEANBASE_SYSTEM_HTTP:-0}
+product_override=${ADDP_TEST_OCEANBASE_PRODUCT_DIR:-}
 meta_mode=false
 if [[ "$http_mode" == meta-scan || "$http_mode" == manager-search ]]; then meta_mode=true; fi
 stage=image
@@ -469,9 +473,20 @@ if [[ "$http_mode" == 1 || "$http_mode" == failover || "$http_mode" == odp-failo
   if [[ "$meta_mode" == true ]]; then build_args+=',meta-backend,meta-worker'; fi
   if [[ "$http_mode" == manager-search ]]; then build_args+=',manager-backend,security-backend'; fi
   if [[ "$meta_mode" == true ]]; then build_args+=' --force'; fi
-  make -C "$root" build "BUILD_ARGS=$build_args" >"$work/http-build.log" 2>&1
-  make -C "$root" build-iam-bootstrap GOOS=linux GOARCH="$arch" >>"$work/http-build.log" 2>&1
-  product="$root/dist/release-linux-$arch"
+  if [[ -n "$product_override" ]]; then
+    product=$(cd "$product_override" && pwd)
+    [[ -x "$product/system" && -x "$product/gateway" && -x "$product/manager" &&
+      -x "$product/meta" && -x "$product/meta-worker" && -x "$product/security" &&
+      -x "$product/monitor" && -x "$product/runtime-log" && -x "$product/addp-iam-bootstrap" ]] || {
+      echo "ADDP_TEST_OCEANBASE_PRODUCT_DIR is missing a required ARM64 release binary" >&2
+      exit 2
+    }
+    printf 'product_override=%s\n' "$product" >"$work/http-build.log"
+  else
+    make -C "$root" build "BUILD_ARGS=$build_args" >"$work/http-build.log" 2>&1
+    make -C "$root" build-iam-bootstrap GOOS=linux GOARCH="$arch" >>"$work/http-build.log" 2>&1
+    product="$root/dist/release-linux-$arch"
+  fi
 
   http_sql_port=2881
   http_user_suffix=@addp_platform
