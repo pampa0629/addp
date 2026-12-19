@@ -453,9 +453,14 @@ def validate_independent_frontend_jobs(jobs: list[str]) -> list[str]:
     job = matching[0]
     scope = next((item for item in jobs if item.startswith("  platform-build-scope:\n")), "")
     conditions = re.findall(r"(?m)^    (?:needs|if|services|strategy):.*$", job)
-    if (conditions != ["    needs: platform-build-scope",
-                       "    if: needs.platform-build-scope.outputs.frontend_scope != 'backend-only'"
-                       " && needs.platform-build-scope.outputs.image_control != 'true'"]
+    allowed_conditions = ["    needs: platform-build-scope",
+                          "    if: needs.platform-build-scope.outputs.frontend_scope != 'backend-only'"
+                          " && needs.platform-build-scope.outputs.image_control != 'true'"]
+    allowed_conditions_preflight = ["    needs: platform-build-scope",
+                                    "    if: needs.platform-build-scope.outputs.frontend_scope != 'backend-only'"
+                                    " && needs.platform-build-scope.outputs.image_control != 'true'"
+                                    " && needs.platform-build-scope.outputs.platform_checks != 'preflight'"]
+    if (conditions not in (allowed_conditions, allowed_conditions_preflight)
             or "continue-on-error:" in job
             or "      frontend_scope: ${{ steps.selection.outputs.frontend_scope }}" not in scope.splitlines()
             or not re.search(r"(?ms)^        id: selection\n(?:(?!^      - ).)*?^          python3 scripts/ci/select-module-gate.py --owner-go-runners$", scope)):
