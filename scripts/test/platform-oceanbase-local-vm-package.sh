@@ -26,7 +26,7 @@ docker run --rm --pull never --platform linux/arm64 \
     go test -mod=readonly -c -tags netgo,osusergo -ldflags "-linkmode external -extldflags -static" -o /acceptance/iam.test ./internal/iam
     go test -mod=readonly -c -tags netgo,osusergo -ldflags "-linkmode external -extldflags -static" -o /acceptance/migration.test ./internal/migration
     go test -mod=readonly -c -tags netgo,osusergo -ldflags "-linkmode external -extldflags -static" -o /acceptance/server.test ./cmd/server
-    go test -mod=readonly -c -tags netgo,osusergo -ldflags "-linkmode external -extldflags -static" -o /acceptance/engineaccess.test ./internal/engineaccess' 
+    go test -mod=readonly -c -tags netgo,osusergo -ldflags "-linkmode external -extldflags -static" -o /acceptance/engineaccess.test ./internal/engineaccess'
 cd "$root/common"
 GOWORK=off GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go test -c -o "$work/oceanbase-common.test" ./schema
 GOWORK=off GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go test -c -o "$work/oceanbase-claim.test" ./execution
