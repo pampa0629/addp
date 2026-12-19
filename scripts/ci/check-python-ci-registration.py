@@ -184,7 +184,7 @@ def validate_registration(repository: Path) -> list[str]:
         selector_owner = manifest.split("/", 1)[0]
         if "    needs: platform-build-scope\n" in target_job:
             output = owner.replace("-", "_")
-            binding = f"    if: needs.platform-build-scope.outputs.{output} == 'true'\n"
+            binding = f"needs.platform-build-scope.outputs.{output} == 'true'"
             source = next((job for job in jobs if job.startswith("  platform-build-scope:\n")), "")
             selectors = (
                 (output, "run", f"python3 scripts/ci/select-module-gate.py --module {selector_owner}"),

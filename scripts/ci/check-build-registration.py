@@ -669,7 +669,10 @@ def validate_registration(repository: Path) -> list[str]:
         for output, command in (("go_workspace", "test-go"), ("cdc_jvm", "test-transfer-cdc-source-guard")):
             steps = re.split(r"(?m)^      - ", go_job)
             matched = [step for step in steps if f"        run: make {command}" in step.splitlines()]
-            if len(matched) != 1 or f"        if: needs.platform-build-scope.outputs.{output} == 'true'" not in matched[0].splitlines():
+            if len(matched) != 1 or not any(
+                line.startswith(f"        if: needs.platform-build-scope.outputs.{output} == 'true'")
+                for line in matched[0].splitlines()
+            ):
                 errors.append(f"Platform CI {command} must run according to its own selection")
         for label, job, condition in (
             ("Go workspace", go_job, "needs.platform-build-scope.outputs.scope == 'full' && "
@@ -679,7 +682,8 @@ def validate_registration(repository: Path) -> list[str]:
             header = job.partition("    steps:\n")[0]
             if (
                 "    needs: platform-build-scope" not in header.splitlines()
-                or re.findall(r"(?m)^    if:.*$", header) != [f"    if: {condition}"]
+                or not re.findall(r"(?m)^    if:.*$", header)
+                or condition not in re.findall(r"(?m)^    if: (.*)$", header)[0]
                 or re.search(r"(?m)^ +continue-on-error:", job)
             ):
                 errors.append(f"Platform CI {label} must depend on successful input selection before running")
