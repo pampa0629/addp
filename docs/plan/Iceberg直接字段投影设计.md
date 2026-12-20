@@ -96,4 +96,7 @@
 
 ## 分阶段实现
 
-第一阶段只提交公共模型、System 绑定、Meta 字段校验、Security 身份匹配和拒绝测试。第二阶段接入 DuckDB 与 Spark Runtime 的字段选择读取。第三阶段补 Manager、Develop 的 Hosted 联验，覆盖撤权、改名、删除后重建和字段保护。通过三阶段后，再单独评估过滤和计算表达式，不把它们隐式纳入直接字段投影。
+1. Develop 解析直接字段并冻结身份，保持现有全列执行边界。见 [#633](https://github.com/pampa0629/addp/pull/633) 和 [#636](https://github.com/pampa0629/addp/pull/636)。
+2. System 在签发和兑换时复核冻结字段、Meta 事实与 Security 保护结构。现阶段仅允许有序全列，缺字段、列序变化、改名及别名均不可沿用原引用。当前契约见[读取委托](../spec/addp数据安全与隐私保护实现规范.md#102-develop-当次原值结果与脱敏历史)。
+3. 接入 DuckDB 与 Spark 按原生 ID 选择字段、解析安全改名和返回字段身份。两端能约束实际输出后再开放显式选列。
+4. 统一进行 Manager、Develop Hosted 联验，覆盖撤权、改名、删除后重建和字段保护。通过后再单独评估过滤和计算表达式。

@@ -199,6 +199,9 @@ func TestDevelopIcebergExecutionRechecksBeforeDelivery(t *testing.T) {
 			if json.NewDecoder(r.Body).Decode(&req) != nil || req.TableUUID != tableUUID || req.RuntimeEngineID != 9 || req.Target.EngineID != 11 || req.Develop == nil || req.Develop.SampleCredential != "addp_at_iceberg_fixture" || req.Develop.SourceVersions["11"] != "6" || req.ExecutionID != execution.String() {
 				t.Error("wrong operation proof")
 			}
+			if len(req.FieldSelection) != 1 || req.FieldSelection[0] != (datatype.IcebergReadField{TableUUID: tableUUID, FieldID: 1, Name: "id", Type: datatype.FieldTypeBigInt}) || req.Protection != (client.IcebergProtection{ItemFingerprint: commonmodels.GenerateItemFingerprint(11, item.FullName), State: client.IcebergUnmanaged}) {
+				t.Error("missing frozen fields or owner proof")
+			}
 			issues++
 			write(client.IcebergReadReference{ExecutionID: execution.String(), Reference: "execution-bound-ref"})
 		case "/api/v1/iceberg/pages":

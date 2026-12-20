@@ -1862,7 +1862,7 @@ const docTemplatesystem = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Manager 或 Develop 以原操作证明核实精确 Grant 和表 UUID。 | Manager or Develop presents the original operation proof and current table identity.",
+                "description": "Manager 或 Develop 提交原操作证明、冻结的全列字段和本地保护事实。System 核对当前 Grant、Meta 表 UUID 和有序字段身份。 | System verifies the original operation, current Grant, Meta table UUID and ordered full schema against the owner’s frozen selection and protection facts.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1935,7 +1935,7 @@ const docTemplatesystem = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "仅固定租户的 DuckDB 或 Spark 服务身份可用一次性引用，兑换时重新核验原权限。 | Only the nominated DuckDB or Spark service may redeem the reference after a fresh authorization check.",
+                "description": "仅固定租户的 DuckDB 或 Spark 服务身份可用一次性引用，兑换时复核原权限、字段及保护事实，服务端核对 Catalog 当前结构。 | Only the nominated runtime may redeem after a fresh authorization, protection and field check against Meta and the live Catalog.",
                 "consumes": [
                     "application/json"
                 ],
@@ -21924,6 +21924,10 @@ const docTemplatesystem = `{
                 "full_name": {
                     "type": "string"
                 },
+                "iceberg_field_digest": {
+                    "description": "IcebergFieldDigest is a deep scan observation, never part of the approved boundary.",
+                    "type": "string"
+                },
                 "index_read": {
                     "$ref": "#/definitions/authorizationfacts.Binding"
                 },
@@ -22778,6 +22782,27 @@ const docTemplatesystem = `{
                 }
             }
         },
+        "client.IcebergProtection": {
+            "type": "object",
+            "properties": {
+                "expires_at": {
+                    "type": "string"
+                },
+                "item_fingerprint": {
+                    "type": "string"
+                },
+                "source_snapshot_hash": {
+                    "type": "string"
+                },
+                "state": {
+                    "type": "string",
+                    "enum": [
+                        "unmanaged",
+                        "active"
+                    ]
+                }
+            }
+        },
         "client.IcebergReadIntent": {
             "type": "object",
             "properties": {
@@ -22789,6 +22814,15 @@ const docTemplatesystem = `{
                 },
                 "execution_id": {
                     "type": "string"
+                },
+                "field_selection": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/datatype.IcebergReadField"
+                    }
+                },
+                "protection": {
+                    "$ref": "#/definitions/client.IcebergProtection"
                 },
                 "runtime_engine_id": {
                     "type": "integer"
@@ -23600,6 +23634,29 @@ const docTemplatesystem = `{
                 },
                 "table_uuid": {
                     "type": "string"
+                }
+            }
+        },
+        "datatype.IcebergReadField": {
+            "type": "object",
+            "properties": {
+                "alias": {
+                    "type": "string"
+                },
+                "field_id": {
+                    "type": "integer"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "nullable": {
+                    "type": "boolean"
+                },
+                "table_uuid": {
+                    "type": "string"
+                },
+                "type": {
+                    "$ref": "#/definitions/datatype.FieldType"
                 }
             }
         },
