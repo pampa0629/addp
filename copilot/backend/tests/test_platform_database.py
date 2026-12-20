@@ -2,7 +2,7 @@ import asyncio
 import os
 import subprocess
 import sys
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 from sqlalchemy import make_url
@@ -61,10 +61,7 @@ def test_mysql_protocol_deployment_binding(monkeypatch, selected, asynchronous):
     target = platform_target("copilot")
     assert target == DatabaseConfig("odp.invalid", 2883, "runtime", "fixture", "copilot")
     init = infra._mysql_args(selected)["init_command"]
-    if selected == "oceanbase":
-        assert "SESSION collation_connection='utf8mb4_0900_bin'" in init
-    else:
-        assert "collation_connection" not in init
+    assert "collation_connection" not in init
     assert "READ-COMMITTED" in init and "Asia/Shanghai" in init
     assert ("ob_read_consistency=3" in init) == (selected == "oceanbase")
     listen = Mock()
@@ -83,7 +80,10 @@ def test_mysql_protocol_deployment_binding(monkeypatch, selected, asynchronous):
         else:
             with pytest.raises(ValueError, match="does not match"):
                 verify(connection, None)
-        cursor.execute.assert_called_once_with("SELECT VERSION()")
+        commands = [call("SELECT VERSION()")]
+        if product == selected == "oceanbase":
+            commands.append(call("SET SESSION collation_connection='utf8mb4_0900_bin'"))
+        assert cursor.execute.call_args_list == commands
         cursor.close.assert_called_once()
 
 
