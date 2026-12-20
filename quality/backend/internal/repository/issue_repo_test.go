@@ -3,10 +3,12 @@ package repository
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	commonAPI "github.com/addp/common/api"
+	"github.com/addp/common/infra/database/databasetest"
 	"github.com/addp/quality/internal/models"
 	"github.com/addp/quality/internal/testsupport"
 	"gorm.io/driver/sqlite"
@@ -179,4 +181,33 @@ func newIssueRepositoryTestDB(t *testing.T) *gorm.DB {
 	}
 	testsupport.EnsureIssueAcceptance(t, db)
 	return db
+}
+
+func TestConcurrentIssueCreationReusesWinner(t *testing.T) {
+	db := newIssueRepositoryTestDB(t)
+	repo := NewIssueRepository(db)
+	observation := models.IssueObservation{TargetKey: strings.Repeat("a", 64), PlanID: 12, RuleKey: "00000000-0000-4000-8000-000000000001", RuleType: "not_null", Severity: "error", FailedCount: 2, TotalCount: 10}
+	record := func(id string) error {
+		return repo.Reconcile(t.Context(), 7, id, []models.IssueObservation{observation}, time.Now().UTC())
+	}
+	if err := record("first"); err != nil {
+		t.Fatal(err)
+	}
+	db.TranslateError = true
+	databasetest.ConcurrentInsert(t, db, "issues", "uq_quality_issue_rule")
+	observation.FailedCount = 3
+	if err := record("first"); err != nil {
+		t.Fatal(err)
+	}
+	var issue models.Issue
+	if err := db.First(&issue).Error; err != nil || issue.Version != 1 || issue.FailedCount != 2 {
+		t.Fatalf("duplicate changed winner: %v %+v", err, issue)
+	}
+	if err := record("second"); err != nil {
+		t.Fatal(err)
+	}
+	var rows []models.Issue
+	if err := db.Find(&rows).Error; err != nil || len(rows) != 1 || rows[0].ID != issue.ID || rows[0].Version != 2 || rows[0].FailedCount != 3 || rows[0].ExecutionID != "first" || rows[0].LastExecutionID != "second" {
+		t.Fatalf("latest observation lost winner: %v %+v", err, rows)
+	}
 }

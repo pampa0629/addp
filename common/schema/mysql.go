@@ -1,9 +1,7 @@
 package schema
 
 import (
-	"context"
 	"database/sql"
-	"database/sql/driver"
 	"errors"
 	"fmt"
 	"time"
@@ -38,29 +36,18 @@ func migrateMySQL(db *gorm.DB, owner string, version int64, apply func(*gorm.DB)
 	}
 	return db.Connection(func(connection *gorm.DB) (migrationErr error) {
 		conn := connection.Session(&gorm.Session{NewDB: true})
-		var acquired int
-		if err := conn.Raw("SELECT GET_LOCK("+mysqlMigrationLock+", 30)", owner).Scan(&acquired).Error; err != nil {
+		session := connection.Statement.ConnPool.(*sql.Conn)
+		acquired, err := database.AcquireSessionLock(connection.Statement.Context, session, "SELECT GET_LOCK("+mysqlMigrationLock+", 30)", owner)
+		if err != nil {
 			return fmt.Errorf("acquire MySQL schema migration lock for %s: %w", owner, err)
 		}
-		if acquired != 1 {
+		if !acquired {
 			return fmt.Errorf("timed out acquiring MySQL schema migration lock for %s", owner)
 		}
 		defer func() {
-			// The startup context can expire during a migration. Release using the
-			// same connection, independently of the canceled startup context.
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			var released int
-			err := conn.WithContext(ctx).Raw("SELECT RELEASE_LOCK("+mysqlMigrationLock+")", owner).Scan(&released).Error
-			if err == nil && released == 1 {
-				return
+			if err := database.ReleaseSessionLock(session, "SELECT RELEASE_LOCK("+mysqlMigrationLock+")", owner, 5*time.Second); err != nil {
+				migrationErr = errors.Join(migrationErr, fmt.Errorf("release MySQL schema migration lock for %s: %w", owner, err))
 			}
-			// Do not return a connection that might still hold the lock to the pool.
-			_ = connection.Statement.ConnPool.(*sql.Conn).Raw(func(any) error { return driver.ErrBadConn })
-			if err == nil {
-				err = errors.New("migration lock was not held")
-			}
-			migrationErr = errors.Join(migrationErr, fmt.Errorf("release MySQL schema migration lock for %s: %w", owner, err))
 		}()
 		var installed bool
 		if err := conn.Raw(`SELECT EXISTS (SELECT 1 FROM information_schema.tables

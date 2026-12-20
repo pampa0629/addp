@@ -59,7 +59,7 @@ func (r *VectorTileSetRepository) ListTasks(ctx context.Context, tenantID uint, 
 	}
 	page, pageSize = normalizePage(page, pageSize)
 	var tasks []*models.VectorTileSetTask
-	err := query.Order("created_at DESC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&tasks).Error
+	err := query.Order("created_at DESC, id DESC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&tasks).Error
 	return tasks, total, err
 }
 func (r *VectorTileSetRepository) ClaimExecution(ctx context.Context, taskID, tenantID uint, execution *commonExecution.TaskExecution) (*models.VectorTileSetTask, error) {

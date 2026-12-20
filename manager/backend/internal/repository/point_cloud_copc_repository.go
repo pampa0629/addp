@@ -66,7 +66,7 @@ func (r *PointCloudCOPCRepository) ListTasks(ctx context.Context, tenantID uint,
 	page, pageSize = normalizePage(page, pageSize)
 	var tasks []*models.PointCloudCOPCTask
 	err := query.
-		Order("created_at DESC").
+		Order("created_at DESC, id DESC").
 		Offset((page - 1) * pageSize).
 		Limit(pageSize).
 		Find(&tasks).Error
@@ -209,7 +209,7 @@ func (r *PointCloudCOPCRepository) List(ctx context.Context, filter PointCloudCO
 	page, pageSize := normalizePage(filter.Page, filter.PageSize)
 	var results []*models.PointCloudCOPC
 	err := query.
-		Order("updated_at DESC").
+		Order("updated_at DESC, id DESC").
 		Offset((page - 1) * pageSize).
 		Limit(pageSize).
 		Find(&results).Error

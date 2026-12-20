@@ -126,16 +126,15 @@ func (r *IssueRepository) Reconcile(ctx context.Context, tenantID int64, executi
 					continue
 				}
 				issue = models.Issue{TenantID: tenantID, Version: 1, ExecutionID: executionID, LastExecutionID: executionID, PlanID: observation.PlanID, TargetKey: &observation.TargetKey, RuleKey: observation.RuleKey, RuleType: observation.RuleType, Status: "open"}
-				insert := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "tenant_id"}, {Name: "plan_id"}, {Name: "target_key"}, {Name: "rule_key"}}, DoNothing: true}).Create(&issue)
-				if insert.Error != nil {
-					return insert.Error
+				created, err = commonRepository.InsertIfAbsent(tx, &issue, "uq_quality_issue_rule", "tenant_id", "plan_id", "target_key", "rule_key")
+				if err != nil {
+					return err
 				}
-				if insert.RowsAffected == 0 {
+				if !created {
 					issue = models.Issue{}
 					if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id=? AND plan_id=? AND target_key=? AND rule_key=?", tenantID, observation.PlanID, observation.TargetKey, observation.RuleKey).First(&issue).Error; err != nil {
 						return err
 					}
-					created = false
 					if issue.LastExecutionID == executionID {
 						continue
 					}

@@ -4,11 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	commonapi "github.com/addp/common/api"
 	"sort"
 	"strings"
 	"time"
 
+	commonapi "github.com/addp/common/api"
+	"github.com/addp/common/infra/database"
 	"github.com/addp/meta/internal/models"
 	"github.com/addp/meta/internal/scanflow"
 	"github.com/addp/meta/internal/scantask"
@@ -25,12 +26,34 @@ func (s *ScanTaskService) GetTask(tenantID, taskID uint) (*models.ScanTask, erro
 	return &task, nil
 }
 
+func tenantTasks(db *gorm.DB, tenantID uint) *gorm.DB {
+	return db.Model(&models.ScanTask{}).Where("tenant_id = ?", tenantID).Order("created_at DESC, id DESC")
+}
+
+// ListProviderTasks keeps the TaskProvider count and page within the same tenant.
+func (s *ScanTaskService) ListProviderTasks(ctx context.Context, tenantID uint, page, size int) ([]models.ScanTask, int64, error) {
+	var tasks []models.ScanTask
+	var total int64
+	err := database.ReadSnapshot(ctx, s.db, func(tx *gorm.DB) error {
+		query := tenantTasks(tx, tenantID)
+		if err := query.Count(&total).Error; err != nil {
+			return err
+		}
+		if int64(page-1) > total/int64(size) {
+			return nil
+		}
+		return query.Offset((page - 1) * size).Limit(size).Find(&tasks).Error
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	return tasks, total, nil
+}
+
 // ListTasks 获取租户下的任务列表
 func (s *ScanTaskService) ListTasks(tenantID uint) ([]models.ScanTask, error) {
 	var tasks []models.ScanTask
-	if err := s.db.Where("tenant_id = ?", tenantID).
-		Order("created_at DESC").
-		Find(&tasks).Error; err != nil {
+	if err := tenantTasks(s.db, tenantID).Find(&tasks).Error; err != nil {
 		return nil, err
 	}
 	return tasks, nil

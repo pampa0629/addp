@@ -2,6 +2,7 @@
 package dbtypes
 
 import (
+	"bytes"
 	"context"
 	"database/sql/driver"
 	"encoding/json"
@@ -41,10 +42,23 @@ func (a *StringArray) Scan(value any) error {
 	default:
 		return fmt.Errorf("cannot scan string array from %T", value)
 	}
-	if len(data) > 0 && data[0] == '[' {
-		return json.Unmarshal(data, a)
+	data = bytes.TrimLeft(data, " \n\r\t")
+	if len(data) == 0 || data[0] != '[' {
+		return (*pq.StringArray)(a).Scan(data)
 	}
-	return (*pq.StringArray)(a).Scan(data)
+	var elements []*string
+	if err := json.Unmarshal(data, &elements); err != nil {
+		return err
+	}
+	values := make(StringArray, len(elements))
+	for i, s := range elements {
+		if s == nil {
+			return fmt.Errorf("null element in string array at index %d", i)
+		}
+		values[i] = *s
+	}
+	*a = values
+	return nil
 }
 
 func (StringArray) GormDataType() string {

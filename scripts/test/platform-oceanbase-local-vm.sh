@@ -14,6 +14,12 @@ image_digest=${ADDP_OCEANBASE_VM_IMAGE_DIGEST:-sha256:eaa2c3b3513fa21e4a658f197c
 keep_vm=${ADDP_OCEANBASE_VM_KEEP:-0}
 
 fail() { printf 'platform-oceanbase-local-vm: %s\n' "$*" >&2; exit 2; }
+mode=${ADDP_TEST_OCEANBASE_SYSTEM_HTTP:-manager-search}
+restore=${ADDP_TEST_OCEANBASE_RESTORE:-0}
+case "$restore:$mode" in
+  0:0|0:1|0:failover|0:odp-failover|0:meta-scan|0:meta-worker-failover|0:manager-search|1:1) ;;
+  *) fail 'unsupported offline OceanBase scenario' ;;
+esac
 command -v limactl >/dev/null || fail 'limactl is required'
 [[ "$(uname -s)" == Darwin ]] || fail 'this fallback entry requires macOS with Lima'
 [[ "$(uname -m)" == arm64 ]] || fail 'this fallback entry requires an ARM64 host'
@@ -24,6 +30,7 @@ source_commit=$(sed -n 's/^source_commit=//p' "$package/manifest.txt")
 [[ "$source_commit" =~ ^[0-9a-f]{40}$ ]] || fail 'invalid harness commit'
 mkdir -m 700 "$evidence"
 cp "$package/manifest.txt" "$evidence/"
+printf 'mode=%s\nrestore=%s\n' "$mode" "$restore" >"$evidence/scenario.txt"
 
 vm_root=
 vm_available=0
@@ -93,16 +100,15 @@ limactl shell "$name" sudo tar -xzf - -C "$vm_root/tests" <"$binaries_tar"
 limactl shell "$name" sudo tar -xf - -C "$vm_root/source" --strip-components=1 <"$package/harness.tar"
 COPYFILE_DISABLE=1 tar --no-xattrs -cf - -C "$package/product" . | limactl shell "$name" sudo tar -xf - -C "$vm_root/product"
 gate_result=0
-limactl shell "$name" sudo env ADDP_TEST_OCEANBASE_PRODUCT_SHA="$source_commit" VM_ROOT="$vm_root" bash -s >"$evidence/gate.log" 2>&1 <<'VM_RUN' || gate_result=$?
+limactl shell "$name" sudo env ADDP_TEST_OCEANBASE_PRODUCT_SHA="$source_commit" ADDP_TEST_OCEANBASE_SYSTEM_HTTP="$mode" ADDP_TEST_OCEANBASE_RESTORE="$restore" VM_ROOT="$vm_root" bash -s >"$evidence/gate.log" 2>&1 <<'VM_RUN' || gate_result=$?
 set -euo pipefail
-for binary in oceanbase-common.test oceanbase-claim.test iam.test migration.test server.test; do
+for binary in oceanbase-common.test oceanbase-claim.test iam.test migration.test server.test engineaccess.test repository.test service.test; do
   test -x "$VM_ROOT/tests/$binary"
   file "$VM_ROOT/tests/$binary" | grep -F 'ARM aarch64' >/dev/null
 done
 export ADDP_TEST_OCEANBASE_PRECOMPILED_DIR=$VM_ROOT/tests
 export ADDP_TEST_OCEANBASE_HARNESS_ROOT=$VM_ROOT/source
 export ADDP_TEST_OCEANBASE_PRODUCT_DIR=$VM_ROOT/product
-export ADDP_TEST_OCEANBASE_SYSTEM_HTTP=manager-search
 export ADDP_TEST_OCEANBASE_MODEL3D_IMAGE=addp/model3d-workflow:linux-arm64-zlib-20261219
 export ADDP_TEST_OCEANBASE_CONVERTER_IMAGE=addp/model3d-converter:linux-arm64-zlib-20261219
 export ADDP_TEST_OCEANBASE_BUILD_IMAGE=addp-oceanbase/build:fixed
@@ -125,9 +131,14 @@ elif (( gate_result == 0 )); then
   fail 'missing cluster evidence path'
 fi
 if (( gate_result == 0 )); then
-  python3 - "$evidence/cluster.tar.gz" "$source_commit" <<'PY_VERIFY' || gate_result=1
+  python3 - "$evidence/cluster.tar.gz" "$source_commit" "$mode" <<'PY_VERIFY' || gate_result=1
 import json, sys, tarfile
 with tarfile.open(sys.argv[1]) as archive:
+    summary = dict(line.split("=", 1) for line in archive.extractfile("./summary.txt").read().decode().splitlines())
+    if any(summary.get(k) != v for k, v in dict(stage="complete", exit="0", cleanup="passed").items()):
+        sys.exit("Incomplete cluster acceptance or cleanup")
+    if sys.argv[3] != "manager-search":
+        sys.exit(0)
     report = json.load(archive.extractfile("./manager-model3d.json"))
     if (report["version"] != sys.argv[2] or report["result"] != "passed"
             or report["object_absent"] is not True or report["cleanup"]["residual_resources"] != 0

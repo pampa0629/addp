@@ -51,14 +51,14 @@ def pg_observation(sql):
 
 
 @contextmanager
-def hold_source(container='addp-metric-online-disposable', database='metric_fixture'):
+def hold_source(container='addp-metric-online-disposable', database='metric_fixture', *, hold_seconds=30):
     # Only the disposable source table is locked. The Worker can commit its
     # lease, event and task summary before it requests relation sizes.
     with subprocess.Popen(['docker', 'exec', '-i', container, 'psql',
                            '-XqAt', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-d', database],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as lock:
         try:
-            lock.stdin.write("BEGIN; SET LOCAL idle_in_transaction_session_timeout='30s'; "
+            lock.stdin.write(f"BEGIN; SET LOCAL idle_in_transaction_session_timeout='{int(hold_seconds)}s'; "
                              "LOCK TABLE public.metric_people IN ACCESS EXCLUSIVE MODE; SELECT 'locked';\n")
             lock.stdin.flush()
             require(select.select([lock.stdout], [], [], 6)[0] and lock.stdout.readline().strip() == 'locked',

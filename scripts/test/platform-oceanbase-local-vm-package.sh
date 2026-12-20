@@ -64,9 +64,14 @@ docker run --rm --pull never --platform linux/arm64 \
   -v "${ADDP_BUILD_GOCACHE:-$(go env GOCACHE)}:/root/.cache/go-build" \
   -e CGO_ENABLED=1 -e GOWORK=off -e GOTOOLCHAIN=local -w /workspace/system/backend "$builder" \
   bash -ec 'set -euo pipefail
-    go test -mod=readonly -c -tags netgo,osusergo -ldflags "-linkmode external -extldflags -static" -o /acceptance/iam.test ./internal/iam
-    go test -mod=readonly -c -tags netgo,osusergo -ldflags "-linkmode external -extldflags -static" -o /acceptance/migration.test ./internal/migration
-    go test -mod=readonly -c -tags netgo,osusergo -ldflags "-linkmode external -extldflags -static" -o /acceptance/server.test ./cmd/server'
+    compile() {
+      cd "/workspace/$1/backend"
+      shift
+      go test -mod=readonly -c -tags netgo,osusergo -ldflags "-linkmode external -extldflags -static" -o /acceptance/ "$@"
+    }
+    compile system ./internal/iam ./internal/migration ./cmd/server ./internal/engineaccess
+    compile manager ./internal/repository
+    compile meta ./internal/service'
 cd "$root/common"
 GOWORK=off GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go test -c -o "$work/oceanbase-common.test" ./schema
 GOWORK=off GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go test -c -o "$work/oceanbase-claim.test" ./execution

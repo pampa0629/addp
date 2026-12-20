@@ -733,3 +733,33 @@ func TestScheduledClaimRejectsMissingChangedOrMismatchedOrigin(t *testing.T) {
 		})
 	}
 }
+
+func TestTaskPagesBreakTimeTiesByID(t *testing.T) {
+	db := newTaskRepositoryTestDB(t)
+	repo := NewTaskRepository(db)
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	var ids []uint
+	for i, tenant := range []uint{7, 7, 8, 7, 7} {
+		task := createTaskRepositoryTestTask(t, db, tenant, fmt.Sprintf("page-%d", i))
+		created := now
+		if i == 0 {
+			created = now.Add(time.Second)
+		}
+		if err := db.Model(&task).UpdateColumn("created_at", created).Error; err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, task.ID)
+	}
+	want := []uint{ids[0], ids[4], ids[3], ids[1]}
+	for page := 1; page <= 3; page++ {
+		rows, total, err := repo.List(7, map[string]interface{}{"status": models.TaskStatusIdle}, page, 2)
+		if err != nil || total != int64(len(want)) || len(rows) != min(2, len(want)-(page-1)*2) {
+			t.Fatalf("page=%d total=%d count=%d err=%v", page, total, len(rows), err)
+		}
+		for i, row := range rows {
+			if row.ID != want[(page-1)*2+i] || row.TenantID != 7 {
+				t.Fatalf("page=%d index=%d id=%d want=%v", page, i, row.ID, want)
+			}
+		}
+	}
+}

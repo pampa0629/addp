@@ -50,7 +50,7 @@ func ReuseBackgroundConnections(db *gorm.DB) error {
 
 // OpenPlatformInstallation connects a module's explicit schema preparation command.
 func OpenPlatformInstallation(pg database.Config, owner string) (*gorm.DB, error) {
-	if databaseProvider() == "mysql" {
+	if database.UsesMySQLDialect(databaseProvider()) {
 		return platformmysql.OpenInstallation(owner)
 	}
 	pg.User, pg.Password = os.Getenv("ADDP_DATABASE_DEPLOY_USER"), os.Getenv("ADDP_DATABASE_DEPLOY_PASSWORD")
@@ -63,7 +63,8 @@ func OpenPlatformInstallation(pg database.Config, owner string) (*gorm.DB, error
 // OpenRuntimeDatabase is for consumers with a MySQL startup contract. The
 // physical database and credential prefix belong to the calling process.
 func OpenRuntimeDatabase(pg database.Config, mysqlDatabase, credentialPrefix string, options *gorm.Config) (*gorm.DB, error) {
-	if databaseProvider() != "mysql" {
+	provider := databaseProvider()
+	if !database.UsesMySQLDialect(provider) {
 		return OpenDatabase(pg, options)
 	}
 	cfg := database.Config{
@@ -78,11 +79,7 @@ func OpenRuntimeDatabase(pg database.Config, mysqlDatabase, credentialPrefix str
 	if cfg.Host == "" || cfg.Port == "" || cfg.User == "" || cfg.Password == "" {
 		return nil, fmt.Errorf("MySQL %s startup requires explicit host, port and %s credentials", mysqlDatabase, credentialPrefix)
 	}
-	driver, err := platformmysql.Dialector(cfg)
-	if err != nil {
-		return nil, err
-	}
-	return gorm.Open(driver, options)
+	return platformmysql.Open(provider, cfg, options)
 }
 
 // PostgreSQLDSN supplies the selected connection settings to native migration tools.
