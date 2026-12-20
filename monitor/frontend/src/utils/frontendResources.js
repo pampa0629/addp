@@ -7,10 +7,17 @@ function validateNodes(nodes) {
       new Set(nodes.map(node => node.node_id)).size !== nodes.length) throw new Error('invalid_resource_response')
 }
 
+function validScrapeTime(stamp, queried) {
+  if (typeof stamp !== 'string' || typeof queried !== 'string') return false
+  const age = Date.parse(queried) - Date.parse(stamp)
+  return age >= 0 && age <= 30000
+}
+
 function validateObservation(result, node) {
   if (result.node?.node_id !== node.node_id || !['collecting', 'not_connected', 'disabled', 'no_sample'].includes(result.source_state) ||
       !Array.isArray(result.data) || new Set(result.data.map(row => row.module)).size !== result.data.length ||
-      result.data.some(row => typeof row.module !== 'string' || !/^[a-z][a-z0-9_-]{0,49}$/.test(row.module) || !['vite', 'compose', 'kubernetes'].includes(row.mode) ||
+      result.data.some(row => (row.sampled_at != null && !validScrapeTime(row.sampled_at, result.queried_at)) ||
+        typeof row.module !== 'string' || !/^[a-z][a-z0-9_-]{0,49}$/.test(row.module) || !['vite', 'compose', 'kubernetes'].includes(row.mode) ||
         [row.cpu_cores, row.memory_bytes].some(value => value != null && (!Number.isFinite(value) || value < 0)))) {
     throw new Error('invalid_resource_response')
   }
