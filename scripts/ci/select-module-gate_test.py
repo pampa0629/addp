@@ -2949,6 +2949,12 @@ class SelectModuleGateTest(unittest.TestCase):
         for path, expected in (
             ("develop/backend/internal/trino/coordinator.go", set()),
             ("system/backend/cmd/online-test-fixture/main.go", set()),
+            ("meta/backend/internal/service/resource_tree_visibility.go", {"redis_core"}),
+            ("meta/backend/internal/service/resource_tree_expanded_batches_test.go", {"redis_core"}),
+            ("meta/backend/internal/scanruntime/redis_test.go", set(selectors)),
+            ("meta/backend/internal/scanadapter/adapter.go", set(selectors)),
+            ("meta/backend/internal/metatest/fixtures.go", set(selectors)),
+            ("meta/backend/migrations/install.sql", set(selectors)),
             ("scripts/test/redis-core-identity.patch", {"redis_core"}),
             ("scripts/test/docker-compose.redis-t2.yml", {"redis_keys", "redis_core"}),
             ("system/backend/internal/middleware/auth.go", set(selectors)),
