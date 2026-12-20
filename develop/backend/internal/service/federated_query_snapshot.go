@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/addp/common/dataitem/authorizationfacts"
+	"github.com/addp/common/datatype"
 	commonExecution "github.com/addp/common/execution"
 	commoni18n "github.com/addp/common/middleware/i18n"
 	developi18n "github.com/addp/develop/backend/i18n"
@@ -46,7 +47,7 @@ func validateFederatedBinding(binding *models.FederatedQueryBinding, selectedID 
 		if err != nil || id == uuid.Nil || id.String() != table.TableUUID || table.Alias == "" || table.EngineVersion <= 0 || len(binding.SourceEngineIDs) != 1 || binding.SourceEngineIDs[0] != table.Target.EngineID || !authorizationfacts.IsIcebergTarget(table.Target) {
 			return errFederatedBindingInvalid
 		}
-		if (table.Fields != nil || table.ExplicitProjection) && !validIcebergFields(table.TableUUID, table.Fields, table.ExplicitProjection) {
+		if (table.Fields != nil || table.ExplicitProjection) && !datatype.ValidIcebergFields(table.TableUUID, table.Fields, table.ExplicitProjection) {
 			return errFederatedBindingInvalid
 		}
 		if _, _, err := authorizationfacts.MetadataTargetIdentity(table.Target); err != nil {

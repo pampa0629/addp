@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"github.com/addp/common/client"
+	"github.com/addp/common/dataprotection"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/models"
 	"github.com/addp/develop/backend/internal/protection"
@@ -63,6 +64,12 @@ func (s *FederatedQueryService) executePreparedFederation(
 	}
 
 	if native, ok := prepared.(*icebergQuery); ok {
+		// BeginFederatedQuery proved the entire read set unmanaged and holds
+		// its local projection barrier through execution.
+		target, err := dataprotection.DataItemTargetFromCatalogPath(plugin.IcebergCatalogModel(), native.table.Target)
+		if err != nil {
+			return nil, plugin.ErrQueryReadSetUnresolved
+		}
 		proof, err := sqlSourceReadProof(ctx, tenantID, observation)
 		if err != nil {
 			return nil, err
@@ -72,6 +79,7 @@ func (s *FederatedQueryService) executePreparedFederation(
 			ref, err := system.IssueIcebergRead(ctx, tenantID, client.IcebergReadIntent{
 				ExecutionID: req.ExecutionID, RuntimeEngineID: actor.ID, EngineVersion: native.table.EngineVersion,
 				Target: native.table.Target, TableUUID: native.table.TableUUID, Version: version, Develop: &proof,
+				FieldSelection: native.table.Fields, Protection: client.IcebergProtection{ItemFingerprint: target.ResourceIdentity, State: client.IcebergUnmanaged},
 			})
 			if err != nil {
 				return nil, err

@@ -568,6 +568,10 @@ definitions:
         type: string
       full_name:
         type: string
+      iceberg_field_digest:
+        description: IcebergFieldDigest is a deep scan observation, never part of
+          the approved boundary.
+        type: string
       index_read:
         $ref: '#/definitions/authorizationfacts.Binding'
       item_fingerprint:
@@ -1138,6 +1142,20 @@ definitions:
       source_read_scope:
         $ref: '#/definitions/execution.FileGDBExportReadScope'
     type: object
+  client.IcebergProtection:
+    properties:
+      expires_at:
+        type: string
+      item_fingerprint:
+        type: string
+      source_snapshot_hash:
+        type: string
+      state:
+        enum:
+        - unmanaged
+        - active
+        type: string
+    type: object
   client.IcebergReadIntent:
     properties:
       develop:
@@ -1146,6 +1164,12 @@ definitions:
         type: integer
       execution_id:
         type: string
+      field_selection:
+        items:
+          $ref: '#/definitions/datatype.IcebergReadField'
+        type: array
+      protection:
+        $ref: '#/definitions/client.IcebergProtection'
       runtime_engine_id:
         type: integer
       table_uuid:
@@ -1686,6 +1710,21 @@ definitions:
         type: integer
       table_uuid:
         type: string
+    type: object
+  datatype.IcebergReadField:
+    properties:
+      alias:
+        type: string
+      field_id:
+        type: integer
+      name:
+        type: string
+      nullable:
+        type: boolean
+      table_uuid:
+        type: string
+      type:
+        $ref: '#/definitions/datatype.FieldType'
     type: object
   datatype.SpatialInfo:
     properties:
@@ -8794,8 +8833,10 @@ paths:
     post:
       consumes:
       - application/json
-      description: Manager 或 Develop 以原操作证明核实精确 Grant 和表 UUID。 | Manager or Develop
-        presents the original operation proof and current table identity.
+      description: Manager 或 Develop 提交原操作证明、冻结的全列字段和本地保护事实。System 核对当前 Grant、Meta
+        表 UUID 和有序字段身份。 | System verifies the original operation, current Grant, Meta
+        table UUID and ordered full schema against the owner’s frozen selection and
+        protection facts.
       parameters:
       - description: 源表与操作证明 | Source table and operation proof
         in: body
@@ -8842,9 +8883,9 @@ paths:
     post:
       consumes:
       - application/json
-      description: 仅固定租户的 DuckDB 或 Spark 服务身份可用一次性引用，兑换时重新核验原权限。 | Only the nominated
-        DuckDB or Spark service may redeem the reference after a fresh authorization
-        check.
+      description: 仅固定租户的 DuckDB 或 Spark 服务身份可用一次性引用，兑换时复核原权限、字段及保护事实，服务端核对 Catalog
+        当前结构。 | Only the nominated runtime may redeem after a fresh authorization,
+        protection and field check against Meta and the live Catalog.
       parameters:
       - description: 本次执行的引用 | Execution-bound reference
         in: body

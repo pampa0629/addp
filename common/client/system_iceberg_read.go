@@ -9,22 +9,36 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/httptrace"
 	"github.com/addp/common/models"
 )
 
+// IcebergProtection is attested by the authenticated owner under its local
+// Security read barrier. No exemption, subject or masking policy is delegated.
+type IcebergProtection struct {
+	ItemFingerprint    string     `json:"item_fingerprint"`
+	State              string     `json:"state" enums:"unmanaged,active"`
+	SourceSnapshotHash string     `json:"source_snapshot_hash,omitempty"`
+	ExpiresAt          *time.Time `json:"expires_at,omitempty"`
+}
+
+const IcebergUnmanaged = "unmanaged"
+
 // IcebergReadIntent is submitted by the owner after it has fixed its user operation.
 // Only the Manager preview carries UserCredential. Develop carries its execution proof.
 type IcebergReadIntent struct {
-	ExecutionID     string                     `json:"execution_id"`
-	RuntimeEngineID uint                       `json:"runtime_engine_id"`
-	EngineVersion   int64                      `json:"engine_version"`
-	Target          plugin.EngineCatalogPath   `json:"target"`
-	TableUUID       string                     `json:"table_uuid"`
-	Version         *plugin.IcebergReadVersion `json:"version,omitempty"`
-	UserCredential  string                     `json:"user_credential,omitempty"`
-	Develop         *DevelopQueryReadRequest   `json:"develop,omitempty"`
+	FieldSelection  []datatype.IcebergReadField `json:"field_selection"`
+	Protection      IcebergProtection           `json:"protection"`
+	ExecutionID     string                      `json:"execution_id"`
+	RuntimeEngineID uint                        `json:"runtime_engine_id"`
+	EngineVersion   int64                       `json:"engine_version"`
+	Target          plugin.EngineCatalogPath    `json:"target"`
+	TableUUID       string                      `json:"table_uuid"`
+	Version         *plugin.IcebergReadVersion  `json:"version,omitempty"`
+	UserCredential  string                      `json:"user_credential,omitempty"`
+	Develop         *DevelopQueryReadRequest    `json:"develop,omitempty"`
 }
 
 // IcebergReadReference is consumed once by the designated service in the same tenant.
