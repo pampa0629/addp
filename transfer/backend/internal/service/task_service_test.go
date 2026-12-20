@@ -445,10 +445,30 @@ func TestReplayTaskCreatesIndependentExecutionWithoutChangingOwnerTask(t *testin
 	taskService := NewTaskService(db, engine, nil)
 	taskService.SetExecutionService(executionService)
 
-	execution, err := taskService.ReplayTask(transferTestUserOrigin(), task.ID, task.TenantID, 9, models.ReplayTaskRequest{
+	allowed := false
+	revokeOnPrepare := false
+	taskService.SetTopicReadChecker(func(_ context.Context, _ string, target engineplugin.EngineCatalogPath) error {
+		if !engineplugin.IsExactTopicPath(target) {
+			t.Fatal("missing topic")
+		}
+		if !allowed || revokeOnPrepare && engine.applyIdentity != "" {
+			return commonClient.ErrManagerPreviewReadDenied
+		}
+		return nil
+	})
+	request := models.ReplayTaskRequest{
 		Ranges: []models.ReplayOffsetRangeRequest{{Partition: "0", StartOffset: 10, EndOffset: 20}},
 		Target: models.ReplayTargetRequest{ParentLocator: "addp://engine/8/path/replay?type=schema&node_id=12", Name: "orders_replay"},
-	})
+	}
+	if got, err := taskService.ReplayTask(transferTestUserOrigin(), task.ID, task.TenantID, 9, request); got != nil || !errors.Is(err, commonAPI.ErrForbidden) || engine.applyIdentity != "" {
+		t.Fatalf("denied replay reached retention preparation: %v %v", got, err)
+	}
+	allowed, revokeOnPrepare = true, true
+	if got, err := taskService.ReplayTask(transferTestUserOrigin(), task.ID, task.TenantID, 9, request); got != nil || !errors.Is(err, commonAPI.ErrForbidden) || engine.applyIdentity == "" {
+		t.Fatalf("replay accepted after loss during preparation: %v %v", got, err)
+	}
+	revokeOnPrepare = false
+	execution, err := taskService.ReplayTask(transferTestUserOrigin(), task.ID, task.TenantID, 9, request)
 	if err != nil {
 		t.Fatalf("ReplayTask() error = %v", err)
 	}
@@ -613,6 +633,20 @@ func TestContinuousTaskLifecycleIsAtomicWithoutAsynqQueue(t *testing.T) {
 	if task.DesiredState != models.TaskDesiredStateStopped {
 		t.Fatalf("initial desired_state = %q", task.DesiredState)
 	}
+	allowed := false
+	taskSvc.SetTopicReadChecker(func(_ context.Context, _ string, target engineplugin.EngineCatalogPath) error {
+		if !engineplugin.IsExactTopicPath(target) {
+			t.Fatalf("wrong topic: %v", target)
+		}
+		if !allowed {
+			return commonClient.ErrManagerPreviewReadDenied
+		}
+		return nil
+	})
+	if got, err := taskSvc.StartTask(transferTestUserOrigin(), task.ID, 7, 9); got != nil || !errors.Is(err, commonAPI.ErrForbidden) {
+		t.Fatalf("unauthorized start: %v %v", got, err)
+	}
+	allowed = true
 	first, err := taskSvc.StartTask(transferTestUserOrigin(), task.ID, 7, 9)
 	if err != nil {
 		t.Fatalf("StartTask() error = %v", err)
@@ -630,7 +664,13 @@ func TestContinuousTaskLifecycleIsAtomicWithoutAsynqQueue(t *testing.T) {
 	if cancelled.Status != commonExecution.ExecutionStatusCancelled || cancelled.Metadata["stop_reason"] != "paused" {
 		t.Fatalf("cancelled execution = status=%q metadata=%#v", cancelled.Status, cancelled.Metadata)
 	}
-	second, err := taskSvc.ResumeTask(commonExecution.WithUserOrigin(context.Background(), authtest.NewTenantUserAuthContext("7", "10", nil)), task.ID, 7, 10)
+	resumer := commonExecution.WithUserOrigin(context.Background(), authtest.NewTenantUserAuthContext("7", "10", nil))
+	allowed = false
+	if got, err := taskSvc.ResumeTask(resumer, task.ID, 7, 10); got != nil || !errors.Is(err, commonAPI.ErrForbidden) {
+		t.Fatalf("unauthorized resume: %v %v", got, err)
+	}
+	allowed = true
+	second, err := taskSvc.ResumeTask(resumer, task.ID, 7, 10)
 	if err != nil {
 		t.Fatalf("ResumeTask() error = %v", err)
 	}

@@ -127,7 +127,7 @@ func TestRoleTaskSaveNameOnlyStartAndRevokedSelection(t *testing.T) {
 func TestTransferRuntimeRolesUseCurrentExecutionAttemptLease(t *testing.T) {
 	id, token := uuid.NewString(), uuid.NewString()
 	calls := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := authtest.NewExecutionServiceServer(t, "7", "addp-transfer", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
 		var request commonClient.ExecutionSubjectRolesRequest
 		json.NewDecoder(r.Body).Decode(&request)
@@ -135,7 +135,7 @@ func TestTransferRuntimeRolesUseCurrentExecutionAttemptLease(t *testing.T) {
 			t.Error("wrong lease binding")
 		}
 		json.NewEncoder(w).Encode(commonExecution.SubjectRoles{AuthorizationID: "81", ExecutionID: id, Attempt: 2, Owner: "transfer", TenantID: "7", ActorPrincipalID: "9", TenantMembershipID: "13", AuthorizationVersion: "2", RoleKeys: []string{"custom.analytics"}, ObservedAt: time.Now(), ExpiresAt: time.Now().Add(time.Minute)})
-	}))
+	}), "addp_at_role_service")
 	defer server.Close()
 	engine := &ExecutionEngineService{systemRuntime: commonClient.NewSystemServiceClient(server.URL, roleTestTokens{}, server.Client())}
 	config := validTableTransferTaskConfig()

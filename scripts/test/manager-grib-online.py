@@ -12,6 +12,8 @@ import struct
 import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
+from scripts.test import online_browser
+
 FIXTURE=importlib.import_module('business.scripts.online-grib-fixture')
 REGISTRATION=importlib.import_module('scripts.test.online-engine-registration')
 PERMISSIONS={'manager.content.read','manager.data_item.read','manager.derived_artifact.create','manager.derived_artifact.read','manager.derived_artifact.delete','meta.catalog.read','meta.scan_task.execute','meta.scan_task.read','monitor.execution.read'}
@@ -206,8 +208,7 @@ def map_browser_artifacts(proof, run_id, locator, directory, case, spec):
 
 
 def run_map_browser(repository, environment, context, *selection):
-    browser_environment = {k:v for k,v in environment.items() if k not in {
-        'ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN', 'ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN'}}
+    browser_environment = online_browser.browser_env(environment, *online_browser.USER_LOGIN)
     subprocess.run(['npm', 'exec', '--', 'playwright', 'test', 'e2e/online/manager-grib.spec.js',
                     '--config=playwright.online.config.js', *selection],
                    cwd=Path(repository)/'console/frontend',

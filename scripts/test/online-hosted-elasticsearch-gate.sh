@@ -33,10 +33,10 @@ fixture_owned=1
 run_logged bash business/scripts/online-elasticsearch-consumer-fixture.sh start
 start_online_spark_image_registry
 application_owned=1
-hosted_start_native_modules -meta -manager -develop
+hosted_start_native_modules -security -meta -manager -develop
 start_online_spark_runtime online-elasticsearch elasticsearch
 run_logged npm --prefix console/frontend exec -- playwright install --with-deps chromium
-run_logged bash -c 'cd system/backend && go run ./cmd/online-test-fixture --suite elasticsearch-consumer-flow --output "$1"' _ "$IDENTITY_ENV"
+run_logged bash -c 'cd system/backend && go run ./cmd/online-test-fixture --suite elasticsearch-consumer-flow --wait-protection-owners develop,manager --output "$1"' _ "$IDENTITY_ENV"
 source "$IDENTITY_ENV"
 run_logged python3 scripts/test/online-engine-registration.py \
   --descriptor "$ADDP_ONLINE_FIXTURE_ENGINE_DESCRIPTOR_FILE" --output "$ENGINE_RESULT_ENV"
@@ -52,3 +52,6 @@ data_access_preparation_started=1
 run_logged python3 scripts/test/elasticsearch-consumer-flow-online.py --prepare-data-access
 unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN
 run_logged make test-online "ONLINE_SUITE=$ONLINE_SUITE"
+# The initial Grant and the two-index Console baseline precede all new fixtures.
+bash business/scripts/online-elasticsearch-consumer-fixture.sh seed-future > "$ADDP_ONLINE_SECRET_DIR/es-resolved.json"
+run_logged bash -c 'source "$1"; python3 scripts/test/elasticsearch-consumer-flow-online.py --verify-node-access' _ "$IDENTITY_ENV"

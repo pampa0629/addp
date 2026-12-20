@@ -199,7 +199,7 @@ func sourceReadCheckAuth() auth.AuthContext {
 }
 
 func TestSourceReadCheckRouteContract(t *testing.T) {
-	for _, path := range []string{"/api/v1/system/engine-access/read-observations/current-source", "/api/v1/system/engine-access/read-checks/develop-workflow-result", "/api/v1/system/engine-access/read-checks/transfer-field-recommendation"} {
+	for _, path := range []string{"/api/v1/system/engine-access/read-observations/current-source", "/api/v1/system/engine-access/read-checks/develop-workflow-result", "/api/v1/system/engine-access/read-checks/transfer-field-recommendation", "/api/v1/system/engine-access/read-checks/transfer-topic"} {
 		t.Run(path, func(t *testing.T) { testSourceReadCheckRouteContract(t, path) })
 	}
 }
@@ -231,6 +231,9 @@ func testSourceReadCheckRouteContract(t *testing.T, path string) {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := &sourceReadCheckFixture{err: tc.err, incomplete: tc.incomplete}
 			current := sourceReadCheckAuth()
+			if strings.HasSuffix(path, "transfer-topic") {
+				current.Authorization.RoleAssignments[0].Permissions = []string{"transfer.task.execute"}
+			}
 			if strings.HasSuffix(path, "transfer-field-recommendation") {
 				current.Authorization.RoleAssignments[0].Permissions = []string{"transfer.task.create"}
 			}
@@ -292,6 +295,58 @@ func (f *sourceReadCheckFixture) CheckDevelopWorkflowResultRead(ctx context.Cont
 	return f.ObserveCurrentSourceRead(ctx, credential, request)
 }
 
+func (f *sourceReadCheckFixture) CheckTransferTopicRead(ctx context.Context, credential string, request engineaccess.SourceReadCheckRequest) (*engineaccess.SourceReadCheck, error) {
+	return f.CheckTransferFieldRecommendationRead(ctx, credential, request)
+}
+func (f *sourceReadCheckFixture) CheckTransferTopicExecution(ctx context.Context, actor engineaccess.Actor, request client.TransferTopicReadRequest) (*engineaccess.SourceReadCheck, error) {
+	f.calls++
+	return &engineaccess.SourceReadCheck{ObservedAt: time.Now()}, f.err
+}
+
+func TestTransferTopicExecutionIdentity(t *testing.T) {
+	for _, scenario := range []string{"allowed", "other-client", "human", "no-permission", "wrong-field", "query", "denied"} {
+		t.Run(scenario, func(t *testing.T) {
+			current := sourceReadCheckAuth()
+			current.Principal.Type = "service_principal"
+			current.Token.Type = middleware.IAMTokenTypeServiceAccess
+			id := "addp-transfer"
+			current.Client.ClientID = &id
+			current.Authorization.RoleAssignments[0].Permissions = []string{"system.execution_authorization.execute"}
+			f := &sourceReadCheckFixture{}
+			body := `{"execution_id":"abc"}`
+			route := "/api/v1/system/engine-access/read-checks/transfer-topic-execution"
+			status, calls := 403, 0
+			switch scenario {
+			case "allowed":
+				status, calls = 200, 1
+			case "other-client":
+				id = "addp-manager"
+			case "human":
+				current = sourceReadCheckAuth()
+				current.Authorization.RoleAssignments[0].Permissions = []string{"system.execution_authorization.execute"}
+			case "no-permission":
+				current.Authorization.RoleAssignments[0].Permissions = []string{"system.engine.read"}
+			case "query":
+				route += "?tenant_id=2"
+				status = 400
+			case "wrong-field":
+				body = `{"principal_id":7}`
+				status = 400
+			case "denied":
+				f.err = commonapi.ErrForbidden
+				calls = 1
+			}
+			req := httptest.NewRequest("POST", route, strings.NewReader(body))
+			req.Header.Set("Authorization", "Bearer addp_at_test")
+			resp := httptest.NewRecorder()
+			sourceReadCheckRouter(t, f, current).ServeHTTP(resp, req)
+			if resp.Code != status || f.calls != calls {
+				t.Fatalf("status %d calls %d", resp.Code, f.calls)
+			}
+		})
+	}
+}
+
 func (f *sourceReadCheckFixture) CheckTransferFieldRecommendationRead(ctx context.Context, credential string, request engineaccess.SourceReadCheckRequest) (*engineaccess.SourceReadCheck, error) {
 	return f.ObserveCurrentSourceRead(ctx, credential, request)
 }
@@ -320,11 +375,19 @@ func (f *sourceReadCheckFixture) CheckServiceMapRecipient(_ context.Context, ten
 	return f.err
 }
 
+func (f *sourceReadCheckFixture) ServiceMembers(_ context.Context, tenant int64, req client.ServiceMemberLookup) ([]client.ServiceMember, error) {
+	f.calls++
+	if tenant != 3 || req.Search != "Map" {
+		return nil, commonapi.ErrBadRequest
+	}
+	return []client.ServiceMember{{MembershipID: 42, DisplayName: "Map"}}, f.err
+}
+
 func TestServiceMapReadRequiresQualifiedTenantService(t *testing.T) {
 	const routes = "/api/v1/system/engine-access/read-checks/"
-	for _, method := range []string{"POST", "GET"} {
+	for _, action := range []string{"render", "check", "search"} {
 		for _, scenario := range []string{"allowed", "human", "other-client", "no-permission", "source-denied"} {
-			t.Run(method+"/"+scenario, func(t *testing.T) {
+			t.Run(action+"/"+scenario, func(t *testing.T) {
 				current := sourceReadCheckAuth()
 				current.Principal.Type = "service_principal"
 				current.Token.Type = middleware.IAMTokenTypeServiceAccess
@@ -343,7 +406,12 @@ func TestServiceMapReadRequiresQualifiedTenantService(t *testing.T) {
 					f.err = commonapi.ErrForbidden
 				}
 				route, body, expected := routes+"service-map-recipient/42", "", http.StatusNoContent
-				if method == "POST" {
+				method := "GET"
+				if action == "search" {
+					method, route, body, expected = "POST", routes+"service-members", `{"search":"Map"}`, http.StatusOK
+				}
+				if action == "render" {
+					method = "POST"
 					var err error
 					raw, err := json.Marshal(client.ServiceMapRenderReadRequest{
 						PublisherID: 41, Targets: []engineplugin.EngineCatalogPath{

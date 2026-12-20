@@ -220,6 +220,23 @@ func (r *PreviewResolver) PreviewWithQueryExecutor(ctx context.Context, req *Pre
 	if err != nil {
 		return nil, err
 	}
+	if (providerReq.EnginePlugin.Type() == "mongodb" && req.ItemType == plugin.EngineCatalogTermCollection) || providerReq.EnginePlugin.Type() == "redis" || providerReq.EnginePlugin.Type() == "kafka" {
+		// The locator selects the cursor, while Meta selects the protection
+		// rules. Both must refer to the same collection, keyspace or topic.
+		item := req.MetaItem
+		provider, ok := providerReq.EnginePlugin.(plugin.EngineCatalogModelProvider)
+		if !ok {
+			return nil, ErrPreviewRequiresScannedMeta
+		}
+		identity, err := resourcetree.DataItemIdentityFromCatalogPath(provider.EngineCatalogModel(), providerReq.ProviderPath)
+		if err != nil || item == nil || item.ID == 0 || req.TenantID == nil || *req.TenantID == 0 ||
+			item.TenantID != *req.TenantID || item.EngineID != req.Engine.ID || item.EngineID != identity.EngineID ||
+			item.ItemType != identity.ItemType || item.Name != providerReq.Table || item.FullName != identity.FullName ||
+			item.Fingerprint != identity.Fingerprint || req.ItemFingerprint != identity.Fingerprint {
+			return nil, ErrPreviewRequiresScannedMeta
+		}
+		req.CheckDatasetRead = providerReq.checkNativeItemRead
+	}
 	providerReq.executePrepared = execute
 	if execute != nil && plugin.SupportsSharedSQLPoolPolicy(providerReq.EnginePlugin) {
 		// Leave time to return a classified failure before the browser deadline.
@@ -437,6 +454,9 @@ func (r *PreviewResolver) ResolveRequestFromURIWithSelection(ctx context.Context
 			itemID := *loc.ItemID
 			item, err := metaClient.GetItemByID(ctx, itemID)
 			if err == nil && item != nil {
+				if item.ID != itemID {
+					return nil, ErrPreviewRequiresScannedMeta
+				}
 				metaItem = item
 				identityResolved = true
 				logger.L().Debug("从 Meta 通过 item_id 获取到 MetaItem",
@@ -606,7 +626,7 @@ func (r *PreviewResolver) ResolveRequestFromURIWithSelection(ctx context.Context
 		}
 		req.ItemType = metaItem.ItemType
 		req.PhysicalPath, req.ScopePath = previewResourcePaths(attrs)
-		if req.IsMinIOSingleParquet() {
+		if req.requiresMinIOObjectCheck() {
 			// The authorization target and the bytes opened by the provider must
 			// refer to the same persisted object, even when item_id resolved it.
 			parts := strings.Split(metaItem.FullName, "/")
@@ -1326,8 +1346,18 @@ func (req *PreviewResolverRequest) RequiresObjectPreviewVisibility() bool {
 			return true
 		}
 	}
-	return (req.Engine.EngineType == "elasticsearch" && req.ItemType == "index") || (req.Engine.EngineType == "hdfs" && req.ItemType == "file") || (req.Engine.EngineType == "rustfs" && req.ItemType == "object") || req.IsMinIOSingleParquet() ||
+	return (req.Engine.EngineType == "elasticsearch" && req.ItemType == "index") || (req.Engine.EngineType == "hdfs" && req.ItemType == "file") || (req.Engine.EngineType == "rustfs" && req.ItemType == "object") || req.requiresMinIOObjectCheck() ||
 		externalObjectTable(req.Engine.EngineType, req.ItemType, req.MetadataAttributes())
+}
+
+// Keep preview and capability checks bound to the same physical object.
+// Native Parquet delivery has a separate, format-specific read contract.
+func (req *PreviewResolverRequest) requiresMinIOObjectCheck() bool {
+	if req.Engine.EngineType != "minio" || req.ItemType != plugin.EngineCatalogTermObject {
+		return false
+	}
+	attrs := req.MetadataAttributes()
+	return req.IsMinIOSingleParquet() || formatNameFromMetaAttributes(attrs) == string(format.FormatGeoJSON)
 }
 
 func (req *PreviewResolverRequest) IsMinIOSingleParquet() bool {

@@ -190,7 +190,7 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   height: 100%;
-  min-height: 320px;
+  min-height: 0;
 }
 
 .quick-view-toolbar {

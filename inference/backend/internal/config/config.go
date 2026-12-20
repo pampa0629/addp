@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	commonconfig "github.com/addp/common/config"
@@ -11,8 +12,10 @@ import (
 
 type Config struct {
 	commonconfig.BaseConfig
+	CPUPython           string
 	Port                string
 	SystemURL           string
+	DevelopURL          string
 	ServiceClientSecret string
 }
 
@@ -22,9 +25,14 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("ENCRYPTION_KEY is required for inference credentials")
 	}
 	cfg := &Config{
+		CPUPython:           strings.TrimSpace(os.Getenv("INFERENCE_CPU_PYTHON")),
 		Port:                commonconfig.GetEnv("INFERENCE_BACKEND_PORT", "8191"),
+		DevelopURL:          commonconfig.GetEnv("DEVELOP_URL", "http://localhost:8185"),
 		SystemURL:           commonconfig.GetEnv("SYSTEM_URL", "http://localhost:8180"),
 		ServiceClientSecret: commonconfig.GetEnv("INFERENCE_SERVICE_CLIENT_SECRET", ""),
+	}
+	if cfg.CPUPython != "" && !filepath.IsAbs(cfg.CPUPython) {
+		return nil, fmt.Errorf("INFERENCE_CPU_PYTHON must be an absolute path")
 	}
 	commonconfig.LoadDeploymentConfig(&cfg.BaseConfig)
 	cfg.BaseConfig.SystemServiceURL = cfg.SystemURL

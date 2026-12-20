@@ -26,11 +26,20 @@ class NodeRuntimeTest(unittest.TestCase):
                         ADDP_TEST_EFFECTS=str(self.log), ADDP_TEST_NODE_VERSION='v24.11.1')
         self.copy(HELPER)
         (self.root / '.node-version').write_text('24\n')
-        self.command('node', '''
+        self.env.update(META_SERVICE_CLIENT_SECRET='fixture', FUTURE_SERVICE_CLIENT_SECRET='fixture',
+                        transfer_continuous_worker_service_client_secret='fixture', GATEWAY_PORT='23456')
+        check_env = """
+if [ -n "${META_SERVICE_CLIENT_SECRET+x}${FUTURE_SERVICE_CLIENT_SECRET+x}${transfer_continuous_worker_service_client_secret+x}" ]; then
+    echo "unexpected machine credential in Node toolchain" >&2
+    exit 83
+fi
+[ "$GATEWAY_PORT" = 23456 ] || exit 84
+"""
+        self.command('node', check_env + '''
 if [ "$1" != --version ]; then printf 'unexpected node command\n' >> "$ADDP_TEST_EFFECTS"; exit 90; fi
 printf '%s\n' "$ADDP_TEST_NODE_VERSION"
 ''')
-        self.command('npm', 'printf "npm %s\\n" "$*" >> "$ADDP_TEST_EFFECTS"')
+        self.command('npm', check_env + 'printf "npm %s\\n" "$*" >> "$ADDP_TEST_EFFECTS"')
 
     def copy(self, relative):
         target = self.root / relative
@@ -139,12 +148,18 @@ printf '%s\n' "$ADDP_TEST_NODE_VERSION"
         self.assertTrue(marker.exists())
         self.assertTrue(all(lock.read_text() == '{"locked":true}\n' for lock in locks))
 
-    def test_explicit_dependency_update_rejects_wrong_node(self):
+    def test_explicit_dependency_update_checks_node_and_isolates_npm(self):
         self.copy('scripts/dev/update-element-plus.sh')
         result = self.run_command(['bash', 'scripts/dev/update-element-plus.sh'], ADDP_TEST_NODE_VERSION='v25.2.1')
         self.assertNotEqual(0, result.returncode)
         self.assertIn('Node.js 24 is required, found v25.2.1', result.stderr)
         self.assertFalse(self.log.exists())
+
+        (self.root / 'system/frontend').mkdir(parents=True)
+        (self.root / 'system/frontend/package.json').write_text('{}')
+        result = self.run_command(['bash', 'scripts/dev/update-element-plus.sh'])
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertTrue(self.log.read_text().startswith('npm install element-plus@'))
 
     def test_notebook_checks_effective_venv_path_before_allocating_build(self):
         for path in ('scripts/dev/jupyter-env.sh', 'scripts/dev/node-dependencies.sh'):
@@ -158,6 +173,21 @@ printf '%s\n' "$ADDP_TEST_NODE_VERSION"
         self.assertIn('Node.js 24 is required, found v25.2.1', result.stderr)
         self.assertFalse(list(self.root.glob('addp-notebook-bridge.*')))
         self.assertFalse(self.log.exists())
+
+    def test_notebook_bridge_install_and_build_share_the_clean_environment(self):
+        for path in ('scripts/dev/jupyter-env.sh', 'scripts/dev/node-dependencies.sh'):
+            self.copy(path)
+        app = self.root / 'engine/labextension'
+        (app / 'labextension').mkdir(parents=True)
+        for manifest in ('package.json', 'package-lock.json'):
+            (app / manifest).write_text('{}')
+        self.command('jupyter', 'echo @addp/notebook-bridge')
+        (self.root / 'bin').symlink_to(self.bin, target_is_directory=True)
+        result = self.run_command(
+            ['bash', '-c', 'source scripts/dev/jupyter-env.sh; install_jupyter_labextension engine "$PWD"'],
+            TMPDIR=str(self.root))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(['npm ci --no-audit --no-fund', 'npm run build'], self.log.read_text().splitlines())
 
     def test_make_rejects_before_frontend_test_or_build(self):
         self.copy('Makefile')
@@ -178,6 +208,19 @@ printf '%s\n' "$ADDP_TEST_NODE_VERSION"
                     suffix = f' {browser_args}' if browser_args else ''
                     self.assertEqual(['npm test', f'npm run test:e2e --{suffix}', 'npm run build'],
                                      self.log.read_text().splitlines())
+
+    def test_registered_frontend_gates_run_npm_without_machine_credentials(self):
+        self.copy('Makefile')
+        modules = sorted(path.parent.parent.name for path in ROOT.glob('*/frontend/package.json'))
+        self.assertTrue(modules)
+        for module in modules:
+            (self.root / module / 'frontend').mkdir(parents=True)
+        result = self.run_command(['make', 'test-common-frontend',
+                                   *(f'test-{module}-frontend' for module in modules)])
+        self.assertEqual(0, result.returncode, result.stderr)
+        calls = self.log.read_text().splitlines()
+        self.assertIn('npm --prefix common-frontend test', calls)
+        self.assertEqual(len(modules), calls.count('npm run build'))
 
     def test_aggregate_make_gates_reject_before_dispatch(self):
         for path in ('.gitignore', 'Makefile', 'scripts/test/changed-gate.py', 'scripts/test/module-gate.py'):
@@ -242,6 +285,15 @@ printf '%s\n' "$ADDP_TEST_NODE_VERSION"
         action = (ROOT / '.github/actions/prepare-frontend-gate/action.yml').read_text()
         self.assertIn('node-version-file: .node-version', action)
         self.assertLess(action.index('node-runtime.sh'), action.index('run: npm ci'))
+
+    def test_platform_gate_reuses_only_the_workflow_preparation(self):
+        make = (ROOT / 'Makefile').read_text()
+        workflow = (ROOT / '.github/workflows/platform-ci.yml').read_text()
+        self.assertIn('ADDP_PLATFORM_PREPARED: "true"', workflow)
+        self.assertIn('if [ "$${ADDP_PLATFORM_PREPARED:-}" = true ]', make)
+        self.assertIn('$(MAKE) test-node-runtime;', make)
+        self.assertIn('$(MAKE) test-dev-environment;', make)
+        self.assertLess(workflow.index('ADDP_PLATFORM_PREPARED'), workflow.index('run: make test-platform-checks'))
 
 
 if __name__ == '__main__':

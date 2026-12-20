@@ -107,7 +107,12 @@ async def compare_registration(directory, approval_root, host, port, tenant_id, 
     version = target.get("version")
     if type(version) is not int or version <= 0:
         raise PreflightError("Trino 当前登记缺少有效版本")
-    approval = approval_root / "coordinators" / str(tenant_id) / str(engine_id) / str(version)
+    connection_version = target.get("connection_version")
+    if type(connection_version) is not int or not 0 < connection_version <= version:
+        raise PreflightError("Trino 当前登记缺少有效连接版本")
+    approval = approval_root / "coordinators" / str(tenant_id) / str(engine_id) / str(connection_version)
+    if not approval.is_dir():
+        raise PreflightError(f"找不到当前 Trino 连接版本的部署批准（引擎 {engine_id}，连接版本 {connection_version}）")
     manifest = (directory / "sources.json").read_bytes()
     if (approval / "sources.json").read_bytes() != manifest:
         raise PreflightError("Business 和 Develop 的 Trino 来源清单字节不一致")
@@ -123,7 +128,7 @@ async def compare_registration(directory, approval_root, host, port, tenant_id, 
         registered = await client.get_engine(source_id)
         identity = registered.get("connection_info") or {}
         kind = registered.get("engine_type")
-        registered_port = int(identity.get("port") or {"postgresql": 5432, "mysql": 3306, "clickhouse": 9000}.get(kind, 0))
+        registered_port = int(identity.get("port") or {"postgresql": 5432, "mysql": 3306, "clickhouse": 9000, "starrocks": 9030}.get(kind, 0))
         if (registered.get("id") != source_id or registered.get("lifecycle_state") != "active"
                 or kind != source["engine_type"]
                 or str(identity.get("host", "")).casefold() != source["host"].casefold()
@@ -167,7 +172,7 @@ async def preflight(directory, deployment, arguments):
     except httpx.HTTPError:
         raise PreflightError("无法连接 System 登记接口") from None
     except OSError:
-        raise PreflightError("无法读取对应当前 Trino 登记版本的 Develop 批准文件") from None
+        raise PreflightError("无法读取对应当前 Trino 连接版本的 Develop 批准文件") from None
     except (ValueError, TypeError, KeyError, AttributeError):
         raise PreflightError("Trino 来源清单或 System 登记格式无效") from None
 

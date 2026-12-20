@@ -416,12 +416,14 @@ func TestPeriodicHealthChecksReconcileOnlineRuntimesOncePerRound(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	var lists, counts atomic.Int32
+	var lists, counts, reads atomic.Int32
 	if err := db.Callback().Query().After("gorm:query").Register("test:engine_reads", func(tx *gorm.DB) {
 		if tx.Statement.Table != "engines" || tx.DryRun {
 			return
 		}
 		switch tx.Statement.Dest.(type) {
+		case *models.Engine:
+			reads.Add(1)
 		case *[]models.Engine:
 			lists.Add(1)
 		case *int64:
@@ -431,10 +433,77 @@ func TestPeriodicHealthChecksReconcileOnlineRuntimesOncePerRound(t *testing.T) {
 		t.Fatal(err)
 	}
 	checker := NewHealthChecker(NewEngineService(repo, nil, nil))
+	ids, err := repo.ListHealthCheckIDs(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
 	for round := int32(1); round <= 2; round++ {
-		checker.checkAllResources(context.Background(), false)
+		ids = checker.checkAllResources(context.Background(), &probeRound{start: time.Now(), interval: 10 * time.Millisecond, previous: ids})
+		t.Logf("round=%d probes=%d individual reads=%d lists=%d", round, probes.Load(), reads.Load(), lists.Load())
+		if reads.Load() != round*2 {
+			t.Errorf("want only one configuration read per probe, got %d reads for %d probes", reads.Load(), probes.Load())
+		}
 		if probes.Load() != round*2 || lists.Load() != round || counts.Load() != 0 {
 			t.Fatalf("round=%d probes=%d engine lists=%d counts=%d", round, probes.Load(), lists.Load(), counts.Load())
 		}
+	}
+}
+
+func TestHealthProbeSchedule(t *testing.T) {
+	startup := time.Unix(1800000000, 0)
+	period := DefaultHealthCheckInterval
+	start := startup.Add(period / 2)
+	slots := make(map[time.Time]bool)
+	round := probeRound{start, period, []uint{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}}
+	next := probeRound{start.Add(period), period, round.previous}
+	if _, immediate := round.schedule(19); !immediate {
+		t.Fatal("new engine waits beyond the discovery interval")
+	}
+	if _, immediate := round.schedule(20); immediate {
+		t.Fatal("duplicate first-slot probe")
+	}
+	for id := uint(1); id <= 10; id++ {
+		due, immediate := round.schedule(id)
+		if immediate || slots[due] || due.Before(start) || due.After(startup.Add(period)) || due.Add(engineConnectionProbeTimeout).After(start.Add(period)) {
+			t.Fatalf("invalid first-round slot for %d: %v", id, due)
+		}
+		slots[due] = true
+		if later, _ := next.schedule(id); later.Sub(due) != period {
+			t.Fatalf("cadence changed for %d", id)
+		}
+	}
+}
+
+func TestPeriodicHealthCheckStopsBeforePendingProbe(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan bool, 1)
+	go func() { done <- waitUntilProbe(ctx, time.Now().Add(time.Hour)) }()
+	cancel()
+	select {
+	case ready := <-done:
+		if ready {
+			t.Fatal("canceled probe became runnable")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("cancellation waited for slot")
+	}
+	if waitUntilProbe(ctx, time.Now().Add(-time.Minute)) {
+		t.Fatal("overdue probe ignored cancellation")
+	}
+}
+
+func TestNewEngineDoesNotWaitForFirstSlot(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	round := probeRound{start: time.Now(), interval: time.Hour, previous: []uint{1, 3}}
+	calls := 0
+	round.probe(ctx, 2, func() bool {
+		calls++
+		cancel()
+		return true
+	})
+	if calls != 1 {
+		t.Fatalf("new engine probes = %d, want one immediate check", calls)
 	}
 }

@@ -47,6 +47,8 @@ BUILD_REGISTRATION_TESTS = frozenset({
 })
 SCOPED_CI_CONTROL_FILES = {
     *BUILD_REGISTRATION_TESTS,
+    # Shell callers match their own input patterns against the original paths.
+    "scripts/ci/select-gate-by-paths.sh",
     ".github/workflows/infra-minio-cache.yml",
     "scripts/ci/minio-build-cache_test.py",
     "scripts/ci/check-engine-startup-isolation.py",
@@ -66,6 +68,7 @@ DOCUMENTATION_GATES = {
     **MODULE_README_GATES,
     DEPLOYMENT_GUIDE: "test-dev-environment",
 }
+ORCHESTRATOR_TEMPLATE_GUIDE = "orchestrator/docs/参数化模板说明.md"
 MODULE_DOCUMENTATION = frozenset({
     *COMMON_GUIDES,
     *MODULE_README_GATES,
@@ -103,15 +106,19 @@ def changed_files(repository: Path, base_ref: str | None) -> list[str]:
     return sorted(files)
 
 
+def _diff_paths(repository: Path, base_ref: str, head_ref: str) -> tuple[str, ...]:
+    paths = git_paths(repository, ["diff", "--name-only", "--no-renames", "-z", f"{base_ref}...{head_ref}", "--"])
+    return tuple(sorted(set(paths)))
+
+
+_commit_diff = lru_cache(maxsize=16)(_diff_paths)
+
+
 def changed_files_between(repository: Path, base_ref: str, head_ref: str) -> list[str]:
-    return sorted(
-        set(
-            git_paths(
-                repository,
-                ["diff", "--name-only", "--no-renames", "-z", f"{base_ref}...{head_ref}", "--"],
-            )
-        )
-    )
+    # Consumers filter in place. Never share a mutable result or cache moving refs.
+    if all(re.fullmatch(r"[0-9a-f]{40}", ref) for ref in (base_ref, head_ref)):
+        return list(_commit_diff(repository.resolve(), base_ref, head_ref))
+    return list(_diff_paths(repository, base_ref, head_ref))
 
 
 def standalone_release_added(before: bytes, after: bytes) -> bool:
@@ -150,13 +157,65 @@ def standalone_package_only(repository: Path, files: list[str], base: str, head:
     return standalone_release_added(before, after)
 
 
-def module_paths_between(repository: Path, base: str, head: str, inputs: tuple[str, ...] = ()) -> list[str]:
-    files = changed_files_between(repository, base, head)
+OCEANBASE_CLUSTER = "test-platform-oceanbase-cluster-runner"
+OCEANBASE_VM = "test-platform-oceanbase-local-vm-runner"
+OCEANBASE_SCRIPTS = frozenset("scripts/test/platform-oceanbase-" + suffix for suffix in (
+    "cluster.sh", "cluster_test.py", "local-vm.sh", "local-vm-package.sh", "local-vm_test.py",
+))
+
+
+def oceanbase_runner_added(before: str, after: str) -> bool:
+    """Undo only a new isolated runner and its optional Platform invocation."""
+    phony = f".PHONY: test-platform-oceanbase-cluster {OCEANBASE_CLUSTER}"
+    caller = f"\t@$(MAKE) {OCEANBASE_CLUSTER}"
+    block = re.search(
+        rf"(?m)(?<=^\t@python3 -m unittest scripts/test/platform-oceanbase-cluster_test\.py\n\n)"
+        rf"^{OCEANBASE_VM}:(?: ## [^\n$\\]*)?\n"
+        r"\t@bash -n scripts/test/platform-oceanbase-local-vm\.sh(?:\n\t@bash -n)? "
+        r"scripts/test/platform-oceanbase-local-vm-package\.sh\n"
+        r"\t@python3 -m unittest scripts/test/platform-oceanbase-local-vm_test\.py\n\n", after,
+    )
+    if (not block or OCEANBASE_VM in before or before.count(OCEANBASE_CLUSTER) != 3
+            or after.count(phony + " " + OCEANBASE_VM + "\n") != 1):
+        return False
+    platform = re.search(r"(?m)^test-platform-checks:\n(?:\t[^\n]*\n)+", before)
+    if not platform or caller not in platform[0].splitlines():
+        return False
+    restored = after[:block.start()] + after[block.end():]
+    for line in (phony, caller):
+        restored = restored.replace(f"\n{line} {OCEANBASE_VM}\n", f"\n{line}\n", 1)
+    return restored == before
+
+
+def oceanbase_runner_only(repository: Path, files: list[str], base: str, head: str | None = None) -> bool:
+    if not (OCEANBASE_SCRIPTS.intersection(files)
+            and set(files) <= OCEANBASE_SCRIPTS | {"Makefile", "docs/spec/testing/CI与交付规范.md"}):
+        return False
+    if "Makefile" not in files:
+        return True
+    if head:
+        return scoped_make_changes(repository, base, head) == {OCEANBASE_VM, "test-platform-checks"}
+    if subprocess.check_output(["git", "diff", "--summary", base, "--", "Makefile"], cwd=repository):
+        return False
+    before = subprocess.check_output(["git", "show", f"{base}:Makefile"], cwd=repository).decode()
+    return oceanbase_runner_added(before, (repository / "Makefile").read_text())
+
+
+def module_paths_between(repository: Path, base: str, head: str, inputs: tuple[str, ...] = (),
+                         *, original: list[str] | None = None) -> list[str]:
+    files = original.copy() if original is not None else changed_files_between(repository, base, head)
     if standalone_package_only(repository, files, base, head):
         # Platform checks the full diff. Only remove shared triggers from
         # unrelated gates, retaining any explicitly declared consumers.
         controls = {"Makefile", "scripts/ci/check-build-registration.py"}
         return [path for path in files if path not in controls or MODULE_GATE.gate_input_covers(inputs, path)]
+    if "Makefile" in files and not MODULE_GATE.gate_input_covers(inputs, "Makefile"):
+        # Only Platform calls these leaf targets. Keep its original diff and
+        # every other path, including business inputs in a mixed change.
+        changes = scoped_make_changes(repository, base, head)
+        if (changes == {OCEANBASE_VM, "test-platform-checks"}
+                or changes and changes <= {"test-k3s-release", "test-k3s-pilot", "test-compose-release"}):
+            files.remove("Makefile")
     return files
 
 
@@ -188,6 +247,18 @@ def pull_request_base(repository: Path, head: str, environment: dict[str, str]) 
     return base
 
 
+PLATFORM_TEST_RECIPES = re.compile(
+    r"(?m)(?<!\\\n)^(test-(?:platform-preflight|platform-checks|python-ci-registration|"
+    r"k3s-release|k3s-pilot|compose-release)):"
+    r"[ \t]*(?:#[^\n]*)?(?<!\\)\n((?:\t[^\n]*\n)+)"
+)
+PLATFORM_TEST_COMMAND = re.compile(
+    r"\t@(?:\$\(MAKE\)(?: test-[a-z0-9-]+)+(?: -j1)?"
+    r"|\$\(MAKE\) test-dev-lifecycle \$\$\{PLATFORM_ONLINE_TARGETS:-test-online-runner\} -j1"
+    r'|\[ "\$\$\{PLATFORM_FORMAT_DOCS:-\}" = unaffected \] \|\| \$\(MAKE\) test-format-documentation'
+    r"|python3 scripts/(?:ci|test)/[a-z0-9-]+_test\.py"
+    r'|python3 scripts/ci/check-python-ci-registration\.py --repository "\$\(CURDIR\)")'
+)
 TEST_RECIPE = re.compile(
     r"(?m)(?<!\\\n)^(test-[a-z0-9-]+):[ \t]*(?:#[^\n]*)?\n"
     r"\t@bash scripts/test/[a-z0-9-]+-gate\.sh(?: \$\(([A-Z][A-Z0-9_]*_TEST_ARGS)\))?\n"
@@ -206,9 +277,11 @@ def scoped_make_changes(repository: Path, base: str, head: str) -> frozenset[str
     if mode_changes:
         return frozenset()
     before, after = (
-        subprocess.check_output(["git", "show", f"{rev}:Makefile"], cwd=repository, text=True)
+        subprocess.check_output(["git", "show", f"{rev}:Makefile"], cwd=repository).decode()
         for rev in (ancestor, head)
     )
+    if oceanbase_runner_added(before, after):
+        return frozenset({OCEANBASE_VM, "test-platform-checks"})
     readme_targets = set()
     for path, target in MODULE_README_GATES.items():
         # Moving the same literal README assertion to its own prerequisite
@@ -233,9 +306,91 @@ def scoped_make_changes(repository: Path, base: str, head: str) -> frozenset[str
         after = after.replace(extracted[0], "", 1).replace(consumer[0], f"{owner}:", 1)
         readme_targets.update((target, owner))
 
+    # Undo a pure extraction of shared unittest files into a new prerequisite.
+    # Both callers must have run the same files, with every other byte unchanged.
+    shared = re.search(
+        r"(?m)(?<!\\\n)^\.PHONY: (test-raster-[a-z0-9-]+-unit)\n\1:\n"
+        r"\t@python3 -m unittest (scripts/test/[a-z0-9-]+_test\.py(?: scripts/test/[a-z0-9-]+_test\.py)*)\n\n",
+        after,
+    )
+    if shared and not readme_targets and shared[1] not in before and after.count(shared[1]) == 4:
+        target, modules = shared.groups()
+        original = after.replace(shared[0], "", 1)
+        owners = re.findall(r"(?m)(?<!\\\n)^(test-[a-z0-9-]+-online-runner):[ a-z0-9-]* "
+                            + re.escape(target) + r"(?= ##|$)", original)
+        if len(set(owners)) == 2 and all(before.count("\n" + owner + ":") == 1 for owner in owners):
+            original = original.replace(" " + target, "")
+            for owner in owners:
+                recipe = re.compile(r"(?m)^" + re.escape(owner) + r":[^\n]*\n(?:\t[^\n]*\n)+")
+                old, new = recipe.search(before), recipe.search(original)
+                if not old or not new or old[0].count(" " + modules) != 1:
+                    break
+                if not re.search(r"(?m)^\t@python3 -m unittest [a-z0-9_./ -]+ " + re.escape(modules)
+                                 + r"(?= |$)", old[0]):
+                    break
+                if old[0].replace(" " + modules, "") != new[0]:
+                    break
+                original = original.replace(new[0], old[0], 1)
+            else:
+                if original == before:
+                    return frozenset([target, *owners])
+
+    release_prefixes = {
+        "test-k3s-release": "\t@python3 scripts/prod/k3s-release.py --help >/dev/null",
+        "test-k3s-pilot": "\t@python3 scripts/build/package-k3s-pilot.py --help >/dev/null",
+        "test-compose-release": "\t@bash -n scripts/prod/deploy.sh scripts/prod/start.sh scripts/infra/up.sh scripts/build/package.sh",
+    }
+
     def normalize(source: str) -> tuple[str, dict[str, tuple[str, str]]]:
         recipes = {}
         spans = []
+        # A dedicated permission helper may replace the final Go invocation
+        # in raster tests. Never discard a shared definition or another caller.
+        go = "cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run "
+        helper = ("override raster_source_subtest = $(if $(filter test-execution-online-ci-runner,"
+                  "$(MAKECMDGOALS)),," + go + "'$(1)' -count=1)\n\n")
+        definition = re.search(r"(?m)(?<!\\\n)^(?:# [^\\\n]*\n)*" + re.escape(helper), source)
+        raster = re.compile(
+            r"(?m)(?<!\\\n)^(test-raster-[a-z0-9-]+-preparation):\n"
+            r"(?:\t@(?:bash -n|python3 -m unittest) [a-zA-Z0-9_./ -]+\n)+"
+            r"(\t@(?:" + re.escape(go) + r"'RasterHostedSourcePreparation/raster-[a-z0-9-]+' -count=1"
+            r"|\$\(call raster_source_subtest,RasterHostedSourcePreparation/raster-[a-z0-9-]+\))\n)(?!\t)"
+        )
+        calls = 0
+        for match in raster.finditer(source):
+            target, command = match.groups()
+            if source.count("\n" + target + ":") != 1:
+                continue
+            if "raster_source_subtest" in command:
+                if not definition:
+                    continue
+                calls += 1
+            recipes[target] = (command, "")
+            # A different permission case is not a change of invocation style.
+            case = re.search(r"RasterHostedSourcePreparation/raster-[a-z0-9-]+", command)
+            spans.append((*match.span(2), case[0] + "\n"))
+        if definition and calls and source.count("raster_source_subtest") == calls + 1:
+            spans.append((*definition.span(), ""))
+        # Only the bodies of known platform test targets can be isolated.
+        # Preserve headers, prerequisites and all other Makefile content.
+        for recipe in PLATFORM_TEST_RECIPES.finditer(source):
+            target, body = recipe.groups()
+            if target in release_prefixes:
+                # Preserve the initial syntax/help check byte for byte. Only
+                # literal Python test invocations in the tail can be isolated.
+                prefix, _, tests = body.partition("\n")
+                platform = re.search(r"(?m)^test-platform-checks:\n(?:\t[^\n]*\n)+", source)
+                if (source.count(target) == 3 and f".PHONY: {target}\n{target}:" in source
+                        and platform and f"\n\t@$(MAKE) {target}\n" in platform[0]
+                        and prefix == release_prefixes[target]
+                        and re.fullmatch(r"(?:\t@python3 scripts/test/[a-z0-9-]+_test\.py\n)+", tests)):
+                    recipes[target] = (tests, "")
+                    spans.append((recipe.start(2) + len(prefix) + 1, recipe.end(2), ""))
+                continue
+            if (all(PLATFORM_TEST_COMMAND.fullmatch(line) for line in body.split("\n")[:-1])
+                    and len(re.findall(rf"(?m)^(?!\t)[^:\n]*\b{re.escape(target)}\s*:", source)) == 1):
+                recipes[target] = (body, "")
+                spans.append((*recipe.span(2), ""))
         for recipe in TEST_RECIPE.finditer(source):
             target, variable = recipe.groups()
             if source[recipe.end():].startswith("\t") or len(re.findall(
@@ -284,6 +439,17 @@ def make_targets_read_changes(repository: Path, targets: tuple[str, ...], change
 
 
 def documentation_only(files: list[str], *, standalone: bool = True) -> bool:
+    # The platform report and its exports are not runtime or test fixtures.
+    # Do not exempt other assets by directory or extension.
+    if standalone and files and set(files) <= {
+        "docs/README.md",
+        "docs/ppt/一体化平台建设思路.md",
+        "docs/ppt/一体化平台建设思路.html",
+        "docs/ppt/一体化平台建设思路.docx",
+        "docs/ppt/一体化平台建设思路.pptx",
+        "docs/ppt/一体化平台建设思路（七章完整思维导图）.xmind",
+    }:
+        return True
     # These design notes have no build or test consumer. Keep them out of
     # mixed code shortcuts, which have their own reviewed documentation.
     if standalone and files and set(files) <= {
@@ -299,8 +465,18 @@ def documentation_only(files: list[str], *, standalone: bool = True) -> bool:
         return True
     if len(files) == 1 and files[0] in DOCUMENTATION_GATES:
         return True
+    # Only reviewed module guides, never arbitrary Markdown or nested fixtures.
+    guides = {
+        "agent", "asset", "business", "catalog", "common-frontend", "common-python", "console",
+        "copilot", "develop", "engines", "gateway", "graph", "inference", "manager", "meta",
+        "model", "monitor", "nginx", "ontology", "orchestrator", "portal", "quality", "scripts",
+        "security", "service", "standard", "transfer", "workbench",
+    }
     return bool(files) and all(
-        path == "AGENTS.md" or path in MODULE_DOCUMENTATION
+        path in {"AGENTS.md", "CLAUDE.md", "docs/projects/hunan-bigdata/AGENTS.md",
+                 "docs/projects/guoneng/AGENTS.md"} or path in MODULE_DOCUMENTATION
+        or path == ORCHESTRATOR_TEMPLATE_GUIDE
+        or (path.endswith("/CLAUDE.md") and path.rpartition("/")[0] in guides)
         or (path.startswith(NARRATIVE_DOCUMENTATION) and path.endswith(".md"))
         for path in files
     )
@@ -542,15 +718,11 @@ def select_runtime_jobs(repository: Path, environment: dict[str, str]) -> None:
     files = module_paths_between(repository, base, environment["ADDP_CI_HEAD"]) if base else []
     platform = ".github/workflows/platform-ci.yml"
     unchanged = unchanged_platform_consumers(repository, base, environment["ADDP_CI_HEAD"], files)
-    if "scripts/test/changed-gate.py" in files:
-        selector = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
-        if selector["scoped_selector_unchanged"](repository, base, environment["ADDP_CI_HEAD"],
-                                                "scripts/test/changed-gate.py", consumer="runtime"):
-            files.remove("scripts/test/changed-gate.py")
     shared = ("Makefile", platform, ".github/actions/ci-gate-summary/*",
               "scripts/test/changed-gate.py", "scripts/test/module-gate.py")
     python_setup = (".github/actions/prepare-python-gate/*", "scripts/ci/check-python-ci-registration.py")
     extra_inputs = {
+        "ai-workflow": ("scripts/dev/ai-workflow.sh", "scripts/dev/gdal-env.sh", "scripts/dev/lifecycle-lock.sh"),
         "document-workflow": ("scripts/dev/document-workflow.sh", "business/fixtures/manager/addp_online_preview_fixture.pptx"),
         "jupyter": ("scripts/dev/jupyter-env.sh", "scripts/dev/node-dependencies.sh", "scripts/utils/node-runtime.sh", ".node-version"),
         "geopython-workflow": ("engines/docs/*", "scripts/dev/geopython-workflow.sh", "scripts/dev/gdal-env.sh",
@@ -577,14 +749,35 @@ def select_runtime_jobs(repository: Path, environment: dict[str, str]) -> None:
     )
     runtime_inputs["spark-workflow"] = ("engines/spark-workflow/*", "common-python/*")
     runtime_inputs = {runtime: (*inputs, *python_setup) for runtime, inputs in runtime_inputs.items()}
+    # Only the manual SGM entry check reads unrelated workflow text.
+    # Check the exact revision, including during historical and scheduled selection.
+    if any(path.startswith(".github/workflows/") and path.endswith((".yml", ".yaml")) for path in files):
+        manual = "make test-engines-supermap-sgm"
+        result = subprocess.run(
+            ["git", "grep", "-lF", manual, environment["ADDP_CI_HEAD"], "--",
+             ".github/workflows/*.yml", ".github/workflows/*.yaml"],
+            cwd=repository, stdout=subprocess.PIPE, text=True,
+        )
+        if result.returncode == 0:
+            raise MODULE_GATE.ModuleGateError(f"{manual} is manual only: {result.stdout.strip()}")
+        if result.returncode != 1:
+            result.check_returncode()
     runtime_inputs["supermap-workflow"] = (
         "engines/supermap-workflow/*", "scripts/test/engines-supermap-sgm-gate.sh",
         *sorted(SUPERMAP_TABLE_INPUTS),
-        "scripts/test/supermap-sgm-*.py", "scripts/ci/check-t2-ci-registration.py", ".github/workflows/*.yml",
+        "scripts/test/supermap-sgm-*.py", "scripts/ci/check-t2-ci-registration.py",
     )
     make_changes = scoped_make_changes(repository, base, environment["ADDP_CI_HEAD"]) if "Makefile" in files else frozenset()
+    job_names = {"jupyter": "jupyter-runtime-tests", "supermap-workflow": "supermap-workflow-core-tests"}
     related_targets = {"document-workflow": "test-document-native", "pointcloud-workflow": "test-pointcloud-native",
                        "supermap-workflow": "test-engines-supermap-sgm"}
+    selector_path = "scripts/test/changed-gate.py"
+    affected = None
+    if selector_path in files:
+        selector = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
+        affected = selector["runtime_selector_changes"](repository, base, environment["ADDP_CI_HEAD"])
+        if affected is not None and not affected.issubset(runtime_inputs):
+            affected = None
     with Path(environment["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
         for runtime, inputs in runtime_inputs.items():
             targets = (f"test-{runtime}",)
@@ -593,13 +786,22 @@ def select_runtime_jobs(repository: Path, environment: dict[str, str]) -> None:
             patterns = (*shared, *inputs)
             matches = [path for path in files if any(fnmatchcase(path, pattern) for pattern in patterns)
                        or (runtime == "geopython-workflow" and geopython_fixture_input(path))]
-            # SuperMap checks the text of every workflow, even unrelated jobs.
-            job = "jupyter-runtime-tests" if runtime == "jupyter" else f"{runtime}-tests"
-            if runtime != "supermap-workflow" and job in unchanged:
+            job = job_names.get(runtime, f"{runtime}-tests")
+            if affected is not None and runtime not in affected:
+                matches.remove(selector_path)
+            if job in unchanged:
                 matches.remove(platform)
             if make_changes and not make_targets_read_changes(repository, targets, make_changes):
                 matches = [path for path in matches if path != "Makefile"]
             selected = bool(matches) or not base
+            if (selected and base and environment["ADDP_CI_EVENT"] == "push"
+                    and environment.get("GITHUB_REF") == "refs/heads/main"
+                    and (source := environment.get("ADDP_CI_PR_" + runtime.replace("-", "_")))):
+                selected = False
+                matches = [f"reused successful same-tree PR job {source}"]
+                if summary := environment.get("GITHUB_STEP_SUMMARY"):
+                    with Path(summary).open("a") as stream:
+                        print(f"- {runtime}: {matches[0]}", file=stream)
             print(f"{runtime}: {', '.join(matches) if matches else ('full run' if not base else 'skipped')}")
             print(f"{runtime.replace('-', '_')}={str(selected).lower()}", file=output)
 
@@ -610,12 +812,37 @@ def select_go_workspace(repository: Path, environment: dict[str, str]) -> None:
     base = environment.get("ADDP_CI_SCHEDULE_BASE") if event == "schedule" else ci_change_base(repository, environment)
     files = runtime_paths_between(repository, base, head) if base else []
     unchanged = unchanged_platform_consumers(repository, base, head, files)
+    # The platform-only command does not select Go or JVM inputs. Keep the
+    # original paths for the explicit Go test fixture scan below.
+    selector_path = "scripts/test/changed-gate.py"
+    scope_predicates_only = False
+    if selector_path in files:
+        selector = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
+        scope_predicates_only = selector["scoped_selector_unchanged"](
+            repository, base, head, selector_path, consumer="go-workspace",
+        )
     modules = set()
     if files:
         for revision in (base, head):
             paths = git_paths(repository, ["ls-tree", "-r", "-z", "--name-only", revision])
             modules.update(path.removesuffix("go.mod") for path in paths if Path(path).name == "go.mod")
     make_changes = scoped_make_changes(repository, base, head) if "Makefile" in files else frozenset()
+    if "Makefile" in files and not make_changes:
+        selector = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
+        original = selector["frontend_make_base"](repository, base, head)
+        # Both entry points are direct recipes. Do not infer independence
+        # if they acquire prerequisites, recursive calls or another definition.
+        if original is not None and all(
+            len(re.findall(rf"(?m)^[^:\n\t]*\b{target}\s*:", original)) == 1
+            and (recipe := re.search(rf"(?m)^{target}:[ \t]*(?:#[^\n\\]*)?\n((?:\t[^\n]*\n)+)", original))
+            and not re.search(r"\bmake\b|\$[({]MAKE[)}]|frontend|test-sql-pool-online-runner", recipe[1])
+            for target in ("test-go", "test-transfer-cdc-source-guard")
+        ):
+            files.remove("Makefile")
+    # These development scripts are not Go inputs unless read by a test or part of a Go module.
+    node_scripts = {"scripts/dev/doctor.sh", "scripts/dev/jupyter-env.sh", "scripts/dev/node-dependencies.sh",
+                    "scripts/dev/start.sh", "scripts/dev/update-element-plus.sh"}
+    node_scripts = {path for path in node_scripts if not path.startswith(tuple(modules))}
     controls = (
         ".github/workflows/platform-ci.yml", ".github/actions/ci-gate-summary/",
         "scripts/test/changed-gate.py", "go.work", "go.work.sum",
@@ -640,13 +867,15 @@ def select_go_workspace(repository: Path, environment: dict[str, str]) -> None:
             # Site packaging and the Python installer are tested by build
             # registration. Neither is compiled or read by the Go workspace.
             matches = [path for path in files if path not in {"monolith/Dockerfile.prebuilt", "monolith/deployment.py", "monolith/addp"}
+                       and path not in node_scripts and not (scope_predicates_only and path == selector_path)
                        and path.startswith((*controls, *inputs))]
             # Only the Go manifest tests also read the production owner job.
             if "go-tests" in unchanged and (key == "cdc" or "production-owner-registration" in unchanged):
                 matches.remove(".github/workflows/platform-ci.yml")
             if key == "go" and not matches:
                 # Go tests also reference individual scripts and documents by name.
-                fixtures = [path for path in files if path.startswith(("scripts/test/", "docs/spec/"))]
+                fixtures = [path for path in files
+                            if path in node_scripts or path.startswith(("scripts/test/", "docs/spec/"))]
                 if fixtures:
                     args = [argument for path in fixtures for argument in ("-e", Path(path).name)]
                     reads = subprocess.run(
@@ -662,14 +891,42 @@ def select_go_workspace(repository: Path, environment: dict[str, str]) -> None:
             ):
                 matches.append("Makefile")
             selected = not base or bool(matches)
-            if (selected and event == "schedule" and base and (source := environment.get(f"ADDP_CI_PUSH_{key}"))):
+            source = None
+            if selected and base:
+                if event == "schedule":
+                    source = environment.get(f"ADDP_CI_PUSH_{key}")
+                elif event == "push" and environment.get("GITHUB_REF") == "refs/heads/main":
+                    source = environment.get(f"ADDP_CI_PR_{key}")
+            if source:
                 selected = False
-                matches = [f"reused successful main push {source}"]
+                origin = "main push" if event == "schedule" else "same-tree PR job"
+                matches = [f"reused successful {origin} {source}"]
                 if summary := environment.get("GITHUB_STEP_SUMMARY"):
                     with Path(summary).open("a") as stream:
                         print(f"- Go workspace {key}: {matches[0]}", file=stream)
             print(f"Go workspace {key}: {', '.join(matches) if matches else ('full run' if selected else 'skipped')}")
             print(f"{key}={str(selected).lower()}", file=output)
+
+
+def redis_browser_only(repository: Path, base: str, head: str, files: list[str]) -> bool:
+    """The Hosted Redis spec is excluded from the ordinary Console browser gate."""
+    spec = "console/frontend/e2e/online/redis-consumer-flow.spec.js"
+    if files != [spec] or not base:
+        return False
+    for revision in (base, head):
+        entry = subprocess.check_output(["git", "ls-tree", revision, "--", spec], cwd=repository)
+        if not entry.startswith(b"100644 blob "):
+            return False
+    # A mixed change (including the Playwright config) never reaches here.
+    config = subprocess.run(
+        ["git", "show", f"{head}:console/frontend/playwright.config.js"], cwd=repository, text=True, capture_output=True,
+    )
+    if (config.returncode or config.stdout.count("testIgnore") != 1
+            or "  testIgnore: '**/online/**'," not in config.stdout.splitlines()):
+        return False
+    selector = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
+    return all(selector["frontend_literal_consumers"](repository, revision, [Path(spec).stem]) == set()
+               for revision in (base, head))
 
 
 def frontend_platform_only(files: list[str]) -> bool:
@@ -681,12 +938,17 @@ def frontend_platform_only(files: list[str]) -> bool:
     for path in files:
         if path in {
             preview_doc,
+            "manager/frontend/src/stores/explorer.js",
+            "common-frontend/basic/src/components/ImagePreview.vue",
+            "common-frontend/map/src/components/GeoJsonPreview.vue",
             "common-frontend/basic/src/index.js",
             "common-frontend/basic/src/api/resourceTree.js",
             "common-frontend/basic/src/components/ResourceTreePicker.vue",
             "common-frontend/basic/src/utils/engineApprovalInitialization.mjs",
             "common-frontend/basic/tests/engineApprovalInitialization.test.mjs",
         }:
+            continue
+        if re.fullmatch(r"common-frontend/basic/src/components/previews/\w+Preview\.vue", path):
             continue
         owner, sep, relative = path.partition("/frontend/")
         if not sep or owner not in {"console", "manager", "system", "develop"}:
@@ -709,20 +971,178 @@ def frontend_platform_only(files: list[str]) -> bool:
 def selector_checks_only(repository: Path, base: str, head: str, files: list[str]) -> bool:
     selector = "scripts/ci/select-module-gate.py"
     change = "scripts/test/changed-gate.py"
+    # Combined image and module/change maintenance runs the full selector suite.
+    # Pure image maintenance retains its dedicated scope.
+    images = {"scripts/ci/select-image-services.py", "scripts/ci/select-image-services_test.py"}
+    if selector in files or change in files:
+        files = [path for path in files if path not in images]
     controls = {selector, "scripts/ci/select-module-gate_test.py", change, "scripts/test/changed-gate_test.py"}
+    # Changes to Online registration itself retain its complete suite.
+    controls.update(path for path in REGISTRATION_ONLY_FILES if path.startswith("scripts/ci/"))
     changed = set(files) - {"docs/spec/testing/CI与交付规范.md"}
+    if "Makefile" in changed:
+        # Only the dedicated permission invocations can change here. Execution
+        # runs the parent and all affected suites; Platform validates the plan.
+        if not changed <= controls | {"Makefile"}:
+            return False
+        targets = scoped_make_changes(repository, base, head)
+        if not targets or not all(re.fullmatch(r"test-raster-[a-z0-9-]+-preparation", t) for t in targets):
+            return False
+        source = (repository / "Makefile").read_text()
+        roots = re.findall(r"(?m)^test-execution-online-ci-runner:([^\n]*)", source)
+        required = targets | {"test-raster-focal-neighborhood-preparation"}
+        if len(roots) != 1 or not required <= set(roots[0].partition("#")[0].split()):
+            return False
+        controls.add("Makefile")
+    workflow = ".github/workflows/platform-ci.yml"
+    frontend = "scripts/ci/check-frontend-ci-registration.py"
+    controls.update({workflow, frontend, "scripts/ci/check-frontend-ci-registration_test.py"})
     if not changed or not changed <= controls:
         return False
-    if not changed.intersection({selector, change}):
+    if not changed.intersection({selector, change, workflow, frontend}):
         return True
-    # The frontend registration tests run on the preflight runner only
-    # when the actual matrix selection logic is unchanged.
     module = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
+    if workflow in changed:
+        # The changed-gate suite exercises the actual shell cases and failure
+        # propagation. Do not mask preflight, conditions, environment or other jobs.
+        before, after = module["workflow_snapshots"](repository, base, head, workflow)
+        for snapshot in (before, after):
+            steps = (snapshot or {}).get("jobs", {}).get("platform-consistency", {}).get("steps", [])
+            gates = [step for step in steps if step.get("id") == "selector-gate"]
+            if len(gates) != 1 or not gates[0].pop("run", ""):
+                return False
+        if before != after:
+            return False
+
+        if change in changed:
+            # Permit the matching suite dispatch only. Keep the decision to
+            # enter selector scope, shared functions and every other output.
+            def outside_suite(revision: str) -> str | None:
+                import ast
+
+                try:
+                    tree = ast.parse(module["_selector_source"](repository, revision, change))
+                except (SyntaxError, subprocess.CalledProcessError):
+                    return None
+                scopes = [node for node in tree.body
+                          if isinstance(node, ast.FunctionDef) and node.name == "select_platform_scope"]
+                if len(scopes) != 1:
+                    return None
+                blocks = [node for node in ast.walk(scopes[0]) if isinstance(node, ast.If)
+                          and ast.unparse(node.test) == "platform_checks == 'selector'"]
+                if len(blocks) != 1 or blocks[0].orelse:
+                    return None
+                # Only local suite selection may differ. Preserve the output write.
+                body = blocks[0].body
+                if not ast.unparse(body[-1]).startswith("output.write(f'selector_suite="):
+                    return None
+                for stmt in body[:-1]:
+                    for node in ast.walk(stmt):
+                        if isinstance(node, ast.stmt) and not isinstance(node, (ast.Assign, ast.If)):
+                            return None
+                        if isinstance(node, ast.Assign) and any(not isinstance(t, ast.Name) for t in node.targets):
+                            return None
+                        if isinstance(node, ast.Call) and ast.unparse(node.func) not in {
+                            "set", "len", "next", "iter", "controls.intersection", "tests.keys",
+                        }:
+                            return None
+                blocks[0].body = body[-1:]
+                return ast.dump(tree)
+
+            # Only immutable Git revisions may enter the source cache.
+            head = subprocess.check_output(["git", "rev-parse", "--verify", "--end-of-options",
+                                            f"{head}^{{commit}}"], cwd=repository, text=True).strip()
+            original = outside_suite(module["merge_base"](repository, base, head))
+            if original is not None and original == outside_suite(head):
+                changed.remove(change)
+    # Registration runs inside Platform consistency only if the matrix inputs
+    # are unchanged. Changes to evidence lookup still run its own tests.
     return all(module["scoped_selector_unchanged"](repository, base, head, path, consumer=consumer)
-               for path, consumer in ((selector, "frontend"), (change, "platform-checks")) if path in changed)
+               for path, consumer in ((selector, "frontend"), (change, "selector-suite"),
+                                      (frontend, "frontend")) if path in changed)
 
 
 def select_platform_scope(repository: Path, environment: dict[str, str]) -> None:
+    source = "engines/geopython-workflow/operators/raster_compute.py"
+    cases = "engines/geopython-workflow/test_raster_compute.py"
+    contract = "docs/spec/workflow/栅格算子契约.md"
+    iceberg_doc = "docs/plan/Iceberg接入验收清单.md"
+
+    def raster_body_only(changed: set[str], function: str, helper: str) -> bool:
+        import ast
+
+        if source not in changed:
+            return False
+
+        def shared_code(revision: str, path: str) -> str:
+            tree = ast.parse(subprocess.check_output(["git", "show", f"{revision}:{path}"], cwd=repository))
+            shared = []
+            names = set()
+            for node in tree.body:
+                if isinstance(node, ast.FunctionDef):
+                    # The whole test module runs. Imported fixtures and helpers stay in the comparison.
+                    if path == cases and node.name.startswith("test_") and not any(
+                        isinstance(ref, ast.Attribute) and ref.attr == "fixture" for ref in ast.walk(node)
+                    ):
+                        continue
+                    if path == source and node.name in {function, helper}:
+                        if node.name in names or node.decorator_list:
+                            raise ValueError("ambiguous raster implementation")
+                        names.add(node.name)
+                        if node.name == helper:
+                            continue
+                        # Keep the public signature and operator registration in the comparison.
+                        node.body = []
+                shared.append(node)
+            tree.body = shared
+            if path == source and (function not in names or any(
+                isinstance(ref, ast.Name) and ref.id == helper for ref in ast.walk(tree)
+            )):
+                raise ValueError("missing raster function or shared helper")
+            return ast.dump(tree)
+
+        try:
+            return all(shared_code(base, path) == shared_code(head, path)
+                       for path in (source, cases) if path in changed)
+        except (SyntaxError, ValueError):
+            return False
+
+    def modified_only() -> bool:
+        return not subprocess.check_output(
+            ["git", "diff", "--summary", "--no-renames", base, head], cwd=repository)
+
+    def online_contracts(changed: set[str]) -> str:
+        if redis_browser_only(repository, base, head, files):
+            return "redis"
+        fixture = "system/backend/cmd/online-test-fixture/main.go"
+        iceberg = {fixture, "scripts/test/iceberg-table-read-online.py", "scripts/test/iceberg-table-read-online_test.py"}
+        raster = changed & {source, cases}
+        if not changed <= iceberg | raster | {iceberg_doc} or not changed & (iceberg | raster):
+            return ""
+        if not modified_only() or (iceberg_doc in changed and not changed & iceberg):
+            return ""
+        if raster and not raster_body_only(raster, "_focal_moments", "_focal_kernel_sum"):
+            return ""
+        if fixture in changed:
+            # Accept only literal permission lists with one consumer per role.
+            # Compare all other bytes, including account binding and lifecycle.
+            snapshots = []
+            for revision in (base, head):
+                code = subprocess.check_output(["git", "show", f"{revision}:{fixture}"], cwd=repository)
+                for name in (b"icebergApplicantPermissions", b"icebergReviewerPermissions"):
+                    declaration = rb'(?m)^var ' + name + rb' = \[\]string\{\n(?:\s*"[a-z0-9_.]+",)+\n\}$'
+                    code, count = re.subn(declaration, name, code)
+                    if count != 1 or code.count(name) != 2:
+                        return ""
+                snapshots.append(code)
+            if snapshots[0] != snapshots[1]:
+                return ""
+        if iceberg_doc in changed:
+            validate_documentation(repository, base, [iceberg_doc])
+        if not raster:
+            return "iceberg"
+        return "both" if changed & iceberg else "focal"
+
     head = environment["ADDP_CI_HEAD"]
     base = ci_change_base(repository, environment)
     scope = "full"
@@ -733,7 +1153,8 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
         if documentation_only(files):
             scope = "documentation"
             platform_checks = "documentation"
-        elif build_registration_only(files) or standalone_package_only(repository, files, base, head):
+        elif (build_registration_only(files) or standalone_package_only(repository, files, base, head)
+              or oceanbase_runner_only(repository, files, base, head)):
             platform_checks = "build-registration"
         elif book_only(files):
             scope = "documentation"
@@ -776,6 +1197,10 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
                 "orchestrator/backend/internal/service/execution_supervisor.go",
                 "orchestrator/backend/internal/service/execution_reliability_test.go",
             }
+            pool = {
+                "common/engine/plugin/pool_manager.go",
+                "common/engine/plugin/pool_manager_test.go",
+            }
             gateway = {
                 "gateway/internal/module_discovery.go",
                 "gateway/internal/module_renewal_test.go",
@@ -791,12 +1216,26 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
                 if changed & registry_docs:
                     validate_documentation(repository, base, sorted(changed & registry_docs))
                 platform_checks = "system"
+            elif changed == {"engines/spark-workflow/spark_dependencies.py"}:
+                # Connector loading is exercised by Spark workflow and its real
+                # storage integrations. Keep all independent selectors enabled.
+                platform_checks = "preflight"
             elif changed and changed <= transfer_progress:
                 platform_checks = "transfer"
             elif changed and changed <= queue:
                 platform_checks = "orchestrator"
+            elif changed and changed <= pool:
+                # Keep workspace, image, and database selection independent.
+                platform_checks = "common-pool"
             elif changed and changed <= gateway:
                 platform_checks = "gateway"
+            elif (source in changed and changed <= {source, cases, contract} and modified_only()
+                  and raster_body_only(changed, "raster_histogram", "_histogram_edges")):
+                if contract in changed:
+                    validate_documentation(repository, base, [contract])
+                platform_checks = "raster-histogram"
+            elif suite := online_contracts(changed):
+                platform_checks = "online-contracts"
             elif curvature:
                 platform_checks = "raster-curvature"
             elif environment["ADDP_CI_EVENT"] == "pull_request" and external_table_format_only(files):
@@ -814,8 +1253,115 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
                 platform_checks = "frontend"
     else:
         subprocess.run(["git", "show", "--check", "--format=", head], cwd=repository, check=True)
+
+    def format_workflow_unchanged() -> bool:
+        # Only the history preparation validated by build registration is
+        # independent of the Go toolchain and the format command.
+        selector = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
+        before, after = selector["workflow_snapshots"](repository, base, head, ".github/workflows/platform-ci.yml")
+        for workflow in (before, after):
+            job = (workflow or {}).get("jobs", {}).get("platform-consistency", {})
+            steps = job.get("steps", [])
+            gates = [s for s in steps if s.get("id") == "platform-gate"]
+            if len(gates) != 1:
+                return False
+            gates[0].get("env", {}).pop("GIT_ALTERNATE_OBJECT_DIRECTORIES", None)
+            job["steps"] = [s for i, s in enumerate(steps) if not (
+                s.get("id") == "platform-sources" or
+                (i > 0 and s.get("uses", "").startswith("actions/checkout@")
+                 and s.get("with", {}).get("fetch-depth") == "0"))]
+        return before == after
+
+    def platform_online_targets(files: list[str]) -> list[str]:
+        # Only narrow the Online part of the full platform gate. Never turn a
+        # changed filename into a Make argument. Empty output means full coverage.
+        controls = set(files) - {"docs/spec/testing/CI与交付规范.md"}
+        registration = "scripts/ci/check-online-ci-registration.py"
+        identity = {"scripts/test/pinned_identity.py", "scripts/test/infra-object-storage-online_test.py"}
+        extra = []
+        if "Makefile" in controls:
+            # Only the proven extraction affects the two original Online consumers.
+            extra = ["test-raster-online-runner", "test-vector-topology-online-runner"]
+            if scoped_make_changes(repository, base, head) != {*extra, "test-raster-contour-fixture-unit"}:
+                return []
+            controls.remove("Makefile")
+        if not (controls or extra) or not controls <= {
+            ".github/workflows/platform-ci.yml",
+            # Review and topology run unconditionally in the full gate.
+            *identity,
+            "scripts/test/prepare-platform-sources.py",
+            "scripts/test/redis-core-http-online_test.py",
+            "scripts/test/changed-gate.py", "scripts/test/changed-gate_test.py",
+            "scripts/ci/check-build-registration.py", "scripts/ci/check-build-registration_test.py",
+            registration, "scripts/ci/check-online-ci-registration_test.py",
+        }:
+            return []
+        # These checks are owned by Platform, not the independent Execution job.
+        targets = [
+            "test-online-registration-unit", "test-online-dispatcher-unit",
+            "test-redis-core-online-runner", "test-notebook-storage-online-runner",
+            "test-workflow-runtime-health-online-runner",
+        ]
+        if controls & identity:
+            targets.append("test-infra-object-online-runner")
+        if registration in controls:
+            # Direct imports of the registration module. HTTP and Trace already
+            # run through test-dev-lifecycle in the same Make invocation.
+            targets.extend([
+                "test-execution-retention-online-runner", "test-execution-events-pagination-runner",
+                "test-catalog-browser-local-runner", "test-sql-pool-online-runner",
+                "test-highgo-online-runner", "test-raster-image-export-online-runner",
+                "test-manager-sgm-local-runner", "test-quality-online-runner",
+            ])
+        return targets + extra
+
     with Path(environment["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
         output.write(f"scope={scope}\nbase={base}\nplatform_checks={platform_checks}\n")
+        # Keep the full gate unless the independent image-only check also agrees.
+        image = "scripts/ci/select-image-services.py"
+        if (base and platform_checks == "full" and image in files
+                and set(files) <= {image, "scripts/ci/select-image-services_test.py", "docs/spec/testing/CI与交付规范.md"}
+                and not subprocess.check_output(["git", "diff", "--summary", "--no-renames", base, head, "--", image],
+                                                cwd=repository)):
+            selector = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
+            if selector["scoped_selector_unchanged"](repository, base, head, image):
+                output.write("selector_suite=image-evidence\n")
+        # TestFormatDocumentation builds Common with GOWORK=off and reads
+        # the format specifications. Keep unknown paths and all Common inputs.
+        if (base and platform_checks == "full" and files
+                and environment["ADDP_CI_EVENT"] in {"pull_request", "push"}
+                and all(path.startswith(("scripts/ci/", "scripts/test/", "docs/plan/", "docs/spec/testing/"))
+                        or (path == ".github/workflows/platform-ci.yml" and format_workflow_unchanged())
+                        or re.fullmatch(r"(?!common/)[a-z][a-z0-9-]*/backend/.+\.go", path)
+                        for path in files)):
+            output.write("format_docs=unaffected\n")
+        if base and platform_checks == "full" and (targets := platform_online_targets(files)):
+            output.write(f"online_targets={' '.join(targets)}\n")
+        if platform_checks == "selector":
+            controls = set(files) - {"docs/spec/testing/CI与交付规范.md"}
+            module = "scripts/ci/select-module-gate.py"
+            change = "scripts/test/changed-gate.py"
+            tests = {"scripts/ci/select-module-gate_test.py": "module-test",
+                     "scripts/test/changed-gate_test.py": "change-test"}
+            frontend = {"scripts/ci/check-frontend-ci-registration.py",
+                        "scripts/ci/check-frontend-ci-registration_test.py"}
+            suite = "all"
+            if controls and controls <= tests.keys():
+                suite = tests[next(iter(controls))] if len(controls) == 1 else "selector-tests"
+            elif controls and controls <= {"scripts/ci/check-online-ci-registration.py",
+                                           "scripts/ci/check-online-ci-registration_test.py"}:
+                # changed-gate imports the Online curvature selector.
+                suite = "online"
+            elif controls.intersection(frontend) and controls <= tests.keys() | frontend:
+                # Only matrix-neutral edits reach this branch. Preflight still checks
+                # all three selectors, including their registration consumers.
+                suite = "frontend-registration"
+            elif controls.intersection({module, change}) and controls <= tests.keys() | {module, change} | frontend:
+                # Only changed-gate is imported by the T2 owner/plan fixtures.
+                suite = "change-source" if change in controls else "module-source"
+            output.write(f"selector_suite={suite}\n")
+        if platform_checks == "online-contracts":
+            output.write(f"online_suite={suite}\n")
         if platform_checks == "raster-curvature":
             output.write("curvature_targets=" + " ".join(curvature) + "\n")
         if platform_checks == "frontend":
@@ -847,12 +1393,28 @@ FRONTEND_PRIVATE_STORAGE_INPUTS = (
 )
 
 
+def declared_gate_inputs(scripts: dict[str, str]) -> dict[str, tuple[str | None, list[str]]]:
+    """Only these declarations affect module ownership, including non-service gates."""
+    declarations = {}
+    for script, content in scripts.items():
+        compose = re.search(r"(?m)^# ADDP_T2_COMPOSE_FILE=(\S+)\s*$", content)
+        inputs = re.search(r"(?m)^# ADDP_T2_INPUT_FILES=([^\n]+)$", content)
+        if compose or inputs:
+            declarations[script] = (compose[1] if compose else None, inputs[1].split() if inputs else [])
+    return declarations
+
+
 def affected_modules(
     repository: Path, files: list[str], *, frontend: bool = False, include_t2_inputs: bool = True,
-    release_selection: bool = False,
+    release_selection: bool = False, registry: MODULE_GATE.ModuleRegistry | None = None,
+    release_inputs: dict | None = None,
 ) -> list[str]:
     files = [path for path in files if path not in MODULE_DOCUMENTATION]
-    registered = MODULE_GATE.discover_modules(repository)
+    if release_inputs is None:
+        registry = registry or MODULE_GATE.ModuleRegistry(repository)
+        registered = registry.modules
+    else:
+        registered = set(release_inputs["modules"])
     frontend_reads_backend_catalog = frontend and any(
         path.startswith("common/middleware/i18n/locales/") for path in files
     )
@@ -886,13 +1448,14 @@ def affected_modules(
     owner_files = files
     if release_selection:
         owner_files = [path for path in files if not path.startswith("business/trino/")
+                       and path not in {"security/CLAUDE.md", "transfer/CLAUDE.md"}
                        and not (path.startswith("manager/docs/") and path.endswith(".md"))]
     affected = {
         path.split("/", 1)[0]
         for path in owner_files
-        if "/" in path and path.split("/", 1)[0] in registered
+        if path != ORCHESTRATOR_TEMPLATE_GUIDE and "/" in path and path.split("/", 1)[0] in registered
     }
-    roots = {path.split("/", 1)[0] for path in files if "/" in path}
+    roots = {path.split("/", 1)[0] for path in files if path != ORCHESTRATOR_TEMPLATE_GUIDE and "/" in path}
     # The Develop workbench browser oracle reads the backend rejection catalog.
     if frontend_reads_backend_catalog:
         affected.add("develop")
@@ -913,15 +1476,14 @@ def affected_modules(
     # filename. Resolve their owner from the gate declaration, not a DB list.
     separate_gate = "scripts/test/system-cleanup-gate.sh" if release_selection else None
     if include_t2_inputs:
-        for script in MODULE_GATE.repository_files(repository, "scripts/test/*-gate.sh"):
+        declarations = (release_inputs["declarations"] if release_inputs is not None
+                        else declared_gate_inputs(registry.scripts))
+        for script, (compose, inputs) in declarations.items():
             if script == separate_gate:
                 continue  # Its own Release output reads the same declaration.
-            content = (repository / script).read_text(encoding="utf-8")
-            compose = re.search(r"(?m)^# ADDP_T2_COMPOSE_FILE=(\S+)\s*$", content)
-            if compose and compose.group(1) in files:
+            if compose in files:
                 affected.add(Path(script).name.split("-", 1)[0])
-            inputs = re.search(r"(?m)^# ADDP_T2_INPUT_FILES=([^\n]+)$", content)
-            if inputs and any(MODULE_GATE.gate_input_covers(inputs.group(1).split(), path) for path in files):
+            if inputs and any(MODULE_GATE.gate_input_covers(inputs, path) for path in files):
                 affected.add(Path(script).name.split("-", 1)[0])
 
     # Native preparation is consumed by the real GDAL owners, not only by
@@ -1027,12 +1589,9 @@ def affected_modules(
             roots.remove("common")
     if "common" in roots:
         affected.add("common")
-        affected.update(
-            file_consumers(repository, "*/go.mod", "github.com/addp/common")
-        )
-        affected.update(
-            file_consumers(repository, "*/*/go.mod", "github.com/addp/common")
-        )
+        # Git pathspec * in */go.mod already includes nested Go modules.
+        affected.update(release_inputs["common_go"] if release_inputs is not None else
+                        file_consumers(repository, "*/go.mod", "github.com/addp/common"))
     if "common-frontend" in roots:
         affected.update(
             file_consumers(
@@ -1056,11 +1615,15 @@ def affected_modules(
     return sorted(affected & registered)
 
 
-def plan_changed(repository: Path, files: list[str]) -> list:
+def plan_changed(repository: Path, files: list[str], *, report: bool = False) -> list:
+    registry = MODULE_GATE.ModuleRegistry(repository)
+    modules = affected_modules(repository, files, registry=registry)
+    if report:
+        print("Affected registered modules: " + (", ".join(modules) or "none"), flush=True)
     steps = [MODULE_GATE.platform_step(repository)]
     seen = {(steps[0].command, steps[0].cwd)}
-    for module in affected_modules(repository, files):
-        for step in MODULE_GATE.plan_module(repository, module, include_platform=False):
+    for module in modules:
+        for step in MODULE_GATE.plan_module(repository, module, include_platform=False, registry=registry):
             identity = (step.command, step.cwd)
             if identity not in seen:
                 steps.append(step)
@@ -1092,12 +1655,36 @@ def main() -> int:
                 # Only the Connect path selector uses this output. Forced runs
                 # never reach this branch. Keep all other matching paths.
                 base, head = args.runtime_paths
+                if "Makefile" in files:
+                    changes = scoped_make_changes(repository, base, head)
+                    if changes and not make_targets_read_changes(
+                        repository, ("test-transfer-connect-management",), changes
+                    ):
+                        files.remove("Makefile")
                 if "connect-cdc-authorization" in unchanged_platform_consumers(repository, base, head, files):
                     files.remove(".github/workflows/platform-ci.yml")
                 if "scripts/test/changed-gate.py" in files:
                     selector = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
                     if selector["frontend_change_selector_unchanged"](repository, base, head):
                         files.remove("scripts/test/changed-gate.py")
+                # Only the unforced Connect selector reads this list. A verified
+                # full PR run covers every input in this exact merge.
+                if (files and os.environ.get("ADDP_CI_EVENT") == "push"
+                        and os.environ.get("GITHUB_REF") == "refs/heads/main"
+                        and base == os.environ.get("ADDP_CI_BEFORE") and head == os.environ.get("ADDP_CI_HEAD")
+                        and (source := os.environ.get("ADDP_CI_PR_connect"))):
+                    message = f"Connect CDC authorization: reused successful same-tree PR job {source}"
+                    print(message, file=sys.stderr)
+                    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+                        with Path(summary).open("a") as stream:
+                            print(f"- {message}", file=stream)
+                    return 0
+            elif not os.environ.get("ADDP_CI_OUTPUT_KEY") and "scripts/test/changed-gate.py" in files:
+                # Production Owner uses the default output of the Platform path selector.
+                selector = runpy.run_path(str(Path(__file__).parents[1] / "ci/select-module-gate.py"))
+                if selector["scoped_selector_unchanged"](repository, *args.runtime_paths,
+                                                        "scripts/test/changed-gate.py", consumer="platform-checks"):
+                    files.remove("scripts/test/changed-gate.py")
             for path in files:
                 print(path, end="\0")
             return 0
@@ -1125,6 +1712,16 @@ def main() -> int:
             if any(path.startswith(DATA_GOVERNANCE_BOOK_ROOT) for path in files):
                 MODULE_GATE.run_steps([MODULE_GATE.Step("book T0", ("make", "test-book"), repository)], args.dry_run)
             return 0
+        if oceanbase_runner_only(repository, files, args.base_ref or "HEAD"):
+            if not args.dry_run:
+                validate_documentation(repository, args.base_ref or "HEAD", files)
+            targets = ["test-python-ci-registration", "test-build-registration", OCEANBASE_CLUSTER]
+            if any(path.startswith("scripts/test/platform-oceanbase-local-vm") for path in files) or (
+                "Makefile" in files or OCEANBASE_VM in (repository / "Makefile").read_text()
+            ):
+                targets.append(OCEANBASE_VM)
+            MODULE_GATE.run_steps([MODULE_GATE.Step("OceanBase T0", ("make", *targets), repository)], args.dry_run)
+            return 0
         build = build_registration_only(files) or standalone_package_only(repository, files, args.base_ref or "HEAD")
         if build or documentation_only(files):
             if not build or DEPLOYMENT_GUIDE in files:
@@ -1139,9 +1736,7 @@ def main() -> int:
             return 0
         if not args.dry_run:
             subprocess.run(["make", "check-node-runtime"], cwd=repository, check=True)
-        modules = affected_modules(repository, files)
-        print("Affected registered modules: " + (", ".join(modules) or "none"), flush=True)
-        MODULE_GATE.run_steps(plan_changed(repository, files), args.dry_run)
+        MODULE_GATE.run_steps(plan_changed(repository, files, report=True), args.dry_run)
     except (MODULE_GATE.ModuleGateError, subprocess.CalledProcessError) as error:
         print(f"Changed gate failed: {error}", file=sys.stderr)
         return 1

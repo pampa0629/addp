@@ -11,8 +11,7 @@ CREATE TABLE IF NOT EXISTS catalog_resource_changes (
     CONSTRAINT ck_model_catalog_change_operation CHECK ((operation IN ('upsert', 'missing'))),
     CONSTRAINT ck_model_catalog_change_source_type CHECK ((source_type IN ('entity', 'logical_table'))),
     PRIMARY KEY (id),
-    KEY idx_model_catalog_changes_source (tenant_id, source_type, source_identity, id DESC),
-    KEY idx_model_catalog_changes_tenant_cursor (tenant_id, id)
+    KEY idx_model_catalog_changes_source (tenant_id, source_type, source_identity, id DESC)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
 
 CREATE TABLE IF NOT EXISTS dw_layers (

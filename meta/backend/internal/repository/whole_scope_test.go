@@ -1,9 +1,14 @@
 package repository
 
 import (
+	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
+	commonModels "github.com/addp/common/models"
 	"github.com/addp/meta/internal/models"
+	"gorm.io/gorm"
 )
 
 func TestWholeScopeReconciliationUsesOwnedParentEdges(t *testing.T) {
@@ -62,5 +67,58 @@ func TestWholeScopeReconciliationUsesOwnedParentEdges(t *testing.T) {
 	}
 	if err := db.First(&models.MetaItem{}, whole.ID).Error; err != nil {
 		t.Fatal("whole scope reconciliation deleted its owner", err)
+	}
+}
+
+func TestCompositionLockSet(t *testing.T) {
+	db := openScanRepositoryTestDB(t)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	pool, err := db.DB()
+	must(err)
+	defer pool.Close()
+	root := models.MetaNode{ID: 1, TenantID: 7, EngineID: 9, NodeType: "dir", Name: "root"}
+	must(db.Create(&root).Error)
+	must(db.Create(&models.MetaNode{ID: 2, TenantID: 7, EngineID: 9, NodeType: "dir", Name: "child", ParentNodeID: &root.ID}).Error)
+	for _, row := range []struct {
+		id, tenant, engine, node uint
+		name                     string
+	}{
+		{8, 7, 9, 1, "primary"}, {3, 7, 9, 1, "part"}, {6, 7, 9, 2, "nested"}, {4, 8, 9, 2, "part"}, {5, 7, 10, 1, "part"}, {7, 7, 9, 3, "sibling"},
+	} {
+		must(db.Create(&models.MetaItem{ID: row.id, TenantID: row.tenant, EngineID: row.engine, NodeID: row.node, ItemType: "file", Name: row.name, FullName: row.name, Fingerprint: commonModels.GenerateItemFingerprint(row.engine, row.name)}).Error)
+	}
+	var locked [][]uint
+	must(db.Callback().Query().After("gorm:query").Register("test:lockset", func(tx *gorm.DB) {
+		if ids, ok := tx.Statement.Dest.(*[]uint); ok {
+			if _, ok := tx.Statement.Clauses["FOR"]; !ok {
+				return
+			}
+			if !strings.Contains(tx.Statement.SQL.String(), "`id` IN (") || strings.Contains(tx.Statement.SQL.String(), "WITH RECURSIVE") {
+				t.Error("expected exact primary batch lock")
+			}
+			locked = append(locked, slices.Clone(*ids))
+		}
+	}))
+	for _, tc := range []struct {
+		id     uint
+		whole  bool
+		claims []string
+		want   [][]uint
+	}{
+		{0, false, nil, nil}, {0, false, []string{"part"}, [][]uint{{3, 8}}},
+		{8, false, []string{"part"}, [][]uint{{3, 8}}}, {0, true, nil, [][]uint{{3, 6, 8}, {2}}},
+	} {
+		locked = nil
+		must(NewScanRepository(db).Transaction(func(r *ScanRepository) error {
+			return r.LockComposition(t.Context(), &root, models.MetaItem{ID: tc.id, ItemType: "file", Name: "primary", FullName: "primary", Attributes: models.JSONMap{}}, tc.claims, tc.whole)
+		}))
+		if !reflect.DeepEqual(locked, tc.want) {
+			t.Errorf("locked=%v want %v", locked, tc.want)
+		}
 	}
 }

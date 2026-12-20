@@ -3,13 +3,19 @@ package service
 import (
 	"context"
 	"maps"
+	"slices"
 	"strconv"
 
 	"github.com/addp/common/authorization"
+	"github.com/addp/common/client"
+	"github.com/addp/common/datatype"
+	"github.com/addp/common/engine/plugin"
 	commonExecution "github.com/addp/common/execution"
+	"github.com/addp/common/federatedquery"
 	"github.com/addp/common/taskprovider"
 	developauthorization "github.com/addp/develop/backend/internal/authorization"
 	"github.com/addp/develop/backend/internal/models"
+	"github.com/addp/develop/backend/internal/protection"
 )
 
 type executionAuthContextKey struct{}
@@ -93,6 +99,10 @@ func applyScriptExecutionActor(ctx context.Context, execution *commonExecution.T
 }
 
 func professionalExecutionResponse(execution *commonExecution.TaskExecution) *models.ExecutionWithDevTask {
+	return executionResponse(execution, nil)
+}
+
+func executionResponse(execution *commonExecution.TaskExecution, beginRead func(*models.IcebergQueryTable) (func(), error)) *models.ExecutionWithDevTask {
 	config := maps.Clone(execution.ExecutionConfig)
 	delete(config, commonExecution.ObservabilityKey)
 	if inputs, ok := mapValue(config["inputs"]); ok {
@@ -102,10 +112,114 @@ func professionalExecutionResponse(execution *commonExecution.TaskExecution) *mo
 	}
 	response := &models.ExecutionWithDevTask{Observation: commonExecution.Observe(execution), ExecutionConfig: config, Outputs: taskprovider.ExecutionOutputs(execution.Metadata)}
 	if result, ok := execution.Metadata["result"]; ok {
+		table, err := frozenResultTable(execution)
+		if err != nil || table != nil && beginRead == nil {
+			return response
+		}
+		if table != nil {
+			finish, err := beginRead(table)
+			if err != nil {
+				return response
+			}
+			defer finish()
+		}
 		if response.Metadata == nil {
 			response.Metadata = map[string]interface{}{}
 		}
 		response.Metadata["result"] = result
 	}
 	return response
+}
+
+// The list and audit-only readers must never copy an Iceberg preview from
+// storage. Only a single execution can reattach it with the current User.
+func frozenResultTable(item *commonExecution.TaskExecution) (*models.IcebergQueryTable, error) {
+	raw, exists := item.ExecutionConfig["federated_query_binding"]
+	if !exists || item.TaskType != commonExecution.TaskTypeQuery {
+		return nil, nil
+	}
+	selected, ok := positiveInt(item.ExecutionConfig["engine_id"])
+	if !ok {
+		return nil, errFederatedBindingInvalid
+	}
+	binding, err := decodeFederatedBinding(raw, uint(selected))
+	if err != nil {
+		return nil, err
+	}
+	if table := binding.Iceberg; table != nil {
+		content, _ := mapValue(item.ExecutionConfig["content"])
+		query, _ := content["query"].(string)
+		if _, err := validateIcebergRead(query, binding.Audience, table); err != nil {
+			return nil, err
+		}
+	}
+	return binding.Iceberg, nil
+}
+
+func (e *DevExecutor) beginIcebergResult(ctx context.Context, tenant uint, bearer string, table *models.IcebergQueryTable) (func(), error) {
+	if bearer == "" || e.sqlEngine == nil || e.sqlEngine.systemService == nil || e.metaClient == nil || e.sqlEngine.protectionGate == nil {
+		return nil, protection.ErrResultRequired
+	}
+	system := e.sqlEngine.systemService
+	target := table.Target
+	if _, _, err := currentIcebergSelection(ctx, tenant, system, federatedquery.NewCatalog(system, e.metaClient), table); err != nil {
+		return nil, protection.ErrResultRequired
+	}
+	provider, err := plugin.Get("iceberg_rest")
+	if err != nil {
+		return nil, protection.ErrResultRequired
+	}
+	end, err := e.sqlEngine.protectionGate.BeginCatalogPath(ctx, tenant, provider, target)
+	if err != nil {
+		return nil, protection.ErrResultRequired
+	}
+	// Use the same synchronous User read check as Develop workflow results.
+	// No execution lease, runtime credentials or new query are needed.
+	if err := system.CheckDevelopWorkflowResultRead(ctx, bearer, []plugin.EngineCatalogPath{target}); err != nil {
+		end()
+		return nil, protection.ErrResultRequired
+	}
+	return end, nil
+}
+
+// Resolve against the same Meta identity for execution and subsequent delivery.
+// Unselected fields are sent to System only as proof of the complete schema.
+func currentIcebergSelection(ctx context.Context, tenant uint, system *client.SystemServiceClient, catalog *federatedquery.Catalog, table *models.IcebergQueryTable) ([]datatype.IcebergReadField, []datatype.IcebergReadField, error) {
+	target := table.Target
+	source, err := system.WithTenantID(tenant).GetEngineRuntimeDescriptor(ctx, target.EngineID)
+	if err != nil || source.ID != target.EngineID || source.EngineType != "iceberg_rest" || source.Version != table.EngineVersion {
+		return nil, nil, client.ErrIcebergReadChanged
+	}
+	names := make([]string, 0, len(target.Segments)-1)
+	for _, segment := range target.Segments[1:] {
+		names = append(names, segment.Name)
+	}
+	current, err := catalog.IcebergTable(ctx, tenant, source, names)
+	if err != nil || current.TableUUID != table.TableUUID || !slices.Equal(current.NativeTarget.Segments, target.Segments) {
+		return nil, nil, client.ErrIcebergReadChanged
+	}
+
+	if len(table.Fields) == 0 && !table.ExplicitProjection {
+		return nil, nil, nil
+	} // Historical wildcard without field facts.
+	fields, ok := datatype.FreezeIcebergFields(table.TableUUID, current.IcebergFields)
+	if !ok {
+		return nil, nil, client.ErrIcebergReadChanged
+	}
+	if !table.ExplicitProjection {
+		if !slices.Equal(fields, table.Fields) {
+			return nil, nil, client.ErrIcebergReadChanged
+		}
+		return nil, table.Fields, nil
+	}
+	selected, ok := datatype.ResolveIcebergSelection(table.TableUUID, fields, table.Fields, true)
+	if !ok {
+		return nil, nil, client.ErrIcebergReadChanged
+	}
+	for i, f := range table.Fields {
+		if f.Alias == "" && f.Name != selected[i].Name {
+			selected[i].Alias = f.Name
+		}
+	}
+	return fields, selected, nil
 }

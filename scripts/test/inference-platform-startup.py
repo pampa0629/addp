@@ -1,4 +1,4 @@
-"""Exercise the installed Inference executable using only its runtime login."""
+"""Check restricted Inference startup before and after a gate-owned schema upgrade."""
 import base64
 from http.client import HTTPConnection
 import os
@@ -24,6 +24,16 @@ if len(sys.argv) == 3 and sys.argv[2] == "unprepared":
     if result.returncode != 1 or b"startup_schema_revision" not in result.stderr + result.stdout:
         raise RuntimeError("expected startup refusal at missing Inference schema revision")
     print("Inference refused unprepared database")
+    # Both database gates next run prepare-database twice with the deployment login.
+    fixture = subprocess.run(
+        ["go", "test", "./internal/repository", "-run", "^TestInferencePrepareV1Fixture$", "-count=1", "-v"],
+        cwd=Path(__file__).resolve().parents[2] / "inference/backend",
+        env=dict(os.environ, GOWORK="off", ADDP_TEST_INFERENCE_EMPTY_INSTALL="1"),
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+    print(fixture.stdout)
+    if fixture.returncode or "--- PASS: TestInferencePrepareV1Fixture " not in fixture.stdout:
+        raise RuntimeError("Inference fresh install or v1 fixture failed")
     sys.exit(0)
 
 

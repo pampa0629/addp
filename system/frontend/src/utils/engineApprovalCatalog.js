@@ -184,6 +184,8 @@ export function createMixedApprovalCatalogAdapter(engine, listItems, readFacts, 
   if (!engine.node_grant_root) return createApprovalCatalogAdapter(engine, listItems, readFacts)
   const id = safePickerEngineID(engine.id)
   const scopes = createApprovalNodeCatalogAdapter(engine, readNodes)
+  const model = engine.catalogModel
+  const directServerItems = model?.root_term === 'server' && model.levels?.length === 1 && model.levels[0]?.role === 'leaf'
   let generation = 0, leaves = new Map(), children = new Map()
   const display = node => ({ ...node, hasChildren: true, metadata: { ...node.metadata, has_children: true } })
   const current = (epoch, value) => {
@@ -219,7 +221,7 @@ export function createMixedApprovalCatalogAdapter(engine, listItems, readFacts, 
       if (!children.has(key)) {
         const promise = (async () => {
           const branches = await scopes.getNodeChildren(node)
-          if (path.segments[0].term === 'server' && path.segments.length === 1) return current(epoch, branches.map(display))
+          if (path.segments[0].term === 'server' && path.segments.length === 1 && !directServerItems) return current(epoch, branches.map(display))
           const rows = await readDataItemIdentityTree(String(id), (engineID, paging) =>
             listItems(engineID, { ...paging, parent: JSON.stringify(path) }), () => epoch === generation,
             row => { if (!direct(row, path)) throw new Error('invalidPermissionTree') })

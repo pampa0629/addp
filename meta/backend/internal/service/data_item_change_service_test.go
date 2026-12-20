@@ -33,7 +33,7 @@ func TestDataItemChangeCursorRoundTrip(t *testing.T) {
 func TestDataItemChangeServiceListsTenantChangesWithStableCursor(t *testing.T) {
 	db := metatest.OpenMetadataDB(t)
 	if err := db.Exec(`CREATE TABLE meta.data_item_changes (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		id INTEGER PRIMARY KEY, feed_seq INTEGER NOT NULL,
 		tenant_id INTEGER NOT NULL,
 		item_id INTEGER NOT NULL,
 		source_identity TEXT NOT NULL,
@@ -44,7 +44,7 @@ func TestDataItemChangeServiceListsTenantChangesWithStableCursor(t *testing.T) {
 		t.Fatalf("create data_item_changes: %v", err)
 	}
 	now := time.Date(2026, 8, 26, 10, 0, 0, 0, time.UTC)
-	for _, row := range []struct {
+	for i, row := range []struct {
 		tenantID  uint
 		identity  string
 		operation string
@@ -54,8 +54,8 @@ func TestDataItemChangeServiceListsTenantChangesWithStableCursor(t *testing.T) {
 		{tenantID: 7, identity: "fingerprint-b", operation: "missing"},
 	} {
 		if err := db.Exec(`INSERT INTO meta.data_item_changes
-			(tenant_id, item_id, source_identity, operation, snapshot, observed_at)
-			VALUES (?, 1, ?, ?, '{"name":"orders"}', ?)`, row.tenantID, row.identity, row.operation, now).Error; err != nil {
+			(id,feed_seq,tenant_id, item_id, source_identity, operation, snapshot, observed_at)
+			VALUES (?, ?, ?, 1, ?, ?, '{"name":"orders"}', ?)`, 23-i, i+1, row.tenantID, row.identity, row.operation, now).Error; err != nil {
 			t.Fatalf("insert change: %v", err)
 		}
 	}
@@ -78,6 +78,9 @@ func TestDataItemChangeServiceListsTenantChangesWithStableCursor(t *testing.T) {
 	}
 	if len(second.Changes) != 1 || second.Changes[0].SourceIdentity != "fingerprint-b" || second.HasMore {
 		t.Fatalf("second page = %#v", second)
+	}
+	if second.Changes[0].ChangeID != EncodeDataItemChangeCursor(21) || second.NextCursor != EncodeDataItemChangeCursor(3) || second.Changes[0].SourceVersion != "00000000000000000003" {
+		t.Fatalf("mixed identity and position: %+v", second)
 	}
 	if second.Changes[0].Snapshot["name"] != "orders" {
 		t.Fatalf("snapshot = %#v", second.Changes[0].Snapshot)

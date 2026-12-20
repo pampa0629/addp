@@ -26,9 +26,7 @@ import (
 	"gorm.io/gorm"
 )
 
-// serviceTaskProviderLister adapts the System service client to the monitor
-// health and alert services without relying on a separate file in single-file
-// build invocations used by the development scripts.
+// serviceTaskProviderLister adapts the System client for alert rule validation.
 type serviceTaskProviderLister struct {
 	client *commonClient.SystemServiceClient
 }
@@ -87,7 +85,7 @@ func Run(parent context.Context) error {
 		taskExecutionRepo,
 		repository.NewExecutionRuntimeMetricsRepository(db),
 	)
-	healthService := service.NewHealthCheckService(systemTaskProviderLister)
+	healthService := service.NewHealthCheckService(systemServiceClient)
 	runtimeHealthService := service.NewRuntimeHealthService(commonRuntimeHealth.NewRepository(db))
 	webhookSender := service.NewHTTPWebhookSender(cfg.WebhookHTTPTimeout, cfg.WebhookAllowPrivate)
 	webhookService := service.NewWebhookService(db, cfg.EncryptionKey, cfg.WebhookAllowPrivate, cfg.ConsoleBaseURL, webhookSender)

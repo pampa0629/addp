@@ -9,10 +9,11 @@ def run_runtime():
     """One HTTP process model for native development and the product image."""
     import os
     import threading
-    from dotenv import find_dotenv, load_dotenv
     from gunicorn.app.base import BaseApplication
 
-    load_dotenv(find_dotenv())
+    if os.getenv("ADDP_DEV_ENV_READY") != "1":
+        from dotenv import find_dotenv, load_dotenv
+        load_dotenv(find_dotenv())
     port = int(os.getenv('PORT', '8099'))
 
     def register_runtime():
@@ -63,10 +64,10 @@ from datetime import datetime, timezone
 import os
 import time
 
-# 加载环境变量（从项目根目录的 .env 文件）
-from dotenv import load_dotenv, find_dotenv
-# 自动向上搜索 .env 文件（类似 common/config/loader.go 的 LoadEnv）
-load_dotenv(find_dotenv())
+# Native start.sh has already selected this process's environment.
+if os.getenv("ADDP_DEV_ENV_READY") != "1":
+    from dotenv import load_dotenv, find_dotenv
+    load_dotenv(find_dotenv())
 
 from workflow_engine import GeoPythonWorkflowRunner, execute_single_operator
 from addp_common.workflow_runtime import ExecutionRegistry, WorkflowValidationError, validate_execution_authorization

@@ -1,11 +1,15 @@
 import importlib.util
 import fcntl
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+
+from scripts.test import online_browser
 
 
 SCRIPT = Path(__file__).with_name("online-gate.py")
@@ -14,6 +18,66 @@ ONLINE_GATE = importlib.util.module_from_spec(SPEC)
 assert SPEC.loader is not None
 sys.modules[SPEC.name] = ONLINE_GATE
 SPEC.loader.exec_module(ONLINE_GATE)
+
+
+class BrowserIsolationTest(unittest.TestCase):
+    def test_install_and_browser_receive_only_their_own_inputs(self):
+        os_config = {"PATH": "/mock/bin", "PLAYWRIGHT_BROWSERS_PATH": "/cache", "NODE_EXTRA_CA_CERTS": "/ca"}
+        install = {"PLAYWRIGHT_DOWNLOAD_HOST": "https://mirror.invalid", "npm_config_cache": "/npm"}
+        login = dict.fromkeys(online_browser.USER_LOGIN, "fixture-login")
+        api = {"ADDP_ONLINE_TEST_USER_ACCESS_TOKEN": "fixture-user"}
+        original = {
+            **os_config, **install, **login, **api, "ADDP_ONLINE_SECRET_DIR": "private",
+            "ADDP_ONLINE_TEST_TENANT_ADMIN_ACCESS_TOKEN": "owner", "ADDP_ONLINE_TEST_ENGINE_PASSWORD": "pg",
+            "ADDP_ONLINE_PUBLIC_MFA_TOTP": "otp", "ADDP_TEST_UNEXPECTED": "other",
+            "SYSTEM_SERVICE_CLIENT_SECRET": "machine", "POSTGRES_PASSWORD": "db",
+            "NPM_TOKEN": "token", "GITHUB_TOKEN": "ci", "NODE_OPTIONS": "--inspect",
+        }
+        self.assertEqual(online_browser.select(original, online_browser.INSTALL), {**os_config, **install})
+        self.assertEqual(online_browser.browser_env(original, *online_browser.USER_LOGIN), {**os_config, **login})
+        self.assertEqual(online_browser.browser_env(original, *online_browser.USER_API), {**os_config, **login, **api})
+
+    def test_fixed_fixture_actions_are_private_and_forward_failure(self):
+        # Run the real client and a disposable shell action. No database or service is started.
+        env = {
+            "PATH": os.environ["PATH"], "ADDP_ONLINE_HOST": "1",
+            "ADDP_ONLINE_TEST_USER_PASSWORD": "consumer", "ADDP_ONLINE_TEST_TENANT_ADMIN_ACCESS_TOKEN": "owner",
+            "ADDP_ONLINE_TEST_ENGINE_PASSWORD": "pg", "ADDP_ONLINE_TRANSFER_MYSQL_ROOT_PASSWORD": "mysql",
+            "ADDP_ONLINE_WORKBENCH_MYSQL_PASSWORD": "other",
+        }
+        for script, actions, forbidden in (
+            (online_browser.ENGINE, ("stop", "start"), "advance"),
+            (online_browser.TRANSFER, ("advance", "verify"), "stop"),
+        ):
+            with self.subTest(script=script), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                fixture = root / script
+                fixture.parent.mkdir(parents=True)
+                fixture.write_text("""set -eu
+test "$ADDP_ONLINE_HOST" = 1 && test "$ADDP_ONLINE_TEST_ENGINE_PASSWORD" = pg || exit 2
+test -z "${ADDP_ONLINE_TEST_USER_PASSWORD+x}${ADDP_ONLINE_TEST_TENANT_ADMIN_ACCESS_TOKEN+x}${ADDP_ONLINE_WORKBENCH_MYSQL_PASSWORD+x}"
+case "$1" in
+  advance|verify) test "$ADDP_ONLINE_TRANSFER_MYSQL_ROOT_PASSWORD" = mysql ;;
+  *) test -z "${ADDP_ONLINE_TRANSFER_MYSQL_ROOT_PASSWORD+x}" ;;
+esac
+echo "$1" >> actions
+test ! -e fail
+""")
+                with online_browser.fixture_control(root, env, script) as address:
+                    def request(action):
+                        return subprocess.run(
+                            [sys.executable, "-I", online_browser.__file__, "request", action],
+                            env={"ADDP_ONLINE_FIXTURE_CONTROL": address}, capture_output=True, timeout=10,
+                        )
+                    self.assertEqual(Path(address).parent.stat().st_mode & 0o777, 0o700)
+                    self.assertNotEqual(request(forbidden).returncode, 0)
+                    for action in actions:
+                        self.assertEqual(request(action).returncode, 0)
+                    self.assertEqual((root / "actions").read_text().splitlines(), list(actions))
+                    (root / "fail").touch()
+                    self.assertNotEqual(request(actions[0]).returncode, 0)
+                self.assertFalse(Path(address).parent.exists())
+                self.assertNotEqual(request(actions[0]).returncode, 0)
 
 
 class OnlineGateTest(unittest.TestCase):
@@ -598,6 +662,28 @@ class OnlineGateTest(unittest.TestCase):
             "owner-scenario", self.repository, self.environment, self.suites
         )
         self.assertEqual(self.environment["ADDP_ONLINE_TEST_RUN_ID"], "nightly-42")
+
+    def test_direct_script_path_can_load_owner_validator_without_pythonpath(self):
+        code = """
+import sys,runpy,importlib,json
+from pathlib import Path
+script=Path(sys.argv[1]).resolve()
+sys.path[0]=str(script.parent)
+runpy.run_path(str(script))
+owner=importlib.import_module('scripts.test.ontology-agent-protection-online')
+try:
+    owner.validate_report({'result':'passed'},'fixture')
+except owner.API.SuiteError:
+    print('incomplete evidence rejected')
+else:
+    raise AssertionError('incomplete evidence accepted')
+"""
+        env = dict(os.environ)
+        env.pop("PYTHONPATH", None)
+        result = subprocess.run([sys.executable, "-c", code, str(SCRIPT.resolve())],
+                                cwd=self.root, env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "incomplete evidence rejected")
 
     def test_rejects_unregistered_suite(self):
         with self.assertRaisesRegex(ONLINE_GATE.OnlineGateError, "registered suites"):

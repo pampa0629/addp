@@ -6,6 +6,12 @@ import { resolve } from 'node:path'
 
 const artifactDir = process.env.ADDP_ONLINE_ARTIFACT_DIR || resolve(tmpdir(), 'addp-online-browser')
 
+// Login inputs belong to the Playwright worker. Chromium receives only OS settings.
+const chromiumEnv = Object.fromEntries([
+  'PATH', 'HOME', 'USER', 'LANG', 'LC_ALL', 'TZ', 'TMPDIR', 'TMP', 'TEMP',
+  'XDG_RUNTIME_DIR', 'XDG_CACHE_HOME', 'DISPLAY', 'WAYLAND_DISPLAY', 'LD_LIBRARY_PATH'
+].filter(key => process.env[key] !== undefined).map(key => [key, process.env[key]]))
+
 const chromiumArgs = ['--use-gl=angle', '--use-angle=swiftshader-webgl', '--enable-unsafe-swiftshader']
 // Node's extra CA applies to API requests. Chromium also needs the disposable tile certificate.
 if (process.env.ADDP_ONLINE_PMTILES_CASE && process.env.NODE_EXTRA_CA_CERTS) {
@@ -28,6 +34,7 @@ export default defineConfig({
     baseURL: process.env.CONSOLE_URL || 'http://127.0.0.1:5170',
     headless: true,
     launchOptions: {
+      env: chromiumEnv,
       args: chromiumArgs
     },
     screenshot: 'only-on-failure',

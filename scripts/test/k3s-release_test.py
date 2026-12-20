@@ -202,5 +202,96 @@ class K3sReleaseTest(unittest.TestCase):
             RELEASE.render(release, data)
 
 
+class BusinessReplayTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.directory = Path(tmp.name)
+        self.state = {}
+        self.workloads = {"apiVersion": "v1", "kind": "List", "items": []}
+        self.storage = {"items": []}
+
+    def add(self, name, *claims):
+        original = "vendor/" + name + "@sha256:" + "a" * 64
+        image = "addp-k3s.local/site/" + name + ":" + "a" * 64 if claims else original
+        self.state[name] = dict(image=image, claims=[c + "-new" for c in claims], node="target")
+        container = dict(name=name, image=original, volumeMounts=[])
+        pod = dict(containers=[container], volumes=[], hostname=name)
+        self.workloads["items"].append(dict(apiVersion="apps/v1", kind="Deployment",
+            metadata=dict(name=name, namespace="business"),
+            spec=dict(strategy=dict(type="Recreate"), template=dict(spec=pod))))
+        moves = []
+        for i, old in enumerate(claims):
+            new = old + "-new"
+            pod["volumes"].append(dict(name=old, persistentVolumeClaim=dict(claimName=old)))
+            moves.append(dict(orig=old, new=new, i=i, dest="/" + new))
+            ref = dict(namespace="business", name=new, uid="uid-" + old)
+            match = dict(key="kubernetes.io/hostname", operator="In", values=["target"])
+            affinity = dict(required=dict(nodeSelectorTerms=[dict(matchExpressions=[match])]))
+            self.storage["items"].extend([
+                dict(kind="PersistentVolumeClaim", metadata=ref.copy(), status=dict(phase="Bound"),
+                     spec=dict(volumeName=old)),
+                dict(kind="PersistentVolume", metadata=dict(name=old), status=dict(phase="Bound"),
+                     spec=dict(claimRef=ref, local=dict(path="/" + new), storageClassName="local-path",
+                               nodeAffinity=affinity))])
+        filename = name + (".json" if claims else "-placement.json")
+        (self.directory / filename).write_text(json.dumps(dict(image=original, newimage=image, volumes=moves)))
+        return pod
+
+    def render(self):
+        (self.directory / "business-state.json").write_text(json.dumps(self.state))
+        return RELEASE.render_business(self.workloads, self.directory, self.storage, "business")
+
+    def test_replays_migrated_pair_and_service_advertisement_twice(self):
+        mongo = self.add("mongodb", "data", "config")
+        spark = self.add("spark-master")
+        spark["containers"][0]["env"] = [dict(name="SPARK_MASTER_HOST", value="0.0.0.0")]
+        worker = self.add("spark-worker-1")
+        falkor = self.add("falkordb", "graph")
+        falkor["containers"][0]["args"] = ['exec redis-server --requirepass "$REDISCLI_AUTH" --dir /data']
+        before = json.dumps(self.render())
+        self.assertEqual(json.dumps(self.render()), before)
+        self.assertEqual([v["persistentVolumeClaim"]["claimName"] for v in mongo["volumes"]],
+                         ["data-new", "config-new"])
+        self.assertEqual(mongo["containers"][0]["image"], self.state["mongodb"]["image"])
+        self.assertNotIn("nodeSelector", mongo)
+        for pod in (spark, worker):
+            self.assertEqual(pod["nodeSelector"]["kubernetes.io/hostname"], "target")
+        self.assertEqual(spark["containers"][0]["env"], [dict(name="SPARK_MASTER_HOST", value="spark-master")])
+        self.assertIn("--aclfile /addp-native-acl/users.acl", falkor["containers"][0]["args"][0])
+        self.assertTrue(falkor["containers"][0]["volumeMounts"][0]["readOnly"])
+        self.assertEqual(falkor["volumes"][1]["secret"]["secretName"], "falkordb-native-acl")
+        falkor["volumes"][1]["secret"]["secretName"] = "foreign"
+        with self.assertRaisesRegex(ValueError, "ACL"):
+            self.render()
+
+    def test_tidb_only_removes_the_recorded_affinity(self):
+        pod = self.add("tidb")
+        path = self.directory / "tidb-placement.json"
+        record = json.loads(path.read_text())
+        pod["affinity"] = record["affinity"] = {"nodeAffinity": {"preferredDuringSchedulingIgnoredDuringExecution": []}}
+        path.write_text(json.dumps(record))
+        self.render()
+        self.assertNotIn("affinity", pod)
+        pod["affinity"] = {"podAntiAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": []}}
+        with self.assertRaisesRegex(ValueError, "affinity"):
+            self.render()
+
+    def test_rejects_recreated_claim_wrong_path_node_and_foreign_namespace(self):
+        self.add("mysql", "db")
+        pvc, pv = self.storage["items"]
+        for obj, key, change in [
+            (pvc["metadata"], "uid", "replacement"), (pv["status"], "phase", "Released"),
+            (pv["spec"]["local"], "path", "/fresh"), (self.state["mysql"], "node", "other"),
+            (self.workloads["items"][0]["metadata"], "namespace", "other"),
+            (self.workloads["items"][0]["spec"]["template"]["spec"]["containers"][0], "image", "latest")
+        ]:
+            with self.subTest(key=key):
+                previous, obj[key] = obj[key], change
+                with self.assertRaises(ValueError):
+                    self.render()
+                obj[key] = previous
+
+
 if __name__ == "__main__":
     unittest.main()

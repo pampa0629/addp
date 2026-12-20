@@ -1,6 +1,7 @@
 import { expect, request, test } from '@playwright/test'
 import { writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { prepareRedisRescan } from './meta-engine-scan.js'
 import { identity, json, login } from './transfer-browser-support.js'
 
 function required(name) {
@@ -40,18 +41,22 @@ test('Redis live catalog and scan converge to keyspace contents and native previ
     await expect(engineRow).toHaveCount(1)
     const catalog = await json(await catalogResponse, 'Meta UI live System catalog')
     expect(catalog.nodes.map(node => node.name).sort()).toEqual(['keyspace'])
-    await expect(meta.locator('.right-panel .el-table__body-wrapper tr')).toHaveCount(1)
-    const submitted = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/meta/scan/run/manual' &&
-      response.request().method() === 'POST')
-    await meta.getByRole('button', { name: /^(重新扫描引擎|Rescan Engine)$/i }).click()
-    const scan = await json(await submitted, 'Meta UI manual scan')
+    const confirm = await prepareRedisRescan(meta)
+    const [submitted] = await Promise.all([
+      page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/meta/scan/run/manual' && response.request().method() === 'POST'),
+      confirm.click()
+    ])
+    expect(submitted.request().postDataJSON()).toEqual({
+      engine_id: expected.engine_id, scan_depth: 'basic', force: true, trigger_type: 'manual', source: 'meta'
+    })
+    const scan = await json(submitted, 'Meta UI manual scan')
     expect(scan.execution_id).toBeTruthy()
     await expect.poll(async () => {
       const execution = await json(await browserAPI.get(`/api/v1/meta/executions/${encodeURIComponent(scan.execution_id)}`), 'Meta UI execution')
       if (['failed', 'timeout', 'cancelled'].includes(execution.status)) throw new Error('Meta UI Redis scan failed')
       return execution.status
     }, { timeout: 120_000 }).toBe('success')
-    await expect(meta.locator('.scan-status')).toContainText(/(扫描完成|completed)/i)
+    await expect(meta.locator('.scan-status')).toContainText(/所选范围扫描已完成|The selected scope has been scanned/i)
     await expect(meta.locator('.right-panel .el-table__body-wrapper tr')).toHaveCount(1)
     // Rescanning must retain the identities used by links, not create new DataItems.
     const rescanned = await json(await browserAPI.get(`/api/v1/meta/engines/${expected.engine_id}/items`), 'rescanned keys')

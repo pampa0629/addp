@@ -11,8 +11,8 @@ import (
 )
 
 const (
-	postgresSchemaVersion = 1
-	mysqlSchemaVersion    = 2
+	postgresSchemaVersion = 2
+	mysqlSchemaVersion    = 3
 )
 
 //go:embed tables.mysql.sql
@@ -71,7 +71,24 @@ func prepareMySQL(db *gorm.DB) error {
 	for _, resource := range mysqlCatalogResources {
 		triggers = append(triggers, resource.triggers()...)
 	}
-	return schema.CheckMySQLTriggers(db, triggers)
+	if err := schema.PrepareMySQLCatalogFeed(db, "standard"); err != nil {
+		return err
+	}
+	return schema.UpgradeMySQLTriggers(db, schema.MySQLCatalogTriggers("standard", triggers), previousCatalogDeletes(triggers))
+}
+
+// Only root deletes used the old physical order. Other body or account drift
+// must still fail the normal deployment check.
+func previousCatalogDeletes(triggers []string) map[string]string {
+	previous := make(map[string]string)
+	for _, stmt := range triggers {
+		_, rest, _ := strings.Cut(stmt, "\nAFTER DELETE ON ")
+		_, body, ok := strings.Cut(rest, " FOR EACH ROW\n")
+		if ok && strings.Contains(body, "ORDER BY c.feed_seq DESC") {
+			previous[stmt] = strings.Replace(body, "ORDER BY c.feed_seq DESC", "ORDER BY c.id DESC", 1)
+		}
+	}
+	return previous
 }
 
 type mysqlCatalogResource struct{ kind, root, revisions, owner string }
@@ -108,7 +125,7 @@ END`, r.revisions, r.owner, r.owner, r.kind)
 			if table == r.root && event == "DELETE" {
 				body = fmt.Sprintf(`INSERT INTO catalog_resource_changes (tenant_id,source_type,source_identity,operation,resource_version,snapshot,observed_at)
  VALUES (OLD.tenant_id,'%[1]s',OLD.id,'missing',OLD.version,
- JSON_MERGE_PATCH(COALESCE((SELECT c.snapshot FROM catalog_resource_changes c WHERE c.tenant_id=OLD.tenant_id AND c.source_type='%[1]s' AND c.source_identity=OLD.id ORDER BY c.id DESC LIMIT 1),JSON_OBJECT('name',OLD.code)),
+ JSON_MERGE_PATCH(COALESCE((SELECT c.snapshot FROM catalog_resource_changes c WHERE c.tenant_id=OLD.tenant_id AND c.source_type='%[1]s' AND c.source_identity=OLD.id ORDER BY c.feed_seq DESC LIMIT 1),JSON_OBJECT('name',OLD.code)),
  JSON_MERGE_PATCH(JSON_OBJECT(),JSON_OBJECT('code',OLD.code,'object_kind','%[1]s','scope_type',OLD.scope_type,'domain_id',CAST(OLD.owner_domain_id AS CHAR)))),CURRENT_TIMESTAMP(6))`, r.kind)
 			} else {
 				id := ref + "id"

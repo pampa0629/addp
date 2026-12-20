@@ -19,14 +19,17 @@ import (
 	commoninference "github.com/addp/common/inference"
 	"github.com/addp/common/logger"
 	secretcipher "github.com/addp/common/secretcipher"
+	"github.com/addp/inference/internal/modelpackage"
 	"github.com/addp/inference/internal/models"
 	"github.com/addp/inference/internal/repository"
 )
 
 type Runtime struct {
-	store         *repository.Store
-	encryptionKey []byte
-	client        *http.Client
+	cpu                cpuRunner
+	semanticExecutions SemanticExecutionReader
+	store              *repository.Store
+	encryptionKey      []byte
+	client             *http.Client
 }
 
 var inferenceNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]{0,127}$`)
@@ -58,11 +61,14 @@ type dashScopeEmbeddingResponse struct {
 }
 
 type ProbeResponse struct {
-	Reachable            bool   `json:"reachable"`
-	ProviderConnectionID string `json:"provider_connection_id"`
-	ModelDeploymentID    string `json:"model_deployment_id"`
-	AdapterType          string `json:"adapter_type"`
-	StatusCode           int    `json:"status_code"`
+	Detection            *modelpackage.DetectionInfo `json:"detection,omitempty"`
+	CPU                  *modelpackage.ModelInfo     `json:"cpu,omitempty"`
+	Reachable            bool                        `json:"reachable"`
+	ProviderConnectionID string                      `json:"provider_connection_id"`
+	ModelDeploymentID    string                      `json:"model_deployment_id"`
+	AdapterType          string                      `json:"adapter_type"`
+	// 上游 HTTP 状态，本机 CPU 无上游 HTTP 请求时为 0 | Upstream HTTP status, zero for a local CPU probe.
+	StatusCode int `json:"status_code"`
 }
 
 type DiscoveredModel struct {
@@ -538,6 +544,9 @@ func (s *Runtime) Probe(ctx context.Context, actor Actor, deploymentID string) (
 	provider, err := s.store.GetProvider(ctx, deployment.ProviderConnectionID, false)
 	if err != nil || !canManageProvider(actor, provider) {
 		return nil, ErrNotFound
+	}
+	if provider.AdapterType == AdapterLocalCPU {
+		return s.probeCPU(ctx, actor, provider, deployment)
 	}
 	credential := ""
 	if provider.CredentialCiphertext != "" {

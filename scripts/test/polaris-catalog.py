@@ -51,6 +51,23 @@ if sys.argv[1] == "create":
             "properties": {"format-version": "2"}})
 table = request("GET", tables + "/observations")
 metadata = table["metadata"]
+if sys.argv[1] == "projection-reader":
+    for privilege in ("TABLE_READ_PROPERTIES", "TABLE_READ_DATA"):
+        request("PUT", management + "/lake-fixture/catalog-roles/table_reader/grants", {
+            "type": "table", "namespace": ["science"], "tableName": "projections", "privilege": privilege})
+    sys.exit(0)
+if sys.argv[1] in ("fields-initial", "fields-rename", "fields-recreate", "fields-swap"):
+    if sys.argv[1] == "fields-initial":
+        for privilege in ("TABLE_READ_PROPERTIES", "TABLE_READ_DATA"):
+            request("PUT", management + "/lake-fixture/catalog-roles/table_reader/grants", {
+                "type": "table", "namespace": ["science"], "tableName": "contacts", "privilege": privilege})
+    current = request("GET", tables + "/contacts")["metadata"]
+    schema, = [s for s in current["schemas"] if s["schema-id"] == current["current-schema-id"]]
+    Path(sys.argv[2]).write_text(json.dumps({
+        "table_uuid": current["table-uuid"], "snapshot_id": str(current["current-snapshot-id"]),
+        "schema_id": schema["schema-id"], "fields": {f["name"]: f["id"] for f in schema["fields"]},
+    }))
+    sys.exit(0)
 if sys.argv[1] in ("namespace-future", "root-future"):
     # Polaris source visibility is independent of the ADDP consumer's node Grant.
     grants = management + "/lake-fixture/catalog-roles/table_reader/grants"

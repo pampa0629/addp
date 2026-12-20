@@ -2074,60 +2074,55 @@ def raster_polygonize(input_raster, band, connectivity=4):
 
 
 @dataclass
-class _ZoneStatistics:
+class _RasterStatistics:
     total: int = 0
     count: int = 0
     minimum: float = math.inf
     maximum: float = -math.inf
-    scale: float = 0.
-    anchor: float | None = None
-    mean: float = 0.
-    m2: float = 0.
-    sum: float = 0.
-    correction: float = 0.
+    value_sum: Fraction = Fraction(0)
+    squares: Fraction = Fraction(0)
 
     def add(self, values, total):
         self.total += total
         n = int(values.size)
         if not n:
             return
-        self.minimum = min(self.minimum, float(values.min()))
-        self.maximum = max(self.maximum, float(values.max()))
-        scale = max(self.scale, abs(self.minimum), abs(self.maximum))
-        ratio = self.scale / scale if scale else 0.
-        if self.anchor is None:
-            self.anchor = float(values[0])
-        # Subtract a fixed source value before scaling to retain small variation
-        # on a large offset. Half differences also support opposite finite extremes.
-        with np.errstate(over='ignore'):
-            centered = values - self.anchor
-        if np.isfinite(centered).all():
-            centered /= scale or 1.
+        self.count += n
+        low, high = float(values.min()), float(values.max())
+        self.minimum = min(self.minimum, low)
+        self.maximum = max(self.maximum, high)
+        # Bound every partial sum of squares before using the native integer path.
+        if (max(abs(low), abs(high)) <= math.isqrt((2**63 - 1) // n)
+                and np.equal(values, np.trunc(values)).all()):
+            integers = values.astype(np.int64)
+            self.value_sum += int(integers.sum())
+            self.squares += int(integers @ integers)
         else:
-            centered = (values / 2 - self.anchor / 2) / (scale / 2)
-        local_sum = math.fsum(values / (scale or 1.))
-        local_mean = math.fsum(centered) / n
-        delta = local_mean - self.mean * ratio
-        count = self.count + n
-        self.m2 = (self.m2 * ratio * ratio + float(np.square(centered - local_mean).sum())
-                   + delta * delta * self.count * (n / count))
-        self.mean = self.mean * ratio + delta * (n / count)
-        previous = self.sum * ratio
-        combined = previous + local_sum
-        # Neumaier compensation retains small contributions across block cancellation.
-        self.correction = (self.correction * ratio +
-                           ((previous - combined) + local_sum if abs(previous) >= abs(local_sum)
-                            else (local_sum - combined) + previous))
-        self.sum, self.scale, self.count = combined, scale, count
+            units, shift = _dyadic_units(values)
+            self.value_sum += Fraction(sum(units.flat), 1 << shift)
+            self.squares += Fraction(sum(x * x for x in units.flat), 1 << (2 * shift))
+
+    def moments(self, error):
+        if not self.count:
+            return None, None
+        # Keep both terms exact through cancellation, including across blocks.
+        mean = self.value_sum / self.count
+        variance = self.squares / self.count - mean ** 2
+        return float(mean), _sqrt_fraction(variance, error=error, allow_rounded_zero=True)
 
     def summary(self):
+        def error():
+            return ValueError('Zonal statistics exceed the finite Float64 output range')
+
         stats = [None] * 5
         if self.count:
-            total = math.fsum([self.sum, self.correction]) * self.scale
-            stats = [total, self.minimum, self.maximum, total / self.count,
-                     math.sqrt(max(0., min(1., self.m2 / self.count))) * self.scale]
+            try:
+                total = float(self.value_sum)
+            except OverflowError as cause:
+                raise error() from cause
+            stats = [total, self.minimum, self.maximum, *self.moments(error)]
             if not all(math.isfinite(value) for value in stats):
-                raise ValueError('Zonal statistics exceed the finite Float64 output range')
+                raise error()
         return [self.total, self.count, self.total - self.count, *stats]
 
 
@@ -2227,10 +2222,12 @@ def _zonal_weight_block(source, band, window, required, error):
 
 def _dyadic_units(values):
     """Encode one bounded finite Float64 block as exact integers / 2**shift."""
-    ratios = [float(value).as_integer_ratio() for value in values.flat]
-    shift = max((denominator.bit_length() - 1 for _, denominator in ratios), default=0)
-    units = np.fromiter((numerator << (shift - (denominator.bit_length() - 1))
-                         for numerator, denominator in ratios), dtype=object, count=values.size).reshape(values.shape)
+    # frexp also normalizes subnormals. Align the 53-bit significands as
+    # Python integers so neither a wide exponent span nor squaring loses bits.
+    mantissas, exponents = np.frexp(values)
+    shift = max(0, 53 - int(exponents.min(initial=53)))
+    units = np.ldexp(mantissas, 53).astype(np.int64).astype(object)
+    np.left_shift(units, exponents + (shift - 53), out=units)
     return units, shift
 
 
@@ -2426,7 +2423,7 @@ def raster_zonal_statistics(input_raster, zones_raster, band, zones_band, percen
             codes, starts, counts = np.unique(classes[order], return_index=True, return_counts=True)
             for code, start, count in zip(codes, starts, counts):
                 group = order[start:start + count]
-                statistics.setdefault(int(code), _ZoneStatistics()).add(
+                statistics.setdefault(int(code), _RasterStatistics()).add(
                     selected_values[group][selected_valid[group]], int(count))
                 if weighted:
                     weighted_statistics.setdefault(int(code), _ZoneWeights(include_stddev=include_weighted_stddev)).add(
@@ -2779,7 +2776,7 @@ def raster_vector_zonal_statistics(input_raster, input_gdf, band, all_touched=Fa
     vector = layer = feature = coverage = None
     try:
         for geometry in geometries:
-            statistics = _ZoneStatistics()
+            statistics = _RasterStatistics()
             area_statistics = _VectorAreaStatistics(weighted=_ZoneWeights(include_stddev=include_area_weighted_stddev)) if include_area_weighted else None
             area_geometry = _vector_area_geometry(geometry, transform) if include_area_weighted else None
             weighted_statistics = _ZoneWeights(include_stddev=include_weighted_stddev) if weighted else None
@@ -2917,7 +2914,7 @@ class _PercentileRuns:
                 values = np.fromfile(stream, dtype=np.float64, count=1 + (upper != lower))
                 if values.size != 1 + (upper != lower):
                     raise OSError('Incomplete private percentile rank read')
-                results.append(float(_focal_linear_values(values[:1], values[-1:], weight)[0]))
+                results.append(_linear_rank_value(values[0], values[-1], weight))
         return results
 
 
@@ -2940,7 +2937,7 @@ def _zonal_percentiles(runs, statistics, percentiles):
                 records = np.fromfile(stream, dtype=runs.dtype, count=1 + (upper != lower))
                 if records.size != 1 + (upper != lower) or not np.all(records['zone'] == code):
                     raise OSError('Incomplete private zonal percentile ranks')
-                row.append(float(_focal_linear_values(records['value'][:1], records['value'][-1:], weight)[0]))
+                row.append(_linear_rank_value(records['value'][0], records['value'][-1], weight))
             values.append(row)
             offset += count
     return values
@@ -2992,29 +2989,20 @@ def raster_statistics(input_raster, band=1, percentiles=_PERCENTILE_UNSET):
         candidate = dataset.GetRasterBand(index)
         if candidate.GetColorInterpretation() == gdal.GCI_AlphaBand and gdal.DataTypeIsComplex(candidate.DataType):
             raise _statistics_error('alpha')
-    count, mean, m2 = 0, 0.0, 0.0
-    minimum, maximum = math.inf, -math.inf
+    statistics = _RasterStatistics()
     with _percentile_runs(dataset) if requested else nullcontext() as runs:
         for _, _, arrays, masks in _blocks(dataset, [band], native=True):
-            # Apply raw Int64/UInt64 NoData before entering existing Float64 arithmetic.
+            # Apply raw Int64/UInt64 NoData before entering Float64 arithmetic.
             values = arrays[0][masks[0]].astype(np.float64)
-            n = values.size
-            if not n:
-                continue
-            with np.errstate(over='ignore', invalid='ignore'):
-                local_mean = float(values.mean())
-                delta = local_mean - mean
-                m2 += float(((values - local_mean) ** 2).sum()) + delta * delta * count * n / (count + n)
-                mean += delta * n / (count + n)
-            count += int(n)
-            minimum, maximum = min(minimum, float(values.min())), max(maximum, float(values.max()))
-            if runs is not None:
+            statistics.add(values, arrays[0].size)
+            if runs is not None and values.size:
                 runs.add(values)
+        count = statistics.count
         total = dataset.RasterXSize * dataset.RasterYSize
+        mean, stddev = statistics.moments(lambda: _statistics_error('range'))
         result = {'band': band, 'strategy': 'full', 'valid_count': count, 'invalid_count': total - count,
-                  'nodata_ratio': (total - count) / total, 'min': minimum if count else None,
-                  'max': maximum if count else None, 'mean': mean if count else None,
-                  'stddev': math.sqrt(m2 / count) if count else None}
+                  'nodata_ratio': (total - count) / total, 'min': statistics.minimum if count else None,
+                  'max': statistics.maximum if count else None, 'mean': mean, 'stddev': stddev}
         if count and not all(math.isfinite(result[key]) for key in ('min', 'max', 'mean', 'stddev')):
             raise _statistics_error('range')
         if requested:
@@ -3022,6 +3010,39 @@ def raster_statistics(input_raster, band=1, percentiles=_PERCENTILE_UNSET):
                 {'percentile': percentile, 'value': value}
                 for percentile, value in zip(percentiles, runs.values(count, percentiles))]
         return result
+
+
+def _histogram_edges(low, high, bins):
+    """Separate displayed edges from Float64 cutoffs for equal-width bins."""
+    if low == high:
+        # Only an automatic range can be constant. Keep the half-unit padding
+        # exact even when adding 0.5 to a large value would round back to it.
+        low, high = Fraction(low) - Fraction(1, 2), Fraction(high) + Fraction(1, 2)
+    elif float(low) == low and float(high) == high:
+        # Existing intervals use the published NumPy edges, including ties.
+        with np.errstate(over='ignore', invalid='ignore', under='ignore'):
+            edges, step = np.linspace(float(low), float(high), bins + 1, retstep=True)
+            # Even distinct edges can be adjacent floats, leaving no room
+            # to distinguish a sample from a rounded-down bin boundary.
+            separated = np.all(np.nextafter(edges[:-1], np.inf) < edges[1:])
+        if math.isfinite(step) and step >= np.finfo(float).tiny and separated:
+            return edges, edges
+
+    # For each inclusive lower bound, use the first Float64 >= the exact
+    # boundary. The inclusive upper endpoint needs the opposite rounding.
+    start = Fraction(low)
+    width = (Fraction(high) - start) / bins
+    edges = np.empty(bins + 1)
+    cuts = np.empty_like(edges)
+    for i in range(bins + 1):
+        exact = start + width * i
+        edge = float(exact)
+        edges[i] = edge
+        if i == bins:
+            cuts[i] = math.nextafter(edge, -math.inf) if edge > exact else edge
+        else:
+            cuts[i] = math.nextafter(edge, math.inf) if edge < exact else edge
+    return edges, cuts
 
 
 def raster_histogram(input_raster, band=1, bins=256, value_range=None):
@@ -3035,18 +3056,28 @@ def raster_histogram(input_raster, band=1, bins=256, value_range=None):
         if not stats['valid_count']:
             return {'band': band, 'strategy': 'full', 'edges': [], 'counts': [], 'valid_count': 0,
                     'invalid_count': stats['invalid_count'], 'outside_count': 0}
-        value_range = [stats['min'], stats['max']]
-        if value_range[0] == value_range[1]:
-            value_range = [value_range[0] - 0.5, value_range[1] + 0.5]
-    if not isinstance(value_range, list) or len(value_range) != 2 or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in value_range) or value_range[0] >= value_range[1]:
-        raise ValueError('value_range must be a finite increasing pair')
-    edges = np.linspace(*value_range, bins + 1)
+        low, high = stats['min'], stats['max']
+    else:
+        try:
+            valid_range = (isinstance(value_range, list) and len(value_range) == 2
+                           and all(not isinstance(v, bool) and isinstance(v, (int, float))
+                                   and math.isfinite(v) for v in value_range)
+                           and value_range[0] < value_range[1])
+        except OverflowError:
+            valid_range = False
+        if not valid_range:
+            raise ValueError('value_range must be a finite increasing pair')
+        low, high = value_range
+    edges, cuts = _histogram_edges(low, high, bins)
     counts = np.zeros(bins, dtype=np.int64)
     valid = 0
-    for _, _, arrays, masks in _blocks(dataset, [band]):
-        values = arrays[0][masks[0]]
+    for _, _, arrays, masks in _blocks(dataset, [band], native=True):
+        values = arrays[0][masks[0]].astype(np.float64, copy=False)
         valid += values.size
-        counts += np.histogram(values, bins=edges)[0]
+        if value_range is not None:
+            values = values[(values >= cuts[0]) & (values <= cuts[-1])]
+        indices = np.searchsorted(cuts[1:-1], values, side='right')
+        counts += np.bincount(indices, minlength=bins)
     return {'band': band, 'strategy': 'full', 'edges': edges.tolist(), 'counts': counts.tolist(),
             'valid_count': int(valid), 'invalid_count': dataset.RasterXSize * dataset.RasterYSize - int(valid),
             'outside_count': int(valid - counts.sum())}
@@ -3206,6 +3237,12 @@ def _percentile_ranks(count, percentile):
     return lower, lower + bool(weight), weight
 
 
+def _linear_rank_value(lower, upper, weight):
+    if not weight or lower == upper:
+        return float(lower)
+    return float(Fraction(float(lower)) * (1 - weight) + Fraction(float(upper)) * weight)
+
+
 def _focal_linear_values(lower, upper, weight):
     """Interpolate finite Float64 ranks without overflowing a convex result."""
     if weight == 0:
@@ -3220,54 +3257,163 @@ def _focal_linear_values(lower, upper, weight):
         with np.errstate(under='ignore'):
             np.add(lower / 2., upper / 2., out=result, where=~safe)
         return result
-    fraction = float(weight)
-    complement = float(1 - weight)
-    same_sign = (lower >= 0) | (upper <= 0)
-    delta = np.zeros(lower.shape)
-    np.subtract(upper, lower, out=delta, where=same_sign)
-    with np.errstate(under='ignore'):
-        if fraction <= .5:
-            result = lower + delta * fraction
+    # Keep the rank fraction and both endpoints exact until the final division.
+    (lo, hi), shift = _dyadic_units(np.stack((lower, upper)))
+    numerator, denominator = weight.numerator, weight.denominator
+    total = lo * (denominator - numerator) + hi * numerator
+    return np.asarray(total / (denominator << shift), dtype=np.float64)
+
+
+def _focal_class_mode(ordered, centers, missing):
+    """Scan ascending runs. Among equal maxima only the center may replace the first."""
+    winner = centers.copy()
+    best = np.ones(centers.size, dtype=np.uint8)
+    length = best.copy()
+    # Contiguous planes keep the per-rank comparisons local to this batch.
+    ranks = ordered.T.copy()
+    for previous, current in pairwise(ranks):
+        length *= current == previous
+        length += 1
+        take = (current != missing) & ((length > best) | ((length == best) & (current == centers)))
+        np.copyto(winner, current, where=take)
+        np.copyto(best, length, where=take)
+    return winner
+
+
+def _focal_class_variety(ordered, missing):
+    """A trailing missing run contributes a transition but no class."""
+    if ordered.shape[1] <= 9:
+        # Short rows cost more to reduce individually than to compare by column.
+        counts = (ordered[:, -1] != missing).astype(np.uint8)
+        for previous, current in pairwise(ordered.T):
+            counts += previous != current
+        return counts
+    changes = np.sum(ordered[:, 1:] != ordered[:, :-1], axis=1, dtype=np.uint8)
+    return changes + (ordered[:, -1] != missing)
+
+
+def _focal_ordered_values(windows, mask, members):
+    """Sort each valid center once in a private, contiguous row."""
+    samples = windows.copy() if mask.all() else windows[mask]
+    samples = samples.reshape(-1, *members.shape)
+    if members.all():
+        ordered = samples.reshape(len(samples), -1)
+    else:
+        ordered = np.ascontiguousarray(samples[:, members])
+    # Only the raw floating path can contain both signs of zero. Keep their scan order.
+    ordered.sort(axis=1, kind='stable' if ordered.dtype.kind == 'f' else 'quicksort')
+    return ordered
+
+
+def _focal_sorted_strips(values, missing, cx, cy, active, window_size, offsets):
+    """Share the halo and bound the sort buffer independently of the band count."""
+    radius = window_size // 2
+    padded = np.pad(values, radius, constant_values=missing)
+    windows = np.lib.stride_tricks.sliding_window_view(padded, (window_size, window_size))
+    members = np.zeros((window_size, window_size), dtype=bool)
+    for dy, dx in offsets:
+        members[dy+radius, dx+radius] = True
+    height, width = active.shape
+    batch_rows = 32
+    for y in range(0, height, batch_rows):
+        mask = active[y:y+batch_rows]
+        region = np.s_[cy+y:cy+y+len(mask), cx:cx+width]
+        if mask.any():
+            yield y, mask, _focal_ordered_values(windows[region], mask, members)
         else:
-            result = upper - delta * complement
-        # Opposite-sign endpoints may have an unrepresentable difference.
-        opposite = ~same_sign
-        result[opposite] = lower[opposite] * complement + upper[opposite] * fraction
-    magnitude = np.maximum(np.abs(lower), np.abs(upper))
-    limits = np.finfo(np.float64)
-    sensitive = ((lower != upper) & ((magnitude > limits.max / 2)
-                 | (magnitude < limits.tiny * 4) | opposite))
-    if fraction in (0., 1.):
-        sensitive |= lower != upper
-    # Exact binary endpoint/weight arithmetic is needed only at numerical
-    # extremes or cancellation; it also preserves a tiny nonzero rank weight.
-    for index in np.flatnonzero(sensitive):
-        result[index] = float(Fraction(float(lower[index])) * (1 - weight)
-                              + Fraction(float(upper[index])) * weight)
-    return result
+            yield y, mask, None
 
 
-def _focal_ordered_values(neighbours, shape, window_size):
-    """Sort one bounded halo window per core pixel; invalid slots sort last."""
-    ordered = np.full((window_size * window_size, *shape), np.inf)
-    count = np.zeros(shape, dtype=np.uint8)
-    for index, (sample, mask) in enumerate(neighbours()):
-        np.copyto(ordered[index], sample, where=mask)
-        count += mask
-    ordered.sort(axis=0)
-    return ordered, count
-
-
-def _focal_rank_values(ordered, count, percentile):
-    result = np.full(count.shape, np.nan)
-    for size in np.unique(count):
-        if size == 0:
+def _focal_class_statistics(values, valid, cx, cy, active, window_size, offsets, method):
+    """Count sorted runs in bounded batches of valid centers."""
+    selected = _safe_classification_values(values, valid)
+    result = np.full(active.shape, np.nan)
+    if not active.any():
+        return result
+    # Reserve the largest code for invalid positions. Safe integers always fit in Int64.
+    limits = np.iinfo(np.int32)
+    dtype = np.int32 if selected.min() >= limits.min and selected.max() < limits.max else np.int64
+    missing = np.iinfo(dtype).max
+    codes = np.full(valid.shape, missing, dtype=dtype)
+    codes[valid] = selected
+    for y, mask, ordered in _focal_sorted_strips(codes, missing, cx, cy, active, window_size, offsets):
+        if ordered is None:
             continue
-        lower_rank, upper_rank, weight = _percentile_ranks(int(size), percentile)
-        selected = count == size
-        result[selected] = _focal_linear_values(ordered[lower_rank][selected],
-                                                ordered[upper_rank][selected], weight)
+        dense = mask.all()
+        strip = result[y:y+len(mask)]
+        if method == 'variety':
+            reduced = _focal_class_variety(ordered, missing)
+        else:
+            centers = codes[cy+y:cy+y+len(mask), cx:cx+mask.shape[1]]
+            reduced = _focal_class_mode(ordered, centers.ravel() if dense else centers[mask], missing)
+        if dense:
+            strip[:] = reduced.reshape(mask.shape)
+        else:
+            strip[mask] = reduced
+        del ordered
+    if method == 'mode' and values.dtype.kind == 'f' and np.any(valid & (values == 0) & np.signbit(values)):
+        # Signed zeros are one class. Keep the first valid zero in the original row-major scan.
+        height, width = active.shape
+        radius = window_size // 2
+        pending = result == 0
+        raw = np.pad(np.where(valid, values, np.nan), radius, constant_values=np.nan)
+        for dy, dx in offsets:
+            if not pending.any():
+                break
+            top, left = cy + radius + dy, cx + radius + dx
+            sample = raw[top:top+height, left:left+width]
+            take = pending & (sample == 0)
+            np.copyto(result, sample, where=take)
+            pending[take] = False
     return result
+
+
+def _focal_rank_values(ordered, groups, percentile, levels, ranks):
+    result = np.empty(len(ordered))
+    for size, rows in groups:
+        lower, upper, weight = ranks(size, percentile)
+        first = ordered[rows, lower]
+        left = first if levels is None else levels[first]
+        if lower != upper:
+            right = ordered[rows, upper]
+            if levels is None:
+                left = _focal_linear_values(left, right, weight)
+            else:
+                # Repeated endpoints already give the exact answer, regardless of weight.
+                different = first != right
+                if different.any():
+                    left[different] = _focal_linear_values(left[different], levels[right[different]], weight)
+        result[rows] = left
+    return result
+
+
+def _focal_percentile_strips(values, valid, cx, cy, active, window_size, offsets, percentiles):
+    # Sorting compact IDs pays for the block dictionary on large windows.
+    # Keep raw Float64 for signed zero, which unique would coalesce.
+    levels = None
+    if len(offsets) >= 25 and active.any() and not np.any(valid & (values == 0) & np.signbit(values)):
+        levels, inverse = np.unique(values[valid], return_inverse=True)
+        missing = len(levels)
+        samples = np.full(values.shape, missing, dtype=np.int32)
+        samples[valid] = inverse
+        del inverse
+    else:
+        missing = np.inf
+        samples = np.where(valid, values, missing)
+    ranks = lru_cache(maxsize=512)(_percentile_ranks)
+    for y, mask, ordered in _focal_sorted_strips(samples, missing, cx, cy, active, window_size, offsets):
+        strip = np.full(mask.shape, np.nan)
+        if ordered is None:
+            for index in range(1, len(percentiles) + 1):
+                yield y, index, strip
+            continue
+        counts = (ordered != missing).sum(axis=1, dtype=np.uint8)
+        # The same valid-count groups apply to every requested percentile.
+        groups = [(int(n), np.flatnonzero(counts == n)) for n in np.flatnonzero(np.bincount(counts))]
+        for index, percentile in enumerate(percentiles, 1):
+            strip[mask] = _focal_rank_values(ordered, groups, percentile, levels, ranks)
+            yield y, index, strip
+        del ordered
 
 
 def _focal_weight_kernel(weights, window_size, *, method='weighted_mean', circle_offsets=None):
@@ -3305,46 +3451,203 @@ def _focal_weight_kernel(weights, window_size, *, method='weighted_mean', circle
 
 
 def _focal_weighted_values(values, valid, cx, cy, shape, window_size, units, center_valid, *, method, weight_scale):
-    """Bounded exact products/moments; round only the final weighted result."""
-    stddev = method == 'weighted_stddev'
-    encoded, shift = _dyadic_units(values)
-    numerator = np.zeros(shape, dtype=object)
-    denominator = np.zeros(shape, dtype=object)
-    squares = np.zeros(shape, dtype=object) if stddev else None
     radius = window_size // 2
+    nonzero = tuple((i // window_size - radius, i % window_size - radius, weight)
+                    for i, weight in enumerate(units) if weight)
+    # A one-support kernel is common for point-like circular windows.  Its
+    # exact result is a direct sample, with zero population deviation.  Avoid
+    # constructing dyadic object planes while preserving the same mask and
+    # absolute-weight semantics as the general moment path.
+    if len(nonzero) == 1 and method.removeprefix('weighted_') in ('mean', 'stddev'):
+        dy, dx, weight = nonzero[0]
+        base_method = method.removeprefix('weighted_')
+        sample = values[cy+dy:cy+dy+shape[0], cx+dx:cx+dx+shape[1]]
+        selected = center_valid & valid[cy+dy:cy+dy+shape[0], cx+dx:cx+dx+shape[1]]
+        result = np.full(shape, np.nan)
+        if base_method == 'stddev':
+            result[selected] = 0.
+        elif base_method == 'mean':
+            result[selected] = sample[selected]
+        return result
+    terms = iter(nonzero)
+    return _focal_moments(values, valid, cx, cy, shape, terms, center_valid,
+                          method=method.removeprefix('weighted_'), weight_scale=weight_scale)
+
+
+def _focal_box_sum(block, size):
+    """Sum a unit-weight square in two passes, never accumulating beyond one window."""
+    height, width = (length - size + 1 for length in block.shape)
+    rows = block[:, :width].copy()
+    for offset in range(1, size):
+        rows += block[:, offset:offset+width]
+    result = rows[:height].copy()
+    for offset in range(1, size):
+        result += rows[offset:offset+height]
+    return result
+
+
+def _focal_square_extrema(values, valid, cx, cy, shape, window_size, method):
+    """Reduce a square window through a strided view without copying planes."""
+    fill = np.inf if method == 'min' else -np.inf
+    bounded = np.where(valid, values, fill)
+    required_y = cy + shape[0] + window_size - 1
+    required_x = cx + shape[1] + window_size - 1
+    extra_y = max(0, required_y - bounded.shape[0])
+    extra_x = max(0, required_x - bounded.shape[1])
+    if extra_y or extra_x:
+        bounded = np.pad(bounded, ((0, extra_y), (0, extra_x)), constant_values=fill)
+    windows = np.lib.stride_tricks.sliding_window_view(bounded, (window_size, window_size))
+    window = windows[cy:cy+shape[0], cx:cx+shape[1]]
+    reduce = np.min if method == 'min' else np.max
+    return reduce(window, axis=(-2, -1))
+
+
+def _focal_kernel_sum(block, cx, cy, shape, terms, *, centers=None):
+    """Group equal integer coefficients without changing the selected offsets."""
+    if centers is not None:
+        # Flat indices include the halo. Gather only one offset at a time.
+        flat = block.ravel()
+        total = np.zeros(centers.size, dtype=block.dtype)
+        for dy, dx, weight in terms:
+            sample = flat[centers + (dy * block.shape[1] + dx)]
+            total += sample if weight == 1 else sample * weight
+        return total
+
     height, width = shape
-    for index, weight in enumerate(units):
-        if not weight:
-            continue
-        dy, dx = index // window_size - radius, index % window_size - radius
-        region = np.s_[cy+dy:cy+dy+height, cx+dx:cx+dx+width]
-        numerator += encoded[region] * weight
+    total = np.zeros(shape, dtype=block.dtype)
+    if all(weight == 1 for _, _, weight in terms):
+        # Circular windows often have several rows with identical column offsets.
+        # Compare actual membership, including gaps in a sparse unit-weight kernel.
+        rows = {}
+        for dy, dx, _ in terms:
+            rows.setdefault(dy, []).append(dx)
+        groups = {}
+        for dy, columns in rows.items():
+            groups.setdefault(tuple(columns), []).append(dy)
+        for columns, offsets in groups.items():
+            start = cy + offsets[0]
+            strip = block[start:start+height]
+            if len(offsets) > 1:
+                strip = strip.copy()
+                for dy in offsets[1:]:
+                    strip += block[cy+dy:cy+dy+height]
+            for dx in columns:
+                total += strip[:, cx+dx:cx+dx+width]
+        return total
+
+    regions = {}
+    for dy, dx, weight in terms:
+        regions.setdefault(weight, []).append(np.s_[cy+dy:cy+dy+height, cx+dx:cx+dx+width])
+    for weight, positions in regions.items():
+        part = block[positions[0]]
+        if len(positions) > 1:
+            part = part.copy()
+            for region in positions[1:]:
+                part += block[region]
+        total += part if weight == 1 else part * weight
+    return total
+
+
+def _focal_moments(values, valid, cx, cy, shape, terms, center_valid, *, method, weight_scale=Fraction(1),
+                   square_size=None):
+    """Accumulate bounded exact moments for ordinary and weighted windows."""
+    stddev = method == 'stddev'
+    terms = tuple(terms)
+    mass_bound = sum(weight for _, _, weight in terms)
+    indices = centers = None
+    # Nonuniform kernels have at least one integer coefficient above one
+    # after common-factor reduction. Gather only for sparse output blocks.
+    if square_size is None and mass_bound > len(terms) and np.count_nonzero(center_valid) * 8 <= center_valid.size:
+        indices = np.flatnonzero(center_valid)
+        if not indices.size:
+            return np.full(shape, np.nan)
+        rows, cols = divmod(indices, shape[1])
+        centers = (rows + cy) * values.shape[1] + (cols + cx)
+    # Use Int64 only when every partial sum, and both terms of the variance
+    # numerator, fit. For direct division both operands must be exact Float64.
+    bound = math.isqrt(2**63 - 1) if stddev else 2**53
+    native = (mass_bound <= bound and np.abs(values).max() <= bound // mass_bound
+              and np.equal(values, np.trunc(values)).all())
+    encoded, shift = (values.astype(np.int64), 0) if native else _dyadic_units(values)
+    height, width = shape
+    if square_size is not None:
+        radius = square_size // 2
+        halo = np.s_[cy-radius:cy+height+radius, cx-radius:cx+width+radius]
+        block = encoded[halo]
+        numerator = _focal_box_sum(block, square_size)
+        denominator = _focal_box_sum(valid[halo].astype(np.int64), square_size)
         if stddev:
-            squares += encoded[region] ** 2 * weight
-        denominator += valid[region].astype(object) * weight
-    result = np.full(shape, np.nan)
-    for index in np.flatnonzero(center_valid & (denominator != 0)):
+            squares = _focal_box_sum(block * block, square_size)
+    else:
+        # The valid weight sum is bounded independently of the sample magnitudes.
+        if mass_bound <= 2**31 - 1:
+            mass_type = np.int32
+        else:
+            mass_type = np.int64 if mass_bound <= 2**63 - 1 else object
+        denominator = _focal_kernel_sum(valid.astype(mass_type), cx, cy, shape, terms, centers=centers)
+        numerator = _focal_kernel_sum(encoded, cx, cy, shape, terms, centers=centers)
+        if stddev:
+            squares = _focal_kernel_sum(encoded * encoded, cx, cy, shape, terms, centers=centers)
+    result = np.full(denominator.shape, np.nan)
+    selected = denominator != 0
+    if indices is None:
+        selected &= center_valid
+
+    def expand_result():
+        if indices is None:
+            return result
+        expanded = np.full(shape, np.nan)
+        expanded.ravel()[indices] = result
+        return expanded
+
+    if native and not stddev and weight_scale == 1:
+        np.divide(numerator, denominator if method == 'mean' else 1, out=result, where=selected)
+        return expand_result()
+
+    @lru_cache(maxsize=512)
+    def deviation(variance_numerator, mass=mass_bound):
+        if variance_numerator < 0:
+            raise _focal_error('weighted_stddev_numeric')
+        # Midpoint comparison is invariant under a common factor. Avoid a GCD per cell.
+        divisor = full_divisor if mass == mass_bound else mass * mass << (2 * shift)
+        return _sqrt_ratio(variance_numerator, divisor,
+                           error=lambda: _focal_error('weighted_stddev_numeric'), allow_rounded_zero=True)
+
+    if stddev:
+        full_divisor = mass_bound * mass_bound << (2 * shift)
+        squares *= denominator
+        squares -= numerator * numerator
+        if not native and mass_bound > len(terms) and squares.shape == shape:
+            # Full support shares one exact divisor. Partial windows retain
+            # their own mass, including along the raster edges and NoData gaps.
+            full = selected & (denominator == mass_bound)
+            count = np.count_nonzero(full)
+            if count * 2 >= full.size:
+                if count == full.size:
+                    return np.fromiter(map(deviation, squares.flat), dtype=float, count=count).reshape(shape)
+                result[full] = np.fromiter(map(deviation, squares[full]), dtype=float, count=count)
+                selected &= ~full
+    # Reuse contiguous views instead of building flat iterators for every cell.
+    totals = (squares if stddev else numerator).ravel()
+    masses = denominator.ravel()
+    output = result.ravel()
+    for index in np.flatnonzero(selected):
         try:
             if stddev:
-                mass = denominator.flat[index]
-                variance_numerator = squares.flat[index] * mass - numerator.flat[index] ** 2
-                if variance_numerator < 0:
-                    raise _focal_error('weighted_stddev_numeric')
-                variance = Fraction(variance_numerator, mass * mass << (2 * shift))
-                value = _sqrt_fraction(variance, error=lambda: _focal_error('weighted_stddev_numeric'), allow_rounded_zero=True)
-            elif method == 'weighted_sum':
-                value = float(Fraction(numerator.flat[index], 1 << shift) * weight_scale)
+                value = deviation(int(totals[index]), int(masses[index]))
+            elif method == 'sum':
+                value = (int(totals[index]) * weight_scale.numerator) / (weight_scale.denominator << shift)
             else:
-                value = float(Fraction(numerator.flat[index], denominator.flat[index] << shift))
+                value = int(totals[index]) / (int(masses[index]) << shift)
         except OverflowError as cause:
-            if method == 'weighted_sum':
+            if method == 'sum':
                 # Like sum, a genuinely unrepresentable cell is NoData.
                 continue
             raise _focal_error('weighted_stddev_numeric' if stddev else 'weighted_numeric') from cause
         if not math.isfinite(value):
             raise _focal_error('weighted_stddev_numeric' if stddev else 'weighted_numeric')
-        result.flat[index] = value
-    return result
+        output[index] = value
+    return expand_result()
 
 
 def _focal_circle_window(dataset, radius_metres):
@@ -3437,7 +3740,7 @@ def raster_focal_statistics(input_raster, band, window_size=_FOCAL_WINDOW_UNSET,
                 destination.SetDescription('percentile=' + repr(percentile))
             destination = None
         radius = window_size // 2
-        # Keep the 49-plane sort buffer within the old 25-plane block bound.
+        # Keep the existing core and halo bounds for every method.
         core_size = 360 if window_size == 7 else 512 - 2 * radius
         for y in range(0, dataset.RasterYSize, core_size):
             for x in range(0, dataset.RasterXSize, core_size):
@@ -3448,103 +3751,61 @@ def raster_focal_statistics(input_raster, band, window_size=_FOCAL_WINDOW_UNSET,
                 bottom = min(dataset.RasterYSize, y + height + radius)
                 _, _, arrays, masks = next(_blocks(dataset, [band], window=(left, top, right-left, bottom-top),
                                                    native=True))
+                cx, cy = x-left, y-top
+                center_valid = masks[0][cy:cy+height, cx:cx+width]
+
+                def write_result(result, index=1, row=0):
+                    nonlocal destination
+                    result[~center_valid[row:row+len(result)] | ~np.isfinite(result)] = np.nan
+                    destination = output.GetRasterBand(index)
+                    if destination.WriteRaster(x, y+row, width, len(result), np.ascontiguousarray(result).tobytes(),
+                                               buf_type=gdal.GDT_Float64) != gdal.CE_None:
+                        raise _focal_error('write')
+
                 if reduce_method in ('mode', 'variety'):
-                    _safe_classification_values(arrays[0], masks[0])
-                arrays[0] = arrays[0].astype(np.float64)
+                    write_result(_focal_class_statistics(arrays[0], masks[0], cx, cy, center_valid,
+                                                         window_size, offsets, reduce_method))
+                    continue
+                # Keep integral source blocks integral for exact ordinary and
+                # weighted reductions.  The moment kernel has a bounded native
+                # integer path, while the previous unconditional conversion
+                # forced every integer raster through dyadic object arithmetic.
+                # Floating inputs still use Float64 so Float32 source values
+                # retain the established calculation precision.
+                if arrays[0].dtype.kind not in 'iu' or reduce_method in ('median', 'percentile'):
+                    arrays[0] = arrays[0].astype(np.float64)
+                if reduce_method in ('median', 'percentile'):
+                    requests = percentiles if reduce_method == 'percentile' else (50.,)
+                    for row, index, strip in _focal_percentile_strips(
+                            arrays[0], masks[0], cx, cy, center_valid, window_size, offsets, requests):
+                        write_result(strip, index, row)
+                    continue
                 # Padding supplies only invalid placeholders, never contributing zeros.
                 values = np.pad(np.where(masks[0], arrays[0], 0.), radius)
                 valid = np.pad(masks[0], radius, constant_values=False)
-                cx, cy = x-left+radius, y-top+radius
+                cx, cy = cx+radius, cy+radius
                 center = values[cy:cy+height, cx:cx+width]
-                center_valid = valid[cy:cy+height, cx:cx+width]
 
                 def neighbours():
                     for dy, dx in offsets:
                         yield (values[cy+dy:cy+dy+height, cx+dx:cx+dx+width],
                                valid[cy+dy:cy+dy+height, cx+dx:cx+dx+width])
 
-                def write_result(result, index=1):
-                    nonlocal destination
-                    result[~center_valid | ~np.isfinite(result)] = np.nan
-                    destination = output.GetRasterBand(index)
-                    if destination.WriteRaster(x, y, width, height, np.ascontiguousarray(result).tobytes(),
-                                               buf_type=gdal.GDT_Float64) != gdal.CE_None:
-                        raise _focal_error('write')
-
                 if reduce_method in ('weighted_mean', 'weighted_stddev', 'weighted_sum'):
                     result = _focal_weighted_values(values, valid, cx, cy, center.shape, window_size, kernel_units, center_valid,
                                                     method=reduce_method, weight_scale=weight_scale)
-                elif reduce_method == 'mode':
-                    result = center.copy()
-                    best_count = np.zeros(center.shape, dtype=np.uint8)
-                    for candidate, candidate_valid in neighbours():
-                        frequency = np.zeros(center.shape, dtype=np.uint8)
-                        for sample, mask in neighbours():
-                            frequency += mask & (sample == candidate)
-                        # Order by count, then membership of the original center
-                        # class, then smaller class; invalid placeholders cannot win.
-                        tie_better = (result != center) & ((candidate == center) | (candidate < result))
-                        take = candidate_valid & ((frequency > best_count)
-                            | ((frequency == best_count) & tie_better))
-                        np.copyto(result, candidate, where=take)
-                        np.copyto(best_count, frequency, where=take)
-                elif reduce_method == 'variety':
-                    ordered, _ = _focal_ordered_values(neighbours, center.shape, window_size)
-                    # Safe integer classes remain exact Float64 values. Count only
-                    # finite run starts; repeated classes and invalid slots add zero.
-                    result = np.isfinite(ordered[0]).astype(np.float64)
-                    for index in range(1, window_size * window_size):
-                        result += np.isfinite(ordered[index]) & (ordered[index] != ordered[index-1])
-                elif reduce_method in ('median', 'percentile'):
-                    ordered, count = _focal_ordered_values(neighbours, center.shape, window_size)
-                    for index, percentile in enumerate(percentiles if reduce_method == 'percentile' else [50.], 1):
-                        write_result(_focal_rank_values(ordered, count, percentile), index)
-                    continue
+                elif reduce_method in ('min', 'max') and window_type == 'square_pixels':
+                    result = _focal_square_extrema(values, valid, cx - radius, cy - radius, center.shape, window_size, reduce_method)
                 elif reduce_method in ('min', 'max'):
                     result = np.full(center.shape, np.inf if reduce_method == 'min' else -np.inf)
                     reduce = np.minimum if reduce_method == 'min' else np.maximum
                     for sample, mask in neighbours():
                         reduce(result, sample, out=result, where=mask)
                 else:
-                    count = np.zeros(center.shape, dtype=np.int32)
-                    scale = np.zeros(center.shape)
-                    for sample, mask in neighbours():
-                        count += mask
-                        np.maximum(scale, np.abs(sample), out=scale, where=mask)
-                    scale[scale == 0] = 1.
-                    divisor = np.maximum(count, 1)
-
-                    def normalized(sample, mask):
-                        if reduce_method == 'stddev':
-                            with np.errstate(over='ignore', invalid='ignore'):
-                                delta = sample - center
-                            # Subtract first to preserve small differences on large offsets;
-                            # opposite finite extremes need normalized subtraction instead.
-                            term = np.divide(delta, scale, where=np.isfinite(delta), out=np.zeros_like(delta))
-                            np.copyto(term, sample/scale - center/scale, where=~np.isfinite(delta))
-                        else:
-                            term = sample/scale
-                        return np.where(mask, term, 0.)
-
-                    total = np.zeros(center.shape)
-                    correction = np.zeros(center.shape)
-                    for sample, mask in neighbours():
-                        term = normalized(sample, mask)
-                        combined = total + term
-                        correction += np.where(np.abs(total) >= np.abs(term),
-                                               (total-combined)+term, (term-combined)+total)
-                        total = combined
-                    total += correction
-                    if reduce_method == 'stddev':
-                        mean_delta = total/divisor
-                        variance = np.zeros(center.shape)
-                        for sample, mask in neighbours():
-                            residual = normalized(sample, mask) - mean_delta
-                            variance += np.where(mask, residual*residual, 0.)
-                        result = np.sqrt(np.clip(variance/divisor, 0., 1.))*scale
-                    else:
-                        with np.errstate(over='ignore', invalid='ignore'):
-                            result = (np.clip(total/divisor, -1., 1.) if reduce_method == 'mean' else total)*scale
+                    terms = ((dy, dx, 1) for dy, dx in offsets)
+                    result = _focal_moments(values, valid, cx, cy, center.shape, terms, center_valid,
+                                            method=reduce_method,
+                                            square_size=window_size if window_type == 'square_pixels' else None)
                 write_result(result)
         destination = None
         output.FlushCache()
@@ -4132,6 +4393,31 @@ def raster_thin(input_raster, band, foreground_value):
             output_path.unlink(missing_ok=True)
 
 
+def _aggregate_totals(cells, size, method):
+    """Align exact block sums to a common binary scale, even across source tiles."""
+    counts = np.zeros(size, dtype=np.int64)
+    totals = np.zeros(size, dtype=object)
+    shift = 0
+    for groups, values in cells:
+        units, block_shift = _dyadic_units(values)
+        if block_shift > shift:
+            totals <<= block_shift - shift
+            shift = block_shift
+        elif block_shift < shift:
+            units <<= shift - block_shift
+        np.add.at(totals, groups, units)
+        np.add.at(counts, groups, 1)
+    reduced = np.full(size, np.nan)
+    for index in np.flatnonzero(counts):
+        divisor = int(counts[index]) if method == 'mean' else 1
+        try:
+            reduced[index] = totals[index] / (divisor << shift)
+        except OverflowError:
+            # Only an unrepresentable final sum is NoData.
+            continue
+    return reduced
+
+
 def raster_aggregate(input_raster, factors, method):
     """Reduce integer pixel groups with bounded reads and independent band validity."""
     factor_x, factor_y = _pair(factors, 'factors', integer=True)
@@ -4156,35 +4442,21 @@ def raster_aggregate(input_raster, factors, method):
                           min(rows * factor_y, dataset.RasterYSize - sy))
 
                 def cells():
-                    for x, y, arrays, masks in _blocks(dataset, [index], window=window):
+                    for x, y, arrays, masks in _blocks(dataset, [index], window=window, native=True):
                         values, valid = arrays[0], masks[0]
                         group_x = (np.arange(values.shape[1]) + x - sx) // factor_x
                         group_y = (np.arange(values.shape[0]) + y - sy) // factor_y
                         groups = group_y[:, None] * columns + group_x[None, :]
-                        yield groups[valid], values[valid]
+                        yield groups[valid], values[valid].astype(np.float64, copy=False)
 
-                counts = np.zeros(rows * columns, dtype=np.int64)
-                if method == 'mean':
-                    scales = np.zeros(rows * columns, dtype=np.float64)
+                if method in ('min', 'max'):
+                    reduced = np.full(rows * columns, math.inf if method == 'min' else -math.inf)
+                    reduce = np.minimum if method == 'min' else np.maximum
                     for groups, values in cells():
-                        np.add.at(counts, groups, 1)
-                        np.maximum.at(scales, groups, np.abs(values))
-                    scales[scales == 0] = 1.0
-                initial = math.inf if method == 'min' else -math.inf if method == 'max' else 0.0
-                reduced = np.full(rows * columns, initial, dtype=np.float64)
-                reduce = np.minimum if method == 'min' else np.maximum if method == 'max' else np.add
-                with np.errstate(over='ignore', invalid='ignore'):
-                    for groups, values in cells():
-                        if method == 'mean':
-                            values = (values / scales[groups]) / counts[groups]
-                        else:
-                            np.add.at(counts, groups, 1)
                         reduce.at(reduced, groups, values)
-                    if method == 'mean':
-                        # A normalized mean stays in [-1, 1]; contain rounding at the finite limit.
-                        np.clip(reduced, -1.0, 1.0, out=reduced)
-                        reduced *= scales
-                reduced[(counts == 0) | ~np.isfinite(reduced)] = np.nan
+                    reduced[~np.isfinite(reduced)] = np.nan
+                else:
+                    reduced = _aggregate_totals(cells(), rows * columns, method)
                 destination.WriteRaster(ox, oy, columns, rows, reduced.tobytes(), buf_type=gdal.GDT_Float64)
     destination = None
     output.FlushCache()
@@ -4911,19 +5183,24 @@ def _surface_area_error(code):
     return ValueError(_SURFACE_AREA_MESSAGES[code][1 if _DISK_LANGUAGE.get() == 'en' else 0])
 
 
-def _surface_area_float(value):
-    try:
-        number = float(value)
-    except (OverflowError, ValueError) as cause:
-        raise _surface_area_error('numeric') from cause
-    if not math.isfinite(number) or (value != 0 and number == 0):
+def _surface_area_float(value, upper=None):
+    """Round a positive measure only when both bounds agree."""
+    def rounded(endpoint):
+        try:
+            return float(endpoint)
+        except OverflowError:
+            return math.inf
+
+    number = rounded(value)
+    if upper is not None and rounded(upper) != number:
+        return None
+    if not math.isfinite(number) or number == 0:
         raise _surface_area_error('numeric')
     return number
 
 
 def raster_surface_area(input_raster, band, elevation_unit):
     """Average both triangulations per complete centre-to-centre quadrilateral."""
-    from decimal import Decimal, localcontext
     source, horizontal = _dem_admission(input_raster, elevation_unit, band, 1,
                                         diagnostic=_surface_area_error)
     transform = source.GetGeoTransform()
@@ -4933,17 +5210,18 @@ def raster_surface_area(input_raster, band, elevation_unit):
     _surface_area_float(dy)
     area = dx * dy
     factor = Fraction(_ELEVATION_METRES[elevation_unit])
-    valid_count = 0
-    # A Decimal context avoids unnecessary binary64 overflow in squared norms
-    # and diagonal sums. Native differences are exact before this conversion.
-    with localcontext() as context:
-        context.prec = 80
-        def decimal(value):
-            return Decimal(value.numerator) / Decimal(value.denominator)
-        def triangle(x_difference, y_difference):
-            squared = area * area + (dy * x_difference) ** 2 + (dx * y_difference) ** 2
-            return decimal(squared).sqrt() / 2
-        low = high = Decimal(0)
+    # Start with at least the original 80 decimal digits. Enclose the roots
+    # before summing so an exact binary64 midpoint is never rounded twice.
+    bits = 266
+
+    def twice_triangle(x_difference, y_difference):
+        squared = area * area + (dy * x_difference) ** 2 + (dx * y_difference) ** 2
+        return _rational_sqrt_bounds(squared, bits)
+
+    while True:
+        valid_count = 0
+        low = [Fraction(0), Fraction(0)]
+        high = [Fraction(0), Fraction(0)]
         for y in range(0, source.RasterYSize - 1, 511):
             for x in range(0, source.RasterXSize - 1, 511):
                 width = min(512, source.RasterXSize - x)
@@ -4961,24 +5239,37 @@ def raster_surface_area(input_raster, band, elevation_unit):
                     a, b, c, d = [Fraction(value) for value in samples]
                     ab, ac = (b - a) * factor, (c - a) * factor
                     cd, bd = (d - c) * factor, (d - b) * factor
-                    diagonal_ad = triangle(ab, bd) + triangle(cd, ac)
-                    diagonal_bc = triangle(ab, ac) + triangle(cd, bd)
-                    low += min(diagonal_ad, diagonal_bc) * count
-                    high += max(diagonal_ad, diagonal_bc) * count
+                    triangles = (twice_triangle(ab, bd), twice_triangle(cd, ac),
+                                 twice_triangle(ab, ac), twice_triangle(cd, bd))
+                    for side, (t1, t2, t3, t4) in enumerate(zip(*triangles)):
+                        ad, bc = t1 + t2, t3 + t4
+                        low[side] += min(ad, bc) * count / 2
+                        high[side] += max(ad, bc) * count / 2
                     valid_count += count
         if valid_count == 0:
             raise _surface_area_error('empty')
-        projected = decimal(area * valid_count)
-        mean = (low + high) / 2
-        measures = {'projected_area_m2': projected, 'surface_area_low_m2': low,
-                    'surface_area_high_m2': high, 'surface_area_mean_m2': mean,
-                    'surface_to_projected_ratio': mean / projected}
-        total = max(source.RasterXSize - 1, 0) * max(source.RasterYSize - 1, 0)
-        counts = {'total_quad_count': total, 'valid_quad_count': valid_count,
-                  'invalid_quad_count': total - valid_count}
-        return pd.DataFrame({**{name: pd.array([value], dtype='int64') for name, value in counts.items()},
-                             **{name: pd.array([_surface_area_float(value)], dtype='Float64')
-                                for name, value in measures.items()}})
+        projected = area * valid_count
+        measures = {'projected_area_m2': _surface_area_float(projected)}
+        mean = [(lo + hi) / 2 for lo, hi in zip(low, high)]
+        bounds = {'surface_area_low_m2': low, 'surface_area_high_m2': high,
+                  'surface_area_mean_m2': mean,
+                  'surface_to_projected_ratio': [value / projected for value in mean]}
+        for name, (lower, upper) in bounds.items():
+            # All terms are positive. A rational tie has only rational roots,
+            # which become exact once the dyadic precision is sufficient.
+            number = _surface_area_float(lower, upper)
+            if number is None:
+                break
+            measures[name] = number
+        else:
+            break
+        bits *= 2
+
+    total = max(source.RasterXSize - 1, 0) * max(source.RasterYSize - 1, 0)
+    counts = {'total_quad_count': total, 'valid_quad_count': valid_count,
+              'invalid_quad_count': total - valid_count}
+    return pd.DataFrame({**{name: pd.array([value], dtype='int64') for name, value in counts.items()},
+                         **{name: pd.array([value], dtype='Float64') for name, value in measures.items()}})
 
 _SIGHT_MESSAGES = {
     key: (zh.replace('DEM 填洼', 'DEM 两点通视'), en.replace('DEM depression filling', 'DEM line of sight'))
@@ -6403,6 +6694,82 @@ def _hillshade_error(code):
     return ValueError(_HILLSHADE_MESSAGES[code][1 if _DISK_LANGUAGE.get() == 'en' else 0])
 
 
+def _stabilize_horn(values, window, dx, dy, horizontal_metres, local_north, processing, options):
+    """Preserve native Horn rounding unless a stencil or metric projection loses range."""
+    with np.errstate(over='ignore', invalid='ignore'):
+        samples = window.astype(np.float32)
+        a, b, c, d, e, f, g, h, i = _boundary_neighbours(samples)
+        col = ((c + f + f + i) - (a + d + d + g)).astype(np.float64)
+        up = ((a + b + b + c) - (g + h + h + i)).astype(np.float64)
+    # The optimized square-grid hillshade kernel can omit the centre.
+    complete = np.isfinite(e)
+    for neighbour in (a, b, c, d, f, g, h, i):
+        complete &= np.isfinite(neighbour)
+    values[~complete] = np.nan
+    overflow = complete & (~np.isfinite(col) | ~np.isfinite(up))
+    if overflow.any():
+        # Widen sums of the same rounded samples only where Float32 overflowed.
+        a, b, c, d, _, f, g, h, i = (v[overflow].astype(float) for v in _boundary_neighbours(samples))
+        col[overflow] = (c + f + f + i) - (a + d + d + g)
+        up[overflow] = (a + b + b + c) - (g + h + h + i)
+
+    if processing == 'aspect':
+        # Axis correction amplifies a Float32 bearing step by up to the
+        # axis ratio. Project components first if this exceeds 0.00005°.
+        angular_step = float(np.spacing(np.float32(360.)))
+        scale = min(dx, dy)
+        if angular_step * max(dx, dy) > 5e-5 * scale or scale < np.finfo(float).tiny:
+            repair = complete
+        else:
+            angle = np.radians(values)
+            if local_north:
+                bearing = np.degrees(np.arctan2(np.sin(angle) * (scale / dx), np.cos(angle) * (scale / dy)))
+                values[:] = (bearing + local_north) % 360.
+            else:
+                values[:] = np.degrees(np.arctan2(np.sin(angle) / dx, np.cos(angle) / dy)) % 360.
+            repair = overflow
+        valid = repair & ((col != 0.) | (up != 0.))
+        values[repair] = np.nan
+        east = col[valid] * (scale / dx)
+        north = up[valid] * (scale / dy)
+        values[valid] = (np.degrees(np.arctan2(-east, -north)) + local_north) % 360.
+        values[values == 360.] = 0.
+        return
+
+    # Scale the normal as a whole before dividing by a possibly tiny cell size.
+    dx, dy = dx * horizontal_metres, dy * horizontal_metres
+    scale = min(dx, dy, 1.)
+    east, north, vertical = col * (scale / dx), up * (scale / dy), 8. * scale
+    # GDAL can square either the raw differences (square hillshade) or
+    # the metric differences. Keep its exact bits in the ordinary range.
+    limits = np.finfo(np.float32)
+    tiny = float(limits.tiny)
+    low, high = math.sqrt(tiny), math.sqrt(limits.max)
+    magnitude = np.hypot(east, north)
+    unsafe = overflow | (magnitude > high*scale) | ((magnitude > 0.) & (magnitude < low*scale))
+    if processing == 'hillshade' and dx == dy:
+        raw = np.hypot(col, up)
+        unsafe |= (raw > high) | ((raw > 0.) & (raw < low))
+    if min(dx, dy) < tiny or max(dx, dy) > 1. / tiny:
+        unsafe[:] = True
+    repair = complete & unsafe
+    if not repair.any():
+        return
+    if processing == 'slope':
+        if options['slopeFormat'] == 'percent':
+            with np.errstate(over='ignore'):
+                percent = (100. * magnitude[repair] / vertical).astype(np.float32)
+            values[repair] = np.where(np.isfinite(percent), percent, np.nan)
+        else:
+            values[repair] = np.degrees(np.arctan2(magnitude[repair], vertical)).astype(np.float32)
+    else:
+        azimuth, altitude = math.radians(options['azimuth']), math.radians(options['altitude'])
+        along_light = east[repair]*math.sin(azimuth) + north[repair]*math.cos(azimuth)
+        dot = vertical*math.sin(altitude) - along_light*math.cos(altitude)
+        cosine = dot / np.hypot(vertical, magnitude[repair])
+        values[repair] = np.floor(1.5 + 254. * np.maximum(0., cosine))
+
+
 def _terrain(input_raster, elevation_unit, band, processing, **options):
     diagnostic = {'slope': _slope_error, 'aspect': _aspect_error, 'hillshade': _hillshade_error}[processing]
     source, horizontal_metres, _ = _dem_source(
@@ -6433,22 +6800,12 @@ def _terrain(input_raster, elevation_unit, band, processing, **options):
     destination.SetUnitType('degree' if processing == 'aspect' else
                             'percent' if options.get('slopeFormat') == 'percent' else
                             'degree' if processing == 'slope' else '')
-    if processing == 'aspect' and local_north:
-        scale = min(dx, dy)
-        east_weight, north_weight = scale / dx, scale / dy
-    for x, y, arrays, masks in _blocks(raw, [1]):
+    for x, y, window in _cell_neighbourhood_blocks(source, 1):
+        height, width = window.shape[0] - 2, window.shape[1] - 2
+        _, _, arrays, masks = next(_blocks(raw, [1], window=(x, y, width, height)))
         values = arrays[0].copy()
         values[~masks[0]] = np.nan
-        if processing == 'aspect':
-            # GDAL's aspect uses unscaled pixel-axis Horn derivatives.
-            angle = np.radians(values)
-            if local_north:
-                bearing = np.degrees(np.arctan2(np.sin(angle) * east_weight, np.cos(angle) * north_weight))
-                values = (bearing + local_north) % 360.
-                values[values == 360.] = 0.
-            else:
-                values = np.degrees(np.arctan2(np.sin(angle) / dx, np.cos(angle) / dy)) % 360.
-        height, width = values.shape
+        _stabilize_horn(values, window, dx, dy, horizontal_metres, local_north, processing, options)
         destination.WriteRaster(x, y, width, height, values.tobytes(), buf_type=gdal.GDT_Float64)
     destination = raw = source = None
     output.FlushCache()
@@ -6717,14 +7074,17 @@ def _tri_error(code):
 
 
 def _sqrt_fraction(squared, *, error, allow_rounded_zero=False):
+    return _sqrt_ratio(squared.numerator, squared.denominator, error=error, allow_rounded_zero=allow_rounded_zero)
+
+
+def _sqrt_ratio(numerator, denominator, *, error, allow_rounded_zero=False):
     """Round an exact nonnegative square root to binary64, ties to even.
 
     Scale before integer square root so no intermediate float can overflow or
     erase a representable subnormal. Compare the exact squared midpoint once.
     """
-    if not squared:
+    if not numerator:
         return 0.
-    numerator, denominator = squared.numerator, squared.denominator
     exponent = numerator.bit_length() - denominator.bit_length()
     if ((numerator < denominator << exponent) if exponent >= 0
             else (numerator << -exponent) < denominator):

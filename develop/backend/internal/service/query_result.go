@@ -144,15 +144,20 @@ func (s *queryResultCache) get(id string, attempt int, tenant int64, subject dat
 	return item, true
 }
 
-// GetQueryResult is the current workbench delivery path. GetExecution/ListExecutions
-// always return the default protected preview, even while a grant is active.
+// GetQueryResult is the current workbench delivery path. A history preview
+// never carries a plaintext exception from the current-result cache.
 func (e *DevExecutor) GetQueryResult(ctx context.Context, executionID string, tenantID uint, bearer string) (*models.ExecutionWithDevTask, error) {
-	response, err := e.GetExecution(ctx, executionID, tenantID)
+	response, err := e.GetExecution(ctx, executionID, tenantID, bearer)
 	if err != nil {
 		return nil, err
 	}
 	if response.TaskType == commonExecution.TaskTypeWorkflow {
 		return e.workflowResultResponse(ctx, response, tenantID, bearer)
+	}
+	// Do not fall back to any cached rows when only the audit record was authorized.
+	if _, federated := response.ExecutionConfig["federated_query_binding"]; federated &&
+		response.Status == commonExecution.ExecutionStatusSuccess && response.Metadata["result"] == nil {
+		return nil, protection.ErrResultRequired
 	}
 	return e.queryResultResponse(ctx, response, tenantID, bearer)
 }

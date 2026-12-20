@@ -20,6 +20,31 @@ ENTRY = ROOT / "scripts/test/platform-oceanbase-cluster.sh"
 
 
 class PlatformOceanBaseClusterTest(unittest.TestCase):
+    def test_s3_readiness_waits_only_for_unavailable_before_one_bucket_create(self):
+        source = ENTRY.read_text()
+        start = source.index("    wait_objectstore()")
+        end = source.index("\n    }", start) + 6
+        self.assertLess(source.index('wait_objectstore "$objectstore_address"'), source.index("-X PUT --data-binary"))
+        self.assertEqual(source.count("-X PUT --data-binary"), 1)
+        for first, expected in (("503", "503\n200\n"), ("403", "403\n")):
+            with tempfile.TemporaryDirectory() as tmp:
+                work = Path(tmp)
+                (work / "fixture").write_text("RUSTFS_ACCESS_KEY=u\nRUSTFS_SECRET_KEY=private\n")
+                script = source[start:end] + """
+system_http=system
+sleep() { :; }
+docker() {
+  [[ "$*" == *'--aws-sigv4'* && "$*" != *'PUT'* && "$*" != *'private'* ]] || return 8
+  grep -qx 'user = "u:private"' || return 9
+  if [[ -s history ]]; then printf 200; else printf %s "$first"; fi
+}
+wait_objectstore 127.0.0.1 fixture history
+"""
+                result = subprocess.run(["bash", "-euc", script], cwd=work, env=dict(os.environ, first=first),
+                                        capture_output=True, text=True, timeout=15)
+                self.assertEqual(result.returncode, 0 if first == "503" else 1, result.stderr)
+                self.assertEqual((work / "history").read_text(), expected)
+
     def test_odp_fixture_enables_session_configuration_required_by_migration_locks(self):
         stage = ENTRY.read_text().split("  http_sql_port=2881\n", 1)[1].split("\n  stage=system-http\n", 1)[0]
         script = """
@@ -32,6 +57,7 @@ runtime_user=system_runtime
 system_runtime_password=fixture
 printf 'oceanbase\\n' >"$work/version.txt"
 sys_sql() { cat >/dev/null; }
+ensure_image() { docker image inspect "$1"; }
 docker() {
     case "$1" in
         image) test "$2" = inspect ;;
@@ -96,11 +122,14 @@ elif args[0] == "inspect":
             go.write_text("#!/bin/sh\n"
                           "test \"$GOOS/$GOARCH:$CGO_ENABLED:$GOWORK:$1:$2:$3\" = "
                           "'linux/arm64:0:off:test:-c:-o' || exit 13\n"
-                          "case \"$5\" in ./schema|./execution) touch \"$4\" ;; *) exit 14 ;; esac\n")
+                          "case \"$5\" in ./schema|./execution) touch \"$4\"; chmod 700 \"$4\" ;; *) exit 14 ;; esac\n")
             go.chmod(0o700)
             calls = work / "docker-calls.jsonl"
             env = dict(os.environ, PATH=f"{work}:{os.environ['PATH']}", TMPDIR=str(work), DOCKER_CALLS=str(calls),
                        ADDP_BUILD_GOMODCACHE=str(work / "modules"), ADDP_BUILD_GOCACHE=str(work / "build-cache"))
+            for key in list(env):
+                if key.startswith("ADDP_TEST_OCEANBASE_"):
+                    del env[key]
             result = subprocess.run(
                 ["bash", ENTRY], cwd=work, text=True, capture_output=True,
                 env=env,
@@ -140,8 +169,171 @@ elif args[0] == "inspect":
             self.assertFalse(any(args[:2] == ["network", "create"] for args in commands))
             self.assertEqual([args for args in commands if args[0] == "rm"], [["rm", "-fv", "owned-iam-builder"]])
 
+    def test_offline_bootstrap_requires_executable_consumers_before_network_creation(self):
+        binaries = ("oceanbase-common.test", "oceanbase-claim.test", "iam.test", "migration.test", "server.test")
+        for mode, bad_file, expected in (("0", None, 42), ("manager-search", "server.test", 2),
+                                          ("0", "oceanbase-claim.test", 2), ("meta-scan", "service.test", 2)):
+            with self.subTest(mode=mode, bad_file=bad_file), tempfile.TemporaryDirectory() as directory:
+                work = Path(directory).resolve()
+                for name in binaries:
+                    binary = work / name
+                    binary.touch(mode=0o600 if name == bad_file else 0o700)
+                docker = work / "docker"
+                docker.write_text("""#!/bin/sh
+echo "$@" >> "$TMPDIR/calls"
+case "$1 $2" in
+    "compose --env-file") echo oceanbase/oceanbase-ce:4.4.2-lts@sha256:"$(printf '%064d' 0)" ;;
+    "image inspect") echo arm64 ;;
+    "network create") echo owned-network ;;
+    "run --pull") exit 42 ;;
+    "network rm"|"volume ls"|"network ls"|"ps -aq") ;;
+    *) exit 77 ;;
+esac
+""")
+                docker.chmod(0o700)
+                env = dict(PATH=f"{work}:{os.environ['PATH']}", TMPDIR=str(work),
+                           ADDP_TEST_OCEANBASE_PRECOMPILED_DIR=str(work), ADDP_TEST_OCEANBASE_SYSTEM_HTTP=mode)
+                run = subprocess.run(["bash", ENTRY], cwd=work, text=True, capture_output=True, env=env, timeout=8)
+                self.assertEqual(run.returncode, expected, run.stderr)
+                calls = (work / "calls").read_text()
+                self.assertEqual("network create" in calls, expected == 42)
+                if bad_file:
+                    self.assertIn(bad_file, run.stderr)
+                evidence, = work.glob("addp-oceanbase-platform.*")
+                self.assertIn(f"exit={expected}\ncleanup=passed\n", (evidence / "summary.txt").read_text())
+
+    def test_schema_discovery_requires_exact_pass_before_runtime(self):
+        stage = ENTRY.read_text().split("\nstage=common-discovery\n", 1)[1].split("\nstage=common-install\n", 1)[0]
+        script = """
+work=$1
+result=$2
+nodes=(first)
+observer_home=/root/platform-ob
+common_env=(-e ADDP_TEST_OCEANBASE_COMMON=1)
+deployment_password=fixture
+docker() { echo "--- $result (0.01s)"; }
+"""
+        for result in ("SKIP: TestOceanBaseSchemaDiscovery", "PASS: TestOceanBaseSchemaDiscoveryExtra",
+                       "PASS: TestOceanBaseSchemaDiscovery"):
+            with self.subTest(result=result), tempfile.TemporaryDirectory() as directory:
+                run = subprocess.run(["bash", "-euo", "pipefail", "-c", script + stage, "discovery", directory, result],
+                                     text=True, capture_output=True)
+                self.assertEqual(run.returncode == 0, result == "PASS: TestOceanBaseSchemaDiscovery", run.stderr)
+
+    def test_leader_failure_requires_live_transaction_and_no_partial_writes(self):
+        stage = ENTRY.read_text().split("\nstage=failover\n", 1)[1]
+        fixture = r"""
+work=$1
+scenario=$2
+nodes=(one two three)
+addresses=(192.0.2.1 192.0.2.2 192.0.2.3)
+locations=locations
+tenant=1002
+iam_fault_node=
+tx_pid=
+trap 'if [[ -n "$tx_pid" ]]; then exec 9>&-; kill "$tx_pid" 2>/dev/null || true; wait "$tx_pid" || true; fi' EXIT
+if [[ "$scenario" == http ]]; then iam_fault_node=1; iam_new_node=0; fi
+sys_sql() {
+  if [[ "$3" == locations ]]; then
+    printf '1\t2\tp0\t1001\tz2\t192.0.2.2\tLEADER\tFULL\tuk_probe_ref\n'
+  elif [[ -f "$work/stopped" || "$scenario" == moved ]]; then
+    echo 192.0.2.1
+  else
+    echo 192.0.2.2
+  fi
+}
+docker() {
+  case "$*" in
+    "stop --time 1 two") touch "$work/stopped";;
+    "inspect --format {{.State.Running}} two") if [[ "$scenario" == still_alive ]]; then echo true; else echo false; fi;;
+    *) exit 72;;
+  esac
+}
+runtime_sql() {
+  if [[ "$2" == --unbuffered ]]; then
+    test "$1" = 1 && test "$3" = --skip-reconnect || exit 71
+    while IFS= read -r statement; do
+      echo "$statement" >>"$work/sent"
+      case "$statement" in
+        'SELECT ref,payload'*)
+          if [[ "$scenario" == disconnected ]]; then exit 12; fi
+          printf 'after\t404\nbefore\t303\n';;
+        "SELECT 'pending'"*)
+          printf 'pending\t404\n'
+          while [[ ! -e "$work/stopped" ]]; do sleep 0.02; done
+          if [[ "$scenario" == normal ]]; then return 0; fi
+          return 137;;
+      esac
+    done
+    return 0
+  fi
+  case "$3" in
+    *"INSERT INTO index_probe VALUES (1,3,'control',505)")
+      test "$1" = 0 && test "$scenario" != http && [[ "$3" == SELECT* ]] || exit 76
+      printf '86400000000\t10000000\t-1\tSTRONG\n'
+      touch "$work/control";;
+    *"INSERT INTO index_probe VALUES (1,2,'after',202)")
+      test "$1" = 0
+      echo attempt >>"$work/attempts"
+      if [[ "$scenario" != http ]]; then
+        [[ "$3" == "SET SESSION ob_trx_timeout=90000000, ob_query_timeout=90000000, ob_trx_lock_timeout=90000000;"* ]] || exit 74
+        if [[ "$scenario" == blocked ]]; then echo 'ERROR 1205' >&2; return 1; fi
+        printf '90000000\t90000000\t90000000\n'
+      else
+        [[ "$3" == "INSERT INTO"* ]] || exit 75
+      fi
+      touch "$work/reused";;
+    "INSERT INTO index_probe VALUES (2,3,'after',303)")
+      echo "ERROR 1062 uk_probe_ref" >&2; return 1;;
+    *"PRIMARY"*)
+      test "$1" = 0
+      if [[ "$scenario" == dirty_update ]]; then printf 'before\t303\n'; else printf 'before\t101\n'; fi;;
+    *"uk_probe_ref"*)
+      test "$1" = 2
+      if [[ -e "$work/reused" ]]; then printf 'after\t202\n'
+      elif [[ "$scenario" == dirty_read || ( "$scenario" == leaked_index && -e "$work/stopped" ) ]]; then
+        printf 'after\t404\n'
+      fi
+      printf 'before\t101\n'
+      if [[ -e "$work/control" && "$scenario" != missing_control ]]; then printf 'control\t505\n'; fi;;
+    *) exit 73;;
+  esac
+}
+"""
+        for case in ("pass", "moved", "disconnected", "dirty_read", "still_alive", "normal", "dirty_update", "leaked_index", "missing_control", "blocked", "http"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
+                work = Path(directory)
+                result = subprocess.run(["bash", "-euo", "pipefail", "-c", fixture + stage, "leader", directory, case],
+                                        capture_output=True, text=True, timeout=8)
+                self.assertEqual(result.returncode == 0, case in ("pass", "http"), result.stderr)
+                self.assertEqual((work / "stopped").exists(), case in ("pass", "still_alive", "normal", "dirty_update", "leaked_index", "missing_control", "blocked"))
+                if case in ("pass", "blocked", "http"):
+                    self.assertEqual((work / "attempts").read_text().splitlines(), ["attempt"])
+                if case == "missing_control":
+                    self.assertFalse((work / "attempts").exists())
+                if case == "blocked":
+                    self.assertIn("ERROR 1205", result.stderr)
+                self.assertEqual((work / "reused").exists(), case in ("pass", "http"))
+                if case == "pass":
+                    stamps = [line.split() for line in (work / "inflight-timing.tsv").read_text().splitlines()]
+                    self.assertEqual([key for key, _ in stamps], ["stop", "stopped", "elected", "read", "control", "confirmed", "written"])
+                    times = [int(t) for _, t in stamps]
+                    self.assertEqual(times, sorted(times))
+                    statements = (work / "sent").read_text()
+                    self.assertIn("START TRANSACTION;", statements)
+                    self.assertIn("UPDATE index_probe SET payload=303 WHERE shard=0 AND id=1;", statements)
+                    self.assertIn("INSERT INTO index_probe VALUES (1,2,'after',404);", statements)
+                    self.assertNotIn("COMMIT", statements)
+                    self.assertNotIn("ROLLBACK", statements)
+                    self.assertEqual((work / "inflight-client-exit.txt").read_text().strip(), "137")
+                if case == "http":
+                    self.assertFalse((work / "sent").exists())
+
     def test_claim_uses_two_node_addresses_and_requires_the_exact_case_to_pass(self):
         stage = ENTRY.read_text().split("\nstage=claim\n", 1)[1].split("\nstage=system-iam-principal-locks\n", 1)[0]
+        env = os.environ.copy()
+        env.pop("ADDP_DATABASE_DEPLOY_PASSWORD", None)
+        env.pop("ADDP_DATABASE_RUNTIME_PASSWORD", None)
         script = """
 root=$1
 work=$2
@@ -174,6 +366,10 @@ sleep() {
 docker() {
     printf '%s\\n' "$*" >>"$work/docker.txt"
     case "$*" in
+        *'-test.run ^TestOceanBaseSchemaDiscovery$'*)
+            test -n "${ADDP_DATABASE_DEPLOY_PASSWORD:-}" && test -z "${ADDP_DATABASE_RUNTIME_PASSWORD:-}"
+            printf -- '--- PASS: TestOceanBaseSchemaDiscovery (0.01s)\\n'
+            ;;
         *'-test.run ^TestOceanBaseCommonInstallation$'*)
             test -n "${ADDP_DATABASE_DEPLOY_PASSWORD:-}" && test -z "${ADDP_DATABASE_RUNTIME_PASSWORD:-}"
             printf -- '--- PASS: TestOceanBaseCommonInstallation (0.01s)\\n'
@@ -181,6 +377,21 @@ docker() {
         *'-test.run ^TestOceanBaseCommonRuntime$'*)
             test -n "${ADDP_DATABASE_RUNTIME_PASSWORD:-}" && test -z "${ADDP_DATABASE_DEPLOY_PASSWORD:-}"
             printf -- '--- PASS: TestOceanBaseCommonRuntime (0.01s)\\n'
+            if [[ "$*" == *'ADDP_TEST_OCEANBASE_COMMON_PHASE=ready'* ]]; then
+                for outcome in {claim,renew,complete}_{rolled_back,committed}; do
+                    conclusion=PASS
+                    if [[ "$result" = "$outcome" ]]; then conclusion=SKIP; fi
+                    printf -- '        --- %s: TestOceanBaseCommonRuntime/worker_commit_recovery/%s (0.01s)\\n' "$conclusion" "$outcome"
+                done
+            fi
+            ;;
+        *'-test.run ^TestOceanBaseExecutionIDBackfill$'*)
+            test -n "${ADDP_DATABASE_RUNTIME_PASSWORD:-}" && test -z "${ADDP_DATABASE_DEPLOY_PASSWORD:-}"
+            if [[ "$result" == SKIP_IDS ]]; then
+                echo '--- SKIP: TestOceanBaseExecutionIDBackfill (0.01s)'
+            else
+                echo '--- PASS: TestOceanBaseExecutionIDBackfill (0.01s)'
+            fi
             ;;
         *'-test.run ^TestOceanBaseClaimSkipsLockedHead$'*)
             test -n "$ADDP_DATABASE_RUNTIME_PASSWORD"
@@ -190,12 +401,9 @@ docker() {
     esac
 }
 """
-        for result in ("PASS", "SKIP", "WRONG_ZONE", "RETRY", "TIMEOUT", "WRONG_ERROR"):
+        for result in ("PASS", "SKIP", "SKIP_IDS", "WRONG_ZONE", "RETRY", "TIMEOUT", "WRONG_ERROR"):
             with self.subTest(result=result), tempfile.TemporaryDirectory() as directory:
                 work = Path(directory)
-                env = os.environ.copy()
-                env.pop("ADDP_DATABASE_DEPLOY_PASSWORD", None)
-                env.pop("ADDP_DATABASE_RUNTIME_PASSWORD", None)
                 run = subprocess.run(["bash", "-euo", "pipefail", "-c", script + stage, "claim", ROOT, work, result],
                                      text=True, capture_output=True, env=env)
                 self.assertEqual(run.returncode == 0, result in ("PASS", "RETRY"), run.stderr)
@@ -231,22 +439,42 @@ docker() {
                 self.assertNotIn("CREATE TABLE IF NOT EXISTS common.task_executions", sql)
                 self.assertIn("GRANT ALL ON common.* TO 'addp_common_deploy'@'192.0.2.10';", sql)
                 self.assertIn("GRANT SELECT, INSERT, UPDATE, DELETE ON common.* TO 'addp_common_runtime'@'192.0.2.10';", sql)
-                self.assertIn("GRANT SELECT, INSERT, UPDATE, DELETE ON common.task_executions TO 'addp_claim'@'192.0.2.10';", sql)
                 calls = (work / "docker.txt").read_text().splitlines()
+                ids, = [call for call in calls if "TestOceanBaseExecutionIDBackfill" in call]
+                self.assertIn("ADDP_TEST_OB_ID_HOSTS=192.0.2.10,192.0.2.11,192.0.2.12", ids)
+                self.assertIn("ADDP_DATABASE_RUNTIME_USER=addp_common_runtime@addp_platform", ids)
+                self.assertNotIn("ADDP_DATABASE_DEPLOY_", ids)
+                if result == "SKIP_IDS":
+                    self.assertFalse((work / "claim.log").exists())
+                    continue
+                self.assertIn("GRANT SELECT, INSERT, UPDATE, DELETE ON common.task_executions TO 'addp_claim'@'192.0.2.10';", sql)
                 common_calls = [call for call in calls if "ADDP_TEST_OCEANBASE_COMMON_PHASE=" in call]
-                self.assertEqual(len(common_calls), 4)
-                for phase, call in zip(("interrupt", "pending", "prepare", "ready"), common_calls, strict=True):
+                self.assertEqual(len(common_calls), 5)
+                for phase, call in zip(("interrupt", "pending", "prepare", "discovery", "ready"), common_calls, strict=True):
                     self.assertIn(f"ADDP_TEST_OCEANBASE_COMMON_PHASE={phase}", call)
-                    if phase in ("interrupt", "prepare"):
+                    self.assertIn("ADDP_TEST_OCEANBASE_COMMON_HOSTS=192.0.2.10,192.0.2.11,192.0.2.12", call)
+                    if phase in ("interrupt", "prepare", "discovery"):
                         self.assertIn("ADDP_DATABASE_DEPLOY_USER=addp_common_deploy@addp_platform", call)
                         self.assertNotIn("ADDP_DATABASE_RUNTIME_", call)
                     else:
                         self.assertIn("ADDP_DATABASE_RUNTIME_USER=addp_common_runtime@addp_platform", call)
                         self.assertNotIn("ADDP_DATABASE_DEPLOY_", call)
+                        self.assertIn("ADDP_TEST_OB_SECOND=192.0.2.11", call)
                 claim, = [call for call in calls if "ADDP_TEST_OCEANBASE_CLAIM=1" in call]
                 self.assertIn("ADDP_TEST_OB_FIRST=192.0.2.10 -e ADDP_TEST_OB_SECOND=192.0.2.11", claim)
                 self.assertIn("ADDP_DATABASE_RUNTIME_PASSWORD first-observer /root/platform-ob/oceanbase-claim.test", claim)
                 self.assertNotIn("ADDP_DATABASE_DEPLOY_", claim)
+
+        for operation in ("claim", "renew", "complete"):
+            for outcome in ("rolled_back", "committed"):
+                name = f"{operation}_{outcome}"
+                with self.subTest(skipped=name), tempfile.TemporaryDirectory() as directory:
+                    run = subprocess.run(["bash", "-euo", "pipefail", "-c", script + stage, "claim", ROOT, directory, name],
+                                         text=True, capture_output=True, env=env)
+                    self.assertNotEqual(run.returncode, 0)
+                    self.assertIn(f"--- SKIP: TestOceanBaseCommonRuntime/worker_commit_recovery/{name} ",
+                                  (Path(directory) / "common-ready.log").read_text())
+                    self.assertFalse((Path(directory) / "claim.log").exists())
 
     def test_iam_uses_exact_ddl_and_requires_both_revocation_cases_to_pass(self):
         stage = ENTRY.read_text().split("\nstage=system-iam-principal-locks\n", 1)[1].split("\nstage=system-iam-tenant-revocation\n", 1)[0]
@@ -329,7 +557,7 @@ docker() {
                 return 0
             fi
             printf -- '--- PASS: TestOceanBaseTenantRoleRevocation (0.01s)\\n'
-            for subtest in oauth_readers_and_revocation oauth_rejects_a_stale_authorization_snapshot tenant_initialization_and_administrator_guard membership_and_principal_lifecycle; do
+            for subtest in revocation_commit_recovery oauth_readers_and_revocation oauth_rejects_a_stale_authorization_snapshot tenant_initialization_and_administrator_guard membership_and_principal_lifecycle; do
                 conclusion=PASS
                 if [[ "$result" = "$subtest" ]]; then conclusion=SKIP; fi
                 printf -- '    --- %s: TestOceanBaseTenantRoleRevocation/%s (0.01s)\\n' "$conclusion" "$subtest"
@@ -338,7 +566,7 @@ docker() {
     esac
 }
 """
-        for result in ("PASS", "SKIP_PREPARE", "SKIP", "oauth_readers_and_revocation",
+        for result in ("PASS", "SKIP_PREPARE", "SKIP", "revocation_commit_recovery", "oauth_readers_and_revocation",
                        "oauth_rejects_a_stale_authorization_snapshot",
                        "tenant_initialization_and_administrator_guard", "membership_and_principal_lifecycle"):
             with self.subTest(result=result), tempfile.TemporaryDirectory() as directory:
@@ -455,6 +683,44 @@ docker() {
                     self.assertIn("META_SERVICE_CLIENT_SECRET=meta-secret", runtime)
                     self.assertNotIn("other-secret", runtime)
                     self.assertNotIn("installation-secret", runtime)
+
+    def test_meta_inventory_requires_two_writers_reader_and_real_subtest(self):
+        source = ENTRY.read_text()
+        self.assertIn("compile_gate meta meta-build.log ./internal/service", source)
+        after_stop = source.split('docker stop --time 10 "$meta_worker" "$meta_http" >/dev/null\n', 1)[1]
+        stage = after_stop.split("  else\n  verify_http()", 1)[0]
+        stub = """
+work=$1
+credentials=$work
+http_mode=$2
+nodes=(first second third)
+addresses=(192.0.2.1 192.0.2.2 192.0.2.3)
+observer_home=/acceptance
+meta_user=meta_runtime
+docker() {
+  echo "$@" >> "$work/calls"
+  if [[ "$1" == exec ]]; then
+    echo '--- PASS: TestCatalogFeedConcurrentAppend (1s)'
+    echo "--- ${RESULT}: TestCatalogFeedConcurrentAppend/inventory (1s)"
+  fi
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            calls = Path(tmp) / "calls"
+            (Path(tmp) / "meta.env").write_text("ADDP_DATABASE_RUNTIME_PASSWORD=fixture\nREDIS_PASSWORD=unused\n")
+            def run(mode, result):
+                return subprocess.run(["bash", "-euc", stub + stage, "_", tmp, mode],
+                                      env=dict(os.environ, RESULT=result), capture_output=True, text=True)
+            run("manager-search", "PASS").check_returncode()
+            self.assertFalse(calls.exists())
+            self.assertNotEqual(run("meta-scan", "SKIP").returncode, 0)
+            run("meta-scan", "PASS").check_returncode()
+            self.assertEqual((Path(tmp) / "inventory.env").read_text(), "ADDP_DATABASE_RUNTIME_PASSWORD=fixture\n")
+            command = calls.read_text().splitlines()[-1]
+            for option in ("ADDP_MYSQL_HOST=192.0.2.1", "ADDP_TEST_META_PEER=192.0.2.2",
+                           "ADDP_TEST_META_READER=192.0.2.3", "ADDP_MYSQL_PORT=2881",
+                           "ADDP_DATABASE_RUNTIME_USER=meta_runtime@addp_platform", "ADDP_TEST_CATALOG_FEED=1"):
+                self.assertIn(option, command)
 
     def test_meta_observer_requires_the_same_release_before_querying_worker(self):
         observer = import_module("scripts.test.platform-oceanbase-meta-scan")

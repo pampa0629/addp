@@ -2145,7 +2145,8 @@ const loadPreviewState = async (locator) => {
   writableStateLocator.value = ''
   if (!locator) return
   try {
-    const result = await quickViewAPI.getPreviewStateByLocator(locator)
+    const early = store.locatedFile?.takeState(locator)
+    const result = await (early || quickViewAPI.getPreviewStateByLocator(locator))
     if (sequence === stateLoadSequence) {
       previewState.value = result
       writableStateLocator.value = locator
@@ -3317,6 +3318,7 @@ const handleNavigate = (path) => {
 }
 
 .preview-content {
+  --addp-preview-text-max-height: none;
   flex: 1;
   min-height: 0;
   overflow: hidden;

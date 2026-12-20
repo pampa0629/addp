@@ -393,6 +393,58 @@ func TestHostNodeIPsAreIndependentCanonicalRuntimeObservations(t *testing.T) {
 	}
 }
 
+func TestLiveHeartbeatAndIdleSweepAvoidLifecycleWork(t *testing.T) {
+	registry, repo, db := newObservationRegistry(t)
+	publishForTest(t, registry, "manager")
+	if err := registry.Register(&models.ModuleRegistrationRequest{
+		ModuleName: "manager", InstanceID: "backend-a", Role: models.ModuleRuntimeRoleBackend,
+		ModuleURL: "http://manager-a:8081", ProcessStartedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Count SQL statements that target stop/status fields, even on a no-op write.
+	if err := db.Exec(`CREATE TABLE status_writes (id INTEGER);
+		CREATE TRIGGER count_status_writes AFTER UPDATE OF status, stopped_at, stop_reason
+		ON module_runtime_instances BEGIN INSERT INTO status_writes VALUES (NEW.id); END`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.SendHeartbeat("manager", "backend-a"); err != nil {
+		t.Fatal(err)
+	}
+	var writes int64
+	if err := db.Table("status_writes").Count(&writes).Error; err != nil {
+		t.Fatal(err)
+	}
+	if writes != 0 {
+		t.Errorf("live heartbeat touched lifecycle fields %d times", writes)
+	}
+	var scans, inTx int
+	if err := db.Callback().Query().Before("gorm:query").Register("test:expiry_scan", func(tx *gorm.DB) {
+		if tx.Statement.Table == "module_runtime_instances" && !tx.DryRun {
+			scans++
+			if _, ok := tx.Statement.ConnPool.(gorm.TxCommitter); ok {
+				inTx++
+			}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := repo.MarkStaleModules(time.Now()); err != nil || changed || scans != 1 || inTx != 0 {
+		t.Errorf("idle sweep changed=%v scans=%d transactional=%d err=%v", changed, scans, inTx, err)
+	}
+	t.Logf("live lifecycle writes=%d idle scans=%d transactional=%d", writes, scans, inTx)
+	if changed, err := repo.MarkStaleModules(time.Now().Add(time.Hour)); err != nil || !changed {
+		t.Fatalf("expire: changed=%v err=%v", changed, err)
+	}
+	if result, err := registry.SendHeartbeatWithResult("manager", "backend-a"); err != nil || !result.Recovered || !result.RegistryChanged {
+		t.Fatalf("recover: result=%+v err=%v", result, err)
+	}
+	var restored models.ModuleRuntimeInstance
+	if err := db.First(&restored).Error; err != nil || restored.Status != models.ModuleRuntimeStatusUp || restored.StoppedAt != nil || restored.StopReason != "" {
+		t.Fatalf("recovery did not clear stop fields: %v", err)
+	}
+}
+
 func TestHeartbeatRenewsLiveLeaseWithoutReadingInstanceAndRecoversAtomically(t *testing.T) {
 	registry, repo, db := newObservationRegistry(t)
 	publishForTest(t, registry, "manager")

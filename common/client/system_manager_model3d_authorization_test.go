@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/addp/common/authorization/authtest"
 	"github.com/addp/common/dataitem/authorizationfacts"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/execution"
@@ -44,7 +45,7 @@ func model3DClientObservation() ManagerFileAccessObservation {
 
 func TestManagerModel3DClientUsesExactUserAndCurrentServiceContracts(t *testing.T) {
 	calls := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := authtest.NewExecutionServiceServer(t, "3", "addp-manager", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
 		if r.Method != http.MethodPost || r.URL.RawQuery != "" || r.Header.Get("X-Tenant-ID") != "" || r.Header.Get("X-Internal-API-Key") != "" {
 			t.Error("expanded request")
@@ -75,7 +76,7 @@ func TestManagerModel3DClientUsesExactUserAndCurrentServiceContracts(t *testing.
 			t.Error("unexpected path")
 			w.WriteHeader(404)
 		}
-	}))
+	}), "addp_at_current_service")
 	defer server.Close()
 	issued, err := NewSystemExecutionAuthorizationClient(server.URL, server.Client()).IssueManagerModel3D(context.Background(), "addp_at_current_user", IssueManagerFileAuthorizationRequest{ExecutionID: profileClientExecution})
 	if err != nil || !issued.Matches(3, model3DClientScope(t)) || issued.Matches(4, model3DClientScope(t)) {
@@ -114,7 +115,7 @@ func TestManagerModel3DClientRejectsForeignStaleOrExpandedObservations(t *testin
 		t.Run(name, func(t *testing.T) {
 			response := model3DClientObservation()
 			mutate(&response)
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { json.NewEncoder(w).Encode(response) }))
+			server := authtest.NewExecutionServiceServer(t, "3", "addp-manager", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { json.NewEncoder(w).Encode(response) }), "addp_at_service")
 			defer server.Close()
 			got, err := NewSystemServiceClient(server.URL, staticSystemServiceTokenSource("addp_at_service"), server.Client()).WithTenantID(3).CheckManagerModel3DAccess(context.Background(), "9", model3DClientRequest(t))
 			if err == nil || got != nil {
@@ -124,7 +125,7 @@ func TestManagerModel3DClientRejectsForeignStaleOrExpandedObservations(t *testin
 	}
 	valid, _ := json.Marshal(model3DClientObservation())
 	for _, body := range []string{`null`, `{}`, string(valid) + `{}`, strings.Replace(string(valid), `"engine":`, `"allow":true,"engine":`, 1), strings.Replace(string(valid), `"engine":`, `"engine":null,"engine":`, 1), strings.Replace(string(valid), `"version":5`, `"version":4,"version":5`, 1), strings.Repeat("x", 513<<10), "{\"private\":\"\xff\"}"} {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(body)) }))
+		server := authtest.NewExecutionServiceServer(t, "3", "addp-manager", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(body)) }), "addp_at_service")
 		got, err := NewSystemServiceClient(server.URL, staticSystemServiceTokenSource("addp_at_service"), server.Client()).WithTenantID(3).CheckManagerModel3DAccess(context.Background(), "9", model3DClientRequest(t))
 		server.Close()
 		if err == nil || got != nil || strings.Contains(err.Error(), "private") {
@@ -192,11 +193,11 @@ func TestManagerModel3DClientRejectsInvalidIssuanceAndInputs(t *testing.T) {
 func TestManagerModel3DClientSinglePostNoRedirectAndSafeErrors(t *testing.T) {
 	for _, status := range []int{400, 401, 403, 409, 500} {
 		calls := 0
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		server := authtest.NewExecutionServiceServer(t, "3", "addp-manager", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			calls++
 			w.WriteHeader(status)
 			w.Write([]byte(`{"error":"private upstream password","error_code":"unsafe_private_code"}`))
-		}))
+		}), "addp_at_service")
 		got, err := NewSystemServiceClient(server.URL, staticSystemServiceTokenSource("addp_at_service"), server.Client()).WithTenantID(3).CheckManagerModel3DAccess(context.Background(), "9", model3DClientRequest(t))
 		server.Close()
 		var apiError *SystemAPIError
@@ -207,7 +208,7 @@ func TestManagerModel3DClientSinglePostNoRedirectAndSafeErrors(t *testing.T) {
 	destinationCalls := 0
 	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { destinationCalls++ }))
 	defer destination.Close()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, destination.URL, 307) }))
+	server := authtest.NewExecutionServiceServer(t, "3", "addp-manager", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, destination.URL, 307) }), "addp_at_service")
 	defer server.Close()
 	transport := server.Client()
 	_, err := NewSystemServiceClient(server.URL, staticSystemServiceTokenSource("addp_at_service"), transport).WithTenantID(3).CheckManagerModel3DAccess(context.Background(), "9", model3DClientRequest(t))

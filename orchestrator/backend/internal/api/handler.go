@@ -660,26 +660,18 @@ func (h *OrchestrationHandler) ListModuleTasks(c *gin.Context) {
 	}
 
 	// 4. 使用 Orchestrator 的 Tenant Service Bearer 调用 TaskProvider。
-	req, err := http.NewRequestWithContext(ctx, "GET", targetURL, nil)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": commoni18n.TWithDetail(c, "orchestrator.error.create_request_failed", err.Error())})
-		return
-	}
-
 	if h.serviceTokens == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": commoni18n.T(c, "orchestrator.error.service_auth_unavailable")})
 		return
 	}
-	serviceToken, err := h.serviceTokens.Token(ctx, tenantID)
+	resp, err := commonClient.GetTenantService(ctx, h.httpClient, h.serviceTokens, tenantID, targetURL)
 	if err != nil {
+		var transport *commonClient.TenantTransportError
+		if errors.As(err, &transport) {
+			c.JSON(http.StatusBadGateway, gin.H{"error": commoni18n.TWithDetail(c, "orchestrator.error.call_module_api_failed", err.Error())})
+			return
+		}
 		c.JSON(http.StatusBadGateway, gin.H{"error": commoni18n.TWithDetail(c, "orchestrator.error.service_auth_failed", err.Error())})
-		return
-	}
-	req.Header.Set("Authorization", "Bearer "+serviceToken)
-
-	resp, err := h.httpClient.Do(req)
-	if err != nil {
-		c.JSON(http.StatusBadGateway, gin.H{"error": commoni18n.TWithDetail(c, "orchestrator.error.call_module_api_failed", err.Error())})
 		return
 	}
 	defer resp.Body.Close()

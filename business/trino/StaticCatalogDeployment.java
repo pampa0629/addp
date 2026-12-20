@@ -4,6 +4,8 @@ import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.security.KeyStore;
+import java.security.cert.X509Certificate;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.util.HashSet;
@@ -20,7 +22,7 @@ import static io.airlift.configuration.ConfigurationLoader.loadPropertiesFrom;
 public final class StaticCatalogDeployment {
     public record Source(String catalog, long engine_id, long version, String engine_type,
                          String host, int port, String database, String user, String jdbc_host, String jdbc_user,
-                         Integer jdbc_port, String server_uuid) {}
+                         Integer jdbc_port, String server_uuid, String server_certificate_sha256) {}
 
     public static void main(String[] args) {
         try {
@@ -53,6 +55,7 @@ public final class StaticCatalogDeployment {
             Path copy = Files.copy(etc.resolve("catalog").resolve(file), catalogs.resolve(file));
             var settings = loadPropertiesFrom(copy.toString());
             String url = validateCatalog(source, settings);
+            verifyServerCertificate(source, url);
             verifyLogin(source, url, settings.get("connection-password"));
             if ("clickhouse".equals(source.engine_type())) {
                 String key = "jdbc:clickhouse:http://" + source.jdbc_host() + ":" + source.jdbc_port() + "/" + source.database();
@@ -119,18 +122,32 @@ public final class StaticCatalogDeployment {
         String kind = source.engine_type();
         String label = source.catalog() + ": ";
         boolean clickHouse = "clickhouse".equals(kind);
+        boolean starRocks = "starrocks".equals(kind);
+        boolean mysql = "mysql".equals(kind) || starRocks;
         if (clickHouse) {
             require(source.jdbc_port() != null && source.jdbc_port() > 0 && source.jdbc_port() <= 65535 &&
                     source.jdbc_port() != source.port() && source.server_uuid() != null &&
+                    source.server_certificate_sha256() == null &&
                     source.server_uuid().matches("[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}") &&
                     !source.server_uuid().equals("00000000-0000-0000-0000-000000000000") &&
                     source.database().matches("[a-z_][a-z0-9_]*") && source.jdbc_host().matches("[a-z0-9.-]+"),
                     label + "unverified connector configuration");
         }
-        else {
-            require(source.jdbc_port() == null && source.server_uuid() == null, label + "unverified connector configuration");
+        else if (starRocks) {
+            require(source.jdbc_port() == null && source.server_uuid() == null &&
+                    source.server_certificate_sha256() != null &&
+                    source.server_certificate_sha256().matches("[a-fA-F0-9]{64}") &&
+                    source.jdbc_host().matches("[a-z0-9.-]+"),
+                    label + "unverified StarRocks identity");
+            require(Files.isRegularFile(Path.of("/etc/trino/catalog", source.catalog() + ".p12")),
+                    label + "StarRocks truststore is missing");
         }
-        require(("postgresql".equals(kind) || "mysql".equals(kind) || clickHouse) && kind.equals(settings.get("connector.name")) &&
+        else {
+            require(source.jdbc_port() == null && source.server_uuid() == null && source.server_certificate_sha256() == null,
+                    label + "unverified connector configuration");
+        }
+        String connector = clickHouse ? "clickhouse" : (mysql ? "mysql" : kind);
+        require(("postgresql".equals(kind) || mysql || clickHouse) && connector.equals(settings.get("connector.name")) &&
                 source.port() > 0 && source.port() <= 65535 && !source.database().isEmpty() &&
                 source.user() != null && !source.user().isEmpty() &&
                 source.jdbc_user() != null && !source.jdbc_user().isEmpty() && !source.jdbc_user().contains("${") &&
@@ -138,16 +155,21 @@ public final class StaticCatalogDeployment {
                 Set.of("connector.name", "connection-user", "connection-password", "connection-url").containsAll(settings.keySet()),
                 label + "unverified connector configuration");
         String url = settings.get("connection-url");
-        require(url != null && url.startsWith("jdbc:" + kind + "://"), label + "catalog endpoint differs from registered source");
+        require(url != null && url.startsWith("jdbc:" + (mysql ? "mysql" : kind) + "://"), label + "catalog endpoint differs from registered source");
         URI uri = new URI(url.substring("jdbc:".length()));
         String expectedPath = kind.equals("mysql") ? "" : "/" + source.database();
         require(uri.getHost() != null && uri.getHost().equalsIgnoreCase(source.jdbc_host()) &&
                 validJdbcHost(source.host(), source.jdbc_host()) && uri.getPort() == (clickHouse ? source.jdbc_port() : source.port()) &&
                 uri.getUserInfo() == null && uri.getFragment() == null && expectedPath.equals(uri.getRawPath()) &&
                 !source.database().matches(".*[/;%?#].*") &&
-                (uri.getRawQuery() == null || !clickHouse && (kind.equals("postgresql") ? "sslmode=verify-full" : "sslMode=VERIFY_IDENTITY").equals(uri.getRawQuery())),
+                (uri.getRawQuery() == null || !clickHouse && (kind.equals("postgresql") ? "sslmode=verify-full" :
+                        starRocks ? starRocksQuery(source.catalog()) : "sslMode=VERIFY_IDENTITY").equals(uri.getRawQuery())),
                 label + "catalog endpoint differs from registered source");
         return url;
+    }
+
+    private static String starRocksQuery(String catalog) {
+        return "sslMode=VERIFY_IDENTITY&trustCertificateKeyStoreUrl=file:/etc/trino/catalog/" + catalog + ".p12&trustCertificateKeyStorePassword=";
     }
 
     private static boolean validJdbcHost(String registered, String jdbc) {
@@ -193,8 +215,8 @@ public final class StaticCatalogDeployment {
                  var rows = statement.executeQuery(postgres ? "SELECT current_database(), session_user" : "SELECT DATABASE(), CURRENT_USER()")) {
                 require(rows.next() && source.database().equals(rows.getString(1)), "source database identity differs");
                 String account = rows.getString(2);
-                if (!postgres && account != null && account.lastIndexOf('@') >= 0) {
-                    account = account.substring(0, account.lastIndexOf('@'));
+                if (!postgres) {
+                    account = normalizeMysqlAccount(account);
                 }
                 require(source.jdbc_user().equals(account), "source account identity differs");
             }
@@ -202,6 +224,35 @@ public final class StaticCatalogDeployment {
         catch (SQLException failure) {
             throw new BindingMismatch("source database login could not be verified");
         }
+    }
+
+    private static String normalizeMysqlAccount(String account) {
+        if (account == null) {
+            return null;
+        }
+        if (account.startsWith("'") && account.contains("'@")) {
+            return account.substring(1, account.indexOf("'@"));
+        }
+        int at = account.lastIndexOf('@');
+        return at >= 0 ? account.substring(0, at) : account;
+    }
+
+    private static void verifyServerCertificate(Source source, String url) throws Exception {
+        if (!"starrocks".equals(source.engine_type())) {
+            return;
+        }
+        var store = KeyStore.getInstance("PKCS12");
+        try (var input = Files.newInputStream(Path.of("/etc/trino/catalog", source.catalog() + ".p12"))) {
+            store.load(input, new char[0]);
+        }
+        var aliases = store.aliases();
+        require(aliases.hasMoreElements(), source.catalog() + ": StarRocks truststore is empty");
+        String alias = aliases.nextElement();
+        require(!aliases.hasMoreElements(), source.catalog() + ": StarRocks truststore must pin one FE certificate");
+        var certificate = store.getCertificate(alias);
+        require(certificate instanceof X509Certificate, source.catalog() + ": StarRocks truststore entry is not an X509 certificate");
+        String actual = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(certificate.getEncoded()));
+        require(actual.equalsIgnoreCase(source.server_certificate_sha256()), source.catalog() + ": StarRocks FE certificate differs");
     }
 
     private static final class BindingMismatch extends Exception {

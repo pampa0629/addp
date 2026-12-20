@@ -48,6 +48,9 @@ class BusinessTrinoDeploymentTest(unittest.TestCase):
             ("", ""),
             ("version", "pg_source（来源引擎 2）：来源绑定过期，批准版本 779，当前连接版本 787"),
             ("missing", "当前登记缺少有效连接版本"),
+            ("target_version", "Trino 当前登记缺少有效版本"),
+            ("target_missing", "Trino 当前登记缺少有效连接版本"),
+            ("target_changed", "找不到当前 Trino 连接版本的部署批准"),
             ("database", "pg_source（来源引擎 2）：当前登记的连接身份与批准来源不一致"),
             ("bytes", "Business 和 Develop 的 Trino 来源清单字节不一致"),
             ("certificate", "Business 和 Develop 的 Trino 协调器批准不一致"),
@@ -68,7 +71,7 @@ class BusinessTrinoDeploymentTest(unittest.TestCase):
                 if failure == "certificate":
                     files[3].write_text(json.dumps({**coordinator, "certificate_sha256": "b" * 64}))
                 before = [path.read_bytes() for path in files]
-                rows = {42: {"id": 42, "engine_type": "trino", "version": 1, "lifecycle_state": "active",
+                rows = {42: {"id": 42, "engine_type": "trino", "version": 2, "connection_version": 1, "lifecycle_state": "active",
                              "connection_info": {"host": "localhost", "port": 8443, "protocol": "https"}}}
                 for source in sources:
                     rows[source["engine_id"]] = {
@@ -76,6 +79,12 @@ class BusinessTrinoDeploymentTest(unittest.TestCase):
                         "version": source["version"] + 8, "connection_version": source["version"], "lifecycle_state": "active",
                         "connection_info": {key: source[key] for key in ("host", "database", "user")},
                     }
+                if failure == "target_version":
+                    del rows[42]["version"]
+                if failure == "target_missing":
+                    del rows[42]["connection_version"]
+                if failure == "target_changed":
+                    rows[42]["connection_version"] = 2
                 if failure in ("version", "database"):
                     rows[2]["connection_version"] = 787
                 if failure == "missing":
@@ -91,9 +100,10 @@ class BusinessTrinoDeploymentTest(unittest.TestCase):
                         self.assertNotIn("private_database_name", str(error.exception))
                     else:
                         self.assertEqual(asyncio.run(check), 3)
-                    self.assertEqual(jdbc_check.call_count, 0 if failure in ("bytes", "certificate") else 1)
+                    rejected_early = failure in ("bytes", "certificate") or failure.startswith("target_")
+                    self.assertEqual(jdbc_check.call_count, 0 if rejected_early else 1)
                     self.assertEqual([call.args[0] for call in client.get_engine.await_args_list],
-                                     [42] if failure in ("bytes", "certificate") else [42, 2, 3, 13])
+                                     [42] if rejected_early else [42, 2, 3, 13])
                 self.assertEqual([path.read_bytes() for path in files], before)
 
     def test_profile_publishes_only_approval_port_and_mounts_private_configuration_read_only(self):
@@ -323,6 +333,16 @@ bash() { echo "called ${1##*/}"; }
 
 
 class StartupResultsTest(unittest.TestCase):
+    @staticmethod
+    def install_publisher(case):
+        # The launcher execs Python directly, so stub only the publisher it runs.
+        publisher = case / 'scripts/prod/publish-module-declarations.py'
+        publisher.parent.mkdir(parents=True)
+        publisher.write_text('''import sys
+with open("publisher-calls", "a") as calls:
+    print(*sys.argv, file=calls)
+''')
+
     def test_every_selected_backend_reaches_the_health_barrier(self):
         source = (ROOT / 'scripts/dev/start.sh').read_text()
         launch = source[source.index('BACKEND_STARTS=()'):source.index('# Phase 3:')]
@@ -353,6 +373,8 @@ class StartupResultsTest(unittest.TestCase):
                     (case / '.dev-pids/system.pid').write_text(str(os.getpid()))
                     (case / 'system').mkdir()
                     (case / 'system/module-declaration.json').touch()
+                    if selected == ['system']:
+                        self.install_publisher(case)
                     script = '''
 set -eu
 RED= GREEN= YELLOW= NC=
@@ -366,7 +388,6 @@ META_WORKER_UNITS=(meta-worker-1) QUALITY_WORKER_UNITS=(quality-worker-1)
 TRANSFER_BOUNDED_WORKER_UNITS=(transfer-bounded-worker-1)
 require_started_process() { kill -0 "$2"; }
 EXACT_PROCESS=false
-python3() { [ "$1" = scripts/prod/publish-module-declarations.py ] && [ "$2" = --prepare ]; }
 check_service_running() { return 1; }
 sleep() { SECONDS=$((SECONDS + 1)); }
 curl() {
@@ -406,6 +427,10 @@ report_backend_startup_failure() {
                     self.assertEqual(result.returncode, int(bool(failed) and mode == 'failed'),
                                      result.stdout + result.stderr)
                     self.assertEqual((case / 'completed').exists(), result.returncode == 0)
+                    if selected == ['system']:
+                        self.assertEqual((case / 'publisher-calls').read_text().splitlines(), [
+                            'scripts/prod/publish-module-declarations.py --prepare system',
+                        ])
                     requests = (case / 'requests').read_text().splitlines() if (case / 'requests').exists() else []
                     expected = {'http://localhost:' + ports[module] + '/health/' + ('live' if live else 'ready')
                                 for module in selected}
@@ -505,9 +530,8 @@ curl() {
             (case / '.dev-pids/system.pid').write_text(str(os.getpid()))
             (case / 'system').mkdir()
             (case / 'system/module-declaration.json').write_text('{"module_name":"system"}')
+            self.install_publisher(case)
             script = ('set -eu\nRED= GREEN= YELLOW= NC=\nSTART_SYSTEM_BACKEND=true\nEXACT_PROCESS=false\n'
-                      'python3(){ if [ "$1" = scripts/prod/publish-module-declarations.py ]; then '
-                      'echo "$*" >> publisher-calls; else command python3 "$@"; fi; }\n'
                       'check_service_running(){ return 1; }\ncurl(){ printf "%s\\n" "$*" >> requests; return 0; }\n' +
                       self.readiness_helpers() + '\n' + match[-1].group() + '\n' + block)
             environment = dict(os.environ); environment.pop('MAX_WAIT', None)

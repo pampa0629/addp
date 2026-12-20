@@ -500,10 +500,13 @@ print('accepted' if len(value)>5 else 'rejected',flush=True)
                 'ADDP_ONLINE_GOV_TARGET_OTHER_ACCESS_TOKEN': 'other-token',
             }
             env = {**environment(), **target, 'ADDP_ONLINE_ARTIFACT_DIR': folder,
-                   'ADDP_ONLINE_GOV_TARGET_UNUSED': 'not-needed'}
+                   'ADDP_ONLINE_GOV_TARGET_UNUSED': 'not-needed', 'POSTGRES_PASSWORD': 'fixture',
+                   'ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN': 'not-needed'}
             scene = SCENE.Scenario(env)
             def browser(command, **kwargs):
                 exported = kwargs['env']
+                self.assertNotIn('POSTGRES_PASSWORD', exported)
+                self.assertNotIn('ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN', exported)
                 emergency = 'single-session emergency revocation through real Console' in command
                 actual = {key: value for key, value in exported.items() if key.startswith('ADDP_ONLINE_GOV_TARGET_')}
                 self.assertEqual(actual, target if emergency else {})

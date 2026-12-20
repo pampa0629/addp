@@ -90,7 +90,7 @@ func TestWorkflowProfessionalResultRechecksOwnerSourcesAndProtectionWithoutHisto
 	if !strings.Contains(string(raw), "42.375") || gate.reads != 2 || calls != 1 {
 		t.Fatal("missing authorized complete result", string(raw), gate.reads, calls)
 	}
-	history, err := e.GetExecution(ctx, item.ExecutionID, 7)
+	history, err := e.GetExecution(ctx, item.ExecutionID, 7, "")
 	if err != nil {
 		t.Fatal(err)
 	}

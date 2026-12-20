@@ -16,6 +16,10 @@ import uuid
 import urllib.request
 from types import SimpleNamespace
 
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from scripts.test import online_browser
+
 path = Path(__file__).with_name('security-transfer-protection-online.py')
 spec = importlib.util.spec_from_file_location('hdfs_online_support', path)
 support = importlib.util.module_from_spec(spec)
@@ -407,7 +411,7 @@ def run_browser(report):
     artifacts = Path(support.required_environment('ADDP_ONLINE_ARTIFACT_DIR')).resolve()
     output = artifacts / 'hdfs-console.json'
     output.unlink(missing_ok=True)
-    environment = dict(os.environ, ADDP_ONLINE_HDFS_EXPECTATIONS=json.dumps(report), ADDP_ONLINE_HDFS_BROWSER_REPORT=str(output))
+    environment = dict(online_browser.browser_env(os.environ, *online_browser.USER_LOGIN), ADDP_ONLINE_HDFS_EXPECTATIONS=json.dumps(report), ADDP_ONLINE_HDFS_BROWSER_REPORT=str(output))
     result = subprocess.run(['npm', 'exec', '--', 'playwright', 'test', 'e2e/online/hdfs-spark-consumer-flow.spec.js',
                              '--config=playwright.online.config.js'], cwd=Path(__file__).resolve().parents[2] / 'console/frontend', env=environment)
     if result.returncode != 0 or not output.is_file():
@@ -517,7 +521,7 @@ def run_multicluster_browser(client, report):
     artifacts = Path(support.required_environment('ADDP_ONLINE_ARTIFACT_DIR'))
     output = artifacts / 'spark-dual-console.json'
     output.unlink(missing_ok=True)
-    environment = dict(os.environ, ADDP_ONLINE_HDFS_EXPECTATIONS=json.dumps(report),
+    environment = dict(online_browser.browser_env(os.environ, *online_browser.USER_LOGIN), ADDP_ONLINE_HDFS_EXPECTATIONS=json.dumps(report),
                        ADDP_ONLINE_SPARK_DUAL_BROWSER_REPORT=str(output))
     result = subprocess.run(['npm', 'exec', '--', 'playwright', 'test', 'e2e/online/spark-multicluster.spec.js',
                              '--config=playwright.online.config.js'], cwd=Path(__file__).resolve().parents[2] / 'console/frontend', env=environment)
@@ -649,11 +653,7 @@ def validate_metadata_journal(journal, identity):
 class HDFSFileGrants(REGISTRATION.ExactFileMetadataGrants):
     def observe(self, target, visible, *, phase='visibility_check'):
         result = super().observe(target, visible, phase=phase)
-        if target['segments'][-1]['term'] == 'file':
-            response = self.consumer.request('POST', REGISTRATION.ExactFileReadGrants.read_check_path,
-                                             (200,) if visible else (403,), {'targets': [target]})
-            if visible and (not isinstance(response.payload, dict) or not response.payload.get('observed_at')):
-                raise SuiteError('missing HDFS read observation')
+        self.observe_current_read(target, visible, phase=phase)
         return result
 
 
@@ -787,7 +787,8 @@ def main():
             publication = publish_persistence(consumer, prepared, prepared['minio_engine_id'], timeout, 'file')
             name = publication_item_path(publication, prepared['minio_engine_id'], 'file')
             grant_started = time.monotonic()
-            metadata_grants.grant(prepared['minio_engine_id'], name, 'minio', data_type='table', format_name='parquet', layout='whole')
+            metadata_grants.grant(prepared['minio_engine_id'], name, 'minio', action='read',
+                                  data_type='table', format_name='parquet', layout='whole')
             publication['remaining_seconds'] -= time.monotonic() - grant_started
             if publication['remaining_seconds'] <= 0:
                 raise SuiteError('publication preparation exhausted its original budget')
@@ -796,7 +797,7 @@ def main():
             publications.append(publication)
         prepared['minio_publications'] = publications
         write_private('hdfs-file-prepared.json', prepared, new=True)
-        print('Disposable table reads and four exact HDFS read and two MinIO metadata Grants are ready')
+        print('Disposable table reads and exact read Grants for four HDFS files and two MinIO Parquet tables are ready')
         return 0
     if os.environ.get('ADDP_ONLINE_TEST') != '1' or os.environ.get('ADDP_ONLINE_HOSTED') != '1':
         raise SuiteError('HDFS suite requires the Hosted Online entry')
@@ -845,7 +846,7 @@ def run_scenario(client, timeout):
     minio_id = support.positive_int(require('ADDP_ONLINE_MINIO_ENGINE_ID'), 'MinIO')
     report['minio'] = consume_persistence(client, report, minio_id, publications[0], timeout, 'file')
     report['minio_second'] = consume_persistence(client, report, minio_id, publications[1], timeout, 'file')
-    report['metadata_preparation'] = {'hdfs_action': 'read', 'minio_action': 'metadata_read', 'hdfs_sources': 4, 'minio_publications': 2,
+    report['metadata_preparation'] = {'hdfs_action': 'read', 'minio_action': 'read', 'hdfs_sources': 4, 'minio_publications': 2,
         'source_scan_execution_id': prepared['scan_execution_id'],
         'publication_execution_ids': [publication['execution_id'] for publication in publications]}
     validate_minio_independent_results(client, report['minio'], report['minio_second'])

@@ -640,6 +640,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .pdf-preview {
+  min-height: 0;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -647,6 +648,7 @@ onBeforeUnmount(() => {
 }
 
 .pdf-preview-body {
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -693,7 +695,7 @@ onBeforeUnmount(() => {
   justify-content: center;
   align-items: flex-start;
   padding: 20px;
-  min-height: 500px;
+  min-height: 0;
 }
 
 .pdf-canvas {
@@ -706,7 +708,6 @@ onBeforeUnmount(() => {
 .pdf-iframe {
   width: 100%;
   height: 100%;
-  min-height: 600px;
   background: white;
 }
 

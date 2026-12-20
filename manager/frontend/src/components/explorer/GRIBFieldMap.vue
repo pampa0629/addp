@@ -103,5 +103,6 @@ onBeforeUnmount(() => cancel.abort())
 <style scoped>
 .grib-field-map { margin-bottom: 12px; }
 .grib-map-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
-.grib-map-canvas { height: 460px; }
+.grib-field-map:has(.grib-map-canvas) { display: flex; flex-direction: column; flex-grow: 1; }
+.grib-map-canvas { flex: 1 0 460px; }
 </style>

@@ -10,6 +10,61 @@ addp_require_dev_database_runtime() {
   fi
 }
 
+# 全量启动允许留空。显式选择或配置了非空值时，与 runtime_server.py 的要求一致。
+addp_select_ai_workflow() {
+  local all="$1" value="${AI_WORKFLOW_SERVICE_CLIENT_SECRET:-}"
+  shift
+  if [[ "$all" != true && " $* " != *" ai-workflow "* ]]; then
+    echo false
+    return 0
+  fi
+  value="${value#"${value%%[![:space:]]*}"}"
+  value="${value%"${value##*[![:space:]]}"}"
+  if [[ "$all" = true && -z "$value" ]]; then
+    echo false
+  elif [ "${#value}" -lt 32 ]; then
+    echo '✗ AI Workflow 需要独立的 AI_WORKFLOW_SERVICE_CLIENT_SECRET（至少 32 个字符）' >&2
+    return 1
+  else
+    echo true
+  fi
+}
+
+# Apply after every configuration load, including launch paths without a Go receiver.
+# Keep deployment paths local to this shell until the selected helper needs them.
+addp_clear_fixture_inputs() {
+  local keys key
+  keys=$(python3 "$SCRIPT_DIR/process-metrics-launch.py" --list-fixture-keys) || return 1
+  while IFS= read -r key; do
+    case "$key" in
+      '') continue ;;
+      ADDP_ONLINE_ENV_FILE|ADDP_ONLINE_SECRET_DIR) export -n "$key" || return 1 ;;
+      *) unset -v "$key" || return 1 ;;
+    esac
+  done <<< "$keys"
+}
+
+# Only in the selected runtime subshell. Keep values as non-exported shell
+# variables until the service exec. Never pass them as command arguments.
+addp_prepare_python_environment() {
+  local key restore_case=0
+  if ! shopt -q nocasematch; then
+    shopt -s nocasematch
+    restore_case=1
+  fi
+  while IFS= read -r key; do
+    if [[ "$key" == *_SERVICE_CLIENT_SECRET ]]; then
+      export -n "$key" || return 1
+    fi
+  done < <(compgen -e)
+  if [ "$restore_case" = 1 ]; then shopt -u nocasematch; fi
+  if [[ "${ADDP_ONLINE_HOST:-0}" == 1 || "${ADDP_ONLINE_HOSTED:-0}" == 1 ]]; then
+    unset ADDP_DEV_ENV_READY
+  else
+    export ADDP_DEV_ENV_READY=1
+  fi
+}
+
 # Python editable 安装会改写共享源码目录的元数据；仅安装命令需要串行。
 # exec 保持同一 PID，文件描述符随安装进程退出而关闭，失败也不会遗留占用。
 addp_with_python_dependency_lock() {

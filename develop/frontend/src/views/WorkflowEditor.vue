@@ -250,6 +250,12 @@
           </el-button>
         </div>
         <div class="panel-body operator-panel-body">
+          <template v-if="!workflowEngineUnavailable">
+            <el-button v-for="operator in templates" :key="operator" type="primary" plain
+              class="segmentation-template" :disabled="editorBusy" @click="addSegmentationTemplate(operator)">
+              {{ t(`develop.semantic.add.${operator}`) }}
+            </el-button>
+          </template>
           <OperatorPalette
             :workflow-engine-id="workflowEngineId"
             :operators="operators"
@@ -264,6 +270,7 @@
         <WorkflowDAGCanvas
           ref="canvasRef"
           :initial-workflow="workflowData"
+          :semantic-catalog="catalog"
           :initial-layout="editorLayout"
           :viewport-storage-key="viewportStorageKey"
           :operators="operators"
@@ -301,6 +308,8 @@
         <div class="panel-body params-panel-body">
           <OperatorParamsPanel
             ref="paramsPanelRef"
+            :semantic-catalog="segmentationOperators.includes(selectedNode.operator) ? catalog : null"
+            @refresh-profiles="refreshProfiles"
             :node-id="selectedNode.id"
             :operator="selectedNode.operator"
             :public-parameters="selectedNode.publicParameters"
@@ -466,6 +475,10 @@
         </el-form-item>
         <el-form-item :label="t('develop.workflow.displayName')">
           <el-input v-model="saveForm.display_name" :placeholder="t('develop.workflow.optional')" />
+        </el-form-item>
+        <el-form-item v-if="isDetectionWorkflow" :label="t('develop.semantic.taskTimeout')">
+          <el-input-number v-model="saveForm.timeout" :min="1" :max="3600" :precision="0" />
+          <small>{{ t('develop.semantic.timeoutHint') }}</small>
         </el-form-item>
         <el-form-item :label="t('develop.workflow.description')">
           <el-input
@@ -680,6 +693,7 @@ import {
   VideoPlay,
   WarningFilled
 } from '@element-plus/icons-vue'
+import { segmentationOperators, segmentationTemplate, useSemanticWorkflow } from '@/components/workflow/useSemanticWorkflow'
 import OperatorPalette from '@/components/workflow/OperatorPalette.vue'
 import WorkflowDAGCanvas from '@/components/workflow/WorkflowDAGCanvas.vue'
 import OperatorParamsPanel from '@/components/workflow/OperatorParamsPanel.vue'
@@ -784,7 +798,9 @@ const saveDialogVisible = ref(false)
 const saveAsMode = ref(false)
 const pendingAction = ref(null)
 const saving = ref(false)
-const saveForm = reactive({ name: '', display_name: '', description: '' })
+const saveForm = reactive({ name: '', display_name: '', description: '', timeout: 300 })
+const isDetectionWorkflow = computed(() => catalog.value &&
+  workflowData.value.tasks.some(task => task.operator === 'oriented_object_detect'))
 const engineSwitchDialogVisible = ref(false)
 const pendingWorkflowEngineId = ref(null)
 const switchingEngine = ref(false)
@@ -959,6 +975,16 @@ const saveDialogTitle = computed(() => saveAsMode.value
   ? t('develop.workflow.saveAsDialogTitle')
   : t('develop.workflow.saveDialogTitle'))
 
+const { templates, catalog, refresh: refreshProfiles, semanticIssues } =
+  useSemanticWorkflow(selectedEngine, operators, workflowData, resetValidationState)
+
+function addSegmentationTemplate(operator) {
+  if (!templates.value.includes(operator) || workflowEngineUnavailable.value || editorBusy.value) return
+  editorLayout.value = {}
+  selectedNode.value = null
+  handleWorkflowUpdate(segmentationTemplate(operator))
+}
+
 function handleWorkflowUpdate(workflow) {
   workflowData.value = workflow
   if (workflow.tasks.length === 0) editorLayout.value = {}
@@ -1112,7 +1138,8 @@ const workflowEngineTypeOrder = new Map([
   'pointcloud_workflow',
   'supermap_workflow',
   'spark_workflow',
-  'document_workflow'
+  'document_workflow',
+  'ai_workflow'
 ].map((type, index) => [type, index]))
 
 async function loadWorkflowEngines() {
@@ -1330,6 +1357,7 @@ async function handleSave() {
 function openSaveDialog(asCopy) {
   saveAsMode.value = asCopy
   Object.assign(saveForm, {
+    timeout: currentTask.value?.timeout || 300,
     name: asCopy && currentTaskName.value
       ? `${currentTaskName.value}${t('develop.workflow.copySuffix')}`
       : currentTaskName.value,
@@ -1392,6 +1420,7 @@ async function confirmSave() {
         description: saveForm.description
       })
       const savedSignature = editorStateSignature()
+      if (isDetectionWorkflow.value) taskData.timeout = saveForm.timeout || 300
       const task = await saveWorkflowTask(taskData)
       currentTaskId.value = task.id
       currentTaskName.value = task.name
@@ -1470,6 +1499,7 @@ async function handleExecute() {
   if (!guardWorkflowExecutable()) return
   preparingExecution.value = true
   try {
+    if (catalog.value) await refreshProfiles()
     if (!await validateCurrentWorkflow()) {
       notifyValidationFailure()
       return
@@ -1671,7 +1701,9 @@ async function validateCurrentWorkflow() {
   const revision = ++validationRevision
   validating.value = true
   validationRequestError.value = ''
+  const definition = canvasRef.value?.getWorkflow() || workflowData.value
   const clientErrors = canvasRef.value?.getClientValidationIssues() || []
+  clientErrors.push(...semanticIssues(definition))
   if (clientErrors.length) {
     if (revision !== validationRevision) return false
     validationResult.value = {
@@ -1683,10 +1715,7 @@ async function validateCurrentWorkflow() {
     return false
   }
   try {
-    const result = await validateWorkflowDefinition(
-      workflowEngineId.value,
-      canvasRef.value?.getWorkflow() || workflowData.value
-    )
+    const result = await validateWorkflowDefinition(workflowEngineId.value, definition)
     if (revision !== validationRevision) return false
     const errors = deduplicateIssues(result.errors || [])
     validationResult.value = {
@@ -2034,7 +2063,7 @@ watch(() => route.fullPath, () => {
 
 <style scoped>
 .workflow-editor-page {
-  height: 100vh;
+  height: 100%;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -2282,7 +2311,14 @@ watch(() => route.fullPath, () => {
 }
 
 .operator-panel-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
   padding: 12px;
+}
+
+.operator-panel-body .segmentation-template {
+  margin-left: 0;
 }
 
 .params-panel-body {

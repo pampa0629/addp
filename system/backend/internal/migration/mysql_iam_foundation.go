@@ -16,7 +16,7 @@ import (
 )
 
 const mysqlIAMFoundationOwner = "system_iam_foundation"
-const mysqlIAMFoundationVersion int64 = 43
+const mysqlIAMFoundationVersion int64 = 47
 
 //go:embed mysql_iam/*.sql mysql_module_registry/*.sql mysql_engine_catalog/*.sql mysql_target_locks/*.sql mysql_source_grant_catalog/*.sql mysql_engine_delegations/*.sql mysql_cleanup/*.sql mysql_execution_authorization/*.sql mysql_search_authorization/*.sql oceanbase_iam/*.sql
 var mysqlIAMFoundationSQL embed.FS
@@ -100,7 +100,7 @@ func MigrateMySQLEngineDelegations(db *gorm.DB) error {
 }
 
 const mysqlSourceGrantCatalogOwner = "system_source_grant_catalog"
-const mysqlSourceGrantCatalogVersion = 15
+const mysqlSourceGrantCatalogVersion = 17
 
 //go:embed mysql_source_grant_node.sql
 var mysqlSourceGrantNode string
@@ -237,8 +237,15 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 			}
 		}
 		if owner == mysqlIAMFoundationOwner {
-			if version >= 43 && !conn.Migrator().HasColumn("principals", "security_locked") {
-				if err := conn.Exec("ALTER TABLE principals ADD COLUMN security_locked BOOLEAN NOT NULL DEFAULT false, ADD CONSTRAINT security_lock_user_only CHECK (NOT security_locked OR principal_type = 'user')").Error; err != nil {
+			if version >= 43 {
+				if err := schema.EnsureMySQLCheckedColumn(conn, "principals", "security_locked", "BOOLEAN NOT NULL DEFAULT false",
+					"security_lock_user_only", "NOT security_locked OR principal_type = 'user'"); err != nil {
+					return err
+				}
+			}
+			if version >= 47 {
+				if err := schema.EnsureMySQLCheckedColumn(conn, "iam_security_policy", "login_rate_limit_per_minute", "INT NOT NULL DEFAULT 60",
+					"ck_iam_login_rate_limit", "login_rate_limit_per_minute BETWEEN 1 AND 10000"); err != nil {
 					return err
 				}
 			}
@@ -269,23 +276,9 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 					}
 				}
 			}
-			const poolColumn = "ALTER TABLE engines ADD COLUMN pool_only_since_version BIGINT NULL"
-			const poolCheck = "ADD CONSTRAINT ck_engine_pool_version CHECK (pool_only_since_version >= 1 AND pool_only_since_version < version)"
-			if database.IsOceanBase(conn) {
-				if !conn.Migrator().HasColumn("engines", "pool_only_since_version") {
-					if err := conn.Exec(poolColumn).Error; err != nil {
-						return err
-					}
-				}
-				if !conn.Migrator().HasConstraint("engines", "ck_engine_pool_version") {
-					if err := conn.Exec("ALTER TABLE engines " + poolCheck).Error; err != nil {
-						return err
-					}
-				}
-			} else if !conn.Migrator().HasColumn("engines", "pool_only_since_version") {
-				if err := conn.Exec(poolColumn + ", " + poolCheck).Error; err != nil {
-					return err
-				}
+			if err := schema.EnsureMySQLCheckedColumn(conn, "engines", "pool_only_since_version", "BIGINT NULL",
+				"ck_engine_pool_version", "pool_only_since_version >= 1 AND pool_only_since_version < version"); err != nil {
+				return err
 			}
 		}
 		if owner == mysqlExecutionAuthorizationOwner {
@@ -313,7 +306,7 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 			if err != nil {
 				return err
 			}
-			type sourceIdentityMode struct{ Grant, Iceberg, Parquet, NativeDataset, OceanBase, NetCDF, TableFile, Index bool }
+			type sourceIdentityMode struct{ Grant, Iceberg, Parquet, NativeDataset, OceanBase, NetCDF, TableFile, Index, Keyspace, Topic bool }
 			receiptMode := sourceIdentityMode{}
 			wholeItemMode := sourceIdentityMode{Grant: true, Iceberg: true, Parquet: true, NativeDataset: true}
 			render := func(mode sourceIdentityMode) (string, error) {
@@ -386,6 +379,18 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 			}
 			retired = append(retired, retiredGuard{"source_grant_table_file_item_target", oldTableFile})
 			wholeItemMode.Index = true
+			oldIndex, err := render(wholeItemMode)
+			if err != nil {
+				return err
+			}
+			retired = append(retired, retiredGuard{"source_grant_index_item_target", oldIndex})
+			wholeItemMode.Keyspace = true
+			oldKeyspace, err := render(wholeItemMode)
+			if err != nil {
+				return err
+			}
+			retired = append(retired, retiredGuard{"source_grant_keyspace_item_target", oldKeyspace})
+			wholeItemMode.Topic = true
 			wholeItem, err := render(wholeItemMode)
 			if err != nil {
 				return err
@@ -619,24 +624,28 @@ func retireExecutionTrigger(conn *gorm.DB, statement string) error {
 // operator version check and the existing node shape and identity guards.
 func installCreateGrantAction(conn *gorm.DB) error {
 	const name = "ck_source_grant_action"
-	var installed int
-	if err := conn.Raw("SELECT COUNT(*) FROM information_schema.table_constraints WHERE constraint_schema=DATABASE() AND table_name='engine_access_grants' AND constraint_name=? AND constraint_type='CHECK'", name).Row().Scan(&installed); err != nil || installed == 1 {
+	var names []string
+	if err := conn.Raw(`SELECT t.constraint_name FROM information_schema.table_constraints t
+ JOIN information_schema.check_constraints c ON c.constraint_schema=t.constraint_schema AND c.constraint_name=t.constraint_name
+ WHERE t.constraint_schema=DATABASE() AND t.table_name='engine_access_grants'
+ AND t.constraint_type='CHECK' AND (t.constraint_name=? OR
+ (c.check_clause LIKE '%operator_authorization_version%' AND c.check_clause LIKE '%metadata_read%'))`, name).Scan(&names).Error; err != nil {
 		return err
 	}
 	var previous string
-	if err := conn.Raw(`SELECT c.constraint_name FROM information_schema.table_constraints t
- JOIN information_schema.check_constraints c ON c.constraint_schema=t.constraint_schema AND c.constraint_name=t.constraint_name
- WHERE t.constraint_schema=DATABASE() AND t.table_name='engine_access_grants'
- AND t.constraint_type='CHECK' AND c.check_clause LIKE '%operator_authorization_version%' AND c.check_clause LIKE '%metadata_read%'`).Row().Scan(&previous); err != nil {
-		return err
-	}
-	if previous == "" || strings.Contains(previous, "`") {
-		return errors.New("invalid source grant action constraint")
+	for _, candidate := range names {
+		if candidate == name {
+			continue
+		}
+		if previous != "" || candidate == "" || strings.Contains(candidate, "`") {
+			return errors.New("ambiguous or invalid source grant action constraint")
+		}
+		previous = candidate
 	}
 	const add = `ADD CONSTRAINT ck_source_grant_action CHECK ((operator_authorization_version>0 AND
  (action IN ('read','metadata_read') OR
  (action='create' AND approval_mode='independent' AND recipient_type='user'
  AND expiry_mode='at_time' AND node_recursive=0
  AND JSON_UNQUOTE(JSON_EXTRACT(catalog_path,'$.segments[last].kind'))='directory'))) IS TRUE)`
-	return conn.Exec("ALTER TABLE engine_access_grants DROP CHECK `" + previous + "`, " + add).Error
+	return schema.ReplaceMySQLCheck(conn, "engine_access_grants", previous, add, slices.Contains(names, name))
 }

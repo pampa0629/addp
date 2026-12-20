@@ -14,7 +14,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const Version int64 = 1
+const Version int64 = 2
 
 //go:embed tables.mysql.sql
 var mysqlTables string
@@ -39,6 +39,16 @@ func Prepare() error {
 				if err := tx.Exec(ddl).Error; err != nil {
 					return err
 				}
+			}
+			// Version 1 installations already have this table. MySQL commits
+			// DDL independently, so check the column on migration retries.
+			var exists bool
+			if err := tx.Raw(`SELECT EXISTS (SELECT 1 FROM information_schema.columns
+                WHERE table_schema=DATABASE() AND table_name='model_deployments' AND column_name='verified_cpu')`).Scan(&exists).Error; err != nil {
+				return err
+			}
+			if !exists {
+				return tx.Exec("ALTER TABLE model_deployments ADD COLUMN verified_cpu JSON NULL").Error
 			}
 			return nil
 		})

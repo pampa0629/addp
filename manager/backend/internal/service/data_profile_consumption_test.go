@@ -5,11 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"testing"
 	"time"
 
+	"github.com/addp/common/authorization/authtest"
 	commonClient "github.com/addp/common/client"
 	"github.com/addp/common/engine/plugin"
 	commonExecution "github.com/addp/common/execution"
@@ -228,7 +228,7 @@ func TestDataProfileWorkerUsesCurrentTenantServiceAndFullFrozenScope(t *testing.
 		t.Fatal(err)
 	}
 	calls := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := authtest.NewExecutionServiceServer(t, "7", "addp-manager", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
 		if r.Method != "POST" || r.URL.Path != "/api/v1/system/execution-authorizations/41/manager-profile-accesses" || r.URL.RawQuery != "" ||
 			r.Header.Get("Authorization") != "Bearer addp_at_current_manager_service" || r.Header.Get("X-Tenant-ID") != "" {
@@ -243,7 +243,7 @@ func TestDataProfileWorkerUsesCurrentTenantServiceAndFullFrozenScope(t *testing.
 			return
 		}
 		json.NewEncoder(w).Encode(commonClient.ManagerProfileAccessObservation{ObservedAt: time.Now().UTC()})
-	}))
+	}), "addp_at_current_manager_service")
 	defer server.Close()
 	tokens := &profileServiceTokenForTest{}
 	svc.SetExecutionAccessClient(commonClient.NewSystemServiceClient(server.URL, tokens, server.Client()))

@@ -21,7 +21,7 @@ func do(ctx context.Context, conn *rdb.Conn, args ...interface{}) *rdb.Cmd {
 }
 
 func (p *RedisPlugin) ReadKeyValue(ctx context.Context, c plugin.ConnectionInfo, path plugin.EngineCatalogPath, opts plugin.KeyValueReadOptions) (*plugin.KeyValuePreview, error) {
-	if !keyspacePath(path) {
+	if !plugin.IsExactKeyspacePath(path) {
 		return nil, plugin.WrapEngineCatalogError(plugin.EngineCatalogErrorInvalidPath, fmt.Errorf("exact keyspace path required"))
 	}
 	if opts.Cursor != "" || opts.Prefix != "" {
@@ -213,7 +213,7 @@ func readStreamSample(response interface{}, result *plugin.KeyValuePreview) erro
 
 // ListKeyValues reads one native SCAN batch. COUNT is a hint: never drop extra keys.
 func (p *RedisPlugin) ListKeyValues(ctx context.Context, c plugin.ConnectionInfo, path plugin.EngineCatalogPath, opts plugin.KeyValueReadOptions) (*plugin.KeyValueDatasetPreview, error) {
-	if !keyspacePath(path) || opts.Key != "" {
+	if !plugin.IsExactKeyspacePath(path) || opts.Key != "" {
 		return nil, plugin.WrapEngineCatalogError(plugin.EngineCatalogErrorInvalidPath, fmt.Errorf("keyspace cursor request required"))
 	}
 	if len(opts.Prefix) > plugin.MaxKeyNameBytes || !utf8.ValidString(opts.Prefix) {

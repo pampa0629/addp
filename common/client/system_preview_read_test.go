@@ -13,6 +13,52 @@ import (
 	"github.com/addp/common/engine/plugin"
 )
 
+func TestTransferTopicReadRequiresCurrentObservation(t *testing.T) {
+	target := plugin.TopicItemPath(12, "orders.v1")
+	for _, worker := range []bool{false, true} {
+		for _, status := range []int{http.StatusOK, http.StatusForbidden, http.StatusNoContent, http.StatusServiceUnavailable} {
+			t.Run(http.StatusText(status), func(t *testing.T) {
+				path, token := "/api/v1/system/engine-access/read-checks/transfer-topic", "addp_at_user"
+				want := ErrManagerPreviewReadUnavailable
+				if worker {
+					path, token = path+"-execution", "fixture-worker"
+					want = ErrTopicReadUnavailable
+				}
+				if status == http.StatusForbidden {
+					want = ErrManagerPreviewReadDenied
+					if worker {
+						want = ErrTopicReadDenied
+					}
+				} else if status == http.StatusOK {
+					want = nil
+				}
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method != http.MethodPost || r.URL.Path != path || r.Header.Get("Authorization") != "Bearer "+token {
+						t.Error("incorrect topic read identity or route")
+					}
+					w.WriteHeader(status)
+					if status == http.StatusOK {
+						_, _ = w.Write([]byte(`{"observed_at":"2026-10-05T12:00:00Z"}`))
+					}
+				}))
+				defer server.Close()
+				c := NewSystemServiceClient(server.URL, staticSystemServiceTokenSource("fixture-worker"), server.Client())
+				var err error
+				if worker {
+					err = c.WithTenantID(7).CheckTransferTopicExecution(t.Context(), TransferTopicReadRequest{
+						Target: target, EngineVersion: 1, ExecutionID: "87aaa18a-5022-48ea-be9d-dcedd11f93d6", OwnerInstanceID: "owner", FencingToken: 1,
+					})
+				} else {
+					err = c.CheckTransferTopicRead(t.Context(), "addp_at_user", target)
+				}
+				if !errors.Is(err, want) {
+					t.Fatalf("worker=%t status=%d got %v want %v", worker, status, err, want)
+				}
+			})
+		}
+	}
+}
+
 func TestManagerPreviewReadUsesCurrentCredentialAndCompleteTargets(t *testing.T) {
 	targets := []plugin.EngineCatalogPath{plugin.TabularItemPath(12, "schema", "public", "C"), plugin.TabularItemPath(12, "schema", "public", "D")}
 	calls := 0

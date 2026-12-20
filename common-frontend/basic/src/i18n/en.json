@@ -337,6 +337,7 @@
         "query_preparation_timeout": "The runtime timed out while preparing the query.",
         "query_template_invalid": "The query content and parameter definitions do not match; the query was not submitted to the engine.",
         "relation_binding_invalid": "Table parameter bindings are invalid or incomplete.",
+        "iceberg_query_unsupported": "This Iceberg query is outside the supported single-table projection syntax.",
         "authorization_invalid": "Execution authorization is missing, expired, or does not match this execution.",
         "engine_unavailable": "The query engine could not be accessed.",
         "engine_mismatch": "A table parameter or output table belongs to a different query engine.",
@@ -518,6 +519,7 @@
         "query_preparation_timeout": "Use the execution ID to check runtime preparation logs, including driver startup and source connection times.",
         "query_template_invalid": "Check that table parameters use unqualified parameter names. If a platform-bound query still fails, contact an administrator.",
         "relation_binding_invalid": "Select a valid table from the query engine for each table parameter, then execute again.",
+        "iceberg_query_unsupported": "Use SELECT * or quoted top-level fields from one Iceberg table, optionally with quoted AS aliases and LIMIT. Use double quotes in DuckDB and backticks in Spark. Expressions, WHERE, JOIN and OFFSET are unsupported.",
         "authorization_invalid": "Check your data read permission, then start a new execution to obtain fresh authorization.",
         "engine_unavailable": "Check the engine connection and read permission, then execute again.",
         "engine_mismatch": "Use the same engine for the input tables, output table, and query, then execute again.",
@@ -1548,6 +1550,7 @@
     "scheduledScanHint": "Automatically scan at the configured frequency to keep metadata up to date",
     "scanFrequency": "Frequency",
     "scanDepth": "Scan Depth",
+    "scheduledBasic": "Basic scan",
     "deepScanFixed": "Deep scan",
     "deepScanFixedHint": "Scheduled scans default to deep scan and can be adjusted when needed",
     "weekly_days": {
@@ -1732,6 +1735,10 @@
   },
   "roles": {
     "platform": {
+      "ai_workflow_runtime": {
+        "name": "AI Workflow Platform Runtime",
+        "description": "Lets AI Workflow register its workflow engine and update its status on the platform."
+      },
       "asset_runtime": {
         "name": "Asset Platform Runtime",
         "description": "Registers the Asset module and sends runtime heartbeats without user or tenant business permissions."
@@ -1743,6 +1750,10 @@
       "develop_runtime": {
         "name": "Develop Platform Runtime",
         "description": "Registers the Develop module and task provider without data access permissions."
+      },
+      "inference_runtime": {
+        "name": "Inference Platform Runtime",
+        "description": "Lets Inference register its service and report runtime metrics to the platform."
       },
       "meta_runtime": {
         "name": "Meta Platform Runtime",
@@ -1769,6 +1780,10 @@
       "agent_runtime": {
         "name": "Agent Execution Runtime",
         "description": "Lets Agent invoke inference capabilities and read engine descriptors within a tenant."
+      },
+      "ai_workflow_runtime": {
+        "name": "AI Workflow Tenant Runtime",
+        "description": "Lets AI Workflow run semantic segmentation under the current tenant’s execution authorization."
       },
       "copilot_runtime": {
         "name": "Copilot Execution Runtime",
@@ -1797,6 +1812,10 @@
       "graph_runtime": {
         "name": "Knowledge Graph Execution Runtime",
         "description": "Lets Graph invoke knowledge graph extraction and read business entities, entity relations, and engine information."
+      },
+      "inference_runtime": {
+        "name": "Inference Tenant Runtime",
+        "description": "Lets Inference verify the current tenant’s semantic segmentation execution with Develop."
       },
       "manager_runtime": {
         "name": "Data Management Execution Runtime",

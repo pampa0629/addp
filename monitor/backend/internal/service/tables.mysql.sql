@@ -512,3 +512,14 @@ CREATE TABLE IF NOT EXISTS configuration_locks (
 
 INSERT INTO configuration_locks (configuration_key) VALUES ('monitor.monitoring-targets')
 ON DUPLICATE KEY UPDATE configuration_key=configuration_key;
+
+CREATE TABLE IF NOT EXISTS `cdc_target_write_windows` (
+    `tenant_id` bigint unsigned NOT NULL,
+    `task_id` bigint unsigned NOT NULL,
+    `generation` bigint unsigned NOT NULL,
+    `reason` varchar(40) NOT NULL,
+    `started_at` datetime(6) NOT NULL,
+    `sampled_at` datetime(6) NOT NULL,
+    `expires_at` datetime(6) NOT NULL,
+    PRIMARY KEY (`tenant_id`, `task_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;

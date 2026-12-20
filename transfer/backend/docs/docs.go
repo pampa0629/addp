@@ -1112,7 +1112,7 @@ const docTemplatetransfer = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "仅 addp-monitor 平台服务身份读取当前 CDC 任务风险、捕获健康与性能事实 v3 清单，包含连续失败起点、位点及事件活动，不含业务数据或私有捕获资源。| Only the addp-monitor platform Service reads the v3 CDC risk, capture health and performance inventory, including the failure start, buffer positions and event activity, without business data or private capture resources.",
+                "description": "仅 addp-monitor 平台服务身份读取当前 CDC 任务风险、目标写入、捕获健康与性能事实 v4 清单，包含连续失败起点、位点及事件活动，不含业务数据或私有捕获资源。| Only the addp-monitor platform Service reads the v4 CDC risk, target write, capture health and performance inventory, including the failure start, buffer positions and event activity, without business data or private capture resources.",
                 "produces": [
                     "application/json"
                 ],
@@ -3158,8 +3158,17 @@ const docTemplatetransfer = `{
                             }
                         }
                     },
+                    "401": {
+                        "description": "用户凭据无效 | Invalid user credential",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
                     "403": {
-                        "description": "需要当前租户用户身份 | Current tenant User identity required",
+                        "description": "需要当前租户用户身份及源主题读取权 | Current tenant user and source topic read access required",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -3195,7 +3204,7 @@ const docTemplatetransfer = `{
                         }
                     },
                     "503": {
-                        "description": "回放运行时不可用 | Replay runtime unavailable",
+                        "description": "授权服务或回放运行时不可用 | Authorization service or replay runtime unavailable",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -4228,6 +4237,29 @@ const docTemplatetransfer = `{
                 }
             }
         },
+        "client.CDCTargetWriteObservation": {
+            "type": "object",
+            "properties": {
+                "expires_at": {
+                    "type": "string"
+                },
+                "last_committed_at": {
+                    "type": "string"
+                },
+                "reason": {
+                    "type": "string"
+                },
+                "sampled_at": {
+                    "type": "string"
+                },
+                "since": {
+                    "type": "string"
+                },
+                "state": {
+                    "type": "string"
+                }
+            }
+        },
         "client.ExecutionEngineAccessScope": {
             "type": "object",
             "properties": {
@@ -4344,6 +4376,9 @@ const docTemplatetransfer = `{
                 "delay_sample": {
                     "$ref": "#/definitions/client.CDCDelaySample"
                 },
+                "desired_state": {
+                    "type": "string"
+                },
                 "execution_id": {
                     "type": "string"
                 },
@@ -4362,6 +4397,9 @@ const docTemplatetransfer = `{
                 },
                 "state": {
                     "type": "string"
+                },
+                "target_write": {
+                    "$ref": "#/definitions/client.CDCTargetWriteObservation"
                 },
                 "task_id": {
                     "type": "integer"

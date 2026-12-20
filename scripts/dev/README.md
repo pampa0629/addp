@@ -26,6 +26,7 @@ scripts/dev/
 ├── stop-exact-process.sh # 仅供 addp-online T4 精确停止正式进程
 ├── restart.sh         # 智能重启服务；纯扩展服务参数支持局部重启
 ├── keepalive.sh       # 托管命令环境前台保活入口
+├── ai-workflow.sh       # AI Workflow 原生依赖、健康核验与 PID 启动
 ├── document-workflow.sh # Document 原生依赖准备、版本检查与 PID 启动
 ├── modtidy.sh         # 清理 Go 模块依赖
 ├── clean.sh           # 清理开发环境编译产物
@@ -127,6 +128,8 @@ GeoPython Workflow 使用原生 Python 3.12、GDAL 和 MDBTools/ODBC；准备与
 Model3D Workflow 的 macOS Apple Silicon 开发启动与重启共用 `model3d-workflow.sh`，绑定 `.dev-state/model3d-native` 的固定版本私有工具包，不使用开发 Docker 转换 wrapper。首次准备需要 Conda、Rust 1.92.0、CMake 4.4.0 和 Xcode Command Line Tools，后续复用已验证缓存。产品构建与 Hosted 验收保留正式 Linux Runtime 镜像。
 
 PointCloud Workflow 使用独立 Conda 前缀中的 Python/PDAL 原生进程；局部重启先通过 stop.sh 停止所选服务，再由 start.sh 同步依赖、验证驱动和真实 COPC 写入并启动。开发入口不构建镜像，拒绝非 Conda 前缀，不自动删除未知环境或接管外部监听者；产品部署保留容器方式。完整约束见[PointCloud README](../../engines/pointcloud-workflow/README.md#开发启动)。
+
+[AI Workflow](../../engines/README.md#ai-workflow-独立部署) 默认关闭。全量启动仅在配置独立的 `AI_WORKFLOW_SERVICE_CLIENT_SECRET` 后包含它。局部使用 `start.sh -ai-workflow`、`restart.sh -ai-workflow`、`stop.sh -ai-workflow`，启动 Develop 或 Inference 不会自动启动该引擎。重启前先检查凭据是否已配置且长度达标。开发模式绑定回环地址，端口以 `.dev-state/ports.env` 的 `AI_WORKFLOW_PORT` 为准。健康检查只验证本机运行时，需另外确认 System 登记、Develop 可见性和模型授权。
 
 Document Workflow 使用独立 Python 3.12 venv、私有官方 LibreOffice 和固定中文字体；局部重启先通过 stop.sh 停止所选服务，再由 start.sh 准备依赖、检查完整性和版本并启动，核对 PID、监听归属及 HTTP 健康状态。真实三页中文 PDF 转换由 `make test-document-native` 和 CI 独立验证。开发态只处理可信文件，检测到同名 `document-workflow-engine` 容器或外部监听者时拒绝启动；生产保留容器隔离。完整约束见[Document README](../../engines/document-workflow/README.md)。
 

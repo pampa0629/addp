@@ -6,11 +6,19 @@ import posixpath
 import shutil
 import tempfile
 import uuid
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 
 SCHEMA_VERSION = "addp.workflow.access-plan/v1"
+
+
+def workflow_subprocess_environment(environment: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Keep the Runtime's OAuth client credentials out of compute processes."""
+    source = os.environ if environment is None else environment
+    return {key: value for key, value in source.items()
+            if not key.upper().endswith("_SERVICE_CLIENT_SECRET")}
 
 
 class WorkflowAccessError(ValueError):
@@ -464,7 +472,15 @@ def _publish_local_file(source: Path, destination: Path, write_mode: str) -> Non
     temporary = destination.parent / f".{destination.name}.addp-{uuid.uuid4().hex}.tmp"
     try:
         shutil.copy2(source, temporary)
-        os.replace(temporary, destination)
+        if write_mode == "create":
+            # The existence check above is only a fast path. A concurrent writer
+            # may have committed while the staged file was being copied.
+            try:
+                os.link(temporary, destination)
+            except FileExistsError:
+                raise WorkflowTargetExistsError("target file already exists") from None
+        else:
+            os.replace(temporary, destination)
     finally:
         temporary.unlink(missing_ok=True)
 

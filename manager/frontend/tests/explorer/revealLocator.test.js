@@ -98,6 +98,30 @@ describe('explorer revealLocator', () => {
     expect([...store.expandedLocators]).toEqual([])
   })
 
+  it('discards a completed ancestor chain when the route leaves before engine initialization', async () => {
+    const store = useExplorerStore()
+    const locator = 'addp://engine/14/path/mantle.nc?type=file&item_id=31'
+    const root = 'addp://engine/14/path/?type=server&node_id=1'
+    const item = { locator, id: locator, type: 'file' }
+    const engines = Promise.withResolvers()
+    const controller = new AbortController()
+    const { signal } = controller
+    mocks.getTreeAncestors.mockResolvedValueOnce({
+      target_locator: locator,
+      ancestors: [{ locator: root, id: root, type: 'server', children: [item] }, item]
+    })
+    const result = store.revealLocator(locator, { enginesReady: engines.promise, signal })
+    expect(mocks.getTreeAncestors).toHaveBeenCalledWith(14, locator, { includeChildren: true })
+    await Promise.resolve()
+    expect(store.engineTrees[14]).toBeUndefined()
+    controller.abort()
+    engines.resolve()
+    expect(await result).toBeNull()
+    expect(store.engineTrees[14]).toBeUndefined()
+    expect(store.selectedLocator).toBeNull()
+    expect([...store.expandedLocators]).toEqual([])
+  })
+
   it('discards a failed locator reveal after the user has selected another resource', async () => {
     const store = useExplorerStore()
     const root = 'addp://engine/25/path/?type=server&node_id=250'

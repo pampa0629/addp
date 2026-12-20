@@ -132,13 +132,14 @@ PY
     psql_owned -c "UPDATE public.continuous_source SET label='business-value-sentinel-grace' WHERE id=1" >/dev/null ;;
   emit-mysql-disabled)
     psql_owned -c "UPDATE public.continuous_source SET label='business-value-sentinel-disabled' WHERE id=1" >/dev/null ;;
-  verify-mysql-initial|verify-mysql-grace|verify-mysql-disabled|verify-mysql-mutated|verify-mysql-resumed|verify-mysql-replayed)
+  verify-mysql-initial|verify-mysql-grace|verify-mysql-disabled|verify-mysql-mutated|verify-mysql-resumed|verify-mysql-replayed|verify-mysql-renewed)
     columns=id,label
     case "$action" in
       verify-mysql-initial) expected=$'1\tbusiness-value-sentinel-initial\n2\tbusiness-value-sentinel-delete' ;;
       verify-mysql-grace) expected=$'1\tbusiness-value-sentinel-grace\n2\tbusiness-value-sentinel-delete' ;;
       verify-mysql-disabled) expected=$'1\tbusiness-value-sentinel-disabled\n2\tbusiness-value-sentinel-delete' ;;
       verify-mysql-mutated) expected=$'1\tbusiness-value-sentinel-updated\n3\tbusiness-value-sentinel-inserted' ;;
+      verify-mysql-renewed) columns="id,label,COALESCE(scan_extra,'')"; expected=$'1\tbusiness-value-sentinel-expired\tbusiness-value-sentinel-added\n5\tbusiness-value-sentinel-expired\t' ;;
       verify-mysql-replayed) columns="id,label,COALESCE(scan_extra,'')"; expected=$'1\tbusiness-value-sentinel-revoked\tbusiness-value-sentinel-added\n4\tbusiness-value-sentinel-revoked\t' ;;
       verify-mysql-resumed) columns="id,label,COALESCE(scan_extra,'')"; expected=$'1\tbusiness-value-sentinel-updated\tbusiness-value-sentinel-added\n3\tbusiness-value-sentinel-inserted\t' ;;
     esac
@@ -159,6 +160,12 @@ PY
     [[ $(mysql_query "$mysql_db" -e "SELECT next_offset FROM _addp_transfer_apply_positions
       WHERE apply_identity='$2' AND partition_key='0' AND target_identity='$mysql_db.$mysql_table'
         AND position_type='kafka_offset' AND position_version='v1'") == "$3" ]] ;;
+  verify-mysql-expiry)
+    [[ "${2:-}" =~ ^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$ ]] || fail 'exact task apply identity required'
+    mysql_query "$mysql_db" -e "SELECT a.revision,a.innodb_table_id,a.expires_at<=UTC_TIMESTAMP(6),
+      DATE_FORMAT(a.expires_at,'%Y-%m-%dT%H:%i:%s.%fZ') FROM _addp_transfer_cdc_approvals a
+      JOIN information_schema.innodb_tables t ON t.table_id=a.innodb_table_id AND BINARY t.name=a.innodb_name
+      WHERE a.apply_identity='$2' AND a.target_name='$mysql_table' AND a.server_uuid=@@server_uuid AND t.name='$mysql_db/$mysql_table'" ;;
   verify-mysql-bound)
     [[ "${2:-}" =~ ^[1-9][0-9]*$ && "${3:-}" =~ ^[1-9][0-9]*$ && "${4:-}" =~ ^[1-9][0-9]*$ && "${5:-}" =~ ^[1-9][0-9]*$ && "${6:-}" =~ ^[1-9][0-9]*$ ]] || fail 'exact approval binding required'
     [[ $(mysql_query "$mysql_db" -e "SELECT COUNT(*) FROM _addp_transfer_cdc_approvals a JOIN information_schema.innodb_tables t ON t.table_id=a.innodb_table_id AND BINARY t.name=a.innodb_name WHERE a.tenant_id=$2 AND a.task_id=$3 AND a.engine_id=$4 AND a.engine_version=$5 AND a.revision=$6 AND a.target_name='$mysql_table' AND a.server_uuid=@@server_uuid AND t.name='$mysql_db/$mysql_table' AND a.expires_at>UTC_TIMESTAMP(6)") == 1 ]] ;;

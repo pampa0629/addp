@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path"
 	"strings"
 	"time"
@@ -32,7 +33,7 @@ func (r *ImageSegmentationTaskRepository) Update(ctx context.Context, task *mode
 	return updateTaskDefinition(ctx, r.db, execution.TaskTypeImageSegmentation, task)
 }
 
-func (r *ImageSegmentationTaskRepository) Enqueue(ctx context.Context, taskID, tenantID uint, run *execution.TaskExecution) error {
+func (r *ImageSegmentationTaskRepository) Enqueue(ctx context.Context, taskID, tenantID uint, run *execution.TaskExecution, override *execution.ImageSegmentationSource) error {
 	var task models.TaskDefinition
 	return newTaskExecutionLifecycle(r.db).Claim(ctx, taskID, tenantID, run, taskExecutionClaimSpec{
 		TaskModel: &task, TaskType: execution.TaskTypeImageSegmentation, TaskTypeColumn: true, TaskLabel: "image segmentation",
@@ -48,9 +49,18 @@ func (r *ImageSegmentationTaskRepository) Enqueue(ctx context.Context, taskID, t
 			if err := json.Unmarshal(raw, &cfg); err != nil {
 				return err
 			}
+			if override != nil {
+				cfg.Source = *override
+			}
+			if err := cfg.Validate(); err != nil {
+				return err
+			}
 			target, err := resourcetree.ParseURI(cfg.Target.Locator)
 			if err != nil {
 				return err
+			}
+			if len(target.Path) < 2 || target.Type != resourcetree.TypeObject {
+				return errors.New("invalid segmentation target locator")
 			}
 			last := len(target.Path) - 1
 			base := target.Path[last]

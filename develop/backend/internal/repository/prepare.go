@@ -74,5 +74,8 @@ func prepareMySQL(db *gorm.DB) error {
 			return err
 		}
 	}
-	return schema.CheckMySQLTriggers(db, append([]string{cleanup.MySQLResultUpdateGuard}, strings.Split(strings.TrimSuffix(strings.TrimSpace(catalogTriggers), "$$"), "$$\n\n")...))
+	if err := schema.PrepareMySQLCatalogFeed(db, "develop"); err != nil {
+		return err
+	}
+	return schema.CheckMySQLTriggers(db, schema.MySQLCatalogTriggers("develop", append([]string{cleanup.MySQLResultUpdateGuard}, strings.Split(strings.TrimSuffix(strings.TrimSpace(catalogTriggers), "$$"), "$$\n\n")...)))
 }

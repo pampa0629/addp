@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -231,7 +232,7 @@ func (*sampleQueryProtectionGate) BeginPreparedGraphQuery(context.Context, uint,
 
 func TestExecuteIndexReadRechecksSamePlan(t *testing.T) {
 	target := plugin.IndexItemPath(9, "orders.v1")
-	denied := errors.New("denied")
+	denied := client.ErrDevelopQueryReadDenied
 	for _, fail := range []int{0, 1, 2} {
 		checks, reads := 0, 0
 		analysis, err := plugin.NewQueryAnalysis("es_dsl", plugin.QuerySchemaCoverageUnknown)
@@ -254,6 +255,22 @@ func TestExecuteIndexReadRechecksSamePlan(t *testing.T) {
 		}, func(*plugin.QueryResult) error { return nil })
 		if (fail == 0) != (result != nil && err == nil) || fail != 0 && (!errors.Is(err, denied) || result != nil) || reads != map[int]int{0: 1, 1: 0, 2: 1}[fail] || checks != map[int]int{0: 2, 1: 1, 2: 2}[fail] {
 			t.Fatalf("fail=%d checks=%d reads=%d result=%v err=%v", fail, checks, reads, result, err)
+		}
+		if fail != 0 {
+			cause := fmt.Errorf("execute query: %w", err)
+			code := queryErrorCode(cause)
+			diagnostic := queryFailureDiagnostic(code, cause.Error(), cause)
+			if code != "develop.query.source_read_denied" || diagnostic == nil || diagnostic.Stage != "authorization" || diagnostic.Reason != "permission_denied" {
+				t.Errorf("source check %d: code=%s diagnostic=%+v", fail, code, diagnostic)
+			}
+		}
+	}
+}
+
+func TestQuerySourceUnavailableIsNotDenial(t *testing.T) {
+	for _, cause := range []error{client.ErrDevelopQueryReadUnavailable, errors.New(client.ErrDevelopQueryReadDenied.Error())} {
+		if queryErrorCode(cause) == "develop.query.source_read_denied" {
+			t.Fatalf("unexpected authorization denial for %T", cause)
 		}
 	}
 }

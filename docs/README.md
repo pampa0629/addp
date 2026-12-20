@@ -9,6 +9,7 @@
 - 模块目录下的 `README.md`、`CLAUDE.md`、`docs/`：记录只在单个模块内部生效的技术实现、helper 边界和局部流程。
 - 仓库根目录 `skills/`：平台共享任务方法，由 Agent Runtime 按需加载；本目录 `docs/skills/` 保存 Skill 规范与使用说明。
 - `pr/`：宣传文章与对外材料。
+- `ppt/` 收录专题报告。《[一体化平台建设思路](ppt/一体化平台建设思路.md)》提供 [Word 正文](ppt/一体化平台建设思路.docx)、[演示文稿](ppt/一体化平台建设思路.pptx)、[HTML 放映版](ppt/一体化平台建设思路.html)和[七章思维导图](ppt/一体化平台建设思路（七章完整思维导图）.xmind)。
 - `plan/`：进行中的工作、待确认设计、远期候选和验收缺口；稳定结论回写概念或正式规范，历史过程由 Git 和 CI 保存。
 - `guide/`：部署、开发、排障等操作指南。
 
@@ -162,6 +163,11 @@ Catalog 管编目与责任，专业事实和最终访问裁决归对应 Owner。
 - [Manager TIFF 与 COG 快显](../manager/docs/quick-view/TIFF与COG.md) · [共用契约](../manager/docs/quick-view/共用契约.md#快显能力)
 - [Manager raster_cog 表](../manager/docs/tables/raster_cog表.md) · [task_definitions 表](../manager/docs/tables/task_definitions表.md)
 - [栅格计算与成果契约规范](spec/addp栅格计算与成果契约规范.md) · [后续专题](plan/栅格算子体系后续专题.md)
+
+## 智能计算工作流
+
+- [AI Workflow 设计、职责与验证](spec/workflow/智能计算工作流.md)
+- [离线模型包与工作流推理](<spec/addp AI推理接口规范.md#离线模型包与工作流推理>)
 
 ## SuperMap 工作流运行时主题
 

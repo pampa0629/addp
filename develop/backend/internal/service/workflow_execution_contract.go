@@ -40,12 +40,13 @@ func (s *OperatorDiscoveryService) WorkflowExecutionContractForTenant(
 	workflowEngineID uint,
 	workflowDefinition map[string]interface{},
 	tenantID uint,
+	forOrchestration bool,
 ) (*taskprovider.ExecutionContract, error) {
 	operators, err := s.getOperatorsByWorkflowEngineID(ctx, workflowEngineID, tenantID)
 	if err != nil {
 		return nil, err
 	}
-	contract, err := buildWorkflowExecutionContract(workflowDefinition, operators)
+	contract, err := buildWorkflowExecutionContract(workflowDefinition, operators, forOrchestration)
 	if err != nil {
 		return nil, err
 	}
@@ -58,12 +59,13 @@ func (s *OperatorDiscoveryService) resolveWorkflowExecutionParameters(
 	workflowDefinition map[string]interface{},
 	overrides map[string]interface{},
 	tenantID uint,
+	forOrchestration bool,
 ) (*resolvedWorkflowExecution, error) {
 	operators, err := s.getOperatorsByWorkflowEngineID(ctx, workflowEngineID, tenantID)
 	if err != nil {
 		return nil, err
 	}
-	contract, err := buildWorkflowExecutionContract(workflowDefinition, operators)
+	contract, err := buildWorkflowExecutionContract(workflowDefinition, operators, forOrchestration)
 	if err != nil {
 		return nil, err
 	}
@@ -77,6 +79,12 @@ func (s *OperatorDiscoveryService) resolveWorkflowExecutionParameters(
 	if err := applyWorkflowExecutionOverrides(resolved, overrides, operators); err != nil {
 		return nil, err
 	}
+	// Revalidate both effective source formats before deriving execution authority.
+	if len(operators) > 0 && operators[0].EngineType == "ai_workflow" {
+		if _, err := segmentationFromDAG(resolved); err != nil {
+			return nil, &ExecutionParametersError{Cause: err}
+		}
+	}
 	effective := mergeWorkflowExecutionDefaults(contract.InputDefaults, overrides)
 	return &resolvedWorkflowExecution{Workflow: resolved, Contract: contract, EffectiveParameters: effective}, nil
 }
@@ -84,6 +92,7 @@ func (s *OperatorDiscoveryService) resolveWorkflowExecutionParameters(
 func buildWorkflowExecutionContract(
 	workflowDefinition map[string]interface{},
 	operators []PublicOperatorDescriptor,
+	forOrchestration bool,
 ) (taskprovider.ExecutionContract, error) {
 	if err := ValidateWorkflowDefinition(workflowDefinition); err != nil {
 		return taskprovider.ExecutionContract{}, err
@@ -112,7 +121,7 @@ func buildWorkflowExecutionContract(
 			return taskprovider.ExecutionContract{}, fmt.Errorf("目标工作流引擎不存在算子: %s", operatorName)
 		}
 		params, _ := task["params"].(map[string]interface{})
-		nodeSchema, nodeDefaults, nodeUI := workflowNodeExecutionInputs(operator, params)
+		nodeSchema, nodeDefaults, nodeUI := workflowNodeExecutionInputs(operator, params, forOrchestration)
 		if len(nodeSchema) > 0 {
 			inputProperties[taskID] = map[string]interface{}{
 				"type":                 "object",
@@ -203,6 +212,7 @@ func stableWorkflowExecutionTasks(tasks []map[string]interface{}) ([]map[string]
 func workflowNodeExecutionInputs(
 	operator PublicOperatorDescriptor,
 	params map[string]interface{},
+	forOrchestration bool,
 ) (map[string]interface{}, map[string]interface{}, map[string]interface{}) {
 	properties := map[string]interface{}{}
 	defaults := map[string]interface{}{}
@@ -211,6 +221,11 @@ func workflowNodeExecutionInputs(
 	order := 0
 
 	for _, parameter := range operator.PublicParameters {
+		// The provider may bind only the saved loader's resource picker.
+		if operator.EngineType == "ai_workflow" && !(forOrchestration && (operator.ID == "raster_load" || operator.ID == "candidate_load") &&
+			parameter.Name == "source_resource" && parameter.ParamType == "ui" && parameter.UIType == "resource_tree_picker") {
+			continue
+		}
 		switch parameter.ParamType {
 		case "input", "resource":
 			continue

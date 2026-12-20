@@ -5,12 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/addp/common/authorization/authtest"
 	"github.com/addp/common/client"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/events"
@@ -32,7 +32,7 @@ func TestPrivateFileAdmissionUsesOriginalScopeAndNeverReadsSources(t *testing.T)
 			t.Run(fmt.Sprintf("%s/save=%v", scenario, save), func(t *testing.T) {
 				db, repo, item, facts, issued, _ := privateFilePendingFixture(t, save)
 				var calls atomic.Int32
-				endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				endpoint := authtest.NewExecutionServiceServer(t, "3", "addp-develop", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					calls.Add(1)
 					if r.URL.Path != "/api/v1/system/execution-authorizations/9/develop-file-admission-checks" || r.Method != "POST" || r.Header.Get("Authorization") != "Bearer addp_at_current_machine" {
 						t.Error("observation used issuance, another route or stored user token", r.Method, r.URL.Path)
@@ -92,7 +92,7 @@ func TestPrivateFileAdmissionUsesOriginalScopeAndNeverReadsSources(t *testing.T)
 						}
 					}
 					_ = json.NewEncoder(w).Encode(observation)
-				}))
+				}), "addp_at_current_machine")
 				defer endpoint.Close()
 				sdk := client.NewSystemServiceClient(endpoint.URL, staticServiceTokenSource("addp_at_current_machine"), endpoint.Client())
 				executor := NewDevExecutor(nil, execution.NewTaskExecutionRepository(db), NewWorkflowEngineService(sdk), nil, nil, NewSQLEngineService(&config.Config{}, sdk, nil), nil, nil)
@@ -250,7 +250,7 @@ func (f fileAdmissionAuthorityFunc) CheckDevelopFileAdmission(ctx context.Contex
 func TestPrivateFileAuthorityFactoriesBindOriginalTenant(t *testing.T) {
 	facts, issued, lease, base := fileInputsFixture(t, false)
 	var requests atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := authtest.NewExecutionServiceServer(t, "3", "addp-develop", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
 		if r.Header.Get("Authorization") != "Bearer addp_at_current_machine" {
 			t.Error("not current tenant machine")
@@ -270,7 +270,7 @@ func TestPrivateFileAuthorityFactoriesBindOriginalTenant(t *testing.T) {
 			t.Error("unexpected authority route", r.URL.Path)
 			w.WriteHeader(404)
 		}
-	}))
+	}), "addp_at_current_machine")
 	defer server.Close()
 	sdk := client.NewSystemServiceClient(server.URL, staticServiceTokenSource("addp_at_current_machine"), server.Client())
 	f := newPrivateFileWorkflowExecutor(nil, NewWorkflowEngineService(sdk), "fixture-instance")

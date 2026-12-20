@@ -98,6 +98,11 @@ func projectDataItemAuthorizationFacts(item models.MetaItem, observedAt time.Tim
 				facts.Boundary = &authorizationfacts.AuthorizationBoundary{Layout: "single", NativeTarget: target}
 				if hash, err := facts.ComputeBoundaryHash(); err == nil {
 					facts.BoundaryHash, facts.BasisState = &hash, authorizationfacts.AuthorizationBasisComplete
+					if info := datatype.TableInfoFromPayload(commonjson.Section(item.Attributes, "type_info.table"), item.Name); info != nil {
+						if fields, ok := datatype.FreezeIcebergFields(id, info.Fields); ok {
+							facts.IcebergFieldDigest = datatype.IcebergFieldDigest(id, fields)
+						}
+					}
 					return facts.Validate()
 				}
 			}

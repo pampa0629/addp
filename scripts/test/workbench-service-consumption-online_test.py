@@ -1,6 +1,8 @@
 import importlib.util
 import json
 import sys
+import tempfile
+from unittest.mock import patch
 import unittest
 from pathlib import Path
 
@@ -288,6 +290,27 @@ class FakeAPIConsumerClient:
 
 
 class WorkbenchServiceConsumptionOnlineTest(unittest.TestCase):
+    def test_browser_receives_consumer_but_not_preparation_credentials(self):
+        with tempfile.TemporaryDirectory() as folder:
+            env = {
+                "ADDP_ONLINE_ARTIFACT_DIR": folder,
+                "ADDP_ONLINE_TEST_TENANT_ADMIN_ACCESS_TOKEN": "fixture-owner",
+                "ADDP_ONLINE_TEST_USER_ACCESS_TOKEN": "consumer-api",
+                "ADDP_ONLINE_TEST_USER_USERNAME": "consumer",
+                "ADDP_ONLINE_TEST_USER_PASSWORD": "consumer-login",
+                "ADDP_ONLINE_WORKBENCH_MYSQL_PASSWORD": "fixture-database",
+                "ADDP_ONLINE_WORKBENCH_MYSQL_ROOT_PASSWORD": "fixture-root",
+            }
+            with patch.dict(SUITE.os.environ, env, clear=True), patch.object(SUITE.subprocess, "run") as run:
+                run.return_value = SUITE.subprocess.CompletedProcess([], 1)
+                with self.assertRaisesRegex(SUITE.SuiteError, "Playwright exited"):
+                    SUITE.run_browser(Path(folder), env, 1, "app", "fingerprint")
+                child = run.call_args.kwargs["env"]
+                self.assertEqual({k: child[k] for k in env if k in child},
+                                 {k: v for k, v in env.items() if k.startswith("ADDP_ONLINE_TEST_USER_")
+                                  or k == "ADDP_ONLINE_ARTIFACT_DIR"})
+                self.assertEqual(SUITE.os.environ["ADDP_ONLINE_TEST_TENANT_ADMIN_ACCESS_TOKEN"], "fixture-owner")
+
     def test_application_labels_keep_service_fields_and_selection_identity(self) -> None:
         snapshot = SUITE.data_application_payload(23, "run-labels")["snapshot"]
         table, chart = snapshot["components"]

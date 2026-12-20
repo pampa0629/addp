@@ -5,6 +5,7 @@ set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 ROOT_DIR=$(cd "${SCRIPT_DIR}/../.." && pwd -P)
+source "$ROOT_DIR/scripts/utils/node-runtime.sh"
 
 fail() {
   echo "Online host gate failed: $*" >&2
@@ -81,6 +82,7 @@ REQUESTED_ARTIFACT_DIR=${ADDP_ONLINE_ARTIFACT_DIR:-}
 [ ! -e "$ROOT_DIR/.env" ] ||
   fail "专用 Online Runner 禁止使用仓库根 .env；请使用仓库外 ADDP_ONLINE_ENV_FILE"
 
+python3 -I "$SCRIPT_DIR/online-private.py" file "$ROOT_DIR" "$REQUESTED_ARTIFACT_DIR" "$ADDP_ONLINE_ENV_FILE"
 set -a
 # shellcheck disable=SC1090
 source "$ONLINE_ENV_FILE"
@@ -215,7 +217,7 @@ for required_command in bash git python3 make docker go node npm curl lsof nc; d
     fail "dedicated Online Runner is missing required command: $required_command"
 done
 
-python3 scripts/test/online-preflight.py --environment-only >/dev/null ||
+(addp_clear_node_service_credentials && python3 scripts/test/online-preflight.py --environment-only) >/dev/null ||
   fail "dedicated Online environment boundary validation failed"
 
 mkdir -p "$ADDP_ONLINE_ARTIFACT_DIR"
@@ -251,9 +253,22 @@ manager_minio_cleanup_required=0
 security_transfer_fixture_cleanup_required=0
 transfer_insert_only_cleanup_required=0
 
-run_logged() {
+run_infra_logged() {
   "$@" 2>&1 | tee -a "$GATE_LOG"
 }
+
+# Fixture, installation and test commands never provision service identities.
+run_logged() (
+  addp_clear_node_service_credentials || exit 1
+  case "$1 ${2:-}" in
+    "npm "*|\
+    "bash business/scripts/online-engine-fixture.sh"|\
+    "bash business/scripts/online-transfer-insert-only-fixture.sh"|\
+    "bash business/scripts/online-workbench-mysql-fixture.sh")
+      set -- python3 -I "$ROOT_DIR/scripts/test/online_browser.py" "$@" ;;
+  esac
+  "$@" 2>&1 | tee -a "$GATE_LOG"
+)
 
 run_daemon_launcher_logged() {
   local previous_size command_status=0
@@ -346,7 +361,7 @@ trap 'exit 143' TERM
 # environment boundary have been validated. It removes leftovers from a prior T4 run.
 cleanup_required=1
 run_logged bash scripts/dev/stop.sh
-run_logged bash scripts/infra/up.sh
+run_infra_logged bash scripts/infra/up.sh
 
 if [ "$ONLINE_SUITE" = "consumer-engine-recovery" ]; then
   process_lifecycle=not-run

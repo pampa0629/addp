@@ -1088,7 +1088,7 @@ func (s *DevTaskService) validateSavedWorkflow(ctx context.Context, devType stri
 		return fmt.Errorf("operator discovery is unavailable")
 	}
 	workflow, _ := content["workflow_definition"].(map[string]interface{})
-	result, err := s.operatorDiscovery.ValidateWorkflowForTenant(ctx, workflowEngineIDFromExecutionConfig(config), workflow, tenantID)
+	result, err := s.operatorDiscovery.validateWorkflow(ctx, workflowEngineIDFromExecutionConfig(config), workflow, tenantID, content["inputs"])
 	if err != nil {
 		return err
 	}

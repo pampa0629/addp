@@ -2,6 +2,7 @@
 import argparse
 from datetime import datetime, timezone
 import fcntl
+import gzip
 import hashlib
 import http.client
 import importlib
@@ -348,38 +349,12 @@ def package_release(env):
         wrapper = staging / "addp"
         shutil.copyfile("monolith/addp", wrapper)
         wrapper.chmod(0o755)
-        (staging / "README.md").write_text(
-            """# ADDP 单体离线发行包
-
-在同架构 Linux 主机上准备 Python 3.11+、Bash、OpenSSL、Docker 和 Compose v2。
-首次安装要求独占的空引擎，无容器和数据卷。确认套接字归属后在本目录运行以下命令。
-Jupyter 需要 Docker Engine 28+ 和本机 /var/run/docker.sock。
-
-```bash
-./addp version --verify
-unset DOCKER_CONTEXT
-export DOCKER_HOST=unix:///var/run/docker.sock
-./addp preflight --profile standard
-./addp wizard
-./addp status
-./addp diagnose --json
-```
-
-向导安装完成后站点已启动。`./addp stop` 停止站点，`./addp start` 以单体方式启动，
-`./addp microservices` 在本站点切换至同版本微服务。请保留解包目录和 state 下的站点数据。
-`./addp extension <geopython|jupyter|business> install` 用于按需安装独立扩展，
-管理员初始化使用 `./addp iam-prepare` 和 `./addp iam-apply --manifest <文件>`。
-计算引擎和业务扩展保持独立生命周期，未选择的组件不会启动。
-
-升级时先结束任务，停止原站点和所有扩展。把新版解到原站点的同级空目录。
-在新版目录执行 ./addp upgrade --site ../原站点 --check，确认后去掉 --check。
-升级会备份平台卷和 state，新目录接替原路径，旧目录移入旁边的私有备份。
-独立扩展仍需单独备份、启停。失败时保留现场，禁止直接用旧程序连接迁移后的库。
-若升级未完成且已停稳，在原站点路径执行 ./addp restore --backup ../本次备份目录 --check。
-确认后去掉 --check，将以冷备覆盖所有平台卷。恢复后重新进入原路径，执行 ./addp start。
-""",
-            encoding="utf-8",
-        )
+        guide = Path("docs/guide/addp部署和开发步骤.md").read_text(encoding="utf-8")
+        _, start, remainder = guide.partition("<!-- standalone-manual -->")
+        manual, end, _ = remainder.partition("<!-- /standalone-manual -->")
+        require(start and end and manual.strip(), "缺少单体安装运维手册")
+        manual = manual.strip().replace("#### ", "## ").replace("](addp%20IAM", "](docs/guide/addp%20IAM")
+        (staging / "README.md").write_text("# ADDP 单体离线发行包安装运维手册\n\n" + manual + "\n", encoding="utf-8")
         manifest = {
             "schema": "addp.monolith-release/v1",
             **identity,
@@ -603,13 +578,15 @@ def up(*services):
     run(*COMPOSE, "up", "-d", *flags, "--wait", "--wait-timeout", "120", *services)
 
 
-def ask(prompt):
+def ask(prompt, *, keep_case=False):
     try:
-        answer = input(prompt).strip().lower()
+        answer = input(prompt).strip()
+        if not keep_case:
+            answer = answer.lower()
     except (EOFError, KeyboardInterrupt):
         answer = "q"
     if answer == "q":
-        print("已取消安装。")
+        print("已取消。")
         raise SystemExit(0)
     return answer
 
@@ -767,7 +744,7 @@ def check_port(port):
             probe.bind(("127.0.0.1", port))
             probe.listen(1)
         except OSError as error:
-            raise SystemExit(f"无法绑定回环端口 {port}，请选择其他端口。{error}") from None
+            raise SystemExit(f"无法绑定回环端口 {port}，请检查端口占用。{error}") from None
 
 
 def install(args, env, daemon):
@@ -860,6 +837,10 @@ def stopped_volumes(stack):
     # The installer already requires an exclusive local engine. Reject any
     # writer, including independent extensions and active Notebook sessions.
     require(not output("docker", "ps", "-q"), "请先停止站点、独立扩展和所有在途任务")
+    return check_volumes(stack)
+
+
+def check_volumes(stack):
     names = sorted(v["name"] for v in stack["volumes"].values())
     project = stack["name"]
     require(names and names == sorted(project + "-" + k for k in stack["volumes"]), "站点卷名称异常")
@@ -915,21 +896,21 @@ OLD_REDIS_TEMPLATES = (*REDIS_TEMPLATES, "scripts/infra/manager-search-redis.sh"
                        "scripts/infra/manager-search-redis.yml")
 
 
-def check_redis_transition(root, old):
-    # SHA-256 of the ordered binary SHA-256 digests of the release inputs.
-    # Pin both sides so an unrelated Compose or ACL change still fails closed.
-    def fingerprint(directory, inputs):
-        result = hashlib.sha256()
-        for item in inputs:
-            checksum = digest(directory / item)
-            if directory == root:
-                require(old.get(item) == checksum, f"原站点文件变化 {item}")
-            result.update(bytes.fromhex(checksum))
-        return result.hexdigest()
+def template_fingerprint(directory, inputs, expected=None):
+    # SHA-256 of the ordered binary digests. Never accept an unverified source.
+    result = hashlib.sha256()
+    for item in inputs:
+        checksum = digest(directory / item)
+        if expected is not None:
+            require(expected.get(item) == checksum, f"原站点文件变化 {item}")
+        result.update(bytes.fromhex(checksum))
+    return result.hexdigest()
 
-    require(fingerprint(root, OLD_REDIS_TEMPLATES) ==
+
+def check_redis_transition(root, old):
+    require(template_fingerprint(root, OLD_REDIS_TEMPLATES, old) ==
             "5e38ef737a5a1e691fb3d817c713aaf518b93d61f4df49e85712e373d8f9ea23" and
-            fingerprint(Path("."), REDIS_TEMPLATES) ==
+            template_fingerprint(Path("."), REDIS_TEMPLATES) ==
             "887c0b4508e6f416cc0ccc3c13a91a35667908ad4211cb1af145621fc806aac4",
             "未核准的 Redis 部署模板变化")
 
@@ -1001,6 +982,61 @@ def retire_search_cache(project):
         path.write_bytes(b"".join(line for line in lines if line.partition(b"=")[0] not in obsolete))
 
 
+RUNTIME_TEMPLATES = (".env.example", "docker-compose.yml")
+OBSERVER_KEY = "LOG_OBSERVER_SERVICE_CLIENT_SECRET"
+WORKFLOW_KEY = "AI_WORKFLOW_SERVICE_CLIENT_SECRET"
+
+
+def inference_transition(root, old):
+    # 76b9bc601 -> optional AI workflow, private inference bucket and removal
+    # of the log observer credential from System. No other template drift.
+    before = template_fingerprint(root, RUNTIME_TEMPLATES, old)
+    after = template_fingerprint(Path("."), RUNTIME_TEMPLATES)
+    if before == after:
+        return False
+    require(before == "b6241dcf5615d8472bf9a203f6685d4e2972f15054abc9337d390ce11bc37370" and
+            after == "5a03d775df3d389d6cc5f442d93b25206c543d9d709413f9b0ed071836a4cef4",
+            "未核准的运行环境模板变化")
+    return True
+
+
+def adapt_inference(services, contract):
+    template = contract["services"]["monolith"]["environment"]
+    require(template.pop(OBSERVER_KEY, None) == "${LOG_OBSERVER_SERVICE_CLIENT_SECRET}"
+            and WORKFLOW_KEY not in template, "原单体服务契约不一致")
+    template[WORKFLOW_KEY] = "${AI_WORKFLOW_SERVICE_CLIENT_SECRET:-}"
+    for name in ("monolith", "system-backend"):
+        settings = services[name]["environment"]
+        require(OBSERVER_KEY in settings and WORKFLOW_KEY not in settings,
+                f"原服务环境不一致 {name}")
+        del settings[OBSERVER_KEY]
+        settings[WORKFLOW_KEY] = ""
+    env = services["monolith"]["environment"]
+    require(env.get("ADDP_INFRA_OBJECTSTORE_PROVIDER") == "minio" and
+            not env.get("ADDP_INFRA_OBJECTSTORE_BINDINGS"), "仅支持默认 MinIO 存储绑定升级")
+    changed = {"monolith", "system-backend"}
+    if "inference-backend" in services:
+        inference = services["inference-backend"]["environment"]
+        require("DEVELOP_URL" not in inference, "原 Inference 地址已自定义")
+        inference["DEVELOP_URL"] = "http://develop-backend:8185"
+        changed.add("inference-backend")
+    print("升级将创建独占私有桶 inference，已存在时中止。独立 AI Workflow 保持禁用")
+    return changed
+
+
+def create_inference_bucket():
+    # Never claim or change an existing bucket. The platform volume is already
+    # backed up. A collision must stop the upgrade before database migration.
+    run(*COMPOSE, "exec", "-T", "minio", "sh", "-ec", """
+        export MC_CONFIG_DIR=$(mktemp -d)
+        trap 'rm -rf "$MC_CONFIG_DIR"' EXIT
+        mc alias set local http://localhost:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD" >/dev/null
+        if mc stat local/inference >/dev/null 2>&1; then echo "inference 桶已存在，拒绝接管" >&2; exit 1; fi
+        mc mb local/inference
+        mc anonymous set private local/inference
+    """)
+
+
 def upgrade_plan(root, stack, env):
     original = checksums(root / "RELEASE.SHA256SUMS")
     for item in ("RELEASE.json", "SHA256SUMS"):
@@ -1028,15 +1064,18 @@ def upgrade_plan(root, stack, env):
     if merging:
         check_redis_transition(root, old)
         search_cache_container(stack["name"])
+    provision = not merging and inference_transition(root, old)
     for item in ("images.json", "compose.json", ".env.example", *(p for p in INPUTS if p.endswith(".yml"))):
         require(digest(root / item) == old[item], f"原站点文件变化 {item}")
-        if item not in ("images.json", "compose.json") and not (merging and item in REDIS_TEMPLATES):
+        if (item not in ("images.json", "compose.json") and not (merging and item in REDIS_TEMPLATES)
+                and not (provision and item in RUNTIME_TEMPLATES)):
             require(old[item] == digest(Path(item)), f"部署模板变化，需单独适配 {item}")
     def contract(path):
         model = json.loads(path.read_text())
         model["services"]["monolith"].pop("image")
         return model
     prior_contract = contract(root / "compose.json")
+    changed = adapt_inference(stack["services"], prior_contract) if provision else set()
     if merging:
         for key in SEARCH_ENDPOINT:
             prior_contract["services"]["monolith"]["environment"].pop(key)
@@ -1054,7 +1093,8 @@ def upgrade_plan(root, stack, env):
     previous = json.loads((root / "images.json").read_text())
     services = stack["services"]
     fixed = set(INFRA + COMPONENTS["cdc"])
-    changed = merge_search_cache(root, services, previous) if merging else set()
+    if merging:
+        changed = merge_search_cache(root, services, previous)
     check_upgrade_services(root, services, images, groups)
     for name, service in services.items():
         prior = previous[name]
@@ -1078,7 +1118,7 @@ def upgrade_plan(root, stack, env):
     stack["x-addp-package"] = digest(Path("SHA256SUMS"))
     print(f"{stack['name']} · {source.get('version', source['source_commit'][:12])} → {target['version']} · "
           f"{target['platform']} · 端口 {port} · 组件 {' '.join(groups)} · 独立扩展 {' '.join(extensions) or '无'}")
-    return groups, names, sorted(changed)
+    return groups, names, sorted(changed), provision
 
 
 def backup_site(root, stack, names, backup):
@@ -1249,7 +1289,7 @@ def upgrade_site(site, daemon, env, check_only):
         stack = json.loads((root / STACK).read_text())
         check_owner(stack)
         merging = SEARCH_CACHE in stack.get("services", {})
-        groups, names, changed = upgrade_plan(root, stack, env)
+        groups, names, changed, provision = upgrade_plan(root, stack, env)
         if check_only:
             print("升级预检通过，未修改站点")
             return
@@ -1286,6 +1326,8 @@ def upgrade_site(site, daemon, env, check_only):
             if changed:
                 run(*COMPOSE, "up", "--no-start", "--no-deps", "--force-recreate", *changed)
             up(*INFRA)
+            if provision:
+                create_inference_bucket()
             migrate(env, COMPOSE, ("system", "selected"))
             publish_modules(env, COMPOSE)
             switch(stack, "monolith")
@@ -1352,6 +1394,79 @@ def initialize_cdc(compose):
     run(*compose, "up", "-d", "--wait", "--wait-timeout", "180", "redpanda")
     run(*compose, "run", "--rm", "-T", "--no-deps", "redpanda-init")
     run(*compose, "up", "-d", "--wait", "--wait-timeout", "150", "kafka-connect")
+
+
+def check_mode(stack, target):
+    require(stack["x-addp-package"] == digest(Path("SHA256SUMS")), "请使用本站点的原始包")
+    sums = checksums(Path("SHA256SUMS"))
+    manifest = Path("images.json")
+    require(digest(manifest) == sums["images.json"], "镜像清单校验失败")
+    images = json.loads(manifest.read_text())
+    services = stack["services"]
+    check_service_selection(services, images, ("core", *stack["x-addp-components"]))
+    aliases = services["monolith"]["networks"]["isolated"]["aliases"]
+    expected = set(services) - {*INFRA, *INDEPENDENT, *COMPONENTS["cdc"], "nginx", "monolith"}
+    require(set(aliases) == expected and len(aliases) == len(expected), "单体与微服务清单不一致")
+    for name, service in services.items():
+        require(service["image"] == images[name], f"站点镜像配置不符 {name}")
+        for mount in service.get("volumes", []):
+            if mount["type"] == "bind":
+                path = Path(mount["source"])
+                require(path.is_relative_to(Path.cwd() / "scripts/infra") and path.is_file() and
+                        digest(path) == sums.get(str(path.relative_to(Path.cwd()))), f"挂载文件缺失或不符 {name}")
+    port = services["nginx"]["ports"][0]
+    require(port["host_ip"] == "127.0.0.1" and port["target"] == 80, "本站点只允许回环入口")
+    check_volumes(stack)
+    run(*COMPOSE, "config", "--quiet")
+    selected = set(services) - {"redpanda-init"} - (set(aliases) if target == "monolith" else {"monolith"})
+    try:
+        run("docker", "image", "inspect", *sorted({images[name] for name in selected}), stdout=subprocess.DEVNULL)
+    except subprocess.CalledProcessError:
+        raise SystemExit("目标镜像检查失败，未切换。请核对 Docker 和原发行包所选镜像。") from None
+    rows = site_rows(stack)
+    require(len({row["name"] for row in rows}) == len(rows), "发现重复服务，请核查站点容器")
+    for row in rows:
+        if row["name"] in selected:
+            require(row["image"] == images[row["name"]], f"已有容器镜像不匹配 {row['name']}")
+    report = diagnosis(stack, rows)
+    current = report["mode"]
+    print(f"站点 {stack['name']} · {current} → {target} · 回环端口 {report['port']}", flush=True)
+    if current == "stopped":
+        check_port(int(report["port"]))
+    else:
+        require(report["ok"], "当前站点未完全就绪，已阻止切换。请用 ./addp diagnose 排查，"
+                              "必要时停稳任务后执行 ./addp stop，再启动原模式。")
+    return current
+
+
+def change_mode(stack, target, check_only, interactive):
+    current = check_mode(stack, target)
+    if check_only:
+        print("预检通过，未修改站点。切换前请暂停提交并结束在途任务，入口会短暂不可用。")
+        return
+    if current == target:
+        print("已处于目标模式，服务和入口正常，无需切换。")
+        return
+    if interactive:
+        confirm(f"启动 {target}" if current == "stopped" else
+                f"切换到 {target}，入口会短暂不可用，请先暂停提交并结束在途任务")
+        check_owner(stack)
+        require(check_mode(stack, target) == current, "确认期间站点模式变化，请重新检查")
+    if current != "stopped":
+        print("正在切换，请保持任务暂停，入口会短暂不可用。", flush=True)
+    try:
+        switch(stack, target)
+        report = site_report(stack)
+        require(report["mode"] == target and report["ok"], "目标模式、服务健康或回环入口检查失败")
+    except (subprocess.CalledProcessError, OSError, ValueError, KeyError, SystemExit, KeyboardInterrupt) as error:
+        recovery = target if current == "stopped" else current
+        print(f"未确认 {target} 就绪。请保持任务暂停，执行 ./addp diagnose 并保留日志。"
+              f"排除故障并确认任务已结束后，必要时执行 ./addp stop，再执行 ./addp {recovery}。"
+              "不要删除卷、重新安装或使用升级恢复命令。", file=sys.stderr)
+        if isinstance(error, KeyboardInterrupt):
+            raise SystemExit(130) from None
+        raise
+    print(f"{target} 已就绪，回环入口 http://127.0.0.1:{report['port']}。请复核业务后恢复提交。")
 
 
 def switch(stack, mode):
@@ -1436,7 +1551,7 @@ def diagnosis(stack, rows):
             "port": port, "bound": bound, "ready": reachable, "services": details, "ok": ok}
 
 
-def site_report(stack):
+def site_rows(stack, *, history=False):
     ids = output("docker", "ps", "-aq", "--no-trunc", "--filter", f"label={LABEL}={stack['name']}").split()
     # Only request operational fields. Neither configuration nor probe logs belong in a report.
     template = ('{"name":{{json (index .Config.Labels "com.docker.compose.service")}},'
@@ -1444,8 +1559,95 @@ def site_report(stack):
                 '"health":{{if .State.Health}}{{json .State.Health.Status}}{{else}}"none"{{end}},'
                 '"restarts":{{.RestartCount}},"oom":{{.State.OOMKilled}},"exit":{{.State.ExitCode}},'
                 '"ports":{{json .NetworkSettings.Ports}}}')
+    if history:
+        # Project only probe times and exit codes. Never ask Docker for Output.
+        template = ('{"id":{{json .ID}},"probes":[{{if .State.Health}}'
+                    '{{range $i,$v := .State.Health.Log}}{{if $i}},{{end}}'
+                    '{"end":{{json $v.End}},"exit":{{json $v.ExitCode}}}{{end}}{{end}}],'
+                    + template[1:])
     rows = output("docker", "inspect", "--type", "container", "--format", template, *ids) if ids else ""
-    return diagnosis(stack, [json.loads(line) for line in rows.splitlines()])
+    return [json.loads(line) for line in rows.splitlines()]
+
+
+def site_report(stack):
+    return diagnosis(stack, site_rows(stack))
+
+
+def resource_snapshot(containers):
+    cpus, memory, root = output("docker", "info", "--format",
+                                "{{.NCPU}} {{.MemTotal}} {{.DockerRootDir}}").split(maxsplit=2)
+    result = {"cpus": int(cpus), "memory_bytes": int(memory), "usage": {}, "missing_usage": [],
+              "site_free_bytes": shutil.disk_usage(".").free, "docker_free_bytes": shutil.disk_usage(root).free}
+    if not containers:  # docker stats without IDs would include unrelated containers.
+        return result
+    try:
+        stats = output("docker", "stats", "--no-stream", "--no-trunc", "--format",
+                       "{{.ID}} {{.CPUPerc}} {{.MemPerc}}", *containers, timeout=15, stderr=subprocess.DEVNULL)
+        for line in stats.splitlines():
+            fields = line.split()
+            if len(fields) != 3 or fields[0] not in containers:
+                continue
+            identifier, cpu, mem = fields
+            if all(re.fullmatch(r"[0-9]+(?:[.][0-9]+)?%", v) for v in (cpu, mem)):
+                result["usage"][containers[identifier]] = {"cpu_pct": float(cpu[:-1]), "memory_pct": float(mem[:-1])}
+    except subprocess.SubprocessError:
+        pass  # Report unavailable samples below, never substitute zero.
+    result["missing_usage"] = sorted(set(containers.values()) - result["usage"].keys())
+    return result
+
+
+def diagnostic_bundle(stack):
+    # Use the installed package as the vocabulary, never free-form labels or site configuration.
+    require(stack.get("x-addp-package") == digest(Path("SHA256SUMS")), "站点与诊断清单不匹配")
+    sums = checksums(Path("SHA256SUMS"))
+    for name in ("images.json", "site-version.json"):
+        require(digest(Path(name)) == sums[name], "诊断清单校验失败")
+    version = json.loads(Path("site-version.json").read_text())
+    require(version["platform"] in ("linux/arm64", "linux/amd64") and
+            re.fullmatch(r"[a-f0-9]{40}", version["source_commit"]) and
+            re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", version["version"]), "发行版本信息异常")
+    components = stack["x-addp-components"]
+    require(set(components) <= COMPONENTS.keys(), "未知站点组件")
+    check_service_selection(stack["services"], json.loads(Path("images.json").read_text()), ("core", *components))
+    rows = site_rows(stack, history=True)
+    report = diagnosis(stack, rows)
+    require(len({row["name"] for row in rows}) == len(rows), "发现重复服务，请核查站点容器")
+    services = report["services"]
+    containers = {}
+    for row in rows:
+        name = row["name"]
+        if name not in services:
+            continue
+        item = services[name]
+        require(item["status"] in ("created", "running", "paused", "restarting", "removing", "exited", "dead")
+                and item["health"] in ("starting", "healthy", "unhealthy", "none")
+                and type(item["oom"]) is bool and type(item["exit"]) is int and type(item["restarts"]) is int,
+                "容器诊断字段异常")
+        item["probes"] = [{"end": datetime.fromisoformat(probe["end"]).isoformat(), "exit": int(probe["exit"])}
+                          for probe in row["probes"]]
+        if item["status"] == "running":
+            containers[row["id"]] = name
+    snapshot = {
+        "captured_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "release": {key: version[key] for key in ("platform", "source_commit", "version")},
+        "site": {key: report[key] for key in ("mode", "ok", "components", "bound", "ready", "services")},
+        "upgrade_pending": (STATE / "upgrade-pending").exists(),
+        "installed_extensions": [name for name in EXTENSIONS if (STATE / "extensions" / name / "stack.json").is_file()],
+        "resources": resource_snapshot(containers),
+    }
+    payload = gzip.compress(json.dumps(snapshot, ensure_ascii=False, indent=2).encode())
+    stream = tempfile.NamedTemporaryFile(dir=".", prefix="addp-diagnose-", suffix=".json.gz", delete=False)
+    path = Path(stream.name)
+    try:
+        with stream:
+            stream.write(payload)
+    except (OSError, KeyboardInterrupt):
+        path.unlink()
+        raise
+    print(f"已生成 {path.name}，请先核对内容再按需提供。")
+    if not report["ok"]:
+        print("站点未就绪，请执行 ./addp diagnose 查看详情。", file=sys.stderr)
+        raise SystemExit(1)
 
 
 def diagnose(stack, as_json):
@@ -1492,6 +1694,66 @@ def bootstrap(stack, env, manifest=None):
     run(*command, env={**env, **settings})
 
 
+def menu():
+    require(sys.stdin.isatty() and sys.stdout.isatty(), "运维菜单需要交互式终端，脚本请指定子命令。")
+    actions = {"1": ("版本信息", ["version"])}
+    pending = (STATE / "upgrade-pending").exists()
+    if STATE.exists():
+        actions.update({
+            "2": ("服务状态", ["status"]),
+            "3": ("基础诊断", ["diagnose"]),
+            "4": ("停止本站点（独立扩展保持原状）", ["stop"]),
+        })
+        if pending:
+            print("上次升级未完成。请先停稳站点和扩展，核对本次备份。")
+            actions["7"] = ("停止独立扩展", ["extension"])
+            actions["9"] = ("恢复失败升级前的站点", ["restore", "--backup"])
+        else:
+            actions.update({
+                "5": ("启动或切换到单体", ["monolith"]),
+                "6": ("启动或切换到微服务", ["microservices"]),
+                "7": ("管理独立扩展", ["extension"]),
+            })
+            print("升级请从新版解包目录进入菜单。")
+        actions["10"] = ("导出脱敏诊断包", ["diagnose", "--bundle"])
+    else:
+        actions["2"] = ("安装向导", ["wizard"])
+        actions["8"] = ("升级已停止的旧站点", ["upgrade", "--site"])
+    print("ADDP 运维菜单 · 每次执行一项 · q 退出")
+    for key, (label, _) in actions.items():
+        print(key, label)
+    while (choice := ask("选择操作：")) not in actions:
+        print("请按菜单编号选择。")
+    label, argv = actions[choice]
+    command = argv[0]
+    if command in ("upgrade", "restore"):
+        prompt = "旧站点目录" if command == "upgrade" else "本次升级备份目录"
+        path = ask(prompt + "：", keep_case=True)
+        require(path, "目录不能为空")
+        argv.append(path)
+        if ask("先做只读预检。通过后是否进入执行确认？[y/N]：") != "y":
+            argv.append("--check")
+    elif command == "extension":
+        name = ask("扩展（" + " / ".join(EXTENSIONS) + "）：")
+        action = "stop" if pending else ask("操作（install / start / stop / status）：")
+        require(name in EXTENSIONS and action in ("install", "start", "stop", "status"), "未知扩展或操作")
+        argv.extend([name, action])
+        if action != "status":
+            confirm(f"{name} {action}")
+    elif command in ("monolith", "microservices"):
+        if ask("默认只预检。通过后是否进入执行确认？[y/N]：") != "y":
+            argv.append("--check")
+    elif command == "stop":
+        confirm(label + "，请先结束在途任务")
+    return argv
+
+
+def confirm(message):
+    if ask(message + "。确认执行？[y/N]：") != "y":
+        print("已取消，未执行变更。")
+        raise SystemExit(0)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -1517,7 +1779,9 @@ def main():
         command.add_argument("--project", default="addp-mono-" + secrets.token_hex(8))
         command.add_argument("--database", choices=("addp", "addp_test"), default="addp")
     diag = commands.add_parser("diagnose", help="只读检查站点和回环入口")
-    diag.add_argument("--json", action="store_true", help="输出结构化诊断结果")
+    formats = diag.add_mutually_exclusive_group()
+    formats.add_argument("--bundle", action="store_true", help="在站点目录导出脱敏诊断包，包含探针时间和退出码")
+    formats.add_argument("--json", action="store_true", help="输出结构化诊断结果")
     add = commands.add_parser("add", help="Add components to a stopped site")
     add.add_argument("components", choices=tuple(COMPONENTS), nargs="+")
     commands.add_parser("iam-prepare")
@@ -1529,9 +1793,15 @@ def main():
     ext = commands.add_parser("extension", help="单独安装和管理计算运行时或 Business")
     ext.add_argument("name", choices=tuple(EXTENSIONS))
     ext.add_argument("action", choices=("install", "start", "stop", "status"))
-    for name in ("monolith", "microservices", "stop", "status"):
+    commands.add_parser("menu", help="交互式运维菜单")
+    for name in ("stop", "status"):
         commands.add_parser(name)
+    for name in ("monolith", "microservices"):
+        commands.add_parser(name).add_argument("--check", action="store_true", help="只预检，不切换")
     args = parser.parse_args()
+    interactive = args.command == "menu"
+    if interactive:
+        args = parser.parse_args(menu())
     if args.command == "wizard":
         require(sys.stdin.isatty() and sys.stdout.isatty(), "安装向导需要交互式终端，自动部署请使用 install。")
     require(sys.version_info >= (3, 11), "需要 Python 3.11 或更高版本")
@@ -1557,15 +1827,26 @@ def main():
     sys.path.insert(0, str(Path.cwd()))
     require(Path("images.json").is_file(), "请从解包后的站点目录执行，缺少 images.json。")
     with Path("images.json").open() as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit("站点正在执行其他操作，请等待完成后再试。") from None
         daemon = output("docker", "info", "--format", "{{.ID}}")
         if args.command == "upgrade":
+            if interactive and not args.check:
+                upgrade_site(args.site, daemon, env, True)
+                confirm(f"升级 {args.site}，将替换原站点并迁移数据库")
             return upgrade_site(args.site, daemon, env, args.check)
         if args.command == "restore":
             require(not STATE.is_symlink() and (STATE / "engine").read_text() == daemon, "站点引擎不匹配")
+            if interactive and not args.check:
+                restore_site(args.backup, daemon, True)
+                confirm(f"从 {args.backup} 恢复，将覆盖本次升级的全部平台卷和状态")
             return restore_site(args.backup, daemon, args.check)
         if (STATE / "upgrade-pending").exists():
-            require(args.command in ("stop", "status", "diagnose"), "上次升级未完成，禁止启动，请核对备份及迁移状态")
+            require(args.command in ("stop", "status", "diagnose", "version") or
+                    (args.command == "extension" and args.action in ("status", "stop")),
+                    "上次升级未完成，禁止启动，请核对备份及迁移状态")
         if args.command == "preflight":
             return install(args, env, daemon)
         if args.command in ("install", "wizard"):
@@ -1582,7 +1863,11 @@ def main():
         elif args.command == "version":
             show_version(args, stack)
         elif args.command == "diagnose":
+            if args.bundle:
+                return diagnostic_bundle(stack)
             diagnose(stack, args.json)
+        elif args.command in ("monolith", "microservices"):
+            change_mode(stack, args.command, args.check, interactive)
         elif args.command == "status":
             print("Components:", "core", *stack["x-addp-components"], flush=True)
             run(*COMPOSE, "ps", "-a")
@@ -1607,6 +1892,8 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except KeyboardInterrupt:
+        raise SystemExit(130) from None
     except (OSError, ValueError, tarfile.TarError, KeyError) as error:
         raise SystemExit(str(error)) from None
     except subprocess.CalledProcessError as error:

@@ -124,6 +124,7 @@ import {
   resourceBindingNameParam,
   resourceBindingTargetExtension
 } from '@/utils/workflowResourceBindings'
+import { profileField, semanticSelection } from './useSemanticWorkflow'
 import { workflowExternalParameterSummaries } from '@/utils/workflowParameterPresentation'
 import {
   WORKFLOW_EDGE_TYPE,
@@ -155,6 +156,7 @@ const props = defineProps({
     default: () => ({})
   },
   viewportStorageKey: { type: String, default: '' },
+  semanticCatalog: { type: Object, default: null },
   resourceEnginesById: {
     type: Object,
     default: () => ({})
@@ -320,13 +322,13 @@ watch(() => props.operators, () => {
 
 watch(() => props.validationIssues, applyValidationStates, { deep: true })
 
-watch([() => props.resourceEnginesById, locale], () => {
+watch([() => props.resourceEnginesById, () => props.semanticCatalog, locale], () => {
   if (!graph.value) return
   graph.value.getNodes().forEach(node => {
     const model = node.getModel()
     graph.value.updateItem(node, {
       ...model,
-      parameterSummaries: externalParameterSummaries(model.publicParameters, model.params)
+      parameterSummaries: externalParameterSummaries(model.publicParameters, model.params, model.operator)
     })
   })
   graph.value.refreshPositions()
@@ -553,7 +555,7 @@ function buildNodeModel(operator, id, point = null, params = null) {
     operator: operator.name,
     params: nodeParams,
     publicParameters: operator.public_parameters || [],
-    parameterSummaries: externalParameterSummaries(operator.public_parameters || [], nodeParams),
+    parameterSummaries: externalParameterSummaries(operator.public_parameters || [], nodeParams, operator.name),
     inputPorts,
     outputPorts,
     ...(point ? { x: point.x, y: point.y } : {})
@@ -716,9 +718,15 @@ function emitWorkflow() {
 function updateNodeParams(nodeId, params, publicParameters = null) {
   const node = graph.value?.findById(nodeId)
   if (!node) return
-  const model = { ...node.getModel(), params: { ...params } }
+  const current = node.getModel()
+  const model = { ...current, params: { ...params } }
   if (Array.isArray(publicParameters)) model.publicParameters = publicParameters
-  model.parameterSummaries = externalParameterSummaries(model.publicParameters, model.params)
+  // G6 merges nested objects. Remove cleared form fields before that merge,
+  // leaving values outside this panel's parameter schema untouched.
+  for (const { name } of model.publicParameters) {
+    if (!Object.hasOwn(params, name)) delete current.params[name]
+  }
+  model.parameterSummaries = externalParameterSummaries(model.publicParameters, model.params, model.operator)
   graph.value.updateItem(node, model)
   graph.value.refreshPositions()
   recordHistory({ mergeKey: `params:${nodeId}` })
@@ -1002,13 +1010,25 @@ function nodeViewModel(model) {
   }
 }
 
-function externalParameterSummaries(parameters, params) {
-  return workflowExternalParameterSummaries(
+function externalParameterSummaries(parameters, params, operator) {
+  const summaries = workflowExternalParameterSummaries(
     parameters,
     params,
     props.resourceEnginesById,
     { emptyLabel: t('develop.workflow.notConfigured'), t }
   )
+  if (props.semanticCatalog) {
+    for (const summary of summaries) {
+      if (summary.key === 'model_profile_id' && summary.configured) {
+        const { selected, problem } = semanticSelection(props.semanticCatalog, operator, params.model_profile_id)
+        summary.value = selected?.name || t(`develop.semantic.${problem}`)
+      }
+      if (['model_profile_id', 'threshold', 'scale'].includes(summary.key)) {
+        summary.label = t(`develop.semantic.${profileField(operator, summary.key)}`)
+      }
+    }
+  }
+  return summaries
 }
 
 function inputConnectionsForNode(nodeId) {

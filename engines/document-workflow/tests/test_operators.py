@@ -18,6 +18,25 @@ from operators import CommandResult, ConverterError, converter_status, invoke_op
 from workflow_operator_contract import assert_operator_metadata_contract
 
 
+def test_version_probe_excludes_machine_credentials(tmp_path, monkeypatch):
+    monkeypatch.setenv("DOCUMENT_WORKFLOW_SERVICE_CLIENT_SECRET", "marker")
+    tool = tmp_path / "version"
+    tool.write_text("#!/bin/sh\ntest -z ${DOCUMENT_WORKFLOW_SERVICE_CLIENT_SECRET+x} && echo fixture\n")
+    tool.chmod(0o700)
+    assert converter_status({"DOCUMENT_LIBREOFFICE_BIN": str(tool)})["version"] == "fixture"
+
+
+def test_converter_environment_excludes_machine_credentials(tmp_path, monkeypatch):
+    monkeypatch.setenv("DOCUMENT_WORKFLOW_SERVICE_CLIENT_SECRET", "marker")
+    monkeypatch.setenv("Future_Service_Client_Secret", "marker")
+    monkeypatch.setenv("ADDP_TEST_NATIVE_PATH", str(tmp_path))
+    command = [sys.executable, "-I", "-S", "-c",
+               "import os; assert not any(k.upper().endswith('_SERVICE_CLIENT_SECRET') for k in os.environ); "
+               "print(os.environ['ADDP_TEST_NATIVE_PATH'])"]
+    result = operators._run_executable(command, runner=None, timeout_seconds=10, work_dir=tmp_path, env={"extra_Service_Client_Secret": "marker"})
+    assert result.returncode == 0 and result.stdout.strip() == str(tmp_path)
+
+
 def mounted_plan(source: Path, target: Path, source_format: str = "pptx"):
     return {
         "schema_version": "addp.workflow.access-plan/v1",

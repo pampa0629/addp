@@ -1929,7 +1929,7 @@ class TransferRelationalSQLETLOnlineTest(unittest.TestCase):
     def test_mongodb_source_grant_revokes_on_success_failure_and_unknown_issuance(self):
         source = {"id": 20, "node_id": 19, "engine_id": 4, "full_name": ONLINE.MONGODB_SOURCE,
                   "item_type": "collection", "fingerprint": "source-fingerprint"}
-        for failure in (None, "scenario", "issuance", "target-issuance", "identity", "cleanup"):
+        for failure in (None, "scenario", "issuance", "target-issuance", "identity", "wrong-preview", "cleanup"):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
                 identifier = str(uuid.uuid4())
                 target_grant = str(uuid.uuid4())
@@ -1960,7 +1960,18 @@ class TransferRelationalSQLETLOnlineTest(unittest.TestCase):
                 ods_paths = {ONLINE.fixture_table_catalog_route(3, ONLINE.MONGODB_TARGET): (404,), ONLINE.fixture_table_preview_route(ods_locator): (403,)}
                 ods_revocation_checks = []
                 metadata_statuses = []
+                preview_statuses = []
+                source_preview = ONLINE.fixture_table_preview_route("addp://engine/4/path/transfer_fixture/activities?type=collection&item_id=20")
                 def request(method, path, expected, body=None):
+                    if path == source_preview:
+                        status = 200 if visible else 403
+                        self.assertEqual((method, expected), ("GET", (status,)))
+                        preview_statuses.append(status)
+                        rows = [{"_id": "activity-2", "status": "inactive"}, {"_id": "activity-1", "status": "active"},
+                                {"_id": "activity-3", "status": "active"}]
+                        if failure == "wrong-preview":
+                            rows[0]["status"] = "active"
+                        return SimpleNamespace(payload={"preview_type": "table", "data": {"rows": rows}} if visible else {})
                     if path == route:
                         status = 200 if visible else 404
                         self.assertEqual((method, expected), ("GET", (status,)))
@@ -1980,6 +1991,7 @@ class TransferRelationalSQLETLOnlineTest(unittest.TestCase):
                        "ADDP_ONLINE_ARTIFACT_DIR": directory, "ADDP_ONLINE_TEST_RUN_ID": "test-run"}
                 with patch.dict(os.environ, env), patch.object(ONLINE, "import_module") as hosted, patch.object(ONLINE, "TransferScenarioReadGrants", return_value=lifecycle) as factory, patch.object(
                         ONLINE, "wait_for_scan", return_value="scan-id") as scan, patch.object(
+                        ONLINE, "read_scanned_fixture_item", return_value=source) as scanned, patch.object(
                         ONLINE.REGISTRATION, "read_exact_record_authorization_facts",
                         return_value={"item_fingerprint": source["fingerprint"]}) as facts, patch.object(
                         ONLINE, "verify_unreadable_source_execution", return_value=rejected) as denied, patch(
@@ -2006,6 +2018,7 @@ class TransferRelationalSQLETLOnlineTest(unittest.TestCase):
                     else:
                         message = {"scenario": "later scenario failed", "issuance": "issuance response lost", "target-issuance": "ODS issuance response lost",
                                    "identity": "MongoDB source Grant and visible DataItem identity differ",
+                                   "wrong-preview": "MongoDB Manager preview differs",
                                    "cleanup": "primary scenario failed"}[failure]
                         with self.assertRaisesRegex(ONLINE.SuiteError, message):
                             run()
@@ -2017,7 +2030,15 @@ class TransferRelationalSQLETLOnlineTest(unittest.TestCase):
                     lifecycle.cleanup.assert_called_once()
                     proof = json.loads((Path(directory) / "mongodb-source-access.json").read_text())
                     self.assertEqual(proof["grant_request_ids"], [identifier])
+                    scanned.assert_called_once_with(2, 4, "scan-id", ONLINE.MONGODB_SOURCE)
+                    self.assertTrue(proof["preview_denied_before_grant"])
+                    expected_preview = [403] if failure in ("identity", "issuance") else [403, 200]
+                    if failure != "cleanup":
+                        expected_preview.append(403)
+                        self.assertTrue(proof["preview_denied_after_revoke"])
+                    self.assertEqual(preview_statuses, expected_preview)
                     if failure in (None, "scenario", "target-issuance"):
+                        self.assertEqual(proof["preview_rows_verified"], 3)
                         ods = proof["ods_target_access"]
                         self.assertEqual(ods["grant_request_id"], target_grant)
                         self.assertEqual(ods["grant_revoked"], failure != "target-issuance")
@@ -2037,7 +2058,7 @@ class TransferRelationalSQLETLOnlineTest(unittest.TestCase):
                 if failure == "issuance":
                     denied.assert_not_called()
 
-    def test_mongodb_read_observation_uses_preview_for_grant_and_revoke(self):
+    def test_mongodb_read_observation_uses_system_for_grant_and_revoke(self):
         grants = ONLINE.TransferScenarioReadGrants.__new__(ONLINE.TransferScenarioReadGrants)
         grants.consumer = Mock()
         target = grants.target(4, "transfer_fixture", "activities", "collection")

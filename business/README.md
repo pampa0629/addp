@@ -20,19 +20,48 @@ bash business/scripts/restart.sh -rustfs
 
 ## Business 存储引擎的数据授权接入顺序
 
-按 Business 独立部署的存储实例核对。SuperMap SDX+ 与普通 PostgreSQL 分列，两者共用 PostgreSQL 节点授权模型。Polaris 按 Iceberg REST Catalog 计一项。Spark、Trino 和 DuckDB 是计算或查询入口，Kafka 的 Redpanda 实例、HDFS 与 TiDB 的多个进程各按一个存储引擎计。单项授权、持续节点授权、消费入口核权分别核对。节点授权的范围和期限见[授权上下文规范](../docs/spec/addp授权上下文规范.md)。
+按 [Business 部署](docker-compose.yml) 的独立存储实例统计。SuperMap SDX+ 与普通 PostgreSQL 分列，Polaris 按 Iceberg REST Catalog 计一项。Kafka 的 Redpanda 实例、HDFS 与 TiDB 的多个进程各计一项。Spark、Trino、DuckDB 属于消费入口。
 
-| 接入进度 | 存储引擎 | 先验证的读取范围 |
-| --- | --- | --- |
-| 已接入持续节点授权（19 种引擎类型） | PostgreSQL、GaussDB、HighGo、openGauss、Oracle、达梦、MySQL、TiDB、OceanBase、StarRocks、Doris、ClickHouse、MongoDB、Elasticsearch、NFS、FTP、HDFS、MinIO、RustFS | 关系库的 schema 或 database、文件目录、对象 bucket／prefix，以及递归根。具体读能力随正式接入的格式和入口确定。HDFS 限已扫描的 CSV、JSON、Parquet 单文件，Manager 和 Spark 工作流的跨服务验收另计 |
-| 复用 PostgreSQL 节点授权 | SuperMap SDX+ for PostgreSQL | Manager 按 schema 或递归根核对点、线、面和网络。网络主项与其当前专属结点共用一个 DataItem，结点物理表不单独开放 |
-| 已接入逻辑表及持续节点授权 | Apache Polaris（Iceberg REST Catalog） | 精确授权绑定表 UUID。直属或递归 namespace、递归根按当前逻辑表核权。[固定主线跨服务验收](https://github.com/pampa0629/addp/actions/runs/49456014305/job/152241108900)已核对 Manager、DuckDB、Spark 读取及撤权、到期和底层存储隔离 |
-| 待持证实库验证 | KingbaseES | 核对插件目录、扫描登记的节点和普通表读取，再验收持续授权 |
-| 后续待接入（4 类） | Neo4j、FalkorDB、Redis、Kafka | 从现有图、键空间或 Topic 的 DataItem 身份及消费入口开始，先验证真实可授权范围，再验节点继承 |
+截至 2026-12-18，26 项中有 22 项接入内容读取的精确 DataItem 和递归根授权，其中 20 项还有可授权的中间节点。依据为 [DataItem 边界](../common/dataitem/authorizationfacts/facts.go)、[节点模型](../common/dataitem/authorizationfacts/node_identity.go)和 [System 节点回归](../system/backend/internal/engineaccess/node_grant_postgres_test.go)。这里只统计 `read`。元数据可见、字段脱敏、新建权限都不能证明具备内容读取权。
 
-每类使用隔离账号核对有效节点下现有项、以后新增项、范围外拒绝、撤权及清理。对已经提供内容读取的入口，记录成功读取和拒绝时的源端观测。详细用例和运行结果分别维护在[测试与验收规范](../docs/spec/addp测试与验收规范.md)所指的场景和证据页。
+前三个授权列表示可裁决范围。整引擎仅覆盖本引擎中已登记、能证明当前身份且允许继承的项，包括后来新增的项。表中“无此层”表示插件根下直接挂 DataItem。“用例”表示已核对验收脚本，“待核”表示本次未取得对应的完整消费证据。实测仅限所列版本、入口及场景。链接指向历史作业，不能代替后续变更的回归。
 
-Business MySQL、TiDB、OceanBase（MySQL 模式）、StarRocks、Doris 和 ClickHouse 的 database 节点使用 Catalog 的 `term=database, kind=namespace`。平台库只保存与校验路径形态，System 在签发前按引擎插件目录模型和 Meta 节点事实核对。接入验收应在两个 database 建同名普通表，仅给其中一个 database 授权，并在授权后新建一张表。分别核对可读、同名表拒绝和撤权；整引擎授权另用递归根节点验收。
+| 存储 | 精确 DataItem | 中间节点 | 整引擎 | 消费验证及缺口 |
+| --- | --- | --- | --- | --- |
+| PostgreSQL | 普通表 | schema | 支持 | [普通用户 Hosted](https://github.com/pampa0629/addp/actions/runs/43585448120/job/132418853964) 84 项及两段浏览器检查通过，含根授权新增、撤根保留独立项、自然到期。[Transfer 撤权](https://github.com/pampa0629/addp/actions/runs/47665176674/job/146131412550)另验 |
+| SuperMap SDX+ for PostgreSQL | 矢量、网络主项 | schema | 支持 | 本机持证隔离 `5d83215bc`，Manager 预览弧段及专属结点、新增点线、跨 schema、撤权和到期均通过。专属结点不单独授权，独立业务表另外核权 |
+| GaussDB | 普通表 | schema | 支持 | [Manager 和 Develop 实测](https://github.com/pampa0629/addp/actions/runs/46351546060/job/141626015565)，节点新表、越界 JOIN、撤权为 1／0／0。根到期待核 |
+| HighGo | 普通表 | schema | 支持 | [Develop 逐表](https://github.com/pampa0629/addp/actions/runs/46159748007/job/141024213010) 1／0／0 通过，待补跨服务节点和根生命周期 |
+| openGauss | 普通表 | schema | 支持 | [Develop 节点及根](https://github.com/pampa0629/addp/actions/runs/46808831455/job/143213594615) 8 个执行 ID，含已有、新增、越界、撤权、到期，精确项回归通过 |
+| Oracle | 普通表 | schema | 支持 | [Develop 完整验收](https://github.com/pampa0629/addp/actions/runs/47047240122/job/144049980075) 12 个执行 ID，含 MDSYS 转换、schema 和根授权，撤权及到期通过 |
+| 达梦 DM8 | 普通表 | schema | 支持 | [本机 ARM64 Docker](../docs/spec/testing/scenarios/关系型引擎消费验收.md) 11 次 Develop 执行通过，持证 Runner 正式验收待办 |
+| MySQL | 普通表 | database | 支持 | [Develop 节点实测](https://github.com/pampa0629/addp/actions/runs/45680884129/job/139440812977) 1／1／0／0／0。根新增库和到期待核 |
+| TiDB | 普通表 | database | 支持 | [Develop 节点及 Transfer 复验](https://github.com/pampa0629/addp/actions/runs/45916232864/job/140236018873)通过，保留[原 Transfer 首败](https://github.com/pampa0629/addp/actions/runs/45855009510/job/140030982570)。根到期待核 |
+| OceanBase | MySQL 模式普通表 | database | 支持 | [节点五项和 5／2／0 消费](https://github.com/pampa0629/addp/actions/runs/45985596821/job/140460286309)通过。根到期待核 |
+| StarRocks | default_catalog 内部普通表 | database | 支持 | [Develop 节点及根](https://github.com/pampa0629/addp/actions/runs/46827923511/job/143277532136) 8 个执行 ID，4 次获权各 1 次业务读取，4 次拒绝均为 0 |
+| Doris | internal 内部普通表 | database | 支持 | [Develop 逐表、节点及根](https://github.com/pampa0629/addp/actions/runs/46849778011/job/143351225543) 11 个执行 ID，含撤权和到期，源端审计通过 |
+| ClickHouse | 本地普通 MergeTree | database | 支持 | [Develop 逐表、节点及根](https://github.com/pampa0629/addp/actions/runs/46912836814/job/143572656568) 11 个执行 ID，5 次获权各 1 次业务读取，6 次拒绝均为 0 |
+| MongoDB | collection | database | 支持 | [Transfer 精确集合及 Manager 预览用例](../scripts/test/transfer-relational-sql-etl-online.py)，节点新增、同名越界、根到期待补跨服务验收 |
+| NFS | 已接入格式的文件或整项 | 目录 | 支持 | [Manager 根授权](https://github.com/pampa0629/addp/actions/runs/43653084890/job/132625614596)含新增 FileGDB、撤根保留独立项、到期拒读。KML、KMZ、NetCDF 内容限精确项，目录仅提供导航 |
+| FTP | 已核定的模型及依赖 | 目录 | 支持 | [Manager 目录下载](https://github.com/pampa0629/addp/actions/runs/45536401041/job/138943956037) 8 种模型及[新增 GLB](https://github.com/pampa0629/addp/actions/runs/45530754236/job/138925166036)撤权后零传输。未计 CSV、JSON、Parquet 原件，根到期待核 |
+| MinIO | 已核定对象、整项 Parquet | bucket、prefix | 支持 | [Manager 与授权页面](https://github.com/pampa0629/addp/actions/runs/43699538246/job/132767438552)节点、根及撤权通过。多分片 Parquet 整表另验 |
+| RustFS | 已核定对象及组成 | bucket、prefix | 支持 | [Manager 与 Transfer 用例](../scripts/test/transfer-relational-sql-etl-online.py)含 prefix 新增、同级拒读和撤权。根到期待核，不沿用 MinIO 整表结论 |
+| HDFS | CSV、JSON、Parquet 单文件 | 目录 | 支持 | [Manager 和 Spark 实测](https://github.com/pampa0629/addp/actions/runs/49762888625/job/153301982687)含成果预览、撤权及清理。待补目录和根的跨服务生命周期 |
+| Polaris / Iceberg REST | 逻辑表 UUID | namespace 直属或递归 | 支持 | [Manager、DuckDB、Spark 实测](https://github.com/pampa0629/addp/actions/runs/49456014305/job/152241108900)含撤权、到期、底层对象隔离和清理 |
+| Elasticsearch | 普通索引 | 无此层 | 支持 | [Manager、Develop、Spark 实测](https://github.com/pampa0629/addp/actions/runs/50082773934/job/154407756660)。Manager 与 Develop 核已有及新增索引、撤权和到期，排除隐藏、系统索引和别名 |
+| Redis | 连接指定逻辑库的唯一 keyspace | 无此层 | 支持 | [Manager 列表、游标与详情](../manager/backend/internal/api/preview_redis_source_test.go)和两种平台库的授权回归已核。[普通用户精确读取与撤权用例](../scripts/test/redis-consumer-flow-online.py)待 Hosted，根授权与自然到期待补跨服务验证 |
+| KingbaseES | 未确认 | 未接入 | 未接入 | 待持证 Linux x86_64 实库先验普通表与 JOIN，不能从 PG 协议推定 |
+| Neo4j | graph 仅元数据边界 | database 未接入 | 未接入 | 图样本和查询的来源集合待核 |
+| FalkorDB | graph 仅元数据边界 | 无此层 | 未接入 | 待核独立业务图的样本和查询，不引用 Infra 图服务结果 |
+| Kafka | topic 仅元数据边界 | 无此层 | 未接入 | 待核消息预览及实际消费范围 |
+
+补验优先顺序如下。
+
+1. 先核已有内容消费的入口。MongoDB 和 Redis 补跨服务授权与撤权实测。Kafka、Neo4j、FalkorDB 先逐项确认[元数据边界](../common/dataitem/authorizationfacts/metadata_boundary.go)与业务内容的分界，再接入精确读取和继承。
+2. 优先补 HighGo、HDFS 及 MySQL 系列缺少的整引擎或节点场景，再逐格式对账文件与对象入口。先找固定版本原件，已覆盖的场景不重复派发。KingbaseES 待持证环境就绪后单列办理。
+3. 用隔离账号分别核已有项、授权后新增项、范围外拒绝、撤权、自然到期和清理。拒绝时独立观察源端业务读取。SQL 的[逐表及节点用例](../scripts/test/readonly-sql-consumer-flow-online.py)与[数据库节点五项](../scripts/test/database-node-read-online.py)分别计证。五项依次为已有表、新增表、库外同名表、无权 JOIN、撤权重跑。
+
+[节点签发与持续读取](../docs/spec/authorization/直接授权与业务交接.md)复用插件模型。Business MySQL、TiDB、OceanBase（MySQL 模式）、StarRocks、Doris 和 ClickHouse 的 database 节点使用 Catalog 的 `term=database, kind=namespace`。平台库只保存与校验路径形态，System 在签发前按引擎插件目录模型和 Meta 节点事实核对。接入验收应在两个 database 建同名普通表，仅给其中一个 database 授权，并在授权后新建一张表。分别核对可读、同名表拒绝和撤权；整引擎授权另用递归根节点验收。
 
 Develop 原生 SQL 优先核对各表的来源授权。MySQL、TiDB、OceanBase 的固定零行探测与业务读取分别记录，PG 协议读取还需观察承载用户查询的游标。余下原生入口按能力推进：HighGo 和 openGauss 通过 PG 协议的原生只读事务接入逐表核权，KingbaseES 可复用 PG 查询准备；StarRocks 与 Doris 通过受控只读连接逐表核权。OceanBase 工作台在普通只读事务逐表核权，源库 DBA 将改名、同名重建和表视图互换与查询错峰；跨服务验收核对每次执行的源端业务读取。Oracle 在只读事务中核对普通关系表和已验证的 MDSYS 空间查询来源。达梦原生普通表、schema 和递归根的 [ARM64 Docker 本机隔离跨服务技术验收](../docs/spec/testing/scenarios/关系型引擎消费验收.md)已通过，正式验收仍走持证 Runner。ClickHouse 通过受控只读连接逐表核对本地普通 MergeTree，沿同一 DataItem Grant 链路执行；SuperMap SDX+ 的 PostgreSQL 原生 SQL 与 SDX SDK 读取分别验收。统一口径见[授权上下文规范](../docs/spec/addp授权上下文规范.md)。
 
@@ -68,7 +97,7 @@ bash business/scripts/restart.sh -trino
 
 在「系统管理 → 引擎管理 → Trino 引擎详情 → 联邦数据源」查看当前账号可见且与批准匹配的 **SQL 目录名**。部署方在 `TRINO_CONFIG_DIR/sources.json` 的 `catalog` 字段指定该名称，启动时加载 `TRINO_CONFIG_DIR/catalog/<目录名>.properties`。例如 `catalog` 填 `pg_source` 时，SQL 写作 `pg_source.public.orders`，配置文件名为 `pg_source.properties`。系统不会从引擎名称或类型推导目录名，引擎编辑页也不提供改名入口。目录名在同一份清单内须唯一，以小写英文字母开头，后续可用小写英文字母、数字和下划线。改名时须同步配置文件名和 Develop 批准清单，并更新引用旧目录名的 SQL。
 
-`version` 填来源详情的 `connection_version`，协调器批准目录仍使用目标的 `version`。以下示例复用宿主机已登记的 PostgreSQL：
+`version` 填来源详情的 `connection_version`，协调器批准目录使用 Trino 自身的 `connection_version`。以下示例复用宿主机已登记的 PostgreSQL：
 
 ```json
 [{"catalog":"orders_pg","engine_id":11,"version":2,"engine_type":"postgresql","host":"localhost","port":5433,"database":"business","user":"business","jdbc_host":"host.docker.internal","jdbc_user":"trino_reader"}]
@@ -78,15 +107,19 @@ bash business/scripts/restart.sh -trino
 
 **ClickHouse 只接入满足[联邦读取条件](../docs/spec/providers/查询运行与联邦执行.md#联邦查询准备与保护读取计划)的专用实例。** 保留 System 登记的原生端口 `port`，通过该端口执行 `SELECT serverUUID()`，将结果写入该项的 `server_uuid`。另填不同的 HTTP 端口 `jdbc_port`。例如 `jdbc_port` 为 8123，目录配置使用 `connector.name=clickhouse` 和 `connection-url=jdbc:clickhouse://clickhouse:8123/default`。主机和数据库与清单一致，主机只用小写字母、数字、点和短横线，库名使用小写字母、数字和下划线且不能以数字开头。镜像启动和 Worker 读取时均通过 JDBC 核对实例 UUID。
 
+**StarRocks 只接入启用 FE TLS 的专用只读实例。** StarRocks 使用 MySQL 协议，来源清单中的 `engine_type` 仍填 `starrocks`，原生 `port` 填 FE 的 MySQL 端口（通常为 9030），目录配置使用 `connector.name=mysql` 和 `jdbc:mysql://.../<数据库>`。清单另填 FE 叶证书 DER SHA-256 `server_certificate_sha256`，目录中放与 `catalog` 同名的 PKCS#12 信任库 `<catalog>.p12`，使用空密码并只包含批准的 FE 证书。JDBC URL 固定 `sslMode=VERIFY_IDENTITY`、该信任库路径和空密码。启动器先校验证书主机名及指纹，再用同一 URL 核对数据库和只读账号；表 ID、分片 ID 不作为实例身份。替换同名 StarRocks 实例或证书后，启动在任何业务表读取前失败。普通账号无法读取 `SHOW FRONTENDS` 时，不得用集群管理权限绕过这项校验。
+
 为 `jdbc_user` 固定 `readonly=1`，仅授予所需业务表和 `system` 库中 `tables`、`databases`、`columns`、`user_directories`、`grants`、`row_policies` 的 SELECT，须能完整核对全实例授权。服务期间禁止热更配置、切换实例或执行集群 DDL。普通可改表的 Business ClickHouse 保持原状，不能直接作为此类来源。
 
 镜像启动时逐项核对连接器、JDBC 主机、显式端口和专用账号。PostgreSQL 还核对 JDBC 地址中的数据库。MySQL 的 JDBC 地址连接服务，镜像以原登记库名选择数据库，Develop 在每次表读取回调中核对数据库名。实际登录得到的数据库须与登记一致，账号须与 `jdbc_user` 一致。核对成功的 catalog 配置复制到容器私有的内存目录，协调器从该目录加载，并在回调地址中携带清单摘要。名称、描述、能力刷新和连接池策略不影响来源批准。迁移时连接版本初始化为当时的登记版本，既有过期批准须重新核对。来源连接版本变化后，System 拒绝旧版本的查询授权观察，部署者应按当前登记更新清单并重新部署。只改 JDBC 目的地并保留原清单时，镜像拒绝启动。
 
-Develop 部署方在 `DEVELOP_TRINO_CALLBACK_TLS_DIR/coordinators/<租户ID>/<Trino引擎ID>/<引擎版本>/` 下放置只读的 `sources.json` 和 `coordinator.json`。前者与对应 Business 镜像挂载的来源清单逐字节一致。后者记录 HTTPS 端点和协调器叶证书的 DER SHA-256，例如 `{"endpoint":"https://trino.internal:8443","certificate_sha256":"<64位十六进制指纹>"}`。部署者可用 `openssl x509 -in coordinator.crt -outform DER | openssl dgst -sha256` 计算指纹。Develop 使用回调目录中的 `client-ca.crt` 验证证书链，同时校验叶证书指纹。更换登记版本需由部署方批准对应版本；普通引擎编辑者只能修改平台登记。
+Develop 部署方在 `DEVELOP_TRINO_CALLBACK_TLS_DIR/coordinators/<租户ID>/<Trino引擎ID>/<连接版本>/` 下放置只读的 `sources.json` 和 `coordinator.json`。前者与对应 Business 镜像挂载的来源清单逐字节一致。后者记录 HTTPS 端点和协调器叶证书的 DER SHA-256，例如 `{"endpoint":"https://trino.internal:8443","certificate_sha256":"<64位十六进制指纹>"}`。部署者可用 `openssl x509 -in coordinator.crt -outform DER | openssl dgst -sha256` 计算指纹。Develop 使用回调目录中的 `client-ca.crt` 验证证书链，同时校验叶证书指纹。协调器连接变更或恢复登记后须由部署方重新批准。仅刷新能力、改名或改描述无需重批。普通引擎编辑者只能修改平台登记。
 
-同一 CA 下更换协调器叶证书时，由部署方更新 Business 的 `coordinator.p12` 和本地 `coordinator.json` 指纹，再用标准入口重启。待新证书就绪后，部署方在 Develop 原登记版本的目录原子替换 `coordinator.json`，保留端点和来源清单。旧批准仍在时，新查询会在提交阶段被拒绝。批准更新后，新提交自动读取新指纹，无需重启 Develop 或重新登记引擎。
+**从登记版本目录升级。** 切换前核对 Trino 详情中的 `version` 和 `connection_version`。两者不同时，部署方须核对连接版本目录中的端点、叶证书和来源清单与当前批准一致。若该目录缺失或内容过期，先按当前连接核实并部署批准文件，再运行下方预检。系统不会复制、覆盖或回退查找其他版本的批准。
 
-在 System 的通用计算引擎中选择 Trino，填写协调器的 HTTPS 主机和端口。部署方可在 ADDP 根目录的 `.env` 中设置 `SYSTEM_TRINO_PROBE_CA_FILE`，使用 System 可读的 PEM CA 文件（本机使用绝对路径，例如私有目录内的 `client-ca.crt`）。System 启动时加载该文件，仅用于 Trino 手动和周期探测。文件不可读或不包含可加载的证书时阻止 System 启动。留空使用系统 CA 信任库。登记成功后，由部署者按返回的引擎 ID 和版本放置批准文件，Develop 查询工作台随后展示该目标。左侧来源目录仅列批准清单内、连接版本仍匹配且当前用户有权查看的来源。
+同一 CA 下更换协调器叶证书时，由部署方更新 Business 的 `coordinator.p12` 和本地 `coordinator.json` 指纹，再用标准入口重启。待新证书就绪后，部署方在 Develop 原连接版本的目录原子替换 `coordinator.json`，保留端点和来源清单。旧批准仍在时，新查询会在提交阶段被拒绝。批准更新后，新提交自动读取新指纹，无需重启 Develop 或重新登记引擎。
+
+在 System 的通用计算引擎中选择 Trino，填写协调器的 HTTPS 主机和端口。部署方可在 ADDP 根目录的 `.env` 中设置 `SYSTEM_TRINO_PROBE_CA_FILE`，使用 System 可读的 PEM CA 文件（本机使用绝对路径，例如私有目录内的 `client-ca.crt`）。System 启动时加载该文件，仅用于 Trino 手动和周期探测。文件不可读或不包含可加载的证书时阻止 System 启动。留空使用系统 CA 信任库。登记成功后，由部署者按返回的引擎 ID 和连接版本放置批准文件，Develop 查询工作台随后展示该目标。左侧来源目录仅列批准清单内、连接版本仍匹配且当前用户有权查看的来源。
 
 工作台提示“Trino 来源登记已更新”时，部署方可按查询执行 ID 在 System 日志中查找 `Trino source binding is stale`。日志记录 `source_engine_id`、`catalog`、`approved_version` 和 `current_version`。核对来源登记和实际 JDBC 连接后再更新 Business 和 Develop 使用的同一份来源清单。使用标准入口重启使用该清单的 Trino 节点，再提交查询。当前表授权仍按原数据项生效。
 
@@ -119,7 +152,7 @@ Trino 脚本报就绪后，到 System 确认引擎在线之前，Develop 打开�
 
 - **最近一次检测早于本次启动。** 等下一轮周期探测，或在 System 点击「测试」。确认最新结果为「正常」后，再重新加载 Develop 来源目录并做联查。
 - **本次启动后的探测仍失败。** 查看 System 的连接检测详情，核对登记的 HTTPS 地址、CA 和协调器证书。
-- **本次启动后的探测已成功，来源目录仍返回 `503`。** 保留失败请求 ID，结合 Develop 和 System 日志检查当前 Trino 登记版本对应的批准文件与来源可见性核验。
+- **本次启动后的探测已成功，来源目录仍返回 `503`。** 保留失败请求 ID，结合 Develop 和 System 日志检查当前 Trino 连接版本对应的批准文件与来源可见性核验。
 
 若来源目录已打开、执行查询时才失败，使用查询执行 ID 排查该次联查的授权和回调。工作台明确提示“Trino 来源登记已更新”时，按上文的来源版本过期流程处理。
 
@@ -703,7 +736,7 @@ Spark Workflow 的 `load` 通过具体索引 locator 读取，Spark 计算集群
 
 验证入口：`make test-business-config`、`make test-common-elasticsearch-unit`、`make test-common-elasticsearch`。后者创建独占容器、认证用户及样例索引，验证 Common、Manager、Meta 及真实 Spark Worker 的多分片读取、空索引、数组声明和大整数后删除容器、卷和网络，不使用现有 Business 实例。
 
-正式 T4 使用 `make test-online ONLINE_SUITE=elasticsearch-consumer-flow`，由 `online-hosted-elasticsearch-gate.sh` 在 Hosted Ubuntu 临时部署运行；物理夹具复用官方镜像、只读账号与 25 条文档/空索引初始化。System 独立身份经正式 API 登记引擎，普通用户从 Console 完成 Meta 重扫、Manager 预览和 Develop DSL 查询，并查看通过正式 Develop API 提交的 ES → Spark 工作流结果；该场景通过根产品构建入口生成 Spark Runtime 镜像，核对实际 image ID 与 `python api_server.py` 默认入口，使用独立 Master/Worker，核对四个节点、八次 Runtime 状态查询及实际 Executor 任务，归档同一身份的报告及五张截图。所有退出路径销毁临时业务容器、Infra 和凭据，核对零残留；仅人工触发，不登记 schedule。
+正式 T4 使用 `make test-online ONLINE_SUITE=elasticsearch-consumer-flow`，由 `online-hosted-elasticsearch-gate.sh` 在 Hosted Ubuntu 临时部署运行；物理夹具复用官方镜像、只读账号与 25 条文档/空索引初始化。System 独立身份经正式 API 登记引擎，普通用户从 Console 完成 Meta 重扫、Manager 预览和 Develop DSL 查询，并查看通过正式 Develop API 提交的 ES → Spark 工作流结果；该场景通过根产品构建入口生成 Spark Runtime 镜像，核对实际 image ID 与 `python api_server.py` 默认入口，使用独立 Master/Worker，核对四个节点、八次 Runtime 状态查询及实际 Executor 任务，归档同一身份的报告及五张截图。撤权组和自然到期组沿用同一普通账号，前一组完成拒读和当前授权归零后才签发下一笔整引擎读取权。仅在本次临时容器内增建普通、隐藏索引和别名，核实系统索引存在，交叉检查实时目录、Meta 数据项与 System 读取裁决。所有退出路径销毁临时业务容器、Infra 和凭据，核对零残留；仅人工触发，不登记 schedule。
 
 产品容器默认入口已于 2026-10-10（北京时间）复验通过：[ES T4 37954898673](https://github.com/pampa0629/addp/actions/runs/37954898673)，提交 `ddaa982600608c94db56e04ac5ed130765cd77c1`。归档报告确认同一租户与普通用户完成 Meta 页面重扫、Manager 25 条文档/空索引预览、Develop 25 条 DSL 查询及正式 ES → Spark 四节点工作流，保留五张 Console 截图。工作流读取 25 行、金额合计 562.5，大整数 `9007199254740993` 在摘要中保持十进制字符串；实际 Worker 完成 14 个任务，连续八次 Runtime 状态查询一致。产品镜像实际 image ID 与默认入口核验通过，最终 `result=passed`、`cleanup=passed`、`infra_cleanup=zero_residuals`。该记录只证明对应提交的 HTTP Basic 只读消费范围，不包含 Spark HTTPS 接入，也不替代后续变更的重新验收。
 
@@ -727,7 +760,7 @@ Manager 内部产物验收 `manager-internal-artifact-lineage` 使用 GitHub Hos
 
 Transfer SQL ETL 与字段血缘验收 `transfer-relational-sql-etl` 唯一使用 GitHub Hosted Ubuntu x86_64 临时部署，由 `scripts/test/online-hosted-transfer-gate.sh` 编排。Business owner `scripts/online-transfer-relational-sql-etl-fixture.sh` 从零创建独占 tmpfs PostgreSQL 容器、5 行固定源表及只读取源表/创建目标表的数据库用户，输出 owner-only Engine 描述；System 负责临时身份和正式 Engine API 注册。业务断言沿用 `make test-online`，owner 核对 SQL 投影过滤、原生 replace/两跳结果和 decimal 精度，退出删除容器并验证零残留，不接管本地 `business-postgres` 或读取 Business `.env`。
 
-Redis 业务消费的正式 Online 入口为 `make test-online ONLINE_SUITE=redis-consumer-flow`，由 `online-t4-gates.yml` 人工触发 `redis-hosted-t4` Job，经 `scripts/test/online-hosted-redis-gate.sh` 准备一次性 Ubuntu x86_64 部署。物理夹具复用上面的固定镜像、ACL 与九个样例，使用随机回环端口、随机密码和 tmpfs；System helper 建立非默认 Tenant、最小权限普通用户与独立引擎登记身份。断言覆盖 System 实时目录/事实、Meta keyspace 身份及重扫稳定性、Manager 九个原生预览、大整数/二进制/TTL，并实际登录 Console 从 Meta 页面重扫及打开 Manager 预览，归档截图和同一身份的报告。成功、失败及中断都销毁当次业务容器、平台 Infra 和凭据目录；不接管个人开发环境。脚本确定性验证纳入 `make test-online-runner`，仅人工触发，不登记 schedule。
+Redis 业务消费的正式 Online 入口为 `make test-online ONLINE_SUITE=redis-consumer-flow`，由 `online-t4-gates.yml` 人工触发 `redis-hosted-t4` Job，经 `scripts/test/online-hosted-redis-gate.sh` 准备一次性 Ubuntu x86_64 部署。物理夹具复用上面的固定镜像、ACL 与九个样例，使用随机回环端口、随机密码和 tmpfs；System helper 建立非默认 Tenant、最小权限普通用户、独立引擎登记身份和授权办理人。扫描后只签发一条精确 keyspace 读取授权，消费前移除两种办理凭据。断言覆盖 System 实时目录/事实、Meta keyspace 身份及重扫稳定性、Manager 九个原生预览、大整数/二进制/TTL，并实际登录 Console 从 Meta 页面重扫及打开 Manager 预览，归档截图和同一身份的报告。停止应用前按原请求撤权，核对元数据不可见和内容拒读，已获得定位符时复查 Manager 列表、续页和详情。成功、失败及中断都销毁当次业务容器、平台 Infra 和凭据目录；不接管个人开发环境。脚本确定性验证纳入 `make test-online-runner`，仅人工触发，不登记 schedule。
 
 业务消费 Hosted T4 已于 2026-10-04（北京时间）复验通过：[运行 37169297656](https://github.com/pampa0629/addp/actions/runs/37169297656)，提交 `7398d24d743b96316a338dce4a4b39675b979d7b`。归档报告确认同一租户、普通用户和引擎完成 Meta 页面重扫及九个原生预览，并保留重扫和各样例共十张 Console 截图。该记录只证明对应提交的消费链路，不替代后续变更的重新验收。
 

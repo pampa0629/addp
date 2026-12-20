@@ -16,6 +16,10 @@ import urllib.parse
 import urllib.request
 import uuid
 
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from scripts.test.online_browser import browser_env as select_browser_env
+
 
 class AcceptanceError(RuntimeError):
     pass
@@ -28,7 +32,7 @@ MODULE_FRONTENDS = ("system", "meta", "manager", "transfer", "orchestrator", "wo
 LOGIN_BACKENDS = {
     "workbench-backend": {"POSTGRES_HOST": "postgres", "POSTGRES_DB": "addp_online"},
     "asset-backend": {"POSTGRES_HOST": "postgres", "POSTGRES_DB": "addp_online"},
-    "portal-backend": {"ASSET_URL": "http://asset-backend:8183", "REDIS_HOST": "redis"},
+    "portal-backend": {"ASSET_URL": "http://asset-backend:8183"},
 }
 PUBLISHED_WORKBENCH = "ADDP_ONLINE_PUBLIC_ORIGIN_PUBLISHED_WORKBENCH"
 WORKBENCH_PREPARATION_TOKEN = "ADDP_ONLINE_PUBLIC_WORKBENCH_PREPARATION_TOKEN"
@@ -106,6 +110,9 @@ def assert_platform_ports() -> None:
         elif bindings:
             raise AcceptanceError(f"{name} must not publish host ports")
         env = dict(item.split("=", 1) for item in container["Config"]["Env"] if "=" in item)
+        if name in {"transfer-backend", "orchestrator-backend", "portal-backend"}:
+            if {"REDIS_HOST", "REDIS_PORT", "REDIS_PASSWORD", "REDIS_DB"}.intersection(env):
+                raise AcceptanceError(f"{name} must not receive shared Redis settings")
         if name in login_backends:
             if container["State"].get("Health", {}).get("Status") != "healthy":
                 raise AcceptanceError(f"{name} is not healthy")
@@ -144,13 +151,13 @@ def assert_platform_ports() -> None:
         if name == "transfer-backend":
             if container["State"].get("Health", {}).get("Status") != "healthy":
                 raise AcceptanceError("Transfer Backend is not healthy")
-            for key, value in {"SERVICE_HOST": "transfer-backend", "SYSTEM_URL": "http://system-backend:8180", "META_URL": "http://meta-backend:8082", "POSTGRES_HOST": "postgres", "POSTGRES_DB": "addp_online", "REDIS_HOST": "redis", "INFRA_KAFKA_BOOTSTRAP_SERVERS": "platform-broker:29092", "KAFKA_CONNECT_URL": "http://kafka-connect:8083"}.items():
+            for key, value in {"SERVICE_HOST": "transfer-backend", "SYSTEM_URL": "http://system-backend:8180", "META_URL": "http://meta-backend:8082", "POSTGRES_HOST": "postgres", "POSTGRES_DB": "addp_online", "INFRA_KAFKA_BOOTSTRAP_SERVERS": "platform-broker:29092", "KAFKA_CONNECT_URL": "http://kafka-connect:8083"}.items():
                 if env.get(key) != value:
                     raise AcceptanceError(f"Transfer {key} differs from the internal topology")
         if name == "orchestrator-backend":
             if container["State"].get("Health", {}).get("Status") != "healthy":
                 raise AcceptanceError("Orchestrator Backend is not healthy")
-            for key, value in {"SERVICE_HOST": "orchestrator-backend", "SYSTEM_URL": "http://system-backend:8180", "POSTGRES_HOST": "postgres", "POSTGRES_DB": "addp_online", "REDIS_HOST": "redis"}.items():
+            for key, value in {"SERVICE_HOST": "orchestrator-backend", "SYSTEM_URL": "http://system-backend:8180", "POSTGRES_HOST": "postgres", "POSTGRES_DB": "addp_online"}.items():
                 if env.get(key) != value:
                     raise AcceptanceError(f"Orchestrator {key} differs from the internal topology")
 
@@ -520,11 +527,12 @@ def run_published_workbench_browser() -> dict[str, object]:
 
 
 def run_browser(published_workbench: dict | None = None) -> dict[str, object]:
-    for key in ("ADDP_ONLINE_ARTIFACT_DIR", "ADDP_ONLINE_SECRET_DIR", "ADDP_ONLINE_TEST_RUN_ID",
+    required = ("ADDP_ONLINE_ARTIFACT_DIR", "ADDP_ONLINE_SECRET_DIR", "ADDP_ONLINE_TEST_RUN_ID",
                 "ADDP_ONLINE_READ_USER_USERNAME", "ADDP_ONLINE_READ_USER_PASSWORD",
                 "ADDP_ONLINE_PUBLIC_MFA_USERNAME", "ADDP_ONLINE_PUBLIC_MFA_PASSWORD", "ADDP_ONLINE_PUBLIC_MFA_TOTP",
                 "ADDP_ONLINE_PUBLIC_MFA_PRINCIPAL_ID", "ADDP_ONLINE_PUBLIC_MFA_MEMBERSHIP_ID",
-                "ADDP_ONLINE_PUBLIC_MFA_ALTERNATE_MEMBERSHIP_ID"):
+                "ADDP_ONLINE_PUBLIC_MFA_ALTERNATE_MEMBERSHIP_ID")
+    for key in required:
         if not os.environ.get(key):
             raise AcceptanceError(f"missing browser environment: {key}")
     artifacts = Path(os.environ["ADDP_ONLINE_ARTIFACT_DIR"]).resolve()
@@ -535,11 +543,12 @@ def run_browser(published_workbench: dict | None = None) -> dict[str, object]:
         path.unlink(missing_ok=True)
     # Playwright writes a DOM snapshot on failures even with screenshots off.
     private_output = Path(os.environ["ADDP_ONLINE_SECRET_DIR"]).resolve() / "public-origin-playwright"
-    browser_env = {**os.environ, "CONSOLE_URL": os.environ["ADDP_ONLINE_PUBLIC_ORIGIN"],
-                   "ADDP_ONLINE_PUBLIC_ORIGIN_BROWSER_REPORT": str(report_file)}
-    browser_env.pop(WORKBENCH_PREPARATION_TOKEN, None)
-    browser_env.pop(ASSET_PUBLISHER_TOKEN, None)
-    browser_env.pop("ADDP_ONLINE_PUBLIC_ORIGIN_WORKBENCH_FIXTURE", None)
+    browser_env = select_browser_env(os.environ, *required, "ADDP_ONLINE_PUBLIC_ORIGIN", "ADDP_PUBLISHED_SERVICE_ORIGIN")
+    profiles = private_output.parent / "public-origin-profiles"
+    profiles.mkdir(mode=0o700, exist_ok=True)
+    browser_env["ADDP_ONLINE_SECRET_DIR"] = str(profiles)
+    browser_env["CONSOLE_URL"] = os.environ["ADDP_ONLINE_PUBLIC_ORIGIN"]
+    browser_env["ADDP_ONLINE_PUBLIC_ORIGIN_BROWSER_REPORT"] = str(report_file)
     if published_workbench is not None:
         browser_env["ADDP_ONLINE_PUBLIC_ORIGIN_WORKBENCH_FIXTURE"] = json.dumps(published_workbench)
     result = subprocess.run(

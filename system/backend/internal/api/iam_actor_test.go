@@ -37,6 +37,18 @@ func TestIAMServiceOwnsModuleUsesServiceClientIdentityInEitherContext(t *testing
 	}
 }
 
+func TestAIWorkflowIsNotAModuleOwner(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	if err := sharedauth.SetAuthContextForGin(c, testIAMServiceActorContext("platform", "addp-ai-workflow")); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"ai-workflow", " ai-workflow ", "develop"} {
+		if iamServiceOwnsModule(c, name) == nil {
+			t.Fatalf("AI Workflow claimed module %q", name)
+		}
+	}
+}
+
 func (resolver iamActorResolver) ResolveAuthContext(context.Context, string) (*commonauth.AuthContext, error) {
 	return resolver.authContext, nil
 }

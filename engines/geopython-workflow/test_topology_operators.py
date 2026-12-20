@@ -11526,3 +11526,618 @@ def test_polygon_components_t4_one_save_six_readonly_refusals_independent_ogr(tm
     feature=layer=ds=None
     with pytest.raises(fixture.FixtureError,match='attributes/identities'):
         fixture.worker('verify',root,case)
+
+
+def test_building_regularize_fits_rotated_concave_walls_and_preserves_holes():
+    from shapely.affinity import rotate
+    source = Polygon([(0, 0), (10, .1), (10.1, 6), (6, 6), (6, 10), (0, 10)],
+                     [box(1, 1, 3, 3).exterior.coords])
+    gdf, _ = overlay_inputs([rotate(source, 33)])
+    original = gdf.copy()
+    ports = get_operator('building_regularize')(gdf)
+    assert_geodataframe_equal(gdf, original)
+    assert ports['review'].empty and ports['result'].a_key.tolist() == [1]
+    result = ports['result'].geometry.iloc[0]
+    assert result.is_valid and result.interiors[0].equals_exact(gdf.geometry.iloc[0].interiors[0], 0)
+    delta = np.diff(result.exterior.coords, axis=0)
+    assert len(delta) == 6
+    assert np.allclose((delta * np.roll(delta, 1, axis=0)).sum(1), 0)
+    assert result.symmetric_difference(gdf.geometry.iloc[0]).area < 2
+
+
+def test_building_regularize_retains_uncertain_originals_and_both_overlapping_rows():
+    triangle = Polygon([(0, 0), (8, 0), (2, 10)])
+    gdf, _ = overlay_inputs([shapely.MultiPolygon([triangle, box(11, 0, 16, 4)]),
+                             box(25, 0, 31, 4), box(30, 0, 38, 4), box(40, 0, 41, 2),
+                             box(45, 0, 55, 10)])
+    gdf.index = [2, 2, 4, 4, 6]
+    ports = get_operator('building_regularize')(gdf)
+    assert ports['review'].review_reason.tolist() == ['triangle', 'overlap', 'overlap', 'small_area']
+    assert_geodataframe_equal(ports['review'].drop(columns='review_reason'), gdf.iloc[:4])
+    assert ports['result'].index.tolist() == [6]
+
+
+@pytest.mark.parametrize('kwargs', [{'min_area': -1}, {'tolerance': False}, {'direction': np.nan},
+                                    {'angle_tolerance': 45}, {'max_area_change': 1.1},
+                                    {'adaptive': 1}, {'adaptive': 'false'}, {'adaptive': None}])
+def test_building_regularize_rejects_bad_options_and_geographic_input(kwargs):
+    op = get_operator('building_regularize')
+    gdf, _ = overlay_inputs()
+    with pytest.raises(ValueError):
+        op(gdf, **kwargs)
+    with pytest.raises(ValueError):
+        op(gdf.to_crs(4326))
+
+
+def test_building_regularize_checks_area_and_user_direction():
+    gdf, _ = overlay_inputs([Polygon([(0, 0), (10, 0), (9, 9), (0, 10)])])
+    op = get_operator('building_regularize')
+    assert op(gdf, direction=0, max_area_change=.01)['review'].review_reason.tolist() == ['area_change']
+    assert op(gdf, direction=40)['review'].review_reason.tolist() == ['oblique']
+    assert op(gdf, direction=0, min_edge=10)['review'].review_reason.tolist() == ['short_edge']
+
+
+def test_building_coverage_rejects_touching_clipped_and_newly_displaced_walls():
+    op = get_operator('building_regularize')
+    gdf, _ = overlay_inputs([box(0, 1, 4, 5), box(8, 3, 12, 8), box(16, 3, 20, 8),
+                             Polygon([(21, 1), (26, 1), (25, 6), (21, 6)])])
+    coverage, _ = overlay_inputs([box(0, 0, 26.1, 10).difference(box(25.3, 5, 27, 9))])
+    ports = op(gdf, direction=0, coverage=coverage)
+    assert ports['result'].index.tolist() == [1, 2]
+    assert ports['review'].review_reason.tolist() == ['coverage', 'coverage']
+    assert_geodataframe_equal(ports['review'].drop(columns='review_reason'), gdf.iloc[[0, 3]])
+    with pytest.raises(ValueError):
+        op(gdf, coverage=coverage.to_crs(32650))
+
+
+def test_building_regularize_adaptive_axis_preserves_courtyard_and_checks_recovered_rows():
+    op = get_operator('building_regularize')
+    roof = Polygon([(0, 0), (20, 0), (22, 8), (20, 14), (0, 16)],
+                   [box(4, 4, 7, 7).exterior.coords])
+    gdf, _ = overlay_inputs([roof])
+    assert op(gdf)['review'].review_reason.tolist() == ['oblique']
+    fitted = op(gdf, adaptive=True)['result'].geometry.iloc[0]
+    assert fitted.interiors[0].equals_exact(roof.interiors[0], 0)
+    assert Polygon(fitted.exterior).symmetric_difference(box(0, 0, 21, 15)).area < 1e-10
+    for limits in [{'direction': -5}, {'angle_tolerance': 15}, {'min_edge': 16}, {'max_area_change': .05}]:
+        rejected = op(gdf, adaptive=True, **limits)['review']
+        assert rejected.review_reason.tolist() == ['oblique']
+        assert_geodataframe_equal(rejected.drop(columns='review_reason'), gdf)
+
+    # The original clears the neighbour and boundary. The new straight wall crosses both.
+    neighbour = box(20.5, 0, 30, 1.5)
+    coverage, _ = overlay_inputs([box(-2, -2, 32, 17).difference(neighbour)])
+    assert coverage.geometry.iloc[0].contains_properly(roof)
+    assert op(gdf, adaptive=True, coverage=coverage)['review'].review_reason.tolist() == ['coverage']
+    pair, _ = overlay_inputs([roof, neighbour])
+    rejected = op(pair, adaptive=True)['review']
+    assert rejected.review_reason.tolist() == ['overlap', 'overlap']
+    assert_geodataframe_equal(rejected.drop(columns='review_reason'), pair)
+
+
+def test_building_regularize_adaptive_refines_wall_positions_with_fixed_direction():
+    op = get_operator('building_regularize')
+    roof = Polygon([(0, 0), (4, -1.5), (8, 0), (9.5, 3), (8, 6), (4, 7.5), (0, 6), (-1.5, 3)])
+    gdf, _ = overlay_inputs([roof])
+    params = dict(direction=0, tolerance=2, angle_tolerance=30)
+    assert op(gdf, **params)['review'].review_reason.tolist() == ['area_change']
+    fitted = op(gdf, adaptive=True, **params)['result'].geometry.iloc[0]
+    assert fitted.equals(box(-.75, -.75, 8.75, 6.75))
+    assert fitted.symmetric_difference(roof).area <= .2 * roof.area
+    assert fitted.exterior.hausdorff_distance(roof.exterior) <= 2
+
+
+def test_building_regularize_remeasures_noisy_walls_without_changing_direction_or_limits():
+    from shapely.affinity import rotate
+    op = get_operator('building_regularize')
+    ring = [(0, 0), (3, -1), (8, -1), (10, 0), (10, 7), (9, 8), (0, 10), (-1, 8), (-1, 2)]
+    hole = box(2, 2, 4, 4).exterior.coords
+    settings = dict(tolerance=2, angle_tolerance=30, adaptive=True)
+    # Reversing the ring and densifying one segment must not move the walls.
+    dense = ring[:1] + [(1, -1/3), (2, -2/3)] + ring[1:]
+    results = []
+    for points in (ring, dense[:1] + dense[:0:-1]):
+        roof = rotate(Polygon(points, [hole]), 19, origin=(0, 0))
+        gdf, _ = overlay_inputs([roof])
+        assert op(gdf, tolerance=2, angle_tolerance=30)['review'].review_reason.tolist() == ['area_change']
+        for limits in (dict(max_area_change=.1), dict(min_edge=10), dict(angle_tolerance=7), dict(direction=0)):
+            rejected = op(gdf, **{**settings, **limits})['review']
+            assert_geodataframe_equal(rejected.drop(columns='review_reason'), gdf)
+        result = op(gdf, **settings)['result'].geometry.iloc[0]
+        walls = np.diff(result.exterior.coords, axis=0)
+        assert len(walls) == 4 and np.allclose((walls * np.roll(walls, 1, axis=0)).sum(axis=1), 0)
+        assert result.interiors[0].equals_exact(roof.interiors[0], 0)
+        assert result.symmetric_difference(roof).area < .12 * roof.area
+        results.append(result)
+    assert results[0].equals_exact(results[1], 1e-10, normalize=True)
+
+    # The remeasured wall can cross a hole in the valid imagery.
+    gap = result.difference(roof).representative_point().buffer(.01)
+    assert gap.within(result) and gap.disjoint(roof)
+    coverage, _ = overlay_inputs([box(-20, -20, 20, 20).difference(gap)])
+    assert op(gdf, coverage=coverage, **settings)['review'].review_reason.tolist() == ['coverage']
+
+
+def test_building_regularize_adaptive_retains_triangle_diagonal_and_staircase():
+    op = get_operator('building_regularize')
+    triangle = Polygon([(0, 0), (16, 0), (0, 16)])
+    diagonal = Polygon([(0, 0), (16, 0), (16, 10), (10, 16), (0, 16)])
+    steps = Polygon([(0, 0), (16, 0), (16, 10), (14, 10), (14, 12),
+                     (12, 12), (12, 14), (10, 14), (10, 16), (0, 16)])
+    gdf, _ = overlay_inputs([triangle, diagonal, steps])
+    rejected = op(gdf, adaptive=True, tolerance=2, angle_tolerance=30)['review']
+    assert rejected.review_reason.tolist() == ['triangle', 'oblique', 'oblique']
+    assert_geodataframe_equal(rejected.drop(columns='review_reason'), gdf)
+
+    # A finer fit could pass by turning the four coarse walls into six.
+    notch, _ = overlay_inputs([Polygon([(0, 0), (8, 0), (8, 4.5), (6, 4.5), (6, 6), (0, 6)])])
+    limits = dict(direction=0, angle_tolerance=30, max_area_change=.05)
+    assert len(op(notch, tolerance=1, **limits)['result']) == 1
+    assert op(notch, adaptive=True, tolerance=2, **limits)['review'].review_reason.tolist() == ['area_change']
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+def test_building_regularize_adaptive_keeps_two_wings_and_courtyard(reverse):
+    from shapely.affinity import rotate
+    op = get_operator('building_regularize')
+    ring = [(0, 0), (20, -.2), (36, 12), (30, 20), (16.7, 10), (0, 10)]
+    if reverse:
+        ring = list(reversed(ring[4:] + ring[:4]))
+    part = rotate(Polygon(ring, [box(4, 4, 6, 6).exterior.coords]), 29, origin=(0, 0))
+    other = box(60, 0, 70, 10)
+    gdf, _ = overlay_inputs([shapely.MultiPolygon([part, other])])
+    assert op(gdf)['result'].empty
+    fitted = op(gdf, adaptive=True)['result'].geometry.iloc[0]
+    assert fitted.is_valid and len(fitted.geoms) == 2
+    assert fitted.geoms[1].equals_exact(other, 1e-10, normalize=True)
+    wing = fitted.geoms[0]
+    assert wing.interiors[0].equals_exact(part.interiors[0], 0)
+    assert wing.symmetric_difference(part).area < .01 * part.area
+    assert wing.exterior.hausdorff_distance(part.exterior) < .1
+    walls = np.diff(wing.exterior.coords, axis=0)
+    assert len(walls) == 6
+    bends = np.isclose((walls * np.roll(walls, 1, axis=0)).sum(axis=1), 0)
+    assert bends.sum() == 4 and np.array_equal(bends, np.roll(bends, 3))
+
+    for limits in [dict(direction=29), dict(angle_tolerance=.1), dict(min_edge=11), dict(max_area_change=.001)]:
+        rejected = op(gdf, adaptive=True, **limits)['review']
+        assert_geodataframe_equal(rejected.drop(columns='review_reason'), gdf)
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+def test_building_regularize_three_wings_preserve_junctions_and_holes(reverse):
+    from shapely.affinity import rotate
+    op = get_operator('building_regularize')
+    spine = LineString([(-25, 15), (0, 0), (35, 0), (55, 15)])
+    ring = list(spine.buffer(5, cap_style='flat', join_style='mitre').exterior.coords)[:-1]
+    x, y = ring[2]
+    ring[2] = (x + .4, y - .2)
+    if reverse:
+        ring = list(reversed(ring[3:] + ring[:3]))
+    roof = rotate(Polygon(ring, [box(12, -2, 16, 2).exterior.coords]), 21, origin=(0, 0))
+    gdf, _ = overlay_inputs([roof])
+    settings = dict(adaptive=True, angle_tolerance=10)
+    fitted = op(gdf, **settings)['result'].geometry.iloc[0]
+    assert fitted.interiors[0].equals_exact(roof.interiors[0], 0)
+    assert fitted.symmetric_difference(roof).area < .01 * roof.area
+    assert fitted.exterior.hausdorff_distance(roof.exterior) < .5
+    walls = np.diff(fitted.exterior.coords, axis=0)
+    assert len(walls) == 8
+    assert np.count_nonzero(np.isclose((walls * np.roll(walls, 1, axis=0)).sum(axis=1), 0)) == 4
+    for limits in [dict(adaptive=False), dict(direction=21), dict(angle_tolerance=.1),
+                   dict(min_edge=11), dict(max_area_change=.001)]:
+        review = op(gdf, **{**settings, **limits})['review']
+        assert review.review_reason.tolist() == ['oblique']
+        assert_geodataframe_equal(review.drop(columns='review_reason'), gdf)
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+def test_building_regularize_trace_constrains_long_walls_without_erasing_straight_bevels(reverse):
+    from shapely.affinity import rotate
+    op = get_operator('building_regularize')
+    ring = [(0, 0), (0, -1.4), (-3.6, -2.1), (-4.5, -5.7), (-6.8, -8.1), (-6.5, -21),
+            (-7.6, -23.8), (-6.8, -26), (11.4, -25.5), (20, -24), (22.8, -22.1),
+            (22.5, -9.5), (21, -2.9)]
+    straight = Polygon(ring[:1] + ring[4:])
+    if reverse:
+        ring = list(reversed(ring[3:] + ring[:3]))
+    roof = rotate(Polygon(ring, [box(4, -15, 7, -12).exterior.coords]), 29, origin=(0, 0))
+    gdf, _ = overlay_inputs([roof])
+    settings = dict(adaptive=True, tolerance=2, angle_tolerance=30)
+    fitted = op(gdf, **settings)['result'].geometry.iloc[0]
+    assert fitted.interiors[0].equals_exact(roof.interiors[0], 0)
+    assert fitted.symmetric_difference(roof).area <= .2 * roof.area
+    assert fitted.exterior.hausdorff_distance(roof.exterior) <= 4
+    walls = np.diff(fitted.exterior.coords, axis=0)
+    assert len(walls) == 4 and np.allclose((walls * np.roll(walls, 1, axis=0)).sum(axis=1), 0)
+    original = np.diff(roof.simplify(2).exterior.coords, axis=0)
+    angles = np.degrees(np.arctan2(original[:, 1], original[:, 0]))
+    axis = np.degrees(np.arctan2(walls[0, 1], walls[0, 0]))
+    assert np.max(np.abs((angles - axis + 45) % 90 - 45)) <= 30 + 1e-9
+    for limits in [dict(adaptive=False), dict(direction=29), dict(angle_tolerance=18),
+                   dict(min_edge=24), dict(max_area_change=.05)]:
+        assert op(gdf, **{**settings, **limits})['review'].review_reason.tolist() == ['oblique']
+    bevel, _ = overlay_inputs([straight])
+    assert op(bevel, **settings)['review'].review_reason.tolist() == ['oblique']
+    coverage, _ = overlay_inputs([roof.buffer(.1)])
+    assert op(gdf, coverage=coverage, **settings)['review'].review_reason.tolist() == ['coverage']
+    neighbour = box(-7, -2, -1, 4)
+    assert neighbour.disjoint(roof) and neighbour.intersection(fitted).area > 3
+    pair, _ = overlay_inputs([roof, neighbour])
+    assert op(pair, **settings)['review'].review_reason.tolist() == ['overlap'] * 2
+
+
+def test_building_regularize_adaptive_preserves_single_axis_recesses_and_rejects_chamfers():
+    op = get_operator('building_regularize')
+    u = Polygon([(0, 0), (20, 0), (20, 10), (12, 10), (12, 3), (8, 3), (8, 10), (0, 10)])
+    l = Polygon([(30, 0), (50, 0), (50, 10), (42, 10), (42, 3), (30, 3)])
+    bevel = Polygon([(60, 0), (80, 0), (80, 12), (74, 18), (66, 18), (60, 12)])
+    gdf, _ = overlay_inputs([u, l, bevel])
+    fitted = op(gdf, adaptive=True)
+    assert fitted['review'].review_reason.tolist() == ['oblique']
+    assert fitted['result'].a_key.tolist() == [1, 2]
+    original_fit = op(gdf)['result']
+    assert original_fit.a_key.tolist() == [1, 2]
+    assert all(a.equals_exact(b, 0) for a, b in zip(fitted['result'].geometry, original_fit.geometry))
+    for original, shape in zip((u, l), fitted['result'].geometry):
+        assert original.symmetric_difference(shape).area < 1e-10
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+def test_building_regularize_recovers_noisy_elbow_only_with_a_common_direction(reverse):
+    from shapely.affinity import rotate
+    op = get_operator('building_regularize')
+    ring = [(0, 0), (-15, -4), (-11, -17), (-4, -15), (-4, -25), (8, -21),
+            (3.5, -3), (2, -3), (2, -2), (1, -2), (1, 0)]
+    if reverse:
+        ring = list(reversed(ring[7:] + ring[:7]))
+    roof = rotate(Polygon(ring, [box(-9, -11, -7, -8).exterior.coords]), 31, origin=(0, 0))
+    gdf, _ = overlay_inputs([roof])
+    settings = dict(tolerance=2, angle_tolerance=30, adaptive=True)
+    result = op(gdf, **settings)['result'].geometry.iloc[0]
+    walls = np.diff(result.exterior.coords, axis=0)
+    assert len(walls) == 6 and np.allclose((walls * np.roll(walls, 1, axis=0)).sum(axis=1), 0)
+    assert result.interiors[0].equals_exact(roof.interiors[0], 0)
+    assert result.symmetric_difference(roof).area < .1 * roof.area
+    original = np.diff(roof.simplify(2).exterior.coords, axis=0)
+    angles = np.degrees(np.arctan2(original[:, 1], original[:, 0]))
+    axis = np.degrees(np.arctan2(walls[0, 1], walls[0, 0]))
+    assert np.max(np.abs((angles - axis + 45) % 90 - 45)) == pytest.approx(30)
+    for limits in [dict(adaptive=False), dict(direction=31), dict(angle_tolerance=18),
+                   dict(min_edge=6), dict(max_area_change=.01)]:
+        review = op(gdf, **{**settings, **limits})['review']
+        assert review.review_reason.tolist() == ['oblique']
+        assert_geodataframe_equal(review.drop(columns='review_reason'), gdf)
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+def test_building_regularize_restores_supported_recess_across_ring_seam(reverse):
+    from shapely.affinity import rotate
+    op = get_operator('building_regularize')
+    ring = [(43, 10), (43, 21), (30, 21), (30, 27), (12, 28), (0, 25), (-2.5, 9),
+            (0, 0), (54, 0), (54, 20), (46, 20), (43.5, 10)]
+    if reverse:
+        ring = ring[:1] + ring[:0:-1]
+    roof = rotate(Polygon(ring), 31, origin=(0, 0))
+    gdf, _ = overlay_inputs([roof])
+    settings = dict(tolerance=2, angle_tolerance=30, adaptive=True)
+    result = op(gdf, **settings)['result'].geometry.iloc[0]
+    walls = np.diff(result.exterior.coords, axis=0)
+    assert len(walls) == 10 and np.allclose((walls * np.roll(walls, 1, axis=0)).sum(axis=1), 0)
+    assert np.linalg.norm(walls, axis=1).min() >= 1
+    assert result.exterior.hausdorff_distance(roof.exterior) <= 4
+    local = rotate(result, -31, origin=(0, 0))
+    assert local.disjoint(Point(44, 15)) and local.contains(Point(44, 8))
+    assert local.contains(Point(42, 15)) and local.contains(Point(46, 15))
+    for limits in [dict(adaptive=False), dict(min_edge=2), dict(max_area_change=.01)]:
+        review = op(gdf, **{**settings, **limits})['review']
+        assert review.review_reason.tolist() == ['short_edge']
+        assert_geodataframe_equal(review.drop(columns='review_reason'), gdf)
+
+
+def test_building_regularize_never_invents_a_return_or_straightens_a_clean_diagonal():
+    op = get_operator('building_regularize')
+    diagonal = Polygon([(0, 0), (-15, -4), (-11, -17), (-4, -15), (-4, -25), (8, -21), (3.5, -3)])
+    tip = Polygon([(0, 0), (54, 0), (54, 20), (46, 20), (43, 10), (43, 21),
+                   (30, 21), (30, 27), (12, 28), (0, 25), (-2.5, 9)])
+    gdf, _ = overlay_inputs([diagonal, tip])
+    review = op(gdf, adaptive=True, tolerance=2, angle_tolerance=30)['review']
+    assert review.review_reason.tolist() == ['oblique', 'short_edge']
+    assert_geodataframe_equal(review.drop(columns='review_reason'), gdf)
+
+
+def test_building_regularize_bounds_outward_rotation_and_rechecks_coverage_and_overlap():
+    op = get_operator('building_regularize')
+    roof = Polygon([(0, 0), (-1.7, -33), (15.6, -37.4), (25.6, -37.6), (26.5, -34),
+                    (29.2, -33.8), (30.4, -32.5), (32.3, -16.3), (43.9, -17),
+                    (48, -13), (51.9, -7.3), (42.2, -3.8), (41.8, -9.9), (42, -3.8)])
+    settings = dict(tolerance=2, angle_tolerance=30, adaptive=True)
+    neighbour = box(-20, -38, -4, -16)
+    gdf, _ = overlay_inputs([roof, neighbour])
+    result = op(gdf, **settings)['result']
+    assert result.a_key.tolist() == [1, 2]
+    assert result.geometry.iloc[0].distance(neighbour) > 0
+    assert result.geometry.iloc[0].exterior.hausdorff_distance(roof.exterior) <= 4
+    closer = box(-20, -38, -3, -16)
+    assert roof.disjoint(closer)
+    pair, _ = overlay_inputs([roof, closer])
+    review = op(pair, **settings)['review']
+    assert review.review_reason.tolist() == ['overlap', 'overlap']
+    assert_geodataframe_equal(review.drop(columns='review_reason'), pair)
+    coverage, _ = overlay_inputs([box(-3, -42, 55, 5)])
+    assert op(gdf.iloc[:1], coverage=coverage, **settings)['review'].review_reason.tolist() == ['coverage']
+
+
+def _shared_building_walls():
+    left = Polygon([(0, 1.8), (10, 0), (10, 10), (0, 11.8)])
+    right = Polygon([(10, 0), (20, -1), (20, 10), (10, 10)])
+    return left, right
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+def test_building_regularize_adaptive_pins_an_existing_wall_exactly(reverse):
+    from shapely.affinity import rotate
+    op = get_operator('building_regularize')
+    left, right = (rotate(g, 27, origin=(0, 0)) for g in _shared_building_walls())
+    gdf, _ = overlay_inputs([shapely.MultiPolygon([left]), right])
+    gdf.index = [7, 7]
+    if reverse:
+        gdf = gdf.iloc[::-1]
+    assert op(gdf)['review'].review_reason.tolist() == ['overlap', 'overlap']
+    ports = op(gdf, adaptive=True)
+    assert ports['review'].empty
+    fitted = ports['result']
+    assert fitted.a_key.equals(gdf.a_key) and fitted.geom_type.equals(gdf.geom_type)
+    a, b = fitted.geometry
+    assert a.touches(b) and a.intersection(b).equals(left.intersection(right))
+    assert np.allclose(fitted.area, 100)
+    for shape in fitted.geometry:
+        walls = np.diff(shapely.get_geometry(shape, 0).exterior.coords, axis=0)
+        assert len(walls) == 4 and np.allclose((walls * np.roll(walls, 1, axis=0)).sum(axis=1), 0)
+
+
+def test_building_regularize_adaptive_rechecks_both_neighbours_and_other_rows():
+    from shapely.affinity import translate
+    op = get_operator('building_regularize')
+    left, right = _shared_building_walls()
+    other = box(-5, -4, 1, .5)
+    boundary, _ = overlay_inputs([box(-8, -8, 25, 15).difference(other)])
+    pair, _ = overlay_inputs([left, right])
+    assert boundary.geometry.iloc[0].contains_properly(left)
+    assert op(pair, adaptive=True)['result'].geometry.iloc[0].intersects(other)
+    for limits in [dict(coverage=boundary), dict(max_area_change=.12)]:
+        rejected = op(pair, adaptive=True, **limits)['review']
+        assert rejected.review_reason.tolist() == ['overlap', 'overlap']
+        assert_geodataframe_equal(rejected.drop(columns='review_reason'), pair)
+
+    # Explicit orientation follows the same single-axis path even if the
+    # resulting two walls are separated by floating point roundoff.
+    fixed = op(pair, direction=2)
+    directed = op(pair, adaptive=True, direction=2)
+    for port in ['result', 'review']:
+        assert_geodataframe_equal(directed[port], fixed[port])
+
+    # A gap, an actual overlap, a partial wall, or a third collision cannot
+    # be resolved by forcing the original pair onto a shared line.
+    for offset in [-.01, .01]:
+        moved, _ = overlay_inputs([left, translate(right, xoff=offset)])
+        assert op(moved, adaptive=True)['review'].review_reason.tolist() == ['overlap', 'overlap']
+    partial, _ = overlay_inputs([left, translate(right, yoff=.5)])
+    assert op(partial, adaptive=True)['review'].review_reason.tolist() == ['overlap', 'overlap']
+    cluster, _ = overlay_inputs([left, right, box(-3, 3, 2, 8)])
+    assert op(cluster, adaptive=True)['review'].review_reason.tolist() == ['overlap'] * 3
+
+    gdf, _ = overlay_inputs([left, right, other])
+    ports = op(gdf, adaptive=True)
+    assert ports['result'].a_key.tolist() == [3]
+    assert ports['review'].review_reason.tolist() == ['overlap', 'overlap']
+    assert_geodataframe_equal(ports['review'].drop(columns='review_reason'), gdf.iloc[:2])
+
+
+def test_building_fusion_preserves_touching_proposals_and_rejects_shared_evidence():
+    rooms = [box(x, 0, x+w, 8) for x, w in [(0, 8), (8, 2), (15, 8), (23, 8)]]
+    candidates, first = overlay_inputs(rooms, rooms[::-1])
+    candidates.index = [4, 4, 1, 1]
+    original = candidates.copy()
+    _, second = overlay_inputs(b=[box(0, 0, 10, 8), box(15, 0, 22, 8), rooms[3]])
+    op = get_operator('building_fusion')
+    for a, b in [(first, second), (second.iloc[::-1], first)]:
+        ports = op(candidates, a, b)
+        assert_geodataframe_equal(ports['result'], original.iloc[2:].assign(fusion_iou=[.875, 1.]))
+        review = ports['review']
+        assert review.review_reason.tolist() == ['ambiguous', 'ambiguous']
+        assert_geodataframe_equal(review.drop(columns='review_reason'), original.iloc[:2].assign(fusion_iou=0.))
+    assert_geodataframe_equal(candidates, original)
+
+
+def test_building_fusion_requires_mutual_agreement_and_unique_majorities():
+    rooms = [box(x, 0, x+12, 10) for x in (0, 20, 40, 60, 70)]
+    source, a = overlay_inputs(rooms, [box(-2, 0, 10, 10), rooms[1], rooms[1], box(40, 0, 46, 10)])
+    _, b = overlay_inputs(b=[box(2, 0, 14, 10), rooms[1], rooms[2]])
+    ports = get_operator('building_fusion')(source, a, b)
+    assert ports['result'].empty
+    review = ports['review']
+    assert review.review_reason.tolist() == ['inconsistent', 'ambiguous', 'missing_support', 'overlap', 'overlap']
+    assert review.fusion_iou.tolist() == [.5, 0., 0., 0., 0.]
+
+
+def test_building_fusion_empty_support_and_invalid_inputs():
+    op = get_operator('building_fusion')
+    source, a = overlay_inputs()
+    empty = a.iloc[:0]
+    assert op(source, a, empty)['review'].review_reason.tolist() == ['missing_support']
+    assert all(frame.empty and frame.crs == source.crs for frame in op(empty, a, source).values())
+    for invalid in [None, a.to_crs(4326), a.to_crs(32650), a.set_geometry([Point(0, 0)]),
+                    a.set_geometry([Polygon([(0, 0), (1, 1), (1, 0), (0, 1)])])]:
+        with pytest.raises(ValueError):
+            op(source, a, invalid)
+    for field in ['fusion_iou', 'review_reason']:
+        with pytest.raises(ValueError):
+            op(source.assign(**{field: 0}), a, a.copy())
+    with pytest.raises(ValueError):
+        op(source, a, a)
+    with pytest.raises(ValueError):
+        op(source, source, a)
+
+
+def test_building_fusion_chooses_best_independent_pair_per_row():
+    rooms = [box(x, 0, x+10, 8) for x in range(0, 60, 10)]
+    source, a = overlay_inputs(rooms, [box(0, 0, 20, 8), box(20, 0, 27, 8), rooms[3], rooms[4]])
+    _, b = overlay_inputs(b=[rooms[0], rooms[2], rooms[3], rooms[4], rooms[4], rooms[5]])
+    _, c = overlay_inputs(b=[rooms[0], rooms[1], rooms[2], rooms[3]])
+    op = get_operator('building_fusion')
+    ports = op(source, a, b, c)
+    assert ports['result'].index.tolist() == [0, 2, 3]
+    assert ports['result'].fusion_pair.tolist() == ['bc', 'bc', 'ab']
+    assert ports['result'].fusion_iou.tolist() == [1., 1., 1.]
+    assert ports['review'].review_reason.tolist() == ['ambiguous', 'ambiguous', 'missing_support']
+    assert ports['review'].fusion_pair.tolist() == ['', '', '']
+    assert 'fusion_pair' not in op(source, a, b)['result']
+    for invalid in [source, a, b, c.to_crs(32650)]:
+        with pytest.raises(ValueError):
+            op(source, a, b, invalid)
+    with pytest.raises(ValueError):
+        op(source.assign(fusion_pair='existing'), a, b, c)
+
+
+def _judged_buildings(*shapes):
+    frame, _ = overlay_inputs(list(shapes))
+    return frame.assign(building_decision='pass', building_reason='supported', building_threshold=.5,
+                        building_score=.8, fusion_iou=.75)
+
+
+def test_building_supplement_freezes_base_and_ranks_non_overlapping_candidates():
+    rooms = [box(x, 0, x+10, 10) for x in range(0, 60, 10)]
+    base = _judged_buildings(rooms[0])
+    a = _judged_buildings(*rooms).assign(fusion_iou=[1., .75, .75, .75, .75, .5])
+    a.index = [8] * len(a)
+    b = _judged_buildings(*rooms[1:4]).assign(fusion_iou=[.75, .75, .8], building_score=[.8, .9, .6])
+    original = a.copy()
+    ports = get_operator('building_supplement')(base, a, b)
+    result, review = ports['result'], ports['review']
+    assert result.geometry.tolist() == [rooms[i] for i in (0, 3, 2, 1, 4)]
+    assert result.supplement_source.tolist() == ['base', 'b', 'b', 'a', 'a']
+    assert result.source_row.tolist() == [0, 2, 1, 1, 4]
+    assert review.source_row.tolist() == [0, 2, 3, 5, 0]
+    assert review.review_reason.tolist() == ['overlap'] * 3 + ['missing_support', 'overlap']
+    assert result.crs == review.crs == base.crs
+    assert result.geometry.name == review.geometry.name == base.geometry.name
+    assert_geodataframe_equal(a, original)
+
+
+def test_building_supplement_keeps_unapproved_and_unbuildable_features_for_review():
+    outer = box(0, 0, 10, 10)
+    hole = Polygon(outer.exterior, [[(0, 5), (2, 4), (2, 6), (0, 5)]])
+    assert hole.is_valid
+    triangle = Polygon([(0, 0), (5, 5), (0, 5)])
+    candidates = _judged_buildings(outer, hole, triangle, outer).assign(
+        building_decision=['review', 'pass', 'pass', 'pass'], building_score=[None, .8, .8, .5])
+    op = get_operator('building_supplement')
+    empty = candidates.iloc[:0]
+    ports = op(empty, candidates)
+    assert ports['review'].review_reason.tolist() == ['image_review', 'boundary', 'boundary']
+    assert ports['result'].source_row.tolist() == [3]
+    assert all(frame.empty and frame.crs == empty.crs for frame in op(empty, empty.copy()).values())
+    for invalid in [candidates.iloc[:1], candidates.iloc[1:2], _judged_buildings(outer, outer)]:
+        with pytest.raises(ValueError):
+            op(invalid, candidates)
+
+
+def test_building_supplement_rejects_malformed_or_conflicting_inputs():
+    base = _judged_buildings(box(0, 0, 10, 10))
+    good = _judged_buildings(box(20, 0, 30, 10))
+    op = get_operator('building_supplement')
+    for invalid in [base, good.assign(source_row=2), good.assign(review_reason='overlap'),
+                    good.assign(building_decision=None), good.assign(building_reason='low_score'),
+                    good.assign(building_score=.49), good.assign(building_threshold=True),
+                    good.assign(building_threshold=0), good.assign(building_threshold=1),
+                    good.assign(fusion_iou=np.inf), good.assign(fusion_iou=1.1),
+                    good.drop(columns='fusion_iou'), good.to_crs(32650)]:
+        with pytest.raises(ValueError):
+            op(base, invalid)
+
+
+def test_building_split_replaces_complete_group_only_and_keeps_lineage():
+    op = get_operator('building_split')
+    base = _judged_buildings(box(0, 0, 10, 10), box(10, 0, 20, 10)).assign(asset=[7, 2**60+1])
+    base.index = [5, 5]
+    parts = _judged_buildings(box(0, 0, 5, 10), box(5, 0, 10, 10)).assign(child=[2**60+3, 4])
+    original = base.copy()
+    result = op(base, parts, base.copy(), parts.copy(), parts.iloc[::-1])
+    assert result['review'].empty
+    rows = result['result']
+    assert rows.geometry.tolist() == [*parts.geometry, base.geometry.iloc[1]]
+    assert rows.split_parent.tolist() == [0, 0, 1]
+    assert rows.split_candidate.tolist() == [0, 1, -1]
+    assert rows.split_pair.tolist() == ['bc', 'bc', '']
+    assert rows.split_iou.tolist() == [1., 1., 0.]
+    assert rows.child.iloc[0] == 2**60+3 and pd.isna(rows.child.iloc[2])
+    assert rows.asset.iloc[2] == 2**60+1 and rows.asset.iloc[:2].isna().all()
+    assert rows.geometry.name == base.geometry.name and rows.crs == base.crs
+    assert_geodataframe_equal(base, original)
+
+
+def test_building_split_requires_same_complete_evidence_pair_for_all_children():
+    base = _judged_buildings(box(0, 0, 10, 10))
+    parts = _judged_buildings(box(0, 0, 5, 10), box(5, 0, 10, 10))
+    op = get_operator('building_split')
+    for a, b in [(parts.iloc[:1], parts.iloc[1:]),
+                 (parts.copy(), base.copy()),
+                 (parts.copy(), _judged_buildings(*parts.geometry, box(1, 1, 2, 2))),
+                 (parts.copy(), _judged_buildings(box(0, 0, 2.5, 10), parts.geometry.iloc[1]))]:
+        ports = op(base, parts, a, b)
+        assert ports['review'].review_reason.tolist() == ['missing_support']
+        assert ports['result'].geometry.tolist() == base.geometry.tolist()
+    # Neither mismatched pair can confirm the whole split, even with three layers.
+    ports = op(base, parts, parts.copy(), parts.iloc[:1], parts.iloc[1:])
+    assert ports['review'].review_reason.tolist() == ['missing_support']
+
+
+def test_building_split_rejects_partial_replacement_and_retains_original_in_review():
+    base = _judged_buildings(box(0, 0, 10, 10), box(10, 0, 20, 10))
+    left, right = box(0, 0, 5, 10), box(5, 0, 10, 10)
+    parts = _judged_buildings(left, right)
+    for candidates, reason in [
+        (parts.iloc[:1], 'missing_candidates'),
+        (parts.assign(building_decision=['pass', 'review']), 'image_review'),
+        (_judged_buildings(left, box(5, 0, 10.1, 10)), 'overlap'),
+        (_judged_buildings(left, box(4, 0, 10, 10)), 'overlap'),
+        (_judged_buildings(left, box(5, 0, 7, 10)), 'extent_change'),
+        (_judged_buildings(left, Polygon([(5, 0), (5, 10), (10, 0)])), 'boundary'),
+    ]:
+        ports = get_operator('building_split')(base, candidates, parts.copy(), parts.copy())
+        assert ports['result'].geometry.tolist() == base.geometry.tolist()
+        assert ports['review'].geometry.tolist() == [base.geometry.iloc[0]]
+        assert ports['review'].review_reason.tolist() == [reason]
+
+
+def test_building_split_requires_distinct_frames_and_valid_input_contract():
+    op = get_operator('building_split')
+    base = _judged_buildings(box(0, 0, 10, 10))
+    parts = _judged_buildings(box(0, 0, 5, 10), box(5, 0, 10, 10))
+    for bad in [base, parts.assign(split_parent=0), parts.assign(review_reason='conflict'),
+                parts.assign(building_score=False), parts.drop(columns='building_reason'),
+                parts.to_crs(32650)]:
+        with pytest.raises(ValueError):
+            op(base, bad, parts.copy(), parts.copy())
+    with pytest.raises(ValueError):
+        op(base, parts, parts.copy(), parts)
+    with pytest.raises(ValueError):
+        op(_judged_buildings(*list(base.geometry)*2), parts, parts.copy(), parts.copy())
+    assert all(frame.empty and frame.crs == base.crs for frame in
+               op(base.iloc[:0], parts.iloc[:0], parts.copy(), parts.copy()).values())
+
+
+
+def test_building_split_never_fills_a_courtyard_and_accepts_exact_extent_threshold():
+    outer = box(0, 0, 10, 10)
+    court = box(1, 1, 2, 2)
+    op = get_operator('building_split')
+    children = _judged_buildings(box(0, 0, 4, 10), box(4, 0, 8, 10))
+    accepted = op(_judged_buildings(outer), children, children.copy(), children.copy())
+    assert accepted['result'].geometry.tolist() == children.geometry.tolist()
+    filled = _judged_buildings(box(0, 0, 5, 10), box(5, 0, 10, 10))
+    original = _judged_buildings(outer.difference(court))
+    rejected = op(original, filled, filled.copy(), filled.copy())
+    assert rejected['review'].review_reason.tolist() == ['extent_change']
+    assert rejected['result'].geometry.tolist() == original.geometry.tolist()

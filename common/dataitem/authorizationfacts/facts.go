@@ -54,6 +54,8 @@ type AuthorizationFacts struct {
 	Boundary        *AuthorizationBoundary  `json:"boundary"`
 	BasisState      AuthorizationBasisState `json:"basis_state" enums:"complete,incomplete,needs_refresh,unsupported"`
 	BoundaryHash    *string                 `json:"boundary_hash"`
+	TopicRead       *Binding                `json:"topic_read,omitempty"`
+	KeyspaceRead    *Binding                `json:"keyspace_read,omitempty"`
 	IndexRead       *Binding                `json:"index_read,omitempty"`
 	SingleFileRead  *Binding                `json:"single_file_read,omitempty"`
 	WholeTableRead  *Binding                `json:"whole_table_read,omitempty"`
@@ -61,6 +63,8 @@ type AuthorizationFacts struct {
 
 	// TableUUID identifies the native Iceberg table across snapshot commits.
 	TableUUID string `json:"table_uuid,omitempty" format:"uuid"`
+	// IcebergFieldDigest is a deep scan observation, never part of the approved boundary.
+	IcebergFieldDigest string `json:"iceberg_field_digest,omitempty"`
 	// NativeObjectFormat is the current scanned format of an exact native object.
 	// It is descriptive evidence, separate from the stable physical identity.
 	NativeObjectFormat     string `json:"native_object_format,omitempty"`
@@ -92,6 +96,9 @@ func (f AuthorizationFacts) Validate() error {
 	if f.ObservedAt.IsZero() {
 		return errors.New("authorization facts observation is required")
 	}
+	if f.IcebergFieldDigest != "" && (f.TableUUID == "" || !ValidItemFingerprint(f.IcebergFieldDigest)) {
+		return errors.New("invalid Iceberg field digest")
+	}
 	if f.NativeObjectFormat != "" && (f.ItemType != plugin.EngineCatalogTermObject ||
 		f.Boundary == nil || f.Boundary.Layout != "single" || f.Boundary.NativeTarget.EngineID != f.EngineID ||
 		!fileCompositionToken(f.NativeObjectFormat)) {
@@ -105,6 +112,20 @@ func (f AuthorizationFacts) Validate() error {
 		}
 		if f.BoundaryHash == nil || *f.BoundaryHash != hash {
 			return errors.New("authorization boundary hash mismatch")
+		}
+		if b := f.TopicRead; b != nil {
+			m := f.Boundary.MetadataTarget
+			if m == nil || m.Layout != "single" || m.DataType != "unknown" || !plugin.IsExactTopicPath(m.Target) ||
+				!reflect.DeepEqual(b.NativeTarget, m.Target) || b.ItemFingerprint != f.ItemFingerprint || b.Validate() != nil {
+				return errors.New("topic read boundary does not match metadata item")
+			}
+		}
+		if b := f.KeyspaceRead; b != nil {
+			m := f.Boundary.MetadataTarget
+			if m == nil || m.Layout != "single" || m.DataType != "key_value" || !plugin.IsExactKeyspacePath(m.Target) ||
+				!reflect.DeepEqual(b.NativeTarget, m.Target) || b.ItemFingerprint != f.ItemFingerprint || b.Validate() != nil {
+				return errors.New("keyspace read boundary does not match metadata item")
+			}
 		}
 		if b := f.IndexRead; b != nil {
 			m := f.Boundary.MetadataTarget
@@ -130,7 +151,7 @@ func (f AuthorizationFacts) Validate() error {
 			}
 		}
 	case AuthorizationBasisIncomplete, AuthorizationBasisNeedsRefresh, AuthorizationBasisUnsupported:
-		if f.Boundary != nil || f.BoundaryHash != nil || f.IndexRead != nil || f.SingleFileRead != nil || f.WholeTableRead != nil || f.TableUUID != "" {
+		if f.Boundary != nil || f.BoundaryHash != nil || f.TopicRead != nil || f.KeyspaceRead != nil || f.IndexRead != nil || f.SingleFileRead != nil || f.WholeTableRead != nil || f.TableUUID != "" {
 			return errors.New("unresolved authorization facts must not declare a boundary")
 		}
 	default:
@@ -288,6 +309,12 @@ func IsIcebergTarget(path plugin.EngineCatalogPath) bool {
 // an identity input, never a substitute for comparing the complete native path.
 func nativeSingleIdentity(p plugin.EngineCatalogPath) (string, string, error) {
 	invalid := errors.New("unsupported native authorization target")
+	if plugin.IsExactTopicPath(p) {
+		return "topic", p.Segments[1].Name, nil
+	}
+	if plugin.IsExactKeyspacePath(p) {
+		return plugin.EngineCatalogTermKeyspace, p.Segments[1].Name, nil
+	}
 	if plugin.IsExactIndexPath(p) {
 		return "index", p.Segments[1].Name, nil
 	}
@@ -339,6 +366,12 @@ func nativeSingleIdentity(p plugin.EngineCatalogPath) (string, string, error) {
 // SingleRead returns the additional content proof for a metadata-bound item.
 // Callers must validate the complete owner observation first.
 func (f AuthorizationFacts) SingleRead() *Binding {
+	if f.TopicRead != nil {
+		return f.TopicRead
+	}
+	if f.KeyspaceRead != nil {
+		return f.KeyspaceRead
+	}
 	if f.IndexRead != nil {
 		return f.IndexRead
 	}

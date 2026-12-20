@@ -40,13 +40,22 @@ type ProviderTenantGrant struct {
 
 func (ProviderTenantGrant) TableName() string { return "inference.provider_tenant_grants" }
 
+// CPUVerification is produced only by a successful local CPU deployment probe.
+// It describes pinned package metadata, not availability or execution authority.
+type CPUVerification struct {
+	OrientedDetection  bool   `json:"oriented_detection,omitempty"`
+	Digest             string `json:"digest"`
+	InstanceMarkers    bool   `json:"instance_markers"`
+	BuildingForeground bool   `json:"building_foreground"`
+}
+
 type ModelDeployment struct {
 	ID                           string         `gorm:"type:uuid;primaryKey" json:"id"`
 	ProviderConnectionID         string         `gorm:"type:uuid;not null;index" json:"provider_connection_id"`
 	Name                         string         `gorm:"size:120;not null" json:"name"`
 	UpstreamModel                string         `gorm:"size:255;not null" json:"upstream_model"`
-	Operations                   datatypes.JSON `gorm:"type:jsonb;not null" json:"operations"`
-	Modalities                   datatypes.JSON `gorm:"type:jsonb;not null" json:"modalities"`
+	Operations                   datatypes.JSON `gorm:"type:jsonb;not null" json:"operations" swaggertype:"array,string"`
+	Modalities                   datatypes.JSON `gorm:"type:jsonb;not null" json:"modalities" swaggertype:"array,string"`
 	Dimension                    int            `gorm:"not null;default:0" json:"dimension,omitempty"`
 	ChatMaxOutputTokensParameter string         `gorm:"size:32;not null;default:max_tokens" json:"chat_max_output_tokens_parameter"`
 	ChatTemperatureMode          string         `gorm:"size:32;not null;default:configurable" json:"chat_temperature_mode"`
@@ -56,6 +65,9 @@ type ModelDeployment struct {
 	UpdatedBy                    uint           `gorm:"not null" json:"updated_by"`
 	CreatedAt                    time.Time      `json:"created_at"`
 	UpdatedAt                    time.Time      `json:"updated_at"`
+
+	// 最近成功探测的本机模型包能力 | Capabilities of the last successfully probed local package.
+	VerifiedCPU *CPUVerification `gorm:"type:jsonb;serializer:json" json:"verified_cpu,omitempty"`
 }
 
 func (ModelDeployment) TableName() string { return "inference.model_deployments" }

@@ -1,6 +1,6 @@
 schema_version: addp.permission_manifest/v1
 owner_module: inference
-manifest_version: 3
+manifest_version: 5
 permissions:
   - key: inference.deployment.create
     allowed_scope_types: [platform, tenant]
@@ -42,6 +42,14 @@ permissions:
     status: active
     name_i18n_key: permissions.inference.deployment.update.name
     description_i18n_key: permissions.inference.deployment.update.description
+  - key: inference.detection_profile.read
+    allowed_scope_types: [tenant]
+    risk_level: medium
+    tenant_customizable: false
+    delegable: false
+    status: active
+    name_i18n_key: permissions.inference.detection_profile.read.name
+    description_i18n_key: permissions.inference.detection_profile.read.description
   - key: inference.model_label.read
     allowed_scope_types: [tenant]
     risk_level: low
@@ -50,6 +58,14 @@ permissions:
     status: active
     name_i18n_key: permissions.inference.model_label.read.name
     description_i18n_key: permissions.inference.model_label.read.description
+  - key: inference.oriented_detection.execute
+    allowed_scope_types: [tenant]
+    risk_level: medium
+    tenant_customizable: false
+    delegable: false
+    status: active
+    name_i18n_key: permissions.inference.oriented_detection.execute.name
+    description_i18n_key: permissions.inference.oriented_detection.execute.description
   - key: inference.profile.create
     allowed_scope_types: [platform, tenant]
     risk_level: medium
@@ -122,3 +138,19 @@ permissions:
     status: active
     name_i18n_key: permissions.inference.runtime.execute.name
     description_i18n_key: permissions.inference.runtime.execute.description
+  - key: inference.semantic_profile.read
+    allowed_scope_types: [tenant]
+    risk_level: medium
+    tenant_customizable: false
+    delegable: false
+    status: active
+    name_i18n_key: permissions.inference.semantic_profile.read.name
+    description_i18n_key: permissions.inference.semantic_profile.read.description
+  - key: inference.semantic_segment.execute
+    allowed_scope_types: [tenant]
+    risk_level: medium
+    tenant_customizable: false
+    delegable: false
+    status: active
+    name_i18n_key: permissions.inference.semantic_segment.execute.name
+    description_i18n_key: permissions.inference.semantic_segment.execute.description

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -105,6 +106,52 @@ func TestIAMServicesAgainstPostgres(t *testing.T) {
 		t.Fatalf("authenticated identity = %#v, want principal %d account %d", authenticated, created.PrincipalID, created.AccountID)
 	}
 	assertIAMServiceAuditCount(t, db, "iam.authentication.succeeded", AuditResultSucceeded, 1)
+
+	concurrentUser, err := identityService.CreateLocalUser(ctx, CreateLocalUserInput{
+		Username: "concurrent-rotation", Password: "initial-password", DisplayName: "Concurrent Rotation", Audit: validAudit,
+	})
+	if err != nil {
+		t.Fatalf("create concurrent rotation user: %v", err)
+	}
+	t.Run("concurrent password rotation never accepts the old digest after commit", func(t *testing.T) {
+		const oldPassword = "initial-password"
+		const newPassword = "concurrent-rotated-password"
+		start := make(chan struct{})
+		results := make(chan error, 17)
+		var wait sync.WaitGroup
+		for i := 0; i < 16; i++ {
+			wait.Add(1)
+			go func() {
+				defer wait.Done()
+				<-start
+				_, err := identityService.AuthenticateLocalAccount(ctx, "concurrent-rotation", oldPassword, validAudit)
+				results <- err
+			}()
+		}
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			<-start
+			_, err := identityService.RotatePassword(ctx, RotatePasswordInput{
+				UserID: concurrentUser.PrincipalID, CurrentPassword: oldPassword, NewPassword: newPassword, Audit: validAudit,
+			})
+			results <- err
+		}()
+		close(start)
+		wait.Wait()
+		close(results)
+		for err := range results {
+			if err != nil && !errors.Is(err, commonapi.ErrUnauthorized) {
+				t.Fatalf("concurrent authentication returned %v", err)
+			}
+		}
+		if _, err := identityService.AuthenticateLocalAccount(ctx, "concurrent-rotation", oldPassword, validAudit); !errors.Is(err, commonapi.ErrUnauthorized) {
+			t.Fatalf("old password after committed rotation = %v", err)
+		}
+		if _, err := identityService.AuthenticateLocalAccount(ctx, "concurrent-rotation", newPassword, validAudit); err != nil {
+			t.Fatalf("new password after committed rotation = %v", err)
+		}
+	})
 
 	currentTime = currentTime.Add(time.Second)
 	tenant := createUninitializedTenantFixture(
@@ -212,7 +259,7 @@ func TestIAMServicesAgainstPostgres(t *testing.T) {
 		passwordutils.CheckPassword("initial-password", rotatedAccount.PasswordHash) {
 		t.Fatal("password rotation did not persist only the new password")
 	}
-	assertIAMServiceAuditCount(t, db, "iam.password.rotated", AuditResultSucceeded, 1)
+	assertIAMServiceAuditCount(t, db, "iam.password.rotated", AuditResultSucceeded, 2)
 
 	currentTime = currentTime.Add(time.Second)
 	familyBeforeEnd := createIAMServiceTokenFamily(

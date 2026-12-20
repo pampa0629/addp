@@ -14,7 +14,7 @@ import (
 	"github.com/addp/common/httptrace"
 )
 
-const TransferCDCRiskSchema = "transfer.cdc_risk_observations/v3"
+const TransferCDCRiskSchema = "transfer.cdc_risk_observations/v4"
 const TransferCDCRiskBatchSize = 100
 
 type CDCRiskObservation struct {
@@ -45,13 +45,53 @@ type CDCDelaySample struct {
 	SampledAt           time.Time `json:"sampled_at"`
 	ExpiresAt           time.Time `json:"expires_at"`
 }
+
+// CDCTargetWriteObservation describes the current generation, independently
+// of snapshot completion. Since is a business timestamp, not a sample window.
+type CDCTargetWriteObservation struct {
+	State           string     `json:"state"`
+	Reason          string     `json:"reason,omitempty"`
+	Since           *time.Time `json:"since,omitempty"`
+	SampledAt       *time.Time `json:"sampled_at,omitempty"`
+	ExpiresAt       *time.Time `json:"expires_at,omitempty"`
+	LastCommittedAt *time.Time `json:"last_committed_at,omitempty"`
+}
+
+func (w CDCTargetWriteObservation) valid(observed time.Time) bool {
+	if w.SampledAt == nil {
+		return w.State == "unknown" && w.Reason == "" && w.Since == nil && w.ExpiresAt == nil && w.LastCommittedAt == nil
+	}
+	if w.SampledAt.IsZero() || w.SampledAt.After(observed) || w.ExpiresAt == nil || !w.ExpiresAt.After(*w.SampledAt) {
+		return false
+	}
+	for _, v := range []*time.Time{w.Since, w.LastCommittedAt} {
+		if v != nil && (v.IsZero() || v.After(*w.SampledAt)) {
+			return false
+		}
+	}
+	switch w.State {
+	case "ready":
+		return w.Reason == "" && w.Since == nil && w.LastCommittedAt != nil
+	case "unknown":
+		return w.Since == nil && (w.Reason == "" || w.Reason == "unverified")
+	case "blocked":
+		switch w.Reason {
+		case "approval_revoked", "approval_expired", "approval_missing", "target_changed", "connection_unavailable", "schema_change", "buffer_position_lost":
+			return true
+		}
+	}
+	return false
+}
+
 type TransferCDCRiskItem struct {
-	TaskName                 string           `json:"task_name"`
-	SourceType               string           `json:"source_type"`
-	InitialSnapshotCompleted *bool            `json:"initial_snapshot_completed"`
-	ConsumptionState         string           `json:"consumption_state"`
-	BufferSample             *CDCBufferSample `json:"buffer_sample"`
-	DelaySample              *CDCDelaySample  `json:"delay_sample"`
+	DesiredState             string                    `json:"desired_state"`
+	TargetWrite              CDCTargetWriteObservation `json:"target_write"`
+	TaskName                 string                    `json:"task_name"`
+	SourceType               string                    `json:"source_type"`
+	InitialSnapshotCompleted *bool                     `json:"initial_snapshot_completed"`
+	ConsumptionState         string                    `json:"consumption_state"`
+	BufferSample             *CDCBufferSample          `json:"buffer_sample"`
+	DelaySample              *CDCDelaySample           `json:"delay_sample"`
 
 	Capture     CDCCaptureObservation `json:"capture"`
 	TenantID    uint                  `json:"tenant_id"`
@@ -112,6 +152,14 @@ func (c *TransferClient) ReadCDCRisks(ctx context.Context, afterID uint) (*Trans
 			return nil, errors.New("CDC risk task scope mismatch")
 		}
 		last = item.TaskID
+		switch item.DesiredState {
+		case "running", "paused", "stopped", "unknown":
+		default:
+			return nil, errors.New("invalid CDC desired state")
+		}
+		if !item.TargetWrite.valid(result.ObservedAt) || (item.State != "observing" && item.TargetWrite.SampledAt != nil) {
+			return nil, errors.New("invalid CDC target write observation")
+		}
 		if item.State == "closed" {
 			continue
 		}

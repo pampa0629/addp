@@ -13,13 +13,8 @@ func rootPath(path plugin.EngineCatalogPath) bool {
 	return path.EngineID > 0 && path.Version == plugin.EngineCatalogPathVersion && plugin.IsEngineCatalogRootPath(path) && path.Segments[0].Term == plugin.EngineCatalogTermServer && path.Segments[0].Kind == plugin.EngineCatalogTermServer && path.Segments[0].Name == ""
 }
 
-func keyspacePath(path plugin.EngineCatalogPath) bool {
-	return len(path.Segments) == 2 && rootPath(plugin.EngineCatalogPath{EngineID: path.EngineID, Version: path.Version, Segments: path.Segments[:1]}) && path.Segments[1].Term == plugin.EngineCatalogTermKeyspace && path.Segments[1].Kind == plugin.EngineCatalogTermKeyspace && path.Segments[1].Name == "keyspace"
-}
-
 func (p *RedisPlugin) entry(engineID uint) plugin.EngineCatalogEntry {
-	path := plugin.EngineCatalogRootPath(p.EngineCatalogModel(), engineID)
-	path.Segments = append(path.Segments, plugin.EngineCatalogSegment{Term: plugin.EngineCatalogTermKeyspace, Kind: plugin.EngineCatalogTermKeyspace, Name: "keyspace"})
+	path := plugin.KeyspacePath(engineID)
 	return plugin.EngineCatalogEntry{Name: "keyspace", Path: path, Term: plugin.EngineCatalogTermKeyspace, Kind: plugin.EngineCatalogTermKeyspace, Role: plugin.EngineCatalogRoleLeaf}
 }
 
@@ -112,7 +107,7 @@ func describe(ctx context.Context, conn *rdb.Conn, key string) (*plugin.KeyValue
 }
 
 func (p *RedisPlugin) DescribeEngineCatalogFacts(ctx context.Context, c plugin.ConnectionInfo, path plugin.EngineCatalogPath, _ plugin.EngineCatalogFactsOptions) (*plugin.EngineCatalogFacts, error) {
-	if !keyspacePath(path) {
+	if !plugin.IsExactKeyspacePath(path) {
 		return nil, plugin.WrapEngineCatalogError(plugin.EngineCatalogErrorInvalidPath, fmt.Errorf("exact keyspace path required"))
 	}
 	if err := p.TestConnection(ctx, c); err != nil {

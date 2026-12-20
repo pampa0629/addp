@@ -19,6 +19,17 @@ from operators import CommandResult, ConverterError, converter_dependencies, inv
 from workflow_operator_contract import assert_operator_metadata_contract
 
 
+def test_converter_environment_excludes_machine_credentials(tmp_path, monkeypatch):
+    monkeypatch.setenv("MODEL3D_WORKFLOW_SERVICE_CLIENT_SECRET", "marker")
+    monkeypatch.setenv("Future_Service_Client_Secret", "marker")
+    monkeypatch.setenv("ADDP_TEST_NATIVE_PATH", str(tmp_path))
+    command = [sys.executable, "-I", "-S", "-c",
+               "import os; assert not any(k.upper().endswith('_SERVICE_CLIENT_SECRET') for k in os.environ); "
+               "print(os.environ['ADDP_TEST_NATIVE_PATH'])"]
+    result = operators.run_command(command, 10)
+    assert result.returncode == 0 and result.stdout.strip() == str(tmp_path)
+
+
 def file_plan(source: Path, target: Path, source_format: str, target_format: str):
     return {
         "schema_version": "addp.workflow.access-plan/v1",
@@ -91,16 +102,17 @@ def test_operator_metadata_contract_and_modes():
     ops = list_operators()
     assert [operator["name"] for operator in ops] == [
         "osgb_to_glb", "gltf_to_glb", "fbx_to_glb", "obj_to_glb", "stl_to_glb", "ifc_to_glb",
-        "dae_to_glb", "3ds_to_glb", "skp_to_glb", "max_to_glb", "osgb_scene_to_3dtiles", "gaussian_splat_to_ksplat",
+        "dae_to_glb", "3ds_to_glb", "skp_to_glb", "max_to_glb", "osgb_scene_to_3dtiles", "gaussian_splat_to_ksplat", "building_extrude", "building_texture", "building_facade", "vehicle_model", "scene_compose", "glb_to_html",
     ]
     assert_operator_metadata_contract(ops, expected_engine_type="model3d_workflow")
-    assert all(operator["execution_modes"] == ["workflow", "direct"] for operator in ops)
+    assert all(operator["execution_modes"] == ["workflow", "direct"] for operator in ops[:-6])
+    assert all(op["execution_modes"] == ["workflow"] for op in ops[-6:])
     assert all(operator["effects"] == ["read", "write"] for operator in ops)
 
 
 def test_converter_dependencies_requires_explicit_engine_bound_binaries():
     dependencies = converter_dependencies(env={})
-    assert set(dependencies) == {"osgb_converter", "assimp", "ifcconvert", "gaussian_splat_converter", "blender_max"}
+    assert set(dependencies) == {"osgb_converter", "assimp", "ifcconvert", "gaussian_splat_converter", "blender_max", "glb_viewer"}
     assert all(fact["required"] for fact in dependencies.values())
     for name in ("osgb_converter", "assimp", "ifcconvert", "blender_max"):
         assert not dependencies[name]["available"]

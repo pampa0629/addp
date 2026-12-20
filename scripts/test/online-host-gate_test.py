@@ -26,10 +26,14 @@ class OnlineHostGateTest(unittest.TestCase):
         self.command_log = self.external / "commands.log"
         self.background_pids = self.external / "background-pids"
         (self.repository / "scripts/test").mkdir(parents=True)
+        shutil.copy2(SCRIPT.with_name("online_browser.py"), self.repository / "scripts/test")
         (self.repository / "scripts/infra").mkdir(parents=True)
         (self.repository / "scripts/dev").mkdir(parents=True)
         (self.repository / "business/scripts").mkdir(parents=True)
         self.external.mkdir()
+        (self.repository / "scripts/utils").mkdir()
+        shutil.copy2(SCRIPT.parents[1] / "utils/node-runtime.sh", self.repository / "scripts/utils")
+        shutil.copy2(SCRIPT.with_name("online-private.py"), self.repository / "scripts/test")
         shutil.copy2(SCRIPT, self.repository / "scripts/test/online-host-gate.sh")
         shutil.copy2(PREFLIGHT, self.repository / "scripts/test/online-preflight.py")
         self._write_executable(
@@ -242,6 +246,7 @@ class OnlineHostGateTest(unittest.TestCase):
             ),
             encoding="utf-8",
         )
+        self.env_file.chmod(0o600)
         subprocess.run(["git", "init", "-q"], cwd=self.repository, check=True)
         subprocess.run(["git", "config", "user.email", "online@example.invalid"], cwd=self.repository, check=True)
         subprocess.run(["git", "config", "user.name", "Online Gate Test"], cwd=self.repository, check=True)
@@ -261,6 +266,8 @@ class OnlineHostGateTest(unittest.TestCase):
 
     def _write_executable(self, relative: str, content: str) -> None:
         path = self.repository / relative
+        if relative == "npm" or relative.startswith("business/scripts/"):
+            content = content.replace('$ADDP_TEST_COMMAND_LOG', str(self.command_log))
         path.write_text(content, encoding="utf-8")
         path.chmod(0o755)
 
@@ -302,6 +309,35 @@ class OnlineHostGateTest(unittest.TestCase):
                 f"readiness_report={readiness}; cleanup_report={cleanup}"
             )
             raise
+
+    def test_machine_credentials_only_reach_deployment_commands(self):
+        for name in ("scripts/dev/start.sh", "scripts/infra/up.sh", "scripts/dev/stop.sh", "make", "npm",
+                     "business/scripts/online-workbench-mysql-fixture.sh"):
+            if name in ("scripts/dev/start.sh", "scripts/infra/up.sh"):
+                condition = '[[ -n "$MANAGER_SERVICE_CLIENT_SECRET" ]]'
+            else:
+                condition = ('[[ -z "${SYSTEM_SERVICE_CLIENT_SECRET+x}${MANAGER_SERVICE_CLIENT_SECRET+x}'
+                             '${foreign_service_client_secret+x}" ]]')
+            if name == "npm":
+                condition += (' && [[ -z "${ADDP_ONLINE_TEST_USER_PASSWORD+x}${ADDP_ONLINE_TEST_TENANT_ADMIN_ACCESS_TOKEN+x}'
+                              '${ADDP_ONLINE_WORKBENCH_MYSQL_ROOT_PASSWORD+x}${POSTGRES_PASSWORD+x}${ADDP_ONLINE_ENV_FILE+x}" ]]'
+                              ' && [[ "$PLAYWRIGHT_BROWSERS_PATH" == /fixture/cache ]]')
+            if name.endswith("mysql-fixture.sh"):
+                condition += (' && [[ -n "$ADDP_ONLINE_WORKBENCH_MYSQL_ROOT_PASSWORD"'
+                              ' && -z "${ADDP_ONLINE_TEST_USER_PASSWORD+x}${ADDP_ONLINE_TEST_TENANT_ADMIN_ACCESS_TOKEN+x}" ]]')
+            if name == "make":
+                condition += ' && [[ -n "$ADDP_ONLINE_TEST_USER_PASSWORD" && -n "$ADDP_ONLINE_TEST_TENANT_ADMIN_ACCESS_TOKEN" ]]'
+            self._write_executable(name, f'#!/bin/bash\n{condition} || exit 42\necho "{name}" >> "$ADDP_TEST_COMMAND_LOG"\n')
+        subprocess.run(["git", "commit", "-qam", "deployment probes"], cwd=self.repository, check=True)
+        result = self._run("workbench-service-consumption", foreign_service_client_secret="synthetic",
+                           PLAYWRIGHT_BROWSERS_PATH="/fixture/cache")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.command_log.read_text().splitlines(), [
+            "scripts/dev/stop.sh", "scripts/infra/up.sh", "business/scripts/online-workbench-mysql-fixture.sh",
+            "business/scripts/online-workbench-mysql-fixture.sh", "scripts/dev/start.sh", "npm", "make",
+            "business/scripts/online-workbench-mysql-fixture.sh", "scripts/dev/stop.sh",
+        ])
+        self.assertNotIn("synthetic", result.stdout + result.stderr)
 
     def test_registry_suite_uses_hosted_profile(self):
         result = self._run("module-registry-recovery", "--check-only")
@@ -630,6 +666,23 @@ class OnlineHostGateTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("POSTGRES_DB must be exactly addp_online", result.stderr)
         self.assertFalse(self.command_log.exists())
+
+    def test_private_environment_must_be_exclusive_before_sourcing(self):
+        marker = self.external / "sourced"
+        self.env_file.write_text(f'touch "{marker}"\n')
+        link = self.external / "alias"
+        link.symlink_to(self.env_file)
+        for path, mode, artifacts in ((self.env_file, 0o640, self.artifacts),
+                                      (link, 0o600, self.artifacts),
+                                      (self.env_file, 0o600, self.external)):
+            with self.subTest(mode=mode, path=path, artifacts=artifacts):
+                self.env_file.chmod(mode)
+                result = self._run("standard-model-reference-deletion", "--check-only",
+                                   ADDP_ONLINE_ENV_FILE=str(path), ADDP_ONLINE_ARTIFACT_DIR=str(artifacts))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(marker.exists())
+                self.assertFalse(self.command_log.exists())
+                self.assertTrue(self.env_file.is_file())
 
     def test_rejects_repository_env_and_repository_owned_secret_file(self) -> None:
         repository_env = self.repository / ".env"

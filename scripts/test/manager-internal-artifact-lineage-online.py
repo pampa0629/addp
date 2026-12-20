@@ -22,6 +22,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from scripts.test import online_browser
+
 
 TERMINAL_STATUSES = {"success", "failed", "timeout", "cancelled"}
 POINTCLOUD_TASK_TYPE = "point_cloud_copc_generation"
@@ -1493,6 +1497,14 @@ def validate_model_glb(raw: bytes, format_name: str) -> dict[str, object]:
 
 
 def generate_model_glb(client: GatewayClient, model: ArtifactFixture, tenant_id: int, timeout: float) -> None:
+    owner_facts, _ = generate_manager_glb(client, model, tenant_id, timeout)
+    execution_id = model.execution_id
+    monitor = _object(client.request("GET", f"/api/v1/monitor/executions/by-execution-id/{urllib.parse.quote(execution_id)}", (200,)).payload, "Monitor model execution")
+    validate_monitor_lineage(monitor, owner_facts)
+
+
+def generate_manager_glb(client: GatewayClient, model: ArtifactFixture, tenant_id: int, timeout: float):
+    """Verify the Manager producer and its bytes independently of Monitor ingestion."""
     query = urllib.parse.urlencode({"locator": model.locator})
     capability = _object(client.request("GET", f"/api/v1/manager/quick-view/capability?{query}", (200,)).payload, "initial model capability")
     if "generate_model_3d_glb" not in _array(capability.get("available_actions"), "initial model actions"):
@@ -1516,8 +1528,6 @@ def generate_model_glb(client: GatewayClient, model: ArtifactFixture, tenant_id:
         tenant_id=tenant_id, task_type=MODEL_TASK_TYPE,
         output_prefix="model3d-quick-view", output_suffix=".glb", output_label="GLB",
     )
-    monitor = _object(client.request("GET", f"/api/v1/monitor/executions/by-execution-id/{urllib.parse.quote(execution_id)}", (200,)).payload, "Monitor model execution")
-    validate_monitor_lineage(monitor, owner_facts)
     ready = _object(client.request("GET", f"/api/v1/manager/quick-view/capability?{query}", (200,)).payload, "ready model capability")
     result = _object(ready.get("model_3d"), "ready model GLB")
     model.result_id = positive_int(result.get("result_id"), "model result id")
@@ -1534,6 +1544,7 @@ def generate_model_glb(client: GatewayClient, model: ArtifactFixture, tenant_id:
     model.artifact = {**audit, **validate_model_glb(content.raw, model.format), "range_bytes": len(ranged.raw), "storage_domain": "addp-infra", "preview_url": expected_url}
     model.mode_changed = True
     client.request("PATCH", "/api/v1/manager/preview-state/preferred-mode", (200,), {"locator": model.locator, "preferred_mode": "map_quick_view"})
+    return owner_facts, content.raw
 
 
 def cleanup_managed_artifact(client: GatewayClient, model: ArtifactFixture, timeout: float, resource="model_3d_glb", task_type=MODEL_TASK_TYPE) -> list[dict[str, Any]]:
@@ -1863,7 +1874,7 @@ def run_browser(
     artifact_dir = Path(environment["ADDP_ONLINE_ARTIFACT_DIR"])
     report_path = artifact_dir / f"manager-internal-artifact-lineage-browser-{phase}.json"
     report_path.unlink(missing_ok=True)
-    browser_environment = {key:value for key,value in environment.items() if key not in {"ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN", "ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN"}}
+    browser_environment = online_browser.browser_env(environment, *online_browser.USER_API)
     browser_environment.update(
         {
             "ADDP_ONLINE_MANAGER_LINEAGE_EXECUTION_ID": execution_id,

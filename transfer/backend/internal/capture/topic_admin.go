@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/addp/common/engine/plugin"
 	kafkaplugin "github.com/addp/common/engine/plugins/kafka"
 	"github.com/addp/common/infra/message"
 	"github.com/addp/transfer/internal/kafkacleanup"
@@ -244,11 +245,25 @@ func firstError(values ...error) error {
 
 // BufferOffsets reads metadata for the single generation-owned partition; no consumer is opened.
 func (a *KafkaTopicAdmin) BufferOffsets(ctx context.Context, topic string) (int64, int64, error) {
-	starts, err := a.admin.ListStartOffsets(ctx, topic)
+	return readBufferOffsets(ctx, a.admin, topic)
+}
+
+// ReadBufferOffsets uses the worker's consumer connection, without a group or a fetch.
+func ReadBufferOffsets(ctx context.Context, info plugin.ConnectionInfo, topic string) (int64, int64, error) {
+	client, err := kafkaplugin.NewClient(info)
 	if err != nil {
 		return 0, 0, err
 	}
-	ends, err := a.admin.ListEndOffsets(ctx, topic)
+	defer client.Close()
+	return readBufferOffsets(ctx, kadm.NewClient(client), topic)
+}
+
+func readBufferOffsets(ctx context.Context, admin *kadm.Client, topic string) (int64, int64, error) {
+	starts, err := admin.ListStartOffsets(ctx, topic)
+	if err != nil {
+		return 0, 0, err
+	}
+	ends, err := admin.ListEndOffsets(ctx, topic)
 	if err != nil {
 		return 0, 0, err
 	}

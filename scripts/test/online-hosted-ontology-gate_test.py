@@ -2,6 +2,7 @@ import importlib
 import os
 import shutil
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -46,6 +47,42 @@ class HostedOntologyGateTest(unittest.TestCase):
         env.update(overrides)
         return subprocess.run(["bash", "scripts/test/online-hosted-ontology-gate.sh"] + (["--check-only"] if check else []),
                               cwd=self.host.repository, env=env, capture_output=True, text=True, timeout=20)
+
+    def test_manager_native_preparation_uses_discovered_runtime_search_target(self):
+        root = SCRIPT.resolve().parents[2]
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Path(directory)
+            for path in ("scripts/dev", "scripts/infra", "scripts/utils"):
+                (fixture/path).mkdir(parents=True, exist_ok=True)
+            (fixture/"scripts/dev/build-identity.sh").write_text("")
+            shutil.copy2(root/"scripts/utils/observability-env.sh", fixture/"scripts/utils/observability-env.sh")
+            ports = (root/"scripts/infra/ports.sh").read_text()
+            ports += '''
+addp_infra_verify_container() { return 0; }
+addp_infra_mapped_port() {
+  [ "${FAIL_MAPPING:-0}" != 1 ] || return 1
+  if [ "$1" = addp-meilisearch ]; then echo 24770; else echo 25432; fi
+}
+'''
+            (fixture/"scripts/infra/ports.sh").write_text(ports)
+            command = '''
+set -eu
+source "$1/scripts/test/hosted-platform-database.sh"
+ROOT_DIR="$2"
+hosted_prepare_registered_databases() { printf '%s|%s' "$MEILISEARCH_URL" "$POSTGRES_PORT"; }
+hosted_prepare_native_database manager
+'''
+            env = dict(os.environ, SERVICE_HOST="127.0.0.1", MEILISEARCH_URL="http://localhost:17700",
+                       ADDP_OBSERVABILITY_LOGS_ENABLED="false", ADDP_ONLINE_HOST="1",
+                       ADDP_INFRA_SEARCH_PROVIDER="meilisearch")
+            result = subprocess.run(["bash", "-c", command, "_", str(root), str(fixture)],
+                                    env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, "http://127.0.0.1:24770|25432")
+            rejected = subprocess.run(["bash", "-c", command, "_", str(root), str(fixture)],
+                                      env=dict(env, FAIL_MAPPING="1"), capture_output=True, text=True)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertNotIn("localhost:17700|", rejected.stdout)
 
     def test_preflight_rejects_personal_environment_and_old_graph_resources(self):
         for overrides in ({"GITHUB_ACTIONS": "false"}, {"RUNNER_OS": "macOS"}, {"ADDP_ONLINE_HOSTED": "0"},
@@ -108,12 +145,24 @@ python3 -c 'import base64,hashlib,os; key=base64.b64decode(os.environ["ENCRYPTIO
             output = pathlib.Path(sys.argv[sys.argv.index('--output') + 1])
             output.write_text("export ADDP_ONLINE_CONSUMER_ENGINE_ID=42\\n")
         ''')
+        self.host._write_repository_script("scripts/test/ontology-agent-protection-online.py", """
+            #!/usr/bin/env python3
+            import json,sys
+            from pathlib import Path
+            assert sys.argv[1] == "--manager-diagnostics"
+            assert sys.argv[4] == "2"
+            assert Path(sys.argv[2]) == Path.cwd()/"isolated-runtime"/"manager"
+            Path(sys.argv[3]).write_text(json.dumps({"source_present": False, "matched_lines": 0}))
+        """)
         subprocess.run(["git", "add", "."], cwd=self.host.repository, check=True)
         subprocess.run(["git", "commit", "-qm", "ontology business fixture"], cwd=self.host.repository, check=True)
         for failed in ("0", "1"):
             with self.subTest(suite_failed=failed):
-                result = self.run_gate(ONLINE_SUITE_INPUT="ontology-agent-protection", ADDP_TEST_SUITE_FAIL=failed)
+                result = self.run_gate(ONLINE_SUITE_INPUT="ontology-agent-protection", ADDP_TEST_SUITE_FAIL=failed, ADDP_ONLINE_TEST_TENANT_ID="2", ADDP_RUNTIME_LOG_ROOT="isolated-runtime")
                 self.assertEqual(result.returncode == 0, failed == "0", result.stdout + result.stderr)
+                if failed == "1":
+                    self.assertEqual(result.returncode, 1)
+                    self.assertTrue((self.host.artifacts / "manager-protection-diagnostics.json").is_file())
                 trace = self.host.trace.read_text()
                 for owner in ("service", "graph"):
                     self.assertLess(trace.index(f"install:addp-{owner}:prepare-database"), trace.index("start:-ontology"))

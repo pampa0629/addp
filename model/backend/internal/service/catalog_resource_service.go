@@ -2,11 +2,11 @@ package service
 
 import (
 	"context"
-	"encoding/base64"
 	"fmt"
 	"strconv"
 	"strings"
 
+	"github.com/addp/common/catalogfeed"
 	"github.com/addp/model/internal/models"
 	"github.com/addp/model/internal/repository"
 )
@@ -35,7 +35,7 @@ func (s *CatalogResourceService) ListChanges(ctx context.Context, tenantID int64
 	if tenantID <= 0 || s == nil || s.repository == nil {
 		return nil, invalidRequest()
 	}
-	afterID, err := decodeCatalogChangeCursor(afterCursor)
+	afterSeq, err := catalogfeed.Decode(afterCursor)
 	if err != nil {
 		return nil, invalidRequest()
 	}
@@ -45,7 +45,7 @@ func (s *CatalogResourceService) ListChanges(ctx context.Context, tenantID int64
 	if limit < 1 || limit > maxCatalogChangeLimit {
 		return nil, invalidRequest()
 	}
-	rows, err := s.repository.ListChanges(ctx, tenantID, afterID, limit+1)
+	rows, err := s.repository.ListChanges(ctx, tenantID, afterSeq, limit+1)
 	if err != nil {
 		return nil, err
 	}
@@ -54,19 +54,19 @@ func (s *CatalogResourceService) ListChanges(ctx context.Context, tenantID int64
 		rows = rows[:limit]
 	}
 	changes := make([]models.CatalogResourceChange, 0, len(rows))
-	nextID := afterID
+	nextSeq := afterSeq
 	for _, row := range rows {
 		changes = append(changes, models.CatalogResourceChange{
-			ChangeID: encodeCatalogChangeCursor(row.ID), SourceType: row.SourceType,
+			ChangeID: catalogfeed.Encode(row.ID), SourceType: row.SourceType,
 			SourceIdentity: strconv.FormatInt(row.SourceIdentity, 10), Operation: row.Operation,
-			SourceVersion: fmt.Sprintf("%020d", row.ID), ObservedAt: row.ObservedAt,
+			SourceVersion: catalogfeed.Version(row.FeedSeq), ObservedAt: row.ObservedAt,
 			Snapshot: map[string]any(row.Snapshot),
 		})
-		nextID = row.ID
+		nextSeq = row.FeedSeq
 	}
 	return &models.CatalogResourceChangesResponse{
 		SchemaVersion: models.CatalogResourceChangesSchemaVersion,
-		Changes:       changes, NextCursor: encodeCatalogChangeCursor(nextID), HasMore: hasMore,
+		Changes:       changes, NextCursor: catalogfeed.Encode(nextSeq), HasMore: hasMore,
 	}, nil
 }
 
@@ -152,26 +152,6 @@ func parseCanonicalPositiveID(value string) (int64, error) {
 	id, err := strconv.ParseInt(trimmed, 10, 64)
 	if err != nil || id <= 0 || value != trimmed || strconv.FormatInt(id, 10) != trimmed {
 		return 0, fmt.Errorf("invalid canonical positive ID")
-	}
-	return id, nil
-}
-
-func encodeCatalogChangeCursor(id int64) string {
-	return base64.RawURLEncoding.EncodeToString([]byte(strconv.FormatInt(id, 10)))
-}
-
-func decodeCatalogChangeCursor(cursor string) (int64, error) {
-	cursor = strings.TrimSpace(cursor)
-	if cursor == "" {
-		return 0, nil
-	}
-	raw, err := base64.RawURLEncoding.DecodeString(cursor)
-	if err != nil {
-		return 0, err
-	}
-	id, err := strconv.ParseInt(string(raw), 10, 64)
-	if err != nil || id < 0 || strconv.FormatInt(id, 10) != string(raw) {
-		return 0, fmt.Errorf("invalid cursor")
 	}
 	return id, nil
 }

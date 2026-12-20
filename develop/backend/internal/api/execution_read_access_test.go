@@ -1,23 +1,192 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/addp/common/authorization"
 	"github.com/addp/common/authorization/authtest"
+	"github.com/addp/common/client"
+	"github.com/addp/common/datatype"
+	"github.com/addp/common/engine/plugin"
 	commonExecution "github.com/addp/common/execution"
 	"github.com/addp/common/execution/executiontest"
 	commonAuth "github.com/addp/common/middleware/auth"
+	commonModels "github.com/addp/common/models"
+	"github.com/addp/develop/backend/internal/models"
+	"github.com/addp/develop/backend/internal/protection"
 	"github.com/addp/develop/backend/internal/service"
 	"github.com/gin-gonic/gin"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
+
+type icebergHistoryGate struct {
+	allowQueryProtectionGate
+	expected plugin.EngineCatalogPath
+	managed  bool
+	active   bool
+}
+
+func (g *icebergHistoryGate) BeginCatalogPath(_ context.Context, tenant uint, provider plugin.EnginePlugin, path plugin.EngineCatalogPath) (func(), error) {
+	if g.managed || tenant != 7 || provider.Type() != "iceberg_rest" || !reflect.DeepEqual(path, g.expected) {
+		return nil, protection.ErrRequired
+	}
+	g.active = true
+	return func() { g.active = false }, nil
+}
+
+func TestIcebergExecutionHistoryRechecksDelivery(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := executiontest.EnsureSQLiteStore(db); err != nil {
+		t.Fatal(err)
+	}
+	repo := commonExecution.NewTaskExecutionRepository(db)
+	actor, member, version, by := int64(9), int64(1), int64(1), 9
+	target := plugin.EngineCatalogPath{Version: plugin.EngineCatalogPathVersion, EngineID: 11, Segments: []plugin.EngineCatalogSegment{
+		{Term: "server", Kind: "server"}, {Term: "namespace", Kind: "namespace", Name: "a.b"},
+		{Term: "namespace", Kind: "namespace", Name: "north"}, {Term: "table", Kind: "table", Name: "contacts"},
+	}}
+	const tableUUID = "398c7d20-a189-4af0-b8d7-bc715c5b6b07"
+	for _, audience := range []string{"duckdb", "spark", "malformed", "projected", "selected"} {
+		query := `SELECT * FROM "lake"."a.b"."north"."contacts"`
+		if audience == "spark" {
+			query = strings.ReplaceAll(query, `"`, "`")
+		}
+		binding := models.FederatedQueryBinding{SchemaVersion: "addp.federated_query_binding/v1", SelectedEngineID: 9, RuntimeEngineID: 9, Audience: audience, SourceEngineIDs: []uint{11},
+			Iceberg: &models.IcebergQueryTable{Target: target, TableUUID: tableUUID, EngineVersion: 6, Alias: "lake"}}
+		if audience == "projected" || audience == "selected" {
+			binding.Iceberg.ExplicitProjection = audience == "selected"
+			// #633 persisted the chosen fields but no explicit projection flag.
+			binding.Audience = "duckdb"
+			query = strings.Replace(query, "*", `"id"`, 1)
+			binding.Iceberg.Fields = []datatype.IcebergReadField{{TableUUID: tableUUID, FieldID: 1, Name: "id", Type: datatype.FieldTypeBigInt}}
+		}
+		if audience == "malformed" {
+			binding.Iceberg.TableUUID = ""
+		}
+		label := "phone"
+		if audience == "selected" {
+			label = "id"
+		}
+		item := &commonExecution.TaskExecution{ExecutionID: audience, TenantID: 7, Module: "develop", TaskType: "query", Source: "develop", Status: "success", Attempt: 1, TriggerType: "manual", TriggeredBy: &by,
+			ActorPrincipalID: &actor, ActorTenantMembershipID: &member, IssuedAuthorizationVersion: &version,
+			ExecutionConfig: commonModels.JSONMap{"engine_id": 9, "federated_query_binding": binding, "content": commonModels.JSONMap{"query": query}},
+			Metadata:        commonModels.JSONMap{"result": map[string]any{"summary": map[string]any{"preview_rows": []map[string]any{{label: "private-row"}}}}}}
+		if err := repo.Create(t.Context(), item); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gate := &icebergHistoryGate{expected: target}
+	fieldID := 1
+	currentUUID, engineVersion, grantStatus := tableUUID, 6, 200
+	readChecks := 0
+	user := authtest.NewTenantUserAuthContext("7", "9", []string{"develop.task.read", "develop.data_read.execute"})
+	parent := uint(14)
+	item := commonModels.MetaItem{ID: 17, EngineID: 11, TenantID: 7, NodeID: 15, ItemType: "table", Name: "contacts", FullName: "a.b/north/contacts"}
+	owners := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		write := json.NewEncoder(w).Encode
+		switch r.URL.Path {
+		case "/api/v1/system/auth/context":
+			write(user)
+		case "/api/v1/system/runtime/engine-descriptors/11":
+			write(commonModels.EngineRuntimeDescriptor{ID: 11, EngineType: "iceberg_rest", Name: "lake", Version: int64(engineVersion), LifecycleState: "active", ConnectionStatus: "online"})
+		case "/api/v1/meta/items/by-catalog-path":
+			if r.URL.Query().Get("catalog_path") != item.FullName {
+				t.Error("lost namespace segments")
+			}
+			write(item)
+		case "/api/v1/meta/items/17/ancestors":
+			current := item
+			current.Attributes = map[string]any{"type_info": map[string]any{"table": map[string]any{"native": map[string]any{"table_uuid": currentUUID}, "fields": datatype.FieldInfoPayload([]datatype.FieldInfo{{Name: "id", Type: datatype.FieldTypeBigInt, Iceberg: &datatype.IcebergFieldIdentity{TableUUID: currentUUID, FieldID: fieldID}}})}}}
+			write(commonModels.MetaItemAncestors{Item: current, Ancestors: []commonModels.MetaNode{
+				{ID: 14, TenantID: 7, EngineID: 11, Name: "a.b", FullName: "a.b", NodeType: "namespace"},
+				{ID: 15, TenantID: 7, EngineID: 11, Name: "north", FullName: "a.b/north", ParentNodeID: &parent, NodeType: "namespace"},
+			}})
+		case "/api/v1/system/engine-access/read-checks/develop-workflow-result":
+			var check struct{ Targets []plugin.EngineCatalogPath }
+			if !gate.active || r.Header.Get("Authorization") != "Bearer addp_at_current" || json.NewDecoder(r.Body).Decode(&check) != nil || !reflect.DeepEqual(check.Targets, []plugin.EngineCatalogPath{target}) {
+				t.Error("wrong User, source or gate")
+			}
+			readChecks++
+			w.WriteHeader(grantStatus)
+			write(map[string]any{"observed_at": time.Now()})
+		default:
+			t.Error("unexpected read or lease", r.URL.Path)
+			w.WriteHeader(404)
+		}
+	}))
+	defer owners.Close()
+	tokens := staticDevelopServiceTokens("addp_at_service")
+	sql := service.NewSQLEngineService(nil, client.NewSystemServiceClient(owners.URL, tokens, owners.Client()), nil)
+	sql.SetProtectionGate(gate)
+	handler := NewExecutionHandler(service.NewDevExecutor(nil, repo, nil, nil, client.NewMetaClient(owners.URL, tokens), sql, nil, nil), nil, nil)
+	router := gin.New()
+	router.Use(commonAuth.MustNewMiddleware(commonAuth.MiddlewareConfig{SystemURL: owners.URL}), commonAuth.MustNewContextGuard("tenant"), executionAuthContextMiddleware, commonAuth.MustNewPermissionGuard("develop.task.read"))
+	router.GET("/executions", handler.ListExecutions)
+	router.GET("/executions/:execution_id", handler.GetExecution)
+	router.GET("/executions/:execution_id/result", handler.GetQueryResult)
+	read := func(path string, status int, visible bool) {
+		t.Helper()
+		req := httptest.NewRequest("GET", "/executions"+path, nil)
+		req.Header.Set("Authorization", "Bearer addp_at_current")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		body := w.Body.String()
+		if w.Code != status || strings.Contains(body, "private-row") != visible || gate.active || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("path %s, want status %d visible %t, got %d %s", path, status, visible, w.Code, body)
+		}
+		if status == 200 && (!strings.Contains(body, `"status":"success"`) || !visible && strings.Contains(body, `"result":`)) {
+			t.Fatalf("wrong audit projection %s", body)
+		}
+		if status == 403 && !strings.Contains(body, "data_protection_required") {
+			t.Fatalf("wrong refusal %s", body)
+		}
+	}
+	read("", 200, false)
+	read("/malformed", 200, false)
+	read("/malformed/result", 403, false)
+	read("/projected", 200, false)
+	read("/projected/result", 403, false)
+	fieldID = 2
+	read("/selected", 200, false)
+	read("/selected/result", 403, false)
+	fieldID = 1
+	for _, id := range []string{"/duckdb", "/spark", "/selected"} {
+		before := readChecks
+		read(id, 200, true)
+		read(id+"/result", 200, true)
+		if readChecks != before+2 {
+			t.Fatal("reused a prior grant check")
+		}
+		deny := func() { t.Helper(); read(id, 200, false); read(id+"/result", 403, false) }
+		gate.managed = true
+		deny()
+		gate.managed = false
+		grantStatus = 403
+		deny()
+		grantStatus = 503
+		deny()
+		grantStatus = 200
+		currentUUID = "5ce5d5a0-c8c9-45b0-b6dd-834db5c59e17"
+		deny()
+		currentUUID = tableUUID
+		engineVersion++
+		deny()
+		engineVersion--
+		read(id, 200, true)
+	}
+}
 
 func TestProfessionalExecutionReadEnforcesCurrentActorAndPermissions(t *testing.T) {
 	gin.SetMode(gin.TestMode)

@@ -7,11 +7,13 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/client"
 	"github.com/addp/common/dataitem/authorizationfacts"
+	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/engine/plugins/icebergrest"
 	"github.com/addp/common/engine/plugins/objectstore"
@@ -93,6 +95,10 @@ func (s *IcebergReadService) Issue(ctx context.Context, tenant uint, owner strin
 	if err != nil {
 		return nil, err
 	}
+	// Leave room for the execution, owner and paging envelope at both HTTP boundaries.
+	if len(sealed) > (512<<10)-256 {
+		return nil, commonapi.ErrBadRequest
+	}
 	if s.store == nil {
 		return nil, ErrIcebergReadUnavailable
 	}
@@ -126,6 +132,10 @@ func (s *IcebergReadService) Redeem(ctx context.Context, tenant uint, runtime st
 		return nil, commonapi.ErrForbidden
 	}
 	req := proof.Intent
+	// A runtime that does not enforce selected columns must not receive this lease.
+	if req.ExplicitProjection && (!ref.SupportsFieldSelection || proof.Owner != "addp-develop" || req.Develop == nil) {
+		return nil, commonapi.ErrForbidden
+	}
 	currentRuntime, currentVersion, err := s.runtime(tenant, req.RuntimeEngineID)
 	if err != nil || currentRuntime != runtime || currentVersion != proof.RuntimeVersion {
 		return nil, commonapi.ErrForbidden
@@ -163,6 +173,13 @@ func (s *IcebergReadService) Redeem(ctx context.Context, tenant uint, runtime st
 	if err != nil {
 		return nil, ErrIcebergReadUnavailable
 	}
+	// Meta may still hold the schema from before a Catalog commit. Check the
+	// live table in this very lease response before exposing credentials.
+	current, err := lease.Table.CurrentFields()
+	fields, ok := datatype.FreezeIcebergFields(req.TableUUID, current)
+	if err != nil || !ok || !slices.Equal(fields, req.SourceSchema()) {
+		return nil, commonapi.ErrConflict
+	}
 	expiry := lease.ExpiresAt
 	if deadline.Before(expiry) {
 		expiry = deadline
@@ -178,7 +195,7 @@ func (s *IcebergReadService) Redeem(ctx context.Context, tenant uint, runtime st
 	if region == "" {
 		region = "us-east-1"
 	}
-	read := &client.IcebergRuntimeRead{TableUUID: req.TableUUID, Version: lease.Version, Location: lease.Table.Metadata.Location, Endpoint: endpoint, Region: region, TLS: tls, ExpiresAt: expiry, AccessKey: access, SecretKey: key, SessionToken: token}
+	read := &client.IcebergRuntimeRead{FieldSelection: req.FieldSelection, ExplicitProjection: req.ExplicitProjection, TableUUID: req.TableUUID, Version: lease.Version, Location: lease.Table.Metadata.Location, Endpoint: endpoint, Region: region, TLS: tls, ExpiresAt: expiry, AccessKey: access, SecretKey: key, SessionToken: token}
 	if runtime == "addp-spark" {
 		read.TargetVersion = req.Develop.EngineVersion
 		read.TargetEngineID = req.Develop.EngineID

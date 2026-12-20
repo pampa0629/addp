@@ -6,6 +6,7 @@ import {
   applyPreset,
   createModelDraft,
   deploymentPayload,
+  deploymentDefaults,
   discoverModelIdentifiers,
   hasMatchingChatSettings,
   isValidProfileCode,
@@ -14,6 +15,14 @@ import {
 } from './modelOnboarding'
 
 describe('model onboarding helpers', () => {
+  it('resets provider-specific model identifiers and capabilities when switching adapters', () => {
+    const cpu = deploymentDefaults({ id: 'cpu', adapter_type: 'local_onnx_cpu' })
+    expect(cpu).toMatchObject({ operations: ['semantic_segment'], modalities: ['image'], dimension: 0 })
+    const form = { ...cpu, upstream_model: 'a'.repeat(64) }
+    Object.assign(form, deploymentDefaults({ id: 'remote', adapter_type: 'openai_compatible' }))
+    expect(deploymentPayload(form)).toMatchObject({ upstream_model: '', operations: ['chat'], modalities: ['text'] })
+  })
+
   it('applies stable capability presets', () => {
     const draft = applyPreset(createModelDraft(), 'multimodal_embedding_2560')
     expect(draft).toMatchObject({

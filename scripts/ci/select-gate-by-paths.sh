@@ -55,6 +55,14 @@ fi
 while IFS= read -r -d '' changed_path; do
   for registered_pattern in "$@"; do
     if [[ "$changed_path" == $registered_pattern ]]; then
+      # Service installs System cmd/server, never the standalone Online test command.
+      # Keep explicit registrations and check every other path in a mixed change.
+      if [[ "${ADDP_CI_RELEASE_WORKFLOW_JOB:-}" == service-postgres &&
+            "$registered_pattern" == 'system/backend/*' &&
+            "$changed_path" == system/backend/cmd/online-test-fixture/main.go &&
+            ( "$event_name" != push || "$diff_base" == "${ADDP_CI_BEFORE:-}" ) ]]; then
+        continue
+      fi
       if [[ "$changed_path" == ".github/workflows/release-and-t2-gates.yml" &&
             -n "${ADDP_CI_RELEASE_WORKFLOW_JOB:-}" ]]; then
         unchanged=$(python3 "$(dirname "${BASH_SOURCE[0]}")/select-module-gate.py" \
@@ -63,6 +71,15 @@ while IFS= read -r -d '' changed_path; do
           echo "$gate_name gate: its workflow inputs are unchanged."
           break
         fi
+      fi
+      # Only the Platform image selector publishes this verified PR job URL.
+      if [[ "$gate_name" == "Production owner registration" && "$event_name" == "push" &&
+            "${GITHUB_REF:-}" == refs/heads/main && "${ADDP_CI_RELEASE_SELECTION:-}" != true &&
+            "$diff_base" == "${ADDP_CI_BEFORE:-}" && -n "${GITHUB_REPOSITORY:-}" &&
+            "${ADDP_CI_PR_production_owner:-}" =~ ^"https://github.com/$GITHUB_REPOSITORY/actions/runs/"[0-9]+/job/[0-9]+$ ]]; then
+        echo "$output_key=false" >> "$github_output"
+        echo "$gate_name gate: reused successful same-tree PR job $ADDP_CI_PR_production_owner"
+        exit 0
       fi
       select_gate "$changed_path matches $registered_pattern"
     fi

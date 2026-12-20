@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/addp/catalog/internal/models"
+	"github.com/addp/common/infra/database/databasetest"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
@@ -151,4 +152,34 @@ func TestProjectionWorkerDeletesMergedEntryAndRetriesFailure(t *testing.T) {
 			t.Fatalf("retry task = %#v", task)
 		}
 	})
+}
+
+func TestProjectionSkipsBusyPageAndRecoversStaleTask(t *testing.T) {
+	db := openCatalogServiceTestDB(t)
+	now := time.Now().UTC()
+	var busy []any
+	for range 32 {
+		task := models.ProjectionTask{TenantID: 8, CatalogEntryID: uuid.New(), Projection: "search", Status: "pending", AvailableAt: now}
+		if err := db.Create(&task).Error; err != nil {
+			t.Fatal(err)
+		}
+		busy = append(busy, task.ID)
+	}
+	future := models.ProjectionTask{TenantID: 8, CatalogEntryID: uuid.New(), Projection: "search", Status: "pending", AvailableAt: now.Add(time.Hour)}
+	stale := models.ProjectionTask{TenantID: 8, CatalogEntryID: uuid.New(), Projection: "search", Status: "processing", AvailableAt: now, UpdatedAt: now.Add(-2 * projectionLeaseTimeout)}
+	if err := db.Create(&future).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&stale).Error; err != nil {
+		t.Fatal(err)
+	}
+	databasetest.SimulateOceanBaseLocks(t, db, busy...)
+	worker := NewProjectionWorker(db, &fakeCatalogSearchProjection{}, time.Second)
+	got, err := worker.claimNext(t.Context())
+	if err != nil || got == nil || got.ID != stale.ID {
+		t.Fatalf("recovered projection: %+v, %v", got, err)
+	}
+	if got, err := worker.claimNext(t.Context()); err != nil || got != nil {
+		t.Fatalf("claimed busy, active or future task: %+v, %v", got, err)
+	}
 }

@@ -2,17 +2,16 @@ package service
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"testing"
 	"time"
 
 	commonExecution "github.com/addp/common/execution"
+	"github.com/addp/common/infra/database/databasetest"
 	"github.com/addp/meta/internal/config"
 	"github.com/addp/meta/internal/models"
 	"github.com/addp/meta/internal/repository"
-	mysqlDriver "github.com/go-sql-driver/mysql"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
@@ -32,11 +31,9 @@ func TestLineageProjectionConcurrency(t *testing.T) {
 	}
 	defer pool.Close()
 	engine := uint(101)
-	timeoutSQL := "SET lock_timeout = '1s'"
 	idSQL := "SELECT pg_backend_pid()"
 	if db.Dialector.Name() == "mysql" {
 		engine = 99
-		timeoutSQL = "SET SESSION innodb_lock_wait_timeout=1"
 		idSQL = "SELECT CONNECTION_ID()"
 	}
 	const tenant = 7
@@ -48,7 +45,7 @@ func TestLineageProjectionConcurrency(t *testing.T) {
 	newTime := oldTime.Add(time.Minute)
 	err = db.Connection(func(first *gorm.DB) error {
 		return db.Connection(func(second *gorm.DB) error {
-			return verifyLineageWriters(t, first.Session(&gorm.Session{NewDB: true}), second.Session(&gorm.Session{NewDB: true}), idSQL, timeoutSQL, source, target, other, oldTime, newTime)
+			return verifyLineageWriters(t, first.Session(&gorm.Session{NewDB: true}), second.Session(&gorm.Session{NewDB: true}), idSQL, source, target, other, oldTime, newTime)
 		})
 	})
 	if err != nil {
@@ -56,7 +53,7 @@ func TestLineageProjectionConcurrency(t *testing.T) {
 	}
 }
 
-func verifyLineageWriters(t *testing.T, first, second *gorm.DB, idSQL, timeoutSQL string, source, target, other models.MetaItem, oldTime, newTime time.Time) error {
+func verifyLineageWriters(t *testing.T, first, second *gorm.DB, idSQL string, source, target, other models.MetaItem, oldTime, newTime time.Time) error {
 	t.Helper()
 	const tenant = 7
 	ctx := t.Context()
@@ -72,7 +69,7 @@ func verifyLineageWriters(t *testing.T, first, second *gorm.DB, idSQL, timeoutSQ
 	}
 	exercise := func(name string, apply func(*gorm.DB, uint, time.Time) error) {
 		t.Helper()
-		if err := second.Exec(timeoutSQL).Error; err != nil {
+		if err := databasetest.SetLockWait(second, false); err != nil {
 			t.Fatal(err)
 		}
 		held := first.Begin()
@@ -84,9 +81,7 @@ func verifyLineageWriters(t *testing.T, first, second *gorm.DB, idSQL, timeoutSQ
 			t.Fatal(err)
 		}
 		err := apply(second, target.ID, oldTime)
-		var my *mysqlDriver.MySQLError
-		var pg interface{ SQLState() string }
-		if !(errors.As(err, &my) && my.Number == 1205 || errors.As(err, &pg) && pg.SQLState() == "55P03") {
+		if !databasetest.LockTimeout(err) {
 			t.Fatalf("%s: wanted database lock timeout, got %v", name, err)
 		}
 		if err := apply(second, other.ID, oldTime); err != nil {

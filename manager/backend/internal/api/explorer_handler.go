@@ -303,7 +303,11 @@ func (h *ExplorerHandler) Preview(c *gin.Context) {
 		if req.Engine.EngineType == "postgresql" && req.ItemType == "table" && protectionSubject.ID != "" && tenant != 0 {
 			req.TablePage = &preview.TablePageRequest{Codec: h.tableCursors, Cursor: cursor, Subject: protectionSubject, Rules: protectionRules}
 		} else if req.Engine.EngineType == "iceberg_rest" && req.ItemType == "table" && tenant != 0 && protectionSubject.ID != "" {
-			req.IcebergPage = h.icebergPreview(tenant, protectionSubject.ID, bearerToken(c), cursor)
+			if h.protectionStore == nil {
+				protectionRequired(c)
+				return
+			}
+			req.IcebergPage = h.icebergPreview(tenant, protectionSubject.ID, bearerToken(c), cursor, protectionProjections)
 		} else if cursor != "" {
 			writeCatalogPreviewError(c, preview.ErrTablePageCursor)
 			return

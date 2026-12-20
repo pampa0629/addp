@@ -9,8 +9,8 @@ import (
 	shared "github.com/addp/common/authorization"
 	sharedauth "github.com/addp/common/middleware/auth"
 	commoni18n "github.com/addp/common/middleware/i18n"
-	modulei18n "github.com/addp/system/i18n"
 	"github.com/addp/common/production"
+	modulei18n "github.com/addp/system/i18n"
 	"github.com/addp/system/internal/authorization"
 	"github.com/addp/system/internal/engineaccess"
 	"github.com/addp/system/internal/middleware"
@@ -71,6 +71,11 @@ func initialRuntimeActor(c *gin.Context, clientID string) (engineaccess.Producti
 		respondIAMError(c, commonapi.ErrBadRequest)
 		return actor, false
 	}
+	return sourceServiceActor(c, clientID)
+}
+
+func sourceServiceActor(c *gin.Context, clientID string) (engineaccess.ProductionRuntimeActor, bool) {
+	var actor engineaccess.ProductionRuntimeActor
 	ac, ok := sharedauth.AuthContextFromGin(c)
 	if !ok || ac.Principal.Type != "service_principal" || ac.Context.Type != "tenant" || ac.Context.TenantID == nil || ac.Context.TenantMembershipID == nil || ac.Client.ClientID == nil || *ac.Client.ClientID != clientID {
 		respondIAMError(c, commonapi.ErrForbidden)

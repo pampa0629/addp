@@ -24,7 +24,11 @@ from operators.raster_compute import (
     raster_slope, raster_aspect, raster_hillshade, raster_contour, vector_rasterize,
     raster_focal_statistics, raster_vector_zonal_statistics, raster_proximity, raster_error_language,
 )
-from workflow_engine import execute_workflow
+from workflow_engine import GeoPythonWorkflowRunner, execute_workflow
+from operators.building_fusion import FusionInputError
+from operators.building_roof_sections import building_roof_sections
+import geopandas as gpd
+import shapely
 from operators.raster_operators import build_raster_mosaic
 from operators.raster_compute import raster_inspect, _require_self_contained_hfa
 
@@ -716,24 +720,116 @@ def test_aggregate_independent_bands_mask_alpha_and_zero(tmp_path, method):
 @pytest.mark.parametrize('method', ['sum', 'mean', 'min', 'max'])
 @pytest.mark.parametrize('shape,factors', [((513,1025),[1024,512]), ((7,1027),[1,3]), ((513,517),[3,5])])
 def test_aggregate_streams_large_groups_and_cross_block_boundaries(tmp_path, monkeypatch, method, shape, factors):
-    import operators.raster_compute as compute
     data = np.arange(np.prod(shape),dtype=float).reshape(shape)%97-48
     data[::31,::17] = -9999
     expected = aggregate_oracle(data,data!=-9999,factors,method)
     path = create_raster(tmp_path/'large.tif',data)
-    read = compute._read_values
+    read = gdal.Band.ReadAsArray
     windows = []
     def bounded(band,x,y,width,height):
         windows.append((width,height))
         assert width<=512 and height<=512
         return read(band,x,y,width,height)
-    monkeypatch.setattr(compute,'_read_values',bounded)
+    monkeypatch.setattr(gdal.Band, 'ReadAsArray', bounded)
     with raster_workspace():
         result = raster_aggregate(raster_load(source_plan(path)),factors,method)
         ds = gdal.Open(str(result.path))
         np.testing.assert_allclose(read_band_values(ds.GetRasterBand(1)),expected,equal_nan=True,atol=1e-10)
         ds = None
     assert len(windows)>1
+    assert sum(width*height for width, height in windows) == data.size
+
+
+_MAX_FLOAT = float(np.finfo(np.float64).max)
+_REDUCTION_CASES = [
+    [1e16, 1., -1e16],
+    [_MAX_FLOAT, _MAX_FLOAT, -_MAX_FLOAT],
+    [_MAX_FLOAT, _MAX_FLOAT],
+    [1e308, 1e-200, -1e308],
+    [1e16, 1e16 + 2., 1e16 + 2.],
+    [1., -1., math.ulp(0.)],
+]
+
+
+def _expected_reduction(values, method):
+    from fractions import Fraction
+    if method == 'mean':
+        return statistics.mean(values)
+    if method == 'stddev':
+        return statistics.pstdev(values)
+    try:
+        return float(sum(map(Fraction, values)))
+    except OverflowError:
+        return math.nan
+
+
+@pytest.mark.parametrize('values', _REDUCTION_CASES)
+@pytest.mark.parametrize('method', ['sum', 'mean'])
+def test_aggregate_exact_reduction_across_blocks(tmp_path, values, method):
+    data = np.full((2, 512 * (len(values)-1) + 1), -9999.)
+    data[0, ::512] = values
+    data[1, ::512] = values[::-1]
+    with raster_workspace():
+        source = raster_load(source_plan(create_raster(tmp_path/'aggregate.tif', data)))
+        result = raster_aggregate(source, [data.shape[1], 1], method)
+        np.testing.assert_array_equal(_twi_read(result), np.full((2, 1), _expected_reduction(values, method)))
+
+
+@pytest.mark.parametrize('values', _REDUCTION_CASES)
+@pytest.mark.parametrize('method', ['sum', 'mean', 'stddev'])
+def test_focal_exact_reduction_and_uniform_weights(tmp_path, values, method):
+    data = np.array([values])
+    expected = np.full(data.shape, _expected_reduction(values, method))
+    path = create_raster(tmp_path/'window.tif', data, crs='EPSG:3857')
+    with raster_workspace():
+        source = raster_load(source_plan(path))
+        for options in (dict(window_size=5), dict(window_type='circle_metres', radius_metres=2.)):
+            weights = [[int('window_size' in options or x*x+y*y <= 4)
+                        for x in range(-2, 3)] for y in range(-2, 3)]
+            plain = raster_focal_statistics(source, 1, method=method, **options)
+            weighted = raster_focal_statistics(source, 1, method='weighted_'+method, weights=weights, **options)
+            np.testing.assert_array_equal(_twi_read(plain), expected)
+            np.testing.assert_array_equal(_twi_read(weighted), expected)
+
+
+@pytest.mark.parametrize('method', ['sum', 'mean', 'stddev'])
+@pytest.mark.parametrize('step', [0, 1])
+def test_focal_exact_reduction_integer_bound(tmp_path, method, step):
+    limit = math.isqrt(2**63-1) if method == 'stddev' else 2**53
+    high = float(limit // 9 + step)
+    values = [high]*8 + [high-1.]
+    path = create_raster(tmp_path/'bound.tif', np.array(values).reshape(3, 3))
+    with raster_workspace():
+        source = raster_load(source_plan(path))
+        result = raster_focal_statistics(source, 1, 3, method)
+        assert _twi_read(result)[1, 1] == _expected_reduction(values, method)
+
+
+@pytest.mark.parametrize('size, seam', [(3, 510), (5, 508), (7, 360)])
+@pytest.mark.parametrize('method', ['sum', 'mean', 'stddev'])
+def test_focal_square_exact_masked_float_halo(tmp_path, size, seam, method):
+    # A short final block, invalid centres, and cancellation on both sides of the seam.
+    data = np.full((7, seam + 2), -9999.)
+    samples = np.array([1e16, .1, -1e16, .3, -9999., -.25, 1., -1.])
+    data[:, -9:] = np.resize(samples, (7, 9))
+    valid = data != -9999.
+    expected = np.full(data.shape, np.nan)
+    radius = size // 2
+    for y, x in zip(*np.nonzero(valid)):
+        window = data[max(0, y-radius):y+radius+1, x-radius:x+radius+1]
+        expected[y, x] = _expected_reduction(window[window != -9999.].tolist(), method)
+    with raster_workspace():
+        for name, values, answer in [('horizontal', data, expected), ('vertical', data.T, expected.T)]:
+            source = raster_load(source_plan(create_raster(tmp_path/f'{name}.tif', values)))
+            result = raster_focal_statistics(source, 1, size, method)
+            np.testing.assert_array_equal(_twi_read(result), answer)
+
+
+def test_focal_exact_interpolation_rounds_once(tmp_path):
+    with raster_workspace():
+        source = raster_load(source_plan(create_raster(tmp_path/'ranks.tif', np.array([[1., 10.]]))))
+        result = raster_focal_statistics(source, 1, 3, 'percentile', [67])
+        np.testing.assert_array_equal(_twi_read(result), [[7.03, 7.03]])
 
 
 @pytest.mark.parametrize('factors', [None, [], [2], [1,2,3], '2', [True,2], [2.,2], [0,2], [-1,2], [2,2**31], [10**400,1], [np.inf,2]])
@@ -1077,6 +1173,91 @@ def test_block_statistics_histogram_and_nodata(raster_file):
         assert histogram['outside_count'] == 6
 
 
+@pytest.mark.parametrize('case', ['wide', 'adjacent', 'one-ulp', 'subnormal', 'thin', 'constant-high', 'constant-low',
+                                  'constant-power', 'constant-zero', 'ordinary', 'last-inclusive',
+                                  'integer-low', 'integer-high', 'integer-span'])
+def test_histogram_equal_width_boundaries_and_full_counts(tmp_path, case):
+    from fractions import Fraction
+
+    maximum, tiny = float(np.finfo(float).max), math.ulp(0.)
+    values, bins, limits = {
+        'wide': ([-maximum, -maximum / 2, -1., 0., 1., maximum / 2, maximum], 4, None),
+        'adjacent': ([1e16, 1e16 + 2.], 4, None),
+        'one-ulp': ([1e16 + 2. * i for i in range(6)], 4, None),
+        'subnormal': ([-tiny, 0., tiny], 4, None),
+        'thin': ([i * tiny for i in range(6)], 4, None),
+        'constant-high': ([maximum] * 3, 4, None),
+        'constant-low': ([-maximum] * 3, 5, None),
+        'constant-power': ([float(2**52)] * 3, 4, None),
+        'constant-zero': ([0.] * 3, 4, None),
+        'ordinary': ([0., .25, .5, .75, 1.], 4, None),
+        'integer-low': ([1e16, 1e16 + 2.], 2, [10**16 + 1, 10**16 + 2]),
+        'integer-high': ([1e16, 1e16 + 4.], 2, [10**16, 10**16 + 3]),
+        'integer-span': ([1e16, 1e16 + 2., 1e16 + 4.], 2, [10**16 + 1, 10**16 + 4]),
+        'last-inclusive': ([-maximum, -1e308, 0., 1e308, maximum], 1, [-1e308, 1e308]),
+    }[case]
+    lo, hi = map(Fraction, limits or [min(values), max(values)])
+    if lo == hi:
+        lo -= Fraction(1, 2)
+        hi += Fraction(1, 2)
+    # Count by exact distance from the left endpoint, independently of reported edges.
+    expected = [0] * bins
+    for value in map(Fraction, values):
+        if lo <= value <= hi:
+            expected[min(bins - 1, (value - lo) * bins // (hi - lo))] += 1
+    path = create_raster(tmp_path / 'extreme.tif', np.array([values + [-9999., np.nan, np.inf]]))
+    before = path.read_bytes()
+    with raster_workspace(), np.errstate(all='raise'):
+        result = raster_histogram(raster_load(source_plan(path)), bins=bins, value_range=limits)
+        assert result == {
+            'band': 1, 'strategy': 'full', 'valid_count': len(values), 'invalid_count': 3,
+            'outside_count': len(values) - sum(expected), 'counts': expected,
+            'edges': [float(lo + (hi - lo) * i / bins) for i in range(bins + 1)],
+        }
+        json.dumps(result, allow_nan=False)
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize('limits', [None, [1e16, 1e16 + 2.]])
+def test_histogram_narrow_cross_block_preserves_bins_and_outside(tmp_path, limits):
+    values = np.full((1, 1025), -9999.)
+    values[0, [0, 512, 1024]] = [1e16, 1e16 + 2., 1e16]
+    if limits:
+        values[0, [1, 513]] = [1e16 - 2., 1e16 + 4.]
+    path = create_raster(tmp_path / 'blocks.tif', values)
+    with raster_workspace():
+        result = raster_histogram(raster_load(source_plan(path)), bins=4096, value_range=limits)
+    assert result['counts'] == [2] + [0] * 4094 + [1]
+    assert len(result['edges']) == 4097 and set(result['edges']) == {1e16, 1e16 + 2.}
+    assert result['outside_count'] == (2 if limits else 0)
+    assert result['valid_count'] == sum(result['counts']) + result['outside_count']
+    assert result['valid_count'] + result['invalid_count'] == values.size
+
+
+@pytest.mark.parametrize('limits', [[2, 1], [1, 1], [True, 3], [0., np.inf], [np.nan, 1.],
+                                    [0, 10**400], [0], ['0', 1], (0, 1)])
+def test_histogram_invalid_explicit_range_still_rejected(raster_file, limits):
+    with raster_workspace(), pytest.raises(ValueError, match='value_range must be a finite increasing pair'):
+        raster_histogram(raster_load(source_plan(raster_file)), value_range=limits)
+
+
+@pytest.mark.parametrize('bins', [True, 1., 0, -1, 4097])
+def test_histogram_rejects_invalid_bin_count_before_reading(bins):
+    with pytest.raises(ValueError, match='bins must'):
+        raster_histogram(object(), bins=bins)
+
+
+def test_histogram_preserves_regular_float_edges_and_ties(tmp_path):
+    edges = np.linspace(-.7, 1.1, 12)
+    values = np.concatenate([edges, np.nextafter(edges, -np.inf), np.nextafter(edges, np.inf)])
+    path = create_raster(tmp_path / 'ties.tif', values[None, :])
+    with raster_workspace():
+        result = raster_histogram(raster_load(source_plan(path)), bins=11, value_range=[-.7, 1.1])
+    assert result['edges'] == edges.tolist()
+    assert result['counts'] == [3] * 10 + [4]
+    assert result['outside_count'] == 2
+
+
 def test_statistics_combines_blocks_and_all_nodata(tmp_path):
     data = np.arange(1025 * 513, dtype=float).reshape(513, 1025) + 1e9
     path = create_raster(tmp_path / 'blocks.tif', data)
@@ -1187,6 +1368,15 @@ def test_full_percentile_raw_64bit_nodata_adjacent_valid_value(tmp_path, dtype):
         raster = raster_load(source_plan(path))
         result = raster_statistics(raster, percentiles=[50])
         assert (result['valid_count'],result['invalid_count']) == (3,1)
+        for method in ('min', 'max', 'sum', 'mean'):
+            aggregated = raster_aggregate(raster, [2, 1], method)
+            expected = {'min': 0., 'max': 12., 'sum': 12., 'mean': 6.}[method]
+            np.testing.assert_array_equal(_twi_read(aggregated), [[float(code-1), expected]])
+        for limits in (None, [0., 12.]):
+            histogram = raster_histogram(raster, bins=2, value_range=limits)
+            assert (histogram['valid_count'], histogram['invalid_count']) == (3, 1)
+            assert histogram['counts'] == ([1, 1] if limits else [2, 1])
+            assert histogram['outside_count'] == (1 if limits else 0)
         assert result['percentiles'][0]['value'] == 12.
         assert {key: value for key,value in result.items() if not key.startswith('percentile')} == raster_statistics(raster)
 
@@ -1207,9 +1397,13 @@ def test_full_percentile_selected_band_independent_mask_alpha_and_unlocated_grid
     mask = np.full(data.shape,255,np.uint8); mask[1,0]=0
     ds.GetRasterBand(2).GetMaskBand().WriteArray(mask); ds=None
     with raster_workspace():
-        result=raster_statistics(raster_load(source_plan(path)),band=2,percentiles=[50])
+        source = raster_load(source_plan(path))
+        result=raster_statistics(source,band=2,percentiles=[50])
         assert (result['valid_count'],result['invalid_count'])==(2,6)
         assert result['percentiles'][0]['value']==-3.
+        histogram = raster_histogram(source, band=2, bins=2)
+        assert histogram['counts'] == [1, 1] and histogram['edges'] == [-6., -3., 0.]
+        assert (histogram['valid_count'], histogram['invalid_count'], histogram['outside_count']) == (2, 6, 0)
 
 
 @pytest.mark.parametrize('phase', ['sort', 'merge', 'rank-read'])
@@ -1274,15 +1468,73 @@ def test_full_percentile_workflow_read_only_object_and_no_private_path(tmp_path)
     assert not any(word in result['final_result'] for word in ('percentile-','merge-','workspace','artifact_type','size_bytes'))
 
 
+@pytest.mark.parametrize('values', [
+    [1e16, 1e16 + 2.], [1e16, 1e16 + 2., 1e16 + 2.], [1e16, 1., -1e16],
+    [1e308, 1e-200, -1e308], [-1e-300, 1e-300], [-math.ulp(0.), math.ulp(0.)],
+    [1., 10.], [2147483647., -2147483647.], [2147483648., -2147483648.],
+    [1e308] + [0.] * 511 + [1.] + [0.] * 511 + [-1e308],
+], ids=['offset', 'unequal', 'cancel', 'wide', 'tiny', 'subnormal', 'rank', 'int64-limit', 'int64-over', 'three-blocks'])
+def test_exact_population_statistics_across_whole_and_both_zone_types(tmp_path, values):
+    import geopandas as gpd
+    from shapely.geometry import box
+    from operators.raster_compute import raster_zonal_statistics
+
+    transform = (0, 1, 0, 1, 0, -1)
+    data = np.array([values])
+    path = create_raster(tmp_path / 'values.tif', data, transform, 'EPSG:3857')
+    zones = create_raster(tmp_path / 'zones.tif', np.zeros_like(data), transform, 'EPSG:3857')
+    faces = gpd.GeoDataFrame(geometry=[box(0, 0, len(values), 1)], crs=3857)
+    expected = (statistics.mean(values), statistics.pstdev(values), _full_percentile_oracle(values, 67))
+    with raster_workspace():
+        source = raster_load(source_plan(path))
+        full = raster_statistics(source, percentiles=[67])
+        assert (full['mean'], full['stddev'], full['percentiles'][0]['value']) == expected
+        raster = raster_zonal_statistics(source, raster_load(source_plan(zones)), 1, 1, percentiles=[67])
+        vector = raster_vector_zonal_statistics(source, faces, 1, percentiles=[67])
+        for frame, prefix in ((raster, ''), (vector, 'zonal_')):
+            assert len(frame) == 1
+            fields = ('sum', 'mean', 'stddev', 'percentile_value_1')
+            assert tuple(frame[prefix + key].iloc[0] for key in fields) == (math.fsum(values), *expected)
+
+
+def test_exact_population_only_zones_require_a_representable_sum(tmp_path):
+    import geopandas as gpd
+    from shapely.geometry import box
+    from operators.raster_compute import raster_zonal_statistics
+
+    maximum = float(np.finfo(float).max)
+    transform = (0, 1, 0, 1, 0, -1)
+    path = create_raster(tmp_path / 'values.tif', np.full((1, 2), maximum), transform, 'EPSG:3857')
+    zones = create_raster(tmp_path / 'zones.tif', np.zeros((1, 2)), transform, 'EPSG:3857')
+    faces = gpd.GeoDataFrame(geometry=[box(0, 0, 2, 1)], crs=3857)
+    with raster_workspace():
+        source = raster_load(source_plan(path))
+        full = raster_statistics(source)
+        assert (full['mean'], full['stddev']) == (maximum, 0.)
+        with pytest.raises(ValueError, match='finite Float64'):
+            raster_zonal_statistics(source, raster_load(source_plan(zones)), 1, 1)
+        with pytest.raises(ValueError, match='finite Float64'):
+            raster_vector_zonal_statistics(source, faces, 1)
+
+
 @pytest.mark.parametrize('language', ['zh-cn', 'en'])
-def test_full_percentile_inherited_moment_range_failure_is_explicit_and_cleans(tmp_path,language):
+def test_full_percentile_extreme_moments_and_nonfinite_failure_cleanup(tmp_path, language, monkeypatch):
     import operators.raster_compute as compute
-    path=create_raster(tmp_path/'extreme.tif',np.array([[-np.finfo(float).max,np.finfo(float).max]]))
-    with raster_workspace(),raster_error_language(language):
-        source=raster_load(source_plan(path));files=set(source.workspace.iterdir())
-        with pytest.raises(ValueError,match='有限Float64' if language=='zh-cn' else 'finite Float64'):
-            raster_statistics(source,percentiles=[50])
-        assert set(source.workspace.iterdir())==files and not compute._DISK_RESERVATIONS
+    maximum = float(np.finfo(float).max)
+    path = create_raster(tmp_path / 'extreme.tif', np.array([[-maximum, maximum]]))
+    with raster_workspace(), raster_error_language(language):
+        source = raster_load(source_plan(path))
+        files = set(source.workspace.iterdir())
+        result = raster_statistics(source, percentiles=[50])
+        assert result['mean'] == 0. and result['stddev'] == maximum
+        assert result['percentiles'] == [{'percentile': 50., 'value': 0.}]
+        assert set(source.workspace.iterdir()) == files and not compute._DISK_RESERVATIONS
+
+        monkeypatch.setattr(compute, '_sqrt_fraction', lambda *args, **kwargs: math.inf)
+        with pytest.raises(ValueError, match='有限Float64' if language == 'zh-cn' else 'finite Float64') as exc:
+            raster_statistics(source, percentiles=[50])
+        assert str(exc.value) == str(compute._statistics_error('range'))
+        assert set(source.workspace.iterdir()) == files and not compute._DISK_RESERVATIONS
 
 
 @pytest.mark.parametrize('case', ['interleaved','separated','duplicates','unequal'])
@@ -5130,6 +5382,27 @@ def test_focal_statistics_selected_band_rotated_validity_edges_and_scalar_oracle
 
 
 @pytest.mark.parametrize('window_size', [3, 5, 7])
+@pytest.mark.parametrize('method', ['min', 'max'])
+def test_focal_square_extrema_matches_scalar_oracle_with_sparse_and_signed_values(tmp_path, window_size, method):
+    values = np.array([[0., -0., -7., 4., 4., np.nan, 8.],
+                       [9., -9999., 2., 4., -3., 6., 8.],
+                       [1., -5., 2., np.inf, -3., 6., 8.],
+                       [1., -5., 2., 4., -3., 6., 8.],
+                       [np.nan, -5., 2., 4., -3., 6., 8.]])
+    path = create_raster(tmp_path/'extrema.tif', values)
+    valid = np.isfinite(values) & (values != -9999.)
+    expected = _focal_oracle(values, valid, window_size, method)
+    before = path.read_bytes()
+    with raster_workspace():
+        result = raster_focal_statistics(raster_load(source_plan(path)), 1, window_size, method)
+        ds = gdal.Open(str(result.path)); actual = ds.ReadAsArray()
+        np.testing.assert_array_equal(actual, expected)
+        np.testing.assert_array_equal(ds.GetRasterBand(1).GetMaskBand().ReadAsArray() != 0, valid)
+        ds = None
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize('window_size', [3, 5, 7])
 @pytest.mark.parametrize('method', ['sum','mean','min','max','stddev','median'])
 def test_focal_statistics_full_image_analytic_plane_across_both_block_axes(tmp_path,monkeypatch,window_size,method):
     height,width = 515,519
@@ -5776,7 +6049,7 @@ def test_raster_proximity_overflow_fails_only_for_valid_distance_values(tmp_path
             assert not list(loaded.workspace.glob('*.distance'))
 
 
-@pytest.mark.parametrize('window_size',[3,5])
+@pytest.mark.parametrize('window_size',[3,5,7])
 @pytest.mark.parametrize('values',[
     [[0,0,7],[0,7,7],[-3,-3,9]],
     [[0,0,7],[0,9,7],[7,-3,-3]],
@@ -5797,6 +6070,52 @@ def test_focal_mode_exact_classes_ties_center_preference_then_smaller(tmp_path,w
     counts=__import__('collections').Counter(values.flat)
     modes=[v for v,c in counts.items() if c==max(counts.values())]
     assert expected[1,1]==(values[1,1] if values[1,1] in modes else min(modes))
+
+
+@pytest.mark.parametrize('method', ['mode', 'variety'])
+@pytest.mark.parametrize('circle', [False, True])
+@pytest.mark.parametrize('low,high', [(-2**31, 2**31-2), (-1, 2**31-1), (-(2**53-1), 2**53-1)])
+def test_focal_sparse_class_ties_across_batches(tmp_path, method, circle, low, high):
+    values = np.full((67, 17), -9999.)
+    values[:16] = np.arange(272).reshape(16, 17)
+    # Equal top counts on either side of a batch boundary, with and without a tied center.
+    values[31, 2:6] = [low, low, high, high]
+    values[32, 10:15] = [high, low, 0, high, low]
+    values[66, 0] = high
+    valid = values != -9999.
+    transform = (100., 3., 4., 200., 4., -3.)
+    path = create_raster(tmp_path/'classes.tif', values, transform, 'EPSG:3857')
+    if circle:
+        params = dict(window_type='circle_metres', radius_metres=15.)
+        expected = _focal_circle_oracle(values, valid, transform, 1., 15., method)
+    else:
+        params = dict(window_size=7)
+        expected = _focal_oracle(values, valid, 7, method)
+    with raster_workspace():
+        result = raster_focal_statistics(raster_load(source_plan(path)), 1, method=method, **params)
+        ds = gdal.Open(str(result.path))
+        actual = ds.ReadAsArray()
+        np.testing.assert_array_equal(actual, expected)
+        np.testing.assert_array_equal(ds.GetRasterBand(1).GetMaskBand().ReadAsArray() != 0, valid)
+        ds = None
+    assert (actual[31, 4], actual[32, 12], actual[66, 0]) == ((high, low, high) if method == 'mode' else (2, 3, 1))
+
+
+@pytest.mark.parametrize('circle', [False, True])
+def test_focal_mode_first_valid_signed_zero(tmp_path, circle):
+    values = np.array([[0., -0., 1., 1., +0., -0., -0.]])
+    path = create_raster(tmp_path/'zeros.tif', np.stack([values, np.array([[0., 1., 1., 1., 1., 1., 1.]])]), crs='EPSG:3857')
+    ds = gdal.Open(str(path), gdal.GA_Update)
+    ds.GetRasterBand(2).SetColorInterpretation(gdal.GCI_AlphaBand)
+    ds = None
+    params = dict(window_type='circle_metres', radius_metres=3.) if circle else dict(window_size=7)
+    with raster_workspace():
+        result = raster_focal_statistics(raster_load(source_plan(path)), 1, method='mode', **params)
+        ds = gdal.Open(str(result.path))
+        actual = ds.ReadAsArray()
+        ds = None
+    np.testing.assert_array_equal(actual, [[np.nan, 0., 0., 0., 0., 0., 0.]])
+    np.testing.assert_array_equal(np.signbit(actual[0, 1:]), [True, True, True, True, False, False])
 
 
 @pytest.mark.parametrize('window_size',[3,5])
@@ -11857,6 +12176,42 @@ def test_dem_cut_fill_metadata_executable_example_existing_dataframe_schema(tmp_
     assert preview['preview_rows'][0]['fill_volume_m3']==36.
 
 
+@pytest.mark.parametrize('case', ['max-fill', 'max-cut', 'cancellation', 'subnormal-sum'])
+def test_dem_cut_fill_finite_limits_workflow_preview_and_csv(tmp_path, case):
+    import csv
+    largest, smallest = np.finfo(float).max, math.ulp(0.)
+    changes, area, volumes = {
+        'max-fill': ([largest], 1., (0., largest, largest)),
+        'max-cut': ([-largest], 1., (largest, 0., -largest)),
+        # Each rounded total is identical but their exact difference is nonzero.
+        'cancellation': ([largest, -largest, smallest], 1., (largest, largest, smallest)),
+        # Each contribution rounds to zero on its own.
+        'subnormal-sum': ([smallest] * 4, .25, (0., smallest, smallest)),
+    }[case]
+    after = np.array([changes])
+    paths = _cut_fill_pair(tmp_path, np.zeros_like(after), after, step=(area, 1.))
+    originals = [p.read_bytes() for p in paths]
+    spec = next(item for item in list_operators() if item['id'] == 'raster_cut_fill')
+    tasks = [{'id': name, 'operator': 'raster_load', 'params': {'access_plan': source_plan(path)},
+              'depends_on': []} for name, path in zip(('source', 'after'), paths)]
+    tasks.append({'id': 'stats', **spec['detailed_description']['workflow_example'],
+                  'depends_on': ['source', 'after']})
+    target = tmp_path / 'limits.csv'
+    tasks.append({'id': 'save', 'operator': 'save', 'depends_on': ['stats'],
+                  'params': {'input_df': {'$ref': 'stats'}, 'connection_info': {'mount_path': str(tmp_path)},
+                             'path': target.name, 'mode': 'fail'}})
+    result = execute_workflow({'tasks': tasks})
+    assert result['status'] == 'success', result
+    preview, = json.loads(result['all_results']['stats'])['preview_rows']
+    with target.open(encoding='utf-8', newline='') as stream:
+        saved, = csv.DictReader(stream)
+    assert list(saved) == _CUT_FILL_COUNTS + _CUT_FILL_MEASURES
+    for key, expected in zip(_CUT_FILL_MEASURES[-3:], volumes):
+        assert type(preview[key]) is float and preview[key] == expected
+        assert float(saved[key]) == expected
+    assert [p.read_bytes() for p in paths] == originals
+
+
 @pytest.mark.parametrize('case',['direct','filled','reclassified','empty','bad-band','save-failure'])
 @pytest.mark.parametrize('language',['zh-cn','en'])
 def test_dem_cut_fill_async_table_save_frozen_failure_language_and_cleanup(tmp_path,monkeypatch,case,language):
@@ -12854,6 +13209,66 @@ def test_dem_surface_area_no_complete_quadrilateral_is_failure_not_zero(tmp_path
         assert str(error.value)==str(compute._surface_area_error('empty')) and set(source.workspace.iterdir())==before
 
 
+@pytest.mark.parametrize('width,rise,height', [(3, 0, 1), (5, 0, 1), (7, 0, 1), (19, 0, 1),
+                                              (3, 4, 1), (3, 4, 3), (3, 4, 5)])
+def test_dem_surface_area_exact_midpoint_rounding(tmp_path, width, rise, height):
+    # Each area is an odd multiple of half the smallest binary64 subnormal.
+    # Use integer ties-to-even rather than a floating-point area tolerance.
+    dx, dy = width * 2.**-537, height * 2.**-538
+    z = np.array([[0., rise * 2.**-537]] * 2)
+    path = _curvature_file(tmp_path, z, dx, dy)
+    slant = math.isqrt(width*width + rise*rise)
+    assert slant*slant == width*width + rise*rise
+    with raster_workspace():
+        row = _surface_result(path).iloc[0]
+    assert row.projected_area_m2 == round(width * height / 2) * math.ulp(0.)
+    for field in _SURFACE_MEASURES[1:4]:
+        assert row[field] == round(slant * height / 2) * math.ulp(0.)
+    assert row.surface_to_projected_ratio == slant / width
+
+
+def test_dem_surface_area_midpoint_rounds_only_after_summing_valid_quads(tmp_path):
+    # Five complete flat quads each worth half a subnormal, one excluded.
+    z = np.zeros((2, 7))
+    z[1, -1] = np.nan
+    with raster_workspace():
+        row = _surface_result(_curvature_file(tmp_path, z, 2.**-537, 2.**-538)).iloc[0]
+    assert tuple(row[_SURFACE_COUNTS]) == (6, 5, 1)
+    for field in _SURFACE_MEASURES[:4]:
+        assert row[field] == 2 * math.ulp(0.)
+    assert row.surface_to_projected_ratio == 1.
+
+
+@pytest.mark.parametrize('language', ['zh-cn', 'en'])
+def test_dem_surface_area_exact_midpoint_underflow(tmp_path, language):
+    import operators.raster_compute as compute
+    path = _curvature_file(tmp_path, np.zeros((2, 2)), 2.**-537, 2.**-538)
+    with raster_workspace(), raster_error_language(language):
+        source = raster_load(source_plan(path))
+        before = set(source.workspace.iterdir())
+        with pytest.raises(ValueError) as error:
+            compute.raster_surface_area(source, 1, 'metre')
+        assert str(error.value) == str(compute._surface_area_error('numeric'))
+        assert set(source.workspace.iterdir()) == before
+
+
+@pytest.mark.parametrize('rise', [0., 2.**-155, 2.**-350])
+def test_dem_surface_area_midpoint_distinguishes_nonzero_rise(tmp_path, rise):
+    # The exact planar area is halfway between two floats, lower one even.
+    # Any nonzero rise adds positive area, even below 80 significant digits.
+    dx, dy = 1. + 2.**-27, 1. + 2.**-26
+    z = np.array([[0., rise], [0., rise]])
+    expected = _surface_vector_oracle(z, dx, dy)
+    projected = dx * dy
+    slant = math.nextafter(projected, math.inf) if rise else projected
+    assert expected['surface_area_mean_m2'] == slant
+    with raster_workspace():
+        row = _surface_result(_curvature_file(tmp_path, z, dx, dy)).iloc[0]
+    assert row.projected_area_m2 == projected
+    for field in _SURFACE_MEASURES[1:4]:
+        assert row[field] == slant
+
+
 @pytest.mark.parametrize('case',['huge-base','opposite-finite','tiny-area','recovered-subnormal-area','large-area','invalid-extreme'])
 def test_dem_surface_area_scaled_intermediates_extreme_finite_samples(tmp_path,case):
     values=np.zeros((2,2));step=(1.,1.)
@@ -13819,7 +14234,7 @@ def test_sieve_native64_adjacent_to_nodata_unsafe_valid_class_is_not_hidden(tmp_
         with pytest.raises(ValueError)as error:compute.raster_sieve(source,1,2,4)
         assert str(error.value)==str(compute._sieve_error('classes'))and set(source.workspace.iterdir())==before
 
-@pytest.mark.parametrize('window_size',[3,5])
+@pytest.mark.parametrize('window_size',[3,5,7])
 @pytest.mark.parametrize('case', ['odd','even','duplicates','single','zero','negative','max_same','max_adjacent','opposite_max','cancellation','subnormal_odd','subnormal_even','subnormal_tie','subnormal_signed'])
 def test_focal_median_exact_rank_and_stable_middle_pair(tmp_path,window_size,case):
     from fractions import Fraction
@@ -13987,7 +14402,7 @@ def _focal_percentile_oracle(values, valid, window_size, percentile):
     return expected
 
 
-@pytest.mark.parametrize('window_size',[3,5])
+@pytest.mark.parametrize('window_size',[3,5,7])
 @pytest.mark.parametrize('percentile',[0,1,12.5,25,33.3,50,75,90,99.9,100])
 def test_focal_percentile_complete_random_pixels_mask_and_median_equivalence(tmp_path,window_size,percentile):
     rng=np.random.default_rng(623);values=rng.normal(size=(9,13))*17.25;valid=rng.random(values.shape)>.2
@@ -14009,7 +14424,7 @@ def test_focal_percentile_complete_random_pixels_mask_and_median_equivalence(tmp
     assert source.read_bytes()==before
 
 
-@pytest.mark.parametrize('window_size',[3,5])
+@pytest.mark.parametrize('window_size',[3,5,7])
 @pytest.mark.parametrize('case',['max_same','max_adjacent','opposite','cancellation','subnormal','subnormal_signed','tiny_percentile','near_100','near_zero_endpoint','single'])
 def test_focal_percentile_numerical_extremes_exact_oracle_no_intermediate_overflow(tmp_path,window_size,case):
     limit=np.finfo(float).max;tiny=np.nextafter(0.,1.)
@@ -14749,7 +15164,7 @@ def test_vector_percentile_async_invalid_parameter_bilingual_no_publication_and_
     assert paths and all(not root.exists() for root in paths) and not compute._DISK_RESERVATIONS
 
 
-@pytest.mark.parametrize('window_size',[3,5])
+@pytest.mark.parametrize('window_size',[3,5,7])
 @pytest.mark.parametrize('seed',[0,7,93])
 def test_focal_variety_complete_scalar_sets_counts_zero_negative_and_safe_endpoints(tmp_path,window_size,seed):
     rng=np.random.default_rng(seed);codes=np.array([-(2**53-1),-(2**53-2),-3.,0.,7.,2**53-2,2**53-1])
@@ -15619,6 +16034,38 @@ def _weighted_focal_stddev_result(path,weights,band=1):
 
 
 @pytest.mark.parametrize('size', [3, 5, 7])
+@pytest.mark.parametrize('circle', [False, True])
+def test_focal_weighted_stddev_dense_and_partial_support_exact_bits(tmp_path, size, circle):
+    import operators.raster_compute as compute
+    radius = size // 2
+    weights = [[(1 + (y + radius)*size + x + radius) / 8
+                if not circle or x*x + y*y <= radius*radius else 0.
+                for x in range(-radius, radius+1)] for y in range(-radius, radius+1)]
+    # Large offset and small variation expose cancellation and rounding errors.
+    rows, cols = np.indices((31, 33))
+    values = 2.**40 + ((rows + 2*cols) % 5 - 2) / 1024
+    valid = np.ones(values.shape, bool)
+    expected = _weighted_stddev_reference(values, valid, weights)
+    _, units, scale = compute._focal_weight_kernel(weights, size, method='weighted_stddev')
+    core = np.s_[radius:-radius, radius:-radius]
+    actual = compute._focal_weighted_values(values, valid, radius, radius, valid[core].shape,
+                                            size, units, valid[core], method='weighted_stddev', weight_scale=scale)
+    np.testing.assert_array_equal(actual.view(np.uint64), expected[core].view(np.uint64))
+
+    valid[15, 16] = False
+    expected = _weighted_stddev_reference(values, valid, weights)
+    path = create_raster(tmp_path/'dense.tif', np.where(valid, values, -9999), crs='EPSG:3857')
+    options = dict(window_type='circle_metres', radius_metres=radius) if circle else dict(window_size=size)
+    with raster_workspace():
+        result = raster_focal_statistics(raster_load(source_plan(path)), 1, method='weighted_stddev',
+                                         weights=weights, **options)
+        ds = gdal.Open(str(result.path))
+        np.testing.assert_array_equal(ds.ReadAsArray()[valid].view(np.uint64), expected[valid].view(np.uint64))
+        np.testing.assert_array_equal(ds.GetRasterBand(1).GetMaskBand().ReadAsArray(), valid*255)
+        ds = None
+
+
+@pytest.mark.parametrize('size', [3, 5, 7])
 @pytest.mark.parametrize('seed',[7,19,31])
 def test_focal_weighted_stddev_exact_decimal_random_asymmetric_zeros_masks_edges(tmp_path,size,seed):
     rng=np.random.default_rng(seed);values=rng.normal(size=(11,13))*31.25;valid=rng.random(values.shape)>.23
@@ -15832,6 +16279,10 @@ def test_focal_weighted_stddev_shared_exact_root_nearest_even_preserves_tri_poli
     upper=np.nextafter(lower,np.inf);a=Fraction(float(lower));b=Fraction(float(upper));root=(a+b)/2+(b-a)*Fraction(offset,2**100)
     even=not(struct.unpack('>Q',struct.pack('>d',lower))[0]&1);expected=lower if offset<0 or(offset==0 and even)else upper
     actual=compute._sqrt_fraction(root**2,error=lambda:ValueError('numeric'),allow_rounded_zero=True);assert actual==expected
+    squared = root**2
+    common = 49 << 1074
+    assert compute._sqrt_ratio(squared.numerator * common, squared.denominator * common,
+                               error=lambda: ValueError('numeric'), allow_rounded_zero=True) == expected
     if expected==0:
         with pytest.raises(ValueError):compute._tri_root(root**2)
     else:assert compute._tri_root(root**2)==expected
@@ -16908,6 +17359,25 @@ def test_zonal_weighted_stddev_requires_explicit_pair_and_no_percentile_before_i
 
 
 
+def _watch_plain_deviation(monkeypatch, compute):
+    """Disabling weighted deviation must still compute the ordinary one."""
+    roots = []
+    original_root = compute._sqrt_fraction
+    original_summary = compute._ZoneWeights.summary
+
+    def track_root(squared, **kwargs):
+        roots.append(squared)
+        return original_root(squared, **kwargs)
+
+    def check_weights(self, *args, **kwargs):
+        assert not self.include_stddev and self.squares == 0
+        return original_summary(self, *args, **kwargs)
+
+    monkeypatch.setattr(compute, '_sqrt_fraction', track_root)
+    monkeypatch.setattr(compute._ZoneWeights, 'summary', check_weights)
+    return roots
+
+
 @pytest.mark.parametrize('mode',['plain','percentile','weights'])
 def test_zonal_weighted_stddev_false_preserves_old_schemas_and_skips_second_moment(tmp_path,monkeypatch,mode):
     import pandas as pd,operators.raster_compute as compute
@@ -16915,8 +17385,9 @@ def test_zonal_weighted_stddev_false_preserves_old_schemas_and_skips_second_mome
     with raster_workspace():
         v,z,w=[raster_load(source_plan(p))for p in paths];args={'percentiles':[50]}if mode=='percentile'else({'weights_raster':w,'weights_band':1}if mode=='weights'else{})
         old=compute.raster_zonal_statistics(v,z,1,1,**args)
-        monkeypatch.setattr(compute,'_sqrt_fraction',lambda *a,**k:pytest.fail('disabled flag invoked square root'))
+        roots = _watch_plain_deviation(monkeypatch, compute)
         actual=compute.raster_zonal_statistics(v,z,1,1,include_weighted_stddev=False,**args)
+        assert roots == [0, 0]  # Each zone contains one value.
         pd.testing.assert_frame_equal(actual,old,check_exact=True)
         assert 'weighted_stddev'not in actual
         accumulator=compute._ZoneWeights();accumulator.add(np.array([np.finfo(float).max]),np.array([.5]));assert accumulator.squares==0
@@ -17239,8 +17710,9 @@ def test_vector_zonal_weighted_stddev_disabled_preserves_attribute_schema_and_al
         # Use a separate nonnegative weight input for the weighted path.
         if mode=='weights':args['weights_raster']=raster_load(source_plan(create_raster(tmp_path/'w.tif',np.ones((2,2)),(0,1,0,2,0,-1),'EPSG:3857')))
         control=raster_vector_zonal_statistics(v,faces,1,field_prefix=prefix,**args)
-        monkeypatch.setattr(compute,'_sqrt_fraction',lambda *a,**k:pytest.fail('disabled flag calculated new deviation'))
+        roots = _watch_plain_deviation(monkeypatch, compute)
         actual=raster_vector_zonal_statistics(v,faces,1,field_prefix=prefix,include_weighted_stddev=False,**args)
+        assert roots == [107 / 16]
         pd.testing.assert_frame_equal(actual,control,check_exact=True)
         if geometry:assert actual.geometry.name==name and actual.geometry.equals(faces.geometry)
         else:assert actual[name].tolist()==[99]
@@ -18482,6 +18954,66 @@ _CIRCLE_WEIGHTED_REFERENCES = {
     'weighted_stddev': _weighted_stddev_reference,
     'weighted_sum': _weighted_sum_reference,
 }
+
+
+@pytest.mark.parametrize('method', _CIRCLE_WEIGHTED_REFERENCES)
+@pytest.mark.parametrize('weights', [
+    # Same column offsets in separated rows, and a different row with the same count.
+    [[0, 1, 0, 1, 0], [1, 0, 1, 0, 0], [0, 0, 0, 0, 0],
+     [0, 1, 0, 1, 0], [0, 0, 0, 0, 0]],
+    # Exact signed limits and the first larger mass after reducing common factors.
+    [[0, 2**30, 0], [2**30 - 1, 0, 0], [0, 0, 0]],
+    [[0, 2**30, 0], [2**30 - 1, 1, 0], [0, 0, 0]],
+    [[0, 2**62, 0], [2**62 - 1024, 1023, 0], [0, 0, 0]],
+    [[0, 2**62, 0], [2**62 - 1024, 1023, 1], [0, 0, 0]],
+    # Equal positive coefficients remain separate from an adjacent binary64 value.
+    [[0, .5, 0], [math.nextafter(.5, 1.), 0, .5], [0, .125, 0]],
+])
+def test_focal_grouped_weight_positions_and_exact_mass(tmp_path, method, weights):
+    values = np.array([[1e16, -.25, -1e16, 3., -9999.], [1., -9999., 1., .125, 4.],
+                       [-1., .5, 0., -5., 1.], [2., .25, -.25, 1., 0.]])
+    valid = values != -9999.
+    expected = _CIRCLE_WEIGHTED_REFERENCES[method](values, valid, weights)
+    path = create_raster(tmp_path/'grouped.tif', values, crs='EPSG:3857')
+    with raster_workspace():
+        source = raster_load(source_plan(path))
+        for options in [dict(window_size=len(weights)),
+                        dict(window_type='circle_metres', radius_metres=math.sqrt(5) if len(weights) == 5 else 1.)]:
+            result = raster_focal_statistics(source, 1, method=method, weights=weights, **options)
+            ds = gdal.Open(str(result.path))
+            np.testing.assert_array_equal(ds.ReadAsArray(), expected)
+            np.testing.assert_array_equal(ds.GetRasterBand(1).GetMaskBand().ReadAsArray(), np.isfinite(expected)*255)
+            ds = None
+
+
+@pytest.mark.parametrize('method', _CIRCLE_WEIGHTED_REFERENCES)
+@pytest.mark.parametrize('size', [3, 5, 7])
+@pytest.mark.parametrize('kind', ['integer', 'fractional', 'wide_mass'])
+def test_focal_circle_weighted_sparse_centers_exact_values_and_mask(tmp_path, method, size, kind):
+    radius = size // 2
+    # The center carries no weight. The isolated corner must have no support.
+    weights = [[(1 + (2*y + x) % 3) if 0 < y*y + x*x <= radius**2 else 0
+                for x in range(-radius, radius+1)] for y in range(-radius, radius+1)]
+    if kind == 'wide_mass':
+        weights[0][radius] = math.nextafter(0., 1.)
+    values = np.full((20, 21), -9999, dtype=np.int32 if kind == 'integer' else np.float64)
+    values[0, 0] = 8
+    values[-1, -2:] = [-4, 0]
+    values[7:10, 8:11] = [[-5, 0, 6], [2, 4, -7], [1, -3, 8]]
+    if kind != 'integer':
+        values[8, 8:11] = [1.e16, .125, -1.e16]
+    valid = values != -9999
+    expected = _CIRCLE_WEIGHTED_REFERENCES[method](values, valid, weights)
+    assert np.isnan(expected[0, 0]) and np.isfinite(expected[-1, -1])
+    dtype = gdal.GDT_Int32 if kind == 'integer' else gdal.GDT_Float64
+    source = proximity_source(tmp_path/'sparse.tif', values, dtype=dtype, transform=(0, 3, 4, 0, 4, -3))
+    with raster_workspace():
+        result = raster_focal_statistics(raster_load(source_plan(source)), 1, method=method,
+                                         window_type='circle_metres', radius_metres=5.*radius, weights=weights)
+        ds = gdal.Open(str(result.path))
+        np.testing.assert_array_equal(ds.ReadAsArray(), expected)
+        np.testing.assert_array_equal(ds.GetRasterBand(1).GetMaskBand().ReadAsArray(), np.isfinite(expected)*255)
+        ds = None
 
 
 @pytest.mark.parametrize('method', _CIRCLE_WEIGHTED_REFERENCES)
@@ -19757,14 +20289,14 @@ def test_full_multi_percentiles_late_failure_has_no_partial_result_and_cleans(tm
     import operators.raster_compute as compute
     path = create_raster(tmp_path/'late.tif', np.array([[0., 1., 2., 3.]]))
     before = path.read_bytes(); calls = []
-    original = np.fromfile if fault == 'late-read' else compute._focal_linear_values
+    original = np.fromfile if fault == 'late-read' else compute._linear_rank_value
     def fail_third(*args, **kwargs):
         calls.append(1)
         if len(calls) == 3:
             raise OSError('injected third rank read') if fault == 'late-read' else RuntimeError('injected third interpolation')
         return original(*args, **kwargs)
     if fault == 'late-read': monkeypatch.setattr(np, 'fromfile', fail_third)
-    else: monkeypatch.setattr(compute, '_focal_linear_values', fail_third)
+    else: monkeypatch.setattr(compute, '_linear_rank_value', fail_third)
     with raster_workspace(), raster_error_language(language):
         source = raster_load(source_plan(path)); files = set(source.workspace.iterdir())
         with pytest.raises(ValueError if fault == 'late-read' else RuntimeError) as caught:
@@ -20226,19 +20758,29 @@ def test_focal_percentiles_share_bounded_reads_and_sort_per_block_and_full_cog(t
     source=create_raster(tmp_path/'cross.tif',values,(100.,2.,.5,200.,.25,-3.));before=source.read_bytes();reads=[];sorts=[];read=c._blocks;sort=c._focal_ordered_values
     def bounded(ds,bands,**kwargs):
         assert kwargs['native']and max(kwargs['window'][2:]) <= (366 if size == 7 else 512);reads.append(kwargs['window']);yield from read(ds,bands,**kwargs)
-    def ordered(*args):
-        samples, count = sort(*args)
-        sorts.append(samples.nbytes)
-        assert samples.shape[0] == size**2
-        if size == 7:
-            assert samples.nbytes <= 49 * 360 * 360 * 8
-        return samples, count
+    strips = c._focal_sorted_strips
+    def track_strips(*args):
+        sorts.append([])
+        yield from strips(*args)
+    def ordered(windows, mask, members):
+        samples = sort(windows, mask, members)
+        assert samples.shape == (np.count_nonzero(mask), size**2)
+        assert samples.dtype == np.int32 and samples.nbytes <= size**2 * 32 * seam * 4
+        sorts[-1].append(samples.shape[0])
+        return samples
     with raster_workspace():
         loaded=raster_load(source_plan(source))
         with monkeypatch.context()as patch:
             patch.setattr(c,'_blocks',bounded);patch.setattr(c,'_focal_ordered_values',ordered)
+            patch.setattr(c, '_focal_sorted_strips', track_strips)
             many=raster_focal_statistics(loaded,1,size,'percentile',[0.,25.,50.,100.])
         assert len(reads)==len(sorts)==4 and any(w[0]>0 for w in reads)and any(w[1]>0 for w in reads)
+        # One read per block and one sort per valid center, shared across all four bands.
+        blocks = [values[y:y+seam,x:x+seam] for y in range(0,height,seam) for x in range(0,width,seam)]
+        for block, batches in zip(blocks, sorts, strict=True):
+            expected_counts = [np.count_nonzero(block[y:y+32] != -9999.) for y in range(0,len(block),32)]
+            assert batches == expected_counts
+            assert sum(batches) * size**2 * 4 <= size**2 * seam**2 * 8
         path=tmp_path/'many.cog.tif';artifact=raster_save(many,target_plan(path),profile='cog',blocksize=128);ds=gdal.Open(str(path))
         assert ds.RasterCount==4 and artifact['size_bytes']==path.stat().st_size>0 and validate_cog(raster_load(source_plan(path)))['valid']
         for index,p in enumerate((0.,25.,50.,100.),1):
@@ -20260,23 +20802,57 @@ def test_focal_percentiles_share_bounded_reads_and_sort_per_block_and_full_cog(t
     assert source.read_bytes()==before
 
 
+@pytest.mark.parametrize('circle', [False, True])
+@pytest.mark.parametrize('signed_zero', [False, True])
+def test_focal_percentiles_exact_sparse_strips_and_p50_bits(tmp_path, circle, signed_zero):
+    # Multiple complete strips, an empty middle strip and a short last strip.
+    rng = np.random.default_rng(532)
+    values = rng.choice([0., 0., 1., np.nextafter(1., 2.), -7., 19., -9999.], (69, 11))
+    values[32:64] = -9999.
+    if signed_zero:
+        values[0:7] = 0.
+        values[3, 3] = -0.
+    grid = (10., 3., 4., 20., 4., -3.)
+    source = create_raster(tmp_path/'strips.tif', values, grid, 'EPSG:3857')
+    params = dict(window_type='circle_metres', radius_metres=15.) if circle else dict(window_size=7)
+    requested = [0., 12.5, 33.3, 50., 90., 100.]
+    valid = values != -9999.
+    with raster_workspace():
+        loaded = raster_load(source_plan(source))
+        many = raster_focal_statistics(loaded, 1, method='percentile', percentiles=requested, **params)
+        median = raster_focal_statistics(loaded, 1, method='median', **params)
+        ds = gdal.Open(str(many.path))
+        for index, p in enumerate(requested, 1):
+            expected = (_focal_circle_oracle(values, valid, grid, 1., 15., 'percentile', p)
+                        if circle else _focal_percentile_oracle(values, valid, 7, p))
+            band = ds.GetRasterBand(index)
+            np.testing.assert_array_equal(band.ReadAsArray(), expected)
+            np.testing.assert_array_equal(band.GetMaskBand().ReadAsArray() != 0, valid)
+        mid = ds.GetRasterBand(4).ReadAsArray()
+        np.testing.assert_array_equal(mid.view(np.uint64), _twi_read(median).view(np.uint64))
+        if signed_zero:
+            assert np.signbit(mid[3, 3])
+        band = ds = None
+
+
 @pytest.mark.parametrize('language',['zh-cn','en'])
 @pytest.mark.parametrize('fault',['rank','write'])
 @pytest.mark.parametrize('size', [3, 7])
-def test_focal_percentiles_later_band_failure_no_partial_file_and_preserves_source(tmp_path,monkeypatch,language,fault,size):
+@pytest.mark.parametrize('height,fail_at', [(1, 2), (35, 4)])
+def test_focal_percentiles_later_band_failure_no_partial_file_and_preserves_source(tmp_path,monkeypatch,language,fault,size,height,fail_at):
     import operators.raster_compute as c
-    source=create_raster(tmp_path/'late.tif',np.array([[0.,1.,7.]]));before=source.read_bytes();calls=[]
+    source=create_raster(tmp_path/'late.tif',np.tile([0.,1.,7.],(height,1)));before=source.read_bytes();calls=[]
     with raster_workspace(),raster_error_language(language):
         loaded=raster_load(source_plan(source));files=set(loaded.workspace.iterdir());original=c._focal_rank_values if fault=='rank'else gdal.Band.WriteRaster
         def fail_second(*args,**kwargs):
             calls.append(1)
-            if len(calls)==2:
+            if len(calls)==fail_at:
                 if fault=='rank':raise RuntimeError('second percentile failed')
                 return gdal.CE_Failure
             return original(*args,**kwargs)
         monkeypatch.setattr(c if fault=='rank'else gdal.Band,'_focal_rank_values'if fault=='rank'else'WriteRaster',fail_second)
         with pytest.raises(RuntimeError if fault=='rank'else ValueError)as error:raster_focal_statistics(loaded,1,size,'percentile',[25.,75.])
-        assert len(calls)==2 and set(loaded.workspace.iterdir())==files
+        assert len(calls)==fail_at and set(loaded.workspace.iterdir())==files
         assert str(error.value)==('second percentile failed'if fault=='rank'else str(c._focal_error('write')))
     assert source.read_bytes()==before
 
@@ -20434,7 +21010,7 @@ def test_zonal_multi_percentiles_omission_does_not_sort_and_removed_keyword_is_r
 def test_zonal_multi_percentiles_late_rank_failure_releases_budget_without_partial_table(tmp_path,monkeypatch,fault,language):
     import operators.raster_compute as c
     paths=[create_raster(tmp_path/'v.tif',np.array([[0.,1.,2.,3.]])),create_raster(tmp_path/'z.tif',np.zeros((1,4)))];before=[p.read_bytes()for p in paths];calls=[]
-    original=np.fromfile if fault=='read'else c._focal_linear_values
+    original=np.fromfile if fault=='read'else c._linear_rank_value
     def third(*a,**kw):
         calls.append(1)
         if len(calls)==3:raise OSError('third rank read')if fault=='read'else RuntimeError('third percentile failed')
@@ -20442,7 +21018,7 @@ def test_zonal_multi_percentiles_late_rank_failure_releases_budget_without_parti
     with raster_workspace(),raster_error_language(language):
         v,z=[raster_load(source_plan(p))for p in paths];files=set(v.workspace.iterdir())
         with monkeypatch.context()as patch:
-            patch.setattr(np,'fromfile',third)if fault=='read'else patch.setattr(c,'_focal_linear_values',third)
+            patch.setattr(np,'fromfile',third)if fault=='read'else patch.setattr(c,'_linear_rank_value',third)
             with pytest.raises(ValueError if fault=='read'else RuntimeError)as error:c.raster_zonal_statistics(v,z,1,1,percentiles=[0.,25.,50.,100.])
         assert len(calls)==3 and set(v.workspace.iterdir())==files and not c._DISK_RESERVATIONS
         if fault=='read':assert str(error.value)==str(c._statistics_error('zonal_io'))
@@ -20459,7 +21035,7 @@ def test_zonal_multi_percentiles_async_csv_full_pairs_and_no_failed_publication(
     paths=[create_raster(tmp_path/(n+'.tif'),a)for n,a in(('v',values),('z',zones))];old=tmp_path/'old.csv';old.write_bytes(b'keep,original\n');before=[p.read_bytes()for p in(*paths,old)];target=tmp_path/'new.csv';ps=[0.,25.,50.,100.]if case!='invalid'else[50.,25.]
     tasks=[{'id':n,'operator':'raster_load','depends_on':[],'params':{'access_plan':source_plan(p)}}for n,p in zip(('v','z'),paths)]
     tasks +=[{'id':'stats','operator':'raster_zonal_statistics','depends_on':['v','z'],'params':{'input_raster':{'$ref':'v'},'zones_raster':{'$ref':'z'},'band':1,'zones_band':1,'percentiles':ps}},{'id':'save','operator':'save','depends_on':['stats'],'params':{'input_df':{'$ref':'stats'},'connection_info':{'mount_path':str(tmp_path)},'path':target.name,'mode':'fail'}}]
-    work=[];execute=workflow_engine._execute_operator;interpolate=c._focal_linear_values;calls=[]
+    work=[];execute=workflow_engine._execute_operator;interpolate=c._linear_rank_value;calls=[]
     def tracked(name,params):
         if name=='raster_zonal_statistics':work.append(params['input_raster'].workspace)
         return execute(name,params)
@@ -20468,7 +21044,7 @@ def test_zonal_multi_percentiles_async_csv_full_pairs_and_no_failed_publication(
         if len(calls)==3:raise OSError('third rank interpolation I/O')
         return interpolate(*a,**kw)
     monkeypatch.setattr(workflow_engine,'_execute_operator',tracked)
-    if case=='late-rank':monkeypatch.setattr(c,'_focal_linear_values',late)
+    if case=='late-rank':monkeypatch.setattr(c,'_linear_rank_value',late)
     client=api_server.app.test_client()
     response=client.post('/api/workflow',headers={'Accept-Language':language},json={'workflow_def':{'tasks':tasks},'input_data':{},'runtime':{'tenant_id':7,'execution_authorization':{'id':1,'effects':['read','write']}}})
     assert response.status_code==202,response.json;deadline=time.monotonic()+15
@@ -23179,6 +23755,107 @@ def hillshade_world_reference(east_gradient, north_gradient, azimuth, altitude):
     return np.floor(1.5 + 254. * np.maximum(0., cosine))
 
 
+@pytest.mark.parametrize('exponent', [-140, 70, 126, 140])
+def test_dem_terrain_stability_same_physical_plane(tmp_path, exponent):
+    # The ratio stays finite even when the raw Horn sum, its square or
+    # the reciprocal cell size would be outside Float32's normal range.
+    step = 2.**exponent
+    rise = 2.**(120 if exponent == 140 else exponent)
+    gradient = rise / step
+    grid = (0., step, 0., 0., 0., -step)
+    z = np.tile([-rise, 0., rise], (3, 1))
+    path = create_raster(tmp_path/'plane.tif', z, grid, 'EPSG:3857')
+    with raster_workspace():
+        source = raster_load(source_plan(path))
+        for result, expected in (
+            (raster_slope(source, 'metre'), np.float32(math.degrees(math.atan(gradient)))),
+            (raster_slope(source, 'metre', slope_unit='percent'), np.float32(100.*gradient)),
+            (raster_hillshade(source, 'metre'), hillshade_world_reference(gradient, 0., 315., 45.)),
+        ):
+            actual = gdal.Open(str(result.path)).ReadAsArray()
+            np.testing.assert_array_equal(actual, np.pad([[float(expected)]], 1, constant_values=np.nan))
+
+
+@pytest.mark.parametrize('exponent', [126, -1050])
+def test_dem_terrain_stability_unscaled_direction(tmp_path, exponent):
+    y, x = np.indices((3, 3))
+    # The east/north ratio stays 2:1 even if both slopes overflow.
+    step = 2.**min(0, exponent)
+    rise = 2.**max(0, exponent)
+    z = (x-1.)*rise + (1.-y)*(rise/2.)
+    grid = (0., step, 0., 0., 0., -step)
+    path = create_raster(tmp_path/'extreme.tif', z, grid, 'EPSG:3857')
+    with raster_workspace():
+        source = raster_load(source_plan(path))
+        aspect = gdal.Open(str(raster_aspect(source, 'metre').path)).ReadAsArray()
+        assert aspect[1, 1] == pytest.approx(180. + math.degrees(math.atan(2.)), abs=5e-5, rel=0.)
+        shade = gdal.Open(str(raster_hillshade(source, 'metre').path)).ReadAsArray()
+        assert shade[1, 1] == 58.
+
+
+@pytest.mark.parametrize('exponent,quarter_turn', [(4, False), (4, True), (12, False), (22, True)])
+def test_dem_terrain_stability_rectangular_direction(tmp_path, exponent, quarter_turn):
+    # The identical local gradients are +1 along the column and -1 along the row.
+    step = 2.**-exponent
+    grid = (0., 0., step, 0., 1., 0.) if quarter_turn else (0., 1., 0., 0., 0., -step)
+    rows, cols = np.indices((5, 5))
+    z = (cols - 2.) + (2. - rows)*step
+    path = create_raster(tmp_path/'aspect.tif', z, grid, 'EPSG:3857')
+    with raster_workspace():
+        result = raster_aspect(raster_load(source_plan(path)), 'metre')
+        ds = gdal.Open(str(result.path))
+        actual = ds.ReadAsArray()
+        np.testing.assert_allclose(actual[1:-1, 1:-1], 135. if quarter_turn else 225., rtol=0, atol=5e-5)
+        assert ds.GetGeoTransform() == grid
+        assert np.isnan(actual[[0, -1], :]).all() and np.isnan(actual[:, [0, -1]]).all()
+        ds = None
+
+
+@pytest.mark.parametrize('east,down,wanted', [(1., 0., 270.), (-1., 0., 90.), (1., 1., 0.), (0., -1., 180.)])
+def test_dem_terrain_stability_aspect_cardinal_and_wrap(tmp_path, east, down, wanted):
+    rows, cols = np.indices((3, 3))
+    z = east*(cols-1.) + down*(rows-1.)
+    path = create_raster(tmp_path/'cardinal.tif', z, (0., 1., 0., 0., 0., -2.**-55), 'EPSG:3857')
+    with raster_workspace():
+        result = raster_aspect(raster_load(source_plan(path)), 'metre')
+        actual = gdal.Open(str(result.path)).ReadAsArray()[1, 1]
+        assert 0. <= actual < 360.
+        assert actual == pytest.approx(wanted, abs=5e-5, rel=0.)
+
+
+@pytest.mark.parametrize('exponent', [-90, 70])
+@pytest.mark.parametrize('mode', ['degree', 'percent', 'hillshade'])
+def test_dem_terrain_stability_horn_gradient_range(tmp_path, exponent, mode):
+    # Both the heights and the requested outputs fit Float32, but g² may not.
+    gradient = 2.**exponent
+    rows, cols = np.indices((5, 5))
+    values = (cols-2.)*gradient
+    values[0, 0] = np.nan
+    grid = (0., 1., 0., 0., 0., -1.)
+    path = create_raster(tmp_path/'gradient.tif', values, grid, 'EPSG:3857', nodata=math.nan)
+    valid = np.zeros(values.shape, bool)
+    valid[1:-1, 1:-1] = True
+    valid[1, 1] = False
+    with raster_workspace():
+        source = raster_load(source_plan(path))
+        if mode == 'hillshade':
+            result = raster_hillshade(source, 'metre')
+            wanted = hillshade_world_reference(gradient, 0., 315., 45.)
+        else:
+            result = raster_slope(source, 'metre', slope_unit=mode)
+            wanted = np.float32(100.*gradient if mode == 'percent' else math.degrees(math.atan(gradient)))
+        target = tmp_path/'result.cog.tif'
+        saved = raster_save(result, target_plan(target), profile='cog', blocksize=128)
+        assert saved['size_bytes'] == target.stat().st_size > 0
+        assert validate_cog(raster_load(source_plan(target)))['valid']
+        ds = gdal.Open(str(target))
+        actual = ds.ReadAsArray()
+        np.testing.assert_array_equal(ds.GetRasterBand(1).GetMaskBand().ReadAsArray() != 0, valid)
+        np.testing.assert_array_equal(actual[valid], wanted)
+        assert np.isnan(actual[~valid]).all()
+        ds = None
+
+
 @pytest.mark.parametrize('grid', _SLOPE_ORTHOGONAL_GRIDS)
 @pytest.mark.parametrize('azimuth,altitude,east,north,crs,unit,factor', [
     (315., 45., .25, -.5, 'EPSG:32617', 'metre', 1.),
@@ -23678,3 +24355,146 @@ def test_registered_tiff_external_mask_survives_cog_and_missing_requires_refresh
     companion.unlink()
     with raster_workspace(), raster_error_language('en'), pytest.raises(ValueError,match='composition changed'):
         raster_load(plan)
+
+
+def _roof_files(tmp_path, *, seams=(100, 200), support=((100, 200), (100, 200)), invalid=False, trim=False):
+    paths = {}
+    crs = osr.SpatialReference()
+    crs.ImportFromEPSG(3857)
+    for suffix, shift in [('a', 0), ('b', 8)]:
+        # Two overlapping crops of a 300 x 100 roof. Use different instance IDs
+        # on either side of the valleys, but only foreground vs background counts.
+        x = np.arange(320) - 10 + shift
+        y = np.arange(120)[:, None] - 10
+        rgb = np.full((120, 320), 40, np.uint8)
+        for location in ((100, 200) if suffix == 'a' else seams):
+            rgb[:, x >= location] += 90
+        arrays = {'rgb': (rgb, gdal.GDT_Byte, 3, None)}
+        for k, key in enumerate(('instances', 'semantic')):
+            mask = np.ones_like(rgb)
+            for location in support[k]:
+                mask[:, abs(x - location) <= 4] = 0
+            if key == 'instances':
+                mask[:, x >= 100] *= 5
+            if trim:
+                mask[(x < 100) & (y >= 70)] = 0
+            if invalid and suffix == 'b' and k:
+                mask[15, 20] = 255
+            arrays[key] = (mask, gdal.GDT_Int32, 1, -1) if not k else (mask, gdal.GDT_Byte, 1, 255)
+        if trim:
+            rgb[(x < 100) & (y >= 70)] = 180
+        for key, (pixels, dtype, count, nodata) in arrays.items():
+            name = key + '_' + suffix
+            path = tmp_path / (name + '.tif')
+            ds = gdal.GetDriverByName('GTiff').Create(str(path), 320, 120, count, dtype)
+            ds.SetSpatialRef(crs)
+            ds.SetGeoTransform((shift - 10, 1, 0, 110, 0, -1))
+            for n in range(1, count + 1):
+                band = ds.GetRasterBand(n)
+                band.WriteArray(pixels)
+                if nodata is not None:
+                    band.SetNoDataValue(nodata)
+            ds = None
+            paths[name] = path
+    return paths
+
+
+def _roof_layer():
+    return gpd.GeoDataFrame({'building_score': [.8], 'review_reason': ['missing_support']},
+                            geometry=[shapely.box(0, 0, 300, 100)], crs=3857, index=[99])
+
+
+def _roof_load(paths):
+    return {name: raster_load(source_plan(path)) for name, path in paths.items()}
+
+
+@pytest.mark.parametrize('trim', [False, True])
+def test_building_roof_sections_preserve_junctions_and_drop_parent_scores(tmp_path, trim):
+    roofs = _roof_layer().rename_geometry('footprint')
+    with raster_workspace():
+        rasters = _roof_load(_roof_files(tmp_path, trim=trim))
+        result = building_roof_sections(roofs, **rasters)
+        candidates = result['candidates']
+        assert list(candidates) == ['roof_row', 'roof_part', 'footprint']
+        assert candidates.roof_part.tolist() == [0, 1, 2] and candidates.roof_row.tolist() == [0]*3
+        assert result['review'].empty and candidates.crs == roofs.crs
+        assert candidates.area.tolist() == pytest.approx([7000 if trim else 10000, 10000, 10000], abs=210)
+        a, b, c = candidates.geometry
+        assert a.touches(b) and b.touches(c) and candidates.is_valid.all()
+        assert all(roofs.geometry.iloc[0].covers(p) for p in candidates.geometry)
+        reverse = roofs.set_geometry(roofs.geometry.reverse())
+        assert building_roof_sections(reverse, **rasters)['candidates'].equals(candidates)
+
+
+@pytest.mark.parametrize('options,reason', [
+    ({'seams': (105, 225)}, 'unstable'),
+    ({'seams': ()}, 'unstable'),
+    ({'support': ((100,), (200,))}, 'missing_support'),
+    ({'invalid': True}, 'sampling'),
+])
+def test_building_roof_sections_keep_unresolved_originals(tmp_path, options, reason):
+    roofs = _roof_layer()
+    with raster_workspace():
+        result = building_roof_sections(roofs, **_roof_load(_roof_files(tmp_path, **options)))
+    assert result['candidates'].empty
+    assert result['review'].equals(roofs.assign(roof_reason=reason))
+
+
+def test_building_roof_sections_validate_inputs_and_do_not_fill_holes(tmp_path):
+    roofs = _roof_layer()
+    with raster_workspace():
+        args = _roof_load(_roof_files(tmp_path))
+        for change, code in [({'rgb_b': args['rgb_a']}, 'roof_grid'),
+                             ({'rgb_b': 'file.tif'}, 'roof_grid'),
+                             ({'semantic_a': args['instances_a']}, 'roof_bands'),
+                             ({name + '_b': args[name + '_a'] for name in ('rgb', 'semantic', 'instances')}, 'repeat')]:
+            with pytest.raises(FusionInputError) as err:
+                building_roof_sections(roofs, **{**args, **change})
+            assert err.value.code == code
+        for bad in (roofs.to_crs(4326), roofs.to_crs(32650), roofs.assign(roof_reason='old')):
+            with pytest.raises(FusionInputError):
+                building_roof_sections(bad, **args)
+        hole = roofs.geometry.iloc[0].difference(shapely.box(2, 2, 4, 4))
+        shapes = [hole, shapely.Polygon([(0, 0), (280, 0), (300, 100), (0, 100)]),
+                  shapely.box(0, 0, 300, 50), shapely.box(-30, 0, 270, 100)]
+        review = building_roof_sections(gpd.GeoDataFrame(geometry=shapes, crs=3857), **args)['review']
+        assert list(review.roof_reason) == ['shape', 'shape', 'sampling', 'sampling']
+        assert list(review.geometry) == shapes
+    with raster_workspace(), pytest.raises(FusionInputError):
+        building_roof_sections(roofs, **args)
+
+
+def test_building_roof_sections_discovery_and_workflow(tmp_path):
+    spec = next(op for op in list_operators() if op['name'] == 'building_roof_sections')
+    assert spec['attributes']['resource_groups'] == ['raster']
+    assert spec['effects'] == ['read'] and spec['execution_modes'] == ['workflow']
+    assert [port['name'] for port in spec['output_ports']] == ['candidates', 'review']
+    paths = _roof_files(tmp_path)
+    assert {p['name'] for p in spec['parameters'] if p['type'] == 'raster' and p['required']} == set(paths)
+    _roof_layer().to_file(tmp_path / 'input.geojson', index=False)
+    tasks = [dict(id='input_gdf', operator='load', depends_on=[],
+                  params=dict(connection_info={'mount_path': str(tmp_path)}, path='input.geojson'))]
+    tasks.extend(dict(id=name, operator='raster_load', depends_on=[], params={'access_plan': source_plan(path)})
+                 for name, path in paths.items())
+    tasks.append(spec['detailed_description']['workflow_example'])
+    for port in ('candidates', 'review'):
+        tasks.append(dict(id=port, operator='get_area', depends_on=['sections'],
+                          params={'input_gdf': {'$ref': 'sections', 'port': port}}))
+    outputs = GeoPythonWorkflowRunner().execute({'tasks': tasks}).all_results
+    assert len(json.loads(outputs['candidates'])['features']) == 3
+    assert json.loads(outputs['review'])['features'] == []
+
+
+def test_building_roof_sections_require_complete_support_in_one_window(tmp_path):
+    a, b = tmp_path / 'first', tmp_path / 'second'
+    a.mkdir()
+    b.mkdir()
+    with raster_workspace():
+        left = _roof_load(_roof_files(a, support=((100, 200), (100,))))
+        right = _roof_load(_roof_files(b, support=((200,), (100, 200))))
+        args = {name: (left if name.endswith('_a') else right)[name] for name in left}
+        roofs = _roof_layer()
+        result = building_roof_sections(roofs, **args)
+        assert result['candidates'].empty and result['review'].roof_reason.tolist() == ['missing_support']
+        args['instances_b'] = left['instances_b']
+        assert len(building_roof_sections(roofs, **args)['candidates']) == 3

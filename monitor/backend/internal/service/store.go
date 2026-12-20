@@ -11,8 +11,8 @@ import (
 )
 
 const (
-	monitorPostgresVersion = 2
-	monitorMySQLVersion    = 5
+	monitorPostgresVersion = 3
+	monitorMySQLVersion    = 6
 )
 
 func RequireMonitorStore(db *gorm.DB) error {
@@ -64,6 +64,7 @@ func EnsureMonitorStore(db *gorm.DB) error {
 	}
 	if err := db.AutoMigrate(
 		&monitorModels.AlertIncident{},
+		&monitorModels.CDCTargetWriteWindow{},
 		&monitorModels.AlertEvent{},
 		&monitorModels.AlertRule{},
 		&monitorModels.NotificationRoute{},

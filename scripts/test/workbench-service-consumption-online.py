@@ -18,6 +18,10 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from scripts.test.online_browser import USER_API, browser_env
+
 
 SERVICE_NAME = "commerce-order-analysis"
 DENIED_SERVICE_NAME = "commerce-order-analysis-denied"
@@ -1004,7 +1008,7 @@ def run_browser(
     artifact_dir = Path(required_environment("ADDP_ONLINE_ARTIFACT_DIR"))
     report_path = artifact_dir / "workbench-service-consumption-browser.json"
     report_path.unlink(missing_ok=True)
-    browser_environment = dict(environment)
+    browser_environment = browser_env(environment, *USER_API)
     browser_environment.update(
         {
             "ADDP_ONLINE_REPOSITORY": str(repository),
