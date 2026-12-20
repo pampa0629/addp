@@ -165,6 +165,10 @@ export { default as LangSwitcher } from './components/LangSwitcher.vue'
 
 export { createOrchestrationAPI } from './utils/orchestrationAPI'
 export { matchesOrchestrationTask } from './utils/orchestrationRoute'
+export { default as ProductionRunActions } from "./components/ProductionRunActions.vue"
+export { default as DefinitionComparison } from "./components/DefinitionComparison.vue"
+export { compareSections, nodeSections } from "./utils/definitionComparison.mjs"
+export { default as ProductionImpact } from "./components/ProductionImpact.vue"
 export { default as OrchestrationExecuteButton } from './components/OrchestrationExecuteButton.vue'
 export { default as RelatedOrchestrationsDialog } from './components/RelatedOrchestrationsDialog.vue'
 

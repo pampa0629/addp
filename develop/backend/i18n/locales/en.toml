@@ -891,3 +891,30 @@ other = "Revision operation failed. Check the definition and current resource se
 
 [develop.revision.conflict]
 other = "The task has changed. Keep your local edits and reload."
+
+[develop.environment.invalid]
+other = "Invalid binding. Check the source, engine availability, resource type and path. Query tables and output must use the same engine."
+
+[develop.environment.unavailable]
+other = "Engine or task information is temporarily unavailable."
+
+[develop.environment.failed]
+other = "Unable to process the environment settings. Reload and try again."
+
+[develop.release.invalid]
+other = "Invalid release request. Check the revision and message."
+
+[develop.release.conflict]
+other = "Release state or plan changed. Refresh and check again. Take the task offline before deleting it."
+
+[develop.release.evidence]
+other = "Provide a successful manual development run ID for this task and definition."
+
+[develop.release.plan]
+other = "Cannot verify production resources, parameters, or effects. Review bindings, defaults and operators. Orchestration-only table writes cannot be released for manual runs."
+
+[develop.release.permission]
+other = "The current user lacks permissions for this production operation."
+
+[develop.release.failed]
+other = "Production operation could not be confirmed. Refresh and check history."

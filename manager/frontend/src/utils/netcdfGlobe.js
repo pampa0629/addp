@@ -102,10 +102,7 @@ export function fitsOneBatch(windows) {
     sliceRequests(windows, true).next().value.length === windows.length
 }
 
-export async function readGlobePoint(target, plane, loadSlice, signal, includeProfile) {
-  const { globe } = target
-  const { indices } = plane
-  const windows = pointWindows(target, plane, globe.depth.length, includeProfile && globe.batch_supported === true)
+async function readMatchedWindows(windows, loadSlice, signal, target) {
   const slices = await readSliceBatch(windows, loadSlice, signal, target)
   for (const [i, slice] of slices.entries()) {
     const expected = windows[i]
@@ -113,10 +110,39 @@ export async function readGlobePoint(target, plane, loadSlice, signal, includePr
     if (!actual || Object.keys(actual).length !== Object.keys(expected).length ||
         Object.keys(expected).some(key => JSON.stringify(actual[key]) !== JSON.stringify(expected[key])) ||
         [slice.values, slice.valid].some(rows => !Array.isArray(rows) || rows.length !== expected.height ||
-          rows.some(row => !Array.isArray(row) || row.length !== 1))) {
-      throw new Error('Unexpected NetCDF point or profile window')
+          rows.some(row => !Array.isArray(row) || row.length !== expected.width))) {
+      throw new Error('Unexpected NetCDF window')
     }
   }
+  return slices
+}
+
+// A manual seek keeps the same source column. Request its exact cell alongside
+// the sampled layer only when both can be delivered in a single batch.
+export async function readGlobeLayer(plane, loadSlice, signal, tracked) {
+  if (tracked?.globe.batch_supported === true) {
+    const { globe, x, y } = tracked
+    const windows = [plane, ...pointWindows(tracked, plane, globe.depth.length, false)]
+    if (fitsOneBatch(windows)) {
+      const [layer, cell] = await readMatchedWindows(windows, loadSlice, signal, tracked)
+      const index = plane.indices[0]
+      const depth = globe.depth[index]
+      const { value } = sampleAt(cell, 0, 0, depth)
+      if (layer.globe?.depth[index] !== depth || layer.globe.latitude[y] !== globe.latitude[y] ||
+          layer.globe.longitude[x] !== globe.longitude[x] || (tracked.samples && tracked.samples[index].value !== value)) {
+        throw new Error('Inconsistent NetCDF layer and point')
+      }
+      return { layer, point: { latitude: globe.latitude[y], longitude: globe.longitude[x], depth, value } }
+    }
+  }
+  return { layer: await loadSlice(plane, signal) }
+}
+
+export async function readGlobePoint(target, plane, loadSlice, signal, includeProfile) {
+  const { globe } = target
+  const { indices } = plane
+  const windows = pointWindows(target, plane, globe.depth.length, includeProfile && globe.batch_supported === true)
+  const slices = await readMatchedWindows(windows, loadSlice, signal, target)
   const value = sampleAt(slices[0], 0, 0, globe.depth[indices[0]]).value
   if (windows.length === 1) return { value }
   const samples = profileSamples(globe, windows.slice(1), slices.slice(1))

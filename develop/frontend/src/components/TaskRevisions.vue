@@ -1,12 +1,22 @@
 <template>
-  <el-drawer v-model="open" :title="task.name + ' · ' + label('title')" class="addp-drawer"
+  <el-drawer append-to-body v-model="open" :title="task.name + ' · ' + label('title')" class="addp-drawer"
     size="min(960px, 100vw)" :before-close="close" @closed="emit('close')">
     <div class="history" v-loading="busy">
-      <el-alert type="info" :closable="false" :title="label('scope')" />
+      <el-alert type="info" :closable="false" :title="editor ? review('readonly') : label('scope')">
+        {{ dirty ? review('unsaved') : review('scope') }}
+      </el-alert>
+      <div v-if="editor && draft" class="actions">
+        <el-button v-if="latest" @click="preview(latest)">{{ review('latest') }} · V{{ latest.revision_number }}</el-button>
+        <span v-else>{{ review('uncommitted') }}</span>
+        <el-button v-if="live" type="success" plain @click="preview(live)">
+          {{ review('live') }} · V{{ live.revision_number }} · #{{ live.number }}
+        </el-button>
+        <span v-else>{{ review('empty') }}</span>
+      </div>
       <details v-if="draft">
         <summary>{{ label('draft') }} · {{ draft.name }}</summary>
         <pre>{{ JSON.stringify({ content: draft.content, execution_config: draft.execution_config,
-          timeout: draft.timeout, editor_layout: draft.editor_layout }, null, 2) }}</pre>
+          timeout: draft.timeout, editor_layout: draft.editor_layout, production_bindings: draft.production_bindings }, null, 2) }}</pre>
       </details>
       <div class="actions">
         <template v-if="editable">
@@ -16,7 +26,7 @@
         <el-button @click="refresh">{{ label('reload') }}</el-button>
       </div>
       <el-alert v-if="error" type="error" :title="error" :closable="false" />
-      <el-table :data="rows" highlight-current-row :empty-text="label('empty')" @row-click="preview">
+      <el-table v-if="draft" :data="rows" highlight-current-row :empty-text="label('empty')" @row-click="preview">
         <el-table-column :label="label('number')" width="100">
           <template #default="{ row }"><el-button link type="primary" @click.stop="preview(row)">V{{ row.revision_number }}</el-button></template>
         </el-table-column>
@@ -26,7 +36,7 @@
           <template #default="{ row }">{{ new Date(row.submitted_at).toLocaleString() }}</template>
         </el-table-column>
       </el-table>
-      <el-pagination v-if="total > size" layout="prev, pager, next" :page-size="size" :total="total"
+      <el-pagination v-if="draft && total > size" layout="prev, pager, next" :page-size="size" :total="total"
         :current-page="page" @current-change="loadPage" />
       <template v-if="selected && draft">
         <div class="actions">
@@ -37,23 +47,11 @@
             <el-option v-for="row in rows" :key="row.revision_number" :value="row.revision_number"
               :label="'V' + row.revision_number" :disabled="row.revision_number === selected.revision_number" />
           </el-select>
-          <el-checkbox v-model="changesOnly">{{ label('changesOnly') }}</el-checkbox>
           <el-button v-if="editable" class="restore" @click="restore">{{ label('restore') }}</el-button>
         </div>
         <small class="digest">SHA-256 · {{ selected.content_hash }}</small>
-        <template v-if="comparison">
-          <p v-if="!sections.length">{{ label('identical') }}</p>
-          <section v-for="part in sections" :key="part.key">
-            <div class="actions">
-              <strong>{{ part.key.startsWith('node/') ? label('node') + ' ' + part.key.slice(5) : label(part.key) }}</strong>
-              <el-tag v-if="part.status !== 'same'" :type="tags[part.status]">{{ label(part.status) }}</el-tag>
-            </div>
-            <div class="pair">
-              <div><small>V{{ selected.revision_number }}</small><pre>{{ part.before ?? '—' }}</pre></div>
-              <div><small>{{ against ? 'V' + against : label('draft') }}</small><pre>{{ part.after ?? '—' }}</pre></div>
-            </div>
-          </section>
-        </template>
+        <DefinitionComparison v-if="comparison" :rows="sections" :from="'V' + selected.revision_number"
+          :to="against ? 'V' + against : label('draft')" />
       </template>
     </div>
   </el-drawer>
@@ -63,16 +61,19 @@
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { getDevTask, getTaskRevision, listTaskRevisions, restoreTaskRevision, submitTaskRevision } from '@/api/devTask'
+import { getDevTask, getTaskRevision, listTaskReleases, listTaskRevisions, restoreTaskRevision, submitTaskRevision } from '@/api/devTask'
+import { DefinitionComparison } from '@common-ui'
 import { compareTaskDrafts } from '@/utils/taskRevisionDiff.mjs'
 
-const props = defineProps({ task: { type: Object, required: true }, editable: Boolean })
+const props = defineProps({ task: { type: Object, required: true }, editable: Boolean, editor: Boolean, dirty: Boolean })
 const emit = defineEmits(['changed', 'close'])
 const { t } = useI18n()
 const label = key => t('develop.revisions.' + key)
 const id = props.task.id
 const size = 8
-const tags = { added: 'success', removed: 'danger', modified: 'warning' }
+const review = key => t('common.versionReview.' + key)
+const latest = ref()
+const live = ref()
 const open = ref(true)
 const busy = ref(false)
 const error = ref('')
@@ -83,10 +84,8 @@ const total = ref(0)
 const selected = ref(null)
 const against = ref(0)
 const comparison = ref(null)
-const changesOnly = ref(false)
 const message = ref('')
-const sections = computed(() => compareTaskDrafts(selected.value.draft, comparison.value)
-  .filter(part => !changesOnly.value || part.status !== 'same'))
+const sections = computed(() => compareTaskDrafts(selected.value.draft, comparison.value))
 
 function close(done) {
   if (!busy.value) done()
@@ -119,8 +118,15 @@ function loadPage(number) {
 async function load() {
   selected.value = null
   draft.value = null
-  draft.value = await getDevTask(id)
-  await history(1)
+  rows.value = []
+  total.value = 0
+  const [task, releases] = await Promise.all([
+    getDevTask(id), props.editor ? listTaskReleases(id) : null, history(1)
+  ])
+  latest.value = rows.value[0]
+  const head = releases?.data[0]
+  live.value = head && head.action !== 'offline' ? head : null
+  draft.value = task
 }
 
 function refresh() {
@@ -129,6 +135,7 @@ function refresh() {
 
 function preview(row) {
   return perform(async () => {
+    selected.value = null
     selected.value = await getTaskRevision(id, row.revision_number)
     against.value = 0
     comparison.value = draft.value
@@ -179,7 +186,5 @@ details pre { max-height: 35vh; overflow: auto; }
 .actions .restore { margin-left: auto; }
 .compare { width: 170px; }
 .digest { color: var(--addp-text-secondary); overflow-wrap: anywhere; }
-.pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 8px; }
 pre { margin: 6px 0 0; background: var(--addp-bg-secondary); border: 1px solid var(--addp-border-color); padding: 12px; border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
-@media (max-width: 620px) { .pair { grid-template-columns: minmax(0, 1fr); } }
 </style>
