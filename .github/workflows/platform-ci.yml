@@ -417,6 +417,9 @@ jobs:
           PLATFORM_ONLINE_TARGETS: ${{ steps.changed-whitespace.outputs.online_targets }}
           PLATFORM_FORMAT_DOCS: ${{ steps.changed-whitespace.outputs.format_docs }}
           GIT_ALTERNATE_OBJECT_DIRECTORIES: ${{ steps.platform-sources.outputs.objects }}
+          # These checks run immediately before the platform gate. The Make target
+          # uses this marker to avoid running the same checks a second time.
+          ADDP_PLATFORM_PREPARED: "true"
         run: make test-platform-checks
 
       - name: Check frontend registration for image-only changes
@@ -1572,7 +1575,7 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
 
       - name: Prepare ${{ matrix.name }} frontend environment

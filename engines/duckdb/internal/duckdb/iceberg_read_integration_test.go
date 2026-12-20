@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -25,8 +27,18 @@ func TestIcebergFieldBinding(t *testing.T) {
 	}
 	a := datatype.FieldInfo{Name: "a", Type: datatype.FieldTypeInt, Nullable: true, NativeType: "INTEGER"}
 	b := datatype.FieldInfo{Name: "b", Type: datatype.FieldTypeInt}
+	selection, ok := datatype.FreezeIcebergFields(id, pinned)
+	if !ok {
+		t.Fatal("invalid fixture fields")
+	}
+	slices.Reverse(selection)
+	lease := &client.IcebergRuntimeRead{TableUUID: id, FieldSelection: selection, ExplicitProjection: true}
+	_, expected, err := icebergProjection(lease, pinned)
+	if err != nil {
+		t.Fatal(err)
+	}
 	output := []datatype.FieldInfo{b, a}
-	if err := bindIcebergFields(output, pinned); err != nil {
+	if err := bindIcebergFields(&QueryResult{Columns: []string{"b", "a"}, Fields: output}, expected); err != nil {
 		t.Fatal(err)
 	}
 	for i, got := range output {
@@ -39,12 +51,13 @@ func TestIcebergFieldBinding(t *testing.T) {
 		t.Fatal("lost DuckDB output type")
 	}
 	for name, columns := range map[string][]datatype.FieldInfo{
-		"missing":    {a},
-		"duplicate":  {a, a},
-		"wrong case": {a, {Name: "B", Type: datatype.FieldTypeInt}},
-		"wrong type": {a, {Name: "b", Type: datatype.FieldTypeBigInt}},
+		"missing":     {a},
+		"wrong order": {b, a},
+		"duplicate":   {a, a},
+		"wrong case":  {a, {Name: "B", Type: datatype.FieldTypeInt}},
+		"wrong type":  {a, {Name: "b", Type: datatype.FieldTypeBigInt}},
 	} {
-		if err := bindIcebergFields(columns, pinned); !errors.Is(err, client.ErrIcebergReadChanged) {
+		if err := bindIcebergFields(&QueryResult{Columns: []string{"a", "b"}, Fields: columns}, pinned); !errors.Is(err, client.ErrIcebergReadChanged) {
 			t.Errorf("%s should reject delivery, got %v", name, err)
 		}
 	}
@@ -109,14 +122,15 @@ func TestIcebergSnapshotReads(t *testing.T) {
 	if err != nil || lease.Version.SnapshotID != versions.Last {
 		t.Fatalf("current version: %v", err)
 	}
-	access, key, token := lease.S3Credentials()
-	read := &client.IcebergRuntimeRead{TableUUID: approved.String(), Version: lease.Version, Location: lease.Table.Metadata.Location, ExpiresAt: lease.ExpiresAt, AccessKey: access, SecretKey: key, SessionToken: token, Endpoint: os.Getenv("ADDP_ICEBERG_MINIO_ENDPOINT"), Region: "us-east-1"}
-	if source := os.Getenv("ADDP_ICEBERG_LEASE_FILE"); source != "" {
-		data, err := os.ReadFile(source)
-		if err != nil || json.Unmarshal(data, read) != nil || read.TableUUID != approved.String() || read.Version != lease.Version {
-			t.Fatal("invalid delegated lease")
-		}
+	source := os.Getenv("ADDP_ICEBERG_LEASE_FILE")
+	data, err := os.ReadFile(source)
+	read := &client.IcebergRuntimeRead{}
+	if err != nil || json.Unmarshal(data, read) != nil || read.TableUUID != approved.String() || read.Version != lease.Version || read.ExplicitProjection {
+		t.Fatal("invalid delegated lease")
 	}
+	t.Run("projection", func(t *testing.T) {
+		testIcebergProjectedPages(t, ctx, filepath.Join(filepath.Dir(source), "projection-lease.json"))
+	})
 	if page, err := ReadIcebergPage(ctx, read, 0, 1, FederatedSessionOptions{MemoryLimit: "256MB", Threads: 1}); err == nil || page != nil {
 		t.Fatal("single-thread reader should be unavailable")
 	}
@@ -136,6 +150,18 @@ func TestIcebergSnapshotReads(t *testing.T) {
 		}
 		assertIdentity(page, "name")
 	}
+	var empty struct{ Metadata string }
+	initial, err := os.ReadFile(filepath.Join(filepath.Dir(source), "table.json"))
+	if err != nil || json.Unmarshal(initial, &empty) != nil || empty.Metadata == "" {
+		t.Fatal("missing initial table metadata")
+	}
+	emptyRead := *read
+	emptyRead.Version = plugin.IcebergReadVersion{MetadataLocation: empty.Metadata, SnapshotID: -1}
+	emptyPage, err := ReadIcebergPage(ctx, &emptyRead, 0, 1, FederatedSessionOptions{MemoryLimit: "256MB", Threads: 2})
+	if err != nil || len(emptyPage.Query.Rows) != 0 || emptyPage.HasMore || emptyPage.Version != emptyRead.Version {
+		t.Fatalf("empty table: %v", err)
+	}
+	assertIdentity(emptyPage, "station")
 	mismatched := *read
 	mismatched.Version.SnapshotID = versions.First
 	if page, err := ReadIcebergPage(ctx, &mismatched, 0, 1, FederatedSessionOptions{MemoryLimit: "256MB", Threads: 2}); page != nil || !errors.Is(err, client.ErrIcebergReadChanged) {
@@ -161,6 +187,13 @@ func TestIcebergSnapshotReads(t *testing.T) {
 		if tc.snapshot == versions.First {
 			past := *read
 			past.Version = bound.Version
+			projected := past
+			projected.ExplicitProjection = true
+			page, err := ReadIcebergPage(ctx, &projected, 0, 1, FederatedSessionOptions{MemoryLimit: "256MB", Threads: 2})
+			if err != nil || page.Version != bound.Version || len(page.Query.Rows) != 1 || page.Query.Rows[0]["name"] != "A" || !page.HasMore {
+				t.Fatalf("projected historical page: %v", err)
+			}
+			assertIdentity(page, "name")
 			for offset, want := range tc.values {
 				page, err := ReadIcebergPage(ctx, &past, offset, 1, FederatedSessionOptions{MemoryLimit: "256MB", Threads: 2})
 				if err != nil || len(page.Query.Rows) != 1 || page.Query.Rows[0][tc.field] != want || page.HasMore != (offset+1 < len(tc.values)) {
@@ -188,5 +221,39 @@ func TestIcebergSnapshotReads(t *testing.T) {
 		if !slices.Equal(values, tc.values) {
 			t.Fatalf("snapshot %d: got %v, want %v", tc.snapshot, values, tc.values)
 		}
+	}
+}
+
+func testIcebergProjectedPages(t *testing.T, ctx context.Context, path string) {
+	var read client.IcebergRuntimeRead
+	data, err := os.ReadFile(path)
+	if err != nil || json.Unmarshal(data, &read) != nil || !read.ExplicitProjection || len(read.FieldSelection) != 2 {
+		t.Fatal("invalid delegated projection")
+	}
+	options := FederatedSessionOptions{MemoryLimit: "256MB", Threads: 2}
+	for offset, want := range []map[string]any{{"metric": "high", "site": "A"}, {"metric": "low", "site": "B"}, nil} {
+		page, err := ReadIcebergPage(ctx, &read, offset, 1, options)
+		if err != nil || page.HasMore != (offset == 0) || page.Version != read.Version || page.TableUUID != read.TableUUID ||
+			!slices.Equal(page.Query.Columns, []string{"metric", "site"}) || len(page.Query.Fields) != 2 {
+			t.Fatalf("projection page %d: %v", offset, err)
+		}
+		for i, id := range []int{2, 1} {
+			field := page.Query.Fields[i]
+			if field.Name != page.Query.Columns[i] || field.Iceberg == nil || field.Iceberg.FieldID != id ||
+				field.Iceberg.TableUUID != read.TableUUID || !field.Nullable || field.Type != datatype.FieldTypeString {
+				t.Fatalf("wrong projected field %d: %+v", i, field)
+			}
+		}
+		if want == nil {
+			if len(page.Query.Rows) != 0 {
+				t.Fatal("non-empty page past the end")
+			}
+		} else if len(page.Query.Rows) != 1 || !maps.Equal(page.Query.Rows[0], want) {
+			t.Fatalf("unexpected projected values on page %d", offset)
+		}
+	}
+	read.FieldSelection[0].FieldID = 3
+	if page, err := ReadIcebergPage(ctx, &read, 0, 1, options); page != nil || !errors.Is(err, client.ErrIcebergReadChanged) {
+		t.Fatalf("accepted unselected field ID under a selected name: %v", err)
 	}
 }

@@ -182,6 +182,7 @@ import NetCDFDepthProfile from './NetCDFDepthProfile.vue'
 const props = defineProps({
   variable: { type: Object, required: true },
   loadSlice: { type: Function, required: true },
+  takePrepared: Function,
   initialView: { type: Object, default: () => ({}) }
 })
 const emit = defineEmits(['change-view'])
@@ -348,8 +349,13 @@ async function load(index) {
   globeRequest = request
   try {
     const plane = globeSliceSelection(props.variable, index)
-    const loadingPlane = props.loadSlice(plane, request.signal)
-    if (!overview.value) restore = startRestore(props.variable, initial, plane, props.loadSlice)
+    const early = !overview.value && props.takePrepared?.()
+    const read = early?.load || props.loadSlice
+    const loadingPlane = read(plane, request.signal)
+    if (!overview.value) {
+      restore = startRestore(props.variable, initial, plane, read)
+      early?.clear()
+    }
     const result = await loadingPlane
     if (request.signal.aborted) return
     const firstLayer = !overview.value

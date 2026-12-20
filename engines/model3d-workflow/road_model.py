@@ -38,7 +38,7 @@ def build_scene(path: Path, options: dict):
     for i, (shape, area) in enumerate(zip(local, areas)):
         if area < minimum:
             continue
-        vertices, faces = building_model._solid(shape, float(thickness))
+        vertices, faces = building_model._solid(shape, float(thickness), allow_touching_rings=True)
         position = accessor(vertices)
         indices = accessor(faces, index=True)
         doc['meshes'].append({"name": f"RoadMesh-{i + 1}", "primitives": [

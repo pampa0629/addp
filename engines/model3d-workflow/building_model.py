@@ -35,7 +35,7 @@ def _settings(options):
     floor_height = _number(options.get('floor_height_m', 3), 'floor_height_m')
     minimum = _number(options.get('min_area_m2', 0), 'min_area_m2', positive=False)
     strategy = options.get('height_strategy', 'attribute' if field else 'floors' if floors else 'fixed')
-    if strategy not in {'fixed', 'attribute', 'floors', 'footprint_heuristic'}:
+    if not isinstance(strategy, str) or strategy not in {'fixed', 'attribute', 'floors', 'footprint_heuristic'}:
         raise ValueError("Invalid height_strategy")
     if strategy in {'fixed', 'footprint_heuristic'} and (field or floors):
         raise ValueError("height_strategy cannot be combined with height_field or floors_field")
@@ -78,14 +78,20 @@ def _footprint_height(shape, properties):
     return min(24.0, max(4.0, height))
 
 
-def _solid(shape, height):
+def _solid(shape, height, *, allow_touching_rings=False):
     vertices, faces = [], []
     for polygon in shapely.orient_polygons(shape).geoms:
         indices = {}
         for ring in (polygon.exterior, *polygon.interiors):
             coords = list(ring.coords)
+            # A valid road island may meet its exterior at exactly one point.
+            # Share that vertex, while still rejecting collapsed ring edges.
+            if len(set(coords[:-1])) != len(coords) - 1:
+                raise ValueError("Duplicate or collapsed building vertex")
             for x, y in coords[:-1]:
                 if (x, y) in indices:
+                    if allow_touching_rings:
+                        continue
                     raise ValueError("Duplicate or collapsed building vertex")
                 indices[x, y] = len(vertices)
                 vertices.extend(((x, 0, -y), (x, height, -y)))

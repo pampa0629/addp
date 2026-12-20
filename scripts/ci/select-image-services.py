@@ -72,6 +72,27 @@ INFRA_IMAGE_INPUTS = {
         "scripts/infra/Dockerfile.runtime-log.dockerignore",
     ),
 }
+# A format plugin is linked through the builtin registry by a small, explicit
+# set of product images. Keep this mapping narrow so a private plugin change
+# does not fan out to every Common consumer. Unknown Common paths retain the
+# broad fallback below.
+FORMAT_PLUGIN_IMAGE_CONSUMERS = {
+    # These binaries import common/format/builtin directly. Keep the worker
+    # images because Meta and Transfer ship the same registry in their workers.
+    "__builtin__": {
+        "manager-backend", "meta-backend", "meta-worker", "system-backend",
+        "transfer-backend", "transfer-bounded-worker", "transfer-continuous-worker",
+    },
+}
+BUILTIN_FORMAT_PLUGINS = {
+    "access", "avro", "copc", "csv", "dae", "doc", "docx", "dwg", "dxf", "e57", "envi", "ept",
+    "excel", "fbx", "feather", "filegdb", "geojson", "glb", "gltf", "gml", "grd", "grib", "iceberg",
+    "ifc", "image", "img", "jpeg2000", "json", "kml", "kmz", "ksplat", "las", "laz", "max", "media",
+    "mongodbextendedjson", "netcdf", "obj", "orc", "osgb", "osgbscene", "parquet", "pcd", "pdf", "pgeo",
+    "ply", "pmtiles", "pptx", "rastermosaic", "rtf", "s3m", "sgm", "shapefile", "skp", "smwu", "splat",
+    "sqlite", "stl", "text", "threeds", "tiles3d", "topojson", "udb", "unknown", "wps", "xml", "xyz", "zip",
+}
+TRINO_IMAGE_CONSUMERS = {"system-backend", "develop-backend"}
 
 
 def registered_services(repository: Path) -> list[tuple[str, str]]:
@@ -140,7 +161,29 @@ def select_services(
             elif changed_path == directory or changed_path.startswith(directory + "/"):
                 selected.add(name)
 
-    if {"go.work", "go.work.sum"}.intersection(changed_paths) or any(
+    format_plugins = {
+        parts[3]
+        for path in changed_paths
+        if (parts := path.split("/", 4))[:3] == ["common", "format", "plugins"]
+        and len(parts) > 3
+    }
+    format_only = bool(format_plugins) and all(
+        len(path.split("/", 4)) >= 4
+        and path.split("/", 4)[:3] == ["common", "format", "plugins"]
+        and path.split("/", 4)[3] in BUILTIN_FORMAT_PLUGINS
+        for path in changed_paths
+    )
+    if format_only:
+        selected.update(
+            name for name in FORMAT_PLUGIN_IMAGE_CONSUMERS["__builtin__"]
+            if name in hosted
+        )
+    elif all(path.startswith(("business/trino/", "common/engine/plugins/trino/", "develop/backend/internal/trino/",
+                             "develop/backend/internal/service/trino", "develop/backend/internal/service/federated_query",
+                             "common/client/system_develop_query_read.go", "system/backend/internal/engineaccess/trino_admission_test.go"))
+             for path in changed_paths) and changed_paths:
+        selected.update(name for name in TRINO_IMAGE_CONSUMERS if name in hosted)
+    elif {"go.work", "go.work.sum"}.intersection(changed_paths) or any(
         (path == "common" or path.startswith("common/"))
         and not path.startswith("common/authorization/cmd/manifest/")
         for path in changed_paths

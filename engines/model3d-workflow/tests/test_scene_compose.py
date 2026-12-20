@@ -64,8 +64,7 @@ def test_seats_vehicle_on_sloped_road_and_preserves_mesh_references(scene_files)
     assert car["mesh"] == 2 and len(doc["images"]) == 8
     assert read_glb(target)[1][1][1] == read_glb(street)[1][1][1] + read_glb(layer)[1][1][1]
     roots = [doc["nodes"][i] for i in doc["scenes"][0]["nodes"]]
-    assert next(root for root in roots if root.get("name") == "Vehicles").get(
-        "extras", {}).get("vertical_clearance_m") == pytest.approx(0.04)
+    assert "translation" not in group  # Wheels already sit on the sampled road.
     saved = target.read_bytes()
     with pytest.raises(WorkflowTargetExistsError):
         invoke_operator("scene_compose", plans(base, layer, target))
@@ -136,14 +135,27 @@ def test_flat_building_and_vehicle_models_can_be_composed(scene_files):
     assert doc["nodes"][1]["translation"] == [0, 0, 0]
 
 
-def test_vehicle_layer_suppresses_legacy_duplicate_when_terrain_is_present(scene_files):
+def test_flat_aerial_with_road_solids_trees_and_seated_vehicles(scene_files):
     base, layer, target = scene_files
     doc, chunks = read_glb(base)
-    doc["nodes"].append(dict(name="LegacyVehicles", mesh=0))
-    doc["scenes"][0]["nodes"].append(len(doc["nodes"]) - 1)
-    _write_glb(base, doc, chunks)
+    del doc["scenes"][0]["extras"]["datum_offset_m"]
+    xyz = np.frombuffer(chunks[1][1], "<f4").copy().reshape(-1, 3)
+    xyz[:, 1] = 0
+    doc["accessors"][0].update(min=xyz.min(0).tolist(), max=xyz.max(0).tolist())
+    _write_glb(base, doc, [(b"BIN\0", xyz.tobytes())])
+    source = layer.with_suffix(".geojson")
+    for op in ("road_model", "tree_model"):
+        overlay = target.with_name(op + ".glb")
+        invoke_operator(op, {"access_plan": file_plan(source, overlay, "geojson", "glb")})
+        composed = target.with_name("with_" + op + ".glb")
+        invoke_operator("scene_compose", plans(base, overlay, composed))
+        base = composed
     invoke_operator("scene_compose", plans(base, layer, target))
     result = validate_glb(target, basic_static=True)
-    names = [result["nodes"][i]["name"] for i in result["scenes"][0]["nodes"]]
-    assert "LegacyVehicles" not in names
-    assert result["scenes"][0]["extras"]["legacy_vehicle_layer_suppressed"] is True
+    scene = result["scenes"][0]
+    assert scene["extras"]["layers"] == ["Roads", "TreeCandidates", "Vehicles"]
+    roots = [result["nodes"][i] for i in scene["nodes"]]
+    assert roots[1]["translation"] == [0, 0.04, 0]
+    car = result["nodes"][roots[-1]["children"][0]]
+    assert car["translation"][1] == pytest.approx(0.12)
+    assert "translation" not in roots[-1]

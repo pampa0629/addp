@@ -63,11 +63,11 @@ def _mesh(cx, cy, radius, height, trunk_radius, segments):
     vertices.append((cx, height, -cy))
     for i in range(segments):
         j = (i + 1) % segments
-        faces.append((crown_bottom + i, crown_mid + i, crown_mid + j))
+        faces.append((crown_bottom + i, crown_mid + j, crown_mid + i))
         materials.append(1)
-        faces.append((crown_bottom + i, crown_mid + j, crown_bottom + j))
+        faces.append((crown_bottom + i, crown_bottom + j, crown_mid + j))
         materials.append(1)
-        faces.append((crown_mid + i, apex, crown_mid + j))
+        faces.append((crown_mid + i, crown_mid + j, apex))
         materials.append(1)
     return vertices, faces, materials
 

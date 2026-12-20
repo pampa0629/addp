@@ -10,7 +10,7 @@ import (
 
 func TestGLBBasicCompositionUsesOnlyTheObservedPrimary(t *testing.T) {
 	const primary = "models/model.glb"
-	valid := basicGLB(`{"asset":{"version":"2.0"}}`)
+	valid := basicGLB(`{"asset":{"version":"2.0"},"extensionsUsed":["KHR_materials_clearcoat"],"materials":[{"extensions":{"KHR_materials_clearcoat":{"clearcoatFactor":0.5}}}]}`)
 	for _, object := range []bool{false, true} {
 		for _, fault := range []string{"none", "truncated", "no-range"} {
 			t.Run(map[bool]string{false: "file", true: "object"}[object]+"/"+fault, func(t *testing.T) {

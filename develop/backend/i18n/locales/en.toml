@@ -52,6 +52,9 @@ other = "The query analysis service is temporarily unavailable. Please retry lat
 [develop.query.execution_failed]
 other = "SQL execution failed"
 
+[develop.query.iceberg_query_unsupported]
+other = "Use SELECT * or quoted top-level fields from one Iceberg table, optionally with quoted AS aliases and LIMIT. Use double quotes in DuckDB and backticks in Spark. Expressions, WHERE, JOIN and OFFSET are unsupported."
+
 [develop.query.connection_test_success]
 other = "Connection test succeeded"
 
@@ -313,6 +316,48 @@ other = "Facade style field"
 
 [develop.workflow.parameters.facade_style_field.description]
 other = "Optional attribute containing residential, office, campus or industrial. Blank values let auto use building geometry."
+
+[develop.workflow.parameters.viewer_title.label]
+other = "Page title"
+
+[develop.workflow.parameters.viewer_title.description]
+other = "Optional, up to 120 characters. The title is saved in the offline viewer with the model."
+
+[develop.workflow.parameters.height_strategy.label]
+other = "Building height strategy"
+
+[develop.workflow.parameters.height_strategy.description]
+other = "Leave blank to use height, floors or a fixed height. footprint_heuristic estimates display heights from footprints and excludes both fields."
+
+[develop.workflow.parameters.tree_height_m.label]
+other = "Default tree height (m)"
+
+[develop.workflow.parameters.tree_height_m.description]
+other = "Used when no height field is selected."
+
+[develop.workflow.parameters.tree_height_field.label]
+other = "Tree height field"
+
+[develop.workflow.parameters.tree_height_field.description]
+other = "When selected, each crown needs a valid height in metres."
+
+[develop.workflow.parameters.trunk_radius_m.label]
+other = "Trunk radius (m)"
+
+[develop.workflow.parameters.trunk_radius_m.description]
+other = "Radius of the generated trunk. Must be positive."
+
+[develop.workflow.parameters.segments.label]
+other = "Crown segments"
+
+[develop.workflow.parameters.segments.description]
+other = "Number of radial segments, an integer from 6 to 16."
+
+[develop.workflow.parameters.thickness_m.label]
+other = "Road thickness (m)"
+
+[develop.workflow.parameters.thickness_m.description]
+other = "Extrusion above ground in metres. Must be positive."
 
 [develop.workflow.parameters.vehicle_style.label]
 other = "Illustrative vehicle style"

@@ -207,6 +207,39 @@ func TestTablePipelineProgressCarriesResumeAndCommitMarkers(t *testing.T) {
 	}
 }
 
+func TestEncodedBatchReaderReusesFrozenMetadataAcrossBatches(t *testing.T) {
+	info := &datatype.TableInfo{Fields: []datatype.FieldInfo{
+		{Name: "id", Type: datatype.FieldTypeInt},
+		{Name: "name", Type: datatype.FieldTypeString},
+	}}
+	spatial := datatype.NewSingleGeometrySpatialInfo("name", "Point", 4326, 2)
+	reader := &encodedTableBatchReader{
+		tableReader: &singleLayoutTableReader{rows: []map[string]interface{}{
+			{"id": 1, "name": "Alpha"},
+			{"id": 2, "name": "Beta"},
+		}},
+		tableInfo:   info,
+		spatialInfo: spatial,
+		batchFields: tableInfoFields(info),
+	}
+	first, err := reader.ReadBatch(t.Context(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := reader.ReadBatch(t.Context(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index, batch := range []*engineplugin.BatchData{first, second} {
+		if len(batch.Fields) != 2 || batch.Fields[0].Name != "id" || batch.Fields[1].Name != "name" {
+			t.Fatalf("batch %d fields = %#v", index, batch.Fields)
+		}
+		if batch.Spatial == nil || batch.Spatial.PrimaryGeometryName() != "name" || batch.Spatial.PrimarySRIDValue() != 4326 {
+			t.Fatalf("batch %d spatial = %#v", index, batch.Spatial)
+		}
+	}
+}
+
 func TestQueryTableBatchReaderStreamsAllBatchesAndClosesAtEnd(t *testing.T) {
 	session := &fakeQueryReadSession{batches: []*engineplugin.BatchData{
 		{Rows: []map[string]interface{}{{"person_id": "p1"}, {"person_id": "p2"}}, Offset: 0},
