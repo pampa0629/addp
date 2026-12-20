@@ -55,6 +55,25 @@ def plan(repository: Path, files: list[str], base: str, head: str | None = None)
     return commands
 
 
+def run_local(repository, files, args, gate, whitespace, declarations):
+    commands = plan(repository, files, args.base_ref or "HEAD")
+    if not commands:
+        return False
+    if not args.dry_run:
+        whitespace(repository, args.base_ref or "HEAD", files)
+    steps = [gate.Step("platform test T0", command, repository, excluded_environment=gate.GO_T1_EXCLUDED_ENVIRONMENT)
+             for command in commands]
+    # The local T2 plan must retain the same opt-ins as the module gate.
+    registry = gate.ModuleRegistry(repository)
+    for script, (_, inputs) in declarations(registry.scripts).items():
+        if script in registry.gates and any(gate.gate_input_covers(inputs, path) for path in files):
+            target = "test-" + Path(script).name.removesuffix("-gate.sh")
+            steps.append(gate.Step("integration T2", ("make", target), repository,
+                                   required_environment=gate.required_t2_environment(registry.scripts[script])))
+    gate.run_steps(steps, args.dry_run)
+    return True
+
+
 if __name__ == "__main__":
     # Recompute from the immutable checkout, never execute commands from a job output.
     root = Path.cwd()

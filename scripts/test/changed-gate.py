@@ -1312,6 +1312,7 @@ def select_platform_scope(repository: Path, environment: dict[str, str]) -> None
             # Review and topology run unconditionally in the full gate.
             *identity,
             "scripts/test/prepare-platform-sources.py", "scripts/test/platform_test_scope.py",
+            "scripts/ci/select-module-gate.py", "scripts/ci/select-module-gate_test.py",
             "scripts/test/redis-core-http-online_test.py",
             "scripts/test/changed-gate.py", "scripts/test/changed-gate_test.py",
             "scripts/ci/check-build-registration.py", "scripts/ci/check-build-registration_test.py",
@@ -1728,24 +1729,8 @@ def main() -> int:
         files = changed_files(repository, args.base_ref)
         print("Changed files: " + (str(len(files)) if files else "none"), flush=True)
         if files and all(path.endswith("_test.py") for path in files):
-            from platform_test_scope import plan
-            commands = plan(repository, files, args.base_ref or "HEAD")
-            if commands:
-                if not args.dry_run:
-                    validate_whitespace(repository, args.base_ref or "HEAD", files)
-                steps = [MODULE_GATE.Step("platform test T0", command, repository,
-                                          excluded_environment=MODULE_GATE.GO_T1_EXCLUDED_ENVIRONMENT)
-                         for command in commands]
-                # Keep every explicitly declared integration consumer with its original DSN requirements.
-                registry = MODULE_GATE.ModuleRegistry(repository)
-                for script, (_, inputs) in declared_gate_inputs(registry.scripts).items():
-                    if script in registry.gates and any(MODULE_GATE.gate_input_covers(inputs, path) for path in files):
-                        target = "test-" + Path(script).name.removesuffix("-gate.sh")
-                        steps.append(MODULE_GATE.Step(
-                            "integration T2", ("make", target), repository,
-                            required_environment=MODULE_GATE.required_t2_environment(registry.scripts[script]),
-                        ))
-                MODULE_GATE.run_steps(steps, args.dry_run)
+            from platform_test_scope import run_local
+            if run_local(repository, files, args, MODULE_GATE, validate_whitespace, declared_gate_inputs):
                 return 0
         if book_only(files):
             print("==> book T0: Git whitespace checks", flush=True)
