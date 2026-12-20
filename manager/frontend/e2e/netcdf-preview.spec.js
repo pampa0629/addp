@@ -314,11 +314,18 @@ test('depth profile uses the exact grid column, updates the globe on click and f
   await expect(readout).toContainText('400.01 km')
   await expect(readout).toContainText('0.042215000838041306 %')
   await expect(point).toHaveText('0.04221000149846077 %')
+  const beforeSeek = fixture.selections.length
   await chart.click(nearBottom)
   await expect(point).toHaveText('0.042215000838041306 %')
   await expect(host.locator('.depth-slider')).toHaveValue('1')
   await chart.press('ArrowUp')
   await expect(point).toHaveText('0.04221000149846077 %')
+  const expected = [1, 0].map(index => [
+    { variable: '/vs', axes: ['/lat', '/lon'], indices: [index], strides: [1, 1], x: 0, y: 0, width: 4, height: 4 },
+    { variable: '/vs', axes: ['/lat', '/lon'], indices: [index], x: 0, y: 2, width: 1, height: 1 }
+  ])
+  expect(fixture.batches.slice(1)).toEqual(expected)
+  expect(fixture.selections.slice(beforeSeek)).toEqual(expected.flat())
   await host.getByRole('button', { name: 'Play' }).click()
   await expect(chart).toHaveAttribute('aria-valuenow', '400.010009765625')
   await expect(point).toHaveText('0.042215000838041306 %')
@@ -333,9 +340,83 @@ test('depth profile uses the exact grid column, updates the globe on click and f
   await page.reload()
   await expect(chart).toHaveAttribute('aria-valuenow', '400.010009765625')
   expect(columns()).toHaveLength(3)
-  expect(fixture.batches).toHaveLength(3)
+  expect(fixture.batches).toHaveLength(5)
   expect(fixture.batches.at(-1)).toEqual([fixture.lastPoint, columns().at(-1)])
   expect(fixture.treeReads).toEqual([['ancestors', 'true'], ['ancestors', 'true']])
+})
+
+test('a later seek supersedes both windows of an in-flight layer', async ({ page }) => {
+  await openGlobeFixture(page)
+  await page.getByRole('button', { name: '3D globe' }).click()
+  const host = page.locator('.netcdf-globe')
+  const slider = host.locator('.depth-slider')
+  const point = page.getByTestId('netcdf-globe-point')
+  await host.getByRole('button', { name: 'Read point' }).click()
+  await expect(point).toHaveText('0.04221000149846077 %')
+  const pending = Promise.withResolvers()
+  const requests = []
+  await page.route('**/manager/preview?**', async route => {
+    const selection = JSON.parse(new URL(route.request().url()).searchParams.get('grid_slice'))
+    if (selection) {
+      requests.push(selection)
+      if (requests.length === 1) await pending.promise
+    }
+    return route.fallback()
+  })
+  try {
+    await slider.fill('1')
+    await expect.poll(() => requests.length).toBe(1)
+    await expect(point).toHaveCount(0)
+    await slider.fill('0')
+    await expect(point).toHaveText('0.04221000149846077 %')
+  } finally {
+    pending.resolve()
+  }
+  expect(requests.map(r => r.batch.map(w => w.indices[0]))).toEqual([[1, 1], [0, 0]])
+  await expect(slider).toHaveValue('0')
+  await expect(point).toHaveText('0.04221000149846077 %')
+})
+
+test('a pending layer cannot publish an obsolete position or retry a denied batch', async ({ page }) => {
+  await openGlobeFixture(page, undefined, true)
+  await page.getByRole('button', { name: '3D globe' }).click()
+  const host = page.locator('.netcdf-globe')
+  const slider = host.locator('.depth-slider')
+  const point = page.getByTestId('netcdf-globe-point')
+  await host.getByRole('button', { name: 'Read point' }).click()
+  await expect(point).toHaveText('0 %')
+  const pending = Promise.withResolvers()
+  const requests = []
+  let denied = false
+  await page.route('**/manager/preview?**', async route => {
+    const selection = JSON.parse(new URL(route.request().url()).searchParams.get('grid_slice'))
+    if (selection) {
+      requests.push(selection)
+      if (denied) return route.fulfill({ status: 403, json: { error: 'Access denied' } })
+      if (requests.length === 1) await pending.promise
+    }
+    return route.fallback()
+  })
+  try {
+    await slider.fill('1')
+    await expect.poll(() => requests.length).toBe(1)
+    expect(requests[0].batch[1]).toMatchObject({ x: 0, indices: [1] })
+    const lon = host.getByRole('spinbutton', { name: 'Longitude', exact: true })
+    await lon.fill('180')
+    await lon.press('Tab')
+    await expect(host.locator('.profile-readout')).toHaveCount(0)
+  } finally {
+    pending.resolve()
+  }
+  await expect(point).toHaveText('2.1 %')
+  expect(requests[1].batch[0]).toMatchObject({ x: 2, indices: [1] })
+  denied = true
+  await slider.fill('0')
+  await expect(host).toContainText('Access denied')
+  await expect(slider).toHaveValue('1')
+  await expect(point).toHaveCount(0)
+  await expect(host.locator('.profile-readout')).toHaveCount(0)
+  expect(requests).toHaveLength(3)
 })
 
 test('pinned grid cells share a depth axis, deduplicate, hide, restore and relocate without reloading columns', async ({ page }) => {
