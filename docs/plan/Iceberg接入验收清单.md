@@ -160,6 +160,14 @@ Meta 扫描 `science/contacts` 登记 DataItem `11`，表 UUID `af24c43c-c7b5-45
 
 同一 DataItem `11` 的纳管前执行由 DuckDB `bbcd0630-f331-40ce-9528-541af9f19fde` 和 Spark `d3a5340c-3d53-4623-b89b-8a0f0123477e` 产生，各返回 41 行。纳管后再次请求旧执行，DuckDB 和 Spark 的历史详情各返回 HTTP 200，执行身份和成功状态保留，`original_visible=false` 且不含结果数据。当次 `/result` 各返回 HTTP 403，`original_visible=false`。撤销用户 Grant 后再次请求同两条旧执行，历史详情仍各为 HTTP 200 且不含原值，当次 `/result` 仍各为 HTTP 403。四个历史详情请求与四个当次结果请求共 8 次，均符合修复后的交付契约。撤权后的新 DuckDB、Spark 执行也均在结果阶段拒绝，System 读取检查返回 HTTP 403。字段保护 `field_security.result=passed`，本轮未重跑修复前失败场景，原工件继续保留为对照证据。
 
+### Develop 直接字段冻结与全列读取隔离
+
+[第一阶段合入版本](https://github.com/pampa0629/addp/pull/633) `1d639c0b0` 的 Develop 隔离测试复现了读取范围错误。对单列表执行 `SELECT "id" AS "key"` 时，冻结后仍调用全列读取路径，夹具记录到 2 次授权观察、1 次引用签发、1 次分页请求并返回结果。该复现没有访问真实仓库，不能据此判断现场交付情况。
+
+修复后，直接字段和别名可以在内部解析并冻结。实际执行仍遵循 [单表全列边界](../spec/addp数据安全与隐私保护实现规范.md#102-develop-当次原值结果与脱敏历史)。`make test-module MODULE=develop GO_ONLY=1` 通过，复现用例返回 `iceberg_query_unsupported`，上述三类调用均为 0。DuckDB、Spark 引用语法、重复列、输出重名、错误表 UUID、无效原生字段 ID、表达式和过滤均有回归覆盖。执行快照复制与序列化保留原字段身份，显式选列不能改用 `*` 执行。正常全列读取仍覆盖跨页快照固定和交付前撤权。
+
+Develop API 隔离夹具使用旧版无投影标记的显式选列记录，历史详情返回 200 并省略结果，`/result` 返回 403。`make test-iceberg-online-runner` 的 25 项测试及夹具通过。本次没有执行 Hosted 或真实引擎按列读取。
+
 ### Meta 命名空间快捷扫描复验
 
 2026-12-11 使用独立工作树运行 Console 与 Meta 前端，经本机 Gateway、Meta Worker 和既有 `Iceberg Local Polaris`（引擎 `45`）扫描 Business MinIO warehouse。此前命名空间行只提交名称，`science` 的扫描执行 `a9874993-923f-4553-bc53-fbbbfa98fc86` 因缺少带类型定位失败。修复后，行操作与「选择资源扫描」使用同一个 Engine Catalog 适配器和手动扫描提交入口，确认对话框仍显示实际范围。

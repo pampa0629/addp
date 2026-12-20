@@ -155,6 +155,9 @@ func (s *SQLEngineService) IssueFederatedReadExecutionAuthorization(
 		return nil, err
 	}
 	engineIDs, err := federatedAuthorizationEngineIDs(binding)
+	if errors.Is(err, errIcebergQueryUnsupported) {
+		return nil, err
+	}
 	if err != nil {
 		return nil, federatedBindingError(ctx)
 	}
@@ -287,6 +290,9 @@ func (s *SQLEngineService) IssueFederatedReadExecutionAuthorizationFromExecution
 		return nil, err
 	}
 	engineIDs, err := federatedAuthorizationEngineIDs(binding)
+	if errors.Is(err, errIcebergQueryUnsupported) {
+		return nil, err
+	}
 	if err != nil {
 		return nil, federatedBindingError(ctx)
 	}

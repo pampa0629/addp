@@ -59,12 +59,12 @@ type DevTask struct {
 // FederatedQueryBinding belongs to an execution snapshot, never a task definition.
 // It contains identities only; connections and credentials remain in System.
 type IcebergQueryTable struct {
-	Target        plugin.EngineCatalogPath    `json:"target"`
-	TableUUID     string                      `json:"table_uuid"`
-	EngineVersion int64                       `json:"engine_version"`
-	Alias         string                      `json:"alias"`
-	IcebergFields []datatype.FieldInfo        `json:"-"`
-	Fields        []datatype.IcebergReadField `json:"fields,omitempty"`
+	Target             plugin.EngineCatalogPath    `json:"target"`
+	TableUUID          string                      `json:"table_uuid"`
+	EngineVersion      int64                       `json:"engine_version"`
+	Alias              string                      `json:"alias"`
+	ExplicitProjection bool                        `json:"explicit_projection,omitempty"`
+	Fields             []datatype.IcebergReadField `json:"fields,omitempty"`
 }
 
 type TrinoQueryBinding struct {
