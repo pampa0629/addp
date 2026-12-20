@@ -241,7 +241,9 @@ func (s *ApplicationService) list(tenantID uint, applicantID *int64, params Appl
 	}
 
 	var total int64
-	query.Count(&total)
+	if err := query.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
 
 	var results []ApplicationWithAuth
 	err := query.
