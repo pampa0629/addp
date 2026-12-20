@@ -18957,6 +18957,37 @@ _CIRCLE_WEIGHTED_REFERENCES = {
 
 
 @pytest.mark.parametrize('method', _CIRCLE_WEIGHTED_REFERENCES)
+@pytest.mark.parametrize('size', [3, 5, 7])
+@pytest.mark.parametrize('layout', ['square', 'circle', 'gap'])
+def test_focal_distinct_weight_rows_exact_bits_and_mask(tmp_path, method, size, layout):
+    radius = size // 2
+    rows, cols = np.indices((size, size)) - radius
+    weights = np.random.default_rng(33405).uniform(.1, 3., (size, size))
+    if layout == 'circle':
+        weights[rows**2 + cols**2 > radius**2] = 0.
+    elif layout == 'gap':
+        weights[radius, radius] = 0.
+    # Unequal row widths, cancellation, partial coverage and an invalid center.
+    values = np.resize(np.array([1.e16, -.25, -1.e16, .125, 3., -4., .5, 0., -7., 1.e-40]), (16, 17))
+    values[7, 8] = -9999.
+    valid = values != -9999.
+    expected = _CIRCLE_WEIGHTED_REFERENCES[method](values, valid, weights.tolist())
+    path = create_raster(tmp_path/'distinct.tif', values, crs='EPSG:3857')
+    options = (dict(window_type='circle_metres', radius_metres=radius)
+               if layout == 'circle' else dict(window_size=size))
+    with raster_workspace():
+        result = raster_focal_statistics(raster_load(source_plan(path)), 1, method=method,
+                                         weights=weights.tolist(), **options)
+        ds = gdal.Open(str(result.path))
+        actual = ds.ReadAsArray()
+        mask = np.isfinite(expected)
+        np.testing.assert_array_equal(ds.GetRasterBand(1).GetMaskBand().ReadAsArray(), mask*255)
+        np.testing.assert_array_equal(actual[mask].view(np.uint64), expected[mask].view(np.uint64))
+        assert np.isnan(actual[~mask]).all()
+        ds = None
+
+
+@pytest.mark.parametrize('method', _CIRCLE_WEIGHTED_REFERENCES)
 @pytest.mark.parametrize('weights', [
     # Same column offsets in separated rows, and a different row with the same count.
     [[0, 1, 0, 1, 0], [1, 0, 1, 0, 0], [0, 0, 0, 0, 0],
