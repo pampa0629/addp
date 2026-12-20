@@ -139,9 +139,6 @@ def observe(private, evidence, gateway, observer, source, source_address, sha, r
     system = iam.SystemAPI(gateway, browser_session=True)
     meta = iam.SystemAPI(gateway, "meta")
     username = "oceanbase-meta-operator"
-    # The offline bootstrap already verified codes in earlier TOTP windows.
-    next_window = int((private / "bootstrap-totp-next-window").read_text())
-    time.sleep(max(0, next_window - time.time() + 3))
     context, token, password = iam.create_tenant(private, system, "oceanbase-meta", username)
     principal, tenant = int(context["principal"]["id"]), int(context["context"]["tenant_id"])
     membership = context["context"]["tenant_membership_id"]

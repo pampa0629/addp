@@ -1558,6 +1558,24 @@ trap 'touch "$work/finish"; wait' EXIT
             self.assertEqual(result.returncode, 2, result.stderr)
             self.assertNotIn("OceanBase evidence:", result.stdout)
 
+    def test_tenant_bootstrap_waits_before_mfa_without_replaying_login(self):
+        iam = import_module("scripts.test.platform-oceanbase-system-http")
+        for now, expected in ((301, 32), (335, 0)):
+            with self.subTest(now=now), tempfile.TemporaryDirectory() as tmp:
+                work = Path(tmp)
+                (work / "bootstrap-totp-next-window").write_text("330")
+                (work / "oauth-test-administrators.json").write_text(
+                    json.dumps({"platform.system_administrator": ["fixture", "password", "key"]}))
+                system = iam.SystemAPI("gateway")
+                calls = []
+                with patch.object(iam.time, "time", return_value=now), patch.object(
+                        iam.time, "sleep", side_effect=calls.append), patch.object(
+                        system, "login", side_effect=RuntimeError("MFA rejected")) as login:
+                    with self.assertRaisesRegex(RuntimeError, "MFA rejected"):
+                        iam.create_tenant(work, system, "code", "user")
+                    login.assert_called_once()
+                    self.assertEqual(calls, [expected])
+
     def test_browser_mfa_keeps_the_same_refresh_cookie_without_sending_it_to_other_routes(self):
         iam = import_module("scripts.test.platform-oceanbase-system-http")
         api = iam.SystemAPI("gateway", browser_session=True)

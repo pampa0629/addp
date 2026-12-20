@@ -113,6 +113,9 @@ class SystemAPI:
 
 
 def create_tenant(work, system, tenant_code, username):
+    # Bootstrap has consumed consecutive TOTP proofs. Do not reuse its window.
+    next_window = int((work / "bootstrap-totp-next-window").read_text())
+    time.sleep(max(0, next_window - time.time() + 3))
     administrators = json.loads((work / "oauth-test-administrators.json").read_text())
     owner = system.login(*administrators["platform.system_administrator"])
     security = system.login(*administrators["platform.security_administrator"])
