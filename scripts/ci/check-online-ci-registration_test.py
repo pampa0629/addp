@@ -5169,6 +5169,7 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
             "\t@cat transfer/backend/internal/continuous/consumed.go\n"
             "\t@cat scripts/prod/k3s-release.md\n"
             "\t@cat system/CLAUDE.md\n"
+            "\t@cat docs/spec/workflow/矢量算子契约.md\n"
             "\t@cat manager/docs/验收夹具.md\n")
         git("add", "."); git("commit", "-qm", "baseline")
         cases = []
@@ -5179,7 +5180,7 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
                          "scripts/prod/k3s-release.md", "scripts/prod/deploy.sh",
                          "console/frontend/e2e/consumed.spec.js", "console/frontend/e2e/shared.fixture.js",
                          "manager/docs/验收夹具.md", "manager/docs/docs.go", "system/CLAUDE.md",
-                         "orchestrator/docs/数据库架构.md",
+                         "orchestrator/docs/数据库架构.md", "docs/spec/workflow/矢量算子契约.md",
                          "graph/frontend/Dockerfile", "manager/frontend/e2e/geometry-preview-support.js",
                          "common-frontend/basic/src/components/MonitorExecutionsButton.vue",
                          "system/backend/internal/api/cdc_source_replication_test.go",

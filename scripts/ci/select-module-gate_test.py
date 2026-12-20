@@ -3258,7 +3258,7 @@ class SelectModuleGateTest(unittest.TestCase):
             self.assertEqual(outputs, dict.fromkeys(keys, "false"))
 
             for path in ("AGENTS.md", "docs/plan/receipt.md", "docs/books/数据治理100问/tools/validate.py",
-                         "business/README.md"):
+                         "business/README.md", "docs/spec/workflow/栅格算子契约.md"):
                 event = self.push(path)
                 base = event["ADDP_CI_BEFORE"]
                 for kind in ("pull_request", "push", "schedule"):
