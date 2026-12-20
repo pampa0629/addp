@@ -1,7 +1,10 @@
 package metaitem
 
 import (
+	"context"
+
 	"github.com/addp/common/dataitem"
+	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/format"
 )
 
@@ -12,6 +15,16 @@ type SingleResourceInput struct {
 	Size        int64
 	ContentType string
 	Format      string
+}
+
+// ResolveSingleResourceItem uses the same bounded structure proof as a
+// directory scan for a self-contained GLB. A leaf cannot claim siblings.
+func ResolveSingleResourceItem(ctx context.Context, input DirectoryResolveInput, file StorageFileRef) *DetectedItem {
+	if input.StructureReader != nil && format.DetectFormat(file.Path, nil) == format.FormatGLB {
+		input.EngineCatalogPathFor = func(string) plugin.EngineCatalogPath { return file.EngineCatalogPath }
+		return resolveStructuredExchangeModelItem(ctx, input, file, nil, format.FormatGLB)
+	}
+	return InferSingleResourceItem(file)
 }
 
 // InferSingleResourceItem 基于一个资源推断基础 Meta item 语义。

@@ -77,6 +77,10 @@
         "source_task_id": "任务定义ID",
         "source_task_id_placeholder": "需同时选择执行模块和任务类型",
         "source_task_id_requires_scope": "按任务定义ID查询时，请同时选择执行模块和任务类型",
+        "task_name": "任务名称",
+        "task_name_placeholder": "按名称搜索",
+        "execution_id": "执行UUID",
+        "execution_id_placeholder": "粘贴完整执行UUID",
         "source": "发起来源",
         "source_placeholder": "全部发起来源",
         "status": "状态",
@@ -84,7 +88,8 @@
         "trigger_type": "触发方式",
         "trigger_placeholder": "全部方式",
         "search": "查询",
-        "reset": "重置"
+        "reset": "重置",
+        "retry": "重新查询"
       },
       "preset": {
         "all": "全部执行",
@@ -332,6 +337,8 @@
         "open_professional_details": "查看执行结果",
         "open_task_definition": "打开任务定义",
         "open_task_unavailable": "当前执行记录没有可跳转的任务定义入口",
+        "copy_uuid": "复制 UUID",
+        "uuid_copied": "UUID 已复制",
         "overview": "概览",
         "technical": "技术诊断",
         "read_forbidden": "当前无权查看本次执行",
@@ -339,6 +346,7 @@
         "owner_unavailable": "任务所属模块暂不可用，请稍后重试本次执行"
       },
       "load_failed": "加载执行记录失败",
+      "list_read_failed": "执行记录读取失败，请重新查询。普通刷新故障会保留最近一次成功结果，授权拒绝会清空受保护内容。",
       "detail_failed": "加载执行详情失败",
       "traceStages": {
         "title": "阶段追踪",
@@ -380,6 +388,7 @@
     },
     "table": {
       "id": "ID",
+      "task_name": "任务名称",
       "module": "执行模块",
       "task_type": "任务类型",
       "source_task_id": "任务定义ID",
@@ -1116,6 +1125,26 @@
       "missing": "缺样 {count} 个",
       "unknown": "另有 {count} 个前端节点覆盖未知，当前实例数未知。",
       "processOnly": "当前权限范围包括服务进程。前端统计需要主机读取权限。"
+    },
+    "sample": {
+      "pauseConfigured": "已配置暂停采集",
+      "lastValid": "最近有效采样时间",
+      "attempt": "最近抓取时间",
+      "unknown": "暂无记录",
+      "noInstance": "当前范围内没有匹配的实例",
+      "notObserved": "未发现该模块的前端样本",
+      "restricted": "无权查看前端节点指标",
+      "filtered": "实例筛选不包含前端指标",
+      "notApplicable": "不适用",
+      "multiple": "存在多种缺样原因，点击查看详情",
+      "timeout": "查询超时",
+      "paused": "已停用",
+      "stale": "已过期",
+      "failed": "采集失败",
+      "offline": "已离线",
+      "notConnected": "未接入",
+      "absent": "当前范围未发现{roles}实例",
+      "window": "最近有效时间以本次详情页已收到的有效样本为准。"
     },
     "frontend": {
       "cpuPending": "等待完整 CPU 窗口",

@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/addp/common/dataitem/authorizationfacts"
+	"github.com/addp/common/datatype"
 	commonExecution "github.com/addp/common/execution"
 	commoni18n "github.com/addp/common/middleware/i18n"
 	developi18n "github.com/addp/develop/backend/i18n"
@@ -46,6 +47,9 @@ func validateFederatedBinding(binding *models.FederatedQueryBinding, selectedID 
 		if err != nil || id == uuid.Nil || id.String() != table.TableUUID || table.Alias == "" || table.EngineVersion <= 0 || len(binding.SourceEngineIDs) != 1 || binding.SourceEngineIDs[0] != table.Target.EngineID || !authorizationfacts.IsIcebergTarget(table.Target) {
 			return errFederatedBindingInvalid
 		}
+		if (table.Fields != nil || table.ExplicitProjection) && !datatype.ValidIcebergFields(table.TableUUID, table.Fields, table.ExplicitProjection) {
+			return errFederatedBindingInvalid
+		}
 		if _, _, err := authorizationfacts.MetadataTargetIdentity(table.Target); err != nil {
 			return errFederatedBindingInvalid
 		}
@@ -73,6 +77,7 @@ func cloneFederatedBinding(binding *models.FederatedQueryBinding) *models.Federa
 	if table := binding.Iceberg; table != nil {
 		native := *table
 		native.Target.Segments = slices.Clone(table.Target.Segments)
+		native.Fields = slices.Clone(table.Fields)
 		copy.Iceberg = &native
 	}
 	return &copy
@@ -102,23 +107,26 @@ func (e *DevExecutor) freezeFederatedExecution(ctx context.Context, task *models
 	if task.GetEngineID() == nil {
 		return federatedBindingError(ctx)
 	}
-	if task.FederatedBinding != nil {
-		if err := validateFederatedBinding(task.FederatedBinding, *task.GetEngineID()); err != nil {
-			return federatedBindingError(ctx)
+	binding := task.FederatedBinding
+	if binding == nil {
+		query, _ := task.Content["query"].(string)
+		effect, err := ClassifySQLExecutionEffect(query)
+		if err != nil || effect != SQLExecutionEffectRead {
+			return ErrSQLExecutionUnclassifiable
 		}
-		return nil
-	}
-	query, _ := task.Content["query"].(string)
-	effect, err := ClassifySQLExecutionEffect(query)
-	if err != nil || effect != SQLExecutionEffectRead {
-		return ErrSQLExecutionUnclassifiable
-	}
-	binding, err := e.federatedQuery.FreezeBinding(ctx, tenantID, *task.GetEngineID(), query)
-	if err != nil {
-		return err
+		binding, err = e.federatedQuery.FreezeBinding(ctx, tenantID, *task.GetEngineID(), query)
+		if err != nil {
+			return err
+		}
 	}
 	if err := validateFederatedBinding(binding, *task.GetEngineID()); err != nil {
 		return federatedBindingError(ctx)
+	}
+	if table := binding.Iceberg; table != nil {
+		query, _ := task.Content["query"].(string)
+		if _, err := validateIcebergRead(query, binding.Audience, table); err != nil {
+			return err
+		}
 	}
 	task.FederatedBinding = cloneFederatedBinding(binding)
 	return nil
@@ -146,6 +154,12 @@ func restoreFederatedExecution(execution *commonExecution.TaskExecution, task *m
 	binding, err := decodeFederatedBinding(value, *task.GetEngineID())
 	if err != nil {
 		return err
+	}
+	if table := binding.Iceberg; table != nil {
+		query, _ := task.Content["query"].(string)
+		if _, err := validateIcebergRead(query, binding.Audience, table); err != nil {
+			return err
+		}
 	}
 	task.FederatedBinding = binding
 	return nil

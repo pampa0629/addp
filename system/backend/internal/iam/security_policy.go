@@ -16,6 +16,7 @@ type SecurityPolicy struct {
 	OAuthDeviceCodeTTLMinutes        int       `gorm:"column:oauth_device_code_ttl_minutes;not null" json:"oauth_device_code_ttl_minutes"`
 	OAuthDevicePollIntervalSeconds   int       `gorm:"column:oauth_device_poll_interval_seconds;not null" json:"oauth_device_poll_interval_seconds"`
 	TenantInvitationTTLHours         int       `gorm:"column:tenant_invitation_ttl_hours;not null" json:"tenant_invitation_ttl_hours"`
+	LoginRateLimitPerMinute          int       `gorm:"column:login_rate_limit_per_minute;not null" json:"login_rate_limit_per_minute"`
 	OAuthPublicRateLimitPerMinute    int       `gorm:"column:oauth_public_rate_limit_per_minute;not null" json:"oauth_public_rate_limit_per_minute"`
 	OAuthUserRateLimitPerMinute      int       `gorm:"column:oauth_user_rate_limit_per_minute;not null" json:"oauth_user_rate_limit_per_minute"`
 	UpdatedByPrincipalID             *int64    `gorm:"column:updated_by_principal_id" json:"updated_by_principal_id,omitempty"`
@@ -32,7 +33,7 @@ func DefaultSecurityPolicy() SecurityPolicy {
 		ResourceAccessTicketTTLMinutes: 15, RefreshTokenTTLDays: 30,
 		OAuthAuthorizationCodeTTLMinutes: 5, OAuthDeviceCodeTTLMinutes: 10,
 		OAuthDevicePollIntervalSeconds: 5, TenantInvitationTTLHours: 168,
-		OAuthPublicRateLimitPerMinute: 60, OAuthUserRateLimitPerMinute: 30,
+		LoginRateLimitPerMinute: 60, OAuthPublicRateLimitPerMinute: 60, OAuthUserRateLimitPerMinute: 30,
 	}
 }
 
@@ -46,6 +47,7 @@ type UpdateSecurityPolicyInput struct {
 	OAuthDeviceCodeTTLMinutes        int
 	OAuthDevicePollIntervalSeconds   int
 	TenantInvitationTTLHours         int
+	LoginRateLimitPerMinute          int
 	OAuthPublicRateLimitPerMinute    int
 	OAuthUserRateLimitPerMinute      int
 	UpdatedByPrincipalID             int64
@@ -63,6 +65,7 @@ func (input UpdateSecurityPolicyInput) policy() SecurityPolicy {
 		OAuthDeviceCodeTTLMinutes:        input.OAuthDeviceCodeTTLMinutes,
 		OAuthDevicePollIntervalSeconds:   input.OAuthDevicePollIntervalSeconds,
 		TenantInvitationTTLHours:         input.TenantInvitationTTLHours,
+		LoginRateLimitPerMinute:          input.LoginRateLimitPerMinute,
 		OAuthPublicRateLimitPerMinute:    input.OAuthPublicRateLimitPerMinute,
 		OAuthUserRateLimitPerMinute:      input.OAuthUserRateLimitPerMinute,
 	}

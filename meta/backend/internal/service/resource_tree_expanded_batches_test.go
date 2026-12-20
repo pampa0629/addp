@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -155,7 +156,54 @@ func TestExpandedFileBatchesCancelSiblings(t *testing.T) {
 	}
 }
 
+func TestExpandedFileBatchSizes(t *testing.T) {
+	for n := 1_153; n <= 1_200; n++ {
+		sizes := expandedFileBatchSizes(n)
+		if len(sizes) != 6 {
+			t.Fatalf("n=%d batches=%d", n, len(sizes))
+		}
+		total, facts := 0, 0
+		for _, size := range sizes {
+			if size < 1 || size > metadataBatchSize {
+				t.Fatalf("n=%d invalid size=%d", n, size)
+			}
+			total += size
+			facts += (size + authorizationfacts.MaxAuthorizationFactsQueryItems - 1) / authorizationfacts.MaxAuthorizationFactsQueryItems
+		}
+		wantFacts := 18 + (n-1_152+7)/8
+		if total != n || facts != wantFacts {
+			t.Fatalf("n=%d total=%d facts=%d want=%d", n, total, facts, wantFacts)
+		}
+	}
+}
+
 func TestExpandedFileBatchBoundaries(t *testing.T) {
+	paths := make([]plugin.EngineCatalogPath, 1200)
+	for i := range paths {
+		paths[i] = plugin.FileItemPath(14, fmt.Sprintf("data/%04d.nc", i))
+	}
+	for n := 1_153; n <= 1_200; n++ {
+		parts := expandedFileBatches(paths[:n])
+		if len(parts) != 6 {
+			t.Fatalf("n=%d batches=%d", n, len(parts))
+		}
+		total := 0
+		facts := 0
+		for _, batch := range parts {
+			if len(batch) == 0 || cap(batch) != len(batch) || !(authorization.SourceMetadataCheckRequest{Targets: batch}).Valid() {
+				t.Fatalf("n=%d invalid batch size=%d", n, len(batch))
+			}
+			total += len(batch)
+			facts += (len(batch) + authorizationfacts.MaxAuthorizationFactsQueryItems - 1) / authorizationfacts.MaxAuthorizationFactsQueryItems
+		}
+		wantFacts := 18 + (n-1_152+7)/8
+		if total != n || facts != wantFacts {
+			t.Fatalf("n=%d total=%d facts=%d want=%d", n, total, facts, wantFacts)
+		}
+	}
+}
+
+func TestExpandedFileBatchOrderAndFallback(t *testing.T) {
 	paths := make([]plugin.EngineCatalogPath, 1201)
 	for i := range paths {
 		paths[i] = plugin.FileItemPath(14, fmt.Sprintf("data/%04d.nc", i))
@@ -193,6 +241,27 @@ func TestExpandedFileBatchBoundaries(t *testing.T) {
 		parts := expandedFileBatches(batch)
 		if len(parts) != 2 || len(parts[0]) != 200 || len(parts[1]) != 184 {
 			t.Fatalf("changed validation boundary for index %d", index)
+		}
+	}
+}
+
+func TestExpandedFileUnchangedBatches(t *testing.T) {
+	paths := make([]plugin.EngineCatalogPath, 1200)
+	for i := range paths {
+		paths[i] = plugin.FileItemPath(14, fmt.Sprintf("data/%04d.nc", i))
+	}
+	// No boundary moves when the last batch already has at least 192 items.
+	// Compare against plain chunking, independent of the Go allocator version.
+	for _, n := range []int{200, 392, 1192, 1200} {
+		var batches [][]plugin.EngineCatalogPath
+		plain := testing.AllocsPerRun(5, func() {
+			batches = slices.Collect(slices.Chunk(paths[:n], metadataBatchSize))
+		})
+		got := testing.AllocsPerRun(5, func() {
+			batches = expandedFileBatches(paths[:n])
+		})
+		if got > plain {
+			t.Errorf("n=%d batches=%d allocations=%g, plain chunking=%g", n, len(batches), got, plain)
 		}
 	}
 }

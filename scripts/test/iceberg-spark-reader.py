@@ -22,6 +22,26 @@ if sys.argv[1:] == ["verify-runtime"]:
         assert snapshot_page(spark, leases["first"], 1, 1)["query"]["rows"] == [{"station": "B"}]
         empty = snapshot_page(spark, leases["empty"], 0, 1)
         assert not empty["has_more"] and not empty["query"]["rows"] and empty["query"]["columns"] == ["station"]
+        for key in ("alias_first", "alias_renamed", "alias_empty"):
+            result = snapshot_page(spark, leases[key], 0, 1)
+            assert result["version"] == leases[key]["version"]
+            assert result["query"]["columns"] == ["key"]
+            assert result["query"]["rows"] == ([] if key == "alias_empty" else [{"key": "A"}])
+        lease = leases["projection"]
+        for offset, rows in enumerate(([{"metric": "high", "site": "A"}], [{"metric": "low", "site": "B"}], [])):
+            result = snapshot_page(spark, lease, offset, 1)
+            assert result["version"] == lease["version"] and result["has_more"] == (offset == 0)
+            assert result["query"]["rows"] == rows and result["query"]["columns"] == ["metric", "site"]
+            fields = result["query"]["fields"]
+            assert [f["iceberg"] for f in fields] == [{"table_uuid": lease["table_uuid"], "field_id": n} for n in (2, 1)]
+            assert all(f["nullable"] and f["type"] == "string" for f in fields)
+        for invalid in (dict(lease, field_selection=[dict(lease["field_selection"][0], field_id=3)]),
+                        dict(lease, version=dict(lease["version"], snapshot_id="-1"))):
+            try:
+                snapshot_page(spark, invalid, 0, 1)
+            except ValueError:
+                continue
+            raise AssertionError("unexpected projection with changed identity")
         print("Verified fixed Spark runtime reads using only System lease fields", flush=True)
     finally:
         spark.stop()
@@ -60,6 +80,10 @@ if verify_reader:
     spark.stop()
     print("Verified Spark reads with catalog-vended table credentials", flush=True)
     sys.exit(0)
+spark.sql("CREATE TABLE lake.science.projections (station STRING, quality STRING, private STRING) USING iceberg TBLPROPERTIES ('format-version'='2')")
+spark.sql("INSERT INTO lake.science.projections SELECT /*+ COALESCE(1) */ * FROM VALUES ('A','high','hidden-A'), ('B','low','hidden-B') AS t(station,quality,private)")
+projection_uuid = spark._jvm.org.apache.iceberg.spark.Spark3Util.loadIcebergTable(
+    spark._jsparkSession, "lake.science.projections").operations().current().uuid()
 assert values("station")==[]
 spark.sql(f"ALTER TABLE {table} SET TBLPROPERTIES ('write.delete.mode'='merge-on-read')")
 spark.sql(f"INSERT INTO {table} SELECT /*+ COALESCE(1) */ * FROM VALUES ('A'), ('B') AS t(station)")
@@ -95,7 +119,7 @@ assert values("name") == ["A"]
 assert sorted(rows(f"SELECT DISTINCT content FROM {table}.delete_files")) == [1, 2]
 assert values("station", f"VERSION AS OF {first}") == ["A", "B"]
 native.refresh()
-receipt = {"first_metadata": first_metadata, "renamed_metadata": renamed_metadata, "first": first, "last": native.currentSnapshot().snapshotId(),
+receipt = {"projection_uuid": projection_uuid, "first_metadata": first_metadata, "renamed_metadata": renamed_metadata, "first": first, "last": native.currentSnapshot().snapshotId(),
            "metadata": native.operations().current().metadataFileLocation()}
 print("ADDP_ICEBERG_READ_RECEIPT=" + json.dumps(receipt), flush=True)
 print("Verified Spark read of renamed field, position/equality deletes and original snapshot")
