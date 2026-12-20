@@ -154,6 +154,8 @@ Job 输出一行 `ADDP_CI_GATE_RESULT ` JSON，记录 workflow、事件、workfl
 | 格式与栅格 | 实际读取的格式规范、算子、GDAL 夹具和原生来源 | 独立格式、GDAL、Hosted 和页面验收分别记录 |
 | Monitor／搜索／存储 | 各自登记的脚本、来源、Compose 和模块依赖 | 采集、页面、真实来源和权限验收不合并 |
 
+PR、主线推送与本地 `make test-changed` 对仅修改已有模块选路单测、Manager PostgreSQL 模拟测试及已核对的 Online 独立测试文件按消费者取并集。文件与命令由 `scripts/test/platform_test_scope.py` 登记。保留空白、Python 登记、镜像脚本语法与构建登记。模块选路单测保留前端登记，Manager 保留模拟测试、T2 登记和独立实库选路。Online 共用一次登记与分发器测试，按改动执行 Elasticsearch、Meta 扫描、Orchestrator、OceanBase 或 TiDB 的原有确定性目标。Execution 作业命中这些 Online 测试时沿 Make 依赖保留所有消费者，无法覆盖全部输入时执行完整入口。文件增删、共享夹具、未知路径、混合业务改动、定时、手工及缺少基线时沿用原规则。专项失败直接阻断当前检查，不作为完整平台或 Hosted 验收证据。
+
 - Platform 复用 Go 全仓与产品构建的选路作业，同时选择 System、Develop、Transfer 的 Go T1 和 Connect CDC 鉴权作业，随后并行运行选中的门禁。三个 Go 作业沿用各自的 Owner 和共享输入。Connect 实库门禁在 PR 和主线 push 中按相同路径检查 Connect 构建上下文、凭据准备、System 与 Transfer 后台、Common 和门禁自身输入。根 Makefile 的改动能定位到独立测试目标时，只按 `test-transfer-connect-management` 及其依赖判断该文件的影响。共享设置、无法定位的改动和其他直接输入仍触发实库验证。工作流输入诊断与执行失败诊断的四个专用源码及测试文件仍由 Go 工作区和模块门禁验证。只有工作流中的 Connect 作业和上游输入均未变时，才排除该工作流路径。仅改独立 Runtime、Go workspace 或平台检查分支时，Connect 仍核对差异读取和 PR 基线逻辑，混合改动继续按其余输入选择。主线 push 比较推送前后两端的完整差异，不只检查最后一次提交。推送前提交缺失、全零或不属于当前提交的祖先时保留完整 Connect 验证，差异解析失败须显式报错。定时和手工事件仍执行完整 Connect 验证。
 - 前端矩阵和 Runtime 仅在根 Makefile 有变更时调用测试目标解析器。仅调整该解析器的函数体或其专用正则时，由选路测试验证。混合改动继续按实际文件和当前 Make 目标依赖选择，共享设置或无法确定影响范围的 Makefile 改动保留完整检查。
 - Execution online、生产者登记、Common Python、Agent 和 Copilot 在同一 Platform 选路作业内按各自输入选择。Copilot 的 PostgreSQL service 随其作业选择。Runtime 作业分别使用共享选择步骤的独立输出。Spark 确定性测试读取 Spark Runtime 和 Common Python，SuperMap 协议测试读取自身 C++ 源码和无 SDK 的 SGM 准入测试输入。其他引擎的改动各走自身门禁。有基线的定时与 PR、推送共用输入规则，无基线和手工全量保留全部 Runtime。选择器失败或缺少合法布尔值时，上游作业失败。纯说明文档仍走文档 T0。
