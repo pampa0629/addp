@@ -18988,6 +18988,44 @@ def test_focal_grouped_weight_positions_and_exact_mass(tmp_path, method, weights
 
 @pytest.mark.parametrize('method', _CIRCLE_WEIGHTED_REFERENCES)
 @pytest.mark.parametrize('size', [3, 5, 7])
+@pytest.mark.parametrize('pattern', ['gaussian', 'rings', 'levels', 'gap'])
+def test_focal_repeated_weight_rows_exact_bits_across_strips(tmp_path, method, size, pattern):
+    radius = size // 2
+    y, x = np.indices((size, size)) - radius
+    if pattern == 'gaussian':
+        weights = np.exp(-(x*x + y*y) / (2*1.25**2))
+    elif pattern == 'rings':
+        weights = radius + 1 - np.maximum(abs(y), abs(x))
+    elif pattern == 'levels':
+        weights = 1 + (x + 2*y) % 3
+    else:
+        # Equal rows with an internal gap and a near-match in the middle.
+        weights = np.where(x == 0, 0., 1. + (x % 3))
+        weights[radius, 0] = math.nextafter(weights[radius, 0], math.inf)
+
+    values = np.resize(np.array([1.e16, .125, -1.e16, -.25, 0., 7., -3.]), (35, 9))
+    values[31:33, 4] = -9999.
+    valid = values != -9999.
+    path = create_raster(tmp_path/'repeated.tif', values, crs='EPSG:3857')
+    with raster_workspace():
+        source = raster_load(source_plan(path))
+        for circle in (False, True):
+            kernel = np.where(x*x+y*y <= radius**2, weights, 0.) if circle else weights
+            options = (dict(window_type='circle_metres', radius_metres=radius)
+                       if circle else dict(window_size=size))
+            expected = _CIRCLE_WEIGHTED_REFERENCES[method](values, valid, kernel.tolist())
+            result = raster_focal_statistics(source, 1, method=method, weights=kernel.tolist(), **options)
+            ds = gdal.Open(str(result.path))
+            actual = ds.ReadAsArray()
+            mask = np.isfinite(expected)
+            np.testing.assert_array_equal(ds.GetRasterBand(1).GetMaskBand().ReadAsArray(), mask*255)
+            np.testing.assert_array_equal(actual[mask].view(np.uint64), expected[mask].view(np.uint64))
+            assert np.isnan(actual[~mask]).all()
+            ds = None
+
+
+@pytest.mark.parametrize('method', _CIRCLE_WEIGHTED_REFERENCES)
+@pytest.mark.parametrize('size', [3, 5, 7])
 @pytest.mark.parametrize('kind', ['integer', 'fractional', 'wide_mass'])
 def test_focal_circle_weighted_sparse_centers_exact_values_and_mask(tmp_path, method, size, kind):
     radius = size // 2
