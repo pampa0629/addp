@@ -249,3 +249,18 @@ other = "The downstream identity or execution authorization check failed; this s
 
 [orchestrator.error.release_conflict]
 other = "Refresh the version and check the release, step references and online dependencies."
+
+[orchestrator.error.upgrade_draft]
+other = "The saved draft differs from production. Review this orchestration separately."
+
+[orchestrator.error.upgrade_indirect]
+other = "No older direct references. Upgrade the nested orchestration first for indirect references."
+
+[orchestrator.error.upgrade_target]
+other = "The target release has changed, is unavailable or requires manual execution."
+
+[orchestrator.error.upgrade_schedule]
+other = "Active schedules require permission to create execution authorization subjects."
+
+[orchestrator.error.release_unavailable]
+other = "Release status unavailable. Check the release history."

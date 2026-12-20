@@ -1,16 +1,20 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 	"time"
 
+	"github.com/addp/common/execution"
 	commonAuth "github.com/addp/common/middleware/auth"
 	commoni18n "github.com/addp/common/middleware/i18n"
 	"github.com/addp/orchestrator/internal/models"
 	"github.com/addp/orchestrator/internal/repository"
 	"github.com/addp/orchestrator/internal/service"
 	"github.com/gin-gonic/gin"
+	"github.com/gin-gonic/gin/binding"
+	"gorm.io/gorm"
 )
 
 func releaseConflict(c *gin.Context) {
@@ -32,8 +36,12 @@ func (h *OrchestrationHandler) versionTask(c *gin.Context, includeDraft bool) *m
 	} else {
 		o, err = h.orchRepo.ReleaseIdentity(c.Request.Context(), uint(id), tenant)
 	}
-	if err != nil {
+	if errors.Is(err, gorm.ErrRecordNotFound) {
 		c.JSON(404, gin.H{"error": commoni18n.T(c, "orchestrator.error.orchestration_not_found")})
+		return nil
+	}
+	if err != nil {
+		c.JSON(500, gin.H{"error": commoni18n.T(c, "orchestrator.error.release_unavailable")})
 		return nil
 	}
 	return o
@@ -229,4 +237,102 @@ func (h *OrchestrationHandler) Impacts(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, rows)
+}
+
+type UpgradeResult struct {
+	repository.UpgradePreview
+	Release *models.Release `json:"release,omitempty"`
+}
+
+// @Summary 预检或发布一个编排的直接引用升级 | Check or publish a direct dependency upgrade for one orchestration
+// @Description check 只读，apply 须带预检摘要和说明。已启用计划另须创建执行授权主体。 | Check is read-only. Apply requires the preview digest and a message. Active schedules require authorization subject creation.
+// @Tags Orchestrator
+// @Accept json
+// @Produce json
+// @Param id path int true "编排 ID | Orchestration ID"
+// @Param command body models.UpgradeCommand true "引用升级 | Dependency upgrade"
+// @Success 200 {object} UpgradeResult
+// @Failure 400 {object} models.ErrorResponse "请求无效 | Invalid request"
+// @Failure 403 {object} models.ErrorResponse "权限不足 | Permission denied"
+// @Failure 404 {object} models.ErrorResponse "未找到编排 | Orchestration not found"
+// @Failure 409 {object} models.ErrorResponse "版本或依赖冲突 | Version or dependency conflict"
+// @Failure 500 {object} models.ErrorResponse "无法确认发布状态 | Release status unavailable"
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["orchestrator.workflow.read","orchestrator.workflow.update","orchestrator.workflow.execute"]
+// @Router /orchestrations/{id}/release-upgrades [post]
+// @Security BearerAuth
+func (h *OrchestrationHandler) UpgradeRelease(c *gin.Context) {
+	o := h.versionTask(c, true)
+	if o == nil {
+		return
+	}
+	var cmd models.UpgradeCommand
+	if !bindOrchestrationRequest(c, &cmd) {
+		return
+	}
+	reject := func(status int, code string) {
+		key := code
+		if code == "resource_version_conflict" {
+			key = "release_conflict"
+		}
+		c.JSON(status, gin.H{"error_code": code, "error": commoni18n.T(c, "orchestrator.error."+key)})
+	}
+	if binding.Validator.ValidateStruct(&cmd) != nil {
+		reject(400, "release_conflict")
+		return
+	}
+	if cmd.Version != o.Version || cmd.ReleaseNumber != o.ReleaseNumber {
+		reject(409, "resource_version_conflict")
+		return
+	}
+	ctx := c.Request.Context()
+	plan, err := h.orchRepo.PrepareUpgrade(ctx, o, commonAuth.GetUserID(c), cmd)
+	if err != nil {
+		switch {
+		case errors.Is(err, repository.ErrDraftChanged):
+			reject(409, "upgrade_draft")
+		case errors.Is(err, repository.ErrNoDirectUpgrade):
+			reject(409, "upgrade_indirect")
+		case errors.Is(err, repository.ErrTargetChanged):
+			reject(409, "upgrade_target")
+		case errors.Is(err, execution.ErrReleaseUnavailable), errors.Is(err, gorm.ErrRecordNotFound):
+			reject(409, "release_conflict")
+		default:
+			reject(500, "release_unavailable")
+		}
+		return
+	}
+	result := UpgradeResult{UpgradePreview: plan.UpgradePreview}
+	if o.Enabled {
+		if !commonAuth.HasRolePermission(c, "system.execution_authorization.create") {
+			reject(403, "upgrade_schedule")
+			return
+		}
+		if cmd.Action == "apply" && !h.authorizeOrchestrationDefinition(c, o, plan.Digest) {
+			return
+		}
+		if err = service.ApplyOrchestrationSchedule(o, time.Now().UTC()); err != nil {
+			respondOrchestrationValidationError(c, err)
+			return
+		}
+	}
+	if cmd.Action == "apply" {
+		row, err := h.orchRepo.ApplyUpgrade(ctx, o, plan)
+		if err != nil {
+			switch {
+			case errors.Is(err, gorm.ErrRecordNotFound):
+				if h.versionTask(c, false) != nil {
+					reject(409, "resource_version_conflict")
+				}
+			case errors.Is(err, execution.ErrReleaseUnavailable):
+				reject(409, "release_conflict")
+			default:
+				reject(500, "release_unavailable")
+			}
+			return
+		}
+		result.Release = &row
+		result.Version = o.Version
+	}
+	c.JSON(http.StatusOK, result)
 }

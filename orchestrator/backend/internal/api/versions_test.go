@@ -130,6 +130,105 @@ func TestScheduleRequiresFreshSubjectForPublishedVersion(t *testing.T) {
 	if !task.Enabled || task.Schedule != "0 3 * * *" || task.DraftSchedule != "0 7 * * *" || task.AuthorizationRef == nil || *task.AuthorizationRef == first || calls.Load() != 3 {
 		t.Fatal("resume used draft or prior authorization")
 	}
+	task.DraftSchedule = task.Schedule
+	must(repo.UpdateForTenant(&task))
+	publishTarget := func(n int64) {
+		must(execution.ChangeProduction(db, 7, execution.ReleaseRef{Module: "develop", TaskType: "query", TaskID: 5, Number: n, Revision: n, Digest: strings.Repeat("a", 64)}, false, nil, nil))
+	}
+	publishTarget(2)
+	perms := []string{"orchestrator.workflow.read", "orchestrator.workflow.update", "orchestrator.workflow.execute"}
+	auth := authtest.NewTenantUserAuthContextServer(t, "7", map[string][]string{
+		"Bearer addp_at_fixture": append(perms, "system.execution_authorization.create"),
+		"Bearer unscheduled":     perms,
+		"Bearer noexecute":       perms[:2],
+		"Bearer noread":          perms[1:],
+		"Bearer noupdate":        {perms[0], perms[2]},
+	})
+	defer auth.Close()
+	router := SetupRouter(repo, nil, nil, auth.URL, nil, h.taskAuthorizationClient, nil, modulelifecycle.NewStandalone("orchestrator"))
+	upgrade := models.UpgradeCommand{Version: task.Version, ReleaseNumber: task.ReleaseNumber, Module: "develop", TaskID: 5, Number: 2, Revision: 2, Action: "check"}
+	request := func(token string, status int) UpgradeResult {
+		t.Helper()
+		data, err := json.Marshal(upgrade)
+		must(err)
+		req := httptest.NewRequest("POST", fmt.Sprintf("/api/v1/orchestrator/orchestrations/%d/release-upgrades", task.ID), bytes.NewReader(data))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code != status {
+			t.Fatalf("upgrade %s %s: %d, want %d %s", token, upgrade.Action, w.Code, status, w.Body.String())
+		}
+		var result UpgradeResult
+		if status == 200 {
+			must(json.Unmarshal(w.Body.Bytes(), &result))
+		}
+		current, err := repo.GetByIDAndTenant(task.ID, 7)
+		must(err)
+		task = *current
+		return result
+	}
+	for _, token := range []string{"noexecute", "noread", "noupdate", "unscheduled"} {
+		request(token, 403)
+	}
+	const token = "addp_at_fixture"
+	other := authtest.NewTenantUserAuthContextServer(t, "8", map[string][]string{"Bearer addp_at_fixture": append(perms, "system.execution_authorization.create")})
+	defer other.Close()
+	original := router
+	router = SetupRouter(repo, nil, nil, other.URL, nil, h.taskAuthorizationClient, nil, modulelifecycle.NewStandalone("orchestrator"))
+	request(token, 404)
+	router = original
+	upgrade.Version = 0
+	request(token, 400)
+	upgrade.Version = task.Version
+	preview := request(token, 200)
+	oldRef := *task.AuthorizationRef
+	if preview.Release != nil || len(preview.Changes) != 1 || calls.Load() != 3 {
+		t.Fatal("preview signed a subject or missed changes")
+	}
+	upgrade.Action = "apply"
+	upgrade.Message = "approved"
+	upgrade.Digest = "stale"
+	request(token, 409)
+	upgrade.Digest = preview.Digest
+	wrongTenant.Store(true)
+	request(token, 403)
+	if calls.Load() != 4 || task.Version != upgrade.Version || *task.AuthorizationRef != oldRef {
+		t.Fatal("authorization denial changed production")
+	}
+	wrongTenant.Store(false)
+	receipt := request(token, 200)
+	if receipt.Release == nil || receipt.Version != task.Version || receipt.Release.Revision != 2 || *task.AuthorizationDefinitionHash != preview.Digest || *task.AuthorizationRef == oldRef || calls.Load() != 5 {
+		t.Fatal("missing fresh subject")
+	}
+	request(token, 409)
+	change(models.VersionCommand{Version: task.Version, Action: "pause", Number: task.ReleaseNumber, Message: "pause", Digest: preview.Digest}, 200)
+	publishTarget(3)
+	upgrade = models.UpgradeCommand{Action: "check", Version: task.Version, ReleaseNumber: task.ReleaseNumber, Module: "develop", TaskID: 5, Number: 3, Revision: 3}
+	preview = request("unscheduled", 200)
+	upgrade.Action, upgrade.Message, upgrade.Digest = "apply", "paused", preview.Digest
+	request("unscheduled", 200)
+	history, err = repo.History(t.Context(), &task, 0)
+	must(err)
+	if task.Enabled || task.AuthorizationRef != nil || task.NextRunAt != nil || !history.Resumable || calls.Load() != 5 {
+		t.Fatal("pause lost or subject created")
+	}
+	change(models.VersionCommand{Version: task.Version, Action: "resume", Number: task.ReleaseNumber, Message: "resume", Digest: preview.Digest}, 200)
+	if !task.Enabled || calls.Load() != 6 || *task.AuthorizationDefinitionHash != preview.Digest {
+		t.Fatal("failed to resume upgraded schedule")
+	}
+	// Simulate a failure after both revision insertion and head update.
+	publishTarget(4)
+	upgrade = models.UpgradeCommand{Action: "check", Version: task.Version, ReleaseNumber: task.ReleaseNumber, Module: "develop", TaskID: 5, Number: 4, Revision: 4}
+	preview = request(token, 200)
+	upgrade.Action, upgrade.Message, upgrade.Digest = "apply", "storage failure", preview.Digest
+	must(db.Exec("CREATE TRIGGER orchestrator.fail_upgrade BEFORE INSERT ON orchestration_releases BEGIN SELECT RAISE(ABORT, 'release unavailable'); END").Error)
+	request(token, 500)
+	history, err = repo.History(t.Context(), &task, 0)
+	must(err)
+	if len(history.Revisions) != 3 || task.Version != upgrade.Version || task.ReleaseNumber != upgrade.ReleaseNumber || history.Draft.Pins["read"].Number != 3 {
+		t.Fatal("failed publication left a partial revision")
+	}
 }
 
 func TestProductionInspectionExplainsBlockedStepsWithoutChangingDraft(t *testing.T) {

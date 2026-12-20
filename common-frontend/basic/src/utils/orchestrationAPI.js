@@ -6,6 +6,7 @@ export const createOrchestrationAPI = client => ({
   version(id, number) {
     return client.get(`/orchestrator/orchestrations/${id}/versions/${number}`)
   },
+  upgradeRelease: (id, command) => client.post(`/orchestrator/orchestrations/${id}/release-upgrades`, command),
   impacts: (module, id) => client.get(`/orchestrator/production-dependencies/${module}/${id}`),
   list: () => client.get('/orchestrator/orchestrations'),
   get: id => client.get(`/orchestrator/orchestrations/${id}`),

@@ -563,6 +563,88 @@
                 ]
             }
         },
+        "/orchestrations/{id}/release-upgrades": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "check 只读，apply 须带预检摘要和说明。已启用计划另须创建执行授权主体。 | Check is read-only. Apply requires the preview digest and a message. Active schedules require authorization subject creation.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Orchestrator"
+                ],
+                "summary": "预检或发布一个编排的直接引用升级 | Check or publish a direct dependency upgrade for one orchestration",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "编排 ID | Orchestration ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "引用升级 | Dependency upgrade",
+                        "name": "command",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_orchestrator_internal_models.UpgradeCommand"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.UpgradeResult"
+                        }
+                    },
+                    "400": {
+                        "description": "请求无效 | Invalid request",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "权限不足 | Permission denied",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "未找到编排 | Orchestration not found",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "版本或依赖冲突 | Version or dependency conflict",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "无法确认发布状态 | Release status unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "orchestrator.workflow.read",
+                    "orchestrator.workflow.update",
+                    "orchestrator.workflow.execute"
+                ]
+            }
+        },
         "/orchestrations/{id}/versions": {
             "get": {
                 "security": [
@@ -1438,6 +1520,38 @@
                 }
             }
         },
+        "github_com_addp_orchestrator_internal_models.Release": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string"
+                },
+                "actor_id": {
+                    "type": "integer"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "digest": {
+                    "type": "string"
+                },
+                "message": {
+                    "type": "string"
+                },
+                "number": {
+                    "type": "integer"
+                },
+                "revision": {
+                    "type": "integer"
+                },
+                "rollback_from": {
+                    "type": "integer"
+                },
+                "task_id": {
+                    "type": "integer"
+                }
+            }
+        },
         "github_com_addp_orchestrator_internal_models.Step": {
             "type": "object",
             "properties": {
@@ -1476,6 +1590,60 @@
                 "timeout": {
                     "description": "超时秒数",
                     "type": "integer"
+                }
+            }
+        },
+        "github_com_addp_orchestrator_internal_models.UpgradeCommand": {
+            "type": "object",
+            "required": [
+                "action",
+                "module",
+                "number",
+                "release_number",
+                "revision",
+                "task_id",
+                "version"
+            ],
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": [
+                        "check",
+                        "apply"
+                    ]
+                },
+                "digest": {
+                    "type": "string"
+                },
+                "message": {
+                    "type": "string"
+                },
+                "module": {
+                    "type": "string",
+                    "enum": [
+                        "develop",
+                        "orchestrator"
+                    ]
+                },
+                "number": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "release_number": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "revision": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "task_id": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "version": {
+                    "type": "integer",
+                    "minimum": 1
                 }
             }
         },
@@ -1528,6 +1696,46 @@
                     "type": "integer"
                 },
                 "target_revision": {
+                    "type": "integer"
+                },
+                "version": {
+                    "type": "integer"
+                }
+            }
+        },
+        "github_com_addp_orchestrator_internal_repository.UpgradeStep": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "number": {
+                    "type": "integer"
+                },
+                "revision": {
+                    "type": "integer"
+                }
+            }
+        },
+        "internal_api.UpgradeResult": {
+            "type": "object",
+            "properties": {
+                "changes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_addp_orchestrator_internal_repository.UpgradeStep"
+                    }
+                },
+                "digest": {
+                    "type": "string"
+                },
+                "release": {
+                    "$ref": "#/definitions/github_com_addp_orchestrator_internal_models.Release"
+                },
+                "version": {
                     "type": "integer"
                 }
             }

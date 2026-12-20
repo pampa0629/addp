@@ -13,6 +13,7 @@
       </div>
       <ProductionImpact v-if="online && !stale" :release-number="latest.number" :revision="latest.revision_number"
         :candidate="preview?.release.revision_number" :manual-only="preview?.release.manual_only" :api="orchestration" module="develop" :task-id="id"
+        :can-upgrade="auth.hasPermission('orchestrator.workflow.update') && auth.hasPermission('orchestrator.workflow.execute')" @busy="busy = $event"
         :can-read="auth.hasPermission('orchestrator.workflow.read')" />
       <el-alert v-if="error" type="error" :closable="false" :title="error" />
       <el-alert v-if="receipt" type="success" :closable="false" :title="label('accepted') + ' ' + receipt" />

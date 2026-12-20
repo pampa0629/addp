@@ -21,13 +21,14 @@
           <span v-if="task.production_schedule">{{ task.production_schedule }} · {{ task.production_enabled ? tr('scheduled') : tr('paused') }}</span>
           <el-button v-if="task.online && canRun" type="primary" @click="act('run', head)">{{ tr('run') }}</el-button>
           <template v-if="task.online && canManage">
-            <el-button v-if="task.production_schedule && (task.production_enabled || head.action === 'pause')"
+            <el-button v-if="task.production_schedule && (task.production_enabled || history.resumable)"
               @click="act(task.production_enabled ? 'pause' : 'resume', head)">{{ tr(task.production_enabled ? 'pause' : 'resume') }}</el-button>
             <el-button type="danger" plain @click="act('offline', head)">{{ tr('offline') }}</el-button>
           </template>
         </div>
         <ProductionImpact v-if="task.online" :release-number="task.release_number" :revision="head.revision"
           :candidate="comparison === 'production' && selected ? selected.revision || selected.number : undefined" :api="api" module="orchestrator" :task-id="task.id"
+          :can-upgrade="canManage" @busy="busy = $event"
           :can-read="auth.hasPermission('orchestrator.workflow.read')" />
         <el-tabs v-model="tab">
           <el-tab-pane name="draft" :label="tr('draft')">

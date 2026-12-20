@@ -16,6 +16,9 @@
       <p>{{ label('guard') }}</p>
       <el-alert v-if="candidate" :closable="false" :type="manualOnly ? 'warning' : 'info'"
         :title="label(manualOnly ? 'manual' : 'candidate', { revision: candidate })" />
+      <ProductionUpgrade v-if="canUpgrade && !candidate && summary.older"
+        :key="module + '/' + taskId + '/' + releaseNumber" :rows="rows" :api="api" :module="module" :task-id="taskId"
+        :release-number="releaseNumber" :revision="revision" @busy="emit('busy', $event)" @refresh="load" />
       <ul>
         <li v-for="row in rows" :key="row.id + '/' + row.target_number">
           <div class="heading">
@@ -43,14 +46,16 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import ProductionUpgrade from './ProductionUpgrade.vue'
 import { inspectImpact } from '../utils/productionImpact.mjs'
 
 const props = defineProps({
-  api: { type: Object, required: true }, canRead: Boolean,
+  api: { type: Object, required: true }, canRead: Boolean, canUpgrade: Boolean,
   module: { type: String, required: true }, taskId: { type: [Number, String], required: true },
   releaseNumber: { type: Number, required: true }, revision: { type: Number, required: true },
   candidate: Number, manualOnly: Boolean
 })
+const emit = defineEmits(['busy'])
 const { t } = useI18n()
 const label = (key, params) => t('common.orchestration.impact.' + key, params)
 const loading = ref(false)

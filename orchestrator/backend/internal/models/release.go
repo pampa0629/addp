@@ -58,9 +58,22 @@ type VersionCommand struct {
 	Digest  string           `json:"digest"`
 }
 type VersionHistory struct {
+	Resumable bool                            `json:"resumable"`
 	Task      Orchestration                   `json:"task"`
 	Draft     VersionContent                  `json:"draft"`
 	Latest    map[string]execution.ReleaseRef `json:"latest"`
 	Revisions []Revision                      `json:"revisions"`
 	Releases  []Release                       `json:"releases"`
+}
+
+type UpgradeCommand struct {
+	Action        string `json:"action" binding:"required,oneof=check apply"`
+	Version       int64  `json:"version" binding:"required,min=1"`
+	ReleaseNumber int64  `json:"release_number" binding:"required,min=1"`
+	Module        string `json:"module" binding:"required,oneof=develop orchestrator"`
+	TaskID        uint   `json:"task_id" binding:"required,min=1"`
+	Number        int64  `json:"number" binding:"required,min=1"`
+	Revision      int64  `json:"revision" binding:"required,min=1"`
+	Digest        string `json:"digest,omitempty"`
+	Message       string `json:"message,omitempty"`
 }

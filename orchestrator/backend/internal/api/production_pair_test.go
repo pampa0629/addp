@@ -117,6 +117,41 @@ func TestProductionPairPeer(t *testing.T) {
 		change(o, orch.VersionCommand{Action: "submit", Upgrade: map[string]int64{"read": n}})
 		activate(o, "publish")
 	}
+	upgrade := func(o *orch.Orchestration, n, rev int64) {
+		t.Helper()
+		cmd := orch.UpgradeCommand{Action: "check", Version: o.Version, ReleaseNumber: o.ReleaseNumber, Module: "develop", TaskID: 42, Number: n, Revision: rev}
+		for _, action := range []string{"check", "apply"} {
+			cmd.Action = action
+			data, err := json.Marshal(cmd)
+			must(err)
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest("POST", "/", bytes.NewReader(data))
+			c.Params = gin.Params{{Key: "id", Value: fmt.Sprint(o.ID)}}
+			setTestAuthorizationContext(c, 7, 9)
+			h.UpgradeRelease(c)
+			if w.Code != 200 {
+				t.Fatalf("%s upgrade: %d %s", action, w.Code, w.Body.String())
+			}
+			var result UpgradeResult
+			must(json.Unmarshal(w.Body.Bytes(), &result))
+			if len(result.Changes) != 1 || result.Changes[0].Number != n-1 {
+				t.Fatal("wrong direct reference preview")
+			}
+			if action == "check" {
+				if result.Release != nil || result.Version != o.Version {
+					t.Fatal("check changed production")
+				}
+				cmd.Message = "selective upgrade"
+				cmd.Digest = result.Digest
+			} else if result.Release == nil || result.Release.Digest != cmd.Digest || result.Version != o.Version+1 || result.Release.Number != n {
+				t.Fatal("incorrect upgrade receipt")
+			}
+		}
+		current, err := repo.GetByIDAndTenant(o.ID, 7)
+		must(err)
+		*o = *current
+	}
 	a, b := &orch.Orchestration{Name: "daily", DraftEnabled: true, DraftSchedule: "0 3 * * *"}, &orch.Orchestration{Name: "review"}
 	for _, o := range []*orch.Orchestration{a, b} {
 		o.TenantID = 7
@@ -215,7 +250,7 @@ func TestProductionPairPeer(t *testing.T) {
 	run(b, 1, 1, "allow")
 	checkpoint("publish-v2")
 	run(b, 1, 1, "allow")
-	publish(b, 2)
+	upgrade(b, 2, 2)
 	impacts := impactsFor(7)
 	if len(impacts) != 2 || impacts[0].ID != a.ID || impacts[0].TargetNumber != 1 || impacts[1].ID != b.ID || impacts[1].TargetNumber != 2 {
 		t.Fatal("selective upgrade drifted", impacts)
@@ -235,7 +270,7 @@ func TestProductionPairPeer(t *testing.T) {
 			t.Fatal("rollback replaced an existing pin or lost the upgrade candidate")
 		}
 	}
-	publish(b, 3)
+	upgrade(b, 3, 1)
 	run(b, 3, 1, "allow")
 	impacts = impactsFor(7)
 	if len(impactsFor(8)) != 0 || len(impacts) != 2 ||

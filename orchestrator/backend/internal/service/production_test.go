@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -103,6 +104,14 @@ func checkVersionLifecycle(t *testing.T, db *gorm.DB) {
 	must(change(2, false))
 	child.Name = "new draft"
 	must(repo.UpdateForTenant(child))
+	check := models.UpgradeCommand{Action: "check", Version: child.Version, ReleaseNumber: 1, Module: "develop", TaskID: 501, Number: 2, Revision: 2}
+	if _, err := repo.PrepareUpgrade(ctx, child, 9, check); !errors.Is(err, repository.ErrDraftChanged) {
+		t.Fatalf("unpublished edits accepted: %v", err)
+	}
+	check.Version = root.Version
+	if _, err := repo.PrepareUpgrade(ctx, root, 9, check); !errors.Is(err, repository.ErrNoDirectUpgrade) {
+		t.Fatalf("indirect upgrade: %v", err)
+	}
 	list, err = repo.ProductionList(ctx, tenant)
 	must(err)
 	for _, o := range list {
@@ -190,5 +199,76 @@ func checkVersionLifecycle(t *testing.T, db *gorm.DB) {
 
 	if err := action(child, "publish", 1, 1); err == nil {
 		t.Fatal("resurrected pre-withdrawal pin")
+	}
+
+	// Exercise a changed target between preflight and commit, including the
+	// MySQL consistent-read case. A failed activation must not leave a revision.
+	owner := create("develop", "query", 501)
+	owner.Steps = append(owner.Steps, models.Step{ID: "again", Name: "again", Provider: "develop", TaskType: "query", TaskID: 501})
+	must(repo.UpdateForTenant(owner))
+	must(repo.SaveVersion(ctx, owner, 9, models.VersionCommand{Action: "submit", Version: owner.Version, Message: "two pins", Upgrade: map[string]int64{"read": 4, "again": 4}}))
+	reload(owner)
+	must(action(owner, "publish", 1, 1))
+	must(change(5, false))
+	check.Version = owner.Version
+	prepare := func(n int64) *repository.UpgradePlan {
+		check.Number, check.Revision = n, n
+		plan, err := repo.PrepareUpgrade(ctx, owner, 9, check)
+		must(err)
+		if len(plan.Changes) != 2 {
+			t.Fatal("lost a direct reference")
+		}
+		apply := check
+		apply.Action, apply.Digest, apply.Message = "apply", plan.Digest, "upgrade both"
+		plan, err = repo.PrepareUpgrade(ctx, owner, 9, apply)
+		must(err)
+		return plan
+	}
+	stale := prepare(5)
+	must(change(6, false))
+	if _, err := repo.ApplyUpgrade(ctx, owner, stale); err == nil {
+		t.Fatal("target moved after preparation")
+	}
+	reload(owner)
+	before, err := repo.History(ctx, owner, 0)
+	must(err)
+	if len(before.Revisions) != 1 || len(before.Releases) != 1 || owner.Version != check.Version || owner.BaseRevision != 1 {
+		t.Fatal("partial upgrade")
+	}
+	upgrade := prepare(6)
+	competing := *owner
+	row, err := repo.ApplyUpgrade(ctx, owner, upgrade)
+	must(err)
+	if _, err = repo.ApplyUpgrade(ctx, &competing, upgrade); err == nil {
+		t.Fatal("replayed an old command")
+	}
+	reload(owner)
+	history, err = repo.History(ctx, owner, 0)
+	must(err)
+	if owner.Version != check.Version+1 || owner.ReleaseNumber != 2 || owner.BaseRevision != 2 || len(history.Revisions) != 2 || row.Revision != 2 || row.Digest != upgrade.Digest || history.Draft.Pins["read"].Number != 6 || history.Draft.Pins["again"].Number != 6 {
+		t.Fatal("upgrade not atomic")
+	}
+	wrapper := create("orchestrator", "orchestration", owner.ID)
+	submit(wrapper, 2)
+	must(action(wrapper, "publish", 1, 1))
+	must(action(owner, "publish", 2, 2))
+	check = models.UpgradeCommand{Action: "check", Version: wrapper.Version, ReleaseNumber: 1, Module: "orchestrator", TaskID: owner.ID, Number: 3, Revision: 2}
+	nestedPlan, err := repo.PrepareUpgrade(ctx, wrapper, 9, check)
+	must(err)
+	check.Action, check.Digest, check.Message = "apply", nestedPlan.Digest, "advance nested"
+	nestedPlan, err = repo.PrepareUpgrade(ctx, wrapper, 9, check)
+	must(err)
+	_, err = repo.ApplyUpgrade(ctx, wrapper, nestedPlan)
+	must(err)
+	impacts, err = repo.Impacts(ctx, tenant, "orchestrator", owner.ID)
+	must(err)
+	if len(impacts) != 1 || impacts[0].TargetNumber != 3 || impacts[0].Version != wrapper.Version {
+		t.Fatal("nested projection stale")
+	}
+	dev.ManualOnly = true
+	must(change(7, false))
+	check = models.UpgradeCommand{Action: "check", Version: owner.Version, ReleaseNumber: 3, Module: "develop", TaskID: 501, Number: 7, Revision: 7}
+	if _, err = repo.PrepareUpgrade(ctx, owner, 9, check); !errors.Is(err, repository.ErrTargetChanged) {
+		t.Fatal("manual-only upgrade allowed")
 	}
 }

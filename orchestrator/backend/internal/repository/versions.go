@@ -78,6 +78,13 @@ func (r *OrchestrationRepository) History(ctx context.Context, o *models.Orchest
 		return nil, err
 	}
 	h := &models.VersionHistory{Task: *o, Draft: v, Latest: latest}
+	if before == 0 && o.Online && !o.Enabled && o.Schedule != "" {
+		_, live, err := released(db, o, o.ReleaseNumber)
+		if err != nil {
+			return nil, err
+		}
+		h.Resumable = live.Definition.Enabled
+	}
 	page := func() *gorm.DB {
 		q := versions(db, o)
 		if before > 0 {
@@ -128,19 +135,26 @@ func (r *OrchestrationRepository) SaveVersion(ctx context.Context, o *models.Orc
 		if err != nil {
 			return err
 		}
-		var last models.Revision
-		if err = versions(tx, &locked).Select("number", "digest").Order("number DESC").Limit(1).Find(&last).Error; err != nil {
+		row, err := nextRevision(tx, &locked, actor, cmd.Message, snapshot, digest)
+		if err != nil {
 			return err
 		}
-		if digest == last.Digest {
-			return conflict
-		}
-		row := models.Revision{TenantID: o.TenantID, TaskID: o.ID, Number: last.Number + 1, Snapshot: snapshot, Digest: digest, ActorID: actor, Message: strings.TrimSpace(cmd.Message)}
 		if err = tx.Create(&row).Error; err != nil {
 			return err
 		}
 		return tx.Model(&locked).Updates(map[string]any{"base_revision": row.Number, "version": locked.Version + 1}).Error
 	})
+}
+
+func nextRevision(db *gorm.DB, o *models.Orchestration, actor uint, message, snapshot, digest string) (models.Revision, error) {
+	var last models.Revision
+	if err := versions(db, o).Select("number", "digest").Order("number DESC").Limit(1).Find(&last).Error; err != nil {
+		return models.Revision{}, err
+	}
+	if digest == last.Digest {
+		return models.Revision{}, conflict
+	}
+	return models.Revision{TenantID: o.TenantID, TaskID: o.ID, Number: last.Number + 1, Snapshot: snapshot, Digest: digest, ActorID: actor, Message: strings.TrimSpace(message)}, nil
 }
 
 func validMessage(s string) bool {
@@ -270,6 +284,11 @@ func (r *OrchestrationRepository) PrepareRelease(ctx context.Context, o *models.
 	if o.Schedule == "" {
 		o.Enabled = false
 	}
+	clearScheduleAuthorization(o)
+	return row, nil
+}
+
+func clearScheduleAuthorization(o *models.Orchestration) {
 	o.AuthorizationRef = nil
 	o.AuthorizationSubjectID = nil
 	o.AuthorizationDefinitionHash = nil
@@ -278,14 +297,28 @@ func (r *OrchestrationRepository) PrepareRelease(ctx context.Context, o *models.
 	o.AuthorizationVersion = nil
 	o.AuthorizedAt = nil
 	o.NextRunAt = nil
-	return row, nil
 }
 
 func (r *OrchestrationRepository) Activate(ctx context.Context, o *models.Orchestration, row models.Release) error {
+	return r.activate(ctx, o, row, nil)
+}
+
+func (r *OrchestrationRepository) activate(ctx context.Context, o *models.Orchestration, row models.Release, upgrade *UpgradePlan) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var locked models.Orchestration
 		if err := tx.Omit("steps", "editor_layout").Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=? AND tenant_id=? AND version=?", row.TaskID, row.TenantID, o.Version).Take(&locked).Error; err != nil {
 			return err
+		}
+		fields := []string{"version", "online", "release_number", "enabled", "schedule", "next_run_at", "authorization_ref", "authorization_subject_id", "authorization_definition_hash", "authorization_principal_id", "authorization_membership_id", "authorization_version", "authorized_at", "updated_at"}
+		if upgrade != nil {
+			if !locked.Online || locked.ReleaseNumber+1 != row.Number || locked.Version != upgrade.Version {
+				return conflict
+			}
+			if err := tx.Create(&upgrade.revision).Error; err != nil {
+				return err
+			}
+			o.BaseRevision = row.Revision
+			fields = append(fields, "base_revision")
 		}
 		var previous, current []execution.ReleaseRef
 		if locked.Online {
@@ -312,6 +345,18 @@ func (r *OrchestrationRepository) Activate(ctx context.Context, o *models.Orches
 		if err := execution.ChangeProduction(tx, row.TenantID, row.Ref(), offline, previous, current); err != nil {
 			return err
 		}
+		if upgrade != nil {
+			// ChangeProduction locks dependencies in key order but accepts older pins.
+			// Read the locked head again, bypassing MySQL's consistent-read snapshot.
+			pin := upgrade.pin
+			heads, err := execution.InspectProduction(tx.Clauses(clause.Locking{Strength: "UPDATE"}), row.TenantID, []execution.ReleaseRef{pin})
+			if err != nil {
+				return err
+			}
+			if heads[pin.Module][pin.TaskID].Latest != pin {
+				return conflict
+			}
+		}
 		if err := tx.Create(&row).Error; err != nil {
 			return err
 		}
@@ -321,6 +366,6 @@ func (r *OrchestrationRepository) Activate(ctx context.Context, o *models.Orches
 		o.Online = !offline
 		o.ReleaseNumber = row.Number
 		o.Version++
-		return tx.Model(&locked).Select("version", "online", "release_number", "enabled", "schedule", "next_run_at", "authorization_ref", "authorization_subject_id", "authorization_definition_hash", "authorization_principal_id", "authorization_membership_id", "authorization_version", "authorized_at", "updated_at").Updates(o).Error
+		return tx.Model(&locked).Select(fields).Updates(o).Error
 	})
 }
