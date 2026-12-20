@@ -1,35 +1,30 @@
 # ADDP Cleanup（资源回收）体系规范
 
-本文规定系统级资源回收的归属、执行协议和验收边界。System 通过[持久队列与完成回执](#持久队列与完成回执)协调；Graph 构建的取消和核清遵循[Graph 构建契约](tasks/模块任务契约.md#graph-构建任务)。
+本文定义 Cleanup 的所有权、持久请求、执行授权、状态投影、删除工作流和验收边界。System 只协调请求与审计，Owner 才能决定并执行本域清理。Cleanup 不登记为 TaskProvider，不进入 Orchestrator 业务任务选择。
 
-| 阅读目的 | 正文入口 |
+| 目的 | 入口 |
 | --- | --- |
-| 核对 Owner 归属 | [职责边界](#三职责边界) |
-| 确定参与范围与执行条件 | [请求语义](#五请求语义)、[executor 参与范围](#executor-参与范围)、[scan 与 execute](#六scan-与-execute)、[清理模式](#七清理模式) |
-| 区分结果、状态与界面 | [结果模型](#八结果模型)、[状态判定](#状态与通过判定)、[System 页面与 API](#system-页面与任务-api)、[Monitor](#1-monitor) |
-| 核对删除及历史保留 | [Engine 删除工作流](#engine-删除工作流)、[审计](#2-审计)、[协调状态与历史保留](#3-协调状态与历史保留) |
-| 确认验收与进展 | [运行态验收](#十三运行态验收)、[迁移状态](#十四迁移状态)、[已确认决策](#十五已确认决策) |
+| Owner 归属 | [三、职责边界](#三职责边界) |
+| 请求与领取 | [五、请求语义](#五请求语义)、[父关闭与子领取协议](#父关闭与子领取协议) |
+| 结果与安全展示 | [八、结果模型](#八结果模型)、[协调关闭与模块未开始的安全展示](#协调关闭与模块未开始的安全展示) |
+| 删除与历史 | [Engine 删除工作流](#engine-删除工作流)、[审计](#2-审计)、[协调状态与历史保留](#3-协调状态与历史保留) |
+| 验收 | [十三、运行态验收](#十三运行态验收)、[十四、迁移状态](#十四迁移状态) |
 
 ## 一、定位
 
-Cleanup 处理 Engine、Tenant、数据项或来源变化后留下的事实、产物、任务绑定和缓存。System 冻结影响与确认，Owner 决定并报告本域的删除、跳过或失败。对象、状态和物理效果按[职责边界](#三职责边界)及[清理模式](#七清理模式)处理。
-
-Model LogicalTable 的正式物化目标走独立退役命令：精确确认当前设计目标、验证 Model ownership marker、锁当前逻辑表版本、非级联删除。命令不接任意 SQL、不登记 TaskProvider，也不由 Engine 或 Tenant Cleanup 代办。[与任务体系的关系](#十一与任务体系的关系)。
+Cleanup 处理 Engine、Tenant、DataItem、来源变化后留下的事实、产物、任务绑定、缓存和外部资源。System 冻结影响与确认，Owner 只处理自己拥有的资源，逻辑清理与物理清理分开。Model LogicalTable 物化目标走独立退役命令，必须确认 ownership marker、锁逻辑表版本并执行非级联删除。
 
 ## 二、核心术语
 
 | 术语 | 定义 |
 | --- | --- |
-| cleanup coordinator | System 受理、预建父子请求，汇总回执及审计。 |
-| cleanup executor | Owner 的执行方，评估、回收并报告本域资源。 |
-| owner module | 资源、状态或产物的拥有模块。cleanup 责任跟随 owner module，不跟随触发事件来源。 |
-| cleanup request | System 持久受理的中性身份、范围、动作及确认，字段见[请求语义](#五请求语义)。 |
-| cleanup result | Owner 保存的执行结果，包含标准状态与专业统计。 |
-| logical cleanup | 逻辑清理。把事实、产物状态或任务定义从活跃路径移除，或标记为 `deleted`、`missing_source`、`outdated`、`disabled` 等。 |
-| physical cleanup | 物理清理。删除实际存储资源，例如对象存储 key、PG 派生对象、向量行、缓存 key、临时文件。 |
-| artifact state | 派生产物当前状态对象，例如瓦片缓存结果、embedding result、矢量物化视图结果。不是执行记录。 |
-| physical artifact | 可删除的物理资源，例如对象存储 key、PG 派生对象、向量行、缓存 key。 |
-| lifecycle event | 中性的生命周期事件，例如 engine deleted、tenant deleted、item deleted。各模块独立消费并处理 owner 范围内资源。 |
+| coordinator | System 受理请求、预建父子执行、汇总回执并审计。 |
+| executor | Owner 的执行方，评估、回收和报告本域资源。 |
+| logical cleanup | 从活跃路径移除或标记 `deleted`、`missing_source`、`outdated`、`disabled`。 |
+| physical cleanup | 删除对象 key、PG 派生对象、向量行、缓存 key、临时文件等物理资源。 |
+| artifact state | 派生产物的持久状态对象，不等同于 execution。 |
+| physical artifact | 可删除的真实对象、派生表、缓存或临时资源。 |
+| lifecycle event | `engine.deleted`、`tenant.deleted`、`item.deleted` 等中性事件。 |
 
 ## 三、职责边界
 
@@ -148,24 +143,17 @@ Security 实施时必须同步接入资源回收执行方，只治理 Security-o
 
 ```mermaid
 flowchart TD
-    Console[Console / Admin UI] --> System[System cleanup coordinator]
-    System --> Request[同事务持久请求与父子 pending]
-
-    Request --> Meta[Meta 资源回收执行方]
-    Request --> Manager[Manager 资源回收执行方]
-    Request --> Transfer[Transfer 资源回收执行方]
-    Request --> Other[Other module 资源回收执行方]
-
-    Meta --> MetaOwned[Meta-owned facts / indexes]
-    Manager --> ManagerOwned[Manager-owned artifact state / physical artifacts]
-    Transfer --> TransferOwned[Transfer-owned artifacts]
-    Other --> OtherOwned[Module-owned resources]
-
-    Meta --> Result[子 execution 中的标准完成回执]
-    Manager --> Result
-    Transfer --> Result
-    Other --> Result
-    Result --> System
+  UI[Console / Admin UI] --> S[System coordinator]
+  S --> P[持久父 pending]
+  P --> M[Meta]
+  P --> G[Manager]
+  P --> T[Transfer]
+  P --> O[其他 Owner]
+  M --> R[标准完成回执]
+  G --> R
+  T --> R
+  O --> R
+  R --> S
 ```
 
 ## 五、请求语义
@@ -321,74 +309,33 @@ execute 要 `confirmed=true`；`physical_cleanup` 或 `risk_level=high` 另提�
 
 ### Owner 原 scan 基线与严格影响比对
 
-Common 只读解析 `based_on_scan` 的本 Owner 合法成功回执，核同 Tenant、Owner、模块集合、cause、Engine／Tenant context、P/C 绑定和摘要，以及成功父子与本 attempt 的类型化回执。缺失、重复、不符或伪造拒绝，不锁原 P/C、不代原用户授权或总摘要确认。System 比总摘要，Owner 比原模块摘要。同 Tenant 可引用另一合法用户的普通 scan，两请求各核 actor、权限和用途。
+<a id="Owner原scan基线与严格影响比对"></a><a id="owner-原-scan-基线与严格影响比对"></a>
 
-Graph 在关准入、取消前的 C→G 事务及最终静止与候选核验事务分别重算。候选增减或分类变化都拒绝，数量下降、图 ID 相同或总摘要格式合法均不足。首次失败不关准入／取消；末次 `scope_changed` 保留已提交关闭、停机和外部效果及历史，不归档或写成功回执。缺原 scan 不补扫，失败不复活准入。其他 Owner 及 Graph 新建提交围栏各自取证；deleting 见[删除工作流](#engine-删除工作流)。
+原 scan 保存 Owner 摘要、候选 ID、版本、Tenant、Engine、User、source／target 和清理模式。execute 前、外部操作后和最终提交前都逐项严格比较。范围减少、版本变化、候选新增、配置变化或 Owner 结果缺失均拒绝旧确认。未知不重发、不用最近状态替代。
 
 ## 七、清理模式
 
-cleanup 使用平台级 `cleanup_mode`，不使用数据库语境的 `soft_delete` / `hard_delete` 作为跨模块语言。
-
-| 模式 | 语义 | 典型处理 |
-| --- | --- | --- |
-| `logical_cleanup` | 逻辑清理。让对象离开活跃路径，但保留必要状态和摘要。 | Meta soft delete；Manager artifact state 标记 `deleted`、`missing_source` 或 `outdated`；任务定义禁用并在独立绑定状态中记录原因。 |
-| `physical_cleanup` | 物理清理。删除实际资源。 | 删除对象存储 key、PG 派生对象、向量行、Redis key、缓存文件。 |
-
-- Meta 逻辑清理可用 GORM soft delete 或等价状态。物理仅限已逻辑删除且无血缘引用的 item。`lineage_item_relations`、`lineage_service_dependencies`、不可变 `lineage_observations` 的引用项保留并计 `skipped_items`。全部 item 可删才删 node；三类保留期／Cleanup 共用候选规则，不靠外键报错。
-- Manager 有审计价值的 artifact state 先逻辑标记，再按策略回收。纯缓存可直接清，但要留执行／审计摘要。System 审计仅保留或归档。不支持的模式须返回 `skipped` 和原因。
+- `logical_cleanup`：禁用、归档、标记 `missing_source/outdated/deleted`，保留审计、历史执行和可重绑事实。
+- `physical_cleanup`：只删当前 Owner 物理资源，先子后父、先效果后状态，按 `storage_ref` 和绑定版本定位。业务源、公共执行历史、System 审计和其他 Owner 资源排除。
+- 任何模式都不得因 TTL、终态、进程退出或容器删除宣称外部效果已停止。
 
 ## 八、结果模型
 
-Owner 结果含 module、status、action、tenant_id、task_id、cleanup_mode、trigger_type、timestamp 和标准 summary。System 只按[标准回执](#持久队列与完成回执)汇总。statistics、details、errors 归 [Owner](#owner-专业结果读取)，例如 deleted_tile_cache、deleted_embeddings、skipped_external_targets。[任务 API](#system-页面与任务-api) · [Monitor](#1-monitor)。
-
-标准摘要的计数口径如下。
-
-| 字段 | 说明 |
-| --- | --- |
-| `scanned_items` | scan 候选数，页面优先显示“发现项”。 |
-| `affected_records` | execute 实际改变的状态记录数；scan 中的 0 不表示没有候选。 |
-| `deleted_physical_artifacts` | 删除的物理产物数量。 |
-| `freed_bytes` | 标准 scan 回执此项须为 0；Manager 可在 Owner 专业统计中报告已登记候选的预计空间。execute 回执只计本次实际释放且大小可核实的字节。 |
-| `marked_missing_source` | 标记源缺失的产物数量。 |
-| `marked_outdated` | 标记过期的产物数量。 |
-| `disabled_task_definitions` | execute 实际禁用的任务定义数。 |
-| `deleted_task_definitions` | execute 实际物理删除的任务定义数，不计入 `deleted_physical_artifacts`。 |
-| `skipped_items` | 跳过数量。 |
-| `error_count` | 错误数量。 |
-| `risk_level` | `low`、`medium`、`high`。 |
-
-页面分别展示已禁用和已删除的任务定义数。scan 的候选数不能填入上述 execute 计数。
+Cleanup 父／子 execution 保留标准状态、attempt、lease、deadline、模块、scope、错误分类和类型化 `cleanup_receipt`。Owner 专业结果与公共安全 DTO 分离，不能把原始 SQL、路径、凭据、响应体、私表字段或业务数据塞入通用结果。
 
 ### 状态与通过判定
 
-公共父、子 execution 均使用真实状态 `pending`、`running`、`success`、`failed`、`timeout`、`cancelled`，不再保留协调层的 completed／completed_with_errors 别名。模块回执结果仍与 execution 状态分层：
-
-| 模块回执结果 | 子 execution 状态 | 父协调处理 |
-| --- | --- | --- |
-| `success` | `success` | 收到合法回执；没有其他失败或缺项时父可成功。 |
-| `skipped` | `success` | 回执已结束，但跳过不证明实际删除；严格 Engine 删除评估拒绝。 |
-| `failed` / `partial_success` | `failed` | 所有必需回执齐全时父 failed。 |
-| `timeout` | `timeout` | 已有真实超时回执；回执齐全时父 failed。 |
-| 无合法回执 | 保留子真实状态 | 原截止到达时父 timeout，冻结缺项；不得推进 Engine 为 deleted。 |
-
-父锁内冻结截止快照。迟到结果仅在 C 仍有合法 lease 且未终态时提交、单列展示，父结论不改；失权后只走原 Owner 停止取证及核清。父进度 100 仅表示协调收尾，零错误、跳过或空授权范围不证明完整通过。
-
-严格删除须所有必选模块实际成功、非空影响摘要且无运行任务；缺失、失败、跳过、部分成功或超时均阻断。[参与范围](#executor-参与范围) · [删除确认与复扫](#engine-删除工作流) · [普通 scan 来源](#六scan-与-execute)。
+只有 Owner 回执、公共状态、物理回读和清理记录共同闭合才能通过。`pending`、`running`、`unknown`、取消、超时、部分结果和清理失败不得转为成功。`completed` 只说明本 Owner 的定义范围，不证明外部引擎、进程或业务数据已停止。
 
 ### System 页面与任务 API
 
-以下接口读取或创建持久请求。
-
-- scan、execute 与 Engine deletion-assessments POST 都需客户端 UUID `request_id`。同用户同 ID 同意图复用 P/C 与 deadline，异意图拒绝。Engine 确认后的复扫及执行按已提交的服务端工作流身份派生。
-- `GET /api/v1/system/admin/cleanup/tasks/:task_id` 核当前入口凭据、`system.cleanup.read` 和 Tenant，无仅创建者可读父的限制。返回 task_id、action、真实 status、闭合冻结 `task`、`observed_at`。`started_at`／`completed_at` 无事实时为 null。`cutoff_at` 与可选 `summary` 取父截止快照中可读的合法回执；无回执省略摘要，迟到另列。GET 无写入。
-- `module_executions` 按[独立授权](#读取与裁决边界)返回安全 Observation、可选 cleanup_admission 和合法 receipt。专业结果向 Owner 按需读取，共享前端按[失效规则](#界面失效与职责)处理。无任意 context、原始 JSON／错误、SQL 或供应商正文。Monitor 跳转独立判权。
-- `GET /api/v1/system/admin/cleanup/history` 分页返回本 Tenant 持久父请求的 tasks、total、page、page_size（默认 1／20，最大 100）。可用单一规范 UUID `parent_execution_id` 精确筛选，按租户与父执行唯一索引，缺失或跨租户返回空页。无子结果、私有统计、limit、Redis TTL 或最近 100 项逻辑。
+System 只展示当前 User、Tenant 和 Permission 可见的父状态、参与范围和已授权摘要。GET 不写状态、不修复、不重试；权限或版本变化清空旧详情。
 
 ### Owner 专业结果读取
 
-十个 Owner 提供 `GET /api/v1/{owner}/cleanup-executions/{execution_id}/result`。经 Gateway 的第一方 unrestricted Tenant User 须同租户、能读该子项、具备本人一次性执行归属和独立 `<owner>.cleanup_result.read`。权限不默认分配，System 后台或 Graph 构建权限不能代读。
+<a id="Owner专业结果读取"></a><a id="owner-专业结果读取"></a>
 
-结果绑定 C、Tenant、attempt 和请求 digest，与可原子效果、回执及终态同事务。响应只给闭合有界统计及稳定错误类别／计数，无结果明示未就绪。未开放逐对象 details 或分页；SQL、路径、凭据、原始错误和专业正文不进入公共投影。Owner 定字段，共享前端处理代际和错误。[保留边界](#3-协调状态与历史保留)。
+Owner 通过精确窄权限读取自己的专业结果。第一方 Tenant User 需 owner read permission，服务身份不能扩大范围。缺少结果、Owner 不可达或响应不闭合时返回固定错误，不返回部分计数或旧缓存。
 
 ### 协调关闭与模块未开始的安全展示
 
@@ -454,136 +401,91 @@ Graph 的 C 未开始只说明这次子执行，G 的关闭、构建、审核、
 
 ## 九、监控与审计
 
-cleanup 必须同时进入 Monitor 和审计体系。
-
 ### 1. Monitor
 
-Monitor 只读授权后的标准执行事实，绑定见[持久协议](#持久队列与完成回执)。历史任意 cleanup_result metadata 不能当回执。`execution_config` 供协调和审计。第一方 Tenant User 需 `monitor.execution.read` 和独立 Owner 裁决，System 父／Meta 子的 `GET /execution-read-scope` 各核 `system.cleanup.read`。Monitor 不复制权限映射。[父子读取边界](#读取与裁决边界)。
+<a id="1-Monitor"></a><a id="1-monitor"></a>
 
-[执行监控规范](tasks/执行监控.md#租户执行诊断)定义安全 DTO、分页及截断，冻结配置、原始 metadata、私有诊断和业务数据不进入通用投影。通用列表无 action／cleanup_mode 筛选，通用投影无 cleanup_summary、cleanup_status、cleanup_result 或 summary。父子树与安全错误按[运行态验收](#十三运行态验收)，领域计数走[Cleanup API](#system-页面与任务-api)。
+Monitor 只读授权后的标准 execution 事实，不能把任意 `cleanup_result` metadata 当回执。通用列表不增加 Cleanup 私有筛选，安全 DTO 不包含原始配置、专业结果或业务数据。[执行监控规范](tasks/执行监控.md#租户执行诊断)
 
 ### 2. 审计
 
-System 审计保存操作者、确认、范围及结论；Monitor 展示授权执行事实。
+<a id="2-审计"></a>
 
-| 事件 | 触发时机 | 关键字段 |
-| --- | --- | --- |
-| `cleanup.scan.created` | scan 请求创建。 | actor、tenant、expected_modules、trigger_type、cause_event、context。 |
-| `cleanup.execute.created` | execute 请求创建。 | actor、tenant、based_on_scan、cleanup_mode、expected_modules、context。 |
-| `cleanup.execute.confirmed` | execute 的显式确认校验通过；规则见[scan 与 execute](#六scan-与-execute)。 | actor、based_on_scan、risk_level、cleanup_mode、external_artifact_policy、确认时间、是否提供确认文本、影响摘要。 |
-| `cleanup.completed` | cleanup 父 execution 完成。 | task_id、execution_id、status、summary。 |
-| `cleanup.failed` | cleanup 父 execution 失败或部分失败。 | task_id、execution_id、failed_modules、errors。 |
-
-手动 actor 为当前 User；事件或定时审计 actor 为 system，另记 cause_event 或 schedule。该审计归因不替代[执行授权](#cleanup执行授权)的可信源 User。[历史保留](#3-协调状态与历史保留)。
+审计保存操作者、Tenant、scope、cause、based_on_scan、确认、父／子 execution、终态和失败模块。至少保留 `cleanup.scan.created`、`cleanup.execute.created`、`cleanup.execute.confirmed`、`cleanup.completed`、`cleanup.failed`。审计归因不替代执行授权。
 
 ### 3. 协调状态与历史保留
 
-详情和历史取持久请求、父截止快照、execution 及 Owner 结果。请求、回执、专业结果及待核清事实首期不自动物理删，保留身份及证据引用；概览 180 天评估、事件和审计各循其规范。TTL、终态或删记录均不证明已停止。
+<a id="3-协调状态与历史保留"></a>
 
-获准的一次性旧记录清理先验精确引用、活动运行体、Redis 和外部未决效果。旧记录不导入、不触发重试，新旧消费者不并行。[实际迁移状态](#十四迁移状态)。
+请求、回执、专业结果和待核清事实首期不自动物理删除。概览、事件和审计遵循各自留存规范。历史清理须先核活动运行、Redis、外部未决效果和精确引用，不导入旧记录、不触发重试。
 
 ## 十、生命周期事件
 
-事件只带中性身份和上下文。一般事件可触发 scan 或幂等失效并留日志；需风险评估、确认或跨模块审计时走持久 Cleanup，高风险删除须显式确认。
+事件只带中性身份和上下文。事件可触发幂等 scan 或失效记录，高风险删除必须进入持久 Cleanup 并显式确认。
 
-| 事件 | 发布方 | 处理 |
-| --- | --- | --- |
-| engine deleting／disabled | System | disabled 退出正常消费；删除沿下节。保留用户定义，可重绑或禁用；登记的派生产物按 Owner 回收。 |
-| tenant deleted | System | 按历史 `tenant_id` 归属、协调和审计，领域范围见[各 Owner](#三职责边界)。closed Tenant 或无可信 User 时按[执行授权](#cleanup执行授权)阻断。 |
-| item deleted | Meta 或 item owner | 有审计价值的 artifact state 置 `missing_source` 并从活跃查询隐藏，纯缓存按策略清理。 |
-| source facts changed | Meta | 比 source_version，将受影响状态记 `outdated`，查询及执行惰性复核。 |
-| config version changed | 配置 owner | 按产物类型比 config_version，标记或扫描，不因来源或配置变化直接物理删除。 |
+| 事件 | 处理 |
+| --- | --- |
+| `engine.deleting/disabled` | 冻结新绑定和执行，Owner 评估、禁用或回收本域产物。 |
+| `tenant.deleted` | 按历史 Tenant 归属清理，closed Tenant 或无可信 User 阻断。 |
+| `item.deleted` | 产物标记 `missing_source` 并从活跃查询隐藏，缓存按 Owner 策略清理。 |
+| `source facts changed` | 比 source version，标记 `outdated`，不直接物理删除。 |
+| `config version changed` | 比 config version，标记或复扫，不伪装为来源删除。 |
 
 ### Engine 删除工作流
 
-Manager 将 active Engine 即将失效的索引纳入精确删除 scan，限 `cause_event=engine.deleting` 且上下文匹配。普通 scan 不扩大至 active 存储 Engine，active execute 拒绝。deleting 后复扫同一库存须得到同摘要；变化或证据不全阻断。
+<a id="Engine删除工作流"></a><a id="engine-删除工作流"></a>
 
-Engine 删除必须遵循单一的两阶段顺序：
+唯一顺序：
 
 ```text
-active / disabled
-→ 只读影响评估 scan（Engine 仍保持原生命周期）
-→ 用户确认评估结果
-→ deleting（冻结新绑定和新执行，但保留连接和凭据）
-→ 权威复扫并比较 impact digest
-→ cleanup execute
-→ cleanup 全部成功
-→ 转为 deleted 墓碑、清除敏感连接信息并发布 engine.deleted
+active/disabled → 只读影响 scan → 用户确认 → deleting
+→ 权威复扫并比对 digest → cleanup execute → 全部成功 → deleted 墓碑
 ```
 
-1. **预评估与确认。** scan 只读且有有效期，绑定 Tenant、Engine 和[严格参与范围](#executor-参与范围)。确认须当前 `system.engine.delete`、版本与引擎名称，[删除入口](../../system/docs/tables/engines表.md#删除引擎)规定细则，通用 `CONFIRM` 不能替代。
-2. **冻结与复扫。** 原子置 deleting，Owner 新建、改绑、更新及执行重核 active。权威 scan 和 execute 都用冻结的 `context.engine_id`，按即将失效处理。动作须符合[严格回执判据](#状态与通过判定)。新增影响、摘要变更或必选模块不可用即暂停。
-3. **失效与续办。** 失败保留 deleting、连接、原 scan／execute ID 及错误。启动只续有 scan ID 的流程；有 execute ID 就跟原任务。失败、部分或超时不重跑，无 scan 不补建，通用 execute 不接替。重复 DELETE 409，独立重试入口仍缺。[引擎删除说明](../../system/docs/tables/engines表.md#删除引擎)。
-4. **外部产物放弃。** 仅外部引擎不可达且有登记产物时，当前有 `system.engine.delete` 的 Tenant User 可在原确认选 `external_artifact_policy=abandon`。Owner 记录 abandoned_external、外部 schema/object、最后错误、时刻及操作者，退出自动候选，物理对象仍可能在，由 DBA／外部管理员处理。System 只传中性 context。
-5. **墓碑、恢复与重绑。** 保留永久 ID、Tenant、类型及地址键，deleted 不占地址。新实例按当前地址冲突规则登记新 ID；同一引擎显式恢复原 ID，核权限、版本与连接，换址须确认，冲突 409。Owner 原子重绑并审计，System 不猜名称或映射 ID。恢复不激活旧配置或授数据权，执行仍核生命周期、连通性、能力、授权及 Owner 状态。[身份契约](../concepts/addp引擎体系图.md#engine-instance-身份与生命周期) · [地址规范化](addp引擎插件接口规范.md#二基础接口)。
+scan 只读、有期限、绑定 Tenant／Engine／User 和必选 Owner。进入 deleting 后冻结新绑定、改绑、更新和执行，但保留连接与凭据供回收。摘要变化、必选 Owner 不可用、外部未决或清理失败均保留 deleting，不自动重试。deleted 保留永久 ID、Tenant、类型和审计，不占地址；新实例使用新 ID，显式恢复原 ID 必须核权限、版本、连接、确认和地址冲突。[引擎身份契约](../concepts/addp引擎体系图.md#engine-instance-身份与生命周期)
 
 ### Standard 被引用资源删除工作流
 
-Domain、Element、Metric 由 Standard 直接协调 Model 引用屏障，不走 System Cleanup。DimensionHierarchy 属 Model 本地聚合。
-
-```text
-active
-→ deleting
-→ Model 冻结引用屏障并权威扫描
-→ 有引用：Standard 恢复 active，Model 恢复 open，返回 409
-→ 无引用：Standard 硬删除，Model 屏障终止为 deleted
-```
-
-新增引用与冻结同锁 `(tenant_id, resource_type, resource_id)`。冻结前已提交引用进入权威复扫，冻结后拒绝。只允许用户先解引用，无级联清理。不能用一次 HTTP 查询、等待、跨 Schema 外键或 Standard 读 Model 私表替代。
+Standard Domain／Element／Metric 由 Standard 协调 Model 引用屏障。冻结 `(tenant_id, resource_type, resource_id)` 后，存在引用返回 409 并恢复，只有无引用才硬删除。不能以一次 HTTP 查询、跨 schema 外键或读取私表替代权威屏障。
 
 ## 十一、与任务体系的关系
 
-scan 和 execute 分别写入 `common.task_executions`，execute 通过 `based_on_scan` 与冻结执行输入关联 scan，供监控、审计与排障。Cleanup 只作为系统运维执行；不登记 TaskProvider capability，不出现在 Orchestrator 任务选择或编排中。
+<a id="十一与任务体系的关系"></a>
+
+scan 和 execute 写入 `common.task_executions`，execute 以 `based_on_scan` 关联冻结输入，供监控、审计和排障。Cleanup 不声明 TaskProvider capability，不进入 Orchestrator 选择或业务编排。
 
 ## 十二、禁止规则
 
-- 私表、物理产物由本域拥有者处理，按登记状态、`storage_ref` 或 Owner repository 定位。Common 不定义各域表、bucket、prefix 或产物类型。
-- 保持[只读评估与显式确认](#六scan-与-execute)，真实失败不得写成清理完成。
-- 只走[持久队列](#持久队列与完成回执)，运维 execution 与 System 审计均保留。
+- 不跨 Owner 操作私表、对象、bucket、prefix 或物理产物。
+- 不把失败、unknown、超时、取消、清理失败或页面显示写成完成。
+- 不用列表遗漏、旧缓存、TTL、容器退出、lease 失效或 deployment down 证明外部效果已停止。
+- 不自动扩大 scope、不重发未知外部操作、不借用其他 Owner 的证据。
 
 ## 十三、运行态验收
 
-按[Owner 门禁](testing/Owner补充门禁.md#graphcleanup-执行管理最小验证矩阵)和[标准测试入口](addp测试与验收规范.md#三标准入口)确认固定源码、实际覆盖、失败与清理。新 Hosted 单独确认身份、预算及退出，未执行、失败和跳过分列。
+<a id="十三运行态验收"></a>
 
-`cleanup-execution` 已登记十 Owner 的 scan／execute 逻辑回执矩阵、他人拒绝、GET 零写和浏览器取证，也保留 Meta-only scan 与 execute 配对拒绝。完整真实 Hosted 结果仍见[迁移状态](#十四迁移状态)，原生效果走独立场景。下表是待补齐的基础链路，其中的 scan 断言不覆盖完整 execute、全 Owner 实际效果或 Engine／Tenant 删除。[T4 隔离规范](testing/T4-Online验收规范.md) · [Graph 与 Cleanup 专项](testing/T4-Online验收规范.md#graph-与-cleanup-执行生命周期专项)。
+按 [Owner 补充门禁](testing/Owner补充门禁.md#graphcleanup-执行管理最小验证矩阵)、[T4 Online 验收](testing/T4-Online验收规范.md)和各 Owner 专项核对固定源码、真实 Run／Job、身份、预算、错误、回执和清理。T1／PG／浏览器／Hosted 分层，未执行、取消、跳过、失败和证据不完整均单列。
 
-**准入。** 按[T4 专用环境](testing/T4-Online验收规范.md#专用环境)隔离 Gateway、System、Meta、Monitor 及依赖，核构建身份、`/health/live`、`/health/ready` 及实际拓扑。Tenant、Run ID、凭据、证据目录、数据库和锁走标准入口。平台拒绝只用合法夹具，缺条件记录未覆盖或环境失败。[拓扑与身份](testing/T4-Online验收规范.md#开关身份与拓扑预检) · [数据与清理](testing/T4-Online验收规范.md#数据超时与清理)。
-
-| 断言 | 入口及通过判据 |
-| --- | --- |
-| 身份拒绝 | `POST /api/v1/system/admin/cleanup/scan` 对 Platform 返回 403，核 `Accept-Language: zh-cn` 和 `en`。另核缺权限及跨 Tenant 读取，Tenant 只取 AuthContext。 |
-| Meta scan | 持 `system.cleanup.execute` 的 User 提交 `{"request_id":"<本次受理 UUID>","scope":["meta"]}`。持 `system.cleanup.read` 有界轮询 `GET /api/v1/system/admin/cleanup/tasks/{task_id}`，核父 success、真实 Meta 子与合法回执、`task.execution_id`、`task.expected_modules=["meta"]`、请求和父子绑定。部分或混合结果按[状态判定](#状态与通过判定)。 |
-| 专业结果 | 当前 User 另有 `meta.cleanup_result.read` 时走 Owner GET 核计数。缺专业权限须拒专业读取，已获准的公共读取仍可用。 |
-| 审计 | 以 `audit.tenant_event.read` 查 `GET /api/v1/system/tenant/audit/events?entity_type=cleanup_task&entity_id={task_id}`，核 `cleanup.scan.created` 及与终态对应的 `cleanup.completed`／`cleanup.failed`。缺权限或证据单列。 |
-| Monitor 树 | 以 `monitor.execution.read` 和[独立 Owner 裁决](tasks/执行监控.md#租户执行诊断)查 `GET /api/v1/monitor/executions/by-execution-id/{execution_id}/tree`。分别核 System cleanup 父、Meta cleanup_executor 子的身份及范围。 |
-
-权限失败或业务冲突不自动重试，所有退出均按 Owner 核零残留。历史保留或随独占部署销毁，不直接删除历史凑零。按[T4 报告](testing/T4-Online验收规范.md#报告)绑定源码、Run ID、身份、断言、失败与清理，无 Token、Secret 或敏感响应；清理失败仍判失败。HTTP 200、页面显示、夹具登记或部署销毁只证明各自事实。
-
-Engine 重试与启动续办另核原任务、首败、Owner 结果及最终墓碑，独立重试入口仍缺。重新登记、墓碑恢复与重绑按[标准入口](addp测试与验收规范.md#三标准入口)分别查永久 ID、地址冲突、权限、版本、确认、事务、审计及实际运行，数据库约束与跨模块效果分验。
-
-已登记 suite 的标准命令形式：
-
-```bash
-: "${ONLINE_SUITE:?须选择已登记且实际覆盖上述断言的 suite}"
-make test-online ONLINE_SUITE="$ONLINE_SUITE"
-```
+最小矩阵包含：Platform 与跨 Tenant 403、Meta-only scan 与 execute 配对拒绝、父／子 execution 绑定、Owner 专业 GET 权限、审计事件、Monitor 树安全投影、真实零残留和 Engine 删除墓碑。HTTP 200、页面显示、夹具登记或部署销毁只证明各自事实。
 
 ## 十四、迁移状态
 
-以下仅说明接线及已取得证据，固定源码、实际 Job、首败和未验项见[执行管理专题](../plan/ADDP任务执行管理统一收口专题.md)。历史 Tenant 生产准入仍阻断，[领域规则](#三职责边界)保留。
+<a id="十四迁移状态"></a>
 
-| 范围 | 当前证据及缺口 |
+| 范围 | 结论与缺口 |
 | --- | --- |
-| 持久执行、授权与 System 协调 | 十 Owner 接线，Common／System Cleanup／IAM 有固定 T1／PG。子矩阵与整套切换仍待验。 |
-| Graph | 持久取消、准入、待核清和 Cleanup 三阶段已接，Common／Graph PG 有证据。受控故障 runner 已登记，无完整 Hosted 通过；Provider 缺证仍阻断，高级恢复暂缓。 |
-| Meta | 公共 runner 取代旧 Redis 及隐式索引清理。Go／PG 核精确 Engine、原用户撤权与回滚。 |
-| Manager、Transfer | T1／PG 覆盖末端事务、unknown 不重发及迟到阻断。Manager 成功、对象 unknown、索引 unknown 及 Transfer 三个原生 case 各有 Hosted；Manager 迟到 writer 仅 Runner 准备。 |
-| Asset、Develop、Model、Quality、Service、Standard | 公共 runner 与私有结果已接，旧 Redis 消费已移除；全 Owner 物理效果未验。 |
-| 公共与专业读取 | 十 Owner 窄 GET、独立权限与 Swagger 已接。Manager／Transfer 部分原生 case 已验专业读取。System／Monitor 共享展示有单元和 Monitor PG 证据，受控浏览器仅部分，完整 Gateway／消费矩阵待补。 |
-| 旧记录 | 原获准的一次性清理仅做部分只读盘点，尚未删除。实际运行体、Redis 和外部未决效果待核。 |
+| 持久执行、授权和 System 协调 | 十 Owner 接线及 Common／System T1／PG 已有证据，整套切换仍待验。 |
+| Graph | 三阶段准入、取消和待核清已接，完整 Hosted 仍待验，Provider 缺证继续阻断。 |
+| Meta | 公共 runner 覆盖精确 Engine、原用户撤权和回滚，专业 Hosted 另列。 |
+| Manager、Transfer | T1／PG 覆盖事务、unknown 不重发和迟到阻断，部分原生 Hosted 已有结果；迟到 writer 仍待验。 |
+| 其他 Owner | 公共 runner 与窄结果读取已接，全部物理效果未完成统一 Hosted 矩阵。 |
+| 旧记录 | 获准的一次性清理只做部分盘点，活动运行体、Redis 和外部未决效果仍待核。 |
 
 ## 十五、已确认决策
 
-- [来源失效及配置变化](#十生命周期事件)、[Engine 影响](#engine-删除影响模型)和[删除流程](#engine-删除工作流)维护保留、禁用、物理清理及[重新登记与恢复](../concepts/addp引擎体系图.md#engine-instance-身份与生命周期)。
-- [各 Owner](#三职责边界)中可直查 [Standard 文档](#standard)、[Manager 索引与 GLB](#4-manager)、[Transfer Capture](#transfer)。[执行授权](#cleanup执行授权)维护 Tenant 准入、原用户与远端效果。
-- [队列与回执](#持久队列与完成回执)、[审计](#2-审计)记录受理到收尾。重开执行、历史 Tenant 治理和新 Hosted 各须单独确认。
+<a id="十五已确认决策"></a>
+
+- Engine 删除保留、禁用、物理清理、墓碑恢复和重新登记各自独立，地址冲突和权限不足返回固定错误。
+- Owner 负责本域资源和专业回执，System 负责持久请求、父子协调和审计，Common 不保存第二套 Cleanup 结果。
+- 队列、回执、审计、历史留存和 Hosted 验收必须分别取证。新执行、重开历史和高风险删除不自动进行。
