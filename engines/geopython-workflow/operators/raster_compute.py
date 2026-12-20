@@ -2082,25 +2082,48 @@ class _RasterStatistics:
     value_sum: Fraction = Fraction(0)
     squares: Fraction = Fraction(0)
 
-    def add(self, values, total):
+    def add(self, values, total, *, weighted=None, weights=None):
         self.total += total
         n = int(values.size)
         if not n:
             return
         self.count += n
-        low, high = float(values.min()), float(values.max())
+        # Keep extrema in the original reduction order, including signed zero.
+        low = high = float(values[0])
+        if n > 1:
+            low, high = float(values.min()), float(values.max())
         self.minimum = min(self.minimum, low)
         self.maximum = max(self.maximum, high)
+        if n == 1:
+            value = Fraction.from_float(low)
+            self.value_sum += value
+            self.squares += value * value
+            if weighted is not None:
+                weighted.add(values, weights)
+            return
+
         # Bound every partial sum of squares before using the native integer path.
-        if (max(abs(low), abs(high)) <= math.isqrt((2**63 - 1) // n)
-                and np.equal(values, np.trunc(values)).all()):
+        native = (max(abs(low), abs(high)) <= math.isqrt((2**63 - 1) // n)
+                  and np.equal(values, np.trunc(values)).all())
+        if native:
             integers = values.astype(np.int64)
             self.value_sum += int(integers.sum())
             self.squares += int(integers @ integers)
-        else:
-            units, shift = _dyadic_units(values)
-            self.value_sum += Fraction(sum(units.flat), 1 << shift)
-            self.squares += Fraction(sum(x * x for x in units.flat), 1 << (2 * shift))
+            if weighted is None:
+                return
+
+        # Limit Python integer buffers, sharing one exact encoding per batch.
+        batch = 32768
+        for start in range(0, n, batch):
+            part = slice(start, start + batch)
+            if native:
+                units, shift = integers[part].astype(object), 0
+            else:
+                units, shift = _dyadic_units(values[part])
+                self.value_sum += Fraction(sum(units.flat), 1 << shift)
+                self.squares += Fraction(units @ units, 1 << (2 * shift))
+            if weighted is not None:
+                weighted.add(values[part], weights[part], encoded=(units, shift))
 
     def moments(self, error):
         if not self.count:
@@ -2239,16 +2262,27 @@ class _ZoneWeights:
     include_stddev: bool = False
     squares: Fraction = Fraction(0)
 
-    def add(self, values, weights):
+    def add(self, values, weights, *, encoded=None):
         if not values.size:
             return
+        if values.size == 1:
+            value = Fraction.from_float(float(values[0]))
+            mass = Fraction.from_float(float(weights[0]))
+            self.all_one = self.all_one and mass == 1
+            self.mass += mass
+            product = value * mass
+            self.total += product
+            if self.include_stddev:
+                self.squares += value * product
+            return
         self.all_one = self.all_one and bool(np.all(weights == 1.))
-        values_units, value_shift = _dyadic_units(values)
+        values_units, value_shift = encoded or _dyadic_units(values)
         weight_units, weight_shift = _dyadic_units(weights)
         self.mass += Fraction(sum(weight_units.flat), 1 << weight_shift)
-        self.total += Fraction(sum((values_units * weight_units).flat), 1 << (value_shift + weight_shift))
+        products = values_units * weight_units
+        self.total += Fraction(sum(products.flat), 1 << (value_shift + weight_shift))
         if self.include_stddev:
-            self.squares += Fraction(sum((values_units ** 2 * weight_units).flat),
+            self.squares += Fraction(values_units @ products,
                                      1 << (2 * value_shift + weight_shift))
 
     def summary(self, original, *, error=_zonal_weight_error):
@@ -2413,21 +2447,30 @@ def raster_zonal_statistics(input_raster, zones_raster, band, zones_band, percen
             height, width = arrays[0].shape
             _, _, values, valid = next(_blocks(dataset, [band], window=(x, y, width, height), native=True))
             selected_valid = valid[0][masks[0]]
-            selected_values = values[0][masks[0]].astype(np.float64)
+            selected_values = values[0][masks[0]].astype(np.float64, copy=False)
             if weighted:
                 mass_values = _zonal_weight_block(weights_source, weights_band, (x, y, width, height),
                                                   masks[0] & valid[0], _zonal_weight_error)
-                selected_weights = mass_values[masks[0]].astype(np.float64)
+                selected_weights = mass_values[masks[0]].astype(np.float64, copy=False)
             # Sort once per block; never scan the full block once per classification.
+            complete = selected_valid.all()
             order = np.argsort(classes, kind='stable')
-            codes, starts, counts = np.unique(classes[order], return_index=True, return_counts=True)
-            for code, start, count in zip(codes, starts, counts):
-                group = order[start:start + count]
-                statistics.setdefault(int(code), _RasterStatistics()).add(
-                    selected_values[group][selected_valid[group]], int(count))
+            ordered = classes[order]
+            # Compare adjacent Int64 codes directly, including both signed limits.
+            boundaries = np.flatnonzero(ordered[1:] != ordered[:-1]) + 1
+            for start, stop in pairwise(np.concatenate(([0], boundaries, [order.size]))):
+                if start == stop:
+                    continue
+                code = int(ordered[start])
+                group = order[start:stop]
+                members = group if complete else group[selected_valid[group]]
+                stats = statistics.setdefault(code, _RasterStatistics())
                 if weighted:
-                    weighted_statistics.setdefault(int(code), _ZoneWeights(include_stddev=include_weighted_stddev)).add(
-                        selected_values[group][selected_valid[group]], selected_weights[group][selected_valid[group]])
+                    accumulator = weighted_statistics.setdefault(code, _ZoneWeights(include_stddev=include_weighted_stddev))
+                    stats.add(selected_values[members], len(group), weighted=accumulator, weights=selected_weights[members])
+                else:
+                    stats.add(selected_values[members], len(group))
+            del ordered  # Release the sorted codes before the next block or percentile buffer.
             if runs is not None:
                 records = np.empty(int(selected_valid.sum()), dtype=_ZONAL_PERCENTILE_DTYPE)
                 records['zone'] = classes[selected_valid]
