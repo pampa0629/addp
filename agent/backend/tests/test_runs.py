@@ -215,6 +215,7 @@ class AgentRunLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resumed.status, "running")
 
     async def test_retry_reuses_failed_agent_run(self):
+        from services.runtime import current_runtime_instance_id
         from models.run import AgentRun
 
         run = AgentRun(
@@ -223,7 +224,8 @@ class AgentRunLifecycleTests(unittest.IsolatedAsyncioTestCase):
             tenant_id=5,
             initial_protocol_run_id="initial-1",
             status="failed",
-            checkpoint={"schema": "addp.agent-checkpoint/v1", "submitted_message_id": "user-message-1"},
+            checkpoint={"schema": "addp.agent-checkpoint/v1", "submitted_message_id": "user-message-1",
+                        "runtime_instance_id": "old-process"},
             error_source="client",
             error_code="client_disconnected",
             error_message="断线",
@@ -240,6 +242,8 @@ class AgentRunLifecycleTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertIs(retried, run)
+        self.assertEqual(run.checkpoint["submitted_message_id"], "user-message-1")
+        self.assertEqual(run.checkpoint["runtime_instance_id"], current_runtime_instance_id())
         self.assertEqual(run.status, "running")
         self.assertIsNone(run.error_source)
         self.assertIsNone(run.error_code)

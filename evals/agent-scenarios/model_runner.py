@@ -180,7 +180,7 @@ async def run_case(name, tenant_id, model, *, summary_model=None, timeout=180):
     from model_cases import case_fixture, transfer_facts
     from services.drafts import DRAFT_INSPECT, build_draft_explanation
     from protocol.a2ui import transfer_config_check_presentation
-    from agents.context import build_context_window
+    from agents.context import SUMMARY_CHAR_LIMIT, build_context_window
     from utils.summary import _build_summary_prompt
 
     scenario = load_scenario(Path(__file__).with_name(name))
@@ -196,34 +196,12 @@ async def run_case(name, tenant_id, model, *, summary_model=None, timeout=180):
     error_code = None
     draft_reads = []
     snapshot = fixture['snapshot']
-    snapshots = {s['reference']:s for s in [snapshot, fixture.get('other_snapshot')] if s}
+    snapshots = {s['reference']:s for s in [fixture.get('other_snapshot'), snapshot] if s}
     prompt = scenario['prompt']
     if name == 'model-transfer-precheck':
         prompt += '\n已确认一文档一行，members整体保留为json，目标覆盖策略已选择。完整原参数：\n'
         prompt += json.dumps(transfer_facts()[3], ensure_ascii=False)
-    session_summary = fixture.get('summary')
-    summary_semantics_valid = True
-    if fixture.get('summary_messages') is not None:
-        if summary_model is None:
-            summary_semantics_valid = False
-        else:
-            complete_messages = [SimpleNamespace(**message) for message in fixture['summary_messages']
-                                 if message.get('is_complete', True)]
-            summary_prompt, _ = _build_summary_prompt(
-                complete_messages, fixture.get('summary_existing') or '（无）'
-            )
-            try:
-                summary_response = await summary_model.ainvoke([HumanMessage(content=summary_prompt)])
-                session_summary = str(summary_response.content or '').strip()[:2000]
-                summary_semantics_valid = bool(session_summary) and all(
-                    fact in session_summary for fact in fixture.get('summary_required_facts', [])
-                ) and not any(
-                    fact in session_summary for fact in fixture.get('summary_forbidden_facts', [])
-                )
-            except Exception:
-                summary_semantics_valid = False
-    history, session_summary, _ = build_context_window(
-        [*fixture['history'], {'role': 'user', 'content': prompt}], session_summary)
+    summary_semantics_valid = fixture.get('summary_messages') is None
 
     async def draft_reader(reference):
         draft_reads.append(reference)
@@ -237,7 +215,23 @@ async def run_case(name, tenant_id, model, *, summary_model=None, timeout=180):
         raise RuntimeError('model_owner_network_blocked')
 
     async def collect():
-        nonlocal first_text_ms
+        nonlocal first_text_ms, summary_semantics_valid
+        session_summary = fixture.get('summary')
+        if fixture.get('summary_messages') is not None:
+            if summary_model is None:
+                raise ValueError('summary_model_required')
+            complete_messages = [SimpleNamespace(**message) for message in fixture['summary_messages']
+                                 if message.get('is_complete', True)]
+            summary_prompt, _ = _build_summary_prompt(
+                complete_messages, fixture.get('summary_existing') or '（无）'
+            )
+            summary_response = await summary_model.ainvoke([HumanMessage(content=summary_prompt)])
+            session_summary = str(summary_response.content or '').strip()[:SUMMARY_CHAR_LIMIT]
+            summary_semantics_valid = bool(session_summary) and all(
+                fact in session_summary for fact in fixture['summary_required_facts']
+            ) and not any(fact in session_summary for fact in fixture['summary_forbidden_facts'])
+        history, session_summary, _ = build_context_window(
+            [*fixture['history'], {'role': 'user', 'content': prompt}], session_summary)
         async with aclosing(stream_agent_response(
             messages=history, session_summary=session_summary, user_id=1, tenant_id=tenant_id,
             token='synthetic-no-user-access', agent_run_id=str(uuid.uuid4()),

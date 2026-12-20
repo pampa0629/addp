@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from agents.checkpoint import confirm_selection, new_checkpoint, normalize_checkpoint, validate_checkpoint_size
 from agents.platform_conditions import CREATE_TOOL
+from i18n import run_error_message
 from services.drafts import read_review_draft
 from models.interaction import Interaction
 from models.run import AgentRun
@@ -250,7 +251,7 @@ async def reconcile_orphaned_agent_runs(db: AsyncSession, *, runtime_instance_id
         run.status = "failed"
         run.error_source = "runtime"
         run.error_code = "runtime_process_lost"
-        run.error_message = "Agent 进程异常退出，运行未自动恢复"
+        run.error_message = run_error_message("zh-cn", run.error_code)
         run.completed_at = datetime.now(timezone.utc)
         run.checkpoint = checkpoint
         await append_run_event(
@@ -268,7 +269,7 @@ async def reconcile_orphaned_agent_runs(db: AsyncSession, *, runtime_instance_id
             protocol_invocation_id=run.initial_protocol_run_id,
             event_payload={
                 "type": "RUN_ERROR",
-                "message": "Agent 进程异常退出，运行未自动恢复",
+                "message": run.error_message,
                 "code": "runtime_process_lost",
             },
         )

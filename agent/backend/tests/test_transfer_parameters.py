@@ -21,7 +21,7 @@ class ExplicitTransferParameterTests(unittest.TestCase):
             {'path': ['entriedOutdoors', 'id'], 'target': 'entried_id'},
             {'path': ['unknown.dotted'], 'target': 'unknown'},
         ]}
-        source = {'fields': [
+        source = {'fact_tool': 'resource.facts.get', 'fields': [
             {'name': 'career.topn', 'path': ['career', 'topn']},
             {'name': 'entriedOutdoors.id', 'path': ['entriedOutdoors', 'id']},
         ]}
@@ -30,6 +30,21 @@ class ExplicitTransferParameterTests(unittest.TestCase):
         self.assertEqual(normalized['fields'][1]['path'], ['entriedOutdoors', 'id'])
         self.assertEqual(normalized['fields'][2]['path'], ['unknown.dotted'])
         self.assertEqual(arguments['fields'][0]['path'], ['career.topn'])
+
+    def test_nested_grain_requires_one_matching_formal_path(self):
+        arguments = {'fields': [{'path': ['a.b']}, {'path': [['a.b']]}],
+                     'row_grain': {'mode': 'array_element', 'path': ['a.b']}}
+        field = {'name': 'a.b', 'path': ['a', 'b']}
+        fact = {'fact_tool': 'resource.facts.get', 'fields': [field]}
+        result = canonicalize_build_field_paths(arguments, fact)
+        self.assertEqual(result['row_grain']['path'], ['a', 'b'])
+        self.assertEqual(result['fields'][1], arguments['fields'][1])
+        self.assertEqual(arguments['row_grain']['path'], ['a.b'])
+        for fields in ([field, field], [field, {'name': 'a.b'}], [{**field, 'path': ['a.b']}],
+                       [{**field, 'path': ['a', 'other']}], [{**field, 'path': ['a', '']}], None):
+            with self.subTest(fields=fields):
+                self.assertEqual(canonicalize_build_field_paths(arguments, {**fact, 'fields': fields}), arguments)
+        self.assertEqual(canonicalize_build_field_paths(arguments, {'fields': [field]}), arguments)
 
     def test_unique_complete_request_without_nested_recovery(self):
         arguments = platform_fixture()[3]
@@ -65,21 +80,41 @@ class TransferParameterRuntimeTests(unittest.IsolatedAsyncioTestCase):
         locator = self.choices['source_locator']
         self.h.checkpoint['observed']['resources'][locator]['fields'] = [
             {'name': 'career.topn', 'path': ['career', 'topn'], 'type': 'array'},
+            {'name': 'entriedOutdoors', 'path': ['entriedOutdoors'], 'type': 'array'},
             {'name': 'entriedOutdoors.id', 'path': ['entriedOutdoors', 'id'], 'type': 'string'},
+            {'name': 'entriedOutdoors.title', 'path': ['entriedOutdoors', 'title'], 'type': 'string'},
         ]
         self.choices['fields'] = [
             {'path': ['career.topn'], 'target': 'career_topn'},
             {'path': ['entriedOutdoors', 'id'], 'target': 'entried_id'},
+            {'path': ['entriedOutdoors.title'], 'target': 'entried_title'},
         ]
         self.choices['row_grain'] = {'mode': 'array_element', 'path': ['entriedOutdoors']}
+        expected = copy.deepcopy(self.choices)
+        expected['fields'][0]['path'] = ['career', 'topn']
+        expected['fields'][2]['path'] = ['entriedOutdoors', 'title']
+        config = self.h.arguments['config']
+        config['target']['name'] = expected['target']['name']
+        config['source']['query']['statement'] = json.dumps({'aggregate': 'events', 'pipeline': [
+            {'$unwind': '$entriedOutdoors'},
+            {'$project': {'_id': 0, 'field_0': '$career.topn', 'field_1': '$entriedOutdoors.id',
+                          'field_2': '$entriedOutdoors.title'}},
+        ]})
+        config['transforms'][0]['fields'] = [
+            {'source': f'field_{i}', 'target': choice['target'], 'target_type': 'string' if i else 'json'}
+            for i, choice in enumerate(expected['fields'])
+        ]
         events, _ = await self.h.run_factory([
             Message(role='assistant', tool_calls=[self.build_call()]),
-            Message(role='assistant', content='已完成草稿构建。'),
-        ], allowed=['platform.capability.context', BUILD_TOOL, CHECK_TOOL, CREATE_TOOL])
-        build = next(request for request in self.h.requests if request[1] == '/api/v1/transfer/task-config-drafts')
-        self.assertEqual(build[2]['json']['fields'][0]['path'], ['career', 'topn'])
-        self.assertEqual(build[2]['json']['fields'][1]['path'], ['entriedOutdoors', 'id'])
+            Message(role='assistant', tool_calls=[_call(CHECK_TOOL, copy.deepcopy(self.h.arguments))]),
+        ], allowed=self.allowed, user_request='仅构建和预检，不创建、不运行。')
+        builds = [r[2]['json'] for r in self.h.requests if r[1] == '/api/v1/transfer/task-config-drafts']
+        starts = [e.payload['args'] for e in events if e.kind == 'tool_start' and e.payload['tool_name'] == BUILD_TOOL]
+        self.assertEqual(builds, [expected])
+        self.assertEqual(starts, builds)
+        self.assertEqual([r[2]['json']['config'] for r in self.owner_checks()], [config])
         self.assertFalse(any(event.kind == 'run_failed' for event in events))
+        self.assertEqual(self.h.writes(), [])
 
     async def test_constructed_arguments_remain_exact_and_audited(self):
         for present in (False,True):

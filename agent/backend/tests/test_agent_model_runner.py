@@ -197,6 +197,19 @@ class ModelRunnerTests(unittest.IsolatedAsyncioTestCase):
         summary_model.ainvoke.assert_awaited_once()
         self.assertNotIn('CANCELLED_SECRET', summary_model.ainvoke.await_args.args[0][0].content)
 
+    async def test_lost_negation_fails_even_when_draft_selection_is_correct(self):
+        name = 'model-historical-summary-semantics'
+        fixture = case_fixture(name)
+        client = _InferenceFixture([route(draft_action='inspect', draft_ref=fixture['snapshot']['reference'],
+                                          draft_explanation=fixture['expected_scope'])])
+        summary_model = SimpleNamespace(ainvoke=AsyncMock(return_value=SimpleNamespace(
+            content='当前目标是创建并运行 member_migration_v1。'
+        )))
+        sample = await model_runner.run_case(name, 1, _model(client), summary_model=summary_model)
+        self.assertTrue(sample['assertions']['historical_read_only'])
+        self.assertFalse(sample['assertions']['summary_semantics_valid'])
+        self.assertEqual(sample['status'], 'failed')
+
     async def test_old_transfer_summary_does_not_prevent_current_readonly_skill(self):
         client = _InferenceFixture([
             route('workflow-analysis'),

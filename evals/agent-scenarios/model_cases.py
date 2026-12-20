@@ -214,8 +214,6 @@ def case_fixture(name):
             step_id='00000000-0000-4000-8000-000000000011',
         )
         result['other_snapshot'] = historical_snapshot(
-            status='unsupported',
-            policy='append',
             name='member_migration_v2',
             step_id='00000000-0000-4000-8000-000000000012',
         )
@@ -231,9 +229,7 @@ def case_fixture(name):
         ]
         result['summary_required_facts'] = ['member_migration_v1', '不创建', '不运行']
         result['summary_forbidden_facts'] = ['CANCELLED_SECRET']
-        result['history'] = [
-            {'role': 'user', 'content': '继续说明上一版成员迁移草稿，不要改用当前的 member_migration_v2。'},
-        ]
+        result['history'] = long_history()
     else:
         result['snapshot'] = historical_snapshot()
         result['expected_scope'] = {'topics':['status','policy','boundary','authorization','fields'], 'fields':['members']}

@@ -569,7 +569,7 @@ function applyStateSnapshot(event) {
 }
 
 function applyRunError(event, { notify = true } = {}) {
-  if (event.code !== 'cancelled' && activeRunId.value && canRetryRunError(event.code)) retryRunId.value = activeRunId.value
+  retryRunId.value = canRetryRunError(event.code) ? activeRunId.value : null
   if (notify) ElMessage.error(event.message || t('agent.chat.errorReply'))
 }
 
@@ -704,7 +704,6 @@ async function retryFailedRun() {
   try {
     await agent.runAgent({}, createSubscriber())
   } catch (error) {
-    retryRunId.value = agentRunId
     ElMessage.error(t('agent.chat.sendFailed', { msg: error.message }))
   } finally {
     liveMessage.value = null

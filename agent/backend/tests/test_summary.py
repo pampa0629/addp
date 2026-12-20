@@ -8,7 +8,8 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session as DatabaseSession
 
 from agents.context import HISTORY_CHAR_LIMIT, HISTORY_MESSAGE_LIMIT, MESSAGE_CHAR_LIMIT
-from api.chat import _load_agent_history
+from api.chat import _load_agent_history, _load_retry_boundary_message
+from services.runs import AgentRunStateError
 from models.message import Message
 from models.session import Session
 from tests.test_session_tenant_isolation import AsyncDatabaseAdapter
@@ -187,6 +188,26 @@ class SummaryPersistenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(messages[-1]['content'], 'complete-message-26')
         self.assertNotIn('cancelled-private-prefix', str(messages))
         self.assertNotIn('foreign-session-secret', str(messages))
+
+    async def test_retry_requires_unique_complete_user_message_in_same_session(self):
+        run = SimpleNamespace(checkpoint={'submitted_message_id': 'original'})
+        with DatabaseSession(self.engine) as db:
+            for index in (2, 100):
+                db.get(Message, index).protocol_message_id = 'original'
+            db.commit()
+        for index, complete, valid in [(3, False, False), (5, True, True), (7, True, False)]:
+            with DatabaseSession(self.engine) as db:
+                message = db.get(Message, index)
+                message.protocol_message_id = 'original'
+                message.is_complete = complete
+                db.commit()
+            async with self.database() as database:
+                if valid:
+                    original = await _load_retry_boundary_message(database, agent_run=run, session_id=1)
+                    self.assertEqual(original.id, 5)
+                else:
+                    with self.assertRaises(AgentRunStateError):
+                        await _load_retry_boundary_message(database, agent_run=run, session_id=1)
 
     async def test_history_loader_can_bound_retry_context_before_later_messages(self):
         async with self.database() as database:
