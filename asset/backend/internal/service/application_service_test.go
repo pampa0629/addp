@@ -1,37 +1,16 @@
 package service
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"github.com/addp/asset/internal/models"
-	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
 
-func openApplicationServiceTestDB(t *testing.T) *gorm.DB {
+func seedApplicationRequest(t *testing.T, db *gorm.DB) *CreateApplicationReq {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("open sqlite: %v", err)
-	}
-	if err := db.Exec("ATTACH DATABASE ':memory:' AS asset").Error; err != nil {
-		t.Fatalf("attach asset schema: %v", err)
-	}
-	for _, ddl := range []string{
-		`CREATE TABLE asset.type_definitions (id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id INTEGER NOT NULL, name TEXT NOT NULL, code TEXT NOT NULL, enabled BOOLEAN NOT NULL DEFAULT TRUE, sort_order INTEGER NOT NULL DEFAULT 0, icon_url TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '', created_at DATETIME, updated_at DATETIME)`,
-		`CREATE TABLE asset.assets (id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id INTEGER NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', type_id INTEGER NOT NULL, category_id INTEGER, tags TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL, owner_id INTEGER NOT NULL, version INTEGER NOT NULL DEFAULT 1, published_at DATETIME, created_by INTEGER NOT NULL, updated_by INTEGER, created_at DATETIME, updated_at DATETIME)`,
-		`CREATE TABLE asset.applications (id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id INTEGER NOT NULL, asset_id INTEGER NOT NULL, applicant_id INTEGER NOT NULL, reason TEXT NOT NULL DEFAULT '', duration_day INTEGER NOT NULL DEFAULT 30, status TEXT NOT NULL, reviewer_id INTEGER, review_note TEXT NOT NULL DEFAULT '', reviewed_at DATETIME, expires_at DATETIME, created_at DATETIME, updated_at DATETIME)`,
-		`CREATE TABLE asset.authorizations (id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id INTEGER NOT NULL, asset_id INTEGER NOT NULL, application_id INTEGER, user_id INTEGER NOT NULL, status TEXT NOT NULL, target_module TEXT NOT NULL DEFAULT '', target_resource_type TEXT NOT NULL DEFAULT '', target_resource_id TEXT NOT NULL DEFAULT '', expires_at DATETIME, fulfillment_attempt INTEGER NOT NULL DEFAULT 0, fulfillment_last_error TEXT NOT NULL DEFAULT '', next_attempt_at DATETIME, fulfilled_at DATETIME, revoked_at DATETIME, revoked_by INTEGER, created_at DATETIME, updated_at DATETIME)`,
-	} {
-		if err := db.Exec(ddl).Error; err != nil {
-			t.Fatalf("create asset table: %v", err)
-		}
-	}
-	return db
-}
-
-func TestApplicationServiceSerializesDuplicateChecksWithApprovalState(t *testing.T) {
-	db := openApplicationServiceTestDB(t)
 	typeDefinition := models.TypeDefinition{TenantID: 0, Name: "Application", Code: "application", Enabled: true}
 	if err := db.Create(&typeDefinition).Error; err != nil {
 		t.Fatal(err)
@@ -40,8 +19,13 @@ func TestApplicationServiceSerializesDuplicateChecksWithApprovalState(t *testing
 	if err := db.Create(&asset).Error; err != nil {
 		t.Fatal(err)
 	}
+	return &CreateApplicationReq{AssetID: asset.ID, Reason: "need"}
+}
+
+func TestApplicationServiceRejectsDuplicatesBeforeAndAfterApproval(t *testing.T) {
+	db := openGrantFulfillmentTestDB(t)
+	request := seedApplicationRequest(t, db)
 	service := NewApplicationService(db, NewAuthorizationService(db))
-	request := &CreateApplicationReq{AssetID: asset.ID, Reason: "need"}
 	first, err := service.Create(7, 9, request)
 	if err != nil {
 		t.Fatalf("first Create() error = %v", err)
@@ -54,5 +38,82 @@ func TestApplicationServiceSerializesDuplicateChecksWithApprovalState(t *testing
 	}
 	if _, err := service.Create(7, 9, request); err == nil {
 		t.Fatal("application with pending authorization was accepted")
+	}
+}
+
+func TestApplicationConcurrencyAgainstPostgres(t *testing.T) {
+	db := openAssetServicePostgresTestDB(t)
+	request := seedApplicationRequest(t, db)
+	var appID int64
+	for _, step := range []struct {
+		name      string
+		wantError string
+	}{
+		{"create", "已有待审核申请，请勿重复提交"},
+		{"approve", "已有有效授权，无需重复申请"},
+	} {
+		// Keep the first operation uncommitted. The second connection must wait
+		// for that exact transaction, then check the newly committed state.
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		holder := db.WithContext(ctx).Begin()
+		defer holder.Rollback()
+		first := NewApplicationService(holder, nil)
+		if step.name == "create" {
+			app, err := first.Create(7, 9, request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			appID = app.ID
+		} else if err := first.Approve(7, 11, appID, &ApproveApplicationReq{}); err != nil {
+			t.Fatal(err)
+		}
+
+		contender := db.WithContext(ctx).Begin()
+		defer contender.Rollback()
+		var pid int
+		if err := contender.Raw("SELECT pg_backend_pid()").Scan(&pid).Error; err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, err := NewApplicationService(contender, nil).Create(7, 9, request)
+			done <- err
+		}()
+		for {
+			var waiting bool
+			if err := holder.Raw("SELECT pg_backend_pid() = ANY(pg_blocking_pids(?))", pid).Scan(&waiting).Error; err != nil {
+				t.Fatal(err)
+			}
+			if waiting {
+				break
+			}
+			select {
+			case err := <-done:
+				t.Fatalf("duplicate did not wait for %s: %v", step.name, err)
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+		if err := holder.Commit().Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err == nil || err.Error() != step.wantError {
+			t.Fatalf("duplicate after %s: %v, want %s", step.name, err, step.wantError)
+		}
+		if err := contender.Commit().Error; err != nil {
+			t.Fatal(err)
+		}
+		cancel()
+	}
+	var apps []models.Application
+	if err := db.Find(&apps).Error; err != nil {
+		t.Fatal(err)
+	}
+	var grants []models.Authorization
+	if err := db.Find(&grants).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(apps) != 1 || apps[0].Status != "approved" || len(grants) != 1 || grants[0].ApplicationID == nil || *grants[0].ApplicationID != appID || grants[0].Status != models.AuthorizationStatusPending {
+		t.Fatalf("unexpected committed state: applications=%+v grants=%+v", apps, grants)
 	}
 }
