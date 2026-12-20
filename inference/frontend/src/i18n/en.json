@@ -81,7 +81,7 @@
         "openrouter": { "name": "OpenRouter", "description": "Access multiple online model providers through one OpenAI-compatible API." },
         "ollama": { "name": "Ollama", "description": "Connect the Ollama OpenAI-compatible endpoint and discover local models." },
         "vllm": { "name": "vLLM", "description": "Connect a vLLM OpenAI Compatible Server." },
-        "strata": { "name": "Strata", "description": "Connect a local Strata Metal runtime with the Qwen4-35B-A3B Balanced text model preconfigured." },
+        "strata": { "name": "Strata", "description": "Connect to a Strata server and discover local models. Qwen4-35B-A3B Balanced is suggested for text chat." },
         "lm-studio": { "name": "LM Studio", "description": "Connect a local LM Studio OpenAI-compatible server." },
         "xinference": { "name": "Xinference", "description": "Connect a Xinference OpenAI-compatible server." },
         "custom-openai-compatible": { "name": "Custom OpenAI Compatible", "description": "Enter an OpenAI-compatible base URL for another provider or private runtime." }
