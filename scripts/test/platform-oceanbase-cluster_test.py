@@ -92,7 +92,14 @@ sys_sql() {
 }
 sleep() { touch "$work/waited"; SECONDS=$((SECONDS + 301)); }
 runtime_sql() {
-    if [[ $3 == *information_schema.partitions* ]]; then
+    if [[ $2 == --skip-reconnect ]]; then
+        [[ $4 == *'SELECT ROW_COUNT(); ROLLBACK;'* && $4 == *'SELECT ROW_COUNT(); COMMIT;'* ]] || exit 16
+        session=11
+        affected=2
+        if [[ $fault == reconnect ]]; then session=12; fi
+        if [[ $fault == no_update ]]; then affected=0; fi
+        printf '11\n4\n4\t10.10\n%s\n%s\n0\t11\t2.01\n1\t12\t2.02\n2\t13\t3.03\n3\t14\t5.04\n' "$affected" "$session"
+    elif [[ $3 == *information_schema.partitions* ]]; then
         if [[ $fault == partitions && $3 == *layout_hybrid* ]]; then echo 3; else echo 4; fi
     elif [[ $3 == SHOW* ]]; then
         case "$3" in
@@ -106,7 +113,7 @@ runtime_sql() {
     fi
 }
 """
-        for fault in ("pass", "layout", "partitions", "stale", "unchanged", "freeze-error"):
+        for fault in ("pass", "layout", "partitions", "stale", "unchanged", "freeze-error", "no_update", "reconnect"):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as work:
                 run = subprocess.run(["bash", "-euo", "pipefail", "-c", stubs + stage + "\ncheck_layouts 1 elected",
                                       "_", work, fault], text=True, capture_output=True, timeout=8)
@@ -114,7 +121,8 @@ runtime_sql() {
                 if fault == "pass":
                     self.assertTrue((Path(work) / "waited").exists())
                     self.assertTrue((Path(work) / "hybrid-compacted.tsv").exists())
-                self.assertEqual((Path(work) / "ddl").read_text().count("PARTITIONS 4 WITH COLUMN GROUP("), 3)
+                expected = 1 if fault in ("no_update", "reconnect") else 3
+                self.assertEqual((Path(work) / "ddl").read_text().count("PARTITIONS 4 WITH COLUMN GROUP("), expected)
 
     def test_all_owners_require_the_fixed_full_release(self):
         source = ENTRY.read_text()

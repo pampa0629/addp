@@ -402,8 +402,20 @@ SQL
     hybrid) [[ "$definition" == *'withcolumngroup(allcolumns,eachcolumn)'* ]] || exit 1 ;;
   esac
   runtime_sql 0 -e "INSERT INTO $table VALUES (0,11,1.01),(1,12,2.02),(2,13,3.03),(3,14,4.04)"
-  runtime_sql 1 -e "START TRANSACTION; UPDATE $table SET amount=0; ROLLBACK;
-    START TRANSACTION; UPDATE $table SET amount=amount+1 WHERE shard IN (0,3); COMMIT"
+  # Keep the transaction on one connection and retain the writer's evidence even
+  # when a later cross-node read disagrees. Never retry either UPDATE.
+  runtime_sql 1 --skip-reconnect -e "SET SESSION ob_read_consistency=3;
+    SELECT CONNECTION_ID();
+    START TRANSACTION; UPDATE $table SET amount=0; SELECT ROW_COUNT(); ROLLBACK;
+    SELECT COUNT(*),SUM(amount) FROM $table;
+    START TRANSACTION; UPDATE $table SET amount=amount+1 WHERE shard IN (0,3);
+    SELECT ROW_COUNT(); COMMIT;
+    SELECT CONNECTION_ID();
+    SELECT shard,id,amount FROM $table ORDER BY shard" >"$work/$layout-writer.tsv"
+  session=$(head -1 "$work/$layout-writer.tsv")
+  [[ $session =~ ^[0-9]+$ ]] || exit 1
+  printf '%s\n4\n4\t10.10\n2\n%s\n0\t11\t2.01\n1\t12\t2.02\n2\t13\t3.03\n3\t14\t5.04\n' \
+    "$session" "$session" | cmp - "$work/$layout-writer.tsv"
 done
 
 check_layouts() {
