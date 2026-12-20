@@ -317,6 +317,12 @@ other = "立面样式字段"
 [develop.workflow.parameters.facade_style_field.description]
 other = "可选属性，取值为 residential、office、campus 或 industrial。空值由 auto 按建筑形态选取。"
 
+[develop.workflow.parameters.viewer_title.label]
+other = "网页标题"
+
+[develop.workflow.parameters.viewer_title.description]
+other = "可选，最多 120 个字符。标题会随模型一起保存在离线网页中。"
+
 [develop.workflow.parameters.vehicle_style.label]
 other = "示意车型"
 
