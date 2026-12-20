@@ -3937,6 +3937,14 @@ paths:
         in: query
         name: task_type
         type: string
+      - description: 执行 UUID | Execution UUID
+        in: query
+        name: execution_id
+        type: string
+      - description: 任务名称（包含匹配） | Task name (contains)
+        in: query
+        name: task_name
+        type: string
       - description: 任务定义 ID，字符串软引用 | Source task ID as string soft reference
         in: query
         name: source_task_id

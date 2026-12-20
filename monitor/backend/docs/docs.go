@@ -886,6 +886,18 @@ const docTemplatemonitor = `{
                     },
                     {
                         "type": "string",
+                        "description": "执行 UUID | Execution UUID",
+                        "name": "execution_id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "任务名称（包含匹配） | Task name (contains)",
+                        "name": "task_name",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
                         "description": "任务定义 ID，字符串软引用 | Source task ID as string soft reference",
                         "name": "source_task_id",
                         "in": "query"
