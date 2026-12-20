@@ -3502,8 +3502,17 @@ def _focal_square_extrema(values, valid, cx, cy, shape, window_size, method):
     return reduce(window, axis=(-2, -1))
 
 
-def _focal_kernel_sum(block, cx, cy, shape, terms):
+def _focal_kernel_sum(block, cx, cy, shape, terms, *, centers=None):
     """Group equal integer coefficients without changing the selected offsets."""
+    if centers is not None:
+        # Flat indices include the halo. Gather only one offset at a time.
+        flat = block.ravel()
+        total = np.zeros(centers.size, dtype=block.dtype)
+        for dy, dx, weight in terms:
+            sample = flat[centers + (dy * block.shape[1] + dx)]
+            total += sample if weight == 1 else sample * weight
+        return total
+
     height, width = shape
     total = np.zeros(shape, dtype=block.dtype)
     if all(weight == 1 for _, _, weight in terms):
@@ -3545,6 +3554,15 @@ def _focal_moments(values, valid, cx, cy, shape, terms, center_valid, *, method,
     stddev = method == 'stddev'
     terms = tuple(terms)
     mass_bound = sum(weight for _, _, weight in terms)
+    indices = centers = None
+    # Nonuniform kernels have at least one integer coefficient above one
+    # after common-factor reduction. Gather only for sparse output blocks.
+    if square_size is None and mass_bound > len(terms) and np.count_nonzero(center_valid) * 8 <= center_valid.size:
+        indices = np.flatnonzero(center_valid)
+        if not indices.size:
+            return np.full(shape, np.nan)
+        rows, cols = divmod(indices, shape[1])
+        centers = (rows + cy) * values.shape[1] + (cols + cx)
     # Use Int64 only when every partial sum, and both terms of the variance
     # numerator, fit. For direct division both operands must be exact Float64.
     bound = math.isqrt(2**63 - 1) if stddev else 2**53
@@ -3566,27 +3584,49 @@ def _focal_moments(values, valid, cx, cy, shape, terms, center_valid, *, method,
             mass_type = np.int32
         else:
             mass_type = np.int64 if mass_bound <= 2**63 - 1 else object
-        denominator = _focal_kernel_sum(valid.astype(mass_type), cx, cy, shape, terms)
-        numerator = _focal_kernel_sum(encoded, cx, cy, shape, terms)
+        denominator = _focal_kernel_sum(valid.astype(mass_type), cx, cy, shape, terms, centers=centers)
+        numerator = _focal_kernel_sum(encoded, cx, cy, shape, terms, centers=centers)
         if stddev:
-            squares = _focal_kernel_sum(encoded * encoded, cx, cy, shape, terms)
-    result = np.full(shape, np.nan)
-    selected = center_valid & (denominator != 0)
+            squares = _focal_kernel_sum(encoded * encoded, cx, cy, shape, terms, centers=centers)
+    result = np.full(denominator.shape, np.nan)
+    selected = denominator != 0
+    if indices is None:
+        selected &= center_valid
+
+    def expand_result():
+        if indices is None:
+            return result
+        expanded = np.full(shape, np.nan)
+        expanded.ravel()[indices] = result
+        return expanded
+
     if native and not stddev and weight_scale == 1:
         np.divide(numerator, denominator if method == 'mean' else 1, out=result, where=selected)
-        return result
+        return expand_result()
 
     @lru_cache(maxsize=512)
-    def deviation(variance_numerator, mass):
+    def deviation(variance_numerator, mass=mass_bound):
         if variance_numerator < 0:
             raise _focal_error('weighted_stddev_numeric')
         # Midpoint comparison is invariant under a common factor. Avoid a GCD per cell.
-        return _sqrt_ratio(variance_numerator, mass * mass << (2 * shift),
+        divisor = full_divisor if mass == mass_bound else mass * mass << (2 * shift)
+        return _sqrt_ratio(variance_numerator, divisor,
                            error=lambda: _focal_error('weighted_stddev_numeric'), allow_rounded_zero=True)
 
     if stddev:
+        full_divisor = mass_bound * mass_bound << (2 * shift)
         squares *= denominator
         squares -= numerator * numerator
+        if not native and mass_bound > len(terms) and squares.shape == shape:
+            # Full support shares one exact divisor. Partial windows retain
+            # their own mass, including along the raster edges and NoData gaps.
+            full = selected & (denominator == mass_bound)
+            count = np.count_nonzero(full)
+            if count * 2 >= full.size:
+                if count == full.size:
+                    return np.fromiter(map(deviation, squares.flat), dtype=float, count=count).reshape(shape)
+                result[full] = np.fromiter(map(deviation, squares[full]), dtype=float, count=count)
+                selected &= ~full
     # Reuse contiguous views instead of building flat iterators for every cell.
     totals = (squares if stddev else numerator).ravel()
     masses = denominator.ravel()
@@ -3607,7 +3647,7 @@ def _focal_moments(values, valid, cx, cy, shape, terms, center_valid, *, method,
         if not math.isfinite(value):
             raise _focal_error('weighted_stddev_numeric' if stddev else 'weighted_numeric')
         output[index] = value
-    return result
+    return expand_result()
 
 
 def _focal_circle_window(dataset, radius_metres):
