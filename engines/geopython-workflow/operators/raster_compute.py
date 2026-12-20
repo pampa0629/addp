@@ -3514,8 +3514,8 @@ def _focal_kernel_sum(block, cx, cy, shape, terms, *, centers=None):
         return total
 
     height, width = shape
-    total = np.zeros(shape, dtype=block.dtype)
     if all(weight == 1 for _, _, weight in terms):
+        total = np.zeros(shape, dtype=block.dtype)
         # Circular windows often have several rows with identical column offsets.
         # Compare actual membership, including gaps in a sparse unit-weight kernel.
         rows = {}
@@ -3535,6 +3535,30 @@ def _focal_kernel_sum(block, cx, cy, shape, terms, *, centers=None):
                 total += strip[:, cx+dx:cx+dx+width]
         return total
 
+    # With distinct coefficients there is no repeated weight to factor out.
+    # Dot products over row views keep Python integer arithmetic exact and
+    # avoid materializing a full plane of products for every offset.
+    # For small edge blocks the view setup costs more than it saves.
+    if block.dtype == object and height * width > 256 and len({weight for _, _, weight in terms}) == len(terms):
+        rows = {}
+        for dy, dx, weight in terms:
+            rows.setdefault(dy, []).append((dx, weight))
+        # Do not bridge gaps left by zero weights.
+        if all(x2 == x1 + 1 for row in rows.values() for (x1, _), (x2, _) in pairwise(row)):
+            total = None
+            for dy, row in rows.items():
+                left = cx + row[0][0]
+                strip = block[cy+dy:cy+dy+height, left:left+width+len(row)-1]
+                windows = np.lib.stride_tricks.sliding_window_view(strip, len(row), axis=1)
+                part = windows @ np.array([weight for _, weight in row], dtype=object)
+                if total is None:
+                    total = part
+                else:
+                    total += part
+                del part
+            return total
+
+    total = np.zeros(shape, dtype=block.dtype)
     regions = {}
     for dy, dx, weight in terms:
         regions.setdefault(weight, []).append(np.s_[cy+dy:cy+dy+height, cx+dx:cx+dx+width])
