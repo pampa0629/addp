@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"fmt"
+	"github.com/addp/develop/backend/internal/repository"
 	"net/http"
 	"strconv"
 
@@ -370,6 +371,7 @@ func isDevelopTaskType(taskType string) bool {
 // @Param page_size query int false "每页数量 | Page size"
 // @Param dev_type query string false "Develop 内部类型过滤：query/workflow/script | Develop internal type filter: query/workflow/script"
 // @Param status query string false "状态过滤 | Filter by status"
+// @Param production query string false "附生产状态，可筛选在线、下线或未发布 | Include production state, optionally filtered" Enums(all,online,offline,unpublished)
 // @Param engine_id query int false "资源ID过滤 | Filter by engine ID"
 // @Param tag query string false "标签过滤 | Filter by tag"
 // @Param keyword query string false "关键词搜索 | Keyword search"
@@ -416,6 +418,7 @@ func (h *DevTaskHandler) ListDevTasks(c *gin.Context) {
 // @Success 200 {object} map[string]string "删除成功 | Deleted successfully"
 // @x-addp-auth-mode "permission"
 // @x-addp-required-permissions ["develop.task.delete"]
+// @Failure 409 {object} models.ErrorResponse "请先下线 | Take the task offline before deleting"
 // @Router /task-definitions/{id} [delete]
 func (h *DevTaskHandler) DeleteDevTask(c *gin.Context) {
 	id, err := strconv.ParseUint(c.Param("id"), 10, 32)
@@ -427,6 +430,10 @@ func (h *DevTaskHandler) DeleteDevTask(c *gin.Context) {
 	tenantID := tenantIDValue(c)
 
 	if err := h.devTaskService.DeleteDevTask(uint(id), tenantID); err != nil {
+		if errors.Is(err, repository.ErrReleaseConflict) {
+			releaseError(c, err)
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}

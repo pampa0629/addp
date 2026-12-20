@@ -347,3 +347,89 @@ for (const locale of ['zh-cn', 'en']) test(`recorded workflow logs, empty and re
   await expect(panel).not.toContainText(locale === 'en' ? 'No logs were recorded' : '本次执行未记录日志')
   expect(errors).toEqual([])
 })
+
+test('failed production run shows its pinned release without offering draft retry', async ({ page }) => {
+  await fixture(page, 'zh-cn', () => { throw new Error('failed run must not load data') }, (route, id) =>
+    json(route, { ...history(id), status: 'failed', metadata: {}, execution_config: {
+      inputs: {
+        task_origin: { environment: 'production', release_number: 3, revision_number: 1, plan_hash: 'a'.repeat(64), content_hash: 'b'.repeat(64) },
+        production_resources: [{ engine_id: 38 }, { locator: 'addp://38/public/historical' }]
+      }
+    } }))
+  await page.goto('/executions/' + ID)
+  await expect(page.locator('.execution-result-identity')).toContainText('生产发布 #3 · V1')
+  const origin = page.locator('.production-origin')
+  await origin.locator('summary').click()
+  await expect(origin).toContainText('a'.repeat(64))
+  await expect(origin).toContainText('b'.repeat(64))
+  await expect(origin.locator('li').first()).toContainText('#38')
+  await expect(origin.locator('li').last()).toContainText('addp://38/public/historical')
+  await expect(page.getByRole('button', { name: '重新执行' })).toHaveCount(0)
+})
+
+for (const scenario of ['live', 'offline', 'replaced', 'unavailable', 'child', 'read-only', 'conflict', 'unknown', 'draft']) {
+  test(`original production release · ${scenario}`, async ({ page }) => {
+    const writes = []
+    const release = { number: 3, revision_number: 1, action: 'publish' }
+    const task = '/api/v1/develop/task-definitions/42'
+    await fixture(page, 'en', () => { throw new Error('unexpected data read') }, (route, id) =>
+      json(route, { ...history(id), status: 'failed', metadata: {}, source_task_id: '42',
+        parent_execution_id: scenario === 'child' ? 'parent' : undefined,
+        execution_config: { inputs: { task_origin: { environment: 'production', release_number: 3, revision_number: 1 } } }
+      }))
+    if (scenario === 'read-only') {
+      const context = structuredClone(developAuthContext)
+      context.authorization.role_assignments[0].permissions = ['develop.task.read', 'develop.data_read.execute']
+      await page.route('**/system/auth/context', route => json(route, context))
+    }
+    page.on('request', req => {
+      const path = new URL(req.url()).pathname
+      if (path.startsWith('/api/v1/develop/') && req.method() === 'POST') writes.push(path)
+    })
+    let reads = 0
+    await page.route('**' + task + '/releases', route => {
+      reads++
+      if (scenario === 'unavailable') return json(route, {}, 503)
+      if (scenario === 'offline') return json(route, { data: [{ ...release, number: 4, action: 'offline' }] })
+      return json(route, { data: [{ ...release, number: scenario === 'replaced' ? 4 : 3 }] })
+    })
+    await page.route('**' + task + '/releases/3/executions', route => {
+      expect(route.request().postDataJSON()).toEqual({})
+      if (scenario === 'conflict') return json(route, { error_code: 'release_conflict' }, 409)
+      if (scenario === 'unknown') return json(route, {}, 502)
+      return json(route, { execution_id: 'new-run' }, 202)
+    })
+    await page.goto('/executions/' + ID)
+    await expect(page.locator('.production-origin summary')).toContainText('#3 / V1')
+    const check = page.getByRole('button', { name: /Run original release/ })
+    const confirm = page.getByRole('button', { name: 'Confirm new run' })
+    await expect(page.getByRole('button', { name: 'Open development draft' })).toHaveCount(scenario === 'read-only' ? 0 : 1)
+    expect(reads).toBe(0)
+    if (scenario === 'draft') {
+      await page.getByRole('button', { name: 'Open development draft' }).click()
+      await expect(page).toHaveURL(/\/workflow\?action=edit&id=42/)
+      expect(reads).toBe(0)
+    } else if (scenario === 'child' || scenario === 'read-only') {
+      await expect(check).toHaveCount(0)
+    } else {
+      await check.click()
+      if (['offline', 'replaced', 'unavailable'].includes(scenario)) {
+        await expect(page.locator('.run-actions [role=alert]')).toContainText(scenario === 'unavailable' ? 'Could not verify' : 'offline or has been replaced')
+        await expect(confirm).toHaveCount(0)
+      } else {
+        await expect(page.locator('.run-actions')).toContainText('Check for previous writes')
+        await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+        expect(writes).toEqual([])
+        await check.click()
+        await confirm.click()
+        const expected = { live: 'new-run', conflict: 'Submission rejected', unknown: 'Submission could not be confirmed' }
+        await expect(page.locator('.run-actions')).toContainText(expected[scenario])
+        await expect(check).toHaveCount(0)
+        await expect(confirm).toHaveCount(0)
+        expect(writes).toEqual([task + '/releases/3/executions'])
+        return
+      }
+    }
+    expect(writes).toEqual([])
+  })
+}

@@ -26,7 +26,7 @@ func (r *OrchestrationRepository) Create(orch *models.Orchestration) error {
 // GetByIDInternal loads by globally unique ID for the owner scheduler only.
 func (r *OrchestrationRepository) GetByIDInternal(ctx context.Context, id uint) (*models.Orchestration, error) {
 	var orch models.Orchestration
-	if err := r.db.WithContext(ctx).First(&orch, id).Error; err != nil {
+	if err := r.db.WithContext(ctx).Omit("steps", "editor_layout").First(&orch, id).Error; err != nil {
 		return nil, err
 	}
 	return &orch, nil
@@ -75,7 +75,7 @@ func (r *OrchestrationRepository) ListEnabled() ([]models.Orchestration, error) 
 func (r *OrchestrationRepository) ListMissingNextRun(ctx context.Context) ([]models.Orchestration, error) {
 	var orchs []models.Orchestration
 	err := r.db.WithContext(ctx).
-		Where("enabled = ? AND schedule <> '' AND next_run_at IS NULL", true).
+		Omit("steps", "editor_layout").Where("enabled = ? AND schedule <> '' AND next_run_at IS NULL", true).
 		Find(&orchs).Error
 	return orchs, err
 }
@@ -83,7 +83,7 @@ func (r *OrchestrationRepository) ListMissingNextRun(ctx context.Context) ([]mod
 func (r *OrchestrationRepository) InitializeNextRunAt(ctx context.Context, task models.Orchestration, nextRunAt time.Time) error {
 	return r.db.WithContext(ctx).
 		Model(&models.Orchestration{}).
-		Where("id = ? AND tenant_id = ? AND enabled = ? AND schedule = ? AND next_run_at IS NULL", task.ID, task.TenantID, true, task.Schedule).
+		Where("id = ? AND tenant_id = ? AND enabled = ? AND schedule = ? AND next_run_at IS NULL AND release_number = ?", task.ID, task.TenantID, true, task.Schedule, task.ReleaseNumber).
 		Update("next_run_at", nextRunAt).Error
 }
 
@@ -102,14 +102,11 @@ func (r *OrchestrationRepository) ListDueIDs(ctx context.Context, now time.Time,
 }
 
 func (r *OrchestrationRepository) UpdateForTenant(orch *models.Orchestration) error {
+	expected := orch.Version
+	orch.Version++
 	result := r.db.Model(&models.Orchestration{}).
-		Where("id = ? AND tenant_id = ?", orch.ID, orch.TenantID).
-		Select(
-			"name", "description", "steps", "editor_layout", "enabled", "schedule", "next_run_at", "updated_at",
-			"authorization_ref", "authorization_subject_id", "authorization_definition_hash",
-			"authorization_principal_id", "authorization_membership_id", "authorization_version", "authorized_at",
-		).
-		Updates(orch)
+		Where("id = ? AND tenant_id = ? AND version = ?", orch.ID, orch.TenantID, expected).
+		Select("name", "description", "steps", "editor_layout", "draft_enabled", "draft_schedule", "base_revision", "version", "updated_at").Updates(orch)
 	if result.Error != nil {
 		return result.Error
 	}
@@ -121,7 +118,7 @@ func (r *OrchestrationRepository) UpdateForTenant(orch *models.Orchestration) er
 
 // DeleteForTenant soft-deletes an orchestration only within one tenant.
 func (r *OrchestrationRepository) DeleteForTenant(id, tenantID uint) error {
-	result := r.db.Where("id = ? AND tenant_id = ?", id, tenantID).Delete(&models.Orchestration{})
+	result := r.db.Where("id = ? AND tenant_id = ? AND online = ?", id, tenantID, false).Delete(&models.Orchestration{})
 	if result.Error != nil {
 		return result.Error
 	}
@@ -133,3 +130,10 @@ func (r *OrchestrationRepository) DeleteForTenant(id, tenantID uint) error {
 
 // 注意：ExecutionRepository 已废弃，现在使用统一的 ExecutionService
 // 统一执行记录存储在 common.task_executions 表中
+
+// Production commands need identity and the active generation, never draft JSON.
+func (r *OrchestrationRepository) ReleaseIdentity(ctx context.Context, id, tenant uint) (*models.Orchestration, error) {
+	var o models.Orchestration
+	err := r.db.WithContext(ctx).Omit("steps", "editor_layout").Where("id=? AND tenant_id=?", id, tenant).Take(&o).Error
+	return &o, err
+}

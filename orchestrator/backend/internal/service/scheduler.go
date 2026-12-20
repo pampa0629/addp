@@ -151,6 +151,9 @@ func (s *Scheduler) claimAndExecute(ctx context.Context, id uint, now time.Time)
 	if err != nil {
 		return fmt.Errorf("resolve scheduled task authorization subject: %w", err)
 	}
+	if subject.TenantID != strconv.FormatUint(uint64(orch.TenantID), 10) {
+		return fmt.Errorf("scheduled subject tenant changed")
+	}
 	principalID, err := parsePositiveActorID(subject.PrincipalID)
 	if err != nil {
 		return err
