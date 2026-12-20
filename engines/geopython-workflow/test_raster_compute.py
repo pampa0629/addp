@@ -18955,6 +18955,36 @@ def test_focal_grouped_weight_positions_and_exact_mass(tmp_path, method, weights
 
 
 @pytest.mark.parametrize('method', _CIRCLE_WEIGHTED_REFERENCES)
+@pytest.mark.parametrize('size', [3, 5, 7])
+@pytest.mark.parametrize('kind', ['integer', 'fractional', 'wide_mass'])
+def test_focal_circle_weighted_sparse_centers_exact_values_and_mask(tmp_path, method, size, kind):
+    radius = size // 2
+    # The center carries no weight. The isolated corner must have no support.
+    weights = [[(1 + (2*y + x) % 3) if 0 < y*y + x*x <= radius**2 else 0
+                for x in range(-radius, radius+1)] for y in range(-radius, radius+1)]
+    if kind == 'wide_mass':
+        weights[0][radius] = math.nextafter(0., 1.)
+    values = np.full((20, 21), -9999, dtype=np.int32 if kind == 'integer' else np.float64)
+    values[0, 0] = 8
+    values[-1, -2:] = [-4, 0]
+    values[7:10, 8:11] = [[-5, 0, 6], [2, 4, -7], [1, -3, 8]]
+    if kind != 'integer':
+        values[8, 8:11] = [1.e16, .125, -1.e16]
+    valid = values != -9999
+    expected = _CIRCLE_WEIGHTED_REFERENCES[method](values, valid, weights)
+    assert np.isnan(expected[0, 0]) and np.isfinite(expected[-1, -1])
+    dtype = gdal.GDT_Int32 if kind == 'integer' else gdal.GDT_Float64
+    source = proximity_source(tmp_path/'sparse.tif', values, dtype=dtype, transform=(0, 3, 4, 0, 4, -3))
+    with raster_workspace():
+        result = raster_focal_statistics(raster_load(source_plan(source)), 1, method=method,
+                                         window_type='circle_metres', radius_metres=5.*radius, weights=weights)
+        ds = gdal.Open(str(result.path))
+        np.testing.assert_array_equal(ds.ReadAsArray(), expected)
+        np.testing.assert_array_equal(ds.GetRasterBand(1).GetMaskBand().ReadAsArray(), np.isfinite(expected)*255)
+        ds = None
+
+
+@pytest.mark.parametrize('method', _CIRCLE_WEIGHTED_REFERENCES)
 def test_focal_circle_weighted_asymmetric_full_oracle_crosses_both_block_axes(tmp_path, monkeypatch, method):
     import operators.raster_compute as c
     rows, columns = np.indices((511, 513))
