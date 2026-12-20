@@ -316,6 +316,10 @@ other = "仅固定 Transfer、Manager 当前租户运行身份分别续办可信
 other = "批准工作流新建 GeoPackage"
 [permissions.system.develop_file_create_approval.create.description]
 other = "结合目标引擎管理范围，批准其他发起人的指定执行一次新建精确 GeoPackage 文件"
+[permissions.system.engine_access_grant.approve.name]
+other = "批准关系表写入授权"
+[permissions.system.engine_access_grant.approve.description]
+other = "须同时具备直接签发资格和目标引擎管理范围，不自动取得数据读写权"
 [permissions.system.engine_access_grant.create.name]
 other = "直接授予源数据读取权限"
 [permissions.system.engine_access_grant.create.description]

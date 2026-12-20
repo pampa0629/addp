@@ -18,7 +18,7 @@ func assertInstalledMachineCatalog(t *testing.T, db *sql.DB) {
 	if err := json.Unmarshal(mysqlIAMMachineCatalogV14, &catalog); err != nil {
 		t.Fatal(err)
 	}
-	for _, data := range [][]byte{mysqlIAMTenantCatalogV15, mysqlIAMAdministratorCatalogV16, mysqlIAMFunctionalRolesV17, mysqlIAMTransferCDCWorkerV38, mysqlIAMAIWorkflowV44, mysqlIAMSemanticV45, mysqlIAMDetectionV46} {
+	for _, data := range [][]byte{mysqlIAMTenantCatalogV15, mysqlIAMAdministratorCatalogV16, mysqlIAMFunctionalRolesV17, mysqlIAMTransferCDCWorkerV38, mysqlIAMAIWorkflowV44, mysqlIAMSemanticV45, mysqlIAMDetectionV46, mysqlIAMTableWriteV48} {
 		var tenantCatalog machineCatalog
 		if err := json.Unmarshal(data, &tenantCatalog); err != nil {
 			t.Fatal(err)

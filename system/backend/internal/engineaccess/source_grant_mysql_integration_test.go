@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/addp/common/dataitem/authorizationfacts"
+	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/infra/database"
 	platformmysql "github.com/addp/common/infra/database/mysql"
 	"github.com/addp/common/production"
@@ -54,6 +56,53 @@ func TestSourceGrantWriterAgainstMySQL(t *testing.T) {
 	if err != nil || prior.IssuerPrincipalID == nil || prior.IssuerMembershipID == nil {
 		t.Fatalf("production source fixture: %v", err)
 	}
+	t.Run("table write grants on MySQL", func(t *testing.T) {
+		path := plugin.TabularItemPath(84, "database", "sales", "orders")
+		b, err := authorizationfacts.NativeCandidateBinding(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var version int64
+		if err := repo.db.Raw("SELECT authorization_version FROM principals WHERE id=40001").Row().Scan(&version); err != nil {
+			t.Fatal(err)
+		}
+		reason := "write fixture"
+		cmd := sourceGrant{RequestID: uuid.New(), ApprovalMode: "independent", TenantID: 7, EngineID: 84, RecipientType: "user", RecipientID: 40001, Action: "insert", ExpiryMode: "until_revoked", OperatorPrincipalID: 40001, OperatorMembershipID: 50001, OperatorAuthorizationVersion: version, Reason: &reason}
+		recursive := true
+		hash := strings.Repeat("a", 64)
+		var ids []uuid.UUID
+		for depth := 1; depth <= 3; depth++ {
+			target := path
+			target.Segments = target.Segments[:depth]
+			cmd.RequestID = uuid.New()
+			cmd.CatalogPath, _ = json.Marshal(target)
+			cmd.NodeRecursive = &recursive
+			if depth == 3 {
+				cmd.NodeRecursive = nil
+				cmd.ItemFingerprint = b.ItemFingerprint
+				cmd.BoundaryHash = hash
+			}
+			if err := repo.transaction(ctx, func(tx *Repository) error { return tx.insertSourceGrant(ctx, &cmd) }); err != nil {
+				t.Fatalf("depth %d: %v", depth, err)
+			}
+			ids = append(ids, cmd.RequestID)
+		}
+		observe := func(hash string, want int) {
+			rows, err := repo.currentTableWrites(ctx, 7, 40001, path, b.ItemFingerprint, hash)
+			if err != nil || (want == 0 && len(rows) > 0) || (want > 0 && (len(rows) != 1 || len(rows[0].Inspection.Sources) != want)) {
+				t.Fatalf("want %d sources: %+v %v", want, rows, err)
+			}
+		}
+		observe(hash, 3)
+		observe(strings.Repeat("b", 64), 2)
+		for i, id := range ids {
+			rev := GrantRevocation{RequestID: id, RevokedByPrincipalID: 40001, RevokedByMembershipID: 50001, Reason: "withdraw one", RevokedRequestIDs: []uuid.UUID{id}}
+			if err := repo.insertGrantRevocation(ctx, &rev); err != nil {
+				t.Fatal(err)
+			}
+			observe(hash, 2-i)
+		}
+	})
 	actor := Actor{TenantID: prior.TenantID, PrincipalID: *prior.IssuerPrincipalID, MembershipID: *prior.IssuerMembershipID}
 	executionID, resultID := uuid.New(), uuid.New()
 	ref := production.Reference{Owner: "transfer", ExecutionID: executionID.String(), ResultID: resultID.String()}

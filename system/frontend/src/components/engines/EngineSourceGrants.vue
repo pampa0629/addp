@@ -186,7 +186,11 @@ watch(() => form.action, action => {
   }
   form.expiryMode = 'at_time'
 })
-const actionLabel = action => ['metadata_read', 'read', 'create'].includes(action) ? t(`system.engine.sourceGrants.actions.${action}`) : '—'
+const actionLabel = action => {
+  const key = action === 'create' && ['postgresql', 'mysql'].includes(props.engine.engine_type) ? 'createTable' : action
+  return ['metadata_read', 'read', 'create', 'createTable', 'insert', 'update', 'delete', 'overwrite', 'alter_schema', 'drop'].includes(key)
+    ? t(`system.engine.sourceGrants.actions.${key}`) : '—'
+}
 const expiryLabel = row => row.expiry_mode === 'until_revoked' ? t('system.engine.sourceGrants.until_revoked') : row.expires_at ? formatTime(row.expires_at) : '—'
 const state = row => row.revocation ? 'revoked' : row.expires_at && new Date(row.expires_at).getTime() <= Date.now() ? 'expired' : 'issued'
 function recipientPresentation(row, cache = recipientNames.value) {
@@ -219,7 +223,7 @@ async function loadRecipientNames(epoch, seq) {
 function validAccountObservation(row) {
   const observation = row.inspection
   return observation?.account_id === appliedFilters.value.recipient_id && approvalTargetsEqual(observation.catalog_path, row.catalog_path) && Array.isArray(observation.sources) &&
-    ['grant', 'no_grant', 'source_unavailable', 'target_unavailable'].includes(observation.reason) &&
+    ['grant', 'no_grant', 'source_unavailable', 'target_unavailable', 'write_unverified'].includes(observation.reason) &&
     observation.rule_covered === (observation.reason === 'grant') && Number.isFinite(new Date(observation.observed_at).getTime())
 }
 async function load() {

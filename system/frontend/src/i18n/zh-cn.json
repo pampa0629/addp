@@ -1215,6 +1215,13 @@
         "mixedReadLimit": "如需为其他目标授予“读取数据”，请先移除标记为“仅可授权查看元数据”的 {count} 项。",
         "action": "权限类型",
         "actions": {
+          "createTable": "新建表",
+          "insert": "插入记录",
+          "update": "更新记录",
+          "delete": "删除记录",
+          "overwrite": "覆盖内容",
+          "alter_schema": "修改表结构",
+          "drop": "删除整张表",
           "create": "新建文件（仅直属目录，不含读取）",
           "metadata_read": "仅查看元数据",
           "read": "读取数据（含元数据）"
@@ -1234,6 +1241,7 @@
             "grant": "源规则覆盖",
             "no_grant": "源规则未覆盖：没有有效个人、部门或项目组授权",
             "source_unavailable": "账号或租户成员关系当前无效",
+            "write_unverified": "仅显示授权来源，尚未核验实际写入目标",
             "target_unavailable": "引擎当前不可用"
           }
         },

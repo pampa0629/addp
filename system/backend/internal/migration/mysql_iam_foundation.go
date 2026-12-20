@@ -16,7 +16,7 @@ import (
 )
 
 const mysqlIAMFoundationOwner = "system_iam_foundation"
-const mysqlIAMFoundationVersion int64 = 47
+const mysqlIAMFoundationVersion int64 = 48
 
 //go:embed mysql_iam/*.sql mysql_module_registry/*.sql mysql_engine_catalog/*.sql mysql_target_locks/*.sql mysql_source_grant_catalog/*.sql mysql_engine_delegations/*.sql mysql_cleanup/*.sql mysql_execution_authorization/*.sql mysql_search_authorization/*.sql oceanbase_iam/*.sql
 var mysqlIAMFoundationSQL embed.FS
@@ -100,7 +100,7 @@ func MigrateMySQLEngineDelegations(db *gorm.DB) error {
 }
 
 const mysqlSourceGrantCatalogOwner = "system_source_grant_catalog"
-const mysqlSourceGrantCatalogVersion = 17
+const mysqlSourceGrantCatalogVersion = 18
 
 //go:embed mysql_source_grant_node.sql
 var mysqlSourceGrantNode string
@@ -623,7 +623,7 @@ func retireExecutionTrigger(conn *gorm.DB, statement string) error {
 // Replace the unnamed action check on the original Grant table. Retain the
 // operator version check and the existing node shape and identity guards.
 func installCreateGrantAction(conn *gorm.DB) error {
-	const name = "ck_source_grant_action"
+	const name = "ck_table_write_grant_action"
 	var names []string
 	if err := conn.Raw(`SELECT t.constraint_name FROM information_schema.table_constraints t
  JOIN information_schema.check_constraints c ON c.constraint_schema=t.constraint_schema AND c.constraint_name=t.constraint_name
@@ -642,10 +642,17 @@ func installCreateGrantAction(conn *gorm.DB) error {
 		}
 		previous = candidate
 	}
-	const add = `ADD CONSTRAINT ck_source_grant_action CHECK ((operator_authorization_version>0 AND
+	const add = `ADD CONSTRAINT ck_table_write_grant_action CHECK ((operator_authorization_version>0 AND
  (action IN ('read','metadata_read') OR
  (action='create' AND approval_mode='independent' AND recipient_type='user'
  AND expiry_mode='at_time' AND node_recursive=0
- AND JSON_UNQUOTE(JSON_EXTRACT(catalog_path,'$.segments[last].kind'))='directory'))) IS TRUE)`
+ AND JSON_UNQUOTE(JSON_EXTRACT(catalog_path,'$.segments[last].kind'))='directory') OR
+ (approval_mode='independent' AND metadata_target IS NULL AND file_composition IS NULL AND scope_boundary IS NULL
+ AND catalog_path->>'$.segments[0].term'='server'
+ AND (action IN ('insert','update') OR (recipient_type='user' AND action IN ('delete','overwrite','create','alter_schema','drop')))
+ AND (JSON_LENGTH(catalog_path,'$.segments')=1 OR catalog_path->>'$.segments[1].term' IN ('database','schema'))
+ AND ((node_recursive=1 AND JSON_LENGTH(catalog_path,'$.segments') IN (1,2)) OR
+ (node_recursive IS NULL AND action<>'create' AND JSON_LENGTH(catalog_path,'$.segments')=3
+ AND catalog_path->>'$.segments[2].term'='table'))))) IS TRUE)`
 	return schema.ReplaceMySQLCheck(conn, "engine_access_grants", previous, add, slices.Contains(names, name))
 }

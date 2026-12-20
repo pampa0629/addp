@@ -806,6 +806,9 @@ fi
 
 for package in "${packages[@]}"; do
     run_without_skips "$package" "$test_pattern"
+    if [ "$package" = ./internal/engineaccess ] && [ -z "$TEST_FILTER" ]; then
+        run_without_skips ./internal/service '^TestTableWriteNativeIdentityAgainstPostgres$'
+    fi
     if [ "$TEST_FILTER" = manager-search ]; then
         grep -Eq -- '--- PASS: .*/Manager_search_uses_current_source_rules_and_exact_delegation ' "$WORK_DIR/$(printf '%s' "$package" | tr '/.' '__').log" || {
             echo "Manager search PostgreSQL gate did not execute the actual search fixture" >&2

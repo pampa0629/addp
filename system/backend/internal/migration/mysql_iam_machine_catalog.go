@@ -54,6 +54,9 @@ var mysqlIAMSemanticV45 []byte
 //go:embed mysql_iam_v46.json
 var mysqlIAMDetectionV46 []byte
 
+//go:embed mysql_iam_v48.json
+var mysqlIAMTableWriteV48 []byte
+
 func installMySQLIAMCatalog(tx *gorm.DB, from int64) error {
 	if err := installMySQLIAMCatalogThrough45(tx, from); err != nil {
 		return err
@@ -85,6 +88,9 @@ func installMySQLIAMCatalog(tx *gorm.DB, from int64) error {
               AND r.role_key IN ('tenant.ai_workflow_runtime','tenant.inference_runtime','tenant.develop_runtime'))`).Error; err != nil {
 			return err
 		}
+	}
+	if from < 48 {
+		return installMySQLCatalogRevision(tx, mysqlIAMTableWriteV48)
 	}
 	return nil
 }

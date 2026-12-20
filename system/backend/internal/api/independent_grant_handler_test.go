@@ -77,6 +77,20 @@ func TestIndependentGrantHTTPContract(t *testing.T) {
 		}
 	}
 	exactPath, _ := json.Marshal(engineplugin.TabularItemPath(1, "schema", "public", "orders"))
+	effective := "?effective_write=true&recipient_type=user&recipient_id=33&catalog_path=" + url.QueryEscape(string(exactPath))
+	queryService := independentGrantTestService{relations: func(_ engineaccess.Actor, id int64, _, _ int, f engineaccess.SourceGrantFilter) ([]engineaccess.SourceGrantRelation, int64, error) {
+		if id != 1 || !f.EffectiveWrite || f.RecipientID != 33 || f.CatalogPath == nil {
+			t.Fatalf("lost write scope: %+v", f)
+		}
+		return []engineaccess.SourceGrantRelation{}, 0, nil
+	}}
+	result := engineDelegationTestRequest(t, grantTestRouter(t, &projection, queryService), "GET", path+effective, nil, 200)
+	if result.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("cacheable permission query")
+	}
+	for _, suffix := range []string{"/history" + effective, "?effective_write=true", effective + "&effective_write=true", strings.Replace(effective, "=user", "=department", 1), strings.Replace(effective, "=true", "=false", 1)} {
+		engineDelegationTestRequest(t, grantTestRouter(t, &projection, unused), "GET", path+suffix, nil, 400)
+	}
 	otherEngine, _ := json.Marshal(engineplugin.TabularItemPath(2, "schema", "public", "orders"))
 	for _, raw := range []string{"", "null", "{}", "[]", "{", string(otherEngine), string(exactPath) + "{}", strings.TrimSuffix(string(exactPath), "}") + `,"unknown":true}`, strings.Repeat("a", 4097)} {
 		for _, route := range []string{path, path + "/history"} {

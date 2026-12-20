@@ -1215,6 +1215,13 @@
         "mixedReadLimit": "To grant read access to the other targets, first remove the items marked “Metadata grants only” ({count}).",
         "action": "Access type",
         "actions": {
+          "createTable": "Create tables",
+          "insert": "Insert rows",
+          "update": "Update rows",
+          "delete": "Delete rows",
+          "overwrite": "Overwrite contents",
+          "alter_schema": "Change table structure",
+          "drop": "Drop table",
           "create": "Create files directly in this directory (no read access)",
           "metadata_read": "Metadata only",
           "read": "Read data (including metadata)"
@@ -1234,6 +1241,7 @@
             "grant": "Source rules cover this table",
             "no_grant": "Source rules not covered: no effective personal or organization grant",
             "source_unavailable": "Account or tenant membership is currently invalid",
+            "write_unverified": "Grant sources only. The live write target has not been verified.",
             "target_unavailable": "Engine is currently unavailable"
           }
         },

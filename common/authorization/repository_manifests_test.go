@@ -46,8 +46,8 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 		t.Fatalf("LoadRepositoryAuthorizationCatalog() error = %v", err)
 	}
 	descriptors := report.Permissions
-	if len(descriptors) != 578 {
-		t.Fatalf("descriptor count = %d, want 578", len(descriptors))
+	if len(descriptors) != 579 {
+		t.Fatalf("descriptor count = %d, want 579", len(descriptors))
 	}
 	for _, descriptor := range descriptors {
 		if strings.HasPrefix(descriptor.Key, "system.infra_configuration.") &&
@@ -168,6 +168,9 @@ func TestRepositoryPermissionManifests(t *testing.T) {
 			}
 			if key == PlatformDefinitionPublishPermission && role.Key != "platform.ontology_runtime" {
 				t.Fatalf("built-in role %q unexpectedly grants platform publication", role.Key)
+			}
+			if key == "system.engine_access_grant.approve" {
+				t.Fatalf("built-in role %q unexpectedly grants write approval", role.Key)
 			}
 			if (key == "system.engine_access_grant.create" || key == "system.engine_access_grant.read") && role.Key != "tenant.source_data_authorizer" && role.Key != "tenant.engine_access_delegation_administrator" {
 				t.Fatalf("built-in role %q unexpectedly grants independent source Grant permission %q", role.Key, key)

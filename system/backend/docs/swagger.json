@@ -4521,7 +4521,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "选择具体用户时按表展开当前个人、部门及项目组来源；inspection 为不可缓存的源规则观察，不是实际访问许可。其他条件查询直接接收方关系，筛选后计数及分页 | A selected user expands current personal and organization sources per table; inspection is an uncached source-rule observation, not access Allow. Other filters list direct-recipient relations before counting and pagination\n节点和数据项保持原签发目标；具体账号的 sources 显示当前个人与组织的真实来源及各自撤销编号，不逐项伪造节点签发历史。来源取并集，撤销一个来源不收回其他有效来源 | Nodes and DataItems retain their original targets. A selected account shows current personal/organization source scopes and withdrawal anchors, without fabricated leaf issuance history. Valid sources form a union; withdrawing one preserves the others\n按原目标、递归选项、接收方和动作聚合未到期、未撤销的记录；长期有效优先，否则显示最晚到期。包含存量重复数量；不是实际访问裁决，不读取源端。需读取权限及当前管理资格 | Groups unexpired, unrevoked Grants by original target, recursion, recipient and action. Until-revoked dominates; otherwise latest expiry. Includes legacy duplicate count; not an effective access verdict and no source IO. Requires read permission and current management qualification",
+                "description": "选择具体用户时按表展开当前个人、部门及项目组来源；inspection 为不可缓存的源规则观察，不是实际访问许可。其他条件查询直接接收方关系，筛选后计数及分页 | A selected user expands current personal and organization sources per table; inspection is an uncached source-rule observation, not access Allow. Other filters list direct-recipient relations before counting and pagination\n节点和数据项保持原签发目标；具体账号的 sources 显示当前个人与组织的真实来源及各自撤销编号，不逐项伪造节点签发历史。来源取并集，撤销一个来源不收回其他有效来源 | Nodes and DataItems retain their original targets. A selected account shows current personal/organization source scopes and withdrawal anchors, without fabricated leaf issuance history. Valid sources form a union; withdrawing one preserves the others\neffective_write=true 查询用户对指定目录路径的有效写入动作和全部来源，精确表重新核验 Meta 与数据库身份。空列表表示无匹配授权，不能据此签发连接 | With effective_write=true return effective write actions and all sources for a user and path. Verify Meta and native identity for exact tables. Empty means no matching Grant. This is not a credential.\n普通列表按原目标、递归选项、接收方和动作聚合未到期、未撤销的记录；长期有效优先，否则显示最晚到期。包含存量重复数量；不是实际访问裁决，不读取源端。需读取权限及当前管理资格 | Groups unexpired, unrevoked Grants by original target, recursion, recipient and action. Until-revoked dominates; otherwise latest expiry. Includes legacy duplicate count; not an effective access verdict and no source IO. Requires read permission and current management qualification",
                 "produces": [
                     "application/json"
                 ],
@@ -4536,6 +4536,12 @@
                         "name": "id",
                         "in": "path",
                         "required": true
+                    },
+                    {
+                        "type": "boolean",
+                        "description": "仅允许 true，要求 catalog_path 和具体 user | Only true, requires catalog_path and an individual user",
+                        "name": "effective_write",
+                        "in": "query"
                     },
                     {
                         "type": "integer",
@@ -4631,7 +4637,19 @@
                             "$ref": "#/definitions/internal_api.IAMErrorResponse"
                         }
                     },
+                    "409": {
+                        "description": "请求失败 | Request failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
                     "500": {
+                        "description": "请求失败 | Request failed",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "503": {
                         "description": "请求失败 | Request failed",
                         "schema": {
                             "$ref": "#/definitions/internal_api.IAMErrorResponse"
@@ -4649,7 +4667,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "当前 Tenant User 需授予功能和目标引擎管理范围。精确 DataItem 提交指纹及预期边界摘要，System 独立读取 Meta 完整边界并按已接入 profile 核验；支持持续节点授权的引擎（含 Iceberg REST）显式提交 node_recursive，不带指纹或摘要。整引擎使用经 Meta 核验的递归根路径。节点在期限内覆盖当前及以后新识别项；非递归只覆盖直属项。两种目标互斥，无需企业 Catalog 编目 | Current Tenant User needs Grant creation permission and target engine management scope. Exact DataItems carry fingerprint and expected boundary hash, independently verified from complete Meta facts for admitted profiles. Supported node scopes, including Iceberg REST namespaces, carry explicit node_recursive without item fingerprint/hash. Entire-engine scope uses the Meta-verified recursive root. Covers current and future identified items during validity; nonrecursive scopes cover direct DataItems only. The variants are mutually exclusive and require no enterprise Catalog curation\n同命令同操作者同参数重试仅恢复原签发及撤销事实，不续期或恢复读取。不同参数 409；成功不替代消费侧功能权限、当前主体和安全策略 | Identical command, operator and parameters recover issuance and revocation history without renewal or restored access. Changed parameters return 409; success does not replace consumer permissions, current identity or security policy\n同目标、接收方和动作已有有效授权时，新命令返回 409 engine_access_grant_relation_exists，不重复发放或静默变更期限；包括业务批准来源 | A new command returns 409 engine_access_grant_relation_exists when the same target, recipient and action already have active access, including business-approved Grants. No duplicate issuance or silent validity change\ncreate 仅允许同租户个人在已登记 NFS 普通目录下限时直属新建，不含读取、递归或覆盖 | Create is limited to an individual in this tenant, a registered NFS directory and a fixed expiry. No read, recursion or overwrite\n可靠识别的 DataItem 支持 metadata_read（仅查看元数据）；read（读取内容并包含必要元数据）仍按已接入内容 profile 核验。metadata_target 仅支持 metadata_read；节点按插件目录模型办理，Iceberg namespace 逐段提交，精确表仍绑定 UUID。动作必须明确填写，不自动提升 | Reliably identified DataItems support metadata_read; read still requires an admitted content profile. metadata_target permits metadata_read only. Node scopes follow the engine catalog model. Pass each Iceberg namespace segment separately. Exact tables retain their UUID binding. Explicit action is required and never upgraded\nMinIO 整表 Parquet 的精确 read 以 Meta 的整表根、指纹和读边界摘要提交，按格式范围授权同一 DataItem。 | Exact read for a whole MinIO Parquet dataset submits Meta's table root, fingerprint and read boundary hash, granting that same DataItem under its format scope.",
+                "description": "当前 Tenant User 需授予功能和目标引擎管理范围。精确 DataItem 提交指纹及预期边界摘要，System 独立读取 Meta 完整边界并按已接入 profile 核验；支持持续节点授权的引擎（含 Iceberg REST）显式提交 node_recursive，不带指纹或摘要。整引擎使用经 Meta 核验的递归根路径。节点在期限内覆盖当前及以后新识别项；非递归只覆盖直属项。两种目标互斥，无需企业 Catalog 编目 | Current Tenant User needs Grant creation permission and target engine management scope. Exact DataItems carry fingerprint and expected boundary hash, independently verified from complete Meta facts for admitted profiles. Supported node scopes, including Iceberg REST namespaces, carry explicit node_recursive without item fingerprint/hash. Entire-engine scope uses the Meta-verified recursive root. Covers current and future identified items during validity; nonrecursive scopes cover direct DataItems only. The variants are mutually exclusive and require no enterprise Catalog curation\n同命令同操作者同参数重试仅恢复原签发及撤销事实，不续期或恢复读取。不同参数 409；成功不替代消费侧功能权限、当前主体和安全策略 | Identical command, operator and parameters recover issuance and revocation history without renewal or restored access. Changed parameters return 409; success does not replace consumer permissions, current identity or security policy\n同目标、接收方和动作已有有效授权时，新命令返回 409 engine_access_grant_relation_exists，不重复发放或静默变更期限；包括业务批准来源 | A new command returns 409 engine_access_grant_relation_exists when the same target, recipient and action already have active access, including business-approved Grants. No duplicate issuance or silent validity change\nPostgreSQL / MySQL 关系表写入另需 system.engine_access_grant.approve。整引擎或命名空间用 node_recursive=true，精确表绑定当前物理身份。组织仅限 insert、update；create 仅限父范围。写入不含读取 | Relational writes also require system.engine_access_grant.approve. Use node_recursive=true for engine or namespace. Exact tables bind native identity. Organizations can only insert/update. Table creation requires parent scope. No implied read.\nNFS create 仅允许同租户个人在已登记 NFS 普通目录下限时直属新建，不含读取、递归或覆盖 | NFS create is limited to an individual in this tenant, a registered NFS directory and a fixed expiry. No read, recursion or overwrite\n可靠识别的 DataItem 支持 metadata_read（仅查看元数据）；read（读取内容并包含必要元数据）仍按已接入内容 profile 核验。metadata_target 仅支持 metadata_read；节点按插件目录模型办理，Iceberg namespace 逐段提交，精确表仍绑定 UUID。动作必须明确填写，不自动提升 | Reliably identified DataItems support metadata_read; read still requires an admitted content profile. metadata_target permits metadata_read only. Node scopes follow the engine catalog model. Pass each Iceberg namespace segment separately. Exact tables retain their UUID binding. Explicit action is required and never upgraded\nMinIO 整表 Parquet 的精确 read 以 Meta 的整表根、指纹和读边界摘要提交，按格式范围授权同一 DataItem。 | Exact read for a whole MinIO Parquet dataset submits Meta's table root, fingerprint and read boundary hash, granting that same DataItem under its format scope.",
                 "consumes": [
                     "application/json"
                 ],
@@ -4729,6 +4747,9 @@
                     }
                 },
                 "x-addp-auth-mode": "permission",
+                "x-addp-conditional-permissions": [
+                    "system.engine_access_grant.approve"
+                ],
                 "x-addp-required-permissions": [
                     "system.engine_access_grant.create"
                 ]
@@ -24567,7 +24588,8 @@
                         "grant",
                         "no_grant",
                         "source_unavailable",
-                        "target_unavailable"
+                        "target_unavailable",
+                        "write_unverified"
                     ]
                 },
                 "rule_covered": {
@@ -27678,7 +27700,13 @@
                     "enum": [
                         "read",
                         "metadata_read",
-                        "create"
+                        "create",
+                        "insert",
+                        "update",
+                        "delete",
+                        "overwrite",
+                        "alter_schema",
+                        "drop"
                     ]
                 },
                 "catalog_path": {

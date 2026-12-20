@@ -471,6 +471,20 @@ function historicalGrant(kind = 'user') {
     item_fingerprint: createHash('sha256').update('2:outdoor.activities').digest('hex'),
     approval_mode: 'independent', expiry_mode: 'until_revoked', granted_at: '2026-10-07T00:00:00Z', revocation: null }
 }
+test('table writes display distinctly without enabling issuance or changing data', async ({ page }) => {
+  const history = ['create', 'insert', 'update', 'delete', 'overwrite', 'alter_schema', 'drop'].map(action => ({
+    ...historicalGrant(), action, request_id: action,
+    ...(action === 'create' ? { catalog_path: rootPath, node_recursive: true, item_fingerprint: '' } : {})
+  }))
+  const { writes } = await fixture(page, { allowed: grantPermissions, history })
+  await page.goto('/engines/2?tab=data-authorization')
+  const list = page.getByTestId('source-grant-list')
+  for (const label of ['新建表', '插入记录', '更新记录', '删除记录', '覆盖内容', '修改表结构', '删除整张表']) {
+    await expect(list).toContainText(label)
+  }
+  expect(writes).toEqual([])
+})
+
 test('grant history resolves inactive account names without opening a grant form', async ({ page }) => {
   const { reads, writes } = await fixture(page, { allowed: grantPermissions, history: [historicalGrant()], memberStatus: 'suspended' })
   await page.goto('/engines/2?tab=data-authorization')

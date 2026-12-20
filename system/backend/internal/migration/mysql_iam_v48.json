@@ -1,0 +1,18 @@
+{
+  "permissions": [
+    {
+      "key": "system.engine_access_grant.approve",
+      "owner_module": "system",
+      "action": "approve",
+      "risk_level": "high",
+      "allowed_scope_types": [
+        "tenant"
+      ],
+      "tenant_customizable": true,
+      "delegable": false,
+      "status": "active",
+      "name_i18n_key": "permissions.system.engine_access_grant.approve.name",
+      "description_i18n_key": "permissions.system.engine_access_grant.approve.description"
+    }
+  ]
+}
