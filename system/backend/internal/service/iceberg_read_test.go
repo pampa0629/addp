@@ -4,14 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/client"
+	"github.com/addp/common/dataitem/authorizationfacts"
+	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/system/internal/models"
 	"github.com/addp/system/internal/repository"
@@ -57,7 +62,11 @@ func TestIcebergReadHandoff(t *testing.T) {
 		return row
 	}
 	runtime := engine("duckdb", true, models.ConnectionInfo{"host": "localhost", "port": 8104})
-	storage := engine("minio", false, models.ConnectionInfo{"endpoint": os.Getenv("ADDP_ICEBERG_MINIO_ENDPOINT"), "use_ssl": false})
+	endpoint := os.Getenv("ADDP_ICEBERG_MINIO_ENDPOINT")
+	if endpoint == "" {
+		endpoint = "storage.invalid:9000"
+	}
+	storage := engine("minio", false, models.ConnectionInfo{"endpoint": endpoint, "use_ssl": false})
 	info := models.ConnectionInfo{"catalog_uri": "http://127.0.0.1:1/api/catalog", "warehouse": "lake-fixture", "bucket": "lake-fixture", "prefix": "warehouse", "storage_engine_id": storage.ID}
 	tableID := uuid.NewString()
 	readerFile := os.Getenv("ADDP_ICEBERG_READER")
@@ -74,10 +83,42 @@ func TestIcebergReadHandoff(t *testing.T) {
 		info["client_id"], info["client_secret"], info["oauth_scope"] = reader["client_id"], reader["client_secret"], "PRINCIPAL_ROLE:table_reader"
 		tableID = reader["table_uuid"]
 	}
+	if readerFile == "" {
+		const location = "s3://lake-fixture/warehouse/observations"
+		catalog := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			write := json.NewEncoder(w).Encode
+			switch r.URL.Path {
+			case "/v1/oauth/tokens":
+				write(map[string]string{"access_token": "test", "token_type": "bearer"})
+			case "/v1/config":
+				write(map[string]any{})
+			case "/v1/namespaces/science/tables/observations":
+				if r.Header.Get("X-Iceberg-Access-Delegation") != "vended-credentials" {
+					t.Error("expected Catalog lease request")
+				}
+				write(map[string]any{
+					"metadata-location":   location + "/metadata/v1.json",
+					"metadata":            map[string]any{"format-version": 2, "table-uuid": tableID, "location": location, "current-schema-id": 0, "schemas": []any{map[string]any{"schema-id": 0, "type": "struct", "fields": []any{map[string]any{"id": 1, "name": "name", "required": false, "type": "string"}}}}, "default-spec-id": 0, "partition-specs": []any{map[string]any{"spec-id": 0, "fields": []any{}}}},
+					"storage-credentials": []any{map[string]any{"prefix": location, "config": map[string]string{"s3.access-key-id": "fixture", "s3.secret-access-key": "fixture", "s3.session-token": "fixture", "s3.session-token-expires-at-ms": strconv.FormatInt(time.Now().Add(30*time.Minute).UnixMilli(), 10)}}},
+				})
+			default:
+				t.Error("unexpected Catalog path")
+				w.WriteHeader(404)
+			}
+		}))
+		defer catalog.Close()
+		info["catalog_uri"], info["client_id"], info["client_secret"] = catalog.URL, "fixture", "fixture"
+	}
 	catalog := engine("iceberg_rest", false, info)
 	decision := &icebergTestDecision{deadline: time.Now().Add(20 * time.Minute)}
 	broker := NewIcebergReadService(engines, store, decision)
 	intent := client.IcebergReadIntent{ExecutionID: uuid.NewString(), RuntimeEngineID: runtime.ID, EngineVersion: catalog.Version, TableUUID: tableID, UserCredential: "private-original-credential", Target: plugin.EngineCatalogPath{Version: plugin.EngineCatalogPathVersion, EngineID: catalog.ID, Segments: []plugin.EngineCatalogSegment{{Term: "server", Kind: "server"}, {Term: "namespace", Kind: "namespace", Name: "science"}, {Term: "table", Kind: "table", Name: "observations"}}}}
+	fp, err := authorizationfacts.PrimaryCandidateFingerprint(intent.Target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	intent.Protection = client.IcebergProtection{ItemFingerprint: fp, State: client.IcebergUnmanaged}
+	intent.FieldSelection = []datatype.IcebergReadField{{TableUUID: tableID, FieldID: 1, Name: "name", Type: datatype.FieldTypeString, Nullable: true}}
 	issue := func() client.IcebergReadRedemption {
 		t.Helper()
 		ref, err := broker.Issue(t.Context(), tenant, "addp-manager", intent)
@@ -121,13 +162,25 @@ func TestIcebergReadHandoff(t *testing.T) {
 	if decision.calls != 4 {
 		t.Fatalf("original authorization checks %d, want 4", decision.calls)
 	}
-	if readerFile != "" {
+	// Simulate a Catalog replacement after the owner and Meta have agreed
+	// on ID 2. Mutation after Issue must not affect the sealed reference.
+	{
+		intent.FieldSelection[0].FieldID = 2
+		stale := issue()
+		intent.FieldSelection[0].FieldID = 1
+		if read, err := broker.Redeem(t.Context(), tenant, "addp-duckdb", stale); read != nil || !errors.Is(err, commonapi.ErrConflict) {
+			t.Fatalf("stale schema reached runtime: %v", err)
+		}
+		deny(tenant, "addp-duckdb", stale)
 		ref = issue()
 		read, err := broker.Redeem(t.Context(), tenant, "addp-duckdb", ref)
 		if err != nil || read.TableUUID != tableID || read.SessionToken == "" || read.ExpiresAt.After(decision.deadline) {
 			t.Fatalf("isolated Polaris redemption failed: %v", err)
 		}
 		deny(tenant, "addp-duckdb", ref)
+		if readerFile == "" {
+			return
+		}
 		writeRead := func(path string, read any) {
 			t.Helper()
 			if path == "" {

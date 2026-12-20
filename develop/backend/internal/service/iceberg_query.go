@@ -128,40 +128,9 @@ func prepareIcebergQuery(sql string, limit int, frozen *models.FederatedQueryBin
 	return &icebergQuery{table: cloneFederatedBinding(frozen).Iceberg, versions: versions, limit: limit}, nil
 }
 
-func validIcebergFields(tableUUID string, fields []datatype.IcebergReadField, explicit bool) bool {
-	ids := make(map[int]bool, len(fields))
-	names := make(map[string]bool, len(fields))
-	outputs := make(map[string]bool, len(fields))
-	for _, field := range fields {
-		if field.TableUUID != tableUUID || field.FieldID <= 0 || ids[field.FieldID] || field.Name == "" || names[field.Name] ||
-			!datatype.IsKnownFieldType(field.Type) || field.Type == datatype.FieldTypeUnknown {
-			return false
-		}
-		label := field.Name
-		if field.Alias != "" {
-			label = field.Alias
-			if !explicit || label == field.Name || strings.TrimSpace(label) == "" || strings.ContainsRune(label, 0) {
-				return false
-			}
-		}
-		if outputs[label] {
-			return false
-		}
-		ids[field.FieldID], names[field.Name], outputs[label] = true, true, true
-	}
-	return len(fields) > 0
-}
-
 func freezeIcebergFields(table *federatedquery.TableRef, projections []icebergProjection) ([]datatype.IcebergReadField, error) {
-	fields := make([]datatype.IcebergReadField, 0, len(table.IcebergFields))
-	for _, field := range table.IcebergFields {
-		if field.Iceberg == nil {
-			return nil, errIcebergQueryUnsupported
-		}
-		fields = append(fields, datatype.IcebergReadField{TableUUID: field.Iceberg.TableUUID, FieldID: field.Iceberg.FieldID,
-			Name: field.Name, Type: field.Type, Nullable: field.Nullable})
-	}
-	if !validIcebergFields(table.TableUUID, fields, false) {
+	fields, ok := datatype.FreezeIcebergFields(table.TableUUID, table.IcebergFields)
+	if !ok {
 		return nil, errIcebergQueryUnsupported
 	}
 	if len(projections) == 0 {
@@ -180,7 +149,7 @@ func freezeIcebergFields(table *federatedquery.TableRef, projections []icebergPr
 		field.Alias = projection.Alias
 		result = append(result, field)
 	}
-	if !validIcebergFields(table.TableUUID, result, true) {
+	if !datatype.ValidIcebergFields(table.TableUUID, result, true) {
 		return nil, errIcebergQueryUnsupported
 	}
 	return result, nil

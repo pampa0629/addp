@@ -24,6 +24,7 @@
 | Iceberg 正常追加 | 已开始的预览读取原快照，新预览和新查询读取最新快照。表 UUID、DataItem 和原 Grant 保持不变 | MinIO 实测原游标 41 行，重新预览和两套引擎各 61 行，见[追加与仅元数据授权](#iceberg-追加与仅元数据授权) |
 | 仅保留 Iceberg 元数据授权 | 目录与结构可见，Manager 和 Develop 拒绝内容读取 | 同轮实测原游标和新预览均为 403，两种新查询均因权限不足失败，未请求临时存储凭据 |
 | 撤销用户 Grant | 后续分页和新执行重新核验用户授权。存储临时凭据只在授权的服务端执行中使用 | System PostgreSQL 已用真实用户会话覆盖 Manager、Develop→DuckDB 和 Develop→Spark，各自验证授权前拒绝、授权后允许、同名重建拒绝和撤销后拒绝。Manager 回归覆盖每页重新核验，Develop 回归覆盖交付前撤权时丢弃结果；完整部署已验证撤权后原游标和两次新查询均被拒绝 |
+| 读取期间字段结构变化 | 冻结字段与 Meta 或当前 Catalog 不一致时停止委托。补齐深扫，纳管字段按需复核 | [System 读取范围核验](#system-读取范围核验)覆盖表、列、保护事实和引用兑换，按列执行待联验 |
 | Develop 希望做筛选、投影或跨表 JOIN | 当前仅支持单表全列查询，可附带 LIMIT。字段选择、字段别名、计算表达式、WHERE、JOIN、OFFSET 和多表查询在准备阶段拒绝，并返回 `422 iceberg_query_unsupported`。每个引擎使用自身的标识符引用方式 | 分段名、SQL 完整匹配及跨页快照固定由 Develop 回归覆盖。Iceberg Runner 25 项覆盖别名和表达式的双语错误提示、无存储租约和稳定错误码 |
 | DuckDB 只配置一个执行线程 | DuckDB 1.4.5 在同时存在位置删除和等值删除的实测快照中遗漏有效行。该配置下关闭 Iceberg 内容读取，管理员可配置至少两个线程 | 同表对照中，一个线程返回零行，两个和四个线程均正确返回一行 |
 | Notebook 或其他模块请求底层凭据 | System 仅接受 Manager 和 Develop 的授权操作证明，一次性引用绑定租户、执行和指定运行时。每次兑换重新检查用户权限 | System 回归已拒绝过期、重复、跨租户以及调用方或执行不符的兑换。独占 Polaris 门禁已为两个运行时分别兑换凭据 |
@@ -167,6 +168,22 @@ Meta 扫描 `science/contacts` 登记 DataItem `11`，表 UUID `af24c43c-c7b5-45
 修复后，直接字段和别名可以在内部解析并冻结。实际执行仍遵循 [单表全列边界](../spec/addp数据安全与隐私保护实现规范.md#102-develop-当次原值结果与脱敏历史)。`make test-module MODULE=develop GO_ONLY=1` 通过，复现用例返回 `iceberg_query_unsupported`，上述三类调用均为 0。DuckDB、Spark 引用语法、重复列、输出重名、错误表 UUID、无效原生字段 ID、表达式和过滤均有回归覆盖。执行快照复制与序列化保留原字段身份，显式选列不能改用 `*` 执行。正常全列读取仍覆盖跨页快照固定和交付前撤权。
 
 Develop API 隔离夹具使用旧版无投影标记的显式选列记录，历史详情返回 200 并省略结果，`/result` 返回 403。`make test-iceberg-online-runner` 的 25 项测试及夹具通过。本次没有执行 Hosted 或真实引擎按列读取。
+
+### System 读取范围核验
+
+本次从 [#636](https://github.com/pampa0629/addp/pull/636) 合入版本 `73780bfb6` 开始。此前联调会话确认该版 Develop 8185 已就绪并注册，Gateway 8000、System 8180 同版就绪。这项运行记录只对应第一阶段。
+
+| 第二阶段本地验证 | 结果 |
+| --- | --- |
+| Meta PostgreSQL `authorization-facts` | 基础记录保留表 UUID。深扫结构产生有序摘要，授权事实不含字段名。同名换 ID 改变摘要，缺 ID 不生成摘要，原 Grant 边界哈希不变。 |
+| System IAM PostgreSQL `engineaccess / iceberg-read` | 用真实测试用户、授权记录和执行证明，Meta 由夹具提供。Manager 可用匹配的纳管摘要预览，期限受保护到期时间约束。Develop 的 DuckDB、Spark 两种执行身份均拒绝纳管来源及原生 ID 变化。原表级、节点级、撤权和到期断言通过。 |
+| System 服务与授权单元测试 | 拒绝缺列、子集、重复、重排、交换列名、同名重建、别名、类型及可空性不符。安全摘要缺失、过期或与新结构不符时拒绝。隔离 Catalog 返回不同原生 ID 时，兑换失败且不能重放，匹配时可兑换。 |
+| Manager 和 Develop 定向测试 | Manager 旧游标跨字段代际时不再申请引用。Develop 正常全列请求带冻结字段，显式选列仍在授权前被拒绝。 |
+| 独占 Polaris、MinIO 和双引擎 | `make test-common-iceberg-rest` 验证重建后原表仍可见、Meta 扫描、只读租约、System 兑换、DuckDB 固定快照和 Spark 独立执行器。System 的授权裁决使用夹具，真实 Catalog 返回的同名字段为 ID 1，冻结 ID 2 时拒绝交付凭据，原引用不可重放，冻结 ID 1 时成功。 |
+
+冻结字段与 Meta 不符时，System 在请求 Catalog 租约前拒绝。只有 Catalog 已变而 Meta 仍旧时，本轮实测在取得租约响应后拦截。首轮在只读租约验证后因本机 Python 缺少默认 CA 文件而无法下载 Spark 依赖。仅为测试进程指定系统 CA，两份 JAR 均通过仓库 SHA-256 校验，再经同一入口完整通过，两轮隔离资源均已清理。
+
+Common、System、Meta、Manager、Develop 的 Go 模块门禁与 25 项 Online Runner 测试通过。实际字段投影、两种运行时的输出身份核对及改动后的 Hosted 仍待下一阶段。保留之前各轮固定版本的原始证据。
 
 ### Meta 命名空间快捷扫描复验
 

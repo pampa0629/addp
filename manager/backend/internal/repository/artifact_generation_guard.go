@@ -19,6 +19,14 @@ import (
 
 const artifactGenerationTokensKey = "cleanup_generation_targets"
 
+func requireGenerationTarget(tx *gorm.DB, key, operationID string, generation uint64) error {
+	// Map predicates quote the reserved column "key" and retain generation zero.
+	var target models.CleanupTarget
+	return tx.Where(map[string]any{
+		"key": key, "operation_id": operationID, "generation": generation,
+	}).Take(&target).Error
+}
+
 func artifactGenerationType(taskType string) bool {
 	if taskType == execution.TaskTypeVectorTileCacheGeneration || taskType == execution.TaskTypeVectorMaterializedViewGeneration {
 		return true
@@ -136,12 +144,11 @@ func finishArtifactGeneration(ctx context.Context, tx *gorm.DB, item execution.T
 	}
 
 	for _, token := range tokens {
-		var target models.CleanupTarget
 		id, err := token.Key.digest()
 		if err != nil {
 			return err
 		}
-		if err := tx.Where("key = ? AND operation_id = ? AND generation = ?", id, item.ExecutionID, token.Generation).First(&target).Error; err != nil {
+		if err := requireGenerationTarget(tx, id, item.ExecutionID, token.Generation); err != nil {
 			return err
 		}
 	}

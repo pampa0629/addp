@@ -41,9 +41,15 @@ func (p *ftpStructureFixture) Type() string {
 	}
 	return "ftp"
 }
+func (p *ftpStructureFixture) primaryPath() string {
+	if p.primary != "" {
+		return p.primary
+	}
+	return "models/model.3ds"
+}
 func (p *ftpStructureFixture) OpenContent(_ context.Context, _ plugin.ConnectionInfo, target plugin.EngineCatalogPath, _ plugin.ReadOptions) (io.ReadCloser, error) {
 	p.sequential++
-	if p.allowSequential && reflect.DeepEqual(target, plugin.FileItemPath(26, "models/model.3ds")) {
+	if p.allowSequential && reflect.DeepEqual(target, plugin.FileItemPath(26, p.primaryPath())) {
 		return io.NopCloser(bytes.NewReader(p.data)), nil
 	}
 	if p.allowSequential && reflect.DeepEqual(target, plugin.FileItemPath(26, "models/A.PNG")) {
@@ -64,10 +70,7 @@ func (p *ftpRangeStructureFixture) OpenRange(ctx context.Context, _ plugin.Conne
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	primary := p.primary
-	if primary == "" {
-		primary = "models/model.3ds"
-	}
+	primary := p.primaryPath()
 	if !reflect.DeepEqual(target, plugin.FileItemPath(26, primary)) || opts.Offset < 0 || opts.Length <= 0 || opts.Offset+opts.Length > int64(len(p.data)) {
 		return nil, fmt.Errorf("structure range escaped the primary or its size")
 	}

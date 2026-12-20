@@ -2,6 +2,7 @@ package repository
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	commonapi "github.com/addp/common/api"
@@ -109,5 +110,35 @@ func TestCleanupTargetRollbackAndUnresolvedOperationNeverReopen(t *testing.T) {
 	}
 	if err := db.Transaction(func(tx *gorm.DB) error { return FenceCleanupTarget(ctx, tx, lease, token) }); !errors.Is(err, commonapi.ErrConflict) {
 		t.Fatal("new cleanup replaced unresolved original operation", err)
+	}
+}
+
+func TestGenerationTargetRequiresQuotedKeyOperationAndGeneration(t *testing.T) {
+	db := newCleanupTargetTestDB(t)
+	row := models.CleanupTarget{Key: "fingerprint", TenantID: 7, Kind: CleanupTargetGeneration,
+		Identity: "tile", Generation: 1, OperationID: "operation"}
+	if err := db.Create(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	query := db.ToSQL(func(tx *gorm.DB) *gorm.DB {
+		if err := requireGenerationTarget(tx, row.Key, row.OperationID, row.Generation); err != nil {
+			t.Fatal(err)
+		}
+		return tx
+	})
+	if !strings.Contains(query, "`key` =") {
+		t.Fatalf("unquoted target key: %s", query)
+	}
+	if err := requireGenerationTarget(db, row.Key, row.OperationID, 1); err != nil {
+		t.Fatal(err)
+	}
+	for _, err := range []error{
+		requireGenerationTarget(db, "different", row.OperationID, 1),
+		requireGenerationTarget(db, row.Key, "different", 1),
+		requireGenerationTarget(db, row.Key, row.OperationID, 0),
+	} {
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			t.Fatalf("wrong target admitted: %v", err)
+		}
 	}
 }

@@ -50,7 +50,7 @@ func icebergReadCaller(c *gin.Context, body any) (uint, string, bool) {
 
 // Issue godoc
 // @Summary 为指定运行时签发单表读取引用 | Issue an exact table read reference for one runtime
-// @Description Manager 或 Develop 以原操作证明核实精确 Grant 和表 UUID。 | Manager or Develop presents the original operation proof and current table identity.
+// @Description Manager 或 Develop 提交原操作证明、冻结的全列字段和本地保护事实。System 核对当前 Grant、Meta 表 UUID 和有序字段身份。 | System verifies the original operation, current Grant, Meta table UUID and ordered full schema against the owner’s frozen selection and protection facts.
 // @Tags Iceberg
 // @Accept json
 // @Produce json
@@ -81,7 +81,7 @@ func (h icebergReadHandler) Issue(c *gin.Context) {
 
 // Redeem godoc
 // @Summary 计算运行时兑换单表凭据 | Redeem an exact table lease as the nominated runtime
-// @Description 仅固定租户的 DuckDB 或 Spark 服务身份可用一次性引用，兑换时重新核验原权限。 | Only the nominated DuckDB or Spark service may redeem the reference after a fresh authorization check.
+// @Description 仅固定租户的 DuckDB 或 Spark 服务身份可用一次性引用，兑换时复核原权限、字段及保护事实，服务端核对 Catalog 当前结构。 | Only the nominated runtime may redeem after a fresh authorization, protection and field check against Meta and the live Catalog.
 // @Tags Iceberg
 // @Accept json
 // @Produce json
