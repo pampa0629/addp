@@ -37,124 +37,6 @@ func (h *QueryServiceHandler) SetExecutionAuditWriter(writer QueryExecutionAudit
 
 func (h *QueryServiceHandler) SetQueryAccess(access *svc.QueryAccess) { h.queryAccess = access }
 
-// SearchAccessMembers searches tenant members that can receive access to an owned query service.
-// @Summary 搜索查询服务成员 | Search query service members
-// @Tags QueryService
-// @Accept json
-// @Produce json
-// @Param id path int true "服务 ID | Service ID"
-// @Param request body memberSearch true "姓名或账号关键词 | Name or username term"
-// @Success 200 {array} map[string]interface{}
-// @Failure 400,401,403,404,503 {object} map[string]string
-// @x-addp-auth-mode "permission"
-// @x-addp-required-permissions ["service.query_access.update"]
-// @Router /query/{id}/access-grants/member-search [post]
-func (h *QueryServiceHandler) SearchAccessMembers() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		commonapi.NoStore(c)
-		tenant, actor, membership, ok := firstPartyServiceManager(c)
-		if !ok {
-			c.Status(http.StatusForbidden)
-			return
-		}
-		id, err := commonapi.BindIDParam(c, "id")
-		if err != nil {
-			return
-		}
-		var input memberSearch
-		if c.Request.URL.RawQuery != "" || commonapi.BindOptionalJSONStrict(c, &input) != nil {
-			c.Status(http.StatusBadRequest)
-			return
-		}
-		if h.queryAccess == nil {
-			c.Status(http.StatusServiceUnavailable)
-			return
-		}
-		rows, err := h.queryAccess.Search(c.Request.Context(), tenant, actor, membership, id, input.Search)
-		if err != nil {
-			accessError(c, err)
-			return
-		}
-		commonapi.NoStore(c)
-		c.JSON(http.StatusOK, rows)
-	}
-}
-
-// ListAccessGrants lists active member grants for an owned query service.
-// @Summary 查看查询服务成员调用权 | List query service member access
-// @Tags QueryService
-// @Produce json
-// @Param id path int true "服务 ID | Service ID"
-// @Success 200 {object} map[string]interface{}
-// @Failure 401,403,404,503 {object} map[string]string
-// @x-addp-auth-mode "permission"
-// @x-addp-required-permissions ["service.query_access.update"]
-// @Router /query/{id}/access-grants [get]
-func (h *QueryServiceHandler) ListAccessGrants() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		commonapi.NoStore(c)
-		tenant, actor, membership, ok := firstPartyServiceManager(c)
-		if !ok {
-			c.Status(http.StatusForbidden)
-			return
-		}
-		id, err := commonapi.BindIDParam(c, "id")
-		if err != nil {
-			return
-		}
-		if h.queryAccess == nil {
-			c.Status(http.StatusServiceUnavailable)
-			return
-		}
-		rows, err := h.queryAccess.List(c.Request.Context(), tenant, actor, membership, id)
-		if err != nil {
-			accessError(c, err)
-			return
-		}
-		commonapi.NoStore(c)
-		c.JSON(http.StatusOK, gin.H{"data": rows})
-	}
-}
-
-// ChangeAccess grants or revokes member access for an owned query service.
-// @Summary 修改查询服务成员调用权 | Change query service member access
-// @Tags QueryService
-// @Param id path int true "服务 ID | Service ID"
-// @Param membership_id path int true "租户成员 ID | Tenant membership ID"
-// @Success 204
-// @Failure 401,403,404,503 {object} map[string]string
-// @x-addp-auth-mode "permission"
-// @x-addp-required-permissions ["service.query_access.update"]
-// @Router /query/{id}/access-grants/{membership_id} [put]
-// @Router /query/{id}/access-grants/{membership_id} [delete]
-func (h *QueryServiceHandler) ChangeAccess(allow bool) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		commonapi.NoStore(c)
-		tenant, actor, membership, ok := firstPartyServiceManager(c)
-		if !ok {
-			c.Status(http.StatusForbidden)
-			return
-		}
-		id, err := commonapi.BindIDParam(c, "id")
-		if err != nil {
-			return
-		}
-		recipient, err := commonapi.BindIDParam(c, "membership_id")
-		if err != nil {
-			return
-		}
-		if h.queryAccess == nil {
-			c.Status(http.StatusServiceUnavailable)
-			return
-		}
-		if err := h.queryAccess.Change(c.Request.Context(), tenant, actor, membership, id, recipient, allow); err != nil {
-			accessError(c, err)
-			return
-		}
-		c.Status(http.StatusNoContent)
-	}
-}
-
 // NewQueryServiceHandler 创建新的查询服务处理器
 func NewQueryServiceHandler(s *svc.QueryServiceService, executorSvc *svc.QueryExecutorService) *QueryServiceHandler {
 	return &QueryServiceHandler{
@@ -339,12 +221,6 @@ func (h *QueryServiceHandler) GetService(c *gin.Context) {
 		return
 	}
 
-	result.CreatorSelf = result.CreatedBy == userIDValue(c)
-	if h.queryAccess != nil {
-		if tenant, actor, membership, ok := firstPartyServiceManager(c); ok {
-			result.AccessManagerSelf = h.queryAccess.CanManage(c.Request.Context(), tenant, actor, membership, uint(id))
-		}
-	}
 	c.JSON(http.StatusOK, result)
 }
 
@@ -627,7 +503,7 @@ func (h *QueryServiceHandler) QueryData(c *gin.Context) {
 			c.JSON(http.StatusForbidden, gin.H{"error": commoni18n.T(c, commoni18n.MsgForbidden), "error_code": auditState.errorCode})
 			return
 		}
-		if !h.hasQueryExecutionPermission(c, service) {
+		if !hasQueryExecutionAccess(c, service, h.queryAccess) {
 			auditState.errorCode = "permission_denied"
 			c.JSON(http.StatusForbidden, gin.H{
 				"error": commoni18n.T(c, commoni18n.MsgForbidden), "error_code": auditState.errorCode,
@@ -668,7 +544,7 @@ func (h *QueryServiceHandler) QueryData(c *gin.Context) {
 		_, application := c.Get(apiConsumerContextKey)
 		validToken := facts.Token.Type == "first_party_access_token" ||
 			(facts.Token.Type == "oauth_access_token" && slices.Contains(facts.Client.Scopes, "addp.api") && slices.Contains(facts.Client.Audiences, "addp.api"))
-		if service.PublicAccess || application || c.GetHeader("X-API-Key") != "" || !user ||
+		if service.PublicAccess || application || !hasTenantQueryExecutionPermission(c, tenantID) || c.GetHeader("X-API-Key") != "" || !user ||
 			facts.Principal.Type != "user" || facts.Delegation != nil || !validToken {
 			auditState.errorCode = "permission_denied"
 			c.JSON(http.StatusForbidden, gin.H{"error": commoni18n.T(c, commoni18n.MsgForbidden), "error_code": auditState.errorCode})
@@ -729,10 +605,6 @@ func (h *QueryServiceHandler) QueryData(c *gin.Context) {
 		c.JSON(http.StatusOK, result)
 	}
 	auditState.result = "succeeded"
-}
-
-func (h *QueryServiceHandler) hasQueryExecutionPermission(c *gin.Context, service *models.QueryService) bool {
-	return hasQueryExecutionAccess(c, service, h.queryAccess)
 }
 
 func writeQueryExecutionError(c *gin.Context, err error) {

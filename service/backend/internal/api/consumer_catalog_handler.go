@@ -163,28 +163,6 @@ func hasTenantQueryExecutionPermission(c *gin.Context, tenantID uint) bool {
 	return false
 }
 
-// hasQueryExecutionAccess applies the same tenant or service-member grant to
-// every query protocol. A service grant is checked only after the tenant-wide
-// permission and cannot cross the owning tenant boundary.
-func hasQueryExecutionAccess(c *gin.Context, service *models.QueryService, access *serviceinternal.QueryAccess) bool {
-	tenantID := authmiddleware.GetTenantID(c)
-	if hasTenantQueryExecutionPermission(c, tenantID) {
-		return true
-	}
-	if access == nil || tenantID == 0 || service == nil || service.TenantID != tenantID {
-		return false
-	}
-	if userIDValue(c) == service.CreatedBy {
-		return true
-	}
-	facts, ok := authmiddleware.AuthContextFromGin(c)
-	if !ok || facts.Context.TenantMembershipID == nil {
-		return false
-	}
-	membership, err := strconv.ParseUint(*facts.Context.TenantMembershipID, 10, 64)
-	return err == nil && membership > 0 && access.Allows(c.Request.Context(), tenantID, uint(membership), service.ID)
-}
-
 func validConsumerServiceType(value string) bool {
 	switch value {
 	case models.ConsumerServiceTypeQuery, models.ConsumerServiceTypeGraph,

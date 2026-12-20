@@ -133,7 +133,7 @@ func assertInstalledMachineCatalog(t *testing.T, db *sql.DB) {
 		case "tenant.manager_runtime":
 			r.Permissions = append(r.Permissions, "system.iceberg_read.create", "system.manager_parquet_content.execute")
 		case "tenant.service_publisher":
-			r.Permissions = append(r.Permissions, "service.definition.publish", "service.definition.offline", "service.map_access.update", "service.application_access.update")
+			r.Permissions = append(r.Permissions, "service.definition.publish", "service.definition.offline", "service.map_access.update", "service.application_access.update", "service.query_access.update")
 		case "tenant.service_runtime":
 			r.Permissions = append(r.Permissions, "system.service_map_access.execute", "system.service_application_access.execute")
 		}

@@ -36,14 +36,14 @@ import (
 )
 
 var (
-	ErrMapServiceName   = errors.New("invalid map service name")
-	ErrMapNameConflict  = errors.New("map service name is already in use")
-	ErrMapDefinition    = errors.New("invalid map definition or unresolved source")
-	ErrMapDenied        = errors.New("map access denied")
-	ErrMapUnavailable   = errors.New("map unavailable")
-	ErrMapInProgress    = errors.New("map publication changed")
-	ErrMapOffline       = errors.New("map offline")
-	ErrMapDraft         = errors.New("map not published")
+	ErrMapServiceName  = errors.New("invalid map service name")
+	ErrMapNameConflict = errors.New("map service name is already in use")
+	ErrMapDefinition   = errors.New("invalid map definition or unresolved source")
+	ErrMapDenied       = errors.New("map access denied")
+	ErrMapUnavailable  = errors.New("map unavailable")
+	ErrMapInProgress   = errors.New("map publication changed")
+	ErrMapOffline      = errors.New("map offline")
+	ErrMapDraft        = errors.New("map not published")
 )
 
 var mapServiceName = regexp.MustCompile("^[a-z][a-z0-9-]{0,62}$")

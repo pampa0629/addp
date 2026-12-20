@@ -2482,6 +2482,15 @@ const docTemplateservice = `{
                             }
                         }
                     },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
                     "404": {
                         "description": "Not Found",
                         "schema": {
@@ -2532,6 +2541,15 @@ const docTemplateservice = `{
                     },
                     "401": {
                         "description": "Unauthorized",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -2799,6 +2817,15 @@ const docTemplateservice = `{
                     },
                     "401": {
                         "description": "Unauthorized",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {
@@ -3867,6 +3894,11 @@ const docTemplateservice = `{
         },
         "/query/{id}/access-grants": {
             "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
                 "produces": [
                     "application/json"
                 ],
@@ -3887,8 +3919,16 @@ const docTemplateservice = `{
                     "200": {
                         "description": "OK",
                         "schema": {
+                            "$ref": "#/definitions/internal_api.queryAccessGrantList"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
                             "type": "object",
-                            "additionalProperties": true
+                            "additionalProperties": {
+                                "type": "string"
+                            }
                         }
                     },
                     "401": {
@@ -3936,6 +3976,11 @@ const docTemplateservice = `{
         },
         "/query/{id}/access-grants/member-search": {
             "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
                 "consumes": [
                     "application/json"
                 ],
@@ -3945,7 +3990,7 @@ const docTemplateservice = `{
                 "tags": [
                     "QueryService"
                 ],
-                "summary": "搜索查询服务成员 | Search query service members",
+                "summary": "搜索查询服务调用权接收方 | Search query service recipients",
                 "parameters": [
                     {
                         "type": "integer",
@@ -3970,8 +4015,7 @@ const docTemplateservice = `{
                         "schema": {
                             "type": "array",
                             "items": {
-                                "type": "object",
-                                "additionalProperties": true
+                                "$ref": "#/definitions/client.ServiceMember"
                             }
                         }
                     },
@@ -4029,10 +4073,15 @@ const docTemplateservice = `{
         },
         "/query/{id}/access-grants/{membership_id}": {
             "put": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
                 "tags": [
                     "QueryService"
                 ],
-                "summary": "修改查询服务成员调用权 | Change query service member access",
+                "summary": "授予查询服务成员调用权 | Grant query service member access",
                 "parameters": [
                     {
                         "type": "integer",
@@ -4042,7 +4091,7 @@ const docTemplateservice = `{
                         "required": true
                     },
                     {
-                        "type": "integer",
+                        "type": "string",
                         "description": "租户成员 ID | Tenant membership ID",
                         "name": "membership_id",
                         "in": "path",
@@ -4052,6 +4101,15 @@ const docTemplateservice = `{
                 "responses": {
                     "204": {
                         "description": "No Content"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
                     },
                     "401": {
                         "description": "Unauthorized",
@@ -4096,10 +4154,15 @@ const docTemplateservice = `{
                 ]
             },
             "delete": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
                 "tags": [
                     "QueryService"
                 ],
-                "summary": "修改查询服务成员调用权 | Change query service member access",
+                "summary": "撤销查询服务成员调用权 | Revoke query service member access",
                 "parameters": [
                     {
                         "type": "integer",
@@ -4109,7 +4172,7 @@ const docTemplateservice = `{
                         "required": true
                     },
                     {
-                        "type": "integer",
+                        "type": "string",
                         "description": "租户成员 ID | Tenant membership ID",
                         "name": "membership_id",
                         "in": "path",
@@ -4119,6 +4182,15 @@ const docTemplateservice = `{
                 "responses": {
                     "204": {
                         "description": "No Content"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
                     },
                     "401": {
                         "description": "Unauthorized",
@@ -8208,9 +8280,6 @@ const docTemplateservice = `{
         "github_com_addp_service_internal_models.QueryServiceDTO": {
             "type": "object",
             "properties": {
-                "access_manager_self": {
-                    "type": "boolean"
-                },
                 "config_type": {
                     "type": "string"
                 },
@@ -8220,9 +8289,6 @@ const docTemplateservice = `{
                 "created_by": {
                     "description": "审计",
                     "type": "integer"
-                },
-                "creator_self": {
-                    "type": "boolean"
                 },
                 "data_config": {
                     "description": "配置",
@@ -9054,6 +9120,24 @@ const docTemplateservice = `{
                 }
             }
         },
+        "github_com_addp_service_internal_service.QueryAccessGrant": {
+            "type": "object",
+            "properties": {
+                "display_name": {
+                    "type": "string"
+                },
+                "granted_at": {
+                    "type": "string"
+                },
+                "membership_id": {
+                    "type": "string",
+                    "example": "0"
+                },
+                "username": {
+                    "type": "string"
+                }
+            }
+        },
         "github_com_addp_service_internal_service.RuntimePolicyResponse": {
             "type": "object",
             "properties": {
@@ -9468,6 +9552,17 @@ const docTemplateservice = `{
             "properties": {
                 "search": {
                     "type": "string"
+                }
+            }
+        },
+        "internal_api.queryAccessGrantList": {
+            "type": "object",
+            "properties": {
+                "data": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_addp_service_internal_service.QueryAccessGrant"
+                    }
                 }
             }
         },

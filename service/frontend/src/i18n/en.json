@@ -8,6 +8,8 @@
       "engineId": "Serving engine ID"
     },
     "memberAccess": {
+      "queryScope": "This grant applies only to this query service and gives no source data access. Public access and existing tenant execution permissions still apply after revocation.",
+      "queryConfirm": "Revoke access to this query service for member {id}?",
       "title": "Member access",
       "scope": "Members of this tenant can call this WMS service only. This does not grant permission to browse, query or download the source data.",
       "grantedAt": "Granted at",
@@ -969,12 +971,6 @@
       "viewObject": "View Object",
       "graphDataSummary": "Graph data: {nodes} nodes, {rels} relationships",
       "viewRawGraphData": "View raw graph data (JSON)"
-    },
-    "queryMemberAccess": {
-      "title": "Member access",
-      "scope": "Only authorized members can call this query service. This does not grant other tenant data permissions.",
-      "empty": "No authorized members",
-      "confirm": "Revoke query service access for membership {id}?"
     }
   }
 }

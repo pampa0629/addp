@@ -2,9 +2,11 @@ package service
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
+	commonapi "github.com/addp/common/api"
 	"github.com/addp/service/internal/models"
 )
 
@@ -38,10 +40,10 @@ func TestQueryAccessAllowsGrantAndRevoke(t *testing.T) {
 	if err := db.Create(&models.ApplicationManager{TenantID: 7, ServiceType: models.ConsumerServiceTypeQuery, ServiceID: query.ID, MembershipID: 31}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if !access.CanManage(context.Background(), 7, 99, 31, query.ID) {
-		t.Fatal("assigned service manager should manage query access")
+	if err := access.Change(t.Context(), 7, 99, query.ID, 23, false); !errors.Is(err, commonapi.ErrForbidden) || !access.Allows(t.Context(), 7, 23, query.ID) {
+		t.Fatal("application manager changed member access")
 	}
-	if err := access.Change(context.Background(), 7, 11, 0, query.ID, 23, false); err != nil {
+	if err := access.Change(context.Background(), 7, 11, query.ID, 23, false); err != nil {
 		t.Fatal(err)
 	}
 	if access.Allows(context.Background(), 7, 23, query.ID) {

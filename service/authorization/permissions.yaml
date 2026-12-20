@@ -1,6 +1,6 @@
 schema_version: addp.permission_manifest/v1
 owner_module: service
-manifest_version: 13
+manifest_version: 14
 permissions:
   - key: service.application_access.update
     allowed_scope_types: [tenant]

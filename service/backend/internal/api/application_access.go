@@ -135,7 +135,7 @@ func (h applicationAccessHandler) handle(c *gin.Context) {
 
 func accessError(c *gin.Context, err error) {
 	switch {
-	case errors.Is(err, commonapi.ErrForbidden), errors.Is(err, service.ErrMapDenied), errors.Is(err, service.ErrQueryDenied):
+	case errors.Is(err, commonapi.ErrForbidden), errors.Is(err, service.ErrMapDenied):
 		c.Status(http.StatusForbidden)
 	case errors.Is(err, commonapi.ErrBadRequest):
 		c.Status(http.StatusBadRequest)

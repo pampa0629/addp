@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	commonapi "github.com/addp/common/api"
 	commoni18n "github.com/addp/common/middleware/i18n"
 	servicei18n "github.com/addp/service/i18n"
 	"github.com/addp/service/internal/models"
@@ -46,6 +47,7 @@ func (h *OGCFeaturesHandler) SetQueryAccess(access *svc.QueryAccess) { h.queryAc
 // @Param serviceName path string true "服务名称 | Service name"
 // @Success 200 {object} map[string]interface{} "Landing Page | Landing Page"
 // @Failure 401 {object} map[string]string
+// @Failure 403 {object} map[string]string
 // @Failure 404 {object} map[string]string
 // @Failure 501 {object} map[string]string
 // @x-addp-auth-mode "public"
@@ -108,6 +110,7 @@ func (h *OGCFeaturesHandler) GetLandingPage(c *gin.Context) {
 // @Param serviceName path string true "服务名称 | Service name"
 // @Success 200 {object} map[string]interface{} "Conformance declaration | Conformance declaration"
 // @Failure 401 {object} map[string]string
+// @Failure 403 {object} map[string]string
 // @Failure 404 {object} map[string]string
 // @Failure 501 {object} map[string]string
 // @x-addp-auth-mode "public"
@@ -146,6 +149,7 @@ func (h *OGCFeaturesHandler) GetConformance(c *gin.Context) {
 // @Param serviceName path string true "服务名称 | Service name"
 // @Success 200 {object} map[string]interface{} "Collections | Collections"
 // @Failure 401 {object} map[string]string
+// @Failure 403 {object} map[string]string
 // @Failure 404 {object} map[string]string
 // @Failure 501 {object} map[string]string
 // @x-addp-auth-mode "public"
@@ -438,6 +442,7 @@ func ogcCRSURI(crsRef string) string {
 
 // getAndValidateService 通用服务查找和权限验证逻辑
 func (h *OGCFeaturesHandler) getAndValidateService(c *gin.Context, serviceName string) (*models.QueryService, error) {
+	commonapi.NoStore(c)
 	// 先通过服务名称查找服务(不过滤租户)
 	service, err := h.svc.GetServiceModelByNameOnly(serviceName)
 	if err != nil {
@@ -460,7 +465,7 @@ func (h *OGCFeaturesHandler) getAndValidateService(c *gin.Context, serviceName s
 		return nil, errors.New("service access denied")
 	}
 	if !service.PublicAccess && !hasQueryExecutionAccess(c, service, h.queryAccess) {
-		c.JSON(http.StatusForbidden, gin.H{"error": "Access denied"})
+		c.JSON(http.StatusForbidden, gin.H{"error": commoni18n.T(c, commoni18n.MsgForbidden), "error_code": "permission_denied"})
 		return nil, errors.New("query execution access denied")
 	}
 

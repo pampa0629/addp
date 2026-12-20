@@ -3,7 +3,6 @@ package api
 import (
 	"errors"
 	"net/http"
-	"strconv"
 
 	commonapi "github.com/addp/common/api"
 	"github.com/addp/common/logger"
@@ -48,19 +47,6 @@ func firstPartyUser(c *gin.Context) (uint, uint, bool) {
 	auth, ok := authMiddleware.AuthContextFromGin(c)
 	tenantID, userID := tenantIDValue(c), userIDValue(c)
 	return tenantID, userID, ok && auth.Token.Type == "first_party_access_token" && tenantID != 0 && userID != 0
-}
-
-func firstPartyServiceManager(c *gin.Context) (uint, uint, uint, bool) {
-	tenant, user, ok := firstPartyUser(c)
-	if !ok {
-		return 0, 0, 0, false
-	}
-	auth, exists := authMiddleware.AuthContextFromGin(c)
-	if !exists || auth.Context.TenantMembershipID == nil {
-		return 0, 0, 0, false
-	}
-	membership, err := strconv.ParseUint(*auth.Context.TenantMembershipID, 10, 64)
-	return tenant, user, uint(membership), err == nil && membership > 0
 }
 
 type tileProtocol string
