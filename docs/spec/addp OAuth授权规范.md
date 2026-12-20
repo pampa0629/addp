@@ -265,6 +265,7 @@ OAuth 限流状态统一存放在 Infra Redis，保证多个 System 实例共享
 
 | 端点 | 默认上限 | 限流键 |
 | --- | ---: | --- |
+| `/login` | 60 次/分钟 | 登录路径 + 客户端 IP |
 | `/oauth/authorization_requests` 创建与取消、`/oauth/token`、`/oauth/device/code`、`/oauth/revoke` | 60 次/分钟 | endpoint + client IP；请求包含 `client_id` 时同时纳入 |
 | `/oauth/authorizations`、`/oauth/device/authorizations` | 30 次/分钟 | endpoint + 当前 `user_id`；请求包含 `client_id` 时同时纳入 |
 
@@ -274,7 +275,7 @@ OAuth 限流状态统一存放在 Infra Redis，保证多个 System 实例共享
 
 服务凭据签发事务在读取平台或租户授权快照前锁定绑定的服务主体，创建令牌族时仍复核主体状态与授权版本。租户创建和签发按同一主体串行，授权版本变更仍立即生效。
 
-超限统一返回 HTTP 429、`error=temporarily_unavailable`、`Retry-After` 和标准限流响应头，并写入 `oauth.rate_limit.exceeded`；Redis 计数失败返回 HTTP 503、同一 OAuth error，并写入 `oauth.rate_limit.unavailable`。Device Flow 自身的轮询 `slow_down` 规则继续生效，它与端点级滥用防护是同一路径上的两层约束，不是替代关系。
+登录和 OAuth 端点超限统一返回 HTTP 429、`error=temporarily_unavailable`、`Retry-After` 和标准限流响应头。OAuth 端点写入 `oauth.rate_limit.exceeded`，登录写入 `iam.login.rate_limit.exceeded`。Redis 计数失败返回 HTTP 503、同一错误结构。OAuth 端点写入 `oauth.rate_limit.unavailable`，登录写入 `iam.login.rate_limit.unavailable`。Device Flow 自身的轮询 `slow_down` 规则继续生效，它与端点级滥用防护是同一路径上的两层约束，不是替代关系。
 
 限流 IP 必须来自 Gin 受信代理配置。System 默认只信任 loopback 代理；容器或生产反向代理网段必须通过 `TRUSTED_PROXIES` 显式声明，禁止信任任意来源提交的转发头。
 

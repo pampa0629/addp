@@ -465,6 +465,31 @@ class SelectModuleGateTest(unittest.TestCase):
         check(self.commit("common/authorization/cmd/manifest/production_owners.go", "package main\n"),
               "true", "false", "true")
 
+    def test_template_guide_change_is_scoped_to_directory_ownership(self):
+        path = MODULE.CHANGE_SELECTOR
+        source = (self.repository / path).read_text()
+        guide = "orchestrator/docs/参数化模板说明.md"
+        guard = "path != ORCHESTRATOR_TEMPLATE_GUIDE and "
+        self.assertEqual(2, source.count(guard))
+        before = source.replace(guard, "").replace(
+            f'ORCHESTRATOR_TEMPLATE_GUIDE = "{guide}"\n', ""
+        ).replace("        or path == ORCHESTRATOR_TEMPLATE_GUIDE\n", "")
+        self.base = self.commit(path, before)["ADDP_CI_HEAD"]
+        event = self.commit(path, source)
+        for consumer in ("runtime", "go-workspace", "selector-suite", "frontend-matrix", "release"):
+            self.assertTrue(MODULE.scoped_selector_unchanged(
+                self.repository, self.base, self.head, path, consumer=consumer), consumer)
+        self.assertFalse(MODULE.select_module(self.repository, "sample", event, frontend=True)[0])
+        self.assertFalse(MODULE.select_module(
+            self.repository, "sample", event | {"ADDP_CI_RELEASE_SELECTION": "true"})[0])
+        for unsafe in (source.replace(guide, "orchestrator/backend/handler.go"),
+                       source.replace(guard, "path != ORCHESTRATOR_TEMPLATE_GUIDE or "),
+                       source.replace("if compose in files:", "if compose != ORCHESTRATOR_TEMPLATE_GUIDE and compose in files:")):
+            head = self.commit(path, unsafe)["ADDP_CI_HEAD"]
+            for consumer in ("selector-suite", "frontend-matrix", "release"):
+                self.assertFalse(MODULE.scoped_selector_unchanged(
+                    self.repository, self.base, head, path, consumer=consumer), consumer)
+
     def test_common_guides_do_not_expand_mixed_frontend_or_release_inputs(self):
         self.commit("common/CLAUDE.md")
         guides = self.commit("common/README.md")
@@ -2924,6 +2949,12 @@ class SelectModuleGateTest(unittest.TestCase):
         for path, expected in (
             ("develop/backend/internal/trino/coordinator.go", set()),
             ("system/backend/cmd/online-test-fixture/main.go", set()),
+            ("meta/backend/internal/service/resource_tree_visibility.go", {"redis_core"}),
+            ("meta/backend/internal/service/resource_tree_expanded_batches_test.go", {"redis_core"}),
+            ("meta/backend/internal/scanruntime/redis_test.go", set(selectors)),
+            ("meta/backend/internal/scanadapter/adapter.go", set(selectors)),
+            ("meta/backend/internal/metatest/fixtures.go", set(selectors)),
+            ("meta/backend/migrations/install.sql", set(selectors)),
             ("scripts/test/redis-core-identity.patch", {"redis_core"}),
             ("scripts/test/docker-compose.redis-t2.yml", {"redis_keys", "redis_core"}),
             ("system/backend/internal/middleware/auth.go", set(selectors)),
@@ -3434,6 +3465,8 @@ class SelectModuleGateTest(unittest.TestCase):
         (target / "sample-metrics-gate.sh").write_bytes((source / "monitor-metrics-gate.sh").read_bytes())
         baseline = self.commit("docs/scoped.md")["ADDP_CI_HEAD"]
         paths = (
+            ("scripts/test/platform-oceanbase-cluster.sh", (False, True, False, False), False),
+            ("scripts/test/platform-oceanbase-local-vm.sh", (False, False, False, False), False),
             ("common/engine/plugins/geoserver/plugin.go", (False, True, False, False), False),
             ("common/engine/plugins/builtin/general/init.go", (False, True, False, False), False),
             ("common/middleware/i18n/locales/en.toml", (True, True, True, True), False),

@@ -3452,8 +3452,24 @@ def _focal_weight_kernel(weights, window_size, *, method='weighted_mean', circle
 
 def _focal_weighted_values(values, valid, cx, cy, shape, window_size, units, center_valid, *, method, weight_scale):
     radius = window_size // 2
-    terms = ((i // window_size - radius, i % window_size - radius, weight)
-             for i, weight in enumerate(units) if weight)
+    nonzero = tuple((i // window_size - radius, i % window_size - radius, weight)
+                    for i, weight in enumerate(units) if weight)
+    # A one-support kernel is common for point-like circular windows.  Its
+    # exact result is a direct sample, with zero population deviation.  Avoid
+    # constructing dyadic object planes while preserving the same mask and
+    # absolute-weight semantics as the general moment path.
+    if len(nonzero) == 1 and method.removeprefix('weighted_') in ('mean', 'stddev'):
+        dy, dx, weight = nonzero[0]
+        base_method = method.removeprefix('weighted_')
+        sample = values[cy+dy:cy+dy+shape[0], cx+dx:cx+dx+shape[1]]
+        selected = center_valid & valid[cy+dy:cy+dy+shape[0], cx+dx:cx+dx+shape[1]]
+        result = np.full(shape, np.nan)
+        if base_method == 'stddev':
+            result[selected] = 0.
+        elif base_method == 'mean':
+            result[selected] = sample[selected]
+        return result
+    terms = iter(nonzero)
     return _focal_moments(values, valid, cx, cy, shape, terms, center_valid,
                           method=method.removeprefix('weighted_'), weight_scale=weight_scale)
 
@@ -3470,8 +3486,33 @@ def _focal_box_sum(block, size):
     return result
 
 
-def _focal_kernel_sum(block, cx, cy, shape, terms):
+def _focal_square_extrema(values, valid, cx, cy, shape, window_size, method):
+    """Reduce a square window through a strided view without copying planes."""
+    fill = np.inf if method == 'min' else -np.inf
+    bounded = np.where(valid, values, fill)
+    required_y = cy + shape[0] + window_size - 1
+    required_x = cx + shape[1] + window_size - 1
+    extra_y = max(0, required_y - bounded.shape[0])
+    extra_x = max(0, required_x - bounded.shape[1])
+    if extra_y or extra_x:
+        bounded = np.pad(bounded, ((0, extra_y), (0, extra_x)), constant_values=fill)
+    windows = np.lib.stride_tricks.sliding_window_view(bounded, (window_size, window_size))
+    window = windows[cy:cy+shape[0], cx:cx+shape[1]]
+    reduce = np.min if method == 'min' else np.max
+    return reduce(window, axis=(-2, -1))
+
+
+def _focal_kernel_sum(block, cx, cy, shape, terms, *, centers=None):
     """Group equal integer coefficients without changing the selected offsets."""
+    if centers is not None:
+        # Flat indices include the halo. Gather only one offset at a time.
+        flat = block.ravel()
+        total = np.zeros(centers.size, dtype=block.dtype)
+        for dy, dx, weight in terms:
+            sample = flat[centers + (dy * block.shape[1] + dx)]
+            total += sample if weight == 1 else sample * weight
+        return total
+
     height, width = shape
     total = np.zeros(shape, dtype=block.dtype)
     if all(weight == 1 for _, _, weight in terms):
@@ -3513,6 +3554,15 @@ def _focal_moments(values, valid, cx, cy, shape, terms, center_valid, *, method,
     stddev = method == 'stddev'
     terms = tuple(terms)
     mass_bound = sum(weight for _, _, weight in terms)
+    indices = centers = None
+    # Nonuniform kernels have at least one integer coefficient above one
+    # after common-factor reduction. Gather only for sparse output blocks.
+    if square_size is None and mass_bound > len(terms) and np.count_nonzero(center_valid) * 8 <= center_valid.size:
+        indices = np.flatnonzero(center_valid)
+        if not indices.size:
+            return np.full(shape, np.nan)
+        rows, cols = divmod(indices, shape[1])
+        centers = (rows + cy) * values.shape[1] + (cols + cx)
     # Use Int64 only when every partial sum, and both terms of the variance
     # numerator, fit. For direct division both operands must be exact Float64.
     bound = math.isqrt(2**63 - 1) if stddev else 2**53
@@ -3534,27 +3584,49 @@ def _focal_moments(values, valid, cx, cy, shape, terms, center_valid, *, method,
             mass_type = np.int32
         else:
             mass_type = np.int64 if mass_bound <= 2**63 - 1 else object
-        denominator = _focal_kernel_sum(valid.astype(mass_type), cx, cy, shape, terms)
-        numerator = _focal_kernel_sum(encoded, cx, cy, shape, terms)
+        denominator = _focal_kernel_sum(valid.astype(mass_type), cx, cy, shape, terms, centers=centers)
+        numerator = _focal_kernel_sum(encoded, cx, cy, shape, terms, centers=centers)
         if stddev:
-            squares = _focal_kernel_sum(encoded * encoded, cx, cy, shape, terms)
-    result = np.full(shape, np.nan)
-    selected = center_valid & (denominator != 0)
+            squares = _focal_kernel_sum(encoded * encoded, cx, cy, shape, terms, centers=centers)
+    result = np.full(denominator.shape, np.nan)
+    selected = denominator != 0
+    if indices is None:
+        selected &= center_valid
+
+    def expand_result():
+        if indices is None:
+            return result
+        expanded = np.full(shape, np.nan)
+        expanded.ravel()[indices] = result
+        return expanded
+
     if native and not stddev and weight_scale == 1:
         np.divide(numerator, denominator if method == 'mean' else 1, out=result, where=selected)
-        return result
+        return expand_result()
 
     @lru_cache(maxsize=512)
-    def deviation(variance_numerator, mass):
+    def deviation(variance_numerator, mass=mass_bound):
         if variance_numerator < 0:
             raise _focal_error('weighted_stddev_numeric')
         # Midpoint comparison is invariant under a common factor. Avoid a GCD per cell.
-        return _sqrt_ratio(variance_numerator, mass * mass << (2 * shift),
+        divisor = full_divisor if mass == mass_bound else mass * mass << (2 * shift)
+        return _sqrt_ratio(variance_numerator, divisor,
                            error=lambda: _focal_error('weighted_stddev_numeric'), allow_rounded_zero=True)
 
     if stddev:
+        full_divisor = mass_bound * mass_bound << (2 * shift)
         squares *= denominator
         squares -= numerator * numerator
+        if not native and mass_bound > len(terms) and squares.shape == shape:
+            # Full support shares one exact divisor. Partial windows retain
+            # their own mass, including along the raster edges and NoData gaps.
+            full = selected & (denominator == mass_bound)
+            count = np.count_nonzero(full)
+            if count * 2 >= full.size:
+                if count == full.size:
+                    return np.fromiter(map(deviation, squares.flat), dtype=float, count=count).reshape(shape)
+                result[full] = np.fromiter(map(deviation, squares[full]), dtype=float, count=count)
+                selected &= ~full
     # Reuse contiguous views instead of building flat iterators for every cell.
     totals = (squares if stddev else numerator).ravel()
     masses = denominator.ravel()
@@ -3575,7 +3647,7 @@ def _focal_moments(values, valid, cx, cy, shape, terms, center_valid, *, method,
         if not math.isfinite(value):
             raise _focal_error('weighted_stddev_numeric' if stddev else 'weighted_numeric')
         output[index] = value
-    return result
+    return expand_result()
 
 
 def _focal_circle_window(dataset, radius_metres):
@@ -3694,7 +3766,14 @@ def raster_focal_statistics(input_raster, band, window_size=_FOCAL_WINDOW_UNSET,
                     write_result(_focal_class_statistics(arrays[0], masks[0], cx, cy, center_valid,
                                                          window_size, offsets, reduce_method))
                     continue
-                arrays[0] = arrays[0].astype(np.float64)
+                # Keep integral source blocks integral for exact ordinary and
+                # weighted reductions.  The moment kernel has a bounded native
+                # integer path, while the previous unconditional conversion
+                # forced every integer raster through dyadic object arithmetic.
+                # Floating inputs still use Float64 so Float32 source values
+                # retain the established calculation precision.
+                if arrays[0].dtype.kind not in 'iu' or reduce_method in ('median', 'percentile'):
+                    arrays[0] = arrays[0].astype(np.float64)
                 if reduce_method in ('median', 'percentile'):
                     requests = percentiles if reduce_method == 'percentile' else (50.,)
                     for row, index, strip in _focal_percentile_strips(
@@ -3715,6 +3794,8 @@ def raster_focal_statistics(input_raster, band, window_size=_FOCAL_WINDOW_UNSET,
                 if reduce_method in ('weighted_mean', 'weighted_stddev', 'weighted_sum'):
                     result = _focal_weighted_values(values, valid, cx, cy, center.shape, window_size, kernel_units, center_valid,
                                                     method=reduce_method, weight_scale=weight_scale)
+                elif reduce_method in ('min', 'max') and window_type == 'square_pixels':
+                    result = _focal_square_extrema(values, valid, cx - radius, cy - radius, center.shape, window_size, reduce_method)
                 elif reduce_method in ('min', 'max'):
                     result = np.full(center.shape, np.inf if reduce_method == 'min' else -np.inf)
                     reduce = np.minimum if reduce_method == 'min' else np.maximum

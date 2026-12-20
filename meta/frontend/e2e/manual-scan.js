@@ -22,20 +22,24 @@ const checked = options.get('checked') === 'true'
 const pinia = createPinia()
 const record = payload => submissions.value.push(payload)
 
-// Exercise both engine button states with the same already-scanned indices.
+// Exercise both engine button states with the same already-scanned leaves.
 async function engineScan(app) {
   const scannedAt = '2026-01-01T00:00:00Z'
-  const indices = ['addp_orders.v1', 'addp_empty.v1'].map((name, id) => ({
+  const redis = options.get('scope') === 'redis'
+  const type = redis ? 'redis' : 'elasticsearch'
+  const term = redis ? 'keyspace' : 'index'
+  const names = redis ? ['keyspace'] : ['addp_orders.v1', 'addp_empty.v1']
+  const entries = names.map((name, id) => ({
     name, id: id + 1, scan_status: 'completed', scanned_at: scannedAt
   }))
   metaApi.getResources = async () => [{
-    id: 33, name: 'Hosted Elasticsearch', engine_type: 'elasticsearch', resource_type: 'elasticsearch',
-    connection_status: 'online', lifecycle_state: 'active', catalog_top_term: 'index', catalog_leaf_term: 'index',
+    id: 33, name: redis ? 'Hosted Redis' : 'Hosted Elasticsearch', engine_type: type, resource_type: type,
+    connection_status: 'online', lifecycle_state: 'active', catalog_top_term: term, catalog_leaf_term: term,
     scanned_at: checked ? scannedAt : null
   }]
   metaApi.getScanTasks = async () => []
-  metaApi.listCatalogTopEntries = async () => indices
-  metaApi.getScannedCatalogTopEntries = async () => indices
+  metaApi.listCatalogTopEntries = async () => entries
+  metaApi.getScannedCatalogTopEntries = async () => entries
   metaApi.createManualScanRun = async payload => {
     record(payload)
     return { execution_id: 'fixture-scan' }
@@ -55,7 +59,7 @@ async function engineScan(app) {
 
 // Mount the production view or dialog and CSS without a backend or personal identity.
 async function mount() {
-  const wholeEngine = options.get('scope') === 'engine'
+  const wholeEngine = ['engine', 'redis'].includes(options.get('scope'))
   const context = {
     engine: { id: 33, name: 'Fixture HDFS', engine_type: 'hdfs', lifecycle_state: 'active', connection_status: 'online' },
     scope: { kind: 'catalog', entries: [{ path: 'samples', locator: 'addp://engine/33/path/samples?type=directory' }] },

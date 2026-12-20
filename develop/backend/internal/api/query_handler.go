@@ -417,6 +417,9 @@ func (h *QueryHandler) writeSQLExecutionError(c *gin.Context, err error) {
 		return
 	}
 	switch plugin.QueryErrorCodeOf(err) {
+	case plugin.QueryErrorCodeIcebergQueryUnsupported:
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": commoni18n.T(c, developi18n.MsgIcebergQueryUnsupported), "error_code": plugin.QueryErrorCodeIcebergQueryUnsupported})
+		return
 	case plugin.QueryErrorCodeSourceReferenceUnavailable:
 		c.JSON(http.StatusBadRequest, gin.H{"error": commoni18n.T(c, developi18n.MsgQuerySourceReferenceUnavailable), "error_code": plugin.QueryErrorCodeSourceReferenceUnavailable})
 		return
