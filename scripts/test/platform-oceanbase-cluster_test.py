@@ -385,19 +385,23 @@ runtime_sql() {
   fi
 }
 """
-        event = dict(result="passed", tenant_id=2, principal_id=19, membership_id=9,
-                     revoked_assignment_id=31, authorization_version_after=5, administrator_assignment_id=18)
+        event = dict(result="passed", tenant_id="2", principal_id="19", membership_id="9",
+                     revoked_assignment_id="31", authorization_version_after=5, administrator_assignment_id="18")
         for fault in ("pass", "occupied", "archive", "nojob", "sqlerror", "failed", "nolog", "same",
                       "scn", "source", "failedrestore", "role", "wrongid", "pending", "revision",
-                      "iam", "index", "full", "column", "swapped", "definition", "late", "lost", "leak", "no-http"):
+                      "iam", "index", "full", "column", "swapped", "definition", "late", "lost", "leak", "no-http",
+                      "numeric-id", "invalid-id", "oversize-id", "bool-version"):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as work:
                 d = Path(work)
-                (d / "http-oauth.jsonl").write_text('{"http": 401}\n' + ("" if fault == "no-http" else json.dumps(event)))
+                invalid = {"numeric-id": {"principal_id": 19}, "invalid-id": {"membership_id": "9 OR 1"},
+                           "oversize-id": {"tenant_id": "9223372036854775808"}, "bool-version": {"authorization_version_after": True}}
+                row = {**event, **invalid.get(fault, {})}
+                (d / "http-oauth.jsonl").write_text('{"http": 401}\n' + ("" if fault == "no-http" else json.dumps(row)))
                 run = subprocess.run(["bash", "-euo", "pipefail", "-c", stubs + stage, "_", work, fault],
                                      capture_output=True, text=True, timeout=10)
                 self.assertEqual(run.returncode == 0, fault in ("pass", "full"), run.stdout + run.stderr)
                 ledger = (d / "sys").read_text()
-                if fault in ("occupied", "archive", "nojob", "sqlerror", "failed", "nolog", "no-http", "pending"):
+                if fault in invalid or fault in ("occupied", "archive", "nojob", "sqlerror", "failed", "nolog", "no-http", "pending"):
                     self.assertNotIn("ALTER SYSTEM RESTORE", ledger)
                 if fault in ("same", "scn", "source", "failedrestore", "role"):
                     self.assertNotIn("ACTIVATE", ledger)

@@ -1544,9 +1544,19 @@ from pathlib import Path
 events = map(json.loads, Path(sys.argv[1]).read_text().splitlines())
 row, = [event for event in events if event.get("result") == "passed"]
 keys = ("tenant_id", "principal_id", "membership_id", "revoked_assignment_id", "authorization_version_after", "administrator_assignment_id")
-if not all(type(row[k]) is int and row[k] > 0 for k in keys):
-    raise SystemExit("Missing Gateway authorization identity")
-print(*(row[k] for k in keys))
+# Gateway serializes identity IDs as decimal strings. The evidence writer
+# records the authorization version as a JSON number. Only emit signed BIGINTs.
+values = []
+for key in keys:
+    value = row[key]
+    if key != "authorization_version_after":
+        if not (isinstance(value, str) and value.isascii() and value.isdecimal() and not value.startswith("0") and len(value) <= 19):
+            raise SystemExit("Invalid Gateway identity " + key)
+        value = int(value)
+    if type(value) is not int or not 0 < value < 2**63:
+        raise SystemExit("Invalid Gateway value " + key)
+    values.append(value)
+print(*values)
 PY_ID
 )
   read -r business principal membership revoked version admin <<<"$identity"
