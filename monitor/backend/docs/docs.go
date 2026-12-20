@@ -9245,6 +9245,10 @@ const docTemplatemonitor = `{
                 },
                 "restart_count": {
                     "type": "number"
+                },
+                "sampled_at": {
+                    "description": "详情中同一次成功抓取的时间，不是查询求值时间。 | Successful scrape time in detail, not query evaluation time.",
+                    "type": "string"
                 }
             }
         },
