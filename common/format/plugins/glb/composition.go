@@ -18,8 +18,11 @@ const (
 	MaxCompositionBytes     int64 = 64 << 20
 	MaxCompositionJSONBytes int64 = maxGLBJSONChunkLen
 	maxCompositionDepth           = 64
-	maxCompositionTokens          = 200000
-	glbBINChunkType               = 0x004E4942
+	// Large but bounded real-world scenes can contain hundreds of thousands of
+	// JSON tokens while remaining below MaxCompositionJSONBytes. Keep the
+	// structural parser bounded without rejecting ordinary embedded GLBs.
+	maxCompositionTokens = 400000
+	glbBINChunkType      = 0x004E4942
 )
 
 // This material extension only references resources already declared by the

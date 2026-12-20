@@ -113,6 +113,28 @@ for kind,value in descriptors.items():
  with os.fdopen(fd,'w') as output: json.dump(value,output)
 PY
     ;;
+  produce-grant-*|verify-grant-*)
+    [[ "$ONLINE_SUITE" == transfer-continuous-events && "$ADDP_ONLINE_CONTINUOUS_CASE" == kafka-topic-grants ]] ||
+      fail 'Kafka Grant fixture scope required'
+    case "$action" in
+      produce-grant-future)
+        owned "$kafka"
+        docker exec "$kafka" rpk topic create future.events -p 1 -r 1 -X brokers=127.0.0.1:29094 >/dev/null
+        printf '%s\n' '{"id":9,"label":"business-value-sentinel-future"}' |
+          docker exec -i "$kafka" rpk topic produce future.events --partition 0 -X brokers=127.0.0.1:29094 >/dev/null ;;
+      produce-grant-[123])
+        owned "$kafka"
+        printf '{"id":%s,"label":"business-value-sentinel-%s"}\n' "${action##*-}" "${action##*-}" |
+          docker exec -i "$kafka" rpk topic produce continuous_events --partition 0 -X brokers=127.0.0.1:29094 >/dev/null ;;
+      verify-grant-[123]|verify-grant-replay-[12])
+        table=continuous_kafka_target
+        if [[ "$action" == verify-grant-replay-* ]]; then table=continuous_replay_${action##*-}; fi
+        actual=$(psql_owned -c "SELECT id,label FROM public.$table ORDER BY id" 2>/dev/null) || exit 2
+        expected=$(for ((n=1;n<=${action##*-};n++)); do printf '%d|business-value-sentinel-%d\n' "$n" "$n"; done)
+        [[ "$actual" == "$expected" ]] || exit 3 ;;
+      *) fail 'invalid Kafka Grant operation' ;;
+    esac
+    ;;
   produce-initial|produce-after-recovery|produce-invalid)
     owned "$kafka"
     case "$action" in
@@ -310,6 +332,7 @@ FROM (SELECT id,label,scan_extra FROM public.$table ORDER BY id LIMIT 3) AS actu
   observe-kafka-target-position)
     [[ ( "${ADDP_ONLINE_CONTINUOUS_CASE:-}" == infra-broker-providers ||
        "${ADDP_ONLINE_CONTINUOUS_CASE:-}" == infra-broker-dlq ||
+       "${ADDP_ONLINE_CONTINUOUS_CASE:-}" == kafka-topic-grants ||
        "$guarded_pg_case" == 1 ) &&
        "${2:-}" =~ ^[0-9a-f-]{36}$ ]] || fail 'exact Kafka target apply identity required'
     psql_owned -q -v apply="$2" <<'SQL'

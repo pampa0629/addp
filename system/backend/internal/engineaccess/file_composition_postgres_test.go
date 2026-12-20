@@ -12,6 +12,8 @@ import (
 	shared "github.com/addp/common/authorization"
 	"github.com/addp/common/client"
 	"github.com/addp/common/dataitem/authorizationfacts"
+	"github.com/addp/common/dataprotection"
+	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/execution"
 	commonmodels "github.com/addp/common/models"
@@ -421,7 +423,7 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 						if (err == nil) != want {
 							t.Fatalf("Iceberg read want %v, got %v", want, err)
 						}
-						intent := client.IcebergReadIntent{ExecutionID: uuid.NewString(), Target: primary, TableUUID: current.TableUUID, EngineVersion: engine.Version, UserCredential: session.AccessToken}
+						intent := client.IcebergReadIntent{FieldSelection: icebergGrantFields(current.TableUUID), Protection: client.IcebergProtection{State: client.IcebergUnmanaged, ItemFingerprint: current.ItemFingerprint}, ExecutionID: uuid.NewString(), Target: primary, TableUUID: current.TableUUID, EngineVersion: engine.Version, UserCredential: session.AccessToken}
 						expires, err := service.AuthorizeIcebergRead(ctx, tenantID, "addp-manager", "addp-duckdb", intent)
 						if (err == nil) != want || (want && !expires.After(time.Now())) {
 							t.Fatalf("Iceberg read delegation want %v, got %v", want, err)
@@ -448,6 +450,49 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 						t.Fatal(err)
 					}
 					read(true)
+					// A current table Grant alone cannot admit a different schema.
+					frozen := icebergGrantFields(current.TableUUID)
+					sourceHash, err := dataprotection.TableSchemaSnapshotHash([]datatype.FieldInfo{
+						{Name: "phone", Type: datatype.FieldTypeString, Nullable: true, Iceberg: &datatype.IcebergFieldIdentity{TableUUID: current.TableUUID, FieldID: 9}},
+						{Name: "station", Type: datatype.FieldTypeBigInt, Iceberg: &datatype.IcebergFieldIdentity{TableUUID: current.TableUUID, FieldID: 4}},
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					protectionExpiry := time.Now().Add(15 * time.Second)
+					preview := client.IcebergReadIntent{ExecutionID: uuid.NewString(), Target: primary, TableUUID: current.TableUUID, EngineVersion: engine.Version, UserCredential: session.AccessToken, FieldSelection: frozen,
+						Protection: client.IcebergProtection{State: dataprotection.ProjectionStateActive, ItemFingerprint: current.ItemFingerprint, SourceSnapshotHash: sourceHash, ExpiresAt: &protectionExpiry}}
+					if until, err := service.AuthorizeIcebergRead(ctx, tenantID, "addp-manager", "addp-duckdb", preview); err != nil || !until.Equal(protectionExpiry) {
+						t.Fatalf("protection deadline: %v %v", until, err)
+					}
+					for _, proof := range proofs {
+						runtime := "addp-duckdb"
+						if proof.EngineID != "" {
+							runtime = "addp-spark"
+						}
+						query := preview
+						query.ExecutionID, query.Develop, query.UserCredential = proof.ExecutionID, &proof, ""
+						if _, err := service.AuthorizeIcebergRead(ctx, tenantID, "addp-develop", runtime, query); !errors.Is(err, commonapi.ErrForbidden) {
+							t.Fatalf("managed %s: %v", runtime, err)
+						}
+						query.Protection = client.IcebergProtection{State: client.IcebergUnmanaged, ItemFingerprint: current.ItemFingerprint}
+						query.FieldSelection = icebergGrantFields(current.TableUUID)
+						query.ExplicitProjection, query.SourceFields = true, frozen
+						query.FieldSelection = query.FieldSelection[:1]
+						query.FieldSelection[0].Alias = "contact"
+						if _, err := service.AuthorizeIcebergRead(ctx, tenantID, "addp-develop", runtime, query); err != nil {
+							t.Fatalf("direct field %s: %v", runtime, err)
+						}
+						query.FieldSelection[0].FieldID++
+						if _, err := service.AuthorizeIcebergRead(ctx, tenantID, "addp-develop", runtime, query); !errors.Is(err, ErrAuthorizationBoundaryChanged) {
+							t.Fatalf("changed ID %s: %v", runtime, err)
+						}
+					}
+					preview.Protection.SourceSnapshotHash = "stale"
+					if _, err := service.AuthorizeIcebergRead(ctx, tenantID, "addp-manager", "addp-duckdb", preview); !errors.Is(err, commonapi.ErrForbidden) {
+						t.Fatalf("stale projection: %v", err)
+					}
+
 					current = factsFor("replacement")
 					read(false)
 					current = original
@@ -509,7 +554,7 @@ func exerciseFileCompositionGrants(t *testing.T, db *gorm.DB, tenantID, adminID 
 						id := nodeGrant(depth, depth != 3, "read", nil)
 						read(true)
 						current = icebergGrantFacts(t, primary)
-						stale := client.IcebergReadIntent{ExecutionID: uuid.NewString(), Target: primary, TableUUID: original.TableUUID, EngineVersion: engine.Version, UserCredential: session.AccessToken}
+						stale := client.IcebergReadIntent{FieldSelection: icebergGrantFields(original.TableUUID), Protection: client.IcebergProtection{State: client.IcebergUnmanaged, ItemFingerprint: original.ItemFingerprint}, ExecutionID: uuid.NewString(), Target: primary, TableUUID: original.TableUUID, EngineVersion: engine.Version, UserCredential: session.AccessToken}
 						if _, err := service.AuthorizeIcebergRead(ctx, tenantID, "addp-manager", "addp-duckdb", stale); !errors.Is(err, ErrAuthorizationBoundaryChanged) {
 							t.Fatalf("stale UUID: %v", err)
 						}
@@ -1010,6 +1055,10 @@ func exerciseDevelopFileGrant(t *testing.T, db *gorm.DB, service *Service, ctx c
 	return stored
 }
 
+func icebergGrantFields(id string) []datatype.IcebergReadField {
+	return []datatype.IcebergReadField{{TableUUID: id, FieldID: 9, Name: "phone", Type: datatype.FieldTypeString, Nullable: true}, {TableUUID: id, FieldID: 4, Name: "station", Type: datatype.FieldTypeBigInt}}
+}
+
 func icebergGrantFacts(t *testing.T, path plugin.EngineCatalogPath) authorizationfacts.AuthorizationFacts {
 	t.Helper()
 	kind, name, err := authorizationfacts.MetadataTargetIdentity(path)
@@ -1017,6 +1066,7 @@ func icebergGrantFacts(t *testing.T, path plugin.EngineCatalogPath) authorizatio
 		t.Fatal(err)
 	}
 	facts := authorizationfacts.AuthorizationFacts{SchemaVersion: authorizationfacts.AuthorizationFactsSchemaV1, TableUUID: uuid.NewString(), EngineID: path.EngineID, ItemType: kind, FullName: name, ItemFingerprint: commonmodels.GenerateItemFingerprint(path.EngineID, name), ObservedAt: time.Now(), BasisState: authorizationfacts.AuthorizationBasisComplete, Boundary: &authorizationfacts.AuthorizationBoundary{Layout: "single", NativeTarget: path}}
+	facts.IcebergFieldDigest = datatype.IcebergFieldDigest(facts.TableUUID, icebergGrantFields(facts.TableUUID))
 	hash, err := facts.ComputeBoundaryHash()
 	if err != nil {
 		t.Fatal(err)

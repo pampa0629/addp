@@ -1,5 +1,6 @@
 """The owned core gate must observe every real Redis/PG test, not a skipped run."""
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -122,7 +123,9 @@ fi
             docker.write_text("""#!/bin/sh
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        pull|up) printf '%s\\n' "$*"; exit 0 ;;
+        pull) printf '%s\\n' "$*"; exit "${PULL_STATUS:-0}" ;;
+        exec) exit 0 ;;
+        up) printf '%s\\n' "$*"; exit 0 ;;
         down|ps|port|volume|network) exit 0 ;;
     esac
     shift
@@ -144,6 +147,19 @@ exit 1
             self.assertEqual(prepared.returncode, 0, prepared.stdout + prepared.stderr)
             self.assertIn("up --pull never -d --wait --wait-timeout 120 redis-cutover valkey",
                           prepared.stdout.splitlines())
+
+            compose = (ROOT / "scripts/test/docker-compose.redis-t2.yml").read_text()
+            images = dict(re.findall(r"^  (redis|redis-infra):\n(?:    profiles:.*\n)?    image: (\S+)$", compose, re.M))
+            self.assertEqual(images["redis"], images["redis-infra"])
+            observation = {**env, "ADDP_REDIS_OBSERVATION_T2": "1"}
+            for status in (0, 43):
+                with self.subTest(pull_status=status):
+                    run = subprocess.run(["bash", str(fixture), "true"], capture_output=True, text=True,
+                                         env={**observation, "PULL_STATUS": str(status)})
+                    self.assertEqual(run.returncode, status, run.stdout + run.stderr)
+                    self.assertEqual(run.stdout.splitlines(), ["pull --policy missing redis valkey"] + (
+                        [] if status else ["up --pull never -d --wait --wait-timeout 120 redis redis-infra valkey",
+                                           "Redis disposable containers, networks and volumes: zero residue"]))
 
     def test_missing_pg_configuration_fails_before_docker(self):
         env=dict(os.environ);env.pop("ADDP_SYSTEM_POSTGRES_TEST_DSN",None)

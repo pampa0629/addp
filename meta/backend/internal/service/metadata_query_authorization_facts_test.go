@@ -109,7 +109,7 @@ func exerciseAuthorizationFacts(t *testing.T, db *gorm.DB) {
 			return f
 		}
 		facts := read()
-		if facts.TableUUID != id || facts.BoundaryHash == nil {
+		if facts.TableUUID != id || facts.BoundaryHash == nil || facts.IcebergFieldDigest != "" {
 			t.Fatalf("missing scanned identity: %+v", facts)
 		}
 		approved, err := facts.ApprovedBinding()
@@ -123,6 +123,34 @@ func exerciseAuthorizationFacts(t *testing.T, db *gorm.DB) {
 		var decoded authorizationfacts.Binding
 		if err = json.Unmarshal(body, &decoded); err != nil || decoded.TableUUID != id {
 			t.Fatalf("invalid grant binding: %s, %v", body, err)
+		}
+		schema := item.Attributes["type_info"].(map[string]any)["table"].(map[string]any)
+		fields := []datatype.FieldInfo{{Name: "phone", Type: datatype.FieldTypeString, Iceberg: &datatype.IcebergFieldIdentity{TableUUID: id, FieldID: 3}}}
+		saveFields := func() *authorizationfacts.AuthorizationFacts {
+			t.Helper()
+			schema["fields"] = datatype.FieldInfoPayload(fields)
+			if err := db.Model(&item).Update("attributes", item.Attributes).Error; err != nil {
+				t.Fatal(err)
+			}
+			fresh := read()
+			if fresh.BoundaryHash == nil || *fresh.BoundaryHash != approved.BoundaryHash {
+				t.Fatal("field observation changed the Grant")
+			}
+			return fresh
+		}
+		first := saveFields()
+		wire, err := json.Marshal(first)
+		var decodedFacts authorizationfacts.AuthorizationFacts
+		if err != nil || json.Unmarshal(wire, &decodedFacts) != nil || decodedFacts.IcebergFieldDigest == "" || strings.Contains(string(wire), "phone") {
+			t.Fatal("field digest missing or column name leaked")
+		}
+		fields[0].Iceberg.FieldID++
+		if replaced := saveFields(); replaced.IcebergFieldDigest == "" || replaced.IcebergFieldDigest == first.IcebergFieldDigest {
+			t.Fatal("same-name replacement retained field digest")
+		}
+		fields[0].Iceberg = nil
+		if incomplete := saveFields(); incomplete.IcebergFieldDigest != "" {
+			t.Fatal("missing ID produced digest")
 		}
 		native["snapshot_id"] = "224"
 		if err = db.Model(&item).Update("attributes", item.Attributes).Error; err != nil {
