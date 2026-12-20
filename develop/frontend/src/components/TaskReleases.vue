@@ -48,6 +48,11 @@
             <div>{{ label('effects') }} · {{ preview.effects.map(effect => label(effect)).join(' / ') }}</div>
             <div>{{ label('test') }} · {{ preview.release.test_execution_id }}</div>
             <el-alert v-if="preview.release.manual_only" type="info" :closable="false" :title="label('manualOnly')" />
+            <el-alert v-if="preview.table_write" type="warning" :closable="false" :title="label('tableWrite.title')">
+              <div v-if="preview.table_write.target">{{ preview.table_write.node }} · {{ preview.table_write.target }}</div>
+              <div v-if="preview.table_write.mode">{{ label('tableWrite.' + preview.table_write.mode) }}</div>
+              <div>{{ label('tableWrite.' + preview.table_write.blocker) }}</div>
+            </el-alert>
             <div v-for="(slot, index) in preview.slots" :key="index" class="resource">
               <strong>{{ slot.node || label(slot.role) }} · {{ slot.field }}</strong>
               <span>{{ label(sameResource(slot) ? 'sharedResource' : 'mapped') }}</span>

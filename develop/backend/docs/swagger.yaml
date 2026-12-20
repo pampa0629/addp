@@ -1523,6 +1523,31 @@ definitions:
     - message
     - version
     type: object
+  github_com_addp_develop_backend_internal_models.TableWriteReview:
+    properties:
+      blocker:
+        enum:
+        - multiple
+        - effects
+        - provider
+        - source
+        - overlap
+        - mode
+        - terminal
+        - authorization
+        type: string
+      mode:
+        enum:
+        - append
+        - overwrite
+        - replace
+        - fail
+        type: string
+      node:
+        type: string
+      target:
+        type: string
+    type: object
   github_com_addp_develop_backend_internal_models.TaskBinding:
     properties:
       development:
@@ -1644,6 +1669,8 @@ definitions:
         items:
           $ref: '#/definitions/github_com_addp_develop_backend_internal_models.EnvironmentSlot'
         type: array
+      table_write:
+        $ref: '#/definitions/github_com_addp_develop_backend_internal_models.TableWriteReview'
     type: object
   github_com_addp_develop_backend_internal_models.TaskReleaseRequest:
     properties:

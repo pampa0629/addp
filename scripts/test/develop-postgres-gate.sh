@@ -10,12 +10,14 @@
 set -euo pipefail
 
 pair_only=false
+table_only=false
 source_root=""
 while [ "$#" -gt 0 ]; do
     case "$1" in
+        --geopython-table) table_only=true; shift ;;
         --production-pair) pair_only=true; shift ;;
         --source-root) source_root="${2:?--source-root requires a checkout path}"; shift 2 ;;
-        *) echo 'usage: develop-postgres-gate.sh [--source-root checkout] [--production-pair]' >&2; exit 2 ;;
+        *) echo 'usage: develop-postgres-gate.sh [--source-root checkout] [--production-pair | --geopython-table]' >&2; exit 2 ;;
     esac
 done
 
@@ -55,6 +57,18 @@ if [[ -n "${ADDP_TEST_INFRA_ROOT:-}" ]]; then
 fi
 source "$infra_root/scripts/infra/ports.sh"
 addp_infra_verify_test_postgres_dsn "$DEVELOP_POSTGRES_TEST_DSN"
+
+# Optional local native/PostGIS integration. The Go-only T2 runner has no
+# GeoPython environment. Reuse the exact same owner and DSN checks above.
+if "$table_only"; then
+    if "$pair_only" || [[ "$SOURCE_ROOT" != "$ROOT_DIR" ]]; then exit 2; fi
+    source "$ROOT_DIR/scripts/dev/geopython-workflow.sh"
+    addp_geopython_native_environment
+    cd "$ROOT_DIR/engines/geopython-workflow"
+    PYTHONPATH="$ROOT_DIR/common-python" ADDP_TEST_VERIFIED_GEO_TABLE=1 \
+        "${GEOPYTHON_WORKFLOW_PYTHON:-$PWD/venv/bin/python}" -m pytest -q --tb=short existing_table_postgres_gate.py
+    exit 0
+fi
 
 # Use separate test processes so neither module imports the other's internals.
 (cd "$SOURCE_ROOT/orchestrator/backend" && GOWORK=off go test -c -o "$WORK_DIR/orchestrator.test" ./internal/api)

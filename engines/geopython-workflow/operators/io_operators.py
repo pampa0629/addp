@@ -467,6 +467,10 @@ def save(
     - path: 文件目标，格式从扩展名推断
     """
     if table:
+        # The private existing-table writer is not a public save mode. Never
+        # reinterpret fail or an unknown mode (including overwrite) as append.
+        if mode not in ("replace", "append", "fail"):
+            raise ValueError("invalid_table_save_mode")
         if not connection_info:
             raise ValueError("保存数据库表时必须提供 connection_info")
 
@@ -487,7 +491,7 @@ def save(
             conn_str = f"postgresql://{user}:{password}@{host}:{port}/{database}"
             engine_db = create_engine(conn_str)
 
-            if_exists = 'replace' if mode == 'replace' else 'append'
+            if_exists = mode
 
             # 判断是空间数据还是普通数据
             # 检查是否为 GeoDataFrame 且已设置几何列（通过 _geometry_column_name 属性）
@@ -519,7 +523,7 @@ def save(
 
             engine_db = create_engine(conn_str)
 
-            if_exists = 'replace' if mode == 'replace' else 'append'
+            if_exists = mode
             # Only the active geometry is WKT; preserve ordinary same-named fields.
             df_to_save = pd.DataFrame(input_df.copy())
             if isinstance(input_df, gpd.GeoDataFrame):

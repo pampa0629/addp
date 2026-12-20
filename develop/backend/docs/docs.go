@@ -7671,6 +7671,39 @@ const docTemplatedevelop = `{
                 }
             }
         },
+        "github_com_addp_develop_backend_internal_models.TableWriteReview": {
+            "type": "object",
+            "properties": {
+                "blocker": {
+                    "type": "string",
+                    "enum": [
+                        "multiple",
+                        "effects",
+                        "provider",
+                        "source",
+                        "overlap",
+                        "mode",
+                        "terminal",
+                        "authorization"
+                    ]
+                },
+                "mode": {
+                    "type": "string",
+                    "enum": [
+                        "append",
+                        "overwrite",
+                        "replace",
+                        "fail"
+                    ]
+                },
+                "node": {
+                    "type": "string"
+                },
+                "target": {
+                    "type": "string"
+                }
+            }
+        },
         "github_com_addp_develop_backend_internal_models.TaskBinding": {
             "type": "object",
             "properties": {
@@ -7852,6 +7885,9 @@ const docTemplatedevelop = `{
                     "items": {
                         "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.EnvironmentSlot"
                     }
+                },
+                "table_write": {
+                    "$ref": "#/definitions/github_com_addp_develop_backend_internal_models.TableWriteReview"
                 }
             }
         },

@@ -795,3 +795,28 @@ test('production health is read on demand and selective rollback requires explic
   await expect(batch).toContainText('已上线 #6 / V2')
   expect(calls).toEqual([['8', check], ['8', { ...check, action: 'apply_rollback', digest, message: 'reviewed' }]])
 })
+
+for (const locale of ['zh-cn', 'en']) test(`production table writes show the mapped target without offering orchestration (${locale})`, async ({ page }) => {
+  const task = { id: 41, name: 'buffer', dev_type: 'workflow', status: 'active', last_execution_id: 'development-run', last_execution_status: 'success', last_run_at: '2026-12-01T09:00:00Z' }
+  await installMockBackend(page, { taskItems: [task], locale })
+  const base = '**/api/v1/develop/task-definitions/41'
+  await page.route(base + '/releases', route => fulfillJSON(route, { data: [], head: 0 }))
+  await page.route(base + '/revisions?*', route => fulfillJSON(route, { data: [{ revision_number: 1, message: 'buffer' }], total: 1 }))
+  await page.route(base + '/revisions/1', route => fulfillJSON(route, { revision_number: 1, draft: { content: { workflow_definition: { tasks: [] } } } }))
+  const target = 'addp://engine/10/path/analytics/live_buffers?type=table'
+  await page.route(base + '/release-checks', route => fulfillJSON(route, {
+    release: { revision_number: 1, manual_only: true, test_execution_id: task.last_execution_id, plan_hash: 'a'.repeat(64) },
+    slots: [], effects: ['read', 'write'], table_write: { node: 'save1', mode: 'append', target, blocker: 'authorization' }
+  }))
+  const zh = locale === 'zh-cn'
+  await page.goto('/tasks')
+  await page.getByRole('button', { name: zh ? '更多' : 'More', exact: true }).click()
+  await page.getByRole('menuitem', { name: zh ? '生产发布' : 'Production releases' }).click()
+  const drawer = page.locator('.el-drawer')
+  await drawer.locator('input[maxlength="500"]').fill('review')
+  await drawer.getByRole('button', { name: zh ? '检查发布' : 'Check release', exact: true }).click()
+  await expect(drawer).toContainText('save1 · ' + target)
+  await expect(drawer).toContainText(zh ? '重复执行可能产生重复数据' : 'Running again may duplicate data')
+  await expect(drawer).toContainText(zh ? '原表身份和写入权限尚未核验' : 'Table identity and write access are unverified')
+  await expect(drawer).toContainText(zh ? '仅可手动运行' : 'Manual runs only')
+})

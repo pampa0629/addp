@@ -1048,3 +1048,28 @@ def test_load_private_geojson_file_empty_collection(tmp_path):
     file.write_text('{"type":"FeatureCollection","features":[]}')
     frame = io_operators.load(connection_info={"mount_path":str(tmp_path)}, path=file.name)
     assert frame.empty and frame.crs.to_epsg() == 4326
+
+
+@pytest.mark.parametrize("mode", ["overwrite", "upsert", "", None])
+def test_save_table_never_downgrades_an_unavailable_mode_to_append(monkeypatch, mode):
+    monkeypatch.setattr(io_operators, "create_engine", lambda *args: pytest.fail("opened a connection"))
+    with pytest.raises(ValueError, match="invalid_table_save_mode"):
+        io_operators.save(pd.DataFrame({"id": [1]}), {"engine_type": "postgresql"}, table="dst", mode=mode)
+
+
+@pytest.mark.parametrize("engine", ["postgresql", "mysql", "doris"])
+def test_table_fail_mode_is_not_append(monkeypatch, engine):
+    recorded = []
+    monkeypatch.setattr(io_operators, "create_engine", lambda *args: object())
+    monkeypatch.setattr(pd.DataFrame, "to_sql", lambda *args, **kwargs: recorded.append(kwargs["if_exists"]))
+    io_operators.save(pd.DataFrame({"id": [1]}), {
+        "engine_type": engine, "host": "localhost", "port": 1234, "user": "test", "database": "unused",
+    }, schema="public", table="dst", mode="fail")
+    assert recorded == ["fail"]
+
+
+@pytest.mark.parametrize("mode", ["replace", "fail", "create", "delete"])
+def test_existing_writer_rejects_unapproved_actions_before_opening_a_transaction(mode):
+    from operators._postgres_existing import ExistingTable, write_existing
+    with pytest.raises(ValueError, match="existing_table_mode"):
+        write_existing(None, ExistingTable("public", "dst", 1, 2, 3, mode), pd.DataFrame(), lambda _: True)

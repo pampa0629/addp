@@ -27,6 +27,7 @@ type IssuedWorkflowExecutionAuthorization struct {
 }
 
 type workflowExecutionAuthorizationPlan struct {
+	writes        []workflowWriteStep
 	semantic      bool
 	engineEffects map[uint][]string
 	accesses      []commonClient.ExecutionEngineAccessScope
@@ -142,6 +143,7 @@ func (e *DevExecutor) buildWorkflowExecutionAuthorizationPlan(
 
 	engineEffects := make(map[uint]map[string]struct{})
 	allEffects := make(map[string]struct{})
+	var writes []workflowWriteStep
 	var fileSources []commonExecution.DevelopFileSourceIntent
 	var rasterSources []map[string]interface{}
 	var fileSaves []map[string]interface{}
@@ -162,6 +164,9 @@ func (e *DevExecutor) buildWorkflowExecutionAuthorizationPlan(
 		}
 		for _, effect := range operator.Effects {
 			allEffects[effect] = struct{}{}
+			if effect == "write" {
+				writes = append(writes, workflowWriteStep{node: stringParam(task, "id"), runtime: operator.EngineType, operator: operator.ID})
+			}
 			if effect != "read" && !(operator.EngineType == "geopython_workflow" && (operator.ID == "save" || operator.ID == "raster_save") && effect == "write") {
 				fileEffectsAllowed = false
 			}
@@ -318,6 +323,7 @@ func (e *DevExecutor) buildWorkflowExecutionAuthorizationPlan(
 	}
 	return &workflowExecutionAuthorizationPlan{
 		semantic:      semantic,
+		writes:        writes,
 		engineEffects: normalizedEngineEffects,
 		accesses:      accesses,
 		expiresIn:     int64(expiresIn),

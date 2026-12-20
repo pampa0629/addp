@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -32,6 +33,7 @@ import (
 	"github.com/addp/develop/backend/internal/repository"
 	"github.com/addp/develop/backend/internal/service"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 )
 
 // Keep IAM decisions controlled. Verify both the scope submitted to System
@@ -297,7 +299,17 @@ func runProductionPair(t *testing.T, peer, kind string) {
 		_, err = tasks.SubmitRevision(ctx, 7, 42, 9, models.SubmitTaskRevision{Version: task.Version, Message: "tested"})
 		must(err)
 		req := gin.H{"action": "publish", "revision_number": v, "expected_head": v - 1, "message": "publish", "test_execution_id": id}
-		plan := post("/42/release-checks", req, 200)["release"].(map[string]any)
+		preview := post("/42/release-checks", req, 200)
+		plan := preview["release"].(map[string]any)
+		write, ok := preview["table_write"].(map[string]any)
+		if kind == "workflow-write" {
+			if !ok || write["target"] != pairLocations[v].output() || write["node"] != "result" || write["mode"] != "append" || write["blocker"] != "authorization" {
+				t.Fatalf("wrong production target review: %v", write)
+			}
+		} else if ok {
+			t.Fatal("read-only preview exposed a write")
+		}
+
 		if (plan["manual_only"] == true) != (kind == "workflow-write") {
 			t.Fatal("incorrect publication scope")
 		}
@@ -331,6 +343,36 @@ func runProductionPair(t *testing.T, peer, kind string) {
 		return run(post("/42/releases/3/executions", gin.H{}, 202)["execution_id"].(string), "", 1, 3, "allow")
 	}
 	publish(1)
+	if kind == "workflow-write" {
+		// Even a parent missing the manual-only flag cannot turn a real table
+		// release into a runnable child. Develop recomputes the effective plan.
+		row, err := tasks.Release(ctx, 7, 42, 1)
+		must(err)
+		for _, trigger := range []string{"manual", "scheduled"} {
+			step, token := "write", uuid.NewString()
+			until := time.Now().UTC().Add(time.Minute)
+			principal, membership, version := int64(9), int64(1), int64(1)
+			triggered := 9
+			plan := execution.ProductionPlan{
+				Release: execution.ReleaseRef{Module: "orchestrator", TaskType: "orchestration", TaskID: 18, Number: 1, Revision: 1, Digest: strings.Repeat("d", 64)},
+				Steps:   map[string]execution.ReleaseRef{step: {Module: "develop", TaskType: "workflow", TaskID: 42, Number: 1, Revision: 1, Digest: row.PlanHash}},
+			}
+			parent := &execution.TaskExecution{
+				TenantID: 7, ExecutionID: uuid.NewString(), Module: "orchestrator", TaskType: "orchestration",
+				Source: "orchestrator", SourceTaskID: execution.NewSourceTaskIDFromUint(18),
+				Status: "running", TriggerType: trigger, CurrentStep: &step, LeaseToken: &token, LeaseExpiresAt: &until,
+				ActorPrincipalID: &principal, ActorTenantMembershipID: &membership, IssuedAuthorizationVersion: &version, TriggeredBy: &triggered,
+				ExecutionConfig: common.JSONMap{"schema_version": execution.ProductionSchema, "production": plan},
+				Metadata:        common.JSONMap{"step_results": map[string]any{step: gin.H{"phase": "dispatching", "status": "running"}}},
+			}
+			must(execution.FreezeDisplayLanguage(parent, "zh-cn"))
+			must(executions.Create(ctx, parent))
+			id, err := dev.ExecuteWithParamsFromParentExecution(ctx, 42, nil, 7, trigger, "orchestrator", parent.ExecutionID, "workflow")
+			if id != "" || !errors.Is(err, service.ErrReleasePlan) {
+				t.Fatalf("%s write bypassed release validation: %v", trigger, err)
+			}
+		}
+	}
 	// Only pass the peer its temporary directory and TaskProvider address.
 	// In particular it must not inherit the PostgreSQL DSN.
 	cmd := exec.CommandContext(ctx, peer, "-test.run=^TestProductionPairPeer$", "-test.v")
