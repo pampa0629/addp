@@ -3434,6 +3434,8 @@ class SelectModuleGateTest(unittest.TestCase):
         (target / "sample-metrics-gate.sh").write_bytes((source / "monitor-metrics-gate.sh").read_bytes())
         baseline = self.commit("docs/scoped.md")["ADDP_CI_HEAD"]
         paths = (
+            ("scripts/test/platform-oceanbase-cluster.sh", (False, True, False, False), False),
+            ("scripts/test/platform-oceanbase-local-vm.sh", (False, False, False, False), False),
             ("common/engine/plugins/geoserver/plugin.go", (False, True, False, False), False),
             ("common/engine/plugins/builtin/general/init.go", (False, True, False, False), False),
             ("common/middleware/i18n/locales/en.toml", (True, True, True, True), False),
