@@ -188,6 +188,10 @@ def execution_scope(files: list[str]) -> str:
     )
     if catalog or common:
         return "go"
+    if files and all(path.startswith("scripts/test/") and path.endswith("_test.py") for path in files):
+        owners = runpy.run_path(str(Path(__file__).parents[1] / "test/platform_test_scope.py"))["ONLINE_OWNERS"]
+        if set(files) <= owners.keys():
+            return "online-tests"
     return "curvature" if curvature_targets(files) else "full"
 
 
