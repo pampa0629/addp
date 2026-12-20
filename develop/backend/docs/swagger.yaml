@@ -806,6 +806,10 @@ definitions:
         type: string
       parameters:
         type: object
+      production_bindings:
+        items:
+          $ref: '#/definitions/github_com_addp_develop_backend_internal_models.TaskBinding'
+        type: array
       status:
         enum:
         - active
@@ -888,6 +892,10 @@ definitions:
         type: string
       parameters:
         type: object
+      production_bindings:
+        items:
+          $ref: '#/definitions/github_com_addp_develop_backend_internal_models.TaskBinding'
+        type: array
       status:
         enum:
         - active
@@ -914,6 +922,40 @@ definitions:
       version:
         example: 1
         type: integer
+    type: object
+  github_com_addp_develop_backend_internal_models.EnvironmentResource:
+    properties:
+      engine_id:
+        type: integer
+      locator:
+        type: string
+      name:
+        type: string
+    type: object
+  github_com_addp_develop_backend_internal_models.EnvironmentSlot:
+    properties:
+      development:
+        $ref: '#/definitions/github_com_addp_develop_backend_internal_models.EnvironmentResource'
+      field:
+        type: string
+      node:
+        type: string
+      operator:
+        type: string
+      production:
+        $ref: '#/definitions/github_com_addp_develop_backend_internal_models.EnvironmentResource'
+      resource_type:
+        type: string
+      role:
+        enum:
+        - engine
+        - input
+        - target
+        - result
+        - context
+        type: string
+      shared_write:
+        type: boolean
     type: object
   github_com_addp_develop_backend_internal_models.ErrorResponse:
     properties:
@@ -1446,6 +1488,27 @@ definitions:
     - message
     - version
     type: object
+  github_com_addp_develop_backend_internal_models.TaskBinding:
+    properties:
+      development:
+        $ref: '#/definitions/github_com_addp_develop_backend_internal_models.EnvironmentResource'
+      field:
+        type: string
+      node:
+        type: string
+      operator:
+        type: string
+      production:
+        $ref: '#/definitions/github_com_addp_develop_backend_internal_models.EnvironmentResource'
+      role:
+        enum:
+        - engine
+        - input
+        - target
+        - result
+        - context
+        type: string
+    type: object
   github_com_addp_develop_backend_internal_models.TaskDraft:
     properties:
       content:
@@ -1456,8 +1519,128 @@ definitions:
         type: object
       execution_config:
         type: object
+      production_bindings:
+        items:
+          $ref: '#/definitions/github_com_addp_develop_backend_internal_models.TaskBinding'
+        type: array
       timeout:
         type: integer
+    type: object
+  github_com_addp_develop_backend_internal_models.TaskEnvironment:
+    properties:
+      engines:
+        items:
+          $ref: '#/definitions/github_com_addp_develop_backend_internal_models.WorkflowStorageEngineCandidate'
+        type: array
+      incomplete:
+        type: boolean
+      query_engine_ids:
+        items:
+          type: integer
+        type: array
+      runtime_id:
+        type: integer
+      slots:
+        items:
+          $ref: '#/definitions/github_com_addp_develop_backend_internal_models.EnvironmentSlot'
+        type: array
+      stale:
+        items:
+          $ref: '#/definitions/github_com_addp_develop_backend_internal_models.TaskBinding'
+        type: array
+      version:
+        type: integer
+    type: object
+  github_com_addp_develop_backend_internal_models.TaskEnvironmentRequest:
+    properties:
+      bindings:
+        items:
+          $ref: '#/definitions/github_com_addp_develop_backend_internal_models.TaskBinding'
+        type: array
+      version:
+        type: integer
+    required:
+    - bindings
+    - version
+    type: object
+  github_com_addp_develop_backend_internal_models.TaskRelease:
+    properties:
+      action:
+        type: string
+      actor_id:
+        type: integer
+      content_hash:
+        type: string
+      created_at:
+        type: string
+      manual_only:
+        type: boolean
+      message:
+        type: string
+      number:
+        type: integer
+      plan_hash:
+        type: string
+      revision_number:
+        type: integer
+      rollback_from:
+        type: integer
+      test_execution_id:
+        type: string
+    type: object
+  github_com_addp_develop_backend_internal_models.TaskReleaseList:
+    properties:
+      data:
+        items:
+          $ref: '#/definitions/github_com_addp_develop_backend_internal_models.TaskRelease'
+        type: array
+      head:
+        type: integer
+    type: object
+  github_com_addp_develop_backend_internal_models.TaskReleasePreview:
+    properties:
+      effects:
+        items:
+          type: string
+        type: array
+      release:
+        $ref: '#/definitions/github_com_addp_develop_backend_internal_models.TaskRelease'
+      slots:
+        items:
+          $ref: '#/definitions/github_com_addp_develop_backend_internal_models.EnvironmentSlot'
+        type: array
+    type: object
+  github_com_addp_develop_backend_internal_models.TaskReleaseRequest:
+    properties:
+      action:
+        enum:
+        - publish
+        - rollback
+        - offline
+        type: string
+      expected_head:
+        minimum: 0
+        type: integer
+      message:
+        maxLength: 500
+        type: string
+      plan_hash:
+        type: string
+      revision_number:
+        type: integer
+      rollback_from:
+        type: integer
+      test_execution_id:
+        type: string
+    required:
+    - action
+    - expected_head
+    - message
+    type: object
+  github_com_addp_develop_backend_internal_models.TaskReleaseRun:
+    properties:
+      execution_id:
+        type: string
     type: object
   github_com_addp_develop_backend_internal_models.TaskRevisionDetail:
     properties:
@@ -1695,6 +1878,19 @@ definitions:
         items:
           $ref: '#/definitions/github_com_addp_develop_backend_internal_models.WorkflowStorageEngineBindingSwagger'
         type: array
+    type: object
+  github_com_addp_develop_backend_internal_models.WorkflowStorageEngineCandidate:
+    properties:
+      connection_status:
+        type: string
+      engine_type:
+        type: string
+      id:
+        type: integer
+      lifecycle_state:
+        type: string
+      name:
+        type: string
     type: object
   github_com_addp_develop_backend_internal_models.WorkflowTaskDefinitionSwagger:
     properties:
@@ -3420,6 +3616,10 @@ paths:
             additionalProperties:
               type: string
             type: object
+        "409":
+          description: 生产执行需从当前发布重新发起 | Use the current release for production runs
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
       summary: 重试执行 | Retry execution
       tags:
       - Execution
@@ -5072,6 +5272,15 @@ paths:
         in: query
         name: status
         type: string
+      - description: 附生产状态，可筛选在线、下线或未发布 | Include production state, optionally filtered
+        enum:
+        - all
+        - online
+        - offline
+        - unpublished
+        in: query
+        name: production
+        type: string
       - description: 资源ID过滤 | Filter by engine ID
         in: query
         name: engine_id
@@ -5156,6 +5365,10 @@ paths:
             additionalProperties:
               type: string
             type: object
+        "409":
+          description: 请先下线 | Take the task offline before deleting
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
       summary: 删除开发任务 | Delete development task
       tags:
       - DevTask
@@ -5243,6 +5456,157 @@ paths:
       - transfer.task.execute
       x-addp-required-permissions:
       - develop.task.update
+  /task-definitions/{id}/environment-binding-checks:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 任务 ID | Task ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: 当前版本和全部差异 | Current version and all overrides
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_addp_develop_backend_internal_models.TaskEnvironmentRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 任务环境配置 | Task environment
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.TaskEnvironment'
+        "400":
+          description: 配置无效、过期或暂不可用 | Invalid, stale or unavailable environment
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "403":
+          description: 配置无效、过期或暂不可用 | Invalid, stale or unavailable environment
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "404":
+          description: 配置无效、过期或暂不可用 | Invalid, stale or unavailable environment
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "409":
+          description: 配置无效、过期或暂不可用 | Invalid, stale or unavailable environment
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "500":
+          description: 配置无效、过期或暂不可用 | Invalid, stale or unavailable environment
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "503":
+          description: 配置无效、过期或暂不可用 | Invalid, stale or unavailable environment
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+      summary: 检查任务环境配置 | Check task environment bindings
+      tags:
+      - DevTask
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - develop.task.read
+  /task-definitions/{id}/environment-bindings:
+    get:
+      parameters:
+      - description: 任务 ID | Task ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 任务环境配置 | Task environment
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.TaskEnvironment'
+        "400":
+          description: 配置无效、过期或暂不可用 | Invalid, stale or unavailable environment
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "403":
+          description: 配置无效、过期或暂不可用 | Invalid, stale or unavailable environment
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "404":
+          description: 配置无效、过期或暂不可用 | Invalid, stale or unavailable environment
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "409":
+          description: 配置无效、过期或暂不可用 | Invalid, stale or unavailable environment
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "500":
+          description: 配置无效、过期或暂不可用 | Invalid, stale or unavailable environment
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "503":
+          description: 配置无效、过期或暂不可用 | Invalid, stale or unavailable environment
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+      summary: 查看任务环境配置 | Read task environment bindings
+      tags:
+      - DevTask
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - develop.task.read
+    put:
+      consumes:
+      - application/json
+      parameters:
+      - description: 任务 ID | Task ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: 当前版本和全部差异 | Current version and all overrides
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_addp_develop_backend_internal_models.TaskEnvironmentRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 任务环境配置 | Task environment
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.TaskEnvironment'
+        "400":
+          description: 配置无效、过期或暂不可用 | Invalid, stale or unavailable environment
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "403":
+          description: 配置无效、过期或暂不可用 | Invalid, stale or unavailable environment
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "404":
+          description: 配置无效、过期或暂不可用 | Invalid, stale or unavailable environment
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "409":
+          description: 配置无效、过期或暂不可用 | Invalid, stale or unavailable environment
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "500":
+          description: 配置无效、过期或暂不可用 | Invalid, stale or unavailable environment
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "503":
+          description: 配置无效、过期或暂不可用 | Invalid, stale or unavailable environment
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+      summary: 保存任务环境配置 | Replace task environment bindings
+      tags:
+      - DevTask
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - develop.task.read
+      - develop.task.update
   /task-definitions/{id}/execute:
     post:
       consumes:
@@ -5291,6 +5655,287 @@ paths:
       - develop.data_external_effect.execute
       - develop.notebook.execute
       x-addp-required-permissions:
+      - develop.task.execute
+  /task-definitions/{id}/release-checks:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 任务 ID | Task ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: 发布操作和当前序号 | Release action and expected head
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_addp_develop_backend_internal_models.TaskReleaseRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 检查生产发布 | Check a task release
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.TaskReleasePreview'
+        "400":
+          description: 发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "403":
+          description: 发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "404":
+          description: 发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "409":
+          description: 发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "500":
+          description: 发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "503":
+          description: 发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+      summary: 检查生产发布 | Check a task release
+      tags:
+      - DevTask
+      x-addp-auth-mode: permission
+      x-addp-conditional-permissions:
+      - develop.data_read.execute
+      - develop.data_write.execute
+      - develop.data_ddl.execute
+      - develop.data_external_effect.execute
+      - transfer.task.execute
+      x-addp-required-permissions:
+      - develop.task.read
+      - develop.task.update
+      - develop.task.execute
+  /task-definitions/{id}/release-withdrawals:
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 任务 ID | Task ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: 发布操作和当前序号 | Release action and expected head
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_addp_develop_backend_internal_models.TaskReleaseRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 下线生产任务 | Take a task offline
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.TaskReleasePreview'
+        "400":
+          description: 发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "403":
+          description: 发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "404":
+          description: 发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "409":
+          description: 发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "500":
+          description: 发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "503":
+          description: 发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+      summary: 下线生产任务 | Take a task offline
+      tags:
+      - DevTask
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - develop.task.read
+      - develop.task.update
+  /task-definitions/{id}/releases:
+    get:
+      parameters:
+      - description: 任务 ID | Task ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: 此序号之前的记录 | Before this release number
+        in: query
+        name: before
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 查看生产发布历史 | List task releases
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.TaskReleaseList'
+        "400":
+          description: 发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "403":
+          description: 发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "404":
+          description: 发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "409":
+          description: 发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "500":
+          description: 发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "503":
+          description: 发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+      summary: 查看生产发布历史 | List task releases
+      tags:
+      - DevTask
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - develop.task.read
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: 任务 ID | Task ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: 发布操作和当前序号 | Release action and expected head
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/github_com_addp_develop_backend_internal_models.TaskReleaseRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 上线或回滚任务版本 | Publish or roll back a task revision
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.TaskReleasePreview'
+        "400":
+          description: 发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "403":
+          description: 发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "404":
+          description: 发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "409":
+          description: 发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "500":
+          description: 发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "503":
+          description: 发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+      summary: 上线或回滚任务版本 | Publish or roll back a task revision
+      tags:
+      - DevTask
+      x-addp-auth-mode: permission
+      x-addp-conditional-permissions:
+      - develop.data_read.execute
+      - develop.data_write.execute
+      - develop.data_ddl.execute
+      - develop.data_external_effect.execute
+      - transfer.task.execute
+      x-addp-required-permissions:
+      - develop.task.read
+      - develop.task.update
+      - develop.task.execute
+  /task-definitions/{id}/releases/{number}/executions:
+    post:
+      parameters:
+      - description: 任务 ID | Task ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: 当前发布序号 | Current release number
+        in: path
+        name: number
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "202":
+          description: 按指定发布手工执行生产任务 | Run the current production release
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.TaskReleaseRun'
+        "400":
+          description: 发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "403":
+          description: 发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "404":
+          description: 发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "409":
+          description: 发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "500":
+          description: 发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+        "503":
+          description: 发布请求无效、冲突或不可用 | Invalid request, conflict or unavailable release
+          schema:
+            $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
+      summary: 按指定发布手工执行生产任务 | Run the current production release
+      tags:
+      - DevTask
+      x-addp-auth-mode: permission
+      x-addp-conditional-permissions:
+      - develop.data_read.execute
+      - develop.data_write.execute
+      - develop.data_ddl.execute
+      - develop.data_external_effect.execute
+      - transfer.task.execute
+      x-addp-required-permissions:
+      - develop.task.read
       - develop.task.execute
   /task-definitions/{id}/revisions:
     get:

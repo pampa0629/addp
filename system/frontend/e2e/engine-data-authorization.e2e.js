@@ -768,11 +768,20 @@ test('Iceberg table grant binds the current UUID and preserves native namespace 
   expect(writes[0].body).toMatchObject({catalog_path:target,item_fingerprint:fingerprint,expected_boundary_hash:'b'.repeat(64),action:'read'})
   expect(writes[0].body).not.toHaveProperty('node_recursive')
 })
+const collectionFingerprint = createHash('sha256').update('2:Outdoor.Persons').digest('hex')
 async function selectCollection(page) {
   await page.goto('/engines/2?tab=data-authorization'); await openNewAuthorization(page)
   const tree = page.getByTestId('approval-resource-tree')
+  // A mounted child can still be clipped by either expanding ancestor.
+  const expanding = tree.locator('.el-collapse-transition-enter-active')
+  const database = tree.getByRole('checkbox', { name: 'Outdoor', exact: true })
+  await expect(database).toBeEnabled()
+  await expect(expanding).toHaveCount(0)
   await expandSchema(tree, 'Outdoor')
+  await expect(tree.getByRole('checkbox', { name: 'Persons', exact: true })).toBeEnabled()
+  await expect(expanding).toHaveCount(0)
   await resourceOption(tree, 'Persons').click()
+  await expect(database).not.toBeChecked()
 }
 for (const [action, label] of [['read', '读取数据（含元数据）'], ['metadata_read', '仅查看元数据']]) {
   test(`MongoDB exact collection ${action} uses the actual grant form and one bound command`, async ({ page }, testInfo) => {
@@ -784,7 +793,7 @@ for (const [action, label] of [['read', '读取数据（含元数据）'], ['met
     await expect(page.getByTestId('engine-source-grants')).toContainText('访问授权已签发')
     expect(writes).toHaveLength(1)
     expect(writes[0].body).toMatchObject({ catalog_path: collectionPath,
-      item_fingerprint: createHash('sha256').update('2:Outdoor.Persons').digest('hex'), expected_boundary_hash: 'b'.repeat(64),
+      item_fingerprint: collectionFingerprint, expected_boundary_hash: 'b'.repeat(64),
       recipient_type: 'user', recipient_id: '33', action, expiry_mode: 'until_revoked', expires_at: null })
     expect(writes[0].body).not.toHaveProperty('node_recursive')
     expect(writes[0].body).not.toHaveProperty('native_target')
@@ -800,9 +809,11 @@ for (const [name, options] of [
   ['malformed hash', { factsHash: 'not-a-hash' }],
   ['missing binding', { factsState: 'incomplete' }]
 ]) test(`MongoDB exact collection rejects ${name} before Grant POST`, async ({ page }) => {
-  const { writes } = await fixture(page, { allowed: grantPermissions, collection: true, ...options })
+  const { reads, writes } = await fixture(page, { allowed: grantPermissions, collection: true, ...options })
   await selectCollection(page)
   await expect(page.getByTestId('engine-data-authorization').locator('.el-alert--error')).toBeVisible()
+  expect(reads.filter(url => url.includes('/authorization-facts')).map(url => new URL(url).pathname))
+    .toEqual([`/api/v1/system/engines/2/data-items/${collectionFingerprint}/authorization-facts`])
   await expect(page.getByTestId('approval-targets')).toHaveCount(0)
   await expect(page.getByTestId('source-grant-confirm')).toHaveCount(0)
   expect(writes).toEqual([])

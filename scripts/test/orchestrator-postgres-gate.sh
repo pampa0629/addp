@@ -7,7 +7,18 @@ set -euo pipefail
 : "${ADDP_TEST_POSTGRES_PORT:?Set the verified PostgreSQL test service mapping}"
 : "${ADDP_TEST_POSTGRES_PASSWORD:?Set the PostgreSQL test service password}"
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-source "$ROOT_DIR/scripts/infra/ports.sh"
+# A linked checkout can test its own sources against the Infra owner's verified mapping.
+infra_root="$ROOT_DIR"
+if [[ -n "${ADDP_TEST_INFRA_ROOT:-}" ]]; then
+  infra_root=$(cd "$ADDP_TEST_INFRA_ROOT" && pwd -P)
+  owner=$(git -C "$infra_root" rev-parse --path-format=absolute --git-common-dir)
+  current=$(git -C "$ROOT_DIR" rev-parse --path-format=absolute --git-common-dir)
+  [[ "$owner" == "$current" ]] && cmp -s "$ROOT_DIR/scripts/infra/ports.sh" "$infra_root/scripts/infra/ports.sh" || {
+    echo "Infra must belong to the same repository with the same PostgreSQL guards" >&2
+    exit 1
+  }
+fi
+source "$infra_root/scripts/infra/ports.sh"
 database=${ADDP_TEST_POSTGRES_DATABASE:-addp_test}
 addp_infra_verify_test_postgres_target "${ADDP_TEST_POSTGRES_HOST:-localhost}" "$ADDP_TEST_POSTGRES_PORT" "$database"
 WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/addp-orchestrator-postgres.XXXXXX")
