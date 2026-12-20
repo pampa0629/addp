@@ -45,8 +45,7 @@ func CheckPoolSession(t *testing.T, db *gorm.DB, zone string, switchLeader func(
 		}
 		t.Logf("%s id=%d database=%s zone=%s isolation=%s autocommit=%d charset=%s/%s/%s collation=%s", phase, id, name, tz, isolation, auto, client, connection, results, collation)
 		if id == 0 || name != "common" || tz != zone || isolation != "READ-COMMITTED" || auto != 1 ||
-			client != "utf8mb4" || connection != "utf8mb4" || results != "utf8mb4" || collation != "utf8mb4_0900_bin" ||
-			folded != 0 || padded != 0 || label != "重庆" {
+			client != "utf8mb4" || connection != "utf8mb4" || results != "utf8mb4" || !validStringSession(db, collation, folded, padded) || label != "重庆" {
 			t.Fatalf("%s: session drift or partial write: case=%d padding=%d label=%q", phase, folded, padded, label)
 		}
 		return id

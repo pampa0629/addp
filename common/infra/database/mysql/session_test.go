@@ -42,7 +42,7 @@ func sessionPool(t *testing.T, provider, fault string) (*sql.DB, *sessionPeer) {
 	}
 	variables := sessionVariables
 	if provider == "oceanbase" {
-		variables = strings.Replace(variables, ", time_zone", ", ob_read_consistency = 3, time_zone", 1)
+		variables = strings.Replace(variables, "SET ", "SET collation_connection = 'utf8mb4_0900_bin', ob_read_consistency = 3, ", 1)
 	}
 	if fault == sessionVariables {
 		fault = variables
@@ -103,7 +103,7 @@ func (p *sessionPeer) serve(c net.Conn, n int) {
 			return
 		} // COM_QUERY
 		query := packet[1:]
-		if strings.HasPrefix(query, "SET ") && strings.Contains(query, "collation_connection") {
+		if strings.HasPrefix(query, "SET ") && strings.Contains(query, "transaction_isolation") {
 			vars := strings.Split(query[4:], ", ")
 			slices.Sort(vars) // driver iterates over a map
 			query = "SET " + strings.Join(vars, ", ")
@@ -127,7 +127,7 @@ func (p *sessionPeer) serve(c net.Conn, n int) {
 	}
 }
 
-const sessionVariables = "SET collation_connection = 'utf8mb4_0900_bin', time_zone = 'Asia/Shanghai', transaction_isolation = 'READ-COMMITTED'"
+const sessionVariables = "SET time_zone = 'Asia/Shanghai', transaction_isolation = 'READ-COMMITTED'"
 
 func (p *sessionPeer) check(t *testing.T, pool *sql.DB, commands ...[]string) {
 	t.Helper()

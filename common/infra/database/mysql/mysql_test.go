@@ -24,12 +24,11 @@ func TestConnectionConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// GORM opens the serialized DSN. A charset alone inherits the server's
-	// default collation and does not guarantee binary comparison of literals.
+	// Native MySQL keeps its SET NAMES default for comparisons with JSON.
 	_, raw, ok := strings.Cut(value.(*platformDialector).DSN, "?")
 	params, err := url.ParseQuery(raw)
 	if !ok || err != nil || !slices.Equal(params["charset"], []string{"utf8mb4"}) ||
-		params.Has("collation") || !slices.Equal(params["collation_connection"], []string{"'utf8mb4_0900_bin'"}) {
+		params.Has("collation") || params.Has("collation_connection") {
 		t.Fatalf("session charset=%q handshake=%q connection=%q", params["charset"], params["collation"], params["collation_connection"])
 	}
 	parsed, err := driver.ParseDSN(value.(*platformDialector).DSN)
@@ -87,16 +86,17 @@ func TestPlatformConnectionAgainstMySQL(t *testing.T) {
 	db = db.WithContext(t.Context())
 	check := func(conn *gorm.DB) (int64, error) {
 		var id int64
-		var physicalDB, zone, charset, collation string
+		var physicalDB, zone, charset string
+		var compatible bool
 		var value time.Time
-		err := conn.Raw("SELECT CONNECTION_ID(), DATABASE(), @@SESSION.time_zone, @@SESSION.character_set_connection, @@SESSION.collation_connection, CAST('2026-01-01 12:00:00' AS DATETIME)").
-			Row().Scan(&id, &physicalDB, &zone, &charset, &collation, &value)
+		err := conn.Raw("SELECT CONNECTION_ID(), DATABASE(), @@SESSION.time_zone, @@SESSION.character_set_connection, JSON_TYPE(JSON_EXTRACT('{\"n\":1}', '$.n')) <> 'NULL', CAST('2026-01-01 12:00:00' AS DATETIME)").
+			Row().Scan(&id, &physicalDB, &zone, &charset, &compatible, &value)
 		if err != nil {
 			return 0, err
 		}
-		if physicalDB != name || zone != "Asia/Tokyo" || charset != "utf8mb4" || collation != "utf8mb4_0900_bin" ||
+		if physicalDB != name || zone != "Asia/Tokyo" || charset != "utf8mb4" || !compatible ||
 			value.Format(time.RFC3339) != "2026-01-01T12:00:00+09:00" {
-			t.Fatalf("session %d database=%q zone=%q charset=%q collation=%q datetime=%v", id, physicalDB, zone, charset, collation, value)
+			t.Fatalf("session %d database=%q zone=%q charset=%q json_comparison=%t datetime=%v", id, physicalDB, zone, charset, compatible, value)
 		}
 		return id, nil
 	}

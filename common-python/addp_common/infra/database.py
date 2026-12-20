@@ -44,10 +44,9 @@ def _url(target, driver):
 def _mysql_args(selected):
     zone = ZoneInfo(os.environ.get("TZ") or "Asia/Shanghai").key
     options = {"charset": "utf8mb4", "connect_timeout": 5,
-               "init_command": (f"SET SESSION time_zone='{zone}',SESSION transaction_isolation='READ-COMMITTED',"
-                                "SESSION collation_connection='utf8mb4_0900_bin'")}
+               "init_command": f"SET SESSION time_zone='{zone}',SESSION transaction_isolation='READ-COMMITTED'"}
     if selected == "oceanbase":
-        options["init_command"] += ",SESSION ob_read_consistency=3"
+        options["init_command"] += ",SESSION collation_connection='utf8mb4_0900_bin',SESSION ob_read_consistency=3"
     mode = os.getenv("ADDP_MYSQL_SSLMODE") or "disable"
     if mode == "verify-full":
         options["ssl"] = ssl.create_default_context()

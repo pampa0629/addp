@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/addp/common/infra/database"
 	"github.com/addp/common/models"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
@@ -59,6 +60,15 @@ func TestStringOrderOffline(t *testing.T) {
 	CheckStringOrder(t, writer, reader)
 }
 
+// Native MySQL retains the server's SET NAMES default. Exact identity,
+// path and order are properties of the binary columns tested below.
+func validStringSession(db *gorm.DB, collation string, folded, padded int) bool {
+	if database.IsOceanBase(db) {
+		return collation == "utf8mb4_0900_bin" && folded == 0 && padded == 0
+	}
+	return strings.HasPrefix(collation, "utf8mb4_")
+}
+
 func CheckStringOrder(t *testing.T, writer, reader *gorm.DB) {
 	t.Helper()
 	if writer.Dialector.Name() == "mysql" {
@@ -67,7 +77,7 @@ func CheckStringOrder(t *testing.T, writer, reader *gorm.DB) {
 			var folded, padded int
 			err := db.Raw(`SELECT @@character_set_client,@@character_set_connection,@@character_set_results,@@collation_connection,
 				'A'='a','名'='名 '`).Row().Scan(&client, &connection, &results, &collation, &folded, &padded)
-			if err != nil || client != "utf8mb4" || connection != "utf8mb4" || results != "utf8mb4" || collation != "utf8mb4_0900_bin" || folded != 0 || padded != 0 {
+			if err != nil || client != "utf8mb4" || connection != "utf8mb4" || results != "utf8mb4" || !validStringSession(db, collation, folded, padded) {
 				t.Fatalf("session %s/%s/%s %s case=%d pad=%d: %v", client, connection, results, collation, folded, padded, err)
 			}
 		}

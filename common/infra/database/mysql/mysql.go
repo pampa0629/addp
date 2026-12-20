@@ -55,16 +55,16 @@ func dialector(cfg database.Config, provider string) (*platformDialector, error)
 	if err := connection.Apply(driver.TimeTruncate(time.Microsecond)); err != nil {
 		return nil, err
 	}
-	// The 0900 binary collation does not fit in the driver's one-byte
-	// handshake field. Set the session variable after SET NAMES instead.
 	connection.Params = map[string]string{
 		"charset":               "utf8mb4",
-		"collation_connection":  "'utf8mb4_0900_bin'",
 		"time_zone":             "'" + zone + "'",
 		"transaction_isolation": "'READ-COMMITTED'",
 	}
 	if provider == "oceanbase" {
-		// Applied by the driver on each physical connection, including reconnects.
+		// Native MySQL JSON functions return utf8mb4_bin. Forcing a different
+		// binary collation on literals there would reject JSON_TYPE comparisons.
+		// OceanBase needs an explicit NO PAD collation after SET NAMES.
+		connection.Params["collation_connection"] = "'utf8mb4_0900_bin'"
 		connection.Params["ob_read_consistency"] = "3"
 	}
 	precision := 6
