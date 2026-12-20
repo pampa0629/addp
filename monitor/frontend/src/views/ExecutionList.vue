@@ -69,6 +69,12 @@
             @keydown.enter="filterInput.enter"
           />
         </el-form-item>
+        <el-form-item :label="t('monitor.execution.filter.task_name')">
+          <el-input v-model="filters.task_name" :placeholder="t('monitor.execution.filter.task_name_placeholder')" clearable style="width: 200px;" @input="handleTextFilterInput" @keydown.enter="filterInput.enter" />
+        </el-form-item>
+        <el-form-item :label="t('monitor.execution.filter.execution_id')">
+          <el-input v-model="filters.execution_id" :placeholder="t('monitor.execution.filter.execution_id_placeholder')" clearable style="width: 280px;" @input="handleTextFilterInput" @keydown.enter="filterInput.enter" />
+        </el-form-item>
         <el-form-item :label="t('monitor.execution.filter.source')">
           <el-select
             v-model="filters.source"
@@ -112,6 +118,10 @@
           </el-button>
         </el-form-item>
       </el-form>
+
+      <el-alert v-if="listLoadFailed" :title="t('monitor.execution.list_read_failed')" :description="listFailureReason === 'list_load_failed' ? t('monitor.execution.load_failed') : (listFailureReason ? t('monitor.execution.detail.' + listFailureReason) : '')" type="warning" :closable="false" show-icon class="execution-list-error">
+        <template #default><el-button text type="primary" @click="reloadExecutions">{{ t('monitor.execution.filter.retry') }}</el-button></template>
+      </el-alert>
 
       <!-- 执行记录表格 -->
       <execution-table
@@ -169,7 +179,20 @@
           :error-details="currentExecution.error_details"
           :execution-id="currentExecution.execution_id"
         />
-        <header class="execution-detail-heading"><h3>{{ executionDisplayName(currentExecution) }}</h3></header>
+        <header class="execution-detail-heading">
+          <div>
+            <h3>{{ executionDisplayName(currentExecution) }}</h3>
+            <div class="execution-detail-subtitle">
+              <el-tag :type="getStatusType(currentExecution.status)" size="small">{{ getStatusText(currentExecution.status) }}</el-tag>
+              <span>{{ formatTaskType(currentExecution) }}</span>
+              <span>{{ currentExecution.module }}</span>
+            </div>
+          </div>
+          <div class="execution-detail-identity">
+            <code>{{ currentExecution.execution_id }}</code>
+            <el-button text size="small" @click="copyExecutionID">{{ t('monitor.execution.detail.copy_uuid') }}</el-button>
+          </div>
+        </header>
         <div class="detail-actions">
           <el-button v-if="professionalRoute" type="primary" @click="openConsoleRoute(professionalRoute)">
             {{ t('monitor.execution.detail.open_professional_details') }}
@@ -549,6 +572,8 @@ const filters = ref({
   module: '',
   task_type: '',
   source_task_id: '',
+  task_name: '',
+  execution_id: '',
   source: '',
   status: '',
   trigger_type: ''
@@ -571,6 +596,8 @@ const detailDialogVisible = ref(false)
 const detailLoading = ref(false)
 const detailLoadFailed = ref(false)
 const detailFailureReason = ref('')
+const listLoadFailed = ref(false)
+const listFailureReason = ref('')
 const currentExecution = ref(null)
 const pageVisible = ref(!document.hidden)
 const filterInput = createAutoFilter({
@@ -592,6 +619,7 @@ let executionListRefreshTimer = null
 let executionDetailRefreshTimer = null
 let executionListRefreshInFlight = false
 let executionDetailRefreshInFlight = false
+let pendingListRoutePath = ''
 let executionListRequestToken = 0
 let detailRequestToken = 0
 const executionTreeProps = {
@@ -909,10 +937,18 @@ async function loadExecutions(options = {}) {
     for (const item of data.executions || []) parseCleanupAdmission(item.cleanup_admission, item)
     executions.value = data.executions || []
     pagination.value.total = data.total || 0
+    listLoadFailed.value = false
+    listFailureReason.value = ''
   } catch (error) {
     if (requestToken !== executionListRequestToken) return
-    executions.value = []
-    pagination.value.total = 0
+    const status = error.response?.status
+    const ownerUnavailable = status === 503 && error.response?.data?.error_code === 'execution_owner_unavailable'
+    if ([401, 403, 404].includes(status) || ownerUnavailable) {
+      executions.value = []
+      pagination.value.total = 0
+    }
+    listLoadFailed.value = true
+    listFailureReason.value = ownerUnavailable ? 'owner_unavailable' : ([401, 403, 404].includes(status) ? 'read_forbidden' : 'list_load_failed')
     if (!silent) {
       ElMessage.error(t('monitor.execution.load_failed'))
     }
@@ -924,23 +960,31 @@ async function loadExecutions(options = {}) {
   }
 }
 
-function applyQueryFilters(query) {
+// 恢复已有地址时保留原查询顺序和显式默认分页，供专业结果页精确返回。
+function restoreListRoute(query) {
+  filterInput.cancel()
   const nextModule = firstQueryValue(query.module)
   const nextTaskType = firstQueryValue(query.task_type)
   const nextSourceTaskID = firstQueryValue(query.source_task_id)
   const nextSource = firstQueryValue(query.source)
   const nextTriggerType = firstQueryValue(query.trigger_type)
   const nextStatus = firstQueryValue(query.status)
-  if (!nextModule && !nextTaskType && !nextSourceTaskID && !nextSource && !nextTriggerType && !nextStatus) {
-    return false
-  }
+  const nextTaskName = firstQueryValue(query.task_name)
+  const nextExecutionID = firstQueryValue(query.execution_id)
+  const nextPage = Number(firstQueryValue(query.page))
+  const nextPageSize = Number(firstQueryValue(query.page_size))
   filters.value.module = nextModule
   filters.value.task_type = nextTaskType
   filters.value.source_task_id = nextSourceTaskID
+  filters.value.task_name = nextTaskName
+  filters.value.execution_id = nextExecutionID
   filters.value.source = nextSource
   filters.value.trigger_type = nextTriggerType
   filters.value.status = nextStatus
-  return true
+  pagination.value.page = Number.isSafeInteger(nextPage) && nextPage >= 1 ? nextPage : 1
+  pagination.value.page_size = [10, 20, 50, 100].includes(nextPageSize) ? nextPageSize : 20
+  commitFilters()
+  return loadExecutions()
 }
 
 function handleModuleChange() {
@@ -954,6 +998,11 @@ function handleTaskTypeChange() {
 }
 
 function handleTaskIDInput(value) {
+  if (value === '') filterInput.submit()
+  else filterInput.queue()
+}
+
+function handleTextFilterInput(value) {
   if (value === '') filterInput.submit()
   else filterInput.queue()
 }
@@ -973,9 +1022,35 @@ async function ensureTaskProviders() {
   }
 }
 
+function syncListRoute() {
+  const query = {}
+  const { execution_id, ...scope } = appliedFilters
+  for (const [key, value] of Object.entries(scope)) {
+    if (hasValue(value)) query[key] = String(value).trim()
+  }
+  if (pagination.value.page !== 1) query.page = String(pagination.value.page)
+  if (pagination.value.page_size !== 20) query.page_size = String(pagination.value.page_size)
+  if (execution_id) query.execution_id = execution_id
+  const location = { path: route.path, query }
+  const nextPath = router.resolve(location).fullPath
+  if (nextPath === route.fullPath) return
+  pendingListRoutePath = nextPath
+  void router.replace(location)
+}
+
+function commitFilters() {
+  appliedFilters = {
+    ...filters.value,
+    source_task_id: filters.value.source_task_id.trim(),
+    task_name: filters.value.task_name.trim(),
+    execution_id: filters.value.execution_id.trim()
+  }
+}
+
 function applyFilters() {
-  appliedFilters = { ...filters.value, source_task_id: filters.value.source_task_id.trim() }
+  commitFilters()
   pagination.value.page = 1
+  syncListRoute()
   return loadExecutions()
 }
 
@@ -986,6 +1061,8 @@ function handleReset() {
     module: '',
     task_type: '',
     source_task_id: '',
+    task_name: '',
+    execution_id: '',
     source: '',
     status: '',
     trigger_type: ''
@@ -996,6 +1073,8 @@ function handleReset() {
 function applyPreset(preset) {
   selectedPreset.value = preset || ''
   filters.value.source_task_id = ''
+  filters.value.task_name = ''
+  filters.value.execution_id = ''
   if (preset === 'cleanup_system') {
     filters.value.module = 'system'
     filters.value.task_type = 'cleanup'
@@ -1014,6 +1093,7 @@ function applyPreset(preset) {
 function handlePageChange(page) {
   if (page === pagination.value.page) return
   pagination.value.page = page
+  syncListRoute()
   loadExecutions()
 }
 
@@ -1021,7 +1101,12 @@ function handleSizeChange(size) {
   if (size === pagination.value.page_size) return
   pagination.value.page_size = size
   pagination.value.page = 1
+  syncListRoute()
   loadExecutions()
+}
+
+function reloadExecutions() {
+  return loadExecutions()
 }
 
 // 查看执行详情
@@ -1047,7 +1132,7 @@ async function openExecutionByExecutionID(executionID) {
   try {
     const data = await getExecutionTreeByExecutionID(executionID)
     if (requestToken !== detailRequestToken) return
-    openExecutionTree(data)
+    openExecutionTree(data, executionID)
   } catch (error) {
     if (requestToken !== detailRequestToken) return
     detailLoadFailed.value = true
@@ -1065,14 +1150,16 @@ function reloadExecutionDetail() {
   return openExecutionByExecutionID(route.query.execution_id)
 }
 
-function openExecutionTree(data) {
+function openExecutionTree(data, requestedExecutionID = '') {
   const tree = normalizeExecutionTree(data)
   if (!tree) {
     throw new Error('invalid execution tree response')
   }
   const selectedExecutionID = currentExecution.value?.execution_id
+  const selectedExecutionNode = findExecutionTreeNodeByID(tree, selectedExecutionID)?.execution || tree.execution
+  const requestedExecutionNode = findExecutionTreeNodeByID(tree, requestedExecutionID)?.execution
   executionTreeData.value = [tree]
-  currentExecution.value = findExecutionTreeNodeByID(tree, selectedExecutionID)?.execution || tree.execution
+  currentExecution.value = requestedExecutionNode || selectedExecutionNode
   openedExecutionID.value = tree.execution.execution_id
   detailLoadFailed.value = false
   detailDialogVisible.value = true
@@ -1104,10 +1191,25 @@ function findExecutionTreeNodeByID(node, executionID) {
 
 function handleExecutionTreeNodeClick(node) {
   currentExecution.value = node.execution
+  // Move the refresh identity with the selected node before the route watcher
+  // starts loading the same UUID. This prevents an in-flight parent refresh
+  // from replacing the child detail during the handoff.
+  openedExecutionID.value = node.execution.execution_id
+  detailRequestToken += 1
+  void router.replace({
+    path: route.path,
+    query: { ...route.query, execution_id: node.execution.execution_id }
+  })
 }
 
 function executionDisplayName(execution) {
   return execution?.source_task_name || execution?.source_task_id || execution?.execution_id || '-'
+}
+
+async function copyExecutionID() {
+  if (!currentExecution.value?.execution_id || !navigator.clipboard) return
+  await navigator.clipboard.writeText(currentExecution.value.execution_id)
+  ElMessage.success(t('monitor.execution.detail.uuid_copied'))
 }
 
 function formatTaskType(execution) {
@@ -1173,7 +1275,7 @@ async function refreshOpenedExecution() {
   try {
     const data = await getExecutionTreeByExecutionID(executionID)
     if (!detailDialogVisible.value || openedExecutionID.value !== executionID || requestToken !== detailRequestToken) return
-    openExecutionTree(data)
+    openExecutionTree(data, executionID)
   } catch (error) {
     if (!detailDialogVisible.value || openedExecutionID.value !== executionID || requestToken !== detailRequestToken) return
     if (isExecutionReadBlocked(error)) clearBlockedExecutionDetail()
@@ -1315,9 +1417,8 @@ function continuousHealthText(health) {
 onMounted(async () => {
   document.addEventListener('visibilitychange', handleVisibilityChange)
   pageVisible.value = !document.hidden
-  applyQueryFilters(route.query)
   const taskProvidersPromise = loadTaskProviders()
-  const executionsPromise = applyFilters()
+  const executionsPromise = restoreListRoute(route.query)
   const detailPromise = openExecutionByExecutionID(route.query.execution_id)
   await Promise.all([taskProvidersPromise, executionsPromise, detailPromise])
 })
@@ -1349,9 +1450,9 @@ watch(
 watch(
   () => route.query,
   query => {
-    if (applyQueryFilters(query)) {
-      filterInput.submit()
-    }
+    const fromList = pendingListRoutePath === route.fullPath
+    pendingListRoutePath = ''
+    if (!fromList) restoreListRoute(query)
   }
 )
 
@@ -1387,6 +1488,25 @@ watch(detailDialogVisible, async visible => {
 
 <style scoped>
 .execution-detail-heading h3 { margin: 0 0 12px; }
+.execution-detail-heading {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  align-items: flex-start;
+  margin-bottom: 16px;
+}
+.execution-detail-subtitle,
+.execution-detail-identity {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--addp-text-secondary);
+  font-size: 13px;
+}
+.execution-detail-identity { justify-content: flex-end; }
+.execution-detail-identity code { overflow-wrap: anywhere; }
+.execution-list-error { margin: 12px 0; }
 .execution-technical { margin-top: 20px; border-top: 1px solid var(--addp-border-color); padding-top: 12px; }
 .execution-technical > summary { cursor: pointer; font-weight: 600; margin-bottom: 12px; }
 .execution-process { margin-top: 20px; }

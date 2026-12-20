@@ -61,6 +61,36 @@ func TestGetStatisticsFiltersBySourceTaskID(t *testing.T) {
 	}
 }
 
+func TestListFiltersByExecutionIDAndTaskName(t *testing.T) {
+	db := newTaskExecutionRepositoryTestDB(t)
+	repo := NewTaskExecutionRepository(db)
+	for _, row := range []struct {
+		id int
+		executionID, name string
+	}{
+		{1, "uuid-alpha", "Daily Orders Sync"},
+		{2, "uuid-beta", "Daily Customers Sync"},
+	} {
+		if err := db.Exec(`INSERT INTO common.task_executions (
+			id, tenant_id, execution_id, module, task_type, source, source_task_name,
+			status, progress, trigger_type, created_at, updated_at
+		) VALUES (?, 7, ?, ?, ?, ?, ?, ?, 100, ?, ?, ?)`,
+			row.id, row.executionID, ModuleTransfer, TaskTypeSync, ModuleTransfer, row.name,
+			ExecutionStatusSuccess, TriggerTypeManual, "2026-01-01 10:00:00", "2026-01-01 10:00:00").Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	byID, total, err := repo.List(context.Background(), TaskExecutionFilter{TenantID: 7, ExecutionID: "uuid-alpha", Page: 1, PageSize: 20})
+	if err != nil || total != 1 || len(byID) != 1 || byID[0].ExecutionID != "uuid-alpha" {
+		t.Fatalf("execution id filter = %#v total=%d err=%v", byID, total, err)
+	}
+	byName, total, err := repo.List(context.Background(), TaskExecutionFilter{TenantID: 7, SourceTaskName: "CUSTOMERS", Page: 1, PageSize: 20})
+	if err != nil || total != 1 || len(byName) != 1 || byName[0].ExecutionID != "uuid-beta" {
+		t.Fatalf("task name filter = %#v total=%d err=%v", byName, total, err)
+	}
+}
+
 func TestGetByExecutionIDScopesTenant(t *testing.T) {
 	db := newTaskExecutionRepositoryTestDB(t)
 	repo := NewTaskExecutionRepository(db)
