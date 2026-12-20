@@ -39,17 +39,18 @@ type Source struct {
 }
 
 type TableRef struct {
-	EngineName   string                   `json:"engine_name"`
-	Namespace    []string                 `json:"namespace,omitempty"`
-	NativeTarget plugin.EngineCatalogPath `json:"-"`
-	TableUUID    string                   `json:"-"`
-	Schema       string                   `json:"schema,omitempty"`
-	Table        string                   `json:"table"`
-	ItemType     string                   `json:"item_type"`
-	Fields       []string                 `json:"fields,omitempty"`
-	PhysicalPath string                   `json:"physical_path,omitempty"`
-	Format       string                   `json:"format,omitempty"`
-	Layout       string                   `json:"layout,omitempty"`
+	EngineName    string                   `json:"engine_name"`
+	Namespace     []string                 `json:"namespace,omitempty"`
+	NativeTarget  plugin.EngineCatalogPath `json:"-"`
+	TableUUID     string                   `json:"-"`
+	Schema        string                   `json:"schema,omitempty"`
+	Table         string                   `json:"table"`
+	ItemType      string                   `json:"item_type"`
+	Fields        []string                 `json:"fields,omitempty"`
+	IcebergFields []datatype.FieldInfo     `json:"-"`
+	PhysicalPath  string                   `json:"physical_path,omitempty"`
+	Format        string                   `json:"format,omitempty"`
+	Layout        string                   `json:"layout,omitempty"`
 }
 
 type Candidate struct {
@@ -315,6 +316,10 @@ func icebergTableRef(engineName string, engineID, tenantID, itemID uint, facts *
 		return nil, ErrSourceItemInvalid
 	}
 	table := TableRef{EngineName: engineName, Table: item.Name, ItemType: "table", Format: "iceberg", NativeTarget: target, TableUUID: id.String()}
+	if info := datatype.TableInfoFromPayload(commonJSON.Section(item.Attributes, "type_info.table"), item.Name); info != nil {
+		table.Fields = append([]string(nil), info.FieldNames()...)
+		table.IcebergFields = append([]datatype.FieldInfo(nil), info.Fields...)
+	}
 	for _, segment := range target.Segments[1 : len(target.Segments)-1] {
 		table.Namespace = append(table.Namespace, segment.Name)
 	}

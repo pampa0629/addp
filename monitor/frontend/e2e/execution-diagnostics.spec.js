@@ -955,6 +955,26 @@ for (const ownerType of ['workflow', 'script']) test(`missing owner read permiss
   await expect(page.getByRole('button', { name: '查看执行结果', exact: true })).toHaveCount(0)
 })
 
+test('a deep-linked execution preserves the original list page when its dialog closes', async ({ page }) => {
+  await installBackend(page, { ownerType: 'workflow', executionStatus: 'success' })
+  const queries = []
+  await page.route('**/api/v1/monitor/executions?*', route => {
+    const query = new URL(route.request().url()).searchParams
+    queries.push([query.get('page'), query.get('page_size'), query.get('execution_id') || ''])
+    return route.fulfill({ json: { executions: [], total: query.get('execution_id') ? 1 : 101, page: 3, page_size: 50 } })
+  })
+  const list = '/executions?module=develop&task_type=workflow&source_task_id=37&page=3&page_size=50'
+  const detail = list + '&execution_id=diagnostic-run'
+  await page.goto(detail)
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await expect.poll(() => queries.at(-1)).toEqual(['3', '50', 'diagnostic-run'])
+  await expect(page).toHaveURL(detail)
+  await page.locator('.execution-detail-dialog .el-dialog__headerbtn').click()
+  await expect.poll(() => queries.at(-1)).toEqual(['3', '50', ''])
+  await expect(page).toHaveURL(list)
+  await expect(page.locator('.el-pager .is-active')).toHaveText('3')
+})
+
 test('opening a row and closing its drawer retains the exact committed task filters', async ({ page }) => {
   await installBackend(page, { ownerType: 'workflow', executionStatus: 'success' })
   await page.goto('/executions?module=develop&task_type=workflow&source_task_id=37')

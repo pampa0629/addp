@@ -207,6 +207,16 @@ func (t *Table) tableInfo(name string) (*datatype.TableInfo, error) {
 	return out, nil
 }
 
+// CurrentFields reads the live Catalog schema in the same response that
+// contains the lease. It does not replace validation of the pinned file.
+func (t *Table) CurrentFields() ([]datatype.FieldInfo, error) {
+	info, err := t.tableInfo("")
+	if err != nil {
+		return nil, err
+	}
+	return info.Fields, nil
+}
+
 // PinnedFields describes the schema from the exact metadata file selected for
 // this page. A later LoadTable response may already describe another schema.
 func PinnedFields(metadata []byte, tableUUID string, snapshotID int64) ([]datatype.FieldInfo, error) {
@@ -222,11 +232,7 @@ func PinnedFields(metadata []byte, tableUUID string, snapshotID int64) ([]dataty
 	if current != snapshotID || (current != -1 && !slices.ContainsFunc(m.Snapshots, func(s snapshotRef) bool { return s.ID == current })) {
 		return nil, ErrReadVersionChanged
 	}
-	info, err := table.tableInfo("")
-	if err != nil {
-		return nil, err
-	}
-	return info.Fields, nil
+	return table.CurrentFields()
 }
 
 func fieldType(name string) datatype.FieldType {

@@ -8,21 +8,33 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/addp/common/client"
+	"github.com/addp/common/datatype"
 	"github.com/addp/common/dbbridge"
 	"github.com/addp/common/engine/plugin"
+	commonExecution "github.com/addp/common/execution"
 	"github.com/addp/common/federatedquery"
 	commonmodels "github.com/addp/common/models"
 	"github.com/addp/develop/backend/internal/models"
 	"github.com/google/uuid"
 )
 
+func icebergResult(uuid, label string, size int) plugin.QueryResult {
+	rows := make([]map[string]any, size)
+	for i := range rows {
+		rows[i] = map[string]any{label: i}
+	}
+	return plugin.QueryResult{Columns: []string{label}, Fields: []datatype.FieldInfo{{Name: label, Type: datatype.FieldTypeBigInt, Iceberg: &datatype.IcebergFieldIdentity{TableUUID: uuid, FieldID: 1}}}, Rows: rows}
+}
+
 func TestIcebergTableQueryExecutesOnlyItsFrozenReadSet(t *testing.T) {
 	target := plugin.EngineCatalogPath{Version: plugin.EngineCatalogPathVersion, EngineID: 11, Segments: []plugin.EngineCatalogSegment{{Term: "server", Kind: "server"}, {Term: "namespace", Kind: "namespace", Name: "a.b"}, {Term: "namespace", Kind: "namespace", Name: "华/北"}, {Term: "table", Kind: "table", Name: "测\"站"}}}
-	frozen := &models.FederatedQueryBinding{SourceEngineIDs: []uint{11}, Iceberg: &models.IcebergQueryTable{Target: target, Alias: "lake", TableUUID: "398c7d20-a189-4af0-b8d7-bc715c5b6b07", EngineVersion: 6}}
+	tableUUID := "398c7d20-a189-4af0-b8d7-bc715c5b6b07"
+	frozen := &models.FederatedQueryBinding{SourceEngineIDs: []uint{11}, Iceberg: &models.IcebergQueryTable{Target: target, Alias: "lake", TableUUID: tableUUID, EngineVersion: 6, Fields: []datatype.IcebergReadField{{TableUUID: tableUUID, FieldID: 1, Name: "id", Type: datatype.FieldTypeBigInt}}}}
 	binding := &federatedquery.ExecutionBinding{Audience: "duckdb"}
 	query := `SELECT *
         FROM "lake"."a.b"."华/北"."测""站" LIMIT 2001`
@@ -38,7 +50,7 @@ func TestIcebergTableQueryExecutesOnlyItsFrozenReadSet(t *testing.T) {
 			t.Fatal("incorrect fixed snapshot or limits")
 		}
 		calls++
-		return &client.IcebergPage{Version: version, TableUUID: frozen.Iceberg.TableUUID, HasMore: calls == 1, Query: plugin.QueryResult{Rows: make([]map[string]any, size)}}, nil
+		return &client.IcebergPage{Version: version, TableUUID: frozen.Iceberg.TableUUID, HasMore: calls == 1, Query: icebergResult(tableUUID, "id", size)}, nil
 	}
 	result, err := p.Execute(t.Context())
 	if err != nil || len(result.Rows) != 2001 || calls != 2 {
@@ -57,6 +69,96 @@ func TestIcebergTableQueryExecutesOnlyItsFrozenReadSet(t *testing.T) {
 	}
 }
 
+func TestIcebergQueryRejectsUnsupportedProjectionWithStableCode(t *testing.T) {
+	for _, query := range []string{
+		`SELECT length(phone) AS digits FROM "lake"."a.b"."events"`,
+		`SELECT * FROM "lake"."a.b"."events" WHERE phone IS NOT NULL`,
+		`SELECT * FROM "lake"."a.b"."events" OFFSET 1`,
+		`SELECT phone + 1 FROM "lake"."a.b"."events"`,
+		`SELECT "phone" + 1 FROM "lake"."a.b"."events"`,
+		`SELECT "phone" FROM "lake"."a.b"."events" WHERE 1=1`,
+		`SELECT "phone" FROM "lake"."a.b"."events" JOIN "lake"."a.b"."other" ON true`,
+		`SELECT "phone", FROM "lake"."a.b"."events"`,
+		`SELECT "phone FROM "lake"."a.b"."events"`,
+		`SELECT *, "phone" FROM "lake"."a.b"."events"`,
+	} {
+		_, _, _, err := icebergQuerySelection(query, "duckdb")
+		if plugin.QueryErrorCodeOf(err) != plugin.QueryErrorCodeIcebergQueryUnsupported {
+			t.Fatalf("query %q returned %v", query, err)
+		}
+	}
+}
+
+func TestIcebergDirectProjectionParserAcceptsFieldsAndAliases(t *testing.T) {
+	names, projections, limit, err := icebergQuerySelection(`SELECT "phone" AS "contact", "id" FROM "lake"."a.b"."events" LIMIT 8`, "duckdb")
+	if err != nil || limit != 8 || len(names) != 3 || len(projections) != 2 || projections[0] != (icebergProjection{Name: "phone", Alias: "contact"}) || projections[1].Name != "id" {
+		t.Fatalf("direct projection parse = names=%#v projections=%#v limit=%d err=%v", names, projections, limit, err)
+	}
+}
+
+func TestIcebergProjectionCannotReachWildcardReader(t *testing.T) {
+	for _, audience := range []string{"spark", "duckdb"} {
+		quote := "\""
+		if audience == "spark" {
+			quote = "`"
+		}
+		query := func(projection string) string {
+			return strings.ReplaceAll(`SELECT `+projection+` FROM "lake"."a.b"."events" LIMIT 8`, `"`, quote)
+		}
+		_, parts, _, err := icebergQuerySelection(query(`"a,b" AS "c""d", "id"`), audience)
+		if err != nil || len(parts) != 2 || parts[0] != (icebergProjection{Name: "a,b", Alias: "c" + quote + "d"}) || parts[1].Name != "id" {
+			t.Fatalf("%s lost identifier boundaries: %v %v", audience, parts, err)
+		}
+		for _, column := range []string{`"id"`, `"id" AS "key"`, `"id", "phone"`, `length("phone")`} {
+			if _, err := validateIcebergRead(query(column), audience, &models.IcebergQueryTable{}); !errors.Is(err, errIcebergQueryUnsupported) {
+				t.Fatalf("%s admitted %s: %v", audience, column, err)
+			}
+		}
+	}
+}
+
+func TestIcebergDirectProjectionFreezesNativeFieldIdentity(t *testing.T) {
+	table := &federatedquery.TableRef{
+		TableUUID: "398c7d20-a189-4af0-b8d7-bc715c5b6b07",
+		IcebergFields: []datatype.FieldInfo{
+			{Name: "id", Type: datatype.FieldTypeBigInt, Nullable: false, Iceberg: &datatype.IcebergFieldIdentity{TableUUID: "398c7d20-a189-4af0-b8d7-bc715c5b6b07", FieldID: 1}},
+			{Name: "phone", Type: datatype.FieldTypeString, Nullable: true, Iceberg: &datatype.IcebergFieldIdentity{TableUUID: "398c7d20-a189-4af0-b8d7-bc715c5b6b07", FieldID: 7}},
+		},
+	}
+	fields, err := freezeIcebergFields(table, []icebergProjection{{Name: "phone", Alias: "contact"}})
+	if err != nil || len(fields) != 1 {
+		t.Fatalf("projection was not frozen: %#v %v", fields, err)
+	}
+	if fields[0].TableUUID != table.TableUUID || fields[0].FieldID != 7 || fields[0].Name != "phone" || fields[0].Alias != "contact" || fields[0].Type != datatype.FieldTypeString || !fields[0].Nullable {
+		t.Fatalf("native field identity changed: %#v", fields[0])
+	}
+	for _, projection := range [][]icebergProjection{
+		{{Name: "missing"}}, {{Name: "phone", Alias: "phone"}},
+		{{Name: "id"}, {Name: "phone", Alias: "id"}},
+		{{Name: "phone", Alias: "first"}, {Name: "phone", Alias: "second"}},
+		{{Name: "phone", Alias: "same"}, {Name: "id", Alias: "same"}},
+	} {
+		if _, err := freezeIcebergFields(table, projection); plugin.QueryErrorCodeOf(err) != plugin.QueryErrorCodeIcebergQueryUnsupported {
+			t.Fatalf("invalid projection admitted: %#v %v", projection, err)
+		}
+	}
+	for _, change := range []func(*datatype.FieldInfo){
+		func(f *datatype.FieldInfo) { f.Iceberg = nil },
+		func(f *datatype.FieldInfo) { f.Iceberg.FieldID = 0 },
+		func(f *datatype.FieldInfo) { f.Iceberg.FieldID = 1 },
+		func(f *datatype.FieldInfo) { f.Iceberg.TableUUID = uuid.NewString() },
+		func(f *datatype.FieldInfo) { f.Name = "id" },
+		func(f *datatype.FieldInfo) { f.Type = datatype.FieldTypeUnknown },
+	} {
+		bad := *table
+		bad.IcebergFields = datatype.CloneFieldInfos(table.IcebergFields)
+		change(&bad.IcebergFields[1])
+		if _, err := freezeIcebergFields(&bad, nil); !errors.Is(err, errIcebergQueryUnsupported) {
+			t.Fatalf("invalid schema admitted: %+v", bad.IcebergFields)
+		}
+	}
+}
+
 func TestDevelopIcebergExecutionRechecksBeforeDelivery(t *testing.T) {
 	registered, _ := plugin.Get("duckdb")
 	capBytes, _ := json.Marshal(registered.Capabilities())
@@ -70,10 +172,14 @@ func TestDevelopIcebergExecutionRechecksBeforeDelivery(t *testing.T) {
 	lake := commonmodels.EngineRuntimeDescriptor{ID: 11, EngineType: "iceberg_rest", Name: "lake", LifecycleState: "active", ConnectionStatus: "online", Version: 6, Capabilities: &sc}
 	execution := uuid.New()
 	tableUUID := uuid.NewString()
-	item := commonmodels.MetaItem{ID: 17, EngineID: 11, TenantID: 7, NodeID: 15, ItemType: "table", Name: "events", FullName: "a.b/events", Attributes: map[string]any{"type_info": map[string]any{"table": map[string]any{"native": map[string]any{"table_uuid": tableUUID}}}}}
+	item := commonmodels.MetaItem{ID: 17, EngineID: 11, TenantID: 7, NodeID: 15, ItemType: "table", Name: "events", FullName: "a.b/events", Attributes: map[string]any{"type_info": map[string]any{"table": map[string]any{
+		"native": map[string]any{"table_uuid": tableUUID},
+		"fields": datatype.FieldInfoPayload([]datatype.FieldInfo{{Name: "id", Type: datatype.FieldTypeBigInt, Iceberg: &datatype.IcebergFieldIdentity{TableUUID: tableUUID, FieldID: 1}}}),
+	}}}}
 	facts := commonmodels.MetaItemAncestors{Item: item, Ancestors: []commonmodels.MetaNode{{ID: 15, EngineID: 11, TenantID: 7, Name: "a.b", FullName: "a.b", NodeType: "namespace"}}}
 	checks, issues, pages := 0, 0, 0
 	stopAt := 0
+	alias := "key"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		write := json.NewEncoder(w).Encode
 		switch r.URL.Path {
@@ -102,6 +208,9 @@ func TestDevelopIcebergExecutionRechecksBeforeDelivery(t *testing.T) {
 			if json.NewDecoder(r.Body).Decode(&req) != nil || req.TableUUID != tableUUID || req.RuntimeEngineID != 9 || req.Target.EngineID != 11 || req.Develop == nil || req.Develop.SampleCredential != "addp_at_iceberg_fixture" || req.Develop.SourceVersions["11"] != "6" || req.ExecutionID != execution.String() {
 				t.Error("wrong operation proof")
 			}
+			if req.ExplicitProjection != (alias != "") || len(req.SourceSchema()) != 1 || len(req.FieldSelection) != 1 || req.FieldSelection[0] != (datatype.IcebergReadField{TableUUID: tableUUID, FieldID: 1, Name: "id", Type: datatype.FieldTypeBigInt, Alias: alias}) || req.Protection != (client.IcebergProtection{ItemFingerprint: commonmodels.GenerateItemFingerprint(11, item.FullName), State: client.IcebergUnmanaged}) {
+				t.Error("missing frozen fields or owner proof")
+			}
 			issues++
 			write(client.IcebergReadReference{ExecutionID: execution.String(), Reference: "execution-bound-ref"})
 		case "/api/v1/iceberg/pages":
@@ -110,7 +219,11 @@ func TestDevelopIcebergExecutionRechecksBeforeDelivery(t *testing.T) {
 				t.Error("wrong runtime request")
 			}
 			pages++
-			write(client.IcebergPage{TableUUID: tableUUID, Version: plugin.IcebergReadVersion{MetadataLocation: "s3://fixture/table/metadata/v1", SnapshotID: 77}, Query: plugin.QueryResult{Rows: []map[string]any{{}}}})
+			label := alias
+			if label == "" {
+				label = "id"
+			}
+			write(client.IcebergPage{TableUUID: tableUUID, Version: plugin.IcebergReadVersion{MetadataLocation: "s3://fixture/table/metadata/v1", SnapshotID: 77}, Query: icebergResult(tableUUID, label, 1)})
 		default:
 			t.Error("unexpected operation", r.URL.Path)
 			w.WriteHeader(404)
@@ -123,6 +236,45 @@ func TestDevelopIcebergExecutionRechecksBeforeDelivery(t *testing.T) {
 	tokens := staticServiceTokenSource("service")
 	service := NewFederatedQueryService(client.NewSystemServiceClient(server.URL, tokens, server.Client()), client.NewMetaClient(server.URL, tokens))
 	service.SetProtectionGate(preparedServiceGateFixture{})
+	projectedSQL := `SELECT "id" AS "key" FROM "lake"."a.b"."events" LIMIT 10`
+	projected, err := service.FreezeBinding(t.Context(), 7, 9, projectedSQL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := &models.DevTask{DevType: "query", Content: models.DevTaskContent{"query_type": "sql", "query": projectedSQL}, ExecutionConfig: models.DevTaskContent{"engine_id": 9}, Timeout: 30, QueryResultLimit: 10}
+	executor := &DevExecutor{federatedQuery: service}
+	if err := executor.freezeFederatedExecution(t.Context(), task, 7); err != nil || task.FederatedBinding == nil {
+		t.Fatalf("freeze projected execution: %v", err)
+	}
+	if ids, err := federatedAuthorizationEngineIDs(task.FederatedBinding); err != nil || len(ids) != 1 || ids[0] != 11 {
+		t.Fatalf("projection authorized unrelated source: %v %v", ids, err)
+	}
+	task.FederatedBinding = projected
+	config := devTaskExecutionRecordConfig(task, nil)
+	projected.Iceberg.Fields[0].Alias = "changed"
+	raw, err := json.Marshal(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var durable commonmodels.JSONMap
+	if err = json.Unmarshal(raw, &durable); err != nil {
+		t.Fatal(err)
+	}
+	projected, err = decodeFederatedBinding(durable["federated_query_binding"], 9)
+	if err != nil || !projected.Iceberg.ExplicitProjection || len(projected.Iceberg.Fields) != 1 || projected.Iceberg.Fields[0].Alias != "key" || projected.Iceberg.Fields[0].FieldID != 1 {
+		t.Fatalf("projection changed after serialization: %+v %v", projected, err)
+	}
+	if _, err := devQueryTaskFromExecution(&commonExecution.TaskExecution{TenantID: 7, ExecutionConfig: durable}); err != nil {
+		t.Fatalf("restore projected execution: %v", err)
+	}
+	if _, err := prepareIcebergQuery(`SELECT * FROM "lake"."a.b"."events"`, 10, projected, &federatedquery.ExecutionBinding{Audience: "duckdb"}); !errors.Is(err, errIcebergQueryUnsupported) {
+		t.Fatalf("substituted wildcard for frozen projection: %v", err)
+	}
+	if result, err := service.ExecuteQuery(t.Context(), 7, projected, execution, 41, projectedSQL, 30, 10, "addp_at_iceberg_fixture"); err != nil || result == nil || result.Columns[0] != "key" || checks != 2 || issues != 1 || pages != 1 {
+		t.Fatalf("projected execution: checks=%d issues=%d pages=%d result=%t err=%v", checks, issues, pages, result != nil, err)
+	}
+	alias = ""
+	checks, issues, pages = 0, 0, 0
 	sql := `SELECT * FROM "lake"."a.b"."events" LIMIT 10`
 	frozen, err := service.FreezeBinding(t.Context(), 7, 9, sql)
 	if err != nil {
@@ -131,6 +283,20 @@ func TestDevelopIcebergExecutionRechecksBeforeDelivery(t *testing.T) {
 	if frozen.Iceberg == nil || frozen.Iceberg.TableUUID != tableUUID {
 		t.Fatal("source identity missing")
 	}
+	task.FederatedBinding = frozen
+	task.Content["query"] = sql
+	raw, err = json.Marshal(devTaskExecutionRecordConfig(task, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &durable); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := devQueryTaskFromExecution(&commonExecution.TaskExecution{TenantID: 7, ExecutionConfig: durable})
+	if err != nil {
+		t.Fatal(err)
+	}
+	frozen = restored.FederatedBinding
 	run := func() (*FederatedQueryResult, error) {
 		return service.ExecuteQuery(t.Context(), 7, frozen, execution, 41, sql, 30, 10, "addp_at_iceberg_fixture")
 	}
@@ -141,5 +307,32 @@ func TestDevelopIcebergExecutionRechecksBeforeDelivery(t *testing.T) {
 	stopAt = 4
 	if result, err = run(); err == nil || result != nil || pages != 2 {
 		t.Fatalf("delivered revoked result: %v", err)
+	}
+}
+
+func TestProjectedIcebergPageRejectsAnyOutputDrift(t *testing.T) {
+	id := uuid.NewString()
+	table := &models.IcebergQueryTable{ExplicitProjection: true, TableUUID: id, Fields: []datatype.IcebergReadField{{TableUUID: id, FieldID: 1, Name: "id", Alias: "key", Type: datatype.FieldTypeBigInt}}}
+	for name, mutate := range map[string]func(*plugin.QueryResult){
+		"extra value":          func(r *plugin.QueryResult) { r.Rows[0]["secret"] = 1 },
+		"missing value":        func(r *plugin.QueryResult) { delete(r.Rows[0], "key") },
+		"source name":          func(r *plugin.QueryResult) { r.Columns[0] = "id" },
+		"wrong ID":             func(r *plugin.QueryResult) { r.Fields[0].Iceberg.FieldID++ },
+		"wrong UUID":           func(r *plugin.QueryResult) { r.Fields[0].Iceberg.TableUUID = uuid.NewString() },
+		"wrong type":           func(r *plugin.QueryResult) { r.Fields[0].Type = datatype.FieldTypeString },
+		"wrong nullable":       func(r *plugin.QueryResult) { r.Fields[0].Nullable = true },
+		"empty without fields": func(r *plugin.QueryResult) { *r = plugin.QueryResult{} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			plan := &icebergQuery{table: table, limit: 0}
+			plan.read = func(context.Context, *plugin.IcebergReadVersion, int, int) (*client.IcebergPage, error) {
+				r := icebergResult(id, "key", 1)
+				mutate(&r)
+				return &client.IcebergPage{TableUUID: id, Query: r}, nil
+			}
+			if result, err := plan.Execute(t.Context()); result != nil || !errors.Is(err, client.ErrIcebergReadChanged) {
+				t.Fatalf("invalid output reached caller: %v", err)
+			}
+		})
 	}
 }

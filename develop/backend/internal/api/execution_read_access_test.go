@@ -13,6 +13,7 @@ import (
 	"github.com/addp/common/authorization"
 	"github.com/addp/common/authorization/authtest"
 	"github.com/addp/common/client"
+	"github.com/addp/common/datatype"
 	"github.com/addp/common/engine/plugin"
 	commonExecution "github.com/addp/common/execution"
 	"github.com/addp/common/execution/executiontest"
@@ -57,21 +58,37 @@ func TestIcebergExecutionHistoryRechecksDelivery(t *testing.T) {
 		{Term: "namespace", Kind: "namespace", Name: "north"}, {Term: "table", Kind: "table", Name: "contacts"},
 	}}
 	const tableUUID = "398c7d20-a189-4af0-b8d7-bc715c5b6b07"
-	for _, audience := range []string{"duckdb", "spark", "malformed"} {
+	for _, audience := range []string{"duckdb", "spark", "malformed", "projected", "selected"} {
+		query := `SELECT * FROM "lake"."a.b"."north"."contacts"`
+		if audience == "spark" {
+			query = strings.ReplaceAll(query, `"`, "`")
+		}
 		binding := models.FederatedQueryBinding{SchemaVersion: "addp.federated_query_binding/v1", SelectedEngineID: 9, RuntimeEngineID: 9, Audience: audience, SourceEngineIDs: []uint{11},
 			Iceberg: &models.IcebergQueryTable{Target: target, TableUUID: tableUUID, EngineVersion: 6, Alias: "lake"}}
+		if audience == "projected" || audience == "selected" {
+			binding.Iceberg.ExplicitProjection = audience == "selected"
+			// #633 persisted the chosen fields but no explicit projection flag.
+			binding.Audience = "duckdb"
+			query = strings.Replace(query, "*", `"id"`, 1)
+			binding.Iceberg.Fields = []datatype.IcebergReadField{{TableUUID: tableUUID, FieldID: 1, Name: "id", Type: datatype.FieldTypeBigInt}}
+		}
 		if audience == "malformed" {
 			binding.Iceberg.TableUUID = ""
 		}
+		label := "phone"
+		if audience == "selected" {
+			label = "id"
+		}
 		item := &commonExecution.TaskExecution{ExecutionID: audience, TenantID: 7, Module: "develop", TaskType: "query", Source: "develop", Status: "success", Attempt: 1, TriggerType: "manual", TriggeredBy: &by,
 			ActorPrincipalID: &actor, ActorTenantMembershipID: &member, IssuedAuthorizationVersion: &version,
-			ExecutionConfig: commonModels.JSONMap{"engine_id": 9, "federated_query_binding": binding},
-			Metadata:        commonModels.JSONMap{"result": map[string]any{"summary": map[string]any{"preview_rows": []map[string]any{{"phone": "private-row"}}}}}}
+			ExecutionConfig: commonModels.JSONMap{"engine_id": 9, "federated_query_binding": binding, "content": commonModels.JSONMap{"query": query}},
+			Metadata:        commonModels.JSONMap{"result": map[string]any{"summary": map[string]any{"preview_rows": []map[string]any{{label: "private-row"}}}}}}
 		if err := repo.Create(t.Context(), item); err != nil {
 			t.Fatal(err)
 		}
 	}
 	gate := &icebergHistoryGate{expected: target}
+	fieldID := 1
 	currentUUID, engineVersion, grantStatus := tableUUID, 6, 200
 	readChecks := 0
 	user := authtest.NewTenantUserAuthContext("7", "9", []string{"develop.task.read", "develop.data_read.execute"})
@@ -91,7 +108,7 @@ func TestIcebergExecutionHistoryRechecksDelivery(t *testing.T) {
 			write(item)
 		case "/api/v1/meta/items/17/ancestors":
 			current := item
-			current.Attributes = map[string]any{"type_info": map[string]any{"table": map[string]any{"native": map[string]any{"table_uuid": currentUUID}}}}
+			current.Attributes = map[string]any{"type_info": map[string]any{"table": map[string]any{"native": map[string]any{"table_uuid": currentUUID}, "fields": datatype.FieldInfoPayload([]datatype.FieldInfo{{Name: "id", Type: datatype.FieldTypeBigInt, Iceberg: &datatype.IcebergFieldIdentity{TableUUID: currentUUID, FieldID: fieldID}}})}}}
 			write(commonModels.MetaItemAncestors{Item: current, Ancestors: []commonModels.MetaNode{
 				{ID: 14, TenantID: 7, EngineID: 11, Name: "a.b", FullName: "a.b", NodeType: "namespace"},
 				{ID: 15, TenantID: 7, EngineID: 11, Name: "north", FullName: "a.b/north", ParentNodeID: &parent, NodeType: "namespace"},
@@ -139,7 +156,13 @@ func TestIcebergExecutionHistoryRechecksDelivery(t *testing.T) {
 	read("", 200, false)
 	read("/malformed", 200, false)
 	read("/malformed/result", 403, false)
-	for _, id := range []string{"/duckdb", "/spark"} {
+	read("/projected", 200, false)
+	read("/projected/result", 403, false)
+	fieldID = 2
+	read("/selected", 200, false)
+	read("/selected/result", 403, false)
+	fieldID = 1
+	for _, id := range []string{"/duckdb", "/spark", "/selected"} {
 		before := readChecks
 		read(id, 200, true)
 		read(id+"/result", 200, true)

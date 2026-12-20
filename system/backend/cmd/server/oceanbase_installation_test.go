@@ -87,6 +87,9 @@ func TestOceanBaseSystemInstallation(t *testing.T) {
 		if err := deploy.Exec("ALTER TABLE principals DROP CONSTRAINT security_lock_user_only").Error; err != nil {
 			t.Fatal(err)
 		}
+		if err := deploy.Exec("ALTER TABLE iam_security_policy DROP CONSTRAINT ck_iam_login_rate_limit").Error; err != nil {
+			t.Fatal(err)
+		}
 		if err := deploy.Exec("DROP TRIGGER addp_test_interrupt_iam_revision").Error; err != nil {
 			t.Fatal(err)
 		}
@@ -151,6 +154,25 @@ func TestOceanBaseSystemInstallation(t *testing.T) {
 		t.Fatalf("expected security_lock_user_only rejection: %v", err)
 	}
 	t.Log("security_lock_user_only allowed unlocked service principal and rejected locked one with 3819")
+	var limit int
+	if err := deploy.Raw("SELECT login_rate_limit_per_minute FROM iam_security_policy WHERE id=1").Row().Scan(&limit); err != nil || limit != 60 {
+		t.Fatalf("unexpected login rate limit default: %d, %v", limit, err)
+	}
+	for _, value := range []int{1, 10000, 0, 10001} {
+		tx := deploy.Begin()
+		result := tx.Exec("UPDATE iam_security_policy SET login_rate_limit_per_minute=? WHERE id=1", value)
+		if err := tx.Rollback().Error; err != nil {
+			t.Fatal(err)
+		}
+		if value == 1 || value == 10000 {
+			if result.Error != nil || result.RowsAffected != 1 {
+				t.Fatalf("login rate limit %d should be allowed: %v", value, result.Error)
+			}
+		} else if !errors.As(result.Error, &denied) || denied.Number != 3819 {
+			t.Fatalf("login rate limit %d should violate check: %v", value, result.Error)
+		}
+	}
+	t.Log("login rate limit default 60, accepted 1/10000 and rejected 0/10001 with 3819")
 	if err := runtime.Exec("CREATE TABLE addp_test_runtime_installation_denied (id BIGINT PRIMARY KEY)").Error; !errors.As(err, &denied) || denied.Number != 1142 {
 		t.Fatalf("expected runtime DDL denial: %v", err)
 	}
