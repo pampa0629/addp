@@ -1,6 +1,82 @@
 # Model3D Workflow
 
-`model3d_workflow` 是 ADDP 三维模型转换专用工作流运行时，遵循 `addp.workflow/v1` HTTP 接口。
+`model3d_workflow` 是 ADDP 三维建模与格式转换工作流运行时，遵循 `addp.workflow/v1` HTTP 接口。
+
+## 车辆实例建模
+
+`vehicle_model` 仅用于 workflow。在 Develop 的 Model3D 画布选择「三维建模 → 车辆 → 车辆实例建模」，选择单个 GeoJSON、挂载目录与新的 GLB 文件名。保存的输入可由 Orchestrator 按次绑定 `source_resource.locator`。读授权、目标授权、新建及 Meta 补扫同[建筑轮廓建模](#建筑轮廓建模)。输入可来自 [AI Workflow 旋转框检测](../../docs/spec/workflow/智能计算工作流.md#旋转框处理)，本算子不执行检测或筛除低分候选。
+
+- 输入沿用建筑面的投影和规模限制，每辆车必须是无孔、四个凸角、具有长轴的二维 Polygon。属性 `label` 取 `small-vehicle` 或 `large-vehicle`，`score` 为 0 至 1 的数值。空集合、非车辆和非法框均拒绝整批发布。可传字符串或整数 `id`。可选的 `color` 分类 white、silver、dark、green 限定示意色系，其他情况按位置稳定配色。
+- `vehicle_style` 默认 auto。用投影后最小外接矩形量取长宽。大车长达 8 米选客车 coach，其余选商务车 shuttle。小车长达 5.6 米优先选旅行车 estate，否则宽达 2.2 米选 SUV utility，其余按长度小于 4.7 米选轿跑 sport，其他选轿车 saloon。也可指定上述任一车型用于全部要素。按车模含后视镜的占地等比缩放，最多放大至 1.1 倍。
+- 输出位于局部零高程，使用与建筑相同的轴向与定位约定。合场景时应按各自的 `crs` 和 `origin_m` 对齐。节点记录原始 `feature_index`、类别、分数、框长宽、`axis_deg`（投影东向逆时针，模 180 度）、`visual_style`、`visual_paint`。不使用像素角代替地面方位。车头未知，`heading_known=false`。车型、漆色、车牌标记和高度仅作示意。结果 `conversion` 含 `vehicle_count`、`style_counts` 和定位信息。
+
+[内置车模库](assets/vehicles.glb) 为本项目原创参数化模型，含六种网格及八张程序化 PNG，未嵌入航片和业务记录。引擎仅加载随包资产，不接受任务指定路径或 URL。新增车款时按米制、车头 +X、上方 +Y、轮胎底面 Y=0 制作静态 mesh。用唯一网格名作为车款标识，`extras.footprint_m` 记录以中心对称包围车身、后视镜和灯组的长宽，排除接地阴影。车漆面使用 pearl 材质槽。同步调整匹配规则、Develop 枚举、双语说明和测试。相同车型共享几何缓冲，相同车型和漆色共享网格。
+
+## 三维场景合成
+
+`scene_compose` 仅用于 workflow。Develop 的「三维建模 → 场景 → 三维场景合成」每次向一个底图添加一个图层。将前次结果作为下一次的底图即可继续添加。Orchestrator 可按次绑定底图 `source_resource.locator` 和图层 `layer_resource.locator`，未覆盖的参数沿用保存值。Develop 对两个实际来源独立核验读取权限与数据保护，派发底图和目标的 `access_plan` 与图层只读 `layer_access_plan`，记录两条输入血缘。每个输入限 64 MiB 单文件。输出仅允许在挂载目录下新建 GLB，校验后发布，同名失败。
+
+两份模型均须为单场景、自包含的静态 GLB。场景 `extras` 必须给出相同的 WGS84 UTM `crs`、`axes=east,up,south` 和各自的 `origin_m=[东,北]`。以底图为准，按东坐标差和北坐标差的相反数平移新增图层根节点，保留子节点相对变换。各轴原点差不超过 100 千米。仅接受静态三角网、稠密访问器和内嵌基础色贴图，允许车辆清漆材质。不同投影、重复图层、动画、外链资源或无定位模型拒绝发布。
+
+| 输入场景 | 合成约定 |
+|---|---|
+| 建筑与车辆均以零为地面 | 直接用建筑拉伸、屋顶贴图或立面输出作底图，叠加车辆实例建模结果。 |
+| 已准备高程的街区 | 以地形为底，依次加入道路、建筑、树木，再加车辆。输入场景 `extras.layer` 可声明 Roads、Buildings、TreeCandidates、Vehicles。已定位层用 `datum_offset_m` 表示实际高程减去模型 Y，须采用同一垂直基准。算子按偏移差对齐。未提供高程的建筑、道路和树木需要先做地形适配。 |
+| 车辆贴地 | 底图根节点 Aerial 为地形，Roads 为可选路面。两者分别使用单个紧密排列的非索引三角网，允许平移，每层最多 20 万个三角面。未设置高程偏移的 vehicle_model 车辆取四个轮胎底部中心，在地形与路面中取较高者，以最小二乘平面拟合车身坡度。车体保持刚性，崎岖地面可能有局部间隙。超出地形或同一表面有多种高度时失败。 |
+
+合成保留节点、纹理、原图层定位及来源署名，结果场景 `extras.layers` 按顺序记录添加的层。输出 `conversion` 记录投影、原点、新增图层、根节点数、平移量和是否执行车辆贴地。图层根节点数不代表道路段数。合成不会重跑识别、自动纠正误检或生成缺失的树木和地形。
+
+## 导出离线三维网页
+
+在 Develop 的 Model3D 画布选择「三维建模 → 场景 → 导出离线三维网页」（`glb_to_html`），选择单个 GLB、挂载目录和新的 `.html` 文件名。可用 `viewer_title` 设置网页标题，最多 120 个字符。算子只在工作流中运行，沿用源文件读取、目标目录写入授权与 Meta 补扫，同名时保留已有文件并报错。
+
+在 Orchestrator 中把网页导出任务放到场景合成任务之后。例如合成步骤 ID 为 `build`，其 Develop 节点 ID 为 `compose`，导出节点 ID 为 `viewer`，将上游契约声明的 `{{build.outputs.compose.resource.locator}}` 绑定到 `viewer.source_resource.locator`。运行时按实际来源重新授权，不绑定时使用保存的 GLB。后续步骤可通过导出任务的 `outputs.viewer.resource.locator` 引用 HTML。重跑要指定新的目标名。GLB 和 HTML 分别保留。
+
+- 输入限 64 MiB，采用引擎的静态 GLB 校验，允许内嵌 PNG、JPEG 基础色贴图和清漆、无光照、纹理变换扩展。外链、动画、蒙皮、变形目标及需要额外解码器的模型不支持。
+- HTML 包含原始 GLB 的全部数据和元信息、引擎锁定版本的 Three.js 和许可。分享前按源模型的敏感级别核查接收范围。导出不会自动上架 Asset。
+- 下载后在支持 WebGL 2 和导入映射的现代浏览器中打开，无需服务器。默认场景按根节点切换，根节点超过 32 个时合并为一个开关。数字统计引用网格的 GLB 节点，同一节点的多个材质只计一次，合并网格无法还原要素数。运行结果 `conversion` 单独记录原文件字节数、网格定义数和图像数。
+
+## 建筑轮廓建模
+
+`building_extrude` 只支持 workflow。Develop 根据已登记的运行时目录展示资源选择器和参数。可保存默认 GeoJSON，也可由 Orchestrator 将上游已登记的面数据定位绑定到该节点的 `source_resource.locator`。输入按单文件读取授权，输出按目标目录写入授权，二者通过 `addp.workflow.access-plan/v1` 派发。只在支持硬链接的挂载目录中新建 `.glb`，同名冲突失败。校验通过后发布，沿用 Develop 的 Meta 补扫和资源输出。
+
+输入为自包含的 GeoJSON FeatureCollection，每个要素为有效的二维 Polygon 或 MultiPolygon，坐标按 XY 顺序，环须闭合。文件最多 16 MiB、10,000 个要素、200,000 个坐标点（含闭合点）。无 CRS 时按 WGS84 经纬度读取，也支持具名的 EPSG:4326、3857 和 WGS84 UTM。场景以中心所在 UTM 带计量，覆盖范围限南纬 80 度至北纬 84 度，投影后宽高各不超过 100 千米。其他坐标系先经 GeoPython 重投影。
+
+| Develop 参数 | 处理规则 |
+|---|---|
+| `height_m` | 高度字段和楼层字段均留空时采用的固定示意高度，默认 10 米。 |
+| `height_field` | 高度属性名，字段值必须为正数，单位米。 |
+| `floors_field` 和 `floor_height_m` | 楼层数属性名与每层高度。正整数层数乘以层高，默认每层 3 米。 |
+| `facade_style_field` | 可选的立面样式属性名。只向节点 `extras.facade_hint` 写入下述四种模板之一。缺值、空字符串或 null 时不写入，其他非法值使任务失败。 |
+| `min_area_m2` | 过滤净面积低于阈值的要素，默认 0。多面按扣除内孔后的总面积判定。 |
+
+高度字段和楼层字段互斥。指定字段后，保留要素缺值或值非法会使任务失败。全部被过滤时不生成空模型。每个保留要素对应一个封闭网格，保留多部件及内孔。场景 `extras` 记录投影、平面原点、轴向和高度模式，节点记录原始要素序号（从 0 开始）、面积和高度。GLB 使用米，X 向东、Y 向上、Z 向南，底面高程为零。示意高度及按楼层估算的高度不能作为实测值。
+
+## 建筑屋顶贴图
+
+`building_texture` 仅用于 workflow。模型选择器 `source_resource.locator` 绑定 `building_extrude` 输出的原始 GLB。影像选择器 `image_resource.locator` 绑定覆盖全部建筑的单文件 RGB GeoTIFF。两者可使用保存的默认值，也可在执行时分别绑定。Develop 按实际来源检查读授权和数据保护，派发模型与目标的 `access_plan` 和影像的只读 `image_access_plan`，登记两个输入到同一目标的血缘。输出沿用挂载目录新建 GLB 的规则。
+
+每个输入最大 64 MiB。影像需北向上，采用 PixelIsArea、单个定位点和像元比例，8 位 RGB，无 NoData 标记，最长边不超过 8192 像素，总计不超过 16,777,216 像素。支持 EPSG:4326、3857 和 WGS84 UTM。其他格式先经 GeoPython 转换。缺少模型定位、模型被变换或屋顶越界时不发布。使用模型的投影原点、轴向及影像地理参考计算屋顶 UV，按屋顶三角面遮罩后内嵌 PNG。墙和底面使用素色，单张俯视影像无法恢复立面。影像遮挡和分割误差会反映在屋顶上。
+
+## 建筑示意立面
+
+`building_facade` 仅用于 workflow，可接在 `building_extrude` 或 `building_texture` 之后。需要航片屋顶时先贴屋顶，再生成立面。输入为上述算子直接输出的单个 GLB，最大 64 MiB。可在 `source_resource.locator` 保存默认模型或绑定上游输出。Develop 按实际模型检查读授权，按目标目录检查写授权。沿用挂载目录新建 GLB 的规则，无需再次访问原始影像资源，也不调用外部模型。
+
+| Develop 参数 | 处理规则 |
+|---|---|
+| `facade_style` | 可指定统一模板，也可用 `auto` 逐栋选取。统一模板包括住宅窗格 `residential`（默认）、办公窗带 `office`、校园长窗 `campus` 和工业板墙 `industrial`。 |
+| `floor_height_m` | 参考层高，默认 3.2 米。模型高度除以参考层高，取最近整数，至少一排，超过 4096 排时拒绝。 |
+| `bay_width_m` | 参考开间宽度，默认 3 米。逐墙段取整布置窗格，宽度不足参考开间 60% 的墙段保留素色。 |
+
+指定统一模板时优先使用该参数。选用 `auto` 时，逐个要素读取拉伸阶段的样式提示，未指定时按水平最小外接矩形的短边、长边与模型高度依次选择模板。宽而低的体块使用工业板墙，低层长条形体块使用校园长窗，较宽的体块使用办公窗带，其余使用住宅窗格。统一示意高度可能影响选择。这些规则只为可视化服务。
+
+`auto` 在有屋顶贴图时按三角面纹理面积分配 256 个采样点，逐通道取中位数，选择暖沙、蓝灰、石灰或象牙白配色。未贴屋顶时使用模板原色。节点 `extras` 中的 `facade_template`、`facade_basis`、`facade_tone` 分别记录实际模板、选择依据（`attribute`、`geometry` 或 `parameter`）和色调。参与取色的屋顶还记录 `facade_roof_rgb`。航片中的阴影、植被与遮挡可能影响取色。
+
+两个尺寸参数的范围均为 1 至 12 米。每种模板的外墙和内院墙共用一张内嵌 PNG，通过每段独立的纹理坐标控制重复次数。保留模型几何、地理定位、高度和已有屋顶贴图。变换过的模型、已生成立面的模型或全部墙段过窄时不发布。
+
+场景 `extras.facade` 记录 `source=procedural`、样式和参考尺寸，有贴图的节点以 `extras.facade_rows` 记录示意窗格排数，结果 `conversion.facade_walls` 记录已贴图墙段数。窗格、配色和层间带只用于展示，无法据此推断真实楼层、建筑用途或立面材质。
+
+## 格式转换
 
 以下转换算子同时支持 Develop workflow 和 Manager direct 调用：
 

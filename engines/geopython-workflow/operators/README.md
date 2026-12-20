@@ -69,7 +69,7 @@ D8汇流累积`raster_flow_accumulation_d8`仅有一个`measure=count/area`选�
 | 通用处理 | 数据筛选 | 5 | `filter_by_attribute`、`sort_by_field`、`select_top_n`、`sample`、`random_split` |
 | 通用处理 | 数值统计 | 4 | `normalize_field`、`encode_categorical`、`bin_field`、`aggregate` |
 | 矢量处理 | 几何构造 | 8 | `buffer`、`centroid`、`representative_point`、`convex_hull`、`minimum_rotated_rectangle`、`envelope`、`voronoi`、`batch_buffer` |
-| 矢量处理 | 几何整理 | 11 | `simplify`、`dissolve`、`check_geometry`、`repair_geometry`、`snap_geometry`、`snap_line_endpoints`、`extend_line_endpoints`、`trim_line_endpoints`、`group_polygon_components`、`split_multipart`、`extract_vertices` |
+| 矢量处理 | 几何整理 | 16 | `building_regularize`、`building_fusion`、`building_supplement`、`building_split`、`building_roof_sections`、`simplify`、`dissolve`、`check_geometry`、`repair_geometry`、`snap_geometry`、`snap_line_endpoints`、`extend_line_endpoints`、`trim_line_endpoints`、`group_polygon_components`、`split_multipart`、`extract_vertices` |
 | 矢量处理 | 拓扑检查 | 9 | `check_polygon_overlap`、`check_polygon_adjacency`、`check_polygon_gap`、`check_dangling_points`、`check_line_proximity`、`check_line_overlap`、`check_line_self_overlap`、`check_line_intersection`、`check_line_self_intersection` |
 | 矢量处理 | 线网处理 | 7 | `polygonize`、`extract_polygon_rings`、`split_line_intersections`、`group_line_components`、`merge_line_chains`、`normalize_line_network`、`extract_line_nodes` |
 | 矢量处理 | 叠加分析 | 4 | `intersection`、`union`、`difference`、`clip` |
@@ -318,6 +318,14 @@ SPI只有`raster_spi`一个入口：显式m2汇流面积与degree/percent坡度�
 `buffer` 与 `batch_buffer` 统一接收已知投影 CRS 的有效非空有限二维几何，距离沿原单位，不默认为米，不自动投影或修复。距离可正、零、负；resolution 是每四分之一圆的正整数线段数，默认16。普通缓冲保原索引/行数及全部属性，空面仍保行，不新增 distance 字段；多距按数组顺序展开，保重复距离，新增 float64 distance 并保留原有重名保护。两者共用一次源准入及同一几何内核，不自动融合。标量距离、数组、精度、源和 CRS 沿现有 v3 参数诊断闭合登记，详见[统一契约](../../../docs/spec/workflow/矢量算子契约.md#普通缓冲与多距缓冲统一契约)。
 
 简化几何的 preserve_topology 发现类型为 boolean、默认 True，与实际函数一致；仅保单个几何拓扑。量测仍沿原平面坐标单位：面积为单位平方，长度为单位，bounds 为四个坐标列；返回保源几何的 GeoDataFrame 副本，不自动换算米制。简化准入见下文统一契约；量测的几何/CRS/空值政策保持既有范围。
+
+[建筑候选融合](../../../docs/spec/workflow/矢量算子契约.md#建筑候选融合) `building_fusion` 从两至三组实例面中选两组核对分界。[建筑补漏](../../../docs/spec/workflow/矢量算子契约.md#建筑补漏) `building_supplement` 保留基准建筑，从已核对分界并完成影像复核的候选中择优补入不重叠的建筑。两步均单独输出待复核面。
+
+[屋顶分段候选](../../../docs/spec/workflow/矢量算子契约.md#屋顶分段候选) `building_roof_sections` 用两组错位航片、实例和语义掩膜提取待核子面。`candidates` 送影像复核，`review` 保留未分段原面。
+
+[建筑分栋](../../../docs/spec/workflow/矢量算子契约.md#建筑分栋) `building_split` 只在同两组证据支持整组分界时用已复核子面替换原建筑。未确认的疑似粘连建筑在结果中保留，同时列入复核。
+
+[建筑轮廓规整](../../../docs/spec/workflow/矢量算子契约.md#建筑轮廓规整) `building_regularize` 按朝向拟合正交外墙，将规整面和需复核的原面分开输出。
 
 简化几何 `simplify` 的严格准入、原单位非负容差、默认单几何保拓扑、零容差可去共线顶点及空结果保行遵循[矢量算子契约](../../../docs/spec/workflow/矢量算子契约.md#简化几何统一契约)。仅检查输入，不自动修复、投影或维持跨要素共享边；参数诊断与计算失败分开。
 

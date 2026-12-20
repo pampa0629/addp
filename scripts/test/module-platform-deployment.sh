@@ -149,19 +149,21 @@ VALUES (1,'log_pipeline','observer','upgrade-fixture','delivery_probe','warning'
 DROP TABLE platform_alert_identity_locks, configuration_locks;
 ALTER TABLE platform_alert_incidents DROP COLUMN credential_expiry_evidence;
 ALTER TABLE platform_alert_events DROP COLUMN credential_expiry_evidence;
-UPDATE startup_schema_revision SET version=1 WHERE owner='monitor' AND version=5;
+DROP TABLE cdc_target_write_windows;
+UPDATE startup_schema_revision SET version=1 WHERE owner='monitor' AND version=6;
 SQL
   [[ $(gate_mysql <<<"SELECT version FROM startup_schema_revision WHERE owner='monitor'") == 1 ]]
-  runtime outdated "$owner" 1 5
+  runtime outdated "$owner" 1 6
   "${prepare[@]}"
   # Revision 2 already has alert identity locks. Its independent configuration lock table is new in 3.
   gate_mysql <<'SQL'
 DROP TABLE configuration_locks;
 ALTER TABLE platform_alert_incidents DROP COLUMN credential_expiry_evidence;
 ALTER TABLE platform_alert_events DROP COLUMN credential_expiry_evidence;
-UPDATE startup_schema_revision SET version=2 WHERE owner='monitor' AND version=5;
+DROP TABLE cdc_target_write_windows;
+UPDATE startup_schema_revision SET version=2 WHERE owner='monitor' AND version=6;
 SQL
-  runtime outdated "$owner" 2 5
+  runtime outdated "$owner" 2 6
   "${prepare[@]}"
   # Revision 3 has configuration locks and no preinstalled monitoring-target key.
   gate_mysql <<'SQL'
@@ -169,24 +171,35 @@ DELETE FROM configuration_locks WHERE configuration_key='monitor.monitoring-targ
 INSERT INTO configuration_locks (configuration_key) VALUES ('monitor.resource-query-policy');
 ALTER TABLE platform_alert_incidents DROP COLUMN credential_expiry_evidence;
 ALTER TABLE platform_alert_events DROP COLUMN credential_expiry_evidence;
-UPDATE startup_schema_revision SET version=3 WHERE owner='monitor' AND version=5;
+DROP TABLE cdc_target_write_windows;
+UPDATE startup_schema_revision SET version=3 WHERE owner='monitor' AND version=6;
 SQL
-  runtime outdated "$owner" 3 5
+  runtime outdated "$owner" 3 6
   "${prepare[@]}"
-  [[ $(gate_mysql <<<"SELECT version FROM startup_schema_revision WHERE owner='monitor'") == 5 ]]
+  [[ $(gate_mysql <<<"SELECT version FROM startup_schema_revision WHERE owner='monitor'") == 6 ]]
   [[ $(gate_mysql <<<"SELECT COUNT(*) FROM configuration_locks WHERE configuration_key IN ('monitor.monitoring-targets','monitor.resource-query-policy')") == 2 ]]
   # Revision 4 has both lock keys but no credential expiry evidence.
   gate_mysql <<'SQL'
 ALTER TABLE platform_alert_incidents DROP COLUMN credential_expiry_evidence;
 ALTER TABLE platform_alert_events DROP COLUMN credential_expiry_evidence;
-UPDATE startup_schema_revision SET version=4 WHERE owner='monitor' AND version=5;
+DROP TABLE cdc_target_write_windows;
+UPDATE startup_schema_revision SET version=4 WHERE owner='monitor' AND version=6;
 SQL
-  runtime outdated "$owner" 4 5
+  runtime outdated "$owner" 4 6
   "${prepare[@]}"
-  [[ $(gate_mysql <<<"SELECT version FROM startup_schema_revision WHERE owner='monitor'") == 5 ]]
+  [[ $(gate_mysql <<<"SELECT version FROM startup_schema_revision WHERE owner='monitor'") == 6 ]]
   [[ $(gate_mysql <<<"SELECT COUNT(*) FROM information_schema.columns WHERE table_schema='monitor' AND table_name IN ('platform_alert_incidents','platform_alert_events') AND column_name='credential_expiry_evidence' AND data_type='json'") == 2 ]]
   [[ $(gate_mysql <<<"SELECT COUNT(*) FROM configuration_locks WHERE configuration_key IN ('monitor.monitoring-targets','monitor.resource-query-policy')") == 2 ]]
-  echo 'MySQL Monitor upgrade 4→5 installed both credential expiry evidence columns and preserved the existing locks'
+  echo 'MySQL Monitor upgrade 4→6 installed both credential expiry evidence columns and preserved the existing locks'
+  [[ $(gate_mysql <<<"SELECT COUNT(*) FROM platform_alert_incidents WHERE subject_id='upgrade-fixture' AND status='resolved'") == 1 ]]
+  gate_mysql <<'SQL'
+DROP TABLE cdc_target_write_windows;
+UPDATE startup_schema_revision SET version=5 WHERE owner='monitor' AND version=6;
+SQL
+  runtime outdated "$owner" 5 6
+  "${prepare[@]}"
+  [[ $(gate_mysql <<<"SELECT version FROM startup_schema_revision WHERE owner='monitor'") == 6 ]]
+  [[ $(gate_mysql <<<"SELECT COUNT(*) FROM cdc_target_write_windows") == 0 ]]
   [[ $(gate_mysql <<<"SELECT COUNT(*) FROM platform_alert_incidents WHERE subject_id='upgrade-fixture' AND status='resolved'") == 1 ]]
 fi
 if [[ $owner == develop && $provider == mysql ]]; then
@@ -221,17 +234,17 @@ if [[ "$owner" == standard && "$provider" == mysql ]]; then
 INSERT INTO metric_categories (tenant_id, name, code, created_by)
 VALUES (53,'Existing category','upgrade_category',9);
 DROP TABLE metric_dependency_locks;
-UPDATE startup_schema_revision SET version=1 WHERE owner='standard' AND version=2;
+UPDATE startup_schema_revision SET version=1 WHERE owner='standard' AND version=3;
 SQL
   existing_category=$(standard_mysql <<<"SELECT id FROM metric_categories WHERE tenant_id=53 AND code='upgrade_category'")
   [[ -n "$existing_category" ]]
-  runtime outdated standard 1 2
+  runtime outdated standard 1 3
   "${prepare[@]}"
-  [[ $(standard_mysql <<<"SELECT version FROM startup_schema_revision WHERE owner='standard'") == 2 ]]
+  [[ $(standard_mysql <<<"SELECT version FROM startup_schema_revision WHERE owner='standard'") == 3 ]]
   [[ $(standard_mysql <<<"SELECT id FROM metric_categories WHERE tenant_id=53 AND code='upgrade_category' AND name='Existing category'") == "$existing_category" ]]
   snapshot >standard-v2-upgraded.sql
   cmp standard-v2-fresh.sql standard-v2-upgraded.sql
-  echo 'MySQL Standard upgrade 1→2 preserved the existing category and matched the fresh schema'
+  echo 'MySQL Standard upgrade 1→3 preserved the existing category and matched the fresh schema'
 fi
 if [[ $owner == service && $provider == mysql ]]; then
   service_mysql() {
@@ -242,9 +255,9 @@ if [[ $owner == service && $provider == mysql ]]; then
 DROP TABLE map_services;
 ALTER TABLE tile_services DROP COLUMN serving_engine_id, ADD COLUMN public_access BOOLEAN NOT NULL DEFAULT TRUE;
 INSERT INTO tile_services (tenant_id,service_name,title,protocols,created_by) VALUES (7,'legacy-tiles','Legacy tiles',JSON_OBJECT('tms',JSON_OBJECT(),'xyz',JSON_OBJECT('enabled',true)),42);
-UPDATE startup_schema_revision SET version=2 WHERE owner='service' AND version=9;
+UPDATE startup_schema_revision SET version=2 WHERE owner='service' AND version=10;
 SQL
-  runtime outdated service 2 9
+  runtime outdated service 2 10
   "${prepare[@]}"
   [[ $(service_mysql <<<"SELECT created_by FROM tile_services WHERE tenant_id=7 AND service_name='legacy-tiles'") == 42 ]]
   [[ $(service_mysql <<<"SELECT COUNT(*) FROM tile_services WHERE service_name='legacy-tiles' AND serving_engine_id IS NULL AND NOT JSON_CONTAINS_PATH(protocols,'one','$.tms') AND JSON_EXTRACT(protocols,'$.xyz.enabled')=true") == 1 ]]
@@ -256,30 +269,38 @@ INSERT INTO map_services (tenant_id,name,title,serving_engine_id,source_item_id,
 VALUES (7,'existing-map','Existing map',14,21,'Example',42,'addp-existing','shared/example.smwu',TRUE);
 DROP TABLE map_access_rules;
 ALTER TABLE map_services DROP COLUMN offline, DROP COLUMN upstream_store, RENAME COLUMN source_item_id TO workspace_item_id;
-UPDATE startup_schema_revision SET version=5 WHERE owner='service' AND version=9;
+UPDATE startup_schema_revision SET version=5 WHERE owner='service' AND version=10;
 SQL
-  runtime outdated service 5 9
+  runtime outdated service 5 10
   "${prepare[@]}"
-  [[ $(service_mysql <<<"SELECT version FROM startup_schema_revision WHERE owner='service'") == 9 ]]
+  [[ $(service_mysql <<<"SELECT version FROM startup_schema_revision WHERE owner='service'") == 10 ]]
   [[ $(service_mysql <<<"SELECT COUNT(*) FROM map_services WHERE tenant_id=7 AND name='existing-map' AND publisher_id=42 AND remote_name='addp-existing' AND source_item_id=21 AND upstream_store='' AND published AND NOT offline") == 1 ]]
   snapshot >service-v5-upgraded.sql
   cmp service-fresh.sql service-v5-upgraded.sql
-  echo 'MySQL Service upgrade 5→9 retains existing published maps and matches the fresh schema'
+  echo 'MySQL Service upgrade 5→10 retains existing published maps and matches the fresh schema'
   service_mysql <<'SQL'
 DROP TABLE application_managers;
 INSERT INTO map_access_rules VALUES (7,11,42,23,'service.data_read.execute','allow',NOW(),NOW());
-UPDATE startup_schema_revision SET version=8 WHERE owner='service' AND version=9;
+UPDATE startup_schema_revision SET version=8 WHERE owner='service' AND version=10;
 SQL
-  runtime outdated service 8 9
+  runtime outdated service 8 10
   "${prepare[@]}"
   [[ $(service_mysql <<<"SELECT COUNT(*) FROM map_access_rules WHERE tenant_id=7 AND map_service_id=11 AND membership_id=42 AND revoked_at IS NOT NULL") == 1 ]]
   snapshot >service-v8-upgraded.sql
   cmp service-fresh.sql service-v8-upgraded.sql
-  echo 'MySQL Service upgrade 8→9 retains revoked user grants without granting applications'
+  echo 'MySQL Service upgrade 8→10 retains revoked user grants without granting applications'
 fi
 snapshot >installed.sql
+case "$owner" in
+  develop|service|model|standard)
+    grep -qi 'CREATE TABLE.*catalog_feed_position' installed.sql
+    grep -qi 'uq_catalog_feed_seq' installed.sql
+    grep -qi 'assign_catalog_feed_seq' installed.sql
+    ;;
+esac
 if [[ "$owner" == monitor ]]; then
   grep -qi 'CREATE TABLE.*platform_alert_incidents' installed.sql
+  grep -qi 'CREATE TABLE.*cdc_target_write_windows' installed.sql
 elif [[ $owner == transfer ]]; then
   grep -qi 'CREATE TABLE.*dead_letters' installed.sql
 elif [[ $owner == quality ]]; then

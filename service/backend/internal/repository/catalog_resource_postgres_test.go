@@ -53,14 +53,14 @@ func TestCatalogQueryServiceChangeFeedAgainstPostgres(t *testing.T) {
 	if len(changes) != 1 || changes[0].SourceType != models.CatalogSourceTypeQueryService || changes[0].Operation != "upsert" || changes[0].Snapshot["service_status"] != "active" {
 		t.Fatalf("initial changes = %#v", changes)
 	}
-	lastID := changes[0].ID
+	lastSeq := changes[0].FeedSeq
 	if err := tx.Model(&queryService).Updates(map[string]any{"title": "Catalog query service current", "status": "inactive", "public_access": true}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Delete(&queryService).Error; err != nil {
 		t.Fatal(err)
 	}
-	changes, err = repository.ListChanges(context.Background(), int64(tenantID), lastID, 20)
+	changes, err = repository.ListChanges(context.Background(), int64(tenantID), lastSeq, 20)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -87,10 +87,23 @@ test -s "$work/schema-before"
 schema_commands > "$work/schema-after"
 diff -u "$work/schema-before" "$work/schema-after"
 disabled_clients=$(admin <<<"SELECT COUNT(*) FROM oauth_clients WHERE client_type='confidential' AND status='disabled' AND client_secret_hash IS NULL")
-if [[ "$disabled_clients" != 55 ]]; then
-    printf 'Expected 55 disabled confidential clients without secrets, found %s\n' "$disabled_clients" >&2
+if [[ "$disabled_clients" != 56 ]]; then
+    printf 'Expected 56 disabled confidential clients without secrets, found %s\n' "$disabled_clients" >&2
     exit 1
 fi
+# v44 adds one disabled client and one platform registration assignment.
+# v45 binds tenant roles separately and must not expand platform authority.
+ai_registration=$(admin <<'SQL'
+SELECT GROUP_CONCAT(CONCAT(r.role_key, '/', p.permission_key) ORDER BY p.permission_key)
+FROM oauth_clients c JOIN service_principals s ON s.id=c.service_principal_id
+JOIN role_assignments a ON a.principal_id=s.id AND a.scope_type='platform' AND a.status='active'
+JOIN roles r ON r.id=a.role_id JOIN role_permissions rp ON rp.role_id=r.id
+JOIN permissions p ON p.id=rp.permission_id
+WHERE c.client_id='addp-ai-workflow' AND s.name=c.client_id AND c.client_type='confidential'
+  AND c.status='disabled' AND c.client_secret_hash IS NULL;
+SQL
+)
+test "$ai_registration" = 'platform.ai_workflow_runtime/system.runtime_registry.update'
 cdc_worker=$(admin <<'SQL'
 SELECT COUNT(*) FROM oauth_clients c
 JOIN service_principals s ON s.id=c.service_principal_id
@@ -105,7 +118,7 @@ if [[ "$cdc_worker" != 1 ]]; then
 fi
 printf 'MySQL IAM fresh install has %s disabled confidential clients, including the CDC continuous Worker with no platform role\n' "$disabled_clients"
 test "$(echo "SELECT COUNT(*) FROM oauth_clients WHERE client_id='addp-cli' AND status='active' AND client_type='public' AND service_principal_id IS NULL" | admin)" = 1
-test "$(echo "SELECT COUNT(*) FROM role_assignments WHERE scope_type='platform' AND source_type='bootstrap'" | admin)" = 53
+test "$(echo "SELECT COUNT(*) FROM role_assignments WHERE scope_type='platform' AND source_type='bootstrap'" | admin)" = 54
 test "$(echo "SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema=DATABASE() AND definer='iam_installer@%'" | admin)" = "$expected"
 # Exercise the forward replacement from all deployed revisions.
 migration_dir="$(dirname "$0")/../../system/backend/internal/migration"
@@ -297,6 +310,7 @@ grep -q '^--- PASS: TestTenantOAuthCodeFlowAgainstMySQL ' "$work/tenant-oauth-co
 ) | tee "$work/oauth-device-authorization.log"
 grep -q '^--- PASS: TestOAuthDeviceFlowAgainstMySQL ' "$work/oauth-device-authorization.log"
 python3 "$(dirname "$0")/mysql-system-startup.py" "$work"
+test "$(admin <<<"SELECT COUNT(*) FROM oauth_clients WHERE client_id='addp-ai-workflow' AND status='disabled' AND client_secret_hash IS NULL")" = 1
 test "$(runtime <<<"SELECT CONCAT(version, '/', applied_version) FROM iam_security_policy")" = '1/1'
 test "$(runtime <<<"SELECT COUNT(*),MIN(kind) FROM common.execution_events WHERE execution_id='00000000-0000-4000-8000-000000000031'")" = $'1\tcompleted'
 test "$(runtime <<<"SELECT status FROM common.task_executions WHERE execution_id='00000000-0000-4000-8000-000000000031'")" = success

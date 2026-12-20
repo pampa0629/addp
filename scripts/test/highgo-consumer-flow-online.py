@@ -11,6 +11,10 @@ import sys
 import time
 from urllib.parse import urlencode
 
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from scripts.test import online_browser
+
 API = import_module('scripts.utils.online-api')
 SUPPORT = import_module('scripts.test.security-transfer-protection-online')
 FLOW = import_module('scripts.test.relational-consumer-flow-online')
@@ -163,7 +167,7 @@ def run_browser(report):
     directory = Path(SUPPORT.required_environment('ADDP_ONLINE_ARTIFACT_DIR'))
     evidence = directory / 'highgo-console.json'
     evidence.unlink(missing_ok=True)
-    env = dict(os.environ, ADDP_ONLINE_HIGHGO_EXPECTATIONS=json.dumps(report), ADDP_ONLINE_HIGHGO_BROWSER_REPORT=str(evidence))
+    env = dict(online_browser.browser_env(os.environ, *online_browser.USER_API), ADDP_ONLINE_HIGHGO_EXPECTATIONS=json.dumps(report), ADDP_ONLINE_HIGHGO_BROWSER_REPORT=str(evidence))
     result = subprocess.run(['npm', 'exec', '--', 'playwright', 'test', 'e2e/online/highgo-consumer-flow.spec.js',
                              '--config=playwright.online.config.js'], cwd=Path(__file__).resolve().parents[2] / 'console/frontend', env=env)
     require(result.returncode == 0 and evidence.is_file(), 'Console HighGo preview acceptance failed or omitted evidence')

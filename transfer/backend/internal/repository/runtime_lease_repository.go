@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/addp/common/client"
 	commonExecution "github.com/addp/common/execution"
 	"github.com/addp/common/infra/database"
 	commonModels "github.com/addp/common/models"
@@ -35,12 +36,14 @@ func RuntimeClaimProofHash(proof string) string {
 }
 
 type ContinuousProgress struct {
-	RecordsRead    int64
-	RecordsWritten int64
-	Partition      string
-	Position       models.JSONMap
-	CommittedAt    time.Time
-	LastEventAt    *time.Time
+	TargetWriteGeneration uint64
+	TargetWriteRevision   uint64
+	RecordsRead           int64
+	RecordsWritten        int64
+	Partition             string
+	Position              models.JSONMap
+	CommittedAt           time.Time
+	LastEventAt           *time.Time
 }
 
 type ContinuousPartitionDiagnostics struct {
@@ -655,6 +658,14 @@ func (r *RuntimeLeaseRepository) finish(ctx context.Context, claim RuntimeLeaseC
 				taskStatus = models.TaskStatusBlocked
 			}
 		}
+		// A new operator must explicitly resume after losing topic access.
+		// Preserve a concurrent user stop and the last committed partition positions.
+		if task.DesiredState == models.TaskDesiredStateRunning && stopReason == client.ErrTopicReadDenied.Error() {
+			if err := tx.Model(&task).Updates(map[string]any{"desired_state": models.TaskDesiredStatePaused, "status": models.TaskStatusIdle, "last_execution_status": status}).Error; err != nil {
+				return err
+			}
+			return complete()
+		}
 		if task.DesiredState == models.TaskDesiredStateRunning && stopReason != "schema_change_blocked" {
 			recoveryReason := ""
 			switch {
@@ -704,6 +715,13 @@ func (r *RuntimeLeaseRepository) RecordProgress(ctx context.Context, claim Runti
 		partitions[progress.Partition] = progress.Position
 		continuousMeta["partitions"] = partitions
 		continuousMeta["last_committed_at"] = progress.CommittedAt
+		if progress.TargetWriteGeneration != 0 && progress.TargetWriteRevision != 0 {
+			continuousMeta["target_write"] = map[string]interface{}{
+				"generation":   fmt.Sprint(progress.TargetWriteGeneration),
+				"revision":     fmt.Sprint(progress.TargetWriteRevision),
+				"committed_at": progress.CommittedAt.UTC(),
+			}
+		}
 		if progress.LastEventAt != nil {
 			continuousMeta["last_event_at"] = *progress.LastEventAt
 		}

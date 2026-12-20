@@ -350,6 +350,32 @@ func (s *EngineService) ListRuntimeDescriptors(
 	return descriptors, total, nil
 }
 
+// SemanticInferenceOrigin returns no catalog, credentials or unrelated engine metadata.
+func (s *EngineService) SemanticInferenceOrigin(tenantID uint) (string, error) {
+	engines, err := s.repo.ListVisibleByTenant(tenantID, "inference_runtime", []string{models.EngineLifecycleActive})
+	if err != nil {
+		return "", err
+	}
+	var selected *models.Engine
+	for i := range engines {
+		if !engineselection.IsInferenceRuntime(&engines[i]) {
+			continue
+		}
+		if selected != nil {
+			return "", errors.New("ambiguous inference runtime")
+		}
+		selected = &engines[i]
+	}
+	if selected == nil {
+		return "", ErrResourceNotFound
+	}
+	desc, err := s.buildRuntimeDescriptor(selected)
+	if err != nil {
+		return "", err
+	}
+	return engineplugin.RuntimeBaseURL(engineplugin.ConnectionInfo(desc.AsEngine().ConnectionInfo))
+}
+
 func (s *EngineService) GetRuntimeDescriptor(id, tenantID uint) (*models.EngineRuntimeDescriptor, error) {
 	engine, err := s.repo.GetByID(id)
 	if err != nil {
@@ -1506,7 +1532,22 @@ func (s *EngineService) ValidateSystemEngineType(engineType string) error {
 }
 
 func (s *EngineService) ValidateSystemEngineRegistration(engineType string, capabilities *models.JSONString) error {
-	return s.validateSystemEngineType(engineType, capabilities)
+	if engineType != AIWorkflowType {
+		return s.validateSystemEngineType(engineType, capabilities)
+	}
+	caps, err := s.parseCapabilities(capabilities)
+	if err != nil {
+		return err
+	}
+	if caps == nil || caps.EngineType != engineType || caps.EngineFamily != "workflow" || caps.Storage != nil || caps.Serving != nil ||
+		caps.Compute == nil || caps.Compute.Query != nil || caps.Compute.Script != nil || caps.Compute.Inference != nil {
+		return ErrUnsupportedEngineType
+	}
+	workflow := caps.Compute.Workflow
+	if workflow == nil || !workflow.Supported || !workflow.DynamicOperators || workflow.RuntimeAPI != engineplugin.WorkflowRuntimeAPIAddpV1 {
+		return ErrUnsupportedEngineType
+	}
+	return nil
 }
 
 func (s *EngineService) shouldRefreshCapabilities(capabilities *models.JSONString) bool {
@@ -1539,6 +1580,11 @@ func (s *EngineService) probeAndRecordConnection(engineID uint, forceCapabilityR
 		return false, false
 	}
 
+	// A scheduled engine may have been disabled or deleted since the ID snapshot.
+	if !forceCapabilityRefresh && engine.LifecycleState != models.EngineLifecycleActive {
+		return false, false
+	}
+
 	// 2. 跳过模块 API 类型资源（api.xxx）的连接检测。
 	// 这类记录不属于外部数据/计算引擎，不能通过 EnginePlugin 做连接检测。
 	if strings.HasPrefix(engine.EngineType, "api.") {
@@ -1565,15 +1611,7 @@ func (s *EngineService) probeAndRecordConnection(engineID uint, forceCapabilityR
 		return false, false
 	}
 
-	checkMessage := "连接正常"
-	// 周期探测只在离线/未知 -> 在线的边沿刷新能力，避免每轮健康检查
-	// 都对同一引擎重复执行较重的能力探测。
-	if forceCapabilityRefresh || engine.ConnectionStatus != models.EngineConnectionOnline {
-		if err := s.refreshEngineCapabilities(engineID); err != nil {
-			checkMessage = fmt.Sprintf("连接正常；能力刷新失败: %v", err)
-			fmt.Printf("[ConnectionCheck] ⚠️  能力刷新失败，保留最后一次成功结果: %v\n", err)
-		}
-	}
+	checkMessage := s.successfulProbeMessage(engine, forceCapabilityRefresh || engine.ConnectionStatus != models.EngineConnectionOnline)
 	runtimeOnline, err = s.recordConnectionObservation(engineID, &engine.IdentityKey, models.EngineConnectionOnline, checkMessage, probe.ServerVersion)
 	if err != nil {
 		logger.L().Error("记录引擎连接观测失败", "engine_id", engineID, "error", err)
@@ -1581,32 +1619,58 @@ func (s *EngineService) probeAndRecordConnection(engineID uint, forceCapabilityR
 	return true, runtimeOnline
 }
 
-// refreshEngineCapabilities refreshes one Engine Instance after a successful connection probe.
-// A failure is returned to the caller but never clears the last successfully persisted facts.
-func (s *EngineService) refreshEngineCapabilities(engineID uint) error {
-	if engineID == 0 {
-		return errors.New("无效的引擎数据")
+// Static general plugins can change while an engine is already online. Comparing
+// their declaration needs neither another database read nor a second native probe.
+func (s *EngineService) successfulProbeMessage(engine *models.Engine, fullRefresh bool) string {
+	if err := s.refreshEngineCapabilities(engine, fullRefresh); err != nil {
+		logger.L().Warn("能力刷新失败，保留最后一次成功结果", "engine_id", engine.ID, "error", err)
+		return fmt.Sprintf("连接正常；能力刷新失败: %v", err)
 	}
-	engine, err := s.repo.GetByID(engineID)
-	if err != nil {
-		return err
-	}
-	if !s.usesPluginCapabilities(engine.EngineType) && !s.shouldRefreshCapabilities(engine.Capabilities) {
+	return "连接正常"
+}
+
+// The probe carries the original version and decrypted connection. Persist only
+// capabilities under that version so a concurrent edit wins and secrets stay out.
+func (s *EngineService) refreshEngineCapabilities(engine *models.Engine, fullRefresh bool) error {
+	if engine.LifecycleState != models.EngineLifecycleActive {
 		return nil
 	}
-	capabilities, err := s.resolveCapabilitiesForEngine(engine)
+	if !engineplugin.Has(engine.EngineType) {
+		if fullRefresh && s.shouldRefreshCapabilities(engine.Capabilities) {
+			_, err := s.ensureCapabilitiesForEngine(engine.EngineType, engine.Capabilities)
+			return err
+		}
+		return nil
+	}
+	if !fullRefresh {
+		provider, err := engineplugin.Get(engine.EngineType)
+		if err != nil {
+			return err
+		}
+		if _, dynamic := provider.(engineplugin.InstanceCapabilitiesResolver); dynamic || provider.EngineOrigin() != "general" {
+			return nil
+		}
+	}
+	capabilities, err := s.resolveProbeCapabilities(engine)
 	if err != nil {
 		return err
 	}
-	capabilitiesJSON := toJSONStringPtr(capabilities)
-	if err := s.validateCapabilitiesForEngine(engine.EngineType, capabilitiesJSON); err != nil {
+	candidate := *engine
+	candidate.Capabilities = toJSONStringPtr(capabilities)
+	if err := s.validateCapabilitiesForEngine(engine.EngineType, candidate.Capabilities); err != nil {
 		return fmt.Errorf("能力声明验证失败: %w", err)
 	}
 	if engine.Capabilities != nil && capabilitiesJSONEqual(string(*engine.Capabilities), capabilities) {
 		return nil
 	}
-	engine.Capabilities = capabilitiesJSON
-	return s.persistEngine(engine)
+	return s.persistCapabilities(&candidate)
+}
+
+// RecordSuccessfulConnectionTest applies the same lightweight check to a saved
+// connection only. Test overrides never update registration or health.
+func (s *EngineService) RecordSuccessfulConnectionTest(engine *models.Engine, serverVersion string) error {
+	message := s.successfulProbeMessage(engine, false)
+	return s.RecordConnectionStatusForAddress(engine.ID, engine.IdentityKey, models.EngineConnectionOnline, message, serverVersion)
 }
 
 // AsyncCheckConnection 异步检测资源连接状态（用于被动触发）
@@ -1758,19 +1822,31 @@ func (s *EngineService) CreateEngine(engine *models.Engine) (*models.Engine, boo
 	return engine, true, nil
 }
 
+const (
+	AIWorkflowRegistrar = "addp-ai-workflow"
+	AIWorkflowType      = "ai_workflow"
+)
+
+// WorkflowRegistrar identifies the platform client trusted to register a built-in workflow runtime.
+func WorkflowRegistrar(engineType string) string {
+	switch engineType {
+	case AIWorkflowType:
+		return AIWorkflowRegistrar
+	case "spark_workflow":
+		return "addp-spark"
+	case "geopython_workflow":
+		return "addp-geopython"
+	}
+	return ""
+}
+
 // refreshRuntimeRegistration updates the runtime-owned declaration, not administrator-owned settings.
 func (s *EngineService) refreshRuntimeRegistration(existing, submitted *models.Engine) (*models.Engine, bool, error) {
 	if _, _, err := s.resolveIdempotentRegistration(existing); err != nil {
 		return nil, false, err
 	}
 	candidate := *existing
-	var registrar string
-	switch existing.EngineType {
-	case "spark_workflow":
-		registrar = "addp-spark"
-	case "geopython_workflow":
-		registrar = "addp-geopython"
-	}
+	registrar := WorkflowRegistrar(existing.EngineType)
 	if registrar != "" && (existing.IsBuiltin || submitted.IsBuiltin) {
 		if !existing.IsBuiltin || !submitted.IsBuiltin || submitted.RuntimeRegistrar != registrar {
 			return nil, false, ErrResourceForbidden
@@ -1793,16 +1869,23 @@ func (s *EngineService) refreshRuntimeRegistration(existing, submitted *models.E
 	if existing.RuntimeRegistrar == candidate.RuntimeRegistrar && capabilitiesJSONEqual(current, string(*candidate.Capabilities)) {
 		return s.sanitizeResource(existing), false, nil
 	}
-	if err := s.repo.UpdateCapabilities(&candidate); err != nil {
-		if errors.Is(err, repository.ErrEngineVersionConflict) {
-			return nil, false, ErrEngineVersionConflict
-		}
+	if err := s.persistCapabilities(&candidate); err != nil {
 		return nil, false, err
 	}
-	if s.eventPublisher != nil {
-		_ = s.eventPublisher.PublishEngineChange(context.Background(), existing.ID, events.ActionUpdate)
-	}
 	return s.sanitizeResource(&candidate), false, nil
+}
+
+func (s *EngineService) persistCapabilities(engine *models.Engine) error {
+	if err := s.repo.UpdateCapabilities(engine); err != nil {
+		if errors.Is(err, repository.ErrEngineVersionConflict) {
+			return ErrEngineVersionConflict
+		}
+		return err
+	}
+	if s.eventPublisher != nil {
+		_ = s.eventPublisher.PublishEngineChange(context.Background(), engine.ID, events.ActionUpdate)
+	}
+	return nil
 }
 
 func (s *EngineService) prepareEngineCapabilities(engine *models.Engine) error {
@@ -1837,18 +1920,17 @@ func (s *EngineService) resolveCapabilitiesForEngine(engine *models.Engine) (str
 		}
 		probeEngine.EngineType = engineTypeLower
 		probeEngine.ConnectionInfo = decryptedConnInfo
-		capabilities, err := dbbridge.GenerateResolvedCapabilities(context.Background(), &probeEngine)
-		if err != nil {
-			return "", err
-		}
-		capabilities, err = s.enrichInstanceCapabilities(engine, capabilities)
-		if err != nil {
-			return "", err
-		}
-		return capabilities, nil
+		return s.resolveProbeCapabilities(&probeEngine)
 	}
-
 	return s.ensureCapabilitiesForEngine(engineTypeLower, engine.Capabilities)
+}
+
+func (s *EngineService) resolveProbeCapabilities(engine *models.Engine) (string, error) {
+	capabilities, err := dbbridge.GenerateResolvedCapabilities(context.Background(), engine)
+	if err != nil {
+		return "", err
+	}
+	return s.enrichInstanceCapabilities(engine, capabilities)
 }
 
 func (s *EngineService) ensureCapabilitiesForEngine(engineType string, submitted *models.JSONString) (string, error) {

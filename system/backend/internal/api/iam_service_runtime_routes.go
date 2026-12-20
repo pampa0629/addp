@@ -124,6 +124,8 @@ func RegisterIAMServiceRuntimeRoutes(
 	runtimeRoutes.POST("/cdc-tasks/:id/target-connection", tenantContext, sharedauth.MustNewServiceClientGuard("addp-transfer-continuous-worker"), sharedauth.MustNewPermissionGuard("system.transfer_cdc_target_connection.read"), engineHandler.ReadCDCTargetConnection)
 	runtimeRoutes.POST("/cdc-tasks/:id/source-connection", tenantContext, sharedauth.MustNewServiceClientGuard("addp-transfer"), sharedauth.MustNewPermissionGuard("system.engine.read"), engineHandler.AuthorizeCDCCaptureSource)
 	runtimeRoutes.POST("/cdc-tasks/:id/source-lease", tenantContext, sharedauth.MustNewServiceClientGuard("addp-transfer"), sharedauth.MustNewPermissionGuard("system.engine_descriptor.read"), engineHandler.RenewCDCSourceLease)
+	runtimeRoutes.GET("/semantic-inference", tenantContext, sharedauth.MustNewServiceClientGuard("addp-ai-workflow"), sharedauth.MustNewPermissionGuard("inference.semantic_segment.execute"), engineHandler.SemanticInference)
+	runtimeRoutes.GET("/detection-inference", tenantContext, sharedauth.MustNewServiceClientGuard("addp-ai-workflow"), sharedauth.MustNewPermissionGuard("inference.oriented_detection.execute"), engineHandler.DetectionInference)
 	tenantEngineRoutes := runtimeRoutes.Group("/engine-descriptors")
 	tenantEngineRoutes.Use(tenantContext, engineDescriptorRead)
 	{

@@ -1862,7 +1862,7 @@ const docTemplatesystem = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Manager 或 Develop 以原操作证明核实精确 Grant 和表 UUID。 | Manager or Develop presents the original operation proof and current table identity.",
+                "description": "Manager 或 Develop 提交原操作证明、冻结的字段选择及源结构和本地保护事实。System 核对当前 Grant、Meta 表 UUID 和有序字段身份。 | System verifies the original operation, current Grant, Meta table UUID and ordered source schema against the owner’s frozen selection and protection facts.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1935,7 +1935,7 @@ const docTemplatesystem = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "仅固定租户的 DuckDB 或 Spark 服务身份可用一次性引用，兑换时重新核验原权限。 | Only the nominated DuckDB or Spark service may redeem the reference after a fresh authorization check.",
+                "description": "仅固定租户的 DuckDB 或 Spark 服务身份可用一次性引用，兑换时复核原权限、字段及保护事实，服务端核对 Catalog 当前结构。显式选列要求运行时声明支持按列读取。 | Only the nominated runtime may redeem after a fresh authorization, protection and field check against Meta and the live Catalog. Direct projections require runtime support for field selection.",
                 "consumes": [
                     "application/json"
                 ],
@@ -3190,6 +3190,76 @@ const docTemplatesystem = `{
                 ]
             }
         },
+        "/engine-access/read-checks/service-members": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "仅供 addp-service 按当前租户查询。关键词最多返回 20 人，批量解析最多 100 个成员 ID。 | Only addp-service in its current tenant. Up to 20 matches or 100 membership IDs per lookup.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "源数据读取检查 | Source Data Read Checks"
+                ],
+                "summary": "检索服务授权的有效成员或批量解析已授权成员 | Find active service recipients or resolve existing grants",
+                "parameters": [
+                    {
+                        "description": "姓名或账号关键词，或已有授权的成员 ID | Name or username term, or existing membership IDs",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/client.ServiceMemberLookup"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/client.ServiceMember"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "system.service_map_access.execute"
+                ]
+            }
+        },
         "/engine-access/read-checks/transfer-field-recommendation": {
             "post": {
                 "security": [
@@ -3266,6 +3336,170 @@ const docTemplatesystem = `{
                 "x-addp-auth-mode": "permission",
                 "x-addp-required-permissions": [
                     "transfer.task.create"
+                ]
+            }
+        },
+        "/engine-access/read-checks/transfer-topic": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "持续消费或回放准备前检查当前用户读权。 | Check current user access before starting consumption or preparing replay.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "源数据读取检查 | Source Data Read Checks"
+                ],
+                "summary": "检查 Kafka 主题读取权 | Check Kafka topic read access",
+                "parameters": [
+                    {
+                        "description": "单个主题 | One topic",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_engineaccess.SourceReadCheckRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_engineaccess.SourceReadCheck"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "transfer.task.execute"
+                ]
+            }
+        },
+        "/engine-access/read-checks/transfer-topic-execution": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "仅 Transfer 根据当前执行租约重核原用户的主题读取权。 | Only Transfer may check the original user's topic access for the current execution lease.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "源数据读取检查 | Source Data Read Checks"
+                ],
+                "summary": "复核消费或回放的主题读取权 | Verify topic read access during consumption or replay",
+                "parameters": [
+                    {
+                        "description": "当前执行和主题 | Current execution and topic",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/client.TransferTopicReadRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_engineaccess.SourceReadCheck"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/internal_api.IAMErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "system.execution_authorization.execute"
                 ]
             }
         },
@@ -13265,6 +13499,58 @@ const docTemplatesystem = `{
                 ]
             }
         },
+        "/runtime/detection-inference": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "仅限 AI Workflow 租户服务。只返回唯一可用的内置推理服务地址。 | Restricted to the AI Workflow tenant service. Returns only the unique active and online built-in Inference origin.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "运行时控制面 | Runtime Control Plane"
+                ],
+                "summary": "获取目标检测推理服务地址 | Resolve the detection inference origin",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "origin": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "inference.oriented_detection.execute"
+                ]
+            }
+        },
         "/runtime/engine-access-fulfillments/{request_id}/accept": {
             "post": {
                 "security": [
@@ -15709,6 +15995,58 @@ const docTemplatesystem = `{
                 "x-addp-auth-mode": "permission",
                 "x-addp-required-permissions": [
                     "iam.tenant_membership.read"
+                ]
+            }
+        },
+        "/runtime/semantic-inference": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "仅限 AI Workflow 租户服务。只返回唯一可用的内置推理服务地址。 | Restricted to the AI Workflow tenant service. Returns only the unique active and online built-in Inference origin.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "运行时控制面 | Runtime Control Plane"
+                ],
+                "summary": "获取语义分割推理服务地址 | Resolve the semantic inference origin",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "origin": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_system_internal_models.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "inference.semantic_segment.execute"
                 ]
             }
         },
@@ -21586,6 +21924,10 @@ const docTemplatesystem = `{
                 "full_name": {
                     "type": "string"
                 },
+                "iceberg_field_digest": {
+                    "description": "IcebergFieldDigest is a deep scan observation, never part of the approved boundary.",
+                    "type": "string"
+                },
                 "index_read": {
                     "$ref": "#/definitions/authorizationfacts.Binding"
                 },
@@ -21594,6 +21936,9 @@ const docTemplatesystem = `{
                 },
                 "item_type": {
                     "type": "string"
+                },
+                "keyspace_read": {
+                    "$ref": "#/definitions/authorizationfacts.Binding"
                 },
                 "native_object_format": {
                     "description": "NativeObjectFormat is the current scanned format of an exact native object.\nIt is descriptive evidence, separate from the stable physical identity.",
@@ -21612,6 +21957,9 @@ const docTemplatesystem = `{
                     "description": "TableUUID identifies the native Iceberg table across snapshot commits.",
                     "type": "string",
                     "format": "uuid"
+                },
+                "topic_read": {
+                    "$ref": "#/definitions/authorizationfacts.Binding"
                 },
                 "whole_table_read": {
                     "$ref": "#/definitions/authorizationfacts.Binding"
@@ -22434,6 +22782,27 @@ const docTemplatesystem = `{
                 }
             }
         },
+        "client.IcebergProtection": {
+            "type": "object",
+            "properties": {
+                "expires_at": {
+                    "type": "string"
+                },
+                "item_fingerprint": {
+                    "type": "string"
+                },
+                "source_snapshot_hash": {
+                    "type": "string"
+                },
+                "state": {
+                    "type": "string",
+                    "enum": [
+                        "unmanaged",
+                        "active"
+                    ]
+                }
+            }
+        },
         "client.IcebergReadIntent": {
             "type": "object",
             "properties": {
@@ -22446,8 +22815,27 @@ const docTemplatesystem = `{
                 "execution_id": {
                     "type": "string"
                 },
+                "explicit_projection": {
+                    "type": "boolean"
+                },
+                "field_selection": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/datatype.IcebergReadField"
+                    }
+                },
+                "protection": {
+                    "$ref": "#/definitions/client.IcebergProtection"
+                },
                 "runtime_engine_id": {
                     "type": "integer"
+                },
+                "source_fields": {
+                    "description": "SourceFields proves membership against Meta's full digest for a direct selection.\nIt never goes to the runtime.",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/datatype.IcebergReadField"
+                    }
                 },
                 "table_uuid": {
                     "type": "string"
@@ -22474,6 +22862,9 @@ const docTemplatesystem = `{
                 },
                 "reference": {
                     "type": "string"
+                },
+                "supports_field_selection": {
+                    "type": "boolean"
                 }
             }
         },
@@ -22502,6 +22893,15 @@ const docTemplatesystem = `{
                 },
                 "expires_at": {
                     "type": "string"
+                },
+                "explicit_projection": {
+                    "type": "boolean"
+                },
+                "field_selection": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/datatype.IcebergReadField"
+                    }
                 },
                 "location": {
                     "type": "string"
@@ -22783,6 +23183,35 @@ const docTemplatesystem = `{
                 }
             }
         },
+        "client.ServiceMember": {
+            "type": "object",
+            "properties": {
+                "display_name": {
+                    "type": "string"
+                },
+                "membership_id": {
+                    "type": "string",
+                    "example": "0"
+                },
+                "username": {
+                    "type": "string"
+                }
+            }
+        },
+        "client.ServiceMemberLookup": {
+            "type": "object",
+            "properties": {
+                "membership_ids": {
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                },
+                "search": {
+                    "type": "string"
+                }
+            }
+        },
         "client.TransferFieldConnection": {
             "type": "object",
             "properties": {
@@ -22819,6 +23248,34 @@ const docTemplatesystem = `{
                 },
                 "source_read_scope": {
                     "$ref": "#/definitions/execution.TransferObjectReadScope"
+                }
+            }
+        },
+        "client.TransferTopicReadRequest": {
+            "type": "object",
+            "properties": {
+                "attempt": {
+                    "type": "integer"
+                },
+                "engine_version": {
+                    "type": "string",
+                    "example": "0"
+                },
+                "execution_id": {
+                    "type": "string"
+                },
+                "fencing_token": {
+                    "type": "string",
+                    "example": "0"
+                },
+                "lease_token": {
+                    "type": "string"
+                },
+                "owner_instance_id": {
+                    "type": "string"
+                },
+                "target": {
+                    "$ref": "#/definitions/plugin.EngineCatalogPath"
                 }
             }
         },
@@ -23199,6 +23656,29 @@ const docTemplatesystem = `{
                 },
                 "table_uuid": {
                     "type": "string"
+                }
+            }
+        },
+        "datatype.IcebergReadField": {
+            "type": "object",
+            "properties": {
+                "alias": {
+                    "type": "string"
+                },
+                "field_id": {
+                    "type": "integer"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "nullable": {
+                    "type": "boolean"
+                },
+                "table_uuid": {
+                    "type": "string"
+                },
+                "type": {
+                    "$ref": "#/definitions/datatype.FieldType"
                 }
             }
         },
@@ -29397,6 +29877,9 @@ const docTemplatesystem = `{
                 "delegated_access_token_ttl_minutes": {
                     "type": "integer"
                 },
+                "login_rate_limit_per_minute": {
+                    "type": "integer"
+                },
                 "oauth_authorization_code_ttl_minutes": {
                     "type": "integer"
                 },
@@ -30004,6 +30487,9 @@ const docTemplatesystem = `{
                     "type": "integer"
                 },
                 "delegated_access_token_ttl_minutes": {
+                    "type": "integer"
+                },
+                "login_rate_limit_per_minute": {
                     "type": "integer"
                 },
                 "oauth_authorization_code_ttl_minutes": {

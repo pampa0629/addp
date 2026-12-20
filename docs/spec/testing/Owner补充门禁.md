@@ -117,7 +117,7 @@ PG 竞争须用真实双连接锁屏障及 backend PID，SQLite、SQL 字符串�
 | --- | --- |
 | `make test-common-elasticsearch-unit` | 受限 DSL、精确 ReadSet、HTTPS CA／认证、PIT 部分失败／取消清理、通用预览。 |
 | `make test-common-elasticsearch` | 固定镜像的只读用户和幂等样例，核 Common／Manager／Meta；沿根集成及 Release 登记。 |
-| `make test-online ONLINE_SUITE=elasticsearch-consumer-flow` | 仅人工 Hosted Ubuntu x86_64。非默认 Tenant，独立登记且验前移除凭据，普通 User 无设施管理权。逐请求核目录、Meta、Manager、Develop 权限。验 Meta 重扫身份稳定、25 条文档与空索引、DSL、long／nested／来源投影／排序及同身份 Console。身份、页面、截图或清理缺证即失败。[部署与业务链](../../../business/README.md#elasticsearch) |
+| `make test-online ONLINE_SUITE=elasticsearch-consumer-flow` | 仅人工 Hosted Ubuntu x86_64。非默认 Tenant，独立登记且验前移除凭据，普通 User 无设施管理权。逐请求核目录、Meta、Manager、Develop 权限。每阶段只授一笔 service 根递归 read，无精确项补权。验 Meta 重扫身份稳定、25 条文档与空索引、DSL、long／nested／来源投影／排序及同身份 Console。签发后建新普通索引，以源端实物对照隐藏索引、系统索引和别名排除。分别在撤权和自然到期前后按同一定位符核 Manager、Develop 及 System，并核历史、当前授权归零和失败清理。身份、页面、截图或清理缺证即失败。[部署与业务链](../../../business/README.md#elasticsearch) |
 
 `make test-online-runner` 验编排，macOS 和 schedule 不在该 Hosted 入口内。
 
@@ -138,7 +138,7 @@ PG 竞争须用真实双连接锁屏障及 backend PID，SQLite、SQL 字符串�
 | Manager T3 | `data_type=key_value` 浏览／详情、二进制、大整数、score 文本、stream 字段序。 |
 | T4 `make test-online ONLINE_SUITE=redis-consumer-flow` | System server→keyspace、Meta 重扫稳定 DataItem、九种原生预览、page=2 拒绝及同 User／Tenant 的真实 Console、截图与报告。 |
 
-T4 使用 tmpfs 夹具与独立登记者，验前移除登记凭据。普通 User 仅有目录、Meta 扫描目录、Manager 读权。由 `redis-hosted-t4` 手工调用，不设 schedule，`make test-online-runner` 只验编排。[业务 Redis](../../../business/README.md#business-redis)
+T4 使用 tmpfs 夹具与独立登记者、授权办理人。普通 User 原功能权限不变。扫描后先证元数据不可见和当前读取被拒，再以 Meta 的独立读取摘要签发唯一 keyspace read，消费前移除登记和签发凭据。签发前持久记录当次请求 ID，退出时按原请求撤权并核不可见、拒读。取得原定位符后还要核 Manager 列表、续页及详情均为 403，结果写入 redis-cleanup.json。由 `redis-hosted-t4` 手工调用，不设 schedule，`make test-online-runner` 只验编排。[业务 Redis](../../../business/README.md#business-redis)
 
 平台采集另验 `platform-node-metrics` 的 `node_metrics_case=redis-engine-admission`，核双域纳管、主机关联、HTTP SD、实际样本、Console 和清理。[Redis 平台采集场景](scenarios/平台观测与语义生命周期.md#redis-自管接入专业观测与页面)
 

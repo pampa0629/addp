@@ -104,7 +104,7 @@
     <!-- 扫描配置内容（可折叠） -->
     <template v-if="scanConfigExpanded">
       <!-- 1. 立即扫描开关 -->
-      <el-form-item :label="t('storageEngine.immediateScan')">
+      <el-form-item v-if="allowImmediateScan" :label="t('storageEngine.immediateScan')">
         <el-switch v-model="immediateScanEnabled" />
         <span style="margin-left: 10px; font-size: 12px; color: var(--el-text-color-secondary)">
           {{ t('storageEngine.immediateScanHint') }}
@@ -112,7 +112,7 @@
       </el-form-item>
 
       <!-- 1.1 立即扫描深度配置（仅在立即扫描启用时显示） -->
-      <template v-if="immediateScanEnabled">
+      <template v-if="allowImmediateScan && immediateScanEnabled">
         <el-form-item :label="t('storageEngine.immediateDepth')" style="margin-left: 30px;">
           <el-radio-group v-model="formState.scan_config.immediate_depth">
             <el-radio value="basic">{{ t('storageEngine.basicScan') }}</el-radio>
@@ -140,14 +140,15 @@
           />
         </el-form-item>
 
-        <!-- 2.2 定时扫描深度提示（固定深度扫描） -->
+        <!-- 定时计划与立即扫描分别设置深度 -->
         <el-form-item :label="t('storageEngine.scanDepth')" style="margin-left: 30px;">
-          <span style="color: var(--el-text-color-regular)">{{ t('storageEngine.deepScanFixed') }}</span>
-          <div class="field-hint">{{ t('storageEngine.deepScanFixedHint') }}</div>
+          <span>{{ scheduledScanDepth === 'basic' ? t('storageEngine.scheduledBasic') : t('storageEngine.deepScanFixed') }}</span>
+          <div v-if="scheduledScanDepth === 'deep'" class="field-hint">{{ t('storageEngine.deepScanFixedHint') }}</div>
         </el-form-item>
       </template>
     </template>
     </template>
+    <slot v-else-if="hasLiveEngineCatalogCapability(selectedEngineTypeDescriptor)" name="scan-unavailable" />
   </el-form>
 </template>
 
@@ -167,6 +168,8 @@ import {
 const { t } = useI18n()
 
 const props = defineProps({
+  allowScanPolicy: Boolean,
+  allowImmediateScan: Boolean,
   storageEngines: { type: Array, default: () => [] },
   modelValue: {
     type: Object,
@@ -208,7 +211,7 @@ const effectiveTypeOptions = computed(() => props.engineTypeDescriptors.map(desc
 const selectedEngineTypeDescriptor = computed(() =>
   props.engineTypeDescriptors.find(descriptor => descriptor.type === formState.engine_type) || null
 )
-const canConfigureCatalogScan = computed(() => hasLiveEngineCatalogCapability(selectedEngineTypeDescriptor.value))
+const canConfigureCatalogScan = computed(() => props.allowScanPolicy && hasLiveEngineCatalogCapability(selectedEngineTypeDescriptor.value))
 const selectedConnectionSpec = computed(() => selectedEngineTypeDescriptor.value?.connection_spec || null)
 const visibleConnectionFieldSpecs = computed(() =>
   visibleConnectionFields(selectedConnectionSpec.value, formState.connection_info)
@@ -222,6 +225,8 @@ const storedSensitiveFields = computed(() => new Set(
     .map(field => field.key)
 ))
 const immediateScanEnabled = ref(true)  // 默认启用立即扫描
+const scheduledScanDepth = computed(() => (props.isEdit && formState.scan_config.scan_depth) ||
+  (formState.engine_type === 'postgresql' ? 'basic' : 'deep'))
 const scheduledScanEnabled = ref(false) // 默认不启用定时扫描
 const scanConfigExpanded = ref(false)   // 扫描配置折叠状态（默认折叠）
 
@@ -322,6 +327,7 @@ const syncFromProps = (value) => {
   if (value.scan_config) {
     formState.scan_config = {
       enabled: value.scan_config.enabled || false,
+      scan_depth: value.scan_config.scan_depth,
       immediate_scan: value.scan_config.immediate_scan !== undefined ? value.scan_config.immediate_scan : true,
       immediate_depth: value.scan_config.immediate_depth || 'basic',
       scheduled_scan: value.scan_config.scheduled_scan !== undefined ? value.scan_config.scheduled_scan : true,
@@ -369,11 +375,6 @@ watch(
   { immediate: true, deep: true }
 )
 
-// 计算属性：判断是否启用了任何扫描配置
-const scanConfigEnabled = computed(() => {
-  return canConfigureCatalogScan.value && (immediateScanEnabled.value || scheduledScanEnabled.value)
-})
-
 const scheduledScanCron = computed({
   get() {
     return scanPolicyToCron(formState.scan_config)
@@ -414,11 +415,15 @@ watch(
 		lifecycle_state: value.lifecycle_state,
       connection_info: { ...value.connection_info }
     }
-    payload.scan_config = {
-      ...value.scan_config,
-      enabled: scanConfigEnabled.value,
-      immediate_scan: canConfigureCatalogScan.value && immediateScanEnabled.value,
-      scheduled_scan: canConfigureCatalogScan.value && scheduledScanEnabled.value
+    if (canConfigureCatalogScan.value) {
+      const immediate = props.allowImmediateScan && immediateScanEnabled.value
+      payload.scan_config = {
+        ...value.scan_config,
+        enabled: immediate || scheduledScanEnabled.value,
+        scan_depth: scheduledScanDepth.value,
+        immediate_scan: immediate,
+        scheduled_scan: scheduledScanEnabled.value
+      }
     }
     emit('update:modelValue', payload)
   },

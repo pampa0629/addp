@@ -184,7 +184,7 @@ func suiteSourceInitializerPermissions(suite string) []string {
 		return nil
 	case "oceanbase-consumer-flow", "tidb-consumer-flow":
 		return append(slices.Clone(sourceInitializerPermissions), "meta.scan_task.execute", "meta.scan_task.read")
-	case "elasticsearch-consumer-flow", "ontology-agent-protection", "raster-workflow-capacity", "ftp-consumer-flow", "manager-internal-artifact-lineage", "highgo-consumer-flow", "security-mysql-owner-protection", "security-plaintext-access", "hdfs-spark-consumer-flow", "cleanup-native-effects", "opengauss-consumer-flow", "transfer-relational-sql-etl":
+	case "redis-consumer-flow", "elasticsearch-consumer-flow", "ontology-agent-protection", "raster-workflow-capacity", "ftp-consumer-flow", "manager-internal-artifact-lineage", "highgo-consumer-flow", "security-mysql-owner-protection", "security-plaintext-access", "hdfs-spark-consumer-flow", "cleanup-native-effects", "opengauss-consumer-flow", "transfer-relational-sql-etl":
 		permissions := append([]string{}, sourceInitializerPermissions...)
 		if suite == "ontology-agent-protection" || suite == "hdfs-spark-consumer-flow" || suite == "security-mysql-owner-protection" || suite == "transfer-relational-sql-etl" || suite == "highgo-consumer-flow" || (suite == "manager-internal-artifact-lineage" && slices.Contains([]string{"native-envi", "native-grib", "native-raster-media", "native-table-avro", "native-table-feather", "delimited-read-settings", "filegdb-export", "filegdb-mysql-export", "filegdb-authorization", "nfs-tiff-metadata-grant"}, os.Getenv("ADDP_ONLINE_MANAGER_CASE"))) {
 			permissions = append(permissions, "meta.scan_task.execute", "meta.scan_task.read")
@@ -253,6 +253,18 @@ var pgAuthorizationOperatorPermissions = []string{
 
 var pgAuthorizationConfirmerPermissions = []string{
 	"catalog.entry.read", "catalog.entry.update", "catalog.inventory.read", "catalog.sharing_decision.create",
+}
+
+// These API users have no browser login in the Iceberg suite. Keep application,
+// review and warehouse administration separate from the original reader.
+var icebergApplicantPermissions = []string{
+	"manager.data_item.read", "meta.catalog.read", "security.protection_access_request.create",
+	"develop.task.read", "develop.task.execute", "develop.data_read.execute", "system.execution_authorization.create",
+}
+var icebergReviewerPermissions = []string{
+	"security.enrollment.create", "security.enrollment.read", "security.enrollment.update",
+	"security.finding.read", "security.finding.update", "security.assessment.update",
+	"security.protection_access_request.update", "security.protection_exemption.read",
 }
 
 var plaintextApplicantPermissions = []string{
@@ -491,6 +503,11 @@ func suitePermissions(suite string) ([]string, error) {
 	case "transfer-relational-sql-etl":
 		return transferLineagePermissions, nil
 	case "transfer-continuous-events":
+		if os.Getenv("ADDP_ONLINE_CONTINUOUS_CASE") == "kafka-topic-grants" {
+			return []string{"transfer.task.create", "transfer.task.delete", "transfer.task.execute", "transfer.task.read",
+				"transfer.task.update", "meta.catalog.read", "system.execution_authorization.create",
+				"manager.data_item.read", "manager.content.read"}, nil
+		}
 		return append(append([]string{}, transferContinuousPermissions...),
 			"monitor.alert_rule.read", "monitor.alert_rule.create", "monitor.alert_rule.delete",
 			"monitor.alert_incident.read", "monitor.alert_incident.update",
@@ -1252,7 +1269,24 @@ func run(args []string, environment []string) error {
 		values["ADDP_ONLINE_TEST_APPROVER_USERNAME"] = "external-online-plaintext-approver"
 		values["ADDP_ONLINE_TEST_APPROVER_PASSWORD"] = approverPassword
 	}
-	if *suite == "ontology-agent-protection" || *suite == "security-mysql-owner-protection" || *suite == "security-plaintext-access" {
+	icebergSecurity := *suite == "iceberg-table-read" && os.Getenv("ADDP_ONLINE_ICEBERG_STORAGE") == "minio"
+	if icebergSecurity {
+		for _, role := range []struct {
+			name, key   string
+			permissions []string
+		}{
+			{"external-online-iceberg-applicant", "ADDP_ONLINE_ICEBERG_APPLICANT_TOKEN", icebergApplicantPermissions},
+			{"external-online-iceberg-reviewer", "ADDP_ONLINE_ICEBERG_REVIEWER_TOKEN", icebergReviewerPermissions},
+		} {
+			session, _, _, err := createPermissionFixture(ctx, repository, identity, membershipService, roleService, selectionService,
+				tenant.ID, administrator.PrincipalID, role.name, role.permissions)
+			if err != nil {
+				return err
+			}
+			values[role.key] = session.AccessToken
+		}
+	}
+	if icebergSecurity || *suite == "ontology-agent-protection" || *suite == "security-mysql-owner-protection" || *suite == "security-plaintext-access" {
 		initializer, _, _, err := createPermissionFixture(ctx, repository, identity, membershipService, roleService, selectionService,
 			tenant.ID, administrator.PrincipalID, "external-online-security-initializer", securityInitializerPermissions)
 		if err != nil {
@@ -1866,6 +1900,8 @@ func writeEnvironmentFile(path string, values map[string]string) error {
 		"ADDP_ONLINE_FIXTURE_SECURITY_ACCESS_TOKEN",
 		"ADDP_ONLINE_ONTOLOGY_READER_ACCESS_TOKEN",
 		"ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN",
+		"ADDP_ONLINE_ICEBERG_APPLICANT_TOKEN",
+		"ADDP_ONLINE_ICEBERG_REVIEWER_TOKEN",
 		"ADDP_ONLINE_ICEBERG_AUTHORIZER_USERNAME",
 		"ADDP_ONLINE_ICEBERG_AUTHORIZER_PASSWORD",
 		"ADDP_ONLINE_MANAGER_AUTHORIZER_USERNAME",

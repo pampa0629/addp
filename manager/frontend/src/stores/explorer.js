@@ -1,6 +1,6 @@
 import { requestTablePage, rememberTablePage } from '../utils/tablePageHistory'
 import { defineStore } from 'pinia'
-import { toRaw } from 'vue'
+import { markRaw, toRaw } from 'vue'
 import { hasExpandableChildren } from '@common-ui/utils/resourceTreeState.mjs'
 import {
   catalogRootTypeForEngine,
@@ -59,6 +59,7 @@ export const useExplorerStore = defineStore('explorer', {
 
     // 预览数据
     previewData: null,
+    locatedFile: null,
     datasetSelection: null,
     previewError: null,
     activeChildPreviewData: null,
@@ -577,9 +578,9 @@ export const useExplorerStore = defineStore('explorer', {
             params.graph_to_labels = graphSample.toLabels.join(',')
           }
         }
-        const response = await client.get('/manager/preview', {
-          params
-        })
+        const early = this.locatedFile?.takePreview(params)
+        if (!early && !isChildPreview) this.discardLocatedFile()
+        const response = await (early || client.get('/manager/preview', { params }))
         // 后端返回 PreviewResult: { preview_type, data, metadata }。
         // createAPIClient 已经抽取过 HTTP response.data，这里只在确实存在 PreviewResult.data 时再拆包。
         const preview = response?.preview_type && response?.data ? response.data : (response?.data || response)
@@ -732,6 +733,7 @@ export const useExplorerStore = defineStore('explorer', {
      * 清空依赖实时引擎访问的预览状态，同时保留当前资源树和选择身份。
      */
     clearPreview() {
+      this.discardLocatedFile()
       this.datasetSelection = null
       this.selectedChildName = ''
       this.selectedChildKey = ''
@@ -840,7 +842,7 @@ export const useExplorerStore = defineStore('explorer', {
     },
 
     // 定位与强制重载共用同一事实合并路径；本动作不改变选择或展开状态。
-    async loadAncestorFacts(locator, { current = () => true, includeChildren = false } = {}) {
+    async loadAncestorFacts(locator, { current = () => true, includeChildren = false, enginesReady } = {}) {
       const revision = this.treeRevision
       const loc = parseLocator(locator)
       if (!loc?.engineId) {
@@ -853,9 +855,10 @@ export const useExplorerStore = defineStore('explorer', {
       if (!current() || revision !== this.treeRevision) return { chain: [], merged: null }
       const engineSeq = this.engineTreeRequestSeq[loc.engineId]
       const nodeSeq = includeChildren ? { ...this.nodeChildrenRequestSeq } : null
-      const response = includeChildren
-        ? await dataExplorerAPI.getTreeAncestors(loc.engineId, locator, { includeChildren })
-        : await dataExplorerAPI.getTreeAncestors(loc.engineId, locator)
+      const request = includeChildren
+        ? dataExplorerAPI.getTreeAncestors(loc.engineId, locator, { includeChildren })
+        : dataExplorerAPI.getTreeAncestors(loc.engineId, locator)
+      const [response] = await Promise.all([request, enginesReady])
       if (!current() || revision !== this.treeRevision) return { response, chain: [], merged: null }
       const chain = Array.isArray(response?.ancestors) ? response.ancestors : []
       if (chain.length === 0) {
@@ -912,6 +915,11 @@ export const useExplorerStore = defineStore('explorer', {
       return { response, chain, merged, expanded }
     },
 
+    discardLocatedFile() {
+      this.locatedFile?.discard()
+      this.locatedFile = null
+    },
+
     cancelLocatorReveal() {
       this.selectionRequestSeq += 1
     },
@@ -920,14 +928,17 @@ export const useExplorerStore = defineStore('explorer', {
      * 根据 locator 展开资源树并选中目标节点。
      * 后端负责返回 catalog root 到目标自身的事实链，前端只合并树节点。
      */
-    async revealLocator(locator) {
+    async revealLocator(locator, { enginesReady, signal, prepare } = {}) {
       const requestSeq = ++this.selectionRequestSeq
       const revision = this.treeRevision
-      const current = () => revision === this.treeRevision && requestSeq === this.selectionRequestSeq
+      const current = () => !signal?.aborted && revision === this.treeRevision && requestSeq === this.selectionRequestSeq
+      const preparation = prepare?.(current)
+      if (preparation) signal?.addEventListener('abort', preparation.discard, { once: true })
+      let prepared = false
       try {
         const loc = parseLocator(locator)
         const { response, chain, merged, expanded: childrenIncluded } = await this.loadAncestorFacts(locator, {
-          current, includeChildren: true
+          current, includeChildren: true, enginesReady
         })
         if (!current() || !merged) return null
 
@@ -948,9 +959,16 @@ export const useExplorerStore = defineStore('explorer', {
         const mergedTarget = merged.target || chain[chain.length - 1]
         const targetLocator = response?.target_locator || mergedTarget.locator || mergedTarget.id || locator
         const target = findNodeByLocator(this.engineTrees[loc.engineId], targetLocator) || mergedTarget
+        // Hand off before selecting. The panel watches the locator immediately.
+        const file = preparation?.take(targetLocator)
+        if (file) {
+          this.locatedFile = markRaw(file)
+          prepared = true
+        }
         this.selectNodeContext(target, targetLocator)
 
         return {
+          prepared,
           locator: targetLocator,
           node: target,
           path: merged.path.length ? merged.path : chain,
@@ -959,6 +977,11 @@ export const useExplorerStore = defineStore('explorer', {
       } catch (error) {
         if (!current()) return null
         throw error
+      } finally {
+        if (preparation) {
+          signal?.removeEventListener('abort', preparation.discard)
+          if (!prepared) preparation.discard()
+        }
       }
     },
 

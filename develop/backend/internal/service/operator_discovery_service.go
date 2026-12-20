@@ -97,7 +97,7 @@ func (s *OperatorDiscoveryService) ValidateWorkflowForTenant(
 	workflowDefinition map[string]interface{},
 	tenantID uint,
 ) (*WorkflowValidationResult, error) {
-	return s.validateWorkflow(ctx, workflowEngineID, workflowDefinition, tenantID)
+	return s.validateWorkflow(ctx, workflowEngineID, workflowDefinition, tenantID, nil)
 }
 
 func (s *OperatorDiscoveryService) validateWorkflow(
@@ -105,6 +105,7 @@ func (s *OperatorDiscoveryService) validateWorkflow(
 	workflowEngineID uint,
 	workflowDefinition map[string]interface{},
 	tenantID uint,
+	savedInputs any,
 ) (*WorkflowValidationResult, error) {
 	result := &WorkflowValidationResult{
 		Valid:            false,
@@ -201,6 +202,15 @@ func (s *OperatorDiscoveryService) validateWorkflow(
 		}
 	}
 
+	// dbbridge validates every operator against the registered engine type.
+	if len(result.Errors) == 0 && len(operators) > 0 && operators[0].EngineType == "ai_workflow" {
+		inputs, ok := mapValue(savedInputs)
+		if _, err := segmentationFromDAG(workflowDefinition); err != nil || (savedInputs != nil && (!ok || len(inputs) != 0)) {
+			result.Errors = append(result.Errors, WorkflowValidationIssue{
+				Code: "semantic_workflow_invalid", Path: "workflow_definition.tasks", Message: errSemanticBinding.Error(),
+			})
+		}
+	}
 	result.Valid = len(result.Errors) == 0
 	return result, nil
 }
@@ -331,6 +341,9 @@ func publicOperatorParameters(engine *commonModels.Engine, operator commonModels
 				methods := []string{workflowaccess.MethodMountedPath, workflowaccess.MethodObjectStore}
 				if operation == "read" && adapterSpec.AccessPlan.SourceAccessMethods != nil {
 					methods = adapterSpec.AccessPlan.SourceAccessMethods
+				}
+				if operation == "write" && adapterSpec.AccessPlan.TargetAccessMethods != nil {
+					methods = adapterSpec.AccessPlan.TargetAccessMethods
 				}
 				config["engine_types"] = workflowaccess.EngineTypesForAccessMethods(methods)
 			}

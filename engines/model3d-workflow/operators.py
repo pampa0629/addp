@@ -14,6 +14,13 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
 
+import building_facade
+import building_model
+import building_texture
+import glb_viewer
+import scene_compose
+import scene_polygons
+import vehicle_model
 from exchange_model import validate_source
 from fbx_model import stage_fbx_source
 from gltf_model import validate_source as validate_gltf_source, has_used_textures, prepare_converter_source
@@ -21,9 +28,11 @@ from glb_validation import read_glb as _read_glb, validate_glb
 from max_converter import conversion_options
 
 from addp_common.workflow_access import (
+    workflow_subprocess_environment,
     publish_target_directory,
     publish_target_file,
     require_access_plan,
+    require_source_plan,
     source_format as plan_source_format,
     stage_source_directory,
     stage_source_file,
@@ -80,6 +89,7 @@ def converter_dependencies(env: dict[str, str] | None = None) -> dict[str, Any]:
     blender = _text(values.get(BLENDER_ENV))
     max_addon = _text(values.get(MAX_ADDON_ENV))
     checks = {
+        "glb_viewer": glb_viewer.available(),
         "osgb_converter": _executable_available(_converter_bin(env)),
         "assimp": _executable_available(_mesh_converter_bin(env)),
         "ifcconvert": _executable_available(_ifc_converter_bin(env)),
@@ -90,7 +100,7 @@ def converter_dependencies(env: dict[str, str] | None = None) -> dict[str, Any]:
             for name, available in checks.items()}
 
 
-def list_operators() -> list[dict[str, Any]]:
+def list_operators(language: str = "zh-cn") -> list[dict[str, Any]]:
     operators = [
         {
             "id": "osgb_to_glb",
@@ -379,6 +389,103 @@ def list_operators() -> list[dict[str, Any]]:
             op["parameters"][0]["description"] = "源 MAX 文件（外部贴图需目录输入）与目标 GLB 的 addp.workflow.access-plan/v1 访问计划。"
             op["parameters"][1]["description"] = "source_unit 可选 mm/cm/m/km/in/ft/mi，缺省米；texture_files 显式映射 bitmap 引用到源目录内的相对图片路径。"
         operators.insert(-2, op)
+    operators.append({
+        "id": "building_extrude", "name": "building_extrude",
+        "display_name": "建筑轮廓拉伸建模", "engine_type": ENGINE_TYPE,
+        "category": "三维建模", "category_path": ["三维建模", "建筑"],
+        "description": "将 GeoJSON 建筑面按固定高度、高度字段或楼层数拉伸为 GLB，保留内孔。",
+        "execution_modes": ["workflow"], "effects": ["read", "write"],
+        "parameters": [
+            {"name": "access_plan", "type": "object", "required": True,
+             "description": "源 GeoJSON 和新建 GLB 的访问计划。"},
+            {"name": "options", "type": "object", "required": False,
+             "description": "建筑高度、楼层、最小面积及可选的立面样式字段。"},
+        ],
+        "output_ports": [{"name": "result", "type": "object", "is_default": True,
+                          "description": "GLB 发布结果、建模要素数、面积与定位信息。"}],
+    })
+    operators.append({
+        "id": "building_texture", "name": "building_texture",
+        "display_name": "建筑屋顶影像贴图", "engine_type": ENGINE_TYPE,
+        "category": "三维建模", "category_path": ["三维建模", "建筑"],
+        "description": "按投影坐标将 RGB GeoTIFF 贴到建筑拉伸模型的屋顶，侧墙使用素色材质。",
+        "execution_modes": ["workflow"], "effects": ["read", "write"],
+        "parameters": [
+            {"name": "access_plan", "type": "object", "required": True,
+             "description": "建筑拉伸 GLB 和新建 GLB 的访问计划。"},
+            {"name": "image_access_plan", "type": "object", "required": True,
+             "description": "单文件 GeoTIFF 的只读访问计划。"},
+        ],
+        "output_ports": [{"name": "result", "type": "object", "is_default": True,
+                          "description": "嵌入屋顶纹理的 GLB 发布结果与定位信息。"}],
+    })
+    operators.append({
+        "id": "building_facade", "name": "building_facade",
+        "display_name": "建筑示意立面", "engine_type": ENGINE_TYPE,
+        "category": "三维建模", "category_path": ["三维建模", "建筑"],
+        "description": "按墙宽和高度生成示意立面，可结合逐栋样式、建筑形态与屋顶影像配色。",
+        "execution_modes": ["workflow"], "effects": ["read", "write"],
+        "parameters": [
+            {"name": "access_plan", "type": "object", "required": True,
+             "description": "拉伸或屋顶贴图模型及新建 GLB 的访问计划。"},
+            {"name": "options", "type": "object", "required": False,
+             "description": "示意立面样式、参考层高和开间宽度。"},
+        ],
+        "output_ports": [{"name": "result", "type": "object", "is_default": True,
+                          "description": "GLB 发布结果、示意材质参数及贴图墙面数量。"}],
+    })
+
+    def tr(zh, en):
+        return en if language == "en" else zh
+
+    group = tr("三维建模", "3D modeling")
+    operators.append({
+        "id": "vehicle_model", "name": "vehicle_model",
+        "display_name": tr("车辆实例建模", "Vehicle instance modeling"), "engine_type": ENGINE_TYPE,
+        "category": group, "category_path": [group, tr("车辆", "Vehicles")],
+        "description": tr("按 GeoJSON 车辆四角框的投影尺寸和类别放置带纹理的示意车模，长轴不代表车头。", "Place textured models by projected vehicle box size and class. The long axis does not identify the front."),
+        "execution_modes": ["workflow"], "effects": ["read", "write"],
+        "parameters": [
+            {"name": "access_plan", "type": "object", "required": True,
+             "description": tr("源 GeoJSON 和新建 GLB 的访问计划。", "Access plan for the input GeoJSON and new GLB.")},
+            {"name": "options", "type": "object", "required": False,
+             "description": tr("vehicle_style 可自动匹配或指定内置车型。", "Set vehicle_style to auto or select a built-in vehicle style.")},
+        ],
+        "output_ports": [{"name": "result", "type": "object", "is_default": True,
+                          "description": tr("带纹理的 GLB 发布结果、车辆数量与定位信息。", "Textured GLB publication, vehicle count and spatial reference.")}],
+    })
+    operators.append({
+        "id": "scene_compose", "name": "scene_compose", "engine_type": ENGINE_TYPE,
+        "display_name": tr("三维场景合成", "Compose 3D scene"),
+        "category": group, "category_path": [group, tr("场景", "Scenes")],
+        "description": tr("将带定位的 GLB 图层对齐到底图，车辆随地形坡度放置。",
+                          "Align a georeferenced GLB layer with a base scene and seat vehicles on terrain."),
+        "execution_modes": ["workflow"], "effects": ["read", "write"],
+        "parameters": [
+            {"name": "access_plan", "type": "object", "required": True,
+             "description": tr("底图与新建 GLB 的访问计划。", "Base scene and new GLB access plan.")},
+            {"name": "layer_access_plan", "type": "object", "required": True,
+             "description": tr("待合成 GLB 的只读计划。", "Read-only plan for the added GLB.")},
+        ],
+        "output_ports": [{"name": "result", "type": "object", "is_default": True,
+                          "description": tr("合成场景与定位信息。", "Composed scene and alignment details.")}],
+    })
+    operators.append({
+        "id": "glb_to_html", "name": "glb_to_html", "engine_type": ENGINE_TYPE,
+        "display_name": tr("导出离线三维网页", "Export offline 3D viewer"),
+        "category": group, "category_path": [group, tr("场景", "Scenes")],
+        "description": tr("将自包含的静态 GLB 和查看器打包到一个 HTML 文件，可离线打开。",
+                          "Package a self-contained static GLB and viewer as one offline HTML file."),
+        "execution_modes": ["workflow"], "effects": ["read", "write"],
+        "parameters": [
+            {"name": "access_plan", "type": "object", "required": True,
+             "description": tr("源 GLB 与新建 HTML 的访问计划。", "Source GLB and new HTML access plan.")},
+            {"name": "options", "type": "object", "required": False,
+             "description": tr("可选网页标题 viewer_title。", "Optional page title (viewer_title).")},
+        ],
+        "output_ports": [{"name": "result", "type": "object", "is_default": True,
+                          "description": tr("离线网页发布结果。", "Published offline viewer.")}],
+    })
     return operators
 
 
@@ -396,6 +503,10 @@ def invoke_operator(
 ) -> dict[str, Any]:
     if get_operator(name) is None:
         raise ConverterError("OPERATOR_NOT_FOUND", f"Operator not found: {name}", http_status=404)
+    if name in {"building_extrude", "building_texture", "building_facade", "vehicle_model", "scene_compose"}:
+        return _scene_glb(params, name)
+    if name == "glb_to_html":
+        return _glb_to_html(params)
     if name == "osgb_to_glb":
         return osgb_to_glb(params, runner=runner, env=env, timeout_seconds=timeout_seconds)
     if name == "gltf_to_glb":
@@ -419,6 +530,66 @@ def invoke_operator(
     if name == "gaussian_splat_to_ksplat":
         return gaussian_splat_to_ksplat(params, runner=runner, env=env, timeout_seconds=timeout_seconds)
     raise ConverterError("OPERATOR_NOT_FOUND", f"Operator not found: {name}", http_status=404)
+
+
+def _scene_plan(params: dict[str, Any], expected: str, output_format: str) -> dict[str, Any]:
+    plan = require_access_plan(params)
+    source, target = plan["source"], plan["target"]
+    name = target_name(plan)
+    if (source["kind"] != "file" or plan_source_format(plan) != expected or source.get("related_files")
+            or target["kind"] != "file" or target.get("format") != output_format
+            or target["write_mode"] != "create" or target["access"]["method"] != "mounted_path"
+            or not name.lower().endswith("." + output_format) or Path(target["access"]["path"]).name != name):
+        raise ConverterError("INVALID_PARAMS", f"Expected a {expected} file and a new mounted {output_format.upper()} file")
+    return plan
+
+
+def _glb_to_html(params: dict[str, Any]) -> dict[str, Any]:
+    plan = _scene_plan(params, "glb", "html")
+    with tempfile.TemporaryDirectory(prefix="addp-model3d-") as folder:
+        work = Path(folder)
+        model = stage_source_file(plan, work, max_bytes=building_texture.MAX_BYTES)
+        output = work / "viewer.html"
+        facts = glb_viewer.write_viewer(model, output, params.get("options", {}))
+        publication = publish_target_file(output, plan)
+        return {
+            "html_uri": _published_uri(publication), "html_ref": _published_ref(publication),
+            "size_bytes": publication["uploaded_bytes"], "publish": publication,
+            "source_format": "glb", "conversion": facts,
+        }
+
+
+def _scene_glb(params: dict[str, Any], operator: str) -> dict[str, Any]:
+    expected = "geojson" if operator in {"building_extrude", "vehicle_model"} else "glb"
+    plan = _scene_plan(params, expected, "glb")
+    with tempfile.TemporaryDirectory(prefix="addp-model3d-") as folder:
+        work = Path(folder)
+        if operator == "building_facade":
+            model = stage_source_file(plan, work, max_bytes=building_texture.MAX_BYTES)
+            doc, binary, facts = building_facade.facade_scene(model, params.get("options", {}))
+        elif operator in {"building_texture", "scene_compose"}:
+            port, fmt = ("image", "tiff") if operator == "building_texture" else ("layer", "glb")
+            other = require_source_plan({"access_plan": params.get(port + "_access_plan")})
+            if (other["source"]["kind"] != "file" or plan_source_format(other) != fmt
+                    or other["source"].get("related_files")):
+                raise ConverterError("INVALID_PARAMS", f"Expected a single {fmt} input")
+            model = stage_source_file(plan, work / "base", max_bytes=building_texture.MAX_BYTES)
+            path = stage_source_file(other, work / port, max_bytes=building_texture.MAX_BYTES)
+            build = building_texture.texture_scene if operator == "building_texture" else scene_compose.compose
+            doc, binary, facts = build(model, path)
+        else:
+            path = stage_source_file(plan, work, max_bytes=scene_polygons.MAX_BYTES)
+            build = vehicle_model.build_scene if operator == "vehicle_model" else building_model.build_scene
+            doc, binary, facts = build(path, params.get("options", {}))
+        output = work / "scene.glb"
+        _write_glb(output, doc, [(b"BIN\0", binary)])
+        _validate_glb_artifact(output, basic_static=True)
+        publication = publish_target_file(output, plan)
+        return {
+            "glb_uri": _published_uri(publication), "glb_ref": _published_ref(publication),
+            "size_bytes": publication["uploaded_bytes"], "publish": publication,
+            "source_format": expected, "conversion": facts,
+        }
 
 
 def gaussian_splat_to_ksplat(
@@ -1023,6 +1194,7 @@ def run_command(command: list[str], timeout_seconds: int | None) -> CommandResul
     try:
         completed = subprocess.run(
             command,
+            env=workflow_subprocess_environment(),
             check=False,
             capture_output=True,
             text=True,

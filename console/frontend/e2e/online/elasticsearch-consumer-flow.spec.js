@@ -2,6 +2,7 @@ import { expect, request, test } from '@playwright/test'
 import { writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { identity, json, login, selectSearchResult } from './transfer-browser-support.js'
+import { prepareEngineRescan } from './meta-engine-scan.js'
 
 function required(name) {
   if (!process.env[name]) throw new Error(`missing Online environment: ${name}`)
@@ -42,15 +43,21 @@ test('Elasticsearch scan, document previews and DSL execution converge through C
     const meta = page.frameLocator('iframe[data-testid="module-iframe"]')
     await expect(meta.locator('.left-panel .el-table__body-wrapper tr').filter({ hasText: 'Hosted Elasticsearch' })).toHaveCount(1)
     await expect(meta.locator('.right-panel .el-table__body-wrapper tr')).toHaveCount(2)
-    const submitted = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/meta/scan/run/manual' && response.request().method() === 'POST')
-    await meta.getByRole('button', { name: /^(重新扫描引擎|Rescan Engine)$/i }).click()
-    const scan = await json(await submitted, 'Meta UI scan')
+    const confirm = await prepareEngineRescan(meta, 'Hosted Elasticsearch')
+    const [submitted] = await Promise.all([
+      page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/meta/scan/run/manual' && response.request().method() === 'POST'),
+      confirm.click()
+    ])
+    expect(submitted.request().postDataJSON()).toEqual({
+      engine_id: expected.engine_id, scan_depth: 'basic', force: true, trigger_type: 'manual', source: 'meta'
+    })
+    const scan = await json(submitted, 'Meta UI scan')
     await expect.poll(async () => {
       const execution = await json(await browserAPI.get(`/api/v1/meta/executions/${encodeURIComponent(scan.execution_id)}`), 'Meta execution')
       if (['failed', 'timeout', 'cancelled'].includes(execution.status)) throw new Error('Meta Elasticsearch scan failed')
       return execution.status
     }, { timeout: 120_000 }).toBe('success')
-    await expect(meta.locator('.scan-status')).toContainText(/扫描完成|completed/i)
+    await expect(meta.locator('.scan-status')).toContainText(/所选范围扫描已完成|The selected scope has been scanned/i)
     const items = await json(await browserAPI.get(`/api/v1/meta/engines/${expected.engine_id}/items`), 'rescanned indices')
     expect(items.map(item => ({ name: item.full_name, id: item.id })).sort((a, b) => a.name.localeCompare(b.name)))
       .toEqual([{ name: 'addp_empty.v1', id: expected.empty_item_id }, { name: 'addp_orders.v1', id: expected.index_item_id }])
@@ -97,7 +104,7 @@ test('Elasticsearch scan, document previews and DSL execution converge through C
     const preflight = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/develop/query-preflight' && response.request().method() === 'POST')
     const created = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/develop/executions' && response.request().method() === 'POST')
     const finished = page.waitForResponse(async response => {
-      if (!/^\/api\/v1\/develop\/executions\/[^/]+$/.test(new URL(response.url()).pathname) ||
+      if (!/^\/api\/v1\/develop\/executions\/[^/]+\/result$/.test(new URL(response.url()).pathname) ||
         response.request().method() !== 'GET' || !response.ok()) return false
       return ['success', 'failed', 'timeout', 'cancelled'].includes((await response.json()).status)
     }, { timeout: 120_000 })
@@ -114,7 +121,7 @@ test('Elasticsearch scan, document previews and DSL execution converge through C
     expect(JSON.parse(body.content.query)).toEqual(query)
     const execution = await json(creation, 'Develop UI execution')
     const resultResponse = await finished
-    expect(new URL(resultResponse.url()).pathname).toBe(`/api/v1/develop/executions/${execution.execution_id}`)
+    expect(new URL(resultResponse.url()).pathname).toBe(`/api/v1/develop/executions/${execution.execution_id}/result`)
     const completed = await json(resultResponse, 'Develop UI result')
     expect(completed.execution_id).toBe(execution.execution_id)
     expect(completed.status).toBe('success')

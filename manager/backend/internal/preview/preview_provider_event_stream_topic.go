@@ -36,6 +36,12 @@ func (p *EventStreamTopicPreviewProvider) Preview(ctx context.Context, req *Prev
 	if req == nil || req.Engine == nil {
 		return nil, fmt.Errorf("invalid preview request")
 	}
+	if !plugin.IsExactTopicPath(req.ProviderPath) || req.ProviderPath.EngineID != req.Engine.ID || req.ItemType != "topic" {
+		return nil, ErrPreviewRequiresScannedMeta
+	}
+	if err := req.checkNativeItemRead(ctx); err != nil {
+		return nil, err
+	}
 	enginePlugin, err := plugin.Get(req.Engine.EngineType)
 	if err != nil {
 		return nil, fmt.Errorf("unsupported engine type: %s", req.Engine.EngineType)
@@ -78,6 +84,9 @@ func (p *EventStreamTopicPreviewProvider) Preview(ctx context.Context, req *Prev
 	batch, err := reader.Poll(ctx, pageSize)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read event stream topic preview: %w", err)
+	}
+	if err := req.checkNativeItemRead(ctx); err != nil {
+		return nil, err
 	}
 	rows := eventStreamTopicPreviewRows(batch)
 	return &models.TablePreview{

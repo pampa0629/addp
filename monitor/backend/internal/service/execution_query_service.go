@@ -51,6 +51,8 @@ type ListExecutionsRequest struct {
 	TenantID     int
 	Module       string
 	TaskType     string
+	ExecutionID  string
+	TaskName     string
 	Source       string
 	Status       string
 	TriggerType  string
@@ -94,17 +96,19 @@ func (s *ExecutionQueryService) readListExecutions(ctx context.Context, req *Lis
 	}
 
 	filter := commonExecution.TaskExecutionFilter{
-		TenantID:     req.TenantID,
-		Module:       req.Module,
-		TaskType:     req.TaskType,
-		Source:       req.Source,
-		Status:       req.Status,
-		TriggerType:  req.TriggerType,
-		SourceTaskID: req.SourceTaskID,
-		StartDate:    req.StartDate,
-		EndDate:      req.EndDate,
-		Page:         req.Page,
-		PageSize:     req.PageSize,
+		TenantID:       req.TenantID,
+		Module:         req.Module,
+		TaskType:       req.TaskType,
+		ExecutionID:    req.ExecutionID,
+		SourceTaskName: req.TaskName,
+		Source:         req.Source,
+		Status:         req.Status,
+		TriggerType:    req.TriggerType,
+		SourceTaskID:   req.SourceTaskID,
+		StartDate:      req.StartDate,
+		EndDate:        req.EndDate,
+		Page:           req.Page,
+		PageSize:       req.PageSize,
 	}
 
 	executions, total, err := s.repo.List(ctx, filter)

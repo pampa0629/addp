@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 
 	commonConfig "github.com/addp/common/config"
@@ -54,8 +55,9 @@ func main() {
 	// 加载配置
 	if len(os.Args) > 1 {
 		cfg := config.Load()
-		if len(os.Args) != 4 || os.Args[1] != "maintain-search" {
-			log.Fatal("usage: manager-backend prepare-database | maintain-search clear|rebuild OPERATION_UUID")
+		recoverWrite := len(os.Args) == 5 && os.Args[2] == "recover-write"
+		if os.Args[1] != "maintain-search" || (!recoverWrite && len(os.Args) != 4) {
+			log.Fatal("usage: manager-backend prepare-database | maintain-search clear|rebuild OPERATION_UUID | maintain-search recover-write TENANT_ID DELIVERY_UUID")
 		}
 		db, err := bootstrap.OpenPlatformInstallation(database.Config{Host: cfg.DBHost, Port: cfg.DBPort, DBName: cfg.DBName, Schema: "manager"}, "manager")
 		if err != nil {
@@ -63,6 +65,18 @@ func main() {
 		}
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
+		if recoverWrite {
+			tenant, err := strconv.ParseInt(os.Args[3], 10, 64)
+			if err != nil || tenant <= 0 {
+				log.Fatal("invalid tenant ID")
+			}
+			uid, err := service.RecoverSearchWrite(ctx, db, cfg, tenant, os.Args[4])
+			if err != nil {
+				log.Fatalf("Manager receipt recovery failed: %v", err)
+			}
+			log.Printf("Manager recovered delivery %s task %d; awaiting normal reconciliation", os.Args[4], uid)
+			return
+		}
 		if err := service.MaintainSearch(ctx, db, cfg, os.Args[2], os.Args[3]); err != nil {
 			log.Fatalf("Manager index maintenance %s: %v", os.Args[3], err)
 		}

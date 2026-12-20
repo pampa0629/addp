@@ -115,6 +115,7 @@ func Run(parent context.Context) error {
 	taskService := service.NewTaskService(db, executionEngineService, cfg)
 	taskService.SetTaskSubjectAuthorizer(commonClient.NewSystemExecutionAuthorizationClient(cfg.SystemServiceURL, nil))
 	taskService.SetEngineDescriptorLookup(engineDescriptor)
+	taskService.SetTopicReadChecker(systemRuntimeClient.CheckTransferTopicRead)
 	taskService.SetCDCTargetApprovalScope(systemRuntimeClient)
 	taskService.SetEngineResolver(planner.NewSystemEngineResolver(systemClient))
 	metaFacts := commonClient.NewMetaClient(cfg.MetaServiceURL, serviceTokenSource)

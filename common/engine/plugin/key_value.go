@@ -10,6 +10,20 @@ import (
 
 const EngineCatalogTermKeyspace = "keyspace"
 
+// KeyspacePath is the sole dataset of the database identified by the connection.
+func KeyspacePath(id uint) EngineCatalogPath {
+	return EngineCatalogPath{EngineID: id, Version: EngineCatalogPathVersion, Segments: []EngineCatalogSegment{
+		{Term: EngineCatalogTermServer, Kind: EngineCatalogTermServer},
+		{Term: EngineCatalogTermKeyspace, Kind: EngineCatalogTermKeyspace, Name: EngineCatalogTermKeyspace},
+	}}
+}
+
+func IsExactKeyspacePath(p EngineCatalogPath) bool {
+	return p.EngineID > 0 && p.Version == EngineCatalogPathVersion && len(p.Segments) == 2 &&
+		p.Segments[0] == (EngineCatalogSegment{Term: EngineCatalogTermServer, Kind: EngineCatalogTermServer}) &&
+		p.Segments[1] == (EngineCatalogSegment{Term: EngineCatalogTermKeyspace, Kind: EngineCatalogTermKeyspace, Name: EngineCatalogTermKeyspace})
+}
+
 // Key names have one canonical byte-preserving representation, including empty keys.
 const MaxKeyNameBytes = 64 << 10
 

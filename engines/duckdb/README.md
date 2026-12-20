@@ -9,9 +9,13 @@ Source Engine ID 从 System 获取短期连接信息。当前可挂载 PostgreSQ
 
 Manager 和 Develop 通过 `POST /api/v1/iceberg/pages` 读取固定快照，每页最多 2,000 行。请求包含执行引用、偏移量和页大小。运行时向 System 兑换该表的临时凭据，在独立数据库连接上读取。DuckDB 1.4.5 至少需要两个线程才能正确覆盖同时包含等值删除和位置删除的快照。
 
-运行时先从该页固定的元数据文件核对表 UUID 和当前快照 ID，再用同一文件执行 `iceberg_scan`。同一快照上可以有多次字段演进。显式传 `snapshot_from_id` 会选择写入快照时的旧结构，无法反映之后仅修改结构的提交。每个结果列按精确列名与标准类型绑定该文件当前结构中的原生字段 ID 和可空性，交由 Manager 核验保护投影。身份或结构无法核实时不交付该页。
+运行时先从该页固定的元数据文件核对表 UUID 和当前快照 ID，再用同一文件执行 `iceberg_scan`。同一快照上可以有多次字段演进。显式传 `snapshot_from_id` 会选择写入快照时的旧结构，无法反映之后仅修改结构的提交。
+
+System 兑换的租约提供有序字段列表。运行时按表 UUID 和原生字段 ID 在固定结构中定位源列，核对类型、可空性和名称归属，再对选中的标识符逐列引用。显式选列按请求顺序输出别名或当前名称，全列读取保留固定结构的列序和历史名称。若同名已指向另一个 ID、大小写存在歧义或结果名称、顺序、类型与预期不符，拒绝交付。空结果同样携带 DuckDB 类型、原生字段 ID 和可空性，供 Manager 和 Develop 按原始身份核验保护规则。
 
 ## 扩展生命周期
+
+原生开发、专用 Runner 和 GitHub Hosted 通过 `start.sh` 启动时，扩展准备和健康检查进程不接收任何 `*_SERVICE_CLIENT_SECRET`。启动器仅在执行 DuckDB 服务时导出 `DUCKDB_SERVICE_CLIENT_SECRET`。
 
 固定依赖 `httpfs`、`postgres_scanner`、`mysql_scanner`、`spatial`、`avro` 和 `iceberg`。开发环境由
 `scripts/dev/start.sh` 在 Runtime 启动前准备并验证扩展；生产镜像在 builder 阶段构建 PostgreSQL 扫描器、下载其余五个官方扩展，并随镜像写入 `/opt/addp/duckdb/extensions`。Builder 和 Runtime 固定使用

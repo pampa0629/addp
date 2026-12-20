@@ -27,19 +27,20 @@ func (h *Handler) metadataBrowsingContext(c *gin.Context) context.Context {
 	}
 	c.Header("Cache-Control", "no-store")
 	ctx := c.Request.Context()
+	credential := commonAuth.CanonicalBearerToken(c.GetHeader("Authorization"))
 	if ok && current.Principal.Type == "user" && current.Token.Type != "delegated_access_token" {
 		ctx = service.WithNavigationVisibility(ctx, func(ctx context.Context, query authorization.SourceNavigationCheckRequest) (*authorization.SourceMetadataCheck, error) {
 			if !ok || current.Principal.Type != "user" || current.Context.Type != "tenant" || h.metadataVisibility == nil {
 				return nil, commonapi.ErrForbidden
 			}
-			return h.metadataVisibility.CheckMetaNavigation(ctx, commonAuth.CanonicalBearerToken(c.GetHeader("Authorization")), query)
+			return h.metadataVisibility.CheckMetaNavigation(ctx, credential, query)
 		})
 	}
 	return service.WithMetadataVisibility(ctx, func(ctx context.Context, targets []plugin.EngineCatalogPath) (*authorization.SourceMetadataCheck, error) {
 		if !ok || current.Principal.Type != "user" || current.Context.Type != "tenant" || h.metadataVisibility == nil {
 			return nil, commonapi.ErrForbidden
 		}
-		return h.metadataVisibility.CheckMetaMetadataRead(ctx, commonAuth.CanonicalBearerToken(c.GetHeader("Authorization")), targets)
+		return h.metadataVisibility.CheckMetaMetadataRead(ctx, credential, targets)
 	})
 }
 

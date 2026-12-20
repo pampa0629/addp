@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/addp/common/infra/bootstrap"
@@ -14,6 +15,46 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
+
+const legacyDeploymentID = "00000000-0000-4000-8000-000000000001"
+
+// The gate first checks a fresh install, then leaves a populated v1 schema
+// for the normal prepare-database and restricted runtime checks.
+func TestInferencePrepareV1Fixture(t *testing.T) {
+	if os.Getenv("ADDP_TEST_INFERENCE_EMPTY_INSTALL") != "1" {
+		t.Skip("requires empty gate-owned installation database")
+	}
+	db, err := bootstrap.OpenPlatformInstallation(config.PlatformDatabase(), "inference")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	var tables int64
+	if err := db.Raw("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'inference'").Scan(&tables).Error; err != nil || tables != 0 {
+		t.Fatalf("expected empty Inference schema, tables=%d err=%v", tables, err)
+	}
+	if err := migration.Prepare(); err != nil {
+		t.Fatal(err)
+	}
+	if err := schema.Require(db, "inference", migration.Version); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("ALTER TABLE inference.model_deployments DROP COLUMN verified_cpu").Error; err != nil {
+		t.Fatal(err)
+	}
+	if result := db.Exec("UPDATE inference.startup_schema_revision SET version = 1"); result.Error != nil || result.RowsAffected != 1 {
+		t.Fatalf("prepare v1 revision: rows=%d err=%v", result.RowsAffected, result.Error)
+	}
+	legacy := models.ModelDeployment{ID: legacyDeploymentID, ProviderConnectionID: uuid.NewString(), Name: "legacy-cpu",
+		UpstreamModel: strings.Repeat("a", 64), Operations: []byte(`["semantic_segment"]`), Modalities: []byte(`["image"]`)}
+	if err := db.Omit("VerifiedCPU").Create(&legacy).Error; err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestInferencePlatformStore(t *testing.T) {
 	if os.Getenv("ADDP_TEST_INFERENCE_PLATFORM") != "1" {
@@ -48,6 +89,31 @@ func TestInferencePlatformStore(t *testing.T) {
 	var ops []string
 	if json.Unmarshal(read.Operations, &ops) != nil || len(ops) != 1 || ops[0] != "chat" {
 		t.Fatal("lost operations")
+	}
+	cpu, err := store.GetDeployment(ctx, legacyDeploymentID)
+	if err != nil || cpu.Name != "legacy-cpu" || cpu.UpstreamModel != strings.Repeat("a", 64) || cpu.VerifiedCPU != nil {
+		t.Fatalf("expected intact unverified v1 deployment after upgrade: %+v, err %v", cpu, err)
+	}
+	facts := models.CPUVerification{Digest: cpu.UpstreamModel, InstanceMarkers: true}
+	for i := 0; i < 2; i++ {
+		if err := store.RecordCPUVerification(ctx, cpu.ID, facts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wrong := models.CPUVerification{Digest: strings.Repeat("b", 64)}
+	if err := store.RecordCPUVerification(ctx, cpu.ID, wrong); !IsNotFound(err) {
+		t.Fatalf("wrong digest: %v", err)
+	}
+	cpu.Status = models.StatusDisabled
+	if err := store.SaveDeployment(ctx, cpu); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RecordCPUVerification(ctx, cpu.ID, facts); !IsNotFound(err) {
+		t.Fatalf("disabled: %v", err)
+	}
+	saved, err := store.GetDeployment(ctx, cpu.ID)
+	if err != nil || saved.VerifiedCPU == nil || *saved.VerifiedCPU != facts || saved.Status != models.StatusDisabled {
+		t.Fatalf("lost verification after concurrent edit: %+v, err %v", saved, err)
 	}
 	a, b := uint(1), uint(2)
 	for _, sc := range []struct {

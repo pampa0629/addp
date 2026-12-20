@@ -4,6 +4,10 @@ set -euo pipefail
 umask 077
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+if [[ -n "${ADDP_TEST_OCEANBASE_HARNESS_ROOT:-}" ]]; then
+  root=$(cd "$ADDP_TEST_OCEANBASE_HARNESS_ROOT" && pwd)
+fi
+cd "$root"
 work=$(mktemp -d "${TMPDIR:-/tmp}/addp-oceanbase-platform.XXXXXXXX")
 echo "OceanBase evidence: $work"
 name="addp-ob-platform-${work##*.}"
@@ -22,14 +26,18 @@ meta_http=
 meta_worker=
 meta_source=
 manager_http=
+model_runtime=
+model_source=
 security_http=
 meili_http=
 manager_objectstore=
 redis_http=
 odp_http=
+tx_pid=
 http_probe_pid=
 iam_fault_node=
 http_mode=${ADDP_TEST_OCEANBASE_SYSTEM_HTTP:-0}
+product_override=${ADDP_TEST_OCEANBASE_PRODUCT_DIR:-}
 meta_mode=false
 if [[ "$http_mode" == meta-scan || "$http_mode" == manager-search ]]; then meta_mode=true; fi
 stage=image
@@ -39,6 +47,11 @@ runtime_password=$(openssl rand -hex 20)
 cleanup() {
   local result=$? node index container cleanup_status=passed
   trap - EXIT
+  if [[ -n "$tx_pid" ]]; then
+    exec 9>&-
+    kill "$tx_pid" 2>/dev/null || true
+    wait "$tx_pid" 2>/dev/null || true
+  fi
   if [[ -n "$http_probe_pid" ]]; then
     kill "$http_probe_pid" 2>/dev/null || true
     wait "$http_probe_pid" 2>/dev/null || true
@@ -57,7 +70,7 @@ for entry in directory.iterdir():
 directory.rmdir()
 PY_CLEAN
   fi
-  for container in "$manager_http" "$security_http" "$meili_http" "$manager_objectstore"; do
+  for container in "$model_runtime" "$model_source" "$manager_http" "$security_http" "$meili_http" "$manager_objectstore"; do
     if [[ -n "$container" ]]; then docker rm -fv "$container" >/dev/null || cleanup_status=failed; fi
   done
   if [[ -n "$gateway_http" ]]; then docker rm -fv "$gateway_http" >/dev/null || cleanup_status=failed; fi
@@ -92,30 +105,61 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 [[ "$image" =~ ^oceanbase/oceanbase-ce:4[.]4[.]2-lts@sha256:[0-9a-f]{64}$ ]]
-if ! docker image inspect "$image" >/dev/null 2>&1; then docker pull "$image"; fi
-stage=compile-common
+ensure_image() {
+  if docker image inspect "$1" >/dev/null 2>&1; then return; fi
+  if [[ -n "${ADDP_TEST_OCEANBASE_PRECOMPILED_DIR:-}" ]]; then
+    echo "Missing offline image: $1" >&2
+    exit 2
+  fi
+  docker pull "$1"
+}
+ensure_image "$image"
 arch=$(docker image inspect --format '{{.Architecture}}' "$image")
-(
-  cd "$root/common"
-  export GOWORK=off GOOS=linux GOARCH="$arch" CGO_ENABLED=0
-  go test -c -o "$work/oceanbase-common.test" ./schema
-  go test -c -o "$work/oceanbase-claim.test" ./execution
-)
-
-stage=compile-iam
 iam_build_image=golang:1.24.2-bookworm@sha256:79390b5e5af9ee6e7b1173ee3eac7fadf6751a545297672916b59bfa0ecf6f71
-if ! docker image inspect "$iam_build_image" >/dev/null 2>&1; then docker pull --platform "linux/$arch" "$iam_build_image"; fi
-iam_builder=$(docker create --pull never --platform "linux/$arch" --label "$label" \
-  -v "$root:/workspace:ro" -v "$work:/acceptance" \
-  -v "${ADDP_BUILD_GOMODCACHE:-$(go env GOMODCACHE)}:/go/pkg/mod" \
-  -v "${ADDP_BUILD_GOCACHE:-$(go env GOCACHE)}:/root/.cache/go-build" \
-  -e CGO_ENABLED=1 -e GOWORK=off -e GOTOOLCHAIN=local -w /workspace/system/backend "$iam_build_image" \
-  go test -mod=readonly -c -tags netgo,osusergo -ldflags '-linkmode external -extldflags -static' \
-  -o /acceptance/ ./internal/iam ./internal/migration ./cmd/server)
-docker start -a "$iam_builder" >"$work/system-iam-build.log" 2>&1
-docker rm -v "$iam_builder" >/dev/null
-iam_builder=
-[[ -x "$work/iam.test" && -x "$work/migration.test" && -x "$work/server.test" ]]
+binaries=(oceanbase-common.test oceanbase-claim.test iam.test migration.test server.test)
+if [[ "$http_mode" == meta-scan ]]; then binaries+=(service.test); fi
+precompiled=${ADDP_TEST_OCEANBASE_PRECOMPILED_DIR:-}
+if [[ -n "$precompiled" ]]; then
+  stage=precompiled-binaries
+else
+  stage=compile-common
+  (
+    cd "$root/common"
+    export GOWORK=off GOOS=linux GOARCH="$arch" CGO_ENABLED=0
+    go test -c -o "$work/oceanbase-common.test" ./schema
+    go test -c -o "$work/oceanbase-claim.test" ./execution
+  )
+
+  stage=compile-iam
+  if ! docker image inspect "$iam_build_image" >/dev/null 2>&1; then docker pull --platform "linux/$arch" "$iam_build_image"; fi
+  compile_gate() {
+    local module=$1 log=$2
+    shift 2
+    iam_builder=$(docker create --pull never --platform "linux/$arch" --label "$label" \
+      -v "$root:/workspace:ro" -v "$work:/acceptance" \
+      -v "${ADDP_BUILD_GOMODCACHE:-$(go env GOMODCACHE)}:/go/pkg/mod" \
+      -v "${ADDP_BUILD_GOCACHE:-$(go env GOCACHE)}:/root/.cache/go-build" \
+      -e CGO_ENABLED=1 -e GOWORK=off -e GOTOOLCHAIN=local -w "/workspace/$module/backend" "$iam_build_image" \
+      go test -mod=readonly -c -tags netgo,osusergo -ldflags '-linkmode external -extldflags -static' \
+      -o /acceptance/ "$@")
+    docker start -a "$iam_builder" >"$work/$log" 2>&1
+    docker rm -v "$iam_builder" >/dev/null
+    iam_builder=
+  }
+  compile_gate system system-iam-build.log ./internal/iam ./internal/migration ./cmd/server
+  if [[ "$http_mode" == meta-scan ]]; then
+    stage=compile-meta
+    compile_gate meta meta-build.log ./internal/service
+  fi
+fi
+for binary in "${binaries[@]}"; do
+  input="${precompiled:-$work}/$binary"
+  if [[ ! -f "$input" || ! -x "$input" ]]; then
+    echo "Missing or non-executable OceanBase test binary: $binary" >&2
+    exit 2
+  fi
+  if [[ -n "$precompiled" ]]; then install -m 0700 "$input" "$work/$binary"; fi
+done
 
 stage=bootstrap
 network=$(docker network create --internal --label "$label" "$name")
@@ -280,7 +324,8 @@ GRANT ALL ON common.* TO 'addp_common_deploy'@'${addresses[0]}';
 GRANT SELECT, INSERT, UPDATE, DELETE ON common.* TO 'addp_common_runtime'@'${addresses[0]}';
 SQL
 docker cp "$work/oceanbase-common.test" "${nodes[0]}:$observer_home/oceanbase-common.test"
-common_env=(-e ADDP_TEST_OCEANBASE_COMMON=1 -e ADDP_INFRA_DATABASE_PROVIDER=mysql -e TZ=Asia/Shanghai
+common_env=(-e "ADDP_TEST_OCEANBASE_COMMON_HOSTS=${addresses[0]},${addresses[1]},${addresses[2]}"
+  -e ADDP_TEST_OCEANBASE_COMMON=1 -e ADDP_INFRA_DATABASE_PROVIDER=mysql -e TZ=Asia/Shanghai
   -e "ADDP_MYSQL_HOST=${addresses[0]}" -e ADDP_MYSQL_PORT=2881 -e ADDP_MYSQL_SSLMODE=disable)
 prepare_common() {
   local phase=$1
@@ -291,18 +336,40 @@ prepare_common() {
   grep -F -- '--- PASS: TestOceanBaseCommonInstallation ' "$work/common-$phase.log"
 }
 verify_common_runtime() {
-  local phase=$1
+  local phase=$1 outcome
   ADDP_DATABASE_RUNTIME_PASSWORD="$common_runtime_password" docker exec "${common_env[@]}" \
-    -e "ADDP_TEST_OCEANBASE_COMMON_PHASE=$phase" -e ADDP_DATABASE_RUNTIME_USER=addp_common_runtime@addp_platform \
+    -e "ADDP_TEST_OB_SECOND=${addresses[1]}" -e "ADDP_TEST_OCEANBASE_COMMON_PHASE=$phase" -e ADDP_DATABASE_RUNTIME_USER=addp_common_runtime@addp_platform \
     -e ADDP_DATABASE_RUNTIME_PASSWORD "${nodes[0]}" "$observer_home/oceanbase-common.test" \
     -test.run '^TestOceanBaseCommonRuntime$' -test.v -test.timeout 60s >"$work/common-$phase.log" 2>&1
   grep -F -- '--- PASS: TestOceanBaseCommonRuntime ' "$work/common-$phase.log"
+  if [[ "$phase" == ready ]]; then
+    for outcome in {claim,renew,complete}_{rolled_back,committed}; do
+      grep -F -- "--- PASS: TestOceanBaseCommonRuntime/worker_commit_recovery/$outcome " "$work/common-ready.log"
+    done
+  fi
 }
 prepare_common interrupt
 verify_common_runtime pending
 prepare_common prepare
+stage=common-discovery
+ADDP_DATABASE_DEPLOY_PASSWORD="$deployment_password" docker exec "${common_env[@]}" \
+  -e ADDP_TEST_OCEANBASE_COMMON_PHASE=discovery -e ADDP_DATABASE_DEPLOY_USER=addp_common_deploy@addp_platform \
+  -e ADDP_DATABASE_DEPLOY_PASSWORD "${nodes[0]}" "$observer_home/oceanbase-common.test" \
+  -test.run '^TestOceanBaseSchemaDiscovery$' -test.v -test.timeout 120s >"$work/common-discovery.log" 2>&1
+grep -E '^--- PASS: TestOceanBaseSchemaDiscovery [(]' "$work/common-discovery.log"
+stage=common-install
 verify_common_runtime ready
-unset deployment_password common_runtime_password
+unset deployment_password
+
+stage=common-id-backfill
+docker cp "$work/oceanbase-claim.test" "${nodes[0]}:$observer_home/oceanbase-claim.test"
+ADDP_DATABASE_RUNTIME_PASSWORD="$common_runtime_password" docker exec "${common_env[@]}" \
+  -e "ADDP_TEST_OB_ID_HOSTS=${addresses[0]},${addresses[1]},${addresses[2]}" \
+  -e ADDP_DATABASE_RUNTIME_USER=addp_common_runtime@addp_platform -e ADDP_DATABASE_RUNTIME_PASSWORD \
+  "${nodes[0]}" "$observer_home/oceanbase-claim.test" \
+  -test.run '^TestOceanBaseExecutionIDBackfill$' -test.v -test.timeout 60s >"$work/common-id-backfill.log" 2>&1
+unset common_runtime_password
+grep -F -- '--- PASS: TestOceanBaseExecutionIDBackfill ' "$work/common-id-backfill.log"
 
 stage=claim
 claim_password=$(openssl rand -hex 20)
@@ -310,7 +377,6 @@ sql 0 root@addp_platform '' <<SQL
 CREATE USER 'addp_claim'@'${addresses[0]}' IDENTIFIED BY '$claim_password';
 GRANT SELECT, INSERT, UPDATE, DELETE ON common.task_executions TO 'addp_claim'@'${addresses[0]}';
 SQL
-docker cp "$work/oceanbase-claim.test" "${nodes[0]}:$observer_home/oceanbase-claim.test"
 export ADDP_DATABASE_RUNTIME_PASSWORD="$claim_password"
 docker exec -e ADDP_TEST_OCEANBASE_CLAIM=1 -e TZ=Asia/Shanghai \
   -e "ADDP_TEST_OB_FIRST=${addresses[0]}" -e "ADDP_TEST_OB_SECOND=${addresses[1]}" \
@@ -374,7 +440,7 @@ ADDP_DATABASE_DEPLOY_PASSWORD="$tenant_deploy_password" ADDP_DATABASE_RUNTIME_PA
   "${nodes[0]}" "$observer_home/oceanbase-iam-migration.test" \
   -test.run '^TestOceanBaseTenantRoleRevocation$' -test.v -test.timeout 60s >"$work/system-iam-tenant-revocation.log" 2>&1
 unset tenant_deploy_password tenant_runtime_password
-for test_name in TestOceanBaseTenantRoleRevocation{,/oauth_readers_and_revocation,/oauth_rejects_a_stale_authorization_snapshot,/tenant_initialization_and_administrator_guard,/membership_and_principal_lifecycle}; do
+for test_name in TestOceanBaseTenantRoleRevocation{,/revocation_commit_recovery,/oauth_readers_and_revocation,/oauth_rejects_a_stale_authorization_snapshot,/tenant_initialization_and_administrator_guard,/membership_and_principal_lifecycle}; do
   grep -E "^[[:space:]]*--- PASS: $test_name \(" "$work/system-iam-tenant-revocation.log"
 done
 
@@ -418,20 +484,35 @@ done
 
 stage=system-http
 if [[ "$http_mode" == 1 || "$http_mode" == failover || "$http_mode" == odp-failover || "$meta_mode" == true ]]; then
+  if [[ -n "$precompiled" ]]; then
+    iam_build_image=${ADDP_TEST_OCEANBASE_BUILD_IMAGE:-$iam_build_image}
+    docker image inspect "$iam_build_image" >/dev/null
+  fi
   build_args='--services system-backend,gateway'
   if [[ "$meta_mode" == true ]]; then build_args+=',meta-backend,meta-worker'; fi
   if [[ "$http_mode" == manager-search ]]; then build_args+=',manager-backend,security-backend'; fi
   if [[ "$meta_mode" == true ]]; then build_args+=' --force'; fi
-  make -C "$root" build "BUILD_ARGS=$build_args" >"$work/http-build.log" 2>&1
-  make -C "$root" build-iam-bootstrap GOOS=linux GOARCH="$arch" >>"$work/http-build.log" 2>&1
-  product="$root/dist/release-linux-$arch"
+  if [[ -n "$product_override" ]]; then
+    product=$(cd "$product_override" && pwd)
+    [[ -x "$product/system" && -x "$product/gateway" && -x "$product/manager" &&
+      -x "$product/meta" && -x "$product/meta-worker" && -x "$product/security" &&
+      -x "$product/addp-iam-bootstrap" ]] || {
+      echo "ADDP_TEST_OCEANBASE_PRODUCT_DIR is missing a required ARM64 release binary" >&2
+      exit 2
+    }
+    printf 'product_override=%s\n' "$product" >"$work/http-build.log"
+  else
+    make -C "$root" build "BUILD_ARGS=$build_args" >"$work/http-build.log" 2>&1
+    make -C "$root" build-iam-bootstrap GOOS=linux GOARCH="$arch" >>"$work/http-build.log" 2>&1
+    product="$root/dist/release-linux-$arch"
+  fi
 
   http_sql_port=2881
   http_user_suffix=@addp_platform
   if [[ "$http_mode" == odp-failover || "$meta_mode" == true ]]; then
     stage=system-http-odp
-    odp_image=ghcr.io/oceanbase/obproxy-ce:4.4.1.0-1@sha256:e54b71bebc837fcda3f3d15cfb601e72d906a344cbb75d9af59ae77d1a51ed3c
-    if ! docker image inspect "$odp_image" >/dev/null 2>&1; then docker pull "$odp_image"; fi
+    odp_image=${ADDP_TEST_OCEANBASE_ODP_IMAGE:-ghcr.io/oceanbase/obproxy-ce:4.4.1.0-1@sha256:e54b71bebc837fcda3f3d15cfb601e72d906a344cbb75d9af59ae77d1a51ed3c}
+    ensure_image "$odp_image"
     proxyro_password=$(openssl rand -hex 24)
     {
       printf "CREATE USER 'proxyro'@'%s' IDENTIFIED BY '%s';\n" "${addresses[0]}" "$proxyro_password"
@@ -462,8 +543,8 @@ if [[ "$http_mode" == 1 || "$http_mode" == failover || "$http_mode" == odp-failo
   fi
 
   stage=system-http
-  redis_image=$(docker compose --env-file /dev/null -f "$root/scripts/test/docker-compose.system-infra-configuration-t2.yml" config --no-interpolate --images redis)
-  if ! docker image inspect "$redis_image" >/dev/null 2>&1; then docker pull "$redis_image"; fi
+  redis_image=${ADDP_TEST_OCEANBASE_REDIS_IMAGE:-$(docker compose --env-file /dev/null -f "$root/scripts/test/docker-compose.system-infra-configuration-t2.yml" config --no-interpolate --images redis)}
+  ensure_image "$redis_image"
   redis_password=$(openssl rand -hex 24)
   manager_redis_password=$(openssl rand -hex 24)
   MANAGER_SEARCH_REDIS_PASSWORD="$manager_redis_password" REDIS_PASSWORD="$redis_password" ADDP_INFRA_REDIS_CONFIG_PASSWORD="$(openssl rand -hex 24)" \
@@ -560,10 +641,10 @@ SQL
   fi
   if [[ "$http_mode" == manager-search ]]; then
     stage=manager-search-infra
-    meili_image=$(awk '/image: getmeili\/meilisearch:/ {print $2}' "$root/docker-compose.infra.yml")
-    objectstore_image=$(awk '/image: rustfs\/rustfs:/ {print $2}' "$root/scripts/infra/rustfs-platform.yml")
+    meili_image=${ADDP_TEST_OCEANBASE_MEILI_IMAGE:-$(awk '/image: getmeili\/meilisearch:/ {print $2}' "$root/docker-compose.infra.yml")}
+    objectstore_image=${ADDP_TEST_OCEANBASE_RUSTFS_IMAGE:-$(awk '/image: rustfs\/rustfs:/ {print $2}' "$root/scripts/infra/rustfs-platform.yml")}
     for dependency in "$meili_image" "$objectstore_image"; do
-      if ! docker image inspect "$dependency" >/dev/null 2>&1; then docker pull "$dependency"; fi
+      ensure_image "$dependency"
     done
     meili_password=$(openssl rand -hex 24)
     MEILI_MASTER_KEY="$meili_password" docker run -d --pull never --label "$label" --network "$network" \
@@ -583,14 +664,29 @@ SQL
       "$objectstore_image" >"$work/manager-objectstore-id.txt"
     manager_objectstore=$(cat "$work/manager-objectstore-id.txt")
     objectstore_address=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$manager_objectstore")
+    # /health can succeed before S3 accepts an authenticated bucket operation.
+    # Poll a read only. Never replay bucket creation or the Manager action.
+    wait_objectstore() {
+      local host=$1 env_file=$2 evidence=$3 code deadline=$((SECONDS + 60))
+      while true; do
+        code=$(awk -F= '/^RUSTFS_ACCESS_KEY=/{u=$2} /^RUSTFS_SECRET_KEY=/{p=$2}
+          END {printf "user = \"%s:%s\"\n", u, p}' "$env_file" |
+          docker exec -i "$system_http" curl -sS -K - --max-time 5 --aws-sigv4 'aws:amz:us-east-1:s3' \
+            -H 'x-amz-content-sha256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' \
+            -o /dev/null -w '%{http_code}' "http://$host:9000/")
+        printf '%s\n' "$code" >>"$evidence"
+        if [[ "$code" == 200 ]]; then return 0; fi
+        if [[ "$code" != 503 ]] || (( SECONDS >= deadline )); then return 1; fi
+        sleep 1
+      done
+    }
     deadline=$((SECONDS + 60))
     until docker exec "$system_http" curl -fsS "http://$objectstore_address:9000/health" >"$work/manager-objectstore-ready.json" 2>/dev/null; do
-      if (( SECONDS >= deadline )); then
-        docker logs "$manager_objectstore" >"$work/manager-objectstore.log" 2>&1
-        exit 1
-      fi
+      if (( SECONDS >= deadline )); then exit 1; fi
       sleep 1
     done
+    printf 'RUSTFS_ACCESS_KEY=%s\nRUSTFS_SECRET_KEY=%s\n' "$objectstore_key" "$objectstore_secret" >"$credentials/manager-store.env"
+    wait_objectstore "$objectstore_address" "$credentials/manager-store.env" "$work/manager-s3-readiness.log"
     printf 'user = "%s:%s"\n' "$objectstore_key" "$objectstore_secret" | docker exec -i "$system_http" \
       curl -fsS -K - --aws-sigv4 'aws:amz:us-east-1:s3' -X PUT --data-binary '' \
       -H 'Content-Type: application/xml' -H 'x-amz-content-sha256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' \
@@ -745,8 +841,8 @@ WRAPPER
       --env-file "$credentials/meta.env" -v "$product:/release:ro" "$iam_build_image" /release/meta-worker)
 
     stage=meta-source
-    source_image=public.ecr.aws/docker/library/postgres:15@sha256:74e110c41804365e3915fcc09d5e7a1eff50161aaa94d5da0e58e0cd75ae509c
-    if ! docker image inspect "$source_image" >/dev/null 2>&1; then docker pull "$source_image"; fi
+    source_image=${ADDP_TEST_OCEANBASE_SOURCE_POSTGRES_IMAGE:-public.ecr.aws/docker/library/postgres:15@sha256:74e110c41804365e3915fcc09d5e7a1eff50161aaa94d5da0e58e0cd75ae509c}
+    ensure_image "$source_image"
     source_password=$(openssl rand -hex 24)
     POSTGRES_PASSWORD="$(openssl rand -hex 24)" docker run -d --pull never --label "$label" --network "$network" \
       -e POSTGRES_PASSWORD -e POSTGRES_DB=metric_fixture "$source_image" >"$work/meta-source-id.txt"
@@ -772,12 +868,41 @@ WRAPPER
     printf '%s\n' "$source_password" >"$credentials/meta-source-password"
     unset source_password
     stage=meta-gateway-scan
+    product_sha=${ADDP_TEST_OCEANBASE_PRODUCT_SHA:-$(git -C "$root" rev-parse HEAD)}
+    [[ "$product_sha" =~ ^[0-9a-f]{40}$ ]] || exit 2
     if [[ "$http_mode" == manager-search ]]; then
       stage=manager-gateway-search
-      driver=(python3 "$root/scripts/test/mysql-manager-search-online.py" --oceanbase "$credentials" "$work" "$gateway_http" "$source_address" "$(git -C "$root" rev-parse HEAD)")
+      driver=(python3 "$root/scripts/test/mysql-manager-search-online.py" --oceanbase "$credentials" "$work" "$gateway_http" "$source_address" "$product_sha")
+      if [[ -n "${ADDP_TEST_OCEANBASE_MODEL3D_IMAGE:-}" ]]; then
+        stage=model3d-startup
+        sample="$root/business/fixtures/manager/addp_online_model_fixture.osgb"
+        docker run --rm --pull never --label "$label" --network none \
+          -v "$sample:/tmp/model.osgb:ro" --entrypoint /bin/sh "${ADDP_TEST_OCEANBASE_CONVERTER_IMAGE:?}" \
+          -ec '/opt/addp/model3d-workflow/bin/_3dtile -f gltf -i /tmp/model.osgb -o /tmp/model.glb >&2
+               sha256sum /tmp/model.glb' >"$work/converter.sha256" 2>"$work/converter.log"
+        grep -qx '4fcb80967cbca8ad1fed3020ced84f9cc93fb0b284faef0ffe084ee64fa7be09  /tmp/model.glb' "$work/converter.sha256"
+        grep '^MODEL3D_WORKFLOW_SERVICE_CLIENT_SECRET=' "$credentials/runtime.env" >"$credentials/model3d.env"
+        model_runtime=$(docker run -d --pull never --label "$label" --network "container:${nodes[0]}" \
+          --env-file "$credentials/model3d.env" -e SYSTEM_URL=http://127.0.0.1:8180 -e RUNTIME_HOST=127.0.0.1 \
+          -e PORT=8101 "$ADDP_TEST_OCEANBASE_MODEL3D_IMAGE")
+        # A separate, disposable business store. Never register the platform bucket as a source.
+        printf 'RUSTFS_ACCESS_KEY=%s\nRUSTFS_SECRET_KEY=%s\n' "$(openssl rand -hex 12)" "$(openssl rand -hex 24)" >"$credentials/model-source.env"
+        model_source=$(docker run -d --pull never --label "$label" --network "$network" \
+          --env-file "$credentials/model-source.env" -e RUSTFS_VOLUMES=/data --tmpfs /data:mode=1777 "$objectstore_image")
+        model_address=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$model_source")
+        deadline=$((SECONDS + 60))
+        until docker exec "$gateway_http" curl -fsS "http://$model_address:9000/health" >/dev/null 2>&1 &&
+              docker exec "$gateway_http" curl -fsS http://127.0.0.1:8101/health >"$work/model3d-health.json" 2>/dev/null; do
+          if (( SECONDS >= deadline )); then exit 1; fi
+          sleep 1
+        done
+        wait_objectstore "$model_address" "$credentials/model-source.env" "$work/model-s3-readiness.log"
+        driver+=("${nodes[0]}" "$model_runtime" "$model_address:9000")
+        stage=manager-search-model3d
+      fi
     else
       driver=(python3 "$root/scripts/test/platform-oceanbase-meta-scan.py" "$credentials" "$work" \
-      "$gateway_http" "${nodes[0]}" "$meta_source" "$source_address" "$(git -C "$root" rev-parse HEAD)")
+      "$gateway_http" "${nodes[0]}" "$meta_source" "$source_address" "$product_sha")
     fi
     if ! "${driver[@]}" | tee "$work/$stage.log"; then
       if [[ "$http_mode" == manager-search ]]; then
@@ -790,6 +915,21 @@ WRAPPER
       exit 1
     fi
     docker stop --time 10 "$meta_worker" "$meta_http" >/dev/null
+    if [[ "$http_mode" == meta-scan ]]; then
+      # Exercise the same installed schema after the Gateway scan. Direct
+      # endpoints keep both writers and the observer on distinct OBServers.
+      stage=meta-inventory-locks
+      docker cp "$work/service.test" "${nodes[0]}:$observer_home/service.test"
+      awk '/^(ENV|TZ|ADDP_INFRA_DATABASE_PROVIDER|ADDP_MYSQL_SSLMODE|ADDP_DATABASE_RUNTIME_PASSWORD)=/' \
+        "$credentials/meta.env" >"$credentials/inventory.env"
+      docker exec --env-file "$credentials/inventory.env" -e ADDP_TEST_CATALOG_FEED=1 \
+        -e "ADDP_DATABASE_RUNTIME_USER=$meta_user@addp_platform" -e ADDP_MYSQL_PORT=2881 \
+        -e "ADDP_MYSQL_HOST=${addresses[0]}" -e "ADDP_TEST_META_PEER=${addresses[1]}" \
+        -e "ADDP_TEST_META_READER=${addresses[2]}" "${nodes[0]}" "$observer_home/service.test" \
+        -test.run '^TestCatalogFeedConcurrentAppend$' -test.v -test.timeout 360s >"$work/$stage.log" 2>&1
+      grep -F -- '--- PASS: TestCatalogFeedConcurrentAppend/inventory ' "$work/$stage.log"
+      grep -F -- '--- PASS: TestCatalogFeedConcurrentAppend ' "$work/$stage.log"
+    fi
   else
   verify_http() {
     if ! python3 "$root/scripts/test/platform-oceanbase-system-http.py" "$1" "$credentials" "$gateway_http" | tee -a "$work/http-oauth.jsonl"; then
@@ -951,9 +1091,59 @@ else
   for index in "${!addresses[@]}"; do
     if [[ "${addresses[index]}" == "$old_address" ]]; then old_node=$index; else survivor=$index; fi
   done
-  docker stop --time 1 "${nodes[old_node]}" >"$work/stopped-node.txt"
-  [[ $(docker inspect --format '{{.State.Running}}' "${nodes[old_node]}") == false ]]
+  # Keep a single client attached to the current global index leader. Its
+  # transaction must still own both writes when this existing fault fires.
+  stage=inflight-transaction
   query="SELECT SVR_IP FROM oceanbase.CDB_OB_LS_LOCATIONS WHERE TENANT_ID=$tenant AND LS_ID=$log_stream AND ROLE='LEADER'"
+  mkfifo "$work/transaction.in"
+  exec 9<>"$work/transaction.in"
+  runtime_sql "$old_node" --unbuffered --skip-reconnect <"$work/transaction.in" 9>&- \
+    >"$work/inflight.tsv" 2>"$work/inflight.err" &
+  tx_pid=$!
+  printf '%s\n' 'SET SESSION ob_trx_timeout=60000000;' 'START TRANSACTION;' \
+    'UPDATE index_probe SET payload=303 WHERE shard=0 AND id=1;' \
+    "INSERT INTO index_probe VALUES (1,2,'after',404);" \
+    'SELECT ref,payload FROM index_probe FORCE INDEX (uk_probe_ref) ORDER BY ref;' >&9
+  printf 'after\t404\nbefore\t303\n' >"$work/expected-inflight.tsv"
+  wait_for_pending_write() {
+    local deadline=$((SECONDS + 15))
+    until cmp -s "$work/expected-inflight.tsv" "$work/inflight.tsv"; do
+      if ! kill -0 "$tx_pid" 2>/dev/null || (( SECONDS >= deadline )); then
+        echo "Lost the open writer before fault injection" >&2
+        return 1
+      fi
+      sleep 0.1
+    done
+  }
+  wait_for_pending_write
+  printf 'before\t101\n' >"$work/expected-committed.tsv"
+  runtime_sql "$survivor" -e 'SELECT ref,payload FROM index_probe FORCE INDEX (uk_probe_ref) ORDER BY ref' >"$work/inflight-peer.tsv"
+  cmp "$work/expected-committed.tsv" "$work/inflight-peer.tsv"
+  sys_sql "$survivor" -e "$query" >"$work/inflight-leader.txt"
+  if [[ $(cat "$work/inflight-leader.txt") != "$old_address" ]]; then
+    echo "Index leader changed before injection" >&2
+    exit 1
+  fi
+  printf '%s\n' "SELECT 'pending',payload FROM index_probe WHERE shard=1 AND id=2;" >&9
+  printf 'pending\t404\n' >>"$work/expected-inflight.tsv"
+  wait_for_pending_write
+  kill -0 "$tx_pid" || exit 1
+  stamp_inflight() {
+    python3 -c 'import sys,time; print(sys.argv[1], time.monotonic_ns(), sep="\t")' "$1" >>"$work/inflight-timing.tsv"
+  }
+  stamp_inflight stop
+  docker stop --time 1 "${nodes[old_node]}" >"$work/stopped-node.txt"
+  [[ $(docker inspect --format '{{.State.Running}}' "${nodes[old_node]}") == false ]] || exit 1
+  stamp_inflight stopped
+  exec 9>&-
+  if wait "$tx_pid"; then
+    echo "Writer exited normally instead of being interrupted" >&2
+    exit 1
+  else
+    echo "$?" >"$work/inflight-client-exit.txt"
+  fi
+  tx_pid=
+  stage=failover
   deadline=$((SECONDS + 120))
   while true; do
     new_address=$(sys_sql "$survivor" -e "SET SESSION ob_query_timeout=5000000; $query" 2>>"$work/election-query-errors.log" || true)
@@ -971,9 +1161,37 @@ fi
 for index in "${!addresses[@]}"; do
   if [[ "$index" != "$new_node" && "$index" != "$old_node" ]]; then reader=$index; fi
 done
-runtime_sql "$new_node" -e "INSERT INTO index_probe VALUES (1,2,'after',202)"
+if [[ -z "$iam_fault_node" ]]; then
+  stage=inflight-recovery
+  stamp_inflight elected
+  runtime_sql "$new_node" -e 'SELECT ref,payload FROM index_probe FORCE INDEX (PRIMARY) ORDER BY ref' >"$work/recovered-primary.tsv"
+  runtime_sql "$reader" -e 'SELECT ref,payload FROM index_probe FORCE INDEX (uk_probe_ref) ORDER BY ref' >"$work/recovered-global.tsv"
+  cmp "$work/expected-committed.tsv" "$work/recovered-primary.tsv"
+  cmp "$work/expected-committed.tsv" "$work/recovered-global.tsv"
+  stamp_inflight read
+  # Same partition and global index, but neither key was touched by the
+  # failed transaction. Use the ordinary session budget for this control.
+  stage=inflight-independent-write
+  runtime_sql "$new_node" -e "SELECT @@session.ob_trx_timeout, @@session.ob_query_timeout, @@session.ob_trx_lock_timeout, @@session.ob_read_consistency;
+    INSERT INTO index_probe VALUES (1,3,'control',505)" >"$work/inflight-defaults.tsv"
+  stamp_inflight control
+  runtime_sql "$reader" -e 'SELECT ref,payload FROM index_probe FORCE INDEX (uk_probe_ref) ORDER BY ref' >"$work/control.tsv"
+  printf 'before\t101\ncontrol\t505\n' | cmp - "$work/control.tsv"
+  stamp_inflight confirmed
+  # Strong reads can recover before the dead writer’s 60s transaction releases
+  # both keys. Observe one INSERT on a disposable connection without replay.
+  stage=inflight-key-reuse
+  runtime_sql "$new_node" -e "SET SESSION ob_trx_timeout=90000000, ob_query_timeout=90000000, ob_trx_lock_timeout=90000000;
+    SELECT @@session.ob_trx_timeout, @@session.ob_query_timeout, @@session.ob_trx_lock_timeout;
+    INSERT INTO index_probe VALUES (1,2,'after',202)" >"$work/inflight-write.tsv"
+  stamp_inflight written
+  printf '90000000\t90000000\t90000000\n' | cmp - "$work/inflight-write.tsv"
+else
+  runtime_sql "$new_node" -e "INSERT INTO index_probe VALUES (1,2,'after',202)"
+fi
 runtime_sql "$reader" -e 'SELECT ref,payload FROM index_probe FORCE INDEX (uk_probe_ref) ORDER BY ref' >"$work/after.tsv"
 printf 'after\t202\nbefore\t101\n' >"$work/expected-after.tsv"
+if [[ -z "$iam_fault_node" ]]; then printf 'control\t505\n' >>"$work/expected-after.tsv"; fi
 cmp "$work/expected-after.tsv" "$work/after.tsv"
 if runtime_sql "$reader" -e "INSERT INTO index_probe VALUES (2,3,'after',303)" >"$work/duplicate-after.txt" 2>&1; then exit 1; fi
 grep -Eq 'ERROR 1062 .*uk_probe_ref' "$work/duplicate-after.txt"

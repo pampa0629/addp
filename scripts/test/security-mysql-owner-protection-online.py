@@ -27,6 +27,10 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from scripts.test import online_browser
+
 
 SUPPORT_PATH = Path(__file__).with_name("security-transfer-protection-online.py")
 SUPPORT_SPEC = importlib.util.spec_from_file_location(
@@ -5797,9 +5801,10 @@ def run_export_browser(repository: Path, environment: Mapping[str, str], locator
           for name in ("not_ready", "operation_unsupported", "schema_mismatch") for view in ("history", "monitor")]
     for screenshot in screenshots:
         screenshot.unlink(missing_ok=True)
-    browser_environment = dict(environment, ADDP_ONLINE_SECURITY_EXPORT_LOCATOR=locator,
+    browser_environment = dict(online_browser.browser_env(environment, *online_browser.USER_API, "ADDP_ONLINE_SECURITY_MONGODB_ENGINE_ID"), ADDP_ONLINE_SECURITY_EXPORT_LOCATOR=locator,
                                ADDP_ONLINE_SECURITY_OUTPUT_BROWSER_CONTEXT=json.dumps(
                                    dict(output_context, required_owners=list(PROTECTION_OWNERS)), ensure_ascii=False))
+    # Preserve the explicit role separation contract even if browser defaults change.
     for key in ROLE_ENVIRONMENT:
         browser_environment.pop(key, None)
     result = subprocess.run(

@@ -121,6 +121,23 @@ kubectl -n "$SITE_NAMESPACE" get pods -l "app.kubernetes.io/name=$WORKER" -o wid
 
 Compose 可用 `docker compose up -d --scale meta-worker=2 meta-worker` 配置常驻副本；独立部署可由现场进程管理器运行多个 Worker 进程。两者的 CPU／内存自动伸缩需要现场编排器。单主机上的多个进程共享同一故障域。
 
+## 迁移后复装独立业务引擎
+
+`render-business` 在已迁移的同一站点离线重建业务 Deployment 清单。先停写、复制、验证源卷和目标卷的内容摘要，单独保留旧卷。通过原生查询和 ADDP 验收后，在仓库外保存本次迁移的可信记录并校验文件摘要。这个入口只渲染清单，不复制数据、不创建 PVC、不修改集群。平台镜像仍走原有 `render`。
+
+- `business-state.json` 以 Deployment 名为键，记录验收时的 `node`、`image`、按卷顺序排列的 `claims`。每个有状态服务的 `<名称>.json` 记录原始 `image`、已预载本机架构的 `newimage`，以及 `volumes` 数组。每项的 `i` 是 Pod 卷的零起始索引，`orig`、`new` 是迁移前后 PVC 名，`dest` 是已校验的目标 PV 本地路径。复装前重新核对节点原生镜像及配置摘要，离线标签本身不能证明节点镜像内容。
+- TiDB SQL、Spark Master 和两个 Worker 的 `<名称>-placement.json` 记录固定的原镜像和原始 `affinity`。只对这组无持久卷的业务服务设置目标节点。Spark Master 的 Pod hostname 和 Service 都使用 `spark-master`，避免向 Worker 通告通配地址。FalkorDB 要预先保留本站 `falkordb-native-acl` Secret 的 `users.acl`，包含原管理员和已登记的只读账号。脚本只恢复挂载与启动参数。
+- 使用脱离运行状态的原始站点模板，输入为只含本次服务的 v1 List，单容器、单副本、Recreate，命名空间显式指定。核实 kubectl 上下文和业务命名空间，绑定快照须包含对应 PVC 和 PV。拒绝路径、卷身份、节点或镜像不符的输入。校验与实际发布之间若有变化须重新取证。回退前应隔离写入并处置迁移后的增量，尤其不能用过期 PD 卷直接接管 TiKV。
+
+```bash
+umask 077
+kubectl -n "$SITE_NAMESPACE" get pvc,pv -o json > bindings.json
+python3 scripts/prod/k3s-release.py render-business --namespace "$SITE_NAMESPACE" \
+  --workloads business-list.json --verified "$VERIFIED_DIRECTORY" --bindings bindings.json > business-rendered.json
+```
+
+逐项审阅差异后按站点流程发布。复验 Spark 的在线 Worker 数和分布式作业、FalkorDB 的 ADDP 只读连接、TiDB 集群身份，以及 Meta 扫描和普通租户的 Manager 样例读取。
+
 ## 可选的 KingbaseES 试用业务库
 
 内部验证站点可在原生 Linux AMD64 K3s 节点加载固定的 KingbaseES 官方 Docker 介质，并沿用镜像内置试用许可。站点自行保管下载介质，保留节点导入所需的原文件。既有 Compose 及正式许可验收入口见 [Business 部署配置](../../docs/spec/configuration/Business数据引擎部署.md)。
@@ -392,3 +409,32 @@ PROJECT=$(cat "$RUN_DIR/project")
 docker compose -p "$PROJECT" -f "$RUN_DIR/compose.json" ps -a
 docker compose -p "$PROJECT" -f "$RUN_DIR/compose.json" down -v
 ```
+
+## macOS 上恢复 Lima 控制面虚拟机
+
+适用于 Apple Silicon 宿主上由当前用户管理的 Lima VZ 实例 `addp-k3s`。使用系统 Python 3.9+ 和 `/opt/homebrew/bin/limactl`。将本目录的 `k3s-lima-watch.py` 单独复制到该用户的私有目录，在桌面会话内执行。站点已登录且控制面健康时安装一次。
+
+```bash
+cd ~/.addp-validation/k3s-lima-watch
+/usr/bin/python3 k3s-lima-watch.py probe
+/usr/bin/python3 k3s-lima-watch.py install
+launchctl print "gui/$(id -u)/com.addp.k3s-lima-watch"
+cat status.json
+```
+
+LaunchAgent 每 60 秒探测一次。只有同一个 Lima 宿主代理连续三轮报告运行中、来宾命令均失败且最近 45 秒内有 VZ 明确的 error 状态，才在复核后正常停启原实例。停机未确认时不再启动，禁止强停。尝试前持久化一小时冷却时间。下一轮检查来宾和 K3s 的 `/readyz`，状态写入 `status.json`，状态变化写入 macOS 系统日志。控制面未就绪、单纯连接超时、正常停机均不会触发重启。用户登出或宿主断电期间不提供恢复。
+
+维护前在该目录执行 `touch maintenance`，等下一轮显示 `maintenance` 再开始停机。维护完成、确认虚拟机正常后移除该标记。卸载时先进入维护，再执行 `launchctl bootout "gui/$(id -u)/com.addp.k3s-lima-watch"` 并移走对应的 `~/Library/LaunchAgents/com.addp.k3s-lima-watch.plist`。保留状态文件和最近一次恢复记录。用 `make test-k3s-release` 验证判定逻辑，不对现场注入故障。
+
+### 扩容与时钟检查
+
+仅在维护窗口为目标实例设置维护标记并确认守护程序暂停。保留原 `lima.yaml`，正常停止该实例后用 `limactl edit --cpus=12 addp-k3s` 调整核数，再正常启动并复核 K3s 节点可分配 CPU。数值按站点容量选择。不要改动宿主时钟或其他实例。
+
+若现场已复现宿主对时导致来宾回拨，先在该来宾启用并确认 `systemd-timesyncd` 同步。维护期间为 `lima-guestagent.service` 单独配置以下 systemd drop-in，重载单元并重启该代理使其生效。保留原配置供回退。
+
+```ini
+[Service]
+CapabilityBoundingSet=~CAP_SYS_TIME
+```
+
+在宿主执行 `/usr/bin/python3 k3s-lima-watch.py verify-guest --min-cpus 12`，只读核对 CPU、同步状态和服务能力。此预检不触发自动恢复。宿主可能继续记录拒绝改时警告，应另外对照来宾实时时钟和单调时钟、TiDB 回拨日志及节点心跳。确认恢复后再解除维护。

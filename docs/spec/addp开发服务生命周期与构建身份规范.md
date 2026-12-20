@@ -121,6 +121,8 @@ GDAL 绑定重建必须先准备 setuptools 与 wheel，并使用已同步的 Ru
 
 Node 运行时统一沿根 `.node-version` 的稳定主版本，由 `scripts/utils/node-runtime.sh` 校验当前 PATH 中的实际解释器。`start.sh`、`restart.sh` 和 `keepalive.sh` 在生命周期锁、配置加载及任何启停副作用前检查；尤其重启不能先停止正在运行的服务再发现 Node 版本不符。停止入口不依赖 Node，仍可清理旧进程。依赖安装、前端测试、镜像构建及本地 CI 复用此校验，不各自维护版本比较逻辑。校验不会安装工具、切换版本或重启服务。
 
+原生开发的 Node 版本检查、依赖安装、Vite 启动、JupyterLab 扩展构建和根 Makefile 的前端测试与构建均不需要机器身份。执行 Node 或 npm 前，启动器只在对应子进程中移除所有以 `_SERVICE_CLIENT_SECRET` 结尾的环境变量，匹配时忽略大小写。新模块无需补名单。父进程仍按[进程身份与运行日志](#进程身份与运行日志)分发业务凭据，前端保留端口、代理和构建参数。此约束仅覆盖标准入口的环境继承，手动运行 npm 和文件访问权限由操作者管理。
+
 后台前端进程的标准输入必须显式连接 `/dev/null`，不能继承启动终端；日志继续写入各自文件。Vite 会在输入为 TTY 时启用 readline 快捷键，启动器退出后形成的后台孤儿进程组读取终端可触发 `read EIO` 并使进程退出。该约束与 Node 主版本校验独立，不通过吞掉异常或自动重载恢复进程。
 
 所有由开发生命周期启动的 Node 单元必须提交 `package-lock.json`。锁文件是不可变构建输入，启动和重启统一通过 `scripts/dev/node-dependencies.sh` 执行 `npm ci`；缺少锁文件必须立即失败，不得在生命周期内退回 `npm install`、生成锁文件或静默采用未锁定依赖。
@@ -138,9 +140,17 @@ Node 运行时统一沿根 `.node-version` 的稳定主版本，由 `scripts/uti
 
 `source_fingerprint` 必须通过 Go 构建图覆盖当前目标使用的全部工作区源码、CGo/汇编文件、`//go:embed` 资源、模块依赖文件以及 `go.work/go.work.sum`。同时纳入实际 Go 版本、目标架构、CGo 开关及编译选项、实验开关、GOFLAGS 和目标构建参数。不得按少量文件扩展名猜测构建输入。第三方依赖内容由 `go.mod/go.sum` 锁定，仓库内的 `.gomodcache`、`.gopath` 和其他运行缓存不得进入指纹，否则同一源码会因缓存位置不同产生不同身份。脏工作区不能只使用 Git commit 作为运行版本身份。
 
+### Python Backend 身份
+
+Agent/Copilot 不生成可复用的编译产物。标准 `start.sh` 在依赖同步、数据库准备成功后，使用 `build-identity.sh` 为本次解释执行输入生成同名的四项身份，通过 `ADDP_BUILD_ID`、`ADDP_GIT_COMMIT`、`ADDP_SOURCE_FINGERPRINT`、`ADDP_BUILT_AT` 传给子进程；覆盖外部继承值，生成失败则不启动。已运行进程复用时不重新准备或改写身份。每次实际启动重新生成唯一 `build_id` 和 UTC RFC3339 `built_at`，`started_at` 仍由业务进程产生。
+
+指纹覆盖模块 Backend 文件（包括提示词和迁移）、`common-python`、完整依赖声明及其引用文件、实际解释器和已安装包元数据；Agent 还覆盖平台 `skills/`。依赖与环境部分复用标准 Python 依赖指纹。启动身份生成器、依赖准备及进程启动器也进入输入。模块和 Skill 遍历排除测试、虚拟环境、缓存、构建产物、日志、`.env` 和包安装生成的元数据目录；共享包与依赖部分遵循既有依赖同步指纹；运行配置和密钥不作为源码归档或身份输出。输入按相对工作区路径排序并对内容计算 SHA-256，环境部分保留依赖同步所识别的解释器及安装位置，因此指纹用于辨认实际部署输入，不承诺跨部署位置相同。
+
+共享 Python 健康响应沿用 `common-python/addp_common/module_lifecycle.py` 的唯一消费者。Hosted 使用同一标准启动链，不单独拼装身份，不以预期提交替换实际 HEAD，不放宽构建身份预检。
+
 ## 五、健康响应
 
-所有 ADDP HTTP Backend 的公开 `/health/live` 使用 `common/buildinfo` 生成统一构建身份；`/health/ready` 复用同一身份并增加模块就绪事实。完整响应与状态码契约以 `addp-API设计规范.md` 为准。`/health/live` 至少包含：
+Go HTTP Backend 的公开 `/health/live` 使用 `common/buildinfo`，Python Backend 使用上述共享 Python 消费者返回统一构建身份；`/health/ready` 复用同一身份并增加模块就绪事实。完整响应与状态码契约以 `addp-API设计规范.md` 为准。`/health/live` 至少包含：
 
 ```json
 {
@@ -173,6 +183,7 @@ Node 运行时统一沿根 `.node-version` 的稳定主版本，由 `scripts/uti
 - 单模块及多模块重启只更新所选进程，其他模块和公共依赖的 PID、HTTP 服务、缓存及 Runtime 保持；局部 Swagger 失败保留服务，非法参数在停止前拒绝，所选 Worker、前端子进程和残留监听者全部退出；
 - Swagger 对相同内容复用，源码、共享类型、本地 replace、工具、Go 环境和产物变化均失效；生成失败、输入或产物在校验期间变化不能发布有效缓存，并发命令互斥；
 - 所选 Runtime 启动任务实际并发，工作目录和环境变量相互隔离，失败时仍等待其他任务结束且不进入下一阶段；
+- Python Backend 身份覆盖源码、提示词、迁移、Skill、共享包和依赖环境变化；覆盖继承值，生成失败不启动；已运行进程不重新生成；live/ready 消费同一身份；
 - Python 依赖安装互斥，失败退出后可再次获取安装锁；
 - Python Runtime 首次同步、相同输入重复调用跳过安装、声明和共享包变化、安装环境变化、依赖检查失败、并发重查及失败后缓存撤销均有回归覆盖；Model3D start/restart 共用该入口；
 - Go/前端批次各扫描一次监听端口，正确处理 IPv4/IPv6、重复记录和已退出监听者；扫描失败及端口冲突必须阻断启动；
@@ -205,8 +216,27 @@ Quality 复用既有 bounded claim、独立 Worker ID 与租约，不改变任�
 
 ## 进程身份与运行日志
 
+原生开发、专用 Runner 和 GitHub Hosted 共用 `start.sh`，按启动单元、模块和角色分发 `*_SERVICE_CLIENT_SECRET`。Backend、Gateway 和 Worker 只继承本模块身份，System Backend 另保留初始化机器账号所需的凭据。持续 Worker 的专用身份只交给 System Backend 和持续 Worker。未知单元及未声明的机器凭据默认不分发。此处约束环境继承，文件读取权限仍由操作系统控制。
+
+原生开发和专用 Runner（包括自管 Kingbase 入口）从工作区 `.dev-state/transfer-continuous-worker.key` 读取持续 Worker 专用凭据，不能用继承的环境变量替代。GitHub Hosted 使用当轮生成的专用凭据。只有 `ADDP_ONLINE_HOSTED=1` 选择当轮凭据来源。部署方式不改变机器身份的接收范围。
+
+专用 Runner 在启动 Infra 和应用时保留部署配置。单独执行的业务夹具、浏览器安装与验收命令不继承机器凭据。
+
+Online 验收按子进程的实际用途显式传递环境变量，统一入口见 [online_browser.py](../../scripts/test/online_browser.py)。
+
+- 浏览器安装只接收运行路径、缓存、镜像、代理和证书等配置。安装失败沿原流程退出并清理。
+- Playwright 测试进程只接收场景所需的账号、接口令牌和测试输入。普通登录场景不接收数据准备令牌。需要实际切换角色、撤权或变更测试库密码的场景，按步骤保留相应身份和必要的测试文件。Chromium 子进程只接收操作系统运行参数。
+- 引擎恢复、Transfer 仅插入、Iceberg、SQL 连接池和 HighGo 超时场景的中途准备动作由 Runner 通过本轮私有 Unix 套接字受理，限场景所需的固定动作，退出时关闭。SQL 连接池和 HighGo 的 Playwright 进程不接收整套凭据目录或 Docker 连接配置。SQL 页面通过独立临时文件读取预期值和泄露检查摘要，仅 Hosted 表单操作另取初始、切换账号、轮换及预热所需密码。故障模拟密码留在 Runner。本机 MySQL 页面无需数据库明文密码。以上措施限制主动传递的输入，无法阻止同一操作系统用户访问其他已知路径。
+- 专用 Runner 的 `ADDP_ONLINE_ENV_FILE` 和自管 Kingbase 的 `ADDP_KINGBASE_GATE_ENV_FILE` 须在仓库和产物目录之外，使用绝对路径，文件归运行用户所有、无链接且权限为 `0400` 或 `0600`。这类外部配置由提供者维护，验收结束后保留。Kingbase 每轮在 `RUNNER_TEMP` 下新建独立的 `addp-online-secret-*` 目录（`0700`）。退出清理前核对目录身份和权限，删除后确认路径不存在。发现替换时保留现场并报告清理失败。强制杀进程或断电时退出清理可能无法执行。
+
+验收用户、令牌和测试数据源凭据只供验收流程使用。`start.sh`、`restart.sh` 每次读入配置后，以及直接调用进程启动适配器时，按同一规则移除 `ADDP_ONLINE_*`、`ADDP_TEST_*` 和模块的 `*_TEST_DSN` 等测试凭据。仅保留部署模式、验收标志、产物目录、PG 对照组和编排观察所需的控制项。重启交接保留两个路径，冷启动 Infra 单独接收 `ADDP_ONLINE_ENV_FILE`，模块声明发布单独接收 `ADDP_ONLINE_SECRET_DIR`。业务进程不继承这两个路径。上层验收进程的登录、数据准备和清理输入保持不变。
+
+原生开发已导出根配置，启动器设置 `ADDP_DEV_ENV_READY=1`，Go 的 `LoadEnv` 仍设置项目根目录，但不再补读根配置。Online 入口禁止根 `.env`，不设置原生开发标记和本地 Worker 领取观察标记。
+
+原生开发、专用 Runner 和 GitHub Hosted 的 Python Runtime 依赖安装、原生工具检查、应用预导入及重启时的 OpenAPI 生成与校验均不接收机器凭据。启动器仅在执行 GeoPython、Spark、Model3D、PointCloud 和 Document 服务时分别导出各自的 `*_WORKFLOW_SERVICE_CLIENT_SECRET`。Math 与 Manager 的 Raster Mosaic Runtime 不接收机器凭据。Agent 和 Copilot 在依赖准备完成后，分别由既有日志启动器传递自身的机器身份。GeoPython 主进程、应用 Worker 及 Spark 应用收到 `ADDP_DEV_ENV_READY=1` 后不再搜索或加载根 `.env`。
+
 标准启动边界在执行模块进程前产生 `ADDP_PROCESS_INSTANCE_ID`，共享 Go/Python 入口消费同一身份，登记、健康及日志不得各自生成不同 ID。启动器建立受控日志通道后直接 exec 业务进程，业务 PID 和信号语义保持不变；独立接收器不进入模块登记。真正重启产生新身份，同进程重新登记保持身份。源日志按实例追加和分段，禁止固定模块文件截断或应用文件与 stdout 双写。日志接收器使用有界队列并记录丢弃，日志故障不得无限缓存或阻塞业务。
 
 受控输出、接收器所有权、源轮转、技术探针及可靠性边界统一遵循[模块服务运行日志规范](addp模块服务运行日志规范.md)，部署入口遵循 [Infra 指南](../../scripts/infra/docs/运行日志.md#模块实例运行日志)。
 
-Hosted 模块注册恢复验收可通过受 `ADDP_ONLINE_HOST=1` 限定的 `--exact-process -copilot` 单独启动正式 Copilot Backend。精准停止同时核对 Python 命令、受管 PID 与模块工作目录；构建身份由当次干净部署注入。正式场景与清理统一见[部署与执行恢复](testing/scenarios/部署与执行恢复.md#module-registry-recovery)。
+Hosted 模块注册恢复验收可通过受 `ADDP_ONLINE_HOST=1` 限定的 `--exact-process -copilot` 单独启动正式 Copilot Backend。精准停止同时核对 Python 命令、受管 PID 与模块工作目录；构建身份由标准 Python Backend 启动链生成。正式场景与清理统一见[部署与执行恢复](testing/scenarios/部署与执行恢复.md#module-registry-recovery)。

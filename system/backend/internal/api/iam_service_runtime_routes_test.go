@@ -135,6 +135,12 @@ func TestCatalogRecipientRuntimeRouteRequiresAllOrganizationPermissions(t *testi
 
 func newEngineDescriptorServiceRuntimeRouter(t *testing.T, authContext commonauth.AuthContext, catalogHandlers ...*IAMCatalogReferenceHandler) *gin.Engine {
 	t.Helper()
+	router, _ := descriptorRouterWithDB(t, authContext, catalogHandlers...)
+	return router
+}
+
+func descriptorRouterWithDB(t *testing.T, authContext commonauth.AuthContext, catalogHandlers ...*IAMCatalogReferenceHandler) (*gin.Engine, *gorm.DB) {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 	db, err := gorm.Open(sqlite.Open("file:"+strings.NewReplacer("/", "_").Replace(t.Name())+"?mode=memory&cache=shared"), &gorm.Config{})
 	if err != nil {
@@ -213,7 +219,7 @@ func newEngineDescriptorServiceRuntimeRouter(t *testing.T, authContext commonaut
 	); err != nil {
 		t.Fatal(err)
 	}
-	return router
+	return router, db
 }
 
 func serviceRuntimeDescriptorContext(t *testing.T, contextType string, permission bool) commonauth.AuthContext {
@@ -271,5 +277,67 @@ func TestCDCSourceCheckReturnsOnlyIdentityMatch(t *testing.T) {
 				t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 			}
 		})
+	}
+}
+
+func TestSemanticInferenceDiscovery(t *testing.T) {
+	for _, route := range []struct{ path, other, permission string }{
+		{"/api/v1/system/runtime/semantic-inference", "/api/v1/system/runtime/detection-inference", "inference.semantic_segment.execute"},
+		{"/api/v1/system/runtime/detection-inference", "/api/v1/system/runtime/semantic-inference", "inference.oriented_detection.execute"},
+	} {
+		path := route.path
+		for _, tc := range []struct {
+			name, context, client string
+			granted               bool
+		}{
+			{"wrong client", "tenant", "addp-develop", true},
+			{"platform", "platform", "addp-ai-workflow", true},
+			{"missing grant", "tenant", "addp-ai-workflow", false},
+			{"tenant workflow", "tenant", "addp-ai-workflow", true},
+		} {
+			t.Run(route.permission+"/"+tc.name, func(t *testing.T) {
+				auth := serviceRuntimeDescriptorContext(t, tc.context, tc.granted)
+				auth.Client.ClientID = &tc.client
+				if tc.granted {
+					auth.Authorization.RoleAssignments[0].Permissions = []string{route.permission}
+				}
+				router, db := descriptorRouterWithDB(t, auth)
+				get := func(uri string, want int) *httptest.ResponseRecorder {
+					t.Helper()
+					rec := httptest.NewRecorder()
+					router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, uri, nil))
+					if rec.Code != want {
+						t.Fatalf("got %d want %d: %s", rec.Code, want, rec.Body.String())
+					}
+					return rec
+				}
+				if tc.name != "tenant workflow" {
+					get(path, 403)
+					return
+				}
+				get(route.other, 403)
+				get("/api/v1/system/runtime/engine-descriptors", 403)
+				get(path, 503)
+				caps := models.JSONString(`{"schema_version":"engine.capabilities/v1","engine_type":"inference_runtime","engine_family":"inference","compute":{"inference":{"supported":true,"runtime_api":"addp.inference/v1","operations":["semantic_segment"]}}}`)
+				seed := func(host, status string, tenant *uint) {
+					t.Helper()
+					e := models.Engine{Name: host, EngineType: "inference_runtime", IsBuiltin: true, TenantID: tenant, EngineOrigin: "extension", LifecycleState: "active", ConnectionStatus: status, Capabilities: &caps, ConnectionInfo: models.ConnectionInfo{"host": host, "port": 8191, "protocol": "http"}}
+					if err := db.Create(&e).Error; err != nil {
+						t.Fatal(err)
+					}
+				}
+				tenant := uint(3)
+				seed("offline.internal", "offline", nil)
+				seed("tenant.internal", "online", &tenant)
+				get(path, 503)
+				seed("inference.internal", "online", nil)
+				rec := get(path, 200)
+				if rec.Header().Get("Cache-Control") != "no-store" || rec.Body.String() != `{"origin":"http://inference.internal:8191"}` {
+					t.Fatal(rec.Body.String())
+				}
+				seed("duplicate.internal", "online", nil)
+				get(path, 503)
+			})
+		}
 	}
 }

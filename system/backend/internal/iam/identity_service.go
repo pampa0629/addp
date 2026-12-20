@@ -178,6 +178,11 @@ func (s *IdentityService) AuthenticateLocalAccount(
 		}
 		return nil, commonapi.ErrUnauthorized
 	}
+	// BCrypt is deliberately outside the transaction. The account row is
+	// re-read under lock below and its password digest is compared with this
+	// snapshot before authentication succeeds. A concurrent password change
+	// therefore cannot make an old password check valid.
+	passwordMatches := passwordutils.CheckPassword(password, account.PasswordHash)
 
 	var authenticated *AuthenticatedLocalUser
 	var outcomeErr error
@@ -197,7 +202,7 @@ func (s *IdentityService) AuthenticateLocalAccount(
 
 		failureCode := ""
 		if lockedAccount.NormalizedUsername != normalizedUsername ||
-			!passwordutils.CheckPassword(password, lockedAccount.PasswordHash) {
+			lockedAccount.PasswordHash != account.PasswordHash || !passwordMatches {
 			failureCode = "invalid_credentials"
 		} else if !principal.CanAuthenticate() || lockedAccount.Status != LocalAccountStatusActive {
 			failureCode = "account_unavailable"

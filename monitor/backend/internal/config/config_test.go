@@ -118,3 +118,11 @@ func setMonitorConfigEnvironment(t *testing.T) {
 	}
 	t.Setenv("ENCRYPTION_KEY", base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef")))
 }
+
+func TestLoadConfigDoesNotRequireUnusedRedisDB(t *testing.T) {
+	setMonitorConfigEnvironment(t)
+	t.Setenv("REDIS_DB", "unused-by-monitor")
+	if _, err := LoadConfig(); err != nil {
+		t.Fatalf("Monitor backend should not depend on a Redis database: %v", err)
+	}
+}

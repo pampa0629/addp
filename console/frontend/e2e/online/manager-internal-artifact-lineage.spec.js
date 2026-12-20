@@ -59,7 +59,7 @@ with open(sys.argv[2],'rb') as source: raw=source.read(65537)
 print(json.dumps(owner.validate_model_bundle(raw,json.loads(sys.argv[3]))))`
     const bundle = JSON.parse(execFileSync('python3', ['-c', code,
       resolve(process.cwd(), '../..'), path, JSON.stringify(source.download_members)],
-      { encoding: 'utf8', timeout: 10000, maxBuffer: 65536 }))
+      { env: { PATH: process.env.PATH }, encoding: 'utf8', timeout: 10000, maxBuffer: 65536 }))
     const phase = process.env.ADDP_ONLINE_MANAGER_BROWSER_PHASE
     writeFileSync(resolve(process.env.ADDP_ONLINE_ARTIFACT_DIR, `model-${source.format}-source-${phase}.zip`), bytes)
     return { bytes, checksum: bundle.members[`model.${source.format}`].sha256, bundle }

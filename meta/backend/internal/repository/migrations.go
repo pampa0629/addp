@@ -7,12 +7,16 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/addp/common/schema"
 	metaMigrations "github.com/addp/meta/migrations"
 	"gorm.io/gorm"
 )
 
 func applySQLMigrations(db *gorm.DB) error {
-	return runSQLMigrations(db, metaMigrations.FS, ".")
+	if err := runSQLMigrations(db, metaMigrations.FS, "."); err != nil {
+		return err
+	}
+	return schema.PreparePostgresCatalogFeed(db, "meta")
 }
 
 func runSQLMigrations(db *gorm.DB, migrationFS fs.FS, dir string) error {

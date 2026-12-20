@@ -16,6 +16,213 @@ runner = importlib.import_module("scripts.test.iceberg-table-read-online")
 
 
 class IcebergHostedTest(unittest.TestCase):
+    def test_fixture_actions_do_not_export_preparer_or_warehouse_login_to_each_other(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
+            "ADDP_ONLINE_SECRET_DIR": folder, "ADDP_ONLINE_ICEBERG_AUTHORIZER_PASSWORD": "login",
+        }, clear=True), patch.object(runner.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as run:
+            runner.private("identity.env").write_text(
+                "export ADDP_ONLINE_TEST_USER_ACCESS_TOKEN='reader'\n"
+                "export ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN='issuer'\n"
+                "export ADDP_ONLINE_ICEBERG_REVIEWER_TOKEN='reviewer'\n"
+                "export ADDP_ONLINE_ICEBERG_APPLICANT_TOKEN='applicant'\n"
+                "export ADDP_ONLINE_ICEBERG_POLICY_TOKEN='policy'\n"
+            )
+            self.assertNotEqual(runner.private("identity.env").parent, runner.browser_directory())
+            self.assertEqual(runner.private("cutover.json").parent, runner.browser_directory())
+            for action in ("cleanup", "complete-binding -1", "issue-node unknown", "revoke; cleanup"):
+                self.assertFalse(runner.browser_action(action))
+            run.assert_not_called()
+            self.assertTrue(runner.browser_action("complete-binding 12"))
+            self.assertEqual(run.call_args.args[0][-2:], ["complete-binding", "12"])
+            self.assertEqual(run.call_args.kwargs["env"], {
+                "ADDP_ONLINE_SECRET_DIR": folder, "ADDP_ONLINE_TEST_USER_ACCESS_TOKEN": "reader",
+                "ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN": "issuer",
+            })
+
+    def test_field_protection_rejects_wrong_denial_or_masked_delivery(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, ADDP_ONLINE_SECRET_DIR=directory):
+            counter = runner.private("lease-count")
+            counter.touch()
+            def request(method, path, statuses):
+                with counter.open("ab") as file:
+                    file.write(b"1")
+                return SimpleNamespace(payload=payload, status=statuses[0])
+
+            user = SimpleNamespace(request=request)
+            denial = dict(error="review", error_code="security_protection_required")
+            for payload in (dict(denial, error_code="source_authorization_required"), dict(denial, data={"rows": []})):
+                with self.assertRaisesRegex(RuntimeError, "content-free Security denial"):
+                    runner.protected_preview(user, "locator")
+            payload = denial
+            self.assertEqual(runner.protected_preview(user, "locator")["leases"], 1)
+            expected = {"mobile": "mask", "telephone": "other mask"}
+            for rows in ([], [dict(expected, mobile="raw")], [dict(expected, telephone="mask", mobile="other mask")]):
+                payload = dict(preview_type="table", data=dict(columns=list(expected), rows=rows, has_more=False))
+                with self.assertRaisesRegex(RuntimeError, "unexpected protected Manager page"):
+                    runner.protected_preview(user, "locator", expected)
+            payload["data"]["rows"] = [expected]
+            self.assertEqual(runner.protected_preview(user, "locator", expected)["rows"], 1)
+
+    def test_develop_requires_both_refusals_and_no_storage_lease(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, ADDP_ONLINE_SECRET_DIR=directory):
+            counter = runner.private("lease-count")
+            counter.touch()
+            sample = {"duck": 8, "cluster": 17}
+            denial = dict(execution_id="exec", status="failed", error_details={
+                "diagnostic": dict(stage="preparation", reason="protection_operation_unsupported")})
+            calls = []
+
+            def execute(user, engine, locator, deadline, sql, language):
+                calls.append((engine, sql))
+                return history
+
+            def get(method, path, expected):
+                self.assertEqual((method, path, expected), ("GET", f"/api/v1/develop/executions/{history['execution_id']}/result", (200,)))
+                return SimpleNamespace(payload=current)
+
+            security = SimpleNamespace(DEVELOP=SimpleNamespace(develop_execution=execute))
+            user = SimpleNamespace(request=get)
+            history = current = denial
+            report = runner.probe_develop(security, user, sample)
+            self.assertEqual(calls, [(8, 'SELECT * FROM "IcebergLake"."science"."contacts" LIMIT 1'),
+                                     (17, 'SELECT * FROM `IcebergLake`.`science`.`contacts` LIMIT 1')])
+            self.assertEqual(set(report), {"duckdb", "spark"})
+            for wrong in (dict(denial, execution_id="other"), dict(denial, status="success"),
+                          dict(denial, metadata={"result": {}}), dict(denial, payload="13711112222"),
+                          dict(denial, error_details={"diagnostic": dict(stage="authorization", reason="permission_denied")})):
+                for history, current in ((wrong, denial), (denial, wrong)):
+                    with self.assertRaises(RuntimeError):
+                        runner.probe_develop(security, user, sample)
+            history = current = denial
+            def lease(*args):
+                counter.write_bytes(b"1")
+                return denial
+            security.DEVELOP.develop_execution = lease
+            with self.assertRaisesRegex(RuntimeError, "storage lease"):
+                runner.probe_develop(security, user, sample)
+
+    def test_direct_projection_requires_exact_columns_and_native_identities(self):
+        live = {"table_uuid": "table", "fields": {"phone": 1, "telephone": 2}}
+        for empty in (True, False):
+            names = ["other", "contact"] if empty else ["contact"]
+            rows = [] if empty else [{"contact": runner.FIELD_VALUES["phone"]}]
+            fields = [dict(name=name, iceberg=dict(table_uuid="table", field_id=2 if name == "other" else 1))
+                      for name in names]
+            data = dict(columns=names, fields=fields, rows_count=len(rows), summary=dict(preview_rows=rows))
+            def verify(value):
+                return runner.verify_direct_result(dict(execution_id="id", status="success", metadata={"result": value}),
+                                                   "id", live, empty)
+            self.assertEqual(verify(data)["rows"], len(rows))
+            for wrong in (dict(data, fields=fields[:-1]), dict(data, columns=["phone"]),
+                          dict(data, extra=runner.FIELD_VALUES["telephone"]),
+                          dict(data, summary={"preview_rows": [runner.FIELD_VALUES]})):
+                with self.assertRaises(RuntimeError):
+                    verify(wrong)
+            fields[0]["iceberg"]["field_id"] += 1
+            with self.assertRaises(RuntimeError):
+                verify(data)
+
+    def test_prior_execution_must_keep_audit_and_deny_delivery(self):
+        def get(method, path, expected):
+            result = path.endswith("/result")
+            self.assertEqual(expected, (403,) if result else (200,))
+            return SimpleNamespace(status=expected[0], payload=current if result else history)
+
+        user = SimpleNamespace(request=get)
+        baseline = {"duckdb": {"execution": "id"}}
+        audit = dict(execution_id="id", status="success")
+        refusal = dict(error_code="data_protection_required")
+        history, current = audit, refusal
+        report = runner.observe_prior_results(user, baseline)
+        self.assertEqual(report["duckdb"], {"history": dict(http=200, original_visible=False),
+                                           "current": dict(http=403, original_visible=False)})
+        for history, current in ((dict(audit, metadata={"result": {}}), refusal),
+                                 (dict(audit, execution_id="other"), refusal), (audit, audit),
+                                 (audit, dict(refusal, rows=[runner.FIELD_VALUES]))):
+            with self.assertRaises(RuntimeError):
+                runner.observe_prior_results(user, baseline)
+
+    def test_projection_rejection_is_not_an_arbitrary_gateway_failure(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, ADDP_ONLINE_SECRET_DIR=directory):
+            runner.private("lease-count").touch()
+            def post(method, path, expected, body):
+                return SimpleNamespace(status=422, payload=payload)
+            sample = {"duck": 8, "cluster": 17}
+            user = SimpleNamespace(request=post)
+            payload = {"error": "Iceberg queries currently support only a single table", "error_code": "iceberg_query_unsupported"}
+            self.assertEqual(len(runner.observe_field_projections(user, sample)), 2)
+            for bad in ({"error": "service unavailable", "error_code": "service_unavailable"}, dict(payload, execution_id="unexpected")):
+                def bad_post(method, path, expected, body, bad=bad):
+                    return SimpleNamespace(status=422, payload=bad)
+                user = SimpleNamespace(request=bad_post)
+                with self.assertRaises(RuntimeError):
+                    runner.observe_field_projections(user, sample)
+
+    def test_evolution_requires_the_expected_native_ids_and_snapshot(self):
+        base = dict(table_uuid="same", schema_id=1, snapshot_id="12", fields={"phone": 1, "telephone": 2})
+        rename = dict(base, schema_id=2, fields={"mobile": 1, "telephone": 2})
+        recreated = dict(rename, schema_id=4, snapshot_id="13", fields={"mobile": 3, "telephone": 2})
+        swap = dict(recreated, schema_id=7, fields={"telephone": 3, "mobile": 2})
+        with patch.object(runner, "write_iceberg_fixture"), patch.object(runner, "polaris_lifecycle"), \
+                patch.object(runner, "read") as read:
+            for phase, prior, live, bad in (
+                ("rename", base, rename, dict(rename, snapshot_id="14")),
+                ("recreate", rename, recreated, dict(recreated, fields=rename["fields"])),
+                ("swap", recreated, swap, dict(swap, fields=recreated["fields"])),
+            ):
+                read.return_value = live
+                self.assertEqual(runner.catalog_fields(phase, prior), live)
+                for read.return_value in (bad, dict(live, table_uuid="other")):
+                    with self.assertRaises(RuntimeError):
+                        runner.catalog_fields(phase, prior)
+
+    def test_field_revoke_uses_private_clients_and_requires_the_actual_recipient_denial(self):
+        target = {"engine_id": 7, "segments": [{"kind": "table", "name": "contacts"}]}
+        calls = []
+        def issuer(method, path, statuses, body):
+            calls.append((path, statuses))
+            return SimpleNamespace(payload={"request_id": "owned", "revoked_request_ids": revoked})
+
+        def applicant(method, path, statuses, body):
+            self.assertEqual(body, {"targets": [target]})
+            calls.append((path, statuses))
+            return SimpleNamespace(status=403)
+
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"ADDP_ONLINE_SECRET_DIR": directory}, clear=True):
+            runner.write(runner.FIELD_GRANT, dict(engine=7, request="owned", target=target))
+            clients = dict(admin=SimpleNamespace(request=issuer), consumer=SimpleNamespace(request=applicant))
+            revoked = ["other"]
+            with self.assertRaisesRegex(RuntimeError, "missing revocation receipt"):
+                runner.revoke(file=runner.FIELD_GRANT, **clients)
+            self.assertTrue(runner.private(runner.FIELD_GRANT).exists())
+            revoked = ["owned"]
+            self.assertEqual(runner.revoke(file=runner.FIELD_GRANT, **clients), 403)
+            self.assertFalse(runner.private(runner.FIELD_GRANT).exists())
+            self.assertEqual(calls, [("/api/v1/system/engines/7/access_grants/owned/revoke", (200,))] * 2 +
+                             [(runner.CHECK_PATH, (403,))])
+
+    def test_old_exception_must_be_superseded_while_unexpired(self):
+        future = runner.datetime.now(runner.timezone.utc) + runner.timedelta(minutes=5)
+        current = dict(assessment_revision=2, source_request_id="request", expires_at=future.isoformat())
+        grant = dict(assessment_id="assessment", effective_state="superseded", subject_id="11",
+                     consumer_owner="manager", action="preview", current=current)
+        reviewer = SimpleNamespace(request=lambda *args: SimpleNamespace(payload=grant))
+        args = (reviewer, "11", dict(id="assessment", current_revision=2), "request", "grant", future,
+                "superseded", ("manager", "preview"))
+        runner.verify_exception(*args)
+        grant.update(consumer_owner="develop", action="query")
+        with self.assertRaises(RuntimeError):
+            runner.verify_exception(*args)
+        args = (*args[:-1], ("develop", "query"))
+        runner.verify_exception(*args)
+        for grant["current"] in (dict(current, source_request_id="other"), dict(current, assessment_revision=3),
+                                 dict(current, expires_at="2000-01-01T00:00:00Z")):
+            with self.assertRaises(RuntimeError):
+                runner.verify_exception(*args)
+        grant.update(current=current, effective_state="active")
+        with self.assertRaises(RuntimeError):
+            runner.verify_exception(*args)
+
     def test_storage_preparation_records_the_launcher_project(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {
                 "ADDP_ONLINE_SECRET_DIR": directory, "POLARIS_TEST_URI": "http://127.0.0.1:8111",
@@ -207,10 +414,16 @@ class IcebergHostedTest(unittest.TestCase):
                                                                   "metadata_only": {"result": "passed"}}}))
 
             def browser(*args, **kwargs):
+                env = kwargs["env"]
+                self.assertNotIn("ADDP_ONLINE_SECRET_DIR", env)
+                self.assertNotIn("ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN", env)
+                self.assertTrue(Path(env["ADDP_ONLINE_FIXTURE_CONTROL"]).is_socket())
+                self.assertEqual(Path(env["ADDP_ONLINE_ICEBERG_BROWSER_DIR"]), runner.browser_directory())
                 print("1 passed")
 
             with patch.object(sys, "argv", ["runner", "browser"]), patch.object(os, "umask"), \
                     patch.object(runner.subprocess, "run", side_effect=browser), \
+                    patch.object(runner, "exercise_field_security", side_effect=lambda r: r.update(result="passed")), \
                     patch.object(spark, "application_snapshot", side_effect=[{}, {"completedapps": [app]}]), \
                     patch.object(sys, "stdout", new_callable=io.StringIO) as output:
                 runner.main()
@@ -219,6 +432,7 @@ class IcebergHostedTest(unittest.TestCase):
             self.assertEqual(report["spark"], {"rows": 41, "application_id": "baseline"})
             self.assertEqual(report["append"]["spark"], {"rows": 61, "application_id": "append"})
             self.assertEqual(report["node_grants"]["recursive"]["nested"]["spark"], {"rows": 1, "application_id": app["id"]})
+            self.assertEqual(report["field_security"], {"result": "passed", "via": "gateway"})
             self.assertEqual(report["parquet_scan"], {"iceberg_data_items": 1})
 
     def test_rustfs_requires_the_shared_snapshot_lifecycle_receipt(self):

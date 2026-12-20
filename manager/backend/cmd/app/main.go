@@ -199,6 +199,9 @@ func Run(parent context.Context) error {
 	}
 	defer searchService.Close()
 	protectionReadBoundary := managerprotection.NewReadBoundary(protectionStore, db, buildinfo.ProcessInstanceID())
+	projectionRunner := projectionstore.NewRunner(protectionStore, securityClient, systemServiceClient, 30*time.Second,
+		managerprotection.NewAcknowledgementBarrier(db, protectionReadBoundary, searchService))
+	protectionReadBoundary.SetTenantWaiter(projectionRunner.WaitForTenant)
 	dataProfileService := service.NewDataProfileService(dataProfileRepo, dataProfileExecutionRepo, dataProfileSampler, protectionStore)
 	dataProfileService.SetResultReadChecker(systemServiceClient)
 	dataProfileService.SetAuthorizationIssuer(commonClient.NewSystemExecutionAuthorizationClient(cfg.SystemServiceURL, nil))
@@ -550,8 +553,7 @@ func Run(parent context.Context) error {
 	go protectionReadBoundary.RecoverFinished(runtimeContext)
 	searchService.StartContentRecovery(runtimeContext)
 	uploadService.StartUploadRecovery(runtimeContext)
-	projectionstore.NewRunner(protectionStore, securityClient, systemServiceClient, 30*time.Second,
-		managerprotection.NewAcknowledgementBarrier(db, protectionReadBoundary, searchService)).Start(runtimeContext)
+	projectionRunner.Start(runtimeContext)
 	addr := ":" + cfg.Port
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {

@@ -2145,6 +2145,46 @@ definitions:
       workflow_engine_id:
         type: integer
     type: object
+  inference.ResolveProfileResponse:
+    properties:
+      deployment_id:
+        type: string
+      dimension:
+        type: integer
+      model_profile_id:
+        type: string
+      profile_version:
+        type: integer
+      schema_version:
+        type: string
+    type: object
+  inference.SemanticExecution:
+    properties:
+      attempt:
+        type: integer
+      authorization_id:
+        example: "0"
+        type: string
+      connection_version:
+        example: "0"
+        type: string
+      detection:
+        type: boolean
+      dispatch_sha256:
+        type: string
+      engine_id:
+        example: "0"
+        type: string
+      execution_id:
+        type: string
+      instance:
+        type: boolean
+      profile:
+        $ref: '#/definitions/inference.ResolveProfileResponse'
+      tenant_id:
+        example: "0"
+        type: string
+    type: object
   internal_api.ExecutionLogsResponse:
     properties:
       execution_id:
@@ -3179,10 +3219,9 @@ paths:
       x-addp-auth-mode: authenticated
   /executions:
     get:
-      description: 专业读取仅本人执行，当前租户成员身份和授权版本须匹配；query/workflow 要求 data_read.execute，script
-        要求 notebook.read。| Professional reads require own execution, matching current
-        membership and authorization version; query/workflow require data_read.execute
-        and script require notebook.read.
+      description: |-
+        Iceberg 查询列表仅保留执行记录。请通过详情读取经复核的预览。| Iceberg query entries omit result data. Use the detail endpoint for an authorized preview.
+        专业读取仅本人执行，当前租户成员身份和授权版本须匹配；query/workflow 要求 data_read.execute，script 要求 notebook.read。| Professional reads require own execution, matching current membership and authorization version; query/workflow require data_read.execute and script require notebook.read.
       parameters:
       - description: 页码 | Page number
         in: query
@@ -3298,7 +3337,9 @@ paths:
           schema:
             $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ToolApprovalErrorResponse'
         "422":
-          description: 来源关系不支持或类型不匹配 | Unsupported source relation or type mismatch
+          description: 来源关系不支持、类型不匹配或 Iceberg 查询语法超出单表直接字段范围 | Unsupported source
+            relation, type mismatch, or Iceberg syntax outside the single-table direct
+            projection boundary
           schema:
             $ref: '#/definitions/github_com_addp_develop_backend_internal_models.ErrorResponse'
         "502":
@@ -3325,6 +3366,7 @@ paths:
   /executions/{execution_id}:
     get:
       description: |-
+        Iceberg 查询的历史预览按当前用户复核表身份、读取授权和保护状态。无法交付时保留执行记录并省略 metadata.result。| Iceberg history previews recheck table identity, current user access and protection. The execution record remains visible without metadata.result if delivery is denied.
         专业读取仅本人执行，当前租户成员身份和授权版本须匹配；query/workflow 要求 data_read.execute，script 要求 notebook.read。| Professional reads require own execution, matching current membership and authorization version; query/workflow require data_read.execute and script require notebook.read.
         查询失败的 error_details.diagnostic 使用 schema_version=addp.execution-failure/v3、stage 和 reason 闭合码；可选 sql.object(kind/name) 与 sql.position(line/column) 仅含 Provider 确认的对象名及原查询位置，不返回原始错误正文。| Query failure error_details.diagnostic uses schema_version=addp.execution-failure/v3 and closed stage/reason codes; optional sql.object(kind/name) and sql.position(line/column) contain only provider-confirmed identifiers and original-source positions, without raw error text.
         工作流类型化参数错误使用同一受控诊断及operator上下文，仅含经冻结定义确认的节点序号、登记算子/参数和固定冲突字段；不回显原始Runtime错误。| Typed workflow input failures use the same controlled diagnostic with an operator context containing only a frozen-definition node index, registered operator/parameter and fixed conflicting field, without raw runtime errors.
@@ -3514,6 +3556,7 @@ paths:
   /executions/{execution_id}/result:
     get:
       description: |-
+        Iceberg 查询每次复核表身份、当前读取授权和保护状态。无法交付已完成结果时返回 403。| Iceberg queries recheck table identity, current read access and protection on each delivery. A blocked completed result returns 403.
         仅本人查询；原值仅从有界进程内暂存按当前授权返回。历史详情始终脱敏；暂存失效后需重新查询。| Own queries only. Plaintext is reauthorized from bounded process memory; history stays protected and expired delivery requires a new query.
         共享 SQL Runtime 的结果含真实输出 fields；bigint/decimal 单元格以精确字符串表示。| Shared SQL Runtime results include native output fields; bigint/decimal cells use exact strings.
         MySQL/PostGIS 几何单元格统一为 {wkt,srid}，保留原坐标、EMPTY 与 SQL NULL；脱敏文本不恢复几何。| MySQL/PostGIS geometry cells use {wkt,srid}, preserving coordinates, EMPTY and SQL NULL; masked text is never restored as geometry.
@@ -4809,6 +4852,55 @@ paths:
       x-addp-auth-mode: permission
       x-addp-required-permissions:
       - develop.catalog.read
+  /runtime/detection-executions/{execution_id}:
+    get:
+      description: 仅同租户 Inference 可回查当前工作流尝试及其冻结档案。 | Only same-tenant Inference may
+        check the current workflow attempt and pinned profile.
+      parameters:
+      - description: 执行 UUID | Execution UUID
+        in: path
+        name: execution_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/inference.SemanticExecution'
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "401":
+          description: Unauthorized
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "403":
+          description: Forbidden
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      security:
+      - BearerAuth: []
+      summary: 核验目标检测执行绑定 | Verify a live detection execution binding
+      tags:
+      - Execution authorization
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - develop.detection_execution.read
   /runtime/export-sessions/{id}/execution-source:
     post:
       consumes:
@@ -4988,6 +5080,55 @@ paths:
       x-addp-auth-mode: permission
       x-addp-required-permissions:
       - develop.production_receipt.read
+  /runtime/semantic-executions/{execution_id}:
+    get:
+      description: 仅同租户 Inference 可回查当前工作流尝试及其冻结档案。 | Only same-tenant Inference may
+        check the current workflow attempt and pinned profile.
+      parameters:
+      - description: 执行 UUID | Execution UUID
+        in: path
+        name: execution_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/inference.SemanticExecution'
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "401":
+          description: Unauthorized
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "403":
+          description: Forbidden
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      security:
+      - BearerAuth: []
+      summary: 核验语义分割执行绑定 | Verify a live semantic execution binding
+      tags:
+      - Execution authorization
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - develop.semantic_execution.read
   /settings/execution-policy:
     get:
       produces:

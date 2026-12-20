@@ -133,6 +133,7 @@ func TestTrinoSourceSelectorUsesApprovedAliasesAndCurrentSourceVersions(t *testi
 	pg.Version += 10 // A capabilities refresh does not change the approved connection.
 	mysql := makeDescriptor(12, "mysql", "Business MySQL", 4)
 	target := makeDescriptor(21, "trino", "Business Trino", 1)
+	target.Version++ // Refreshed coordinator capabilities, original deployment.
 	host, port, err := net.SplitHostPort(coordinator.Listener.Addr().String())
 	if err != nil {
 		t.Fatal(err)
@@ -173,6 +174,13 @@ func TestTrinoSourceSelectorUsesApprovedAliasesAndCurrentSourceVersions(t *testi
 	if !svc.IsApprovedQueryTarget(t.Context(), 7, &target) || svc.IsApprovedQueryTarget(t.Context(), 8, &target) {
 		t.Fatal("coordinator visibility ignored matching tenant deployment approval")
 	}
+	for _, versions := range [][2]int64{{0, 1}, {2, 0}, {2, 2}} {
+		target.Version, target.ConnectionVersion = versions[0], versions[1]
+		if svc.IsApprovedQueryTarget(t.Context(), 7, &target) {
+			t.Fatalf("accepted unapproved coordinator version=%d connection=%d", target.Version, target.ConnectionVersion)
+		}
+	}
+	target.Version, target.ConnectionVersion = 2, 1
 	selectSource, err := svc.SourceSelector(t.Context(), 7, target.ID)
 	if err != nil {
 		t.Fatal(err)

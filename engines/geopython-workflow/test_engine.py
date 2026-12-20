@@ -420,6 +420,27 @@ def test_geopython_workflow_preserves_publisher_conflict_code(tmp_path, monkeypa
     assert target.read_bytes() == b'original'
 
 
+def test_plain_dataframe_projection_keeps_finite_extremes_and_existing_rounding():
+    import json
+    import math
+    import sys
+    import pandas as pd
+    from workflow_engine import _project
+
+    high = sys.float_info.max
+    neighbour = math.nextafter(high, 0.)
+    frame = pd.DataFrame({1: [1 / 3, -neighbour, high],
+                          'value': pd.array([high, None, -high], dtype='Float64')}, index=[7, 7, 4])
+    original = frame.copy()
+    projected = json.loads(json.dumps(_project(frame), allow_nan=False))
+    assert projected['preview_rows'] == [
+        {'1': .333333333333333, 'value': high},
+        {'1': -neighbour, 'value': None},
+        {'1': high, 'value': -high},
+    ]
+    pd.testing.assert_frame_equal(frame, original, check_exact=True)
+
+
 def test_plain_dataframe_projection_preserves_int64_null_and_bounds_preview():
     import json
     import pandas as pd
@@ -472,8 +493,10 @@ def test_native_runtime_spawn_route_never_forks_loaded_gis(tmp_path, monkeypatch
     Transformer.from_crs(4326, 3857, always_xy=True).transform(112, 28)
     stop = threading.Event(); active = threading.Thread(target=stop.wait); active.start()
     calls = []
+    monkeypatch.setenv("GEOPYTHON_WORKFLOW_SERVICE_CLIENT_SECRET", "fixture")
     native_spawn = os.posix_spawn
     def spawn(*args, **kwargs):
+        assert "GEOPYTHON_WORKFLOW_SERVICE_CLIENT_SECRET" not in args[2]
         calls.append(args[0]); return native_spawn(*args, **kwargs)
     def forbidden(*args, **kwargs): raise AssertionError('unsafe fork attempted after GIS initialization')
     monkeypatch.setattr(os, 'posix_spawn', spawn)
@@ -519,12 +542,13 @@ def test_native_process_pipes_environment_cwd_and_descriptor_isolation(tmp_path,
     os.set_inheritable(leaked, True)
     request = 'stdin-private-secret:' + '数' * 600000
     payload = request if text else request.encode()
-    env = {'PATH':str(Path(sys.executable).parent), 'ONLY_CHILD':'isolated'}
+    env = {'PATH':str(Path(sys.executable).parent), 'ONLY_CHILD':'isolated', 'Mixed_Service_Client_Secret':'fixture'}
     monkeypatch.setenv('PARENT_ONLY_SECRET', 'must-not-leak')
     calls = []
     spawn = os.posix_spawn
     def observed(file, args, values, **kwargs):
         assert 'stdin-private-secret' not in repr(args)
+        assert not any(k.upper().endswith('_SERVICE_CLIENT_SECRET') for k in values)
         calls.append(args); return spawn(file, args, values, **kwargs)
     monkeypatch.setattr(os, 'posix_spawn', observed)
     script = '''
@@ -545,7 +569,7 @@ sys.stderr.write('e'*1000000)
         assert facts == {'cwd':str(tmp_path.resolve()), 'closed':True, 'only':'isolated', 'private':None, 'sha256':hashlib.sha256(request.encode()).hexdigest()}
         assert large == 'o' * 2000000
         assert result.stderr == ('e' * 1000000 if text else b'e' * 1000000)
-        assert len(calls) == 1 and env == {'PATH':str(Path(sys.executable).parent),'ONLY_CHILD':'isolated'}
+        assert len(calls) == 1 and env == {'PATH':str(Path(sys.executable).parent),'ONLY_CHILD':'isolated', 'Mixed_Service_Client_Secret':'fixture'}
     finally: os.close(leaked)
 
 

@@ -33,7 +33,7 @@ func (s *catalogResourceRepositoryStub) ListResources(_ context.Context, _ int64
 func TestCatalogResourceServiceListsOpaqueVersionedMetricChanges(t *testing.T) {
 	now := time.Now().UTC()
 	service := NewCatalogResourceService(&catalogResourceRepositoryStub{changes: []models.CatalogResourceChangeRow{{
-		ID: 42, TenantID: 7, SourceType: models.CatalogSourceTypeMetric, SourceIdentity: 9,
+		ID: 13, FeedSeq: 42, TenantID: 7, SourceType: models.CatalogSourceTypeMetric, SourceIdentity: 9,
 		Operation: "upsert", ResourceVersion: 3, Snapshot: models.JSONB{"name": "Order amount"}, ObservedAt: now,
 	}}})
 	result, err := service.ListChanges(context.Background(), 7, "", 200)
@@ -41,7 +41,7 @@ func TestCatalogResourceServiceListsOpaqueVersionedMetricChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	if result.SchemaVersion != models.CatalogResourceChangesSchemaVersion || result.NextCursor != "NDI" ||
-		len(result.Changes) != 1 || result.Changes[0].SourceVersion != "00000000000000000042" || result.Changes[0].SourceIdentity != "9" {
+		len(result.Changes) != 1 || result.Changes[0].ChangeID != "MTM" || result.Changes[0].SourceVersion != "00000000000000000042" || result.Changes[0].SourceIdentity != "9" {
 		t.Fatalf("result = %#v", result)
 	}
 }

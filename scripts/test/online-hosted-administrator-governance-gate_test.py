@@ -16,8 +16,10 @@ class HostedAdministratorGovernanceTest(unittest.TestCase):
         self.host.prepare_run_fixture()
         shutil.copy2(SCRIPT, self.host.repository/'scripts/test'/SCRIPT.name)
         self.host._executable('npm', '''#!/usr/bin/env bash
+            [ -z "${ADDP_ONLINE_TEST_USER_ACCESS_TOKEN+x}${ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN+x}" ] || exit 40
+            [ -z "${ADDP_ONLINE_SECRET_DIR+x}${POSTGRES_PASSWORD+x}${SYSTEM_SERVICE_CLIENT_SECRET+x}" ] || exit 41
             echo browser-prepare >> "$ADDP_TEST_GATE_TRACE"
-            [ "${ADDP_TEST_BROWSER_FAIL:-0}" != 1 ]
+            [ ! -e "${0%/*}/fail-install" ]
         ''')
         self.host._executable('make', '''#!/usr/bin/env bash
             echo "make:$*" >> "$ADDP_TEST_GATE_TRACE"
@@ -40,6 +42,7 @@ class HostedAdministratorGovernanceTest(unittest.TestCase):
                    ONLINE_SUITE_INPUT='platform-administrator-governance',
                    ADDP_ONLINE_ARTIFACT_DIR=str(self.host.artifacts), ADDP_ONLINE_SECRET_DIR=str(self.host.secrets),
                    ADDP_TEST_GATE_TRACE=str(self.host.trace), ADDP_TEST_BACKGROUND_PIDS=str(self.host.background_pids))
+        self.host.fail_install(overrides.pop('ADDP_TEST_BROWSER_FAIL', '0') == '1')
         env.update(overrides)
         return subprocess.run(['bash', 'scripts/test/'+SCRIPT.name]+(['--check-only'] if check else []),
                               cwd=self.host.repository, env=env, capture_output=True, text=True, timeout=20)

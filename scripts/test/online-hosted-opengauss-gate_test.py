@@ -14,7 +14,7 @@ POSTGRES_DOCKERFILE = SCRIPT.parents[1] / "infra/Dockerfile.postgres"
 
 
 class OnlineHostedOpenGaussGateTest(unittest.TestCase):
-    def setUp(self) -> None:
+    def create_workspace(self) -> None:
         self.temporary = tempfile.TemporaryDirectory(
             prefix="addp-online-hosted-opengauss-"
         )
@@ -25,7 +25,11 @@ class OnlineHostedOpenGaussGateTest(unittest.TestCase):
         self.secrets = self.root / "addp-online-secret-test"
         self.trace = self.root / "trace.log"
         self.background_pids = self.root / "background-pids"
+
+    def setUp(self) -> None:
+        self.create_workspace()
         (self.repository / "scripts/test").mkdir(parents=True)
+        shutil.copy2(SCRIPT.with_name("online_browser.py"), self.repository / "scripts/test")
         (self.repository / "scripts/lib").mkdir(parents=True)
         (self.repository / "scripts/infra").mkdir(parents=True)
         self.bin.mkdir()
@@ -115,8 +119,18 @@ class OnlineHostedOpenGaussGateTest(unittest.TestCase):
                     pass
         self.temporary.cleanup()
 
+    def fail_install(self, fail):
+        marker = self.bin / "fail-install"
+        if fail:
+            marker.touch()
+        else:
+            marker.unlink(missing_ok=True)
+
     def _executable(self, name: str, content: str) -> None:
         path = self.bin / name
+        if name == "npm":
+            # npm sees no harness controls. Keep its trace and failure marker local.
+            content = content.replace('$ADDP_TEST_GATE_TRACE', str(self.trace))
         path.write_text(textwrap.dedent(content).lstrip(), encoding="utf-8")
         path.chmod(0o755)
 
@@ -197,6 +211,10 @@ class OnlineHostedOpenGaussGateTest(unittest.TestCase):
         self._write_repository_script("scripts/infra/ports.sh", """
             addp_infra_verify_container() { [ "$1:$2" = postgres:addp-postgres ] && [ "${ADDP_TEST_FOREIGN_DATABASE:-0}" = 0 ]; }
             addp_infra_mapped_port() { [ "$1:$2" = addp-postgres:5432 ] && echo 25432; }
+            addp_infra_read_actual_ports() {
+              [ "${ADDP_INFRA_PORT_SCOPE:-}" = core ] || return 1
+              export POSTGRES_PORT=25432 MEILISEARCH_URL=http://127.0.0.1:27700
+            }
         """)
         self._write_repository_script("scripts/dev/lifecycle-lock.sh", """
             addp_prepare_python_backend() {

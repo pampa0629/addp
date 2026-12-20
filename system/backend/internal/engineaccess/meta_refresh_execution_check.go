@@ -62,8 +62,19 @@ func (s *Service) checkMetaRefreshExecution(ctx context.Context, actor Actor, re
 		}
 		var saved struct {
 			RefreshScope *shared.MetadataRefreshScope `json:"refresh_scope"`
+			Source       string                       `json:"source"`
 		}
 		if json.Unmarshal([]byte(run.ExecutionConfig), &saved) != nil || !reflect.DeepEqual(saved.RefreshScope, scope) {
+			return commonapi.ErrForbidden
+		}
+		// Console registration submits an engine scan, never a Grant-based node or item refresh.
+		switch run.Source {
+		case execution.ModuleMeta, execution.ModuleManager:
+		case execution.ModuleConsole:
+			if saved.Source != run.Source || scope.Query.Kind != "engine" {
+				return commonapi.ErrForbidden
+			}
+		default:
 			return commonapi.ErrForbidden
 		}
 		var metadata map[string]json.RawMessage
@@ -81,7 +92,7 @@ func (s *Service) checkMetaRefreshExecution(ctx context.Context, actor Actor, re
 			}
 			if origin.check(now) != nil || run.ActorPrincipalID == nil || *run.ActorPrincipalID != source.PrincipalID ||
 				run.ActorTenantMembershipID == nil || *run.ActorTenantMembershipID != source.MembershipID || run.IssuedAuthorizationVersion == nil || *run.IssuedAuthorizationVersion != source.AuthorizationVersion ||
-				run.SourceTaskID != nil || run.ParentExecutionID != nil || run.TriggerType != "manual" || (run.Source != "meta" && run.Source != "manager") ||
+				run.SourceTaskID != nil || run.ParentExecutionID != nil || run.TriggerType != "manual" ||
 				cancelled || digest != request.ExecutionPlanDigest || run.Status != execution.ExecutionStatusRunning || run.Attempt != request.Attempt ||
 				subtle.ConstantTimeCompare([]byte(run.LeaseToken), []byte(request.LeaseToken)) != 1 || run.LeaseExpiresAt == nil || !run.LeaseExpiresAt.After(now) {
 				return commonapi.ErrForbidden

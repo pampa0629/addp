@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -646,6 +647,44 @@ func TestListModuleTasksReturnsServiceUnavailableForOfflineProvider(t *testing.T
 	if !strings.Contains(rec.Body.String(), `"error_code":"task_provider_unavailable"`) ||
 		!strings.Contains(rec.Body.String(), `"error_type":"transient"`) {
 		t.Fatalf("body = %s, want stable transient error", rec.Body.String())
+	}
+}
+
+func TestListModuleTasksRefreshesOnlyCurrentTenant(t *testing.T) {
+	var issued, reads atomic.Int32
+	owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/system/oauth/token" && r.Method == "POST" {
+			if r.PostFormValue("tenant_id") != "7" {
+				t.Error("wrong token tenant")
+			}
+			fmt.Fprintf(w, `{"access_token":"addp_at_7_%d","token_type":"Bearer","expires_in":300}`, issued.Add(1))
+			return
+		}
+		n := reads.Add(1)
+		if r.Method != "GET" || r.URL.RequestURI() != "/api/v1/meta/task-provider/tasks?page=2&page_size=100&task_type=scan" || r.Header.Get("Authorization") != fmt.Sprintf("Bearer addp_at_7_%d", n) {
+			t.Error("changed list request or tenant credential")
+		}
+		if n == 1 {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		fmt.Fprint(w, `{"items":[],"total":0,"page":2,"page_size":100}`)
+	}))
+	defer owner.Close()
+	system := newTaskProviderSystemServer(t, "meta", owner.URL)
+	defer system.Close()
+	source, err := commonClient.NewOAuthServiceTokenSource(owner.URL, "addp-orchestrator", strings.Repeat("x", 32), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := &OrchestrationHandler{taskProviderResolver: newTaskProviderResolverForAPITest(system), httpClient: owner.Client(), serviceTokens: source}
+	router := gin.New()
+	router.Use(testTenantAuthorizationContext(7, 9))
+	router.GET("/tasks", handler.ListModuleTasks)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/tasks?module_name=meta&task_type=scan&page=2&tenant_id=999", nil))
+	if rec.Code != http.StatusOK || issued.Load() != 2 || reads.Load() != 2 {
+		t.Fatalf("status=%d issues=%d reads=%d", rec.Code, issued.Load(), reads.Load())
 	}
 }
 

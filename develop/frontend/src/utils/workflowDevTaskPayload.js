@@ -100,6 +100,7 @@ export const buildWorkflowDevTaskPayload = ({
   workflowEngineId,
   sparkRuntimeId = null,
   requiresSparkRuntime = false,
+  timeout,
   includeDevType = true
 }) => {
   const payload = {
@@ -115,6 +116,7 @@ export const buildWorkflowDevTaskPayload = ({
     content: buildWorkflowContent({ workflow, inputs })
   }
 
+  if (timeout !== undefined) payload.timeout = timeout
   if (includeDevType) {
     payload.dev_type = 'workflow'
   }

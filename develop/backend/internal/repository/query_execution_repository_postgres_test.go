@@ -76,6 +76,9 @@ func TestQueryExecutionEventsAgainstPostgres(t *testing.T) {
 		if err := db.AutoMigrate(&models.DevTaskRevision{}, &models.TaskRelease{}); err != nil {
 			t.Fatal(err)
 		}
+		if err := commonExecution.EnsureReleaseStore(db); err != nil {
+			t.Fatal(err)
+		}
 		checkRevisionStorage(t, db)
 	})
 	t.Run("latest task includes pending and running", func(t *testing.T) { runLatestTaskExecutionCases(t, database(t)) })

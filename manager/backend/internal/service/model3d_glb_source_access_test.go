@@ -5,13 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/addp/common/authorization/authtest"
 	commonClient "github.com/addp/common/client"
 	"github.com/addp/common/engine/plugin"
 	commonExecution "github.com/addp/common/execution"
@@ -50,7 +50,7 @@ func TestGLBSourceAccessUsesOfficialSDKForEachExactReadAndCheckpoint(t *testing.
 	var calls atomic.Int64
 	var status atomic.Int32
 	status.Store(http.StatusOK)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := authtest.NewExecutionServiceServer(t, "7", "addp-manager", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		call := calls.Add(1)
 		if r.Method != "POST" || r.URL.Path != "/api/v1/system/execution-authorizations/51/manager-model3d-glb-accesses" || r.Header.Get("Authorization") != "Bearer addp_at_current_manager_service" || r.Header.Get("Cookie") != "" || r.Header.Get("X-Tenant-ID") != "" {
 			t.Error("incorrect fixed consumption protocol")
@@ -69,7 +69,7 @@ func TestGLBSourceAccessUsesOfficialSDKForEachExactReadAndCheckpoint(t *testing.
 		responseEngine := *engine
 		responseEngine.ConnectionInfo = commonModels.ConnectionInfo{"host": "fixture.invalid", "observation": call}
 		_ = json.NewEncoder(w).Encode(commonClient.ManagerFileAccessObservation{ObservedAt: time.Now().UTC(), Engine: &responseEngine})
-	}))
+	}), "addp_at_current_manager_service")
 	t.Cleanup(server.Close)
 	tokens := &profileServiceTokenForTest{}
 	client := commonClient.NewSystemServiceClient(server.URL, tokens, server.Client())

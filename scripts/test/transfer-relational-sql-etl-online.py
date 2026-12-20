@@ -25,6 +25,10 @@ import uuid
 from pathlib import Path
 from typing import Mapping
 
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from scripts.test import online_browser
+
 
 SUPPORT_PATH = Path(__file__).with_name("security-transfer-protection-online.py")
 SUPPORT_SPEC = importlib.util.spec_from_file_location("transfer_sql_etl_support", SUPPORT_PATH)
@@ -187,10 +191,7 @@ def run_delimited_headers(client, initializer, repository, identity, target_engi
     artifact_dir = Path(required_environment("ADDP_ONLINE_ARTIFACT_DIR"))
     report_path = artifact_dir / "transfer-delimited-headers-browser.json"
     report_path.unlink(missing_ok=True)
-    browser_env = dict(os.environ, ADDP_ONLINE_TRANSFER_HEADER_FAILURES=json.dumps(proof["cases"]))
-    for variable in ("ADDP_ONLINE_TEST_USER_ACCESS_TOKEN", "ADDP_ONLINE_TRANSFER_CHECK_USER_ACCESS_TOKEN",
-                     "ADDP_ONLINE_IMPORT_OUTSIDER_ACCESS_TOKEN"):
-        browser_env.pop(variable, None)
+    browser_env = dict(online_browser.browser_env(os.environ, *online_browser.USER_LOGIN), ADDP_ONLINE_TRANSFER_HEADER_FAILURES=json.dumps(proof["cases"]))
     result = subprocess.run(
         ["npm", "exec", "--", "playwright", "test", "--config=playwright.online.config.js",
          "e2e/online/transfer-relational-sql-etl.spec.js", "--grep", "browser verifies CSV and TSV header failure details$"],
@@ -884,7 +885,8 @@ def run_object_upload(client, initializer, repository, identity, timeout):
     report_path.unlink(missing_ok=True)
     response = subprocess.run(["npm", "exec", "--", "playwright", "test", "--config=playwright.online.config.js",
         "e2e/online/transfer-relational-sql-etl.spec.js", "--grep", "Manager object upload submits its actual automatic Meta scan$"],
-        cwd=repository / "console/frontend", capture_output=True, text=True)
+        cwd=repository / "console/frontend", env=online_browser.browser_env(os.environ, "ADDP_ONLINE_TEST_USER_ACCESS_TOKEN"),
+        capture_output=True, text=True)
     if response.returncode:
         raise SuiteError("Manager public object upload API failed")
     report = _object(json.loads(report_path.read_text()), "object upload API proof")
@@ -938,7 +940,7 @@ def run_manager_import_browser(engine_id, identity, owned_ids, proof=None):
         (artifact_dir / "manager-import-points.zip").write_bytes(import_shapefile_zip())
     else:
         arguments.update({"transfer_task_id": proof["transfer_task_id"], "rejected_execution_id": proof["rejected_execution_id"]})
-    environment = dict(os.environ)
+    environment = online_browser.browser_env(os.environ, *online_browser.USER_API, "ADDP_ONLINE_TEST_ENGINE_NAME")
     environment.update({"ADDP_ONLINE_REPOSITORY": str(repository), "ADDP_ONLINE_TEST_ENGINE_ID": str(engine_id),
                         "ADDP_ONLINE_MANAGER_IMPORT_BROWSER": json.dumps(arguments)})
     try:
@@ -1914,9 +1916,10 @@ def mongodb_source_access(initializer, client, tenant_id, engine_id, timeout):
     target = grants.target(engine_id, namespace, collection, "collection")
     route = "/api/v1/meta/items/by-catalog-path?" + urllib.parse.urlencode({
         "engine_id": engine_id, "catalog_path": MONGODB_SOURCE})
-    proof = {"schema_version": "addp.mongodb-source-access/v2", "run_id": required_environment("ADDP_ONLINE_TEST_RUN_ID"),
+    proof = {"schema_version": "addp.mongodb-source-access/v3", "run_id": required_environment("ADDP_ONLINE_TEST_RUN_ID"),
              "source_engine_id": engine_id, "result": "incomplete", "grant_request_ids": []}
     state = {"proof": proof, "grants": grants}
+    preview_route = None
     scenario_failed = False
     artifact = Path(required_environment("ADDP_ONLINE_ARTIFACT_DIR")) / "mongodb-source-access.json"
     try:
@@ -1924,18 +1927,30 @@ def mongodb_source_access(initializer, client, tenant_id, engine_id, timeout):
                              targets=[f"addp://engine/{engine_id}/path/{namespace}/{collection}?type=collection"])
         proof["scan_execution_id"] = scan
         facts = REGISTRATION.read_exact_record_authorization_facts(initializer, target)
+        scanned = read_scanned_fixture_item(tenant_id, engine_id, scan, MONGODB_SOURCE)
+        if scanned.get("fingerprint") != facts["item_fingerprint"]:
+            raise SuiteError("MongoDB scan and authorization facts differ")
+        preview_route = fixture_table_preview_route(SUPPORT.build_item_locator(engine_id, scanned))
+        client.request("GET", preview_route, (403,))
+        proof["preview_denied_before_grant"] = True
         client.request("GET", route, (404,))
         proof["hidden_before_grant"] = True
         receipt = grants.grant(engine_id, namespace, collection, "collection")
         proof["grant_request_ids"] = [str(uuid.UUID(receipt["request_id"]))]
         source = _object(client.request("GET", route, (200,)).payload, "MongoDB source DataItem")
-        if (source.get("engine_id") != engine_id or source.get("full_name") != MONGODB_SOURCE
+        if (source.get("id") != scanned["id"] or source.get("engine_id") != engine_id or source.get("full_name") != MONGODB_SOURCE
                 or source.get("item_type") != "collection"
                 or source.get("fingerprint") != facts["item_fingerprint"]
                 or source.get("fingerprint") != receipt["item_fingerprint"]):
             raise SuiteError("MongoDB source Grant and visible DataItem identity differ")
         positive_int(source.get("id"), "MongoDB source item id")
-        proof.update(source_item_id=source["id"], visible_after_grant=True)
+        preview = _object(client.request("GET", preview_route, (200,)).payload, "MongoDB collection preview")
+        rows = _array(_object(preview.get("data"), "MongoDB preview data").get("rows"), "MongoDB preview rows")
+        expected = {"activity-1": "active", "activity-2": "inactive", "activity-3": "active"}
+        if (preview.get("preview_type") != "table" or len(rows) != len(expected)
+                or {_object(row, "MongoDB document").get("_id"): row.get("status") for row in rows} != expected):
+            raise SuiteError("MongoDB Manager preview differs from the three fixture documents")
+        proof.update(source_item_id=source["id"], visible_after_grant=True, preview_rows_verified=len(rows))
         state.update(source=source, scan_execution_id=scan)
         artifact.write_text(json.dumps(proof, sort_keys=True) + "\n")
         yield state
@@ -1963,6 +1978,9 @@ def mongodb_source_access(initializer, client, tenant_id, engine_id, timeout):
             proof["hidden_after_revoke"] = True
             client.request("POST", "/api/v1/system/engine-access/read-observations/current-source", (403,), {"targets": [target]})
             proof["source_read_denied_after_revoke"] = True
+            if preview_route:
+                client.request("GET", preview_route, (403,))
+                proof["preview_denied_after_revoke"] = True
             transfer = state.get("transfer")
             if transfer is not None:
                 identifiers = transfer.get("execution_ids")
@@ -2001,6 +2019,8 @@ def fixture_table_preview_route(locator):
 def read_scanned_fixture_item(tenant_id, engine_id, scan_id, name, *, execution_id=None):
     if name in (MONGODB_TARGET, DIM_TARGET, DWD_TARGET):
         full_name, kind = "public." + name, "table"
+    elif name == MONGODB_SOURCE:
+        full_name, kind = MONGODB_SOURCE, "collection"
     elif name == "addp-demo/tables-other/node-future.parquet":
         full_name, kind = name, "object"
     else:
@@ -2723,7 +2743,8 @@ def run_browser(repository: Path, environment: Mapping[str, str], expected_task_
     artifact_dir = Path(required_environment("ADDP_ONLINE_ARTIFACT_DIR"))
     report_path = artifact_dir / "transfer-relational-sql-etl-browser.json"
     report_path.unlink(missing_ok=True)
-    browser_environment = dict(environment)
+    browser_environment = online_browser.browser_env(environment, *online_browser.USER_API,
+        "ADDP_ONLINE_TEST_ENGINE_ID", "ADDP_ONLINE_TEST_ENGINE_NAME", "ADDP_ONLINE_TRANSFER_CHECK_USER_USERNAME", "ADDP_ONLINE_TRANSFER_CHECK_USER_PASSWORD")
     browser_environment.update(
         {
             "ADDP_ONLINE_REPOSITORY": str(repository),

@@ -96,7 +96,7 @@ async function fixture(page, { allowed = permissions, conflict = false, denied =
     if (path.endsWith('/authorization-nodes/query')) {
       reads.push(request.url())
       const query=request.postDataJSON(), root={version:'catalog.path/v1',engine_id:2,segments:[{term:'server',kind:'server',name:''}]}
-      if (sourceType === 'elasticsearch') return reply({parent:{tenant_id:2,target:query.target,exists:true},nodes:[],total:0,page:query.page,page_size:query.page_size})
+      if (['kafka', 'elasticsearch'].includes(sourceType) || sourceType === 'redis') return reply({parent:{tenant_id:2,target:query.target,exists:true},nodes:[],total:0,page:query.page,page_size:query.page_size})
       if (sourceType === 'iceberg_rest') {
         const depth = query.target.segments.length
         const child = rows[0].ancestors[depth]
@@ -208,8 +208,11 @@ async function fixture(page, { allowed = permissions, conflict = false, denied =
       }).map(({ engine_id, item_fingerprint, name, full_name, item_type, ancestors }) => ({ engine_id, item_fingerprint, name, full_name, item_type, ancestors }))
       return reply({ data: data.slice((page-1)*size,page*size), total:data.length,page,page_size:size,total_pages:Math.ceil(data.length/size) })
     }
-    const engine = { id: '2', name: collection ? '授权验证 MongoDB' : '授权验证 PostgreSQL', engine_type: ftp ? sourceType : collection ? 'mongodb' : ['gaussdb','highgo','mysql','tidb','oceanbase','mongodb'].includes(sourceType) ? sourceType : 'postgresql', node_grant_root: ftp ? modelRoot : rootPath, engine_origin: 'general', lifecycle_state: 'active', connection_status: 'online', is_builtin: false, capabilities: { schema_version: 'engine.capabilities/v1', storage: {} } }
-    if (sourceType === 'elasticsearch') Object.assign(engine, {engine_type:sourceType, node_grant_root:minioRootPath})
+    const engine = { id: '2', name: collection ? '授权验证 MongoDB' : '授权验证 PostgreSQL', engine_type: ftp ? sourceType : collection ? 'mongodb' : ['gaussdb','highgo','mysql','tidb','oceanbase','mongodb','redis'].includes(sourceType) ? sourceType : 'postgresql', node_grant_root: ftp ? modelRoot : rootPath, engine_origin: 'general', lifecycle_state: 'active', connection_status: 'online', is_builtin: false, capabilities: { schema_version: 'engine.capabilities/v1', storage: {} } }
+    if (sourceType === 'redis') engine.capabilities.storage.catalog_model = {
+      path_version: 'catalog.path/v1', root_term: 'server', levels: [{ term: 'keyspace', role: 'leaf', kinds: ['keyspace'] }]
+    }
+    if (['kafka', 'elasticsearch'].includes(sourceType)) Object.assign(engine, {engine_type:sourceType, node_grant_root:minioRootPath})
     if (sourceType === 'iceberg_rest') {
       Object.assign(engine, { engine_type: sourceType, name: 'Polaris' })
     }
@@ -1712,9 +1715,9 @@ for (const sourceType of ['postgresql','nfs','minio']) test(`${sourceType} engin
 })
 
 
-for (const [sourceType, root] of [['postgresql', rootPath], ['gaussdb', rootPath], ['highgo', rootPath], ['mysql', rootPath], ['tidb', rootPath], ['oceanbase', rootPath], ['mongodb', rootPath], ['nfs', ftpRootPath], ['ftp', ftpRootPath], ['hdfs', ftpRootPath], ['elasticsearch', minioRootPath], ['minio', minioRootPath], ['rustfs', minioRootPath]]) {
+for (const [sourceType, root] of [['postgresql', rootPath], ['gaussdb', rootPath], ['highgo', rootPath], ['mysql', rootPath], ['tidb', rootPath], ['oceanbase', rootPath], ['mongodb', rootPath], ['nfs', ftpRootPath], ['ftp', ftpRootPath], ['hdfs', ftpRootPath], ['redis', rootPath], ['kafka', minioRootPath], ['elasticsearch', minioRootPath], ['minio', minioRootPath], ['rustfs', minioRootPath]]) {
   for (const [action, label] of [['metadata_read','仅查看元数据'],['read','读取数据（含元数据）']]) test(`entire engine issues one recursive ${action} node Grant for ${sourceType}`, async ({ page }) => {
-    const { reads, writes } = await fixture(page, { allowed: grantPermissions, sourceType, ftp: ['postgresql','gaussdb','highgo','mysql','tidb','oceanbase','mongodb'].includes(sourceType) ? '' : 'gpkg' })
+    const { reads, writes } = await fixture(page, { allowed: grantPermissions, sourceType, ftp: ['postgresql','gaussdb','highgo','mysql','tidb','oceanbase','mongodb','redis'].includes(sourceType) ? '' : 'gpkg' })
     await page.goto('/engines/2?tab=data-authorization')
     await openNewAuthorization(page)
     await resourceOption(page.getByTestId('approval-resource-tree'), '授权验证 PostgreSQL').click()
@@ -1866,18 +1869,18 @@ test('NFS create issues only a time-bound personal direct directory Grant', asyn
 })
 
 for (const [action, label, digest] of [['read', '读取数据（含元数据）', 'd'], ['metadata_read', '仅查看元数据', 'c']]) {
-  test(`Elasticsearch dotted index issues the confirmed ${action} boundary`, async ({ page }) => {
-    const name = 'orders.v1', fingerprint = createHash('sha256').update('2:' + name).digest('hex')
-    const target = { ...minioRootPath, segments: [...minioRootPath.segments, {term:'index',kind:'index',name}] }
-    const {writes} = await fixture(page, {allowed:grantPermissions, sourceType:'elasticsearch', identityRows:[
-      {engine_id:'2',item_type:'index',name,full_name:name,item_fingerprint:fingerprint,ancestors:[{id:'1',name:'',node_type:'service'}]}
+  test(`Redis keyspace issues the confirmed ${action} boundary`, async ({ page }) => {
+    const name = 'keyspace', fingerprint = createHash('sha256').update('2:' + name).digest('hex')
+    const target = { ...rootPath, segments: [...rootPath.segments, {term:'keyspace',kind:'keyspace',name}] }
+    const {writes} = await fixture(page, {allowed:grantPermissions, sourceType:'redis', identityRows:[
+      {engine_id:'2',item_type:'keyspace',name,full_name:name,item_fingerprint:fingerprint,ancestors:[{id:'1',name:'',node_type:'server'}]}
     ]})
     await page.route('**/authorization-facts', async route => {
       expect(new URL(route.request().url()).pathname.split('/').at(-2)).toBe(fingerprint)
-      await route.fulfill({ json: {schema_version:'meta.data_item_authorization_facts/v1', engine_id:2, item_type:'index',
+      await route.fulfill({ json: {schema_version:'meta.data_item_authorization_facts/v1', engine_id:2, item_type:'keyspace',
         full_name:name,item_fingerprint:fingerprint,basis_state:'complete',boundary_hash:'c'.repeat(64),
-        boundary:{layout:'single',metadata_target:{target,layout:'single',data_type:'table',format:'',composition_digest:'a'.repeat(64)}},
-        index_read:{item_fingerprint:fingerprint,boundary_hash:'d'.repeat(64),native_target:target}} })
+        boundary:{layout:'single',metadata_target:{target,layout:'single',data_type:'key_value',format:'',composition_digest:'a'.repeat(64)}},
+        keyspace_read:{item_fingerprint:fingerprint,boundary_hash:'d'.repeat(64),native_target:target}} })
     })
     await page.goto('/engines/2?tab=data-authorization')
     await openNewAuthorization(page)
@@ -1889,6 +1892,31 @@ for (const [action, label, digest] of [['read', '读取数据（含元数据）'
     expect(writes[0].body).toMatchObject({catalog_path:target,item_fingerprint:fingerprint,action,expected_boundary_hash:digest.repeat(64)})
     expect(writes[0].body.node_recursive).toBeUndefined()
   })
+  for (const [sourceType, term, dataType] of [['elasticsearch', 'index', 'table'], ['kafka', 'topic', 'unknown']]) {
+    test(`${sourceType} dotted ${term} issues the confirmed ${action} boundary`, async ({ page }) => {
+      const name = 'orders.v1', fingerprint = createHash('sha256').update('2:' + name).digest('hex')
+      const target = { ...minioRootPath, segments: [...minioRootPath.segments, {term,kind:term,name}] }
+      const {writes} = await fixture(page, {allowed:grantPermissions, sourceType, identityRows:[
+        {engine_id:'2',item_type:term,name,full_name:name,item_fingerprint:fingerprint,ancestors:[{id:'1',name:'',node_type:'service'}]}
+      ]})
+      await page.route('**/authorization-facts', async route => {
+        expect(new URL(route.request().url()).pathname.split('/').at(-2)).toBe(fingerprint)
+        await route.fulfill({ json: {schema_version:'meta.data_item_authorization_facts/v1', engine_id:2, item_type:term,
+          full_name:name,item_fingerprint:fingerprint,basis_state:'complete',boundary_hash:'c'.repeat(64),
+          boundary:{layout:'single',metadata_target:{target,layout:'single',data_type:dataType,format:'',composition_digest:'a'.repeat(64)}},
+          [term + '_read']:{item_fingerprint:fingerprint,boundary_hash:'d'.repeat(64),native_target:target}} })
+      })
+      await page.goto('/engines/2?tab=data-authorization')
+      await openNewAuthorization(page)
+      await resourceOption(page.getByTestId('approval-resource-tree'),name).click()
+      await expect(page.getByTestId('approval-basis-status')).toContainText('基础识别完整')
+      await grantDraft(page,label)
+      await confirmGrant(page)
+      expect(writes).toHaveLength(1)
+      expect(writes[0].body).toMatchObject({catalog_path:target,item_fingerprint:fingerprint,action,expected_boundary_hash:digest.repeat(64)})
+      expect(writes[0].body.node_recursive).toBeUndefined()
+    })
+  }
   test(`HDFS exact file uses the confirmed ${action} boundary`, async ({ page }) => {
     const { writes } = await fixture(page, { allowed: grantPermissions, ftp: 'csv', sourceType: 'hdfs', metadataOnly: true })
     await selectFTPModel(page, 'csv')

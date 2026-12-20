@@ -2,41 +2,62 @@
 
 import itertools
 import math
+from fractions import Fraction
 
 import numpy as np
 from osgeo import gdal
 
 from .base import OperatorCategory, OperatorMetadata, OperatorParam, OperatorType, OutputPort, register_operator
-from .raster_compute import _band, _blocks, _open
+from .raster_compute import _band, _blocks, _dyadic_units, _open, _sqrt_fraction
 
 
-def _relative_values(values, anchor, scale):
-    """Preserve small differences, dividing before subtraction only on overflow."""
-    with np.errstate(over='ignore', invalid='ignore', under='ignore'):
-        differences = values - anchor
-        overflow = ~np.isfinite(differences)
-        differences /= scale
-        if overflow.any():
-            differences[overflow] = values[overflow] / scale - anchor / scale
-    return differences
+def _exact_band(values, limit):
+    """Integer units and binary scale for one band's common valid pixels."""
+    integral = np.issubdtype(values.dtype, np.integer)
+    if (max(abs(values.min().item()), abs(values.max().item())) <= limit
+            and (integral or np.equal(values, np.trunc(values)).all())):
+        return values.astype(np.int64, copy=False), 0
+    if integral:
+        return values.astype(object), 0
+    return _dyadic_units(values.astype(np.float64, copy=False))
 
 
-def _finite(value, name):
-    value = float(value)
-    if not math.isfinite(value):
-        raise ValueError(f'OIF {name} is not representable as a finite Float64 value')
-    return value
+def _joint_moments(dataset, bands):
+    """Accumulate exact sums/products on one common domain, including constants."""
+    size = len(bands)
+    totals = [Fraction(0)] * size
+    products = [[Fraction(0)] * size for _ in bands]
+    count = 0
+    batch = 8192
+    for _, _, arrays, masks in _blocks(dataset, bands, native=True):
+        common = np.logical_and.reduce(masks)
+        n = int(common.sum())
+        if not n:
+            continue
+        count += n
+        # Bound every partial dot product before using the Int64 path. Limit
+        # temporary arbitrary-precision vectors for wide exponents / 16 bands.
+        selected = [a[common] for a in arrays]
+        for start in range(0, n, batch):
+            limit = math.isqrt((2**63 - 1) // min(batch, n - start))
+            vectors = [_exact_band(a[start:start + batch], limit) for a in selected]
+            for i, (left, shift) in enumerate(vectors):
+                totals[i] += Fraction(int(left.sum()), 1 << shift)
+                for j in range(i, size):
+                    right, other_shift = vectors[j]
+                    products[i][j] += Fraction(int(left @ right), 1 << (shift + other_shift))
+    if count < 2:
+        raise ValueError('OIF requires at least two common valid pixels')
+    # n² times the population covariance. The common factor cancels in r.
+    for i in range(size):
+        for j in range(i, size):
+            products[i][j] = count * products[i][j] - totals[i] * totals[j]
+    return count, totals, products
 
 
 def _score(standard_deviations, correlation_sum):
-    # Scale the sum and use exponents so neither sum(stddev) nor an intermediate
-    # division overflows when the final score is representable.
-    scale = max(standard_deviations)
-    numerator = math.fsum(value / scale for value in standard_deviations)
-    mantissa, exponent = math.frexp(scale)
-    divisor, divisor_exponent = math.frexp(correlation_sum)
     try:
-        return _finite(math.ldexp(mantissa * numerator / divisor, exponent - divisor_exponent), 'score')
+        return float(sum(map(Fraction, standard_deviations)) / correlation_sum)
     except OverflowError as exc:
         raise ValueError('OIF score is not representable as a finite Float64 value') from exc
 
@@ -59,77 +80,17 @@ def raster_recommend_band_combination(input_raster, bands):
             raise ValueError('OIF complex alpha is not supported')
 
     size = len(bands)
-    count = 0
-    minima = np.full(size, np.inf)
-    maxima = np.full(size, -np.inf)
-    anchors = np.zeros(size)
-    # The same intersection is used in every pass, including constant candidates.
-    for _, _, arrays, masks in _blocks(dataset, bands):
-        common = np.logical_and.reduce(masks)
-        n = int(common.sum())
-        if not n:
-            continue
-        for index, array in enumerate(arrays):
-            values = array[common]
-            if not count:
-                anchors[index] = values[0]
-            minima[index] = min(minima[index], float(values.min()))
-            maxima[index] = max(maxima[index], float(values.max()))
-        count += n
-    if count < 2:
-        raise ValueError('OIF requires at least two common valid pixels')
-    constants = minima == maxima
-    if int((~constants).sum()) < 3:
+    count, totals, covariance = _joint_moments(dataset, bands)
+    diagonal = [covariance[i][i] for i in range(size)]
+    constants = [value == 0 for value in diagonal]
+    if constants.count(False) < 3:
         raise ValueError('OIF has no scorable three-band combination: fewer than three nonconstant bands')
-    scales = np.maximum(np.abs(minima), np.abs(maxima))
-    scales[scales == 0] = 1.0
 
-    # Compensated accumulation of block-weighted centered means avoids a large
-    # raw-value sum. A separate covariance pass avoids subtracting E[x]^2.
-    means = np.zeros(size)
-    corrections = np.zeros(size)
-    for _, _, arrays, masks in _blocks(dataset, bands):
-        common = np.logical_and.reduce(masks)
-        n = int(common.sum())
-        if not n:
-            continue
-        for index, array in enumerate(arrays):
-            relative = _relative_values(array[common], anchors[index], scales[index])
-            term = float(relative.mean()) * (n / count)
-            adjusted = term - corrections[index]
-            updated = means[index] + adjusted
-            corrections[index] = (updated - means[index]) - adjusted
-            means[index] = updated
-
-    covariance = np.zeros((size, size))
-    corrections = np.zeros_like(covariance)
-    for _, _, arrays, masks in _blocks(dataset, bands):
-        common = np.logical_and.reduce(masks)
-        n = int(common.sum())
-        if not n:
-            continue
-        centered = np.empty((size, n))
-        for index, array in enumerate(arrays):
-            centered[index] = _relative_values(array[common], anchors[index], scales[index]) - means[index]
-        term = (centered @ centered.T) / count
-        adjusted = term - corrections
-        updated = covariance + adjusted
-        corrections = (updated - covariance) - adjusted
-        covariance = updated
-
-    normalized_stddev = np.sqrt(np.diag(covariance))
     statistics = []
     for index, band in enumerate(bands):
-        with np.errstate(over='ignore', invalid='ignore', under='ignore'):
-            shift = means[index] * scales[index]
-            mean = anchors[index] + shift
-            if not np.isfinite(mean):
-                mean = (anchors[index] / scales[index] + means[index]) * scales[index]
-            stddev = normalized_stddev[index] * scales[index]
-        stddev = _finite(stddev, 'standard deviation')
-        if not constants[index] and stddev == 0:
-            raise ValueError('OIF nonzero standard deviation is not representable as Float64')
-        statistics.append({'band': band, 'mean': _finite(mean, 'mean'), 'stddev': stddev,
+        stddev = _sqrt_fraction(diagonal[index] / (count * count), error=lambda: ValueError(
+            'OIF nonzero standard deviation is not representable as Float64'))
+        statistics.append({'band': band, 'mean': float(totals[index] / count), 'stddev': stddev,
                            'score_status': 'zero_variance' if constants[index] else 'eligible'})
 
     correlations = [[None] * size for _ in bands]
@@ -140,13 +101,13 @@ def raster_recommend_band_combination(input_raster, bands):
         for j in range(i + 1, size):
             if constants[j]:
                 continue
-            correlation = _finite((covariance[i, j] / normalized_stddev[i]) / normalized_stddev[j], 'correlation')
-            # Roundoff in dot/sqrt may put a perfectly correlated pair a few
-            # ulps outside [-1, 1]; larger discrepancies are calculation errors.
-            if abs(correlation) > 1 + 32 * np.finfo(float).eps:
+            cross = covariance[i][j]
+            squared = cross * cross / (diagonal[i] * diagonal[j])
+            if squared > 1:
                 raise ValueError('OIF correlation lies outside its mathematical range')
-            correlation = min(1.0, max(-1.0, correlation))
-            correlations[i][j] = correlations[j][i] = correlation
+            magnitude = _sqrt_fraction(squared, error=lambda: ValueError(
+                'OIF correlation is not representable as a finite Float64 value'))
+            correlations[i][j] = correlations[j][i] = -magnitude if cross < 0 else magnitude
 
     rankings, excluded = [], []
     for indices in itertools.combinations(range(size), 3):
@@ -154,7 +115,7 @@ def raster_recommend_band_combination(input_raster, bands):
         if any(constants[index] for index in indices):
             excluded.append({'bands': combination, 'reason': 'zero_variance'})
             continue
-        denominator = math.fsum(abs(correlations[i][j]) for i, j in itertools.combinations(indices, 2))
+        denominator = sum(Fraction(abs(correlations[i][j])) for i, j in itertools.combinations(indices, 2))
         status = 'unbounded' if denominator == 0 else 'finite'
         score = None if denominator == 0 else _score([statistics[index]['stddev'] for index in indices], denominator)
         rankings.append({'bands': combination, 'score_status': status, 'score': score})

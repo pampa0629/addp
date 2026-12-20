@@ -137,7 +137,10 @@ func writeWorkflowParametersError(c *gin.Context, err error) bool {
 
 func localizeWorkflowTypeIssues(c *gin.Context, issues []service.WorkflowValidationIssue) {
 	for index := range issues {
-		if issues[index].Code == "parameter_type_invalid" {
+		switch issues[index].Code {
+		case "semantic_workflow_invalid":
+			issues[index].Message = commoni18n.T(c, developi18n.MsgSemanticWorkflowInvalid)
+		case "parameter_type_invalid":
 			issues[index].Message = commoni18n.TWithData(c, developi18n.MsgWorkflowParameterTypeInvalid, map[string]interface{}{"Path": issues[index].Path})
 		}
 	}

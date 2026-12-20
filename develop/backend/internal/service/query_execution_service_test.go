@@ -395,6 +395,7 @@ func TestDevQueryTaskFromExecutionUsesFrozenSnapshot(t *testing.T) {
 func TestQueryFailurePersistsControlledDiagnosticsThroughLeaseCompletion(t *testing.T) {
 	for _, scenario := range []struct{ code, status, stage, reason string }{
 		{"develop.query.snapshot_invalid", "failed", "validation", "configuration_missing"},
+		{"develop.query.source_read_denied", "failed", "authorization", "permission_denied"},
 		{"sqlstate_42703", "failed", "execution", "column_not_found"},
 		{"timeout", "timeout", "execution", "timeout"},
 		{"cancelled", "cancelled", "execution", "cancelled"},
@@ -424,6 +425,9 @@ func TestQueryFailurePersistsControlledDiagnosticsThroughLeaseCompletion(t *test
 				err = service.Execute(t.Context(), item, lease)
 			} else {
 				cause := error(plugin.NewQueryError(plugin.QueryErrorCode(scenario.code), errors.New("runtime private-value password=credential-sentinel")))
+				if scenario.code == "develop.query.source_read_denied" {
+					cause = fmt.Errorf("private-value: %w", commonClient.ErrDevelopQueryReadDenied)
+				}
 				if scenario.code == "develop.query.protection_required" {
 					boundary := protection.ErrRequired
 					if scenario.stage == "result" {
@@ -441,6 +445,9 @@ func TestQueryFailurePersistsControlledDiagnosticsThroughLeaseCompletion(t *test
 				t.Fatal(err)
 			}
 			observation := commonExecution.Observe(&stored)
+			if scenario.code == "develop.query.source_read_denied" && observation.ErrorDetails["code"] != scenario.code {
+				t.Fatalf("missing source denial in execution detail: %v", observation.ErrorDetails)
+			}
 			diagnostic, ok := observation.ErrorDetails["diagnostic"].(*commonExecution.FailureDiagnostic)
 			if !ok || stored.Status != scenario.status || diagnostic.Stage != scenario.stage || diagnostic.Reason != scenario.reason || stored.Metadata["result"] != nil {
 				t.Fatalf("persisted failure: %#v, diagnostic=%#v", stored, diagnostic)

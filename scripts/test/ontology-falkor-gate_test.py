@@ -4,7 +4,6 @@ import os
 import importlib.util
 import json
 from pathlib import Path
-import shlex
 import shutil
 import subprocess
 import tempfile
@@ -137,18 +136,18 @@ addp_metrics_enabled() { return 0; }
 addp_metrics_preflight() { return 0; }
 addp_infra_read_actual_ports() { POSTGRES_PORT=25432; REDIS_PORT=26379; MINIO_API_PORT=19000; }
 ''')
+            # exec bash resolves a script on disk, not a function in the parent shell.
+            (utility.parent / "up.sh").write_text('''set -eu
+[ "$#" = 0 ] && [ "$0" = "$ROOT_DIR/scripts/infra/up.sh" ] || exit 99
+echo infra-up
+exit "$TEST_UP_EXIT"
+''')
             harness = '''set -eu
 YELLOW='' GREEN='' RED='' NC=''
-ROOT_DIR=''' + shlex.quote(str(root)) + '''
-bash() {
-  [ "$#" = 1 ] && [ "$1" = "$ROOT_DIR/scripts/infra/up.sh" ] || return 99
-  echo infra-up
-  return "$TEST_UP_EXIT"
-}
 '''
             return subprocess.run(
                 ["bash"], input=harness + block, capture_output=True, text=True, timeout=5,
-                env=dict(os.environ, SCRIPT_DIR=str(REPOSITORY / "scripts/dev"),
+                env=dict(PATH=os.environ["PATH"], ROOT_DIR=str(root), SCRIPT_DIR=str(REPOSITORY / "scripts/dev"),
                          TEST_INFRA_READY=str(int(ready)), TEST_UP_EXIT=str(up_exit)),
             )
 
@@ -170,6 +169,7 @@ bash() {
     def test_missing_falkordb_start_failure_stops_before_backends(self):
         result = self.run_check(ready=False, up_exit=1)
         self.assertNotEqual(0, result.returncode)
+        self.assertEqual(1, result.stdout.splitlines().count("infra-up"))
         self.assertIn("基础设施启动失败", result.stdout)
         self.assertNotIn("基础设施启动完成", result.stdout)
 
@@ -350,7 +350,7 @@ exit "$status"
             service_secrets = {key: value for key, value in values.items() if key.endswith("_SERVICE_CLIENT_SECRET")}
             self.assertEqual({key for key, value in service_secrets.items() if not value}, {
                 "PROMETHEUS_SERVICE_CLIENT_SECRET", "JUPYTER_METRICS_SERVICE_CLIENT_SECRET",
-                "SUPERMAP_METRICS_SERVICE_CLIENT_SECRET",
+                "SUPERMAP_METRICS_SERVICE_CLIENT_SECRET", "AI_WORKFLOW_SERVICE_CLIENT_SECRET",
             })
             configured = [value for value in service_secrets.values() if value]
             self.assertEqual(len(configured), len(set(configured)))
@@ -367,6 +367,20 @@ exit "$status"
                 else:
                     self.assertEqual(0, result.returncode, result.stdout + result.stderr)
                 self.assertEqual(current, (root / ".env").read_text())
+            # A fresh install leaves AI Workflow disabled. Supplying an independent
+            # credential is explicit and must not rewrite existing deployments.
+            ai_key = "AI_WORKFLOW_SERVICE_CLIENT_SECRET="
+            for replacement, valid in ((None, True), ("short", False),
+                                       (values["DEVELOP_SERVICE_CLIENT_SECRET"], False),
+                                       ("independent-ai-workflow-test-secret-123456", True)):
+                current = (baseline.replace(ai_key + "\n", "") if replacement is None
+                           else baseline.replace(ai_key, ai_key + replacement))
+                (root / ".env").write_text(current)
+                result = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode == 0, valid)
+                self.assertTrue(current == (root / ".env").read_text())
+                if replacement:
+                    self.assertFalse(replacement in result.stdout + result.stderr)
             for invalid in ("", "addp_falkordb", values["REDIS_PASSWORD"]):
                 current = baseline.replace("INFRA_FALKORDB_PASSWORD=" + secret, "INFRA_FALKORDB_PASSWORD=" + invalid)
                 (root / ".env").write_text(current)

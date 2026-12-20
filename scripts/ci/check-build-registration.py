@@ -464,11 +464,39 @@ def validate_registration(repository: Path) -> list[str]:
         if re.search(r"(?m)^    (?:if|needs|continue-on-error):", consistency_job):
             errors.append("Platform CI must run independently without masking failures")
         consistency_steps = re.split(r"(?m)^      - ", consistency_job)[1:]
+        if not consistency_steps or [line for line in consistency_steps[0].splitlines()
+                                     if "fetch-depth:" in line] != [
+            "          fetch-depth: ${{ github.event_name == 'pull_request' && startsWith(github.ref, 'refs/pull/') && endsWith(github.ref, '/merge') && 2 || 0 }}",
+        ]:
+            errors.append("Platform consistency must fetch both PR merge parents and full history for other events")
+        if (len(consistency_steps) < 5 or "        id: image_control" not in consistency_steps[3].splitlines()
+                or "        run: python3 scripts/ci/select-image-services.py --image-control-scope"
+                not in consistency_steps[3].splitlines()):
+            errors.append("Platform consistency must select image scope before preflight")
         consistency_steps = [step for step in consistency_steps if "        id: image_control" not in step.splitlines()]
         preflight_scope = ("        if: steps.changed-whitespace.outputs.scope == 'full'"
                            " && steps.changed-whitespace.outputs.platform_checks != 'build-registration'")
         full_platform_scope = "        if: steps.changed-whitespace.outputs.platform_checks == 'full'"
         full_platform_scopes = {full_platform_scope, full_platform_scope + " && steps.image_control.outputs.only != 'true'"}
+        # Full PR checks also need the pinned Redis identity fixture.
+        checkouts = [step for step in consistency_steps if "uses: actions/checkout@" in step]
+        history_scope = ("        if: github.event_name == 'pull_request' && "
+                         "steps.changed-whitespace.outputs.platform_checks == 'full' && steps.image_control.outputs.only != 'true'")
+        if (len(checkouts) != 2 or len(consistency_steps) < 6 or consistency_steps[5] != checkouts[1]
+                or consistency_steps[4].strip().splitlines()[1:] != [
+                    "        id: platform-sources", history_scope,
+                    "        env:",
+                    "          PLATFORM_ONLINE_TARGETS: ${{ steps.changed-whitespace.outputs.online_targets }}",
+                    "        run: python3 scripts/test/prepare-platform-sources.py",
+                ]
+                or checkouts[1].strip().splitlines()[1:] != [
+                    "        if: steps.platform-sources.outcome == 'success' && steps.platform-sources.outputs.objects == ''",
+                    "        " + next(line.strip() for line in checkouts[0].splitlines() if "uses: actions/checkout@" in line),
+                    "        with:",
+                    "          fetch-depth: 0",
+                    "          persist-credentials: false",
+                ]):
+            errors.append("Platform CI must prepare historical sources after preflight with full checkout fallback")
         external_format_scope = "        if: steps.changed-whitespace.outputs.platform_checks == 'external-format'"
         documentation_scope = "        if: steps.changed-whitespace.outputs.scope == 'documentation'"
         if (
@@ -497,12 +525,36 @@ def validate_registration(repository: Path) -> list[str]:
             preflight_scope,
             '        env:',
             '          PLATFORM_CHECKS: ${{ steps.changed-whitespace.outputs.platform_checks }}',
+            '          SELECTOR_SUITE: ${{ steps.changed-whitespace.outputs.selector_suite }}',
+            "          IMAGE_ONLY: ${{ steps.image_control.outputs.only }}",
             '        run: |',
+            '          if [[ "$PLATFORM_CHECKS" == full && "$IMAGE_ONLY" == true && "$SELECTOR_SUITE" == image-evidence ]]; then',
+            '            python3 scripts/ci/check-python-ci-registration.py --repository .',
+            '            bash -n scripts/build/build-images.sh',
+            '            python3 scripts/ci/check-build-registration.py --repository .',
+            '            python3 scripts/ci/select-image-services_test.py',
+            '            python3 -m unittest \\',
+            '              scripts.ci.select-module-gate_test.SelectModuleGateTest.test_release_preserves_image_registration_but_not_platform_coverage \\',
+            '              scripts.ci.select-module-gate_test.SelectModuleGateTest.test_platform_python_ignores_image_evidence_only \\',
+            '              scripts.test.changed-gate_test.ChangedGateTest.test_ci_selectors_compare_the_synthetic_merge_to_its_first_parent',
+            '            exit 0',
+            '          fi',
             '          case "$PLATFORM_CHECKS" in',
-            '            system|transfer|orchestrator|gateway|frontend|raster-curvature|external-format|preflight)',
+            '            system|transfer|orchestrator|gateway|common-pool|frontend|raster-curvature|raster-histogram|online-contracts|external-format|preflight|selector)',
             '              python3 scripts/ci/check-python-ci-registration.py --repository .',
             '              bash -n scripts/build/build-images.sh',
             '              python3 scripts/ci/check-build-registration.py --repository .',
+            '              if [[ "$PLATFORM_CHECKS" == selector ]]; then',
+            '                case "$SELECTOR_SUITE" in',
+            '                  module-test) python3 scripts/ci/select-module-gate_test.py ;;',
+            '                  change-test|online) python3 scripts/test/changed-gate_test.py ;;',
+            '                  *)',
+            '                    python3 scripts/ci/select-image-services_test.py',
+            '                    python3 scripts/ci/select-module-gate_test.py',
+            '                    python3 scripts/test/changed-gate_test.py',
+            '                    ;;',
+            '                esac',
+            '              fi',
             '              ;;',
             '            *) make test-platform-preflight ;;',
             '          esac',
@@ -519,14 +571,17 @@ def validate_registration(repository: Path) -> list[str]:
         )]
         if (
             len(checks_steps) != 1
-            or consistency_steps.index(checks_steps[0]) <= 3
+            or consistency_steps.index(checks_steps[0]) <= 5
+            or "          GIT_ALTERNATE_OBJECT_DIRECTORIES: ${{ steps.platform-sources.outputs.objects }}" not in checks_steps[0].splitlines()
+            or "          PLATFORM_ONLINE_TARGETS: ${{ steps.changed-whitespace.outputs.online_targets }}" not in checks_steps[0].splitlines()
+            or "          PLATFORM_FORMAT_DOCS: ${{ steps.changed-whitespace.outputs.format_docs }}" not in checks_steps[0].splitlines()
             or not any(re.findall(r"(?m)^        if:.*$", checks_steps[0]) == [scope] for scope in full_platform_scopes)
             or re.search(r"(?m)^        continue-on-error:", checks_steps[0])
             or re.search(r"(?m)^\s*(?:-\s*)?run: make test-platform[ \t]*$", consistency_job)
         ):
             errors.append("Platform CI must run the remaining checks once after a successful preflight")
         elif any(full_platform_scopes.isdisjoint(step.splitlines())
-                 for step in consistency_steps[4:consistency_steps.index(checks_steps[0])]):
+                 for step in consistency_steps[6:consistency_steps.index(checks_steps[0])]):
             errors.append("Platform CI must restrict toolchain preparation to the full scope")
         install = re.search(r"(?m)^\s*sudo apt-get install[^\n]*\bripgrep\b[^\n]*$", consistency_job)
         format_steps = [step for step in consistency_steps if external_format_scope in step.splitlines()]
@@ -694,7 +749,7 @@ def validate_registration(repository: Path) -> list[str]:
     ]:
         errors.append("Makefile platform preflight must run the Python registration, publication, build and change-selection checks")
     platform_recipe = make_recipe(makefile, "test-platform-checks") or ""
-    if "\t@$(MAKE) test-dev-lifecycle test-online-runner -j1" not in platform_recipe.splitlines():
+    if "\t@$(MAKE) test-dev-lifecycle $${PLATFORM_ONLINE_TARGETS:-test-online-runner} -j1" not in platform_recipe.splitlines():
         errors.append("Makefile test-platform must run dev lifecycle and Online checks together")
     online_target = re.search(r"(?m)^test-online-runner:([^#\n]*)", makefile)
     online_dependencies = online_target[1].split() if online_target else []
@@ -706,7 +761,7 @@ def validate_registration(repository: Path) -> list[str]:
     format_docs_recipe = make_recipe(makefile, "test-format-documentation") or ""
     if "cd common && GOWORK=off go test ./format/builtin -run '^TestFormatDocumentation$$' -count=1" not in format_docs_recipe:
         errors.append("Makefile test-format-documentation must run the builtin registry/documentation contract")
-    if "$(MAKE) test-format-documentation" not in platform_recipe:
+    if '\t@[ "$${PLATFORM_FORMAT_DOCS:-}" = unaffected ] || $(MAKE) test-format-documentation' not in platform_recipe.splitlines():
         errors.append("Makefile test-platform must run test-format-documentation")
     format_docs_test = repository / "common/format/builtin/documentation_test.go"
     if not format_docs_test.is_file() or not re.search(

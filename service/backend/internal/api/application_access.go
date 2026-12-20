@@ -55,6 +55,39 @@ func (h applicationAccessHandler) Grant(c *gin.Context) { h.handle(c) }
 // @Router /application-access/{kind}/{id}/{target}/{target_id} [delete]
 func (h applicationAccessHandler) Revoke(c *gin.Context) { h.handle(c) }
 
+// @Summary 搜索本服务的候选授权管理者 | Search for service access managers
+// @Tags ServiceConsumer
+// @Security BearerAuth
+// @Accept json
+// @Produce json
+// @Param kind path string true "服务类型 | Service type" Enums(query,map)
+// @Param id path string true "服务 ID | Service ID"
+// @Param request body memberSearch true "姓名或账号关键词 | Name or username term"
+// @Success 200 {array} client.ServiceMember
+// @Failure 400,401,403,404,503 {object} map[string]string
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["service.application_access.update"]
+// @Router /application-access/{kind}/{id}/member-search [post]
+func (h applicationAccessHandler) SearchMembers(c *gin.Context) { h.handle(c) }
+
+type memberSearch struct {
+	Search string `json:"search"`
+}
+
+func searchMembers(c *gin.Context, lookup func(string) ([]client.ServiceMember, error)) {
+	var input memberSearch
+	if c.Request.URL.RawQuery != "" || commonapi.BindOptionalJSONStrict(c, &input) != nil {
+		c.Status(http.StatusBadRequest)
+		return
+	}
+	rows, err := lookup(input.Search)
+	if err != nil {
+		accessError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, rows)
+}
+
 func (h applicationAccessHandler) handle(c *gin.Context) {
 	commonapi.NoStore(c)
 	tenant, user, ok := firstPartyUser(c)
@@ -73,6 +106,12 @@ func (h applicationAccessHandler) handle(c *gin.Context) {
 		return
 	}
 	scope := service.ApplicationScope{Tenant: tenant, Principal: user, Membership: uint(mid), Ref: client.APIConsumerServiceReference{ServiceType: c.Param("kind"), ServiceID: id}}
+	if c.Request.Method == http.MethodPost {
+		searchMembers(c, func(term string) ([]client.ServiceMember, error) {
+			return h.access.ManagerCandidates(c.Request.Context(), scope, term)
+		})
+		return
+	}
 	if c.Request.Method == http.MethodGet {
 		var view *service.ApplicationAccessView
 		view, err = h.access.List(c.Request.Context(), scope)
@@ -91,8 +130,12 @@ func (h applicationAccessHandler) handle(c *gin.Context) {
 			return
 		}
 	}
+	accessError(c, err)
+}
+
+func accessError(c *gin.Context, err error) {
 	switch {
-	case errors.Is(err, commonapi.ErrForbidden):
+	case errors.Is(err, commonapi.ErrForbidden), errors.Is(err, service.ErrMapDenied):
 		c.Status(http.StatusForbidden)
 	case errors.Is(err, commonapi.ErrBadRequest):
 		c.Status(http.StatusBadRequest)

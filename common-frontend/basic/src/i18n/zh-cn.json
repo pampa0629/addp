@@ -337,6 +337,7 @@
         "query_preparation_timeout": "运行时在准备查询时超时。",
         "query_template_invalid": "查询内容与参数定义不一致，查询尚未提交到引擎。",
         "relation_binding_invalid": "数据表参数绑定无效或不完整。",
+        "iceberg_query_unsupported": "该 Iceberg 查询超出单表直接字段查询的语法范围。",
         "authorization_invalid": "执行授权缺失、失效或与本次执行不匹配。",
         "engine_unavailable": "无法访问本次查询使用的引擎。",
         "engine_mismatch": "数据表参数或输出表与查询引擎不一致。",
@@ -518,6 +519,7 @@
         "query_preparation_timeout": "按执行 ID 查看运行时准备记录，核对驱动启动和数据源连接耗时。",
         "query_template_invalid": "检查数据表参数是否使用裸参数名引用；已由平台绑定实际表的查询仍失败时，请联系管理员。",
         "relation_binding_invalid": "在查询参数中为每个数据表参数选择同一查询引擎下的有效表后重新执行。",
+        "iceberg_query_unsupported": "Iceberg 单表查询支持 SELECT * 或带引号的顶层字段，可用 AS 指定带引号的别名，可附带 LIMIT。DuckDB 使用双引号，Spark 使用反引号。暂不支持表达式、WHERE、JOIN 和 OFFSET。",
         "authorization_invalid": "确认当前账号有数据读取权限，重新发起执行以获取新的授权。",
         "engine_unavailable": "检查引擎连接状态及读取权限后重新执行。",
         "engine_mismatch": "将输入表、输出表和查询引擎调整为同一引擎后重新执行。",
@@ -1558,6 +1560,7 @@
     "scheduledScanHint": "按设定的频率自动扫描，保持元数据最新",
     "scanFrequency": "扫描频率",
     "scanDepth": "扫描深度",
+    "scheduledBasic": "基础扫描",
     "deepScanFixed": "深度扫描",
     "deepScanFixedHint": "定时扫描默认使用深度扫描，可按需调整",
     "weekly_days": {
@@ -1742,6 +1745,10 @@
   },
   "roles": {
     "platform": {
+      "ai_workflow_runtime": {
+        "name": "AI 工作流平台运行时",
+        "description": "供 AI Workflow 在平台登记工作流引擎并更新运行状态。"
+      },
       "asset_runtime": {
         "name": "资产服务平台运行时",
         "description": "供 Asset 服务注册模块和发送运行时心跳，不授予用户或租户业务权限。"
@@ -1753,6 +1760,10 @@
       "develop_runtime": {
         "name": "开发服务平台运行时",
         "description": "供 Develop 服务注册模块和任务提供者，不授予数据访问权限。"
+      },
+      "inference_runtime": {
+        "name": "AI 推理平台运行时",
+        "description": "供 Inference 在平台注册推理服务并上报运行指标。"
       },
       "meta_runtime": {
         "name": "元数据服务平台运行时",
@@ -1779,6 +1790,10 @@
       "agent_runtime": {
         "name": "Agent 执行运行时",
         "description": "供 Agent 在租户范围内调用推理能力并读取引擎描述。"
+      },
+      "ai_workflow_runtime": {
+        "name": "AI 工作流租户运行时",
+        "description": "供 AI Workflow 在当前租户的执行授权范围内调用语义分割。"
       },
       "copilot_runtime": {
         "name": "Copilot 执行运行时",
@@ -1807,6 +1822,10 @@
       "graph_runtime": {
         "name": "知识图谱执行运行时",
         "description": "供 Graph 调用图谱抽取能力，并读取业务实体、实体关系和引擎信息。"
+      },
+      "inference_runtime": {
+        "name": "AI 推理租户运行时",
+        "description": "供 Inference 向 Develop 核验当前租户的语义分割执行记录。"
       },
       "manager_runtime": {
         "name": "数据管理执行运行时",

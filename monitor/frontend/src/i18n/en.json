@@ -77,6 +77,10 @@
         "source_task_id": "Task Definition ID",
         "source_task_id_placeholder": "Select execution module and task type too",
         "source_task_id_requires_scope": "Select execution module and task type when filtering by task definition ID",
+        "task_name": "Task name",
+        "task_name_placeholder": "Search by name",
+        "execution_id": "Execution UUID",
+        "execution_id_placeholder": "Paste the complete execution UUID",
         "source": "Initiating Source",
         "source_placeholder": "All Initiating Sources",
         "status": "Status",
@@ -84,7 +88,8 @@
         "trigger_type": "Trigger",
         "trigger_placeholder": "All Triggers",
         "search": "Search",
-        "reset": "Reset"
+        "reset": "Reset",
+        "retry": "Retry query"
       },
       "preset": {
         "all": "All Executions",
@@ -297,6 +302,12 @@
             "cdc_source_recovery_lost": {
               "title": "CDC source recovery is lost"
             },
+            "cdc_target_write_blocked": {
+              "title": "CDC target writes blocked, backlog may grow"
+            },
+            "cdc_target_write_unverified": {
+              "title": "CDC target write status remains unverified"
+            },
             "cdc_capture_failed": {
               "title": "CDC capture has persistently failed"
             },
@@ -326,6 +337,8 @@
         "open_professional_details": "View execution results",
         "open_task_definition": "Open task definition",
         "open_task_unavailable": "No task definition entry is available for this execution",
+        "copy_uuid": "Copy UUID",
+        "uuid_copied": "UUID copied",
         "overview": "Overview",
         "technical": "Technical diagnostics",
         "read_forbidden": "You cannot read this execution",
@@ -333,6 +346,7 @@
         "owner_unavailable": "The execution owner is temporarily unavailable; retry this execution read later"
       },
       "load_failed": "Failed to load execution records",
+      "list_read_failed": "Execution records could not be refreshed. Retry the query. Transient failures keep the last successful result, while authorization failures clear protected rows.",
       "detail_failed": "Failed to load execution detail",
       "traceStages": {
         "title": "Stage observations",
@@ -374,6 +388,7 @@
     },
     "table": {
       "id": "ID",
+      "task_name": "Task name",
       "module": "Execution Module",
       "task_type": "Task Type",
       "source_task_id": "Task Definition ID",
@@ -501,7 +516,14 @@
       "view_cdc_task": "View CDC task",
       "cdc_generation": "Capture generation {generation}",
       "capture_failure_duration": "Failed continuously for at least {seconds} seconds",
+      "write_duration": "For at least {seconds} seconds",
       "cdc_reasons": {
+        "approval_revoked": "Target table write approval was revoked",
+        "approval_expired": "Target table write approval expired",
+        "approval_missing": "Target table write approval is missing",
+        "target_changed": "The target no longer matches the approved binding",
+        "connection_unavailable": "The worker cannot obtain a target connection",
+        "unverified": "Target writes cannot be verified. Approval may still be valid.",
         "connector_not_running": "Capture Connector is not running",
         "task_not_running": "Capture Task is not running",
         "source_disconnected": "Capture is disconnected from the source",
@@ -1103,6 +1125,26 @@
       "missing": "{count} missing",
       "unknown": "Frontend coverage and instance count are unknown for {count} additional nodes.",
       "processOnly": "Your scope covers service processes. Frontend totals require host read access."
+    },
+    "sample": {
+      "pauseConfigured": "Pause requested",
+      "lastValid": "Last valid sample",
+      "attempt": "Last scrape",
+      "unknown": "No record",
+      "noInstance": "No matching instance in this scope",
+      "notObserved": "No frontend sample for this module",
+      "restricted": "Frontend node access required",
+      "filtered": "Instance filters exclude frontend metrics",
+      "notApplicable": "Not applicable",
+      "multiple": "Multiple gaps. Open details for reasons",
+      "timeout": "Timeout",
+      "paused": "Disabled",
+      "stale": "Stale",
+      "failed": "Failed",
+      "offline": "Offline",
+      "notConnected": "Not linked",
+      "absent": "No matching instances for {roles}",
+      "window": "Last valid times reflect samples received while this detail page is open."
     },
     "frontend": {
       "cpuPending": "Waiting for a full CPU window",

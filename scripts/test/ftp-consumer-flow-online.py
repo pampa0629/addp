@@ -23,6 +23,10 @@ import zipfile
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote, urlencode
 
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from scripts.test import online_browser
+
 API = import_module('scripts.utils.online-api')
 SUPPORT = import_module('scripts.test.security-transfer-protection-online')
 SEED = import_module('business.ftp.seed')
@@ -1691,8 +1695,7 @@ def validate_withdrawal_browser_report(actual, expected):
 def run_browser(report, *, withdrawn=False):
     output = Path(SUPPORT.required_environment('ADDP_ONLINE_ARTIFACT_DIR')) / ('ftp-console-withdrawn.json' if withdrawn else 'ftp-console.json')
     output.unlink(missing_ok=True)
-    environment = {key: value for key, value in os.environ.items() if key not in {
-        'ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN', 'ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN'}}
+    environment = online_browser.browser_env(os.environ, *online_browser.USER_LOGIN)
     expected = {**report, 'browser_phase': 'withdrawn'} if withdrawn else report
     environment.update(ADDP_ONLINE_FTP_EXPECTATIONS=json.dumps(expected), ADDP_ONLINE_FTP_BROWSER_REPORT=str(output))
     result = subprocess.run(['npm', 'exec', '--', 'playwright', 'test', 'e2e/online/ftp-consumer-flow.spec.js', '--config=playwright.online.config.js'],

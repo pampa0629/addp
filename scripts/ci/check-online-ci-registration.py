@@ -77,17 +77,22 @@ def execution_source_files(repository: Path, changed_files: tuple[str, ...]) -> 
     return {*result.stdout.decode().split("\0"), *changed_files}
 
 
+ONLINE_REGISTRATION = "scripts/ci/check-online-ci-registration.py"
+
+
 def execution_runner_ci_inputs(repository: Path, changed_files: tuple[str, ...] = ()) -> set[str]:
     commands = make_target_commands((repository / "Makefile").read_text(), "test-execution-online-ci-runner")
     if not commands:
         raise RegistrationError("Execution runner canonical Make target is missing")
-    return execution_command_inputs(repository, commands, execution_source_files(repository, changed_files))
+    # These are inputs of the job wrapper, not reads by each Make prerequisite.
+    wrapper = {"Makefile", ".node-version", ".github/workflows/platform-ci.yml",
+               ".github/actions/ci-gate-summary/action.yml", ONLINE_REGISTRATION}
+    return wrapper | execution_command_inputs(repository, commands, execution_source_files(repository, changed_files))
 
 
 def execution_command_inputs(repository: Path, commands: str, source_files: set[str]) -> set[str]:
     """Follow executed Python imports; static source reads are inputs, not programs."""
-    inputs = {"Makefile", ".node-version", ".github/workflows/platform-ci.yml",
-              ".github/actions/ci-gate-summary/action.yml", "scripts/ci/check-online-ci-registration.py"}
+    inputs = set()
     pending = [(path, path.endswith((".py", ".sh"))) for path in re.findall(r"[\w.-]+(?:/[\w.*-]+)+", commands)]
     pending += [(value.replace(".", "/") + ".py", True) for value in re.findall(r"scripts(?:\.[\w-]+)+", commands)]
     parsed = set()
@@ -101,12 +106,20 @@ def execution_command_inputs(repository: Path, commands: str, source_files: set[
             continue
         parsed.add(relative)
         source = path.read_text()
-        if relative == "scripts/ci/check-online-ci-registration.py":
+        if relative == ONLINE_REGISTRATION:
             # The trace tests import this file for their focused validator.
-            # The public-origin validator runs from the platform registration entry.
+            # Selector path lists and the Platform public-origin validator are not fixture reads.
             source = re.sub(
-                r"(?ms)^def (?:select_execution_runner|validate_public_origin_browser_profile)\(.*?(?=^def |\Z)",
+                r"(?ms)^def (?:select_execution_runner|execution_scope|validate_public_origin_browser_profile)\(.*?(?=^def |\Z)",
                 "", source,
+            )
+        if relative == "scripts/test/online-gate.py":
+            # Execution imports the dispatcher for other suites. The public
+            # origin observer is launched by Hosted and tested by Platform.
+            source = re.sub(
+                r'(?m)^(    "compose-public-origin": Suite\(\n)'
+                r'        command=\(sys\.executable, "scripts/test/compose-public-origin-online\.py"\),\n',
+                r"\1", source, count=1,
             )
         if path.suffix == ".py":
             for parent in path.relative_to(repository).parents:
@@ -127,6 +140,8 @@ def execution_command_inputs(repository: Path, commands: str, source_files: set[
             # executed code, not from source files read by registration tests.
             if imported and candidate in {"operators/raster_compute.py", "test_raster_compute.py"}:
                 values.append("engines/geopython-workflow/" + candidate)
+            if imported and candidate == "spark_dependencies.py":
+                values.append("engines/spark-workflow/" + candidate)
             for value in values:
                 if value in source_files and (value not in inputs or imported and value not in parsed):
                     pending.append((value, imported))
@@ -146,10 +161,41 @@ def curvature_targets(files: list[str]) -> list[str]:
     return sorted({owners[path] for path in files}) if set(files) <= owners.keys() else []
 
 
+def execution_scope(files: list[str]) -> str:
+    """Only reviewed change families may narrow the deterministic Make entry."""
+    catalog = bool(files) and all(re.fullmatch(
+        r"system/backend/internal/migration/(?:catalog_test\.go|mysql_source_grant_catalog/[^/]+\.sql)", path
+    ) for path in files)
+    spec = "docs/spec/testing/CI与交付规范.md"
+    # Platform owns the selector and registration suites. Execution still runs
+    # every prerequisite that reads them (notably the Trace validator).
+    if ONLINE_REGISTRATION in files and set(files) <= {
+        ONLINE_REGISTRATION, "scripts/ci/check-online-ci-registration_test.py",
+        "scripts/ci/select-module-gate.py", "scripts/ci/select-module-gate_test.py",
+        "scripts/test/changed-gate.py", "scripts/test/changed-gate_test.py", spec,
+    }:
+        return "registration"
+    # Common is compiled by the current System and Develop fixtures. Infra
+    # object compilation uses pinned historical trees. Database scripts and
+    # package-local Go tests retain their own gates outside Execution.
+    common = any(re.fullmatch(r"common/execution/[^/]+\.go", path) for path in files) and all(
+        path in {spec, "scripts/test/common-mysql-data-protection-gate.sh",
+                 "scripts/test/platform-oceanbase-cluster.sh", "scripts/test/platform-oceanbase-cluster_test.py"}
+        or re.fullmatch(r"common/(?:execution|infra/database/databasetest)/[^/]+\.go", path)
+        or re.fullmatch(r"(?:common/schema|(?:manager|quality|transfer)/backend/internal/repository"
+                        r"|system/backend/internal/(?:iam|migration))/[^/]+_test\.go", path)
+        for path in files
+    )
+    if catalog or common:
+        return "go"
+    return "curvature" if curvature_targets(files) else "full"
+
+
 def execution_targets(repository: Path, files: list[str]) -> list[str]:
     """Keep every consumer of the reviewed fixtures, including indirect imports."""
     full = ["test-execution-online-ci-runner"]
-    if not curvature_targets(files):
+    scope = execution_scope(files)
+    if scope == "full":
         return full
     source = (repository / "Makefile").read_text()
     roots = [entry for entry in make_target_definitions(source) if entry[0] == full[0]]
@@ -161,13 +207,25 @@ def execution_targets(repository: Path, files: list[str]) -> list[str]:
     if "$(MAKE)" in body or execution_command_inputs(repository, body, inventory).intersection(files):
         return full
     selected = []
-    uncovered = set(files)
+    uncovered = {ONLINE_REGISTRATION} if scope == "registration" else set(files)
+    # The raster_source_subtest calls are covered by the unfiltered Go parent.
+    raster = "\t@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run 'RasterHostedSourcePreparation' -count=1"
+    if scope == "go":
+        commands = make_target_commands(source, full[0])
+        if "go test" in body or execution_command_inputs(repository, commands, inventory).intersection(files):
+            return full
     for target in children:
         if not re.fullmatch(r"test-[a-z0-9-]+", target):
             return full
         commands = make_target_commands(source, target)
         if not commands:
             return full
+        if scope == "go":
+            if raster in commands.splitlines():
+                uncovered.clear()
+            if "go test" in commands:
+                selected.append(target)
+            continue
         hits = execution_command_inputs(repository, commands, inventory).intersection(files)
         if hits:
             selected.append(target)
@@ -175,13 +233,51 @@ def execution_targets(repository: Path, files: list[str]) -> list[str]:
     return full if uncovered else selected
 
 
-def run_execution_checks(repository: Path, environment: dict[str, str]) -> None:
+def execution_plan(repository: Path, environment: dict[str, str]) -> list[str]:
     selection = runpy.run_path(str(Path(__file__).parents[1] / "test/changed-gate.py"))
     base = selection["ci_change_base"](repository, environment)
     files = selection["changed_files_between"](repository, base, environment["ADDP_CI_HEAD"]) if base else []
-    targets = execution_targets(repository, files)
-    print("Execution checks: make", *targets, flush=True)
-    subprocess.run(["make", *targets], cwd=repository, check=True)
+    return ["make", *execution_targets(repository, files)]
+
+
+def run_execution_checks(repository: Path, environment: dict[str, str]) -> None:
+    plan = execution_plan(repository, environment)
+    print("Execution checks:", *plan, flush=True)
+    subprocess.run(plan, cwd=repository, check=True)
+
+
+def execution_pr_source(repository: Path, environment: dict[str, str], registration: dict) -> str:
+    """Require the exact deterministic Make plan on the same PR merge tree."""
+    if (environment.get("ADDP_CI_EVENT") != "push" or environment.get("GITHUB_REF") != "refs/heads/main"
+            or not environment.get("ADDP_CI_GH_TOKEN")):
+        return ""
+    title = "Execution online CI runner"
+    steps = {"Check out repository", "Set up Node.js", "Set up Go for execution fixture regressions",
+             "Run execution online CI runner", "Summarize execution online CI runner"}
+    gates = {title: ("execution-online-ci-runner", title, steps)}
+    for _, record, logs, url in registration["same_tree_pr_jobs"](repository, environment, "platform-ci.yml", gates):
+        if (record.get("workflow") != "Platform CI" or record.get("failure_stage") is not None
+                or record.get("gate_outcome") not in (None, "success")):
+            continue
+        try:
+            node = (repository / ".node-version").read_text().strip()
+            go = (repository / "system/backend/go.mod").read_text()
+        except (OSError, UnicodeError):
+            return ""
+        # Recompute from the original change range, not filtered runner inputs.
+        plan = execution_plan(repository, environment)
+        if len(plan) < 2:
+            return ""
+        toolchain = re.findall(r"(?m)^toolchain go([0-9]+\.[0-9]+\.[0-9]+)$", go)
+        if (len(toolchain) == 1 and re.findall(r"(?m)^\S+Z go version go(\S+) linux/amd64\r?$", logs) == toolchain
+                and re.findall(r"(?m)^\S+Z node: v(\d+)\.\d+\.\d+\r?$", logs) == [node]
+                and re.findall(r"(?m)^\S+Z ##\[group\]Run make (.+?)\r?$", logs) == ["check-node-runtime"]
+                and re.findall(r"(?m)^\S+Z   ADDP_CI_EVENT: (\S+)\r?$", logs) == ["pull_request"]
+                and re.findall(r"(?m)^\S+Z   ADDP_CI_HEAD: (\S+)\r?$", logs) == [record["workflow_sha"]]
+                and re.findall(r"(?m)^\S+Z   ADDP_CI_PR_BASE: (\S+)\r?$", logs) == [environment["ADDP_CI_BEFORE"]]
+                and re.findall(r"(?m)^\S+Z Execution checks: (.+?)\r?$", logs) == [" ".join(plan)]):
+            return url
+    return ""
 
 
 def select_execution_runner(repository: Path, environment: dict[str, str]) -> None:
@@ -203,6 +299,8 @@ def select_execution_runner(repository: Path, environment: dict[str, str]) -> No
         files.remove(platform)
     focused_ci = registration["frontend_and_evidence_paths"](repository, base, head, files)
     focused_ci.update(selection["BUILD_REGISTRATION_TESTS"])
+    # Platform checks these tools. Execution still follows direct reads and imports below.
+    focused_ci.update({"scripts/ci/check-build-registration.py", "scripts/ci/select-gate-by-paths.sh"})
     focused_ci.update(registration["ENGINE_APPROVAL_PATHS"])
     focused_ci.update(registration["CSV_PLUGIN_FILES"])
     focused_ci.update(registration["RELEASE_REGISTRATION"])
@@ -219,6 +317,10 @@ def select_execution_runner(repository: Path, environment: dict[str, str]) -> No
     # preparation fixtures and still follows actual source reads and imports.
     focused_ci.update({"engines/geopython-workflow/operators/raster_compute.py",
                        "engines/geopython-workflow/test_raster_compute.py"})
+    # Spark jobs verify connector downloads. Retain direct Execution reads and imports.
+    focused_ci.add("engines/spark-workflow/spark_dependencies.py")
+    # Site recovery is verified by test-k3s-release. Still follow direct reads.
+    focused_ci.update({"scripts/prod/k3s-lima-watch.py", "scripts/prod/k3s-release.md"})
     # Root browser specs are run by Console. Keep any explicitly read by Execution.
     focused_ci.update(path for path in files if re.fullmatch(r"console/frontend/e2e/[^/]+\.spec\.js", path))
     # Go package dependencies and dynamically provisioned services stay covered at their owners.
@@ -235,12 +337,24 @@ def select_execution_runner(repository: Path, environment: dict[str, str]) -> No
     matches = [path for path in files if path in {"Makefile", ".node-version"} or
                (path.startswith(shared) and path not in focused_ci and not path.startswith(focused))]
     matches.extend(path for path in files if path.startswith(("scripts/test/fixtures/", "scripts/test/docker-compose.")))
+    # Reviewed guidance is outside the broad directory triggers. Still check
+    # explicit Make inputs, even when the entire diff is guidance.
+    guides = {path for path in files if path.endswith("/CLAUDE.md") and selection["documentation_only"]([path])}
+    if selection["ORCHESTRATOR_TEMPLATE_GUIDE"] in files:
+        guides.add(selection["ORCHESTRATOR_TEMPLATE_GUIDE"])
     # Manager guides still participate in the canonical input scan below.
-    matches = [path for path in matches if not (path.startswith("manager/docs/") and path.endswith(".md"))]
-    if files and not matches and not selection["documentation_only"](files):
+    matches = [path for path in matches if path not in guides and not (path.startswith("manager/docs/") and path.endswith(".md"))]
+    if files and not matches and (guides or not selection["documentation_only"](files)):
         inputs = execution_runner_ci_inputs(repository, tuple(files))
         matches = sorted(inputs.intersection(files))
     selected = not base or bool(matches)
+    source = execution_pr_source(repository, environment, registration) if selected and base else ""
+    if source:
+        selected = False
+        matches = [f"reused matching PR verification {source}"]
+        if summary := environment.get("GITHUB_STEP_SUMMARY"):
+            with Path(summary).open("a") as report:
+                print(f"Execution online CI runner: [same-tree PR]({source})", file=report)
     print(f"Execution online CI runner {'selected' if selected else 'skipped'}: "
           + (", ".join(matches) if matches else ("full run" if selected else "no consumed inputs changed")))
     with Path(environment["GITHUB_OUTPUT"]).open("a") as output:
@@ -300,9 +414,10 @@ def validate_execution_runner_ci(repository: Path) -> None:
         "HEAD": "github.sha",
         "PR_BASE": "github.event.pull_request.base.sha",
     }
-    if (re.findall(r"(?m)^          ADDP_CI_([A-Z_]+):", step[0]) != list(event_inputs)
+    selector_inputs = {**event_inputs, "GH_TOKEN": "github.event_name == 'push' && github.ref == 'refs/heads/main' && github.token || ''"}
+    if (re.findall(r"(?m)^          ADDP_CI_([A-Z_]+):", step[0]) != list(selector_inputs)
         or any(f"          ADDP_CI_{key}: ${{{{ {expression} }}}}\n" not in step[0]
-               for key, expression in event_inputs.items())):
+               for key, expression in selector_inputs.items())):
         raise RegistrationError("Execution runner must preserve the event commit range without forcing selection")
     if re.findall(r"(?m)^        run: (.+)$", step[0]) != [
         'python3 scripts/ci/check-online-ci-registration.py --repository "." --select-execution-runner',
@@ -398,6 +513,14 @@ def source_contract_contains(source: str, fragment: str, repository: Path | None
     return False
 
 
+def file_contract_matches(repository: Path, path: Path, fragments: tuple[str, ...]) -> bool:
+    """Read once per check. The next validation must see edits and removals."""
+    if not path.is_file():
+        return False
+    source = path.read_text()
+    return all(source_contract_contains(source, fragment, repository) for fragment in fragments)
+
+
 def compose_service_block(compose: str, service: str) -> str | None:
     match = re.search(
         rf"(?ms)^  {re.escape(service)}:\s*\n(?P<body>.*?)(?=^  [a-zA-Z0-9_-]+:\s*$|\Z)",
@@ -418,18 +541,26 @@ def service_has_required_nofile_limit(service_block: str) -> bool:
     )
 
 
-def load_suite_registry(repository: Path) -> dict[str, object]:
-    path = repository / "scripts/test/online-gate.py"
+@lru_cache(maxsize=2)
+def _suite_entries(path: Path, source: bytes) -> tuple[tuple[str, object], ...]:
+    # Commands resolve paths relative to __file__. Compile the exact bytes
+    # used for this key, including edits with identical size and mtime.
     spec = importlib.util.spec_from_file_location("addp_online_gate_registration", path)
     if spec is None or spec.loader is None:
         raise RegistrationError(f"cannot load {path}")
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
+    exec(compile(source, str(path), "exec", dont_inherit=True), module.__dict__)
+    return tuple(module.SUITES.items())
+
+
+def load_suite_registry(repository: Path) -> dict[str, object]:
+    path = repository / "scripts/test/online-gate.py"
     try:
-        spec.loader.exec_module(module)
+        # Suite values are frozen. Each caller gets its own mapping.
+        return dict(_suite_entries(path, path.read_bytes()))
     except (OSError, SyntaxError) as error:
         raise RegistrationError("cannot load Online suite registry") from error
-    return dict(module.SUITES)
 
 
 def load_registered_suites(registry: dict[str, object]) -> set[str]:
@@ -2219,7 +2350,7 @@ def validate_transfer_relational_sql_etl_profile(repository: Path, registered: s
         "scripts/test/transfer-relational-sql-etl-online.py": (
             '"manager.data_item.read"', '"manager.content.read"', '"meta.lineage.read"',
             "evolve_fixture", "verify_unproven_schema", "verify_historical_schema", "history_before_write", "history_after_write", "addp.transfer-relational-sql-etl-online/v22",
-            "mongodb_source_access", "addp.mongodb-source-access/v2", "ExactRecordGrants", "rejected_before_read_write",
+            "mongodb_source_access", "addp.mongodb-source-access/v3", "ExactRecordGrants", "rejected_before_read_write",
             "grant_mongodb_ods_read", "read_scanned_fixture_item", "ods_target_access", "preview_denied_after_revoke",
             "fixture_table_read_access", "verify_dim_read_orchestration", "dim-table-access.json", "addp.transfer-dim-table-access/v1",
             "dwd-table-access.json", "addp.transfer-dwd-table-access/v1", "dwd_table_access", "orchestrated_chain",
@@ -2631,7 +2762,7 @@ def validate_quality_dynamic_binding_profile(repository: Path, registered: set[s
     }
     for relative, fragments in required.items():
         path = repository / relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError(f"Quality Hosted owner contract is incomplete: {relative}")
 
 
@@ -2671,7 +2802,7 @@ def validate_vector_pmtiles_profile(repository: Path, registered: set[str]) -> N
     }
     for relative, fragments in required.items():
         path = repository / relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError(f"PMTiles owner contract is incomplete: {relative}")
 
 
@@ -3050,7 +3181,7 @@ def validate_raster_workflow_profile(repository: Path, registered: set[str]) -> 
     }
     for relative, fragments in required.items():
         path = repository / relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError(f"raster-workflow owner contract is incomplete: {relative}")
 
 
@@ -3083,7 +3214,7 @@ def validate_raster_vector_profile(repository: Path, registered: set[str], domai
     }
     for relative, fragments in required.items():
         path = repository / relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError(f"{domain} persistence contract is incomplete: {relative}")
 
 
@@ -3130,7 +3261,7 @@ def validate_vector_rasterize_profile(repository: Path, registered: set[str]) ->
     }
     for relative, fragments in required.items():
         path = repository / relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError(f'rasterize persistence contract is incomplete: {relative}')
 
 
@@ -3171,7 +3302,7 @@ def validate_vector_zonal_statistics_profile(repository: Path, registered: set[s
     }
     for relative, fragments in required.items():
         path = repository / relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError(f'vector-zone statistics persistence contract is incomplete: {relative}')
 
 
@@ -3212,7 +3343,7 @@ def validate_raster_proximity_profile(repository: Path, registered: set[str]) ->
     }
     for relative, fragments in required.items():
         path = repository / relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError(f'proximity persistence contract is incomplete: {relative}')
 
 
@@ -3254,7 +3385,7 @@ def validate_raster_focal_mode_profile(repository: Path, registered: set[str]) -
     }
     for relative, fragments in required.items():
         path = repository / relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError(f'focal mode persistence contract is incomplete: {relative}')
 
 
@@ -3296,7 +3427,7 @@ def validate_raster_boundary_clean_profile(repository: Path, registered: set[str
     }
     for relative, fragments in required.items():
         path = repository / relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError(f'boundary clean persistence contract is incomplete: {relative}')
 
 
@@ -3338,7 +3469,7 @@ def validate_raster_thin_profile(repository: Path, registered: set[str]) -> None
     }
     for relative, fragments in required.items():
         path = repository / relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError(f'thinning persistence contract is incomplete: {relative}')
 
 def validate_raster_fill_depressions_profile(repository: Path, registered: set[str]) -> None:
@@ -3379,7 +3510,7 @@ def validate_raster_fill_depressions_profile(repository: Path, registered: set[s
     }
     for relative, fragments in required.items():
         path = repository / relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError(f'DEM filling persistence contract is incomplete: {relative}')
 
 
@@ -3421,7 +3552,7 @@ def validate_raster_flow_direction_d8_profile(repository: Path, registered: set[
     }
     for relative, fragments in required.items():
         path = repository / relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError(f'DEM D8 flow direction persistence contract is incomplete: {relative}')
 
 
@@ -3463,7 +3594,7 @@ def validate_raster_flow_accumulation_d8_profile(repository: Path, registered: s
     }
     for relative, fragments in required.items():
         path = repository / relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError(f'D8 flow accumulation persistence contract is incomplete: {relative}')
 
 
@@ -3505,7 +3636,7 @@ def validate_raster_drainage_basins_d8_profile(repository: Path, registered: set
     }
     for relative, fragments in required.items():
         path = repository / relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError(f'D8 drainage basins persistence contract is incomplete: {relative}')
 
 
@@ -3552,7 +3683,7 @@ def validate_raster_flow_length_d8_profile(repository: Path, registered: set[str
         path = repository / relative
         if relative.endswith('.sh') and path.is_file() and '--mount' in path.read_text():
             raise RegistrationError('D8 private Runtime must have no business mount')
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError(f'D8 downstream flow length persistence contract is incomplete: {relative}')
 
 
@@ -3595,7 +3726,7 @@ def validate_raster_flow_accumulation_area_d8_profile(repository: Path, register
     }
     for relative, fragments in required.items():
         path = repository / relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError(f'D8 contributing area persistence contract is incomplete: {relative}')
 
 
@@ -3690,7 +3821,7 @@ def validate_raster_distance_to_stream_d8_profile(repository: Path, registered: 
     }
     for relative,fragments in required.items():
         path=repository/relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError(f'D8 distance to stream persistence contract is incomplete: {relative}')
 
 
@@ -3717,7 +3848,7 @@ def validate_raster_curvature_profile(repository: Path, registered: set[str]) ->
     }
     for relative,fragments in required.items():
         path=repository/relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError('DEM curvature persistence contract is incomplete: '+relative)
 
 
@@ -3805,7 +3936,7 @@ def validate_raster_cut_fill(repository: Path, registered: set[str]) -> None:
               'test_cut_fill_requires_manual_nfs_complete_csv_archive_and_regressions')}
     for relative,fragments in required.items():
         path=repository/relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError('cut/fill persistence contract is incomplete: '+relative)
     # Fixed first-phase matrix is executable data, not a comment claiming coverage.
     import ast
@@ -3834,7 +3965,7 @@ def validate_raster_surface_area(repository: Path, registered: set[str]) -> None
     required={'scripts/test/online-hosted-raster-surface-area-gate.sh': ('source "$ROOT_DIR/scripts/utils/hosted-online.sh"', 'start_online_geopython_runtime', '--mount', '--suite raster-surface-area-persistence', '--wait-protection-owners develop,manager', 'online-raster-surface-area-fixture.py stop', 'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN', 'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600'), 'scripts/test/raster-surface-area-persistence-online.py': ('raster.validate_identity', 'raster.EDITOR_PERMISSIONS', 'validate_scan(scanned,scan,identifier', 'view.source_scan_client', 'view.check_scan_inventory', 'ADDP_ONLINE_SURFACE_AREA_DEADLINE', 'view.collect_public_lineage', 'scan_ids(client)!=before_scans', 'source_edges(client', 'rasterize.check_physical(native,previous)', 'for name in fixture.TARGETS', 'for problem in FAILURES', "for language in ('zh-cn','en')", 'SubmittedLanguageClient', 'invalid_diagnostic', 'raster_surface_area', 'input.source', 'output.save', 'archived_csv', 'query language rewrote stored failure', 'CSV physical/Meta sizes must be equal positive integers', 'all 48 calls and 510 full actual CSV checks are required', 'physical_verification_calls', 'full_target_checks', 'previous CSV manifest changed', 'previous CSV manifest inventory differs', 'archived CSV has no original manifest', 'exact contracted serialized preview row differs', 'preview_serialized_row'), 'business/scripts/online-raster-surface-area-fixture.py': ('NFSExport', 'owned_root', 'expected_row', 'context.prec=200', 'cross=[u[1]*v[2]-u[2]*v[1]', 'min(ad,bc)', 'max(ad,bc)', 'low+=', 'high+=', 'mean=(low+high)/2', 'source file changed', 'runtime_workspaces_removed', 'GDAL_TIFF_INTERNAL_MASK', 'csv_base64', 'complete_table_verified', 'dual_diagonal_and_centre_domain_verified', 'source_measurement_geometry_verified', 'value!=target', 'float(value)', 'int64.csv', 'uint64.csv', 'single.csv', "(spec['width']-1)*(spec['height']-1)", 'double_precision=15', 'preview_serialized_row', 'quads=Counter()', 'anchors='), 'engines/geopython-workflow/test_online_surface_area_fixture.py': ('test_surface_area_persistence_real_gdal_twelve_csv_chains_complete_oracle_and_original_bytes', 'test_surface_area_persistence_thirty_six_exact_failures_no_publication', 'test_surface_area_persistence_oracle_rejects_csv_corruption', 'one_ulp', 'test_surface_area_persistence_independent_full_scalar_four_corner_count', 'test_surface_area_persistence_worker_runs_from_stdin_without_repository_imports', 'test_surface_area_independent_csv_oracle_rejects_wrong_semantics', 'half', 'one_diagonal', 'frame_area', 'test_surface_area_original_csv_manifest_never_silently_repaired', 'scene.validate_preview', 'test_surface_area_host_oracle_requires_no_numpy_pandas_or_gdal'), 'Makefile': ('@$(MAKE) test-raster-surface-area-online-runner', 'scripts/test/raster-surface-area-persistence-online_test.py', 'scripts/test/online-raster-surface-area-fixture_test.py', 'scripts/test/online-hosted-raster-surface-area-gate_test.py', 'test-raster-surface-area-preparation', 'RasterHostedSourcePreparation/raster-surface-area-persistence', 'test_surface_area_requires_manual_nfs_complete_csv_archive_and_regressions'), 'scripts/test/raster-surface-area-persistence-online_test.py': ('test_twelve_exact_dags_one_actual_source_bands_units_and_existing_save', 'test_complete_matrix_exact_current_scan_lineage_and_original_csv_archive', 'physical_verification_calls', 'full_target_checks', 'test_identity_size_and_failure_publication_are_fail_closed', 'test_previous_physical_or_archive_bytes_cannot_change')}
     for relative,fragments in required.items():
         path=repository/relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError('surface area persistence contract is incomplete: '+relative)
     # Fixed first-phase matrix is executable data, not a comment claiming coverage.
     import ast
@@ -3898,7 +4029,8 @@ def validate_raster_slope_orthogonal(repository: Path, registered: set[str]) -> 
         'Makefile':('scripts/test/raster-slope-orthogonal-persistence-online_test.py','scripts/test/online-raster-slope-orthogonal-fixture_test.py','scripts/test/online-hosted-raster-slope-orthogonal-gate_test.py')}
     for name,fragments in required.items():
         path=repository/name
-        if not path.is_file()or any(not source_contract_contains(path.read_text(),fragment,repository)for fragment in fragments):raise RegistrationError('orthogonal slope registration/evidence is incomplete: '+name)
+        if not file_contract_matches(repository, path, fragments):
+            raise RegistrationError('orthogonal slope registration/evidence is incomplete: '+name)
     def literal(path,name):
         try:
             tree=ast.parse((repository/path).read_text())
@@ -3970,8 +4102,7 @@ def validate_raster_aspect_orthogonal(repository: Path, registered: set[str]) ->
     }
     for name, fragments in required.items():
         path = repository / name
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository)
-                                     for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError('orthogonal aspect registration/evidence is incomplete: ' + name)
 
     def literal(path, name):
@@ -4045,8 +4176,7 @@ def validate_raster_hillshade_orthogonal(repository: Path, registered: set[str])
     }
     for name, fragments in required.items():
         path = repository / name
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository)
-                                     for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError('orthogonal hillshade registration/evidence is incomplete: ' + name)
 
     def literal(path, name):
@@ -4113,7 +4243,8 @@ def validate_raster_sight_orthogonal(repository: Path, registered: set[str]) -> 
         'Makefile':('scripts/test/raster-sight-orthogonal-persistence-online_test.py','scripts/test/online-raster-sight-orthogonal-fixture_test.py','scripts/test/online-hosted-raster-sight-orthogonal-gate_test.py')}
     for name,fragments in required.items():
         path=repository/name
-        if not path.is_file()or any(not source_contract_contains(path.read_text(),fragment,repository)for fragment in fragments):raise RegistrationError('orthogonal sight registration/evidence is incomplete: '+name)
+        if not file_contract_matches(repository, path, fragments):
+            raise RegistrationError('orthogonal sight registration/evidence is incomplete: '+name)
     def literal(path,name):
         tree=ast.parse((repository/path).read_text())
         try:return next(ast.literal_eval(node.value)for node in tree.body if isinstance(node,ast.Assign)and any(isinstance(t,ast.Name)and t.id==name for t in node.targets))
@@ -4151,7 +4282,7 @@ def validate_raster_viewshed(repository: Path, registered: set[str]) -> None:
         'Makefile':('scripts/test/raster-viewshed-persistence-online_test.py','scripts/test/online-raster-viewshed-fixture_test.py','scripts/test/online-hosted-raster-viewshed-gate_test.py','RasterHostedSourcePreparation/raster-viewshed-persistence')}
     for name,fragments in required.items():
         path=repository/name
-        if not path.is_file()or any(not source_contract_contains(path.read_text(),text,repository)for text in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError('viewshed evidence or registration is incomplete: '+name)
     def literal(path,name):
         try:
@@ -4215,7 +4346,7 @@ def validate_raster_line_of_sight(repository: Path, registered: set[str]) -> Non
     }
     for name, fragments in required.items():
         path = repository/name
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError('line-of-sight persistence evidence or registration is incomplete: '+name)
 
     def literal(relative, name):
@@ -4252,7 +4383,7 @@ def validate_raster_profile_curvature(repository: Path, registered: set[str]) ->
     }
     for relative,fragments in required.items():
         path=repository/relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError('DEM curvature persistence contract is incomplete: '+relative)
 
 
@@ -4279,7 +4410,7 @@ def validate_raster_tangential_curvature(repository: Path, registered: set[str])
     }
     for relative,fragments in required.items():
         path=repository/relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError('DEM curvature persistence contract is incomplete: '+relative)
 
 
@@ -4318,7 +4449,7 @@ def validate_raster_tpi(repository: Path, registered: set[str]) -> None:
     required={'scripts/test/online-hosted-raster-tpi-gate.sh': ('source "$ROOT_DIR/scripts/utils/hosted-online.sh"', 'start_online_geopython_runtime', '--mount', '--suite raster-workflow', '--wait-protection-owners develop,manager', 'online-raster-tpi-fixture.py stop', 'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN', 'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600'), 'scripts/test/raster-tpi-persistence-online.py': ('raster.validate_identity', 'raster.EDITOR_PERMISSIONS', 'validate_scan(scanned,scan,identifier', 'raster.strict_sizes', 'raster.validate_target_item', 'raster.wait_lineage', 'scan_ids(client)!=before_scans', 'source_edges(client', 'rasterize.check_physical(native,previous)', 'for name in fixture.TARGETS', 'for problem in FAILURES', "for language in ('zh-cn','en')", 'SubmittedLanguageClient', 'invalid_diagnostic', 'raster_tpi', 'unit_unknown', 'validate_lineage', 'input.source', 'output.save', 'archived_cogs', 'incomplete fixed TPI matrix', 'oracle_prepare', 'oracle_cleanup', 'all 429 full target checks are required', 'physical_verification_calls', 'substage_ms', 'physical_profile_ms', 'ADDP_ONLINE_TPI_ORACLE_ANCHOR_SHA256'), 'business/scripts/online-raster-tpi-fixture.py': ('NFSExport', 'owned_root', 'expected_pixels', 'expected_dem', 'context.prec=2500', 'Decimal(8)', 'np.unique', 'np.array_equal(actual,expected,equal_nan=True)', 'source file changed', 'runtime_workspaces_removed', 'GDAL_TIFF_INTERNAL_MASK', 'full_check=True', 'nearest_overviews', 'metre', 'int64.cog.tif', 'uint64.cog.tif', 'saddle.cog.tif', 'sparse.cog.tif', 'archive_cogs', 'tpi-cogs-manifest.json', 'previous archived COG changed', 'previous COG manifest inventory differs', 'archived COG byte identity differs', 'def prepare_oracle', 'def load_expected', 'def cleanup_oracle', 'oracle anchor is required', 'oracle cache hash changed', 'allow_pickle=False', 'source_hash_ms', 'cache_load_ms', 'worker_transport_ms'), 'engines/geopython-workflow/test_online_tpi_fixture.py': ('test_tpi_persistence_real_gdal_thirteen_chains_complete_exact_pixels_and_original_cogs', 'test_tpi_persistence_twenty_six_accurate_bilingual_failures_no_publication', 'test_tpi_persistence_oracle_rejects_physical_corruption', 'one_ulp', 'centre_in_mean', 'test_tpi_original_cog_archive_cannot_change_or_silently_repair', 'test_tpi_worker_stdin_is_repository_independent_and_sources_remain_immutable', 'test_tpi_cached_expectation_never_caches_actual_pixels_or_rebuilds_on_hit', 'test_tpi_oracle_cache_poison_or_cross_scope_fails', 'test_tpi_partial_oracle_preparation_always_has_an_owned_cleanup'), 'Makefile': ('@$(MAKE) test-raster-tpi-online-runner', 'test_online_tpi_fixture.py', 'scripts/test/raster-tpi-persistence-online_test.py', 'scripts/test/online-raster-tpi-fixture_test.py', 'scripts/test/online-hosted-raster-tpi-gate_test.py', 'test_tpi_requires_manual_nfs_exact_pixels_archive_and_regressions'), 'scripts/test/online-raster-tpi-fixture_test.py': ('test_private_anchor_rejects_omission_tampering_and_cross_run_before_runtime', 'test_partial_host_preparation_cleanup_is_mandatory_and_bound'), 'scripts/test/raster-tpi-persistence-online_test.py': ('test_oracle_preparation_and_cleanup_are_inside_progress_and_all_429_checks_remain', 'test_oracle_failures_cleanup_and_preserve_first_failure', 'test_cache_and_timing_proofs_cannot_be_omitted_or_rebound')}
     for relative,fragments in required.items():
         path=repository/relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError('TPI persistence contract is incomplete: '+relative)
     for relative,key,size in [('business/scripts/online-raster-tpi-fixture.py','CASES',13),('scripts/test/raster-tpi-persistence-online.py','FAILURES',13)]:
         tree=ast.parse((repository/relative).read_text());values=[n.value for n in tree.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id==key for t in n.targets)]
@@ -4343,7 +4474,7 @@ def validate_raster_tri(repository: Path, registered: set[str]) -> None:
     required={'scripts/test/online-hosted-raster-tri-gate.sh': ('source "$ROOT_DIR/scripts/utils/hosted-online.sh"', 'start_online_geopython_runtime', '--mount', '--suite raster-workflow', '--wait-protection-owners develop,manager', 'online-raster-tri-fixture.py stop', 'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN', 'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600'), 'scripts/test/raster-tri-persistence-online.py': ('raster.validate_identity', 'raster.EDITOR_PERMISSIONS', 'validate_scan(scanned,scan,identifier', 'raster.strict_sizes', 'raster.validate_target_item', 'raster.wait_lineage', 'scan_ids(client)!=before_scans', 'source_edges(client', 'rasterize.check_physical(native,previous)', 'for name in fixture.TARGETS', 'for problem in FAILURES', "for language in ('zh-cn','en')", 'SubmittedLanguageClient', 'invalid_diagnostic', 'raster_tri', 'unit_unknown', 'validate_lineage', 'input.source', 'output.save', 'archived_cogs', 'incomplete fixed TRI matrix', 'oracle_prepare', 'oracle_cleanup', 'all 429 full target checks are required', 'physical_verification_calls', 'substage_ms', 'physical_profile_ms', 'ADDP_ONLINE_TRI_ORACLE_ANCHOR_SHA256', 'nonnegative_verified', 'inclined plane or saddle must have strictly positive complete TRI values'), 'business/scripts/online-raster-tri-fixture.py': ('NFSExport', 'owned_root', 'expected_pixels', 'expected_dem', 'context.prec=2500', 'sum((centre-v)**2 for v in samples).sqrt()*factor', 'np.unique', 'np.array_equal(actual,expected,equal_nan=True)', 'source file changed', 'runtime_workspaces_removed', 'GDAL_TIFF_INTERNAL_MASK', 'full_check=True', 'nearest_overviews', 'metre', 'int64.cog.tif', 'uint64.cog.tif', 'saddle.cog.tif', 'sparse.cog.tif', 'archive_cogs', 'tri-cogs-manifest.json', 'previous archived COG changed', 'previous COG manifest inventory differs', 'archived COG byte identity differs', 'def prepare_oracle', 'def load_expected', 'def cleanup_oracle', 'oracle anchor is required', 'oracle cache hash changed', 'allow_pickle=False', 'source_hash_ms', 'cache_load_ms', 'worker_transport_ms', 'negative Riley TRI value', 'inclined plane or saddle TRI must be positive', 'nonnegative_verified'), 'engines/geopython-workflow/test_online_tri_fixture.py': ('test_tri_persistence_real_gdal_thirteen_chains_complete_exact_pixels_and_original_cogs', 'test_tri_persistence_twenty_six_accurate_bilingual_failures_no_publication', 'test_tri_persistence_oracle_rejects_physical_corruption', 'one_ulp', 'rms', 'test_tri_original_cog_archive_cannot_change_or_silently_repair', 'test_tri_worker_stdin_is_repository_independent_and_sources_remain_immutable', 'test_tri_cached_expectation_never_caches_actual_pixels_or_rebuilds_on_hit', 'test_tri_oracle_cache_poison_or_cross_scope_fails', 'test_tri_partial_oracle_preparation_always_has_an_owned_cleanup'), 'Makefile': ('@$(MAKE) test-raster-tri-online-runner', 'test_online_tri_fixture.py', 'scripts/test/raster-tri-persistence-online_test.py', 'scripts/test/online-raster-tri-fixture_test.py', 'scripts/test/online-hosted-raster-tri-gate_test.py', 'test_tri_requires_manual_nfs_exact_pixels_archive_and_regressions'), 'scripts/test/online-raster-tri-fixture_test.py': ('test_private_anchor_rejects_omission_tampering_and_cross_run_before_runtime', 'test_partial_host_preparation_cleanup_is_mandatory_and_bound'), 'scripts/test/raster-tri-persistence-online_test.py': ('test_oracle_preparation_and_cleanup_are_inside_progress_and_all_429_checks_remain', 'test_oracle_failures_cleanup_and_preserve_first_failure', 'test_cache_and_timing_proofs_cannot_be_omitted_or_rebound')}
     for relative,fragments in required.items():
         path=repository/relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError('TRI persistence contract is incomplete: '+relative)
     for relative,key,size in [('business/scripts/online-raster-tri-fixture.py','CASES',13),('scripts/test/raster-tri-persistence-online.py','FAILURES',13)]:
         tree=ast.parse((repository/relative).read_text());values=[n.value for n in tree.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id==key for t in n.targets)]
@@ -4368,7 +4499,7 @@ def validate_raster_roughness(repository: Path, registered: set[str]) -> None:
     required={'scripts/test/online-hosted-raster-roughness-gate.sh': ('source "$ROOT_DIR/scripts/utils/hosted-online.sh"', 'start_online_geopython_runtime', '--mount', '--suite raster-workflow', '--wait-protection-owners develop,manager', 'online-raster-roughness-fixture.py stop', 'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN', 'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600'), 'scripts/test/raster-roughness-persistence-online.py': ('raster.validate_identity', 'raster.EDITOR_PERMISSIONS', 'validate_scan(scanned,scan,identifier', 'raster.strict_sizes', 'raster.validate_target_item', 'raster.wait_lineage', 'scan_ids(client)!=before_scans', 'source_edges(client', 'rasterize.check_physical(native,previous)', 'for name in fixture.TARGETS', 'for problem in FAILURES', "for language in ('zh-cn','en')", 'SubmittedLanguageClient', 'invalid_diagnostic', 'raster_roughness', 'unit_unknown', 'validate_lineage', 'input.source', 'output.save', 'archived_cogs', 'incomplete fixed ROUGHNESS matrix', 'oracle_prepare', 'oracle_cleanup', 'all 429 full target checks are required', 'physical_verification_calls', 'substage_ms', 'physical_profile_ms', 'ADDP_ONLINE_ROUGHNESS_ORACLE_ANCHOR_SHA256', 'nonnegative_verified', 'inclined plane or saddle must have strictly positive complete ROUGHNESS values'), 'business/scripts/online-raster-roughness-fixture.py': ('NFSExport', 'owned_root', 'expected_pixels', 'expected_dem', 'context.prec=2500', '(max(samples)-min(samples))*factor', 'np.unique', 'np.array_equal(actual,expected,equal_nan=True)', 'source file changed', 'runtime_workspaces_removed', 'GDAL_TIFF_INTERNAL_MASK', 'full_check=True', 'nearest_overviews', 'metre', 'int64.cog.tif', 'uint64.cog.tif', 'saddle.cog.tif', 'sparse.cog.tif', 'archive_cogs', 'roughness-cogs-manifest.json', 'previous archived COG changed', 'previous COG manifest inventory differs', 'archived COG byte identity differs', 'def prepare_oracle', 'def load_expected', 'def cleanup_oracle', 'oracle anchor is required', 'oracle cache hash changed', 'allow_pickle=False', 'source_hash_ms', 'cache_load_ms', 'worker_transport_ms', 'negative nine-point roughness value', 'inclined plane or saddle ROUGHNESS must be positive', 'nonnegative_verified', 'centre extrema or opposite-neighbour full range differs', 'inclined plane full range must be ten metres'), 'engines/geopython-workflow/test_online_roughness_fixture.py': ('test_roughness_persistence_real_gdal_thirteen_chains_complete_exact_pixels_and_original_cogs', 'test_roughness_persistence_twenty_six_accurate_bilingual_failures_no_publication', 'test_roughness_persistence_oracle_rejects_physical_corruption', 'one_ulp', 'half_range', 'test_roughness_original_cog_archive_cannot_change_or_silently_repair', 'test_roughness_worker_stdin_is_repository_independent_and_sources_remain_immutable', 'test_roughness_cached_expectation_never_caches_actual_pixels_or_rebuilds_on_hit', 'test_roughness_oracle_cache_poison_or_cross_scope_fails', 'test_roughness_partial_oracle_preparation_always_has_an_owned_cleanup', 'test_roughness_independent_oracle_rejects_centre_omission_and_detrending', 'exclude_centre_max', 'exclude_centre_min', 'max_centre_difference', 'detrend_plane'), 'Makefile': ('@$(MAKE) test-raster-roughness-online-runner', 'test_online_roughness_fixture.py', 'scripts/test/raster-roughness-persistence-online_test.py', 'scripts/test/online-raster-roughness-fixture_test.py', 'scripts/test/online-hosted-raster-roughness-gate_test.py', 'test_roughness_requires_manual_nfs_exact_pixels_archive_and_regressions'), 'scripts/test/online-raster-roughness-fixture_test.py': ('test_private_anchor_rejects_omission_tampering_and_cross_run_before_runtime', 'test_partial_host_preparation_cleanup_is_mandatory_and_bound'), 'scripts/test/raster-roughness-persistence-online_test.py': ('test_oracle_preparation_and_cleanup_are_inside_progress_and_all_429_checks_remain', 'test_oracle_failures_cleanup_and_preserve_first_failure', 'test_cache_and_timing_proofs_cannot_be_omitted_or_rebound')}
     for relative,fragments in required.items():
         path=repository/relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError('ROUGHNESS persistence contract is incomplete: '+relative)
     for relative,key,size in [('business/scripts/online-raster-roughness-fixture.py','CASES',13),('scripts/test/raster-roughness-persistence-online.py','FAILURES',13)]:
         tree=ast.parse((repository/relative).read_text());values=[n.value for n in tree.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id==key for t in n.targets)]
@@ -4393,7 +4524,7 @@ def validate_raster_twi(repository: Path, registered: set[str]) -> None:
     required={'scripts/test/online-hosted-raster-twi-gate.sh': ('source "$ROOT_DIR/scripts/utils/hosted-online.sh"', 'start_online_geopython_runtime', '--mount', '--suite raster-workflow', '--wait-protection-owners develop,manager', 'online-raster-twi-fixture.py stop', 'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN', 'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600', 'online_raster_lineage.py prepare'), 'scripts/test/raster-twi-persistence-online.py': ('raster.validate_identity', 'raster.EDITOR_PERMISSIONS', 'validate_scan(scanned,scan,identifier', 'raster.strict_sizes', 'raster.validate_target_item', 'raster.wait_lineage', 'scan_ids(client)!=before_scans', 'source_edges(client', 'rasterize.check_physical(native,previous)', 'for name in fixture.TARGETS', 'for problem in FAILURES', "for language in ('zh-cn','en')", 'SubmittedLanguageClient', 'invalid_diagnostic', 'raster_twi', 'input.area', 'input.slope', 'input.source', 'output.save', 'source_bindings', 'archived_cogs', 'incomplete fixed TWI matrix', 'oracle_prepare', 'oracle_cleanup', 'all 66 calls and 833 full target checks are required', 'physical_verification_calls', 'full_target_checks', 'ADDP_ONLINE_TWI_ORACLE_ANCHOR_SHA256', 'query language rewrote stored failure', 'fixed_area_over_width_verified', 'no_slope_threshold_verified',"maximum=52 if name=='negative'",'len(self.stages)>=113'), 'business/scripts/online-raster-twi-fixture.py': ('NFSExport', 'owned_root', 'expected_pixels', 'expected_inputs', 'context.prec=200', 'for odd in range(599,0,-2)', 'denominator=Decimal(odd)-x*x/denominator', '(Decimal(a)/d/tangents[b]).ln()', 'measurement_width', 'np.array_equal(actual,expected,equal_nan=True)', 'source file changed', 'runtime_workspaces_removed', 'GDAL_TIFF_INTERNAL_MASK', 'full_check=True', 'nearest_overviews', 'int64.cog.tif', 'uint64.cog.tif', 'disjoint.cog.tif', 'zero-slope.cog.tif', 'archive_cogs', 'twi-cogs-manifest.json', 'previous archived COG changed', 'previous COG manifest inventory differs', 'archived COG byte identity differs', 'def prepare_oracle', 'def load_expected', 'def cleanup_oracle', 'oracle anchor is required', 'oracle cache hash changed', 'allow_pickle=False', 'joint_coverage_verified', 'dimensionless_unit_verified', 'fixed_area_over_width_verified', 'no_slope_threshold_verified', 'legal_signed_zero_verified'), 'engines/geopython-workflow/test_online_twi_fixture.py': ('test_twi_persistence_real_gdal_fourteen_chains_exact_pixels_mask_and_original_cogs', 'test_twi_persistence_fifty_two_accurate_bilingual_failures_no_publication', 'test_twi_persistence_oracle_rejects_physical_corruption', 'one_ulp', 'test_twi_independent_oracle_rejects_wrong_semantics', 'width_multiplied', 'count_as_area', 'base10', 'tiny_threshold', 'test_twi_original_cog_archive_cannot_change_or_silently_repair', 'test_twi_worker_stdin_is_repository_independent_and_sources_remain_immutable', 'test_twi_cached_expectation_never_caches_actual_pixels_or_rebuilds_on_hit', 'test_twi_oracle_cache_poison_or_cross_scope_fails', 'test_twi_partial_oracle_preparation_always_has_an_owned_cleanup'), 'Makefile': ('@$(MAKE) test-raster-twi-online-runner', 'test_online_twi_fixture.py', 'scripts/test/raster-twi-persistence-online_test.py', 'scripts/test/online-raster-twi-fixture_test.py', 'scripts/test/online-hosted-raster-twi-gate_test.py', 'test_twi_requires_manual_nfs_full_oracle_archive_and_regressions'), 'scripts/test/online-raster-twi-fixture_test.py': ('test_private_anchor_rejects_omission_tampering_and_cross_run_before_runtime', 'test_partial_host_preparation_cleanup_is_mandatory_and_bound'), 'scripts/test/raster-twi-persistence-online_test.py': ('test_complete_14_success_52_bilingual_failures_833_full_checks_and_archive', 'test_role_bound_lineage_rejects_swaps_missing_extra_duplicates_and_operations', 'test_signed_counts_empty_results_flags_and_original_cog_receipts_are_mandatory', 'test_oracle_failures_cleanup_and_preserve_first_failure', 'test_cache_and_timing_proofs_cannot_be_omitted_or_rebound')}
     for relative,fragments in required.items():
         path=repository/relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError('TWI persistence contract is incomplete: '+relative)
     for relative,key,size in [('business/scripts/online-raster-twi-fixture.py','CASES',14),('scripts/test/raster-twi-persistence-online.py','FAILURES',26)]:
         tree=ast.parse((repository/relative).read_text());values=[n.value for n in tree.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id==key for t in n.targets)]
@@ -4430,7 +4561,7 @@ def validate_raster_focal_percentile(repository: Path, registered: set[str]) -> 
     required={'scripts/test/online-hosted-raster-focal-percentile-gate.sh': ('start_online_geopython_runtime', '--mount', '--suite raster-focal-percentile-persistence', '--wait-protection-owners develop,manager', 'online-raster-focal-percentile-fixture.py stop', 'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN', 'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600', 'online_raster_lineage.py prepare'), 'scripts/test/raster-focal-percentile-persistence-online.py': ('base.reject_workflow_parameter', 'inventory_reader(env,tenant,known_executions)', 'failed_reader(env,identifier', 'raster.validate_identity', 'raster.EDITOR_PERMISSIONS', 'validate_scan(scanned,scan,identifier', 'raster.strict_sizes', 'validate_target_item(item,expectation', 'view.collect_public_lineage', 'view.source_scan_client', 'view.check_scan_inventory', 'ADDP_ONLINE_FOCAL_PERCENTILE_DEADLINE', 'scan_ids(client)!=before_scans', 'source_edges(client', 'rasterize.check_physical(native,previous)', 'for name in fixture.TARGETS', 'for problem in FAILURES', "for language in ('zh-cn','en')", 'SubmittedLanguageClient', 'invalid_diagnostic', 'raster_focal_statistics', 'input.source', 'output.save', 'source_bindings', 'archived_cogs', 'incomplete fixed PERCENTILE matrix', 'oracle_prepare', 'oracle_cleanup', 'all 52 calls and 712 full target checks are required', 'ADDP_ONLINE_FOCAL_PERCENTILE_ORACLE_ANCHOR_SHA256', 'query language rewrote stored failure', "maximum=36 if name=='negative'", 'len(self.stages)>=105', 'Meta fabricated missing spatial facts', 'actual endpoint/median comparison evidence differs'), 'business/scripts/online-raster-focal-percentile-fixture.py': ('NFSExport', 'owned_root', 'expected_pixels', 'expected_inputs', 'from fractions import Fraction', 'position=(len(ordered)-1)*Fraction(float(percentile))/100', 'scalar_value(sample,percentile)', 'source file changed', 'runtime_workspaces_removed', 'GDAL_TIFF_INTERNAL_MASK', 'full_check=True', 'nearest_overviews', 'archive_cogs', 'percentile-cogs-manifest.json', 'previous archived COG changed', 'previous COG manifest inventory differs', 'archived COG byte identity differs', 'def prepare_oracle', 'def load_expected', 'def cleanup_oracle', 'oracle anchor is required', 'oracle cache hash changed', 'allow_pickle=False', 'independent_fraction_oracle_verified', 'linear_position_verified', 'explicit_selected_band_verified', 'percentile_encoding_verified', 'missing source CRS was fabricated', 'actual percentile endpoint or median control differs', 'RTOL=4e-15', 'ATOL=0.'), 'engines/geopython-workflow/test_online_focal_percentile_fixture.py': ('test_percentile_persistence_real_gdal_sixteen_chains_complete_controls_pixels_masks_and_cogs', 'test_percentile_persistence_thirty_six_accurate_submitted_language_failures_no_publication', 'test_percentile_complex_alpha_is_separate_native_mixed_mem_evidence_only', 'test_percentile_persistence_oracle_rejects_physical_corruption', 'one_ulp', 'test_percentile_oracle_rejects_wrong_rank_precision_scale_and_coverage', 'nearest_rank', 'median_instead', 'implicit_scale', 'zero_discarded', 'hole_filled', 'test_percentile_original_cog_archive_cannot_change_or_silently_repair', 'test_percentile_worker_stdin_is_repository_independent_and_sources_remain_immutable', 'test_percentile_cached_expectation_never_caches_actual_pixels_or_rebuilds_on_hit', 'test_percentile_oracle_cache_poison_or_cross_scope_fails', 'test_percentile_partial_oracle_preparation_always_has_an_owned_cleanup'), 'Makefile': ('@$(MAKE) test-raster-focal-percentile-online-runner', 'test_online_focal_percentile_fixture.py', 'scripts/test/raster-focal-percentile-persistence-online_test.py', 'scripts/test/online-raster-focal-percentile-fixture_test.py', 'scripts/test/online-hosted-raster-focal-percentile-gate_test.py', 'test-raster-focal-percentile-preparation', 'RasterHostedSourcePreparation/raster-focal-percentile-persistence', 'test_focal_percentile_requires_manual_nfs_full_oracle_archive_and_regressions'), 'scripts/test/online-raster-focal-percentile-fixture_test.py': ('test_private_anchor_rejects_omission_tampering_and_cross_run_before_runtime', 'test_partial_host_preparation_cleanup_is_mandatory_and_bound'), 'scripts/test/raster-focal-percentile-persistence-online_test.py': ('test_entry_rejection_requires_original_response_and_no_execution_or_scan', 'test_complete_16_success_36_submitted_language_failures_712_full_checks_and_archive', 'test_role_bound_lineage_rejects_swaps_missing_extra_duplicates_and_operations', 'test_signed_counts_empty_results_flags_and_original_cog_receipts_are_mandatory', 'test_oracle_failures_cleanup_and_preserve_first_failure', 'test_cache_and_timing_proofs_cannot_be_omitted_or_rebound', 'test_unlocated_artifact_and_meta_reject_fabricated_location')}
     for relative,fragments in required.items():
         path=repository/relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository)for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError('Focal percentile acceptance contract incomplete: '+relative)
     for relative,key,expected in [('business/scripts/online-raster-focal-percentile-fixture.py','CASES',{'p0-3.cog.tif': ('values.tif', 3, 'percentile', 0, 'direct'), 'min-3.cog.tif': ('values.tif', 3, 'min', None, 'direct'), 'p100-5.cog.tif': ('values.tif', 5, 'percentile', 100, 'direct'), 'max-5.cog.tif': ('values.tif', 5, 'max', None, 'direct'), 'p50-3.cog.tif': ('values.tif', 3, 'percentile', 50, 'direct'), 'median-3.cog.tif': ('values.tif', 3, 'median', None, 'direct'), 'p50-5.cog.tif': ('values.tif', 5, 'percentile', 50, 'direct'), 'median-5.cog.tif': ('values.tif', 5, 'median', None, 'direct'), 'p25-3.cog.tif': ('values.tif', 3, 'percentile', 25, 'direct'), 'p75-5.cog.tif': ('values.tif', 5, 'percentile', 75, 'direct'), 'p33-5.cog.tif': ('values.tif', 5, 'percentile', 33.3, 'direct'), 'reclassified.cog.tif': ('values.tif', 3, 'percentile', 90, 'reclassify'), 'int64.cog.tif': ('int64.tif', 3, 'percentile', 25, 'direct'), 'uint64.cog.tif': ('uint64.tif', 5, 'percentile', 75, 'direct'), 'unlocated.cog.tif': ('unlocated.tif', 5, 'percentile', 25, 'direct'), 'invalid.cog.tif': ('invalid.tif', 3, 'percentile', 50, 'direct')}),
                                   ('business/scripts/online-raster-focal-percentile-fixture.py','COMPARISONS',(('p0-3.cog.tif', 'min-3.cog.tif'), ('p100-5.cog.tif', 'max-5.cog.tif'), ('p50-3.cog.tif', 'median-3.cog.tif'), ('p50-5.cog.tif', 'median-5.cog.tif'))),
@@ -4459,7 +4590,8 @@ def validate_raster_sieve(repository: Path, registered: set[str]) -> None:
     required={'scripts/test/online-hosted-raster-sieve-gate.sh': ('source "$ROOT_DIR/scripts/utils/hosted-online.sh"', 'start_online_geopython_runtime', '--mount', '--suite raster-sieve-persistence', '--wait-protection-owners develop,manager', 'online-raster-sieve-fixture.py stop', 'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN', 'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600', 'online_raster_lineage.py prepare'), 'scripts/test/raster-sieve-persistence-online.py': ('raster.validate_identity', 'raster.EDITOR_PERMISSIONS', 'validate_scan(scanned,scan,identifier', 'raster.strict_sizes', 'validate_target_item(item,expectation', 'raster.wait_lineage', 'view.check_scan_inventory', 'view.source_scan_client', 'base.reject_workflow_parameter', 'metadata.cleanup()', 'inventory_reader(env,tenant,known_executions)', 'source_edges(client', 'rasterize.check_physical(native,previous)', 'for name in fixture.TARGETS', 'for problem in FAILURES', "for language in ('zh-cn','en')", 'SubmittedLanguageClient', 'invalid_diagnostic', 'raster_sieve', 'input.source', 'output.save', 'source_bindings', 'archived_cogs', 'incomplete fixed SIEVE matrix', 'oracle_prepare', 'oracle_cleanup', 'all 34 calls and 189 full target checks are required', 'physical_verification_calls', 'full_target_checks', 'ADDP_ONLINE_SIEVE_ORACLE_ANCHOR_SHA256', 'query language rewrote stored failure', "maximum=28 if name=='negative'", 'len(self.stages)>=57', 'Meta fabricated missing spatial facts'), 'business/scripts/online-raster-sieve-fixture.py': ('NFSExport', 'owned_root', 'expected_pixels', 'expected_inputs', 'from collections import deque', 'len(pixels)<minimum', 'len(components[other][1])>=minimum', 'donor_ids=set()', 'np.array_equal(actual,expected,equal_nan=True)', 'source file changed', 'runtime_workspaces_removed', 'GDAL_TIFF_INTERNAL_MASK', 'full_check=True', 'nearest_overviews', 'archive_cogs', 'sieve-cogs-manifest.json', 'previous archived COG changed', 'previous COG manifest inventory differs', 'archived COG byte identity differs', 'def prepare_oracle', 'def load_expected', 'def cleanup_oracle', 'oracle anchor is required', 'oracle cache hash changed', 'allow_pickle=False', 'independent_bfs_oracle_verified', 'frozen_components_verified', 'explicit_connectivity_verified', 'classification_encoding_verified', 'missing source CRS was fabricated'), 'engines/geopython-workflow/test_online_sieve_fixture.py': ('test_sieve_persistence_real_gdal_six_chains_exact_pixels_mask_and_original_cogs', 'test_sieve_persistence_twenty_eight_accurate_bilingual_failures_no_publication', 'test_sieve_persistence_oracle_rejects_physical_corruption', 'one_ulp', 'test_sieve_independent_oracle_rejects_wrong_semantics', 'wrong_connectivity', 'threshold_inclusive', 'class_global_count', 'small_transit', 'iterated_growth', 'nodata_fill', 'no_donor_replaced', 'implicit_scale', 'zero_discarded', 'test_sieve_original_cog_archive_cannot_change_or_silently_repair', 'test_sieve_worker_stdin_is_repository_independent_and_sources_remain_immutable', 'test_sieve_cached_expectation_never_caches_actual_pixels_or_rebuilds_on_hit', 'test_sieve_oracle_cache_poison_or_cross_scope_fails', 'test_sieve_partial_oracle_preparation_always_has_an_owned_cleanup'), 'Makefile': ('@$(MAKE) test-raster-sieve-online-runner', 'test_online_sieve_fixture.py', 'scripts/test/raster-sieve-persistence-online_test.py', 'scripts/test/online-raster-sieve-fixture_test.py', 'scripts/test/online-hosted-raster-sieve-gate_test.py', 'test_sieve_requires_manual_nfs_full_oracle_archive_and_regressions'), 'scripts/test/online-raster-sieve-fixture_test.py': ('test_private_anchor_rejects_omission_tampering_and_cross_run_before_runtime', 'test_partial_host_preparation_cleanup_is_mandatory_and_bound'), 'scripts/test/raster-sieve-persistence-online_test.py': ('test_complete_6_success_28_bilingual_failures_189_full_checks_and_archive', 'test_role_bound_lineage_rejects_swaps_missing_extra_duplicates_and_operations', 'test_signed_counts_empty_results_flags_and_original_cog_receipts_are_mandatory', 'test_oracle_failures_cleanup_and_preserve_first_failure', 'test_cache_and_timing_proofs_cannot_be_omitted_or_rebound', 'test_unlocated_artifact_and_meta_reject_fabricated_location')}
     for relative,fragments in required.items():
         path=repository/relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository)for fragment in fragments):raise RegistrationError('Sieve persistence contract is incomplete: '+relative)
+        if not file_contract_matches(repository, path, fragments):
+            raise RegistrationError('Sieve persistence contract is incomplete: '+relative)
     expected_cases={'four.cog.tif': ('classes.tif', 5, 4, 'direct'), 'eight.cog.tif': ('classes.tif', 5, 8, 'direct'), 'reclassified.cog.tif': ('classes.tif', 5, 4, 'reclassify'), 'identity.cog.tif': ('classes.tif', 1, 4, 'direct'), 'no-donor.cog.tif': ('unlocated.tif', 5, 4, 'direct'), 'invalid.cog.tif': ('invalid.tif', 5, 8, 'direct')}
     expected_faults=('band', 'threshold_zero', 'threshold_negative', 'threshold_fractional', 'threshold_boolean', 'connectivity_value', 'connectivity_fractional', 'connectivity_boolean', 'fractional', 'unsafe', 'int64', 'uint64', 'alpha', 'complex')
     for relative,key,expected in [('business/scripts/online-raster-sieve-fixture.py','CASES',expected_cases),('scripts/test/raster-sieve-persistence-online.py','FAILURES',expected_faults)]:
@@ -4485,7 +4617,7 @@ def validate_raster_spi(repository: Path, registered: set[str]) -> None:
     required={'scripts/test/online-hosted-raster-spi-gate.sh': ('source "$ROOT_DIR/scripts/utils/hosted-online.sh"', 'start_online_geopython_runtime', '--mount', '--suite raster-spi-persistence', '--wait-protection-owners develop,manager', 'online-raster-spi-fixture.py stop', 'unset ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN', 'ADDP_ONLINE_TEST_TIMEOUT_SECONDS=600', 'online_raster_lineage.py prepare'), 'scripts/test/raster-spi-persistence-online.py': ('raster.validate_identity', 'raster.EDITOR_PERMISSIONS', 'validate_scan(scanned,scan,identifier', 'view.source_scan_client', 'view.check_scan_inventory', 'ADDP_ONLINE_SPI_DEADLINE', 'raster.strict_sizes', 'raster.validate_target_item', 'view.collect_public_lineage', 'scan_ids(client)!=before_scans', 'source_edges(client', 'rasterize.check_physical(native,previous)', 'for name in fixture.TARGETS', 'for problem in FAILURES', "for language in ('zh-cn','en')", 'SubmittedLanguageClient', 'invalid_diagnostic', 'raster_spi', 'input.area', 'input.slope', 'input.source', 'output.save', 'source_bindings', 'archived_cogs', 'incomplete fixed SPI matrix', 'oracle_prepare', 'oracle_cleanup', 'all 66 calls and 833 full target checks are required', 'physical_verification_calls', 'full_target_checks', 'ADDP_ONLINE_SPI_ORACLE_ANCHOR_SHA256', 'query language rewrote stored failure', 'fixed_area_over_width_verified', 'no_slope_threshold_verified', "maximum=52 if name=='negative'", 'len(self.stages)>=113', "if fact['negative_pixels']", 'flat SPI must stay valid zero'), 'business/scripts/online-raster-spi-fixture.py': ('NFSExport', 'owned_root', 'expected_pixels', 'expected_inputs', 'context.prec=200', 'for odd in range(599,0,-2)', 'denominator=Decimal(odd)-x*x/denominator', 'Decimal(a)/d*tangents[b]', 'measurement_width', 'np.array_equal(actual,expected,equal_nan=True)', 'source file changed', 'runtime_workspaces_removed', 'GDAL_TIFF_INTERNAL_MASK', 'full_check=True', 'nearest_overviews', 'int64.cog.tif', 'uint64.cog.tif', 'disjoint.cog.tif', 'zero-slope.cog.tif', 'archive_cogs', 'spi-cogs-manifest.json', 'previous archived COG changed', 'previous COG manifest inventory differs', 'archived COG byte identity differs', 'def prepare_oracle', 'def load_expected', 'def cleanup_oracle', 'oracle anchor is required', 'oracle cache hash changed', 'allow_pickle=False', 'joint_coverage_verified', 'metre_unit_verified', 'fixed_area_over_width_verified', 'no_slope_threshold_verified', 'legal_zero_verified', 'complete=valid', "band.GetUnitType()!='metre'", 'Decimal(a)/d*tangents[b]'), 'engines/geopython-workflow/test_online_spi_fixture.py': ('test_spi_persistence_real_gdal_fourteen_chains_exact_pixels_mask_and_original_cogs', 'test_spi_persistence_fifty_two_accurate_bilingual_failures_no_publication', 'test_spi_persistence_oracle_rejects_physical_corruption', 'one_ulp', 'test_spi_independent_oracle_rejects_wrong_semantics', 'width_multiplied', 'count_as_area', 'logarithm', 'tiny_threshold', 'test_spi_original_cog_archive_cannot_change_or_silently_repair', 'test_spi_worker_stdin_is_repository_independent_and_sources_remain_immutable', 'test_spi_cached_expectation_never_caches_actual_pixels_or_rebuilds_on_hit', 'test_spi_oracle_cache_poison_or_cross_scope_fails', 'test_spi_partial_oracle_preparation_always_has_an_owned_cleanup', 'zero_slope_nodata', 'negative_index', 'percent_not_divided'), 'Makefile': ('@$(MAKE) test-raster-spi-online-runner', 'test_online_spi_fixture.py', 'scripts/test/raster-spi-persistence-online_test.py', 'scripts/test/online-raster-spi-fixture_test.py', 'scripts/test/online-hosted-raster-spi-gate_test.py', 'test-raster-spi-preparation', 'RasterHostedSourcePreparation/raster-spi-persistence', 'test_spi_requires_manual_nfs_full_oracle_archive_and_regressions'), 'scripts/test/online-raster-spi-fixture_test.py': ('test_private_anchor_rejects_omission_tampering_and_cross_run_before_runtime', 'test_partial_host_preparation_cleanup_is_mandatory_and_bound'), 'scripts/test/raster-spi-persistence-online_test.py': ('test_complete_14_success_52_bilingual_failures_833_full_checks_and_archive', 'test_role_bound_lineage_rejects_swaps_missing_extra_duplicates_and_operations', 'test_signed_counts_empty_results_flags_and_original_cog_receipts_are_mandatory', 'test_oracle_failures_cleanup_and_preserve_first_failure', 'test_cache_and_timing_proofs_cannot_be_omitted_or_rebound')}
     for relative,fragments in required.items():
         path=repository/relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError('SPI persistence contract is incomplete: '+relative)
     for relative,key,size in [('business/scripts/online-raster-spi-fixture.py','CASES',14),('scripts/test/raster-spi-persistence-online.py','FAILURES',26)]:
         tree=ast.parse((repository/relative).read_text());values=[n.value for n in tree.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id==key for t in n.targets)]
@@ -4527,7 +4659,7 @@ def validate_raster_plan_curvature(repository: Path, registered: set[str]) -> No
     }
     for relative,fragments in required.items():
         path=repository/relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError('DEM curvature persistence contract is incomplete: '+relative)
 
 
@@ -4617,7 +4749,7 @@ def validate_raster_hand_d8_profile(repository: Path, registered: set[str]) -> N
                   'test-raster-hand-d8-preparation', 'RasterHostedSourcePreparation/raster-hand-d8-persistence', 'test_hand_d8_requires_manual_nfs_full_pixels_and_regressions')}
     for relative,fragments in required.items():
         path=repository/relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError(f'D8 HAND persistence contract is incomplete: {relative}')
 
 
@@ -4659,7 +4791,7 @@ def validate_raster_flow_length_upstream_d8_profile(repository: Path, registered
     }
     for relative, fragments in required.items():
         path = repository / relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError(f'D8 longest upstream flow length persistence contract is incomplete: {relative}')
 
 def validate_raster_stream_order_d8_profile(repository: Path, registered: set[str]) -> None:
@@ -4700,7 +4832,7 @@ def validate_raster_stream_order_d8_profile(repository: Path, registered: set[st
     }
     for relative, fragments in required.items():
         path = repository / relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError(f'D8 Strahler stream order persistence contract is incomplete: {relative}')
 
 def validate_raster_stream_shreve_d8_profile(repository: Path, registered: set[str]) -> None:
@@ -4744,7 +4876,7 @@ def validate_raster_stream_shreve_d8_profile(repository: Path, registered: set[s
     }
     for relative, fragments in required.items():
         path = repository / relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError(f'D8 Shreve stream magnitude persistence contract is incomplete: {relative}')
 
 
@@ -4770,7 +4902,7 @@ def validate_raster_stream_to_vector_d8_profile(repository: Path, registered: se
     }
     for relative, fragments in required.items():
         path = repository / relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError(f'D8 stream vectorization persistence contract is incomplete: {relative}')
 
 
@@ -4814,7 +4946,7 @@ def validate_raster_stream_link_d8_profile(repository: Path, registered: set[str
     }
     for relative, fragments in required.items():
         path = repository / relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError(f'D8 stream link persistence contract is incomplete: {relative}')
 
 
@@ -4860,7 +4992,7 @@ def validate_raster_flow_accumulation_weighted_d8_profile(repository: Path, regi
     }
     for relative, fragments in required.items():
         path = repository / relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError(f'D8 weighted flow accumulation persistence contract is incomplete: {relative}')
 
 
@@ -4905,7 +5037,7 @@ def validate_raster_watershed_d8_profile(repository: Path, registered: set[str])
     }
     for relative, fragments in required.items():
         path = repository / relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError(f'D8 specified-outlet watershed persistence contract is incomplete: {relative}')
 
 
@@ -4953,7 +5085,7 @@ def validate_raster_subcatchments_d8_profile(repository: Path, registered: set[s
     }
     for relative, fragments in required.items():
         path = repository / relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError(f'D8 incremental subcatchments persistence contract is incomplete: {relative}')
 
 
@@ -5001,7 +5133,7 @@ def validate_raster_snap_pour_points_profile(repository: Path, registered: set[s
     }
     for relative, fragments in required.items():
         path = repository / relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError(f'pour-point snapping persistence contract is incomplete: {relative}')
 
 
@@ -5057,7 +5189,7 @@ def validate_raster_zonal_percentile(repository: Path, registered: set[str]) -> 
         raise RegistrationError('zonal percentile Native omitted from standard recipe')
     for relative, fragments in ZONAL_PERCENTILE_REQUIRED.items():
         path = repository/relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError('zonal percentile strict contract incomplete: '+relative)
     source = (repository/'business/scripts/online-raster-zonal-percentile-fixture.py').read_text()
     tree = ast.parse(source)
@@ -5119,7 +5251,7 @@ def validate_raster_zonal_percentiles(repository: Path, registered: set[str]) ->
         raise RegistrationError('zonal percentiles Native omitted from standard recipe')
     for relative, fragments in ZONAL_PERCENTILES_REQUIRED.items():
         path = repository/relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError('zonal percentiles strict contract incomplete: '+relative)
     source = (repository/'business/scripts/online-raster-zonal-percentiles-fixture.py').read_text()
     tree = ast.parse(source)
@@ -5150,7 +5282,7 @@ def validate_raster_zonal_class_frequency(repository: Path, registered: set[str]
         raise RegistrationError('zonal class frequency Native omitted from standard recipe')
     for relative, fragments in ZONAL_CLASS_FREQUENCY_REQUIRED.items():
         path = repository/relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError('zonal class frequency strict contract incomplete: '+relative)
     source = (repository/'business/scripts/online-raster-zonal-class-frequency-fixture.py').read_text()
     tree = ast.parse(source)
@@ -5223,7 +5355,7 @@ def validate_raster_zonal_weighted(repository: Path, registered: set[str]) -> No
         raise RegistrationError('zonal weighted Native omitted from standard recipe')
     for relative, fragments in ZONAL_WEIGHTED_REQUIRED.items():
         path = repository/relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError('zonal weighted strict contract incomplete: '+relative)
     source = (repository/'business/scripts/online-raster-zonal-weighted-fixture.py').read_text()
     tree = ast.parse(source)
@@ -5285,7 +5417,7 @@ def validate_raster_zonal_weighted_stddev(repository: Path, registered: set[str]
         raise RegistrationError('zonal weighted stddev Native omitted from standard recipe')
     for relative, fragments in ZONAL_WEIGHTED_STDDEV_REQUIRED.items():
         path = repository/relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError('zonal weighted stddev strict contract incomplete: '+relative)
     source = (repository/'business/scripts/online-raster-zonal-weighted-stddev-fixture.py').read_text()
     tree = ast.parse(source)
@@ -5473,7 +5605,7 @@ def validate_raster_focal_variety(repository: Path, registered: set[str]) -> Non
         raise RegistrationError('focal variety Native omitted from standard recipe')
     for relative, fragments in VARIETY_REQUIRED.items():
         path = repository/relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError('focal variety strict contract incomplete: '+relative)
     source = (repository/'business/scripts/online-raster-focal-variety-fixture.py').read_text()
     tree = ast.parse(source)
@@ -5505,7 +5637,7 @@ def validate_raster_focal_circle(repository: Path, registered: set[str]) -> None
         raise RegistrationError('focal circle Native omitted from standard recipe')
     for relative, fragments in CIRCLE_REQUIRED.items():
         path = repository/relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError('focal circle strict contract incomplete: '+relative)
     source = (repository/'business/scripts/online-raster-focal-circle-fixture.py').read_text()
     tree = ast.parse(source)
@@ -5673,7 +5805,7 @@ def validate_raster_focal_circle_orthogonal(repository: Path, registered: set[st
         raise RegistrationError('focal circle Native omitted from standard recipe')
     for relative, fragments in ORTHOGONAL_CIRCLE_REQUIRED.items():
         path = repository/relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError('focal circle strict contract incomplete: '+relative)
     source = (repository/'business/scripts/online-raster-focal-circle-orthogonal-fixture.py').read_text()
     tree = ast.parse(source)
@@ -5858,7 +5990,7 @@ def validate_raster_focal_circle_weighted(repository: Path, registered: set[str]
         raise RegistrationError('focal circle Native omitted from standard recipe')
     for relative, fragments in WEIGHTED_CIRCLE_REQUIRED.items():
         path = repository/relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError('focal circle strict contract incomplete: '+relative)
     source = (repository/'business/scripts/online-raster-focal-circle-weighted-fixture.py').read_text()
     tree = ast.parse(source)
@@ -6115,7 +6247,7 @@ def validate_raster_boundary_clean_two_rounds(repository: Path, registered: set[
         raise RegistrationError('two-round boundary cleaning Native omitted from standard recipe')
     for relative, fragments in TWO_ROUND_BOUNDARY_REQUIRED.items():
         path = repository/relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError('two-round boundary cleaning strict contract incomplete: '+relative)
     source = (repository/'business/scripts/online-raster-boundary-clean-two-rounds-fixture.py').read_text()
     tree = ast.parse(source)
@@ -6200,7 +6332,7 @@ def validate_raster_region_group(repository: Path, registered: set[str]) -> None
         raise RegistrationError('focal region Native omitted from standard recipe')
     for relative, fragments in REGION_REQUIRED.items():
         path = repository/relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError('focal region strict contract incomplete: '+relative)
     source = (repository/'business/scripts/online-raster-region-group-fixture.py').read_text()
     tree = ast.parse(source)
@@ -6291,7 +6423,7 @@ def validate_raster_focal_weighted_mean(repository: Path, registered: set[str]) 
         raise RegistrationError('focal weighted_mean Native omitted from standard recipe')
     for relative, fragments in WEIGHTED_MEAN_REQUIRED.items():
         path = repository/relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError('focal weighted_mean strict contract incomplete: '+relative)
     source = (repository/'business/scripts/online-raster-focal-weighted-mean-fixture.py').read_text()
     tree = ast.parse(source)
@@ -6382,7 +6514,7 @@ def validate_raster_focal_weighted_stddev(repository: Path, registered: set[str]
         raise RegistrationError('focal weighted_stddev Native omitted from standard recipe')
     for relative, fragments in WEIGHTED_STDDEV_REQUIRED.items():
         path = repository/relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError('focal weighted_stddev strict contract incomplete: '+relative)
     source = (repository/'business/scripts/online-raster-focal-weighted-stddev-fixture.py').read_text()
     tree = ast.parse(source)
@@ -6475,7 +6607,7 @@ def validate_raster_focal_weighted_sum(repository: Path, registered: set[str]) -
         raise RegistrationError('focal weighted_sum Native omitted from standard recipe')
     for relative, fragments in WEIGHTED_SUM_REQUIRED.items():
         path = repository/relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError('focal weighted_sum strict contract incomplete: '+relative)
     source = (repository/'business/scripts/online-raster-focal-weighted-sum-fixture.py').read_text()
     tree = ast.parse(source)
@@ -6510,7 +6642,7 @@ def validate_raster_proximity_rectangular(repository: Path, registered: set[str]
         raise RegistrationError('focal proximity_rectangular Native omitted from standard recipe')
     for relative, fragments in PROXIMITY_RECTANGULAR_REQUIRED.items():
         path = repository/relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError('focal proximity_rectangular strict contract incomplete: '+relative)
     source = (repository/'business/scripts/online-raster-proximity-rectangular-fixture.py').read_text()
     tree = ast.parse(source)
@@ -6541,7 +6673,7 @@ def validate_raster_proximity_orthogonal(repository: Path, registered: set[str])
         raise RegistrationError('focal proximity_orthogonal Native omitted from standard recipe')
     for relative, fragments in PROXIMITY_ORTHOGONAL_REQUIRED.items():
         path = repository/relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError('focal proximity_orthogonal strict contract incomplete: '+relative)
     source = (repository/'business/scripts/online-raster-proximity-orthogonal-fixture.py').read_text()
     tree = ast.parse(source)
@@ -6633,7 +6765,7 @@ def validate_raster_sieve_protected(repository: Path, registered: set[str]) -> N
         raise RegistrationError('protected sieve Native omitted from standard recipe')
     for relative, fragments in PROTECTED_SIEVE_REQUIRED.items():
         path = repository/relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError('protected sieve strict contract incomplete: '+relative)
     source = (repository/'business/scripts/online-raster-sieve-protected-fixture.py').read_text()
     tree = ast.parse(source)
@@ -6723,7 +6855,7 @@ def validate_raster_sieve_area(repository: Path, registered: set[str]) -> None:
         raise RegistrationError('area sieve Native omitted from standard recipe')
     for relative, fragments in AREA_SIEVE_REQUIRED.items():
         path = repository/relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError('area sieve strict contract incomplete: '+relative)
     source = (repository/'business/scripts/online-raster-sieve-area-fixture.py').read_text()
     tree = ast.parse(source)
@@ -6755,7 +6887,7 @@ def validate_vector_zonal_percentile(repository: Path, registered: set[str]) -> 
         raise RegistrationError(f'{suite} business Runtime must use the default entry without a fixture mount')
     for relative, fragments in VECTOR_ZONAL_PERCENTILE_REQUIRED.items():
         path = repository/relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError('zonal percentile strict contract incomplete: '+relative)
     source = (repository/'business/scripts/online-vector-zonal-percentile-fixture.py').read_text()
     tree = ast.parse(source)
@@ -6901,7 +7033,7 @@ def validate_vector_zonal_percentiles(repository: Path, registered: set[str]) ->
         raise RegistrationError(f'{suite} business Runtime must use the default entry without a fixture mount')
     for relative, fragments in VECTOR_ZONAL_PERCENTILES_REQUIRED.items():
         path = repository/relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError('vector zonal percentiles strict contract incomplete: '+relative)
     source = (repository/'business/scripts/online-vector-zonal-percentiles-fixture.py').read_text()
     tree = ast.parse(source)
@@ -6932,7 +7064,7 @@ def validate_sample_points(repository: Path, registered: set[str]) -> None:
         raise RegistrationError('point sampling Native omitted from standard recipe')
     for relative, fragments in SAMPLE_POINTS_REQUIRED.items():
         path = repository/relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError('point sampling strict contract incomplete: '+relative)
     source = (repository/'business/scripts/online-raster-sample-points-fixture.py').read_text()
     tree = ast.parse(source)
@@ -6963,7 +7095,7 @@ def validate_sample_points_bilinear(repository: Path, registered: set[str]) -> N
         raise RegistrationError('point sampling Native omitted from standard recipe')
     for relative, fragments in SAMPLE_POINTS_BILINEAR_REQUIRED.items():
         path = repository/relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError('point sampling strict contract incomplete: '+relative)
     gate = (repository/'scripts/test/online-hosted-raster-sample-points-bilinear-gate.sh').read_text()
     runtime_commands = [line.strip() for line in gate.splitlines() if line.strip().startswith('start_online_geopython_runtime ')]
@@ -7112,7 +7244,7 @@ def validate_vector_zonal_weighted(repository: Path, registered: set[str]) -> No
         raise RegistrationError('zonal weighted Native omitted from standard recipe')
     for relative, fragments in VECTOR_ZONAL_WEIGHTED_REQUIRED.items():
         path = repository/relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError('zonal weighted strict contract incomplete: '+relative)
     source = (repository/'business/scripts/online-vector-zonal-weighted-fixture.py').read_text()
     tree = ast.parse(source)
@@ -7273,7 +7405,7 @@ def validate_vector_zonal_weighted_stddev(repository: Path, registered: set[str]
         raise RegistrationError('zonal weighted stddev Native omitted from standard recipe')
     for relative, fragments in VECTOR_ZONAL_WEIGHTED_STDDEV_REQUIRED.items():
         path = repository/relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError('zonal weighted stddev strict contract incomplete: '+relative)
     source = (repository/'business/scripts/online-vector-zonal-weighted-stddev-fixture.py').read_text()
     tree = ast.parse(source)
@@ -7427,7 +7559,7 @@ def validate_vector_zonal_area_weighted(repository: Path, registered: set[str]) 
         raise RegistrationError(f'{suite} business Runtime must use the default entry without a fixture mount')
     for relative, fragments in VECTOR_ZONAL_AREA_WEIGHTED_REQUIRED.items():
         path = repository/relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError('zonal area weighted strict contract incomplete: '+relative)
     source = (repository/'business/scripts/online-vector-zonal-area-weighted-fixture.py').read_text()
     tree = ast.parse(source)
@@ -7598,7 +7730,7 @@ def validate_vector_zonal_area_weighted_stddev(repository: Path, registered: set
         raise RegistrationError(f'{suite} business Runtime must use the default entry without a fixture mount')
     for relative, fragments in VECTOR_ZONAL_AREA_WEIGHTED_STDDEV_REQUIRED.items():
         path = repository/relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError('zonal area weighted strict contract incomplete: '+relative)
     source = (repository/'business/scripts/online-vector-zonal-area-weighted-stddev-fixture.py').read_text()
     tree = ast.parse(source)
@@ -7672,7 +7804,7 @@ def validate_raster_statistics_percentile(repository: Path, registered: set[str]
         raise RegistrationError('statistics percentile preparation omitted from Execution Runner')
     for relative, fragments in STATISTICS_PERCENTILE_REQUIRED.items():
         path = repository/relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError('statistics percentile strict contract incomplete: '+relative)
     tree = ast.parse((repository/'business/scripts/online-raster-statistics-percentile-fixture.py').read_text())
     actual = {name: [node.value for node in tree.body if isinstance(node,ast.Assign)
@@ -7755,7 +7887,7 @@ def validate_raster_statistics_percentiles(repository: Path, registered: set[str
         raise RegistrationError('statistics percentile Native fixture omitted from standard recipe')
     for relative, fragments in STATISTICS_PERCENTILES_REQUIRED.items():
         path = repository/relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError('statistics percentile strict contract incomplete: '+relative)
     tree = ast.parse((repository/'business/scripts/online-raster-statistics-percentiles-fixture.py').read_text())
     actual = {name: [node.value for node in tree.body if isinstance(node,ast.Assign)
@@ -7821,7 +7953,7 @@ def validate_raster_band_recommendation_profile(repository: Path, registered: se
               'test_band_recommendation_requires_manual_nfs_readonly_oif_and_regressions')}
     for relative, fragments in required.items():
         path = repository / relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError(f'band-recommendation persistence contract is incomplete: {relative}')
 
 
@@ -7870,7 +8002,7 @@ def validate_raster_nibble_capacity_profile(repository: Path, registered: set[st
             'test_nibble_capacity_requires_manual_limits_disk_and_full_oracle')}
     for relative, fragments in required.items():
         path = repository / relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError(f'nibble capacity contract incomplete: {relative}')
 
 
@@ -7918,7 +8050,7 @@ def validate_raster_disk_pressure_profile(repository: Path, registered: set[str]
             'scripts/test/online-hosted-raster-disk-pressure-gate_test.py', 'test-raster-disk-pressure-preparation')}
     for relative, fragments in required.items():
         path = repository / relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError('disk pressure strict contract incomplete: '+relative)
 
 
@@ -7974,7 +8106,7 @@ def validate_raster_nibble_profile(repository: Path, registered: set[str]) -> No
               'test_nibble_requires_manual_nfs_exact_donors_and_regressions')}
     for relative, fragments in required.items():
         path = repository / relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError(f'nibble persistence contract is incomplete: {relative}')
 
 
@@ -8015,7 +8147,7 @@ def validate_raster_focal_statistics_profile(repository: Path, registered: set[s
     }
     for relative, fragments in required.items():
         path = repository / relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError(f'focal statistics persistence contract is incomplete: {relative}')
 
 
@@ -8056,7 +8188,7 @@ def validate_raster_zonal_statistics_profile(repository: Path, registered: set[s
     }
     for relative, fragments in required.items():
         path = repository / relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError(f'zonal statistics persistence contract is incomplete: {relative}')
 
 
@@ -8153,7 +8285,7 @@ def validate_raster_capacity_profile(repository: Path, registered: set[str]) -> 
     }
     for relative, fragments in required.items():
         path = repository / relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError(f"raster capacity owner contract is incomplete: {relative}")
 
 
@@ -8265,7 +8397,7 @@ def validate_hdfs_spark_profile(repository: Path, registered: set[str]) -> None:
     }
     for relative, fragments in required.items():
         path = repository / relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError(f"HDFS owner contract is incomplete: {relative}")
 
 
@@ -8299,7 +8431,7 @@ def validate_elasticsearch_spark_profile(repository: Path, registered: set[str])
     }
     for relative, fragments in required.items():
         path = repository / relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError(f'ES Spark owner contract is incomplete: {relative}')
 
 
@@ -8337,7 +8469,7 @@ def validate_public_origin_browser_profile(repository: Path, registered: set[str
     }
     for relative, fragments in required.items():
         path = repository / relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError(f"compose-public-origin browser contract is incomplete: {relative}")
 
 
@@ -8421,7 +8553,7 @@ def validate_pg_authorization_profile(repository: Path, registered: set[str]) ->
     }
     for relative, fragments in required.items():
         path = repository / relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError(f"PG authorization owner contract is incomplete: {relative}")
 
 
@@ -8651,7 +8783,7 @@ def validate_graph_protection_profile(repository: Path, registered: set[str]) ->
     }
     for path, fragments in required.items():
         file = repository / path
-        if not file.is_file() or any(not source_contract_contains(file.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, file, fragments):
             raise RegistrationError("Graph native protection contract is incomplete: " + path)
     # The host preflight must reach every service declared by the suite, even
     # though normal browser traffic only enters through production Nginx.
@@ -8734,7 +8866,7 @@ def validate_execution_profiles(repository: Path, registered: set[str]) -> None:
     }
     for path, fragments in required.items():
         file = repository / path
-        if not file.is_file() or any(not source_contract_contains(file.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, file, fragments):
             raise RegistrationError("Execution CI contract is incomplete: " + path)
     overlay = (repository / "scripts/test/docker-compose.cleanup-execution-t4.yml").read_text()
     if compose_service_block(overlay, "graph-backend-peer"):
@@ -8806,7 +8938,7 @@ def validate_native_cleanup_profile(repository: Path, registered: set[str]) -> N
     }
     for relative, fragments in required.items():
         path = repository / relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), fragment, repository) for fragment in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError('Native Cleanup contract incomplete: ' + relative)
     contract = json.loads((repository / 'scripts/test/execution-online-contract.json').read_text())
     cases = set(contract['native_case_checks'])
@@ -9230,7 +9362,8 @@ def validate_vector_zonal_class_frequency(repository: Path, registered: set[str]
         raise RegistrationError('independent manual Hosted NFS job required')
     for relative,fragments in VECTOR_ZONAL_CLASS_FREQUENCY_REQUIRED.items():
         path=repository/relative
-        if not path.is_file()or any(not source_contract_contains(path.read_text(), fragment, repository)for fragment in fragments):raise RegistrationError('strict Hosted contract incomplete: '+relative)
+        if not file_contract_matches(repository, path, fragments):
+            raise RegistrationError('strict Hosted contract incomplete: '+relative)
     source=(repository/'business/scripts/online-vector-zonal-class-frequency-fixture.py').read_text();tree=ast.parse(source)
     actual={key:[n.value for n in tree.body if isinstance(n,ast.Assign)and any(isinstance(t,ast.Name)and t.id==key for t in n.targets)]for key in('CASES','FAILURES')}
     fixed={'CASES': {'direct.gpkg': ('values.tif', 'zones.gpkg', 'frequency', False, 'zonal_'), 'touched.gpkg': ('values.tif', 'zones.gpkg', 'frequency', True, 'zonal_'), 'holes.gpkg': ('values.tif', 'holes.gpkg', 'frequency', False, 'zonal_'), 'overlap.gpkg': ('values.tif', 'overlap.gpkg', 'frequency', False, 'zonal_'), 'multipart.gpkg': ('values.tif', 'multipart.gpkg', 'frequency', False, 'zonal_'), 'rotated.gpkg': ('rotated.tif', 'rotated.gpkg', 'frequency', False, 'zonal_'), 'geographic.gpkg': ('geographic.tif', 'geographic.gpkg', 'frequency', False, 'zonal_'), 'coverage.gpkg': ('coverage.tif', 'zones.gpkg', 'frequency', False, 'zonal_'), 'cross-block.gpkg': ('large.tif', 'large.gpkg', 'frequency', False, 'zonal_'), 'all-invalid.gpkg': ('invalid.tif', 'zones.gpkg', 'frequency', False, 'zonal_'), 'outside.gpkg': ('values.tif', 'outside.gpkg', 'frequency', False, 'zonal_'), 'empty.gpkg': ('values.tif', 'empty.gpkg', 'frequency', False, 'zonal_'), 'business-fid.gpkg': ('values.tif', 'fid.gpkg', 'frequency', False, 'zonal_'), 'business-uppercase-fid.gpkg': ('values.tif', 'upper-fid.gpkg', 'frequency', False, 'zonal_'), 'business-mixed-fid.gpkg': ('values.tif', 'mixed-fid.gpkg', 'frequency', False, 'custom_'), 'summary.gpkg': ('values.tif', 'zones.gpkg', 'summary', False, 'zonal_')}, 'FAILURES': ('method_null', 'method_unknown', 'percentile_null', 'weights_null', 'weights_band', 'stddev', 'area', 'area_stddev', 'flag_string', 'id_missing', 'id_null', 'id_duplicate', 'id_unknown', 'band_zero', 'band_high', 'band_boolean', 'band_string', 'band_null', 'alpha', 'fractional', 'unsafe', 'different_crs', 'prefix_null', 'collision', 'touched_numeric', 'point', 'invalid_polygon', 'z_geometry', 'summary_id', 'prefix_boolean', 'touched_null', 'complex')}
@@ -9251,7 +9384,8 @@ def validate_raster_sample_lines(repository: Path, registered: set[str]) -> None
         raise RegistrationError('independent manual Hosted NFS job required')
     for relative,fragments in RASTER_SAMPLE_LINES_REQUIRED.items():
         path=repository/relative
-        if not path.is_file()or any(not source_contract_contains(path.read_text(), fragment, repository)for fragment in fragments):raise RegistrationError('strict Hosted contract incomplete: '+relative)
+        if not file_contract_matches(repository, path, fragments):
+            raise RegistrationError('strict Hosted contract incomplete: '+relative)
     source=(repository/'business/scripts/online-raster-sample-lines-fixture.py').read_text();tree=ast.parse(source)
     actual={key:[n.value for n in tree.body if isinstance(n,ast.Assign)and any(isinstance(t,ast.Name)and t.id==key for t in n.targets)]for key in('CASES','FAILURES')}
     fixed={'CASES': {'cell.gpkg': ('values.tif', 'lines.gpkg', 'direct', 'cell', 1.0), 'bilinear.gpkg': ('values.tif', 'lines.gpkg', 'direct', 'bilinear', 1.0), 'feet.gpkg': ('feet.tif', 'feet.gpkg', 'direct', 'cell', 0.5), 'survey-feet.gpkg': ('survey-feet.tif', 'survey-feet.gpkg', 'direct', 'bilinear', 0.5), 'corners.gpkg': ('values.tif', 'corners.gpkg', 'direct', 'cell', 2.0), 'short.gpkg': ('values.tif', 'short.gpkg', 'direct', 'bilinear', 10.0), 'closed.gpkg': ('values.tif', 'closed.gpkg', 'direct', 'cell', 1.0), 'endpoint.gpkg': ('values.tif', 'endpoint.gpkg', 'direct', 'bilinear', 2.0), 'rotated.gpkg': ('rotated.tif', 'rotated.gpkg', 'direct', 'bilinear', 1.0), 'rectangular.gpkg': ('values.tif', 'lines.gpkg', 'direct', 'cell', 0.5), 'outside.gpkg': ('values.tif', 'outside.gpkg', 'direct', 'bilinear', 2.0), 'nodata.gpkg': ('invalid.tif', 'lines.gpkg', 'direct', 'cell', 1.0), 'coverage.gpkg': ('coverage.tif', 'lines.gpkg', 'direct', 'bilinear', 1.0), 'business-fid.gpkg': ('values.tif', 'fid.gpkg', 'direct', 'cell', 1.0), 'business-uppercase-fid.gpkg': ('values.tif', 'upper-fid.gpkg', 'direct', 'bilinear', 1.0), 'business-mixed-fid.gpkg': ('values.tif', 'mixed-fid.gpkg', 'direct', 'bilinear', 1.0)}, 'FAILURES': ('band_zero', 'band_high', 'band_boolean', 'band_string', 'band_null', 'alpha', 'method_null', 'method_unknown', 'spacing_zero', 'spacing_negative', 'spacing_boolean', 'spacing_string', 'spacing_null', 'spacing_list', 'id_geometry', 'id_null', 'id_unknown', 'id_duplicate', 'different_crs', 'geographic', 'point', 'polygon', 'multiline', 'zero_line', 'z_line', 'collision_distance', 'collision_value', 'collision_status')}
@@ -9295,7 +9429,7 @@ def validate_raster_elevation_profile(repository: Path, registered: set[str]) ->
     }
     for filename, markers in required.items():
         path = repository/filename
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), marker, repository) for marker in markers):
+        if not file_contract_matches(repository, path, markers):
             raise RegistrationError(f'DEM profile strict Hosted contract missing: {filename}')
     fixture = ast.parse((repository/'business/scripts/online-raster-sample-lines-fixture.py').read_text())
     matrix = {node.targets[0].id: ast.literal_eval(node.value) for node in fixture.body
@@ -9404,7 +9538,8 @@ def validate_interpolate_idw(repository: Path, registered: set[str]) -> None:
         raise RegistrationError('IDW business Runtime must use the bounded default entry without a fixture mount')
     for relative,fragments in INTERPOLATE_IDW_REQUIRED.items():
         path=repository/relative
-        if not path.is_file()or any(not source_contract_contains(path.read_text(), fragment, repository)for fragment in fragments):raise RegistrationError('strict Hosted contract incomplete: '+relative)
+        if not file_contract_matches(repository, path, fragments):
+            raise RegistrationError('strict Hosted contract incomplete: '+relative)
     source=(repository/'business/scripts/online-raster-interpolate-idw-fixture.py').read_text();tree=ast.parse(source)
     actual={key:[n.value for n in tree.body if isinstance(n,ast.Assign)and any(isinstance(t,ast.Name)and t.id==key for t in n.targets)]for key in('CASES','FAILURES')}
     fixed={'CASES': {'base.cog.tif': ('template.tif', 'points.gpkg', 4.0), 'reversed.cog.tif': ('template.tif', 'reversed.gpkg', 4.0), 'coincident.cog.tif': ('template.tif', 'coincident.gpkg', 4.0), 'boundary.cog.tif': ('template.tif', 'boundary.gpkg', 1.0), 'below.cog.tif': ('template.tif', 'boundary.gpkg', 0.9999999999999999), 'above.cog.tif': ('template.tif', 'boundary.gpkg', 1.0000000000000002), 'outside.cog.tif': ('template.tif', 'outside.gpkg', 1.0), 'partial.cog.tif': ('template.tif', 'boundary.gpkg', 0.125), 'empty.cog.tif': ('template.tif', 'empty.gpkg', 4.0), 'invalid-template.cog.tif': ('invalid.tif', 'points.gpkg', 4.0), 'mask-alpha.cog.tif': ('coverage.tif', 'points.gpkg', 4.0), 'rectangular-block.cog.tif': ('rectangular.tif', 'points.gpkg', 4.0), 'rotated.cog.tif': ('rotated.tif', 'points.gpkg', 4.0), 'sheared.cog.tif': ('sheared.tif', 'points.gpkg', 4.0), 'foot.cog.tif': ('foot.tif', 'foot.gpkg', 1.5), 'survey-foot.cog.tif': ('survey.tif', 'survey.gpkg', 1.5)}, 'FAILURES': ('radius_zero', 'radius_negative', 'radius_boolean', 'radius_string', 'field_missing', 'field_geometry', 'value_null', 'value_string', 'value_unsafe', 'duplicate_equal', 'duplicate_different', 'duplicate_outside', 'null_geometry', 'line', 'multipoint', 'z_point', 'different_crs', 'geographic')}
@@ -9493,7 +9628,8 @@ def validate_interpolate_idw_min_points(repository: Path, registered: set[str]) 
         raise RegistrationError(f'{suite} business Runtime must use the bounded default entry without a fixture mount')
     for relative,fragments in INTERPOLATE_IDW_MIN_POINTS_REQUIRED.items():
         path=repository/relative
-        if not path.is_file()or any(not source_contract_contains(path.read_text(), fragment, repository)for fragment in fragments):raise RegistrationError('strict Hosted contract incomplete: '+relative)
+        if not file_contract_matches(repository, path, fragments):
+            raise RegistrationError('strict Hosted contract incomplete: '+relative)
     source=(repository/'business/scripts/online-raster-interpolate-idw-min-points-fixture.py').read_text();tree=ast.parse(source)
     actual={key:[n.value for n in tree.body if isinstance(n,ast.Assign)and any(isinstance(t,ast.Name)and t.id==key for t in n.targets)]for key in('CASES','FAILURES','CONTROLS')}
     fixed={'CASES': {'base.cog.tif': ('template.tif', 'points.gpkg', 4.0, None), 'one.cog.tif': ('template.tif', 'points.gpkg', 4.0, 1), 'threshold.cog.tif': ('template.tif', 'points.gpkg', 4.0, 3), 'shortfall.cog.tif': ('template.tif', 'points.gpkg', 4.0, 4), 'coincident.cog.tif': ('template.tif', 'coincident.gpkg', 4.0, 10), 'no-support.cog.tif': ('template.tif', 'noncoincident.gpkg', 4.0, 2), 'below.cog.tif': ('one.tif', 'boundary.gpkg', 0.9999999999999999, 2), 'boundary.cog.tif': ('one.tif', 'boundary.gpkg', 1.0, 2), 'above.cog.tif': ('one.tif', 'boundary.gpkg', 1.0000000000000002, 2), 'reversed.cog.tif': ('template.tif', 'reversed.gpkg', 4.0, 3), 'empty.cog.tif': ('template.tif', 'empty.gpkg', 4.0, 2), 'mask-alpha.cog.tif': ('coverage.tif', 'points.gpkg', 4.0, 2), 'rectangular-block.cog.tif': ('rectangular.tif', 'points.gpkg', 4.0, 2), 'rotated-sheared-block.cog.tif': ('sheared.tif', 'points.gpkg', 4.0, 2), 'foot.cog.tif': ('foot.tif', 'foot.gpkg', 1.5, 2), 'survey-foot.cog.tif': ('survey.tif', 'survey.gpkg', 1.5, 2)}, 'CONTROLS': (('base.cog.tif', 'one.cog.tif'), ('threshold.cog.tif', 'reversed.cog.tif')), 'FAILURES': ('radius_zero', 'radius_negative', 'radius_boolean', 'radius_string', 'field_missing', 'field_geometry', 'value_null', 'value_string', 'value_unsafe', 'duplicate_equal', 'duplicate_different', 'duplicate_outside', 'null_geometry', 'line', 'multipoint', 'z_point', 'different_crs', 'geographic', 'min_points_null', 'min_points_true', 'min_points_false', 'min_points_zero', 'min_points_negative', 'min_points_fraction', 'min_points_string', 'min_points_array', 'min_points_object')}
@@ -9594,7 +9730,8 @@ def validate_interpolate_idw_max_points(repository: Path, registered: set[str]) 
         raise RegistrationError(f'{suite} business Runtime must use the bounded default entry without a fixture mount')
     for relative,fragments in INTERPOLATE_IDW_MAX_POINTS_REQUIRED.items():
         path=repository/relative
-        if not path.is_file()or any(not source_contract_contains(path.read_text(), fragment, repository)for fragment in fragments):raise RegistrationError('strict Hosted contract incomplete: '+relative)
+        if not file_contract_matches(repository, path, fragments):
+            raise RegistrationError('strict Hosted contract incomplete: '+relative)
     source=(repository/'business/scripts/online-raster-interpolate-idw-max-points-fixture.py').read_text();tree=ast.parse(source)
     actual={key:[n.value for n in tree.body if isinstance(n,ast.Assign)and any(isinstance(t,ast.Name)and t.id==key for t in n.targets)]for key in('CASES','FAILURES','CONTROLS','RASTERS','VECTORS')}
     fixed={'CASES': {'base.cog.tif': ('template.tif', 'points.gpkg', 4.0, 1, None), 'unlimited.cog.tif': ('template.tif', 'points.gpkg', 4.0, 1, 100), 'nearest-one.cog.tif': ('template.tif', 'ties.gpkg', 4.0, 1, 1), 'nearest-two.cog.tif': ('template.tif', 'ties.gpkg', 4.0, 2, 2), 'reversed.cog.tif': ('template.tif', 'ties-reversed.gpkg', 4.0, 2, 2), 'below.cog.tif': ('one.tif', 'boundary.gpkg', 0.9999999999999999, 2, 2), 'boundary.cog.tif': ('one.tif', 'boundary.gpkg', 1.0, 2, 2), 'above.cog.tif': ('one.tif', 'boundary.gpkg', 1.0000000000000002, 2, 2), 'coincident.cog.tif': ('template.tif', 'coincident.gpkg', 4.0, 10, 10), 'shortfall.cog.tif': ('template.tif', 'noncoincident.gpkg', 4.0, 2, 2), 'empty.cog.tif': ('template.tif', 'empty.gpkg', 4.0, 1, 3), 'mask-alpha.cog.tif': ('coverage.tif', 'points.gpkg', 4.0, 1, 2), 'rectangular-block.cog.tif': ('rectangular.tif', 'points.gpkg', 4.0, 1, 2), 'rotated-sheared-block.cog.tif': ('sheared.tif', 'points.gpkg', 4.0, 1, 2), 'foot.cog.tif': ('foot.tif', 'foot.gpkg', 1.5, 1, 2), 'survey-foot.cog.tif': ('survey.tif', 'survey.gpkg', 1.5, 1, 2)}, 'CONTROLS': (('base.cog.tif', 'unlimited.cog.tif'), ('nearest-two.cog.tif', 'reversed.cog.tif')), 'FAILURES': ('radius_zero', 'radius_negative', 'radius_boolean', 'radius_string', 'field_missing', 'field_geometry', 'value_null', 'value_string', 'value_unsafe', 'duplicate_equal', 'duplicate_different', 'duplicate_outside', 'null_geometry', 'line', 'multipoint', 'z_point', 'different_crs', 'geographic', 'min_points_null', 'min_points_true', 'min_points_false', 'min_points_zero', 'min_points_negative', 'min_points_fraction', 'min_points_string', 'min_points_array', 'min_points_object', 'max_points_null', 'max_points_true', 'max_points_false', 'max_points_zero', 'max_points_negative', 'max_points_fraction', 'max_points_string', 'max_points_array', 'max_points_object', 'point_counts', 'point_counts_empty', 'point_counts_coincident'), 'RASTERS': ('template.tif', 'invalid.tif', 'coverage.tif', 'rectangular.tif', 'rotated.tif', 'sheared.tif', 'foot.tif', 'survey.tif', 'geographic.tif', 'one.tif'), 'VECTORS': ('points.gpkg', 'reversed.gpkg', 'coincident.gpkg', 'boundary.gpkg', 'outside.gpkg', 'empty.gpkg', 'foot.gpkg', 'survey.gpkg', 'value_null.gpkg', 'value_string.gpkg', 'value_unsafe.gpkg', 'duplicate_equal.gpkg', 'duplicate_different.gpkg', 'duplicate_outside.gpkg', 'null_geometry.gpkg', 'line.gpkg', 'multipoint.gpkg', 'z_point.gpkg', 'different_crs.gpkg', 'geographic.gpkg', 'noncoincident.gpkg', 'ties.gpkg', 'ties-reversed.gpkg')}
@@ -9701,7 +9838,8 @@ def validate_interpolate_idw_power(repository: Path, registered: set[str]) -> No
         raise RegistrationError(f'{suite} business Runtime must use the bounded default entry without a fixture mount')
     for relative,fragments in INTERPOLATE_IDW_POWER_REQUIRED.items():
         path=repository/relative
-        if not path.is_file()or any(not source_contract_contains(path.read_text(), fragment, repository)for fragment in fragments):raise RegistrationError('strict Hosted contract incomplete: '+relative)
+        if not file_contract_matches(repository, path, fragments):
+            raise RegistrationError('strict Hosted contract incomplete: '+relative)
     source=(repository/'business/scripts/online-raster-interpolate-idw-power-fixture.py').read_text();tree=ast.parse(source)
     actual={key:[n.value for n in tree.body if isinstance(n,ast.Assign)and any(isinstance(t,ast.Name)and t.id==key for t in n.targets)]for key in('CASES','FAILURES','CONTROLS','RASTERS','VECTORS')}
     fixed={'CASES': {'p1-base.cog.tif': ('template.tif', 'points.gpkg', 4.0, 1, None, 1), 'p1-reversed.cog.tif': ('template.tif', 'reversed.gpkg', 4.0, 1, None, 1), 'p1-nearest.cog.tif': ('profile.tif', 'ties.gpkg', 1.0, 2, 2, 1), 'p1-coincident.cog.tif': ('template.tif', 'coincident.gpkg', 4.0, 10, 10, 1), 'p1-empty.cog.tif': ('template.tif', 'empty.gpkg', 4.0, 1, None, 1), 'p1-masked.cog.tif': ('coverage.tif', 'points.gpkg', 4.0, 1, None, 1), 'p1-foot-block.cog.tif': ('rectangular.tif', 'foot.gpkg', 10000.0, 1, 2, 1), 'p1-survey-block.cog.tif': ('sheared.tif', 'survey.gpkg', 10000.0, 1, 2, 1), 'p2-default.cog.tif': ('template.tif', 'points.gpkg', 4.0, 1, None, None), 'p2-explicit.cog.tif': ('template.tif', 'points.gpkg', 4.0, 1, None, 2), 'p2-nearest.cog.tif': ('profile.tif', 'ties.gpkg', 1.0, 2, 2, 2), 'p2-coincident.cog.tif': ('template.tif', 'coincident.gpkg', 4.0, 10, 10, 2), 'p2-empty.cog.tif': ('template.tif', 'empty.gpkg', 4.0, 1, None, 2), 'p2-masked.cog.tif': ('coverage.tif', 'points.gpkg', 4.0, 1, None, 2), 'p2-foot-block.cog.tif': ('rectangular.tif', 'foot.gpkg', 10000.0, 1, 2, 2), 'p2-survey-block.cog.tif': ('sheared.tif', 'survey.gpkg', 10000.0, 1, 2, 2), 'p3-base.cog.tif': ('template.tif', 'points.gpkg', 4.0, 1, None, 3), 'p3-reversed.cog.tif': ('template.tif', 'reversed.gpkg', 4.0, 1, None, 3), 'p3-nearest.cog.tif': ('profile.tif', 'ties.gpkg', 1.0, 2, 2, 3), 'p3-coincident.cog.tif': ('template.tif', 'coincident.gpkg', 4.0, 10, 10, 3), 'p3-empty.cog.tif': ('template.tif', 'empty.gpkg', 4.0, 1, None, 3), 'p3-masked.cog.tif': ('coverage.tif', 'points.gpkg', 4.0, 1, None, 3), 'p3-foot-block.cog.tif': ('rectangular.tif', 'foot.gpkg', 10000.0, 1, 2, 3), 'p3-survey-block.cog.tif': ('sheared.tif', 'survey.gpkg', 10000.0, 1, 2, 3)}, 'CONTROLS': (('p1-base.cog.tif', 'p1-reversed.cog.tif'), ('p1-base.cog.tif', 'p1-masked.cog.tif'), ('p2-default.cog.tif', 'p2-explicit.cog.tif'), ('p2-default.cog.tif', 'p2-masked.cog.tif'), ('p3-base.cog.tif', 'p3-reversed.cog.tif'), ('p3-base.cog.tif', 'p3-masked.cog.tif')), 'FAILURES': ('power_null', 'power_true', 'power_false', 'power_zero', 'power_negative', 'power_large', 'power_fraction', 'power_string', 'power_array', 'power_object', 'p1_min_zero', 'p1_max_zero', 'p1_counts_regular', 'p1_counts_empty', 'p1_counts_coincident', 'p1_duplicate_outside', 'p1_outside_null', 'p1_unselected_null', 'p1_line', 'p1_different_crs', 'p2_min_zero', 'p2_max_zero', 'p2_counts_regular', 'p2_counts_empty', 'p2_counts_coincident', 'p2_duplicate_outside', 'p2_outside_null', 'p2_unselected_null', 'p2_line', 'p2_different_crs', 'p3_min_zero', 'p3_max_zero', 'p3_counts_regular', 'p3_counts_empty', 'p3_counts_coincident', 'p3_duplicate_outside', 'p3_outside_null', 'p3_unselected_null', 'p3_line', 'p3_different_crs'), 'RASTERS': ('template.tif', 'coverage.tif', 'profile.tif', 'rectangular.tif', 'sheared.tif'), 'VECTORS': ('points.gpkg', 'reversed.gpkg', 'coincident.gpkg', 'empty.gpkg', 'foot.gpkg', 'survey.gpkg', 'ties.gpkg', 'duplicate_outside.gpkg', 'outside_null.gpkg', 'unselected_null.gpkg', 'line.gpkg', 'different_crs.gpkg')}
@@ -9800,7 +9938,8 @@ def validate_point_density(repository: Path, registered: set[str]) -> None:
         raise RegistrationError(f'{suite} business Runtime must use the bounded default entry without a fixture mount')
     for relative,fragments in POINT_DENSITY_REQUIRED.items():
         path=repository/relative
-        if not path.is_file()or any(not source_contract_contains(path.read_text(), fragment, repository)for fragment in fragments):raise RegistrationError('strict Hosted contract incomplete: '+relative)
+        if not file_contract_matches(repository, path, fragments):
+            raise RegistrationError('strict Hosted contract incomplete: '+relative)
     source=(repository/'business/scripts/online-raster-point-density-fixture.py').read_text();tree=ast.parse(source)
     actual={key:[n.value for n in tree.body if isinstance(n,ast.Assign)and any(isinstance(t,ast.Name)and t.id==key for t in n.targets)]for key in('CASES','FAILURES','CONTROLS','SCALE_CONTROL','RASTERS','VECTORS')}
     fixed={'CASES': {'base.cog.tif': ('template.tif', 'points.gpkg', 4.0), 'reversed.cog.tif': ('template.tif', 'reversed.gpkg', 4.0), 'triplicated.cog.tif': ('template.tif', 'triplicated.gpkg', 4.0), 'coincident.cog.tif': ('template.tif', 'coincident.gpkg', 4.0), 'below.cog.tif': ('one.tif', 'boundary.gpkg', 0.9999999999999999), 'boundary.cog.tif': ('one.tif', 'boundary.gpkg', 1.0), 'above.cog.tif': ('one.tif', 'boundary.gpkg', 1.0000000000000002), 'outside.cog.tif': ('template.tif', 'outside.gpkg', 1.0), 'partial.cog.tif': ('template.tif', 'points.gpkg', 0.5), 'empty.cog.tif': ('template.tif', 'empty.gpkg', 4.0), 'invalid-template.cog.tif': ('invalid.tif', 'points.gpkg', 4.0), 'mask-alpha.cog.tif': ('coverage.tif', 'points.gpkg', 4.0), 'rectangular-block.cog.tif': ('rectangular.tif', 'points.gpkg', 4.0), 'rotated-sheared-block.cog.tif': ('sheared.tif', 'points.gpkg', 4.0), 'foot.cog.tif': ('foot.tif', 'foot.gpkg', 1.5), 'survey-foot.cog.tif': ('survey.tif', 'survey.gpkg', 1.5)}, 'CONTROLS': (('base.cog.tif', 'reversed.cog.tif'), ('base.cog.tif', 'invalid-template.cog.tif'), ('base.cog.tif', 'mask-alpha.cog.tif')), 'SCALE_CONTROL': ('base.cog.tif', 'triplicated.cog.tif', 3), 'FAILURES': ('radius_null', 'radius_true', 'radius_false', 'radius_zero', 'radius_negative', 'radius_string', 'radius_array', 'radius_object', 'null_geometry', 'empty_geometry', 'line', 'multipoint', 'z_point', 'outside_z_point', 'different_crs', 'geographic'), 'RASTERS': ('template.tif', 'invalid.tif', 'coverage.tif', 'rectangular.tif', 'sheared.tif', 'foot.tif', 'survey.tif', 'geographic.tif', 'one.tif'), 'VECTORS': ('points.gpkg', 'reversed.gpkg', 'triplicated.gpkg', 'coincident.gpkg', 'boundary.gpkg', 'outside.gpkg', 'empty.gpkg', 'foot.gpkg', 'survey.gpkg', 'null_geometry.gpkg', 'empty_geometry.gpkg', 'line.gpkg', 'multipoint.gpkg', 'z_point.gpkg', 'outside_z_point.gpkg', 'different_crs.gpkg', 'geographic.gpkg')}
@@ -9904,7 +10043,8 @@ def validate_line_density(repository: Path, registered: set[str]) -> None:
         raise RegistrationError(f'{suite} business Runtime must use the bounded default entry without a fixture mount')
     for relative,fragments in LINE_DENSITY_REQUIRED.items():
         path=repository/relative
-        if not path.is_file()or any(not source_contract_contains(path.read_text(), fragment, repository)for fragment in fragments):raise RegistrationError('strict Hosted contract incomplete: '+relative)
+        if not file_contract_matches(repository, path, fragments):
+            raise RegistrationError('strict Hosted contract incomplete: '+relative)
     source=(repository/'business/scripts/online-raster-line-density-fixture.py').read_text();tree=ast.parse(source)
     actual={key:[n.value for n in tree.body if isinstance(n,ast.Assign)and any(isinstance(t,ast.Name)and t.id==key for t in n.targets)]for key in('CASES','FAILURES','CONTROLS','SCALE_CONTROLS','RASTERS','VECTORS')}
     fixed={'CASES': {'base.cog.tif': ('template.tif', 'lines.gpkg', 4.0), 'reversed.cog.tif': ('template.tif', 'reversed.gpkg', 4.0), 'doubled.cog.tif': ('template.tif', 'doubled.gpkg', 4.0), 'retraced.cog.tif': ('template.tif', 'retraced.gpkg', 4.0), 'multipart.cog.tif': ('template.tif', 'multipart.gpkg', 4.0), 'subdivided.cog.tif': ('template.tif', 'subdivided.gpkg', 4.0), 'overlap.cog.tif': ('template.tif', 'overlap.gpkg', 4.0), 'tangent.cog.tif': ('one.tif', 'tangent.gpkg', 1.0), 'inside-tangent.cog.tif': ('one.tif', 'inside-tangent.gpkg', 1.0), 'outside-tangent.cog.tif': ('one.tif', 'outside-tangent.gpkg', 1.0), 'endpoint.cog.tif': ('one.tif', 'endpoint.gpkg', 1.0), 'outside.cog.tif': ('template.tif', 'outside.gpkg', 4.0), 'empty.cog.tif': ('template.tif', 'empty.gpkg', 4.0), 'mask-alpha.cog.tif': ('coverage.tif', 'lines.gpkg', 4.0), 'foot-block.cog.tif': ('rectangular.tif', 'foot.gpkg', 4.0), 'survey-block.cog.tif': ('sheared.tif', 'survey.gpkg', 4.0)}, 'CONTROLS': (('base.cog.tif', 'reversed.cog.tif'), ('base.cog.tif', 'multipart.cog.tif'), ('base.cog.tif', 'subdivided.cog.tif'), ('base.cog.tif', 'mask-alpha.cog.tif'), ('tangent.cog.tif', 'outside-tangent.cog.tif'), ('tangent.cog.tif', 'endpoint.cog.tif'), ('outside.cog.tif', 'empty.cog.tif')), 'SCALE_CONTROLS': (('base.cog.tif', 'doubled.cog.tif', 2), ('base.cog.tif', 'retraced.cog.tif', 2)), 'FAILURES': ('radius_null', 'radius_true', 'radius_false', 'radius_zero', 'radius_negative', 'radius_string', 'radius_array', 'radius_object', 'null_geometry', 'empty_geometry', 'point', 'polygon', 'collection', 'zero_line', 'zero_component', 'z_line', 'outside_z_line', 'outside_zero_line', 'different_crs', 'geographic'), 'RASTERS': ('template.tif', 'coverage.tif', 'rectangular.tif', 'sheared.tif', 'geographic.tif', 'one.tif'), 'VECTORS': ('lines.gpkg', 'reversed.gpkg', 'doubled.gpkg', 'retraced.gpkg', 'multipart.gpkg', 'subdivided.gpkg', 'overlap.gpkg', 'tangent.gpkg', 'inside-tangent.gpkg', 'outside-tangent.gpkg', 'endpoint.gpkg', 'outside.gpkg', 'empty.gpkg', 'foot.gpkg', 'survey.gpkg', 'null_geometry.gpkg', 'empty_geometry.gpkg', 'point.gpkg', 'polygon.gpkg', 'collection.gpkg', 'zero_line.gpkg', 'zero_component.gpkg', 'z_line.gpkg', 'outside_z_line.gpkg', 'outside_zero_line.gpkg', 'different_crs.gpkg', 'geographic.gpkg')}
@@ -10028,7 +10168,8 @@ def validate_line_density_weighted(repository: Path, registered: set[str]) -> No
         raise RegistrationError(f'{suite} business Runtime must use the bounded default entry without a fixture mount')
     for relative,fragments in LINE_DENSITY_WEIGHTED_REQUIRED.items():
         path=repository/relative
-        if not path.is_file()or any(not source_contract_contains(path.read_text(), fragment, repository)for fragment in fragments):raise RegistrationError('strict Hosted contract incomplete: '+relative)
+        if not file_contract_matches(repository, path, fragments):
+            raise RegistrationError('strict Hosted contract incomplete: '+relative)
     source=(repository/'business/scripts/online-raster-line-density-weighted-fixture.py').read_text();tree=ast.parse(source)
     actual={key:[n.value for n in tree.body if isinstance(n,ast.Assign)and any(isinstance(t,ast.Name)and t.id==key for t in n.targets)]for key in('CASES','FAILURES','CONTROLS','SCALE_CONTROLS','RASTERS','VECTORS')}
     fixed={'CASES': {'omitted.cog.tif': ('template.tif', 'lines.gpkg', 4.0, None), 'ones.cog.tif': ('template.tif', 'lines.gpkg', 4.0, 'ones'), 'mixed.cog.tif': ('template.tif', 'lines.gpkg', 4.0, 'mass'), 'reversed.cog.tif': ('template.tif', 'reversed.gpkg', 4.0, 'mass'), 'integer.cog.tif': ('template.tif', 'integer.gpkg', 4.0, 'mass'), 'replicated.cog.tif': ('template.tif', 'replicated.gpkg', 4.0, None), 'scaled.cog.tif': ('template.tif', 'lines.gpkg', 4.0, 'scaled'), 'retraced.cog.tif': ('template.tif', 'retraced.gpkg', 4.0, 'mass'), 'multipart.cog.tif': ('template.tif', 'multipart.gpkg', 4.0, 'mass'), 'subdivided.cog.tif': ('template.tif', 'subdivided.gpkg', 4.0, 'mass'), 'zero.cog.tif': ('template.tif', 'lines.gpkg', 4.0, 'zero'), 'empty.cog.tif': ('template.tif', 'empty.gpkg', 4.0, 'mass'), 'mask-alpha.cog.tif': ('coverage.tif', 'lines.gpkg', 4.0, 'mass'), 'boundary-profile.cog.tif': ('profile.tif', 'profile.gpkg', 1.0, 'mass'), 'foot-block.cog.tif': ('rectangular.tif', 'foot.gpkg', 4.0, 'mass'), 'survey-block.cog.tif': ('sheared.tif', 'survey.gpkg', 4.0, 'mass')}, 'CONTROLS': (('omitted.cog.tif', 'ones.cog.tif'), ('mixed.cog.tif', 'reversed.cog.tif'), ('integer.cog.tif', 'replicated.cog.tif'), ('mixed.cog.tif', 'multipart.cog.tif'), ('mixed.cog.tif', 'subdivided.cog.tif'), ('mixed.cog.tif', 'mask-alpha.cog.tif'), ('zero.cog.tif', 'empty.cog.tif')), 'SCALE_CONTROLS': (('mixed.cog.tif', 'scaled.cog.tif', 8), ('mixed.cog.tif', 'retraced.cog.tif', 2)), 'FAILURES': ('field_null', 'field_empty', 'field_blank', 'field_bool', 'field_number', 'field_array', 'field_object', 'field_missing', 'field_geometry', 'missing', 'negative', 'string', 'outside_missing', 'outside_negative', 'zero_point', 'zero_line', 'zero_component', 'zero_outside_z', 'zero_crs', 'zero_radius'), 'RASTERS': ('template.tif', 'coverage.tif', 'profile.tif', 'rectangular.tif', 'sheared.tif'), 'VECTORS': ('lines.gpkg', 'reversed.gpkg', 'integer.gpkg', 'replicated.gpkg', 'retraced.gpkg', 'multipart.gpkg', 'subdivided.gpkg', 'empty.gpkg', 'profile.gpkg', 'foot.gpkg', 'survey.gpkg', 'missing.gpkg', 'negative.gpkg', 'string.gpkg', 'outside_missing.gpkg', 'outside_negative.gpkg', 'zero_point.gpkg', 'zero_line.gpkg', 'zero_component.gpkg', 'zero_outside_z.gpkg', 'zero_crs.gpkg')}
@@ -10173,7 +10314,8 @@ def validate_line_kernel_density(repository: Path, registered: set[str]) -> None
         raise RegistrationError(f'{suite} business Runtime must use the bounded default entry without a fixture mount')
     for relative,fragments in LINE_KERNEL_DENSITY_REQUIRED.items():
         path=repository/relative
-        if not path.is_file()or any(not source_contract_contains(path.read_text(), fragment, repository)for fragment in fragments):raise RegistrationError('strict Hosted contract incomplete: '+relative)
+        if not file_contract_matches(repository, path, fragments):
+            raise RegistrationError('strict Hosted contract incomplete: '+relative)
     source=(repository/'business/scripts/online-raster-line-kernel-density-fixture.py').read_text();tree=ast.parse(source)
     actual={key:[n.value for n in tree.body if isinstance(n,ast.Assign)and any(isinstance(t,ast.Name)and t.id==key for t in n.targets)]for key in('CASES','FAILURES','CONTROLS','SCALE_CONTROLS','RASTERS','VECTORS','METHOD_CONTROLS')}
     fixed={'CASES': {'uniform-default.cog.tif': ('template.tif', 'lines.gpkg', 4.0, None, None), 'uniform-explicit.cog.tif': ('template.tif', 'lines.gpkg', 4.0, None, 'uniform'), 'uniform-weighted-default.cog.tif': ('template.tif', 'lines.gpkg', 4.0, 'mass', None), 'uniform-weighted-explicit.cog.tif': ('template.tif', 'lines.gpkg', 4.0, 'mass', 'uniform'), 'uniform-zero.cog.tif': ('template.tif', 'lines.gpkg', 4.0, 'zero', 'uniform'), 'uniform-boundary-profile.cog.tif': ('profile.tif', 'profile.gpkg', 1.0, 'mass', 'uniform'), 'omitted.cog.tif': ('template.tif', 'lines.gpkg', 4.0, None, 'quartic'), 'ones.cog.tif': ('template.tif', 'lines.gpkg', 4.0, 'ones', 'quartic'), 'mixed.cog.tif': ('template.tif', 'lines.gpkg', 4.0, 'mass', 'quartic'), 'reversed.cog.tif': ('template.tif', 'reversed.gpkg', 4.0, 'mass', 'quartic'), 'integer.cog.tif': ('template.tif', 'integer.gpkg', 4.0, 'mass', 'quartic'), 'replicated.cog.tif': ('template.tif', 'replicated.gpkg', 4.0, None, 'quartic'), 'scaled.cog.tif': ('template.tif', 'lines.gpkg', 4.0, 'scaled', 'quartic'), 'retraced.cog.tif': ('template.tif', 'retraced.gpkg', 4.0, 'mass', 'quartic'), 'multipart.cog.tif': ('template.tif', 'multipart.gpkg', 4.0, 'mass', 'quartic'), 'subdivided.cog.tif': ('template.tif', 'subdivided.gpkg', 4.0, 'mass', 'quartic'), 'zero.cog.tif': ('template.tif', 'lines.gpkg', 4.0, 'zero', 'quartic'), 'empty.cog.tif': ('template.tif', 'empty.gpkg', 4.0, 'mass', 'quartic'), 'mask-alpha.cog.tif': ('coverage.tif', 'lines.gpkg', 4.0, 'mass', 'quartic'), 'boundary-profile.cog.tif': ('profile.tif', 'profile.gpkg', 1.0, 'mass', 'quartic'), 'foot-block.cog.tif': ('rectangular.tif', 'foot.gpkg', 4.0, 'mass', 'quartic'), 'survey-block.cog.tif': ('sheared.tif', 'survey.gpkg', 4.0, 'mass', 'quartic'), 'diameter.cog.tif': ('profile.tif', 'diameter.gpkg', 1.0, 'mass', 'quartic'), 'chord.cog.tif': ('profile.tif', 'chord.gpkg', 1.0, 'mass', 'quartic')}, 'CONTROLS': (('uniform-default.cog.tif', 'uniform-explicit.cog.tif'), ('uniform-weighted-default.cog.tif', 'uniform-weighted-explicit.cog.tif'), ('uniform-zero.cog.tif', 'zero.cog.tif'), ('omitted.cog.tif', 'ones.cog.tif'), ('mixed.cog.tif', 'reversed.cog.tif'), ('integer.cog.tif', 'replicated.cog.tif'), ('mixed.cog.tif', 'multipart.cog.tif'), ('mixed.cog.tif', 'subdivided.cog.tif'), ('mixed.cog.tif', 'mask-alpha.cog.tif'), ('zero.cog.tif', 'empty.cog.tif')), 'SCALE_CONTROLS': (('mixed.cog.tif', 'scaled.cog.tif', 8), ('mixed.cog.tif', 'retraced.cog.tif', 2)), 'FAILURES': ('field_null', 'field_empty', 'field_blank', 'field_bool', 'field_number', 'field_array', 'field_object', 'field_missing', 'field_geometry', 'missing', 'negative', 'string', 'outside_missing', 'outside_negative', 'zero_point', 'zero_line', 'zero_component', 'zero_outside_z', 'zero_crs', 'zero_radius', 'method_null', 'method_true', 'method_false', 'method_number', 'method_list', 'method_object', 'method_empty', 'method_blank', 'method_case', 'method_unknown'), 'RASTERS': ('template.tif', 'coverage.tif', 'profile.tif', 'rectangular.tif', 'sheared.tif'), 'VECTORS': ('lines.gpkg', 'reversed.gpkg', 'integer.gpkg', 'replicated.gpkg', 'retraced.gpkg', 'multipart.gpkg', 'subdivided.gpkg', 'empty.gpkg', 'profile.gpkg', 'foot.gpkg', 'survey.gpkg', 'missing.gpkg', 'negative.gpkg', 'string.gpkg', 'outside_missing.gpkg', 'outside_negative.gpkg', 'zero_point.gpkg', 'zero_line.gpkg', 'zero_component.gpkg', 'zero_outside_z.gpkg', 'zero_crs.gpkg', 'diameter.gpkg', 'chord.gpkg'), 'METHOD_CONTROLS': (('uniform-default.cog.tif', 'omitted.cog.tif'), ('uniform-weighted-default.cog.tif', 'mixed.cog.tif'), ('uniform-boundary-profile.cog.tif', 'boundary-profile.cog.tif'))}
@@ -10291,7 +10433,8 @@ def validate_point_kernel_density(repository: Path, registered: set[str]) -> Non
         raise RegistrationError(f'{suite} business Runtime must use the bounded default entry without a fixture mount')
     for relative,fragments in POINT_KERNEL_DENSITY_REQUIRED.items():
         path=repository/relative
-        if not path.is_file()or any(not source_contract_contains(path.read_text(), fragment, repository)for fragment in fragments):raise RegistrationError('strict Hosted contract incomplete: '+relative)
+        if not file_contract_matches(repository, path, fragments):
+            raise RegistrationError('strict Hosted contract incomplete: '+relative)
     source=(repository/'business/scripts/online-raster-point-kernel-density-fixture.py').read_text();tree=ast.parse(source)
     actual={key:[n.value for n in tree.body if isinstance(n,ast.Assign)and any(isinstance(t,ast.Name)and t.id==key for t in n.targets)]for key in('CASES','FAILURES','CONTROLS','SCALE_CONTROL','RASTERS','VECTORS')}
     fixed={'CASES': {'base.cog.tif': ('template.tif', 'points.gpkg', 4.0, 'quartic'), 'reversed.cog.tif': ('template.tif', 'reversed.gpkg', 4.0, 'quartic'), 'triplicated.cog.tif': ('template.tif', 'triplicated.gpkg', 4.0, 'quartic'), 'coincident.cog.tif': ('profile.tif', 'coincident.gpkg', 1.0, 'quartic'), 'below.cog.tif': ('one.tif', 'boundary.gpkg', 0.9999999999999999, 'quartic'), 'boundary.cog.tif': ('one.tif', 'boundary.gpkg', 1.0, 'quartic'), 'above.cog.tif': ('one.tif', 'boundary.gpkg', 1.0000000000000002, 'quartic'), 'outside.cog.tif': ('template.tif', 'outside.gpkg', 1.0, 'quartic'), 'partial.cog.tif': ('template.tif', 'points.gpkg', 0.5, 'quartic'), 'empty.cog.tif': ('template.tif', 'empty.gpkg', 4.0, 'quartic'), 'invalid-template.cog.tif': ('invalid.tif', 'points.gpkg', 4.0, 'quartic'), 'mask-alpha.cog.tif': ('coverage.tif', 'points.gpkg', 4.0, 'quartic'), 'rectangular-block.cog.tif': ('rectangular.tif', 'points.gpkg', 4.0, 'quartic'), 'rotated-sheared-block.cog.tif': ('sheared.tif', 'points.gpkg', 4.0, 'quartic'), 'foot.cog.tif': ('foot.tif', 'foot.gpkg', 1.5, 'quartic'), 'survey-foot.cog.tif': ('survey.tif', 'survey.gpkg', 1.5, 'quartic'), 'default-uniform.cog.tif': ('template.tif', 'points.gpkg', 4.0, None), 'explicit-uniform.cog.tif': ('template.tif', 'points.gpkg', 4.0, 'uniform')}, 'CONTROLS': (('base.cog.tif', 'reversed.cog.tif'), ('base.cog.tif', 'invalid-template.cog.tif'), ('base.cog.tif', 'mask-alpha.cog.tif'), ('default-uniform.cog.tif', 'explicit-uniform.cog.tif')), 'SCALE_CONTROL': ('base.cog.tif', 'triplicated.cog.tif', 3), 'FAILURES': ('radius_null', 'radius_true', 'radius_false', 'radius_zero', 'radius_negative', 'radius_string', 'radius_array', 'radius_object', 'null_geometry', 'empty_geometry', 'line', 'multipoint', 'z_point', 'outside_z_point', 'different_crs', 'geographic', 'method_null', 'method_true', 'method_false', 'method_zero', 'method_fraction', 'method_case', 'method_unknown', 'method_empty', 'method_array', 'method_object'), 'RASTERS': ('template.tif', 'invalid.tif', 'coverage.tif', 'rectangular.tif', 'sheared.tif', 'foot.tif', 'survey.tif', 'geographic.tif', 'one.tif', 'profile.tif'), 'VECTORS': ('points.gpkg', 'reversed.gpkg', 'triplicated.gpkg', 'coincident.gpkg', 'boundary.gpkg', 'outside.gpkg', 'empty.gpkg', 'foot.gpkg', 'survey.gpkg', 'null_geometry.gpkg', 'empty_geometry.gpkg', 'line.gpkg', 'multipoint.gpkg', 'z_point.gpkg', 'outside_z_point.gpkg', 'different_crs.gpkg', 'geographic.gpkg')}
@@ -10399,7 +10542,8 @@ def validate_point_density_weighted(repository: Path, registered: set[str]) -> N
         raise RegistrationError(f'{suite} business Runtime must use the bounded default entry without a fixture mount')
     for relative,fragments in POINT_DENSITY_WEIGHTED_REQUIRED.items():
         path=repository/relative
-        if not path.is_file()or any(not source_contract_contains(path.read_text(), fragment, repository)for fragment in fragments):raise RegistrationError('strict Hosted contract incomplete: '+relative)
+        if not file_contract_matches(repository, path, fragments):
+            raise RegistrationError('strict Hosted contract incomplete: '+relative)
     source=(repository/'business/scripts/online-raster-point-density-weighted-fixture.py').read_text();tree=ast.parse(source)
     actual={key:[n.value for n in tree.body if isinstance(n,ast.Assign)and any(isinstance(t,ast.Name)and t.id==key for t in n.targets)]for key in('CASES','FAILURES','CONTROLS','SCALE_CONTROLS','RASTERS','VECTORS')}
     fixed={'CASES': {'uniform-omitted.cog.tif': ('template.tif', 'points.gpkg', 4.0, 'uniform', None), 'uniform-ones.cog.tif': ('template.tif', 'points.gpkg', 4.0, 'uniform', 'ones'), 'uniform-mixed.cog.tif': ('template.tif', 'points.gpkg', 4.0, 'uniform', 'mass'), 'uniform-reversed.cog.tif': ('template.tif', 'reversed.gpkg', 4.0, 'uniform', 'mass'), 'uniform-integer.cog.tif': ('template.tif', 'integer.gpkg', 4.0, 'uniform', 'mass'), 'uniform-replicated.cog.tif': ('template.tif', 'replicated.gpkg', 4.0, 'uniform', None), 'uniform-scaled.cog.tif': ('template.tif', 'points.gpkg', 4.0, 'uniform', 'scaled'), 'uniform-zero.cog.tif': ('coverage.tif', 'points.gpkg', 4.0, 'uniform', 'zero'), 'uniform-empty.cog.tif': ('template.tif', 'empty.gpkg', 4.0, 'uniform', 'mass'), 'uniform-masked.cog.tif': ('coverage.tif', 'points.gpkg', 4.0, 'uniform', 'mass'), 'uniform-rectangular.cog.tif': ('rectangular.tif', 'foot.gpkg', 4.0, 'uniform', 'mass'), 'uniform-rotated.cog.tif': ('sheared.tif', 'survey.gpkg', 4.0, 'uniform', 'mass'), 'quartic-omitted.cog.tif': ('template.tif', 'points.gpkg', 4.0, 'quartic', None), 'quartic-ones.cog.tif': ('template.tif', 'points.gpkg', 4.0, 'quartic', 'ones'), 'quartic-mixed.cog.tif': ('template.tif', 'points.gpkg', 4.0, 'quartic', 'mass'), 'quartic-reversed.cog.tif': ('template.tif', 'reversed.gpkg', 4.0, 'quartic', 'mass'), 'quartic-integer.cog.tif': ('template.tif', 'integer.gpkg', 4.0, 'quartic', 'mass'), 'quartic-replicated.cog.tif': ('template.tif', 'replicated.gpkg', 4.0, 'quartic', None), 'quartic-scaled.cog.tif': ('template.tif', 'points.gpkg', 4.0, 'quartic', 'scaled'), 'quartic-zero.cog.tif': ('coverage.tif', 'points.gpkg', 4.0, 'quartic', 'zero'), 'quartic-empty.cog.tif': ('template.tif', 'empty.gpkg', 4.0, 'quartic', 'mass'), 'quartic-masked.cog.tif': ('coverage.tif', 'points.gpkg', 4.0, 'quartic', 'mass'), 'quartic-rectangular.cog.tif': ('rectangular.tif', 'foot.gpkg', 4.0, 'quartic', 'mass'), 'quartic-rotated.cog.tif': ('sheared.tif', 'survey.gpkg', 4.0, 'quartic', 'mass')}, 'CONTROLS': (('uniform-omitted.cog.tif', 'uniform-ones.cog.tif'), ('uniform-mixed.cog.tif', 'uniform-reversed.cog.tif'), ('uniform-integer.cog.tif', 'uniform-replicated.cog.tif'), ('uniform-mixed.cog.tif', 'uniform-masked.cog.tif'), ('quartic-omitted.cog.tif', 'quartic-ones.cog.tif'), ('quartic-mixed.cog.tif', 'quartic-reversed.cog.tif'), ('quartic-integer.cog.tif', 'quartic-replicated.cog.tif'), ('quartic-mixed.cog.tif', 'quartic-masked.cog.tif')), 'SCALE_CONTROLS': (('uniform-mixed.cog.tif', 'uniform-scaled.cog.tif', 8), ('quartic-mixed.cog.tif', 'quartic-scaled.cog.tif', 8)), 'FAILURES': ('uniform_field_null', 'uniform_field_empty', 'uniform_field_blank', 'uniform_field_bool', 'uniform_field_number', 'uniform_field_array', 'uniform_field_object', 'uniform_field_missing', 'uniform_field_geometry', 'uniform_missing', 'uniform_negative', 'uniform_string', 'uniform_outside_missing', 'uniform_outside_negative', 'uniform_zero_line', 'uniform_zero_crs', 'quartic_field_null', 'quartic_field_empty', 'quartic_field_blank', 'quartic_field_bool', 'quartic_field_number', 'quartic_field_array', 'quartic_field_object', 'quartic_field_missing', 'quartic_field_geometry', 'quartic_missing', 'quartic_negative', 'quartic_string', 'quartic_outside_missing', 'quartic_outside_negative', 'quartic_zero_line', 'quartic_zero_crs'), 'RASTERS': ('template.tif', 'coverage.tif', 'rectangular.tif', 'sheared.tif'), 'VECTORS': ('points.gpkg', 'reversed.gpkg', 'integer.gpkg', 'replicated.gpkg', 'empty.gpkg', 'foot.gpkg', 'survey.gpkg', 'missing.gpkg', 'negative.gpkg', 'string.gpkg', 'outside_missing.gpkg', 'outside_negative.gpkg', 'zero_line.gpkg', 'zero_crs.gpkg')}
@@ -10424,7 +10568,8 @@ def validate_focal_percentiles(repository: Path, registered: set[str]) -> None:
         raise RegistrationError('independent manual Hosted NFS job required')
     for relative,fragments in FOCAL_PERCENTILES_REQUIRED.items():
         path=repository/relative
-        if not path.is_file()or any(not source_contract_contains(path.read_text(), fragment, repository)for fragment in fragments):raise RegistrationError('strict Hosted contract incomplete: '+relative)
+        if not file_contract_matches(repository, path, fragments):
+            raise RegistrationError('strict Hosted contract incomplete: '+relative)
     source=(repository/'business/scripts/online-raster-focal-percentiles-fixture.py').read_text();tree=ast.parse(source)
     actual={key:[n.value for n in tree.body if isinstance(n,ast.Assign)and any(isinstance(t,ast.Name)and t.id==key for t in n.targets)]for key in('CASES','FAILURES','PERCENTILES')}
     fixed={'PERCENTILES': [0.0, 25.0, 33.3, 50.0, 75.0, 100.0], 'CASES': {'square3.cog.tif': ('values.tif', 'square_pixels', 3, 'batch'), 'square3-stack.cog.tif': ('values.tif', 'square_pixels', 3, 'singles'), 'square5.cog.tif': ('values.tif', 'square_pixels', 5, 'batch'), 'square5-stack.cog.tif': ('values.tif', 'square_pixels', 5, 'singles'), 'square3-median.cog.tif': ('values.tif', 'square_pixels', 3, 'median'), 'square5-median.cog.tif': ('values.tif', 'square_pixels', 5, 'median'), 'circle.cog.tif': ('metre.tif', 'circle_metres', 3.0, 'batch'), 'circle-stack.cog.tif': ('metre.tif', 'circle_metres', 3.0, 'singles'), 'circle-median.cog.tif': ('metre.tif', 'circle_metres', 3.0, 'median'), 'foot.cog.tif': ('foot.tif', 'circle_metres', 1.5, 'batch'), 'survey-foot.cog.tif': ('survey.tif', 'circle_metres', 1.5, 'batch'), 'reclassified.cog.tif': ('values.tif', 'square_pixels', 3, 'reclassify'), 'int64-unlocated.cog.tif': ('int64.tif', 'square_pixels', 3, 'batch'), 'uint64.cog.tif': ('uint64.tif', 'square_pixels', 5, 'batch'), 'cross-block.cog.tif': ('cross.tif', 'square_pixels', 5, 'batch'), 'invalid.cog.tif': ('invalid.tif', 'square_pixels', 3, 'batch')}, 'FAILURES': ('list_missing', 'list_null', 'list_empty', 'scalar_number', 'scalar_boolean', 'scalar_string', 'scalar_object', 'item_boolean', 'item_string', 'item_null', 'item_list', 'item_object', 'item_low', 'item_high', 'duplicate', 'descending', 'unused', 'unused_null', 'band_zero', 'band_high', 'band_boolean', 'band_alpha', 'square_size', 'square_radius', 'circle_window', 'circle_radius_missing', 'circle_size', 'circle_geographic')}
@@ -10480,7 +10625,7 @@ def validate_focal_square_seven(repository: Path, registered: set[str]) -> None:
         raise RegistrationError('independent manual Hosted seven-pixel NFS job required')
     for relative, fragments in SQUARE_SEVEN_REQUIRED.items():
         path = repository / relative
-        if not path.is_file() or any(not source_contract_contains(path.read_text(), item, repository) for item in fragments):
+        if not file_contract_matches(repository, path, fragments):
             raise RegistrationError('strict seven-pixel Hosted contract incomplete: ' + relative)
     fixture = (repository / 'business/scripts/online-raster-focal-square-seven-fixture.py').read_text()
     assignments = {node.targets[0].id: node.value for node in ast.parse(fixture).body

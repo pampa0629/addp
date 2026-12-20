@@ -9,9 +9,9 @@ function viewKey(locator) {
 }
 
 export const quickViewAPI = {
-  async getPreviewStateByLocator(locator) {
+  async getPreviewStateByLocator(locator, signal) {
     await pendingViews.get(viewKey(locator))
-    return request.get('/manager/preview-state', { params: { locator } })
+    return request.get('/manager/preview-state', { params: { locator }, signal })
   },
 
   getQuickViewCapabilityByLocator(locator, rasterMessage, signal) {

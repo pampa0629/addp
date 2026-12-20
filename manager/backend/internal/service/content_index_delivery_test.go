@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -30,6 +31,12 @@ import (
 )
 
 func contentDeliveryServiceFixture(t *testing.T, handler http.Handler) (*HybridSearchService, *gorm.DB) {
+	t.Helper()
+	svc, db, _ := contentDeliveryEndpointFixture(t, handler)
+	return svc, db
+}
+
+func contentDeliveryEndpointFixture(t *testing.T, handler http.Handler) (*HybridSearchService, *gorm.DB, string) {
 	t.Helper()
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
@@ -78,7 +85,7 @@ func contentDeliveryServiceFixture(t *testing.T, handler http.Handler) (*HybridS
 	svc.checkpoints = redis.NewClient(&redis.Options{Addr: cache.Addr(), MaxRetries: -1})
 	t.Cleanup(func() { _ = svc.checkpoints.Close() })
 	svc.searchSessions = newSearchSessionRegistry()
-	return svc, db
+	return svc, db, server.URL
 }
 
 func contentDeliveryDocument() commonClient.ManagerContentDocument {
@@ -756,6 +763,120 @@ func TestContentPurgeInvalidReadRemainsQueuedAndIsolated(t *testing.T) {
 			}
 			if err := svc.deliveries.RequireActive(t.Context(), svc.epoch); !errors.Is(err, repository.ErrContentIndexIsolated) {
 				t.Fatal("invalid read reopened outlet", err)
+			}
+		})
+	}
+}
+
+func TestRecoverSearchWriteFromLongHistory(t *testing.T) {
+	for _, scenario := range []string{"unique", "duplicate", "missing", "changed", "wrong-tenant", "wrong-task", "switched"} {
+		t.Run(scenario, func(t *testing.T) {
+			const total = 10001
+			at := time.Now().UTC()
+			var id string
+			var calls atomic.Int64
+			var db *gorm.DB
+			svc, database, endpoint := contentDeliveryEndpointFixture(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if r.Method != http.MethodGet {
+					t.Errorf("unexpected mutation %s", r.Method)
+					w.WriteHeader(400)
+					return
+				}
+				task := meilisearch.Task{UID: 9999, IndexUID: "content", Type: meilisearch.TaskTypeDocumentAdditionOrUpdate, Status: meilisearch.TaskStatusSucceeded, EnqueuedAt: at, CustomMetadata: id}
+				if r.URL.Path == "/tasks/0" {
+					_ = json.NewEncoder(w).Encode(meilisearch.Task{UID: 0})
+					return
+				}
+				if r.URL.Path == "/tasks/9999" {
+					if scenario == "wrong-task" {
+						task.CustomMetadata = "changed"
+					}
+					if scenario == "switched" {
+						if err := db.Model(&models.ContentIndexOutlet{}).Where("index_name = ?", "content").Update("epoch", "replaced").Error; err != nil {
+							t.Error(err)
+						}
+					}
+					_ = json.NewEncoder(w).Encode(task)
+					return
+				}
+				if r.URL.Path != "/tasks" {
+					t.Errorf("unexpected path %s", r.URL.Path)
+					w.WriteHeader(400)
+					return
+				}
+				q := r.URL.Query()
+				from := int64(total - 1)
+				if q.Get("from") != "" {
+					from, _ = strconv.ParseInt(q.Get("from"), 10, 64)
+				}
+				limit, _ := strconv.ParseInt(q.Get("limit"), 10, 64)
+				page := meilisearch.TaskResult{Total: total}
+				if scenario == "changed" && limit == 1 {
+					page.Total++
+				}
+				for uid := from; uid >= 0 && uid > from-limit; uid-- {
+					item := meilisearch.Task{UID: uid}
+					if uid == 9999 || (scenario == "duplicate" && uid == 2) {
+						item = task
+						item.UID = uid
+					}
+					if scenario == "missing" && uid == 2 {
+						item.UID = 1
+					}
+					page.Results = append(page.Results, item)
+				}
+				if from >= limit {
+					page.Next = from - limit
+				}
+				_ = json.NewEncoder(w).Encode(page)
+			}))
+			db = database
+			ctx := t.Context()
+			op := &models.ContentIndexDelivery{TenantID: 7, DocumentIDs: []string{"item"}, EngineIDs: []uint{9}, Kind: repository.IndexDeliveryWrite}
+			if err := db.Transaction(func(tx *gorm.DB) error { return svc.deliveries.Register(ctx, tx, svc.epoch, op) }); err != nil {
+				t.Fatal(err)
+			}
+			id = op.ID
+			if err := svc.deliveries.Unknown(ctx, op); err != nil {
+				t.Fatal(err)
+			}
+			if err := svc.deliveries.Fence(ctx, svc.epoch); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := svc.writer.find(ctx, op); !errors.Is(err, repository.ErrContentIndexIsolated) {
+				t.Fatalf("automatic budget: %v", err)
+			}
+			tenant := int64(7)
+			if scenario == "wrong-tenant" {
+				tenant++
+			}
+			cfg := &config.Config{SearchIndex: "content", Search: platformsearch.Connection{Provider: platformsearch.Meilisearch, Endpoint: endpoint}}
+			uid, err := RecoverSearchWrite(ctx, db, cfg, tenant, id)
+			stored, readErr := svc.deliveries.Get(ctx, 7, id)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if scenario != "unique" {
+				if err == nil || stored.Status != repository.IndexDeliveryUnknown || stored.TaskUID != nil {
+					t.Fatalf("unsafe recovery: %v %v", stored.Status, err)
+				}
+				if scenario == "wrong-tenant" && calls.Load() != 1 {
+					t.Fatal("foreign tenant reached task history")
+				}
+				return
+			}
+			if err != nil || uid != 9999 || stored.Status != repository.IndexDeliverySubmitted || stored.TaskUID == nil || *stored.TaskUID != uid || stored.TaskEnqueuedAt != at.Format(time.RFC3339Nano) {
+				t.Fatalf("receipt: %v %v %v", uid, stored.Status, err)
+			}
+			if err := svc.deliveries.RequireActive(ctx, svc.epoch); !errors.Is(err, repository.ErrContentIndexIsolated) {
+				t.Fatal("maintenance activated outlet")
+			}
+			if err := svc.reconcileContentDeliveries(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := svc.deliveries.RequireActive(ctx, svc.epoch); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}

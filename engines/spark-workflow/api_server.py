@@ -20,10 +20,10 @@ from decimal import Decimal
 import os
 import time
 
-# 加载环境变量（从项目根目录的 .env 文件）
-from dotenv import load_dotenv, find_dotenv
-# 自动向上搜索 .env 文件（类似 common/config/loader.go 的 LoadEnv）
-load_dotenv(find_dotenv())
+# Native start.sh has already selected this process's environment.
+if os.getenv("ADDP_DEV_ENV_READY") != "1":
+    from dotenv import load_dotenv, find_dotenv
+    load_dotenv(find_dotenv())
 
 from workflow_process import SQL_RELATION_NOT_FOUND, execute_workflow
 from workflow_result import serialize_json_value, serialize_workflow_value

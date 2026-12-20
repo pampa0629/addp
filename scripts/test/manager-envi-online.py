@@ -12,6 +12,8 @@ import time
 from datetime import datetime
 from urllib.parse import urlencode
 
+from scripts.test import online_browser
+
 FIXTURE=importlib.import_module('business.scripts.online-envi-fixture')
 GRANTS=importlib.import_module('scripts.test.ftp-consumer-flow-online')
 MEDIA=importlib.import_module('scripts.test.manager-img-online')
@@ -216,7 +218,7 @@ def verify_minio_root_workspace(repository,environment,owner,client,authorizatio
             require(not page(),'workspace requires zero current source rules')
             login_keys=('ADDP_ONLINE_MANAGER_AUTHORIZER_USERNAME','ADDP_ONLINE_MANAGER_AUTHORIZER_PASSWORD','ADDP_ONLINE_TEST_USER_USERNAME','ADDP_ONLINE_TEST_USER_PASSWORD')
             require(all(environment.get(key) for key in login_keys),'workspace browser login credentials required')
-            env={k:v for k,v in environment.items() if not k.endswith('_ACCESS_TOKEN')}
+            env=online_browser.browser_env(environment, *login_keys, 'ADDP_ONLINE_HOSTED', 'ADDP_ONLINE_TEST')
             env.update(ADDP_MINIO_WORKSPACE_BINDING=json.dumps(binding),ADDP_MINIO_WORKSPACE_JOURNAL=str(journal))
             report['phase']='browser'
             with (artifact/'manager-minio-root-workspace-browser.log').open('w') as output:

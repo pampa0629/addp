@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import importlib.util
+import json
+import runpy
 import os
 import subprocess
 import tempfile
@@ -215,6 +217,45 @@ class SelectImageServicesTest(unittest.TestCase):
         self.assertIn("gateway", selected)
         self.assertNotIn("meta-frontend", selected)
 
+    def test_trino_inputs_select_only_their_backend_consumers(self) -> None:
+        self.registrations.extend((("develop-backend", "develop/backend"), ("meta-backend", "meta/backend")))
+        selected = self._select("common/engine/plugins/trino/plugin.go", "develop/backend/internal/service/trino_query.go")
+        self.assertEqual({"system-backend", "develop-backend"}, set(selected))
+        self.assertNotIn("meta-backend", selected)
+
+    def test_glb_format_plugin_selects_only_registered_builtin_consumers(self) -> None:
+        self.registrations.extend((name, f"{name.removesuffix('-backend')}/backend") for name in (
+            "manager-backend", "transfer-backend", "transfer-bounded-worker",
+            "transfer-continuous-worker",
+        ))
+        selected = self._select("common/format/plugins/glb/composition.go")
+        self.assertEqual(
+            {"system-backend", "manager-backend", "meta-backend", "meta-worker",
+             "transfer-backend", "transfer-bounded-worker", "transfer-continuous-worker"},
+            set(selected),
+        )
+        self.assertNotIn("agent-backend", selected)
+
+    def test_other_builtin_format_plugins_use_the_same_registry_consumers(self) -> None:
+        self.registrations.extend((name, f"{name.removesuffix('-backend')}/backend") for name in (
+            "manager-backend", "transfer-backend", "transfer-bounded-worker",
+            "transfer-continuous-worker",
+        ))
+        for path in ("common/format/plugins/netcdf/reader.go", "common/format/plugins/pdf/plugin.go"):
+            with self.subTest(path=path):
+                self.assertEqual(
+                    {"system-backend", "manager-backend", "meta-backend", "meta-worker",
+                     "transfer-backend", "transfer-bounded-worker", "transfer-continuous-worker"},
+                    set(self._select(path)),
+                )
+
+    def test_unknown_common_format_plugin_keeps_conservative_fallback(self) -> None:
+        self.registrations.extend((("manager-backend", "manager/backend"), ("meta-worker", "meta/backend")))
+        selected = self._select("common/format/plugins/unknown/plugin.go")
+        self.assertIn("system-backend", selected)
+        self.assertIn("manager-backend", selected)
+        self.assertIn("meta-worker", selected)
+
     def test_production_owner_registration_command_has_no_product_image(self) -> None:
         command = "common/authorization/cmd/manifest/production_owners.go"
         self.assertEqual([], self._select(command))
@@ -222,6 +263,32 @@ class SelectImageServicesTest(unittest.TestCase):
             ["meta-backend", "meta-worker"],
             self._select(command, "meta/backend/Dockerfile"),
         )
+
+    def test_selector_maintenance_does_not_mask_build_inputs(self):
+        selector = "scripts/ci/select-image-services.py"
+        self.assertEqual([], self._select(selector, "scripts/ci/select-image-services_test.py"))
+        for path in ("meta/backend/Dockerfile", "console/frontend/src/index.js", "common/client/system.go",
+                     "scripts/test/jupyter-isolation.py", "scripts/build/build-images.sh", "scripts/build/compile.sh",
+                     ".dockerignore", "Makefile", MODULE.PLATFORM_WORKFLOW):
+            with self.subTest(path=path):
+                expected = self._select(path)
+                self.assertTrue(expected)
+                self.assertEqual(expected, self._select(selector, path))
+
+    def test_selector_uses_pr_range_and_keeps_pending_main_images(self):
+        baseline = self.init_history()
+        product = self.commit("meta/backend/Dockerfile", "FROM scratch\n")
+        head = self.commit("scripts/ci/select-image-services.py", "# adjust routing\n")
+        for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
+            with self.subTest(event=event), patch.dict(os.environ, {
+                "ADDP_CI_EVENT": event, "ADDP_CI_HEAD": head, "ADDP_CI_PR_BASE": product,
+                "ADDP_CI_BEFORE": product, "GITHUB_REF": "refs/pull/1/head" if event == "pull_request" else "refs/heads/main",
+            }, clear=True):
+                self.assertEqual(event in ("pull_request", "push"), MODULE.image_control_only(self.repository, head))
+                self.assertEqual([], self._select(*MODULE.changed_paths_from_git(self.repository, product)))
+                pending = MODULE.changed_paths_from_git(self.repository, baseline)
+                self.assertEqual([] if event == "pull_request" else ["meta-backend", "meta-worker"],
+                                 self._select(*pending))
 
     def test_dockerignore_change_selects_all_hosted_images(self) -> None:
         selected = self._select(".dockerignore")
@@ -249,6 +316,9 @@ class SelectImageServicesTest(unittest.TestCase):
         self.init_history()
         before = self.commit("Makefile", MAKEFILE)
         updated = MAKEFILE.replace(
+            "$(MAKE) test-dev-lifecycle test-online-runner -j1",
+            "$(MAKE) test-dev-lifecycle $${PLATFORM_ONLINE_TARGETS:-test-online-runner} -j1",
+        ).replace(
             "\t@$(MAKE) test-vector-topology-capacity-runner\n", "",
         ).replace(
             "\t@$(MAKE) test-python-ci-registration\n", "\t@$(MAKE) test-vector-topology-capacity-runner\n",
@@ -283,6 +353,31 @@ class SelectImageServicesTest(unittest.TestCase):
                          self._select(*MODULE.changed_image_paths(self.repository, base, mixed)))
         for extra in ("build-images: package-monolith-release\n", "BUILD_ARGS := --debug\n"):
             head = self.commit("Makefile", release + extra)
+            self.assertIn("Makefile", MODULE.changed_image_paths(self.repository, base, head))
+
+    def test_frontend_wrappers_do_not_expand_independent_image_inputs(self):
+        self.init_history()
+        listing = "cd console/frontend && npm exec -- playwright test e2e/online/pool.spec.js --list"
+        original = (MAKEFILE + "\nregistry-start:\n\t@./scripts/registry/start.sh\n"
+                    "test-jupyter-container:\n\t@bash scripts/test/jupyter-isolation.sh\n"
+                    "test-sql-pool-online-runner: check-node-runtime\n\t@" + listing + "\n")
+        shell = "test-%-frontend: SHELL := /bin/bash scripts/utils/node-runtime.sh --frontend\n"
+        wrapped = original.replace(listing, f"bash scripts/utils/node-runtime.sh --frontend -c '{listing}'") + shell
+        base = self.commit("Makefile", original)
+        head = self.commit("Makefile", wrapped)
+        self.assertEqual(set(), MODULE.changed_image_paths(self.repository, base, head))
+        self.commit("scripts/utils/node-runtime.sh", "# runtime\n")
+        head = self.commit("meta/backend/service.go", "package main\n")
+        self.assertEqual(["meta-backend", "meta-worker", "console", "meta-frontend"],
+                         self._select(*MODULE.changed_image_paths(self.repository, base, head)))
+        for dependency in ("build-images: test-meta-frontend", "registry-start: test-meta-frontend",
+                           "test-jupyter-container: test-sql-pool-online-runner"):
+            extra = "\n" + dependency + "\n"
+            before = self.commit("Makefile", original + extra)
+            after = self.commit("Makefile", wrapped + extra)
+            self.assertEqual({"Makefile"}, MODULE.changed_image_paths(self.repository, before, after))
+        for unsafe in (wrapped + "BUILD_ARGS := --force\n", wrapped.replace("test-%-frontend:", "test-%:")):
+            head = self.commit("Makefile", unsafe)
             self.assertIn("Makefile", MODULE.changed_image_paths(self.repository, base, head))
 
     def test_other_makefile_changes_retain_full_image_selection(self):
@@ -479,6 +574,271 @@ class SelectImageServicesTest(unittest.TestCase):
         self.assertEqual(from_meta, MODULE.defer_active_images(
             self.repository, self.registrations, base, active_sha, from_meta, active,
         ))
+
+    def test_geopython_reuse_requires_both_full_steps_and_only_the_known_scope_selector(self):
+        selector = runpy.run_path(str(SCRIPT.with_name("select-module-gate.py")))
+        source = (SCRIPT.parents[2] / MODULE.PLATFORM_WORKFLOW).read_text()
+        workflow = json.loads(selector["parsed_workflows"]((source,)))[0]
+        job = workflow["jobs"]["geopython-workflow-tests"]
+        steps = job["steps"]
+        required = MODULE.platform_pr_gates(workflow, [])[job["name"]][2]
+        self.assertEqual({step["name"] for step in steps} - {
+            "Run curvature fixtures and algorithm regressions",
+            "Run raster computation and operator metadata regressions",
+        }, required)
+        for step, change in (
+            (steps[1], {"if": "github.event_name == 'pull_request'"}),
+            (steps[2], {"if": "github.ref == 'refs/heads/main'"}),
+            (steps[7], {"if": "always()"}),
+            (steps[8], {"env": {"PYTEST_ADDOPTS": "-k netcdf"}}),
+            (steps[8], {"run": steps[7]["run"]}),
+            (steps[8], {"continue-on-error": "true"}),
+        ):
+            with self.subTest(step=step["name"], change=change), patch.dict(step, change):
+                self.assertNotIn(job["name"], MODULE.platform_pr_gates(workflow, []))
+
+    def test_platform_coverage_needs_real_main_merge_and_complete_suites(self):
+        before = self.init_history()
+        workflow = (SCRIPT.parents[2] / MODULE.PLATFORM_WORKFLOW).read_text()
+        head = self.commit(MODULE.PLATFORM_WORKFLOW, workflow)
+        event_path = self.repository / "event"
+        event = dict(before=before, after=head, forced=False, ref="refs/heads/main")
+        env = dict(ADDP_CI_EVENT="push", ADDP_CI_HEAD=head, ADDP_CI_REPORT_IMAGE_PLAN="true",
+                   GITHUB_REF=event["ref"], GITHUB_EVENT_PATH=str(event_path), GH_TOKEN="test",
+                   GITHUB_ENV=str(self.repository / "env"))
+        selector = runpy.run_path(str(SCRIPT.with_name("select-module-gate.py")))
+        stamp = "2026-12-16T00:00:00Z "
+        self._write("common/go.mod", "go 1.24.2\n")
+        self._write(".node-version", "24\n")
+        owners = {"system": "1.24.7", "develop": "1.24.7", "transfer": "1.24.2"}
+        samples = {}
+        for owner, version in owners.items():
+            toolchain = "" if owner == "transfer" else "toolchain go1.24.7\n"
+            self._write(f"{owner}/backend/go.mod", "go 1.24.2\n" + toolchain)
+            samples[owner + "-go-ci-runner"] = [
+                "node: v24.22.3", f"go version go{version} linux/amd64",
+                f"##[group]Run make test-module MODULE={owner} GO_ONLY=1",
+                f"==> {owner} Go T1 ({owner}/backend): go test ./... (cwd=/work/{owner}/backend)",
+                f"ok  \tgithub.com/addp/{owner}/internal/api\t0.028s",
+            ]
+        connect = "connect-cdc-authorization"
+        registration = "production-owner-registration"
+        samples[registration] = [
+            "go version go1.24.2 linux/amd64", "##[group]Run make test-production-owner-registration",
+            *(f"ok  \tgithub.com/addp/{package}\t0.024s" for package in (
+                "common/production", "common/client", "common/authorization", "common/authorization/cmd/manifest",
+                "system/internal/api", "meta/cmd/worker", "meta/internal/service")),
+        ]
+        samples[connect] = [
+            "go version go1.24.2 linux/amd64", "  Distribution: temurin", "  Version: 17.0.21+2",
+            "##[group]Run make test-transfer-connect-management",
+            "--- PASS: TestCDCSourceLeaseStopsPostgresReplication (20.35s)",
+            "PUT /connectors/name/resume -> 403", "Kafka event at offset 0: op=r order=1",
+            "    --- PASS: TestIntegrationPostgresCDCResumeSourceOffset/original_offset (1.30s)",
+            "Kafka event at offset 1: op=c order=2",
+            "    --- PASS: TestIntegrationPostgresCDCResumeSourceOffset/missing_offset (0.12s)",
+            "Transfer refused resume with lost source offset; original PostgreSQL slot remains inactive",
+        ]
+        report = dict(schema="addp.agent-evaluation-gate/v2", mode="offline", status="passed", failures=[],
+                      source=dict(revision=head, worktree_dirty=False),
+                      checks=[dict(name=name, status="passed") for name in (
+                          "scenario_contracts", "agent_evaluation_and_persistence", "common_python")])
+        samples["agent-offline-evaluation"] = [
+            "Successfully set up CPython (3.12.16)", "##[group]Run make test-agent-eval",
+            "[command]/usr/bin/git log -1 --format=%H", head, json.dumps(report, separators=(",", ":")),
+        ]
+        samples["common-python-tests"] = [
+            "Successfully set up CPython (3.11.18)", "##[group]Run make test-common-python",
+            "671 passed, 1 skipped, 68 subtests passed in 24.52s",
+        ]
+        samples["copilot-tests"] = [
+            "Successfully set up CPython (3.11.18)", "##[group]Run make test-copilot",
+            "postgres service is healthy.", "  COPILOT_POSTGRES_TEST_DSN: ***127.0.0.1:5432/addp_copilot_disposable?sslmode=disable",
+            "192 passed, 3 warnings in 4.43s",
+        ]
+        geo = "geopython-workflow-tests"
+        samples[geo] = [
+            "Platform consistency scope: full.", "Successfully set up CPython (3.12.16)",
+            "GeoPython CI 原生 GDAL: 3.8.4 (/usr/bin/gdal-config)",
+            *(json.dumps(dict(result="passed", order=order, gdal="3.8.4", pyarrow="26.0.1"))
+              for order in ("gdal-first", "arrow-first")),
+            "##[group]Run make test-geopython-workflow GEOPYTHON_WORKFLOW_TEST_ARGS='-k netcdf --tb=short'",
+            "120 passed, 8 warnings in 31.23s",
+            "##[group]Run make test-geopython-workflow",
+            "22440 passed, 141 warnings in 1483.92s (0:24:43)",
+        ]
+        for name, old, new in (
+            (registration, "1.24.2", "1.24.3"),
+            (registration, "test-production-owner-registration", "test-production-owner-registration -n"),
+            (registration, "common/client", "common/production"),
+            (registration, "0.024s", "(cached)"),
+            (geo, "scope: full", "scope: raster-curvature"),
+            (geo, "scope: full", "scope: raster-histogram"),
+            (geo, "3.12.16", "3.11.18"),
+            (geo, "GDAL: 3.8.4", "GDAL: 3.8.5"),
+            (geo, "arrow-first", "gdal-first"),
+            (geo, '"result": "passed"', '"result": "failed"'),
+            (geo, "-k netcdf", "-k curvature"),
+            (geo, "22440 passed", "22440 passed, 1 skipped"),
+            (geo, "120 passed", "1 failed, 120 passed"),
+            ("agent-offline-evaluation", '"worktree_dirty":false', '"worktree_dirty":true'),
+            ("agent-offline-evaluation", '"revision":"' + head, '"revision":"' + before),
+            ("agent-offline-evaluation", '"status":"passed"', '"status":"failed"'),
+            ("common-python-tests", "3.11.18", "3.12.16"),
+            ("common-python-tests", "1 skipped", "2 skipped"),
+            ("copilot-tests", "3 warnings", "1 skipped"),
+            ("copilot-tests", "test-copilot", "test-copilot ARGS=-k"),
+        ):
+            with self.subTest(name=name, old=old):
+                logs = "".join(stamp + item + "\n" for item in samples[name])
+                self.assertIn(old, logs)
+                self.assertFalse(MODULE.verified_platform_outputs(self.repository, name, [], logs.replace(old, new), []))
+        outcome = "success"
+
+        def jobs(repository, evidence, workflow_name, gates):
+            self.assertEqual(before, evidence["ADDP_CI_BEFORE"])
+            self.assertEqual("platform-ci.yml", workflow_name)
+            self.assertEqual(set(MODULE.RUNTIME_SUITES) | {"go-tests"} | set(samples), {g[0] for g in gates.values()})
+            for name, title, required in gates.values():
+                steps = [{"name": step, "conclusion": "success"} for step in required]
+                record = dict(workflow="Platform CI", job=name)
+                logs = ""
+                if name in samples:
+                    logs = "".join(stamp + line + "\n" for line in samples[name])
+                    if name == connect:
+                        record["gate_outcome"] = outcome
+                elif name == "go-tests":
+                    steps.append(dict(name="Run all tracked Go module tests", conclusion="success"))
+                    logs = stamp + "go version go1.24.2 linux/amd64\n" + stamp + "##[group]Run make test-go\n"
+                elif name in ("pointcloud-workflow-tests", "document-workflow-tests"):
+                    logs = stamp + "##[group]Run make test-" + MODULE.RUNTIME_SUITES[name] + "\n"
+                    if name.startswith("document"):
+                        logs += stamp + "##[group]Run make test-document-native\n"
+                yield dict(steps=steps), record, logs, "url/" + name
+
+        selector["same_tree_pr_jobs"] = jobs
+        with patch.object(MODULE.runpy, "run_path", return_value=selector):
+            for change in ({"forced": True}, {"after": before}, {"ref": "refs/heads/other"}):
+                event_path.write_text(json.dumps(event | change))
+                self.assertFalse(MODULE.platform_pr_coverage(self.repository, env, [], None))
+            event_path.write_text(json.dumps(event))
+            for change in ({"ADDP_CI_EVENT": "schedule"}, {"ADDP_CI_EVENT": "pull_request"}, {"GH_TOKEN": ""}):
+                self.assertFalse(MODULE.platform_pr_coverage(self.repository, env | change, [], before))
+            expected = {"go": "url/go-tests", "document_workflow": "url/document-workflow-tests"}
+            expected["production_owner"] = "url/" + registration
+            expected["geopython_workflow"] = "url/" + geo
+            expected.update(python_agent="url/agent-offline-evaluation", python_copilot="url/copilot-tests",
+                            python_common_python="url/common-python-tests")
+            expected.update({owner + "_go": f"url/{owner}-go-ci-runner" for owner in owners})
+            self.assertEqual(expected | {"connect": "url/" + connect},
+                             MODULE.platform_pr_coverage(self.repository, env, [], None))
+            for outcome in (None, "skipped", "failure"):
+                self.assertEqual(expected, MODULE.platform_pr_coverage(self.repository, env, [], None))
+        for name, lines in samples.items():
+            for index, line in enumerate(lines):
+                with self.subTest(job=name, missing=line):
+                    logs = "".join(stamp + item + "\n" for i, item in enumerate(lines) if i != index)
+                    self.assertEqual([], MODULE.verified_platform_outputs(self.repository, name, [], logs, []))
+        logs = "".join(stamp + line + "\n" for line in samples["system-go-ci-runner"])
+        for bad in (logs.replace("1.24.7", "1.24.2"), logs.replace("v24.", "v22."), logs.replace("./...", "./api")):
+            self.assertFalse(MODULE.verified_platform_outputs(self.repository, "system-go-ci-runner", [], bad, []))
+
+    def test_pr_images_require_complete_exact_plan_and_actual_verification(self):
+        self._write(".node-version", "24\n")
+        self._write("common/go.mod", "go 1.24.2\n")
+        services = ["meta-backend", "jupyter-engine"]
+        marker = MODULE.PRODUCT_IMAGE_PLAN_STEP + MODULE.image_plan(services, True)
+        logs = "".join("2026-12-16T00:00:00Z " + line + "\n" for line in [
+            "node: v24.22.3", "go version go1.24.2 linux/amd64", "##[group]Run make check-node-runtime",
+            "##[group]Run make build BUILD_ARGS=--force", "##[group]Run make registry-start",
+            '##[group]Run make build-images IMAGE_BUILD_ARGS="--verify --services $IMAGE_SERVICES"',
+            "  IMAGE_SERVICES: meta-backend,jupyter-engine", "##[group]Run make test-jupyter-container",
+        ])
+
+        def verified(plan=marker, text=logs, selected=services, isolation="success"):
+            steps = [{"name": plan, "conclusion": "success"},
+                     {"name": "Verify Jupyter container isolation with real kernels", "conclusion": isolation}]
+            return MODULE.verified_platform_outputs(self.repository, "product-build", steps, text, selected)
+
+        self.assertEqual(["images"], verified())
+        self.assertFalse(verified(isolation="skipped"))
+        self.assertFalse(verified(plan=marker.replace("complete", "partial")))
+        self.assertFalse(verified(selected=services[::-1]))
+        for token in ("meta-backend", "--verify", "test-jupyter-container", "go1.24.2", "v24.", "BUILD_ARGS=--force"):
+            with self.subTest(token=token):
+                self.assertFalse(verified(text=logs.replace(token, "other")))
+
+    def test_adjacent_merges_require_two_complete_plans_and_recheck_changed_images(self):
+        self.init_history()
+        self._write(".node-version", "24\n")
+        self._write("common/go.mod", "go 1.24.2\n")
+        base = self.commit(MODULE.PLATFORM_WORKFLOW, (SCRIPT.parents[2] / MODULE.PLATFORM_WORKFLOW).read_text())
+
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=self.repository, text=True).strip()
+
+        def merge(parent, branch, files):
+            git("switch", "-qc", branch)
+            for path in files:
+                self._write(path, branch)
+            topic = self.commit("docs/readme", branch)
+            git("switch", "-q", "--detach", parent)
+            git("merge", "-q", "--no-ff", "-m", branch, topic)
+            return git("rev-parse", "HEAD")
+
+        previous = merge(base, "previous", ["meta/backend/input", "engines/jupyter/input"])
+        head = merge(previous, "current", ["meta/backend/input", "console/frontend/input"])
+        previous_plan = ["meta-backend", "meta-worker", "jupyter-engine"]
+        current_plan = ["meta-backend", "meta-worker", "console"]
+        cumulative = previous_plan + ["console"]
+        event = self.repository / ".git" / "event"
+        env = dict(ADDP_CI_EVENT="push", ADDP_CI_HEAD=head, GITHUB_REF="refs/heads/main",
+                   ADDP_CI_REPORT_IMAGE_PLAN="true", GH_TOKEN="fixture", GITHUB_ENV="env", GITHUB_EVENT_PATH=str(event))
+        selector = runpy.run_path(str(SCRIPT.with_name("select-module-gate.py")))
+
+        def check(earlier=previous_plan, latest=current_plan, missing=None, selected=cumulative, anchor=base,
+                  revision=head, partial=None):
+            event.write_text(json.dumps(dict(ref=env["GITHUB_REF"], before=previous, after=revision, forced=False)))
+
+            def jobs(repository, inputs, workflow, gates):
+                sha = inputs["ADDP_CI_HEAD"]
+                if sha == missing:
+                    return
+                plan = latest if sha == revision else earlier
+                if sha == previous:
+                    self.assertEqual(inputs["ADDP_CI_BEFORE"], base)
+                    self.assertEqual(set(gates), {"Product binary build"})
+                required = gates["Product binary build"][2]
+                if anchor == base and revision == head:
+                    self.assertEqual("Verify Jupyter container isolation with real kernels" in required, sha == previous)
+                steps = [dict(name=name, conclusion="success") for name in required]
+                steps.append(dict(name=MODULE.PRODUCT_IMAGE_PLAN_STEP + MODULE.image_plan(plan, sha != partial),
+                                  conclusion="success"))
+                lines = ["node: v24.22.3", "go version go1.24.2 linux/amd64", "##[group]Run make check-node-runtime",
+                         "##[group]Run make build BUILD_ARGS=--force", "##[group]Run make registry-start",
+                         '##[group]Run make build-images IMAGE_BUILD_ARGS="--verify --services $IMAGE_SERVICES"',
+                         "  IMAGE_SERVICES: " + ",".join(plan)]
+                if "jupyter-engine" in plan:
+                    lines.append("##[group]Run make test-jupyter-container")
+                logs = "".join("2026-12-16T00:00:00Z " + line + "\n" for line in lines)
+                yield dict(steps=steps), dict(workflow="Platform CI", job="product-build"), logs, sha
+
+            selector["same_tree_pr_jobs"] = jobs
+            with (patch.object(MODULE.runpy, "run_path", return_value=selector),
+                  patch.object(MODULE, "registered_services", return_value=self.registrations)):
+                return MODULE.platform_pr_coverage(self.repository, env | {"ADDP_CI_HEAD": revision}, selected, anchor)
+
+        self.assertEqual({"images": previous + " + " + head}, check())
+        for sha in (previous, head):
+            self.assertFalse(check(missing=sha))
+            self.assertFalse(check(partial=sha))
+        self.assertFalse(check(latest=["console"]))  # Meta changed again after the first PR.
+        self.assertFalse(check(earlier=previous_plan[:-1]))
+        self.assertFalse(check(selected=cumulative + ["gateway"]))
+        self.assertFalse(check(anchor=None))
+        self.assertFalse(check(anchor=previous))
+        other = merge(previous, "toolchain", ["console/frontend/input", ".node-version"])
+        self.assertFalse(check(revision=other))
 
     def test_workflow_records_partial_plan_without_claiming_complete_coverage(self) -> None:
         base = self.init_history()

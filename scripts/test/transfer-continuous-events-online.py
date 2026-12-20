@@ -27,6 +27,8 @@ import uuid
 import urllib.error
 import urllib.parse
 
+from scripts.test import online_browser
+
 API = import_module('scripts.utils.online-api')
 FAULTS = import_module('scripts.test.continuous-execution-faults')
 REGISTRATION = import_module('scripts.test.online-engine-registration')
@@ -63,7 +65,12 @@ OWNER_FIELDS = set('id execution_id task_id status start_time end_time records_r
                    'bytes_written error_details metadata trigger_type trigger_by'.split())
 OWNER_METADATA = set('initial_authorization metadata_scan lineage_facts continuous stop_reason recovery_reason recovered_from_execution_id recovery_attempt '
                      'recovery_consecutive_failures recovery_backoff_seconds recovery_not_before recovery_circuit_state'.split())
-PHYSICAL_ACTIONS = {'produce-initial', 'produce-after-recovery', 'produce-invalid', 'mutate-cdc', 'alter-cdc', 'verify-cdc-altered',
+KAFKA_PERMISSIONS = {'transfer.task.create', 'transfer.task.delete', 'transfer.task.execute', 'transfer.task.read',
+                     'transfer.task.update', 'meta.catalog.read', 'system.execution_authorization.create',
+                     'manager.data_item.read', 'manager.content.read'}
+PHYSICAL_ACTIONS = {'produce-grant-1', 'produce-grant-2', 'produce-grant-3', 'produce-grant-future',
+                    'verify-grant-1', 'verify-grant-2', 'verify-grant-replay-1', 'verify-grant-replay-2',
+                    'produce-initial', 'produce-after-recovery', 'produce-invalid', 'mutate-cdc', 'alter-cdc', 'verify-cdc-altered',
                     'produce-dlq-invalid', 'produce-dlq-valid', 'verify-dlq-target-empty', 'verify-dlq-target-valid',
                     'insert-cdc-peer-marker', 'verify-cdc-peer-initial', 'verify-cdc-peer-marker',
                     'verify-kafka-initial', 'verify-kafka-recovered', 'verify-cdc-initial',
@@ -1196,6 +1203,16 @@ COMMIT;"""
             require(decision['target'] == target and decision['approval']['revision'] == revision
                     and decision['approval']['revoked_at'], 'revocation receipt differs')
         until(lambda: facts()[mode])
+        if mode == 'expired':
+            before = cdc_apply_facts(tenant, task, pg)
+            require(before and before['active_execution'] == execution and before['apply'] == apply_id
+                    and kafka_checkpoint_offset(before) == offset, 'missing original MySQL claim')
+            def registration():
+                line = subprocess.check_output(['bash', 'business/scripts/online-continuous-fixture.sh',
+                    'verify-mysql-expiry', apply_id], cwd=ROOT, stderr=subprocess.DEVNULL, text=True, timeout=20)
+                return line.strip().split('\t')
+            old = registration()
+            check_mysql_registration(old, approved, True)
         cdc_source_lease_probe(tenant, task)(200)
         wait_status(client, execution, 'running')
         require(verify('emit-mysql-' + mode), 'PostgreSQL source transaction failed')
@@ -1211,6 +1228,39 @@ COMMIT;"""
                           'worker_apply_denied': True, 'rows_unchanged': True}
         report['checks'].append('mysql_target_' + mode + '_write_denied_without_position_advance')
         checkpoint()
+
+    # Both approvals expired. Do not pause or explicitly resume: only automatic
+    # recovery may refresh the existing registration and drain these events.
+    renewed = approve_cdc_target(approver, tenant, task, target['engine_id'], target['table_name'],
+                                 namespace='cdc_business', namespace_type='database')
+    require(renewed['target'] == target and renewed['approval']['revision'] == revision + 1,
+            'renewal did not bind the original task and target')
+    expected = offset + len(delivered)
+    def replayed():
+        current = cdc_apply_facts(tenant, task, pg)
+        if current and current['active_execution'] and current['active_execution'] == current['updated_execution'] and kafka_checkpoint_offset(current) == expected:
+            return current
+    after = until(replayed, timeout=340)
+    check_mysql_registration(registration(), renewed, False, old[1])
+    require(after['active_execution'] != execution and after['fencing'] > before['fencing']
+            and all(after[k] == before[k] for k in ('generation', 'topic', 'group', 'connector', 'source', 'apply'))
+            and cdc_broker_partition(topic)['high_watermark'] == expected
+            and verify('verify-mysql-position', apply_id, expected) and verify('verify-mysql-renewed'),
+            'automatic MySQL renewal did not replay the original position')
+    evidence['renewal'] = dict(previous_revision=revision, revision=revision+1, both_expired=True,
+        same_table=True, generation=after['generation'], recovered_execution=after['active_execution'],
+        original_next_offset=offset, next_offset=expected)
+    report['checks'].append('mysql_target_dual_expiry_renewed_without_explicit_resume')
+    checkpoint()
+
+
+def check_mysql_registration(row, approved, expired, original_table=None):
+    approval = approved['approval']
+    require(len(row) == 4 and row[0] == str(approval['revision']) and re.fullmatch(r'[1-9][0-9]*', row[1])
+            and (original_table is None or row[1] == original_table) and row[2] == str(int(expired))
+            and datetime.fromisoformat(row[3].replace('Z','+00:00')) ==
+                datetime.fromisoformat(approval['expires_at'].replace('Z','+00:00')),
+            'MySQL registration expiry, revision or physical table differs')
 
 
 def task_config(kind, pg, kafka):
@@ -3121,7 +3171,7 @@ def run_browser(phase, execution_ids, subject, run_id, secret, action=None, *, f
     with tempfile.TemporaryDirectory(prefix='continuous-browser-', dir=secret) as temporary:
         control = Path(temporary)
         prefix = 'PARENT' if phase == 'revocation' else 'TEST'
-        environment = dict(os.environ, ADDP_CONTINUOUS_BROWSER_PHASE=phase,
+        environment = dict(online_browser.browser_env(os.environ, "ADDP_ONLINE_HOSTED", "ADDP_ONLINE_TEST"), ADDP_CONTINUOUS_BROWSER_PHASE=phase,
                            ADDP_CONTINUOUS_BROWSER_EXECUTIONS=json.dumps(execution_ids),
                            ADDP_CONTINUOUS_BROWSER_PRINCIPAL=str(subject['principal_id']),
                            ADDP_CONTINUOUS_BROWSER_CONTROL=str(control),
@@ -4269,6 +4319,210 @@ def verify_kafka_dlq_online(client, foreign, tenant, task_id, other_task_id, exe
             'other_task_list_empty_and_detail_denied': True, 'foreign_list_and_detail_denied': True}
 
 
+class TransferTopicGrants(REGISTRATION.ExactRecordGrants):
+    # Always observe Transfer admission independently of Manager preview.
+    read_check_path = '/api/v1/system/engine-access/read-checks/transfer-topic'
+
+
+def scan_topics(grants, mutate, engine):
+    scan = mutate(grants.authorizer, '/api/v1/meta/scan/run/manual',
+                  {'engine_id': engine, 'scan_depth': 'deep', 'trigger_type': 'manual', 'force': True}, (201,))
+    scan_id = canonical_uuid(scan.get('execution_id'))
+
+    def ready():
+        item = grants.authorizer.request('GET', f'/api/v1/meta/executions/{scan_id}', (200,)).payload
+        require(item.get('triggered_by') == int(grants.operator), 'Kafka source scan lost its preparing User')
+        require(item.get('status') not in {'failed', 'cancelled', 'timeout'}, 'Kafka topic scan failed')
+        return item.get('status') == 'success'
+
+    until(ready)
+    return scan_id
+
+
+def prepare_topic_source(grants, mutate, engine):
+    scan_topics(grants, mutate, engine)
+    grants.grant(engine, None, 'continuous_events', 'topic', namespace_term='service')
+
+
+def kafka_preview(client, locator, count, *, future=False):
+    query = urllib.parse.urlencode({'locator': locator, 'page': 1, 'page_size': 20})
+    response = client.request('GET', '/api/v1/manager/preview?' + query, (200,) if count else (403,))
+    if not count:
+        require('data' not in response.payload and 'rows' not in response.payload, 'denied Kafka preview returned content')
+        return response.status
+    data = response.payload['data']
+    rows = data['rows']
+    require(data.get('preview_kind') == 'event_stream_topic' and len(rows) == count, 'Kafka sample size or kind differs')
+    for offset, row in enumerate(sorted(rows, key=lambda row: row['offset'])):
+        label = 'future' if future else str(offset + 1)
+        require(row['partition'] == '0' and row['offset'] == offset and
+                row['value'] == {'id': 9 if future else offset + 1, 'label': 'business-value-sentinel-' + label},
+                'Kafka message identity or value differs')
+    return response.status
+
+
+def kafka_grant_position(tenant, task_id, execution, count):
+    point = kafka_dlq_state(tenant, task_id)['checkpoint']
+    if not point or point['updated_execution'] != execution or kafka_checkpoint_offset(point) != count:
+        return None
+    if kafka_target_offset(point, 'public.continuous_kafka_target') != count or not physical(f'verify-grant-{count}'):
+        return None
+    return point
+
+
+def check_kafka_rule(grants, engine, rule=None):
+    page = grants.authorizer.request('GET', f'/api/v1/system/engines/{engine}/access_grants', (200,)).payload
+    count = int(rule is not None)
+    require(page['total'] == len(page['data']) == count, 'Kafka fixture has unexpected Grant count')
+    if rule:
+        row, = page['data']
+        require(row.get('grant_count') == 1 and row.get('request_id') == rule['request_id']
+                and row.get('catalog_path') == rule['target'] and row.get('action') == 'read'
+                and row.get('recipient_type') == 'user' and row.get('recipient_id') == grants.recipient
+                and row.get('node_recursive') is rule.get('node_recursive'), 'Kafka rule differs')
+
+
+def verify_kafka_grants(grants, engine, pg, tenant, create, launch, mutate, report, checkpoint):
+    client = grants.consumer
+    evidence = report['kafka_grants'] = {'rounds': [], 'scan_ids': []}
+    base = f'/api/v1/system/engines/{engine}/access_grants'
+    primary = grants.target(engine, None, 'continuous_events', 'topic', 'service')
+    future = grants.target(engine, None, 'future.events', 'topic', 'service')
+    root = dict(primary, segments=primary['segments'][:1])
+    locators = {}
+
+    def discover(names):
+        rows = client.request('GET', f'/api/v1/meta/engines/{engine}/items', (200,), response_type=list).payload
+        require(sorted(row['full_name'] for row in rows) == sorted(names), 'Kafka visible topics differ')
+        for row in rows:
+            name = row['full_name']
+            item = API.require_positive_int(row, 'id')
+            locator = f'addp://engine/{engine}/path/{name}?type=topic&item_id={item}'
+            require(row['item_type'] == 'topic' and locators.setdefault(name, locator) == locator,
+                    'Kafka topic identity changed')
+
+    def issue_engine():
+        check_kafka_rule(grants, engine)
+        deadline = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(seconds=90)
+        entry = dict(request_id=str(uuid.uuid4()), target=root, node_recursive=True, expires_at=deadline.isoformat())
+        evidence['rounds'].append(entry)
+        checkpoint()
+        body = dict(request_id=entry['request_id'], catalog_path=root, action='read', node_recursive=True,
+                    recipient_type='user', recipient_id=grants.recipient, expiry_mode='at_time',
+                    expires_at=entry['expires_at'], reason='Disposable Kafka engine read acceptance')
+        receipt = mutate(grants.authorizer, base, body, (201,))
+        require(all(receipt.get(k) == v for k, v in body.items() if k not in ('expires_at', 'reason'))
+                and datetime.fromisoformat(receipt['expires_at'].replace('Z', '+00:00')) == deadline
+                and receipt.get('engine_id') == str(engine) and receipt.get('operator_principal_id') == grants.operator
+                and receipt.get('approval_mode') == 'independent' and receipt.get('node_recursive') is True
+                and not any(receipt.get(k) for k in ('item_fingerprint', 'boundary_hash', 'revocation')),
+                'Kafka engine Grant receipt differs')
+        entry['confirmed'] = True
+        check_kafka_rule(grants, engine, entry)
+        return deadline
+
+    def replay_body(end, name):
+        return {'ranges': [{'partition': '0', 'start_offset': 0, 'end_offset': end}],
+                'target': {'parent_locator': f'addp://engine/{pg}/path/public?type=schema', 'name': name}}
+
+    def close_exact(row, response, visibility):
+        if visibility is None:
+            require(response.status == 200 and response.payload.get('revoked_request_ids') == [row['request_id']]
+                    and response.payload.get('request_id') == row['request_id'], 'Kafka exact revocation differs')
+
+    check_kafka_rule(grants, engine)
+    evidence['scan_ids'].append(scan_topics(grants, mutate, engine))
+    require(physical('produce-grant-1'), 'Kafka initial publish failed')
+    grants.grant(engine, None, 'continuous_events', 'topic', namespace_term='service')
+    task_id = create('kafka')
+    evidence['task_id'] = task_id
+    task_path = f'{OWNER}/task-definitions/{task_id}'
+    previous = None
+    for count in (1, 2):
+        if count == 1:
+            entry = dict(grants.pending[0])
+            evidence['rounds'].append(entry)
+            check_kafka_rule(grants, engine, entry)
+            discover(['continuous_events'])
+        else:
+            deadline = issue_engine()
+            entry = evidence['rounds'][-1]
+            require(physical('produce-grant-future'), 'Kafka new topic publish failed')
+            evidence['scan_ids'].append(scan_topics(grants, mutate, engine))
+            discover(['continuous_events', 'future.events'])
+            grants.observe(primary, True)
+            grants.observe(future, True)
+            entry['new_topic_http'] = kafka_preview(client, locators['future.events'], 1, future=True)
+            check_kafka_rule(grants, engine, entry)
+        entry['preview_http'] = kafka_preview(client, locators['continuous_events'], count)
+        execution = entry['execution_id'] = launch(task_id, 'start' if count == 1 else 'resume')
+        point = until(lambda: kafka_grant_position(tenant, task_id, execution, count))
+        if previous:
+            until(lambda: detail(client, execution)['records_written'] == 1,
+                  timeout_message='Kafka resume lost committed position')
+            require(previous['apply'] == point['apply'] and previous['source'] == point['source']
+                    and previous['updated_execution'] != execution, 'Kafka resume lost original identity')
+        entry.update(next_offset=count, target_rows=count, task_id=task_id)
+        result = mutate(client, task_path + '/replay', replay_body(count, f'continuous_replay_{count}'), (202,))
+        replay = entry['replay_execution_id'] = canonical_uuid(result['execution_id'])
+        report['executions'].append(replay)
+        checkpoint()
+        replay_result = wait_status(client, replay, 'success')
+        require(replay_result.get('records_read') == count and replay_result.get('records_written') == count,
+                'Kafka replay did not process the requested range')
+        require(physical(f'verify-grant-replay-{count}') and
+                kafka_grant_position(tenant, task_id, execution, count) == point, 'Kafka replay changed main position or rows')
+        require(detail(client, execution)['status'] == 'running', 'Kafka execution stopped before Grant loss')
+        entry['replayed_rows'] = count
+        checkpoint()
+        if count == 1:
+            grants.cleanup(on_revocation=close_exact)
+            entry['close_http'] = 200
+        else:
+            require(datetime.now(timezone.utc) < deadline, 'Kafka expiry preceded the running baseline')
+            until(lambda: datetime.now(timezone.utc) >= deadline)
+        require(physical(f'produce-grant-{count + 1}'), 'Kafka denial marker failed')
+        failure = wait_status(client, execution, 'failed')
+        require(failure.get('error_details', {}).get('code') == 'transfer_topic_read_denied'
+                and client.request('GET', task_path, (200,)).payload['desired_state'] == 'paused',
+                'Kafka Worker did not pause on current read denial')
+        if count == 2:
+            reply = mutate(grants.authorizer, f"{base}/{entry['request_id']}/revoke",
+                           {'reason': 'Verify natural Kafka expiry'}, (409,))
+            require(reply.get('error_code') == 'engine_access_grant_expired', 'Kafka Grant did not expire naturally')
+            entry['close_http'] = 409
+            grants.observe(future, False)
+        check_kafka_rule(grants, engine)
+        grants.observe(primary, False)
+        discover([])
+        entry['denied_previews'] = {name: kafka_preview(client, locator, 0) for name, locator in locators.items()}
+        before = {item['execution_id'] for item in history(client, task_id)}
+        for action, body in [('start', None), ('resume', None), ('replay', replay_body(count, f'denied_replay_{count}'))]:
+            mutate(client, task_path + '/' + action, body, (403,))
+        require({item['execution_id'] for item in history(client, task_id)} == before
+                and kafka_grant_position(tenant, task_id, execution, count) == point,
+                'Kafka denial created work or advanced a checkpoint')
+        entry.update(denial_code='transfer_topic_read_denied', paused=True, admission_denied=['start', 'resume', 'replay'],
+                     frozen_next_offset=count)
+        previous = point
+        checkpoint()
+    report['checks'].append('kafka_exact_revocation_and_engine_expiry')
+
+
+def cleanup_kafka_engine(grants, engine, evidence):
+    for entry in evidence.get('rounds', []):
+        if entry.get('node_recursive') and 'close_http' not in entry:
+            reply = grants.authorizer.request('POST',
+                f"/api/v1/system/engines/{engine}/access_grants/{entry['request_id']}/revoke",
+                (200, 404, 409), {'reason': 'Cleanup disposable Kafka acceptance'})
+            require((reply.status == 200 and reply.payload.get('revoked_request_ids') == [entry['request_id']])
+                    or (reply.status == 409 and reply.payload.get('error_code') == 'engine_access_grant_expired')
+                    or (reply.status == 404 and not entry.get('confirmed')), 'Kafka engine cleanup not confirmed')
+            entry['cleanup_http'] = reply.status
+    check_kafka_rule(grants, engine)
+    evidence['active_grants'] = 0
+
+
 def run_suite(client, denied, foreign, peer, reader, admin, login, tenant, run_id, pg, kafka, report, checkpoint, faults, *, preparer):
     report.update(schema_version='addp.online-suite/v1', suite=SUITE, run_id=run_id, tenant_id=str(tenant),
                   result='failed', checks=[], resources=[], executions=[], cleanup='not_started',
@@ -4278,6 +4532,7 @@ def run_suite(client, denied, foreign, peer, reader, admin, login, tenant, run_i
     continuous_case = os.environ.get('ADDP_ONLINE_CONTINUOUS_CASE', 'full')
     hard_task = None
     graceful = None
+    topic_grants = None
     source_grants = []
 
     def grant_source(names, expires_at=None):
@@ -4368,6 +4623,17 @@ def run_suite(client, denied, foreign, peer, reader, admin, login, tenant, run_i
             require(item.get('status') not in {'failed', 'cancelled', 'timeout'}, 'physical source metadata scan failed')
             return item.get('status') == 'success'
         until(scanned)
+        if continuous_case == 'kafka-topic-grants':
+            phase('kafka_initial')
+            report['target_scan_id'] = formal_source_scan_id
+            def pending(rows):
+                report['pending_topic_grants'] = list(rows)
+                checkpoint()
+            topic_grants = TransferTopicGrants(preparer, client, tenant, action='read', on_change=pending,
+                                               scan_preparation=True, cdc_target_approval=True)
+            verify_kafka_grants(topic_grants, kafka, pg, tenant, create, launch, mutate, report, checkpoint)
+            phase('cleanup')
+            return
         for actor in (client, peer):
             actor.request('GET', f'/api/v1/meta/executions/{formal_source_scan_id}', (404,))
         report['source_scan_preparation'] = {'execution_id': formal_source_scan_id,
@@ -4397,6 +4663,10 @@ def run_suite(client, denied, foreign, peer, reader, admin, login, tenant, run_i
             'ancestor_nodes_verified': len(boundary['ancestors']), 'scans': [], 'target_only_verified': False}
         def target_scan(kind, fields={'id', 'label'}):
             return wait_target_scan(pg, tenant, f'continuous_{kind}_target', fields, boundary)
+        if continuous_case in {'full', 'infra-broker-dlq'}:
+            topic_grants = TransferTopicGrants(preparer, client, tenant, action='read',
+                                               scan_preparation=True, cdc_target_approval=True)
+            prepare_topic_source(topic_grants, mutate, kafka)
         if continuous_case == 'infra-broker-dlq':
             report['infra_broker_dlq'] = {'provider': os.environ['ADDP_INFRA_MESSAGE_PROVIDER'],
                                           'source_commit': os.environ['GITHUB_SHA'],
@@ -4761,7 +5031,13 @@ def run_suite(client, denied, foreign, peer, reader, admin, login, tenant, run_i
         else:
             clean = cleanup_owned_tasks(client, tasks, mutate, report, checkpoint, hard_task=hard_task, graceful=graceful)
         try:
-            revoke_sources()
+            try:
+                revoke_sources()
+            finally:
+                if topic_grants is not None:
+                    topic_grants.cleanup()
+                    if continuous_case == 'kafka-topic-grants':
+                        cleanup_kafka_engine(topic_grants, kafka, report['kafka_grants'])
         except Exception:
             report.update(cleanup='failed')
             checkpoint()
@@ -4774,6 +5050,10 @@ def run_suite(client, denied, foreign, peer, reader, admin, login, tenant, run_i
             raise SuiteError('continuous task cleanup failed')
         if continuous_case != 'full' and clean and not scenario_failed:
             require(not report['uncertain_mutation'], 'an uncertain mutation cannot pass')
+            if continuous_case == 'kafka-topic-grants':
+                require(kafka_dlq_state(tenant, report['kafka_grants']['task_id']) == {'checkpoint': None, 'letters': []}
+                        and physical('verify-grant-2'), 'deleted task retained offsets or changed target rows')
+                report['kafka_grants']['deleted_checkpoint_absent'] = True
             if continuous_case == 'infra-broker-dlq':
                 require(kafka_dlq_state(tenant, task_id) == {'checkpoint': None, 'letters': []}
                         and physical('verify-dlq-target-valid'), 'deleted task left DLQ index or changed target rows')
@@ -4810,9 +5090,9 @@ def main():
         require(os.environ.get('ADDP_ONLINE_TEST') == '1', 'standard Online entrypoint required')
         tenant = int(os.environ['ADDP_ONLINE_TEST_TENANT_ID'])
         case = os.environ.get('ADDP_ONLINE_CONTINUOUS_CASE', 'full')
-        require(case in {'full', 'infra-broker-providers', 'infra-broker-graceful-stop', 'infra-broker-dlq', 'mysql-target', 'pg-source-grant-expiry', 'pg-source-system-outage', 'pg-source-grant-revocation'},
+        require(case in {'full', 'kafka-topic-grants', 'infra-broker-providers', 'infra-broker-graceful-stop', 'infra-broker-dlq', 'mysql-target', 'pg-source-grant-expiry', 'pg-source-system-outage', 'pg-source-grant-revocation'},
                 'unknown continuous acceptance case')
-        needs_business_kafka = case in {'full', 'infra-broker-dlq'}
+        needs_business_kafka = case in {'full', 'infra-broker-dlq', 'kafka-topic-grants'}
         pg = int(os.environ['ADDP_ONLINE_CONTINUOUS_PG_ENGINE_ID'])
         kafka = int(os.environ['ADDP_ONLINE_CONTINUOUS_KAFKA_ENGINE_ID']) if needs_business_kafka else None
         require(tenant > 1 and pg > 0 and (not needs_business_kafka or kafka > 0 and pg != kafka),
@@ -4834,7 +5114,8 @@ def main():
         require(bool(preparation_token) and preparation_token not in tokens, 'a distinct preparing User token is required')
         preparer = API.GatewayClient(gateway, preparation_token, timeout)
         identities = []
-        for name, actor, permissions in [('consumer', client, REQUIRED), ('monitor_only', denied, {'monitor.execution.read'}),
+        consumer_permissions = KAFKA_PERMISSIONS if case == 'kafka-topic-grants' else REQUIRED
+        for name, actor, permissions in [('consumer', client, consumer_permissions), ('monitor_only', denied, {'monitor.execution.read'}),
                                          ('peer', peer, {'monitor.execution.read', 'transfer.task.read',
                                                          'transfer.task.update', 'transfer.task.execute', 'meta.scan_task.read'}),
                                          ('reader', reader, {'monitor.execution.read', 'transfer.task.read'})]:

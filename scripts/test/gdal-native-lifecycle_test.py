@@ -16,10 +16,76 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 
+
+class AIWorkflowLifecycleTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="addp-ai-lifecycle-")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.pidfile = self.root / ".dev-pids/ai-workflow-engine.pid"
+        self.pidfile.parent.mkdir()
+        self.python = self.root / "engines/ai-workflow/venv/bin/python"
+        self.python.parent.mkdir(parents=True)
+        self.script = """
+set -eo pipefail
+source "$SOURCE_ROOT/scripts/dev/lifecycle-lock.sh"
+source "$SOURCE_ROOT/scripts/dev/ai-workflow.sh"
+addp_dev_owned_listener() { return 1; }
+addp_dev_port_busy() { return 1; }
+addp_prepare_ai_workflow() {
+  touch "$ROOT_DIR/prepared"
+  ! printenv AI_WORKFLOW_SERVICE_CLIENT_SECRET >/dev/null || return 8
+  ! printenv OTHER_SERVICE_CLIENT_SECRET >/dev/null || return 9
+}
+"""
+
+    def shell(self, code, **env):
+        return subprocess.run(["bash", "-c", self.script + code], text=True, timeout=12,
+                              capture_output=True, env=dict(os.environ, ROOT_DIR=str(self.root),
+                              SOURCE_ROOT=str(ROOT), AI_WORKFLOW_PORT="18106", MAX_WAIT="1",
+                              OTHER_SERVICE_CLIENT_SECRET="unrelated", **env))
+
+    def test_external_listener_or_live_pid_blocks_mutation(self):
+        for command in ('addp_dev_port_busy() { return 0; }', 'echo $$ > "$ROOT_DIR/.dev-pids/ai-workflow-engine.pid"'):
+            r = self.shell(command + "\naddp_start_ai_workflow")
+            self.assertNotEqual(r.returncode, 0)
+            self.assertFalse((self.root / "prepared").exists())
+
+    def test_only_healthy_owned_ai_service_is_reused(self):
+        for service, status, expected in (("other", "healthy", 1), ("ai-workflow-engine", "unhealthy", 1),
+                                          ("ai-workflow-engine", "healthy", 0)):
+            r = self.shell("""
+addp_dev_owned_listener() { [[ "$1" = ai-workflow-engine && "$2" = 18106 ]]; }
+curl() { echo "$HEALTH"; }
+addp_start_ai_workflow
+""", HEALTH=json.dumps(dict(service=service, status=status)))
+            self.assertEqual(r.returncode, expected, r.stderr)
+            self.assertFalse((self.root / "prepared").exists())
+
+    def test_only_runtime_inherits_its_identity_and_failed_launch_cleans_pid(self):
+        self.python.write_text("""#!/bin/bash
+set -eu
+[[ "$1" = runtime_server.py && "$PORT" = 18106 && "$SYSTEM_URL" = http://localhost:18180 ]]
+[[ "$RUNTIME_HOST" = localhost && "$WORKFLOW_BIND_HOST" = 127.0.0.1 ]]
+[[ -z "${RUNTIME_PUBLIC_PORT+x}${OTHER_SERVICE_CLIENT_SECRET+x}${PYTHONPATH+x}${GUNICORN_CMD_ARGS+x}" ]]
+[[ "${#AI_WORKFLOW_SERVICE_CLIENT_SECRET}" = 32 ]]
+echo $$ > "$ROOT_DIR/launched"
+exit 4
+""")
+        self.python.chmod(0o755)
+        r = self.shell("addp_prepare_python_environment; addp_start_ai_workflow",
+                       AI_WORKFLOW_SERVICE_CLIENT_SECRET="x"*32, RUNTIME_PUBLIC_PORT="1234",
+                       SYSTEM_URL="http://localhost:18180", PYTHONPATH="foreign", GUNICORN_CMD_ARGS="foreign")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertTrue((self.root / "launched").exists(), r.stderr)
+        self.assertFalse(self.pidfile.exists())
+        self.assertNotIn("x"*32, r.stdout + r.stderr)
+
+
 class GDALCIPreparationTests(unittest.TestCase):
     def test_both_ci_runtimes_use_shared_binding_repair(self):
         workflow = (ROOT / ".github/workflows/platform-ci.yml").read_text()
-        for job in ("raster-mosaic-runtime-tests", "geopython-workflow-tests"):
+        for job in ("raster-mosaic-runtime-tests", "geopython-workflow-tests", "ai-workflow-tests"):
             with self.subTest(job=job):
                 block = re.split(r"\n  (?=\S)", workflow.split("\n  " + job + ":\n", 1)[1], maxsplit=1)[0]
                 self.assertIn("source scripts/dev/lifecycle-lock.sh", block)

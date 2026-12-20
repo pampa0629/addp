@@ -1999,3 +1999,39 @@ func TestTrinoGeneralRegistrationProjectsOnlyComputeQuery(t *testing.T) {
 		t.Fatalf("unexpected capabilities: %s", *descriptor.Capabilities)
 	}
 }
+
+func TestAIWorkflowRegistrationRequiresOnlyDynamicWorkflowCapabilities(t *testing.T) {
+	service := &EngineService{}
+	validate := func(caps engineplugin.EngineCapabilities) error {
+		t.Helper()
+		raw, err := json.Marshal(caps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return service.ValidateSystemEngineRegistration("ai_workflow", toJSONStringPtr(string(raw)))
+	}
+	caps := engineplugin.NewWorkflowCapabilities("ai_workflow", engineplugin.WorkflowRuntimeAPIAddpV1)
+	if err := validate(caps); err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func(*engineplugin.EngineCapabilities){
+		"different type": func(c *engineplugin.EngineCapabilities) { c.EngineType = "spark_workflow" },
+		"inference": func(c *engineplugin.EngineCapabilities) {
+			c.Compute.Inference = &engineplugin.InferenceCapability{Supported: true}
+		},
+		"query": func(c *engineplugin.EngineCapabilities) {
+			c.Compute.Query = &engineplugin.QueryCapability{Supported: true}
+		},
+		"missing":  func(c *engineplugin.EngineCapabilities) { c.Compute.Workflow = nil },
+		"static":   func(c *engineplugin.EngineCapabilities) { c.Compute.Workflow.DynamicOperators = false },
+		"protocol": func(c *engineplugin.EngineCapabilities) { c.Compute.Workflow.RuntimeAPI = "other/v1" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			candidate := engineplugin.NewWorkflowCapabilities("ai_workflow", engineplugin.WorkflowRuntimeAPIAddpV1)
+			change(&candidate)
+			if validate(candidate) == nil {
+				t.Fatal("unexpected AI Workflow capability accepted")
+			}
+		})
+	}
+}

@@ -115,9 +115,15 @@ func (c *SystemServiceClient) CheckCDCWorker(ctx context.Context) (time.Time, er
 	if c == nil || c.tenantID == nil || *c.tenantID == 0 {
 		return time.Time{}, fmt.Errorf("CDC worker requires immutable Tenant context")
 	}
-	transport := newTenantHTTPClient(c.baseURL, c.tenantTokens, c.httpClient).withTenantID(*c.tenantID)
+	// A role change in a different tenant can invalidate the cached token.
+	// Only this GET can repeat, within the supervisor's original heartbeat.
+	const path = "/api/v1/system/auth/context"
 	var ac authorization.AuthContext
-	if err := transport.doStrictJSON(ctx, http.MethodGet, "/api/v1/system/auth/context", &ac, 256<<10); err != nil {
+	response, err := c.GetTenantService(ctx, c.httpClient, *c.tenantID, c.baseURL+path)
+	if err == nil {
+		err = decodeStrictTenantResponse(response, http.MethodGet, path, &ac, 256<<10)
+	}
+	if err != nil {
 		status, _ := TenantAPIStatusCode(err)
 		var tokenErr *ServiceTokenError
 		if errors.As(err, &tokenErr) {

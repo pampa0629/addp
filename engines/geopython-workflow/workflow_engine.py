@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import geopandas as gpd
 import pandas as pd
 from addp_common.workflow_runtime import OperatorInputError, WorkflowRunner, WorkflowExecutionError, WorkflowValidationError
@@ -16,6 +17,8 @@ from operators.spatial_transform_operators import VectorReprojectInputError
 from operators.filter_operators import GeometrySelectionInputError
 from operators.format_operators import WKTInputError
 from operators.data_operations import MultiBufferInputError, ClipInputError, VoronoiInputError
+from operators.building_fusion import FusionInputError
+from operators.building_regularize import BuildingInputError
 from operators.geometric_operators import LineCheckInputError, LineSplitInputError, PolygonCheckInputError, PolygonAdjacencyInputError, PolygonComponentInputError, PolygonizeInputError, ReferenceSnapInputError, GeometryValidityInputError, VertexInputError, MultipartInputError, InteriorPointInputError, UnaryConstructionInputError, SimplifyInputError, BufferInputError, NearLineInputError, EndpointSnapError, LineExtensionError, LineTrimError, PolygonRingInputError, LineNodeInputError, IntersectionInputError, DissolveInputError, UnionInputError, DifferenceInputError
 from operators.raster_compute import RasterDataset, RasterTiles, raster_info, raster_tiles_info, raster_workspace, raster_error_language
 
@@ -33,8 +36,12 @@ def _execute_operator(operator, params):
         if str(schemas.get(name, {}).get('type', '')).lower() != 'geodataframe' or isinstance(value, gpd.GeoDataFrame):
             continue
         input_error = None
-        if name == 'input_gdf':
-            if operator == 'group_polygon_components':
+        if operator in ('building_fusion', 'building_supplement', 'building_split', 'building_roof_sections'):
+            input_error = lambda _message: FusionInputError()
+        elif name == 'input_gdf':
+            if operator == 'building_regularize':
+                input_error = lambda _message: BuildingInputError('source')
+            elif operator == 'group_polygon_components':
                 input_error = lambda _message: PolygonComponentInputError('source')
             elif operator == 'check_polygon_adjacency':
                 input_error = lambda message: PolygonAdjacencyInputError('source', message)
@@ -73,11 +80,15 @@ def _project(value):
     if isinstance(value, pd.DataFrame):
         preview_limit = 50
         preview_rows = json.loads(value.head(preview_limit).to_json(orient='records', double_precision=15))
-        if value.attrs.get(_ZONAL_PREVIEW):
-            for row in preview_rows:
-                for key, cell in row.items():
-                    if type(cell) is int and abs(cell) > _MAX_SAFE_PREVIEW_INTEGER:
-                        row[key] = str(cell)
+        zonal = value.attrs.get(_ZONAL_PREVIEW)
+        for i, row in enumerate(preview_rows):
+            for j, (key, cell) in enumerate(row.items()):
+                # pandas can round a finite Float64 beyond its range at 15 digits.
+                # Keep the original number for that cell, even with non-string labels.
+                if type(cell) is float and math.isinf(cell):
+                    row[key] = float(value.iat[i, j])
+                elif zonal and type(cell) is int and abs(cell) > _MAX_SAFE_PREVIEW_INTEGER:
+                    row[key] = str(cell)
         return {'type': 'pandas_dataframe',
                 'schema': [{'name': name, 'type': str(dtype)} for name, dtype in value.dtypes.items()],
                 'row_count': len(value), 'preview_limit': preview_limit,
@@ -93,6 +104,17 @@ def _project(value):
 
 
 def _execute_workflow_operator(operator, params):
+    if operator == 'building_roof_sections':
+        if 'input_gdf' not in params:
+            raise FusionInputError()
+        if any(p['name'] not in params for p in OPERATORS[operator]['param_schema']):
+            raise FusionInputError('roof_grid')
+    if operator == 'building_fusion' and not {'input_gdf', 'evidence_a', 'evidence_b'} <= params.keys():
+        raise FusionInputError()
+    if operator == 'building_split' and not {'input_gdf', 'candidates', 'evidence_a', 'evidence_b'} <= params.keys():
+        raise FusionInputError()
+    if operator == 'building_supplement' and not {'input_gdf', 'candidate_a'} <= params.keys():
+        raise FusionInputError()
     if operator == 'load_from_wkt' and 'wkt_list' not in params:
         raise WKTInputError('operator_input_invalid')
     if operator == 'export_to_wkt' and 'input_gdf' not in params:
@@ -204,6 +226,8 @@ class GeoPythonWorkflowRunner(WorkflowRunner):
             message = str(exc) if self.language == "en" else "拓扑构面需要带活动几何列的图层，几何须为有效、非空且坐标有限的二维线或多线。"
             raise OperatorInputError("operator_input_invalid", message) from exc
         except GeoPackageSaveError as exc:
+            raise ValueError(exc.message(self.language)) from exc
+        except (BuildingInputError, FusionInputError) as exc:
             raise ValueError(exc.message(self.language)) from exc
         except (EndpointSnapError, LineExtensionError, ReferenceSnapInputError, GeometryValidityInputError, MultipartInputError, BoundsInputError, MeasurementInputError, InteriorPointInputError, UnaryConstructionInputError, SimplifyInputError, BufferInputError, VoronoiInputError, RelationInputError, DistanceInputError, NearLineInputError, MultiBufferInputError, ClipInputError, PolygonRingInputError, LineTrimError, LineNodeInputError, IntersectionInputError, DissolveInputError, UnionInputError, DifferenceInputError) as exc:
             reasons = {

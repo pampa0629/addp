@@ -2,6 +2,7 @@
 !engines/
 !engines/model3d-workflow/
 !engines/model3d-workflow/*.py
+!engines/model3d-workflow/viewer.html
 !engines/model3d-workflow/requirements.txt
 !engines/model3d-workflow/package.json
 !engines/model3d-workflow/package-lock.json
@@ -16,3 +17,5 @@
 !common-python/addp_common/
 !common-python/addp_common/**
 common-python/**/__pycache__/
+!engines/model3d-workflow/assets/
+!engines/model3d-workflow/assets/vehicles.glb

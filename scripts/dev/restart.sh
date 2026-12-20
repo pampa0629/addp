@@ -5,7 +5,7 @@ restart_started_at=$(date +%s)
 
 # 使用说明
 show_usage() {
-  echo "用法: $0 [-all] [-system] [-manager] [-meta] [-transfer] [-orchestrator] [-develop] [-service] [-monitor] [-gateway] [-model] [-quality] [-security] [-asset] [-catalog] [-ontology] [-workbench] [-portal] [-inference] [-geopython-workflow] [-math-workflow] [-model3d-workflow] [-pointcloud-workflow] [-document-workflow] [-supermap-workflow] [-copilot] [-agent] [-spark-workflow] [-jupyter] [-duckdb]"
+  echo "用法: $0 [-all] [-system] [-manager] [-meta] [-transfer] [-orchestrator] [-develop] [-service] [-monitor] [-gateway] [-model] [-quality] [-security] [-asset] [-catalog] [-ontology] [-workbench] [-portal] [-inference] [-geopython-workflow] [-math-workflow] [-model3d-workflow] [-pointcloud-workflow] [-document-workflow] [-ai-workflow] [-supermap-workflow] [-copilot] [-agent] [-spark-workflow] [-jupyter] [-duckdb]"
   echo ""
   echo "选项:"
   echo "  无参数        等同 -all，同步文档并按完整构建指纹增量编译"
@@ -35,6 +35,7 @@ show_usage() {
   echo "  -model3d-workflow  重启 Model3D Workflow Engine (Python 服务)"
   echo "  -pointcloud-workflow 重启 PointCloud Workflow Engine (原生 Python/PDAL runtime)"
   echo "  -document-workflow 重启 Document Workflow Engine (原生 Python/LibreOffice runtime)"
+  echo "  -ai-workflow       重启 AI Workflow Engine (需配置独立服务身份)"
   echo "  -supermap-workflow 重启 SuperMap Workflow Engine (C++ Docker runtime，需先构建基础镜像)"
   echo "  -copilot     重启 Copilot Backend (Python 服务)"
   echo "  -agent       重启 Agent Backend (Python 服务)"
@@ -82,6 +83,7 @@ if [ -f ".env" ]; then
 fi
 source "${SCRIPT_DIR}/worker-units.sh"
 addp_check_native_cdc_secret_source || exit 1
+addp_clear_fixture_inputs || exit 1
 source "${ROOT_DIR}/scripts/infra/ports.sh"
 if addp_infra_ready core; then
     ADDP_INFRA_PORT_SCOPE=core addp_infra_read_actual_ports
@@ -93,6 +95,7 @@ fi
 export MODEL3D_WORKFLOW_PORT="${MODEL3D_WORKFLOW_PORT:-8101}"
 export POINTCLOUD_WORKFLOW_PORT="${POINTCLOUD_WORKFLOW_PORT:-8102}"
 export DOCUMENT_WORKFLOW_PORT="${DOCUMENT_WORKFLOW_PORT:-8105}"
+export AI_WORKFLOW_PORT="${AI_WORKFLOW_PORT:-8106}"
 export SUPERMAP_WORKFLOW_PORT="${SUPERMAP_WORKFLOW_PORT:-8103}"
 
 # 自动生成服务 URL（与 start.sh 保持一致）
@@ -118,10 +121,17 @@ is_swagger_module() {
   [[ " ${SWAGGER_MODULES[*]} " == *" $module "* ]]
 }
 
+# Only preparation and documentation commands run without service credentials.
+# The stop and start entries retain the caller's environment.
+run_python_preparation() (
+  addp_prepare_python_environment || exit 1
+  "$@"
+)
+
 run_swagger_generate() {
   local target="$*"
   local started=$SECONDS
-  if bash "${SCRIPT_DIR}/../swagger/gen-swagger.sh" "$@"; then
+  if run_python_preparation bash "${SCRIPT_DIR}/../swagger/gen-swagger.sh" "$@"; then
     echo "⏱ Swagger 生成耗时: $((SECONDS - started)) 秒"
     return 0
   fi
@@ -131,7 +141,7 @@ run_swagger_generate() {
 }
 
 run_swagger_coverage_check() {
-  bash "${SCRIPT_DIR}/../swagger/check-route-coverage.sh" "$@"
+  run_python_preparation bash "${SCRIPT_DIR}/../swagger/check-route-coverage.sh" "$@"
 }
 
 # 解析参数
@@ -147,7 +157,7 @@ for arg in "$@"; do
     -all)
       RESTART_ALL=true
       ;;
-    -system|-manager|-meta|-transfer|-orchestrator|-develop|-service|-monitor|-gateway|-standard|-model|-quality|-security|-asset|-ontology|-catalog|-workbench|-portal|-graph|-inference|-geopython-workflow|-math-workflow|-model3d-workflow|-pointcloud-workflow|-document-workflow|-supermap-workflow|-copilot|-agent|-spark-workflow|-jupyter|-duckdb)
+    -system|-manager|-meta|-transfer|-orchestrator|-develop|-service|-monitor|-gateway|-standard|-model|-quality|-security|-asset|-ontology|-catalog|-workbench|-portal|-graph|-inference|-geopython-workflow|-math-workflow|-model3d-workflow|-pointcloud-workflow|-document-workflow|-ai-workflow|-supermap-workflow|-copilot|-agent|-spark-workflow|-jupyter|-duckdb)
       module="${arg#-}"  # 移除前导的 -
       [[ " ${RESTART_MODULES[*]} " == *" $module "* ]] || RESTART_MODULES+=("$module")
       ;;
@@ -162,6 +172,9 @@ if [ "$RESTART_ALL" = true ] && [ ${#RESTART_MODULES[@]} -gt 0 ]; then
   echo "❌ -all 不能与模块参数同时使用" >&2
   exit 1
 fi
+
+# 停止任何服务之前核对可选运行时的身份配置。
+addp_select_ai_workflow "$RESTART_ALL" "${RESTART_MODULES[@]}" >/dev/null || exit 1
 
 if [ "${ADDP_ONLINE_HOSTED:-0}" != 1 ] && addp_selects_transfer_workers "$RESTART_ALL" "${RESTART_MODULES[@]}"; then
   python3 "${SCRIPT_DIR}/process-metrics-launch.py" --check-native-cdc-secret "$ROOT_DIR" || exit 1
@@ -196,8 +209,8 @@ fi
 
 # 2. Swagger 是 Go 构建输入，先生成，再由 start.sh 统一校验产物指纹。
 if [ "$RESTART_ALL" = true ]; then
-  addp_prepare_python_backend "$ROOT_DIR" agent
-  addp_prepare_python_backend "$ROOT_DIR" copilot
+  run_python_preparation addp_prepare_python_backend "$ROOT_DIR" agent
+  run_python_preparation addp_prepare_python_backend "$ROOT_DIR" copilot
   echo "📄 重新生成所有模块 Swagger 文档..."
   run_swagger_generate all
   echo "🔎 校验所有模块 Swagger 路由覆盖..."
@@ -226,7 +239,7 @@ if [ "$RESTART_ALL" = false ]; then
   for module in "${RESTART_MODULES[@]}"; do
     case "$module" in
       agent|copilot)
-        addp_prepare_python_backend "$ROOT_DIR" "$module"
+        run_python_preparation addp_prepare_python_backend "$ROOT_DIR" "$module"
         PYTHON_SWAGGER_TARGETS+=("$module")
         ;;
     esac
@@ -246,4 +259,5 @@ if [ "$RESTART_ALL" = false ]; then
   START_ARGS=("${STOP_ARGS[@]}")
 fi
 export ADDP_DEV_RESTART_STARTED_AT="$restart_started_at"
+export ADDP_ONLINE_ENV_FILE ADDP_ONLINE_SECRET_DIR || exit 1
 exec env SKIP_MODTIDY=1 "${SCRIPT_DIR}/start.sh" "${START_ARGS[@]}"

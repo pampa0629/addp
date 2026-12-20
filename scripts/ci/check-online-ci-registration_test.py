@@ -3868,7 +3868,7 @@ class OnlineCIRegistrationTest(unittest.TestCase):
             ("business/scripts/online-transfer-relational-sql-etl-fixture.sh", "PARTITION BY RANGE(id)"),
             ("console/frontend/e2e/online/transfer-relational-sql-etl.spec.js", "write_failure_details_verified: writeFailureDetailsVerified"),
             ("scripts/test/transfer-relational-sql-etl-online.py", "addp.transfer-relational-sql-etl-online/v22"),
-            ("scripts/test/transfer-relational-sql-etl-online.py", "addp.mongodb-source-access/v2"),
+            ("scripts/test/transfer-relational-sql-etl-online.py", "addp.mongodb-source-access/v3"),
             ("scripts/test/transfer-relational-sql-etl-online.py", "ods_target_access"),
             ("scripts/test/transfer-relational-sql-etl-online.py", "dim-table-access.json"),
             ("scripts/test/transfer-relational-sql-etl-online.py", "dwd-table-access.json"),
@@ -4754,6 +4754,184 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
     def test_execution_runner_has_independent_canonical_job(self):
         CHECK.validate_execution_runner_ci(self.repository)
 
+    def test_execution_push_requires_matching_pr_plan(self):
+        from unittest.mock import patch
+
+        (self.repository / ".node-version").write_text("24\n")
+        go = self.repository / "system/backend/go.mod"
+        go.parent.mkdir(parents=True)
+        go.write_text("go 1.24.2\ntoolchain go1.24.7\n")
+        env = {"ADDP_CI_EVENT": "push", "GITHUB_REF": "refs/heads/main", "ADDP_CI_GH_TOKEN": "fixture",
+               "ADDP_CI_HEAD": "a"*40, "ADDP_CI_BEFORE": "b"*40}
+        record = {"workflow_sha": "c"*40, "workflow": "Platform CI", "gate_outcome": None, "failure_stage": None}
+        logs = "\n".join("2026-12-16T07:27:07Z " + line for line in (
+            "node: v24.22.3", "go version go1.24.7 linux/amd64", "##[group]Run make check-node-runtime",
+            "  ADDP_CI_EVENT: pull_request", "  ADDP_CI_HEAD: " + record["workflow_sha"],
+            "  ADDP_CI_PR_BASE: " + env["ADDP_CI_BEFORE"], "Execution checks: make test-execution-online-ci-runner",
+        ))
+        def source(text=logs, event=env, result=record):
+            def evidence(repo, context, workflow, gates):
+                self.assertEqual(workflow, "platform-ci.yml")
+                job, gate, steps = gates["Execution online CI runner"]
+                self.assertEqual((job, gate), ("execution-online-ci-runner", "Execution online CI runner"))
+                self.assertEqual(steps, {"Check out repository", "Set up Node.js",
+                                        "Set up Go for execution fixture regressions",
+                                        "Run execution online CI runner", "Summarize execution online CI runner"})
+                if text:
+                    yield {}, result, text, "source"
+            return CHECK.execution_pr_source(self.repository, event, {"same_tree_pr_jobs": evidence})
+
+        full = ["make", "test-execution-online-ci-runner"]
+        plan = patch.object(CHECK, "execution_plan", return_value=full)
+        expected = plan.start()
+        self.addCleanup(plan.stop)
+        self.assertEqual(source(), "source")
+        expected.assert_called_once_with(self.repository, env)
+        scoped = ["make", "test-monitor-traces-local-runner", "test-raster-sample-points-preparation"]
+        focused = logs.replace(" ".join(full), " ".join(scoped))
+        self.assertFalse(source(focused))
+        expected.return_value = scoped
+        self.assertEqual(source(focused), "source")
+        for actual in (full, scoped[:-1], [*scoped, "test-extra"], [scoped[0], *reversed(scoped[1:])]):
+            self.assertFalse(source(logs.replace(" ".join(full), " ".join(actual))))
+        expected.return_value = ["make"]
+        self.assertFalse(source(logs.replace(" ".join(full), "make")))
+        expected.return_value = full
+        for before, after in (("v24.", "v22."), ("go1.24.7", "go1.24.6"), ("linux/amd64", "linux/arm64"),
+                              ("check-node-runtime", "true"), ("pull_request", "push"),
+                              ("c"*40, "d"*40), ("b"*40, "a"*40),
+                              ("test-execution-online-ci-runner", "test-online-registration-unit")):
+            with self.subTest(before=before):
+                self.assertFalse(source(logs.replace(before, after)))
+        for text in ("", logs + "\n" + logs):
+            self.assertFalse(source(text))
+        for field in ("gate_outcome", "failure_stage"):
+            self.assertFalse(source(result=record | {field: "failure"}))
+        for change in ({"ADDP_CI_EVENT": "pull_request"}, {"ADDP_CI_EVENT": "schedule"},
+                       {"GITHUB_REF": "refs/heads/other"}, {"ADDP_CI_GH_TOKEN": ""}):
+            self.assertFalse(source(event=env | change))
+
+    def test_execution_selection_records_verified_source_only_for_selected_inputs(self):
+        from unittest.mock import patch
+
+        def git(*args):
+            return subprocess.check_output(["git", "-c", "user.name=CI", "-c", "user.email=test@example.com",
+                                            *args], cwd=self.repository, text=True).strip()
+
+        guide = "orchestrator/docs/参数化模板说明.md"
+        (self.repository / "Makefile").write_text(f"test-execution-online-ci-runner:\n\t@cat {guide}\n")
+        git("add", ".")
+        git("commit", "-qm", "base")
+        base = git("rev-parse", "HEAD")
+        output, summary = (self.repository / ".git" / name for name in ("output", "summary"))
+        env = {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": base, "GITHUB_OUTPUT": str(output),
+               "GITHUB_STEP_SUMMARY": str(summary)}
+        for path, match in (("AGENTS.md", False), (guide, True), ("system/backend/service.go", True)):
+            file = self.repository / path
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text("sample\n")
+            git("add", path)
+            git("commit", "-qm", path)
+            env["ADDP_CI_BEFORE"], env["ADDP_CI_HEAD"] = env.get("ADDP_CI_HEAD", base), git("rev-parse", "HEAD")
+            for url in ("", "https://github.com/example/project/actions/runs/1/job/2"):
+                output.write_text("")
+                summary.write_text("")
+                with patch.object(CHECK, "execution_pr_source", return_value=url) as source:
+                    CHECK.select_execution_runner(self.repository, env)
+                self.assertEqual(source.call_count, int(match))
+                self.assertEqual(output.read_text().strip(), "run=true" if match and not url else "run=false")
+                self.assertEqual(bool(summary.read_text()), bool(match and url))
+                if match and url:
+                    self.assertIn(url, summary.read_text())
+
+    def test_execution_registration_follows_readers_not_the_job_wrapper(self):
+        registration = "scripts/ci/check-online-ci-registration.py"
+        files = [registration, "scripts/ci/check-online-ci-registration_test.py",
+                 "scripts/ci/select-module-gate.py", "scripts/ci/select-module-gate_test.py",
+                 "scripts/test/changed-gate.py", "scripts/test/changed-gate_test.py",
+                 "docs/spec/testing/CI与交付规范.md"]
+        full = ["test-execution-online-ci-runner"]
+        self.assertEqual(["test-monitor-traces-local-runner"], CHECK.execution_targets(self.source, files))
+        for extra in ("scripts/test/online-gate.py", "common/execution/events.go",
+                      "Makefile", ".github/workflows/platform-ci.yml"):
+            self.assertEqual(full, CHECK.execution_targets(self.source, files + [extra]))
+        make = self.repository / "Makefile"
+        root = "test-execution-online-ci-runner: test-first test-second\n"
+        consumers = ("test-first:\n\t@cat " + registration + "\n"
+                     "test-second:\n\t@cat scripts/test/changed-gate.py\n")
+        make.write_text(root + consumers)
+        self.assertEqual(["test-first", "test-second"], CHECK.execution_targets(self.repository, files))
+        make.write_text(root + "\t@cat " + registration + "\n" + consumers)
+        self.assertEqual(full, CHECK.execution_targets(self.repository, files))
+        make.write_text(root + consumers.replace(registration, "not-the-reader"))
+        self.assertEqual(full, CHECK.execution_targets(self.repository, files))
+        self.assertIn(registration, CHECK.execution_runner_ci_inputs(self.repository))
+
+    def test_execution_runs_raster_parent_once_and_keeps_focused_permissions(self):
+        def plan(*targets):
+            return subprocess.check_output(
+                ["make", "-n", *targets], cwd=self.source, text=True,
+            ).splitlines()
+
+        source = (self.source / "Makefile").read_text()
+        focused = {}
+        for name, _, body, _ in CHECK.make_target_definitions(source):
+            match = re.search(r"\$\(call raster_source_subtest,(RasterHostedSourcePreparation/raster-[a-z0-9-]+)\)", body)
+            if match:
+                focused[name] = match[1]
+        self.assertIn("test-raster-viewshed-preparation", focused)
+        command = "cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run '{}' -count=1"
+        individual = plan(*focused)
+        full = plan("test-execution-online-ci-runner")
+        self.assertEqual([command.format("RasterHostedSourcePreparation")],
+                         [line for line in full if "RasterHostedSourcePreparation" in line])
+        for name, case in focused.items():
+            with self.subTest(target=name):
+                self.assertIn(command.format(case), individual)
+        # Syntax checks and Python assertions still run in the aggregate.
+        for line in individual:
+            if line.startswith(("bash -n ", "python3 -m unittest ")):
+                self.assertIn(line, full)
+
+    def test_execution_common_go_changes_keep_real_go_fixtures(self):
+        files = ["common/execution/task_execution.go", "common/execution/id_backfill_test.go",
+                 "common/infra/database/databasetest/commit.go", "common/schema/worker_recovery_test.go",
+                 "manager/backend/internal/repository/bounded_execution_queue_repository_test.go",
+                 "system/backend/internal/iam/revocation_recovery_test.go",
+                 "system/backend/internal/migration/oceanbase_tenant_administration_test.go",
+                 "scripts/test/common-mysql-data-protection-gate.sh", "scripts/test/platform-oceanbase-cluster.sh",
+                 "scripts/test/platform-oceanbase-cluster_test.py", "docs/spec/testing/CI与交付规范.md"]
+        full = ["test-execution-online-ci-runner"]
+        self.assertEqual(["test-monitor-traces-local-runner", "test-raster-focal-neighborhood-preparation",
+                          "test-raster-sample-points-preparation"], CHECK.execution_targets(self.source, files))
+        for extra in ("common/go.mod", "system/backend/internal/iam/revocation.go",
+                      "scripts/test/online-gate.py", "scripts/test/runtime-new.sh"):
+            self.assertEqual(full, CHECK.execution_targets(self.source, files + [extra]))
+        make = self.repository / "Makefile"
+        original = make.read_text()
+        make.write_text(original.replace("test-execution-online-ci-runner:",
+                                         "test-execution-online-ci-runner: test-read") +
+                        "\ntest-read:\n\t@cat " + files[0] + "\n")
+        self.assertEqual(full, CHECK.execution_targets(self.repository, files))
+
+    def test_embedded_grant_catalog_keeps_go_owners_and_falls_back_on_new_consumers(self):
+        root = "system/backend/internal/migration/"
+        sql = root + "mysql_source_grant_catalog/001_fulfillment_outcomes.sql"
+        files = [root + "catalog_test.go", sql, root + "mysql_source_grant_catalog/002_source_grants.sql"]
+        focused = ["test-monitor-traces-local-runner", "test-raster-focal-neighborhood-preparation",
+                   "test-raster-sample-points-preparation"]
+        full = ["test-execution-online-ci-runner"]
+        self.assertEqual(focused, CHECK.execution_targets(self.source, files))
+        for changed in ([], files + [root + "catalog.go"], [root + "other.sql"]):
+            self.assertEqual(full, CHECK.execution_targets(self.source, changed))
+        makefile = self.repository / "Makefile"
+        original = makefile.read_text()
+        for changed in (original.replace("RasterHostedSourcePreparation' -count=1", "Other' -count=1"),
+                        original.replace("test-execution-online-ci-runner:", "test-execution-online-ci-runner: test-reader") +
+                        "\ntest-reader:\n\t@cat " + sql + "\n"):
+            makefile.write_text(changed)
+            self.assertEqual(full, CHECK.execution_targets(self.repository, files))
+
     def test_curvature_checks_follow_make_consumers_and_fall_back_to_full(self):
         files = [
             "business/scripts/online-raster-curvature-fixture.py",
@@ -4850,6 +5028,7 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
 
     def test_execution_runner_rejects_missing_or_forced_upstream_selection(self):
         changes = (
+            ("github.event_name == 'push' && github.ref == 'refs/heads/main' && github.token || ''", "github.token"),
             ("steps.execution_online.outputs.run", "steps.production_owner.outputs.run"),
             ("        id: execution_online", "        if: false\n        id: execution_online"),
             ("        id: execution_online\n        env:", "        id: execution_online\n        env:\n          ADDP_CI_FORCE: true"),
@@ -4887,6 +5066,39 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
             with self.subTest(code=code):
                 test.write_text(code)
                 self.assertIn(missing, CHECK.execution_runner_ci_inputs(self.repository))
+
+    def test_execution_distinguishes_public_origin_dispatch_from_a_real_source_read(self):
+        observer = "scripts/test/compose-public-origin-online.py"
+        self.assertNotIn(observer, CHECK.execution_runner_ci_inputs(self.source))
+        dispatcher = self.repository / "scripts/test/online-gate.py"
+        dispatcher.parent.mkdir(parents=True)
+        dispatcher.write_text((self.source / "scripts/test/online-gate.py").read_text())
+        (self.repository / observer).touch()
+        (self.repository / "Makefile").write_text("test-execution-online-ci-runner:\n\t@python3 scripts/test/online-gate.py\n")
+        self.assertIn("scripts/test/online-gate.py", CHECK.execution_runner_ci_inputs(self.repository))
+        with dispatcher.open("a") as stream:
+            stream.write(f"\nPath('{observer}').read_text()\n")
+        self.assertIn(observer, CHECK.execution_runner_ci_inputs(self.repository))
+
+    def test_execution_follows_direct_spark_connector_import(self):
+        connector = "engines/spark-workflow/spark_dependencies.py"
+        (self.repository / connector).parent.mkdir(parents=True, exist_ok=True)
+        (self.repository / connector).touch()
+        reader = self.repository / "scripts/reader.py"
+        reader.parent.mkdir(exist_ok=True)
+        reader.write_text("from spark_dependencies import configure_spark_dependencies\n")
+        (self.repository / "Makefile").write_text("test-execution-online-ci-runner:\n\t@python3 scripts/reader.py\n")
+        self.assertIn(connector, CHECK.execution_runner_ci_inputs(self.repository))
+
+    def test_execution_keeps_direct_ci_tool_inputs(self):
+        build = "scripts/ci/check-build-registration.py"
+        selector = "scripts/ci/select-gate-by-paths.sh"
+        for path in (build, selector):
+            (self.repository / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.repository / path).touch()
+        (self.repository / "Makefile").write_text(
+            f"test-execution-online-ci-runner:\n\t@python3 {build}\n\t@bash {selector}\n")
+        self.assertTrue({build, selector} <= CHECK.execution_runner_ci_inputs(self.repository))
 
     def test_execution_distinguishes_raster_fixture_source_from_executed_imports(self):
         makefile = self.repository / "Makefile"
@@ -4935,7 +5147,10 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
     def test_execution_runner_real_selector_keeps_code_and_docs_evidence_separate(self):
         import os
         import shlex
-        import subprocess
+        from contextlib import chdir, redirect_stdout
+        from io import StringIO
+        from unittest.mock import patch
+
         step = re.search(r"(?ms)^      - name: Select execution online CI runner\n.*?(?=^      - name:|\Z)", self.original)
         self.assertIsNotNone(step)
         selector = re.search(r"(?m)^        run: (.+)$", step[0])[1]
@@ -4952,6 +5167,8 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
             "\t@node --check console/frontend/e2e/consumed.spec.js\n"
             "\t@cat common/schema/consumed_test.go\n"
             "\t@cat transfer/backend/internal/continuous/consumed.go\n"
+            "\t@cat scripts/prod/k3s-release.md\n"
+            "\t@cat system/CLAUDE.md\n"
             "\t@cat manager/docs/验收夹具.md\n")
         git("add", "."); git("commit", "-qm", "baseline")
         cases = []
@@ -4959,8 +5176,10 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
                          "scripts/test/cleanup-native-effects-online.py", "business/scripts/online-continuous-fixture.sh",
                          "console/frontend/e2e/online/cleanup-execution.spec.js", "engines/geopython-workflow/test_online_vector_zonal_percentile_fixture.py",
                          "transfer/backend/internal/continuous/consumed.go",
+                         "scripts/prod/k3s-release.md", "scripts/prod/deploy.sh",
                          "console/frontend/e2e/consumed.spec.js", "console/frontend/e2e/shared.fixture.js",
-                         "manager/docs/验收夹具.md", "manager/docs/docs.go",
+                         "manager/docs/验收夹具.md", "manager/docs/docs.go", "system/CLAUDE.md",
+                         "orchestrator/docs/数据库架构.md",
                          "graph/frontend/Dockerfile", "manager/frontend/e2e/geometry-preview-support.js",
                          "common-frontend/basic/src/components/MonitorExecutionsButton.vue",
                          "system/backend/internal/api/cdc_source_replication_test.go",
@@ -4978,16 +5197,18 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
         code_sha = git("rev-parse", "HEAD")
         # The workflow projects a verified image-only round onto an empty range.
         cases.append(("push", code_sha, code_sha, False))
-        for relative in ("engines/geopython-workflow/operators/raster_compute.py",
+        for relative in ("engines/spark-workflow/spark_dependencies.py",
+                         "scripts/prod/k3s-lima-watch.py",
+                         "engines/geopython-workflow/operators/raster_compute.py",
                          "engines/geopython-workflow/test_raster_compute.py", "docs/spec/workflow/栅格算子契约.md",
                          "common/schema/execution_resources_test.go", "docs/books/unrelated.md", "docs/plan/unrelated.md",
-                         "common/CLAUDE.md", "common/README.md",
+                         "common/CLAUDE.md", "common/README.md", "scripts/CLAUDE.md", "manager/CLAUDE.md",
                          "common-frontend/basic/src/utils/engineApprovalInitialization.mjs",
                          "common-frontend/basic/tests/engineApprovalInitialization.test.mjs",
                          "system/frontend/e2e/engine-data-authorization.e2e.js",
                          "manager/frontend/e2e/netcdf-preview.spec.js",
                          "manager/frontend/src/components/explorer/NetCDFGlobePreview.vue",
-                         "manager/docs/数据预览与资源树实现规范.md",
+                         "manager/docs/数据预览与资源树实现规范.md", "orchestrator/docs/参数化模板说明.md",
                          "console/frontend/e2e/online/compose-public-origin.spec.js",
                          "console/frontend/e2e/service-navigation.spec.js",
                          "common/format/plugins/csv/plugin.go", "common/format/plugins/csv/plugin_test.go",
@@ -4996,6 +5217,7 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
                          "transfer/backend/internal/continuous/data_runner_test.go",
                          "scripts/ci/select-module-gate.py", "scripts/ci/select-image-services.py",
                          "scripts/ci/check-build-registration_test.py", "scripts/ci/select-image-services_test.py",
+                         "scripts/ci/check-build-registration.py", "scripts/ci/select-gate-by-paths.sh",
                          "scripts/test/iceberg-table-read-online.py", "business/trino/config.py"):
             before = git("rev-parse", "HEAD")
             doc = self.repository / relative
@@ -5028,6 +5250,9 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
         mixed = git("rev-parse", "HEAD")
         cases.extend((event, code_sha, mixed, True) for event in ("pull_request", "push", "schedule"))
         cases.extend((("schedule", "", docs_sha, True), ("workflow_dispatch", code_sha, docs_sha, True)))
+        # Keep a fresh interpreter per event and outcome. Other path cases
+        # still exercise the workflow arguments, environment and real Git diff.
+        cli_cases = set()
         for event, before, head, selected in cases:
             with self.subTest(event=event, head=head):
                 output = self.repository / "selection-output"
@@ -5038,11 +5263,20 @@ class ExecutionRunnerCIRegistrationTest(unittest.TestCase):
                            ADDP_CI_PR_BASE=before, GITHUB_OUTPUT=str(output))
                 if event == "schedule":
                     env["ADDP_CI_SCHEDULE_BASE"] = before
-                result = subprocess.run([arguments[0], str(script), *arguments[2:]], cwd=self.repository,
-                                        env=env, capture_output=True, text=True)
-                self.assertEqual(result.returncode, 0, result.stderr)
+                if (event, selected) not in cli_cases:
+                    result = subprocess.run([arguments[0], str(script), *arguments[2:]], cwd=self.repository,
+                                            env=env, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    stdout = result.stdout
+                    cli_cases.add((event, selected))
+                else:
+                    with (chdir(self.repository), patch.dict(os.environ, env, clear=True),
+                          patch.object(sys, "argv", [str(script), *arguments[2:]]),
+                          redirect_stdout(StringIO()) as captured):
+                        self.assertEqual(CHECK.main(), 0)
+                    stdout = captured.getvalue()
                 self.assertEqual(output.read_text().strip(), "run=" + str(selected).lower())
-                self.assertIn("selected:" if selected else "skipped:", result.stdout)
+                self.assertIn("selected:" if selected else "skipped:", stdout)
 
 
 
@@ -5067,6 +5301,43 @@ test-comment:
         self.assertEqual(commands.count("echo shared"), 1)
         self.assertIn("echo second", commands)
         self.assertNotIn("echo forbidden", commands)
+
+    def test_suite_registry_tracks_content_and_checkout_without_sharing_edits(self):
+        import os
+
+        with tempfile.TemporaryDirectory() as directory:
+            first, second = (Path(directory) / name for name in ("one", "two"))
+            source = 'SUITES = {"first": __file__}\n'
+            for root in (first, second):
+                path = root / "scripts/test/online-gate.py"
+                path.parent.mkdir(parents=True)
+                path.write_text(source)
+                self.assertEqual(CHECK.load_suite_registry(root), {"first": str(path)})
+            CHECK.load_suite_registry(second).clear()
+            self.assertIn("first", CHECK.load_suite_registry(second))
+            stamp = path.stat().st_mtime_ns
+            path.write_text(source.replace("first", "other"))
+            os.utime(path, ns=(stamp, stamp))
+            self.assertEqual(CHECK.load_suite_registry(second), {"other": str(path)})
+            path.write_text("invalid !")
+            with self.assertRaises(CHECK.RegistrationError):
+                CHECK.load_suite_registry(second)
+
+    def test_file_contract_reads_once_and_observes_edits_and_removal(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "Makefile"
+            fragments = ("test-online-runner:", "$(MAKE) test-owner")
+            path.write_text("test-online-runner: test-owner\n\ntest-owner:\n\t@true\n")
+            with patch.object(Path, "read_text", autospec=True, side_effect=Path.read_text) as read:
+                self.assertTrue(CHECK.file_contract_matches(root, path, fragments))
+                read.assert_called_once_with(path)
+            path.write_text("test-online-runner: test-other\n\ntest-owner:\n\t@true\n")
+            self.assertFalse(CHECK.file_contract_matches(root, path, fragments))
+            path.unlink()
+            self.assertFalse(CHECK.file_contract_matches(root, path, fragments))
 
     def test_source_changes_invalidate_parsing_and_missing_edges_fail_closed(self):
         source = "test-online-runner: test-owner\n\t@echo aggregate\n\ntest-owner:\n\t@echo owner\n"
@@ -5097,10 +5368,17 @@ test-comment:
         root = SCRIPT.parents[2]
         plan = subprocess.run(["make", "--no-print-directory", "-n", "test-online-runner"],
                               cwd=root, check=True, capture_output=True, text=True, timeout=60).stdout
+        contour = ("scripts/test/online-raster-contour-fixture_test.py",
+                   "scripts/test/online-hosted-raster-contour-gate_test.py")
         for module in ("scripts/test/online-gate_test.py", "scripts/test/changed-gate_test.py",
-                       "scripts/test/online-raster-lineage_test.py", "scripts/ci/check-online-ci-registration_test.py"):
+                       "scripts/test/online-raster-lineage_test.py", "scripts/ci/check-online-ci-registration_test.py",
+                       *contour):
             with self.subTest(module=module):
                 self.assertEqual(plan.count(module), 1)
+        for owner in ("test-vector-topology-online-runner", "test-raster-online-runner"):
+            commands = CHECK.make_target_commands((root / "Makefile").read_text(), owner)
+            for module in contour:
+                self.assertIn(module, commands, owner)
         self.assertEqual(plan.count('python3 scripts/ci/check-online-ci-registration.py --repository'), 1)
         for owner in ("test-raster-tpi-online-runner", "test-workflow-runtime-health-online-runner"):
             commands = CHECK.make_target_commands((root / "Makefile").read_text(), owner)
@@ -5156,13 +5434,15 @@ test-comment:
         self.assertIn("run: python3 scripts/test/changed-gate.py --platform-ci", scope)
         self.assertNotIn("continue-on-error", block)
         commands = [step for step in steps if "run: make test-geopython-workflow" in step]
-        self.assertEqual(len(commands), 3)
-        for step, (operator, arguments) in zip(commands, (
-            ("==", " GEOPYTHON_WORKFLOW_TEST_ARGS='-k curvature --tb=short'"),
-            ("!=", " GEOPYTHON_WORKFLOW_TEST_ARGS='-k netcdf --tb=short'"),
-            ("!=", ""),
+        self.assertEqual(len(commands), 4)
+        full = "!= 'raster-curvature' && steps.geo-scope.outputs.platform_checks != 'raster-histogram'"
+        for step, (condition, arguments) in zip(commands, (
+            ("== 'raster-curvature'", " GEOPYTHON_WORKFLOW_TEST_ARGS='-k curvature --tb=short'"),
+            ("== 'raster-histogram'", " GEOPYTHON_WORKFLOW_TEST_ARGS='-k \"test_raster_compute or test_operator_metadata\" --tb=short'"),
+            (full, " GEOPYTHON_WORKFLOW_TEST_ARGS='-k netcdf --tb=short'"),
+            (full, ""),
         )):
-            self.assertIn(f"        if: steps.geo-scope.outputs.platform_checks {operator} 'raster-curvature'", step.splitlines())
+            self.assertIn(f"        if: steps.geo-scope.outputs.platform_checks {condition}", step.splitlines())
             self.assertIn("        run: make test-geopython-workflow" + arguments, step.splitlines())
             self.assertLess(steps.index(scope), steps.index(step))
 

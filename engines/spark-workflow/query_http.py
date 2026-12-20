@@ -20,6 +20,7 @@ from flask import jsonify, request
 import httpx
 import requests
 
+from iceberg_driver import lease_fields
 from query_guard import MAX_QUERY_BYTES
 from query_messages import MESSAGES, message
 from query_process import QueryDriverError, PreparedDriver, run_driver
@@ -115,12 +116,14 @@ def _identity(engine):
     return {key: engine[key] for key in ('id', 'version', 'tenant_id', 'engine_type', 'name', 'connection_info')}
 
 
-def _http_result(result, limit):
+def _http_result(result, limit, *, iceberg=False):
     def invalid():
         raise QueryRequestError('query_result_invalid', 502)
 
     def fields(value, depth=0):
         known = {'unknown', 'int', 'bigint', 'float', 'double', 'decimal', 'bool', 'string', 'bytes', 'date', 'timestamp', 'array', 'json'}
+        if iceberg and depth == 0:
+            known.add('uuid')
         if not isinstance(value, list) or depth > 16:
             invalid()
         names = []
@@ -150,7 +153,7 @@ def _http_result(result, limit):
             if type(item) is not int: invalid()
         elif kind == 'bool':
             if type(item) is not bool: invalid()
-        elif kind in {'bigint', 'decimal', 'string', 'bytes', 'date', 'timestamp'}:
+        elif kind in {'bigint', 'decimal', 'string', 'bytes', 'date', 'timestamp', 'uuid'}:
             if not isinstance(item, str): invalid()
         elif kind == 'array':
             if not isinstance(item, list): invalid()
@@ -250,6 +253,29 @@ def _release(query_id):
             _slots.release()
 
 
+def _iceberg_result(result, lease, limit):
+    def invalid():
+        raise QueryRequestError('query_result_invalid', 502)
+
+    if (not isinstance(result, dict) or set(result) != {'query', 'has_more', 'table_uuid', 'version'}
+            or result['table_uuid'] != lease['table_uuid'] or result['version'] != lease['version']
+            or type(result['has_more']) is not bool):
+        invalid()
+    query = _http_result(result['query'], limit, iceberg=True)
+    fields = query['fields']
+    selection = lease_fields(lease)
+    if len(fields) != len(selection):
+        invalid()
+    for field, expected in zip(fields, selection):
+        identity = field.get('iceberg')
+        if (identity != {'table_uuid': lease['table_uuid'], 'field_id': expected['field_id']}
+                or type(identity['field_id']) is not int
+                or field['type'] != expected['type'] or field['nullable'] != expected['nullable']
+                or lease.get('explicit_projection') and field['name'] != (expected.get('alias') or expected['name'])):
+            invalid()
+    return dict(result, query=query)
+
+
 def iceberg_page(tenant):
     if request.args or request.mimetype != 'application/json':
         raise QueryRequestError('query_invalid')
@@ -286,7 +312,7 @@ def iceberg_page(tenant):
     result = run_driver([sys.executable, str(Path(__file__).with_name('iceberg_driver.py').resolve())],
                         {'master': cluster_master_url(target['connection_info']), 'driver_host': host,
                          'lease': lease, 'offset': body['offset'], 'limit': body['limit']}, timeout=timeout)
-    result['query'] = _http_result(result['query'], body['limit'])
+    result = _iceberg_result(result, lease, body['limit'])
     if expires <= datetime.now(timezone.utc):
         raise QueryRequestError('query_permission_denied', 403)
     response = jsonify(result)

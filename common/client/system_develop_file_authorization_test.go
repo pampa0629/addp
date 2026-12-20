@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/addp/common/authorization/authtest"
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/execution"
 	"github.com/addp/common/models"
@@ -89,7 +90,7 @@ func TestDevelopFileClientPublicationChecksPhaseAndTarget(t *testing.T) {
 				request.PreparationDigest = strings.Repeat("d", 64)
 			}
 			var calls atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := authtest.NewExecutionServiceServer(t, "3", "addp-develop", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
 				var received DevelopFilePublicationRequest
 				if r.Method != "POST" || r.URL.Path != "/api/v1/system/execution-authorizations/9/develop-geopackage-publications" ||
@@ -113,7 +114,7 @@ func TestDevelopFileClientPublicationChecksPhaseAndTarget(t *testing.T) {
 					result.OperationID = developFileClientExecution
 				}
 				_ = json.NewEncoder(w).Encode(result)
-			}))
+			}), "addp_at_service")
 			defer server.Close()
 			service := NewSystemServiceClient(server.URL, staticSystemServiceTokenSource("addp_at_service"), server.Client()).WithTenantID(3)
 			value, err := service.AuthorizeDevelopFilePublication(t.Context(), issued, request)
@@ -129,7 +130,7 @@ func TestDevelopFileClientSeparatesUserIssuanceAndFreshMachineChecks(t *testing.
 		t.Run(map[bool]string{false: "read-only", true: "save"}[write], func(t *testing.T) {
 			intent, expected := developFileClientFixture(t, write)
 			var checks atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := authtest.NewExecutionServiceServer(t, "3", "addp-develop", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != "POST" || r.URL.RawQuery != "" || r.Header.Get("X-Tenant-ID") != "" {
 					t.Error("expanded fixed-purpose request")
 				}
@@ -160,7 +161,7 @@ func TestDevelopFileClientSeparatesUserIssuanceAndFreshMachineChecks(t *testing.
 					t.Error("unexpected endpoint", r.URL.Path)
 					w.WriteHeader(404)
 				}
-			}))
+			}), "addp_at_service")
 			defer server.Close()
 			issued, err := NewSystemExecutionAuthorizationClient(server.URL, server.Client()).IssueDevelopFile(t.Context(), "addp_at_user", developFileClientExecution, intent)
 			if err != nil {
@@ -247,13 +248,13 @@ func TestDevelopFileClientReadOnlyAdmissionCannotAcquireWriteApproval(t *testing
 			case "extended":
 				observation.ExpiresAt = issued.Authorization.ExpiresAt.Add(time.Second)
 			}
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := authtest.NewExecutionServiceServer(t, "3", "addp-develop", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				encoded, _ := json.Marshal(observation)
 				if fault == "engine-payload" {
 					encoded = append([]byte(`{"engine":{"connection_info":{}},`), encoded[1:]...)
 				}
 				_, _ = w.Write(encoded)
-			}))
+			}), "addp_at_service")
 			defer server.Close()
 			service := NewSystemServiceClient(server.URL, staticSystemServiceTokenSource("addp_at_service"), server.Client()).WithTenantID(3)
 			if value, err := service.CheckDevelopFileAdmission(t.Context(), issued, DevelopFileAdmissionRequest{ExecutionID: developFileClientExecution, ExpectedAttempt: 1, ScopeDigest: issued.ScopeDigest}); value != nil || err == nil {
@@ -293,7 +294,7 @@ func TestDevelopFileClientBindsCurrentExactSourceAndTenant(t *testing.T) {
 			case "expired-business-deadline":
 				response.BusinessDeadline = time.Now().Add(-time.Second)
 			}
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _ = json.NewEncoder(w).Encode(response) }))
+			server := authtest.NewExecutionServiceServer(t, "3", "addp-develop", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _ = json.NewEncoder(w).Encode(response) }), "addp_at_service")
 			defer server.Close()
 			service := NewSystemServiceClient(server.URL, staticSystemServiceTokenSource("addp_at_service"), server.Client()).WithTenantID(3)
 			if value, err := service.CheckDevelopFileSourceAccess(t.Context(), issued, developFileClientAccessRequest(issued)); value != nil || err == nil {
@@ -333,12 +334,12 @@ func TestDevelopFileClientNoRedirectRetryOrUpstreamBodyLeak(t *testing.T) {
 			var original, redirected atomic.Int32
 			target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { redirected.Add(1) }))
 			defer target.Close()
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := authtest.NewExecutionServiceServer(t, "3", "addp-develop", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				original.Add(1)
 				w.Header().Set("Location", target.URL)
 				w.WriteHeader(status)
 				_, _ = w.Write([]byte(`{"error":"private-credential-detail","error_code":"source_access_denied"}`))
-			}))
+			}), "addp_at_service")
 			defer server.Close()
 			service := NewSystemServiceClient(server.URL, staticSystemServiceTokenSource("addp_at_service"), server.Client()).WithTenantID(3)
 			value, err := service.CheckDevelopFileSourceAccess(context.Background(), issued, developFileClientAccessRequest(issued))
@@ -371,11 +372,11 @@ func TestDevelopFileClientFreezesSourceScopeBeforeConsumptionHTTP(t *testing.T) 
 	_, issued := developFileClientFixture(t, false)
 	expected := *issued.Clone()
 	changed := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := authtest.NewExecutionServiceServer(t, "3", "addp-develop", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		issued.Scope.Sources[0].Target.Segments[2].Name = "caller-changed.gpkg"
 		close(changed)
 		_ = json.NewEncoder(w).Encode(developFileClientSource(expected))
-	}))
+	}), "addp_at_service")
 	defer server.Close()
 	service := NewSystemServiceClient(server.URL, staticSystemServiceTokenSource("addp_at_service"), server.Client()).WithTenantID(3)
 	value, err := service.CheckDevelopFileSourceAccess(t.Context(), issued, developFileClientAccessRequest(issued))
@@ -398,7 +399,7 @@ func TestDevelopFileClientPublicationHistoryChecksOriginalRequest(t *testing.T) 
 	}
 	for _, name := range []string{"committed", "wrong request digest", "unexpected connection"} {
 		t.Run(name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := authtest.NewExecutionServiceServer(t, "3", "addp-develop", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != "GET" || r.URL.Path != "/api/v1/system/execution-authorizations/9/develop-geopackage-publications/"+original.OperationID ||
 					r.URL.RawQuery != "" || r.ContentLength != 0 || r.Header.Get("Authorization") != "Bearer addp_at_service" {
 					t.Error("invalid history request")
@@ -420,7 +421,7 @@ func TestDevelopFileClientPublicationHistoryChecksOriginalRequest(t *testing.T) 
 					return
 				}
 				_ = json.NewEncoder(w).Encode(result)
-			}))
+			}), "addp_at_service")
 			defer server.Close()
 			service := NewSystemServiceClient(server.URL, staticSystemServiceTokenSource("addp_at_service"), server.Client()).WithTenantID(3)
 			history, err := service.ReadDevelopFilePublicationHistory(t.Context(), issued, developFileClientApproval, original)
@@ -452,7 +453,7 @@ func TestDevelopFileClientSourceEngineMatchesSealedFormat(t *testing.T) {
 					}
 				}
 				var calls atomic.Int32
-				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				server := authtest.NewExecutionServiceServer(t, "3", "addp-develop", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					calls.Add(1)
 					if r.Header.Get("Authorization") != "Bearer addp_at_service" || r.Method != "POST" || r.URL.Path != "/api/v1/system/execution-authorizations/9/develop-file-source-accesses" {
 						t.Error("source observation lost fixed machine binding")
@@ -460,7 +461,7 @@ func TestDevelopFileClientSourceEngineMatchesSealedFormat(t *testing.T) {
 					observation := developFileClientSource(issued)
 					observation.Engine.EngineType = engineType
 					_ = json.NewEncoder(w).Encode(observation)
-				}))
+				}), "addp_at_service")
 				defer server.Close()
 				service := NewSystemServiceClient(server.URL, staticSystemServiceTokenSource("addp_at_service"), server.Client()).WithTenantID(3)
 				value, err := service.CheckDevelopFileSourceAccess(t.Context(), issued, developFileClientAccessRequest(issued))

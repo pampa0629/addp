@@ -13,12 +13,18 @@ class HostedContourGateTest(unittest.TestCase):
     family = "raster"
     runtime_family = "raster"
 
-    def setUp(self):
-        self.base = base.HostedRasterGateTest(); self.base.setUp(); self.addCleanup(self.base.doCleanups)
-        self.host = self.base.host
-        source = Path(__file__).with_name(f'online-hosted-{self.family}-{self.prefix}-gate.sh')
-        shutil.copy2(source, self.host.repository / 'scripts/test' / source.name)
-        self.host._write_repository_script(f'business/scripts/online-{self.family}-{self.prefix}-fixture.py', '''
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        # Build only the committed, pre-run fixture once per concrete suite.
+        raster = base.HostedRasterGateTest()
+        cls.addClassCleanup(raster.doCleanups)
+        raster.setUp()
+        host = raster.host
+        cls.template = host.root
+        source = Path(__file__).with_name(f'online-hosted-{cls.family}-{cls.prefix}-gate.sh')
+        shutil.copy2(source, host.repository / 'scripts/test' / source.name)
+        host._write_repository_script(f'business/scripts/online-{cls.family}-{cls.prefix}-fixture.py', '''
             import os, sys
             from pathlib import Path
             action = sys.argv[1]
@@ -28,15 +34,15 @@ class HostedContourGateTest(unittest.TestCase):
                 (root/'contour-root').write_text('/tmp/owned-contour')
                 (root/'contour-nfs-engine.json').write_text('{}')
             if os.environ.get('ADDP_TEST_FAIL_ACTION') == action: sys.exit(1)
-        '''.replace('contour', self.prefix).replace('CONTOUR', self.prefix.upper().replace('-', '_')))
-        self.host._write_repository_script('scripts/test/online-engine-registration.py', '''
+        '''.replace('contour', cls.prefix).replace('CONTOUR', cls.prefix.upper().replace('-', '_')))
+        host._write_repository_script('scripts/test/online-engine-registration.py', '''
             import sys
             from pathlib import Path
             Path(sys.argv[-1]).write_text('export ADDP_ONLINE_CONSUMER_ENGINE_ID=15\\n')
         ''')
         fixture = importlib.import_module('scripts.test.online-hosted-hdfs-gate_test')
-        fixture.install_spark_container_fixture(self.host, f'{self.family}-{self.prefix}-persistence', f'addp-{self.runtime_family}-{self.prefix}-runtime')
-        docker = self.host.bin / 'docker'
+        fixture.install_spark_container_fixture(host, f'{cls.family}-{cls.prefix}-persistence', f'addp-{cls.runtime_family}-{cls.prefix}-runtime')
+        docker = host.bin / 'docker'
         stub = docker.read_text().replace('["python","api_server.py"]', '["sh","container_entrypoint.sh"]')
         stub = stub.replace('case "$1 $2" in', '''
             if [ "$1" = run ] && [[ " $* " == *' --cpus 4 --memory 2g --memory-swap 2g '* ]]; then
@@ -52,16 +58,25 @@ class HostedContourGateTest(unittest.TestCase):
             fi
             case "$1 $2" in''', 1)
         docker.write_text(stub)
-        self.host._executable('make', '''
+        host._executable('make', '''
             #!/usr/bin/env bash
             echo "make:$*" >> "$ADDP_TEST_GATE_TRACE"
             if [ "$1" = build-images ]; then touch "${ADDP_TEST_GATE_TRACE}.image"; exit 0; fi
             [ "$ADDP_ONLINE_CONTOUR_NFS_ENGINE_ID" = 15 ] && [ "$ADDP_ONLINE_TEST_TIMEOUT_SECONDS" = 600 ]
             [ -z "${ADDP_ONLINE_FIXTURE_ENGINE_ACCESS_TOKEN:-}" ] && [ -z "${POSTGRES_PASSWORD:-}" ]
             [ "${ADDP_TEST_SUITE_FAIL:-0}" != 1 ]
-        '''.replace('contour', self.prefix).replace('CONTOUR', self.prefix.upper().replace('-', '_')))
-        subprocess.run(['git', 'add', '.'], cwd=self.host.repository, check=True)
-        subprocess.run(['git', 'commit', '-qm', 'contour fixture'], cwd=self.host.repository, check=True)
+        '''.replace('contour', cls.prefix).replace('CONTOUR', cls.prefix.upper().replace('-', '_')))
+        subprocess.run(['git', 'add', '.'], cwd=host.repository, check=True)
+        subprocess.run(['git', 'commit', '-qm', 'contour fixture'], cwd=host.repository, check=True)
+
+    def setUp(self):
+        self.host = base.support.OnlineHostedOpenGaussGateTest()
+        self.host.create_workspace()
+        self.addCleanup(self.host.tearDown)
+        # No hard links or shared Git state. Each test owns its checkout,
+        # executable stubs, credentials, trace and cleanup paths.
+        for entry in ('repository', 'bin'):
+            shutil.copytree(self.template / entry, self.host.root / entry)
 
     def run_gate(self, check=False, **overrides):
         env = dict(os.environ, PATH=f'{self.host.bin}:{os.environ["PATH"]}', GITHUB_ACTIONS='true', GITHUB_RUN_ID='123',
@@ -106,3 +121,32 @@ class HostedContourGateTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse(self.host.secrets.exists())
             self.assertNotIn(self.prefix + ':start', self.host.trace.read_text() if self.host.trace.exists() else '')
+
+
+class RasterFixtureIsolationTest(unittest.TestCase):
+    def test_checkout_and_runtime_state_are_private_to_each_case(self):
+        class Fixture(HostedContourGateTest):
+            pass
+
+        self.addCleanup(Fixture.doClassCleanups)
+        Fixture.setUpClass()
+
+        def workspace():
+            case = Fixture()
+            self.addCleanup(case.doCleanups)
+            case.setUp()
+            return case.host
+
+        first = workspace()
+        docker = (first.bin / 'docker').read_bytes()
+        (first.bin / 'docker').write_text('changed')
+        (first.repository / '.gitignore').write_text('changed')
+        subprocess.run(['git', 'add', '.gitignore'], cwd=first.repository, check=True)
+        first.secrets.mkdir()
+        first.trace.touch()
+        second = workspace()
+        self.assertEqual((second.bin / 'docker').read_bytes(), docker)
+        self.assertFalse(second.secrets.exists())
+        self.assertFalse(second.trace.exists())
+        self.assertEqual(subprocess.check_output(
+            ['git', 'status', '--porcelain'], cwd=second.repository), b'')

@@ -148,7 +148,14 @@ hosted_prepare_native_database() (
   source "$ROOT_DIR/scripts/dev/build-identity.sh"
   source "$ROOT_DIR/scripts/infra/ports.sh"
   export GOPATH="$ROOT_DIR/.gopath" GOMODCACHE="$ROOT_DIR/.gomodcache" GOTOOLCHAIN=local
-  POSTGRES_PORT=$(addp_infra_mapped_port addp-postgres 5432)
+  case " $* " in
+    *" manager "*)
+      # Manager's durable search binding must use the same discovered target
+      # as the ordinary native launcher, including SERVICE_HOST spelling.
+      ADDP_INFRA_PORT_SCOPE=core addp_infra_read_actual_ports || return 1
+      ;;
+    *) POSTGRES_PORT=$(addp_infra_mapped_port addp-postgres 5432) || return 1 ;;
+  esac
   export POSTGRES_HOST=127.0.0.1 POSTGRES_PORT
   hosted_prepare_registered_databases "$@"
 )

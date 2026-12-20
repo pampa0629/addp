@@ -577,6 +577,38 @@ while not (p/"sample_finished").exists():
                 with m.paused_compile(proof,m.time.monotonic()+4,facts):raise failure
         self.assertIs(caught.exception,failure);self.assertEqual(facts['resume_error'],'resume_failed')
 
+    def test_config_publication_holds_the_sampler_lock_and_preserves_renderer_failure(self):
+        gate = Path(m.__file__).with_name('monitor-metrics-gate.sh').read_text()
+        body = gate.split("<<'PUBLISH_CONFIG'\n", 1)[1].split('\nPUBLISH_CONFIG', 1)[0]
+        with tempfile.TemporaryDirectory() as directory:
+            receipt = Path(directory) / 'owner.json'
+            renderer = Path(directory) / 'render.py'
+            owner = dict(project='test', work=directory)
+            receipt.write_text(json.dumps(owner))
+            renderer.write_text("""
+import fcntl, os, sys
+assert len(sys.argv) == 1
+with open(os.environ['ADDP_HTTP_BUDGET_RECEIPT'] + '.lock', 'a') as lock:
+    try:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.exit(17)
+    sys.exit(18)
+""")
+            def publish():
+                env = dict(os.environ, METRICS_T2_WORK=directory, METRICS_T2_PROJECT='test',
+                           ADDP_HTTP_BUDGET_RECEIPT=str(receipt),
+                           ADDP_HTTP_BUDGET_WORK_DEADLINE=str(time.monotonic() + 10))
+                return subprocess.run([sys.executable, '-', m.__file__, str(renderer)], env=env,
+                                      text=True, input=body, capture_output=True, timeout=5)
+            first = publish()
+            self.assertEqual(first.returncode, 17, first.stderr)
+            with m.receipt_lock(receipt, time.monotonic() + 1) as acquired:
+                self.assertTrue(acquired)
+            for invalid in (dict(cleanup_started=True), dict(project='other'), dict(work='other')):
+                receipt.write_text(json.dumps(owner | invalid))
+                self.assertIn('handoff refused', publish().stderr)
+
     def test_directory_identity_is_relative_run_scoped_and_classifies_all_owned_locations(self):
         owner={'case':'http-quality','work':'/tmp/addp-metrics-t2.private','project':'addp-metrics-t2-'+'a'*32}
         for relative,category in [('', 'root'),('go-cache/hash','go_cache'),('go-tmp/go-build123/b1','go_tmp'),

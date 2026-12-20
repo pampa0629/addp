@@ -40,7 +40,7 @@ CREATE TABLE IF NOT EXISTS engine_access_grants (
     KEY idx_source_grant_item (tenant_id,engine_id,item_fingerprint,boundary_hash),
     CHECK (REGEXP_LIKE(request_id,'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$','c')
         AND request_id <> '00000000-0000-0000-0000-000000000000'),
-    CHECK ((JSON_TYPE(catalog_path)='OBJECT' AND catalog_path->>'$.engine_id'=CAST(engine_id AS CHAR)
+    CHECK ((JSON_TYPE(catalog_path)='OBJECT' AND (catalog_path->>'$.engine_id') COLLATE utf8mb4_0900_bin = CAST(engine_id AS CHAR)
         AND catalog_path->>'$.version'='catalog.path/v1' AND JSON_TYPE(catalog_path->'$.segments')='ARRAY') IS TRUE),
     CHECK (recipient_type IN ('user','department','project_group') AND recipient_id>0),
     CHECK (action IN ('read','metadata_read') AND operator_authorization_version>0),

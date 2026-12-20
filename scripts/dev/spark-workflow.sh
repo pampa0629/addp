@@ -127,6 +127,7 @@ addp_launch_spark_workflow() {
     cd "$runtime_dir" || exit 1
     export PORT="$port" WORKFLOW_BIND_HOST=127.0.0.1 RUNTIME_HOST="${RUNTIME_HOST:-localhost}" SPARK_WORKFLOW_SHARED_HOST="$shared_host"
     addp_spark_configure_network || exit 1
+    export SPARK_WORKFLOW_SERVICE_CLIENT_SECRET || exit 1
     exec "$runtime_dir/venv/bin/python" api_server.py
   ) > "$ROOT_DIR/logs/spark-workflow-engine.log" 2>&1 &
   pid=$!

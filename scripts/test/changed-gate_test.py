@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).with_name("changed-gate.py")
@@ -20,10 +22,12 @@ SPEC.loader.exec_module(MODULE)
 
 
 class ChangedGateTest(unittest.TestCase):
-    def setUp(self) -> None:
-        self.temporary_directory = tempfile.TemporaryDirectory()
-        self.repository = Path(self.temporary_directory.name).resolve()
-        subprocess.run(["git", "init", "-q"], cwd=self.repository, check=True)
+    @classmethod
+    def setUpClass(cls) -> None:
+        seed = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(seed.cleanup)
+        cls.seed = Path(seed.name)
+        subprocess.run(["git", "init", "-q"], cwd=cls.seed, check=True)
         files = {
             "common/go.mod": "module github.com/addp/common\n",
             "sample/backend/go.mod": (
@@ -51,18 +55,141 @@ class ChangedGateTest(unittest.TestCase):
             ),
         }
         for relative_path, content in files.items():
-            path = self.repository / relative_path
+            path = cls.seed / relative_path
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content, encoding="utf-8")
-        subprocess.run(["git", "add", "."], cwd=self.repository, check=True)
+        subprocess.run(["git", "add", "."], cwd=cls.seed, check=True)
         subprocess.run(
             ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "fixture"],
-            cwd=self.repository,
+            cwd=cls.seed,
             check=True,
         )
 
-    def tearDown(self) -> None:
-        self.temporary_directory.cleanup()
+    def setUp(self) -> None:
+        # Copy the index, refs and working files together. No test writes to the seed.
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.repository = Path(work.name).resolve() / "repo"
+        shutil.copytree(self.seed, self.repository)
+
+    def commit_makefile(self, source):
+        (self.repository / "Makefile").write_text(source)
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                        "commit", "-qm", "make inputs", "--", "Makefile"], cwd=self.repository, check=True)
+        return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+
+    def test_oceanbase_runner_keeps_direct_tests_and_isolates_only_its_make_addition(self):
+        cluster = "test-platform-oceanbase-cluster-runner"
+        vm = "test-platform-oceanbase-local-vm-runner"
+        before = (f"test-common-oceanbase:\n\t@true\n\n.PHONY: test-platform-oceanbase-cluster {cluster}\n"
+                  f"{cluster}:\n\t@python3 -m unittest scripts/test/platform-oceanbase-cluster_test.py\n\n"
+                  f"test-platform-checks:\n\t@$(MAKE) {cluster}\n")
+        block = (f"{vm}: ## offline checks\n"
+                 "\t@bash -n scripts/test/platform-oceanbase-local-vm.sh\n"
+                 "\t@bash -n scripts/test/platform-oceanbase-local-vm-package.sh\n"
+                 "\t@python3 -m unittest scripts/test/platform-oceanbase-local-vm_test.py\n\n")
+        after = before.replace(cluster + "\n", cluster + " " + vm + "\n").replace(
+            "test-platform-checks:", block + "test-platform-checks:")
+        base = self.commit_makefile(before)
+        script = "scripts/test/platform-oceanbase-local-vm.sh"
+        (self.repository / script).parent.mkdir(parents=True)
+        (self.repository / script).write_text("exit 0\n")
+        subprocess.run(["git", "add", script], cwd=self.repository, check=True)
+        self.commit_makefile(after)
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                        "commit", "-qm", "VM script"], cwd=self.repository, check=True)
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+        self.assertEqual([script], MODULE.runtime_paths_between(self.repository, base, head))
+        self.assertIn("Makefile", MODULE.module_paths_between(self.repository, base, head, ("Makefile",)))
+        output = self.repository / ".git/selection"
+        for event in ("pull_request", "push"):
+            output.write_text("")
+            env = dict(ADDP_CI_EVENT=event, ADDP_CI_HEAD=head, ADDP_CI_PR_BASE=base,
+                       ADDP_CI_BEFORE=base, GITHUB_OUTPUT=str(output))
+            MODULE.select_platform_scope(self.repository, env)
+            MODULE.select_go_workspace(self.repository, env)
+            MODULE.select_runtime_jobs(self.repository, env)
+            selected = output.read_text().splitlines()
+            self.assertIn("platform_checks=build-registration", selected)
+            self.assertIn("go=false", selected)
+            self.assertIn("geopython_workflow=false", selected)
+            self.assertNotIn("=true", output.read_text())
+        command = [sys.executable, str(SCRIPT), "--repository", str(self.repository), "--base-ref", base]
+        plan = subprocess.check_output(command + ["--dry-run"], text=True)
+        self.assertIn(f"test-build-registration {cluster} {vm}", plan)
+        self.assertFalse(MODULE.oceanbase_runner_only(self.repository, [script, "sample/backend/api.go"], base, head))
+        for unsafe in (after + "SHELL := /bin/false\n", after + "test-go: " + vm + "\n",
+                       after.replace("@bash -n", "@true"), after.replace("@python3", "@-python3")):
+            self.assertFalse(MODULE.scoped_make_changes(self.repository, base, self.commit_makefile(unsafe)))
+        output.write_text("")
+        MODULE.select_platform_scope(self.repository, env | {"ADDP_CI_BEFORE": "0" * 40})
+        self.assertIn("platform_checks=full", output.read_text())
+
+    def test_platform_recipes_follow_consuming_targets(self):
+        before = (self.repository / "Makefile").read_text() + (
+            "test-platform-checks:\n\t@$(MAKE) test-dev-lifecycle test-online-runner -j1\n"
+            "test-go:\n\t@true\n"
+            "test-transfer-cdc-source-guard:\n\t@true\n"
+        )
+        after = before.replace("test-online-runner", "$${PLATFORM_ONLINE_TARGETS:-test-online-runner}")
+        base = self.commit_makefile(before)
+        head = self.commit_makefile(after)
+        self.assertEqual({"test-platform-checks"}, MODULE.scoped_make_changes(self.repository, base, head))
+
+        def selected(base, head):
+            output = self.repository / ".git" / "selection"
+            output.write_text("")
+            MODULE.select_go_workspace(self.repository, {
+                "ADDP_CI_EVENT": "pull_request", "ADDP_CI_HEAD": head, "ADDP_CI_PR_BASE": base,
+                "GITHUB_REF": "refs/pull/1/head", "GITHUB_OUTPUT": str(output),
+            })
+            return output.read_text().splitlines()
+
+        self.assertEqual(["go=false", "cdc=false"], selected(base, head))
+        self.assertEqual(["go=true", "cdc=true"], selected(base, self.commit_makefile(after + "SHELL := /bin/bash\n")))
+        for extra in ("test-platform-checks: extra\n", "test-platform-checks:\n\t@true\n"):
+            self.assertFalse(MODULE.scoped_make_changes(self.repository, base, self.commit_makefile(after + extra)))
+        dependency = "test-go: test-platform-checks"
+        base = self.commit_makefile(before.replace("test-go:", dependency))
+        head = self.commit_makefile(after.replace("test-go:", dependency))
+        self.assertEqual(["go=true", "cdc=false"], selected(base, head))
+
+        # A real source change must still select CDC alongside the recipe edit.
+        probe = self.repository / "transfer/connect/test/SourceLeaseProbe.java"
+        probe.parent.mkdir(parents=True)
+        probe.write_text("class SourceLeaseProbe {}")
+        subprocess.run(["git", "add", str(probe)], cwd=self.repository, check=True)
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                        "commit", "-qm", "CDC probe"], cwd=self.repository, check=True)
+        self.assertEqual(["go=true", "cdc=true"], selected(base, "HEAD"))
+
+    def test_release_test_recipes_keep_platform_and_mixed_inputs(self):
+        source = (SCRIPT.parents[2] / "Makefile").read_text()
+        base = self.commit_makefile(source)
+        command = "\t@python3 scripts/test/site-watch_test.py\n"
+        for target in ("test-k3s-pilot", "test-compose-release", "test-k3s-release"):
+            with self.subTest(target=target):
+                pos = source.index("\n", source.index("\n"+target+":") + 1)
+                pos = source.index("\n", pos + 1) + 1
+                amended = source[:pos] + command + source[pos:]
+                head = self.commit_makefile(amended)
+                changes = MODULE.scoped_make_changes(self.repository, base, head)
+                self.assertEqual(changes, {target})
+                self.assertTrue(MODULE.make_targets_read_changes(self.repository, ("test-platform",), changes))
+                self.assertEqual([], MODULE.runtime_paths_between(self.repository, base, head))
+                self.assertEqual(["Makefile"], MODULE.module_paths_between(self.repository, base, head, ("Makefile",)))
+                self.assertEqual(["sample/backend/app.go"], MODULE.module_paths_between(
+                    self.repository, base, head, original=["Makefile", "sample/backend/app.go"]))
+        for unsafe in (amended + "SHELL := /bin/bash\n", amended.replace("--help >", "--help -v >"),
+                       amended.replace(command, command.rstrip() + " && echo done\n"),
+                       amended.replace("test-k3s-release:", "test-k3s-release: another"),
+                       amended + "test-go: test-k3s-release\n"):
+            self.assertIn("Makefile", MODULE.runtime_paths_between(
+                self.repository, base, self.commit_makefile(unsafe)))
+        # A second consumer in both revisions also invalidates isolation.
+        extra = "\ntest-go: test-k3s-release\n"
+        base = self.commit_makefile(source + extra)
+        self.assertFalse(MODULE.scoped_make_changes(self.repository, base, self.commit_makefile(amended + extra)))
 
     def test_standalone_make_arguments_belong_to_one_test_target(self):
         repository = self.repository
@@ -72,18 +199,11 @@ class ChangedGateTest(unittest.TestCase):
             "test-integration: test-common-iceberg-rest\n\t@true\n"
         )
 
-        def commit(source):
-            makefile.write_text(source)
-            subprocess.run(["git", "add", "Makefile"], cwd=repository, check=True)
-            subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
-                            "commit", "-qm", "make inputs"], cwd=repository, check=True)
-            return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repository, text=True).strip()
-
-        base = commit(before)
+        base = self.commit_makefile(before)
         after = before.replace("test-common-iceberg-rest:", "ICEBERG_TEST_ARGS ?=\n"
                               "test-common-iceberg-rest:").replace("common-iceberg-rest-gate.sh\n",
                                                                  "common-iceberg-rest-gate.sh $(ICEBERG_TEST_ARGS)\n")
-        head = commit(after)
+        head = self.commit_makefile(after)
         changed = MODULE.scoped_make_changes(repository, base, head)
         self.assertEqual(frozenset({"test-common-iceberg-rest"}), changed)
         self.assertTrue(MODULE.make_targets_read_changes(repository, ("test-integration",), changed))
@@ -91,7 +211,77 @@ class ChangedGateTest(unittest.TestCase):
         for source in (after + "build: test-common-iceberg-rest\n",
                        after.replace("ICEBERG_TEST_ARGS ?=", "ICEBERG_TEST_ARGS ?= --unsafe-default"),
                        after + "test-common-iceberg-rest: test-other-frontend\n"):
-            self.assertFalse(MODULE.scoped_make_changes(repository, base, commit(source)))
+            self.assertFalse(MODULE.scoped_make_changes(repository, base, self.commit_makefile(source)))
+
+    def test_raster_permission_helper_keeps_execution_and_excludes_unrelated_builds(self):
+        current = (SCRIPT.parents[2] / "Makefile").read_text()
+        owner = "test-raster-viewshed-preparation"
+        case = "RasterHostedSourcePreparation/raster-viewshed-persistence"
+        helper = next(line for line in current.splitlines() if line.startswith("override raster_source_subtest = "))
+        before = (
+            f"test-execution-online-ci-runner: test-raster-focal-neighborhood-preparation {owner}\n"
+            f"{owner}:\n\t@bash -n scripts/test/online-hosted-raster-viewshed-gate.sh\n"
+            f"\t@cd system/backend && GOWORK=off go test ./cmd/online-test-fixture -run '{case}' -count=1\n"
+        )
+        after = helper + "\n\n" + before[:before.index("\t@cd")] + f"\t@$(call raster_source_subtest,{case})\n"
+        base = self.commit_makefile(before)
+        head = self.commit_makefile(after)
+        changes = MODULE.scoped_make_changes(self.repository, base, head)
+        self.assertEqual({owner}, changes)
+        self.assertTrue(MODULE.make_targets_read_changes(self.repository, ("test-execution-online-ci-runner",), changes))
+        self.assertFalse(MODULE.make_targets_read_changes(self.repository, ("build-images",), changes))
+        output = self.repository / ".git" / "scope"
+        for event, checks in (("pull_request", "selector"), ("push", "selector"), ("schedule", "full")):
+            with self.subTest(event=event):
+                output.write_text("")
+                MODULE.select_platform_scope(self.repository, {
+                    "ADDP_CI_PR_BASE": base, "ADDP_CI_BEFORE": base, "ADDP_CI_HEAD": head,
+                    "GITHUB_OUTPUT": str(output), "ADDP_CI_EVENT": event,
+                })
+                self.assertIn("platform_checks=" + checks + "\n", output.read_text())
+                if checks == "selector":
+                    self.assertIn("selector_suite=all\n", output.read_text())
+        for other in ("common/main.go", ".github/workflows/platform-ci.yml", "unknown"):
+            self.assertFalse(MODULE.selector_checks_only(self.repository, base, head, ["Makefile", other]))
+        for missing in ("test-raster-focal-neighborhood-preparation", owner):
+            old = self.commit_makefile(before.replace(missing, "", 1))
+            new = self.commit_makefile(after.replace(missing, "", 1))
+            self.assertFalse(MODULE.selector_checks_only(self.repository, old, new, ["Makefile"]))
+        for mixed in (after + "SHELL := /bin/bash\n", after + "build: " + owner + "\n",
+                      after.replace(case, "RasterHostedSourcePreparation/raster-other"),
+                      after + "build:\n\t@$(call raster_source_subtest,other)\n",
+                      after.replace("go test", "go build"), after.replace("bash -n", "bash")):
+            self.assertFalse(MODULE.scoped_make_changes(self.repository, base, self.commit_makefile(mixed)))
+
+    def test_extracting_identical_raster_tests_preserves_both_consumers_only(self):
+        shared = "test-raster-contour-fixture-unit"
+        tests = "scripts/test/contour_test.py scripts/test/fixture_test.py"
+        owners = ("test-raster-online-runner", "test-vector-topology-online-runner")
+        before = "test-online-runner: " + " ".join(owners) + "\n"
+        after = before + f".PHONY: {shared}\n{shared}:\n\t@python3 -m unittest {tests}\n\n"
+        for owner in owners:
+            command = f"\t@python3 -m unittest scripts/test/{owner}_test.py"
+            before += f"{owner}: syntax\n{command} {tests}\n"
+            after += f"{owner}: syntax {shared}\n{command}\n"
+        base = self.commit_makefile(before)
+        head = self.commit_makefile(after)
+        changes = MODULE.scoped_make_changes(self.repository, base, head)
+        self.assertEqual({shared, *owners}, changes)
+        output = self.repository / ".git" / "scope"
+        for event in ("pull_request", "push"):
+            output.write_text("")
+            MODULE.select_platform_scope(self.repository, {
+                "ADDP_CI_PR_BASE": base, "ADDP_CI_BEFORE": base, "ADDP_CI_HEAD": head,
+                "GITHUB_OUTPUT": str(output), "ADDP_CI_EVENT": event,
+            })
+            fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            self.assertTrue({*owners, "test-online-registration-unit"} <= set(fields["online_targets"].split()))
+        self.assertTrue(MODULE.make_targets_read_changes(self.repository, ("test-online-runner",), changes))
+        self.assertFalse(MODULE.make_targets_read_changes(self.repository, ("build-images",), changes))
+        for unsafe in (after.replace("syntax " + shared, "syntax", 1),
+                       after.replace(tests, tests + " scripts/test/extra_test.py"),
+                       after + "build-images: " + shared + "\n", after + "export FLAGS=1\n"):
+            self.assertFalse(MODULE.scoped_make_changes(self.repository, base, self.commit_makefile(unsafe)))
 
     def test_extracted_readme_check_changes_only_its_make_targets(self):
         makefile = self.repository / "Makefile"
@@ -103,19 +293,12 @@ class ChangedGateTest(unittest.TestCase):
             "test-business-readme:\n" + assertion + "\n" + owner + " test-business-readme",
         )
 
-        def commit(source):
-            makefile.write_text(source)
-            subprocess.run(["git", "add", "Makefile"], cwd=self.repository, check=True)
-            subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
-                            "commit", "-qm", "document assertion"], cwd=self.repository, check=True)
-            return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
-
-        base = commit(before)
-        changed = MODULE.scoped_make_changes(self.repository, base, commit(after))
+        base = self.commit_makefile(before)
+        changed = MODULE.scoped_make_changes(self.repository, base, self.commit_makefile(after))
         self.assertEqual({"test-business-config", "test-business-readme"}, changed)
         self.assertFalse(MODULE.make_targets_read_changes(self.repository, ("test-common-spark-federation",), changed))
-        self.assertFalse(MODULE.scoped_make_changes(self.repository, base, commit(after + "SHELL := /bin/bash\n")))
-        self.assertFalse(MODULE.scoped_make_changes(self.repository, base, commit(after.replace("-kingbase", "-oracle"))))
+        self.assertFalse(MODULE.scoped_make_changes(self.repository, base, self.commit_makefile(after + "SHELL := /bin/bash\n")))
+        self.assertFalse(MODULE.scoped_make_changes(self.repository, base, self.commit_makefile(after.replace("-kingbase", "-oracle"))))
 
     def test_go_and_cdc_jobs_use_independent_inputs(self):
         def outputs(path, *, remove=False):
@@ -152,6 +335,26 @@ class ChangedGateTest(unittest.TestCase):
         self.assertEqual(["go=true", "cdc=false"], outputs("monolith/cmd/server/testdata/fixture.json"))
         self.assertEqual(["go=true", "cdc=false"], outputs("monolith/cmd/server/main.go"))
 
+    def test_main_pr_runtime_evidence_only_covers_the_named_runtime(self):
+        output = self.repository / ".git" / "selection"
+        base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+        for name in ("ai-workflow", "math-workflow"):
+            path = self.repository / "engines" / name / "test.py"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("fixture")
+        subprocess.run(["git", "add", "engines"], cwd=self.repository, check=True)
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                        "commit", "-qm", "runtime changes"], cwd=self.repository, check=True)
+        for event in ("push", "schedule"):
+            output.write_text("")
+            MODULE.select_runtime_jobs(self.repository, {
+                "ADDP_CI_EVENT": event, "ADDP_CI_HEAD": "HEAD", "ADDP_CI_BEFORE": base,
+                "GITHUB_OUTPUT": str(output), "ADDP_CI_SCHEDULE_BASE": base,
+                "GITHUB_REF": "refs/heads/main", "ADDP_CI_PR_ai_workflow": "verified",
+            })
+            selected = {line.split("=")[0] for line in output.read_text().splitlines() if line.endswith("=true")}
+            self.assertEqual({"math_workflow"} if event == "push" else {"ai_workflow", "math_workflow"}, selected)
+
     def test_schedule_go_push_cannot_cover_jvm_or_first_run(self):
         output = self.repository / "selection.txt"
         env = {"ADDP_CI_EVENT": "schedule", "ADDP_CI_HEAD": "HEAD", "ADDP_CI_PUSH_go": "source",
@@ -165,7 +368,19 @@ class ChangedGateTest(unittest.TestCase):
         MODULE.select_go_workspace(self.repository, env | {"ADDP_CI_SCHEDULE_BASE": before})
         self.assertEqual(output.read_text().splitlines(), ["go=true", "cdc=true", "go=false", "cdc=true"])
 
+        push = env | {"ADDP_CI_EVENT": "push", "ADDP_CI_BEFORE": before, "GITHUB_REF": "refs/heads/main",
+                      "ADDP_CI_PR_cdc": "pr-cdc"}
+        for change, expected in (({}, ["go=true", "cdc=false"]),
+                                 ({"GITHUB_REF": "refs/heads/topic"}, ["go=true", "cdc=true"]),
+                                 ({"ADDP_CI_BEFORE": ""}, ["go=true", "cdc=true"])):
+            MODULE.select_go_workspace(self.repository, push | change)
+            self.assertEqual(output.read_text().splitlines()[-2:], expected)
+
     def test_python_runtime_inputs_and_full_events(self):
+        python_jobs = {"ai_workflow", "geopython_workflow", "math_workflow", "pointcloud_workflow", "model3d_workflow",
+                       "document_workflow", "jupyter", "spark_workflow"}
+        all_jobs = python_jobs | {"raster_mosaic_runtime", "supermap_workflow"}
+
         def selected(paths, event="push", *, based_schedule=False):
             base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
             for name in paths:
@@ -182,7 +397,10 @@ class ChangedGateTest(unittest.TestCase):
                     "GITHUB_OUTPUT": str(output),
                     "ADDP_CI_SCHEDULE_BASE": base if based_schedule else "",
                 })
-                return {line.split("=")[0] for line in output.read_text().splitlines() if line.endswith("=true")}
+                records = [line.split("=", 1) for line in output.read_text().splitlines()]
+                self.assertCountEqual(all_jobs, [key for key, _ in records])
+                self.assertTrue(all(value in ("true", "false") for _, value in records))
+                return {key for key, value in records if value == "true"}
 
         self.assertEqual(set(), selected(["common/engine/plugins/geoserver/plugin.go",
                                           "common-frontend/basic/src/i18n/en.json",
@@ -190,7 +408,7 @@ class ChangedGateTest(unittest.TestCase):
         self.assertEqual({"model3d_workflow", "document_workflow", "jupyter"}, selected([
             "common/format/plugins/fbx/testdata/composition-cases.json", "scripts/dev/jupyter-env.sh",
             "business/fixtures/manager/addp_online_preview_fixture.pptx"]))
-        self.assertEqual({"pointcloud_workflow", "geopython_workflow", "raster_mosaic_runtime"},
+        self.assertEqual({"ai_workflow", "pointcloud_workflow", "geopython_workflow", "raster_mosaic_runtime"},
                          selected(["scripts/dev/lifecycle-lock.sh"]))
         for path in ("manager/backend/cmd/app/main.go", "manager/backend/cmd/server/main.go",
                      "manager/raster-mosaic-runtime/runtime/auth.py", "manager/backend/internal/service/raster_mosaic_tile_service.go",
@@ -211,10 +429,14 @@ class ChangedGateTest(unittest.TestCase):
         self.assertEqual({"supermap_workflow"}, selected(["scripts/test/supermap-sgm-probe.py"], "schedule", based_schedule=True))
         self.assertEqual({"geopython_workflow"}, selected(["engines/geopython-workflow/operators/netcdf.py"]))
         self.assertEqual(set(), selected(["common/format/plugins/netcdf/plugin.go"]))
-        python_jobs = {"geopython_workflow", "math_workflow", "pointcloud_workflow", "model3d_workflow",
-                       "document_workflow", "jupyter", "spark_workflow"}
+        self.assertEqual({"ai_workflow"}, selected(["scripts/dev/ai-workflow.sh"]))
+        self.assertEqual({"ai_workflow"}, selected(["engines/ai-workflow/segmentation.py"]))
+        self.assertEqual({"ai_workflow"}, selected(["engines/ai-workflow/requirements.txt"], "schedule", based_schedule=True))
         self.assertEqual(python_jobs, selected(["common-python/pyproject.toml"]))
-        all_jobs = python_jobs | {"raster_mosaic_runtime", "supermap_workflow"}
+        for job in sorted(all_jobs):
+            root = "manager" if job == "raster_mosaic_runtime" else "engines"
+            with self.subTest(single_runtime=job):
+                self.assertEqual({job}, selected([f"{root}/{job.replace('_', '-')}/src/fixture.py"]))
         self.assertEqual(all_jobs, selected([], "schedule"))
         self.assertEqual(all_jobs, selected([], "workflow_dispatch"))
         with self.assertRaises(MODULE.MODULE_GATE.ModuleGateError):
@@ -238,6 +460,22 @@ class ChangedGateTest(unittest.TestCase):
                 self.assertTrue(expected)
                 self.assertEqual(expected, MODULE.affected_modules(self.repository, paths + [source], frontend=True))
 
+    def test_reviewed_guides_do_not_select_database_owners_by_directory(self):
+        projects = ["AGENTS.md", "docs/projects/hunan-bigdata/AGENTS.md", "docs/projects/guoneng/AGENTS.md"]
+        self.assertTrue(MODULE.documentation_only(projects))
+        for extra in ("docs/projects/other/AGENTS.md", "scripts/AGENTS.md", "security/backend/policy.go"):
+            self.assertFalse(MODULE.documentation_only(projects + [extra]))
+        guides = ["security/CLAUDE.md", "system/CLAUDE.md", "transfer/CLAUDE.md",
+                  "docs/spec/testing/evidence/security.md", "docs/spec/testing/evidence/transfer.md"]
+        snapshot = {"modules": ["transfer", "security", "system"], "declarations": {}}
+        def owners(paths):
+            return MODULE.affected_modules(self.repository, paths, release_selection=True, release_inputs=snapshot)
+        self.assertEqual([], owners(guides))
+        self.assertEqual(["security"], owners(guides + ["security/backend/policy.go"]))
+        self.assertEqual(["transfer"], owners(["transfer/fixtures/CLAUDE.md"]))
+        snapshot["declarations"]["scripts/test/transfer-export-gate.sh"] = (None, ["transfer/CLAUDE.md"])
+        self.assertEqual(["transfer"], owners(guides))
+
     def test_documentation_scope_accepts_the_three_report_samples_and_rejects_mixed_changes(self):
         samples = (
             ["docs/plan/栅格算子体系后续专题.md", "docs/spec/testing/scenarios/D8水文分析.md"],
@@ -248,6 +486,9 @@ class ChangedGateTest(unittest.TestCase):
             self.assertTrue(MODULE.documentation_only(files))
         self.assertTrue(MODULE.documentation_only(["AGENTS.md"]))
         self.assertTrue(MODULE.documentation_only(["system/CLAUDE.md"]))
+        self.assertTrue(MODULE.documentation_only(["AGENTS.md", "scripts/CLAUDE.md", "CLAUDE.md", "manager/CLAUDE.md"]))
+        for other in ("scripts/ci/CLAUDE.md", "scripts/README.md", "scripts/dev/start.sh", "scripts/CLAUDE.md.py"):
+            self.assertFalse(MODULE.documentation_only(["scripts/CLAUDE.md", other]))
         self.assertTrue(MODULE.documentation_only(["common/CLAUDE.md", "common/README.md"]))
         self.assertFalse(MODULE.documentation_only(["common/format/README.md"]))
         self.assertTrue(MODULE.documentation_only(["common-frontend/docs/components/资源定位与树组件.md"]))
@@ -262,6 +503,18 @@ class ChangedGateTest(unittest.TestCase):
                 self.assertFalse(MODULE.documentation_only(samples[0] + [path]))
                 self.assertFalse(MODULE.documentation_only(["AGENTS.md", path]))
         self.assertFalse(MODULE.documentation_only([]))
+
+    def test_platform_report_exports_only_use_standalone_documentation_checks(self):
+        report = "docs/ppt/一体化平台建设思路"
+        files = ["docs/README.md", report + "（七章完整思维导图）.xmind",
+                 *(f"{report}.{ext}" for ext in ("md", "docx", "html", "pptx"))]
+        self.assertTrue(MODULE.documentation_only(files))
+        for path in files:
+            self.assertTrue(MODULE.documentation_only([path]))
+            self.assertFalse(MODULE.documentation_only([path], standalone=False))
+        for other in ("docs/ppt/fixture.docx", report + ".js", "scripts/build/compile.sh",
+                      "common/format/type.go", ".github/workflows/platform-ci.yml"):
+            self.assertFalse(MODULE.documentation_only([*files, other]))
 
     def test_workflow_design_docs_keep_code_and_unreviewed_contracts_out_of_t0(self):
         docs = [
@@ -281,6 +534,29 @@ class ChangedGateTest(unittest.TestCase):
                       "docs/spec/builtin-formats/GeoPackage.md", "common/format/external/table.go"):
             with self.subTest(path=other):
                 self.assertFalse(MODULE.documentation_only([*docs, other]))
+
+    def test_template_guide_does_not_select_orchestration_or_quality_by_directory(self):
+        guide = "orchestrator/docs/参数化模板说明.md"
+        docs = [guide, "docs/plan/停车场院离线模型验证.md", "docs/plan/地膜拆除整治离线变化验证.md"]
+        self.assertTrue(MODULE.documentation_only(docs))
+        snapshot = {"modules": ["orchestrator", "quality", "sample"], "declarations": {}}
+
+        def owners(paths, frontend=False):
+            return MODULE.affected_modules(self.repository, paths, frontend=frontend,
+                                           release_selection=not frontend, release_inputs=snapshot)
+
+        for frontend in (True, False):
+            self.assertEqual([], owners(docs, frontend))
+            self.assertEqual(["sample"], owners(docs + ["sample/backend/service.go"], frontend))
+        for path in ("orchestrator/docs/数据库架构.md", "orchestrator/docs/docs.go",
+                     "orchestrator/backend/internal/migration/reference.sql"):
+            self.assertFalse(MODULE.documentation_only(docs + [path]))
+            self.assertEqual(["orchestrator", "quality"], owners(docs + [path]))
+        self.assertFalse(MODULE.documentation_only(docs + [".github/workflows/platform-ci.yml"]))
+        self.assertEqual(["orchestrator", "quality"], owners(docs + ["orchestrator/frontend/src/App.vue"], True))
+        snapshot["declarations"]["scripts/test/sample-postgres-gate.sh"] = (None, [guide])
+        self.assertEqual(["sample"], owners(docs))
+        self.assertNotIn(guide, MODULE.backend_gate_exclusions(("orchestrator/docs/",)))
 
     def test_registered_business_readme_runs_only_the_documentation_gate(self):
         def git(*args):
@@ -477,13 +753,208 @@ class ChangedGateTest(unittest.TestCase):
         self.assertEqual(checks[0].splitlines()[1:6], [
             "        id: selector-gate",
             "        if: steps.changed-whitespace.outputs.platform_checks == 'selector'",
+            "        env:",
+            "          SELECTOR_SUITE: ${{ steps.changed-whitespace.outputs.selector_suite }}",
             "        run: |",
-            "          make test-frontend-ci-registration test-online-registration-unit test-t2-ci-registration",
-            "          python3 scripts/test/module-gate_test.py",
         ])
+        command = checks[0].split("        run: |\n", 1)[1]
+        stub = 'make() { echo "make $*"; }\npython3() { echo "python3 $*"; }\n'
+        full = ["make test-frontend-ci-registration test-online-registration-unit test-t2-ci-registration",
+                "python3 scripts/test/module-gate_test.py"]
+        frontend = ["make test-frontend-ci-registration"]
+        shared = frontend + [
+            "python3 scripts/ci/check-online-ci-registration.py --repository .",
+            "python3 -m unittest scripts.ci.check-online-ci-registration_test.ExecutionRunnerCIRegistrationTest "
+            "scripts.ci.check-t2-ci-registration_test.SparkT2FrontendSelectionRegistrationTest "
+            "scripts.test.module-gate_test.ModuleGateTest.test_go_ci_jobs_use_independent_canonical_go_only_owner_gates "
+            "scripts.test.module-gate_test.ModuleGateTest.test_connect_cdc_uses_registered_inputs_for_pr_and_main_push "
+            "scripts.test.module-gate_test.ModuleGateTest.test_platform_optional_jobs_use_upstream_selection_before_starting_services",
+        ]
+        owners = [
+            "python3 -m unittest scripts.ci.check-t2-ci-registration_test.CommonPostgresExecutionSelectionTest."
+            "test_capacity_snapshot_inputs_select_the_existing_common_t2_owner "
+            "scripts.ci.check-t2-ci-registration_test.SystemCleanupPostgresRunnerTest."
+            "test_real_registration_and_automatic_owner_selection_cover_cleanup "
+            "scripts.test.manager-postgres-gate_test.ManagerPostgresGateTest.test_real_manager_build_inputs_select_the_canonical_gate",
+        ]
+        for suite, expected in (("module-test", frontend), ("change-test", frontend), ("selector-tests", frontend),
+                                ("frontend-registration", frontend),
+                                ("module-source", shared + ["python3 scripts/ci/check-t2-ci-registration.py --repository ."]),
+                                ("change-source", shared + owners),
+                                ("online", ["make test-frontend-ci-registration test-online-registration-unit"]),
+                                ("all", full), ("", full), ("unknown", full)):
+            with self.subTest(suite=suite):
+                env = {**os.environ, "SELECTOR_SUITE": suite}
+                result = subprocess.run(["bash", "-e", "-c", stub + command], env=env, check=True,
+                                        text=True, capture_output=True)
+                self.assertEqual(expected, result.stdout.splitlines())
+                failed = subprocess.run(["bash", "-e", "-c", "make() { return 17; }\npython3() { return 17; }\n" + command],
+                                        env=env, capture_output=True)
+                self.assertEqual(failed.returncode, 17)
+                if suite in {"module-source", "change-source"}:
+                    # A failing consumer must not be masked by the next successful command.
+                    reject = 'make() { :; }\npython3() { if [[ "$1" == -m ]]; then return 23; fi; }\n'
+                    result = subprocess.run(["bash", "-e", "-c", reject + command], env=env, capture_output=True)
+                    self.assertEqual(result.returncode, 23)
         self.assertNotIn("continue-on-error:", checks[0])
         self.assertIn("SELECTOR: ${{ steps.selector-gate.outcome }}", job)
         self.assertIn("selector) result=$SELECTOR ;;", job)
+
+    def test_selector_suite_requires_an_exclusive_diff(self):
+        def git(*args):
+            return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                                            *args], cwd=self.repository, text=True).strip()
+
+        module = "scripts/ci/select-module-gate_test.py"
+        change = "scripts/test/changed-gate_test.py"
+        online = "scripts/ci/check-online-ci-registration.py"
+        frontend = "scripts/ci/check-frontend-ci-registration_test.py"
+        spec = "docs/spec/testing/CI与交付规范.md"
+        output = self.repository / ".git" / "selection"
+        for names, expected in (
+            ((module,), "module-test"), ((change, spec), "change-test"),
+            ((online, "scripts/ci/check-online-ci-registration_test.py", spec), "online"),
+            ((frontend, spec), "frontend-registration"), ((frontend, module, change), "frontend-registration"),
+            ((frontend, online), "all"), ((frontend, "sample/backend/service.go"), None),
+            ((module, change), "selector-tests"), ((online, module), "all"), ((module, "sample/backend/service.go"), None),
+        ):
+            base = git("rev-parse", "HEAD")
+            for name in names:
+                path = self.repository / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(f"# {base}\n")
+            git("add", ".")
+            git("commit", "-qm", "inputs")
+            for kind in ("pull_request", "push", "schedule"):
+                with self.subTest(names=names, event=kind):
+                    output.write_text("")
+                    MODULE.select_platform_scope(self.repository, {
+                        "ADDP_CI_HEAD": "HEAD", "ADDP_CI_EVENT": kind, "ADDP_CI_PR_BASE": base,
+                        "ADDP_CI_BEFORE": base, "GITHUB_REF": "refs/pull/1/head", "GITHUB_OUTPUT": str(output),
+                    })
+                    fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                    suite = expected if kind != "schedule" else None
+                    self.assertEqual(fields.get("selector_suite"), suite)
+                    self.assertEqual(fields["platform_checks"], "selector" if suite else "full")
+
+    def test_image_evidence_preflight_requires_unchanged_shared_selector(self):
+        def commit(name, source):
+            path = self.repository / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(source)
+            subprocess.run(["git", "add", name], cwd=self.repository, check=True)
+            subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                            "commit", "-qm", name], cwd=self.repository, check=True)
+            return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+
+        image = "scripts/ci/select-image-services.py"
+        source = (SCRIPT.parents[2] / image).read_text()
+        base = commit(image, source)
+        commit("scripts/ci/select-image-services_test.py", "# proof tests")
+        commit("docs/spec/testing/CI与交付规范.md", "# Evidence")
+        evidence = source.replace('names = [*RUNTIME_SUITES,', 'names = [*RUNTIME_SUITES, "extra-job",', 1)
+        cases = [
+            (commit(image, evidence), True),
+            (commit(image, evidence.replace("return registrations", "return []", 1)), False),
+            (commit(image, evidence.replace("if args.image_control_scope:", "if not args.image_control_scope:")), False),
+            (commit(image, evidence + "\nsyntax error !"), False),
+        ]
+        commit(image, evidence)
+        cases.append((commit("sample/backend/service.go", "package sample\n"), False))
+        output = self.repository / ".git" / "selection"
+        for head, eligible in cases:
+            for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
+                with self.subTest(event=event, head=head):
+                    output.write_text("")
+                    MODULE.select_platform_scope(self.repository, dict(
+                        ADDP_CI_EVENT=event, ADDP_CI_PR_BASE=base, ADDP_CI_BEFORE=base,
+                        ADDP_CI_HEAD=head, GITHUB_OUTPUT=str(output)))
+                    fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                    self.assertEqual(fields["platform_checks"], "full")
+                    expected = eligible and event in {"pull_request", "push"}
+                    self.assertEqual(fields.get("selector_suite"), "image-evidence" if expected else None)
+
+    def test_format_documentation_only_skips_reviewed_non_consumers(self):
+        base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+        output = self.repository / ".git" / "scope"
+        env = dict(ADDP_CI_PR_BASE=base, ADDP_CI_BEFORE=base, ADDP_CI_HEAD="HEAD", GITHUB_OUTPUT=str(output))
+        ci = ["scripts/test/prepare-platform-sources.py",
+              "scripts/ci/check-build-registration.py", "docs/spec/testing/CI与交付规范.md"]
+        for extra, skip in (([], True), (["system/backend/cmd/online-test-fixture/main.go"], True),
+                            (["common/client/catalog.go"], False), (["common/go.mod"], False),
+                            (["common/format/builtin/registry.go"], False), (["Makefile"], False),
+                            (["docs/spec/builtin-formats/a.md"], False), (["unknown"], False)):
+            for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
+                with self.subTest(extra=extra, event=event), patch.object(
+                        MODULE, "changed_files_between", return_value=ci + extra):
+                    output.write_text("")
+                    MODULE.select_platform_scope(self.repository, env | {"ADDP_CI_EVENT": event})
+                    fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                    self.assertEqual(fields["platform_checks"], "full")
+                    expected = skip and event in ("pull_request", "push")
+                    self.assertEqual(fields.get("format_docs"), "unaffected" if expected else None)
+
+    def test_format_documentation_keeps_workflow_setup_changes(self):
+        path = ".github/workflows/platform-ci.yml"
+        target = self.repository / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        source = (SCRIPT.parents[2] / path).read_text()
+
+        def commit(content):
+            target.write_text(content)
+            subprocess.run(["git", "add", path], cwd=self.repository, check=True)
+            subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                            "commit", "-qm", "workflow"], cwd=self.repository, check=True)
+            return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+
+        base = commit(source)
+        output = self.repository / ".git" / "scope"
+        for old, new, expected in (
+            ("Fetch historical sources for platform checks", "Prepare historical objects", "unaffected"),
+            ("go-version-file: common/go.mod", "go-version-file: other/go.mod", None),
+            ("make test-platform-checks", "make test-platform-checks -n", None),
+        ):
+            output.write_text("")
+            MODULE.select_platform_scope(self.repository, dict(
+                ADDP_CI_EVENT="push", ADDP_CI_BEFORE=base, ADDP_CI_HEAD=commit(source.replace(old, new)),
+                GITHUB_OUTPUT=str(output)))
+            fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            self.assertEqual(fields.get("format_docs"), expected)
+
+    def test_full_platform_scopes_only_online_for_reviewed_ci_inputs(self):
+        base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+        output = self.repository / ".git" / "scope"
+        env = {"ADDP_CI_PR_BASE": base, "ADDP_CI_BEFORE": base, "ADDP_CI_HEAD": "HEAD",
+               "GITHUB_OUTPUT": str(output)}
+        shared = [".github/workflows/platform-ci.yml", "docs/spec/testing/CI与交付规范.md",
+                  "scripts/ci/check-online-ci-registration_test.py"]
+        build = shared + ["scripts/ci/check-build-registration.py", "scripts/ci/check-build-registration_test.py",
+                          "scripts/test/changed-gate.py", "scripts/test/changed-gate_test.py",
+                          "scripts/test/prepare-platform-sources.py"]
+        online = shared + ["scripts/ci/check-online-ci-registration.py"]
+        owners = {"test-online-registration-unit", "test-online-dispatcher-unit", "test-redis-core-online-runner",
+                  "test-notebook-storage-online-runner", "test-workflow-runtime-health-online-runner"}
+        consumers = {"test-execution-retention-online-runner", "test-execution-events-pagination-runner",
+                     "test-catalog-browser-local-runner", "test-sql-pool-online-runner", "test-highgo-online-runner",
+                     "test-raster-image-export-online-runner", "test-manager-sgm-local-runner",
+                     "test-quality-online-runner"}
+        for paths, expected in (
+            (build, owners), (build + ["scripts/test/redis-core-http-online_test.py"], owners),
+            (build + ["scripts/test/pinned_identity.py"], owners | {"test-infra-object-online-runner"}),
+            (build + ["scripts/test/infra-object-storage-online_test.py"], owners | {"test-infra-object-online-runner"}),
+            (build + ["scripts/test/pinned_identity.py", "system/backend/main.go"], set()),
+            (online, owners | consumers), ([], set()),
+            (online + ["Makefile"], set()), (build + ["scripts/test/online-gate.py"], set()),
+            (build + ["common/execution/events.go"], set()), (online + ["unregistered"], set()),
+        ):
+            for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
+                with self.subTest(paths=paths, event=event), patch.object(MODULE, "changed_files_between", return_value=paths):
+                    output.write_text("")
+                    MODULE.select_platform_scope(self.repository, env | {"ADDP_CI_EVENT": event})
+                    fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                    self.assertEqual((fields["scope"], fields["platform_checks"]), ("full", "full"))
+                    self.assertEqual(set(fields.get("online_targets", "").split()),
+                                     expected if event in ("pull_request", "push") else set())
 
     def test_go_package_tests_keep_workspace_but_only_preflight_platform(self):
         def git(*args):
@@ -510,6 +981,183 @@ class ChangedGateTest(unittest.TestCase):
         output.write_text("")
         MODULE.select_platform_scope(self.repository, env | {"ADDP_CI_EVENT": "workflow_dispatch"})
         self.assertIn("platform_checks=full", output.read_text())
+
+    def test_online_contracts_preserve_shared_inputs_and_independent_jobs(self):
+        def git(*args):
+            return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                                            *args], cwd=self.repository, text=True).strip()
+
+        def commit(files):
+            for name, body in files.items():
+                path = self.repository / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(body)
+            git("add", ".")
+            git("commit", "-qm", "sample")
+            return git("rev-parse", "HEAD")
+
+        source = "engines/geopython-workflow/operators/raster_compute.py"
+        tests = "engines/geopython-workflow/test_raster_compute.py"
+        fixture = "system/backend/cmd/online-test-fixture/main.go"
+        runner = "scripts/test/iceberg-table-read-online.py"
+        unit = "scripts/test/iceberg-table-read-online_test.py"
+        doc = "docs/plan/Iceberg接入验收清单.md"
+        code = "def _focal_moments(x): return x\n"
+        focal = "def _focal_kernel_sum(x): return x+1\ndef _focal_moments(x): return _focal_kernel_sum(x)\n"
+        roles = ('var icebergApplicantPermissions = []string{\n\t"meta.read",\n}\n'
+                 'var icebergReviewerPermissions = []string{\n\t"security.review",\n}\n'
+                 'var roles = [][]string{icebergApplicantPermissions, icebergReviewerPermissions}\n')
+        revised = roles.replace('"meta.read",', '"meta.read", "develop.task.execute",')
+        base = commit({source: code, tests: "def test_focal(): assert True\n", fixture: roles, runner: "pass\n", unit: "pass\n", doc: "# A\n"})
+        iceberg = {fixture: revised, runner: "x = 1\n", unit: "assert True\n", doc: "# B\n"}
+        raster = {source: focal, tests: "def test_focal(): pass\n"}
+        out = self.repository / ".git" / "scope"
+        for changes, expected in (
+            (iceberg, "iceberg"), (raster, "focal"), (iceberg | raster, "both"),
+            ({fixture: revised + "func shared() {}\n"}, ""),
+            ({fixture: revised.replace('"meta.read"', 'external')}, ""),
+            ({fixture: revised + "var other = icebergReviewerPermissions\n"}, ""),
+            ({source: focal.replace("moments(x)", "moments(x, y)")}, ""),
+            ({source: focal + "def shared(x): return _focal_kernel_sum(x)\n"}, ""),
+            (iceberg | {tests: "def shared(): pass\n"}, ""),
+            (iceberg | {"unknown.py": "pass\n"}, ""),
+        ):
+            head = commit(changes)
+            events = ["pull_request", "push"]
+            if expected == "both":
+                events.extend(["schedule", "workflow_dispatch", "push-no-base"])
+            for event in events:
+                with self.subTest(head=head, event=event):
+                    out.write_text("")
+                    MODULE.select_platform_scope(self.repository, {
+                        "ADDP_CI_EVENT": event.split("-")[0], "ADDP_CI_HEAD": head,
+                        "ADDP_CI_BEFORE": base if event != "push-no-base" else "0" * 40,
+                        "ADDP_CI_PR_BASE": base, "GITHUB_OUTPUT": str(out),
+                    })
+                    values = dict(line.split("=", 1) for line in out.read_text().splitlines())
+                    suite = expected if event in {"pull_request", "push"} else ""
+                    self.assertEqual(values["scope"], "full")
+                    self.assertEqual(values["platform_checks"], "online-contracts" if suite else "full")
+                    self.assertEqual(values.get("online_suite", ""), suite)
+            git("checkout", "-q", "--detach", base)
+
+    def test_online_contracts_execute_only_selected_targets_and_propagate_failures(self):
+        workflow = (SCRIPT.parents[2] / ".github/workflows/platform-ci.yml").read_text()
+        step = workflow.split("        id: online-contracts-gate\n", 1)[1].split("      - name:", 1)[0]
+        command = step.split("        run: |\n", 1)[1]
+        stub = 'python3() { echo "$@"; return "$PY_CODE"; }\n'
+        stub += 'make() { echo "$@"; return "$MAKE_CODE"; }\ngo() { echo "$@"; return "$GO_CODE"; }\n'
+        for suite in ("iceberg", "focal", "both", "", "unknown"):
+            for py_code, make_code, go_code in ((0, 0, 0), (16, 0, 0), (0, 17, 0), (0, 0, 19)):
+                with self.subTest(suite=suite, py=py_code, make=make_code, go=go_code):
+                    result = subprocess.run(["bash", "-e", "-c", stub + command], cwd=SCRIPT.parents[2],
+                                            env={**os.environ, "SUITE": suite, "PY_CODE": str(py_code),
+                                                 "MAKE_CODE": str(make_code),
+                                                 "GO_CODE": str(go_code)}, text=True, capture_output=True)
+                    if suite in ("", "unknown"):
+                        self.assertEqual((result.returncode, result.stdout), (1, ""))
+                        continue
+                    self.assertEqual(result.returncode, py_code or make_code or go_code, result.stderr)
+                    lines = result.stdout.splitlines()
+                    self.assertEqual(lines[0], "scripts/ci/check-online-ci-registration.py --repository .")
+                    if py_code:
+                        self.assertEqual(len(lines), 1)
+                        continue
+                    self.assertEqual("circle-weighted-persistence-online_test.py" in result.stdout, suite != "iceberg")
+                    self.assertNotIn("percentiles", result.stdout)
+                    targets = lines[1 if suite == "iceberg" else 2].split()
+                    self.assertNotIn("test-online-registration-unit", targets)
+                    self.assertIn("test-online-dispatcher-unit", targets)
+                    self.assertEqual("test-iceberg-online-runner" in targets, suite != "focal")
+                    self.assertEqual("test-raster-lineage-observer-unit" in targets, suite != "iceberg")
+                    self.assertEqual("test-raster-focal-weighted-stddev-preparation" in targets, suite != "iceberg")
+                    self.assertEqual("test ./cmd/online-test-fixture" in result.stdout, not make_code)
+
+    def test_redis_browser_contract_runs_real_consumers_and_stops_on_failure(self):
+        root = SCRIPT.parents[2]
+        workflow = (root / ".github/workflows/platform-ci.yml").read_text()
+        step = workflow.split("        id: online-contracts-gate\n", 1)[1].split("      - name:", 1)[0]
+        command = step.split("        run: |\n", 1)[1]
+        tests = next(line.strip()[1:] for line in (root / "Makefile").read_text().splitlines()
+                     if line.startswith("\t@python3 -m unittest scripts/test/redis-consumer-flow-online_test.py"))
+        expected = [
+            "python3 scripts/ci/check-online-ci-registration.py --repository .",
+            "node --check console/frontend/e2e/online/redis-consumer-flow.spec.js",
+            tests, "make test-online-dispatcher-unit",
+        ]
+        stub = 'call() { echo "$@"; if [[ "$1 $2" == "$FAIL" ]]; then return 17; fi; }\n'
+        stub += ''.join(f'{exe}() {{ call {exe} "$@"; }}\n' for exe in ("python3", "node", "make", "go"))
+        for count in range(len(expected) + 1):
+            fail = " ".join(expected[count - 1].split()[:2]) if count else ""
+            result = subprocess.run(["bash", "-e", "-c", stub + command], cwd=root, text=True,
+                                    env={**os.environ, "SUITE": "redis", "FAIL": fail}, capture_output=True)
+            self.assertEqual(result.returncode, 17 if fail else 0, result.stderr)
+            self.assertEqual(result.stdout.splitlines(), expected[:count or None])
+
+    def test_histogram_scope_keeps_shared_inputs_and_unproven_changes_full(self):
+        def git(*args):
+            return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                                            *args], cwd=self.repository, text=True).strip()
+
+        source = "engines/geopython-workflow/operators/raster_compute.py"
+        tests = "engines/geopython-workflow/test_raster_compute.py"
+        doc = "docs/spec/workflow/栅格算子契约.md"
+        original = "def raster_histogram(source, bins=256):\n    return bins\n"
+        revised = "def _histogram_edges(n):\n    return n+1\n" + original.replace("return bins", "return _histogram_edges(bins)")
+        unit = "def test_stats():\n    assert True\n"
+
+        def commit(code, cases, text, extra=False):
+            files = {source: code, tests: cases, doc: text}
+            if extra:
+                files["common-python/shared.py"] = "pass\n"
+            for name, body in files.items():
+                path = self.repository / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(body)
+                git("add", name)
+            git("commit", "-qm", "sample")
+            return git("rev-parse", "HEAD")
+
+        base = commit(original, unit, "# Raster\n")
+        output = self.repository / ".git" / "scope"
+        for code, cases, extra, expected in (
+            (revised, unit + "    assert raster_histogram(2)\n", False, "raster-histogram"),
+            (revised + "def stats(): return _histogram_edges(2)\n", unit, False, "full"),
+            (revised + "def shared(): pass\n", unit, False, "full"),
+            (revised.replace("bins=256", "bins=64"), unit, False, "full"),
+            (revised, unit + "def source_plan(): pass\n", False, "full"),
+            (revised, unit, True, "full"),
+            ("def broken(", unit, False, "full"),
+            (original, unit, False, "full"),
+        ):
+            head = commit(code, cases, "# Results\n", extra)
+            for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
+                with self.subTest(head=head, event=event):
+                    output.write_text("")
+                    MODULE.select_platform_scope(self.repository, {
+                        "ADDP_CI_EVENT": event, "ADDP_CI_HEAD": head, "ADDP_CI_BEFORE": base,
+                        "ADDP_CI_PR_BASE": base, "GITHUB_OUTPUT": str(output),
+                    })
+                    scope = expected if event in {"pull_request", "push"} else "full"
+                    self.assertIn("platform_checks=" + scope, output.read_text().splitlines())
+            git("checkout", "-q", "--detach", base)
+
+    def test_pool_checks_keep_schema_ownership_and_propagate_failure_without_swagger(self):
+        workflow = (SCRIPT.parents[2] / ".github/workflows/platform-ci.yml").read_text()
+        backend = workflow.split("        id: backend-gate\n", 1)[1].split("      - name:", 1)[0]
+        self.assertIn("platform_checks == 'common-pool'", backend.splitlines()[0])
+        command = backend.split("        run: |\n", 1)[1]
+        stub = 'rg() { :; }\nbash() { echo "$*"; }\nmake() { echo "$*"; return "$CODE"; }\n'
+        owners = "test-engine-plugin-registration test-execution-fixtures test-projection-store-ownership"
+        for module in ("common-pool", "gateway", "system"):
+            for code in (0, 17):
+                with self.subTest(module=module, code=code):
+                    result = subprocess.run(["bash", "-e", "-c", stub + command], capture_output=True,
+                                            env={**os.environ, "MODULE": module, "CODE": str(code)}, text=True)
+                    self.assertEqual(result.returncode, code)
+                    routes = ["scripts/swagger/check-route-coverage.sh system"] if module == "system" and not code else []
+                    self.assertEqual(result.stdout.splitlines(), ["rg", owners, *routes])
+        self.assertIn("common-pool) result=$BACKEND ;;", workflow)
 
     def test_backend_platform_checks_require_one_area_and_valid_documentation(self):
         def git(*args):
@@ -540,6 +1188,10 @@ class ChangedGateTest(unittest.TestCase):
               "system/backend/internal/service/module_registry_configuration_test.go",
               "system/backend/internal/service/module_registry_watch.go",
               "system/backend/internal/service/module_registry_watch_test.go"), "system"),
+            (("common/engine/plugin/pool_manager.go",), "common-pool"),
+            (("common/engine/plugin/pool_manager.go", "common/engine/plugin/pool_manager_test.go"), "common-pool"),
+            (("common/engine/plugin/pool_manager.go", "common/engine/plugin/shared_sql_pool_config.go"), "full"),
+            (("common/engine/plugin/pool_manager.go", "common/go.mod"), "full"),
             (("gateway/internal/module_discovery.go", "gateway/internal/module_renewal_test.go",
               "gateway/internal/proxy/proxy.go"), "gateway"),
             (("gateway/internal/module_discovery.go", "gateway/internal/middleware/auth.go"), "full"),
@@ -556,6 +1208,9 @@ class ChangedGateTest(unittest.TestCase):
               "engines/geopython-workflow/operators/raster_compute.py"), "full"),
             (("engines/geopython-workflow/test_online_plan_curvature_fixture.py", "common-python/pyproject.toml"), "full"),
             (("business/scripts/online-raster-profile-curvature-fixture.py", "business/scripts/start.sh"), "full"),
+            (("engines/spark-workflow/spark_dependencies.py",), "preflight"),
+            (("engines/spark-workflow/spark_dependencies.py", "common-python/pyproject.toml"), "full"),
+            (("engines/spark-workflow/spark_dependencies.py", "scripts/test/common-spark-table-gate.sh"), "full"),
             ((registry, queue), "full"),
             ((registry, "system/backend/internal/api/router.go"), "full"),
             ((queue, "orchestrator/backend/internal/service/execution_migration.go"), "full"),
@@ -603,6 +1258,12 @@ class ChangedGateTest(unittest.TestCase):
         env = {"ADDP_CI_PR_BASE": base, "ADDP_CI_BEFORE": base, "ADDP_CI_HEAD": "HEAD", "GITHUB_OUTPUT": str(output)}
         for files, expected in (
             (("manager/frontend/e2e/netcdf-preview.spec.js",
+              "manager/frontend/src/stores/explorer.js", "manager/frontend/src/views/DataExplorer.vue",
+              "manager/frontend/tests/explorer/revealLocator.test.js",
+              "manager/docs/数据预览与资源树实现规范.md"), "frontend\nmanager_labels=false"),
+            (("common-frontend/basic/src/components/ImagePreview.vue",
+              "common-frontend/basic/src/components/previews/OfficePreview.vue",
+              "common-frontend/map/src/components/GeoJsonPreview.vue",
               "manager/frontend/src/components/explorer/NetCDFGlobePreview.vue"), "frontend\nmanager_labels=false"),
             (("manager/docs/数据预览与资源树实现规范.md", "manager/frontend/src/i18n/en.json",
               "manager/frontend/tests/explorer/netcdfGlobe.test.js"), "frontend\nmanager_labels=true"),
@@ -625,6 +1286,7 @@ class ChangedGateTest(unittest.TestCase):
                     "system/frontend/e2e/engine-data-authorization.e2e.js"]
         self.assertTrue(MODULE.frontend_platform_only(approval))
         for name in ("console/frontend/e2e/online/compose-public-origin.spec.js",
+                     "manager/frontend/src/stores/other.js", "common-frontend/basic/src/components/previews/loader.js",
                      "console/frontend/e2e/catalog-domain-overview.spec.js",
                      "manager/frontend/e2e/geometry-preview-support.js", "manager/frontend/tests/previewGeometryWire.test.js",
                      "common-frontend/basic/src/utils/executionFailure.mjs", "common-frontend/basic/src/i18n/en.json",
@@ -662,7 +1324,10 @@ class ChangedGateTest(unittest.TestCase):
         base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
         document = self.repository / "AGENTS.md"
         document.write_text("# 协作约定\n\n[标准入口](Makefile)\n", encoding="utf-8")
-        subprocess.run(["git", "add", "AGENTS.md"], cwd=self.repository, check=True)
+        guide = self.repository / "scripts/CLAUDE.md"
+        guide.parent.mkdir(exist_ok=True)
+        guide.write_text("[协作约定](../AGENTS.md#协作约定)\n")
+        subprocess.run(["git", "add", "AGENTS.md", "scripts/CLAUDE.md"], cwd=self.repository, check=True)
         subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "instructions"],
                        cwd=self.repository, check=True)
 
@@ -778,6 +1443,32 @@ class ChangedGateTest(unittest.TestCase):
                     self.assertEqual(expected, result.stdout if name == "images" else output.read_text())
 
         check_selection(merged, "documentation", "run=false\n", "\n")
+        # Reproduce the PR checkout. The event base is stale and absent in the
+        # shallow clone. Depth one must fail rather than imply an empty diff.
+        with tempfile.TemporaryDirectory() as directory:
+            for depth in (1, 2):
+                shallow = Path(directory) / str(depth)
+                git("clone", "-q", "-c", "advice.detachedHead=false", "--depth", str(depth), "--no-tags", self.repository.as_uri(), str(shallow))
+                output.write_text("")
+                result = subprocess.run(commands["platform"], cwd=shallow, env=environment,
+                                        text=True, capture_output=True)
+                if depth == 1:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("expected two parents", result.stderr)
+                    self.assertEqual(output.read_text(), "")
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(f"base={actual}", output.read_text().splitlines())
+                    self.assertIn("platform_checks=documentation", output.read_text().splitlines())
+                    # test-platform-review also needs the recorded SHA:path,
+                    # which can predate both parents of the tested merge.
+                    source = f"{stale}:common/source.go"
+                    self.assertNotEqual(0, subprocess.run(
+                        ["git", "show", source], cwd=shallow, capture_output=True,
+                    ).returncode)
+                    git("-C", str(shallow), "fetch", "-q", "--unshallow", "origin", merged)
+                    self.assertEqual(merged, git("-C", str(shallow), "rev-parse", "HEAD"))
+                    self.assertEqual("package common", git("-C", str(shallow), "show", source))
         git("switch", "-q", "pr")
         git("mv", "common/source.go", "docs/plan/previous-input.md")
         git("commit", "-qm", "rename a shared input")
@@ -1254,6 +1945,20 @@ class ChangedGateTest(unittest.TestCase):
                     self.repository, paths + ["sample/src/example.go"], frontend=frontend,
                 ))
 
+    def test_plan_reads_all_gate_inputs_once_and_refreshes_untracked_changes(self):
+        gate = self.repository / "scripts/test/other-input-gate.sh"
+        gate.parent.mkdir(parents=True)
+        gate.write_text("# ADDP_T2_INPUT_FILES=sample/query.sql\n")
+        paths = ["sample/query.sql"]
+        with patch.object(MODULE.MODULE_GATE, "repository_files", wraps=MODULE.MODULE_GATE.repository_files) as scan:
+            commands = [step.command for step in MODULE.plan_changed(self.repository, paths)]
+        scan.assert_called_once()
+        self.assertIn(("make", "test-other-frontend"), commands)
+        self.assertIn(("make", "test-sample-frontend"), commands)
+        gate.unlink()
+        self.assertNotIn(("make", "test-other-frontend"),
+                         [step.command for step in MODULE.plan_changed(self.repository, paths)])
+
     def test_changed_files_between_uses_merge_base_range(self) -> None:
         base = subprocess.run(
             ["git", "rev-parse", "HEAD"],
@@ -1262,6 +1967,7 @@ class ChangedGateTest(unittest.TestCase):
             capture_output=True,
             text=True,
         ).stdout.strip()
+        self.assertEqual([], MODULE.changed_files_between(self.repository, base, "HEAD"))
         (self.repository / "sample/new.go").write_text("package sample\n", encoding="utf-8")
         subprocess.run(["git", "add", "."], cwd=self.repository, check=True)
         subprocess.run(
@@ -1273,6 +1979,11 @@ class ChangedGateTest(unittest.TestCase):
             ["sample/new.go"],
             MODULE.changed_files_between(self.repository, base, "HEAD"),
         )
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+        with patch.object(MODULE, "git_paths", wraps=MODULE.git_paths) as diff:
+            MODULE.changed_files_between(self.repository, base, head).clear()
+            self.assertEqual(["sample/new.go"], MODULE.changed_files_between(self.repository, base, head))
+        diff.assert_called_once()
 
     def test_changed_files_include_tracked_and_untracked_worktree_changes(self) -> None:
         (self.repository / "sample/backend/go.mod").write_text("changed\n", encoding="utf-8")

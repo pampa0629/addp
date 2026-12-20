@@ -4,7 +4,11 @@ import os
 import re
 from pathlib import Path
 import shutil
+import socket
+import socketserver
+import struct
 import subprocess
+import threading
 import unittest
 
 SUPPORT = import_module('scripts.test.online-hosted-opengauss-gate_test')
@@ -140,9 +144,20 @@ class HostedContinuousGateTest(unittest.TestCase):
         self.assertIn('export ADDP_ONLINE_CDC_CONNECT_ID', SCRIPT.read_text())
         self.assertIn('playwright install --with-deps chromium', trace)
 
+    def test_kafka_topic_case_starts_manager_without_browser_or_broker_matrix(self):
+        result = self.gate(ADDP_ONLINE_CONTINUOUS_CASE='kafka-topic-grants')
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        trace = self.host.trace.read_text()
+        for step in ('start:-manager', 'start:-monitor', 'engine-register:continuous-kafka.json',
+                     'make:test-online ONLINE_SUITE=transfer-continuous-events', 'continuous-fixture:verify-clean',
+                     'application-stop', 'continuous-fixture:stop', 'infra-down'):
+            self.assertIn(step, trace)
+        self.assertNotIn('playwright install', trace)
+        self.assertFalse(self.host.secrets.exists())
+
     def test_mysql_worker_fixture_uses_owned_postgres_mapping(self):
         setup = SCRIPT.read_text().split('export ADDP_ONLINE_SCAN_POSTGRES_ID\n', 1)[1].split(
-            'if [[ "$continuous_case" != full ]]', 1)[0]
+            '\nfi\n', 1)[0] + '\nfi\n'
         for mapping in ('127.0.0.1:24017', ''):
             with self.subTest(mapping=mapping):
                 result = subprocess.run(['bash', '-euc', """
@@ -187,6 +202,39 @@ docker() {
                          'GITHUB_SHA': source, 'ADDP_ONLINE_ARTIFACT_DIR': str(self.host.artifacts)},
                     capture_output=True, text=True, timeout=10)
                 self.assertEqual(result.returncode, int(bool(altered)), result.stdout + result.stderr)
+
+    def test_compose_registry_recovers_from_reset_before_build(self):
+        script = SCRIPT.read_text()
+        probe = script[script.index('\n', script.index('  run_logged docker run -d --name addp-cdc-image-registry')):
+                       script.index('  services=(system-backend')]
+        requests = []
+
+        class Registry(socketserver.StreamRequestHandler):
+            def handle(self):
+                requests.append(self.rfile.readline().split()[:2])
+                while self.rfile.readline().strip():
+                    pass
+                if len(requests) == 1:
+                    self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
+                    self.rfile.close()
+                    self.connection.close()
+                    return
+                self.wfile.write(b'HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}')
+
+        with socketserver.TCPServer(('127.0.0.1', 0), Registry) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                local = probe.replace('127.0.0.1:5001', f'127.0.0.1:{server.server_address[1]}')
+                result = subprocess.run(['bash', '-euc', local + '\necho ready'],
+                                        env={'PATH': os.environ['PATH'], 'NO_PROXY': '*', 'HOME': str(self.host.root)},
+                                        capture_output=True, text=True, timeout=10)
+            finally:
+                server.shutdown()
+                thread.join()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(requests, [[b'GET', b'/v2/']] * 2)
+        self.assertEqual(result.stdout.strip(), 'ready')
 
     def test_compose_publishes_selected_routes_before_dependent_services(self):
         script = SCRIPT.read_text()

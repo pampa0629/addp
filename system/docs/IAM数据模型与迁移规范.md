@@ -409,6 +409,8 @@ System 启动顺序固定为：
 
 `POST /runtime/meta_collection_checks` 只接受 Meta Runtime 的独立机器 Permission `system.meta_collection.execute`，核验 PG basic 冻结计划、当前引擎版本和可用性、Common execution／lease 与取消意图。租户定时任务不依赖创建人当前角色；只支持 Meta 人员手动和自身定时触发，编排入口本期拒绝。所有路径相对 `/api/v1/system`。不签发数据 Grant，不取消 Security 或源读取执行边界。
 
+Meta Worker 每次调用采集检查前都要核对 `addp-meta` 服务身份、租户和采集权限。令牌失效时的只读复核和单次提交规则见[登录认证统一要求](../../docs/spec/addp登录认证的统一要求.md)。
+
 旧审批退出及 Meta 启动迁移的持久约束统一见[Meta 逐任务采集批准退役](#meta-逐任务采集批准退役)，不在管理端章节重复维护迁移规则。
 
 标准定向验证为 `make test-system-iam-postgres SYSTEM_IAM_POSTGRES_TEST_ARGS="--package engineaccess --test meta-collection"` 与 `--package migration --test meta-collection`；默认门禁同样发现。固定 `152392de2` 的 PG basic 功能 Hosted T4 已验证手动重复、配置更新、自身定时、连接探测、在途取消及失败清理，见[后续功能证据](../../docs/spec/testing/evidence/数据保护与执行血缘历史证据.md#pg-后续功能闭环与完整负载缺口2026-11-12-归档复核)。它仍拒绝 deep；不外推创建人失权后的调度生命周期、其他引擎或当前源码完整 T4，旧审批验收不可替代。

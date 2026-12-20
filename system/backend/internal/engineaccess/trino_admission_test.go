@@ -145,6 +145,10 @@ func TestTrinoSourceAuthority(t *testing.T) {
 		}
 		scope = append(scope, iam.ExecutionEngineAccessScope{EngineID: int64(engine.ID), Effects: []string{"read"}})
 	}
+	// The approved endpoint stays at connection version 1 after a capability refresh.
+	if err := db.Table("system.engines").Where("id = ? AND tenant_id = ?", 21, tenant.ID).UpdateColumn("version", 2).Error; err != nil {
+		t.Fatal(err)
+	}
 	withdraw, err := roles.CreateRole(ctx, iam.CreateTenantRoleInput{
 		TenantID: tenant.ID, RoleKey: "custom.trino_fixture_withdraw", Name: "Withdraw the isolated source Grant",
 		PermissionKeys: []string{systemAuthorization.PermissionSystemEngineAccessGrantRevoke}, ActorPrincipalID: admin.ID,
@@ -265,7 +269,7 @@ func TestTrinoSourceAuthority(t *testing.T) {
 	}
 	caps := models.JSONString(raw)
 	target := models.EngineRuntimeDescriptor{
-		ID: 21, Version: 1, Name: engines[3].Name, EngineType: "trino", Capabilities: &caps,
+		ID: 21, Version: 2, ConnectionVersion: 1, Name: engines[3].Name, EngineType: "trino", Capabilities: &caps,
 		LifecycleState: "active", ConnectionStatus: "online",
 		RuntimeEndpoint: &models.EngineRuntimeEndpoint{Protocol: "https", Host: "127.0.0.1", Port: 8443},
 	}
@@ -328,7 +332,7 @@ func TestTrinoSourceAuthority(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Validate() != nil ||
-			request.EngineID != "21" || request.EngineVersion != "1" ||
+			request.EngineID != "21" || request.EngineVersion != "2" ||
 			!reflect.DeepEqual(request.ReadSet, expectedReads) || !reflect.DeepEqual(request.TrinoSources, expectedSources) ||
 			!reflect.DeepEqual(request.SourceVersions, map[string]string{"11": "2", "12": "3", "13": "4"}) {
 			t.Error("expected exact Trino source bound paths and versions")

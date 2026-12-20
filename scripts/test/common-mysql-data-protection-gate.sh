@@ -341,6 +341,9 @@ if [ "$test_group" = platform-execution ]; then
     (cd "$ROOT_DIR/common" && ADDP_TEST_MYSQL_COMMON_EXECUTION=1 GOWORK=off go test -p 1 ./schema ./execution \
         -run '^(TestPlatformMySQLExecutionLifecycle|TestExecutionRetentionAssessmentAgainstMySQL|TestCleanupScanReceiptAgainstMySQL)$' -count=1 -timeout=90s -v) | tee "$WORK_DIR/platform-execution.log"
     grep -q '^--- PASS: TestPlatformMySQLExecutionLifecycle ' "$WORK_DIR/platform-execution.log"
+    for outcome in {claim,renew,complete}_{rolled_back,committed}; do
+        grep -Fq -- "--- PASS: TestPlatformMySQLExecutionLifecycle/worker_commit_recovery/$outcome " "$WORK_DIR/platform-execution.log"
+    done
     grep -q '^--- PASS: TestCleanupScanReceiptAgainstMySQL ' "$WORK_DIR/platform-execution.log"
     grep -q '^--- PASS: TestExecutionRetentionAssessmentAgainstMySQL ' "$WORK_DIR/platform-execution.log"
     (cd "$ROOT_DIR/system/backend" && GOWORK=off go build -o "$WORK_DIR/system-server" ./cmd/server)
@@ -549,8 +552,9 @@ SQL
     (cd "$ROOT_DIR/meta/backend" && ADDP_TEST_META_MYSQL_CATALOG=1 GOWORK=off go test ./internal/scanruntime \
         -run '^TestMySQLScanCatalog$' -count=1 -timeout=90s -v) | tee "$WORK_DIR/meta-catalog.log"
     grep -q '^--- PASS: TestMySQLScanCatalog ' "$WORK_DIR/meta-catalog.log"
-    (cd "$ROOT_DIR/meta/backend" && ADDP_INFRA_DATABASE_PROVIDER=mysql ADDP_MYSQL_HOST=127.0.0.1 ADDP_MYSQL_PORT="$mysql_port" ADDP_TEST_LINEAGE_CONCURRENCY=1 GOWORK=off go test ./internal/service -run '^TestLineageProjectionConcurrency$' -count=1 -timeout=60s -v) | tee "$WORK_DIR/lineage-concurrency.log"
+    (cd "$ROOT_DIR/meta/backend" && ADDP_INFRA_DATABASE_PROVIDER=mysql ADDP_MYSQL_HOST=127.0.0.1 ADDP_MYSQL_PORT="$mysql_port" ADDP_TEST_LINEAGE_CONCURRENCY=1 ADDP_TEST_CATALOG_FEED=1 GOWORK=off go test ./internal/service -run '^Test(LineageProjectionConcurrency|CatalogFeedConcurrentAppend)$' -count=1 -timeout=60s -v) | tee "$WORK_DIR/lineage-concurrency.log"
     grep -q '^--- PASS: TestLineageProjectionConcurrency ' "$WORK_DIR/lineage-concurrency.log"
+    grep -q '^--- PASS: TestCatalogFeedConcurrentAppend ' "$WORK_DIR/lineage-concurrency.log"
     (cd "$ROOT_DIR/system/backend" && ADDP_INFRA_DATABASE_PROVIDER=mysql ADDP_MYSQL_HOST=127.0.0.1 ADDP_MYSQL_PORT="$mysql_port" ADDP_TEST_HEARTBEAT_RETENTION=1 GOWORK=off go test ./internal/service -run '^TestSystemRuntimeHeartbeatRetention$' -count=1 -v) | tee "$WORK_DIR/retention.log"
     grep -q '^--- PASS: TestSystemRuntimeHeartbeatRetention ' "$WORK_DIR/retention.log"
     mysql_admin <<'SQL'

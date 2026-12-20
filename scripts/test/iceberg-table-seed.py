@@ -25,12 +25,27 @@ try:
         spark.sql("INSERT INTO lake.science.observations VALUES ('after-expiration')")
         spark.sql("CREATE TABLE lake.science.replacement (station STRING) USING iceberg TBLPROPERTIES ('format-version'='2')")
         spark.sql("INSERT INTO lake.science.replacement VALUES ('new-table-only')")
+    elif sys.argv[1:] == ["fields-initial"]:
+        spark.sql("CREATE TABLE lake.science.contacts (phone STRING, telephone STRING) USING iceberg TBLPROPERTIES ('format-version'='2')")
+        spark.sql("INSERT INTO lake.science.contacts VALUES ('13812345678', '13987654321')")
+    elif sys.argv[1:] == ["fields-rename"]:
+        spark.sql("ALTER TABLE lake.science.contacts RENAME COLUMN phone TO mobile")
+    elif sys.argv[1:] == ["fields-recreate"]:
+        spark.sql("ALTER TABLE lake.science.contacts DROP COLUMN mobile")
+        spark.sql("ALTER TABLE lake.science.contacts ADD COLUMN mobile STRING FIRST")
+        # A non-null replacement proves masking, which old files alone cannot show.
+        spark.sql("INSERT OVERWRITE lake.science.contacts VALUES ('13711112222', '13987654321')")
+    elif sys.argv[1:] == ["fields-swap"]:
+        for old, new in (("mobile", "staging"), ("telephone", "mobile"), ("staging", "telephone")):
+            spark.sql(f"ALTER TABLE lake.science.contacts RENAME COLUMN {old} TO {new}")
     elif sys.argv[1:] in (["namespace-future"], ["root-future"]):
         if sys.argv[1] == "namespace-future":
             spark.sql("CREATE NAMESPACE lake.science.nested")
             spark.sql("CREATE NAMESPACE lake.outside")
-            samples = {"science.later": "direct-new", "science.nested.observations": "nested-only",
-                       "outside.observations": "outside-only"}
+            # A second page must exist when the recursive Grant is withdrawn.
+            spark.sql("CREATE TABLE lake.science.nested.observations (station STRING) USING iceberg TBLPROPERTIES ('format-version'='2')")
+            spark.sql("INSERT INTO lake.science.nested.observations SELECT concat('nested-', lpad(cast(id AS STRING), 2, '0')) FROM range(1, 22, 1, 1)")
+            samples = {"science.later": "direct-new", "outside.observations": "outside-only"}
         else:
             samples = {"outside.later": "engine-new"}
         for name, station in samples.items():

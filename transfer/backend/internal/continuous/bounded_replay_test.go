@@ -117,7 +117,7 @@ func TestBoundedReplayRunnerRejectsRangeOutsideRetentionBeforeTargetCreation(t *
 }
 
 func replayTestPlan() *planner.ContinuousPlan {
-	return &planner.ContinuousPlan{
+	return &planner.ContinuousPlan{CheckTopicRead: func(context.Context) error { return nil },
 		Source: planner.ContinuousSourcePlan{SourceIdentity: "addp://engine/30/path/orders.events?type=topic", PollBatchSize: 100},
 		Target: planner.ContinuousTargetPlan{
 			Fields: []datatype.FieldInfo{{Name: "id", Type: datatype.FieldTypeInt}}, Keys: []string{"id"},

@@ -4,11 +4,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/url"
 	"path"
 	"reflect"
 	"strings"
@@ -20,12 +21,13 @@ import (
 	"github.com/addp/common/engine/plugin"
 	"github.com/addp/common/engine/plugins/objectstore"
 	"github.com/addp/common/execution"
-	"github.com/addp/common/inference"
 	commonmodels "github.com/addp/common/models"
 	"github.com/addp/common/resourcetree"
+	"github.com/addp/manager/internal/engineaccess"
 	"github.com/addp/manager/internal/models"
 	protection "github.com/addp/manager/internal/protection"
 	"github.com/addp/manager/internal/repository"
+	"github.com/addp/manager/internal/segmentation"
 	"github.com/google/uuid"
 	"github.com/minio/minio-go/v7"
 )
@@ -77,20 +79,10 @@ func (s *ImageSegmentationTaskService) normalize(ctx context.Context, task *mode
 		strings.Contains(name, "\\") || strings.ToLower(path.Ext(name)) != ".geojson" || name == ".geojson" {
 		return fmt.Errorf("%w: source_locator, target_parent_locator, target_name and text are required", commonapi.ErrBadRequest)
 	}
-	source, item, err := s.image.metadata.resolveStorageDataItem(ctx, sourceURI, &task.TenantID)
-	if err != nil {
-		return err
+	source, err := s.resolveSource(ctx, task.TenantID, sourceURI, false)
+	if errors.Is(err, ErrSegmentImageUnsupported) {
+		return fmt.Errorf("%w: expected a scanned single MinIO GeoTIFF", commonapi.ErrBadRequest)
 	}
-	if source.EngineType != "minio" || source.Descriptor.Format != "tiff" || source.Descriptor.DataType != "media" ||
-		(source.Descriptor.Layout != "single" && !(len(source.Descriptor.Refs) == 1 && source.Descriptor.Refs[0].Primary && source.Descriptor.Refs[0].Required && source.Descriptor.Refs[0].Path == source.StorageRef)) {
-		return fmt.Errorf("%w: expected a single MinIO GeoTIFF", commonapi.ErrBadRequest)
-	}
-	sourcePath, _, err := streamStorageRefPath(source.EngineType, source.EngineID, source.StorageRef)
-	if err != nil {
-		return err
-	}
-	composition, err := authorizationfacts.NewScannedFileCompositionBoundary("tiff", string(source.Descriptor.Layout),
-		[]authorizationfacts.FileCompositionRef{{Target: sourcePath, Role: "image", Primary: true, Required: true}})
 	if err != nil {
 		return err
 	}
@@ -117,9 +109,7 @@ func (s *ImageSegmentationTaskService) normalize(ctx context.Context, task *mode
 		return ErrSegmentBinding
 	}
 	cfg := execution.ImageSegmentationConfig{
-		Source: execution.ImageSegmentationSource{
-			Locator: source.locator, EngineID: source.EngineID, EngineVersion: source.engine.Version, ItemID: item.ID, ItemFingerprint: source.ItemFingerprint, Composition: *composition,
-		},
+		Source: *source,
 		Target: execution.ImageSegmentationTarget{
 			Locator: loc.ToURI(), EngineID: target.ID, EngineVersion: target.Version, Path: targetPath,
 		},
@@ -136,9 +126,97 @@ func (s *ImageSegmentationTaskService) normalize(ctx context.Context, task *mode
 	return json.Unmarshal(raw, &task.Config)
 }
 
-func (s *ImageSegmentationTaskService) Execute(ctx context.Context, taskID, tenant uint, trigger, source string, parent *string) (string, error) {
+func parseSegmentSource(raw string) (*resourcetree.ResourceLocator, error) {
+	loc, err := resourcetree.ParseURI(raw)
+	if err != nil || loc.Type != resourcetree.TypeObject || loc.EngineID == 0 || loc.NodeID != nil || len(loc.Path) < 2 {
+		return nil, ErrSegmentImageUnsupported
+	}
+	u, _ := url.Parse(raw)
+	query, err := url.ParseQuery(u.RawQuery)
+	if err != nil || u.Host != "engine" || u.User != nil || strings.Contains(raw, "#") || strings.Contains(u.EscapedPath(), "//") || strings.HasSuffix(u.Path, "/") ||
+		len(query["type"]) != 1 || len(query["item_id"]) > 1 || (query.Has("item_id") && loc.ItemID == nil) {
+		return nil, ErrSegmentImageUnsupported
+	}
+	for key := range query {
+		if key != "type" && key != "item_id" {
+			return nil, ErrSegmentImageUnsupported
+		}
+	}
+	for _, part := range loc.Path {
+		if part == "." || part == ".." || strings.ContainsAny(part, "/\\\x00") {
+			return nil, ErrSegmentImageUnsupported
+		}
+	}
+	return loc, nil
+}
+
+// resolveSource binds a locator to the current tenant's scanned object.
+// An explicit item ID must match the path and never falls back to path lookup.
+func (s *ImageSegmentationTaskService) resolveSource(ctx context.Context, tenant uint, raw string, allowPath bool) (*execution.ImageSegmentationSource, error) {
+	loc, err := parseSegmentSource(raw)
+	if err != nil || (!allowPath && loc.ItemID == nil) {
+		return nil, ErrSegmentImageUnsupported
+	}
+	meta := s.image.metadata
+	resource, err := meta.getResourceForTenant(ctx, loc.EngineID, &tenant)
+	if err != nil {
+		if errors.Is(err, ErrEngineAccessDenied) {
+			return nil, commonapi.ErrForbidden
+		}
+		return nil, engineaccess.ErrUnavailable
+	}
+	if resource.ID != loc.EngineID || resource.EngineType != "minio" || resource.IsBuiltin || !storageCanRead(resource) || resource.Version <= 0 {
+		return nil, ErrSegmentImageUnsupported
+	}
+	if meta.metaClient == nil {
+		return nil, engineaccess.ErrUnavailable
+	}
+	var item *commonmodels.MetaItem
+	if loc.ItemID == nil {
+		item, err = meta.metaClient.GetItemSnapshot(ctx, tenant, loc.EngineID, 0, loc.FullName())
+		if err == nil {
+			loc.ItemID = &item.ID
+		}
+	} else {
+		item, err = meta.metaClient.GetItemByIDForTenant(ctx, tenant, *loc.ItemID)
+	}
+	if err != nil {
+		code, _ := client.TenantAPIStatusCode(err)
+		if errors.Is(err, commonapi.ErrNotFound) || code == http.StatusNotFound {
+			return nil, ErrSegmentImageUnsupported
+		}
+		return nil, engineaccess.ErrUnavailable
+	}
+	source, _, err := storageDataItemFromMeta(loc, resource, item, tenant)
+	if err != nil || source.Descriptor.Format != "tiff" || !isSingleSegmentImage(source) {
+		return nil, ErrSegmentImageUnsupported
+	}
+	sourcePath, _, err := streamStorageRefPath(source.EngineType, source.EngineID, source.StorageRef)
+	if err != nil {
+		return nil, ErrSegmentImageUnsupported
+	}
+	composition, err := authorizationfacts.NewScannedFileCompositionBoundary("tiff", string(source.Descriptor.Layout),
+		[]authorizationfacts.FileCompositionRef{{Target: sourcePath, Role: "image", Primary: true, Required: true}})
+	if err != nil {
+		return nil, ErrSegmentImageUnsupported
+	}
+	return &execution.ImageSegmentationSource{Locator: source.locator, EngineID: source.EngineID, EngineVersion: resource.Version, ItemID: item.ID, ItemFingerprint: source.ItemFingerprint, Composition: *composition}, nil
+}
+
+func (s *ImageSegmentationTaskService) Execute(ctx context.Context, taskID, tenant uint, trigger, source string, parent *string, sourceLocator string) (string, error) {
 	if trigger != execution.TriggerTypeManual {
 		return "", fmt.Errorf("%w: image segmentation only supports manual execution", commonapi.ErrBadRequest)
+	}
+	var override *execution.ImageSegmentationSource
+	if sourceLocator != "" {
+		if source != execution.ModuleOrchestrator || parent == nil {
+			return "", commonapi.ErrForbidden
+		}
+		var err error
+		override, err = s.resolveSource(ctx, tenant, sourceLocator, true)
+		if err != nil {
+			return "", err
+		}
 	}
 	now := time.Now().UTC()
 	run := &execution.TaskExecution{ExecutionID: uuid.NewString(), TenantID: int(tenant), Module: execution.ModuleManager,
@@ -149,7 +227,7 @@ func (s *ImageSegmentationTaskService) Execute(ctx context.Context, taskID, tena
 			return "", err
 		}
 	}
-	if err := s.repo.Enqueue(ctx, taskID, tenant, run); err != nil {
+	if err := s.repo.Enqueue(ctx, taskID, tenant, run, override); err != nil {
 		switch {
 		case errors.Is(err, commonapi.ErrNotFound):
 			return "", ErrTaskNotFound
@@ -187,8 +265,8 @@ func (s *ImageSegmentationTaskService) generate(ctx context.Context, run *execut
 		if err != nil {
 			return nil, errors.New("System rejected image segmentation resource access")
 		}
-		source, _, err := s.image.metadata.resolveStorageDataItem(ctx, cfg.Source.Locator, &tenant)
-		if err != nil || source.ItemFingerprint != cfg.Source.ItemFingerprint ||
+		source, err := s.resolveSource(ctx, tenant, cfg.Source.Locator, false)
+		if err != nil || !reflect.DeepEqual(*source, cfg.Source) ||
 			protection.RequireUnmanagedDataItem(ctx, s.image.protection, tenant, cfg.Source.ItemFingerprint, time.Now().UTC()) != nil {
 			return nil, errors.New("image segmentation source identity or protection changed")
 		}
@@ -212,28 +290,20 @@ func (s *ImageSegmentationTaskService) generate(ctx context.Context, run *execut
 		return streamEngineCatalogFacts(ctx, factsProvider, plugin.ConnectionInfo(engine.ConnectionInfo), primary, storageRef)
 	}
 	version, err := facts(observed.SourceEngine)
-	if err != nil || version == nil || (version.ETag == "" && version.ModifiedAt.IsZero()) || version.Size <= 0 || version.Size > maxSegmentSourceBytes {
+	if err != nil || version == nil || (version.ETag == "" && version.ModifiedAt.IsZero()) || version.Size <= 0 || version.Size > segmentation.MaxSourceBytes {
 		return nil, errors.New("image segmentation source is missing or exceeds its size limit")
 	}
-	reader, _, _, _, err := s.image.metadata.streamStorageContent(ctx, observed.SourceEngine, storageRef, "", maxSegmentSourceBytes, func() error {
+	reader, _, _, _, err := s.image.metadata.streamStorageContent(ctx, observed.SourceEngine, storageRef, "", segmentation.MaxSourceBytes, func() error {
 		_, err := access()
 		return err
 	})
 	if err != nil {
 		return nil, errors.New("could not open image segmentation source")
 	}
-	sourceBytes, readErr := io.ReadAll(io.LimitReader(reader, maxSegmentSourceBytes+1))
+	sourceBytes, readErr := io.ReadAll(io.LimitReader(reader, segmentation.MaxSourceBytes+1))
 	_ = reader.Close()
 	if readErr != nil || int64(len(sourceBytes)) != version.Size {
 		return nil, errors.New("could not read a complete image segmentation source")
-	}
-	ref, err := readSegmentGeoReference(sourceBytes)
-	if err != nil {
-		return nil, err
-	}
-	pngData, window, err := renderSegmentWindow(bytes.NewReader(sourceBytes), "tiff", nil)
-	if err != nil {
-		return nil, err
 	}
 	checkRevision := func() (*client.ImageSegmentationAccessObservation, error) {
 		current, err := access()
@@ -246,39 +316,15 @@ func (s *ImageSegmentationTaskService) generate(ctx context.Context, run *execut
 		}
 		return current, nil
 	}
-	if _, err := checkRevision(); err != nil {
-		return nil, err
-	}
-	select {
-	case s.image.prepareSlots <- struct{}{}:
-	default:
-		return nil, ErrSegmentBusy
-	}
 	scope := fmt.Sprintf("%x", sha256.Sum256([]byte(run.ExecutionID)))
-	req := inference.SegmentRequest{SchemaVersion: inference.SchemaVersion, TenantID: tenant, ModelProfileID: cfg.ModelProfileID,
-		Action: "prepare", Scope: scope, Image: base64.StdEncoding.EncodeToString(pngData)}
-	prepared, err := s.image.inference.Segment(ctx, req)
-	<-s.image.prepareSlots
-	if err != nil {
-		return nil, ErrSegmentUpstream
-	}
-	req.Image, req.SessionID = "", prepared.SessionID
-	defer func() {
-		releaseCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-		defer stop()
-		req.Action, req.Prompt = "release", nil
-		_, _ = s.image.inference.Segment(releaseCtx, req)
-	}()
-	req.Action, req.Prompt = "prompt", &inference.SegmentPrompt{Text: cfg.Text}
-	result, err := s.image.inference.Segment(ctx, req)
-	if err != nil || prepared.ProfileVersion != result.ProfileVersion || prepared.DeploymentID != result.DeploymentID ||
-		prepared.Width != result.Width || prepared.Height != result.Height {
-		return nil, ErrSegmentUpstream
-	}
-	vectors, count, err := segmentVectors(result.Masks, ref, window, result.Width, result.Height)
+	result, err := s.image.operator.Run(ctx, tenant, cfg.ModelProfileID, scope, cfg.Text, sourceBytes, func() error {
+		_, err := checkRevision()
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
+	vectors := result.GeoJSON
 	current, err := checkRevision()
 	if err != nil {
 		return nil, err
@@ -302,9 +348,9 @@ func (s *ImageSegmentationTaskService) generate(ctx context.Context, run *execut
 	}
 	metadata := commonmodels.JSONMap{"catalog_path": catalogPath, "produced_target": client.MetaScanProducedTarget{
 		EngineID: cfg.Target.EngineID, CatalogPath: catalogPath, Attempt: lease.Attempt,
-	}, "instance_count": count, "model_profile_id": cfg.ModelProfileID, "model_profile_version": result.ProfileVersion,
+	}, "instance_count": result.Count, "model_profile_id": cfg.ModelProfileID, "model_profile_version": result.ProfileVersion,
 		"model_deployment_id": result.DeploymentID, "source_sha256": fmt.Sprintf("%x", sha256.Sum256(sourceBytes)),
-		"source_affine": ref.affine, "source_epsg": ref.epsg, "source_window": window,
+		"source_affine": result.Affine, "source_epsg": result.EPSG, "source_window": result.Window,
 		"model_image_width": result.Width, "model_image_height": result.Height}
 	if err := s.runs.UpdateWithLease(ctx, lease, map[string]any{"metadata": metadata}); err != nil {
 		return metadata, err

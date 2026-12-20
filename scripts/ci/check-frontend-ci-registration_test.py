@@ -47,7 +47,7 @@ class FrontendCIRegistrationTest(unittest.TestCase):
             "      frontend_scope: ${{ steps.selection.outputs.frontend_scope }}\n"
             "  frontend-ci-registration:\n"
             "    needs: platform-build-scope\n"
-            "    if: needs.platform-build-scope.outputs.frontend_scope != 'backend-only'\n"
+            "    if: needs.platform-build-scope.outputs.frontend_scope != 'backend-only' && needs.platform-build-scope.outputs.image_control != 'true'\n"
             "    outputs:\n"
             "      frontend_matrix: ${{ steps.frontends.outputs.matrix }}\n"
             "      frontend_selected: ${{ steps.frontends.outputs.selected }}\n"
@@ -301,6 +301,63 @@ class FrontendCIRegistrationTest(unittest.TestCase):
         self.assertEqual(MODULE.reused_frontends(self.repository, env, selected, {}),
                          {"graph": "graph-link", "manager": "manager-link"})
 
+    def test_system_log_scope_uses_only_one_existing_independent_spec(self):
+        (self.repository / ".gitignore").write_text("__pycache__/\n")
+
+        def commit():
+            subprocess.run(["git", "add", "."], cwd=self.repository, check=True)
+            subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                            "commit", "-qm", "system spec"], cwd=self.repository, check=True)
+            return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+
+        scripts = self.repository / "scripts/test"
+        scripts.mkdir(parents=True)
+        for name in ("changed-gate.py", "module-gate.py"):
+            (scripts / name).write_bytes((SCRIPT.parents[1] / "test" / name).read_bytes())
+        directory = self.repository / "system/frontend/e2e"
+        directory.mkdir(parents=True)
+        (directory.parent / "package.json").write_text(json.dumps({
+            "scripts": {"build": "vite build", "test:e2e": MODULE.BROWSER_LAUNCHER}}))
+        output = self.repository / ".git/matrix"
+        full = {"module": "system", "name": "System", "target": "test-system-frontend", "playwright": True}
+
+        def system(base, head, event="pull_request"):
+            output.write_text("")
+            MODULE.select_frontend_matrix(self.repository, {
+                "ADDP_CI_EVENT": event, "ADDP_CI_HEAD": head, "ADDP_CI_PR_BASE": base,
+                "ADDP_CI_BEFORE": base, "ADDP_CI_SCHEDULE_BASE": base, "GITHUB_OUTPUT": str(output)})
+            entries = json.loads(output.read_text().splitlines()[0].removeprefix("matrix="))["include"]
+            return next(entry for entry in entries if entry["module"] == "system")
+
+        base = commit()
+        for spec in ("module-log-sources.e2e.js", "module-log-pipeline.e2e.js", "module-runtime-logs.e2e.js"):
+            path = directory / spec
+            path.write_text("initial")
+            added = commit()
+            self.assertEqual(system(base, added), full)
+            path.write_text("edited")
+            base = commit()
+            for event in ("pull_request", "push", "schedule"):
+                self.assertEqual(system(added, base, event), {
+                    **full, "name": f"System [{spec}]", "spec": spec,
+                    "target": f"test-system-frontend SYSTEM_FRONTEND_BROWSER_ARGS={spec}"})
+        self.assertEqual(system("", base, "schedule"), full)
+        self.assertEqual(system(added, base, "workflow_dispatch"), full)
+        fixture = directory / "module-query.fixture.js"
+        fixture.write_text("import './module-runtime-logs.e2e.js'")
+        referenced = commit()
+        self.assertEqual(system(added, referenced), full)
+        path.write_text("changed again")
+        self.assertEqual(system(referenced, commit()), full)
+        fixture.unlink()
+        before = commit()
+        path.unlink()
+        self.assertEqual(system(before, commit()), full)
+        path.symlink_to("module-log-sources.e2e.js")
+        self.assertEqual(system(before, commit()), full)
+        path.rename(directory / "module-logs;exit.e2e.js")
+        self.assertEqual(system(before, commit()), full)
+
     def test_main_matrix_reuses_only_proven_deterministic_frontends(self) -> None:
         def git(*args):
             return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
@@ -342,6 +399,7 @@ class FrontendCIRegistrationTest(unittest.TestCase):
             "[command]/usr/bin/git log -1 --format=%H", tested, "node: v24.22.3", "##[group]Run npm ci",
             "##[group]Run make test-graph-frontend", f"ADDP_CI_GATE_RESULT {json.dumps(record)}"))
         selector = MODULE.runpy.run_path(str(SCRIPT.with_name("select-module-gate.py")))
+        selector["FrontendMatrixInputs"] = lambda *args: None
         selector["select_module"] = lambda *args, **kwargs: (True, "shared input")
 
         def select(log=logs, **changes):
@@ -380,30 +438,51 @@ class FrontendCIRegistrationTest(unittest.TestCase):
         jobs[0]["runner_id"] = 0
         self.assertEqual(all_modules, select())
 
-    def test_agent_browser_reuse_requires_install_complete_suite_and_build(self):
+    def test_browser_reuse_requires_install_exact_command_complete_suite_and_build(self):
         (self.repository / ".node-version").write_text("24\n")
-        lock = self.repository / "agent/frontend/package-lock.json"
-        lock.parent.mkdir(parents=True, exist_ok=True)
-        lock.write_text("{}")
         env = {"ADDP_CI_EVENT": "push"}
-        agent = {"name": "Agent", "module": "agent", "target": "test-agent-frontend", "playwright": True}
-        title = "Agent frontend (test, build)"
-        logs = "\n".join(f"2026-12-13T11:44:56Z {line}" for line in (
-            "node: v24.22.3", "##[group]Run npm ci", "##[group]Run npx playwright install --with-deps chromium",
-            "##[group]Run make test-agent-frontend", "Running 45 tests using 1 worker", "  45 passed (2.0m)", "> vite build"))
+        for module, args in (("agent", ""), ("console", ""), ("quality", ""), ("inference", ""), ("manager", ""), ("system", ""),
+                             ("develop", " --config=playwright.config.mjs"),
+                             ("orchestrator", " --grep-invert 'responsive orchestration dialog snapshots'")):
+            lock = self.repository / module / "frontend/package-lock.json"
+            lock.parent.mkdir(parents=True, exist_ok=True)
+            lock.write_text("{}")
+            name = module.capitalize()
+            entry = {"name": name, "module": module, "target": f"test-{module}-frontend", "playwright": True}
+            title = f"{name} frontend (test, build)"
+            logs = "\n".join(f"2026-12-13T11:44:56Z {line}" for line in (
+                "node: v24.22.3", "##[group]Run npm ci", "##[group]Run npx playwright install --with-deps chromium",
+                f"##[group]Run make test-{module}-frontend", "> node ../../scripts/test/frontend-browser-gate.mjs" + args,
+                "Running 45 tests using 1 worker", "  45 passed (2.0m)", "> vite build"))
 
-        def reuse(text):
-            def jobs(repo, environment, workflow, gates):
-                self.assertEqual(set(gates), {title})
-                self.assertEqual(gates[title][2], {"Install Chromium for Agent Playwright tests",
-                                                  "Prepare Agent frontend environment", "Run Agent frontend gate"})
-                yield {"name": title}, {"gate_outcome": "success"}, text, "pr-source"
-            return MODULE.reused_frontends(self.repository, env, [agent], {"same_tree_pr_jobs": jobs})
+            def reuse(text):
+                def jobs(repo, environment, workflow, gates):
+                    self.assertEqual(set(gates), {title})
+                    self.assertEqual(gates[title][2], {f"Install Chromium for {name} Playwright tests",
+                                                      f"Prepare {name} frontend environment", f"Run {name} frontend gate"})
+                    yield {"name": title}, {"gate_outcome": "success"}, text, "pr-source"
+                return MODULE.reused_frontends(self.repository, env, [entry], {"same_tree_pr_jobs": jobs})
 
-        self.assertEqual(reuse(logs), {"agent": "pr-source"})
-        for marker in ("45 passed", "Running 45", "install --with-deps chromium", "vite build", "npm ci"):
-            with self.subTest(marker=marker):
-                self.assertEqual(reuse(logs.replace(marker, "44 passed")), {})
+            with self.subTest(module=module):
+                self.assertEqual(reuse(logs), {module: "pr-source"})
+                for marker in ("45 passed", "Running 45", "install --with-deps chromium", "vite build", "npm ci"):
+                    self.assertEqual(reuse(logs.replace(marker, "44 passed")), {})
+                self.assertEqual(reuse(logs.replace(".mjs", ".mjs --grep subset")), {})
+                self.assertEqual(reuse(logs + "\n" + logs), {})
+                if module == "system":
+                    spec = "module-runtime-logs.e2e.js"
+                    scoped = logs.replace(".mjs", ".mjs " + spec)
+                    self.assertEqual(reuse(scoped), {})
+                    name = f"System [{spec}]"
+                    title = f"{name} frontend (test, build)"
+                    entry.update(name=name, spec=spec, target=f"test-system-frontend SYSTEM_FRONTEND_BROWSER_ARGS={spec}")
+                    scoped = scoped.replace("test-system-frontend", entry["target"])
+                    self.assertEqual(reuse(scoped), {"system": "pr-source"})
+                    self.assertEqual(reuse(logs), {})
+                    self.assertEqual(reuse(scoped.replace(".mjs " + spec, ".mjs module-log-sources.e2e.js")), {})
+                    self.assertEqual(reuse(scoped.replace("logs.e2e", "logsXe2e", 1)), {})
+                lock.unlink()
+                self.assertEqual(reuse(logs), {})
 
     def test_matrix_selection_preserves_shared_inputs_and_blocks_invalid_history(self) -> None:
         def git(*args):
@@ -435,7 +514,12 @@ class FrontendCIRegistrationTest(unittest.TestCase):
         summary = self.repository / "summary"
         environment = {"ADDP_CI_EVENT": "pull_request", "ADDP_CI_HEAD": "HEAD", "ADDP_CI_PR_BASE": base,
                        "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary)}
-        MODULE.select_frontend_matrix(self.repository, environment)
+        with patch.object(subprocess, "run", wraps=subprocess.run) as calls:
+            MODULE.select_frontend_matrix(self.repository, environment)
+        commands = [call.args[0] for call in calls.call_args_list]
+        # The raw paths and module filter share one Git diff for all five entries.
+        self.assertEqual(1, sum(cmd[:2] == ["git", "diff"] for cmd in commands))
+        self.assertEqual(1, sum(cmd[:2] == ["git", "ls-files"] and "go.mod" in cmd for cmd in commands))
         self.assertEqual('matrix={"include":[]}\nselected=false\n', output.read_text())
         self.assertIn("Skipped by path selection: model, ontology, other, quality, sample", summary.read_text())
 
@@ -509,6 +593,21 @@ class FrontendCIRegistrationTest(unittest.TestCase):
             "target": "test-ontology-frontend",
             "playwright": True,
         }]}, json.loads(matrix.removeprefix("matrix=")))
+
+        # Earlier modules discard the Makefile. The actual target must retain it.
+        makefile = self.repository / "Makefile"
+        recipe = "test-quality-frontend:\n\t@bash scripts/test/quality-gate.sh\n"
+        makefile.write_text(makefile.read_text() + recipe)
+        git("add", "Makefile")
+        git("commit", "-qm", "register standalone target")
+        before_recipe = git("rev-parse", "HEAD")
+        makefile.write_text(makefile.read_text().replace("quality-gate.sh", "other-gate.sh"))
+        git("add", "Makefile")
+        git("commit", "-qm", "change one frontend recipe")
+        output.write_text("")
+        MODULE.select_frontend_matrix(self.repository, environment | {"ADDP_CI_PR_BASE": before_recipe})
+        matrix = json.loads(output.read_text().splitlines()[0].removeprefix("matrix="))
+        self.assertEqual(["quality"], [entry["module"] for entry in matrix["include"]])
 
     def test_matrix_uses_frontend_controls_and_preserves_mixed_changes(self) -> None:
         def commit(message):
@@ -588,6 +687,8 @@ class FrontendCIRegistrationTest(unittest.TestCase):
             ("if: needs.frontend-ci-registration.outputs.frontend_selected == 'true'", "if: always()"),
             ("          fetch-depth: 0", "          fetch-depth: 1"),
             ("id: frontends", "id: frontends\n        continue-on-error: true"),
+            ("github.event.before", "github.sha"),
+            ("github.event_name", "'push'"),
             ("needs: frontend-ci-registration", "needs: other"),
             ("run: make ${{ matrix.target }}", "run: true"),
             ("name: Run frontend gate", "name: Run frontend gate\n        if: false"),
@@ -723,7 +824,7 @@ class ConsoleBrowserPreparationTest(unittest.TestCase):
 class IndependentFrontendJobsTest(unittest.TestCase):
     def jobs(self) -> list[str]:
         return [job for job in MODULE.workflow_jobs(SCRIPT.parents[2])
-                if job.startswith(("  frontend-ci-registration:\n", "  platform-build-scope:\n"))]
+                if job.startswith(("  frontend-ci-registration:\n", "  platform-build-scope:\n", "  platform-consistency:\n"))]
 
     def test_real_workflow_registers_independent_frontend_registration(self) -> None:
         self.assertEqual([], MODULE.validate_independent_frontend_jobs(self.jobs()))
@@ -739,10 +840,48 @@ class IndependentFrontendJobsTest(unittest.TestCase):
 
     def test_registration_requires_the_upstream_decision(self) -> None:
         for field in ("frontend_scope: ", "steps.selection.outputs.frontend_scope",
-                      "needs: platform-build-scope", "outputs.frontend_scope != 'backend-only'", "--owner-go-runners"):
+                      "needs: platform-build-scope", "outputs.frontend_scope != 'backend-only'",
+                      "outputs.image_control != 'true'", "--owner-go-runners"):
             with self.subTest(field=field):
                 jobs = [job.replace(field, "missing") for job in self.jobs()]
                 self.assertTrue(MODULE.validate_independent_frontend_jobs(jobs))
+
+    def test_image_only_registration_cannot_be_lost_or_masked(self) -> None:
+        jobs = self.jobs()
+        for old, new in (
+            ("image_control: ${{ steps.image_control.outputs.only }}", "image_control: true"),
+            ("id: image-registration", "id: missing"),
+            ("if: steps.image_control.outputs.only == 'true'", "if: always()"),
+            ("run: make test-frontend-ci-registration", "run: make test-frontend-ci-registration || true"),
+        ):
+            with self.subTest(old=old):
+                changed = [job.replace(old, new) if job.startswith("  platform-") else job for job in jobs]
+                self.assertNotEqual(jobs, changed)
+                self.assertTrue(MODULE.validate_independent_frontend_jobs(changed))
+
+    def test_image_registration_uses_same_range_and_requires_success(self) -> None:
+        scope, platform = (next(job for job in self.jobs() if job.startswith(f"  {name}:"))
+                           for name in ("platform-build-scope", "platform-consistency"))
+
+        def step(job, name):
+            match, = (item for item in job.split("\n      - ") if item.startswith(f"name: {name}\n"))
+            return match.strip()
+
+        selector = step(scope, "Select image-only CI scope")
+        self.assertEqual(selector, step(platform, "Select image-only CI scope"))
+        self.assertIn("run: python3 scripts/ci/select-image-services.py --image-control-scope", selector)
+        require = step(platform, "Require the selected platform checks")
+        self.assertIn("IMAGE_ONLY: ${{ steps.image_control.outputs.only }}", require)
+        self.assertIn("IMAGE_REGISTRATION: ${{ steps.image-registration.outcome }}", require)
+        command = require.split("        run: |\n", 1)[1]
+        for only, outcome, success in (("true", "success", True), ("true", "failure", False),
+                                       ("true", "skipped", False), ("true", "", False),
+                                       ("false", "skipped", True)):
+            with self.subTest(only=only, outcome=outcome):
+                result = subprocess.run(["bash", "-e", "-c", command], capture_output=True,
+                                        env={**os.environ, "CHECKS": "full", "FULL": "success",
+                                             "IMAGE_ONLY": only, "IMAGE_REGISTRATION": outcome})
+                self.assertEqual(result.returncode == 0, success, result.stdout)
 
     def test_rejects_platform_dependencies_and_skips(self) -> None:
         for field in ['needs: platform-consistency', "if: false", 'services: {}',
@@ -756,7 +895,8 @@ class IndependentFrontendJobsTest(unittest.TestCase):
         for replacement in ['run: true', f"if: false\n        run: make {target}",
                             f'run: make {target} || true', 'run: make test-platform']:
             with self.subTest(target=target, replacement=replacement):
-                jobs = [job.replace(f'run: make {target}', replacement) for job in self.jobs()]
+                jobs = [job.replace(f'run: make {target}', replacement)
+                        if job.startswith("  frontend-ci-registration:") else job for job in self.jobs()]
                 self.assertTrue(MODULE.validate_independent_frontend_jobs(jobs))
 
     def test_rejects_missing_or_conditional_summary(self) -> None:

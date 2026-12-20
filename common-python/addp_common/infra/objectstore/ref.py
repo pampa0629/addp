@@ -3,6 +3,9 @@ import re
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 
+AREAS = frozenset({"standard", "manager", "develop", "inference"})
+
+
 @dataclass(frozen=True)
 class Ref:
     area: str
@@ -23,7 +26,7 @@ class Ref:
         if any(re.search(r"%(?![0-9a-fA-F]{2})", part) for part in encoded):
             raise ValueError("invalid object path escape")
         parts = [unquote(part, errors="strict") for part in encoded]
-        if len(parts) < 2 or parts[0] not in {"standard", "manager", "develop"} or any(
+        if len(parts) < 2 or parts[0] not in AREAS or any(
             part in {"", ".", ".."} or any(c in part for c in "/\\\0") for part in parts
         ):
             raise ValueError("invalid platform object path")

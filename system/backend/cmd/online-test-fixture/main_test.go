@@ -1535,7 +1535,19 @@ func TestPlaintextBrowserApproverCredentialsRemainPrivate(t *testing.T) {
 	}
 }
 
+func TestKafkaTopicFixtureSeparatesPreviewAndProvisioning(t *testing.T) {
+	t.Setenv("ADDP_ONLINE_CONTINUOUS_CASE", "kafka-topic-grants")
+	got, err := suitePermissions("transfer-continuous-events")
+	want := []string{"transfer.task.create", "transfer.task.delete", "transfer.task.execute", "transfer.task.read",
+		"transfer.task.update", "meta.catalog.read", "system.execution_authorization.create",
+		"manager.data_item.read", "manager.content.read"}
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("Kafka consumer permissions=%v err=%v", got, err)
+	}
+}
+
 func TestContinuousEventFixtureUsesMinimalTenantPermissions(t *testing.T) {
+	t.Setenv("ADDP_ONLINE_CONTINUOUS_CASE", "full")
 	permissions, err := suitePermissions("transfer-continuous-events")
 	if err != nil || !needsEngineProvisioner("transfer-continuous-events") {
 		t.Fatalf("permissions=%v err=%v", permissions, err)
@@ -1742,14 +1754,9 @@ func TestFTPFixtureSeparatesModelConsumerAndSourceAuthorization(t *testing.T) {
 	if !slices.Equal(suiteSourceInitializerPermissions("ftp-consumer-flow"), wantIssuer) || len(sourceInitializerPermissions) != 11 {
 		t.Fatal("FTP-specific lifecycle permissions must not mutate the shared initializer")
 	}
-	for _, suite := range []string{"security-plaintext-access"} {
+	for _, suite := range []string{"security-plaintext-access", "redis-consumer-flow"} {
 		if !slices.Equal(suiteSourceInitializerPermissions(suite), sourceInitializerPermissions) {
 			t.Fatalf("FTP issuer permissions leaked into %s", suite)
-		}
-	}
-	for _, suite := range []string{"redis-consumer-flow"} {
-		if len(suiteSourceInitializerPermissions(suite)) != 0 {
-			t.Fatalf("FTP unexpectedly created a source initializer for %s", suite)
 		}
 	}
 }
@@ -2405,6 +2412,50 @@ func TestManagerGRIBScanPreparationIsSeparateFromMapConsumer(t *testing.T) {
 		if !slices.Equal(suiteSourceInitializerPermissions("manager-internal-artifact-lineage"), sourceInitializerPermissions) {
 			t.Fatal("GRIB changed another case's initialization", name)
 		}
+	}
+}
+
+func TestIcebergOnlineIdentityFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "identity.env")
+	values := map[string]string{
+		"ADDP_ONLINE_FIXTURE_SOURCE_ACCESS_TOKEN":   "issuer",
+		"ADDP_ONLINE_FIXTURE_SECURITY_ACCESS_TOKEN": "initializer",
+		"ADDP_ONLINE_ICEBERG_APPLICANT_TOKEN":       "applicant",
+		"ADDP_ONLINE_ICEBERG_REVIEWER_TOKEN":        "reviewer",
+	}
+	if err := writeEnvironmentFile(path, values); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0600 {
+		t.Fatal("Iceberg fixture identities must stay private")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, value := range values {
+		if !strings.Contains(string(data), "export "+key+"='"+value+"'\n") {
+			t.Errorf("missing Iceberg fixture identity %s", key)
+		}
+	}
+}
+
+func TestIcebergOnlineIdentityRoleSeparation(t *testing.T) {
+	applicant := []string{
+		"manager.data_item.read", "meta.catalog.read", "security.protection_access_request.create",
+		"develop.task.read", "develop.task.execute", "develop.data_read.execute", "system.execution_authorization.create",
+	}
+	reviewer := []string{
+		"security.enrollment.create", "security.enrollment.read", "security.enrollment.update",
+		"security.finding.read", "security.finding.update", "security.assessment.update",
+		"security.protection_access_request.update", "security.protection_exemption.read",
+	}
+	if !slices.Equal(icebergApplicantPermissions, applicant) {
+		t.Fatal("unexpected Iceberg applicant permissions")
+	}
+	if !slices.Equal(icebergReviewerPermissions, reviewer) {
+		t.Fatal("unexpected Iceberg reviewer permissions")
 	}
 }
 

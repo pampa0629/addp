@@ -42,6 +42,7 @@ func TestGLBCompositionProvesExactlyEmptyExternalReferences(t *testing.T) {
 		"embedded JPEG":            compositionGLB(strings.ReplaceAll(embeddedGLBJSON, "image/png", "image/jpeg"), []byte{1, 2, 3, 4, 5}),
 		"integer decimal notation": compositionGLB(strings.ReplaceAll(embeddedGLBJSON, `"byteLength":5`, `"byteLength":5.0e0`), []byte{1, 2, 3, 4, 5}),
 		"triangle scene":           triangleCompositionGLB(),
+		"embedded clearcoat":       compositionGLB(`{"asset":{"version":"2.0"},"extensionsUsed":["KHR_materials_clearcoat"],"materials":[{"extensions":{"KHR_materials_clearcoat":{"clearcoatFactor":0.5}}}]}`, nil),
 		"empty declarations":       compositionGLB(`{"asset":{"version":"2.0","minVersion":"2.0"},"extensionsUsed":[],"extensionsRequired":[],"extensions":{},"buffers":[],"bufferViews":[],"images":[]}`, nil),
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -68,29 +69,29 @@ func triangleCompositionGLB() []byte {
 
 func TestGLBCompositionRejectsAmbiguousOrExternalResourceDeclarations(t *testing.T) {
 	for name, doc := range map[string]string{
-		"missing asset":             `{}`,
-		"wrong asset type":          `{"asset":[]}`,
-		"version 1":                 `{"asset":{"version":"1.0"}}`,
-		"minimum future version":    `{"asset":{"version":"2.0","minVersion":"2.1"}}`,
-		"buffer URI":                strings.Replace(embeddedGLBJSON, `"byteLength":5`, `"byteLength":5,"uri":"../secret.bin"`, 1),
-		"data buffer":               strings.Replace(embeddedGLBJSON, `"byteLength":5`, `"byteLength":5,"uri":"data:application/octet-stream;base64,AAAA"`, 1),
-		"image URL":                 strings.Replace(embeddedGLBJSON, `"mimeType":"image/png"`, `"mimeType":"image/png","uri":"https://example.invalid/a.png"`, 1),
-		"data image":                strings.Replace(embeddedGLBJSON, `"mimeType":"image/png"`, `"mimeType":"image/png","uri":"data:image/png;base64,AAAA"`, 1),
-		"empty URI":                 strings.Replace(embeddedGLBJSON, `"mimeType":"image/png"`, `"mimeType":"image/png","uri":""`, 1),
-		"null URI":                  strings.Replace(embeddedGLBJSON, `"mimeType":"image/png"`, `"mimeType":"image/png","uri":null`, 1),
-		"escaped URI key":           strings.Replace(embeddedGLBJSON, `"mimeType":"image/png"`, `"mimeType":"image/png","\u0075ri":"external.png"`, 1),
-		"URI in extras":             `{"asset":{"version":"2.0"},"extras":{"uri":"other.bin"}}`,
-		"used extension":            `{"asset":{"version":"2.0"},"extensionsUsed":["KHR_materials_unlit"]}`,
-		"required extension":        `{"asset":{"version":"2.0"},"extensionsRequired":["UNKNOWN_resource"]}`,
-		"undeclared extension":      `{"asset":{"version":"2.0"},"nodes":[{"extensions":{"UNKNOWN_resource":{"url":"secret"}}}]}`,
-		"null extension":            `{"asset":{"version":"2.0"},"extensions":null}`,
-		"wrong extension list type": `{"asset":{"version":"2.0"},"extensionsUsed":{}}`,
-		"duplicate keys":            `{"asset":{"version":"2.0"},"buffers":[{"uri":"a.bin"}],"buffers":[]}`,
-		"escaped duplicate keys":    `{"asset":{"version":"2.0"},"extras":{"x":1,"\u0078":2}}`,
-		"trailing document":         `{"asset":{"version":"2.0"}} {}`,
-		"root array":                `[]`,
-		"truncated JSON":            `{"asset":{"version":"2.0"}`,
-		"invalid UTF8":              "{\"asset\":{\"version\":\"2.0\"},\"extras\":\"\xff\"}",
+		"missing asset":                  `{}`,
+		"wrong asset type":               `{"asset":[]}`,
+		"version 1":                      `{"asset":{"version":"1.0"}}`,
+		"minimum future version":         `{"asset":{"version":"2.0","minVersion":"2.1"}}`,
+		"buffer URI":                     strings.Replace(embeddedGLBJSON, `"byteLength":5`, `"byteLength":5,"uri":"../secret.bin"`, 1),
+		"data buffer":                    strings.Replace(embeddedGLBJSON, `"byteLength":5`, `"byteLength":5,"uri":"data:application/octet-stream;base64,AAAA"`, 1),
+		"image URL":                      strings.Replace(embeddedGLBJSON, `"mimeType":"image/png"`, `"mimeType":"image/png","uri":"https://example.invalid/a.png"`, 1),
+		"data image":                     strings.Replace(embeddedGLBJSON, `"mimeType":"image/png"`, `"mimeType":"image/png","uri":"data:image/png;base64,AAAA"`, 1),
+		"empty URI":                      strings.Replace(embeddedGLBJSON, `"mimeType":"image/png"`, `"mimeType":"image/png","uri":""`, 1),
+		"null URI":                       strings.Replace(embeddedGLBJSON, `"mimeType":"image/png"`, `"mimeType":"image/png","uri":null`, 1),
+		"escaped URI key":                strings.Replace(embeddedGLBJSON, `"mimeType":"image/png"`, `"mimeType":"image/png","\u0075ri":"external.png"`, 1),
+		"URI in extras":                  `{"asset":{"version":"2.0"},"extras":{"uri":"other.bin"}}`,
+		"unsupported used extension":     `{"asset":{"version":"2.0"},"extensionsUsed":["KHR_materials_unlit"]}`,
+		"unsupported required extension": `{"asset":{"version":"2.0"},"extensionsRequired":["UNKNOWN_resource"]}`,
+		"undeclared extension":           `{"asset":{"version":"2.0"},"nodes":[{"extensions":{"UNKNOWN_resource":{"url":"secret"}}}]}`,
+		"null extension":                 `{"asset":{"version":"2.0"},"extensions":null}`,
+		"wrong extension list type":      `{"asset":{"version":"2.0"},"extensionsUsed":{}}`,
+		"duplicate keys":                 `{"asset":{"version":"2.0"},"buffers":[{"uri":"a.bin"}],"buffers":[]}`,
+		"escaped duplicate keys":         `{"asset":{"version":"2.0"},"extras":{"x":1,"\u0078":2}}`,
+		"trailing document":              `{"asset":{"version":"2.0"}} {}`,
+		"root array":                     `[]`,
+		"truncated JSON":                 `{"asset":{"version":"2.0"}`,
+		"invalid UTF8":                   "{\"asset\":{\"version\":\"2.0\"},\"extras\":\"\xff\"}",
 	} {
 		t.Run(name, func(t *testing.T) {
 			assertBadComposition(t, compositionGLB(doc, []byte{1, 2, 3, 4, 5}))
@@ -245,7 +246,7 @@ func TestGLBCompositionRejectsSizeBudgetBeforeReading(t *testing.T) {
 
 func TestGLBCompositionRejectsJSONComplexityBudget(t *testing.T) {
 	assertBadComposition(t, compositionGLB(`{"asset":{"version":"2.0"},"extras":`+strings.Repeat("[", 65)+`0`+strings.Repeat("]", 65)+`}`, nil))
-	assertBadComposition(t, compositionGLB(`{"asset":{"version":"2.0"},"extras":[`+strings.Repeat("0,", 200000)+`0]}`, nil))
+	assertBadComposition(t, compositionGLB(`{"asset":{"version":"2.0"},"extras":[`+strings.Repeat("0,", 400000)+`0]}`, nil))
 }
 
 func TestGLBCompositionIntegerDoesNotRoundDeclaredRanges(t *testing.T) {

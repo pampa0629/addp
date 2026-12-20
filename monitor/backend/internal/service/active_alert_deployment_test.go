@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/addp/common/client"
 	commonExecution "github.com/addp/common/execution"
 	"github.com/addp/common/infra/bootstrap"
 	commonModels "github.com/addp/common/models"
@@ -28,6 +29,9 @@ func TestInstalledActiveAlertUniqueness(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Run("CDC write window survives takeover and escalates once", func(t *testing.T) {
+		checkWriteWindowTakeover(t, db)
+	})
 	t.Run("tenant evaluation reuses the incident", func(t *testing.T) {
 		now := time.Now().UTC()
 		svc := &AlertService{notificationService: &NotificationService{}}
@@ -336,4 +340,55 @@ func checkConcurrentPlatformAlertEvaluations(t *testing.T, db *gorm.DB) {
 	if err := db.Where("incident_id=?", incidents[0].ID).Find(&events).Error; err != nil || len(events) != 1 || events[0].Type != "opened" {
 		t.Fatalf("events=%v error=%v", events, err)
 	}
+}
+
+// Use the installed runtime role and a new evaluator on each tick. This
+// exercises the composite key, timestamps and active incident index together.
+func checkWriteWindowTakeover(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	now := time.Now().UTC().Truncate(time.Second)
+	tenant := uint(now.UnixNano()%100000003) + 700000000
+	var row client.TransferCDCRiskItem
+	tick := func() {
+		t.Helper()
+		svc := NewAlertService(db, &NotificationService{})
+		svc.SetCDCRiskReader(&riskPageReader{pages: []*client.TransferCDCRisks{{ObservedAt: now, Items: []client.TransferCDCRiskItem{row}}}})
+		signals, preserve, err := svc.evaluateCDCRisks(context.Background(), fixedAlertTime(now))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.reconcileSignals(context.Background(), signals, preserve, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, want := range []int64{0, 0, 1} {
+		now = now.Add(30 * time.Second)
+		row = writeRiskRow(now, "connection_unavailable")
+		row.TenantID = tenant
+		tick()
+		var count int64
+		if err := db.Model(&models.AlertIncident{}).Where("tenant_id = ?", tenant).Count(&count).Error; err != nil || count != want {
+			t.Fatalf("tick %d: incidents %d, err=%v", i, count, err)
+		}
+	}
+	var warning models.AlertIncident
+	if err := db.Where("tenant_id = ?", tenant).First(&warning).Error; err != nil || warning.SignalCode != cdcWriteBlocked {
+		t.Fatal(warning, err)
+	}
+	row.Source.State, row.Source.Reason = "active", "wal_lost"
+	tick()
+	tick()
+	if err := db.First(&warning, warning.ID).Error; err != nil || warning.SignalCode != "cdc_source_recovery_lost" || warning.Severity != "critical" {
+		t.Fatal(warning, err)
+	}
+	var events []string
+	if err := db.Model(&models.AlertEvent{}).Where("incident_id = ?", warning.ID).Order("id").Pluck("event_type", &events).Error; err != nil || len(events) != 2 || events[0] != "opened" || events[1] != "escalated" {
+		t.Fatal(events, err)
+	}
+	var left int64
+	if err := db.Model(&models.CDCTargetWriteWindow{}).Where("tenant_id = ?", tenant).Count(&left).Error; err != nil || left != 0 {
+		t.Fatal(left, err)
+	}
+	row.State = "closed"
+	tick()
 }

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/addp/common/client"
 	"github.com/addp/common/engine/plugins/postgresql"
 	commonExecution "github.com/addp/common/execution"
 	commonModels "github.com/addp/common/models"
@@ -48,6 +49,37 @@ func TestIntegrationPostgresContinuousExecutionEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 	repo := NewRuntimeLeaseRepository(db, testContinuousRecoveryPolicy())
+
+	t.Run("topic_denial_pauses_without_recovery", func(t *testing.T) {
+		claim := continuousEventFixture(t, db, true)
+		code := client.ErrTopicReadDenied.Error()
+		if err := repo.Finish(t.Context(), claim, commonExecution.ExecutionStatusFailed, code, code, code); err != nil {
+			t.Fatal(err)
+		}
+		var saved models.TransferTask
+		if err := db.First(&saved, claim.Task.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if saved.DesiredState != models.TaskDesiredStatePaused || saved.Status != models.TaskStatusIdle || saved.LastExecutionStatus == nil || *saved.LastExecutionStatus != commonExecution.ExecutionStatusFailed {
+			t.Fatalf("unexpected task after denial: desired=%v status=%v last=%v", saved.DesiredState, saved.Status, saved.LastExecutionStatus)
+		}
+		var count int64
+		if err := db.Model(&commonExecution.TaskExecution{}).Where("retry_of_execution_id = ?", claim.Execution.ExecutionID).Count(&count).Error; err != nil || count != 0 {
+			t.Fatalf("recovery executions after denial: %d %v", count, err)
+		}
+	})
+
+	t.Run("failed_capture_rechecks_buffer_position", func(t *testing.T) {
+		tx := db.Begin()
+		if tx.Error != nil {
+			t.Fatal(tx.Error)
+		}
+		defer tx.Rollback()
+		if err := tx.AutoMigrate(&models.SyncState{}, &models.PostgreSQLCaptureResource{}, &models.MySQLCaptureResource{}, &models.OracleCaptureResource{}); err != nil {
+			t.Fatal(err)
+		}
+		testFailedCaptureBufferLoss(t, tx)
+	})
 
 	t.Run("record_failure_code_is_persisted_and_safely_projected", func(t *testing.T) {
 		for _, code := range []string{"invalid_json_object", "multiple_json_values", "unknown_source_field", "missing_source_key", "missing_required_field", "incompatible_field_type", "null_target_key"} {

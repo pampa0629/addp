@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 
 	engineplugin "github.com/addp/common/engine/plugin"
 	redisplugin "github.com/addp/common/engine/plugins/redis"
+	"github.com/addp/common/engine/plugins/trino"
 	sharedauth "github.com/addp/common/middleware/auth"
 	commoni18n "github.com/addp/common/middleware/i18n"
 	"github.com/addp/system/internal/models"
@@ -620,5 +622,60 @@ func TestCleanupEngineLifecycleUsesMaskedDescriptorForServicePrincipal(t *testin
 				}
 			}
 		})
+	}
+}
+
+type successfulTrinoProbe struct{ trino.Plugin }
+
+func (*successfulTrinoProbe) TestConnection(context.Context, engineplugin.ConnectionInfo) error {
+	return nil
+}
+
+func TestSavedTrinoProbeRefreshesDeclarationButFormOverrideDoesNot(t *testing.T) {
+	current, err := engineplugin.Get(trino.Type)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engineplugin.Register(&successfulTrinoProbe{})
+	t.Cleanup(func() { engineplugin.Register(current) })
+
+	tenant := uint(3)
+	old := current.Capabilities()
+	old.Compute.Query.Federation.SourceEngineTypes = []string{"postgresql", "mysql"}
+	raw, err := engineplugin.MarshalEngineCapabilities(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caps := models.JSONString(raw)
+	router := newEngineListTestRouter(t, models.Engine{
+		TenantID: &tenant, Name: "Trino", EngineType: trino.Type, EngineOrigin: "general",
+		LifecycleState: models.EngineLifecycleActive, ConnectionStatus: models.EngineConnectionOffline,
+		ConnectionInfo: models.ConnectionInfo{"host": "trino.internal", "port": 8443, "protocol": "https"},
+		Capabilities:   &caps,
+	})
+	for _, tc := range []struct {
+		body    string
+		version int64
+		status  string
+	}{
+		{`{"connection_info":{"port":9443}}`, 1, models.EngineConnectionOffline},
+		{`{}`, 2, models.EngineConnectionOnline},
+	} {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/engines/1/test", strings.NewReader(tc.body)))
+		var result models.EngineConnectionTestResponse
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &result) != nil || !result.Success {
+			t.Fatalf("probe failed: %d %s", rec.Code, rec.Body)
+		}
+		rec = httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/engines", nil))
+		var engines []models.EngineResponse
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &engines) != nil || len(engines) != 1 {
+			t.Fatalf("list failed: %d %s", rec.Code, rec.Body)
+		}
+		got := engines[0]
+		if got.Version != tc.version || got.ConnectionVersion != 1 || got.ConnectionStatus != tc.status {
+			t.Fatalf("after %s: version=%d connection=%d status=%s", tc.body, got.Version, got.ConnectionVersion, got.ConnectionStatus)
+		}
 	}
 }

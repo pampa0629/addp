@@ -4803,6 +4803,10 @@ const docTemplatemeta = `{
                 "full_name": {
                     "type": "string"
                 },
+                "iceberg_field_digest": {
+                    "description": "IcebergFieldDigest is a deep scan observation, never part of the approved boundary.",
+                    "type": "string"
+                },
                 "index_read": {
                     "$ref": "#/definitions/authorizationfacts.Binding"
                 },
@@ -4811,6 +4815,9 @@ const docTemplatemeta = `{
                 },
                 "item_type": {
                     "type": "string"
+                },
+                "keyspace_read": {
+                    "$ref": "#/definitions/authorizationfacts.Binding"
                 },
                 "native_object_format": {
                     "description": "NativeObjectFormat is the current scanned format of an exact native object.\nIt is descriptive evidence, separate from the stable physical identity.",
@@ -4829,6 +4836,9 @@ const docTemplatemeta = `{
                     "description": "TableUUID identifies the native Iceberg table across snapshot commits.",
                     "type": "string",
                     "format": "uuid"
+                },
+                "topic_read": {
+                    "$ref": "#/definitions/authorizationfacts.Binding"
                 },
                 "whole_table_read": {
                     "$ref": "#/definitions/authorizationfacts.Binding"

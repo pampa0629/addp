@@ -100,7 +100,7 @@ func TestIntegrationCDCCommitReplay(t *testing.T) {
 				root = openMySQLIntegrationDB(t, info)
 				defer root.Close()
 			}
-			for _, stage := range []string{"lost_reply", "before_first_write", "while_running"} {
+			for _, stage := range []string{"lost_reply", "before_first_write", "while_running", "failed_capture"} {
 				t.Run(stage, func(t *testing.T) {
 					target := openCDCDataE2ETarget(t, ctx, kind, fmt.Sprintf("cdc_replay_%d", time.Now().UnixNano()), "orders_cdc", info, root)
 					defer target.Close()
@@ -601,6 +601,22 @@ func runCDCRetentionGap(t *testing.T, ctx context.Context, db *gorm.DB, target *
 	if !errors.Is(leases.FinishBufferLoss(ctx, stale, want), repository.ErrRuntimeLeaseLost) {
 		t.Fatal("stale claim accepted")
 	}
+	expectedStatus := models.CaptureStatusRunning
+	if stage == "failed_capture" {
+		// The same real Kafka prefix loss must win even if startup never opens a reader.
+		runner.ReadCDCTargetConnection = func(context.Context, repository.RuntimeLeaseClaim) (*client.CDCTargetConnection, error) {
+			return nil, errors.New("fixture target denied")
+		}
+		if err = runner.Run(ctx, *claim); !errors.As(err, &gap) || gap.loss != want {
+			t.Fatalf("missing gap after target denial: %v", err)
+		}
+		expectedStatus = models.CaptureStatusFailed
+		replayCheck(t, db.Model(&models.CaptureResource{}).Where("id = ?", resource.ID).Update("status", expectedStatus).Error)
+		if err = runner.Run(ctx, *claim); !errors.As(err, &gap) || gap.loss != want {
+			t.Fatalf("missing gap after capture failure: %v", err)
+		}
+		verify()
+	}
 	supervisor := &Supervisor{repo: leases, logger: slog.Default()}
 	supervisor.finishSession(*claim, err)
 	var task models.TransferTask
@@ -620,7 +636,7 @@ func runCDCRetentionGap(t *testing.T, ctx context.Context, db *gorm.DB, target *
 	}
 	latest, err := runner.Captures.GetLatest(ctx, resource.TaskID, resource.TenantID)
 	replayCheck(t, err)
-	if latest.Status != models.CaptureStatusRunning || latest.Generation != resource.Generation || latest.TopicName != resource.TopicName {
+	if latest.Status != expectedStatus || latest.Generation != resource.Generation || latest.TopicName != resource.TopicName {
 		t.Fatal("target gap altered capture")
 	}
 	var pending int64
