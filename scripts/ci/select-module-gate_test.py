@@ -465,6 +465,31 @@ class SelectModuleGateTest(unittest.TestCase):
         check(self.commit("common/authorization/cmd/manifest/production_owners.go", "package main\n"),
               "true", "false", "true")
 
+    def test_template_guide_change_is_scoped_to_directory_ownership(self):
+        path = MODULE.CHANGE_SELECTOR
+        source = (self.repository / path).read_text()
+        guide = "orchestrator/docs/参数化模板说明.md"
+        guard = "path != ORCHESTRATOR_TEMPLATE_GUIDE and "
+        self.assertEqual(2, source.count(guard))
+        before = source.replace(guard, "").replace(
+            f'ORCHESTRATOR_TEMPLATE_GUIDE = "{guide}"\n', ""
+        ).replace("        or path == ORCHESTRATOR_TEMPLATE_GUIDE\n", "")
+        self.base = self.commit(path, before)["ADDP_CI_HEAD"]
+        event = self.commit(path, source)
+        for consumer in ("runtime", "go-workspace", "selector-suite", "frontend-matrix", "release"):
+            self.assertTrue(MODULE.scoped_selector_unchanged(
+                self.repository, self.base, self.head, path, consumer=consumer), consumer)
+        self.assertFalse(MODULE.select_module(self.repository, "sample", event, frontend=True)[0])
+        self.assertFalse(MODULE.select_module(
+            self.repository, "sample", event | {"ADDP_CI_RELEASE_SELECTION": "true"})[0])
+        for unsafe in (source.replace(guide, "orchestrator/backend/handler.go"),
+                       source.replace(guard, "path != ORCHESTRATOR_TEMPLATE_GUIDE or "),
+                       source.replace("if compose in files:", "if compose != ORCHESTRATOR_TEMPLATE_GUIDE and compose in files:")):
+            head = self.commit(path, unsafe)["ADDP_CI_HEAD"]
+            for consumer in ("selector-suite", "frontend-matrix", "release"):
+                self.assertFalse(MODULE.scoped_selector_unchanged(
+                    self.repository, self.base, head, path, consumer=consumer), consumer)
+
     def test_common_guides_do_not_expand_mixed_frontend_or_release_inputs(self):
         self.commit("common/CLAUDE.md")
         guides = self.commit("common/README.md")

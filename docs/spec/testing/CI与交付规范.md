@@ -62,6 +62,8 @@ Common 包自身的 Go 测试及独立的 `common/cmd/runtime-log` 和 `common/a
 
 工作流设计说明按 `documentation_only` 登记的具体路径选路，涵盖文档索引、引擎体系图、相关术语和接口说明。非空差异全部属于这组文件时，执行文档 T0，并在分配 Runner 前跳过前端登记。混入实现、工作流或未登记规范时保留原选路。更新文档范围仍须验证选择器本身。运行时、前端矩阵和 Release 不因独立文档判定的调整扩大范围，显式依赖和共享输入继续生效。
 
+`orchestrator/docs/参数化模板说明.md` 与 `docs/plan/` 下的 Markdown 方案可单独或一起执行文档 T0。该说明不因目录归属启动 Orchestrator、Quality、前端登记或 Execution。T2 显式登记、Execution 直接读取、编排实现与迁移仍按实际输入验证。其他模块文档不由此豁免。
+
 已核实只由文本检查消费的模块说明文件在 `changed-gate.py` 按具体路径登记。当前 `business/README.md` 在纯说明变更时执行空白、链接、锚点和 `make test-business-readme`，该 Make 目标也是 `test-business-config` 的前置条件。PR 与 main push 共用文档范围及运行时路径排除规则。混合改动继续按其他输入选择相应作业。未登记的 Markdown 沿原属主路径选路，累计镜像验证仍按自己的基线补齐。
 
 单独修改 `docs/guide/addp部署和开发步骤.md` 时，PR、main 推送和本地 `make test-changed` 共用文档 T0，检查空白、链接、锚点和 Actions 证据引用，并执行 `make test-dev-environment` 验证指南先运行 `make dev-doctor` 再启动 Infra。指南与部署脚本一同改动时保留完整平台检查。其他指南沿原规则选路。

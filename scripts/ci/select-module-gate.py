@@ -866,6 +866,28 @@ def scoped_selector_tree(source: str, path: str, consumer: str) -> ast.Module | 
             return None
         return tree
     if path == CHANGE_SELECTOR:
+        # Ignore only reviewed Markdown exclusions in directory ownership.
+        # Declared T2 reads, mixed inputs and the actual matrix still use the new rules.
+        guide = "ORCHESTRATOR_TEMPLATE_GUIDE"
+        declaration = f"{guide} = 'orchestrator/docs/参数化模板说明.md'"
+        for node in list(tree.body):
+            if isinstance(node, ast.Assign) and ast.unparse(node) == declaration:
+                tree.body.remove(node)
+                for fn in tree.body:
+                    if not isinstance(fn, ast.FunctionDef) or fn.name != "affected_modules":
+                        continue
+                    for stmt in fn.body:
+                        if (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
+                                and ast.unparse(stmt.targets[0]) in {"affected", "roots"}
+                                and isinstance(stmt.value, ast.SetComp) and len(stmt.value.generators) == 1):
+                            filters = stmt.value.generators[0].ifs
+                            if (len(filters) == 1 and isinstance(filters[0], ast.BoolOp)
+                                    and isinstance(filters[0].op, ast.And)
+                                    and ast.unparse(filters[0].values[0]) == f"path != {guide}"):
+                                filters[0].values.pop(0)
+                                if len(filters[0].values) == 1:
+                                    filters[0] = filters[0].values[0]
+                break
         # Only normalize this literal. Keep every other input and the
         # global fallback visible to all consumers of the path classifier.
         for node in tree.body:
