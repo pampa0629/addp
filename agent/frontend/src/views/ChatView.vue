@@ -213,6 +213,7 @@ import { openConsoleRoute, resolveTaskOwnerUrl, takeConsoleNavigationDraft } fro
 import { saveBlobDownload } from '@common-ui/utils/exportSession'
 
 import { createAgentClient, replayAgentRunEvents } from '../agent/createAgentClient'
+import { canRetryRunError } from '../utils/runErrorRecovery'
 import { ownerApprovalAPI, runAPI, sessionAPI } from '../api/index'
 import MessagePartsRenderer from '../components/MessagePartsRenderer.vue'
 import WorkspacePanel from '../components/WorkspacePanel.vue'
@@ -568,7 +569,7 @@ function applyStateSnapshot(event) {
 }
 
 function applyRunError(event, { notify = true } = {}) {
-  if (event.code !== 'cancelled' && activeRunId.value) retryRunId.value = activeRunId.value
+  if (event.code !== 'cancelled' && activeRunId.value && canRetryRunError(event.code)) retryRunId.value = activeRunId.value
   if (notify) ElMessage.error(event.message || t('agent.chat.errorReply'))
 }
 
