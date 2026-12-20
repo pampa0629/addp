@@ -53,7 +53,7 @@ other = "The query analysis service is temporarily unavailable. Please retry lat
 other = "SQL execution failed"
 
 [develop.query.iceberg_query_unsupported]
-other = "Iceberg queries currently support only a single table with all columns and an optional LIMIT. Column selection, aliases, computed expressions, WHERE, JOIN, OFFSET, and multi-table queries are not supported."
+other = "Use SELECT * or quoted top-level fields from one Iceberg table, optionally with quoted AS aliases and LIMIT. Use double quotes in DuckDB and backticks in Spark. Expressions, WHERE, JOIN and OFFSET are unsupported."
 
 [develop.query.connection_test_success]
 other = "Connection test succeeded"
@@ -316,6 +316,12 @@ other = "Facade style field"
 
 [develop.workflow.parameters.facade_style_field.description]
 other = "Optional attribute containing residential, office, campus or industrial. Blank values let auto use building geometry."
+
+[develop.workflow.parameters.viewer_title.label]
+other = "Page title"
+
+[develop.workflow.parameters.viewer_title.description]
+other = "Optional, up to 120 characters. The title is saved in the offline viewer with the model."
 
 [develop.workflow.parameters.vehicle_style.label]
 other = "Illustrative vehicle style"

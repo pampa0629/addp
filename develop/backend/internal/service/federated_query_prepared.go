@@ -74,12 +74,16 @@ func (s *FederatedQueryService) executePreparedFederation(
 		if err != nil {
 			return nil, err
 		}
+		source, selection, err := currentIcebergSelection(ctx, tenantID, s.systemClient, s.catalog, native.table)
+		if err != nil {
+			return nil, err
+		}
 		native.read = func(ctx context.Context, version *plugin.IcebergReadVersion, offset, size int) (*client.IcebergPage, error) {
 			system := s.systemClient.WithTenantID(tenantID)
 			ref, err := system.IssueIcebergRead(ctx, tenantID, client.IcebergReadIntent{
 				ExecutionID: req.ExecutionID, RuntimeEngineID: actor.ID, EngineVersion: native.table.EngineVersion,
 				Target: native.table.Target, TableUUID: native.table.TableUUID, Version: version, Develop: &proof,
-				FieldSelection: native.table.Fields, Protection: client.IcebergProtection{ItemFingerprint: target.ResourceIdentity, State: client.IcebergUnmanaged},
+				SourceFields: source, FieldSelection: selection, ExplicitProjection: native.table.ExplicitProjection, Protection: client.IcebergProtection{ItemFingerprint: target.ResourceIdentity, State: client.IcebergUnmanaged},
 			})
 			if err != nil {
 				return nil, err

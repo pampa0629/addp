@@ -1126,6 +1126,26 @@
       "unknown": "另有 {count} 个前端节点覆盖未知，当前实例数未知。",
       "processOnly": "当前权限范围包括服务进程。前端统计需要主机读取权限。"
     },
+    "sample": {
+      "pauseConfigured": "已配置暂停采集",
+      "lastValid": "最近有效采样时间",
+      "attempt": "最近抓取时间",
+      "unknown": "暂无记录",
+      "noInstance": "当前范围内没有匹配的实例",
+      "notObserved": "未发现该模块的前端样本",
+      "restricted": "无权查看前端节点指标",
+      "filtered": "实例筛选不包含前端指标",
+      "notApplicable": "不适用",
+      "multiple": "存在多种缺样原因，点击查看详情",
+      "timeout": "查询超时",
+      "paused": "已停用",
+      "stale": "已过期",
+      "failed": "采集失败",
+      "offline": "已离线",
+      "notConnected": "未接入",
+      "absent": "当前范围未发现{roles}实例",
+      "window": "最近有效时间以本次详情页已收到的有效样本为准。"
+    },
     "frontend": {
       "cpuPending": "等待完整 CPU 窗口",
       "workingSet": "容器工作集",

@@ -1126,6 +1126,26 @@
       "unknown": "Frontend coverage and instance count are unknown for {count} additional nodes.",
       "processOnly": "Your scope covers service processes. Frontend totals require host read access."
     },
+    "sample": {
+      "pauseConfigured": "Pause requested",
+      "lastValid": "Last valid sample",
+      "attempt": "Last scrape",
+      "unknown": "No record",
+      "noInstance": "No matching instance in this scope",
+      "notObserved": "No frontend sample for this module",
+      "restricted": "Frontend node access required",
+      "filtered": "Instance filters exclude frontend metrics",
+      "notApplicable": "Not applicable",
+      "multiple": "Multiple gaps. Open details for reasons",
+      "timeout": "Timeout",
+      "paused": "Disabled",
+      "stale": "Stale",
+      "failed": "Failed",
+      "offline": "Offline",
+      "notConnected": "Not linked",
+      "absent": "No matching instances for {roles}",
+      "window": "Last valid times reflect samples received while this detail page is open."
+    },
     "frontend": {
       "cpuPending": "Waiting for a full CPU window",
       "workingSet": "Container working set",

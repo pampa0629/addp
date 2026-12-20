@@ -15,9 +15,8 @@ import (
 	"github.com/addp/develop/backend/internal/models"
 )
 
-var errIcebergQueryUnsupported = plugin.NewQueryError(plugin.QueryErrorCodeIcebergQueryUnsupported, errors.New("Iceberg query supports one table, SELECT *, and optional LIMIT only"))
+var errIcebergQueryUnsupported = plugin.NewQueryError(plugin.QueryErrorCodeIcebergQueryUnsupported, errors.New("Iceberg queries require a single table, * or quoted direct fields with optional AS aliases, and optional LIMIT"))
 
-// Parsing and freezing direct columns does not enable them on the all-column reader.
 // Match the whole statement before deriving its sole read target.
 const icebergQuotedIdentifier = "\"(?:[^\"]|\"\")+\"|`(?:[^`]|``)+`"
 
@@ -83,13 +82,17 @@ func icebergQuerySelection(query, audience string) ([]string, []icebergProjectio
 	return names, projections, limit, nil
 }
 
-// Both the live reader and persisted results currently contain every column.
-// Require the original wildcard statement and the same frozen table, including
-// executions frozen before explicit_projection was recorded.
+// Bind SQL to the exact frozen selection. Legacy executions with a projected
+// statement but no selection marker may have produced all columns.
 func validateIcebergRead(sql, audience string, table *models.IcebergQueryTable) (int, error) {
 	names, projections, limit, err := icebergQuerySelection(sql, audience)
-	if err != nil || len(projections) != 0 || table.ExplicitProjection {
+	if err != nil || (len(projections) > 0) != table.ExplicitProjection || (table.ExplicitProjection && len(projections) != len(table.Fields)) {
 		return 0, errIcebergQueryUnsupported
+	}
+	for i, p := range projections {
+		if p.Name != table.Fields[i].Name || p.Alias != table.Fields[i].Alias {
+			return 0, errIcebergQueryUnsupported
+		}
 	}
 	if len(table.Target.Segments) != len(names) || names[0] != table.Alias {
 		return 0, plugin.ErrQueryReadSetUnresolved
@@ -183,7 +186,7 @@ func (q *icebergQuery) Execute(ctx context.Context) (*plugin.QueryResult, error)
 		if err != nil {
 			return nil, err
 		}
-		if page.TableUUID != q.table.TableUUID || (version != nil && *version != page.Version) || len(page.Query.Rows) > size || (page.HasMore && len(page.Query.Rows) != size) {
+		if page == nil || !q.accepts(page.Query) || page.TableUUID != q.table.TableUUID || (version != nil && *version != page.Version) || len(page.Query.Rows) > size || (page.HasMore && len(page.Query.Rows) != size) {
 			return nil, client.ErrIcebergReadChanged
 		}
 		if version == nil {
@@ -198,4 +201,33 @@ func (q *icebergQuery) Execute(ctx context.Context) (*plugin.QueryResult, error)
 			return &result, nil
 		}
 	}
+}
+
+// Even a zero-row result must prove the selection. Reject the entire query on
+// any mismatch, including extra row keys that are absent from the schema.
+func (q *icebergQuery) accepts(result plugin.QueryResult) bool {
+	if len(result.Columns) != len(q.table.Fields) || len(result.Fields) != len(result.Columns) {
+		return false
+	}
+	for i, want := range q.table.Fields {
+		label := want.Name
+		if want.Alias != "" {
+			label = want.Alias
+		}
+		got := result.Fields[i]
+		if result.Columns[i] != label || got.Name != label || got.Iceberg == nil || got.Iceberg.TableUUID != q.table.TableUUID || got.Iceberg.FieldID != want.FieldID || got.Type != want.Type || got.Nullable != want.Nullable {
+			return false
+		}
+	}
+	for _, row := range result.Rows {
+		if len(row) != len(result.Columns) {
+			return false
+		}
+		for _, label := range result.Columns {
+			if _, ok := row[label]; !ok {
+				return false
+			}
+		}
+	}
+	return true
 }

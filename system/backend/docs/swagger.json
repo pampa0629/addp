@@ -1855,7 +1855,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "Manager 或 Develop 提交原操作证明、冻结的全列字段和本地保护事实。System 核对当前 Grant、Meta 表 UUID 和有序字段身份。 | System verifies the original operation, current Grant, Meta table UUID and ordered full schema against the owner’s frozen selection and protection facts.",
+                "description": "Manager 或 Develop 提交原操作证明、冻结的字段选择及源结构和本地保护事实。System 核对当前 Grant、Meta 表 UUID 和有序字段身份。 | System verifies the original operation, current Grant, Meta table UUID and ordered source schema against the owner’s frozen selection and protection facts.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1928,7 +1928,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "仅固定租户的 DuckDB 或 Spark 服务身份可用一次性引用，兑换时复核原权限、字段及保护事实，服务端核对 Catalog 当前结构。 | Only the nominated runtime may redeem after a fresh authorization, protection and field check against Meta and the live Catalog.",
+                "description": "仅固定租户的 DuckDB 或 Spark 服务身份可用一次性引用，兑换时复核原权限、字段及保护事实，服务端核对 Catalog 当前结构。显式选列要求运行时声明支持按列读取。 | Only the nominated runtime may redeem after a fresh authorization, protection and field check against Meta and the live Catalog. Direct projections require runtime support for field selection.",
                 "consumes": [
                     "application/json"
                 ],
@@ -22808,6 +22808,9 @@
                 "execution_id": {
                     "type": "string"
                 },
+                "explicit_projection": {
+                    "type": "boolean"
+                },
                 "field_selection": {
                     "type": "array",
                     "items": {
@@ -22819,6 +22822,13 @@
                 },
                 "runtime_engine_id": {
                     "type": "integer"
+                },
+                "source_fields": {
+                    "description": "SourceFields proves membership against Meta's full digest for a direct selection.\nIt never goes to the runtime.",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/datatype.IcebergReadField"
+                    }
                 },
                 "table_uuid": {
                     "type": "string"
@@ -22845,6 +22855,9 @@
                 },
                 "reference": {
                     "type": "string"
+                },
+                "supports_field_selection": {
+                    "type": "boolean"
                 }
             }
         },
@@ -22873,6 +22886,15 @@
                 },
                 "expires_at": {
                     "type": "string"
+                },
+                "explicit_projection": {
+                    "type": "boolean"
+                },
+                "field_selection": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/datatype.IcebergReadField"
+                    }
                 },
                 "location": {
                     "type": "string"

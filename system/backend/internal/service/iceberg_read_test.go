@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -33,7 +34,7 @@ type icebergTestDecision struct {
 
 func (d *icebergTestDecision) AuthorizeIcebergRead(_ context.Context, _ int64, owner, runtime string, req client.IcebergReadIntent) (time.Time, error) {
 	d.calls++
-	if !d.denied && owner == "addp-develop" && runtime == "addp-spark" && req.Develop != nil && req.Develop.ExecutionID == req.ExecutionID {
+	if !d.denied && owner == "addp-develop" && (runtime == "addp-spark" || runtime == "addp-duckdb" && req.ExplicitProjection) && req.Develop != nil && req.Develop.ExecutionID == req.ExecutionID {
 		return d.deadline, nil
 	}
 	if d.denied || owner != "addp-manager" || runtime != "addp-duckdb" || req.UserCredential != "private-original-credential" {
@@ -178,6 +179,31 @@ func TestIcebergReadHandoff(t *testing.T) {
 			t.Fatalf("isolated Polaris redemption failed: %v", err)
 		}
 		deny(tenant, "addp-duckdb", ref)
+		duckLease := func(projected client.IcebergReadIntent, supported bool) *client.IcebergRuntimeRead {
+			t.Helper()
+			projected.RuntimeEngineID, projected.UserCredential, projected.Version = runtime.ID, "", nil
+			projected.Develop = &client.DevelopQueryReadRequest{ExecutionID: projected.ExecutionID}
+			ref, err := broker.Issue(t.Context(), tenant, "addp-develop", projected)
+			if err != nil {
+				t.Fatal(err)
+			}
+			redeem := client.IcebergReadRedemption{IcebergReadReference: *ref, OwnerClientID: "addp-develop", SupportsFieldSelection: supported}
+			if !supported {
+				deny(tenant, "addp-duckdb", redeem)
+				return nil
+			}
+			result, err := broker.Redeem(t.Context(), tenant, "addp-duckdb", redeem)
+			if err != nil || !result.ExplicitProjection || !slices.Equal(result.FieldSelection, projected.FieldSelection) {
+				t.Fatalf("projected lease: %v", err)
+			}
+			return result
+		}
+		projected := intent
+		projected.SourceFields, projected.ExplicitProjection = intent.FieldSelection, true
+		projected.FieldSelection = slices.Clone(intent.FieldSelection)
+		projected.FieldSelection[0].Alias = "key"
+		duckLease(projected, false)
+		duckLease(projected, true)
 		if readerFile == "" {
 			return
 		}
@@ -205,10 +231,10 @@ func TestIcebergReadHandoff(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			redeem := client.IcebergReadRedemption{IcebergReadReference: *reference, OwnerClientID: "addp-develop"}
+			redeem := client.IcebergReadRedemption{IcebergReadReference: *reference, OwnerClientID: "addp-develop", SupportsFieldSelection: true}
 			deny(tenant, "addp-duckdb", redeem)
 			read, err := broker.Redeem(t.Context(), tenant, "addp-spark", redeem)
-			if err != nil || read.TargetEngineID != "13" || read.TargetVersion != "5" || read.TableUUID != tableID || (version != nil && read.Version != *version) {
+			if err != nil || read.TargetEngineID != "13" || read.TargetVersion != "5" || read.TableUUID != intent.TableUUID || (version != nil && read.Version != *version) {
 				t.Fatalf("Spark redemption failed: %v", err)
 			}
 			// The isolated executor addresses the same fixture on its private network.
@@ -219,18 +245,40 @@ func TestIcebergReadHandoff(t *testing.T) {
 		if file := os.Getenv("ADDP_ICEBERG_LEASE_FILE"); file != "" {
 			var empty struct{ Metadata string }
 			var first struct {
-				Metadata string `json:"first_metadata"`
-				Snapshot int64  `json:"first"`
+				ProjectionUUID  string `json:"projection_uuid"`
+				RenamedMetadata string `json:"renamed_metadata"`
+				Metadata        string `json:"first_metadata"`
+				Snapshot        int64  `json:"first"`
 			}
 			initial, err := os.ReadFile(filepath.Join(filepath.Dir(file), "table.json"))
 			if err != nil || json.Unmarshal(initial, &empty) != nil || json.Unmarshal([]byte(os.Getenv("ADDP_ICEBERG_READ_RECEIPT")), &first) != nil || first.Snapshot <= 0 {
 				t.Fatal("missing snapshot fixture")
 			}
-			writeRead(filepath.Join(filepath.Dir(file), "spark-lease.json"), map[string]*client.IcebergRuntimeRead{
+			leases := map[string]*client.IcebergRuntimeRead{
 				"current": latest,
 				"first":   sparkLease(&plugin.IcebergReadVersion{MetadataLocation: first.Metadata, SnapshotID: first.Snapshot}),
 				"empty":   sparkLease(&plugin.IcebergReadVersion{MetadataLocation: empty.Metadata, SnapshotID: -1}),
-			})
+			}
+			intent.ExplicitProjection, intent.SourceFields, intent.FieldSelection = true, projected.SourceFields, projected.FieldSelection
+			leases["alias_first"] = sparkLease(&leases["first"].Version)
+			leases["alias_empty"] = sparkLease(&leases["empty"].Version)
+			leases["alias_renamed"] = sparkLease(&plugin.IcebergReadVersion{MetadataLocation: first.RenamedMetadata, SnapshotID: first.Snapshot})
+			intent.TableUUID = first.ProjectionUUID
+			intent.Target.Segments = slices.Clone(intent.Target.Segments)
+			intent.Target.Segments[2].Name = "projections"
+			intent.Protection.ItemFingerprint, err = authorizationfacts.PrimaryCandidateFingerprint(intent.Target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			intent.SourceFields = nil
+			for i, name := range []string{"station", "quality", "private"} {
+				intent.SourceFields = append(intent.SourceFields, datatype.IcebergReadField{TableUUID: intent.TableUUID, FieldID: i + 1, Name: name, Type: datatype.FieldTypeString, Nullable: true})
+			}
+			intent.FieldSelection = []datatype.IcebergReadField{intent.SourceFields[1], intent.SourceFields[0]}
+			intent.FieldSelection[0].Alias, intent.FieldSelection[1].Alias = "metric", "site"
+			leases["projection"] = sparkLease(nil)
+			writeRead(filepath.Join(filepath.Dir(file), "projection-lease.json"), duckLease(intent, true))
+			writeRead(filepath.Join(filepath.Dir(file), "spark-lease.json"), leases)
 		}
 	}
 }
