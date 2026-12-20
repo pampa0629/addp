@@ -225,13 +225,14 @@ for (const outcome of ['visible', 'hidden', 'revoked', 'switch', 'denied', 'stal
       }
       if (url.pathname.endsWith('/manager/preview')) {
         expect(target).toBe(locator)
-        reads.push(url.searchParams.has('grid_slice') ? 'slice' : 'parent')
+        const request = JSON.parse(url.searchParams.get('grid_slice'))
+        reads.push(request ? 'slice-' + (request.batch?.length ?? 1) : 'parent')
         if (outcome === 'revoked') return route.fulfill({ status: 404, json: {} })
       }
       return route.fallback()
     })
     const expected = outcome === 'denied' ? [] : ['parent', 'state']
-    if (!['revoked', 'denied'].includes(outcome)) expected.push('slice', 'slice', 'slice')
+    if (!['revoked', 'denied'].includes(outcome)) expected.push('slice-5')
     try {
       const checked = page.waitForResponse(r => new URL(r.url()).pathname.endsWith('/meta/items/by-catalog-path'))
       await page.reload()
@@ -658,7 +659,7 @@ test('draws an open path, samples all source layers and reopens at the locked di
   expect(fixture.shaderErrors).toEqual([])
 })
 
-test('reopens the exact cell, full column and both sections while the layer is still loading', async ({ page }) => {
+for (const denied of [false, true]) test(`restores all nine globe windows atomically (denied=${denied})`, async ({ page }) => {
   const depth = Array.from({ length: 303 }, (_, i) => i < 44 ? 13 + i * 9 : 400.010009765625 + (i - 44) * 9)
   const fixture = await openGlobeFixture(page, depth, false, true)
   await page.getByRole('button', { name: '3D globe' }).click()
@@ -676,24 +677,34 @@ test('reopens the exact cell, full column and both sections while the layer is s
     const selection = JSON.parse(new URL(route.request().url()).searchParams.get('grid_slice'))
     if (selection) {
       requests.push(selection)
-      if (!selection.batch) await pending.promise
+      await pending.promise
+      if (denied) return route.fulfill({ status: 403, json: { error: 'Access denied' } })
     }
     await route.fallback()
   })
   const point = page.getByTestId('netcdf-globe-point')
   try {
     await page.reload()
-    await expect.poll(() => requests.length).toBe(3)
-    expect(requests.map(request => request.batch?.length ?? 1).sort()).toEqual([1, 4, 4])
+    await expect.poll(() => requests.length).toBe(1)
+    expect(requests[0].batch).toHaveLength(9)
+    expect(requests[0].batch.reduce((cells, w) => cells + w.width * w.height, 0)).toBe(11466)
     await expect(point).toHaveCount(0)
     await expect(host.locator('.section-marker')).toHaveCount(0)
   } finally {
     pending.resolve()
   }
+  if (denied) {
+    await expect(host).toContainText('Access denied')
+    await expect(point).toHaveCount(0)
+    await expect(host.locator('.profile-readout')).toHaveCount(0)
+    await expect(host.locator('.section-marker')).toHaveCount(0)
+    expect(requests).toHaveLength(1)
+    return
+  }
   await expect(point).toHaveText('0.042215000838041306 %')
   await expect(host.locator('.profile-readout')).toBeVisible()
   await expect(host.locator('.section-marker')).toHaveCount(2)
-  expect(requests).toHaveLength(3)
+  expect(requests).toHaveLength(1)
   expect(fixture.lastPoint).toMatchObject({ x: 225, y: 120, indices: [44] })
 })
 

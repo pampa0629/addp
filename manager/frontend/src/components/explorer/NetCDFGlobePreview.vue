@@ -172,7 +172,7 @@ import {
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { globeCoordinate, globeGradient, globePosition as position, globeSliceSelection, nearestCoordinate, profilePins, profileSlots, readGlobePoint, readSliceBatch, renderGlobeSlice } from '@/utils/netcdfGlobe'
 import { curtainWall, globeRegion, globeRegionLine, globeRegionMesh, maxRegionVertices, regionCurtain } from '@/utils/netcdfGlobeRegion'
-import { sections, sectionPlan, regionWindows, startRestore } from '@/utils/netcdfGlobeRestore'
+import { sections, sectionPlan, regionWindows, prepareGlobe, startRestore } from '@/utils/netcdfGlobeRestore'
 import coastlines from './netcdf-coastlines.json'
 import { earthRadius, pathDirections } from '@/utils/netcdfGlobePath'
 import { useNetCDFPath } from './useNetCDFPath'
@@ -349,7 +349,8 @@ async function load(index) {
   globeRequest = request
   try {
     const plane = globeSliceSelection(props.variable, index)
-    const early = !overview.value && props.takePrepared?.()
+    const early = !overview.value && (props.takePrepared?.() ||
+      prepareGlobe(props.variable, initial, props.loadSlice))
     const read = early?.load || props.loadSlice
     const loadingPlane = read(plane, request.signal)
     if (!overview.value) {
