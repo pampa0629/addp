@@ -161,6 +161,69 @@ exit 1
                         [] if status else ["up --pull never -d --wait --wait-timeout 120 redis redis-infra valkey",
                                            "Redis disposable containers, networks and volumes: zero residue"]))
 
+    def test_single_service_pulls_retry_only_explicit_registry_limits(self):
+        with tempfile.TemporaryDirectory(prefix="t2-pull-") as directory:
+            work = Path(directory)
+            for name, script in {
+                "docker": """#!/bin/bash
+while (( $# )); do
+    case "$1" in
+        pull)
+            echo "$*" >> "$CALLS"
+            if [[ $(grep -c '^pull ' "$CALLS") == 1 && -n "$FIRST" ]]; then
+                echo "$FIRST" >&2
+                exit 43
+            fi
+            if [[ "$SECOND" != 0 ]]; then echo 'toomanyrequests: Rate exceeded' >&2; fi
+            exit "$SECOND" ;;
+        up)
+            echo "$*" >> "$CALLS"
+            echo 'toomanyrequests: Rate exceeded' >&2
+            exit 45 ;;
+        down) echo "$*" >> "$CALLS"; exit 0 ;;
+        ps|network|volume) exit 0 ;;
+    esac
+    shift
+done
+exit 99
+""",
+                "sleep": '#!/bin/sh\necho "sleep $1" >> "$CALLS"\n',
+            }.items():
+                tool = work / name
+                tool.write_text(script)
+                tool.chmod(0o755)
+            calls = work / "calls"
+            env = {"PATH": directory + os.pathsep + os.environ["PATH"], "CALLS": str(calls)}
+            rate = "toomanyrequests: Rate exceeded"
+            data = "Error response from daemon: toomanyrequests: Data limit exceeded"
+            for service, entry, args in (
+                ("redis", "redis-owned-fixture.sh", ["false"]),
+                ("postgres", "inference-postgres-gate.sh", []),
+            ):
+                for error, second, retries, status in (
+                    ("", 0, 0, 45), (rate, 0, 1, 45), (data, 44, 1, 44),
+                    ("unauthorized: denied", 0, 0, 43), ("manifest unknown", 0, 0, 43),
+                    ("digest mismatch", 0, 0, 43), ("toomanyrequests: unknown", 0, 0, 43),
+                ):
+                    with self.subTest(service=service, error=error, second=second):
+                        calls.write_text("")
+                        run = subprocess.run(["bash", str(ROOT / "scripts/test" / entry), *args],
+                                             env=dict(env, FIRST=error, SECOND=str(second)),
+                                             capture_output=True, text=True, timeout=10)
+                        self.assertEqual(run.returncode, status, run.stderr)
+                        events = calls.read_text().splitlines()
+                        pull = "pull --policy missing " + service
+                        self.assertEqual(events.pop(0), pull)
+                        if error:
+                            self.assertIn(error, run.stderr)
+                        if retries:
+                            self.assertRegex(events.pop(0), r"^sleep ([5-9]|1[0-4])$")
+                            self.assertEqual(events.pop(0), pull)
+                        if status == 45:
+                            self.assertEqual(events.pop(0), "up --pull never -d --wait " +
+                                             ("--wait-timeout 120 redis" if service == "redis" else "postgres"))
+                        self.assertEqual(events, ["down --volumes --remove-orphans"])
+
     def test_missing_pg_configuration_fails_before_docker(self):
         env=dict(os.environ);env.pop("ADDP_SYSTEM_POSTGRES_TEST_DSN",None)
         run=subprocess.run(["bash",str(ROOT/"scripts/test/common-redis-core-gate.sh")],env=env,capture_output=True,text=True)
