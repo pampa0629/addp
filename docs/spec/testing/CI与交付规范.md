@@ -30,14 +30,22 @@ Push 按 `before...sha`。GitHub PR 验证合成树时，以本次合成提交�
 
 | 变更类型 | 最小范围 | 仍需保留的边界 |
 | --- | --- | --- |
-| 纯文档 | Git 空白、仓库相对链接、Markdown 锚点和 Actions 证据链接 | 未登记规范、技术栈、格式能力或与代码混合时回到原门禁 |
+| 纯文档 | Git 空白、仓库相对链接、Markdown 锚点和 Actions 证据链接 | 未登记规范、内置格式专题、技术栈或混合代码沿原门禁 |
 | 模块后端 | 对应 Go workspace、Owner、迁移和实际数据库门禁 | 共享 Common、权限、API、签名、路由和响应契约按消费者扩散 |
 | 前端或共享前端 | 真实消费者的前端登记、构建和浏览器入口 | 共享组件、翻译、路由和夹具变更按所有实际消费者扩散 |
 | CI／Make／登记 | 直接登记测试、选择器、构建和工作流门禁 | 公共配置、命令分派、未知依赖或混合业务输入保留完整范围 |
 | Online／Runtime | 实际 Make 子目标、夹具和分派器读取关系 | Hosted、T4 和产品服务必须沿各自正式入口，不由 T0/T1 代替 |
 | 镜像 | Dockerfile、专用 ignore、构建上下文和实际打包目录 | 版本、基础镜像、公共准备或镜像输出变化触发完整镜像组 |
 
-`make test-changed` 与 Platform consistency 共用文档范围选择。非空差异仅含根 `AGENTS.md`、`docs/projects/hunan-bigdata/AGENTS.md`、`docs/projects/guoneng/AGENTS.md`、根和已核实的一级目录 `CLAUDE.md`（含 `scripts/CLAUDE.md`）或 `docs/plan/`、`docs/spec/testing/scenarios/`、`docs/spec/testing/evidence/` 下的 Markdown 时，检查 Git 空白、改动文档中的仓库相对链接及 Markdown 锚点，以及本仓库 Actions 证据链接的格式。协作指导文档不因所在目录触发 Execution Online，正式入口直接读取的文件仍须验证。新增消费者时同步调整选路。证据链接检查在本地完成，已记录的运行结果仍以原始作业为准。技术栈、内置格式等由产品或测试消费的文档及手工／无比较基线的定时运行走原平台门禁。路径判定考虑重命名前后两端。
+**文档选路**
+
+`make test-changed` 与 Platform consistency 共用 `documentation_only`。核对重命名前后路径，检查 Git 空白、仓内相对链接、Markdown 锚点和 Actions 引用格式。链接检查不证明原作业通过。
+
+工作流设计、栅格与矢量算子契约、资源目录、元数据、安全、观测等规范按 `documentation_only` 登记的具体路径选路。仅修改已登记的说明和叙述性文档时，执行文档 T0，在申请 Runner 前跳过前端登记。方案、场景和历史证据可随规范一起改，仍检查链接、锚点和 Actions 引用。Execution 仍核对标准 Make 入口直接读取的规范。混入实现、工作流或未登记规范时保留原选路，内置格式专题仍验证格式登记契约。更新文档范围须验证选择器本身，运行时、前端矩阵和 Release 继续按实际输入选择。
+
+- 协作说明包括根 `AGENTS.md`、湖南和国能项目的 `AGENTS.md`、根及已登记的一级目录 `CLAUDE.md`（含 `scripts/CLAUDE.md`）。这些说明不因所在目录触发 Execution Online。
+- 叙述性文档限 `docs/plan/`、`docs/spec/testing/scenarios/`、`docs/spec/testing/evidence/` 下的 Markdown。新增消费者须同步选路。
+- [数据类型与格式能力规范](../addp数据类型与格式能力规范.md)已单独登记。`docs/spec/builtin-formats/` 下的内置格式、技术栈及本篇 CI 规范均不享受该项快检。手工及无比较基线的定时运行保留原门禁。
 
 `orchestrator/docs/参数化模板说明.md` 与 `docs/plan/` 下的 Markdown 方案可单独或一起执行文档 T0。该说明不因目录归属启动 Orchestrator、Quality、前端登记或 Execution。T2 显式登记、Execution 直接读取、编排实现与迁移仍按实际输入验证。其他模块文档不由此豁免。
 

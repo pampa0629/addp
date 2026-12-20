@@ -529,11 +529,30 @@ class ChangedGateTest(unittest.TestCase):
         table = "common/format/external/table.go"
         self.assertTrue(MODULE.external_table_format_only([table, "docs/concepts/addp术语表.md"]))
         self.assertFalse(MODULE.external_table_format_only([table, *docs]))
-        for other in ("docs/spec/workflow/栅格算子契约.md", "docs/concepts/addp数据类型和格式体系图.md",
+        for other in ("docs/spec/workflow/未登记算子契约.md", "docs/concepts/addp数据类型和格式体系图.md",
                       "engines/docs/workflow_operator_contract.py", ".github/workflows/platform-ci.yml",
                       "docs/spec/builtin-formats/GeoPackage.md", "common/format/external/table.go"):
             with self.subTest(path=other):
                 self.assertFalse(MODULE.documentation_only([*docs, other]))
+
+    def test_reviewed_specs_use_documentation_gate_only_without_implementation_changes(self):
+        specs = [
+            "docs/spec/addp企业资源目录实现规范.md", "docs/spec/addp元数据扫描机制规范.md",
+            "docs/spec/addp数据安全与隐私保护实现规范.md", "docs/spec/workflow/栅格算子契约.md",
+            "docs/spec/workflow/矢量算子契约.md",
+        ]
+        self.assertTrue(MODULE.documentation_only(specs))
+        self.assertTrue(MODULE.documentation_only([*specs, "docs/spec/testing/evidence/验收.md"]))
+        for path in specs:
+            self.assertTrue(MODULE.documentation_only([path]))
+            self.assertFalse(MODULE.documentation_only([path], standalone=False))
+        for other in ("docs/spec/workflow/新算子契约.md", "docs/spec/builtin-formats/列式文件与数据容器.md",
+                      "docs/spec/addp技术栈规约.md", "docs/spec/testing/CI与交付规范.md",
+                      "engines/geopython-workflow/operators/raster_compute.py", "common/format/external/table.go",
+                      ".github/workflows/platform-ci.yml", "scripts/test/changed-gate.py"):
+            with self.subTest(other=other):
+                self.assertFalse(MODULE.documentation_only([*specs, other]))
+        self.assertFalse(MODULE.external_table_format_only(["common/format/external/table.go", *specs]))
 
     def test_template_guide_does_not_select_orchestration_or_quality_by_directory(self):
         guide = "orchestrator/docs/参数化模板说明.md"
@@ -1128,7 +1147,8 @@ class ChangedGateTest(unittest.TestCase):
             (revised, unit + "def source_plan(): pass\n", False, "full"),
             (revised, unit, True, "full"),
             ("def broken(", unit, False, "full"),
-            (original, unit, False, "full"),
+            # Source and tests are identical to base. Only the reviewed contract changed.
+            (original, unit, False, "documentation"),
         ):
             head = commit(code, cases, "# Results\n", extra)
             for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
