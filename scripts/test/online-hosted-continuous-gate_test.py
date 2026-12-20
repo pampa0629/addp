@@ -4,7 +4,11 @@ import os
 import re
 from pathlib import Path
 import shutil
+import socket
+import socketserver
+import struct
 import subprocess
+import threading
 import unittest
 
 SUPPORT = import_module('scripts.test.online-hosted-opengauss-gate_test')
@@ -187,6 +191,39 @@ docker() {
                          'GITHUB_SHA': source, 'ADDP_ONLINE_ARTIFACT_DIR': str(self.host.artifacts)},
                     capture_output=True, text=True, timeout=10)
                 self.assertEqual(result.returncode, int(bool(altered)), result.stdout + result.stderr)
+
+    def test_compose_registry_recovers_from_reset_before_build(self):
+        script = SCRIPT.read_text()
+        probe = script[script.index('\n', script.index('  run_logged docker run -d --name addp-cdc-image-registry')):
+                       script.index('  services=(system-backend')]
+        requests = []
+
+        class Registry(socketserver.StreamRequestHandler):
+            def handle(self):
+                requests.append(self.rfile.readline().split()[:2])
+                while self.rfile.readline().strip():
+                    pass
+                if len(requests) == 1:
+                    self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
+                    self.rfile.close()
+                    self.connection.close()
+                    return
+                self.wfile.write(b'HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}')
+
+        with socketserver.TCPServer(('127.0.0.1', 0), Registry) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                local = probe.replace('127.0.0.1:5001', f'127.0.0.1:{server.server_address[1]}')
+                result = subprocess.run(['bash', '-euc', local + '\necho ready'],
+                                        env={'PATH': os.environ['PATH'], 'NO_PROXY': '*', 'HOME': str(self.host.root)},
+                                        capture_output=True, text=True, timeout=10)
+            finally:
+                server.shutdown()
+                thread.join()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(requests, [[b'GET', b'/v2/']] * 2)
+        self.assertEqual(result.stdout.strip(), 'ready')
 
     def test_compose_publishes_selected_routes_before_dependent_services(self):
         script = SCRIPT.read_text()
