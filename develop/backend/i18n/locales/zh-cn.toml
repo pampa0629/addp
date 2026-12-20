@@ -323,6 +323,42 @@ other = "网页标题"
 [develop.workflow.parameters.viewer_title.description]
 other = "可选，最多 120 个字符。标题会随模型一起保存在离线网页中。"
 
+[develop.workflow.parameters.height_strategy.label]
+other = "楼高策略"
+
+[develop.workflow.parameters.height_strategy.description]
+other = "留空按高度字段、楼层字段或固定高度取值。footprint_heuristic 仅按轮廓估算示意高度，不能与字段同时使用。"
+
+[develop.workflow.parameters.tree_height_m.label]
+other = "默认树高（米）"
+
+[develop.workflow.parameters.tree_height_m.description]
+other = "未指定高度字段时使用。"
+
+[develop.workflow.parameters.tree_height_field.label]
+other = "树高字段"
+
+[develop.workflow.parameters.tree_height_field.description]
+other = "指定后每个树冠须有有效的树高（米）。"
+
+[develop.workflow.parameters.trunk_radius_m.label]
+other = "树干半径（米）"
+
+[develop.workflow.parameters.trunk_radius_m.description]
+other = "程序化树干的半径，必须大于零。"
+
+[develop.workflow.parameters.segments.label]
+other = "树冠分段数"
+
+[develop.workflow.parameters.segments.description]
+other = "环向分段数，取 6 至 16 的整数。"
+
+[develop.workflow.parameters.thickness_m.label]
+other = "路面厚度（米）"
+
+[develop.workflow.parameters.thickness_m.description]
+other = "从地面向上拉伸的厚度，必须大于零。"
+
 [develop.workflow.parameters.vehicle_style.label]
 other = "示意车型"
 

@@ -102,11 +102,11 @@ def test_operator_metadata_contract_and_modes():
     ops = list_operators()
     assert [operator["name"] for operator in ops] == [
         "osgb_to_glb", "gltf_to_glb", "fbx_to_glb", "obj_to_glb", "stl_to_glb", "ifc_to_glb",
-        "dae_to_glb", "3ds_to_glb", "skp_to_glb", "max_to_glb", "osgb_scene_to_3dtiles", "gaussian_splat_to_ksplat", "building_extrude", "building_texture", "building_facade", "vehicle_model", "scene_compose", "glb_to_html",
+        "dae_to_glb", "3ds_to_glb", "skp_to_glb", "max_to_glb", "osgb_scene_to_3dtiles", "gaussian_splat_to_ksplat", "building_extrude", "building_texture", "building_facade", "tree_model", "road_model", "vehicle_model", "scene_compose", "glb_to_html",
     ]
     assert_operator_metadata_contract(ops, expected_engine_type="model3d_workflow")
-    assert all(operator["execution_modes"] == ["workflow", "direct"] for operator in ops[:-6])
-    assert all(op["execution_modes"] == ["workflow"] for op in ops[-6:])
+    assert all(operator["execution_modes"] == ["workflow", "direct"] for operator in ops[:-8])
+    assert all(op["execution_modes"] == ["workflow"] for op in ops[-8:])
     assert all(operator["effects"] == ["read", "write"] for operator in ops)
 
 

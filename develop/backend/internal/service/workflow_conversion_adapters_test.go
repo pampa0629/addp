@@ -16,6 +16,8 @@ import (
 var additionalConversionCases = []struct {
 	engineType, operator, sourceFormat, targetName string
 }{
+	{"model3d_workflow", "tree_model", "geojson", "trees.glb"},
+	{"model3d_workflow", "road_model", "geojson", "roads.glb"},
 	{"model3d_workflow", "vehicle_model", "geojson", "vehicles.glb"},
 	{"model3d_workflow", "building_extrude", "geojson", "scene.glb"},
 	{"model3d_workflow", "building_facade", "glb", "facade.glb"},
@@ -81,7 +83,7 @@ func TestAdditionalConversionsPublishResourceControlsAndStableOutputs(t *testing
 			for _, name := range []string{"source_resource", "target_resource"} {
 				picker := parameterByName(t, parameters, name)
 				types, _ := picker.UIConfig["engine_types"].([]string)
-				allowObjects := (tc.operator != "building_extrude" && tc.operator != "building_facade" && tc.operator != "vehicle_model" && tc.operator != "glb_to_html") || name != "target_resource"
+				allowObjects := (tc.operator != "building_extrude" && tc.operator != "building_facade" && tc.operator != "tree_model" && tc.operator != "road_model" && tc.operator != "vehicle_model" && tc.operator != "glb_to_html") || name != "target_resource"
 				if picker.UIType != "resource_tree_picker" || !slices.Contains(types, "nfs") || slices.Contains(types, "minio") != allowObjects || slices.Contains(types, "postgresql") {
 					t.Fatalf("picker = %#v", picker)
 				}
@@ -121,9 +123,11 @@ func TestAdditionalConversionOptionsWithObjectSourceAndMountedTarget(t *testing.
 		options                                                commonModels.JSONMap
 	}{
 		{"model3d_workflow", "glb_to_html", "glb", "scene.html", "file", "", commonModels.JSONMap{"viewer_title": "场景 A"}},
+		{"model3d_workflow", "tree_model", "geojson", "trees.glb", "file", "", commonModels.JSONMap{"height_field": "height", "trunk_radius_m": 0.15, "segments": float64(8)}},
+		{"model3d_workflow", "road_model", "geojson", "roads.glb", "file", "", commonModels.JSONMap{"thickness_m": 0.1}},
 		{"model3d_workflow", "vehicle_model", "geojson", "cars.glb", "file", "", commonModels.JSONMap{"vehicle_style": "saloon"}},
 		{"model3d_workflow", "building_facade", "glb", "facade.glb", "file", "", commonModels.JSONMap{"facade_style": "office", "bay_width_m": 3.5, "floor_height_m": 3.8}},
-		{"model3d_workflow", "building_extrude", "geojson", "houses.glb", "file", "", commonModels.JSONMap{"height_field": "height", "min_area_m2": 10.5, "facade_style_field": "template"}},
+		{"model3d_workflow", "building_extrude", "geojson", "houses.glb", "file", "", commonModels.JSONMap{"height_strategy": "attribute", "height_field": "height", "min_area_m2": 10.5, "facade_style_field": "template"}},
 		{"model3d_workflow", "max_to_glb", "max", "scene.glb", "directory", "scene.max", commonModels.JSONMap{"source_unit": "cm", "texture_files": map[string]interface{}{"wall.png": "textures/wall.png"}}},
 		{"document_workflow", "document_to_pdf", "pptx", "slides.pdf", "file", "", commonModels.JSONMap{"strip_embedded_media": false}},
 	} {
@@ -214,6 +218,10 @@ func TestAdditionalConversionsRejectRuntimeOverridesAndInvalidTargetNames(t *tes
 func TestConversionOptionLocalizationDoesNotMutateRegistry(t *testing.T) {
 	for _, tc := range []struct{ engineType, operator, parameter, chinese, english string }{
 		{"model3d_workflow", "glb_to_html", "viewer_title", "网页标题", "Page title"},
+		{"model3d_workflow", "building_extrude", "height_strategy", "楼高策略", "Building height strategy"},
+		{"model3d_workflow", "tree_model", "trunk_radius_m", "树干半径（米）", "Trunk radius (m)"},
+		{"model3d_workflow", "tree_model", "segments", "树冠分段数", "Crown segments"},
+		{"model3d_workflow", "road_model", "thickness_m", "路面厚度（米）", "Road thickness (m)"},
 		{"model3d_workflow", "vehicle_model", "vehicle_style", "示意车型", "Illustrative vehicle style"},
 		{"model3d_workflow", "building_facade", "facade_style", "示意立面样式", "Illustrative facade style"},
 		{"model3d_workflow", "building_facade", "bay_width_m", "参考开间宽度（米）", "Reference bay width (m)"},
@@ -299,7 +307,7 @@ func TestAdditionalConversionOptionsCanBeOverriddenForOneExecution(t *testing.T)
 }
 
 func TestModelSourceBindingAndTargetBoundaries(t *testing.T) {
-	for operator, format := range map[string]string{"building_extrude": "geojson", "building_facade": "glb", "vehicle_model": "geojson", "glb_to_html": "glb"} {
+	for operator, format := range map[string]string{"building_extrude": "geojson", "building_facade": "glb", "tree_model": "geojson", "road_model": "geojson", "vehicle_model": "geojson", "glb_to_html": "glb"} {
 		t.Run(operator, func(t *testing.T) {
 			testModelSourceBindingAndTargetBoundaries(t, operator, format)
 		})
