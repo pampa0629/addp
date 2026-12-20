@@ -2,6 +2,12 @@
 
 `model3d_workflow` 是 ADDP 三维建模与格式转换工作流运行时，遵循 `addp.workflow/v1` HTTP 接口。
 
+## 影像平面底图
+
+`aerial_model` 仅用于 workflow。将单文件、北向上、无 NoData 的 8 位 RGB GeoTIFF 转为带定位和内嵌影像的平面 GLB。采用与屋顶贴图相同的 PixelIsArea、坐标和方向检查。单边不超过 8192 像素，总计不超过 67,108,864 像素，文件不超过 192 MiB，投影后每轴跨度不超过 100 千米。大图等比缩放到最长边 4096 像素后写入 JPEG，缩放不改变地面范围。屋顶贴图仍遵守自己的输入上限。
+
+在 Develop 选择「影像平面底图」、源文件和未占用的挂载目标。Orchestrator 可按次绑定 `source_resource.locator`。场景根节点为 Aerial，原点取投影后包围盒中心，高程为零。地面按约 400 米以内的网格分片，三角网顶点及纹理坐标共用像元角点索引。使用 `scene_compose` 依次追加图层。平面不表示实测地形。
+
 ## 树木实例建模
 
 `tree_model` 仅用于 workflow。输入为 GeoJSON 树冠候选面，输出带程序化树干和树冠的定位 GLB。`height_field` 可读取上游高度估计结果，指定后每个要素须有有效树高。没有指定字段时使用 `height_m`（默认 6 米）。缺少置信度时写入 `height_confidence=low`。树干半径 `trunk_radius_m` 默认为 0.12 米，分段数 `segments` 为 6 至 16，默认 8。树种和真实立面纹理不会从单幅正射影像推断，模型包属于 Infra 私有运行时资产。

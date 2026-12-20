@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
 
+import aerial_model
 import building_facade
 import building_model
 import building_texture
@@ -442,6 +443,20 @@ def list_operators(language: str = "zh-cn") -> list[dict[str, Any]]:
 
     group = tr("三维建模", "3D modeling")
     operators.append({
+        "id": "aerial_model", "name": "aerial_model",
+        "display_name": tr("影像平面底图", "Aerial ground plane"), "engine_type": ENGINE_TYPE,
+        "category": group, "category_path": [group, tr("场景", "Scene")],
+        "description": tr("从北向上 RGB GeoTIFF 生成可合成的带定位平面底图，不推断地形。",
+                          "Build a georeferenced flat ground GLB from a north-up RGB GeoTIFF without inferring terrain."),
+        "execution_modes": ["workflow"], "effects": ["read", "write"],
+        "parameters": [{"name": "access_plan", "type": "object", "required": True,
+                        "description": tr("源 GeoTIFF 和新建 GLB 的访问计划。", "Access plan for the GeoTIFF and new GLB.")},
+                       {"name": "options", "type": "object", "required": False,
+                        "description": tr("仅接受空选项。", "Only an empty options object is accepted.")}],
+        "output_ports": [{"name": "result", "type": "object", "is_default": True,
+                          "description": tr("平面底图 GLB 及空间参考。", "Ground GLB and spatial reference.")}],
+    })
+    operators.append({
         "id": "tree_model", "name": "tree_model",
         "display_name": tr("树木实例建模", "Tree instance modeling"), "engine_type": ENGINE_TYPE,
         "category": group, "category_path": [group, tr("树木", "Trees")],
@@ -535,7 +550,7 @@ def invoke_operator(
 ) -> dict[str, Any]:
     if get_operator(name) is None:
         raise ConverterError("OPERATOR_NOT_FOUND", f"Operator not found: {name}", http_status=404)
-    if name in {"building_extrude", "building_texture", "building_facade", "tree_model", "road_model", "vehicle_model", "scene_compose"}:
+    if name in {"aerial_model", "building_extrude", "building_texture", "building_facade", "tree_model", "road_model", "vehicle_model", "scene_compose"}:
         return _scene_glb(params, name)
     if name == "glb_to_html":
         return _glb_to_html(params)
@@ -593,10 +608,17 @@ def _glb_to_html(params: dict[str, Any]) -> dict[str, Any]:
 
 def _scene_glb(params: dict[str, Any], operator: str) -> dict[str, Any]:
     expected = "geojson" if operator in {"building_extrude", "tree_model", "road_model", "vehicle_model"} else "glb"
+    if operator == "aerial_model":
+        expected = "tiff"
     plan = _scene_plan(params, expected, "glb")
     with tempfile.TemporaryDirectory(prefix="addp-model3d-") as folder:
         work = Path(folder)
-        if operator == "building_facade":
+        if operator == "aerial_model":
+            if params.get("options", {}) != {}:
+                raise ConverterError("INVALID_PARAMS", "Unexpected aerial options")
+            image = stage_source_file(plan, work, max_bytes=aerial_model.MAX_BYTES)
+            doc, binary, facts = aerial_model.build_scene(image)
+        elif operator == "building_facade":
             model = stage_source_file(plan, work, max_bytes=building_texture.MAX_BYTES)
             doc, binary, facts = building_facade.facade_scene(model, params.get("options", {}))
         elif operator in {"building_texture", "scene_compose"}:

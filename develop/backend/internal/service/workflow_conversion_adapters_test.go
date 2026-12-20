@@ -16,6 +16,7 @@ import (
 var additionalConversionCases = []struct {
 	engineType, operator, sourceFormat, targetName string
 }{
+	{"model3d_workflow", "aerial_model", "tif", "aerial.glb"},
 	{"model3d_workflow", "tree_model", "geojson", "trees.glb"},
 	{"model3d_workflow", "road_model", "geojson", "roads.glb"},
 	{"model3d_workflow", "vehicle_model", "geojson", "vehicles.glb"},
@@ -83,7 +84,7 @@ func TestAdditionalConversionsPublishResourceControlsAndStableOutputs(t *testing
 			for _, name := range []string{"source_resource", "target_resource"} {
 				picker := parameterByName(t, parameters, name)
 				types, _ := picker.UIConfig["engine_types"].([]string)
-				allowObjects := (tc.operator != "building_extrude" && tc.operator != "building_facade" && tc.operator != "tree_model" && tc.operator != "road_model" && tc.operator != "vehicle_model" && tc.operator != "glb_to_html") || name != "target_resource"
+				allowObjects := (tc.operator != "building_extrude" && tc.operator != "building_facade" && tc.operator != "aerial_model" && tc.operator != "tree_model" && tc.operator != "road_model" && tc.operator != "vehicle_model" && tc.operator != "glb_to_html") || name != "target_resource"
 				if picker.UIType != "resource_tree_picker" || !slices.Contains(types, "nfs") || slices.Contains(types, "minio") != allowObjects || slices.Contains(types, "postgresql") {
 					t.Fatalf("picker = %#v", picker)
 				}
@@ -307,7 +308,7 @@ func TestAdditionalConversionOptionsCanBeOverriddenForOneExecution(t *testing.T)
 }
 
 func TestModelSourceBindingAndTargetBoundaries(t *testing.T) {
-	for operator, format := range map[string]string{"building_extrude": "geojson", "building_facade": "glb", "tree_model": "geojson", "road_model": "geojson", "vehicle_model": "geojson", "glb_to_html": "glb"} {
+	for operator, format := range map[string]string{"building_extrude": "geojson", "building_facade": "glb", "aerial_model": "tif", "tree_model": "geojson", "road_model": "geojson", "vehicle_model": "geojson", "glb_to_html": "glb"} {
 		t.Run(operator, func(t *testing.T) {
 			testModelSourceBindingAndTargetBoundaries(t, operator, format)
 		})
@@ -351,9 +352,13 @@ func testModelSourceBindingAndTargetBoundaries(t *testing.T, operator, format st
 			t.Fatalf("invalid offline viewer plan: %#v", runtime)
 		}
 	}
+	invalidSource := "addp://engine/1/path/results/roof.tif?type=file"
+	if operator == "aerial_model" {
+		invalidSource = "addp://engine/1/path/results/roof.glb?type=file"
+	}
 	for param, value := range map[string]string{
 		"target_name":           "wrong.txt",
-		"locator":               "addp://engine/1/path/results/roof.tif?type=file",
+		"locator":               invalidSource,
 		"target_parent_locator": "addp://engine/2/path/bucket/results?type=prefix",
 		"write_mode":            "replace",
 	} {
