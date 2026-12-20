@@ -59,10 +59,13 @@ func TestContinuousRenewalOnlyRepeatsRolledBackHeartbeat(t *testing.T) {
 			if lost {
 				store = databasetest.LoseCommitReply(t, db, 1, tc.durable)
 			}
-			writes, locks := 0, 0
+			writes, reads := 0, 0
 			if err := db.Callback().Query().Before("gorm:query").Register("test:lock", func(q *gorm.DB) {
 				if q.Statement.Table == "transfer_tasks" {
-					locks++
+					if _, locked := q.Statement.Clauses["FOR"]; locked {
+						q.AddError(errors.New("heartbeat would wait for a CDC write"))
+					}
+					reads++
 				}
 			}); err != nil {
 				t.Fatal(err)
@@ -79,8 +82,8 @@ func TestContinuousRenewalOnlyRepeatsRolledBackHeartbeat(t *testing.T) {
 			}
 			repo := NewRuntimeLeaseRepository(store, testContinuousRecoveryPolicy())
 			err := repo.Renew(t.Context(), l.TaskID, l.OwnerInstanceID, l.FencingToken, 2*time.Minute)
-			if !errors.Is(err, tc.want) || writes != tc.writes || locks != tc.writes {
-				t.Fatalf("error=%v locks=%d writes=%d", err, locks, writes)
+			if !errors.Is(err, tc.want) || writes != tc.writes || reads != 2*tc.writes {
+				t.Fatalf("error=%v task reads=%d writes=%d", err, reads, writes)
 			}
 			var lease models.RuntimeLease
 			var item commonExecution.TaskExecution
@@ -188,5 +191,34 @@ func registerLeaseClock(t *testing.T, db *gorm.DB, now func() time.Time) {
 	conn.Close()
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestOceanBaseRenewRechecksTaskAfterExecutionWait(t *testing.T) {
+	for _, field := range []string{"desired_state", "last_execution_id"} {
+		t.Run(field, func(t *testing.T) {
+			db, claim := activeContinuousLease(t)
+			db.Dialector = interruptedHeartbeat{db.Dialector.(*sqlite.Dialector), errors.New("rollback")}
+			l := claim.Lease
+			changed := false
+			if err := db.Callback().Query().After("gorm:query").Register("test:after_read", func(q *gorm.DB) {
+				if !changed && q.Statement.Table == "transfer_tasks" {
+					changed = true
+					if err := q.Session(&gorm.Session{NewDB: true}).Model(&models.TransferTask{}).Where("id=?", l.TaskID).UpdateColumn(field, "stopped").Error; err != nil {
+						q.AddError(err)
+					}
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			err := NewRuntimeLeaseRepository(db, testContinuousRecoveryPolicy()).Renew(t.Context(), l.TaskID, l.OwnerInstanceID, l.FencingToken, time.Minute)
+			if !changed || !errors.Is(err, ErrRuntimeLeaseLost) {
+				t.Fatalf("stale task accepted: %v", err)
+			}
+			var got models.RuntimeLease
+			if err := db.First(&got, l.ID).Error; err != nil || !got.HeartbeatAt.Equal(l.HeartbeatAt) {
+				t.Fatalf("lease changed: %v", err)
+			}
+		})
 	}
 }

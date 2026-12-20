@@ -501,9 +501,13 @@ func (r *RuntimeLeaseRepository) Renew(ctx context.Context, taskID uint, owner s
 	}
 	return commonExecution.RunLeaseRenewal(ctx, r.db, func(tx *gorm.DB) error {
 		var task models.TransferTask
-		// Renewal only reads the task. SHARE still serializes pause, stop,
-		// approval changes and cleanup without blocking an in-flight batch.
-		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).First(&task, taskID).Error; err != nil {
+		// OceanBase serializes shared reads. An approved batch owns the task
+		// until its external write returns, so renewal fences on the execution.
+		taskQuery := tx
+		if !database.IsOceanBase(tx) {
+			taskQuery = tx.Clauses(clause.Locking{Strength: "SHARE"})
+		}
+		if err := taskQuery.First(&task, taskID).Error; err != nil {
 			return err
 		}
 		if task.TenantID == 0 || task.DesiredState != models.TaskDesiredStateRunning {
@@ -519,6 +523,21 @@ func (r *RuntimeLeaseRepository) Renew(ctx context.Context, taskID uint, owner s
 		execution, lease, err := lockContinuousExecutionAndLease(tx, task, preview)
 		if err != nil {
 			return err
+		}
+		if database.IsOceanBase(tx) {
+			// SetContinuousDesiredState takes this same execution lock before
+			// publishing pause/stop. Read the latest committed state after waiting.
+			var matches int64
+			err := tx.Model(&models.TransferTask{}).
+				Where("id = ? AND tenant_id = ? AND last_execution_id = ? AND desired_state = ?",
+					task.ID, task.TenantID, execution.ExecutionID, models.TaskDesiredStateRunning).
+				Count(&matches).Error
+			if err != nil {
+				return err
+			}
+			if matches != 1 {
+				return ErrRuntimeLeaseLost
+			}
 		}
 		now, err := commonExecution.DatabaseNow(tx)
 		if err != nil {
