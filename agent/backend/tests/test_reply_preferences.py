@@ -32,10 +32,12 @@ class ReplyPreferenceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_run_freezes_preference_without_modifying_user_text(self):
         db = SimpleNamespace(add=lambda value: None, flush=AsyncMock())
-        run = await create_agent_run(db, session_id=12, user_id=7, tenant_id=10, protocol_run_id='p', reply_detail='concise')
+        run = await create_agent_run(db, session_id=12, user_id=7, tenant_id=10, protocol_run_id='p', reply_detail='concise', submitted_message_id='user-message')
         self.assertEqual(run.checkpoint['reply_detail'], 'concise')
+        self.assertEqual(run.checkpoint['submitted_message_id'], 'user-message')
         recovered = normalize_checkpoint(run.checkpoint)
         self.assertEqual(recovered['reply_detail'], 'concise')
+        self.assertEqual(recovered['submitted_message_id'], 'user-message')
         self.assertEqual(recovered['observed'], new_checkpoint()['observed'])
         self.assertEqual(request_body(forwardedProps={'replyDetail': 'concise'}).messages[0].content, '只回复收到')
         for value in ('invented', {}, []):

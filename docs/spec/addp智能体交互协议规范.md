@@ -149,7 +149,7 @@ GET /api/v1/agent/runs/{agent_run_id}/events?after={sequence}
 
 取消入口只允许 `running|waiting`，将 Agent Runtime 和 Agent 模块内的 pending Interaction 投影置为 cancelled，并发出最终状态；不改变 owner approval，不取消已经创建的 owner execution。
 
-重试入口只允许 `failed` AgentRun。重试创建新的协议调用身份并恢复同一语义检查点，不复制 AgentRun，不重放已成功 owner 写操作。失败重试和 Interaction 恢复都必须重新经过当前身份、状态和 owner 校验。
+重试入口只允许 `failed` AgentRun。每个 AgentRun 在接纳用户消息时记录其唯一的用户消息协议身份。重试创建新的协议调用身份，并且只读取该用户消息及其之前的会话上下文，不能使用同一会话中较晚提交的消息或包含较晚消息的摘要改变原始目标。重试恢复同一语义检查点，不复制 AgentRun，不重放已成功 owner 写操作。缺少原始用户消息绑定的历史 AgentRun 不允许自动重试，用户须重新发起请求。失败重试和 Interaction 恢复都必须重新经过当前身份、状态和 owner 校验。
 
 ## 五、消息 parts
 
