@@ -33,6 +33,8 @@ func NewExecutionHandler(queryService *service.ExecutionQueryService, traceServi
 // @Produce json
 // @Param module query string false "模块名 | Module"
 // @Param task_type query string false "任务类型 | Task type"
+// @Param execution_id query string false "执行 UUID | Execution UUID"
+// @Param task_name query string false "任务名称（包含匹配） | Task name (contains)"
 // @Param source_task_id query string false "任务定义 ID，字符串软引用 | Source task ID as string soft reference"
 // @Param source query string false "触发来源模块 | Source module"
 // @Param status query string false "执行状态 | Status"
@@ -64,12 +66,18 @@ func (h *ExecutionHandler) ListExecutions(c *gin.Context) {
 		TenantID:     tenantID,
 		Module:       c.Query("module"),
 		TaskType:     c.Query("task_type"),
+		ExecutionID:  c.Query("execution_id"),
+		TaskName:     c.Query("task_name"),
 		SourceTaskID: stringPtrFromQuery(c.Query("source_task_id")),
 		Source:       c.Query("source"),
 		Status:       c.Query("status"),
 		TriggerType:  c.Query("trigger_type"),
 		Page:         page,
 		PageSize:     pageSize,
+	}
+	if req.SourceTaskID != nil && (req.Module == "" || req.TaskType == "") {
+		c.JSON(http.StatusBadRequest, gin.H{"error_code": "invalid_params", "error": commoni18n.T(c, commoni18n.MsgInvalidParams)})
+		return
 	}
 
 	// 查询执行记录

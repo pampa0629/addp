@@ -16,7 +16,7 @@
 | namespace 和整引擎持续读取 | 直属授权覆盖本层已有及新增表，递归授权延伸至子命名空间。整引擎覆盖其他命名空间及新增表，不赋予底层对象权限 | [#304](https://github.com/pampa0629/addp/pull/304) 已验证 System、Meta 的节点与表身份。Polaris 和 MinIO 的两轮 Hosted 均已通过，见[授权范围、目录和撤权实测](#minio-命名空间与整引擎授权) |
 | 空表、字段改名和删除 | 空表允许无快照。读取固定 UUID 和快照，按字段 ID 和原生删除文件读取 | 独占门禁通过。Spark 独立 Executor 仅用 System 交付的单表凭据，读取空表、按页复读字段改名前的两行，并在两类删除后读出一行。DuckDB 也读出相同的历史和当前结果 |
 | 受保护列改名、删除后同名重建或交换列名 | 先拒绝交付。管理员深扫、重新发现并复核当前字段，原值访问须重新申请 | [MinIO Hosted 字段联验](#minio-hosted-字段演进与保护复核)三种变化均在 Meta 尚未重扫时拒绝交付。复核后恢复脱敏，原值例外均在到期前失效 |
-| Develop 读取已纳管表及纳管前的执行结果 | DuckDB、Spark 对纳管表按整表拒绝。既有执行的内容交付须单独核对 | [双引擎联验](#develop-纳管与旧执行回读)新执行全部拒绝。修复后 Hosted 已确认旧执行在纳管和撤权后保留审计状态且不再交付原值。别名、表达式提交另有 HTTP 500 |
+| Develop 读取已纳管表及纳管前的执行结果 | DuckDB、Spark 对纳管表按整表拒绝。既有执行的内容交付须单独核对 | [双引擎联验](#develop-纳管与旧执行回读)新执行全部拒绝。修复后 Hosted 已确认旧执行在纳管和撤权后保留审计状态且不再交付原值。[直接字段投影](#develop-双引擎直接字段投影)沿用整表保护，未引用的别名和表达式返回 `422 iceberg_query_unsupported` |
 | 同名表重建或旧快照过期 | 拒绝继续使用旧读取绑定，原生 UUID 与快照状态均要复核 | PostgreSQL、MySQL 与模块回归已覆盖绑定。MinIO 和 RustFS 的完整 Hosted 均验证了经 Console 和 Gateway 的 Manager 原游标拒绝、Develop DuckDB 固定快照拒绝，以及旧 Grant 拒读同名新表。见 [MinIO 实测](#同名表重建与旧快照过期联验)和 [RustFS 实测](#rustfs-同名表重建与旧快照过期) |
 | Catalog 能扫描但无法签发表级凭据 | 允许注册、采集元数据。产品内容读取要求仅限该表的短时只读凭据 | 隔离 Polaris、MinIO 已验证本表读取、跨表 403、本表写入 403；Spark 和 DuckDB 已使用表级凭据读取。Manager 预览和 Develop 单表查询已接入 System 委托，完整部署已验证普通用户在两个页面的实际读取，见下方回执 |
 | System 平台数据库使用 MySQL | 通过标准部署入口升级授权触发器，保留原有授权记录 | 独占 MySQL 已覆盖第 4、5、6 版触发器升级、重放、含中文和斜线的路径写入及同名重建后的读判定 |
@@ -24,7 +24,8 @@
 | Iceberg 正常追加 | 已开始的预览读取原快照，新预览和新查询读取最新快照。表 UUID、DataItem 和原 Grant 保持不变 | MinIO 实测原游标 41 行，重新预览和两套引擎各 61 行，见[追加与仅元数据授权](#iceberg-追加与仅元数据授权) |
 | 仅保留 Iceberg 元数据授权 | 目录与结构可见，Manager 和 Develop 拒绝内容读取 | 同轮实测原游标和新预览均为 403，两种新查询均因权限不足失败，未请求临时存储凭据 |
 | 撤销用户 Grant | 后续分页和新执行重新核验用户授权。存储临时凭据只在授权的服务端执行中使用 | System PostgreSQL 已用真实用户会话覆盖 Manager、Develop→DuckDB 和 Develop→Spark，各自验证授权前拒绝、授权后允许、同名重建拒绝和撤销后拒绝。Manager 回归覆盖每页重新核验，Develop 回归覆盖交付前撤权时丢弃结果；完整部署已验证撤权后原游标和两次新查询均被拒绝 |
-| Develop 希望做筛选、投影或跨表 JOIN | 当前执行已选单表的全列查询，可以指定 LIMIT。超出范围的语句在准备阶段拒绝。每个引擎使用自身的标识符引用方式 | 分段名、SQL 完整匹配及跨页快照固定由 Develop 回归覆盖 |
+| 读取期间字段结构变化 | 冻结字段与 Meta 或当前 Catalog 不一致时停止委托。补齐深扫，纳管字段按需复核 | [System 读取范围核验](#system-读取范围核验)覆盖表、列、保护事实和引用兑换，按列执行待联验 |
+| Develop 希望做筛选、投影或跨表 JOIN | 允许单表全列或带引号的顶层字段，可用 AS 指定带引号的别名，可附带 LIMIT。DuckDB 使用双引号，Spark 使用反引号。表达式、WHERE、JOIN、OFFSET 和多表查询继续拒绝 | [直接字段投影](#develop-双引擎直接字段投影)核对运行时输出和原生身份。语法拒绝返回 `422 iceberg_query_unsupported`，不申请存储租约 |
 | DuckDB 只配置一个执行线程 | DuckDB 1.4.5 在同时存在位置删除和等值删除的实测快照中遗漏有效行。该配置下关闭 Iceberg 内容读取，管理员可配置至少两个线程 | 同表对照中，一个线程返回零行，两个和四个线程均正确返回一行 |
 | Notebook 或其他模块请求底层凭据 | System 仅接受 Manager 和 Develop 的授权操作证明，一次性引用绑定租户、执行和指定运行时。每次兑换重新检查用户权限 | System 回归已拒绝过期、重复、跨租户以及调用方或执行不符的兑换。独占 Polaris 门禁已为两个运行时分别兑换凭据 |
 
@@ -159,6 +160,53 @@ Meta 扫描 `science/contacts` 登记 DataItem `11`，表 UUID `af24c43c-c7b5-45
 `make test-iceberg-online-runner` 通过。修复版 [MinIO Hosted T4](https://github.com/pampa0629/addp/actions/runs/50475158061/job/155744815145) 固定提交 `da71889cb74f7d9e5842b8d197f3f220d99d4d95`，Run、Job 和证据上传均成功。官方工件 [online-t4-iceberg-table-read-50475158061](https://github.com/pampa0629/addp/actions/artifacts/17306681499) 包含 `iceberg-browser.json`、`summary.txt` 和 `readiness.txt`。三份文件 SHA-256 分别为 `850710ec0499b8489f47a1578931a38b36e24ee1c21661ee95f7318e19ba2b55`、`f549d5f889ef59140b086b1de01703732701def61d607b9d395b55cfb6968a7b` 和 `c9793fda727758111a44c25a2aefb7fe3df13be058021ec9cb085bd89b500b43`，`summary.txt` 的 `result=passed`、`cleanup=passed` 和 `infra_cleanup=zero_residuals` 均已核对。
 
 同一 DataItem `11` 的纳管前执行由 DuckDB `bbcd0630-f331-40ce-9528-541af9f19fde` 和 Spark `d3a5340c-3d53-4623-b89b-8a0f0123477e` 产生，各返回 41 行。纳管后再次请求旧执行，DuckDB 和 Spark 的历史详情各返回 HTTP 200，执行身份和成功状态保留，`original_visible=false` 且不含结果数据。当次 `/result` 各返回 HTTP 403，`original_visible=false`。撤销用户 Grant 后再次请求同两条旧执行，历史详情仍各为 HTTP 200 且不含原值，当次 `/result` 仍各为 HTTP 403。四个历史详情请求与四个当次结果请求共 8 次，均符合修复后的交付契约。撤权后的新 DuckDB、Spark 执行也均在结果阶段拒绝，System 读取检查返回 HTTP 403。字段保护 `field_security.result=passed`，本轮未重跑修复前失败场景，原工件继续保留为对照证据。
+
+### Develop 直接字段冻结与全列读取隔离
+
+[第一阶段合入版本](https://github.com/pampa0629/addp/pull/633) `1d639c0b0` 的 Develop 隔离测试复现了读取范围错误。对单列表执行 `SELECT "id" AS "key"` 时，冻结后仍调用全列读取路径，夹具记录到 2 次授权观察、1 次引用签发、1 次分页请求并返回结果。该复现没有访问真实仓库，不能据此判断现场交付情况。
+
+第一阶段修复后，直接字段和别名可以在内部解析并冻结。当时实际执行仍限于全列，现行规则见[直接字段读取委托](../spec/addp数据安全与隐私保护实现规范.md#102-develop-当次原值结果与脱敏历史)。`make test-module MODULE=develop GO_ONLY=1` 通过，复现用例返回 `iceberg_query_unsupported`，上述三类调用均为 0。DuckDB、Spark 引用语法、重复列、输出重名、错误表 UUID、无效原生字段 ID、表达式和过滤均有回归覆盖。执行快照复制与序列化保留原字段身份，显式选列不能改用 `*` 执行。正常全列读取仍覆盖跨页快照固定和交付前撤权。
+
+Develop API 隔离夹具使用旧版无投影标记的显式选列记录，历史详情返回 200 并省略结果，`/result` 返回 403。`make test-iceberg-online-runner` 的 25 项测试及夹具通过。本次没有执行 Hosted 或真实引擎按列读取。
+
+### System 读取范围核验
+
+本次从 [#636](https://github.com/pampa0629/addp/pull/636) 合入版本 `73780bfb6` 开始。此前联调会话确认该版 Develop 8185 已就绪并注册，Gateway 8000、System 8180 同版就绪。这项运行记录只对应第一阶段。
+
+| 第二阶段本地验证 | 结果 |
+| --- | --- |
+| Meta PostgreSQL `authorization-facts` | 基础记录保留表 UUID。深扫结构产生有序摘要，授权事实不含字段名。同名换 ID 改变摘要，缺 ID 不生成摘要，原 Grant 边界哈希不变。 |
+| System IAM PostgreSQL `engineaccess / iceberg-read` | 用真实测试用户、授权记录和执行证明，Meta 由夹具提供。Manager 可用匹配的纳管摘要预览，期限受保护到期时间约束。Develop 的 DuckDB、Spark 两种执行身份均拒绝纳管来源及原生 ID 变化。原表级、节点级、撤权和到期断言通过。 |
+| System 服务与授权单元测试 | 拒绝缺列、子集、重复、重排、交换列名、同名重建、别名、类型及可空性不符。安全摘要缺失、过期或与新结构不符时拒绝。隔离 Catalog 返回不同原生 ID 时，兑换失败且不能重放，匹配时可兑换。 |
+| Manager 和 Develop 定向测试 | Manager 旧游标跨字段代际时不再申请引用。Develop 正常全列请求带冻结字段，显式选列仍在授权前被拒绝。 |
+| 独占 Polaris、MinIO 和双引擎 | `make test-common-iceberg-rest` 验证重建后原表仍可见、Meta 扫描、只读租约、System 兑换、DuckDB 固定快照和 Spark 独立执行器。System 的授权裁决使用夹具，真实 Catalog 返回的同名字段为 ID 1，冻结 ID 2 时拒绝交付凭据，原引用不可重放，冻结 ID 1 时成功。 |
+
+冻结字段与 Meta 不符时，System 在请求 Catalog 租约前拒绝。只有 Catalog 已变而 Meta 仍旧时，本轮实测在取得租约响应后拦截。首轮在只读租约验证后因本机 Python 缺少默认 CA 文件而无法下载 Spark 依赖。仅为测试进程指定系统 CA，两份 JAR 均通过仓库 SHA-256 校验，再经同一入口完整通过，两轮隔离资源均已清理。
+
+Common、System、Meta、Manager、Develop 的 Go 模块门禁与 25 项 Online Runner 测试通过。该阶段尚未开放直接选列。保留之前各轮固定版本的原始证据。
+
+### Develop 双引擎直接字段投影
+
+2026-12-20 在 [System 字段核验](https://github.com/pampa0629/addp/pull/646) 基础上验证。Grant 仍指向 Meta 登记的 DataItem。显式投影收窄单次执行的输出范围，不增加字段授权或原值例外。
+
+| 入口 | 实测 |
+| --- | --- |
+| `make test-common-iceberg-rest` | 独占 Polaris、MinIO 及 System 服务夹具。三列表按原生 ID 2、1 反序选取 `quality AS metric`、`station AS site`，DuckDB 和 Spark 分页只返回这两列，末页无行且保留列序与身份。错误字段 ID 和快照均拒绝。复读改名前快照、只改名未追加的元数据、初始空表和删除后的版本。夹具卷及网络已清理。 |
+| `make test-system-iam-postgres` 的 `engineaccess / iceberg-read` | 复用同一源表 Grant，DuckDB、Spark 两种执行证明都能选择一个合法字段，替换原生 ID 后拒绝。Meta 事实由夹具提供。 |
+| Develop 服务和 HTTP | 恢复已标记的显式选列，拒绝替换为星号。空结果仍检查列身份、类型、可空性与行键。纳管、撤权和同名换 ID 时旧执行仅留审计，结果接口拒绝。缺少显式标志的历史选列仍不可交付。 |
+
+**MinIO Hosted 已通过。** [Run 50576613122 / Job 156060322089](https://github.com/pampa0629/addp/actions/runs/50576613122/job/156060322089) 第一次执行，源码与编排固定 `d17a2c5b59357663ab7f0e9f9f26e996931a6cfb`。[官方工件 17347402047](https://github.com/pampa0629/addp/actions/runs/50576613122/artifacts/17347402047) 的 ZIP SHA-256 为 `b718bab0415e5fda71398ae3b594079a4a62f766df540fbff1be3c93dd755d1c`。独立下载复核摘要、3 个文件 CRC 和回执版本。场景通过，`cleanup=passed`、`infra_cleanup=zero_residuals`。
+
+Console 浏览器在 DataItem 4 验证原有全列链路，追加后原游标仍读 20＋20＋1 行，新预览读 20＋20＋20＋1 行，撤销 read 后原游标返回 403。下列新增选列通过 Gateway 调用 Develop，在另一张已扫描并获精确 read Grant 的 DataItem 11 上执行，表 UUID 为 `721a4207-c4a5-4a65-b219-8b009daa74b6`。
+
+| Gateway 查询 | DuckDB 执行 | Spark 执行 | 当次结果与历史详情 |
+| --- | --- | --- | --- |
+| 只选 phone 并命名为 contact | `549b54b6-7c8d-45eb-acb3-b8c2853de340` | `f45fe6cb-f460-4b67-86a7-8de54b06a33b`，`app-20261220042114-0004` | 均为一行一列，原生 ID 1。无 telephone 的值。每次执行请求一次租约。 |
+| 反序选择 telephone、phone 并指定别名，LIMIT 0 | `cdf2b217-0f0a-424b-bcde-aa968bd67514` | `5cebed14-3a01-48aa-8725-e21590fe9743`，`app-20261220042124-0005` | 均为零行，输出列依次为 other、contact，原生 ID 依次为 2、1。每次执行请求一次租约。 |
+
+- Security 纳管后、已有有效 Develop 原值例外时，两端重新提交带引号的单列别名查询均在准备阶段拒绝，原因是 `protection_operation_unsupported`，租约请求为 0。未加引号的别名、计算表达式、过滤各返回 422 `iceberg_query_unsupported`，租约请求为 0。
+- 对纳管前的单列执行，在纳管后及最终撤权后分别回读。两端共 8 次，历史详情 4 次返回 200 且省略结果，当次结果 4 次返回 403，无原值。撤权时表仍受保护，System 单独核验 read 返回 403。
+- 改名、删除后同名重建、交换列名三阶段，Meta 未重扫时 Manager 均返回 403，复核后均恢复一行脱敏预览。三份旧原值例外均在未到期时变为 `superseded`。
 
 ### Meta 命名空间快捷扫描复验
 

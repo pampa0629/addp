@@ -382,6 +382,7 @@ func TestIntegrationMetricsFrontendSamples(t *testing.T) {
 	console := "{" + labels + `,frontend_module="console",frontend_mode="vite"}`
 	monitor := "{" + labels + `,frontend_module="monitor",frontend_mode="compose"}`
 	entry := "addp_frontend_entry_up" + console
+	stamp := "addp_frontend_sampled_at" + console
 	memory := "addp_frontend_memory_bytes" + console
 	restarts := "addp_frontend_restart_count" + monitor
 	portalCPU := strings.Replace("addp_frontend_cpu_cores"+console, `frontend_module="console"`, `frontend_module="portal"`, 1)
@@ -399,8 +400,8 @@ func TestIntegrationMetricsFrontendSamples(t *testing.T) {
 			series(restarts, "0 2 _"), series(other, "1 1 1"),
 			series(strings.Replace(memory, revision, testNode+":1:1", 1), "8192 8192 8192")},
 		"promql_expr_test": []any{
-			evaluate("0s", sample(entry, 1), sample(memory, 65536), sample(restarts, 0)),
-			evaluate("15s", sample(entry, 0), sample(restarts, 2)),
+			evaluate("0s", sample(entry, 1), sample(stamp, 0), sample(memory, 65536), sample(restarts, 0)),
+			evaluate("21s", sample(entry, 0), sample(stamp, 15), sample(restarts, 2)),
 			evaluate("30s"),
 		},
 	}, map[string]any{

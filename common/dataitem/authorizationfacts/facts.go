@@ -63,6 +63,8 @@ type AuthorizationFacts struct {
 
 	// TableUUID identifies the native Iceberg table across snapshot commits.
 	TableUUID string `json:"table_uuid,omitempty" format:"uuid"`
+	// IcebergFieldDigest is a deep scan observation, never part of the approved boundary.
+	IcebergFieldDigest string `json:"iceberg_field_digest,omitempty"`
 	// NativeObjectFormat is the current scanned format of an exact native object.
 	// It is descriptive evidence, separate from the stable physical identity.
 	NativeObjectFormat     string `json:"native_object_format,omitempty"`
@@ -93,6 +95,9 @@ func (f AuthorizationFacts) Validate() error {
 	}
 	if f.ObservedAt.IsZero() {
 		return errors.New("authorization facts observation is required")
+	}
+	if f.IcebergFieldDigest != "" && (f.TableUUID == "" || !ValidItemFingerprint(f.IcebergFieldDigest)) {
+		return errors.New("invalid Iceberg field digest")
 	}
 	if f.NativeObjectFormat != "" && (f.ItemType != plugin.EngineCatalogTermObject ||
 		f.Boundary == nil || f.Boundary.Layout != "single" || f.Boundary.NativeTarget.EngineID != f.EngineID ||

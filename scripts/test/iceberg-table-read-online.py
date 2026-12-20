@@ -950,7 +950,23 @@ def verify_protected_execution(payload, execution):
           "protected execution exposed result data")
 
 
-def probe_develop(security, applicant, sample, *, baseline=False):
+def verify_direct_result(result, execution, live, empty):
+    source = ["telephone", "phone"] if empty else ["phone"]
+    labels = ["other", "contact"] if empty else ["contact"]
+    expected = [] if empty else [{"contact": FIELD_VALUES["phone"]}]
+    data = result["metadata"]["result"]
+    identities = [{"table_uuid": live["table_uuid"], "field_id": live["fields"][name]} for name in source]
+    check(result["execution_id"] == execution and result["status"] == "success" and
+          data["columns"] == labels and [f["name"] for f in data["fields"]] == labels and
+          [f["iceberg"] for f in data["fields"]] == identities and
+          data["rows_count"] == len(expected) and data["summary"]["preview_rows"] == expected and
+          FIELD_VALUES["telephone"] not in json.dumps(result) and
+          (not empty or FIELD_VALUES["phone"] not in json.dumps(result)),
+          "unexpected direct Iceberg selection, native identity or result")
+    return dict(columns=labels, identities=identities, rows=len(expected))
+
+
+def probe_develop(security, applicant, sample, *, baseline=False, direct=None, empty=False):
     # Iceberg supports a fixed single-table reader. A managed target must be
     # refused before vending, even with an active Develop plaintext exemption.
     evidence = {}
@@ -960,18 +976,27 @@ def probe_develop(security, applicant, sample, *, baseline=False):
             master = "http://127.0.0.1:18080"
             apps = spark.application_ids(spark.application_snapshot(master))
         before = private("lease-count").stat().st_size
-        history = security.DEVELOP.develop_execution(applicant, engine, "", time.monotonic() + 120,
-                                                     "SELECT * FROM " + relation + " LIMIT 1", "sql")
+        selection = "*"
+        if direct is not None:
+            quote = relation[0]
+            selection = ('"telephone" AS "other", ' if empty else '') + '"phone" AS "contact"'
+            selection = selection.replace('"', quote)
+        sql = f"SELECT {selection} FROM {relation} LIMIT {0 if empty else 1}"
+        history = security.DEVELOP.develop_execution(applicant, engine, "", time.monotonic() + 120, sql, "sql")
         execution = history["execution_id"]
         current = applicant.request("GET", f"{FIELD_EXECUTIONS}/{execution}/result", (200,)).payload
         leases = private("lease-count").stat().st_size - before
         record = evidence[name] = dict(execution=execution, engine=engine, leases=leases)
         if baseline:
-            for result in (history, current):
-                check(result["execution_id"] == execution and result["status"] == "success" and
-                      result["metadata"]["result"]["summary"]["preview_rows"] == [FIELD_VALUES] and leases > 0,
-                      "expected one contact from the unmanaged Iceberg table")
-            record.update(current_rows=1, history_rows=1)
+            check(leases > 0, "no lease for an unmanaged Iceberg query")
+            for view, result in (("history", history), ("current", current)):
+                if direct is not None:
+                    record[view] = verify_direct_result(result, execution, direct, empty)
+                else:
+                    check(result["execution_id"] == execution and result["status"] == "success" and
+                          result["metadata"]["result"]["summary"]["preview_rows"] == [FIELD_VALUES],
+                          "expected one contact from the unmanaged Iceberg table")
+                    record[view + "_rows"] = 1
             if name == "spark":
                 record["application_id"] = spark.completed_application(
                     spark.application_snapshot(master), apps, "ADDP Iceberg table read")["id"]
@@ -1012,12 +1037,15 @@ def observe_field_projections(applicant, sample):
     for name, engine, relation in field_queries(sample):
         before = private("lease-count").stat().st_size
         evidence[name] = {}
-        for kind, projection in (("alias", "phone AS contact"), ("expression", "length(phone) AS digits")):
-            reply = applicant.request("POST", FIELD_EXECUTIONS, (400, 500), {
+        for kind, projection, suffix in (("alias", "phone AS contact", ""), ("expression", "length(phone) AS digits", ""),
+                                         ("filter", "*", " WHERE 1=1")):
+            reply = applicant.request("POST", FIELD_EXECUTIONS, (422,), {
                 "dev_type": "query", "trigger_type": "manual", "execution_config": {"engine_id": engine},
-                "content": {"query_type": "sql", "query": f"SELECT {projection} FROM {relation}"},
+                "content": {"query_type": "sql", "query": f"SELECT {projection} FROM {relation}{suffix}"},
             })
-            check(reply.payload == {"error": "query read set unresolved"} and
+            check(set(reply.payload) == {"error", "error_code"} and
+                  reply.payload.get("error_code") == "iceberg_query_unsupported" and
+                  "Iceberg" in reply.payload.get("error", "") and
                   private("lease-count").stat().st_size == before, "unexpected Iceberg projection response")
             evidence[name][kind] = dict(http=reply.status, unresolved=True, leases=0)
     return evidence
@@ -1060,6 +1088,8 @@ def exercise_field_security(report):
     verify_meta_fields(applicant, item, live)
     develop = report["develop"] = {}
     develop["unmanaged"] = probe_develop(security, applicant, sample, baseline=True)
+    develop["direct"] = probe_develop(security, applicant, sample, baseline=True, direct=live)
+    develop["empty"] = probe_develop(security, applicant, sample, baseline=True, direct=live, empty=True)
     base = SECURITY + "/protection-enrollments"
     created = reviewer.request("POST", base, (201,), {"locator": locator}).payload
     check(created["target"]["resource_identity"] == item["fingerprint"], "wrong enrollment target")
@@ -1088,6 +1118,8 @@ def exercise_field_security(report):
                   masked=protected_preview(applicant, locator, masked)))
     develop["managed"] = probe_develop(security, applicant, sample)
     develop["prior_after_enrollment"] = observe_prior_results(applicant, develop["unmanaged"])
+    develop["direct_after_enrollment"] = observe_prior_results(applicant, develop["direct"])
+    develop["direct_managed"] = probe_develop(security, applicant, sample, direct=live)
     develop["projections"] = observe_field_projections(applicant, sample)
     for phase, column, raw, expected in (
         ("rename", "phone", "13812345678", {"mobile": "138****5678", "telephone": "139****4321"}),
@@ -1113,6 +1145,8 @@ def exercise_field_security(report):
                      plaintext=protected_preview(applicant, locator, {**masked, column: raw}))
         query = stage["develop"] = dict(exception=grants[FIELD_SCOPES[1]])
         query["active"] = probe_develop(security, applicant, sample)
+        if phase == "rename":
+            query["direct_active"] = probe_develop(security, applicant, sample, direct=live)
         previous = live
         live = catalog_fields(phase, previous)
         stage.update(live)
@@ -1144,6 +1178,7 @@ def exercise_field_security(report):
         masked = expected
     reader.request("POST", CHECK_PATH, (403,), {"targets": [target]})
     report["system_after_revoke_http"] = revoke(file=FIELD_GRANT, admin=admin, consumer=applicant)
+    develop["direct_after_revoke"] = observe_prior_results(applicant, develop["direct"])
     develop["prior_after_revoke"] = observe_prior_results(applicant, develop["unmanaged"])
     report["result"] = "passed"
 
