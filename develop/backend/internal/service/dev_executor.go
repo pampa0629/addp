@@ -1503,10 +1503,10 @@ func (e *DevExecutor) prepareParameterizedDevTask(
 	if err != nil {
 		return nil, fmt.Errorf("开发任务不存在")
 	}
-	return e.prepareDefinition(ctx, devTask, params, tenantID, expectedTaskType, materializeRelationResult)
+	return e.prepareDefinition(ctx, devTask, params, tenantID, expectedTaskType, forOrchestration)
 }
 
-func (e *DevExecutor) prepareDefinition(ctx context.Context, devTask *models.DevTask, params map[string]any, tenantID uint, expectedTaskType string, materializeRelationResult bool) (*preparedParameterizedDevTask, error) {
+func (e *DevExecutor) prepareDefinition(ctx context.Context, devTask *models.DevTask, params map[string]any, tenantID uint, expectedTaskType string, forOrchestration bool) (*preparedParameterizedDevTask, error) {
 	if err := validateExpectedDevTaskType(devTask.DevType, expectedTaskType); err != nil {
 		return nil, err
 	}
