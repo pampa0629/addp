@@ -36,9 +36,22 @@ CREATE ROLE meta_install LOGIN PASSWORD :'role_password';
 CREATE SCHEMA meta AUTHORIZATION meta_install;
 SQL
 dba < "$root/system/backend/internal/migration/sql/000001_iam_identity_tenant.up.sql"
-# The fixture runs Common's published migration with its deployment connection.
-(cd "$root/meta/backend" && ADDP_TEST_META_COMMON_INSTALL=1 GOWORK=off go test ./internal/repository -count=1 -run '^TestPrepareCommonForIsolatedMetaInstall$' -v) | tee "$work/common.log"
-grep -q '^--- PASS: TestPrepareCommonForIsolatedMetaInstall ' "$work/common.log"
+# Install Common from the same checkout as the Backend that will start.
+# Only the test adapter is shared. The archived migration and v7 binary stay intact.
+prepare_common() {
+    (cd "$1/meta/backend" && ADDP_TEST_META_COMMON_INSTALL=1 GOWORK=off go test ./internal/repository -count=1 -run '^TestPrepareCommonForIsolatedMetaInstall$' -v) | tee "$work/common.log"
+    grep -q '^--- PASS: TestPrepareCommonForIsolatedMetaInstall ' "$work/common.log"
+}
+if [[ "$mode" == --upgrade ]]; then
+    # The last released Backend before ownership moved to the deployment entry.
+    base=eec2bac5dcb06bb9ebda42fb30bc9540de62ead8
+    mkdir "$work/previous"
+    git -C "$root" archive "$base" common meta | tar -xf - -C "$work/previous"
+    cp "$root/meta/backend/internal/repository/install_common_postgres_test.go" "$work/previous/meta/backend/internal/repository/"
+    prepare_common "$work/previous"
+else
+    prepare_common "$root"
+fi
 dba <<'SQL'
 GRANT USAGE ON SCHEMA common,system TO meta_install;
 GRANT SELECT ON common.startup_schema_revision, common.task_executions TO meta_install;
@@ -46,10 +59,6 @@ GRANT SELECT (tenant_id,id), REFERENCES (tenant_id,id) ON system.engines TO meta
 SQL
 (cd "$root/meta/backend" && GOWORK=off go build -o "$work/meta-server" ./cmd/server)
 if [[ "$mode" == --upgrade ]]; then
-    # The last released Backend before ownership moved to the deployment entry.
-    base=eec2bac5dcb06bb9ebda42fb30bc9540de62ead8
-    mkdir "$work/previous"
-    git -C "$root" archive "$base" common meta | tar -xf - -C "$work/previous"
     (cd "$work/previous/meta/backend" && GOWORK=off go build -o "$work/previous-server" ./cmd/server)
     dba -c 'GRANT CREATE ON DATABASE addp_test TO meta_install'
     POSTGRES_USER=meta_install POSTGRES_PASSWORD="$ADDP_DATABASE_DEPLOY_PASSWORD" python3 - "$work" "$name" <<'PYOLD'
@@ -90,6 +99,7 @@ SQL
     }
     prior_facts > "$work/prior"
     test -s "$work/prior"
+    prepare_common "$root"
 fi
 "$work/meta-server" prepare-database
 [[ "$(dba -c 'SELECT version FROM meta.startup_schema_revision')" == 11 ]]

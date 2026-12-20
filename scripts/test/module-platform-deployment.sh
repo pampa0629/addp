@@ -208,18 +208,20 @@ if [[ $owner == develop && $provider == mysql ]]; then
   }
   # Reconstruct a v2 task. Upgrading must preserve the draft without inventing V1.
   develop_mysql <<'SQL'
+DROP TABLE dev_task_releases;
 DROP TABLE dev_task_revisions;
-ALTER TABLE dev_tasks DROP COLUMN version;
+ALTER TABLE dev_tasks DROP COLUMN version, DROP COLUMN production_bindings;
 INSERT INTO dev_tasks (tenant_id, name, dev_type, content, editor_layout)
 VALUES (53,'existing_query','query',JSON_OBJECT('query','SELECT 1','query_type','sql'),JSON_OBJECT());
-UPDATE startup_schema_revision SET version=2 WHERE owner='develop' AND version=4;
+UPDATE startup_schema_revision SET version=2 WHERE owner='develop' AND version=5;
 SQL
-  runtime outdated develop 2 4
+  runtime outdated develop 2 5
   "${prepare[@]}"
-  [[ $(develop_mysql <<<"SELECT version FROM startup_schema_revision WHERE owner='develop'") == 4 ]]
-  [[ $(develop_mysql <<<"SELECT COUNT(*) FROM dev_tasks WHERE tenant_id=53 AND name='existing_query' AND version=1 AND content->>'$.query'='SELECT 1'") == 1 ]]
+  [[ $(develop_mysql <<<"SELECT version FROM startup_schema_revision WHERE owner='develop'") == 5 ]]
+  [[ $(develop_mysql <<<"SELECT COUNT(*) FROM dev_tasks WHERE tenant_id=53 AND name='existing_query' AND version=1 AND production_bindings IS NULL AND content->>'$.query'='SELECT 1'") == 1 ]]
+  [[ $(develop_mysql <<<"SELECT COUNT(*) FROM dev_task_releases") == 0 ]]
   [[ $(develop_mysql <<<"SELECT COUNT(*) FROM dev_task_revisions") == 0 ]]
-  echo 'MySQL Develop upgrade 2→4 preserved the saved query without creating a revision'
+  echo 'MySQL Develop upgrade 2→5 preserved the saved query without creating a revision'
 fi
 if [[ "$owner" == standard && "$provider" == mysql ]]; then
   snapshot >standard-v2-fresh.sql

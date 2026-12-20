@@ -53,13 +53,16 @@ func postgresReliabilityDB(t *testing.T) *gorm.DB {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = connection.Close() })
+	if err := execution.EnsureReleaseStore(db); err != nil {
+		t.Fatal(err)
+	}
 	if err := execution.EnsureStore(db); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Exec("CREATE SCHEMA IF NOT EXISTS orchestrator").Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AutoMigrate(&models.Orchestration{}); err != nil {
+	if err := db.AutoMigrate(&models.Orchestration{}, &models.Revision{}, &models.Release{}, &repository.ReleaseDependency{}); err != nil {
 		t.Fatal(err)
 	}
 	return db
@@ -75,6 +78,7 @@ func TestIntegrationPostgresExecutionReliability(t *testing.T) {
 
 func checkOrchestratorExecutionReliability(t *testing.T, db *gorm.DB) {
 	t.Helper()
+	t.Run("version_lifecycle", func(t *testing.T) { checkVersionLifecycle(t, db) })
 	t.Run("startup_backfill_preserves_newer_schedule", func(t *testing.T) {
 		ctx := context.Background()
 		ref, hash, authorized := uuid.New(), strings.Repeat("a", 64), time.Now().UTC()
@@ -228,14 +232,27 @@ func checkOrchestratorExecutionReliability(t *testing.T, db *gorm.DB) {
 		}
 	})
 
+	// The online definition and its immutable records have one lifetime. The
+	// migration can run with or without the schedule subtest.
+	ownerTest := t
 	t.Run("schedule_is_atomic_and_consumed_once", func(t *testing.T) {
 		due := time.Now().UTC().Add(-time.Minute)
 		next := time.Now().UTC().Add(time.Hour)
 		subject := int64(29)
-		hash := strings.Repeat("a", 64)
+		pin, revision, release := scheduleReleaseFixture(t, definition)
+		for _, row := range []any{&revision, &release} {
+			if err := db.Create(row).Error; err != nil {
+				t.Fatal(err)
+			}
+			ownerTest.Cleanup(func() {
+				if err := db.Delete(row).Error; err != nil {
+					t.Error(err)
+				}
+			})
+		}
 		ref := uuid.New()
 		authorized := time.Now().UTC()
-		if err := db.Model(&definition).Updates(map[string]interface{}{"enabled": true, "schedule": "0 * * * *", "next_run_at": due, "authorization_subject_id": subject, "authorization_definition_hash": hash, "authorization_ref": ref, "authorization_principal_id": actor.PrincipalID, "authorization_membership_id": actor.TenantMembershipID, "authorization_version": actor.AuthorizationVersion, "authorized_at": authorized}).Error; err != nil {
+		if err := db.Model(&definition).Updates(map[string]interface{}{"online": true, "release_number": 1, "enabled": true, "schedule": "0 * * * *", "next_run_at": due, "authorization_subject_id": subject, "authorization_definition_hash": revision.Digest, "authorization_ref": ref, "authorization_principal_id": actor.PrincipalID, "authorization_membership_id": actor.TenantMembershipID, "authorization_version": actor.AuthorizationVersion, "authorized_at": authorized}).Error; err != nil {
 			t.Fatal(err)
 		}
 		var expected models.Orchestration
@@ -243,7 +260,11 @@ func checkOrchestratorExecutionReliability(t *testing.T, db *gorm.DB) {
 			t.Fatal(err)
 		}
 		// Force admission failure after the due row is locked; the due time must roll back.
-		invalidActor := ExecutionActor{}
+		if _, err := s.CreateScheduled(ctx, &expected, time.Now().UTC(), &next, ExecutionActor{}); err == nil {
+			t.Fatal("empty actor admitted")
+		}
+		invalidActor := actor
+		invalidActor.PrincipalID++
 		if _, err := s.CreateScheduled(ctx, &expected, time.Now().UTC(), &next, invalidActor); err == nil {
 			t.Fatal("invalid actor admitted")
 		}
@@ -271,7 +292,8 @@ func checkOrchestratorExecutionReliability(t *testing.T, db *gorm.DB) {
 				}
 				if item != nil {
 					admitted <- item.ExecutionID
-					if item.ExecutionConfig["schema_version"] != executionPlanVersion {
+					plan, err := readExecutionPlan(item.ExecutionConfig)
+					if err != nil || plan.Production == nil || plan.Production.Steps["first"] != pin || plan.Steps[0].Provider != "develop" || item.ExecutionConfig["schema_version"] != execution.ProductionSchema {
 						t.Error("schedule missing snapshot")
 					}
 				}
@@ -308,6 +330,19 @@ func checkOrchestratorExecutionReliability(t *testing.T, db *gorm.DB) {
 	})
 }
 
+func scheduleReleaseFixture(t *testing.T, definition models.Orchestration) (execution.ReleaseRef, models.Revision, models.Release) {
+	t.Helper()
+	pin := execution.ReleaseRef{Module: "develop", TaskType: "query", TaskID: 41, Number: 1, Revision: 1, Digest: strings.Repeat("b", 64)}
+	content := models.VersionContent{Definition: models.OrchestrationDefinitionRequest{Name: "released", Enabled: true, Schedule: "0 * * * *", Steps: models.Steps{{ID: "first", Name: "frozen", Provider: "develop", TaskType: "query", TaskID: 41}}}, Pins: map[string]execution.ReleaseRef{"first": pin}}
+	snapshot, hash, err := content.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	revision := models.Revision{TenantID: definition.TenantID, TaskID: definition.ID, Number: 1, Snapshot: snapshot, Digest: hash, ActorID: 9, Message: "publish"}
+	release := models.Release{TenantID: definition.TenantID, TaskID: definition.ID, Number: 1, Revision: 1, Digest: hash, ActorID: 9, Action: "publish", Message: "publish"}
+	return pin, revision, release
+}
+
 func checkLegacyExecutionMigration(t *testing.T, db *gorm.DB) {
 	t.Helper()
 	tx := db.Begin()
@@ -318,6 +353,26 @@ func checkLegacyExecutionMigration(t *testing.T, db *gorm.DB) {
 	// Test the actual module startup revision and SQL migrations inside a rollback fixture.
 	if err := tx.Exec("DROP TABLE IF EXISTS orchestrator.startup_schema_revision").Error; err != nil {
 		t.Fatal(err)
+	}
+	sub, principal, membership, ver := int64(71), int64(93), int64(94), int64(1)
+	authorized, ref, hash := time.Now().UTC(), uuid.New(), strings.Repeat("c", 64)
+	legacy := models.Orchestration{TenantID: 999998, Name: "legacy-schedule", Steps: models.Steps{{ID: "read", Name: "read", Provider: "develop", TaskType: "query", TaskID: 501}}, Schedule: "0 3 * * *", Enabled: true, NextRunAt: &authorized, AuthorizationRef: &ref, AuthorizationSubjectID: &sub, AuthorizationDefinitionHash: &hash, AuthorizationPrincipalID: &principal, AuthorizationMembershipID: &membership, AuthorizationVersion: &ver, AuthorizedAt: &authorized}
+	if err := tx.Create(&legacy).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Model(&legacy).Update("draft_schedule", nil).Error; err != nil {
+		t.Fatal(err)
+	}
+	// Own the pre-migration online fixture, even when run as a single subtest.
+	active := models.Orchestration{TenantID: legacy.TenantID, Name: "online-schedule", Online: true, ReleaseNumber: 1, BaseRevision: 1, Steps: legacy.Steps}
+	if err := tx.Create(&active).Error; err != nil {
+		t.Fatal(err)
+	}
+	pin, revision, release := scheduleReleaseFixture(t, active)
+	for _, row := range []any{&revision, &release} {
+		if err := tx.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
 	}
 	legacyPending := execution.TaskExecution{TenantID: 999998, ExecutionID: uuid.NewString(), Module: "orchestrator", TaskType: "orchestration", Source: "orchestrator", Status: "pending", TriggerType: "manual", ExecutionBoundary: "bounded", ExecutionConfig: commonModels.JSONMap{}}
 	legacyRunning := legacyPending
@@ -345,7 +400,10 @@ func checkLegacyExecutionMigration(t *testing.T, db *gorm.DB) {
 		if err := ReconcileLegacyExecutions(bound); err != nil {
 			return err
 		}
-		return repository.ApplySQLMigrations(bound)
+		if err := repository.ApplySQLMigrations(bound); err != nil {
+			return err
+		}
+		return repository.PrepareVersions(bound)
 	}
 	forced := errors.New("forced migration failure")
 	if err := schema.Migrate(tx, "orchestrator", repository.StartupSchemaVersion, func(bound *gorm.DB) error {
@@ -355,6 +413,10 @@ func checkLegacyExecutionMigration(t *testing.T, db *gorm.DB) {
 		return forced
 	}); !errors.Is(err, forced) {
 		t.Fatalf("migration rollback=%v", err)
+	}
+	var preserved models.Orchestration
+	if err := tx.First(&preserved, legacy.ID).Error; err != nil || !preserved.Enabled || preserved.AuthorizationRef == nil {
+		t.Fatal("legacy schedule lost on rollback", err)
 	}
 	var before execution.TaskExecution
 	if err := tx.First(&before, legacyPending.ID).Error; err != nil {
@@ -368,6 +430,14 @@ func checkLegacyExecutionMigration(t *testing.T, db *gorm.DB) {
 	}
 	if err := schema.Migrate(tx, "orchestrator", repository.StartupSchemaVersion, func(*gorm.DB) error { t.Error("one-way migration ran again"); return nil }); err != nil {
 		t.Fatal(err)
+	}
+	impacts, err := repository.NewOrchestrationRepository(tx).Impacts(t.Context(), active.TenantID, pin.Module, pin.TaskID)
+	if err != nil || len(impacts) != 1 || impacts[0].ID != active.ID || impacts[0].TargetNumber != pin.Number || impacts[0].ReleaseNumber != 1 {
+		t.Fatalf("online dependency backfill %v %v", impacts, err)
+	}
+	var migrated models.Orchestration
+	if err := tx.First(&migrated, legacy.ID).Error; err != nil || migrated.Enabled || migrated.DraftEnabled || migrated.Online || migrated.NextRunAt != nil || migrated.AuthorizationRef != nil || migrated.DraftSchedule != legacy.Schedule || migrated.ReleaseNumber != 0 {
+		t.Fatal("unsafe schedule migration", err)
 	}
 	for _, check := range []struct {
 		item         execution.TaskExecution
