@@ -18,13 +18,13 @@ export function globeSliceSelection(variable, index, roles = ['latitude', 'longi
 const maxBatchWindows = 4
 const profileRows = 128
 
-function* sliceRequests(windows, batchSupported) {
+function* sliceRequests(windows, batchSupported, limit = maxBatchWindows) {
   const encoder = new TextEncoder()
   let batch = [], cells = 0
   for (const window of windows) {
     const { curtain, width, height } = window
     const count = curtain ? curtain.depth_indices.length * curtain.columns.length : width * height
-    if (batch.length && (!batchSupported || batch.length === maxBatchWindows || cells + count > 12288 ||
+    if (batch.length && (!batchSupported || batch.length === limit || cells + count > 12288 ||
         encoder.encode(JSON.stringify({ batch: [...batch, window] })).length > 4096)) {
       yield batch
       batch = []
@@ -44,14 +44,23 @@ export async function readSliceBatch(windows, loadSlice, signal, { globe, versio
     const single = batch.length === 1
     const result = await loadSlice(single ? batch[0] : { batch }, signal)
     signal.throwIfAborted()
-    if (!version || result.source_version !== version || (!single && (
-      result.format !== 'netcdf' || result.schema_version !== 'gdal.netcdf.batch/v1' ||
-      !Array.isArray(result.slices) || result.slices.length !== batch.length ||
-      result.slices.some(slice => slice.source_version !== version)
-    ))) throw new Error('Mismatched NetCDF batch')
-    slices.push(...(single ? [result] : result.slices))
+    if (single) {
+      if (!version || result.source_version !== version) throw new Error('Mismatched NetCDF batch')
+      slices.push(result)
+    } else {
+      slices.push(...batchSlices(result, batch.length, version))
+    }
   }
   return slices
+}
+
+export function batchSlices(result, count, version) {
+  if (!version || result.source_version !== version || result.format !== 'netcdf' ||
+      result.schema_version !== 'gdal.netcdf.batch/v1' || !Array.isArray(result.slices) ||
+      result.slices.length !== count || result.slices.some(slice => slice.source_version !== version)) {
+    throw new Error('Mismatched NetCDF batch')
+  }
+  return result.slices
 }
 
 // Read a single source column in bounded windows, without globe display strides.
@@ -97,9 +106,9 @@ export function pointWindows(target, plane, depthCount, includeProfile) {
   return [point]
 }
 
-export function fitsOneBatch(windows) {
+export function fitsOneBatch(windows, limit = maxBatchWindows) {
   return new TextEncoder().encode(JSON.stringify({ batch: windows })).length <= 4096 &&
-    sliceRequests(windows, true).next().value.length === windows.length
+    sliceRequests(windows, true, limit).next().value.length === windows.length
 }
 
 async function readMatchedWindows(windows, loadSlice, signal, target) {

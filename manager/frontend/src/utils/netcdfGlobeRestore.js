@@ -1,4 +1,4 @@
-import { fitsOneBatch, globeSliceSelection, pointWindows } from './netcdfGlobe.js'
+import { batchSlices, fitsOneBatch, globeSliceSelection, pointWindows } from './netcdfGlobe.js'
 import { curtainSelection, globeRegion } from './netcdfGlobeRegion.js'
 
 export const sections = [
@@ -57,7 +57,70 @@ export function startRestore(variable, saved, plane, loadSlice) {
 export function prepareGlobe(variable, saved, loadSlice) {
   const plane = globeSliceSelection(variable, saved.layer)
   const groups = restoreGroups(variable, saved, plane)
-  if (groups.length) return prepareWindows([[plane], ...groups], loadSlice)
+  if (!groups.length) return
+  const windows = [plane, ...groups.flat()]
+  // Only the saved, verified layer + point + full column (+ both sections)
+  // can share the larger budget. Keep ordinary requests independent.
+  if (variable.preview.view === 'mantle_sections' &&
+      !saved.region?.active && groups[0].length > 1 && windows.length > 4 &&
+      fitsOneBatch(windows, 9)) {
+    return prepareRestoreBatch(windows, groups, saved.source_version, loadSlice)
+  }
+  return prepareWindows([[plane], ...groups], loadSlice)
+}
+
+// The overview owns cancellation. Other consumers can only claim their exact
+// selection after recomputing it from the freshly returned axes.
+function prepareRestoreBatch(windows, groups, version, loadSlice) {
+  const controller = new AbortController()
+  const overviewKey = JSON.stringify(windows[0])
+  const pending = new Map([[overviewKey, 0]])
+  let offset = 1
+  for (const group of groups) {
+    pending.set(JSON.stringify({ batch: group }), offset)
+    offset += group.length
+  }
+  const result = loadSlice({ batch: windows }, controller.signal).then(response => {
+    const slices = batchSlices(response, windows.length, version)
+    for (const [i, slice] of slices.entries()) {
+      const expected = windows[i]
+      const actual = slice.selection
+      if (!actual || Object.keys(actual).length !== Object.keys(expected).length ||
+          Object.keys(expected).some(key => JSON.stringify(actual[key]) !== JSON.stringify(expected[key])) ||
+          [slice.values, slice.valid].some(rows => !Array.isArray(rows) || rows.length !== expected.height ||
+            rows.some(row => !Array.isArray(row) || row.length !== expected.width))) {
+        throw new Error('Unexpected NetCDF restore window')
+      }
+    }
+    const [plane, point] = slices
+    const index = plane.selection.indices[0]
+    const segment = slices[2 + Math.floor(index / 128)]
+    const row = index - segment.selection.y
+    if (plane.globe?.batch_supported !== true || point.valid[0][0] !== segment.valid[row][0] ||
+        point.values[0][0] !== segment.values[row][0]) {
+      throw new Error('Inconsistent NetCDF restore point')
+    }
+    return response
+  })
+  result.catch(() => {})
+  return {
+    load(request, signal) {
+      const key = JSON.stringify(request)
+      const start = pending.get(key)
+      if (start === undefined) return loadSlice(request, signal)
+      pending.delete(key)
+      if (start === 0) signal.addEventListener('abort', () => controller.abort(), { once: true })
+      return result.then(response => {
+        signal.throwIfAborted()
+        return start === 0 ? response.slices[0] :
+          { ...response, slices: response.slices.slice(start, start + request.batch.length) }
+      })
+    },
+    clear() {
+      if (pending.has(overviewKey)) controller.abort()
+      pending.clear()
+    }
+  }
 }
 
 function prepareWindows(groups, loadSlice) {

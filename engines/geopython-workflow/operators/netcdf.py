@@ -31,6 +31,7 @@ MAX_ATTRIBUTE_ELEMENTS = 4096
 MAX_ATTRIBUTE_BYTES = 65536
 MAX_CELLS = 4096
 MAX_SIDE = 128
+MAX_RESTORE_WINDOWS = 9
 
 
 class SliceSelectionError(ValueError):
@@ -342,17 +343,57 @@ def inspect(access_plan):
                 "format_info": {"driver": "netCDF", **facts, "scan_complete": True, "source_version": version, "dimensions": dimensions, "attributes": _attributes(group), "value_mode": "raw_storage"}}
 
 
+def _validate_globe_restore(windows, dimensions, sizes, profile):
+    """Reconstruct the only extended plan from verified axes, layer and cell."""
+    if profile.get("view") != "mantle_sections":
+        raise SliceSelectionError("Extended batch requires verified mantle coordinates")
+    roles = profile["axis_roles"]
+    z, lat, lon = (roles.index(role) for role in ("depth", "latitude", "longitude"))
+    plane, point = windows[:2]
+    x, y = point["x"], point["y"]
+    variable = plane["variable"]
+    names = [dim.GetFullName() for dim in dimensions]
+
+    def sampled(row, col, index):
+        sy, sx = ((sizes[i] + 63) // 64 for i in (row, col))
+        return dict(variable=variable, axes=[names[row], names[col]], indices=[index],
+                    x=0, y=0, width=(sizes[col]+sx-1)//sx, height=(sizes[row]+sy-1)//sy,
+                    strides=[sy, sx])
+
+    overview = sampled(lat, lon, plane["indices"][0])
+    expected = [overview, dict(variable=variable, axes=overview["axes"], indices=overview["indices"],
+                               x=x, y=y, width=1, height=1)]
+    if sizes[z] > 3 * MAX_SIDE:
+        raise SliceSelectionError("Extended batch requires a complete depth column")
+    for offset in range(0, sizes[z], MAX_SIDE):
+        expected.append(dict(variable=variable, axes=[names[z], names[lon]], indices=[y],
+                             x=x, y=offset, width=1, height=min(MAX_SIDE, sizes[z]-offset)))
+    if len(windows) > len(expected):
+        for col, index in ((lon, y), (lat, x)):
+            section = sampled(z, col, index)
+            expected.append(section)
+            if (section["height"]-1)*section["strides"][0] != sizes[z]-1:
+                expected.append(dict(section, y=sizes[z]-1, height=1))
+    if windows != expected:
+        raise SliceSelectionError("Invalid NetCDF globe restore windows")
+
+
 def read_slice(access_plan, source_version, selection):
     if not isinstance(source_version, str) or len(source_version) != 71 or not source_version.startswith("sha256:"):
         raise ValueError("NetCDF preview requires the scanned source version")
     batch = isinstance(selection, dict) and "batch" in selection
     windows = selection["batch"] if batch else [selection]
-    if batch and (set(selection) != {"batch"} or not isinstance(windows, list) or not 2 <= len(windows) <= 4):
-        raise SliceSelectionError("NetCDF batch requires two to four windows")
+    if batch and (set(selection) != {"batch"} or not isinstance(windows, list) or not 2 <= len(windows) <= MAX_RESTORE_WINDOWS):
+        raise SliceSelectionError("Invalid NetCDF batch size")
     cells = sum(_window_cells(window) for window in windows)
     variable = windows[0]["variable"]
     if cells > 3 * MAX_CELLS or any(window["variable"] != variable for window in windows):
         raise SliceSelectionError("NetCDF batch requires one variable and at most 12288 cells")
+    if len(windows) > 4:
+        if (any("curtain" in w for w in windows) or "strides" not in windows[0]
+                or "strides" in windows[1] or "strides" in windows[2]
+                or not isinstance(windows[0]["indices"], list) or len(windows[0]["indices"]) != 1):
+            raise SliceSelectionError("Extended batch requires a globe restore plan")
     with _source(access_plan, source_version) as (dataset, version, _):
         group, variables, _ = _catalog(dataset)
         matches = [v for v in variables if v["name"] == variable]
@@ -365,6 +406,8 @@ def read_slice(access_plan, source_version, selection):
         sampled = any("curtain" in w or "strides" in w for w in windows)
         coordinates = _preview_profiles(group, variables) if sampled else {}
         profile = matches[0].get("preview", {})
+        if len(windows) > 4:
+            _validate_globe_restore(windows, dimensions, sizes, profile)
         slices = [_read_window(w, version, group, array, description, dimensions, sizes, coordinates, profile)
                   for w in windows]
         if not batch:
@@ -597,6 +640,6 @@ else:
         _register("netcdf.inspect", inspect, []),
         _register("netcdf.read_slice", read_slice, [
             OperatorParam(name="source_version", type="param", data_type="string", description="Scanned source content SHA256", required=True),
-            OperatorParam(name="selection", type="param", data_type="object", description="Bounded window or batch of 2 to 4 windows on one variable (12288 cells total)", required=True),
+            OperatorParam(name="selection", type="param", data_type="object", description="Bounded window or batch of 2 to 4 windows on one variable (up to 9 for globe restore only, 12288 cells total)", required=True),
         ]),
     ])
