@@ -202,9 +202,6 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 		var triggers []string
 		var retiredAdministratorModeTriggers []string
 		for _, migration := range migrations {
-			if owner == mysqlIAMFoundationOwner && migration.Name() == "149_login_rate_limit.sql" && conn.Migrator().HasColumn("iam_security_policy", "login_rate_limit_per_minute") {
-				continue
-			}
 			ddl, err := mysqlIAMFoundationSQL.ReadFile(directory + "/" + migration.Name())
 			if err != nil {
 				return err
@@ -243,6 +240,12 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 			if version >= 43 {
 				if err := schema.EnsureMySQLCheckedColumn(conn, "principals", "security_locked", "BOOLEAN NOT NULL DEFAULT false",
 					"security_lock_user_only", "NOT security_locked OR principal_type = 'user'"); err != nil {
+					return err
+				}
+			}
+			if version >= 47 {
+				if err := schema.EnsureMySQLCheckedColumn(conn, "iam_security_policy", "login_rate_limit_per_minute", "INT NOT NULL DEFAULT 60",
+					"ck_iam_login_rate_limit", "login_rate_limit_per_minute BETWEEN 1 AND 10000"); err != nil {
 					return err
 				}
 			}
