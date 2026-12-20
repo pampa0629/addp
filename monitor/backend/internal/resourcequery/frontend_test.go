@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -38,6 +39,53 @@ func TestFrontendSamplesChargesObservedModules(t *testing.T) {
 	b.MaxSeries = 2
 	if _, err := c.FrontendSamples(context.Background(), testNode, address, revision, testTime, b, FrontendTotalsProjection()); !errors.Is(err, ErrBudget) {
 		t.Fatalf("over budget: %v", err)
+	}
+}
+
+func TestFrontendDetailUsesScrapeTimeAndChargesEvidence(t *testing.T) {
+	const address, revision = "node.test:9443", "3:1"
+	const sample = "addp_frontend_sampled_at"
+	projection, err := NewFrontendProjection("detail", "console")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stamp := float64(testTime.Unix()) - 12.375
+	for _, tc := range []struct {
+		name  string
+		time  float64
+		limit int
+		want  error
+	}{
+		{"real zero", stamp, 3, nil},
+		{"future", stamp + 13, 3, ErrUnavailable},
+		{"expired", stamp - 18, 3, ErrUnavailable},
+		{"missing", 0, 3, ErrUnavailable},
+		{"over budget", stamp, 2, ErrBudget},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				values := map[string]string{"addp_frontend_entry_up": "1", "addp_frontend_cpu_cores": "0"}
+				if tc.time != 0 {
+					values[sample] = strconv.FormatFloat(tc.time, 'f', 3, 64)
+				}
+				var rows []map[string]any
+				for name, v := range values {
+					rows = append(rows, map[string]any{"metric": map[string]string{"__name__": name, "instance": address, "addp_node_id": testNode, "addp_frontend_revision": revision, "frontend_module": "console", "frontend_mode": "vite"}, "value": []any{testTime.Unix(), v}})
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"resultType": "vector", "result": rows}})
+			}))
+			defer server.Close()
+			c := Client{origin: server.URL, http: server.Client()}
+			b := DefaultBudget()
+			b.MaxSeries = tc.limit
+			rows, err := c.FrontendSamples(context.Background(), testNode, address, revision, testTime, b, projection)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("got %v, want %v", err, tc.want)
+			}
+			if err == nil && (len(rows) != 1 || rows[0].SampledAt == nil || rows[0].SampledAt.UnixMilli() != testTime.UnixMilli()-12375 || rows[0].CPUCores == nil || *rows[0].CPUCores != 0 || rows[0].MemoryBytes != nil) {
+				t.Fatalf("detail: %+v", rows)
+			}
+		})
 	}
 }
 
@@ -89,7 +137,7 @@ func TestFrontendPageProjectionQueriesOnlyRequestedSignals(t *testing.T) {
 			continue
 		}
 		expr := frontendExpression(testNode, "node:9443", "3:1", p)
-		if strings.Contains(expr, "addp_frontend_restart_count") != (tc.view == "detail") || strings.Contains(expr, "addp_frontend_cpu_seconds_total") != (tc.view != "inventory") {
+		if strings.Contains(expr, "addp_frontend_sampled_at") != (tc.view == "detail") || strings.Contains(expr, "addp_frontend_restart_count") != (tc.view == "detail") || strings.Contains(expr, "addp_frontend_cpu_seconds_total") != (tc.view != "inventory") {
 			t.Fatalf("%s returned an unexpected metric selector", tc.view)
 		}
 	}

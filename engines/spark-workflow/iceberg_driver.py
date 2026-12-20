@@ -7,10 +7,91 @@ import sys
 import time
 
 
-def snapshot_page(spark, lease, offset, limit):
+# Native Iceberg types, before Spark converts e.g. UUID to string.
+_FIELD_TYPES = {
+    'BOOLEAN': 'bool', 'INTEGER': 'int', 'LONG': 'bigint', 'FLOAT': 'float', 'DOUBLE': 'double',
+    'DECIMAL': 'decimal', 'DATE': 'date', 'TIMESTAMP': 'timestamp', 'STRING': 'string',
+    'UUID': 'uuid', 'BINARY': 'bytes', 'FIXED': 'bytes', 'LIST': 'array', 'STRUCT': 'json',
+}
+
+
+def _name(value):
+    if not isinstance(value, str) or not value.strip() or '\x00' in value:
+        raise ValueError('invalid Iceberg field name')
+    return value.lower()
+
+
+def lease_fields(lease):
+    selection = lease.get('field_selection')
+    explicit = lease.get('explicit_projection', False)
+    if not isinstance(selection, list) or not selection or type(explicit) is not bool:
+        raise ValueError('invalid Iceberg field selection')
+    ids, names, outputs = set(), set(), set()
+    for field in selection:
+        field_id = field['field_id']
+        name = _name(field['name'])
+        alias = field.get('alias', '')
+        output = name if alias == '' else _name(alias)
+        if (not lease['table_uuid'] or field['table_uuid'] != lease['table_uuid']
+                or type(field_id) is not int or field_id <= 0 or field_id in ids
+                or type(field['nullable']) is not bool or field['type'] not in _FIELD_TYPES.values()
+                or name in names or output in outputs or alias and (not explicit or alias == field['name'])):
+            raise ValueError('invalid Iceberg field selection')
+        ids.add(field_id)
+        names.add(name)
+        outputs.add(output)
+    return selection
+
+
+def _projection(metadata, lease):
+    snapshot = metadata.currentSnapshot()
+    version = lease['version']
+    if (metadata.formatVersion() != 2 or metadata.uuid() != lease['table_uuid']
+            or metadata.metadataFileLocation() != version['metadata_location']
+            or ('-1' if snapshot is None else str(snapshot.snapshotId())) != version['snapshot_id']):
+        raise ValueError('Iceberg table or snapshot changed')
+    selection = lease_fields(lease)
+    explicit = lease.get('explicit_projection', False)
+    by_id, by_name = {}, {}
+    for source in metadata.schema().columns():
+        field_id, name = source.fieldId(), _name(source.name())
+        if field_id <= 0 or field_id in by_id or name in by_name:
+            raise ValueError('ambiguous Iceberg schema')
+        by_id[field_id], by_name[name] = source, field_id
+    if not explicit and list(by_id) != [field['field_id'] for field in selection]:
+        raise ValueError('Iceberg schema changed')
+    projection = []
+    for field in selection:
+        field_id = field['field_id']
+        source = by_id.get(field_id)
+        if (source is None or by_name.get(_name(field['name']), field_id) != field_id
+                or source.isOptional() != field['nullable']
+                or _FIELD_TYPES.get(source.type().typeId().name()) != field['type']):
+            raise ValueError('Iceberg field changed')
+        output = (field.get('alias') or field['name']) if explicit else source.name()
+        projection.append((source.name(), output, field))
+    return projection
+
+
+def _pinned_frame(spark, iceberg, ops):
     from pyspark.sql import DataFrame
-    from pyspark.sql.functions import col
     from pyspark.sql.types import StructType
+
+    table = iceberg.BaseTable(ops, 'selected')
+    if table.currentSnapshot() is None:
+        schema = iceberg.spark.SparkSchemaUtil.convert(table.schema())
+        return spark.createDataFrame([], StructType.fromJson(json.loads(schema.json())))
+    # The static metadata file already pins the snapshot. SparkTableUtil.loadTable
+    # with a snapshot ID would roll back schema-only commits such as a rename.
+    sql = spark._jvm.org.apache.spark.sql
+    empty = spark._jvm.scala.Option.empty()
+    relation = sql.execution.datasources.v2.DataSourceV2Relation.create(
+        iceberg.spark.source.SparkTable(table, False), empty, empty)
+    return DataFrame(sql.Dataset.ofRows(spark._jsparkSession, relation), spark)
+
+
+def snapshot_page(spark, lease, offset, limit):
+    from pyspark.sql.functions import col
     from query_driver import result_schema, result_value
 
     iceberg = spark._jvm.org.apache.iceberg
@@ -21,20 +102,25 @@ def snapshot_page(spark, lease, offset, limit):
                    's3.secret-access-key': lease['secret_key'], 's3.session-token': lease['session_token']})
     try:
         ops = iceberg.StaticTableOperations(lease['version']['metadata_location'], io)
-        if ops.current().uuid() != lease['table_uuid']:
-            raise ValueError('table changed')
-        table = iceberg.BaseTable(ops, 'selected')
-        snapshot = int(lease['version']['snapshot_id'])
-        if snapshot == -1:
-            if table.currentSnapshot() is not None:
-                raise ValueError('expected an empty table')
-            schema = iceberg.spark.SparkSchemaUtil.convert(table.schema())
-            frame = spark.createDataFrame([], StructType.fromJson(json.loads(schema.json())))
-        else:
-            data = iceberg.spark.SparkTableUtil.loadTable(spark._jsparkSession, table, snapshot)
-            frame = DataFrame(data, spark)
+        projection = _projection(ops.current(), lease)
+        frame = _pinned_frame(spark, iceberg, ops)
+
+        def column(name):
+            return col('`' + name.replace('`', '``') + '`')
+
+        # Select before sorting or collecting. Both column references and
+        # aliases are literal identifiers, never SQL or nested-field expressions.
+        frame = frame.select(*(column(source).alias(output) for source, output, _ in projection))
         columns, fields = result_schema(frame.schema)
-        order = [col('`' + name.replace('`', '``') + '`') for name in columns]
+        if columns != [output for _, output, _ in projection]:
+            raise ValueError('unexpected Spark projection')
+        for result, (_, _, field) in zip(fields, projection):
+            if result['type'] != ('string' if field['type'] == 'uuid' else field['type']):
+                raise ValueError('unexpected Spark field type')
+            # Spark may widen nullability while resolving a DataSourceV2Relation.
+            result.update(type=field['type'], nullable=field['nullable'],
+                          iceberg={'table_uuid': lease['table_uuid'], 'field_id': field['field_id']})
+        order = [column(name) for name in columns]
         rows = frame.orderBy(*order).offset(offset).limit(limit + 1).collect()
         values = [{field['name']: result_value(field, row[i]) for i, field in enumerate(fields)}
                   for row in rows[:limit]]

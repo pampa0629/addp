@@ -546,13 +546,18 @@ test-model-mysql: ## 使用一次性 MySQL database 验证数据库无关指标�
 test-common-oceanbase: ## 使用一次性 OceanBase database 验证 Engine Provider 契约
 	@bash scripts/test/common-oceanbase-gate.sh
 
-.PHONY: test-platform-oceanbase-cluster test-platform-oceanbase-cluster-runner
+.PHONY: test-platform-oceanbase-cluster test-platform-oceanbase-cluster-runner test-platform-oceanbase-local-vm-runner
 test-platform-oceanbase-cluster: ## 在独占三区 OceanBase 实库验证副本、索引和选主
 	@bash scripts/test/platform-oceanbase-cluster.sh
 
 test-platform-oceanbase-cluster-runner: ## 验证 OceanBase 三节点实库入口的脚本和固定镜像
 	@bash -n scripts/test/platform-oceanbase-cluster.sh
 	@python3 -m unittest scripts/test/platform-oceanbase-cluster_test.py
+
+test-platform-oceanbase-local-vm-runner: ## 验证本机 Linux VM OceanBase 备用入口的参数和清理契约
+	@bash -n scripts/test/platform-oceanbase-local-vm.sh
+	@bash -n scripts/test/platform-oceanbase-local-vm-package.sh
+	@python3 -m unittest scripts/test/platform-oceanbase-local-vm_test.py
 
 test-common-tidb: ## 使用一次性 TiDB 验证 Provider、Meta、Model、Service 和 Transfer 契约
 	@bash scripts/test/common-tidb-gate.sh
@@ -1660,7 +1665,7 @@ test-platform-checks:
 	@$(MAKE) test-platform-review
 	@$(MAKE) test-dev-lifecycle $${PLATFORM_ONLINE_TARGETS:-test-online-runner} -j1
 	@$(MAKE) test-infra-backup
-	@$(MAKE) test-platform-oceanbase-cluster-runner
+	@$(MAKE) test-platform-oceanbase-cluster-runner test-platform-oceanbase-local-vm-runner
 	@$(MAKE) test-business-config
 	@$(MAKE) test-book
 	@$(MAKE) test-local-ci-runner

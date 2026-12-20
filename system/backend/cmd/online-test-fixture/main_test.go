@@ -1535,7 +1535,19 @@ func TestPlaintextBrowserApproverCredentialsRemainPrivate(t *testing.T) {
 	}
 }
 
+func TestKafkaTopicFixtureSeparatesPreviewAndProvisioning(t *testing.T) {
+	t.Setenv("ADDP_ONLINE_CONTINUOUS_CASE", "kafka-topic-grants")
+	got, err := suitePermissions("transfer-continuous-events")
+	want := []string{"transfer.task.create", "transfer.task.delete", "transfer.task.execute", "transfer.task.read",
+		"transfer.task.update", "meta.catalog.read", "system.execution_authorization.create",
+		"manager.data_item.read", "manager.content.read"}
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("Kafka consumer permissions=%v err=%v", got, err)
+	}
+}
+
 func TestContinuousEventFixtureUsesMinimalTenantPermissions(t *testing.T) {
+	t.Setenv("ADDP_ONLINE_CONTINUOUS_CASE", "full")
 	permissions, err := suitePermissions("transfer-continuous-events")
 	if err != nil || !needsEngineProvisioner("transfer-continuous-events") {
 		t.Fatalf("permissions=%v err=%v", permissions, err)

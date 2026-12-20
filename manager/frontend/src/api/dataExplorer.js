@@ -77,8 +77,10 @@ export const dataExplorerAPI = {
       timeout: 60000 // 空间数据预览可能需要更长时间（60秒）
     })
   },
-  getGridSlice(locator, selection, signal) {
-    return client.get('/manager/preview', { params: { locator, grid_slice: JSON.stringify(selection) }, signal, timeout: 120000 })
+  async readGridSlice(locator, selection, signal) {
+    const response = await client.get('/manager/preview', { params: { locator, grid_slice: JSON.stringify(selection) }, signal, timeout: 120000 })
+    const preview = response?.preview_type && response?.data ? response.data : (response?.data || response)
+    return preview.object.content.json
   },
   getDataProfileCurrent(locator, selection = {}, profileConfigHash = '') {
     const params = { locator }

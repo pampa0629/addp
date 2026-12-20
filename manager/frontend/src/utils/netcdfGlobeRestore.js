@@ -51,8 +51,18 @@ function restoreGroups(variable, saved, plane) {
 // Only the first render can claim each request, by its full selection as
 // recomputed from the fresh overview. Unclaimed reads never survive that render.
 export function startRestore(variable, saved, plane, loadSlice) {
+  return prepareWindows(restoreGroups(variable, saved, plane), loadSlice)
+}
+
+export function prepareGlobe(variable, saved, loadSlice) {
+  const plane = globeSliceSelection(variable, saved.layer)
+  const groups = restoreGroups(variable, saved, plane)
+  if (groups.length) return prepareWindows([[plane], ...groups], loadSlice)
+}
+
+function prepareWindows(groups, loadSlice) {
   const pending = new Map()
-  for (const windows of restoreGroups(variable, saved, plane)) {
+  for (const windows of groups) {
     if (!fitsOneBatch(windows)) continue
     const request = windows.length === 1 ? windows[0] : { batch: windows }
     const controller = new AbortController()
