@@ -26,6 +26,8 @@
             <el-button type="danger" plain @click="act('offline', head)">{{ tr('offline') }}</el-button>
           </template>
         </div>
+        <ProductionHealth v-if="task.online && auth.hasPermission('orchestrator.workflow.read')"
+          :task-id="task.id" :number="task.release_number" :revision="head.revision" :read="api.releaseHealth" />
         <ProductionImpact v-if="task.online" :release-number="task.release_number" :revision="head.revision"
           :candidate="comparison === 'production' && selected ? selected.revision || selected.number : undefined" :api="api" module="orchestrator" :task-id="task.id"
           :can-upgrade="canManage" @busy="busy = $event"
@@ -107,7 +109,7 @@ import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useAuthStore } from '../store/auth'
 import api from '../api/orchestration'
-import { DefinitionComparison, compareSections, nodeSections, ProductionImpact } from '@common-ui'
+import { DefinitionComparison, compareSections, nodeSections, ProductionHealth, ProductionImpact } from '@common-ui'
 
 const props = defineProps({ editor: Boolean, dirty: Boolean })
 const emit = defineEmits(['changed'])

@@ -19,8 +19,11 @@
       <ProductionUpgrade v-if="canUpgrade && !candidate && summary.older"
         :key="module + '/' + taskId + '/' + releaseNumber" :rows="rows" :api="api" :module="module" :task-id="taskId"
         :release-number="releaseNumber" :revision="revision" @busy="emit('busy', $event)" @refresh="load" />
+      <ProductionUpgrade v-if="canUpgrade && !candidate && rows.some(r => r.upgraded && r.target_number === releaseNumber)"
+        rollback :key="'rollback/' + module + '/' + taskId + '/' + releaseNumber" :rows="rows" :api="api" :module="module" :task-id="taskId"
+        :release-number="releaseNumber" :revision="revision" @busy="emit('busy', $event)" @refresh="load" />
       <ul>
-        <li v-for="row in rows" :key="row.id + '/' + row.target_number">
+        <li v-for="(row, index) in rows" :key="row.id + '/' + row.target_number">
           <div class="heading">
             <strong>{{ row.name }} (ID {{ row.id }}) · #{{ row.release_number }}</strong>
             <span>{{ row.enabled ? row.schedule : label('inactive') }}</span>
@@ -32,6 +35,7 @@
           <span v-if="candidate">{{ label(row.target_revision === candidate ? 'same' : 'different') }}</span>
           <el-button v-if="row.target_number < releaseNumber" link type="primary"
             :loading="row.checking" @click="inspect(row)">{{ label('inspect') }} #{{ releaseNumber }}</el-button>
+          <ProductionHealth v-if="rows[index - 1]?.id !== row.id" :task-id="row.id" :number="row.release_number" :read="api.releaseHealth" />
           <p v-if="row.problem" role="alert">{{ label('unverified') }}</p>
           <p v-else-if="row.steps?.length === 0">{{ label('nested') }}</p>
           <p v-for="step in row.steps" :key="step.id">
@@ -46,6 +50,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import ProductionHealth from './ProductionHealth.vue'
 import ProductionUpgrade from './ProductionUpgrade.vue'
 import { inspectImpact } from '../utils/productionImpact.mjs'
 

@@ -314,11 +314,13 @@ func (r *OrchestrationRepository) activate(ctx context.Context, o *models.Orches
 			if !locked.Online || locked.ReleaseNumber+1 != row.Number || locked.Version != upgrade.Version {
 				return conflict
 			}
-			if err := tx.Create(&upgrade.revision).Error; err != nil {
-				return err
+			if row.Action == "upgrade" {
+				if err := tx.Create(&upgrade.revision).Error; err != nil {
+					return err
+				}
+				o.BaseRevision = row.Revision
+				fields = append(fields, "base_revision")
 			}
-			o.BaseRevision = row.Revision
-			fields = append(fields, "base_revision")
 		}
 		var previous, current []execution.ReleaseRef
 		if locked.Online {
@@ -367,5 +369,21 @@ func (r *OrchestrationRepository) activate(ctx context.Context, o *models.Orches
 		o.ReleaseNumber = row.Number
 		o.Version++
 		return tx.Model(&locked).Select(fields).Updates(o).Error
+	})
+}
+
+func (r *OrchestrationRepository) ReleaseHealth(ctx context.Context, o *models.Orchestration, n int64) (*execution.ReleaseHealth, error) {
+	db := r.db.WithContext(ctx)
+	repo := execution.NewTaskExecutionRepository(db)
+	return repo.ReleaseHistoryHealth(ctx, o.TenantID, n, func(number int64) (*execution.ReleaseRef, error) {
+		var row models.Release
+		if err := versions(db, o).Where("number=?", number).Take(&row).Error; err != nil {
+			return nil, err
+		}
+		if row.Action == "offline" {
+			return nil, nil
+		}
+		ref := row.Ref()
+		return &ref, nil
 	})
 }

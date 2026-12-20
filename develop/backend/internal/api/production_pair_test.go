@@ -351,6 +351,7 @@ func runProductionPair(t *testing.T, peer, kind string) {
 	}()
 	type savedRun struct{ revision, release int }
 	history := map[string]savedRun{}
+	var manualRollback string
 	withdrawn := false
 	scanner := bufio.NewScanner(out)
 	for scanner.Scan() {
@@ -366,7 +367,7 @@ func runProductionPair(t *testing.T, peer, kind string) {
 		case "publish-v2":
 			publish(2)
 		case "rollback":
-			rollback()
+			manualRollback = rollback()
 		case "manual-only":
 			if kind != "workflow-write" {
 				t.Fatal("wrong scenario")
@@ -381,7 +382,8 @@ func runProductionPair(t *testing.T, peer, kind string) {
 			manual(2, "read")
 			manual(2, "write")
 			history[manual(2, "allow")] = savedRun{2, 2}
-			history[rollback()] = savedRun{1, 3}
+			manualRollback = rollback()
+			history[manualRollback] = savedRun{1, 3}
 			post("/42/release-withdrawals", gin.H{"action": "offline", "message": "stop", "expected_head": 3}, 200)
 			withdrawn = true
 		case "blocked", "withdraw":
@@ -409,6 +411,42 @@ func runProductionPair(t *testing.T, peer, kind string) {
 	err = cmd.Wait()
 	done = true
 	must(err)
+	// Use the real User router and history scope, even after withdrawal.
+	identityReader := authtest.NewTenantUserAuthContextServer(t, "7", map[string][]string{"Bearer reader": {"develop.task.read", "develop.data_read.execute"}, "Bearer limited": {"develop.task.read"}})
+	defer identityReader.Close()
+	reader := SetupRouter(&config.Config{SystemServiceURL: identityReader.URL}, db, &DevTaskHandler{devTaskService: svc}, handler, nil, nil, nil, nil, nil, svc, nil, nil, modulelifecycle.NewStandalone("develop"))
+	for token, status := range map[string]int{"reader": 200, "limited": 403} {
+		req := httptest.NewRequest("GET", "/api/v1/develop/task-definitions/42/releases/3/health", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		out := httptest.NewRecorder()
+		reader.ServeHTTP(out, req)
+		if out.Code != status {
+			t.Fatalf("release health status %d want %d", out.Code, status)
+		}
+		if status != 200 {
+			continue
+		}
+		var health execution.ReleaseHealth
+		must(json.Unmarshal(out.Body.Bytes(), &health))
+		if health.Current == nil || health.Previous == nil || health.Current.Number != 3 || health.Current.Revision != 1 || health.Previous.Number != 2 || health.Previous.Revision != 2 || health.Current.First == nil || health.Previous.First == nil {
+			t.Fatalf("missing release history: %s", out.Body.String())
+		}
+		expected := map[string]bool{manualRollback: true}
+		for id, run := range history {
+			if run.release == 3 {
+				expected[id] = true
+			}
+		}
+		if health.Current.First.ExecutionID != manualRollback || len(health.Current.Recent) != len(expected) {
+			t.Fatal("incorrect rollback sample size or first execution")
+		}
+		for _, item := range health.Current.Recent {
+			if !expected[item.ExecutionID] || item.Status != "success" {
+				t.Fatal("rollback mixed release identities")
+			}
+			delete(expected, item.ExecutionID)
+		}
+	}
 	manualOnly := kind == "workflow-write"
 	wantRuns := 8
 	if manualOnly {

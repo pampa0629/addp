@@ -67,7 +67,7 @@ type VersionHistory struct {
 }
 
 type UpgradeCommand struct {
-	Action        string `json:"action" binding:"required,oneof=check apply"`
+	Action        string `json:"action" binding:"required,oneof=check apply check_rollback apply_rollback"`
 	Version       int64  `json:"version" binding:"required,min=1"`
 	ReleaseNumber int64  `json:"release_number" binding:"required,min=1"`
 	Module        string `json:"module" binding:"required,oneof=develop orchestrator"`
@@ -76,4 +76,9 @@ type UpgradeCommand struct {
 	Revision      int64  `json:"revision" binding:"required,min=1"`
 	Digest        string `json:"digest,omitempty"`
 	Message       string `json:"message,omitempty"`
+}
+
+func (c UpgradeCommand) Applying() bool { return c.Action == "apply" || c.Action == "apply_rollback" }
+func (c UpgradeCommand) RollingBack() bool {
+	return c.Action == "check_rollback" || c.Action == "apply_rollback"
 }

@@ -270,6 +270,14 @@ test('production versions keep existing pins until explicitly upgraded', async (
   await page.getByRole('button', { name: '版本与发布' }).click()
   const drawer = page.locator('.versions')
   await expect(drawer.getByText('已上线 #2')).toBeVisible()
+  await page.route('**/orchestrator/orchestrations/11/releases/2/health', route => route.fulfill({ json: {
+    current: { number: 2, revision: 1, recent: [] }, previous: { number: 1, revision: 1, recent: [] }
+  } }))
+  const health = drawer.locator(':scope > .release-health')
+  await health.locator('summary').click()
+  await expect(health).toContainText('所选发布 · #2 / V1')
+  await expect(health).toContainText('上一发布 · #1 / V1')
+  await health.locator('summary').first().click()
   const option = drawer.getByRole('checkbox')
   await expect(drawer).toContainText('Monthly')
   await page.route('**/orchestrator/orchestrations/9/versions', route => route.fulfill({ json: {

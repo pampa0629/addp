@@ -4,15 +4,16 @@
     :title="label('open')" :show-close="!busy" :close-on-click-modal="false" :close-on-press-escape="!busy"
     @closed="finish">
     <section class="upgrade" :aria-busy="busy">
-      <strong>{{ module }} · ID {{ taskId }} → #{{ releaseNumber }} / V{{ revision }}</strong>
+      <strong>{{ module }} · ID {{ taskId }} · #{{ releaseNumber }} / V{{ revision }}</strong>
       <p>{{ label('scope') }}</p>
       <div v-for="owner in owners" :key="owner.id" class="owner">
         <el-checkbox v-model="owner.selected" :disabled="busy || complete" @change="invalidate">
           {{ owner.name }} (ID {{ owner.id }}) · #{{ owner.release_number }}
         </el-checkbox>
         <div>{{ owner.enabled ? label('scheduled', { schedule: owner.schedule }) : label('inactive') }}</div>
+        <strong v-if="rollback && owner.preview">{{ label('restore', owner.preview) }}</strong>
         <div v-for="step in owner.preview?.changes" :key="step.id">
-          {{ step.name }} ({{ step.id }}) · #{{ step.number }} / V{{ step.revision }} → #{{ releaseNumber }} / V{{ revision }}
+          {{ step.name }} ({{ step.id }}) · {{ changeText(step) }}
         </div>
         <el-tag v-if="owner.receipt" type="success">{{ label('success', owner.receipt) }}</el-tag>
         <div v-else-if="owner.problem" role="alert">{{ label(owner.problem) }}</div>
@@ -42,13 +43,16 @@ import { computed, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 const props = defineProps({
-  api: { type: Object, required: true }, rows: { type: Array, required: true },
+  rollback: Boolean, api: { type: Object, required: true }, rows: { type: Array, required: true },
   module: { type: String, required: true }, taskId: { type: [Number, String], required: true },
   releaseNumber: { type: Number, required: true }, revision: { type: Number, required: true }
 })
 const emit = defineEmits(['busy', 'refresh'])
 const { t } = useI18n()
-const label = (key, params) => t('common.orchestration.upgrade.' + key, params)
+const label = (key, params) => {
+  const variant = props.rollback && ['open', 'scope', 'confirm', 'message', 'apply'].includes(key) ? 'rollback_' + key : key
+  return t('common.orchestration.upgrade.' + variant, params)
+}
 const owners = ref([])
 const selected = computed(() => owners.value.filter(o => o.selected))
 const ready = computed(() => selected.value.filter(o => o.preview))
@@ -60,9 +64,13 @@ onBeforeUnmount(() => {
   if (busy.value) emit('busy', false)
 })
 
+function changeText(step) {
+  const pins = [`#${step.number} / V${step.revision}`, `#${props.releaseNumber} / V${props.revision}`]
+  return (props.rollback ? pins.reverse() : pins).join(' → ')
+}
 function open() {
-  const older = props.rows.filter(row => row.target_number < props.releaseNumber)
-  owners.value = Array.from(new Map(older.map(row => [row.id, row])).values(), row => ({
+  const candidates = props.rows.filter(row => props.rollback ? row.upgraded && row.target_number === props.releaseNumber : row.target_number < props.releaseNumber)
+  owners.value = Array.from(new Map(candidates.map(row => [row.id, row])).values(), row => ({
     id: row.id, name: row.name, release_number: row.release_number, version: row.version,
     enabled: row.enabled, schedule: row.schedule, selected: false
   }))
@@ -86,7 +94,7 @@ function problem(error, apply) {
   if ([401, 403, 404].includes(status)) return 'denied'
   if (status === 409) {
     const code = error.response.data?.error_code
-    return ['upgrade_draft', 'upgrade_indirect', 'upgrade_target', 'resource_version_conflict'].includes(code) ? code : 'blocked'
+    return ['rollback_unavailable', 'upgrade_draft', 'upgrade_indirect', 'upgrade_target', 'resource_version_conflict'].includes(code) ? code : 'blocked'
   }
   return apply && (!status || status >= 500) ? 'unknown' : 'failed'
 }
@@ -101,7 +109,7 @@ async function run(apply) {
     for (const owner of batch) {
       if (disposed) return
       const command = {
-        action: apply ? 'apply' : 'check', version: owner.version, release_number: owner.release_number,
+        action: (apply ? 'apply' : 'check') + (props.rollback ? '_rollback' : ''), version: owner.version, release_number: owner.release_number,
         module: props.module, task_id: Number(props.taskId), number: props.releaseNumber, revision: props.revision
       }
       if (apply) Object.assign(command, { digest: owner.preview.digest, message: message.value.trim() })
@@ -112,10 +120,14 @@ async function run(apply) {
           const row = result.release
           if (result.version !== command.version + 1 || row?.task_id !== owner.id || row.number !== command.release_number + 1 ||
               row.digest !== command.digest || !Number.isSafeInteger(row.revision) || row.revision < 1) throw new Error()
+          if (props.rollback && (row.action !== 'rollback' || row.rollback_from !== owner.preview.restore_number ||
+              row.revision !== owner.preview.restore_revision)) throw new Error()
           owner.receipt = row
         } else {
           if (result.version !== command.version || !/^[a-f0-9]{64}$/.test(result.digest) ||
               !Array.isArray(result.changes) || !result.changes.length) throw new Error()
+          if (props.rollback && (result.restore_number !== owner.release_number - 1 ||
+              !Number.isSafeInteger(result.restore_revision) || result.restore_revision < 1)) throw new Error()
           owner.preview = result
           owner.state = 'ready'
         }

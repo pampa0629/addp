@@ -264,3 +264,6 @@ other = "启用中的计划需要创建执行授权主体的权限。"
 
 [orchestrator.error.release_unavailable]
 other = "暂时无法确认发布状态，请核对发布历史。"
+
+[orchestrator.error.rollback_unavailable]
+other = "当前发布无法核实为该目标的直接升级，请在编排中对照版本。"

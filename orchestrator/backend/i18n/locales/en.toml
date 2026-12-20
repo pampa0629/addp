@@ -264,3 +264,6 @@ other = "Active schedules require permission to create execution authorization s
 
 [orchestrator.error.release_unavailable]
 other = "Release status unavailable. Check the release history."
+
+[orchestrator.error.rollback_unavailable]
+other = "The current release could not be verified as a direct upgrade of this target. Compare versions in the orchestration."

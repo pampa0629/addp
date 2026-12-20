@@ -39,6 +39,41 @@ definitions:
       tenant_id:
         type: integer
     type: object
+  execution.ReleaseHealth:
+    properties:
+      current:
+        $ref: '#/definitions/execution.ReleaseSample'
+      previous:
+        $ref: '#/definitions/execution.ReleaseSample'
+    type: object
+  execution.ReleaseRun:
+    properties:
+      created_at:
+        type: string
+      duration_ms:
+        type: integer
+      error_code:
+        type: string
+      execution_id:
+        type: string
+      failure_category:
+        type: string
+      status:
+        type: string
+    type: object
+  execution.ReleaseSample:
+    properties:
+      first:
+        $ref: '#/definitions/execution.ReleaseRun'
+      number:
+        type: integer
+      recent:
+        items:
+          $ref: '#/definitions/execution.ReleaseRun'
+        type: array
+      revision:
+        type: integer
+    type: object
   github_com_addp_orchestrator_internal_models.ErrorResponse:
     properties:
       error:
@@ -175,6 +210,8 @@ definitions:
         enum:
         - check
         - apply
+        - check_rollback
+        - apply_rollback
         type: string
       digest:
         type: string
@@ -243,6 +280,8 @@ definitions:
         type: integer
       target_revision:
         type: integer
+      upgraded:
+        type: boolean
       version:
         type: integer
     type: object
@@ -267,6 +306,10 @@ definitions:
         type: string
       release:
         $ref: '#/definitions/github_com_addp_orchestrator_internal_models.Release'
+      restore_number:
+        type: integer
+      restore_revision:
+        type: integer
       version:
         type: integer
     type: object
@@ -896,9 +939,9 @@ paths:
     post:
       consumes:
       - application/json
-      description: check 只读，apply 须带预检摘要和说明。已启用计划另须创建执行授权主体。 | Check is read-only.
-        Apply requires the preview digest and a message. Active schedules require
-        authorization subject creation.
+      description: check 和 check_rollback 只读，apply 和 apply_rollback 须带预检摘要和说明。已启用计划另须创建执行授权主体。
+        | Both checks are read-only. Each apply requires the preview digest and a
+        message. Active schedules require authorization subject creation.
       parameters:
       - description: 编排 ID | Orchestration ID
         in: path
@@ -940,8 +983,8 @@ paths:
             $ref: '#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse'
       security:
       - BearerAuth: []
-      summary: 预检或发布一个编排的直接引用升级 | Check or publish a direct dependency upgrade for
-        one orchestration
+      summary: 预检、升级或回退一个编排的直接引用 | Review, upgrade or roll back direct references
+        for one orchestration
       tags:
       - Orchestrator
       x-addp-auth-mode: permission
@@ -949,6 +992,56 @@ paths:
       - orchestrator.workflow.read
       - orchestrator.workflow.update
       - orchestrator.workflow.execute
+  /orchestrations/{id}/releases/{number}/health:
+    get:
+      description: 当前发布及前一发布可见的最早记录和最近二十次执行 | First retained and latest twenty visible
+        executions per release
+      parameters:
+      - description: 任务 ID | Task ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: 发布号 | Release number
+        in: path
+        name: number
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/execution.ReleaseHealth'
+        "400":
+          description: 无法读取发布运行记录 | Cannot read release history
+          schema:
+            $ref: '#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse'
+        "403":
+          description: 无法读取发布运行记录 | Cannot read release history
+          schema:
+            $ref: '#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse'
+        "404":
+          description: 无法读取发布运行记录 | Cannot read release history
+          schema:
+            $ref: '#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse'
+        "409":
+          description: 无法读取发布运行记录 | Cannot read release history
+          schema:
+            $ref: '#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse'
+        "500":
+          description: 无法读取发布运行记录 | Cannot read release history
+          schema:
+            $ref: '#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: 查看生产发布的运行健康对比 | Compare production release runs
+      tags:
+      - Orchestrator
+      x-addp-auth-mode: permission
+      x-addp-required-permissions:
+      - orchestrator.workflow.read
   /orchestrations/{id}/versions:
     get:
       parameters:

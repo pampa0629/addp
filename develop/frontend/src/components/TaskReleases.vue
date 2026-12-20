@@ -11,6 +11,8 @@
         <el-button v-if="online && editable" @click="select('offline')">{{ label('withdraw') }}</el-button>
         <el-button @click="refresh">{{ label('reload') }}</el-button>
       </div>
+      <ProductionHealth v-if="online && !stale && auth.hasPermission('develop.data_read.execute')" personal
+        :task-id="id" :number="latest.number" :revision="latest.revision_number" :read="getReleaseHealth" />
       <ProductionImpact v-if="online && !stale" :release-number="latest.number" :revision="latest.revision_number"
         :candidate="preview?.release.revision_number" :manual-only="preview?.release.manual_only" :api="orchestration" module="develop" :task-id="id"
         :can-upgrade="auth.hasPermission('orchestrator.workflow.update') && auth.hasPermission('orchestrator.workflow.execute')" @busy="busy = $event"
@@ -83,10 +85,10 @@
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessageBox } from 'element-plus'
-import { getTaskRevision, listTaskRevisions, listTaskReleases, checkTaskRelease, changeTaskRelease, runTaskRelease } from '@/api/devTask'
+import { getReleaseHealth, getTaskRevision, listTaskRevisions, listTaskReleases, checkTaskRelease, changeTaskRelease, runTaskRelease } from '@/api/devTask'
 
 import { compareTaskDrafts } from '@/utils/taskRevisionDiff.mjs'
-import { DefinitionComparison, ProductionImpact, createOrchestrationAPI } from '@common-ui'
+import { DefinitionComparison, ProductionHealth, ProductionImpact, createOrchestrationAPI } from '@common-ui'
 import client from '@/api/client'
 import { useAuthStore } from '@/store/auth'
 

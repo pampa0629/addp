@@ -229,6 +229,36 @@ func TestScheduleRequiresFreshSubjectForPublishedVersion(t *testing.T) {
 	if len(history.Revisions) != 3 || task.Version != upgrade.Version || task.ReleaseNumber != upgrade.ReleaseNumber || history.Draft.Pins["read"].Number != 3 {
 		t.Fatal("failed publication left a partial revision")
 	}
+
+	must(db.Exec("DROP TRIGGER orchestrator.fail_upgrade").Error)
+	originalSubject := *task.AuthorizationRef
+	beforeNumber := task.ReleaseNumber
+	upgrade.Message = "reviewed"
+	receipt = request(token, 200)
+	if receipt.Release.Action != "upgrade" {
+		t.Fatal("upgrade recorded as ordinary publish")
+	}
+	upgradedSubject := *task.AuthorizationRef
+	undo := models.UpgradeCommand{Action: "check_rollback", Version: task.Version, ReleaseNumber: task.ReleaseNumber, Module: "develop", TaskID: 5, Number: 4, Revision: 4}
+	upgrade = undo
+	beforeChecks := calls.Load()
+	preview = request(token, 200)
+	if preview.RestoreNumber != beforeNumber || preview.RestoreRevision != 3 || calls.Load() != beforeChecks {
+		t.Fatal("rollback checked wrong release or signed a subject")
+	}
+	upgrade.Action, upgrade.Message, upgrade.Digest = "apply_rollback", "operator reviewed", preview.Digest
+	request("unscheduled", 403)
+	wrongTenant.Store(true)
+	request(token, 403)
+	if task.ReleaseNumber != undo.ReleaseNumber || *task.AuthorizationRef != upgradedSubject {
+		t.Fatal("denied rollback changed active schedule")
+	}
+	wrongTenant.Store(false)
+	receipt = request(token, 200)
+	if receipt.Release == nil || receipt.Release.Action != "rollback" || receipt.Release.RollbackFrom != beforeNumber || receipt.Release.Revision != 3 || task.BaseRevision != 4 || task.NextRunAt == nil || !task.Enabled || task.AuthorizationRef == nil || *task.AuthorizationRef == originalSubject || *task.AuthorizationRef == upgradedSubject || *task.AuthorizationDefinitionHash != preview.Digest {
+		t.Fatal("manual rollback lost schedule, reused authorization or changed draft")
+	}
+	request(token, 409)
 }
 
 func TestProductionInspectionExplainsBlockedStepsWithoutChangingDraft(t *testing.T) {

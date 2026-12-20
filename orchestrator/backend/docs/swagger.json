@@ -570,7 +570,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "check 只读，apply 须带预检摘要和说明。已启用计划另须创建执行授权主体。 | Check is read-only. Apply requires the preview digest and a message. Active schedules require authorization subject creation.",
+                "description": "check 和 check_rollback 只读，apply 和 apply_rollback 须带预检摘要和说明。已启用计划另须创建执行授权主体。 | Both checks are read-only. Each apply requires the preview digest and a message. Active schedules require authorization subject creation.",
                 "consumes": [
                     "application/json"
                 ],
@@ -580,7 +580,7 @@
                 "tags": [
                     "Orchestrator"
                 ],
-                "summary": "预检或发布一个编排的直接引用升级 | Check or publish a direct dependency upgrade for one orchestration",
+                "summary": "预检、升级或回退一个编排的直接引用 | Review, upgrade or roll back direct references for one orchestration",
                 "parameters": [
                     {
                         "type": "integer",
@@ -642,6 +642,81 @@
                     "orchestrator.workflow.read",
                     "orchestrator.workflow.update",
                     "orchestrator.workflow.execute"
+                ]
+            }
+        },
+        "/orchestrations/{id}/releases/{number}/health": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "当前发布及前一发布可见的最早记录和最近二十次执行 | First retained and latest twenty visible executions per release",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Orchestrator"
+                ],
+                "summary": "查看生产发布的运行健康对比 | Compare production release runs",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "任务 ID | Task ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "发布号 | Release number",
+                        "name": "number",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/execution.ReleaseHealth"
+                        }
+                    },
+                    "400": {
+                        "description": "无法读取发布运行记录 | Cannot read release history",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "无法读取发布运行记录 | Cannot read release history",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "无法读取发布运行记录 | Cannot read release history",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "无法读取发布运行记录 | Cannot read release history",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "无法读取发布运行记录 | Cannot read release history",
+                        "schema": {
+                            "$ref": "#/definitions/github_com_addp_orchestrator_internal_models.ErrorResponse"
+                        }
+                    }
+                },
+                "x-addp-auth-mode": "permission",
+                "x-addp-required-permissions": [
+                    "orchestrator.workflow.read"
                 ]
             }
         },
@@ -1398,6 +1473,60 @@
                 }
             }
         },
+        "execution.ReleaseHealth": {
+            "type": "object",
+            "properties": {
+                "current": {
+                    "$ref": "#/definitions/execution.ReleaseSample"
+                },
+                "previous": {
+                    "$ref": "#/definitions/execution.ReleaseSample"
+                }
+            }
+        },
+        "execution.ReleaseRun": {
+            "type": "object",
+            "properties": {
+                "created_at": {
+                    "type": "string"
+                },
+                "duration_ms": {
+                    "type": "integer"
+                },
+                "error_code": {
+                    "type": "string"
+                },
+                "execution_id": {
+                    "type": "string"
+                },
+                "failure_category": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                }
+            }
+        },
+        "execution.ReleaseSample": {
+            "type": "object",
+            "properties": {
+                "first": {
+                    "$ref": "#/definitions/execution.ReleaseRun"
+                },
+                "number": {
+                    "type": "integer"
+                },
+                "recent": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/execution.ReleaseRun"
+                    }
+                },
+                "revision": {
+                    "type": "integer"
+                }
+            }
+        },
         "github_com_addp_orchestrator_internal_models.ErrorResponse": {
             "type": "object",
             "properties": {
@@ -1609,7 +1738,9 @@
                     "type": "string",
                     "enum": [
                         "check",
-                        "apply"
+                        "apply",
+                        "check_rollback",
+                        "apply_rollback"
                     ]
                 },
                 "digest": {
@@ -1698,6 +1829,9 @@
                 "target_revision": {
                     "type": "integer"
                 },
+                "upgraded": {
+                    "type": "boolean"
+                },
                 "version": {
                     "type": "integer"
                 }
@@ -1734,6 +1868,12 @@
                 },
                 "release": {
                     "$ref": "#/definitions/github_com_addp_orchestrator_internal_models.Release"
+                },
+                "restore_number": {
+                    "type": "integer"
+                },
+                "restore_revision": {
+                    "type": "integer"
                 },
                 "version": {
                     "type": "integer"

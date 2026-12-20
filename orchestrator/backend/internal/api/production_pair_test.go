@@ -11,9 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/addp/common/authorization/authtest"
 	"github.com/addp/common/client"
 	"github.com/addp/common/execution"
 	"github.com/addp/common/models"
+	"github.com/addp/common/modulelifecycle"
 	orch "github.com/addp/orchestrator/internal/models"
 	"github.com/addp/orchestrator/internal/repository"
 	"github.com/addp/orchestrator/internal/service"
@@ -277,6 +279,26 @@ func TestProductionPairPeer(t *testing.T) {
 		impacts[0].ID != a.ID || impacts[0].TargetNumber != 1 || impacts[0].TargetRevision != 1 ||
 		impacts[1].ID != b.ID || impacts[1].TargetNumber != 3 || impacts[1].TargetRevision != 1 {
 		t.Fatal("incorrect release identity after rollback", impacts)
+	}
+	identity := authtest.NewTenantUserAuthContextServer(t, "7", map[string][]string{"Bearer reader": {"orchestrator.workflow.read"}, "Bearer limited": {"develop.task.read"}})
+	defer identity.Close()
+	reader := SetupRouter(repo, svc, nil, identity.URL, nil, nil, nil, modulelifecycle.NewStandalone("orchestrator"))
+	for token, status := range map[string]int{"reader": 200, "limited": 403} {
+		req := httptest.NewRequest("GET", fmt.Sprintf("/api/v1/orchestrator/orchestrations/%d/releases/3/health", b.ID), nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		out := httptest.NewRecorder()
+		reader.ServeHTTP(out, req)
+		if out.Code != status {
+			t.Fatalf("release health status %d want %d", out.Code, status)
+		}
+		if status != 200 {
+			continue
+		}
+		var health execution.ReleaseHealth
+		must(json.Unmarshal(out.Body.Bytes(), &health))
+		if health.Current == nil || health.Previous == nil || health.Current.First == nil || health.Previous.First == nil || len(health.Current.Recent) != 1 || health.Current.First.Status != "success" || len(health.Previous.Recent) != 3 || health.Previous.First.Status != "success" || health.Previous.Recent[1].Status != "failed" {
+			t.Fatalf("incorrect historical runs: %+v", health.Previous)
+		}
 	}
 	activate(a, "pause")
 	activate(b, "offline")

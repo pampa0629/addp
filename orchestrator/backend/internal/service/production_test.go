@@ -151,6 +151,12 @@ func checkVersionLifecycle(t *testing.T, db *gorm.DB) {
 	if plan.Production.Steps["read"].Number != 1 {
 		t.Fatal("root drift")
 	}
+	readCtx := execution.WithReadScopes(ctx, []execution.ReadScope{{TenantID: int(tenant), PrincipalID: 9, Module: "orchestrator", Grants: []execution.ReadGrant{{TaskType: "orchestration", TaskHistory: true}}}})
+	health, err := repo.ReleaseHealth(readCtx, root, 1)
+	must(err)
+	if health.Current.First == nil || health.Current.First.ExecutionID != parent.ExecutionID || health.Previous != nil {
+		t.Fatal("queued release invisible")
+	}
 	leaseToken := "e587e1e9-6d34-4841-ba48-4e3c03152723"
 	expires := time.Now().UTC().Add(time.Minute)
 	current := "read"
@@ -264,6 +270,47 @@ func checkVersionLifecycle(t *testing.T, db *gorm.DB) {
 	must(err)
 	if len(impacts) != 1 || impacts[0].TargetNumber != 3 || impacts[0].Version != wrapper.Version {
 		t.Fatal("nested projection stale")
+	}
+	if !impacts[0].Upgraded {
+		t.Fatal("lost upgrade provenance")
+	}
+	undo := models.UpgradeCommand{Action: "check_rollback", Version: wrapper.Version, ReleaseNumber: wrapper.ReleaseNumber, Module: "orchestrator", TaskID: owner.ID, Number: 3, Revision: 2}
+	review, err := repo.PrepareUpgrade(ctx, wrapper, 9, undo)
+	must(err)
+	if review.RestoreNumber != 1 || review.RestoreRevision != 1 || len(review.Changes) != 1 || review.Changes[0].Number != 2 {
+		t.Fatal("wrong predecessor")
+	}
+	if _, err := repo.ApplyUpgrade(ctx, wrapper, review); err == nil {
+		t.Fatal("preflight published")
+	}
+	undo.Action = "apply_rollback"
+	undo.Message = "manual rollback"
+	undo.Digest = "changed"
+	if _, err := repo.PrepareUpgrade(ctx, wrapper, 9, undo); err == nil {
+		t.Fatal("bad rollback digest")
+	}
+	undo.Digest = review.Digest
+	review, err = repo.PrepareUpgrade(ctx, wrapper, 9, undo)
+	must(err)
+	receipt, err := repo.ApplyUpgrade(ctx, wrapper, review)
+	must(err)
+	reload(wrapper)
+	wh, err := repo.History(ctx, wrapper, 0)
+	must(err)
+	if receipt.Action != "rollback" || receipt.RollbackFrom != 1 || receipt.Number != 3 || receipt.Revision != 1 || wrapper.BaseRevision != 2 || len(wh.Revisions) != 2 || wh.Draft.Pins["read"].Number != 3 {
+		t.Fatal("rollback rewrote draft or history")
+	}
+	impacts, err = repo.Impacts(ctx, tenant, "orchestrator", owner.ID)
+	must(err)
+	if len(impacts) != 1 || impacts[0].Upgraded || impacts[0].TargetNumber != 2 {
+		t.Fatal("projection did not revert")
+	}
+	if _, err := repo.PrepareUpgrade(ctx, wrapper, 9, undo); err == nil {
+		t.Fatal("repeated rollback")
+	}
+	undo = models.UpgradeCommand{Action: "check_rollback", Version: owner.Version, ReleaseNumber: owner.ReleaseNumber, Module: "develop", TaskID: 501, Number: 6, Revision: 6}
+	if _, err := repo.PrepareUpgrade(ctx, owner, 9, undo); !errors.Is(err, repository.ErrRollbackUnavailable) {
+		t.Fatalf("ordinary publish treated as upgrade: %v", err)
 	}
 	dev.ManualOnly = true
 	must(change(7, false))

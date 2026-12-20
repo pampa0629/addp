@@ -725,3 +725,73 @@ test('production upgrade checks selected owners once and publishes only reviewed
   await expect(apply).toHaveCount(0)
   expect(calls.slice(4)).toEqual([13, 14, 15].map(id => [id, { ...check, action: 'apply', digest, message: 'Reviewed' }]))
 })
+
+test('production health is read on demand and selective rollback requires explicit review', async ({ page }) => {
+  const task = { id: 41, name: 'roads', dev_type: 'query', status: 'active', production: { state: 'online', number: 3, revision: 1 } }
+  await installMockBackend(page, { taskItems: [task] })
+  const context = structuredClone(developAuthContext)
+  context.authorization.role_assignments[0].permissions.push('develop.data_read.execute', 'orchestrator.workflow.read', 'orchestrator.workflow.update', 'orchestrator.workflow.execute')
+  await page.route('**/system/auth/context', route => fulfillJSON(route, context))
+  const base = '**/task-definitions/41'
+  await page.route(base + '/releases', route => fulfillJSON(route, { data: [{ action: 'rollback', number: 3, revision_number: 1 }] }))
+  await page.route(base + '/revisions?*', route => fulfillJSON(route, { data: [], total: 0 }))
+  let reads = 0
+  const run = { execution_id: 'failed-run', status: 'failed', failure_category: 'permission_denied', created_at: '2026-12-01T09:00:00Z', duration_ms: 400 }
+  const sample = { number: 3, revision: 1, first: run, recent: [run, { ...run, execution_id: 'ok', status: 'success', duration_ms: 200, failure_category: undefined }] }
+  await page.route(base + '/releases/3/health', route => {
+    reads++
+    return reads === 1 ? route.fulfill({ status: 503, json: {} }) : fulfillJSON(route, {
+      current: sample, previous: { number: 2, revision: 2, recent: [] }
+    })
+  })
+  const rows = ['Keep', 'Revert', 'Regular'].map((name, index) => ({
+    id: index + 7, name, version: 8, release_number: 5, target_number: 3, target_revision: 1, enabled: false, upgraded: index !== 2
+  }))
+  await page.route('**/production-dependencies/develop/41', route => fulfillJSON(route, rows))
+  await page.route('**/orchestrator/orchestrations/8/releases/5/health', route => fulfillJSON(route, {
+    current: { ...sample, number: 5, revision: 4 }
+  }))
+  const calls = []
+  const digest = 'c'.repeat(64)
+  await page.route('**/orchestrator/orchestrations/*/release-upgrades', route => {
+    const command = route.request().postDataJSON()
+    calls.push([new URL(route.request().url()).pathname.split('/').at(-2), command])
+    return fulfillJSON(route, command.action === 'check_rollback'
+      ? { version: 8, restore_number: 4, restore_revision: 2, digest, changes: [{ id: 's', name: 'Read', number: 1, revision: 1 }] }
+      : { version: 9, release: { task_id: 8, number: 6, revision: 2, digest, rollback_from: 4, action: 'rollback' } })
+  })
+  await page.goto('/tasks')
+  await page.getByRole('button', { name: /已上线.*#3/ }).click()
+  await expect(page.locator('.production-impact')).toContainText('Revert')
+  expect(reads).toBe(0)
+  const health = page.locator('.releases > .release-health')
+  await health.locator('summary').click()
+  await expect(health).toContainText('无法核实运行记录')
+  await expect(health).not.toContainText('没有可见的留存执行记录')
+  await health.getByRole('button', { name: '刷新记录' }).click()
+  await expect(health).toContainText('成功率 50%')
+  await expect(health).toContainText('平均耗时 300 毫秒')
+  await expect(health).toContainText('上一发布 · #2 / V2')
+  await expect(health).toContainText('没有可见的留存执行记录')
+  await health.getByText('查看 2 条记录').click()
+  await expect(health).toContainText('读取或执行权限不足')
+  await page.locator('.production-impact li').nth(1).locator('summary').click()
+  await expect(page.locator('.production-impact')).toContainText('所选发布 · #5 / V4')
+  await page.getByRole('button', { name: '选择性回退' }).click()
+  const batch = page.locator('.upgrade')
+  await expect(batch.getByRole('checkbox')).toHaveCount(2)
+  await expect(batch.locator(':checked')).toHaveCount(0)
+  await batch.getByText(/Revert/).first().click()
+  expect(calls).toEqual([])
+  await page.getByRole('button', { name: '预检所选（1）' }).click()
+  await expect(batch).toContainText('恢复编排发布 #4 / V2 的内容')
+  await expect(batch).toContainText('Read (s) · #3 / V1 → #1 / V1')
+  const confirm = page.getByRole('button', { name: '确认回退并上线（1）' })
+  await expect(confirm).toBeDisabled()
+  const check = { action: 'check_rollback', version: 8, release_number: 5, module: 'develop', task_id: 41, number: 3, revision: 1 }
+  expect(calls).toEqual([['8', check]])
+  await batch.getByPlaceholder('填写回退原因').fill('reviewed')
+  await confirm.click()
+  await expect(batch).toContainText('已上线 #6 / V2')
+  expect(calls).toEqual([['8', check], ['8', { ...check, action: 'apply_rollback', digest, message: 'reviewed' }]])
+})

@@ -340,3 +340,21 @@ func (e *DevExecutor) releaseResourceIdentities(ctx context.Context, tenant uint
 	}
 	return ids, nil
 }
+
+func (e *DevExecutor) ReleaseHealth(ctx context.Context, tenant, id uint, number int64) (*execution.ReleaseHealth, error) {
+	task, err := e.devTaskRepo.ReleaseIdentity(ctx, tenant, id)
+	if err != nil {
+		return nil, err
+	}
+	repo, readCtx := e.professionalExecutionRepository(ctx, tenant)
+	return repo.ReleaseHistoryHealth(readCtx, tenant, number, func(n int64) (*execution.ReleaseRef, error) {
+		row, err := e.devTaskRepo.Release(ctx, tenant, id, n)
+		if err != nil {
+			return nil, err
+		}
+		if row.Action == "offline" {
+			return nil, nil
+		}
+		return &execution.ReleaseRef{TaskID: id, Module: execution.ModuleDevelop, TaskType: task.DevType, Number: n, Revision: row.RevisionNumber, Digest: row.PlanHash}, nil
+	})
+}

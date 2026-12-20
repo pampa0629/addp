@@ -58,6 +58,7 @@ func rebuildDependencies(db *gorm.DB) error {
 }
 
 type Impact struct {
+	Upgraded       bool   `json:"upgraded"`
 	Version        int64  `json:"version"`
 	ID             uint   `json:"id"`
 	Name           string `json:"name"`
@@ -72,7 +73,8 @@ func (r *OrchestrationRepository) Impacts(ctx context.Context, tenant uint, modu
 	rows := []Impact{}
 	err := r.db.WithContext(ctx).Table("orchestrator.release_dependencies AS d").
 		Joins("JOIN orchestrator.orchestrations o ON o.tenant_id=d.tenant_id AND o.id=d.owner_id").
-		Select("o.id,o.version,o.name,o.release_number,d.target_number,d.target_revision,o.enabled,o.schedule").
+		Joins("JOIN orchestrator.orchestration_releases h ON h.tenant_id=o.tenant_id AND h.task_id=o.id AND h.number=o.release_number").
+		Select("o.id,o.version,o.name,o.release_number,d.target_number,d.target_revision,o.enabled,o.schedule, h.action='upgrade' AS upgraded").
 		Where("d.tenant_id=? AND d.module=? AND d.target_id=? AND o.online=? AND o.deleted_at IS NULL", tenant, module, id, true).
 		Order("o.id,d.target_number").Scan(&rows).Error
 	return rows, err

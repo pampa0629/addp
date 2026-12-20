@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"time"
 
+	commonAPI "github.com/addp/common/api"
 	"github.com/addp/common/execution"
 	commonAuth "github.com/addp/common/middleware/auth"
 	commoni18n "github.com/addp/common/middleware/i18n"
@@ -244,8 +245,8 @@ type UpgradeResult struct {
 	Release *models.Release `json:"release,omitempty"`
 }
 
-// @Summary 预检或发布一个编排的直接引用升级 | Check or publish a direct dependency upgrade for one orchestration
-// @Description check 只读，apply 须带预检摘要和说明。已启用计划另须创建执行授权主体。 | Check is read-only. Apply requires the preview digest and a message. Active schedules require authorization subject creation.
+// @Summary 预检、升级或回退一个编排的直接引用 | Review, upgrade or roll back direct references for one orchestration
+// @Description check 和 check_rollback 只读，apply 和 apply_rollback 须带预检摘要和说明。已启用计划另须创建执行授权主体。 | Both checks are read-only. Each apply requires the preview digest and a message. Active schedules require authorization subject creation.
 // @Tags Orchestrator
 // @Accept json
 // @Produce json
@@ -289,6 +290,8 @@ func (h *OrchestrationHandler) UpgradeRelease(c *gin.Context) {
 	plan, err := h.orchRepo.PrepareUpgrade(ctx, o, commonAuth.GetUserID(c), cmd)
 	if err != nil {
 		switch {
+		case errors.Is(err, repository.ErrRollbackUnavailable):
+			reject(409, "rollback_unavailable")
 		case errors.Is(err, repository.ErrDraftChanged):
 			reject(409, "upgrade_draft")
 		case errors.Is(err, repository.ErrNoDirectUpgrade):
@@ -308,7 +311,7 @@ func (h *OrchestrationHandler) UpgradeRelease(c *gin.Context) {
 			reject(403, "upgrade_schedule")
 			return
 		}
-		if cmd.Action == "apply" && !h.authorizeOrchestrationDefinition(c, o, plan.Digest) {
+		if cmd.Applying() && !h.authorizeOrchestrationDefinition(c, o, plan.Digest) {
 			return
 		}
 		if err = service.ApplyOrchestrationSchedule(o, time.Now().UTC()); err != nil {
@@ -316,7 +319,7 @@ func (h *OrchestrationHandler) UpgradeRelease(c *gin.Context) {
 			return
 		}
 	}
-	if cmd.Action == "apply" {
+	if cmd.Applying() {
 		row, err := h.orchRepo.ApplyUpgrade(ctx, o, plan)
 		if err != nil {
 			switch {
@@ -335,4 +338,42 @@ func (h *OrchestrationHandler) UpgradeRelease(c *gin.Context) {
 		result.Version = o.Version
 	}
 	c.JSON(http.StatusOK, result)
+}
+
+// @Summary 查看生产发布的运行健康对比 | Compare production release runs
+// @Description 当前发布及前一发布可见的最早记录和最近二十次执行 | First retained and latest twenty visible executions per release
+// @Tags Orchestrator
+// @Produce json
+// @Param id path int true "任务 ID | Task ID"
+// @Param number path int true "发布号 | Release number"
+// @Success 200 {object} execution.ReleaseHealth
+// @Failure 400,403,404,409,500 {object} models.ErrorResponse "无法读取发布运行记录 | Cannot read release history"
+// @x-addp-auth-mode "permission"
+// @x-addp-required-permissions ["orchestrator.workflow.read"]
+// @Router /orchestrations/{id}/releases/{number}/health [get]
+// @Security BearerAuth
+func (h *OrchestrationHandler) ReleaseHealth(c *gin.Context) {
+	commonAPI.NoStore(c)
+	n, err := strconv.ParseInt(c.Param("number"), 10, 64)
+	if !installOrchestrationUserReadScope(c) {
+		return
+	}
+	o := h.versionTask(c, false)
+	if o == nil {
+		return
+	}
+	if err != nil || n <= 0 {
+		c.JSON(400, gin.H{"error": commoni18n.T(c, "orchestrator.error.invalid_id")})
+		return
+	}
+	result, err := h.orchRepo.ReleaseHealth(c.Request.Context(), o, n)
+	if errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, execution.ErrReleaseUnavailable) {
+		releaseConflict(c)
+		return
+	}
+	if err != nil {
+		c.JSON(500, gin.H{"error": commoni18n.T(c, "orchestrator.error.release_unavailable")})
+		return
+	}
+	c.JSON(200, result)
 }
