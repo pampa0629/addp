@@ -169,7 +169,9 @@ if [[ "$compose_case" == 1 ]]; then
   while IFS= read -r module; do go_modules+=("$ROOT_DIR/$(dirname "$module")"); done < <(git ls-files -- 'go.mod' '**/go.mod')
   run_logged go work init "${go_modules[@]}"
   run_logged docker run -d --name addp-cdc-image-registry --label "com.addp.online-run=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" -p 127.0.0.1:5001:5000 registry:2
-  curl --fail --silent --show-error --retry 20 --retry-connrefused http://127.0.0.1:5001/v2/ >/dev/null
+  # The published port can reset the first GET while the registry starts.
+  curl --fail --silent --show-error --retry 20 --retry-all-errors --retry-delay 1 \
+    --retry-max-time 20 --max-time 3 http://127.0.0.1:5001/v2/ >/dev/null
   services=(system-backend security-backend gateway meta-backend monitor-backend transfer-backend meta-worker transfer-continuous-worker)
   service_list=$(IFS=,; echo "${services[*]}")
   run_logged make build BUILD_ARGS="--arch amd64 --services $service_list"
