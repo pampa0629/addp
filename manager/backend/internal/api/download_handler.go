@@ -117,6 +117,12 @@ func (h *DownloadHandler) DownloadFile(c *gin.Context) {
 	defer reader.Close()
 
 	contentType := plan.ContentType
+	if target.Descriptor.Format == "html" {
+		commonAPI.NoStore(c)
+		c.Header("X-Content-Type-Options", "nosniff")
+		c.Header("Content-Security-Policy", "default-src 'none'; sandbox")
+		contentType = "application/octet-stream"
+	}
 	if contentType == "" {
 		contentType = "application/octet-stream"
 	}

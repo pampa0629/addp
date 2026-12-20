@@ -100,7 +100,7 @@ func MigrateMySQLEngineDelegations(db *gorm.DB) error {
 }
 
 const mysqlSourceGrantCatalogOwner = "system_source_grant_catalog"
-const mysqlSourceGrantCatalogVersion = 17
+const mysqlSourceGrantCatalogVersion = 18
 
 //go:embed mysql_source_grant_node.sql
 var mysqlSourceGrantNode string
@@ -306,7 +306,7 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 			if err != nil {
 				return err
 			}
-			type sourceIdentityMode struct{ Grant, Iceberg, Parquet, NativeDataset, OceanBase, NetCDF, TableFile, Index, Keyspace, Topic bool }
+			type sourceIdentityMode struct{ Grant, Iceberg, Parquet, NativeDataset, OceanBase, NetCDF, TableFile, Index, Keyspace, Topic, HTML bool }
 			receiptMode := sourceIdentityMode{}
 			wholeItemMode := sourceIdentityMode{Grant: true, Iceberg: true, Parquet: true, NativeDataset: true}
 			render := func(mode sourceIdentityMode) (string, error) {
@@ -391,6 +391,12 @@ func migrateSystemMySQL(db *gorm.DB, owner string, version int64, directory stri
 			}
 			retired = append(retired, retiredGuard{"source_grant_keyspace_item_target", oldKeyspace})
 			wholeItemMode.Topic = true
+			oldTopic, err := render(wholeItemMode)
+			if err != nil {
+				return err
+			}
+			retired = append(retired, retiredGuard{"source_grant_topic_item_target", oldTopic})
+			wholeItemMode.HTML = true
 			wholeItem, err := render(wholeItemMode)
 			if err != nil {
 				return err

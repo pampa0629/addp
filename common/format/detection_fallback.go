@@ -26,6 +26,7 @@ var fallbackIdentifications = []fallbackIdentification{
 	{FormatRTF, ".rtf", "application/rtf", datatype.Document},
 	{FormatPPTX, ".pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation", datatype.Document},
 	{FormatWPS, ".wps", "application/vnd.ms-works", datatype.Document},
+	{FormatHTML, ".html", "text/html", datatype.Document},
 	{FormatText, ".txt", "text/plain", datatype.Document},
 	{FormatMarkdown, ".md", "text/markdown", datatype.Document},
 	{FormatJPEG, ".jpg", "image/jpeg", datatype.Media},

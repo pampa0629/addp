@@ -112,14 +112,18 @@ func TestMySQLNodeGrantMustCoverEveryFile(t *testing.T) {
 	}
 }
 
-func TestMySQLContainerRequiresExactNFSRead(t *testing.T) {
-	formats := []struct{ format, suffix string }{{"kml", ".kml"}, {"kmz", ".kmz"}, {"netcdf", ".nc"}}
+func TestMySQLFileRequiresExactNFSRead(t *testing.T) {
+	formats := []struct{ format, suffix string }{{"kml", ".kml"}, {"kmz", ".kmz"}, {"netcdf", ".nc"}, {"html", ".html"}}
 	for _, fixture := range formats {
 		format := fixture.format
 		t.Run(format, func(t *testing.T) {
+			role := "container"
+			if format == "html" {
+				role = "main"
+			}
 			primary := engineplugin.FileItemPath(9, "maps/sites"+fixture.suffix)
 			composition, err := authorizationfacts.NewFileCompositionBoundary(format, []authorizationfacts.FileCompositionRef{
-				{Target: primary, Role: "container", Primary: true, Required: true},
+				{Target: primary, Role: role, Primary: true, Required: true},
 			})
 			if err != nil {
 				t.Fatal(err)

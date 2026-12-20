@@ -162,7 +162,7 @@ func videoPreviewFormat(formatType format.FormatType, contentType string) bool {
 
 func isTextPreviewFormat(formatType format.FormatType) bool {
 	switch formatType {
-	case format.FormatText, format.FormatXML, format.FormatSVG:
+	case format.FormatHTML, format.FormatText, format.FormatXML, format.FormatSVG:
 		return true
 	default:
 		return false
