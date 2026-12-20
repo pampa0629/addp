@@ -317,6 +317,12 @@ other = "Facade style field"
 [develop.workflow.parameters.facade_style_field.description]
 other = "Optional attribute containing residential, office, campus or industrial. Blank values let auto use building geometry."
 
+[develop.workflow.parameters.viewer_title.label]
+other = "Page title"
+
+[develop.workflow.parameters.viewer_title.description]
+other = "Optional, up to 120 characters. The title is saved in the offline viewer with the model."
+
 [develop.workflow.parameters.vehicle_style.label]
 other = "Illustrative vehicle style"
 

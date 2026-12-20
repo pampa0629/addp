@@ -34,6 +34,8 @@ const (
 
 	MsgFacadeFieldLabel                    = "develop.workflow.parameters.facade_style_field.label"
 	MsgFacadeFieldDescription              = "develop.workflow.parameters.facade_style_field.description"
+	MsgViewerTitleLabel                    = "develop.workflow.parameters.viewer_title.label"
+	MsgViewerTitleDescription              = "develop.workflow.parameters.viewer_title.description"
 	MsgVehicleStyleLabel                   = "develop.workflow.parameters.vehicle_style.label"
 	MsgVehicleStyleDescription             = "develop.workflow.parameters.vehicle_style.description"
 	MsgFacadeStyleLabel                    = "develop.workflow.parameters.facade_style.label"

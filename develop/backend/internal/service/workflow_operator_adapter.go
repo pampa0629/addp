@@ -290,8 +290,11 @@ func geoJSONModelAdapter(id string, options []commonModels.ParameterDescriptor) 
 }
 
 func modelGLBAdapter(id string, options []commonModels.ParameterDescriptor) workflowOperatorAdapterSpec {
-	spec := conversionAdapterSpec(id, "GLB", "glb", "file", "file", nil,
-		"glb", "file", ".glb", "model/gltf-binary", options)
+	target, mime := "glb", "model/gltf-binary"
+	if id == "glb_to_html" {
+		target, mime = "html", "text/html"
+	}
+	spec := conversionAdapterSpec(id, "GLB", "glb", "file", "file", nil, target, "file", "."+target, mime, options)
 	spec.AccessPlan.SourceFormats = []string{"glb"}
 	spec.AccessPlan.SingleFile = true
 	spec.PublicParameters[0].UIConfig["selectable_node_types"] = []string{"file", "object"}
@@ -338,14 +341,17 @@ func model3DWorkflowAdapterSpecs() map[string]workflowOperatorAdapterSpec {
 		"vehicle_model":    vehicleModelAdapter(),
 		"building_texture": twoFileModelAdapter("building_texture"),
 		"scene_compose":    twoFileModelAdapter("scene_compose"),
-		"building_facade":  buildingFacadeAdapter(),
-		"osgb_to_glb":      conversionAdapterSpec("osgb_to_glb", "OSGB 模型", "osgb", "file", "file", nil, "glb", "file", ".glb", "model/gltf-binary", nil),
-		"gltf_to_glb":      conversionAdapterSpec("gltf_to_glb", "glTF 模型", "gltf", "directory", "parent", nil, "glb", "file", ".glb", "model/gltf-binary", nil),
-		"fbx_to_glb":       conversionAdapterSpec("fbx_to_glb", "FBX 模型", "fbx", "directory", "parent", nil, "glb", "file", ".glb", "model/gltf-binary", nil),
-		"obj_to_glb":       conversionAdapterSpec("obj_to_glb", "OBJ 模型", "obj", "directory", "parent", nil, "glb", "file", ".glb", "model/gltf-binary", nil),
-		"stl_to_glb":       conversionAdapterSpec("stl_to_glb", "STL 模型", "stl", "file", "file", nil, "glb", "file", ".glb", "model/gltf-binary", nil),
-		"dae_to_glb":       conversionAdapterSpec("dae_to_glb", "DAE", "dae", "directory", "parent", []string{"model_3d"}, "glb", "file", ".glb", "model/gltf-binary", nil),
-		"3ds_to_glb":       conversionAdapterSpec("3ds_to_glb", "3DS", "3ds", "directory", "parent", []string{"model_3d"}, "glb", "file", ".glb", "model/gltf-binary", nil),
+		"glb_to_html": modelGLBAdapter("glb_to_html", []commonModels.ParameterDescriptor{
+			{Name: "viewer_title", Type: "string", DisplayName: developi18n.MsgViewerTitleLabel, Description: developi18n.MsgViewerTitleDescription},
+		}),
+		"building_facade": buildingFacadeAdapter(),
+		"osgb_to_glb":     conversionAdapterSpec("osgb_to_glb", "OSGB 模型", "osgb", "file", "file", nil, "glb", "file", ".glb", "model/gltf-binary", nil),
+		"gltf_to_glb":     conversionAdapterSpec("gltf_to_glb", "glTF 模型", "gltf", "directory", "parent", nil, "glb", "file", ".glb", "model/gltf-binary", nil),
+		"fbx_to_glb":      conversionAdapterSpec("fbx_to_glb", "FBX 模型", "fbx", "directory", "parent", nil, "glb", "file", ".glb", "model/gltf-binary", nil),
+		"obj_to_glb":      conversionAdapterSpec("obj_to_glb", "OBJ 模型", "obj", "directory", "parent", nil, "glb", "file", ".glb", "model/gltf-binary", nil),
+		"stl_to_glb":      conversionAdapterSpec("stl_to_glb", "STL 模型", "stl", "file", "file", nil, "glb", "file", ".glb", "model/gltf-binary", nil),
+		"dae_to_glb":      conversionAdapterSpec("dae_to_glb", "DAE", "dae", "directory", "parent", []string{"model_3d"}, "glb", "file", ".glb", "model/gltf-binary", nil),
+		"3ds_to_glb":      conversionAdapterSpec("3ds_to_glb", "3DS", "3ds", "directory", "parent", []string{"model_3d"}, "glb", "file", ".glb", "model/gltf-binary", nil),
 		"max_to_glb": conversionAdapterSpec("max_to_glb", "MAX", "max", "directory", "parent", []string{"model_3d"}, "glb", "file", ".glb", "model/gltf-binary", []commonModels.ParameterDescriptor{
 			{Name: "source_unit", Type: "string", Default: "m", Enum: []string{"mm", "cm", "m", "km", "in", "ft", "mi"}, DisplayName: developi18n.MsgWorkflowSourceUnitLabel, Description: developi18n.MsgWorkflowSourceUnitDescription},
 			{Name: "texture_files", Type: "object", DisplayName: developi18n.MsgWorkflowTextureFilesLabel, Description: developi18n.MsgWorkflowTextureFilesDescription},
