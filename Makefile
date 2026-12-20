@@ -555,7 +555,8 @@ test-platform-oceanbase-cluster-runner: ## 验证 OceanBase 三节点实库入�
 	@python3 -m unittest scripts/test/platform-oceanbase-cluster_test.py
 
 test-platform-oceanbase-local-vm-runner: ## 验证本机 Linux VM OceanBase 备用入口的参数和清理契约
-	@bash -n scripts/test/platform-oceanbase-local-vm.sh scripts/test/platform-oceanbase-local-vm-package.sh
+	@bash -n scripts/test/platform-oceanbase-local-vm.sh
+	@bash -n scripts/test/platform-oceanbase-local-vm-package.sh
 	@python3 -m unittest scripts/test/platform-oceanbase-local-vm_test.py
 
 test-common-tidb: ## 使用一次性 TiDB 验证 Provider、Meta、Model、Service 和 Transfer 契约
@@ -1664,7 +1665,7 @@ test-platform-checks:
 	@$(MAKE) test-platform-review
 	@$(MAKE) test-dev-lifecycle $${PLATFORM_ONLINE_TARGETS:-test-online-runner} -j1
 	@$(MAKE) test-infra-backup
-	@$(MAKE) test-platform-oceanbase-cluster-runner
+	@$(MAKE) test-platform-oceanbase-cluster-runner test-platform-oceanbase-local-vm-runner
 	@$(MAKE) test-business-config
 	@$(MAKE) test-book
 	@$(MAKE) test-local-ci-runner

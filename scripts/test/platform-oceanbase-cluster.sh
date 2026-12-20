@@ -7,6 +7,7 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 if [[ -n "${ADDP_TEST_OCEANBASE_HARNESS_ROOT:-}" ]]; then
   root=$(cd "$ADDP_TEST_OCEANBASE_HARNESS_ROOT" && pwd)
 fi
+cd "$root"
 work=$(mktemp -d "${TMPDIR:-/tmp}/addp-oceanbase-platform.XXXXXXXX")
 echo "OceanBase evidence: $work"
 name="addp-ob-platform-${work##*.}"
@@ -102,49 +103,61 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 [[ "$image" =~ ^oceanbase/oceanbase-ce:4[.]4[.]2-lts@sha256:[0-9a-f]{64}$ ]]
-if ! docker image inspect "$image" >/dev/null 2>&1; then docker pull "$image"; fi
-arch=$(docker image inspect --format '{{.Architecture}}' "$image")
-if [[ -n "${ADDP_TEST_OCEANBASE_PRECOMPILED_DIR:-}" ]]; then
-  stage=precompiled-binaries
-  for binary in oceanbase-common.test oceanbase-claim.test iam.test migration.test server.test engineaccess.test; do
-    install -m 0700 "$ADDP_TEST_OCEANBASE_PRECOMPILED_DIR/$binary" "$work/$binary"
-  done
-else
-stage=compile-common
-arch=$(docker image inspect --format '{{.Architecture}}' "$image")
-(
-  cd "$root/common"
-  export GOWORK=off GOOS=linux GOARCH="$arch" CGO_ENABLED=0
-  go test -c -o "$work/oceanbase-common.test" ./schema
-  go test -c -o "$work/oceanbase-claim.test" ./execution
-)
-
-stage=compile-iam
-iam_build_image=golang:1.24.2-bookworm@sha256:79390b5e5af9ee6e7b1173ee3eac7fadf6751a545297672916b59bfa0ecf6f71
-if ! docker image inspect "$iam_build_image" >/dev/null 2>&1; then docker pull --platform "linux/$arch" "$iam_build_image"; fi
-compile_gate() {
-  local module=$1 log=$2
-  shift 2
-  iam_builder=$(docker create --pull never --platform "linux/$arch" --label "$label" \
-    -v "$root:/workspace:ro" -v "$work:/acceptance" \
-    -v "${ADDP_BUILD_GOMODCACHE:-$(go env GOMODCACHE)}:/go/pkg/mod" \
-    -v "${ADDP_BUILD_GOCACHE:-$(go env GOCACHE)}:/root/.cache/go-build" \
-    -e CGO_ENABLED=1 -e GOWORK=off -e GOTOOLCHAIN=local -w "/workspace/$module/backend" "$iam_build_image" \
-    go test -mod=readonly -c -tags netgo,osusergo -ldflags '-linkmode external -extldflags -static' \
-    -o /acceptance/ "$@")
-  docker start -a "$iam_builder" >"$work/$log" 2>&1
-  docker rm -v "$iam_builder" >/dev/null
-  iam_builder=
+ensure_image() {
+  if docker image inspect "$1" >/dev/null 2>&1; then return; fi
+  if [[ -n "${ADDP_TEST_OCEANBASE_PRECOMPILED_DIR:-}" ]]; then
+    echo "Missing offline image: $1" >&2
+    exit 2
+  fi
+  docker pull "$1"
 }
-compile_gate system system-iam-build.log ./internal/iam ./internal/migration ./cmd/server
-if [[ "$http_mode" == meta-scan ]]; then
-  stage=compile-meta
-  compile_gate meta meta-build.log ./internal/service
-  [[ -x "$work/service.test" ]]
+ensure_image "$image"
+arch=$(docker image inspect --format '{{.Architecture}}' "$image")
+iam_build_image=golang:1.24.2-bookworm@sha256:79390b5e5af9ee6e7b1173ee3eac7fadf6751a545297672916b59bfa0ecf6f71
+binaries=(oceanbase-common.test oceanbase-claim.test iam.test migration.test server.test)
+if [[ "$http_mode" == meta-scan ]]; then binaries+=(service.test); fi
+precompiled=${ADDP_TEST_OCEANBASE_PRECOMPILED_DIR:-}
+if [[ -n "$precompiled" ]]; then
+  stage=precompiled-binaries
+else
+  stage=compile-common
+  (
+    cd "$root/common"
+    export GOWORK=off GOOS=linux GOARCH="$arch" CGO_ENABLED=0
+    go test -c -o "$work/oceanbase-common.test" ./schema
+    go test -c -o "$work/oceanbase-claim.test" ./execution
+  )
+
+  stage=compile-iam
+  if ! docker image inspect "$iam_build_image" >/dev/null 2>&1; then docker pull --platform "linux/$arch" "$iam_build_image"; fi
+  compile_gate() {
+    local module=$1 log=$2
+    shift 2
+    iam_builder=$(docker create --pull never --platform "linux/$arch" --label "$label" \
+      -v "$root:/workspace:ro" -v "$work:/acceptance" \
+      -v "${ADDP_BUILD_GOMODCACHE:-$(go env GOMODCACHE)}:/go/pkg/mod" \
+      -v "${ADDP_BUILD_GOCACHE:-$(go env GOCACHE)}:/root/.cache/go-build" \
+      -e CGO_ENABLED=1 -e GOWORK=off -e GOTOOLCHAIN=local -w "/workspace/$module/backend" "$iam_build_image" \
+      go test -mod=readonly -c -tags netgo,osusergo -ldflags '-linkmode external -extldflags -static' \
+      -o /acceptance/ "$@")
+    docker start -a "$iam_builder" >"$work/$log" 2>&1
+    docker rm -v "$iam_builder" >/dev/null
+    iam_builder=
+  }
+  compile_gate system system-iam-build.log ./internal/iam ./internal/migration ./cmd/server
+  if [[ "$http_mode" == meta-scan ]]; then
+    stage=compile-meta
+    compile_gate meta meta-build.log ./internal/service
+  fi
 fi
-[[ -x "$work/iam.test" && -x "$work/migration.test" && -x "$work/server.test" ]]
-fi
-[[ -x "$work/oceanbase-common.test" && -x "$work/oceanbase-claim.test" && -x "$work/iam.test" && -x "$work/migration.test" && -x "$work/server.test" && -x "$work/engineaccess.test" ]]
+for binary in "${binaries[@]}"; do
+  input="${precompiled:-$work}/$binary"
+  if [[ ! -f "$input" || ! -x "$input" ]]; then
+    echo "Missing or non-executable OceanBase test binary: $binary" >&2
+    exit 2
+  fi
+  if [[ -n "$precompiled" ]]; then install -m 0700 "$input" "$work/$binary"; fi
+done
 
 stage=bootstrap
 network=$(docker network create --internal --label "$label" "$name")
@@ -468,9 +481,11 @@ SQL
 done
 
 stage=system-http
-iam_build_image=${ADDP_TEST_OCEANBASE_BUILD_IMAGE:-golang:1.24.2-bookworm@sha256:79390b5e5af9ee6e7b1173ee3eac7fadf6751a545297672916b59bfa0ecf6f71}
-if ! docker image inspect "$iam_build_image" >/dev/null 2>&1; then docker pull --platform "linux/$arch" "$iam_build_image"; fi
 if [[ "$http_mode" == 1 || "$http_mode" == failover || "$http_mode" == odp-failover || "$meta_mode" == true ]]; then
+  if [[ -n "$precompiled" ]]; then
+    iam_build_image=${ADDP_TEST_OCEANBASE_BUILD_IMAGE:-$iam_build_image}
+    docker image inspect "$iam_build_image" >/dev/null
+  fi
   build_args='--services system-backend,gateway'
   if [[ "$meta_mode" == true ]]; then build_args+=',meta-backend,meta-worker'; fi
   if [[ "$http_mode" == manager-search ]]; then build_args+=',manager-backend,security-backend'; fi
@@ -479,7 +494,7 @@ if [[ "$http_mode" == 1 || "$http_mode" == failover || "$http_mode" == odp-failo
     product=$(cd "$product_override" && pwd)
     [[ -x "$product/system" && -x "$product/gateway" && -x "$product/manager" &&
       -x "$product/meta" && -x "$product/meta-worker" && -x "$product/security" &&
-      -x "$product/monitor" && -x "$product/runtime-log" && -x "$product/addp-iam-bootstrap" ]] || {
+      -x "$product/addp-iam-bootstrap" ]] || {
       echo "ADDP_TEST_OCEANBASE_PRODUCT_DIR is missing a required ARM64 release binary" >&2
       exit 2
     }
@@ -495,7 +510,7 @@ if [[ "$http_mode" == 1 || "$http_mode" == failover || "$http_mode" == odp-failo
   if [[ "$http_mode" == odp-failover || "$meta_mode" == true ]]; then
     stage=system-http-odp
     odp_image=${ADDP_TEST_OCEANBASE_ODP_IMAGE:-ghcr.io/oceanbase/obproxy-ce:4.4.1.0-1@sha256:e54b71bebc837fcda3f3d15cfb601e72d906a344cbb75d9af59ae77d1a51ed3c}
-    if ! docker image inspect "$odp_image" >/dev/null 2>&1; then docker pull "$odp_image"; fi
+    ensure_image "$odp_image"
     proxyro_password=$(openssl rand -hex 24)
     {
       printf "CREATE USER 'proxyro'@'%s' IDENTIFIED BY '%s';\n" "${addresses[0]}" "$proxyro_password"
@@ -527,7 +542,7 @@ if [[ "$http_mode" == 1 || "$http_mode" == failover || "$http_mode" == odp-failo
 
   stage=system-http
   redis_image=${ADDP_TEST_OCEANBASE_REDIS_IMAGE:-$(docker compose --env-file /dev/null -f "$root/scripts/test/docker-compose.system-infra-configuration-t2.yml" config --no-interpolate --images redis)}
-  if ! docker image inspect "$redis_image" >/dev/null 2>&1; then docker pull "$redis_image"; fi
+  ensure_image "$redis_image"
   redis_password=$(openssl rand -hex 24)
   manager_redis_password=$(openssl rand -hex 24)
   MANAGER_SEARCH_REDIS_PASSWORD="$manager_redis_password" REDIS_PASSWORD="$redis_password" ADDP_INFRA_REDIS_CONFIG_PASSWORD="$(openssl rand -hex 24)" \
@@ -627,7 +642,7 @@ SQL
     meili_image=${ADDP_TEST_OCEANBASE_MEILI_IMAGE:-$(awk '/image: getmeili\/meilisearch:/ {print $2}' "$root/docker-compose.infra.yml")}
     objectstore_image=${ADDP_TEST_OCEANBASE_RUSTFS_IMAGE:-$(awk '/image: rustfs\/rustfs:/ {print $2}' "$root/scripts/infra/rustfs-platform.yml")}
     for dependency in "$meili_image" "$objectstore_image"; do
-      if ! docker image inspect "$dependency" >/dev/null 2>&1; then docker pull "$dependency"; fi
+      ensure_image "$dependency"
     done
     meili_password=$(openssl rand -hex 24)
     MEILI_MASTER_KEY="$meili_password" docker run -d --pull never --label "$label" --network "$network" \
@@ -810,7 +825,7 @@ WRAPPER
 
     stage=meta-source
     source_image=${ADDP_TEST_OCEANBASE_SOURCE_POSTGRES_IMAGE:-public.ecr.aws/docker/library/postgres:15@sha256:74e110c41804365e3915fcc09d5e7a1eff50161aaa94d5da0e58e0cd75ae509c}
-    if ! docker image inspect "$source_image" >/dev/null 2>&1; then docker pull "$source_image"; fi
+    ensure_image "$source_image"
     source_password=$(openssl rand -hex 24)
     POSTGRES_PASSWORD="$(openssl rand -hex 24)" docker run -d --pull never --label "$label" --network "$network" \
       -e POSTGRES_PASSWORD -e POSTGRES_DB=metric_fixture "$source_image" >"$work/meta-source-id.txt"
@@ -836,12 +851,14 @@ WRAPPER
     printf '%s\n' "$source_password" >"$credentials/meta-source-password"
     unset source_password
     stage=meta-gateway-scan
+    product_sha=${ADDP_TEST_OCEANBASE_PRODUCT_SHA:-$(git -C "$root" rev-parse HEAD)}
+    [[ "$product_sha" =~ ^[0-9a-f]{40}$ ]] || exit 2
     if [[ "$http_mode" == manager-search ]]; then
       stage=manager-gateway-search
-      driver=(python3 "$root/scripts/test/mysql-manager-search-online.py" --oceanbase "$credentials" "$work" "$gateway_http" "$source_address" "$(git -C "$root" rev-parse HEAD)")
+      driver=(python3 "$root/scripts/test/mysql-manager-search-online.py" --oceanbase "$credentials" "$work" "$gateway_http" "$source_address" "$product_sha")
     else
       driver=(python3 "$root/scripts/test/platform-oceanbase-meta-scan.py" "$credentials" "$work" \
-      "$gateway_http" "${nodes[0]}" "$meta_source" "$source_address" "$(git -C "$root" rev-parse HEAD)")
+      "$gateway_http" "${nodes[0]}" "$meta_source" "$source_address" "$product_sha")
     fi
     if ! "${driver[@]}" | tee "$work/$stage.log"; then
       if [[ "$http_mode" == manager-search ]]; then

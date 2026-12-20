@@ -356,4 +356,8 @@ make test-changed
 
 ### 本机 OceanBase 三节点备用验收
 
-102 或其他独占验收环境不可用时，ARM64 macOS 主机可以使用 `scripts/test/platform-oceanbase-local-vm-package.sh` 生成离线包，再用 `scripts/test/platform-oceanbase-local-vm.sh` 启动独立 Lima Linux VM。入口固定使用 8 vCPU、48 GiB 内存和 80 GiB 磁盘，关闭主机目录挂载，导入固定 OceanBase ARM64 镜像和六个预编译静态测试二进制。入口在加载镜像后核对摘要和架构，在执行三节点门禁前核对每个二进制的 SHA 清单和 ARM64 ELF 头。三节点业务断言复用 `platform-oceanbase-cluster.sh`，退出时记录 VM 内带验收标签的容器、网络和卷，并停止临时 VM。完整运行证据由 `ADDP_OCEANBASE_VM_EVIDENCE` 指定，离线包包含源码快照、镜像归档、二进制归档、`SHA256SUMS` 和 manifest。CI 只运行入口语法、输入校验和清理契约，不把 GitHub Runner 上的模拟结果计为三节点产品验收。
+ARM64 macOS 主机可用独立 Lima Linux VM 执行三节点验收。创建时分配 8 vCPU、48 GiB 内存和 80 GiB 磁盘，关闭主机目录挂载。准备端将 `ADDP_OCEANBASE_VM_PRODUCT_DIR` 指向同一干净提交的 Linux ARM64 发布目录，运行 `bash scripts/test/platform-oceanbase-local-vm-package.sh <新包目录>`。打包前核对 System、Gateway、Manager、Meta、Meta Worker、Security 的目标平台和提交，离线引导工具从该提交单独构建。包内包含源码快照、清单、镜像、产品及五个集群测试程序。仅 `meta-scan` 专项另需 Meta 的 `service.test`。
+
+运行端指定 `ADDP_OCEANBASE_VM_PACKAGE` 和尚不存在的 `ADDP_OCEANBASE_VM_EVIDENCE`，执行 `bash scripts/test/platform-oceanbase-local-vm.sh`。入口校验 SHA256SUMS、ARM64 镜像和测试程序，使用包内源码根目录和清单的提交执行 `manager-search`。只归档本轮集群证据并检查容器、网络和卷残留，仅停止本轮启动的 VM。Model3D 镜像导入不能证明转换任务已执行。
+
+平台一致性执行 `make test-platform-oceanbase-cluster-runner test-platform-oceanbase-local-vm-runner`，用替身验证编译与预编译两条入口的程序清单、退出码、取证和清理。三节点业务仍需独立实跑。

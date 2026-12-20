@@ -32,6 +32,7 @@ runtime_user=system_runtime
 system_runtime_password=fixture
 printf 'oceanbase\\n' >"$work/version.txt"
 sys_sql() { cat >/dev/null; }
+ensure_image() { docker image inspect "$1"; }
 docker() {
     case "$1" in
         image) test "$2" = inspect ;;
@@ -96,11 +97,14 @@ elif args[0] == "inspect":
             go.write_text("#!/bin/sh\n"
                           "test \"$GOOS/$GOARCH:$CGO_ENABLED:$GOWORK:$1:$2:$3\" = "
                           "'linux/arm64:0:off:test:-c:-o' || exit 13\n"
-                          "case \"$5\" in ./schema|./execution) touch \"$4\" ;; *) exit 14 ;; esac\n")
+                          "case \"$5\" in ./schema|./execution) touch \"$4\"; chmod 700 \"$4\" ;; *) exit 14 ;; esac\n")
             go.chmod(0o700)
             calls = work / "docker-calls.jsonl"
             env = dict(os.environ, PATH=f"{work}:{os.environ['PATH']}", TMPDIR=str(work), DOCKER_CALLS=str(calls),
                        ADDP_BUILD_GOMODCACHE=str(work / "modules"), ADDP_BUILD_GOCACHE=str(work / "build-cache"))
+            for key in list(env):
+                if key.startswith("ADDP_TEST_OCEANBASE_"):
+                    del env[key]
             result = subprocess.run(
                 ["bash", ENTRY], cwd=work, text=True, capture_output=True,
                 env=env,
@@ -139,6 +143,39 @@ elif args[0] == "inspect":
             commands = [json.loads(line) for line in calls.read_text().splitlines()]
             self.assertFalse(any(args[:2] == ["network", "create"] for args in commands))
             self.assertEqual([args for args in commands if args[0] == "rm"], [["rm", "-fv", "owned-iam-builder"]])
+
+    def test_offline_bootstrap_requires_executable_consumers_before_network_creation(self):
+        binaries = ("oceanbase-common.test", "oceanbase-claim.test", "iam.test", "migration.test", "server.test")
+        for mode, bad_file, expected in (("0", None, 42), ("manager-search", "server.test", 2),
+                                          ("0", "oceanbase-claim.test", 2), ("meta-scan", "service.test", 2)):
+            with self.subTest(mode=mode, bad_file=bad_file), tempfile.TemporaryDirectory() as directory:
+                work = Path(directory).resolve()
+                for name in binaries:
+                    binary = work / name
+                    binary.touch(mode=0o600 if name == bad_file else 0o700)
+                docker = work / "docker"
+                docker.write_text("""#!/bin/sh
+echo "$@" >> "$TMPDIR/calls"
+case "$1 $2" in
+    "compose --env-file") echo oceanbase/oceanbase-ce:4.4.2-lts@sha256:"$(printf '%064d' 0)" ;;
+    "image inspect") echo arm64 ;;
+    "network create") echo owned-network ;;
+    "run --pull") exit 42 ;;
+    "network rm"|"volume ls"|"network ls"|"ps -aq") ;;
+    *) exit 77 ;;
+esac
+""")
+                docker.chmod(0o700)
+                env = dict(PATH=f"{work}:{os.environ['PATH']}", TMPDIR=str(work),
+                           ADDP_TEST_OCEANBASE_PRECOMPILED_DIR=str(work), ADDP_TEST_OCEANBASE_SYSTEM_HTTP=mode)
+                run = subprocess.run(["bash", ENTRY], cwd=work, text=True, capture_output=True, env=env, timeout=8)
+                self.assertEqual(run.returncode, expected, run.stderr)
+                calls = (work / "calls").read_text()
+                self.assertEqual("network create" in calls, expected == 42)
+                if bad_file:
+                    self.assertIn(bad_file, run.stderr)
+                evidence, = work.glob("addp-oceanbase-platform.*")
+                self.assertIn(f"exit={expected}\ncleanup=passed\n", (evidence / "summary.txt").read_text())
 
     def test_schema_discovery_requires_exact_pass_before_runtime(self):
         stage = ENTRY.read_text().split("\nstage=common-discovery\n", 1)[1].split("\nstage=common-install\n", 1)[0]
