@@ -28,7 +28,7 @@ type DevTask struct {
 
 	// 执行配置（JSONB 字段，统一的执行配置）
 	ExecutionConfig DevTaskContent       `gorm:"type:jsonb;column:execution_config" json:"execution_config,omitempty"`
-	EditorLayout    commonModels.JSONMap `gorm:"type:jsonb;not null;default:'{}'" json:"editor_layout"`
+	EditorLayout    commonModels.JSONMap `gorm:"type:jsonb;not null" json:"editor_layout"`
 
 	Timeout int `gorm:"default:300" json:"timeout"` // 超时时间（秒）
 

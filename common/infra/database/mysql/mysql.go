@@ -122,3 +122,13 @@ func (d *platformDialector) RequiresTransactionRollback(err error) bool {
 	return d.IsOceanBase() && server != nil && server.Number == 6002 &&
 		server.SQLState == [5]byte{'2', '5', '0', '0', '0'}
 }
+
+// WallClockSQL samples the server clock when evaluating a scalar SELECT.
+// Through ODP, CURRENT_TIMESTAMP can predate an earlier statement in the
+// same transaction. Do not use a per-row clock for eligibility predicates.
+func WallClockSQL(db *gorm.DB) string {
+	if database.IsOceanBase(db) {
+		return "SYSDATE(6)"
+	}
+	return "CURRENT_TIMESTAMP(6)"
+}
