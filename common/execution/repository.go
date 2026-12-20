@@ -257,6 +257,12 @@ func (r *TaskExecutionRepository) buildFilterQuery(ctx context.Context, filter T
 	if filter.SourceTaskID != nil {
 		query = query.Where("source_task_id = ?", *filter.SourceTaskID)
 	}
+	if filter.ExecutionID != "" {
+		query = query.Where("execution_id = ?", filter.ExecutionID)
+	}
+	if filter.SourceTaskName != "" {
+		query = query.Where("LOWER(source_task_name) LIKE LOWER(?)", "%"+filter.SourceTaskName+"%")
+	}
 	if filter.StartDate != nil {
 		query = query.Where("created_at >= ?", *filter.StartDate)
 	}
@@ -348,18 +354,20 @@ func (r *TaskExecutionRepository) UpdateStatus(ctx context.Context, executionID 
 
 // TaskExecutionFilter 查询过滤器
 type TaskExecutionFilter struct {
-	TenantID     int
-	Module       string
-	TaskType     string
-	TaskTypes    []string
-	Status       string
-	TriggerType  string
-	Source       string
-	SourceTaskID *string
-	StartDate    *time.Time
-	EndDate      *time.Time
-	Page         int
-	PageSize     int
+	TenantID       int
+	Module         string
+	TaskType       string
+	TaskTypes      []string
+	ExecutionID    string
+	Status         string
+	TriggerType    string
+	Source         string
+	SourceTaskID   *string
+	SourceTaskName string
+	StartDate      *time.Time
+	EndDate        *time.Time
+	Page           int
+	PageSize       int
 }
 
 // ExecutionStatistics 执行统计
